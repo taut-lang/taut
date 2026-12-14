@@ -1064,4 +1064,79 @@ pub fn f() (Text, Text, Text, Text) {
         assert_eq!(strs, vec!["line1\nline2", "line1\nline2", "inline   "]);
         assert_eq!(fstrs, vec!["val={x}\nok"]);
     }
+
+    #[test]
+    fn d62_d63_d64a_syntax_and_expansion() {
+        // D-62: `@linear pub record`, `@linear record`, `@linear pub ghost record`, `@linear ghost record`
+        // parse cleanly with `is_linear == true`, while `linear` works as an ordinary identifier.
+        let ok_src = r#"
+@linear pub record Lease {
+    pub id Int
+    secret Bool
+}
+
+@linear record PrivLease {
+    fd Int
+}
+
+@linear pub ghost record GhostTok {
+    pub tag Int
+}
+
+pub fn use_ident() Int {
+    let linear = 42
+    linear
+}
+
+@distinct
+@derive(Eq)
+pub type Port = Int where self >= 1 && self <= 65535
+"#;
+        let mut prog = parse(ok_src).expect("D-62/D-63/D-64a valid syntax must parse");
+        match &prog.items[0] {
+            Item::Record(r) => {
+                assert!(r.is_linear && r.is_pub && !r.is_ghost);
+                assert!(r.fields[0].is_pub, "D-63 `pub id Int` must set is_pub=true");
+                assert!(!r.fields[1].is_pub, "D-63 `secret Bool` must default to is_pub=false");
+            }
+            other => panic!("expected Record, got {:?}", other),
+        }
+        match &prog.items[1] {
+            Item::Record(r) => assert!(r.is_linear && !r.is_pub && !r.is_ghost),
+            other => panic!("expected Record, got {:?}", other),
+        }
+        match &prog.items[2] {
+            Item::Record(r) => assert!(r.is_linear && r.is_pub && r.is_ghost),
+            other => panic!("expected Record, got {:?}", other),
+        }
+
+        // D-62: Legacy `linear record` / `ghost linear record` and `@linear` on non-records MUST be rejected.
+        for bad in [
+            "pub linear record OldTok { id Int }",
+            "linear record OldTok { id Int }",
+            "pub ghost linear record OldGhost { id Int }",
+            "@linear pub fn not_a_record() Int { 1 }",
+        ] {
+            let err = parse(bad).expect_err(&format!("legacy/invalid `{}` must fail parsing", bad));
+            assert!(
+                err.message.contains("D-62") || err.message.contains("@linear"),
+                "expected D-62 guidance for `{}`, got: {}",
+                bad,
+                err.message
+            );
+        }
+
+        // D-64a: `expand_program` auto-synthesizes `Port.try_from(v Int) Option[Port]`.
+        expand_program(&mut prog).expect("expand_program must synthesize Port.try_from");
+        let has_try_from = prog.items.iter().any(|it| {
+            matches!(
+                it,
+                Item::Impl(imp)
+                    if imp.interface.is_none()
+                        && matches!(&imp.target_ty, TypeExpr::Named { name, .. } if name == "Port")
+                        && imp.methods.iter().any(|m| m.name == "try_from" && m.is_pure && m.is_pub)
+            )
+        });
+        assert!(has_try_from, "D-64a: expected auto-synthesized `Port::try_from` in expanded AST");
+    }
 }

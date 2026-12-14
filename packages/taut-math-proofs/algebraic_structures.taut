@@ -3,18 +3,18 @@
 
 /// Binomial square identity: `(a + b)^2 == a^2 + 2*a*b + b^2`.
 pub ghost pure fn lemma_binomial_square(a Int, b Int)
-ensures (a + b) * (a + b) == a * a + 2 * a * b + b * b
+    ensures (a + b) * (a + b) == a * a + 2 * a * b + b * b
 {}
 
 /// Difference of squares identity: `(a - b) * (a + b) == a^2 - b^2`.
 pub ghost pure fn lemma_diff_of_squares(a Int, b Int)
-ensures (a - b) * (a + b) == a * a - b * b
+    ensures (a - b) * (a + b) == a * a - b * b
 {}
 
 /// Additive group inverse uniqueness: if `x + y == 0` and `x + z == 0`, then `y == z`.
 pub ghost pure fn lemma_group_inv_unique(x Int, y Int, z Int)
-requires x + y == 0 && x + z == 0
-ensures y == z
+    requires x + y == 0 && x + z == 0
+    ensures y == z
 {}
 
 /// Exact rational number `num / den` with compile-time invariant `den > 0`.
@@ -77,7 +77,7 @@ impl Rat {
 
 /// Proves rational addition is equivalent-commutative (`(a + b) ~ (b + a)`).
 pub ghost pure fn lemma_rat_add_comm(a Rat, b Rat) Bool
-ensures result
+    ensures result
 {
     let lhs = a.add(b)
     let rhs = b.add(a)
@@ -86,7 +86,7 @@ ensures result
 
 /// Proves rational multiplication is equivalent-commutative (`(a * b) ~ (b * a)`).
 pub ghost pure fn lemma_rat_mul_comm(a Rat, b Rat) Bool
-ensures result
+    ensures result
 {
     let lhs = a.mul(b)
     let rhs = b.mul(a)
@@ -95,7 +95,7 @@ ensures result
 
 /// Proves rational additive inverse yields zero (`(a + (-a)) ~ 0`).
 pub ghost pure fn lemma_rat_add_neg_zero(a Rat) Bool
-ensures result
+    ensures result
 {
     let sum = a.add(a.neg())
     let zero = Rat.from_int(0)

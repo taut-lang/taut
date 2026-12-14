@@ -149,7 +149,6 @@ pub const CONTEXTUAL_KEYWORDS: &[&str] = &[
     "pack_bits",
     "phase",
     "discard",
-    "linear",
     "static",
     "test",
     "by",

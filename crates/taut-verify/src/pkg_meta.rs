@@ -32,6 +32,8 @@ pub const PKG_META_MAGIC: &[u8; 10] = b"TAUTMETA\x00\x02";
 pub struct ExportedFieldMeta {
     pub name: String,
     pub ty: String,
+    #[serde(default)]
+    pub is_pub: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub byte_offset: Option<usize>,
 }
@@ -535,10 +537,11 @@ pub(crate) fn build_pkg_meta_for_scope(
                                 .find(|cf| cf.name == f.name)
                                 .map(|cf| cf.byte_offset)
                         });
-                        let _ = writeln!(lay_w, "f:{}:{}:{:?}", f.name, f.ty.display_name(), off);
+                        let _ = writeln!(lay_w, "f:{}:{}:{}:{:?}", f.is_pub, f.name, f.ty.display_name(), off);
                         ExportedFieldMeta {
                             name: f.name.clone(),
                             ty: f.ty.display_name(),
+                            is_pub: f.is_pub,
                             byte_offset: off,
                         }
                     })

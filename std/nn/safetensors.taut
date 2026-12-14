@@ -320,19 +320,19 @@ pub fn safetensors_get_f16(sf SafeTensorsFile, name Text) Result[List[Float16], 
 // =========================================================================
 
 pub record StTensor {
-    name     Text
-    byte_off Int
-    byte_len Int
-    d0       Int
-    d1       Int
-    d2       Int
-    d3       Int
+    pub name     Text
+    pub byte_off Int
+    pub byte_len Int
+    pub d0       Int
+    pub d1       Int
+    pub d2       Int
+    pub d3       Int
 }
 
 pub record SafetensorsIndex {
-    header_end Int
-    tensors    List[StTensor]
-    buckets    List[Int] // 2048-entry open-addressed hash table -> idx + 1 (0 = empty)
+    pub header_end Int
+    pub tensors    List[StTensor]
+    pub buckets    List[Int] // 2048-entry open-addressed hash table -> idx + 1 (0 = empty)
 }
 
 const ST_HASH_SIZE Int = 2048

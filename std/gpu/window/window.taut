@@ -47,9 +47,9 @@ extern "C" {
 }
 
 pub record WinEvent {
-    kind Int // 0=none, 1=key, 2=mouse_down, 3=quit, 4=resize(w,h), 5=scroll(dx,dy), 6=hover(x,y)
-    a    Int
-    b    Int
+    pub kind Int // 0=none, 1=key, 2=mouse_down, 3=quit, 4=resize(w,h), 5=scroll(dx,dy), 6=hover(x,y)
+    pub a    Int
+    pub b    Int
 }
 
 pub fn win_open(title Text, width Int, height Int, headless Bool) Bool {

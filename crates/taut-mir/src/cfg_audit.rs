@@ -858,7 +858,7 @@ mod tests {
     #[test]
     fn mir_cfg_linear_audit_detects_branch_leak_and_accepts_balanced_consumption() {
         let bad = r#"
-pub linear record Token { id Int }
+@linear pub record Token { id Int }
 pub fn consume(t Token) Int { t.id }
 pub fn leaky(flag Bool) Int {
     let tok = Token { id = 1 }
@@ -876,7 +876,7 @@ pub fn leaky(flag Bool) Int {
         );
 
         let good = r#"
-pub linear record Token { id Int }
+@linear pub record Token { id Int }
 pub fn consume(t Token) Int { t.id }
 pub fn balanced(flag Bool) Int {
     let tok = Token { id = 1 }

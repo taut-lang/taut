@@ -170,29 +170,29 @@ pub pure fn is_numeric_narrowing_code(from_code Int, to_code Int) Bool
 
 /// Proves widening is reflexive across all field type codes.
 pub ghost pure fn lemma_widen_reflexive(code Int) Bool
-requires 0 <= code && code <= 9
-ensures result
+    requires 0 <= code && code <= 9
+    ensures result
 {
     field_type_can_widen_code(code, code)
 }
 
 /// Proves widening is antisymmetric: mutual widening implies exact type identity (`Full` mode).
 pub ghost pure fn lemma_widen_antisymmetric(a Int, b Int) Bool
-requires 0 <= a && a <= 9
-requires 0 <= b && b <= 9
-requires field_type_can_widen_code(a, b) && field_type_can_widen_code(b, a)
-ensures result
+    requires 0 <= a && a <= 9
+    requires 0 <= b && b <= 9
+    requires field_type_can_widen_code(a, b) && field_type_can_widen_code(b, a)
+    ensures result
 {
     a == b
 }
 
 /// Proves widening is transitive: `a <= b` and `b <= c` implies `a <= c`.
 pub ghost pure fn lemma_widen_transitive(a Int, b Int, c Int) Bool
-requires 0 <= a && a <= 9
-requires 0 <= b && b <= 9
-requires 0 <= c && c <= 9
-requires field_type_can_widen_code(a, b) && field_type_can_widen_code(b, c)
-ensures result
+    requires 0 <= a && a <= 9
+    requires 0 <= b && b <= 9
+    requires 0 <= c && c <= 9
+    requires field_type_can_widen_code(a, b) && field_type_can_widen_code(b, c)
+    ensures result
 {
     field_type_can_widen_code(a, c)
 }
@@ -272,10 +272,10 @@ pub ghost pure fn lemma_field_compat_reflexive(
     has_def Bool,
     mode_code Int
 ) Bool
-requires tag >= 1
-requires 0 <= ty && ty <= 9
-requires 0 <= mode_code && mode_code <= 2
-ensures result
+    requires tag >= 1
+    requires 0 <= ty && ty <= 9
+    requires 0 <= mode_code && mode_code <= 2
+    ensures result
 {
     field_pair_compat_code(tag, tag, ty, ty, req, req, has_def, has_def, mode_code)
 }
@@ -291,9 +291,9 @@ pub ghost pure fn lemma_full_equals_backward_and_forward(
     old_def Bool,
     new_def Bool
 ) Bool
-requires 0 <= old_ty && old_ty <= 9
-requires 0 <= new_ty && new_ty <= 9
-ensures result
+    requires 0 <= old_ty && old_ty <= 9
+    requires 0 <= new_ty && new_ty <= 9
+    ensures result
 {
     let full = field_pair_compat_code(old_tag, new_tag, old_ty, new_ty, old_req, new_req, old_def, new_def, 2)
     let back = field_pair_compat_code(old_tag, new_tag, old_ty, new_ty, old_req, new_req, old_def, new_def, 0)
@@ -312,10 +312,10 @@ pub ghost pure fn lemma_full_compat_preserves_tag_and_type(
     old_def Bool,
     new_def Bool
 ) Bool
-requires 0 <= old_ty && old_ty <= 9
-requires 0 <= new_ty && new_ty <= 9
-requires field_pair_compat_code(old_tag, new_tag, old_ty, new_ty, old_req, new_req, old_def, new_def, 2)
-ensures result
+    requires 0 <= old_ty && old_ty <= 9
+    requires 0 <= new_ty && new_ty <= 9
+    requires field_pair_compat_code(old_tag, new_tag, old_ty, new_ty, old_req, new_req, old_def, new_def, 2)
+    ensures result
 {
     old_tag == new_tag && old_ty == new_ty
 }

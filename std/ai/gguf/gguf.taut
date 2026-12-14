@@ -9,36 +9,36 @@ import std.ai.bpe
 pub import std.nn as gguf
 
 pub record GgufTensorInfo {
-    name     Text
-    ndims    Int
-    d0       Int
-    d1       Int
-    d2       Int
-    ggml_ty  Int
-    byte_off Int // Absolute byte offset from start of GGUF file!
+    pub name     Text
+    pub ndims    Int
+    pub d0       Int
+    pub d1       Int
+    pub d2       Int
+    pub ggml_ty  Int
+    pub byte_off Int // Absolute byte offset from start of GGUF file!
 }
 
 @derive(Default)
 pub record GgufModelMeta {
-    arch          Text
-    n_layers      Int
-    d_model       Int
-    d_ff          Int
-    n_heads       Int
-    n_kv          Int
-    n_experts     Int
-    n_experts_used Int
-    d_ff_expert   Int
-    d_ff_shared   Int
-    vocab_size    Int
-    bos_id        Int = 1
-    eos_id        Int = 2
-    rope_theta    Float = 10000.0
-    rms_eps       Float = 0.00001
-    data_start    Int
-    vocab         List[Text]
-    tok_buckets   List[Int] // 262144-entry FNV-1a open-addressed hash table -> tok_id + 1 (0=empty)
-    tensors       List[GgufTensorInfo]
+    pub arch          Text
+    pub n_layers      Int
+    pub d_model       Int
+    pub d_ff          Int
+    pub n_heads       Int
+    pub n_kv          Int
+    pub n_experts     Int
+    pub n_experts_used Int
+    pub d_ff_expert   Int
+    pub d_ff_shared   Int
+    pub vocab_size    Int
+    pub bos_id        Int = 1
+    pub eos_id        Int = 2
+    pub rope_theta    Float = 10000.0
+    pub rms_eps       Float = 0.00001
+    pub data_start    Int
+    pub vocab         List[Text]
+    pub tok_buckets   List[Int] // 262144-entry FNV-1a open-addressed hash table -> tok_id + 1 (0=empty)
+    pub tensors       List[GgufTensorInfo]
 }
 
 const TOK_HASH_MASK Int = 262143

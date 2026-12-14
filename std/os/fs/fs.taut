@@ -290,11 +290,11 @@ impl ops.Drop for File {
 
 /// Filesystem metadata snapshot returned by `fs.stat(path)`.
 pub record FileMeta {
-    exists   Bool
-    is_dir   Bool
-    is_file  Bool
-    size     Int
-    mtime_ms Int
+    pub exists   Bool
+    pub is_dir   Bool
+    pub is_file  Bool
+    pub size     Int
+    pub mtime_ms Int
 }
 
 pub fn open(path Text, mode Text = "r") Result[File, FsError] {
@@ -378,23 +378,23 @@ pub const ERR_EIO          Int = 16
 
 /// Preserved OS POSIX `errno` together with its cross-OS portable `kind` (`ERR_*`).
 pub record PosixError {
-    errno Int
-    kind  Int
+    pub errno Int
+    pub kind  Int
 }
 
 /// Full POSIX stat metadata with nanosecond timestamps and symlink classification.
 pub record PosixStat {
-    dev        Int
-    ino        Int
-    nlink      Int
-    mode       Int
-    size       Int
-    atime_ns   Int
-    mtime_ns   Int
-    ctime_ns   Int
-    is_file    Bool
-    is_dir     Bool
-    is_symlink Bool
+    pub dev        Int
+    pub ino        Int
+    pub nlink      Int
+    pub mode       Int
+    pub size       Int
+    pub atime_ns   Int
+    pub mtime_ns   Int
+    pub ctime_ns   Int
+    pub is_file    Bool
+    pub is_dir     Bool
+    pub is_symlink Bool
 }
 
 /// Returns the thread-local POSIX `errno` recorded by the most recent `*at` / metadata call (`0` on success).

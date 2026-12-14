@@ -1558,7 +1558,7 @@ pub fn main() Int {
 
         let a_v1 = r#"
 pub record CompiledOut {
-    total Int
+    pub total Int
 }
 
 // Private helper called ONLY from imperative `pub pure fn compile_pass` (Study §12 pattern).

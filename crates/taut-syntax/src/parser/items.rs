@@ -370,6 +370,7 @@ impl<'a> Parser<'a> {
                 })]);
             }
         }
+        let linear_attr_span = attrs.iter().find(|a| a.name == "linear").map(|a| a.span);
         let mut items = match self.peek().kind {
             TokenKind::Type => {
                 vec![Item::TypeAlias(self.parse_type_alias(attrs, is_pub)?)]
@@ -401,30 +402,31 @@ impl<'a> Parser<'a> {
                 vec![Item::Fn(self.parse_fn(attrs, is_pub)?)]
             }
             TokenKind::Ident(ref s)
-                if (s == "ghost" || s == "linear")
+                if s == "ghost" && self.peek_ahead_non_nl(1).kind == TokenKind::Record =>
+            {
+                self.bump();
+                let mut rec = self.parse_record(attrs, is_pub)?;
+                rec.is_ghost = true;
+                vec![Item::Record(rec)]
+            }
+            TokenKind::Ident(ref s)
+                if (s == "linear"
                     && (self.peek_ahead_non_nl(1).kind == TokenKind::Record
                         || (matches!(
                             &self.peek_ahead_non_nl(1).kind,
-                            TokenKind::Ident(s2) if (s2 == "ghost" || s2 == "linear") && s2 != s
-                        ) && self.peek_ahead_non_nl(2).kind == TokenKind::Record)) =>
+                            TokenKind::Ident(s2) if s2 == "ghost"
+                        ) && self.peek_ahead_non_nl(2).kind == TokenKind::Record)))
+                    || (s == "ghost"
+                        && matches!(
+                            &self.peek_ahead_non_nl(1).kind,
+                            TokenKind::Ident(s2) if s2 == "linear"
+                        )
+                        && self.peek_ahead_non_nl(2).kind == TokenKind::Record) =>
             {
-                let mut is_ghost_rec = false;
-                let mut is_linear_rec = false;
-                while let TokenKind::Ident(m) = &self.peek().kind {
-                    if m == "ghost" && !is_ghost_rec {
-                        is_ghost_rec = true;
-                        self.bump();
-                    } else if m == "linear" && !is_linear_rec {
-                        is_linear_rec = true;
-                        self.bump();
-                    } else {
-                        break;
-                    }
-                }
-                let mut rec = self.parse_record(attrs, is_pub)?;
-                rec.is_ghost = is_ghost_rec;
-                rec.is_linear = is_linear_rec;
-                vec![Item::Record(rec)]
+                return Err(ParseError {
+                    message: "`linear record` has been replaced by the `@linear` declaration attribute (D-62: write `@linear pub record ...` or `@linear pub ghost record ...`)".into(),
+                    span: self.peek().span,
+                });
             }
             TokenKind::Ident(ref s)
                 if s == "interface"
@@ -442,6 +444,14 @@ impl<'a> Parser<'a> {
                 });
             }
         };
+        if let Some(lspan) = linear_attr_span {
+            if !items.iter().all(|it| matches!(it, Item::Record(_))) {
+                return Err(ParseError {
+                    message: "`@linear` can only be applied to `record` declarations (D-62)".into(),
+                    span: lspan,
+                });
+            }
+        }
         if is_pub_pkg {
             for it in &mut items {
                 it.set_pub_pkg(true);
@@ -1086,12 +1096,13 @@ impl<'a> Parser<'a> {
                     end = wexpr.span;
                     where_clauses.push(wexpr);
                 }
+                let is_linear = attrs.iter().any(|a| a.name == "linear");
                 return Ok(RecordDecl {
                     attrs,
                     is_pub,
                     is_pub_pkg: false,
                     is_ghost: false,
-                    is_linear: false,
+                    is_linear,
                     name,
                     type_params,
                     type_param_bounds,
@@ -1130,28 +1141,42 @@ impl<'a> Parser<'a> {
                 span: ga.span,
             });
         }
-        let mut is_ghost = false;
-        let ghost_start = if allow_ghost
-            && matches!(&self.peek().kind, TokenKind::Ident(s) if s == "ghost")
-            && matches!(self.peek_ahead_non_nl(1).kind, TokenKind::Ident(_))
-            && matches!(
-                self.tokens.get(self.pos + 2).map(|t| &t.kind),
-                Some(
-                    TokenKind::Ident(_)
-                        | TokenKind::LParen
-                        | TokenKind::LBracket
-                        | TokenKind::Fn
-                        | TokenKind::Dyn
-                )
-            )
-        {
-            is_ghost = true;
+        let pub_start = if allow_ghost && self.peek().kind == TokenKind::Pub {
             Some(self.bump().span)
         } else {
             None
         };
+        let is_pub = pub_start.is_some();
+        let mut is_ghost = false;
+        let ghost_start = if allow_ghost
+            && matches!(&self.peek().kind, TokenKind::Ident(s) if s == "ghost")
+            && matches!(self.peek_ahead_non_nl(1).kind, TokenKind::Ident(_) | TokenKind::Pub)
+            && (self.peek_ahead_non_nl(1).kind == TokenKind::Pub
+                || matches!(
+                    self.tokens.get(self.pos + 2).map(|t| &t.kind),
+                    Some(
+                        TokenKind::Ident(_)
+                            | TokenKind::LParen
+                            | TokenKind::LBracket
+                            | TokenKind::Fn
+                            | TokenKind::Dyn
+                    )
+                ))
+        {
+            is_ghost = true;
+            let gs = self.bump().span;
+            if self.peek().kind == TokenKind::Pub {
+                return Err(ParseError {
+                    message: "write `pub ghost <field>` (`pub` precedes `ghost` per D-67)".into(),
+                    span: self.peek().span,
+                });
+            }
+            Some(gs)
+        } else {
+            None
+        };
         let (name, nstart) = self.expect_ident()?;
-        let start = ghost_start.unwrap_or(nstart);
+        let start = pub_start.or(ghost_start).unwrap_or(nstart);
         let ty = self.parse_type_expr()?;
         let mut bit_end = start;
         let bit_width = if self.peek().kind == TokenKind::Colon {
@@ -1195,6 +1220,7 @@ impl<'a> Parser<'a> {
             .unwrap_or(bit_end);
         Ok(FieldDecl {
             attrs,
+            is_pub,
             is_ghost,
             name,
             ty,
@@ -1264,6 +1290,7 @@ impl<'a> Parser<'a> {
                     let ty = self.parse_type_expr()?;
                     fields.push(FieldDecl {
                         attrs: Vec::new(),
+                        is_pub: false,
                         is_ghost: false,
                         name: format!("_{}", idx),
                         ty,

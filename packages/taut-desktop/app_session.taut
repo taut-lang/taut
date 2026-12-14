@@ -7,11 +7,11 @@ import std.encoding.json
 import std.ui.font_raster
 
 pub record DesktopAppSession {
-    config       WebViewConfig
-    state        DesktopState
-    assets       List[VirtualAsset]
-    js_eval_log  List[Text]
-    ipc_handled  types.NonNegative
+    pub config       WebViewConfig
+    pub state        DesktopState
+    pub assets       List[VirtualAsset]
+    pub js_eval_log  List[Text]
+    pub ipc_handled  types.NonNegative
 }
 
 pub pure fn desktop_app_session_new(title Text) DesktopAppSession {

@@ -63,7 +63,7 @@ extern "C" {
 /// `@linear` Op-Agnostic Compiled `@gpu.graph` Execution Plan (Static Arena + PGO Auto-Tune + Single-CB + ICB Replay + Async Overlap).
 @linear
 pub record GpuGraphPlan {
-    handle Int
+    pub handle Int
 }
 
 impl GpuGraphPlan {
@@ -115,31 +115,31 @@ impl GpuGraphPlan {
 /// Bit-exact 48-byte GPU POD instance descriptor shared across CPU, Metal MSL, and WebGPU WGSL.
 @gpu.struct("std430")
 pub record QuadInstance {
-    x        Float32
-    y        Float32
-    w        Float32
-    h        Float32
-    r        Float32
-    g        Float32
-    b        Float32
-    a        Float32
-    radius   Float32
-    border_w Float32
-    br       Float32
-    bg       Float32
+    pub x        Float32
+    pub y        Float32
+    pub w        Float32
+    pub h        Float32
+    pub r        Float32
+    pub g        Float32
+    pub b        Float32
+    pub a        Float32
+    pub radius   Float32
+    pub border_w Float32
+    pub br       Float32
+    pub bg       Float32
 }
 
 /// `@linear` GPU VRAM Buffer handle — statically guaranteed never to leak or be used after free!
 @linear
 pub record GpuBuffer {
-    handle   Int
-    byte_len Int
+    pub handle   Int
+    pub byte_len Int
 }
 
 /// `@linear` GPU Compute Pipeline handle — must be explicitly destroyed after dispatching!
 @linear
 pub record GpuComputePipeline {
-    handle Int
+    pub handle Int
 }
 
 /// `@linear` Batched 120fps Quad Render Pass — accumulates instanced quads (`inout self` borrow)

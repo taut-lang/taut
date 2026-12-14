@@ -2,8 +2,8 @@
 // Structured subprocess execution (`Process.exec` + `ExecOutput.is_ok`).
 
 pub record ExecOutput {
-    exit_code Int
-    output    Text
+    pub exit_code Int
+    pub output    Text
 }
 
 impl ExecOutput {
@@ -14,9 +14,9 @@ impl ExecOutput {
 
 /// Separate stdout/stderr output from direct (non-shell) subprocess execution.
 pub record CommandOutput {
-    exit_code Int
-    stdout    Text
-    stderr    Text
+    pub exit_code Int
+    pub stdout    Text
+    pub stderr    Text
 }
 
 impl CommandOutput {

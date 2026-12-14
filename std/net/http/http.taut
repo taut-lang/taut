@@ -10,26 +10,26 @@ import std.sync
 import std.net.reactor
 
 pub record HttpHeader {
-    name  Text
-    value Text
+    pub name  Text
+    pub value Text
 }
 
 pub record HttpRequest {
-    method     Text
-    target     Text
-    path       Text
-    query      Text
-    headers    List[HttpHeader]
-    body       Text
-    keep_alive Bool
+    pub method     Text
+    pub target     Text
+    pub path       Text
+    pub query      Text
+    pub headers    List[HttpHeader]
+    pub body       Text
+    pub keep_alive Bool
 }
 
 pub record HttpResponse {
-    status     Int
-    reason     Text
-    headers    List[HttpHeader]
-    body       Text
-    keep_alive Bool
+    pub status     Int
+    pub reason     Text
+    pub headers    List[HttpHeader]
+    pub body       Text
+    pub keep_alive Bool
 }
 
 pub pure fn http_status_reason(code Int) Text {
@@ -1219,10 +1219,10 @@ pub fn http_serve_sharded(
 
 /// Hardening limits for high-concurrency / slow-connection (Slowloris-resistant) multiplexed servers.
 pub record HttpConnLimits {
-    max_connections  Int
-    max_header_bytes Int
-    max_buf_bytes    Int
-    idle_timeout_ms  Int
+    pub max_connections  Int
+    pub max_header_bytes Int
+    pub max_buf_bytes    Int
+    pub idle_timeout_ms  Int
 }
 
 pub pure fn http_default_limits() HttpConnLimits {
@@ -1421,9 +1421,9 @@ pub fn http_serve_multiplexed_hardened(
 // =========================================================================
 
 pub record HttpConn {
-    fd   Int
-    host Text
-    buf  Text
+    pub fd   Int
+    pub host Text
+    pub buf  Text
 }
 
 pub fn http_connect(host_port Text) Result[HttpConn, Text] {

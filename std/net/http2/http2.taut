@@ -35,11 +35,11 @@ pub const H2_SETTING_INITIAL_WINDOW_SIZE    Int = 4
 pub const H2_SETTING_MAX_FRAME_SIZE         Int = 5
 
 pub record H2Frame {
-    frame_type Int where self >= 0 && self <= 255
-    flags      Int where self >= 0 && self <= 255
-    stream_id  types.NonNegative
-    payload    Bytes
-    consumed   types.NonNegative
+    pub frame_type Int where self >= 0 && self <= 255
+    pub flags      Int where self >= 0 && self <= 255
+    pub stream_id  types.NonNegative
+    pub payload    Bytes
+    pub consumed   types.NonNegative
 }
 
 /// Encodes an RFC 9113 HTTP/2 frame: 24-bit payload length + 8-bit type + 8-bit flags + 31-bit stream_id + payload.
@@ -134,8 +134,8 @@ pub pure fn h2_encode_goaway(last_stream_id types.NonNegative, error_code types.
 // =========================================================================
 
 pub record H2Header {
-    name  Text
-    value Text
+    pub name  Text
+    pub value Text
 }
 
 /// RFC 7541 §4.1 entry overhead = 32 octets + name + value byte lengths.
@@ -267,8 +267,8 @@ pub pure fn hpack_push_int(
 }
 
 pub record HpackIntDecoded {
-    value types.NonNegative
-    next  types.NonNegative
+    pub value types.NonNegative
+    pub next  types.NonNegative
 }
 
 pub pure fn hpack_read_int(
@@ -306,8 +306,8 @@ pub pure fn hpack_push_str(buf Bytes, s Text) Bytes {
 }
 
 pub record HpackStrDecoded {
-    text Text
-    next types.NonNegative
+    pub text Text
+    pub next types.NonNegative
 }
 
 pub pure fn hpack_read_str(buf Bytes, off types.NonNegative) Result[HpackStrDecoded, Text] {
@@ -336,8 +336,8 @@ pub pure fn hpack_read_str(buf Bytes, off types.NonNegative) Result[HpackStrDeco
 }
 
 pub record HpackEncodeResult {
-    table HpackTable
-    block Bytes
+    pub table HpackTable
+    pub block Bytes
 }
 
 /// Encodes headers using RFC 7541 indexed static/dynamic lookups + literal incremental indexing.
@@ -378,8 +378,8 @@ pub pure fn hpack_encode_headers(tbl HpackTable, headers List[H2Header]) HpackEn
 }
 
 pub record HpackDecodeResult {
-    table   HpackTable
-    headers List[H2Header]
+    pub table   HpackTable
+    pub headers List[H2Header]
 }
 
 /// Decodes an RFC 7541 HPACK header block, updating the receiver dynamic table in lockstep.
@@ -547,9 +547,9 @@ pub pure fn h2_bytes_concat(a Bytes, b Bytes) Bytes {
 }
 
 pub record H2StepResult {
-    conn            H2Connection
-    outbound_frames Bytes
-    completed_sid   types.NonNegative
+    pub conn            H2Connection
+    pub outbound_frames Bytes
+    pub completed_sid   types.NonNegative
 }
 
 /// Processes a single incoming RFC 9113 HTTP/2 frame on `conn`, enforcing stream states,

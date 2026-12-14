@@ -10,10 +10,10 @@ import std.text as builder
 import std.ui.vdom
 
 pub record TuiCell {
-    ch   Int   // ASCII / Unicode codepoint (32 = space)
-    fg   Int   // ANSI foreground color (30-37, 90-97, or 0 for default)
-    bg   Int   // ANSI background color (40-47, or 0 for default)
-    bold Bool
+    pub ch   Int   // ASCII / Unicode codepoint (32 = space)
+    pub fg   Int   // ANSI foreground color (30-37, 90-97, or 0 for default)
+    pub bg   Int   // ANSI background color (40-47, or 0 for default)
+    pub bold Bool
 }
 
 pub record TuiBuffer {

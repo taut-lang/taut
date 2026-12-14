@@ -328,11 +328,11 @@ pub record Db {
     id Int
 }
 
-pub linear record Tx {
+@linear pub record Tx {
     conn_id Int
 }
 
-pub linear record FailedTx {
+@linear pub record FailedTx {
     conn_id Int
 }
 

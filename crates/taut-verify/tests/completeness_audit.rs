@@ -501,7 +501,7 @@ pub pure fn bad_overlap(a Int where self >= 0 && self <= 31, b Int where self >=
 
     // 2. D-21: Linear record `inout self` mutation + explicit consuming `seal(self)` (positive + negative)
     let lin_ok_src = r#"
-pub linear record UnsealedBlock {
+@linear pub record UnsealedBlock {
     count Int
 }
 
@@ -526,10 +526,10 @@ pub fn build_block() SealedBlock {
 }
 "#;
     let lin_ok = check_program(&parse(lin_ok_src).expect("parse lin_ok"));
-    assert!(lin_ok.ok, "D-21 linear record inout self + seal must verify: {:?}", lin_ok.diagnostics);
+    assert!(lin_ok.ok, "D-21 @linear record inout self + seal must verify: {:?}", lin_ok.diagnostics);
 
     let lin_bad_src = r#"
-pub linear record UnsealedBlock {
+@linear pub record UnsealedBlock {
     count Int
 }
 impl UnsealedBlock {
@@ -546,7 +546,7 @@ pub fn leak_block() Int {
     let lin_bad = check_program(&parse(lin_bad_src).expect("parse lin_bad"));
     assert!(
         !lin_bad.ok && lin_bad.diagnostics.iter().any(|d| d.code == "E0821"),
-        "D-21 unconsumed linear record after inout self must fail with E0821, got {:?}",
+        "D-21 unconsumed @linear record after inout self must fail with E0821, got {:?}",
         lin_bad.diagnostics
     );
 

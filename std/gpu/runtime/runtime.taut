@@ -24,13 +24,13 @@ extern "C" {
 pub enum FallbackPolicy { AllowCpuFallback, RequireGpu, CpuOnly }
 pub enum GraphBackend { CpuBackend, MetalBackend, CudaBackend }
 pub record ExecTrace {
-    actual_backend GraphBackend
-    fused_passes Int
-    fallback_reason Text
+    pub actual_backend GraphBackend
+    pub fused_passes Int
+    pub fallback_reason Text
 }
 pub record GraphExecution {
-    output tensor.Tensor2D
-    trace ExecTrace
+    pub output tensor.Tensor2D
+    pub trace ExecTrace
 }
 
 fn graph_trace(status Int) ExecTrace {

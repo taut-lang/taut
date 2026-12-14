@@ -9,7 +9,7 @@ pub const DEC_SCALE Int = 100000000
 pub const DEC_HALF_SCALE Int = 10000
 
 pub record Decimal64 {
-    raw Int
+    pub raw Int
 }
 
 pub pure fn dec_zero() Decimal64 {

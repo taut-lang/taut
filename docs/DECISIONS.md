@@ -13,7 +13,7 @@
   - Effects & modifiers: `pure`, `async`, `await`, `unsafe`, `inout`, `comptime`, `dyn` (7)
   - Control flow & bindings: `let`, `var`, `if`, `else`, `while`, `for`, `in`, `break`, `continue`, `match`, `return`, `defer` (12)
   - Contracts & literals: `where`, `assert`, `mutate`, `true`, `false` (5)
-- Contracts, quantifiers, metaprogramming, and Layer-3 proofs use **contextual keywords** (`requires`, `ensures`, `invariant`, `decreases`, `old`, `forall`, `exists`, `ghost`, `linear`, `macro`, `quote`, `attr`, `discard`, `proof`, `by`) and **namespaced attributes** (`@gpu.*`, `@mem.*`, `@ffi.*`, `@verify.*`, `@lock.*`, `@sync.*`, `@evolve.*`, `@proof.*`, `@web.*`, `@db.*`, `@ddl.*`).
+- Contracts, quantifiers, metaprogramming, and Layer-3 proofs use **contextual keywords** (`requires`, `ensures`, `invariant`, `decreases`, `old`, `forall`, `exists`, `ghost`, `macro`, `quote`, `attr`, `discard`, `proof`, `by`) and **namespaced/core attributes** (`@linear`, `@distinct`, `@must_use`, `@gpu.*`, `@mem.*`, `@ffi.*`, `@verify.*`, `@lock.*`, `@sync.*`, `@evolve.*`, `@proof.*`, `@web.*`, `@db.*`, `@ddl.*`).
 - Zero new lexer hard keywords may be added for domain libraries or formal proof extensions.
 
 ### D-02 · Single Orthogonal Syntax & API Style Norm
@@ -79,7 +79,7 @@
 - OS/network/database resource handles implement idempotent `ops.Drop` (guarded by `AtomicInt`), `is_open()`, and explicit `.close()`.
 
 ### D-10 · Linear Types, Typestate & Stage-3 Linear IR Sealing Gate
-- `linear record` values (including values wrapped inside `enum` variants, `Result`/`Option`, tuples, `?` propagation, and loop `break`/`continue`) MUST be consumed exactly once along every CFG path (`E0821`).
+- `@linear record` / `@linear pub record` values (`D-62`, including values wrapped inside `enum` variants, `Result`/`Option`, tuples, `?` propagation, and loop `break`/`continue`) MUST be consumed exactly once along every CFG path (`E0821`).
 - Self-hosted Stage-3 IR emission enforces a live linear typestate gate (`UnsealedIrModule` -> `UnsealedIrModule::seal()` -> `SealedIrModule where ...` -> `finish_verified_ir`), maintaining bit-exact Stage-3 $\leftrightarrow$ Stage-4 fixed-point equivalence (`SHA-256(.ll)` and `SHA-256(.o)`).
 
 ---
@@ -97,7 +97,7 @@
 - Completed Lean 4 proof exports (`taut verify-proofs --solver lean4`) reject `sorry`, `admit`, `axiom`, `unsafe`, `implemented_by`, `native_decide`, or tampered SHA-256 fail-closed.
 
 ### D-13 · Layer-2 Ghost & Layer-3 Dependent Proof Isolation (0-Byte Runtime Erasure)
-- Layer-2 ghost primitives (`GhostSeq`, `GhostMap`, `GhostSet`, `GhostMultiset`, `ghost linear record`, `assert P by { ... }`, `reveal(...)`, bounded/unbounded quantifiers) enforce strict ghost non-interference (`E0703`), scoped `reveal(...)`, and `@verify.opaque` isolation.
+- Layer-2 ghost primitives (`GhostSeq`, `GhostMap`, `GhostSet`, `GhostMultiset`, `@linear pub ghost record`, `assert P by { ... }`, `reveal(...)`, bounded/unbounded quantifiers) enforce strict ghost non-interference (`E0703`), scoped `reveal(...)`, and `@verify.opaque` isolation.
 - Layer-3 dependent proofs (`proof fn`, `proof { ... }`, `by { ... }` LCF tactics, `@proof.inductive` with strict positivity and auto `<Name>.rec`, universe-polymorphic `Type[u]`, Iris-style concurrent separation logic `E0754`–`E0758`) strictly require `import std.proof` (`E0750`), re-check every tactic output through `taut-prove::dep_kernel`, and erase to **0 bytes / 0 symbols** in every runtime backend.
 
 ### D-14 · Pre-`O2` & Post-`O2` LLVM Translation Validation
@@ -708,6 +708,31 @@
 - **64-Bit Freestanding Bare-Metal Targets (`targets/{riscv64,aarch64,x86_64}-freestanding.json`, `crates/taut-{llvm,kova}/`)**:
   - Registers canonical 64-bit ELF64 freestanding targets (`riscv64-freestanding` / `riscv64-unknown-none-elf`, `aarch64-freestanding` / `aarch64-unknown-none-elf`, `x86_64-freestanding` / `x86_64-unknown-none-elf` with `-mno-red-zone`) across `taut check --target`, LLVM AOT, and Kova AOT.
   - Prunes unreachable imported `std/` helpers during `--lib obj --no-runtime` builds so `@mem.no_heap` freestanding kernel objects emit valid ELF64 relocatables (`EM_RISCV`, `EM_AARCH64`, `EM_X86_64`) with zero undefined `_taut_*` or libc runtime symbols.
+
+### D-62 · `@linear` Declaration Attribute on `record` (Removing Contextual `linear record`)
+- **Single Canonical Linear Record Syntax (`crates/taut-syntax/src/{lang_inventory,parser/items,fmt}.rs`)**:
+  - `@linear` is the sole declaration form for linear typestate records (`@linear pub record`, `@linear record`, `@linear pub ghost record`, `@linear ghost record`), unifying linear records under the core attribute grammar alongside `@distinct` (`D-54`) and `@must_use`.
+  - `"linear"` is removed from `CONTEXTUAL_KEYWORDS`; legacy `linear record` / `ghost linear record` declarations and `@linear` on non-`record` items fail parsing immediately with a migration diagnostic, while `linear` remains a plain ordinary identifier everywhere.
+
+### D-63 · Default Package-Private `pub record` Fields with Opt-In `pub` Field Visibility
+- **Encapsulation by Default (`crates/taut-syntax/src/{ast,parser/items}.rs`, `crates/taut-verify/src/{checker/,pkg_meta,db}.rs`)**:
+  - `record` fields default to package-private (`FieldDecl { is_pub: false }`). External cross-package field access requires explicit `pub <field> <Type>` opt-in on each exported DTO field (`pub record Point { pub x Int, pub y Int }`).
+  - Within the defining package (including sibling package files, same-package tests, and single-file programs), all fields remain directly readable, writable, constructible, and destructurable.
+  - Across package boundaries, reading (`r.field`), mutating (`r.field = ...` / nested field assignment / `inout r.field`), constructing via record literal (`Pkg.Rec { ... }`, including omitted defaulted private fields and `const` initializers), or pattern-destructuring (`Pattern::Record`) any non-`pub` field fails closed with **`E0235`**, statically preventing external forgery of capability tokens and resource handles (`File`, `TcpStream`, `HttpStream`, `ScratchArena`, `AllocScope`, `Span`, `MutSpan`, `LinearTaskScope`, `WritableCodeMem`, `MappedFile`).
+  - `VERIFY_CACHE_VERSION` (`v51`), `FN_VERIFY_CACHE_VERSION` (`v40`), and `ExportedFieldMeta.is_pub` track field visibility across incremental caches and `.tautmeta` digests.
+
+### D-64 · Auto-Synthesized `T.try_from(v Base) Option[T]` on `@distinct ... where` Types
+- **Zero-Boilerplate Checked Boundary Construction (`crates/taut-syntax/src/{derive,comptime/expand}.rs`)**:
+  - Every `@distinct` type alias carrying a `where` refinement predicate (`@distinct pub type Port = Int where self >= 1 && self <= 65535`) automatically synthesizes `pub pure fn try_from(v Base) Option[T]` (respecting alias visibility and explicit user `try_from` overrides) during `expand_program()`, checking the `where` predicate at runtime and returning `Some(T.from(v))` or `None` with L0/L1-verified zero-panic safety.
+
+### D-67 · Canonical Declaration Modifier Order in `taut fmt` & Wired `@verify.pin` Reachability Gate (`DEF-86b`) + Lean 4 Soundness (`DEF-83`, `DEF-89`)
+- **Canonical Modifier Order (`crates/taut-syntax/src/fmt.rs`)**:
+  - `taut fmt` enforces a single idempotent declaration modifier order: `@attrs... -> pub / pub(pkg) -> [extern "C"] -> [ghost | proof] -> [pure | async | comptime | unsafe] -> decl`.
+- **Fail-Closed `@verify.pin` Runtime Reachability Gate (`crates/taut-verify/src/{pins,checker/mod}.rs`, `crates/taut-cli/src/cli/check.rs`)**:
+  - Both `taut check` (`E0762`) and `taut verify-proofs --pins` (`PIN UNWIRED`) compute runtime call-graph reachability from entrypoints (`main`, `@ffi.export`, `@codegen.used`, `@gpu.kernel`, plus `pub` items in library mode unless `--strict-wired` is passed), deliberately excluding `@test`, `ghost`, and `assert`-only references, and fail closed whenever a `@verify.pin` function has 0 reachable runtime call sites.
+- **Lean 4 Unsigned Logical Right-Shift (`DEF-83`) & Transitive Pure-Callee Synthesis (`DEF-89`) (`crates/taut-prove/src/lean4/`)**:
+  - Right-shift `>>` on unsigned integer types (`UInt8`, `UInt16`, `UInt32`, `UInt64`, `USize`, `Byte`) emits logical `tautUshr` (`BitVec.ushiftRight`), preserving signed arithmetic `tautShr` (`BitVec.sshiftRight`) for signed integer types.
+  - `synth.rs` + `synth_transitive.rs` support transitive pure-callee unfolding (`dsimp only [caller, callee, ...]`) and verified `taut_obl_<callee>_ensures_k` lemma reuse so pure verified wrappers discharge with `0 sorry`.
 
 
 

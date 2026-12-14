@@ -9,13 +9,13 @@ import std.encoding.json
 import std.net.http
 
 pub record RouteParam {
-    name  Text
-    value Text
+    pub name  Text
+    pub value Text
 }
 
 pub record RouteMatch {
-    matched Bool
-    params  List[RouteParam]
+    pub matched Bool
+    pub params  List[RouteParam]
 }
 
 pub record RadixEdge {
@@ -42,9 +42,9 @@ pub record RadixRouter {
 }
 
 pub record RadixLookup {
-    route_idx        Int
-    matched_other_m  Bool
-    params           List[RouteParam]
+    pub route_idx        Int
+    pub matched_other_m  Bool
+    pub params           List[RouteParam]
 }
 
 pure fn empty_radix_node() RadixNode {
@@ -235,8 +235,8 @@ pub pure fn match_route_pattern(pattern Text, path Text) RouteMatch {
 }
 
 pub record Context {
-    req    http.HttpRequest
-    params List[RouteParam]
+    pub req    http.HttpRequest
+    pub params List[RouteParam]
 }
 
 pure fn parse_signed_int_opt(s Text) Option[Int] {

@@ -528,10 +528,10 @@ pub pure fn euf_rup_bad_{k}(x Int, y Int, p Bool, q Bool, r Bool) Int
         ),
         (
             "linear_single_use",
-            r#"pub linear record Tok { id Int }
+            r#"@linear pub record Tok { id Int }
                impl Tok { pub fn consume(self) Int { self.id } }
                pub fn ok(b Bool) Int { let t = Tok { id = 1 }; if b { t.consume() } else { t.consume() } }"#,
-            r#"pub linear record Tok { id Int }
+            r#"@linear pub record Tok { id Int }
                impl Tok { pub fn consume(self) Int { self.id } }
                pub fn bad(b Bool) Bool { let t = Tok { id = 1 }; b && (t.consume() > 0) }"#,
         ),
@@ -1054,7 +1054,7 @@ pub pure fn partial_div() Int ensures result < 0 {
     // Matrix Slice 4: `linear record` × 5 Control-Flow Constructs
     // -------------------------------------------------------------------------
     let lin_header = r#"
-pub linear record Lease { id Int }
+@linear pub record Lease { id Int }
 impl Lease {
     pub fn release(self) Int { self.id }
 }

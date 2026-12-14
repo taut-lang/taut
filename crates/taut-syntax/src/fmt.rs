@@ -77,6 +77,226 @@ fn normalize_header_line(trimmed: &str) -> String {
     out
 }
 
+/// Scans an inline `@attr` or `@domain.attr(...)` at the start of `s`, returning `(attr_slice, rest)`.
+fn take_leading_inline_attr(s: &str) -> Option<(&str, &str)> {
+    let bytes = s.as_bytes();
+    if bytes.first().copied() != Some(b'@') {
+        return None;
+    }
+    let mut i = 1usize;
+    while i < bytes.len()
+        && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'.')
+    {
+        i += 1;
+    }
+    if i == 1 {
+        return None;
+    }
+    if i < bytes.len() && bytes[i] == b'(' {
+        let mut depth = 0usize;
+        let mut in_str = false;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if in_str {
+                if b == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                    continue;
+                }
+                if b == b'"' {
+                    in_str = false;
+                }
+            } else if b == b'"' {
+                in_str = true;
+            } else if b == b'(' {
+                depth += 1;
+            } else if b == b')' {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    i += 1;
+                    break;
+                }
+            }
+            i += 1;
+        }
+        if depth != 0 {
+            return None;
+        }
+    }
+    // Must be followed by whitespace (another modifier or decl keyword on the same line).
+    if i >= bytes.len() || !matches!(bytes[i], b' ' | b'\t') {
+        return None;
+    }
+    Some((&s[..i], s[i..].trim_start()))
+}
+
+fn take_leading_word(s: &str) -> Option<(&str, &str)> {
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+        i += 1;
+    }
+    if i == 0 {
+        return None;
+    }
+    let word = &s[..i];
+    if word == "pub" && s[i..].starts_with("(pkg)") {
+        let end = i + 5;
+        if end < bytes.len() && matches!(bytes[end], b' ' | b'\t') {
+            return Some((&s[..end], s[end..].trim_start()));
+        }
+        return None;
+    }
+    if i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+        return Some((word, s[i..].trim_start()));
+    }
+    None
+}
+
+fn is_decl_head(s: &str, has_extern: bool) -> bool {
+    s.starts_with("fn ")
+        || s.starts_with("fn[")
+        || s.starts_with("fn(")
+        || s.starts_with("record ")
+        || s.starts_with("enum ")
+        || s.starts_with("union ")
+        || s.starts_with("trait ")
+        || s.starts_with("type ")
+        || s.starts_with("const ")
+        || s.starts_with("var ")
+        || s.starts_with("static ")
+        || s.starts_with("macro ")
+        || s.starts_with("attr ")
+        || s.starts_with("import ")
+        || (has_extern && s.starts_with('{'))
+}
+
+/// Enforces `D-67` canonical declaration modifier order on single-line declaration headers:
+/// `@attrs... -> pub / pub(pkg) -> [extern "C"] -> [ghost | proof] -> [pure | async | comptime | unsafe] -> decl`.
+fn normalize_decl_modifier_order(trimmed: &str) -> String {
+    let (code_part, comment_part) = split_line_comment(trimmed);
+    let code = code_part.trim();
+    if code.is_empty()
+        || code.starts_with("//")
+        || code.starts_with("/*")
+        || code.starts_with("\"\"\"")
+    {
+        return trimmed.to_string();
+    }
+
+    let mut cur = code;
+    let mut attrs: Vec<&str> = Vec::new();
+    let mut vis: Option<&str> = None;
+    let mut extern_mod: Option<String> = None;
+    let mut tier: Option<&str> = None;
+    let mut has_pure = false;
+    let mut has_async = false;
+    let mut has_comptime = false;
+    let mut has_unsafe = false;
+    let mut mod_count = 0usize;
+
+    loop {
+        if let Some((attr_tok, rest)) = take_leading_inline_attr(cur) {
+            attrs.push(attr_tok);
+            cur = rest;
+            mod_count += 1;
+            continue;
+        }
+        let Some((word, rest)) = take_leading_word(cur) else {
+            break;
+        };
+        match word {
+            "pub" | "pub(pkg)" if vis.is_none() => {
+                vis = Some(word);
+                cur = rest;
+                mod_count += 1;
+            }
+            "extern" if extern_mod.is_none() => {
+                // Capture optional ABI string literal (`extern "C"`).
+                if let Some(after_q) = rest.strip_prefix('"') {
+                    if let Some(end_q) = after_q.find('"') {
+                        let abi_lit = &rest[..end_q + 2];
+                        let after_abi = &rest[end_q + 2..];
+                        if after_abi.is_empty() || after_abi.starts_with(' ') || after_abi.starts_with('\t') {
+                            extern_mod = Some(format!("extern {}", abi_lit));
+                            cur = after_abi.trim_start();
+                            mod_count += 1;
+                            continue;
+                        }
+                    }
+                    break;
+                } else {
+                    extern_mod = Some("extern".to_string());
+                    cur = rest;
+                    mod_count += 1;
+                }
+            }
+            "ghost" | "proof" if tier.is_none() => {
+                tier = Some(word);
+                cur = rest;
+                mod_count += 1;
+            }
+            "pure" if !has_pure => {
+                has_pure = true;
+                cur = rest;
+                mod_count += 1;
+            }
+            "async" if !has_async => {
+                has_async = true;
+                cur = rest;
+                mod_count += 1;
+            }
+            "comptime" if !has_comptime => {
+                has_comptime = true;
+                cur = rest;
+                mod_count += 1;
+            }
+            "unsafe" if !has_unsafe => {
+                has_unsafe = true;
+                cur = rest;
+                mod_count += 1;
+            }
+            _ => break,
+        }
+    }
+
+    if mod_count < 2 || !is_decl_head(cur, extern_mod.is_some()) {
+        return trimmed.to_string();
+    }
+
+    let mut parts: Vec<&str> = Vec::with_capacity(mod_count + 1);
+    parts.extend(attrs);
+    if let Some(v) = vis {
+        parts.push(v);
+    }
+    let extern_ref = extern_mod.as_deref();
+    if let Some(ex) = extern_ref {
+        parts.push(ex);
+    }
+    if let Some(t) = tier {
+        parts.push(t);
+    }
+    if has_pure {
+        parts.push("pure");
+    }
+    if has_async {
+        parts.push("async");
+    }
+    if has_comptime {
+        parts.push("comptime");
+    }
+    if has_unsafe {
+        parts.push("unsafe");
+    }
+    parts.push(cur);
+
+    let mut out = parts.join(" ");
+    if let Some(c) = comment_part {
+        out.push(' ');
+        out.push_str(c);
+    }
+    out
+}
+
 /// If `bytes[idx..]` starts a Taut byte literal (`b'a'`, `b'\''`, `b'"'`, `b'{'`, `b'\xFF'`),
 /// returns the index immediately after its closing `'`.
 fn skip_byte_lit(bytes: &[u8], idx: usize) -> Option<usize> {
@@ -180,7 +400,9 @@ fn collapse_spaces_outside_strings(s: &str) -> String {
 fn starts_clause_bearing_header(trimmed: &str) -> bool {
     let mut s = trimmed;
     loop {
-        if let Some(rest) = s.strip_prefix("pub(pkg) ") {
+        if let Some((_, rest)) = take_leading_inline_attr(s) {
+            s = rest;
+        } else if let Some(rest) = s.strip_prefix("pub(pkg) ") {
             s = rest.trim_start();
         } else if let Some(rest) = s.strip_prefix("pub ") {
             s = rest.trim_start();
@@ -192,10 +414,17 @@ fn starts_clause_bearing_header(trimmed: &str) -> bool {
             s = rest.trim_start();
         } else if let Some(rest) = s.strip_prefix("unsafe ") {
             s = rest.trim_start();
-        } else if let Some(rest) = s.strip_prefix("linear ") {
+        } else if let Some(rest) = s.strip_prefix("ghost ") {
+            s = rest.trim_start();
+        } else if let Some(rest) = s.strip_prefix("proof ") {
             s = rest.trim_start();
         } else if let Some(rest) = s.strip_prefix("extern ") {
             s = rest.trim_start();
+            if let Some(after_q) = s.strip_prefix('"') {
+                if let Some(end_q) = after_q.find('"') {
+                    s = after_q[end_q + 1..].trim_start();
+                }
+            }
         } else {
             break;
         }
@@ -1071,7 +1300,9 @@ pub fn format_taut_source(src: &str) -> String {
         prev_blank = false;
 
         let logical_lines: Vec<String> = if block_comment_depth == 0 {
-            let norm = normalize_space_before_lbrace(&normalize_header_line(trimmed));
+            let norm = normalize_space_before_lbrace(&normalize_decl_modifier_order(
+                &normalize_header_line(trimmed),
+            ));
             let mut expanded = Vec::new();
             for semi_line in maybe_expand_semicolon_block(&norm) {
                 let mut lc = 0usize;
@@ -1542,5 +1773,54 @@ pub fn emit_long_signature(first_register_index Int, second_register_index Int, 
         );
         crate::parse_with_file_id(&w1, 0)
             .unwrap_or_else(|e| panic!("wrapped B3 output failed to parse: {}\n{}", e, w1));
+    }
+
+    #[test]
+    fn d67_canonical_modifier_order_is_enforced_and_idempotent() {
+        let messy = r#"pure pub fn add(a Int, b Int) Int {
+    a + b
+}
+
+unsafe async pub fn io_task() Int {
+    1
+}
+
+ghost pub pure fn law_id(x Int) {
+}
+
+pure proof pub fn law_proof(x Int) {
+}
+
+extern "C" pub fn c_puts(s CStr) Int
+
+ghost pub record GhostTok {
+    pub id Int
+}
+
+pub @linear record LinearTok {
+    id Int
+}
+
+pure pub(pkg) fn pkg_helper() Int {
+    let linear = 1
+    unsafe {
+        linear
+    }
+}
+"#;
+        let once = format_taut_source(messy);
+        let twice = format_taut_source(&once);
+        assert_eq!(once, twice, "D-67 canonical modifier formatting must be strictly idempotent");
+        assert!(once.contains("pub pure fn add(a Int, b Int) Int {\n"), "got:\n{}", once);
+        assert!(once.contains("pub async unsafe fn io_task() Int {\n"), "got:\n{}", once);
+        assert!(once.contains("pub ghost pure fn law_id(x Int) {\n"), "got:\n{}", once);
+        assert!(once.contains("pub proof pure fn law_proof(x Int) {\n"), "got:\n{}", once);
+        assert!(once.contains("pub extern \"C\" fn c_puts(s CStr) Int\n"), "got:\n{}", once);
+        assert!(once.contains("pub ghost record GhostTok {\n"), "got:\n{}", once);
+        assert!(once.contains("@linear pub record LinearTok {\n"), "got:\n{}", once);
+        assert!(once.contains("pub(pkg) pure fn pkg_helper() Int {\n"), "got:\n{}", once);
+        assert!(once.contains("    let linear = 1\n    unsafe {\n"), "must not mangle local bindings/unsafe blocks:\n{}", once);
+        crate::parse_with_file_id(&once, 0)
+            .unwrap_or_else(|e| panic!("D-67 canonical formatted output failed to parse: {}\n{}", e, once));
     }
 }

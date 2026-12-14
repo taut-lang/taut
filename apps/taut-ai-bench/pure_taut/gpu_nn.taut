@@ -517,10 +517,10 @@ impl GpuModule for Q8Linear {
 
 /// Zero-Barrier Hardware Tensor-Core FP16 Linear Layer (`Y = X @ W^T (+ bias)`).
 pub record Linear {
-    weight       tensor_nn.GpuTensor
-    bias         Option[tensor_nn.GpuTensor]
-    in_features  Int
-    out_features Int
+    pub weight       tensor_nn.GpuTensor
+    pub bias         Option[tensor_nn.GpuTensor]
+    pub in_features  Int
+    pub out_features Int
 }
 
 impl Linear {

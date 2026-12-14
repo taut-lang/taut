@@ -1980,8 +1980,10 @@ impl CheckerCtx {
                 }
                 let tty = self.resolve_base_type(&raw_tty);
                 if let TypeExpr::Named { name: rname, .. } = tty {
-                    if let Some(rec) = self.records.get(&rname) {
-                        if !rec.fields.iter().any(|f| f.name == *field) {
+                    if let Some(rec) = self.records.get(&rname).cloned() {
+                        if let Some(fdecl) = rec.fields.iter().find(|f| f.name == *field) {
+                            self.check_record_field_visible(&rec, fdecl, expr.span);
+                        } else {
                             self.diagnostics.push(Diagnostic {
                                 code: "E0206".into(),
                                 message: format!("unknown field `{}` on record `{}`", field, rname),
@@ -2103,6 +2105,7 @@ impl CheckerCtx {
                         fields.iter().map(|(n, _)| n.as_str()).collect();
                     for (fname, fval) in fields {
                         if let Some(fdecl) = rec.fields.iter().find(|f| f.name == *fname) {
+                            self.check_record_field_visible(&rec, fdecl, fval.span);
                             let expected_fty = if rsubst.is_empty() {
                                 fdecl.ty.clone()
                             } else {
@@ -2160,17 +2163,21 @@ impl CheckerCtx {
                         }
                     }
                     for fdecl in &rec.fields {
-                        if fdecl.default.is_none() && !provided_names.contains(fdecl.name.as_str()) {
-                            self.diagnostics.push(Diagnostic {
-                                code: "E0204".into(),
-                                message: format!(
-                                    "missing required field `{}` in `{}` literal",
-                                    fdecl.name, rec.name
-                                ),
-                                span: expr.span,
-                                notes: vec![],
-                                counterexample: BTreeMap::new(),
-                            });
+                        if !provided_names.contains(fdecl.name.as_str()) {
+                            if fdecl.default.is_none() {
+                                self.diagnostics.push(Diagnostic {
+                                    code: "E0204".into(),
+                                    message: format!(
+                                        "missing required field `{}` in `{}` literal",
+                                        fdecl.name, rec.name
+                                    ),
+                                    span: expr.span,
+                                    notes: vec![],
+                                    counterexample: BTreeMap::new(),
+                                });
+                            } else {
+                                self.check_record_field_visible(&rec, fdecl, expr.span);
+                            }
                         }
                     }
                     self.check_record_construction(

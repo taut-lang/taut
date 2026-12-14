@@ -34,7 +34,7 @@ pub record Inventory {
     where available >= 0 && reserved >= 0
 }
 
-pub ghost linear record ReservationToken {
+@linear pub ghost record ReservationToken {
     sku Int
     qty Int
 }

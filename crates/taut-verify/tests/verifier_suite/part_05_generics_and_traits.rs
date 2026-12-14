@@ -249,7 +249,7 @@ pub fn calculate_discount(x Int) Int {
 pub attr tagged(label Text)
 
 pub record ItemVal {
-    x Int
+    pub x Int
 }
 
 pub pure fn make_item(v Int) ItemVal {

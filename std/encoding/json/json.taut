@@ -15,8 +15,8 @@ pub record JsonEntry {
 }
 
 pub record JsonError {
-    pos     types.NonNegative
-    message Text
+    pub pos     types.NonNegative
+    pub message Text
 }
 
 pub enum JsonValue {
@@ -367,7 +367,7 @@ pure fn json_write_escaped(b builder.TextBuilder, s Text) {
         let ch = byte_at(s, i)
         if ch == b'"' || ch == b'\\' || (ch >= 0 && ch < 32) {
             if i > run_start {
-                buf_push_slice(b.handle, s, run_start, i)
+                b.push_slice(s, run_start, i)
             }
             if ch == b'"' {
                 b.push("\\\"")
@@ -395,7 +395,7 @@ pure fn json_write_escaped(b builder.TextBuilder, s Text) {
             b.push(s)
         }
     } else if n > run_start {
-        buf_push_slice(b.handle, s, run_start, n)
+        b.push_slice(s, run_start, n)
     }
 }
 
@@ -412,7 +412,7 @@ pure fn json_write_value(b builder.TextBuilder, v JsonValue) {
             }
         }
         JInt(n) => {
-            text.buf_push_int(b.handle, n)
+            b.push_int(n)
         }
         JFloat(f) => {
             let s = Text.from_float(f)
@@ -517,7 +517,7 @@ pure fn json_unescape_range(raw Text, start Int, end Int) Text {
         }
         if byte_at(raw, i) == b'\\' && end - i > 1 {
             if i > run_start {
-                buf_push_slice(b.handle, raw, run_start, i)
+                b.push_slice(raw, run_start, i)
             }
             let esc = byte_at(raw, i + 1)
             if esc == 110 {
@@ -602,7 +602,7 @@ pure fn json_unescape_range(raw Text, start Int, end Int) Text {
         }
     }
     if end > run_start {
-        buf_push_slice(b.handle, raw, run_start, end)
+        b.push_slice(raw, run_start, end)
     }
     b.finish()
 }
@@ -1313,7 +1313,7 @@ impl serde.Serializer for JsonSerializer {
     }
 
     pub pure fn emit_int(inout self, v Int) {
-        text.buf_push_int(self.b.handle, v)
+        self.b.push_int(v)
     }
 
     pub pure fn emit_float(inout self, v Float) {
@@ -1335,7 +1335,7 @@ impl serde.Serializer for JsonSerializer {
         let n = v.len()
         for i in 0..n {
             if i > 0 { self.b.push_byte(44) }
-            text.buf_push_int(self.b.handle, bytes_get(v, i) as Int)
+            self.b.push_int(bytes_get(v, i) as Int)
         }
         self.b.push_byte(93)
     }

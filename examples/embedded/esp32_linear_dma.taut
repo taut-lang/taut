@@ -22,7 +22,7 @@ pub record SensorFrame {
 }
 
 @ffi.repr(C)
-pub linear record DmaToken {
+@linear pub record DmaToken {
     slot_id Int where 0 <= self && self < 8
     bytes   Int where 0 <= self && self <= 256
 }

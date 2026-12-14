@@ -15,14 +15,14 @@ import std.mem
 pub const KV_BLOCK_SIZE Int = 16
 
 pub record PagedBlockPool {
-    num_blocks          Int
-    ref_cnt             List[Int]
-    block_hash          List[Int]
-    lru_tick            List[Int]
-    clock               Int
-    cache_hits          Int
-    cache_misses        Int
-    cached_tokens_saved Int
+    pub num_blocks          Int
+    pub ref_cnt             List[Int]
+    pub block_hash          List[Int]
+    pub lru_tick            List[Int]
+    pub clock               Int
+    pub cache_hits          Int
+    pub cache_misses        Int
+    pub cached_tokens_saved Int
     where num_blocks >= 1
         && clock >= 1
         && cache_hits >= 0
@@ -31,7 +31,7 @@ pub record PagedBlockPool {
 }
 
 /// Linear typestate lease guaranteeing every acquired KV block index is explicitly released or sealed (`E0821`).
-pub linear record KvBlockLease {
+@linear pub record KvBlockLease {
     block_id Int
     where block_id >= 0
 }

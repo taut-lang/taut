@@ -93,7 +93,7 @@ extern "C" fn taut_alloc_scope_active() Int
 /// past `release(self)` (copy out or return scalars, matching `@mem.arena` semantics).
 /// Thread-local (`E0810`): bound to the entering thread's TLS bump slab.
 @thread_local
-pub linear record AllocScope {
+@linear pub record AllocScope {
     mark Int
     cap  Int
 }

@@ -12,8 +12,8 @@ import std.text as builder
 import std.encoding.json
 
 pub record VProp {
-    name  Text
-    value Text
+    pub name  Text
+    pub value Text
 }
 
 pub enum VNode {
@@ -22,18 +22,18 @@ pub enum VNode {
 }
 
 pub record VElement {
-    tag      Text
-    key      Text
-    props    List[VProp]
-    children List[VNode]
+    pub tag      Text
+    pub key      Text
+    pub props    List[VProp]
+    pub children List[VNode]
 }
 
 pub record VDomPatch {
-    op    Text   // "replace" | "set_text" | "set_prop" | "remove_prop" | "insert_child" | "remove_child" | "move_child"
-    path  Text   // Slash-separated index path, e.g. "/" or "/0/2"
-    key   Text   // Prop name or child key
-    value Text   // New text, prop value, or serialized HTML/JSON node
-    index Int    // Child index for insert/remove/move
+    pub op    Text   // "replace" | "set_text" | "set_prop" | "remove_prop" | "insert_child" | "remove_child" | "move_child"
+    pub path  Text   // Slash-separated index path, e.g. "/" or "/0/2"
+    pub key   Text   // Prop name or child key
+    pub value Text   // New text, prop value, or serialized HTML/JSON node
+    pub index Int    // Child index for insert/remove/move
 }
 
 pub record UiStateEntry {

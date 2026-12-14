@@ -189,15 +189,15 @@ pub fn swap[T](inout a T, inout b T) {
 
 /// Relative byte slice `(off, len)` inside a `ScratchArena` (stays valid across arena growth).
 pub record ArenaSlice {
-    off Int
-    len Int
+    pub off Int
+    pub len Int
 }
 
 /// High-throughput scoped linear bump allocator (pure Taut, zero extra C runtime).
 /// Linear typestate (`E0821`): MUST be freed via `release(self)`.
 /// Thread-local (`E0810`): cannot cross `thread.spawn` or `Channel[T]`.
 @thread_local
-pub linear record ScratchArena {
+@linear pub record ScratchArena {
     buf  Int
     cap  Int
     used Int
@@ -209,6 +209,12 @@ impl ScratchArena {
         let c = if cap < 64 { 64 } else { cap }
         let p = unsafe { raw_alloc(c) as Int }
         ScratchArena { buf = p, cap = c, used = 0 }
+    }
+
+    /// Returns the base address of the arena's backing buffer (for explicit `unsafe` span construction).
+    @borrow
+    pub pure fn base_addr(self) Int {
+        self.buf
     }
 
     /// 8-byte-aligned bump allocation; grows the backing buffer geometrically when needed.

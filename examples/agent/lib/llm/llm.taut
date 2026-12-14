@@ -11,29 +11,29 @@ import std.os.io
 import std.os.http
 
 pub record ToolCall {
-    call_id   Text
-    name      Text
-    arguments json.JsonValue
+    pub call_id   Text
+    pub name      Text
+    pub arguments json.JsonValue
 }
 
 pub record TokenUsage {
-    input_tokens  types.NonNegative
-    cached_tokens types.NonNegative
-    output_tokens types.NonNegative
+    pub input_tokens  types.NonNegative
+    pub cached_tokens types.NonNegative
+    pub output_tokens types.NonNegative
 }
 
 pub record LlmTurn {
-    output_items List[json.JsonValue]
-    tool_calls   List[ToolCall]
-    usage        TokenUsage
+    pub output_items List[json.JsonValue]
+    pub tool_calls   List[ToolCall]
+    pub usage        TokenUsage
 }
 
 pub record LlmRequest {
-    session_id   Text
-    instructions Text
-    input_items  List[json.JsonValue]
-    tools        json.JsonValue
-    stream       Bool
+    pub session_id   Text
+    pub instructions Text
+    pub input_items  List[json.JsonValue]
+    pub tools        json.JsonValue
+    pub stream       Bool
 }
 
 impl LlmRequest {

@@ -5,7 +5,7 @@
 
 import std.proof
 
-pub ghost linear record GhostToken {
+@linear pub ghost record GhostToken {
     id Int
 }
 

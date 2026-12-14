@@ -333,6 +333,8 @@ pub struct CheckConfig {
     pub force_serial: bool,
     pub bypass_fn_cache: bool,
     pub strict_overflow: bool,
+    /// `D-67` / `DEF-86b`: fail closed on unwired `@verify.pin` functions even in library mode (0 runtime call sites).
+    pub strict_wired: bool,
     /// Populate LSP-only `SemanticIndex` tables (`local_types`, `scopes`, `expr_end_types`,
     /// `binding_defs`, and `semantic.hir` clone). Disabled for CLI/build checks to save RAM & disk JSON.
     pub collect_semantic: bool,
@@ -351,6 +353,7 @@ impl Default for CheckConfig {
             force_serial: false,
             bypass_fn_cache: false,
             strict_overflow: false,
+            strict_wired: false,
             collect_semantic: true,
             retain_fn_mem_cache: true,
             use_meta_cache: false,
@@ -365,6 +368,7 @@ impl CheckConfig {
             force_serial: false,
             bypass_fn_cache: false,
             strict_overflow,
+            strict_wired: false,
             collect_semantic: false,
             retain_fn_mem_cache: false,
             use_meta_cache: false,
@@ -381,6 +385,7 @@ impl CheckConfig {
             force_serial: false,
             bypass_fn_cache: false,
             strict_overflow,
+            strict_wired: false,
             collect_semantic: false,
             retain_fn_mem_cache: false,
             use_meta_cache,
@@ -627,6 +632,23 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
                 });
             }
         }
+    }
+
+    // D-67 / DEF-86b: Wired `@verify.pin` reachability gate (fail closed on 0-call-site dead spec pins).
+    for unwired in crate::pins::find_unwired_verify_pins(program, cfg.strict_wired) {
+        ctx.diagnostics.push(Diagnostic {
+            code: "E0762".into(),
+            message: format!(
+                "`@verify.pin` function `{}` (pinned to `{}`) has 0 runtime call sites reachable from entrypoints",
+                unwired.fn_name, unwired.proof_ref
+            ),
+            span: unwired.span,
+            notes: vec![format!(
+                "call `{}` from a live runtime entrypoint (`main`, `@ffi.export`, `@codegen.used`, or `@gpu.kernel`) or remove dead `@verify.pin` theatre (D-67 / DEF-86b)",
+                unwired.fn_name
+            )],
+            counterexample: BTreeMap::new(),
+        });
     }
 
     let mut f64_shader_items = BTreeSet::new();
@@ -1713,6 +1735,103 @@ impl CheckerCtx {
         let ra = self.file_pkg_roots.get(file_a as usize).copied().unwrap_or(0);
         let rb = self.file_pkg_roots.get(file_b as usize).copied().unwrap_or(0);
         ra != 0 && ra == rb
+    }
+
+    /// `D-63`: Enforce default package-private visibility on `pub record` fields.
+    /// Same-package access (and single-file programs) may access all fields; cross-package
+    /// read/write/construction/destructuring of any non-`pub` field fails closed with `E0235`.
+    pub(super) fn check_record_field_visible(
+        &mut self,
+        rec: &RecordDecl,
+        fdecl: &taut_syntax::FieldDecl,
+        span: Span,
+    ) {
+        if !fdecl.is_pub && !self.same_package(self.cur_file_id, rec.span.file_id) {
+            self.diagnostics.push(Diagnostic {
+                code: "E0235".into(),
+                message: format!(
+                    "field `{}` of record `{}` is package-private; construct via a public method or mark the field `pub`",
+                    fdecl.name, rec.name
+                ),
+                span,
+                notes: vec![format!(
+                    "mark `pub {} {}` on `record {}` to allow direct cross-package access (D-63)",
+                    fdecl.name,
+                    fdecl.ty.display_name(),
+                    rec.name
+                )],
+                counterexample: BTreeMap::new(),
+            });
+        }
+    }
+
+    /// Recursively enforces `D-63` field visibility inside top-level `const` initializers.
+    pub(super) fn check_const_field_visibility(&mut self, expr: &Expr) {
+        match &expr.kind {
+            ExprKind::RecordLit { name, fields, .. } => {
+                if let Some(rec) = self.records.get(name).cloned() {
+                    let provided: BTreeSet<&str> = fields.iter().map(|(n, _)| n.as_str()).collect();
+                    for (fname, fval) in fields {
+                        if let Some(fdecl) = rec.fields.iter().find(|f| f.name == *fname) {
+                            self.check_record_field_visible(&rec, fdecl, fval.span);
+                        }
+                        self.check_const_field_visibility(fval);
+                    }
+                    for fdecl in &rec.fields {
+                        if !provided.contains(fdecl.name.as_str()) && fdecl.default.is_some() {
+                            self.check_record_field_visible(&rec, fdecl, expr.span);
+                        }
+                    }
+                } else {
+                    for (_, fval) in fields {
+                        self.check_const_field_visibility(fval);
+                    }
+                }
+            }
+            ExprKind::Field { target, field } => {
+                self.check_const_field_visibility(target);
+                let vt = BTreeMap::new();
+                let tty = self.resolve_base_type(&self.infer_expr_type(target, &vt));
+                if let TypeExpr::Named { name: rname, .. } = tty {
+                    if let Some(rec) = self.records.get(&rname).cloned() {
+                        if let Some(fdecl) = rec.fields.iter().find(|f| f.name == *field) {
+                            self.check_record_field_visible(&rec, fdecl, expr.span);
+                        }
+                    }
+                }
+            }
+            ExprKind::Call { callee, args } => {
+                self.check_const_field_visibility(callee);
+                for a in args {
+                    self.check_const_field_visibility(&a.value);
+                }
+            }
+            ExprKind::Binary { left, right, .. } => {
+                self.check_const_field_visibility(left);
+                self.check_const_field_visibility(right);
+            }
+            ExprKind::Unary { expr: inner, .. }
+            | ExprKind::Cast { expr: inner, .. }
+            | ExprKind::TryCast { expr: inner, .. }
+            | ExprKind::Try(inner) => {
+                self.check_const_field_visibility(inner);
+            }
+            ExprKind::List(elems) | ExprKind::Tuple(elems) => {
+                for e in elems {
+                    self.check_const_field_visibility(e);
+                }
+            }
+            ExprKind::If { cond, then_block, else_branch } => {
+                self.check_const_field_visibility(cond);
+                if let Some(t) = &then_block.tail {
+                    self.check_const_field_visibility(t);
+                }
+                if let Some(e) = else_branch {
+                    self.check_const_field_visibility(e);
+                }
+            }
+            _ => {}
+        }
     }
 
     fn lookup_type_def_file_id(&self, name: &str) -> Option<u32> {

@@ -586,7 +586,7 @@ pub fn main() Int {
     },
     {
         "name": "linear_exact_once",
-        "taut_src": """linear record Tok {
+        "taut_src": """@linear record Tok {
     id Int
 }
 
@@ -643,7 +643,7 @@ pub fn main() Int {
 NEGATIVE_CONFORMANCE_CASES = [
     {
         "name": "reject_linear_leak",
-        "taut_src": """linear record Tok {
+        "taut_src": """@linear record Tok {
     id Int
 }
 
@@ -664,7 +664,7 @@ pub fn main() Int {
     },
     {
         "name": "reject_linear_double_consume",
-        "taut_src": """linear record Tok {
+        "taut_src": """@linear record Tok {
     id Int
 }
 
@@ -713,7 +713,7 @@ pub pure fn bad_pos() Pos {
     },
     {
         "name": "reject_ghost_uses_linear",
-        "taut_src": """linear record Tok {
+        "taut_src": """@linear record Tok {
     id Int
 }
 

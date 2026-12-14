@@ -15,8 +15,8 @@ pub type PositiveFloat = Float where is_finite(self) && self > 0.0
 pub type UnitFloat     = Float where is_finite(self) && self >= 0.0 && self <= 1.0
 
 pub record SliceRange {
-    start NonNegative
-    end   NonNegative
+    pub start NonNegative
+    pub end   NonNegative
     where start <= end
 }
 

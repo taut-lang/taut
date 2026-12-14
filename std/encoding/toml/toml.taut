@@ -15,7 +15,7 @@ import std.encoding.serde
 
 pub record TomlDoc {
     /// Flattened dotted key -> raw value token (`"hello"`, `42`, `true`, `["a", "b"]`, etc.)
-    entries map.Map[Text, Text]
+    pub entries map.Map[Text, Text]
 }
 
 pure fn toml_strip_comment(line Text) Text {

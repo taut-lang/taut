@@ -6,9 +6,9 @@
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
-use taut_syntax::ast::{Attr, ExprKind, Item};
+use taut_syntax::ast::{Attr, Block, Expr, ExprKind, FnDecl, Item, Program, Stmt, TypeExpr};
 use taut_syntax::lexer::{lex, TokenKind};
 
 /// Parsed `@verify.pin(...)` attribute specification.
@@ -495,6 +495,452 @@ pub fn audit_lean4_proof_file(
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UnwiredPinFinding {
+    pub fn_name: String,
+    pub span: taut_syntax::Span,
+    pub proof_ref: String,
+}
+
+fn type_head_name_pins(ty: &TypeExpr) -> String {
+    match ty {
+        TypeExpr::Named { name, .. } => name.clone(),
+        _ => ty.display_name(),
+    }
+}
+
+fn has_runtime_entrypoint_attr(attrs: &[Attr]) -> bool {
+    attrs.iter().any(|a| {
+        matches!(
+            a.name.as_str(),
+            "ffi.export"
+                | "codegen.used"
+                | "gpu.kernel"
+                | "web.get"
+                | "web.post"
+                | "web.put"
+                | "web.delete"
+                | "web.patch"
+                | "web.route"
+                | "web.ws"
+        )
+    })
+}
+
+fn collect_runtime_calls_expr(
+    expr: &Expr,
+    known_fns: &BTreeSet<String>,
+    known_methods: &BTreeSet<String>,
+    out_edges: &mut BTreeSet<String>,
+) {
+    match &expr.kind {
+        ExprKind::Call { callee, args } => {
+            collect_callee_targets(callee, known_fns, known_methods, out_edges);
+            for a in args {
+                collect_runtime_calls_expr(&a.value, known_fns, known_methods, out_edges);
+            }
+        }
+        ExprKind::Ident(name) => {
+            if known_fns.contains(name) {
+                out_edges.insert(name.clone());
+            }
+        }
+        ExprKind::Field { target, field } => {
+            if let ExprKind::Ident(t) = &target.kind {
+                let qual_dot = format!("{}.{}", t, field);
+                let qual_col = format!("{}::{}", t, field);
+                if known_fns.contains(&qual_dot) {
+                    out_edges.insert(qual_dot);
+                }
+                if known_fns.contains(&qual_col) {
+                    out_edges.insert(qual_col);
+                }
+            }
+            collect_runtime_calls_expr(target, known_fns, known_methods, out_edges);
+        }
+        ExprKind::GenericInst { expr: inner, .. } => {
+            collect_runtime_calls_expr(inner, known_fns, known_methods, out_edges);
+        }
+        ExprKind::Binary { left, right, .. } => {
+            collect_runtime_calls_expr(left, known_fns, known_methods, out_edges);
+            collect_runtime_calls_expr(right, known_fns, known_methods, out_edges);
+        }
+        ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Cast { expr: inner, .. }
+        | ExprKind::TryCast { expr: inner, .. }
+        | ExprKind::Try(inner)
+        | ExprKind::Await(inner)
+        | ExprKind::Old(inner)
+        | ExprKind::TupleIndex { target: inner, .. } => {
+            collect_runtime_calls_expr(inner, known_fns, known_methods, out_edges);
+        }
+        ExprKind::Index { target, index } => {
+            collect_runtime_calls_expr(target, known_fns, known_methods, out_edges);
+            collect_runtime_calls_expr(index, known_fns, known_methods, out_edges);
+        }
+        ExprKind::List(xs) | ExprKind::Tuple(xs) => {
+            for e in xs {
+                collect_runtime_calls_expr(e, known_fns, known_methods, out_edges);
+            }
+        }
+        ExprKind::ArrayRepeat { value, .. } => {
+            collect_runtime_calls_expr(value, known_fns, known_methods, out_edges);
+        }
+        ExprKind::RecordLit { fields, .. } => {
+            for (_, v) in fields {
+                collect_runtime_calls_expr(v, known_fns, known_methods, out_edges);
+            }
+        }
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            collect_runtime_calls_expr(base, known_fns, known_methods, out_edges);
+            for (_, v) in fields {
+                collect_runtime_calls_expr(v, known_fns, known_methods, out_edges);
+            }
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            collect_runtime_calls_expr(cond, known_fns, known_methods, out_edges);
+            collect_runtime_calls_block(then_block, known_fns, known_methods, out_edges);
+            if let Some(eb) = else_branch {
+                collect_runtime_calls_expr(eb, known_fns, known_methods, out_edges);
+            }
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            collect_runtime_calls_expr(scrutinee, known_fns, known_methods, out_edges);
+            for arm in arms {
+                if let Some(g) = &arm.guard {
+                    collect_runtime_calls_expr(g, known_fns, known_methods, out_edges);
+                }
+                collect_runtime_calls_expr(&arm.body, known_fns, known_methods, out_edges);
+            }
+        }
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
+            collect_runtime_calls_block(b, known_fns, known_methods, out_edges);
+        }
+        ExprKind::Lambda { body, .. } => {
+            collect_runtime_calls_expr(body, known_fns, known_methods, out_edges);
+        }
+        ExprKind::Range { start, end } => {
+            collect_runtime_calls_expr(start, known_fns, known_methods, out_edges);
+            collect_runtime_calls_expr(end, known_fns, known_methods, out_edges);
+        }
+        _ => {}
+    }
+}
+
+fn collect_callee_targets(
+    callee: &Expr,
+    known_fns: &BTreeSet<String>,
+    known_methods: &BTreeSet<String>,
+    out_edges: &mut BTreeSet<String>,
+) {
+    match &callee.kind {
+        ExprKind::Ident(name) => {
+            out_edges.insert(name.clone());
+            if let Some(short) = name.rsplit('.').next() {
+                if short != name {
+                    out_edges.insert(short.to_string());
+                }
+            }
+        }
+        ExprKind::GenericInst { expr: inner, .. } => {
+            collect_callee_targets(inner, known_fns, known_methods, out_edges);
+        }
+        ExprKind::Field { target, field } => {
+            if let ExprKind::Ident(t) = &target.kind {
+                out_edges.insert(format!("{}::{}", t, field));
+                out_edges.insert(format!("{}.{}", t, field));
+            } else if let ExprKind::GenericInst { expr: inner, .. } = &target.kind {
+                if let ExprKind::Ident(t) = &inner.kind {
+                    out_edges.insert(format!("{}::{}", t, field));
+                }
+            }
+            if known_methods.contains(field) || known_fns.contains(field) {
+                out_edges.insert(field.clone());
+            }
+            collect_runtime_calls_expr(target, known_fns, known_methods, out_edges);
+        }
+        _ => {
+            collect_runtime_calls_expr(callee, known_fns, known_methods, out_edges);
+        }
+    }
+}
+
+fn collect_runtime_calls_block(
+    block: &Block,
+    known_fns: &BTreeSet<String>,
+    known_methods: &BTreeSet<String>,
+    out_edges: &mut BTreeSet<String>,
+) {
+    for stmt in &block.stmts {
+        match stmt {
+            Stmt::Let { value, .. } => {
+                collect_runtime_calls_expr(value, known_fns, known_methods, out_edges);
+            }
+            Stmt::LetTuple { value, .. } => {
+                collect_runtime_calls_expr(value, known_fns, known_methods, out_edges);
+            }
+            Stmt::Assign { target, value, .. } => {
+                collect_runtime_calls_expr(target, known_fns, known_methods, out_edges);
+                collect_runtime_calls_expr(value, known_fns, known_methods, out_edges);
+            }
+            Stmt::Expr { expr, .. } => {
+                collect_runtime_calls_expr(expr, known_fns, known_methods, out_edges);
+            }
+            Stmt::Return { value: Some(v), .. } => {
+                collect_runtime_calls_expr(v, known_fns, known_methods, out_edges);
+            }
+            Stmt::Break { value: Some(v), .. } => {
+                collect_runtime_calls_expr(v, known_fns, known_methods, out_edges);
+            }
+            Stmt::While { cond, body, .. } => {
+                collect_runtime_calls_expr(cond, known_fns, known_methods, out_edges);
+                collect_runtime_calls_block(body, known_fns, known_methods, out_edges);
+            }
+            Stmt::For { iter, step, body, .. } => {
+                collect_runtime_calls_expr(iter, known_fns, known_methods, out_edges);
+                if let Some(st) = step {
+                    collect_runtime_calls_expr(st, known_fns, known_methods, out_edges);
+                }
+                collect_runtime_calls_block(body, known_fns, known_methods, out_edges);
+            }
+            Stmt::Defer { body, .. } | Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } => {
+                collect_runtime_calls_block(body, known_fns, known_methods, out_edges);
+            }
+            // Deliberately ignore `Stmt::Ghost` and `Stmt::Assert` — ghost/spec-only references
+            // are NOT runtime call sites and must never satisfy `@verify.pin` reachability!
+            Stmt::Ghost { .. } | Stmt::Assert { .. } | Stmt::Return { value: None, .. } | Stmt::Break { value: None, .. } | Stmt::Continue { .. } => {}
+        }
+    }
+    if let Some(tail) = &block.tail {
+        collect_runtime_calls_expr(tail, known_fns, known_methods, out_edges);
+    }
+}
+
+fn is_std_file(program: &Program, fid: u32) -> bool {
+    if fid == 0 {
+        return false;
+    }
+    program
+        .source_files
+        .get(fid as usize)
+        .is_some_and(|p| p.starts_with("std/") || p.contains("/std/") || p.starts_with("std\\") || p.contains("\\std\\"))
+}
+
+/// Computes runtime call-graph reachability from entrypoints (`main`, `@ffi.export`,
+/// `@codegen.used`, `@gpu.kernel`, plus `pub` items in library mode unless `strict_wired`)
+/// and returns every non-`std/`, non-`ghost`, non-`@test` `@verify.pin` function/method
+/// with 0 reachable runtime call sites (`D-67` / `DEF-86b`).
+pub fn find_unwired_verify_pins(program: &Program, strict_wired: bool) -> Vec<UnwiredPinFinding> {
+    struct NodeInfo {
+        key: String,
+        short_name: String,
+        is_method: bool,
+        is_pub: bool,
+        is_entrypoint_attr: bool,
+        is_std: bool,
+        is_test: bool,
+        is_ghost: bool,
+        pin_ref: Option<(String, taut_syntax::Span)>,
+    }
+
+    let mut nodes: Vec<NodeInfo> = Vec::new();
+    let mut known_fns: BTreeSet<String> = BTreeSet::new();
+    let mut known_methods: BTreeSet<String> = BTreeSet::new();
+    let mut bodies: BTreeMap<String, &FnDecl> = BTreeMap::new();
+    let mut has_main = false;
+
+    for item in &program.items {
+        match item {
+            Item::Fn(f) => {
+                let fid = f.span.file_id;
+                let std_f = is_std_file(program, fid);
+                let short = f.name.rsplit('.').next().unwrap_or(f.name.as_str()).to_string();
+                if !std_f && !f.is_test && !f.is_ghost && (f.name == "main" || short == "main") {
+                    has_main = true;
+                }
+                let pin_ref = f
+                    .attrs
+                    .iter()
+                    .find(|a| a.name == "verify.pin")
+                    .map(|a| {
+                        let r = parse_verify_pin_attr(a)
+                            .map(|s| s.proof_ref)
+                            .unwrap_or_else(|_| "pinned".into());
+                        (r, a.span)
+                    });
+                known_fns.insert(f.name.clone());
+                known_fns.insert(short.clone());
+                bodies.insert(f.name.clone(), f);
+                nodes.push(NodeInfo {
+                    key: f.name.clone(),
+                    short_name: short,
+                    is_method: false,
+                    is_pub: f.is_pub,
+                    is_entrypoint_attr: has_runtime_entrypoint_attr(&f.attrs),
+                    is_std: std_f,
+                    is_test: f.is_test,
+                    is_ghost: f.is_ghost,
+                    pin_ref,
+                });
+            }
+            Item::Impl(imp) => {
+                let tname = type_head_name_pins(&imp.target_ty);
+                let tshort = tname.rsplit('.').next().unwrap_or(tname.as_str());
+                for m in &imp.methods {
+                    let fid = m.span.file_id;
+                    let std_f = is_std_file(program, fid);
+                    let key = format!("{}::{}", tname, m.name);
+                    let pin_ref = m
+                        .attrs
+                        .iter()
+                        .find(|a| a.name == "verify.pin")
+                        .map(|a| {
+                            let r = parse_verify_pin_attr(a)
+                                .map(|s| s.proof_ref)
+                                .unwrap_or_else(|_| "pinned".into());
+                            (r, a.span)
+                        });
+                    known_fns.insert(key.clone());
+                    known_fns.insert(format!("{}::{}", tshort, m.name));
+                    known_methods.insert(m.name.clone());
+                    bodies.insert(key.clone(), m);
+                    nodes.push(NodeInfo {
+                        key,
+                        short_name: m.name.clone(),
+                        is_method: true,
+                        is_pub: m.is_pub,
+                        is_entrypoint_attr: has_runtime_entrypoint_attr(&m.attrs),
+                        is_std: std_f,
+                        is_test: m.is_test,
+                        is_ghost: m.is_ghost,
+                        pin_ref,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let has_any_user_pin = nodes
+        .iter()
+        .any(|n| !n.is_std && !n.is_test && !n.is_ghost && n.pin_ref.is_some());
+    if !has_any_user_pin {
+        return Vec::new();
+    }
+
+    // Build alias map from short / qualified names to canonical node keys.
+    let mut name_to_keys: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for n in &nodes {
+        if n.is_test || n.is_ghost {
+            continue;
+        }
+        name_to_keys.entry(n.key.clone()).or_default().push(n.key.clone());
+        name_to_keys
+            .entry(n.short_name.clone())
+            .or_default()
+            .push(n.key.clone());
+        if n.is_method {
+            if let Some((ty_part, m_part)) = n.key.split_once("::") {
+                let tshort = ty_part.rsplit('.').next().unwrap_or(ty_part);
+                name_to_keys
+                    .entry(format!("{}::{}", tshort, m_part))
+                    .or_default()
+                    .push(n.key.clone());
+            }
+        }
+    }
+
+    // Build directed runtime call graph.
+    let mut adj: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for n in &nodes {
+        if n.is_test || n.is_ghost {
+            continue;
+        }
+        if let Some(fdecl) = bodies.get(&n.key) {
+            let mut raw_edges = BTreeSet::new();
+            collect_runtime_calls_block(&fdecl.body, &known_fns, &known_methods, &mut raw_edges);
+            let entry = adj.entry(n.key.clone()).or_default();
+            for target_sym in raw_edges {
+                if let Some(ks) = name_to_keys.get(&target_sym) {
+                    for k in ks {
+                        entry.insert(k.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    // Also include top-level runtime `const` / `static var` initializers as edges from entrypoints.
+    let mut global_init_edges = BTreeSet::new();
+    for item in &program.items {
+        if let Item::Const(c) = item
+            && !is_std_file(program, c.span.file_id)
+        {
+            collect_runtime_calls_expr(&c.value, &known_fns, &known_methods, &mut global_init_edges);
+        }
+    }
+
+    // Seed BFS from runtime entrypoints:
+    // - Binary mode (`has_main`) or `--strict-wired`: `main`, `@ffi.export`, `@codegen.used`, `@gpu.kernel`
+    // - Library mode (`!has_main && !strict_wired`): above PLUS `pub` functions/methods
+    let binary_or_strict = has_main || strict_wired;
+    let mut reachable: BTreeSet<String> = BTreeSet::new();
+    let mut queue: VecDeque<String> = VecDeque::new();
+
+    for n in &nodes {
+        if n.is_std || n.is_test || n.is_ghost {
+            continue;
+        }
+        let is_main_fn = !n.is_method && (n.key == "main" || n.short_name == "main");
+        let is_root = is_main_fn
+            || n.is_entrypoint_attr
+            || (!binary_or_strict && n.is_pub);
+        if is_root && reachable.insert(n.key.clone()) {
+            queue.push_back(n.key.clone());
+        }
+    }
+    for sym in global_init_edges {
+        if let Some(ks) = name_to_keys.get(&sym) {
+            for k in ks {
+                if reachable.insert(k.clone()) {
+                    queue.push_back(k.clone());
+                }
+            }
+        }
+    }
+
+    while let Some(cur) = queue.pop_front() {
+        if let Some(nexts) = adj.get(&cur) {
+            for nxt in nexts {
+                if reachable.insert(nxt.clone()) {
+                    queue.push_back(nxt.clone());
+                }
+            }
+        }
+    }
+
+    let mut findings = Vec::new();
+    for n in &nodes {
+        if n.is_std || n.is_test || n.is_ghost {
+            continue;
+        }
+        if let Some((ref proof_ref, span)) = n.pin_ref {
+            if !reachable.contains(&n.key) {
+                findings.push(UnwiredPinFinding {
+                    fn_name: n.key.clone(),
+                    span,
+                    proof_ref: proof_ref.clone(),
+                });
+            }
+        }
+    }
+    findings
+}
+
 #[derive(Debug, Clone)]
 pub struct PinsAuditOptions {
     pub pins_file: PathBuf,
@@ -503,6 +949,7 @@ pub struct PinsAuditOptions {
     pub update_pins: bool,
     pub lean_files: Vec<PathBuf>,
     pub run_lean: bool,
+    pub strict_wired: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -523,6 +970,8 @@ pub struct PinsAuditReport {
     pub verified: usize,
     pub drifted: usize,
     pub missing: usize,
+    #[serde(default)]
+    pub unwired: usize,
     pub total: usize,
     pub items: Vec<PinItemResult>,
     pub lean4_audits: Vec<Lean4FileAudit>,
@@ -600,6 +1049,7 @@ pub fn run_pins_audit(opts: &PinsAuditOptions) -> Result<PinsAuditReport, String
     let mut verified = 0usize;
     let mut drifted = 0usize;
     let mut missing = 0usize;
+    let mut unwired = 0usize;
     let mut updated_lines: Vec<String> = Vec::new();
     let mut lean_reqs: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
 
@@ -785,12 +1235,84 @@ pub fn run_pins_audit(opts: &PinsAuditOptions) -> Result<PinsAuditReport, String
         lean4_audits.push(audit);
     }
 
+    // D-67 / DEF-86b: Reachability audit for `@verify.pin` functions across scanned/manifest `.taut` files.
+    let mut all_taut_files: Vec<PathBuf> = Vec::new();
+    for sp in &opts.scan_paths {
+        let abs = if sp.is_absolute() {
+            sp.clone()
+        } else {
+            opts.root_dir.join(sp)
+        };
+        let _ = collect_taut_files(&abs, &mut all_taut_files);
+    }
+    for (fpath, _, _, _) in &manifest_entries {
+        let p = Path::new(fpath);
+        let abs = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            opts.root_dir.join(p)
+        };
+        if abs.is_file() {
+            all_taut_files.push(abs);
+        }
+    }
+    all_taut_files.sort();
+    all_taut_files.dedup();
+    if !all_taut_files.is_empty() {
+        let mut merged_items: Vec<Item> = Vec::new();
+        let mut source_files: Vec<String> = vec![String::new()];
+        for (idx, tf) in all_taut_files.iter().enumerate() {
+            let fid = (idx + 1) as u32;
+            let rel = tf
+                .strip_prefix(&opts.root_dir)
+                .unwrap_or(tf)
+                .to_string_lossy()
+                .replace('\\', "/");
+            source_files.push(rel);
+            if let Ok(src) = std::fs::read_to_string(tf) {
+                if let Ok(p) = taut_syntax::parse_with_file_id(&src, fid) {
+                    merged_items.extend(p.items);
+                }
+            }
+        }
+        let mut merged = taut_syntax::parse("").unwrap_or_else(|_| unreachable!());
+        merged.items = merged_items;
+        merged.source_files = source_files;
+        let unwired_findings = find_unwired_verify_pins(&merged, opts.strict_wired);
+        let unwired_short: BTreeSet<String> = unwired_findings
+            .iter()
+            .map(|u| {
+                u.fn_name
+                    .rsplit("::")
+                    .next()
+                    .unwrap_or(u.fn_name.as_str())
+                    .to_string()
+            })
+            .collect();
+        for uf in &unwired_findings {
+            unwired += 1;
+            errors.push(format!(
+                "PIN UNWIRED (FAIL-CLOSED): `@verify.pin` function `{}` [{}] has 0 runtime call sites reachable from entrypoints (D-67 / DEF-86b)",
+                uf.fn_name, uf.proof_ref
+            ));
+        }
+        if !unwired_short.is_empty() {
+            for it in &mut items {
+                if unwired_short.contains(&it.fn_name) && it.status == "verified" {
+                    it.status = "unwired".into();
+                    verified = verified.saturating_sub(1);
+                }
+            }
+        }
+    }
+
     Ok(PinsAuditReport {
         ok: errors.is_empty(),
         updated: opts.update_pins,
         verified,
         drifted,
         missing,
+        unwired,
         total: manifest_entries.len(),
         items,
         lean4_audits,
@@ -835,6 +1357,7 @@ pub fn render_verify_proofs_d53_json(
                 "verified": p.verified,
                 "drifted": p.drifted,
                 "missing": p.missing,
+                "unwired": p.unwired,
                 "total": p.total,
                 "items": p.items,
             })),
@@ -892,5 +1415,59 @@ mod tests {
         let rep_bad = audit_lean4_proof_file(&bad_file, &["broken".into()], false);
         assert!(!rep_bad.ok && rep_bad.errors.iter().any(|e| e.contains("sorry")));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn d67_wired_verify_pin_passes_and_dead_unwired_pin_fails_closed() {
+        // 1. Positive: `@verify.pin` called transitively from `main` passes!
+        let wired_src = r#"
+@verify.pin("proofs/Spec.lean#add_ok")
+pub pure fn core_add(x Int) Int { x + 1 }
+
+fn helper(x Int) Int { core_add(x) }
+
+pub fn main() Int { helper(41) }
+"#;
+        let wired_prog = taut_syntax::parse(wired_src).unwrap();
+        let uw_ok = find_unwired_verify_pins(&wired_prog, false);
+        assert!(uw_ok.is_empty(), "wired @verify.pin must pass, got {:?}", uw_ok);
+
+        // 2. Negative: dead `@verify.pin` in binary (`main` never calls it, even if `@test` or `ghost` calls it!)
+        let dead_src = r#"
+@verify.pin("proofs/Spec.lean#dead_thm")
+pub pure fn dead_spec(x Int) Int { x + 1 }
+
+@test
+fn test_dead() {
+    discard dead_spec(1)
+}
+
+pub fn main() Int {
+    ghost {
+        let _g = dead_spec(2)
+    }
+    0
+}
+"#;
+        let dead_prog = taut_syntax::parse(dead_src).unwrap();
+        let uw_bad = find_unwired_verify_pins(&dead_prog, false);
+        assert_eq!(uw_bad.len(), 1, "dead @verify.pin must be caught fail-closed: {:?}", uw_bad);
+        assert_eq!(uw_bad[0].fn_name, "dead_spec");
+
+        // 3. Library mode vs `--strict-wired`: `pub fn` passes in library mode, fails under `strict_wired`,
+        //    while private dead `@verify.pin` ALWAYS fails closed!
+        let lib_src = r#"
+@verify.pin("proofs/Spec.lean#pub_api")
+pub pure fn api_fn(x Int) Int { x + 1 }
+
+@verify.pin("proofs/Spec.lean#priv_dead")
+pure fn priv_dead(x Int) Int { x + 2 }
+"#;
+        let lib_prog = taut_syntax::parse(lib_src).unwrap();
+        let uw_lib = find_unwired_verify_pins(&lib_prog, false);
+        assert_eq!(uw_lib.len(), 1);
+        assert_eq!(uw_lib[0].fn_name, "priv_dead");
+        let uw_strict = find_unwired_verify_pins(&lib_prog, true);
+        assert_eq!(uw_strict.len(), 2);
     }
 }

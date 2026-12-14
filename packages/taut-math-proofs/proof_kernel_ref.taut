@@ -26,8 +26,8 @@ pub pure fn check_farkas_1var_unsat(
 // Elementary non-negative scaling & distributivity lemmas so Farkas soundness reduces to
 // pure linear integer arithmetic (100% deterministic across all Z3 versions 4.8–4.15+).
 pub ghost pure fn lemma_mul_le_nonneg(lam Int, lhs Int, rhs Int)
-requires lam >= 0 && lhs <= rhs
-ensures lam * lhs <= lam * rhs
+    requires lam >= 0 && lhs <= rhs
+    ensures lam * lhs <= lam * rhs
 {
     assert {
         lam * (rhs - lhs) >= 0
@@ -35,7 +35,7 @@ ensures lam * lhs <= lam * rhs
 }
 
 pub ghost pure fn lemma_scale_linear2(l Int, a Int, c Int, x Int, y Int)
-ensures l * (a * x + c * y) == (l * a) * x + (l * c) * y
+    ensures l * (a * x + c * y) == (l * a) * x + (l * c) * y
 {
     assert {
         l * (a * x + c * y) == (l * a) * x + (l * c) * y
@@ -43,7 +43,7 @@ ensures l * (a * x + c * y) == (l * a) * x + (l * c) * y
 }
 
 pub ghost pure fn lemma_dist_sum3(u1 Int, u2 Int, u3 Int, z Int)
-ensures (u1 + u2 + u3) * z == u1 * z + u2 * z + u3 * z
+    ensures (u1 + u2 + u3) * z == u1 * z + u2 * z + u3 * z
 {
     assert {
         (u1 + u2 + u3) * z == u1 * z + u2 * z + u3 * z
@@ -62,10 +62,10 @@ pub ghost pure fn lemma_farkas_1var_sound(
     lam2 Int,
     x Int
 )
-requires lam1 >= 0 && lam2 >= 0
-requires lam1 * a1 + lam2 * a2 == 0
-requires lam1 * b1 + lam2 * b2 < 0
-ensures !(a1 * x <= b1 && a2 * x <= b2)
+    requires lam1 >= 0 && lam2 >= 0
+    requires lam1 * a1 + lam2 * a2 == 0
+    requires lam1 * b1 + lam2 * b2 < 0
+    ensures !(a1 * x <= b1 && a2 * x <= b2)
 {
     if a1 * x <= b1 && a2 * x <= b2 {
         lemma_mul_le_nonneg(lam1, a1 * x, b1)
@@ -118,11 +118,11 @@ pub ghost pure fn lemma_farkas_2var_sound(
     x Int,
     y Int
 )
-requires l1 >= 0 && l2 >= 0 && l3 >= 0
-requires l1 * a1 + l2 * a2 + l3 * a3 == 0
-requires l1 * c1 + l2 * c2 + l3 * c3 == 0
-requires l1 * b1 + l2 * b2 + l3 * b3 < 0
-ensures !(a1 * x + c1 * y <= b1 && a2 * x + c2 * y <= b2 && a3 * x + c3 * y <= b3)
+    requires l1 >= 0 && l2 >= 0 && l3 >= 0
+    requires l1 * a1 + l2 * a2 + l3 * a3 == 0
+    requires l1 * c1 + l2 * c2 + l3 * c3 == 0
+    requires l1 * b1 + l2 * b2 + l3 * b3 < 0
+    ensures !(a1 * x + c1 * y <= b1 && a2 * x + c2 * y <= b2 && a3 * x + c3 * y <= b3)
 {
     if a1 * x + c1 * y <= b1 && a2 * x + c2 * y <= b2 && a3 * x + c3 * y <= b3 {
         lemma_mul_le_nonneg(l1, a1 * x + c1 * y, b1)
@@ -198,10 +198,10 @@ pub ghost pure fn lemma_bv_add_no_wrap_u8_sound(
     a Int,
     b Int
 )
-requires check_bv_add_no_wrap_u8(a_lo, a_hi, b_lo, b_hi, out_lo, out_hi)
-requires a_lo <= a && a <= a_hi
-requires b_lo <= b && b <= b_hi
-ensures 0 <= a + b && a + b <= 255 && out_lo <= a + b && a + b <= out_hi
+    requires check_bv_add_no_wrap_u8(a_lo, a_hi, b_lo, b_hi, out_lo, out_hi)
+    requires a_lo <= a && a <= a_hi
+    requires b_lo <= b && b <= b_hi
+    ensures 0 <= a + b && a + b <= 255 && out_lo <= a + b && a + b <= out_hi
 {
     assert {
         out_lo <= a + b && a + b <= out_hi
@@ -215,9 +215,9 @@ ensures 0 <= a + b && a + b <= 255 && out_lo <= a + b && a + b <= out_hi
 // Soundness Theorem (RUP Unit Propagation):
 // Given a binary clause `(l1 || l2)` and a unit refutation `!l1`, `l2` is logically forced.
 pub ghost pure fn lemma_rup_unit_prop_sound(l1 Bool, l2 Bool)
-requires l1 || l2
-requires !l1
-ensures l2
+    requires l1 || l2
+    requires !l1
+    ensures l2
 {
     assert {
         l2
@@ -227,10 +227,10 @@ ensures l2
 // Soundness Theorem (RUP Transitive Chain Refutation):
 // Clauses `(p || q)`, `(!p || r)`, `(!q || r)` together with negated goal `!r` are UNSAT.
 pub ghost pure fn lemma_rup_chain_unsat_sound(p Bool, q Bool, r Bool)
-requires p || q
-requires !p || r
-requires !q || r
-ensures r
+    requires p || q
+    requires !p || r
+    requires !q || r
+    ensures r
 {
     assert {
         r
@@ -343,9 +343,9 @@ pub ghost pure fn lemma_bv_forbid_disjoint_sound(
     forbid_lo Int,
     forbid_hi Int
 )
-requires out_lo <= x && x <= out_hi
-requires out_hi < forbid_lo || out_lo > forbid_hi
-ensures !(forbid_lo <= x && x <= forbid_hi)
+    requires out_lo <= x && x <= out_hi
+    requires out_hi < forbid_lo || out_lo > forbid_hi
+    ensures !(forbid_lo <= x && x <= forbid_hi)
 {
     assert {
         !(forbid_lo <= x && x <= forbid_hi)
@@ -523,8 +523,8 @@ pub pure fn check_bv_bounds_unsat(
 // =========================================================================
 
 pub ghost pure fn lemma_euf_transitivity_sound(a Int, b Int, c Int)
-requires a == b && b == c
-ensures a == c
+    requires a == b && b == c
+    ensures a == c
 {
     assert {
         a == c
@@ -539,8 +539,8 @@ pub ghost pure fn lemma_euf_congruence_sound(
     f_x1 Int,
     f_y1 Int
 )
-requires x1 == y1 && x2 == y2 && (x1 == y1 => f_x1 == f_y1)
-ensures f_x1 == f_y1
+    requires x1 == y1 && x2 == y2 && (x1 == y1 => f_x1 == f_y1)
+    ensures f_x1 == f_y1
 {
     assert {
         f_x1 == f_y1
@@ -863,8 +863,8 @@ pub pure fn check_dep_congr_succ(a Int, b Int, eq_ab Bool) Bool
 }
 
 pub ghost pure fn lemma_dep_nat_add_zero_sound(n Int)
-requires n >= 0
-ensures n + 0 == n
+    requires n >= 0
+    ensures n + 0 == n
 {
     assert {
         n + 0 == n
@@ -872,8 +872,8 @@ ensures n + 0 == n
 }
 
 pub ghost pure fn lemma_dep_nat_add_succ_sound(a Int, b Int)
-requires a >= 0 && b >= 0
-ensures a + (b + 1) == (a + b) + 1
+    requires a >= 0 && b >= 0
+    ensures a + (b + 1) == (a + b) + 1
 {
     assert {
         a + (b + 1) == (a + b) + 1
@@ -886,8 +886,8 @@ ensures a + (b + 1) == (a + b) + 1
 
 // Soundness of binary resolution step: `(p || q) && (!p || r) => (q || r)`.
 pub ghost pure fn lemma_alethe_resolution_sound(p Bool, q Bool, r Bool)
-requires (p || q) && (!p || r)
-ensures q || r
+    requires (p || q) && (!p || r)
+    ensures q || r
 {
     assert {
         q || r
@@ -922,11 +922,11 @@ pub ghost pure fn lemma_alethe_la_generic_1var_sound(
     b2 Int,
     l2 Int
 )
-requires a1 >= -10000 && a1 <= 10000 && b1 >= -10000 && b1 <= 10000
-requires a2 >= -10000 && a2 <= 10000 && b2 >= -10000 && b2 <= 10000
-requires l1 >= 0 && l1 <= 10000 && l2 >= 0 && l2 <= 10000
-requires check_alethe_la_generic_1var(a1, b1, l1, a2, b2, l2)
-ensures !(a1 * x <= b1 && a2 * x <= b2)
+    requires a1 >= -10000 && a1 <= 10000 && b1 >= -10000 && b1 <= 10000
+    requires a2 >= -10000 && a2 <= 10000 && b2 >= -10000 && b2 <= 10000
+    requires l1 >= 0 && l1 <= 10000 && l2 >= 0 && l2 <= 10000
+    requires check_alethe_la_generic_1var(a1, b1, l1, a2, b2, l2)
+    ensures !(a1 * x <= b1 && a2 * x <= b2)
 {
     if a1 * x <= b1 && a2 * x <= b2 {
         lemma_mul_le_nonneg(l1, a1 * x, b1)

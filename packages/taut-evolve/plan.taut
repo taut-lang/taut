@@ -101,11 +101,11 @@ pub record EvolutionLedger {
 
 /// Proves 3-version multi-hop type widening transitivity (`v1 -> v2 -> v3` implies `v1 -> v3`).
 pub ghost pure fn theorem_chain_3step_widening_transitive(t1 Int, t2 Int, t3 Int) Bool
-requires 0 <= t1 && t1 <= 9
-requires 0 <= t2 && t2 <= 9
-requires 0 <= t3 && t3 <= 9
-requires field_type_can_widen_code(t1, t2) && field_type_can_widen_code(t2, t3)
-ensures result
+    requires 0 <= t1 && t1 <= 9
+    requires 0 <= t2 && t2 <= 9
+    requires 0 <= t3 && t3 <= 9
+    requires field_type_can_widen_code(t1, t2) && field_type_can_widen_code(t2, t3)
+    ensures result
 {
     field_type_can_widen_code(t1, t3)
 }
@@ -125,12 +125,12 @@ pub ghost pure fn theorem_chain_full_2hop_preserves_identity(
     def2 Bool,
     def3 Bool
 ) Bool
-requires 0 <= ty1 && ty1 <= 9
-requires 0 <= ty2 && ty2 <= 9
-requires 0 <= ty3 && ty3 <= 9
-requires field_pair_compat_code(tag1, tag2, ty1, ty2, req1, req2, def1, def2, 2)
-requires field_pair_compat_code(tag2, tag3, ty2, ty3, req2, req3, def2, def3, 2)
-ensures result
+    requires 0 <= ty1 && ty1 <= 9
+    requires 0 <= ty2 && ty2 <= 9
+    requires 0 <= ty3 && ty3 <= 9
+    requires field_pair_compat_code(tag1, tag2, ty1, ty2, req1, req2, def1, def2, 2)
+    requires field_pair_compat_code(tag2, tag3, ty2, ty3, req2, req3, def2, def3, 2)
+    ensures result
 {
     tag1 == tag3 && ty1 == ty3 && tag1 >= 1
 }

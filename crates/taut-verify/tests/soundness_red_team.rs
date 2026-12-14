@@ -169,7 +169,7 @@ fn red_team_linear_resource_all_control_flow_escapes() {
     assert_rejected(
         "linear_early_return_leak",
         r#"
-pub linear record Lease { id Int }
+@linear pub record Lease { id Int }
 pub fn consume(l Lease) Int { l.id }
 
 pub fn bad_early_return(flag Bool) Int {
@@ -186,7 +186,7 @@ pub fn bad_early_return(flag Bool) Int {
     assert_rejected(
         "linear_try_question_mark_leak",
         r#"
-pub linear record Lease { id Int }
+@linear pub record Lease { id Int }
 pub fn consume(l Lease) Int { l.id }
 pub fn may_fail(b Bool) Result[Int, Int] {
     if b { Ok(1) } else { Err(2) }
@@ -204,7 +204,7 @@ pub fn bad_try(flag Bool) Result[Int, Int] {
     assert_rejected(
         "linear_branch_mismatch",
         r#"
-pub linear record Lease { id Int }
+@linear pub record Lease { id Int }
 pub fn consume(l Lease) Int { l.id }
 
 pub fn bad_branch(flag Bool) Int {
@@ -222,7 +222,7 @@ pub fn bad_branch(flag Bool) Int {
     assert_rejected(
         "linear_double_consume",
         r#"
-pub linear record Lease { id Int }
+@linear pub record Lease { id Int }
 pub fn consume(l Lease) Int { l.id }
 
 pub fn bad_double() Int {
@@ -238,7 +238,7 @@ pub fn bad_double() Int {
     assert_rejected(
         "linear_loop_break_leak",
         r#"
-pub linear record Lease { id Int }
+@linear pub record Lease { id Int }
 pub fn consume(l Lease) Int { l.id }
 
 pub fn bad_loop_break(n Int where self >= 0 && self <= 10) Int {
@@ -260,7 +260,7 @@ pub fn bad_loop_break(n Int where self >= 0 && self <= 10) Int {
     assert_accepted_and_mir_ok(
         "linear_clean_both_paths",
         r#"
-pub linear record Lease { id Int }
+@linear pub record Lease { id Int }
 impl Lease {
     pub fn consume(self) Int {
         self.id
@@ -286,7 +286,7 @@ pub fn main() Int {
     assert_rejected(
         "linear_short_circuit_and_leak",
         r#"
-pub linear record Lease { id Int }
+@linear pub record Lease { id Int }
 impl Lease {
     pub fn consume(self) Int {
         self.id
@@ -304,7 +304,7 @@ pub fn bad_short_circuit(flag Bool) Bool {
     assert_rejected(
         "linear_match_guard_consume",
         r#"
-pub linear record Lease { id Int }
+@linear pub record Lease { id Int }
 impl Lease {
     pub fn consume(self) Int {
         self.id

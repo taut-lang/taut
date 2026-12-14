@@ -1322,7 +1322,7 @@ pub pure fn encode_add_aarch64(rd ArmReg, rn ArmReg, rm ArmReg) UInt32 {
     (op | f_rm | f_rn | rd) as UInt32
 }
 
-pub linear record UnsealedBlock {
+@linear pub record UnsealedBlock {
     id Int
     code List[UInt32]
 }
@@ -1414,7 +1414,7 @@ fn llvm_aot_round4_lin3_nested_loop_inout_self_zero_leak_and_zero_cow() {
         return;
     }
     let src = r#"
-pub linear record Lin3 {
+@linear pub record Lin3 {
     a Int
     b Int
     c Int

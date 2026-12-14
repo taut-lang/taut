@@ -773,7 +773,7 @@ fn e2e_async_mn_scheduler_x_linear_record_inout_seal_zero_leak() {
 import std.sync as sched
 import std.os.io
 
-pub linear record WorkBatch {
+@linear pub record WorkBatch {
     id Int
     acc Int
 }

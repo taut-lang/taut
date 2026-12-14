@@ -235,8 +235,8 @@ pub pure fn c_ptr_byte_size(ptr_bits Int) Int
 
 /// Proves pointer-width alignment scaling (`size_t`/`ssize_t` align matches target pointer byte width).
 pub ghost pure fn theorem_c_ptr_width_alignment(ptr_bits Int) Bool
-requires ptr_bits == 32 || ptr_bits == 64
-ensures result
+    requires ptr_bits == 32 || ptr_bits == 64
+    ensures result
 {
     let ptr_bytes = c_ptr_byte_size(ptr_bits)
     let u_al = c_scalar_align_bytes(CScalarKind.CUSize, ptr_bits)
@@ -246,7 +246,7 @@ ensures result
 
 /// Proves fixed-width C integer/float scalar alignments remain target-independent across 32/64-bit ABIs.
 pub ghost pure fn theorem_c_fixed_width_target_invariant() Bool
-ensures result
+    ensures result
 {
     c_scalar_align_bytes(CScalarKind.CI8, 32) == c_scalar_align_bytes(CScalarKind.CI8, 64)
         && c_scalar_align_bytes(CScalarKind.CI16, 32) == c_scalar_align_bytes(CScalarKind.CI16, 64)

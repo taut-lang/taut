@@ -555,7 +555,7 @@ pub fn build_diagnostic_family_probes() -> Vec<DiagnosticFamilyProbe> {
             family: "E08xx".into(),
             title: "Linear Resource Consumption & GPU Barrier/Race Safety (E0821/E0842)".into(),
             expected_prefix: "E08".into(),
-            probe_src: "pub linear record Lease { id Int }\npub fn leak_lease() Int {\n    let l = Lease { id = 1 }\n    0\n}\n".into(),
+            probe_src: "@linear pub record Lease { id Int }\npub fn leak_lease() Int {\n    let l = Lease { id = 1 }\n    0\n}\n".into(),
         },
         DiagnosticFamilyProbe {
             family: "E09xx".into(),
