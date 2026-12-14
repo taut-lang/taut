@@ -1,0 +1,9 @@
+name = "taut_rt_proofs"
+version = "0.1.0"
+defaultTargets = ["TautRtMetatheory"]
+
+[[lean_lib]]
+name = "TautSpecDefs"
+
+[[lean_lib]]
+name = "TautRtMetatheory"

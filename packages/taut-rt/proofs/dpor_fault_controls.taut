@@ -1,0 +1,362 @@
+// packages/taut-rt/proofs/dpor_fault_controls.taut
+// Mandatory Negative-Control Fault-Injection Suite for `dpor_models.taut` (G3).
+//
+// Each model injects ONE realistic runtime concurrency defect (1 per protocol):
+//   1. FaultRcState      — missing immortal check in `DecT1` frees an immortal object -> UAF
+//   2. FaultMutexState   — `T1Unlock` clears `lock_owner` without waking parked `T2` -> Deadlock
+//   3. FaultChanState    — `CloseA`/`CloseB` omits `select_n` waiter wake -> Livelock / Deadlock
+//   4. FaultTaskState    — `JoinerComplete` returns without waiting for `task_done` -> Early Join
+//   5. FaultReactorState — `UnregisterClose` frees fd while `dispatch_active == true` -> UAF
+//
+// Uses fail-closed `expect_violation = "<exact_property>"` so running `taut modelcheck`
+// or `taut check --strict-overflow` verifies that EVERY injected fault produces a real
+// `CounterexampleFound` trace violating that exact safety/deadlock property (failing closed
+// if any fault stops reproducing a counterexample).
+
+import std.core as ops
+import std.verify
+
+pub enum FaultReject {
+    FaultDisabled
+}
+
+// =========================================================================
+// Fault Control 1: Missing Immortal Check -> Frees Immortal Object / UAF
+// =========================================================================
+
+pub enum FaultRcEvent {
+    FRcAlloc
+    FRcCloneT2
+    FRcFreeze
+    FRcDecT1Buggy
+    FRcReadT2
+}
+
+pub record FaultRcState {
+    pub alloc_state Int
+    pub rc Int
+    pub t1_ref Bool
+    pub t2_ref Bool
+    pub ever_immortal Bool
+    pub uaf_hit Bool
+    where 0 <= alloc_state && alloc_state <= 2
+    where 0 <= rc && rc <= 2
+}
+
+pub pure fn init_fault_rc() FaultRcState {
+    FaultRcState { alloc_state = 0, rc = 0, t1_ref = false, t2_ref = false, ever_immortal = false, uaf_hit = false }
+}
+
+pub pure fn fault_rc_events(s FaultRcState) List[FaultRcEvent] {
+    [FRcAlloc, FRcCloneT2, FRcFreeze, FRcDecT1Buggy, FRcReadT2]
+}
+
+pub pure fn inv_fault_rc_immortal_and_zero_uaf(s FaultRcState) Bool {
+    !s.uaf_hit && (!s.ever_immortal || s.alloc_state == 2)
+}
+
+@verify.model_check(
+    name = "fault_rc_missing_immortal_check",
+    init = init_fault_rc,
+    events = fault_rc_events,
+    invariants = [inv_fault_rc_immortal_and_zero_uaf],
+    expect_violation = "inv_fault_rc_immortal_and_zero_uaf",
+    max_states = 128
+)
+impl ops.StateMachine for FaultRcState {
+    type Event = FaultRcEvent
+    type Rejection = FaultReject
+
+    pub pure fn step(self, ev FaultRcEvent) Result[FaultRcState, FaultReject] {
+        match ev {
+            FRcAlloc => if self.alloc_state == 0 && !self.ever_immortal {
+                Ok(FaultRcState { ..self, alloc_state = 1, rc = 1, t1_ref = true })
+            } else { Err(FaultDisabled) }
+            FRcCloneT2 => if self.t1_ref && !self.t2_ref && self.alloc_state == 1 && self.rc == 1 {
+                Ok(FaultRcState { ..self, rc = 2, t2_ref = true })
+            } else { Err(FaultDisabled) }
+            FRcFreeze => if self.alloc_state == 1 && self.t1_ref {
+                Ok(FaultRcState { ..self, alloc_state = 2, rc = 0, ever_immortal = true })
+            } else { Err(FaultDisabled) }
+            // INJECTED FAULT: forgets `self.alloc_state == 2` immortal guard and frees object!
+            FRcDecT1Buggy => if self.t1_ref {
+                Ok(FaultRcState { ..self, alloc_state = 0, rc = 0, t1_ref = false })
+            } else { Err(FaultDisabled) }
+            FRcReadT2 => if self.t2_ref {
+                let is_uaf = self.alloc_state == 0
+                Ok(FaultRcState { ..self, uaf_hit = self.uaf_hit || is_uaf })
+            } else { Err(FaultDisabled) }
+        }
+    }
+}
+
+// =========================================================================
+// Fault Control 2: Mutex Unlock Without Waking Parked Waiter -> Deadlock
+// =========================================================================
+
+pub enum FaultMutexEvent {
+    FMutexT1Lock
+    FMutexT2Lock
+    FMutexT1UnlockNoWake
+    FMutexT2WakeAcquire
+    FMutexT2Unlock
+}
+
+pub record FaultMutexState {
+    pub t1 Int
+    pub t2 Int
+    pub lock_owner Int
+    pub woken2 Bool
+    pub t1_done Bool
+    where 0 <= t1 && t1 <= 2
+    where 0 <= t2 && t2 <= 2
+    where 0 <= lock_owner && lock_owner <= 2
+}
+
+pub pure fn init_fault_mutex() FaultMutexState {
+    FaultMutexState { t1 = 0, t2 = 0, lock_owner = 0, woken2 = false, t1_done = false }
+}
+
+pub pure fn fault_mutex_events(s FaultMutexState) List[FaultMutexEvent] {
+    [FMutexT1Lock, FMutexT2Lock, FMutexT1UnlockNoWake, FMutexT2WakeAcquire, FMutexT2Unlock]
+}
+
+pub pure fn inv_fault_mutex_exclusion(s FaultMutexState) Bool {
+    (if s.t1 == 2 { 1 } else { 0 }) + (if s.t2 == 2 { 1 } else { 0 }) <= 1
+}
+
+@verify.model_check(
+    name = "fault_mutex_missed_unlock_wake",
+    init = init_fault_mutex,
+    events = fault_mutex_events,
+    invariants = [inv_fault_mutex_exclusion],
+    deadlock_free = true,
+    expect_violation = "DeadlockFree",
+    max_states = 128
+)
+impl ops.StateMachine for FaultMutexState {
+    type Event = FaultMutexEvent
+    type Rejection = FaultReject
+
+    pub pure fn step(self, ev FaultMutexEvent) Result[FaultMutexState, FaultReject] {
+        match ev {
+            FMutexT1Lock => if self.t1 == 0 && !self.t1_done && self.lock_owner == 0 {
+                Ok(FaultMutexState { ..self, t1 = 2, lock_owner = 1 })
+            } else { Err(FaultDisabled) }
+            FMutexT2Lock => if self.t2 == 0 {
+                if self.lock_owner == 0 {
+                    Ok(FaultMutexState { ..self, t2 = 2, lock_owner = 2 })
+                } else {
+                    Ok(FaultMutexState { ..self, t2 = 1, woken2 = false })
+                }
+            } else { Err(FaultDisabled) }
+            // INJECTED FAULT: releases lock_owner = 0 without setting woken2 = true!
+            FMutexT1UnlockNoWake => if self.t1 == 2 && self.lock_owner == 1 {
+                Ok(FaultMutexState { ..self, t1 = 0, lock_owner = 0, t1_done = true })
+            } else { Err(FaultDisabled) }
+            FMutexT2WakeAcquire => if self.t2 == 1 && self.woken2 && self.lock_owner == 0 {
+                Ok(FaultMutexState { ..self, t2 = 2, lock_owner = 2, woken2 = false })
+            } else { Err(FaultDisabled) }
+            FMutexT2Unlock => if self.t2 == 2 && self.lock_owner == 2 {
+                Ok(FaultMutexState { ..self, t2 = 0, lock_owner = 0 })
+            } else { Err(FaultDisabled) }
+        }
+    }
+}
+
+// =========================================================================
+// Fault Control 3: Channel Close Without Waking `select_n` -> Livelock/Deadlock
+// =========================================================================
+
+pub enum FaultChanEvent {
+    FChanPark
+    FChanCloseANoWake
+    FChanCloseBNoWake
+    FChanSelectReturn
+    FChanResetIdle
+}
+
+pub record FaultChanState {
+    pub closed_a Bool
+    pub closed_b Bool
+    pub sel_state Int
+    where 0 <= sel_state && sel_state <= 2
+}
+
+pub pure fn init_fault_chan() FaultChanState {
+    FaultChanState { closed_a = false, closed_b = false, sel_state = 0 }
+}
+
+pub pure fn fault_chan_events(s FaultChanState) List[FaultChanEvent] {
+    [FChanPark, FChanCloseANoWake, FChanCloseBNoWake, FChanSelectReturn, FChanResetIdle]
+}
+
+pub pure fn pred_fchan_parked(s FaultChanState) Bool { s.sel_state == 1 }
+pub pure fn pred_fchan_woken(s FaultChanState) Bool { s.sel_state != 1 }
+
+@verify.model_check(
+    name = "fault_chan_close_without_wake",
+    init = init_fault_chan,
+    events = fault_chan_events,
+    leads_to = [(pred_fchan_parked, pred_fchan_woken)],
+    weak_fair = [FChanCloseANoWake, FChanCloseBNoWake, FChanSelectReturn, FChanResetIdle],
+    deadlock_free = true,
+    expect_violation = "DeadlockFree",
+    max_states = 128
+)
+impl ops.StateMachine for FaultChanState {
+    type Event = FaultChanEvent
+    type Rejection = FaultReject
+
+    pub pure fn step(self, ev FaultChanEvent) Result[FaultChanState, FaultReject] {
+        match ev {
+            FChanPark => if self.sel_state == 0 && !(self.closed_a && self.closed_b) {
+                Ok(FaultChanState { ..self, sel_state = 1 })
+            } else { Err(FaultDisabled) }
+            // INJECTED FAULT: closes channels without signaling parked select waiter (`sel_state` remains 1)!
+            FChanCloseANoWake => if !self.closed_a {
+                Ok(FaultChanState { ..self, closed_a = true })
+            } else { Err(FaultDisabled) }
+            FChanCloseBNoWake => if !self.closed_b {
+                Ok(FaultChanState { ..self, closed_b = true })
+            } else { Err(FaultDisabled) }
+            FChanSelectReturn => if self.sel_state == 2 {
+                Ok(FaultChanState { ..self, sel_state = 0 })
+            } else { Err(FaultDisabled) }
+            FChanResetIdle => if self.sel_state == 0 && self.closed_a && self.closed_b {
+                Ok(init_fault_chan())
+            } else { Err(FaultDisabled) }
+        }
+    }
+}
+
+// =========================================================================
+// Fault Control 4: M:N Task Join Returning Before Task Finishes
+// =========================================================================
+
+pub enum FaultTaskEvent {
+    FTaskSpawn
+    FTaskRun
+    FTaskFinish
+    FTaskJoinEarlyBuggy
+}
+
+pub record FaultTaskState {
+    pub task_loc Int
+    pub task_done Bool
+    pub joiner_returned Bool
+    where 0 <= task_loc && task_loc <= 3
+}
+
+pub pure fn init_fault_task() FaultTaskState {
+    FaultTaskState { task_loc = 0, task_done = false, joiner_returned = false }
+}
+
+pub pure fn fault_task_events(s FaultTaskState) List[FaultTaskEvent] {
+    [FTaskSpawn, FTaskRun, FTaskFinish, FTaskJoinEarlyBuggy]
+}
+
+pub pure fn inv_fault_task_join_never_early(s FaultTaskState) Bool {
+    !s.joiner_returned || s.task_done
+}
+
+@verify.model_check(
+    name = "fault_task_join_returns_early",
+    init = init_fault_task,
+    events = fault_task_events,
+    invariants = [inv_fault_task_join_never_early],
+    expect_violation = "inv_fault_task_join_never_early",
+    max_states = 128
+)
+impl ops.StateMachine for FaultTaskState {
+    type Event = FaultTaskEvent
+    type Rejection = FaultReject
+
+    pub pure fn step(self, ev FaultTaskEvent) Result[FaultTaskState, FaultReject] {
+        match ev {
+            FTaskSpawn => if self.task_loc == 0 {
+                Ok(FaultTaskState { ..self, task_loc = 1, task_done = false })
+            } else { Err(FaultDisabled) }
+            FTaskRun => if self.task_loc == 1 {
+                Ok(FaultTaskState { ..self, task_loc = 2 })
+            } else { Err(FaultDisabled) }
+            FTaskFinish => if self.task_loc == 2 {
+                Ok(FaultTaskState { ..self, task_loc = 3, task_done = true })
+            } else { Err(FaultDisabled) }
+            // INJECTED FAULT: omits `self.task_done` wait condition before returning from join!
+            FTaskJoinEarlyBuggy => if self.task_loc >= 1 && !self.joiner_returned {
+                Ok(FaultTaskState { ..self, joiner_returned = true })
+            } else { Err(FaultDisabled) }
+        }
+    }
+}
+
+// =========================================================================
+// Fault Control 5: Reactor Close While Dispatching -> Callback UAF
+// =========================================================================
+
+pub enum FaultReactorEvent {
+    FReacOpen
+    FReacRegister
+    FReacReady
+    FReacDispatchStart
+    FReacCloseImmediateBuggy
+    FReacDispatchEnd
+}
+
+pub record FaultReactorState {
+    pub fd_state Int
+    pub event_ready Bool
+    pub dispatch_active Bool
+    pub uaf_hit Bool
+    where 0 <= fd_state && fd_state <= 2
+}
+
+pub pure fn init_fault_reactor() FaultReactorState {
+    FaultReactorState { fd_state = 0, event_ready = false, dispatch_active = false, uaf_hit = false }
+}
+
+pub pure fn fault_reactor_events(s FaultReactorState) List[FaultReactorEvent] {
+    [FReacOpen, FReacRegister, FReacReady, FReacDispatchStart, FReacCloseImmediateBuggy, FReacDispatchEnd]
+}
+
+pub pure fn inv_fault_reactor_zero_uaf(s FaultReactorState) Bool {
+    !s.uaf_hit && !(s.dispatch_active && s.fd_state == 0)
+}
+
+@verify.model_check(
+    name = "fault_reactor_close_while_dispatching",
+    init = init_fault_reactor,
+    events = fault_reactor_events,
+    invariants = [inv_fault_reactor_zero_uaf],
+    expect_violation = "inv_fault_reactor_zero_uaf",
+    max_states = 128
+)
+impl ops.StateMachine for FaultReactorState {
+    type Event = FaultReactorEvent
+    type Rejection = FaultReject
+
+    pub pure fn step(self, ev FaultReactorEvent) Result[FaultReactorState, FaultReject] {
+        match ev {
+            FReacOpen => if self.fd_state == 0 && !self.dispatch_active {
+                Ok(FaultReactorState { ..self, fd_state = 1, event_ready = false })
+            } else { Err(FaultDisabled) }
+            FReacRegister => if self.fd_state == 1 && !self.dispatch_active {
+                Ok(FaultReactorState { ..self, fd_state = 2, event_ready = false })
+            } else { Err(FaultDisabled) }
+            FReacReady => if self.fd_state == 2 && !self.event_ready && !self.dispatch_active {
+                Ok(FaultReactorState { ..self, event_ready = true })
+            } else { Err(FaultDisabled) }
+            FReacDispatchStart => if self.fd_state == 2 && self.event_ready && !self.dispatch_active {
+                Ok(FaultReactorState { ..self, event_ready = false, dispatch_active = true })
+            } else { Err(FaultDisabled) }
+            // INJECTED FAULT: immediately frees fd (`fd_state = 0`) even while `dispatch_active == true`!
+            FReacCloseImmediateBuggy => if self.fd_state == 1 || self.fd_state == 2 {
+                Ok(FaultReactorState { ..self, fd_state = 0, event_ready = false, uaf_hit = self.dispatch_active })
+            } else { Err(FaultDisabled) }
+            FReacDispatchEnd => if self.dispatch_active {
+                Ok(FaultReactorState { ..self, dispatch_active = false })
+            } else { Err(FaultDisabled) }
+        }
+    }
+}
