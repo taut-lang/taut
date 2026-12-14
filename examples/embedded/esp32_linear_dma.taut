@@ -29,6 +29,11 @@ pub record SensorFrame {
 
 impl DmaToken {
     @mem.no_heap
+    pub pure fn acquire(slot Int where 0 <= self && self < 8, n Int where 0 <= self && self <= 256) DmaToken {
+        DmaToken { slot_id = slot, bytes = n }
+    }
+
+    @mem.no_heap
     pub pure fn submit(self) Int
         ensures result == self.bytes
     {
@@ -43,10 +48,6 @@ impl DmaToken {
     }
 }
 
-pub pure fn acquire_dma(slot Int where 0 <= self && self < 8, n Int where 0 <= self && self <= 256) DmaToken {
-    DmaToken { slot_id = slot, bytes = n }
-}
-
 /// Zero-heap fixed-point millivolt conversion (3300 mV reference, 12-bit ADC 0..4095).
 @mem.no_heap
 pub pure fn adc_to_millivolts(raw Int where 0 <= self && self <= 4095) Int
@@ -59,7 +60,7 @@ pub pure fn process_sensor_dma(frame SensorFrame, slot Int where 0 <= self && se
     ensures result >= 0 && result <= 256
 {
     let mv = adc_to_millivolts(frame.raw_adc)
-    let tok = acquire_dma(slot, 64)
+    let tok = DmaToken.acquire(slot, 64)
     if mv < 100 {
         // Under-voltage fault: linear token MUST be explicitly cancelled
         tok.cancel()

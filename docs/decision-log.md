@@ -381,6 +381,19 @@ As Taut moves toward `1.0` with a growing pure-Taut ecosystem (`kova`, `anvil`, 
 2. **Why forward must-dominate CFG dataflow (zero Z3) for `@verify.requires_gate` (`E0763`)**:
    - Control-flow gate bypasses (e.g., `KEEL-01`'s `sys_exit -> arch_poweroff` skipping `halt_allowed`, conditional `if cond { if !gate() { return } }; sink()`, ignored `Bool`/`Result` return values, reassigned flag spoofing, 0-trip loops, or `ghost`-only gate calls) are pure structural dominance defects. A deterministic forward must-dominate lattice (set intersection at merge points, De Morgan boolean condition propagation, `?`/`match Ok` fallible tracking, and transitive caller propagation failing closed on entrypoints) catches every bypass instantaneously with zero SMT flakiness while producing `L0Fast` dominance proof records.
 
+---
+
+## 2026-12-14 · Round-2 Red-Team Soundness Hardening (`DEF-130`, `DEF-131`, `DEF-132`)
+
+### Engineering Rationale
+1. **Why close `E0763` outcome polarity fail-closed (`DEF-130`)**:
+   - Treating arbitrary non-`Bool`, non-`Result` `@verify.gate` return types (`Int`, custom `enum`, aliased `Option[T]`, `Unit`) as unconditional call-presence dominance allowed callers to discard gate results or invoke gated sinks inside denied/error branches (`probes 2f/2g/2h`). Separating `Result` vs `Option` (resolving type aliases & module prefixes), adding explicit `@verify.gate(ok = VariantName)` and `@verify.gate(ok|ok_eq|ok_ne|ok_ge|ok_gt = <Int>)` polarity annotations, permitting `@linear` capability mint gates, and failing closed (`E0763`) on every other unannotated return type eliminates silent call-presence degradation completely.
+2. **Why add gate-governed exclusivity + N-hop helper tracking to `E0823` (`DEF-131`)**:
+   - Intraprocedural `E0823` caught direct local `Tok { ... }` mint-and-consume, but a 1-hop unauthenticated free helper `fn fake_mint() LocalTok { LocalTok { ... } }` called inline as `consume(fake_mint())` (`probe 3b`) bypassed the check. Enforcing package-wide gate-governed `@linear` exclusivity (forbidding non-gate `T { ... }` construction without a prerequisite `@linear` parameter once any `@verify.gate` mints `T`) alongside N-hop fixed-point detection of unauthenticated free/private minting helpers closes multi-hop theatre bypasses while preserving canonical `pub` OOP RAII constructors (`impl Mem { pub fn alloc(...) }`, `kova`'s `RuleCertBuilder.new()`, SV-COMP linear benchmarks).
+3. **Why resolve `@distinct UInt*` `.raw()` through `LayoutEngine` in Lean 4 export (`DEF-132`)**:
+   - `expr_is_unsigned_int` previously only recognized bare scalar names and lacked an `ExprKind::Call` arm for `.raw()`, causing `@distinct pub type PhysAddr = UInt64` expressions like `p.raw() >> 12` to emit signed arithmetic `tautShr` instead of unsigned logical `tautUshr`. Resolving type aliases and unsigned-backed bitfields through `LayoutEngine` and propagating `.raw()`/`.from()` types in `pkg_export.rs` (plus unwrapping `.raw()` in `synth_transitive.rs`) restores exact 64-bit unsigned shift semantics with 0-sorry live Lean 4 verification.
+
+
 
 
 

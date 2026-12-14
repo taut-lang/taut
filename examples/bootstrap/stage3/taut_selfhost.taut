@@ -16,6 +16,7 @@
 
 import std.os.io
 import std.text
+import std.verify
 
 // =========================================================================
 // 1. Lexer
@@ -1913,6 +1914,7 @@ pub record SealedIrModule {
     ir_target_fns Int,
 } where ir_verified_fns >= 0 && ir_emitted_fns >= 0 && ir_verified_fns == ir_target_fns && ir_emitted_fns == ir_target_fns
 
+@verify.gate
 pure fn open_unsealed_ir_module(verified Int, emitted Int, target Int) UnsealedIrModule
 ensures result.ir_verified_fns == verified && result.ir_emitted_fns == emitted && result.ir_target_fns == target
 {

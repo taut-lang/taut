@@ -24,6 +24,15 @@ fn expr_is_closed_decidable_scalar(expr: &Expr, allowed_vars: &BTreeSet<String>)
         ExprKind::Cast { expr: inner, .. } | ExprKind::TryCast { expr: inner, .. } => {
             expr_is_closed_decidable_scalar(inner, allowed_vars)
         }
+        ExprKind::Call { callee, args }
+            if args.is_empty()
+                && matches!(&callee.kind, ExprKind::Field { field, .. } if field == "raw") =>
+        {
+            let ExprKind::Field { target, .. } = &callee.kind else {
+                unreachable!()
+            };
+            expr_is_closed_decidable_scalar(target, allowed_vars)
+        }
         ExprKind::Unary { op, expr: inner } => {
             matches!(op, UnOp::Neg | UnOp::Not)
                 && expr_is_closed_decidable_scalar(inner, allowed_vars)
@@ -103,6 +112,21 @@ pub(super) fn try_synth_closed_bitwise_decide(
 ) -> Option<String> {
     let mut pinned: BTreeSet<String> = BTreeSet::new();
     let mut rewrites: Vec<String> = Vec::new();
+    fn unwrap_param_or_raw<'a>(expr: &'a Expr) -> Option<&'a str> {
+        let cur = strip_casts(expr);
+        match &cur.kind {
+            ExprKind::Ident(p) => Some(p.as_str()),
+            ExprKind::Call { callee, args } if args.is_empty() => {
+                if let ExprKind::Field { target, field } = &callee.kind
+                    && field == "raw"
+                {
+                    return unwrap_param_or_raw(target);
+                }
+                None
+            }
+            _ => None,
+        }
+    }
     for (ridx, req) in f.requires.iter().enumerate() {
         if let ExprKind::Binary {
             op: BinOp::Eq,
@@ -110,16 +134,16 @@ pub(super) fn try_synth_closed_bitwise_decide(
             right,
         } = &req.kind
         {
-            if let ExprKind::Ident(p) = &strip_casts(left).kind
+            if let Some(p) = unwrap_param_or_raw(left)
                 && is_const_scalar_lit(right)
-                && f.params.iter().any(|fp| fp.name == *p)
-                && pinned.insert(p.clone())
+                && f.params.iter().any(|fp| fp.name == p)
+                && pinned.insert(p.to_string())
             {
                 rewrites.push(format!("h_req_{}", ridx));
-            } else if let ExprKind::Ident(p) = &strip_casts(right).kind
+            } else if let Some(p) = unwrap_param_or_raw(right)
                 && is_const_scalar_lit(left)
-                && f.params.iter().any(|fp| fp.name == *p)
-                && pinned.insert(p.clone())
+                && f.params.iter().any(|fp| fp.name == p)
+                && pinned.insert(p.to_string())
             {
                 rewrites.push(format!("← h_req_{}", ridx));
             }

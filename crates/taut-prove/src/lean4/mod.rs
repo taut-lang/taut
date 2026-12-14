@@ -128,9 +128,9 @@ pub(super) struct CallDepCtx<'a> {
 
 use pkg_export::{
     block_uses_bitwise, block_uses_bytes_codec, build_fn_local_types, build_record_field_type_map,
-    build_repr_tag_fn_map, expr_uses_bitwise, expr_uses_bytes_codec,
-    rendered_lean_uses_bitwise_prelude, rendered_lean_uses_bytes_prelude, resolve_expr_type_name,
-    short_named_type,
+    build_repr_tag_fn_map, expr_is_unsigned_int, expr_uses_bitwise, expr_uses_bytes_codec,
+    is_unsigned_scalar_name, rendered_lean_uses_bitwise_prelude, rendered_lean_uses_bytes_prelude,
+    resolve_expr_type_name, short_named_type,
 };
 
 fn expr_is_bitfield_value(expr: &Expr, ctx: &LeanRenderCtx<'_>) -> bool {
@@ -546,71 +546,6 @@ fn disambiguate_fn_key(name: &str, arity: usize, overloaded: &BTreeSet<String>) 
         format!("{}_a{}", name, arity)
     } else {
         name.to_string()
-    }
-}
-
-pub(super) fn is_unsigned_scalar_name(name: &str) -> bool {
-    matches!(
-        name.rsplit('.').next().unwrap_or(name),
-        "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte"
-    )
-}
-
-/// Returns `true` iff `expr` has an unsigned integer type (`UInt8`/`UInt16`/`UInt32`/`UInt64`/`USize`/`Byte`),
-/// so `>>` lowers to logical `tautUshr` (`BitVec.ushiftRight`) instead of signed arithmetic `tautShr` (`DEF-83`).
-pub(super) fn expr_is_unsigned_int(expr: &Expr, ctx: &LeanRenderCtx<'_>) -> bool {
-    match &expr.kind {
-        ExprKind::Cast { ty, .. } | ExprKind::TryCast { ty, .. } => {
-            if let TypeExpr::Named { name, .. } = ty {
-                is_unsigned_scalar_name(name)
-            } else {
-                false
-            }
-        }
-        ExprKind::Ident(name) => ctx
-            .local_types
-            .get(name)
-            .is_some_and(|t| is_unsigned_scalar_name(t)),
-        ExprKind::Field { target, field } => {
-            resolve_expr_type_name(target, ctx.local_types, ctx.record_field_types, ctx.repr_tag_fns)
-                .and_then(|recv| ctx.record_field_types.get(&(recv, field.clone())))
-                .is_some_and(|ft| is_unsigned_scalar_name(ft))
-        }
-        ExprKind::Binary { op, left, right } => {
-            matches!(
-                op,
-                BinOp::Add
-                    | BinOp::Sub
-                    | BinOp::Mul
-                    | BinOp::Div
-                    | BinOp::Mod
-                    | BinOp::BitAnd
-                    | BinOp::BitOr
-                    | BinOp::BitXor
-                    | BinOp::Shl
-                    | BinOp::Shr
-            ) && (expr_is_unsigned_int(left, ctx) || expr_is_unsigned_int(right, ctx))
-        }
-        ExprKind::Unary { expr: inner, .. } | ExprKind::GenericInst { expr: inner, .. } => {
-            expr_is_unsigned_int(inner, ctx)
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
-            b.tail.as_deref().is_some_and(|t| expr_is_unsigned_int(t, ctx))
-        }
-        ExprKind::If {
-            then_block,
-            else_branch,
-            ..
-        } => {
-            then_block
-                .tail
-                .as_deref()
-                .is_some_and(|t| expr_is_unsigned_int(t, ctx))
-                || else_branch
-                    .as_deref()
-                    .is_some_and(|e| expr_is_unsigned_int(e, ctx))
-        }
-        _ => false,
     }
 }
 

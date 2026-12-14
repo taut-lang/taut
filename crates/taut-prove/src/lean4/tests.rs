@@ -1231,3 +1231,71 @@ pub pure fn rejects_negated_disjunction(a Int, b Int) Bool
     );
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn lean4_def132_distinct_uint64_raw_shr_emits_taut_ushr_machine_check() {
+    let src = r#"
+@distinct pub type PhysAddr = UInt64
+@distinct pub type SignedOff = Int64
+
+pub pure fn phys_to_ppn(p PhysAddr) UInt64
+    requires p.raw() == 0x8000000000001000u64
+    ensures result == 0x0008000000000001u64
+{
+    p.raw() >> 12
+}
+
+pub pure fn phys_to_ppn_via_let(p PhysAddr) UInt64
+    requires p.raw() == 0x8000000000002000u64
+    ensures result == 0x0008000000000002u64
+{
+    let raw = p.raw()
+    raw >> 12
+}
+
+pub pure fn signed_off_shr(s SignedOff) Int64
+    requires s.raw() == (-4 as Int64)
+    ensures result == (-2 as Int64)
+{
+    s.raw() >> 1
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse DEF-132 distinct uint64 .raw() >> k");
+    let tmp = std::env::temp_dir().join(format!(
+        "taut_lean4_def132_distinct_ushr_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    let manifest = write_lean4_export_dir(&tmp, &prog, "Def132DistinctUshrSpec").expect("export");
+    let spec = fs::read_to_string(tmp.join(&manifest.spec_file)).unwrap();
+
+    assert!(
+        spec.contains("(tautUshr p 12)"),
+        "DEF-132: `@distinct PhysAddr = UInt64` `p.raw() >> 12` MUST emit `(tautUshr p 12)`:\n{}",
+        spec
+    );
+    assert!(
+        spec.contains("(tautUshr raw 12)"),
+        "DEF-132: `let raw = p.raw(); raw >> 12` MUST emit `(tautUshr raw 12)`:\n{}",
+        spec
+    );
+    assert!(
+        spec.contains("(tautShr s 1)"),
+        "DEF-132: `@distinct SignedOff = Int64` `s.raw() >> 1` MUST retain `(tautShr s 1)`:\n{}",
+        spec
+    );
+    assert!(
+        contains_unsound_lean_token(&spec).is_none(),
+        "DEF-132: expected 0 sorry/admit/axiom in spec:\n{}",
+        spec
+    );
+    let rep = verify_lean4_certificates_dir(&tmp).expect("verify lean4 DEF-132");
+    assert!(
+        rep.ok && rep.verified == 3,
+        "DEF-132 live Lean 4 verification failed (expected 3/3 0-sorry proofs): {:?}\nSPEC:\n{}",
+        rep.failed,
+        spec
+    );
+    let _ = fs::remove_dir_all(&tmp);
+}
+

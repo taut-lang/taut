@@ -6,6 +6,8 @@
 // `decreases`, and `ghost pure fn` soundness theorems) so violations become compile-time
 // type/proof errors inside the self-hosted verifier itself (Correct-by-Construction).
 
+import std.verify
+
 // =========================================================================
 // 1. Linear Sealed/Unsealed Record State Machine (Correct-by-Construction)
 // =========================================================================
@@ -27,6 +29,7 @@ pub record SealedHandle {
     target_sum Int
 } where a >= 0 && b >= 0 && a + b == target_sum
 
+@verify.gate
 pub pure fn open_unsealed_handle(s SealedHandle) UnsealedHandle
 ensures result.rec_id == s.rec_id && result.a == s.a && result.b == s.b && result.target_sum == s.target_sum
 {
