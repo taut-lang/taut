@@ -4,12 +4,137 @@
 //! `@ffi.export` symbol presence, and Kotlin/JNI binding generation.
 
 use std::fs;
+use std::path::Path;
 use std::process::Command;
-use taut_polyglot::bindings::emit_kotlin_bindings;
 use taut_llvm::llvm_aot::{BuildOptions, OutputKind, compile_with_options};
 use taut_llvm::targets::resolve_target;
-use taut_syntax::parse;
+use taut_syntax::{ExprKind, Item, Program, parse};
 use taut_verify::check_program;
+
+fn emit_kotlin_via_pure_polyglot(prog: &Program, package_name: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    let poly_dir = repo_root.join("packages/taut-polyglot");
+    let entry = poly_dir.join("main.taut");
+    let mut files: Vec<_> = fs::read_dir(&poly_dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension().and_then(|s| s.to_str()) == Some("taut")
+                && !p.file_name().and_then(|s| s.to_str()).unwrap_or("").ends_with("_test.taut")
+        })
+        .collect();
+    files.sort();
+    let mut hasher = Sha256::new();
+    hasher.update(env!("CARGO_PKG_VERSION").as_bytes());
+    hasher.update(std::env::consts::OS.as_bytes());
+    hasher.update(std::env::consts::ARCH.as_bytes());
+    for f in &files {
+        hasher.update(f.file_name().unwrap().to_string_lossy().as_bytes());
+        hasher.update(fs::read(f).unwrap());
+    }
+    let digest = format!("{:x}", hasher.finalize());
+    let ext = if cfg!(windows) { ".exe" } else { "" };
+    let cache_dir = taut_syntax::cache::cache_root().join("pure_tools");
+    let _ = fs::create_dir_all(&cache_dir);
+    let tool_bin = cache_dir.join(format!("taut-polyglot_test_{}{}", &digest[..16], ext));
+    if !tool_bin.is_file() {
+        let p = taut_pkg::load_package(&entry, taut_pkg::LoadMode::Production)
+            .expect("load packages/taut-polyglot/main.taut");
+        let rep = check_program(&p);
+        assert!(rep.ok, "verify packages/taut-polyglot failed: {:?}", rep.diagnostics);
+        let tmp_bin = cache_dir.join(format!(
+            "taut-polyglot_test_{}_tmp_{}{}",
+            &digest[..16],
+            std::process::id(),
+            ext
+        ));
+        let mut opts = BuildOptions::default();
+        opts.opt_level = "O1".into();
+        opts.apply_verified_mir(&rep.mir);
+        compile_with_options(&p, &tmp_bin, &opts).expect("compile packages/taut-polyglot");
+        if fs::rename(&tmp_bin, &tool_bin).is_err() {
+            let _ = fs::remove_file(&tmp_bin);
+        }
+    }
+    let fn_json: Vec<serde_json::Value> = prog
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Fn(f) if (f.is_pub || f.attrs.iter().any(|a| a.name == "ffi.export")) && !f.is_ghost && !f.is_test => {
+                let csym = f
+                    .attrs
+                    .iter()
+                    .find(|a| a.name == "ffi.export")
+                    .and_then(|a| a.args.first())
+                    .and_then(|a| match &a.value.kind {
+                        ExprKind::Str(s) if !s.trim().is_empty() => Some(s.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| f.name.clone());
+                let params: Vec<serde_json::Value> = f
+                    .params
+                    .iter()
+                    .map(|p| serde_json::json!({ "name": p.name, "type": p.ty.display_name(), "is_inout": p.is_inout }))
+                    .collect();
+                Some(serde_json::json!({
+                    "name": f.name,
+                    "c_symbol": csym,
+                    "is_async": f.is_async,
+                    "is_pure": f.is_pure,
+                    "params": params,
+                    "return_type": f.ret_ty.as_ref().map(|t| t.display_name()).unwrap_or_else(|| "Unit".into()),
+                }))
+            }
+            _ => None,
+        })
+        .collect();
+    let run_dir = std::env::temp_dir().join(format!("taut_cross_kt_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&run_dir);
+    fs::create_dir_all(&run_dir).unwrap();
+    let abi_p = run_dir.join("abi.json");
+    let out_d = run_dir.join("out");
+    fs::write(
+        &abi_p,
+        serde_json::to_string_pretty(&serde_json::json!({
+            "abi_version": 1,
+            "module": "cross_abi",
+            "functions": fn_json,
+            "records": [],
+            "c_structs": [],
+            "enums": [],
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let out = Command::new(&tool_bin)
+        .args([
+            "--abi",
+            abi_p.to_str().unwrap(),
+            "--target",
+            "kotlin",
+            "--kotlin-pkg",
+            package_name,
+            "--out",
+            out_d.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run Pure-Taut taut-polyglot");
+    assert!(
+        out.status.success(),
+        "taut-polyglot kotlin failed: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let kt = fs::read_to_string(out_d.join("CrossAbi.kt")).unwrap();
+    let _ = fs::remove_dir_all(&run_dir);
+    kt
+}
 
 fn has_clang() -> bool {
     Command::new("clang")
@@ -45,8 +170,8 @@ pub pure fn taut_cross_mul_f32(x Float32, y Float32) Float32 {
     let rep = check_program(&prog);
     assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
 
-    // 1. Kotlin/Android JNI bindings check
-    let kt = emit_kotlin_bindings(&prog, "com.taut.mobile");
+    // 1. Kotlin/Android JNI bindings check (via Pure-Taut `packages/taut-polyglot`)
+    let kt = emit_kotlin_via_pure_polyglot(&prog, "com.taut.mobile");
     assert!(
         kt.contains("package com.taut.mobile")
             && kt.contains("taut_cross_add")

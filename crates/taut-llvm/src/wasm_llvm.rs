@@ -708,7 +708,7 @@ pub fn main() Int { 0 }
         opts.opt_level = "O2".into();
         opts.apply_verified_mir(&rep.mir);
         compile_program_to_wasm32_llvm(&prog, &out_wasm, &opts).unwrap();
-        let mjs_src = taut_polyglot::bindings::emit_wasm_mjs_loader(&prog);
+        let mjs_src = emit_wasm_mjs_via_pure_polyglot(&prog);
         fs::write(&out_mjs, mjs_src).unwrap();
 
         if Command::new("node")
@@ -843,7 +843,7 @@ pub fn main() Int { 0 }
         opts.opt_level = "O2".into();
         opts.apply_verified_mir(&rep.mir);
         compile_program_to_wasm32_llvm(&prog, &out_wasm, &opts).unwrap();
-        let mjs_src = taut_polyglot::bindings::emit_wasm_mjs_loader(&prog);
+        let mjs_src = emit_wasm_mjs_via_pure_polyglot(&prog);
         fs::write(&out_mjs, mjs_src).unwrap();
 
         if Command::new("node")
@@ -940,7 +940,7 @@ pub fn main() Int { 0 }
         opts.apply_verified_mir(&rep.mir);
         let art = compile_program_to_wasm32_llvm(&prog, &out_wasm, &opts).expect("compile wasm32");
         assert!(art.binary_bytes > 100);
-        let mjs = taut_polyglot::bindings::emit_wasm_mjs_loader(&prog);
+        let mjs = emit_wasm_mjs_via_pure_polyglot(&prog);
         fs::write(&out_mjs, &mjs).unwrap();
 
         if Command::new("node")
@@ -990,5 +990,148 @@ console.log(JSON.stringify({{
             );
         }
         let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    fn emit_wasm_mjs_via_pure_polyglot(prog: &Program) -> String {
+        use sha2::{Digest, Sha256};
+        use std::collections::HashSet;
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let poly_dir = repo_root.join("packages/taut-polyglot");
+        let entry = poly_dir.join("main.taut");
+        let mut files: Vec<_> = fs::read_dir(&poly_dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.extension().and_then(|s| s.to_str()) == Some("taut")
+                    && !p.file_name().and_then(|s| s.to_str()).unwrap_or("").ends_with("_test.taut")
+            })
+            .collect();
+        files.sort();
+        let mut hasher = Sha256::new();
+        hasher.update(env!("CARGO_PKG_VERSION").as_bytes());
+        hasher.update(std::env::consts::OS.as_bytes());
+        hasher.update(std::env::consts::ARCH.as_bytes());
+        for f in &files {
+            hasher.update(f.file_name().unwrap().to_string_lossy().as_bytes());
+            hasher.update(fs::read(f).unwrap());
+        }
+        let digest = format!("{:x}", hasher.finalize());
+        let ext = if cfg!(windows) { ".exe" } else { "" };
+        let cache_dir = taut_syntax::cache::cache_root().join("pure_tools");
+        let _ = fs::create_dir_all(&cache_dir);
+        let tool_bin = cache_dir.join(format!("taut-polyglot_test_{}{}", &digest[..16], ext));
+        if !tool_bin.is_file() {
+            let p = taut_pkg::load_package(&entry, taut_pkg::LoadMode::Production)
+                .expect("load packages/taut-polyglot/main.taut");
+            let rep = taut_verify::check_program(&p);
+            assert!(rep.ok, "verify packages/taut-polyglot failed: {:?}", rep.diagnostics);
+            let tmp_bin = cache_dir.join(format!(
+                "taut-polyglot_test_{}_tmp_{}{}",
+                &digest[..16],
+                std::process::id(),
+                ext
+            ));
+            let mut opts = BuildOptions::default();
+            opts.opt_level = "O1".into();
+            opts.apply_verified_mir(&rep.mir);
+            crate::llvm_aot::compile_with_options(&p, &tmp_bin, &opts)
+                .expect("compile packages/taut-polyglot");
+            if fs::rename(&tmp_bin, &tool_bin).is_err() {
+                let _ = fs::remove_file(&tmp_bin);
+            }
+        }
+        let root_pkg = prog.file_packages.get(1).copied();
+        let mut seen = HashSet::new();
+        let mut fn_json = Vec::new();
+        for item in &prog.items {
+            let Item::Fn(f) = item else { continue };
+            if f.is_ghost || f.is_test || !f.type_params.is_empty() {
+                continue;
+            }
+            let has_ffi_export = f.attrs.iter().any(|a| a.name == "ffi.export");
+            let in_root_pkg = match root_pkg {
+                Some(rp) => prog.file_packages.get(f.span.file_id as usize).copied().unwrap_or(rp) == rp,
+                None => true,
+            };
+            if !((f.is_pub && in_root_pkg) || has_ffi_export || f.name == "main") {
+                continue;
+            }
+            let csym = f
+                .attrs
+                .iter()
+                .find(|a| a.name == "ffi.export")
+                .and_then(|a| a.args.first())
+                .and_then(|a| taut_syntax::ast_helpers::attr_str_lit(&a.value))
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| f.name.clone());
+            if !seen.insert(csym.clone()) {
+                continue;
+            }
+            let params: Vec<serde_json::Value> = f
+                .params
+                .iter()
+                .map(|p| {
+                    serde_json::json!({
+                        "name": p.name,
+                        "type": p.ty.display_name(),
+                        "is_inout": p.is_inout,
+                    })
+                })
+                .collect();
+            fn_json.push(serde_json::json!({
+                "name": f.name,
+                "c_symbol": csym,
+                "is_async": f.is_async,
+                "is_pure": f.is_pure,
+                "params": params,
+                "return_type": f.ret_ty.as_ref().map(|t| t.display_name()).unwrap_or_else(|| "Unit".into()),
+            }));
+        }
+        let run_dir = std::env::temp_dir().join(format!(
+            "taut_llvm_mjs_gen_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&run_dir).unwrap();
+        let abi_p = run_dir.join("abi.json");
+        let out_d = run_dir.join("out");
+        let manifest = serde_json::json!({
+            "abi_version": 1,
+            "module": "wasm_test",
+            "functions": fn_json,
+            "records": [],
+            "c_structs": [],
+            "enums": [],
+        });
+        fs::write(&abi_p, serde_json::to_string_pretty(&manifest).unwrap()).unwrap();
+        let out = Command::new(&tool_bin)
+            .args([
+                "--abi",
+                abi_p.to_str().unwrap(),
+                "--target",
+                "wasm-mjs",
+                "--out",
+                out_d.to_str().unwrap(),
+            ])
+            .output()
+            .expect("run Pure-Taut taut-polyglot");
+        assert!(
+            out.status.success(),
+            "taut-polyglot failed: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mjs = fs::read_to_string(out_d.join("wasm_test.mjs")).unwrap();
+        let _ = fs::remove_dir_all(&run_dir);
+        mjs
     }
 }

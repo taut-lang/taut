@@ -32,7 +32,25 @@ pub(crate) fn cmd_build_wasm(args: &[String]) -> ExitCode {
         return ExitCode::from(1);
     }
     if let Some(ts_path) = &emit_ts {
-        let ts = taut_polyglot::bindings::emit_typescript_bindings(&prog);
+        let mod_stem = Path::new(file)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("taut_mod");
+        let mod_id = super::pure_tools::sanitize_ident(mod_stem);
+        let ts = match super::pure_tools::run_polyglot_file(
+            &prog,
+            mod_stem,
+            "ts",
+            true,
+            &[],
+            &format!("{mod_id}.d.ts"),
+        ) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("error: {}", e);
+                return ExitCode::from(1);
+            }
+        };
         if let Some(parent) = ts_path.parent() {
             if !parent.as_os_str().is_empty() {
                 let _ = fs::create_dir_all(parent);
@@ -290,8 +308,11 @@ fn run_polyglot_export(
     lib_opts.emit_header_path = Some(header_path.clone());
     let art = taut_llvm::llvm_aot::compile_with_options(prog, &static_lib_path, &lib_opts)?;
     let abi_path = export_dir.join(format!("{}.abi.json", mod_name));
-    fs::write(&abi_path, taut_polyglot::polyglot::emit_abi_json(prog, &mod_name))
-        .map_err(|e| e.to_string())?;
+    fs::write(
+        &abi_path,
+        super::pure_tools::emit_abi_json_from_program(prog, &mod_name, false),
+    )
+    .map_err(|e| e.to_string())?;
     println!(
         "  [core]   `{}` ({} bytes) + `{}` + `{}`",
         static_lib_path.display(),
@@ -301,6 +322,7 @@ fn run_polyglot_export(
     );
 
     let is_macos = cfg!(target_os = "macos");
+    let mod_id = super::pure_tools::sanitize_ident(&mod_name);
     let opt_flag = match base_opts.opt_level.as_str() {
         "O0" | "-O0" => "-O0",
         "O1" | "-O1" => "-O1",
@@ -310,22 +332,24 @@ fn run_polyglot_export(
 
     // 2. Python 3 Native C-API Extension (`.so` + `.pyi`, PEP 703 Free-Threaded No-GIL ready!)
     if has("python") || has("py") {
+        let py_files = super::pure_tools::run_polyglot_emit(prog, &mod_name, "python", false, &[])?;
         let py_c = export_dir.join(format!("{}_pyext.c", mod_name));
         let py_i = export_dir.join(format!("{}.pyi", mod_name));
         let py_so = export_dir.join(format!("{}.so", mod_name));
-        fs::write(&py_c, taut_polyglot::polyglot::emit_python_c_ext(prog, &mod_name))
-            .map_err(|e| e.to_string())?;
-        fs::write(&py_i, taut_polyglot::polyglot::emit_python_pyi(prog, &mod_name))
-            .map_err(|e| e.to_string())?;
+        let get_py = |k: &str| -> Result<&str, String> {
+            py_files
+                .get(k)
+                .map(|s| s.as_str())
+                .ok_or_else(|| format!("Pure-Taut `taut-polyglot` python target missing `{k}`"))
+        };
+        fs::write(&py_c, get_py(&format!("{mod_id}_pyext.c"))?).map_err(|e| e.to_string())?;
+        fs::write(&py_i, get_py(&format!("{mod_id}.pyi"))?).map_err(|e| e.to_string())?;
         let py_proj = export_dir.join("pyproject.toml");
-        fs::write(&py_proj, taut_polyglot::polyglot::emit_python_pyproject(&mod_name))
-            .map_err(|e| e.to_string())?;
+        fs::write(&py_proj, get_py("pyproject.toml")?).map_err(|e| e.to_string())?;
         let py_setup = export_dir.join("setup.py");
-        fs::write(&py_setup, taut_polyglot::polyglot::emit_python_setup_py(&mod_name))
-            .map_err(|e| e.to_string())?;
+        fs::write(&py_setup, get_py("setup.py")?).map_err(|e| e.to_string())?;
         let py_manifest = export_dir.join("MANIFEST.in");
-        fs::write(&py_manifest, taut_polyglot::polyglot::emit_python_manifest_in(&mod_name))
-            .map_err(|e| e.to_string())?;
+        fs::write(&py_manifest, get_py("MANIFEST.in")?).map_err(|e| e.to_string())?;
         let py_cfg = detect_python_config(None);
         if !py_cfg.includes.is_empty() {
             let mut cmd = std::process::Command::new("clang");
@@ -379,13 +403,18 @@ fn run_polyglot_export(
 
     // 3. Node.js Zero-`node-gyp` N-API v8 Native Addon (`.node` + `.d.ts`)
     if has("node") || has("nodejs") || has("napi") {
+        let napi_files = super::pure_tools::run_polyglot_emit(prog, &mod_name, "napi", false, &[])?;
         let napi_c = export_dir.join(format!("{}_napi.c", mod_name));
         let napi_dts = export_dir.join(format!("{}.d.ts", mod_name));
         let napi_node = export_dir.join(format!("{}.node", mod_name));
-        fs::write(&napi_c, taut_polyglot::polyglot::emit_napi_c_addon(prog, &mod_name))
-            .map_err(|e| e.to_string())?;
-        fs::write(&napi_dts, taut_polyglot::polyglot::emit_napi_dts(prog, &mod_name))
-            .map_err(|e| e.to_string())?;
+        let napi_c_src = napi_files
+            .get(&format!("{mod_id}_napi.c"))
+            .ok_or_else(|| "Pure-Taut `taut-polyglot` napi target missing `_napi.c`".to_string())?;
+        let napi_dts_src = napi_files
+            .get(&format!("{mod_id}_napi.d.ts"))
+            .ok_or_else(|| "Pure-Taut `taut-polyglot` napi target missing `_napi.d.ts`".to_string())?;
+        fs::write(&napi_c, napi_c_src).map_err(|e| e.to_string())?;
+        fs::write(&napi_dts, napi_dts_src).map_err(|e| e.to_string())?;
         let mut cmd = std::process::Command::new("clang");
         cmd.args([opt_flag, "-shared", "-fPIC"]);
         if is_macos {
@@ -415,15 +444,24 @@ fn run_polyglot_export(
 
     // 4. Swift 6 (macOS / iOS) Native Wrapper + `module.modulemap`
     if has("swift") {
+        let hdr_name = format!("{}.h", mod_name);
+        let sw_files = super::pure_tools::run_polyglot_emit(
+            prog,
+            &mod_name,
+            "swift",
+            false,
+            &[("--header", &hdr_name)],
+        )?;
         let sw_path = export_dir.join(format!("{}.swift", class_name));
         let mm_path = export_dir.join("module.modulemap");
-        fs::write(&sw_path, taut_polyglot::polyglot::emit_swift_rich_bindings(prog))
-            .map_err(|e| e.to_string())?;
-        fs::write(
-            &mm_path,
-            taut_polyglot::polyglot::emit_swift_modulemap(&mod_name, &format!("{}.h", mod_name)),
-        )
-        .map_err(|e| e.to_string())?;
+        let sw_src = sw_files
+            .get("Bindings.swift")
+            .ok_or_else(|| "Pure-Taut `taut-polyglot` swift target missing `Bindings.swift`".to_string())?;
+        let mm_src = sw_files
+            .get("module.modulemap")
+            .ok_or_else(|| "Pure-Taut `taut-polyglot` swift target missing `module.modulemap`".to_string())?;
+        fs::write(&sw_path, sw_src).map_err(|e| e.to_string())?;
+        fs::write(&mm_path, mm_src).map_err(|e| e.to_string())?;
         println!("  [swift]  `{}` + `{}`", sw_path.display(), mm_path.display());
     }
 
@@ -433,18 +471,30 @@ fn run_polyglot_export(
         let jni_c = export_dir.join(format!("{}.c", jni_lib_stem));
         let java_src = export_dir.join(format!("{}.java", class_name));
         let kt_src = export_dir.join(format!("{}.kt", class_name));
-        fs::write(&jni_c, taut_polyglot::polyglot::emit_jni_c_bridge(prog, "", &class_name))
-            .map_err(|e| e.to_string())?;
-        fs::write(
-            &java_src,
-            taut_polyglot::polyglot::emit_java_bindings(prog, "", &class_name, &jni_lib_stem),
-        )
-        .map_err(|e| e.to_string())?;
-        fs::write(
-            &kt_src,
-            taut_polyglot::bindings::emit_kotlin_bindings(prog, "com.taut.generated"),
-        )
-        .map_err(|e| e.to_string())?;
+        let jni_files = super::pure_tools::run_polyglot_emit(
+            prog,
+            &mod_name,
+            "jni",
+            false,
+            &[("--java-class", &class_name), ("--lib-name", &jni_lib_stem)],
+        )?;
+        let jni_c_src = jni_files
+            .get(&format!("{mod_id}_jni.c"))
+            .ok_or_else(|| "Pure-Taut `taut-polyglot` jni target missing `_jni.c`".to_string())?;
+        let java_src_txt = jni_files
+            .get(&format!("{class_name}.java"))
+            .ok_or_else(|| format!("Pure-Taut `taut-polyglot` jni target missing `{class_name}.java`"))?;
+        let kt_src_txt = super::pure_tools::run_polyglot_file(
+            prog,
+            &mod_name,
+            "kotlin",
+            true,
+            &[("--kotlin-pkg", "com.taut.generated"), ("--java-class", &class_name)],
+            &format!("{class_name}.kt"),
+        )?;
+        fs::write(&jni_c, jni_c_src).map_err(|e| e.to_string())?;
+        fs::write(&java_src, java_src_txt).map_err(|e| e.to_string())?;
+        fs::write(&kt_src, kt_src_txt).map_err(|e| e.to_string())?;
 
         let jdk_incs = detect_jdk_include_dirs();
         if !jdk_incs.is_empty() {
@@ -489,40 +539,65 @@ fn run_polyglot_export(
     // 6. C++17 RAII Header
     if has("cpp") || has("c++") || has("cxx") {
         let hpp = export_dir.join(format!("{}.hpp", mod_name));
-        fs::write(&hpp, taut_polyglot::polyglot::emit_cpp_header(prog, &mod_name))
-            .map_err(|e| e.to_string())?;
+        let src = super::pure_tools::run_polyglot_file(
+            prog,
+            &mod_name,
+            "cpp",
+            false,
+            &[("--cpp-ns", &mod_name)],
+            &format!("{mod_id}.hpp"),
+        )?;
+        fs::write(&hpp, src).map_err(|e| e.to_string())?;
         println!("  [cpp]    `{}`", hpp.display());
     }
 
     // 7. Safe Rust Wrapper
     if has("rust") || has("rs") {
         let rs = export_dir.join(format!("{}.rs", mod_name));
-        fs::write(&rs, taut_polyglot::polyglot::emit_rust_bindings(prog, &mod_name))
-            .map_err(|e| e.to_string())?;
+        let src = super::pure_tools::run_polyglot_file(
+            prog,
+            &mod_name,
+            "rust",
+            false,
+            &[("--lib-name", &mod_name)],
+            &format!("{mod_id}.rs"),
+        )?;
+        fs::write(&rs, src).map_err(|e| e.to_string())?;
         println!("  [rust]   `{}`", rs.display());
     }
 
     // 8. Zig Wrapper
     if has("zig") {
         let zg = export_dir.join(format!("{}.zig", mod_name));
-        fs::write(&zg, taut_polyglot::polyglot::emit_zig_bindings(prog))
-            .map_err(|e| e.to_string())?;
+        let src = super::pure_tools::run_polyglot_file(
+            prog,
+            &mod_name,
+            "zig",
+            false,
+            &[],
+            &format!("{mod_id}.zig"),
+        )?;
+        fs::write(&zg, src).map_err(|e| e.to_string())?;
         println!("  [zig]    `{}`", zg.display());
     }
 
     // 9. Go cgo Bindings
     if has("go") || has("golang") {
         let go_f = export_dir.join(format!("{}.go", mod_name));
-        fs::write(
-            &go_f,
-            taut_polyglot::bindings::emit_go_cgo_bindings(
-                prog,
-                &mod_name,
-                &format!("{}.h", mod_name),
-                &mod_name,
-            ),
-        )
-        .map_err(|e| e.to_string())?;
+        let hdr_name = format!("{}.h", mod_name);
+        let src = super::pure_tools::run_polyglot_file(
+            prog,
+            &mod_name,
+            "go",
+            false,
+            &[
+                ("--go-pkg", &mod_name),
+                ("--header", &hdr_name),
+                ("--lib-name", &mod_name),
+            ],
+            &format!("{mod_id}.go"),
+        )?;
+        fs::write(&go_f, src).map_err(|e| e.to_string())?;
         println!("  [go]     `{}`", go_f.display());
     }
 
@@ -946,23 +1021,41 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
         .and_then(|s| s.to_str())
         .unwrap_or("taut_mod")
         .to_string();
+    let mod_id = super::pure_tools::sanitize_ident(&mod_stem);
     let class_name = to_pascal_case(&mod_stem);
 
+    let emit_single = |target: &str, include_pub: bool, extra: &[(&str, &str)], fname: &str| -> Result<String, ExitCode> {
+        super::pure_tools::run_polyglot_file(&prog, &mod_stem, target, include_pub, extra, fname)
+            .map_err(|e| {
+                eprintln!("error: {}", e);
+                ExitCode::from(1)
+            })
+    };
+
     if let Some(p) = &emit_ts {
-        let _ = fs::write(p, taut_polyglot::bindings::emit_typescript_bindings(&prog));
+        let Ok(src) = emit_single("ts", true, &[], &format!("{mod_id}.d.ts")) else {
+            return ExitCode::from(1);
+        };
+        let _ = fs::write(p, src);
         println!("Emitted TypeScript bindings -> `{}`", p.display());
     }
     if let Some(p) = &emit_mjs {
+        let Ok(src) = emit_single("wasm-mjs", true, &[], &format!("{mod_id}.mjs")) else {
+            return ExitCode::from(1);
+        };
         if let Some(parent) = p.parent() {
             if !parent.as_os_str().is_empty() {
                 let _ = fs::create_dir_all(parent);
             }
         }
-        let _ = fs::write(p, taut_polyglot::bindings::emit_wasm_mjs_loader(&prog));
+        let _ = fs::write(p, src);
         println!("Emitted Wasm32 ESM Auto-Bridge -> `{}`", p.display());
     }
     if let Some(p) = &emit_swift {
-        let _ = fs::write(p, taut_polyglot::polyglot::emit_swift_rich_bindings(&prog));
+        let Ok(src) = emit_single("swift", false, &[], "Bindings.swift") else {
+            return ExitCode::from(1);
+        };
+        let _ = fs::write(p, src);
         println!("Emitted Swift 6 Native Bridge -> `{}`", p.display());
     }
     if let Some(p) = &emit_modulemap {
@@ -972,54 +1065,108 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
             .and_then(|h| h.file_name())
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| format!("{}.h", mod_stem));
-        let _ = fs::write(p, taut_polyglot::polyglot::emit_swift_modulemap(&mod_stem, &hdr));
+        let Ok(src) = emit_single("swift", false, &[("--header", &hdr)], "module.modulemap") else {
+            return ExitCode::from(1);
+        };
+        let _ = fs::write(p, src);
         println!("Emitted Swift module.modulemap -> `{}`", p.display());
     }
     if let Some(p) = &emit_kotlin {
-        let _ = fs::write(p, taut_polyglot::bindings::emit_kotlin_bindings(&prog, "com.taut.generated"));
+        let Ok(src) = emit_single(
+            "kotlin",
+            true,
+            &[("--kotlin-pkg", "com.taut.generated"), ("--java-class", &class_name)],
+            &format!("{class_name}.kt"),
+        ) else {
+            return ExitCode::from(1);
+        };
+        let _ = fs::write(p, src);
         println!("Emitted Kotlin bindings -> `{}`", p.display());
     }
     if let Some(p) = &emit_java {
-        let _ = fs::write(
-            p,
-            taut_polyglot::polyglot::emit_java_bindings(&prog, "", &class_name, &format!("{}_jni", mod_stem)),
-        );
+        let jni_lib = format!("{}_jni", mod_stem);
+        let Ok(src) = emit_single(
+            "jni",
+            false,
+            &[("--java-class", &class_name), ("--lib-name", &jni_lib)],
+            &format!("{class_name}.java"),
+        ) else {
+            return ExitCode::from(1);
+        };
+        let _ = fs::write(p, src);
         println!("Emitted Java JNI class -> `{}`", p.display());
     }
     if let Some(p) = &emit_jni {
-        let _ = fs::write(p, taut_polyglot::polyglot::emit_jni_c_bridge(&prog, "", &class_name));
+        let Ok(src) = emit_single("jni", false, &[("--java-class", &class_name)], &format!("{mod_id}_jni.c")) else {
+            return ExitCode::from(1);
+        };
+        let _ = fs::write(p, src);
         println!("Emitted JNI C glue -> `{}`", p.display());
     }
     if let Some(p) = &emit_cpp {
-        let _ = fs::write(p, taut_polyglot::polyglot::emit_cpp_header(&prog, &mod_stem));
+        let Ok(src) = emit_single("cpp", false, &[("--cpp-ns", &mod_stem)], &format!("{mod_id}.hpp")) else {
+            return ExitCode::from(1);
+        };
+        let _ = fs::write(p, src);
         println!("Emitted C++17 RAII header -> `{}`", p.display());
     }
     if let Some(p) = &emit_rust {
-        let _ = fs::write(p, taut_polyglot::polyglot::emit_rust_bindings(&prog, &mod_stem));
+        let Ok(src) = emit_single("rust", false, &[("--lib-name", &mod_stem)], &format!("{mod_id}.rs")) else {
+            return ExitCode::from(1);
+        };
+        let _ = fs::write(p, src);
         println!("Emitted Safe Rust bindings -> `{}`", p.display());
     }
     if let Some(p) = &emit_zig {
-        let _ = fs::write(p, taut_polyglot::polyglot::emit_zig_bindings(&prog));
+        let Ok(src) = emit_single("zig", false, &[], &format!("{mod_id}.zig")) else {
+            return ExitCode::from(1);
+        };
+        let _ = fs::write(p, src);
         println!("Emitted Zig FFI bindings -> `{}`", p.display());
     }
     if let Some(p) = &emit_abi_json {
-        let _ = fs::write(p, taut_polyglot::polyglot::emit_abi_json(&prog, &mod_stem));
+        let _ = fs::write(
+            p,
+            super::pure_tools::emit_abi_json_from_program(&prog, &mod_stem, false),
+        );
         println!("Emitted ABI JSON manifest -> `{}`", p.display());
     }
     if let Some(dir) = &emit_python {
+        let py_files = match super::pure_tools::run_polyglot_emit(&prog, &mod_stem, "python", false, &[]) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("error: {}", e);
+                return ExitCode::from(1);
+            }
+        };
         let _ = fs::create_dir_all(dir);
         let c_p = dir.join(format!("{}_pyext.c", mod_stem));
         let i_p = dir.join(format!("{}.pyi", mod_stem));
-        let _ = fs::write(&c_p, taut_polyglot::polyglot::emit_python_c_ext(&prog, &mod_stem));
-        let _ = fs::write(&i_p, taut_polyglot::polyglot::emit_python_pyi(&prog, &mod_stem));
+        if let Some(s) = py_files.get(&format!("{mod_id}_pyext.c")) {
+            let _ = fs::write(&c_p, s);
+        }
+        if let Some(s) = py_files.get(&format!("{mod_id}.pyi")) {
+            let _ = fs::write(&i_p, s);
+        }
         println!("Emitted Python C-API extension -> `{}` + `{}`", c_p.display(), i_p.display());
     }
     if let Some(dir) = &emit_napi {
+        let napi_files = match super::pure_tools::run_polyglot_emit(&prog, &mod_stem, "napi", false, &[]) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("error: {}", e);
+                return ExitCode::from(1);
+            }
+        };
         let _ = fs::create_dir_all(dir);
         let c_p = dir.join(format!("{}_napi.c", mod_stem));
         let d_p = dir.join(format!("{}.d.ts", mod_stem));
-        let _ = fs::write(&c_p, taut_polyglot::polyglot::emit_napi_c_addon(&prog, &mod_stem));
-        let _ = fs::write(&d_p, taut_polyglot::polyglot::emit_napi_dts(&prog, &mod_stem));
+        if let Some(s) = napi_files.get(&format!("{mod_id}_napi.c")) {
+            let _ = fs::write(&c_p, s);
+        }
+        if let Some(s) = napi_files.get(&format!("{mod_id}_napi.d.ts")) {
+            let _ = fs::write(&d_p, s);
+        }
         println!("Emitted Node-API v8 addon -> `{}` + `{}`", c_p.display(), d_p.display());
     }
     if let Some(p) = &emit_go {
@@ -1033,10 +1180,15 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
             .file_stem()
             .map(|s| s.to_string_lossy().trim_start_matches("lib").to_string())
             .unwrap_or_else(|| "taut".into());
-        let _ = fs::write(
-            p,
-            taut_polyglot::bindings::emit_go_cgo_bindings(&prog, "main", &hdr, &lib_stem),
-        );
+        let Ok(src) = emit_single(
+            "go",
+            false,
+            &[("--go-pkg", "main"), ("--header", &hdr), ("--lib-name", &lib_stem)],
+            &format!("{mod_id}.go"),
+        ) else {
+            return ExitCode::from(1);
+        };
+        let _ = fs::write(p, src);
         println!("Emitted Go cgo bindings -> `{}`", p.display());
     }
     // Defer `opts.apply_verified_mir(&report.mir)` until after `try_kova_first` (unless `--export-langs`

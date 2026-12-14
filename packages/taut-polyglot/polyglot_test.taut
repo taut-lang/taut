@@ -388,10 +388,47 @@ fn test_emit_jni_and_java() {
 }
 
 @test
+fn test_emit_cpp_rust_zig_kotlin_go() {
+    let mod = must_parse_sample()
+    let cpp = mod.emit_cpp_header("demo_mod")
+    let rs = mod.emit_rust_bindings("demo_mod")
+    let zig = mod.emit_zig_bindings()
+    let kt = mod.emit_kotlin_bindings("com.taut.mobile")
+    let go_src = mod.emit_go_cgo_bindings("demo_mod", "demo_mod.h", "demo_mod")
+
+    testing.assert_contains_text(cpp, "namespace demo_mod {", "cpp namespace")
+    testing.assert_contains_text(cpp, "typedef struct TnC_Vec2C", "cpp struct")
+    testing.assert_contains_text(cpp, "class ScopedTensor", "cpp ScopedTensor")
+    testing.assert_contains_text(cpp, "inline std::string greet(std::string_view who)", "cpp greet")
+    testing.assert_contains_text(cpp, "inline int64_t live_objects() noexcept", "cpp live_objects")
+
+    testing.assert_contains_text(rs, "#[link(name = \"demo_mod\")]", "rust link")
+    testing.assert_contains_text(rs, "pub struct Vec2C", "rust struct")
+    testing.assert_contains_text(rs, "pub struct TautTensorF64(i64);", "rust tensor")
+    testing.assert_contains_text(rs, "pub fn greet(who: &str) -> String", "rust greet")
+    testing.assert_contains_text(rs, "pub fn live_objects() -> i64", "rust live_objects")
+
+    testing.assert_contains_text(zig, "pub const Vec2C = extern struct", "zig struct")
+    testing.assert_contains_text(zig, "pub const TautTensorF64 = struct", "zig tensor")
+    testing.assert_contains_text(zig, "pub fn greet(allocator: std.mem.Allocator, who: []const u8) ![]u8", "zig greet")
+    testing.assert_contains_text(zig, "pub fn liveObjects() i64", "zig liveObjects")
+
+    testing.assert_contains_text(kt, "package com.taut.mobile", "kotlin package")
+    testing.assert_contains_text(kt, "data class Box2D(", "kotlin data class")
+    testing.assert_contains_text(kt, "@JvmStatic external fun greet(who: String): String", "kotlin greet")
+
+    testing.assert_contains_text(go_src, "package demo_mod", "go package")
+    testing.assert_contains_text(go_src, "#cgo LDFLAGS: -L. -ldemo_mod -lm", "go ldflags")
+    testing.assert_contains_text(go_src, "#include \"demo_mod.h\"", "go header")
+    testing.assert_contains_text(go_src, "func Add_i(a int64, b int64) int64", "go Add_i")
+    testing.assert_contains_text(go_src, "C.add_i(C.int64_t(a), C.int64_t(b))", "go cgo call")
+}
+
+@test
 fn test_target_dispatch_and_cli_parsing() {
     let mod = must_parse_sample()
     let all_files = mod.emit_target(TargetAll, "com.example", "DemoBindings")
-    testing.assert_eq_int(all_files.len(), 14, "TargetAll emits 14 files across 6 targets")
+    testing.assert_eq_int(all_files.len(), 19, "TargetAll emits 19 files across all targets")
     testing.assert_eq_text(all_files[0].filename, "demo_mod.h", "c header filename")
     testing.assert_eq_text(all_files[1].filename, "demo_mod.d.ts", "ts dts filename")
     testing.assert_eq_text(all_files[2].filename, "demo_mod.mjs", "wasm mjs filename")
@@ -400,6 +437,15 @@ fn test_target_dispatch_and_cli_parsing() {
     testing.assert_eq_text(all_files[10].filename, "Bindings.swift", "swift filename")
     testing.assert_eq_text(all_files[12].filename, "demo_mod_jni.c", "jni c filename")
     testing.assert_eq_text(all_files[13].filename, "DemoBindings.java", "java filename")
+    testing.assert_eq_text(all_files[14].filename, "demo_mod.hpp", "cpp header filename")
+    testing.assert_eq_text(all_files[15].filename, "demo_mod.rs", "rust filename")
+    testing.assert_eq_text(all_files[16].filename, "demo_mod.zig", "zig filename")
+    testing.assert_eq_text(all_files[17].filename, "DemoBindings.kt", "kotlin filename")
+    testing.assert_eq_text(all_files[18].filename, "demo_mod.go", "go filename")
+
+    let mjs_files = mod.emit_target(TargetWasmMjs, "", "")
+    testing.assert_eq_int(mjs_files.len(), 1, "TargetWasmMjs emits 1 .mjs file")
+    testing.assert_eq_text(mjs_files[0].filename, "demo_mod.mjs", "mjs filename")
 
     let cli = PolyglotCli.new()
     match cli.parse_config(["--abi", "foo.abi.json", "--target", "python", "--out", "/tmp/out"]) {
@@ -410,6 +456,16 @@ fn test_target_dispatch_and_cli_parsing() {
             testing.assert_eq_text(cfg.out_dir, "/tmp/out", "out_dir")
         }
         Err(e) => testing.assert_true(false, "valid CLI args should parse: " ++ e)
+    }
+
+    match cli.parse_config(["--abi", "foo.abi.json", "--target", "go", "--go-pkg", "main", "--header", "x.h", "--lib-name", "x", "--out", "/tmp/out"]) {
+        Ok(cfg) => {
+            testing.assert_eq_text(cfg.target.name(), "go", "target go")
+            testing.assert_eq_text(cfg.go_pkg, "main", "go_pkg")
+            testing.assert_eq_text(cfg.header, "x.h", "header")
+            testing.assert_eq_text(cfg.lib_name, "x", "lib_name")
+        }
+        Err(e) => testing.assert_true(false, "valid go CLI args should parse: " ++ e)
     }
 
     match cli.parse_config(["--help"]) {

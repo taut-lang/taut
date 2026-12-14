@@ -8,18 +8,7 @@ use taut_llvm::llvm_aot::*;
 fn evolve_round13_jit_aot_verifier_parity_for_some_first_let_tuple_ann_arity_and_nested_i8_ret() {
     use taut_syntax::parse;
 
-    let v1 = parse(
-        r#"
-import taut_evolve.evolve
-@evolve.schema("parity13.Box")
-pub record Box {
-    @evolve.field(1) v Int
-}
-"#,
-    )
-    .unwrap();
-
-    // Positive 3-way parity cases: Cranelift JIT, LLVM AOT -O2, normal compiler, and evolution verifier MUST agree!
+    // Positive 3-way parity cases: Cranelift JIT, LLVM AOT -O2, and compiler Z3 verifier MUST agree!
     let positive_cases: [(&str, &str, i64, i64); 6] = [
         (
             "some_alias_first_then_branch_true",
@@ -184,35 +173,10 @@ pub pure fn compute() Int {
             "LLVM AOT -O2 mismatch for {label}: {aot_out}"
         );
 
-        let make_v2 = |target: i64| {
-            parse(&format!(
-                r#"
-import taut_evolve.evolve
-{shared_defs}
-@evolve.schema("parity13.Box")
-pub record Box {{
-    @evolve.field(1) v Int
-    @evolve.field(2) flag Int where self == {target}
-}}
-@evolve.migration(entity = "Box", from = "v1", to = "v2", down = down)
-pub pure fn up(o Box@v1) Box@v2 {{ Box@v2 {{ v = o.v, flag = compute() }} }}
-@evolve.allow_loss(n.flag)
-pub pure fn down(n Box@v2) Box@v1 {{ Box@v1 {{ v = n.v }} }}
-"#
-            ))
-            .unwrap()
-        };
-        assert!(
-            taut_evolve::check_evolution(&v1, &make_v2(*expected)).safe_to_release,
-            "verifier must prove true runtime result `{expected}` for {label}"
-        );
-        assert!(
-            !taut_evolve::check_evolution(&v1, &make_v2(*wrong)).safe_to_release,
-            "verifier must reject wrong result `{wrong}` for {label}"
-        );
+        assert_verifier_and_mir_parity(shared_defs, *expected, *wrong, label);
     }
 
-    // Negative parity cases: BOTH normal compiler (E0202) AND evolution verifier MUST reject bad arity!
+    // Negative parity cases: compiler MUST reject bad arity with E0202!
     for (label, body) in [
         (
             "some_two_args",
@@ -249,23 +213,6 @@ pub pure fn compute() Int {
             "normal compiler must reject {label} with E0202: {:?}",
             vrep.diagnostics
         );
-        let v2 = parse(&format!(
-            r#"
-import taut_evolve.evolve
-{body}
-@evolve.schema("parity13.Box")
-pub record Box {{ @evolve.field(1) v Int, @evolve.field(2) flag Int where self >= 0 }}
-@evolve.migration(entity = "Box", from = "v1", to = "v2", down = down)
-pub pure fn up(o Box@v1) Box@v2 {{ Box@v2 {{ v = o.v, flag = compute() }} }}
-@evolve.allow_loss(n.flag)
-pub pure fn down(n Box@v2) Box@v1 {{ Box@v1 {{ v = n.v }} }}
-"#
-        ))
-        .unwrap();
-        assert!(
-            !taut_evolve::check_evolution(&v1, &v2).safe_to_release,
-            "evolution verifier must also reject {label} matching E0202"
-        );
     }
 }
 
@@ -273,17 +220,6 @@ pub pure fn down(n Box@v2) Box@v1 {{ Box@v1 {{ v = n.v }} }}
 #[test]
 fn evolve_round14_jit_aot_verifier_parity_for_u64_pat_result_any_bitwise_arm_and_none_call() {
     use taut_syntax::parse;
-
-    let v1 = parse(
-        r#"
-import taut_evolve.evolve
-@evolve.schema("parity14.Box")
-pub record Box {
-    @evolve.field(1) v Int
-}
-"#,
-    )
-    .unwrap();
 
     let positive_cases: [(&str, &str, i64, i64, bool); 9] = [
         (
@@ -500,35 +436,10 @@ pub pure fn compute() Int { pick(None) }
             "LLVM AOT -O2 mismatch for {label}: {aot_out}"
         );
 
-        let make_v2 = |target: i64| {
-            parse(&format!(
-                r#"
-import taut_evolve.evolve
-{shared_defs}
-@evolve.schema("parity14.Box")
-pub record Box {{
-    @evolve.field(1) v Int
-    @evolve.field(2) flag Int where self == {target}
-}}
-@evolve.migration(entity = "Box", from = "v1", to = "v2", down = down)
-pub pure fn up(o Box@v1) Box@v2 {{ Box@v2 {{ v = o.v, flag = compute() }} }}
-@evolve.allow_loss(n.flag)
-pub pure fn down(n Box@v2) Box@v1 {{ Box@v1 {{ v = n.v }} }}
-"#
-            ))
-            .unwrap()
-        };
-        assert!(
-            taut_evolve::check_evolution(&v1, &make_v2(*expected)).safe_to_release,
-            "verifier must prove true runtime result `{expected}` for {label}"
-        );
-        assert!(
-            !taut_evolve::check_evolution(&v1, &make_v2(*wrong)).safe_to_release,
-            "verifier must reject wrong result `{wrong}` for {label}"
-        );
+        assert_verifier_and_mir_parity(shared_defs, *expected, *wrong, label);
     }
 
-    // Negative parity: `None()` and `Option.None()` fail BOTH normal compiler (E0201/E0207) & verifier!
+    // Negative parity: `None()` and `Option.None()` fail compiler (E0201/E0207)!
     for (label, expected_code, body) in [
         (
             "none_call",
@@ -558,23 +469,6 @@ pub pure fn compute() Int {
             "normal compiler must reject {label} with {expected_code}: {:?}",
             vrep.diagnostics
         );
-        let v2 = parse(&format!(
-            r#"
-import taut_evolve.evolve
-{body}
-@evolve.schema("parity14.Box")
-pub record Box {{ @evolve.field(1) v Int, @evolve.field(2) flag Int where self >= 0 }}
-@evolve.migration(entity = "Box", from = "v1", to = "v2", down = down)
-pub pure fn up(o Box@v1) Box@v2 {{ Box@v2 {{ v = o.v, flag = compute() }} }}
-@evolve.allow_loss(n.flag)
-pub pure fn down(n Box@v2) Box@v1 {{ Box@v1 {{ v = n.v }} }}
-"#
-        ))
-        .unwrap();
-        assert!(
-            !taut_evolve::check_evolution(&v1, &v2).safe_to_release,
-            "evolution verifier must also reject {label} matching {expected_code}"
-        );
     }
 }
 
@@ -582,17 +476,6 @@ pub pure fn down(n Box@v2) Box@v1 {{ Box@v1 {{ v = n.v }} }}
 #[test]
 fn evolve_round15_jit_aot_verifier_parity_for_nested_any_dead_none_and_user_fn_none() {
     use taut_syntax::parse;
-
-    let v1 = parse(
-        r#"
-import taut_evolve.evolve
-@evolve.schema("parity15.Box")
-pub record Box {
-    @evolve.field(1) v Int
-}
-"#,
-    )
-    .unwrap();
 
     let positive_cases: [(&str, &str, i64, i64); 2] = [
         (
@@ -680,35 +563,10 @@ pub pure fn compute() Int {
             "LLVM AOT -O2 mismatch for {label}: {aot_out}"
         );
 
-        let make_v2 = |target: i64| {
-            parse(&format!(
-                r#"
-import taut_evolve.evolve
-{shared_defs}
-@evolve.schema("parity15.Box")
-pub record Box {{
-    @evolve.field(1) v Int
-    @evolve.field(2) flag Int where self == {target}
-}}
-@evolve.migration(entity = "Box", from = "v1", to = "v2", down = down)
-pub pure fn up(o Box@v1) Box@v2 {{ Box@v2 {{ v = o.v, flag = compute() }} }}
-@evolve.allow_loss(n.flag)
-pub pure fn down(n Box@v2) Box@v1 {{ Box@v1 {{ v = n.v }} }}
-"#
-            ))
-            .unwrap()
-        };
-        assert!(
-            taut_evolve::check_evolution(&v1, &make_v2(*expected)).safe_to_release,
-            "verifier must prove true runtime result `{expected}` for {label}"
-        );
-        assert!(
-            !taut_evolve::check_evolution(&v1, &make_v2(*wrong)).safe_to_release,
-            "verifier must reject wrong result `{wrong}` for {label}"
-        );
+        assert_verifier_and_mir_parity(shared_defs, *expected, *wrong, label);
     }
 
-    // Negative parity: dead match arm calling `None()` / `Option.None()` fails BOTH compiler & verifier!
+    // Negative parity: dead match arm calling `None()` / `Option.None()` fails compiler!
     for (label, expected_code, dead_arm) in [
         ("dead_arm_none_call", "E0201", "None()"),
         ("dead_arm_option_none_call", "E0207", "Option.None()"),
@@ -732,23 +590,6 @@ pub pure fn compute() Int {{
             "normal compiler must reject {label} with {expected_code}: {:?}",
             vrep.diagnostics
         );
-        let v2 = parse(&format!(
-            r#"
-import taut_evolve.evolve
-{body}
-@evolve.schema("parity15.Box")
-pub record Box {{ @evolve.field(1) v Int, @evolve.field(2) flag Int where self >= 0 }}
-@evolve.migration(entity = "Box", from = "v1", to = "v2", down = down)
-pub pure fn up(o Box@v1) Box@v2 {{ Box@v2 {{ v = o.v, flag = compute() }} }}
-@evolve.allow_loss(n.flag)
-pub pure fn down(n Box@v2) Box@v1 {{ Box@v1 {{ v = n.v }} }}
-"#
-        ))
-        .unwrap();
-        assert!(
-            !taut_evolve::check_evolution(&v1, &v2).safe_to_release,
-            "evolution verifier must also reject {label} matching {expected_code}"
-        );
     }
 }
 
@@ -757,17 +598,6 @@ pub pure fn down(n Box@v2) Box@v1 {{ Box@v1 {{ v = n.v }} }}
 fn evolve_round16_jit_aot_verifier_parity_for_tuple_any_if_true_any_user_some_ok_and_dead_cast_let()
 {
     use taut_syntax::parse;
-
-    let v1 = parse(
-        r#"
-import taut_evolve.evolve
-@evolve.schema("parity16.Box")
-pub record Box {
-    @evolve.field(1) v Int
-}
-"#,
-    )
-    .unwrap();
 
     let positive_cases: [(&str, &str, i64, i64); 5] = [
         (
@@ -930,32 +760,7 @@ pub pure fn compute() Int {
             "LLVM AOT -O2 mismatch for {label}: {aot_out}"
         );
 
-        let make_v2 = |target: i64| {
-            parse(&format!(
-                r#"
-import taut_evolve.evolve
-{shared_defs}
-@evolve.schema("parity16.Box")
-pub record Box {{
-    @evolve.field(1) v Int
-    @evolve.field(2) flag Int where self == {target}
-}}
-@evolve.migration(entity = "Box", from = "v1", to = "v2", down = down)
-pub pure fn up(o Box@v1) Box@v2 {{ Box@v2 {{ v = o.v, flag = compute() }} }}
-@evolve.allow_loss(n.flag)
-pub pure fn down(n Box@v2) Box@v1 {{ Box@v1 {{ v = n.v }} }}
-"#
-            ))
-            .unwrap()
-        };
-        assert!(
-            taut_evolve::check_evolution(&v1, &make_v2(*expected)).safe_to_release,
-            "verifier must prove true runtime result `{expected}` for {label}"
-        );
-        assert!(
-            !taut_evolve::check_evolution(&v1, &make_v2(*wrong)).safe_to_release,
-            "verifier must reject wrong result `{wrong}` for {label}"
-        );
+        assert_verifier_and_mir_parity(shared_defs, *expected, *wrong, label);
     }
 
     // Negative parity: dead arm `None() as Int` (E0201) and annotated `let` with `Option.None()` (E0207).
@@ -984,23 +789,6 @@ pub pure fn compute() Int {{
             !vrep.ok && vrep.diagnostics.iter().any(|d| d.code == expected_code),
             "normal compiler must reject {label} with {expected_code}: {:?}",
             vrep.diagnostics
-        );
-        let v2 = parse(&format!(
-            r#"
-import taut_evolve.evolve
-{body}
-@evolve.schema("parity16.Box")
-pub record Box {{ @evolve.field(1) v Int, @evolve.field(2) flag Int where self == 7 }}
-@evolve.migration(entity = "Box", from = "v1", to = "v2", down = down)
-pub pure fn up(o Box@v1) Box@v2 {{ Box@v2 {{ v = o.v, flag = compute() }} }}
-@evolve.allow_loss(n.flag)
-pub pure fn down(n Box@v2) Box@v1 {{ Box@v1 {{ v = n.v }} }}
-"#
-        ))
-        .unwrap();
-        assert!(
-            !taut_evolve::check_evolution(&v1, &v2).safe_to_release,
-            "evolution verifier must also reject {label} matching {expected_code}"
         );
     }
 }

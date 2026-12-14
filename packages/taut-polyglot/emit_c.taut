@@ -90,9 +90,9 @@ impl AbiModule {
         b.push_line("typedef int64_t taut_handle_t;")
         b.push_line("")
         b.push_line("/* Perceus Reference-Counting Runtime Hooks */")
-        b.push_line("extern void taut_rc_inc(taut_handle_t handle);")
+        b.push_line("extern int64_t taut_rc_inc(taut_handle_t handle);")
         b.push_line("extern void taut_rc_dec(taut_handle_t handle);")
-        b.push_line("extern int64_t taut_live_objects(void);")
+        b.push_line("extern int64_t taut_rt_live_objects(void);")
         b.push_line("")
 
         // 1. `@ffi.repr(C)` Value Structs

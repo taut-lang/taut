@@ -1,0 +1,696 @@
+// Pure-Taut Polyglot Binding Generator — C++17 RAII, Safe Rust, and Zig FFI Emitters
+// Parity with `emit_cpp_header`, `emit_rust_bindings`, and `emit_zig_bindings` (`D-75` Stage 1).
+
+import std.text
+
+pure fn crz_cpp_type(ty AbiType, is_param Bool) Text {
+    match ty.kind {
+        TyFloat => "double"
+        TyFloat32 => "float"
+        TyBool => "bool"
+        TyText => if is_param { "std::string_view" } else { "std::string" }
+        TyListFloat => if is_param { "const std::vector<double>&" } else { "ScopedTensorF64" }
+        TyListInt => if is_param { "const std::vector<int64_t>&" } else { "ScopedTensorI64" }
+        TyCStruct => sanitize_ident(ty.name)
+        TyVoid => "void"
+        _ => "int64_t"
+    }
+}
+
+pure fn crz_rust_abi_type(ty AbiType) Text {
+    match ty.kind {
+        TyFloat => "f64"
+        TyFloat32 => "f32"
+        TyBool => "bool"
+        TyCStruct => "super::" ++ sanitize_ident(ty.name)
+        TyVoid => "()"
+        _ => "i64"
+    }
+}
+
+pure fn crz_rust_field_type(ty AbiType) Text {
+    match ty.kind {
+        TyFloat => "f64"
+        TyFloat32 => "f32"
+        TyBool => "bool"
+        _ => "i64"
+    }
+}
+
+pure fn crz_rust_hi_type(ty AbiType, is_param Bool) Text {
+    match ty.kind {
+        TyFloat => "f64"
+        TyFloat32 => "f32"
+        TyBool => "bool"
+        TyText => if is_param { "&str" } else { "String" }
+        TyListFloat => if is_param { "&[f64]" } else { "TautTensorF64" }
+        TyListInt => if is_param { "&[i64]" } else { "TautTensorI64" }
+        TyCStruct => sanitize_ident(ty.name)
+        TyVoid => "()"
+        _ => "i64"
+    }
+}
+
+pure fn crz_zig_abi_type(ty AbiType) Text {
+    match ty.kind {
+        TyFloat => "f64"
+        TyFloat32 => "f32"
+        TyBool => "bool"
+        TyCStruct => sanitize_ident(ty.name)
+        TyVoid => "void"
+        _ => "i64"
+    }
+}
+
+impl AbiModule {
+    /// Emits a C++17 RAII + Zero-Copy Tensor Bridge header (`.hpp`).
+    pub pure fn emit_cpp_header(self, ns Text) Text {
+        let b = text.TextBuilder.new()
+        let safe_ns = if ns.trim().is_empty() {
+            self.safe_module_ident()
+        } else {
+            sanitize_ident(ns)
+        }
+        b.push_line("// Auto-generated C++17 RAII + Zero-Copy Tensor Bridge by Taut (`--export cpp`)")
+        b.push_line("#pragma once")
+        b.push_line("#include <cstdint>")
+        b.push_line("#include <cstring>")
+        b.push_line("#include <string>")
+        b.push_line("#include <string_view>")
+        b.push_line("#include <vector>")
+        b.push_line("")
+        b.push_line("extern \"C\" {")
+        b.push_line("int64_t taut_rc_alloc(int64_t tag, int64_t len);")
+        b.push_line("void taut_rc_set_rc_mask(int64_t ptr, int64_t mask);")
+        b.push_line("void taut_rc_dec(int64_t ptr);")
+        b.push_line("int64_t taut_rc_get_field(int64_t ptr, int64_t idx);")
+        b.push_line("void taut_rc_set_field(int64_t ptr, int64_t idx, int64_t val);")
+        b.push_line("int64_t taut_rc_get_len(int64_t ptr);")
+        b.push_line("int64_t taut_list_filled(int64_t len, int64_t init_val, int64_t elem_is_rc);")
+        b.push_line("void* taut_obj_fields_ptr(int64_t ptr);")
+        b.push_line("int64_t taut_text_new(int64_t data_ptr, int64_t byte_len);")
+        b.push_line("const char* taut_text_data_ptr(int64_t ptr);")
+        b.push_line("int64_t taut_text_byte_len(int64_t ptr);")
+        b.push_line("int64_t taut_rt_live_objects(void);")
+
+        for cs in self.c_structs {
+            let cs_id = sanitize_ident(cs.name)
+            b.push("typedef struct TnC_")
+            b.push(cs_id)
+            b.push_line(" {")
+            for f in cs.fields {
+                b.push("    ")
+                b.push(f.ty.bridge_c_type())
+                b.push(" ")
+                b.push(sanitize_ident(f.name))
+                b.push_line(";")
+            }
+            b.push("} TnC_")
+            b.push(cs_id)
+            b.push_line(";")
+        }
+
+        for f in self.functions {
+            b.push(f.ret.bridge_c_type())
+            b.push(" ")
+            b.push(sanitize_ident(f.c_symbol))
+            b.push("(")
+            let pn = f.params.len()
+            var pi = 0
+            while pi < pn {
+                if pi > 0 {
+                    b.push(", ")
+                }
+                b.push(f.params[pi].ty.bridge_c_type())
+                pi += 1
+            }
+            b.push_line(");")
+        }
+        b.push_line("}")
+        b.push_line("")
+
+        b.push("namespace ")
+        b.push(safe_ns)
+        b.push_line(" {")
+        b.push_line("")
+        if self.c_structs.len() > 0 {
+            for cs in self.c_structs {
+                let cs_id = sanitize_ident(cs.name)
+                b.push("using ")
+                b.push(cs_id)
+                b.push(" = ::TnC_")
+                b.push(cs_id)
+                b.push_line(";")
+            }
+            b.push_line("")
+        }
+
+        b.push_line("class ScopedText {")
+        b.push_line("    int64_t h_;")
+        b.push_line("public:")
+        b.push_line("    explicit ScopedText(std::string_view sv) : h_(taut_text_new(reinterpret_cast<int64_t>(sv.data()), static_cast<int64_t>(sv.size()))) {}")
+        b.push_line("    ~ScopedText() { if (h_) taut_rc_dec(h_); }")
+        b.push_line("    ScopedText(const ScopedText&) = delete;")
+        b.push_line("    int64_t raw() const noexcept { return h_; }")
+        b.push_line("};")
+        b.push_line("")
+        b.push_line("template <typename T>")
+        b.push_line("class ScopedTensor {")
+        b.push_line("    int64_t h_;")
+        b.push_line("public:")
+        b.push_line("    explicit ScopedTensor(int64_t owned_handle) noexcept : h_(owned_handle) {}")
+        b.push_line("    static ScopedTensor from_buffer(const T* ptr, size_t n) {")
+        b.push_line("        int64_t h = taut_list_filled(static_cast<int64_t>(n), 0, 0);")
+        b.push_line("        if (n > 0 && ptr) std::memcpy(taut_obj_fields_ptr(h), ptr, n * sizeof(T));")
+        b.push_line("        return ScopedTensor(h);")
+        b.push_line("    }")
+        b.push_line("    ~ScopedTensor() { if (h_) taut_rc_dec(h_); }")
+        b.push_line("    ScopedTensor(const ScopedTensor&) = delete;")
+        b.push_line("    ScopedTensor(ScopedTensor&& o) noexcept : h_(o.h_) { o.h_ = 0; }")
+        b.push_line("    const T* data() const noexcept { return h_ ? static_cast<const T*>(taut_obj_fields_ptr(h_)) : nullptr; }")
+        b.push_line("    size_t size() const noexcept { return h_ ? static_cast<size_t>(taut_rc_get_len(h_)) : 0; }")
+        b.push_line("    T operator[](size_t i) const noexcept { return data()[i]; }")
+        b.push_line("    int64_t raw() const noexcept { return h_; }")
+        b.push_line("};")
+        b.push_line("using ScopedTensorF64 = ScopedTensor<double>;")
+        b.push_line("using ScopedTensorI64 = ScopedTensor<int64_t>;")
+        b.push_line("")
+        b.push_line("inline std::string take_text(int64_t h) {")
+        b.push_line("    std::string s(taut_text_data_ptr(h), static_cast<size_t>(taut_text_byte_len(h)));")
+        b.push_line("    taut_rc_dec(h);")
+        b.push_line("    return s;")
+        b.push_line("}")
+        b.push_line("")
+        b.push_line("inline int64_t live_objects() noexcept { return taut_rt_live_objects(); }")
+        b.push_line("")
+
+        for f in self.functions {
+            let fname = sanitize_ident(f.name)
+            let csym = sanitize_ident(f.c_symbol)
+            b.push("inline ")
+            b.push(crz_cpp_type(f.ret, false))
+            b.push(" ")
+            b.push(fname)
+            b.push("(")
+            let pn = f.params.len()
+            var pi = 0
+            while pi < pn {
+                if pi > 0 {
+                    b.push(", ")
+                }
+                let p = f.params[pi]
+                b.push(crz_cpp_type(p.ty, true))
+                b.push(" ")
+                b.push(sanitize_ident(p.name))
+                pi += 1
+            }
+            b.push_line(") {")
+            var cargs List[Text] = []
+            for p in f.params {
+                let pname = sanitize_ident(p.name)
+                match p.ty.kind {
+                    TyText => {
+                        b.push("    ScopedText __t_")
+                        b.push(pname)
+                        b.push("(")
+                        b.push(pname)
+                        b.push_line(");")
+                        cargs.push("__t_" ++ pname ++ ".raw()")
+                    }
+                    TyListFloat => {
+                        b.push("    ScopedTensorF64 __t_")
+                        b.push(pname)
+                        b.push(" = ScopedTensorF64::from_buffer(")
+                        b.push(pname)
+                        b.push(".data(), ")
+                        b.push(pname)
+                        b.push_line(".size());")
+                        cargs.push("__t_" ++ pname ++ ".raw()")
+                    }
+                    TyListInt => {
+                        b.push("    ScopedTensorI64 __t_")
+                        b.push(pname)
+                        b.push(" = ScopedTensorI64::from_buffer(")
+                        b.push(pname)
+                        b.push(".data(), ")
+                        b.push(pname)
+                        b.push_line(".size());")
+                        cargs.push("__t_" ++ pname ++ ".raw()")
+                    }
+                    _ => cargs.push(pname)
+                }
+            }
+            let call_str = "::" ++ csym ++ "(" ++ poly_join_csv(cargs) ++ ")"
+            match f.ret.kind {
+                TyVoid => {
+                    b.push("    ")
+                    b.push(call_str)
+                    b.push_line(";")
+                }
+                TyText => {
+                    b.push("    return take_text(")
+                    b.push(call_str)
+                    b.push_line(");")
+                }
+                TyListFloat => {
+                    b.push("    return ScopedTensorF64(")
+                    b.push(call_str)
+                    b.push_line(");")
+                }
+                TyListInt => {
+                    b.push("    return ScopedTensorI64(")
+                    b.push(call_str)
+                    b.push_line(");")
+                }
+                _ => {
+                    b.push("    return ")
+                    b.push(call_str)
+                    b.push_line(";")
+                }
+            }
+            b.push_line("}")
+            b.push_line("")
+        }
+        b.push_line("} // namespace")
+        b.finish()
+    }
+
+    /// Emits Safe Rust Zero-Copy FFI Bindings (`.rs`).
+    pub pure fn emit_rust_bindings(self, lib_name Text) Text {
+        let b = text.TextBuilder.new()
+        let link_lib = if lib_name.trim().is_empty() {
+            self.safe_module_ident()
+        } else {
+            lib_name.trim()
+        }
+        b.push_line("// Auto-generated Safe Rust Zero-Copy FFI Bindings by Taut (`--export rust`)")
+        b.push_line("#![allow(dead_code, non_snake_case)]")
+        b.push_line("")
+
+        for cs in self.c_structs {
+            b.push_line("#[repr(C)]")
+            b.push_line("#[derive(Debug, Clone, Copy, PartialEq)]")
+            b.push("pub struct ")
+            b.push(sanitize_ident(cs.name))
+            b.push_line(" {")
+            for f in cs.fields {
+                b.push("    pub ")
+                b.push(sanitize_ident(f.name))
+                b.push(": ")
+                b.push(crz_rust_field_type(f.ty))
+                b.push_line(",")
+            }
+            b.push_line("}")
+            b.push_line("")
+        }
+
+        b.push_line("mod sys {")
+        b.push_line("    use std::ffi::{c_char, c_void};")
+        b.push_line("")
+        b.push("    #[link(name = \"")
+        b.push(escape_c_string(link_lib))
+        b.push_line("\")]")
+        b.push_line("    unsafe extern \"C\" {")
+        b.push_line("        pub fn taut_rc_dec(p: i64);")
+        b.push_line("        pub fn taut_rc_get_len(p: i64) -> i64;")
+        b.push_line("        pub fn taut_list_filled(len: i64, init_val: i64, elem_is_rc: i64) -> i64;")
+        b.push_line("        pub fn taut_obj_fields_ptr(p: i64) -> *mut c_void;")
+        b.push_line("        pub fn taut_text_new(data_ptr: i64, byte_len: i64) -> i64;")
+        b.push_line("        pub fn taut_text_data_ptr(p: i64) -> *const c_char;")
+        b.push_line("        pub fn taut_text_byte_len(p: i64) -> i64;")
+        b.push_line("        pub fn taut_rt_live_objects() -> i64;")
+        for f in self.functions {
+            b.push("        pub fn ")
+            b.push(sanitize_ident(f.c_symbol))
+            b.push("(")
+            let pn = f.params.len()
+            var pi = 0
+            while pi < pn {
+                if pi > 0 {
+                    b.push(", ")
+                }
+                let p = f.params[pi]
+                b.push(sanitize_ident(p.name))
+                b.push(": ")
+                b.push(crz_rust_abi_type(p.ty))
+                pi += 1
+            }
+            b.push(") -> ")
+            b.push(crz_rust_abi_type(f.ret))
+            b.push_line(";")
+        }
+        b.push_line("    }")
+        b.push_line("}")
+        b.push_line("")
+        b.push_line("struct ScopedTautText(i64);")
+        b.push_line("impl ScopedTautText {")
+        b.push_line("    fn new(s: &str) -> Self { Self(unsafe { sys::taut_text_new(s.as_ptr() as i64, s.len() as i64) }) }")
+        b.push_line("}")
+        b.push_line("impl Drop for ScopedTautText { fn drop(&mut self) { unsafe { sys::taut_rc_dec(self.0); } } }")
+        b.push_line("")
+        b.push_line("pub struct TautTensorF64(i64);")
+        b.push_line("impl TautTensorF64 {")
+        b.push_line("    pub fn from_slice(xs: &[f64]) -> Self {")
+        b.push_line("        unsafe {")
+        b.push_line("            let h = sys::taut_list_filled(xs.len() as i64, 0, 0);")
+        b.push_line("            if !xs.is_empty() {")
+        b.push_line("                std::ptr::copy_nonoverlapping(xs.as_ptr(), sys::taut_obj_fields_ptr(h) as *mut f64, xs.len());")
+        b.push_line("            }")
+        b.push_line("            Self(h)")
+        b.push_line("        }")
+        b.push_line("    }")
+        b.push_line("    pub fn as_slice(&self) -> &[f64] {")
+        b.push_line("        unsafe {")
+        b.push_line("            let len = sys::taut_rc_get_len(self.0).max(0) as usize;")
+        b.push_line("            if len == 0 { &[] } else { std::slice::from_raw_parts(sys::taut_obj_fields_ptr(self.0) as *const f64, len) }")
+        b.push_line("        }")
+        b.push_line("    }")
+        b.push_line("}")
+        b.push_line("impl std::ops::Deref for TautTensorF64 { type Target = [f64]; fn deref(&self) -> &[f64] { self.as_slice() } }")
+        b.push_line("impl Drop for TautTensorF64 { fn drop(&mut self) { unsafe { sys::taut_rc_dec(self.0); } } }")
+        b.push_line("")
+        b.push_line("pub struct TautTensorI64(i64);")
+        b.push_line("impl TautTensorI64 {")
+        b.push_line("    pub fn from_slice(xs: &[i64]) -> Self {")
+        b.push_line("        unsafe {")
+        b.push_line("            let h = sys::taut_list_filled(xs.len() as i64, 0, 0);")
+        b.push_line("            if !xs.is_empty() {")
+        b.push_line("                std::ptr::copy_nonoverlapping(xs.as_ptr(), sys::taut_obj_fields_ptr(h) as *mut i64, xs.len());")
+        b.push_line("            }")
+        b.push_line("            Self(h)")
+        b.push_line("        }")
+        b.push_line("    }")
+        b.push_line("    pub fn as_slice(&self) -> &[i64] {")
+        b.push_line("        unsafe {")
+        b.push_line("            let len = sys::taut_rc_get_len(self.0).max(0) as usize;")
+        b.push_line("            if len == 0 { &[] } else { std::slice::from_raw_parts(sys::taut_obj_fields_ptr(self.0) as *const i64, len) }")
+        b.push_line("        }")
+        b.push_line("    }")
+        b.push_line("}")
+        b.push_line("impl std::ops::Deref for TautTensorI64 { type Target = [i64]; fn deref(&self) -> &[i64] { self.as_slice() } }")
+        b.push_line("impl Drop for TautTensorI64 { fn drop(&mut self) { unsafe { sys::taut_rc_dec(self.0); } } }")
+        b.push_line("")
+        b.push_line("fn take_taut_text(h: i64) -> String {")
+        b.push_line("    unsafe {")
+        b.push_line("        let ptr = sys::taut_text_data_ptr(h) as *const u8;")
+        b.push_line("        let len = sys::taut_text_byte_len(h).max(0) as usize;")
+        b.push_line("        let s = String::from_utf8_lossy(std::slice::from_raw_parts(ptr, len)).into_owned();")
+        b.push_line("        sys::taut_rc_dec(h);")
+        b.push_line("        s")
+        b.push_line("    }")
+        b.push_line("}")
+        b.push_line("")
+        b.push_line("pub fn live_objects() -> i64 { unsafe { sys::taut_rt_live_objects() } }")
+        b.push_line("")
+
+        for f in self.functions {
+            let fname = sanitize_ident(f.name)
+            let csym = sanitize_ident(f.c_symbol)
+            b.push("pub fn ")
+            b.push(fname)
+            b.push("(")
+            let pn = f.params.len()
+            var pi = 0
+            while pi < pn {
+                if pi > 0 {
+                    b.push(", ")
+                }
+                let p = f.params[pi]
+                b.push(sanitize_ident(p.name))
+                b.push(": ")
+                b.push(crz_rust_hi_type(p.ty, true))
+                pi += 1
+            }
+            b.push(") -> ")
+            b.push(crz_rust_hi_type(f.ret, false))
+            b.push_line(" {")
+            var cargs List[Text] = []
+            for p in f.params {
+                let pname = sanitize_ident(p.name)
+                match p.ty.kind {
+                    TyText => {
+                        b.push("    let __t_")
+                        b.push(pname)
+                        b.push(" = ScopedTautText::new(")
+                        b.push(pname)
+                        b.push_line(");")
+                        cargs.push("__t_" ++ pname ++ ".0")
+                    }
+                    TyListFloat => {
+                        b.push("    let __t_")
+                        b.push(pname)
+                        b.push(" = TautTensorF64::from_slice(")
+                        b.push(pname)
+                        b.push_line(");")
+                        cargs.push("__t_" ++ pname ++ ".0")
+                    }
+                    TyListInt => {
+                        b.push("    let __t_")
+                        b.push(pname)
+                        b.push(" = TautTensorI64::from_slice(")
+                        b.push(pname)
+                        b.push_line(");")
+                        cargs.push("__t_" ++ pname ++ ".0")
+                    }
+                    _ => cargs.push(pname)
+                }
+            }
+            let call_str = "unsafe { sys::" ++ csym ++ "(" ++ poly_join_csv(cargs) ++ ") }"
+            match f.ret.kind {
+                TyVoid => {
+                    b.push("    unsafe { sys::")
+                    b.push(csym)
+                    b.push("(")
+                    b.push(poly_join_csv(cargs))
+                    b.push_line("); }")
+                }
+                TyText => {
+                    b.push("    take_taut_text(")
+                    b.push(call_str)
+                    b.push_line(")")
+                }
+                TyListFloat => {
+                    b.push("    TautTensorF64(")
+                    b.push(call_str)
+                    b.push_line(")")
+                }
+                TyListInt => {
+                    b.push("    TautTensorI64(")
+                    b.push(call_str)
+                    b.push_line(")")
+                }
+                _ => {
+                    b.push("    ")
+                    b.push_line(call_str)
+                }
+            }
+            b.push_line("}")
+            b.push_line("")
+        }
+        b.finish()
+    }
+
+    /// Emits Zig Native Zero-Copy FFI Bindings (`.zig`).
+    pub pure fn emit_zig_bindings(self) Text {
+        let b = text.TextBuilder.new()
+        b.push_line("// Auto-generated Zig Native Zero-Copy FFI Bindings by Taut (`--export zig`)")
+        b.push_line("const std = @import(\"std\");")
+        b.push_line("")
+
+        for cs in self.c_structs {
+            b.push("pub const ")
+            b.push(sanitize_ident(cs.name))
+            b.push_line(" = extern struct {")
+            for f in cs.fields {
+                b.push("    ")
+                b.push(sanitize_ident(f.name))
+                b.push(": ")
+                b.push(crz_zig_abi_type(f.ty))
+                b.push_line(",")
+            }
+            b.push_line("};")
+            b.push_line("")
+        }
+
+        b.push_line("const sys = struct {")
+        b.push_line("    pub extern \"c\" fn taut_rc_dec(p: i64) void;")
+        b.push_line("    pub extern \"c\" fn taut_rc_get_len(p: i64) i64;")
+        b.push_line("    pub extern \"c\" fn taut_list_filled(len: i64, init_val: i64, elem_is_rc: i64) i64;")
+        b.push_line("    pub extern \"c\" fn taut_obj_fields_ptr(p: i64) *anyopaque;")
+        b.push_line("    pub extern \"c\" fn taut_text_new(data_ptr: i64, byte_len: i64) i64;")
+        b.push_line("    pub extern \"c\" fn taut_text_data_ptr(p: i64) [*]const u8;")
+        b.push_line("    pub extern \"c\" fn taut_text_byte_len(p: i64) i64;")
+        b.push_line("    pub extern \"c\" fn taut_rt_live_objects() i64;")
+        for f in self.functions {
+            b.push("    pub extern \"c\" fn ")
+            b.push(sanitize_ident(f.c_symbol))
+            b.push("(")
+            let pn = f.params.len()
+            var pi = 0
+            while pi < pn {
+                if pi > 0 {
+                    b.push(", ")
+                }
+                let p = f.params[pi]
+                b.push(sanitize_ident(p.name))
+                b.push(": ")
+                b.push(crz_zig_abi_type(p.ty))
+                pi += 1
+            }
+            b.push(") ")
+            b.push(crz_zig_abi_type(f.ret))
+            b.push_line(";")
+        }
+        b.push_line("};")
+        b.push_line("")
+        b.push_line("pub const TautTensorF64 = struct {")
+        b.push_line("    handle: i64,")
+        b.push_line("    pub fn fromSlice(xs: []const f64) TautTensorF64 {")
+        b.push_line("        const h = sys.taut_list_filled(@intCast(xs.len), 0, 0);")
+        b.push_line("        if (xs.len > 0) {")
+        b.push_line("            const dst: [*]f64 = @ptrCast(@alignCast(sys.taut_obj_fields_ptr(h)));")
+        b.push_line("            @memcpy(dst[0..xs.len], xs);")
+        b.push_line("        }")
+        b.push_line("        return .{ .handle = h };")
+        b.push_line("    }")
+        b.push_line("    pub fn slice(self: TautTensorF64) []const f64 {")
+        b.push_line("        const n: usize = @intCast(sys.taut_rc_get_len(self.handle));")
+        b.push_line("        if (n == 0) return &.{};")
+        b.push_line("        const ptr: [*]const f64 = @ptrCast(@alignCast(sys.taut_obj_fields_ptr(self.handle)));")
+        b.push_line("        return ptr[0..n];")
+        b.push_line("    }")
+        b.push_line("    pub fn deinit(self: TautTensorF64) void { sys.taut_rc_dec(self.handle); }")
+        b.push_line("};")
+        b.push_line("")
+        b.push_line("pub const TautTensorI64 = struct {")
+        b.push_line("    handle: i64,")
+        b.push_line("    pub fn fromSlice(xs: []const i64) TautTensorI64 {")
+        b.push_line("        const h = sys.taut_list_filled(@intCast(xs.len), 0, 0);")
+        b.push_line("        if (xs.len > 0) {")
+        b.push_line("            const dst: [*]i64 = @ptrCast(@alignCast(sys.taut_obj_fields_ptr(h)));")
+        b.push_line("            @memcpy(dst[0..xs.len], xs);")
+        b.push_line("        }")
+        b.push_line("        return .{ .handle = h };")
+        b.push_line("    }")
+        b.push_line("    pub fn slice(self: TautTensorI64) []const i64 {")
+        b.push_line("        const n: usize = @intCast(sys.taut_rc_get_len(self.handle));")
+        b.push_line("        if (n == 0) return &.{};")
+        b.push_line("        const ptr: [*]const i64 = @ptrCast(@alignCast(sys.taut_obj_fields_ptr(self.handle)));")
+        b.push_line("        return ptr[0..n];")
+        b.push_line("    }")
+        b.push_line("    pub fn deinit(self: TautTensorI64) void { sys.taut_rc_dec(self.handle); }")
+        b.push_line("};")
+        b.push_line("")
+        b.push_line("pub fn liveObjects() i64 { return sys.taut_rt_live_objects(); }")
+        b.push_line("")
+
+        for f in self.functions {
+            let fname = sanitize_ident(f.name)
+            let csym = sanitize_ident(f.c_symbol)
+            var ps List[Text] = []
+            match f.ret.kind {
+                TyText => ps.push("allocator: std.mem.Allocator")
+                _ => {}
+            }
+            for p in f.params {
+                let pname = sanitize_ident(p.name)
+                let zt = match p.ty.kind {
+                    TyText => "[]const u8"
+                    TyListFloat => "[]const f64"
+                    TyListInt => "[]const i64"
+                    _ => crz_zig_abi_type(p.ty)
+                }
+                ps.push(pname ++ ": " ++ zt)
+            }
+            let zret = match f.ret.kind {
+                TyText => "![]u8"
+                TyListFloat => "TautTensorF64"
+                TyListInt => "TautTensorI64"
+                _ => crz_zig_abi_type(f.ret)
+            }
+            b.push("pub fn ")
+            b.push(fname)
+            b.push("(")
+            b.push(poly_join_csv(ps))
+            b.push(") ")
+            b.push(zret)
+            b.push_line(" {")
+            var cargs List[Text] = []
+            for p in f.params {
+                let pname = sanitize_ident(p.name)
+                match p.ty.kind {
+                    TyText => {
+                        b.push("    const __h_")
+                        b.push(pname)
+                        b.push(" = sys.taut_text_new(@intCast(@intFromPtr(")
+                        b.push(pname)
+                        b.push(".ptr)), @intCast(")
+                        b.push(pname)
+                        b.push_line(".len));")
+                        b.push("    defer sys.taut_rc_dec(__h_")
+                        b.push(pname)
+                        b.push_line(");")
+                        cargs.push("__h_" ++ pname)
+                    }
+                    TyListFloat => {
+                        b.push("    const __h_")
+                        b.push(pname)
+                        b.push(" = TautTensorF64.fromSlice(")
+                        b.push(pname)
+                        b.push_line(");")
+                        b.push("    defer __h_")
+                        b.push(pname)
+                        b.push_line(".deinit();")
+                        cargs.push("__h_" ++ pname ++ ".handle")
+                    }
+                    TyListInt => {
+                        b.push("    const __h_")
+                        b.push(pname)
+                        b.push(" = TautTensorI64.fromSlice(")
+                        b.push(pname)
+                        b.push_line(");")
+                        b.push("    defer __h_")
+                        b.push(pname)
+                        b.push_line(".deinit();")
+                        cargs.push("__h_" ++ pname ++ ".handle")
+                    }
+                    _ => cargs.push(pname)
+                }
+            }
+            let call_str = "sys." ++ csym ++ "(" ++ poly_join_csv(cargs) ++ ")"
+            match f.ret.kind {
+                TyText => {
+                    b.push("    const __r = ")
+                    b.push(call_str)
+                    b.push_line(";")
+                    b.push_line("    defer sys.taut_rc_dec(__r);")
+                    b.push_line("    const __len: usize = @intCast(sys.taut_text_byte_len(__r));")
+                    b.push_line("    return try allocator.dupe(u8, sys.taut_text_data_ptr(__r)[0..__len]);")
+                }
+                TyListFloat => {
+                    b.push("    return .{ .handle = ")
+                    b.push(call_str)
+                    b.push_line(" };")
+                }
+                TyListInt => {
+                    b.push("    return .{ .handle = ")
+                    b.push(call_str)
+                    b.push_line(" };")
+                }
+                TyVoid => {
+                    b.push("    ")
+                    b.push(call_str)
+                    b.push_line(";")
+                }
+                _ => {
+                    b.push("    return ")
+                    b.push(call_str)
+                    b.push_line(";")
+                }
+            }
+            b.push_line("}")
+            b.push_line("")
+        }
+        b.finish()
+    }
+}

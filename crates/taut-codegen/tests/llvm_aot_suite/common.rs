@@ -384,3 +384,49 @@ pub fn main() Int {
     assert_eq!(p1_jit, 12);
 }
 
+/// 4-way frontend + SSA MIR interpreter parity check used by `evolve_round7..16`
+/// alongside Cranelift JIT and LLVM AOT `-O2` (replaces legacy `crates/taut-evolve`
+/// symbolic evaluator per `D-75` Stage 1).
+pub(super) fn assert_verifier_and_mir_parity(
+    shared_defs: &str,
+    expected: i64,
+    wrong: i64,
+    label: &str,
+) {
+    let prefix = if shared_defs.contains("impl Eq for ") && !shared_defs.contains("trait Eq") {
+        "trait Eq { fn eq(self, other Self) Bool }\n"
+    } else {
+        ""
+    };
+    let prog = parse(&format!(
+        "{prefix}{shared_defs}\npub fn main() Int {{ compute() }}\n"
+    ))
+    .unwrap_or_else(|e| panic!("parse failed for {label}: {e}"));
+    let vrep = taut_verify::check_program(&prog);
+    assert!(
+        vrep.ok,
+        "compiler verifier must accept {label}: {:?}",
+        vrep.diagnostics
+    );
+    let prepared = taut_lower::lower_interfaces::prepare_program_for_codegen_with_hir(
+        &prog,
+        Some(&vrep.mir.infallible_casts),
+        vrep.verified_hir(),
+        |_| Ok(()),
+    )
+    .unwrap_or_else(|e| panic!("MIR prep failed for {label}: {e}"));
+    let mir = taut_mir::lower_program_to_ssa_mir(&prepared.program, &vrep.mir.to_mir_hints());
+    let mir_val = taut_mir::eval_mir_fn(&mir, "main", &[])
+        .unwrap_or_else(|e| panic!("MIR eval failed for {label}: {e}"))
+        .as_i64()
+        .unwrap_or_else(|e| panic!("MIR eval non-int for {label}: {e}"));
+    assert_eq!(
+        mir_val, expected,
+        "MIR interpreter mismatch for {label}: got {mir_val}, want {expected}"
+    );
+    assert_ne!(
+        mir_val, wrong,
+        "MIR interpreter matched wrong sentinel `{wrong}` for {label}"
+    );
+}
+

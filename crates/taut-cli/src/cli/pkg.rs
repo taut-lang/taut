@@ -583,14 +583,33 @@ fn check_pkg_evolution_semver_gate(
             .map_err(|e| format!("evolution baseline `{}` parse failed: {}", prev_path.display(), e))?;
         let p2 = super::common::load_and_parse(&cur_path.to_string_lossy())
             .map_err(|e| format!("evolution target `{}` parse failed: {}", cur_path.display(), e))?;
-        let rep = taut_evolve::check_evolution(&p1, &p2);
+        let rep = super::pure_evolve::run_evolve_check(
+            &p1,
+            &p2,
+            &prev_path.to_string_lossy(),
+            &cur_path.to_string_lossy(),
+            None,
+            None,
+        )?;
         checked_files += 1;
-        if !rep.safe_to_release {
+        let safe = rep
+            .get("safe_to_release")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if !safe {
             let details: Vec<String> = rep
-                .entities
-                .iter()
-                .map(|ent| format!("{} ({:?})", ent.record_name, ent.verdict))
-                .collect();
+                .get("entities")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .map(|ent| {
+                            let rname = ent.get("record_name").and_then(|v| v.as_str()).unwrap_or("");
+                            let verdict = ent.get("verdict").and_then(|v| v.as_str()).unwrap_or("Breaking");
+                            format!("{} ({})", rname, verdict)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             breaking_notes.push(format!("{}: {}", rel, details.join(", ")));
         }
     }
