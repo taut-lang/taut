@@ -6,7 +6,7 @@
 // Note: Python interop lives in the standalone zero-header package `packages/taut-python/`
 // (see `packages/taut-python/examples/taut_calls_python/main.taut` and
 // `packages/taut-python/examples/fast_kernels/fast_kernels.taut`); for a standalone
-// Python 3.14t no-GIL runtime on Taut + Kova, see `https://github.com/taut-lang/spindle`.
+// Python 3.14t no-GIL runtime on Taut + Kova, see `https://github.com/taut-lang/pivot`.
 
 import std.ffi
 import std.interop.objc

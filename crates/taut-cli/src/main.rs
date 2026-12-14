@@ -96,9 +96,6 @@ fn run_main() -> ExitCode {
         "coverage" => cli::coverage::cmd_coverage(sub_args),
         "evolve" => cli::check::cmd_evolve(sub_args),
         "modelcheck" => cli::check::cmd_modelcheck(sub_args),
-        sub @ ("serve" | "authority" | "worker" | "cluster-demo" | "agent") => {
-            delegate_companion_bin("taut-dist", Some(sub), sub_args)
-        }
         "build" => cli::build::cmd_build_aot(sub_args),
         "targets" => cli::build::cmd_targets(sub_args),
         "build-wasm" => cli::build::cmd_build_wasm(sub_args),
@@ -415,17 +412,12 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
              USAGE:\n  \
                taut llm <model.gguf> [--chat \"...\"] [--serve 127.0.0.1:8080] [--max-vram-gb N] [--ctx 4096]",
         ),
-        "serve" | "authority" | "worker" | "cluster-demo" | "agent" => Some(
-            "taut serve|authority|worker|cluster-demo|agent — Distributed runtime & Fenced Authority/Worker CLI\n\n\
-             USAGE:\n  \
-               taut <serve|authority|worker|cluster-demo|agent> [args...]",
-        ),
         _ => None,
     }
 }
 
-/// Delegates non-compiler runtime subcommands (`llm` -> `taut-llm`, `serve/agent/...` -> `taut-dist`)
-/// to their dedicated companion binaries so the core `taut` compiler stays fast, synchronous, and lean.
+/// Delegates non-compiler runtime subcommands (`llm` -> `taut-llm`)
+/// to their dedicated companion binary so the core `taut` compiler stays fast, synchronous, and lean.
 fn delegate_companion_bin(bin_name: &str, subcmd: Option<&str>, args: &[String]) -> ExitCode {
     let exe_name = if cfg!(windows) {
         format!("{}.exe", bin_name)
@@ -512,7 +504,6 @@ USAGE:
   taut bench <file.taut> [--iters <N>]             Compile with LLVM -O3 and run timed benchmark iterations
   taut llm <model.gguf> [--chat "..."|--serve 127.0.0.1:8080] [--max-vram-gb N] [--ctx 4096]
                                                   Run streaming GGUF LLM CLI or OpenAI `/v1/chat/completions` SSE server
-  taut serve|authority|worker|cluster-demo|agent Distributed runtime, Fenced Authority/Worker & CLI Agent
   taut fmt <file-or-dir>... [--check]              Format Taut source files/dirs with canonical indentation
   taut lsp                                       Run Language Server Protocol (JSON-RPC 2.0 over stdio)"#
     );

@@ -66,7 +66,7 @@ pub struct ModelCheckSuiteReport {
     pub cases: Vec<ModelCheckCaseResult>,
 }
 
-/// Structured runtime trace event recorded by `taut-dist` for Trace Refinement verification!
+/// Structured runtime trace event recorded for Trace Refinement verification!
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum TraceEvent {
@@ -129,7 +129,7 @@ pub struct TraceRefinementReport {
     pub violations: Vec<String>,
 }
 
-/// Verify that a real runtime execution trace from `taut-dist` refines the formal safety invariants!
+/// Verify that a real runtime execution trace refines the formal safety invariants!
 pub fn verify_runtime_trace(events: &[TraceEvent]) -> TraceRefinementReport {
     let mut violations = Vec::new();
     let mut session_epoch: BTreeMap<String, i64> = BTreeMap::new();
