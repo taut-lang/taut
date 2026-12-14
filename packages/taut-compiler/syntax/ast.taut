@@ -1,0 +1,867 @@
+// packages/taut-compiler/syntax/ast.taut
+// Nominal @distinct IDs, @ffi.repr(UInt8) tag enums, Span/Token/SyntaxError,
+// flat-arena AST nodes (zero recursive heap cycles), and verified pure kernels.
+
+import std.ffi
+import std.text
+import std.verify
+
+pub const NODE_ID_DUMMY Int = 0
+pub const MAX_SYNTAX_INT Int = 9223372036854775807
+
+/// Checked saturating non-negative increment for loop counters under `--strict-overflow`.
+pub pure fn step_inc(i Int) Int
+    ensures result >= 0
+{
+    if i < 0 {
+        0
+    } else if i < MAX_SYNTAX_INT {
+        i + 1
+    } else {
+        i
+    }
+}
+
+/// Checked non-negative decrement bounded below by 0.
+pub pure fn step_dec(i Int) Int
+    ensures result >= 0
+{
+    if i <= 0 { 0 } else { i - 1 }
+}
+
+/// Pinned kernel: `NodeId::DUMMY` (0) is NEVER valid; every valid AST node has `id >= 1`.
+@verify.pin("proofs/lean4/SyntaxMetatheory.lean#thm_node_id_dummy_excluded")
+pub pure fn node_id_is_valid(raw Int) Bool
+    ensures result == (raw >= 1)
+{
+    raw >= 1
+}
+
+/// Pinned kernel: monotonic arena `NodeId` allocator strictly increases and never returns `0`.
+@verify.pin("proofs/lean4/SyntaxMetatheory.lean#thm_node_id_next_valid")
+pub pure fn node_id_next(cur Int) Int
+    requires cur >= 0 && cur < MAX_SYNTAX_INT
+    ensures result == cur + 1 && result >= 1
+{
+    cur + 1
+}
+
+/// Pinned kernel: span ordering invariant `0 <= start <= end`.
+@verify.pin("proofs/lean4/SyntaxMetatheory.lean#thm_span_ordered_sound")
+pub pure fn span_ordered(start Int, end Int) Bool
+    ensures result == (0 <= start && start <= end)
+{
+    0 <= start && start <= end
+}
+
+/// Pinned kernel: lower bound of merged source span.
+@verify.pin("proofs/lean4/SyntaxMetatheory.lean#thm_span_merge_start_le")
+pub pure fn span_merge_start(a_start Int, b_start Int) Int
+    ensures result <= a_start && result <= b_start
+{
+    if a_start <= b_start { a_start } else { b_start }
+}
+
+/// Pinned kernel: upper bound of merged source span.
+@verify.pin("proofs/lean4/SyntaxMetatheory.lean#thm_span_merge_end_ge")
+pub pure fn span_merge_end(a_end Int, b_end Int) Int
+    ensures result >= a_end && result >= b_end
+{
+    if a_end >= b_end { a_end } else { b_end }
+}
+
+// ============================================================================
+// Nominal @distinct IDs (0 bytes runtime overhead, zero cross-domain confusion)
+// ============================================================================
+
+@distinct
+@derive(Eq, Ord, Hash, Display)
+pub type NodeId = Int where self >= 0
+
+@distinct
+@derive(Eq, Ord, Hash, Display)
+pub type SpanStart = Int where self >= 0
+
+@distinct
+@derive(Eq, Ord, Hash, Display)
+pub type SpanEnd = Int where self >= 0
+
+@distinct
+@derive(Eq, Ord, Hash, Display)
+pub type TokIdx = Int where self >= 0
+
+@distinct
+@derive(Eq, Ord, Hash, Display)
+pub type ExprId = Int where self >= 0
+
+@distinct
+@derive(Eq, Ord, Hash, Display)
+pub type StmtId = Int where self >= 0
+
+@distinct
+@derive(Eq, Ord, Hash, Display)
+pub type TypeId = Int where self >= 0
+
+@distinct
+@derive(Eq, Ord, Hash, Display)
+pub type DeclId = Int where self >= 0
+
+@distinct
+@derive(Eq, Ord, Hash, Display)
+pub type PatId = Int where self >= 0
+
+impl NodeId {
+    pub pure fn dummy() NodeId {
+        NodeId.from(0)
+    }
+
+    pub pure fn is_dummy(self) Bool {
+        !node_id_is_valid(self.raw())
+    }
+
+    pub pure fn is_valid(self) Bool {
+        node_id_is_valid(self.raw())
+    }
+}
+
+impl ExprId {
+    pub pure fn none() ExprId {
+        ExprId.from(0)
+    }
+
+    pub pure fn is_some(self) Bool {
+        self.raw() >= 1
+    }
+}
+
+impl StmtId {
+    pub pure fn none() StmtId {
+        StmtId.from(0)
+    }
+
+    pub pure fn is_some(self) Bool {
+        self.raw() >= 1
+    }
+}
+
+impl TypeId {
+    pub pure fn none() TypeId {
+        TypeId.from(0)
+    }
+
+    pub pure fn is_some(self) Bool {
+        self.raw() >= 1
+    }
+}
+
+impl DeclId {
+    pub pure fn none() DeclId {
+        DeclId.from(0)
+    }
+
+    pub pure fn is_some(self) Bool {
+        self.raw() >= 1
+    }
+}
+
+impl PatId {
+    pub pure fn none() PatId {
+        PatId.from(0)
+    }
+
+    pub pure fn is_some(self) Bool {
+        self.raw() >= 1
+    }
+}
+
+// ============================================================================
+// @ffi.repr(UInt8) Tag Enums
+// ============================================================================
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum TokKind {
+    // 35 hard keywords
+    KwImport = 0
+    KwAs = 1
+    KwPub = 2
+    KwType = 3
+    KwRecord = 4
+    KwEnum = 5
+    KwTrait = 6
+    KwImpl = 7
+    KwFor = 8
+    KwIn = 9
+    KwDyn = 10
+    KwFn = 11
+    KwPure = 12
+    KwAsync = 13
+    KwAwait = 14
+    KwInout = 15
+    KwComptime = 16
+    KwWhere = 17
+    KwLet = 18
+    KwVar = 19
+    KwIf = 20
+    KwElse = 21
+    KwWhile = 22
+    KwBreak = 23
+    KwContinue = 24
+    KwDefer = 25
+    KwUnsafe = 26
+    KwExtern = 27
+    KwUnion = 28
+    KwConst = 29
+    KwMatch = 30
+    KwReturn = 31
+    KwAssert = 32
+    KwTrue = 33
+    KwFalse = 34
+    // Identifiers & literals
+    Ident = 35
+    IntLit = 36
+    FloatLit = 37
+    StrLit = 38
+    CStrLit = 39
+    ByteStrLit = 40
+    FStrLit = 41
+    Label = 42
+    // Delimiters
+    LParen = 43
+    RParen = 44
+    LBrace = 45
+    RBrace = 46
+    LBracket = 47
+    RBracket = 48
+    // Punctuation
+    Comma = 49
+    Semi = 50
+    Colon = 51
+    Dot = 52
+    DotDot = 53
+    DotDotEq = 54
+    DotDotDot = 55
+    Tilde = 56
+    Question = 57
+    QuestionQuestion = 58
+    At = 59
+    // Operators & assignments
+    Eq = 60
+    EqEq = 61
+    Bang = 62
+    BangEq = 63
+    Lt = 64
+    LtEq = 65
+    Gt = 66
+    GtEq = 67
+    Plus = 68
+    PlusPlus = 69
+    PlusEq = 70
+    Minus = 71
+    MinusEq = 72
+    Star = 73
+    StarEq = 74
+    Slash = 75
+    SlashEq = 76
+    Percent = 77
+    Amp = 78
+    AmpAmp = 79
+    AmpEq = 80
+    Pipe = 81
+    PipePipe = 82
+    PipeEq = 83
+    Caret = 84
+    CaretEq = 85
+    Shl = 86
+    ShlEq = 87
+    Shr = 88
+    ShrEq = 89
+    FatArrow = 90
+    // Layout & EOF
+    Newline = 91
+    Eof = 92
+}
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum BinOpKind {
+    BinNone = 0
+    BinOr = 1
+    BinAnd = 2
+    BinBitOr = 3
+    BinBitXor = 4
+    BinBitAnd = 5
+    BinEq = 6
+    BinNe = 7
+    BinLt = 8
+    BinLe = 9
+    BinGt = 10
+    BinGe = 11
+    BinShl = 12
+    BinShr = 13
+    BinAdd = 14
+    BinSub = 15
+    BinConcat = 16
+    BinMul = 17
+    BinDiv = 18
+    BinRem = 19
+    BinMatMul = 20
+}
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum UnOpKind {
+    UnNeg = 0
+    UnNot = 1
+    UnBitNot = 2
+    UnAwait = 3
+}
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum AssignOpKind {
+    AssignEq = 0
+    AssignAdd = 1
+    AssignSub = 2
+    AssignMul = 3
+    AssignDiv = 4
+    AssignBitAnd = 5
+    AssignBitOr = 6
+    AssignBitXor = 7
+    AssignShl = 8
+    AssignShr = 9
+}
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum VisKind {
+    VisPrivate = 0
+    VisPub = 1
+    VisPubPkg = 2
+}
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum TypeKind {
+    TyNamed = 0
+    TyTuple = 1
+    TyArray = 2
+    TyFn = 3
+    TyDyn = 4
+    TyInferred = 5
+}
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum PatKind {
+    PatWild = 0
+    PatIdent = 1
+    PatInt = 2
+    PatBool = 3
+    PatStr = 4
+    PatRange = 5
+    PatTuple = 6
+    PatVariant = 7
+    PatRecord = 8
+    PatOr = 9
+    PatBind = 10
+    PatUnquote = 11
+}
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum ExprKind {
+    ExInt = 0
+    ExFloat = 1
+    ExBool = 2
+    ExStr = 3
+    ExCStr = 4
+    ExByteStr = 5
+    ExFStr = 6
+    ExIdent = 7
+    ExBinary = 8
+    ExUnary = 9
+    ExImplies = 10
+    ExRange = 11
+    ExCoalesce = 12
+    ExCast = 13
+    ExCall = 14
+    ExMethodCall = 15
+    ExField = 16
+    ExTupleIdx = 17
+    ExIndex = 18
+    ExSlice = 19
+    ExTry = 20
+    ExAwait = 21
+    ExMacroCall = 22
+    ExIf = 23
+    ExMatch = 24
+    ExBlock = 25
+    ExTuple = 26
+    ExList = 27
+    ExArrayRepeat = 28
+    ExRecordLit = 29
+    ExLambda = 30
+    ExComptime = 31
+    ExUnsafe = 32
+    ExWrapping = 33
+    ExOld = 34
+    ExPackBits = 35
+    ExQuote = 36
+    ExUnquote = 37
+    ExForall = 38
+    ExExists = 39
+    ExBreak = 40
+    ExContinue = 41
+}
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum StmtKind {
+    StLet = 0
+    StVar = 1
+    StAssign = 2
+    StExpr = 3
+    StReturn = 4
+    StWhile = 5
+    StFor = 6
+    StBreak = 7
+    StContinue = 8
+    StAssert = 9
+    StDefer = 10
+    StDiscard = 11
+    StGhost = 12
+    StProof = 13
+    StPhase = 14
+    StDecl = 15
+}
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum DeclKind {
+    DkImport = 0
+    DkFn = 1
+    DkRecord = 2
+    DkEnum = 3
+    DkUnion = 4
+    DkTrait = 5
+    DkImpl = 6
+    DkTypeAlias = 7
+    DkConst = 8
+    DkStaticVar = 9
+    DkExtern = 10
+    DkMacro = 11
+    DkAttr = 12
+    DkComptime = 13
+    DkMacroCall = 14
+}
+
+// ============================================================================
+// Core Source Span, Token, and Diagnostic Records
+// ============================================================================
+
+pub record Span {
+    pub start SpanStart
+    pub end   SpanEnd
+    pub line  Int
+    pub col   Int
+}
+
+impl Span {
+    pub pure fn new(start Int, end Int, line Int, col Int) Span {
+        let s = if start < 0 { 0 } else { start }
+        let e = if end < s { s } else { end }
+        let l = if line < 1 { 1 } else { line }
+        let c = if col < 1 { 1 } else { col }
+        Span {
+            start = SpanStart.from(s)
+            end = SpanEnd.from(e)
+            line = l
+            col = c
+        }
+    }
+
+    pub pure fn zero() Span {
+        Span.new(0, 0, 1, 1)
+    }
+
+    pub pure fn is_ordered(self) Bool {
+        span_ordered(self.start.raw(), self.end.raw())
+    }
+
+    pub pure fn merge(self, other Span) Span {
+        let s = span_merge_start(self.start.raw(), other.start.raw())
+        let e = span_merge_end(self.end.raw(), other.end.raw())
+        let l = if self.start.raw() <= other.start.raw() { self.line } else { other.line }
+        let c = if self.start.raw() <= other.start.raw() { self.col } else { other.col }
+        Span.new(s, e, l, c)
+    }
+}
+
+pub record Token {
+    pub kind TokKind
+    pub text Text
+    pub span Span
+}
+
+impl Token {
+    pub pure fn new(kind TokKind, lexeme Text, span Span) Token {
+        Token {
+            kind = kind
+            text = lexeme
+            span = span
+        }
+    }
+
+    pub pure fn is_kind(self, k TokKind) Bool {
+        self.kind.tag() == k.tag()
+    }
+}
+
+pub record SyntaxError {
+    pub code    Text
+    pub message Text
+    pub span    Span
+}
+
+impl SyntaxError {
+    pub pure fn new(code Text, message Text, span Span) SyntaxError {
+        SyntaxError {
+            code = code
+            message = message
+            span = span
+        }
+    }
+
+    pub pure fn format(self, file Text) Text {
+        let b = text.TextBuilder.new()
+        if !file.is_empty() {
+            b.push(file)
+            b.push(":")
+        }
+        b.push_int(self.span.line)
+        b.push(":")
+        b.push_int(self.span.col)
+        b.push(": error[")
+        b.push(self.code)
+        b.push("]: ")
+        b.push(self.message)
+        b.finish()
+    }
+}
+
+// ============================================================================
+// Flat-Arena AST Nodes (Zero Recursive Heap Cycles -> Guaranteed live = 0)
+// ============================================================================
+
+pub record AttrNode {
+    pub id   NodeId
+    pub path Text
+    pub args List[ExprId]
+    pub span Span
+}
+
+pub record ParamNode {
+    pub name     Text
+    pub ty       TypeId
+    pub is_inout Bool
+    pub is_var   Bool
+    pub has_def  Bool
+    pub def_expr ExprId
+    pub span     Span
+}
+
+pub record FieldNode {
+    pub attrs    List[AttrNode]
+    pub vis      VisKind
+    pub is_ghost Bool
+    pub name     Text
+    pub ty       TypeId
+    pub bit_w    Int
+    pub has_pred Bool
+    pub pred     ExprId
+    pub def_expr ExprId
+    pub span     Span
+}
+
+pub record VariantNode {
+    pub attrs   List[AttrNode]
+    pub name    Text
+    pub discr   ExprId
+    pub payload List[TypeId]
+    pub fields  List[FieldNode]
+    pub span    Span
+}
+
+pub record MatchArmNode {
+    pub pat   PatId
+    pub guard ExprId
+    pub body  ExprId
+    pub span  Span
+}
+
+pub record TypeNode {
+    pub id       NodeId
+    pub kind     TypeKind
+    pub name     Text
+    pub args     List[TypeId]
+    pub ret_ty   TypeId
+    pub arr_len  ExprId
+    pub effects  List[Text]
+    pub span     Span
+}
+
+pub record PatNode {
+    pub id       NodeId
+    pub kind     PatKind
+    pub name     Text
+    pub sub_pats List[PatId]
+    pub bound_lo ExprId
+    pub bound_hi ExprId
+    pub incl     Bool
+    pub span     Span
+}
+
+pub record ExprNode {
+    pub id        NodeId
+    pub kind      ExprKind
+    pub text      Text
+    pub bin_op    BinOpKind
+    pub un_op     UnOpKind
+    pub lhs       ExprId
+    pub rhs       ExprId
+    pub cond      ExprId
+    pub ty        TypeId
+    pub pat       PatId
+    pub args      List[ExprId]
+    pub stmts     List[StmtId]
+    pub arms      List[MatchArmNode]
+    pub flag      Bool
+    pub span      Span
+}
+
+pub record StmtNode {
+    pub id        NodeId
+    pub kind      StmtKind
+    pub name      Text
+    pub assign_op AssignOpKind
+    pub ty        TypeId
+    pub pat       PatId
+    pub lhs       ExprId
+    pub expr      ExprId
+    pub body      List[StmtId]
+    pub else_body List[StmtId]
+    pub decl_id   DeclId
+    pub label     Text
+    pub span      Span
+}
+
+pub record DeclNode {
+    pub id          NodeId
+    pub kind        DeclKind
+    pub vis         VisKind
+    pub attrs       List[AttrNode]
+    pub name        Text
+    pub target_name Text
+    pub is_pure     Bool
+    pub is_async    Bool
+    pub is_unsafe   Bool
+    pub is_ghost    Bool
+    pub is_proof    Bool
+    pub is_comptime Bool
+    pub type_params List[Text]
+    pub params      List[ParamNode]
+    pub ret_ty      TypeId
+    pub fields      List[FieldNode]
+    pub variants    List[VariantNode]
+    pub methods     List[DeclId]
+    pub body        List[StmtId]
+    pub expr        ExprId
+    pub clauses     List[ExprId]
+    pub span        Span
+}
+
+pub record ProgramNode {
+    pub id    NodeId
+    pub decls List[DeclId]
+    pub span  Span
+}
+
+pub record AstArena {
+    pub next_id Int
+    pub types   List[TypeNode]
+    pub pats    List[PatNode]
+    pub exprs   List[ExprNode]
+    pub stmts   List[StmtNode]
+    pub decls   List[DeclNode]
+}
+
+impl AstArena {
+    pub pure fn new() AstArena {
+        AstArena {
+            next_id = 0
+            types = []
+            pats = []
+            exprs = []
+            stmts = []
+            decls = []
+        }
+    }
+
+    pub pure fn alloc_node_id(inout self) NodeId {
+        let cur = if self.next_id < 0 { 0 } else if self.next_id >= MAX_SYNTAX_INT { MAX_SYNTAX_INT - 1 } else { self.next_id }
+        let nxt = node_id_next(cur)
+        self.next_id = nxt
+        NodeId.from(nxt)
+    }
+
+    pub pure fn alloc_type(inout self, node TypeNode) TypeId {
+        self.types.push(node)
+        TypeId.from(len(self.types))
+    }
+
+    pub pure fn alloc_pat(inout self, node PatNode) PatId {
+        self.pats.push(node)
+        PatId.from(len(self.pats))
+    }
+
+    pub pure fn alloc_expr(inout self, node ExprNode) ExprId {
+        self.exprs.push(node)
+        ExprId.from(len(self.exprs))
+    }
+
+    pub pure fn alloc_stmt(inout self, node StmtNode) StmtId {
+        self.stmts.push(node)
+        StmtId.from(len(self.stmts))
+    }
+
+    pub pure fn alloc_decl(inout self, node DeclNode) DeclId {
+        self.decls.push(node)
+        DeclId.from(len(self.decls))
+    }
+
+    pub pure fn expr_count(self) Int {
+        len(self.exprs)
+    }
+
+    pub pure fn stmt_count(self) Int {
+        len(self.stmts)
+    }
+
+    pub pure fn decl_count(self) Int {
+        len(self.decls)
+    }
+
+    pub pure fn type_count(self) Int {
+        len(self.types)
+    }
+
+    pub pure fn pat_count(self) Int {
+        len(self.pats)
+    }
+
+    pub pure fn node_count(self) Int {
+        self.next_id
+    }
+}
+
+impl ExprNode {
+    pub pure fn make(id NodeId, kind ExprKind, lexeme Text, span Span) ExprNode {
+        ExprNode {
+            id = id
+            kind = kind
+            text = lexeme
+            bin_op = BinOpKind.BinNone
+            un_op = UnOpKind.UnNeg
+            lhs = ExprId.none()
+            rhs = ExprId.none()
+            cond = ExprId.none()
+            ty = TypeId.none()
+            pat = PatId.none()
+            args = []
+            stmts = []
+            arms = []
+            flag = false
+            span = span
+        }
+    }
+}
+
+impl StmtNode {
+    pub pure fn make(id NodeId, kind StmtKind, name Text, span Span) StmtNode {
+        StmtNode {
+            id = id
+            kind = kind
+            name = name
+            assign_op = AssignOpKind.AssignEq
+            ty = TypeId.none()
+            pat = PatId.none()
+            lhs = ExprId.none()
+            expr = ExprId.none()
+            body = []
+            else_body = []
+            decl_id = DeclId.none()
+            label = ""
+            span = span
+        }
+    }
+}
+
+impl TypeNode {
+    pub pure fn make(id NodeId, kind TypeKind, name Text, span Span) TypeNode {
+        TypeNode {
+            id = id
+            kind = kind
+            name = name
+            args = []
+            ret_ty = TypeId.none()
+            arr_len = ExprId.none()
+            effects = []
+            span = span
+        }
+    }
+}
+
+impl PatNode {
+    pub pure fn make(id NodeId, kind PatKind, name Text, span Span) PatNode {
+        PatNode {
+            id = id
+            kind = kind
+            name = name
+            sub_pats = []
+            bound_lo = ExprId.none()
+            bound_hi = ExprId.none()
+            incl = false
+            span = span
+        }
+    }
+}
+
+impl DeclNode {
+    pub pure fn make(id NodeId, kind DeclKind, vis VisKind, attrs List[AttrNode], name Text, span Span) DeclNode {
+        DeclNode {
+            id = id
+            kind = kind
+            vis = vis
+            attrs = attrs
+            name = name
+            target_name = ""
+            is_pure = false
+            is_async = false
+            is_unsafe = false
+            is_ghost = false
+            is_proof = false
+            is_comptime = false
+            type_params = []
+            params = []
+            ret_ty = TypeId.none()
+            fields = []
+            variants = []
+            methods = []
+            body = []
+            expr = ExprId.none()
+            clauses = []
+            span = span
+        }
+    }
+}

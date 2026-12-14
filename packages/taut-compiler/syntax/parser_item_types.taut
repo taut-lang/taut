@@ -1,0 +1,577 @@
+// packages/taut-compiler/syntax/parser_item_types.taut
+// Nominal type & trait/impl declarations: record, enum, union, trait, impl, and type alias.
+
+pure fn parse_bitfield_width(s Text) Int {
+    let n = s.len()
+    var acc = 0
+    var i = 0
+    while i < n && i < 4 {
+        let ch = s.byte_at(i)
+        if ch >= b'0' && ch <= b'9' {
+            let d = ch - b'0'
+            if acc <= 1000 {
+                acc = acc * 10 + d
+            }
+        }
+        i = step_inc(i)
+    }
+    if acc <= 0 { 1 } else { acc }
+}
+
+impl Parser {
+    pub pure fn parse_record_decl(
+        inout self,
+        vis VisKind,
+        attrs List[AttrNode],
+        is_ghost Bool,
+        start_sp Span
+    ) Result[DeclId, SyntaxError] {
+        discard self.bump()
+        let name_tok = match self.expect_ident() {
+            Ok(t) => t
+            Err(e) => { return Err(e) }
+        }
+        let tparams = match self.parse_type_params() {
+            Ok(tp) => tp
+            Err(e) => { return Err(e) }
+        }
+        self.skip_newlines()
+        match self.expect(TokKind.LBrace, "`{`") {
+            Ok(_) => {}
+            Err(e) => { return Err(e) }
+        }
+        self.skip_newlines()
+        var fields List[FieldNode] = []
+        var clauses List[ExprId] = []
+        while !self.at(TokKind.RBrace) && !self.at_eof() {
+            if self.eat(TokKind.Semi) || self.eat(TokKind.Newline) {
+                continue
+            }
+            if self.eat(TokKind.KwWhere) {
+                let prev_nsl = self.no_struct_lit
+                self.no_struct_lit = true
+                let pred_res = self.parse_expr()
+                self.no_struct_lit = prev_nsl
+                match pred_res {
+                    Ok(e) => { clauses.push(e) }
+                    Err(e) => { return Err(e) }
+                }
+                discard self.eat(TokKind.Comma)
+                self.skip_newlines()
+                continue
+            }
+            let f_start = self.peek().span
+            let fattrs = match self.parse_attrs() {
+                Ok(a) => a
+                Err(e) => { return Err(e) }
+            }
+            match self.check_retired_attrs(fattrs) {
+                Ok(_) => {}
+                Err(e) => { return Err(e) }
+            }
+            let fvis = match self.parse_visibility() {
+                Ok(v) => v
+                Err(e) => { return Err(e) }
+            }
+            let fghost = self.eat_ident("ghost")
+            let fname = match self.expect_word_segment() {
+                Ok(t) => t
+                Err(e) => { return Err(e) }
+            }
+            let fty = match self.parse_type_expr() {
+                Ok(t) => t
+                Err(e) => { return Err(e) }
+            }
+            var bit_w = 0
+            if self.eat(TokKind.Colon) {
+                let wtok = match self.expect(TokKind.IntLit, "bitfield width") {
+                    Ok(t) => t
+                    Err(e) => { return Err(e) }
+                }
+                bit_w = parse_bitfield_width(wtok.text)
+            }
+            var has_pred = false
+            var pred = ExprId.none()
+            if self.eat(TokKind.KwWhere) {
+                has_pred = true
+                let prev_nsl = self.no_struct_lit
+                self.no_struct_lit = true
+                let pred_res = self.parse_expr()
+                self.no_struct_lit = prev_nsl
+                match pred_res {
+                    Ok(e) => { pred = e }
+                    Err(e) => { return Err(e) }
+                }
+            }
+            var def_expr = ExprId.none()
+            if self.eat(TokKind.Eq) {
+                self.skip_newlines()
+                match self.parse_expr() {
+                    Ok(e) => { def_expr = e }
+                    Err(e) => { return Err(e) }
+                }
+            }
+            fields.push(FieldNode {
+                    attrs = fattrs
+                    vis = fvis
+                    is_ghost = fghost
+                    name = fname.text
+                    ty = fty
+                    bit_w = bit_w
+                    has_pred = has_pred
+                    pred = pred
+                    def_expr = def_expr
+                    span = f_start.merge(fname.span)
+            })
+            discard self.eat(TokKind.Comma)
+            discard self.eat(TokKind.Semi)
+            self.skip_newlines()
+        }
+        let close = match self.expect(TokKind.RBrace, "`}`") {
+            Ok(t) => t
+            Err(e) => { return Err(e) }
+        }
+        while self.peek_non_nl().is_kind(TokKind.KwWhere) {
+            self.skip_newlines()
+            discard self.bump()
+            let prev_nsl = self.no_struct_lit
+            self.no_struct_lit = true
+            let pred_res = self.parse_expr()
+            self.no_struct_lit = prev_nsl
+            match pred_res {
+                Ok(e) => { clauses.push(e) }
+                Err(e) => { return Err(e) }
+            }
+        }
+        let nid = self.arena.alloc_node_id()
+        var node = DeclNode.make(nid, DeclKind.DkRecord, vis, attrs, name_tok.text, start_sp.merge(close.span))
+        node.is_ghost = is_ghost
+        node.type_params = tparams
+        node.fields = fields
+        node.clauses = clauses
+        Ok(self.arena.alloc_decl(node))
+    }
+
+    pub pure fn parse_enum_decl(
+        inout self,
+        vis VisKind,
+        attrs List[AttrNode],
+        start_sp Span
+    ) Result[DeclId, SyntaxError] {
+        discard self.bump()
+        let name_tok = match self.expect_ident() {
+            Ok(t) => t
+            Err(e) => { return Err(e) }
+        }
+        let tparams = match self.parse_type_params() {
+            Ok(tp) => tp
+            Err(e) => { return Err(e) }
+        }
+        self.skip_newlines()
+        match self.expect(TokKind.LBrace, "`{`") {
+            Ok(_) => {}
+            Err(e) => { return Err(e) }
+        }
+        self.skip_newlines()
+        var variants List[VariantNode] = []
+        var clauses List[ExprId] = []
+        while !self.at(TokKind.RBrace) && !self.at_eof() {
+            if self.eat(TokKind.Semi) || self.eat(TokKind.Newline) || self.eat(TokKind.Comma) {
+                continue
+            }
+            if self.eat(TokKind.KwWhere) {
+                let prev_nsl = self.no_struct_lit
+                self.no_struct_lit = true
+                let pred_res = self.parse_expr()
+                self.no_struct_lit = prev_nsl
+                match pred_res {
+                    Ok(e) => { clauses.push(e) }
+                    Err(e) => { return Err(e) }
+                }
+                continue
+            }
+            let v_start = self.peek().span
+            let vattrs = match self.parse_attrs() {
+                Ok(a) => a
+                Err(e) => { return Err(e) }
+            }
+            let vname = match self.expect_ident() {
+                Ok(t) => t
+                Err(e) => { return Err(e) }
+            }
+            var discr = ExprId.none()
+            var payload List[TypeId] = []
+            var vfields List[FieldNode] = []
+            if self.eat(TokKind.LParen) {
+                self.paren_depth = step_inc(self.paren_depth)
+                self.skip_newlines()
+                while !self.at(TokKind.RParen) && !self.at_eof() {
+                    match self.parse_type_expr() {
+                        Ok(ty) => { payload.push(ty) }
+                        Err(e) => {
+                            self.paren_depth = step_dec(self.paren_depth)
+                            return Err(e)
+                        }
+                    }
+                    self.skip_newlines()
+                    if !self.eat(TokKind.Comma) {
+                        break
+                    }
+                    self.skip_newlines()
+                }
+                match self.expect(TokKind.RParen, "`)`") {
+                    Ok(_) => {}
+                    Err(e) => {
+                        self.paren_depth = step_dec(self.paren_depth)
+                        return Err(e)
+                    }
+                }
+                self.paren_depth = step_dec(self.paren_depth)
+            } else if self.eat(TokKind.LBrace) {
+                self.skip_newlines()
+                while !self.at(TokKind.RBrace) && !self.at_eof() {
+                    let fnm = match self.expect_ident() {
+                        Ok(t) => t
+                        Err(e) => { return Err(e) }
+                    }
+                    let fty = match self.parse_type_expr() {
+                        Ok(t) => t
+                        Err(e) => { return Err(e) }
+                    }
+                    vfields.push(FieldNode {
+                            attrs = []
+                            vis = VisKind.VisPub
+                            is_ghost = false
+                            name = fnm.text
+                            ty = fty
+                            bit_w = 0
+                            has_pred = false
+                            pred = ExprId.none()
+                            def_expr = ExprId.none()
+                            span = fnm.span
+                    })
+                    discard self.eat(TokKind.Comma)
+                    self.skip_newlines()
+                }
+                match self.expect(TokKind.RBrace, "`}`") {
+                    Ok(_) => {}
+                    Err(e) => { return Err(e) }
+                }
+            }
+            if self.eat(TokKind.Eq) {
+                self.skip_newlines()
+                match self.parse_expr() {
+                    Ok(e) => { discr = e }
+                    Err(e) => { return Err(e) }
+                }
+            }
+            variants.push(VariantNode {
+                    attrs = vattrs
+                    name = vname.text
+                    discr = discr
+                    payload = payload
+                    fields = vfields
+                    span = v_start.merge(vname.span)
+            })
+            discard self.eat(TokKind.Comma)
+            discard self.eat(TokKind.Semi)
+            self.skip_newlines()
+        }
+        let close = match self.expect(TokKind.RBrace, "`}`") {
+            Ok(t) => t
+            Err(e) => { return Err(e) }
+        }
+        let nid = self.arena.alloc_node_id()
+        var node = DeclNode.make(nid, DeclKind.DkEnum, vis, attrs, name_tok.text, start_sp.merge(close.span))
+        node.type_params = tparams
+        node.variants = variants
+        node.clauses = clauses
+        Ok(self.arena.alloc_decl(node))
+    }
+
+    pub pure fn parse_union_decl(
+        inout self,
+        vis VisKind,
+        attrs List[AttrNode],
+        start_sp Span
+    ) Result[DeclId, SyntaxError] {
+        discard self.bump()
+        let name_tok = match self.expect_ident() {
+            Ok(t) => t
+            Err(e) => { return Err(e) }
+        }
+        self.skip_newlines()
+        match self.expect(TokKind.LBrace, "`{`") {
+            Ok(_) => {}
+            Err(e) => { return Err(e) }
+        }
+        self.skip_newlines()
+        var fields List[FieldNode] = []
+        while !self.at(TokKind.RBrace) && !self.at_eof() {
+            if self.eat(TokKind.Semi) || self.eat(TokKind.Newline) {
+                continue
+            }
+            let fvis = match self.parse_visibility() {
+                Ok(v) => v
+                Err(e) => { return Err(e) }
+            }
+            let fname = match self.expect_word_segment() {
+                Ok(t) => t
+                Err(e) => { return Err(e) }
+            }
+            let fty = match self.parse_type_expr() {
+                Ok(t) => t
+                Err(e) => { return Err(e) }
+            }
+            fields.push(FieldNode {
+                    attrs = []
+                    vis = fvis
+                    is_ghost = false
+                    name = fname.text
+                    ty = fty
+                    bit_w = 0
+                    has_pred = false
+                    pred = ExprId.none()
+                    def_expr = ExprId.none()
+                    span = fname.span
+            })
+            discard self.eat(TokKind.Comma)
+            discard self.eat(TokKind.Semi)
+            self.skip_newlines()
+        }
+        let close = match self.expect(TokKind.RBrace, "`}`") {
+            Ok(t) => t
+            Err(e) => { return Err(e) }
+        }
+        let nid = self.arena.alloc_node_id()
+        var node = DeclNode.make(nid, DeclKind.DkUnion, vis, attrs, name_tok.text, start_sp.merge(close.span))
+        node.fields = fields
+        Ok(self.arena.alloc_decl(node))
+    }
+
+    pub pure fn parse_trait_decl(
+        inout self,
+        vis VisKind,
+        attrs List[AttrNode],
+        start_sp Span
+    ) Result[DeclId, SyntaxError] {
+        discard self.bump()
+        let name_tok = match self.expect_ident() {
+            Ok(t) => t
+            Err(e) => { return Err(e) }
+        }
+        let tparams = match self.parse_type_params() {
+            Ok(tp) => tp
+            Err(e) => { return Err(e) }
+        }
+        if self.eat(TokKind.Colon) {
+            self.skip_newlines()
+            match self.parse_type_expr() {
+                Ok(_) => {}
+                Err(e) => { return Err(e) }
+            }
+            while self.eat(TokKind.Plus) {
+                self.skip_newlines()
+                match self.parse_type_expr() {
+                    Ok(_) => {}
+                    Err(e) => { return Err(e) }
+                }
+            }
+        }
+        self.skip_newlines()
+        match self.expect(TokKind.LBrace, "`{`") {
+            Ok(_) => {}
+            Err(e) => { return Err(e) }
+        }
+        self.skip_newlines()
+        var methods List[DeclId] = []
+        while !self.at(TokKind.RBrace) && !self.at_eof() {
+            if self.eat(TokKind.Semi) || self.eat(TokKind.Newline) {
+                continue
+            }
+            let m_start = self.peek().span
+            let mattrs = match self.parse_attrs() {
+                Ok(a) => a
+                Err(e) => { return Err(e) }
+            }
+            let mvis = match self.parse_visibility() {
+                Ok(v) => v
+                Err(e) => { return Err(e) }
+            }
+            if self.eat(TokKind.KwType) {
+                let aname = match self.expect_ident() {
+                    Ok(t) => t
+                    Err(e) => { return Err(e) }
+                }
+                if self.eat(TokKind.Colon) {
+                    match self.parse_type_expr() {
+                        Ok(_) => {}
+                        Err(e) => { return Err(e) }
+                    }
+                    while self.eat(TokKind.Plus) {
+                        match self.parse_type_expr() {
+                            Ok(_) => {}
+                            Err(e) => { return Err(e) }
+                        }
+                    }
+                }
+                if self.eat(TokKind.Eq) {
+                    match self.parse_type_expr() {
+                        Ok(_) => {}
+                        Err(e) => { return Err(e) }
+                    }
+                }
+                let anid = self.arena.alloc_node_id()
+                let anode = DeclNode.make(anid, DeclKind.DkTypeAlias, mvis, mattrs, aname.text, m_start)
+                methods.push(self.arena.alloc_decl(anode))
+                self.skip_newlines()
+                continue
+            }
+            match self.parse_fn_decl(mvis, mattrs, true, m_start) {
+                Ok(md) => { methods.push(md) }
+                Err(e) => { return Err(e) }
+            }
+            self.skip_newlines()
+        }
+        let close = match self.expect(TokKind.RBrace, "`}`") {
+            Ok(t) => t
+            Err(e) => { return Err(e) }
+        }
+        let nid = self.arena.alloc_node_id()
+        var node = DeclNode.make(nid, DeclKind.DkTrait, vis, attrs, name_tok.text, start_sp.merge(close.span))
+        node.type_params = tparams
+        node.methods = methods
+        Ok(self.arena.alloc_decl(node))
+    }
+
+    pub pure fn parse_impl_decl(
+        inout self,
+        vis VisKind,
+        attrs List[AttrNode],
+        start_sp Span
+    ) Result[DeclId, SyntaxError] {
+        discard self.bump()
+        let tparams = match self.parse_type_params() {
+            Ok(tp) => tp
+            Err(e) => { return Err(e) }
+        }
+        let first_ty = match self.parse_type_expr() {
+            Ok(t) => t
+            Err(e) => { return Err(e) }
+        }
+        var trait_name = ""
+        var target_ty = first_ty
+        if self.eat(TokKind.KwFor) {
+            self.skip_newlines()
+            if first_ty.is_some() {
+                let fidx = first_ty.raw() - 1
+                if fidx >= 0 && fidx < len(self.arena.types) {
+                    trait_name = self.arena.types[fidx].name
+                }
+            }
+            match self.parse_type_expr() {
+                Ok(t) => { target_ty = t }
+                Err(e) => { return Err(e) }
+            }
+        }
+        var target_name = ""
+        if target_ty.is_some() {
+            let tidx = target_ty.raw() - 1
+            if tidx >= 0 && tidx < len(self.arena.types) {
+                target_name = self.arena.types[tidx].name
+            }
+        }
+        self.skip_newlines()
+        match self.expect(TokKind.LBrace, "`{`") {
+            Ok(_) => {}
+            Err(e) => { return Err(e) }
+        }
+        self.skip_newlines()
+        var methods List[DeclId] = []
+        while !self.at(TokKind.RBrace) && !self.at_eof() {
+            if self.eat(TokKind.Semi) || self.eat(TokKind.Newline) {
+                continue
+            }
+            let m_start = self.peek().span
+            let mattrs = match self.parse_attrs() {
+                Ok(a) => a
+                Err(e) => { return Err(e) }
+            }
+            let mvis = match self.parse_visibility() {
+                Ok(v) => v
+                Err(e) => { return Err(e) }
+            }
+            if self.at(TokKind.KwType) {
+                match self.parse_type_alias(mvis, mattrs, m_start) {
+                    Ok(td) => { methods.push(td) }
+                    Err(e) => { return Err(e) }
+                }
+            } else if self.at(TokKind.KwConst) {
+                match self.parse_const_decl(mvis, mattrs, false, m_start) {
+                    Ok(cd) => { methods.push(cd) }
+                    Err(e) => { return Err(e) }
+                }
+            } else {
+                match self.parse_fn_decl(mvis, mattrs, false, m_start) {
+                    Ok(md) => { methods.push(md) }
+                    Err(e) => { return Err(e) }
+                }
+            }
+            self.skip_newlines()
+        }
+        let close = match self.expect(TokKind.RBrace, "`}`") {
+            Ok(t) => t
+            Err(e) => { return Err(e) }
+        }
+        let nid = self.arena.alloc_node_id()
+        var node = DeclNode.make(nid, DeclKind.DkImpl, vis, attrs, target_name, start_sp.merge(close.span))
+        node.target_name = trait_name
+        node.type_params = tparams
+        node.ret_ty = target_ty
+        node.methods = methods
+        Ok(self.arena.alloc_decl(node))
+    }
+
+    pub pure fn parse_type_alias(
+        inout self,
+        vis VisKind,
+        attrs List[AttrNode],
+        start_sp Span
+    ) Result[DeclId, SyntaxError] {
+        discard self.bump()
+        let name_tok = match self.expect_ident() {
+            Ok(t) => t
+            Err(e) => { return Err(e) }
+        }
+        let tparams = match self.parse_type_params() {
+            Ok(tp) => tp
+            Err(e) => { return Err(e) }
+        }
+        match self.expect(TokKind.Eq, "`=`") {
+            Ok(_) => {}
+            Err(e) => { return Err(e) }
+        }
+        self.skip_newlines()
+        let base_ty = match self.parse_type_expr() {
+            Ok(t) => t
+            Err(e) => { return Err(e) }
+        }
+        var clauses List[ExprId] = []
+        if self.eat(TokKind.KwWhere) {
+            let prev_nsl = self.no_struct_lit
+            self.no_struct_lit = true
+            let pred_res = self.parse_expr()
+            self.no_struct_lit = prev_nsl
+            match pred_res {
+                Ok(e) => { clauses.push(e) }
+                Err(e) => { return Err(e) }
+            }
+        }
+        let nid = self.arena.alloc_node_id()
+        var node = DeclNode.make(nid, DeclKind.DkTypeAlias, vis, attrs, name_tok.text, start_sp.merge(name_tok.span))
+        node.type_params = tparams
+        node.ret_ty = base_ty
+        node.clauses = clauses
+        Ok(self.arena.alloc_decl(node))
+    }
+}

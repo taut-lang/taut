@@ -1,0 +1,5 @@
+[package]
+name = "taut_compiler"
+version = "0.7.0"
+edition = "2026"
+description = "Formally verified Pure-Taut compiler frontend (lexer, flat-arena AST, recursive-descent + Pratt parser, formatter, and HIR JSON emitter)."

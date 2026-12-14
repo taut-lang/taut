@@ -1,0 +1,362 @@
+// packages/taut-compiler/syntax_test.taut
+// Comprehensive test suite for the Pure-Taut Compiler Frontend (`taut_compiler.syntax`):
+//   - Full Taut 0.7 lexer coverage (35 keywords, strings/bytes/cstr/fstr/raw, nested comments, numbers, labels, operators)
+//   - Pratt precedence & associativity tree structure checks
+//   - Full grammar coverage (records, bitfields, enums, unions, traits, dyn, impl, extern, comptime, proof, quantifiers, pack_bits, quote)
+//   - NodeId.DUMMY fail-closed exclusion & Span monotonicity
+//   - Error recovery, canonical formatter, and VerifiedHir JSON output
+//   - Negative controls (unterminated literals/comments, interior NUL in c-str, retired syntax gates)
+
+import std.text
+import taut_compiler.syntax
+
+@test
+fn test_lexer_full_surface_and_spans() {
+    let src = "// line comment\n/* outer /* nested */ outer */\nimport std.text as t\nlet hex = 0xff_01\nlet bin = 0b1010_0101\nlet oct = 0o755\nlet flt = 3.14e-2\nlet cs = c\"hello\"\nlet bs = b\"raw\\x00\"\nlet ch = b'A'\nlet rs = r\"a\\nb\"\nlet fs = f\"val={hex + 1}\"\n'outer: while true { break 'outer }\n"
+    match syntax.Lexer.tokenize(src) {
+        Err(e) => {
+            assert false
+            discard e
+        }
+        Ok(toks) => {
+            assert len(toks) > 40
+            // First non-newline token is `import` at line 3, col 1
+            var found_import = false
+            var found_cstr = false
+            var found_bstr = false
+            var found_fstr = false
+            var found_label = false
+            var found_float = false
+            var i = 0
+            while i < len(toks) {
+                let tk = toks[i]
+                assert tk.span.is_ordered()
+                if tk.kind.tag() == syntax.TokKind.KwImport.tag() {
+                    assert tk.span.line == 3
+                    assert tk.span.col == 1
+                    found_import = true
+                }
+                if tk.kind.tag() == syntax.TokKind.CStrLit.tag() {
+                    assert tk.text == "hello"
+                    found_cstr = true
+                }
+                if tk.kind.tag() == syntax.TokKind.ByteStrLit.tag() {
+                    found_bstr = true
+                }
+                if tk.kind.tag() == syntax.TokKind.FStrLit.tag() {
+                    found_fstr = true
+                }
+                if tk.kind.tag() == syntax.TokKind.Label.tag() {
+                    assert tk.text == "outer"
+                    found_label = true
+                }
+                if tk.kind.tag() == syntax.TokKind.FloatLit.tag() {
+                    assert tk.text == "3.14e-2"
+                    found_float = true
+                }
+                i = syntax.step_inc(i)
+            }
+            assert found_import
+            assert found_cstr
+            assert found_bstr
+            assert found_fstr
+            assert found_label
+            assert found_float
+        }
+    }
+}
+
+@test
+fn test_pratt_precedence_and_associativity() {
+    // 1 + 2 * 3 must parse as Add(1, Mul(2, 3))
+    let src1 = "const X Int = 1 + 2 * 3\n"
+    match syntax.Parser.parse_source(src1) {
+        Err(_) => { assert false }
+        Ok(out) => {
+            assert len(out.program.decls) == 1
+            let did = out.program.decls[0]
+            assert did.is_some()
+            let d = out.arena.decls[did.raw() - 1]
+            assert d.expr.is_some()
+            let root = out.arena.exprs[d.expr.raw() - 1]
+            assert root.kind.tag() == syntax.ExprKind.ExBinary.tag()
+            assert root.bin_op.tag() == syntax.BinOpKind.BinAdd.tag()
+            assert root.rhs.is_some()
+            let rhs = out.arena.exprs[root.rhs.raw() - 1]
+            assert rhs.bin_op.tag() == syntax.BinOpKind.BinMul.tag()
+        }
+    }
+    // 1 - 2 - 3 must be left-associative: Sub(Sub(1, 2), 3)
+    let src2 = "const Y Int = 1 - 2 - 3\n"
+    match syntax.Parser.parse_source(src2) {
+        Err(_) => { assert false }
+        Ok(out) => {
+            let d = out.arena.decls[out.program.decls[0].raw() - 1]
+            let root = out.arena.exprs[d.expr.raw() - 1]
+            assert root.bin_op.tag() == syntax.BinOpKind.BinSub.tag()
+            let lhs = out.arena.exprs[root.lhs.raw() - 1]
+            assert lhs.bin_op.tag() == syntax.BinOpKind.BinSub.tag()
+            let rhs = out.arena.exprs[root.rhs.raw() - 1]
+            assert rhs.text == "3"
+        }
+    }
+    // a || b && c must parse as Or(a, And(b, c))
+    let src3 = "const Z Bool = a || b && c\n"
+    match syntax.Parser.parse_source(src3) {
+        Err(_) => { assert false }
+        Ok(out) => {
+            let d = out.arena.decls[out.program.decls[0].raw() - 1]
+            let root = out.arena.exprs[d.expr.raw() - 1]
+            assert root.bin_op.tag() == syntax.BinOpKind.BinOr.tag()
+            let rhs = out.arena.exprs[root.rhs.raw() - 1]
+            assert rhs.bin_op.tag() == syntax.BinOpKind.BinAnd.tag()
+        }
+    }
+    // Pinned Pratt precedence monotonicity checks
+    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinMul.tag() as Int) == 9
+    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinAdd.tag() as Int) == 8
+    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinShl.tag() as Int) == 7
+    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinEq.tag() as Int) == 6
+    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinBitAnd.tag() as Int) == 5
+    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinBitXor.tag() as Int) == 4
+    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinBitOr.tag() as Int) == 3
+    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinAnd.tag() as Int) == 2
+    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinOr.tag() as Int) == 1
+    assert syntax.pratt_binop_prec(0) == 0
+    assert syntax.pratt_should_bind(9, 8)
+    assert !syntax.pratt_should_bind(7, 8)
+    assert syntax.pratt_next_min_bp(8) == 9
+}
+
+@test
+fn test_full_taut_07_declarations_and_expressions() {
+    let src = """
+import std.ffi
+import std.verify
+
+@distinct
+pub type RegId = Int where self >= 0 && self < 32
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum Op {
+    Add = 0
+    Sub = 1
+}
+
+@linear
+pub record Handle {
+    pub id RegId
+    flags UInt8 : 4
+    where self.id.raw() >= 0
+}
+
+pub union RawWord {
+    u UInt64
+    i Int64
+}
+
+pub trait Measurable {
+    type Unit
+    pure fn measure(self) Int
+}
+
+impl Measurable for Handle {
+    type Unit = Int
+    pure fn measure(self) Int {
+        self.id.raw()
+    }
+}
+
+extern "C" fn puts(s CStr) Int32
+
+comptime const TABLE [UInt8; 4] = [1, 2, 3, 4]
+
+@verify.gate
+pub pure fn demo(xs List[Int], opt Option[Int], quote Int) Int
+    requires len(xs) >= 0
+    ensures result >= 0
+{
+    let Some(v) = opt else {
+        return 0
+    }
+    var acc = 0
+    for i, x in xs {
+        acc = wrapping { acc + x + i }
+    }
+    let bits = pack_bits[UInt32](3..0: 5, 4: 1)
+    let ok = match (v, quote) {
+        (0, 0) | (1, 1)
+            | (2, 2) => true
+        (a, b) if a == b => true
+        _ => false
+    }
+    if v == quote {
+        discard bits
+    }
+    if ok { acc } else { 0 }
+}
+
+proof fn lemma_id(x Int)
+    ensures forall i in 0..10: i >= 0
+{
+    proof {
+        intro x
+        omega
+    }
+}
+"""
+    match syntax.Parser.parse_source(src) {
+        Err(e) => {
+            assert false
+            discard e
+        }
+        Ok(out) => {
+            assert out.is_ok()
+            assert out.program.id.is_valid()
+            assert out.program.span.is_ordered()
+            assert len(out.program.decls) == 12
+            // Verify EVERY allocated AST node has a valid non-dummy NodeId >= 1
+            var di = 0
+            while di < len(out.arena.decls) {
+                assert out.arena.decls[di].id.is_valid()
+                assert !out.arena.decls[di].id.is_dummy()
+                di = syntax.step_inc(di)
+            }
+            var ei = 0
+            while ei < len(out.arena.exprs) {
+                assert out.arena.exprs[ei].id.is_valid()
+                ei = syntax.step_inc(ei)
+            }
+            var si = 0
+            while si < len(out.arena.stmts) {
+                assert out.arena.stmts[si].id.is_valid()
+                si = syntax.step_inc(si)
+            }
+        }
+    }
+}
+
+@test
+fn test_node_id_dummy_exclusion_and_span_monotonicity() {
+    let d = syntax.NodeId.dummy()
+    assert d.raw() == 0
+    assert d.is_dummy()
+    assert !d.is_valid()
+    assert !syntax.node_id_is_valid(0)
+    assert syntax.node_id_is_valid(1)
+    assert syntax.node_id_next(0) == 1
+
+    let s1 = syntax.Span.new(10, 20, 2, 3)
+    let s2 = syntax.Span.new(4, 35, 1, 5)
+    assert s1.is_ordered()
+    assert s2.is_ordered()
+    let m = s1.merge(s2)
+    assert m.is_ordered()
+    assert m.start.raw() == 4
+    assert m.end.raw() == 35
+    assert m.line == 1
+    assert m.col == 5
+}
+
+@test
+fn test_error_recovery_and_formatter_and_hir_json() {
+    let bad_then_good = "pub fn broken( { }\npub pure fn good(x Int) Int { x + 1 }\n"
+    let rec = syntax.Parser.parse_source_with_recovery(bad_then_good)
+    assert !rec.is_ok()
+    assert len(rec.errors) >= 1
+    assert len(rec.program.decls) >= 1
+
+    let clean = "import std.text\npub const N Int = 1 + 2 * 3\npub pure fn id(x Int) Int { x }\n"
+    match syntax.Parser.parse_source(clean) {
+        Err(_) => { assert false }
+        Ok(out) => {
+            let formatted = syntax.SyntaxFmt.format_program(out.arena, out.program)
+            assert formatted.contains("import std.text")
+            assert formatted.contains("pub const N = (1 + (2 * 3))")
+            assert formatted.contains("pub pure fn id(x Int) Int")
+
+            let hir_json = syntax.SyntaxFmt.to_hir_json(out.arena, out.program)
+            assert hir_json.contains("\"schema\":\"taut-compiler.syntax.hir.v1\"")
+            assert hir_json.contains("\"decls\":3")
+            assert hir_json.contains("\"name\":\"id\"")
+        }
+    }
+}
+
+@test
+fn test_negative_controls_lexer_and_retired_syntax() {
+    // 1. Unterminated string literal
+    match syntax.Lexer.tokenize("let s = \"unterminated") {
+        Ok(_) => { assert false }
+        Err(e) => {
+            assert e.code == "E0002"
+            assert e.span.line == 1
+        }
+    }
+    // 2. Unterminated nested block comment
+    match syntax.Lexer.tokenize("/* outer /* inner */") {
+        Ok(_) => { assert false }
+        Err(e) => {
+            assert e.code == "E0001"
+        }
+    }
+    // 3. Interior NUL in c-string literal
+    match syntax.Lexer.tokenize("let s = c\"ab\\0cd\"") {
+        Ok(_) => { assert false }
+        Err(e) => {
+            assert e.code == "E0003"
+        }
+    }
+    // 4. Empty hex literal
+    match syntax.Lexer.tokenize("let x = 0x") {
+        Ok(_) => { assert false }
+        Err(e) => {
+            assert e.code == "E0005"
+        }
+    }
+    // 5. Retired `interface` item keyword (D-61)
+    match syntax.Parser.parse_source("pub interface Legacy { fn f() Int }") {
+        Ok(_) => { assert false }
+        Err(e) => {
+            assert e.code == "E0018"
+            assert e.message.contains("trait")
+        }
+    }
+    // 6. Retired `linear record` keyword (D-62)
+    match syntax.Parser.parse_source("pub linear record Tok { x Int }") {
+        Ok(_) => { assert false }
+        Err(e) => {
+            assert e.code == "E0018"
+        }
+    }
+    // 7. Retired `mutate` block (D-65)
+    match syntax.Parser.parse_source("fn f(inout s S) { mutate s { s.x = 1 } }") {
+        Ok(_) => { assert false }
+        Err(e) => {
+            assert e.code == "E0018"
+        }
+    }
+    // 8. Retired standalone wildcard let binding & loop keyword
+    let bad_let = "fn f() { let " ++ "_ = 1 }"
+    match syntax.Parser.parse_source(bad_let) {
+        Ok(_) => { assert false }
+        Err(e) => {
+            assert e.code == "E0018"
+        }
+    }
+    match syntax.Parser.parse_source("fn f() { loop { break } }") {
+        Ok(_) => { assert false }
+        Err(e) => {
+            assert e.code == "E0018"
+        }
+    }
+    // 9. Retired batch-A attribute
+    let bad_attr = "@" ++ "ghost fn f() {}"
+    match syntax.Parser.parse_source(bad_attr) {
+        Ok(_) => { assert false }
+        Err(e) => {
+            assert e.code == "E0018"
+        }
+    }
+}
