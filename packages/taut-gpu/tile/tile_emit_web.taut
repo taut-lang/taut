@@ -1,0 +1,311 @@
+// packages/taut-gpu/tile/tile_emit_web.taut
+// Pure-Taut WebGPU WGSL (packed BF16 + tiled shared memory), Vulkan SPIR-V GLSL 460,
+// and StableHLO MLIR Tile Emitters (`D-75` Stage 1 Wave 1C).
+
+import std.text
+
+pure fn tw_emit_wgsl_bf16_helpers(b text.TextBuilder) {
+    b.push_line("fn taut_bf16_to_f32(bits: u32) -> f32 {")
+    b.push_line("    return bitcast<f32>((bits & 0xFFFFu) << 16u);")
+    b.push_line("}")
+    b.push_line("fn taut_f32_to_bf16(v: f32) -> u32 {")
+    b.push_line("    let u = bitcast<u32>(v);")
+    b.push_line("    let lsb = (u >> 16u) & 1u;")
+    b.push_line("    return (u + 0x7FFFu + lsb) >> 16u;")
+    b.push_line("}")
+    b.push_line("fn taut_bf16_load(buf_word: u32, idx: u32) -> f32 {")
+    b.push_line("    let half_bits = select(buf_word & 0xFFFFu, buf_word >> 16u, (idx & 1u) != 0u);")
+    b.push_line("    return taut_bf16_to_f32(half_bits);")
+    b.push_line("}")
+    b.push_line("")
+}
+
+pure fn tw_emit_wgsl_kernel(b text.TextBuilder, k TileKernelSpec) {
+    let kn = tile_sanitize_ident(k.name)
+    match k.kind {
+        ToBf16Widen => {
+            b.push_line("@group(0) @binding(0) var<storage, read> " ++ kn ++ "_input: array<u32>;")
+            b.push_line("@group(0) @binding(1) var<storage, read_write> " ++ kn ++ "_output: array<f32>;")
+            b.push_line("@compute @workgroup_size(" ++ k.schedule.wg_x.to_text() ++ ", 1, 1)")
+            b.push_line("fn " ++ kn ++ "(@builtin(global_invocation_id) gid: vec3<u32>) {")
+            b.push_line("    let i = gid.x;")
+            b.push_line("    if (i < " ++ k.dim_n.to_text() ++ "u) {")
+            b.push_line("        " ++ kn ++ "_output[i] = taut_bf16_load(" ++ kn ++ "_input[i >> 1u], i);")
+            b.push_line("    }")
+            b.push_line("}")
+            b.push_line("")
+        }
+        ToGemmTiled | ToSimdgroupMma => {
+            let bm = if k.schedule.tile_m >= 1 && k.schedule.tile_m <= 32 { k.schedule.tile_m } else { 16 }
+            let bk = if k.schedule.tile_k >= 1 && k.schedule.tile_k <= 32 { k.schedule.tile_k } else { 16 }
+            let pad = if k.schedule.smem_pad_cols >= 0 && k.schedule.smem_pad_cols <= 64 {
+                k.schedule.smem_pad_cols
+            } else {
+                1
+            }
+            let stride = tile_smem_stride_bank_free(bk, pad)
+            let sa_len = bm * stride
+            let sb_len = bk * stride
+            b.push_line("@group(0) @binding(0) var<storage, read> " ++ kn ++ "_a: array<f32>;")
+            b.push_line("@group(0) @binding(1) var<storage, read> " ++ kn ++ "_b: array<f32>;")
+            b.push_line("@group(0) @binding(2) var<storage, read_write> " ++ kn ++ "_out: array<f32>;")
+            b.push_line("var<workgroup> " ++ kn ++ "_sa: array<f32, " ++ sa_len.to_text() ++ ">;")
+            b.push_line("var<workgroup> " ++ kn ++ "_sb: array<f32, " ++ sb_len.to_text() ++ ">;")
+            b.push_line("@compute @workgroup_size(" ++ bm.to_text() ++ ", " ++ bm.to_text() ++ ", 1)")
+            b.push_line("fn " ++ kn ++ "(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {")
+            b.push_line("    let M = " ++ k.dim_m.to_text() ++ "u; let N = " ++ k.dim_n.to_text() ++ "u; let K = " ++ k.dim_k.to_text() ++ "u;")
+            b.push_line("    let row = wg.y * " ++ bm.to_text() ++ "u + lid.y;")
+            b.push_line("    let col = wg.x * " ++ bm.to_text() ++ "u + lid.x;")
+            b.push_line("    var acc: f32 = 0.0;")
+            b.push_line("    for (var kt: u32 = 0u; kt < K; kt = kt + " ++ bk.to_text() ++ "u) {")
+            b.push_line("        let ak = kt + lid.x; let br = kt + lid.y;")
+            b.push_line("        " ++ kn ++ "_sa[lid.y * " ++ stride.to_text() ++ "u + lid.x] = select(0.0, " ++ kn ++ "_a[row * K + ak], row < M && ak < K);")
+            b.push_line("        " ++ kn ++ "_sb[lid.y * " ++ stride.to_text() ++ "u + lid.x] = select(0.0, " ++ kn ++ "_b[br * N + col], br < K && col < N);")
+            b.push_line("        workgroupBarrier();")
+            b.push_line("        for (var kk: u32 = 0u; kk < " ++ bk.to_text() ++ "u; kk = kk + 1u) {")
+            b.push_line("            acc = fma(" ++ kn ++ "_sa[lid.y * " ++ stride.to_text() ++ "u + kk], " ++ kn ++ "_sb[kk * " ++ stride.to_text() ++ "u + lid.x], acc);")
+            b.push_line("        }")
+            b.push_line("        workgroupBarrier();")
+            b.push_line("    }")
+            b.push_line("    if (row < M && col < N) { " ++ kn ++ "_out[row * N + col] = acc; }")
+            b.push_line("}")
+            b.push_line("")
+        }
+        ToMatchCfg => {
+            b.push_line("@group(0) @binding(0) var<storage, read> " ++ kn ++ "_tags: array<i32>;")
+            b.push_line("@group(0) @binding(1) var<storage, read> " ++ kn ++ "_vals: array<f32>;")
+            b.push_line("@group(0) @binding(2) var<storage, read_write> " ++ kn ++ "_out: array<f32>;")
+            b.push_line("@compute @workgroup_size(" ++ k.schedule.wg_x.to_text() ++ ", 1, 1)")
+            b.push_line("fn " ++ kn ++ "(@builtin(global_invocation_id) gid: vec3<u32>) {")
+            b.push_line("    let i = gid.x;")
+            b.push_line("    if (i >= " ++ k.dim_n.to_text() ++ "u) { return; }")
+            b.push_line("    let tag = " ++ kn ++ "_tags[i];")
+            b.push_line("    let v = " ++ kn ++ "_vals[i];")
+            b.push_line("    var res: f32 = v;")
+            var first = true
+            for br in k.cfg_branches {
+                let kw = if first { "if" } else { "else if" }
+                first = false
+                let logic = if br.use_short_and {
+                    "(v >= f32(" ++ br.guard_min.to_text() ++ ") && v <= f32(" ++ br.guard_max.to_text() ++ "))"
+                } else {
+                    "(v < f32(" ++ br.guard_min.to_text() ++ ") || v > f32(" ++ br.guard_max.to_text() ++ "))"
+                }
+                b.push_line("    " ++ kw ++ " (tag == " ++ br.tag_val.to_text() ++ " && " ++ logic ++ ") {")
+                b.push_line("        res = v * f32(" ++ br.scale_num.to_text() ++ ") + f32(" ++ br.bias_int.to_text() ++ ");")
+                b.push_line("    }")
+            }
+            b.push_line("    " ++ kn ++ "_out[i] = res;")
+            b.push_line("}")
+            b.push_line("")
+        }
+        ToRmsNormVec => {
+            b.push_line("@group(0) @binding(0) var<storage, read> " ++ kn ++ "_x: array<f32>;")
+            b.push_line("@group(0) @binding(1) var<storage, read> " ++ kn ++ "_nw: array<f32>;")
+            b.push_line("@group(0) @binding(2) var<storage, read_write> " ++ kn ++ "_out: array<f32>;")
+            b.push_line("var<workgroup> " ++ kn ++ "_s: array<f32, 64>;")
+            b.push_line("@compute @workgroup_size(64, 1, 1)")
+            b.push_line("fn " ++ kn ++ "(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {")
+            b.push_line("    let row = wg.x; let tid = lid.x; let D = " ++ k.dim_n.to_text() ++ "u;")
+            b.push_line("    if (row >= " ++ k.dim_m.to_text() ++ "u) { return; }")
+            b.push_line("    var ss: f32 = 0.0;")
+            b.push_line("    for (var j = tid; j < D; j = j + 64u) { let v = " ++ kn ++ "_x[row * D + j]; ss = ss + v * v; }")
+            b.push_line("    " ++ kn ++ "_s[tid] = ss;")
+            b.push_line("    workgroupBarrier();")
+            b.push_line("    if (tid == 0u) {")
+            b.push_line("        var tot: f32 = 0.0;")
+            b.push_line("        for (var j: u32 = 0u; j < 64u; j = j + 1u) { tot = tot + " ++ kn ++ "_s[j]; }")
+            b.push_line("        " ++ kn ++ "_s[0] = inverseSqrt(tot / f32(D) + 1e-5);")
+            b.push_line("    }")
+            b.push_line("    workgroupBarrier();")
+            b.push_line("    let inv = " ++ kn ++ "_s[0];")
+            b.push_line("    for (var j = tid; j < D; j = j + 64u) { " ++ kn ++ "_out[row * D + j] = " ++ kn ++ "_x[row * D + j] * inv * " ++ kn ++ "_nw[j]; }")
+            b.push_line("}")
+            b.push_line("")
+        }
+        _ => {
+            b.push_line("@group(0) @binding(0) var<storage, read> " ++ kn ++ "_a: array<f32>;")
+            b.push_line("@group(0) @binding(1) var<storage, read> " ++ kn ++ "_b: array<f32>;")
+            b.push_line("@group(0) @binding(2) var<storage, read_write> " ++ kn ++ "_out: array<f32>;")
+            b.push_line("@compute @workgroup_size(" ++ k.schedule.wg_x.to_text() ++ ", 1, 1)")
+            b.push_line("fn " ++ kn ++ "(@builtin(global_invocation_id) gid: vec3<u32>) {")
+            b.push_line("    let i = gid.x;")
+            b.push_line("    if (i >= " ++ k.dim_n.to_text() ++ "u) { return; }")
+            if k.elem_op == "sub_mul" {
+                b.push_line("    let delta = " ++ kn ++ "_b[i] - " ++ kn ++ "_a[i];")
+                b.push_line("    " ++ kn ++ "_out[i] = delta * " ++ kn ++ "_b[i];")
+            } else if k.elem_op == "mul" {
+                b.push_line("    " ++ kn ++ "_out[i] = " ++ kn ++ "_a[i] * " ++ kn ++ "_b[i];")
+            } else if k.elem_op == "sub" {
+                b.push_line("    " ++ kn ++ "_out[i] = " ++ kn ++ "_a[i] - " ++ kn ++ "_b[i];")
+            } else {
+                b.push_line("    " ++ kn ++ "_out[i] = " ++ kn ++ "_a[i] + " ++ kn ++ "_b[i];")
+            }
+            b.push_line("}")
+            b.push_line("")
+        }
+    }
+}
+
+pure fn tw_emit_glsl_kernel(b text.TextBuilder, k TileKernelSpec) {
+    let kn = tile_sanitize_ident(k.name)
+    b.push_line("// Vulkan SPIR-V GLSL 460 kernel: " ++ kn)
+    b.push_line("#version 460")
+    match k.kind {
+        ToGemmTiled | ToSimdgroupMma => {
+            let bm = if k.schedule.tile_m >= 1 && k.schedule.tile_m <= 32 { k.schedule.tile_m } else { 16 }
+            let bk = if k.schedule.tile_k >= 1 && k.schedule.tile_k <= 32 { k.schedule.tile_k } else { 16 }
+            let pad = if k.schedule.smem_pad_cols >= 0 && k.schedule.smem_pad_cols <= 64 {
+                k.schedule.smem_pad_cols
+            } else {
+                1
+            }
+            let stride = tile_smem_stride_bank_free(bk, pad)
+            b.push_line("layout(local_size_x = " ++ bm.to_text() ++ ", local_size_y = " ++ bm.to_text() ++ ", local_size_z = 1) in;")
+            b.push_line("layout(std430, binding = 0) readonly buffer BufA { float a[]; };")
+            b.push_line("layout(std430, binding = 1) readonly buffer BufB { float b[]; };")
+            b.push_line("layout(std430, binding = 2) writeonly buffer BufOut { float out_buf[]; };")
+            b.push_line("shared float sa[" ++ (bm * stride).to_text() ++ "];")
+            b.push_line("shared float sb[" ++ (bk * stride).to_text() ++ "];")
+            b.push_line("void main() {")
+            b.push_line("    uint M = " ++ k.dim_m.to_text() ++ "u, N = " ++ k.dim_n.to_text() ++ "u, K = " ++ k.dim_k.to_text() ++ "u;")
+            b.push_line("    uint row = gl_WorkGroupID.y * " ++ bm.to_text() ++ "u + gl_LocalInvocationID.y;")
+            b.push_line("    uint col = gl_WorkGroupID.x * " ++ bm.to_text() ++ "u + gl_LocalInvocationID.x;")
+            b.push_line("    float acc = 0.0;")
+            b.push_line("    for (uint kt = 0u; kt < K; kt += " ++ bk.to_text() ++ "u) {")
+            b.push_line("        uint ak = kt + gl_LocalInvocationID.x; uint br = kt + gl_LocalInvocationID.y;")
+            b.push_line("        sa[gl_LocalInvocationID.y * " ++ stride.to_text() ++ "u + gl_LocalInvocationID.x] = (row < M && ak < K) ? a[row * K + ak] : 0.0;")
+            b.push_line("        sb[gl_LocalInvocationID.y * " ++ stride.to_text() ++ "u + gl_LocalInvocationID.x] = (br < K && col < N) ? b[br * N + col] : 0.0;")
+            b.push_line("        barrier();")
+            b.push_line("        for (uint kk = 0u; kk < " ++ bk.to_text() ++ "u; ++kk) {")
+            b.push_line("            acc = fma(sa[gl_LocalInvocationID.y * " ++ stride.to_text() ++ "u + kk], sb[kk * " ++ stride.to_text() ++ "u + gl_LocalInvocationID.x], acc);")
+            b.push_line("        }")
+            b.push_line("        barrier();")
+            b.push_line("    }")
+            b.push_line("    if (row < M && col < N) { out_buf[row * N + col] = acc; }")
+            b.push_line("}")
+            b.push_line("")
+        }
+        ToMatchCfg => {
+            b.push_line("layout(local_size_x = " ++ k.schedule.wg_x.to_text() ++ ", local_size_y = 1, local_size_z = 1) in;")
+            b.push_line("layout(std430, binding = 0) readonly buffer BufTags { int tags[]; };")
+            b.push_line("layout(std430, binding = 1) readonly buffer BufVals { float vals[]; };")
+            b.push_line("layout(std430, binding = 2) writeonly buffer BufOut { float out_buf[]; };")
+            b.push_line("void main() {")
+            b.push_line("    uint i = gl_GlobalInvocationID.x;")
+            b.push_line("    if (i >= " ++ k.dim_n.to_text() ++ "u) return;")
+            b.push_line("    int tag = tags[i]; float v = vals[i]; float res = v;")
+            var first = true
+            for br in k.cfg_branches {
+                let kw = if first { "if" } else { "else if" }
+                first = false
+                let logic = if br.use_short_and {
+                    "(v >= float(" ++ br.guard_min.to_text() ++ ") && v <= float(" ++ br.guard_max.to_text() ++ "))"
+                } else {
+                    "(v < float(" ++ br.guard_min.to_text() ++ ") || v > float(" ++ br.guard_max.to_text() ++ "))"
+                }
+                b.push_line("    " ++ kw ++ " (tag == " ++ br.tag_val.to_text() ++ " && " ++ logic ++ ") {")
+                b.push_line("        res = v * float(" ++ br.scale_num.to_text() ++ ") + float(" ++ br.bias_int.to_text() ++ ");")
+                b.push_line("    }")
+            }
+            b.push_line("    out_buf[i] = res;")
+            b.push_line("}")
+            b.push_line("")
+        }
+        _ => {
+            b.push_line("layout(local_size_x = " ++ k.schedule.wg_x.to_text() ++ ", local_size_y = 1, local_size_z = 1) in;")
+            b.push_line("layout(std430, binding = 0) readonly buffer BufA { float a[]; };")
+            b.push_line("layout(std430, binding = 1) readonly buffer BufB { float b[]; };")
+            b.push_line("layout(std430, binding = 2) writeonly buffer BufOut { float out_buf[]; };")
+            b.push_line("void main() {")
+            b.push_line("    uint i = gl_GlobalInvocationID.x;")
+            b.push_line("    if (i >= " ++ k.dim_n.to_text() ++ "u) return;")
+            if k.elem_op == "sub_mul" {
+                b.push_line("    float delta = b[i] - a[i];")
+                b.push_line("    out_buf[i] = delta * b[i];")
+            } else if k.elem_op == "mul" {
+                b.push_line("    out_buf[i] = a[i] * b[i];")
+            } else if k.elem_op == "sub" {
+                b.push_line("    out_buf[i] = a[i] - b[i];")
+            } else {
+                b.push_line("    out_buf[i] = a[i] + b[i];")
+            }
+            b.push_line("}")
+            b.push_line("")
+        }
+    }
+}
+
+impl TileModule {
+    /// Emits complete WebGPU WGSL source (including zero-extension packed BF16 helpers when used).
+    pub pure fn emit_wgsl(self) Text {
+        let b = text.TextBuilder.new()
+        b.push_line("// Generated by Pure-Taut `packages/taut-gpu/tile/` (WebGPU WGSL)")
+        var needs_bf16 = false
+        for k in self.kernels {
+            if k.dtype.is_packed_bf16() || k.weight_dtype.is_packed_bf16() {
+                needs_bf16 = true
+            }
+        }
+        if needs_bf16 {
+            tw_emit_wgsl_bf16_helpers(b)
+        }
+        for k in self.kernels {
+            tw_emit_wgsl_kernel(b, k)
+        }
+        b.finish()
+    }
+
+    /// Emits Vulkan SPIR-V GLSL 460 compute shader source.
+    pub pure fn emit_glsl(self) Text {
+        let b = text.TextBuilder.new()
+        for k in self.kernels {
+            tw_emit_glsl_kernel(b, k)
+        }
+        b.finish()
+    }
+
+    /// Emits StableHLO MLIR for affine pointwise / matmul tile kernels (fail-closed on gather/scatter).
+    pub pure fn emit_stablehlo(self) Result[Text, Text] {
+        let ver = TileVerifier.default_verifier().verify_module(self, TtStableHlo)
+        if !ver.ok {
+            return Err(ver.format_errors())
+        }
+        let b = text.TextBuilder.new()
+        b.push_line("// Generated by Pure-Taut `packages/taut-gpu/tile/` (StableHLO MLIR)")
+        b.push_line("module {")
+        for k in self.kernels {
+            let kn = tile_sanitize_ident(k.name)
+            let ty = k.dtype.hlo_ty()
+            match k.kind {
+                ToGemmTiled | ToSimdgroupMma => {
+                    let ta = "tensor<" ++ k.dim_m.to_text() ++ "x" ++ k.dim_k.to_text() ++ "x" ++ ty ++ ">"
+                    let tb = "tensor<" ++ k.dim_k.to_text() ++ "x" ++ k.dim_n.to_text() ++ "x" ++ ty ++ ">"
+                    let tc = "tensor<" ++ k.dim_m.to_text() ++ "x" ++ k.dim_n.to_text() ++ "x" ++ ty ++ ">"
+                    b.push_line("  func.func @" ++ kn ++ "(%a: " ++ ta ++ ", %b: " ++ tb ++ ") -> " ++ tc ++ " {")
+                    b.push_line("    %out = stablehlo.dot_general %a, %b, contracting_dims = [1] x [0] : (" ++ ta ++ ", " ++ tb ++ ") -> " ++ tc)
+                    b.push_line("    return %out : " ++ tc)
+                    b.push_line("  }")
+                }
+                _ => {
+                    let vt = "tensor<" ++ k.dim_n.to_text() ++ "x" ++ ty ++ ">"
+                    b.push_line("  func.func @" ++ kn ++ "(%a: " ++ vt ++ ", %b: " ++ vt ++ ") -> " ++ vt ++ " {")
+                    if k.elem_op == "sub_mul" {
+                        b.push_line("    %delta = stablehlo.subtract %b, %a : " ++ vt)
+                        b.push_line("    %out = stablehlo.multiply %delta, %b : " ++ vt)
+                    } else if k.elem_op == "mul" {
+                        b.push_line("    %out = stablehlo.multiply %a, %b : " ++ vt)
+                    } else if k.elem_op == "sub" {
+                        b.push_line("    %out = stablehlo.subtract %a, %b : " ++ vt)
+                    } else {
+                        b.push_line("    %out = stablehlo.add %a, %b : " ++ vt)
+                    }
+                    b.push_line("    return %out : " ++ vt)
+                    b.push_line("  }")
+                }
+            }
+        }
+        b.push_line("}")
+        Ok(b.finish())
+    }
+}

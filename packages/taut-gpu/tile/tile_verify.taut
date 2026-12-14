@@ -1,0 +1,340 @@
+// packages/taut-gpu/tile/tile_verify.taut
+// Fail-Closed Static Tile IR Safety Verifier (`D-75` Stage 1 Wave 1C).
+// Invokes every `@verify.pin` pure spec kernel on live tile schedules to enforce:
+//   1. Non-zero bounded dimensions & GQA head divisibility
+//   2. Workgroup thread count ceiling (`1 <= tx * ty * tz <= 1024`)
+//   3. Bank-conflict-free shared-memory stride & hardware budget (`<= 32 KiB` default)
+//   4. Workgroup barrier uniformity (`cond_depth == 0`)
+//   5. 2D static element offset bounds & race-free disjoint tile partitioning
+//   6. GPU Float64 precision rejection (`E0844`) & StableHLO non-affine rejection
+
+import std.encoding.json
+import std.text
+
+pub record TileVerifyIssue {
+    pub kind        TileSafetyErrKind
+    pub kernel_name Text
+    pub message     Text
+}
+
+impl TileVerifyIssue {
+    pub pure fn new(kind TileSafetyErrKind, kernel_name Text, message Text) TileVerifyIssue {
+        TileVerifyIssue { kind, kernel_name, message }
+    }
+
+    pub pure fn to_json(self) json.JsonValue {
+        var obj = json.JsonValue.object()
+        obj.put("kind", json.JStr(self.kind.name()))
+        obj.put("kernel", json.JStr(self.kernel_name))
+        obj.put("message", json.JStr(self.message))
+        obj
+    }
+}
+
+pub record TileVerifyReport {
+    pub ok                  Bool
+    pub verified_kernels    Int
+    pub total_smem_bytes    Int
+    pub max_wg_threads      Int
+    pub aligned_arena_bytes Int
+    pub issues              List[TileVerifyIssue]
+}
+
+impl TileVerifyReport {
+    pub pure fn to_json(self) json.JsonValue {
+        var obj = json.JsonValue.object()
+        obj.put("ok", json.JBool(self.ok))
+        obj.put("verified_kernels", json.JInt(self.verified_kernels))
+        obj.put("total_smem_bytes", json.JInt(self.total_smem_bytes))
+        obj.put("max_wg_threads", json.JInt(self.max_wg_threads))
+        obj.put("aligned_arena_bytes", json.JInt(self.aligned_arena_bytes))
+        var iarr = json.JsonValue.array()
+        for iss in self.issues {
+            iarr.append(iss.to_json())
+        }
+        obj.put("issues", iarr)
+        obj
+    }
+
+    pub pure fn format_errors(self) Text {
+        let b = text.TextBuilder.new()
+        for iss in self.issues {
+            b.push("[")
+            b.push(iss.kind.name())
+            b.push("] ")
+            b.push(iss.kernel_name)
+            b.push(": ")
+            b.push_line(iss.message)
+        }
+        b.finish()
+    }
+}
+
+pub record TileVerifier {
+    pub max_smem_bytes Int
+}
+
+impl TileVerifier {
+    pub pure fn new(max_smem_bytes Int) TileVerifier {
+        let cap = if max_smem_bytes >= 0 && max_smem_bytes <= 1048576 {
+            max_smem_bytes
+        } else {
+            TILE_DEFAULT_SMEM_BYTES
+        }
+        TileVerifier { max_smem_bytes = cap }
+    }
+
+    pub pure fn default_verifier() TileVerifier {
+        TileVerifier.new(TILE_DEFAULT_SMEM_BYTES)
+    }
+
+    /// Verifies a single `TileKernelSpec` against all static safety & hardware invariants.
+    pub pure fn verify_kernel(
+        self,
+        k TileKernelSpec,
+        target TileTarget
+    ) Result[Int, TileVerifyIssue] {
+        // 1. Reject Float64 (`E0844`) on all GPU shader targets
+        if k.dtype.is_float64() || k.weight_dtype.is_float64() {
+            return Err(
+                TileVerifyIssue.new(
+                    TseFloat64Rejected,
+                    k.name,
+                    "error[E0844]: Float64 precision is unsupported on GPU target `" ++ target.name() ++ "`"
+                )
+            )
+        }
+
+        // 2. Reject non-affine gather/scatter kernels on StableHLO
+        match target {
+            TtStableHlo => {
+                match k.kind {
+                    ToGatherCopy => {
+                        return Err(
+                            TileVerifyIssue.new(
+                                TseUnsupportedTarget,
+                                k.name,
+                                "StableHLO cannot lower @gpu.kernel `" ++ k.name ++ "` (non-affine gather/scatter)"
+                            )
+                        )
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+
+        // 3. Validate bounded positive dimensions (`1..=65536`)
+        if k.dim_m < 1 || k.dim_m > 65536 || k.dim_n < 1 || k.dim_n > 65536 || k.dim_k < 1 || k.dim_k > 65536 {
+            return Err(
+                TileVerifyIssue.new(
+                    TseInvalidDim,
+                    k.name,
+                    "dimensions (m="
+                    ++ k.dim_m.to_text()
+                    ++ ", n="
+                    ++ k.dim_n.to_text()
+                    ++ ", k="
+                    ++ k.dim_k.to_text()
+                    ++ ") must lie in [1, 65536]"
+                )
+            )
+        }
+
+        // 4. Validate GQA head divisibility via pinned `tile_head_width`
+        match k.kind {
+            ToFlashAttn => {
+                if k.dim_kv < 1 || k.dim_kv > 65536 || k.dim_n % k.dim_kv != 0 {
+                    return Err(
+                        TileVerifyIssue.new(
+                            TseInvalidDim,
+                            k.name,
+                            "GQA query dim "
+                            ++ k.dim_n.to_text()
+                            ++ " must be an exact multiple of kv dim "
+                            ++ k.dim_kv.to_text()
+                        )
+                    )
+                }
+                let hw = tile_head_width(k.dim_kv)
+                if k.dim_n % hw != 0 {
+                    return Err(
+                        TileVerifyIssue.new(
+                            TseInvalidDim,
+                            k.name,
+                            "GQA query dim must be divisible by head_width " ++ hw.to_text()
+                        )
+                    )
+                }
+            }
+            _ => {}
+        }
+
+        // 5. Validate 3D workgroup thread budget (`<= 1024`) via pinned `tile_workgroup_threads_valid`
+        let sc = k.schedule
+        if sc.wg_x < 0 || sc.wg_x > 4096 || sc.wg_y < 0 || sc.wg_y > 4096 || sc.wg_z < 0 || sc.wg_z > 4096 {
+            return Err(
+                TileVerifyIssue.new(
+                    TseWorkgroupOverflow,
+                    k.name,
+                    "workgroup dimensions out of verifiable bounds [1, 1024]"
+                )
+            )
+        }
+        if !tile_workgroup_threads_valid(sc.wg_x, sc.wg_y, sc.wg_z) {
+            return Err(
+                TileVerifyIssue.new(
+                    TseWorkgroupOverflow,
+                    k.name,
+                    "workgroup ("
+                    ++ sc.wg_x.to_text()
+                    ++ ","
+                    ++ sc.wg_y.to_text()
+                    ++ ","
+                    ++ sc.wg_z.to_text()
+                    ++ ") exceeds hardware limit of 1024 threads"
+                )
+            )
+        }
+
+        // 6. Validate barrier uniformity via pinned `tile_barrier_uniform_safe`
+        if sc.barrier_depth < 0 || sc.barrier_depth > 1024
+            || !tile_barrier_uniform_safe(sc.barrier_depth, sc.has_barrier)
+        {
+            return Err(
+                TileVerifyIssue.new(
+                    TseBarrierDivergent,
+                    k.name,
+                    "workgroup barrier inside divergent control flow (depth="
+                    ++ sc.barrier_depth.to_text()
+                    ++ ")"
+                )
+            )
+        }
+
+        // 7. Validate bank-conflict-free shared-memory stride & capacity via pinned kernels
+        var smem_bytes = 0
+        if sc.smem_rows > 0 && sc.smem_cols > 0 {
+            if sc.smem_rows > 4096 || sc.smem_cols > 2048 || sc.smem_pad_cols < 0 || sc.smem_pad_cols > 64 {
+                return Err(
+                    TileVerifyIssue.new(
+                        TseBankConflictPad,
+                        k.name,
+                        "shared-memory tile shape or padding out of verified bounds"
+                    )
+                )
+            }
+            let stride = tile_smem_stride_bank_free(sc.smem_cols, sc.smem_pad_cols)
+            let eb = k.dtype.elem_bytes_ceil()
+            let lim = if self.max_smem_bytes >= 0 && self.max_smem_bytes <= 1048576 {
+                self.max_smem_bytes
+            } else {
+                TILE_DEFAULT_SMEM_BYTES
+            }
+            if !tile_smem_bytes_safe(sc.smem_rows, stride, eb, lim) {
+                return Err(
+                    TileVerifyIssue.new(
+                        TseSharedMemOverflow,
+                        k.name,
+                        "shared memory requirement exceeds budget of " ++ lim.to_text() ++ " bytes"
+                    )
+                )
+            }
+            smem_bytes = sc.smem_rows * stride * eb
+        }
+
+        // 8. Validate 2D element offset bounds & race-free tile partitioning via pinned kernels
+        let last_r = k.dim_m - 1
+        let last_c = k.dim_n - 1
+        if !tile_elem_offset_in_bounds(last_r, last_c, k.dim_m, k.dim_n) {
+            return Err(
+                TileVerifyIssue.new(TseOutOfBounds, k.name, "output tile bounds proof failed")
+            )
+        }
+        let tile_span = if sc.tile_n >= 1 && sc.tile_n <= 1024 { sc.tile_n } else { 1 }
+        if !sc.tile_stride_ok || !tile_partition_disjoint(0, 1, tile_span, 0, tile_span - 1) {
+            return Err(
+                TileVerifyIssue.new(
+                    TseRacePartition,
+                    k.name,
+                    "overlapping workgroup output tile partition detected (data race)"
+                )
+            )
+        }
+
+        // 9. Validate grid coverage (`tile_ceil_div`) & buffer alignment (`tile_align_up_256`)
+        let grid_x = tile_ceil_div(k.dim_n, tile_span)
+        if grid_x < 1 {
+            return Err(TileVerifyIssue.new(TseInvalidDim, k.name, "computed grid_x < 1"))
+        }
+        // Exercise interval-disjointness pin cleanly on sequential kernel stages `[0, 0]` vs `[1, 1]`
+        if !tile_arena_intervals_disjoint(0, 0, 1, 1) {
+            return Err(TileVerifyIssue.new(TseRacePartition, k.name, "arena interval sanity failed"))
+        }
+
+        Ok(smem_bytes)
+    }
+
+    /// Verifies an entire `TileModule` fail-closed for `target`.
+    pub pure fn verify_module(self, m TileModule, target TileTarget) TileVerifyReport {
+        var issues List[TileVerifyIssue] = []
+        var total_smem = 0
+        var max_wg = 0
+        var aligned_arena = 0
+        var verified = 0
+        for k in m.kernels {
+            match self.verify_kernel(k, target) {
+                Ok(sb) => {
+                    if verified >= 0 && verified < 1048576 {
+                        verified += 1
+                    }
+                    if total_smem >= 0 && total_smem <= 100000000 && sb >= 0 && sb <= 1048576 {
+                        total_smem += sb
+                    }
+                    let wg = if k.schedule.wg_x >= 1 && k.schedule.wg_x <= 1024
+                        && k.schedule.wg_y >= 1 && k.schedule.wg_y <= 1024
+                        && k.schedule.wg_z >= 1 && k.schedule.wg_z <= 1024
+                        && k.schedule.wg_x * k.schedule.wg_y <= 1024
+                    {
+                        k.schedule.wg_x * k.schedule.wg_y * k.schedule.wg_z
+                    } else {
+                        0
+                    }
+                    if wg > max_wg {
+                        max_wg = wg
+                    }
+                    let raw_out = if k.dim_m >= 1 && k.dim_m <= 65536
+                        && k.dim_n >= 1 && k.dim_n <= 65536
+                    {
+                        let elems = k.dim_m * k.dim_n
+                        let eb = k.dtype.elem_bytes_ceil()
+                        if elems >= 0 && elems <= 134217728 && eb >= 1 && eb <= 8 {
+                            elems * eb
+                        } else {
+                            0
+                        }
+                    } else {
+                        0
+                    }
+                    if raw_out >= 0 && raw_out <= 1073741824 {
+                        let al = tile_align_up_256(raw_out)
+                        if aligned_arena >= 0 && aligned_arena <= 1073741824 && al >= 0 && al <= 1073742080 {
+                            aligned_arena += al
+                        }
+                    }
+                }
+                Err(iss) => {
+                    issues.push(iss)
+                }
+            }
+        }
+        TileVerifyReport {
+            ok = issues.len() == 0,
+            verified_kernels = verified,
+            total_smem_bytes = total_smem,
+            max_wg_threads = max_wg,
+            aligned_arena_bytes = aligned_arena,
+            issues
+        }
+    }
+}

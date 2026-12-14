@@ -1,0 +1,812 @@
+// packages/taut-gpu/tile/tile_ir.taut
+// Pure-Taut Live Tile IR & `@verify.pin` Formal Safety Kernels (`D-75` Stage 1 Wave 1C).
+// Models tiled GEMM, Apple Silicon `simdgroup_mma`, FlashAttention/GQA, vectorized float4
+// RMSNorm, fused SwiGLU/QKV, packed BF16, and structured `match`/guard/short-circuit CFG.
+
+import std.encoding.json
+import std.ffi
+import std.text
+import std.verify
+
+// =========================================================================
+// 1. Nominal `@distinct` Domain Types & `@ffi.repr(UInt8)` Tag Enums
+// =========================================================================
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type TileOpId = Int where self >= 0
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type TileBufId = Int where self >= 0
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type TileDim = Int where self >= 1 && self <= 65536
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type WorkgroupSize = Int where self >= 1 && self <= 1024
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type TilePadCols = Int where self >= 0 && self <= 64
+
+pub const TILE_MAX_WG_THREADS       Int = 1024
+pub const TILE_DEFAULT_SMEM_BYTES   Int = 32768
+pub const TILE_EXTENDED_SMEM_BYTES  Int = 49152
+pub const TILE_GPU_ARENA_ALIGN      Int = 256
+pub const TILE_IR_SCHEMA_VERSION    Int = 1
+
+@ffi.repr(UInt8)
+pub enum TileDType {
+    TdF32  = 0
+    TdF16  = 1
+    TdBF16 = 2
+    TdFP8  = 3
+    TdI8   = 4
+    TdI4   = 5
+    TdQ8_0 = 6
+    TdQ4_0 = 7
+    TdI32  = 8
+    TdU32  = 9
+    TdF64  = 10
+}
+
+impl TileDType {
+    pub pure fn parse(raw Text) Result[TileDType, Text] {
+        let s = raw.trim().to_ascii_lower()
+        if s == "f32" || s == "float32" || s == "float" {
+            return Ok(TdF32)
+        }
+        if s == "f16" || s == "float16" || s == "half" {
+            return Ok(TdF16)
+        }
+        if s == "bf16" || s == "bfloat16" || s == "bfloat" {
+            return Ok(TdBF16)
+        }
+        if s == "fp8" || s == "f8e4m3fn" {
+            return Ok(TdFP8)
+        }
+        if s == "i8" || s == "int8" {
+            return Ok(TdI8)
+        }
+        if s == "i4" || s == "int4" {
+            return Ok(TdI4)
+        }
+        if s == "q8_0" {
+            return Ok(TdQ8_0)
+        }
+        if s == "q4_0" {
+            return Ok(TdQ4_0)
+        }
+        if s == "i32" || s == "int32" || s == "int" {
+            return Ok(TdI32)
+        }
+        if s == "u32" || s == "uint32" || s == "uint" {
+            return Ok(TdU32)
+        }
+        if s == "f64" || s == "float64" || s == "double" {
+            return Ok(TdF64)
+        }
+        Err("unsupported tile dtype `" ++ raw ++ "`")
+    }
+
+    pub pure fn name(self) Text {
+        match self {
+            TdF32 => "f32"
+            TdF16 => "f16"
+            TdBF16 => "bf16"
+            TdFP8 => "fp8"
+            TdI8 => "i8"
+            TdI4 => "i4"
+            TdQ8_0 => "q8_0"
+            TdQ4_0 => "q4_0"
+            TdI32 => "i32"
+            TdU32 => "u32"
+            TdF64 => "f64"
+        }
+    }
+
+    pub pure fn elem_bytes_ceil(self) Int
+        ensures result >= 1 && result <= 8
+    {
+        match self {
+            TdF64 => 8
+            TdF32 | TdI32 | TdU32 => 4
+            TdF16 | TdBF16 => 2
+            TdFP8 | TdI8 | TdI4 | TdQ8_0 | TdQ4_0 => 1
+        }
+    }
+
+    pub pure fn bytes_num(self) Int
+        ensures result >= 1 && result <= 256
+    {
+        match self {
+            TdF64 => 256
+            TdF32 | TdI32 | TdU32 => 128
+            TdF16 | TdBF16 => 64
+            TdFP8 | TdI8 => 32
+            TdI4 => 16
+            TdQ8_0 => 34
+            TdQ4_0 => 18
+        }
+    }
+
+    pub pure fn is_float64(self) Bool {
+        match self {
+            TdF64 => true
+            _ => false
+        }
+    }
+
+    pub pure fn is_packed_bf16(self) Bool {
+        match self {
+            TdBF16 => true
+            _ => false
+        }
+    }
+
+    pub pure fn msl_ty(self) Text {
+        match self {
+            TdF32 => "float"
+            TdF16 => "half"
+            TdBF16 => "bfloat"
+            TdFP8 | TdI4 | TdQ8_0 | TdQ4_0 => "uchar"
+            TdI8 => "char"
+            TdI32 => "int"
+            TdU32 => "uint"
+            TdF64 => "double"
+        }
+    }
+
+    pub pure fn cuda_ty(self) Text {
+        match self {
+            TdF32 => "float"
+            TdF16 => "half"
+            TdBF16 => "__nv_bfloat16"
+            TdFP8 | TdI4 | TdQ8_0 | TdQ4_0 => "uint8_t"
+            TdI8 => "int8_t"
+            TdI32 => "int32_t"
+            TdU32 => "uint32_t"
+            TdF64 => "double"
+        }
+    }
+
+    pub pure fn wgsl_ty(self) Text {
+        match self {
+            TdF32 => "f32"
+            TdF16 => "f16"
+            TdBF16 => "u32"
+            TdI32 => "i32"
+            TdU32 | TdFP8 | TdI8 | TdI4 | TdQ8_0 | TdQ4_0 => "u32"
+            TdF64 => "f32"
+        }
+    }
+
+    pub pure fn glsl_ty(self) Text {
+        match self {
+            TdF32 => "float"
+            TdF16 => "float16_t"
+            TdBF16 => "uint"
+            TdI32 => "int"
+            TdU32 | TdFP8 | TdI8 | TdI4 | TdQ8_0 | TdQ4_0 => "uint"
+            TdF64 => "double"
+        }
+    }
+
+    pub pure fn hlo_ty(self) Text {
+        match self {
+            TdF32 => "f32"
+            TdF16 => "f16"
+            TdBF16 => "bf16"
+            TdFP8 => "f8E4M3FN"
+            TdI8 | TdQ8_0 => "i8"
+            TdI4 | TdQ4_0 => "i4"
+            TdI32 => "i32"
+            TdU32 => "ui32"
+            TdF64 => "f64"
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+pub enum TileTarget {
+    TtMsl       = 0
+    TtCuda      = 1
+    TtWgsl      = 2
+    TtGlsl      = 3
+    TtStableHlo = 4
+    TtHip       = 5
+}
+
+impl TileTarget {
+    pub pure fn name(self) Text {
+        match self {
+            TtMsl => "msl"
+            TtCuda => "cuda"
+            TtWgsl => "wgsl"
+            TtGlsl => "glsl"
+            TtStableHlo => "stablehlo"
+            TtHip => "hip"
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+pub enum TileOpKind {
+    ToGemmTiled         = 0
+    ToSimdgroupMma      = 1
+    ToFlashAttn         = 2
+    ToRmsNormVec        = 3
+    ToSwiGluFused       = 4
+    ToQkvFused          = 5
+    ToRope              = 6
+    ToElemwisePointwise = 7
+    ToBf16Widen         = 8
+    ToMatchCfg          = 9
+    ToGatherCopy        = 10
+}
+
+impl TileOpKind {
+    pub pure fn name(self) Text {
+        match self {
+            ToGemmTiled => "gemm_tiled"
+            ToSimdgroupMma => "simdgroup_mma"
+            ToFlashAttn => "flash_attn"
+            ToRmsNormVec => "rmsnorm_vec"
+            ToSwiGluFused => "swiglu_fused"
+            ToQkvFused => "qkv_fused"
+            ToRope => "rope"
+            ToElemwisePointwise => "elemwise_pointwise"
+            ToBf16Widen => "bf16_widen"
+            ToMatchCfg => "match_cfg"
+            ToGatherCopy => "gather_copy"
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+pub enum TileSafetyErrKind {
+    TseOk                = 0
+    TseInvalidDim        = 1
+    TseWorkgroupOverflow = 2
+    TseSharedMemOverflow = 3
+    TseBarrierDivergent  = 4
+    TseBankConflictPad   = 5
+    TseOutOfBounds       = 6
+    TseRacePartition     = 7
+    TseFloat64Rejected   = 8
+    TseUnsupportedTarget = 9
+}
+
+impl TileSafetyErrKind {
+    pub pure fn name(self) Text {
+        match self {
+            TseOk => "Ok"
+            TseInvalidDim => "InvalidDim"
+            TseWorkgroupOverflow => "WorkgroupOverflow"
+            TseSharedMemOverflow => "SharedMemOverflow"
+            TseBarrierDivergent => "BarrierDivergent"
+            TseBankConflictPad => "BankConflictPad"
+            TseOutOfBounds => "OutOfBounds"
+            TseRacePartition => "RacePartition"
+            TseFloat64Rejected => "Float64Rejected"
+            TseUnsupportedTarget => "UnsupportedTarget"
+        }
+    }
+}
+
+// =========================================================================
+// 2. `@verify.pin` Pure Spec Kernels (Machine-Checked in Lean 4, `0 sorry`)
+// =========================================================================
+
+/// Pinned kernel 1: ceiling division `(n + d - 1) / d` covers `n` elements without overflow.
+@verify.pin("proofs/lean4/GpuTileMetatheory.lean#thm_tile_ceil_div_covers")
+pub pure fn tile_ceil_div(n Int, d Int) Int
+    requires n >= 0 && n <= 1073741824
+    requires d >= 1 && d <= 65536
+    ensures result >= 0
+    ensures result * d >= n
+{
+    (n + d - 1) / d
+}
+
+/// Pinned kernel 2: 256-byte GPU arena alignment rounds up monotonically to a multiple of 256.
+@verify.pin("proofs/lean4/GpuTileMetatheory.lean#thm_tile_align_up_256_sound")
+pub pure fn tile_align_up_256(bytes Int) Int
+    requires bytes >= 0 && bytes <= 1073741824
+    ensures result >= bytes
+    ensures result % 256 == 0
+{
+    if bytes == 0 {
+        0
+    } else {
+        ((bytes + 255) / 256) * 256
+    }
+}
+
+/// Pinned kernel 3: 3D workgroup thread budget (`1 <= tx * ty * tz <= 1024`).
+@verify.pin("proofs/lean4/GpuTileMetatheory.lean#thm_tile_workgroup_threads_valid")
+pub pure fn tile_workgroup_threads_valid(tx Int, ty Int, tz Int) Bool
+    requires tx >= 0 && tx <= 4096
+    requires ty >= 0 && ty <= 4096
+    requires tz >= 0 && tz <= 4096
+    ensures result == (tx >= 1 && ty >= 1 && tz >= 1 && tx <= 1024 && ty <= 1024 && tz <= 1024 && tx * ty <= 1024 && tx * ty * tz <= 1024)
+{
+    tx >= 1 && ty >= 1 && tz >= 1 && tx <= 1024 && ty <= 1024 && tz <= 1024 && tx * ty <= 1024 && tx * ty * tz <= 1024
+}
+
+/// Pinned kernel 4: bank-conflict-free shared-memory row stride (`tile_k + pad >= tile_k`).
+@verify.pin("proofs/lean4/GpuTileMetatheory.lean#thm_tile_smem_stride_bank_free")
+pub pure fn tile_smem_stride_bank_free(tile_k Int, pad Int) Int
+    requires tile_k >= 1 && tile_k <= 2048
+    requires pad >= 0 && pad <= 64
+    ensures result >= tile_k
+    ensures result == tile_k + pad
+{
+    tile_k + pad
+}
+
+/// Pinned kernel 5: shared-memory allocation capacity non-overflow and hardware budget bound.
+@verify.pin("proofs/lean4/GpuTileMetatheory.lean#thm_tile_smem_bytes_safe")
+pub pure fn tile_smem_bytes_safe(rows Int, stride Int, elem_bytes Int, limit Int) Bool
+    requires rows >= 0 && rows <= 4096
+    requires stride >= 0 && stride <= 4096
+    requires elem_bytes >= 1 && elem_bytes <= 8
+    requires limit >= 0 && limit <= 1048576
+    ensures result == (rows * stride * elem_bytes <= limit)
+{
+    rows * stride * elem_bytes <= limit
+}
+
+/// Pinned kernel 6: 2D row-major linear offset `row * cols + col` stays strictly in `[0, rows * cols)`.
+@verify.pin("proofs/lean4/GpuTileMetatheory.lean#thm_tile_elem_offset_in_bounds")
+pub pure fn tile_elem_offset_in_bounds(row Int, col Int, rows Int, cols Int) Bool
+    requires rows >= 1 && rows <= 65536
+    requires cols >= 1 && cols <= 65536
+    requires row >= 0 && row <= 65536
+    requires col >= 0 && col <= 65536
+    ensures result == (row < rows && col < cols && row * cols + col < rows * cols)
+{
+    row < rows && col < cols && row * cols + col < rows * cols
+}
+
+/// Pinned kernel 7: distinct workgroups (`g1 != g2`) owning disjoint tile ranges never alias writes.
+@verify.pin("proofs/lean4/GpuTileMetatheory.lean#thm_tile_partition_disjoint")
+pub pure fn tile_partition_disjoint(g1 Int, g2 Int, tile_sz Int, off1 Int, off2 Int) Bool
+    requires g1 >= 0 && g1 <= 65536
+    requires g2 >= 0 && g2 <= 65536
+    requires tile_sz >= 1 && tile_sz <= 1024
+    requires off1 >= 0 && off1 < tile_sz
+    requires off2 >= 0 && off2 < tile_sz
+    ensures result == (g1 == g2 || g1 * tile_sz + off1 != g2 * tile_sz + off2)
+{
+    g1 == g2 || g1 * tile_sz + off1 != g2 * tile_sz + off2
+}
+
+/// Pinned kernel 8: workgroup barrier uniformity (no barrier inside divergent conditional depth > 0).
+@verify.pin("proofs/lean4/GpuTileMetatheory.lean#thm_tile_barrier_uniform_safe")
+pub pure fn tile_barrier_uniform_safe(cond_depth Int, has_barrier Bool) Bool
+    requires cond_depth >= 0 && cond_depth <= 1024
+    ensures result == (!has_barrier || cond_depth == 0)
+{
+    !has_barrier || cond_depth == 0
+}
+
+/// Pinned kernel 9: GQA head width (`64` when divisible by 64, else `kv_dim`) always divides `kv_dim`.
+@verify.pin("proofs/lean4/GpuTileMetatheory.lean#thm_tile_head_width_divides")
+pub pure fn tile_head_width(kv_dim Int) Int
+    requires kv_dim >= 1 && kv_dim <= 65536
+    ensures result >= 1 && result <= kv_dim
+    ensures kv_dim % result == 0
+{
+    if kv_dim % 64 == 0 {
+        64
+    } else {
+        kv_dim
+    }
+}
+
+/// Pinned kernel 10: symmetric closed interval disjointness for GPU arena buffer reuse (`[b1, e1]` vs `[b2, e2]`).
+@verify.pin("proofs/lean4/GpuTileMetatheory.lean#thm_tile_arena_intervals_disjoint")
+pub pure fn tile_arena_intervals_disjoint(b1 Int, e1 Int, b2 Int, e2 Int) Bool
+    requires b1 >= 0 && e1 >= b1
+    requires b2 >= 0 && e2 >= b2
+    ensures result == (e1 < b2 || e2 < b1)
+{
+    e1 < b2 || e2 < b1
+}
+
+// =========================================================================
+// 3. Flat-Arena Tile IR Records & Builders
+// =========================================================================
+
+pub record TileBuffer {
+    pub id       TileBufId
+    pub name     Text
+    pub dtype    TileDType
+    pub elems    Int
+    pub writable Bool
+}
+
+impl TileBuffer {
+    pub pure fn new(id TileBufId, name Text, dtype TileDType, elems Int, writable Bool) TileBuffer {
+        TileBuffer { id, name, dtype, elems, writable }
+    }
+}
+
+pub record TileSchedule {
+    pub tile_m         Int
+    pub tile_n         Int
+    pub tile_k         Int
+    pub wg_x           Int
+    pub wg_y           Int
+    pub wg_z           Int
+    pub smem_pad_cols  Int
+    pub smem_rows      Int
+    pub smem_cols      Int
+    pub use_mma        Bool
+    pub barrier_depth  Int
+    pub has_barrier    Bool
+    pub tile_stride_ok Bool
+}
+
+pure fn tile_safe_mul(a Int, b Int) Int {
+    if a >= 0 && a <= 65536 && b >= 0 && b <= 65536 {
+        a * b
+    } else {
+        0
+    }
+}
+
+pure fn tile_safe_add(a Int, b Int) Int {
+    if a >= 0 && a <= 65536 && b >= 0 && b <= 65536 {
+        a + b
+    } else {
+        0
+    }
+}
+
+impl TileSchedule {
+    pub pure fn tiled_gemm(bm Int, bn Int, bk Int, pad Int) TileSchedule {
+        TileSchedule {
+            tile_m = bm,
+            tile_n = bn,
+            tile_k = bk,
+            wg_x = 16,
+            wg_y = 16,
+            wg_z = 1,
+            smem_pad_cols = pad,
+            smem_rows = tile_safe_add(bm, bk),
+            smem_cols = bk,
+            use_mma = false,
+            barrier_depth = 0,
+            has_barrier = true,
+            tile_stride_ok = true
+        }
+    }
+
+    pub pure fn simdgroup_mma(bm Int, bn Int, bk Int) TileSchedule {
+        TileSchedule {
+            tile_m = bm,
+            tile_n = bn,
+            tile_k = bk,
+            wg_x = 128,
+            wg_y = 1,
+            wg_z = 1,
+            smem_pad_cols = 8,
+            smem_rows = tile_safe_add(bm, bn),
+            smem_cols = bk,
+            use_mma = true,
+            barrier_depth = 0,
+            has_barrier = true,
+            tile_stride_ok = true
+        }
+    }
+
+    pub pure fn linear_1d(wg_x Int, smem_rows Int, smem_cols Int, has_barrier Bool) TileSchedule {
+        TileSchedule {
+            tile_m = 1,
+            tile_n = wg_x,
+            tile_k = 1,
+            wg_x,
+            wg_y = 1,
+            wg_z = 1,
+            smem_pad_cols = 0,
+            smem_rows,
+            smem_cols,
+            use_mma = false,
+            barrier_depth = 0,
+            has_barrier,
+            tile_stride_ok = true
+        }
+    }
+}
+
+pub record TileCfgBranch {
+    pub tag_val    Int
+    pub guard_min  Int
+    pub guard_max  Int
+    pub scale_num  Int
+    pub bias_int   Int
+    pub use_short_and Bool
+}
+
+impl TileCfgBranch {
+    pub pure fn new(
+        tag_val Int,
+        guard_min Int,
+        guard_max Int,
+        scale_num Int,
+        bias_int Int,
+        use_short_and Bool
+    ) TileCfgBranch {
+        TileCfgBranch { tag_val, guard_min, guard_max, scale_num, bias_int, use_short_and }
+    }
+}
+
+pub record TileKernelSpec {
+    pub id           TileOpId
+    pub name         Text
+    pub kind         TileOpKind
+    pub dtype        TileDType
+    pub weight_dtype TileDType
+    pub dim_m        Int
+    pub dim_n        Int
+    pub dim_k        Int
+    pub dim_kv       Int
+    pub fused_rope   Bool
+    pub causal       Bool
+    pub gate_nk      Bool
+    pub up_nk        Bool
+    pub elem_op      Text
+    pub schedule     TileSchedule
+    pub buffers      List[TileBuffer]
+    pub cfg_branches List[TileCfgBranch]
+}
+
+impl TileKernelSpec {
+    pub pure fn new_gemm(
+        id TileOpId,
+        name Text,
+        dtype TileDType,
+        m Int,
+        n Int,
+        k Int,
+        use_mma Bool
+    ) TileKernelSpec {
+        let sched = if use_mma {
+            TileSchedule.simdgroup_mma(32, 32, 16)
+        } else {
+            TileSchedule.tiled_gemm(16, 16, 16, 1)
+        }
+        let kind = if use_mma { ToSimdgroupMma } else { ToGemmTiled }
+        TileKernelSpec {
+            id,
+            name,
+            kind,
+            dtype,
+            weight_dtype = dtype,
+            dim_m = m,
+            dim_n = n,
+            dim_k = k,
+            dim_kv = k,
+            fused_rope = false,
+            causal = false,
+            gate_nk = false,
+            up_nk = false,
+            elem_op = "",
+            schedule = sched,
+            buffers = [
+                TileBuffer.new(TileBufId.from(0), "a", dtype, tile_safe_mul(m, k), false),
+                TileBuffer.new(TileBufId.from(1), "b", dtype, tile_safe_mul(k, n), false),
+                TileBuffer.new(TileBufId.from(2), "out", dtype, tile_safe_mul(m, n), true)
+            ],
+            cfg_branches = []
+        }
+    }
+
+    pub pure fn new_flash_attn(
+        id TileOpId,
+        name Text,
+        dtype TileDType,
+        seq Int,
+        q_dim Int,
+        kv_dim Int,
+        fused_rope Bool,
+        causal Bool
+    ) TileKernelSpec {
+        TileKernelSpec {
+            id,
+            name,
+            kind = ToFlashAttn,
+            dtype,
+            weight_dtype = dtype,
+            dim_m = seq,
+            dim_n = q_dim,
+            dim_k = kv_dim,
+            dim_kv = kv_dim,
+            fused_rope,
+            causal,
+            gate_nk = false,
+            up_nk = false,
+            elem_op = "",
+            schedule = TileSchedule.linear_1d(32, 0, 0, false),
+            buffers = [
+                TileBuffer.new(TileBufId.from(0), "q", dtype, tile_safe_mul(seq, q_dim), false),
+                TileBuffer.new(TileBufId.from(1), "k", dtype, tile_safe_mul(seq, kv_dim), false),
+                TileBuffer.new(TileBufId.from(2), "v", dtype, tile_safe_mul(seq, kv_dim), false),
+                TileBuffer.new(TileBufId.from(3), "out", dtype, tile_safe_mul(seq, q_dim), true)
+            ],
+            cfg_branches = []
+        }
+    }
+
+    pub pure fn new_rmsnorm(id TileOpId, name Text, dtype TileDType, rows Int, cols Int) TileKernelSpec {
+        let tx = if cols % 4 == 0 { 128 } else { 64 }
+        TileKernelSpec {
+            id,
+            name,
+            kind = ToRmsNormVec,
+            dtype,
+            weight_dtype = dtype,
+            dim_m = rows,
+            dim_n = cols,
+            dim_k = cols,
+            dim_kv = cols,
+            fused_rope = false,
+            causal = false,
+            gate_nk = false,
+            up_nk = false,
+            elem_op = "",
+            schedule = TileSchedule.linear_1d(tx, 1, 32, true),
+            buffers = [
+                TileBuffer.new(TileBufId.from(0), "x", dtype, tile_safe_mul(rows, cols), false),
+                TileBuffer.new(TileBufId.from(1), "nw", dtype, cols, false),
+                TileBuffer.new(TileBufId.from(2), "out", dtype, tile_safe_mul(rows, cols), true)
+            ],
+            cfg_branches = []
+        }
+    }
+
+    pub pure fn new_bf16_widen(id TileOpId, name Text, elems Int) TileKernelSpec {
+        TileKernelSpec {
+            id,
+            name,
+            kind = ToBf16Widen,
+            dtype = TdBF16,
+            weight_dtype = TdF32,
+            dim_m = 1,
+            dim_n = elems,
+            dim_k = elems,
+            dim_kv = elems,
+            fused_rope = false,
+            causal = false,
+            gate_nk = false,
+            up_nk = false,
+            elem_op = "widen",
+            schedule = TileSchedule.linear_1d(64, 0, 0, false),
+            buffers = [
+                TileBuffer.new(TileBufId.from(0), "input", TdBF16, elems, false),
+                TileBuffer.new(TileBufId.from(1), "output", TdF32, elems, true)
+            ],
+            cfg_branches = []
+        }
+    }
+
+    pub pure fn new_pointwise(id TileOpId, name Text, elem_op Text, elems Int, wg_x Int) TileKernelSpec {
+        TileKernelSpec {
+            id,
+            name,
+            kind = ToElemwisePointwise,
+            dtype = TdF32,
+            weight_dtype = TdF32,
+            dim_m = 1,
+            dim_n = elems,
+            dim_k = elems,
+            dim_kv = elems,
+            fused_rope = false,
+            causal = false,
+            gate_nk = false,
+            up_nk = false,
+            elem_op,
+            schedule = TileSchedule.linear_1d(wg_x, 0, 0, false),
+            buffers = [
+                TileBuffer.new(TileBufId.from(0), "a", TdF32, elems, false),
+                TileBuffer.new(TileBufId.from(1), "b", TdF32, elems, false),
+                TileBuffer.new(TileBufId.from(2), "out", TdF32, elems, true)
+            ],
+            cfg_branches = []
+        }
+    }
+
+    pub pure fn new_match_cfg(id TileOpId, name Text, elems Int, branches List[TileCfgBranch]) TileKernelSpec {
+        TileKernelSpec {
+            id,
+            name,
+            kind = ToMatchCfg,
+            dtype = TdF32,
+            weight_dtype = TdI32,
+            dim_m = 1,
+            dim_n = elems,
+            dim_k = elems,
+            dim_kv = elems,
+            fused_rope = false,
+            causal = false,
+            gate_nk = false,
+            up_nk = false,
+            elem_op = "match_cfg",
+            schedule = TileSchedule.linear_1d(64, 0, 0, false),
+            buffers = [
+                TileBuffer.new(TileBufId.from(0), "tags", TdI32, elems, false),
+                TileBuffer.new(TileBufId.from(1), "vals", TdF32, elems, false),
+                TileBuffer.new(TileBufId.from(2), "out", TdF32, elems, true)
+            ],
+            cfg_branches = branches
+        }
+    }
+
+    pub pure fn to_json(self) json.JsonValue {
+        var obj = json.JsonValue.object()
+        obj.put("id", json.JInt(self.id.raw()))
+        obj.put("name", json.JStr(self.name))
+        obj.put("kind", json.JStr(self.kind.name()))
+        obj.put("dtype", json.JStr(self.dtype.name()))
+        obj.put("weight_dtype", json.JStr(self.weight_dtype.name()))
+        obj.put("m", json.JInt(self.dim_m))
+        obj.put("n", json.JInt(self.dim_n))
+        obj.put("k", json.JInt(self.dim_k))
+        obj.put("kv", json.JInt(self.dim_kv))
+        obj.put("wg_x", json.JInt(self.schedule.wg_x))
+        obj.put("wg_y", json.JInt(self.schedule.wg_y))
+        obj.put("wg_z", json.JInt(self.schedule.wg_z))
+        obj.put("smem_pad_cols", json.JInt(self.schedule.smem_pad_cols))
+        obj.put("use_mma", json.JBool(self.schedule.use_mma))
+        obj
+    }
+}
+
+pub record TileModule {
+    pub name    Text
+    pub kernels List[TileKernelSpec]
+}
+
+impl TileModule {
+    pub pure fn new(name Text, kernels List[TileKernelSpec]) TileModule {
+        TileModule { name, kernels }
+    }
+
+    pub pure fn to_json(self) json.JsonValue {
+        var obj = json.JsonValue.object()
+        obj.put("schema_version", json.JInt(TILE_IR_SCHEMA_VERSION))
+        obj.put("name", json.JStr(self.name))
+        var karr = json.JsonValue.array()
+        for k in self.kernels {
+            karr.append(k.to_json())
+        }
+        obj.put("kernels", karr)
+        obj
+    }
+}
+
+pub pure fn tile_sanitize_ident(raw Text) Text {
+    let n = raw.len()
+    if n == 0 {
+        return "taut_tile"
+    }
+    let b = text.TextBuilder.new()
+    var i = 0
+    while i < n {
+        let ch = raw.byte_at(i)
+        let ok = (ch >= b'a' && ch <= b'z')
+            || (ch >= b'A' && ch <= b'Z')
+            || (ch >= b'0' && ch <= b'9')
+            || ch == b'_'
+        if i == 0 && ch >= b'0' && ch <= b'9' {
+            b.push("_")
+        }
+        if ok {
+            b.push_byte(ch)
+        } else {
+            b.push("_")
+        }
+        i += 1
+    }
+    b.finish()
+}

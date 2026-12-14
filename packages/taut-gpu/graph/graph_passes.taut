@@ -1,0 +1,865 @@
+// packages/taut-gpu/graph/graph_passes.taut
+// Pure-Taut `@gpu.graph` Optimization Passes: CSE, Horizontal/Vertical Fusion (`none` / `+general_fusion`),
+// 256B-Aligned Best-Fit Arena Memory Planner, and Dispatch Plan Emitter (`D-75` Stage 1 Wave 1C).
+
+import std.encoding.json
+import std.text
+import taut_gpu.tile
+
+// =========================================================================
+// 1. Compiled Fused Stage & Execution Plan Records
+// =========================================================================
+
+pub record FusedStage {
+    pub id           StageId
+    pub kind         FusedStageKind
+    pub entry_name   Text
+    pub inputs       List[Text]
+    pub outputs      List[Text]
+    pub seq          Int
+    pub dim_in       Int
+    pub dim_out      Int
+    pub dim_kv       Int
+    pub fused_rope   Bool
+    pub causal       Bool
+    pub dtype        tile.TileDType
+    pub weight_dtype tile.TileDType
+    pub single_op    GraphOpKind
+    pub single_axis  Int
+    pub slice_start  Int
+    pub slice_end    Int
+    pub grid_x       Int
+    pub grid_y       Int
+    pub grid_z       Int
+    pub th_x         Int
+    pub th_y         Int
+    pub th_z         Int
+    pub smem_bytes   Int
+}
+
+impl FusedStage {
+    pub pure fn to_json(self) json.JsonValue {
+        var obj = json.JsonValue.object()
+        obj.put("stage_id", json.JInt(self.id.raw()))
+        obj.put("kind", json.JStr(self.kind.name()))
+        obj.put("entry", json.JStr(self.entry_name))
+        var iarr = json.JsonValue.array()
+        for inp in self.inputs {
+            iarr.append(json.JStr(inp))
+        }
+        obj.put("inputs", iarr)
+        var oarr = json.JsonValue.array()
+        for outp in self.outputs {
+            oarr.append(json.JStr(outp))
+        }
+        obj.put("outputs", oarr)
+        obj.put("seq", json.JInt(self.seq))
+        obj.put("dim_in", json.JInt(self.dim_in))
+        obj.put("dim_out", json.JInt(self.dim_out))
+        obj.put("dim_kv", json.JInt(self.dim_kv))
+        obj.put("fused_rope", json.JBool(self.fused_rope))
+        obj.put("tg", json.JStr(self.grid_x.to_text() ++ "," ++ self.grid_y.to_text() ++ "," ++ self.grid_z.to_text()))
+        obj.put("th", json.JStr(self.th_x.to_text() ++ "," ++ self.th_y.to_text() ++ "," ++ self.th_z.to_text()))
+        obj.put("smem_bytes", json.JInt(self.smem_bytes))
+        obj
+    }
+
+    pub pure fn dispatch_line(self) Text {
+        let b = text.TextBuilder.new()
+        b.push("DISPATCH|")
+        b.push(self.entry_name)
+        b.push("|tg=")
+        b.push_int(self.grid_x)
+        b.push(",")
+        b.push_int(self.grid_y)
+        b.push(",")
+        b.push_int(self.grid_z)
+        b.push("|th=")
+        b.push_int(self.th_x)
+        b.push(",")
+        b.push_int(self.th_y)
+        b.push(",")
+        b.push_int(self.th_z)
+        b.push("|smem=")
+        b.push_int(self.smem_bytes)
+        b.push("|args=")
+        var first = true
+        for inp in self.inputs {
+            if !first {
+                b.push(",")
+            }
+            first = false
+            b.push(inp)
+        }
+        for outp in self.outputs {
+            if !first {
+                b.push(",")
+            }
+            first = false
+            b.push(outp)
+        }
+        b.finish()
+    }
+}
+
+pub record CompiledGraph {
+    pub module     GraphModule
+    pub opt_mode   GraphOptMode
+    pub cse_saved  Int
+    pub stages     List[FusedStage]
+    pub mem_plan   GraphMemoryPlan
+}
+
+// =========================================================================
+// 2. CSE Pass (`cse_eliminate`)
+// =========================================================================
+
+pure fn gp_node_cse_key(nd GraphNode) Text {
+    let b = text.TextBuilder.new()
+    b.push(nd.op.name())
+    b.push("|")
+    b.push_int(nd.axis)
+    b.push("|")
+    b.push_int(nd.slice_start)
+    b.push(":")
+    b.push_int(nd.slice_end)
+    b.push("|")
+    b.push(if nd.causal { "1" } else { "0" })
+    for inp in nd.inputs {
+        b.push("|")
+        b.push(inp)
+    }
+    b.finish()
+}
+
+pure fn gp_lookup_text(keys List[Text], vals List[Text], target Text) Option[Text] {
+    let n = keys.len()
+    let vn = vals.len()
+    let lim = if n < vn { n } else { vn }
+    var i = 0
+    while i < lim {
+        if keys[i] == target {
+            return Some(vals[i])
+        }
+        i += 1
+    }
+    None
+}
+
+pure fn gp_cse_eliminate(g GraphModule) (GraphModule, Int) {
+    var seen_keys List[Text] = []
+    var seen_outs List[Text] = []
+    var alias_from List[Text] = []
+    var alias_to List[Text] = []
+    var kept List[GraphNode] = []
+    var saved = 0
+
+    for nd in g.nodes {
+        var rewritten List[Text] = []
+        for inp in nd.inputs {
+            match gp_lookup_text(alias_from, alias_to, inp) {
+                Some(canon) => rewritten.push(canon)
+                None => rewritten.push(inp)
+            }
+        }
+        let rw_node = GraphNode { ..nd, inputs = rewritten }
+        let key = gp_node_cse_key(rw_node)
+        match gp_lookup_text(seen_keys, seen_outs, key) {
+            Some(existing_out) => {
+                alias_from.push(rw_node.out_name)
+                alias_to.push(existing_out)
+                if saved < 1048576 {
+                    saved += 1
+                }
+            }
+            None => {
+                seen_keys.push(key)
+                seen_outs.push(rw_node.out_name)
+                let nid = kept.len()
+                kept.push(GraphNode { ..rw_node, id = GraphNodeId.from(nid) })
+            }
+        }
+    }
+    let final_ret = match gp_lookup_text(alias_from, alias_to, g.ret_name) {
+        Some(c) => c
+        None => g.ret_name
+    }
+    (GraphModule { ..g, nodes = kept, ret_name = final_ret }, saved)
+}
+
+// =========================================================================
+// 3. Horizontal & Vertical Fusion Pass (`OptNone` vs `OptGeneralFusion`)
+// =========================================================================
+
+pure fn gp_count_uses(nodes List[GraphNode], ret_name Text, target Text) Int {
+    var cnt = if ret_name == target { 1 } else { 0 }
+    for nd in nodes {
+        for inp in nd.inputs {
+            if inp == target && cnt < 1048576 {
+                cnt += 1
+            }
+        }
+    }
+    cnt
+}
+
+pure fn gp_find_tensor_shape(g GraphModule, target Text) TensorShape {
+    for p in g.params {
+        if p.name == target {
+            return p.shape
+        }
+    }
+    for nd in g.nodes {
+        if nd.out_name == target {
+            return nd.out_shape
+        }
+    }
+    TensorShape {
+        rows = ShapeDim.from(1),
+        cols = ShapeDim.from(1),
+        stride_r = 1,
+        stride_c = 1,
+        dtype = tile.TdF32
+    }
+}
+
+pure fn gp_make_single_stage(g GraphModule, st_idx Int, nd GraphNode) FusedStage
+    requires st_idx >= 0
+{
+    let pfx = tile.tile_sanitize_ident(g.name) ++ "_stage" ++ st_idx.to_text() ++ "_"
+    let rows = nd.out_shape.rows.raw()
+    let cols = nd.out_shape.cols.raw()
+    let safe_r = if rows >= 1 && rows <= 65536 { rows } else { 1 }
+    let safe_c = if cols >= 1 && cols <= 65536 { cols } else { 1 }
+    let total_elems = safe_r * safe_c
+    let capped_elems = if total_elems >= 1 && total_elems <= 1073741824 { total_elems } else { 1073741824 }
+    match nd.op {
+        GoGqaAttention => {
+            let sk = if nd.inputs.len() >= 2 { gp_find_tensor_shape(g, nd.inputs[1]) } else { nd.out_shape }
+            let kvd = if sk.cols.raw() >= 1 && sk.cols.raw() <= 65536 { sk.cols.raw() } else { 1 }
+            let hw = tile.tile_head_width(kvd)
+            let heads = if safe_c >= hw { safe_c / hw } else { 1 }
+            FusedStage {
+                id = StageId.from(st_idx),
+                kind = FsGqaAttention,
+                entry_name = pfx ++ "gqa_flash_decode",
+                inputs = nd.inputs,
+                outputs = [nd.out_name],
+                seq = safe_r,
+                dim_in = kvd,
+                dim_out = safe_c,
+                dim_kv = kvd,
+                fused_rope = false,
+                causal = nd.causal,
+                dtype = nd.out_shape.dtype,
+                weight_dtype = nd.out_shape.dtype,
+                single_op = nd.op,
+                single_axis = nd.axis,
+                slice_start = nd.slice_start,
+                slice_end = nd.slice_end,
+                grid_x = safe_r,
+                grid_y = heads,
+                grid_z = 1,
+                th_x = 32,
+                th_y = 1,
+                th_z = 1,
+                smem_bytes = 0
+            }
+        }
+        GoRope => FusedStage {
+            id = StageId.from(st_idx),
+            kind = FsSingle,
+            entry_name = pfx ++ "rope",
+            inputs = nd.inputs,
+            outputs = [nd.out_name],
+            seq = safe_r,
+            dim_in = safe_c,
+            dim_out = safe_c,
+            dim_kv = safe_c,
+            fused_rope = false,
+            causal = false,
+            dtype = nd.out_shape.dtype,
+            weight_dtype = nd.out_shape.dtype,
+            single_op = GoRope,
+            single_axis = 1,
+            slice_start = 0,
+            slice_end = 0,
+            grid_x = tile.tile_ceil_div(capped_elems, 64),
+            grid_y = 1,
+            grid_z = 1,
+            th_x = 64,
+            th_y = 1,
+            th_z = 1,
+            smem_bytes = 0
+        }
+        GoMatMul => {
+            let sa = if nd.inputs.len() >= 1 { gp_find_tensor_shape(g, nd.inputs[0]) } else { nd.out_shape }
+            let sb = if nd.inputs.len() >= 2 { gp_find_tensor_shape(g, nd.inputs[1]) } else { nd.out_shape }
+            let k_dim = if sa.cols.raw() >= 1 && sa.cols.raw() <= 65536 { sa.cols.raw() } else { 1 }
+            FusedStage {
+                id = StageId.from(st_idx),
+                kind = FsMatMulEpilogue,
+                entry_name = pfx ++ "matmul",
+                inputs = nd.inputs,
+                outputs = [nd.out_name],
+                seq = safe_r,
+                dim_in = k_dim,
+                dim_out = safe_c,
+                dim_kv = k_dim,
+                fused_rope = false,
+                causal = false,
+                dtype = nd.out_shape.dtype,
+                weight_dtype = sb.dtype,
+                single_op = GoMatMul,
+                single_axis = 1,
+                slice_start = 0,
+                slice_end = 0,
+                grid_x = tile.tile_ceil_div(safe_c, 16),
+                grid_y = tile.tile_ceil_div(safe_r, 16),
+                grid_z = 1,
+                th_x = 16,
+                th_y = 16,
+                th_z = 1,
+                smem_bytes = 0
+            }
+        }
+        _ => {
+            let gx = match nd.op {
+                GoRmsNorm | GoLayerNorm | GoSoftmax => safe_r
+                _ => tile.tile_ceil_div(capped_elems, 64)
+            }
+            let tx = match nd.op {
+                GoRmsNorm => if safe_c % 4 == 0 { 128 } else { 64 }
+                _ => 64
+            }
+            FusedStage {
+                id = StageId.from(st_idx),
+                kind = FsSingle,
+                entry_name = pfx ++ nd.op.name(),
+                inputs = nd.inputs,
+                outputs = [nd.out_name],
+                seq = safe_r,
+                dim_in = safe_c,
+                dim_out = safe_c,
+                dim_kv = safe_c,
+                fused_rope = false,
+                causal = false,
+                dtype = nd.out_shape.dtype,
+                weight_dtype = nd.out_shape.dtype,
+                single_op = nd.op,
+                single_axis = nd.axis,
+                slice_start = nd.slice_start,
+                slice_end = nd.slice_end,
+                grid_x = gx,
+                grid_y = 1,
+                grid_z = 1,
+                th_x = tx,
+                th_y = 1,
+                th_z = 1,
+                smem_bytes = 0
+            }
+        }
+    }
+}
+
+pure fn gp_fuse_stages(g GraphModule, mode GraphOptMode) List[FusedStage] {
+    let nodes = g.nodes
+    let n = nodes.len()
+    var stages List[FusedStage] = []
+    match mode {
+        OptNone => {
+            var i = 0
+            while i < n {
+                stages.push(gp_make_single_stage(g, stages.len(), nodes[i]))
+                i += 1
+            }
+            return stages
+        }
+        OptGeneralFusion => {}
+    }
+
+    var consumed List[Bool] = []
+    var ci = 0
+    while ci < n {
+        consumed.push(false)
+        ci += 1
+    }
+
+    var i = 0
+    while i < n {
+        if consumed[i] {
+            i += 1
+            continue
+        }
+        let nd = nodes[i]
+        let pfx = tile.tile_sanitize_ident(g.name) ++ "_stage" ++ stages.len().to_text() ++ "_"
+
+        // Pattern 1: RMSNorm -> {3-way QKV, DualMatMul+SwiGLU, or Single MatMul}
+        match nd.op {
+            GoRmsNorm => {
+                let h_var = nd.out_name
+                let h_uses = gp_count_uses(nodes, g.ret_name, h_var)
+                var mm_indices List[Int] = []
+                var j = i + 1
+                while j < n {
+                    if !consumed[j] {
+                        match nodes[j].op {
+                            GoMatMul => {
+                                if nodes[j].inputs.len() == 2 && nodes[j].inputs[0] == h_var {
+                                    mm_indices.push(j)
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    j += 1
+                }
+
+                // Pattern 1A: 3-way QKV Super-Fusion (`RMSNorm -> Q || K || V`)
+                if mm_indices.len() == 3 && h_uses == 3 {
+                    let i0 = mm_indices[0]
+                    let i1 = mm_indices[1]
+                    let i2 = mm_indices[2]
+                    if i0 < n && i1 < n && i2 < n {
+                        let m0 = nodes[i0]
+                        let m1 = nodes[i1]
+                        let m2 = nodes[i2]
+                        let seq = if nd.out_shape.rows.raw() <= 65536 { nd.out_shape.rows.raw() } else { 1 }
+                        let din = if nd.out_shape.cols.raw() <= 65536 { nd.out_shape.cols.raw() } else { 1 }
+                        let qd = if m0.out_shape.cols.raw() <= 65536 { m0.out_shape.cols.raw() } else { 1 }
+                        let kvd = if m1.out_shape.cols.raw() <= 65536 { m1.out_shape.cols.raw() } else { 1 }
+                        let vd = if m2.out_shape.cols.raw() <= 65536 { m2.out_shape.cols.raw() } else { 1 }
+                        let total_cols = qd + kvd + vd
+                        consumed[i] = true
+                        consumed[i0] = true
+                        consumed[i1] = true
+                        consumed[i2] = true
+                        let st_idx = stages.len()
+                        stages.push(
+                            FusedStage {
+                                id = StageId.from(st_idx),
+                                kind = FsRmsNormQkv,
+                                entry_name = pfx ++ "fused_norm_qkv",
+                                inputs = [nd.inputs[0], nd.inputs[1], m0.inputs[1], m1.inputs[1], m2.inputs[1]],
+                                outputs = [m0.out_name, m1.out_name, m2.out_name],
+                                seq,
+                                dim_in = din,
+                                dim_out = total_cols,
+                                dim_kv = kvd,
+                                fused_rope = false,
+                                causal = false,
+                                dtype = nd.out_shape.dtype,
+                                weight_dtype = gp_find_tensor_shape(g, m0.inputs[1]).dtype,
+                                single_op = GoRmsNorm,
+                                single_axis = 1,
+                                slice_start = 0,
+                                slice_end = 0,
+                                grid_x = tile.tile_ceil_div(total_cols, 4),
+                                grid_y = seq,
+                                grid_z = 1,
+                                th_x = 128,
+                                th_y = 1,
+                                th_z = 1,
+                                smem_bytes = 0
+                            }
+                        )
+                        i += 1
+                        continue
+                    }
+                }
+
+                // Pattern 1B: Non-commutative `RMSNorm -> DualMatMul(gate, up) -> SwiGLU`
+                if mm_indices.len() == 2 && h_uses == 2 {
+                    let i0 = mm_indices[0]
+                    let i1 = mm_indices[1]
+                    if i0 < n && i1 < n {
+                        let m0 = nodes[i0]
+                        let m1 = nodes[i1]
+                        var sw_idx = -1
+                        var sw_order_01 = true
+                        var k = i1 + 1
+                        while k < n {
+                            if !consumed[k] {
+                                match nodes[k].op {
+                                    GoSwiGlu => {
+                                        if nodes[k].inputs.len() == 2 {
+                                            if nodes[k].inputs[0] == m0.out_name && nodes[k].inputs[1] == m1.out_name {
+                                                sw_idx = k
+                                                sw_order_01 = true
+                                                break
+                                            }
+                                            if nodes[k].inputs[0] == m1.out_name && nodes[k].inputs[1] == m0.out_name {
+                                                sw_idx = k
+                                                sw_order_01 = false
+                                                break
+                                            }
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            k += 1
+                        }
+                        if sw_idx >= 0 && sw_idx < n
+                            && gp_count_uses(nodes, g.ret_name, m0.out_name) == 1
+                            && gp_count_uses(nodes, g.ret_name, m1.out_name) == 1
+                        {
+                            let gate_m = if sw_order_01 { m0 } else { m1 }
+                            let up_m = if sw_order_01 { m1 } else { m0 }
+                            let sw_nd = nodes[sw_idx]
+                            let seq = if nd.out_shape.rows.raw() <= 65536 { nd.out_shape.rows.raw() } else { 1 }
+                            let din = if nd.out_shape.cols.raw() <= 65536 { nd.out_shape.cols.raw() } else { 1 }
+                            let dff = if gate_m.out_shape.cols.raw() <= 65536 { gate_m.out_shape.cols.raw() } else { 1 }
+                            let smem_raw = din * 4
+                            let smem = ((smem_raw + 15) / 16) * 16
+                            consumed[i] = true
+                            consumed[i0] = true
+                            consumed[i1] = true
+                            consumed[sw_idx] = true
+                            let st_idx = stages.len()
+                            stages.push(
+                                FusedStage {
+                                    id = StageId.from(st_idx),
+                                    kind = FsRmsNormGateUpSwiGlu,
+                                    entry_name = pfx ++ "fused_norm_swiglu",
+                                    inputs = [nd.inputs[0], nd.inputs[1], gate_m.inputs[1], up_m.inputs[1]],
+                                    outputs = [sw_nd.out_name],
+                                    seq,
+                                    dim_in = din,
+                                    dim_out = dff,
+                                    dim_kv = dff,
+                                    fused_rope = false,
+                                    causal = false,
+                                    dtype = nd.out_shape.dtype,
+                                    weight_dtype = gp_find_tensor_shape(g, gate_m.inputs[1]).dtype,
+                                    single_op = GoSwiGlu,
+                                    single_axis = 1,
+                                    slice_start = 0,
+                                    slice_end = 0,
+                                    grid_x = tile.tile_ceil_div(dff, 128),
+                                    grid_y = seq,
+                                    grid_z = 1,
+                                    th_x = 128,
+                                    th_y = 1,
+                                    th_z = 1,
+                                    smem_bytes = smem
+                                }
+                            )
+                            i += 1
+                            continue
+                        }
+                    }
+                }
+
+                // Pattern 1C: `RMSNorm -> Single MatMul`
+                if mm_indices.len() == 1 && h_uses == 1 {
+                    let i0 = mm_indices[0]
+                    if i0 < n {
+                        let m0 = nodes[i0]
+                        let seq = if nd.out_shape.rows.raw() <= 65536 { nd.out_shape.rows.raw() } else { 1 }
+                        let din = if nd.out_shape.cols.raw() <= 65536 { nd.out_shape.cols.raw() } else { 1 }
+                        let dout = if m0.out_shape.cols.raw() <= 65536 { m0.out_shape.cols.raw() } else { 1 }
+                        consumed[i] = true
+                        consumed[i0] = true
+                        let st_idx = stages.len()
+                        stages.push(
+                            FusedStage {
+                                id = StageId.from(st_idx),
+                                kind = FsRmsNormMatMul,
+                                entry_name = pfx ++ "fused_norm_matmul",
+                                inputs = [nd.inputs[0], nd.inputs[1], m0.inputs[1]],
+                                outputs = [m0.out_name],
+                                seq,
+                                dim_in = din,
+                                dim_out = dout,
+                                dim_kv = dout,
+                                fused_rope = false,
+                                causal = false,
+                                dtype = nd.out_shape.dtype,
+                                weight_dtype = gp_find_tensor_shape(g, m0.inputs[1]).dtype,
+                                single_op = GoMatMul,
+                                single_axis = 1,
+                                slice_start = 0,
+                                slice_end = 0,
+                                grid_x = tile.tile_ceil_div(dout, 16),
+                                grid_y = tile.tile_ceil_div(seq, 16),
+                                grid_z = 1,
+                                th_x = 16,
+                                th_y = 16,
+                                th_z = 1,
+                                smem_bytes = 0
+                            }
+                        )
+                        i += 1
+                        continue
+                    }
+                }
+            }
+
+            // Pattern 2: `RoPE(Q) + RoPE(K) + GQA Attention`
+            GoRope => {
+                let rq_var = nd.out_name
+                if gp_count_uses(nodes, g.ret_name, rq_var) == 1 && nd.inputs.len() == 1 {
+                    var rk_idx = -1
+                    var attn_idx = -1
+                    var j = i + 1
+                    while j < n {
+                        if !consumed[j] {
+                            match nodes[j].op {
+                                GoRope => {
+                                    if rk_idx < 0 && gp_count_uses(nodes, g.ret_name, nodes[j].out_name) == 1 {
+                                        rk_idx = j
+                                    }
+                                }
+                                GoGqaAttention => {
+                                    if rk_idx >= 0 && rk_idx < n && nodes[j].inputs.len() == 3 {
+                                        if nodes[j].inputs[0] == rq_var
+                                            && nodes[j].inputs[1] == nodes[rk_idx].out_name {
+                                            attn_idx = j
+                                            break
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        j += 1
+                    }
+                    if rk_idx >= 0 && rk_idx < n && attn_idx >= 0 && attn_idx < n {
+                        let rk_nd = nodes[rk_idx]
+                        let att_nd = nodes[attn_idx]
+                        let sq = nd.out_shape
+                        let sk = rk_nd.out_shape
+                        let seq = if sq.rows.raw() <= 65536 { sq.rows.raw() } else { 1 }
+                        let qd = if sq.cols.raw() <= 65536 { sq.cols.raw() } else { 1 }
+                        let kvd = if sk.cols.raw() <= 65536 { sk.cols.raw() } else { 1 }
+                        let hw = tile.tile_head_width(kvd)
+                        let heads = if qd >= hw { qd / hw } else { 1 }
+                        consumed[i] = true
+                        consumed[rk_idx] = true
+                        consumed[attn_idx] = true
+                        let st_idx = stages.len()
+                        stages.push(
+                            FusedStage {
+                                id = StageId.from(st_idx),
+                                kind = FsGqaAttention,
+                                entry_name = pfx ++ "gqa_flash_decode",
+                                inputs = [nd.inputs[0], rk_nd.inputs[0], att_nd.inputs[2]],
+                                outputs = [att_nd.out_name],
+                                seq,
+                                dim_in = kvd,
+                                dim_out = qd,
+                                dim_kv = kvd,
+                                fused_rope = true,
+                                causal = att_nd.causal,
+                                dtype = sq.dtype,
+                                weight_dtype = sq.dtype,
+                                single_op = GoGqaAttention,
+                                single_axis = 1,
+                                slice_start = 0,
+                                slice_end = 0,
+                                grid_x = seq,
+                                grid_y = heads,
+                                grid_z = 1,
+                                th_x = 32,
+                                th_y = 1,
+                                th_z = 1,
+                                smem_bytes = 0
+                            }
+                        )
+                        i += 1
+                        continue
+                    }
+                }
+            }
+
+            // Pattern 3: Horizontal sibling MatMul or Epilogue Residual `MatMul + Add`
+            GoMatMul => {
+                if nd.inputs.len() == 2 {
+                    var sib = -1
+                    var j = i + 1
+                    while j < n {
+                        if !consumed[j] {
+                            match nodes[j].op {
+                                GoMatMul => {
+                                    if nodes[j].inputs.len() == 2
+                                        && nodes[j].inputs[0] == nd.inputs[0]
+                                        && nodes[j].out_shape.cols.raw() == nd.out_shape.cols.raw()
+                                    {
+                                        sib = j
+                                        break
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        j += 1
+                    }
+                    if sib >= 0 && sib < n {
+                        let s_nd = nodes[sib]
+                        let sa = gp_find_tensor_shape(g, nd.inputs[0])
+                        let seq = if sa.rows.raw() <= 65536 { sa.rows.raw() } else { 1 }
+                        let din = if sa.cols.raw() <= 65536 { sa.cols.raw() } else { 1 }
+                        let dout = if nd.out_shape.cols.raw() <= 65536 { nd.out_shape.cols.raw() } else { 1 }
+                        consumed[i] = true
+                        consumed[sib] = true
+                        let st_idx = stages.len()
+                        stages.push(
+                            FusedStage {
+                                id = StageId.from(st_idx),
+                                kind = FsDualMatMul,
+                                entry_name = pfx ++ "fused_dual_matmul",
+                                inputs = [nd.inputs[0], nd.inputs[1], s_nd.inputs[1]],
+                                outputs = [nd.out_name, s_nd.out_name],
+                                seq,
+                                dim_in = din,
+                                dim_out = dout,
+                                dim_kv = dout,
+                                fused_rope = false,
+                                causal = false,
+                                dtype = sa.dtype,
+                                weight_dtype = gp_find_tensor_shape(g, nd.inputs[1]).dtype,
+                                single_op = GoMatMul,
+                                single_axis = 1,
+                                slice_start = 0,
+                                slice_end = 0,
+                                grid_x = tile.tile_ceil_div(dout, 16),
+                                grid_y = tile.tile_ceil_div(seq, 16),
+                                grid_z = 1,
+                                th_x = 16,
+                                th_y = 16,
+                                th_z = 1,
+                                smem_bytes = 0
+                            }
+                        )
+                        i += 1
+                        continue
+                    }
+
+                    // Epilogue residual `add(mm_out, res)`
+                    if gp_count_uses(nodes, g.ret_name, nd.out_name) == 1 {
+                        var add_idx = -1
+                        var res_name = ""
+                        var k = i + 1
+                        while k < n {
+                            if !consumed[k] {
+                                match nodes[k].op {
+                                    GoAdd => {
+                                        if nodes[k].inputs.len() == 2 {
+                                            if nodes[k].inputs[0] == nd.out_name {
+                                                add_idx = k
+                                                res_name = nodes[k].inputs[1]
+                                                break
+                                            }
+                                            if nodes[k].inputs[1] == nd.out_name {
+                                                add_idx = k
+                                                res_name = nodes[k].inputs[0]
+                                                break
+                                            }
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            k += 1
+                        }
+                        if add_idx >= 0 && add_idx < n {
+                            let add_nd = nodes[add_idx]
+                            let sa = gp_find_tensor_shape(g, nd.inputs[0])
+                            let seq = if sa.rows.raw() <= 65536 { sa.rows.raw() } else { 1 }
+                            let din = if sa.cols.raw() <= 65536 { sa.cols.raw() } else { 1 }
+                            let dout = if nd.out_shape.cols.raw() <= 65536 { nd.out_shape.cols.raw() } else { 1 }
+                            consumed[i] = true
+                            consumed[add_idx] = true
+                            let st_idx = stages.len()
+                            stages.push(
+                                FusedStage {
+                                    id = StageId.from(st_idx),
+                                    kind = FsMatMulEpilogue,
+                                    entry_name = pfx ++ "matmul_residual",
+                                    inputs = [nd.inputs[0], nd.inputs[1], res_name],
+                                    outputs = [add_nd.out_name],
+                                    seq,
+                                    dim_in = din,
+                                    dim_out = dout,
+                                    dim_kv = dout,
+                                    fused_rope = false,
+                                    causal = false,
+                                    dtype = sa.dtype,
+                                    weight_dtype = gp_find_tensor_shape(g, nd.inputs[1]).dtype,
+                                    single_op = GoMatMul,
+                                    single_axis = 1,
+                                    slice_start = 0,
+                                    slice_end = 0,
+                                    grid_x = tile.tile_ceil_div(dout, 16),
+                                    grid_y = tile.tile_ceil_div(seq, 16),
+                                    grid_z = 1,
+                                    th_x = 16,
+                                    th_y = 16,
+                                    th_z = 1,
+                                    smem_bytes = 0
+                                }
+                            )
+                            i += 1
+                            continue
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        consumed[i] = true
+        stages.push(gp_make_single_stage(g, stages.len(), nd))
+        i += 1
+    }
+    stages
+}
+
+impl CompiledGraph {
+    pub pure fn compile(g GraphModule, opt_mode GraphOptMode) Result[CompiledGraph, Text] {
+        let valid = g.validate_and_infer(true)?
+        let (cse_g, saved) = match opt_mode {
+            OptNone => (valid, 0)
+            OptGeneralFusion => gp_cse_eliminate(valid)
+        }
+        let stages = gp_fuse_stages(cse_g, opt_mode)
+        let plan = gp_plan_memory(cse_g, stages)
+        discard plan.verify_no_conflicts()?
+        Ok(CompiledGraph { module = cse_g, opt_mode, cse_saved = saved, stages, mem_plan = plan })
+    }
+
+    /// Emits canonical `SCRATCH|...` + `DISPATCH|...` execution plan text (matches `dense_stages.py`).
+    pub pure fn emit_plan_text(self) Text {
+        let b = text.TextBuilder.new()
+        b.push_line("# Taut Pure-Taut GPU Graph Plan (" ++ self.module.name ++ ", opt=" ++ self.opt_mode.name() ++ ")")
+        for lt in self.mem_plan.lifetimes {
+            b.push("SCRATCH|")
+            b.push(lt.name)
+            b.push("|")
+            b.push_int(lt.aligned_bytes)
+            b.push_line("")
+        }
+        for st in self.stages {
+            b.push_line(st.dispatch_line())
+        }
+        b.finish()
+    }
+
+    /// Emits structured JSON execution plan (`emit-plan --json`).
+    pub pure fn emit_plan_json(self) Text {
+        var obj = json.JsonValue.object()
+        obj.put("schema_version", json.JInt(GRAPH_IR_SCHEMA_VERSION))
+        obj.put("graph", json.JStr(self.module.name))
+        obj.put("opt", json.JStr(self.opt_mode.name()))
+        obj.put("cse_eliminated", json.JInt(self.cse_saved))
+        obj.put("stage_count", json.JInt(self.stages.len()))
+        var sarr = json.JsonValue.array()
+        for st in self.stages {
+            sarr.append(st.to_json())
+        }
+        obj.put("stages", sarr)
+        obj.put("memory_plan", self.mem_plan.to_json())
+        obj.stringify()
+    }
+}

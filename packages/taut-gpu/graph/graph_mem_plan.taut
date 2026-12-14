@@ -1,0 +1,238 @@
+// packages/taut-gpu/graph/graph_mem_plan.taut
+// Cross-Operator 256B-Aligned Best-Fit Arena Memory Planner & Execution Plan Serializer
+// (`D-75` Stage 1 Wave 1C — `crates/taut-gpu/src/tensor_graph/mem_plan.rs` replacement).
+
+import std.encoding.json
+import std.text
+import taut_gpu.tile
+
+pub record BufferLifetime {
+    pub name           Text
+    pub birth_stage    Int
+    pub last_use_stage Int
+    pub raw_bytes      Int
+    pub aligned_bytes  Int
+}
+
+pub record BufferPoolSlot {
+    pub slot_id        ArenaSlotId
+    pub arena_offset   Int
+    pub capacity_bytes Int
+    pub buffers        List[Text]
+}
+
+pub record GraphMemoryPlan {
+    pub lifetimes           List[BufferLifetime]
+    pub slots               List[BufferPoolSlot]
+    pub naive_bytes         Int
+    pub pooled_arena_bytes  Int
+    pub reused_buffer_count Int
+}
+
+pure fn gp_find_lifetime(lts List[BufferLifetime], name Text) Option[BufferLifetime] {
+    for lt in lts {
+        if lt.name == name {
+            return Some(lt)
+        }
+    }
+    None
+}
+
+impl GraphMemoryPlan {
+    /// Formally verifies zero overlapping `[birth_stage, last_use_stage]` conflicts and 256B alignment.
+    pub pure fn verify_no_conflicts(self) Result[Bool, Text] {
+        var expected_off = 0
+        for sl in self.slots {
+            if sl.arena_offset != expected_off {
+                return Err("arena slot " ++ sl.slot_id.raw().to_text() ++ " offset mismatch")
+            }
+            if sl.capacity_bytes < 0 || sl.capacity_bytes % tile.TILE_GPU_ARENA_ALIGN != 0 {
+                return Err("arena slot " ++ sl.slot_id.raw().to_text() ++ " not 256-byte aligned")
+            }
+            let bn = sl.buffers.len()
+            var i = 0
+            while i < bn {
+                let a_name = sl.buffers[i]
+                let la = match gp_find_lifetime(self.lifetimes, a_name) {
+                    Some(v) => v
+                    None => { return Err("unknown lifetime `" ++ a_name ++ "`") }
+                }
+                if la.aligned_bytes > sl.capacity_bytes {
+                    return Err("buffer `" ++ a_name ++ "` exceeds slot capacity")
+                }
+                var j = i + 1
+                while j < bn {
+                    let b_name = sl.buffers[j]
+                    let lb = match gp_find_lifetime(self.lifetimes, b_name) {
+                        Some(v) => v
+                        None => { return Err("unknown lifetime `" ++ b_name ++ "`") }
+                    }
+                    if la.birth_stage >= 0 && la.last_use_stage >= la.birth_stage
+                        && lb.birth_stage >= 0 && lb.last_use_stage >= lb.birth_stage
+                    {
+                        if !tile.tile_arena_intervals_disjoint(
+                            la.birth_stage,
+                            la.last_use_stage,
+                            lb.birth_stage,
+                            lb.last_use_stage
+                        ) {
+                            return Err("aliasing conflict in arena slot between `" ++ a_name ++ "` and `" ++ b_name ++ "`")
+                        }
+                    }
+                    j += 1
+                }
+                i += 1
+            }
+            if expected_off >= 0 && expected_off <= 1073741824
+                && sl.capacity_bytes >= 0 && sl.capacity_bytes <= 1073741824
+            {
+                expected_off += sl.capacity_bytes
+            }
+        }
+        Ok(true)
+    }
+
+    pub pure fn to_json(self) json.JsonValue {
+        var obj = json.JsonValue.object()
+        obj.put("naive_bytes", json.JInt(self.naive_bytes))
+        obj.put("pooled_arena_bytes", json.JInt(self.pooled_arena_bytes))
+        obj.put("reused_buffer_count", json.JInt(self.reused_buffer_count))
+        var sarr = json.JsonValue.array()
+        for sl in self.slots {
+            var so = json.JsonValue.object()
+            so.put("slot_id", json.JInt(sl.slot_id.raw()))
+            so.put("arena_offset", json.JInt(sl.arena_offset))
+            so.put("capacity_bytes", json.JInt(sl.capacity_bytes))
+            var barr = json.JsonValue.array()
+            for bn in sl.buffers {
+                barr.append(json.JStr(bn))
+            }
+            so.put("buffers", barr)
+            sarr.append(so)
+        }
+        obj.put("slots", sarr)
+        obj
+    }
+}
+
+pub pure fn gp_plan_memory(g GraphModule, stages List[FusedStage]) GraphMemoryPlan {
+    var lts List[BufferLifetime] = []
+    let sn = stages.len()
+    var si = 0
+    while si < sn {
+        let st = stages[si]
+        for out_name in st.outputs {
+            if out_name == g.ret_name {
+                continue
+            }
+            var last_use = si
+            var sj = si + 1
+            while sj < sn {
+                for inp in stages[sj].inputs {
+                    if inp == out_name {
+                        last_use = sj
+                    }
+                }
+                sj += 1
+            }
+            let sh = gp_find_tensor_shape(g, out_name)
+            let raw_b = sh.byte_size()
+            let aligned_b = if raw_b >= 0 && raw_b <= 1073741824 {
+                tile.tile_align_up_256(raw_b)
+            } else {
+                0
+            }
+            lts.push(
+                BufferLifetime {
+                    name = out_name,
+                    birth_stage = si,
+                    last_use_stage = last_use,
+                    raw_bytes = raw_b,
+                    aligned_bytes = aligned_b
+                }
+            )
+        }
+        si += 1
+    }
+
+    var slots List[BufferPoolSlot] = []
+    var naive = 0
+    var reused = 0
+    for lt in lts {
+        if naive >= 0 && naive <= 1073741824 && lt.aligned_bytes >= 0 && lt.aligned_bytes <= 1073742080 {
+            naive += lt.aligned_bytes
+        }
+        var best_idx = -1
+        var best_cap = 2147483647
+        let sln = slots.len()
+        var k = 0
+        while k < sln {
+            let sl = slots[k]
+            var conflict = false
+            for bn in sl.buffers {
+                match gp_find_lifetime(lts, bn) {
+                    Some(prev) => {
+                        if prev.birth_stage >= 0 && prev.last_use_stage >= prev.birth_stage
+                            && lt.birth_stage >= 0 && lt.last_use_stage >= lt.birth_stage
+                        {
+                            if !tile.tile_arena_intervals_disjoint(
+                                prev.birth_stage,
+                                prev.last_use_stage,
+                                lt.birth_stage,
+                                lt.last_use_stage
+                            ) {
+                                conflict = true
+                                break
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+            if !conflict {
+                let candidate_cap = if sl.capacity_bytes >= lt.aligned_bytes { sl.capacity_bytes } else { lt.aligned_bytes }
+                if candidate_cap < best_cap {
+                    best_cap = candidate_cap
+                    best_idx = k
+                }
+            }
+            k += 1
+        }
+        if best_idx >= 0 && best_idx < slots.len() {
+            let old = slots[best_idx]
+            var nb = old.buffers
+            nb.push(lt.name)
+            let ncap = if old.capacity_bytes >= lt.aligned_bytes { old.capacity_bytes } else { lt.aligned_bytes }
+            slots[best_idx] = BufferPoolSlot { ..old, capacity_bytes = ncap, buffers = nb }
+            if reused >= 0 && reused < 1048576 {
+                reused += 1
+            }
+        } else {
+            let sid = slots.len()
+            slots.push(
+                BufferPoolSlot {
+                    slot_id = ArenaSlotId.from(sid),
+                    arena_offset = 0,
+                    capacity_bytes = lt.aligned_bytes,
+                    buffers = [lt.name]
+                }
+            )
+        }
+    }
+
+    var offset = 0
+    var final_slots List[BufferPoolSlot] = []
+    for sl in slots {
+        final_slots.push(BufferPoolSlot { ..sl, arena_offset = offset })
+        if offset >= 0 && offset <= 1073741824 && sl.capacity_bytes >= 0 && sl.capacity_bytes <= 1073742080 {
+            offset += sl.capacity_bytes
+        }
+    }
+    GraphMemoryPlan {
+        lifetimes = lts,
+        slots = final_slots,
+        naive_bytes = naive,
+        pooled_arena_bytes = offset,
+        reused_buffer_count = reused
+    }
+}
