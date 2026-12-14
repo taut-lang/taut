@@ -18,6 +18,12 @@ pub pure fn pack_aba_ptr(tag AbaTag, idx NodeIdx) UInt32
 }
 
 impl EpochGuard {
+    pub pure fn pin(epoch Int, packed UInt32) EpochGuard
+        ensures result.epoch == epoch && result.pinned_head == packed
+    {
+        EpochGuard { epoch = epoch, pinned_head = packed }
+    }
+
     pub fn unpin_advance(self) Int
         requires 0 <= self.epoch && self.epoch <= 1000000
         ensures result == self.epoch + 1
@@ -31,7 +37,7 @@ pub fn run_epoch_read(epoch Int, tag AbaTag, idx NodeIdx, retry Bool) Int
     ensures result == epoch + 1
 {
     let packed = pack_aba_ptr(tag, idx)
-    let g = EpochGuard { epoch = epoch, pinned_head = packed }
+    let g = EpochGuard.pin(epoch, packed)
     if retry {
         g.unpin_advance()
     } else {

@@ -684,6 +684,7 @@ impl Inventory {
 pub enum TxStep { Continue(Tx), Failed(FailedTx) }
 
 impl Tx {
+    pub fn begin(id Int) Tx { Tx { id } }
     pub fn exec(self, ok Bool) TxStep {
         if ok { TxStep.Continue(self) } else { TxStep.Failed(FailedTx { id = self.id }) }
     }
@@ -695,7 +696,7 @@ impl FailedTx {
 }
 
 pub fn run_tx(ok Bool) Int {
-    let tx = Tx { id = 7 }
+    let tx = Tx.begin(7)
     match tx.exec(ok) {
         TxStep.Continue(next) => next.commit()
         TxStep.Failed(ft) => ft.rollback()

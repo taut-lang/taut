@@ -27,18 +27,18 @@ pub record SealedHandle {
     target_sum Int
 } where a >= 0 && b >= 0 && a + b == target_sum
 
-impl UnsealedHandle {
-    pub pure fn open(s SealedHandle) UnsealedHandle
-    ensures result.rec_id == s.rec_id && result.a == s.a && result.b == s.b && result.target_sum == s.target_sum
-    {
-        UnsealedHandle {
-            rec_id = s.rec_id,
-            a = s.a,
-            b = s.b,
-            target_sum = s.target_sum,
-        }
+pub pure fn open_unsealed_handle(s SealedHandle) UnsealedHandle
+ensures result.rec_id == s.rec_id && result.a == s.a && result.b == s.b && result.target_sum == s.target_sum
+{
+    UnsealedHandle {
+        rec_id = s.rec_id,
+        a = s.a,
+        b = s.b,
+        target_sum = s.target_sum,
     }
+}
 
+impl UnsealedHandle {
     // In-place linear mutation via `inout self` keeps `UnsealedHandle` live until `seal(self)`!
     pub fn adjust(inout self, delta Int)
     requires delta > 0 && delta <= self.a && self.b <= self.target_sum - delta
@@ -76,7 +76,7 @@ pub fn verified_atomic_transfer(s SealedHandle, qty Int where self > 0) Int
 requires qty <= s.a
 ensures result == 0
 {
-    var h = UnsealedHandle.open(s)
+    var h = open_unsealed_handle(s)
     h.adjust(qty)
     match h.seal() {
         Some(sealed) => emit_verified_escape(sealed)

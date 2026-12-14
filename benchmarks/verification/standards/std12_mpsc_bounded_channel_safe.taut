@@ -100,6 +100,12 @@ impl StateMachine for MpscState {
 }
 
 impl SendPermit {
+    pub pure fn reserve(slot Int) SendPermit
+        ensures result.slot == slot
+    {
+        SendPermit { slot = slot }
+    }
+
     pub fn commit_send(self) Int
         requires 0 <= self.slot && self.slot < 3
         ensures result == self.slot
@@ -119,7 +125,7 @@ pub fn reserve_and_deliver(slot Int, ok Bool) Int
     ensures ok => result == slot
     ensures !ok => result == -1
 {
-    let p = SendPermit { slot = slot }
+    let p = SendPermit.reserve(slot)
     if ok {
         p.commit_send()
     } else {

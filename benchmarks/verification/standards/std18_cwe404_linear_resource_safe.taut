@@ -13,6 +13,12 @@ pub const ERR_VALIDATION_FAILED TxnErrCode = 2
 }
 
 impl FileTxn {
+    pub pure fn begin(fd Int, written Int) FileTxn
+        ensures result.fd == fd && result.written == written
+    {
+        FileTxn { fd = fd, written = written }
+    }
+
     pub fn commit(self) Result[Int, TxnErrCode]
         requires self.fd >= 0 && 0 <= self.written && self.written <= 1048576
         ensures match result { Ok(n) => n == self.written, Err(_) => false }
@@ -33,7 +39,7 @@ pub fn execute_file_txn(fd Int, bytes Int, disk_ok Bool, valid Bool) Result[Int,
     ensures (disk_ok && valid) => match result { Ok(n) => n == bytes, Err(_) => false }
     ensures (!disk_ok || !valid) => match result { Ok(_) => false, Err(_) => true }
 {
-    let tx = FileTxn { fd = fd, written = bytes }
+    let tx = FileTxn.begin(fd, bytes)
     if !disk_ok {
         return tx.rollback(ERR_WRITE_FAILED)
     }
