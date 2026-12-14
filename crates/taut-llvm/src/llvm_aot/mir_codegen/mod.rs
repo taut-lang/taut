@@ -1047,4 +1047,82 @@ pub fn main() Int {
             );
         }
     }
+
+    #[test]
+    fn mir_llvm_record_field_inout_method_zero_cow_clones_and_zero_leaks() {
+        let src = r#"
+pub record Bucket {
+    items List[Int]
+}
+
+impl Bucket {
+    pub fn push_item(inout self, v Int) {
+        self.items = push(self.items, v)
+    }
+
+    pub fn pop_item(inout self) Int {
+        let n = len(self.items)
+        if n == 0 {
+            return 0
+        }
+        let last = self.items[n - 1]
+        self.items = list_pop_shrink(self.items)
+        last
+    }
+}
+
+pub record Holder {
+    bucket Bucket
+}
+
+impl Holder {
+    pub fn pop_via_field_inout(inout self) Int {
+        self.bucket.pop_item()
+    }
+}
+
+pub fn main() Int {
+    var h = Holder { bucket = Bucket { items = [] } }
+    var i = 0
+    while i < 50 {
+        h.bucket.push_item(i + 1)
+        i += 1
+    }
+    var sum = 0
+    while i > 0 {
+        sum += h.pop_via_field_inout()
+        i -= 1
+    }
+    // sum(1..=50) = 1275, MUST have 0 cow_clones and 0 live_objects!
+    sum
+}
+"#;
+        let prog = taut_syntax::parse(src).expect("parse record field inout zero-cow test");
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+        let mut opts = BuildOptions {
+            opt_level: "O2".into(),
+            ..Default::default()
+        };
+        opts.apply_verified_mir(&rep.mir);
+        if has_clang() {
+            let bin = std::env::temp_dir().join(format!(
+                "taut_mir_field_inout_zero_cow_{}",
+                std::process::id()
+            ));
+            let (_art, out) = compile_and_run_for_test(&prog, &bin, &opts)
+                .expect("AOT compile & run record field inout zero-cow test");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success()
+                    && stdout.contains("main() => 1275")
+                    && stdout.contains("cow_clones=0")
+                    && stdout.contains("live_objects=0"),
+                "expected 0 cow_clones and 0 live_objects: status={:?}\nstdout={}\nstderr={}",
+                out.status,
+                stdout,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
 }

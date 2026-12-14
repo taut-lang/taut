@@ -575,8 +575,42 @@ impl MirRcPlan {
             let bb = &mfn.blocks[bi];
             let bid = bb.id.0;
             for (ii, inst) in bb.insts.iter().enumerate() {
-                for u in taut_mir::verify::inst_uses(inst) {
-                    all_uses.entry(u).or_default().push((bid, Some(ii)));
+                match inst {
+                    MirInst::Call {
+                        dst, callee, args, ..
+                    } if mfn.call_inout_writebacks.contains_key(dst) => {
+                        let wbs = &mfn.call_inout_writebacks[dst];
+                        let meta = fn_metas.get(callee);
+                        for (ai, &u) in args.iter().enumerate() {
+                            let is_slot_backed_inout = meta
+                                .and_then(|m| m.params_inout.get(ai).copied())
+                                .unwrap_or(false)
+                                && wbs.iter().any(|(pi, _)| *pi == ai);
+                            if !is_slot_backed_inout {
+                                all_uses.entry(u).or_default().push((bid, Some(ii)));
+                            }
+                        }
+                    }
+                    MirInst::MethodCall {
+                        dst,
+                        receiver,
+                        args,
+                        ..
+                    } if mfn.call_inout_writebacks.contains_key(dst) => {
+                        all_uses.entry(*receiver).or_default().push((bid, Some(ii)));
+                        let wbs = &mfn.call_inout_writebacks[dst];
+                        for (ai, &u) in args.iter().enumerate() {
+                            let is_slot_backed_inout = wbs.iter().any(|(pi, _)| *pi == ai + 1);
+                            if !is_slot_backed_inout {
+                                all_uses.entry(u).or_default().push((bid, Some(ii)));
+                            }
+                        }
+                    }
+                    _ => {
+                        for u in taut_mir::verify::inst_uses(inst) {
+                            all_uses.entry(u).or_default().push((bid, Some(ii)));
+                        }
+                    }
                 }
                 match inst {
                     MirInst::StoreLocal { name, val } => {
