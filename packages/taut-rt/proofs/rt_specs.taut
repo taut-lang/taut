@@ -2,11 +2,12 @@
 // Formally Verified Pure Runtime Spec Kernels with `@verify.pin` -> Lean 4 Metatheory (G3).
 //
 // ZERO `unsafe` blocks, ZERO heap allocations (`@mem.no_heap`), 0 `E0412` under `--strict-overflow`.
-// Covers 4 core runtime domains (25 pinned spec kernels):
+// Covers 5 core runtime domains (26 pinned spec kernels):
 //   1. Perceus TautObj layout, `align64`, `DEF-59` over-aligned cstruct, RC/immortal & ASan freelist
 //   2. Channel ring-buffer index wrap/advance, free-slot conservation & `select_n` round-robin slot
 //   3. Arena slab capacity, `align8`, scoped bump allocator bounds & nesting depth
 //   4. Linux `x86_64` / `aarch64` 13-syscall table bijection, inverse lookup & arch dispatch
+//   5. Stackless async M:N preemption decision kernel (`DEF-144` main-helper thrash prevention)
 
 import std.ffi
 import std.mem
@@ -352,7 +353,29 @@ pub pure fn spec_linux_sys_dispatch(arch Int, op Int) Int
     }
 }
 
-/// Live call-graph entry wiring all 25 `@verify.pin` runtime spec kernels (`E0762` clean).
+// =========================================================================
+// 5. M:N Async Preemption Decision (`DEF-144` Main-Helper Anti-Thrashing)
+// =========================================================================
+
+@mem.no_heap
+@verify.pin("proofs/lean4/TautRtMetatheory.lean#thm_def144_async_should_preempt_sound")
+pub pure fn rt_async_should_preempt_spec(has_p Bool, p_flag Int, is_main Bool) Int
+    ensures result == 0 || result == 1
+    ensures (!has_p && is_main) => result == 0
+    ensures (!has_p && !is_main) => result == 1
+    ensures (has_p && p_flag != 0) => result == 1
+    ensures (has_p && p_flag == 0) => result == 0
+{
+    if has_p {
+        if p_flag != 0 { 1 } else { 0 }
+    } else if is_main {
+        0
+    } else {
+        1
+    }
+}
+
+/// Live call-graph entry wiring all 26 `@verify.pin` runtime spec kernels (`E0762` clean).
 @mem.no_heap
 @ffi.export
 pub pure fn rt_specs_selftest() Int {
@@ -370,5 +393,8 @@ pub pure fn rt_specs_selftest() Int {
     + spec_linux_aarch64_to_op(spec_linux_sys_aarch64(12))
     + spec_linux_sys_dispatch(0, 3)
     + spec_linux_sys_dispatch(1, 3)
-    a + b + c + d + e + f + g + h + i + j + k
+    let l = rt_async_should_preempt_spec(false, 0, true)
+    + rt_async_should_preempt_spec(false, 0, false)
+    + rt_async_should_preempt_spec(true, 1, false)
+    a + b + c + d + e + f + g + h + i + j + k + l
 }

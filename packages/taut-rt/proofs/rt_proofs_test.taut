@@ -1,6 +1,6 @@
 // packages/taut-rt/proofs/rt_proofs_test.taut
-// Live unit tests exercising all 25 `@verify.pin` runtime spec kernels,
-// all 5 concurrent safety/liveness protocol state machines, and all 5 fault-control replay traces.
+// Live unit tests exercising all 26 `@verify.pin` runtime spec kernels,
+// all 6 concurrent safety/liveness protocol state machines, and all 6 fault-control replay traces.
 // Verified under BOTH `taut test --backend kova` and `taut test --backend aot` (`live=0`).
 
 import std.testing
@@ -66,6 +66,12 @@ fn test_chan_arena_and_linux_syscall_specs() {
     }
     testing.assert_eq_int(spec_linux_x86_64_to_op(9999), -1, "x86_64 unknown")
     testing.assert_eq_int(spec_linux_aarch64_to_op(9999), -1, "aarch64 unknown")
+    // DEF-144 main-helper vs detached-worker vs bound-P preemption spec
+    testing.assert_eq_int(rt_async_should_preempt_spec(false, 0, true), 0, "def144 main helper no thrash")
+    testing.assert_eq_int(rt_async_should_preempt_spec(false, 1, true), 0, "def144 main helper ignores stale flag")
+    testing.assert_eq_int(rt_async_should_preempt_spec(false, 0, false), 1, "def144 detached worker yields")
+    testing.assert_eq_int(rt_async_should_preempt_spec(true, 1, false), 1, "def144 worker with flagged P yields")
+    testing.assert_eq_int(rt_async_should_preempt_spec(true, 0, false), 0, "def144 worker with clear P continues")
 }
 
 @test
@@ -124,6 +130,19 @@ fn test_safe_protocol_traces() {
     testing.assert_true(inv_reactor_zero_uaf(rx), "reactor zero uaf")
     rx = match rx.step(FinishDispatch) { Ok(s) => s, Err(_) => rx }
     testing.assert_eq_int(rx.fd_state, 0, "reactor closed after drain")
+
+    // 6. DEF-144 Main-Helper Coop Poll Budget (zero spurious yields, accounted preempt)
+    var ph = init_preempt_helper_safe()
+    ph = match ph.step(ClaimByMainHelper) { Ok(s) => s, Err(_) => ph }
+    ph = match ph.step(StepPoll) { Ok(s) => s, Err(_) => ph }
+    testing.assert_eq_int(ph.runner, 3, "main helper stays active at budget=1")
+    ph = match ph.step(StepPoll) { Ok(s) => s, Err(_) => ph }
+    testing.assert_true(wit_main_helper_coop_yield(ph), "main helper yields cleanly on budget=0")
+    testing.assert_true(inv_def144_zero_spurious_yield(ph), "def144 zero spurious yield")
+    ph = match ph.step(ClaimByMainHelper) { Ok(s) => s, Err(_) => ph }
+    ph = match ph.step(StepPoll) { Ok(s) => s, Err(_) => ph }
+    ph = match ph.step(StepPoll) { Ok(s) => s, Err(_) => ph }
+    testing.assert_true(ph.done && inv_def144_coop_preempt_accounted(ph), "def144 helper done with accounted preempt")
 }
 
 @test
@@ -149,4 +168,10 @@ fn test_fault_control_counterexample_replays() {
     frx = match frx.step(FReacDispatchStart) { Ok(s) => s, Err(_) => frx }
     frx = match frx.step(FReacCloseImmediateBuggy) { Ok(s) => s, Err(_) => frx }
     testing.assert_false(inv_fault_reactor_zero_uaf(frx), "fault5 violates invariant")
+
+    // Replay Fault 6 (DEF-144): main helper yields at budget=1 -> spurious yield violates invariant
+    var f144 = init_fault_def144()
+    f144 = match f144.step(F144MainClaim) { Ok(s) => s, Err(_) => f144 }
+    f144 = match f144.step(F144MainStepBuggy) { Ok(s) => s, Err(_) => f144 }
+    testing.assert_false(inv_fault_def144_no_thrash(f144), "fault6 def144 violates invariant")
 }

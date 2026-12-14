@@ -3,12 +3,13 @@
   =========================================================================================
   Imports the verbatim `TautSpecDefs.lean` exported directly from
   `packages/taut-rt/proofs/rt_specs.taut` via `taut check --export-lean4`,
-  and machine-checks 53 theorems (0 `sorry`, 0 custom axioms, 0 Mathlib):
+  and machine-checks 57 theorems (0 `sorry`, 0 custom axioms, 0 Mathlib):
 
     1. Perceus TautObj layout, `align64`, `DEF-59` over-aligned cstruct, RC/immortal & ASan freelist (20)
     2. Channel ring-buffer wrapping, modular equivalence, conservation & `select_n` fairness (12)
     3. Arena slab capacity, `align8`, scoped bump allocator bounds & nesting depth (11)
     4. Linux `x86_64` / `aarch64` 13-syscall table bijection, right-inverse, injectivity & dispatch (10)
+    5. Stackless async M:N preemption decision kernel (`DEF-144` main-helper thrash prevention) (4)
 -/
 
 import TautSpecDefs
@@ -359,3 +360,29 @@ theorem thm_linux_dispatch_injective_per_arch (arch a b : Int)
     exact thm_linux_x86_64_injective a b ha hb heq
   · simp at heq
     exact thm_linux_aarch64_injective a b ha hb heq
+
+-- =========================================================================
+-- 5. M:N Async Preemption & Main-Helper Anti-Thrashing (`DEF-144`)
+-- =========================================================================
+
+theorem thm_def144_async_should_preempt_sound (has_p : Bool) (p_flag : Int) (is_main : Bool) :
+    let r := rt_async_should_preempt_spec has_p p_flag is_main
+    (r = 0 ∨ r = 1)
+      ∧ ((has_p = false ∧ is_main = true) → r = 0)
+      ∧ ((has_p = false ∧ is_main = false) → r = 1)
+      ∧ ((has_p = true ∧ p_flag ≠ 0) → r = 1)
+      ∧ ((has_p = true ∧ p_flag = 0) → r = 0) := by
+  cases has_p <;> cases is_main <;> dsimp only [rt_async_should_preempt_spec] <;> by_cases h : p_flag = 0 <;> simp [h]
+
+theorem thm_def144_main_helper_never_thrashes (p_flag : Int) :
+    rt_async_should_preempt_spec false p_flag true = 0 := by
+  rfl
+
+theorem thm_def144_detached_worker_always_yields (p_flag : Int) :
+    rt_async_should_preempt_spec false p_flag false = 1 := by
+  rfl
+
+theorem thm_def144_worker_with_p_iff_flag (p_flag : Int) (is_main : Bool) :
+    rt_async_should_preempt_spec true p_flag is_main = 1 ↔ p_flag ≠ 0 := by
+  dsimp only [rt_async_should_preempt_spec]
+  by_cases h : p_flag = 0 <;> simp [h]
