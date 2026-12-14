@@ -379,6 +379,15 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
             }
             "int_to_f32" | "__mir_to_f32" if args.len() == 1 => {
                 let vr = self.val_reg(args[0]);
+                if let Some(is_f16) = self.types.val_f16_or_bf16(args[0], self.env.alias_bases) {
+                    let f = self.emit_f16_or_bf16_to_f32(&vr, is_f16);
+                    let b = self.fresh_tmp();
+                    self.code.push_str(&format!(
+                        "  {} = bitcast float {} to i32\n  %mv_{} = zext i32 {} to i64\n",
+                        b, f, dst.0, b
+                    ));
+                    return Ok(());
+                }
                 match self.types.val_kinds.get(&args[0]) {
                     Some(MirValKind::Scalar(MirType::Float32)) => {
                         self.code
@@ -417,7 +426,14 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
             }
             "float_to_f32" if args.len() == 1 => {
                 let vr = self.val_reg(args[0]);
-                if matches!(
+                if let Some(is_f16) = self.types.val_f16_or_bf16(args[0], self.env.alias_bases) {
+                    let f = self.emit_f16_or_bf16_to_f32(&vr, is_f16);
+                    let b = self.fresh_tmp();
+                    self.code.push_str(&format!(
+                        "  {} = bitcast float {} to i32\n  %mv_{} = zext i32 {} to i64\n",
+                        b, f, dst.0, b
+                    ));
+                } else if matches!(
                     self.types.val_kinds.get(&args[0]),
                     Some(MirValKind::Scalar(MirType::Float32))
                 ) {
@@ -441,7 +457,13 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
                 } else {
                     "fptosi"
                 };
-                if matches!(
+                if let Some(is_f16) = self.types.val_f16_or_bf16(args[0], self.env.alias_bases) {
+                    let f = self.emit_f16_or_bf16_to_f32(&vr, is_f16);
+                    self.code.push_str(&format!(
+                        "  %mv_{} = {} float {} to i64\n",
+                        dst.0, fop, f
+                    ));
+                } else if matches!(
                     self.types.val_kinds.get(&args[0]),
                     Some(MirValKind::Scalar(MirType::Float32))
                 ) {

@@ -331,7 +331,7 @@ entry:
   ret i64 %mv_22
 }
 
-define i64 @taut_fn_rt_print_int(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_print_int(i64 %arg_0) nounwind {
 entry:
   %v_v_1 = alloca i64
   store i64 0, ptr %v_v_1
@@ -419,7 +419,7 @@ bb_3:
   ret i64 %mv_31
 }
 
-define i64 @taut_fn_rt_print_int_part(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_print_int_part(i64 %arg_0) nounwind {
 entry:
   %v_v_1 = alloca i64
   store i64 0, ptr %v_v_1
@@ -640,7 +640,7 @@ bb_15:
   br label %bb_12
 }
 
-define i64 @taut_fn_rt_print_bool(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_print_bool(i64 %arg_0) nounwind {
 entry:
   %v_v_1 = alloca i64
   store i64 0, ptr %v_v_1
@@ -667,7 +667,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_print_bool_part(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_print_bool_part(i64 %arg_0) nounwind {
 entry:
   %v_v_1 = alloca i64
   store i64 0, ptr %v_v_1
@@ -777,7 +777,7 @@ bb_6:
   br label %bb_3
 }
 
-define i64 @taut_fn_rt_print_float(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_print_float(i64 %arg_0) nounwind {
 entry:
   %v_bits_1 = alloca i64
   store i64 0, ptr %v_bits_1
@@ -820,7 +820,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_print_float_part(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_print_float_part(i64 %arg_0) nounwind {
 entry:
   %v_bits_1 = alloca i64
   store i64 0, ptr %v_bits_1
@@ -863,7 +863,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_print_text(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_print_text(i64 %arg_0) nounwind {
 entry:
   %v_s_1 = alloca i64
   store i64 0, ptr %v_s_1
@@ -975,7 +975,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_print_text_part(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_print_text_part(i64 %arg_0) nounwind {
 entry:
   %v_s_1 = alloca i64
   store i64 0, ptr %v_s_1
@@ -1248,7 +1248,7 @@ bb_6:
   br label %bb_3
 }
 
-define i64 @taut_fn_rt_pure_panic(i64 %arg_0, i64 %arg_1, i64 %arg_2) cold minsize optsize nounwind {
+define internal i64 @taut_fn_rt_pure_panic(i64 %arg_0, i64 %arg_1, i64 %arg_2) cold minsize optsize nounwind {
 entry:
   %v_msg_obj_1 = alloca i64
   store i64 0, ptr %v_msg_obj_1
@@ -1283,7 +1283,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_pure_assert_fail(i64 %arg_0) cold minsize optsize nounwind {
+define internal i64 @taut_fn_rt_pure_assert_fail(i64 %arg_0) cold minsize optsize nounwind {
 entry:
   %v_line_1 = alloca i64
   store i64 0, ptr %v_line_1
@@ -1310,7 +1310,7 @@ entry:
   ret void
 }
 
-define i64 @taut_fn_rt_pure_overflow_trap(i64 %arg_0) cold minsize optsize nounwind {
+define internal i64 @taut_fn_rt_pure_overflow_trap(i64 %arg_0) cold minsize optsize nounwind {
 entry:
   %v_line_1 = alloca i64
   store i64 0, ptr %v_line_1
@@ -1419,7 +1419,7 @@ bb_6:
   br label %bb_3
 }
 
-define i64 @taut_fn_rt_tg_host_unsupported(i64 %arg_0) cold minsize optsize nounwind {
+define internal i64 @taut_fn_rt_tg_host_unsupported(i64 %arg_0) cold minsize optsize nounwind {
 entry:
   %v_op_name_obj_1 = alloca i64
   store i64 0, ptr %v_op_name_obj_1
@@ -1446,7 +1446,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_async_on_suspend_abi() nounwind {
+define internal i64 @taut_fn_rt_async_on_suspend_abi() nounwind {
 entry:
   %mv_0 = ptrtoint ptr @taut_static_g_async_suspends to i64
   %t1 = inttoptr i64 %mv_0 to ptr
@@ -1460,7 +1460,7 @@ entry:
   ret void
 }
 
-define i64 @taut_fn_rt_async_suspends_count() nounwind {
+define internal i64 @taut_fn_rt_async_suspends_count() nounwind {
 entry:
   %mv_0 = ptrtoint ptr @taut_static_g_async_suspends to i64
   %t1 = inttoptr i64 %mv_0 to ptr
@@ -1474,7 +1474,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_async_yield_poll(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_async_yield_poll(i64 %arg_0) nounwind {
 entry:
   %v_frame_raw_1 = alloca i64
   store i64 0, ptr %v_frame_raw_1
@@ -1528,7 +1528,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_async_yield_poll_ptr_abi() nounwind {
+define internal i64 @taut_fn_rt_async_yield_poll_ptr_abi() nounwind {
 entry:
   %mv_0 = ptrtoint ptr @.str.2 to i64
   %mv_1 = ptrtoint ptr @__taut_ccb_rt_async_yield_poll to i64
@@ -1542,7 +1542,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_async_frame_alloc(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_async_frame_alloc(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_total_slots_1 = alloca i64
   store i64 0, ptr %v_total_slots_1
@@ -1589,7 +1589,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_async_frame_alloc_overflow(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_async_frame_alloc_overflow(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_total_slots_1 = alloca i64
   store i64 0, ptr %v_total_slots_1
@@ -1640,7 +1640,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_async_yield_create(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_async_yield_create(i64 %arg_0) nounwind {
 entry:
   %v_val_1 = alloca i64
   store i64 0, ptr %v_val_1
@@ -1667,7 +1667,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_async_poll_frame(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_async_poll_frame(i64 %arg_0) nounwind {
 entry:
   %v_frame_raw_1 = alloca i64
   store i64 0, ptr %v_frame_raw_1
@@ -1715,7 +1715,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_async_take_result(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_async_take_result(i64 %arg_0) nounwind {
 entry:
   %v_frame_raw_1 = alloca i64
   store i64 0, ptr %v_frame_raw_1
@@ -1750,7 +1750,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_async_wait_hint(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_async_wait_hint(i64 %arg_0) nounwind {
 entry:
   %v_frame_raw_1 = alloca i64
   store i64 0, ptr %v_frame_raw_1
@@ -1865,7 +1865,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_clz(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_clz(i64 %arg_0) nounwind {
 entry:
   %v_x_1 = alloca i64
   store i64 0, ptr %v_x_1
@@ -1882,7 +1882,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_ctz(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_ctz(i64 %arg_0) nounwind {
 entry:
   %v_x_1 = alloca i64
   store i64 0, ptr %v_x_1
@@ -1899,7 +1899,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_popcnt(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_popcnt(i64 %arg_0) nounwind {
 entry:
   %v_x_1 = alloca i64
   store i64 0, ptr %v_x_1
@@ -1916,7 +1916,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_bswap16(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_bswap16(i64 %arg_0) nounwind {
 entry:
   %v_x_1 = alloca i64
   store i64 0, ptr %v_x_1
@@ -1938,7 +1938,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_bswap32(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_bswap32(i64 %arg_0) nounwind {
 entry:
   %v_x_1 = alloca i64
   store i64 0, ptr %v_x_1
@@ -1960,7 +1960,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_bswap64(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_bswap64(i64 %arg_0) nounwind {
 entry:
   %v_x_1 = alloca i64
   store i64 0, ptr %v_x_1
@@ -1979,7 +1979,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_rotl64(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_rotl64(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_x_1 = alloca i64
   store i64 0, ptr %v_x_1
@@ -2003,7 +2003,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_rotr64(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_rotr64(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_x_1 = alloca i64
   store i64 0, ptr %v_x_1
@@ -2027,7 +2027,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_list_elem_stride(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_list_elem_stride(i64 %arg_0) nounwind {
 entry:
   %v_xs_1 = alloca i64
   store i64 0, ptr %v_xs_1
@@ -2243,7 +2243,7 @@ bb_9:
   br label %bb_6
 }
 
-define i64 @taut_fn_rt_buf_new() nounwind {
+define internal i64 @taut_fn_rt_buf_new() nounwind {
 entry:
   %v_b_1 = alloca i64
   store i64 0, ptr %v_b_1
@@ -2295,7 +2295,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_buf_finish(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_buf_finish(i64 %arg_0) nounwind {
 entry:
   %v_h_raw_1 = alloca i64
   store i64 0, ptr %v_h_raw_1
@@ -2385,7 +2385,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_buf_push_str(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_buf_push_str(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_h_raw_1 = alloca i64
   store i64 0, ptr %v_h_raw_1
@@ -2496,7 +2496,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_buf_push_slice(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
+define internal i64 @taut_fn_rt_buf_push_slice(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
 entry:
   %v_h_raw_1 = alloca i64
   store i64 0, ptr %v_h_raw_1
@@ -2635,7 +2635,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_buf_push_bytes_range(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
+define internal i64 @taut_fn_rt_buf_push_bytes_range(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
 entry:
   %v_h_1 = alloca i64
   store i64 0, ptr %v_h_1
@@ -2663,7 +2663,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_buf_push_byte(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_buf_push_byte(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_h_raw_1 = alloca i64
   store i64 0, ptr %v_h_raw_1
@@ -2823,7 +2823,7 @@ bb_3:
   ret i64 %mv_39
 }
 
-define i64 @taut_fn_rt_buf_push_int(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_buf_push_int(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_h_raw_1 = alloca i64
   store i64 0, ptr %v_h_raw_1
@@ -2867,7 +2867,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_byte_at(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_byte_at(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_s_1 = alloca i64
   store i64 0, ptr %v_s_1
@@ -2930,7 +2930,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_str_slice(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_str_slice(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_s_1 = alloca i64
   store i64 0, ptr %v_s_1
@@ -3002,7 +3002,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_byte_to_text(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_byte_to_text(i64 %arg_0) nounwind {
 entry:
   %v_b_1 = alloca i64
   store i64 0, ptr %v_b_1
@@ -3046,7 +3046,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_str_concat(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_str_concat(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_a_1 = alloca i64
   store i64 0, ptr %v_a_1
@@ -3188,7 +3188,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_text_cstr_ptr(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_text_cstr_ptr(i64 %arg_0) nounwind {
 entry:
   %v_s_1 = alloca i64
   store i64 0, ptr %v_s_1
@@ -3219,7 +3219,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_bytes_new(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_bytes_new(i64 %arg_0) nounwind {
 entry:
   %v_cap_bytes_1 = alloca i64
   store i64 0, ptr %v_cap_bytes_1
@@ -3256,7 +3256,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_bytes_filled(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_bytes_filled(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_len_bytes_1 = alloca i64
   store i64 0, ptr %v_len_bytes_1
@@ -3335,7 +3335,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_bytes_len(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_bytes_len(i64 %arg_0) nounwind {
 entry:
   %v_b_1 = alloca i64
   store i64 0, ptr %v_b_1
@@ -3364,7 +3364,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_bytes_get(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_bytes_get(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_b_1 = alloca i64
   store i64 0, ptr %v_b_1
@@ -3425,7 +3425,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_bytes_set(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_bytes_set(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_b_1 = alloca i64
   store i64 0, ptr %v_b_1
@@ -3499,7 +3499,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_bytes_push(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_bytes_push(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_b_1 = alloca i64
   store i64 0, ptr %v_b_1
@@ -3958,7 +3958,7 @@ bb_28:
   ret i64 %mv_166
 }
 
-define i64 @taut_fn_rt_bytes_append(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_bytes_append(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_b_1 = alloca i64
   store i64 0, ptr %v_b_1
@@ -4012,7 +4012,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_bytes_push_text(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_bytes_push_text(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_b_1 = alloca i64
   store i64 0, ptr %v_b_1
@@ -4066,7 +4066,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_bytes_append_range(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
+define internal i64 @taut_fn_rt_bytes_append_range(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
 entry:
   %v_dst_1 = alloca i64
   store i64 0, ptr %v_dst_1
@@ -4224,7 +4224,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_bytes_clear(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_bytes_clear(i64 %arg_0) nounwind {
 entry:
   %v_b_1 = alloca i64
   store i64 0, ptr %v_b_1
@@ -4291,7 +4291,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_bytes_read_u16_le(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_bytes_read_u16_le(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_b_1 = alloca i64
   store i64 0, ptr %v_b_1
@@ -4377,7 +4377,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_bytes_read_u16_be(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_bytes_read_u16_be(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_b_1 = alloca i64
   store i64 0, ptr %v_b_1
@@ -4463,7 +4463,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_bytes_read_u32_le(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_bytes_read_u32_le(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_b_1 = alloca i64
   store i64 0, ptr %v_b_1
@@ -4575,7 +4575,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_bytes_read_u32_be(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_bytes_read_u32_be(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_b_1 = alloca i64
   store i64 0, ptr %v_b_1
@@ -4687,7 +4687,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_bytes_read_u64_le(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_bytes_read_u64_le(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_b_1 = alloca i64
   store i64 0, ptr %v_b_1
@@ -4789,7 +4789,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_bytes_read_u64_be(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_bytes_read_u64_be(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_b_1 = alloca i64
   store i64 0, ptr %v_b_1
@@ -4889,7 +4889,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_bytes_write_u16_le(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_bytes_write_u16_le(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_b_1 = alloca i64
   store i64 0, ptr %v_b_1
@@ -4982,7 +4982,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_bytes_write_u16_be(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_bytes_write_u16_be(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_b_1 = alloca i64
   store i64 0, ptr %v_b_1
@@ -5075,7 +5075,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_bytes_write_u32_le(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_bytes_write_u32_le(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_b_1 = alloca i64
   store i64 0, ptr %v_b_1
@@ -5190,7 +5190,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_bytes_write_u32_be(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_bytes_write_u32_be(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_b_1 = alloca i64
   store i64 0, ptr %v_b_1
@@ -5305,7 +5305,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_bytes_write_u64_le(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_bytes_write_u64_le(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_b_1 = alloca i64
   store i64 0, ptr %v_b_1
@@ -5409,7 +5409,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_bytes_write_u64_be(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_bytes_write_u64_be(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_b_1 = alloca i64
   store i64 0, ptr %v_b_1
@@ -5514,7 +5514,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_bytes_push_u16_le(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_bytes_push_u16_le(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_b_1 = alloca i64
   store i64 0, ptr %v_b_1
@@ -5628,7 +5628,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_bytes_push_u16_be(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_bytes_push_u16_be(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_b_1 = alloca i64
   store i64 0, ptr %v_b_1
@@ -5742,7 +5742,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_bytes_push_u32_le(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_bytes_push_u32_le(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_b_1 = alloca i64
   store i64 0, ptr %v_b_1
@@ -5904,7 +5904,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_bytes_push_u32_be(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_bytes_push_u32_be(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_b_1 = alloca i64
   store i64 0, ptr %v_b_1
@@ -6066,7 +6066,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_bytes_push_u64_le(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_bytes_push_u64_le(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_b_1 = alloca i64
   store i64 0, ptr %v_b_1
@@ -6185,7 +6185,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_bytes_push_u64_be(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_bytes_push_u64_be(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_b_1 = alloca i64
   store i64 0, ptr %v_b_1
@@ -6336,7 +6336,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_bytes_slice(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_bytes_slice(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_owner_1 = alloca i64
   store i64 0, ptr %v_owner_1
@@ -6423,7 +6423,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_slice_len(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_slice_len(i64 %arg_0) nounwind {
 entry:
   %v_sl_1 = alloca i64
   store i64 0, ptr %v_sl_1
@@ -6453,7 +6453,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_slice_get(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_slice_get(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_sl_1 = alloca i64
   store i64 0, ptr %v_sl_1
@@ -6547,7 +6547,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_bytes_to_text(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_bytes_to_text(i64 %arg_0) nounwind {
 entry:
   %v_b_1 = alloca i64
   store i64 0, ptr %v_b_1
@@ -6584,7 +6584,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_bytes_slice_to_text(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_bytes_slice_to_text(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_b_1 = alloca i64
   store i64 0, ptr %v_b_1
@@ -6656,7 +6656,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_bytes_eq_range(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3, i64 %arg_4) nounwind {
+define internal i64 @taut_fn_rt_bytes_eq_range(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3, i64 %arg_4) nounwind {
 entry:
   %v_a_1 = alloca i64
   store i64 0, ptr %v_a_1
@@ -6797,7 +6797,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_bytes_eq_text_range(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
+define internal i64 @taut_fn_rt_bytes_eq_text_range(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
 entry:
   %v_b_1 = alloca i64
   store i64 0, ptr %v_b_1
@@ -6935,7 +6935,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_bytes_copy_range(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3, i64 %arg_4) nounwind {
+define internal i64 @taut_fn_rt_bytes_copy_range(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3, i64 %arg_4) nounwind {
 entry:
   %v_dst_1 = alloca i64
   store i64 0, ptr %v_dst_1
@@ -7072,7 +7072,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_text_to_bytes(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_text_to_bytes(i64 %arg_0) nounwind {
 entry:
   %v_s_1 = alloca i64
   store i64 0, ptr %v_s_1
@@ -7150,7 +7150,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_bytes_ptr(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_bytes_ptr(i64 %arg_0) nounwind {
 entry:
   %v_b_1 = alloca i64
   store i64 0, ptr %v_b_1
@@ -7176,7 +7176,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_gpu_gid_x() nounwind {
+define internal i64 @taut_fn_rt_gpu_gid_x() nounwind {
 entry:
   ret i64 0
 }
@@ -7187,7 +7187,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_gpu_gid_y() nounwind {
+define internal i64 @taut_fn_rt_gpu_gid_y() nounwind {
 entry:
   ret i64 0
 }
@@ -7198,7 +7198,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_gpu_gid_z() nounwind {
+define internal i64 @taut_fn_rt_gpu_gid_z() nounwind {
 entry:
   ret i64 0
 }
@@ -7209,7 +7209,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_gpu_lid_x() nounwind {
+define internal i64 @taut_fn_rt_gpu_lid_x() nounwind {
 entry:
   ret i64 0
 }
@@ -7220,7 +7220,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_gpu_lid_y() nounwind {
+define internal i64 @taut_fn_rt_gpu_lid_y() nounwind {
 entry:
   ret i64 0
 }
@@ -7231,7 +7231,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_gpu_lid_z() nounwind {
+define internal i64 @taut_fn_rt_gpu_lid_z() nounwind {
 entry:
   ret i64 0
 }
@@ -7242,7 +7242,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_gpu_wgid_x() nounwind {
+define internal i64 @taut_fn_rt_gpu_wgid_x() nounwind {
 entry:
   ret i64 0
 }
@@ -7253,7 +7253,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_gpu_wgid_y() nounwind {
+define internal i64 @taut_fn_rt_gpu_wgid_y() nounwind {
 entry:
   ret i64 0
 }
@@ -7264,7 +7264,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_gpu_wgid_z() nounwind {
+define internal i64 @taut_fn_rt_gpu_wgid_z() nounwind {
 entry:
   ret i64 0
 }
@@ -7275,7 +7275,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_gpu_lane_id() nounwind {
+define internal i64 @taut_fn_rt_gpu_lane_id() nounwind {
 entry:
   ret i64 0
 }
@@ -7286,7 +7286,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_gpu_sg_id() nounwind {
+define internal i64 @taut_fn_rt_gpu_sg_id() nounwind {
 entry:
   ret i64 0
 }
@@ -7297,7 +7297,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_gpu_simd_sum(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_gpu_simd_sum(i64 %arg_0) nounwind {
 entry:
   %v_x_1 = alloca i64
   store i64 0, ptr %v_x_1
@@ -7312,7 +7312,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_gpu_simd_max(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_gpu_simd_max(i64 %arg_0) nounwind {
 entry:
   %v_x_1 = alloca i64
   store i64 0, ptr %v_x_1
@@ -7327,7 +7327,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_gpu_mma_zero(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_gpu_mma_zero(i64 %arg_0) nounwind {
 entry:
   %v_s_1 = alloca i64
   store i64 0, ptr %v_s_1
@@ -7342,7 +7342,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_gpu_mma_load_a(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3, i64 %arg_4) nounwind {
+define internal i64 @taut_fn_rt_gpu_mma_load_a(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3, i64 %arg_4) nounwind {
 entry:
   %v_r_1 = alloca i64
   store i64 0, ptr %v_r_1
@@ -7373,7 +7373,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_gpu_mma_load_b(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3, i64 %arg_4) nounwind {
+define internal i64 @taut_fn_rt_gpu_mma_load_b(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3, i64 %arg_4) nounwind {
 entry:
   %v_r_1 = alloca i64
   store i64 0, ptr %v_r_1
@@ -7404,7 +7404,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_gpu_mma_load_c(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
+define internal i64 @taut_fn_rt_gpu_mma_load_c(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
 entry:
   %v_c_1 = alloca i64
   store i64 0, ptr %v_c_1
@@ -7431,7 +7431,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_gpu_mma_mad(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_gpu_mma_mad(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_c_1 = alloca i64
   store i64 0, ptr %v_c_1
@@ -7454,7 +7454,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_gpu_mma_store_sh(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
+define internal i64 @taut_fn_rt_gpu_mma_store_sh(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
 entry:
   %v_c_1 = alloca i64
   store i64 0, ptr %v_c_1
@@ -7481,7 +7481,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_gpu_simd_barrier() nounwind {
+define internal i64 @taut_fn_rt_gpu_simd_barrier() nounwind {
 entry:
   ret i64 0
 }
@@ -7492,7 +7492,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_gpu_u16_bits_to_f32(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_gpu_u16_bits_to_f32(i64 %arg_0) nounwind {
 entry:
   %v_u_1 = alloca i64
   store i64 0, ptr %v_u_1
@@ -7701,7 +7701,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_gpu_u16_bits_to_f16(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_gpu_u16_bits_to_f16(i64 %arg_0) nounwind {
 entry:
   %v_u_1 = alloca i64
   store i64 0, ptr %v_u_1
@@ -7717,7 +7717,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_gpu_u8_to_i8_f32(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_gpu_u8_to_i8_f32(i64 %arg_0) nounwind {
 entry:
   %v_b_1 = alloca i64
   store i64 0, ptr %v_b_1
@@ -7764,7 +7764,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_gpu_fma(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_gpu_fma(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_a_1 = alloca i64
   store i64 0, ptr %v_a_1
@@ -7825,7 +7825,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_gpu_barrier() nounwind {
+define internal i64 @taut_fn_rt_gpu_barrier() nounwind {
 entry:
   ret i64 0
 }
@@ -7836,7 +7836,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_gpu_shared_f32(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_gpu_shared_f32(i64 %arg_0) nounwind {
 entry:
   %v_n_1 = alloca i64
   store i64 0, ptr %v_n_1
@@ -7857,7 +7857,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_gpu_shared_f16(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_gpu_shared_f16(i64 %arg_0) nounwind {
 entry:
   %v_n_1 = alloca i64
   store i64 0, ptr %v_n_1
@@ -7878,7 +7878,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_gpu_shared_i32(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_gpu_shared_i32(i64 %arg_0) nounwind {
 entry:
   %v_n_1 = alloca i64
   store i64 0, ptr %v_n_1
@@ -7899,7 +7899,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_gpu_shared_u32(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_gpu_shared_u32(i64 %arg_0) nounwind {
 entry:
   %v_n_1 = alloca i64
   store i64 0, ptr %v_n_1
@@ -7920,7 +7920,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_gpu_target_has_subgroups() nounwind {
+define internal i64 @taut_fn_rt_gpu_target_has_subgroups() nounwind {
 entry:
   ret i64 0
 }
@@ -7931,7 +7931,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_gpu_target_has_f16() nounwind {
+define internal i64 @taut_fn_rt_gpu_target_has_f16() nounwind {
 entry:
   ret i64 0
 }
@@ -7942,7 +7942,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_gpu_target_is_wgsl() nounwind {
+define internal i64 @taut_fn_rt_gpu_target_is_wgsl() nounwind {
 entry:
   ret i64 0
 }
@@ -7953,7 +7953,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_list_push(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_list_push(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_ptr_1 = alloca i64
   store i64 0, ptr %v_ptr_1
@@ -8252,7 +8252,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_list_f32_filled(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_list_f32_filled(i64 %arg_0) nounwind {
 entry:
   %v_len_arg_1 = alloca i64
   store i64 0, ptr %v_len_arg_1
@@ -8335,7 +8335,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_list_filled(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_list_filled(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_len_arg_1 = alloca i64
   store i64 0, ptr %v_len_arg_1
@@ -8517,7 +8517,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_flat_list_filled(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_flat_list_filled(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_len_arg_1 = alloca i64
   store i64 0, ptr %v_len_arg_1
@@ -8662,7 +8662,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_flat_list_push(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_flat_list_push(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_ptr_1 = alloca i64
   store i64 0, ptr %v_ptr_1
@@ -9105,7 +9105,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_flat_pod_list_filled(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_flat_pod_list_filled(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_len_arg_1 = alloca i64
   store i64 0, ptr %v_len_arg_1
@@ -9279,7 +9279,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_flat_pod_list_push(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_flat_pod_list_push(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_ptr_1 = alloca i64
   store i64 0, ptr %v_ptr_1
@@ -9712,7 +9712,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_list_pop_shrink(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_list_pop_shrink(i64 %arg_0) nounwind {
 entry:
   %v_ptr_1 = alloca i64
   store i64 0, ptr %v_ptr_1
@@ -9856,7 +9856,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_list_clear(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_list_clear(i64 %arg_0) nounwind {
 entry:
   %v_ptr_1 = alloca i64
   store i64 0, ptr %v_ptr_1
@@ -10071,7 +10071,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_list_extend(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_list_extend(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_dst_1 = alloca i64
   store i64 0, ptr %v_dst_1
@@ -11267,7 +11267,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_list_slice(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_list_slice(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_ptr_1 = alloca i64
   store i64 0, ptr %v_ptr_1
@@ -11728,7 +11728,7 @@ bb_20:
   ret i64 %mv_69
 }
 
-define i64 @taut_fn_rt_rc_alloc(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_rc_alloc(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_tag_1 = alloca i64
   store i64 0, ptr %v_tag_1
@@ -11811,7 +11811,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_rc_alloc_overflow(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_rc_alloc_overflow(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_tag_1 = alloca i64
   store i64 0, ptr %v_tag_1
@@ -11890,7 +11890,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_rc_set_rc_mask(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_rc_set_rc_mask(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_ptr_1 = alloca i64
   store i64 0, ptr %v_ptr_1
@@ -11925,7 +11925,7 @@ entry:
   ret void
 }
 
-define i64 @taut_fn_rt_rc_get_field(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_rc_get_field(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_ptr_1 = alloca i64
   store i64 0, ptr %v_ptr_1
@@ -11984,7 +11984,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_rc_set_field(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_rc_set_field(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_ptr_1 = alloca i64
   store i64 0, ptr %v_ptr_1
@@ -12096,7 +12096,7 @@ entry:
   ret void
 }
 
-define i64 @taut_fn_rt_rc_set_field_raw(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_rc_set_field_raw(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_ptr_1 = alloca i64
   store i64 0, ptr %v_ptr_1
@@ -12159,7 +12159,7 @@ entry:
   ret void
 }
 
-define i64 @taut_fn_rt_rc_get_tag(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_rc_get_tag(i64 %arg_0) nounwind {
 entry:
   %v_ptr_1 = alloca i64
   store i64 0, ptr %v_ptr_1
@@ -12189,7 +12189,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_rc_get_len(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_rc_get_len(i64 %arg_0) nounwind {
 entry:
   %v_ptr_1 = alloca i64
   store i64 0, ptr %v_ptr_1
@@ -12218,7 +12218,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_text_new(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_text_new(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_data_ptr_1 = alloca i64
   store i64 0, ptr %v_data_ptr_1
@@ -12301,7 +12301,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_text_byte_len(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_text_byte_len(i64 %arg_0) nounwind {
 entry:
   %v_ptr_1 = alloca i64
   store i64 0, ptr %v_ptr_1
@@ -12330,7 +12330,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_text_eq(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_text_eq(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_a_1 = alloca i64
   store i64 0, ptr %v_a_1
@@ -12441,7 +12441,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_text_cmp(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_text_cmp(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_a_1 = alloca i64
   store i64 0, ptr %v_a_1
@@ -12595,7 +12595,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_cstruct_alloc(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_cstruct_alloc(i64 %arg_0) nounwind {
 entry:
   %v_byte_size_1 = alloca i64
   store i64 0, ptr %v_byte_size_1
@@ -12649,7 +12649,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_cstruct_alloc_aligned(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_cstruct_alloc_aligned(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_byte_size_1 = alloca i64
   store i64 0, ptr %v_byte_size_1
@@ -12769,7 +12769,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_cstruct_data_ptr(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_cstruct_data_ptr(i64 %arg_0) nounwind {
 entry:
   %v_obj_1 = alloca i64
   store i64 0, ptr %v_obj_1
@@ -12827,7 +12827,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_cell_new(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_cell_new(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_init_val_1 = alloca i64
   store i64 0, ptr %v_init_val_1
@@ -12887,7 +12887,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_cell_get(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_cell_get(i64 %arg_0) nounwind {
 entry:
   %v_cell_1 = alloca i64
   store i64 0, ptr %v_cell_1
@@ -12949,7 +12949,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_cell_set(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_cell_set(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_cell_1 = alloca i64
   store i64 0, ptr %v_cell_1
@@ -13044,7 +13044,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_list_data_ptr(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_list_data_ptr(i64 %arg_0) nounwind {
 entry:
   %v_xs_1 = alloca i64
   store i64 0, ptr %v_xs_1
@@ -13081,7 +13081,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_text_data_ptr(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_text_data_ptr(i64 %arg_0) nounwind {
 entry:
   %v_ptr_1 = alloca i64
   store i64 0, ptr %v_ptr_1
@@ -13114,7 +13114,7 @@ entry:
   ret ptr %out
 }
 
-define i64 @taut_fn_rt_obj_fields_ptr(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_obj_fields_ptr(i64 %arg_0) nounwind {
 entry:
   %v_ptr_1 = alloca i64
   store i64 0, ptr %v_ptr_1
@@ -13145,7 +13145,7 @@ entry:
   ret ptr %out
 }
 
-define i64 @taut_fn_rt_rc_cow_clone_slow(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_rc_cow_clone_slow(i64 %arg_0) nounwind {
 entry:
   %v_ptr_1 = alloca i64
   store i64 0, ptr %v_ptr_1
@@ -13986,7 +13986,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_rc_ensure_unique(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_rc_ensure_unique(i64 %arg_0) nounwind {
 entry:
   %v_ptr_1 = alloca i64
   store i64 0, ptr %v_ptr_1
@@ -14028,7 +14028,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_rc_drop_reuse(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
+define internal i64 @taut_fn_rt_rc_drop_reuse(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
 entry:
   %v_ptr_1 = alloca i64
   store i64 0, ptr %v_ptr_1
@@ -14205,7 +14205,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_rc_make_shared_children(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_rc_make_shared_children(i64 %arg_0) nounwind {
 entry:
   %v_ptr_1 = alloca i64
   store i64 0, ptr %v_ptr_1
@@ -14451,7 +14451,7 @@ entry:
   ret void
 }
 
-define i64 @taut_fn_rt_rc_make_shared(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_rc_make_shared(i64 %arg_0) nounwind {
 entry:
   %v_ptr_1 = alloca i64
   store i64 0, ptr %v_ptr_1
@@ -14561,7 +14561,7 @@ entry:
   ret void
 }
 
-define i64 @taut_fn_rt_rc_mark_shared(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_rc_mark_shared(i64 %arg_0) nounwind {
 entry:
   %v_ptr_1 = alloca i64
   store i64 0, ptr %v_ptr_1
@@ -14577,7 +14577,7 @@ entry:
   ret void
 }
 
-define i64 @taut_fn_rt_rc_can_realloc_abi(i64 %arg_0) alwaysinline nounwind {
+define internal i64 @taut_fn_rt_rc_can_realloc_abi(i64 %arg_0) alwaysinline nounwind {
 entry:
   %v_ptr_1 = alloca i64
   store i64 0, ptr %v_ptr_1
@@ -14629,7 +14629,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_rc_stat_reuse_abi() alwaysinline nounwind {
+define internal i64 @taut_fn_rt_rc_stat_reuse_abi() alwaysinline nounwind {
 entry:
   ret i64 0
 }
@@ -14640,7 +14640,7 @@ entry:
   ret void
 }
 
-define i64 @taut_fn_rt_rc_stat_cow_abi() nounwind {
+define internal i64 @taut_fn_rt_rc_stat_cow_abi() nounwind {
 entry:
   %mv_3 = call i64 @taut_fn_rt_cow_record_abi(i64 0, i64 0, i64 0)
   ret i64 0
@@ -14652,7 +14652,7 @@ entry:
   ret void
 }
 
-define i64 @taut_fn_rt_no_cow_enter(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_no_cow_enter(i64 %arg_0) nounwind {
 entry:
   %v_fn_name_cstr_1 = alloca i64
   store i64 0, ptr %v_fn_name_cstr_1
@@ -14673,7 +14673,7 @@ entry:
   ret void
 }
 
-define i64 @taut_fn_rt_no_cow_exit() nounwind {
+define internal i64 @taut_fn_rt_no_cow_exit() nounwind {
 entry:
   %v_d_1 = alloca i64
   store i64 0, ptr %v_d_1
@@ -14692,7 +14692,7 @@ entry:
   ret void
 }
 
-define i64 @taut_fn_rt_cow_count() cold minsize optsize nounwind {
+define internal i64 @taut_fn_rt_cow_count() cold minsize optsize nounwind {
 entry:
   %mv_0 = ptrtoint ptr @taut_static_g_cow_count to i64
   %t1 = inttoptr i64 %mv_0 to ptr
@@ -14706,7 +14706,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_reset_cow_count() nounwind {
+define internal i64 @taut_fn_rt_reset_cow_count() nounwind {
 entry:
   %mv_0 = ptrtoint ptr @taut_static_g_cow_count to i64
   %t1 = inttoptr i64 %mv_0 to ptr
@@ -15027,7 +15027,7 @@ bb_9:
   ret i64 0
 }
 
-define i64 @taut_fn_rt_cow_record_abi(i64 %arg_0, i64 %arg_1, i64 %arg_2) cold minsize optsize nounwind {
+define internal i64 @taut_fn_rt_cow_record_abi(i64 %arg_0, i64 %arg_1, i64 %arg_2) cold minsize optsize nounwind {
 entry:
   %v_tag_1 = alloca i64
   store i64 0, ptr %v_tag_1
@@ -15964,7 +15964,7 @@ bb_60:
   br label %bb_57
 }
 
-define i64 @taut_fn_rt_rc_freeze_immortal(i64 %arg_0) cold minsize optsize nounwind {
+define internal i64 @taut_fn_rt_rc_freeze_immortal(i64 %arg_0) cold minsize optsize nounwind {
 entry:
   %v_ptr_1 = alloca i64
   store i64 0, ptr %v_ptr_1
@@ -16057,7 +16057,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_rc_is_immortal(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_rc_is_immortal(i64 %arg_0) nounwind {
 entry:
   %v_ptr_1 = alloca i64
   store i64 0, ptr %v_ptr_1
@@ -16102,7 +16102,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_rc_immortal_count() nounwind {
+define internal i64 @taut_fn_rt_rc_immortal_count() nounwind {
 entry:
   %mv_0 = ptrtoint ptr @taut_static_g_immortal_count to i64
   %t1 = inttoptr i64 %mv_0 to ptr
@@ -16116,7 +16116,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_rc_take_slot(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_rc_take_slot(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_parent_1 = alloca i64
   store i64 0, ptr %v_parent_1
@@ -16236,7 +16236,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_arena_enter() nounwind {
+define internal i64 @taut_fn_rt_arena_enter() nounwind {
 entry:
   %v_idx_1 = alloca i64
   store i64 0, ptr %v_idx_1
@@ -16306,7 +16306,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_arena_exit(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_arena_exit(i64 %arg_0) nounwind {
 entry:
   %v_mark_1 = alloca i64
   store i64 0, ptr %v_mark_1
@@ -16488,7 +16488,7 @@ entry:
   ret void
 }
 
-define i64 @taut_fn_rt_alloc_scope_prepare(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_alloc_scope_prepare(i64 %arg_0) nounwind {
 entry:
   %v_cap_bytes_1 = alloca i64
   store i64 0, ptr %v_cap_bytes_1
@@ -16679,7 +16679,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_alloc_scope_commit() nounwind {
+define internal i64 @taut_fn_rt_alloc_scope_commit() nounwind {
 entry:
   %v_st_1 = alloca i64
   store i64 0, ptr %v_st_1
@@ -16715,7 +16715,7 @@ entry:
   ret void
 }
 
-define i64 @taut_fn_rt_alloc_scope_enter(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_alloc_scope_enter(i64 %arg_0) nounwind {
 entry:
   %v_cap_bytes_1 = alloca i64
   store i64 0, ptr %v_cap_bytes_1
@@ -16746,7 +16746,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_alloc_scope_exit(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_alloc_scope_exit(i64 %arg_0) nounwind {
 entry:
   %v_mark_1 = alloca i64
   store i64 0, ptr %v_mark_1
@@ -16762,7 +16762,7 @@ entry:
   ret void
 }
 
-define i64 @taut_fn_rt_alloc_scope_used() nounwind {
+define internal i64 @taut_fn_rt_alloc_scope_used() nounwind {
 entry:
   %v_depth_1 = alloca i64
   store i64 0, ptr %v_depth_1
@@ -16929,7 +16929,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_alloc_scope_active() nounwind {
+define internal i64 @taut_fn_rt_alloc_scope_active() nounwind {
 entry:
   %v_st_1 = alloca i64
   store i64 0, ptr %v_st_1
@@ -16957,7 +16957,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_drop_wl_push_slow_abi(i64 %arg_0, i64 %arg_1) cold minsize optsize nounwind {
+define internal i64 @taut_fn_rt_drop_wl_push_slow_abi(i64 %arg_0, i64 %arg_1) cold minsize optsize nounwind {
 entry:
   %v_wl_ptr_1 = alloca i64
   store i64 0, ptr %v_wl_ptr_1
@@ -17139,7 +17139,7 @@ entry:
   ret void
 }
 
-define i64 @taut_fn_rt_rc_register_drop(i64 %arg_0, i64 %arg_1, i64 %arg_2) cold minsize optsize nounwind {
+define internal i64 @taut_fn_rt_rc_register_drop(i64 %arg_0, i64 %arg_1, i64 %arg_2) cold minsize optsize nounwind {
 entry:
   %v_tag_1 = alloca i64
   store i64 0, ptr %v_tag_1
@@ -17332,7 +17332,7 @@ entry:
   ret void
 }
 
-define i64 @taut_fn_rt_rc_lookup_drop_abi(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_rc_lookup_drop_abi(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_tag_1 = alloca i64
   store i64 0, ptr %v_tag_1
@@ -17451,7 +17451,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_abort_abi() nounwind {
+define internal i64 @taut_fn_rt_abort_abi() nounwind {
 entry:
   call void @abort()
   %mv_0 = add i64 0, 0
@@ -17464,7 +17464,7 @@ entry:
   ret void
 }
 
-define i64 @taut_fn_rt_rc_inc_n_abi(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_rc_inc_n_abi(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_ptr_1 = alloca i64
   store i64 0, ptr %v_ptr_1
@@ -18329,7 +18329,7 @@ entry:
   ret i64 %mv_6
 }
 
-define i64 @taut_fn_rt_f64_to_f16(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_f64_to_f16(i64 %arg_0) nounwind {
 entry:
   %v_bits_1 = alloca i64
   store i64 0, ptr %v_bits_1
@@ -18359,7 +18359,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_f16_to_f64(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_f16_to_f64(i64 %arg_0) nounwind {
 entry:
   %v_bits_1 = alloca i64
   store i64 0, ptr %v_bits_1
@@ -18392,7 +18392,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_f64_to_bf16(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_f64_to_bf16(i64 %arg_0) nounwind {
 entry:
   %v_bits_1 = alloca i64
   store i64 0, ptr %v_bits_1
@@ -18422,7 +18422,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_bf16_to_f64(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_bf16_to_f64(i64 %arg_0) nounwind {
 entry:
   %v_bits_1 = alloca i64
   store i64 0, ptr %v_bits_1
@@ -18455,7 +18455,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_f32x4_new(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
+define internal i64 @taut_fn_rt_simd_f32x4_new(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
 entry:
   %v_a_1 = alloca i64
   store i64 0, ptr %v_a_1
@@ -18532,7 +18532,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_f32x4_splat(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_simd_f32x4_splat(i64 %arg_0) nounwind {
 entry:
   %v_v_1 = alloca i64
   store i64 0, ptr %v_v_1
@@ -18551,7 +18551,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_f32x4_lane(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_simd_f32x4_lane(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_vec_1 = alloca i64
   store i64 0, ptr %v_vec_1
@@ -18606,7 +18606,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_f32x4_binop(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_simd_f32x4_binop(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_a_1 = alloca i64
   store i64 0, ptr %v_a_1
@@ -18766,7 +18766,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_f32x4_fma(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_simd_f32x4_fma(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_a_1 = alloca i64
   store i64 0, ptr %v_a_1
@@ -18884,7 +18884,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_f32x4_reduce_sum(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_simd_f32x4_reduce_sum(i64 %arg_0) nounwind {
 entry:
   %v_v_1 = alloca i64
   store i64 0, ptr %v_v_1
@@ -18981,7 +18981,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_f32x4_dot(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_simd_f32x4_dot(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_a_1 = alloca i64
   store i64 0, ptr %v_a_1
@@ -19073,7 +19073,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_f32x4_load(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_simd_f32x4_load(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_xs_1 = alloca i64
   store i64 0, ptr %v_xs_1
@@ -19252,7 +19252,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_f32x4_select(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_simd_f32x4_select(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_mask_1 = alloca i64
   store i64 0, ptr %v_mask_1
@@ -19358,7 +19358,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_f64x4_new(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
+define internal i64 @taut_fn_rt_simd_f64x4_new(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
 entry:
   %v_a_1 = alloca i64
   store i64 0, ptr %v_a_1
@@ -19423,7 +19423,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_f64x4_splat(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_simd_f64x4_splat(i64 %arg_0) nounwind {
 entry:
   %v_v_1 = alloca i64
   store i64 0, ptr %v_v_1
@@ -19442,7 +19442,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_f64x4_lane(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_simd_f64x4_lane(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_vec_1 = alloca i64
   store i64 0, ptr %v_vec_1
@@ -19495,7 +19495,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_f64x4_binop(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_simd_f64x4_binop(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_a_1 = alloca i64
   store i64 0, ptr %v_a_1
@@ -19637,7 +19637,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_f64x4_fma(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_simd_f64x4_fma(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_a_1 = alloca i64
   store i64 0, ptr %v_a_1
@@ -19744,7 +19744,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_f64x4_reduce_sum(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_simd_f64x4_reduce_sum(i64 %arg_0) nounwind {
 entry:
   %v_v_1 = alloca i64
   store i64 0, ptr %v_v_1
@@ -19824,7 +19824,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_f64x4_dot(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_simd_f64x4_dot(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_a_1 = alloca i64
   store i64 0, ptr %v_a_1
@@ -19960,7 +19960,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_f64x4_load(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_simd_f64x4_load(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_xs_1 = alloca i64
   store i64 0, ptr %v_xs_1
@@ -20076,7 +20076,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_f64x4_select(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_simd_f64x4_select(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_mask_1 = alloca i64
   store i64 0, ptr %v_mask_1
@@ -20178,7 +20178,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_i32x4_new(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
+define internal i64 @taut_fn_rt_simd_i32x4_new(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
 entry:
   %v_a_1 = alloca i64
   store i64 0, ptr %v_a_1
@@ -20206,7 +20206,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_i32x4_splat(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_simd_i32x4_splat(i64 %arg_0) nounwind {
 entry:
   %v_v_1 = alloca i64
   store i64 0, ptr %v_v_1
@@ -20225,7 +20225,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_i32x4_lane(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_simd_i32x4_lane(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_vec_1 = alloca i64
   store i64 0, ptr %v_vec_1
@@ -20280,7 +20280,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_i32x4_binop(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_simd_i32x4_binop(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_a_1 = alloca i64
   store i64 0, ptr %v_a_1
@@ -20396,7 +20396,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_i32x4_reduce_sum(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_simd_i32x4_reduce_sum(i64 %arg_0) nounwind {
 entry:
   %v_v_1 = alloca i64
   store i64 0, ptr %v_v_1
@@ -20477,7 +20477,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_i64x4_new(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
+define internal i64 @taut_fn_rt_simd_i64x4_new(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
 entry:
   %v_a_1 = alloca i64
   store i64 0, ptr %v_a_1
@@ -20505,7 +20505,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_i64x4_splat(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_simd_i64x4_splat(i64 %arg_0) nounwind {
 entry:
   %v_v_1 = alloca i64
   store i64 0, ptr %v_v_1
@@ -20524,7 +20524,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_i64x4_lane(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_simd_i64x4_lane(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_vec_1 = alloca i64
   store i64 0, ptr %v_vec_1
@@ -20544,7 +20544,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_i64x4_binop(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_simd_i64x4_binop(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_a_1 = alloca i64
   store i64 0, ptr %v_a_1
@@ -20653,7 +20653,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_i64x4_reduce_sum(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_simd_i64x4_reduce_sum(i64 %arg_0) nounwind {
 entry:
   %v_v_1 = alloca i64
   store i64 0, ptr %v_v_1
@@ -20719,7 +20719,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_u8x16_splat(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_simd_u8x16_splat(i64 %arg_0) nounwind {
 entry:
   %v_v_1 = alloca i64
   store i64 0, ptr %v_v_1
@@ -20760,7 +20760,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_u8x16_lane(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_simd_u8x16_lane(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_vec_1 = alloca i64
   store i64 0, ptr %v_vec_1
@@ -20814,7 +20814,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_u8x16_set_lane(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_simd_u8x16_set_lane(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_vec_1 = alloca i64
   store i64 0, ptr %v_vec_1
@@ -20880,7 +20880,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_u8x16_binop(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_simd_u8x16_binop(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_a_1 = alloca i64
   store i64 0, ptr %v_a_1
@@ -20998,7 +20998,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_u8x16_reduce_sum(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_simd_u8x16_reduce_sum(i64 %arg_0) nounwind {
 entry:
   %v_v_1 = alloca i64
   store i64 0, ptr %v_v_1
@@ -21054,7 +21054,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_bytes_cmpeq_mask16(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_simd_bytes_cmpeq_mask16(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_buf_1 = alloca i64
   store i64 0, ptr %v_buf_1
@@ -21190,7 +21190,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_bytes_cmplt_mask16(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_simd_bytes_cmplt_mask16(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_buf_1 = alloca i64
   store i64 0, ptr %v_buf_1
@@ -21326,7 +21326,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_bytes_cmpgt_mask16(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_simd_bytes_cmpgt_mask16(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_buf_1 = alloca i64
   store i64 0, ptr %v_buf_1
@@ -21462,7 +21462,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_u8x16_load_bytes(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_simd_u8x16_load_bytes(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_buf_1 = alloca i64
   store i64 0, ptr %v_buf_1
@@ -21579,7 +21579,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_u8x16_cmpeq_mask(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_simd_u8x16_cmpeq_mask(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_v_1 = alloca i64
   store i64 0, ptr %v_v_1
@@ -21658,7 +21658,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_u8x16_cmpeq_vec_mask(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_simd_u8x16_cmpeq_vec_mask(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_a_1 = alloca i64
   store i64 0, ptr %v_a_1
@@ -21756,7 +21756,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_u8x16_cmplt_mask(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_simd_u8x16_cmplt_mask(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_v_1 = alloca i64
   store i64 0, ptr %v_v_1
@@ -21835,7 +21835,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_u8x16_shuffle(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_simd_u8x16_shuffle(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_table_1 = alloca i64
   store i64 0, ptr %v_table_1
@@ -21958,7 +21958,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_f32x8_splat(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_simd_f32x8_splat(i64 %arg_0) nounwind {
 entry:
   %v_v_1 = alloca i64
   store i64 0, ptr %v_v_1
@@ -22021,7 +22021,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_f32x8_from_halves(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_simd_f32x8_from_halves(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_lo_1 = alloca i64
   store i64 0, ptr %v_lo_1
@@ -22076,7 +22076,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_f32x8_load(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_simd_f32x8_load(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_xs_1 = alloca i64
   store i64 0, ptr %v_xs_1
@@ -22252,7 +22252,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_f32x8_lane(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_simd_f32x8_lane(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_vec_1 = alloca i64
   store i64 0, ptr %v_vec_1
@@ -22307,7 +22307,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_f32x8_binop(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_simd_f32x8_binop(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_a_1 = alloca i64
   store i64 0, ptr %v_a_1
@@ -22467,7 +22467,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_f32x8_fma(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_simd_f32x8_fma(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_a_1 = alloca i64
   store i64 0, ptr %v_a_1
@@ -22585,7 +22585,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_f32x8_reduce_sum(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_simd_f32x8_reduce_sum(i64 %arg_0) nounwind {
 entry:
   %v_v_1 = alloca i64
   store i64 0, ptr %v_v_1
@@ -22661,7 +22661,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_f32x8_dot(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_simd_f32x8_dot(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_a_1 = alloca i64
   store i64 0, ptr %v_a_1
@@ -22753,7 +22753,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_simd_f32x8_select(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_simd_f32x8_select(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_mask_1 = alloca i64
   store i64 0, ptr %v_mask_1
@@ -22859,7 +22859,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_atomic_new(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_atomic_new(i64 %arg_0) nounwind {
 entry:
   %v_init_val_1 = alloca i64
   store i64 0, ptr %v_init_val_1
@@ -22897,7 +22897,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_atomic_load(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_atomic_load(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_a_raw_1 = alloca i64
   store i64 0, ptr %v_a_raw_1
@@ -22963,7 +22963,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_atomic_store(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_atomic_store(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_a_raw_1 = alloca i64
   store i64 0, ptr %v_a_raw_1
@@ -23040,7 +23040,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_atomic_fetch_add(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_atomic_fetch_add(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_a_raw_1 = alloca i64
   store i64 0, ptr %v_a_raw_1
@@ -23120,7 +23120,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_atomic_fetch_sub(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_atomic_fetch_sub(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_a_raw_1 = alloca i64
   store i64 0, ptr %v_a_raw_1
@@ -23200,7 +23200,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_atomic_cas(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
+define internal i64 @taut_fn_rt_atomic_cas(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
 entry:
   %v_a_raw_1 = alloca i64
   store i64 0, ptr %v_a_raw_1
@@ -23310,7 +23310,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_atomic_swap(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_atomic_swap(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_a_raw_1 = alloca i64
   store i64 0, ptr %v_a_raw_1
@@ -23390,7 +23390,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_atomic_mem_fence(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_atomic_mem_fence(i64 %arg_0) nounwind {
 entry:
   %v_ord_1 = alloca i64
   store i64 0, ptr %v_ord_1
@@ -23430,7 +23430,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_int_to_float(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_int_to_float(i64 %arg_0) nounwind {
 entry:
   %v_v_1 = alloca i64
   store i64 0, ptr %v_v_1
@@ -23448,7 +23448,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_float_to_int(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_float_to_int(i64 %arg_0) nounwind {
 entry:
   %v_bits_1 = alloca i64
   store i64 0, ptr %v_bits_1
@@ -23467,7 +23467,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_float_is_nan(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_float_is_nan(i64 %arg_0) nounwind {
 entry:
   %v_bits_1 = alloca i64
   store i64 0, ptr %v_bits_1
@@ -23503,7 +23503,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_float_is_finite(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_float_is_finite(i64 %arg_0) nounwind {
 entry:
   %v_bits_1 = alloca i64
   store i64 0, ptr %v_bits_1
@@ -23529,7 +23529,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_float_bits(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_float_bits(i64 %arg_0) nounwind {
 entry:
   %v_bits_1 = alloca i64
   store i64 0, ptr %v_bits_1
@@ -23733,7 +23733,7 @@ entry:
   ret i64 %mv_10
 }
 
-define i64 @taut_fn_rt_int_to_text(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_int_to_text(i64 %arg_0) nounwind {
 entry:
   %v_n_1 = alloca i64
   store i64 0, ptr %v_n_1
@@ -24011,7 +24011,7 @@ bb_28:
   ret i64 %mv_144
 }
 
-define i64 @taut_fn_rt_int_fmt_radix(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
+define internal i64 @taut_fn_rt_int_fmt_radix(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
 entry:
   %v_n_1 = alloca i64
   store i64 0, ptr %v_n_1
@@ -24586,7 +24586,7 @@ bb_52:
   br label %bb_49
 }
 
-define i64 @taut_fn_rt_float_fmt_fixed(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_float_fmt_fixed(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_bits_1 = alloca i64
   store i64 0, ptr %v_bits_1
@@ -24671,7 +24671,7 @@ bb_5:
   br label %bb_6
 }
 
-define i64 @taut_fn_rt_parse_float(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_parse_float(i64 %arg_0) nounwind {
 entry:
   %v_s_1 = alloca i64
   store i64 0, ptr %v_s_1
@@ -24802,7 +24802,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_parse_f32(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_parse_f32(i64 %arg_0) nounwind {
 entry:
   %v_s_1 = alloca i64
   store i64 0, ptr %v_s_1
@@ -25942,7 +25942,7 @@ entry:
   ret i64 %mv_7
 }
 
-define i64 @taut_fn_rt_float_to_text(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_float_to_text(i64 %arg_0) nounwind {
 entry:
   %v_bits_1 = alloca i64
   store i64 0, ptr %v_bits_1
@@ -25985,7 +25985,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_f32_to_text(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_f32_to_text(i64 %arg_0) nounwind {
 entry:
   %v_bits_1 = alloca i64
   store i64 0, ptr %v_bits_1
@@ -27459,7 +27459,7 @@ bb_3:
   ret i64 %mv_17
 }
 
-define i64 @taut_fn_rt_weak_invalidate_target(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_weak_invalidate_target(i64 %arg_0) nounwind {
 entry:
   %v_target_raw_1 = alloca i64
   store i64 0, ptr %v_target_raw_1
@@ -27598,7 +27598,7 @@ entry:
   ret void
 }
 
-define i64 @taut_fn_rt_weak_release_cb(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_weak_release_cb(i64 %arg_0) nounwind {
 entry:
   %v_cb_raw_1 = alloca i64
   store i64 0, ptr %v_cb_raw_1
@@ -27764,7 +27764,7 @@ entry:
   ret void
 }
 
-define i64 @taut_fn_rt_weak_retain_cb(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_weak_retain_cb(i64 %arg_0) nounwind {
 entry:
   %v_cb_raw_1 = alloca i64
   store i64 0, ptr %v_cb_raw_1
@@ -27804,7 +27804,7 @@ entry:
   ret void
 }
 
-define i64 @taut_fn_rt_weak_new(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_weak_new(i64 %arg_0) nounwind {
 entry:
   %v_target_raw_1 = alloca i64
   store i64 0, ptr %v_target_raw_1
@@ -27972,7 +27972,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_weak_upgrade(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_weak_upgrade(i64 %arg_0) nounwind {
 entry:
   %v_weak_raw_1 = alloca i64
   store i64 0, ptr %v_weak_raw_1
@@ -28078,7 +28078,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_weak_is_alive(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_weak_is_alive(i64 %arg_0) nounwind {
 entry:
   %v_weak_raw_1 = alloca i64
   store i64 0, ptr %v_weak_raw_1

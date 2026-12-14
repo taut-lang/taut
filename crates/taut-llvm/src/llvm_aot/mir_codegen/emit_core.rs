@@ -108,6 +108,7 @@ pub(super) fn emit_fn_impl(
         env.enum_variants,
         env.fn_metas,
         env.extern_fns,
+        env.dyn_interfaces,
         env.vtable_ifaces,
     );
     let opt = MirOptPlan::analyze(
@@ -135,6 +136,7 @@ pub(super) fn emit_fn_impl(
         env.fn_metas,
         env.pure_scalar_fns,
         env.extern_fns,
+        env.stack_promotable_vars,
     );
 
     let is_naked = taut_syntax::has_codegen_naked_attr(&f.attrs);
@@ -564,7 +566,6 @@ pub(super) fn emit_fn_impl(
         let link = if (f.name == "main" && !emitter.env.lib_export_mode)
             || f.is_test
             || is_user_pub_method
-            || extract_export_name(&f.attrs, &f.name).is_some()
             || taut_syntax::has_codegen_used_attr(&f.attrs)
         {
             ""

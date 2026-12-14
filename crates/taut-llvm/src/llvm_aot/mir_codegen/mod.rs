@@ -67,6 +67,7 @@ pub(super) struct MirCodegenEnv<'a> {
     pub(super) opt_unboxed_fns: &'a BTreeSet<String>,
     pub(super) opt_unboxed_methods: &'a BTreeMap<String, opt_abi::OptUnboxedMethodKind>,
     pub(super) drop_tags: &'a BTreeSet<i64>,
+    pub(super) stack_promotable_vars: Option<&'a BTreeSet<String>>,
     pub(super) has_drops: bool,
     pub(super) source_files: &'a [String],
     pub(super) c_abi_arch: CAbiArch,
@@ -914,6 +915,132 @@ pub fn main() Int {
                     && stdout.contains("main() => 201")
                     && stdout.contains("live_objects=0"),
                 "unexpected wave2 AOT output: status={:?}\nstdout={}\nstderr={}",
+                out.status,
+                stdout,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+
+    #[test]
+    fn mir_llvm_float16_and_bfloat16_arith_cmp_neg_and_casts_zero_leaks() {
+        let src = r#"
+pub fn f16_ops() Int {
+    let xs List[Float16] = [1.5 as Float16, 6.5 as Float16, 2.0 as Float16]
+    let s Float16 = xs[0] + xs[1]
+    let neg Float16 = -xs[2]
+    let prod Float16 = (s + neg) * (3.0 as Float16)
+    let cmp_ok = if xs[0] < xs[1] && s == (8.0 as Float16) { 1 } else { 0 }
+    let as_f32 Float32 = s as Float32
+    let as_f64 Float = prod as Float
+    (as_f32 as Int) + (as_f64 as Int) + (s as Int) + cmp_ok
+}
+
+pub fn bf16_ops() Int {
+    let ys List[BFloat16] = [2.0 as BFloat16, 10.0 as BFloat16]
+    let sum BFloat16 = ys[0] + ys[1]
+    let neg BFloat16 = -ys[0]
+    let f32v Float32 = (sum + neg) as Float32
+    (f32v as Int) + (sum as Int)
+}
+
+pub fn main() Int {
+    // f16_ops: 8 + 18 + 8 + 1 = 35; bf16_ops: 10 + 12 = 22 => 57
+    f16_ops() + bf16_ops()
+}
+"#;
+        let prog = taut_syntax::parse(src).expect("parse f16/bf16 test");
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+        let mut opts = BuildOptions {
+            opt_level: "O2".into(),
+            ..Default::default()
+        };
+        opts.apply_verified_mir(&rep.mir);
+        if has_clang() {
+            let bin = std::env::temp_dir().join(format!(
+                "taut_mir_f16_bf16_{}",
+                std::process::id()
+            ));
+            let (_art, out) = compile_and_run_for_test(&prog, &bin, &opts)
+                .expect("AOT compile & run f16/bf16 test");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success()
+                    && stdout.contains("main() => 57")
+                    && stdout.contains("live_objects=0"),
+                "unexpected f16/bf16 AOT output: status={:?}\nstdout={}\nstderr={}",
+                out.status,
+                stdout,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+
+    #[test]
+    fn mir_llvm_loop_body_raii_drop_timing_before_exit_zero_leaks() {
+        let src = r#"
+@static_global
+var DROPS Int = 0
+
+pub record Token {
+    id Int
+}
+
+trait Drop {
+    fn drop(inout self)
+}
+
+impl Drop for Token {
+    pub fn drop(inout self) {
+        unsafe { DROPS = DROPS + 1 }
+    }
+}
+
+fn wrap_ok(n Int) Result[Int, Int] {
+    Ok(n + 1)
+}
+
+pub fn main() Int {
+    var i = 0
+    while i < 25 {
+        let a = Token { id = i }
+        let b = Token { id = a.id + 100 }
+        let v = match wrap_ok(b.id) {
+            Ok(x) => x
+            Err(_) => { return 999 }
+        }
+        assert v == i + 101
+        i += 1
+    }
+    // Both `a` and `b` MUST have dropped on every iteration BEFORE loop exit (`25 * 2 == 50`),
+    // never deferred to function return due to loop-backedge reachability!
+    let final_drops = unsafe { DROPS }
+    assert final_drops == 50
+    final_drops
+}
+"#;
+        let prog = taut_syntax::parse(src).expect("parse loop RAII drop timing test");
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+        let mut opts = BuildOptions {
+            opt_level: "O2".into(),
+            ..Default::default()
+        };
+        opts.apply_verified_mir(&rep.mir);
+        if has_clang() {
+            let bin = std::env::temp_dir().join(format!(
+                "taut_mir_loop_raii_drop_{}",
+                std::process::id()
+            ));
+            let (_art, out) = compile_and_run_for_test(&prog, &bin, &opts)
+                .expect("AOT compile & run loop RAII drop test");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success()
+                    && stdout.contains("main() => 50")
+                    && stdout.contains("live_objects=0"),
+                "unexpected loop RAII drop output: status={:?}\nstdout={}\nstderr={}",
                 out.status,
                 stdout,
                 String::from_utf8_lossy(&out.stderr)

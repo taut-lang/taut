@@ -17,6 +17,7 @@ pub(super) fn compute_stack_promoted_and_immortal_slots(
     opt: &MirOptPlan,
     records: &BTreeMap<String, LlvmRecordLayout>,
     pure_scalar_fns: &BTreeSet<String>,
+    stack_promotable_vars: Option<&BTreeSet<String>>,
     addr_taken_slots: &BTreeSet<String>,
     slot_ownership: &mut BTreeMap<String, SlotOwnership>,
     val_ownership: &mut BTreeMap<MirVal, ValOwnership>,
@@ -34,6 +35,14 @@ pub(super) fn compute_stack_promoted_and_immortal_slots(
             }
             for b in &lp.loop_blocks {
                 loop_block_ids.insert(b.0);
+            }
+        }
+        let mut stored_to_slots: BTreeMap<MirVal, Vec<String>> = BTreeMap::new();
+        for &bi in reachable {
+            for inst in &mfn.blocks[bi].insts {
+                if let MirInst::StoreLocal { name, val } = inst {
+                    stored_to_slots.entry(*val).or_default().push(name.clone());
+                }
             }
         }
         let mut stack_candidates: BTreeSet<MirVal> = BTreeSet::new();
@@ -74,7 +83,12 @@ pub(super) fn compute_stack_promoted_and_immortal_slots(
                         fields,
                         ..
                     } => {
-                        if !in_loop
+                        let loop_safe_verified = stack_promotable_vars.is_some_and(|sp| {
+                            stored_to_slots.get(dst).is_some_and(|slots| {
+                                !slots.is_empty() && slots.iter().all(|s| sp.contains(s))
+                            })
+                        });
+                        if (!in_loop || loop_safe_verified)
                             && !opt.is_elided_heap_val(*dst)
                             && !fields.is_empty()
                             && fields.len() <= 8
@@ -238,6 +252,7 @@ pub(super) fn compute_stack_promoted_and_immortal_slots(
 pub(super) fn compute_slot_move_outs_and_frontier_drops(
     mfn: &MirFunction,
     reachable: &[usize],
+    id_to_bb: &BTreeMap<u32, usize>,
     types: &MirFnTypeTable,
     slot_ownership: &BTreeMap<String, SlotOwnership>,
     val_ownership: &BTreeMap<MirVal, ValOwnership>,
@@ -431,11 +446,12 @@ pub(super) fn compute_slot_move_outs_and_frontier_drops(
                                             uii.is_none_or(|k| k >= ii)
                                         } else {
                                             // If `ov` was defined in a different block `ov_bb` (e.g.
-                                            // a loop condition `while len(xs) < n`), any use of `ov`
-                                            // inside `ov_bb` itself happened BEFORE entering `bid` (and
-                                            // on any backedge `ov` is freshly redefined in `ov_bb`)!
+                                            // a loop condition `while len(xs) < n`), any path that
+                                            // re-enters `ov_bb` freshly redefines `ov`.
                                             ubb != ov_bb
-                                                && reach_from_bid.is_some_and(|rs| rs.contains(&ubb))
+                                                && super::rc::can_reach_avoiding(
+                                                    bid, ubb, ov_bb, mfn, id_to_bb,
+                                                )
                                         }
                                     })
                                 })
@@ -537,22 +553,33 @@ pub(super) fn compute_slot_move_outs_and_frontier_drops(
                 .get(&v)
                 .map(|us| us.iter().map(|&(ubb, _)| ubb).collect())
                 .unwrap_or_default();
-            let is_live_at_entry = |bid: u32| -> bool {
-                if bid == def_bb || v_use_bbs.contains(&bid) {
-                    return true;
+            // Backward BFS from `v_use_bbs \ {def_bb}` stopping before `def_bb` computes exact
+            // SSA live-in blocks without crossing loop backedges back into `def_bb`.
+            let mut live_in: BTreeSet<u32> = BTreeSet::new();
+            let mut work: Vec<u32> = v_use_bbs
+                .iter()
+                .copied()
+                .filter(|&u| u != def_bb)
+                .collect();
+            while let Some(cur) = work.pop() {
+                if live_in.insert(cur)
+                    && let Some(ps) = preds_by_bb.get(&cur)
+                {
+                    for &p in ps {
+                        if p != def_bb && !live_in.contains(&p) {
+                            work.push(p);
+                        }
+                    }
                 }
-                can_reach
-                    .get(&bid)
-                    .is_some_and(|rs| v_use_bbs.iter().any(|u| rs.contains(u)))
-            };
+            }
             for &bi in reachable {
                 let bid = mfn.blocks[bi].id.0;
-                if is_live_at_entry(bid) {
+                if bid == def_bb || live_in.contains(&bid) {
                     continue;
                 }
                 let has_live_pred = preds_by_bb
                     .get(&bid)
-                    .is_some_and(|ps| ps.iter().any(|&p| is_live_at_entry(p)));
+                    .is_some_and(|ps| ps.iter().any(|&p| p == def_bb || live_in.contains(&p)));
                 if has_live_pred {
                     spilled_frontier_drops
                         .entry(bid)

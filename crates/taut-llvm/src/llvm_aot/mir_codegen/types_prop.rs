@@ -23,6 +23,7 @@ impl MirFnTypeTable {
         enum_variants: &BTreeMap<String, LlvmEnumVariantLayout>,
         fn_metas: &BTreeMap<String, LlvmFnMeta>,
         extern_fns: &BTreeMap<String, ExternFnDecl>,
+        dyn_interfaces: &BTreeMap<String, DynInterfaceLayout>,
         vtable_ifaces: &BTreeMap<String, String>,
     ) -> bool {
         let mut ch = false;
@@ -654,6 +655,13 @@ impl MirFnTypeTable {
                 {
                     ch |= self.coerce_const_float_to_f32(*operand);
                 }
+                if op != "Not"
+                    && !self.val_type_strs.contains_key(dst)
+                    && let Some(ts) = self.val_type_strs.get(operand).cloned()
+                {
+                    self.val_type_strs.insert(*dst, ts);
+                    ch = true;
+                }
                 let k = match op.as_str() {
                     "Not" => MirValKind::Scalar(MirType::Bool),
                     _ => self
@@ -672,22 +680,34 @@ impl MirFnTypeTable {
                 ty,
                 ..
             } => {
-                let any_f32 = *ty == MirType::Float32
-                    || matches!(
-                        self.val_kinds.get(lhs),
-                        Some(MirValKind::Scalar(MirType::Float32))
-                    )
-                    || matches!(
-                        self.val_kinds.get(rhs),
-                        Some(MirValKind::Scalar(MirType::Float32))
-                    )
-                    || matches!(
-                        self.val_kinds.get(dst),
-                        Some(MirValKind::Scalar(MirType::Float32))
-                    );
+                let half_kind = self
+                    .val_f16_or_bf16(*lhs, alias_bases)
+                    .or_else(|| self.val_f16_or_bf16(*rhs, alias_bases));
+                let any_f32 = half_kind.is_none()
+                    && (*ty == MirType::Float32
+                        || matches!(
+                            self.val_kinds.get(lhs),
+                            Some(MirValKind::Scalar(MirType::Float32))
+                        )
+                        || matches!(
+                            self.val_kinds.get(rhs),
+                            Some(MirValKind::Scalar(MirType::Float32))
+                        )
+                        || matches!(
+                            self.val_kinds.get(dst),
+                            Some(MirValKind::Scalar(MirType::Float32))
+                        ));
                 if any_f32 {
                     ch |= self.coerce_const_float_to_f32(*lhs);
                     ch |= self.coerce_const_float_to_f32(*rhs);
+                }
+                if let Some(is_f16) = half_kind
+                    && matches!(op.as_str(), "Add" | "Sub" | "Mul" | "Div")
+                    && !self.val_type_strs.contains_key(dst)
+                {
+                    self.val_type_strs
+                        .insert(*dst, if is_f16 { "Float16" } else { "BFloat16" }.into());
+                    ch = true;
                 }
                 if matches!(op.as_str(), "Add" | "Sub")
                     && !self.val_type_strs.contains_key(dst)
@@ -725,6 +745,7 @@ impl MirFnTypeTable {
                     "Eq" | "Ne" | "Lt" | "Le" | "Gt" | "Ge" | "ULt" | "ULe" | "UGt" | "UGe"
                     | "And" | "Or" | "Implies" => MirValKind::Scalar(MirType::Bool),
                     "Concat" => MirValKind::Text,
+                    _ if half_kind.is_some() => MirValKind::Scalar(MirType::UInt16),
                     _ if any_f32 => MirValKind::Scalar(MirType::Float32),
                     _ if *ty != MirType::Any => MirValKind::Scalar(*ty),
                     _ => self
@@ -807,8 +828,61 @@ impl MirFnTypeTable {
                     vtable_ifaces,
                 );
             }
-            MirInst::MethodCall { dst, ty, .. } => {
-                if *ty != MirType::Any {
+            MirInst::MethodCall {
+                dst,
+                receiver,
+                method,
+                ty,
+                ..
+            } => {
+                let mut resolved_dyn = false;
+                let iface_opt = match self.val_kinds.get(receiver) {
+                    Some(MirValKind::DynBox { iface }) => Some(iface.clone()),
+                    _ => self.val_type_strs.get(receiver).and_then(|ts| {
+                        let r = resolve_type_name_str(ts, alias_bases);
+                        r.strip_prefix("dyn ").map(|s| s.trim().to_string())
+                    }),
+                };
+                let dm_opt = iface_opt
+                    .as_deref()
+                    .and_then(|iface| dyn_interfaces.get(iface))
+                    .and_then(|di| di.methods.iter().find(|m| m.name == *method))
+                    .or_else(|| {
+                        let mut found = None;
+                        for di in dyn_interfaces.values() {
+                            if let Some(m) = di.methods.iter().find(|m| m.name == *method) {
+                                if found.is_some() {
+                                    return None;
+                                }
+                                found = Some(m);
+                            }
+                        }
+                        found
+                    });
+                if let Some(dm) = dm_opt {
+                    if let Some(rt) = &dm.ret_ty {
+                        let dn = rt.display_name();
+                        if !self.val_type_strs.contains_key(dst) {
+                            self.val_type_strs.insert(*dst, dn.clone());
+                            ch = true;
+                        }
+                        if let Some(k) = classify_type_name_str(
+                            &dn,
+                            alias_bases,
+                            records,
+                            record_names,
+                            enum_names,
+                        ) {
+                            ch |= self.upgrade_val_kind(*dst, k);
+                            resolved_dyn = true;
+                        }
+                    }
+                    if !resolved_dyn && dm.returns_rc {
+                        ch |= self.upgrade_val_kind(*dst, MirValKind::AnyRc);
+                        resolved_dyn = true;
+                    }
+                }
+                if !resolved_dyn && *ty != MirType::Any {
                     let k = if *ty == MirType::Text {
                         MirValKind::Text
                     } else {

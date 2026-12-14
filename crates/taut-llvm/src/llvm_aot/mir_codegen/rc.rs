@@ -273,6 +273,7 @@ impl MirRcPlan {
         fn_metas: &BTreeMap<String, LlvmFnMeta>,
         pure_scalar_fns: &BTreeSet<String>,
         extern_fns: &BTreeMap<String, ExternFnDecl>,
+        stack_promotable_vars: Option<&BTreeSet<String>>,
     ) -> Self {
         let fn_returns_rc = f
             .ret_ty
@@ -558,6 +559,7 @@ impl MirRcPlan {
             opt,
             records,
             pure_scalar_fns,
+            stack_promotable_vars,
             &addr_taken_slots,
             &mut slot_ownership,
             &mut val_ownership,
@@ -903,7 +905,6 @@ impl MirRcPlan {
         for &bi in reachable {
             let bb = &mfn.blocks[bi];
             let bid = bb.id.0;
-            let reach_from_bid = can_reach.get(&bid);
             for (ii, inst) in bb.insts.iter().enumerate() {
                 let MirInst::DropLocal { name } = inst else {
                     continue;
@@ -922,23 +923,31 @@ impl MirRcPlan {
                     let Some(&(def_bb, def_ii_opt)) = val_def_pos.get(&v) else {
                         continue;
                     };
-                    if def_bb == bid && def_ii_opt.is_some_and(|dii| dii >= ii) {
-                        continue;
-                    }
-                    // If `name` was overwritten between `v`'s def and `ii` in `bid`, `v` is not from the current slot value.
-                    if def_bb == bid
-                        && let Some(dii) = def_ii_opt
-                        && bb.insts[dii + 1..ii].iter().any(|mid| {
-                            matches!(mid, MirInst::StoreLocal { name: sn, .. } if sn == name)
-                        })
-                    {
+                    if def_bb == bid {
+                        if def_ii_opt.is_some_and(|dii| dii >= ii) {
+                            continue;
+                        }
+                        // If `name` was overwritten between `v`'s def and `ii` in `bid`, `v` is not from the current slot value.
+                        if let Some(dii) = def_ii_opt
+                            && bb.insts[dii + 1..ii].iter().any(|mid| {
+                                matches!(mid, MirInst::StoreLocal { name: sn, .. } if sn == name)
+                            })
+                        {
+                            continue;
+                        }
+                    } else if !can_reach.get(&def_bb).is_some_and(|rs| rs.contains(&bid)) {
                         continue;
                     }
                     let uses = all_uses.get(&v).map(Vec::as_slice).unwrap_or(&[]);
                     let mut v_is_live = false;
                     for &(ubb, uii) in uses {
                         if ubb != bid {
-                            if reach_from_bid.is_some_and(|rs| rs.contains(&ubb)) {
+                            // A use in `ubb` can execute AFTER `(bid, ii)` using the pre-drop value
+                            // of `v` ONLY if `ubb` is reachable from `bid` WITHOUT re-entering
+                            // `def_bb` (re-entering `def_bb` around a loop backedge redefines `v`!).
+                            if ubb != def_bb
+                                && can_reach_avoiding(bid, ubb, def_bb, mfn, &id_to_bb)
+                            {
                                 v_is_live = true;
                                 used_in_other_bb = true;
                             }
@@ -948,6 +957,11 @@ impl MirRcPlan {
                                 max_same_bb_inst_use = Some(
                                     max_same_bb_inst_use.map_or(k, |prev| prev.max(k)),
                                 );
+                            } else if def_bb != bid
+                                && can_reach_avoiding(bid, bid, def_bb, mfn, &id_to_bb)
+                            {
+                                v_is_live = true;
+                                used_in_other_bb = true;
                             }
                         } else {
                             v_is_live = true;
@@ -1080,6 +1094,7 @@ impl MirRcPlan {
             super::rc_passes::compute_slot_move_outs_and_frontier_drops(
                 mfn,
                 reachable,
+                &id_to_bb,
                 types,
                 &slot_ownership,
                 &val_ownership,
@@ -1111,4 +1126,42 @@ impl MirRcPlan {
             spilled_frontier_drops,
         }
     }
+}
+
+/// True iff `target_bid` is reachable from `start_bid` via `>= 1` CFG edges WITHOUT ever entering
+/// `forbidden_bid` (used to distinguish true forward liveness from loop-backedge re-definitions).
+pub(super) fn can_reach_avoiding(
+    start_bid: u32,
+    target_bid: u32,
+    forbidden_bid: u32,
+    mfn: &MirFunction,
+    id_to_bb: &BTreeMap<u32, usize>,
+) -> bool {
+    if target_bid == forbidden_bid {
+        return false;
+    }
+    let Some(&start_idx) = id_to_bb.get(&start_bid) else {
+        return false;
+    };
+    let mut visited: BTreeSet<u32> = BTreeSet::new();
+    let mut stack: Vec<u32> = taut_mir::verify::terminator_edges(&mfn.blocks[start_idx].term)
+        .into_iter()
+        .map(|(t, _)| t.0)
+        .filter(|&b| b != forbidden_bid)
+        .collect();
+    while let Some(cur) = stack.pop() {
+        if cur == target_bid {
+            return true;
+        }
+        if visited.insert(cur)
+            && let Some(&cidx) = id_to_bb.get(&cur)
+        {
+            for (nxt, _) in taut_mir::verify::terminator_edges(&mfn.blocks[cidx].term) {
+                if nxt.0 != forbidden_bid && !visited.contains(&nxt.0) {
+                    stack.push(nxt.0);
+                }
+            }
+        }
+    }
+    false
 }

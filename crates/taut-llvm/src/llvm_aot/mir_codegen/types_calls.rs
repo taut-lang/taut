@@ -444,6 +444,26 @@ impl MirFnTypeTable {
             ch |= self.upgrade_val_kind(dst, MirValKind::Scalar(MirType::Float32));
             return ch;
         }
+        if callee == "__mir_to_f16" {
+            if !self.val_type_strs.contains_key(&dst) {
+                self.val_type_strs.insert(dst, "Float16".to_string());
+                ch = true;
+            }
+            ch |= self.upgrade_val_kind(dst, MirValKind::Scalar(MirType::UInt16));
+            return ch;
+        }
+        if callee == "__mir_to_bf16" {
+            if !self.val_type_strs.contains_key(&dst) {
+                self.val_type_strs.insert(dst, "BFloat16".to_string());
+                ch = true;
+            }
+            ch |= self.upgrade_val_kind(dst, MirValKind::Scalar(MirType::UInt16));
+            return ch;
+        }
+        if matches!(callee, "__mir_f16_to_f64" | "__mir_bf16_to_f64") {
+            ch |= self.upgrade_val_kind(dst, MirValKind::Scalar(MirType::Float));
+            return ch;
+        }
         if matches!(
             callee,
             "int_to_f32" | "u64_to_f32" | "float_to_f32" | "__mir_to_f32" | "f32_from_bits"

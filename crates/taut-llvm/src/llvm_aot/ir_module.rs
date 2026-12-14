@@ -627,6 +627,7 @@ fn emit_llvm_ir_units_inner(
             opt_unboxed_fns: &opt_unboxed_fns,
             opt_unboxed_methods: &opt_unboxed_methods,
             drop_tags: &drop_tags,
+            stack_promotable_vars: stack_promotable_vars.get(&f.name),
             has_drops: !drop_registrations.is_empty(),
             source_files: &program.source_files,
             c_abi_arch,

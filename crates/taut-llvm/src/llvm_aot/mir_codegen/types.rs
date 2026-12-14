@@ -597,6 +597,7 @@ impl MirFnTypeTable {
         enum_variants: &BTreeMap<String, LlvmEnumVariantLayout>,
         fn_metas: &BTreeMap<String, LlvmFnMeta>,
         extern_fns: &BTreeMap<String, ExternFnDecl>,
+        dyn_interfaces: &BTreeMap<String, DynInterfaceLayout>,
         vtable_ifaces: &BTreeMap<String, String>,
     ) -> Self {
         let mut tbl = Self {
@@ -812,6 +813,7 @@ impl MirFnTypeTable {
                         enum_variants,
                         fn_metas,
                         extern_fns,
+                        dyn_interfaces,
                         vtable_ifaces,
                     );
                 }
@@ -992,6 +994,20 @@ impl MirFnTypeTable {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn is_val_rc(&self, v: MirVal) -> bool {
         self.val_kinds.get(&v).is_some_and(MirValKind::is_rc)
+    }
+
+    /// Returns `Some(true)` if `v` is `Float16`, `Some(false)` if `v` is `BFloat16`, or `None`.
+    pub(super) fn val_f16_or_bf16(
+        &self,
+        v: MirVal,
+        alias_bases: &BTreeMap<String, TypeExpr>,
+    ) -> Option<bool> {
+        let ts = self.val_type_strs.get(&v)?;
+        match resolve_type_name_str(ts, alias_bases).as_str() {
+            "Float16" => Some(true),
+            "BFloat16" => Some(false),
+            _ => None,
+        }
     }
 
     pub(super) fn is_slot_rc(&self, name: &str) -> bool {

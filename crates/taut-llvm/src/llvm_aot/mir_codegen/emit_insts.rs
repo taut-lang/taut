@@ -411,15 +411,27 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
     ) -> Result<(), String> {
         let op_r = self.val_reg(operand);
         let op_kind = self.types.val_kinds.get(&operand).cloned();
-        let is_f32 = ty == MirType::Float32
-            || matches!(op_kind, Some(MirValKind::Scalar(MirType::Float32)));
-        let is_f64 = !is_f32
+        let half_kind = self.types.val_f16_or_bf16(operand, self.env.alias_bases);
+        let is_f32 = half_kind.is_none()
+            && (ty == MirType::Float32
+                || matches!(op_kind, Some(MirValKind::Scalar(MirType::Float32))));
+        let is_f64 = half_kind.is_none()
+            && !is_f32
             && (ty == MirType::Float
                 || matches!(op_kind, Some(MirValKind::Scalar(MirType::Float))));
         match op {
             "Copy" => {
                 self.code
                     .push_str(&format!("  %mv_{} = add i64 {}, 0\n", dst.0, op_r));
+            }
+            "Neg" if half_kind.is_some() => {
+                let is_f16 = half_kind.unwrap();
+                let fv = self.emit_f16_or_bf16_to_f32(&op_r, is_f16);
+                let nf = self.fresh_tmp();
+                self.code
+                    .push_str(&format!("  {} = fneg float {}\n", nf, fv));
+                let dst_reg = format!("%mv_{}", dst.0);
+                self.emit_f32_to_f16_or_bf16(&nf, is_f16, &dst_reg);
             }
             "Neg" if is_f32 => {
                 let t = self.fresh_tmp();
@@ -562,6 +574,47 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
                     ));
                 }
                 other => return Err(format!("unsupported MIR text op `{}`", other)),
+            }
+            return Ok(());
+        }
+
+        if let Some(is_f16) = self
+            .types
+            .val_f16_or_bf16(lhs, self.env.alias_bases)
+            .or_else(|| self.types.val_f16_or_bf16(rhs, self.env.alias_bases))
+        {
+            let lf = self.emit_val_as_f32(lhs, &lr);
+            let rf = self.emit_val_as_f32(rhs, &rr);
+            match op {
+                "Add" | "Sub" | "Mul" | "Div" => {
+                    let fop = match op {
+                        "Add" => "fadd",
+                        "Sub" => "fsub",
+                        "Mul" => "fmul",
+                        _ => "fdiv",
+                    };
+                    let fres = self.fresh_tmp();
+                    self.code
+                        .push_str(&format!("  {} = {} float {}, {}\n", fres, fop, lf, rf));
+                    let dst_reg = format!("%mv_{}", dst.0);
+                    self.emit_f32_to_f16_or_bf16(&fres, is_f16, &dst_reg);
+                }
+                "Eq" | "Ne" | "Lt" | "Le" | "Gt" | "Ge" => {
+                    let pred = match op {
+                        "Eq" => "oeq",
+                        "Ne" => "une",
+                        "Lt" => "olt",
+                        "Le" => "ole",
+                        "Gt" => "ogt",
+                        _ => "oge",
+                    };
+                    let c = self.fresh_tmp();
+                    self.code.push_str(&format!(
+                        "  {} = fcmp {} float {}, {}\n  %mv_{} = zext i1 {} to i64\n",
+                        c, pred, lf, rf, dst.0, c
+                    ));
+                }
+                other => return Err(format!("unsupported MIR f16/bf16 op `{}`", other)),
             }
             return Ok(());
         }

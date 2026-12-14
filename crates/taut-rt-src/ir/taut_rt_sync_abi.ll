@@ -189,7 +189,7 @@ bb_10:
   br label %bb_1
 }
 
-define i64 @taut_fn_rt_atomic_mem_load(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_atomic_mem_load(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_addr_raw_1 = alloca i64
   store i64 0, ptr %v_addr_raw_1
@@ -240,7 +240,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_atomic_mem_store(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_atomic_mem_store(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_addr_raw_1 = alloca i64
   store i64 0, ptr %v_addr_raw_1
@@ -297,7 +297,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_atomic_mem_rmw(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
+define internal i64 @taut_fn_rt_atomic_mem_rmw(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
 entry:
   %v_addr_raw_1 = alloca i64
   store i64 0, ptr %v_addr_raw_1
@@ -506,7 +506,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_atomic_mem_cas(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
+define internal i64 @taut_fn_rt_atomic_mem_cas(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
 entry:
   %v_addr_raw_1 = alloca i64
   store i64 0, ptr %v_addr_raw_1
@@ -820,7 +820,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_sched_submit_blocking(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_sched_submit_blocking(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_fn_ptr_1 = alloca i64
   store i64 0, ptr %v_fn_ptr_1
@@ -984,7 +984,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_sched_blocking_is_done(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_sched_blocking_is_done(i64 %arg_0) nounwind {
 entry:
   %v_req_ptr_1 = alloca i64
   store i64 0, ptr %v_req_ptr_1
@@ -1027,7 +1027,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_sched_blocking_take(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_sched_blocking_take(i64 %arg_0) nounwind {
 entry:
   %v_req_ptr_1 = alloca i64
   store i64 0, ptr %v_req_ptr_1
@@ -1078,7 +1078,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_sched_blocking_park_abi(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_sched_blocking_park_abi(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_req_ptr_1 = alloca i64
   store i64 0, ptr %v_req_ptr_1
@@ -1202,7 +1202,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_blocking_spawn_closure(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_blocking_spawn_closure(i64 %arg_0) nounwind {
 entry:
   %v_closure_ptr_1 = alloca i64
   store i64 0, ptr %v_closure_ptr_1
@@ -1241,7 +1241,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_drop_mutex_handle(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_drop_mutex_handle(i64 %arg_0) nounwind {
 entry:
   %v_raw_1 = alloca i64
   store i64 0, ptr %v_raw_1
@@ -1273,7 +1273,7 @@ entry:
   ret void
 }
 
-define i64 @taut_fn_rt_mutex_new(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_mutex_new(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_init_val_1 = alloca i64
   store i64 0, ptr %v_init_val_1
@@ -1358,7 +1358,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_mutex_lock(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_mutex_lock(i64 %arg_0) nounwind {
 entry:
   %v_m_1 = alloca i64
   store i64 0, ptr %v_m_1
@@ -1409,7 +1409,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_mutex_unlock(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_mutex_unlock(i64 %arg_0) nounwind {
 entry:
   %v_m_1 = alloca i64
   store i64 0, ptr %v_m_1
@@ -1446,7 +1446,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_mutex_get(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_mutex_get(i64 %arg_0) nounwind {
 entry:
   %v_m_1 = alloca i64
   store i64 0, ptr %v_m_1
@@ -1507,7 +1507,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_mutex_set(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_mutex_set(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_m_1 = alloca i64
   store i64 0, ptr %v_m_1
@@ -1751,7 +1751,7 @@ bb_6:
   br label %bb_1
 }
 
-define i64 @taut_fn_rt_drop_channel_handle(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_drop_channel_handle(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_raw_1 = alloca i64
   store i64 0, ptr %v_raw_1
@@ -1930,7 +1930,7 @@ bb_6:
   ret i64 %mv_54
 }
 
-define i64 @taut_fn_rt_chan_new(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_chan_new(i64 %arg_0) nounwind {
 entry:
   %v_elem_is_rc_1 = alloca i64
   store i64 0, ptr %v_elem_is_rc_1
@@ -1946,7 +1946,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_chan_bounded(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_chan_bounded(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_cap_1 = alloca i64
   store i64 0, ptr %v_cap_1
@@ -2012,7 +2012,7 @@ bb_6:
   ret i64 %mv_18
 }
 
-define i64 @taut_fn_rt_chan_send(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_chan_send(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_ch_ptr_1 = alloca i64
   store i64 0, ptr %v_ch_ptr_1
@@ -2236,7 +2236,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_chan_try_send(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_chan_try_send(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_ch_ptr_1 = alloca i64
   store i64 0, ptr %v_ch_ptr_1
@@ -2412,7 +2412,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_chan_recv(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_chan_recv(i64 %arg_0) nounwind {
 entry:
   %v_ch_ptr_1 = alloca i64
   store i64 0, ptr %v_ch_ptr_1
@@ -2604,7 +2604,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_chan_try_recv(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_chan_try_recv(i64 %arg_0) nounwind {
 entry:
   %v_ch_ptr_1 = alloca i64
   store i64 0, ptr %v_ch_ptr_1
@@ -2738,7 +2738,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_chan_close(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_chan_close(i64 %arg_0) nounwind {
 entry:
   %v_ch_ptr_1 = alloca i64
   store i64 0, ptr %v_ch_ptr_1
@@ -2917,7 +2917,7 @@ bb_9:
   ret i64 1
 }
 
-define i64 @taut_fn_rt_chan_select2_timeout(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
+define internal i64 @taut_fn_rt_chan_select2_timeout(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
 entry:
   %v_ch_a_ptr_1 = alloca i64
   store i64 0, ptr %v_ch_a_ptr_1
@@ -3439,7 +3439,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_chan_select_n_timeout(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
+define internal i64 @taut_fn_rt_chan_select_n_timeout(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
 entry:
   %v_chans_1 = alloca i64
   store i64 0, ptr %v_chans_1
@@ -4085,7 +4085,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_condvar_new() nounwind {
+define internal i64 @taut_fn_rt_condvar_new() nounwind {
 entry:
   %t1 = call i64 @taut_os_cv_alloc()
   %mv_0 = add i64 %t1, 0
@@ -4098,7 +4098,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_condvar_free(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_condvar_free(i64 %arg_0) nounwind {
 entry:
   %v_handle_1 = alloca i64
   store i64 0, ptr %v_handle_1
@@ -4130,7 +4130,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_condvar_wait(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_condvar_wait(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_handle_1 = alloca i64
   store i64 0, ptr %v_handle_1
@@ -4183,7 +4183,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_condvar_wait_timeout_ns(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_condvar_wait_timeout_ns(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_handle_1 = alloca i64
   store i64 0, ptr %v_handle_1
@@ -4254,7 +4254,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_condvar_notify_one(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_condvar_notify_one(i64 %arg_0) nounwind {
 entry:
   %v_handle_1 = alloca i64
   store i64 0, ptr %v_handle_1
@@ -4286,7 +4286,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_condvar_notify_all(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_condvar_notify_all(i64 %arg_0) nounwind {
 entry:
   %v_handle_1 = alloca i64
   store i64 0, ptr %v_handle_1
@@ -4788,7 +4788,7 @@ bb_42:
   br label %bb_37
 }
 
-define i64 @taut_fn_rt_atomic_wait32(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_atomic_wait32(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_addr_raw_1 = alloca i64
   store i64 0, ptr %v_addr_raw_1
@@ -4813,7 +4813,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_atomic_wait64(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define internal i64 @taut_fn_rt_atomic_wait64(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_addr_raw_1 = alloca i64
   store i64 0, ptr %v_addr_raw_1
@@ -4837,7 +4837,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_atomic_notify(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_atomic_notify(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_addr_raw_1 = alloca i64
   store i64 0, ptr %v_addr_raw_1
@@ -5226,7 +5226,7 @@ bb_6:
   ret i64 %mv_82
 }
 
-define i64 @taut_fn_rt_sched_task_release_abi(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_sched_task_release_abi(i64 %arg_0) nounwind {
 entry:
   %v_t_1 = alloca i64
   store i64 0, ptr %v_t_1
@@ -5353,7 +5353,7 @@ entry:
   ret void
 }
 
-define i64 @taut_fn_rt_sched_deque_push_owner_abi(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_sched_deque_push_owner_abi(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_w_1 = alloca i64
   store i64 0, ptr %v_w_1
@@ -5842,7 +5842,7 @@ entry:
   ret i64 %mv_40
 }
 
-define i64 @taut_fn_rt_sched_deque_pop_owner_abi(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_sched_deque_pop_owner_abi(i64 %arg_0) nounwind {
 entry:
   %v_w_1 = alloca i64
   store i64 0, ptr %v_w_1
@@ -5923,7 +5923,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_sched_deque_steal_batch_abi(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_sched_deque_steal_batch_abi(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_victim_1 = alloca i64
   store i64 0, ptr %v_victim_1
@@ -5976,7 +5976,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_sched_any_work_abi() nounwind {
+define internal i64 @taut_fn_rt_sched_any_work_abi() nounwind {
 entry:
   %v_desc_1 = alloca i64
   store i64 0, ptr %v_desc_1
@@ -6048,7 +6048,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_sched_find_work_abi(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_sched_find_work_abi(i64 %arg_0) nounwind {
 entry:
   %v_self_p_1 = alloca i64
   store i64 0, ptr %v_self_p_1
@@ -6295,7 +6295,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_sched_wake_one_sleeper_abi() nounwind {
+define internal i64 @taut_fn_rt_sched_wake_one_sleeper_abi() nounwind {
 entry:
   %v_desc_1 = alloca i64
   store i64 0, ptr %v_desc_1
@@ -6395,7 +6395,7 @@ entry:
   ret void
 }
 
-define i64 @taut_fn_rt_sched_wake_async_task_abi(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_sched_wake_async_task_abi(i64 %arg_0) nounwind {
 entry:
   %v_t_1 = alloca i64
   store i64 0, ptr %v_t_1
@@ -6474,7 +6474,7 @@ entry:
   ret void
 }
 
-define i64 @taut_fn_rt_sched_enter_blocking() nounwind {
+define internal i64 @taut_fn_rt_sched_enter_blocking() nounwind {
 entry:
   %v_bd_1 = alloca i64
   store i64 0, ptr %v_bd_1
@@ -6583,7 +6583,7 @@ entry:
   ret void
 }
 
-define i64 @taut_fn_rt_sched_exit_blocking() nounwind {
+define internal i64 @taut_fn_rt_sched_exit_blocking() nounwind {
 entry:
   %v_bd_1 = alloca i64
   store i64 0, ptr %v_bd_1
@@ -6700,7 +6700,7 @@ entry:
   ret void
 }
 
-define i64 @taut_fn_rt_sched_consume_poll_budget() nounwind {
+define internal i64 @taut_fn_rt_sched_consume_poll_budget() nounwind {
 entry:
   %v_b_1 = alloca i64
   store i64 0, ptr %v_b_1
@@ -6812,7 +6812,7 @@ entry:
   ret void
 }
 
-define i64 @taut_fn_rt_async_should_preempt() nounwind {
+define internal i64 @taut_fn_rt_async_should_preempt() nounwind {
 entry:
   %v_m_1 = alloca i64
   store i64 0, ptr %v_m_1
@@ -6891,7 +6891,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_sched_should_preempt() nounwind {
+define internal i64 @taut_fn_rt_sched_should_preempt() nounwind {
 entry:
   %v_m_1 = alloca i64
   store i64 0, ptr %v_m_1
@@ -6947,7 +6947,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_sched_preempt_point() nounwind {
+define internal i64 @taut_fn_rt_sched_preempt_point() nounwind {
 entry:
   %v_desc_1 = alloca i64
   store i64 0, ptr %v_desc_1
@@ -7321,7 +7321,7 @@ bb_22:
   br label %bb_18
 }
 
-define i64 @taut_fn_rt_sched_spawn_owned(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_sched_spawn_owned(i64 %arg_0) nounwind {
 entry:
   %v_closure_ptr_1 = alloca i64
   store i64 0, ptr %v_closure_ptr_1
@@ -7407,7 +7407,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_sched_spawn_async_owned(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_sched_spawn_async_owned(i64 %arg_0) nounwind {
 entry:
   %v_frame_ptr_1 = alloca i64
   store i64 0, ptr %v_frame_ptr_1
@@ -7493,7 +7493,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_sched_join(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_sched_join(i64 %arg_0) nounwind {
 entry:
   %v_handle_1 = alloca i64
   store i64 0, ptr %v_handle_1
@@ -7610,7 +7610,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_sched_workers() nounwind {
+define internal i64 @taut_fn_rt_sched_workers() nounwind {
 entry:
   %v_desc_1 = alloca i64
   store i64 0, ptr %v_desc_1
@@ -7628,7 +7628,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_sched_preemptions() nounwind {
+define internal i64 @taut_fn_rt_sched_preemptions() nounwind {
 entry:
   %v_desc_1 = alloca i64
   store i64 0, ptr %v_desc_1
@@ -7661,7 +7661,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_sched_detaches() nounwind {
+define internal i64 @taut_fn_rt_sched_detaches() nounwind {
 entry:
   %v_desc_1 = alloca i64
   store i64 0, ptr %v_desc_1
@@ -7694,7 +7694,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_sched_steals() nounwind {
+define internal i64 @taut_fn_rt_sched_steals() nounwind {
 entry:
   %v_desc_1 = alloca i64
   store i64 0, ptr %v_desc_1
@@ -7762,7 +7762,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_sched_tasks_completed() nounwind {
+define internal i64 @taut_fn_rt_sched_tasks_completed() nounwind {
 entry:
   %v_desc_1 = alloca i64
   store i64 0, ptr %v_desc_1
@@ -7830,7 +7830,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_sched_run_task_abi(i64 %arg_0, i64 %arg_1) nounwind {
+define internal i64 @taut_fn_rt_sched_run_task_abi(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_t_1 = alloca i64
   store i64 0, ptr %v_t_1
@@ -8454,7 +8454,7 @@ entry:
   ret void
 }
 
-define i64 @taut_fn_rt_sched_try_claim_idle_p_abi() nounwind {
+define internal i64 @taut_fn_rt_sched_try_claim_idle_p_abi() nounwind {
 entry:
   %v_desc_1 = alloca i64
   store i64 0, ptr %v_desc_1
@@ -8604,7 +8604,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_thread_spawn(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_thread_spawn(i64 %arg_0) nounwind {
 entry:
   %v_closure_ptr_1 = alloca i64
   store i64 0, ptr %v_closure_ptr_1
@@ -8691,7 +8691,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_thread_join(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_thread_join(i64 %arg_0) nounwind {
 entry:
   %v_handle_1 = alloca i64
   store i64 0, ptr %v_handle_1
@@ -8738,7 +8738,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_thread_sleep_ms(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_thread_sleep_ms(i64 %arg_0) nounwind {
 entry:
   %v_ms_1 = alloca i64
   store i64 0, ptr %v_ms_1
@@ -9161,7 +9161,7 @@ entry:
   ret i64 %mv_2
 }
 
-define i64 @taut_fn_rt_sched_enter_blocking_ret() nounwind {
+define internal i64 @taut_fn_rt_sched_enter_blocking_ret() nounwind {
 entry:
   %mv_0 = call i64 @taut_fn_rt_sched_enter_blocking()
   ret i64 0
@@ -9173,7 +9173,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_sched_exit_blocking_ret() nounwind {
+define internal i64 @taut_fn_rt_sched_exit_blocking_ret() nounwind {
 entry:
   %mv_0 = call i64 @taut_fn_rt_sched_exit_blocking()
   ret i64 0
@@ -9185,7 +9185,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_sched_spawn(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_sched_spawn(i64 %arg_0) nounwind {
 entry:
   %v_closure_ptr_1 = alloca i64
   store i64 0, ptr %v_closure_ptr_1
@@ -9213,7 +9213,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_sched_spawn_async(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_sched_spawn_async(i64 %arg_0) nounwind {
 entry:
   %v_frame_ptr_1 = alloca i64
   store i64 0, ptr %v_frame_ptr_1
@@ -9241,7 +9241,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_sched_block_on_pending_async(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_sched_block_on_pending_async(i64 %arg_0) nounwind {
 entry:
   %v_frame_1 = alloca i64
   store i64 0, ptr %v_frame_1
@@ -9275,7 +9275,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_sched_yield() nounwind {
+define internal i64 @taut_fn_rt_sched_yield() nounwind {
 entry:
   %mv_0 = call i64 @taut_fn_rt_sched_preempt_point()
   ret i64 0
@@ -9287,7 +9287,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define i64 @taut_fn_rt_async_block_on(i64 %arg_0) nounwind {
+define internal i64 @taut_fn_rt_async_block_on(i64 %arg_0) nounwind {
 entry:
   %v_frame_1 = alloca i64
   store i64 0, ptr %v_frame_1

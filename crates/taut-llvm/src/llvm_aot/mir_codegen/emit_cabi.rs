@@ -1162,7 +1162,56 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
         }
     }
 
+    pub(super) fn emit_f16_or_bf16_to_f32(&mut self, vr: &str, is_f16: bool) -> String {
+        if is_f16 {
+            let t = self.fresh_tmp();
+            let h = self.fresh_tmp();
+            let f = self.fresh_tmp();
+            self.code.push_str(&format!(
+                "  {} = trunc i64 {} to i16\n  {} = bitcast i16 {} to half\n  {} = fpext half {} to float\n",
+                t, vr, h, t, f, h
+            ));
+            f
+        } else {
+            let t = self.fresh_tmp();
+            let z = self.fresh_tmp();
+            let s = self.fresh_tmp();
+            let f = self.fresh_tmp();
+            self.code.push_str(&format!(
+                "  {} = trunc i64 {} to i16\n  {} = zext i16 {} to i32\n  {} = shl i32 {}, 16\n  {} = bitcast i32 {} to float\n",
+                t, vr, z, t, s, z, f, s
+            ));
+            f
+        }
+    }
+
+    pub(super) fn emit_f32_to_f16_or_bf16(&mut self, fv: &str, is_f16: bool, dst_reg: &str) {
+        if is_f16 {
+            let h = self.fresh_tmp();
+            let b = self.fresh_tmp();
+            self.code.push_str(&format!(
+                "  {} = fptrunc float {} to half\n  {} = bitcast half {} to i16\n  {} = zext i16 {} to i64\n",
+                h, fv, b, h, dst_reg, b
+            ));
+        } else {
+            let b = self.fresh_tmp();
+            let hi = self.fresh_tmp();
+            let lsb = self.fresh_tmp();
+            let bias = self.fresh_tmp();
+            let rnd = self.fresh_tmp();
+            let sh = self.fresh_tmp();
+            let m = self.fresh_tmp();
+            self.code.push_str(&format!(
+                "  {} = bitcast float {} to i32\n  {} = lshr i32 {}, 16\n  {} = and i32 {}, 1\n  {} = add i32 {}, 32767\n  {} = add i32 {}, {}\n  {} = lshr i32 {}, 16\n  {} = and i32 {}, 65535\n  {} = zext i32 {} to i64\n",
+                b, fv, hi, b, lsb, hi, bias, lsb, rnd, b, bias, sh, rnd, m, sh, dst_reg, m
+            ));
+        }
+    }
+
     pub(super) fn emit_val_as_f32(&mut self, v: MirVal, vr: &str) -> String {
+        if let Some(is_f16) = self.types.val_f16_or_bf16(v, self.env.alias_bases) {
+            return self.emit_f16_or_bf16_to_f32(vr, is_f16);
+        }
         match self.types.val_kinds.get(&v) {
             Some(MirValKind::Scalar(MirType::Float32)) => {
                 let t = self.fresh_tmp();

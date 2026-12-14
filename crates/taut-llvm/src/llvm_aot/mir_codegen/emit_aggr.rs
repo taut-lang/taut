@@ -335,7 +335,7 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
         if self.rc.stack_promoted_vals.contains(&dst) {
             let total_words = 5 + nfields;
             self.slot_id += 1;
-            let stka = format!("%stkr_{}", self.slot_id);
+            let stka = format!("%stkrec_{}", self.slot_id);
             self.entry_allocas.push_str(&format!(
                 "  {} = alloca [{} x i64], align 8\n",
                 stka, total_words
