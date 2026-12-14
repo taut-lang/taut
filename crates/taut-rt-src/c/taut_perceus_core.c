@@ -787,7 +787,14 @@ static inline TautObj* taut_rc_alloc_raw(int64_t tag, int64_t lu, int64_t cap) {
 
 #else /* Hosted LLVM AOT */
 
-#if defined(__SANITIZE_ADDRESS__) || (defined(__has_feature) && __has_feature(address_sanitizer))
+#if defined(__SANITIZE_ADDRESS__)
+#  define TAUT_ASAN_ACTIVE 1
+#elif defined(__has_feature)
+#  if __has_feature(address_sanitizer)
+#    define TAUT_ASAN_ACTIVE 1
+#  endif
+#endif
+#if defined(TAUT_ASAN_ACTIVE)
 /* Under ASan, bypass the Perceus freelist so every freed TautObj immediately enters
  * ASan's quarantine and any heap-use-after-free is trapped deterministically. */
 #define TAUT_FREELIST_MAX_CAP 0
