@@ -45,6 +45,40 @@ pub pure fn ssa_target_valid(target_bb Int, block_count Int) Bool
     0 <= target_bb && target_bb < block_count
 }
 
+/// Pinned kernel (`D-54`): `@distinct` erasure preserves exact machine word width (0-byte overhead).
+@verify.pin("proofs/lean4/MirContainersMetatheory.lean#thm_distinct_zero_overhead_erasure")
+pub pure fn distinct_erase_word_size(base_words Int) Int
+    requires base_words >= 0
+    ensures result == base_words && result >= 0
+{
+    base_words
+}
+
+/// Pinned kernel (`D-64`): `@distinct` `T.try_from(v)` range check matches `where` lower/upper bounds.
+@verify.pin("proofs/lean4/MirContainersMetatheory.lean#thm_distinct_try_from_range_sound")
+pub pure fn distinct_range_valid(v Int, has_lo Bool, lo Int, has_hi Bool, hi Int) Bool
+    ensures result == ((!has_lo || v >= lo) && (!has_hi || v <= hi))
+{
+    (!has_lo || v >= lo) && (!has_hi || v <= hi)
+}
+
+/// Pinned kernel (`D-60`): `@ffi.repr` unit enum tag range soundness for `.tag()` / `from_tag()`.
+@verify.pin("proofs/lean4/MirContainersMetatheory.lean#thm_ffi_repr_tag_bounds_sound")
+pub pure fn ffi_repr_tag_roundtrip_ok(tag Int, min_tag Int, max_tag Int) Bool
+    ensures result == (min_tag <= tag && tag <= max_tag)
+{
+    min_tag <= tag && tag <= max_tag
+}
+
+/// Pinned kernel: `?` early-return sites compose additively onto shared `%__mir_ret_epilogue` exits.
+@verify.pin("proofs/lean4/MirContainersMetatheory.lean#thm_try_epilogue_shared_cost")
+pub pure fn try_epilogue_exits(try_sites Int, base_exits Int) Int
+    requires try_sites >= 0 && base_exits >= 0 && try_sites <= 100000 && base_exits <= 100000
+    ensures result == base_exits + try_sites && result >= base_exits
+{
+    base_exits + try_sites
+}
+
 // ============================================================================
 // Nominal @distinct IDs (0 bytes runtime overhead)
 // ============================================================================
@@ -131,6 +165,7 @@ pub enum MirTypeKind {
     MtList = 8
     MtText = 9
     MtTuple = 10
+    MtBytes = 11
 }
 
 @ffi.repr(UInt8)
@@ -177,6 +212,28 @@ pub enum MirOpKind {
     OpRcDropLocal = 38
     OpPrintInt = 39
     OpPrintStr = 40
+    OpAddOvf = 41
+    OpSubOvf = 42
+    OpMulOvf = 43
+    OpNegOvf = 44
+    OpListNew = 45
+    OpListPush = 46
+    OpListLen = 47
+    OpListGet = 48
+    OpListSet = 49
+    OpBytesNew = 50
+    OpBytesPush = 51
+    OpBytesLen = 52
+    OpBytesGet = 53
+    OpTextLen = 54
+    OpTextConcat = 55
+    OpTextByteAt = 56
+    OpTextEq = 57
+    OpTextFromInt = 58
+    OpListFilled = 59
+    OpListPop = 60
+    OpBytesSet = 61
+    OpTrap = 62
 }
 
 @ffi.repr(UInt8)
@@ -195,34 +252,40 @@ pub enum MirTermKind {
 // ============================================================================
 
 pub record MirType {
-    pub kind     MirTypeKind
-    pub name     Text
-    pub word_len Int
+    pub kind      MirTypeKind
+    pub name      Text
+    pub word_len  Int
+    pub elem_name Text
+    pub err_name  Text
 }
 
 impl MirType {
     pub pure fn unit() MirType {
-        MirType { kind = MirTypeKind.MtUnit, name = "Unit", word_len = 0 }
+        MirType { kind = MirTypeKind.MtUnit, name = "Unit", word_len = 0, elem_name = "", err_name = "" }
     }
 
     pub pure fn int64() MirType {
-        MirType { kind = MirTypeKind.MtInt, name = "Int", word_len = 1 }
+        MirType { kind = MirTypeKind.MtInt, name = "Int", word_len = 1, elem_name = "", err_name = "" }
     }
 
     pub pure fn int32() MirType {
-        MirType { kind = MirTypeKind.MtInt32, name = "Int32", word_len = 1 }
+        MirType { kind = MirTypeKind.MtInt32, name = "Int32", word_len = 1, elem_name = "", err_name = "" }
     }
 
     pub pure fn bool_ty() MirType {
-        MirType { kind = MirTypeKind.MtBool, name = "Bool", word_len = 1 }
+        MirType { kind = MirTypeKind.MtBool, name = "Bool", word_len = 1, elem_name = "", err_name = "" }
     }
 
     pub pure fn ptr_ty() MirType {
-        MirType { kind = MirTypeKind.MtPtr, name = "Ptr", word_len = 1 }
+        MirType { kind = MirTypeKind.MtPtr, name = "Ptr", word_len = 1, elem_name = "", err_name = "" }
     }
 
     pub pure fn text_ty() MirType {
-        MirType { kind = MirTypeKind.MtText, name = "Text", word_len = 1 }
+        MirType { kind = MirTypeKind.MtText, name = "Text", word_len = 1, elem_name = "", err_name = "" }
+    }
+
+    pub pure fn bytes_ty() MirType {
+        MirType { kind = MirTypeKind.MtBytes, name = "Bytes", word_len = 1, elem_name = "UInt8", err_name = "" }
     }
 
     pub pure fn record_ty(name Text, words Int) MirType {
@@ -230,6 +293,18 @@ impl MirType {
             kind = MirTypeKind.MtRecord
             name = name
             word_len = if words < 1 { 1 } else { words }
+            elem_name = ""
+            err_name = ""
+        }
+    }
+
+    pub pure fn tuple_ty(words Int) MirType {
+        MirType {
+            kind = MirTypeKind.MtTuple
+            name = "Tuple"
+            word_len = if words < 1 { 1 } else { words }
+            elem_name = ""
+            err_name = ""
         }
     }
 
@@ -238,16 +313,49 @@ impl MirType {
             kind = MirTypeKind.MtEnum
             name = name
             word_len = if words < 2 { 2 } else { words }
+            elem_name = ""
+            err_name = ""
+        }
+    }
+
+    pub pure fn enum_of(name Text, inner Text) MirType {
+        MirType {
+            kind = MirTypeKind.MtEnum
+            name = name
+            word_len = 2
+            elem_name = inner
+            err_name = ""
+        }
+    }
+
+    pub pure fn result_of(ok_name Text, err_name Text) MirType {
+        MirType {
+            kind = MirTypeKind.MtEnum
+            name = "Result"
+            word_len = 2
+            elem_name = ok_name
+            err_name = err_name
         }
     }
 
     pub pure fn list_ty(name Text) MirType {
-        MirType { kind = MirTypeKind.MtList, name = name, word_len = 1 }
+        MirType { kind = MirTypeKind.MtList, name = name, word_len = 1, elem_name = "Int", err_name = "" }
+    }
+
+    pub pure fn list_of(elem Text) MirType {
+        MirType {
+            kind = MirTypeKind.MtList
+            name = "List"
+            word_len = 1
+            elem_name = if elem.is_empty() { "Int" } else { elem }
+            err_name = ""
+        }
     }
 
     pub pure fn is_managed(self) Bool {
         match self.kind {
-            MirTypeKind.MtRecord | MirTypeKind.MtList | MirTypeKind.MtText => true
+            MirTypeKind.MtRecord | MirTypeKind.MtList | MirTypeKind.MtBytes | MirTypeKind.MtText | MirTypeKind.MtEnum
+                | MirTypeKind.MtTuple => true
             _ => false
         }
     }
@@ -437,6 +545,17 @@ pub record MirEnumDef {
     pub variant_names List[Text]
     pub variant_tags  List[Int]
     pub has_payload   List[Bool]
+    pub payload_tys   List[MirType]
+    pub is_ffi_repr   Bool
+}
+
+pub record MirDistinctDef {
+    pub name    Text
+    pub base_ty MirType
+    pub has_lo  Bool
+    pub lo      Int
+    pub has_hi  Bool
+    pub hi      Int
 }
 
 pub record MirFunc {
@@ -518,11 +637,12 @@ impl MirFunc {
 }
 
 pub record MirModule {
-    pub name    Text
-    pub records List[MirRecordDef]
-    pub enums   List[MirEnumDef]
-    pub strings List[Text]
-    pub funcs   List[MirFunc]
+    pub name      Text
+    pub records   List[MirRecordDef]
+    pub enums     List[MirEnumDef]
+    pub distincts List[MirDistinctDef]
+    pub strings   List[Text]
+    pub funcs     List[MirFunc]
 }
 
 impl MirModule {
@@ -531,9 +651,21 @@ impl MirModule {
             name = name
             records = []
             enums = []
+            distincts = []
             strings = []
             funcs = []
         }
+    }
+
+    pub pure fn find_distinct(self, name Text) Int {
+        var i = 0
+        while i < len(self.distincts) {
+            if self.distincts[i].name == name {
+                return i
+            }
+            i = mir_inc(i)
+        }
+        -1
     }
 
     pub pure fn intern_string(inout self, s Text) Int {

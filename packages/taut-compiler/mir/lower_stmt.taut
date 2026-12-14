@@ -1,0 +1,531 @@
+// packages/taut-compiler/mir/lower_stmt.taut
+// Statement & loop lowering on `AstLowerer`:
+//   - Lexical block scoping (`scope_env` save/restore)
+//   - `let`/`var` bindings, tuple destructuring, and `let pat = expr else { ... }`
+//   - Local, field, and container-index assignments (including compound `+=`..`>>=`)
+//   - `while`, `for i in lo..hi` / `lo..=hi`, `for x in xs`, and counted `for i, x in xs`
+//   - 0-byte `ghost`/`proof`/`assert { ... }` erasure and runtime `assert cond` trapping
+
+import std.text
+import taut_compiler.syntax
+
+impl AstLowerer {
+    pub pure fn lower_block_stmts_val(inout self, stmts List[syntax.StmtId]) Result[MirValId, Text] {
+        let saved_scope = len(self.scope_env)
+        var last_val = MirValId.none()
+        var i = 0
+        while i < len(stmts) {
+            if self.cur_block_terminated() {
+                break
+            }
+            let is_last = mir_inc(i) == len(stmts)
+            match self.lower_stmt(stmts[i], is_last) {
+                Ok(v) => { last_val = v }
+                Err(e) => {
+                    self.restore_scope(saved_scope)
+                    return Err(e)
+                }
+            }
+            i = mir_inc(i)
+        }
+        self.restore_scope(saved_scope)
+        Ok(last_val)
+    }
+
+    pure fn lower_stmt(inout self, sid syntax.StmtId, want_val Bool) Result[MirValId, Text] {
+        if !sid.is_some() {
+            return Ok(MirValId.none())
+        }
+        let idx = sid.raw() - 1
+        if idx < 0 || idx >= len(self.arena.stmts) {
+            return Ok(MirValId.none())
+        }
+        let s = self.arena.stmts[idx]
+        match s.kind {
+            syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
+                match self.lower_let_var_stmt(s) {
+                    Ok(_) => Ok(MirValId.none())
+                    Err(e) => Err(e)
+                }
+            }
+            syntax.StmtKind.StAssign => {
+                match self.lower_assign_stmt(s) {
+                    Ok(_) => Ok(MirValId.none())
+                    Err(e) => Err(e)
+                }
+            }
+            syntax.StmtKind.StReturn => {
+                if s.expr.is_some() {
+                    let v = match self.lower_expr(s.expr) {
+                        Ok(r) => r
+                        Err(e) => { return Err(e) }
+                    }
+                    self.emit_term(MirTerm.ret(v))
+                } else {
+                    self.emit_term(MirTerm.ret(MirValId.none()))
+                }
+                Ok(MirValId.none())
+            }
+            syntax.StmtKind.StWhile => {
+                match self.lower_while_stmt(s) {
+                    Ok(_) => Ok(MirValId.none())
+                    Err(e) => Err(e)
+                }
+            }
+            syntax.StmtKind.StFor => {
+                match self.lower_for_stmt(s) {
+                    Ok(_) => Ok(MirValId.none())
+                    Err(e) => Err(e)
+                }
+            }
+            syntax.StmtKind.StBreak => {
+                if len(self.loops) == 0 {
+                    return Err("`break` outside loop")
+                }
+                let target = self.loops[len(self.loops) - 1].break_bb
+                self.emit_term(MirTerm.jump(target, []))
+                Ok(MirValId.none())
+            }
+            syntax.StmtKind.StContinue => {
+                if len(self.loops) == 0 {
+                    return Err("`continue` outside loop")
+                }
+                let target = self.loops[len(self.loops) - 1].continue_bb
+                self.emit_term(MirTerm.jump(target, []))
+                Ok(MirValId.none())
+            }
+            syntax.StmtKind.StDiscard => {
+                discard self.lower_expr(s.expr)
+                Ok(MirValId.none())
+            }
+            syntax.StmtKind.StAssert => {
+                // Erase scoped forward proof blocks `assert { ... }` and `assert P by { ... }`
+                if s.name == "assert_block" || len(s.body) > 0 || !s.expr.is_some() {
+                    return Ok(MirValId.none())
+                }
+                let cv = match self.lower_expr(s.expr) {
+                    Ok(v) => v
+                    Err(e) => { return Err(e) }
+                }
+                let ok_bb = self.fresh_block("assert_ok")
+                let fail_bb = self.fresh_block("assert_fail")
+                self.emit_term(MirTerm.branch(cv, ok_bb, [], fail_bb, []))
+                self.cur_bb = fail_bb
+                self.emit_inst(MirInst.make(MirValId.none(), MirOpKind.OpTrap, MirType.unit()))
+                self.emit_term(MirTerm.unreachable_term())
+                self.cur_bb = ok_bb
+                Ok(MirValId.none())
+            }
+            syntax.StmtKind.StGhost | syntax.StmtKind.StProof => {
+                // Strict 0-byte ghost/proof erasure!
+                Ok(MirValId.none())
+            }
+            syntax.StmtKind.StExpr => {
+                let v = match self.lower_expr(s.expr) {
+                    Ok(r) => r
+                    Err(e) => { return Err(e) }
+                }
+                if want_val { Ok(v) } else { Ok(MirValId.none()) }
+            }
+            _ => Ok(MirValId.none())
+        }
+    }
+
+    pure fn lower_let_var_stmt(inout self, s syntax.StmtNode) Result[Bool, Text] {
+        let is_mut = s.kind.tag() == syntax.StmtKind.StVar.tag()
+        let rhs = match self.lower_expr(s.expr) {
+            Ok(v) => v
+            Err(e) => { return Err(e) }
+        }
+        // Pattern `let (a, b) = expr` or `let Some(x) = expr else { ... }`
+        if s.pat.is_some() {
+            let pidx = s.pat.raw() - 1
+            if pidx >= 0 && pidx < len(self.arena.pats) {
+                let pn = self.arena.pats[pidx]
+                if pn.kind.tag() == syntax.PatKind.PatTuple.tag() {
+                    var ti = 0
+                    while ti < len(pn.sub_pats) {
+                        let sp = pn.sub_pats[ti]
+                        if sp.is_some() {
+                            let sidx = sp.raw() - 1
+                            if sidx >= 0 && sidx < len(self.arena.pats) {
+                                let spn = self.arena.pats[sidx]
+                                if spn.kind.tag() == syntax.PatKind.PatIdent.tag() {
+                                    let fval = self.fresh_val(MirType.int64())
+                                    var fg = MirInst.make(fval, MirOpKind.OpFieldGet, MirType.int64())
+                                    fg.a0 = rhs
+                                    fg.imm_int = ti
+                                    self.emit_inst(fg)
+                                    let lid = self.bind_local(spn.name, MirType.int64(), is_mut)
+                                    var st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, MirType.int64())
+                                    st.local_id = lid
+                                    st.a0 = fval
+                                    self.emit_inst(st)
+                                }
+                            }
+                        }
+                        ti = mir_inc(ti)
+                    }
+                    return Ok(true)
+                }
+                // Refutable `let pat = expr else { ... }`
+                if len(s.else_body) > 0 {
+                    let sty = self.val_type(rhs)
+                    let is_enum = sty.kind.tag() == MirTypeKind.MtEnum.tag()
+                    var tag_val = rhs
+                    if is_enum {
+                        tag_val = self.fresh_val(MirType.int64())
+                        var tg = MirInst.make(tag_val, MirOpKind.OpEnumTag, MirType.int64())
+                        tg.a0 = rhs
+                        self.emit_inst(tg)
+                    }
+                    let (
+                        cond_v,
+                        bind_name,
+                        bind_payload
+                    ) = self.lower_match_pattern_test(s.pat, sty, rhs, tag_val, is_enum)
+                    let ok_bb = self.fresh_block("let_else_ok")
+                    let else_bb = self.fresh_block("let_else_fail")
+                    self.emit_term(MirTerm.branch(cond_v, ok_bb, [], else_bb, []))
+                    self.cur_bb = else_bb
+                    match self.lower_block_stmts_val(s.else_body) {
+                        Ok(_) => {}
+                        Err(e) => { return Err(e) }
+                    }
+                    if !self.cur_block_terminated() {
+                        self.emit_term(MirTerm.unreachable_term())
+                    }
+                    self.cur_bb = ok_bb
+                    if !bind_name.is_empty() {
+                        var bval = rhs
+                        if bind_payload {
+                            let pay_ty = self.resolve_variant_payload_ty(sty, s.pat)
+                            bval = self.fresh_val(pay_ty)
+                            var pl = MirInst.make(bval, MirOpKind.OpEnumPayload, pay_ty)
+                            pl.a0 = rhs
+                            pl.imm_int = 0
+                            self.emit_inst(pl)
+                        }
+                        let lid = self.bind_local(bind_name, self.val_type(bval), is_mut)
+                        var st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, self.val_type(bval))
+                        st.local_id = lid
+                        st.a0 = bval
+                        self.emit_inst(st)
+                    }
+                    return Ok(true)
+                }
+            }
+        }
+        let ty = if s.ty.is_some() { self.resolve_type_id(s.ty) } else { self.val_type(rhs) }
+        let lid = self.bind_local(s.name, ty, is_mut)
+        var st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, ty)
+        st.local_id = lid
+        st.a0 = rhs
+        self.emit_inst(st)
+        Ok(true)
+    }
+
+    pure fn lower_assign_stmt(inout self, s syntax.StmtNode) Result[Bool, Text] {
+        let rhs = match self.lower_expr(s.expr) {
+            Ok(v) => v
+            Err(e) => { return Err(e) }
+        }
+        if !s.lhs.is_some() {
+            return Err("invalid assignment target")
+        }
+        let lidx = s.lhs.raw() - 1
+        if lidx < 0 || lidx >= len(self.arena.exprs) {
+            return Err("assignment lhs out of bounds")
+        }
+        let lhs_node = self.arena.exprs[lidx]
+        // Container index store: `xs[i] = rhs` or `bs[i] = rhs`
+        if lhs_node.kind.tag() == syntax.ExprKind.ExIndex.tag() {
+            return self.lower_index_assign(lhs_node, s.assign_op, rhs)
+        }
+        // Field store: `rec.field = rhs`
+        if lhs_node.kind.tag() == syntax.ExprKind.ExField.tag() {
+            let base_val = match self.lower_expr(lhs_node.lhs) {
+                Ok(v) => v
+                Err(e) => { return Err(e) }
+            }
+            let rty = self.val_type(base_val)
+            let foff = self.record_field_index(rty.name, lhs_node.text)
+            if foff < 0 {
+                return Err("unknown field `" ++ lhs_node.text ++ "` on record `" ++ rty.name ++ "`")
+            }
+            var final_val = rhs
+            if s.assign_op.tag() != syntax.AssignOpKind.AssignEq.tag() {
+                let cur_f = self.fresh_val(MirType.int64())
+                var ld = MirInst.make(cur_f, MirOpKind.OpFieldGet, MirType.int64())
+                ld.a0 = base_val
+                ld.imm_int = foff
+                self.emit_inst(ld)
+                final_val = self.emit_compound_binop(s.assign_op, cur_f, rhs)
+            }
+            var fs = MirInst.make(MirValId.none(), MirOpKind.OpFieldSet, self.val_type(final_val))
+            fs.a0 = base_val
+            fs.a1 = final_val
+            fs.imm_int = foff
+            self.emit_inst(fs)
+            return Ok(true)
+        }
+        // Local variable store: `x = rhs` or `x += rhs`
+        let loc_i = self.find_local(lhs_node.text)
+        if loc_i < 0 {
+            return Err("assignment to undefined local `" ++ lhs_node.text ++ "`")
+        }
+        let lid = MirLocalId.from(loc_i)
+        let lty = self.cur_fn.locals[loc_i].ty
+        var store_val = rhs
+        if s.assign_op.tag() != syntax.AssignOpKind.AssignEq.tag() {
+            let cur_v = self.fresh_val(lty)
+            var ld = MirInst.make(cur_v, MirOpKind.OpLocalLoad, lty)
+            ld.local_id = lid
+            self.emit_inst(ld)
+            store_val = self.emit_compound_binop(s.assign_op, cur_v, rhs)
+        }
+        var st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, lty)
+        st.local_id = lid
+        st.a0 = store_val
+        self.emit_inst(st)
+        Ok(true)
+    }
+
+    pub pure fn emit_compound_binop(inout self, aop syntax.AssignOpKind, lhs MirValId, rhs MirValId) MirValId {
+        let mop = match aop {
+            syntax.AssignOpKind.AssignAdd => if self.in_wrapping { MirOpKind.OpAdd } else { MirOpKind.OpAddOvf }
+            syntax.AssignOpKind.AssignSub => if self.in_wrapping { MirOpKind.OpSub } else { MirOpKind.OpSubOvf }
+            syntax.AssignOpKind.AssignMul => if self.in_wrapping { MirOpKind.OpMul } else { MirOpKind.OpMulOvf }
+            syntax.AssignOpKind.AssignDiv => MirOpKind.OpDiv
+            syntax.AssignOpKind.AssignBitAnd => MirOpKind.OpBitAnd
+            syntax.AssignOpKind.AssignBitOr => MirOpKind.OpBitOr
+            syntax.AssignOpKind.AssignBitXor => MirOpKind.OpBitXor
+            syntax.AssignOpKind.AssignShl => MirOpKind.OpShl
+            syntax.AssignOpKind.AssignShr => MirOpKind.OpShr
+            _ => MirOpKind.OpAdd
+        }
+        let dst = self.fresh_val(MirType.int64())
+        var ins = MirInst.make(dst, mop, MirType.int64())
+        ins.a0 = lhs
+        ins.a1 = rhs
+        self.emit_inst(ins)
+        dst
+    }
+
+    pure fn lower_while_stmt(inout self, s syntax.StmtNode) Result[Bool, Text] {
+        let cond_bb = self.fresh_block("while_cond")
+        let body_bb = self.fresh_block("while_body")
+        let exit_bb = self.fresh_block("while_exit")
+        self.emit_term(MirTerm.jump(cond_bb, []))
+        self.cur_bb = cond_bb
+        let cond_val = match self.lower_expr(s.expr) {
+            Ok(v) => v
+            Err(e) => { return Err(e) }
+        }
+        self.emit_term(MirTerm.branch(cond_val, body_bb, [], exit_bb, []))
+        self.loops.push(LoopTargets { break_bb = exit_bb, continue_bb = cond_bb })
+        self.cur_bb = body_bb
+        match self.lower_block_stmts_val(s.body) {
+            Ok(_) => {}
+            Err(e) => {
+                discard self.loops.pop()
+                return Err(e)
+            }
+        }
+        discard self.loops.pop()
+        if !self.cur_block_terminated() {
+            self.emit_term(MirTerm.jump(cond_bb, []))
+        }
+        self.cur_bb = exit_bb
+        Ok(true)
+    }
+
+    pure fn lower_for_stmt(inout self, s syntax.StmtNode) Result[Bool, Text] {
+        if !s.expr.is_some() {
+            return Err("`for` loop missing iterable expression")
+        }
+        let ridx = s.expr.raw() - 1
+        if ridx < 0 || ridx >= len(self.arena.exprs) {
+            return Err("`for` loop iterable expression out of bounds")
+        }
+        let rn = self.arena.exprs[ridx]
+        if rn.kind.tag() != syntax.ExprKind.ExRange.tag() {
+            return self.lower_for_container_stmt(s)
+        }
+        let lo_val = match self.lower_expr(rn.lhs) {
+            Ok(v) => v
+            Err(e) => { return Err(e) }
+        }
+        let hi_val = match self.lower_expr(rn.rhs) {
+            Ok(v) => v
+            Err(e) => { return Err(e) }
+        }
+        let saved_scope = len(self.scope_env)
+        let lid = self.bind_local(s.name, MirType.int64(), true)
+        var init_st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, MirType.int64())
+        init_st.local_id = lid
+        init_st.a0 = lo_val
+        self.emit_inst(init_st)
+
+        let cond_bb = self.fresh_block("for_cond")
+        let body_bb = self.fresh_block("for_body")
+        let step_bb = self.fresh_block("for_step")
+        let exit_bb = self.fresh_block("for_exit")
+        self.emit_term(MirTerm.jump(cond_bb, []))
+
+        self.cur_bb = cond_bb
+        let cur_i = self.fresh_val(MirType.int64())
+        var ld = MirInst.make(cur_i, MirOpKind.OpLocalLoad, MirType.int64())
+        ld.local_id = lid
+        self.emit_inst(ld)
+        let cmp_op = if rn.flag { MirOpKind.OpLe } else { MirOpKind.OpLt }
+        let cond_v = self.fresh_val(MirType.bool_ty())
+        var cmp = MirInst.make(cond_v, cmp_op, MirType.bool_ty())
+        cmp.a0 = cur_i
+        cmp.a1 = hi_val
+        self.emit_inst(cmp)
+        self.emit_term(MirTerm.branch(cond_v, body_bb, [], exit_bb, []))
+
+        self.loops.push(LoopTargets { break_bb = exit_bb, continue_bb = step_bb })
+        self.cur_bb = body_bb
+        match self.lower_block_stmts_val(s.body) {
+            Ok(_) => {}
+            Err(e) => {
+                discard self.loops.pop()
+                self.restore_scope(saved_scope)
+                return Err(e)
+            }
+        }
+        discard self.loops.pop()
+        self.restore_scope(saved_scope)
+        if !self.cur_block_terminated() {
+            self.emit_term(MirTerm.jump(step_bb, []))
+        }
+
+        self.cur_bb = step_bb
+        let si = self.fresh_val(MirType.int64())
+        var sld = MirInst.make(si, MirOpKind.OpLocalLoad, MirType.int64())
+        sld.local_id = lid
+        self.emit_inst(sld)
+        let one = self.emit_const_int(1)
+        let nxt = self.fresh_val(MirType.int64())
+        var add = MirInst.make(nxt, MirOpKind.OpAdd, MirType.int64())
+        add.a0 = si
+        add.a1 = one
+        self.emit_inst(add)
+        var sst = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, MirType.int64())
+        sst.local_id = lid
+        sst.a0 = nxt
+        self.emit_inst(sst)
+        self.emit_term(MirTerm.jump(cond_bb, []))
+
+        self.cur_bb = exit_bb
+        Ok(true)
+    }
+
+    /// Lowers `for x in xs` and counted `for i, x in xs` (`D-59`) over `List[T]` or `Bytes`.
+    pure fn lower_for_container_stmt(inout self, s syntax.StmtNode) Result[Bool, Text] {
+        let coll = match self.lower_expr(s.expr) {
+            Ok(v) => v
+            Err(e) => { return Err(e) }
+        }
+        let cty = self.val_type(coll)
+        let is_bytes = cty.kind.tag() == MirTypeKind.MtBytes.tag()
+        let ety = if is_bytes {
+            MirType.int64()
+        } else if !cty.elem_name.is_empty() {
+            self.resolve_type_name(cty.elem_name)
+        } else {
+            MirType.int64()
+        }
+        // Split optional `"i,x"` binding from `parser_stmt.taut`
+        var idx_name = "__for_i_" ++ text.from_int(self.next_blk)
+        var elem_name = s.name
+        var ci = 0
+        while ci < s.name.len() {
+            if s.name.byte_at(ci) == b',' {
+                idx_name = s.name[0..ci]
+                if mir_inc(ci) < s.name.len() {
+                    elem_name = s.name[mir_inc(ci)..s.name.len()]
+                }
+                break
+            }
+            ci = mir_inc(ci)
+        }
+        let total = self.lower_len_builtin(coll)
+        let saved_scope = len(self.scope_env)
+        let idx_lid = self.bind_local(idx_name, MirType.int64(), true)
+        let zero = self.emit_const_int(0)
+        var init_st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, MirType.int64())
+        init_st.local_id = idx_lid
+        init_st.a0 = zero
+        self.emit_inst(init_st)
+
+        let cond_bb = self.fresh_block("forc_cond")
+        let body_bb = self.fresh_block("forc_body")
+        let step_bb = self.fresh_block("forc_step")
+        let exit_bb = self.fresh_block("forc_exit")
+        self.emit_term(MirTerm.jump(cond_bb, []))
+
+        self.cur_bb = cond_bb
+        let cur_i = self.fresh_val(MirType.int64())
+        var ld = MirInst.make(cur_i, MirOpKind.OpLocalLoad, MirType.int64())
+        ld.local_id = idx_lid
+        self.emit_inst(ld)
+        let cond_v = self.fresh_val(MirType.bool_ty())
+        var cmp = MirInst.make(cond_v, MirOpKind.OpLt, MirType.bool_ty())
+        cmp.a0 = cur_i
+        cmp.a1 = total
+        self.emit_inst(cmp)
+        self.emit_term(MirTerm.branch(cond_v, body_bb, [], exit_bb, []))
+
+        self.loops.push(LoopTargets { break_bb = exit_bb, continue_bb = step_bb })
+        self.cur_bb = body_bb
+        let body_scope = len(self.scope_env)
+        let ev = self.fresh_val(ety)
+        var get_ins = MirInst.make(ev, if is_bytes { MirOpKind.OpBytesGet } else { MirOpKind.OpListGet }, ety)
+        get_ins.a0 = coll
+        get_ins.a1 = cur_i
+        self.emit_inst(get_ins)
+        let elem_lid = self.bind_local(elem_name, ety, false)
+        var est = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, ety)
+        est.local_id = elem_lid
+        est.a0 = ev
+        self.emit_inst(est)
+
+        match self.lower_block_stmts_val(s.body) {
+            Ok(_) => {}
+            Err(e) => {
+                discard self.loops.pop()
+                self.restore_scope(saved_scope)
+                return Err(e)
+            }
+        }
+        discard self.loops.pop()
+        self.restore_scope(body_scope)
+        self.restore_scope(saved_scope)
+        if !self.cur_block_terminated() {
+            self.emit_term(MirTerm.jump(step_bb, []))
+        }
+
+        self.cur_bb = step_bb
+        let si = self.fresh_val(MirType.int64())
+        var sld = MirInst.make(si, MirOpKind.OpLocalLoad, MirType.int64())
+        sld.local_id = idx_lid
+        self.emit_inst(sld)
+        let one = self.emit_const_int(1)
+        let nxt = self.fresh_val(MirType.int64())
+        var add = MirInst.make(nxt, MirOpKind.OpAdd, MirType.int64())
+        add.a0 = si
+        add.a1 = one
+        self.emit_inst(add)
+        var sst = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, MirType.int64())
+        sst.local_id = idx_lid
+        sst.a0 = nxt
+        self.emit_inst(sst)
+        self.emit_term(MirTerm.jump(cond_bb, []))
+
+        self.cur_bb = exit_bb
+        Ok(true)
+    }
+}
