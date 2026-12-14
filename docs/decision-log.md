@@ -359,6 +359,18 @@ As Taut moves toward `1.0` with a growing pure-Taut ecosystem (`kova`, `anvil`, 
    - `DEF-87/88/91/92/94/95/97/98/99`: Closed every remaining `@distinct` verifier friction point (method-callee substitution in `requires`/`where`, closure-capture type fact propagation, plain-record `@distinct` field escalation, Copy exclusivity `resolve_repr_type`, record `where` & `ensures result.field.raw()` SMT declarations, nominal `@distinct` refinement trust, and inline `T.from(callee(...))` ANF postcondition propagation).
    - `DEF-93`: Kept trailing `|` when wrapping long parenthesized bitwise-OR chains in `taut fmt` and tracked `paren_depth` inside call/macro parens in the parser.
 
+---
+
+## 2026-12-14 · Strict `match` Variant Typing (`DEF-123`), Nominal `@distinct` Sequence Indexing (`DEF-102`) & Verification/Runtime Hardening (`D-71`–`D-74`)
+
+### Engineering Rationale
+1. **Why tighten `Pattern::Variant` & built-in `@distinct` indexing (`D-71`, closing `DEF-123` & `DEF-102`)**:
+   - Real-world dogfooding in Pivot M10 hit a runtime `SIGTRAP` when `match fs.read_dir(dir) { Ok(ents) => ..., Err(e) => ... }` passed `taut check` despite `read_dir` returning `List[Text]` rather than `Result`: `check_unresolved_const_or_variant_pat` only checked `Pattern::Variant { binding: None }`, completely skipping payload variants (`binding: Some(_)`) and `Pattern::VariantMulti`. Validating every variant pattern (recursively through nested patterns) against the resolved enum type closes this soundness hole with `E0205` while keeping wildcard `_` arms legal alongside `E0301` exhaustiveness (and leaving opt-in `@verify.strict_match` untouched).
+   - Separately, `ExprKind::Index` resolved `@distinct` indices through `resolve_base_type` before checking integer type compatibility, allowing bare `@distinct` handles (`BlockId`, `UserId`) to index `List[T]`/`Bytes`/`[T; N]`/`Text` directly and bypassing nominal isolation (`D-54`). Rejecting bare `@distinct` indices on built-in sequences (`E0205`) while allowing `ops.Index` containers (`TypedList[K, V]`) ensures cross-ID indexing bugs are caught at compile time.
+2. **Why retain `union` and formalize anti-theatre, strict-overflow `std/`, and zero-`.ll` PAL direction (`D-72`–`D-74`)**:
+   - Keeping `union` in the 35-keyword set avoids churn for C-ABI FFI bindings while capability-theatre enforcement pairs `D-63` private fields with static `@linear` provenance checks and `@verify.gate` CFG dominance.
+   - Making core `std/` zero-`E0412` under `--strict-overflow` (isolating intentional modular math in `wrapping {}`) removes the last barrier to `strict_overflow_enabled=true` user receipts by default, while retiring generated `.ll` blobs from Git, consolidating redundant Rust crates into Pure-Taut packages, isolating runtime symbols (`DEF-124`), and shrinking C11 to the minimal OS PAL boundary keep the repository auditable and self-hosted.
+
 
 
 

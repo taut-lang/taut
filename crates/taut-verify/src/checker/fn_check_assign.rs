@@ -716,6 +716,13 @@ impl CheckerCtx {
                                     self.acc.hir.index_assigns.insert(*stmt_id, resolved_assign);
                                 }
                             }
+                            self.check_builtin_sequence_index_not_distinct(
+                                list_expr,
+                                &raw_list_ty,
+                                &list_ty,
+                                index,
+                                var_types,
+                            );
                             // Structural element refinement check on container index assignment:
                             // `xs[i] = val` on `List[T]` / `Array[T, N]` / `Map[K, V]` MUST prove
                             // the written value satisfies `T` (or `V`, and key satisfies `K`)!

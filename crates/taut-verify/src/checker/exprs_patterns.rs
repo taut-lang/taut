@@ -360,6 +360,201 @@ impl CheckerCtx {
             .collect()
     }
 
+    /// Enum-only constructor table (Option, Result, and user `enum` declarations — excludes `Bool`).
+    fn enum_constructors_for_type(
+        &self,
+        base: &TypeExpr,
+    ) -> Option<(String, Vec<(String, Vec<TypeExpr>)>)> {
+        let TypeExpr::Named { name: tname, .. } = base else {
+            return None;
+        };
+        if tname == "Option" {
+            Some((
+                tname.clone(),
+                vec![
+                    ("Some".into(), self.resolve_variant_payload_tys(base, "Some")),
+                    ("None".into(), vec![]),
+                ],
+            ))
+        } else if tname == "Result" {
+            Some((
+                tname.clone(),
+                vec![
+                    ("Ok".into(), self.resolve_variant_payload_tys(base, "Ok")),
+                    ("Err".into(), self.resolve_variant_payload_tys(base, "Err")),
+                ],
+            ))
+        } else if let Some(ed) = self.defs.enums.get(tname) {
+            Some((
+                tname.clone(),
+                ed.variants
+                    .iter()
+                    .map(|v| (v.name.clone(), self.resolve_variant_payload_tys(base, &v.name)))
+                    .collect(),
+            ))
+        } else {
+            None
+        }
+    }
+
+    /// DEF-123 (`D-71`): Validate EVERY `Pattern::Variant` (unit or single-payload) and
+    /// `Pattern::VariantMulti` against the scrutinee type, rejecting mismatched enum/non-enum
+    /// scrutinees, wrong qualifiers, and payload arity mismatches fail-closed with `E0205`.
+    fn validate_variant_pattern(
+        &mut self,
+        ty: &TypeExpr,
+        name: &str,
+        single_binding: bool,
+        subpats: Option<&[Pattern]>,
+        span: Span,
+    ) {
+        let base = self.resolve_base_type(ty);
+        let is_bare_tparam = matches!(
+            &base,
+            TypeExpr::Named { name: bn, args, .. }
+                if args.is_empty() && self.fn_state.cur_type_params.contains(bn)
+        );
+        if base.display_name() == "Any" || is_bare_tparam {
+            return;
+        }
+        let short = name.rsplit('.').next().unwrap_or(name);
+        let has_payload = single_binding || subpats.is_some();
+        let pat_disp = if has_payload {
+            format!("{}(..)", name)
+        } else {
+            name.to_string()
+        };
+        let is_builtin = matches!(short, "Some" | "None" | "Ok" | "Err");
+        let is_known_enum_var = self.defs.enum_variants.contains_key(name)
+            || self.defs.enum_variants.contains_key(short);
+
+        let Some((enum_tname, ctors)) = self.enum_constructors_for_type(&base) else {
+            if has_payload || is_builtin || is_known_enum_var {
+                let mut notes = Vec::new();
+                if matches!(short, "Ok" | "Err") {
+                    notes.push(format!(
+                        "`Ok`/`Err` patterns require a `Result[T, E]` scrutinee, not `{}`",
+                        base.display_name()
+                    ));
+                } else if matches!(short, "Some" | "None") {
+                    notes.push(format!(
+                        "`Some`/`None` patterns require an `Option[T]` scrutinee, not `{}`",
+                        base.display_name()
+                    ));
+                }
+                self.acc.diagnostics.push(Diagnostic {
+                    code: "E0205".into(),
+                    message: format!(
+                        "pattern `{}` does not match scrutinee type `{}`",
+                        pat_disp,
+                        base.display_name()
+                    ),
+                    span,
+                    notes,
+                    counterexample: BTreeMap::new(),
+                });
+            }
+            return;
+        };
+
+        // Check explicit enum qualifier mismatch (e.g. `OtherEnum.Var`, `Result.Ok` on `Option`).
+        if let Some((pfx, _)) = name.rsplit_once('.') {
+            let qual = pfx.rsplit('.').next().unwrap_or(pfx);
+            let unmangled_scrut = strip_pkg_prefix(&enum_tname);
+            let unmangled_qual = strip_pkg_prefix(qual);
+            if qual != enum_tname && unmangled_qual != unmangled_scrut {
+                let qual_is_other_enum = matches!(unmangled_qual, "Option" | "Result")
+                    || self.defs.enums.contains_key(qual)
+                    || self
+                        .defs
+                        .enums
+                        .keys()
+                        .any(|k| strip_pkg_prefix(k) == unmangled_qual);
+                if qual_is_other_enum {
+                    self.acc.diagnostics.push(Diagnostic {
+                        code: "E0205".into(),
+                        message: format!(
+                            "pattern `{}` does not match scrutinee type `{}`",
+                            pat_disp,
+                            base.display_name()
+                        ),
+                        span,
+                        notes: vec![format!(
+                            "expected a variant of enum `{}`",
+                            base.display_name()
+                        )],
+                        counterexample: BTreeMap::new(),
+                    });
+                    return;
+                }
+            }
+        }
+
+        let Some((_, payload_tys)) = ctors.iter().find(|(cn, _)| cn == short) else {
+            if has_payload || is_builtin || is_known_enum_var {
+                self.acc.diagnostics.push(Diagnostic {
+                    code: "E0205".into(),
+                    message: format!(
+                        "pattern `{}` does not match scrutinee type `{}`",
+                        pat_disp,
+                        base.display_name()
+                    ),
+                    span,
+                    notes: vec![format!(
+                        "`{}` is not a variant of `{}`",
+                        short,
+                        base.display_name()
+                    )],
+                    counterexample: BTreeMap::new(),
+                });
+            }
+            return;
+        };
+
+        if single_binding {
+            if payload_tys.is_empty() {
+                self.acc.diagnostics.push(Diagnostic {
+                    code: "E0205".into(),
+                    message: format!("unit variant `{}` takes 0 payload fields, found 1", name),
+                    span,
+                    notes: vec![format!("match `{}` without parentheses", name)],
+                    counterexample: BTreeMap::new(),
+                });
+            } else if payload_tys.len() > 1 {
+                self.acc.diagnostics.push(Diagnostic {
+                    code: "E0205".into(),
+                    message: format!(
+                        "variant `{}` expects {} payload fields, found 1",
+                        name,
+                        payload_tys.len()
+                    ),
+                    span,
+                    notes: vec![],
+                    counterexample: BTreeMap::new(),
+                });
+            }
+        } else if let Some(sps) = subpats {
+            if sps.len() != payload_tys.len() {
+                self.acc.diagnostics.push(Diagnostic {
+                    code: "E0205".into(),
+                    message: format!(
+                        "variant `{}` expects {} payload field(s), found {}",
+                        name,
+                        payload_tys.len(),
+                        sps.len()
+                    ),
+                    span,
+                    notes: vec![],
+                    counterexample: BTreeMap::new(),
+                });
+            } else {
+                for (pty, sp) in payload_tys.iter().zip(sps.iter()) {
+                    self.validate_single_pattern(pty, sp);
+                }
+            }
+        }
+    }
+
     #[inline(never)]
     pub(super) fn validate_match_patterns(&mut self, scrutinee_ty: &TypeExpr, arms: &[MatchArm]) {
         for arm in arms {
@@ -407,6 +602,12 @@ impl CheckerCtx {
             }
             Pattern::Bind { pat, .. } => {
                 self.validate_single_pattern(ty, pat);
+            }
+            Pattern::Variant { name, binding, span } => {
+                self.validate_variant_pattern(ty, name, binding.is_some(), None, *span);
+            }
+            Pattern::VariantMulti { name, patterns, span } => {
+                self.validate_variant_pattern(ty, name, false, Some(patterns.as_slice()), *span);
             }
             Pattern::Record { name, fields, has_rest, span } => {
                 let rec_lookup = if self.defs.records.contains_key(name) {

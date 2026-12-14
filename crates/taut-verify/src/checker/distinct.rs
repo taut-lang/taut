@@ -125,6 +125,77 @@ impl CheckerCtx {
         self.defs.type_aliases.get(name).is_some_and(|ta| ta.is_distinct)
     }
 
+    /// DEF-102 (`D-71`): Reject bare `@distinct` nominal types used directly as sequence indices
+    /// on built-in `List[T]` / `[T; N]` / `Bytes` / `BytesSlice` / `Span` / `MutSpan` / `Text`
+    /// (`E0205`), while allowing user `trait Index[K]` / `IndexMut[K]` impls (e.g. `TypedList[K, V]`).
+    pub(super) fn check_builtin_sequence_index_not_distinct(
+        &mut self,
+        target: &Expr,
+        raw_tty: &TypeExpr,
+        tty: &TypeExpr,
+        index: &Expr,
+        var_types: &BTreeMap<String, TypeExpr>,
+    ) {
+        let is_builtin_seq = matches!(&target.kind, ExprKind::ByteStr(_))
+            || matches!(tty, TypeExpr::Array { .. })
+            || matches!(
+                tty,
+                TypeExpr::Named { name, .. }
+                    if matches!(
+                        strip_pkg_prefix(name.as_str()),
+                        "List" | "Bytes" | "BytesSlice" | "Span" | "MutSpan" | "Text"
+                    )
+            );
+        if !is_builtin_seq {
+            return;
+        }
+        let elem_hint = match tty {
+            TypeExpr::Named { name, args, .. } if strip_pkg_prefix(name.as_str()) == "List" => {
+                args.first().map(|a| a.display_name()).unwrap_or_else(|| "T".into())
+            }
+            TypeExpr::Array { elem, .. } => elem.display_name(),
+            TypeExpr::Named { name, .. }
+                if matches!(strip_pkg_prefix(name.as_str()), "Bytes" | "BytesSlice") =>
+            {
+                "UInt8".into()
+            }
+            TypeExpr::Named { name, args, .. }
+                if matches!(strip_pkg_prefix(name.as_str()), "Span" | "MutSpan") =>
+            {
+                args.first().map(|a| a.display_name()).unwrap_or_else(|| "UInt8".into())
+            }
+            _ => "T".into(),
+        };
+        let check_one = |this: &mut Self, idx_expr: &Expr| {
+            let raw_idx_ty = this.infer_expr_type(idx_expr, var_types);
+            if let Some((ta, _)) = this.distinct_type_info(&raw_idx_ty) {
+                let dname = strip_pkg_prefix(&ta.name);
+                this.acc.diagnostics.push(Diagnostic {
+                    code: "E0205".into(),
+                    message: format!(
+                        "cannot index `{}` with `@distinct` type `{}`; use `.raw()` or `TypedList[{}, {}]`",
+                        raw_tty.display_name(),
+                        dname,
+                        dname,
+                        elem_hint
+                    ),
+                    span: idx_expr.span,
+                    notes: vec![format!(
+                        "call `.raw()` on `{}` to explicitly extract its underlying integer index, or store values in `TypedList[{}, {}]`",
+                        dname, dname, elem_hint
+                    )],
+                    counterexample: BTreeMap::new(),
+                });
+            }
+        };
+        if let ExprKind::Range { start, end } = &index.kind {
+            check_one(self, start);
+            check_one(self, end);
+        } else {
+            check_one(self, index);
+        }
+    }
+
     /// Resolves `Type.from(x)` / `Type.new(x)` or `Type[T].from(x)` / `Type[T].new(x)` when `Type`
     /// is a `@distinct` type (and no explicit user associated method overrides it).
     pub(super) fn resolve_distinct_ctor_target(
