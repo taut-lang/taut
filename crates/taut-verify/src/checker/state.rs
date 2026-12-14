@@ -7,6 +7,8 @@ pub(super) struct TypeDefsState {
     pub(super) records: Arc<BTreeMap<String, RecordDecl>>,
     pub(super) enums: Arc<BTreeMap<String, EnumDecl>>,
     pub(super) enum_variants: Arc<BTreeMap<String, VariantInfo>>,
+    /// All enums defining each unqualified variant name (`DEF-140` import-order-invariant resolution).
+    pub(super) enum_variants_by_name: Arc<BTreeMap<String, Vec<VariantInfo>>>,
     pub(super) bitfields: Arc<BTreeMap<String, BitfieldDecl>>,
     pub(super) unions: Arc<BTreeMap<String, UnionDecl>>,
     pub(super) extern_fns: Arc<BTreeMap<String, ExternFnDecl>>,
@@ -64,6 +66,7 @@ impl TypeDefsState {
             records: Arc::clone(&self.records),
             enums: Arc::clone(&self.enums),
             enum_variants: Arc::clone(&self.enum_variants),
+            enum_variants_by_name: Arc::clone(&self.enum_variants_by_name),
             bitfields: Arc::clone(&self.bitfields),
             unions: Arc::clone(&self.unions),
             extern_fns: Arc::clone(&self.extern_fns),
@@ -108,6 +111,7 @@ impl TypeDefsState {
         self.records = Arc::new(BTreeMap::new());
         self.enums = Arc::new(BTreeMap::new());
         self.enum_variants = Arc::new(BTreeMap::new());
+        self.enum_variants_by_name = Arc::new(BTreeMap::new());
         self.bitfields = Arc::new(BTreeMap::new());
         self.unions = Arc::new(BTreeMap::new());
         self.extern_fns = Arc::new(BTreeMap::new());

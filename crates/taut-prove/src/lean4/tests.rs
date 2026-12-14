@@ -1404,4 +1404,124 @@ pub pure fn clamp_nonneg(n Int) Int
     let _ = fs::remove_dir_all(&tmp);
 }
 
+#[test]
+fn lean4_def141_qualified_match_arms_and_exprs_across_colliding_enums() {
+    let src = r#"
+pub enum TokKind {
+    Lt,
+    Gt,
+    Shl,
+    Shr,
+    Plus,
+}
+
+pub enum CmpTag {
+    Lt,
+    Gt,
+    Eq,
+}
+
+pub enum BvOpTag {
+    Add,
+    Shl,
+    Shr,
+}
+
+pub pure fn tok_code(k TokKind) Int
+    ensures result >= 0 && result <= 4
+{
+    match k {
+        Lt => 1
+        Gt => 2
+        Shl => 3
+        Shr => 4
+        _ => 0
+    }
+}
+
+pub pure fn is_cmp_or_shift_tok(k TokKind) Bool
+    ensures result == (k == TokKind.Lt || k == TokKind.Gt || k == TokKind.Shl || k == TokKind.Shr)
+{
+    match k {
+        Lt | Gt => true
+        Shl | Shr => true
+        _ => false
+    }
+}
+
+pub pure fn cmp_sign(c CmpTag) Int
+    ensures result >= -1 && result <= 1
+{
+    match c {
+        Lt => -1
+        Gt => 1
+        Eq => 0
+    }
+}
+
+pub pure fn is_bv_shift(op BvOpTag) Bool
+    ensures result == (op == Shl || op == Shr)
+{
+    op == Shl || op == Shr
+}
+
+pub pure fn parse_bv_hint(code Int) Option[BvOpTag]
+    requires code >= 0 && code <= 2
+{
+    if code == 1 {
+        Some(Shl)
+    } else if code == 2 {
+        Some(Shr)
+    } else {
+        None
+    }
+}
+"#;
+    let mut prog = taut_syntax::parse(src).expect("parse DEF-141 colliding enums");
+    taut_syntax::derive::expand_derives(&mut prog);
+    let tmp = std::env::temp_dir().join(format!(
+        "taut_lean4_def141_colliding_enums_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    let manifest =
+        write_lean4_export_dir(&tmp, &prog, "Def141CollidingEnumsSpec").expect("export");
+    let spec = fs::read_to_string(tmp.join(&manifest.spec_file)).unwrap();
+
+    // 1. Direct match arms MUST qualify colliding constructors as `TokKind.*` and `CmpTag.*`.
+    assert!(
+        spec.contains("| TokKind.Lt =>")
+            && spec.contains("| TokKind.Gt =>")
+            && spec.contains("| TokKind.Shl =>")
+            && spec.contains("| TokKind.Shr =>")
+            && spec.contains("| CmpTag.Lt =>")
+            && spec.contains("| CmpTag.Gt =>"),
+        "DEF-141: expected qualified match arm constructors in Lean 4 export:\n{}",
+        spec
+    );
+    // 2. Multi-pattern if-chain (`Lt | Gt =>`, `Shl | Shr =>`) and `==` / return-hint exprs MUST qualify.
+    assert!(
+        spec.contains("(k = TokKind.Lt)")
+            && spec.contains("(k = TokKind.Shl)")
+            && spec.contains("(op == BvOpTag.Shl)")
+            && spec.contains("(Option.some BvOpTag.Shl)"),
+        "DEF-141: expected qualified enum variants in if-chain patterns, `==`, and return-hinted exprs:\n{}",
+        spec
+    );
+    assert!(
+        contains_unsound_lean_token(&spec).is_none(),
+        "DEF-141: expected 0 sorry/admit/axiom in spec:\n{}",
+        spec
+    );
+    // 3. Machine-check with live Lean 4 (`v4.36.0`) — zero ambiguous pattern/identifier errors!
+    let rep = verify_lean4_certificates_dir(&tmp).expect("verify lean4 DEF-141");
+    assert!(
+        rep.ok && rep.verified == manifest.obligations.len() && rep.verified >= 4,
+        "DEF-141 live Lean 4 verification failed (expected all >=4 0-sorry proofs): {:?}\nSPEC:\n{}",
+        rep.failed,
+        spec
+    );
+    let _ = fs::remove_dir_all(&tmp);
+}
+
 

@@ -184,6 +184,248 @@ impl CheckerCtx {
         None
     }
 
+    /// `DEF-140`: Import-order-invariant enum variant resolution.
+    /// Precedence for unqualified variant `name`:
+    /// 1. Matches `expected` enum type (if provided).
+    /// 2. Defined in the exact same file or same package as `span`.
+    /// 3. Uniquely visible unqualified in `span`'s file via `FileVisibility`.
+    /// 4. Uniquely defined across the entire program.
+    /// Otherwise returns `ResolvedVariant::Ambiguous` so callers fail closed instead of
+    /// depending on arbitrary import/file load order.
+    pub(super) fn resolve_enum_variant(
+        &self,
+        name: &str,
+        expected: Option<&TypeExpr>,
+        span: Span,
+    ) -> ResolvedVariant<'_> {
+        if name.contains('.') {
+            return match self.defs.enum_variants.get(name) {
+                Some(vi) => ResolvedVariant::Found(vi),
+                None => ResolvedVariant::NotFound,
+            };
+        }
+        let Some(cands) = self.defs.enum_variants_by_name.get(name) else {
+            return ResolvedVariant::NotFound;
+        };
+        if cands.is_empty() {
+            return ResolvedVariant::NotFound;
+        }
+        let use_fid = if span.file_id != 0 {
+            span.file_id
+        } else {
+            self.fn_state.cur_file_id
+        };
+
+        // 1. Expected enum type disambiguates first.
+        if let Some(exp) = expected {
+            let exp_base = self.resolve_base_type(exp);
+            if let TypeExpr::Named { name: exp_name, .. } = &exp_base
+                && exp_name != "Any"
+            {
+                let exp_short = strip_pkg_prefix(exp_name);
+                let mut exp_matches: Vec<&VariantInfo> = cands
+                    .iter()
+                    .filter(|c| {
+                        c.enum_name == *exp_name || strip_pkg_prefix(&c.enum_name) == exp_short
+                    })
+                    .collect();
+                if exp_matches.len() == 1 {
+                    return ResolvedVariant::Found(exp_matches[0]);
+                }
+                if exp_matches.len() > 1 && use_fid != 0 {
+                    let local: Vec<&VariantInfo> = exp_matches
+                        .iter()
+                        .copied()
+                        .filter(|c| c.file_id == use_fid || self.same_package(use_fid, c.file_id))
+                        .collect();
+                    if local.len() == 1 {
+                        return ResolvedVariant::Found(local[0]);
+                    }
+                    let vis: Vec<&VariantInfo> = exp_matches
+                        .iter()
+                        .copied()
+                        .filter(|c| {
+                            self.is_symbol_visible_quiet(&c.enum_name, c.file_id, span)
+                                || self.is_symbol_visible_quiet(name, c.file_id, span)
+                        })
+                        .collect();
+                    if vis.len() == 1 {
+                        return ResolvedVariant::Found(vis[0]);
+                    }
+                    exp_matches.sort_by(|a, b| a.enum_name.cmp(&b.enum_name));
+                    return ResolvedVariant::Ambiguous(exp_matches);
+                }
+            }
+        }
+
+        // 2. Same-file then same-package locality (import-order invariant).
+        if use_fid != 0 {
+            let same_file: Vec<&VariantInfo> =
+                cands.iter().filter(|c| c.file_id == use_fid).collect();
+            if same_file.len() == 1 {
+                return ResolvedVariant::Found(same_file[0]);
+            }
+            if same_file.len() > 1 {
+                let mut sorted = same_file;
+                sorted.sort_by(|a, b| a.enum_name.cmp(&b.enum_name));
+                return ResolvedVariant::Ambiguous(sorted);
+            }
+            let same_pkg: Vec<&VariantInfo> = cands
+                .iter()
+                .filter(|c| c.file_id != 0 && self.same_package(use_fid, c.file_id))
+                .collect();
+            if same_pkg.len() == 1 {
+                return ResolvedVariant::Found(same_pkg[0]);
+            }
+            if same_pkg.len() > 1 {
+                let mut sorted = same_pkg;
+                sorted.sort_by(|a, b| a.enum_name.cmp(&b.enum_name));
+                return ResolvedVariant::Ambiguous(sorted);
+            }
+            // 3. Unqualified visibility in current file (glob / direct imports).
+            if !self.defs.file_visibility.is_empty() {
+                let visible: Vec<&VariantInfo> = cands
+                    .iter()
+                    .filter(|c| {
+                        self.is_symbol_visible_quiet(&c.enum_name, c.file_id, span)
+                            || self.is_symbol_visible_quiet(name, c.file_id, span)
+                    })
+                    .collect();
+                if visible.len() == 1 {
+                    return ResolvedVariant::Found(visible[0]);
+                }
+                if visible.len() > 1 {
+                    let mut sorted = visible;
+                    sorted.sort_by(|a, b| a.enum_name.cmp(&b.enum_name));
+                    return ResolvedVariant::Ambiguous(sorted);
+                }
+            }
+        }
+
+        // 4. Unique global definition.
+        if cands.len() == 1 {
+            return ResolvedVariant::Found(&cands[0]);
+        }
+
+        // 5. Genuinely ambiguous across multiple enums with no expected type.
+        let mut all: Vec<&VariantInfo> = cands.iter().collect();
+        all.sort_by(|a, b| a.enum_name.cmp(&b.enum_name));
+        ResolvedVariant::Ambiguous(all)
+    }
+
+    pub(super) fn report_ambiguous_enum_variant(
+        &mut self,
+        name: &str,
+        cand_enums: &[String],
+        span: Span,
+    ) {
+        let mut qualified: Vec<String> = cand_enums
+            .iter()
+            .map(|en| format!("`{}.{}`", strip_pkg_prefix(en), name))
+            .collect();
+        qualified.sort();
+        qualified.dedup();
+        self.acc.diagnostics.push(Diagnostic {
+            code: "E0205".into(),
+            message: format!(
+                "ambiguous unqualified enum variant `{}`: matches multiple enums ({})",
+                name,
+                qualified.join(", ")
+            ),
+            span,
+            notes: vec![format!(
+                "qualify the variant explicitly as {}",
+                qualified.join(" or ")
+            )],
+            counterexample: BTreeMap::new(),
+        });
+    }
+
+    /// Fails closed with `E0205` if `expr` references an unqualified enum variant that is
+    /// ambiguous under `expected` and current module scope (`DEF-140`).
+    pub(super) fn check_unqualified_variant_ambiguity(
+        &mut self,
+        expr: &Expr,
+        expected: Option<&TypeExpr>,
+        var_types: &BTreeMap<String, TypeExpr>,
+    ) {
+        match &expr.kind {
+            ExprKind::Ident(s) => {
+                if s == "None"
+                    || var_types.contains_key(s)
+                    || self.defs.consts.contains_key(s)
+                    || self.defs.all_fns.contains_key(s)
+                {
+                    return;
+                }
+                if let ResolvedVariant::Ambiguous(cands) =
+                    self.resolve_enum_variant(s, expected, expr.span)
+                {
+                    let enums: Vec<String> = cands.iter().map(|c| c.enum_name.clone()).collect();
+                    self.report_ambiguous_enum_variant(s, &enums, expr.span);
+                }
+            }
+            ExprKind::Call { callee, args } => {
+                if let ExprKind::Ident(fname) = &callee.kind {
+                    if fname == "Some"
+                        && args.len() == 1
+                        && !self.defs.all_fns.contains_key(fname)
+                    {
+                        let inner_exp = match expected.map(|t| self.resolve_base_type(t)) {
+                            Some(TypeExpr::Named { name, args: ea, .. })
+                                if name == "Option" && !ea.is_empty() =>
+                            {
+                                Some(ea[0].clone())
+                            }
+                            _ => None,
+                        };
+                        self.check_unqualified_variant_ambiguity(
+                            &args[0].value,
+                            inner_exp.as_ref(),
+                            var_types,
+                        );
+                        return;
+                    }
+                    if (fname == "Ok" || fname == "Err")
+                        && args.len() == 1
+                        && !self.defs.all_fns.contains_key(fname)
+                    {
+                        let inner_exp = match expected.map(|t| self.resolve_base_type(t)) {
+                            Some(TypeExpr::Named { name, args: ea, .. }) if name == "Result" => {
+                                if fname == "Ok" {
+                                    ea.first().cloned()
+                                } else {
+                                    ea.get(1).cloned()
+                                }
+                            }
+                            _ => None,
+                        };
+                        self.check_unqualified_variant_ambiguity(
+                            &args[0].value,
+                            inner_exp.as_ref(),
+                            var_types,
+                        );
+                        return;
+                    }
+                    if !var_types.contains_key(fname)
+                        && !self.defs.all_fns.contains_key(fname)
+                        && !self.defs.extern_fns.contains_key(fname)
+                        && lookup_builtin(fname).is_none()
+                    {
+                        if let ResolvedVariant::Ambiguous(cands) =
+                            self.resolve_enum_variant(fname, expected, expr.span)
+                        {
+                            let enums: Vec<String> =
+                                cands.iter().map(|c| c.enum_name.clone()).collect();
+                            self.report_ambiguous_enum_variant(fname, &enums, expr.span);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn infer_expr_type(
         &self,
         expr: &Expr,
@@ -229,7 +471,9 @@ impl CheckerCtx {
                 if let Some((c, _, _)) = self.defs.consts.get(s) {
                     return c.ty.clone();
                 }
-                if let Some(vi) = self.defs.enum_variants.get(s) {
+                if let ResolvedVariant::Found(vi) =
+                    self.resolve_enum_variant(s, expected, expr.span)
+                {
                     if let Some(ed) = self.defs.enums.get(&vi.enum_name) {
                         if !ed.type_params.is_empty() {
                             return generic_ty(
@@ -958,21 +1202,63 @@ impl CheckerCtx {
                         return named_ty("Unit");
                     }
                     if fname == "Ok" && args.len() == 1 && !self.defs.all_fns.contains_key(fname) {
+                        let exp_ok = match expected.map(|t| self.resolve_base_type(t)) {
+                            Some(TypeExpr::Named { name, args: ea, .. })
+                                if name == "Result" && !ea.is_empty() =>
+                            {
+                                Some(ea[0].clone())
+                            }
+                            _ => None,
+                        };
                         return generic_ty(
                             "Result",
-                            vec![self.infer_expr_type(&args[0].value, var_types), named_ty("Any")],
+                            vec![
+                                self.infer_expr_type_expected(
+                                    &args[0].value,
+                                    exp_ok.as_ref(),
+                                    var_types,
+                                ),
+                                named_ty("Any"),
+                            ],
                         );
                     }
                     if fname == "Err" && args.len() == 1 && !self.defs.all_fns.contains_key(fname) {
+                        let exp_err = match expected.map(|t| self.resolve_base_type(t)) {
+                            Some(TypeExpr::Named { name, args: ea, .. })
+                                if name == "Result" && ea.len() >= 2 =>
+                            {
+                                Some(ea[1].clone())
+                            }
+                            _ => None,
+                        };
                         return generic_ty(
                             "Result",
-                            vec![named_ty("Any"), self.infer_expr_type(&args[0].value, var_types)],
+                            vec![
+                                named_ty("Any"),
+                                self.infer_expr_type_expected(
+                                    &args[0].value,
+                                    exp_err.as_ref(),
+                                    var_types,
+                                ),
+                            ],
                         );
                     }
                     if fname == "Some" && args.len() == 1 && !self.defs.all_fns.contains_key(fname) {
+                        let exp_elem = match expected.map(|t| self.resolve_base_type(t)) {
+                            Some(TypeExpr::Named { name, args: ea, .. })
+                                if name == "Option" && !ea.is_empty() =>
+                            {
+                                Some(ea[0].clone())
+                            }
+                            _ => None,
+                        };
                         return generic_ty(
                             "Option",
-                            vec![self.infer_expr_type(&args[0].value, var_types)],
+                            vec![self.infer_expr_type_expected(
+                                &args[0].value,
+                                exp_elem.as_ref(),
+                                var_types,
+                            )],
                         );
                     }
                     if fname == "push" && args.len() == 2 {
@@ -1026,7 +1312,9 @@ impl CheckerCtx {
                         let inst = self.instantiate_method_from_args(&fdecl, false, args, var_types);
                         return inst.ret_ty.unwrap_or_else(|| named_ty("Unit"));
                     }
-                    if let Some(vi) = self.defs.enum_variants.get(fname) {
+                    if let ResolvedVariant::Found(vi) =
+                        self.resolve_enum_variant(fname, expected, expr.span)
+                    {
                         return self.infer_variant_ctor_type(vi, args, var_types);
                     }
                     if let Some(b) = lookup_builtin(fname) {
@@ -1155,7 +1443,28 @@ impl CheckerCtx {
             }
             return vec![named_ty("Any")];
         }
-        if let Some(vi) = self.defs.enum_variants.get(variant_name).or_else(|| self.defs.enum_variants.get(short)) {
+        let scrutinee_vi = if let TypeExpr::Named { name: tn, .. } = scrutinee_base {
+            let qualified = format!("{}.{}", tn, short);
+            self.defs.enum_variants.get(&qualified).or_else(|| {
+                let tn_short = strip_pkg_prefix(tn);
+                self.defs.enum_variants_by_name.get(short).and_then(|cands| {
+                    cands.iter().find(|c| {
+                        c.enum_name == *tn || strip_pkg_prefix(&c.enum_name) == tn_short
+                    })
+                })
+            })
+        } else {
+            None
+        };
+        if let Some(vi) = scrutinee_vi
+            .or_else(|| self.defs.enum_variants.get(variant_name))
+            .or_else(|| {
+                match self.resolve_enum_variant(short, Some(scrutinee_base), Span::new(0, 0, 0, 0)) {
+                    ResolvedVariant::Found(v) => Some(v),
+                    _ => self.defs.enum_variants.get(short),
+                }
+            })
+        {
             if let Some(ed) = self.defs.enums.get(&vi.enum_name) {
                 if !ed.type_params.is_empty() {
                     if let TypeExpr::Named { args, .. } = scrutinee_base {

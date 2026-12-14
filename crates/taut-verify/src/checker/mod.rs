@@ -1023,6 +1023,14 @@ impl FrontendTypeOracle {
 struct VariantInfo {
     enum_name: String,
     payload_tys: Vec<TypeExpr>,
+    file_id: u32,
+}
+
+#[derive(Debug, Clone)]
+enum ResolvedVariant<'a> {
+    Found(&'a VariantInfo),
+    Ambiguous(Vec<&'a VariantInfo>),
+    NotFound,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

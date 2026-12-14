@@ -291,14 +291,14 @@ impl BvBoundsCert {
 }
 
 pub pure fn parse_bv_op_tag(name Text) Option[BvOpTag] {
-    if name == "add" || name == "Add" { return Some(Add) }
-    if name == "sub" || name == "Sub" { return Some(Sub) }
-    if name == "mul" || name == "Mul" { return Some(Mul) }
-    if name == "bit_and" || name == "BitAnd" { return Some(BitAnd) }
-    if name == "bit_or" || name == "BitOr" { return Some(BitOr) }
-    if name == "shl" || name == "Shl" { return Some(Shl) }
-    if name == "shr" || name == "Shr" { return Some(Shr) }
-    if name == "sext" || name == "Sext" { return Some(Sext) }
+    if name == "add" || name == "Add" { return Some(BvOpTag.Add) }
+    if name == "sub" || name == "Sub" { return Some(BvOpTag.Sub) }
+    if name == "mul" || name == "Mul" { return Some(BvOpTag.Mul) }
+    if name == "bit_and" || name == "BitAnd" { return Some(BvOpTag.BitAnd) }
+    if name == "bit_or" || name == "BitOr" { return Some(BvOpTag.BitOr) }
+    if name == "shl" || name == "Shl" { return Some(BvOpTag.Shl) }
+    if name == "shr" || name == "Shr" { return Some(BvOpTag.Shr) }
+    if name == "sext" || name == "Sext" { return Some(BvOpTag.Sext) }
     None
 }
 

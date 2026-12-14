@@ -117,6 +117,8 @@ pub(super) struct LeanRenderCtx<'a> {
     pub(super) record_field_types: &'a BTreeMap<(String, String), String>,
     pub(super) repr_tag_fns: &'a BTreeMap<String, String>,
     pub(super) lifted_method_fns: &'a BTreeMap<(String, String), String>,
+    pub(super) enum_variant_sets: &'a BTreeMap<String, BTreeSet<String>>,
+    pub(super) ret_enum_hint: Option<&'a str>,
 }
 
 pub(super) struct CallDepCtx<'a> {
@@ -130,11 +132,12 @@ pub(super) struct CallDepCtx<'a> {
 }
 
 use pkg_export::{
-    block_uses_bitwise, block_uses_bytes_codec, build_fn_local_types, build_lifted_method_fn_map,
-    build_record_field_type_map, build_repr_tag_fn_map, expr_is_unsigned_int, expr_uses_bitwise,
-    expr_uses_bytes_codec, is_supported_lean_builtin_method, is_unsigned_scalar_name,
+    block_uses_bitwise, block_uses_bytes_codec, build_enum_variant_sets, build_fn_local_types,
+    build_lifted_method_fn_map, build_record_field_type_map, build_repr_tag_fn_map,
+    expr_is_unsigned_int, expr_uses_bitwise, expr_uses_bytes_codec, extract_ret_enum_hint,
+    is_supported_lean_builtin_method, is_unsigned_scalar_name, qualify_lean_enum_variant,
     render_lean_method_call, rendered_lean_uses_bitwise_prelude, rendered_lean_uses_bytes_prelude,
-    resolve_expr_type_name, short_named_type,
+    resolve_expr_type_name, resolve_match_scrutinee_enum, short_named_type,
 };
 
 fn expr_is_bitfield_value(expr: &Expr, ctx: &LeanRenderCtx<'_>) -> bool {
@@ -477,7 +480,12 @@ fn map_lean_ctor_name(name: &str) -> Option<&'static str> {
     }
 }
 
-fn render_pattern_cond(sc: &str, pat: &Pattern) -> Option<String> {
+fn render_pattern_cond_with_enum(
+    sc: &str,
+    pat: &Pattern,
+    scrutinee_enum: Option<&str>,
+    enum_variant_sets: &BTreeMap<String, BTreeSet<String>>,
+) -> Option<String> {
     match pat {
         Pattern::Wildcard(_) => Some("True".to_string()),
         Pattern::Int(n, _) => {
@@ -486,7 +494,36 @@ fn render_pattern_cond(sc: &str, pat: &Pattern) -> Option<String> {
         }
         Pattern::Bool(b, _) => Some(format!("({} = {})", sc, if *b { "true" } else { "false" })),
         Pattern::Str(s, _) => Some(format!("({} = {:?})", sc, s)),
-        Pattern::Ident(s, _) => Some(format!("({} = {})", sc, sanitize_lean_ident(s))),
+        Pattern::Ident(s, _) => {
+            let v = if let Some(mapped) = map_lean_ctor_name(s) {
+                mapped.to_string()
+            } else if let Some(q) = qualify_lean_enum_variant(s, scrutinee_enum, enum_variant_sets)
+            {
+                q
+            } else {
+                sanitize_lean_ident(s)
+            };
+            Some(format!("({} = {})", sc, v))
+        }
+        Pattern::Variant {
+            name,
+            binding: None,
+            ..
+        } => {
+            let v = if let Some(mapped) = map_lean_ctor_name(name) {
+                mapped.to_string()
+            } else if let Some(q) =
+                qualify_lean_enum_variant(name, scrutinee_enum, enum_variant_sets)
+            {
+                q
+            } else {
+                name.split('.')
+                    .map(sanitize_lean_ident)
+                    .collect::<Vec<_>>()
+                    .join(".")
+            };
+            Some(format!("({} = {})", sc, v))
+        }
         Pattern::Range {
             start,
             end,
@@ -557,6 +594,7 @@ pub(super) fn render_lean_expr(expr: &Expr, prop_mode: bool) -> String {
     let empty = BTreeSet::new();
     let empty_map = BTreeMap::new();
     let empty_fields = BTreeMap::new();
+    let empty_enums = BTreeMap::new();
     let ctx = LeanRenderCtx {
         overloaded: &empty,
         distinct_types: &empty,
@@ -565,6 +603,8 @@ pub(super) fn render_lean_expr(expr: &Expr, prop_mode: bool) -> String {
         record_field_types: &empty_fields,
         repr_tag_fns: &empty_map,
         lifted_method_fns: &empty_fields,
+        enum_variant_sets: &empty_enums,
+        ret_enum_hint: None,
     };
     render_lean_expr_with_ctx(expr, prop_mode, &ctx)
 }
@@ -577,6 +617,7 @@ pub(super) fn render_lean_expr_ctx(
     let empty = BTreeSet::new();
     let empty_map = BTreeMap::new();
     let empty_fields = BTreeMap::new();
+    let empty_enums = BTreeMap::new();
     let ctx = LeanRenderCtx {
         overloaded,
         distinct_types: &empty,
@@ -585,6 +626,8 @@ pub(super) fn render_lean_expr_ctx(
         record_field_types: &empty_fields,
         repr_tag_fns: &empty_map,
         lifted_method_fns: &empty_fields,
+        enum_variant_sets: &empty_enums,
+        ret_enum_hint: None,
     };
     render_lean_expr_with_ctx(expr, prop_mode, &ctx)
 }
@@ -629,6 +672,11 @@ pub(super) fn render_lean_expr_with_ctx(
         ExprKind::Ident(s) => {
             if let Some(mapped) = map_lean_ctor_name(s) {
                 mapped.to_string()
+            } else if !ctx.local_types.contains_key(s)
+                && let Some(q) =
+                    qualify_lean_enum_variant(s, ctx.ret_enum_hint, ctx.enum_variant_sets)
+            {
+                q
             } else {
                 sanitize_lean_ident(s)
             }
@@ -682,11 +730,39 @@ pub(super) fn render_lean_expr_with_ctx(
             UnOp::BitNot => format!("(-{} - 1)", render_lean_expr_with_ctx(inner, false, ctx)),
         },
         ExprKind::Binary { op, left, right } => {
+            let eq_peer_enum = |peer: &Expr| -> Option<String> {
+                if !matches!(op, BinOp::Eq | BinOp::Ne) || ctx.enum_variant_sets.is_empty() {
+                    return None;
+                }
+                let ty = resolve_expr_type_name(
+                    peer,
+                    ctx.local_types,
+                    ctx.record_field_types,
+                    ctx.repr_tag_fns,
+                )?;
+                let short = ty.rsplit('.').next().unwrap_or(ty.as_str());
+                let sanitized = sanitize_lean_ident(short);
+                ctx.enum_variant_sets
+                    .contains_key(&sanitized)
+                    .then_some(sanitized)
+            };
+            let render_eq_side = |side: &Expr, peer: &Expr| -> String {
+                if let ExprKind::Ident(s) = &side.kind
+                    && !ctx.local_types.contains_key(s)
+                    && let Some(en) = eq_peer_enum(peer)
+                    && let Some(q) =
+                        qualify_lean_enum_variant(s, Some(&en), ctx.enum_variant_sets)
+                {
+                    return q;
+                }
+                render_lean_expr_with_ctx(side, false, ctx)
+            };
             let (l, r) = match op {
                 BinOp::And | BinOp::Or | BinOp::Implies => (
                     render_lean_expr_with_ctx(left, prop_mode, ctx),
                     render_lean_expr_with_ctx(right, prop_mode, ctx),
                 ),
+                BinOp::Eq | BinOp::Ne => (render_eq_side(left, right), render_eq_side(right, left)),
                 _ => (
                     render_lean_expr_with_ctx(left, false, ctx),
                     render_lean_expr_with_ctx(right, false, ctx),
@@ -785,6 +861,7 @@ pub(super) fn render_lean_expr_with_ctx(
         }
         ExprKind::Match { scrutinee, arms } => {
             let sc = render_lean_expr_with_ctx(scrutinee, false, ctx);
+            let scrutinee_enum = resolve_match_scrutinee_enum(scrutinee, arms, ctx);
             if match_needs_if_chain(arms) {
                 let mut acc = if prop_mode {
                     "False".to_string()
@@ -800,7 +877,14 @@ pub(super) fn render_lean_expr_with_ctx(
                         let conds: Vec<String> = arm
                             .patterns
                             .iter()
-                            .filter_map(|p| render_pattern_cond(&sc, p))
+                            .filter_map(|p| {
+                                render_pattern_cond_with_enum(
+                                    &sc,
+                                    p,
+                                    scrutinee_enum.as_deref(),
+                                    ctx.enum_variant_sets,
+                                )
+                            })
                             .collect();
                         if conds.is_empty() {
                             acc = body;
@@ -821,7 +905,13 @@ pub(super) fn render_lean_expr_with_ctx(
                 let pat = arm
                     .patterns
                     .first()
-                    .map(render_lean_pattern)
+                    .map(|p| {
+                        render_lean_pattern_with_enum(
+                            p,
+                            scrutinee_enum.as_deref(),
+                            ctx.enum_variant_sets,
+                        )
+                    })
                     .unwrap_or_else(|| "_".to_string());
                 let body = render_lean_expr_with_ctx(&arm.body, prop_mode, ctx);
                 rendered_arms.push(format!("| {} => {}", pat, body));
@@ -1033,12 +1123,22 @@ pub(super) fn render_lean_expr_with_ctx(
     }
 }
 
-fn render_lean_pattern(pat: &Pattern) -> String {
+fn render_lean_pattern_with_enum(
+    pat: &Pattern,
+    scrutinee_enum: Option<&str>,
+    enum_variant_sets: &BTreeMap<String, BTreeSet<String>>,
+) -> String {
     match pat {
         Pattern::Wildcard(_) => "_".to_string(),
         Pattern::Ident(s, _) => {
             if let Some(mapped) = map_lean_ctor_name(s) {
                 mapped.to_string()
+            } else if let Some(en) = scrutinee_enum
+                && enum_variant_sets
+                    .get(en)
+                    .is_some_and(|vs| vs.contains(s.as_str()))
+            {
+                format!("{}.{}", en, sanitize_lean_ident(s))
             } else {
                 sanitize_lean_ident(s)
             }
@@ -1055,6 +1155,10 @@ fn render_lean_pattern(pat: &Pattern) -> String {
         Pattern::Variant { name, binding, .. } => {
             let v = if let Some(mapped) = map_lean_ctor_name(name) {
                 mapped.to_string()
+            } else if let Some(q) =
+                qualify_lean_enum_variant(name, scrutinee_enum, enum_variant_sets)
+            {
+                q
             } else {
                 name.split('.')
                     .map(sanitize_lean_ident)
@@ -1070,6 +1174,10 @@ fn render_lean_pattern(pat: &Pattern) -> String {
         Pattern::VariantMulti { name, patterns, .. } => {
             let v = if let Some(mapped) = map_lean_ctor_name(name) {
                 mapped.to_string()
+            } else if let Some(q) =
+                qualify_lean_enum_variant(name, scrutinee_enum, enum_variant_sets)
+            {
+                q
             } else {
                 name.split('.')
                     .map(sanitize_lean_ident)
@@ -1079,18 +1187,30 @@ fn render_lean_pattern(pat: &Pattern) -> String {
             if patterns.is_empty() {
                 v
             } else {
-                let ps: Vec<String> = patterns.iter().map(render_lean_pattern).collect();
+                let ps: Vec<String> = patterns
+                    .iter()
+                    .map(|p| render_lean_pattern_with_enum(p, None, enum_variant_sets))
+                    .collect();
                 format!("({} {})", v, ps.join(" "))
             }
         }
         Pattern::Tuple(ps, _) => {
-            let parts: Vec<String> = ps.iter().map(render_lean_pattern).collect();
+            let parts: Vec<String> = ps
+                .iter()
+                .map(|p| render_lean_pattern_with_enum(p, None, enum_variant_sets))
+                .collect();
             format!("({})", parts.join(", "))
         }
         Pattern::Record { fields, .. } => {
             let parts: Vec<String> = fields
                 .iter()
-                .map(|(k, p)| format!("{} := {}", sanitize_lean_ident(k), render_lean_pattern(p)))
+                .map(|(k, p)| {
+                    format!(
+                        "{} := {}",
+                        sanitize_lean_ident(k),
+                        render_lean_pattern_with_enum(p, None, enum_variant_sets)
+                    )
+                })
                 .collect();
             if parts.is_empty() {
                 "_".to_string()

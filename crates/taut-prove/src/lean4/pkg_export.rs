@@ -1228,6 +1228,154 @@ pub(super) fn expr_is_unsigned_int(expr: &Expr, ctx: &super::LeanRenderCtx<'_>) 
     }
 }
 
+/// `DEF-141`: Builds a map `sanitized_enum_name -> { raw & sanitized variant names }` for all enums
+/// declared in `program` so Lean 4 `match` arms, `if`-chain pattern conditions, and bare enum
+/// constructor expressions emit qualified `EnumName.Variant` names with zero ambiguity.
+pub(super) fn build_enum_variant_sets(program: &Program) -> BTreeMap<String, BTreeSet<String>> {
+    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for item in &program.items {
+        if let Item::Enum(en) = item {
+            let short = en.name.rsplit('.').next().unwrap_or(en.name.as_str());
+            let ename = sanitize_lean_ident(short);
+            let set = out.entry(ename).or_default();
+            for v in &en.variants {
+                set.insert(v.name.clone());
+                set.insert(sanitize_lean_ident(&v.name));
+            }
+        }
+    }
+    out
+}
+
+/// Extracts a Lean enum name hint from a function's return type (`E`, `Option[E]`, or `Result[E, _]`).
+pub(super) fn extract_ret_enum_hint(
+    ret_ty: Option<&TypeExpr>,
+    enum_variant_sets: &BTreeMap<String, BTreeSet<String>>,
+) -> Option<String> {
+    let rt = ret_ty?;
+    if let TypeExpr::Named { name, args, .. } = rt {
+        let short = name.rsplit('.').next().unwrap_or(name.as_str());
+        let sanitized = sanitize_lean_ident(short);
+        if enum_variant_sets.contains_key(&sanitized) {
+            return Some(sanitized);
+        }
+        if matches!(short, "Option" | "Result") {
+            for arg in args {
+                if let Some(en) = extract_ret_enum_hint(Some(arg), enum_variant_sets) {
+                    return Some(en);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Resolves the Lean enum name of a `match` scrutinee (via `local_types`/`record_field_types`,
+/// explicit pattern qualifiers, or unique consensus across all arm variant names).
+pub(super) fn resolve_match_scrutinee_enum(
+    scrutinee: &Expr,
+    arms: &[MatchArm],
+    ctx: &super::LeanRenderCtx<'_>,
+) -> Option<String> {
+    if ctx.enum_variant_sets.is_empty() {
+        return None;
+    }
+    if let Some(ty_name) = resolve_expr_type_name(
+        scrutinee,
+        ctx.local_types,
+        ctx.record_field_types,
+        ctx.repr_tag_fns,
+    ) {
+        let short = ty_name.rsplit('.').next().unwrap_or(ty_name.as_str());
+        let sanitized = sanitize_lean_ident(short);
+        if ctx.enum_variant_sets.contains_key(&sanitized) {
+            return Some(sanitized);
+        }
+    }
+    // Fallback 1: any explicitly qualified variant pattern (`EnumName.Variant`) in arms.
+    for arm in arms {
+        for pat in &arm.patterns {
+            let qname = match pat {
+                Pattern::Variant { name, .. } | Pattern::VariantMulti { name, .. } => {
+                    Some(name.as_str())
+                }
+                _ => None,
+            };
+            if let Some(qn) = qname
+                && let Some((pfx, _)) = qn.rsplit_once('.')
+            {
+                let short = pfx.rsplit('.').next().unwrap_or(pfx);
+                let sanitized = sanitize_lean_ident(short);
+                if ctx.enum_variant_sets.contains_key(&sanitized) {
+                    return Some(sanitized);
+                }
+            }
+        }
+    }
+    // Fallback 2: unique enum whose variant set covers all variant names in arms.
+    let mut pat_variants: BTreeSet<&str> = BTreeSet::new();
+    for arm in arms {
+        for pat in &arm.patterns {
+            match pat {
+                Pattern::Variant { name, .. } | Pattern::VariantMulti { name, .. } => {
+                    let short = name.rsplit('.').next().unwrap_or(name.as_str());
+                    if !matches!(short, "Some" | "None" | "Ok" | "Err") {
+                        pat_variants.insert(short);
+                    }
+                }
+                Pattern::Ident(s, _) => {
+                    if !matches!(s.as_str(), "Some" | "None" | "Ok" | "Err")
+                        && ctx.enum_variant_sets.values().any(|vs| vs.contains(s.as_str()))
+                    {
+                        pat_variants.insert(s.as_str());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if !pat_variants.is_empty() {
+        let matches: Vec<&String> = ctx
+            .enum_variant_sets
+            .iter()
+            .filter(|(_, vs)| pat_variants.iter().all(|pv| vs.contains(*pv)))
+            .map(|(en, _)| en)
+            .collect();
+        if matches.len() == 1 {
+            return Some(matches[0].clone());
+        }
+    }
+    None
+}
+
+/// Qualifies an enum variant name to `EnumName.Variant` using `preferred_enum` first,
+/// falling back to a unique global owner in `enum_variant_sets`.
+pub(super) fn qualify_lean_enum_variant(
+    raw_name: &str,
+    preferred_enum: Option<&str>,
+    enum_variant_sets: &BTreeMap<String, BTreeSet<String>>,
+) -> Option<String> {
+    if raw_name.contains('.') {
+        let parts: Vec<String> = raw_name.split('.').map(sanitize_lean_ident).collect();
+        return Some(parts.join("."));
+    }
+    if let Some(en) = preferred_enum
+        && let Some(vs) = enum_variant_sets.get(en)
+        && vs.contains(raw_name)
+    {
+        return Some(format!("{}.{}", en, sanitize_lean_ident(raw_name)));
+    }
+    let owners: Vec<&String> = enum_variant_sets
+        .iter()
+        .filter(|(_, vs)| vs.contains(raw_name))
+        .map(|(en, _)| en)
+        .collect();
+    if owners.len() == 1 {
+        return Some(format!("{}.{}", owners[0], sanitize_lean_ident(raw_name)));
+    }
+    None
+}
+
 pub(super) fn build_fn_local_types(
     f: &FnDecl,
     record_field_types: &BTreeMap<(String, String), String>,

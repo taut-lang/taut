@@ -1637,6 +1637,7 @@ fn try_synth_definitional_rfl(f: &FnDecl, ens: &Expr, fname: &str) -> Option<Str
     let empty_ov = std::collections::BTreeSet::new();
     let empty_map = BTreeMap::new();
     let empty_fields = BTreeMap::new();
+    let empty_enums = BTreeMap::new();
     let rctx = super::LeanRenderCtx {
         overloaded: &empty_ov,
         distinct_types: &empty_ov,
@@ -1645,6 +1646,8 @@ fn try_synth_definitional_rfl(f: &FnDecl, ens: &Expr, fname: &str) -> Option<Str
         record_field_types: &empty_fields,
         repr_tag_fns: &empty_map,
         lifted_method_fns: &empty_fields,
+        enum_variant_sets: &empty_enums,
+        ret_enum_hint: None,
     };
     let body_lean = super::render_lean_block_with_ctx(&f.body, false, &rctx);
     let rhs_lean = super::render_lean_expr_with_ctx(other, false, &rctx);
@@ -1858,6 +1861,34 @@ fn expr_is_const_int_or_bool(expr: &Expr) -> bool {
     }
 }
 
+fn expr_is_pure_enum_decidable(expr: &Expr) -> bool {
+    match &strip_casts(expr).kind {
+        ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Ident(_) => true,
+        ExprKind::Field { target, .. } => matches!(target.kind, ExprKind::Ident(_)),
+        ExprKind::Unary { op, expr: inner } => {
+            matches!(op, UnOp::Neg | UnOp::Not) && expr_is_pure_enum_decidable(inner)
+        }
+        ExprKind::Binary { op, left, right } => {
+            matches!(
+                op,
+                BinOp::Add
+                    | BinOp::Sub
+                    | BinOp::Eq
+                    | BinOp::Ne
+                    | BinOp::Lt
+                    | BinOp::Le
+                    | BinOp::Gt
+                    | BinOp::Ge
+                    | BinOp::And
+                    | BinOp::Or
+                    | BinOp::Implies
+            ) && expr_is_pure_enum_decidable(left)
+                && expr_is_pure_enum_decidable(right)
+        }
+        _ => expr_is_pure_decidable_arith(expr, false),
+    }
+}
+
 fn try_synth_enum_match_proof(
     f: &FnDecl,
     ens: &Expr,
@@ -1907,8 +1938,8 @@ fn try_synth_enum_match_proof(
     if !f
         .requires
         .iter()
-        .all(|r| expr_is_pure_decidable_arith(r, false))
-        || !expr_is_pure_decidable_arith(ens, false)
+        .all(|r| expr_is_pure_enum_decidable(r))
+        || !expr_is_pure_enum_decidable(ens)
     {
         return None;
     }
