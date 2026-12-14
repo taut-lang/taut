@@ -2,12 +2,13 @@
 // Exhaustive `@verify.model_check` Concurrency Safety, Deadlock-Freedom & Fair Liveness Models
 // for Taut's Pure-Taut Runtime (`packages/taut-rt/` + `crates/taut-rt-src/c/`).
 //
-// Models 5 core concurrent runtime state machines (ALL PASS, 0 Unknown, 0 E0412):
+// Models 6 core concurrent runtime state machines (ALL PASS, 0 Unknown, 0 E0412):
 //   1. Perceus RC Multi-Threaded Refcount + `freeze_immortal` + TLS Freelist (`RcImmortalState`)
 //   2. Mutex Lock/Unlock + Timed-Wait / Futex Contention (`MutexFutexState`)
 //   3. Bounded Channel Send/Recv + `select_n` Multi-Channel Close/Wake (`ChanSelectState`)
 //   4. M:N Task Scheduler Spawn / Work-Steal / Join-Park / Abort (`TaskSchedState`)
 //   5. POSIX/Linux Epoll/Kqueue Reactor Registration & Readiness Wakeup (`ReactorState`)
+//   6. Stackless Async Main-Helper Preemption Decision (`AsyncPreemptHelperState`, `DEF-144`)
 
 import std.core as ops
 import std.verify
@@ -611,6 +612,127 @@ impl ops.StateMachine for ReactorState {
             UnregisterClose => if self.fd_state == 1 || self.fd_state == 2 {
                 let next_fd = if self.dispatch_active { 3 } else { 0 }
                 Ok(ReactorState { ..self, fd_state = next_fd, in_poller_list = false, event_ready = false })
+            } else { Err(Disabled) }
+        }
+    }
+}
+
+// =========================================================================
+// 6. M:N Async Preemption & Main-Helper Coop Poll Budget (`DEF-144`)
+// =========================================================================
+// runner: 0=Queued, 1=WorkerWithP, 2=DetachedWorker, 3=MainHelper (`is_main=true, has_p=false`)
+// Models a 4-poll async task with 2-poll coop budget (scaling 500-poll / 64-budget storm).
+
+pub enum PreemptHelperEvent {
+    ClaimByWorker
+    ClaimByMainHelper
+    SysmonFlagP
+    SysmonDetachP
+    StepPoll
+    RecycleHelperRound
+}
+
+pub record AsyncPreemptHelperState {
+    pub runner Int
+    pub p_flag Int
+    pub budget Int
+    pub polls_done Int
+    pub preempts_counted Int
+    pub spurious_yields Int
+    pub done Bool
+    where 0 <= runner && runner <= 3
+    where 0 <= p_flag && p_flag <= 1
+    where 0 <= budget && budget <= 2
+    where 0 <= polls_done && polls_done <= 4
+    where 0 <= preempts_counted && preempts_counted <= 6
+    where 0 <= spurious_yields && spurious_yields <= 4
+}
+
+pub pure fn init_preempt_helper_safe() AsyncPreemptHelperState {
+    AsyncPreemptHelperState {
+        runner = 0, p_flag = 0, budget = 2, polls_done = 0,
+        preempts_counted = 0, spurious_yields = 0, done = false,
+    }
+}
+
+pub pure fn preempt_helper_events(s AsyncPreemptHelperState) List[PreemptHelperEvent] {
+    [ClaimByWorker, ClaimByMainHelper, SysmonFlagP, SysmonDetachP, StepPoll, RecycleHelperRound]
+}
+
+pub pure fn inv_def144_zero_spurious_yield(s AsyncPreemptHelperState) Bool {
+    s.spurious_yields == 0
+}
+
+pub pure fn inv_def144_coop_preempt_accounted(s AsyncPreemptHelperState) Bool {
+    !s.done || s.preempts_counted >= 1
+}
+
+pub pure fn pred_helper_active(s AsyncPreemptHelperState) Bool { !s.done && s.polls_done > 0 }
+pub pure fn pred_helper_done(s AsyncPreemptHelperState) Bool { s.done }
+pub pure fn wit_main_helper_coop_yield(s AsyncPreemptHelperState) Bool {
+    s.runner == 0 && s.polls_done == 2 && s.preempts_counted >= 1
+}
+pub pure fn wit_detached_worker_yield(s AsyncPreemptHelperState) Bool {
+    s.runner == 2 && !s.done
+}
+
+@verify.model_check(
+    name = "rt_async_preempt_helper_def144_safe",
+    init = init_preempt_helper_safe,
+    events = preempt_helper_events,
+    invariants = [inv_def144_zero_spurious_yield, inv_def144_coop_preempt_accounted],
+    witnesses = [wit_main_helper_coop_yield, wit_detached_worker_yield],
+    leads_to = [(pred_helper_active, pred_helper_done)],
+    weak_fair = [ClaimByWorker, ClaimByMainHelper, StepPoll],
+    deadlock_free = true,
+    max_states = 512
+)
+impl ops.StateMachine for AsyncPreemptHelperState {
+    type Event = PreemptHelperEvent
+    type Rejection = ModelReject
+
+    pub pure fn step(self, ev PreemptHelperEvent) Result[AsyncPreemptHelperState, ModelReject] {
+        match ev {
+            ClaimByWorker => if self.runner == 0 && !self.done {
+                Ok(AsyncPreemptHelperState { ..self, runner = 1, p_flag = 0, budget = 2 })
+            } else { Err(Disabled) }
+            ClaimByMainHelper => if self.runner == 0 && !self.done {
+                Ok(AsyncPreemptHelperState { ..self, runner = 3, p_flag = 0, budget = 2 })
+            } else { Err(Disabled) }
+            SysmonFlagP => if self.runner == 1 && self.p_flag == 0 && !self.done {
+                Ok(AsyncPreemptHelperState { ..self, p_flag = 1 })
+            } else { Err(Disabled) }
+            SysmonDetachP => if self.runner == 1 && !self.done {
+                Ok(AsyncPreemptHelperState { ..self, runner = 2, p_flag = 0 })
+            } else { Err(Disabled) }
+            StepPoll => if self.runner >= 1 && !self.done && self.polls_done < 4 && self.budget >= 1 {
+                let next_polls = self.polls_done + 1
+                let next_budget = self.budget - 1
+                let has_p = self.runner == 1
+                let is_main = self.runner == 3
+                let should_p = rt_async_should_preempt_spec(has_p, self.p_flag, is_main)
+                let will_yield = next_budget == 0 || should_p != 0
+                if next_polls >= 4 {
+                    Ok(AsyncPreemptHelperState {
+                            ..self, runner = 0, p_flag = 0, budget = 2,
+                            polls_done = 4, done = true,
+                    })
+                } else if will_yield {
+                    let accounted = next_budget == 0 || (has_p && self.p_flag != 0) || (!has_p && !is_main)
+                    let next_pc = if accounted
+                        && self.preempts_counted < 6 { self.preempts_counted + 1 } else { self.preempts_counted }
+                    let next_sp = if !accounted
+                        && self.spurious_yields < 4 { self.spurious_yields + 1 } else { self.spurious_yields }
+                    Ok(AsyncPreemptHelperState {
+                            ..self, runner = 0, p_flag = 0, budget = 2,
+                            polls_done = next_polls, preempts_counted = next_pc, spurious_yields = next_sp,
+                    })
+                } else {
+                    Ok(AsyncPreemptHelperState { ..self, budget = next_budget, polls_done = next_polls })
+                }
+            } else { Err(Disabled) }
+            RecycleHelperRound => if self.done && self.runner == 0 {
+                Ok(init_preempt_helper_safe())
             } else { Err(Disabled) }
         }
     }

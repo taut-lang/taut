@@ -7,6 +7,7 @@
 //   3. FaultChanState    — `CloseA`/`CloseB` omits `select_n` waiter wake -> Livelock / Deadlock
 //   4. FaultTaskState    — `JoinerComplete` returns without waiting for `task_done` -> Early Join
 //   5. FaultReactorState — `UnregisterClose` frees fd while `dispatch_active == true` -> UAF
+//   6. FaultDef144State  — `taut_async_should_preempt` yields when `!has_p && is_main` -> Poll Thrash
 //
 // Uses fail-closed `expect_violation = "<exact_property>"` so running `taut modelcheck`
 // or `taut check --strict-overflow` verifies that EVERY injected fault produces a real
@@ -356,6 +357,86 @@ impl ops.StateMachine for FaultReactorState {
             } else { Err(FaultDisabled) }
             FReacDispatchEnd => if self.dispatch_active {
                 Ok(FaultReactorState { ..self, dispatch_active = false })
+            } else { Err(FaultDisabled) }
+        }
+    }
+}
+
+// =========================================================================
+// Fault Control 6 (`DEF-144`): Main Helper `has_p == false` Preempt Thrash
+// =========================================================================
+// Reproduces exact pre-fix `DEF-144` bug: `taut_async_should_preempt` returns 1 whenever
+// `m->p == NULL` (ignoring `m->is_main == 1`), causing main helper to yield on poll #1 with
+// `budget > 0` (`budget_exhausted == 0`, `m == NULL` -> `was_preempted == 0` -> `pb == 0`!).
+
+pub enum FaultDef144Event {
+    F144MainClaim
+    F144MainStepBuggy
+}
+
+pub record FaultDef144State {
+    pub active Bool
+    pub budget Int
+    pub polls_done Int
+    pub preempts_counted Int
+    pub spurious_yields Int
+    pub done Bool
+    where 0 <= budget && budget <= 2
+    where 0 <= polls_done && polls_done <= 4
+    where 0 <= preempts_counted && preempts_counted <= 4
+    where 0 <= spurious_yields && spurious_yields <= 4
+}
+
+pub pure fn init_fault_def144() FaultDef144State {
+    FaultDef144State {
+        active = false, budget = 2, polls_done = 0,
+        preempts_counted = 0, spurious_yields = 0, done = false,
+    }
+}
+
+pub pure fn fault_def144_events(s FaultDef144State) List[FaultDef144Event] {
+    [F144MainClaim, F144MainStepBuggy]
+}
+
+pub pure fn inv_fault_def144_no_thrash(s FaultDef144State) Bool {
+    s.spurious_yields == 0 && (!s.done || s.preempts_counted >= 1)
+}
+
+@verify.model_check(
+    name = "fault_def144_main_helper_preempt_thrash",
+    init = init_fault_def144,
+    events = fault_def144_events,
+    invariants = [inv_fault_def144_no_thrash],
+    expect_violation = "inv_fault_def144_no_thrash",
+    max_states = 128
+)
+impl ops.StateMachine for FaultDef144State {
+    type Event = FaultDef144Event
+    type Rejection = FaultReject
+
+    pub pure fn step(self, ev FaultDef144Event) Result[FaultDef144State, FaultReject] {
+        match ev {
+            F144MainClaim => if !self.active && !self.done {
+                Ok(FaultDef144State { ..self, active = true, budget = 2 })
+            } else { Err(FaultDisabled) }
+            // INJECTED FAULT (`DEF-144`): ignores `is_main == true` when `m->p == NULL`,
+            // yielding immediately after 1 poll with `budget == 1 > 0` (`was_preempted == 0`)!
+            F144MainStepBuggy => if self.active && !self.done && self.polls_done < 4 && self.budget >= 1 {
+                let next_polls = self.polls_done + 1
+                let next_budget = self.budget - 1
+                if next_polls >= 4 {
+                    Ok(FaultDef144State { ..self, active = false, budget = 2, polls_done = 4, done = true })
+                } else {
+                    let accounted = next_budget == 0
+                    let next_pc = if accounted
+                        && self.preempts_counted < 4 { self.preempts_counted + 1 } else { self.preempts_counted }
+                    let next_sp = if !accounted
+                        && self.spurious_yields < 4 { self.spurious_yields + 1 } else { self.spurious_yields }
+                    Ok(FaultDef144State {
+                            ..self, active = false, budget = 2, polls_done = next_polls,
+                            preempts_counted = next_pc, spurious_yields = next_sp,
+                    })
+                }
             } else { Err(FaultDisabled) }
         }
     }
