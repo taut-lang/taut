@@ -218,6 +218,12 @@ fn is_taut_runtime_obj_member(member_name: &str) -> bool {
     }
     lower.starts_with("taut_rtpure_")
         || lower.starts_with("taut_rt_")
+        || lower.starts_with("rtpure_")
+        || lower.starts_with("rtcore_")
+        || lower.starts_with("rt_f")
+        || lower.starts_with("kova_rt_")
+        || lower.starts_with("kova_taut_perceus_bridge_")
+        || lower.starts_with("kova_taut_http_bridge_")
         || lower == "taut_perceus_core.o"
         || lower == "taut_perceus_core.obj"
 }
@@ -418,5 +424,17 @@ extern int64_t kova_compile_kbc_mem(const uint8_t* kbc_ptr, int64_t kbc_len, int
             archive_bundles_taut_runtime(&polluted_short),
             "short-name archive bundling taut_rt_*.o must be flagged"
         );
+        for rt_obj in [
+            "rtpure_core_a_7e9f59a7__8f10f1f1fd1bc2a3c7eaa6c2.o",
+            "rt_ff3c_7e9f59a7__1c86b89ba13f3a567411b8cd.o",
+            "kova_rt_core_abi_aarch64_12345678.o",
+        ] {
+            let polluted_cgu = build_synthetic_ar(&[("unit_main.o", b"OBJ"), (rt_obj, b"RT")]);
+            assert!(
+                archive_bundles_taut_runtime(&polluted_cgu),
+                "DEF-124: archive bundling cached runtime object `{}` must be flagged",
+                rt_obj
+            );
+        }
     }
 }

@@ -2062,7 +2062,24 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                             let _ = writeln!(body_out, "    {} = add.i64 {}, {}", reg_name(*dst), p, off);
                             emitted_tys.insert(*dst, KirScalar::I64);
                         } else if matches!(callee.as_str(), "ptr_of" | "mut_ptr_of") && args.len() == 1 {
-                            if let Some(lname) = val_local_origin.get(&args[0])
+                            let is_rec_ptr = val_ty_names
+                                .get(&args[0])
+                                .is_some_and(|tn| layouts.record_fields.contains_key(tn))
+                                && emitted_tys.get(&args[0]).copied() == Some(KirScalar::Ptr);
+                            if is_rec_ptr {
+                                // A non-unboxed record value (`KirScalar::Ptr`) already holds the
+                                // base pointer to field 0 (`Record*`), whereas `slot_regs[lname]`
+                                // is the 8-byte local variable holding that pointer (`Record**`).
+                                let addr_i64 = coerce_reg(
+                                    &mut body_out,
+                                    &mut next_tmp,
+                                    &mut used_bcast,
+                                    reg_name(args[0]),
+                                    KirScalar::Ptr,
+                                    KirScalar::I64,
+                                );
+                                let _ = writeln!(body_out, "    {} = freeze.i64 {}", reg_name(*dst), addr_i64);
+                            } else if let Some(lname) = val_local_origin.get(&args[0])
                                 && let Some((sreg, _)) = slot_regs.get(lname)
                             {
                                 let addr_i64 = coerce_reg(

@@ -11,8 +11,12 @@ pub const KBC_VERSION: u32 = 1;
 const KBC_FLAG_HAS_EXT_META: u32 = 1;
 const KBC_FLAG_HAS_DATA_SYM_FLAGS: u32 = 2;
 const KBC_FLAG_HAS_WAVE7_META: u32 = 8;
+const SYM_LINK_LOCAL: u32 = 1 << 0;
+const SYM_LINK_WEAK: u32 = 1 << 1;
+const SYM_VIS_HIDDEN: u32 = 1 << 2;
 const SYM_PRESERVE_MOST: u32 = 1 << 6;
 const SYM_PRESERVE_ALL: u32 = 1 << 7;
+const SYM_LINK_COMMON: u32 = 1 << 8;
 const SYM_NAKED: u32 = 1 << 10;
 const SYM_USED: u32 = 1 << 11;
 
@@ -720,6 +724,22 @@ pub fn encode_kir_text_to_kbc(src: &str) -> Result<Vec<u8>, String> {
         let mut is_extern = false;
         while tok_at(&toks, pos).kind == TokKind::Ident {
             match tok_at(&toks, pos).text {
+                "local" => {
+                    sym_flags |= SYM_LINK_LOCAL;
+                    pos += 1;
+                }
+                "weak" => {
+                    sym_flags |= SYM_LINK_WEAK;
+                    pos += 1;
+                }
+                "hidden" => {
+                    sym_flags |= SYM_VIS_HIDDEN;
+                    pos += 1;
+                }
+                "common" => {
+                    sym_flags |= SYM_LINK_COMMON;
+                    pos += 1;
+                }
                 "naked" => {
                     sym_flags |= SYM_NAKED;
                     pos += 1;

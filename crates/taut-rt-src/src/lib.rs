@@ -43,28 +43,11 @@ pub mod abi {
 /// microkernel C11 binding header auto-generated from `packages/taut-rt-core/rt_core.taut` (`D-32`).
 pub const RT_CORE_GEN_H_SRC: &str = include_str!("../c/taut_rt_core_gen.h");
 
-/// Formally verified target-neutral `alwaysinline` LLVM IR microkernel compiled directly from
-/// `packages/taut-rt-core/rt_core.taut` (`D-32`), fused into C11 PAL via ThinLTO with 0-cycle overhead.
-pub const RT_CORE_LLVM_IR_SRC: &str = include_str!("../ir/taut_rt_core.ll");
-
-/// Pure-Taut cross-OS runtime PAL LLVM IR (`packages/taut-rt/`, `D-36a`): 52 exported C-ABI runtime
-/// symbols mapping directly to OS system libraries (`libSystem` / `libc` / `kernel32+ucrtbase`).
-pub const RT_PAL_DARWIN_LLVM_IR_SRC: &str = include_str!("../ir/taut_rt_pal_darwin.ll");
-pub const RT_PAL_LINUX_LLVM_IR_SRC: &str = include_str!("../ir/taut_rt_pal_linux.ll");
-pub const RT_PAL_WINDOWS_LLVM_IR_SRC: &str = include_str!("../ir/taut_rt_pal_windows.ll");
-
-/// Pure-Taut target-neutral core runtime LLVM IR (`packages/taut-rt/core/`, `D-36b`–`D-44`):
-/// 219 exported C-ABI runtime symbols (AtomicInt, Perceus TautObj/Text/CStruct/Cell/Weak/CoW/Drop,
-/// Flat POD/Scalar/Generic Lists, Stackless AsyncFrame & poll loop, Bytes/BytesSlice/Text +
-/// zero-libc float/int formatters, 26 GPU host stubs, F16/BF16, and 50 SIMD vector primitives)
-/// backed by 60 Lean 4 machine-checked math theorems and shared by LLVM AOT & Kova.
-pub const RT_CORE_ABI_LLVM_IR_SRC: &str = include_str!("../ir/taut_rt_core_abi.ll");
-
-/// Pure-Taut target-neutral concurrency runtime LLVM IR (`packages/taut-rt/sync/`, `D-44` Phase 8a):
-/// 29 exported C-ABI symbols (Mutex, Bounded/Unbounded MPMC Channel, Fair 2-Way & N-Way Select,
-/// Condvar with ns timeout, 64-Bucket Sharded Futex wait32/wait64/notify, Lazy AsyncBlockingPool)
-/// linked only when `uses_sync == true` (zero binary-size overhead on scalar single-threaded builds).
-pub const RT_SYNC_ABI_LLVM_IR_SRC: &str = include_str!("../ir/taut_rt_sync_abi.ll");
+/// Embedded Pure-Taut runtime `.taut` source modules and C-ABI export contracts (`D-74` Wave 2).
+/// Replaces the 6 retired checked-in `.ll` blobs (`-106,887` LOC): compiled on demand in-process
+/// by `taut-llvm` and `taut-kova` and cached persistently in `TAUT_CACHE_DIR`.
+pub mod pure_taut;
+pub use pure_taut::*;
 
 /// Authoritative C11 Perceus RC core source shared between JIT (`taut-rt`) and LLVM AOT (`taut-llvm`).
 pub const PERCEUS_CORE_C_SRC: &str = include_str!("../c/taut_perceus_core.c");

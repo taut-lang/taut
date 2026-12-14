@@ -12,6 +12,7 @@
 //!   in referencing chunks — zero symbol leakage, zero duplicate definitions, and full cross-OS
 //!   compatibility (Mach-O, ELF, COFF).
 
+use super::rt_compile;
 use super::{hash_c_source_tree, sha256_hex_parts};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -401,6 +402,9 @@ fn collect_at_refs(text: &str, out: &mut BTreeSet<String>) {
 }
 
 fn classify_core_fn_chunk(name: &str) -> usize {
+    let name = name
+        .strip_prefix("__taut_rt_priv_core_abi__")
+        .unwrap_or(name);
     if name.contains("simd") {
         return 4; // core_simd (optional!)
     }
@@ -550,6 +554,11 @@ pub(super) fn split_pure_rt_core_ir(ir: &str, include_simd: bool) -> Vec<(String
     }
 
     // Identify internal functions and globals referenced across chunk boundaries.
+    let private_const_globals: BTreeSet<String> = global_defs
+        .iter()
+        .filter(|(_, gline)| gline.contains("= private ") && gline.contains(" constant "))
+        .map(|(n, _)| n.clone())
+        .collect();
     let mut cross_chunk_fns: BTreeSet<String> = BTreeSet::new();
     let mut cross_chunk_globals: BTreeSet<String> = BTreeSet::new();
     let global_names: BTreeSet<String> = global_defs.iter().map(|(n, _)| n.clone()).collect();
@@ -565,7 +574,10 @@ pub(super) fn split_pure_rt_core_ir(ir: &str, include_simd: bool) -> Vec<(String
                 if owner_c != cidx {
                     cross_chunk_fns.insert(sym.clone());
                 }
-            } else if cidx != 0 && global_names.contains(sym) {
+            } else if cidx != 0
+                && global_names.contains(sym)
+                && !private_const_globals.contains(sym)
+            {
                 cross_chunk_globals.insert(sym.clone());
             }
         }
@@ -580,10 +592,18 @@ pub(super) fn split_pure_rt_core_ir(ir: &str, include_simd: bool) -> Vec<(String
         }
         buf.push('\n');
 
-        // Emit globals: chunk 0 owns definitions; other chunks emit `external hidden` declarations
-        // only for globals they actually reference.
+        // Emit globals: immutable `private ... constant` strings are emitted locally per referencing
+        // chunk (zero cross-TU GOT relocs); mutable `internal` globals live in chunk 0 and promote
+        // to `hidden` / `external hidden` when referenced across chunks.
         if cidx == 0 {
             for (gname, gline) in &global_defs {
+                if private_const_globals.contains(gname) {
+                    if chunk_refs[cidx].contains(gname) {
+                        buf.push_str(gline);
+                        buf.push('\n');
+                    }
+                    continue;
+                }
                 if cross_chunk_globals.contains(gname) {
                     buf.push_str(&gline.replacen("= internal ", "= hidden ", 1));
                 } else {
@@ -593,10 +613,15 @@ pub(super) fn split_pure_rt_core_ir(ir: &str, include_simd: bool) -> Vec<(String
             }
         } else {
             for (gname, gline) in &global_defs {
-                if chunk_refs[cidx].contains(gname) {
-                    buf.push_str(&global_def_to_extern_decl(gline));
-                    buf.push('\n');
+                if !chunk_refs[cidx].contains(gname) {
+                    continue;
                 }
+                if private_const_globals.contains(gname) {
+                    buf.push_str(gline);
+                } else {
+                    buf.push_str(&global_def_to_extern_decl(gline));
+                }
+                buf.push('\n');
             }
         }
 
@@ -939,11 +964,11 @@ pub(super) fn compile_all_objects_parallel(
         }
 
         if cfg.use_rt_core_lto {
-            let rc_ir = taut_rt_src::RT_CORE_LLVM_IR_SRC;
+            let rc_digest = rt_compile::unit_cache_digest(rt_compile::PureRtUnit::RtCore);
             if let Some(cd) = cfg.cache_dir {
                 let rckey = sha256_hex_parts(&[
-                    b"rtcore-ll-v1",
-                    rc_ir.as_bytes(),
+                    b"rtcore-ll-v2",
+                    rc_digest.as_bytes(),
                     cfg.flags_sig.as_bytes(),
                 ]);
                 let cached_o =
@@ -954,7 +979,7 @@ pub(super) fn compile_all_objects_parallel(
                     cached_objects += 1;
                 } else {
                     tasks.push(Task {
-                        weight: rc_ir.len(),
+                        weight: 65_536,
                         kind: TaskKind::RtCore {
                             cache_path: Some(cached_o),
                         },
@@ -962,7 +987,7 @@ pub(super) fn compile_all_objects_parallel(
                 }
             } else {
                 tasks.push(Task {
-                    weight: rc_ir.len(),
+                    weight: 65_536,
                     kind: TaskKind::RtCore { cache_path: None },
                 });
             }
@@ -1165,7 +1190,6 @@ pub(super) fn compile_all_objects_parallel(
                             }
                         }
                         TaskKind::RtCore { cache_path } => {
-                            let rc_ir = taut_rt_src::RT_CORE_LLVM_IR_SRC;
                             let (tmp_ll_p, tmp_o_p) = if let Some(cd) = cfg.cache_dir {
                                 (
                                     cd.join(format!("rtcore_tmp_{}_{}.ll", cfg.pid, cfg.seq)),
@@ -1179,8 +1203,10 @@ pub(super) fn compile_all_objects_parallel(
                                         .join(format!("taut_rtcore_{}_{}.o", cfg.pid, cfg.seq)),
                                 )
                             };
-                            fs::write(&tmp_ll_p, rc_ir)
-                                .map_err(|e| e.to_string())
+                            rt_compile::get_or_compile_pure_rt_ir(rt_compile::PureRtUnit::RtCore)
+                                .and_then(|rc_ir| {
+                                    fs::write(&tmp_ll_p, rc_ir.as_str()).map_err(|e| e.to_string())
+                                })
                                 .and_then(|()| {
                                     let mut cu = Command::new("clang");
                                     cu.arg(cfg.opt_flag)
@@ -1430,15 +1456,16 @@ mod tests {
 
     #[test]
     fn split_pure_rt_core_ir_compiles_all_chunks_cleanly_with_clang() {
-        let ir = taut_rt_src::RT_CORE_ABI_LLVM_IR_SRC;
-        let chunks_no_simd = split_pure_rt_core_ir(ir, false);
+        let ir = rt_compile::get_or_compile_pure_rt_ir(rt_compile::PureRtUnit::CoreAbi)
+            .expect("on-demand compile core_abi IR");
+        let chunks_no_simd = split_pure_rt_core_ir(ir.as_str(), false);
         assert_eq!(chunks_no_simd.len(), 4, "expected 4 non-SIMD core chunks");
         assert!(
             chunks_no_simd.iter().all(|(tag, _)| tag != "core_simd"),
             "non-SIMD build must omit core_simd chunk"
         );
 
-        let chunks_full = split_pure_rt_core_ir(ir, true);
+        let chunks_full = split_pure_rt_core_ir(ir.as_str(), true);
         assert_eq!(chunks_full.len(), 5, "expected 5 chunks with SIMD enabled");
 
         let pid = std::process::id();

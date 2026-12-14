@@ -388,27 +388,36 @@ def main() -> int:
     args = ap.parse_args()
     taut_bin = find_taut_bin(args.taut_bin)
 
-    # 1. Verify proof + zero drift via gen_rt_core.py --check
-    p_gen = subprocess.run(
-        [sys.executable, str(ROOT / "scripts" / "gen_rt_core.py"), "--taut-bin", str(taut_bin), "--check"],
-        cwd=str(ROOT),
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
-    if p_gen.returncode != 0:
-        print(f"FAIL: gen_rt_core.py --check failed:\n{p_gen.stdout}\n{p_gen.stderr}", file=sys.stderr)
-        return 1
-
-    clang = shutil.which("clang")
-    if not clang:
-        print("SKIP: clang not on PATH (drift + formal proof checks passed)")
-        return 0
-
     with tempfile.TemporaryDirectory(prefix="taut_rt_core_audit_") as td:
         tdir = Path(td)
-        # 2. Bit-exact differential equivalence: compile `taut_rt_core.ll` (prefixed `ir_`) + C inline mirror
-        ll_raw = RT_CORE_LL.read_text(encoding="utf-8")
+        rt_core_ll = tdir / "taut_rt_core.ll"
+        # 1. Verify proof + zero drift + live-emit alwaysinline IR via gen_rt_core.py --check --emit-ll
+        p_gen = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "scripts" / "gen_rt_core.py"),
+                "--taut-bin",
+                str(taut_bin),
+                "--check",
+                "--emit-ll",
+                str(rt_core_ll),
+            ],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if p_gen.returncode != 0:
+            print(f"FAIL: gen_rt_core.py --check failed:\n{p_gen.stdout}\n{p_gen.stderr}", file=sys.stderr)
+            return 1
+
+        clang = shutil.which("clang")
+        if not clang:
+            print("SKIP: clang not on PATH (drift + formal proof checks passed)")
+            return 0
+
+        # 2. Bit-exact differential equivalence: compile live `taut_rt_core.ll` (prefixed `ir_`) + C inline mirror
+        ll_raw = rt_core_ll.read_text(encoding="utf-8")
         ll_prefixed = re.sub(r"@(taut_rt_core_[a-z0-9_]+)", r"@ir_\1", ll_raw)
         ll_prefixed = ll_prefixed.replace("define hidden ", "define ")
         ll_path = tdir / "rt_core_ir.ll"
@@ -462,7 +471,7 @@ def main() -> int:
                 print(f"FAIL: inline probe emit-llvm failed:\n{p1.stderr}", file=sys.stderr)
                 return 1
             p2 = subprocess.run(
-                [llvm_link, str(c_ll), str(RT_CORE_LL), "-o", str(merged_bc)],
+                [llvm_link, str(c_ll), str(rt_core_ll), "-o", str(merged_bc)],
                 capture_output=True,
                 text=True,
                 timeout=30,
@@ -513,7 +522,7 @@ def main() -> int:
                     "-Wno-override-module",
                     f"-I{RT_CORE_H.parent}",
                     str(c_inl),
-                    str(RT_CORE_LL),
+                    str(rt_core_ll),
                     "-o",
                     str(bin_lto),
                 ],

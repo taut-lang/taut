@@ -591,21 +591,26 @@ fn emit_llvm_ir_units_inner(
             .get(f.name.as_str())
             .copied()
             .ok_or_else(|| format!("missing SSA MIR function `{}` for LLVM codegen", f.name))?;
+        let is_rt_or_std_file = program
+            .source_files
+            .get(f.span.file_id as usize)
+            .is_some_and(|p| {
+                p.contains("/std/")
+                    || p.starts_with("std/")
+                    || p.contains("/packages/taut-")
+                    || p.starts_with("packages/taut-")
+            });
+        // DEF-124: Never export non-`@ffi.export` methods (`taut_fn___m__*`) from stdlib/runtime
+        // files, `--lib obj`, `--lib shared`, or `--lib static --no-runtime` archives.
         let is_user_pub_method = !is_wasm_target
-            && opts.output_kind != OutputKind::SharedLib
+            && !is_rt_or_std_file
+            && !matches!(opts.output_kind, OutputKind::SharedLib | OutputKind::Object)
+            && !(opts.output_kind == OutputKind::StaticLib && opts.no_runtime)
             && f.is_pub
             && f.name.starts_with("__m__")
             && (f.span.file_id == 0
                 || program.file_packages.get(f.span.file_id as usize).copied() == Some(1)
-                || program
-                    .source_files
-                    .get(f.span.file_id as usize)
-                    .is_some_and(|p| {
-                        !p.contains("/std/")
-                            && !p.starts_with("std/")
-                            && !p.contains("/packages/taut-")
-                            && !p.starts_with("packages/taut-")
-                    }));
+                || !program.source_files.is_empty());
         let mut env = mir_codegen::MirCodegenEnv {
             alias_bases: &alias_bases,
             records: &records,

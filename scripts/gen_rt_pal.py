@@ -777,14 +777,73 @@ def sanitize_ir_module(
                     f"[{tag}] FAIL-CLOSED: zero-copy PAL export `{zfn}` must NOT call @malloc:\n{zblk}"
                 )
 
-    referenced_syms = set(re.findall(r"@([A-Za-z0-9_.$]+)", body_text))
+    # DEF-124 strict isolation: force `internal` linkage and prefix `@__taut_rt_priv_<unit_tag>__`
+    # on EVERY kept non-export function and EVERY runtime global!
+    required_set = set(required_exports)
+    unit_slug = re.sub(r"[^a-z0-9_]", "_", tag.lower())
+    priv_prefix = f"__taut_rt_priv_{unit_slug}__"
+    priv_renames: dict[str, str] = {}
+    for sym, _ in fn_blocks:
+        if sym in kept and sym not in required_set:
+            priv_renames[sym] = f"{priv_prefix}{sym}"
 
-    # Keep only referenced globals & declarations
-    used_globals = [
+    referenced_syms_raw = set(re.findall(r"@([A-Za-z0-9_.$]+)", body_text))
+    raw_used_globals = [
         g for g in global_lines
         if re.match(r"^@([A-Za-z0-9_.$]+)\s*=", g)
-        and re.match(r"^@([A-Za-z0-9_.$]+)\s*=", g).group(1) in referenced_syms
+        and re.match(r"^@([A-Za-z0-9_.$]+)\s*=", g).group(1) in referenced_syms_raw
     ]
+    for g in raw_used_globals:
+        gm = re.match(r"^@([A-Za-z0-9_.$]+)\s*=", g)
+        if gm and gm.group(1) not in required_set:
+            priv_renames[gm.group(1)] = f"{priv_prefix}{gm.group(1)}"
+
+    def _apply_priv_renames(txt: str) -> str:
+        if not priv_renames:
+            return txt
+        return re.sub(
+            r"@([A-Za-z0-9_.$]+)",
+            lambda m: "@" + priv_renames.get(m.group(1), m.group(1)),
+            txt,
+        )
+
+    isolated_blocks: list[str] = []
+    for sym, blk in fn_blocks:
+        if sym not in kept:
+            continue
+        joined = _apply_priv_renames("\n".join(blk))
+        if sym not in required_set:
+            blines = joined.splitlines()
+            first = blines[0]
+            if not first.startswith("define internal "):
+                first = re.sub(r"^define\s+(?:hidden\s+|linkonce_odr\s+|dso_local\s+)?", "define internal ", first)
+            blines[0] = first
+            joined = "\n".join(blines)
+        isolated_blocks.append(joined)
+    body_text = "\n\n".join(isolated_blocks)
+
+    # Fail-closed DEF-124 check: ZERO non-export external definitions!
+    for ln in body_text.splitlines():
+        md = re.match(r"^define\s+.*@([A-Za-z0-9_.$]+)\(", ln)
+        if md:
+            dsym = md.group(1)
+            if ln.startswith("define internal "):
+                if not dsym.startswith(priv_prefix):
+                    raise RuntimeError(f"[{tag}] FAIL-CLOSED DEF-124: internal helper @{dsym} missing prefix")
+            elif dsym not in required_set:
+                raise RuntimeError(f"[{tag}] FAIL-CLOSED DEF-124: leaked non-export external symbol @{dsym}")
+
+    used_globals: list[str] = []
+    for g in raw_used_globals:
+        rg = _apply_priv_renames(g)
+        if "= private " not in rg and "= internal " not in rg:
+            rg = rg.replace(" = ", " = internal ", 1)
+        used_globals.append(rg)
+
+    referenced_syms = set(re.findall(r"@([A-Za-z0-9_.$]+)", body_text))
+    for g in used_globals:
+        referenced_syms.update(re.findall(r"@([A-Za-z0-9_.$]+)", g))
+    defined_final = {priv_renames.get(s, s) for s in kept}
     seen_decls: set[str] = set()
     used_decls: list[str] = []
     for d in decl_lines:
@@ -792,13 +851,13 @@ def sanitize_ir_module(
         if not md:
             continue
         sym = md.group(1)
-        if sym in referenced_syms and sym not in kept and sym not in seen_decls:
+        if sym in referenced_syms and sym not in defined_final and sym not in seen_decls:
             seen_decls.add(sym)
             used_decls.append(d)
     if (
         "taut_rt_overflow_trap" in referenced_syms
         and "taut_rt_overflow_trap" not in seen_decls
-        and "taut_rt_overflow_trap" not in kept
+        and "taut_rt_overflow_trap" not in defined_final
     ):
         used_decls.append("declare void @taut_rt_overflow_trap(i64) cold noreturn")
 
@@ -848,7 +907,18 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--taut-bin", default=None)
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--emit-dir", default=None, help="Optional directory to emit live-compiled clean .ll files")
     args = ap.parse_args()
+
+    # H17 / D-74: checked-in generated `.ll` files under crates/taut-rt-src/ir/ are retired.
+    if IR_DIR.is_dir():
+        stale = sorted(IR_DIR.glob("*.ll"))
+        if stale:
+            print(
+                f"FAIL-CLOSED (H17): retired generated .ll blobs still exist in `crates/taut-rt-src/ir/`: {[p.name for p in stale]}",
+                file=sys.stderr,
+            )
+            return 1
 
     taut = find_taut_bin(args.taut_bin)
     pal_sha256 = compute_dir_sha256(RT_PAL_DIR)
@@ -877,7 +947,10 @@ def main() -> int:
     env["TAUT_NO_DISK_CACHE"] = "1"
     env.pop("TAUT_SANITIZE", None)
 
-    IR_DIR.mkdir(parents=True, exist_ok=True)
+    emit_dir = Path(args.emit_dir) if args.emit_dir else None
+    if emit_dir is not None:
+        emit_dir.mkdir(parents=True, exist_ok=True)
+
     with tempfile.TemporaryDirectory(prefix="taut_gen_pal_") as td:
         for tgt, out_ll, os_tag in TARGETS:
             chk = subprocess.run(
@@ -902,26 +975,17 @@ def main() -> int:
                 return 1
             clean_ir = sanitize_ir_module(
                 raw_ll_path.read_text(encoding="utf-8"),
-                os_tag,
+                f"pal_{os_tag}",
                 pal_sha256,
                 REQUIRED_EXPORTS,
                 "packages/taut-rt/",
                 check_clock_no_heap=True,
                 check_pal_zero_copy=True,
             )
-            if args.check:
-                if not out_ll.is_file() or out_ll.read_text(encoding="utf-8") != clean_ir:
-                    print(
-                        f"DRIFT: `{out_ll}` is out of sync with `packages/taut-rt/`; run `python3 scripts/gen_rt_pal.py`",
-                        file=sys.stderr,
-                    )
-                    return 1
-            else:
-                out_ll.write_text(clean_ir, encoding="utf-8")
-                print(f"Generated {out_ll.relative_to(ROOT)} ({len(clean_ir)}B, {len(REQUIRED_EXPORTS)} exports, sha256={pal_sha256[:12]})")
+            if emit_dir is not None:
+                (emit_dir / out_ll.name).write_text(clean_ir, encoding="utf-8")
 
-        # Generate target-neutral Pure-Taut Core ABI IR (Perceus TautObj/Text/CStruct/Cell + Bytes + AtomicInt)
-        # Compile with canonical `--target linux-x86_64` then strip target triple so bytes are 100% OS-identical!
+        # Verify target-neutral Pure-Taut Core ABI IR (Perceus TautObj/Text/CStruct/Cell + Bytes + AtomicInt)
         chk_core = subprocess.run(
             [str(taut), "check", "--target", "linux-x86_64", str(RT_CORE_ABI_ENTRY)],
             cwd=ROOT, env=env, text=True, capture_output=True,
@@ -944,25 +1008,17 @@ def main() -> int:
             return 1
         clean_core_ir = sanitize_ir_module(
             raw_core_ll.read_text(encoding="utf-8"),
-            "target-neutral",
+            "core_abi",
             core_sha256,
             REQUIRED_CORE_ABI_EXPORTS,
             "packages/taut-rt/core/",
             check_clock_no_heap=False,
             rename_exports=CORE_ABI_RENAME_EXPORTS,
         )
-        if args.check:
-            if not OUT_CORE_ABI_LL.is_file() or OUT_CORE_ABI_LL.read_text(encoding="utf-8") != clean_core_ir:
-                print(
-                    f"DRIFT: `{OUT_CORE_ABI_LL}` is out of sync with `packages/taut-rt/core/`; run `python3 scripts/gen_rt_pal.py`",
-                    file=sys.stderr,
-                )
-                return 1
-        else:
-            OUT_CORE_ABI_LL.write_text(clean_core_ir, encoding="utf-8")
-            print(f"Generated {OUT_CORE_ABI_LL.relative_to(ROOT)} ({len(clean_core_ir)}B, {len(REQUIRED_CORE_ABI_EXPORTS)} exports, sha256={core_sha256[:12]})")
+        if emit_dir is not None:
+            (emit_dir / OUT_CORE_ABI_LL.name).write_text(clean_core_ir, encoding="utf-8")
 
-        # Generate target-neutral Pure-Taut Sync ABI IR (Mutex + Channel + Select + Condvar + Futex + AsyncBlockingPool)
+        # Verify target-neutral Pure-Taut Sync ABI IR (Mutex + Channel + Select + Condvar + Futex + AsyncBlockingPool)
         chk_sync = subprocess.run(
             [str(taut), "check", "--target", "linux-x86_64", str(RT_SYNC_ABI_ENTRY)],
             cwd=ROOT, env=env, text=True, capture_output=True,
@@ -985,31 +1041,22 @@ def main() -> int:
             return 1
         clean_sync_ir = sanitize_ir_module(
             raw_sync_ll.read_text(encoding="utf-8"),
-            "target-neutral",
+            "sync_abi",
             sync_sha256,
             REQUIRED_SYNC_ABI_EXPORTS,
             "packages/taut-rt/sync/",
             check_clock_no_heap=False,
             rename_exports=SYNC_ABI_RENAME_EXPORTS,
         )
-        if args.check:
-            if not OUT_SYNC_ABI_LL.is_file() or OUT_SYNC_ABI_LL.read_text(encoding="utf-8") != clean_sync_ir:
-                print(
-                    f"DRIFT: `{OUT_SYNC_ABI_LL}` is out of sync with `packages/taut-rt/sync/`; run `python3 scripts/gen_rt_pal.py`",
-                    file=sys.stderr,
-                )
-                return 1
-        else:
-            OUT_SYNC_ABI_LL.write_text(clean_sync_ir, encoding="utf-8")
-            print(f"Generated {OUT_SYNC_ABI_LL.relative_to(ROOT)} ({len(clean_sync_ir)}B, {len(REQUIRED_SYNC_ABI_EXPORTS)} exports, sha256={sync_sha256[:12]})")
+        if emit_dir is not None:
+            (emit_dir / OUT_SYNC_ABI_LL.name).write_text(clean_sync_ir, encoding="utf-8")
 
-    if args.check:
-        print(
-            f"Pure-Taut Runtime Drift Check PASS: 3 OS PAL x {len(REQUIRED_EXPORTS)} exports + "
-            f"Core ABI x {len(REQUIRED_CORE_ABI_EXPORTS)} exports + "
-            f"Sync ABI x {len(REQUIRED_SYNC_ABI_EXPORTS)} exports | contracts={contract_clauses} "
-            f"(pal={pal_sha256[:12]}, core={core_sha256[:12]}, sync={sync_sha256[:12]})"
-        )
+    print(
+        f"Pure-Taut Runtime Live Verification PASS: 3 OS PAL x {len(REQUIRED_EXPORTS)} exports + "
+        f"Core ABI x {len(REQUIRED_CORE_ABI_EXPORTS)} exports + "
+        f"Sync ABI x {len(REQUIRED_SYNC_ABI_EXPORTS)} exports | DEF-124 isolated | contracts={contract_clauses} "
+        f"(pal={pal_sha256[:12]}, core={core_sha256[:12]}, sync={sync_sha256[:12]})"
+    )
     return 0
 
 

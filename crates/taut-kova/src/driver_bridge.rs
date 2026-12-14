@@ -702,80 +702,14 @@ fn compile_single_test_kir_to_obj(
     Ok(tmp_obj)
 }
 
-fn compile_cached_pure_taut_ir_obj(tag: &str, ir_src: &str) -> Result<Option<PathBuf>, String> {
-    let mut h = Sha256::new();
-    h.update(b"kova_pure_taut_rt_v1\0");
-    h.update(tag.as_bytes());
-    h.update(b"\0");
-    h.update(ir_src.as_bytes());
-    let dig = h.finalize();
-    let hex: String = dig[..8].iter().map(|b| format!("{:02x}", b)).collect();
-    let cache_obj = env::temp_dir().join(format!("kova_pure_taut_{}_{}.o", tag, hex));
-    if cache_obj.is_file() {
-        return Ok(Some(cache_obj));
-    }
-    let tmp_ll = unique_temp_path(&format!("kova_pure_{}", tag), "ll");
-    let tmp_o = unique_temp_path(&format!("kova_pure_{}", tag), "o");
-    fs::write(&tmp_ll, ir_src)
-        .map_err(|e| format!("failed to write Pure-Taut RT IR ({}): {e}", tag))?;
-    let mut cmd = Command::new("clang");
-    cmd.args(["-O2", "-c", "-Wno-override-module"]);
-    if !cfg!(windows) {
-        cmd.args(["-fPIC", "-ffunction-sections", "-fdata-sections"]);
-    }
-    let out = match cmd.arg(&tmp_ll).arg("-o").arg(&tmp_o).output() {
-        Ok(o) => o,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let _ = fs::remove_file(&tmp_ll);
-            return Ok(None);
-        }
-        Err(e) => {
-            let _ = fs::remove_file(&tmp_ll);
-            return Err(format!("failed to invoke `clang` for Pure-Taut RT ({}): {e}", tag));
-        }
-    };
-    let _ = fs::remove_file(&tmp_ll);
-    if !out.status.success() {
-        let _ = fs::remove_file(&tmp_o);
-        return Err(format!(
-            "compiling Pure-Taut RT IR ({}) for Kova failed:\n{}",
-            tag,
-            String::from_utf8_lossy(&out.stderr)
-        ));
-    }
-    let _ = fs::rename(&tmp_o, &cache_obj);
-    if cache_obj.is_file() {
-        Ok(Some(cache_obj))
-    } else {
-        Ok(Some(tmp_o))
-    }
-}
-
 pub(crate) fn ensure_kova_taut_rt_bridge_objs() -> Result<(Vec<PathBuf>, bool), String> {
     let want_pure_taut = env::var("TAUT_RT_LEGACY_C_PAL").as_deref() != Ok("1");
     let mut pure_objs: Vec<PathBuf> = Vec::new();
     let mut use_pure_taut = false;
     if want_pure_taut {
-        let pal_pair: (&str, &str) = if cfg!(target_os = "macos") {
-            ("pal_darwin", taut_rt_src::RT_PAL_DARWIN_LLVM_IR_SRC)
-        } else if cfg!(windows) {
-            ("pal_windows", taut_rt_src::RT_PAL_WINDOWS_LLVM_IR_SRC)
-        } else {
-            ("pal_linux", taut_rt_src::RT_PAL_LINUX_LLVM_IR_SRC)
-        };
-        if let Some(core_o) =
-            compile_cached_pure_taut_ir_obj("core_abi", taut_rt_src::RT_CORE_ABI_LLVM_IR_SRC)?
-        {
-            if let Some(sync_o) =
-                compile_cached_pure_taut_ir_obj("sync_abi", taut_rt_src::RT_SYNC_ABI_LLVM_IR_SRC)?
-            {
-                if let Some(pal_o) = compile_cached_pure_taut_ir_obj(pal_pair.0, pal_pair.1)? {
-                    pure_objs.push(core_o);
-                    pure_objs.push(sync_o);
-                    pure_objs.push(pal_o);
-                    use_pure_taut = true;
-                }
-            }
+        if let Some(objs) = crate::rt_compile::ensure_kova_pure_taut_rt_objs()? {
+            pure_objs = objs;
+            use_pure_taut = true;
         }
     }
 

@@ -432,7 +432,7 @@ pub(crate) fn resolve_kova_inline_leaf_max_insts(opt_level: &str) -> usize {
 
 /// Encode owned KIR text to compact binary `.kbc` v1 (or fallback `.kir`), write to disk,
 /// and drop both `kir_text` and encoded `.kbc` bytes immediately before returning.
-fn write_kir_or_kbc_wire_owned(
+pub(crate) fn write_kir_or_kbc_wire_owned(
     kir_text: String,
     stem: &str,
     existing_kir_path: Option<&Path>,
@@ -462,7 +462,7 @@ fn write_kir_or_kbc_wire_owned(
 
 /// Compile a `.kbc`/`.kir` wire file via in-process `libkova` (with seamless CLI fallback).
 #[allow(clippy::too_many_arguments)]
-fn invoke_kova_compile_wire(
+pub(crate) fn invoke_kova_compile_wire(
     kova_bin: Option<&Path>,
     wire_path: &Path,
     target: &KovaTarget,
@@ -665,7 +665,7 @@ pub fn compile_owned_mir_with_kova(
         exported_c_symbols.sort();
     }
     let pkg_map = opts.pkg_map.take();
-    let (kir_fn_to_pkg, pkg_buckets) = if let Some(pm) = pkg_map {
+    let (mut kir_fn_to_pkg, pkg_buckets) = if let Some(pm) = pkg_map {
         super::split::populate_kir_fn_to_pkg_from_mir(&mir, pm, rename_main, opts.meta.as_ref())
     } else {
         (BTreeMap::new(), BTreeMap::new())
@@ -894,7 +894,13 @@ pub fn compile_owned_mir_with_kova(
 
     // Move `kir_text` out and drop the rest of `KirModuleOutput`.
     let kir_text = if wants_static {
-        super::split::scope_static_lib_internal_symbols(&kir.kir_text, &opts.module_name)
+        super::split::scope_static_lib_internal_symbols(
+            &kir.kir_text,
+            &opts.module_name,
+            &exported_c_symbols,
+            !can_split,
+            &mut kir_fn_to_pkg,
+        )
     } else {
         kir.kir_text
     };

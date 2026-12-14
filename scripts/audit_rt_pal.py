@@ -965,18 +965,31 @@ def main() -> int:
     base_env.pop("TAUT_SANITIZE", None)
     base_env.pop("TAUT_RT_LEGACY_C_PAL", None)
 
-    # 1. Zero-drift + 3-OS formal verification check
-    run([sys.executable, str(ROOT / "scripts" / "gen_rt_pal.py"), "--taut-bin", str(taut), "--check"], base_env, "gen_rt_pal --check")
-
     with tempfile.TemporaryDirectory(prefix="taut_audit_pal_") as td_str:
         td = Path(td_str)
+        ir_out_dir = td / "live_ir"
+
+        # 1. Live 3-OS + Core ABI + Sync ABI formal verification, DEF-124 isolation & IR emission
+        run(
+            [
+                sys.executable,
+                str(ROOT / "scripts" / "gen_rt_pal.py"),
+                "--taut-bin",
+                str(taut),
+                "--check",
+                "--emit-dir",
+                str(ir_out_dir),
+            ],
+            base_env,
+            "gen_rt_pal --check --emit-dir",
+        )
 
         # 2. Cross-compile all 6 OS x Arch targets in parallel with clang (PAL + Core ABI + Sync ABI = 18/18 .o)
-        core_abi_ll = IR_DIR / "taut_rt_core_abi.ll"
-        sync_abi_ll = IR_DIR / "taut_rt_sync_abi.ll"
+        core_abi_ll = ir_out_dir / "taut_rt_core_abi.ll"
+        sync_abi_ll = ir_out_dir / "taut_rt_sync_abi.ll"
         cross_jobs = []
         for triple, os_tag in CROSS_TARGETS:
-            ll_path = IR_DIR / f"taut_rt_pal_{os_tag}.ll"
+            ll_path = ir_out_dir / f"taut_rt_pal_{os_tag}.ll"
             cross_jobs.append((
                 ["clang", "-O2", "-c", "-Wno-override-module", "-target", triple, str(ll_path), "-o", str(td / f"pal_{triple}.o")],
                 f"clang -c pal {triple}",
