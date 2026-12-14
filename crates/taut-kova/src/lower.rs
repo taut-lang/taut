@@ -1277,6 +1277,18 @@ pub fn emit_kir_from_mir(
             uses_taut_rt,
         );
 
+        // DEF-139: Forbid `tailcall` when any escaping `stack_slot` lives in the caller frame.
+        let has_escaping_stack_slot = !escaping_locals.is_empty()
+            || !ptr_of_spill_slots.is_empty()
+            || !inout_spill_slots.is_empty()
+            || (!uses_taut_rt && !agg_slots.is_empty())
+            || agg_slots.keys().any(|v| call_passed_vals.contains(v) || escaped_vals.contains(v))
+            || flat_load_slots.keys().any(|v| call_passed_vals.contains(v) || escaped_vals.contains(v))
+            || f.blocks.iter().any(|b| b.insts.iter().any(|i| {
+                matches!(i, MirInst::AddrOfLocal { .. } | MirInst::AllocRecord { stack_promoted: true, .. })
+                    || matches!(i, MirInst::Call { callee, .. } if matches!(callee.as_str(), "ptr_of" | "mut_ptr_of"))
+            }));
+
         for chain in &chain_plan.chains {
             let head_blk = blk_by_id[&chain.head_bb];
             if first_bb_is_targeted || chain.head_bb != first_bb.id {
@@ -1337,14 +1349,9 @@ pub fn emit_kir_from_mir(
                 let is_final_step =
                     step_idx + 1 == chain.steps.len() && chain.override_jump.is_none();
 
-                let has_addr_of_local = f.blocks.iter().any(|b| {
-                    b.insts.iter().any(|i| {
-                        matches!(i, MirInst::Call { callee, .. } if matches!(callee.as_str(), "ptr_of" | "mut_ptr_of"))
-                    })
-                });
-                // Detect tail-call opportunity (never tailcall across inout params, exit frees, `ptr_of`/`mut_ptr_of` stack borrows, `@mem.no_cow`/`@mem.arena` epilogues, or stack-arg calls!)
+                // Detect tail-call opportunity (never tailcall across inout params, exit frees, escaping stack slots, `@mem.no_cow`/`@mem.arena` epilogues, or stack-arg calls!)
                 let tailcall_idx: Option<usize> = if is_final_step
-                    && !has_addr_of_local
+                    && !has_escaping_stack_slot
                     && !(uses_taut_rt && ((!opts.no_runtime && f.is_no_cow) || f.is_arena))
                 {
                     bb.insts

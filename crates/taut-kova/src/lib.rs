@@ -37,6 +37,7 @@ pub mod tv_loop_cutpoint;
 pub mod types;
 pub mod types_infer;
 pub mod validate;
+pub mod validate_module;
 
 pub use driver::{
     KovaBuildArtifact, KovaBuildOptions, KovaOutputKind, KovaRunResult, KovaTarget,

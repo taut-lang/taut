@@ -1201,3 +1201,215 @@ pub fn main() Int {
         );
     }
 }
+
+#[test]
+fn def139_validator_rejects_stack_slot_tailcall_direct_transitive_bcast_and_escape() {
+    // 1. Direct `stack_slot` pointer passed to `tailcall`.
+    let bad_direct = "\
+fn @bad_direct(i64) -> (i64) cc(c) {
+entry(i64 %v):
+    %slot0 = stack_slot.ptr<as0> 8, align 8
+    store %slot0, %v, align 8
+    tailcall @consume(%slot0)
+}
+";
+    let e1 = validate_module_no_stack_slot_tailcall(bad_direct)
+        .expect_err("direct stack_slot arg in tailcall MUST be rejected");
+    assert!(e1.contains("DEF-139"), "unexpected error: {e1}");
+
+    // 2. Transitive `ptr_add` from `stack_slot` (stack-allocated `agg_slot` record).
+    let bad_agg = "\
+fn @bad_agg(i64) -> (i64) cc(c) {
+entry(i64 %v):
+    %aggraw_0 = stack_slot.ptr<as0> 24, align 8
+    %c8 = const.i64 8
+    %m0 = ptr_add.ptr<as0> %aggraw_0, %c8
+    store %m0, %v, align 8
+    tailcall @sum_pair(%m0)
+}
+";
+    let e2 = validate_module_no_stack_slot_tailcall(bad_agg)
+        .expect_err("ptr_add-derived stack_slot arg in tailcall MUST be rejected");
+    assert!(e2.contains("DEF-139"), "unexpected error: {e2}");
+
+    // 3. Exact DEF-139 pattern: `stack_slot` cast through `%bcast` store/load to i64, then tailcall.
+    let bad_bcast = "\
+fn @taut_bytes_push_u32_le(i64, i64) -> (i64) cc(c) {
+entry(i64 %b, i64 %v):
+    %slot0 = stack_slot.ptr<as0> 8, align 8
+    %bcast = stack_slot.ptr<as0> 8, align 8
+    store %slot0, %v, align 8
+    store %bcast, %slot0, align 8
+    %pi = load.i64 %bcast, align 8
+    %c4 = const.i64 4
+    tailcall @rt_bytes_append_raw(%b, %pi, %c4)
+}
+";
+    let e3 = validate_module_no_stack_slot_tailcall(bad_bcast)
+        .expect_err("%bcast-cast stack_slot pointer in tailcall MUST be rejected");
+    assert!(e3.contains("DEF-139"), "unexpected error: {e3}");
+
+    // 4. Transitive through block parameter.
+    let bad_phi = "\
+fn @bad_phi(i64) -> (i64) cc(c) {
+entry(i64 %v):
+    %slot0 = stack_slot.ptr<as0> 8, align 8
+    store %slot0, %v, align 8
+    jmp merge(%slot0)
+merge(ptr<as0> %p):
+    tailcall @consume(%p)
+}
+";
+    let e4 = validate_module_no_stack_slot_tailcall(bad_phi)
+        .expect_err("block-param propagated stack_slot in tailcall MUST be rejected");
+    assert!(e4.contains("DEF-139"), "unexpected error: {e4}");
+
+    // 5. Indirect escape: stack slot address stored into non-local memory, then tailcall.
+    let bad_escape = "\
+fn @bad_escape(ptr<as0>, i64) -> (i64) cc(c) {
+entry(ptr<as0> %heap, i64 %v):
+    %slot0 = stack_slot.ptr<as0> 8, align 8
+    store %slot0, %v, align 8
+    store %heap, %slot0, align 8
+    tailcall @read_stashed(%heap)
+}
+";
+    let e5 = validate_module_no_stack_slot_tailcall(bad_escape)
+        .expect_err("escaped stack_slot address in fn with tailcall MUST be rejected");
+    assert!(e5.contains("DEF-139"), "unexpected error: {e5}");
+
+    // 6. Positive control: normal local / `-g` debug `stack_slot` storing/loading a scalar (never
+    //    escaping its own address) MUST STILL ALLOW `tailcall`!
+    let ok_scalar_slot = "\
+fn @ok_tail(i64, i64) -> (i64) cc(c) {
+entry(i64 %n, i64 %acc):
+    %slot0 = stack_slot.ptr<as0> 8, align 8
+    store %slot0, %n, align 8
+    %cur = load.i64 %slot0, align 8
+    %c1 = const.i64 1
+    %next = sub.nsw.i64 %cur, %c1
+    %acc2 = add.nsw.i64 %acc, %cur
+    tailcall @ok_tail(%next, %acc2)
+}
+";
+    validate_module_no_stack_slot_tailcall(ok_scalar_slot)
+        .expect("non-escaping scalar stack_slot must allow tailcall");
+}
+
+#[test]
+fn def139_lower_forbids_stack_slot_tailcall_and_bridge_delegates_u32_le() {
+    let src = r#"
+record Pair {
+    a Int
+    b Int
+}
+
+fn read_u64_ptr(p Ptr[Int]) Int {
+    unsafe { ptr_read(p) }
+}
+
+fn read_mut_u64_ptr(p MutPtr[Int]) Int {
+    unsafe { ptr_read(p as Ptr[Int]) }
+}
+
+fn sum_pair(p Pair) Int {
+    p.a + p.b
+}
+
+pub fn tail_with_ptr_of(x Int) Int {
+    let tmp = x + 7
+    unsafe { read_u64_ptr(ptr_of(tmp)) }
+}
+
+pub fn tail_with_mut_ptr_of(x Int) Int {
+    var tmp = x + 11
+    unsafe { read_mut_u64_ptr(mut_ptr_of(tmp)) }
+}
+
+pub fn tail_with_stack_agg(x Int) Int {
+    let p = Pair { a = x, b = x + 3 }
+    sum_pair(p)
+}
+
+pub fn main() Int {
+    tail_with_ptr_of(10) + tail_with_mut_ptr_of(20) + tail_with_stack_agg(30)
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse DEF-139 lowering test");
+    let rep = taut_verify::check_program(&prog);
+    assert!(rep.ok, "DEF-139 verify failed: {:?}", rep.diagnostics);
+    let (mir, meta) =
+        crate::prepare_ssa_mir_and_meta_for_kova(&prog, &rep, None).expect("prep DEF-139 MIR");
+    let kir = crate::emit_kir_from_mir(
+        &mir,
+        &crate::KirEmitOptions {
+            module_name: "def139_lower_no_stack_tailcall".into(),
+            meta: Some(meta),
+            ..crate::KirEmitOptions::default()
+        },
+    )
+    .expect("DEF-139 KIR emit + fail-closed validator MUST pass");
+
+    for fn_name in [
+        "taut_fn_tail_with_ptr_of",
+        "taut_fn_tail_with_mut_ptr_of",
+        "taut_fn_tail_with_stack_agg",
+    ] {
+        let marker = format!("fn @{fn_name}(");
+        let start = kir
+            .kir_text
+            .find(&marker)
+            .unwrap_or_else(|| panic!("expected `{marker}` in KIR:\n{}", kir.kir_text));
+        let rest = &kir.kir_text[start..];
+        let end = rest.find("\n}\n").unwrap_or(rest.len());
+        let body = &rest[..end];
+        assert!(
+            !body.contains("tailcall "),
+            "DEF-139: `{fn_name}` holds an escaping stack_slot and MUST NOT emit `tailcall`:\n{body}"
+        );
+    }
+
+    // Verify `kova_taut_bytes_push_u32_le` delegates once to `@taut_bytes_push_u32_le` (H11)
+    // instead of hand-inlining 4 `@taut_bytes_push` calls.
+    let mut bridge_out = String::new();
+    let mut extern_decls = BTreeMap::new();
+    extern_decls.insert(
+        "kova_taut_bytes_push_u32_le".to_string(),
+        "extern fn @kova_taut_bytes_push_u32_le(ptr<as0>, i64) -> (ptr<as0>) cc(c)".to_string(),
+    );
+    crate::kir_bridge::emit_needed_kir_bridge_helpers(&mut extern_decls, &mut bridge_out);
+    assert!(
+        bridge_out.contains("call.i64 @taut_bytes_push_u32_le("),
+        "expected kova_taut_bytes_push_u32_le to delegate to @taut_bytes_push_u32_le:\n{bridge_out}"
+    );
+    assert!(
+        !bridge_out.contains("@taut_bytes_push("),
+        "kova_taut_bytes_push_u32_le MUST NOT inline 4x @taut_bytes_push:\n{bridge_out}"
+    );
+
+    // Verify Pure-Taut RT `core_abi` emits ZERO `tailcall` in `taut_bytes_push_u*` helpers.
+    let rt_kir = crate::rt_compile::compile_pure_rt_unit_to_kir(crate::rt_compile::KovaPureRtUnit::CoreAbi)
+        .expect("compile Pure-Taut CoreAbi RT to KIR");
+    validate_module_no_stack_slot_tailcall(&rt_kir)
+        .expect("CoreAbi Pure-Taut RT KIR must pass DEF-139 stack-slot tailcall validator");
+    for sym in [
+        "taut_bytes_push_u16_le",
+        "taut_bytes_push_u16_be",
+        "taut_bytes_push_u32_le",
+        "taut_bytes_push_u32_be",
+        "taut_bytes_push_u64_le",
+        "taut_bytes_push_u64_be",
+    ] {
+        let marker = format!("fn @{sym}(");
+        let start = rt_kir
+            .find(&marker)
+            .unwrap_or_else(|| panic!("expected `{marker}` in CoreAbi RT KIR"));
+        let rest = &rt_kir[start..];
+        let end = rest.find("\n}\n").unwrap_or(rest.len());
+        let body = &rest[..end];
+        assert!(
+            !body.contains("tailcall "),
+            "DEF-139: Pure-Taut RT `{sym}` uses mut_ptr_of(tmp) and MUST NOT emit `tailcall`:\n{body}"
+        );
+    }
+}
