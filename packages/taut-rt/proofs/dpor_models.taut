@@ -1,0 +1,617 @@
+// packages/taut-rt/proofs/dpor_models.taut
+// Exhaustive `@verify.model_check` Concurrency Safety, Deadlock-Freedom & Fair Liveness Models
+// for Taut's Pure-Taut Runtime (`packages/taut-rt/` + `crates/taut-rt-src/c/`).
+//
+// Models 5 core concurrent runtime state machines (ALL PASS, 0 Unknown, 0 E0412):
+//   1. Perceus RC Multi-Threaded Refcount + `freeze_immortal` + TLS Freelist (`RcImmortalState`)
+//   2. Mutex Lock/Unlock + Timed-Wait / Futex Contention (`MutexFutexState`)
+//   3. Bounded Channel Send/Recv + `select_n` Multi-Channel Close/Wake (`ChanSelectState`)
+//   4. M:N Task Scheduler Spawn / Work-Steal / Join-Park / Abort (`TaskSchedState`)
+//   5. POSIX/Linux Epoll/Kqueue Reactor Registration & Readiness Wakeup (`ReactorState`)
+
+import std.core as ops
+import std.verify
+
+pub enum ModelReject {
+    Disabled
+}
+
+// =========================================================================
+// 1. Perceus RC Multi-Threaded Refcount + `freeze_immortal` + TLS Freelist
+// =========================================================================
+// alloc_state: 0=Unalloc, 1=Live, 2=Immortal (-3), 3=Freelist
+
+pub enum RcEvent {
+    AllocT1
+    CloneToT2
+    FreezeImmortal
+    DecT1
+    DecT2
+    ImmortalRead
+    ToggleAsanCap
+}
+
+pub record RcImmortalState {
+    pub alloc_state Int
+    pub rc Int
+    pub t1_has_ref Bool
+    pub t2_has_ref Bool
+    pub freelist_len Int
+    pub freelist_cap Int
+    pub ever_immortal Bool
+    pub uaf_count Int
+    pub double_free_count Int
+    where 0 <= alloc_state && alloc_state <= 3
+    where 0 <= rc && rc <= 2
+    where 0 <= freelist_len && freelist_len <= freelist_cap && freelist_cap <= 1
+    where 0 <= uaf_count && uaf_count <= 2
+    where 0 <= double_free_count && double_free_count <= 2
+}
+
+pub pure fn init_rc_safe() RcImmortalState {
+    RcImmortalState {
+        alloc_state = 0, rc = 0, t1_has_ref = false, t2_has_ref = false,
+        freelist_len = 0, freelist_cap = 1, ever_immortal = false,
+        uaf_count = 0, double_free_count = 0,
+    }
+}
+
+pub pure fn rc_events(s RcImmortalState) List[RcEvent] {
+    [AllocT1, CloneToT2, FreezeImmortal, DecT1, DecT2, ImmortalRead, ToggleAsanCap]
+}
+
+pub pure fn inv_rc_zero_uaf_and_double_free(s RcImmortalState) Bool {
+    s.uaf_count == 0 && s.double_free_count == 0
+}
+
+pub pure fn inv_rc_exact_conservation(s RcImmortalState) Bool {
+    let refs = (if s.t1_has_ref { 1 } else { 0 }) + (if s.t2_has_ref { 1 } else { 0 })
+    if s.alloc_state == 1 {
+        s.rc == refs && s.rc >= 1
+    } else if s.alloc_state == 0 || s.alloc_state == 3 {
+        s.rc == 0 && refs == 0
+    } else {
+        true
+    }
+}
+
+pub pure fn inv_rc_immortal_monotonic(s RcImmortalState) Bool {
+    !s.ever_immortal || s.alloc_state == 2
+}
+
+pub pure fn inv_rc_freelist_bounded(s RcImmortalState) Bool {
+    0 <= s.freelist_len && s.freelist_len <= s.freelist_cap && (s.alloc_state != 3 || s.freelist_len == 1)
+}
+
+pub pure fn wit_rc_immortal_reached(s RcImmortalState) Bool {
+    s.alloc_state == 2 && s.ever_immortal
+}
+
+pub pure fn wit_rc_freelist_reached(s RcImmortalState) Bool {
+    s.alloc_state == 3 && s.freelist_len == 1
+}
+
+pub pure fn wit_rc_asan_zero_cap(s RcImmortalState) Bool {
+    s.freelist_cap == 0 && s.freelist_len == 0 && s.alloc_state == 1
+}
+
+@verify.model_check(
+    name = "rt_perceus_rc_immortal_and_freelist_safe",
+    init = init_rc_safe,
+    events = rc_events,
+    invariants = [
+        inv_rc_zero_uaf_and_double_free,
+        inv_rc_exact_conservation,
+        inv_rc_immortal_monotonic,
+        inv_rc_freelist_bounded,
+    ],
+    witnesses = [wit_rc_immortal_reached, wit_rc_freelist_reached, wit_rc_asan_zero_cap],
+    deadlock_free = true,
+    max_states = 512
+)
+impl ops.StateMachine for RcImmortalState {
+    type Event = RcEvent
+    type Rejection = ModelReject
+
+    pub pure fn step(self, ev RcEvent) Result[RcImmortalState, ModelReject] {
+        match ev {
+            AllocT1 => if self.alloc_state == 0 && !self.ever_immortal {
+                Ok(RcImmortalState { ..self, alloc_state = 1, rc = 1, t1_has_ref = true })
+            } else if self.alloc_state == 3 && self.freelist_len > 0 && !self.ever_immortal {
+                Ok(RcImmortalState {
+                        ..self, alloc_state = 1, rc = 1, t1_has_ref = true, freelist_len = self.freelist_len - 1,
+                })
+            } else { Err(Disabled) }
+            CloneToT2 => if self.t1_has_ref && !self.t2_has_ref {
+                if self.alloc_state == 2 { Ok(RcImmortalState { ..self, t2_has_ref = true }) }
+                else if self.alloc_state == 1 && self.rc == 1 {
+                    Ok(RcImmortalState { ..self, rc = 2, t2_has_ref = true })
+                }
+                else { Err(Disabled) }
+            } else { Err(Disabled) }
+            FreezeImmortal => if self.alloc_state == 1 && (self.t1_has_ref || self.t2_has_ref) {
+                Ok(RcImmortalState { ..self, alloc_state = 2, rc = 0, ever_immortal = true })
+            } else { Err(Disabled) }
+            DecT1 => if !self.t1_has_ref { Err(Disabled) }
+            else if self.alloc_state == 2 { Ok(RcImmortalState { ..self, t1_has_ref = false }) }
+            else if self.alloc_state == 1 && self.rc > 1 {
+                Ok(RcImmortalState { ..self, rc = self.rc - 1, t1_has_ref = false })
+            }
+            else if self.alloc_state == 1 && self.rc == 1 {
+                if self.freelist_len < self.freelist_cap {
+                    Ok(RcImmortalState {
+                            ..self, alloc_state = 3, rc = 0, t1_has_ref = false, freelist_len = self.freelist_len + 1,
+                    })
+                } else {
+                    Ok(RcImmortalState { ..self, alloc_state = 0, rc = 0, t1_has_ref = false })
+                }
+            } else { Err(Disabled) }
+            DecT2 => if !self.t2_has_ref { Err(Disabled) }
+            else if self.alloc_state == 2 { Ok(RcImmortalState { ..self, t2_has_ref = false }) }
+            else if self.alloc_state == 1 && self.rc > 1 {
+                Ok(RcImmortalState { ..self, rc = self.rc - 1, t2_has_ref = false })
+            }
+            else if self.alloc_state == 1 && self.rc == 1 {
+                if self.freelist_len < self.freelist_cap {
+                    Ok(RcImmortalState {
+                            ..self, alloc_state = 3, rc = 0, t2_has_ref = false, freelist_len = self.freelist_len + 1,
+                    })
+                } else {
+                    Ok(RcImmortalState { ..self, alloc_state = 0, rc = 0, t2_has_ref = false })
+                }
+            } else { Err(Disabled) }
+            ImmortalRead => if self.alloc_state == 2 { Ok(self) } else { Err(Disabled) }
+            ToggleAsanCap => if self.alloc_state == 0 && self.freelist_len == 0 && !self.ever_immortal {
+                let next_cap = if self.freelist_cap == 1 { 0 } else { 1 }
+                Ok(RcImmortalState { ..self, freelist_cap = next_cap })
+            } else { Err(Disabled) }
+        }
+    }
+}
+
+// =========================================================================
+// 2. Mutex Lock/Unlock + Timed-Wait / Futex Contention (`taut_sync`)
+// =========================================================================
+// t1 / t2: 0=Idle, 1=ParkedOnFutex, 2=HoldingLock; lock_owner: 0=Free, 1=T1, 2=T2
+
+pub enum MutexEvent {
+    T1TryLock
+    T2TryLock
+    T1Unlock
+    T2Unlock
+    T1WakeAcquire
+    T2WakeAcquire
+    T1TimedOut
+    T2TimedOut
+}
+
+pub record MutexFutexState {
+    pub t1 Int
+    pub t2 Int
+    pub lock_owner Int
+    pub woken1 Bool
+    pub woken2 Bool
+    where 0 <= t1 && t1 <= 2
+    where 0 <= t2 && t2 <= 2
+    where 0 <= lock_owner && lock_owner <= 2
+}
+
+pub pure fn init_mutex_safe() MutexFutexState {
+    MutexFutexState { t1 = 0, t2 = 0, lock_owner = 0, woken1 = false, woken2 = false }
+}
+
+pub pure fn mutex_events(s MutexFutexState) List[MutexEvent] {
+    [T1TryLock, T2TryLock, T1Unlock, T2Unlock, T1WakeAcquire, T2WakeAcquire, T1TimedOut, T2TimedOut]
+}
+
+pub pure fn inv_mutex_exclusion(s MutexFutexState) Bool {
+    let holders = (if s.t1 == 2 { 1 } else { 0 }) + (if s.t2 == 2 { 1 } else { 0 })
+    holders <= 1
+}
+
+pub pure fn inv_mutex_owner_consistent(s MutexFutexState) Bool {
+    (s.t1 != 2 || s.lock_owner == 1)
+        && (s.t2 != 2 || s.lock_owner == 2)
+        && (s.lock_owner != 0 || (s.t1 != 2 && s.t2 != 2))
+}
+
+pub pure fn inv_mutex_no_orphaned_waiter(s MutexFutexState) Bool {
+    s.lock_owner != 0
+        || (s.t1 != 1 && s.t2 != 1)
+        || (s.t1 == 1 && s.woken1)
+        || (s.t2 == 1 && s.woken2)
+}
+
+pub pure fn pred_t1_parked(s MutexFutexState) Bool { s.t1 == 1 }
+pub pure fn pred_t1_not_parked(s MutexFutexState) Bool { s.t1 != 1 }
+pub pure fn pred_t2_parked(s MutexFutexState) Bool { s.t2 == 1 }
+pub pure fn pred_t2_not_parked(s MutexFutexState) Bool { s.t2 != 1 }
+pub pure fn wit_mutex_handoff(s MutexFutexState) Bool { s.lock_owner == 0 && s.t2 == 1 && s.woken2 }
+
+@verify.model_check(
+    name = "rt_mutex_futex_exclusion_and_liveness",
+    init = init_mutex_safe,
+    events = mutex_events,
+    invariants = [inv_mutex_exclusion, inv_mutex_owner_consistent, inv_mutex_no_orphaned_waiter],
+    witnesses = [wit_mutex_handoff],
+    leads_to = [(pred_t1_parked, pred_t1_not_parked), (pred_t2_parked, pred_t2_not_parked)],
+    weak_fair = [T1Unlock, T2Unlock],
+    strong_fair = [T1WakeAcquire, T2WakeAcquire],
+    deadlock_free = true,
+    max_states = 512
+)
+impl ops.StateMachine for MutexFutexState {
+    type Event = MutexEvent
+    type Rejection = ModelReject
+
+    pub pure fn step(self, ev MutexEvent) Result[MutexFutexState, ModelReject] {
+        match ev {
+            T1TryLock => if self.t1 != 0 { Err(Disabled) }
+            else if self.lock_owner == 0 && !self.woken2 {
+                Ok(MutexFutexState { ..self, t1 = 2, lock_owner = 1, woken1 = false })
+            } else {
+                Ok(MutexFutexState { ..self, t1 = 1, woken1 = false })
+            }
+            T2TryLock => if self.t2 != 0 { Err(Disabled) }
+            else if self.lock_owner == 0 && !self.woken1 {
+                Ok(MutexFutexState { ..self, t2 = 2, lock_owner = 2, woken2 = false })
+            } else {
+                Ok(MutexFutexState { ..self, t2 = 1, woken2 = false })
+            }
+            T1Unlock => if self.t1 == 2 && self.lock_owner == 1 {
+                Ok(MutexFutexState { ..self, t1 = 0, lock_owner = 0, woken2 = self.t2 == 1 || self.woken2 })
+            } else { Err(Disabled) }
+            T2Unlock => if self.t2 == 2 && self.lock_owner == 2 {
+                Ok(MutexFutexState { ..self, t2 = 0, lock_owner = 0, woken1 = self.t1 == 1 || self.woken1 })
+            } else { Err(Disabled) }
+            T1WakeAcquire => if self.t1 == 1 && self.woken1 && self.lock_owner == 0 {
+                Ok(MutexFutexState { ..self, t1 = 2, lock_owner = 1, woken1 = false })
+            } else { Err(Disabled) }
+            T2WakeAcquire => if self.t2 == 1 && self.woken2 && self.lock_owner == 0 {
+                Ok(MutexFutexState { ..self, t2 = 2, lock_owner = 2, woken2 = false })
+            } else { Err(Disabled) }
+            T1TimedOut => if self.t1 == 1 && !self.woken1 {
+                Ok(MutexFutexState { ..self, t1 = 0, woken1 = false })
+            } else { Err(Disabled) }
+            T2TimedOut => if self.t2 == 1 && !self.woken2 {
+                Ok(MutexFutexState { ..self, t2 = 0, woken2 = false })
+            } else { Err(Disabled) }
+        }
+    }
+}
+
+// =========================================================================
+// 3. Bounded Channel Send/Recv + `select_n` Multi-Channel Close/Wake
+// =========================================================================
+// sel_state: 0=Idle, 1=ParkedOnSelect, 2=Signaled
+
+pub enum ChanSelEvent {
+    SendA
+    SendB
+    SelectPark
+    SelectConsumeA
+    SelectConsumeB
+    CloseA
+    CloseB
+    SelectReturnClosed
+    ResetRound
+}
+
+pub record ChanSelectState {
+    pub len_a Int
+    pub a0 Int
+    pub a1 Int
+    pub len_b Int
+    pub closed_a Bool
+    pub closed_b Bool
+    pub next_seq Int
+    pub expected_seq Int
+    pub sel_state Int
+    pub fifo_ok Bool
+    where 0 <= len_a && len_a <= 2
+    where 0 <= a0 && a0 <= 3
+    where 0 <= a1 && a1 <= 3
+    where 0 <= len_b && len_b <= 1
+    where 1 <= next_seq && next_seq <= 3
+    where 1 <= expected_seq && expected_seq <= 3
+    where 0 <= sel_state && sel_state <= 2
+}
+
+pub pure fn init_chan_select_safe() ChanSelectState {
+    ChanSelectState {
+        len_a = 0, a0 = 0, a1 = 0, len_b = 0,
+        closed_a = false, closed_b = false,
+        next_seq = 1, expected_seq = 1, sel_state = 0, fifo_ok = true,
+    }
+}
+
+pub pure fn chan_sel_events(s ChanSelectState) List[ChanSelEvent] {
+    [SendA, SendB, SelectPark, SelectConsumeA, SelectConsumeB, CloseA, CloseB, SelectReturnClosed, ResetRound]
+}
+
+pub pure fn inv_chan_cap_and_fifo(s ChanSelectState) Bool {
+    0 <= s.len_a && s.len_a <= 2 && 0 <= s.len_b && s.len_b <= 1 && s.fifo_ok
+}
+
+pub pure fn inv_chan_no_lost_wakeup(s ChanSelectState) Bool {
+    s.sel_state != 1 || (s.len_a == 0 && s.len_b == 0 && !(s.closed_a && s.closed_b))
+}
+
+pub pure fn pred_sel_parked(s ChanSelectState) Bool { s.sel_state == 1 }
+pub pure fn pred_sel_not_parked(s ChanSelectState) Bool { s.sel_state != 1 }
+pub pure fn wit_chan_full_fifo(s ChanSelectState) Bool { s.len_a == 2 && s.a0 == 1 && s.a1 == 2 }
+pub pure fn wit_chan_select_woken(s ChanSelectState) Bool { s.sel_state == 2 }
+
+@verify.model_check(
+    name = "rt_bounded_chan_and_select_n_safe",
+    init = init_chan_select_safe,
+    events = chan_sel_events,
+    invariants = [inv_chan_cap_and_fifo, inv_chan_no_lost_wakeup],
+    witnesses = [wit_chan_full_fifo, wit_chan_select_woken],
+    leads_to = [(pred_sel_parked, pred_sel_not_parked)],
+    weak_fair = [SendA, SendB, CloseA, CloseB, SelectConsumeA, SelectConsumeB, SelectReturnClosed],
+    deadlock_free = true,
+    max_states = 2048
+)
+impl ops.StateMachine for ChanSelectState {
+    type Event = ChanSelEvent
+    type Rejection = ModelReject
+
+    pub pure fn step(self, ev ChanSelEvent) Result[ChanSelectState, ModelReject] {
+        match ev {
+            SendA => if !self.closed_a && self.len_a < 2 && self.next_seq <= 2 {
+                let wake = if self.sel_state == 1 { 2 } else { self.sel_state }
+                if self.len_a == 0 {
+                    Ok(ChanSelectState {
+                            ..self, len_a = 1, a0 = self.next_seq, next_seq = self.next_seq + 1, sel_state = wake,
+                    })
+                } else {
+                    Ok(ChanSelectState {
+                            ..self, len_a = 2, a1 = self.next_seq, next_seq = self.next_seq + 1, sel_state = wake,
+                    })
+                }
+            } else { Err(Disabled) }
+            SendB => if !self.closed_b && self.len_b < 1 {
+                let wake = if self.sel_state == 1 { 2 } else { self.sel_state }
+                Ok(ChanSelectState { ..self, len_b = 1, sel_state = wake })
+            } else { Err(Disabled) }
+            SelectPark => if self.sel_state == 0 && self.len_a == 0 && self.len_b == 0
+                && !(self.closed_a && self.closed_b) {
+                Ok(ChanSelectState { ..self, sel_state = 1 })
+            } else { Err(Disabled) }
+            SelectConsumeA => if (self.sel_state == 0 || self.sel_state == 2) && self.len_a > 0
+                && self.expected_seq <= 2 {
+                let ok = self.fifo_ok && (self.a0 == self.expected_seq)
+                let next_a0 = if self.len_a == 2 { self.a1 } else { 0 }
+                Ok(ChanSelectState {
+                        ..self, len_a = self.len_a - 1, a0 = next_a0, a1 = 0,
+                        expected_seq = self.expected_seq + 1, sel_state = 0, fifo_ok = ok,
+                })
+            } else { Err(Disabled) }
+            SelectConsumeB => if (self.sel_state == 0 || self.sel_state == 2) && self.len_b > 0 {
+                Ok(ChanSelectState { ..self, len_b = 0, sel_state = 0 })
+            } else { Err(Disabled) }
+            CloseA => if !self.closed_a {
+                let wake = if self.sel_state == 1 { 2 } else { self.sel_state }
+                Ok(ChanSelectState { ..self, closed_a = true, sel_state = wake })
+            } else { Err(Disabled) }
+            CloseB => if !self.closed_b {
+                let wake = if self.sel_state == 1 { 2 } else { self.sel_state }
+                Ok(ChanSelectState { ..self, closed_b = true, sel_state = wake })
+            } else { Err(Disabled) }
+            SelectReturnClosed => if self.sel_state == 2 && self.len_a == 0 && self.len_b == 0 {
+                Ok(ChanSelectState { ..self, sel_state = 0 })
+            } else { Err(Disabled) }
+            ResetRound => if self.sel_state == 0 && self.len_a == 0 && self.len_b == 0 && self.closed_a
+                && self.closed_b {
+                Ok(init_chan_select_safe())
+            } else { Err(Disabled) }
+        }
+    }
+}
+
+// =========================================================================
+// 4. M:N Task Scheduler Spawn / Work-Steal / Join-Park / Abort
+// =========================================================================
+// task_loc: 0=PoolFree, 1=LocalRingP0, 2=StolenByP1, 3=RunningP0, 4=RunningP1, 5=DoneSlot
+// joiner_state: 0=Unjoined, 1=ParkedOnShard, 2=Woken, 3=Returned
+
+pub enum TaskSchedEvent {
+    SpawnTask
+    P0PopRun
+    P1Steal
+    P1RunStolen
+    FinishTask
+    AbortTask
+    JoinerPark
+    JoinerComplete
+    RecycleRound
+}
+
+pub record TaskSchedState {
+    pub task_loc Int
+    pub task_done Bool
+    pub task_refcount Int
+    pub exec_count Int
+    pub joiner_state Int
+    pub leaked_slots Int
+    where 0 <= task_loc && task_loc <= 5
+    where 0 <= task_refcount && task_refcount <= 2
+    where 0 <= exec_count && exec_count <= 2
+    where 0 <= joiner_state && joiner_state <= 3
+    where 0 <= leaked_slots && leaked_slots <= 2
+}
+
+pub pure fn init_task_sched_safe() TaskSchedState {
+    TaskSchedState { task_loc = 0, task_done = false, task_refcount = 0, exec_count = 0, joiner_state = 0, leaked_slots = 0 }
+}
+
+pub pure fn task_sched_events(s TaskSchedState) List[TaskSchedEvent] {
+    [SpawnTask, P0PopRun, P1Steal, P1RunStolen, FinishTask, AbortTask, JoinerPark, JoinerComplete, RecycleRound]
+}
+
+pub pure fn inv_task_exactly_once(s TaskSchedState) Bool {
+    s.exec_count <= 1 && (!s.task_done || s.exec_count == 1)
+}
+
+pub pure fn inv_task_join_never_early(s TaskSchedState) Bool {
+    s.joiner_state != 3 || s.task_done
+}
+
+pub pure fn inv_task_zero_leak_and_rc(s TaskSchedState) Bool {
+    s.leaked_slots == 0 && (s.task_loc != 0 || s.task_refcount == 0)
+}
+
+pub pure fn inv_task_dekker_no_lost_wake(s TaskSchedState) Bool {
+    !(s.joiner_state == 1 && s.task_done)
+}
+
+pub pure fn pred_task_active(s TaskSchedState) Bool { s.task_loc >= 1 }
+pub pure fn pred_joiner_returned(s TaskSchedState) Bool { s.joiner_state == 3 }
+pub pure fn wit_task_stolen_running(s TaskSchedState) Bool { s.task_loc == 4 }
+pub pure fn wit_task_parked_woken(s TaskSchedState) Bool { s.joiner_state == 2 && s.task_done }
+
+@verify.model_check(
+    name = "rt_mn_task_steal_join_abort_safe",
+    init = init_task_sched_safe,
+    events = task_sched_events,
+    invariants = [
+        inv_task_exactly_once,
+        inv_task_join_never_early,
+        inv_task_zero_leak_and_rc,
+        inv_task_dekker_no_lost_wake,
+    ],
+    witnesses = [wit_task_stolen_running, wit_task_parked_woken],
+    leads_to = [(pred_task_active, pred_joiner_returned)],
+    weak_fair = [P0PopRun, P1RunStolen, FinishTask, JoinerComplete],
+    deadlock_free = true,
+    max_states = 512
+)
+impl ops.StateMachine for TaskSchedState {
+    type Event = TaskSchedEvent
+    type Rejection = ModelReject
+
+    pub pure fn step(self, ev TaskSchedEvent) Result[TaskSchedState, ModelReject] {
+        match ev {
+            SpawnTask => if self.task_loc == 0 && self.joiner_state == 0 {
+                Ok(TaskSchedState { ..self, task_loc = 1, task_done = false, task_refcount = 2, exec_count = 0 })
+            } else { Err(Disabled) }
+            P0PopRun => if self.task_loc == 1 { Ok(TaskSchedState { ..self, task_loc = 3 }) } else { Err(Disabled) }
+            P1Steal => if self.task_loc == 1 { Ok(TaskSchedState { ..self, task_loc = 2 }) } else { Err(Disabled) }
+            P1RunStolen => if self.task_loc == 2 { Ok(TaskSchedState { ..self, task_loc = 4 }) } else { Err(Disabled) }
+            FinishTask => if (self.task_loc == 3 || self.task_loc == 4) && self.task_refcount > 0
+                && self.exec_count < 2 {
+                let next_j = if self.joiner_state == 1 { 2 } else { self.joiner_state }
+                Ok(TaskSchedState {
+                        ..self, task_loc = 5, task_done = true, task_refcount = self.task_refcount - 1,
+                        exec_count = self.exec_count + 1, joiner_state = next_j,
+                })
+            } else { Err(Disabled) }
+            AbortTask => if (self.task_loc == 3 || self.task_loc == 4) && self.task_refcount > 0
+                && self.exec_count < 2 {
+                let next_j = if self.joiner_state == 1 { 2 } else { self.joiner_state }
+                Ok(TaskSchedState {
+                        ..self, task_loc = 5, task_done = true, task_refcount = self.task_refcount - 1,
+                        exec_count = self.exec_count + 1, joiner_state = next_j,
+                })
+            } else { Err(Disabled) }
+            JoinerPark => if self.joiner_state == 0 && self.task_loc >= 1 && !self.task_done {
+                Ok(TaskSchedState { ..self, joiner_state = 1 })
+            } else { Err(Disabled) }
+            JoinerComplete => if (self.joiner_state == 0 || self.joiner_state == 2) && self.task_done
+                && self.task_refcount >= 1 {
+                let next_rc = self.task_refcount - 1
+                let next_loc = if next_rc == 0 { 0 } else { self.task_loc }
+                Ok(TaskSchedState { ..self, task_loc = next_loc, task_refcount = next_rc, joiner_state = 3 })
+            } else { Err(Disabled) }
+            RecycleRound => if self.joiner_state == 3 && self.task_loc == 0 && self.task_refcount == 0 {
+                Ok(init_task_sched_safe())
+            } else { Err(Disabled) }
+        }
+    }
+}
+
+// =========================================================================
+// 5. POSIX/Linux Epoll/Kqueue Reactor Registration & Readiness Wakeup
+// =========================================================================
+// fd_state: 0=Closed, 1=OpenUnreg, 2=Registered, 3=ClosingPendingDrain
+
+pub enum ReactorEvent {
+    OpenFd
+    RegisterFd
+    KernelEventReady
+    PollerClaimDispatch
+    FinishDispatch
+    UnregisterClose
+}
+
+pub record ReactorState {
+    pub fd_state Int
+    pub in_poller_list Bool
+    pub dispatch_active Bool
+    pub event_ready Bool
+    pub uaf_count Int
+    where 0 <= fd_state && fd_state <= 3
+    where 0 <= uaf_count && uaf_count <= 2
+}
+
+pub pure fn init_reactor_safe() ReactorState {
+    ReactorState { fd_state = 0, in_poller_list = false, dispatch_active = false, event_ready = false, uaf_count = 0 }
+}
+
+pub pure fn reactor_events(s ReactorState) List[ReactorEvent] {
+    [OpenFd, RegisterFd, KernelEventReady, PollerClaimDispatch, FinishDispatch, UnregisterClose]
+}
+
+pub pure fn inv_reactor_zero_uaf(s ReactorState) Bool {
+    s.uaf_count == 0 && !(s.dispatch_active && s.fd_state == 0)
+}
+
+pub pure fn inv_reactor_list_consistent(s ReactorState) Bool {
+    !s.in_poller_list || (s.fd_state == 2 && !s.dispatch_active)
+}
+
+pub pure fn pred_reactor_ready(s ReactorState) Bool { s.event_ready }
+pub pure fn pred_reactor_drained(s ReactorState) Bool { !s.event_ready && !s.dispatch_active }
+pub pure fn wit_reactor_deferred_close(s ReactorState) Bool { s.fd_state == 3 && s.dispatch_active }
+
+@verify.model_check(
+    name = "rt_reactor_register_dispatch_close_safe",
+    init = init_reactor_safe,
+    events = reactor_events,
+    invariants = [inv_reactor_zero_uaf, inv_reactor_list_consistent],
+    witnesses = [wit_reactor_deferred_close],
+    leads_to = [(pred_reactor_ready, pred_reactor_drained)],
+    weak_fair = [PollerClaimDispatch, FinishDispatch, UnregisterClose],
+    deadlock_free = true,
+    max_states = 512
+)
+impl ops.StateMachine for ReactorState {
+    type Event = ReactorEvent
+    type Rejection = ModelReject
+
+    pub pure fn step(self, ev ReactorEvent) Result[ReactorState, ModelReject] {
+        match ev {
+            OpenFd => if self.fd_state == 0 && !self.dispatch_active {
+                Ok(ReactorState { ..self, fd_state = 1, in_poller_list = false, event_ready = false })
+            } else { Err(Disabled) }
+            RegisterFd => if self.fd_state == 1 && !self.in_poller_list && !self.dispatch_active {
+                Ok(ReactorState { ..self, fd_state = 2, in_poller_list = true, event_ready = false })
+            } else { Err(Disabled) }
+            KernelEventReady => if self.fd_state == 2 && self.in_poller_list && !self.event_ready {
+                Ok(ReactorState { ..self, event_ready = true })
+            } else { Err(Disabled) }
+            PollerClaimDispatch => if self.in_poller_list && self.event_ready && !self.dispatch_active {
+                Ok(ReactorState { ..self, in_poller_list = false, event_ready = false, dispatch_active = true })
+            } else { Err(Disabled) }
+            FinishDispatch => if self.dispatch_active {
+                let next_fd = if self.fd_state == 3 { 0 } else { 1 }
+                Ok(ReactorState { ..self, fd_state = next_fd, dispatch_active = false })
+            } else { Err(Disabled) }
+            UnregisterClose => if self.fd_state == 1 || self.fd_state == 2 {
+                let next_fd = if self.dispatch_active { 3 } else { 0 }
+                Ok(ReactorState { ..self, fd_state = next_fd, in_poller_list = false, event_ready = false })
+            } else { Err(Disabled) }
+        }
+    }
+}

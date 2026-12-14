@@ -1,0 +1,374 @@
+// packages/taut-rt/proofs/rt_specs.taut
+// Formally Verified Pure Runtime Spec Kernels with `@verify.pin` -> Lean 4 Metatheory (G3).
+//
+// ZERO `unsafe` blocks, ZERO heap allocations (`@mem.no_heap`), 0 `E0412` under `--strict-overflow`.
+// Covers 4 core runtime domains (25 pinned spec kernels):
+//   1. Perceus TautObj layout, `align64`, `DEF-59` over-aligned cstruct, RC/immortal & ASan freelist
+//   2. Channel ring-buffer index wrap/advance, free-slot conservation & `select_n` round-robin slot
+//   3. Arena slab capacity, `align8`, scoped bump allocator bounds & nesting depth
+//   4. Linux `x86_64` / `aarch64` 13-syscall table bijection, inverse lookup & arch dispatch
+
+import std.ffi
+import std.mem
+import std.verify
+
+// =========================================================================
+// 1. Perceus Header Layout, Align64, DEF-59 CStruct & RC/Immortal Arithmetic
+// =========================================================================
+
+@mem.no_heap
+@verify.pin("proofs/lean4/TautRtMetatheory.lean#thm_align64_ge_and_mod")
+pub pure fn spec_align64(n Int) Int
+    requires 0 <= n && n <= 1073741824
+    ensures n <= result && result <= n + 63 && result % 64 == 0
+{
+    ((n + 63) / 64) * 64
+}
+
+@mem.no_heap
+@verify.pin("proofs/lean4/TautRtMetatheory.lean#thm_taut_obj_bytes_header")
+pub pure fn spec_taut_obj_bytes(cap_words Int) Int
+    requires 0 <= cap_words && cap_words <= 134217728
+    ensures result == 40 + cap_words * 8 && 40 <= result
+{
+    40 + cap_words * 8
+}
+
+@mem.no_heap
+@verify.pin("proofs/lean4/TautRtMetatheory.lean#thm_cstruct_aligned_words_room")
+pub pure fn spec_cstruct_aligned_words(byte_size Int, align Int) Int
+    requires 0 <= byte_size && byte_size <= 1073741824
+    requires align == 8 || align == 16 || align == 32 || align == 64
+    ensures 1 <= result
+    ensures result * 8 >= byte_size
+{
+    let extra = if align > 8 { align } else { 0 }
+    let w = (byte_size + extra + 7) / 8
+    if w < 1 { 1 } else { w }
+}
+
+@mem.no_heap
+@verify.pin("proofs/lean4/TautRtMetatheory.lean#thm_rc_special_disjoint_live")
+pub pure fn spec_rc_is_special(rc Int) Bool
+    ensures result == (rc < 0)
+{
+    rc < 0
+}
+
+@mem.no_heap
+@verify.pin("proofs/lean4/TautRtMetatheory.lean#thm_rc_immortal_is_special")
+pub pure fn spec_rc_is_immortal(rc Int) Bool
+    ensures result == (rc == -3)
+{
+    rc == -3
+}
+
+@mem.no_heap
+@verify.pin("proofs/lean4/TautRtMetatheory.lean#thm_rc_unique_not_special")
+pub pure fn spec_rc_is_unique(rc Int) Bool
+    ensures result == (rc == 1)
+{
+    rc == 1
+}
+
+@mem.no_heap
+@verify.pin("proofs/lean4/TautRtMetatheory.lean#thm_rc_inc_preserves_immortal")
+pub pure fn spec_rc_after_inc(rc Int) Int
+    requires -3 <= rc && rc <= 1073741824
+    ensures (rc <= 0) => (result == rc)
+    ensures (rc > 0) => (result == rc + 1)
+{
+    if rc <= 0 { rc } else { rc + 1 }
+}
+
+@mem.no_heap
+@verify.pin("proofs/lean4/TautRtMetatheory.lean#thm_rc_dec_preserves_immortal")
+pub pure fn spec_rc_after_dec(rc Int) Int
+    requires -3 <= rc && rc <= 1073741824
+    ensures (rc <= 0) => (result == rc)
+    ensures (rc > 0) => (result == rc - 1)
+{
+    if rc <= 0 { rc } else { rc - 1 }
+}
+
+@mem.no_heap
+@verify.pin("proofs/lean4/TautRtMetatheory.lean#thm_rc_freeze_idempotent")
+pub pure fn spec_rc_freeze_immortal(rc Int) Int
+    requires -3 <= rc && rc <= 1073741824
+    ensures (rc > 0) => (result == -3)
+    ensures (rc <= 0) => (result == rc)
+{
+    if rc > 0 { -3 } else { rc }
+}
+
+@mem.no_heap
+@verify.pin("proofs/lean4/TautRtMetatheory.lean#thm_freelist_asan_disabled")
+pub pure fn spec_freelist_eligible(
+    cap_words Int,
+    is_asan Int,
+    current_len Int,
+    pad_words Int
+) Int
+    requires 0 <= cap_words && 0 <= current_len && 0 <= pad_words
+    ensures result == 0 || result == 1
+    ensures (is_asan != 0) => (result == 0)
+    ensures (pad_words != 0) => (result == 0)
+    ensures (current_len >= 512) => (result == 0)
+{
+    if is_asan != 0 {
+        0
+    } else if pad_words != 0 {
+        0
+    } else if cap_words >= 1 && cap_words <= 16 && current_len < 512 {
+        1
+    } else {
+        0
+    }
+}
+
+// =========================================================================
+// 2. Channel Ring-Buffer Wrapping, Conservation & `select_n` Fairness
+// =========================================================================
+
+@mem.no_heap
+@verify.pin("proofs/lean4/TautRtMetatheory.lean#thm_ring_next_in_bounds")
+pub pure fn spec_ring_next(idx Int, cap Int) Int
+    requires 1 <= cap && cap <= 1073741824
+    requires 0 <= idx && idx < cap
+    ensures 0 <= result && result < cap
+{
+    let n = idx + 1
+    if n == cap { 0 } else { n }
+}
+
+@mem.no_heap
+@verify.pin("proofs/lean4/TautRtMetatheory.lean#thm_ring_advance_in_bounds")
+pub pure fn spec_ring_advance(idx Int, step Int, cap Int) Int
+    requires 1 <= cap && cap <= 1073741824
+    requires 0 <= idx && idx < cap
+    requires 0 <= step && step < cap
+    ensures 0 <= result && result < cap
+{
+    let s = idx + step
+    if s >= cap { s - cap } else { s }
+}
+
+@mem.no_heap
+@verify.pin("proofs/lean4/TautRtMetatheory.lean#thm_chan_free_slots_conservation")
+pub pure fn spec_chan_free_slots(cap Int, len Int) Int
+    requires 1 <= cap && cap <= 1073741824
+    requires 0 <= len && len <= cap
+    ensures 0 <= result && result <= cap && result + len == cap
+{
+    cap - len
+}
+
+@mem.no_heap
+@verify.pin("proofs/lean4/TautRtMetatheory.lean#thm_chan_enqueue_requires_open_and_room")
+pub pure fn spec_chan_can_enqueue(closed Int, cap Int, len Int) Int
+    requires 1 <= cap && 0 <= len && len <= cap
+    ensures result == 0 || result == 1
+    ensures (closed != 0) => (result == 0)
+    ensures (len == cap) => (result == 0)
+{
+    if closed != 0 {
+        0
+    } else if len < cap {
+        1
+    } else {
+        0
+    }
+}
+
+@mem.no_heap
+@verify.pin("proofs/lean4/TautRtMetatheory.lean#thm_select_slot_in_bounds")
+pub pure fn spec_select_slot(start Int, offset Int, count Int) Int
+    requires 1 <= count && count <= 65536
+    requires 0 <= start && start < count
+    requires 0 <= offset && offset < count
+    ensures 0 <= result && result < count
+{
+    let s = start + offset
+    if s >= count { s - count } else { s }
+}
+
+// =========================================================================
+// 3. Arena Slab Capacity, Alignment & Scoped Bump Allocator Bounds
+// =========================================================================
+
+@mem.no_heap
+@verify.pin("proofs/lean4/TautRtMetatheory.lean#thm_align8_ge_and_mod")
+pub pure fn spec_align8(n Int) Int
+    requires 0 <= n && n <= 1073741824
+    ensures n <= result && result <= n + 7 && result % 8 == 0
+{
+    ((n + 7) / 8) * 8
+}
+
+@mem.no_heap
+@verify.pin("proofs/lean4/TautRtMetatheory.lean#thm_arena_slab_cap_bounds")
+pub pure fn spec_arena_slab_cap(req_bytes Int) Int
+    requires 0 <= req_bytes && req_bytes <= 1073741824
+    ensures 65536 <= result && req_bytes <= result
+{
+    if req_bytes > 65536 { req_bytes } else { 65536 }
+}
+
+@mem.no_heap
+@verify.pin("proofs/lean4/TautRtMetatheory.lean#thm_scope_alloc_cap_aligned")
+pub pure fn spec_scope_alloc_cap(req_bytes Int) Int
+    requires 0 <= req_bytes && req_bytes <= 1073741824
+    ensures 4096 <= result && req_bytes <= result && result % 8 == 0
+{
+    let a = ((req_bytes + 7) / 8) * 8
+    if a < 4096 { 4096 } else { a }
+}
+
+@mem.no_heap
+@verify.pin("proofs/lean4/TautRtMetatheory.lean#thm_arena_has_room_no_overflow")
+pub pure fn spec_arena_has_room(used Int, cap Int, req Int) Int
+    requires 0 <= used && used <= cap && cap <= 1073741824
+    requires 0 <= req && req <= 1073741824
+    ensures result == 0 || result == 1
+    ensures (result == 1) => (used + req <= cap)
+    ensures (result == 0) => (used + req > cap)
+{
+    if req <= cap - used { 1 } else { 0 }
+}
+
+@mem.no_heap
+@verify.pin("proofs/lean4/TautRtMetatheory.lean#thm_arena_next_depth_bounded")
+pub pure fn spec_arena_next_depth(depth Int) Int
+    requires 0 <= depth && depth < 64
+    ensures 1 <= result && result <= 64 && result == depth + 1
+{
+    depth + 1
+}
+
+// =========================================================================
+// 4. Linux `x86_64` & `aarch64` 13-Syscall Table Bijection & Validity
+// =========================================================================
+// Op IDs (0..=12):
+//   0=openat, 1=unlinkat, 2=mkdirat, 3=close, 4=ftruncate, 5=symlinkat,
+//   6=readlinkat, 7=linkat, 8=renameat2, 9=utimensat, 10=epoll_create1,
+//   11=dup, 12=getrandom
+
+@mem.no_heap
+@verify.pin("proofs/lean4/TautRtMetatheory.lean#thm_linux_x86_64_valid_range")
+pub pure fn spec_linux_sys_x86_64(op Int) Int
+    requires 0 <= op && op <= 12
+    ensures 0 <= result && result <= 512
+{
+    if op == 0 { 257 }
+    else if op == 1 { 263 }
+    else if op == 2 { 258 }
+    else if op == 3 { 3 }
+    else if op == 4 { 77 }
+    else if op == 5 { 266 }
+    else if op == 6 { 267 }
+    else if op == 7 { 265 }
+    else if op == 8 { 316 }
+    else if op == 9 { 280 }
+    else if op == 10 { 291 }
+    else if op == 11 { 32 }
+    else { 318 }
+}
+
+@mem.no_heap
+@verify.pin("proofs/lean4/TautRtMetatheory.lean#thm_linux_aarch64_valid_range")
+pub pure fn spec_linux_sys_aarch64(op Int) Int
+    requires 0 <= op && op <= 12
+    ensures 0 <= result && result <= 512
+{
+    if op == 0 { 56 }
+    else if op == 1 { 35 }
+    else if op == 2 { 34 }
+    else if op == 3 { 57 }
+    else if op == 4 { 46 }
+    else if op == 5 { 36 }
+    else if op == 6 { 78 }
+    else if op == 7 { 37 }
+    else if op == 8 { 276 }
+    else if op == 9 { 88 }
+    else if op == 10 { 20 }
+    else if op == 11 { 23 }
+    else { 278 }
+}
+
+@mem.no_heap
+@verify.pin("proofs/lean4/TautRtMetatheory.lean#thm_linux_x86_64_bijection")
+pub pure fn spec_linux_x86_64_to_op(nr Int) Int
+    ensures -1 <= result && result <= 12
+{
+    if nr == 257 { 0 }
+    else if nr == 263 { 1 }
+    else if nr == 258 { 2 }
+    else if nr == 3 { 3 }
+    else if nr == 77 { 4 }
+    else if nr == 266 { 5 }
+    else if nr == 267 { 6 }
+    else if nr == 265 { 7 }
+    else if nr == 316 { 8 }
+    else if nr == 280 { 9 }
+    else if nr == 291 { 10 }
+    else if nr == 32 { 11 }
+    else if nr == 318 { 12 }
+    else { -1 }
+}
+
+@mem.no_heap
+@verify.pin("proofs/lean4/TautRtMetatheory.lean#thm_linux_aarch64_bijection")
+pub pure fn spec_linux_aarch64_to_op(nr Int) Int
+    ensures -1 <= result && result <= 12
+{
+    if nr == 56 { 0 }
+    else if nr == 35 { 1 }
+    else if nr == 34 { 2 }
+    else if nr == 57 { 3 }
+    else if nr == 46 { 4 }
+    else if nr == 36 { 5 }
+    else if nr == 78 { 6 }
+    else if nr == 37 { 7 }
+    else if nr == 276 { 8 }
+    else if nr == 88 { 9 }
+    else if nr == 20 { 10 }
+    else if nr == 23 { 11 }
+    else if nr == 278 { 12 }
+    else { -1 }
+}
+
+@mem.no_heap
+@verify.pin("proofs/lean4/TautRtMetatheory.lean#thm_linux_dispatch_valid")
+pub pure fn spec_linux_sys_dispatch(arch Int, op Int) Int
+    requires arch == 0 || arch == 1
+    requires 0 <= op && op <= 12
+    ensures (arch == 0) => (result == spec_linux_sys_x86_64(op))
+    ensures (arch == 1) => (result == spec_linux_sys_aarch64(op))
+{
+    if arch == 0 {
+        spec_linux_sys_x86_64(op)
+    } else {
+        spec_linux_sys_aarch64(op)
+    }
+}
+
+/// Live call-graph entry wiring all 25 `@verify.pin` runtime spec kernels (`E0762` clean).
+@mem.no_heap
+@ffi.export
+pub pure fn rt_specs_selftest() Int {
+    let a = spec_align64(40)
+    let b = spec_taut_obj_bytes(4)
+    let c = spec_cstruct_aligned_words(16, 16)
+    let d = if spec_rc_is_special(-3) && spec_rc_is_immortal(-3) && spec_rc_is_unique(1) { 1 } else { 0 }
+    let e = spec_rc_after_inc(1) + spec_rc_after_dec(2) + spec_rc_freeze_immortal(1)
+    let f = if spec_freelist_eligible(4, 1, 0, 0) == 0 && spec_freelist_eligible(4, 0, 0, 0) == 1 { 1 } else { 0 }
+    let g = spec_ring_next(3, 4) + spec_ring_advance(2, 3, 4) + spec_chan_free_slots(8, 3)
+    let h = if spec_chan_can_enqueue(0, 4, 2) == 1 { spec_select_slot(2, 3, 4) } else { 0 }
+    let i = spec_align8(13) + spec_arena_slab_cap(100) + spec_scope_alloc_cap(128)
+    let j = if spec_arena_has_room(100, 4096, 64) == 1 { spec_arena_next_depth(0) } else { 0 }
+    let k = spec_linux_x86_64_to_op(spec_linux_sys_x86_64(0))
+    + spec_linux_aarch64_to_op(spec_linux_sys_aarch64(12))
+    + spec_linux_sys_dispatch(0, 3)
+    + spec_linux_sys_dispatch(1, 3)
+    a + b + c + d + e + f + g + h + i + j + k
+}
