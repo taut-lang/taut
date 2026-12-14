@@ -432,6 +432,13 @@ With Pure-Taut `kova` achieving native-speed AOT/JIT parity, `packages/taut-rt/`
    - Implemented complete Pure-Taut structured GPU shader emission (`packages/taut-gpu/shader/{types,emit_ctx,emit_stmt,emit_fusion,emit_backends,emit_webgpu_hlo}.taut`), Linalg+GPU MLIR emission (`packages/taut-gpu/graph/graph_emit_mlir.taut`), and unified bundle driver (`packages/taut-gpu/graph/bundle_driver.taut`), verified with `--strict-overflow` (`0 E0412`) and `live=0` on AOT and Kova.
    - Routed all 8 GPU CLI flags (`--emit-msl`, `--emit-wgsl`, `--emit-webgpu`, `--emit-cuda`, `--emit-hip`, `--emit-spirv-glsl`, `--emit-stablehlo`, `--emit-mlir`) and all `gpu_embedded_*` / `gpu_embedded_*_opt` intrinsics across `taut-cli`, `taut-llvm`, `taut-kova`, and `taut-codegen` through the cached Pure-Taut GPU compiler (`packages/taut-gpu/graph/main.taut`), and deleted `crates/taut-gpu` completely from the Cargo workspace.
 
+## 2026-12-14 · `D-75` Stage 1 Wave 1E — Wire `taut api` Onto Pure-Taut `packages/taut-pkg/api/` & Retire `crates/taut-pkg/src/api_spec*.rs`
+
+### Execution & Architectural Notes
+1. **Retirement of `crates/taut-pkg/src/api_spec{,_parse,_check,_tests}.rs` (`-3,639` net Rust LOC; `-4,255` LOC deleted in `api_spec*.rs` + Rust Z3 CLI glue)**:
+   - Wired `crates/taut-cli/src/cli/api.rs` (`taut api {dump, generate, check, diff, next, --self-test}`) onto the cached on-demand Pure-Taut `packages/taut-pkg/api/main.taut` binary via `pure_tools::ensure_pure_tool_bin("taut-pkg/api", "TAUT_API_BIN")` (hashing `packages/taut-pkg/api/` together with `packages/taut-compiler/syntax/`).
+   - Replaced the 4,255-LOC Rust `api_spec*.rs` suite with a minimal `crates/taut-pkg/src/api_version_index.rs` retaining only the lightweight `api/taut*.txt` `(pkg, symbol) -> TautVersion` index and `E0236` stdlib ceiling AST walker used during package loading, and migrated the 3 toolchain/manifest unit tests into `crates/taut-pkg/src/toolchain.rs`.
+
 
 
 

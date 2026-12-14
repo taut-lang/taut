@@ -477,3 +477,164 @@ pub fn discover_api_dir(start: &Path) -> Option<PathBuf> {
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::TautManifest;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn unique_tmp_dir(tag: &str) -> PathBuf {
+        static CTR: AtomicU64 = AtomicU64::new(0);
+        let id = CTR.fetch_add(1, Ordering::Relaxed);
+        let p = std::env::temp_dir().join(format!(
+            "taut_d70_unit_{}_{}_{}",
+            tag,
+            std::process::id(),
+            id
+        ));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn taut_version_parsing_and_compatibility_ordering() {
+        let v06 = TautVersion::parse("0.6").unwrap();
+        let v061 = TautVersion::parse("0.6.1").unwrap();
+        let v07 = TautVersion::parse("taut0.7").unwrap();
+        let v072 = TautVersion::parse("taut-0.7.2").unwrap();
+        let v08 = TautVersion::parse("v0.8.0").unwrap();
+
+        assert_eq!(v06.major_minor_string(), "0.6");
+        assert!(!v06.has_patch);
+        assert!(v061.has_patch);
+        assert_eq!(v072.toolchain_tag(), "taut0.7.2");
+        assert_eq!(TautVersion::parse_api_filename("taut0.6.txt"), Some(v06));
+        assert_eq!(
+            TautVersion::parse_api_filename("taut1.0.txt"),
+            TautVersion::parse("1.0")
+        );
+        assert_eq!(TautVersion::parse_api_filename("except.txt"), None);
+
+        assert!(v08.satisfies_floor(v06));
+        assert!(v08.satisfies_floor(v07));
+        assert!(v08.satisfies_floor(v072));
+        assert!(v061.satisfies_floor(v06));
+        assert!(!v061.satisfies_floor(v07));
+
+        assert!(v06.allows_api_introduced_in(v06));
+        assert!(!v06.allows_api_introduced_in(v07));
+        assert!(v07.allows_api_introduced_in(v06));
+    }
+
+    #[test]
+    fn manifest_parses_three_axis_compat_and_enforces_forward_floor() {
+        let tmp = unique_tmp_dir("manifest_3axis");
+        fs::write(
+            tmp.join("taut.toml"),
+            "[package]\nname = \"demo_pkg\"\nversion = \"0.1.0\"\ntaut = \"0.6\"\ntoolchain = \"taut0.6.1\"\n\n[compat]\nstrict_overflow = true\nlegacy_check = false\n",
+        )
+        .unwrap();
+
+        let m = TautManifest::load_from_dir_unchecked(&tmp).unwrap().unwrap();
+        assert_eq!(m.taut.as_deref(), Some("0.6"));
+        assert_eq!(m.toolchain.as_deref(), Some("taut0.6.1"));
+        assert_eq!(m.compat_bool("strict_overflow"), Some(true));
+        assert_eq!(m.compat_bool("legacy_check"), Some(false));
+        assert_eq!(m.compat_bool("missing_key"), None);
+
+        assert!(m.check_toolchain_version("0.8.0").is_ok());
+        assert!(m.check_toolchain_version("0.6.1").is_ok());
+        let err = m.check_toolchain_version("0.5.9").unwrap_err();
+        assert!(err.contains("requires `taut = \"0.6\"`"), "got: {}", err);
+
+        let tmp2 = unique_tmp_dir("manifest_aliases");
+        fs::write(
+            tmp2.join("taut.toml"),
+            "[module]\nname = \"alt_pkg\"\ntaut = \"0.7\"\n\n[toolchain]\ntoolchain = \"taut0.7.2\"\n",
+        )
+        .unwrap();
+        let m2 = TautManifest::load_from_dir_unchecked(&tmp2).unwrap().unwrap();
+        assert_eq!(m2.taut.as_deref(), Some("0.7"));
+        assert_eq!(m2.toolchain.as_deref(), Some("taut0.7.2"));
+        assert!(m2.check_toolchain_version("0.8.0").is_ok());
+        assert!(m2.check_toolchain_version("0.6.1").is_err());
+
+        let _ = fs::remove_dir_all(&tmp);
+        let _ = fs::remove_dir_all(&tmp2);
+    }
+
+    #[test]
+    fn bundled_toolchains_discovery_and_dispatch_matrix() {
+        let tmp = unique_tmp_dir("toolchains");
+        let tc_root = tmp.join("toolchains");
+        let tc_072 = tc_root.join("taut-0.7.2");
+        let tc_080 = tc_root.join("taut-0.8.0");
+        let exe_name = if cfg!(windows) { "taut.exe" } else { "taut" };
+
+        for dir in [&tc_072, &tc_080] {
+            fs::create_dir_all(dir.join("bin")).unwrap();
+            fs::create_dir_all(dir.join("share/taut/std/core")).unwrap();
+            fs::create_dir_all(dir.join("share/taut/api")).unwrap();
+            fs::write(dir.join("bin").join(exe_name), b"stub").unwrap();
+        }
+
+        let listed = list_installed_toolchains_in(&tc_root);
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].version.full_string(), "0.7.2");
+        assert_eq!(listed[1].version.full_string(), "0.8.0");
+        assert!(listed[0].std_dir.is_some());
+        assert!(listed[0].api_dir.is_some());
+
+        let pkg_dir = tmp.join("pkg");
+        fs::create_dir_all(&pkg_dir).unwrap();
+        fs::write(
+            pkg_dir.join("taut.toml"),
+            "[package]\nname = \"app\"\ntaut = \"0.7\"\ntoolchain = \"taut0.7.2\"\n",
+        )
+        .unwrap();
+        let m = TautManifest::load_from_dir_unchecked(&pkg_dir).unwrap().unwrap();
+
+        assert_eq!(
+            resolve_toolchain_dispatch(Some(&m), "0.6.1", &ToolchainMode::Local, Some(&tc_root))
+                .unwrap(),
+            ToolchainDispatch::UseCurrent
+        );
+        let sw = resolve_toolchain_dispatch(Some(&m), "0.6.1", &ToolchainMode::Auto, Some(&tc_root))
+            .unwrap();
+        match sw {
+            ToolchainDispatch::SwitchTo(tc) => {
+                assert_eq!(tc.version.full_string(), "0.7.2");
+                assert_eq!(
+                    tc.std_dir.as_deref(),
+                    Some(tc_072.join("share/taut/std").as_path())
+                );
+            }
+            other => panic!("expected SwitchTo(0.7.2), got {:?}", other),
+        }
+        assert_eq!(
+            resolve_toolchain_dispatch(Some(&m), "0.8.0", &ToolchainMode::Auto, Some(&tc_root))
+                .unwrap(),
+            ToolchainDispatch::UseCurrent
+        );
+        let pin_ok = resolve_toolchain_dispatch(
+            None,
+            "0.6.1",
+            &ToolchainMode::Pinned(TautVersion::parse("0.8.0").unwrap()),
+            Some(&tc_root),
+        )
+        .unwrap();
+        assert!(matches!(pin_ok, ToolchainDispatch::SwitchTo(tc) if tc.version.full_string() == "0.8.0"));
+        let pin_err = resolve_toolchain_dispatch(
+            None,
+            "0.6.1",
+            &ToolchainMode::Pinned(TautVersion::parse("0.9.9").unwrap()),
+            Some(&tc_root),
+        )
+        .unwrap_err();
+        assert!(pin_err.contains("not installed"), "got: {}", pin_err);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+}

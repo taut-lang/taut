@@ -310,6 +310,7 @@ jobs:
           ./target/release/taut test packages/taut-gpu/shader/shader_test.taut
           ./target/release/taut test packages/taut-gpu/graph/gpu_full_test.taut
           ./target/release/taut test packages/taut-gpu/codegen/gpu_codegen_test.taut
+          ./target/release/taut test packages/taut-pkg/api/api_test.taut
           ./target/release/taut test std/sync
           ./target/release/taut test std/testing/sim_test.taut
           ./target/release/taut test examples/web_app
@@ -769,6 +770,7 @@ jobs:
           ./target/release/taut test packages/taut-gpu/shader/shader_test.taut
           ./target/release/taut test packages/taut-gpu/graph/gpu_full_test.taut
           ./target/release/taut test packages/taut-gpu/codegen/gpu_codegen_test.taut
+          ./target/release/taut test packages/taut-pkg/api/api_test.taut
           ./target/release/taut test std/sync
           ./target/release/taut test std/testing/sim_test.taut
           ./target/release/taut test examples/web_app
