@@ -1,0 +1,4 @@
+[package]
+name = "taut_rt_sync_native"
+version = "0.6.1"
+taut = "0.6"

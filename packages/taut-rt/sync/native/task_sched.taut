@@ -1,0 +1,450 @@
+// packages/taut-rt/sync/native/task_sched.taut
+// D-74 Wave 4: Pure-Taut Chase-Lev Work-Stealing Deque + M:N Worker Pool & Join-Park Coordinator.
+//
+// Zero C11 shims: runs on real OS worker threads (`os_thread_spawn` / `os_mu_*` / `os_cv_*`).
+// Matches `TaskSchedState` in `packages/taut-rt/proofs/dpor_models.taut`:
+//   - Exactly-once task execution (atomic CAS `claimed` transition `0 -> 1`)
+//   - Join-never-early (Dekker check + condvar park until `state == Done || state == Aborted`)
+//   - Zero-leak abort (`abort` transitions `Queued -> Aborted` and wakes any parked joiner)
+//   - Chase-Lev bounded 256-slot work-stealing deque (atomic `top` CAS steal + owner LIFO pop)
+
+import std.ffi
+import std.mem
+
+@distinct @derive(Eq, Ord, Hash)
+pub type TaskId = Int
+
+@distinct @derive(Eq, Ord, Hash)
+pub type WorkerId = Int
+
+@distinct @derive(Eq, Ord, Hash)
+pub type SchedId = Int
+
+@ffi.repr(UInt8)
+pub enum TaskState {
+    Queued = 0
+    Running = 1
+    Done = 2
+    Aborted = 3
+}
+
+pub const NULL_TASK TaskId = TaskId.from(0)
+pub const NULL_SCHED SchedId = SchedId.from(0)
+
+const DEQUE_CAP Int = 256
+const DEQUE_MASK Int = 255
+const SCHED_MAX_WORKERS Int = 16
+
+@mem.no_heap
+pub pure fn deque_slot(idx Int) Int
+    ensures 0 <= result && result < 256
+{
+    idx & DEQUE_MASK
+}
+
+// =========================================================================
+// 1. Lock-Free Chase-Lev Work-Stealing Deque (256-Slot Ring)
+// =========================================================================
+// Layout: +0=top (atomic), +8=bottom (atomic), +16=buf[256] (2048B) -> 2064 bytes total
+const DQ_OFF_TOP Int = 0
+const DQ_OFF_BOT Int = 8
+const DQ_OFF_BUF Int = 16
+
+@mem.no_heap
+fn dq_push_bottom_raw(dq_p Int, item Int) Bool {
+    if dq_p == 0 || item == 0 { return false }
+    let b = unsafe { atomic_load_raw(sync_ptr_add(dq_p, DQ_OFF_BOT) as MutPtr[Int], 0) }
+    let t = unsafe { atomic_load_raw(sync_ptr_add(dq_p, DQ_OFF_TOP) as MutPtr[Int], 1) }
+    if wrapping { b - t } >= DEQUE_CAP { return false }
+    let slot = deque_slot(b)
+    sync_wr64(sync_ptr_add(dq_p, DQ_OFF_BUF + slot * 8), item)
+    unsafe { atomic_store_raw(sync_ptr_add(dq_p, DQ_OFF_BOT) as MutPtr[Int], wrapping { b + 1 }, 2) }
+    true
+}
+
+@mem.no_heap
+fn dq_pop_bottom_raw(dq_p Int) Int {
+    if dq_p == 0 { return 0 }
+    let b_cur = unsafe { atomic_load_raw(sync_ptr_add(dq_p, DQ_OFF_BOT) as MutPtr[Int], 0) }
+    let t_pre = unsafe { atomic_load_raw(sync_ptr_add(dq_p, DQ_OFF_TOP) as MutPtr[Int], 4) }
+    if wrapping { b_cur - t_pre } <= 0 { return 0 }
+    let b_new = wrapping { b_cur - 1 }
+    unsafe { atomic_store_raw(sync_ptr_add(dq_p, DQ_OFF_BOT) as MutPtr[Int], b_new, 4) }
+    let t = unsafe { atomic_load_raw(sync_ptr_add(dq_p, DQ_OFF_TOP) as MutPtr[Int], 4) }
+    let diff = wrapping { b_new - t }
+    if diff < 0 {
+        unsafe { atomic_store_raw(sync_ptr_add(dq_p, DQ_OFF_BOT) as MutPtr[Int], t, 2) }
+        return 0
+    }
+    let item = sync_rd64(sync_ptr_add(dq_p, DQ_OFF_BUF + deque_slot(b_new) * 8))
+    if diff > 0 { return item }
+    let won = unsafe {
+        atomic_cas_raw(sync_ptr_add(dq_p, DQ_OFF_TOP) as MutPtr[Int], t, wrapping { t + 1 }, 4, 4)
+    }
+    unsafe { atomic_store_raw(sync_ptr_add(dq_p, DQ_OFF_BOT) as MutPtr[Int], wrapping { t + 1 }, 2) }
+    if won { item } else { 0 }
+}
+
+@mem.no_heap
+fn dq_steal_top_raw(dq_p Int) Int {
+    if dq_p == 0 { return 0 }
+    let t = unsafe { atomic_load_raw(sync_ptr_add(dq_p, DQ_OFF_TOP) as MutPtr[Int], 4) }
+    let b = unsafe { atomic_load_raw(sync_ptr_add(dq_p, DQ_OFF_BOT) as MutPtr[Int], 1) }
+    if wrapping { b - t } <= 0 { return 0 }
+    let item = sync_rd64(sync_ptr_add(dq_p, DQ_OFF_BUF + deque_slot(t) * 8))
+    if unsafe {
+        atomic_cas_raw(sync_ptr_add(dq_p, DQ_OFF_TOP) as MutPtr[Int], t, wrapping { t + 1 }, 4, 4)
+    } {
+        item
+    } else {
+        0
+    }
+}
+
+pub record WorkStealDeque {
+    pub ptr Int
+}
+
+impl WorkStealDeque {
+    pub fn new() WorkStealDeque {
+        WorkStealDeque { ptr = os_alloc_zero(16 + DEQUE_CAP * 8) }
+    }
+
+    pub fn is_valid(self) Bool { self.ptr != 0 }
+
+    pub fn push_bottom(self, item Int) Bool { dq_push_bottom_raw(self.ptr, item) }
+
+    pub fn pop_bottom(self) Int { dq_pop_bottom_raw(self.ptr) }
+
+    pub fn steal_top(self) Int { dq_steal_top_raw(self.ptr) }
+
+    pub fn free(self) { os_free(self.ptr) }
+}
+
+// =========================================================================
+// 2. Task Control Block (`RtTask`) + Dekker Join-Park Coordinator
+// =========================================================================
+// Task layout (64 bytes = 8 x 8B):
+//   +0:  fn_ptr (fn(Int) Int)
+//   +8:  arg
+//   +16: result
+//   +24: state (TaskState: 0=Queued, 1=Running, 2=Done, 3=Aborted)
+//   +32: exec_count (proves <= 1 execution)
+//   +40: join_mu
+//   +48: join_cv
+//   +56: claimed (atomic 0 -> 1 CAS guard guaranteeing exactly-once claim)
+const TK_OFF_FN Int = 0
+const TK_OFF_ARG Int = 8
+const TK_OFF_RES Int = 16
+const TK_OFF_STATE Int = 24
+const TK_OFF_EXEC Int = 32
+const TK_OFF_MU Int = 40
+const TK_OFF_CV Int = 48
+const TK_OFF_CLAIMED Int = 56
+
+fn task_alloc(fn_ptr Int, arg Int) TaskId {
+    let p = os_alloc_zero(64)
+    if p == 0 { return NULL_TASK }
+    let mu = os_mu_alloc()
+    let cv = os_cv_alloc()
+    if mu == 0 || cv == 0 {
+        os_cv_free(cv)
+        os_mu_free(mu)
+        os_free(p)
+        return NULL_TASK
+    }
+    sync_wr64(sync_ptr_add(p, TK_OFF_FN), fn_ptr)
+    sync_wr64(sync_ptr_add(p, TK_OFF_ARG), arg)
+    sync_wr64(sync_ptr_add(p, TK_OFF_STATE), TaskState.Queued.tag() as Int)
+    sync_wr64(sync_ptr_add(p, TK_OFF_MU), mu)
+    sync_wr64(sync_ptr_add(p, TK_OFF_CV), cv)
+    TaskId.from(p)
+}
+
+fn task_execute_once(task_p Int) {
+    if task_p == 0 { return }
+    // Exactly-once atomic CAS claim (`0 -> 1`)
+    if !unsafe { atomic_cas_raw(sync_ptr_add(task_p, TK_OFF_CLAIMED) as MutPtr[Int], 0, 1, 4, 4) } {
+        return
+    }
+    let mu = sync_rd64(sync_ptr_add(task_p, TK_OFF_MU))
+    let cv = sync_rd64(sync_ptr_add(task_p, TK_OFF_CV))
+    os_mu_lock(mu)
+    sync_wr64(sync_ptr_add(task_p, TK_OFF_STATE), TaskState.Running.tag() as Int)
+    os_mu_unlock(mu)
+
+    let fn_ptr = sync_rd64(sync_ptr_add(task_p, TK_OFF_FN))
+    let arg = sync_rd64(sync_ptr_add(task_p, TK_OFF_ARG))
+    let res = if fn_ptr != 0 {
+        unsafe { c_call_ptr(fn_ptr as Ptr[CVoid], arg) }
+    } else {
+        arg
+    }
+
+    os_mu_lock(mu)
+    let cur_exec = sync_rd64(sync_ptr_add(task_p, TK_OFF_EXEC))
+    if cur_exec < 1000000 {
+        sync_wr64(sync_ptr_add(task_p, TK_OFF_EXEC), cur_exec + 1)
+    }
+    sync_wr64(sync_ptr_add(task_p, TK_OFF_RES), res)
+    sync_wr64(sync_ptr_add(task_p, TK_OFF_STATE), TaskState.Done.tag() as Int)
+    os_cv_broadcast(cv)
+    os_mu_unlock(mu)
+}
+
+pub fn rt_task_abort(tid TaskId) Bool {
+    let p = tid.raw()
+    if p == 0 { return false }
+    if !unsafe { atomic_cas_raw(sync_ptr_add(p, TK_OFF_CLAIMED) as MutPtr[Int], 0, 1, 4, 4) } {
+        return false
+    }
+    let mu = sync_rd64(sync_ptr_add(p, TK_OFF_MU))
+    let cv = sync_rd64(sync_ptr_add(p, TK_OFF_CV))
+    os_mu_lock(mu)
+    sync_wr64(sync_ptr_add(p, TK_OFF_RES), 0)
+    sync_wr64(sync_ptr_add(p, TK_OFF_STATE), TaskState.Aborted.tag() as Int)
+    os_cv_broadcast(cv)
+    os_mu_unlock(mu)
+    true
+}
+
+pub fn rt_task_exec_count(tid TaskId) Int {
+    let p = tid.raw()
+    if p == 0 { return 0 }
+    sync_rd64(sync_ptr_add(p, TK_OFF_EXEC))
+}
+
+pub fn rt_task_join_and_free(tid TaskId) Int {
+    let p = tid.raw()
+    if p == 0 { return 0 }
+    let mu = sync_rd64(sync_ptr_add(p, TK_OFF_MU))
+    let cv = sync_rd64(sync_ptr_add(p, TK_OFF_CV))
+    os_mu_lock(mu)
+    while sync_rd64(sync_ptr_add(p, TK_OFF_STATE)) < TaskState.Done.tag() as Int {
+        os_cv_wait(cv, mu)
+    }
+    let res = sync_rd64(sync_ptr_add(p, TK_OFF_RES))
+    os_mu_unlock(mu)
+    os_cv_free(cv)
+    os_mu_free(mu)
+    os_free(p)
+    res
+}
+
+// =========================================================================
+// 3. M:N Worker Pool (`TaskScheduler`) with Work-Stealing + Global Queue
+// =========================================================================
+// Scheduler layout (64 bytes):
+//   +0:  num_workers (1..=16)
+//   +8:  stop_flag (atomic 0/1)
+//   +16: wake_mu
+//   +24: wake_cv
+//   +32: deques_arr (num_workers * 8B -> WorkStealDeque.ptr)
+//   +40: threads_arr (num_workers * 8B -> ThreadHandle)
+//   +48: worker_args (num_workers * 16B -> {sched_ptr, worker_idx})
+//   +56: global_chan (ChanId fallback + spawn ingress queue)
+const SC_OFF_N Int = 0
+const SC_OFF_STOP Int = 8
+const SC_OFF_MU Int = 16
+const SC_OFF_CV Int = 24
+const SC_OFF_DEQUES Int = 32
+const SC_OFF_THREADS Int = 40
+const SC_OFF_WARGS Int = 48
+const SC_OFF_GCHAN Int = 56
+
+fn sched_try_pop_any(sched_p Int, my_idx Int) Int {
+    let n_raw = sync_rd64(sync_ptr_add(sched_p, SC_OFF_N))
+    let n = if n_raw >= 1 && n_raw <= SCHED_MAX_WORKERS { n_raw } else { 1 }
+    let deques = sync_rd64(sync_ptr_add(sched_p, SC_OFF_DEQUES))
+
+    // 1. Pop own local deque (LIFO, zero-heap)
+    if my_idx >= 0 && my_idx < n {
+        let local = dq_pop_bottom_raw(sync_rd64(sync_ptr_add(deques, my_idx * 8)))
+        if local != 0 { return local }
+    }
+    // 2. Steal from peer worker deques (FIFO from victim top, zero-heap)
+    var k = 0
+    while k < n
+        invariant 0 <= k && k <= n
+    {
+        if k != my_idx {
+            let stolen = dq_steal_top_raw(sync_rd64(sync_ptr_add(deques, k * 8)))
+            if stolen != 0 { return stolen }
+        }
+        k = k + 1
+    }
+    // 3. Fallback global bounded ingress channel
+    let gch = ChanId.from(sync_rd64(sync_ptr_add(sched_p, SC_OFF_GCHAN)))
+    var ok Int = 0
+    let from_global = rt_chan_try_recv(gch, mut_ptr_of(ok))
+    if ok != 0 { from_global } else { 0 }
+}
+
+fn sched_worker_loop(arg_ptr Int) Int {
+    if arg_ptr == 0 { return 0 }
+    let sched_p = sync_rd64(arg_ptr)
+    let my_idx = sync_rd64(sync_ptr_add(arg_ptr, 8))
+    let mu = sync_rd64(sync_ptr_add(sched_p, SC_OFF_MU))
+    let cv = sync_rd64(sync_ptr_add(sched_p, SC_OFF_CV))
+    while true {
+        let task_p = sched_try_pop_any(sched_p, my_idx)
+        if task_p != 0 {
+            task_execute_once(task_p)
+        } else {
+            let stopping = unsafe { atomic_load_raw(sync_ptr_add(sched_p, SC_OFF_STOP) as MutPtr[Int], 4) }
+            if stopping != 0 {
+                // Final drain check before exit
+                let last = sched_try_pop_any(sched_p, my_idx)
+                if last != 0 {
+                    task_execute_once(last)
+                } else {
+                    return 0
+                }
+            } else {
+                os_mu_lock(mu)
+                if unsafe { atomic_load_raw(sync_ptr_add(sched_p, SC_OFF_STOP) as MutPtr[Int], 4) } == 0 {
+                    discard os_cv_timedwait_ms(cv, mu, 10)
+                }
+                os_mu_unlock(mu)
+            }
+        }
+    }
+    0
+}
+
+pub record TaskScheduler {
+    pub id SchedId
+}
+
+impl TaskScheduler {
+    pub fn new(num_workers Int) TaskScheduler {
+        TaskScheduler { id = rt_sched_new(num_workers) }
+    }
+
+    pub fn is_valid(self) Bool { self.id != NULL_SCHED }
+
+    pub fn spawn(self, fn_ptr Int, arg Int) TaskId {
+        rt_sched_spawn(self.id, fn_ptr, arg)
+    }
+
+    pub fn join(self, tid TaskId) Int {
+        rt_task_join_and_free(tid)
+    }
+
+    pub fn abort(self, tid TaskId) Bool {
+        rt_task_abort(tid)
+    }
+
+    pub fn shutdown(self) {
+        rt_sched_shutdown(self.id)
+    }
+}
+
+pub fn rt_sched_new(req_workers Int) SchedId {
+    let n = if req_workers < 1 { 1 } else if req_workers > SCHED_MAX_WORKERS { SCHED_MAX_WORKERS } else { req_workers }
+    let p = os_alloc_zero(64)
+    let mu = os_mu_alloc()
+    let cv = os_cv_alloc()
+    let deques = os_alloc_zero(n * 8)
+    let threads = os_alloc_zero(n * 8)
+    let wargs = os_alloc_zero(n * 16)
+    let gch = rt_chan_new(1024)
+    if p == 0 || mu == 0 || cv == 0 || deques == 0 || threads == 0 || wargs == 0 || gch == NULL_CHAN {
+        rt_chan_free(gch)
+        os_free(wargs)
+        os_free(threads)
+        os_free(deques)
+        os_cv_free(cv)
+        os_mu_free(mu)
+        os_free(p)
+        return NULL_SCHED
+    }
+    sync_wr64(sync_ptr_add(p, SC_OFF_N), n)
+    sync_wr64(sync_ptr_add(p, SC_OFF_MU), mu)
+    sync_wr64(sync_ptr_add(p, SC_OFF_CV), cv)
+    sync_wr64(sync_ptr_add(p, SC_OFF_DEQUES), deques)
+    sync_wr64(sync_ptr_add(p, SC_OFF_THREADS), threads)
+    sync_wr64(sync_ptr_add(p, SC_OFF_WARGS), wargs)
+    sync_wr64(sync_ptr_add(p, SC_OFF_GCHAN), gch.raw())
+
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+    {
+        let dq = WorkStealDeque.new()
+        sync_wr64(sync_ptr_add(deques, i * 8), dq.ptr)
+        let wa = sync_ptr_add(wargs, i * 16)
+        sync_wr64(wa, p)
+        sync_wr64(sync_ptr_add(wa, 8), i)
+        i = i + 1
+    }
+
+    let entry = unsafe { c_fn_ptr(sched_worker_loop) as Int }
+    var w = 0
+    while w < n
+        invariant 0 <= w && w <= n
+    {
+        let wa = sync_ptr_add(wargs, w * 16)
+        let th = os_thread_spawn(entry, wa)
+        sync_wr64(sync_ptr_add(threads, w * 8), th.raw())
+        w = w + 1
+    }
+    SchedId.from(p)
+}
+
+pub fn rt_sched_spawn(id SchedId, fn_ptr Int, arg Int) TaskId {
+    let p = id.raw()
+    if p == 0 { return NULL_TASK }
+    let tid = task_alloc(fn_ptr, arg)
+    if tid == NULL_TASK { return NULL_TASK }
+    let gch = ChanId.from(sync_rd64(sync_ptr_add(p, SC_OFF_GCHAN)))
+    discard rt_chan_send(gch, tid.raw())
+    let mu = sync_rd64(sync_ptr_add(p, SC_OFF_MU))
+    let cv = sync_rd64(sync_ptr_add(p, SC_OFF_CV))
+    os_mu_lock(mu)
+    os_cv_signal(cv)
+    os_mu_unlock(mu)
+    tid
+}
+
+pub fn rt_sched_shutdown(id SchedId) {
+    let p = id.raw()
+    if p == 0 { return }
+    let n_raw = sync_rd64(sync_ptr_add(p, SC_OFF_N))
+    let n = if n_raw >= 1 && n_raw <= SCHED_MAX_WORKERS { n_raw } else { 1 }
+    let mu = sync_rd64(sync_ptr_add(p, SC_OFF_MU))
+    let cv = sync_rd64(sync_ptr_add(p, SC_OFF_CV))
+    let deques = sync_rd64(sync_ptr_add(p, SC_OFF_DEQUES))
+    let threads = sync_rd64(sync_ptr_add(p, SC_OFF_THREADS))
+    let wargs = sync_rd64(sync_ptr_add(p, SC_OFF_WARGS))
+    let gch = ChanId.from(sync_rd64(sync_ptr_add(p, SC_OFF_GCHAN)))
+
+    os_mu_lock(mu)
+    unsafe { atomic_store_raw(sync_ptr_add(p, SC_OFF_STOP) as MutPtr[Int], 1, 4) }
+    os_cv_broadcast(cv)
+    os_mu_unlock(mu)
+    rt_chan_close(gch)
+
+    var w = 0
+    while w < n
+        invariant 0 <= w && w <= n
+    {
+        let th = ThreadHandle.from(sync_rd64(sync_ptr_add(threads, w * 8)))
+        os_thread_join(th)
+        w = w + 1
+    }
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+    {
+        os_free(sync_rd64(sync_ptr_add(deques, i * 8)))
+        i = i + 1
+    }
+    rt_chan_free(gch)
+    os_free(wargs)
+    os_free(threads)
+    os_free(deques)
+    os_cv_free(cv)
+    os_mu_free(mu)
+    os_free(p)
+}

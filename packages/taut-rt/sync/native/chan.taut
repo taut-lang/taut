@@ -1,0 +1,506 @@
+// packages/taut-rt/sync/native/chan.taut
+// D-74 Wave 4: Pure-Taut Bounded Ring-Buffer Channel + `select_n` Multi-Channel Coordinator.
+//
+// Zero C11 shims: built directly on Pure-Taut `os_mu_*` / `os_cv_*`.
+// Matches `ChanSelectState` in `packages/taut-rt/proofs/dpor_models.taut`:
+//   - Strict FIFO ring-buffer order with verified index wrap (`0 <= head, tail < cap`)
+//   - Capacity conservation (`0 <= len <= cap`, `free_slots + len == cap`)
+//   - Zero lost wakeups on close/send/recv races via intrusive `SelectWaiter` registration
+
+import std.ffi
+import std.mem
+
+@distinct @derive(Eq, Ord, Hash)
+pub type ChanId = Int
+
+@ffi.repr(UInt8)
+pub enum ChanSelectStatus {
+    Ready = 0
+    Closed = 1
+    TimedOut = 2
+    WouldBlock = 3
+}
+
+pub const NULL_CHAN ChanId = ChanId.from(0)
+
+// Verified pure ring-buffer & fair select math (`0 E0412`, mirrored in Lean 4 metatheory).
+
+@mem.no_heap
+pub pure fn chan_norm_cap(req Int) Int
+    ensures 1 <= result && result <= 1048576
+{
+    if req < 1 { 1 } else if req > 1048576 { 1048576 } else { req }
+}
+
+@mem.no_heap
+pub pure fn chan_ring_next(idx Int, cap Int) Int
+    requires 1 <= cap && cap <= 1048576
+    requires 0 <= idx && idx < cap
+    ensures 0 <= result && result < cap
+{
+    let n = idx + 1
+    if n == cap { 0 } else { n }
+}
+
+@mem.no_heap
+pub pure fn chan_select_slot(start Int, k Int, count Int) Int
+    requires 1 <= count && count <= 64
+    requires 0 <= start && start < count
+    requires 0 <= k && k < count
+    ensures 0 <= result && result < count
+{
+    let s = start + k
+    if s >= count { s - count } else { s }
+}
+
+// Channel struct layout (80 bytes = 10 x 8B):
+//   +0:  os_mu
+//   +8:  cv_not_full
+//   +16: cv_not_empty
+//   +24: buf_ptr (cap * 8 bytes)
+//   +32: cap (1..=1048576)
+//   +40: head (0..cap)
+//   +48: tail (0..cap)
+//   +56: len (0..=cap)
+//   +64: closed (0 or 1)
+//   +72: sel_head (intrusive singly-linked list of SelectLink nodes)
+const CH_OFF_MU Int = 0
+const CH_OFF_CV_FULL Int = 8
+const CH_OFF_CV_EMPTY Int = 16
+const CH_OFF_BUF Int = 24
+const CH_OFF_CAP Int = 32
+const CH_OFF_HEAD Int = 40
+const CH_OFF_TAIL Int = 48
+const CH_OFF_LEN Int = 56
+const CH_OFF_CLOSED Int = 64
+const CH_OFF_SEL_HEAD Int = 72
+
+// SelectWaiter shared barrier (24 bytes): +0=os_mu, +8=os_cv, +16=signaled (0/1)
+const SW_OFF_MU Int = 0
+const SW_OFF_CV Int = 8
+const SW_OFF_SIGNALED Int = 16
+
+// SelectLink intrusive registration node (16 bytes): +0=waiter_ptr, +8=next_link
+const SL_OFF_WAITER Int = 0
+const SL_OFF_NEXT Int = 8
+
+fn chan_notify_select_waiters_locked(ch_p Int) {
+    var cur = sync_rd64(sync_ptr_add(ch_p, CH_OFF_SEL_HEAD))
+    var steps = 0
+    while cur != 0 && steps < 4096
+        invariant 0 <= steps && steps <= 4096
+    {
+        let w = sync_rd64(sync_ptr_add(cur, SL_OFF_WAITER))
+        if w != 0 {
+            let wmu = sync_rd64(sync_ptr_add(w, SW_OFF_MU))
+            let wcv = sync_rd64(sync_ptr_add(w, SW_OFF_CV))
+            os_mu_lock(wmu)
+            sync_wr64(sync_ptr_add(w, SW_OFF_SIGNALED), 1)
+            os_cv_signal(wcv)
+            os_mu_unlock(wmu)
+        }
+        cur = sync_rd64(sync_ptr_add(cur, SL_OFF_NEXT))
+        steps = steps + 1
+    }
+}
+
+fn chan_register_select_link(ch_p Int, link_p Int, waiter_p Int) {
+    let mu = sync_rd64(sync_ptr_add(ch_p, CH_OFF_MU))
+    os_mu_lock(mu)
+    sync_wr64(sync_ptr_add(link_p, SL_OFF_WAITER), waiter_p)
+    let old_head = sync_rd64(sync_ptr_add(ch_p, CH_OFF_SEL_HEAD))
+    sync_wr64(sync_ptr_add(link_p, SL_OFF_NEXT), old_head)
+    sync_wr64(sync_ptr_add(ch_p, CH_OFF_SEL_HEAD), link_p)
+    // Dekker re-check: if item arrived or channel closed before link registration, signal immediately!
+    let len = sync_rd64(sync_ptr_add(ch_p, CH_OFF_LEN))
+    let closed = sync_rd64(sync_ptr_add(ch_p, CH_OFF_CLOSED))
+    if len > 0 || closed != 0 {
+        let wmu = sync_rd64(sync_ptr_add(waiter_p, SW_OFF_MU))
+        let wcv = sync_rd64(sync_ptr_add(waiter_p, SW_OFF_CV))
+        os_mu_lock(wmu)
+        sync_wr64(sync_ptr_add(waiter_p, SW_OFF_SIGNALED), 1)
+        os_cv_signal(wcv)
+        os_mu_unlock(wmu)
+    }
+    os_mu_unlock(mu)
+}
+
+fn chan_unregister_select_link(ch_p Int, link_p Int) {
+    let mu = sync_rd64(sync_ptr_add(ch_p, CH_OFF_MU))
+    os_mu_lock(mu)
+    var prev = 0
+    var cur = sync_rd64(sync_ptr_add(ch_p, CH_OFF_SEL_HEAD))
+    var steps = 0
+    while cur != 0 && steps < 4096
+        invariant 0 <= steps && steps <= 4096
+    {
+        let nxt = sync_rd64(sync_ptr_add(cur, SL_OFF_NEXT))
+        if cur == link_p {
+            if prev == 0 {
+                sync_wr64(sync_ptr_add(ch_p, CH_OFF_SEL_HEAD), nxt)
+            } else {
+                sync_wr64(sync_ptr_add(prev, SL_OFF_NEXT), nxt)
+            }
+            cur = 0
+        } else {
+            prev = cur
+            cur = nxt
+        }
+        steps = steps + 1
+    }
+    os_mu_unlock(mu)
+}
+
+pub record RtChan {
+    pub id ChanId
+}
+
+impl RtChan {
+    pub fn new(cap Int) RtChan {
+        RtChan { id = rt_chan_new(cap) }
+    }
+
+    pub fn is_valid(self) Bool { self.id != NULL_CHAN }
+
+    pub fn send(self, val Int) Bool { rt_chan_send(self.id, val) == 1 }
+
+    pub fn try_send(self, val Int) Bool { rt_chan_try_send(self.id, val) == 1 }
+
+    pub fn recv(self) Option[Int] {
+        var ok Int = 0
+        let v = rt_chan_recv(self.id, mut_ptr_of(ok))
+        if ok != 0 { Some(v) } else { None }
+    }
+
+    pub fn try_recv(self) Option[Int] {
+        var ok Int = 0
+        let v = rt_chan_try_recv(self.id, mut_ptr_of(ok))
+        if ok != 0 { Some(v) } else { None }
+    }
+
+    pub fn close(self) { rt_chan_close(self.id) }
+
+    pub fn len(self) Int {
+        let p = self.id.raw()
+        if p == 0 { return 0 }
+        let mu = sync_rd64(sync_ptr_add(p, CH_OFF_MU))
+        os_mu_lock(mu)
+        let n = sync_rd64(sync_ptr_add(p, CH_OFF_LEN))
+        os_mu_unlock(mu)
+        n
+    }
+
+    pub fn cap(self) Int {
+        let p = self.id.raw()
+        if p == 0 { return 0 }
+        sync_rd64(sync_ptr_add(p, CH_OFF_CAP))
+    }
+
+    pub fn is_closed(self) Bool {
+        rt_chan_is_closed(self.id)
+    }
+
+    pub fn free(self) { rt_chan_free(self.id) }
+}
+
+pub fn rt_chan_new(req_cap Int) ChanId {
+    let cap = chan_norm_cap(req_cap)
+    let p = os_alloc_zero(80)
+    if p == 0 { return NULL_CHAN }
+    let mu = os_mu_alloc()
+    let cv_full = os_cv_alloc()
+    let cv_empty = os_cv_alloc()
+    let buf = os_alloc_zero(cap * 8)
+    if mu == 0 || cv_full == 0 || cv_empty == 0 || buf == 0 {
+        os_free(buf)
+        os_cv_free(cv_empty)
+        os_cv_free(cv_full)
+        os_mu_free(mu)
+        os_free(p)
+        return NULL_CHAN
+    }
+    sync_wr64(sync_ptr_add(p, CH_OFF_MU), mu)
+    sync_wr64(sync_ptr_add(p, CH_OFF_CV_FULL), cv_full)
+    sync_wr64(sync_ptr_add(p, CH_OFF_CV_EMPTY), cv_empty)
+    sync_wr64(sync_ptr_add(p, CH_OFF_BUF), buf)
+    sync_wr64(sync_ptr_add(p, CH_OFF_CAP), cap)
+    ChanId.from(p)
+}
+
+fn chan_push_locked(p Int, val Int) {
+    let buf = sync_rd64(sync_ptr_add(p, CH_OFF_BUF))
+    let cap = chan_norm_cap(sync_rd64(sync_ptr_add(p, CH_OFF_CAP)))
+    let raw_tail = sync_rd64(sync_ptr_add(p, CH_OFF_TAIL))
+    let tail = if raw_tail >= 0 && raw_tail < cap { raw_tail } else { 0 }
+    let raw_len = sync_rd64(sync_ptr_add(p, CH_OFF_LEN))
+    let len = if raw_len >= 0 && raw_len < cap { raw_len } else { 0 }
+    sync_wr64(sync_ptr_add(buf, tail * 8), val)
+    sync_wr64(sync_ptr_add(p, CH_OFF_TAIL), chan_ring_next(tail, cap))
+    sync_wr64(sync_ptr_add(p, CH_OFF_LEN), len + 1)
+}
+
+fn chan_pop_locked(p Int) Int {
+    let buf = sync_rd64(sync_ptr_add(p, CH_OFF_BUF))
+    let cap = chan_norm_cap(sync_rd64(sync_ptr_add(p, CH_OFF_CAP)))
+    let raw_head = sync_rd64(sync_ptr_add(p, CH_OFF_HEAD))
+    let head = if raw_head >= 0 && raw_head < cap { raw_head } else { 0 }
+    let raw_len = sync_rd64(sync_ptr_add(p, CH_OFF_LEN))
+    let len = if raw_len > 0 && raw_len <= cap { raw_len } else { 1 }
+    let val = sync_rd64(sync_ptr_add(buf, head * 8))
+    sync_wr64(sync_ptr_add(p, CH_OFF_HEAD), chan_ring_next(head, cap))
+    sync_wr64(sync_ptr_add(p, CH_OFF_LEN), len - 1)
+    val
+}
+
+pub fn rt_chan_send(id ChanId, val Int) Int {
+    let p = id.raw()
+    if p == 0 { return 0 }
+    let mu = sync_rd64(sync_ptr_add(p, CH_OFF_MU))
+    let cv_full = sync_rd64(sync_ptr_add(p, CH_OFF_CV_FULL))
+    let cv_empty = sync_rd64(sync_ptr_add(p, CH_OFF_CV_EMPTY))
+    let cap = chan_norm_cap(sync_rd64(sync_ptr_add(p, CH_OFF_CAP)))
+    os_mu_lock(mu)
+    while sync_rd64(sync_ptr_add(p, CH_OFF_CLOSED)) == 0 && sync_rd64(sync_ptr_add(p, CH_OFF_LEN)) >= cap {
+        os_cv_wait(cv_full, mu)
+    }
+    if sync_rd64(sync_ptr_add(p, CH_OFF_CLOSED)) != 0 {
+        os_mu_unlock(mu)
+        return 0
+    }
+    chan_push_locked(p, val)
+    os_cv_signal(cv_empty)
+    chan_notify_select_waiters_locked(p)
+    os_mu_unlock(mu)
+    1
+}
+
+pub fn rt_chan_try_send(id ChanId, val Int) Int {
+    let p = id.raw()
+    if p == 0 { return 0 }
+    let mu = sync_rd64(sync_ptr_add(p, CH_OFF_MU))
+    let cv_empty = sync_rd64(sync_ptr_add(p, CH_OFF_CV_EMPTY))
+    let cap = chan_norm_cap(sync_rd64(sync_ptr_add(p, CH_OFF_CAP)))
+    os_mu_lock(mu)
+    if sync_rd64(sync_ptr_add(p, CH_OFF_CLOSED)) != 0 || sync_rd64(sync_ptr_add(p, CH_OFF_LEN)) >= cap {
+        os_mu_unlock(mu)
+        return 0
+    }
+    chan_push_locked(p, val)
+    os_cv_signal(cv_empty)
+    chan_notify_select_waiters_locked(p)
+    os_mu_unlock(mu)
+    1
+}
+
+pub fn rt_chan_recv(id ChanId, out_ok MutPtr[Int]) Int {
+    let p = id.raw()
+    if p == 0 {
+        unsafe { ptr_write(out_ok, 0) }
+        return 0
+    }
+    let mu = sync_rd64(sync_ptr_add(p, CH_OFF_MU))
+    let cv_full = sync_rd64(sync_ptr_add(p, CH_OFF_CV_FULL))
+    let cv_empty = sync_rd64(sync_ptr_add(p, CH_OFF_CV_EMPTY))
+    os_mu_lock(mu)
+    while sync_rd64(sync_ptr_add(p, CH_OFF_LEN)) == 0 && sync_rd64(sync_ptr_add(p, CH_OFF_CLOSED)) == 0 {
+        os_cv_wait(cv_empty, mu)
+    }
+    if sync_rd64(sync_ptr_add(p, CH_OFF_LEN)) == 0 {
+        os_mu_unlock(mu)
+        unsafe { ptr_write(out_ok, 0) }
+        return 0
+    }
+    let v = chan_pop_locked(p)
+    os_cv_signal(cv_full)
+    os_mu_unlock(mu)
+    unsafe { ptr_write(out_ok, 1) }
+    v
+}
+
+pub fn rt_chan_try_recv(id ChanId, out_ok MutPtr[Int]) Int {
+    let p = id.raw()
+    if p == 0 {
+        unsafe { ptr_write(out_ok, 0) }
+        return 0
+    }
+    let mu = sync_rd64(sync_ptr_add(p, CH_OFF_MU))
+    let cv_full = sync_rd64(sync_ptr_add(p, CH_OFF_CV_FULL))
+    os_mu_lock(mu)
+    if sync_rd64(sync_ptr_add(p, CH_OFF_LEN)) == 0 {
+        os_mu_unlock(mu)
+        unsafe { ptr_write(out_ok, 0) }
+        return 0
+    }
+    let v = chan_pop_locked(p)
+    os_cv_signal(cv_full)
+    os_mu_unlock(mu)
+    unsafe { ptr_write(out_ok, 1) }
+    v
+}
+
+pub fn rt_chan_is_closed(id ChanId) Bool {
+    let p = id.raw()
+    if p == 0 { return true }
+    let mu = sync_rd64(sync_ptr_add(p, CH_OFF_MU))
+    os_mu_lock(mu)
+    let c = sync_rd64(sync_ptr_add(p, CH_OFF_CLOSED))
+    os_mu_unlock(mu)
+    c != 0
+}
+
+pub fn rt_chan_close(id ChanId) {
+    let p = id.raw()
+    if p == 0 { return }
+    let mu = sync_rd64(sync_ptr_add(p, CH_OFF_MU))
+    let cv_full = sync_rd64(sync_ptr_add(p, CH_OFF_CV_FULL))
+    let cv_empty = sync_rd64(sync_ptr_add(p, CH_OFF_CV_EMPTY))
+    os_mu_lock(mu)
+    sync_wr64(sync_ptr_add(p, CH_OFF_CLOSED), 1)
+    os_cv_broadcast(cv_full)
+    os_cv_broadcast(cv_empty)
+    chan_notify_select_waiters_locked(p)
+    os_mu_unlock(mu)
+}
+
+/// Fair round-robin N-way receive select across `count` (`1..=64`) channels.
+/// Returns ready channel index `0..count` (writing received value to `out_val`),
+/// `-1` if ALL channels are closed and drained, or `-2` on timeout (`timeout_ms >= 0`).
+pub fn rt_chan_select_n(
+    chans_ptr Ptr[Int],
+    count Int,
+    start_hint Int,
+    timeout_ms Int,
+    out_val MutPtr[Int]
+) Int {
+    if count < 1 || count > 64 { return -1 }
+    let start = if start_hint >= 0 && start_hint < count { start_hint } else { 0 }
+    let base = chans_ptr as Int
+
+    // Fast non-blocking probe in fair round-robin order
+    var k = 0
+    var all_closed = true
+    while k < count
+        invariant 0 <= k && k <= count
+    {
+        let idx = chan_select_slot(start, k, count)
+        let ch_p = sync_rd64(sync_ptr_add(base, idx * 8))
+        if ch_p != 0 {
+            var ok Int = 0
+            let v = rt_chan_try_recv(ChanId.from(ch_p), mut_ptr_of(ok))
+            if ok != 0 {
+                unsafe { ptr_write(out_val, v) }
+                return idx
+            }
+            if !rt_chan_is_closed(ChanId.from(ch_p)) {
+                all_closed = false
+            }
+        }
+        k = k + 1
+    }
+    if all_closed { return -1 }
+    if timeout_ms == 0 { return -2 }
+
+    // Allocate shared SelectWaiter + per-channel SelectLink array
+    let waiter = os_alloc_zero(24)
+    let links = os_alloc_zero(count * 16)
+    let wmu = os_mu_alloc()
+    let wcv = os_cv_alloc()
+    if waiter == 0 || links == 0 || wmu == 0 || wcv == 0 {
+        os_cv_free(wcv)
+        os_mu_free(wmu)
+        os_free(links)
+        os_free(waiter)
+        return -1
+    }
+    sync_wr64(sync_ptr_add(waiter, SW_OFF_MU), wmu)
+    sync_wr64(sync_ptr_add(waiter, SW_OFF_CV), wcv)
+    sync_wr64(sync_ptr_add(waiter, SW_OFF_SIGNALED), 0)
+
+    var reg = 0
+    while reg < count
+        invariant 0 <= reg && reg <= count
+    {
+        let ch_p = sync_rd64(sync_ptr_add(base, reg * 8))
+        if ch_p != 0 {
+            chan_register_select_link(ch_p, sync_ptr_add(links, reg * 16), waiter)
+        }
+        reg = reg + 1
+    }
+
+    let has_dl = timeout_ms > 0
+    let clamped = if timeout_ms > 3600000 { 3600000 } else if timeout_ms > 0 { timeout_ms } else { 0 }
+    let dl = wrapping { os_mono_ms() + clamped }
+    var result_idx = -3
+    while result_idx == -3 {
+        var j = 0
+        var closed_all = true
+        while j < count && result_idx == -3
+            invariant 0 <= j && j <= count
+        {
+            let idx = chan_select_slot(start, j, count)
+            let ch_p = sync_rd64(sync_ptr_add(base, idx * 8))
+            if ch_p != 0 {
+                var ok Int = 0
+                let v = rt_chan_try_recv(ChanId.from(ch_p), mut_ptr_of(ok))
+                if ok != 0 {
+                    unsafe { ptr_write(out_val, v) }
+                    result_idx = idx
+                } else if !rt_chan_is_closed(ChanId.from(ch_p)) {
+                    closed_all = false
+                }
+            }
+            j = j + 1
+        }
+        if result_idx == -3 && closed_all {
+            result_idx = -1
+        } else if result_idx == -3 {
+            os_mu_lock(wmu)
+            if sync_rd64(sync_ptr_add(waiter, SW_OFF_SIGNALED)) != 0 {
+                sync_wr64(sync_ptr_add(waiter, SW_OFF_SIGNALED), 0)
+            } else if has_dl {
+                let rem = wrapping { dl - os_mono_ms() }
+                if rem <= 0 {
+                    result_idx = -2
+                } else {
+                    let step = if rem > 50 { 50 } else { rem }
+                    discard os_cv_timedwait_ms(wcv, wmu, step)
+                    sync_wr64(sync_ptr_add(waiter, SW_OFF_SIGNALED), 0)
+                }
+            } else {
+                os_cv_wait(wcv, wmu)
+                sync_wr64(sync_ptr_add(waiter, SW_OFF_SIGNALED), 0)
+            }
+            os_mu_unlock(wmu)
+        }
+    }
+
+    var unreg = 0
+    while unreg < count
+        invariant 0 <= unreg && unreg <= count
+    {
+        let ch_p = sync_rd64(sync_ptr_add(base, unreg * 8))
+        if ch_p != 0 {
+            chan_unregister_select_link(ch_p, sync_ptr_add(links, unreg * 16))
+        }
+        unreg = unreg + 1
+    }
+    os_cv_free(wcv)
+    os_mu_free(wmu)
+    os_free(links)
+    os_free(waiter)
+    result_idx
+}
+
+pub fn rt_chan_free(id ChanId) {
+    let p = id.raw()
+    if p == 0 { return }
+    let mu = sync_rd64(sync_ptr_add(p, CH_OFF_MU))
+    let cv_full = sync_rd64(sync_ptr_add(p, CH_OFF_CV_FULL))
+    let cv_empty = sync_rd64(sync_ptr_add(p, CH_OFF_CV_EMPTY))
+    let buf = sync_rd64(sync_ptr_add(p, CH_OFF_BUF))
+    os_free(buf)
+    os_cv_free(cv_empty)
+    os_cv_free(cv_full)
+    os_mu_free(mu)
+    os_free(p)
+}

@@ -1,0 +1,339 @@
+// packages/taut-rt/sync/native/sync_test.taut
+// D-74 Wave 4: Multi-Threaded Stress & Correctness Tests for Pure-Taut Native Sync Runtime.
+// Verified on BOTH `--backend aot` (`live=0`) and `--backend kova` + 4-target `--strict-overflow`.
+
+import std.ffi
+import std.mem
+import std.testing
+
+// =========================================================================
+// Helper Thread & Task Entrypoints (C-ABI `fn(Int) Int`)
+// =========================================================================
+
+// Arg struct (16B): +0=MutexId, +8=counter_ptr
+fn mutex_hammer_worker(arg Int) Int {
+    let mu = MutexId.from(sync_rd64(arg))
+    let cnt_p = sync_rd64(sync_ptr_add(arg, 8))
+    var i = 0
+    while i < 2500
+        invariant 0 <= i && i <= 2500
+    {
+        rt_mutex_lock(mu)
+        let cur = sync_rd64(cnt_p)
+        if cur < 1000000 {
+            sync_wr64(cnt_p, cur + 1)
+        }
+        rt_mutex_unlock(mu)
+        i = i + 1
+    }
+    0
+}
+
+// Arg struct (16B): +0=ChanId, +8=count
+fn chan_fifo_producer(arg Int) Int {
+    let ch = ChanId.from(sync_rd64(arg))
+    let n = sync_rd64(sync_ptr_add(arg, 8))
+    let bound = if n > 0 && n <= 10000 { n } else { 0 }
+    var i = 1
+    while i <= bound
+        invariant 1 <= i && i <= bound + 1
+    {
+        discard rt_chan_send(ch, i)
+        i = i + 1
+    }
+    rt_chan_close(ch)
+    0
+}
+
+// Arg struct (16B): +0=ChanId, +8=val
+fn chan_delayed_sender(arg Int) Int {
+    let ch = ChanId.from(sync_rd64(arg))
+    let val = sync_rd64(sync_ptr_add(arg, 8))
+    os_sleep_ms(12)
+    discard rt_chan_send(ch, val)
+    0
+}
+
+// Arg struct (16B): +0=ChanId0, +8=ChanId1
+fn chan_delayed_closer(arg Int) Int {
+    let ch0 = ChanId.from(sync_rd64(arg))
+    let ch1 = ChanId.from(sync_rd64(sync_ptr_add(arg, 8)))
+    os_sleep_ms(12)
+    rt_chan_close(ch0)
+    rt_chan_close(ch1)
+    0
+}
+
+fn task_square_plus_one(x Int) Int {
+    if x >= 0 && x <= 10000 {
+        x * x + 1
+    } else {
+        0
+    }
+}
+
+// POSIX pipe helpers for live OS kqueue/epoll reactor test
+@target(os = "macos")
+extern "C" fn pipe(fds MutPtr[Int32]) Int32
+
+@target(os = "macos")
+extern "C" fn write(fd Int32, buf Ptr[UInt8], count USize) ISize
+
+@target(os = "linux")
+extern "C" fn pipe(fds MutPtr[Int32]) Int32
+
+@target(os = "linux")
+extern "C" fn write(fd Int32, buf Ptr[UInt8], count USize) ISize
+
+@target(os = "macos")
+fn test_posix_pipe_reactor(rx RtReactor) {
+    var fds = OsTimespec { sec = 0, nsec = 0 }
+    let fp = mut_ptr_of(fds) as MutPtr[Int32]
+    let rc = unsafe { pipe(fp) as Int }
+    testing.assert_eq_int(rc, 0, "pipe created")
+    let rfd = ReactorFd.from(sync_rd32(fp as Int))
+    let wfd = sync_rd32(sync_ptr_add(fp as Int, 4))
+
+    testing.assert_true(rx.register(rfd, ReactorInterest.Read, 4242), "reactor register rfd")
+    testing.assert_eq_int(rx.fd_state(rfd).tag() as Int, ReactorFdState.Registered.tag() as Int, "fd registered")
+
+    var toks = OsTimespec { sec = 0, nsec = 0 }
+    let tp = mut_ptr_of(toks) as MutPtr[Int]
+    let n0 = rx.poll(tp, 2, 0)
+    testing.assert_eq_int(n0, 0, "empty pipe not ready")
+
+    var payload Int = 0x6968
+    let wn = unsafe { write(wfd as Int32, mut_ptr_of(payload) as Ptr[UInt8], 2 as USize) as Int }
+    testing.assert_eq_int(wn, 2, "pipe write 2 bytes")
+
+    let n1 = rx.poll(tp, 2, 500)
+    testing.assert_eq_int(n1, 1, "reactor woke on pipe read")
+    testing.assert_eq_int(sync_rd64(tp as Int), 4242, "reactor token matched")
+
+    // Verify Deferred-Close UAF guard (`ReactorState`)
+    testing.assert_true(rx.begin_dispatch(rfd), "begin_dispatch")
+    testing.assert_eq_int(rx.fd_state(rfd).tag() as Int, ReactorFdState.Dispatching.tag() as Int, "fd dispatching")
+    let st_during = rx.unregister_close(rfd)
+    testing.assert_eq_int(
+        st_during.tag() as Int,
+        ReactorFdState.ClosingDeferred.tag() as Int,
+        "close deferred while dispatching"
+    )
+    let finalized = rx.end_dispatch(rfd)
+    testing.assert_true(finalized, "end_dispatch finalized deferred close")
+    testing.assert_eq_int(rx.fd_state(rfd).tag() as Int, ReactorFdState.Closed.tag() as Int, "fd closed after drain")
+
+    unsafe {
+        discard close(rfd.raw() as Int32)
+        discard close(wfd as Int32)
+    }
+}
+
+@target(os = "linux")
+fn test_posix_pipe_reactor(rx RtReactor) {
+    var fds = OsTimespec { sec = 0, nsec = 0 }
+    let fp = mut_ptr_of(fds) as MutPtr[Int32]
+    let rc = unsafe { pipe(fp) as Int }
+    testing.assert_eq_int(rc, 0, "pipe created")
+    let rfd = ReactorFd.from(sync_rd32(fp as Int))
+    let wfd = sync_rd32(sync_ptr_add(fp as Int, 4))
+
+    testing.assert_true(rx.register(rfd, ReactorInterest.Read, 4242), "reactor register rfd")
+    var toks = OsTimespec { sec = 0, nsec = 0 }
+    let tp = mut_ptr_of(toks) as MutPtr[Int]
+    testing.assert_eq_int(rx.poll(tp, 2, 0), 0, "empty pipe not ready")
+
+    var payload Int = 0x6968
+    testing.assert_eq_int(
+        unsafe { write(wfd as Int32, mut_ptr_of(payload) as Ptr[UInt8], 2 as USize) as Int },
+        2,
+        "pipe write"
+    )
+    testing.assert_eq_int(rx.poll(tp, 2, 500), 1, "epoll woke on pipe read")
+    testing.assert_eq_int(sync_rd64(tp as Int), 4242, "epoll token matched")
+
+    testing.assert_true(rx.begin_dispatch(rfd), "begin_dispatch")
+    testing.assert_eq_int(
+        rx.unregister_close(rfd).tag() as Int,
+        ReactorFdState.ClosingDeferred.tag() as Int,
+        "close deferred"
+    )
+    testing.assert_true(rx.end_dispatch(rfd), "end_dispatch finalized")
+    testing.assert_eq_int(rx.fd_state(rfd).tag() as Int, ReactorFdState.Closed.tag() as Int, "fd closed")
+
+    unsafe {
+        discard close(rfd.raw() as Int32)
+        discard close(wfd as Int32)
+    }
+}
+
+@target(os = "windows")
+fn test_posix_pipe_reactor(rx RtReactor) {
+    let rfd = ReactorFd.from(7)
+    testing.assert_true(rx.register(rfd, ReactorInterest.Read, 4242), "win register")
+    testing.assert_true(rx.begin_dispatch(rfd), "win begin_dispatch")
+    testing.assert_eq_int(
+        rx.unregister_close(rfd).tag() as Int,
+        ReactorFdState.ClosingDeferred.tag() as Int,
+        "win deferred close"
+    )
+    testing.assert_true(rx.end_dispatch(rfd), "win end_dispatch finalized")
+    testing.assert_eq_int(rx.fd_state(rfd).tag() as Int, ReactorFdState.Closed.tag() as Int, "win fd closed")
+}
+
+// =========================================================================
+// Live Multi-Threaded Tests (4 Tests, Zero Memory Leaks `live=0`)
+// =========================================================================
+
+@test
+fn test_mutex_contention_and_timeout() {
+    let mu = RtMutex.new()
+    testing.assert_true(mu.is_valid(), "mutex valid")
+    testing.assert_true(mu.try_lock(), "try_lock uncontended")
+    testing.assert_false(mu.try_lock(), "try_lock while locked")
+    testing.assert_false(mu.lock_timeout_ms(10), "lock_timeout_ms expires while locked")
+    mu.unlock()
+    testing.assert_eq_int(mu.state().tag() as Int, MutexState.Unlocked.tag() as Int, "mutex unlocked")
+
+    let counter_p = os_alloc_zero(8)
+    let arg_p = os_alloc_zero(16)
+    sync_wr64(arg_p, mu.id.raw())
+    sync_wr64(sync_ptr_add(arg_p, 8), counter_p)
+
+    let entry = unsafe { c_fn_ptr(mutex_hammer_worker) as Int }
+    let t0 = os_thread_spawn(entry, arg_p)
+    let t1 = os_thread_spawn(entry, arg_p)
+    let t2 = os_thread_spawn(entry, arg_p)
+    let t3 = os_thread_spawn(entry, arg_p)
+    os_thread_join(t0)
+    os_thread_join(t1)
+    os_thread_join(t2)
+    os_thread_join(t3)
+
+    testing.assert_eq_int(sync_rd64(counter_p), 10000, "4x2500 mutex contention exact count")
+    os_free(arg_p)
+    os_free(counter_p)
+    mu.free()
+}
+
+@test
+fn test_chan_fifo_select_and_close_wake() {
+    // 1. Bounded ring-buffer FIFO producer-consumer (cap=4, 200 items -> 50 ring wraps)
+    let ch = RtChan.new(4)
+    testing.assert_true(ch.is_valid(), "chan valid")
+    let parg = os_alloc_zero(16)
+    sync_wr64(parg, ch.id.raw())
+    sync_wr64(sync_ptr_add(parg, 8), 200)
+    let prod = os_thread_spawn(unsafe { c_fn_ptr(chan_fifo_producer) as Int }, parg)
+
+    var expected = 1
+    var sum = 0
+    while expected <= 200
+        invariant 1 <= expected && expected <= 201
+        invariant 0 <= sum && sum <= (expected - 1) * 200
+    {
+        var ok Int = 0
+        let v = rt_chan_recv(ch.id, mut_ptr_of(ok))
+        testing.assert_eq_int(ok, 1, "chan recv ok")
+        testing.assert_eq_int(v, expected, "chan FIFO order")
+        sum = sum + expected
+        expected = expected + 1
+    }
+    var done_ok Int = 1
+    discard rt_chan_recv(ch.id, mut_ptr_of(done_ok))
+    testing.assert_eq_int(done_ok, 0, "chan closed after drain")
+    os_thread_join(prod)
+    testing.assert_eq_int(sum, 20100, "chan FIFO sum 1..200")
+    os_free(parg)
+    ch.free()
+
+    // 2. `select_n` send-wakeup across 2 empty channels
+    let c0 = RtChan.new(2)
+    let c1 = RtChan.new(2)
+    let arr = os_alloc_zero(16)
+    sync_wr64(arr, c0.id.raw())
+    sync_wr64(sync_ptr_add(arr, 8), c1.id.raw())
+    let sarg = os_alloc_zero(16)
+    sync_wr64(sarg, c1.id.raw())
+    sync_wr64(sync_ptr_add(sarg, 8), 777)
+    let st = os_thread_spawn(unsafe { c_fn_ptr(chan_delayed_sender) as Int }, sarg)
+    var sel_val Int = 0
+    let idx = rt_chan_select_n(arr as Ptr[Int], 2, 0, 2000, mut_ptr_of(sel_val))
+    os_thread_join(st)
+    testing.assert_eq_int(idx, 1, "select_n woke on channel 1")
+    testing.assert_eq_int(sel_val, 777, "select_n received 777")
+    os_free(sarg)
+
+    // 3. `select_n` close-wakeup (zero lost wakeup when all channels close!)
+    let carg = os_alloc_zero(16)
+    sync_wr64(carg, c0.id.raw())
+    sync_wr64(sync_ptr_add(carg, 8), c1.id.raw())
+    let ct = os_thread_spawn(unsafe { c_fn_ptr(chan_delayed_closer) as Int }, carg)
+    let idx_closed = rt_chan_select_n(arr as Ptr[Int], 2, 0, 2000, mut_ptr_of(sel_val))
+    os_thread_join(ct)
+    testing.assert_eq_int(idx_closed, -1, "select_n woke on all-closed")
+    os_free(carg)
+    os_free(arr)
+    c0.free()
+    c1.free()
+}
+
+@test
+fn test_reactor_pipe_and_deferred_close() {
+    let rx = RtReactor.new()
+    testing.assert_true(rx.is_valid(), "reactor valid")
+    test_posix_pipe_reactor(rx)
+    rx.close()
+}
+
+@test
+fn test_chase_lev_deque_and_mn_worker_pool() {
+    // 1. Direct Chase-Lev deque LIFO pop + FIFO steal verification
+    let dq = WorkStealDeque.new()
+    testing.assert_true(dq.is_valid(), "deque valid")
+    testing.assert_true(dq.push_bottom(10), "push 10")
+    testing.assert_true(dq.push_bottom(20), "push 20")
+    testing.assert_true(dq.push_bottom(30), "push 30")
+    testing.assert_true(dq.push_bottom(40), "push 40")
+    testing.assert_eq_int(dq.steal_top(), 10, "steal FIFO 10")
+    testing.assert_eq_int(dq.pop_bottom(), 40, "pop LIFO 40")
+    testing.assert_eq_int(dq.steal_top(), 20, "steal FIFO 20")
+    testing.assert_eq_int(dq.pop_bottom(), 30, "pop LIFO 30")
+    testing.assert_eq_int(dq.pop_bottom(), 0, "deque empty")
+    dq.free()
+
+    // 2. Real 4-worker OS M:N TaskScheduler executing 64 tasks + join verification
+    let sched = TaskScheduler.new(4)
+    testing.assert_true(sched.is_valid(), "scheduler valid")
+    let task_fn = unsafe { c_fn_ptr(task_square_plus_one) as Int }
+    let tids = os_alloc_zero(64 * 8)
+
+    var i = 0
+    while i < 64
+        invariant 0 <= i && i <= 64
+    {
+        let tid = sched.spawn(task_fn, i)
+        testing.assert_true(tid != NULL_TASK, "task spawned")
+        sync_wr64(sync_ptr_add(tids, i * 8), tid.raw())
+        i = i + 1
+    }
+    var j = 0
+    while j < 64
+        invariant 0 <= j && j <= 64
+    {
+        let tid = TaskId.from(sync_rd64(sync_ptr_add(tids, j * 8)))
+        let got = sched.join(tid)
+        testing.assert_eq_int(got, j * j + 1, "task result exact")
+        j = j + 1
+    }
+    os_free(tids)
+
+    // 3. Zero-leak abort test on queued task
+    let ab_tid = task_alloc(task_fn, 99)
+    testing.assert_true(sched.abort(ab_tid), "abort queued task succeeds")
+    testing.assert_false(sched.abort(ab_tid), "second abort returns false")
+    testing.assert_eq_int(rt_task_exec_count(ab_tid), 0, "aborted task exec_count == 0")
+    testing.assert_eq_int(sched.join(ab_tid), 0, "join aborted task returns cleanly")
+
+    sched.shutdown()
+}
