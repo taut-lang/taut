@@ -643,37 +643,7 @@ pub(crate) fn emit_one_rt_bridge_helper(
             emit_ptr_i64_to_ptr_thunk(out, extern_decls, name, "taut_bytes_push_u16_le");
         }
         "kova_taut_bytes_push_u32_le" => {
-            decl(
-                extern_decls,
-                "taut_bytes_push",
-                "extern fn @taut_bytes_push(i64, i64) -> (i64) cc(c)",
-            );
-            out.push_str(
-                "\nfn @kova_taut_bytes_push_u32_le(ptr<as0>, i64) -> (ptr<as0>) cc(c) {\n\
-                 entry(ptr<as0> %p, i64 %v):\n\
-                     %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
-                     store %b, %p, align 8\n\
-                     %h0 = load.i64 %b, align 8\n\
-                     %m = const.i64 255\n\
-                     %b0 = and.i64 %v, %m\n\
-                     %h1 = call.i64 @taut_bytes_push(%h0, %b0)\n\
-                     %s8 = const.i64 8\n\
-                     %v1 = ashr.i64 %v, %s8\n\
-                     %b1 = and.i64 %v1, %m\n\
-                     %h2 = call.i64 @taut_bytes_push(%h1, %b1)\n\
-                     %s16 = const.i64 16\n\
-                     %v2 = ashr.i64 %v, %s16\n\
-                     %b2 = and.i64 %v2, %m\n\
-                     %h3 = call.i64 @taut_bytes_push(%h2, %b2)\n\
-                     %s24 = const.i64 24\n\
-                     %v3 = ashr.i64 %v, %s24\n\
-                     %b3 = and.i64 %v3, %m\n\
-                     %h4 = call.i64 @taut_bytes_push(%h3, %b3)\n\
-                     store %b, %h4, align 8\n\
-                     %rp = load.ptr<as0> %b, align 8\n\
-                     ret %rp\n\
-                 }\n",
-            );
+            emit_ptr_i64_to_ptr_thunk(out, extern_decls, name, "taut_bytes_push_u32_le");
         }
         "kova_taut_bytes_push_u64_le" => {
             emit_ptr_i64_to_ptr_thunk(out, extern_decls, name, "taut_bytes_push_u64_le");
