@@ -730,10 +730,30 @@ fn is_std_file(program: &Program, fid: u32) -> bool {
         .is_some_and(|p| p.starts_with("std/") || p.contains("/std/") || p.starts_with("std\\") || p.contains("\\std\\"))
 }
 
+/// Returns `true` if `fid` belongs to an imported external dependency package whose
+/// package root (`file_pkg_roots[fid]`) differs from the compiled entry/root package
+/// (`file_pkg_roots[1]`). `E0762` (`DEF-111`) scopes reachability strictly to the root
+/// package's own files so binaries/doctests importing verified external libraries (e.g.
+/// `taut-kit`) are never forced to call every `@verify.pin` function in those libraries.
+fn is_external_pkg_file(program: &Program, fid: u32, root_pkg_root: Option<u32>) -> bool {
+    let Some(root_id) = root_pkg_root else {
+        return false;
+    };
+    if fid == 0 {
+        return false;
+    }
+    program
+        .file_pkg_roots
+        .get(fid as usize)
+        .copied()
+        .is_some_and(|r| r != 0 && r != root_id)
+}
+
 /// Computes runtime call-graph reachability from entrypoints (`main`, `@ffi.export`,
 /// `@codegen.used`, `@gpu.kernel`, plus `pub` items in library mode unless `strict_wired`)
-/// and returns every non-`std/`, non-`ghost`, non-`@test` `@verify.pin` function/method
-/// with 0 reachable runtime call sites (`D-67` / `DEF-86b`).
+/// and returns every root-package (non-`std/`, non-external-dependency, non-`ghost`,
+/// non-`@test`) `@verify.pin` function/method with 0 reachable runtime call sites
+/// (`D-67` / `DEF-86b` / `DEF-111`).
 pub fn find_unwired_verify_pins(program: &Program, strict_wired: bool) -> Vec<UnwiredPinFinding> {
     struct NodeInfo {
         key: String,
@@ -742,10 +762,17 @@ pub fn find_unwired_verify_pins(program: &Program, strict_wired: bool) -> Vec<Un
         is_pub: bool,
         is_entrypoint_attr: bool,
         is_std: bool,
+        is_external_pkg: bool,
         is_test: bool,
         is_ghost: bool,
         pin_ref: Option<(String, taut_syntax::Span)>,
     }
+
+    let root_pkg_root: Option<u32> = program
+        .file_pkg_roots
+        .get(1)
+        .copied()
+        .filter(|&r| r != 0);
 
     let mut nodes: Vec<NodeInfo> = Vec::new();
     let mut known_fns: BTreeSet<String> = BTreeSet::new();
@@ -758,8 +785,9 @@ pub fn find_unwired_verify_pins(program: &Program, strict_wired: bool) -> Vec<Un
             Item::Fn(f) => {
                 let fid = f.span.file_id;
                 let std_f = is_std_file(program, fid);
+                let ext_f = is_external_pkg_file(program, fid, root_pkg_root);
                 let short = f.name.rsplit('.').next().unwrap_or(f.name.as_str()).to_string();
-                if !std_f && !f.is_test && !f.is_ghost && (f.name == "main" || short == "main") {
+                if !std_f && !ext_f && !f.is_test && !f.is_ghost && (f.name == "main" || short == "main") {
                     has_main = true;
                 }
                 let pin_ref = f
@@ -782,6 +810,7 @@ pub fn find_unwired_verify_pins(program: &Program, strict_wired: bool) -> Vec<Un
                     is_pub: f.is_pub,
                     is_entrypoint_attr: has_runtime_entrypoint_attr(&f.attrs),
                     is_std: std_f,
+                    is_external_pkg: ext_f,
                     is_test: f.is_test,
                     is_ghost: f.is_ghost,
                     pin_ref,
@@ -793,6 +822,7 @@ pub fn find_unwired_verify_pins(program: &Program, strict_wired: bool) -> Vec<Un
                 for m in &imp.methods {
                     let fid = m.span.file_id;
                     let std_f = is_std_file(program, fid);
+                    let ext_f = is_external_pkg_file(program, fid, root_pkg_root);
                     let key = format!("{}::{}", tname, m.name);
                     let pin_ref = m
                         .attrs
@@ -815,6 +845,7 @@ pub fn find_unwired_verify_pins(program: &Program, strict_wired: bool) -> Vec<Un
                         is_pub: m.is_pub,
                         is_entrypoint_attr: has_runtime_entrypoint_attr(&m.attrs),
                         is_std: std_f,
+                        is_external_pkg: ext_f,
                         is_test: m.is_test,
                         is_ghost: m.is_ghost,
                         pin_ref,
@@ -825,9 +856,9 @@ pub fn find_unwired_verify_pins(program: &Program, strict_wired: bool) -> Vec<Un
         }
     }
 
-    let has_any_user_pin = nodes
-        .iter()
-        .any(|n| !n.is_std && !n.is_test && !n.is_ghost && n.pin_ref.is_some());
+    let has_any_user_pin = nodes.iter().any(|n| {
+        !n.is_std && !n.is_external_pkg && !n.is_test && !n.is_ghost && n.pin_ref.is_some()
+    });
     if !has_any_user_pin {
         return Vec::new();
     }
@@ -892,7 +923,7 @@ pub fn find_unwired_verify_pins(program: &Program, strict_wired: bool) -> Vec<Un
     let mut queue: VecDeque<String> = VecDeque::new();
 
     for n in &nodes {
-        if n.is_std || n.is_test || n.is_ghost {
+        if n.is_std || n.is_external_pkg || n.is_test || n.is_ghost {
             continue;
         }
         let is_main_fn = !n.is_method && (n.key == "main" || n.short_name == "main");
@@ -925,7 +956,7 @@ pub fn find_unwired_verify_pins(program: &Program, strict_wired: bool) -> Vec<Un
 
     let mut findings = Vec::new();
     for n in &nodes {
-        if n.is_std || n.is_test || n.is_ghost {
+        if n.is_std || n.is_external_pkg || n.is_test || n.is_ghost {
             continue;
         }
         if let Some((ref proof_ref, span)) = n.pin_ref {
@@ -1469,5 +1500,79 @@ pure fn priv_dead(x Int) Int { x + 2 }
         assert_eq!(uw_lib[0].fn_name, "priv_dead");
         let uw_strict = find_unwired_verify_pins(&lib_prog, true);
         assert_eq!(uw_strict.len(), 2);
+    }
+
+    #[test]
+    fn def111_external_dep_verify_pins_do_not_false_positive_while_root_dead_pins_fail_closed() {
+        // Root binary (`file_id = 1`, `pkg_root = 1`) + root subpackage (`file_id = 2`, `pkg_root = 1`)
+        // + imported external library package (`file_id = 3`, `pkg_root = 2`, e.g. `taut-kit`).
+        let root_main_src = r#"
+pub fn main() Int {
+    root_used(1)
+}
+"#;
+        let root_sub_src = r#"
+@verify.pin("proofs/Root.lean#used_ok")
+pub pure fn root_used(x Int) Int { x + 1 }
+
+@verify.pin("proofs/Root.lean#dead_local")
+pub pure fn root_dead_pin(x Int) Int { x + 2 }
+"#;
+        let ext_lib_src = r#"
+@verify.pin("proofs/ExtLib.lean#ext_unused")
+pub pure fn ext_unused_pin(x Int) Int { x + 3 }
+"#;
+        let p_main = taut_syntax::parse_with_file_id(root_main_src, 1).unwrap();
+        let p_sub = taut_syntax::parse_with_file_id(root_sub_src, 2).unwrap();
+        let p_ext = taut_syntax::parse_with_file_id(ext_lib_src, 3).unwrap();
+
+        let mut merged = taut_syntax::parse("").unwrap();
+        merged.source_files = vec![
+            "<inline>".into(),
+            "/workspace/app/cmd/main.taut".into(),
+            "/workspace/app/core/lib.taut".into(),
+            "/cache/taut-kit/verifykit/pins.taut".into(),
+        ];
+        merged.file_packages = vec![0, 1, 2, 3];
+        merged.file_pkg_roots = vec![0, 1, 1, 2];
+        merged.items.extend(p_main.items);
+        merged.items.extend(p_sub.items);
+        merged.items.extend(p_ext.items);
+
+        // `ext_unused_pin` belongs to external `pkg_root = 2` -> MUST NOT false-positive E0762!
+        // `root_dead_pin` belongs to root `pkg_root = 1` (subpackage) -> MUST STILL fail closed!
+        let findings = find_unwired_verify_pins(&merged, false);
+        assert_eq!(
+            findings.len(),
+            1,
+            "DEF-111: expected only root_dead_pin (NOT ext_unused_pin), got {:?}",
+            findings
+        );
+        assert_eq!(findings[0].fn_name, "root_dead_pin");
+
+        // Even under `--strict-wired`, external dependency pins MUST remain excluded.
+        let strict_findings = find_unwired_verify_pins(&merged, true);
+        assert_eq!(strict_findings.len(), 1);
+        assert_eq!(strict_findings[0].fn_name, "root_dead_pin");
+
+        // When root has NO dead pins (only external lib has unused `@verify.pin`), 0 findings!
+        let mut clean = taut_syntax::parse("").unwrap();
+        clean.source_files = vec![
+            "<inline>".into(),
+            "/workspace/app/cmd/main.taut".into(),
+            "/cache/taut-kit/verifykit/pins.taut".into(),
+        ];
+        clean.file_packages = vec![0, 1, 2];
+        clean.file_pkg_roots = vec![0, 1, 2];
+        clean
+            .items
+            .extend(taut_syntax::parse_with_file_id("pub fn main() Int { 0 }", 1).unwrap().items);
+        clean
+            .items
+            .extend(taut_syntax::parse_with_file_id(ext_lib_src, 2).unwrap().items);
+        assert!(
+            find_unwired_verify_pins(&clean, false).is_empty(),
+            "DEF-111: binary importing verified external lib must have 0 E0762 findings"
+        );
     }
 }

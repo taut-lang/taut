@@ -1578,7 +1578,7 @@ fn synthesize_lean4_proof_core(
         collect_nonconst_muls_block(&f.body, &mut muls);
         if muls.is_empty() {
             return Some(format!(
-                "by\n  dsimp only [{}]\n  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', decide_eq_true_eq, beq_iff_eq, bne_iff_ne, and_true, true_and] at *\n  repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)",
+                "by\n  dsimp only [{}]\n  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, and_true, true_and] at *\n  repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)",
                 unfold_list
             ));
         } else if muls.len() == 1 {

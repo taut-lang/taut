@@ -1168,3 +1168,66 @@ pub pure fn pinned_or_u16(x UInt16) UInt16
     );
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn lean4_def110_negated_bool_conjunction_and_pure_helper_unfolding_machine_check() {
+    let src = r#"
+pub pure fn ramfs_byte_allowed(b UInt8) Bool
+    ensures !result || (b != (0 as UInt8) && b != (92 as UInt8) && b >= (45 as UInt8) && b <= (122 as UInt8))
+{
+    let is_slash_dot_dash = b == (47 as UInt8) || b == (46 as UInt8) || b == (45 as UInt8)
+    let is_digit = b >= (48 as UInt8) && b <= (57 as UInt8)
+    let is_upper = b >= (65 as UInt8) && b <= (90 as UInt8)
+    let is_under = b == (95 as UInt8)
+    let is_lower = b >= (97 as UInt8) && b <= (122 as UInt8)
+    is_slash_dot_dash || is_digit || is_upper || is_under || is_lower
+}
+
+pub pure fn ramfs_path_step_safe(idx UInt64, prev UInt8, cur UInt8) Bool
+    ensures !result || (ramfs_byte_allowed(cur)
+        && (idx != (0 as UInt64) || cur == (47 as UInt8))
+        && !(prev == (46 as UInt8) && cur == (46 as UInt8))
+        && !(prev == (47 as UInt8) && cur == (47 as UInt8))
+        && !(prev == (47 as UInt8) && cur == (46 as UInt8)))
+{
+    ramfs_byte_allowed(cur)
+        && (idx != (0 as UInt64) || cur == (47 as UInt8))
+        && !(prev == (46 as UInt8) && cur == (46 as UInt8))
+        && !(prev == (47 as UInt8) && cur == (47 as UInt8))
+        && !(prev == (47 as UInt8) && cur == (46 as UInt8))
+}
+
+pub pure fn rejects_negated_disjunction(a Int, b Int) Bool
+    ensures !result || !(a < 0 || b < 0)
+{
+    !(a < 0 || b < 0)
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse DEF-110 negated bool spec");
+    let tmp = std::env::temp_dir().join(format!(
+        "taut_lean4_def110_negbool_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    let manifest = write_lean4_export_dir(&tmp, &prog, "Def110NegBoolSpec").expect("export");
+    let spec = fs::read_to_string(tmp.join(&manifest.spec_file)).unwrap();
+
+    assert_eq!(
+        manifest.obligations.len(),
+        3,
+        "expected 3 DEF-110 obligations (ramfs_byte_allowed, ramfs_path_step_safe, rejects_negated_disjunction)"
+    );
+    assert!(
+        contains_unsound_lean_token(&spec).is_none(),
+        "DEF-110: expected 0 sorry/admit/axiom for pure helper + negated conjunction:\n{}",
+        spec
+    );
+    let rep = verify_lean4_certificates_dir(&tmp).expect("verify lean4 DEF-110");
+    assert!(
+        rep.ok && rep.verified == 3,
+        "DEF-110 live Lean 4 verification failed (expected 3/3 0-sorry proofs): {:?}\nSPEC:\n{}",
+        rep.failed,
+        spec
+    );
+    let _ = fs::remove_dir_all(&tmp);
+}

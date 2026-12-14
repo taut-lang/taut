@@ -523,26 +523,57 @@ pub fn lower_repr_int_enum_items(items: &mut [Item]) {
             enum_discs.insert(e.name.clone(), set);
         }
     }
+    let mut fn_ret_enums: BTreeMap<String, String> = BTreeMap::new();
+    for item in items.iter() {
+        match item {
+            Item::Fn(f) => {
+                if let Some(TypeExpr::Named { name, .. }) = &f.ret_ty
+                    && enum_names.contains(name)
+                {
+                    fn_ret_enums.insert(f.name.clone(), name.clone());
+                }
+            }
+            Item::Impl(imp) => {
+                for m in &imp.methods {
+                    if let Some(TypeExpr::Named { name, .. }) = &m.ret_ty
+                        && enum_names.contains(name)
+                    {
+                        fn_ret_enums.insert(m.name.clone(), name.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
     let ctx = ReprEnumLowerCtx {
         vmap: variant_map,
         vowner: variant_owner,
         enum_discs,
         enames: enum_names,
+        fn_ret_enums,
     };
-    let mut shadowed = std::collections::BTreeSet::new();
+    let shadowed = std::collections::BTreeSet::new();
+    let empty_var_enums = BTreeMap::new();
     for item in items.iter_mut() {
         match item {
-            Item::Fn(f) => rewrite_repr_enum_fn(f, &ctx),
+            Item::Fn(f) => rewrite_repr_enum_fn(f, None, &ctx),
             Item::Impl(imp) => {
+                let self_en = match &imp.target_ty {
+                    TypeExpr::Named { name, .. } if ctx.enames.contains(name) => {
+                        Some(name.as_str())
+                    }
+                    _ => None,
+                };
                 for m in &mut imp.methods {
-                    rewrite_repr_enum_fn(m, &ctx);
+                    rewrite_repr_enum_fn(m, self_en, &ctx);
                 }
             }
-            Item::Const(c) => rewrite_repr_enum_expr(&mut c.value, &ctx, &shadowed),
+            Item::Const(c) => {
+                rewrite_repr_enum_expr(&mut c.value, &ctx, &shadowed, &empty_var_enums)
+            }
             _ => {}
         }
     }
-    shadowed.clear();
 }
 
 struct ReprEnumLowerCtx {
@@ -550,18 +581,91 @@ struct ReprEnumLowerCtx {
     vowner: BTreeMap<String, String>,
     enum_discs: BTreeMap<String, std::collections::BTreeSet<i64>>,
     enames: std::collections::BTreeSet<String>,
+    fn_ret_enums: BTreeMap<String, String>,
 }
 
-fn rewrite_repr_enum_fn(f: &mut FnDecl, ctx: &ReprEnumLowerCtx) {
+fn type_expr_repr_enum<'a>(ty: &TypeExpr, ctx: &'a ReprEnumLowerCtx) -> Option<&'a str> {
+    if let TypeExpr::Named { name, .. } = ty {
+        if let Some(en) = ctx.enames.get(name.as_str()) {
+            return Some(en.as_str());
+        }
+        if let Some(leaf) = name.rsplit('.').next()
+            && let Some(en) = ctx.enames.get(leaf)
+        {
+            return Some(en.as_str());
+        }
+    }
+    None
+}
+
+fn infer_repr_enum_expr(
+    expr: &Expr,
+    ctx: &ReprEnumLowerCtx,
+    var_enums: &BTreeMap<String, String>,
+) -> Option<String> {
+    match &expr.kind {
+        ExprKind::Ident(s) => {
+            if let Some(en) = var_enums.get(s) {
+                return Some(en.clone());
+            }
+            ctx.vowner.get(s.as_str()).cloned()
+        }
+        ExprKind::Field { target, field } => {
+            if let ExprKind::Ident(en) = &target.kind
+                && ctx.enames.contains(en)
+                && ctx.vmap.contains_key(&format!("{}.{}", en, field))
+            {
+                return Some(en.clone());
+            }
+            None
+        }
+        ExprKind::Call { callee, .. } => {
+            if let ExprKind::Ident(fn_name) = &callee.kind {
+                return ctx.fn_ret_enums.get(fn_name).cloned();
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn arms_known_repr_enum(arms: &[MatchArm], ctx: &ReprEnumLowerCtx) -> Option<String> {
+    for arm in arms {
+        for p in &arm.patterns {
+            if let Pattern::Variant {
+                name,
+                binding: None,
+                ..
+            } = p
+                && let Some((_, owner)) = lookup_repr_variant(name, ctx)
+            {
+                return Some(owner.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn rewrite_repr_enum_fn(f: &mut FnDecl, self_enum: Option<&str>, ctx: &ReprEnumLowerCtx) {
     let mut shadowed: std::collections::BTreeSet<String> =
         f.params.iter().map(|p| p.name.clone()).collect();
+    let mut var_enums: BTreeMap<String, String> = BTreeMap::new();
+    for p in &f.params {
+        if let Some(en) = type_expr_repr_enum(&p.ty, ctx) {
+            var_enums.insert(p.name.clone(), en.to_string());
+        } else if p.name == "self"
+            && let Some(se) = self_enum
+        {
+            var_enums.insert(p.name.clone(), se.to_string());
+        }
+    }
     for r in &mut f.requires {
-        rewrite_repr_enum_expr(r, ctx, &shadowed);
+        rewrite_repr_enum_expr(r, ctx, &shadowed, &var_enums);
     }
     for e in &mut f.ensures {
-        rewrite_repr_enum_expr(e, ctx, &shadowed);
+        rewrite_repr_enum_expr(e, ctx, &shadowed, &var_enums);
     }
-    rewrite_repr_enum_block(&mut f.body, ctx, &mut shadowed);
+    rewrite_repr_enum_block(&mut f.body, ctx, &mut shadowed, &mut var_enums);
 }
 
 fn lookup_repr_variant<'a>(
@@ -629,7 +733,35 @@ fn match_has_payload_variant_arm(arms: &[MatchArm]) -> bool {
     })
 }
 
-fn match_arms_cover_repr_enum(arms: &[MatchArm], ctx: &ReprEnumLowerCtx) -> bool {
+fn lookup_repr_variant_with_hint<'a>(
+    name: &str,
+    ctx: &'a ReprEnumLowerCtx,
+    expected_enum: Option<&'a str>,
+) -> Option<(i64, &'a str)> {
+    if let Some(hit) = lookup_repr_variant(name, ctx) {
+        return Some(hit);
+    }
+    // DEF-112: When matching on a scrutinee known to have `@ffi.repr(<IntTy>)` enum type `en`,
+    // resolve bare variant patterns (e.g. `NotFound`, `Ok`, `Err`) against `en.<name>` even if
+    // another enum in the program shares that variant name.
+    if !name.contains('.')
+        && let Some(en) = expected_enum
+    {
+        let qual = format!("{}.{}", en, name);
+        if let Some(&val) = ctx.vmap.get(&qual)
+            && let Some(owner) = ctx.vowner.get(&qual)
+        {
+            return Some((val, owner.as_str()));
+        }
+    }
+    None
+}
+
+fn match_arms_cover_repr_enum(
+    arms: &[MatchArm],
+    ctx: &ReprEnumLowerCtx,
+    expected_enum: Option<&str>,
+) -> bool {
     let Some(last) = arms.last() else {
         return false;
     };
@@ -650,7 +782,9 @@ fn match_arms_cover_repr_enum(arms: &[MatchArm], ctx: &ReprEnumLowerCtx) -> bool
                     binding: None,
                     ..
                 } => {
-                    let Some((val, owner)) = lookup_repr_variant(name, ctx) else {
+                    let Some((val, owner)) =
+                        lookup_repr_variant_with_hint(name, ctx, expected_enum)
+                    else {
                         return false;
                     };
                     if let Some(prev) = enum_owner {
@@ -671,28 +805,32 @@ fn match_arms_cover_repr_enum(arms: &[MatchArm], ctx: &ReprEnumLowerCtx) -> bool
         .is_some_and(|all| !all.is_empty() && covered == *all)
 }
 
-fn rewrite_repr_enum_pat(pat: &mut Pattern, ctx: &ReprEnumLowerCtx) {
+fn rewrite_repr_enum_pat(
+    pat: &mut Pattern,
+    ctx: &ReprEnumLowerCtx,
+    expected_enum: Option<&str>,
+) {
     match pat {
         Pattern::Variant {
             name,
             binding: None,
             span,
         } => {
-            if let Some((val, _)) = lookup_repr_variant(name, ctx) {
+            if let Some((val, _)) = lookup_repr_variant_with_hint(name, ctx, expected_enum) {
                 *pat = Pattern::Int(val, *span);
             }
         }
         Pattern::VariantMulti { patterns, .. } | Pattern::Tuple(patterns, _) => {
             for p in patterns {
-                rewrite_repr_enum_pat(p, ctx);
+                rewrite_repr_enum_pat(p, ctx, None);
             }
         }
         Pattern::Record { fields, .. } => {
             for (_, p) in fields {
-                rewrite_repr_enum_pat(p, ctx);
+                rewrite_repr_enum_pat(p, ctx, None);
             }
         }
-        Pattern::Bind { pat: inner, .. } => rewrite_repr_enum_pat(inner, ctx),
+        Pattern::Bind { pat: inner, .. } => rewrite_repr_enum_pat(inner, ctx, expected_enum),
         _ => {}
     }
 }
@@ -701,39 +839,54 @@ fn rewrite_repr_enum_block(
     blk: &mut Block,
     ctx: &ReprEnumLowerCtx,
     shadowed: &mut std::collections::BTreeSet<String>,
+    var_enums: &mut BTreeMap<String, String>,
 ) {
     let mut added = Vec::new();
+    let mut saved_var_enums: Vec<(String, Option<String>)> = Vec::new();
     for stmt in &mut blk.stmts {
         match stmt {
-            Stmt::Let { name, value, .. } => {
-                rewrite_repr_enum_expr(value, ctx, shadowed);
+            Stmt::Let {
+                name, ty, value, ..
+            } => {
+                let inferred = ty
+                    .as_ref()
+                    .and_then(|t| type_expr_repr_enum(t, ctx).map(str::to_string))
+                    .or_else(|| infer_repr_enum_expr(value, ctx, var_enums));
+                rewrite_repr_enum_expr(value, ctx, shadowed, var_enums);
                 if shadowed.insert(name.clone()) {
                     added.push(name.clone());
                 }
+                let prev = match inferred {
+                    Some(en) => var_enums.insert(name.clone(), en),
+                    None => var_enums.remove(name.as_str()),
+                };
+                saved_var_enums.push((name.clone(), prev));
             }
             Stmt::LetTuple { names, value, .. } => {
-                rewrite_repr_enum_expr(value, ctx, shadowed);
+                rewrite_repr_enum_expr(value, ctx, shadowed, var_enums);
                 for n in names {
                     if shadowed.insert(n.clone()) {
                         added.push(n.clone());
                     }
+                    let prev = var_enums.remove(n.as_str());
+                    saved_var_enums.push((n.clone(), prev));
                 }
             }
             Stmt::Assign { target, value, .. } => {
-                rewrite_repr_enum_expr(target, ctx, shadowed);
-                rewrite_repr_enum_expr(value, ctx, shadowed);
+                rewrite_repr_enum_expr(target, ctx, shadowed, var_enums);
+                rewrite_repr_enum_expr(value, ctx, shadowed, var_enums);
             }
-            Stmt::Expr { expr, .. } => rewrite_repr_enum_expr(expr, ctx, shadowed),
+            Stmt::Expr { expr, .. } => rewrite_repr_enum_expr(expr, ctx, shadowed, var_enums),
             Stmt::Return { value: Some(v), .. } => {
-                rewrite_repr_enum_expr(v, ctx, shadowed);
+                rewrite_repr_enum_expr(v, ctx, shadowed, var_enums);
             }
             Stmt::Break { value: Some(v), .. } => {
-                rewrite_repr_enum_expr(v, ctx, shadowed);
+                rewrite_repr_enum_expr(v, ctx, shadowed, var_enums);
             }
             Stmt::Assert { cond, proof, .. } => {
-                rewrite_repr_enum_expr(cond, ctx, shadowed);
+                rewrite_repr_enum_expr(cond, ctx, shadowed, var_enums);
                 if let Some(pb) = proof {
-                    rewrite_repr_enum_block(pb, ctx, shadowed);
+                    rewrite_repr_enum_block(pb, ctx, shadowed, var_enums);
                 }
             }
             Stmt::While {
@@ -743,14 +896,14 @@ fn rewrite_repr_enum_block(
                 body,
                 ..
             } => {
-                rewrite_repr_enum_expr(cond, ctx, shadowed);
+                rewrite_repr_enum_expr(cond, ctx, shadowed, var_enums);
                 for inv in invariants {
-                    rewrite_repr_enum_expr(inv, ctx, shadowed);
+                    rewrite_repr_enum_expr(inv, ctx, shadowed, var_enums);
                 }
                 if let Some(d) = decreases {
-                    rewrite_repr_enum_expr(d, ctx, shadowed);
+                    rewrite_repr_enum_expr(d, ctx, shadowed, var_enums);
                 }
-                rewrite_repr_enum_block(body, ctx, shadowed);
+                rewrite_repr_enum_block(body, ctx, shadowed, var_enums);
             }
             Stmt::For {
                 binding,
@@ -760,42 +913,65 @@ fn rewrite_repr_enum_block(
                 body,
                 ..
             } => {
-                rewrite_repr_enum_expr(iter, ctx, shadowed);
+                rewrite_repr_enum_expr(iter, ctx, shadowed, var_enums);
                 if let Some(st) = step {
-                    rewrite_repr_enum_expr(st, ctx, shadowed);
+                    rewrite_repr_enum_expr(st, ctx, shadowed, var_enums);
                 }
                 let mut loop_added = Vec::new();
+                let mut loop_saved_ve: Vec<(String, Option<String>)> = Vec::new();
                 match binding {
                     ForBinding::Ident(n) => {
                         if shadowed.insert(n.clone()) {
                             loop_added.push(n.clone());
                         }
+                        loop_saved_ve.push((n.clone(), var_enums.remove(n.as_str())));
                     }
                     ForBinding::Tuple(ns) => {
                         for n in ns {
                             if shadowed.insert(n.clone()) {
                                 loop_added.push(n.clone());
                             }
+                            loop_saved_ve.push((n.clone(), var_enums.remove(n.as_str())));
                         }
                     }
                 }
                 for inv in invariants {
-                    rewrite_repr_enum_expr(inv, ctx, shadowed);
+                    rewrite_repr_enum_expr(inv, ctx, shadowed, var_enums);
                 }
-                rewrite_repr_enum_block(body, ctx, shadowed);
+                rewrite_repr_enum_block(body, ctx, shadowed, var_enums);
                 for n in loop_added {
                     shadowed.remove(&n);
                 }
+                for (n, prev) in loop_saved_ve.into_iter().rev() {
+                    match prev {
+                        Some(en) => {
+                            var_enums.insert(n, en);
+                        }
+                        None => {
+                            var_enums.remove(&n);
+                        }
+                    }
+                }
             }
-            Stmt::Defer { body, .. } => rewrite_repr_enum_block(body, ctx, shadowed),
+            Stmt::Defer { body, .. } => rewrite_repr_enum_block(body, ctx, shadowed, var_enums),
             _ => {}
         }
     }
     if let Some(t) = &mut blk.tail {
-        rewrite_repr_enum_expr(t, ctx, shadowed);
+        rewrite_repr_enum_expr(t, ctx, shadowed, var_enums);
     }
     for n in added {
         shadowed.remove(&n);
+    }
+    for (n, prev) in saved_var_enums.into_iter().rev() {
+        match prev {
+            Some(en) => {
+                var_enums.insert(n, en);
+            }
+            None => {
+                var_enums.remove(&n);
+            }
+        }
     }
 }
 
@@ -803,6 +979,7 @@ fn rewrite_repr_enum_expr(
     expr: &mut Expr,
     ctx: &ReprEnumLowerCtx,
     shadowed: &std::collections::BTreeSet<String>,
+    var_enums: &BTreeMap<String, String>,
 ) {
     match &mut expr.kind {
         ExprKind::Field { target, field } => {
@@ -814,7 +991,7 @@ fn rewrite_repr_enum_expr(
                 expr.kind = ExprKind::Int(val);
                 return;
             }
-            rewrite_repr_enum_expr(target, ctx, shadowed);
+            rewrite_repr_enum_expr(target, ctx, shadowed, var_enums);
         }
         ExprKind::Ident(s) => {
             if !shadowed.contains(s)
@@ -825,32 +1002,47 @@ fn rewrite_repr_enum_expr(
         }
         ExprKind::Match { scrutinee, arms } => {
             let has_payload_arm = match_has_payload_variant_arm(arms);
-            let exhaustive_enum = !has_payload_arm && match_arms_cover_repr_enum(arms, ctx);
-            rewrite_repr_enum_expr(scrutinee, ctx, shadowed);
+            let scrutinee_enum = if has_payload_arm {
+                None
+            } else {
+                infer_repr_enum_expr(scrutinee, ctx, var_enums)
+                    .or_else(|| arms_known_repr_enum(arms, ctx))
+            };
+            let exhaustive_enum = !has_payload_arm
+                && match_arms_cover_repr_enum(arms, ctx, scrutinee_enum.as_deref());
+            rewrite_repr_enum_expr(scrutinee, ctx, shadowed, var_enums);
             for arm in arms.iter_mut() {
                 let mut arm_shadowed = shadowed.clone();
+                let mut arm_var_enums = var_enums.clone();
                 for p in &mut arm.patterns {
                     if !has_payload_arm {
-                        rewrite_repr_enum_pat(p, ctx);
+                        rewrite_repr_enum_pat(p, ctx, scrutinee_enum.as_deref());
                     } else {
                         // Top-level match is on a payload-bearing enum (e.g. Option/Result);
                         // only rewrite nested patterns inside payload bindings if qualified.
                         match p {
                             Pattern::VariantMulti { patterns, .. } => {
                                 for sp in patterns {
-                                    rewrite_repr_enum_pat(sp, ctx);
+                                    rewrite_repr_enum_pat(sp, ctx, None);
                                 }
                             }
-                            Pattern::Bind { pat: inner, .. } => rewrite_repr_enum_pat(inner, ctx),
+                            Pattern::Bind { pat: inner, .. } => {
+                                rewrite_repr_enum_pat(inner, ctx, None)
+                            }
                             _ => {}
                         }
                     }
-                    collect_repr_pat_bindings(p, &mut arm_shadowed);
+                    let mut pat_bindings = std::collections::BTreeSet::new();
+                    collect_repr_pat_bindings(p, &mut pat_bindings);
+                    for bn in pat_bindings {
+                        arm_var_enums.remove(&bn);
+                        arm_shadowed.insert(bn);
+                    }
                 }
                 if let Some(g) = &mut arm.guard {
-                    rewrite_repr_enum_expr(g, ctx, &arm_shadowed);
+                    rewrite_repr_enum_expr(g, ctx, &arm_shadowed, &arm_var_enums);
                 }
-                rewrite_repr_enum_expr(&mut arm.body, ctx, &arm_shadowed);
+                rewrite_repr_enum_expr(&mut arm.body, ctx, &arm_shadowed, &arm_var_enums);
             }
             if exhaustive_enum
                 && let Some(last) = arms.last_mut()
@@ -863,16 +1055,21 @@ fn rewrite_repr_enum_expr(
             then_block,
             else_branch,
         } => {
-            rewrite_repr_enum_expr(cond, ctx, shadowed);
+            rewrite_repr_enum_expr(cond, ctx, shadowed, var_enums);
             let mut sh = shadowed.clone();
-            rewrite_repr_enum_block(then_block, ctx, &mut sh);
+            let mut ve = var_enums.clone();
+            rewrite_repr_enum_block(then_block, ctx, &mut sh, &mut ve);
             if let Some(eb) = else_branch {
-                rewrite_repr_enum_expr(eb, ctx, shadowed);
+                rewrite_repr_enum_expr(eb, ctx, shadowed, var_enums);
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
+        ExprKind::Block(b)
+        | ExprKind::Unsafe(b)
+        | ExprKind::Wrapping(b)
+        | ExprKind::Comptime(b) => {
             let mut sh = shadowed.clone();
-            rewrite_repr_enum_block(b, ctx, &mut sh);
+            let mut ve = var_enums.clone();
+            rewrite_repr_enum_block(b, ctx, &mut sh, &mut ve);
         }
         ExprKind::Unary { expr: e, .. }
         | ExprKind::Cast { expr: e, .. }
@@ -882,7 +1079,7 @@ fn rewrite_repr_enum_expr(
         | ExprKind::Old(e)
         | ExprKind::TupleIndex { target: e, .. }
         | ExprKind::ArrayRepeat { value: e, .. } => {
-            rewrite_repr_enum_expr(e, ctx, shadowed);
+            rewrite_repr_enum_expr(e, ctx, shadowed, var_enums);
         }
         ExprKind::Binary { left, right, .. }
         | ExprKind::Index {
@@ -893,42 +1090,48 @@ fn rewrite_repr_enum_expr(
             start: left,
             end: right,
         } => {
-            rewrite_repr_enum_expr(left, ctx, shadowed);
-            rewrite_repr_enum_expr(right, ctx, shadowed);
+            rewrite_repr_enum_expr(left, ctx, shadowed, var_enums);
+            rewrite_repr_enum_expr(right, ctx, shadowed, var_enums);
         }
         ExprKind::Call { callee, args } => {
-            rewrite_repr_enum_expr(callee, ctx, shadowed);
+            rewrite_repr_enum_expr(callee, ctx, shadowed, var_enums);
             for a in args {
-                rewrite_repr_enum_expr(&mut a.value, ctx, shadowed);
+                rewrite_repr_enum_expr(&mut a.value, ctx, shadowed, var_enums);
             }
         }
         ExprKind::List(es) | ExprKind::Tuple(es) => {
             for e in es {
-                rewrite_repr_enum_expr(e, ctx, shadowed);
+                rewrite_repr_enum_expr(e, ctx, shadowed, var_enums);
             }
         }
         ExprKind::RecordLit { fields, .. } => {
             for (_, v) in fields {
-                rewrite_repr_enum_expr(v, ctx, shadowed);
+                rewrite_repr_enum_expr(v, ctx, shadowed, var_enums);
             }
         }
         ExprKind::RecordUpdate { base, fields, .. } => {
-            rewrite_repr_enum_expr(base, ctx, shadowed);
+            rewrite_repr_enum_expr(base, ctx, shadowed, var_enums);
             for (_, v) in fields {
-                rewrite_repr_enum_expr(v, ctx, shadowed);
+                rewrite_repr_enum_expr(v, ctx, shadowed, var_enums);
             }
         }
         ExprKind::Lambda { params, body, .. } => {
             let mut sh = shadowed.clone();
+            let mut ve = var_enums.clone();
             for p in params {
                 sh.insert(p.name.clone());
+                if let Some(en) = p.ty.as_ref().and_then(|t| type_expr_repr_enum(t, ctx)) {
+                    ve.insert(p.name.clone(), en.to_string());
+                } else {
+                    ve.remove(&p.name);
+                }
             }
-            rewrite_repr_enum_expr(body, ctx, &sh);
+            rewrite_repr_enum_expr(body, ctx, &sh, &ve);
         }
         ExprKind::Quantifier { lo, hi, body, .. } => {
-            rewrite_repr_enum_expr(lo, ctx, shadowed);
-            rewrite_repr_enum_expr(hi, ctx, shadowed);
-            rewrite_repr_enum_expr(body, ctx, shadowed);
+            rewrite_repr_enum_expr(lo, ctx, shadowed, var_enums);
+            rewrite_repr_enum_expr(hi, ctx, shadowed, var_enums);
+            rewrite_repr_enum_expr(body, ctx, shadowed, var_enums);
         }
         _ => {}
     }
