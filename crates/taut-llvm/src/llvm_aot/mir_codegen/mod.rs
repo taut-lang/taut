@@ -207,6 +207,11 @@ struct MirFnEmitter<'a, 'b, 'e> {
     is_async_poll: bool,
     sret_out: Option<(String, LlvmRecordLayout)>,
     opt_unboxed_ret: bool,
+    /// When a function has `> 1` `Return` sites and non-empty exit cleanup, emit a single shared
+    /// `%__mir_ret_epilogue:` block instead of inlining `O(returns * slots)` drops at every `ret`
+    /// (prevents quadratic IR bloat & `-O0` FastISel stack-frame overflow on `?`-heavy parsers!).
+    use_shared_ret_epilogue: bool,
+    ret_phi_edges: Vec<(String, String)>,
 }
 
 impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
@@ -1119,6 +1124,149 @@ pub fn main() Int {
                     && stdout.contains("cow_clones=0")
                     && stdout.contains("live_objects=0"),
                 "expected 0 cow_clones and 0 live_objects: status={:?}\nstdout={}\nstderr={}",
+                out.status,
+                stdout,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+
+    #[test]
+    fn def134_borrowed_projection_of_fresh_owned_and_slot_mutation_retain_zero_leaks() {
+        let src = r#"
+pub record Summary {
+    pred_cnt List[Int32]
+    tags List[Text]
+}
+
+pub enum BoxedList {
+    Empty
+    Full(List[Int32])
+}
+
+fn make_summary(n Int) Summary {
+    var xs List[Int32] = []
+    var i = 0
+    while i < n {
+        xs = push(xs, (i * 3 + 1) as Int32)
+        i += 1
+    }
+    var ts List[Text] = []
+    ts = push(ts, "alpha-" ++ int_to_text(n))
+    ts = push(ts, "beta-" ++ int_to_text(n + 1))
+    Summary { pred_cnt = xs, tags = ts }
+}
+
+// DEF-134 exact pattern (`kova/ir_utils.taut:443`): return a borrowed field projected directly
+// from a `FreshOwned` call result (no intermediate local binding).
+fn direct_field_from_temp(n Int) List[Int32] {
+    make_summary(n).pred_cnt
+}
+
+// Nested borrowed projection (`FieldLoad` -> `LoadIndex`) directly from a `FreshOwned` temp.
+fn nested_elem_from_temp(n Int) Text {
+    make_summary(n).tags[1]
+}
+
+// Cross-block branch returning a borrowed projection from a `FreshOwned` temp on each arm.
+fn branch_field_from_temp(flag Bool, n Int) List[Int32] {
+    if flag {
+        make_summary(n).pred_cnt
+    } else {
+        make_summary(n + 2).pred_cnt
+    }
+}
+
+// Cross-block spilled `FreshOwned` enum scrutinee (`__mir_own_*`) with borrowed `EnumFieldLoad`
+// projected in one block and read across a nested branch in a successor block.
+fn make_boxed(n Int) BoxedList {
+    if n <= 0 {
+        BoxedList.Empty
+    } else {
+        BoxedList.Full(make_summary(n).pred_cnt)
+    }
+}
+
+fn spilled_enum_borrowed_child(n Int, extra Bool) Int {
+    match make_boxed(n) {
+        BoxedList.Empty => 0
+        BoxedList.Full(xs) => {
+            var acc = 0
+            if extra {
+                acc = (xs[0] as Int) + len(xs)
+            } else {
+                acc = (xs[len(xs) - 1] as Int)
+            }
+            acc
+        }
+    }
+}
+
+// Borrowed projection from a local slot kept live across a mutation of that slot (`retain_on_def`),
+// including both straight-line `b.pred_cnt = push(b.pred_cnt, mutate_summary(b))` and loop-carried
+// borrow across an inner-loop slot overwrite!
+fn mutate_summary(inout s Summary) Int32 {
+    s = make_summary(2)
+    99 as Int32
+}
+
+fn borrow_across_slot_mutation() Int {
+    var b = make_summary(3)
+    b.pred_cnt = push(b.pred_cnt, mutate_summary(b))
+    let first_tag = b.tags[0]
+    var i = 0
+    var acc = 0
+    while i < 3 {
+        acc += len(first_tag)
+        b = make_summary(i + 1)
+        i += 1
+    }
+    acc + len(b.pred_cnt)
+}
+
+pub fn main() Int {
+    var total = 0
+    var k = 0
+    while k < 16 {
+        let a = direct_field_from_temp(4)
+        let b = branch_field_from_temp(k % 2 == 0, 3)
+        let t = nested_elem_from_temp(4)
+        let s = spilled_enum_borrowed_child(4, k % 2 == 0)
+        total += (a[3] as Int) + len(b) + len(t) + s
+        k += 1
+    }
+    let m = borrow_across_slot_mutation()
+    // Each iter: a[3]=10, len(b)=3 (even) or 5 (odd) -> avg 4, len("beta-5")=6,
+    // s = (1+4)=5 (even) or 10 (odd) -> even: 10+3+6+5=24, odd: 10+5+6+10=31 => 8*(24+31) = 440
+    // m: b.tags[0]="alpha-2" (len 7), 3*7=21 + len(make_summary(3).pred_cnt)=3 => 24
+    // total + m = 464
+    total + m
+}
+"#;
+        let prog = taut_syntax::parse(src).expect("parse def134 regression program");
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+        let mut opts = BuildOptions {
+            opt_level: "O2".into(),
+            ..Default::default()
+        };
+        opts.apply_verified_mir(&rep.mir);
+        let (ir, _stats) = emit_llvm_ir_with_mir_stats(&prog, &opts).expect("emit llvm ir");
+        crate::rc_verify::verify_emitted_llvm_rc_balance(&ir)
+            .expect("DEF-134 regression IR must pass static rc_verify");
+        if has_clang() {
+            let bin = std::env::temp_dir().join(format!(
+                "taut_def134_regression_{}",
+                std::process::id()
+            ));
+            let (_art, out) = compile_and_run_for_test(&prog, &bin, &opts)
+                .expect("AOT compile & run DEF-134 regression");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success()
+                    && stdout.contains("main() => 464")
+                    && stdout.contains("live_objects=0"),
+                "unexpected DEF-134 AOT output: status={:?}\nstdout={}\nstderr={}",
                 out.status,
                 stdout,
                 String::from_utf8_lossy(&out.stderr)

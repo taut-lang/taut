@@ -1370,11 +1370,15 @@ fn find_rmw_move_out_loads(
                 };
                 // Zero-Hole-Observation safety: no instruction in `(i_load + 1..i_wb)` (except the
                 // writeback's own `LoadLocal(root_local)` at `i_wb_root` and `i_call` itself) may
-                // observe, alias, or mutate `root_local`!
+                // observe, alias, or mutate `root_local` (or reuse `target` loaded at `i_root`)!
                 let mut safe = true;
                 for k in (i_load + 1)..i_wb {
                     if k == i_wb_root || k == i_call {
                         continue;
+                    }
+                    if taut_mir::verify::inst_uses(&bb.insts[k]).contains(target) {
+                        safe = false;
+                        break;
                     }
                     match &bb.insts[k] {
                         MirInst::LoadLocal { name, .. }

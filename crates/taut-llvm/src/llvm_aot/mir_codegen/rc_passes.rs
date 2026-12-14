@@ -1,5 +1,6 @@
 //! Secondary Perceus RC Passes: Stack-Pinned POD Promotion, Immortal-Only Slot Downgrade,
-//! Zero-COW Slot Move-Outs, and Cross-Block Spilled Frontier Drops.
+//! Borrow-Across-Mutation Promotion (`retain_on_def`), Zero-COW Slot Move-Outs, and
+//! Cross-Block Spilled Frontier Drops.
 
 use super::super::*;
 use super::opt_passes::MirOptPlan;
@@ -7,6 +8,340 @@ use super::rc::{ConsumeSite, SlotOwnership, ValOwnership, is_consuming_first_arg
 use super::types::{ListFlatKind, MirFnTypeTable, MirValKind};
 use std::collections::{BTreeMap, BTreeSet};
 use taut_mir::{MirFunction, MirInst, MirTerminator, MirVal};
+
+/// Returns `Some((dst, parent))` if `inst` produces an SSA value `dst` whose lifetime borrows
+/// from `parent` (either an RC `Borrowed` projection/copy OR a raw pointer / fused flat-POD view
+/// pointing directly into `parent`'s heap buffer).
+pub(super) fn borrowed_projection_source(
+    inst: &MirInst,
+    opt: &MirOptPlan,
+    val_ownership: &BTreeMap<MirVal, ValOwnership>,
+) -> Option<(MirVal, MirVal)> {
+    match inst {
+        MirInst::FieldLoad { dst, target, .. }
+        | MirInst::TupleLoad { dst, target, .. }
+        | MirInst::EnumFieldLoad { dst, target, .. }
+            if val_ownership.get(dst) == Some(&ValOwnership::Borrowed) =>
+        {
+            Some((*dst, *target))
+        }
+        MirInst::LoadIndex { dst, target, .. }
+            if val_ownership.get(dst) == Some(&ValOwnership::Borrowed)
+                || opt.fused_pod_loads.contains_key(dst) =>
+        {
+            Some((*dst, *target))
+        }
+        MirInst::UnaryOp {
+            dst, op, operand, ..
+        } if op == "Copy" && val_ownership.get(dst) == Some(&ValOwnership::Borrowed) => {
+            Some((*dst, *operand))
+        }
+        MirInst::Call {
+            dst, callee, args, ..
+        } if !args.is_empty() => match callee.as_str() {
+            "__closure_get" if val_ownership.get(dst) == Some(&ValOwnership::Borrowed) => {
+                Some((*dst, args[0]))
+            }
+            "__mir_bytes_data_ptr"
+            | "__mir_text_cstr_ptr"
+            | "__mir_list_data_ptr"
+            | "bytes_data_ptr"
+            | "text_cstr_ptr"
+            | "list_data_ptr"
+            | "ptr_of"
+            | "mut_ptr_of"
+            | "__ptr_of"
+            | "__mut_ptr_of"
+            | "Ptr.of"
+            | "MutPtr.of"
+            | "__ptr_add" => Some((*dst, args[0])),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Builds a map `parent -> [direct borrowed children]` across all reachable blocks.
+pub(super) fn build_borrowed_children_map(
+    mfn: &MirFunction,
+    reachable: &[usize],
+    opt: &MirOptPlan,
+    val_ownership: &BTreeMap<MirVal, ValOwnership>,
+) -> BTreeMap<MirVal, Vec<MirVal>> {
+    let mut borrowed_children: BTreeMap<MirVal, Vec<MirVal>> = BTreeMap::new();
+    for &bi in reachable {
+        for inst in &mfn.blocks[bi].insts {
+            if let Some((dst, src)) = borrowed_projection_source(inst, opt, val_ownership) {
+                borrowed_children.entry(src).or_default().push(dst);
+            }
+        }
+    }
+    borrowed_children
+}
+
+/// Collects `(all_effective_uses, child_only_uses)` for `root` by traversing `root` and all
+/// transitive `borrowed_children` reachable from `root`.
+pub(super) fn collect_effective_uses(
+    root: MirVal,
+    all_uses: &BTreeMap<MirVal, Vec<(u32, Option<usize>)>>,
+    borrowed_children: &BTreeMap<MirVal, Vec<MirVal>>,
+) -> (Vec<(u32, Option<usize>)>, Vec<(u32, Option<usize>)>) {
+    let mut eff = Vec::new();
+    let mut child_only = Vec::new();
+    let mut seen: BTreeSet<MirVal> = BTreeSet::new();
+    let mut work: Vec<MirVal> = vec![root];
+    while let Some(cur) = work.pop() {
+        if !seen.insert(cur) {
+            continue;
+        }
+        if let Some(us) = all_uses.get(&cur) {
+            eff.extend(us.iter().copied());
+            if cur != root {
+                child_only.extend(us.iter().copied());
+            }
+        }
+        if let Some(ch) = borrowed_children.get(&cur) {
+            work.extend(ch.iter().copied());
+        }
+    }
+    (eff, child_only)
+}
+
+/// Promotes any `Borrowed` SSA value derived from an owned/inout RC slot that remains live across
+/// a mutation of that same slot (`StoreLocal`, `StoreIndex`, `Call`/`MethodCall` inout writeback,
+/// consuming first-arg call, or `FieldStore` on a load of that slot) into `FreshOwned` (retaining
+/// `+1` right at definition so the mutation cannot free a still-live borrowed handle or raw pointer).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn promote_borrows_live_across_slot_mutation(
+    mfn: &MirFunction,
+    reachable: &[usize],
+    id_to_bb: &BTreeMap<u32, usize>,
+    types: &MirFnTypeTable,
+    opt: &MirOptPlan,
+    slot_ownership: &BTreeMap<String, SlotOwnership>,
+    val_ownership: &mut BTreeMap<MirVal, ValOwnership>,
+    val_def_pos: &BTreeMap<MirVal, (u32, Option<usize>)>,
+    all_uses: &BTreeMap<MirVal, Vec<(u32, Option<usize>)>>,
+) -> BTreeSet<MirVal> {
+    let mut derived_slot: BTreeMap<MirVal, String> = BTreeMap::new();
+    for &bi in reachable {
+        for inst in &mfn.blocks[bi].insts {
+            if let MirInst::LoadLocal { dst, name, .. } = inst
+                && slot_ownership
+                    .get(name)
+                    .is_some_and(|o| o.is_owned_rc_cell())
+                && val_ownership.get(dst) == Some(&ValOwnership::Borrowed)
+            {
+                derived_slot.insert(*dst, name.clone());
+            }
+        }
+    }
+    for _ in 0..8 {
+        let mut ch = false;
+        for &bi in reachable {
+            for inst in &mfn.blocks[bi].insts {
+                if let Some((dst, src)) = borrowed_projection_source(inst, opt, val_ownership)
+                    && !derived_slot.contains_key(&dst)
+                    && let Some(sname) = derived_slot.get(&src).cloned()
+                {
+                    derived_slot.insert(dst, sname);
+                    ch = true;
+                }
+            }
+        }
+        if !ch {
+            break;
+        }
+    }
+    if derived_slot.is_empty() {
+        return BTreeSet::new();
+    }
+
+    // Build non-RC borrowed children map (pointer borrows & fused flat-POD views) so their uses
+    // keep their RC `Borrowed` ancestor promoted across slot mutations!
+    let mut non_rc_children: BTreeMap<MirVal, Vec<MirVal>> = BTreeMap::new();
+    for &bi in reachable {
+        for inst in &mfn.blocks[bi].insts {
+            if let Some((dst, src)) = borrowed_projection_source(inst, opt, val_ownership)
+                && val_ownership.get(&dst) != Some(&ValOwnership::Borrowed)
+            {
+                non_rc_children.entry(src).or_default().push(dst);
+            }
+        }
+    }
+
+    // Collect every slot-mutating site: `slot_name -> Vec<(bb_id, inst_idx, is_call_like, skip_self_val)>`.
+    let mut mut_sites: BTreeMap<String, Vec<(u32, usize, bool, Option<MirVal>)>> = BTreeMap::new();
+    for &bi in reachable {
+        let bb = &mfn.blocks[bi];
+        let bid = bb.id.0;
+        for (ii, inst) in bb.insts.iter().enumerate() {
+            match inst {
+                MirInst::StoreLocal { name, .. } | MirInst::StoreIndex { target: name, .. } => {
+                    if slot_ownership
+                        .get(name)
+                        .is_some_and(|o| o.is_owned_rc_cell())
+                    {
+                        mut_sites
+                            .entry(name.clone())
+                            .or_default()
+                            .push((bid, ii, false, None));
+                    }
+                }
+                MirInst::FieldStore { target, .. } => {
+                    if let Some(sname) = types.load_local_names.get(target)
+                        && slot_ownership
+                            .get(sname)
+                            .is_some_and(|o| o.is_owned_rc_cell())
+                    {
+                        mut_sites
+                            .entry(sname.clone())
+                            .or_default()
+                            .push((bid, ii, false, None));
+                    }
+                }
+                MirInst::Call {
+                    dst, callee, args, ..
+                } => {
+                    if let Some(wbs) = mfn.call_inout_writebacks.get(dst) {
+                        for (_, s) in wbs {
+                            if slot_ownership
+                                .get(s)
+                                .is_some_and(|o| o.is_owned_rc_cell())
+                            {
+                                mut_sites
+                                    .entry(s.clone())
+                                    .or_default()
+                                    .push((bid, ii, true, None));
+                            }
+                        }
+                    }
+                    if is_consuming_first_arg_call(callee)
+                        && !args.is_empty()
+                        && let Some(sname) = types.load_local_names.get(&args[0])
+                        && slot_ownership
+                            .get(sname)
+                            .is_some_and(|o| o.is_owned_rc_cell())
+                    {
+                        mut_sites
+                            .entry(sname.clone())
+                            .or_default()
+                            .push((bid, ii, false, None));
+                    }
+                }
+                MirInst::MethodCall {
+                    dst,
+                    receiver,
+                    inout_slot,
+                    inout_field,
+                    ..
+                } => {
+                    if let Some(s) = inout_slot
+                        && slot_ownership
+                            .get(s)
+                            .is_some_and(|o| o.is_owned_rc_cell())
+                    {
+                        let skip_recv = if types.load_local_names.get(receiver) == Some(s) {
+                            Some(*receiver)
+                        } else {
+                            None
+                        };
+                        mut_sites
+                            .entry(s.clone())
+                            .or_default()
+                            .push((bid, ii, true, skip_recv));
+                    }
+                    if let Some((s, _)) = inout_field
+                        && slot_ownership
+                            .get(s)
+                            .is_some_and(|o| o.is_owned_rc_cell())
+                    {
+                        mut_sites
+                            .entry(s.clone())
+                            .or_default()
+                            .push((bid, ii, true, None));
+                    }
+                    if let Some(wbs) = mfn.call_inout_writebacks.get(dst) {
+                        for (_, s) in wbs {
+                            if slot_ownership
+                                .get(s)
+                                .is_some_and(|o| o.is_owned_rc_cell())
+                            {
+                                mut_sites
+                                    .entry(s.clone())
+                                    .or_default()
+                                    .push((bid, ii, true, None));
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut retain_on_def = BTreeSet::new();
+    for (&v, sname) in &derived_slot {
+        // Only RC `Borrowed` values can be retained via `@__tn_rc_inc`; non-RC pointer borrows
+        // are protected by propagating their uses up to their RC `Borrowed` ancestor below.
+        if val_ownership.get(&v) != Some(&ValOwnership::Borrowed) {
+            continue;
+        }
+        let Some(sites) = mut_sites.get(sname) else {
+            continue;
+        };
+        let Some(&(def_bb, Some(def_ii))) = val_def_pos.get(&v) else {
+            continue;
+        };
+        let (eff_uses, _) = collect_effective_uses(v, all_uses, &non_rc_children);
+        if eff_uses.is_empty() {
+            continue;
+        }
+        let mut crosses_mut = false;
+        'outer: for &(mbb, mii, is_call_like, skip_self_val) in sites {
+            if mbb == def_bb {
+                if mii <= def_ii {
+                    continue;
+                }
+                for &(ubb, uii) in &eff_uses {
+                    if ubb == def_bb {
+                        if uii.is_none_or(|u| {
+                            u > mii || (is_call_like && u == mii && skip_self_val != Some(v))
+                        }) {
+                            crosses_mut = true;
+                            break 'outer;
+                        }
+                    } else if super::rc::can_reach_avoiding(def_bb, ubb, def_bb, mfn, id_to_bb) {
+                        crosses_mut = true;
+                        break 'outer;
+                    }
+                }
+            } else if super::rc::can_reach_avoiding(def_bb, mbb, def_bb, mfn, id_to_bb) {
+                for &(ubb, uii) in &eff_uses {
+                    if ubb == mbb {
+                        if uii.is_none_or(|u| {
+                            u > mii || (is_call_like && u == mii && skip_self_val != Some(v))
+                        }) || super::rc::can_reach_avoiding(mbb, mbb, def_bb, mfn, id_to_bb)
+                        {
+                            crosses_mut = true;
+                            break 'outer;
+                        }
+                    } else if ubb != def_bb
+                        && super::rc::can_reach_avoiding(mbb, ubb, def_bb, mfn, id_to_bb)
+                    {
+                        crosses_mut = true;
+                        break 'outer;
+                    }
+                }
+            }
+        }
+        if crosses_mut {
+            retain_on_def.insert(v);
+            val_ownership.insert(v, ValOwnership::FreshOwned);
+        }
+    }
+    retain_on_def
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn compute_stack_promoted_and_immortal_slots(
@@ -261,6 +596,7 @@ pub(super) fn compute_slot_move_outs_and_frontier_drops(
     can_reach: &BTreeMap<u32, BTreeSet<u32>>,
     addr_taken_slots: &BTreeSet<String>,
     spilled_owned_slots: &BTreeMap<MirVal, String>,
+    borrowed_children: &BTreeMap<MirVal, Vec<MirVal>>,
 ) -> (
     BTreeMap<(ConsumeSite, MirVal), String>,
     BTreeMap<u32, Vec<String>>,
@@ -375,7 +711,8 @@ pub(super) fn compute_slot_move_outs_and_frontier_drops(
                     if !s_own.is_owned_rc_cell() {
                         continue;
                     }
-                    // Must be the ONLY use of `arg_v` at `(bid, ii)` and have ZERO uses after `(bid, ii)`.
+                    // Must be the ONLY use of `arg_v` at `(bid, ii)` and have ZERO uses (including
+                    // transitive borrowed children!) at or after `(bid, ii)`.
                     let uses_v = all_uses.get(&arg_v).map(Vec::as_slice).unwrap_or(&[]);
                     let same_inst_uses = uses_v
                         .iter()
@@ -384,32 +721,55 @@ pub(super) fn compute_slot_move_outs_and_frontier_drops(
                     let v_used_later = uses_v
                         .iter()
                         .any(|&(ubb, uii)| ubb != bid || uii.is_none_or(|k| k > ii));
-                    if same_inst_uses != 1 || v_used_later {
+                    let (_, arg_child_uses) =
+                        collect_effective_uses(arg_v, all_uses, borrowed_children);
+                    let child_live_at_or_after = arg_child_uses.iter().any(|&(ubb, uii)| {
+                        if ubb == bid {
+                            uii.is_none_or(|k| k >= ii)
+                        } else {
+                            super::rc::can_reach_avoiding(bid, ubb, bid, mfn, id_to_bb)
+                        }
+                    });
+                    if same_inst_uses != 1 || v_used_later || child_live_at_or_after {
                         continue;
                     }
-                    // Verify `slot_name` was NOT overwritten or dropped between `arg_v`'s LoadLocal and `ii`.
+                    // Verify `slot_name` was NOT overwritten, dropped, or inout-mutated between `arg_v`'s LoadLocal and `ii`.
                     let Some(&(def_bb, Some(def_ii))) = val_def_pos.get(&arg_v) else {
                         continue;
                     };
                     if def_bb != bid || def_ii >= ii {
                         continue;
                     }
-                    if bb.insts[def_ii + 1..ii].iter().any(|mid| {
-                        matches!(
-                            mid,
-                            MirInst::StoreLocal { name: sn, .. }
-                                | MirInst::DropLocal { name: sn }
-                                | MirInst::StoreIndex { target: sn, .. }
-                                if sn == slot_name
-                        )
+                    if bb.insts[def_ii + 1..ii].iter().any(|mid| match mid {
+                        MirInst::StoreLocal { name: sn, .. }
+                        | MirInst::DropLocal { name: sn }
+                        | MirInst::StoreIndex { target: sn, .. } => sn == slot_name,
+                        MirInst::Call { dst, .. } => mfn
+                            .call_inout_writebacks
+                            .get(dst)
+                            .is_some_and(|wbs| wbs.iter().any(|(_, s)| s == slot_name)),
+                        MirInst::MethodCall {
+                            dst,
+                            inout_slot,
+                            inout_field,
+                            ..
+                        } => {
+                            inout_slot.as_deref() == Some(slot_name.as_str())
+                                || inout_field.as_ref().is_some_and(|(s, _)| s == slot_name)
+                                || mfn
+                                    .call_inout_writebacks
+                                    .get(dst)
+                                    .is_some_and(|wbs| wbs.iter().any(|(_, s)| s == slot_name))
+                        }
+                        _ => false,
                     }) {
                         continue;
                     }
                     if moved_slots_at_inst.contains(&(bid, ii, slot_name.clone())) {
                         continue;
                     }
-                    // Verify no OTHER `LoadLocal(slot_name)` defined BEFORE `(bid, ii)` (from the same
-                    // slot value, not a reload after a later `StoreLocal`) is still live at/after `ii`.
+                    // Verify no OTHER `LoadLocal(slot_name)` (or any transitive borrowed child of it)
+                    // defined BEFORE `(bid, ii)` is still live at/after `ii`.
                     let other_load_live = loads_by_slot
                         .get(slot_name)
                         .is_some_and(|lvs| {
@@ -440,20 +800,20 @@ pub(super) fn compute_slot_move_outs_and_frontier_drops(
                                 {
                                     return false;
                                 }
-                                all_uses.get(&ov).is_some_and(|ous| {
-                                    ous.iter().any(|&(ubb, uii)| {
-                                        if ubb == bid {
-                                            uii.is_none_or(|k| k >= ii)
-                                        } else {
-                                            // If `ov` was defined in a different block `ov_bb` (e.g.
-                                            // a loop condition `while len(xs) < n`), any path that
-                                            // re-enters `ov_bb` freshly redefines `ov`.
-                                            ubb != ov_bb
-                                                && super::rc::can_reach_avoiding(
-                                                    bid, ubb, ov_bb, mfn, id_to_bb,
-                                                )
-                                        }
-                                    })
+                                let (ov_eff_uses, _) =
+                                    collect_effective_uses(ov, all_uses, borrowed_children);
+                                ov_eff_uses.iter().any(|&(ubb, uii)| {
+                                    if ubb == bid {
+                                        uii.is_none_or(|k| k >= ii)
+                                    } else {
+                                        // If `ov` was defined in a different block `ov_bb` (e.g.
+                                        // a loop condition `while len(xs) < n`), any path that
+                                        // re-enters `ov_bb` freshly redefines `ov`.
+                                        ubb != ov_bb
+                                            && super::rc::can_reach_avoiding(
+                                                bid, ubb, ov_bb, mfn, id_to_bb,
+                                            )
+                                    }
                                 })
                             })
                         });
@@ -549,10 +909,11 @@ pub(super) fn compute_slot_move_outs_and_frontier_drops(
             let Some(&(def_bb, _)) = val_def_pos.get(&v) else {
                 continue;
             };
-            let v_use_bbs: BTreeSet<u32> = all_uses
-                .get(&v)
-                .map(|us| us.iter().map(|&(ubb, _)| ubb).collect())
-                .unwrap_or_default();
+            // Include transitive borrowed descendants (FieldLoad/EnumFieldLoad/TupleLoad/LoadIndex/
+            // Copy/pointer borrows) so a cross-block spilled owner (`__mir_own_*`) is NEVER dropped
+            // at a frontier block while any borrowed child projected from it is still live!
+            let (eff_uses, _) = collect_effective_uses(v, all_uses, borrowed_children);
+            let v_use_bbs: BTreeSet<u32> = eff_uses.iter().map(|&(ubb, _)| ubb).collect();
             // Backward BFS from `v_use_bbs \ {def_bb}` stopping before `def_bb` computes exact
             // SSA live-in blocks without crossing loop backedges back into `def_bb`.
             let mut live_in: BTreeSet<u32> = BTreeSet::new();

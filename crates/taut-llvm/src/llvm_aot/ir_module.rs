@@ -338,7 +338,9 @@ fn emit_llvm_ir_units_inner(
     // `StaticLib --no-runtime` CGU object cache keys identical).
     let no_builtins_attr =
         is_freestanding || (opts.no_runtime && opts.output_kind == OutputKind::Object);
-    let has_fn_attr_group = fn_target_cpu.is_some() || no_builtins_attr;
+    let sanitize_address_attr = super::resolve_sanitize_mode()
+        .is_some_and(|m| m.split(',').any(|t| t.trim() == "address"));
+    let has_fn_attr_group = fn_target_cpu.is_some() || no_builtins_attr || sanitize_address_attr;
     for f in &sync_fns {
         if let Some(ef) = extern_fns.get(&f.name) {
             let f_rc = f
@@ -1254,7 +1256,14 @@ fn emit_llvm_ir_units_inner(
                 }
             }
         }
-        ir.push_str(&needed_helpers);
+        if sanitize_address_attr {
+            let asan_helpers = needed_helpers
+                .replace(" alwaysinline {", " alwaysinline sanitize_address {")
+                .replace(" alwaysinline nounwind", " alwaysinline sanitize_address nounwind");
+            ir.push_str(&asan_helpers);
+        } else {
+            ir.push_str(&needed_helpers);
+        }
         ir.push('\n');
 
         for (gname, text) in &acc.string_globals {
@@ -1359,6 +1368,9 @@ fn emit_llvm_ir_units_inner(
             let mut attrs = Vec::new();
             if no_builtins_attr {
                 attrs.push("\"no-builtins\"".to_string());
+            }
+            if sanitize_address_attr {
+                attrs.push("sanitize_address".to_string());
             }
             if let Some(cpu) = fn_target_cpu {
                 attrs.push(format!("\"target-cpu\"=\"{}\"", cpu));
