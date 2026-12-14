@@ -1,0 +1,609 @@
+// packages/taut-compiler/mir/lower_expr.taut
+// Expression lowering on `AstLowerer`: literals, variables, arithmetic/bitwise/comparison,
+// short-circuit `&&`/`||`, `if`/`else` merge block params, `record` literal & field access,
+// `enum` construction & `match`, direct/method/recursive calls, and `print`/`println`.
+
+import std.text
+import taut_compiler.syntax
+
+impl AstLowerer {
+    pub pure fn lower_expr(inout self, eid syntax.ExprId) Result[MirValId, Text] {
+        if !eid.is_some() {
+            return Ok(self.emit_const_unit())
+        }
+        let idx = eid.raw() - 1
+        if idx < 0 || idx >= len(self.arena.exprs) {
+            return Err("expression id out of bounds")
+        }
+        let e = self.arena.exprs[idx]
+        match e.kind {
+            syntax.ExprKind.ExInt => {
+                Ok(self.emit_const_int(AstLowerer.parse_int_literal(e.text)))
+            }
+            syntax.ExprKind.ExBool => {
+                Ok(self.emit_const_bool(e.text == "true"))
+            }
+            syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr => {
+                let sidx = self.module.intern_string(e.text)
+                let dst = self.fresh_val(MirType.text_ty())
+                var ins = MirInst.make(dst, MirOpKind.OpConstStr, MirType.text_ty())
+                ins.imm_int = sidx
+                ins.imm_str = e.text
+                self.emit_inst(ins)
+                Ok(dst)
+            }
+            syntax.ExprKind.ExIdent => {
+                self.lower_ident_expr(e.text)
+            }
+            syntax.ExprKind.ExUnary => {
+                self.lower_unary_expr(e)
+            }
+            syntax.ExprKind.ExBinary => {
+                self.lower_binary_expr(e)
+            }
+            syntax.ExprKind.ExCast => {
+                self.lower_expr(e.lhs)
+            }
+            syntax.ExprKind.ExBlock | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping => {
+                let v = match self.lower_block_stmts_val(e.stmts) {
+                    Ok(r) => r
+                    Err(err) => { return Err(err) }
+                }
+                if v.is_some() { Ok(v) } else { Ok(self.emit_const_unit()) }
+            }
+            syntax.ExprKind.ExIf => {
+                self.lower_if_expr(e)
+            }
+            syntax.ExprKind.ExMatch => {
+                self.lower_match_expr(e)
+            }
+            syntax.ExprKind.ExRecordLit => {
+                self.lower_record_lit_expr(e)
+            }
+            syntax.ExprKind.ExField => {
+                self.lower_field_expr(e)
+            }
+            syntax.ExprKind.ExCall => {
+                self.lower_call_expr(e)
+            }
+            syntax.ExprKind.ExMethodCall => {
+                self.lower_method_call_expr(e)
+            }
+            _ => {
+                Ok(self.emit_const_int(0))
+            }
+        }
+    }
+
+    pure fn lower_ident_expr(inout self, name Text) Result[MirValId, Text] {
+        let loc_i = self.find_local(name)
+        if loc_i >= 0 {
+            let lty = self.cur_fn.locals[loc_i].ty
+            let dst = self.fresh_val(lty)
+            var ld = MirInst.make(dst, MirOpKind.OpLocalLoad, lty)
+            ld.local_id = MirLocalId.from(loc_i)
+            self.emit_inst(ld)
+            return Ok(dst)
+        }
+        let cidx = self.find_const(name)
+        if cidx >= 0 {
+            return Ok(self.emit_const_int(self.consts[cidx].val))
+        }
+        // Check unqualified unit enum variant (e.g. `Red`, `None`)
+        let (ei, vi) = self.find_enum_variant("", name)
+        if ei >= 0 && vi >= 0 {
+            let ed = self.module.enums[ei]
+            let ety = MirType.enum_ty(ed.name, 2)
+            let dst = self.fresh_val(ety)
+            var ins = MirInst.make(dst, MirOpKind.OpEnumNew, ety)
+            ins.imm_int = ed.variant_tags[vi]
+            ins.imm_str = ed.name
+            self.emit_inst(ins)
+            return Ok(dst)
+        }
+        Err("undefined identifier `" ++ name ++ "` in `" ++ self.cur_fn.name ++ "`")
+    }
+
+    pure fn lower_unary_expr(inout self, e syntax.ExprNode) Result[MirValId, Text] {
+        let sub = match self.lower_expr(e.lhs) {
+            Ok(v) => v
+            Err(err) => { return Err(err) }
+        }
+        let (mop, rty) = match e.un_op {
+            syntax.UnOpKind.UnNot => (MirOpKind.OpNot, MirType.bool_ty())
+            syntax.UnOpKind.UnBitNot => (MirOpKind.OpBitNot, MirType.int64())
+            _ => (MirOpKind.OpNeg, MirType.int64())
+        }
+        let dst = self.fresh_val(rty)
+        var ins = MirInst.make(dst, mop, rty)
+        ins.a0 = sub
+        self.emit_inst(ins)
+        Ok(dst)
+    }
+
+    pure fn lower_binary_expr(inout self, e syntax.ExprNode) Result[MirValId, Text] {
+        // True short-circuit `&&` and `||` using CFG branches + merge block parameter
+        if e.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
+            return self.lower_short_circuit(e.lhs, e.rhs, true)
+        }
+        if e.bin_op.tag() == syntax.BinOpKind.BinOr.tag() {
+            return self.lower_short_circuit(e.lhs, e.rhs, false)
+        }
+        let lv = match self.lower_expr(e.lhs) {
+            Ok(v) => v
+            Err(err) => { return Err(err) }
+        }
+        let rv = match self.lower_expr(e.rhs) {
+            Ok(v) => v
+            Err(err) => { return Err(err) }
+        }
+        let (mop, rty) = match e.bin_op {
+            syntax.BinOpKind.BinAdd => (MirOpKind.OpAdd, MirType.int64())
+            syntax.BinOpKind.BinSub => (MirOpKind.OpSub, MirType.int64())
+            syntax.BinOpKind.BinMul => (MirOpKind.OpMul, MirType.int64())
+            syntax.BinOpKind.BinDiv => (MirOpKind.OpDiv, MirType.int64())
+            syntax.BinOpKind.BinRem => (MirOpKind.OpRem, MirType.int64())
+            syntax.BinOpKind.BinBitAnd => (MirOpKind.OpBitAnd, MirType.int64())
+            syntax.BinOpKind.BinBitOr => (MirOpKind.OpBitOr, MirType.int64())
+            syntax.BinOpKind.BinBitXor => (MirOpKind.OpBitXor, MirType.int64())
+            syntax.BinOpKind.BinShl => (MirOpKind.OpShl, MirType.int64())
+            syntax.BinOpKind.BinShr => (MirOpKind.OpShr, MirType.int64())
+            syntax.BinOpKind.BinEq => (MirOpKind.OpEq, MirType.bool_ty())
+            syntax.BinOpKind.BinNe => (MirOpKind.OpNe, MirType.bool_ty())
+            syntax.BinOpKind.BinLt => (MirOpKind.OpLt, MirType.bool_ty())
+            syntax.BinOpKind.BinLe => (MirOpKind.OpLe, MirType.bool_ty())
+            syntax.BinOpKind.BinGt => (MirOpKind.OpGt, MirType.bool_ty())
+            syntax.BinOpKind.BinGe => (MirOpKind.OpGe, MirType.bool_ty())
+            _ => (MirOpKind.OpAdd, MirType.int64())
+        }
+        let dst = self.fresh_val(rty)
+        var ins = MirInst.make(dst, mop, rty)
+        ins.a0 = lv
+        ins.a1 = rv
+        self.emit_inst(ins)
+        Ok(dst)
+    }
+
+    pure fn lower_short_circuit(
+        inout self,
+        lhs_e syntax.ExprId,
+        rhs_e syntax.ExprId,
+        is_and Bool
+    ) Result[MirValId, Text] {
+        let lv = match self.lower_expr(lhs_e) {
+            Ok(v) => v
+            Err(err) => { return Err(err) }
+        }
+        let rhs_bb = self.fresh_block(if is_and { "and_rhs" } else { "or_rhs" })
+        let merge_bb = self.fresh_block(if is_and { "and_merge" } else { "or_merge" })
+        let res_param = self.cur_fn.add_block_param(merge_bb, MirType.bool_ty())
+        while len(self.val_tys) <= res_param.raw() {
+            self.val_tys.push(MirType.bool_ty())
+        }
+        self.val_tys[res_param.raw()] = MirType.bool_ty()
+        let short_val = self.emit_const_bool(!is_and)
+        if is_and {
+            self.emit_term(MirTerm.branch(lv, rhs_bb, [], merge_bb, [short_val]))
+        } else {
+            self.emit_term(MirTerm.branch(lv, merge_bb, [short_val], rhs_bb, []))
+        }
+        self.cur_bb = rhs_bb
+        let rv = match self.lower_expr(rhs_e) {
+            Ok(v) => v
+            Err(err) => { return Err(err) }
+        }
+        self.emit_term(MirTerm.jump(merge_bb, [rv]))
+        self.cur_bb = merge_bb
+        Ok(res_param)
+    }
+
+    pure fn lower_if_expr(inout self, e syntax.ExprNode) Result[MirValId, Text] {
+        let cond_v = match self.lower_expr(e.cond) {
+            Ok(v) => v
+            Err(err) => { return Err(err) }
+        }
+        let then_bb = self.fresh_block("if_then")
+        let else_bb = self.fresh_block("if_else")
+        let merge_bb = self.fresh_block("if_merge")
+        self.emit_term(MirTerm.branch(cond_v, then_bb, [], else_bb, []))
+
+        self.cur_bb = then_bb
+        let then_val = match self.lower_block_stmts_val(e.stmts) {
+            Ok(v) => v
+            Err(err) => { return Err(err) }
+        }
+        let then_live = !self.cur_block_terminated()
+        let then_end_bb = self.cur_bb
+
+        self.cur_bb = else_bb
+        var else_val = MirValId.none()
+        if e.rhs.is_some() {
+            match self.lower_expr(e.rhs) {
+                Ok(v) => { else_val = v }
+                Err(err) => { return Err(err) }
+            }
+        }
+        let else_live = !self.cur_block_terminated()
+        let else_end_bb = self.cur_bb
+
+        let produces_val = then_live && else_live && then_val.is_some() && else_val.is_some()
+            && self.val_type(then_val).kind.tag() != MirTypeKind.MtUnit.tag()
+            && self.val_type(else_val).kind.tag() != MirTypeKind.MtUnit.tag()
+        if produces_val {
+            let rty = self.val_type(then_val)
+            let merged = self.cur_fn.add_block_param(merge_bb, rty)
+            while len(self.val_tys) <= merged.raw() {
+                self.val_tys.push(rty)
+            }
+            self.val_tys[merged.raw()] = rty
+            self.cur_fn.set_term(then_end_bb, MirTerm.jump(merge_bb, [then_val]))
+            self.cur_fn.set_term(else_end_bb, MirTerm.jump(merge_bb, [else_val]))
+            self.cur_bb = merge_bb
+            return Ok(merged)
+        }
+        if then_live {
+            self.cur_fn.set_term(then_end_bb, MirTerm.jump(merge_bb, []))
+        }
+        if else_live {
+            self.cur_fn.set_term(else_end_bb, MirTerm.jump(merge_bb, []))
+        }
+        self.cur_bb = merge_bb
+        if !then_live && !else_live {
+            self.emit_term(MirTerm.unreachable_term())
+        }
+        Ok(self.emit_const_unit())
+    }
+
+    pure fn lower_record_lit_expr(inout self, e syntax.ExprNode) Result[MirValId, Text] {
+        let rname = e.text
+        var vals List[MirValId] = []
+        var i = 0
+        while i < len(e.args) {
+            match self.lower_expr(e.args[i]) {
+                Ok(v) => { vals.push(v) }
+                Err(err) => { return Err(err) }
+            }
+            i = mir_inc(i)
+        }
+        let rty = self.resolve_type_name(rname)
+        let dst = self.fresh_val(rty)
+        var ins = MirInst.make(dst, MirOpKind.OpAllocRecord, rty)
+        ins.imm_str = rname
+        ins.imm_int = if len(vals) < 1 { 1 } else { len(vals) }
+        ins.args = vals
+        self.emit_inst(ins)
+        Ok(dst)
+    }
+
+    pure fn lower_field_expr(inout self, e syntax.ExprNode) Result[MirValId, Text] {
+        // Check qualified unit enum variant `Enum.Variant`
+        if e.lhs.is_some() {
+            let lidx = e.lhs.raw() - 1
+            if lidx >= 0 && lidx < len(self.arena.exprs) {
+                let ln = self.arena.exprs[lidx]
+                if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                    let (ei, vi) = self.find_enum_variant(ln.text, e.text)
+                    if ei >= 0 && vi >= 0 {
+                        let ed = self.module.enums[ei]
+                        let ety = MirType.enum_ty(ed.name, 2)
+                        let dst = self.fresh_val(ety)
+                        var ins = MirInst.make(dst, MirOpKind.OpEnumNew, ety)
+                        ins.imm_int = ed.variant_tags[vi]
+                        ins.imm_str = ed.name
+                        self.emit_inst(ins)
+                        return Ok(dst)
+                    }
+                }
+            }
+        }
+        let base_v = match self.lower_expr(e.lhs) {
+            Ok(v) => v
+            Err(err) => { return Err(err) }
+        }
+        let rty = self.val_type(base_v)
+        let foff = self.record_field_index(rty.name, e.text)
+        if foff < 0 {
+            return Err("unknown field `" ++ e.text ++ "` on type `" ++ rty.name ++ "`")
+        }
+        let fty = self.record_field_type(rty.name, foff)
+        let dst = self.fresh_val(fty)
+        var ins = MirInst.make(dst, MirOpKind.OpFieldGet, fty)
+        ins.a0 = base_v
+        ins.imm_int = foff
+        ins.imm_str = e.text
+        self.emit_inst(ins)
+        Ok(dst)
+    }
+
+    pure fn lower_call_expr(inout self, e syntax.ExprNode) Result[MirValId, Text] {
+        if !e.lhs.is_some() {
+            return Err("call missing callee")
+        }
+        let lidx = e.lhs.raw() - 1
+        if lidx < 0 || lidx >= len(self.arena.exprs) {
+            return Err("call callee out of bounds")
+        }
+        let callee_node = self.arena.exprs[lidx]
+        var arg_vals List[MirValId] = []
+        var i = 0
+        while i < len(e.args) {
+            match self.lower_expr(e.args[i]) {
+                Ok(v) => { arg_vals.push(v) }
+                Err(err) => { return Err(err) }
+            }
+            i = mir_inc(i)
+        }
+        if callee_node.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            let cname = callee_node.text
+            if cname == "print" || cname == "println" {
+                if len(arg_vals) > 0 {
+                    let av = arg_vals[0]
+                    let aty = self.val_type(av)
+                    let op = if aty.kind.tag() == MirTypeKind.MtText.tag() { MirOpKind.OpPrintStr } else { MirOpKind.OpPrintInt }
+                    var pins = MirInst.make(MirValId.none(), op, MirType.unit())
+                    pins.a0 = av
+                    pins.imm_int = if cname == "println" { 1 } else { 0 }
+                    self.emit_inst(pins)
+                }
+                return Ok(self.emit_const_unit())
+            }
+            // Check payload enum constructor: `Some(x)`
+            let (ei, vi) = self.find_enum_variant("", cname)
+            if ei >= 0 && vi >= 0 {
+                let ed = self.module.enums[ei]
+                let ety = MirType.enum_ty(ed.name, 2)
+                let dst = self.fresh_val(ety)
+                var eins = MirInst.make(dst, MirOpKind.OpEnumNew, ety)
+                eins.imm_int = ed.variant_tags[vi]
+                eins.imm_str = ed.name
+                eins.args = arg_vals
+                self.emit_inst(eins)
+                return Ok(dst)
+            }
+            return self.emit_direct_call(cname, arg_vals)
+        }
+        Err("unsupported indirect callee expression in MIR lowerer")
+    }
+
+    pure fn lower_method_call_expr(inout self, e syntax.ExprNode) Result[MirValId, Text] {
+        var arg_vals List[MirValId] = []
+        var i = 0
+        while i < len(e.args) {
+            match self.lower_expr(e.args[i]) {
+                Ok(v) => { arg_vals.push(v) }
+                Err(err) => { return Err(err) }
+            }
+            i = mir_inc(i)
+        }
+        if e.lhs.is_some() {
+            let lidx = e.lhs.raw() - 1
+            if lidx >= 0 && lidx < len(self.arena.exprs) {
+                let ln = self.arena.exprs[lidx]
+                if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                    // Qualified payload enum constructor: `Maybe.Some(42)`
+                    let (ei, vi) = self.find_enum_variant(ln.text, e.text)
+                    if ei >= 0 && vi >= 0 {
+                        let ed = self.module.enums[ei]
+                        let ety = MirType.enum_ty(ed.name, 2)
+                        let dst = self.fresh_val(ety)
+                        var eins = MirInst.make(dst, MirOpKind.OpEnumNew, ety)
+                        eins.imm_int = ed.variant_tags[vi]
+                        eins.imm_str = ed.name
+                        eins.args = arg_vals
+                        self.emit_inst(eins)
+                        return Ok(dst)
+                    }
+                    // Associated static method: `Point.new(...)`
+                    let static_name = ln.text ++ "__" ++ e.text
+                    if self.module.find_func(static_name) >= 0 {
+                        return self.emit_direct_call(static_name, arg_vals)
+                    }
+                }
+            }
+        }
+        // Instance method: `obj.method(args)` -> `Type__method(obj, args...)`
+        let recv = match self.lower_expr(e.lhs) {
+            Ok(v) => v
+            Err(err) => { return Err(err) }
+        }
+        let rty = self.val_type(recv)
+        let mname = rty.name ++ "__" ++ e.text
+        var full_args List[MirValId] = [recv]
+        var ai = 0
+        while ai < len(arg_vals) {
+            full_args.push(arg_vals[ai])
+            ai = mir_inc(ai)
+        }
+        self.emit_direct_call(mname, full_args)
+    }
+
+    pure fn emit_direct_call(inout self, fname Text, arg_vals List[MirValId]) Result[MirValId, Text] {
+        let fidx = self.module.find_func(fname)
+        if fidx < 0 {
+            return Err("call to unknown function `" ++ fname ++ "`")
+        }
+        let rty = self.module.funcs[fidx].ret_ty
+        let dst = if rty.kind.tag() == MirTypeKind.MtUnit.tag() { MirValId.none() } else { self.fresh_val(rty) }
+        var ins = MirInst.make(dst, MirOpKind.OpCall, rty)
+        ins.imm_str = fname
+        ins.imm_int = fidx
+        ins.args = arg_vals
+        self.emit_inst(ins)
+        if dst.is_some() { Ok(dst) } else { Ok(self.emit_const_unit()) }
+    }
+
+    pure fn lower_match_expr(inout self, e syntax.ExprNode) Result[MirValId, Text] {
+        let scrut = match self.lower_expr(e.lhs) {
+            Ok(v) => v
+            Err(err) => { return Err(err) }
+        }
+        let sty = self.val_type(scrut)
+        let is_enum = sty.kind.tag() == MirTypeKind.MtEnum.tag()
+        var tag_val = scrut
+        if is_enum {
+            tag_val = self.fresh_val(MirType.int64())
+            var ti = MirInst.make(tag_val, MirOpKind.OpEnumTag, MirType.int64())
+            ti.a0 = scrut
+            self.emit_inst(ti)
+        }
+        let merge_bb = self.fresh_block("match_merge")
+        let res_slot = self.cur_fn.add_local("__match_res_" ++ text.from_int(merge_bb.raw()), MirType.int64(), true)
+        var any_val = false
+        var res_ty = MirType.int64()
+        var ai = 0
+        while ai < len(e.arms) {
+            let arm = e.arms[ai]
+            let body_bb = self.fresh_block("match_arm")
+            let next_bb = self.fresh_block("match_next")
+            let (cond_v, bind_name, bind_payload) = self.lower_match_pattern_test(arm.pat, sty, scrut, tag_val, is_enum)
+            self.emit_term(MirTerm.branch(cond_v, body_bb, [], next_bb, []))
+            self.cur_bb = body_bb
+            if !bind_name.is_empty() {
+                var bval = scrut
+                if bind_payload {
+                    bval = self.fresh_val(MirType.int64())
+                    var pl = MirInst.make(bval, MirOpKind.OpEnumPayload, MirType.int64())
+                    pl.a0 = scrut
+                    pl.imm_int = 0
+                    self.emit_inst(pl)
+                }
+                let blid = self.cur_fn.add_local(bind_name, self.val_type(bval), false)
+                var bst = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, self.val_type(bval))
+                bst.local_id = blid
+                bst.a0 = bval
+                self.emit_inst(bst)
+            }
+            if arm.guard.is_some() {
+                let gv = match self.lower_expr(arm.guard) {
+                    Ok(v) => v
+                    Err(err) => { return Err(err) }
+                }
+                let gpass_bb = self.fresh_block("match_guard_ok")
+                self.emit_term(MirTerm.branch(gv, gpass_bb, [], next_bb, []))
+                self.cur_bb = gpass_bb
+            }
+            let av = match self.lower_expr(arm.body) {
+                Ok(v) => v
+                Err(err) => { return Err(err) }
+            }
+            if !self.cur_block_terminated() {
+                if av.is_some() && self.val_type(av).kind.tag() != MirTypeKind.MtUnit.tag() {
+                    any_val = true
+                    res_ty = self.val_type(av)
+                    var rs = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, res_ty)
+                    rs.local_id = res_slot
+                    rs.a0 = av
+                    self.emit_inst(rs)
+                }
+                self.emit_term(MirTerm.jump(merge_bb, []))
+            }
+            self.cur_bb = next_bb
+            ai = mir_inc(ai)
+        }
+        // Fallthrough default
+        self.emit_term(MirTerm.jump(merge_bb, []))
+        self.cur_bb = merge_bb
+        if any_val {
+            let out_v = self.fresh_val(res_ty)
+            var rld = MirInst.make(out_v, MirOpKind.OpLocalLoad, res_ty)
+            rld.local_id = res_slot
+            self.emit_inst(rld)
+            Ok(out_v)
+        } else {
+            Ok(self.emit_const_unit())
+        }
+    }
+
+    pure fn lower_match_pattern_test(
+        inout self,
+        pid syntax.PatId,
+        sty MirType,
+        scrut MirValId,
+        tag_val MirValId,
+        is_enum Bool
+    ) (MirValId, Text, Bool) {
+        if !pid.is_some() {
+            return (self.emit_const_bool(true), "", false)
+        }
+        let idx = pid.raw() - 1
+        if idx < 0 || idx >= len(self.arena.pats) {
+            return (self.emit_const_bool(true), "", false)
+        }
+        let p = self.arena.pats[idx]
+        match p.kind {
+            syntax.PatKind.PatWild => (self.emit_const_bool(true), "", false)
+            syntax.PatKind.PatIdent => (self.emit_const_bool(true), p.name, false)
+            syntax.PatKind.PatInt => {
+                var iv = 0
+                if p.bound_lo.is_some() {
+                    let bidx = p.bound_lo.raw() - 1
+                    if bidx >= 0 && bidx < len(self.arena.exprs) {
+                        iv = AstLowerer.parse_int_literal(self.arena.exprs[bidx].text)
+                    }
+                } else {
+                    iv = AstLowerer.parse_int_literal(p.name)
+                }
+                let cv = self.emit_const_int(iv)
+                let eq = self.fresh_val(MirType.bool_ty())
+                var ins = MirInst.make(eq, MirOpKind.OpEq, MirType.bool_ty())
+                ins.a0 = scrut
+                ins.a1 = cv
+                self.emit_inst(ins)
+                (eq, "", false)
+            }
+            syntax.PatKind.PatBool => {
+                let cv = self.emit_const_bool(p.name == "true")
+                let eq = self.fresh_val(MirType.bool_ty())
+                var ins = MirInst.make(eq, MirOpKind.OpEq, MirType.bool_ty())
+                ins.a0 = scrut
+                ins.a1 = cv
+                self.emit_inst(ins)
+                (eq, "", false)
+            }
+            syntax.PatKind.PatVariant => {
+                // Split optional `Enum.Var` -> variant name
+                var vname = p.name
+                var dot = -1
+                var di = 0
+                while di < vname.len() {
+                    if vname.byte_at(di) == b'.' {
+                        dot = di
+                        break
+                    }
+                    di = mir_inc(di)
+                }
+                if dot >= 0 && mir_inc(dot) < vname.len() {
+                    vname = vname[mir_inc(dot)..vname.len()]
+                }
+                let (ei, vi) = self.find_enum_variant(if is_enum { sty.name } else { "" }, vname)
+                var tag_num = 0
+                if ei >= 0 && vi >= 0 {
+                    tag_num = self.module.enums[ei].variant_tags[vi]
+                }
+                let tv = self.emit_const_int(tag_num)
+                let eq = self.fresh_val(MirType.bool_ty())
+                var ins = MirInst.make(eq, MirOpKind.OpEq, MirType.bool_ty())
+                ins.a0 = tag_val
+                ins.a1 = tv
+                self.emit_inst(ins)
+                var bname = ""
+                var has_p = false
+                if len(p.sub_pats) > 0 {
+                    let sp0 = p.sub_pats[0]
+                    if sp0.is_some() {
+                        let spidx = sp0.raw() - 1
+                        if spidx >= 0 && spidx < len(self.arena.pats) {
+                            let spn = self.arena.pats[spidx]
+                            if spn.kind.tag() == syntax.PatKind.PatIdent.tag() {
+                                bname = spn.name
+                                has_p = true
+                            }
+                        }
+                    }
+                }
+                (eq, bname, has_p)
+            }
+            _ => (self.emit_const_bool(true), "", false)
+        }
+    }
+}

@@ -1,0 +1,565 @@
+// packages/taut-compiler/mir/kbc_buf.taut
+// Low-level `.kbc` v1 binary function buffer, wire constants, pinned binary-encoding kernels,
+// flat-POD instruction serializer, and built-in `__taut_print_int` decimal printer helper.
+
+import std.verify
+
+pub const KBC_MAGIC_VAL     Int = 0x0043424B
+pub const KBC_VERSION_VAL   Int = 1
+pub const KBC_FLAG_EXT_META Int = 1
+
+pub const K_TY_VOID Int = 0
+pub const K_TY_I1   Int = 1
+pub const K_TY_I32  Int = 4
+pub const K_TY_I64  Int = 5
+pub const K_TY_PTR  Int = 10
+
+pub const K_CC_C          Int = 1
+pub const K_FLAG_NONE     Int = 0
+pub const K_FLAG_NOESCAPE Int = 64
+
+pub const K_OP_PARAM      Int = 1
+pub const K_OP_CONST_INT  Int = 2
+pub const K_OP_ADD        Int = 10
+pub const K_OP_SUB        Int = 11
+pub const K_OP_MUL        Int = 12
+pub const K_OP_SDIV       Int = 13
+pub const K_OP_SREM       Int = 15
+pub const K_OP_NEG        Int = 17
+pub const K_OP_AND        Int = 20
+pub const K_OP_OR         Int = 21
+pub const K_OP_XOR        Int = 22
+pub const K_OP_SHL        Int = 23
+pub const K_OP_ASHR       Int = 25
+pub const K_OP_ICMP       Int = 30
+pub const K_OP_ZEXT       Int = 35
+pub const K_OP_TRUNC      Int = 37
+pub const K_OP_STACK_SLOT Int = 40
+pub const K_OP_PTR_ADD    Int = 41
+pub const K_OP_LOAD       Int = 42
+pub const K_OP_STORE      Int = 43
+pub const K_OP_SYM_ADDR   Int = 45
+pub const K_OP_CALL       Int = 50
+pub const K_OP_JMP        Int = 60
+pub const K_OP_BR         Int = 61
+pub const K_OP_RET        Int = 64
+pub const K_OP_UNREACH    Int = 66
+
+pub const K_ICMP_EQ  Int = 0
+pub const K_ICMP_NE  Int = 1
+pub const K_ICMP_SLT Int = 2
+pub const K_ICMP_SLE Int = 3
+pub const K_ICMP_SGT Int = 4
+pub const K_ICMP_SGE Int = 5
+
+pub const MK_RAW       Int = 0
+pub const MK_A0_VID    Int = 1
+pub const MK_A0_A1_VID Int = 2
+pub const MK_POOL      Int = 3
+pub const MK_JMP       Int = 5
+pub const MK_BR        Int = 6
+
+/// Pinned kernel: packs `(lo, hi)` 16-bit header/instruction words into an exact 32-bit word.
+@verify.pin("proofs/lean4/MirMetatheory.lean#thm_kbc_pack_u16_roundtrip")
+pub pure fn kbc_pack_u16_pair(lo Int, hi Int) Int
+    requires lo >= 0 && lo <= 65535 && hi >= 0 && hi <= 65535
+    ensures result == lo + hi * 65536 && result >= 0
+{
+    lo + hi * 65536
+}
+
+/// Pinned kernel: minimum valid `.kbc` v1 binary module envelope size for `fn_count` functions.
+@verify.pin("proofs/lean4/MirMetatheory.lean#thm_kbc_header_min_bytes_sound")
+pub pure fn kbc_header_min_bytes(fn_count Int) Int
+    requires fn_count >= 0 && fn_count <= 1048576
+    ensures result == 20 + fn_count * 4 && result >= 20
+{
+    20 + fn_count * 4
+}
+
+/// Pinned kernel: identifies KBC v1 basic-block terminator opcodes (`jmp`, `br`, `switch`, `tailcall`, `ret`, `trap`, `unreachable`).
+@verify.pin("proofs/lean4/MirMetatheory.lean#thm_kbc_is_terminator_op_sound")
+pub pure fn kbc_is_terminator_op(op Int) Bool
+    ensures result == (op == 60 || op == 61 || op == 62 || op == 63 || op == 64 || op == 65 || op == 66)
+{
+    op == 60 || op == 61 || op == 62 || op == 63 || op == 64 || op == 65 || op == 66
+}
+
+pub record KbcHeaderInfo {
+    pub version  Int
+    pub flags    Int
+    pub fn_count Int
+}
+
+record KbcInst {
+    vid   Int32
+    op    Int32
+    flags Int32
+    ty    Int32
+    extra Int32
+    a0    Int32
+    a1    Int32
+    mode  Int32
+}
+
+record KbcBrDesc {
+    tbb    Int32
+    tstart Int32
+    tcnt   Int32
+    fbb    Int32
+    fstart Int32
+    fcnt   Int32
+}
+
+record KbcFnBuf {
+    name           Text
+    is_extern      Bool
+    param_tys      List[Int]
+    ret_tys        List[Int]
+    consts         List[UInt64]
+    pool_vids      List[Int32]
+    br_descs       List[KbcBrDesc]
+    blk_param_tys  List[List[Int]]
+    blk_param_vids List[List[Int]]
+    blk_insts      List[List[KbcInst]]
+    blk_sealed     List[Bool]
+    cur_bb         KirBlockId
+    next_vid       KirValId
+}
+
+impl KbcFnBuf {
+    pure fn new_defined(name Text, param_tys List[Int], ret_tys List[Int]) KbcFnBuf {
+        var b = KbcFnBuf {
+            name = name
+            is_extern = false
+            param_tys = param_tys
+            ret_tys = ret_tys
+            consts = []
+            pool_vids = []
+            br_descs = []
+            blk_param_tys = [[]]
+            blk_param_vids = [[]]
+            blk_insts = [[]]
+            blk_sealed = [false]
+            cur_bb = KirBlockId.entry()
+            next_vid = KirValId.zero()
+        }
+        var pi = 0
+        while pi < len(param_tys) {
+            let vid = b.next_vid.raw()
+            b.next_vid = KirValId.from(mir_inc(vid))
+            b.blk_param_tys[0].push(param_tys[pi])
+            b.blk_param_vids[0].push(vid)
+            pi = mir_inc(pi)
+        }
+        b
+    }
+
+    pure fn new_extern(name Text, param_tys List[Int], ret_tys List[Int]) KbcFnBuf {
+        KbcFnBuf {
+            name = name
+            is_extern = true
+            param_tys = param_tys
+            ret_tys = ret_tys
+            consts = []
+            pool_vids = []
+            br_descs = []
+            blk_param_tys = []
+            blk_param_vids = []
+            blk_insts = []
+            blk_sealed = []
+            cur_bb = KirBlockId.entry()
+            next_vid = KirValId.zero()
+        }
+    }
+
+    pure fn alloc_bb(inout self) Int {
+        let bid = len(self.blk_insts)
+        self.blk_param_tys.push([])
+        self.blk_param_vids.push([])
+        self.blk_insts.push([])
+        self.blk_sealed.push(false)
+        bid
+    }
+
+    pure fn add_bb_param(inout self, bid Int, ty Int) Int {
+        let vid = self.next_vid.raw()
+        self.next_vid = KirValId.from(mir_inc(vid))
+        if bid >= 0 && bid < len(self.blk_param_tys) {
+            self.blk_param_tys[bid].push(ty)
+            self.blk_param_vids[bid].push(vid)
+        }
+        vid
+    }
+
+    pure fn switch_to(inout self, bid Int) {
+        if bid >= 0 && bid < len(self.blk_insts) {
+            self.cur_bb = KirBlockId.from(bid)
+        }
+    }
+
+    pure fn push_pool(inout self, vids List[Int]) Int {
+        let st = len(self.pool_vids)
+        var i = 0
+        while i < len(vids) {
+            self.pool_vids.push(vids[i] as Int32)
+            i = mir_inc(i)
+        }
+        st
+    }
+
+    pure fn emit(inout self, op Int, flags Int, ty Int, extra Int, a0 Int, a1 Int, mk Int) Int {
+        let vid = self.next_vid.raw()
+        self.next_vid = KirValId.from(mir_inc(vid))
+        let bb = self.cur_bb.raw()
+        if bb >= 0 && bb < len(self.blk_insts) {
+            self.blk_insts[bb].push(KbcInst {
+                    vid = vid as Int32
+                    op = op as Int32
+                    flags = flags as Int32
+                    ty = ty as Int32
+                    extra = extra as Int32
+                    a0 = a0 as Int32
+                    a1 = a1 as Int32
+                    mode = mk as Int32
+            })
+            if kbc_is_terminator_op(op) && bb < len(self.blk_sealed) {
+                self.blk_sealed[bb] = true
+            }
+        }
+        vid
+    }
+
+    pure fn const_int(inout self, ty Int, v Int) Int {
+        let ci = len(self.consts)
+        self.consts.push(v as UInt64)
+        self.emit(K_OP_CONST_INT, K_FLAG_NONE, ty, 0, ci, 0, MK_RAW)
+    }
+
+    pure fn emit_jmp(inout self, tbb Int, args List[Int]) {
+        let st = self.push_pool(args)
+        discard self.emit(K_OP_JMP, K_FLAG_NONE, K_TY_VOID, tbb, st, len(args), MK_JMP)
+    }
+
+    pure fn emit_br(inout self, cond Int, tbb Int, targs List[Int], fbb Int, fargs List[Int]) {
+        let ts = self.push_pool(targs)
+        let fs = self.push_pool(fargs)
+        let di = len(self.br_descs)
+        self.br_descs.push(KbcBrDesc {
+                tbb = tbb as Int32
+                tstart = ts as Int32
+                tcnt = len(targs) as Int32
+                fbb = fbb as Int32
+                fstart = fs as Int32
+                fcnt = len(fargs) as Int32
+        })
+        discard self.emit(K_OP_BR, K_FLAG_NONE, K_TY_VOID, 0, cond, di, MK_BR)
+    }
+
+    pure fn emit_ret(inout self, vals List[Int]) {
+        let st = self.push_pool(vals)
+        discard self.emit(K_OP_RET, K_FLAG_NONE, K_TY_VOID, 0, st, len(vals), MK_POOL)
+    }
+
+    pure fn emit_call(inout self, callee_idx Int, ret_ty Int, args List[Int]) Int {
+        let st = self.push_pool(args)
+        self.emit(K_OP_CALL, K_FLAG_NONE, ret_ty, callee_idx, st, len(args), MK_POOL)
+    }
+}
+
+pure fn kbc_type_of_mir(ty MirType) Int {
+    match ty.kind {
+        MirTypeKind.MtUnit => K_TY_VOID
+        MirTypeKind.MtBool => K_TY_I1
+        MirTypeKind.MtInt32 => K_TY_I32
+        MirTypeKind.MtPtr | MirTypeKind.MtRecord | MirTypeKind.MtEnum | MirTypeKind.MtText | MirTypeKind.MtList => K_TY_PTR
+        _ => K_TY_I64
+    }
+}
+
+pure fn kbc_push_u16_le(inout buf Bytes, v Int) {
+    buf.push((v & 255) as UInt8)
+    buf.push(((v >> 8) & 255) as UInt8)
+}
+
+pure fn kbc_push_u32_le(inout buf Bytes, v Int) {
+    buf.push((v & 255) as UInt8)
+    buf.push(((v >> 8) & 255) as UInt8)
+    buf.push(((v >> 16) & 255) as UInt8)
+    buf.push(((v >> 24) & 255) as UInt8)
+}
+
+pure fn kbc_push_lp(inout buf Bytes, s Text) {
+    let raw = s.to_bytes()
+    kbc_push_u32_le(buf, len(raw))
+    buf.append(raw)
+}
+
+pure fn kbc_push_u64_le(inout buf Bytes, v UInt64) {
+    kbc_push_u32_le(buf, (v & 0xFFFFFFFFu64) as Int)
+    kbc_push_u32_le(buf, ((v >> 32u64) & 0xFFFFFFFFu64) as Int)
+}
+
+pure fn kbc_pack_clamped(lo Int, hi Int) Int {
+    kbc_pack_u16_pair(lo & 65535, hi & 65535)
+}
+
+pure fn kbc_map_v(vmap List[Int], v Int) Int {
+    if v >= 0 && v < len(vmap) { vmap[v] } else { 0 }
+}
+
+pure fn encode_fn_buf(inout fb KbcFnBuf) Bytes {
+    if fb.is_extern {
+        var eb = Bytes.with_capacity(64)
+        kbc_push_lp(eb, fb.name)
+        kbc_push_u32_le(eb, K_CC_C | 65536)
+        kbc_push_u32_le(eb, len(fb.param_tys))
+        var pi = 0
+        while pi < len(fb.param_tys) {
+            kbc_push_u16_le(eb, fb.param_tys[pi])
+            pi = mir_inc(pi)
+        }
+        kbc_push_u32_le(eb, len(fb.ret_tys))
+        var ri = 0
+        while ri < len(fb.ret_tys) {
+            kbc_push_u16_le(eb, fb.ret_tys[ri])
+            ri = mir_inc(ri)
+        }
+        kbc_push_u32_le(eb, 0)
+        kbc_push_u32_le(eb, 0)
+        kbc_push_u32_le(eb, 0)
+        kbc_push_u32_le(eb, 0)
+        return eb
+    }
+    let nb = len(fb.blk_insts)
+    var bi = 0
+    while bi < nb {
+        if bi < len(fb.blk_sealed) && !fb.blk_sealed[bi] {
+            fb.switch_to(bi)
+            discard fb.emit(K_OP_UNREACH, K_FLAG_NONE, K_TY_VOID, 0, 0, 0, MK_RAW)
+        }
+        bi = mir_inc(bi)
+    }
+    let vcap = mir_inc(fb.next_vid.raw())
+    var vmap = List.filled(if vcap > 0 { vcap } else { 1 }, 0)
+    var b_starts List[Int] = []
+    var b_counts List[Int] = []
+    var b_pcounts List[Int] = []
+    var flat_n = 0
+    bi = 0
+    while bi < nb {
+        b_starts.push(flat_n)
+        let pvs = fb.blk_param_vids[bi]
+        let pc = len(pvs)
+        var k = 0
+        while k < pc {
+            let pv = pvs[k]
+            if pv >= 0 && pv < len(vmap) {
+                vmap[pv] = flat_n
+            }
+            flat_n = mir_inc(flat_n)
+            k = mir_inc(k)
+        }
+        b_pcounts.push(pc)
+        let binsts = fb.blk_insts[bi]
+        let ic = len(binsts)
+        k = 0
+        while k < ic {
+            let iv = binsts[k].vid as Int
+            if iv >= 0 && iv < len(vmap) {
+                vmap[iv] = flat_n
+            }
+            flat_n = mir_inc(flat_n)
+            k = mir_inc(k)
+        }
+        let total_b = if pc <= MIR_MAX_INT - ic { pc + ic } else { pc }
+        b_counts.push(total_b)
+        bi = mir_inc(bi)
+    }
+
+    var flat_pool List[Int32] = []
+    let icap = if flat_n > 0 && flat_n <= 1000000 { flat_n * 16 } else { 16 }
+    var ibytes = Bytes.with_capacity(icap)
+    bi = 0
+    while bi < nb {
+        let ptys = fb.blk_param_tys[bi]
+        var pi = 0
+        while pi < len(ptys) {
+            kbc_push_u32_le(ibytes, kbc_pack_clamped(K_OP_PARAM, K_FLAG_NONE))
+            kbc_push_u32_le(ibytes, kbc_pack_clamped(ptys[pi], 0))
+            kbc_push_u32_le(ibytes, pi)
+            kbc_push_u32_le(ibytes, bi)
+            pi = mir_inc(pi)
+        }
+        let binsts = fb.blk_insts[bi]
+        var ii = 0
+        while ii < len(binsts) {
+            let ins = binsts[ii]
+            let op = ins.op as Int
+            let fl = ins.flags as Int
+            let ty = ins.ty as Int
+            let ex = ins.extra as Int
+            var a0 = ins.a0 as Int
+            var a1 = ins.a1 as Int
+            let mk = ins.mode as Int
+            if mk == MK_A0_VID {
+                a0 = kbc_map_v(vmap, a0)
+            } else if mk == MK_A0_A1_VID {
+                a0 = kbc_map_v(vmap, a0)
+                a1 = kbc_map_v(vmap, a1)
+            } else if mk == MK_POOL || mk == MK_JMP {
+                let ps = len(flat_pool)
+                var k = 0
+                while k < a1
+                    invariant k >= 0
+                {
+                    let pidx = if a0 >= 0 && a0 <= MIR_MAX_INT - k { a0 + k } else { -1 }
+                    if pidx >= 0 && pidx < len(fb.pool_vids) {
+                        flat_pool.push(kbc_map_v(vmap, fb.pool_vids[pidx] as Int) as Int32)
+                    }
+                    k = mir_inc(k)
+                }
+                a0 = ps
+            } else if mk == MK_BR {
+                a0 = kbc_map_v(vmap, a0)
+                if a1 >= 0 && a1 < len(fb.br_descs) {
+                    let bd = fb.br_descs[a1]
+                    let t_ps = len(flat_pool)
+                    var tk = 0
+                    let tc = bd.tcnt as Int
+                    let ts = bd.tstart as Int
+                    while tk < tc
+                        invariant tk >= 0
+                    {
+                        let pidx = if ts >= 0 && ts <= MIR_MAX_INT - tk { ts + tk } else { -1 }
+                        if pidx >= 0 && pidx < len(fb.pool_vids) {
+                            flat_pool.push(kbc_map_v(vmap, fb.pool_vids[pidx] as Int) as Int32)
+                        }
+                        tk = mir_inc(tk)
+                    }
+                    let f_ps = len(flat_pool)
+                    var fk = 0
+                    let fc = bd.fcnt as Int
+                    let fs = bd.fstart as Int
+                    while fk < fc
+                        invariant fk >= 0
+                    {
+                        let pidx = if fs >= 0 && fs <= MIR_MAX_INT - fk { fs + fk } else { -1 }
+                        if pidx >= 0 && pidx < len(fb.pool_vids) {
+                            flat_pool.push(kbc_map_v(vmap, fb.pool_vids[pidx] as Int) as Int32)
+                        }
+                        fk = mir_inc(fk)
+                    }
+                    let dp = len(flat_pool)
+                    flat_pool.push(bd.tbb)
+                    flat_pool.push(t_ps as Int32)
+                    flat_pool.push(bd.tcnt)
+                    flat_pool.push(bd.fbb)
+                    flat_pool.push(f_ps as Int32)
+                    flat_pool.push(bd.fcnt)
+                    a1 = dp
+                }
+            }
+            kbc_push_u32_le(ibytes, kbc_pack_clamped(op, fl))
+            kbc_push_u32_le(ibytes, kbc_pack_clamped(ty, ex))
+            kbc_push_u32_le(ibytes, a0)
+            kbc_push_u32_le(ibytes, a1)
+            ii = mir_inc(ii)
+        }
+        bi = mir_inc(bi)
+    }
+
+    var out = Bytes.with_capacity(256)
+    kbc_push_lp(out, fb.name)
+    kbc_push_u32_le(out, K_CC_C)
+    kbc_push_u32_le(out, len(fb.param_tys))
+    var pi = 0
+    while pi < len(fb.param_tys) {
+        kbc_push_u16_le(out, fb.param_tys[pi])
+        pi = mir_inc(pi)
+    }
+    kbc_push_u32_le(out, len(fb.ret_tys))
+    var ri = 0
+    while ri < len(fb.ret_tys) {
+        kbc_push_u16_le(out, fb.ret_tys[ri])
+        ri = mir_inc(ri)
+    }
+    kbc_push_u32_le(out, len(fb.consts))
+    var ci = 0
+    while ci < len(fb.consts) {
+        kbc_push_u64_le(out, fb.consts[ci])
+        ci = mir_inc(ci)
+    }
+    kbc_push_u32_le(out, len(flat_pool))
+    var fpi = 0
+    while fpi < len(flat_pool) {
+        kbc_push_u32_le(out, flat_pool[fpi] as Int)
+        fpi = mir_inc(fpi)
+    }
+    kbc_push_u32_le(out, nb)
+    bi = 0
+    while bi < nb {
+        kbc_push_u32_le(out, b_starts[bi])
+        kbc_push_u32_le(out, b_counts[bi])
+        kbc_push_u32_le(out, b_pcounts[bi])
+        kbc_push_u32_le(out, 0)
+        bi = mir_inc(bi)
+    }
+    kbc_push_u32_le(out, flat_n)
+    out.append(ibytes)
+    out
+}
+
+/// Builds a self-contained decimal integer printer `__taut_print_int(val: i64, nl: i64)`
+/// backed purely by non-variadic libc `putchar(i32) -> i32`.
+pure fn build_print_int_helper(putchar_idx Int, self_idx Int) KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("__taut_print_int", [K_TY_I64, K_TY_I64], [])
+    let v_in = 0
+    let v_nl = 1
+    let bb_neg = fb.alloc_bb()
+    let bb_pos = fb.alloc_bb()
+    let v_abs = fb.add_bb_param(bb_pos, K_TY_I64)
+    let bb_rec = fb.alloc_bb()
+    let bb_dig = fb.alloc_bb()
+    let bb_nl = fb.alloc_bb()
+    let bb_done = fb.alloc_bb()
+
+    let zero0 = fb.const_int(K_TY_I64, 0)
+    let is_neg = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SLT, v_in, zero0, MK_A0_A1_VID)
+    fb.emit_br(is_neg, bb_neg, [], bb_pos, [v_in])
+
+    fb.switch_to(bb_neg)
+    let dash = fb.const_int(K_TY_I32, 45)
+    discard fb.emit_call(putchar_idx, K_TY_I32, [dash])
+    let neg_v = fb.emit(K_OP_NEG, K_FLAG_NONE, K_TY_I64, 0, v_in, 0, MK_A0_VID)
+    fb.emit_jmp(bb_pos, [neg_v])
+
+    fb.switch_to(bb_pos)
+    let ten = fb.const_int(K_TY_I64, 10)
+    let ge10 = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SGE, v_abs, ten, MK_A0_A1_VID)
+    fb.emit_br(ge10, bb_rec, [], bb_dig, [])
+
+    fb.switch_to(bb_rec)
+    let q = fb.emit(K_OP_SDIV, K_FLAG_NONE, K_TY_I64, 0, v_abs, ten, MK_A0_A1_VID)
+    let z_nl = fb.const_int(K_TY_I64, 0)
+    discard fb.emit_call(self_idx, K_TY_VOID, [q, z_nl])
+    fb.emit_jmp(bb_dig, [])
+
+    fb.switch_to(bb_dig)
+    let rem = fb.emit(K_OP_SREM, K_FLAG_NONE, K_TY_I64, 0, v_abs, ten, MK_A0_A1_VID)
+    let zch = fb.const_int(K_TY_I64, 48)
+    let ch64 = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, rem, zch, MK_A0_A1_VID)
+    let ch32 = fb.emit(K_OP_TRUNC, K_FLAG_NONE, K_TY_I32, 0, ch64, 0, MK_A0_VID)
+    discard fb.emit_call(putchar_idx, K_TY_I32, [ch32])
+    let want_nl = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_NE, v_nl, zero0, MK_A0_A1_VID)
+    fb.emit_br(want_nl, bb_nl, [], bb_done, [])
+
+    fb.switch_to(bb_nl)
+    let nl32 = fb.const_int(K_TY_I32, 10)
+    discard fb.emit_call(putchar_idx, K_TY_I32, [nl32])
+    fb.emit_jmp(bb_done, [])
+
+    fb.switch_to(bb_done)
+    fb.emit_ret([])
+    fb
+}

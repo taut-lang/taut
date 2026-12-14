@@ -1,0 +1,345 @@
+// packages/taut-compiler/mir/mir_verify.taut
+// Fail-closed SSA MIR validator (`MirModule.validate_ssa`) and deterministic text printer (`MirModule.dump`).
+
+import std.text
+
+impl MirModule {
+    /// Fail-closed SSA validator checking:
+    ///   1. Single valid terminator on every basic block
+    ///   2. All CFG edge targets strictly within `[0, block_count)` (`ssa_target_valid`)
+    ///   3. Exact block-parameter arity on every jump/branch/switch edge (`ssa_block_param_arity_ok`)
+    ///   4. Def-before-use ordering for every SSA value operand (`ssa_def_before_use`)
+    ///   5. Valid local slot indices & unique value definitions
+    pub pure fn validate_ssa(self) Result[Bool, Text] {
+        var fi = 0
+        while fi < len(self.funcs) {
+            let f = self.funcs[fi]
+            if f.is_extern {
+                fi = mir_inc(fi)
+                continue
+            }
+            let nb = len(f.blocks)
+            if nb == 0 {
+                return Err("SSA error in `" ++ f.name ++ "`: non-extern function has 0 basic blocks")
+            }
+            let max_v = if f.next_val >= 0 { mir_inc(f.next_val) } else { 1 }
+            var def_pos = List.filled(max_v, -1)
+            var def_block = List.filled(max_v, -1)
+            var cursor = 0
+            var pi = 0
+            while pi < len(f.params) {
+                let pv = f.params[pi].val.raw()
+                if pv < 1 || pv >= len(def_pos) {
+                    return Err("SSA error in `" ++ f.name ++ "`: invalid param value id")
+                }
+                if def_pos[pv] >= 0 {
+                    return Err("SSA error in `" ++ f.name ++ "`: duplicate param definition")
+                }
+                def_pos[pv] = cursor
+                def_block[pv] = 0
+                cursor = mir_inc(cursor)
+                pi = mir_inc(pi)
+            }
+            // Pass 1: record all value definitions & check uniqueness
+            var bi = 0
+            while bi < nb {
+                let blk = f.blocks[bi]
+                if !blk.is_terminated() {
+                    return Err("SSA error in `" ++ f.name ++ "`: block `" ++ blk.label ++ "` missing terminator")
+                }
+                var bpi = 0
+                while bpi < len(blk.params) {
+                    let bpv = blk.params[bpi].val.raw()
+                    if bpv < 1 || bpv >= len(def_pos) {
+                        return Err("SSA error in `" ++ f.name ++ "`: invalid block param value id")
+                    }
+                    if def_pos[bpv] >= 0 {
+                        return Err("SSA error in `" ++ f.name ++ "`: duplicate block param definition")
+                    }
+                    def_pos[bpv] = cursor
+                    def_block[bpv] = bi
+                    cursor = mir_inc(cursor)
+                    bpi = mir_inc(bpi)
+                }
+                var ii = 0
+                while ii < len(blk.insts) {
+                    let ins = blk.insts[ii]
+                    if ins.dst.is_some() {
+                        let dv = ins.dst.raw()
+                        if dv >= len(def_pos) {
+                            return Err("SSA error in `" ++ f.name ++ "`: dst value id out of range")
+                        }
+                        if def_pos[dv] >= 0 {
+                            return Err("SSA error in `" ++ f.name ++ "`: duplicate SSA value definition")
+                        }
+                        def_pos[dv] = cursor
+                        def_block[dv] = bi
+                    }
+                    cursor = mir_inc(cursor)
+                    ii = mir_inc(ii)
+                }
+                bi = mir_inc(bi)
+            }
+            // Pass 2: validate def-before-use, local bounds, CFG targets & block-param arity
+            var cursor2 = len(f.params)
+            bi = 0
+            while bi < nb {
+                let blk = f.blocks[bi]
+                var bpi = 0
+                while bpi < len(blk.params) {
+                    cursor2 = mir_inc(cursor2)
+                    bpi = mir_inc(bpi)
+                }
+                var ii = 0
+                while ii < len(blk.insts) {
+                    let ins = blk.insts[ii]
+                    let use_p = cursor2
+                    if ins.a0.is_some() {
+                        let v0 = ins.a0.raw()
+                        if v0 >= len(def_pos) || def_pos[v0] < 0 {
+                            return Err("SSA error in `" ++ f.name ++ "`: undefined operand a0")
+                        }
+                        if def_block[v0] == bi && !ssa_def_before_use(def_pos[v0], use_p) {
+                            return Err("SSA error in `" ++ f.name ++ "`: use-before-def on a0")
+                        }
+                    }
+                    if ins.a1.is_some() {
+                        let v1 = ins.a1.raw()
+                        if v1 >= len(def_pos) || def_pos[v1] < 0 {
+                            return Err("SSA error in `" ++ f.name ++ "`: undefined operand a1")
+                        }
+                        if def_block[v1] == bi && !ssa_def_before_use(def_pos[v1], use_p) {
+                            return Err("SSA error in `" ++ f.name ++ "`: use-before-def on a1")
+                        }
+                    }
+                    var ai = 0
+                    while ai < len(ins.args) {
+                        let av = ins.args[ai].raw()
+                        if av < 1 || av >= len(def_pos) || def_pos[av] < 0 {
+                            return Err("SSA error in `" ++ f.name ++ "`: undefined call/aggregate arg")
+                        }
+                        if def_block[av] == bi && !ssa_def_before_use(def_pos[av], use_p) {
+                            return Err("SSA error in `" ++ f.name ++ "`: use-before-def in args")
+                        }
+                        ai = mir_inc(ai)
+                    }
+                    if ins.op.tag() == MirOpKind.OpLocalLoad.tag() || ins.op.tag() == MirOpKind.OpLocalStore.tag()
+                        || ins.op.tag() == MirOpKind.OpRcDropLocal.tag() {
+                        if ins.local_id.raw() >= len(f.locals) {
+                            return Err("SSA error in `" ++ f.name ++ "`: local index out of range")
+                        }
+                    }
+                    cursor2 = mir_inc(cursor2)
+                    ii = mir_inc(ii)
+                }
+                let tm = blk.term
+                match tm.kind {
+                    MirTermKind.TermJump => {
+                        let tb = tm.target.raw()
+                        if !ssa_target_valid(tb, nb) {
+                            return Err("SSA error in `" ++ f.name ++ "`: jump target out of range")
+                        }
+                        if !ssa_block_param_arity_ok(len(tm.args), len(f.blocks[tb].params)) {
+                            return Err("SSA error in `" ++ f.name ++ "`: jump block-param arity mismatch")
+                        }
+                        var ji = 0
+                        while ji < len(tm.args) {
+                            let av = tm.args[ji].raw()
+                            if av < 1 || av >= len(def_pos) || def_pos[av] < 0 {
+                                return Err("SSA error in `" ++ f.name ++ "`: undefined jump arg")
+                            }
+                            ji = mir_inc(ji)
+                        }
+                    }
+                    MirTermKind.TermBranch => {
+                        if !tm.cond.is_some() || tm.cond.raw() >= len(def_pos) || def_pos[tm.cond.raw()] < 0 {
+                            return Err("SSA error in `" ++ f.name ++ "`: undefined branch condition")
+                        }
+                        let tb = tm.target.raw()
+                        let eb = tm.else_target.raw()
+                        if !ssa_target_valid(tb, nb) || !ssa_target_valid(eb, nb) {
+                            return Err("SSA error in `" ++ f.name ++ "`: branch target out of range")
+                        }
+                        if !ssa_block_param_arity_ok(len(tm.args), len(f.blocks[tb].params)) {
+                            return Err("SSA error in `" ++ f.name ++ "`: branch then block-param arity mismatch")
+                        }
+                        if !ssa_block_param_arity_ok(len(tm.else_args), len(f.blocks[eb].params)) {
+                            return Err("SSA error in `" ++ f.name ++ "`: branch else block-param arity mismatch")
+                        }
+                    }
+                    MirTermKind.TermSwitch => {
+                        if !tm.cond.is_some() || tm.cond.raw() >= len(def_pos) || def_pos[tm.cond.raw()] < 0 {
+                            return Err("SSA error in `" ++ f.name ++ "`: undefined switch scrutinee")
+                        }
+                        let db = tm.target.raw()
+                        if !ssa_target_valid(db, nb) {
+                            return Err("SSA error in `" ++ f.name ++ "`: switch default target out of range")
+                        }
+                        var ci = 0
+                        while ci < len(tm.cases) {
+                            let ctb = tm.cases[ci].target.raw()
+                            if !ssa_target_valid(ctb, nb) {
+                                return Err("SSA error in `" ++ f.name ++ "`: switch case target out of range")
+                            }
+                            ci = mir_inc(ci)
+                        }
+                    }
+                    MirTermKind.TermReturn => {
+                        if tm.ret_val.is_some() {
+                            let rv = tm.ret_val.raw()
+                            if rv >= len(def_pos) || def_pos[rv] < 0 {
+                                return Err("SSA error in `" ++ f.name ++ "`: undefined return value")
+                            }
+                        }
+                    }
+                    MirTermKind.TermUnreachable => {}
+                    MirTermKind.TermUnset => {
+                        return Err("SSA error in `" ++ f.name ++ "`: unset terminator")
+                    }
+                }
+                bi = mir_inc(bi)
+            }
+            fi = mir_inc(fi)
+        }
+        Ok(true)
+    }
+
+    /// Canonical deterministic text printer for golden comparison & debugging.
+    pub pure fn dump(self) Text {
+        let b = text.TextBuilder.new()
+        b.push("mir_module ")
+        b.push_line(self.name)
+        var fi = 0
+        while fi < len(self.funcs) {
+            let f = self.funcs[fi]
+            if f.is_extern {
+                b.push("extern fn @")
+                b.push(f.name)
+                b.push_line("(...)")
+                fi = mir_inc(fi)
+                continue
+            }
+            b.push("fn @")
+            b.push(f.name)
+            b.push("(")
+            var pi = 0
+            while pi < len(f.params) {
+                if pi > 0 {
+                    b.push(", ")
+                }
+                b.push("%")
+                b.push_int(f.params[pi].val.raw())
+                b.push(": ")
+                b.push(f.params[pi].ty.name)
+                pi = mir_inc(pi)
+            }
+            b.push(") -> ")
+            b.push(f.ret_ty.name)
+            b.push_line(" {")
+            var bi = 0
+            while bi < len(f.blocks) {
+                let blk = f.blocks[bi]
+                b.push("  ")
+                b.push(blk.label)
+                if len(blk.params) > 0 {
+                    b.push("(")
+                    var bpi = 0
+                    while bpi < len(blk.params) {
+                        if bpi > 0 {
+                            b.push(", ")
+                        }
+                        b.push("%")
+                        b.push_int(blk.params[bpi].val.raw())
+                        b.push(": ")
+                        b.push(blk.params[bpi].ty.name)
+                        bpi = mir_inc(bpi)
+                    }
+                    b.push(")")
+                }
+                b.push_line(":")
+                var ii = 0
+                while ii < len(blk.insts) {
+                    let ins = blk.insts[ii]
+                    b.push("    ")
+                    if ins.dst.is_some() {
+                        b.push("%")
+                        b.push_int(ins.dst.raw())
+                        b.push(" = ")
+                    }
+                    b.push(ins.op.name())
+                    if ins.op.tag() == MirOpKind.OpConstInt.tag() || ins.op.tag() == MirOpKind.OpConstBool.tag() {
+                        b.push(" ")
+                        b.push_int(ins.imm_int)
+                    } else if ins.op.tag() == MirOpKind.OpCall.tag() {
+                        b.push(" @")
+                        b.push(ins.imm_str)
+                    } else if ins.op.tag() == MirOpKind.OpLocalLoad.tag()
+                        || ins.op.tag() == MirOpKind.OpLocalStore.tag()
+                        || ins.op.tag() == MirOpKind.OpRcDropLocal.tag() {
+                        b.push(" local#")
+                        b.push_int(ins.local_id.raw())
+                    }
+                    if ins.a0.is_some() {
+                        b.push(" %")
+                        b.push_int(ins.a0.raw())
+                    }
+                    if ins.a1.is_some() {
+                        b.push(", %")
+                        b.push_int(ins.a1.raw())
+                    }
+                    if len(ins.args) > 0 {
+                        b.push("(")
+                        var ai = 0
+                        while ai < len(ins.args) {
+                            if ai > 0 {
+                                b.push(", ")
+                            }
+                            b.push("%")
+                            b.push_int(ins.args[ai].raw())
+                            ai = mir_inc(ai)
+                        }
+                        b.push(")")
+                    }
+                    b.push("\n")
+                    ii = mir_inc(ii)
+                }
+                b.push("    ")
+                match blk.term.kind {
+                    MirTermKind.TermJump => {
+                        b.push("jmp bb")
+                        b.push_int(blk.term.target.raw())
+                    }
+                    MirTermKind.TermBranch => {
+                        b.push("br %")
+                        b.push_int(blk.term.cond.raw())
+                        b.push(", bb")
+                        b.push_int(blk.term.target.raw())
+                        b.push(", bb")
+                        b.push_int(blk.term.else_target.raw())
+                    }
+                    MirTermKind.TermSwitch => {
+                        b.push("switch %")
+                        b.push_int(blk.term.cond.raw())
+                        b.push(" default bb")
+                        b.push_int(blk.term.target.raw())
+                    }
+                    MirTermKind.TermReturn => {
+                        b.push("ret")
+                        if blk.term.ret_val.is_some() {
+                            b.push(" %")
+                            b.push_int(blk.term.ret_val.raw())
+                        }
+                    }
+                    _ => {
+                        b.push("unreachable")
+                    }
+                }
+                b.push("\n")
+                bi = mir_inc(bi)
+            }
+            b.push_line("}")
+            fi = mir_inc(fi)
+        }
+        b.finish()
+    }
+}

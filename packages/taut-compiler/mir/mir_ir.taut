@@ -1,0 +1,584 @@
+// packages/taut-compiler/mir/mir_ir.taut
+// Arena-allocated SSA MIR representation (`MirType`, `MirInst`, `MirTerm`, `MirBlock`,
+// `MirFunc`, `MirModule`), nominal @distinct IDs, @ffi.repr(UInt8) opcodes, and pinned SSA kernels.
+
+import std.ffi
+import std.text
+import std.verify
+
+pub const MIR_MAX_INT Int = 9223372036854775807
+
+/// Checked saturating non-negative increment for loop counters under `--strict-overflow`.
+pub pure fn mir_inc(i Int) Int
+    ensures result >= 0
+{
+    if i < 0 {
+        0
+    } else if i < MIR_MAX_INT {
+        i + 1
+    } else {
+        i
+    }
+}
+
+/// Pinned kernel: intra-block SSA def-before-use ordering invariant (`0 <= def_pos < use_pos`).
+@verify.pin("proofs/lean4/MirMetatheory.lean#thm_ssa_def_before_use_sound")
+pub pure fn ssa_def_before_use(def_pos Int, use_pos Int) Bool
+    ensures result == (def_pos >= 0 && def_pos < use_pos)
+{
+    def_pos >= 0 && def_pos < use_pos
+}
+
+/// Pinned kernel: CFG edge block-argument count must match target block-parameter arity.
+@verify.pin("proofs/lean4/MirMetatheory.lean#thm_ssa_block_param_arity_sound")
+pub pure fn ssa_block_param_arity_ok(arg_count Int, param_count Int) Bool
+    ensures result == (arg_count >= 0 && arg_count == param_count)
+{
+    arg_count >= 0 && arg_count == param_count
+}
+
+/// Pinned kernel: CFG target block index must stay strictly within `[0, block_count)`.
+@verify.pin("proofs/lean4/MirMetatheory.lean#thm_ssa_target_valid_sound")
+pub pure fn ssa_target_valid(target_bb Int, block_count Int) Bool
+    ensures result == (0 <= target_bb && target_bb < block_count)
+{
+    0 <= target_bb && target_bb < block_count
+}
+
+// ============================================================================
+// Nominal @distinct IDs (0 bytes runtime overhead)
+// ============================================================================
+
+@distinct
+@derive(Eq, Ord, Hash, Display)
+pub type MirFuncId = Int where self >= 0
+
+@distinct
+@derive(Eq, Ord, Hash, Display)
+pub type MirBlockId = Int where self >= 0
+
+@distinct
+@derive(Eq, Ord, Hash, Display)
+pub type MirValId = Int where self >= 0
+
+@distinct
+@derive(Eq, Ord, Hash, Display)
+pub type MirLocalId = Int where self >= 0
+
+@distinct
+@derive(Eq, Ord, Hash, Display)
+pub type KirValId = Int where self >= 0
+
+@distinct
+@derive(Eq, Ord, Hash, Display)
+pub type KirBlockId = Int where self >= 0
+
+impl MirValId {
+    pub pure fn none() MirValId {
+        MirValId.from(0)
+    }
+
+    pub pure fn is_some(self) Bool {
+        self.raw() >= 1
+    }
+}
+
+impl MirBlockId {
+    pub pure fn entry() MirBlockId {
+        MirBlockId.from(0)
+    }
+}
+
+impl MirFuncId {
+    pub pure fn zero() MirFuncId {
+        MirFuncId.from(0)
+    }
+}
+
+impl MirLocalId {
+    pub pure fn zero() MirLocalId {
+        MirLocalId.from(0)
+    }
+}
+
+impl KirValId {
+    pub pure fn zero() KirValId {
+        KirValId.from(0)
+    }
+}
+
+impl KirBlockId {
+    pub pure fn entry() KirBlockId {
+        KirBlockId.from(0)
+    }
+}
+
+// ============================================================================
+// @ffi.repr(UInt8) MIR Types, Opcodes & Terminators
+// ============================================================================
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum MirTypeKind {
+    MtUnit = 0
+    MtInt = 1
+    MtInt32 = 2
+    MtBool = 3
+    MtFloat = 4
+    MtPtr = 5
+    MtRecord = 6
+    MtEnum = 7
+    MtList = 8
+    MtText = 9
+    MtTuple = 10
+}
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum MirOpKind {
+    OpConstInt = 0
+    OpConstBool = 1
+    OpConstStr = 2
+    OpConstUnit = 3
+    OpParam = 4
+    OpBlockParam = 5
+    OpCopy = 6
+    OpAdd = 7
+    OpSub = 8
+    OpMul = 9
+    OpDiv = 10
+    OpRem = 11
+    OpBitAnd = 12
+    OpBitOr = 13
+    OpBitXor = 14
+    OpShl = 15
+    OpShr = 16
+    OpNeg = 17
+    OpNot = 18
+    OpBitNot = 19
+    OpEq = 20
+    OpNe = 21
+    OpLt = 22
+    OpLe = 23
+    OpGt = 24
+    OpGe = 25
+    OpLocalAlloc = 26
+    OpLocalLoad = 27
+    OpLocalStore = 28
+    OpAllocRecord = 29
+    OpFieldGet = 30
+    OpFieldSet = 31
+    OpEnumNew = 32
+    OpEnumTag = 33
+    OpEnumPayload = 34
+    OpCall = 35
+    OpRcInc = 36
+    OpRcDec = 37
+    OpRcDropLocal = 38
+    OpPrintInt = 39
+    OpPrintStr = 40
+}
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum MirTermKind {
+    TermUnset = 0
+    TermJump = 1
+    TermBranch = 2
+    TermSwitch = 3
+    TermReturn = 4
+    TermUnreachable = 5
+}
+
+// ============================================================================
+// SSA MIR Data Structures
+// ============================================================================
+
+pub record MirType {
+    pub kind     MirTypeKind
+    pub name     Text
+    pub word_len Int
+}
+
+impl MirType {
+    pub pure fn unit() MirType {
+        MirType { kind = MirTypeKind.MtUnit, name = "Unit", word_len = 0 }
+    }
+
+    pub pure fn int64() MirType {
+        MirType { kind = MirTypeKind.MtInt, name = "Int", word_len = 1 }
+    }
+
+    pub pure fn int32() MirType {
+        MirType { kind = MirTypeKind.MtInt32, name = "Int32", word_len = 1 }
+    }
+
+    pub pure fn bool_ty() MirType {
+        MirType { kind = MirTypeKind.MtBool, name = "Bool", word_len = 1 }
+    }
+
+    pub pure fn ptr_ty() MirType {
+        MirType { kind = MirTypeKind.MtPtr, name = "Ptr", word_len = 1 }
+    }
+
+    pub pure fn text_ty() MirType {
+        MirType { kind = MirTypeKind.MtText, name = "Text", word_len = 1 }
+    }
+
+    pub pure fn record_ty(name Text, words Int) MirType {
+        MirType {
+            kind = MirTypeKind.MtRecord
+            name = name
+            word_len = if words < 1 { 1 } else { words }
+        }
+    }
+
+    pub pure fn enum_ty(name Text, words Int) MirType {
+        MirType {
+            kind = MirTypeKind.MtEnum
+            name = name
+            word_len = if words < 2 { 2 } else { words }
+        }
+    }
+
+    pub pure fn list_ty(name Text) MirType {
+        MirType { kind = MirTypeKind.MtList, name = name, word_len = 1 }
+    }
+
+    pub pure fn is_managed(self) Bool {
+        match self.kind {
+            MirTypeKind.MtRecord | MirTypeKind.MtList | MirTypeKind.MtText => true
+            _ => false
+        }
+    }
+}
+
+pub record MirInst {
+    pub dst      MirValId
+    pub op       MirOpKind
+    pub ty       MirType
+    pub imm_int  Int
+    pub imm_str  Text
+    pub local_id MirLocalId
+    pub a0       MirValId
+    pub a1       MirValId
+    pub args     List[MirValId]
+}
+
+impl MirInst {
+    pub pure fn make(dst MirValId, op MirOpKind, ty MirType) MirInst {
+        MirInst {
+            dst = dst
+            op = op
+            ty = ty
+            imm_int = 0
+            imm_str = ""
+            local_id = MirLocalId.zero()
+            a0 = MirValId.none()
+            a1 = MirValId.none()
+            args = []
+        }
+    }
+}
+
+pub record MirSwitchCase {
+    pub tag    Int
+    pub target MirBlockId
+}
+
+pub record MirTerm {
+    pub kind        MirTermKind
+    pub cond        MirValId
+    pub ret_val     MirValId
+    pub target      MirBlockId
+    pub else_target MirBlockId
+    pub args        List[MirValId]
+    pub else_args   List[MirValId]
+    pub cases       List[MirSwitchCase]
+}
+
+impl MirTerm {
+    pub pure fn unset() MirTerm {
+        MirTerm {
+            kind = MirTermKind.TermUnset
+            cond = MirValId.none()
+            ret_val = MirValId.none()
+            target = MirBlockId.entry()
+            else_target = MirBlockId.entry()
+            args = []
+            else_args = []
+            cases = []
+        }
+    }
+
+    pub pure fn jump(target MirBlockId, args List[MirValId]) MirTerm {
+        MirTerm {
+            kind = MirTermKind.TermJump
+            cond = MirValId.none()
+            ret_val = MirValId.none()
+            target = target
+            else_target = MirBlockId.entry()
+            args = args
+            else_args = []
+            cases = []
+        }
+    }
+
+    pub pure fn branch(
+        cond MirValId,
+        then_bb MirBlockId,
+        then_args List[MirValId],
+        else_bb MirBlockId,
+        else_args List[MirValId]
+    ) MirTerm {
+        MirTerm {
+            kind = MirTermKind.TermBranch
+            cond = cond
+            ret_val = MirValId.none()
+            target = then_bb
+            else_target = else_bb
+            args = then_args
+            else_args = else_args
+            cases = []
+        }
+    }
+
+    pub pure fn switch_term(scrut MirValId, default_bb MirBlockId, cases List[MirSwitchCase]) MirTerm {
+        MirTerm {
+            kind = MirTermKind.TermSwitch
+            cond = scrut
+            ret_val = MirValId.none()
+            target = default_bb
+            else_target = MirBlockId.entry()
+            args = []
+            else_args = []
+            cases = cases
+        }
+    }
+
+    pub pure fn ret(val MirValId) MirTerm {
+        MirTerm {
+            kind = MirTermKind.TermReturn
+            cond = MirValId.none()
+            ret_val = val
+            target = MirBlockId.entry()
+            else_target = MirBlockId.entry()
+            args = []
+            else_args = []
+            cases = []
+        }
+    }
+
+    pub pure fn unreachable_term() MirTerm {
+        MirTerm {
+            kind = MirTermKind.TermUnreachable
+            cond = MirValId.none()
+            ret_val = MirValId.none()
+            target = MirBlockId.entry()
+            else_target = MirBlockId.entry()
+            args = []
+            else_args = []
+            cases = []
+        }
+    }
+}
+
+pub record MirBlockParam {
+    pub val MirValId
+    pub ty  MirType
+}
+
+pub record MirBlock {
+    pub id     MirBlockId
+    pub label  Text
+    pub params List[MirBlockParam]
+    pub insts  List[MirInst]
+    pub term   MirTerm
+}
+
+impl MirBlock {
+    pub pure fn new(id MirBlockId, label Text) MirBlock {
+        MirBlock {
+            id = id
+            label = label
+            params = []
+            insts = []
+            term = MirTerm.unset()
+        }
+    }
+
+    pub pure fn is_terminated(self) Bool {
+        self.term.kind.tag() != MirTermKind.TermUnset.tag()
+    }
+}
+
+pub record MirParam {
+    pub name Text
+    pub ty   MirType
+    pub val  MirValId
+}
+
+pub record MirLocal {
+    pub id      MirLocalId
+    pub name    Text
+    pub ty      MirType
+    pub is_mut  Bool
+    pub is_heap Bool
+}
+
+pub record MirRecordDef {
+    pub name        Text
+    pub field_names List[Text]
+    pub field_tys   List[MirType]
+}
+
+pub record MirEnumDef {
+    pub name          Text
+    pub variant_names List[Text]
+    pub variant_tags  List[Int]
+    pub has_payload   List[Bool]
+}
+
+pub record MirFunc {
+    pub id        MirFuncId
+    pub name      Text
+    pub params    List[MirParam]
+    pub ret_ty    MirType
+    pub locals    List[MirLocal]
+    pub blocks    List[MirBlock]
+    pub next_val  Int
+    pub is_extern Bool
+}
+
+impl MirFunc {
+    pub pure fn new(id MirFuncId, name Text, ret_ty MirType, is_extern Bool) MirFunc {
+        var f = MirFunc {
+            id = id
+            name = name
+            params = []
+            ret_ty = ret_ty
+            locals = []
+            blocks = []
+            next_val = 0
+            is_extern = is_extern
+        }
+        if !is_extern {
+            f.blocks.push(MirBlock.new(MirBlockId.entry(), "bb0"))
+        }
+        f
+    }
+
+    pub pure fn alloc_val(inout self) MirValId {
+        let cur = if self.next_val < 0 { 0 } else { self.next_val }
+        let nxt = mir_inc(cur)
+        self.next_val = nxt
+        MirValId.from(nxt)
+    }
+
+    pub pure fn new_block(inout self, label Text) MirBlockId {
+        let bid = MirBlockId.from(len(self.blocks))
+        self.blocks.push(MirBlock.new(bid, label))
+        bid
+    }
+
+    pub pure fn add_block_param(inout self, bid MirBlockId, ty MirType) MirValId {
+        let v = self.alloc_val()
+        let idx = bid.raw()
+        if idx >= 0 && idx < len(self.blocks) {
+            self.blocks[idx].params.push(MirBlockParam { val = v, ty = ty })
+        }
+        v
+    }
+
+    pub pure fn add_local(inout self, name Text, ty MirType, is_mut Bool) MirLocalId {
+        let lid = MirLocalId.from(len(self.locals))
+        self.locals.push(MirLocal {
+                id = lid
+                name = name
+                ty = ty
+                is_mut = is_mut
+                is_heap = ty.is_managed()
+        })
+        lid
+    }
+
+    pub pure fn push_inst(inout self, bid MirBlockId, inst MirInst) {
+        let idx = bid.raw()
+        if idx >= 0 && idx < len(self.blocks) {
+            self.blocks[idx].insts.push(inst)
+        }
+    }
+
+    pub pure fn set_term(inout self, bid MirBlockId, term MirTerm) {
+        let idx = bid.raw()
+        if idx >= 0 && idx < len(self.blocks) {
+            self.blocks[idx].term = term
+        }
+    }
+}
+
+pub record MirModule {
+    pub name    Text
+    pub records List[MirRecordDef]
+    pub enums   List[MirEnumDef]
+    pub strings List[Text]
+    pub funcs   List[MirFunc]
+}
+
+impl MirModule {
+    pub pure fn new(name Text) MirModule {
+        MirModule {
+            name = name
+            records = []
+            enums = []
+            strings = []
+            funcs = []
+        }
+    }
+
+    pub pure fn intern_string(inout self, s Text) Int {
+        var i = 0
+        while i < len(self.strings) {
+            if self.strings[i] == s {
+                return i
+            }
+            i = mir_inc(i)
+        }
+        let idx = len(self.strings)
+        self.strings.push(s)
+        idx
+    }
+
+    pub pure fn find_record(self, name Text) Int {
+        var i = 0
+        while i < len(self.records) {
+            if self.records[i].name == name {
+                return i
+            }
+            i = mir_inc(i)
+        }
+        -1
+    }
+
+    pub pure fn find_enum(self, name Text) Int {
+        var i = 0
+        while i < len(self.enums) {
+            if self.enums[i].name == name {
+                return i
+            }
+            i = mir_inc(i)
+        }
+        -1
+    }
+
+    pub pure fn find_func(self, name Text) Int {
+        var i = 0
+        while i < len(self.funcs) {
+            if self.funcs[i].name == name {
+                return i
+            }
+            i = mir_inc(i)
+        }
+        -1
+    }
+}
