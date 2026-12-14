@@ -117,7 +117,7 @@ MUTATIONS: tuple[GuardMutation, ...] = (
     ),
     GuardMutation(
         id="G7_field_assign_unknown_field_guard",
-        rel_path="crates/taut-verify/src/checker/fn_check_assign.rs",
+        rel_path="crates/taut-verify/src/checker/fn_check_assign_field.rs",
         needle='                                        let Some(fdecl) = field_decl else {',
         replacement='                                        let Some(fdecl) = field_decl else {\n                                            if true { return; }',
         test_cmd=(
