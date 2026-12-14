@@ -467,7 +467,7 @@ impl LowerCtx {
                                 || step.as_deref().is_some_and(has_early_exit)
                                 || block_has_early_exit(body)
                         }
-                        Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => block_has_early_exit(body),
+                        Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => block_has_early_exit(body),
                         Stmt::Ghost { .. } => false,
                     }) || b.tail.as_deref().is_some_and(has_early_exit)
                 }
@@ -498,6 +498,7 @@ impl LowerCtx {
                 return self.lower_binary_expr(*op, left, right, var_types, ret_ty, expected_ty, sp, expr.id);
             }
             ExprKind::Unary { op, expr: inner } => {
+                let pre_ity = self.infer_expr_ty(inner, var_types);
                 let inner_exp = if matches!(op, UnOp::Neg | UnOp::BitNot) {
                     expected_ty
                 } else {
@@ -505,7 +506,14 @@ impl LowerCtx {
                 };
                 let li = self.lower_expr(inner, var_types, ret_ty, inner_exp);
                 if matches!(op, UnOp::Neg) {
-                    if let Some(call_expr) = self.lower_user_op("neg", li.clone(), None, var_types, sp) {
+                    if let Some(call_expr) = self.lower_user_op_with_hint(
+                        "neg",
+                        li.clone(),
+                        None,
+                        Some(&pre_ity),
+                        var_types,
+                        sp,
+                    ) {
                         return call_expr;
                     }
                     if self.in_wrapping {
@@ -1043,10 +1051,15 @@ impl LowerCtx {
             }
         }
         if matches!(op, BinOp::Eq | BinOp::Ne) {
-            let lty = if self.distinct_type_name(&pre_lty).is_some() {
+            let post_lty = self.infer_expr_ty(&ll, var_types);
+            let lty = if self.distinct_type_name(&pre_lty).is_some()
+                || (pre_lty.display_name() != "Any"
+                    && (post_lty.display_name() == "Any"
+                        || self.distinct_type_name(&post_lty).is_some()))
+            {
                 pre_lty.clone()
             } else {
-                self.infer_expr_ty(&ll, var_types)
+                post_lty
             };
             let lbase = self.resolve_alias(&lty);
             let is_prim = matches!(
@@ -1059,21 +1072,26 @@ impl LowerCtx {
                             "Bool" | "Text" | "Any" | "Ptr" | "MutPtr" | "CStr"
                         )
             );
-            let has_distinct_eq = self
+            let distinct_eq_owner = self
                 .distinct_type_name(&lty)
-                .is_some_and(|orig| self.has_concrete_method(&orig, "eq"));
-            if !is_prim || has_distinct_eq {
+                .filter(|orig| self.has_trait_impl_method(orig, "eq"));
+            if !is_prim || distinct_eq_owner.is_some() {
                 if let TypeExpr::Named { name, args: rargs, .. } = &lbase {
-                    let lookup_name = self.resolve_method_lookup_name(&lty, name, "eq");
                     let eq_rhs = vec![CallArg { name: None, value: lr.clone() }];
-                    if let Some(mname) = self.resolve_concrete_method(
-                        &lookup_name,
-                        "eq",
-                        true,
-                        &[],
-                        &eq_rhs,
-                        var_types,
-                    ) {
+                    let mname_opt = if let Some(ref orig) = distinct_eq_owner {
+                        self.resolve_trait_impl_method(orig, "eq", true, &[], &eq_rhs, var_types)
+                    } else {
+                        let lookup_name = self.resolve_method_lookup_name(&lty, name, "eq");
+                        self.resolve_concrete_method(
+                            &lookup_name,
+                            "eq",
+                            true,
+                            &[],
+                            &eq_rhs,
+                            var_types,
+                        )
+                    };
+                    if let Some(mname) = mname_opt {
                         let full_args = vec![
                             CallArg { name: None, value: ll },
                             CallArg { name: None, value: lr },

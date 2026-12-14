@@ -31,11 +31,9 @@ pub record Date {
 }
 
 pub fn shift_prev(inout d Date) {
-    mutate d {
-        d.year -= 1
-        if d.month == 2 && d.day == 29 && !is_leap_year(d.year) {
-            d.day = 28
-        }
+    d.year -= 1
+    if d.month == 2 && d.day == 29 && !is_leap_year(d.year) {
+        d.day = 28
     }
 }
 

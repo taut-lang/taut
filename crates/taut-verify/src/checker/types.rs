@@ -1461,17 +1461,6 @@ impl CheckerCtx {
                         .map(|b| self.alpha_rename_block(b, &local_map, old_map, used_names)),
                     span: *span,
                 },
-                Stmt::Mutate { target, body, span } => {
-                    let new_target = local_map
-                        .get(target)
-                        .cloned()
-                        .unwrap_or_else(|| target.clone());
-                    Stmt::Mutate {
-                        target: new_target,
-                        body: self.alpha_rename_block(body, &local_map, old_map, used_names),
-                        span: *span,
-                    }
-                }
                 Stmt::Phase { target, body, span } => {
                     let new_target = local_map
                         .get(target)

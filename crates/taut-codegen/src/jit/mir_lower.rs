@@ -351,7 +351,7 @@ fn block_uses_only_mir_jit_types(
                     && step_ok
                     && block_uses_only_mir_jit_types(body, records, alias_bases, drop_types)
             }
-            Stmt::Mutate { body, .. } | Stmt::Defer { body, .. } | Stmt::Phase { body, .. } => {
+            Stmt::Defer { body, .. } | Stmt::Phase { body, .. } => {
                 block_uses_only_mir_jit_types(body, records, alias_bases, drop_types)
             }
             Stmt::Break { value, .. } => value

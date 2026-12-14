@@ -899,7 +899,7 @@ pub(super) fn block_uses_bitwise(b: &Block) -> bool {
         Stmt::Return { value: Some(v), .. } => expr_uses_bitwise(v),
         Stmt::While { cond, body, .. } => expr_uses_bitwise(cond) || block_uses_bitwise(body),
         Stmt::For { iter, body, .. } => expr_uses_bitwise(iter) || block_uses_bitwise(body),
-        Stmt::Defer { body, .. } | Stmt::Mutate { body, .. } | Stmt::Ghost { body, .. } => {
+        Stmt::Defer { body, .. } | Stmt::Ghost { body, .. } => {
             block_uses_bitwise(body)
         }
         _ => false,
@@ -996,7 +996,7 @@ pub(super) fn block_uses_bytes_codec(b: &Block) -> bool {
             expr_uses_bytes_codec(cond) || block_uses_bytes_codec(body)
         }
         Stmt::For { iter, body, .. } => expr_uses_bytes_codec(iter) || block_uses_bytes_codec(body),
-        Stmt::Defer { body, .. } | Stmt::Mutate { body, .. } | Stmt::Ghost { body, .. } => {
+        Stmt::Defer { body, .. } | Stmt::Ghost { body, .. } => {
             block_uses_bytes_codec(body)
         }
         _ => false,

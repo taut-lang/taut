@@ -602,8 +602,7 @@ pub(crate) fn resolve_enum_count_in_program(program: &mut Program) {
                     }
                     rw_block(body, counts, &inner);
                 }
-                Stmt::Mutate { body, .. }
-                | Stmt::Phase { body, .. }
+                Stmt::Phase { body, .. }
                 | Stmt::Defer { body, .. }
                 | Stmt::Ghost { body, .. } => rw_block(body, counts, &sh),
                 _ => {}

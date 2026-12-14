@@ -691,9 +691,7 @@ pub pure fn m5_mutate_record(c Counter) Int
     ensures result == c.val + 5
 {
     var copy = c
-    mutate copy {
-        copy.val = copy.val + 5
-    }
+    copy.val = copy.val + 5
     copy.val
 }
 

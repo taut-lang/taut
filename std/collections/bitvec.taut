@@ -132,17 +132,13 @@ impl BitVec {
         let wi = idx / 64
         let bi = idx % 64
         if wi >= len(self.words) {
-            mutate self {
-                self.words = push(self.words, 0)
-            }
+            self.words = push(self.words, 0)
         }
         if val && wi < len(self.words) {
             self.words[wi] = self.words[wi] | (1 << bi)
         }
         if self.nbits < 9223372036854775807 {
-            mutate self {
-                self.nbits += 1
-            }
+            self.nbits += 1
         }
     }
 

@@ -1099,11 +1099,9 @@ pub fn safe_mutex_transfer(m Mutex[SharedLedger], qty Int where self > 0) Int
 {
     m.lock()
     var s = m.get()
-    mutate s {
-        if qty <= s.avail {
-            s.avail -= qty
-            s.reserved += qty
-        }
+    if qty <= s.avail {
+        s.avail -= qty
+        s.reserved += qty
     }
     m.set(s)
     m.unlock()
@@ -1129,12 +1127,10 @@ pub record SharedLedger {
 pub fn bad_mutex_publish_mid_mutate(m Mutex[SharedLedger], qty Int where self > 0) {
     m.lock()
     var s = m.get()
-    mutate s {
-        if qty <= s.avail {
-            s.avail -= qty
-            m.set(s)
-            s.reserved += qty
-        }
+    if qty <= s.avail {
+        s.avail -= qty
+        m.set(s)
+        s.reserved += qty
     }
     m.unlock()
 }
@@ -1303,10 +1299,8 @@ pub record Ledger {
 
 pub fn escape_via_return(x Ledger) Ledger {
     var s = x
-    mutate s {
-        s.a += 10
-        return s
-    }
+    s.a += 10
+    return s
     s
 }
 "#,
@@ -1331,11 +1325,9 @@ pub pure fn trust_ledger(l Ledger) Int
 pub fn escape_via_call(x Ledger) Int {
     var s = x
     var leaked = 0
-    mutate s {
-        s.a += 10
-        leaked = trust_ledger(s)
-        s.sum += 10
-    }
+    s.a += 10
+    leaked = trust_ledger(s)
+    s.sum += 10
     leaked
 }
 "#,
@@ -1353,11 +1345,9 @@ pub record Ledger {
 
 pub fn escape_via_channel(x Ledger, ch Channel[Ledger]) {
     var s = x
-    mutate s {
-        s.a += 10
-        ch.send(s)
-        s.sum += 10
-    }
+    s.a += 10
+    ch.send(s)
+    s.sum += 10
 }
 "#,
     );
@@ -1425,11 +1415,9 @@ impl Ledger {
 
 pub fn safe_early_return(x Ledger) Ledger {
     var s = x
-    mutate s {
-        s.a += 10
-        s.sum += 10
-        return s
-    }
+    s.a += 10
+    s.sum += 10
+    return s
     s
 }
 "#,

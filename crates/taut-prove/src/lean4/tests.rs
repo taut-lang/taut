@@ -1114,3 +1114,57 @@ pub pure fn double_hi16_sum(a Int, b Int) Int
     );
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn lean4_def106_zero_arg_const_literal_and_pinned_decide_machine_check() {
+    let src = r#"
+pub pure fn const_nop_u16() UInt16
+    ensures result == 0xBF00u16
+{
+    0xBF00u16
+}
+
+pub pure fn const_or_u16() UInt16
+    ensures result == 0xBF01u16
+{
+    0xBF00u16 | 1u16
+}
+
+pub pure fn pinned_const_u16(x UInt16) UInt16
+    requires x == 0xBF00u16
+    ensures result == 0xBF00u16
+{
+    x
+}
+
+pub pure fn pinned_or_u16(x UInt16) UInt16
+    requires x == 0xBF00u16
+    ensures result == 0xBF01u16
+{
+    x | 1u16
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse DEF-106 const spec");
+    let tmp = std::env::temp_dir().join(format!(
+        "taut_lean4_def106_const_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    let manifest = write_lean4_export_dir(&tmp, &prog, "Def106ConstSpec").expect("export");
+    let spec = fs::read_to_string(tmp.join(&manifest.spec_file)).unwrap();
+
+    assert_eq!(manifest.obligations.len(), 4, "expected 4 DEF-106 obligations");
+    assert!(
+        contains_unsound_lean_token(&spec).is_none(),
+        "DEF-106: expected 0 sorry/admit/axiom in constant spec:\n{}",
+        spec
+    );
+    let rep = verify_lean4_certificates_dir(&tmp).expect("verify lean4 DEF-106");
+    assert!(
+        rep.ok && rep.verified == 4,
+        "DEF-106 live Lean 4 verification failed (expected 4/4 0-sorry proofs): {:?}\nSPEC:\n{}",
+        rep.failed,
+        spec
+    );
+    let _ = fs::remove_dir_all(&tmp);
+}

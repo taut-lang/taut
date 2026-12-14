@@ -210,12 +210,24 @@ fn type_mentions_any(
 }
 
 fn collect_mutate_windows_block(blk: &taut_syntax::Block, out: &mut Vec<(String, usize, usize)>) {
+    // D-65: Derive automatic multi-field mutation windows per block: when a block mutates
+    // >= 2 distinct fields of a record variable `v` (`v.a = ...; ...; v.b = ...`), any whole-value
+    // escape of `v` strictly between the first and last field mutation is flagged by the MIR CFG
+    // unsealed-escape audit (`E0412`).
+    let mut field_muts: BTreeMap<String, (BTreeSet<String>, usize, usize)> = BTreeMap::new();
     for st in &blk.stmts {
+        if let taut_syntax::Stmt::Assign { target, span, .. } = st
+            && let taut_syntax::ExprKind::Field { target: obj, field } = &target.kind
+            && let taut_syntax::ExprKind::Ident(v) = &obj.kind
+        {
+            let entry = field_muts
+                .entry(v.clone())
+                .or_insert_with(|| (BTreeSet::new(), span.start, span.end));
+            entry.0.insert(field.clone());
+            entry.1 = entry.1.min(span.start);
+            entry.2 = entry.2.max(span.end);
+        }
         match st {
-            taut_syntax::Stmt::Mutate { target, body, span } => {
-                out.push((target.clone(), span.start, span.end));
-                collect_mutate_windows_block(body, out);
-            }
             taut_syntax::Stmt::While { body, .. }
             | taut_syntax::Stmt::For { body, .. }
             | taut_syntax::Stmt::Defer { body, .. }
@@ -230,6 +242,11 @@ fn collect_mutate_windows_block(blk: &taut_syntax::Block, out: &mut Vec<(String,
                 collect_mutate_windows_expr(value, out);
             }
             _ => {}
+        }
+    }
+    for (v, (fields, ws, we)) in field_muts {
+        if fields.len() >= 2 && ws < we {
+            out.push((v, ws, we));
         }
     }
     if let Some(t) = &blk.tail {
@@ -936,18 +953,16 @@ pub ghost pure fn good_ghost(n Int) Int {
 pub record Pair { a Int, b Int } where a + b == 10
 pub fn observe(p Pair) Int { p.a + p.b }
 pub fn escape_unsealed(inout p Pair) Int {
-    mutate p {
-        p.a = 3
-        let bad = observe(p)
-        p.b = 7
-        bad
-    }
+    p.a = 3
+    let bad = observe(p)
+    p.b = 7
+    bad
 }
 "#;
         let diags = run_audit(bad);
         assert!(
             diags.iter().any(|d| d.code == "E0412" && d.fn_name == "escape_unsealed"),
-            "expected E0412 on unsealed record escape inside mutate, got {:?}",
+            "expected E0412 on unsealed record escape during multi-field mutation, got {:?}",
             diags
         );
     }

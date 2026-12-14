@@ -341,7 +341,7 @@ impl LowerCtx {
                 Stmt::Assert { cond, .. } => {
                     self.rewrite_expr_generic_records(cond, var_types, None);
                 }
-                Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } => {
+                Stmt::Phase { body, .. } => {
                     self.rewrite_block_generic_records(body, var_types, ret_ty);
                 }
                 Stmt::While { cond, body, .. } => {

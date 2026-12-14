@@ -20,9 +20,9 @@ Most teams stay entirely in **Layer 0** and **Layer 1** and only opt into **Laye
 
 ## 2. Everyday Business & Systems Modeling (Zero Boilerplate)
 
-### 2.1 Conservation Laws with `record ... where` + Auto-`mutate`
+### 2.1 Conservation Laws with `record ... where` + Automatic `where` Restoration (`D-65`)
 
-For financial ledgers, inventory systems, MES flow balances, or quota pools, declare the conservation law directly on the `record` with `where`. Inside `impl` methods taking `inout self`, Taut **automatically tracks multi-field mutations** without requiring a `mutate self { ... }` wrapper and proves the invariant holds at method exit and on every early `return` (failing closed with `E0421` if any path breaks conservation):
+For financial ledgers, inventory systems, MES flow balances, or quota pools, declare the conservation law directly on the `record` with `where`. On any mutable (`var` or `inout`) invariant-bearing record, Taut **automatically tracks multi-field mutations** and proves the invariant holds at scope/method exit, early `return`, and any whole-value escape (failing closed with `E0421`/`E0502` if any path breaks conservation):
 
 ```taut
 pub record Inventory {
@@ -309,7 +309,7 @@ Run `verify_mixed_version_upgrade` in the protocol package's CI to exhaustively 
 
 ## 6. Quick Decision Cheat Sheet
 
-- **Arithmetic / bounds / conservation invariant on a struct?** -> `record ... where` + `inout self` methods (zero `mutate` needed).
+- **Arithmetic / bounds / conservation invariant on a struct?** -> `record ... where` + direct field mutation (`D-65`, automatic restoration verification).
 - **Distinct IDs, FDs, pointers, ports, offsets, or word counts?** -> `@distinct pub type Name = Int [where ...]` (`D-54`, 0-byte erased) — never bare `Int`.
 - **C-ABI tags, opcodes, or wire discriminants?** -> `@ffi.repr(UInt8|Int32)` unit `enum` (`D-59`) with `.tag()` / `from_tag(...)`.
 - **FFI/runtime struct offsets or zero-alloc C strings?** -> `comptime size_of[T]()` / `offset_of[T, field]()` (`D-56`) and `c"..."` / `b"..."` `.rodata` literals (`D-55`).
@@ -362,7 +362,7 @@ Taut is a **programming language first** — its formal system exists to verify 
 | Domain / Proof Class | Taut Mechanism | Typical Proof Cost | Independent Audit |
 |---|---|---|---|
 | **1. Everyday Memory & Arithmetic Safety** | Zero-annotation L0+L1 bounds elision, `nsw` overflow, div-by-zero, finite-float, Perceus `live_objects == 0` | **0% annotations** | In-process `FarkasUnsat` kernel |
-| **2. Business & Systems Contracts** | `record ... where`, `type ... where`, `requires`/`ensures`/`old()`, auto-`mutate`, scoped `assert { ...; P }`, `@linear record` typestate | **1–3% annotations** | Fail-Closed L0 + Z3/cvc5 `.smt2` |
+| **2. Business & Systems Contracts** | `record ... where`, `type ... where`, `requires`/`ensures`/`old()`, auto `where` restoration (`D-65`), scoped `assert { ...; P }`, `@linear record` typestate | **1–3% annotations** | Fail-Closed L0 + Z3/cvc5 `.smt2` |
 | **3. Functional Correctness of Recursive Algorithms & Compilers** | Native user-`enum` ADT `declare-datatypes` + path-sensitive structural induction (e.g. `rev(rev xs) == xs`, **Hutton's Razor** compiler correctness, **Insertion Sort** sortedness + multiset count permutation, **$\sqrt{2}$ irrationality**) | **1–2 contract lines + inductive lemma** | Z3/cvc5 `.smt2` + `--export-lean4` |
 | **4. Distributed Protocols & Concurrency** | Shared-MIR `StateMachine` BFS + Tarjan-SCC `WF`/`SF` liveness, Assume-Guarantee `trait` Liskov checks, Mixed-Version Source-DPOR, `@lock.lattice` deadlock freedom, `std.testing.sim` DST | **Executable production MIR** | TLC (`--export-tla`) / Quint (`--export-quint`) |
 | **5. Hardware, Memory & Schema Contracts** | `@gpu.kernel` `E0842` barrier uniformity & `E0843` disjoint-write proofs, static `Matrix[R, C]` shapes, `@mem.no_heap`/`@mem.fip`/`@mem.arena`, `@evolve.migration` bidirectional lenses | **1 attribute line** | Compile-time Fail-Closed |

@@ -297,9 +297,7 @@ pub ghost fn bad_ghost_loop(n Int) Int {
 pub record Ordered { lo Int, hi Int } where lo <= hi
 pub fn bad_mutate(x Ordered) Ordered {
     var o = x
-    mutate o {
-        o.lo = o.hi + 5
-    }
+    o.lo = o.hi + 5
     o
 }
 "#,

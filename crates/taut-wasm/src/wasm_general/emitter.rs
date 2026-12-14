@@ -1238,29 +1238,6 @@ impl<'a> WasmFnEmitter<'a> {
                     scope.push(body.clone());
                 }
             }
-            Stmt::Mutate { target, body, .. } => {
-                // Ensure value-semantics isolation: shallow-copy record/list header if known
-                if let Some(tt) = self.local_taut_tys.get(target).cloned() {
-                    if let TypeExpr::Named { name, .. } = resolve_alias_base(&tt, &self.meta.aliases) {
-                        if let Some(fields) = self.meta.records.get(name).cloned() {
-                            let nbytes = (fields.len().max(1) * 8) as i32;
-                            let old_ptr = self.alloc_temp(WasmTy::I64);
-                            self.emit_read_named_local(target)?;
-                            self.emit_local_set(old_ptr);
-                            let new_ptr = self.alloc_temp(WasmTy::I64);
-                            self.emit_alloc_bytes(nbytes);
-                            self.emit_local_set(new_ptr);
-                            for i in 0..fields.len() {
-                                self.emit_load_slot_from_local(old_ptr, (i * 8) as u32, WasmTy::I64);
-                                self.emit_store_slot_to_local(new_ptr, (i * 8) as u32, WasmTy::I64);
-                            }
-                            self.emit_local_get(new_ptr);
-                            self.emit_write_named_local(target)?;
-                        }
-                    }
-                }
-                let _ = self.emit_block(body, false)?;
-            }
             Stmt::Phase { body, .. } => {
                 let _ = self.emit_block(body, false)?;
             }

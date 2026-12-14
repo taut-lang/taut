@@ -461,7 +461,7 @@ fn program_has_const_range(program: &Program) -> bool {
             Stmt::Break { value, .. } => value.as_deref().is_some_and(expr_has),
             Stmt::While { cond, body, .. } => expr_has(cond) || block_has(body),
             Stmt::For { iter, body, .. } => expr_has(iter) || block_has(body),
-            Stmt::Defer { body, .. } | Stmt::Mutate { body, .. } => block_has(body),
+            Stmt::Defer { body, .. } => block_has(body),
             _ => false,
         }) || b.tail.as_deref().is_some_and(expr_has)
     }
@@ -629,7 +629,7 @@ fn resolve_const_pats_in_block(
                 resolve_const_pats_in_block(body, consts, enum_variants)?;
             }
             Stmt::Defer { body, .. }
-            | Stmt::Mutate { body, .. }
+           
             | Stmt::Ghost { body, .. } => {
                 resolve_const_pats_in_block(body, consts, enum_variants)?;
             }
@@ -1047,8 +1047,7 @@ fn block_needs_comptime_expand(blk: &Block) -> bool {
                 matches!(&expr.kind, ExprKind::Block(b) if b.stmts.is_empty() && b.tail.is_none())
                     || expr_needs_comptime_expand(expr)
             }
-            Stmt::Mutate { body, .. }
-            | Stmt::Phase { body, .. }
+            Stmt::Phase { body, .. }
             | Stmt::Defer { body, .. }
             | Stmt::Ghost { body, .. } => block_needs_comptime_expand(body),
             Stmt::While { cond, body, .. } => {
@@ -1282,8 +1281,7 @@ pub(super) fn expand_block(
                 let _ = span;
                 new_stmts.push(s);
             }
-            Stmt::Mutate { body, .. }
-            | Stmt::Phase { body, .. }
+            Stmt::Phase { body, .. }
             | Stmt::Defer { body, .. }
             | Stmt::Ghost { body, .. } => {
                 expand_block(ctx, body, type_params, var_types, depth)?;
@@ -2138,8 +2136,7 @@ fn reanchor_stmt_spans(stmt: &mut Stmt, span: Span) {
                 reanchor_block_spans(p, span);
             }
         }
-        Stmt::Mutate { body, span: sp, .. }
-        | Stmt::Phase { body, span: sp, .. }
+        Stmt::Phase { body, span: sp, .. }
         | Stmt::Defer { body, span: sp }
         | Stmt::Ghost { body, span: sp, .. } => {
             *sp = span;

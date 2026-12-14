@@ -94,7 +94,8 @@ test('manifest, language configuration, and TextMate grammar are valid JSON', ()
   assert.ok(grammar.repository.types);
   const kwRaw = JSON.stringify(grammar.repository.keywords);
   assert.ok(!kwRaw.includes('implements'), 'dead keyword `implements` must not appear in TextMate grammar');
-  assert.ok(kwRaw.includes('mutate'), 'ADR-0006 core keyword `mutate` must appear in TextMate grammar');
+  assert.ok(!kwRaw.includes('mutate'), 'retired keyword `mutate` (D-65) must not appear in TextMate grammar');
+  assert.ok(kwRaw.includes('inout'), 'core keyword `inout` must appear in TextMate grammar');
   const tyRaw = JSON.stringify(grammar.repository.types);
   for (const ty of ['Float16', 'BFloat16', 'Future', 'Weak']) {
     assert.ok(tyRaw.includes(ty), `expected type ${ty} in TextMate grammar`);

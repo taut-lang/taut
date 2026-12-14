@@ -87,16 +87,12 @@ impl[K ops.Hash + ops.Eq, V] LruCache[K, V] {
         if p >= 0 {
             self.next[p] = n
         } else {
-            mutate self {
-                self.head = n
-            }
+            self.head = n
         }
         if n >= 0 {
             self.prev[n] = p
         } else {
-            mutate self {
-                self.tail = p
-            }
+            self.tail = p
         }
         self.prev[slot] = -1
         self.next[slot] = -1
@@ -108,14 +104,10 @@ impl[K ops.Hash + ops.Eq, V] LruCache[K, V] {
         self.next[slot] = old_head
         if old_head >= 0 {
             self.prev[old_head] = slot
-            mutate self {
-                self.head = slot
-            }
+            self.head = slot
         } else {
-            mutate self {
-                self.head = slot
-                self.tail = slot
-            }
+            self.head = slot
+            self.tail = slot
         }
     }
 
@@ -153,15 +145,11 @@ impl[K ops.Hash + ops.Eq, V] LruCache[K, V] {
             let ev_key = self.keys[ev_slot]
             let ev_val = self.vals[ev_slot]
             self.unlink_node(ev_slot)
-            mutate self {
-                self.index.remove(ev_key)
-            }
+            self.index.remove(ev_key)
             self.keys[ev_slot] = key
             self.vals[ev_slot] = val
             self.push_front_node(ev_slot)
-            mutate self {
-                self.index.set(key, ev_slot)
-            }
+            self.index.set(key, ev_slot)
             return Some((ev_key, ev_val))
         }
 
@@ -169,28 +157,22 @@ impl[K ops.Hash + ops.Eq, V] LruCache[K, V] {
         var slot = 0
         if fl > 0 {
             slot = self.free_list[fl - 1]
-            mutate self {
-                discard self.free_list.pop()
-            }
+            discard self.free_list.pop()
             self.keys[slot] = key
             self.vals[slot] = val
             self.prev[slot] = -1
             self.next[slot] = -1
         } else {
             slot = len(self.keys)
-            mutate self {
-                self.keys = push(self.keys, key)
-                self.vals = push(self.vals, val)
-                self.prev = push(self.prev, -1)
-                self.next = push(self.next, -1)
-            }
+            self.keys = push(self.keys, key)
+            self.vals = push(self.vals, val)
+            self.prev = push(self.prev, -1)
+            self.next = push(self.next, -1)
         }
         self.push_front_node(slot)
         let next_count = if self.count < self.cap { self.count + 1 } else { self.cap }
-        mutate self {
-            self.index.set(key, slot)
-            self.count = next_count
-        }
+        self.index.set(key, slot)
+        self.count = next_count
         None
     }
 
@@ -202,11 +184,9 @@ impl[K ops.Hash + ops.Eq, V] LruCache[K, V] {
         let old_val = self.vals[removed_slot]
         self.unlink_node(removed_slot)
         let next_count = if self.count > 0 { types.clamp_non_neg(self.count - 1) } else { 0 }
-        mutate self {
-            self.index.remove(key)
-            self.free_list = push(self.free_list, removed_slot)
-            self.count = next_count
-        }
+        self.index.remove(key)
+        self.free_list = push(self.free_list, removed_slot)
+        self.count = next_count
         Some(old_val)
     }
 
@@ -227,16 +207,14 @@ impl[K ops.Hash + ops.Eq, V] LruCache[K, V] {
         let ep List[Int] = []
         let en List[Int] = []
         let ef List[Int] = []
-        mutate self {
-            self.index.clear()
-            self.keys = ek
-            self.vals = ev
-            self.prev = ep
-            self.next = en
-            self.free_list = ef
-            self.head = -1
-            self.tail = -1
-            self.count = 0
-        }
+        self.index.clear()
+        self.keys = ek
+        self.vals = ev
+        self.prev = ep
+        self.next = en
+        self.free_list = ef
+        self.head = -1
+        self.tail = -1
+        self.count = 0
     }
 }

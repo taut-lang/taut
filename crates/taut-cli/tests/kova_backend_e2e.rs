@@ -1285,7 +1285,7 @@ impl Counter {
     }
     pub pure fn step(inout self) Int {
         let nxt = self.state.wrapping_add(17)
-        mutate self { self.state = nxt }
+        self.state = nxt
         nxt
     }
 }
@@ -1298,7 +1298,7 @@ impl Holder {
     pub pure fn reset(inout self, n Int) Option[Int] {
         var fresh = List.filled(n, 7)
         fresh[0] = n
-        mutate self { self.buf = fresh }
+        self.buf = fresh
         Some(n)
     }
 }

@@ -68,8 +68,7 @@ pub fn stmt_contains_await(stmt: &Stmt) -> bool {
         Stmt::For { iter, body, .. } => {
             expr_contains_await(iter) || block_contains_await(body)
         }
-        Stmt::Mutate { body, .. }
-        | Stmt::Phase { body, .. }
+        Stmt::Phase { body, .. }
         | Stmt::Defer { body, .. }
         | Stmt::Ghost { body, .. } => {
             block_contains_await(body)
@@ -502,7 +501,7 @@ impl<'a> AsyncCfgBuilder<'a> {
                     });
                 }
             }
-            Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
+            Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
                 let tail_v = self.lower_block(body, rename);
                 if let Some(tv) = tail_v {
                     self.push_stmt(Stmt::Expr {
@@ -1114,8 +1113,7 @@ fn stmt_contains_return(stmt: &Stmt) -> bool {
         Stmt::For { iter, body, .. } => {
             expr_contains_return(iter) || block_contains_return(body)
         }
-        Stmt::Mutate { body, .. }
-        | Stmt::Phase { body, .. }
+        Stmt::Phase { body, .. }
         | Stmt::Defer { body, .. }
         | Stmt::Ghost { body, .. } => {
             block_contains_return(body)
@@ -1163,8 +1161,7 @@ fn stmt_contains_loop_exit(stmt: &Stmt) -> bool {
         // Inner `while`/`for` captures its own `break`/`continue`.
         Stmt::While { cond, .. } => expr_contains_loop_exit(cond),
         Stmt::For { iter, .. } => expr_contains_loop_exit(iter),
-        Stmt::Mutate { body, .. }
-        | Stmt::Phase { body, .. }
+        Stmt::Phase { body, .. }
         | Stmt::Defer { body, .. }
         | Stmt::Ghost { body, .. } => {
             block_contains_loop_exit(body)
@@ -1322,11 +1319,6 @@ fn rename_stmt(stmt: &Stmt, rename: &mut BTreeMap<String, String>) -> Stmt {
                 span: *span,
             }
         }
-        Stmt::Mutate { target, body, span } => Stmt::Mutate {
-            target: rename.get(target).cloned().unwrap_or_else(|| target.clone()),
-            body: rename_block(body, rename),
-            span: *span,
-        },
         Stmt::Phase { target, body, span } => Stmt::Phase {
             target: rename.get(target).cloned().unwrap_or_else(|| target.clone()),
             body: rename_block(body, rename),

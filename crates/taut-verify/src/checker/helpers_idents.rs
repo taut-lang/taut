@@ -57,7 +57,7 @@ pub(super) fn collect_all_idents_block(blk: &Block, out: &mut BTreeSet<String>) 
             | Stmt::Expr { expr: e, .. } => {
                 collect_all_idents_expr(e, out);
             }
-            Stmt::Mutate { target, body, .. } | Stmt::Phase { target, body, .. } => {
+            Stmt::Phase { target, body, .. } => {
                 out.insert(target.clone());
                 collect_all_idents_block(body, out);
             }
@@ -239,7 +239,7 @@ pub(super) fn collect_expr_var_refs_block(
                 collect_expr_var_refs(iter, subst, out);
                 collect_expr_var_refs_block(body, subst, out);
             }
-            Stmt::Mutate { target, body, .. } | Stmt::Phase { target, body, .. } => {
+            Stmt::Phase { target, body, .. } => {
                 insert_var_and_root(target, out);
                 collect_expr_var_refs_block(body, subst, out);
             }
@@ -583,7 +583,7 @@ pub(super) fn collect_mutated_captured_idents_block(
                 collect_mutated_captured_idents_block(body, &mut fb, out);
             }
             Stmt::Defer { body, .. }
-            | Stmt::Mutate { body, .. }
+           
             | Stmt::Phase { body, .. }
             | Stmt::Ghost { body, .. } => {
                 collect_mutated_captured_idents_block(body, bound, out);
@@ -694,7 +694,7 @@ pub(super) fn collect_captured_idents_block(
                 collect_captured_idents_block(body, bound, out);
             }
             Stmt::Defer { body, .. }
-            | Stmt::Mutate { body, .. }
+           
             | Stmt::Phase { body, .. }
             | Stmt::Ghost { body, .. } => {
                 collect_captured_idents_block(body, bound, out);

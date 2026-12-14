@@ -1428,8 +1428,7 @@ fn walk_stmt_for_std_api(s: &Stmt, ctx: &mut StdApiWalkCtx<'_>) {
                 walk_block_for_std_api(p, ctx);
             }
         }
-        Stmt::Mutate { body, .. }
-        | Stmt::Phase { body, .. }
+        Stmt::Phase { body, .. }
         | Stmt::Defer { body, .. }
         | Stmt::Ghost { body, .. } => walk_block_for_std_api(body, ctx),
         Stmt::While {

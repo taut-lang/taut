@@ -48,7 +48,6 @@ pub const fn token_kind_keyword(tok: &TokenKind) -> Option<&'static str> {
         TokenKind::Match => Some("match"),
         TokenKind::Return => Some("return"),
         TokenKind::Assert => Some("assert"),
-        TokenKind::Mutate => Some("mutate"),
         TokenKind::True => Some("true"),
         TokenKind::False => Some("false"),
         // Non-keyword tokens explicitly enumerated so new keywords can never slip past a wildcard:
@@ -131,12 +130,12 @@ pub const fn scalar_kind_canonical_name(sk: ScalarKind) -> &'static str {
     }
 }
 
-/// All 36 core lexer keywords (must stay 1:1 with `token_kind_keyword`).
+/// All 35 core lexer keywords (must stay 1:1 with `token_kind_keyword`).
 pub const CORE_KEYWORDS: &[&str] = &[
     "import", "as", "pub", "type", "record", "enum", "trait", "impl", "for", "in", "dyn",
     "fn", "pure", "async", "await", "inout", "comptime", "where", "let", "var", "if", "else",
     "while", "break", "continue", "defer", "unsafe", "extern", "union", "const", "match",
-    "return", "assert", "mutate", "true", "false",
+    "return", "assert", "true", "false",
 ];
 
 /// Contextual & contract/meta keywords recognized by the parser.

@@ -1090,14 +1090,19 @@ fn maybe_wrap_long_paren_bitor(line: &str, indent_cols: usize) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut cur = first.to_string();
     let mut cur_cols = indent_cols;
-    for seg in segs {
-        let cand = cur_cols + cur.len() + 3 + seg.len();
+    for (idx, seg) in segs.iter().enumerate() {
+        // DEF-93: Keep trailing `|` at the end of the previous line (never leading `|` on
+        // continuation lines inside call parens) and reserve 2 columns for trailing ` |` when
+        // more segments follow so formatting is strictly idempotent and always re-parses.
+        let trail_reserve = if idx + 1 < segs.len() { 2 } else { 0 };
+        let cand = cur_cols + cur.len() + 3 + seg.len() + trail_reserve;
         if cand <= MAX_LINE_WIDTH {
             cur.push_str(" | ");
             cur.push_str(seg);
         } else {
+            cur.push_str(" |");
             out.push(cur);
-            cur = format!("| {}", seg);
+            cur = (*seg).to_string();
             cur_cols = cont_cols;
         }
     }
@@ -1757,8 +1762,8 @@ pub fn emit_long_signature(first_register_index Int, second_register_index Int, 
             w1
         );
         assert!(
-            w1.contains("\n        | ("),
-            "expected wrapped parenthesized bitwise-OR chain, got:\n{}",
+            w1.contains(" |\n        ("),
+            "expected wrapped parenthesized bitwise-OR chain with trailing `|`, got:\n{}",
             w1
         );
         assert!(
@@ -1822,5 +1827,40 @@ pure pub(pkg) fn pkg_helper() Int {
         assert!(once.contains("    let linear = 1\n    unsafe {\n"), "must not mangle local bindings/unsafe blocks:\n{}", once);
         crate::parse_with_file_id(&once, 0)
             .unwrap_or_else(|e| panic!("D-67 canonical formatted output failed to parse: {}\n{}", e, once));
+    }
+
+    #[test]
+    fn def93_call_paren_bitor_and_binop_wrap_reparse_and_idempotent() {
+        let src = r#"
+pub fn emit_bits(vals List[Int], first_field_bits Int, second_field_bits Int, third_field_bits Int, fourth_field_bits Int) List[Int] {
+    var out = vals
+    out.push((first_field_bits << 24) | (second_field_bits << 16) | (third_field_bits << 8) | (fourth_field_bits << 4) | 255)
+    let ok = first_field_bits > 0 && second_field_bits > 0 && third_field_bits > 0 && fourth_field_bits > 0 && (first_field_bits + second_field_bits) > 10
+    if ok { out } else { out }
+}
+"#;
+        let f1 = format_taut_source(src);
+        let f2 = format_taut_source(&f1);
+        assert_eq!(f1, f2, "DEF-93 formatted call-paren bitwise-OR must be strictly idempotent");
+        assert!(
+            !f1.contains("\n        | "),
+            "DEF-93 must keep trailing `|` rather than emitting leading `|` inside call parens:\n{}",
+            f1
+        );
+        crate::parse_with_file_id(&f1, 0)
+            .unwrap_or_else(|e| panic!("DEF-93 formatted output failed to re-parse: {}\n{}", e, f1));
+
+        // Hand-written leading `|` inside call parens must also parse cleanly now that call parens track `paren_depth`.
+        let hand_leading_pipe = r#"
+pub fn hand_call(vals List[Int], a Int, b Int, c Int) {
+    vals.push(
+        a
+        | b
+        | c
+    )
+}
+"#;
+        crate::parse_with_file_id(hand_leading_pipe, 0)
+            .expect("leading `|` inside call parens must also parse cleanly");
     }
 }

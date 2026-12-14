@@ -84,6 +84,7 @@ impl CheckerCtx {
         then_premises.push((cond_anf.clone(), BTreeMap::new()));
         let mut then_vars = var_types.clone();
         let mut then_mut = mutable_vars.clone();
+        let entry_unsealed = self.cur_unsealed_records.clone();
         let mut m = active_mutate.clone();
         self.check_block(
             then_block,
@@ -96,6 +97,17 @@ impl CheckerCtx {
             &mut m,
             saw_return,
         );
+        let then_diverges = block_always_diverges(then_block);
+        if !then_diverges {
+            self.try_speculative_seal_unsealed(
+                None,
+                &mut then_env,
+                &then_smt_vars,
+                &mut then_premises,
+                then_block.span,
+            );
+        }
+        let then_unsealed = std::mem::replace(&mut self.cur_unsealed_records, entry_unsealed.clone());
         let then_new_call_rets: BTreeSet<String> = self
             .cur_call_ret_syms
             .values()
@@ -110,6 +122,8 @@ impl CheckerCtx {
             Vec<(Expr, BTreeMap<String, String>)>,
             BTreeSet<String>,
         )> = None;
+        let else_diverges = else_branch.as_deref().is_some_and(expr_always_diverges);
+        let mut else_unsealed = entry_unsealed;
         if let Some(eb) = else_branch {
             let neg_cond = Expr {
                 kind: ExprKind::Unary {
@@ -136,6 +150,16 @@ impl CheckerCtx {
                 active_mutate,
                 saw_return,
             );
+            if !else_diverges {
+                self.try_speculative_seal_unsealed(
+                    None,
+                    &mut else_env,
+                    &else_smt_vars,
+                    &mut else_premises,
+                    eb.span,
+                );
+            }
+            else_unsealed = std::mem::take(&mut self.cur_unsealed_records);
             let else_new_call_rets: BTreeSet<String> = self
                 .cur_call_ret_syms
                 .values()
@@ -144,8 +168,18 @@ impl CheckerCtx {
                 .collect();
             else_state = Some((else_env, else_smt_vars, else_premises, else_new_call_rets));
         }
-        let then_diverges = block_always_diverges(then_block);
-        let else_diverges = else_branch.as_deref().is_some_and(expr_always_diverges);
+        self.cur_unsealed_records = match (then_diverges, else_diverges) {
+            (false, true) => then_unsealed,
+            (true, false) => else_unsealed,
+            (true, true) => BTreeMap::new(),
+            (false, false) => {
+                let mut merged = then_unsealed;
+                for (k, v) in else_unsealed {
+                    merged.entry(k).or_insert(v);
+                }
+                merged
+            }
+        };
         let mut mutated = BTreeSet::new();
         self.collect_mutated_targets_in_block(then_block, var_types, &mut mutated);
         if let Some(eb) = else_branch {
@@ -600,6 +634,7 @@ impl CheckerCtx {
             } else {
                 None
             };
+            let entry_arm_unsealed = self.cur_unsealed_records.clone();
             self.check_expr(
                 &arm.body,
                 cur_fn,
@@ -611,6 +646,21 @@ impl CheckerCtx {
                 active_mutate,
                 saw_return,
             );
+            if !arm_diverges {
+                self.try_speculative_seal_unsealed(
+                    None,
+                    &mut arm_env,
+                    &arm_smt_vars,
+                    &mut arm_premises,
+                    arm.body.span,
+                );
+            }
+            let arm_unsealed = std::mem::replace(&mut self.cur_unsealed_records, entry_arm_unsealed);
+            if !arm_diverges {
+                for (k, v) in arm_unsealed {
+                    self.cur_unsealed_records.entry(k).or_insert(v);
+                }
+            }
             self.cur_adt_vars = prev_adt_vars;
             self.cur_adt_subterms = prev_adt_subterms;
             if !arm_diverges {

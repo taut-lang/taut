@@ -50,18 +50,14 @@ impl AgentLease {
 
     @lock.acquires(AgentLocks.SessionLease)
     pub fn bump_turn_epoch(inout self) {
-        mutate self {
-            self.epoch += 1
-            self.turns_done += 1
-        }
+        self.epoch += 1
+        self.turns_done += 1
     }
 
     @lock.acquires(AgentLocks.SessionLease)
     pub fn fork_clean_branch(inout self) {
-        mutate self {
-            self.branch_id += 1
-            self.epoch += 1
-        }
+        self.branch_id += 1
+        self.epoch += 1
     }
 }
 

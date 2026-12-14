@@ -341,7 +341,7 @@ fn block_uses_only_mir_llvm_types(
                     .is_none_or(|s| expr_uses_only_mir_llvm_types(s, records, alias_bases));
                 iter_ok && step_ok && block_uses_only_mir_llvm_types(body, records, alias_bases)
             }
-            Stmt::Mutate { body, .. } | Stmt::Defer { body, .. } | Stmt::Phase { body, .. } => {
+            Stmt::Defer { body, .. } | Stmt::Phase { body, .. } => {
                 block_uses_only_mir_llvm_types(body, records, alias_bases)
             }
             Stmt::Break { value, .. } => value
@@ -1914,10 +1914,8 @@ pub fn sum_for_range(n Int) Int {
 
 pub fn mutate_pair_sum(x Int, y Int) Int {
     var p = Pair { a = x, b = y }
-    mutate p {
-        p.a = p.a + 3
-        p.b = p.b * 2
-    }
+    p.a = p.a + 3
+    p.b = p.b * 2
     p.a + p.b
 }
 

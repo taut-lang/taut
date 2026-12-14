@@ -1032,25 +1032,27 @@ impl CheckerCtx {
                     local_env.proved_calls.insert(e);
                 }
             }
-            let is_smt_scalar_field = if self.is_bool_ty(&f.ty) {
+            let resolved_val_expr = self.replace_call_ret_syms(val_expr);
+            let repr_fty = self.resolve_repr_type(&f.ty);
+            let is_smt_scalar_field = if self.is_bool_ty(&repr_fty) {
                 local_vars.remove(&f.name);
                 local_bool_vars.insert(f.name.clone());
                 if let ExprKind::Bool(b) = &val_expr.kind {
                     local_env.bools.insert(f.name.clone(), *b);
                 }
                 true
-            } else if let Some(fsort) = self.float_sort_of_ty(&f.ty) {
+            } else if let Some(fsort) = self.float_sort_of_ty(&repr_fty) {
                 local_vars.remove(&f.name);
                 local_float_sorts.insert(f.name.clone(), fsort);
                 true
-            } else if let TypeExpr::Named { name: ename, args, .. } = self.resolve_base_type(&f.ty)
+            } else if let TypeExpr::Named { name: ename, args, .. } = &repr_fty
                 && args.is_empty()
-                && self.adt_registry.enums.contains_key(&ename)
+                && self.adt_registry.enums.contains_key(ename)
             {
                 local_vars.remove(&f.name);
-                local_adt_vars.insert(f.name.clone(), ename);
+                local_adt_vars.insert(f.name.clone(), ename.clone());
                 true
-            } else if self.is_int_ty(&f.ty) {
+            } else if self.is_repr_int_ty(&f.ty) {
                 local_vars.insert(f.name.clone());
                 true
             } else {
@@ -1061,12 +1063,25 @@ impl CheckerCtx {
                 // for IEEE-754 floats, `BinOp::Eq` lowers to `fp.eq`, which is false on `NaN` and
                 // would unsoundly exclude `NaN` from record invariants like `where lo <= hi`!
                 local_premises.push((
-                    Self::make_bind_eq(f.name.clone(), val_expr.clone(), val_expr.span),
+                    Self::make_bind_eq(f.name.clone(), resolved_val_expr.clone(), val_expr.span),
                     BTreeMap::new(),
                 ));
             }
-            if self.is_int_ty(&f.ty) {
-                local_env.apply_linear_assign(&f.name, val_expr, None);
+            // DEF-94: Propagate `@distinct` field `where` invariants & scalar bounds onto `f.name`
+            // so record `where` clauses calling `field.raw()` have `field` declared & constrained.
+            if self.distinct_type_info(&f.ty).is_some() {
+                let mut tmp_reals = BTreeSet::new();
+                self.assume_type_facts_readonly(
+                    &f.name,
+                    &f.ty,
+                    &mut local_env,
+                    &mut local_vars,
+                    &mut tmp_reals,
+                    &mut local_premises,
+                );
+            }
+            if self.is_repr_int_ty(&f.ty) {
+                local_env.apply_linear_assign(&f.name, &resolved_val_expr, None);
             }
             // Propagate list/text/array length equality (`len(field) == len(val_var)`) for record invariants
             if matches!(
@@ -1222,7 +1237,7 @@ impl CheckerCtx {
                             let src_k = format!("{}.{}", spfx, sf.name);
                             let dst_k = format!("{}.{}", f.name, sf.name);
                             local_env.set_int(dst_k.clone(), local_env.get_int(&src_k));
-                            if self.is_int_ty(&sf.ty) {
+                            if self.is_repr_int_ty(&sf.ty) {
                                 local_env.diffs.insert((dst_k.clone(), src_k.clone()), 0);
                                 local_env.diffs.insert((src_k.clone(), dst_k.clone()), 0);
                                 local_vars.insert(dst_k.clone());

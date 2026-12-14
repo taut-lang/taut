@@ -7,7 +7,7 @@
 
 ## Executive Scorecard
 
-- **Exhaustive Enum Variants Audited**: `186` across 13 core compiler/SIMD/proof enums (`1674` layer cells)
+- **Exhaustive Enum Variants Audited**: `185` across 13 core compiler/SIMD/proof enums (`1665` layer cells)
 - **Combinatorial `ScalarKind × Op` Matrix**: `188` `(type, op)` combinations (8 integer widths × 18 ops + 4 float widths × 11 ops)
 - **Builtin Registry (`BUILTIN_DECLS`)**: `389` builtins (`10` Core, `48` GpuKernel, `331` StdIntrinsic; `389` JIT, `389` LLVM AOT, `229` Wasm32, `119` MIR Eval, `48` GPU; `0` zero-target anomalies)
 - **Domain Attributes & Diagnostic Negative Controls**: `11` attribute namespaces + `9` live `compile_fail` diagnostic families (`E01xx`–`E09xx`)
@@ -20,15 +20,15 @@
 
 | Layer | Full | Partial | Gap | N/A | Full / Applicable |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| AST Verify | 150 | 2 | 0 | 34 | 98.7% (150/152) |
-| MIR Lower | 146 | 10 | 0 | 30 | 93.6% (146/156) |
-| MIR M5 Verify | 135 | 12 | 0 | 39 | 91.8% (135/147) |
-| L0 Kernel Cert | 112 | 1 | 0 | 73 | 99.1% (112/113) |
-| LLVM AOT | 153 | 1 | 0 | 32 | 99.4% (153/154) |
-| Cranelift JIT | 153 | 1 | 0 | 32 | 99.4% (153/154) |
-| Wasm Direct | 140 | 9 | 0 | 37 | 94.0% (140/149) |
-| LLVM TV | 121 | 19 | 0 | 46 | 86.4% (121/140) |
-| Overflow Guard | 41 | 0 | 0 | 145 | 100.0% (41/41) |
+| AST Verify | 149 | 2 | 0 | 34 | 98.7% (149/151) |
+| MIR Lower | 145 | 10 | 0 | 30 | 93.5% (145/155) |
+| MIR M5 Verify | 134 | 12 | 0 | 39 | 91.8% (134/146) |
+| L0 Kernel Cert | 111 | 1 | 0 | 73 | 99.1% (111/112) |
+| LLVM AOT | 152 | 1 | 0 | 32 | 99.3% (152/153) |
+| Cranelift JIT | 152 | 1 | 0 | 32 | 99.3% (152/153) |
+| Wasm Direct | 139 | 9 | 0 | 37 | 93.9% (139/148) |
+| LLVM TV | 120 | 19 | 0 | 46 | 86.3% (120/139) |
+| Overflow Guard | 40 | 0 | 0 | 145 | 100.0% (40/40) |
 
 ### Coverage by Language / IR / SIMD / Proof Enum Family
 
@@ -44,7 +44,7 @@
 | `Pattern` | 86 | 1 | 0 | 12 | 98.9% (86/87) |
 | `ScalarKind` | 92 | 8 | 0 | 8 | 92.0% (92/100) |
 | `SimdKind` | 31 | 4 | 0 | 28 | 88.6% (31/35) |
-| `Stmt` | 103 | 0 | 0 | 23 | 100.0% (103/103) |
+| `Stmt` | 94 | 0 | 0 | 23 | 100.0% (94/94) |
 | `TypeExpr` | 32 | 8 | 0 | 5 | 80.0% (32/40) |
 | `UnOp` | 25 | 0 | 0 | 2 | 100.0% (25/25) |
 
@@ -163,7 +163,6 @@
 | `Stmt` | `Assign` | FULL | FULL | FULL | FULL | FULL | FULL | FULL | FULL | FULL |
 | `Stmt` | `Return` | FULL | FULL | FULL | FULL | FULL | FULL | FULL | FULL | N/A |
 | `Stmt` | `Assert` | FULL | FULL | FULL | FULL | N/A | N/A | N/A | N/A | N/A |
-| `Stmt` | `Mutate` | FULL | FULL | FULL | FULL | FULL | FULL | FULL | FULL | FULL |
 | `Stmt` | `Phase` | FULL | FULL | FULL | N/A | FULL | FULL | FULL | FULL | N/A |
 | `Stmt` | `While` | FULL | FULL | FULL | FULL | FULL | FULL | FULL | FULL | FULL |
 | `Stmt` | `For` | FULL | FULL | FULL | FULL | FULL | FULL | FULL | FULL | FULL |

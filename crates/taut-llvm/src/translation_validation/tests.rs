@@ -993,10 +993,8 @@ pub pure fn tv_record_update_and_patterns(a Int, b Int) Int {
 
 pub fn tv_mutate_and_defer(a Int) Int {
     var v = Vec2 { x = a, y = 1 }
-    mutate v {
-        v.x = v.x + 3
-        v.y = v.y + 4
-    }
+    v.x = v.x + 3
+    v.y = v.y + 4
     var acc = v.x + v.y
     {
         defer { acc = acc + 10 }

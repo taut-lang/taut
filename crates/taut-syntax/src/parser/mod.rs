@@ -456,7 +456,6 @@ impl<'a> Parser<'a> {
             TokenKind::Match => "match".into(),
             TokenKind::Return => "return".into(),
             TokenKind::Assert => "assert".into(),
-            TokenKind::Mutate => "mutate".into(),
             TokenKind::Import => "import".into(),
             TokenKind::As => "as".into(),
             TokenKind::Pub => "pub".into(),

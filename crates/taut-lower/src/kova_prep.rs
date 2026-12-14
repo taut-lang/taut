@@ -358,7 +358,7 @@ fn collect_block_fixed_arrays_scoped(
             }
             Stmt::While { body, .. }
             | Stmt::For { body, .. }
-            | Stmt::Mutate { body, .. }
+           
             | Stmt::Phase { body, .. }
             | Stmt::Defer { body, .. } => {
                 collect_block_fixed_arrays_scoped(body, local_tys, out, seen, ambiguous);
@@ -513,7 +513,7 @@ fn collect_stmt_local_tys(
             collect_expr_local_tys(v, out, seen, ambiguous);
         }
         Stmt::Assert { cond, .. } => collect_expr_local_tys(cond, out, seen, ambiguous),
-        Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
+        Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
             collect_block_local_tys_scoped(body, out, seen, ambiguous);
         }
         Stmt::While { cond, body, .. } => {
@@ -970,7 +970,7 @@ impl KovaAstPrep {
                 }
             }
             Stmt::Assert { cond, .. } => self.rewrite_expr(cond),
-            Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
+            Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
                 self.rewrite_block(body);
             }
             Stmt::While { cond, body, .. } => {

@@ -132,11 +132,9 @@ impl[T ops.Hash + ops.Eq] Set[T] {
             i += 1
         }
         let live_ok = types.clamp_non_neg(total)
-        mutate self {
-            self.buckets = new_buckets
-            self.count = live_ok
-            self.used = live_ok
-        }
+        self.buckets = new_buckets
+        self.count = live_ok
+        self.used = live_ok
     }
 
     pub pure fn reserve(inout self, additional types.NonNegative) {
@@ -192,23 +190,19 @@ impl[T ops.Hash + ops.Eq] Set[T] {
                 let target = if first_tombstone >= 0 { first_tombstone } else { slot }
                 let new_idx = len(self.items)
                 if first_tombstone >= 0 {
-                    mutate self {
-                        self.items = push(self.items, item)
-                        self.hashes = push(self.hashes, h)
-                        if self.count < 9223372036854775807 {
-                            self.count += 1
-                        }
+                    self.items = push(self.items, item)
+                    self.hashes = push(self.hashes, h)
+                    if self.count < 9223372036854775807 {
+                        self.count += 1
                     }
                 } else {
-                    mutate self {
-                        self.items = push(self.items, item)
-                        self.hashes = push(self.hashes, h)
-                        if self.count < 9223372036854775807 {
-                            self.count += 1
-                        }
-                        if self.used < 9223372036854775807 {
-                            self.used += 1
-                        }
+                    self.items = push(self.items, item)
+                    self.hashes = push(self.hashes, h)
+                    if self.count < 9223372036854775807 {
+                        self.count += 1
+                    }
+                    if self.used < 9223372036854775807 {
+                        self.used += 1
                     }
                 }
                 self.buckets[target] = new_idx as Int32
@@ -261,16 +255,12 @@ impl[T ops.Hash + ops.Eq] Set[T] {
                     }
                 }
                 if self.count > 0 {
-                    mutate self {
-                        discard self.items.pop()
-                        discard self.hashes.pop()
-                        self.count -= 1
-                    }
+                    discard self.items.pop()
+                    discard self.hashes.pop()
+                    self.count -= 1
                 } else {
-                    mutate self {
-                        discard self.items.pop()
-                        discard self.hashes.pop()
-                    }
+                    discard self.items.pop()
+                    discard self.hashes.pop()
                 }
                 return true
             }
@@ -388,17 +378,13 @@ impl[T ops.Hash + ops.Eq] Set[T] {
             i += 1
         }
         let keep = types.clamp_non_neg(len(new_items))
-        mutate self {
-            self.items = new_items
-            self.hashes = new_hashes
-            self.count = keep
-            self.used = keep
-        }
+        self.items = new_items
+        self.hashes = new_hashes
+        self.count = keep
+        self.used = keep
         if keep == 0 {
             let empty_buckets List[Int32] = []
-            mutate self {
-                self.buckets = empty_buckets
-            }
+            self.buckets = empty_buckets
         } else {
             let needed = if keep <= 461168601842738790 {
                 types.clamp_non_neg((keep * 10) / 7 + 1)
@@ -422,12 +408,10 @@ impl[T ops.Hash + ops.Eq] Set[T] {
         let empty_buckets List[Int32] = []
         let empty_items List[T] = []
         let empty_hashes List[Int] = []
-        mutate self {
-            self.buckets = empty_buckets
-            self.items = empty_items
-            self.hashes = empty_hashes
-            self.count = 0
-            self.used = 0
-        }
+        self.buckets = empty_buckets
+        self.items = empty_items
+        self.hashes = empty_hashes
+        self.count = 0
+        self.used = 0
     }
 }

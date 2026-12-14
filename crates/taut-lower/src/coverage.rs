@@ -200,7 +200,7 @@ fn stmt_span(stmt: &Stmt) -> Span {
         | Stmt::Assign { span, .. }
         | Stmt::Return { span, .. }
         | Stmt::Assert { span, .. }
-        | Stmt::Mutate { span, .. }
+       
         | Stmt::Phase { span, .. }
         | Stmt::While { span, .. }
         | Stmt::For { span, .. }
@@ -219,7 +219,7 @@ fn max_line_in_block(block: &Block) -> usize {
         match s {
             Stmt::While { body, .. }
             | Stmt::For { body, .. }
-            | Stmt::Mutate { body, .. }
+           
             | Stmt::Phase { body, .. }
             | Stmt::Defer { body, .. } => {
                 best = best.max(max_line_in_block(body));
@@ -452,7 +452,7 @@ impl CoverageInstrumenter {
                     // Instrument the runtime assertion condition; never touch `proof: Option<Block>`.
                     self.instrument_expr(fn_name, cond);
                 }
-                Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
+                Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
                     self.instrument_block(fn_name, body);
                 }
                 Stmt::While { cond, body, span, .. } => {

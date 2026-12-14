@@ -21,8 +21,6 @@ pub record Date {
 pub fn shift_to_prev_year_buggy(inout d Date)
     requires d.year > 1
 {
-    mutate d {
-        d.year -= 1
-        // BUG: forgot to clamp 29 -> 28 when moving from a leap year to a non-leap year!
-    }
+    d.year -= 1
+    // BUG: forgot to clamp 29 -> 28 when moving from a leap year to a non-leap year!
 }

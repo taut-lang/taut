@@ -779,41 +779,6 @@ impl<'a> LlvmFnGen<'a> {
                 } => {
                     self.lower_assign_stmt(stmt_id, target, op, value, assign_span)?;
                 }
-                Stmt::Mutate { target, body, .. } => {
-                    let v = target.as_str();
-                    if self.var_ptrs.contains_key(v)
-                        && !self.always_unique_vars.contains(v)
-                        && !self.cur_stack_promotable.contains(v)
-                        && !self.stack_promoted_locals.contains(v)
-                        && self.var_types.get(v).is_some_and(|t| self.type_is_rc(t))
-                        && block_keeps_unique(body, v)
-                    {
-                        let cur = self.load_ident_val(v)?;
-                        let u = self.fresh_tmp();
-                        self.code.push_str(&format!(
-                            "  {} = call i64 @__tn_rc_ensure_unique(i64 {})\n",
-                            u, cur
-                        ));
-                        let vslot = self.var_ptrs[v].clone();
-                        if self.inout_vars.contains(v) {
-                            let ai = self.fresh_tmp();
-                            let ap = self.fresh_tmp();
-                            self.code.push_str(&format!(
-                                "  {} = load i64, ptr {}\n  {} = inttoptr i64 {} to ptr\n  store i64 {}, ptr {}, align 8, !tbaa !14\n",
-                                ai, vslot, ap, ai, u, ap
-                            ));
-                        } else {
-                            self.code
-                                .push_str(&format!("  store i64 {}, ptr {}\n", u, vslot));
-                        }
-                        let prev_uniq = self.always_unique_vars.clone();
-                        self.always_unique_vars.insert(v.to_string());
-                        let _ = self.lower_block(body, BlockMode::Discarded, None)?;
-                        self.always_unique_vars = prev_uniq;
-                    } else {
-                        let _ = self.lower_block(body, BlockMode::Discarded, None)?;
-                    }
-                }
                 Stmt::Phase { body, .. } => {
                     let _ = self.lower_block(body, BlockMode::Discarded, None)?;
                 }
@@ -1449,9 +1414,6 @@ impl<'a> LlvmFnGen<'a> {
                         || expr_may_mutate(target, var)
                         || expr_may_mutate(value, var)
                 }
-                Stmt::Mutate { target, body, .. } => {
-                    target == var || block_may_mutate(body, var)
-                }
                 Stmt::Expr { expr, .. } => expr_may_mutate(expr, var),
                 Stmt::Return { value, .. } => {
                     value.as_ref().is_some_and(|v| expr_may_mutate(v, var))
@@ -1479,9 +1441,6 @@ impl<'a> LlvmFnGen<'a> {
                 }
                 Stmt::Assign { target, value, .. } => {
                     expr_mentions_ident(var, target) || expr_mentions_ident(var, value)
-                }
-                Stmt::Mutate { target, body, .. } => {
-                    target == var || block_mentions_ident(var, body)
                 }
                 Stmt::Expr { expr, .. } => expr_mentions_ident(var, expr),
                 Stmt::Defer { body, .. } => block_mentions_ident(var, body),

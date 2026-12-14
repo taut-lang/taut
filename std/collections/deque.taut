@@ -143,19 +143,15 @@ impl[T] Deque[T] {
                 panic("deque capacity overflow")
                 return
             }
-            mutate self {
-                self.buf = deque_grow_push_back_buf(self.buf, self.head, self.count, next_cap, item)
-                self.cap = next_cap
-                self.head = 0
-                self.count += 1
-            }
+            self.buf = deque_grow_push_back_buf(self.buf, self.head, self.count, next_cap, item)
+            self.cap = next_cap
+            self.head = 0
+            self.count += 1
             return
         }
         let tail = wrapping_add(self.head, self.count) & (self.cap - 1)
-        mutate self {
-            self.buf[tail] = item
-            self.count += 1
-        }
+        self.buf[tail] = item
+        self.count += 1
     }
 
     @inline
@@ -167,20 +163,16 @@ impl[T] Deque[T] {
                 return
             }
             let nh = if self.cap == 0 { 0 } else { next_cap - 1 }
-            mutate self {
-                self.buf = deque_grow_push_front_buf(self.buf, self.head, self.count, next_cap, item)
-                self.cap = next_cap
-                self.head = nh
-                self.count += 1
-            }
+            self.buf = deque_grow_push_front_buf(self.buf, self.head, self.count, next_cap, item)
+            self.cap = next_cap
+            self.head = nh
+            self.count += 1
             return
         }
         let new_head = (self.head - 1) & (self.cap - 1)
-        mutate self {
-            self.buf[new_head] = item
-            self.head = new_head
-            self.count += 1
-        }
+        self.buf[new_head] = item
+        self.head = new_head
+        self.count += 1
     }
 
     @inline
@@ -191,10 +183,8 @@ impl[T] Deque[T] {
         let item = self.buf[self.head]
         let next_head = wrapping_add(self.head, 1) & (self.cap - 1)
         let next_count = self.count - 1
-        mutate self {
-            self.head = next_head
-            self.count = next_count
-        }
+        self.head = next_head
+        self.count = next_count
         Some(item)
     }
 
@@ -206,9 +196,7 @@ impl[T] Deque[T] {
         let back_idx = wrapping_sub(wrapping_add(self.head, self.count), 1) & (self.cap - 1)
         let item = self.buf[back_idx]
         let next_count = self.count - 1
-        mutate self {
-            self.count = next_count
-        }
+        self.count = next_count
         Some(item)
     }
 
@@ -220,10 +208,8 @@ impl[T] Deque[T] {
         let item = self.buf[self.head]
         let next_head = wrapping_add(self.head, 1) & (self.cap - 1)
         let next_count = self.count - 1
-        mutate self {
-            self.head = next_head
-            self.count = next_count
-        }
+        self.head = next_head
+        self.count = next_count
         item
     }
 
@@ -235,9 +221,7 @@ impl[T] Deque[T] {
         let back_idx = wrapping_sub(wrapping_add(self.head, self.count), 1) & (self.cap - 1)
         let item = self.buf[back_idx]
         let next_count = self.count - 1
-        mutate self {
-            self.count = next_count
-        }
+        self.count = next_count
         item
     }
 
@@ -346,12 +330,10 @@ impl[T] Deque[T] {
 
     pub pure fn clear(inout self) {
         let empty List[T] = []
-        mutate self {
-            self.buf = empty
-            self.head = 0
-            self.count = 0
-            self.cap = 0
-        }
+        self.buf = empty
+        self.head = 0
+        self.count = 0
+        self.cap = 0
     }
 
     /// Returns a zero-allocation lazy iterator over logical front-to-back elements.
@@ -378,9 +360,7 @@ impl[T] iter.Iterator for DequeIter[T] {
                 } else {
                     self.offset
                 }
-                mutate self {
-                    self.offset = next_off
-                }
+                self.offset = next_off
                 Some(item)
             }
             None => None

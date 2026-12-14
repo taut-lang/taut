@@ -435,7 +435,7 @@ fn collect_block_refs(blk: &Block, out: &mut BTreeSet<String>) {
                 }
                 collect_block_refs(body, out);
             }
-            Stmt::Mutate { body, .. } | Stmt::Defer { body, .. } | Stmt::Phase { body, .. } => {
+            Stmt::Defer { body, .. } | Stmt::Phase { body, .. } => {
                 collect_block_refs(body, out);
             }
             _ => {}
@@ -459,7 +459,7 @@ fn block_has_unsafe(blk: &Block) -> bool {
             }
             Stmt::While { cond, body, .. } => expr_has_unsafe(cond) || block_has_unsafe(body),
             Stmt::For { iter, body, .. } => expr_has_unsafe(iter) || block_has_unsafe(body),
-            Stmt::Mutate { body, .. } | Stmt::Defer { body, .. } | Stmt::Phase { body, .. } => {
+            Stmt::Defer { body, .. } | Stmt::Phase { body, .. } => {
                 block_has_unsafe(body)
             }
             _ => false,

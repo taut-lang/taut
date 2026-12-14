@@ -265,11 +265,6 @@ pub(super) fn subst_block_self(blk: &Block, subst: &BTreeMap<String, TypeExpr>) 
                 proof: proof.as_ref().map(|b| subst_block_self(b, subst)),
                 span: *span,
             },
-            Stmt::Mutate { target, body, span } => Stmt::Mutate {
-                target: target.clone(),
-                body: subst_block_self(body, subst),
-                span: *span,
-            },
             Stmt::Phase { target, body, span } => Stmt::Phase {
                 target: target.clone(),
                 body: subst_block_self(body, subst),

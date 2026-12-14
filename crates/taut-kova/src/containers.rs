@@ -43,6 +43,7 @@ pub(crate) struct ContainerEmitCtx<'a> {
     pub(crate) inline_pod_plan: &'a InlinePodPlan,
     pub(crate) stack_arrays: &'a StackArrayPlan,
     pub(crate) borrowed_flat_loads: &'a BTreeSet<MirVal>,
+    pub(crate) borrowed_flat_field_targets: &'a BTreeSet<MirVal>,
     pub(crate) flat_load_slots: &'a BTreeMap<MirVal, (String, usize)>,
     pub(crate) fresh_temp_recs: &'a BTreeSet<MirVal>,
     pub(crate) fresh_temp_enums: &'a BTreeSet<MirVal>,
@@ -148,6 +149,12 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                             KirScalar::Ptr,
                         );
                         let push_src = if let Some(pk) = packed_opt {
+                            if ctx.borrowed_flat_field_targets.contains(ev) {
+                                return Err(format!(
+                                    "DEF-90 internal invariant: packed borrowed flat-POD pointer `%{}` reached AllocList pack path in `{}`",
+                                    ev.0, f.name
+                                ));
+                            }
                             emit_pack_pod_from_ptr_to_slot(body_out, &mut next_tmp, &evp, pk)
                         } else {
                             evp.clone()
@@ -828,6 +835,12 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                             KirScalar::Ptr,
                         );
                         if let Some(pk) = packed_opt {
+                            if ctx.borrowed_flat_field_targets.contains(val) {
+                                return Err(format!(
+                                    "DEF-90 internal invariant: packed borrowed flat-POD pointer `%{}` reached unique StoreIndex pack path in `{}`",
+                                    val.0, f.name
+                                ));
+                            }
                             let pk_slot = emit_pack_pod_from_ptr_to_slot(body_out, &mut next_tmp, &vreg, pk);
                             emit_copy_words(body_out, &mut next_tmp, &pk_slot, &dst_p, stride_words);
                         } else {
@@ -858,6 +871,12 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                         KirScalar::Ptr,
                     );
                     let src_packed = if let Some(pk) = packed_opt {
+                        if ctx.borrowed_flat_field_targets.contains(val) {
+                            return Err(format!(
+                                "DEF-90 internal invariant: packed borrowed flat-POD pointer `%{}` reached CoW StoreIndex pack path in `{}`",
+                                val.0, f.name
+                            ));
+                        }
                         emit_pack_pod_from_ptr_to_slot(body_out, &mut next_tmp, &vreg, pk)
                     } else {
                         vreg.clone()

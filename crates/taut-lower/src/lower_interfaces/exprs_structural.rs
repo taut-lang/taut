@@ -1247,7 +1247,7 @@ pub(super) fn block_contains_return(blk: &Block) -> bool {
         Stmt::Expr { expr, .. } => expr_contains_return(expr),
         Stmt::While { cond, body, .. } => expr_contains_return(cond) || block_contains_return(body),
         Stmt::For { iter, body, .. } => expr_contains_return(iter) || block_contains_return(body),
-        Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
+        Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
             block_contains_return(body)
         }
         _ => false,
@@ -1293,8 +1293,7 @@ pub(super) fn collect_lambda_free_vars_block(blk: &Block, out: &mut BTreeSet<Str
                 collect_lambda_free_vars_expr(iter, out);
                 collect_lambda_free_vars_block(body, out);
             }
-            Stmt::Mutate { body, .. }
-            | Stmt::Phase { body, .. }
+            Stmt::Phase { body, .. }
             | Stmt::Defer { body, .. }
             | Stmt::Ghost { body, .. } => {
                 collect_lambda_free_vars_block(body, out);
@@ -1405,7 +1404,7 @@ pub(super) fn collect_free_vars_block(blk: &Block, bound: &BTreeSet<String>, fre
             Stmt::Assert { cond, .. } => {
                 collect_free_vars_expr(cond, &local_bound, free);
             }
-            Stmt::Mutate { target, body, .. } | Stmt::Phase { target, body, .. } => {
+            Stmt::Phase { target, body, .. } => {
                 if !local_bound.contains(target) {
                     free.insert(target.clone());
                 }

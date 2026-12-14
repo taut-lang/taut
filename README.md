@@ -19,7 +19,7 @@ Taut is a compiled, zero-GC systems, GPU, and AI programming language. Everyday 
 
 ### 1. Everyday code: clean, value-semantic, zero boilerplate
 
-You don't write proof annotations or borrow-checker lifetimes to get memory safety. Records and enums use value semantics backed by deterministic Perceus reference counting with automatic in-place reuse (`mutate`), and `match` is statically exhaustive.
+You don't write proof annotations or borrow-checker lifetimes to get memory safety. Records and enums use value semantics backed by deterministic Perceus reference counting with automatic in-place reuse and automatic `where` invariant restoration, and `match` is statically exhaustive.
 
 ```taut
 pub enum CartEvent {
@@ -39,17 +39,17 @@ pub pure fn apply(cart Cart, ev CartEvent) Cart {
     match ev {
         AddItem(price) => {
             var next = cart
-            mutate next { next.subtotal = cart.subtotal + price }
+            next.subtotal = cart.subtotal + price
             next
         }
         ApplyCoupon(off) => {
             var next = cart
-            mutate next { next.discount = cart.discount + off }
+            next.discount = cart.discount + off
             next
         }
         Close => {
             var next = cart
-            mutate next { next.closed = true }
+            next.closed = true
             next
         }
     }
@@ -138,20 +138,16 @@ impl ops.StateMachine for Lease {
             Acquire => {
                 if self.owner == 0 && self.epoch == 0 {
                     var next = self
-                    mutate next {
-                        next.owner = 1
-                        next.epoch = 1
-                    }
+                    next.owner = 1
+                    next.epoch = 1
                     Ok(next)
                 } else { Err(Disabled) }
             }
             Revoke => {
                 if self.owner == 1 {
                     var next = self
-                    mutate next {
-                        next.owner = 0
-                        next.ever_revoked = true
-                    }
+                    next.owner = 0
+                    next.ever_revoked = true
                     Ok(next)
                 } else { Err(Disabled) }
             }
@@ -337,7 +333,7 @@ pub pure fn run_rmsnorm_train_step() Result[nn.TrainStepReceipt, Text] {
 
 ### 7. Bidirectional Python Interop — Zero-Header, Zero-Copy & Direct `.taut` Import (`packages/taut-python`)
 
-Interoperate bidirectionally with **CPython 3.10–3.14** without `Python.h` or `-lpython` link flags (`packages/taut-python` resolves CPython symbols dynamically at runtime, wraps handles with Perceus RAII `ops.Drop`, and shares `bytes`/`bytearray`/`memoryview`/`array.array`/NumPy buffers **zero-copy** via PEP 3118 `PyBufferView`). Python scripts can also `import` `.taut` modules directly via [`taut_importer.py`](packages/taut-python/python/taut_importer.py) (see [`packages/taut-python/README.md`](packages/taut-python/README.md), [`examples/taut_calls_python/main.taut`](packages/taut-python/examples/taut_calls_python/main.taut), and [`examples/fast_kernels/fast_kernels.taut`](packages/taut-python/examples/fast_kernels/fast_kernels.taut)); for a standalone Python 3.14t no-GIL runtime on Taut + Kova, see [`taut-lang/spindle`](https://github.com/taut-lang/spindle):
+Interoperate bidirectionally with **CPython 3.10–3.14** without `Python.h` or `-lpython` link flags (`packages/taut-python` resolves CPython symbols dynamically at runtime, wraps handles with Perceus RAII `ops.Drop`, and shares `bytes`/`bytearray`/`memoryview`/`array.array`/NumPy buffers **zero-copy** via PEP 3118 `PyBufferView`). Python scripts can also `import` `.taut` modules directly via [`taut_importer.py`](packages/taut-python/python/taut_importer.py) (see [`packages/taut-python/README.md`](packages/taut-python/README.md), [`examples/taut_calls_python/main.taut`](packages/taut-python/examples/taut_calls_python/main.taut), and [`examples/fast_kernels/fast_kernels.taut`](packages/taut-python/examples/fast_kernels/fast_kernels.taut)); for a standalone Python 3.14t no-GIL runtime on Taut + Kova, see [`taut-lang/pivot`](https://github.com/taut-lang/pivot):
 
 ```taut,ignore
 import taut_python as py

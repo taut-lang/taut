@@ -277,7 +277,7 @@ fn stmt_has_unsafe_or_control_exit(stmt: &Stmt) -> bool {
         Stmt::Assign { target, value, .. } => {
             expr_has_unsafe_or_control_exit(target) || expr_has_unsafe_or_control_exit(value)
         }
-        Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } => block_has_unsafe_or_control_exit(body),
+        Stmt::Phase { body, .. } => block_has_unsafe_or_control_exit(body),
         Stmt::Return { .. }
         | Stmt::Break { .. }
         | Stmt::Continue { .. }
@@ -405,7 +405,7 @@ fn stmt_mentions_ident(stmt: &Stmt, var: &str) -> bool {
         Stmt::Return { value, .. } => value
             .as_ref()
             .is_some_and(|e| expr_mentions_ident(e, var)),
-        Stmt::Mutate { target, body, .. } | Stmt::Phase { target, body, .. } => {
+        Stmt::Phase { target, body, .. } => {
             target == var || block_mentions_ident(body, var)
         }
         Stmt::While {
@@ -522,7 +522,7 @@ fn stmt_is_pure_read_only(stmt: &Stmt) -> bool {
         Stmt::Ghost { .. } => true,
         Stmt::Assign { .. }
         | Stmt::Return { .. }
-        | Stmt::Mutate { .. }
+       
         | Stmt::Phase { .. }
         | Stmt::While { .. }
         | Stmt::For { .. }

@@ -553,7 +553,7 @@ fn collect_strings_block(
                 }
                 collect_strings_block(body, data_base, offsets, buf);
             }
-            Stmt::Defer { body, .. } | Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } => {
+            Stmt::Defer { body, .. } | Stmt::Phase { body, .. } => {
                 collect_strings_block(body, data_base, offsets, buf);
             }
             _ => {}

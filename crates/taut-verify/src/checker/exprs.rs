@@ -679,6 +679,9 @@ impl CheckerCtx {
                     active_mutate,
                     saw_return,
                 );
+                if matches!(&expr.kind, ExprKind::Await(_)) {
+                    self.check_await_unsealed_records(&cur_fn.name, env, smt_int_vars, smt_premises, expr.span);
+                }
             }
             ExprKind::Unary { op, expr: inner } => {
                 self.check_distinct_unary_op(*op, inner, var_types, expr.span);
@@ -1519,7 +1522,17 @@ impl CheckerCtx {
                 }
             }
             ExprKind::Lambda { params, ret_ty, body } => {
-                self.check_lambda(params, ret_ty.as_ref(), body, None, var_types, expr.span);
+                self.check_lambda(
+                    params,
+                    ret_ty.as_ref(),
+                    body,
+                    None,
+                    var_types,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    expr.span,
+                );
             }
             ExprKind::List(elems) | ExprKind::Tuple(elems) => {
                 for e in elems {

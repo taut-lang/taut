@@ -373,8 +373,7 @@ pub(crate) fn collect_mutated_outer_var_ids_in_block(
                 }
                 collect_mutated_outer_var_ids_in_block(body, &inner_env, out);
             }
-            Stmt::Mutate { body, .. }
-            | Stmt::Phase { body, .. }
+            Stmt::Phase { body, .. }
             | Stmt::Defer { body, .. }
             | Stmt::Ghost { body, .. } => {
                 collect_mutated_outer_var_ids_in_block(body, &env, out);

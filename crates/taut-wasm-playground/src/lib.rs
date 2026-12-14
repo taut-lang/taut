@@ -790,10 +790,8 @@ impl StateMachine for Lease {
             Acquire => {
                 if self.owner == 0 && self.epoch < 2 && (self.allow_reopen_bug || self.epoch == 0) {
                     var next = self
-                    mutate next {
-                        next.owner = 1
-                        next.epoch = self.epoch + 1
-                    }
+                    next.owner = 1
+                    next.epoch = self.epoch + 1
                     Ok(next)
                 } else {
                     Err(Disabled)
@@ -802,10 +800,8 @@ impl StateMachine for Lease {
             Revoke => {
                 if self.owner == 1 {
                     var next = self
-                    mutate next {
-                        next.owner = 0
-                        next.ever_revoked = true
-                    }
+                    next.owner = 0
+                    next.ever_revoked = true
                     Ok(next)
                 } else {
                     Err(Disabled)

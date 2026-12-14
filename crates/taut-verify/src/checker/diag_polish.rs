@@ -264,7 +264,7 @@ fn collect_block_user_idents(b: &Block, out: &mut BTreeSet<String>) {
             Stmt::Return { value: Some(v), .. } => collect_expr_user_idents(v, out),
             Stmt::Assert { cond, .. } => collect_expr_user_idents(cond, out),
             Stmt::Expr { expr, .. } => collect_expr_user_idents(expr, out),
-            Stmt::Mutate { target, body, .. } | Stmt::Phase { target, body, .. } => {
+            Stmt::Phase { target, body, .. } => {
                 out.insert(target.clone());
                 collect_block_user_idents(body, out);
             }

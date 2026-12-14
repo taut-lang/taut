@@ -141,9 +141,7 @@ pub pure fn kv_pool_cached_blocks(pool PagedBlockPool) Int
 pub pure fn kv_pool_alloc_block(inout pool PagedBlockPool) Int
     ensures -1 <= result && result < pool.num_blocks
 {
-    mutate pool {
-        pool.clock += 1
-    }
+    pool.clock += 1
     // Pass 1: find an unpinned, unhashed empty block
     var i = 0
     while i < pool.num_blocks
@@ -192,9 +190,7 @@ pub pure fn kv_pool_acquire_lease(inout pool PagedBlockPool) Option[KvBlockLease
 @mem.no_cow
 pub pure fn kv_pool_release_lease(inout pool PagedBlockPool, lease KvBlockLease) {
     let b = lease.release_id()
-    mutate pool {
-        pool.clock += 1
-    }
+    pool.clock += 1
     if b < pool.num_blocks {
         if pool.ref_cnt[b] > 0 {
             pool.ref_cnt[b] = pool.ref_cnt[b] - 1
@@ -237,16 +233,12 @@ pub pure fn kv_pool_match_prefix(inout pool PagedBlockPool, prompt List[Int]) (L
         let h = kv_hash_block(parent_h, prompt, bi * KV_BLOCK_SIZE)
         let blk = kv_pool_find_hash(pool, h)
         if blk < 0 {
-            mutate pool {
-                pool.cache_misses += 1
-            }
+            pool.cache_misses += 1
             break
         }
-        mutate pool {
-            pool.clock += 1
-            pool.cache_hits += 1
-            pool.cached_tokens_saved += KV_BLOCK_SIZE
-        }
+        pool.clock += 1
+        pool.cache_hits += 1
+        pool.cached_tokens_saved += KV_BLOCK_SIZE
         pool.ref_cnt[blk] = pool.ref_cnt[blk] + 1
         pool.lru_tick[blk] = pool.clock
         matched = push(matched, blk)
@@ -270,9 +262,7 @@ pub pure fn kv_pool_seal_block(inout pool PagedBlockPool, blk Int, h Int) {
         }
         i += 1
     }
-    mutate pool {
-        pool.clock += 1
-    }
+    pool.clock += 1
     pool.block_hash[blk] = h
     pool.lru_tick[blk] = pool.clock
 }
@@ -281,9 +271,7 @@ pub pure fn kv_pool_seal_block(inout pool PagedBlockPool, blk Int, h Int) {
 /// Sealed blocks remain warm in the Radix Prefix Cache (`ref_cnt == 0, block_hash != 0`) until LRU eviction!
 @mem.no_cow
 pub pure fn kv_pool_release_blocks(inout pool PagedBlockPool, blks List[Int]) {
-    mutate pool {
-        pool.clock += 1
-    }
+    pool.clock += 1
     var i = 0
     while i < len(blks)
         invariant 0 <= i && i <= len(blks)

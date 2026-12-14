@@ -84,31 +84,6 @@ fn collect_fresh_single_consume_locals(
                     {
                         true
                     }
-                    Stmt::Mutate { body: mb, .. } => {
-                        let mut m_consumes = 0usize;
-                        let mut m_ok = true;
-                        for ms in &mb.stmts {
-                            if stmt_keeps_unique_with_callees(ms, name, non_escaping_params) {
-                                continue;
-                            }
-                            if matches!(
-                                ms,
-                                Stmt::Assign {
-                                    target,
-                                    op: AssignOp::Set,
-                                    value: rhs,
-                                    ..
-                                } if matches!(&target.kind, ExprKind::Field { .. })
-                                    && matches!(&rhs.kind, ExprKind::Ident(v) if v == name)
-                            ) {
-                                m_consumes += 1;
-                            } else {
-                                m_ok = false;
-                                break;
-                            }
-                        }
-                        m_ok && m_consumes == 1 && mb.tail.is_none()
-                    }
                     _ => false,
                 };
                 if is_single_field_store {
@@ -519,7 +494,7 @@ fn stmt_keeps_unique_with_callees(
                     && expr_keeps_unique_with_callees(value, name, non_escaping_params)
             }
         },
-        Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } => {
+        Stmt::Phase { body, .. } => {
             block_keeps_unique_with_callees(body, name, non_escaping_params)
         }
         Stmt::Return { value, .. } => value
@@ -745,8 +720,7 @@ fn field_keeps_unique_interproc_stmt(
                     records,
                 )
         }
-        Stmt::Mutate { body, .. }
-        | Stmt::Phase { body, .. }
+        Stmt::Phase { body, .. }
         | Stmt::Defer { body, .. }
         | Stmt::Ghost { body, .. } => field_keeps_unique_interproc_block(
             body,
@@ -974,7 +948,7 @@ pub(super) fn stmt_keeps_unique(stmt: &Stmt, name: &str) -> bool {
             }
             _ => expr_keeps_unique(target, name) && expr_keeps_unique(value, name),
         },
-        Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } => block_keeps_unique(body, name),
+        Stmt::Phase { body, .. } => block_keeps_unique(body, name),
         Stmt::Return { value, .. } => value.as_ref().is_none_or(|e| expr_keeps_unique(e, name)),
         Stmt::Assert { cond, .. } => expr_keeps_unique(cond, name),
         Stmt::While { cond, body, .. } => {
@@ -1092,7 +1066,7 @@ pub(super) fn collect_loop_index_mutated_targets(
             }
             Stmt::While { body, .. }
             | Stmt::For { body, .. }
-            | Stmt::Mutate { body, .. }
+           
             | Stmt::Phase { body, .. } => {
                 collect_loop_index_mutated_targets(body, vars, fields);
             }
@@ -1162,7 +1136,7 @@ pub(super) fn block_only_pushes_pod_record_lit(blk: &Block, name: &str) -> bool 
                         return false;
                     }
                 }
-                Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } => {
+                Stmt::Phase { body, .. } => {
                     if !visit_block(body, name, saw_push) {
                         return false;
                     }
@@ -1245,8 +1219,7 @@ pub(super) fn field_keeps_unique_in_stmt(stmt: &Stmt, owner: &str, field: &str) 
             };
             target_ok && field_keeps_unique_in_expr(value, owner, field)
         }
-        Stmt::Mutate { body, .. }
-        | Stmt::Phase { body, .. }
+        Stmt::Phase { body, .. }
         | Stmt::Defer { body, .. }
         | Stmt::Ghost { body, .. } => {
             field_keeps_unique_in_block(body, owner, field)

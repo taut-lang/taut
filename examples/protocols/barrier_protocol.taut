@@ -218,21 +218,17 @@ impl ops.StateMachine for BarrierProtocol {
                 let emit_now = (rec_len == 3) || self.allow_partial_emit
                 var next = self
                 if emit_now && rec_len <= 3 {
-                    mutate next {
-                        next.agent_state = LlmEmitted
-                        next.barrier_set = set.Set[Int].new()
-                        next.recorded_results = new_rec
-                        next.inbox_tool_done = set.Set[Int].new()
-                        next.llm_result_count = rec_len
-                    }
+                    next.agent_state = LlmEmitted
+                    next.barrier_set = set.Set[Int].new()
+                    next.recorded_results = new_rec
+                    next.inbox_tool_done = set.Set[Int].new()
+                    next.llm_result_count = rec_len
                 } else {
-                    mutate next {
-                        next.agent_state = WaitingBarrier
-                        next.barrier_set = rem_bar
-                        next.recorded_results = new_rec
-                        next.inbox_tool_done = set.Set[Int].new()
-                        next.llm_result_count = 0
-                    }
+                    next.agent_state = WaitingBarrier
+                    next.barrier_set = rem_bar
+                    next.recorded_results = new_rec
+                    next.inbox_tool_done = set.Set[Int].new()
+                    next.llm_result_count = 0
                 }
                 Ok(next)
             }
@@ -251,16 +247,12 @@ impl ops.StateMachine for BarrierProtocol {
                 }
                 var next = self
                 if self.inbox_barrier_timeout {
-                    mutate next {
-                        next.agent_state = BarrierTimedOut
-                        next.barrier_set = set.Set[Int].new()
-                        next.inbox_deadline_warn = false
-                        next.inbox_barrier_timeout = false
-                    }
+                    next.agent_state = BarrierTimedOut
+                    next.barrier_set = set.Set[Int].new()
+                    next.inbox_deadline_warn = false
+                    next.inbox_barrier_timeout = false
                 } else {
-                    mutate next {
-                        next.inbox_deadline_warn = false
-                    }
+                    next.inbox_deadline_warn = false
                 }
                 Ok(next)
             }

@@ -758,7 +758,7 @@ fn walk_sep_block(blk: &Block, state: &mut SepLogicState, diags: &mut Vec<Diagno
             }
             Stmt::While { body, .. }
             | Stmt::For { body, .. }
-            | Stmt::Mutate { body, .. }
+           
             | Stmt::Defer { body, .. } => walk_sep_block(body, state, diags),
             _ => {}
         }

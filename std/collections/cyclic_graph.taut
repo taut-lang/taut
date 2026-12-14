@@ -119,9 +119,7 @@ impl CyclicGraph {
         if (g & 1) != 1 || g != ((id >> 32) & 4294967295) {
             return false
         }
-        mutate self {
-            self.nodes[slot] = NodeSlot { val, gen_head = gh }
-        }
+        self.nodes[slot] = NodeSlot { val, gen_head = gh }
         true
     }
 
@@ -129,22 +127,20 @@ impl CyclicGraph {
     @inline
     pub fn add_node(inout self, val Int) NodeId {
         var out_id = 0
-        mutate self {
-            let fh = self.free_node_head
-            let nslots = len(self.nodes)
-            if fh >= 0 && fh < nslots {
-                let gh = self.nodes[fh].gen_head
-                self.free_node_head = gh >> 32
-                let next_g = (gh & 4294967295) + 1
-                self.nodes[fh] = NodeSlot { val, gen_head = (-1 << 32) | (next_g & 4294967295) }
-                self.live_nodes = wrapping_add(self.live_nodes, 1)
-                out_id = (next_g << 32) | fh
-            } else {
-                let slot = nslots
-                self.nodes = push(self.nodes, NodeSlot { val, gen_head = (-1 << 32) | 1 })
-                self.live_nodes = wrapping_add(self.live_nodes, 1)
-                out_id = (1 << 32) | slot
-            }
+        let fh = self.free_node_head
+        let nslots = len(self.nodes)
+        if fh >= 0 && fh < nslots {
+            let gh = self.nodes[fh].gen_head
+            self.free_node_head = gh >> 32
+            let next_g = (gh & 4294967295) + 1
+            self.nodes[fh] = NodeSlot { val, gen_head = (-1 << 32) | (next_g & 4294967295) }
+            self.live_nodes = wrapping_add(self.live_nodes, 1)
+            out_id = (next_g << 32) | fh
+        } else {
+            let slot = nslots
+            self.nodes = push(self.nodes, NodeSlot { val, gen_head = (-1 << 32) | 1 })
+            self.live_nodes = wrapping_add(self.live_nodes, 1)
+            out_id = (1 << 32) | slot
         }
         out_id
     }
@@ -167,21 +163,19 @@ impl CyclicGraph {
             return false
         }
         let prev_head = fgh >> 32
-        mutate self {
-            let feh = self.free_edge_head
-            let nedges = len(self.edges)
-            var eidx = 0
-            if feh >= 0 && feh < nedges {
-                eidx = feh
-                self.free_edge_head = self.edges[feh].next
-                self.edges[feh] = EdgeSlot { to = to_id, next = prev_head }
-            } else {
-                eidx = nedges
-                self.edges = push(self.edges, EdgeSlot { to = to_id, next = prev_head })
-            }
-            self.nodes[fs] = NodeSlot { val = fnd.val, gen_head = (eidx << 32) | fg }
-            self.live_edges = wrapping_add(self.live_edges, 1)
+        let feh = self.free_edge_head
+        let nedges = len(self.edges)
+        var eidx = 0
+        if feh >= 0 && feh < nedges {
+            eidx = feh
+            self.free_edge_head = self.edges[feh].next
+            self.edges[feh] = EdgeSlot { to = to_id, next = prev_head }
+        } else {
+            eidx = nedges
+            self.edges = push(self.edges, EdgeSlot { to = to_id, next = prev_head })
         }
+        self.nodes[fs] = NodeSlot { val = fnd.val, gen_head = (eidx << 32) | fg }
+        self.live_edges = wrapping_add(self.live_edges, 1)
         true
     }
 
@@ -199,27 +193,25 @@ impl CyclicGraph {
         if (g & 1) != 1 || g != ((id >> 32) & 4294967295) {
             return false
         }
-        mutate self {
-            var cur = gh >> 32
-            let nedges = len(self.edges)
-            var feh = self.free_edge_head
-            var removed = 0
-            while cur >= 0 && cur < nedges {
-                let nxt = self.edges[cur].next
-                self.edges[cur] = EdgeSlot { to = -1, next = feh }
-                feh = cur
-                if removed < nedges {
-                    removed += 1
-                }
-                cur = nxt
+        var cur = gh >> 32
+        let nedges = len(self.edges)
+        var feh = self.free_edge_head
+        var removed = 0
+        while cur >= 0 && cur < nedges {
+            let nxt = self.edges[cur].next
+            self.edges[cur] = EdgeSlot { to = -1, next = feh }
+            feh = cur
+            if removed < nedges {
+                removed += 1
             }
-            self.free_edge_head = feh
-            self.live_edges = wrapping_sub(self.live_edges, removed)
-            let next_g = (g + 1) & 4294967295
-            self.nodes[slot] = NodeSlot { val = 0, gen_head = (self.free_node_head << 32) | next_g }
-            self.free_node_head = slot
-            self.live_nodes = wrapping_sub(self.live_nodes, 1)
+            cur = nxt
         }
+        self.free_edge_head = feh
+        self.live_edges = wrapping_sub(self.live_edges, removed)
+        let next_g = (g + 1) & 4294967295
+        self.nodes[slot] = NodeSlot { val = 0, gen_head = (self.free_node_head << 32) | next_g }
+        self.free_node_head = slot
+        self.live_nodes = wrapping_sub(self.live_nodes, 1)
         true
     }
 
@@ -238,41 +230,39 @@ impl CyclicGraph {
             return 0
         }
         var pruned = 0
-        mutate self {
-            var prev = -1
-            var head = gh >> 32
-            var cur = head
-            let nedges = len(self.edges)
-            var feh = self.free_edge_head
-            while cur >= 0 && cur < nedges {
-                let es = self.edges[cur]
-                let nxt = es.next
-                let packed = es.to
-                let ts = packed & 4294967295
-                let tg = (packed >> 32) & 4294967295
-                let alive = ts >= 0 && ts < nslots && (self.nodes[ts].gen_head & 4294967295) == tg
-                if alive {
-                    prev = cur
-                } else {
-                    if prev < 0 {
-                        head = nxt
-                    } else if prev < nedges {
-                        let pe = self.edges[prev]
-                        self.edges[prev] = EdgeSlot { to = pe.to, next = nxt }
-                    }
-                    self.edges[cur] = EdgeSlot { to = -1, next = feh }
-                    feh = cur
-                    if pruned < nedges {
-                        pruned += 1
-                    }
+        var prev = -1
+        var head = gh >> 32
+        var cur = head
+        let nedges = len(self.edges)
+        var feh = self.free_edge_head
+        while cur >= 0 && cur < nedges {
+            let es = self.edges[cur]
+            let nxt = es.next
+            let packed = es.to
+            let ts = packed & 4294967295
+            let tg = (packed >> 32) & 4294967295
+            let alive = ts >= 0 && ts < nslots && (self.nodes[ts].gen_head & 4294967295) == tg
+            if alive {
+                prev = cur
+            } else {
+                if prev < 0 {
+                    head = nxt
+                } else if prev < nedges {
+                    let pe = self.edges[prev]
+                    self.edges[prev] = EdgeSlot { to = pe.to, next = nxt }
                 }
-                cur = nxt
+                self.edges[cur] = EdgeSlot { to = -1, next = feh }
+                feh = cur
+                if pruned < nedges {
+                    pruned += 1
+                }
             }
-            if pruned > 0 {
-                self.nodes[slot] = NodeSlot { val = nd.val, gen_head = (head << 32) | g }
-                self.free_edge_head = feh
-                self.live_edges = wrapping_sub(self.live_edges, pruned)
-            }
+            cur = nxt
+        }
+        if pruned > 0 {
+            self.nodes[slot] = NodeSlot { val = nd.val, gen_head = (head << 32) | g }
+            self.free_edge_head = feh
+            self.live_edges = wrapping_sub(self.live_edges, pruned)
         }
         pruned
     }

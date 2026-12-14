@@ -855,7 +855,36 @@ impl CheckerCtx {
             }
             TypeExpr::Dyn { .. } => {}
         }
-        let mut sig = self.resolve_method_sig(recv_ty, method)?;
+        // DEF-96: For primitive-backed `@distinct` types, operator overloading (`+`, `-`, `*`,
+        // `/`, unary `-`) may ONLY dispatch to explicit trait impls (`impl Add for T`), NEVER
+        // arbitrary inherent methods (`impl T { fn add(self, d Int) T }`).
+        let mut sig = if let Some((ta, _)) = self.distinct_type_info(recv_ty) {
+            let repr = self.resolve_repr_type(recv_ty);
+            let repr_is_prim = matches!(
+                &repr,
+                TypeExpr::Named { name, .. }
+                    if self.scalar_kind_of_ty(&repr).is_some()
+                        || self.bitfields.contains_key(name)
+                        || matches!(
+                            name.as_str(),
+                            "Bool" | "Text" | "Bytes" | "List" | "Any" | "Ptr" | "MutPtr" | "CStr"
+                        )
+            );
+            if repr_is_prim {
+                let args = match &base {
+                    TypeExpr::Named { args, .. } => args.as_slice(),
+                    _ => &[],
+                };
+                self.impl_methods
+                    .get(&(ta.name.clone(), method.to_string()))
+                    .and_then(|list| list.first())
+                    .map(|(_, m)| self.instantiate_container_method(m, &ta.name, args))?
+            } else {
+                self.resolve_method_sig(recv_ty, method)?
+            }
+        } else {
+            self.resolve_method_sig(recv_ty, method)?
+        };
         let mut sub = BTreeMap::new();
         for assoc in ["Key", "Output", "Item"] {
             if let Some(aty) = self.resolve_assoc_for_type(recv_ty, assoc, 0) {

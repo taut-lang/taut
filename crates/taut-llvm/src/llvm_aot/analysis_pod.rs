@@ -276,7 +276,7 @@ pub(super) fn local_pod_is_stack_safe(
                     return false;
                 }
             }
-            Stmt::Mutate { target, body, .. } | Stmt::Phase { target, body, .. } => {
+            Stmt::Phase { target, body, .. } => {
                 if target == var
                     || !local_pod_is_stack_safe(
                         var,

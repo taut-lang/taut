@@ -9,7 +9,7 @@ struct EmbeddedSkill {
 const SKILLS: &[EmbeddedSkill] = &[
     EmbeddedSkill {
         name: "taut-core",
-        summary: "Core syntax (36 keywords), D-26 directory packages, MVS/Biased-RC, pack_bits, @derive(FromRepr,Name) & Kova/LLVM builds",
+        summary: "Core syntax (35 keywords), D-26 directory packages, MVS/Biased-RC, pack_bits, @derive(FromRepr,Name) & Kova/LLVM builds",
         content: include_str!("../../../../skills/taut-core/SKILL.md"),
     },
     EmbeddedSkill {

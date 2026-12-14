@@ -74,7 +74,7 @@ pub(in crate::smt) fn collect_smt_idents_stmts(stmts: &[Stmt], tail: Option<&Exp
                 collect_smt_idents_expr(iter, out);
                 collect_smt_idents_stmts(&body.stmts, body.tail.as_deref(), out);
             }
-            Stmt::Mutate { target, body, .. } | Stmt::Phase { target, body, .. } => {
+            Stmt::Phase { target, body, .. } => {
                 out.insert(target.clone());
                 out.insert(smt_ident(target));
                 collect_smt_idents_stmts(&body.stmts, body.tail.as_deref(), out);

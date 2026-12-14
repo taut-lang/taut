@@ -103,6 +103,32 @@ impl CheckerCtx {
 
         let mut check_env = env.clone();
         check_env.remove_var_and_fields(&ret_sym);
+        // DEF-98: Seed record return field type invariants (including `@distinct ... where` fields)
+        // on `result.<field>` so `ensures result.idx.raw() >= -1` works across `if`/`match`/record returns.
+        let mut ret_rec_smt_vars: BTreeSet<String> = BTreeSet::new();
+        let mut ret_rec_smt_prems: Vec<(Expr, BTreeMap<String, String>)> = Vec::new();
+        if let Some(rt) = &f.ret_ty
+            && let TypeExpr::Named { name: rname, .. } = self.resolve_base_type(rt)
+            && let Some(rec) = self.records.get(&rname).cloned()
+        {
+            let mut tmp_reals = BTreeSet::new();
+            for fld in &rec.fields {
+                let rf = format!("{}.{}", ret_sym, fld.name);
+                self.assume_type_facts_readonly(
+                    &rf,
+                    &fld.ty,
+                    &mut check_env,
+                    &mut ret_rec_smt_vars,
+                    &mut tmp_reals,
+                    &mut ret_rec_smt_prems,
+                );
+            }
+            for wc in &rec.where_clauses {
+                let rewritten = substitute_field_idents(wc, &rec.fields, &ret_sym);
+                check_env.assume_expr(&rewritten, Some(&ret_sym));
+                ret_rec_smt_prems.push((rewritten, BTreeMap::new()));
+            }
+        }
         if let Some(te) = tail_expr {
             let abs = env.eval_abs_int(te, None);
             check_env.set_int(ret_sym.clone(), abs);
@@ -197,6 +223,18 @@ impl CheckerCtx {
                         check_env.diffs.insert((rt.clone(), ep.clone()), 0);
                         check_env.diffs.insert((ep.clone(), rt.clone()), 0);
                     }
+                }
+            } else if let ExprKind::Ident(src_name) = &te.kind
+                && let Some(TypeExpr::Named { name: rname, .. }) =
+                    f.ret_ty.as_ref().map(|rt| self.resolve_base_type(rt))
+                && let Some(rec) = self.records.get(&rname).cloned()
+            {
+                for fld in &rec.fields {
+                    let rf = format!("{}.{}", ret_sym, fld.name);
+                    let sf = format!("{}.{}", src_name, fld.name);
+                    check_env.set_int(rf.clone(), env.get_int(&sf));
+                    check_env.diffs.insert((rf.clone(), sf.clone()), 0);
+                    check_env.diffs.insert((sf, rf), 0);
                 }
             } else if let ExprKind::Ident(src_name) = &te.kind
                 && let Some(TypeExpr::Tuple(telems, _)) =
@@ -326,6 +364,36 @@ impl CheckerCtx {
 
         let mut q = self.new_smt_query();
         self.declare_query_vars(&mut q, smt_int_vars);
+        // DEF-98: Declare record return fields (`result__<field>`) including `@distinct` scalar
+        // fields and assume their field type refinements in `q`.
+        if let Some(rt) = &f.ret_ty
+            && let TypeExpr::Named { name: rname, .. } = self.resolve_base_type(rt)
+            && let Some(rec) = self.records.get(&rname).cloned()
+        {
+            for fld in &rec.fields {
+                let rf_smt = format!("{}__{}", ret_sym, fld.name);
+                let repr_fty = self.resolve_repr_type(&fld.ty);
+                if let Some(fsort) = self.float_sort_of_ty(&repr_fty) {
+                    match fsort {
+                        crate::smt::SmtSort::Float32 => q.declare_f32(rf_smt),
+                        _ => q.declare_f64(rf_smt),
+                    }
+                } else if self.is_bool_ty(&repr_fty) {
+                    q.declare_bool(rf_smt);
+                } else if self.is_repr_int_ty(&fld.ty) {
+                    q.declare_int(rf_smt);
+                }
+            }
+            for v in &ret_rec_smt_vars {
+                let sv = v.replace('.', "__");
+                if sv != "_" && !self.cur_float_sorts.contains_key(v) && !self.cur_bool_vars.contains(v) {
+                    q.declare_int(sv);
+                }
+            }
+            for (p, s) in &ret_rec_smt_prems {
+                let _ = q.add_premise_expr(p, s);
+            }
+        }
         let ret_fp_sort = f.ret_ty.as_ref().and_then(|rt| self.float_sort_of_ty(rt));
         if let Some(fsort) = ret_fp_sort {
             match fsort {
@@ -383,19 +451,21 @@ impl CheckerCtx {
                         .and_then(|r| r.fields.iter().find(|fld| fld.name == *fname))
                         .map(|fld| fld.ty.clone())
                         .unwrap_or_else(|| self.infer_expr_type(fexpr, var_types));
-                    if q.is_expr_declared(fexpr, &BTreeMap::new()) {
-                        if let Some(fsort) = self.float_sort_of_ty(&fty) {
+                    let fexpr_res = self.replace_call_ret_syms(fexpr);
+                    let repr_fty = self.resolve_repr_type(&fty);
+                    if q.is_expr_declared(&fexpr_res, &BTreeMap::new()) {
+                        if let Some(fsort) = self.float_sort_of_ty(&repr_fty) {
                             match fsort {
                                 crate::smt::SmtSort::Float32 => q.declare_f32(rf_smt.clone()),
                                 _ => q.declare_f64(rf_smt.clone()),
                             }
-                            let _ = q.add_binding_eq(&rf_smt, fexpr, &BTreeMap::new());
-                        } else if self.is_bool_ty(&fty) {
+                            let _ = q.add_binding_eq(&rf_smt, &fexpr_res, &BTreeMap::new());
+                        } else if self.is_bool_ty(&repr_fty) {
                             q.declare_bool(rf_smt.clone());
-                            let _ = q.add_binding_eq(&rf_smt, fexpr, &BTreeMap::new());
-                        } else if self.is_int_ty(&fty) {
+                            let _ = q.add_binding_eq(&rf_smt, &fexpr_res, &BTreeMap::new());
+                        } else if self.is_repr_int_ty(&fty) {
                             q.declare_int(rf_smt.clone());
-                            let _ = q.add_binding_eq(&rf_smt, fexpr, &BTreeMap::new());
+                            let _ = q.add_binding_eq(&rf_smt, &fexpr_res, &BTreeMap::new());
                         }
                     }
                     if let Some(fp) = expr_simple_path(fexpr) {
@@ -428,11 +498,35 @@ impl CheckerCtx {
                         } else if self.is_bool_ty(&ety) {
                             q.declare_bool(rt_smt.clone());
                             let _ = q.add_binding_eq(&rt_smt, eexpr, &BTreeMap::new());
-                        } else if self.is_int_ty(&ety) {
+                        } else if self.is_repr_int_ty(&ety) {
                             q.declare_int(rt_smt.clone());
                             let _ = q.add_binding_eq(&rt_smt, eexpr, &BTreeMap::new());
                         }
                     }
+                }
+            } else if let ExprKind::Ident(src_name) = &te.kind
+                && let Some(TypeExpr::Named { name: rname, .. }) =
+                    f.ret_ty.as_ref().map(|rt| self.resolve_base_type(rt))
+                && let Some(rec) = self.records.get(&rname).cloned()
+            {
+                for fld in &rec.fields {
+                    let r_fld = format!("{}__{}", ret_sym, fld.name);
+                    let s_fld = format!("{}__{}", src_name, fld.name);
+                    let repr_fty = self.resolve_repr_type(&fld.ty);
+                    if self.is_repr_int_ty(&fld.ty) {
+                        q.declare_int(r_fld.clone());
+                        q.declare_int(s_fld.clone());
+                        q.premises.push(format!("(= {} {})", r_fld, s_fld));
+                    } else if self.is_bool_ty(&repr_fty) {
+                        q.declare_bool(r_fld.clone());
+                        q.declare_bool(s_fld.clone());
+                        q.premises.push(format!("(= {} {})", r_fld, s_fld));
+                    }
+                    let r_flk = format!("__len__{}__{}", ret_sym, fld.name);
+                    let s_flk = format!("__len__{}__{}", src_name, fld.name);
+                    q.declare_int(r_flk.clone());
+                    q.declare_int(s_flk.clone());
+                    q.premises.push(format!("(= {} {})", r_flk, s_flk));
                 }
             } else if let ExprKind::Ident(src_name) = &te.kind
                 && let Some(TypeExpr::Tuple(telems, _)) =
@@ -462,7 +556,7 @@ impl CheckerCtx {
                         } else if self.is_bool_ty(ety) {
                             q.declare_bool(rt_smt.clone());
                             let _ = q.add_binding_eq(&rt_smt, &src_e, &BTreeMap::new());
-                        } else if self.is_int_ty(ety) {
+                        } else if self.is_repr_int_ty(ety) {
                             q.declare_int(rt_smt.clone());
                             let _ = q.add_binding_eq(&rt_smt, &src_e, &BTreeMap::new());
                         }
@@ -569,7 +663,7 @@ impl CheckerCtx {
                                         for fld in &rec.fields {
                                             let r_fld = format!("{}__{}", ret_sym, fld.name);
                                             let c_fld = format!("{}__{}", crs, fld.name);
-                                            if self.is_int_ty(&fld.ty) {
+                                            if self.is_repr_int_ty(&fld.ty) {
                                                 q.declare_int(r_fld.clone());
                                                 q.declare_int(c_fld.clone());
                                                 q.premises.push(format!("(= {} {})", r_fld, c_fld));

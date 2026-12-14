@@ -101,24 +101,22 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
     {
         let m_init = if is_leaf { 32 as Int32 } else { 0 as Int32 }
         var u = -1
-        mutate self {
-            let fh = self.free_head
-            let nmeta = btree_clamp_nmeta(len(self.meta))
-            if fh >= 0 && fh < nmeta {
-                let base = fh * 32
-                self.free_head = self.children[base] as Int
-                self.meta[fh] = m_init
-                u = fh
-            } else if nmeta < 288230376151711740 {
-                u = nmeta
-                self.meta = push(self.meta, m_init)
-                var j = 0
-                while j < 32 {
-                    self.keys = push(self.keys, fill_k)
-                    self.vals = push(self.vals, fill_v)
-                    self.children = push(self.children, -1 as Int32)
-                    j += 1
-                }
+        let fh = self.free_head
+        let nmeta = btree_clamp_nmeta(len(self.meta))
+        if fh >= 0 && fh < nmeta {
+            let base = fh * 32
+            self.free_head = self.children[base] as Int
+            self.meta[fh] = m_init
+            u = fh
+        } else if nmeta < 288230376151711740 {
+            u = nmeta
+            self.meta = push(self.meta, m_init)
+            var j = 0
+            while j < 32 {
+                self.keys = push(self.keys, fill_k)
+                self.vals = push(self.vals, fill_v)
+                self.children = push(self.children, -1 as Int32)
+                j += 1
             }
         }
         u
@@ -131,11 +129,9 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
             return
         }
         let base = u * 32
-        mutate self {
-            self.children[base] = self.free_head as Int32
-            self.meta[u] = 0 as Int32
-            self.free_head = u
-        }
+        self.children[base] = self.free_head as Int32
+        self.meta[u] = 0 as Int32
+        self.free_head = u
     }
 
     /// Splits full child `child` (31 keys) at `parent.children[idx]` into two 15-key siblings,
@@ -157,55 +153,53 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
         }
         let rbase = right * 32
         let pbase = parent * 32
-        mutate self {
-            let klen = len(self.keys)
-            let vlen = len(self.vals)
-            let clen = len(self.children)
-            if cbase + 32 <= klen && rbase + 32 <= klen && cbase + 32 <= vlen && rbase + 32 <= vlen {
-                var j = 0
-                while j < 15
-                    invariant 0 <= j && j <= 15
-                {
-                    self.keys[rbase + j] = self.keys[cbase + 16 + j]
-                    self.vals[rbase + j] = self.vals[cbase + 16 + j]
-                    j += 1
-                }
+        let klen = len(self.keys)
+        let vlen = len(self.vals)
+        let clen = len(self.children)
+        if cbase + 32 <= klen && rbase + 32 <= klen && cbase + 32 <= vlen && rbase + 32 <= vlen {
+            var j = 0
+            while j < 15
+                invariant 0 <= j && j <= 15
+            {
+                self.keys[rbase + j] = self.keys[cbase + 16 + j]
+                self.vals[rbase + j] = self.vals[cbase + 16 + j]
+                j += 1
             }
-            if !child_is_leaf && cbase + 32 <= clen && rbase + 32 <= clen {
-                var j = 0
-                while j < 16
-                    invariant 0 <= j && j <= 16
-                {
-                    self.children[rbase + j] = self.children[cbase + 16 + j]
-                    j += 1
-                }
+        }
+        if !child_is_leaf && cbase + 32 <= clen && rbase + 32 <= clen {
+            var j = 0
+            while j < 16
+                invariant 0 <= j && j <= 16
+            {
+                self.children[rbase + j] = self.children[cbase + 16 + j]
+                j += 1
             }
-            let half_meta = if child_is_leaf { 47 as Int32 } else { 15 as Int32 }
-            self.meta[child] = half_meta
-            self.meta[right] = half_meta
+        }
+        let half_meta = if child_is_leaf { 47 as Int32 } else { 15 as Int32 }
+        self.meta[child] = half_meta
+        self.meta[right] = half_meta
 
-            let pn = (self.meta[parent] as Int) & 31
-            if pn < 31 && idx <= pn && pbase + 32 <= klen && pbase + 32 <= vlen && pbase + 32 <= clen {
-                var j = pn
-                while j > idx
-                    invariant idx <= j && j <= pn
-                {
-                    self.keys[pbase + j] = self.keys[pbase + j - 1]
-                    self.vals[pbase + j] = self.vals[pbase + j - 1]
-                    j -= 1
-                }
-                var jc = pn + 1
-                while jc > idx + 1
-                    invariant idx + 1 <= jc && jc <= pn + 1
-                {
-                    self.children[pbase + jc] = self.children[pbase + jc - 1]
-                    jc -= 1
-                }
-                self.keys[pbase + idx] = med_k
-                self.vals[pbase + idx] = med_v
-                self.children[pbase + idx + 1] = right as Int32
-                self.meta[parent] = (pn + 1) as Int32
+        let pn = (self.meta[parent] as Int) & 31
+        if pn < 31 && idx <= pn && pbase + 32 <= klen && pbase + 32 <= vlen && pbase + 32 <= clen {
+            var j = pn
+            while j > idx
+                invariant idx <= j && j <= pn
+            {
+                self.keys[pbase + j] = self.keys[pbase + j - 1]
+                self.vals[pbase + j] = self.vals[pbase + j - 1]
+                j -= 1
             }
+            var jc = pn + 1
+            while jc > idx + 1
+                invariant idx + 1 <= jc && jc <= pn + 1
+            {
+                self.children[pbase + jc] = self.children[pbase + jc - 1]
+                jc -= 1
+            }
+            self.keys[pbase + idx] = med_k
+            self.vals[pbase + idx] = med_v
+            self.children[pbase + idx + 1] = right as Int32
+            self.meta[parent] = (pn + 1) as Int32
         }
     }
 
@@ -229,57 +223,55 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
             return
         }
         var collapse_root = false
-        mutate self {
-            let klen = len(self.keys)
-            let vlen = len(self.vals)
-            let clen = len(self.children)
-            if pbase + 32 <= klen && lbase + 32 <= klen && rbase + 32 <= klen && pbase + 32 <= vlen
-                && lbase + 32 <= vlen && rbase + 32 <= vlen {
-                self.keys[lbase + ln] = self.keys[pbase + idx]
-                self.vals[lbase + ln] = self.vals[pbase + idx]
-                var j = 0
-                while j < rn
-                    invariant 0 <= j && j <= rn
-                {
-                    self.keys[lbase + ln + 1 + j] = self.keys[rbase + j]
-                    self.vals[lbase + ln + 1 + j] = self.vals[rbase + j]
-                    j += 1
-                }
-                var jp = idx
-                while jp + 1 < pn
-                    invariant idx <= jp && jp < pn
-                {
-                    self.keys[pbase + jp] = self.keys[pbase + jp + 1]
-                    self.vals[pbase + jp] = self.vals[pbase + jp + 1]
-                    jp += 1
-                }
+        let klen = len(self.keys)
+        let vlen = len(self.vals)
+        let clen = len(self.children)
+        if pbase + 32 <= klen && lbase + 32 <= klen && rbase + 32 <= klen && pbase + 32 <= vlen
+            && lbase + 32 <= vlen && rbase + 32 <= vlen {
+            self.keys[lbase + ln] = self.keys[pbase + idx]
+            self.vals[lbase + ln] = self.vals[pbase + idx]
+            var j = 0
+            while j < rn
+                invariant 0 <= j && j <= rn
+            {
+                self.keys[lbase + ln + 1 + j] = self.keys[rbase + j]
+                self.vals[lbase + ln + 1 + j] = self.vals[rbase + j]
+                j += 1
             }
-            if !lc_is_leaf && lbase + 32 <= clen && rbase + 32 <= clen {
-                var j = 0
-                while j <= rn
-                    invariant 0 <= j && j <= rn + 1
-                {
-                    self.children[lbase + ln + 1 + j] = self.children[rbase + j]
-                    j += 1
-                }
+            var jp = idx
+            while jp + 1 < pn
+                invariant idx <= jp && jp < pn
+            {
+                self.keys[pbase + jp] = self.keys[pbase + jp + 1]
+                self.vals[pbase + jp] = self.vals[pbase + jp + 1]
+                jp += 1
             }
-            if pbase + 32 <= clen {
-                var jc = idx + 1
-                while jc < pn
-                    invariant idx + 1 <= jc && jc <= pn
-                {
-                    self.children[pbase + jc] = self.children[pbase + jc + 1]
-                    jc += 1
-                }
+        }
+        if !lc_is_leaf && lbase + 32 <= clen && rbase + 32 <= clen {
+            var j = 0
+            while j <= rn
+                invariant 0 <= j && j <= rn + 1
+            {
+                self.children[lbase + ln + 1 + j] = self.children[rbase + j]
+                j += 1
             }
-            let merged_n = ln + 1 + rn
-            self.meta[lc] = if lc_is_leaf { (merged_n + 32) as Int32 } else { merged_n as Int32 }
-            let new_pn = pn - 1
-            self.meta[parent] = new_pn as Int32
-            if parent == self.root && new_pn == 0 {
-                self.root = lc
-                collapse_root = true
+        }
+        if pbase + 32 <= clen {
+            var jc = idx + 1
+            while jc < pn
+                invariant idx + 1 <= jc && jc <= pn
+            {
+                self.children[pbase + jc] = self.children[pbase + jc + 1]
+                jc += 1
             }
+        }
+        let merged_n = ln + 1 + rn
+        self.meta[lc] = if lc_is_leaf { (merged_n + 32) as Int32 } else { merged_n as Int32 }
+        let new_pn = pn - 1
+        self.meta[parent] = new_pn as Int32
+        if parent == self.root && new_pn == 0 {
+            self.root = lc
+            collapse_root = true
         }
         self.free_node(rc)
         if collapse_root {
@@ -319,38 +311,36 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
                 let ln = lm & 31
                 if ln >= 16 {
                     let lbase = ls * 32
-                    mutate self {
-                        let klen = len(self.keys)
-                        let vlen = len(self.vals)
-                        let clen = len(self.children)
-                        if cbase + 32 <= klen && lbase + 32 <= klen && pbase + 32 <= klen && cbase + 32 <= vlen
-                            && lbase + 32 <= vlen && pbase + 32 <= vlen {
-                            var j = cn
-                            while j > 0
-                                invariant 0 <= j && j <= cn
-                            {
-                                self.keys[cbase + j] = self.keys[cbase + j - 1]
-                                self.vals[cbase + j] = self.vals[cbase + j - 1]
-                                j -= 1
-                            }
-                            self.keys[cbase] = self.keys[pbase + idx - 1]
-                            self.vals[cbase] = self.vals[pbase + idx - 1]
-                            self.keys[pbase + idx - 1] = self.keys[lbase + ln - 1]
-                            self.vals[pbase + idx - 1] = self.vals[lbase + ln - 1]
+                    let klen = len(self.keys)
+                    let vlen = len(self.vals)
+                    let clen = len(self.children)
+                    if cbase + 32 <= klen && lbase + 32 <= klen && pbase + 32 <= klen && cbase + 32 <= vlen
+                        && lbase + 32 <= vlen && pbase + 32 <= vlen {
+                        var j = cn
+                        while j > 0
+                            invariant 0 <= j && j <= cn
+                        {
+                            self.keys[cbase + j] = self.keys[cbase + j - 1]
+                            self.vals[cbase + j] = self.vals[cbase + j - 1]
+                            j -= 1
                         }
-                        if !c_is_leaf && cbase + 32 <= clen && lbase + 32 <= clen {
-                            var jc = cn + 1
-                            while jc > 0
-                                invariant 0 <= jc && jc <= cn + 1
-                            {
-                                self.children[cbase + jc] = self.children[cbase + jc - 1]
-                                jc -= 1
-                            }
-                            self.children[cbase] = self.children[lbase + ln]
-                        }
-                        self.meta[child] = if c_is_leaf { (cn + 33) as Int32 } else { (cn + 1) as Int32 }
-                        self.meta[ls] = if c_is_leaf { (ln + 31) as Int32 } else { (ln - 1) as Int32 }
+                        self.keys[cbase] = self.keys[pbase + idx - 1]
+                        self.vals[cbase] = self.vals[pbase + idx - 1]
+                        self.keys[pbase + idx - 1] = self.keys[lbase + ln - 1]
+                        self.vals[pbase + idx - 1] = self.vals[lbase + ln - 1]
                     }
+                    if !c_is_leaf && cbase + 32 <= clen && lbase + 32 <= clen {
+                        var jc = cn + 1
+                        while jc > 0
+                            invariant 0 <= jc && jc <= cn + 1
+                        {
+                            self.children[cbase + jc] = self.children[cbase + jc - 1]
+                            jc -= 1
+                        }
+                        self.children[cbase] = self.children[lbase + ln]
+                    }
+                    self.meta[child] = if c_is_leaf { (cn + 33) as Int32 } else { (cn + 1) as Int32 }
+                    self.meta[ls] = if c_is_leaf { (ln + 31) as Int32 } else { (ln - 1) as Int32 }
                     return child
                 }
             }
@@ -364,38 +354,36 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
                 let rn = rm & 31
                 if rn >= 16 {
                     let rbase = rs * 32
-                    mutate self {
-                        let klen = len(self.keys)
-                        let vlen = len(self.vals)
-                        let clen = len(self.children)
-                        if cbase + 32 <= klen && rbase + 32 <= klen && pbase + 32 <= klen && cbase + 32 <= vlen
-                            && rbase + 32 <= vlen && pbase + 32 <= vlen {
-                            self.keys[cbase + cn] = self.keys[pbase + idx]
-                            self.vals[cbase + cn] = self.vals[pbase + idx]
-                            self.keys[pbase + idx] = self.keys[rbase]
-                            self.vals[pbase + idx] = self.vals[rbase]
-                            var j = 0
-                            while j + 1 < rn
-                                invariant 0 <= j && j < rn
-                            {
-                                self.keys[rbase + j] = self.keys[rbase + j + 1]
-                                self.vals[rbase + j] = self.vals[rbase + j + 1]
-                                j += 1
-                            }
+                    let klen = len(self.keys)
+                    let vlen = len(self.vals)
+                    let clen = len(self.children)
+                    if cbase + 32 <= klen && rbase + 32 <= klen && pbase + 32 <= klen && cbase + 32 <= vlen
+                        && rbase + 32 <= vlen && pbase + 32 <= vlen {
+                        self.keys[cbase + cn] = self.keys[pbase + idx]
+                        self.vals[cbase + cn] = self.vals[pbase + idx]
+                        self.keys[pbase + idx] = self.keys[rbase]
+                        self.vals[pbase + idx] = self.vals[rbase]
+                        var j = 0
+                        while j + 1 < rn
+                            invariant 0 <= j && j < rn
+                        {
+                            self.keys[rbase + j] = self.keys[rbase + j + 1]
+                            self.vals[rbase + j] = self.vals[rbase + j + 1]
+                            j += 1
                         }
-                        if !c_is_leaf && cbase + 32 <= clen && rbase + 32 <= clen {
-                            self.children[cbase + cn + 1] = self.children[rbase]
-                            var jc = 0
-                            while jc < rn
-                                invariant 0 <= jc && jc <= rn
-                            {
-                                self.children[rbase + jc] = self.children[rbase + jc + 1]
-                                jc += 1
-                            }
-                        }
-                        self.meta[child] = if c_is_leaf { (cn + 33) as Int32 } else { (cn + 1) as Int32 }
-                        self.meta[rs] = if c_is_leaf { (rn + 31) as Int32 } else { (rn - 1) as Int32 }
                     }
+                    if !c_is_leaf && cbase + 32 <= clen && rbase + 32 <= clen {
+                        self.children[cbase + cn + 1] = self.children[rbase]
+                        var jc = 0
+                        while jc < rn
+                            invariant 0 <= jc && jc <= rn
+                        {
+                            self.children[rbase + jc] = self.children[rbase + jc + 1]
+                            jc += 1
+                        }
+                    }
+                    self.meta[child] = if c_is_leaf { (cn + 33) as Int32 } else { (cn + 1) as Int32 }
+                    self.meta[rs] = if c_is_leaf { (rn + 31) as Int32 } else { (rn - 1) as Int32 }
                     return child
                 }
             }
@@ -422,13 +410,11 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
             if m >= 32 {
                 if un > 0 {
                     let src = u * 32 + un - 1
-                    mutate self {
-                        if dst_slot >= 0 && dst_slot < len(self.keys) && src < len(self.keys) {
-                            self.keys[dst_slot] = self.keys[src]
-                            self.vals[dst_slot] = self.vals[src]
-                        }
-                        self.meta[u] = (un - 1 + 32) as Int32
+                    if dst_slot >= 0 && dst_slot < len(self.keys) && src < len(self.keys) {
+                        self.keys[dst_slot] = self.keys[src]
+                        self.vals[dst_slot] = self.vals[src]
                     }
+                    self.meta[u] = (un - 1 + 32) as Int32
                 }
                 return
             }
@@ -446,24 +432,22 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
             if m >= 32 {
                 if un > 0 {
                     let ubase = u * 32
-                    mutate self {
-                        let klen = len(self.keys)
-                        let vlen = len(self.vals)
-                        if dst_slot >= 0 && dst_slot < klen && dst_slot < vlen && ubase + 32 <= klen
-                            && ubase + 32 <= vlen {
-                            self.keys[dst_slot] = self.keys[ubase]
-                            self.vals[dst_slot] = self.vals[ubase]
-                            var j = 0
-                            while j + 1 < un
-                                invariant 0 <= j && j < un
-                            {
-                                self.keys[ubase + j] = self.keys[ubase + j + 1]
-                                self.vals[ubase + j] = self.vals[ubase + j + 1]
-                                j += 1
-                            }
+                    let klen = len(self.keys)
+                    let vlen = len(self.vals)
+                    if dst_slot >= 0 && dst_slot < klen && dst_slot < vlen && ubase + 32 <= klen
+                        && ubase + 32 <= vlen {
+                        self.keys[dst_slot] = self.keys[ubase]
+                        self.vals[dst_slot] = self.vals[ubase]
+                        var j = 0
+                        while j + 1 < un
+                            invariant 0 <= j && j < un
+                        {
+                            self.keys[ubase + j] = self.keys[ubase + j + 1]
+                            self.vals[ubase + j] = self.vals[ubase + j + 1]
+                            j += 1
                         }
-                        self.meta[u] = (un - 1 + 32) as Int32
                     }
+                    self.meta[u] = (un - 1 + 32) as Int32
                 }
                 return
             }
@@ -560,15 +544,13 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
                 return
             }
             let rbase = r * 32
-            mutate self {
-                if rbase < len(self.keys) && rbase < len(self.vals) && r < len(self.meta) {
-                    self.keys[rbase] = key
-                    self.vals[rbase] = val
-                    self.meta[r] = 33 as Int32
-                }
-                self.root = r
-                self.count = 1
+            if rbase < len(self.keys) && rbase < len(self.vals) && r < len(self.meta) {
+                self.keys[rbase] = key
+                self.vals[rbase] = val
+                self.meta[r] = 33 as Int32
             }
+            self.root = r
+            self.count = 1
             return
         }
         if self.root < len(self.meta) && ((self.meta[self.root] as Int) & 31) == 31 {
@@ -577,13 +559,11 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
             if new_root < 0 {
                 return
             }
-            mutate self {
-                let nrbase = new_root * 32
-                if nrbase < len(self.children) {
-                    self.children[nrbase] = old_root as Int32
-                }
-                self.root = new_root
+            let nrbase = new_root * 32
+            if nrbase < len(self.children) {
+                self.children[nrbase] = old_root as Int32
             }
+            self.root = new_root
             self.split_child(new_root, 0, old_root)
         }
         var cur = self.root
@@ -597,32 +577,28 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
             }
             let pos = btree_node_lb(self.keys, base, nkeys, key)
             if pos < nkeys && self.keys[base + pos].cmp(key) == 0 {
-                mutate self {
-                    self.vals[base + pos] = val
-                }
+                self.vals[base + pos] = val
                 return
             }
             if is_leaf {
                 if nkeys < 31 && pos <= nkeys {
-                    mutate self {
-                        let klen = len(self.keys)
-                        let vlen = len(self.vals)
-                        if base + 32 <= klen && base + 32 <= vlen {
-                            var j = nkeys
-                            while j > pos
-                                invariant pos <= j && j <= nkeys
-                            {
-                                self.keys[base + j] = self.keys[base + j - 1]
-                                self.vals[base + j] = self.vals[base + j - 1]
-                                j -= 1
-                            }
-                            self.keys[base + pos] = key
-                            self.vals[base + pos] = val
+                    let klen = len(self.keys)
+                    let vlen = len(self.vals)
+                    if base + 32 <= klen && base + 32 <= vlen {
+                        var j = nkeys
+                        while j > pos
+                            invariant pos <= j && j <= nkeys
+                        {
+                            self.keys[base + j] = self.keys[base + j - 1]
+                            self.vals[base + j] = self.vals[base + j - 1]
+                            j -= 1
                         }
-                        self.meta[cur] = (nkeys + 33) as Int32
-                        if self.count < 9223372036854775807 {
-                            self.count += 1
-                        }
+                        self.keys[base + pos] = key
+                        self.vals[base + pos] = val
+                    }
+                    self.meta[cur] = (nkeys + 33) as Int32
+                    if self.count < 9223372036854775807 {
+                        self.count += 1
                     }
                 }
                 return
@@ -632,9 +608,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
                 self.split_child(cur, pos, child)
                 let mc = key.cmp(self.keys[base + pos])
                 if mc == 0 {
-                    mutate self {
-                        self.vals[base + pos] = val
-                    }
+                    self.vals[base + pos] = val
                     return
                 }
                 if mc > 0 {
@@ -666,26 +640,24 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
                 let new_n = nkeys - 1
                 var free_root = false
                 let next_count = if self.count > 0 { types.clamp_non_neg(self.count - 1) } else { 0 }
-                mutate self {
-                    let klen = len(self.keys)
-                    let vlen = len(self.vals)
-                    if base + 32 <= klen && base + 32 <= vlen && pos >= 0 && pos < nkeys {
-                        var j = pos
-                        while j + 1 < nkeys
-                            invariant pos <= j && j < nkeys
-                        {
-                            self.keys[base + j] = self.keys[base + j + 1]
-                            self.vals[base + j] = self.vals[base + j + 1]
-                            j += 1
-                        }
+                let klen = len(self.keys)
+                let vlen = len(self.vals)
+                if base + 32 <= klen && base + 32 <= vlen && pos >= 0 && pos < nkeys {
+                    var j = pos
+                    while j + 1 < nkeys
+                        invariant pos <= j && j < nkeys
+                    {
+                        self.keys[base + j] = self.keys[base + j + 1]
+                        self.vals[base + j] = self.vals[base + j + 1]
+                        j += 1
                     }
-                    self.meta[cur] = (new_n + 32) as Int32
-                    if cur == self.root && new_n == 0 {
-                        self.root = -1
-                        free_root = true
-                    }
-                    self.count = next_count
                 }
+                self.meta[cur] = (new_n + 32) as Int32
+                if cur == self.root && new_n == 0 {
+                    self.root = -1
+                    free_root = true
+                }
+                self.count = next_count
                 if free_root {
                     self.free_node(cur)
                 }
@@ -698,18 +670,14 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
                     let old_val = self.vals[base + pos]
                     self.replace_with_max(base + pos, lc)
                     let next_count = if self.count > 0 { types.clamp_non_neg(self.count - 1) } else { 0 }
-                    mutate self {
-                        self.count = next_count
-                    }
+                    self.count = next_count
                     return Some(old_val)
                 }
                 if rc >= 0 && rc < len(self.meta) && ((self.meta[rc] as Int) & 31) >= 16 {
                     let old_val = self.vals[base + pos]
                     self.replace_with_min(base + pos, rc)
                     let next_count = if self.count > 0 { types.clamp_non_neg(self.count - 1) } else { 0 }
-                    mutate self {
-                        self.count = next_count
-                    }
+                    self.count = next_count
                     return Some(old_val)
                 }
                 self.merge_children(cur, pos, lc, rc)
@@ -1012,15 +980,13 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
         let ev List[V] = []
         let ec List[Int32] = []
         let em List[Int32] = []
-        mutate self {
-            self.keys = ek
-            self.vals = ev
-            self.children = ec
-            self.meta = em
-            self.free_head = -1
-            self.root = -1
-            self.count = 0
-        }
+        self.keys = ek
+        self.vals = ev
+        self.children = ec
+        self.meta = em
+        self.free_head = -1
+        self.root = -1
+        self.count = 0
     }
 
     /// Returns a lazy O(log_32 n)-space in-order B-Tree iterator yielding `(K, V)` pairs in ascending key order.

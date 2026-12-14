@@ -506,17 +506,20 @@ impl<'a> Parser<'a> {
         };
         self.bump(); // `!`
         self.bump(); // `(`
+        self.paren_depth += 1;
         let mut args = Vec::new();
-        let end = loop {
+        let end_res: Result<Span, ParseError> = (|| loop {
             self.skip_newlines();
             if self.peek().kind == TokenKind::RParen {
-                break self.bump().span;
+                break Ok(self.bump().span);
             }
             args.push(self.parse_expr()?);
             if !self.eat(&TokenKind::Comma) {
-                break self.expect(TokenKind::RParen)?.span;
+                break Ok(self.expect(TokenKind::RParen)?.span);
             }
-        };
+        })();
+        self.paren_depth -= 1;
+        let end = end_res?;
         let span = expr.span.merge(end);
         Ok(Some(Expr {
             kind: ExprKind::MacroCall { name: mname, args },
@@ -673,6 +676,7 @@ impl<'a> Parser<'a> {
         self.bump();
         let saved_no_struct = self.no_struct_lit;
         self.no_struct_lit = false;
+        self.paren_depth += 1;
         let mut args = Vec::new();
         let end_res: Result<Span, ParseError> = (|| loop {
             self.skip_newlines();
@@ -700,6 +704,7 @@ impl<'a> Parser<'a> {
                 break Ok(self.expect(TokenKind::RParen)?.span);
             }
         })();
+        self.paren_depth -= 1;
         self.no_struct_lit = saved_no_struct;
         let end = end_res?;
         let span = expr.span.merge(end);

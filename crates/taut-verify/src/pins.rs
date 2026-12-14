@@ -707,7 +707,7 @@ fn collect_runtime_calls_block(
                 }
                 collect_runtime_calls_block(body, known_fns, known_methods, out_edges);
             }
-            Stmt::Defer { body, .. } | Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } => {
+            Stmt::Defer { body, .. } | Stmt::Phase { body, .. } => {
                 collect_runtime_calls_block(body, known_fns, known_methods, out_edges);
             }
             // Deliberately ignore `Stmt::Ghost` and `Stmt::Assert` — ghost/spec-only references

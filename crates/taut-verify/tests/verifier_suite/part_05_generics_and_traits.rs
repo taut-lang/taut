@@ -993,19 +993,15 @@ pub pure fn bag_zeros(k Int) SizedBag
 }
 
 pub fn bag_push(inout self SizedBag, v Int) {
-    mutate self {
-        self.xs = push(self.xs, v)
-        self.n = self.n + 1
-    }
+    self.xs = push(self.xs, v)
+    self.n = self.n + 1
 }
 
 pub fn bag_pop(inout self SizedBag)
     requires self.n > 0
 {
-    mutate self {
-        self.xs = list_pop_shrink(self.xs)
-        self.n = self.n - 1
-    }
+    self.xs = list_pop_shrink(self.xs)
+    self.n = self.n - 1
 }
 
 pub fn branchless_search_step(xs List[Int], target Int) Int
@@ -1093,9 +1089,7 @@ pub record SizedBag {
 }
 
 pub fn bad_push(inout self SizedBag, v Int) {
-    mutate self {
-        self.xs = push(self.xs, v)
-    }
+    self.xs = push(self.xs, v)
 }
 "#;
         let rep_bad_mut = check_program(&taut_syntax::parse(bad_mutate_src).expect("parse bad_mut"));
@@ -1156,9 +1150,7 @@ pub pure fn reverse_sum_pre_dec(xs List[Int]) Int {
 
 pub pure fn bump_counter(inout c Counter) {
     if c.count < c.cap {
-        mutate c {
-            c.count += 1
-        }
+        c.count += 1
     }
 }
 "#;

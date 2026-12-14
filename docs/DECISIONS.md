@@ -8,11 +8,11 @@
 ## 1. Language Core & Syntax Surface
 
 ### D-01 · Minimal Core Keyword Set & Contextual Domain Syntax
-- The lexer reserves **36 core hard keywords** only:
+- The lexer reserves **35 core hard keywords** only:
   - Declarations & modules: `import`, `as`, `pub`, `type`, `record`, `enum`, `trait`, `impl`, `fn`, `const`, `extern`, `union` (12)
   - Effects & modifiers: `pure`, `async`, `await`, `unsafe`, `inout`, `comptime`, `dyn` (7)
   - Control flow & bindings: `let`, `var`, `if`, `else`, `while`, `for`, `in`, `break`, `continue`, `match`, `return`, `defer` (12)
-  - Contracts & literals: `where`, `assert`, `mutate`, `true`, `false` (5)
+  - Contracts & literals: `where`, `assert`, `true`, `false` (4)
 - Contracts, quantifiers, metaprogramming, and Layer-3 proofs use **contextual keywords** (`requires`, `ensures`, `invariant`, `decreases`, `old`, `forall`, `exists`, `ghost`, `macro`, `quote`, `attr`, `discard`, `proof`, `by`) and **namespaced/core attributes** (`@linear`, `@distinct`, `@must_use`, `@gpu.*`, `@mem.*`, `@ffi.*`, `@verify.*`, `@lock.*`, `@sync.*`, `@evolve.*`, `@proof.*`, `@web.*`, `@db.*`, `@ddl.*`).
 - Zero new lexer hard keywords may be added for domain libraries or formal proof extensions.
 
@@ -725,6 +725,14 @@
 - **Zero-Boilerplate Checked Boundary Construction (`crates/taut-syntax/src/{derive,comptime/expand}.rs`)**:
   - Every `@distinct` type alias carrying a `where` refinement predicate (`@distinct pub type Port = Int where self >= 1 && self <= 65535`) automatically synthesizes `pub pure fn try_from(v Base) Option[T]` (respecting alias visibility and explicit user `try_from` overrides) during `expand_program()`, checking the `where` predicate at runtime and returning `Some(T.from(v))` or `None` with L0/L1-verified zero-panic safety.
 
+### D-65 · Automatic `where` Invariant Restoration & Retirement of `mutate` Keyword (`crates/taut-syntax/`, `crates/taut-verify/`, `crates/taut-mir/`)
+- **Hard Keyword Reduction (`36 -> 35`)**: `TokenKind::Mutate` and `Stmt::Mutate` are removed from the lexer, parser, and AST (`D-01`). `mutate` is restored as an ordinary identifier everywhere except the retired 3-token statement pattern `mutate <Ident> { ... }`, which emits an actionable migration diagnostic pointing to direct field mutation.
+- **Automatic Unsealed Record Tracking & Restoration Verification**:
+  - Direct field mutations (`r.a = ...; r.b = ...`) and `inout` field calls (`r.keys.push(k); r.vals.push(v)`) on any mutable (`var` or `inout`) invariant-bearing record mark `r` unsealed automatically without requiring a wrapper block.
+  - Self-validated `@distinct ... where` fields never escalate a plain enclosing record (with no record-level `where`) to cross-field invariant tracking (`DEF-91`).
+  - The verifier proves restoration fail-closed at every whole-value escape (`E0502`: call argument, method receiver, `inout` whole-record arg, closure capture, container/record literal, `let` copy, channel/mutex publish), every early `return`, block-local scope exit, and function exit (`E0421`/`E0422`), with speculative sealing on non-diverging `if`/`match`/loop branches (`VERIFY_CACHE_VERSION = v52`, `FN_VERIFY_CACHE_VERSION = v41`).
+  - MIR CFG auditing derives automatic multi-field mutation windows per block (`>= 2` distinct fields mutated on the same record) and rejects intermediate whole-value escapes fail-closed (`E0412`).
+
 ### D-67 · Canonical Declaration Modifier Order in `taut fmt` & Wired `@verify.pin` Reachability Gate (`DEF-86b`) + Lean 4 Soundness (`DEF-83`, `DEF-89`)
 - **Canonical Modifier Order (`crates/taut-syntax/src/fmt.rs`)**:
   - `taut fmt` enforces a single idempotent declaration modifier order: `@attrs... -> pub / pub(pkg) -> [extern "C"] -> [ghost | proof] -> [pure | async | comptime | unsafe] -> decl`.
@@ -733,6 +741,16 @@
 - **Lean 4 Unsigned Logical Right-Shift (`DEF-83`) & Transitive Pure-Callee Synthesis (`DEF-89`) (`crates/taut-prove/src/lean4/`)**:
   - Right-shift `>>` on unsigned integer types (`UInt8`, `UInt16`, `UInt32`, `UInt64`, `USize`, `Byte`) emits logical `tautUshr` (`BitVec.ushiftRight`), preserving signed arithmetic `tautShr` (`BitVec.sshiftRight`) for signed integer types.
   - `synth.rs` + `synth_transitive.rs` support transitive pure-callee unfolding (`dsimp only [caller, callee, ...]`) and verified `taut_obl_<callee>_ensures_k` lemma reuse so pure verified wrappers discharge with `0 sorry`.
+
+### D-68 · Universal Multi-Dialect Assembler (`kova/mod_asm`), Orthogonal Semantic Lifter (`p9ir`) & `kova/mod_coro` Retirement
+- **Universal Multi-Dialect Assembler (`kova/mod_asm`)**:
+  - Assembly syntax dialects (`gas` AT&T x86 + ARM/RV UAL, `intel`/`nasm`/`masm`, and universal `plan9` syntax with zero Go runtime assumptions) parse into a single canonical target-neutral `AsmIR` inside `kova/mod_asm`, exposed via `kova as` CLI and `libkova`.
+  - `kova/mod_asm` emits native ELF, Mach-O, and COFF `.o` files directly using Kova's formally verified ISA encoders and object-file validators with zero external `clang`/`gas` dependency, verified via cross-dialect byte-exact equivalence.
+- **Orthogonal Semantic Lifter (`p9ir`) & Isolated `goabi/` Layer**:
+  - `p9ir` serves as the semantic `AsmIR -> KIR SSA` lifter enabling cross-boundary inlining, cross-architecture translation, and 64-bit `QF_ABV` Z3 equivalence proofs.
+  - Go-specific runtime and ABI conventions (`NOSPLIT`, `g(TLS)`, `PCDATA`/`FUNCDATA`, ABI0 frame layout) are strictly isolated in `p9ir/goabi/`; unlifted, privileged, or exotic instructions fall back directly to `kova/mod_asm` native emission.
+- **Kova Ring-2 Module Scope**:
+  - Kova Ring-2 retires `mod_coro` in favor of frontend stackless coroutine lowering (`taut-kit/coro_kit`) and adds `mod_asm`.
 
 ### D-69 · Standard Library Tiering & Pre-1.0 Surface Boundaries
 - **Tier-0 Core (`freestanding` / `@mem.no_heap`)**:

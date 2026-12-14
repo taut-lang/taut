@@ -354,6 +354,19 @@ impl CheckerCtx {
             }
             return;
         }
+        // DEF-95 / DEF-99: A pure nominal `@distinct` type with a `where` refinement (no stricter
+        // outer transparent refinement predicate) is already verified at every `T.from(...)` /
+        // `T.new(...)` / `@derive(Add/Sub)` boundary, and `types_compatible` enforces strict
+        // nominal isolation. Trust already-typed expressions (`loops[i].header`, `fn(x).idx`,
+        // `match` arms returning `T`) without re-proving `where` in SMT.
+        if let Some(dname) = self.is_pure_distinct_refinement(ty) {
+            self.proofs.push(ProofRecord {
+                obligation: format!("{} satisfies nominal `@distinct` refinement `{}`", context, dname),
+                tier: ProofTier::L0Fast,
+                span,
+            });
+            return;
+        }
         let Some(pred_owned) = self.resolve_alias_predicate(ty) else {
             return;
         };

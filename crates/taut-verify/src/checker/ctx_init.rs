@@ -843,7 +843,7 @@ impl CheckerCtx {
             inferred_ghost_fns: Arc::new(inferred_ghost_fns),
             verified_layer3_proof_fns: Arc::new(BTreeSet::new()),
             cur_ghost_local_vars: BTreeSet::new(),
-            cur_auto_mutate_self: None,
+            cur_unsealed_records: BTreeMap::new(),
             cur_defer_field_inv_check: false,
             pending_inout_field_inv_checks: Vec::new(),
             fn_modifies: Arc::new(compute_program_fn_modifies(program)),
@@ -968,7 +968,7 @@ impl CheckerCtx {
             inferred_ghost_fns: Arc::clone(&self.inferred_ghost_fns),
             verified_layer3_proof_fns: Arc::clone(&self.verified_layer3_proof_fns),
             cur_ghost_local_vars: BTreeSet::new(),
-            cur_auto_mutate_self: None,
+            cur_unsealed_records: BTreeMap::new(),
             cur_defer_field_inv_check: false,
             pending_inout_field_inv_checks: Vec::new(),
             fn_modifies: Arc::clone(&self.fn_modifies),
@@ -1110,7 +1110,7 @@ impl CheckerCtx {
         self.cur_adt_vars = BTreeMap::new();
         self.cur_adt_subterms = BTreeMap::new();
         self.cur_ghost_local_vars = BTreeSet::new();
-        self.cur_auto_mutate_self = None;
+        self.cur_unsealed_records.clear();
         self.cur_defer_field_inv_check = false;
         self.pending_inout_field_inv_checks.clear();
         self.cur_type_params = BTreeSet::new();

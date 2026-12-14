@@ -197,11 +197,22 @@ impl CheckerCtx {
             subst.insert(format!("{}.{}", var, f.name), post_expr);
         }
 
+        let mut post_subst = BTreeMap::new();
+        post_subst.insert("self".into(), var.to_string());
+        for f in &rec.fields {
+            let fpath = format!("{}.{}", var, f.name);
+            post_subst.insert(f.name.clone(), fpath.clone());
+            post_subst.insert(fpath.clone(), fpath);
+        }
+
         for f in &rec.fields {
             let mut field_preds: Vec<Expr> = Vec::new();
             if let TypeExpr::Named { name: fnm, .. } = &f.ty {
                 if let Some(alias) = self.type_aliases.get(fnm) {
-                    if let Some(ap) = &alias.predicate {
+                    // DEF-91: `@distinct ... where` fields are self-validated at construction.
+                    if !alias.is_distinct
+                        && let Some(ap) = &alias.predicate
+                    {
                         field_preds.push(ap.clone());
                     }
                 }
@@ -220,12 +231,12 @@ impl CheckerCtx {
                 };
                 match l0_res {
                     L0Result::Proved => {
-                        let ob = format!("mutate({}) invariant `{}.{}`", var, rec.name, f.name);
+                        let ob = format!("record({}) invariant `{}.{}`", var, rec.name, f.name);
                         if let Some((label, rule)) = self.try_audit_l0_predicate_kernel(
                             &rewritten,
                             Some(&fkey),
                             env,
-                            smt_premises,
+                            post_premises,
                             &ob,
                         ) {
                             self.record_farkas_audit(label, rule);
@@ -240,7 +251,7 @@ impl CheckerCtx {
                         self.diagnostics.push(Diagnostic {
                             code: "E0421".into(),
                             message: format!(
-                                "mutate `{}` violates field invariant `{}.{}`",
+                                "mutation of `{}` violates field invariant `{}.{}`",
                                 var, rec.name, f.name
                             ),
                             span,
@@ -249,31 +260,73 @@ impl CheckerCtx {
                         });
                     }
                     L0Result::Unknown => {
-                        let mut q = self.new_smt_query();
-                        self.declare_query_vars(&mut q, smt_int_vars);
-                        for (p, s) in smt_premises {
-                            if var == "self" && !s.contains_key("self") {
-                                let mut s2 = s.clone();
-                                s2.insert("self".into(), "self".into());
-                                let _ = q.add_premise_expr(p, &s2);
-                            } else {
-                                let _ = q.add_premise_expr(p, s);
+                        // D-65: Try SSA `post_premises` FIRST (handles arbitrary `if`/`else`,
+                        // `while`, and direct multi-field mutations without `mutate` blocks!).
+                        let mut post_outcome: Option<SmtOutcome> = None;
+                        {
+                            let mut q_post = self.new_smt_query();
+                            self.declare_query_vars(&mut q_post, smt_int_vars);
+                            for (p, s) in post_premises {
+                                if var == "self" && !s.contains_key("self") {
+                                    let mut s2 = s.clone();
+                                    s2.insert("self".into(), "self".into());
+                                    let _ = q_post.add_premise_expr(p, &s2);
+                                } else {
+                                    let _ = q_post.add_premise_expr(p, s);
+                                }
+                            }
+                            let mut pfs = post_subst.clone();
+                            pfs.insert("self".into(), fkey.clone());
+                            if q_post.set_goal_expr(pred, &pfs).is_ok() {
+                                post_outcome = Some(q_post.solve());
                             }
                         }
-                        let mut fs = subst.clone();
-                        fs.insert(
-                            "self".into(),
-                            sym_fields
-                                .get(&f.name)
-                                .cloned()
-                                .unwrap_or_else(|| crate::smt::smt_ident(&fkey)),
-                        );
-                        if q.set_goal_expr(pred, &fs).is_ok() {
-                            match q.solve() {
+                        if matches!(post_outcome, Some(SmtOutcome::Proved)) {
+                            self.proofs.push(ProofRecord {
+                                obligation: format!(
+                                    "record({}) invariant `{}.{}`",
+                                    var, rec.name, f.name
+                                ),
+                                tier: ProofTier::L1Smt,
+                                span,
+                            });
+                            continue;
+                        }
+                        // Fallback to symbolic block replay over `pre_premises` when available.
+                        let final_outcome = if mutated_any {
+                            let mut q = self.new_smt_query();
+                            self.declare_query_vars(&mut q, smt_int_vars);
+                            for (p, s) in smt_premises {
+                                if var == "self" && !s.contains_key("self") {
+                                    let mut s2 = s.clone();
+                                    s2.insert("self".into(), "self".into());
+                                    let _ = q.add_premise_expr(p, &s2);
+                                } else {
+                                    let _ = q.add_premise_expr(p, s);
+                                }
+                            }
+                            let mut fs = subst.clone();
+                            fs.insert(
+                                "self".into(),
+                                sym_fields
+                                    .get(&f.name)
+                                    .cloned()
+                                    .unwrap_or_else(|| crate::smt::smt_ident(&fkey)),
+                            );
+                            if q.set_goal_expr(pred, &fs).is_ok() {
+                                Some(q.solve())
+                            } else {
+                                post_outcome
+                            }
+                        } else {
+                            post_outcome
+                        };
+                        if let Some(outcome) = final_outcome {
+                            match outcome {
                                 SmtOutcome::Proved => {
                                     self.proofs.push(ProofRecord {
                                         obligation: format!(
-                                            "mutate({}) invariant `{}.{}`",
+                                            "record({}) invariant `{}.{}`",
                                             var, rec.name, f.name
                                         ),
                                         tier: ProofTier::L1Smt,
@@ -284,7 +337,7 @@ impl CheckerCtx {
                                     self.diagnostics.push(Diagnostic {
                                         code: "E0421".into(),
                                         message: format!(
-                                            "mutate `{}` may violate field invariant `{}.{}`",
+                                            "mutation of `{}` may violate field invariant `{}.{}`",
                                             var, rec.name, f.name
                                         ),
                                         span,
@@ -296,7 +349,7 @@ impl CheckerCtx {
                                     self.diagnostics.push(Diagnostic {
                                         code: "E0422".into(),
                                         message: format!(
-                                            "unproved mutate `{}` invariant `{}.{}` (Fail-Closed)",
+                                            "unproved record `{}` field invariant `{}.{}` (Fail-Closed)",
                                             var, rec.name, f.name
                                         ),
                                         span,
@@ -309,14 +362,6 @@ impl CheckerCtx {
                     }
                 }
             }
-        }
-
-        let mut post_subst = BTreeMap::new();
-        post_subst.insert("self".into(), var.to_string());
-        for f in &rec.fields {
-            let fpath = format!("{}.{}", var, f.name);
-            post_subst.insert(f.name.clone(), fpath.clone());
-            post_subst.insert(fpath.clone(), fpath);
         }
 
         for wc in &rec.where_clauses {
@@ -367,7 +412,7 @@ impl CheckerCtx {
                         self.diagnostics.push(Diagnostic {
                             code: "E0421".into(),
                             message: format!(
-                                "mutate `{}` may violate record invariant on `{}`",
+                                "mutation of `{}` may violate record invariant on `{}`",
                                 var, rec.name
                             ),
                             span,
@@ -379,7 +424,7 @@ impl CheckerCtx {
                         self.diagnostics.push(Diagnostic {
                             code: "E0422".into(),
                             message: format!(
-                                "unproved mutate `{}` record invariant on `{}` (Fail-Closed)",
+                                "unproved record `{}` invariant on `{}` (Fail-Closed)",
                                 var, rec.name
                             ),
                             span,
@@ -392,7 +437,7 @@ impl CheckerCtx {
                     self.diagnostics.push(Diagnostic {
                         code: "E0422".into(),
                         message: format!(
-                            "cannot statically prove mutate `{}` record invariant on `{}` (Fail-Closed)",
+                            "cannot statically prove record `{}` invariant on `{}` (Fail-Closed)",
                             var, rec.name
                         ),
                         span,
@@ -400,6 +445,167 @@ impl CheckerCtx {
                         counterexample: BTreeMap::new(),
                     });
                 }
+            }
+        }
+    }
+
+    /// Returns `true` iff `rec` carries a record-level `where` clause or non-`@distinct`
+    /// field-level refinement that requires automatic restoration checking (`D-65`, `DEF-91`).
+    pub(super) fn record_has_field_or_where_invariant(&self, rec: &RecordDecl) -> bool {
+        !rec.where_clauses.is_empty()
+            || rec.fields.iter().any(|f| {
+                f.predicate.is_some()
+                    || self
+                        .type_aliases
+                        .get(&f.ty.display_name())
+                        .is_some_and(|a| a.predicate.is_some() && !a.is_distinct)
+            })
+    }
+
+    /// Marks an invariant-bearing record variable as unsealed (dirty) until its `where` / field
+    /// invariants are proved restored at scope exit, early `return`, or whole-value escape (`D-65`).
+    pub(super) fn mark_record_unsealed(
+        &mut self,
+        var: &str,
+        rec: &RecordDecl,
+        span: Span,
+        smt_premises: &[(Expr, BTreeMap<String, String>)],
+    ) {
+        self.cur_unsealed_records
+            .entry(var.to_string())
+            .or_insert_with(|| (rec.clone(), span, smt_premises.to_vec()));
+    }
+
+    /// Re-assumes `rec`'s `where` clauses and field predicates into `env` and `smt_premises`
+    /// right after proving restoration and sealing `var`.
+    pub(super) fn reassume_sealed_record_invariants(
+        &self,
+        var: &str,
+        rec: &RecordDecl,
+        env: &mut L0Env,
+        smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
+    ) {
+        for f in &rec.fields {
+            if let Some(fpred) = &f.predicate {
+                let fvar = format!("{}.{}", var, f.name);
+                let rewritten = substitute_field_idents(fpred, &rec.fields, var);
+                env.assume_expr(&rewritten, Some(&fvar));
+                let mut s = BTreeMap::new();
+                s.insert("self".into(), fvar);
+                smt_premises.push((rewritten, s));
+            }
+        }
+        for wc in &rec.where_clauses {
+            let rewritten = substitute_field_idents(wc, &rec.fields, var);
+            env.assume_expr(&rewritten, Some(var));
+            smt_premises.push((rewritten, BTreeMap::new()));
+        }
+    }
+
+    /// Speculatively tries to prove and seal currently unsealed records (e.g. at branch/loop exit):
+    /// records whose invariants already hold are sealed with proofs preserved; records still in the
+    /// middle of multi-step updates stay unsealed without emitting premature diagnostics.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn try_speculative_seal_unsealed(
+        &mut self,
+        only_vars: Option<&[String]>,
+        env: &mut L0Env,
+        smt_int_vars: &BTreeSet<String>,
+        smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
+        span: Span,
+    ) {
+        let candidates: Vec<String> = match only_vars {
+            Some(vs) => vs
+                .iter()
+                .filter(|v| self.cur_unsealed_records.contains_key(v.as_str()))
+                .cloned()
+                .collect(),
+            None => self.cur_unsealed_records.keys().cloned().collect(),
+        };
+        if candidates.is_empty() {
+            return;
+        }
+        let empty_blk = Block {
+            stmts: Vec::new(),
+            tail: None,
+            span,
+        };
+        for v in candidates {
+            let Some((rec, mut_span, pre_prems)) = self.cur_unsealed_records.get(&v).cloned() else {
+                continue;
+            };
+            let diag_before = self.diagnostics.len();
+            let proofs_before = self.proofs.len();
+            self.verify_record_invariants_after_mutate(
+                &v,
+                &rec,
+                &empty_blk,
+                env,
+                smt_int_vars,
+                &pre_prems,
+                smt_premises,
+                mut_span,
+            );
+            if self.diagnostics.len() == diag_before {
+                self.cur_unsealed_records.remove(&v);
+                self.reassume_sealed_record_invariants(&v, &rec, env, smt_premises);
+            } else {
+                self.diagnostics.truncate(diag_before);
+                self.proofs.truncate(proofs_before);
+            }
+        }
+    }
+
+    /// Force-verifies (and seals if valid, or emits `E0421`/`E0422`) all unsealed records matching
+    /// `filter_vars` (or all unsealed records when `filter_vars.is_none()`).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn seal_unsealed_records(
+        &mut self,
+        body_for_sym: Option<&Block>,
+        filter_vars: Option<&BTreeSet<String>>,
+        remove_after: bool,
+        env: &mut L0Env,
+        smt_int_vars: &BTreeSet<String>,
+        smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
+        fallback_span: Span,
+    ) {
+        let targets: Vec<String> = self
+            .cur_unsealed_records
+            .keys()
+            .filter(|v| filter_vars.is_none_or(|fv| fv.contains(v.as_str())))
+            .cloned()
+            .collect();
+        if targets.is_empty() {
+            return;
+        }
+        let empty_blk = Block {
+            stmts: Vec::new(),
+            tail: None,
+            span: fallback_span,
+        };
+        let blk = body_for_sym.unwrap_or(&empty_blk);
+        for v in targets {
+            let entry = if remove_after {
+                self.cur_unsealed_records.remove(&v)
+            } else {
+                self.cur_unsealed_records.get(&v).cloned()
+            };
+            let Some((rec, mut_span, pre_prems)) = entry else {
+                continue;
+            };
+            let diag_before = self.diagnostics.len();
+            self.verify_record_invariants_after_mutate(
+                &v,
+                &rec,
+                blk,
+                env,
+                smt_int_vars,
+                &pre_prems,
+                smt_premises,
+                mut_span,
+            );
+            if self.diagnostics.len() == diag_before {
+                self.reassume_sealed_record_invariants(&v, &rec, env, smt_premises);
             }
         }
     }
@@ -585,7 +791,7 @@ impl CheckerCtx {
                 }
                 Stmt::While { body, .. }
                 | Stmt::For { body, .. }
-                | Stmt::Mutate { body, .. }
+               
                 | Stmt::Phase { body, .. }
                 | Stmt::Defer { body, .. } => {
                     self.check_phase_escape_block(body, store_var, fn_name, local_bindings, view_aliases);

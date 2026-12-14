@@ -348,7 +348,7 @@ impl CheckerCtx {
                             is_self_push_rhs,
                         )
                 }
-                Stmt::Mutate { target, body, .. } | Stmt::Phase { target, body, .. } => {
+                Stmt::Phase { target, body, .. } => {
                     target == xs
                         || block_can_shrink_list(
                             this,
@@ -603,7 +603,7 @@ impl CheckerCtx {
                 }
                 Stmt::While { body, .. }
                 | Stmt::For { body, .. }
-                | Stmt::Mutate { body, .. }
+               
                 | Stmt::Phase { body, .. }
                 | Stmt::Defer { body, .. } => {
                     n += self.count_var_assignments_in_block(body, var);
@@ -667,7 +667,7 @@ impl CheckerCtx {
                         return None;
                     }
                 }
-                Stmt::Mutate { target, body, .. } | Stmt::Phase { target, body, .. } => {
+                Stmt::Phase { target, body, .. } => {
                     if target == iv {
                         return None;
                     }
@@ -1043,8 +1043,7 @@ pub(super) fn collect_masked_loop_var_updates(blk: &Block, var_name: &str, found
                 invalidate(found);
                 return;
             }
-            Stmt::Mutate { body, .. }
-            | Stmt::Phase { body, .. }
+            Stmt::Phase { body, .. }
             | Stmt::Defer { body, .. }
             | Stmt::Ghost { body, .. } => {
                 collect_masked_loop_var_updates(body, var_name, found);
@@ -1106,7 +1105,7 @@ pub(super) fn collect_assigned_idents_block(blk: &Block, local_bound: &BTreeSet<
                 }
                 collect_assigned_idents_block(body, &fb, out);
             }
-            Stmt::Mutate { target, body, .. } | Stmt::Phase { target, body, .. } => {
+            Stmt::Phase { target, body, .. } => {
                 if !bound.contains(target) {
                     out.insert(target.clone());
                 }
@@ -1210,8 +1209,7 @@ pub(super) fn collect_lambda_mutated_vars_block(blk: &Block, out: &mut BTreeSet<
                 collect_lambda_mutated_vars_expr(iter, out);
                 collect_lambda_mutated_vars_block(body, out);
             }
-            Stmt::Mutate { body, .. }
-            | Stmt::Phase { body, .. }
+            Stmt::Phase { body, .. }
             | Stmt::Defer { body, .. }
             | Stmt::Ghost { body, .. } => {
                 collect_lambda_mutated_vars_block(body, out);

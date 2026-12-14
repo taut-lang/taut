@@ -302,11 +302,9 @@ pub record Date {
 pub fn shift_to_prev_year_safe(inout d Date)
     requires d.year > 1
 {
-    mutate d {
-        d.year -= 1
-        if d.month == 2 && d.day == 29 && !is_leap_year(d.year) {
-            d.day = 28
-        }
+    d.year -= 1
+    if d.month == 2 && d.day == 29 && !is_leap_year(d.year) {
+        d.day = 28
     }
 }
 

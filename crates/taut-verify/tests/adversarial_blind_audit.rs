@@ -245,11 +245,9 @@ pub pure fn read_pair(p Pair) Int
 
 pub fn escape_mutate() Int {
     var p = Pair { lo = 1, hi = 5 }
-    mutate p {
-        p.lo = 10
-        let _stolen = read_pair(p)
-        p.hi = 20
-    }
+    p.lo = 10
+    let _stolen = read_pair(p)
+    p.hi = 20
     p.hi
 }
 "#,

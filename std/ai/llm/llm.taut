@@ -816,11 +816,9 @@ impl MoECache {
                 self.slot_stamp[i] = next_clk
                 let next_hits = self.hits + 1
                 let cur_n = self.n_slots
-                mutate self {
-                    self.clock = next_clk
-                    self.hits = next_hits
-                    self.n_slots = cur_n
-                }
+                self.clock = next_clk
+                self.hits = next_hits
+                self.n_slots = cur_n
                 if i < self.n_slots {
                     return i
                 }
@@ -859,13 +857,11 @@ impl MoECache {
         let next_bytes = self.ssd_bytes_read + add_bytes
         let next_miss = self.misses + 1
         let cur_n = self.n_slots
-        mutate self {
-            self.clock = next_clk
-            self.evictions = next_ev
-            self.ssd_bytes_read = next_bytes
-            self.misses = next_miss
-            self.n_slots = cur_n
-        }
+        self.clock = next_clk
+        self.evictions = next_ev
+        self.ssd_bytes_read = next_bytes
+        self.misses = next_miss
+        self.n_slots = cur_n
         if safe_victim < self.n_slots { safe_victim } else { 0 }
     }
 

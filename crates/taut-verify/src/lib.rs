@@ -386,10 +386,8 @@ pub fn ok_cases() Int {
 
     var ord = Ordered { a = 1, b = 5 }
     safe_inc(ord.b)
-    mutate ord {
-        safe_inc(ord.a)
-        safe_inc(ord.b)
-    }
+    safe_inc(ord.a)
+    safe_inc(ord.b)
     p.left + ord.b
 }
 "#,
@@ -450,16 +448,16 @@ pub fn ok_cases() Int {
             );
         }
 
-        // 4. Negative E0502: passing unsealed whole record inside `mutate`
+        // 4. Negative E0502: passing an unsealed mutated whole record before restoring `where` (`D-65`)
         let e502_prog = taut_syntax::parse(
             r#"
 pub record Ordered { a Int, b Int where a <= b }
 pub fn touch(inout o Ordered) {}
 pub fn bad() {
     var o = Ordered { a = 1, b = 2 }
-    mutate o {
-        touch(o)
-    }
+    o.a = 10
+    touch(o)
+    o.b = 20
 }
 "#,
         )

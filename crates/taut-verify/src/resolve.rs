@@ -492,22 +492,6 @@ impl Resolver {
                         self.check_expr(cond, locals, tp, file_id, fn_ctx);
                     }
                 }
-                Stmt::Mutate { target, body, span } => {
-                    if !locals.contains(target) {
-                        self.diagnostics.push(Diagnostic {
-                            code: "E0201".into(),
-                            message: format!(
-                                "undefined variable `{}` in `mutate {}` block in `{}`",
-                                target, target, fn_ctx
-                            ),
-                            span: *span,
-                            notes: vec![],
-                            counterexample: BTreeMap::new(),
-                        });
-                    }
-                    let mut inner = locals.clone();
-                    self.check_block(body, &mut inner, tp, file_id, fn_ctx);
-                }
                 Stmt::Phase { target, body, span } => {
                     if !locals.contains(target) {
                         self.diagnostics.push(Diagnostic {

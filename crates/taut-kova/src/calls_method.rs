@@ -346,6 +346,12 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                         emit_pack_pod_fvals_into(&mut body_out, &mut next_tmp, &mut used_bcast, &slot, fvals, emitted_tys, pk, None);
                                         (slot, false)
                                     } else {
+                                        if ctx.borrowed_flat_field_targets.contains(&args[0]) {
+                                            return Err(format!(
+                                                "DEF-90 internal invariant: packed borrowed flat-POD pointer `%{}` reached method push pack path in `{}`",
+                                                args[0].0, f.name
+                                            ));
+                                        }
                                         let slot = emit_pack_pod_from_ptr_to_slot(&mut body_out, &mut next_tmp, &reg_name(args[0]), pk);
                                         (slot, true)
                                     };

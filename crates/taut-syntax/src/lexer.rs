@@ -15,7 +15,7 @@ pub enum TokenKind {
     /// Loop label such as `'outer` (stores the label name without leading `'`).
     Label(String),
 
-    // Core Keywords (36 pure, general-purpose keywords; domain/contract words are attributes or contextual!)
+    // Core Keywords (35 pure, general-purpose keywords; domain/contract words are attributes or contextual!)
     Import,
     As,
     Pub,
@@ -49,7 +49,6 @@ pub enum TokenKind {
     Match,
     Return,
     Assert,
-    Mutate,
     True,
     False,
 
@@ -939,7 +938,6 @@ pub fn lex_with_file_id(src: &str, file_id: u32) -> Result<Vec<Token>, ParseErro
                     "match" => TokenKind::Match,
                     "return" => TokenKind::Return,
                     "assert" => TokenKind::Assert,
-                    "mutate" => TokenKind::Mutate,
                     "true" => TokenKind::True,
                     "false" => TokenKind::False,
                     _ => TokenKind::Ident(word.to_string()),

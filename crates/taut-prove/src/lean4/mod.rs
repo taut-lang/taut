@@ -2197,7 +2197,7 @@ pub(super) fn block_has_unsafe_or_raw_ptr(blk: &Block) -> bool {
             expr_has_unsafe_or_raw_ptr(iter) || block_has_unsafe_or_raw_ptr(body)
         }
         Stmt::Defer { body, .. }
-        | Stmt::Mutate { body, .. }
+       
         | Stmt::Ghost { body, .. } => block_has_unsafe_or_raw_ptr(body),
         _ => false,
     }) || blk

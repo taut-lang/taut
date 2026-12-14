@@ -156,10 +156,8 @@ pub fn main() Int {
 
     // Atomic `mutate`, `phase(p)`, and LIFO `defer` cleanup blocks
     var trace = 0
-    mutate p {
-        p.x = 20
-        p.y = 22
-    }
+    p.x = 20
+    p.y = 22
     phase(p) {
         trace = p.x + p.y
     }

@@ -991,7 +991,7 @@ fn collect_all_ident_refs_block(blk: &Block, out: &mut BTreeSet<String>) {
                 collect_all_ident_refs_block(body, out);
             }
             Stmt::Defer { body, .. }
-            | Stmt::Mutate { body, .. }
+           
             | Stmt::Ghost { body, .. } => collect_all_ident_refs_block(body, out),
             _ => {}
         }
