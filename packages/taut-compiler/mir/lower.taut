@@ -122,8 +122,10 @@ impl AstLowerer {
                 break
             }
             if base == 10 {
-                if acc < 922337203685477580 || (acc == 922337203685477580 && digit <= 7) {
+                if acc < 922337203685477580 && digit <= 9 {
                     acc = acc * 10 + digit
+                } else if acc == 922337203685477580 && digit <= 7 {
+                    acc = 9223372036854775800 + digit
                 }
             } else if base == 16 {
                 if acc <= 576460752303423487 && digit <= 15 {

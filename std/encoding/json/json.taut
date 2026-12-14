@@ -346,20 +346,23 @@ pure fn json_write_escaped(b builder.TextBuilder, s Text) {
     var run_start = 0
     var i = 0
     while i >= 0 && i < n {
-        while i >= 0 && n - i >= 16 {
-            let m = simd_bytes_cmpeq_mask16(
-                s,
-                i,
-                34
-            ) | simd_bytes_cmpeq_mask16(s, i, 92) | simd_bytes_cmplt_mask16(s, i, 32)
-            if m != 0 {
-                let off = ctz(m)
-                if off >= 0 && off < 16 {
-                    i += off
+        if n >= 16 {
+            let lim16 = n - 16
+            while i >= 0 && i <= lim16 {
+                let m = simd_bytes_cmpeq_mask16(
+                    s,
+                    i,
+                    34
+                ) | simd_bytes_cmpeq_mask16(s, i, 92) | simd_bytes_cmplt_mask16(s, i, 32)
+                if m != 0 {
+                    let off = ctz(m)
+                    if off >= 0 && off < 16 {
+                        i += off
+                    }
+                    break
                 }
-                break
+                i += 16
             }
-            i += 16
         }
         if i >= n {
             break
@@ -501,21 +504,24 @@ pure fn json_unescape_range(raw Text, start Int, end Int) Text {
     var run_start = start
     var i = start
     while i >= 0 && i < end {
-        while i >= 0 && end - i >= 16 {
-            let m = simd_bytes_cmpeq_mask16(raw, i, 92)
-            if m != 0 {
-                let off = ctz(m)
-                if off >= 0 && off < 16 {
-                    i += off
+        if end >= 16 {
+            let lim16 = end - 16
+            while i >= 0 && i <= lim16 {
+                let m = simd_bytes_cmpeq_mask16(raw, i, 92)
+                if m != 0 {
+                    let off = ctz(m)
+                    if off >= 0 && off < 16 {
+                        i += off
+                    }
+                    break
                 }
-                break
+                i += 16
             }
-            i += 16
         }
         if i < 0 || i >= end {
             break
         }
-        if byte_at(raw, i) == b'\\' && end - i > 1 {
+        if byte_at(raw, i) == b'\\' && end >= 2 && i <= end - 2 {
             if i > run_start {
                 b.push_slice(raw, run_start, i)
             }
@@ -544,7 +550,7 @@ pure fn json_unescape_range(raw Text, start Int, end Int) Text {
             } else if esc == 102 {
                 b.push_byte(12)
                 i += 2
-            } else if esc == 117 && end - i > 5 {
+            } else if esc == 117 && end >= 6 && i <= end - 6 {
                 let h0 = types.parse_hex_digit_raw(byte_at(raw, i + 2))
                 let h1 = types.parse_hex_digit_raw(byte_at(raw, i + 3))
                 let h2 = types.parse_hex_digit_raw(byte_at(raw, i + 4))
@@ -555,7 +561,7 @@ pure fn json_unescape_range(raw Text, start Int, end Int) Text {
                         // RFC 8259 UTF-16 surrogate pair (`\uD800..\uDBFF` followed by `\uDC00..\uDFFF`)
                         var next_i = i + 6
                         var decoded_pair = false
-                        if end - i > 11 && byte_at(raw, i + 6) == 92 && byte_at(raw, i + 7) == 117 {
+                        if end >= 12 && i <= end - 12 && byte_at(raw, i + 6) == 92 && byte_at(raw, i + 7) == 117 {
                             let l0 = types.parse_hex_digit_raw(byte_at(raw, i + 8))
                             let l1 = types.parse_hex_digit_raw(byte_at(raw, i + 9))
                             let l2 = types.parse_hex_digit_raw(byte_at(raw, i + 10))
@@ -609,11 +615,14 @@ pure fn json_unescape_range(raw Text, start Int, end Int) Text {
 pure fn json_unescape(raw Text) Text {
     let n = raw.len()
     var k = 0
-    while k >= 0 && n - k >= 16 {
-        if simd_bytes_cmpeq_mask16(raw, k, 92) != 0 {
-            return json_unescape_range(raw, 0, n)
+    if n >= 16 {
+        let lim16 = n - 16
+        while k >= 0 && k <= lim16 {
+            if simd_bytes_cmpeq_mask16(raw, k, 92) != 0 {
+                return json_unescape_range(raw, 0, n)
+            }
+            k += 16
         }
-        k += 16
     }
     while k < n {
         if byte_at(raw, k) == b'\\' {
@@ -633,7 +642,7 @@ pure fn json_skip_ws_cursor(src Text, n Int, inout pos Int) {
         return
     }
     while pos >= 0 && pos < n {
-        if n - pos >= 16 && byte_at(src, pos) == b' ' {
+        if n >= 16 && pos <= n - 16 && byte_at(src, pos) == b' ' {
             let m = simd_bytes_cmpeq_mask16(src, pos, 32)
             if m == 65535 {
                 pos += 16
@@ -669,23 +678,26 @@ pure fn json_parse_string_cursor(src Text, n Int, inout pos Int, inout err_pos I
     var i = start
     var has_esc = false
     while i >= 0 && i < n {
-        while i >= 0 && n - i >= 16 {
-            let m = simd_bytes_cmpeq_mask16(src, i, 34) | simd_bytes_cmpeq_mask16(src, i, 92)
-            if m != 0 {
-                let off = ctz(m)
-                if off >= 0 && off < 16 {
-                    i += off
+        if n >= 16 {
+            let lim16 = n - 16
+            while i >= 0 && i <= lim16 {
+                let m = simd_bytes_cmpeq_mask16(src, i, 34) | simd_bytes_cmpeq_mask16(src, i, 92)
+                if m != 0 {
+                    let off = ctz(m)
+                    if off >= 0 && off < 16 {
+                        i += off
+                    }
+                    break
                 }
-                break
+                i += 16
             }
-            i += 16
         }
         if i < 0 || i >= n {
             break
         }
         let b = byte_at(src, i)
         if b == b'\\' {
-            if n - i <= 1 {
+            if n < 2 || i > n - 2 {
                 err_pos = i
                 err_msg = "unterminated escape in JSON string"
                 return ""
@@ -895,19 +907,19 @@ pure fn json_parse_value_cursor(src Text, n Int, inout pos Int, inout err_pos In
     if b == b'-' || (b >= b'0' && b <= b'9') {
         return json_parse_number_cursor(src, n, pos, err_pos, err_msg)
     }
-    if b == b't' && pos >= 0 && n >= pos && n - pos >= 4 && byte_at(src, pos + 1) == b'r'
+    if b == b't' && pos >= 0 && n >= 4 && pos <= n - 4 && byte_at(src, pos + 1) == b'r'
         && byte_at(src, pos + 2) == b'u'
         && byte_at(src, pos + 3) == b'e' {
         pos += 4
         return JBool(true)
     }
-    if b == b'f' && pos >= 0 && n >= pos && n - pos >= 5 && byte_at(src, pos + 1) == b'a'
+    if b == b'f' && pos >= 0 && n >= 5 && pos <= n - 5 && byte_at(src, pos + 1) == b'a'
         && byte_at(src, pos + 2) == b'l'
         && byte_at(src, pos + 3) == b's' && byte_at(src, pos + 4) == b'e' {
         pos += 5
         return JBool(false)
     }
-    if b == b'n' && pos >= 0 && n >= pos && n - pos >= 4 && byte_at(src, pos + 1) == b'u'
+    if b == b'n' && pos >= 0 && n >= 4 && pos <= n - 4 && byte_at(src, pos + 1) == b'u'
         && byte_at(src, pos + 2) == b'l'
         && byte_at(src, pos + 3) == b'l' {
         pos += 4
@@ -1449,7 +1461,7 @@ impl JsonDeserializer {
 impl serde.Deserializer for JsonDeserializer {
     pub pure fn is_next_null(inout self) Bool {
         self.skip_ws()
-        if self.pos >= 0 && self.n >= self.pos && self.n - self.pos >= 4 &&
+        if self.pos >= 0 && self.n >= 4 && self.pos <= self.n - 4 &&
         byte_at(self.src, self.pos) == b'n' &&
         byte_at(self.src, self.pos + 1) == b'u' &&
         byte_at(self.src, self.pos + 2) == b'l' &&
@@ -1463,7 +1475,7 @@ impl serde.Deserializer for JsonDeserializer {
 
     pub pure fn expect_bool(inout self) Result[Bool, serde.SerdeError] {
         self.skip_ws()
-        if self.pos >= 0 && self.n >= self.pos && self.n - self.pos >= 4 &&
+        if self.pos >= 0 && self.n >= 4 && self.pos <= self.n - 4 &&
         byte_at(self.src, self.pos) == b't' &&
         byte_at(self.src, self.pos + 1) == b'r' &&
         byte_at(self.src, self.pos + 2) == b'u' &&
@@ -1472,7 +1484,7 @@ impl serde.Deserializer for JsonDeserializer {
             self.pos += 4
             return Ok(true)
         }
-        if self.pos >= 0 && self.n >= self.pos && self.n - self.pos >= 5 &&
+        if self.pos >= 0 && self.n >= 5 && self.pos <= self.n - 5 &&
         byte_at(self.src, self.pos) == b'f' &&
         byte_at(self.src, self.pos + 1) == b'a' &&
         byte_at(self.src, self.pos + 2) == b'l' &&
@@ -1606,7 +1618,7 @@ impl serde.Deserializer for JsonDeserializer {
                 let c = byte_at(self.src, self.pos)
                 if in_str {
                     if c == b'\\' {
-                        if self.n - self.pos >= 2 { self.pos += 2 } else { self.pos = self.n }
+                        if self.n >= 2 && self.pos <= self.n - 2 { self.pos += 2 } else { self.pos = self.n }
                     }
                     else if c == b'"' {
                         in_str = false

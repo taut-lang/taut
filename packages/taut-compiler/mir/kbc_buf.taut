@@ -354,7 +354,8 @@ pure fn encode_fn_buf(inout fb KbcFnBuf) Bytes {
     var flat_n = 0
     bi = 0
     while bi < nb {
-        b_starts.push(flat_n)
+        let start_n = flat_n
+        b_starts.push(start_n)
         let pvs = fb.blk_param_vids[bi]
         let pc = len(pvs)
         var k = 0
@@ -378,7 +379,7 @@ pure fn encode_fn_buf(inout fb KbcFnBuf) Bytes {
             flat_n = mir_inc(flat_n)
             k = mir_inc(k)
         }
-        let total_b = if pc <= MIR_MAX_INT - ic { pc + ic } else { pc }
+        let total_b = if start_n >= 0 && flat_n >= start_n { flat_n - start_n } else { pc }
         b_counts.push(total_b)
         bi = mir_inc(bi)
     }

@@ -11,10 +11,18 @@ import std.text
 import taut_compiler.syntax
 
 pure fn sat_add_nonneg(a Int, b Int) Int {
-    if a >= 0 && b >= 0 && a <= syntax.MAX_SYNTAX_INT - b {
-        a + b
-    } else if a < 0 {
-        0
+    if a < 0 {
+        return 0
+    }
+    if b < 0 {
+        return a
+    }
+    if a <= 4611686018427387903 && b <= 4611686018427387903 {
+        return a + b
+    }
+    let rem = (syntax.MAX_SYNTAX_INT - a) - b
+    if rem >= 0 {
+        syntax.MAX_SYNTAX_INT - rem
     } else {
         a
     }

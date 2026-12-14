@@ -69,7 +69,8 @@ pure fn bv_domain_bounds(bits Int, signed Bool) (bi.BigInt, bi.BigInt)
     requires bits == 8 || bits == 16 || bits == 32 || bits == 64
 {
     if signed {
-        let half = bv_pow2_bi(bits - 1)
+        let exp = if bits >= 1 && bits <= 64 { bits - 1 } else { 0 }
+        let half = bv_pow2_bi(exp)
         (half.neg(), half.sub(bi.BigInt.one()))
     } else {
         let top = bv_pow2_bi(bits).sub(bi.BigInt.one())
