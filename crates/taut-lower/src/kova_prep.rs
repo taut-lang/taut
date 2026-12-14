@@ -51,6 +51,13 @@ pub struct KovaProgramMeta {
     pub c_repr_records: BTreeSet<String>,
     /// Function/method name -> local variable name -> `(elem_base_type_name, fixed_len)` for `[T; N]` stack arrays.
     pub local_fixed_arrays: BTreeMap<String, BTreeMap<String, (String, usize)>>,
+    /// `pub` top-level functions (excluded from entry contract `assume.precond` in `--lib` export mode).
+    pub pub_fns: BTreeSet<String>,
+    /// Verified entry parameter signed range contracts `(param_idx, lo, hi)` from `FnDecl.requires`
+    /// and refinement type aliases (`type T = Int where ...`), DEF-145 trust-boundary & `UInt64`-guarded.
+    pub fn_entry_param_ranges: BTreeMap<String, Vec<(usize, i64, i64)>>,
+    /// Verified entry parameter `!= 0` preconditions (`param_idx`) from `FnDecl.requires` / `where` aliases.
+    pub fn_entry_param_nonzero: BTreeMap<String, Vec<usize>>,
 }
 
 pub fn type_expr_base_name(ty: &TypeExpr) -> String {
@@ -106,11 +113,15 @@ pub fn extract_program_meta(prog: &Program, target_os: &str) -> KovaProgramMeta 
     // Pre-collect `type` aliases so `extern "C"` signatures (e.g. `type MyI32 = Int32`) and
     // scalar alias sets resolve through multi-hop alias chains before backend lowering (`DEF-28`).
     let mut type_aliases: BTreeMap<String, String> = BTreeMap::new();
+    let mut alias_preds: BTreeMap<String, Expr> = BTreeMap::new();
     let mut short_alias_counts: BTreeMap<String, usize> = BTreeMap::new();
     for item in &prog.items {
         if let Item::TypeAlias(ta) = item {
             let target = type_expr_base_name(&ta.base);
             type_aliases.insert(ta.name.clone(), target);
+            if let Some(pred) = &ta.predicate {
+                alias_preds.insert(ta.name.clone(), pred.clone());
+            }
             let short = ta.name.rsplit('.').next().unwrap_or(&ta.name).to_string();
             *short_alias_counts.entry(short).or_insert(0) += 1;
         }
@@ -120,8 +131,11 @@ pub fn extract_program_meta(prog: &Program, target_os: &str) -> KovaProgramMeta 
             let short = ta.name.rsplit('.').next().unwrap_or(&ta.name).to_string();
             if short_alias_counts.get(&short).copied().unwrap_or(0) == 1 {
                 type_aliases
-                    .entry(short)
+                    .entry(short.clone())
                     .or_insert_with(|| type_expr_base_name(&ta.base));
+                if let Some(pred) = &ta.predicate {
+                    alias_preds.entry(short).or_insert_with(|| pred.clone());
+                }
             }
         }
     }
@@ -225,6 +239,9 @@ pub fn extract_program_meta(prog: &Program, target_os: &str) -> KovaProgramMeta 
                 collect_ffi_attrs(&ef.attrs, ef.span.file_id, prog, target_os, &mut meta);
             }
             Item::Fn(f) => {
+                if f.is_pub {
+                    meta.pub_fns.insert(f.name.clone());
+                }
                 if f.is_async {
                     meta.async_fns.insert(f.name.clone());
                 }
@@ -234,6 +251,13 @@ pub fn extract_program_meta(prog: &Program, target_os: &str) -> KovaProgramMeta 
                 if let Some(export_sym) = taut_syntax::layout::extract_export_name(&f.attrs, &f.name) {
                     meta.ffi_exports.insert(f.name.clone(), export_sym);
                 }
+                extract_fn_entry_contracts(
+                    f,
+                    &f.name,
+                    &type_aliases,
+                    &alias_preds,
+                    &mut meta,
+                );
                 collect_ffi_attrs(&f.attrs, f.span.file_id, prog, target_os, &mut meta);
                 if let Some(rt) = &f.ret_ty {
                     meta.fn_ret_tys
@@ -263,12 +287,22 @@ pub fn extract_program_meta(prog: &Program, target_os: &str) -> KovaProgramMeta 
                 for m in &imp.methods {
                     collect_ffi_attrs(&m.attrs, m.span.file_id, prog, target_os, &mut meta);
                     let mangled = format!("__m__{}__{}", target_short, m.name);
+                    if m.is_pub {
+                        meta.pub_fns.insert(mangled.clone());
+                    }
                     if m.is_async {
                         meta.async_fns.insert(mangled.clone());
                     }
                     if m.is_pure && m.params.iter().all(|p| !p.is_inout) {
                         meta.pure_fns.insert(mangled.clone());
                     }
+                    extract_fn_entry_contracts(
+                        m,
+                        &mangled,
+                        &type_aliases,
+                        &alias_preds,
+                        &mut meta,
+                    );
                     if let Some(rt) = &m.ret_ty {
                         let rts = type_expr_base_name(rt);
                         meta.fn_ret_tys.insert(mangled.clone(), rts.clone());
@@ -290,6 +324,147 @@ pub fn extract_program_meta(prog: &Program, target_os: &str) -> KovaProgramMeta 
         }
     }
     meta
+}
+
+fn expr_implies_var_nonzero(expr: &Expr, var: &str) -> bool {
+    match &expr.kind {
+        ExprKind::Binary {
+            op: BinOp::And,
+            left,
+            right,
+        } => expr_implies_var_nonzero(left, var) || expr_implies_var_nonzero(right, var),
+        ExprKind::Binary {
+            op: BinOp::Ne,
+            left,
+            right,
+        } => {
+            (matches!(&left.kind, ExprKind::Ident(s) if s == var)
+                && matches!(&right.kind, ExprKind::Int(0)))
+                || (matches!(&right.kind, ExprKind::Ident(s) if s == var)
+                    && matches!(&left.kind, ExprKind::Int(0)))
+        }
+        _ => false,
+    }
+}
+
+fn extract_fn_entry_contracts(
+    f: &FnDecl,
+    key_name: &str,
+    type_aliases: &BTreeMap<String, String>,
+    alias_preds: &BTreeMap<String, Expr>,
+    meta: &mut KovaProgramMeta,
+) {
+    let has_ffi_export = f.attrs.iter().any(|a| a.name == "ffi.export");
+    let has_naked = f.attrs.iter().any(|a| a.name == "ffi.naked");
+    let has_unverified_attr = f.attrs.iter().any(|a| {
+        matches!(
+            a.name.as_str(),
+            "verify.skip" | "verify.trusted" | "verify.assume"
+        )
+    });
+    let has_used_attr = taut_syntax::has_codegen_used_attr(&f.attrs);
+    // DEF-145 trust-boundary guard: never trust contracts across external/FFI/unsafe/entry boundaries.
+    if has_naked
+        || f.is_unsafe
+        || f.is_test
+        || f.is_async
+        || f.name == "main"
+        || f.name.starts_with("__")
+        || has_ffi_export
+        || has_unverified_attr
+        || has_used_attr
+    {
+        return;
+    }
+
+    let mut ranges: Vec<(usize, i64, i64)> = Vec::new();
+    let mut nonzeros: Vec<usize> = Vec::new();
+
+    for (idx, p) in f.params.iter().enumerate() {
+        if p.is_inout {
+            continue;
+        }
+        let mut cur_ty = type_expr_base_name(&p.ty);
+        let mut req_bounds = taut_syntax::ast_helpers::IntRangeBounds::default();
+        let mut is_nz = false;
+        for _ in 0..8 {
+            let trimmed = cur_ty.trim();
+            if let Some(pred) = alias_preds.get(trimmed) {
+                taut_syntax::ast_helpers::extract_int_bounds_for_var(pred, "self", &mut req_bounds);
+                if expr_implies_var_nonzero(pred, "self") {
+                    is_nz = true;
+                }
+            }
+            if let Some(next) = type_aliases.get(trimmed)
+                && next != trimmed
+            {
+                cur_ty = next.clone();
+                continue;
+            }
+            break;
+        }
+        if !matches!(
+            cur_ty.as_str(),
+            "Int"
+                | "Int64"
+                | "ISize"
+                | "UInt64"
+                | "USize"
+                | "Int8"
+                | "UInt8"
+                | "Byte"
+                | "Int16"
+                | "UInt16"
+                | "Int32"
+                | "UInt32"
+                | "Bool"
+        ) {
+            continue;
+        }
+        for req in &f.requires {
+            taut_syntax::ast_helpers::extract_int_bounds_for_var(req, &p.name, &mut req_bounds);
+            if expr_implies_var_nonzero(req, &p.name) {
+                is_nz = true;
+            }
+        }
+        let is_u64 = matches!(cur_ty.as_str(), "UInt64" | "USize");
+        // DEF-145: For `UInt64`/`USize`, values >= 2^63 have sign bit 1 and compare negative
+        // under signed `icmp.sge`/`sle`. Only emit signed range assumptions when an explicit
+        // upper bound `0 <= hi <= i64::MAX` proves the bit pattern is non-negative!
+        let mut emitted_range: Option<(i64, i64)> = None;
+        if is_u64 {
+            if let Some(rhi) = req_bounds.max
+                && rhi >= 0
+            {
+                let lo = req_bounds.min.unwrap_or(0).max(0);
+                if lo <= rhi {
+                    emitted_range = Some((lo, rhi));
+                }
+            }
+        } else {
+            let lo = req_bounds.min.unwrap_or(i64::MIN);
+            let hi = req_bounds.max.unwrap_or(i64::MAX);
+            if lo <= hi && (lo > i64::MIN || hi < i64::MAX) {
+                emitted_range = Some((lo, hi));
+            }
+        }
+        if let Some((lo, hi)) = emitted_range {
+            ranges.push((idx, lo, hi));
+            if is_nz && lo <= 0 && hi >= 0 {
+                nonzeros.push(idx);
+            }
+        } else if is_nz {
+            nonzeros.push(idx);
+        }
+    }
+
+    if !ranges.is_empty() {
+        meta.fn_entry_param_ranges.insert(key_name.to_string(), ranges);
+    }
+    if !nonzeros.is_empty() {
+        meta.fn_entry_param_nonzero
+            .insert(key_name.to_string(), nonzeros);
+    }
 }
 
 fn collect_block_local_tys(block: &Block, out: &mut BTreeMap<String, String>) {

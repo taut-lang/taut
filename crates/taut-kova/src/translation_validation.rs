@@ -804,6 +804,9 @@ pub(crate) fn eval_kir_non_term_line(
     kir_fns: &BTreeMap<String, ParsedKirFn>,
     call_depth: usize,
 ) -> Result<bool, String> {
+    if line.starts_with("assume ") || line.starts_with("assume.") {
+        return Ok(false);
+    }
     if line.starts_with("ret")
         || line.starts_with("jmp ")
         || line.starts_with("br ")

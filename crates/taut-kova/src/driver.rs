@@ -681,6 +681,7 @@ pub fn compile_owned_mir_with_kova(
         debug: opts.debug_info,
         target_is_x86_64: target.kova_name.starts_with("x86_64"),
         no_runtime: opts.no_runtime,
+        lib_export_mode: !matches!(opts.output_kind, KovaOutputKind::Executable),
     };
 
     let t_kir = Instant::now();
@@ -1470,6 +1471,7 @@ pub fn run_mir_with_kova_with_meta_and_args(
             debug: false,
             target_is_x86_64: cfg!(target_arch = "x86_64"),
             no_runtime: false,
+            lib_export_mode: false,
         },
     )?;
     let kir_emit_ms = t_kir.elapsed().as_secs_f64() * 1000.0;

@@ -1484,6 +1484,7 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                 debug: opts.debug_info,
                 target_is_x86_64,
                 no_runtime: opts.no_runtime,
+                lib_export_mode: false,
             },
         ) {
             Ok(k) => k,
