@@ -116,6 +116,10 @@ pub(super) struct MirRcPlan {
     /// First-dead frontier drops for cross-block spilled `__mir_own_*` slots (e.g. `match` scrutinees
     /// released immediately upon entering `gmatch_merge`, preserving lexical RAII `Drop` timing!).
     pub(super) spilled_frontier_drops: BTreeMap<u32, Vec<String>>,
+    /// `Borrowed` SSA values derived from an owned/inout RC slot that remain live across a mutation
+    /// of that slot: retained (`@__tn_rc_inc`) right at definition and managed as `FreshOwned` so
+    /// the slot mutation cannot free a still-live borrowed handle or raw pointer.
+    pub(super) retain_on_def: BTreeSet<MirVal>,
 }
 
 /// True if `callee` consumes its `args[0]` by ownership (takes +1; either frees internally or
@@ -431,8 +435,10 @@ impl MirRcPlan {
                                 ValOwnership::NonRc
                             }
                         }
-                        MirInst::UnaryOp { .. } => {
-                            if types.is_val_rc(dst) {
+                        MirInst::UnaryOp { op, .. } => {
+                            if op == "Copy" && types.is_val_rc(dst) {
+                                ValOwnership::Borrowed
+                            } else if types.is_val_rc(dst) {
                                 ValOwnership::FreshOwned
                             } else {
                                 ValOwnership::NonRc
@@ -447,9 +453,25 @@ impl MirRcPlan {
                                 ValOwnership::NonRc
                             }
                         }
-                        MirInst::FieldLoad { .. } => {
+                        MirInst::FieldLoad { target, .. } => {
                             if opt.rmw_move_out_loads.contains_key(&dst) && types.is_val_rc(dst) {
                                 // Wave 5 zero-copy move-out via `@taut_rc_take_slot` produces +1 owned!
+                                ValOwnership::FreshOwned
+                            } else if matches!(
+                                types.val_kinds.get(target),
+                                Some(MirValKind::Record {
+                                    is_c_struct: true,
+                                    ..
+                                })
+                            ) && matches!(
+                                types.val_kinds.get(&dst),
+                                Some(MirValKind::Record {
+                                    is_c_struct: true,
+                                    ..
+                                })
+                            ) {
+                                // Loading a nested `@ffi.repr(C)` struct field allocates a fresh
+                                // heap C-struct copy via `emit_cstruct_alloc`!
                                 ValOwnership::FreshOwned
                             } else if types.is_val_rc(dst) {
                                 ValOwnership::Borrowed
@@ -488,7 +510,13 @@ impl MirRcPlan {
                             }
                         }
                         MirInst::Call { callee, args, .. } => {
-                            if call_returns_fresh_rc(
+                            if callee == "rc_freeze_immortal" {
+                                if types.is_val_rc(dst) {
+                                    ValOwnership::Immortal
+                                } else {
+                                    ValOwnership::NonRc
+                                }
+                            } else if call_returns_fresh_rc(
                                 callee,
                                 args.len(),
                                 fn_metas,
@@ -858,8 +886,25 @@ impl MirRcPlan {
             }
         }
 
-        // 4b. Audit `MirInst::DropLocal { name }` against live `Borrowed` SSA values loaded or
-        //     projected from `name` (e.g. `return s`, `return r.label`, `if c { let r = ...; r.label }`).
+        // 4a. Promote any `Borrowed` SSA value derived from an owned/inout RC slot that remains
+        //     live across a mutation of that slot (`StoreLocal`, `StoreIndex`, `FieldStore`,
+        //     consuming call, or `Call`/`MethodCall` inout writeback) into `FreshOwned` via
+        //     `retain_on_def` (`@__tn_rc_inc` at definition) so the mutation cannot UAF it!
+        let retain_on_def = super::rc_passes::promote_borrows_live_across_slot_mutation(
+            mfn,
+            reachable,
+            &id_to_bb,
+            types,
+            opt,
+            &slot_ownership,
+            &mut val_ownership,
+            &val_def_pos,
+            &all_uses,
+        );
+
+        // 4b. Audit `MirInst::DropLocal { name }` against live `Borrowed` SSA values (and raw
+        //     pointer / fused-POD borrows!) loaded or projected from `name` (e.g. `return s`,
+        //     `return r.label`, `if c { let r = ...; r.label }`).
         //     - Single direct same-block `LoadLocal(name)` live after `DropLocal` -> transfer `+1`
         //       ownership directly to that SSA value (`ZeroOnlyTransfer`, 0 `rc_inc`, 0 `rc_dec`!).
         //     - Any derived borrow (`r.label`, `xs[0]`, `t.0`, etc.) or cross-block borrow live after
@@ -879,21 +924,8 @@ impl MirRcPlan {
             let mut ch = false;
             for &bi in reachable {
                 for inst in &mfn.blocks[bi].insts {
-                    let pair = match inst {
-                        MirInst::FieldLoad { dst, target, .. }
-                        | MirInst::LoadIndex { dst, target, .. }
-                        | MirInst::TupleLoad { dst, target, .. }
-                        | MirInst::EnumFieldLoad { dst, target, .. } => Some((*dst, *target)),
-                        MirInst::UnaryOp {
-                            dst,
-                            op,
-                            operand,
-                            ..
-                        } if op == "Copy" => Some((*dst, *operand)),
-                        _ => None,
-                    };
-                    if let Some((dst, src)) = pair
-                        && val_ownership.get(&dst) == Some(&ValOwnership::Borrowed)
+                    if let Some((dst, src)) =
+                        super::rc_passes::borrowed_projection_source(inst, opt, &val_ownership)
                         && !derived_slot.contains_key(&dst)
                         && let Some(sname) = derived_slot.get(&src).cloned()
                     {
@@ -1012,7 +1044,8 @@ impl MirRcPlan {
                 // Case 1: Single direct same-block `LoadLocal(name)` -> zero-cost ownership transfer!
                 if live_after.len() == 1 {
                     let v = live_after[0];
-                    if types.load_local_names.get(&v) == Some(name)
+                    if val_ownership.get(&v) == Some(&ValOwnership::Borrowed)
+                        && types.load_local_names.get(&v) == Some(name)
                         && let Some(&(def_bb, Some(def_ii))) = val_def_pos.get(&v)
                         && def_bb == bid
                         && def_ii < ii
@@ -1051,6 +1084,15 @@ impl MirRcPlan {
         }
 
         // 5. Decide exact move / drop / spill strategy for every `FreshOwned` SSA value!
+        //    CRITICAL (`DEF-134`): Build transitive `borrowed_children` AFTER Steps 4a & 4b so
+        //    every `FreshOwned` owner accounts for ALL uses of any un-retained borrowed projection
+        //    (`FieldLoad`, `LoadIndex`, `TupleLoad`, `EnumFieldLoad`, `Copy`, raw pointer borrow,
+        //    or fused flat-POD view) derived from it — NEVER dropping the parent while a borrowed
+        //    child is still live in the same block, in a terminator (e.g. `foo().field`), or in
+        //    a successor block!
+        let borrowed_children =
+            super::rc_passes::build_borrowed_children_map(mfn, reachable, opt, &val_ownership);
+
         let mut spilled_owned_slots: BTreeMap<MirVal, String> = BTreeMap::new();
         let mut move_sites: BTreeSet<(ConsumeSite, MirVal)> = BTreeSet::new();
         let mut drops_after_inst: BTreeMap<(u32, usize), Vec<MirVal>> = BTreeMap::new();
@@ -1063,24 +1105,25 @@ impl MirRcPlan {
             let Some(&(def_bb, def_inst_idx)) = val_def_pos.get(&v) else {
                 continue;
             };
-            let uses = all_uses.get(&v).map(Vec::as_slice).unwrap_or(&[]);
-            let all_same_bb = uses.iter().all(|&(ubb, _)| ubb == def_bb);
+            let (eff_uses, child_uses) =
+                super::rc_passes::collect_effective_uses(v, &all_uses, &borrowed_children);
+            let all_same_bb = eff_uses.iter().all(|&(ubb, _)| ubb == def_bb);
             if !all_same_bb {
-                // Cross-block FreshOwned SSA value: spill into a synthetic owned RC slot!
+                // Cross-block FreshOwned SSA value (or borrowed child used cross-block): spill!
                 let sname = format!("__mir_own_{}", v.0);
                 spilled_owned_slots.insert(v, sname.clone());
                 exit_drop_slots.push(sname);
                 continue;
             }
             let sinks = owning_sinks.get(&v).map(Vec::as_slice).unwrap_or(&[]);
-            let max_use_pos: Option<usize> = if uses.iter().any(|&(_, ui)| ui.is_none()) {
-                None // Used in terminator
+            let max_use_pos: Option<usize> = if eff_uses.iter().any(|&(_, ui)| ui.is_none()) {
+                None // Used (directly or via borrowed child) in terminator
             } else {
-                uses.iter().filter_map(|&(_, ui)| ui).max()
+                eff_uses.iter().filter_map(|&(_, ui)| ui).max()
             };
             // Can we transfer ownership directly to the LAST owning sink in `def_bb`?
-            // Safe iff the last sink is at or after EVERY use of `v` in `def_bb` (and for
-            // Branch edges, only one edge can execute — if BOTH branch edges consume `v`, spill!).
+            // Safe iff the last sink is at or after EVERY effective use of `v` in `def_bb`,
+            // no borrowed child is used at or after `sink_ii`, and only one branch edge consumes `v`.
             let branch_edge_sinks = sinks
                 .iter()
                 .filter(|(_, _, s)| matches!(s, ConsumeSite::TermEdge(_, _, _)))
@@ -1098,15 +1141,23 @@ impl MirRcPlan {
                     (None, Some(_)) => true,
                     (Some(_), None) => false,
                 };
+                let child_used_at_or_after_sink = child_uses.iter().any(|&(_, cui)| {
+                    match (sink_ii, cui) {
+                        (None, None) => true,
+                        (Some(si), Some(ci)) => ci >= si,
+                        (Some(_), None) => true,
+                        (None, Some(_)) => false,
+                    }
+                });
                 // Also ensure no TWO distinct owning sinks occur at the SAME instruction for the same `v`
                 // (e.g. `Tuple(v, v)` -> only the second operand moves `v`, first operand `rc_inc`s!).
-                if sink_is_last_use {
+                if sink_is_last_use && !child_used_at_or_after_sink {
                     move_sites.insert((sink_site, v));
                     continue;
                 }
             }
-            // Otherwise: not moved into any sink -> drop cleanly right after last use in `def_bb`!
-            if uses.is_empty() {
+            // Otherwise: not moved into any sink -> drop cleanly right after last effective use in `def_bb`!
+            if eff_uses.is_empty() {
                 if let Some(di) = def_inst_idx {
                     drops_after_inst.entry((def_bb, di)).or_default().push(v);
                 } else {
@@ -1115,9 +1166,9 @@ impl MirRcPlan {
             } else if let Some(last_i) = max_use_pos {
                 drops_after_inst.entry((def_bb, last_i)).or_default().push(v);
             } else {
-                // Used in terminator (e.g. Branch cond or non-RC Return): drop right before terminator
-                // only if NOT returned; wait: if used in Branch cond it's Bool (NonRc) anyway!
-                // If an RC value is somehow discarded in a terminator, spill it so exit frees it safely!
+                // Used in terminator (e.g. borrowed child `foo().field` returned or passed on a
+                // Jump/Branch edge): spill into `__mir_own_<v>` so the terminator retains the
+                // borrowed child BEFORE exit cleanup / frontier drops release `v`!
                 let sname = format!("__mir_own_{}", v.0);
                 spilled_owned_slots.insert(v, sname.clone());
                 exit_drop_slots.push(sname);
@@ -1137,6 +1188,7 @@ impl MirRcPlan {
                 &can_reach,
                 &addr_taken_slots,
                 &spilled_owned_slots,
+                &borrowed_children,
             );
 
         // Deduplicate `exit_drop_slots` while preserving reverse-declaration order!
@@ -1158,6 +1210,7 @@ impl MirRcPlan {
             delayed_slot_drops,
             drops_after_term_acquire,
             spilled_frontier_drops,
+            retain_on_def,
         }
     }
 }

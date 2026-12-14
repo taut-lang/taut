@@ -191,6 +191,8 @@ pub(super) fn emit_fn_impl(
         is_async_poll,
         sret_out: sret_lay.as_ref().map(|l| ("%__sret_out".to_string(), l.clone())),
         opt_unboxed_ret,
+        use_shared_ret_epilogue: false,
+        ret_phi_edges: Vec::new(),
     };
 
     // 1. Pre-scan constants & `RcMove` aliases so SSA value names resolve in O(1) across blocks.
@@ -425,6 +427,18 @@ pub(super) fn emit_fn_impl(
             emitter.code.push_str("  call void @__taut_init_drops()\n");
         }
     }
+    let reachable_return_count = reachable_copy
+        .iter()
+        .filter(|&&bi| matches!(mfn.blocks[bi].term, MirTerminator::Return(_)))
+        .count();
+    emitter.use_shared_ret_epilogue = !is_naked
+        && sret_lay.is_none()
+        && !opt_unboxed_ret
+        && reachable_return_count > 1
+        && (!emitter.rc.exit_drop_slots.is_empty()
+            || emitter.active_arena_mark.is_some()
+            || emitter.no_cow_active
+            || emitter.trace_active);
 
     // 4. Emit every reachable basic block with deferred phi-node patching.
     //    If entry block (bb0) has incoming back-edges (e.g. loop header at bb0), emit an explicit
@@ -520,6 +534,30 @@ pub(super) fn emit_fn_impl(
             }
         }
         full_body.push_str(&body);
+    }
+    if emitter.use_shared_ret_epilogue && !emitter.ret_phi_edges.is_empty() {
+        emitter.code.clear();
+        emitter.cur_lbl = "__mir_ret_epilogue".to_string();
+        let pairs: Vec<String> = emitter
+            .ret_phi_edges
+            .iter()
+            .map(|(pred_lbl, reg)| format!("[ {}, %{} ]", reg, pred_lbl))
+            .collect();
+        emitter.code.push_str(&format!(
+            "  %__mir_ret_val = phi i64 {}\n",
+            pairs.join(", ")
+        ));
+        emitter.emit_exit_cleanup();
+        let dbg = if emitter.env.debug_sp_id.is_some() {
+            emitter.env.dbg_suffix_for_line(f.body.span.line as u32)
+        } else {
+            String::new()
+        };
+        emitter
+            .code
+            .push_str(&format!("  ret i64 %__mir_ret_val{}\n", dbg));
+        full_body.push_str("__mir_ret_epilogue:\n");
+        full_body.push_str(&emitter.code);
     }
 
     // 6. Propagate DWARF v5 `!dbg` metadata to every `call` inside `!DISubprogram` functions.
@@ -999,11 +1037,17 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
                     return Err(format!("unsupported MIR instruction in `{}`: {}", self.f.name, reason));
                 }
             }
-            // Spill cross-block `FreshOwned` results into synthetic owned slots!
-            if let Some(dst) = mir_inst_dst(inst)
-                && self.spilled_slots.contains_key(&dst)
-            {
-                self.maybe_spill_fresh_owned(dst);
+            // Retain promoted borrows (`retain_on_def`) and spill cross-block `FreshOwned` results!
+            if let Some(dst) = mir_inst_dst(inst) {
+                if self.rc.retain_on_def.contains(&dst) {
+                    let dr = self.val_reg(dst);
+                    let inc = self.fresh_tmp();
+                    self.code
+                        .push_str(&format!("  {} = call i64 @__tn_rc_inc(i64 {})\n", inc, dr));
+                }
+                if self.spilled_slots.contains_key(&dst) {
+                    self.maybe_spill_fresh_owned(dst);
+                }
             }
             // Drop single-block `FreshOwned` temporaries whose lifetime ended at `ii`.
             self.emit_drops_after_inst(bid, ii);
@@ -1292,6 +1336,19 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
                     };
                     self.emit_exit_cleanup();
                     self.code.push_str(&format!("  ret {{ i1, i64 }} {}\n", s1));
+                } else if self.use_shared_ret_epilogue {
+                    let rv = match *opt_v {
+                        Some(v) => {
+                            if self.fn_returns_rc {
+                                self.emit_acquire_owned(v, ConsumeSite::TermReturn(bid))
+                            } else {
+                                self.val_reg(v)
+                            }
+                        }
+                        None => "0".to_string(),
+                    };
+                    self.ret_phi_edges.push((self.cur_lbl.clone(), rv));
+                    self.code.push_str("  br label %__mir_ret_epilogue\n");
                 } else {
                     let rv = match *opt_v {
                         Some(v) => {

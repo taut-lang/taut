@@ -48,6 +48,13 @@ struct RcCfgState {
     /// Mapping `%ssa -> %slot` when `%ssa = load i64, ptr %slot` and `%slot` has not been
     /// overwritten since.
     val_live_slot: BTreeMap<String, String>,
+    /// Mapping `%child -> %parent` for un-retained borrowed projections (`@__tn_slot_get`,
+    /// `@__tn_list_get*`) so releasing `%parent` invalidates un-retained RC child derefs (`DEF-134`).
+    borrowed_owner: BTreeMap<String, String>,
+    /// Borrowed child handles whose owning parent MAY have been released before the child was
+    /// retained via `rc_inc` (`DEF-134`). Scalar fields may still be used arithmetically, but
+    /// passing such a handle to `rc_inc`/`rc_dec` or any `@__tn_*` object-deref call is a UAF.
+    child_owner_released: BTreeSet<String>,
 }
 
 /// Verifies every defined function in an emitted LLVM IR module for:
@@ -359,6 +366,79 @@ fn is_debug_or_lifetime_intrinsic(code: &str) -> bool {
         || code.contains("@llvm.assume(")
 }
 
+fn extract_borrowed_proj_parent(rhs: &str) -> Option<&str> {
+    let call_needles = [
+        "@__tn_slot_get(",
+        "@__tn_list_get(",
+        "@__tn_list_get_unchecked(",
+        "@__tn_list_get_nonnull(",
+    ];
+    for needle in call_needles {
+        if let Some(after) = rhs.split(needle).nth(1) {
+            let first_arg = after.split(',').next()?.trim();
+            let tok = first_arg.strip_prefix("i64 ")?.split_whitespace().last()?;
+            if tok.starts_with('%') {
+                return Some(tok);
+            }
+        }
+    }
+    None
+}
+
+fn extract_rc_deref_first_arg(code: &str) -> Option<&str> {
+    let deref_needles = [
+        "@__tn_slot_get(",
+        "@__tn_slot_set_prim(",
+        "@__tn_slot_set_rc(",
+        "@__tn_list_get(",
+        "@__tn_list_get_unchecked(",
+        "@__tn_list_get_nonnull(",
+        "@__tn_list_set_prim(",
+        "@__tn_list_set_prim_unchecked(",
+        "@__tn_list_set_rc(",
+        "@__tn_list_push(",
+        "@__tn_list_pop_shrink(",
+        "@__tn_bytes_len(",
+        "@__tn_bytes_get(",
+        "@__tn_bytes_set(",
+        "@__tn_rc_len(",
+        "@__tn_rc_tag(",
+        "@__tn_rc_ensure_unique(",
+        "@__tn_cstruct_data_ptr(",
+    ];
+    for needle in deref_needles {
+        if let Some(after) = code.split(needle).nth(1) {
+            let first_arg = after.split([',', ')']).next()?.trim();
+            let tok = first_arg.strip_prefix("i64 ")?.split_whitespace().last()?;
+            if tok.starts_with('%') {
+                return Some(tok);
+            }
+        }
+    }
+    None
+}
+
+fn mark_borrowed_children_owner_released(st: &mut RcCfgState, released_parent: &str) {
+    let mut work: Vec<String> = vec![released_parent.to_string()];
+    let mut visited: BTreeSet<String> = BTreeSet::new();
+    while let Some(cur) = work.pop() {
+        if !visited.insert(cur.clone()) {
+            continue;
+        }
+        let children: Vec<String> = st
+            .borrowed_owner
+            .iter()
+            .filter_map(|(ch, par)| if par == &cur { Some(ch.clone()) } else { None })
+            .collect();
+        for ch in children {
+            if st.min_retained.get(&ch).copied().unwrap_or(0) == 0 {
+                st.child_owner_released.insert(ch.clone());
+                work.push(ch);
+            }
+        }
+    }
+}
+
 fn step_block_rc(
     fname: &str,
     blk: &ParsedBlock<'_>,
@@ -380,7 +460,15 @@ fn step_block_rc(
                     blk.label
                 ));
             }
+            if check_errors && st.child_owner_released.contains(&reg) {
+                return Err(format!(
+                    "DEF-134 borrowed-child use-after-dec in `@{fname}` block `{}` (line {line_no}): `rc_inc(i64 {reg})` called after its parent owner was released",
+                    blk.label
+                ));
+            }
             st.may_released.remove(&reg);
+            st.child_owner_released.remove(&reg);
+            st.borrowed_owner.remove(&reg);
             *st.min_retained.entry(reg).or_insert(0) += 1;
             continue;
         }
@@ -398,6 +486,12 @@ fn step_block_rc(
                     continue;
                 }
             }
+            if check_errors && st.child_owner_released.contains(&reg) {
+                return Err(format!(
+                    "DEF-134 borrowed-child use-after-dec in `@{fname}` block `{}` (line {line_no}): `rc_dec(i64 {reg})` called after its parent owner was released",
+                    blk.label
+                ));
+            }
             if st.may_released.contains(&reg) {
                 if check_errors {
                     return Err(format!(
@@ -408,6 +502,7 @@ fn step_block_rc(
             } else {
                 st.may_released.insert(reg.clone());
             }
+            mark_borrowed_children_owner_released(&mut st, &reg);
             if let Some(slot) = st.val_live_slot.get(&reg).cloned() {
                 if !st.slot_is_zero.contains(&slot) {
                     st.slot_may_released.insert(slot);
@@ -416,7 +511,18 @@ fn step_block_rc(
             continue;
         }
 
-        // 3. Use-after-dec checks (return, runtime/user calls, inttoptr, store of freed handle)
+        // 3. Use-after-dec checks (return, runtime/user calls, inttoptr, store of freed handle,
+        //    plus DEF-134 RC/object deref of a borrowed child whose parent owner was released)
+        if check_errors && !st.child_owner_released.is_empty() {
+            if let Some(arg) = extract_rc_deref_first_arg(code) {
+                if st.child_owner_released.contains(arg) {
+                    return Err(format!(
+                        "DEF-134 borrowed-child use-after-dec in `@{fname}` block `{}` (line {line_no}): dereferencing borrowed handle `{arg}` after its parent owner was released in `{code}`",
+                        blk.label
+                    ));
+                }
+            }
+        }
         if check_errors && !st.may_released.is_empty() {
             if let Some(ret_rest) = code.strip_prefix("ret i64 ") {
                 let tok = ret_rest
@@ -495,6 +601,8 @@ fn step_block_rc(
                 st.val_live_slot.remove(dst);
                 st.slot_may_released.remove(dst);
                 st.slot_is_zero.remove(dst);
+                st.borrowed_owner.remove(dst);
+                st.child_owner_released.remove(dst);
                 if let Some(slot) = extract_load_i64_slot(r) {
                     if alloca_slots.contains(slot) {
                         if st.slot_may_released.contains(slot) {
@@ -502,6 +610,12 @@ fn step_block_rc(
                         } else if !st.slot_is_zero.contains(slot) {
                             st.val_live_slot.insert(dst.to_string(), slot.to_string());
                         }
+                    }
+                } else if let Some(parent) = extract_borrowed_proj_parent(r) {
+                    if st.may_released.contains(parent) || st.child_owner_released.contains(parent) {
+                        st.child_owner_released.insert(dst.to_string());
+                    } else {
+                        st.borrowed_owner.insert(dst.to_string(), parent.to_string());
                     }
                 }
             }
@@ -515,6 +629,11 @@ fn merge_rc_state(dst: &mut RcCfgState, incoming: &RcCfgState) -> bool {
     let mut changed = false;
     for r in &incoming.may_released {
         if dst.may_released.insert(r.clone()) {
+            changed = true;
+        }
+    }
+    for r in &incoming.child_owner_released {
+        if dst.child_owner_released.insert(r.clone()) {
             changed = true;
         }
     }
@@ -546,6 +665,12 @@ fn merge_rc_state(dst: &mut RcCfgState, incoming: &RcCfgState) -> bool {
     dst.val_live_slot
         .retain(|k, v| incoming.val_live_slot.get(k) == Some(v));
     if dst.val_live_slot.len() != vl_before {
+        changed = true;
+    }
+    let bo_before = dst.borrowed_owner.len();
+    dst.borrowed_owner
+        .retain(|k, v| incoming.borrowed_owner.get(k) == Some(v));
+    if dst.borrowed_owner.len() != bo_before {
         changed = true;
     }
     changed
@@ -867,5 +992,59 @@ done:
                 );
             }
         }
+    }
+
+    #[test]
+    fn def134_rejects_borrowed_child_rc_inc_and_deref_after_parent_rc_dec() {
+        // Exact pre-fix `DEF-134` miscompilation pattern from `kova/ir_utils.taut:443`
+        // (`ir_count_preds`): `%mv_6` borrows field 0 of FreshOwned `%mv_5`, then `%mv_5` is
+        // released BEFORE `%mv_6` is retained via `@__tn_rc_inc` -> heap-use-after-free!
+        let broken_ir = r#"
+define internal i64 @taut_fn_ir_count_preds(i64 %arg_0) {
+entry:
+  %mv_5 = call i64 @taut_rc_alloc(i64 10, i64 1)
+  %mv_6 = call i64 @__tn_slot_get(i64 %mv_5, i64 0)
+  call void @__tn_rc_dec(i64 %mv_5)
+  %t5 = call i64 @__tn_rc_inc(i64 %mv_6)
+  ret i64 %t5
+}
+"#;
+        let err = verify_emitted_llvm_rc_balance(broken_ir)
+            .expect_err("rc_verify MUST catch DEF-134 borrowed-child rc_inc after parent rc_dec");
+        assert!(
+            err.contains("DEF-134") && err.contains("%mv_6"),
+            "unexpected diagnostic: {err}"
+        );
+
+        let broken_deref = r#"
+define internal i64 @taut_fn_deref_after_parent_free(i64 %arg_0) {
+entry:
+  %mv_5 = call i64 @taut_rc_alloc(i64 10, i64 1)
+  %mv_6 = call i64 @__tn_slot_get(i64 %mv_5, i64 0)
+  call void @__tn_rc_dec(i64 %mv_5)
+  %len = call i64 @__tn_rc_len(i64 %mv_6)
+  ret i64 %len
+}
+"#;
+        let err2 = verify_emitted_llvm_rc_balance(broken_deref)
+            .expect_err("rc_verify MUST catch DEF-134 borrowed-child deref after parent rc_dec");
+        assert!(
+            err2.contains("DEF-134") && err2.contains("%mv_6"),
+            "unexpected diagnostic: {err2}"
+        );
+
+        // Fixed ordering: retain `%mv_6` BEFORE releasing `%mv_5` must pass cleanly.
+        let fixed_ir = r#"
+define internal i64 @taut_fn_ir_count_preds_fixed(i64 %arg_0) {
+entry:
+  %mv_5 = call i64 @taut_rc_alloc(i64 10, i64 1)
+  %mv_6 = call i64 @__tn_slot_get(i64 %mv_5, i64 0)
+  %t5 = call i64 @__tn_rc_inc(i64 %mv_6)
+  call void @__tn_rc_dec(i64 %mv_5)
+  ret i64 %t5
+}
+"#;
+        verify_emitted_llvm_rc_balance(fixed_ir)
+            .expect("retaining borrowed child before parent rc_dec must pass rc_verify");
     }
 }
