@@ -21,7 +21,14 @@ impl Resolver {
             res = self.types.ty_float()
         } else if en.kind.tag() == syntax.ExprKind.ExBool.tag() {
             res = self.types.ty_bool()
-        } else if en.kind.tag() == syntax.ExprKind.ExStr.tag() || en.kind.tag() == syntax.ExprKind.ExFStr.tag() {
+        } else if en.kind.tag() == syntax.ExprKind.ExStr.tag() {
+            res = self.types.ty_text()
+        } else if en.kind.tag() == syntax.ExprKind.ExFStr.tag() {
+            var fi = 0
+            while fi < len(en.args) {
+                discard self.check_expr(arena, owner, en.args[fi], v_inc(depth))
+                fi = v_inc(fi)
+            }
             res = self.types.ty_text()
         } else if en.kind.tag() == syntax.ExprKind.ExByteStr.tag() {
             res = self.types.ty_bytes()
@@ -199,6 +206,39 @@ impl Resolver {
             let it = self.types.get(inner)
             res = if it.kind.tag() == TyKind.TyResult.tag()
                 || it.kind.tag() == TyKind.TyOption.tag() { it.elem } else { inner }
+        } else if en.kind.tag() == syntax.ExprKind.ExCast.tag() {
+            discard self.check_expr(arena, owner, en.lhs, v_inc(depth))
+            res = self.types.resolve_ast_type(arena, en.ty)
+        } else if en.kind.tag() == syntax.ExprKind.ExCoalesce.tag() {
+            let lt = self.check_expr(arena, owner, en.lhs, v_inc(depth))
+            let rt = self.check_expr(arena, owner, en.rhs, v_inc(depth))
+            let linfo = self.types.get(lt)
+            res = if linfo.kind.tag() == TyKind.TyOption.tag() && linfo.elem.raw() != 0 { linfo.elem } else { rt }
+        } else if en.kind.tag() == syntax.ExprKind.ExSlice.tag() {
+            let lt = self.check_expr(arena, owner, en.lhs, v_inc(depth))
+            if en.rhs.is_some() { discard self.check_expr(arena, owner, en.rhs, v_inc(depth)) }
+            if en.cond.is_some() { discard self.check_expr(arena, owner, en.cond, v_inc(depth)) }
+            res = lt
+        } else if en.kind.tag() == syntax.ExprKind.ExTuple.tag() {
+            var ti = 0
+            while ti < len(en.args) {
+                discard self.check_expr(arena, owner, en.args[ti], v_inc(depth))
+                ti = v_inc(ti)
+            }
+            res = self.types.intern_compound(TyKind.TyTuple, "Tuple", self.types.ty_unknown(), self.types.ty_unknown())
+        } else if en.kind.tag() == syntax.ExprKind.ExRange.tag() {
+            if en.lhs.is_some() { discard self.check_expr(arena, owner, en.lhs, v_inc(depth)) }
+            if en.rhs.is_some() { discard self.check_expr(arena, owner, en.rhs, v_inc(depth)) }
+            res = self.types.ty_int()
+        } else if en.kind.tag() == syntax.ExprKind.ExPackBits.tag() {
+            var pi = 0
+            while pi < len(en.args) {
+                discard self.check_expr(arena, owner, en.args[pi], v_inc(depth))
+                pi = v_inc(pi)
+            }
+            res = if en.ty.is_some() { self.types.resolve_ast_type(arena, en.ty) } else { self.types.ty_int() }
+        } else if en.kind.tag() == syntax.ExprKind.ExUnsafe.tag() {
+            res = self.check_stmt_list(arena, owner, en.stmts, self.types.ty_unknown(), v_inc(depth))
         }
         self.hir.record_expr_ty(eid, res)
         res
@@ -257,6 +297,28 @@ impl Resolver {
                     if type_qual_name == "TextBuilder" || type_qual_name == "Bytes" || type_qual_name == "List" {
                         return self.types.lookup_named_type(type_qual_name)
                     }
+                    if type_qual_name == "Float" && (en.text == "parse_lossy" || en.text == "from_bits") {
+                        return self.types.ty_float()
+                    }
+                    if type_qual_name == "Float" && en.text == "parse" {
+                        return self.types.intern_compound(
+                            TyKind.TyResult,
+                            "Result",
+                            self.types.ty_float(),
+                            self.types.ty_text()
+                        )
+                    }
+                    if type_qual_name == "Float32" && (en.text == "from_bits" || en.text == "parse_lossy") {
+                        return self.types.lookup_named_type("Float32")
+                    }
+                    if type_qual_name == "Int" && (en.text == "parse" || en.text == "from_text") {
+                        return self.types.intern_compound(
+                            TyKind.TyOption,
+                            "Option",
+                            self.types.ty_int(),
+                            self.types.ty_unknown()
+                        )
+                    }
                     self.add_diag(
                         DiagCode.E0207,
                         "unknown associated method `" ++ en.text ++ "` on type `" ++ type_qual_name ++ "`",
@@ -286,6 +348,32 @@ impl Resolver {
         }
         if en.text == "push" && recv_t.kind.tag() == TyKind.TyList.tag() {
             return self.types.ty_unit()
+        }
+        if en.text == "pop" && recv_t.kind.tag() == TyKind.TyList.tag() {
+            return self.types.intern_compound(TyKind.TyOption, "Option", recv_t.elem, self.types.ty_unknown())
+        }
+        if en.text == "enumerate" && recv_t.kind.tag() == TyKind.TyList.tag() {
+            let tup_ty = self.types.intern_compound(TyKind.TyTuple, "Tuple", self.types.ty_int(), recv_t.elem)
+            return self.types.intern_compound(TyKind.TyList, "List", tup_ty, self.types.ty_unknown())
+        }
+        if en.text == "ok_or" && recv_t.kind.tag() == TyKind.TyOption.tag() {
+            return self.types.intern_compound(TyKind.TyResult, "Result", recv_t.elem, self.types.ty_text())
+        }
+        if (en.text == "ok" || en.text == "err") && recv_t.kind.tag() == TyKind.TyResult.tag() {
+            let pay = if en.text == "ok" { recv_t.elem } else { recv_t.extra }
+            return self.types.intern_compound(TyKind.TyOption, "Option", pay, self.types.ty_unknown())
+        }
+        if en.text == "is_empty" {
+            return self.types.ty_bool()
+        }
+        if en.text == "to_text" {
+            return self.types.ty_text()
+        }
+        if en.text == "to_bytes" {
+            return self.types.ty_bytes()
+        }
+        if en.text == "byte_at" || en.text == "read_u32_le" {
+            return self.types.ty_int()
         }
         // Check `impl` methods on receiver type — enforce DEF-137!
         match self.types.find_method(recv_t.name, en.text) {
@@ -405,15 +493,35 @@ impl Resolver {
             let arm = en.arms[i]
             let mark = len(self.syms.entries)
             let sc = self.syms.enter_scope()
+            if !arm.pat.is_some() {
+                // `comptime for` match arm: collect variant names from iterated `const` tuple list
+                self.collect_comptime_match_covered(arena, arm.body, covered)
+                if arm.guard.is_some() {
+                    discard self.check_expr(arena, owner, arm.guard, v_inc(depth))
+                }
+                self.syms.truncate_to(mark)
+                i = v_inc(i)
+                continue
+            }
             match arena_get_pat(arena, arm.pat) {
                 Some(pn) => {
                     if pn.kind.tag() == syntax.PatKind.PatWild.tag() {
                         has_wild = true
                     } else if pn.kind.tag() == syntax.PatKind.PatBool.tag() {
                         covered.push(pn.name)
+                    } else if pn.kind.tag() == syntax.PatKind.PatBind.tag() {
+                        discard self.syms.insert(sc, SymKind.SymVar, pn.name, scrut_id, false, false)
+                        if len(pn.sub_pats) > 0 {
+                            self.bind_pattern(arena, sc, pn.sub_pats[0], scrut_id, 0)
+                        }
+                    } else if pn.kind.tag() == syntax.PatKind.PatRecord.tag()
+                        || pn.kind.tag() == syntax.PatKind.PatTuple.tag()
+                        || pn.kind.tag() == syntax.PatKind.PatOr.tag() {
+                        self.bind_pattern(arena, sc, arm.pat, scrut_id, 0)
                     } else if pn.kind.tag() == syntax.PatKind.PatIdent.tag()
                         || pn.kind.tag() == syntax.PatKind.PatVariant.tag() {
                         let short_v = self.pat_short_variant(pn.name)
+                        let qual_prefix = self.pat_qual_prefix(pn.name)
                         let is_builtin_res = short_v == "Ok" || short_v == "Err"
                         let is_builtin_opt = short_v == "Some" || short_v == "None"
                         let is_var_pat = pn.kind.tag() == syntax.PatKind.PatVariant.tag() || is_builtin_res
@@ -441,7 +549,8 @@ impl Resolver {
                                     )
                                 }
                             } else if scrut_t.kind.tag() == TyKind.TyEnum.tag() {
-                                if !self.enum_has_variant(scrut_t.name, short_v) {
+                                let wrong_qual = !qual_prefix.is_empty() && qual_prefix != scrut_t.name
+                                if wrong_qual || !self.enum_has_variant(scrut_t.name, short_v) {
                                     self.add_diag(
                                         DiagCode.E0205,
                                         "variant `" ++ pn.name ++ "` does not belong to enum `" ++ scrut_t.name ++ "`",
@@ -458,21 +567,7 @@ impl Resolver {
                                 )
                             }
                             covered.push(short_v)
-                            // Bind payload pattern identifiers
-                            var pi = 0
-                            while pi < len(pn.sub_pats) {
-                                match arena_get_pat(arena, pn.sub_pats[pi]) {
-                                    Some(spn) => {
-                                        if spn.kind.tag() == syntax.PatKind.PatIdent.tag() {
-                                            let bty = if short_v == "Ok"
-                                                || short_v == "Some" { scrut_t.elem } else if short_v == "Err" { scrut_t.extra } else { self.types.ty_unknown() }
-                                            discard self.syms.insert(sc, SymKind.SymVar, spn.name, bty, false, false)
-                                        }
-                                    }
-                                    None => {}
-                                }
-                                pi = v_inc(pi)
-                            }
+                            self.bind_pattern(arena, sc, arm.pat, scrut_id, 0)
                         } else {
                             // Plain lowercase identifier pattern acts as catch-all binding
                             has_wild = true
@@ -481,6 +576,9 @@ impl Resolver {
                     }
                 }
                 None => {}
+            }
+            if arm.guard.is_some() {
+                discard self.check_expr(arena, owner, arm.guard, v_inc(depth))
             }
             let bt = self.check_expr(arena, owner, arm.body, v_inc(depth))
             if i == 0 { res_ty = bt }
@@ -556,12 +654,178 @@ impl Resolver {
         name
     }
 
+    pure fn pat_qual_prefix(self, name Text) Text {
+        let n = name.len()
+        var last_dot = -1
+        var i = 0
+        while i < n {
+            if name.byte_at(i) == b'.' {
+                last_dot = i
+            }
+            i = v_inc(i)
+        }
+        if last_dot > 0 {
+            return name.slice(0, last_dot)
+        }
+        ""
+    }
+
+    pure fn bind_pattern(
+        inout self,
+        arena syntax.AstArena,
+        sc ScopeId,
+        pid syntax.PatId,
+        expected_ty TypeId,
+        depth Int
+    ) {
+        if depth > 24 || !pid.is_some() {
+            return
+        }
+        let pn = match arena_get_pat(arena, pid) {
+            Some(p) => p
+            None => { return }
+        }
+        let et = self.types.get(expected_ty)
+        let pk = pn.kind.tag()
+        if pk == syntax.PatKind.PatIdent.tag() {
+            if !pn.name.is_empty() && pn.name != "_" {
+                discard self.syms.insert(sc, SymKind.SymVar, pn.name, expected_ty, false, false)
+            }
+            return
+        }
+        if pk == syntax.PatKind.PatBind.tag() {
+            if !pn.name.is_empty() && pn.name != "_" {
+                discard self.syms.insert(sc, SymKind.SymVar, pn.name, expected_ty, false, false)
+            }
+            var bi = 0
+            while bi < len(pn.sub_pats) {
+                self.bind_pattern(arena, sc, pn.sub_pats[bi], expected_ty, v_inc(depth))
+                bi = v_inc(bi)
+            }
+            return
+        }
+        if pk == syntax.PatKind.PatTuple.tag() {
+            var ti = 0
+            while ti < len(pn.sub_pats) {
+                let sub_ty = if et.kind.tag() == TyKind.TyTuple.tag() {
+                    if ti == 0 { et.elem } else if ti == 1 { et.extra } else { self.types.ty_unknown() }
+                } else {
+                    self.types.ty_unknown()
+                }
+                self.bind_pattern(arena, sc, pn.sub_pats[ti], sub_ty, v_inc(depth))
+                ti = v_inc(ti)
+            }
+            return
+        }
+        if pk == syntax.PatKind.PatRecord.tag() {
+            let rec_opt = self.types.find_record(pn.name)
+            var fi = 0
+            while fi < len(pn.sub_pats) {
+                let fty = match rec_opt {
+                    Some(rec) => if fi < len(rec.fields) { rec.fields[fi].ty } else { self.types.ty_unknown() }
+                    None => self.types.ty_unknown()
+                }
+                self.bind_pattern(arena, sc, pn.sub_pats[fi], fty, v_inc(depth))
+                fi = v_inc(fi)
+            }
+            return
+        }
+        if pk == syntax.PatKind.PatVariant.tag() {
+            let short_v = self.pat_short_variant(pn.name)
+            var pi = 0
+            while pi < len(pn.sub_pats) {
+                let bty = if short_v == "Ok" || short_v == "Some" {
+                    et.elem
+                } else if short_v == "Err" {
+                    et.extra
+                } else {
+                    self.types.ty_unknown()
+                }
+                self.bind_pattern(arena, sc, pn.sub_pats[pi], bty, v_inc(depth))
+                pi = v_inc(pi)
+            }
+            return
+        }
+        if pk == syntax.PatKind.PatOr.tag() && len(pn.sub_pats) > 0 {
+            self.bind_pattern(arena, sc, pn.sub_pats[0], expected_ty, v_inc(depth))
+        }
+    }
+
+    pure fn collect_comptime_match_covered(
+        self,
+        arena syntax.AstArena,
+        body_eid syntax.ExprId,
+        inout covered List[Text]
+    ) {
+        let ce = match arena_get_expr(arena, body_eid) {
+            Some(e) => e
+            None => { return }
+        }
+        if ce.kind.tag() != syntax.ExprKind.ExComptime.tag() || len(ce.stmts) == 0 {
+            return
+        }
+        let fs = match arena_get_stmt(arena, ce.stmts[0]) {
+            Some(s) => s
+            None => { return }
+        }
+        if fs.kind.tag() != syntax.StmtKind.StFor.tag() {
+            return
+        }
+        let iter_n = match arena_get_expr(arena, fs.expr) {
+            Some(e) => e
+            None => { return }
+        }
+        var list_eid = fs.expr
+        if iter_n.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            let ci = self.find_const_init(iter_n.text)
+            if ci.is_some() {
+                list_eid = ci
+            }
+        }
+        let ln = match arena_get_expr(arena, list_eid) {
+            Some(e) => e
+            None => { return }
+        }
+        if ln.kind.tag() != syntax.ExprKind.ExList.tag() {
+            return
+        }
+        var i = 0
+        while i < len(ln.args) {
+            match arena_get_expr(arena, ln.args[i]) {
+                Some(elem) => {
+                    if elem.kind.tag() == syntax.ExprKind.ExTuple.tag() && len(elem.args) > 0 {
+                        match arena_get_expr(arena, elem.args[0]) {
+                            Some(t0) => {
+                                if t0.kind.tag() == syntax.ExprKind.ExStr.tag() {
+                                    covered.push(unquote_str_lit(t0.text))
+                                }
+                            }
+                            None => {}
+                        }
+                    } else if elem.kind.tag() == syntax.ExprKind.ExStr.tag() {
+                        covered.push(unquote_str_lit(elem.text))
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+    }
+
     pure fn enum_has_variant(self, ename Text, vname Text) Bool {
         match self.types.find_enum(ename) {
             Some(ei) => list_has_text(ei.variants, vname)
             None => false
         }
     }
+}
+
+pub pure fn unquote_str_lit(raw Text) Text {
+    let n = raw.len()
+    if n >= 2 && raw.byte_at(0) == b'"' && raw.byte_at(v_dec(n)) == b'"' {
+        return raw.slice(1, v_dec(n))
+    }
+    raw
 }
 
 pub pure fn list_has_text(xs List[Text], target Text) Bool {

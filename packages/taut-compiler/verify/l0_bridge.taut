@@ -108,11 +108,12 @@ pub record L0Env {
     pub bindings List[EnvBinding]
     pub len_map  List[EnvBinding]
     pub lt_len   List[SymLenBound]
+    pub le_len   List[SymLenBound]
 }
 
 impl L0Env {
     pub pure fn new() L0Env {
-        L0Env { bindings = [], len_map = [], lt_len = [] }
+        L0Env { bindings = [], len_map = [], lt_len = [], le_len = [] }
     }
 
     pub pure fn clone_env(self) L0Env {
@@ -134,13 +135,20 @@ impl L0Env {
             sls.push(self.lt_len[k])
             k = v_inc(k)
         }
-        L0Env { bindings = bs, len_map = ls, lt_len = sls }
+        var les List[SymLenBound] = []
+        var m = 0
+        while m < len(self.le_len) {
+            les.push(self.le_len[m])
+            m = v_inc(m)
+        }
+        L0Env { bindings = bs, len_map = ls, lt_len = sls, le_len = les }
     }
 
     pub pure fn add_lt_len(inout self, idx_var Text, arr_var Text) {
         if !self.has_lt_len(idx_var, arr_var) {
             self.lt_len.push(SymLenBound { idx_var = idx_var, arr_var = arr_var })
         }
+        self.add_le_len(idx_var, arr_var)
     }
 
     pub pure fn has_lt_len(self, idx_var Text, arr_var Text) Bool {
@@ -152,6 +160,122 @@ impl L0Env {
             i = v_inc(i)
         }
         false
+    }
+
+    pub pure fn add_le_len(inout self, idx_var Text, arr_var Text) {
+        if !self.has_le_len(idx_var, arr_var) {
+            self.le_len.push(SymLenBound { idx_var = idx_var, arr_var = arr_var })
+        }
+    }
+
+    pub pure fn has_le_len(self, idx_var Text, arr_var Text) Bool {
+        var i = 0
+        while i < len(self.le_len) {
+            if self.le_len[i].idx_var == idx_var && self.le_len[i].arr_var == arr_var {
+                return true
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    pub pure fn proves_lt_len(self, idx_var Text, arr_var Text) Bool {
+        if self.has_lt_len(idx_var, arr_var) {
+            return true
+        }
+        let iv = self.get(idx_var)
+        let lv = self.get_len(arr_var)
+        !iv.empty && !lv.empty && iv.hi < lv.lo
+    }
+
+    pub pure fn proves_le_len(self, idx_var Text, arr_var Text) Bool {
+        if self.has_le_len(idx_var, arr_var) || self.has_lt_len(idx_var, arr_var) {
+            return true
+        }
+        let iv = self.get(idx_var)
+        let lv = self.get_len(arr_var)
+        !iv.empty && !lv.empty && iv.hi <= lv.lo
+    }
+
+    pub pure fn clear_var_len_bounds(inout self, idx_var Text) {
+        var n_lt List[SymLenBound] = []
+        var i = 0
+        while i < len(self.lt_len) {
+            if self.lt_len[i].idx_var != idx_var {
+                n_lt.push(self.lt_len[i])
+            }
+            i = v_inc(i)
+        }
+        self.lt_len = n_lt
+        var n_le List[SymLenBound] = []
+        var j = 0
+        while j < len(self.le_len) {
+            if self.le_len[j].idx_var != idx_var {
+                n_le.push(self.le_len[j])
+            }
+            j = v_inc(j)
+        }
+        self.le_len = n_le
+    }
+
+    /// Sound monotone decrement: if `idx <= len(arr)` and `idx -= d` with `d >= 1`, then `idx < len(arr)`.
+    pub pure fn promote_le_to_lt_on_dec(inout self, idx_var Text) {
+        var i = 0
+        while i < len(self.le_len) {
+            if self.le_len[i].idx_var == idx_var {
+                let arr = self.le_len[i].arr_var
+                if !self.has_lt_len(idx_var, arr) {
+                    self.lt_len.push(SymLenBound { idx_var = idx_var, arr_var = arr })
+                }
+            }
+            i = v_inc(i)
+        }
+    }
+
+    /// Sound monotone +1 step: `idx < len(arr)` becomes `idx <= len(arr)`; `idx <= len(arr)` is dropped.
+    pub pure fn demote_lt_to_le_on_inc(inout self, idx_var Text) {
+        var kept_lt List[SymLenBound] = []
+        var new_le List[SymLenBound] = []
+        var i = 0
+        while i < len(self.le_len) {
+            if self.le_len[i].idx_var != idx_var {
+                new_le.push(self.le_len[i])
+            }
+            i = v_inc(i)
+        }
+        var j = 0
+        while j < len(self.lt_len) {
+            if self.lt_len[j].idx_var == idx_var {
+                new_le.push(self.lt_len[j])
+            } else {
+                kept_lt.push(self.lt_len[j])
+            }
+            j = v_inc(j)
+        }
+        self.lt_len = kept_lt
+        self.le_len = new_le
+    }
+
+    /// Invalidates all symbolic bounds referencing `arr_var` when its length may shrink (e.g. `pop`/`clear`).
+    pub pure fn invalidate_arr_len_bounds(inout self, arr_var Text) {
+        var n_lt List[SymLenBound] = []
+        var i = 0
+        while i < len(self.lt_len) {
+            if self.lt_len[i].arr_var != arr_var {
+                n_lt.push(self.lt_len[i])
+            }
+            i = v_inc(i)
+        }
+        self.lt_len = n_lt
+        var n_le List[SymLenBound] = []
+        var j = 0
+        while j < len(self.le_len) {
+            if self.le_len[j].arr_var != arr_var {
+                n_le.push(self.le_len[j])
+            }
+            j = v_inc(j)
+        }
+        self.le_len = n_le
     }
 
     pub pure fn set(inout self, name Text, iv Interval) {
@@ -202,6 +326,35 @@ impl L0Env {
         Interval.non_neg()
     }
 
+    pure fn merge_sym_bounds(self, other L0Env, strict_lt Bool) List[SymLenBound] {
+        var out List[SymLenBound] = []
+        let src_a = if strict_lt { self.lt_len } else { self.le_len }
+        let src_b = if strict_lt { other.lt_len } else { other.le_len }
+        var k = 0
+        while k < len(src_a) {
+            let b = src_a[k]
+            let ok = if strict_lt { other.proves_lt_len(b.idx_var, b.arr_var) } else { other.proves_le_len(b.idx_var, b.arr_var) }
+            if ok { out.push(b) }
+            k = v_inc(k)
+        }
+        var m = 0
+        while m < len(src_b) {
+            let b = src_b[m]
+            let ok = if strict_lt { self.proves_lt_len(b.idx_var, b.arr_var) } else { self.proves_le_len(b.idx_var, b.arr_var) }
+            if ok {
+                var dup = false
+                var d = 0
+                while d < len(out) {
+                    if out[d].idx_var == b.idx_var && out[d].arr_var == b.arr_var { dup = true }
+                    d = v_inc(d)
+                }
+                if !dup { out.push(b) }
+            }
+            m = v_inc(m)
+        }
+        out
+    }
+
     pub pure fn join(self, other L0Env) L0Env {
         var out = self.clone_env()
         var i = 0
@@ -216,6 +369,8 @@ impl L0Env {
             out.len_map[j] = EnvBinding { name = nm, iv = out.len_map[j].iv.join(other.get_len(nm)) }
             j = v_inc(j)
         }
+        out.lt_len = self.merge_sym_bounds(other, true)
+        out.le_len = self.merge_sym_bounds(other, false)
         out
     }
 
@@ -227,6 +382,14 @@ impl L0Env {
             out.bindings[i] = EnvBinding { name = nm, iv = out.bindings[i].iv.widen(next.get(nm)) }
             i = v_inc(i)
         }
+        var j = 0
+        while j < len(out.len_map) {
+            let nm = out.len_map[j].name
+            out.len_map[j] = EnvBinding { name = nm, iv = out.len_map[j].iv.widen(next.get_len(nm)) }
+            j = v_inc(j)
+        }
+        out.lt_len = self.merge_sym_bounds(next, true)
+        out.le_len = self.merge_sym_bounds(next, false)
         out
     }
 }
@@ -339,7 +502,7 @@ pub pure fn refine_env_from_cond(
                 }
                 None => {}
             }
-            // Form 1b: `idx < arr.len()` or `idx < len(arr)` (and `idx.raw() < len(arr)`)
+            // Form 1b: `idx < arr.len()` / `idx <= arr.len()` / `idx < len(arr)`
             let arr_opt = extract_len_target_name(arena, cn.rhs)
             match arr_opt {
                 Some(aname) => {
@@ -348,8 +511,14 @@ pub pure fn refine_env_from_cond(
                         let l_iv = env.get_len(aname)
                         if l_iv.hi < VERIFY_I64_MAX {
                             env.set(lname, env.get(lname).refine_lt(l_iv.hi))
-                        } else if l_iv.lo > 0 {
-                            env.set(lname, env.get(lname).refine_lt(l_iv.lo))
+                        } else {
+                            env.set(lname, env.get(lname).refine_lt(VERIFY_I64_MAX))
+                        }
+                    } else if op_tag == syntax.BinOpKind.BinLe.tag() {
+                        env.add_le_len(lname, aname)
+                        let l_iv = env.get_len(aname)
+                        if l_iv.hi < VERIFY_I64_MAX {
+                            env.set(lname, env.get(lname).refine_le(l_iv.hi))
                         }
                     }
                     return
@@ -360,7 +529,7 @@ pub pure fn refine_env_from_cond(
         None => {}
     }
 
-    // Form 2: `const_int op ident`
+    // Form 2: `const_int op ident` or `len(arr) > ident` / `len(arr) >= ident`
     let rhs_name_opt = extract_ident_or_raw(arena, cn.rhs)
     match rhs_name_opt {
         Some(rname) => {
@@ -374,6 +543,28 @@ pub pure fn refine_env_from_cond(
                     else if op_tag == syntax.BinOpKind.BinGe.tag() { env.set(rname, cur.refine_le(c)) }
                     else if op_tag == syntax.BinOpKind.BinEq.tag() { env.set(rname, cur.intersect(Interval.point(c))) }
                     else if op_tag == syntax.BinOpKind.BinNe.tag() { env.set(rname, cur.refine_ne(c)) }
+                    return
+                }
+                None => {}
+            }
+            let arr_l_opt = extract_len_target_name(arena, cn.lhs)
+            match arr_l_opt {
+                Some(aname) => {
+                    if op_tag == syntax.BinOpKind.BinGt.tag() {
+                        env.add_lt_len(rname, aname)
+                        let l_iv = env.get_len(aname)
+                        if l_iv.hi < VERIFY_I64_MAX {
+                            env.set(rname, env.get(rname).refine_lt(l_iv.hi))
+                        } else {
+                            env.set(rname, env.get(rname).refine_lt(VERIFY_I64_MAX))
+                        }
+                    } else if op_tag == syntax.BinOpKind.BinGe.tag() {
+                        env.add_le_len(rname, aname)
+                        let l_iv = env.get_len(aname)
+                        if l_iv.hi < VERIFY_I64_MAX {
+                            env.set(rname, env.get(rname).refine_le(l_iv.hi))
+                        }
+                    }
                 }
                 None => {}
             }
@@ -451,32 +642,25 @@ pub pure fn eval_const_int_expr(arena syntax.AstArena, eid syntax.ExprId, depth 
     None
 }
 
-/// Extracts `xs` from `xs.len()` or `len(xs)`.
-pub pure fn extract_len_target_name(arena syntax.AstArena, eid syntax.ExprId) Option[Text] {
+/// Canonical key for array expressions: `xs` -> `"xs"`, `mat[0]` -> `"mat[0]"`, `mat[row_i]` -> `"mat[row_i]"`.
+pub pure fn expr_arr_key(arena syntax.AstArena, eid syntax.ExprId) Option[Text] {
     let en = match arena_get_expr(arena, eid) {
         Some(n) => n
         None => { return None }
     }
-    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "len" && len(en.args) == 0 {
-        match arena_get_expr(arena, en.lhs) {
-            Some(recv) => {
-                if recv.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-                    return Some(recv.text)
-                }
-            }
-            None => {}
-        }
+    if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+        return Some(en.text)
     }
-    if en.kind.tag() == syntax.ExprKind.ExCall.tag() && len(en.args) == 1 {
+    if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
         match arena_get_expr(arena, en.lhs) {
-            Some(cal) => {
-                if cal.kind.tag() == syntax.ExprKind.ExIdent.tag() && cal.text == "len" {
-                    match arena_get_expr(arena, en.args[0]) {
-                        Some(a0) => {
-                            if a0.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-                                return Some(a0.text)
-                            }
-                        }
+            Some(base) => {
+                if base.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                    match extract_ident_or_raw(arena, en.rhs) {
+                        Some(iv) => { return Some(base.text ++ "[" ++ iv ++ "]") }
+                        None => {}
+                    }
+                    match eval_const_int_expr(arena, en.rhs, 0) {
+                        Some(c) => { return Some(base.text ++ "[" ++ text.from_int(c) ++ "]") }
                         None => {}
                     }
                 }
@@ -485,6 +669,45 @@ pub pure fn extract_len_target_name(arena syntax.AstArena, eid syntax.ExprId) Op
         }
     }
     None
+}
+
+/// Extracts canonical array key from `arr.len()` or `len(arr)` (supports `xs` and `mat[row_i]`).
+pub pure fn extract_len_target_name(arena syntax.AstArena, eid syntax.ExprId) Option[Text] {
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "len" && len(en.args) == 0 {
+        return expr_arr_key(arena, en.lhs)
+    }
+    if en.kind.tag() == syntax.ExprKind.ExCall.tag() && len(en.args) == 1 {
+        match arena_get_expr(arena, en.lhs) {
+            Some(cal) => {
+                if cal.kind.tag() == syntax.ExprKind.ExIdent.tag() && cal.text == "len" {
+                    return expr_arr_key(arena, en.args[0])
+                }
+            }
+            None => {}
+        }
+    }
+    None
+}
+
+/// Returns true iff the statement list unconditionally terminates via `break`, `continue`, or `return`.
+pub pure fn stmt_list_diverges(arena syntax.AstArena, stmts List[syntax.StmtId]) Bool {
+    let n = len(stmts)
+    if n == 0 {
+        return false
+    }
+    match arena_get_stmt(arena, stmts[v_dec(n)]) {
+        Some(last_st) => {
+            let k = last_st.kind.tag()
+            k == syntax.StmtKind.StBreak.tag()
+                || k == syntax.StmtKind.StContinue.tag()
+                || k == syntax.StmtKind.StReturn.tag()
+        }
+        None => false
+    }
 }
 
 /// Extracts `[lo, hi]` bounds on `self` from a `where` refinement predicate.
