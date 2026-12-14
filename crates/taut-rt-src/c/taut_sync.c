@@ -1325,7 +1325,7 @@ static void tn_sched_run_task(TautTask* t, TautM* m) {
             int64_t child_fr = ((TautObj*)(uintptr_t)frame)->fields[3];
             if (child_fr != 0) taut_rc_mark_shared(child_fr);
             wait_hint = taut_async_wait_hint(frame);
-            if ((m && m->p && tn_atom_load_i64(&m->p->preempt_flag, TN_ATOM_RELAXED) != 0) || bud_ex) was_preempted = 1;
+            if ((m && (!m->p || tn_atom_load_i64(&m->p->preempt_flag, TN_ATOM_RELAXED) != 0)) || bud_ex) was_preempted = 1;
         }
 #endif
     }
@@ -1688,8 +1688,9 @@ void taut_sched_consume_poll_budget(void) {
 int64_t taut_async_should_preempt(void) {
     TautM* m = tn_tls_get_m();
     if (TAUT_LIKELY(m && m->in_async_task)) {
-        if (TAUT_UNLIKELY(m->async_poll_budget <= 0) || !m->p) return 1;
-        return (int64_t)(tn_atom_load_i64(&m->p->preempt_flag, TN_ATOM_RELAXED) != 0);
+        if (TAUT_UNLIKELY(m->async_poll_budget <= 0)) return 1;
+        if (m->p) return (int64_t)(tn_atom_load_i64(&m->p->preempt_flag, TN_ATOM_RELAXED) != 0);
+        return m->is_main ? 0 : 1; /* Main/helper threads intentionally have m->p == NULL. */
     }
     return 0;
 }

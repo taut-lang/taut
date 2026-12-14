@@ -322,7 +322,7 @@ pub fn main() Int {
         hi += 1
     }
     var waits = 0
-    while started.load(sync.ORDER_SEQ_CST) < n_w && waits < 200 {
+    while started.load(sync.ORDER_SEQ_CST) < n_w && waits < 1000 {
         sync.sleep_ms(1)
         waits += 1
     }
@@ -374,8 +374,8 @@ pub fn main() Int {
     let preempts_b1 = sched.preemptions()
 
     let ok_a = if short_sum == 1712 && hogs_ok == 1 && preempts_a1 > preempts_a0 { 1 } else { 0 }
-    let ok_b = if storm_sum == 2000 && preempts_b1 > preempts_b0 { 1 } else { 0 }
-    io.println(f"PREEMPT_E2E ok_a={ok_a} ok_b={ok_b} pa={preempts_a1 - preempts_a0} pb={preempts_b1 - preempts_b0}")
+    let ok_b = if storm_sum == 2000 && preempts_b1 - preempts_b0 >= 28 { 1 } else { 0 }
+    io.println(f"PREEMPT_E2E ok_a={ok_a} ok_b={ok_b} short={short_sum} hogs={hogs_ok} storm={storm_sum} pa={preempts_a1 - preempts_a0} pb={preempts_b1 - preempts_b0}")
     if ok_a == 1 && ok_b == 1 { 0 } else { 1 }
 }
 "#;

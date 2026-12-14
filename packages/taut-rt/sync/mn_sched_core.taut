@@ -454,6 +454,7 @@ pub fn rt_async_should_preempt() Int {
             if unsafe { atomic_load_raw((p + P_OFF_PREEMPT_FLAG) as MutPtr[Int], 0) } != 0 { return 1 }
             return 0
         }
+        if s_rd(m + M_OFF_IS_MAIN) != 0 { return 0 }
         return 1
     }
     0
@@ -729,7 +730,7 @@ pub fn rt_sched_run_task_abi(t Int, m Int) {
             wait_hint = unsafe { taut_async_wait_hint(frame) }
             let mp = if m != 0 { s_rd(m + M_OFF_P) } else { 0 }
             if budget_exhausted
-                || (mp != 0 && unsafe { atomic_load_raw((mp + P_OFF_PREEMPT_FLAG) as MutPtr[Int], 0) } != 0) {
+                || (m != 0 && (mp == 0 || unsafe { atomic_load_raw((mp + P_OFF_PREEMPT_FLAG) as MutPtr[Int], 0) } != 0)) {
                 was_preempted = 1
             }
         }
