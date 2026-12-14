@@ -9,7 +9,7 @@
 
 - **Exhaustive Enum Variants Audited**: `186` across 13 core compiler/SIMD/proof enums (`1674` layer cells)
 - **Combinatorial `ScalarKind × Op` Matrix**: `188` `(type, op)` combinations (8 integer widths × 18 ops + 4 float widths × 11 ops)
-- **Builtin Registry (`BUILTIN_DECLS`)**: `386` builtins (`10` Core, `48` GpuKernel, `328` StdIntrinsic; `386` JIT, `386` LLVM AOT, `228` Wasm32, `118` MIR Eval, `48` GPU; `0` zero-target anomalies)
+- **Builtin Registry (`BUILTIN_DECLS`)**: `389` builtins (`10` Core, `48` GpuKernel, `331` StdIntrinsic; `389` JIT, `389` LLVM AOT, `229` Wasm32, `119` MIR Eval, `48` GPU; `0` zero-target anomalies)
 - **Domain Attributes & Diagnostic Negative Controls**: `11` attribute namespaces + `9` live `compile_fail` diagnostic families (`E01xx`–`E09xx`)
 - **GPU Subset × 6 Backends**: `6` capability families × 6 GPU targets (`MSL`, `CUDA`, `WGSL`, `SPIR-V`, `ROCm HIP`, `StableHLO`)
 - **Layer-2 MIR 2-Way Pairwise Covering Array**: `146/146` legal 2-way pairs covered (`100.0%`) in `37` executable functions + `10` explicit mutual-exclusion negative controls
