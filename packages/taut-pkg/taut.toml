@@ -1,0 +1,5 @@
+[package]
+name = "taut_pkg"
+version = "0.6.1"
+edition = "2026"
+description = "Pure-Taut package manager, taut.toml manifest codec, taut.lock SHA-256 verifier, SemVer 2.0.0 engine, and verified DAG resolver."

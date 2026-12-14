@@ -1,0 +1,946 @@
+// packages/taut-pkg/manifest.taut
+// Pure-Taut Fail-Closed `taut.toml` Parser, Validator & Canonical Serializer
+// Supports `[package]`/`[module]`, `[toolchain]`, `[compat]`, `[workspace]`,
+// `[features]`, and `[dependencies]` (path, git, rev, tag, branch, subdir, version).
+
+import std.encoding.json
+import std.ffi
+import std.os.fs
+import std.os.path
+import std.text
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type PkgIdx = Int where self >= 0
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type DepIdx = Int where self >= 0
+
+@ffi.repr(UInt8)
+pub enum DepSourceKind {
+    SrcPath     = 0
+    SrcGit      = 1
+    SrcRegistry = 2
+}
+
+impl DepSourceKind {
+    pub pure fn name(self) Text {
+        match self {
+            SrcPath => "path"
+            SrcGit => "git"
+            SrcRegistry => "registry"
+        }
+    }
+}
+
+pub record DepEntry {
+    pub idx         DepIdx
+    pub name        Text
+    pub source_kind DepSourceKind
+    pub path        Text
+    pub git         Text
+    pub rev         Text
+    pub tag         Text
+    pub branch      Text
+    pub subdir      Text
+    pub version_req Text
+    pub registry    Text
+    pub auth_env    Text
+}
+
+impl DepEntry {
+    pub pure fn git_ref_label(self) Text {
+        if !self.rev.is_empty() {
+            return self.rev
+        }
+        if !self.tag.is_empty() {
+            return self.tag
+        }
+        self.branch
+    }
+
+    pub pure fn source_label(self) Text {
+        match self.source_kind {
+            SrcPath => "path:" ++ self.path
+            SrcGit => {
+                let r = self.git_ref_label()
+                if r.is_empty() { "git:" ++ self.git } else { "git:" ++ self.git ++ "#" ++ r }
+            }
+            SrcRegistry => {
+                let reg = if self.registry.is_empty() { "default" } else { self.registry }
+                let vr = if self.version_req.is_empty() { "*" } else { self.version_req }
+                "registry:" ++ reg ++ "#" ++ vr
+            }
+        }
+    }
+
+    pub pure fn to_json(self) json.JsonValue {
+        var obj = json.JsonValue.object()
+        obj.put("name", json.JStr(self.name))
+        obj.put("source_kind", json.JStr(self.source_kind.name()))
+        if !self.path.is_empty() {
+            obj.put("path", json.JStr(self.path))
+        }
+        if !self.git.is_empty() {
+            obj.put("git", json.JStr(self.git))
+        }
+        if !self.rev.is_empty() {
+            obj.put("rev", json.JStr(self.rev))
+        }
+        if !self.tag.is_empty() {
+            obj.put("tag", json.JStr(self.tag))
+        }
+        if !self.branch.is_empty() {
+            obj.put("branch", json.JStr(self.branch))
+        }
+        if !self.subdir.is_empty() {
+            obj.put("subdir", json.JStr(self.subdir))
+        }
+        if !self.version_req.is_empty() {
+            obj.put("version", json.JStr(self.version_req))
+        }
+        if !self.registry.is_empty() {
+            obj.put("registry", json.JStr(self.registry))
+        }
+        obj
+    }
+}
+
+pub record FeatureEntry {
+    pub name    Text
+    pub enables List[Text]
+}
+
+pub record CompatEntry {
+    pub key   Text
+    pub value Text
+}
+
+pub record Manifest {
+    pub name              Text
+    pub version           Text
+    pub edition           Text
+    pub description       Text
+    pub taut_floor        Text
+    pub toolchain         Text
+    pub private_pkg       Bool
+    pub include           List[Text]
+    pub dependencies      List[DepEntry]
+    pub workspace_members List[Text]
+    pub features          List[FeatureEntry]
+    pub compat            List[CompatEntry]
+    pub root_dir          Text
+}
+
+// =========================================================================
+// 1. Minimal Fail-Closed TOML Lexing Helpers
+// =========================================================================
+
+pure fn toml_strip_comment(line Text) Text {
+    let n = line.len()
+    var in_double = false
+    var in_single = false
+    var escaped = false
+    var i = 0
+    while i < n {
+        let ch = line.byte_at(i)
+        if escaped {
+            escaped = false
+            i += 1
+            continue
+        }
+        if in_double {
+            if ch == b'\\' {
+                escaped = true
+            } else if ch == b'"' {
+                in_double = false
+            }
+        } else if in_single {
+            if ch == b'\'' {
+                in_single = false
+            }
+        } else if ch == b'"' {
+            in_double = true
+        } else if ch == b'\'' {
+            in_single = true
+        } else if ch == b'#' {
+            return line[0..i]
+        }
+        i += 1
+    }
+    line
+}
+
+pure fn toml_brackets_balanced(s Text) Bool {
+    let n = s.len()
+    var sq = 0
+    var br = 0
+    var in_double = false
+    var in_single = false
+    var escaped = false
+    var i = 0
+    while i < n {
+        let ch = s.byte_at(i)
+        if escaped {
+            escaped = false
+            i += 1
+            continue
+        }
+        if in_double {
+            if ch == b'\\' {
+                escaped = true
+            } else if ch == b'"' {
+                in_double = false
+            }
+        } else if in_single {
+            if ch == b'\'' {
+                in_single = false
+            }
+        } else if ch == b'"' {
+            in_double = true
+        } else if ch == b'\'' {
+            in_single = true
+        } else if ch == b'[' {
+            if sq < 1024 {
+                sq += 1
+            }
+        } else if ch == b']' {
+            if sq > 0 {
+                sq -= 1
+            }
+        } else if ch == b'{' {
+            if br < 1024 {
+                br += 1
+            }
+        } else if ch == b'}' {
+            if br > 0 {
+                br -= 1
+            }
+        }
+        i += 1
+    }
+    !in_double && !in_single && sq == 0 && br == 0
+}
+
+pure fn toml_find_char_top(s Text, target Int) Option[Int] {
+    let n = s.len()
+    var in_double = false
+    var in_single = false
+    var escaped = false
+    var depth = 0
+    var i = 0
+    while i < n {
+        let ch = s.byte_at(i)
+        if escaped {
+            escaped = false
+            i += 1
+            continue
+        }
+        if in_double {
+            if ch == b'\\' {
+                escaped = true
+            } else if ch == b'"' {
+                in_double = false
+            }
+        } else if in_single {
+            if ch == b'\'' {
+                in_single = false
+            }
+        } else if ch == b'"' {
+            in_double = true
+        } else if ch == b'\'' {
+            in_single = true
+        } else if ch == b'[' || ch == b'{' {
+            if depth < 1024 {
+                depth += 1
+            }
+        } else if ch == b']' || ch == b'}' {
+            if depth > 0 {
+                depth -= 1
+            }
+        } else if ch == target && depth == 0 {
+            return Some(i)
+        }
+        i += 1
+    }
+    None
+}
+
+pure fn toml_unquote_checked(raw Text) Result[Text, Text] {
+    let s = raw.trim()
+    let n = s.len()
+    if n == 0 {
+        return Ok("")
+    }
+    let first = s.byte_at(0)
+    if first == b'"' {
+        if n < 2 || s.byte_at(n - 1) != b'"' {
+            return Err("unclosed double-quoted string `" ++ s ++ "`")
+        }
+        let b = text.TextBuilder.new()
+        var i = 1
+        let end = n - 1
+        while i < end {
+            let ch = s.byte_at(i)
+            if ch == b'\\' && i + 1 < end {
+                let nxt = s.byte_at(i + 1)
+                if nxt == b'n' {
+                    b.push_byte(b'\n')
+                } else if nxt == b'r' {
+                    b.push_byte(b'\r')
+                } else if nxt == b't' {
+                    b.push_byte(b'\t')
+                } else if nxt == b'"' {
+                    b.push_byte(b'"')
+                } else if nxt == b'\\' {
+                    b.push_byte(b'\\')
+                } else {
+                    b.push_byte(nxt)
+                }
+                i += 2
+            } else {
+                b.push_byte(ch)
+                i += 1
+            }
+        }
+        return Ok(b.finish())
+    }
+    if first == b'\'' {
+        if n < 2 || s.byte_at(n - 1) != b'\'' {
+            return Err("unclosed single-quoted string `" ++ s ++ "`")
+        }
+        return Ok(s[1..n - 1])
+    }
+    Ok(s)
+}
+
+pure fn toml_escape_str(s Text) Text {
+    let n = s.len()
+    let b = text.TextBuilder.new()
+    var i = 0
+    while i < n {
+        let ch = s.byte_at(i)
+        if ch == b'\\' {
+            b.push("\\\\")
+        } else if ch == b'"' {
+            b.push("\\\"")
+        } else if ch == b'\n' {
+            b.push("\\n")
+        } else if ch == b'\r' {
+            b.push("\\r")
+        } else if ch == b'\t' {
+            b.push("\\t")
+        } else {
+            b.push_byte(ch)
+        }
+        i += 1
+    }
+    b.finish()
+}
+
+pure fn toml_split_top_commas(body Text) List[Text] {
+    var out List[Text] = []
+    let n = body.len()
+    var start = 0
+    var in_double = false
+    var in_single = false
+    var escaped = false
+    var depth = 0
+    var i = 0
+    while i < n {
+        let ch = body.byte_at(i)
+        if escaped {
+            escaped = false
+            i += 1
+            continue
+        }
+        if in_double {
+            if ch == b'\\' {
+                escaped = true
+            } else if ch == b'"' {
+                in_double = false
+            }
+        } else if in_single {
+            if ch == b'\'' {
+                in_single = false
+            }
+        } else if ch == b'"' {
+            in_double = true
+        } else if ch == b'\'' {
+            in_single = true
+        } else if ch == b'[' || ch == b'{' {
+            if depth < 1024 {
+                depth += 1
+            }
+        } else if ch == b']' || ch == b'}' {
+            if depth > 0 {
+                depth -= 1
+            }
+        } else if ch == b',' && depth == 0 {
+            let seg = body[start..i].trim()
+            if !seg.is_empty() {
+                out.push(seg)
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    if start < n {
+        let tail = body[start..n].trim()
+        if !tail.is_empty() {
+            out.push(tail)
+        }
+    }
+    out
+}
+
+pure fn toml_parse_str_array(raw Text) Result[List[Text], Text] {
+    let s = raw.trim()
+    let n = s.len()
+    if n < 2 || s.byte_at(0) != b'[' || s.byte_at(n - 1) != b']' {
+        return Err("expected TOML string array `[...]`, found `" ++ raw ++ "`")
+    }
+    let body = s[1..n - 1].trim()
+    var out List[Text] = []
+    if body.is_empty() {
+        return Ok(out)
+    }
+    let items = toml_split_top_commas(body)
+    for it in items {
+        let val = toml_unquote_checked(it)?
+        out.push(val)
+    }
+    Ok(out)
+}
+
+pure fn toml_apply_dep_kv(dep DepEntry, key Text, val Text) Result[DepEntry, Text] {
+    var d = dep
+    if key == "path" {
+        d = DepEntry { ..d, source_kind = SrcPath, path = val }
+    } else if key == "git" {
+        d = DepEntry { ..d, source_kind = SrcGit, git = val }
+    } else if key == "rev" {
+        d = DepEntry { ..d, rev = val }
+    } else if key == "tag" {
+        d = DepEntry { ..d, tag = val }
+    } else if key == "branch" {
+        d = DepEntry { ..d, branch = val }
+    } else if key == "subdir" {
+        d = DepEntry { ..d, subdir = val }
+    } else if key == "version" {
+        discard VersionReq.parse(val)?
+        d = DepEntry { ..d, version_req = val }
+    } else if key == "registry" {
+        d = DepEntry { ..d, registry = val }
+    } else if key == "auth_env" {
+        d = DepEntry { ..d, auth_env = val }
+    } else {
+        return Err("unknown dependency attribute `" ++ key ++ "` on `" ++ d.name ++ "`")
+    }
+    Ok(d)
+}
+
+pure fn toml_parse_dep_value(idx Int, dep_name Text, raw Text) Result[DepEntry, Text]
+    requires idx >= 0
+{
+    let s = raw.trim()
+    let n = s.len()
+    var dep = DepEntry {
+        idx = DepIdx.from(idx),
+        name = dep_name,
+        source_kind = SrcRegistry,
+        path = "",
+        git = "",
+        rev = "",
+        tag = "",
+        branch = "",
+        subdir = "",
+        version_req = "",
+        registry = "",
+        auth_env = ""
+    }
+    if n >= 2 && s.byte_at(0) == b'{' && s.byte_at(n - 1) == b'}' {
+        let body = s[1..n - 1].trim()
+        if body.is_empty() {
+            return Err("empty inline dependency table for `" ++ dep_name ++ "`")
+        }
+        let pairs = toml_split_top_commas(body)
+        for kv in pairs {
+            match toml_find_char_top(kv, b'=') {
+                None => { return Err("malformed inline dependency entry `" ++ kv ++ "` for `" ++ dep_name ++ "`") }
+                Some(eq) => {
+                    let kvn = kv.len()
+                    if eq < 0 || eq >= kvn {
+                        return Err("malformed inline dependency entry `" ++ kv ++ "` for `" ++ dep_name ++ "`")
+                    }
+                    let k = kv[0..eq].trim()
+                    let vr = kv[eq + 1..kvn].trim()
+                    let v = toml_unquote_checked(vr)?
+                    dep = toml_apply_dep_kv(dep, k, v)?
+                }
+            }
+        }
+        if dep.path.is_empty() && dep.git.is_empty() && dep.version_req.is_empty() {
+            return Err("dependency `" ++ dep_name ++ "` must specify `path`, `git`, or `version`")
+        }
+        return Ok(dep)
+    }
+    let ver_str = toml_unquote_checked(s)?
+    if ver_str.is_empty() {
+        return Err("dependency `" ++ dep_name ++ "` has empty version requirement")
+    }
+    discard VersionReq.parse(ver_str)?
+    Ok(DepEntry { ..dep, source_kind = SrcRegistry, version_req = ver_str })
+}
+
+pure fn manifest_find_dep_idx(deps List[DepEntry], name Text) Option[Int] {
+    let n = deps.len()
+    var i = 0
+    while i < n {
+        if deps[i].name == name {
+            return Some(i)
+        }
+        i += 1
+    }
+    None
+}
+
+// =========================================================================
+// 2. `Manifest` Parser, Validator, Serializer & Disk Loader
+// =========================================================================
+
+impl Manifest {
+    /// Parses `taut.toml` strictly fail-closed into a `Manifest`.
+    pub pure fn parse(src Text, root_dir Text) Result[Manifest, Text] {
+        let raw_lines = src.lines()
+        var logical List[Text] = []
+        var pending_parts List[Text] = []
+        for raw_line in raw_lines {
+            let line = toml_strip_comment(raw_line).trim()
+            if line.is_empty() {
+                continue
+            }
+            if pending_parts.len() > 0 {
+                pending_parts.push(line)
+                let joined = text.join_text(pending_parts, " ")
+                if toml_brackets_balanced(joined) {
+                    logical.push(joined)
+                    pending_parts = []
+                }
+                continue
+            }
+            if !line.starts_with("[") && line.contains("=") && !toml_brackets_balanced(line) {
+                pending_parts.push(line)
+                continue
+            }
+            logical.push(line)
+        }
+        if pending_parts.len() > 0 {
+            return Err("unclosed multiline TOML array/table in `taut.toml`")
+        }
+
+        var name = ""
+        var version = ""
+        var edition = "2026"
+        var description = ""
+        var taut_floor = ""
+        var toolchain = ""
+        var private_pkg = false
+        var include_files List[Text] = []
+        var deps List[DepEntry] = []
+        var ws_members List[Text] = []
+        var features List[FeatureEntry] = []
+        var compat List[CompatEntry] = []
+
+        var sec = "root"
+        var dep_sec_name = ""
+        var has_pkg_sec = false
+        var has_ws_sec = false
+
+        for line in logical {
+            let ln = line.len()
+            if ln > 0 && line.byte_at(0) == b'[' {
+                if ln < 3 || line.byte_at(ln - 1) != b']' {
+                    return Err("malformed TOML section header `" ++ line ++ "`")
+                }
+                let header = line[1..ln - 1].trim()
+                if header.is_empty() || header.starts_with("[") {
+                    return Err("unexpected section header `" ++ line ++ "` in `taut.toml`")
+                }
+                if header == "package" || header == "module" {
+                    sec = "package"
+                    has_pkg_sec = true
+                } else if header == "toolchain" {
+                    sec = "toolchain"
+                } else if header == "compat" {
+                    sec = "compat"
+                } else if header == "workspace" {
+                    sec = "workspace"
+                    has_ws_sec = true
+                } else if header == "features" {
+                    sec = "features"
+                } else if header == "dependencies" {
+                    sec = "dependencies"
+                } else if header.starts_with("dependencies.") {
+                    sec = "dep_table"
+                    let dname = toml_unquote_checked(header[13..header.len()].trim())?
+                    if dname.is_empty() {
+                        return Err("empty dependency name in section `" ++ line ++ "`")
+                    }
+                    dep_sec_name = dname
+                    match manifest_find_dep_idx(deps, dname) {
+                        Some(_) => {}
+                        None => {
+                            let next_idx = deps.len()
+                            deps.push(DepEntry {
+                                    idx = DepIdx.from(next_idx),
+                                    name = dname,
+                                    source_kind = SrcRegistry,
+                                    path = "",
+                                    git = "",
+                                    rev = "",
+                                    tag = "",
+                                    branch = "",
+                                    subdir = "",
+                                    version_req = "",
+                                    registry = "",
+                                    auth_env = ""
+                            })
+                        }
+                    }
+                } else {
+                    sec = "other"
+                }
+                continue
+            }
+
+            let eq_pos = match toml_find_char_top(line, b'=') {
+                Some(p) => p
+                None => { return Err("malformed TOML line (expected `key = value`): `" ++ line ++ "`") }
+            }
+            if eq_pos < 0 || eq_pos >= ln {
+                return Err("malformed TOML line (expected `key = value`): `" ++ line ++ "`")
+            }
+            let key = toml_unquote_checked(line[0..eq_pos].trim())?
+            if key.is_empty() {
+                return Err("empty TOML key in line `" ++ line ++ "`")
+            }
+            let v_raw = line[eq_pos + 1..ln].trim()
+            if v_raw.is_empty() {
+                return Err("missing value for key `" ++ key ++ "`")
+            }
+
+            if sec == "package" {
+                if key == "name" {
+                    name = toml_unquote_checked(v_raw)?
+                } else if key == "version" {
+                    let v = toml_unquote_checked(v_raw)?
+                    discard SemVer.parse(v)?
+                    version = v
+                } else if key == "edition" {
+                    edition = toml_unquote_checked(v_raw)?
+                } else if key == "description" {
+                    description = toml_unquote_checked(v_raw)?
+                } else if key == "taut" {
+                    let tf = toml_unquote_checked(v_raw)?
+                    discard SemVer.parse_toolchain(tf)?
+                    taut_floor = tf
+                } else if key == "toolchain" {
+                    let tc = toml_unquote_checked(v_raw)?
+                    if tc != "local" && tc != "default" {
+                        discard SemVer.parse_toolchain(tc)?
+                    }
+                    toolchain = tc
+                } else if key == "private" {
+                    private_pkg = v_raw == "true"
+                } else if key == "publish" {
+                    if v_raw == "false" {
+                        private_pkg = true
+                    }
+                } else if key == "include" {
+                    include_files = toml_parse_str_array(v_raw)?
+                }
+            } else if sec == "toolchain" {
+                if key == "taut" {
+                    let tf = toml_unquote_checked(v_raw)?
+                    discard SemVer.parse_toolchain(tf)?
+                    taut_floor = tf
+                } else if key == "toolchain" {
+                    let tc = toml_unquote_checked(v_raw)?
+                    if tc != "local" && tc != "default" {
+                        discard SemVer.parse_toolchain(tc)?
+                    }
+                    toolchain = tc
+                }
+            } else if sec == "compat" {
+                let cv = toml_unquote_checked(v_raw)?
+                compat.push(CompatEntry { key, value = cv })
+            } else if sec == "workspace" {
+                if key == "members" {
+                    let members = toml_parse_str_array(v_raw)?
+                    for m in members {
+                        if m.trim().is_empty() {
+                            return Err("workspace member path must not be empty")
+                        }
+                        ws_members.push(m.trim())
+                    }
+                }
+            } else if sec == "features" {
+                let enables = toml_parse_str_array(v_raw)?
+                features.push(FeatureEntry { name = key, enables })
+            } else if sec == "dependencies" {
+                match manifest_find_dep_idx(deps, key) {
+                    Some(_) => { return Err("duplicate dependency `" ++ key ++ "` in `[dependencies]`") }
+                    None => {}
+                }
+                let next_idx = deps.len()
+                let parsed_dep = toml_parse_dep_value(next_idx, key, v_raw)?
+                deps.push(parsed_dep)
+            } else if sec == "dep_table" {
+                let dv = toml_unquote_checked(v_raw)?
+                match manifest_find_dep_idx(deps, dep_sec_name) {
+                    Some(di) => {
+                        if di >= 0 && di < deps.len() {
+                            deps[di] = toml_apply_dep_kv(deps[di], key, dv)?
+                        }
+                    }
+                    None => {}
+                }
+            } else if sec == "root" {
+                if key == "name" && name.is_empty() {
+                    name = toml_unquote_checked(v_raw)?
+                }
+            }
+        }
+
+        if has_pkg_sec && name.trim().is_empty() {
+            return Err("`[package]` missing required non-empty `name`")
+        }
+        if !has_pkg_sec && !has_ws_sec && name.trim().is_empty() {
+            return Err("manifest must declare `[package]` with `name` or `[workspace]`")
+        }
+        if !name.is_empty() && version.is_empty() {
+            version = "0.1.0"
+        }
+
+        Ok(Manifest {
+                name,
+                version,
+                edition,
+                description,
+                taut_floor,
+                toolchain,
+                private_pkg,
+                include = include_files,
+                dependencies = deps,
+                workspace_members = ws_members,
+                features,
+                compat,
+                root_dir
+        })
+    }
+
+    pub pure fn is_workspace_only(self) Bool {
+        self.name.is_empty() && self.workspace_members.len() > 0
+    }
+
+    /// Serializes this `Manifest` back into canonical deterministic `taut.toml` text.
+    pub pure fn to_toml(self) Text {
+        let b = text.TextBuilder.new()
+        if !self.name.is_empty() {
+            b.push_line("[package]")
+            b.push("name = \"")
+            b.push(toml_escape_str(self.name))
+            b.push_line("\"")
+            b.push("version = \"")
+            b.push(toml_escape_str(self.version))
+            b.push_line("\"")
+            if !self.edition.is_empty() {
+                b.push("edition = \"")
+                b.push(toml_escape_str(self.edition))
+                b.push_line("\"")
+            }
+            if !self.description.is_empty() {
+                b.push("description = \"")
+                b.push(toml_escape_str(self.description))
+                b.push_line("\"")
+            }
+            if !self.taut_floor.is_empty() {
+                b.push("taut = \"")
+                b.push(toml_escape_str(self.taut_floor))
+                b.push_line("\"")
+            }
+            if !self.toolchain.is_empty() {
+                b.push("toolchain = \"")
+                b.push(toml_escape_str(self.toolchain))
+                b.push_line("\"")
+            }
+            if self.private_pkg {
+                b.push_line("private = true")
+            }
+            b.push_line("")
+        }
+        if self.workspace_members.len() > 0 {
+            b.push_line("[workspace]")
+            b.push("members = [")
+            let wn = self.workspace_members.len()
+            var wi = 0
+            while wi < wn {
+                if wi > 0 {
+                    b.push(", ")
+                }
+                b.push("\"")
+                b.push(toml_escape_str(self.workspace_members[wi]))
+                b.push("\"")
+                wi += 1
+            }
+            b.push_line("]")
+            b.push_line("")
+        }
+        if self.dependencies.len() > 0 {
+            b.push_line("[dependencies]")
+            for d in self.dependencies {
+                b.push(d.name)
+                b.push(" = { ")
+                var wrote = false
+                if !d.path.is_empty() {
+                    b.push("path = \"")
+                    b.push(toml_escape_str(d.path))
+                    b.push("\"")
+                    wrote = true
+                }
+                if !d.git.is_empty() {
+                    if wrote {
+                        b.push(", ")
+                    }
+                    b.push("git = \"")
+                    b.push(toml_escape_str(d.git))
+                    b.push("\"")
+                    wrote = true
+                }
+                if !d.rev.is_empty() {
+                    if wrote {
+                        b.push(", ")
+                    }
+                    b.push("rev = \"")
+                    b.push(toml_escape_str(d.rev))
+                    b.push("\"")
+                    wrote = true
+                }
+                if !d.tag.is_empty() {
+                    if wrote {
+                        b.push(", ")
+                    }
+                    b.push("tag = \"")
+                    b.push(toml_escape_str(d.tag))
+                    b.push("\"")
+                    wrote = true
+                }
+                if !d.branch.is_empty() {
+                    if wrote {
+                        b.push(", ")
+                    }
+                    b.push("branch = \"")
+                    b.push(toml_escape_str(d.branch))
+                    b.push("\"")
+                    wrote = true
+                }
+                if !d.version_req.is_empty() {
+                    if wrote {
+                        b.push(", ")
+                    }
+                    b.push("version = \"")
+                    b.push(toml_escape_str(d.version_req))
+                    b.push("\"")
+                    wrote = true
+                }
+                if !d.registry.is_empty() {
+                    if wrote {
+                        b.push(", ")
+                    }
+                    b.push("registry = \"")
+                    b.push(toml_escape_str(d.registry))
+                    b.push("\"")
+                }
+                b.push_line(" }")
+            }
+            b.push_line("")
+        }
+        if self.features.len() > 0 {
+            b.push_line("[features]")
+            for ft in self.features {
+                b.push(ft.name)
+                b.push(" = [")
+                let fn_len = ft.enables.len()
+                var fi = 0
+                while fi < fn_len {
+                    if fi > 0 {
+                        b.push(", ")
+                    }
+                    b.push("\"")
+                    b.push(toml_escape_str(ft.enables[fi]))
+                    b.push("\"")
+                    fi += 1
+                }
+                b.push_line("]")
+            }
+            b.push_line("")
+        }
+        if self.compat.len() > 0 {
+            b.push_line("[compat]")
+            for ce in self.compat {
+                b.push(ce.key)
+                b.push(" = \"")
+                b.push(toml_escape_str(ce.value))
+                b.push_line("\"")
+            }
+            b.push_line("")
+        }
+        b.finish()
+    }
+
+    pub pure fn to_json(self) json.JsonValue {
+        var obj = json.JsonValue.object()
+        obj.put("name", json.JStr(self.name))
+        obj.put("version", json.JStr(self.version))
+        obj.put("edition", json.JStr(self.edition))
+        if !self.toolchain.is_empty() {
+            obj.put("toolchain", json.JStr(self.toolchain))
+        }
+        if !self.taut_floor.is_empty() {
+            obj.put("taut", json.JStr(self.taut_floor))
+        }
+        var darr = json.JsonValue.array()
+        for d in self.dependencies {
+            darr.append(d.to_json())
+        }
+        obj.put("dependencies", darr)
+        var warr = json.JsonValue.array()
+        for w in self.workspace_members {
+            warr.append(json.JStr(w))
+        }
+        obj.put("workspace_members", warr)
+        var farr = json.JsonValue.array()
+        for ft in self.features {
+            var fobj = json.JsonValue.object()
+            fobj.put("name", json.JStr(ft.name))
+            var earr = json.JsonValue.array()
+            for e in ft.enables {
+                earr.append(json.JStr(e))
+            }
+            fobj.put("enables", earr)
+            farr.append(fobj)
+        }
+        obj.put("features", farr)
+        obj
+    }
+
+    /// Reads and parses `<dir>/taut.toml` from disk fail-closed.
+    pub fn load_from_dir(dir Text) Result[Manifest, Text] {
+        let toml_path = path.Path.join(dir, "taut.toml")
+        let raw = match fs.read(toml_path) {
+            Ok(s) => s
+            Err(e) => { return Err("failed to read `" ++ toml_path ++ "`: " ++ e.message()) }
+        }
+        Manifest.parse(raw, dir)
+    }
+}
