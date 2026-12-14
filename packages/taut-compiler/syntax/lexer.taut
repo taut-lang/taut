@@ -1,0 +1,868 @@
+// packages/taut-compiler/syntax/lexer.taut
+// Full Taut 0.7 Lexer:
+//   - Line comments (`//`) and nested block comments (`/* ... */`)
+//   - String literals (`"..."`, `"""..."""`, `c"..."`, `b"..."`, `r"..."`, `f"..."`, `f"""..."""`)
+//   - Byte char literals (`b'...'`)
+//   - Numbers (decimal, `0x`, `0b`, `0o`, `_`, floats with `.`/`e`/`E`)
+//   - All 35 hard keywords, `'label`, and all 1/2/3-character operators & punctuation
+//   - Accurate 1-based (line, col) spans and verified progress/bounds kernels
+
+import std.text
+import std.verify
+
+/// Pinned kernel: every lexer iteration strictly advances `pos` without exceeding `limit`.
+@verify.pin("proofs/lean4/SyntaxMetatheory.lean#thm_lex_step_progress")
+pub pure fn lex_step_progress(pos Int, next_pos Int, limit Int) Bool
+    ensures result == (pos >= 0 && next_pos > pos && next_pos <= limit)
+{
+    pos >= 0 && next_pos > pos && next_pos <= limit
+}
+
+/// Pinned kernel: emitted token span stays ordered and inside `[0, limit]`.
+@verify.pin("proofs/lean4/SyntaxMetatheory.lean#thm_lex_span_within")
+pub pure fn lex_span_within(start Int, end Int, limit Int) Bool
+    ensures result == (0 <= start && start <= end && end <= limit)
+{
+    0 <= start && start <= end && end <= limit
+}
+
+pure fn is_ascii_digit(b Int) Bool {
+    b >= b'0' && b <= b'9'
+}
+
+pure fn is_hex_digit(b Int) Bool {
+    (b >= b'0' && b <= b'9') || (b >= b'a' && b <= b'f') || (b >= b'A' && b <= b'F')
+}
+
+pure fn is_bin_digit(b Int) Bool {
+    b == b'0' || b == b'1'
+}
+
+pure fn is_oct_digit(b Int) Bool {
+    b >= b'0' && b <= b'7'
+}
+
+pure fn is_ident_start(b Int) Bool {
+    (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || b == b'_'
+}
+
+pure fn is_ident_cont(b Int) Bool {
+    is_ident_start(b) || is_ascii_digit(b)
+}
+
+pure fn hex_nibble(b Int) Int {
+    if b >= b'0' && b <= b'9' {
+        b - b'0'
+    } else if b >= b'a' && b <= b'f' {
+        10 + (b - b'a')
+    } else if b >= b'A' && b <= b'F' {
+        10 + (b - b'A')
+    } else {
+        -1
+    }
+}
+
+/// Classifies an identifier into one of the 35 Taut 0.7 hard keywords or `TokKind.Ident`.
+pub pure fn keyword_kind(word Text) TokKind {
+    match word {
+        "import" => TokKind.KwImport
+        "as" => TokKind.KwAs
+        "pub" => TokKind.KwPub
+        "type" => TokKind.KwType
+        "record" => TokKind.KwRecord
+        "enum" => TokKind.KwEnum
+        "trait" => TokKind.KwTrait
+        "impl" => TokKind.KwImpl
+        "for" => TokKind.KwFor
+        "in" => TokKind.KwIn
+        "dyn" => TokKind.KwDyn
+        "fn" => TokKind.KwFn
+        "pure" => TokKind.KwPure
+        "async" => TokKind.KwAsync
+        "await" => TokKind.KwAwait
+        "inout" => TokKind.KwInout
+        "comptime" => TokKind.KwComptime
+        "where" => TokKind.KwWhere
+        "let" => TokKind.KwLet
+        "var" => TokKind.KwVar
+        "if" => TokKind.KwIf
+        "else" => TokKind.KwElse
+        "while" => TokKind.KwWhile
+        "break" => TokKind.KwBreak
+        "continue" => TokKind.KwContinue
+        "defer" => TokKind.KwDefer
+        "unsafe" => TokKind.KwUnsafe
+        "extern" => TokKind.KwExtern
+        "union" => TokKind.KwUnion
+        "const" => TokKind.KwConst
+        "match" => TokKind.KwMatch
+        "return" => TokKind.KwReturn
+        "assert" => TokKind.KwAssert
+        "true" => TokKind.KwTrue
+        "false" => TokKind.KwFalse
+        _ => TokKind.Ident
+    }
+}
+
+pub record Lexer {
+    pub src     Text
+    pub src_len Int
+    pub pos     Int
+    pub line    Int
+    pub col     Int
+}
+
+impl Lexer {
+    pub pure fn new(src Text) Lexer {
+        Lexer {
+            src = src
+            src_len = src.len()
+            pos = 0
+            line = 1
+            col = 1
+        }
+    }
+
+    pub pure fn tokenize(src Text) Result[List[Token], SyntaxError] {
+        var lex = Lexer.new(src)
+        lex.lex_all()
+    }
+
+    pure fn at_eof(self) Bool {
+        self.pos >= self.src_len
+    }
+
+    pure fn peek_byte(self) Int {
+        if self.pos >= 0 && self.pos < self.src_len {
+            self.src.byte_at(self.pos)
+        } else {
+            -1
+        }
+    }
+
+    pure fn peek_at(self, offset Int) Int {
+        if self.pos < 0 || offset < 0 || offset > MAX_SYNTAX_INT - self.pos {
+            return -1
+        }
+        let idx = self.pos + offset
+        if idx >= 0 && idx < self.src_len {
+            self.src.byte_at(idx)
+        } else {
+            -1
+        }
+    }
+
+    pure fn bump_byte(inout self) Int {
+        if self.pos < 0 || self.pos >= self.src_len {
+            return -1
+        }
+        let ch = self.src.byte_at(self.pos)
+        let next = step_inc(self.pos)
+        if lex_step_progress(self.pos, next, self.src_len) {
+            self.pos = next
+        } else {
+            self.pos = self.src_len
+        }
+        if ch == 10 {
+            self.line = step_inc(self.line)
+            self.col = 1
+        } else {
+            self.col = step_inc(self.col)
+        }
+        ch
+    }
+
+    pure fn make_span(self, start Int, sline Int, scol Int) Span {
+        let end = self.pos
+        if lex_span_within(start, end, self.src_len) {
+            Span.new(start, end, sline, scol)
+        } else {
+            Span.new(start, start, sline, scol)
+        }
+    }
+
+    pure fn slice_src(self, start Int, end Int) Text {
+        if start >= 0 && start <= end && end <= self.src_len {
+            self.src[start..end]
+        } else {
+            ""
+        }
+    }
+
+    pure fn lex_block_comment(inout self) Result[Bool, SyntaxError] {
+        let start = self.pos
+        let sline = self.line
+        let scol = self.col
+        discard self.bump_byte()
+        discard self.bump_byte()
+        var depth = 1
+        while !self.at_eof() && depth > 0 {
+            if self.peek_byte() == b'/' && self.peek_at(1) == b'*' {
+                discard self.bump_byte()
+                discard self.bump_byte()
+                depth = step_inc(depth)
+            } else if self.peek_byte() == b'*' && self.peek_at(1) == b'/' {
+                discard self.bump_byte()
+                discard self.bump_byte()
+                depth = step_dec(depth)
+            } else {
+                discard self.bump_byte()
+            }
+        }
+        if depth > 0 {
+            return Err(SyntaxError.new("E0001", "unterminated block comment", self.make_span(start, sline, scol)))
+        }
+        Ok(true)
+    }
+
+    pure fn lex_triple_string(inout self, start Int, sline Int, scol Int) Result[Token, SyntaxError] {
+        discard self.bump_byte()
+        discard self.bump_byte()
+        discard self.bump_byte()
+        if self.peek_byte() == 13 {
+            discard self.bump_byte()
+        }
+        if self.peek_byte() == 10 {
+            discard self.bump_byte()
+        }
+        let body_start = self.pos
+        var closed = false
+        var body_end = self.pos
+        while !self.at_eof() {
+            if self.peek_byte() == b'"' && self.peek_at(1) == b'"' && self.peek_at(2) == b'"' {
+                body_end = self.pos
+                discard self.bump_byte()
+                discard self.bump_byte()
+                discard self.bump_byte()
+                closed = true
+                break
+            }
+            discard self.bump_byte()
+        }
+        if !closed {
+            return Err(SyntaxError.new("E0002", "unterminated triple-quoted string literal", self.make_span(start, sline, scol)))
+        }
+        Ok(Token.new(TokKind.StrLit, self.slice_src(body_start, body_end), self.make_span(start, sline, scol)))
+    }
+
+    pure fn lex_quoted_string(
+        inout self,
+        kind TokKind,
+        forbid_nul Bool,
+        is_raw Bool,
+        start Int,
+        sline Int,
+        scol Int
+    ) Result[Token, SyntaxError] {
+        discard self.bump_byte()
+        let b = text.TextBuilder.new()
+        var closed = false
+        while !self.at_eof() {
+            let ch = self.peek_byte()
+            if ch == b'"' {
+                discard self.bump_byte()
+                closed = true
+                break
+            }
+            if forbid_nul && ch == 0 {
+                discard b.finish()
+                return Err(SyntaxError.new("E0003", "c-string literal cannot contain an interior NUL byte", self.make_span(start, sline, scol)))
+            }
+            if !is_raw && ch == b'\\' {
+                discard self.bump_byte()
+                if self.at_eof() {
+                    break
+                }
+                let esc = self.bump_byte()
+                if esc == b'n' {
+                    b.push_byte(10)
+                } else if esc == b't' {
+                    b.push_byte(9)
+                } else if esc == b'r' {
+                    b.push_byte(13)
+                } else if esc == b'0' {
+                    if forbid_nul {
+                        discard b.finish()
+                        return Err(SyntaxError.new("E0003", "c-string literal cannot contain an interior NUL escape", self.make_span(start, sline, scol)))
+                    }
+                    b.push_byte(0)
+                } else if esc == b'\\' {
+                    b.push_byte(b'\\')
+                } else if esc == b'"' {
+                    b.push_byte(b'"')
+                } else if esc == b'\'' {
+                    b.push_byte(b'\'')
+                } else if esc == b'x' {
+                    let h1 = hex_nibble(self.peek_byte())
+                    let h2 = hex_nibble(self.peek_at(1))
+                    if h1 >= 0 && h2 >= 0 {
+                        discard self.bump_byte()
+                        discard self.bump_byte()
+                        let v = h1 * 16 + h2
+                        if forbid_nul && v == 0 {
+                            discard b.finish()
+                            return Err(SyntaxError.new("E0003", "c-string literal cannot contain \\x00", self.make_span(start, sline, scol)))
+                        }
+                        b.push_byte(v)
+                    } else {
+                        b.push_byte(b'\\')
+                        b.push_byte(b'x')
+                    }
+                } else {
+                    b.push_byte(b'\\')
+                    if esc >= 0 && esc <= 255 {
+                        b.push_byte(esc)
+                    }
+                }
+            } else {
+                discard self.bump_byte()
+                if ch >= 0 && ch <= 255 {
+                    b.push_byte(ch)
+                }
+            }
+        }
+        if !closed {
+            discard b.finish()
+            return Err(SyntaxError.new("E0002", "unterminated string literal", self.make_span(start, sline, scol)))
+        }
+        let val = b.finish()
+        Ok(Token.new(kind, val, self.make_span(start, sline, scol)))
+    }
+
+    pure fn lex_byte_char(inout self, start Int, sline Int, scol Int) Result[Token, SyntaxError] {
+        // Consumes `b'`
+        discard self.bump_byte()
+        discard self.bump_byte()
+        if self.at_eof() {
+            return Err(SyntaxError.new("E0004", "unterminated byte char literal", self.make_span(start, sline, scol)))
+        }
+        var byte_val = 0
+        if self.peek_byte() == b'\\' {
+            discard self.bump_byte()
+            if self.at_eof() {
+                return Err(SyntaxError.new("E0004", "unterminated byte char escape", self.make_span(start, sline, scol)))
+            }
+            let esc = self.bump_byte()
+            if esc == b'n' {
+                byte_val = 10
+            } else if esc == b'r' {
+                byte_val = 13
+            } else if esc == b't' {
+                byte_val = 9
+            } else if esc == b'0' {
+                byte_val = 0
+            } else if esc == b'\\' {
+                byte_val = 92
+            } else if esc == b'\'' {
+                byte_val = 39
+            } else if esc == b'"' {
+                byte_val = 34
+            } else if esc == b'x' {
+                let h1 = hex_nibble(self.peek_byte())
+                let h2 = hex_nibble(self.peek_at(1))
+                if h1 < 0 || h2 < 0 {
+                    return Err(SyntaxError.new("E0004", "invalid hex escape in byte char literal", self.make_span(start, sline, scol)))
+                }
+                discard self.bump_byte()
+                discard self.bump_byte()
+                byte_val = h1 * 16 + h2
+            } else {
+                return Err(SyntaxError.new("E0004", "unknown escape in byte char literal", self.make_span(start, sline, scol)))
+            }
+        } else {
+            let ch = self.bump_byte()
+            if ch < 32 || ch > 126 || ch == b'\'' {
+                return Err(SyntaxError.new("E0004", "invalid character in byte char literal", self.make_span(start, sline, scol)))
+            }
+            byte_val = ch
+        }
+        if self.peek_byte() != b'\'' {
+            return Err(SyntaxError.new("E0004", "unterminated byte char literal; expected closing `'`", self.make_span(start, sline, scol)))
+        }
+        discard self.bump_byte()
+        Ok(Token.new(TokKind.IntLit, text.from_int(byte_val), self.make_span(start, sline, scol)))
+    }
+
+    pure fn lex_fstring(inout self, start Int, sline Int, scol Int) Result[Token, SyntaxError] {
+        // Consumes `f`
+        discard self.bump_byte()
+        let is_triple = self.peek_byte() == b'"' && self.peek_at(1) == b'"' && self.peek_at(2) == b'"'
+        if is_triple {
+            discard self.bump_byte()
+            discard self.bump_byte()
+            discard self.bump_byte()
+            if self.peek_byte() == 13 {
+                discard self.bump_byte()
+            }
+            if self.peek_byte() == 10 {
+                discard self.bump_byte()
+            }
+        } else {
+            discard self.bump_byte()
+        }
+        let body_start = self.pos
+        var body_end = self.pos
+        var closed = false
+        var brace_depth = 0
+        var in_expr_str = false
+        while !self.at_eof() {
+            let ch = self.peek_byte()
+            if brace_depth == 0 {
+                if is_triple && ch == b'"' && self.peek_at(1) == b'"' && self.peek_at(2) == b'"' {
+                    body_end = self.pos
+                    discard self.bump_byte()
+                    discard self.bump_byte()
+                    discard self.bump_byte()
+                    closed = true
+                    break
+                }
+                if !is_triple && ch == b'"' {
+                    body_end = self.pos
+                    discard self.bump_byte()
+                    closed = true
+                    break
+                }
+                if ch == b'\\' {
+                    discard self.bump_byte()
+                    if !self.at_eof() {
+                        discard self.bump_byte()
+                    }
+                    continue
+                }
+                if ch == b'{' && self.peek_at(1) == b'{' {
+                    discard self.bump_byte()
+                    discard self.bump_byte()
+                    continue
+                }
+                if ch == b'}' && self.peek_at(1) == b'}' {
+                    discard self.bump_byte()
+                    discard self.bump_byte()
+                    continue
+                }
+                if ch == b'{' {
+                    brace_depth = step_inc(brace_depth)
+                    discard self.bump_byte()
+                    continue
+                }
+                discard self.bump_byte()
+            } else {
+                if in_expr_str {
+                    if ch == b'\\' {
+                        discard self.bump_byte()
+                        if !self.at_eof() {
+                            discard self.bump_byte()
+                        }
+                    } else if ch == b'"' {
+                        in_expr_str = false
+                        discard self.bump_byte()
+                    } else {
+                        discard self.bump_byte()
+                    }
+                } else {
+                    if ch == b'"' {
+                        in_expr_str = true
+                        discard self.bump_byte()
+                    } else if ch == b'b' && self.peek_at(1) == b'\'' {
+                        discard self.bump_byte()
+                        discard self.bump_byte()
+                        if self.peek_byte() == b'\\' {
+                            discard self.bump_byte()
+                            if !self.at_eof() {
+                                discard self.bump_byte()
+                            }
+                        } else if !self.at_eof() {
+                            discard self.bump_byte()
+                        }
+                        if self.peek_byte() == b'\'' {
+                            discard self.bump_byte()
+                        }
+                    } else if ch == b'{' {
+                        brace_depth = step_inc(brace_depth)
+                        discard self.bump_byte()
+                    } else if ch == b'}' {
+                        brace_depth = step_dec(brace_depth)
+                        discard self.bump_byte()
+                    } else {
+                        discard self.bump_byte()
+                    }
+                }
+            }
+        }
+        if !closed {
+            return Err(SyntaxError.new("E0002", "unterminated f-string literal", self.make_span(start, sline, scol)))
+        }
+        Ok(Token.new(TokKind.FStrLit, self.slice_src(body_start, body_end), self.make_span(start, sline, scol)))
+    }
+
+    pure fn lex_number(inout self, start Int, sline Int, scol Int) Result[Token, SyntaxError] {
+        if self.peek_byte() == b'0' && (self.peek_at(1) == b'x' || self.peek_at(1) == b'X') {
+            discard self.bump_byte()
+            discard self.bump_byte()
+            var digits = 0
+            while !self.at_eof() && (is_hex_digit(self.peek_byte()) || self.peek_byte() == b'_') {
+                if is_hex_digit(self.peek_byte()) {
+                    digits = step_inc(digits)
+                }
+                discard self.bump_byte()
+            }
+            if digits == 0 {
+                return Err(SyntaxError.new("E0005", "expected hex digits after `0x`", self.make_span(start, sline, scol)))
+            }
+            return Ok(Token.new(TokKind.IntLit, self.slice_src(start, self.pos), self.make_span(start, sline, scol)))
+        }
+        if self.peek_byte() == b'0' && (self.peek_at(1) == b'b' || self.peek_at(1) == b'B') {
+            discard self.bump_byte()
+            discard self.bump_byte()
+            var digits = 0
+            while !self.at_eof() && (is_bin_digit(self.peek_byte()) || self.peek_byte() == b'_') {
+                if is_bin_digit(self.peek_byte()) {
+                    digits = step_inc(digits)
+                }
+                discard self.bump_byte()
+            }
+            if digits == 0 {
+                return Err(SyntaxError.new("E0005", "expected binary digits after `0b`", self.make_span(start, sline, scol)))
+            }
+            return Ok(Token.new(TokKind.IntLit, self.slice_src(start, self.pos), self.make_span(start, sline, scol)))
+        }
+        if self.peek_byte() == b'0' && (self.peek_at(1) == b'o' || self.peek_at(1) == b'O') {
+            discard self.bump_byte()
+            discard self.bump_byte()
+            var digits = 0
+            while !self.at_eof() && (is_oct_digit(self.peek_byte()) || self.peek_byte() == b'_') {
+                if is_oct_digit(self.peek_byte()) {
+                    digits = step_inc(digits)
+                }
+                discard self.bump_byte()
+            }
+            if digits == 0 {
+                return Err(SyntaxError.new("E0005", "expected octal digits after `0o`", self.make_span(start, sline, scol)))
+            }
+            return Ok(Token.new(TokKind.IntLit, self.slice_src(start, self.pos), self.make_span(start, sline, scol)))
+        }
+        while !self.at_eof() && (is_ascii_digit(self.peek_byte()) || self.peek_byte() == b'_') {
+            discard self.bump_byte()
+        }
+        var is_float = false
+        if self.peek_byte() == b'.' && is_ascii_digit(self.peek_at(1)) {
+            is_float = true
+            discard self.bump_byte()
+            while !self.at_eof() && (is_ascii_digit(self.peek_byte()) || self.peek_byte() == b'_') {
+                discard self.bump_byte()
+            }
+        }
+        if self.peek_byte() == b'e' || self.peek_byte() == b'E' {
+            let p1 = self.peek_at(1)
+            let p2 = self.peek_at(2)
+            let has_exp = is_ascii_digit(p1) || ((p1 == b'+' || p1 == b'-') && is_ascii_digit(p2))
+            if has_exp {
+                is_float = true
+                discard self.bump_byte()
+                if self.peek_byte() == b'+' || self.peek_byte() == b'-' {
+                    discard self.bump_byte()
+                }
+                while !self.at_eof() && (is_ascii_digit(self.peek_byte()) || self.peek_byte() == b'_') {
+                    discard self.bump_byte()
+                }
+            }
+        }
+        let kind = if is_float { TokKind.FloatLit } else { TokKind.IntLit }
+        Ok(Token.new(kind, self.slice_src(start, self.pos), self.make_span(start, sline, scol)))
+    }
+
+    pure fn lex_operator(inout self, start Int, sline Int, scol Int) Result[Token, SyntaxError] {
+        let c0 = self.bump_byte()
+        let c1 = self.peek_byte()
+        let c2 = self.peek_at(1)
+        if c0 == b'(' {
+            return Ok(Token.new(TokKind.LParen, "(", self.make_span(start, sline, scol)))
+        }
+        if c0 == b')' {
+            return Ok(Token.new(TokKind.RParen, ")", self.make_span(start, sline, scol)))
+        }
+        if c0 == b'{' {
+            return Ok(Token.new(TokKind.LBrace, "{", self.make_span(start, sline, scol)))
+        }
+        if c0 == b'}' {
+            return Ok(Token.new(TokKind.RBrace, "}", self.make_span(start, sline, scol)))
+        }
+        if c0 == b'[' {
+            return Ok(Token.new(TokKind.LBracket, "[", self.make_span(start, sline, scol)))
+        }
+        if c0 == b']' {
+            return Ok(Token.new(TokKind.RBracket, "]", self.make_span(start, sline, scol)))
+        }
+        if c0 == b',' {
+            return Ok(Token.new(TokKind.Comma, ",", self.make_span(start, sline, scol)))
+        }
+        if c0 == b';' {
+            return Ok(Token.new(TokKind.Semi, ";", self.make_span(start, sline, scol)))
+        }
+        if c0 == b':' {
+            return Ok(Token.new(TokKind.Colon, ":", self.make_span(start, sline, scol)))
+        }
+        if c0 == b'~' {
+            return Ok(Token.new(TokKind.Tilde, "~", self.make_span(start, sline, scol)))
+        }
+        if c0 == b'@' {
+            return Ok(Token.new(TokKind.At, "@", self.make_span(start, sline, scol)))
+        }
+        if c0 == b'%' {
+            return Ok(Token.new(TokKind.Percent, "%", self.make_span(start, sline, scol)))
+        }
+        if c0 == b'.' {
+            if c1 == b'.' && c2 == b'.' {
+                discard self.bump_byte()
+                discard self.bump_byte()
+                return Ok(Token.new(TokKind.DotDotDot, "...", self.make_span(start, sline, scol)))
+            }
+            if c1 == b'.' && c2 == b'=' {
+                discard self.bump_byte()
+                discard self.bump_byte()
+                return Ok(Token.new(TokKind.DotDotEq, "..=", self.make_span(start, sline, scol)))
+            }
+            if c1 == b'.' {
+                discard self.bump_byte()
+                return Ok(Token.new(TokKind.DotDot, "..", self.make_span(start, sline, scol)))
+            }
+            return Ok(Token.new(TokKind.Dot, ".", self.make_span(start, sline, scol)))
+        }
+        if c0 == b'?' {
+            if c1 == b'?' {
+                discard self.bump_byte()
+                return Ok(Token.new(TokKind.QuestionQuestion, "??", self.make_span(start, sline, scol)))
+            }
+            return Ok(Token.new(TokKind.Question, "?", self.make_span(start, sline, scol)))
+        }
+        if c0 == b'=' {
+            if c1 == b'=' {
+                discard self.bump_byte()
+                return Ok(Token.new(TokKind.EqEq, "==", self.make_span(start, sline, scol)))
+            }
+            if c1 == b'>' {
+                discard self.bump_byte()
+                return Ok(Token.new(TokKind.FatArrow, "=>", self.make_span(start, sline, scol)))
+            }
+            return Ok(Token.new(TokKind.Eq, "=", self.make_span(start, sline, scol)))
+        }
+        if c0 == b'!' {
+            if c1 == b'=' {
+                discard self.bump_byte()
+                return Ok(Token.new(TokKind.BangEq, "!=", self.make_span(start, sline, scol)))
+            }
+            return Ok(Token.new(TokKind.Bang, "!", self.make_span(start, sline, scol)))
+        }
+        if c0 == b'<' {
+            if c1 == b'<' && c2 == b'=' {
+                discard self.bump_byte()
+                discard self.bump_byte()
+                return Ok(Token.new(TokKind.ShlEq, "<<=", self.make_span(start, sline, scol)))
+            }
+            if c1 == b'<' {
+                discard self.bump_byte()
+                return Ok(Token.new(TokKind.Shl, "<<", self.make_span(start, sline, scol)))
+            }
+            if c1 == b'=' {
+                discard self.bump_byte()
+                return Ok(Token.new(TokKind.LtEq, "<=", self.make_span(start, sline, scol)))
+            }
+            return Ok(Token.new(TokKind.Lt, "<", self.make_span(start, sline, scol)))
+        }
+        if c0 == b'>' {
+            if c1 == b'>' && c2 == b'=' {
+                discard self.bump_byte()
+                discard self.bump_byte()
+                return Ok(Token.new(TokKind.ShrEq, ">>=", self.make_span(start, sline, scol)))
+            }
+            if c1 == b'>' {
+                discard self.bump_byte()
+                return Ok(Token.new(TokKind.Shr, ">>", self.make_span(start, sline, scol)))
+            }
+            if c1 == b'=' {
+                discard self.bump_byte()
+                return Ok(Token.new(TokKind.GtEq, ">=", self.make_span(start, sline, scol)))
+            }
+            return Ok(Token.new(TokKind.Gt, ">", self.make_span(start, sline, scol)))
+        }
+        if c0 == b'+' {
+            if c1 == b'+' {
+                discard self.bump_byte()
+                return Ok(Token.new(TokKind.PlusPlus, "++", self.make_span(start, sline, scol)))
+            }
+            if c1 == b'=' {
+                discard self.bump_byte()
+                return Ok(Token.new(TokKind.PlusEq, "+=", self.make_span(start, sline, scol)))
+            }
+            return Ok(Token.new(TokKind.Plus, "+", self.make_span(start, sline, scol)))
+        }
+        if c0 == b'-' {
+            if c1 == b'=' {
+                discard self.bump_byte()
+                return Ok(Token.new(TokKind.MinusEq, "-=", self.make_span(start, sline, scol)))
+            }
+            return Ok(Token.new(TokKind.Minus, "-", self.make_span(start, sline, scol)))
+        }
+        if c0 == b'*' {
+            if c1 == b'=' {
+                discard self.bump_byte()
+                return Ok(Token.new(TokKind.StarEq, "*=", self.make_span(start, sline, scol)))
+            }
+            return Ok(Token.new(TokKind.Star, "*", self.make_span(start, sline, scol)))
+        }
+        if c0 == b'/' {
+            if c1 == b'=' {
+                discard self.bump_byte()
+                return Ok(Token.new(TokKind.SlashEq, "/=", self.make_span(start, sline, scol)))
+            }
+            return Ok(Token.new(TokKind.Slash, "/", self.make_span(start, sline, scol)))
+        }
+        if c0 == b'&' {
+            if c1 == b'&' {
+                discard self.bump_byte()
+                return Ok(Token.new(TokKind.AmpAmp, "&&", self.make_span(start, sline, scol)))
+            }
+            if c1 == b'=' {
+                discard self.bump_byte()
+                return Ok(Token.new(TokKind.AmpEq, "&=", self.make_span(start, sline, scol)))
+            }
+            return Ok(Token.new(TokKind.Amp, "&", self.make_span(start, sline, scol)))
+        }
+        if c0 == b'|' {
+            if c1 == b'|' {
+                discard self.bump_byte()
+                return Ok(Token.new(TokKind.PipePipe, "||", self.make_span(start, sline, scol)))
+            }
+            if c1 == b'=' {
+                discard self.bump_byte()
+                return Ok(Token.new(TokKind.PipeEq, "|=", self.make_span(start, sline, scol)))
+            }
+            return Ok(Token.new(TokKind.Pipe, "|", self.make_span(start, sline, scol)))
+        }
+        if c0 == b'^' {
+            if c1 == b'=' {
+                discard self.bump_byte()
+                return Ok(Token.new(TokKind.CaretEq, "^=", self.make_span(start, sline, scol)))
+            }
+            return Ok(Token.new(TokKind.Caret, "^", self.make_span(start, sline, scol)))
+        }
+        Err(SyntaxError.new("E0006", "unexpected character in source", self.make_span(start, sline, scol)))
+    }
+
+    pure fn lex_all(inout self) Result[List[Token], SyntaxError] {
+        var tokens List[Token] = []
+        while !self.at_eof() {
+            let start = self.pos
+            let sline = self.line
+            let scol = self.col
+            let ch = self.peek_byte()
+            if ch == 32 || ch == 9 || ch == 13 {
+                discard self.bump_byte()
+                continue
+            }
+            if ch == 10 {
+                discard self.bump_byte()
+                tokens.push(Token.new(TokKind.Newline, "\n", self.make_span(start, sline, scol)))
+                continue
+            }
+            if ch == b'/' && self.peek_at(1) == b'/' {
+                while !self.at_eof() && self.peek_byte() != 10 {
+                    discard self.bump_byte()
+                }
+                continue
+            }
+            if ch == b'/' && self.peek_at(1) == b'*' {
+                match self.lex_block_comment() {
+                    Ok(_) => {}
+                    Err(e) => { return Err(e) }
+                }
+                continue
+            }
+            if ch == b'"' {
+                if self.peek_at(1) == b'"' && self.peek_at(2) == b'"' {
+                    match self.lex_triple_string(start, sline, scol) {
+                        Ok(tok) => { tokens.push(tok) }
+                        Err(e) => { return Err(e) }
+                    }
+                } else {
+                    match self.lex_quoted_string(TokKind.StrLit, false, false, start, sline, scol) {
+                        Ok(tok) => { tokens.push(tok) }
+                        Err(e) => { return Err(e) }
+                    }
+                }
+                continue
+            }
+            if ch == b'c' && self.peek_at(1) == b'"' {
+                discard self.bump_byte()
+                match self.lex_quoted_string(TokKind.CStrLit, true, false, start, sline, scol) {
+                    Ok(tok) => { tokens.push(tok) }
+                    Err(e) => { return Err(e) }
+                }
+                continue
+            }
+            if ch == b'b' && self.peek_at(1) == b'"' {
+                discard self.bump_byte()
+                match self.lex_quoted_string(TokKind.ByteStrLit, false, false, start, sline, scol) {
+                    Ok(tok) => { tokens.push(tok) }
+                    Err(e) => { return Err(e) }
+                }
+                continue
+            }
+            if ch == b'r' && self.peek_at(1) == b'"' {
+                discard self.bump_byte()
+                match self.lex_quoted_string(TokKind.StrLit, false, true, start, sline, scol) {
+                    Ok(tok) => { tokens.push(tok) }
+                    Err(e) => { return Err(e) }
+                }
+                continue
+            }
+            if ch == b'b' && self.peek_at(1) == b'\'' {
+                match self.lex_byte_char(start, sline, scol) {
+                    Ok(tok) => { tokens.push(tok) }
+                    Err(e) => { return Err(e) }
+                }
+                continue
+            }
+            if ch == b'f' && self.peek_at(1) == b'"' {
+                match self.lex_fstring(start, sline, scol) {
+                    Ok(tok) => { tokens.push(tok) }
+                    Err(e) => { return Err(e) }
+                }
+                continue
+            }
+            if ch == b'\'' {
+                discard self.bump_byte()
+                if !is_ident_start(self.peek_byte()) {
+                    return Err(SyntaxError.new("E0004", "expected identifier after `'` label prefix", self.make_span(start, sline, scol)))
+                }
+                let name_start = self.pos
+                while !self.at_eof() && is_ident_cont(self.peek_byte()) {
+                    discard self.bump_byte()
+                }
+                tokens.push(Token.new(TokKind.Label, self.slice_src(name_start, self.pos), self.make_span(start, sline, scol)))
+                continue
+            }
+            if is_ascii_digit(ch) {
+                match self.lex_number(start, sline, scol) {
+                    Ok(tok) => { tokens.push(tok) }
+                    Err(e) => { return Err(e) }
+                }
+                continue
+            }
+            if is_ident_start(ch) {
+                while !self.at_eof() && is_ident_cont(self.peek_byte()) {
+                    discard self.bump_byte()
+                }
+                let word = self.slice_src(start, self.pos)
+                let kind = keyword_kind(word)
+                tokens.push(Token.new(kind, word, self.make_span(start, sline, scol)))
+                continue
+            }
+            match self.lex_operator(start, sline, scol) {
+                Ok(tok) => { tokens.push(tok) }
+                Err(e) => { return Err(e) }
+            }
+        }
+        tokens.push(Token.new(TokKind.Eof, "", Span.new(self.pos, self.pos, self.line, self.col)))
+        Ok(tokens)
+    }
+}

@@ -1,0 +1,9 @@
+name = "taut_compiler_syntax_proofs"
+version = "0.1.0"
+defaultTargets = ["SyntaxMetatheory"]
+
+[[lean_lib]]
+name = "TautSpecDefs"
+
+[[lean_lib]]
+name = "SyntaxMetatheory"

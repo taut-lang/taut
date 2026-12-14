@@ -1,0 +1,313 @@
+// packages/taut-compiler/main.taut
+// Standalone Pure-Taut Compiler Frontend CLI (`taut-compiler`):
+//   taut-compiler parse <file|dir>... [--check-corpus] [--json] [--fmt]
+//   taut-compiler --self-test
+//   taut-compiler --help
+
+import std.os.args
+import std.os.fs
+import std.os.io
+import std.text
+import taut_compiler.syntax
+
+pure fn sat_add_nonneg(a Int, b Int) Int {
+    if a >= 0 && b >= 0 && a <= syntax.MAX_SYNTAX_INT - b {
+        a + b
+    } else if a < 0 {
+        0
+    } else {
+        a
+    }
+}
+
+pure fn join_child_path(dir Text, name Text) Text {
+    if dir.ends_with("/") {
+        dir ++ name
+    } else {
+        dir ++ "/" ++ name
+    }
+}
+
+pub record CorpusStats {
+    pub files_ok   Int
+    pub files_fail Int
+    pub decls      Int
+    pub stmts      Int
+    pub exprs      Int
+    pub nodes      Int
+}
+
+impl CorpusStats {
+    pub pure fn new() CorpusStats {
+        CorpusStats {
+            files_ok = 0
+            files_fail = 0
+            decls = 0
+            stmts = 0
+            exprs = 0
+            nodes = 0
+        }
+    }
+}
+
+pub record CompilerCli {
+    pub version Text
+}
+
+impl CompilerCli {
+    pub pure fn new() CompilerCli {
+        CompilerCli { version = "0.7.0" }
+    }
+
+    pub pure fn usage() Text {
+        let b = text.TextBuilder.new()
+        b.push_line("taut-compiler — Pure-Taut Compiler Frontend (D-75 Stage 2)")
+        b.push_line("")
+        b.push_line("Usage:")
+        b.push_line("  taut-compiler parse <file|dir>... [--check-corpus] [--json] [--fmt]")
+        b.push_line("  taut-compiler --self-test")
+        b.push_line("  taut-compiler --help")
+        b.finish()
+    }
+
+    /// Recursively collects all `.taut` files under `target` (deterministic sorted traversal).
+    pub fn collect_taut_files(target Text, inout out List[Text], depth Int) {
+        if depth > 24 {
+            return
+        }
+        if fs.is_file(target) {
+            if target.ends_with(".taut") {
+                out.push(target)
+            }
+            return
+        }
+        if !fs.is_dir(target) {
+            return
+        }
+        let entries = fs.read_dir(target)
+        var i = 0
+        while i < len(entries) {
+            let name = entries[i]
+            if name != ".git" && name != ".lake" && name != "target" && name != "build" && name != ".taut-cache" {
+                let child = join_child_path(target, name)
+                if fs.is_dir(child) {
+                    CompilerCli.collect_taut_files(child, out, syntax.step_inc(depth))
+                } else if name.ends_with(".taut") {
+                    out.push(child)
+                }
+            }
+            i = syntax.step_inc(i)
+        }
+    }
+
+    /// Live self-test verifying all pinned syntax kernels, full grammar parse, and negative controls.
+    pub pure fn run_self_test() Result[Text, Text] {
+        // Exercise all 10 pinned pure kernels on the live execution path
+        if syntax.node_id_is_valid(0) || !syntax.node_id_is_valid(1) {
+            return Err("node_id_is_valid invariant failed")
+        }
+        if syntax.node_id_next(0) != 1 || syntax.node_id_next(41) != 42 {
+            return Err("node_id_next invariant failed")
+        }
+        if !syntax.span_ordered(0, 10) || syntax.span_ordered(10, 5) {
+            return Err("span_ordered invariant failed")
+        }
+        if syntax.span_merge_start(10, 4) != 4 || syntax.span_merge_end(10, 24) != 24 {
+            return Err("span_merge invariant failed")
+        }
+        if !syntax.lex_step_progress(0, 1, 10) || syntax.lex_step_progress(5, 5, 10) {
+            return Err("lex_step_progress invariant failed")
+        }
+        if !syntax.lex_span_within(2, 6, 10) || syntax.lex_span_within(2, 12, 10) {
+            return Err("lex_span_within invariant failed")
+        }
+        if syntax.pratt_binop_prec(17) != 9 || syntax.pratt_binop_prec(14) != 8 || syntax.pratt_binop_prec(1) != 1 {
+            return Err("pratt_binop_prec invariant failed")
+        }
+        if !syntax.pratt_should_bind(9, 8) || syntax.pratt_should_bind(7, 8) {
+            return Err("pratt_should_bind invariant failed")
+        }
+        if syntax.pratt_next_min_bp(8) != 9 {
+            return Err("pratt_next_min_bp invariant failed")
+        }
+        let sample = "import std.text\n@distinct pub type Id = Int where self >= 1\npub pure fn add(a Int, b Int) Int ensures result == a + b { a + b * 2 }\n"
+        match syntax.Parser.parse_source(sample) {
+            Err(e) => { return Err(e.format("self_test.taut")) }
+            Ok(out) => {
+                if !out.program.id.is_valid() || !out.program.span.is_ordered() {
+                    return Err("parsed program failed NodeId/Span invariants")
+                }
+                if out.arena.decl_count() != 3 {
+                    return Err("expected 3 declarations in self-test")
+                }
+            }
+        }
+        // Negative control: retired `interface` keyword must fail closed
+        match syntax.Parser.parse_source("pub interface Bad { fn x() Int }") {
+            Ok(_) => { return Err("expected retired `interface` to fail closed") }
+            Err(_) => {}
+        }
+        Ok("self-test PASS: 10/10 pinned kernels + sample AST + negative controls verified")
+    }
+
+    pub fn parse_one_file(
+        file Text,
+        emit_json Bool,
+        emit_fmt Bool,
+        check_corpus Bool,
+        inout stats CorpusStats
+    ) Bool {
+        match fs.read(file) {
+            Err(_) => {
+                io.eprintln("error: could not read file `" ++ file ++ "`")
+                stats.files_fail = syntax.step_inc(stats.files_fail)
+                return false
+            }
+            Ok(src) => {
+                match syntax.Parser.parse_source(src) {
+                    Err(e) => {
+                        io.eprintln(e.format(file))
+                        stats.files_fail = syntax.step_inc(stats.files_fail)
+                        return false
+                    }
+                    Ok(out) => {
+                        if !out.program.id.is_valid() || !out.program.span.is_ordered() {
+                            io.eprintln(file ++ ":1:1: error[E0099]: AST NodeId/Span invariant violation")
+                            stats.files_fail = syntax.step_inc(stats.files_fail)
+                            return false
+                        }
+                        stats.files_ok = syntax.step_inc(stats.files_ok)
+                        stats.decls = sat_add_nonneg(stats.decls, out.arena.decl_count())
+                        stats.stmts = sat_add_nonneg(stats.stmts, out.arena.stmt_count())
+                        stats.exprs = sat_add_nonneg(stats.exprs, out.arena.expr_count())
+                        stats.nodes = sat_add_nonneg(stats.nodes, out.arena.node_count())
+                        if emit_json {
+                            io.println(syntax.SyntaxFmt.to_hir_json(out.arena, out.program))
+                        } else if emit_fmt {
+                            io.println(syntax.SyntaxFmt.format_program(out.arena, out.program))
+                        } else if !check_corpus {
+                            let b = text.TextBuilder.new()
+                            b.push("OK ")
+                            b.push(file)
+                            b.push(" (decls=")
+                            b.push_int(out.arena.decl_count())
+                            b.push(", stmts=")
+                            b.push_int(out.arena.stmt_count())
+                            b.push(", exprs=")
+                            b.push_int(out.arena.expr_count())
+                            b.push(", nodes=")
+                            b.push_int(out.arena.node_count())
+                            b.push(")")
+                            io.println(b.finish())
+                        }
+                        true
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn run(self, argv List[Text]) Int {
+        if len(argv) <= 1 {
+            io.println(CompilerCli.usage())
+            return 0
+        }
+        var cmd = ""
+        var emit_json = false
+        var emit_fmt = false
+        var check_corpus = false
+        var targets List[Text] = []
+        var i = 1
+        while i < len(argv) {
+            let a = argv[i]
+            if a == "--help" || a == "-h" {
+                io.println(CompilerCli.usage())
+                return 0
+            } else if a == "--self-test" {
+                cmd = "self-test"
+            } else if a == "--json" {
+                emit_json = true
+            } else if a == "--fmt" {
+                emit_fmt = true
+            } else if a == "--check-corpus" {
+                check_corpus = true
+            } else if cmd.is_empty() && a == "parse" {
+                cmd = "parse"
+            } else {
+                targets.push(a)
+            }
+            i = syntax.step_inc(i)
+        }
+        if cmd == "self-test" {
+            match CompilerCli.run_self_test() {
+                Ok(msg) => {
+                    io.println(msg)
+                    return 0
+                }
+                Err(msg) => {
+                    io.eprintln("FAIL: " ++ msg)
+                    return 1
+                }
+            }
+        }
+        if cmd != "parse" && len(targets) == 0 {
+            io.eprintln("error: unknown command; run `--help` for usage")
+            return 1
+        }
+        if len(targets) == 0 {
+            io.eprintln("error: `parse` requires at least one <file|dir> path")
+            return 1
+        }
+        var files List[Text] = []
+        var ti = 0
+        while ti < len(targets) {
+            let tgt = targets[ti]
+            if !fs.is_file(tgt) && !fs.is_dir(tgt) {
+                io.eprintln("error: path does not exist: `" ++ tgt ++ "`")
+                return 1
+            }
+            CompilerCli.collect_taut_files(tgt, files, 0)
+            ti = syntax.step_inc(ti)
+        }
+        if len(files) == 0 {
+            io.eprintln("error: no `.taut` files found in specified target(s)")
+            return 1
+        }
+        var stats = CorpusStats.new()
+        var fi = 0
+        while fi < len(files) {
+            discard CompilerCli.parse_one_file(files[fi], emit_json, emit_fmt, check_corpus, stats)
+            fi = syntax.step_inc(fi)
+        }
+        if check_corpus {
+            let b = text.TextBuilder.new()
+            b.push("CORPUS ")
+            if stats.files_fail == 0 {
+                b.push("PASS: ")
+            } else {
+                b.push("FAIL: ")
+            }
+            b.push_int(stats.files_ok)
+            b.push("/")
+            b.push_int(len(files))
+            b.push(" files parsed (failed=")
+            b.push_int(stats.files_fail)
+            b.push(", decls=")
+            b.push_int(stats.decls)
+            b.push(", stmts=")
+            b.push_int(stats.stmts)
+            b.push(", exprs=")
+            b.push_int(stats.exprs)
+            b.push(", nodes=")
+            b.push_int(stats.nodes)
+            b.push(")")
+            io.println(b.finish())
+        }
+        if stats.files_fail == 0 { 0 } else { 1 }
+    }
+}
+
+pub fn main() Int {
+    let cli = CompilerCli.new()
+    cli.run(args.argv())
+}

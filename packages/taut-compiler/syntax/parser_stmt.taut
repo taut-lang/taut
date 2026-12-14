@@ -1,0 +1,633 @@
+// packages/taut-compiler/syntax/parser_stmt.taut
+// Block & statement parser: let/var/else/destructure, while/for/labels,
+// return, break, continue, assert (incl. `by { ... }` & `assert { ... }`),
+// defer, discard, ghost/proof/phase blocks, assignments, and retired-syntax gates.
+
+import std.text
+
+impl Parser {
+    pub pure fn parse_block_stmts(inout self) Result[List[StmtId], SyntaxError] {
+        let open = match self.expect(TokKind.LBrace, "`{`") {
+            Ok(t) => t
+            Err(e) => { return Err(e) }
+        }
+        match self.enter_recursion(open.span) {
+            Ok(_) => {}
+            Err(e) => { return Err(e) }
+        }
+        var stmts List[StmtId] = []
+        self.skip_newlines()
+        while !self.at(TokKind.RBrace) && !self.at_eof() {
+            while self.eat(TokKind.Semi) || self.eat(TokKind.Newline) {}
+            if self.at(TokKind.RBrace) || self.at_eof() {
+                break
+            }
+            let before_pos = self.pos.raw()
+            match self.parse_stmt() {
+                Ok(sid) => { stmts.push(sid) }
+                Err(e) => {
+                    if self.recover {
+                        self.errors.push(e)
+                        if self.pos.raw() == before_pos {
+                            discard self.bump()
+                        }
+                        self.sync_to_stmt_end()
+                    } else {
+                        self.exit_recursion()
+                        return Err(e)
+                    }
+                }
+            }
+            while self.eat(TokKind.Semi) || self.eat(TokKind.Newline) {}
+        }
+        let close_res = self.expect(TokKind.RBrace, "`}`")
+        self.exit_recursion()
+        match close_res {
+            Ok(_) => Ok(stmts)
+            Err(e) => Err(e)
+        }
+    }
+
+    pure fn is_assign_op(k TokKind) Bool {
+        match k {
+            Eq | PlusEq | MinusEq | StarEq | SlashEq | AmpEq | PipeEq | CaretEq | ShlEq | ShrEq => true
+            _ => false
+        }
+    }
+
+    pure fn tok_to_assign_op(k TokKind) AssignOpKind {
+        match k {
+            PlusEq => AssignOpKind.AssignAdd
+            MinusEq => AssignOpKind.AssignSub
+            StarEq => AssignOpKind.AssignMul
+            SlashEq => AssignOpKind.AssignDiv
+            AmpEq => AssignOpKind.AssignBitAnd
+            PipeEq => AssignOpKind.AssignBitOr
+            CaretEq => AssignOpKind.AssignBitXor
+            ShlEq => AssignOpKind.AssignShl
+            ShrEq => AssignOpKind.AssignShr
+            _ => AssignOpKind.AssignEq
+        }
+    }
+
+    pure fn can_start_expr_after_kw(self) Bool {
+        let k = self.peek_kind()
+        match k {
+            Newline | Semi | RBrace | RParen | RBracket | Comma | Eof => false
+            _ => true
+        }
+    }
+
+    /// Parses a Layer-3 `proof { ... }` or `by { ... }` tactic block (balanced tokens until `}`).
+    pub pure fn parse_proof_tactic_block(inout self, start_sp Span) Result[StmtId, SyntaxError] {
+        match self.expect(TokKind.LBrace, "`{`") {
+            Ok(_) => {}
+            Err(e) => { return Err(e) }
+        }
+        let b = text.TextBuilder.new()
+        var depth = 1
+        var end_sp = start_sp
+        while !self.at_eof() && depth > 0 {
+            let tok = self.bump()
+            end_sp = tok.span
+            if tok.is_kind(TokKind.LBrace) {
+                depth = step_inc(depth)
+                b.push("{ ")
+            } else if tok.is_kind(TokKind.RBrace) {
+                depth = step_dec(depth)
+                if depth > 0 {
+                    b.push("} ")
+                }
+            } else if tok.is_kind(TokKind.Newline) {
+                b.push("\n")
+            } else {
+                b.push(tok.text)
+                b.push(" ")
+            }
+        }
+        if depth > 0 {
+            discard b.finish()
+            return Err(SyntaxError.new("E0015", "unterminated proof tactic block; expected `}`", start_sp))
+        }
+        let script = b.finish()
+        let nid = self.arena.alloc_node_id()
+        let node = StmtNode.make(nid, StmtKind.StProof, script, start_sp.merge(end_sp))
+        Ok(self.arena.alloc_stmt(node))
+    }
+
+    pub pure fn parse_stmt(inout self) Result[StmtId, SyntaxError] {
+        let tok = self.peek()
+        let start_sp = tok.span
+
+        // 1. Contextual `ghost { ... }` block
+        if tok.is_kind(TokKind.Ident) && tok.text == "ghost" && self.peek_ahead_non_nl(1).is_kind(TokKind.LBrace) {
+            discard self.bump()
+            self.skip_newlines()
+            let body = match self.parse_block_stmts() {
+                Ok(s) => s
+                Err(e) => { return Err(e) }
+            }
+            let nid = self.arena.alloc_node_id()
+            var node = StmtNode.make(nid, StmtKind.StGhost, "ghost", start_sp)
+            node.body = body
+            return Ok(self.arena.alloc_stmt(node))
+        }
+
+        // 2. Contextual `proof { ... }` or `by { ... }` tactic block
+        if tok.is_kind(TokKind.Ident) && (tok.text == "proof" || tok.text == "by")
+            && self.peek_ahead_non_nl(1).is_kind(TokKind.LBrace) {
+            discard self.bump()
+            self.skip_newlines()
+            return self.parse_proof_tactic_block(start_sp)
+        }
+
+        // 3. Contextual `discard expr` (only when NOT followed by `=`/`(`/`.`/operator)
+        if tok.is_kind(TokKind.Ident) && tok.text == "discard" {
+            let nxt = self.peek_offset(1)
+            let is_stmt_form = !nxt.is_kind(TokKind.Eq) && !nxt.is_kind(TokKind.Dot) && !nxt.is_kind(TokKind.Newline)
+                && !nxt.is_kind(TokKind.Semi) && !nxt.is_kind(TokKind.RBrace) && !nxt.is_kind(TokKind.Eof)
+            // Note: `discard (x)` with space or `discard f()` are valid discard statements; `discard` alone is an ident.
+            if is_stmt_form {
+                discard self.bump()
+                let expr_id = match self.parse_expr() {
+                    Ok(e) => e
+                    Err(e) => { return Err(e) }
+                }
+                let nid = self.arena.alloc_node_id()
+                var node = StmtNode.make(nid, StmtKind.StDiscard, "discard", start_sp)
+                node.expr = expr_id
+                return Ok(self.arena.alloc_stmt(node))
+            }
+        }
+
+        // 4. Contextual `phase target { ... }` or `phase(target) { ... }`
+        if tok.is_kind(TokKind.Ident) && tok.text == "phase" {
+            let n1 = self.peek_offset(1)
+            if n1.is_kind(TokKind.Ident) && self.peek_ahead_non_nl(2).is_kind(TokKind.LBrace) {
+                discard self.bump()
+                let tgt = self.bump()
+                self.skip_newlines()
+                let body = match self.parse_block_stmts() {
+                    Ok(s) => s
+                    Err(e) => { return Err(e) }
+                }
+                let nid = self.arena.alloc_node_id()
+                var node = StmtNode.make(nid, StmtKind.StPhase, tgt.text, start_sp)
+                node.body = body
+                return Ok(self.arena.alloc_stmt(node))
+            }
+            if n1.is_kind(TokKind.LParen) {
+                let saved = self.pos
+                discard self.bump()
+                discard self.bump()
+                let tgt_res = self.expect_ident()
+                if tgt_res.is_ok() && self.eat(TokKind.RParen) && self.peek_non_nl().is_kind(TokKind.LBrace) {
+                    let tgt_name = match tgt_res {
+                        Ok(t) => t.text
+                        Err(_) => ""
+                    }
+                    self.skip_newlines()
+                    let body = match self.parse_block_stmts() {
+                        Ok(s) => s
+                        Err(e) => { return Err(e) }
+                    }
+                    let nid = self.arena.alloc_node_id()
+                    var node = StmtNode.make(nid, StmtKind.StPhase, tgt_name, start_sp)
+                    node.body = body
+                    return Ok(self.arena.alloc_stmt(node))
+                }
+                self.pos = saved
+            }
+        }
+
+        // 5. Retired `mutate ident { ... }` (D-65) & `loop { ... }`
+        if tok.is_kind(TokKind.Ident) && tok.text == "mutate" {
+            let n1 = self.peek_offset(1)
+            if n1.is_kind(TokKind.Ident) && self.peek_ahead_non_nl(2).is_kind(TokKind.LBrace) {
+                return Err(SyntaxError.new("E0018", "retired `mutate` block syntax (D-65); mutate fields directly inside `inout self` methods", tok.span))
+            }
+        }
+        if tok.is_kind(TokKind.Ident) && tok.text == "loop" && self.peek_ahead_non_nl(1).is_kind(TokKind.LBrace) {
+            return Err(SyntaxError.new("E0018", "retired `loop { ... }` syntax; use `while true { ... }` instead", tok.span))
+        }
+
+        // 6. Labeled loop: `'label: while ...` or `'label: for ...`
+        if tok.is_kind(TokKind.Label) && self.peek_offset(1).is_kind(TokKind.Colon) {
+            let lbl = self.bump()
+            discard self.bump()
+            self.skip_newlines()
+            if self.at(TokKind.KwWhile) {
+                return self.parse_while_stmt(lbl.text, start_sp)
+            }
+            if self.at(TokKind.KwFor) {
+                return self.parse_for_stmt(lbl.text, start_sp)
+            }
+            if self.at_ident("loop") {
+                return Err(SyntaxError.new("E0018", "retired labeled `loop`; use `'" ++ lbl.text ++ ": while true { ... }`", self.peek().span))
+            }
+            return Err(SyntaxError.new("E0016", "expected `while` or `for` after loop label `'" ++ lbl.text ++ ":`", self.peek().span))
+        }
+
+        // 7. `let` / `var` bindings (incl. tuple, record destructuring, and `let pat = expr else { ... }`)
+        if tok.is_kind(TokKind.KwLet) || tok.is_kind(TokKind.KwVar) {
+            return self.parse_let_or_var_stmt()
+        }
+
+        // 8. `while`, `for`, `return`, `break`, `continue`, `assert`, `defer`
+        if tok.is_kind(TokKind.KwWhile) {
+            return self.parse_while_stmt("", start_sp)
+        }
+        if tok.is_kind(TokKind.KwFor) {
+            return self.parse_for_stmt("", start_sp)
+        }
+        if tok.is_kind(TokKind.KwReturn) {
+            return self.parse_return_stmt()
+        }
+        if tok.is_kind(TokKind.KwBreak) {
+            return self.parse_break_stmt()
+        }
+        if tok.is_kind(TokKind.KwContinue) {
+            return self.parse_continue_stmt()
+        }
+        if tok.is_kind(TokKind.KwAssert) {
+            return self.parse_assert_stmt()
+        }
+        if tok.is_kind(TokKind.KwDefer) {
+            return self.parse_defer_stmt()
+        }
+
+        // 9. Local declarations (`const`, `type`, `record`, `enum`, `fn`) inside a block
+        if tok.is_kind(TokKind.KwConst) || tok.is_kind(TokKind.KwType) || tok.is_kind(TokKind.KwRecord)
+            || tok.is_kind(TokKind.KwEnum) || tok.is_kind(TokKind.KwFn)
+            || (tok.is_kind(TokKind.KwPure) && self.peek_ahead_non_nl(1).is_kind(TokKind.KwFn)) {
+            let did = match self.parse_item() {
+                Ok(d) => d
+                Err(e) => { return Err(e) }
+            }
+            let nid = self.arena.alloc_node_id()
+            var node = StmtNode.make(nid, StmtKind.StDecl, "", start_sp)
+            node.decl_id = did
+            return Ok(self.arena.alloc_stmt(node))
+        }
+
+        // 10. Expression statement or assignment (`lhs = rhs`, `lhs += rhs`, ...)
+        let lhs = match self.parse_expr() {
+            Ok(e) => e
+            Err(e) => { return Err(e) }
+        }
+        if Parser.is_assign_op(self.peek_kind()) {
+            let op_tok = self.bump()
+            // Check retired standalone wildcard assignment (`_` + `=`)
+            if op_tok.is_kind(TokKind.Eq) && lhs.is_some() {
+                let lidx = lhs.raw() - 1
+                if lidx >= 0 && lidx < len(self.arena.exprs) {
+                    let lnode = self.arena.exprs[lidx]
+                    if lnode.kind.tag() == ExprKind.ExIdent.tag() && lnode.text == "_" {
+                        return Err(SyntaxError.new("E0018", "retired wildcard assignment; use `discard expr` instead", op_tok.span))
+                    }
+                }
+            }
+            self.skip_newlines()
+            let rhs = match self.parse_expr() {
+                Ok(e) => e
+                Err(e) => { return Err(e) }
+            }
+            let nid = self.arena.alloc_node_id()
+            var node = StmtNode.make(nid, StmtKind.StAssign, op_tok.text, start_sp)
+            node.assign_op = Parser.tok_to_assign_op(op_tok.kind)
+            node.lhs = lhs
+            node.expr = rhs
+            return Ok(self.arena.alloc_stmt(node))
+        }
+
+        let nid = self.arena.alloc_node_id()
+        var node = StmtNode.make(nid, StmtKind.StExpr, "", start_sp)
+        node.expr = lhs
+        Ok(self.arena.alloc_stmt(node))
+    }
+
+    pure fn parse_let_or_var_stmt(inout self) Result[StmtId, SyntaxError] {
+        let kw = self.bump()
+        let is_var = kw.is_kind(TokKind.KwVar)
+        let kind = if is_var { StmtKind.StVar } else { StmtKind.StLet }
+        let nxt = self.peek()
+
+        // Retired standalone wildcard `let` binding (`_` followed directly by `=`)
+        if nxt.is_kind(TokKind.Ident) && nxt.text == "_" && self.peek_offset(1).is_kind(TokKind.Eq) {
+            return Err(SyntaxError.new("E0018", "retired wildcard binding; use `discard expr` instead", kw.span))
+        }
+
+        // Lookahead for `let pat = expr else { ... }`, tuple `(a, b)`, or record destructure `Rec { a, b }`
+        let is_complex_pat = nxt.is_kind(TokKind.LParen)
+            || (nxt.is_kind(TokKind.Ident) && (self.peek_offset(1).is_kind(TokKind.LBrace) || self.peek_offset(1).is_kind(TokKind.LParen) || self.peek_offset(1).is_kind(TokKind.Dot)))
+        if is_complex_pat {
+            let pat = match self.parse_pattern() {
+                Ok(p) => p
+                Err(e) => { return Err(e) }
+            }
+            var ty = TypeId.none()
+            if !self.at(TokKind.Eq) && self.can_start_type() {
+                match self.parse_type_expr() {
+                    Ok(t) => { ty = t }
+                    Err(e) => { return Err(e) }
+                }
+            }
+            match self.expect(TokKind.Eq, "`=`") {
+                Ok(_) => {}
+                Err(e) => { return Err(e) }
+            }
+            self.skip_newlines()
+            let init_expr = match self.parse_expr() {
+                Ok(e) => e
+                Err(e) => { return Err(e) }
+            }
+            var else_body List[StmtId] = []
+            if self.peek_non_nl().is_kind(TokKind.KwElse) {
+                self.skip_newlines()
+                discard self.bump()
+                self.skip_newlines()
+                match self.parse_block_stmts() {
+                    Ok(eb) => { else_body = eb }
+                    Err(e) => { return Err(e) }
+                }
+            }
+            let nid = self.arena.alloc_node_id()
+            var node = StmtNode.make(nid, kind, "", kw.span)
+            node.pat = pat
+            node.ty = ty
+            node.expr = init_expr
+            node.else_body = else_body
+            return Ok(self.arena.alloc_stmt(node))
+        }
+
+        // Standard `let|var name [Type] = expr [else { ... }]`
+        let name_tok = match self.expect_ident() {
+            Ok(t) => t
+            Err(e) => { return Err(e) }
+        }
+        var ty = TypeId.none()
+        if !self.at(TokKind.Eq) {
+            discard self.eat(TokKind.Colon)
+            match self.parse_type_expr() {
+                Ok(t) => { ty = t }
+                Err(e) => { return Err(e) }
+            }
+        }
+        match self.expect(TokKind.Eq, "`=`") {
+            Ok(_) => {}
+            Err(e) => { return Err(e) }
+        }
+        self.skip_newlines()
+        let init_expr = match self.parse_expr() {
+            Ok(e) => e
+            Err(e) => { return Err(e) }
+        }
+        var else_body List[StmtId] = []
+        if self.peek_non_nl().is_kind(TokKind.KwElse) {
+            self.skip_newlines()
+            discard self.bump()
+            self.skip_newlines()
+            match self.parse_block_stmts() {
+                Ok(eb) => { else_body = eb }
+                Err(e) => { return Err(e) }
+            }
+        }
+        let nid = self.arena.alloc_node_id()
+        var node = StmtNode.make(nid, kind, name_tok.text, kw.span)
+        node.ty = ty
+        node.expr = init_expr
+        node.else_body = else_body
+        Ok(self.arena.alloc_stmt(node))
+    }
+
+    pure fn parse_loop_clauses(inout self) Result[Bool, SyntaxError] {
+        while !self.at_eof() {
+            let nxt = self.peek_non_nl()
+            if nxt.is_kind(TokKind.Ident) && (nxt.text == "invariant" || nxt.text == "decreases") {
+                self.skip_newlines()
+                discard self.bump()
+                let prev_nsl = self.no_struct_lit
+                self.no_struct_lit = true
+                let res = self.parse_expr()
+                self.no_struct_lit = prev_nsl
+                match res {
+                    Ok(_) => {}
+                    Err(e) => { return Err(e) }
+                }
+                continue
+            }
+            break
+        }
+        Ok(true)
+    }
+
+    pure fn parse_while_stmt(inout self, label Text, start_sp Span) Result[StmtId, SyntaxError] {
+        discard self.bump()
+        var pat = PatId.none()
+        if self.eat(TokKind.KwLet) {
+            match self.parse_pattern() {
+                Ok(p) => { pat = p }
+                Err(e) => { return Err(e) }
+            }
+            match self.expect(TokKind.Eq, "`=`") {
+                Ok(_) => {}
+                Err(e) => { return Err(e) }
+            }
+        }
+        let prev_nsl = self.no_struct_lit
+        self.no_struct_lit = true
+        let cond_res = self.parse_expr()
+        self.no_struct_lit = prev_nsl
+        let cond = match cond_res {
+            Ok(e) => e
+            Err(e) => { return Err(e) }
+        }
+        match self.parse_loop_clauses() {
+            Ok(_) => {}
+            Err(e) => { return Err(e) }
+        }
+        self.skip_newlines()
+        let body = match self.parse_block_stmts() {
+            Ok(s) => s
+            Err(e) => { return Err(e) }
+        }
+        let nid = self.arena.alloc_node_id()
+        var node = StmtNode.make(nid, StmtKind.StWhile, "", start_sp)
+        node.pat = pat
+        node.expr = cond
+        node.body = body
+        node.label = label
+        Ok(self.arena.alloc_stmt(node))
+    }
+
+    pure fn parse_for_stmt(inout self, label Text, start_sp Span) Result[StmtId, SyntaxError] {
+        discard self.bump()
+        var binding_name = ""
+        var pat = PatId.none()
+        if self.at(TokKind.LParen) {
+            match self.parse_pattern() {
+                Ok(p) => { pat = p }
+                Err(e) => { return Err(e) }
+            }
+        } else {
+            let first = match self.expect_ident() {
+                Ok(t) => t
+                Err(e) => { return Err(e) }
+            }
+            binding_name = first.text
+            // Counted loop: `for i, x in xs` (D-59)
+            if self.eat(TokKind.Comma) {
+                let second = match self.expect_ident() {
+                    Ok(t) => t
+                    Err(e) => { return Err(e) }
+                }
+                binding_name = first.text ++ "," ++ second.text
+            }
+        }
+        match self.expect(TokKind.KwIn, "`in`") {
+            Ok(_) => {}
+            Err(e) => { return Err(e) }
+        }
+        let prev_nsl = self.no_struct_lit
+        self.no_struct_lit = true
+        let iter_res = self.parse_expr()
+        self.no_struct_lit = prev_nsl
+        let iter_expr = match iter_res {
+            Ok(e) => e
+            Err(e) => { return Err(e) }
+        }
+        // Optional `step stride`
+        if self.at_ident("step") {
+            discard self.bump()
+            let prev2 = self.no_struct_lit
+            self.no_struct_lit = true
+            let step_res = self.parse_expr()
+            self.no_struct_lit = prev2
+            match step_res {
+                Ok(_) => {}
+                Err(e) => { return Err(e) }
+            }
+        }
+        match self.parse_loop_clauses() {
+            Ok(_) => {}
+            Err(e) => { return Err(e) }
+        }
+        self.skip_newlines()
+        let body = match self.parse_block_stmts() {
+            Ok(s) => s
+            Err(e) => { return Err(e) }
+        }
+        let nid = self.arena.alloc_node_id()
+        var node = StmtNode.make(nid, StmtKind.StFor, binding_name, start_sp)
+        node.pat = pat
+        node.expr = iter_expr
+        node.body = body
+        node.label = label
+        Ok(self.arena.alloc_stmt(node))
+    }
+
+    pure fn parse_return_stmt(inout self) Result[StmtId, SyntaxError] {
+        let kw = self.bump()
+        var val = ExprId.none()
+        if self.can_start_expr_after_kw() {
+            match self.parse_expr() {
+                Ok(e) => { val = e }
+                Err(e) => { return Err(e) }
+            }
+        }
+        let nid = self.arena.alloc_node_id()
+        var node = StmtNode.make(nid, StmtKind.StReturn, "return", kw.span)
+        node.expr = val
+        Ok(self.arena.alloc_stmt(node))
+    }
+
+    pure fn parse_break_stmt(inout self) Result[StmtId, SyntaxError] {
+        let kw = self.bump()
+        var lbl = ""
+        if self.at(TokKind.Label) {
+            lbl = self.bump().text
+        }
+        var val = ExprId.none()
+        if self.can_start_expr_after_kw() {
+            match self.parse_expr() {
+                Ok(e) => { val = e }
+                Err(e) => { return Err(e) }
+            }
+        }
+        let nid = self.arena.alloc_node_id()
+        var node = StmtNode.make(nid, StmtKind.StBreak, "break", kw.span)
+        node.label = lbl
+        node.expr = val
+        Ok(self.arena.alloc_stmt(node))
+    }
+
+    pure fn parse_continue_stmt(inout self) Result[StmtId, SyntaxError] {
+        let kw = self.bump()
+        var lbl = ""
+        if self.at(TokKind.Label) {
+            lbl = self.bump().text
+        }
+        let nid = self.arena.alloc_node_id()
+        var node = StmtNode.make(nid, StmtKind.StContinue, "continue", kw.span)
+        node.label = lbl
+        Ok(self.arena.alloc_stmt(node))
+    }
+
+    pure fn parse_assert_stmt(inout self) Result[StmtId, SyntaxError] {
+        let kw = self.bump()
+        // Scoped forward proof block: `assert { stmt*; P }`
+        if self.at(TokKind.LBrace) {
+            let body = match self.parse_block_stmts() {
+                Ok(s) => s
+                Err(e) => { return Err(e) }
+            }
+            let nid = self.arena.alloc_node_id()
+            var node = StmtNode.make(nid, StmtKind.StAssert, "assert_block", kw.span)
+            node.body = body
+            return Ok(self.arena.alloc_stmt(node))
+        }
+        let cond = match self.parse_expr() {
+            Ok(e) => e
+            Err(e) => { return Err(e) }
+        }
+        var by_body List[StmtId] = []
+        if self.peek_non_nl().is_kind(TokKind.Ident) && self.peek_non_nl().text == "by"
+            && self.peek_ahead_non_nl(1).is_kind(TokKind.LBrace) {
+            self.skip_newlines()
+            let by_tok = self.bump()
+            self.skip_newlines()
+            // `assert P by { ... }` may contain Taut proof stmts (`reveal(...)`, `assert ...`) or tactics
+            match self.parse_proof_tactic_block(by_tok.span) {
+                Ok(bs) => { by_body = [bs] }
+                Err(e) => { return Err(e) }
+            }
+        }
+        let nid = self.arena.alloc_node_id()
+        var node = StmtNode.make(nid, StmtKind.StAssert, "assert", kw.span)
+        node.expr = cond
+        node.body = by_body
+        Ok(self.arena.alloc_stmt(node))
+    }
+
+    pure fn parse_defer_stmt(inout self) Result[StmtId, SyntaxError] {
+        let kw = self.bump()
+        if self.at(TokKind.LBrace) {
+            let body = match self.parse_block_stmts() {
+                Ok(s) => s
+                Err(e) => { return Err(e) }
+            }
+            let nid = self.arena.alloc_node_id()
+            var node = StmtNode.make(nid, StmtKind.StDefer, "defer", kw.span)
+            node.body = body
+            return Ok(self.arena.alloc_stmt(node))
+        }
+        let expr_id = match self.parse_expr() {
+            Ok(e) => e
+            Err(e) => { return Err(e) }
+        }
+        let nid = self.arena.alloc_node_id()
+        var node = StmtNode.make(nid, StmtKind.StDefer, "defer", kw.span)
+        node.expr = expr_id
+        Ok(self.arena.alloc_stmt(node))
+    }
+}

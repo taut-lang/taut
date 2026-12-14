@@ -1,0 +1,323 @@
+// packages/taut-compiler/syntax/parser_pat.taut
+// Pattern parser: wildcards, literals, inclusive/exclusive ranges, tuples,
+// variants (qualified/unqualified, positional/named fields), records, or-patterns,
+// `@` bindings, and comptime unquote patterns.
+
+import std.text
+
+impl Parser {
+    /// Parses a pattern, including top-level `p1 | p2 | ...` alternation.
+    pub pure fn parse_pattern(inout self) Result[PatId, SyntaxError] {
+        let start_sp = self.peek().span
+        match self.enter_recursion(start_sp) {
+            Ok(_) => {}
+            Err(e) => { return Err(e) }
+        }
+        let res = self.parse_pattern_or()
+        self.exit_recursion()
+        res
+    }
+
+    pure fn parse_pattern_or(inout self) Result[PatId, SyntaxError] {
+        let first = match self.parse_single_pattern() {
+            Ok(p) => p
+            Err(e) => { return Err(e) }
+        }
+        if !self.at(TokKind.Pipe) && !(self.at(TokKind.Newline) && self.peek_non_nl().is_kind(TokKind.Pipe)) {
+            return Ok(first)
+        }
+        var alts List[PatId] = [first]
+        let start_sp = self.peek().span
+        while self.at(TokKind.Pipe) || (self.at(TokKind.Newline) && self.peek_non_nl().is_kind(TokKind.Pipe)) {
+            self.skip_newlines()
+            discard self.bump()
+            self.skip_newlines()
+            match self.parse_single_pattern() {
+                Ok(p) => { alts.push(p) }
+                Err(e) => { return Err(e) }
+            }
+        }
+        let nid = self.arena.alloc_node_id()
+        var node = PatNode.make(nid, PatKind.PatOr, "|", start_sp)
+        node.sub_pats = alts
+        Ok(self.arena.alloc_pat(node))
+    }
+
+    pure fn parse_pat_int_bound(inout self) Result[ExprId, SyntaxError] {
+        let start_sp = self.peek().span
+        var neg = false
+        if self.eat(TokKind.Minus) {
+            neg = true
+        }
+        let lit = self.peek()
+        if lit.is_kind(TokKind.IntLit) {
+            discard self.bump()
+            var txt = if neg { "-" ++ lit.text } else { lit.text }
+            // Optional immediately adjacent integer suffix (e.g. `0u8`, `255i32`)
+            let next_tok = self.peek()
+            if next_tok.is_kind(TokKind.Ident) && next_tok.span.start.raw() == lit.span.end.raw() {
+                discard self.bump()
+                txt = txt ++ next_tok.text
+            }
+            let nid = self.arena.alloc_node_id()
+            let node = ExprNode.make(nid, ExprKind.ExInt, txt, start_sp.merge(lit.span))
+            return Ok(self.arena.alloc_expr(node))
+        }
+        if !neg && lit.is_kind(TokKind.Ident) {
+            discard self.bump()
+            let b = text.TextBuilder.new()
+            b.push(lit.text)
+            var end_sp = lit.span
+            while self.eat(TokKind.Dot) {
+                match self.expect_ident() {
+                    Ok(seg) => {
+                        b.push(".")
+                        b.push(seg.text)
+                        end_sp = seg.span
+                    }
+                    Err(e) => {
+                        discard b.finish()
+                        return Err(e)
+                    }
+                }
+            }
+            let nid = self.arena.alloc_node_id()
+            let node = ExprNode.make(nid, ExprKind.ExIdent, b.finish(), start_sp.merge(end_sp))
+            return Ok(self.arena.alloc_expr(node))
+        }
+        Err(SyntaxError.new("E0020", "expected integer or constant range bound in pattern", lit.span))
+    }
+
+    pure fn parse_single_pattern(inout self) Result[PatId, SyntaxError] {
+        let tok = self.peek()
+        // 1. Boolean literals
+        if tok.is_kind(TokKind.KwTrue) || tok.is_kind(TokKind.KwFalse) {
+            discard self.bump()
+            let nid = self.arena.alloc_node_id()
+            let node = PatNode.make(nid, PatKind.PatBool, tok.text, tok.span)
+            return Ok(self.arena.alloc_pat(node))
+        }
+        // 2. String literal pattern
+        if tok.is_kind(TokKind.StrLit) {
+            discard self.bump()
+            let nid = self.arena.alloc_node_id()
+            let node = PatNode.make(nid, PatKind.PatStr, tok.text, tok.span)
+            return Ok(self.arena.alloc_pat(node))
+        }
+        // 3. Integer literal or integer range pattern (`0..10`, `-5..=5`)
+        if tok.is_kind(TokKind.IntLit) || tok.is_kind(TokKind.Minus) {
+            let lo = match self.parse_pat_int_bound() {
+                Ok(e) => e
+                Err(e) => { return Err(e) }
+            }
+            if self.at(TokKind.DotDotEq) || self.at(TokKind.DotDot) {
+                let incl = self.at(TokKind.DotDotEq)
+                discard self.bump()
+                let hi = match self.parse_pat_int_bound() {
+                    Ok(e) => e
+                    Err(e) => { return Err(e) }
+                }
+                let nid = self.arena.alloc_node_id()
+                var node = PatNode.make(nid, PatKind.PatRange, if incl { "..=" } else { ".." }, tok.span)
+                node.bound_lo = lo
+                node.bound_hi = hi
+                node.incl = incl
+                return Ok(self.arena.alloc_pat(node))
+            }
+            let nid = self.arena.alloc_node_id()
+            var node = PatNode.make(nid, PatKind.PatInt, tok.text, tok.span)
+            node.bound_lo = lo
+            return Ok(self.arena.alloc_pat(node))
+        }
+        // 4. Tuple pattern: `(p1, p2, ...)`
+        if tok.is_kind(TokKind.LParen) {
+            discard self.bump()
+            self.paren_depth = step_inc(self.paren_depth)
+            self.skip_newlines()
+            var subs List[PatId] = []
+            while !self.at(TokKind.RParen) && !self.at_eof() {
+                match self.parse_pattern() {
+                    Ok(p) => { subs.push(p) }
+                    Err(e) => {
+                        self.paren_depth = step_dec(self.paren_depth)
+                        return Err(e)
+                    }
+                }
+                self.skip_newlines()
+                if !self.eat(TokKind.Comma) {
+                    break
+                }
+                self.skip_newlines()
+            }
+            let close = match self.expect(TokKind.RParen, "`)`") {
+                Ok(t) => t
+                Err(e) => {
+                    self.paren_depth = step_dec(self.paren_depth)
+                    return Err(e)
+                }
+            }
+            self.paren_depth = step_dec(self.paren_depth)
+            let nid = self.arena.alloc_node_id()
+            var node = PatNode.make(nid, PatKind.PatTuple, "()", tok.span.merge(close.span))
+            node.sub_pats = subs
+            return Ok(self.arena.alloc_pat(node))
+        }
+        // 5. Wildcard `_`
+        if tok.is_kind(TokKind.Ident) && tok.text == "_" {
+            discard self.bump()
+            let nid = self.arena.alloc_node_id()
+            let node = PatNode.make(nid, PatKind.PatWild, "_", tok.span)
+            return Ok(self.arena.alloc_pat(node))
+        }
+        // 6. Identifier, qualified variant, record destructuring, range, `@`-binding, or `unquote`
+        if tok.is_kind(TokKind.Ident) {
+            if (tok.text == "unquote" || tok.text == "unquote_ident") && self.peek_offset(1).is_kind(TokKind.LParen) {
+                let uq = match self.parse_expr() {
+                    Ok(e) => e
+                    Err(e) => { return Err(e) }
+                }
+                let nid = self.arena.alloc_node_id()
+                var node = PatNode.make(nid, PatKind.PatUnquote, tok.text, tok.span)
+                node.bound_lo = uq
+                return Ok(self.arena.alloc_pat(node))
+            }
+            discard self.bump()
+            let b = text.TextBuilder.new()
+            b.push(tok.text)
+            var end_sp = tok.span
+            var is_qualified = false
+            while self.eat(TokKind.Dot) {
+                is_qualified = true
+                match self.expect_word_segment() {
+                    Ok(seg) => {
+                        b.push(".")
+                        b.push(seg.text)
+                        end_sp = seg.span
+                    }
+                    Err(e) => {
+                        discard b.finish()
+                        return Err(e)
+                    }
+                }
+            }
+            let name = b.finish()
+            // `x @ subpat` binding
+            if !is_qualified && self.eat(TokKind.At) {
+                let sub = match self.parse_single_pattern() {
+                    Ok(p) => p
+                    Err(e) => { return Err(e) }
+                }
+                let nid = self.arena.alloc_node_id()
+                var node = PatNode.make(nid, PatKind.PatBind, name, tok.span)
+                node.sub_pats = [sub]
+                return Ok(self.arena.alloc_pat(node))
+            }
+            // Constant range pattern: `MIN..=MAX`
+            if self.at(TokKind.DotDotEq) || self.at(TokKind.DotDot) {
+                let incl = self.at(TokKind.DotDotEq)
+                discard self.bump()
+                let lo_nid = self.arena.alloc_node_id()
+                let lo = self.arena.alloc_expr(ExprNode.make(lo_nid, ExprKind.ExIdent, name, tok.span.merge(end_sp)))
+                let hi = match self.parse_pat_int_bound() {
+                    Ok(e) => e
+                    Err(e) => { return Err(e) }
+                }
+                let nid = self.arena.alloc_node_id()
+                var node = PatNode.make(nid, PatKind.PatRange, if incl { "..=" } else { ".." }, tok.span)
+                node.bound_lo = lo
+                node.bound_hi = hi
+                node.incl = incl
+                return Ok(self.arena.alloc_pat(node))
+            }
+            // Variant with positional payload: `Some(x)`, `MyEnum.Pair(a, b)`
+            if self.eat(TokKind.LParen) {
+                self.paren_depth = step_inc(self.paren_depth)
+                self.skip_newlines()
+                var subs List[PatId] = []
+                while !self.at(TokKind.RParen) && !self.at_eof() {
+                    match self.parse_pattern() {
+                        Ok(p) => { subs.push(p) }
+                        Err(e) => {
+                            self.paren_depth = step_dec(self.paren_depth)
+                            return Err(e)
+                        }
+                    }
+                    self.skip_newlines()
+                    if !self.eat(TokKind.Comma) {
+                        break
+                    }
+                    self.skip_newlines()
+                }
+                let close = match self.expect(TokKind.RParen, "`)`") {
+                    Ok(t) => t
+                    Err(e) => {
+                        self.paren_depth = step_dec(self.paren_depth)
+                        return Err(e)
+                    }
+                }
+                self.paren_depth = step_dec(self.paren_depth)
+                let nid = self.arena.alloc_node_id()
+                var node = PatNode.make(nid, PatKind.PatVariant, name, tok.span.merge(close.span))
+                node.sub_pats = subs
+                return Ok(self.arena.alloc_pat(node))
+            }
+            // Record or struct-variant pattern: `Point { x, y = yy, .. }`
+            if self.at(TokKind.LBrace) && (is_qualified || is_upper_ident(name)) {
+                return self.parse_record_pattern(name, tok.span)
+            }
+            let nid = self.arena.alloc_node_id()
+            let kind = if is_qualified || is_upper_ident(name) { PatKind.PatVariant } else { PatKind.PatIdent }
+            let node = PatNode.make(nid, kind, name, tok.span.merge(end_sp))
+            return Ok(self.arena.alloc_pat(node))
+        }
+        Err(SyntaxError.new("E0020", "expected pattern, found `" ++ tok.text ++ "`", tok.span))
+    }
+
+    pub pure fn parse_record_pattern(inout self, name Text, start_sp Span) Result[PatId, SyntaxError] {
+        match self.expect(TokKind.LBrace, "`{`") {
+            Ok(_) => {}
+            Err(e) => { return Err(e) }
+        }
+        self.skip_newlines()
+        var subs List[PatId] = []
+        var has_rest = false
+        while !self.at(TokKind.RBrace) && !self.at_eof() {
+            if self.eat(TokKind.DotDot) {
+                has_rest = true
+                self.skip_newlines()
+                discard self.eat(TokKind.Comma)
+                self.skip_newlines()
+                break
+            }
+            let field_tok = match self.expect_ident() {
+                Ok(t) => t
+                Err(e) => { return Err(e) }
+            }
+            if self.eat(TokKind.Eq) || self.eat(TokKind.Colon) {
+                self.skip_newlines()
+                match self.parse_pattern() {
+                    Ok(sub) => { subs.push(sub) }
+                    Err(e) => { return Err(e) }
+                }
+            } else {
+                let fnid = self.arena.alloc_node_id()
+                let fpat = PatNode.make(fnid, PatKind.PatIdent, field_tok.text, field_tok.span)
+                subs.push(self.arena.alloc_pat(fpat))
+            }
+            self.skip_newlines()
+            if !self.eat(TokKind.Comma) {
+                break
+            }
+            self.skip_newlines()
+        }
+        let close = match self.expect(TokKind.RBrace, "`}`") {
+            Ok(t) => t
+            Err(e) => { return Err(e) }
+        }
+        let nid = self.arena.alloc_node_id()
+        var node = PatNode.make(nid, PatKind.PatRecord, name, start_sp.merge(close.span))
+        node.sub_pats = subs
+        node.incl = has_rest
+        Ok(self.arena.alloc_pat(node))
+    }
+}

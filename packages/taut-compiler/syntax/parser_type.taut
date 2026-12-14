@@ -1,0 +1,560 @@
+// packages/taut-compiler/syntax/parser_type.taut
+// Type expression parser, generic parameter lists, function parameters, and effect clauses.
+
+import std.text
+
+impl Parser {
+    /// Parses a single Taut 0.7 type expression (`Named[Args]`, `Mod.Ty`, `(T1, T2)`, `[T; N]`, `dyn Trait`, `fn(T) U / E`).
+    pub pure fn parse_type_expr(inout self) Result[TypeId, SyntaxError] {
+        let start_sp = self.peek().span
+        match self.enter_recursion(start_sp) {
+            Ok(_) => {}
+            Err(e) => { return Err(e) }
+        }
+        let res = self.parse_type_expr_inner()
+        self.exit_recursion()
+        res
+    }
+
+    pure fn parse_type_expr_inner(inout self) Result[TypeId, SyntaxError] {
+        let tok = self.peek()
+        // 1. Function type: `fn(T1, T2) [RetTy] [/ Effects]`
+        if tok.is_kind(TokKind.KwFn) {
+            discard self.bump()
+            match self.expect(TokKind.LParen, "`(`") {
+                Ok(_) => {}
+                Err(e) => { return Err(e) }
+            }
+            self.paren_depth = step_inc(self.paren_depth)
+            self.skip_newlines()
+            var param_tys List[TypeId] = []
+            while !self.at(TokKind.RParen) && !self.at_eof() {
+                // Allow optional `inout` modifier in fn type parameters
+                discard self.eat(TokKind.KwInout)
+                match self.parse_type_expr() {
+                    Ok(tid) => { param_tys.push(tid) }
+                    Err(e) => {
+                        self.paren_depth = step_dec(self.paren_depth)
+                        return Err(e)
+                    }
+                }
+                self.skip_newlines()
+                if !self.eat(TokKind.Comma) {
+                    break
+                }
+                self.skip_newlines()
+            }
+            let close = match self.expect(TokKind.RParen, "`)`") {
+                Ok(t) => t
+                Err(e) => {
+                    self.paren_depth = step_dec(self.paren_depth)
+                    return Err(e)
+                }
+            }
+            self.paren_depth = step_dec(self.paren_depth)
+            var end_sp = close.span
+            var ret_ty = TypeId.none()
+            if self.can_start_type() {
+                match self.parse_type_expr() {
+                    Ok(rt) => {
+                        ret_ty = rt
+                        end_sp = self.peek().span
+                    }
+                    Err(e) => { return Err(e) }
+                }
+            }
+            var effects List[Text] = []
+            if self.at(TokKind.Slash) {
+                match self.parse_effects() {
+                    Ok(effs) => { effects = effs }
+                    Err(e) => { return Err(e) }
+                }
+            }
+            let nid = self.arena.alloc_node_id()
+            var node = TypeNode.make(nid, TypeKind.TyFn, "fn", tok.span.merge(end_sp))
+            node.args = param_tys
+            node.ret_ty = ret_ty
+            node.effects = effects
+            return Ok(self.arena.alloc_type(node))
+        }
+
+        // 2. Fixed-size array type: `[ElemTy; N]`
+        if tok.is_kind(TokKind.LBracket) {
+            discard self.bump()
+            self.paren_depth = step_inc(self.paren_depth)
+            self.skip_newlines()
+            let elem_ty = match self.parse_type_expr() {
+                Ok(t) => t
+                Err(e) => {
+                    self.paren_depth = step_dec(self.paren_depth)
+                    return Err(e)
+                }
+            }
+            self.skip_newlines()
+            match self.expect(TokKind.Semi, "`;`") {
+                Ok(_) => {}
+                Err(e) => {
+                    self.paren_depth = step_dec(self.paren_depth)
+                    return Err(e)
+                }
+            }
+            self.skip_newlines()
+            let len_expr = match self.parse_expr() {
+                Ok(e) => e
+                Err(e) => {
+                    self.paren_depth = step_dec(self.paren_depth)
+                    return Err(e)
+                }
+            }
+            self.skip_newlines()
+            let close = match self.expect(TokKind.RBracket, "`]`") {
+                Ok(t) => t
+                Err(e) => {
+                    self.paren_depth = step_dec(self.paren_depth)
+                    return Err(e)
+                }
+            }
+            self.paren_depth = step_dec(self.paren_depth)
+            let nid = self.arena.alloc_node_id()
+            var node = TypeNode.make(nid, TypeKind.TyArray, "[]", tok.span.merge(close.span))
+            node.args = [elem_ty]
+            node.arr_len = len_expr
+            return Ok(self.arena.alloc_type(node))
+        }
+
+        // 3. Dynamic trait object type: `dyn Mod.Trait[Args]`
+        if tok.is_kind(TokKind.KwDyn) {
+            discard self.bump()
+            let inner = match self.parse_named_type(true, tok.span) {
+                Ok(t) => t
+                Err(e) => { return Err(e) }
+            }
+            return Ok(inner)
+        }
+
+        // 4. Tuple or Unit type: `()` or `(T1, T2, ...)`
+        if tok.is_kind(TokKind.LParen) {
+            discard self.bump()
+            self.paren_depth = step_inc(self.paren_depth)
+            self.skip_newlines()
+            var elems List[TypeId] = []
+            while !self.at(TokKind.RParen) && !self.at_eof() {
+                match self.parse_type_expr() {
+                    Ok(t) => { elems.push(t) }
+                    Err(e) => {
+                        self.paren_depth = step_dec(self.paren_depth)
+                        return Err(e)
+                    }
+                }
+                self.skip_newlines()
+                if !self.eat(TokKind.Comma) {
+                    break
+                }
+                self.skip_newlines()
+            }
+            let close = match self.expect(TokKind.RParen, "`)`") {
+                Ok(t) => t
+                Err(e) => {
+                    self.paren_depth = step_dec(self.paren_depth)
+                    return Err(e)
+                }
+            }
+            self.paren_depth = step_dec(self.paren_depth)
+            let nid = self.arena.alloc_node_id()
+            var node = TypeNode.make(nid, TypeKind.TyTuple, "()", tok.span.merge(close.span))
+            node.args = elems
+            return Ok(self.arena.alloc_type(node))
+        }
+
+        // 5. Named type (including qualified paths `a.b.Type`, `@v1` version tag, and `[TypeArgs]`)
+        self.parse_named_type(false, tok.span)
+    }
+
+    pure fn parse_named_type(inout self, is_dyn Bool, start_sp Span) Result[TypeId, SyntaxError] {
+        // Support `unquote_ident(...)` inside quote contexts as a type name
+        if self.at_ident("unquote_ident") && self.peek_offset(1).is_kind(TokKind.LParen) {
+            let uq = match self.parse_expr() {
+                Ok(e) => e
+                Err(e) => { return Err(e) }
+            }
+            let nid = self.arena.alloc_node_id()
+            var node = TypeNode.make(nid, TypeKind.TyNamed, "unquote_ident", start_sp)
+            node.arr_len = uq
+            return Ok(self.arena.alloc_type(node))
+        }
+        let first = match self.expect_ident() {
+            Ok(t) => t
+            Err(e) => { return Err(e) }
+        }
+        let b = text.TextBuilder.new()
+        b.push(first.text)
+        var end_sp = first.span
+        while self.eat(TokKind.Dot) {
+            match self.expect_word_segment() {
+                Ok(seg) => {
+                    b.push(".")
+                    b.push(seg.text)
+                    end_sp = seg.span
+                }
+                Err(e) => {
+                    discard b.finish()
+                    return Err(e)
+                }
+            }
+        }
+        // Optional version tag: `Record@v1`
+        if self.at(TokKind.At) {
+            let next_tok = self.peek_offset(1)
+            if next_tok.is_kind(TokKind.Ident) {
+                discard self.bump()
+                let ver = self.bump()
+                b.push("@")
+                b.push(ver.text)
+                end_sp = ver.span
+            }
+        }
+        let qname = b.finish()
+        var args List[TypeId] = []
+        if self.at(TokKind.LBracket) {
+            discard self.bump()
+            self.paren_depth = step_inc(self.paren_depth)
+            self.skip_newlines()
+            while !self.at(TokKind.RBracket) && !self.at_eof() {
+                // Support named generic arg `K = V`
+                if self.peek().is_kind(TokKind.Ident) && self.peek_ahead_non_nl(1).is_kind(TokKind.Eq) {
+                    discard self.bump()
+                    self.skip_newlines()
+                    discard self.bump()
+                    self.skip_newlines()
+                }
+                // Support const integer / negative integer generic args like `Tensor[Float32, 4, -1]`
+                if self.at(TokKind.IntLit) || (self.at(TokKind.Minus) && self.peek_offset(1).is_kind(TokKind.IntLit)) {
+                    var neg = false
+                    let num_sp = self.peek().span
+                    if self.eat(TokKind.Minus) {
+                        neg = true
+                    }
+                    let lit = self.bump()
+                    let val_txt = if neg { "-" ++ lit.text } else { lit.text }
+                    let cnid = self.arena.alloc_node_id()
+                    let cnode = TypeNode.make(cnid, TypeKind.TyNamed, val_txt, num_sp.merge(lit.span))
+                    args.push(self.arena.alloc_type(cnode))
+                } else if self.at(TokKind.DotDotDot) {
+                    // Variadic shape pack expansion `...Shape`
+                    let dtok = self.bump()
+                    let pack = match self.parse_type_expr() {
+                        Ok(t) => t
+                        Err(e) => {
+                            self.paren_depth = step_dec(self.paren_depth)
+                            return Err(e)
+                        }
+                    }
+                    let pnid = self.arena.alloc_node_id()
+                    var pnode = TypeNode.make(pnid, TypeKind.TyNamed, "...", dtok.span)
+                    pnode.args = [pack]
+                    args.push(self.arena.alloc_type(pnode))
+                } else {
+                    match self.parse_type_expr() {
+                        Ok(t) => { args.push(t) }
+                        Err(e) => {
+                            self.paren_depth = step_dec(self.paren_depth)
+                            return Err(e)
+                        }
+                    }
+                }
+                self.skip_newlines()
+                if !self.eat(TokKind.Comma) {
+                    break
+                }
+                self.skip_newlines()
+            }
+            let close = match self.expect(TokKind.RBracket, "`]`") {
+                Ok(t) => t
+                Err(e) => {
+                    self.paren_depth = step_dec(self.paren_depth)
+                    return Err(e)
+                }
+            }
+            self.paren_depth = step_dec(self.paren_depth)
+            end_sp = close.span
+        }
+        let nid = self.arena.alloc_node_id()
+        let kind = if is_dyn { TypeKind.TyDyn } else { TypeKind.TyNamed }
+        var node = TypeNode.make(nid, kind, qname, start_sp.merge(end_sp))
+        node.args = args
+        Ok(self.arena.alloc_type(node))
+    }
+
+    pub pure fn can_start_type(self) Bool {
+        let t = self.peek()
+        if t.is_kind(TokKind.KwFn) || t.is_kind(TokKind.LBracket) || t.is_kind(TokKind.KwDyn)
+            || t.is_kind(TokKind.LParen) {
+            return true
+        }
+        if t.is_kind(TokKind.Ident) {
+            let w = t.text
+            if w == "requires" || w == "ensures" || w == "decreases" || w == "invariant" || w == "by" || w == "for" {
+                return false
+            }
+            return true
+        }
+        false
+    }
+
+    /// Parses generic type parameter declarations `[T Bound1 + Bound2, ...Shape Int, effect E, D = Float32]`.
+    pub pure fn parse_type_params(inout self) Result[List[Text], SyntaxError] {
+        var out List[Text] = []
+        if !self.eat(TokKind.LBracket) {
+            return Ok(out)
+        }
+        self.paren_depth = step_inc(self.paren_depth)
+        self.skip_newlines()
+        while !self.at(TokKind.RBracket) && !self.at_eof() {
+            // Optional prefix: `...`, `effect`, `const`, `comptime`
+            discard self.eat(TokKind.DotDotDot)
+            discard self.eat_ident("effect")
+            discard self.eat(TokKind.KwConst)
+            discard self.eat(TokKind.KwComptime)
+            let name_tok = match self.expect_ident() {
+                Ok(t) => t
+                Err(e) => {
+                    self.paren_depth = step_dec(self.paren_depth)
+                    return Err(e)
+                }
+            }
+            out.push(name_tok.text)
+            // Optional `: Bound` or space-separated `Bound1 + Bound2`
+            discard self.eat(TokKind.Colon)
+            if self.can_start_type() {
+                match self.parse_type_expr() {
+                    Ok(_) => {}
+                    Err(e) => {
+                        self.paren_depth = step_dec(self.paren_depth)
+                        return Err(e)
+                    }
+                }
+                while self.eat(TokKind.Plus) {
+                    self.skip_newlines()
+                    match self.parse_type_expr() {
+                        Ok(_) => {}
+                        Err(e) => {
+                            self.paren_depth = step_dec(self.paren_depth)
+                            return Err(e)
+                        }
+                    }
+                }
+            }
+            // Optional default: `= Type` or `= 4`
+            if self.eat(TokKind.Eq) {
+                self.skip_newlines()
+                if self.at(TokKind.IntLit) || self.at(TokKind.Minus) {
+                    discard self.eat(TokKind.Minus)
+                    discard self.bump()
+                } else {
+                    match self.parse_type_expr() {
+                        Ok(_) => {}
+                        Err(e) => {
+                            self.paren_depth = step_dec(self.paren_depth)
+                            return Err(e)
+                        }
+                    }
+                }
+            }
+            self.skip_newlines()
+            if !self.eat(TokKind.Comma) {
+                break
+            }
+            self.skip_newlines()
+        }
+        match self.expect(TokKind.RBracket, "`]`") {
+            Ok(_) => {}
+            Err(e) => {
+                self.paren_depth = step_dec(self.paren_depth)
+                return Err(e)
+            }
+        }
+        self.paren_depth = step_dec(self.paren_depth)
+        Ok(out)
+    }
+
+    /// Parses function parameter list `( [inout] self, name Type [= def], ...rest Type )`.
+    pub pure fn parse_params(inout self) Result[List[ParamNode], SyntaxError] {
+        var params List[ParamNode] = []
+        match self.expect(TokKind.LParen, "`(`") {
+            Ok(_) => {}
+            Err(e) => { return Err(e) }
+        }
+        self.paren_depth = step_inc(self.paren_depth)
+        self.skip_newlines()
+        while !self.at(TokKind.RParen) && !self.at_eof() {
+            let start_sp = self.peek().span
+            // C variadic marker `...` in `extern "C" fn`
+            if self.at(TokKind.DotDotDot)
+                && (self.peek_ahead_non_nl(1).is_kind(TokKind.RParen) || self.peek_ahead_non_nl(1).is_kind(TokKind.Comma)) {
+                let d = self.bump()
+                params.push(ParamNode {
+                        name = "..."
+                        ty = TypeId.none()
+                        is_inout = false
+                        is_var = true
+                        has_def = false
+                        def_expr = ExprId.none()
+                        span = d.span
+                })
+                self.skip_newlines()
+                discard self.eat(TokKind.Comma)
+                self.skip_newlines()
+                continue
+            }
+            // Optional parameter attributes
+            if self.at(TokKind.At) {
+                match self.parse_attrs() {
+                    Ok(_) => {}
+                    Err(e) => {
+                        self.paren_depth = step_dec(self.paren_depth)
+                        return Err(e)
+                    }
+                }
+            }
+            let is_variadic = self.eat(TokKind.DotDotDot)
+            discard self.eat(TokKind.KwComptime)
+            let is_inout = self.eat(TokKind.KwInout)
+            discard self.eat_ident("ghost")
+            let name_tok = match self.expect_ident() {
+                Ok(t) => t
+                Err(e) => {
+                    self.paren_depth = step_dec(self.paren_depth)
+                    return Err(e)
+                }
+            }
+            var ty = TypeId.none()
+            var end_sp = name_tok.span
+            if name_tok.text == "self"
+                && (self.at(TokKind.Comma) || self.at(TokKind.RParen) || self.at(TokKind.Newline)) {
+                // Bare `self` or `inout self` receiver
+            } else {
+                discard self.eat(TokKind.Colon)
+                match self.parse_type_expr() {
+                    Ok(t) => {
+                        ty = t
+                        end_sp = self.peek().span
+                    }
+                    Err(e) => {
+                        self.paren_depth = step_dec(self.paren_depth)
+                        return Err(e)
+                    }
+                }
+                // Optional inline `where pred` refinement on param
+                if self.eat(TokKind.KwWhere) {
+                    let prev_nsl = self.no_struct_lit
+                    self.no_struct_lit = true
+                    let pred_res = self.parse_expr()
+                    self.no_struct_lit = prev_nsl
+                    match pred_res {
+                        Ok(_) => {}
+                        Err(e) => {
+                            self.paren_depth = step_dec(self.paren_depth)
+                            return Err(e)
+                        }
+                    }
+                }
+            }
+            var has_def = false
+            var def_expr = ExprId.none()
+            if self.eat(TokKind.Eq) {
+                self.skip_newlines()
+                has_def = true
+                match self.parse_expr() {
+                    Ok(e) => { def_expr = e }
+                    Err(e) => {
+                        self.paren_depth = step_dec(self.paren_depth)
+                        return Err(e)
+                    }
+                }
+            }
+            params.push(ParamNode {
+                    name = name_tok.text
+                    ty = ty
+                    is_inout = is_inout
+                    is_var = is_variadic
+                    has_def = has_def
+                    def_expr = def_expr
+                    span = start_sp.merge(end_sp)
+            })
+            self.skip_newlines()
+            if !self.eat(TokKind.Comma) {
+                break
+            }
+            self.skip_newlines()
+        }
+        match self.expect(TokKind.RParen, "`)`") {
+            Ok(_) => {}
+            Err(e) => {
+                self.paren_depth = step_dec(self.paren_depth)
+                return Err(e)
+            }
+        }
+        self.paren_depth = step_dec(self.paren_depth)
+        Ok(params)
+    }
+
+    /// Parses effect row `/ E1 + io[Fs, Net]`.
+    pub pure fn parse_effects(inout self) Result[List[Text], SyntaxError] {
+        var effs List[Text] = []
+        if !self.eat(TokKind.Slash) {
+            return Ok(effs)
+        }
+        while !self.at_eof() {
+            let eff_tok = match self.expect_ident() {
+                Ok(t) => t
+                Err(e) => { return Err(e) }
+            }
+            let b = text.TextBuilder.new()
+            b.push(eff_tok.text)
+            while self.eat(TokKind.Dot) {
+                match self.expect_ident() {
+                    Ok(seg) => {
+                        b.push(".")
+                        b.push(seg.text)
+                    }
+                    Err(e) => {
+                        discard b.finish()
+                        return Err(e)
+                    }
+                }
+            }
+            if self.eat(TokKind.LBracket) {
+                b.push("[")
+                var first = true
+                while !self.at(TokKind.RBracket) && !self.at_eof() {
+                    if !first {
+                        b.push(", ")
+                    }
+                    first = false
+                    match self.expect_ident() {
+                        Ok(cap) => { b.push(cap.text) }
+                        Err(e) => {
+                            discard b.finish()
+                            return Err(e)
+                        }
+                    }
+                    if !self.eat(TokKind.Comma) {
+                        break
+                    }
+                }
+                match self.expect(TokKind.RBracket, "`]`") {
+                    Ok(_) => { b.push("]") }
+                    Err(e) => {
+                        discard b.finish()
+                        return Err(e)
+                    }
+                }
+            }
+            effs.push(b.finish())
+            if !self.eat(TokKind.Plus) {
+                break
+            }
+        }
+        Ok(effs)
+    }
+}
