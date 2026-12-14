@@ -46,6 +46,87 @@ fn sanitize_wasm_sym(name: &str) -> String {
         .collect()
 }
 
+/// Scans emitted LLVM IR for object tags actually allocated anywhere outside
+/// `@__taut_init_drops` and strips `taut_rc_register_drop` entries whose tags
+/// are never constructed in reachable IR. Combined with `-Wl,--gc-sections`
+/// (without `-Wl,--export-dynamic`), this lets `wasm-ld` dead-strip unreachable
+/// `Drop` glue (e.g. `std.os.fs.File::drop` pulled in transitively by an
+/// imported package's CLI entrypoint) along with its unused host `env` imports.
+fn prune_dead_wasm_drop_registrations(ir: &str) -> String {
+    let Some(def_start) = [
+        "define internal void @__taut_init_drops()",
+        "define hidden void @__taut_init_drops()",
+        "define void @__taut_init_drops()",
+    ]
+    .iter()
+    .filter_map(|needle| ir.find(needle))
+    .min() else {
+        return ir.to_string();
+    };
+    let Some(body_rel_end) = ir[def_start..].find("\n}\n") else {
+        return ir.to_string();
+    };
+    let fn_end = def_start + body_rel_end + 3;
+    let init_fn = &ir[def_start..fn_end];
+
+    let mut live_tags = std::collections::HashSet::<i64>::new();
+    let collect_tags_in = |slice: &str, out: &mut std::collections::HashSet<i64>| {
+        for needle in [
+            "@taut_rc_alloc(i64 ",
+            "@taut_rc_alloc_overflow(i64 ",
+            "@__tn_unit_enum_",
+        ] {
+            let mut rest = slice;
+            while let Some(pos) = rest.find(needle) {
+                rest = &rest[pos + needle.len()..];
+                let num_len = rest
+                    .bytes()
+                    .take_while(|b| b.is_ascii_digit() || *b == b'-')
+                    .count();
+                if num_len > 0 {
+                    if let Ok(tag) = rest[..num_len].parse::<i64>() {
+                        out.insert(tag);
+                    }
+                }
+            }
+        }
+    };
+    collect_tags_in(&ir[..def_start], &mut live_tags);
+    collect_tags_in(&ir[fn_end..], &mut live_tags);
+
+    let lines: Vec<&str> = init_fn.lines().collect();
+    let mut kept = Vec::with_capacity(lines.len());
+    let mut i = 0;
+    while i < lines.len() {
+        if i + 1 < lines.len()
+            && lines[i].contains("= ptrtoint ptr @taut_fn_")
+            && lines[i + 1].contains("call void @taut_rc_register_drop(i64 ")
+        {
+            let reg_line = lines[i + 1];
+            let keep = reg_line
+                .split("call void @taut_rc_register_drop(i64 ")
+                .nth(1)
+                .and_then(|s| s.split(',').next())
+                .and_then(|s| s.trim().parse::<i64>().ok())
+                .map_or(true, |tag| live_tags.contains(&tag));
+            if keep {
+                kept.push(lines[i]);
+                kept.push(lines[i + 1]);
+            }
+            i += 2;
+        } else {
+            kept.push(lines[i]);
+            i += 1;
+        }
+    }
+    let mut out = String::with_capacity(ir.len());
+    out.push_str(&ir[..def_start]);
+    out.push_str(&kept.join("\n"));
+    out.push('\n');
+    out.push_str(&ir[fn_end..]);
+    out
+}
+
 /// Resolves a `clang` executable that supports WebAssembly (`wasm32`/`wasm64`) targets.
 /// On macOS, Apple's `/usr/bin/clang` lacks WebAssembly backends, so prefer Homebrew LLVM
 /// when installed before falling back to `clang` on `PATH`.
@@ -116,9 +197,18 @@ pub fn compile_program_to_wasm32_llvm(
             .replace("call i32 @memcmp(ptr %ba, ptr %bb, i64 %la)", "call i32 @taut_memcmp_i64(ptr %ba, ptr %bb, i64 %la)");
     }
 
+    // Prune `Drop` registrations for types never allocated in reachable Wasm IR
+    // so `wasm-ld --gc-sections` drops dead `Drop` glue and any host `env` imports it references.
+    ir = prune_dead_wasm_drop_registrations(&ir);
+
     // Collect exported `pub fn`s from the root package (and `main` / explicit `@ffi.export`)
     // so imported stdlib helpers stay internal and can be dead-stripped by `wasm-ld --gc-sections`.
     let root_pkg = program.file_packages.get(1).copied();
+    let drop_hook_fns: std::collections::HashSet<&str> = prepared
+        .drop_impls
+        .iter()
+        .map(|d| d.fn_name.as_str())
+        .collect();
     let mut seen_exports = std::collections::HashSet::<String>::new();
     let mut exports_c = String::new();
     for item in &prepared.program.items {
@@ -128,7 +218,8 @@ pub fn compile_program_to_wasm32_llvm(
                 Some(rp) => program.file_packages.get(f.span.file_id as usize).copied().unwrap_or(rp) == rp,
                 None => true,
             };
-            if ((f.is_pub && in_root_pkg) || has_ffi_export || f.name == "main")
+            let is_drop_hook = drop_hook_fns.contains(f.name.as_str()) && !has_ffi_export;
+            if ((f.is_pub && in_root_pkg && !is_drop_hook) || has_ffi_export || f.name == "main")
                 && !f.is_ghost
                 && !f.is_async
                 && !f.is_test
@@ -143,12 +234,16 @@ pub fn compile_program_to_wasm32_llvm(
                     .and_then(|a| {
                         taut_syntax::ast_helpers::expr_as_str_lit(&a.value).map(str::to_string)
                     })
+                    .filter(|s| !s.trim().is_empty())
                     .unwrap_or_else(|| f.name.clone());
                 if !seen_exports.insert(export_name.clone()) {
                     continue;
                 }
                 let internal_sig = format!("define internal i64 @taut_fn_{}(", sym);
                 let external_sig = format!("define i64 @taut_fn_{}(", sym);
+                if !ir.contains(&internal_sig) && !ir.contains(&external_sig) {
+                    continue;
+                }
                 ir = ir.replace(&internal_sig, &external_sig);
                 let c_params: Vec<String> = (0..f.params.len())
                     .map(|i| format!("int64_t a{}", i))
@@ -271,6 +366,12 @@ pub fn compile_program_to_wasm32_llvm(
             }
         }
     }
+    // DEF-142: Do NOT pass `-Wl,--export-dynamic` here. Every intended Wasm32 export is
+    // already explicitly marked with `__attribute__((export_name(...)))` in `exports.c`
+    // and `taut_wasm32_rt.c` (plus default exported `memory`). Omitting `--export-dynamic`
+    // prevents `wasm-ld` from re-exporting `@ffi.export` LLVM C-ABI wrappers alongside
+    // `exports.c` (which produced duplicate Wasm export names rejected by `wasm-tools validate`
+    // and V8) and allows `-Wl,--gc-sections` to strip unused C-ABI wrappers and dead `Drop` glue.
     clang
         .arg(format!("--target={}", wasm_triple))
         .arg(&opt_flag)
@@ -278,7 +379,6 @@ pub fn compile_program_to_wasm32_llvm(
         .arg("-fno-math-errno")
         .arg("-nostdlib")
         .arg("-Wl,--no-entry")
-        .arg("-Wl,--export-dynamic")
         .arg("-Wl,--allow-undefined")
         .arg("-Wl,--gc-sections")
         .arg("-Wno-override-module")
@@ -1133,5 +1233,272 @@ console.log(JSON.stringify({{
         let mjs = fs::read_to_string(out_d.join("wasm_test.mjs")).unwrap();
         let _ = fs::remove_dir_all(&run_dir);
         mjs
+    }
+
+    /// Minimal spec-compliant Wasm binary reader for Export (id=7) and Import (id=2) sections.
+    fn parse_wasm_imports_and_exports(bytes: &[u8]) -> (Vec<(String, String)>, Vec<String>) {
+        fn read_uleb(b: &[u8], pos: &mut usize) -> u32 {
+            let mut res: u32 = 0;
+            let mut shift = 0;
+            loop {
+                let byte = b[*pos];
+                *pos += 1;
+                res |= ((byte & 0x7f) as u32) << shift;
+                if byte & 0x80 == 0 {
+                    return res;
+                }
+                shift += 7;
+            }
+        }
+        fn read_str(b: &[u8], pos: &mut usize) -> String {
+            let len = read_uleb(b, pos) as usize;
+            let s = String::from_utf8_lossy(&b[*pos..*pos + len]).to_string();
+            *pos += len;
+            s
+        }
+        assert!(bytes.len() >= 8 && &bytes[..4] == b"\0asm", "invalid wasm header");
+        let mut imports = Vec::new();
+        let mut exports = Vec::new();
+        let mut pos = 8;
+        while pos < bytes.len() {
+            let sec_id = bytes[pos];
+            pos += 1;
+            let sec_len = read_uleb(bytes, &mut pos) as usize;
+            let sec_end = pos + sec_len;
+            if sec_id == 2 {
+                let mut p = pos;
+                let count = read_uleb(bytes, &mut p);
+                for _ in 0..count {
+                    let m = read_str(bytes, &mut p);
+                    let f = read_str(bytes, &mut p);
+                    let kind = bytes[p];
+                    p += 1;
+                    match kind {
+                        0x00 => { let _ = read_uleb(bytes, &mut p); }
+                        0x01 => {
+                            p += 1;
+                            let flags = bytes[p];
+                            p += 1;
+                            let _ = read_uleb(bytes, &mut p);
+                            if flags & 1 != 0 { let _ = read_uleb(bytes, &mut p); }
+                        }
+                        0x02 => {
+                            let flags = bytes[p];
+                            p += 1;
+                            let _ = read_uleb(bytes, &mut p);
+                            if flags & 1 != 0 { let _ = read_uleb(bytes, &mut p); }
+                        }
+                        0x03 => { p += 2; }
+                        0x04 => { p += 1; let _ = read_uleb(bytes, &mut p); }
+                        _ => break,
+                    }
+                    imports.push((m, f));
+                }
+            } else if sec_id == 7 {
+                let mut p = pos;
+                let count = read_uleb(bytes, &mut p);
+                for _ in 0..count {
+                    let name = read_str(bytes, &mut p);
+                    let _kind = bytes[p];
+                    p += 1;
+                    let _idx = read_uleb(bytes, &mut p);
+                    exports.push(name);
+                }
+            }
+            pos = sec_end;
+        }
+        (imports, exports)
+    }
+
+    #[test]
+    fn prune_dead_wasm_drop_registrations_keeps_only_allocated_tags() {
+        let ir = "\
+define internal i64 @taut_fn_main() {\n\
+entry:\n\
+  call void @__taut_init_drops()\n\
+  %mv_0 = call i64 @taut_rc_alloc(i64 101, i64 1)\n\
+  ret i64 0\n\
+}\n\
+define internal void @__taut_init_drops() {\n\
+entry:\n\
+  %dp0 = ptrtoint ptr @taut_fn___m__Live__drop to i64\n\
+  call void @taut_rc_register_drop(i64 101, i64 %dp0, i64 1)\n\
+  %dp1 = ptrtoint ptr @taut_fn___m__DeadFile__drop to i64\n\
+  call void @taut_rc_register_drop(i64 102, i64 %dp1, i64 1)\n\
+  ret void\n\
+}\n";
+        let pruned = prune_dead_wasm_drop_registrations(ir);
+        assert!(pruned.contains("@taut_fn___m__Live__drop"), "live Drop must be kept:\n{}", pruned);
+        assert!(pruned.contains("taut_rc_register_drop(i64 101,"), "live tag 101 must be kept:\n{}", pruned);
+        assert!(!pruned.contains("@taut_fn___m__DeadFile__drop"), "dead Drop must be pruned:\n{}", pruned);
+        assert!(!pruned.contains("taut_rc_register_drop(i64 102,"), "dead tag 102 must be pruned:\n{}", pruned);
+    }
+
+    #[test]
+    fn def142_ffi_export_no_duplicate_exports_and_dead_drop_pruned_in_v8() {
+        if !has_llvm_wasm32_toolchain() {
+            return;
+        }
+        let src = r#"
+import std.ffi
+
+trait Drop {
+    fn drop(inout self)
+}
+
+extern "C" fn nonexistent_wasm_host_close(fd Int) Int
+
+pub record UnusedHostHandle {
+    fd Int
+}
+
+impl Drop for UnusedHostHandle {
+    pub fn drop(inout self) {
+        discard unsafe { nonexistent_wasm_host_close(self.fd) }
+    }
+}
+
+pub record LiveGuard {
+    id Int
+}
+
+impl Drop for LiveGuard {
+    pub fn drop(inout self) {
+        print("dropped:" ++ self.id.to_text())
+    }
+}
+
+@ffi.export
+pub pure fn add_export(a Int, b Int) Int {
+    a + b
+}
+
+@ffi.export("custom_mul")
+pub pure fn mul_inner(a Int, b Int) Int {
+    a * b
+}
+
+@ffi.export
+pub pure fn greet_export(name Text) Text {
+    "hi:" ++ name
+}
+
+pub fn run_live_drop() Int {
+    let g = LiveGuard { id = 77 }
+    g.id
+}
+
+pub fn main() Int {
+    add_export(20, 22) + mul_inner(2, 3) + run_live_drop()
+}
+"#;
+        let prog = taut_syntax::parse(src).expect("parse");
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+
+        let out_wasm = std::env::temp_dir().join(format!(
+            "taut_def142_wasm32_{}.wasm",
+            std::process::id()
+        ));
+        let mut opts = BuildOptions::default();
+        opts.opt_level = "O2".into();
+        opts.apply_verified_mir(&rep.mir);
+        let art = compile_program_to_wasm32_llvm(&prog, &out_wasm, &opts).expect("compile wasm32");
+        assert!(art.binary_bytes > 100);
+
+        let bytes = fs::read(&out_wasm).expect("read wasm");
+        let (imports, exports) = parse_wasm_imports_and_exports(&bytes);
+
+        // 1. DEF-142: Strictly zero duplicate export names!
+        let mut unique = std::collections::HashSet::new();
+        for name in &exports {
+            assert!(
+                unique.insert(name.clone()),
+                "DEF-142 regression: duplicate Wasm32 export `{}` in {:?}",
+                name,
+                exports
+            );
+        }
+        assert!(exports.iter().any(|e| e == "add_export"), "missing add_export: {:?}", exports);
+        assert!(exports.iter().any(|e| e == "custom_mul"), "missing custom_mul: {:?}", exports);
+        assert!(!exports.iter().any(|e| e == "mul_inner"), "custom @ffi.export must not double-export raw name: {:?}", exports);
+        assert!(exports.iter().any(|e| e == "greet_export"), "missing greet_export: {:?}", exports);
+        assert!(!exports.iter().any(|e| e.starts_with("taut_fn_")), "internal taut_fn_* should not leak into exports: {:?}", exports);
+
+        // 2. Dead `UnusedHostHandle::drop` and its `nonexistent_wasm_host_close` import must be pruned!
+        assert!(
+            imports.is_empty(),
+            "dead Drop host `env` imports should be stripped by --gc-sections, found: {:?}",
+            imports
+        );
+
+        // 3. Validate with `wasm-tools validate` if installed on the host.
+        if Command::new("wasm-tools")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            let val = Command::new("wasm-tools")
+                .args(["validate", out_wasm.to_str().unwrap()])
+                .output()
+                .expect("run wasm-tools validate");
+            assert!(
+                val.status.success(),
+                "wasm-tools validate failed:\n{}",
+                String::from_utf8_lossy(&val.stderr)
+            );
+        }
+
+        // 4. Execute live in Node.js V8 with empty `{}` imports and assert `live_objects == 0`!
+        if Command::new("node")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            let js = format!(
+                r#"
+const fs = require('fs');
+const bytes = fs.readFileSync({:?});
+(async () => {{
+  const {{ instance }} = await WebAssembly.instantiate(bytes, {{}});
+  const ex = instance.exports;
+  const sum = Number(ex.add_export(20n, 22n));
+  const prod = Number(ex.custom_mul(6n, 7n));
+  const m = Number(ex.main());
+  const outPtr = ex.taut_wasm_stdout_ptr();
+  const outLen = ex.taut_wasm_stdout_len();
+  const droppedLog = Buffer.from(ex.memory.buffer, outPtr, outLen).toString('utf8');
+  const msg = Buffer.from('wasm', 'utf8');
+  const ptr = ex.taut_wasm_alloc_bytes(msg.length);
+  new Uint8Array(ex.memory.buffer, ptr, msg.length).set(msg);
+  const hIn = ex.taut_wasm_text_from_mem(ptr, msg.length);
+  const hOut = ex.greet_export(hIn);
+  const gp = ex.taut_wasm_text_ptr(hOut);
+  const gl = ex.taut_wasm_text_len(hOut);
+  const greeted = Buffer.from(ex.memory.buffer, gp, gl).toString('utf8');
+  ex.taut_wasm_rc_dec(hIn);
+  ex.taut_wasm_rc_dec(hOut);
+  const live = Number(ex.taut_wasm_live_objects());
+  console.log(JSON.stringify({{ sum, prod, m, droppedLog, greeted, live }}));
+}})();
+"#,
+                out_wasm.to_string_lossy()
+            );
+            let run = Command::new("node").args(["-e", &js]).output().unwrap();
+            let stdout = String::from_utf8_lossy(&run.stdout);
+            assert!(
+                run.status.success()
+                    && stdout.contains("\"sum\":42")
+                    && stdout.contains("\"prod\":42")
+                    && stdout.contains("\"m\":125")
+                    && stdout.contains("dropped:77")
+                    && stdout.contains("\"greeted\":\"hi:wasm\"")
+                    && stdout.contains("\"live\":0"),
+                "DEF-142 V8 execution failed: stdout={} stderr={}",
+                stdout,
+                String::from_utf8_lossy(&run.stderr)
+            );
+        }
+        let _ = fs::remove_file(&out_wasm);
     }
 }
