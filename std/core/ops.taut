@@ -862,11 +862,28 @@ impl PartialOrd for {ty} {{
             }
             if info.kind == "Enum" {
                 let h = buf_new()
+                if info.is_unit_enum {
+                    // DEF-112: O(N) qualified discriminant match prevents unqualified variant
+                    // collisions (`Ok`/`Err`/`Some`/`None`/`NotFound` on `@ffi.repr` unit enums)
+                    // and avoids O(N^2) nested matches.
+                    discard buf_push_str(h, f"{hdr} {{\n    pub pure fn eq(self, other {sty}) Bool {{\n        let __a = match self {{\n")
+                    for vi in 0..len(info.variant_infos) {
+                        let v = info.variant_infos[vi]
+                        discard buf_push_str(h, f"            {info.name}.{v.name} => {v.index}\n")
+                    }
+                    discard buf_push_str(h, "        }\n        let __b = match other {\n")
+                    for vi in 0..len(info.variant_infos) {
+                        let v = info.variant_infos[vi]
+                        discard buf_push_str(h, f"            {info.name}.{v.name} => {v.index}\n")
+                    }
+                    discard buf_push_str(h, "        }\n        __a == __b\n    }\n}\n")
+                    return buf_finish(h)
+                }
                 discard buf_push_str(h, f"{hdr} {{\n    pub pure fn eq(self, other {sty}) Bool {{\n        match self {{\n")
                 for vi in 0..len(info.variant_infos) {
                     let v = info.variant_infos[vi]
                     if v.payload_count == 0 {
-                        discard buf_push_str(h, f"            {v.name} => match other {{ {v.name} => true _ => false }}\n")
+                        discard buf_push_str(h, f"            {info.name}.{v.name} => match other {{ {info.name}.{v.name} => true _ => false }}\n")
                     } else {
                         let ap = buf_new()
                         let bp = buf_new()
@@ -886,7 +903,7 @@ impl PartialOrd for {ty} {{
                         let a_pats = buf_finish(ap)
                         let b_pats = buf_finish(bp)
                         let cmp = buf_finish(cp)
-                        discard buf_push_str(h, f"            {v.name}({a_pats}) => match other {{ {v.name}({b_pats}) => {cmp} _ => false }}\n")
+                        discard buf_push_str(h, f"            {info.name}.{v.name}({a_pats}) => match other {{ {info.name}.{v.name}({b_pats}) => {cmp} _ => false }}\n")
                     }
                 }
                 discard buf_push_str(h, "        }\n    }\n}\n")
@@ -910,11 +927,11 @@ impl PartialOrd for {ty} {{
             }
             if info.kind == "Enum" {
                 let h = buf_new()
-                discard buf_push_str(h, f"{hdr} {{\n    pub pure fn hash(self) NonNegative {{\n        match self {{\n")
+                discard buf_push_str(h, f"{hdr} {{\n    pub pure fn hash(self) NonNegative {{\n        let __raw = match self {{\n")
                 for vi in 0..len(info.variant_infos) {
                     let v = info.variant_infos[vi]
                     if v.payload_count == 0 {
-                        discard buf_push_str(h, f"            {v.name} => {{ var __h = wrapping_mul(2166136261 ^ {v.index}, 16777619); __h & 9223372036854775807 }}\n")
+                        discard buf_push_str(h, f"            {info.name}.{v.name} => wrapping_mul(2166136261 ^ {v.index}, 16777619)\n")
                     } else {
                         let pt = buf_new()
                         let mx = buf_new()
@@ -927,10 +944,10 @@ impl PartialOrd for {ty} {{
                         }
                         let pats = buf_finish(pt)
                         let mix = buf_finish(mx)
-                        discard buf_push_str(h, f"            {v.name}({pats}) => {{ {mix}__h & 9223372036854775807 }}\n")
+                        discard buf_push_str(h, f"            {info.name}.{v.name}({pats}) => {{ {mix}__h }}\n")
                     }
                 }
-                discard buf_push_str(h, "        }\n    }\n}\n")
+                discard buf_push_str(h, "        }\n        __raw & 9223372036854775807\n    }\n}\n")
                 return buf_finish(h)
             }
             ""
@@ -962,7 +979,7 @@ impl PartialOrd for {ty} {{
                 for vi in 0..len(info.variant_infos) {
                     let v = info.variant_infos[vi]
                     if v.payload_count == 0 {
-                        discard buf_push_str(h, f"            {v.name} => \"{v.name}\"\n")
+                        discard buf_push_str(h, f"            {info.name}.{v.name} => \"{v.name}\"\n")
                     } else {
                         let pt = buf_new()
                         let ob = buf_new()
@@ -980,7 +997,7 @@ impl PartialOrd for {ty} {{
                         discard buf_push_str(ob, " ++ \")\"")
                         let pats = buf_finish(pt)
                         let out = buf_finish(ob)
-                        discard buf_push_str(h, f"            {v.name}({pats}) => {out}\n")
+                        discard buf_push_str(h, f"            {info.name}.{v.name}({pats}) => {out}\n")
                     }
                 }
                 discard buf_push_str(h, "        }\n    }\n}\n")

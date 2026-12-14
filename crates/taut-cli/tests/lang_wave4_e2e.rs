@@ -592,3 +592,218 @@ pub pure fn hi16_wrap(v Int) Int
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn def111_external_dep_verify_pins_do_not_false_positive_in_consumer_binary() {
+    let tmp = std::env::temp_dir().join(format!("taut_def111_ext_pins_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let ext_dir = tmp.join("ext_kit");
+    let app_dir = tmp.join("app");
+    fs::create_dir_all(ext_dir.join("pins")).unwrap();
+    fs::create_dir_all(app_dir.join("cmd")).unwrap();
+    fs::create_dir_all(app_dir.join("local_core")).unwrap();
+
+    fs::write(
+        ext_dir.join("taut.toml"),
+        "[package]\nname = \"ext_kit\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        ext_dir.join("pins/pins.taut"),
+        r#"import std.verify
+
+@verify.pin("proofs/Ext.lean#used_thm")
+pub pure fn ext_used(x Int) Int
+    requires x < 100
+    ensures result > x
+{
+    x + 1
+}
+
+@verify.pin("proofs/Ext.lean#unused_thm")
+pub pure fn ext_unused_pin(x Int) Int
+    requires x < 100
+    ensures result > x
+{
+    x + 2
+}
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        app_dir.join("taut.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\next_kit = { path = \"../ext_kit\" }\n",
+    )
+    .unwrap();
+    fs::write(
+        app_dir.join("cmd/main.taut"),
+        r#"import ext_kit.pins
+
+pub fn main() Int {
+    let v = pins.ext_used(10)
+    if v == 11 { 0 } else { 1 }
+}
+"#,
+    )
+    .unwrap();
+
+    // 1. Consumer binary importing `ext_kit` MUST PASS without E0762 on `ext_unused_pin`.
+    let ok_out = run_taut(&["check", app_dir.join("cmd/main.taut").to_str().unwrap()]);
+    assert!(
+        ok_out.status.success(),
+        "DEF-111: consumer binary importing external verified lib must NOT fail E0762:\n{}",
+        combined_out(&ok_out)
+    );
+
+    // 2. Adding a dead `@verify.pin` inside the consumer's OWN subpackage MUST still fail E0762.
+    fs::write(
+        app_dir.join("local_core/core.taut"),
+        r#"import std.verify
+
+@verify.pin("proofs/App.lean#used_local")
+pub pure fn local_used(x Int) Int { x + 1 }
+
+@verify.pin("proofs/App.lean#dead_local")
+pub pure fn local_dead_pin(x Int) Int { x + 2 }
+"#,
+    )
+    .unwrap();
+    fs::write(
+        app_dir.join("cmd/main.taut"),
+        r#"import ext_kit.pins
+import app.local_core
+
+pub fn main() Int {
+    let a = pins.ext_used(10)
+    let b = local_core.local_used(20)
+    if a + b == 32 { 0 } else { 1 }
+}
+"#,
+    )
+    .unwrap();
+
+    let bad_out = run_taut(&["check", app_dir.join("cmd/main.taut").to_str().unwrap()]);
+    let bad_txt = combined_out(&bad_out);
+    assert!(
+        !bad_out.status.success()
+            && bad_txt.contains("E0762")
+            && bad_txt.contains("local_dead_pin")
+            && !bad_txt.contains("ext_unused_pin"),
+        "DEF-111: root dead pin MUST fail E0762 while external dep pin MUST NOT:\n{}",
+        bad_txt
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn def112_ffi_repr_unit_enum_derive_eq_hash_display_four_backends() {
+    let tmp = std::env::temp_dir().join(format!("taut_def112_enum_eq_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let src_file = tmp.join("repr_enum_eq.taut");
+    fs::write(
+        &src_file,
+        r#"import std.core
+import std.ffi
+import std.os.fs
+import std.os.io
+
+@ffi.repr(UInt8)
+@derive(Eq, Hash, Display, FromRepr, Name)
+pub enum LibKovaStatus {
+    Ok           = 0
+    Err          = 1
+    NotFound     = 2
+    InvalidInput = 3
+}
+
+@ffi.repr(UInt8)
+@derive(Eq, Hash, Display)
+pub enum AltStatus {
+    Ok       = 10
+    NotFound = 20
+}
+
+fn manual_unqual_match(s LibKovaStatus) Int {
+    match s {
+        Ok => 100
+        Err => 200
+        NotFound => 300
+        InvalidInput => 400
+    }
+}
+
+pub fn main() Int {
+    let a = LibKovaStatus.Ok
+    let b = LibKovaStatus.Err
+    let c = LibKovaStatus.NotFound
+    let d = LibKovaStatus.InvalidInput
+    let alt_ok = AltStatus.Ok
+    let alt_nf = AltStatus.NotFound
+
+    let eq_ok = (a == LibKovaStatus.Ok)
+        && (b == LibKovaStatus.Err)
+        && (c == LibKovaStatus.NotFound)
+        && (d == LibKovaStatus.InvalidInput)
+        && !(a == b)
+        && !(c == d)
+        && (a != b)
+        && (c != LibKovaStatus.Ok)
+        && (alt_ok == AltStatus.Ok)
+        && (alt_ok != alt_nf)
+        && a.eq(LibKovaStatus.Ok)
+        && !c.eq(LibKovaStatus.Err)
+
+    let hash_ok = a.hash() == LibKovaStatus.Ok.hash()
+        && c.hash() == LibKovaStatus.NotFound.hash()
+        && a.hash() != c.hash()
+
+    let disp_ok = a.display() == "Ok"
+        && c.display() == "NotFound"
+        && d.name() == "InvalidInput"
+        && alt_nf.display() == "NotFound"
+
+    let match_ok = manual_unqual_match(a) == 100
+        && manual_unqual_match(b) == 200
+        && manual_unqual_match(c) == 300
+        && manual_unqual_match(d) == 400
+
+    let fs_err = fs.FsError.NotFound("probe")
+    let fs_ok = match fs_err {
+        fs.FsError.NotFound(_) => true
+        _ => false
+    }
+
+    io.println(f"def112={eq_ok}:{hash_ok}:{disp_ok}:{match_ok}:{fs_ok}")
+    if eq_ok && hash_ok && disp_ok && match_ok && fs_ok { 0 } else { 1 }
+}
+"#,
+    )
+    .unwrap();
+
+    let mut backends = vec!["mir", "jit", "aot"];
+    if taut_kova::is_kova_available() {
+        backends.push("kova");
+    }
+    for backend in backends {
+        let out = run_taut(&[
+            "run",
+            src_file.to_str().unwrap(),
+            "--backend",
+            backend,
+        ]);
+        let txt = combined_out(&out);
+        assert!(
+            out.status.success() && txt.contains("def112=true:true:true:true:true"),
+            "DEF-112 failed on backend `{}` (exit={:?}):\n{}",
+            backend,
+            out.status.code(),
+            txt
+        );
+    }
+
+    let _ = fs::remove_dir_all(&tmp);
+}

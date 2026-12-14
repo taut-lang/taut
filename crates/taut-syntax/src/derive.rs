@@ -23,7 +23,57 @@ comptime fn __core_is_prim_eq(bt Text) Bool {
 
 @derive_impl(Eq)
 comptime fn __core_derive_eq(info TypeInfo) Text {
-    if info.kind != "Record" || len(info.type_params) > 0 {
+    if len(info.type_params) > 0 {
+        return ""
+    }
+    if info.kind == "Enum" {
+        let h = buf_new()
+        if info.is_unit_enum {
+            discard buf_push_str(h, "impl Eq for " ++ info.name ++ " {\n    pub pure fn eq(self, other " ++ info.name ++ ") Bool {\n        let __a = match self {\n")
+            for vi in 0..len(info.variant_infos) {
+                let v = info.variant_infos[vi]
+                discard buf_push_str(h, "            " ++ info.name ++ "." ++ v.name ++ " => " ++ Text.from_int(v.index) ++ "\n")
+            }
+            discard buf_push_str(h, "        }\n        let __b = match other {\n")
+            for vi in 0..len(info.variant_infos) {
+                let v = info.variant_infos[vi]
+                discard buf_push_str(h, "            " ++ info.name ++ "." ++ v.name ++ " => " ++ Text.from_int(v.index) ++ "\n")
+            }
+            discard buf_push_str(h, "        }\n        __a == __b\n    }\n}\n")
+            return buf_finish(h)
+        }
+        discard buf_push_str(h, "impl Eq for " ++ info.name ++ " {\n    pub pure fn eq(self, other " ++ info.name ++ ") Bool {\n        match self {\n")
+        for vi in 0..len(info.variant_infos) {
+            let v = info.variant_infos[vi]
+            if v.payload_count == 0 {
+                discard buf_push_str(h, "            " ++ info.name ++ "." ++ v.name ++ " => match other { " ++ info.name ++ "." ++ v.name ++ " => true _ => false }\n")
+            } else {
+                let ap = buf_new()
+                let bp = buf_new()
+                let cp = buf_new()
+                for pi in 0..v.payload_count {
+                    let an = "__a" ++ Text.from_int(pi)
+                    let bn = "__b" ++ Text.from_int(pi)
+                    if pi > 0 {
+                        discard buf_push_str(ap, ", ")
+                        discard buf_push_str(bp, ", ")
+                        discard buf_push_str(cp, " && ")
+                    }
+                    discard buf_push_str(ap, an)
+                    discard buf_push_str(bp, bn)
+                    if __core_is_prim_eq(v.payload_types[pi]) {
+                        discard buf_push_str(cp, an ++ " == " ++ bn)
+                    } else {
+                        discard buf_push_str(cp, an ++ ".eq(" ++ bn ++ ")")
+                    }
+                }
+                discard buf_push_str(h, "            " ++ info.name ++ "." ++ v.name ++ "(" ++ buf_finish(ap) ++ ") => match other { " ++ info.name ++ "." ++ v.name ++ "(" ++ buf_finish(bp) ++ ") => " ++ buf_finish(cp) ++ " _ => false }\n")
+            }
+        }
+        discard buf_push_str(h, "        }\n    }\n}\n")
+        return buf_finish(h)
+    }
+    if info.kind != "Record" {
         return ""
     }
     var expr = ""
@@ -52,7 +102,33 @@ comptime fn __core_derive_eq(info TypeInfo) Text {
 
 @derive_impl(Hash)
 comptime fn __core_derive_hash(info TypeInfo) Text {
-    if info.kind != "Record" || len(info.type_params) > 0 {
+    if len(info.type_params) > 0 {
+        return ""
+    }
+    if info.kind == "Enum" {
+        let h = buf_new()
+        discard buf_push_str(h, "impl Hash for " ++ info.name ++ " {\n    pub pure fn hash(self) Int {\n        let __raw = match self {\n")
+        for vi in 0..len(info.variant_infos) {
+            let v = info.variant_infos[vi]
+            if v.payload_count == 0 {
+                discard buf_push_str(h, "            " ++ info.name ++ "." ++ v.name ++ " => (2166136261 ^ " ++ Text.from_int(v.index) ++ ").wrapping_mul(16777619)\n")
+            } else {
+                let pt = buf_new()
+                let mx = buf_new()
+                discard buf_push_str(mx, "var __h = (2166136261 ^ " ++ Text.from_int(v.index) ++ ").wrapping_mul(16777619); ")
+                for pi in 0..v.payload_count {
+                    let pn = "__p" ++ Text.from_int(pi)
+                    if pi > 0 { discard buf_push_str(pt, ", ") }
+                    discard buf_push_str(pt, pn)
+                    discard buf_push_str(mx, "__h = (__h ^ " ++ pn ++ ".hash()).wrapping_mul(16777619); ")
+                }
+                discard buf_push_str(h, "            " ++ info.name ++ "." ++ v.name ++ "(" ++ buf_finish(pt) ++ ") => { " ++ buf_finish(mx) ++ "__h }\n")
+            }
+        }
+        discard buf_push_str(h, "        }\n        __raw & 9223372036854775807\n    }\n}\n")
+        return buf_finish(h)
+    }
+    if info.kind != "Record" {
         return ""
     }
     var body = "        var __h = 2166136261\n"
@@ -120,7 +196,37 @@ comptime fn __core_derive_default(info TypeInfo) Text {
 
 @derive_impl(Display)
 comptime fn __core_derive_display(info TypeInfo) Text {
-    if info.kind != "Record" || len(info.type_params) > 0 {
+    if len(info.type_params) > 0 {
+        return ""
+    }
+    if info.kind == "Enum" {
+        let h = buf_new()
+        discard buf_push_str(h, "impl Display for " ++ info.name ++ " {\n    pub pure fn display(self) Text {\n        match self {\n")
+        for vi in 0..len(info.variant_infos) {
+            let v = info.variant_infos[vi]
+            if v.payload_count == 0 {
+                discard buf_push_str(h, "            " ++ info.name ++ "." ++ v.name ++ " => \"" ++ v.name ++ "\"\n")
+            } else {
+                let pt = buf_new()
+                let ob = buf_new()
+                discard buf_push_str(ob, "\"" ++ v.name ++ "(\"")
+                for pi in 0..v.payload_count {
+                    let pn = "__p" ++ Text.from_int(pi)
+                    if pi > 0 {
+                        discard buf_push_str(pt, ", ")
+                        discard buf_push_str(ob, " ++ \", \"")
+                    }
+                    discard buf_push_str(pt, pn)
+                    discard buf_push_str(ob, " ++ " ++ pn ++ ".display()")
+                }
+                discard buf_push_str(ob, " ++ \")\"")
+                discard buf_push_str(h, "            " ++ info.name ++ "." ++ v.name ++ "(" ++ buf_finish(pt) ++ ") => " ++ buf_finish(ob) ++ "\n")
+            }
+        }
+        discard buf_push_str(h, "        }\n    }\n}\n")
+        return buf_finish(h)
+    }
+    if info.kind != "Record" {
         return ""
     }
     var expr = "\"" ++ info.name ++ "(\""
