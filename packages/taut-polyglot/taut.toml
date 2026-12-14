@@ -1,0 +1,5 @@
+[package]
+name = "taut_polyglot"
+version = "0.6.1"
+edition = "2026"
+description = "Pure-Taut polyglot binding generator for C, TypeScript/Wasm, Python, Node-API, Swift, and Java JNI."

@@ -1,0 +1,211 @@
+// Pure-Taut Polyglot Binding Generator — Target Dispatcher & Standalone CLI
+// Usage:
+//   taut run packages/taut-polyglot/main.taut -- \
+//     --abi <abi.json> --target <c|ts|python|napi|swift|jni|all> --out <dir>
+
+import std.os.args
+import std.os.fs
+import std.os.io
+import std.os.path
+import std.text
+
+impl AbiModule {
+    /// Emits all generated binding files for `target` without touching the filesystem.
+    pub pure fn emit_target(
+        self,
+        target TargetKind,
+        java_pkg Text,
+        java_class Text
+    ) List[GeneratedFile] {
+        let mod_id = self.safe_module_ident()
+        let cls = if java_class.trim().is_empty() {
+            to_pascal_case(self.module_name)
+        } else {
+            sanitize_ident(java_class)
+        }
+        var out List[GeneratedFile] = []
+        match target {
+            TargetC => {
+                out.push(GeneratedFile.new(mod_id ++ ".h", self.emit_c_header()))
+            }
+            TargetTs => {
+                out.push(GeneratedFile.new(mod_id ++ ".d.ts", self.emit_typescript_dts()))
+                out.push(GeneratedFile.new(mod_id ++ ".mjs", self.emit_wasm_mjs()))
+            }
+            TargetPython => {
+                out.push(GeneratedFile.new(mod_id ++ "_pyext.c", self.emit_python_c_ext()))
+                out.push(GeneratedFile.new(mod_id ++ ".pyi", self.emit_python_pyi()))
+                out.push(GeneratedFile.new("pyproject.toml", self.emit_python_pyproject()))
+                out.push(GeneratedFile.new("setup.py", self.emit_python_setup_py()))
+                out.push(GeneratedFile.new("MANIFEST.in", self.emit_python_manifest_in()))
+            }
+            TargetNapi => {
+                out.push(GeneratedFile.new(mod_id ++ "_napi.c", self.emit_napi_c_addon()))
+                out.push(GeneratedFile.new(mod_id ++ "_napi.d.ts", self.emit_napi_dts()))
+            }
+            TargetSwift => {
+                out.push(GeneratedFile.new("Bindings.swift", self.emit_swift_bindings()))
+                out.push(GeneratedFile.new("module.modulemap", self.emit_swift_modulemap(mod_id ++ ".h")))
+            }
+            TargetJni => {
+                out.push(GeneratedFile.new(mod_id ++ "_jni.c", self.emit_jni_c_bridge(java_pkg, cls)))
+                out.push(GeneratedFile.new(cls ++ ".java", self.emit_java_bindings(java_pkg, cls, mod_id)))
+            }
+            TargetAll => {
+                out.push(GeneratedFile.new(mod_id ++ ".h", self.emit_c_header()))
+                out.push(GeneratedFile.new(mod_id ++ ".d.ts", self.emit_typescript_dts()))
+                out.push(GeneratedFile.new(mod_id ++ ".mjs", self.emit_wasm_mjs()))
+                out.push(GeneratedFile.new(mod_id ++ "_pyext.c", self.emit_python_c_ext()))
+                out.push(GeneratedFile.new(mod_id ++ ".pyi", self.emit_python_pyi()))
+                out.push(GeneratedFile.new("pyproject.toml", self.emit_python_pyproject()))
+                out.push(GeneratedFile.new("setup.py", self.emit_python_setup_py()))
+                out.push(GeneratedFile.new("MANIFEST.in", self.emit_python_manifest_in()))
+                out.push(GeneratedFile.new(mod_id ++ "_napi.c", self.emit_napi_c_addon()))
+                out.push(GeneratedFile.new(mod_id ++ "_napi.d.ts", self.emit_napi_dts()))
+                out.push(GeneratedFile.new("Bindings.swift", self.emit_swift_bindings()))
+                out.push(GeneratedFile.new("module.modulemap", self.emit_swift_modulemap(mod_id ++ ".h")))
+                out.push(GeneratedFile.new(mod_id ++ "_jni.c", self.emit_jni_c_bridge(java_pkg, cls)))
+                out.push(GeneratedFile.new(cls ++ ".java", self.emit_java_bindings(java_pkg, cls, mod_id)))
+            }
+        }
+        out
+    }
+}
+
+pub record PolyglotCliConfig {
+    pub show_help  Bool
+    pub abi_path   Text
+    pub target     TargetKind
+    pub out_dir    Text
+    pub java_pkg   Text
+    pub java_class Text
+}
+
+pub record PolyglotCli {
+    pub version Text
+}
+
+impl PolyglotCli {
+    pub pure fn new() PolyglotCli {
+        PolyglotCli { version = "0.6.1" }
+    }
+
+    pub pure fn usage() Text {
+        let b = text.TextBuilder.new()
+        b.push_line("taut-polyglot — Pure-Taut Polyglot Binding Generator")
+        b.push_line("")
+        b.push_line("Usage:")
+        b.push_line("  taut-polyglot --abi <abi.json> --target <c|ts|python|napi|swift|jni|all> --out <dir>")
+        b.push_line("")
+        b.push_line("Options:")
+        b.push_line("  --abi <file>         Input canonical Taut ABI JSON (`abi_version = 1`)")
+        b.push_line("  --target <target>    Binding target: c | ts | python | napi | swift | jni | all (default: all)")
+        b.push_line("  --out <dir>          Output directory where generated bindings are written")
+        b.push_line("  --java-pkg <pkg>     Optional Java package name for JNI/Java output")
+        b.push_line("  --java-class <name>  Optional Java class name (default: PascalCase module name)")
+        b.push_line("  -h, --help           Show this usage message")
+        b.finish()
+    }
+
+    /// Parses CLI argument tokens (`argv[1..]`) purely with zero I/O.
+    pub pure fn parse_config(self, argv List[Text]) Result[PolyglotCliConfig, Text] {
+        let parsed = args.parse_args(argv, ["abi", "target", "out", "o", "java-pkg", "java-class"])
+        if parsed.has_flag("help") || parsed.has_flag("h") {
+            return Ok(PolyglotCliConfig {
+                    show_help = true,
+                    abi_path = "",
+                    target = TargetAll,
+                    out_dir = "",
+                    java_pkg = "",
+                    java_class = ""
+            })
+        }
+        let abi_path = match parsed.get_opt("abi") {
+            Some(p) => p.trim()
+            None => { return Err("missing required `--abi <abi.json>` option") }
+        }
+        if abi_path.is_empty() {
+            return Err("`--abi` path must not be empty")
+        }
+        let raw_target = parsed.get_opt_or("target", "all")
+        let target = TargetKind.parse(raw_target)?
+        let out_dir = match parsed.get_opt("out") {
+            Some(d) => d.trim()
+            None => match parsed.get_opt("o") {
+                Some(d2) => d2.trim()
+                None => { return Err("missing required `--out <dir>` option") }
+            }
+        }
+        if out_dir.is_empty() {
+            return Err("`--out` directory must not be empty")
+        }
+        let java_pkg = parsed.get_opt_or("java-pkg", "")
+        let java_class = parsed.get_opt_or("java-class", "")
+        Ok(PolyglotCliConfig {
+                show_help = false,
+                abi_path,
+                target,
+                out_dir,
+                java_pkg,
+                java_class
+        })
+    }
+
+    /// Executes full disk I/O generation flow for a parsed `PolyglotCliConfig`.
+    pub fn execute(self, cfg PolyglotCliConfig) Result[List[Text], Text] {
+        let raw_json = match fs.read(cfg.abi_path) {
+            Ok(s) => s
+            Err(e) => { return Err("failed to read ABI JSON `" ++ cfg.abi_path ++ "`: " ++ e.message()) }
+        }
+        let mod = AbiModule.from_json(raw_json)?
+        let files = mod.emit_target(cfg.target, cfg.java_pkg, cfg.java_class)
+        if !fs.mkdir_all(cfg.out_dir) {
+            return Err("failed to create output directory `" ++ cfg.out_dir ++ "`")
+        }
+        var written List[Text] = []
+        for f in files {
+            let dst = path.Path.join(cfg.out_dir, f.filename)
+            match fs.write(dst, f.content) {
+                Ok(_) => written.push(dst)
+                Err(e) => { return Err("failed to write `" ++ dst ++ "`: " ++ e.message()) }
+            }
+        }
+        Ok(written)
+    }
+}
+
+pub fn main() Int {
+    let cli = PolyglotCli.new()
+    let raw_argv = args.argv()
+    var cli_args List[Text] = []
+    let n = raw_argv.len()
+    var i = 1
+    while i < n {
+        cli_args.push(raw_argv[i])
+        i += 1
+    }
+    let cfg = match cli.parse_config(cli_args) {
+        Ok(c) => c
+        Err(e) => {
+            io.Console.eprintln("error: " ++ e)
+            io.Console.eprintln(PolyglotCli.usage())
+            return 2
+        }
+    }
+    if cfg.show_help {
+        io.Console.println(PolyglotCli.usage())
+        return 0
+    }
+    match cli.execute(cfg) {
+        Ok(paths) => {
+            for p in paths {
+                io.Console.println("wrote " ++ p)
+            }
+            0
+        }
+        Err(e) => {
+            io.Console.eprintln("error: " ++ e)
+            1
+        }
+    }
+}
