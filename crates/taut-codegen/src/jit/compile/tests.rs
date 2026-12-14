@@ -10,7 +10,11 @@ mod registry_parity_tests {
             .map(|s| (s.name, s))
             .collect();
 
-        let jit_src = concat!(include_str!("mod.rs"), "\n", include_str!("fn_lower.rs"));
+        let jit_src = concat!(
+            include_str!("mod.rs"),
+            "\n",
+            include_str!("../mir_codegen/emit_calls.rs")
+        );
         let rt_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../taut-llvm/runtime/c");
         let rt_c_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../taut-rt-src/c");
         let perceus_c = std::fs::read_to_string(rt_c_dir.join("taut_perceus_core.c")).unwrap();

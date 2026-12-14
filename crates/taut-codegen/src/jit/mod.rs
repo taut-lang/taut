@@ -1,6 +1,6 @@
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
-    AbiParam, ArgumentPurpose, Block as ClifBlock, BlockArg, InstBuilder, MemFlags, StackSlot,
+    AbiParam, ArgumentPurpose, Block as ClifBlock, InstBuilder, MemFlags, StackSlot,
     StackSlotData, StackSlotKind, TrapCode, Type, Value, types,
 };
 use cranelift_codegen::settings::{self, Configurable};
@@ -9,7 +9,7 @@ use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
 use std::collections::{BTreeMap, BTreeSet};
 use taut_lower::lower_interfaces::{
-    DynInterfaceLayout, prepare_program_for_codegen_with_hir,
+    DynInterfaceLayout, DynMethodLayout, prepare_program_for_codegen_with_hir,
 };
 use taut_lower::*;
 use taut_rt::perceus;
@@ -18,24 +18,9 @@ use taut_rt::{syscalls, systems};
 use taut_syntax::*;
 
 mod compile;
-mod exprs;
-mod exprs_simd;
-mod mir_lower;
-mod mir_lower_emit;
-mod stmts;
+mod mir_codegen;
 
-use taut_lower::layout::{EnumVariantLayout, FieldLayout, FnMeta, LayoutTable, RecordLayout};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::jit) enum BlockMode {
-    /// Produce an owned RC value (caller assumes ownership and will `rc_dec`).
-    Owned,
-    /// Produce a non-RC scalar value (`Int`, `Bool`, `Float`, `Ptr`, ...); RC temps flushed internally.
-    Scalar,
-    /// Statement/discarded context: propagates through `if`/`else if`/`match`/`block` so
-    /// heterogeneous statement arms never upgrade to `Owned`, and always yields `0`.
-    Discarded,
-}
+use taut_lower::layout::{EnumVariantLayout, FnMeta, LayoutTable, RecordLayout};
 
 #[derive(Clone, Copy)]
 struct RtFuncs {
@@ -61,7 +46,6 @@ struct RtFuncs {
     rc_set_field_raw: FuncId,
     rc_get_tag: FuncId,
     rc_get_len: FuncId,
-    text_new: FuncId,
     text_eq: FuncId,
     text_cmp: FuncId,
     str_concat: FuncId,
@@ -152,84 +136,6 @@ fn program_calls_builtin(program: &Program, target: &str) -> bool {
         }
         _ => false,
     })
-}
-
-
-struct LoopCtx {
-    label: Option<String>,
-    hdr_blk: ClifBlock,
-    exit_blk: ClifBlock,
-    rc_scope_depth: usize,
-    temp_scope_depth: usize,
-    res_var: Option<Variable>,
-    res_is_rc: bool,
-    res_expected: Option<TypeExpr>,
-}
-
-struct SavedLexical {
-    vars: BTreeMap<String, Variable>,
-    var_types: BTreeMap<String, TypeExpr>,
-    owned_rc_vars: BTreeSet<String>,
-    borrowed_rc_vars: BTreeSet<String>,
-    stack_array_slots: BTreeMap<String, (StackSlot, usize, usize, i32)>,
-}
-
-struct JitAsyncPreemptCtx {
-    frame_val: Value,
-    frame_slots: BTreeMap<String, i64>,
-    frame_vars: BTreeMap<String, Variable>,
-    next_state_id: i64,
-    extra_resume_states: Vec<(i64, ClifBlock)>,
-}
-
-struct FnLower<'a, 'b> {
-    module: &'a mut JITModule,
-    builder: &'a mut FunctionBuilder<'b>,
-    rt: RtFuncs,
-    func_ids: &'a BTreeMap<String, FuncId>,
-    fn_metas: &'a BTreeMap<String, FnMeta>,
-    alias_bases: &'a BTreeMap<String, TypeExpr>,
-    records: &'a BTreeMap<String, RecordLayout>,
-    record_names: &'a BTreeSet<String>,
-    enum_names: &'a BTreeSet<String>,
-    field_to_idx: &'a BTreeMap<String, usize>,
-    enum_tags: &'a BTreeMap<String, i64>,
-    enum_variants: &'a BTreeMap<String, EnumVariantLayout>,
-    dyn_interfaces: &'a BTreeMap<String, DynInterfaceLayout>,
-    vtable_data_ids: &'a BTreeMap<String, DataId>,
-    unit_enum_data_ids: &'a BTreeMap<i64, DataId>,
-    vtable_ifaces: &'a BTreeMap<String, String>,
-    layout_engine: &'a LayoutEngine,
-    extern_fns: &'a BTreeMap<String, ExternFnDecl>,
-    extern_func_ids: &'a BTreeMap<String, FuncId>,
-    c_callback_ids: &'a BTreeMap<String, FuncId>,
-    static_bindings: &'a BTreeMap<String, JitStaticBinding>,
-    rodata_array_ptrs: &'a BTreeMap<String, (i64, taut_syntax::ast_helpers::RodataArraySpec)>,
-    interned_strings: &'a mut Vec<Box<[u8]>>,
-    overflow_rc_masks: &'a mut Vec<Box<[u64]>>,
-    source_files: &'a [String],
-    trace_active: bool,
-    no_cow_active: bool,
-    vars: BTreeMap<String, Variable>,
-    var_types: BTreeMap<String, TypeExpr>,
-    inout_vars: BTreeSet<String>,
-    owned_rc_vars: BTreeSet<String>,
-    borrowed_rc_vars: BTreeSet<String>,
-    stack_array_slots: BTreeMap<String, (StackSlot, usize, usize, i32)>,
-    rc_scopes: Vec<Vec<(String, Variable)>>,
-    temp_rc_scopes: Vec<Vec<Value>>,
-    loop_stack: Vec<LoopCtx>,
-    fn_returns_rc: bool,
-    fn_ret_ty: Option<TypeExpr>,
-    self_var: Option<String>,
-    check_host_errors: bool,
-    checked_overflow: bool,
-    proved_no_overflow: Option<&'a ProofSet>,
-    proved_nonzero_divs: Option<&'a ProofSet>,
-    text_cmp_nodes: Option<&'a BTreeSet<NodeId>>,
-    cur_fn_name: Option<String>,
-    async_preempt_ctx: Option<JitAsyncPreemptCtx>,
-    terminated: bool,
 }
 
 

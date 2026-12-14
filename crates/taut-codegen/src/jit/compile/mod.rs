@@ -48,8 +48,10 @@ impl JitProgram {
         proved_nonzero_divs: Option<&ProofSet>,
         checked_overflow: bool,
     ) -> Result<Self, String> {
-        let prepared =
+        let mut prepared =
             prepare_program_for_codegen_with_hir(program, infallible_casts, hir, |_| Ok(()))?;
+        let layouts = LayoutTable::compute(&prepared);
+        taut_lower::mir_prep::preprocess_program_for_mir_llvm(&mut prepared.program, &layouts);
         let program = &prepared.program;
         let check_host_errors = program_calls_builtin(program, "tg_host_unsupported")
             || program_calls_builtin(program, "panic");
@@ -592,22 +594,16 @@ impl JitProgram {
             enum_tags,
             enum_variants,
             extern_fns: _,
-        } = LayoutTable::compute(&prepared);
+        } = layouts;
         let mut overflow_rc_masks: Vec<Box<[u64]>> = Vec::new();
 
+        // After `preprocess_program_for_mir_llvm`, every sync fn, async `(ctor, poll)`, and
+        // derived `<Record>__parse` is a plain synchronous `Item::Fn` with `type_params.is_empty()`.
         let fns: Vec<&FnDecl> = program
             .items
             .iter()
             .filter_map(|i| match i {
-                Item::Fn(f) if !f.is_async && f.type_params.is_empty() => Some(f),
-                _ => None,
-            })
-            .collect();
-        let async_fns: Vec<&FnDecl> = program
-            .items
-            .iter()
-            .filter_map(|i| match i {
-                Item::Fn(f) if f.is_async && f.type_params.is_empty() => Some(f),
+                Item::Fn(f) if f.type_params.is_empty() => Some(f),
                 _ => None,
             })
             .collect();
@@ -710,36 +706,7 @@ impl JitProgram {
             );
         }
 
-        for f in &async_fns {
-            let mut create_sig = module.make_signature();
-            for _ in &f.params {
-                create_sig.params.push(AbiParam::new(types::I64));
-            }
-            create_sig.returns.push(AbiParam::new(types::I64));
-            let create_id = module
-                .declare_function(&f.name, Linkage::Export, &create_sig)
-                .map_err(|e| e.to_string())?;
-            func_ids.insert(f.name.clone(), create_id);
-            fn_metas.insert(
-                f.name.clone(),
-                FnMeta {
-                    params_inout: vec![false; f.params.len()],
-                    param_tys: f.params.iter().map(|p| p.ty.clone()).collect(),
-                    ret_ty: f.ret_ty.clone(),
-                    returns_rc: true,
-                },
-            );
-
-            let poll_name = format!("{}__poll", f.name);
-            let mut poll_sig = module.make_signature();
-            poll_sig.params.push(AbiParam::new(types::I64));
-            poll_sig.returns.push(AbiParam::new(types::I64));
-            let poll_id = module
-                .declare_function(&poll_name, Linkage::Export, &poll_sig)
-                .map_err(|e| e.to_string())?;
-            func_ids.insert(poll_name, poll_id);
-        }
-
+        let mut derived_parsers = Vec::new();
         for f in &fns {
             let mut sig = module.make_signature();
             let mut params_inout = Vec::new();
@@ -753,45 +720,25 @@ impl JitProgram {
                 .map_err(|e| e.to_string())?;
             func_ids.insert(f.name.clone(), id);
             if !extern_fns.contains_key(&f.name) {
+                let is_async_ctor = f.attrs.iter().any(|a| a.name == "__taut_async_ctor");
                 fn_metas.insert(
                     f.name.clone(),
                     FnMeta {
                         params_inout,
                         param_tys: f.params.iter().map(|p| p.ty.clone()).collect(),
                         ret_ty: f.ret_ty.clone(),
-                        returns_rc: f.ret_ty.as_ref().is_some_and(|t| {
-                            is_rc_type_expr(t, &alias_bases, &record_names, &enum_names)
-                        }),
+                        returns_rc: is_async_ctor
+                            || f.ret_ty.as_ref().is_some_and(|t| {
+                                is_rc_type_expr(t, &alias_bases, &record_names, &enum_names)
+                            }),
                     },
                 );
             }
-        }
-
-        let mut derived_parsers = Vec::new();
-        for (rname, layout) in &records {
-            if layout.fields.is_empty() || layout.c_layout.is_some() {
-                continue;
+            if let Some(rname) = f.name.strip_suffix("__parse")
+                && records.contains_key(rname)
+            {
+                derived_parsers.push(f.name.clone());
             }
-            let pname = format!("{}__parse", rname);
-            let mut sig = module.make_signature();
-            for _ in &layout.fields {
-                sig.params.push(AbiParam::new(types::I64));
-            }
-            sig.returns.push(AbiParam::new(types::I64));
-            let id = module
-                .declare_function(&pname, Linkage::Export, &sig)
-                .map_err(|e| e.to_string())?;
-            func_ids.insert(pname.clone(), id);
-            fn_metas.insert(
-                pname.clone(),
-                FnMeta {
-                    params_inout: vec![false; layout.fields.len()],
-                    param_tys: layout.fields.iter().map(|f| f.ty.clone()).collect(),
-                    ret_ty: Some(generic_ty("Result", vec![named_ty(rname), named_ty("Int")])),
-                    returns_rc: true,
-                },
-            );
-            derived_parsers.push(pname);
         }
 
         // Build static read-only Cranelift data objects for every `dyn` vtable!
@@ -1049,15 +996,9 @@ impl JitProgram {
             .iter()
             .map(|mf| (mf.name.as_str(), mf))
             .collect();
-        let drop_types: BTreeSet<String> = prepared
-            .drop_impls
-            .iter()
-            .map(|d| d.target_type.clone())
-            .collect();
-        let mut mir_lowered_fns: Vec<String> = Vec::new();
-        let mut ast_fallback_fns: Vec<String> = Vec::new();
+        let mut mir_lowered_fns: Vec<String> = Vec::with_capacity(fns.len());
+        let ast_fallback_fns: Vec<String> = Vec::new();
 
-        let mutable_static_names: BTreeSet<String> = static_bindings.keys().cloned().collect();
         for f in &fns {
             let id = func_ids[&f.name];
             ctx.func.signature = module
@@ -1066,663 +1007,47 @@ impl JitProgram {
                 .signature
                 .clone();
 
-            let lowered_via_mir = if !taut_mir::block_uses_raw_atomic_or_static(
-                &f.body,
-                &mutable_static_names,
-            ) && let Some(mfn) = mir_fn_map.get(f.name.as_str())
-            {
-                mir_lower::try_compile_sync_fn_from_mir(
-                    f,
-                    mfn,
-                    &mut module,
-                    &mut ctx.func,
-                    &mut fb_ctx,
-                    rt,
-                    &func_ids,
-                    &fn_metas,
-                    &alias_bases,
-                    &records,
-                    &enum_tags,
-                    &extern_fns,
-                    &drop_types,
-                    &rodata_array_ptrs,
-                    &mut interned_strings,
-                    &mut overflow_rc_masks,
-                    &program.source_files,
-                    check_host_errors,
-                    checked_overflow,
-                )?
-            } else {
-                false
+            let mfn = mir_fn_map.get(f.name.as_str()).copied().ok_or_else(|| {
+                format!(
+                    "single-source MIR missing lowered function `{}` for Cranelift JIT",
+                    f.name
+                )
+            })?;
+            let mut env = mir_codegen::MirJitEnv {
+                module: &mut module,
+                rt,
+                func_ids: &func_ids,
+                fn_metas: &fn_metas,
+                alias_bases: &alias_bases,
+                records: &records,
+                record_names: &record_names,
+                enum_names: &enum_names,
+                field_to_idx: &field_to_idx,
+                enum_tags: &enum_tags,
+                enum_variants: &enum_variants,
+                dyn_interfaces,
+                vtable_data_ids: &vtable_data_ids,
+                unit_enum_data_ids: &unit_enum_data_ids,
+                vtable_ifaces: &vtable_ifaces,
+                layout_engine: &layout_engine,
+                extern_fns: &extern_fns,
+                extern_func_ids: &extern_func_ids,
+                c_callback_ids: &c_callback_ids,
+                static_bindings: &static_bindings,
+                rodata_array_ptrs: &rodata_array_ptrs,
+                interned_strings: &mut interned_strings,
+                overflow_rc_masks: &mut overflow_rc_masks,
+                source_files: &program.source_files,
+                check_host_errors,
+                checked_overflow,
             };
-
-            if lowered_via_mir {
-                mir_lowered_fns.push(f.name.clone());
-            } else {
-                ast_fallback_fns.push(f.name.clone());
-                let mut builder = FunctionBuilder::new(&mut ctx.func, &mut fb_ctx);
-                let entry_block = builder.create_block();
-                builder.append_block_params_for_function_params(entry_block);
-                builder.switch_to_block(entry_block);
-                builder.seal_block(entry_block);
-
-                let mut vars = BTreeMap::new();
-                let mut var_types = BTreeMap::new();
-                let mut inout_vars = BTreeSet::new();
-                let mut borrowed_rc_vars = BTreeSet::new();
-
-                for (idx, p) in f.params.iter().enumerate() {
-                    let var = builder.declare_var(types::I64);
-                    let val = builder.block_params(entry_block)[idx];
-                    builder.def_var(var, val);
-                    vars.insert(p.name.clone(), var);
-                    var_types.insert(p.name.clone(), p.ty.clone());
-                    if is_rc_type_expr(&p.ty, &alias_bases, &record_names, &enum_names) {
-                        borrowed_rc_vars.insert(p.name.clone());
-                    }
-                    if p.is_inout {
-                        inout_vars.insert(p.name.clone());
-                    }
-                }
-
-                let fn_returns_rc = fn_metas.get(&f.name).is_some_and(|m| m.returns_rc);
-
-                let mut lower = FnLower {
-                    module: &mut module,
-                    builder: &mut builder,
-                    rt,
-                    func_ids: &func_ids,
-                    fn_metas: &fn_metas,
-                    alias_bases: &alias_bases,
-                    records: &records,
-                    record_names: &record_names,
-                    enum_names: &enum_names,
-                    field_to_idx: &field_to_idx,
-                    enum_tags: &enum_tags,
-                    enum_variants: &enum_variants,
-                    dyn_interfaces,
-                    vtable_data_ids: &vtable_data_ids,
-                    unit_enum_data_ids: &unit_enum_data_ids,
-                    vtable_ifaces: &vtable_ifaces,
-                    layout_engine: &layout_engine,
-                    extern_fns: &extern_fns,
-                    extern_func_ids: &extern_func_ids,
-                    c_callback_ids: &c_callback_ids,
-                    static_bindings: &static_bindings,
-                    rodata_array_ptrs: &rodata_array_ptrs,
-                    interned_strings: &mut interned_strings,
-                    overflow_rc_masks: &mut overflow_rc_masks,
-                    source_files: &program.source_files,
-                    trace_active: !f.name.starts_with("__"),
-                    no_cow_active: f.attrs.iter().any(|a| a.name == "mem.no_cow"),
-                    vars,
-                    var_types,
-                    inout_vars,
-                    owned_rc_vars: BTreeSet::new(),
-                    borrowed_rc_vars,
-                    stack_array_slots: BTreeMap::new(),
-                    rc_scopes: Vec::new(),
-                    temp_rc_scopes: Vec::new(),
-                    loop_stack: Vec::new(),
-                    fn_returns_rc,
-                    fn_ret_ty: f.ret_ty.clone(),
-                    self_var: None,
-                    check_host_errors,
-                    checked_overflow,
-                    proved_no_overflow,
-                    proved_nonzero_divs,
-                    text_cmp_nodes,
-                    cur_fn_name: Some(f.name.clone()),
-                    async_preempt_ctx: None,
-                    terminated: false,
-                };
-                if lower.no_cow_active {
-                    lower.emit_no_cow_enter(&f.name);
-                }
-                if lower.trace_active {
-                    lower.emit_trace_push(&f.name, f.span);
-                }
-                let fn_returns_unit = f.ret_ty.as_ref().is_none_or(|rt| {
-                    matches!(resolve_alias_ty(rt, &alias_bases), TypeExpr::Tuple(es, _) if es.is_empty())
-                        || matches!(resolve_alias_ty(rt, &alias_bases), TypeExpr::Named { name, .. } if name == "Unit")
-                });
-                let body_mode = if fn_returns_rc {
-                    BlockMode::Owned
-                } else if fn_returns_unit {
-                    BlockMode::Discarded
-                } else {
-                    BlockMode::Scalar
-                };
-                let ret_val = lower.lower_block(&f.body, body_mode, f.ret_ty.as_ref())?;
-                if !lower.terminated {
-                    if lower.no_cow_active {
-                        lower.call_rt_0_void(lower.rt.no_cow_exit);
-                    }
-                    if lower.trace_active {
-                        lower.call_rt_0_void(lower.rt.trace_pop);
-                    }
-                    lower.builder.ins().return_(&[ret_val]);
-                }
-                builder.finalize();
-            }
-
+            mir_codegen::compile_fn_from_mir(f, mfn, &mut ctx.func, &mut fb_ctx, &mut env)?;
             module
                 .define_function(id, &mut ctx)
                 .map_err(|e| format!("Cranelift codegen failed for `{}`: {}", f.name, e))?;
             module.clear_context(&mut ctx);
+            mir_lowered_fns.push(f.name.clone());
             compiled_fns.push(f.name.clone());
-        }
-
-        // Auto-derived `<Record>__parse`
-        for (rname, layout) in &records {
-            if layout.fields.is_empty() || layout.c_layout.is_some() {
-                continue;
-            }
-            let pname = format!("{}__parse", rname);
-            let id = func_ids[&pname];
-            ctx.func.signature = module
-                .declarations()
-                .get_function_decl(id)
-                .signature
-                .clone();
-
-            {
-                let mut builder = FunctionBuilder::new(&mut ctx.func, &mut fb_ctx);
-                let entry_block = builder.create_block();
-                builder.append_block_params_for_function_params(entry_block);
-                builder.switch_to_block(entry_block);
-                builder.seal_block(entry_block);
-
-                let mut vars = BTreeMap::new();
-                let mut var_types = BTreeMap::new();
-                let mut borrowed_rc_vars = BTreeSet::new();
-                for (idx, fl) in layout.fields.iter().enumerate() {
-                    let var = builder.declare_var(types::I64);
-                    let val = builder.block_params(entry_block)[idx];
-                    builder.def_var(var, val);
-                    vars.insert(fl.name.clone(), var);
-                    var_types.insert(fl.name.clone(), fl.ty.clone());
-                    if fl.is_rc {
-                        borrowed_rc_vars.insert(fl.name.clone());
-                    }
-                }
-
-                let mut lower = FnLower {
-                    module: &mut module,
-                    builder: &mut builder,
-                    rt,
-                    func_ids: &func_ids,
-                    fn_metas: &fn_metas,
-                    alias_bases: &alias_bases,
-                    records: &records,
-                    record_names: &record_names,
-                    enum_names: &enum_names,
-                    field_to_idx: &field_to_idx,
-                    enum_tags: &enum_tags,
-                    enum_variants: &enum_variants,
-                    dyn_interfaces,
-                    vtable_data_ids: &vtable_data_ids,
-                    unit_enum_data_ids: &unit_enum_data_ids,
-                    vtable_ifaces: &vtable_ifaces,
-                    layout_engine: &layout_engine,
-                    extern_fns: &extern_fns,
-                    extern_func_ids: &extern_func_ids,
-                    c_callback_ids: &c_callback_ids,
-                    static_bindings: &static_bindings,
-                    rodata_array_ptrs: &rodata_array_ptrs,
-                    interned_strings: &mut interned_strings,
-                    overflow_rc_masks: &mut overflow_rc_masks,
-                    source_files: &program.source_files,
-                    trace_active: false,
-                    no_cow_active: false,
-                    vars,
-                    var_types,
-                    inout_vars: BTreeSet::new(),
-                    owned_rc_vars: BTreeSet::new(),
-                    borrowed_rc_vars,
-                    stack_array_slots: BTreeMap::new(),
-                    rc_scopes: Vec::new(),
-                    temp_rc_scopes: Vec::new(),
-                    loop_stack: Vec::new(),
-                    fn_returns_rc: true,
-                    fn_ret_ty: None,
-                    self_var: None,
-                    check_host_errors,
-                    checked_overflow,
-                    proved_no_overflow,
-                    proved_nonzero_divs,
-                    text_cmp_nodes,
-                    cur_fn_name: None,
-                    async_preempt_ctx: None,
-                    terminated: false,
-                };
-
-                for (idx, fl) in layout.fields.iter().enumerate() {
-                    for pred in &fl.preds {
-                        lower.self_var = Some(fl.name.clone());
-                        let mut temps = Vec::new();
-                        let cond_val = lower.lower_expr_borrowed(pred, &mut temps)?;
-                        lower.flush_temps(&temps);
-                        lower.self_var = None;
-                        let zero = lower.builder.ins().iconst(types::I64, 0);
-                        let ok = lower.builder.ins().icmp(IntCC::NotEqual, cond_val, zero);
-                        let fail_b = lower.builder.create_block();
-                        let next_b = lower.builder.create_block();
-                        lower.builder.ins().brif(ok, next_b, &[], fail_b, &[]);
-
-                        lower.builder.switch_to_block(fail_b);
-                        lower.builder.seal_block(fail_b);
-                        let err_obj = lower.call_rt_2(rt.rc_alloc, TAG_ERR, 1);
-                        let code_val = lower.builder.ins().iconst(types::I64, (idx + 1) as i64);
-                        lower.call_rt_3_void(rt.rc_set_field, err_obj, 0, code_val);
-                        lower.builder.ins().return_(&[err_obj]);
-
-                        lower.builder.switch_to_block(next_b);
-                        lower.builder.seal_block(next_b);
-                    }
-                }
-
-                let rec_field_names: BTreeSet<String> =
-                    layout.fields.iter().map(|f| f.name.clone()).collect();
-                for wc in &layout.where_clauses {
-                    let rewritten_wc = rewrite_self_fields_to_idents(wc, &rec_field_names);
-                    let mut temps = Vec::new();
-                    let cond_val = lower.lower_expr_borrowed(&rewritten_wc, &mut temps)?;
-                    lower.flush_temps(&temps);
-                    let zero = lower.builder.ins().iconst(types::I64, 0);
-                    let ok = lower.builder.ins().icmp(IntCC::NotEqual, cond_val, zero);
-                    let fail_b = lower.builder.create_block();
-                    let next_b = lower.builder.create_block();
-                    lower.builder.ins().brif(ok, next_b, &[], fail_b, &[]);
-
-                    lower.builder.switch_to_block(fail_b);
-                    lower.builder.seal_block(fail_b);
-                    let err_obj = lower.call_rt_2(rt.rc_alloc, TAG_ERR, 1);
-                    let code_val = lower.builder.ins().iconst(types::I64, 99);
-                    lower.call_rt_3_void(rt.rc_set_field, err_obj, 0, code_val);
-                    lower.builder.ins().return_(&[err_obj]);
-
-                    lower.builder.switch_to_block(next_b);
-                    lower.builder.seal_block(next_b);
-                }
-
-                let rec_obj = if !layout.rc_mask_words.is_empty() {
-                    let bm_ptr = lower.intern_overflow_rc_mask(&layout.rc_mask_words);
-                    let tv = lower.builder.ins().iconst(types::I64, layout.tag);
-                    let lv = lower.builder.ins().iconst(types::I64, layout.fields.len() as i64);
-                    let bv = lower.builder.ins().iconst(types::I64, bm_ptr);
-                    lower.call_rt_3(rt.rc_alloc_overflow, tv, lv, bv)
-                } else {
-                    let obj = lower.call_rt_2(rt.rc_alloc, layout.tag, layout.fields.len() as i64);
-                    if layout.rc_mask != 0 {
-                        let mv = lower.builder.ins().iconst(types::I64, layout.rc_mask);
-                        lower.call_rt_2_void(rt.rc_set_rc_mask, obj, mv);
-                    }
-                    obj
-                };
-                for (idx, fl) in layout.fields.iter().enumerate() {
-                    let mut v = lower.builder.use_var(lower.vars[&fl.name]);
-                    if fl.is_rc {
-                        v = lower.call_rt_1(rt.rc_inc, v);
-                    }
-                    lower.call_rt_3_void(rt.rc_set_field, rec_obj, idx as i64, v);
-                }
-                let ok_obj = lower.call_rt_2(rt.rc_alloc, TAG_OK, 1);
-                let one = lower.builder.ins().iconst(types::I64, 1);
-                lower.call_rt_2_void(rt.rc_set_rc_mask, ok_obj, one);
-                lower.call_rt_3_void(rt.rc_set_field, ok_obj, 0, rec_obj);
-                lower.builder.ins().return_(&[ok_obj]);
-                builder.finalize();
-            }
-
-            module
-                .define_function(id, &mut ctx)
-                .map_err(|e| format!("Cranelift codegen failed for derived `{}`: {}", pname, e))?;
-            module.clear_context(&mut ctx);
-            compiled_fns.push(pname);
-        }
-
-        // Stackless `async fn` CFG state machines (supports `await` inside while/for/if/match)
-        let fn_ret_tys: BTreeMap<String, Option<TypeExpr>> = fn_metas
-            .iter()
-            .map(|(k, m)| (k.clone(), m.ret_ty.clone()))
-            .collect();
-        for f in &async_fns {
-            let poll_name = format!("{}__poll", f.name);
-            let create_id = func_ids[&f.name];
-            let poll_id = func_ids[&poll_name];
-
-            let cfg = async_cfg::build_async_cfg(
-                f,
-                &alias_bases,
-                &record_names,
-                &enum_names,
-                &enum_tags,
-                &fn_ret_tys,
-            );
-            let fn_returns_rc = f
-                .ret_ty
-                .as_ref()
-                .is_some_and(|t| is_rc_type_expr(t, &alias_bases, &record_names, &enum_names));
-
-            ctx.func.signature = module
-                .declarations()
-                .get_function_decl(create_id)
-                .signature
-                .clone();
-            {
-                let mut builder = FunctionBuilder::new(&mut ctx.func, &mut fb_ctx);
-                let entry = builder.create_block();
-                builder.append_block_params_for_function_params(entry);
-                builder.switch_to_block(entry);
-                builder.seal_block(entry);
-
-                let poll_local = module.declare_func_in_func(poll_id, builder.func);
-                let poll_ptr = builder.ins().func_addr(types::I64, poll_local);
-                let slots_v = builder.ins().iconst(types::I64, cfg.total_slots);
-                let frame = if !cfg.rc_mask_words.is_empty() {
-                    let boxed: Box<[u64]> = cfg.rc_mask_words.clone().into_boxed_slice();
-                    let bm_ptr = boxed.as_ptr() as usize as i64;
-                    overflow_rc_masks.push(boxed);
-                    let bm_v = builder.ins().iconst(types::I64, bm_ptr);
-                    let alloc_callee =
-                        module.declare_func_in_func(rt.async_frame_alloc_overflow, builder.func);
-                    let call = builder.ins().call(alloc_callee, &[slots_v, poll_ptr, bm_v]);
-                    builder.inst_results(call)[0]
-                } else {
-                    let alloc_callee =
-                        module.declare_func_in_func(rt.async_frame_alloc, builder.func);
-                    let call = builder.ins().call(alloc_callee, &[slots_v, poll_ptr]);
-                    let fr = builder.inst_results(call)[0];
-                    if cfg.rc_mask != 0 {
-                        let mask_v = builder.ins().iconst(types::I64, cfg.rc_mask as i64);
-                        let mask_callee =
-                            module.declare_func_in_func(rt.rc_set_rc_mask, builder.func);
-                        builder.ins().call(mask_callee, &[fr, mask_v]);
-                    }
-                    fr
-                };
-
-                let set_callee = module.declare_func_in_func(rt.rc_set_field_raw, builder.func);
-                let inc_callee = module.declare_func_in_func(rt.rc_inc, builder.func);
-                for (idx, p) in f.params.iter().enumerate() {
-                    let pv = builder.block_params(entry)[idx];
-                    if cfg.rc_vars.contains(&p.name) {
-                        builder.ins().call(inc_callee, &[pv]);
-                    }
-                    let slot = builder.ins().iconst(types::I64, cfg.frame_slots[&p.name]);
-                    builder.ins().call(set_callee, &[frame, slot, pv]);
-                }
-                builder.ins().return_(&[frame]);
-                builder.finalize();
-            }
-            module
-                .define_function(create_id, &mut ctx)
-                .map_err(|e| format!("Cranelift async ctor failed for `{}`: {}", f.name, e))?;
-            module.clear_context(&mut ctx);
-
-            ctx.func.signature = module
-                .declarations()
-                .get_function_decl(poll_id)
-                .signature
-                .clone();
-            {
-                let mut builder = FunctionBuilder::new(&mut ctx.func, &mut fb_ctx);
-                let entry = builder.create_block();
-                builder.append_block_params_for_function_params(entry);
-                builder.switch_to_block(entry);
-                let frame = builder.block_params(entry)[0];
-
-                let mut vars = BTreeMap::new();
-                let mut lower = FnLower {
-                    module: &mut module,
-                    builder: &mut builder,
-                    rt,
-                    func_ids: &func_ids,
-                    fn_metas: &fn_metas,
-                    alias_bases: &alias_bases,
-                    records: &records,
-                    record_names: &record_names,
-                    enum_names: &enum_names,
-                    field_to_idx: &field_to_idx,
-                    enum_tags: &enum_tags,
-                    enum_variants: &enum_variants,
-                    dyn_interfaces,
-                    vtable_data_ids: &vtable_data_ids,
-                    unit_enum_data_ids: &unit_enum_data_ids,
-                    vtable_ifaces: &vtable_ifaces,
-                    layout_engine: &layout_engine,
-                    extern_fns: &extern_fns,
-                    extern_func_ids: &extern_func_ids,
-                    c_callback_ids: &c_callback_ids,
-                    static_bindings: &static_bindings,
-                    rodata_array_ptrs: &rodata_array_ptrs,
-                    interned_strings: &mut interned_strings,
-                    overflow_rc_masks: &mut overflow_rc_masks,
-                    source_files: &program.source_files,
-                    trace_active: false,
-                    no_cow_active: false,
-                    vars: BTreeMap::new(),
-                    var_types: cfg.var_types.clone(),
-                    inout_vars: BTreeSet::new(),
-                    owned_rc_vars: cfg.rc_vars.clone(),
-                    borrowed_rc_vars: BTreeSet::new(),
-                    stack_array_slots: BTreeMap::new(),
-                    rc_scopes: Vec::new(),
-                    temp_rc_scopes: Vec::new(),
-                    loop_stack: Vec::new(),
-                    fn_returns_rc,
-                    fn_ret_ty: f.ret_ty.clone(),
-                    self_var: None,
-                    check_host_errors,
-                    checked_overflow,
-                    proved_no_overflow,
-                    proved_nonzero_divs,
-                    text_cmp_nodes,
-                    cur_fn_name: Some(f.name.clone()),
-                    async_preempt_ctx: None,
-                    terminated: false,
-                };
-
-                let z0 = lower.builder.ins().iconst(types::I64, 0);
-                let cur_state = lower.call_rt_2_vals(rt.rc_get_field, frame, z0);
-                for (vname, &slot) in &cfg.frame_slots {
-                    let sv = lower.builder.ins().iconst(types::I64, slot);
-                    let val = lower.call_rt_2_vals(rt.rc_get_field, frame, sv);
-                    let var = lower.builder.declare_var(types::I64);
-                    lower.builder.def_var(var, val);
-                    lower.vars.insert(vname.clone(), var);
-                    vars.insert(vname.clone(), var);
-                }
-
-                let mut bb_blocks: Vec<ClifBlock> = Vec::with_capacity(cfg.blocks.len());
-                for _ in 0..cfg.blocks.len() {
-                    bb_blocks.push(lower.builder.create_block());
-                }
-                let mut poll_blocks: BTreeMap<usize, (i64, ClifBlock)> = BTreeMap::new();
-                let mut next_poll_state = 1i64;
-                for (bi, blk) in cfg.blocks.iter().enumerate() {
-                    if matches!(blk.term, async_cfg::AsyncCfgTerm::Await { .. }) {
-                        poll_blocks.insert(bi, (next_poll_state, lower.builder.create_block()));
-                        next_poll_state += 1;
-                    }
-                }
-                let done_block = lower.builder.create_block();
-                let dispatch_block = lower.builder.create_block();
-                lower.builder.ins().jump(dispatch_block, &[]);
-
-                lower.builder.switch_to_block(done_block);
-                let done_ret = lower.builder.ins().iconst(types::I64, 1);
-                lower.builder.ins().return_(&[done_ret]);
-
-                lower.async_preempt_ctx = Some(JitAsyncPreemptCtx {
-                    frame_val: frame,
-                    frame_slots: cfg.frame_slots.clone(),
-                    frame_vars: vars.clone(),
-                    next_state_id: next_poll_state,
-                    extra_resume_states: Vec::new(),
-                });
-
-                for (bi, blk) in cfg.blocks.iter().enumerate() {
-                    lower.builder.switch_to_block(bb_blocks[bi]);
-                    lower.terminated = false;
-                    let sync_blk = Block {
-                        stmts: blk.stmts.clone(),
-                        tail: None,
-                        span: f.span,
-                    };
-                    let _ = lower.lower_block(&sync_blk, BlockMode::Discarded, None)?;
-                    if lower.terminated {
-                        continue;
-                    }
-                    match &blk.term {
-                        async_cfg::AsyncCfgTerm::Goto(target) => {
-                            lower.builder.ins().jump(bb_blocks[*target], &[]);
-                        }
-                        async_cfg::AsyncCfgTerm::PreemptBackEdge(target) => {
-                            lower.emit_async_preempt_backedge(bb_blocks[*target]);
-                        }
-                        async_cfg::AsyncCfgTerm::Branch {
-                            cond,
-                            then_bb,
-                            else_bb,
-                        } => {
-                            let mut ctemps = Vec::new();
-                            let cv = lower.lower_expr_borrowed(cond, &mut ctemps)?;
-                            if !lower.terminated {
-                                lower.flush_temps(&ctemps);
-                                let zero = lower.builder.ins().iconst(types::I64, 0);
-                                let is_t = lower.builder.ins().icmp(IntCC::NotEqual, cv, zero);
-                                lower.builder.ins().brif(
-                                    is_t,
-                                    bb_blocks[*then_bb],
-                                    &[],
-                                    bb_blocks[*else_bb],
-                                    &[],
-                                );
-                            }
-                        }
-                        async_cfg::AsyncCfgTerm::Await {
-                            child_expr,
-                            bind_var,
-                            next_bb,
-                        } => {
-                            let (pstate, pblk) = poll_blocks[&bi];
-                            for (vname, &slot) in &cfg.frame_slots {
-                                let cur_v = lower.builder.use_var(vars[vname]);
-                                lower.call_rt_3_void(rt.rc_set_field_raw, frame, slot, cur_v);
-                            }
-                            let child_frame = lower.lower_expr_owned(child_expr, None)?;
-                            if lower.terminated {
-                                continue;
-                            }
-                            lower.call_rt_3_void(rt.rc_set_field_raw, frame, 3, child_frame);
-                            let ps_v = lower.builder.ins().iconst(types::I64, pstate);
-                            lower.call_rt_3_void(rt.rc_set_field_raw, frame, 0, ps_v);
-                            lower.builder.ins().jump(pblk, &[]);
-
-                            lower.builder.switch_to_block(pblk);
-                            lower.terminated = false;
-                            let slot3 = lower.builder.ins().iconst(types::I64, 3);
-                            let cframe = lower.call_rt_2_vals(rt.rc_get_field, frame, slot3);
-                            let ready = lower.call_rt_1(rt.async_poll_frame, cframe);
-                            let zero = lower.builder.ins().iconst(types::I64, 0);
-                            let is_ready = lower.builder.ins().icmp(IntCC::NotEqual, ready, zero);
-                            let resume_b = lower.builder.create_block();
-                            let pending_b = lower.builder.create_block();
-                            lower.builder.ins().brif(is_ready, resume_b, &[], pending_b, &[]);
-
-                            lower.builder.switch_to_block(pending_b);
-                            let pend_ret = lower.builder.ins().iconst(types::I64, 0);
-                            lower.builder.ins().return_(&[pend_ret]);
-
-                            lower.builder.switch_to_block(resume_b);
-                            let slot2 = lower.builder.ins().iconst(types::I64, 2);
-                            let child_res = lower.call_rt_2_vals(rt.rc_get_field, cframe, slot2);
-                            lower.call_rt_1_void(rt.rc_dec, cframe);
-                            let zclear = lower.builder.ins().iconst(types::I64, 0);
-                            lower.call_rt_3_void(rt.rc_set_field_raw, frame, 3, zclear);
-                            if let Some(bname) = bind_var {
-                                let slot = cfg.frame_slots[bname];
-                                if cfg.rc_vars.contains(bname) {
-                                    let old_v = lower.builder.use_var(vars[bname]);
-                                    lower.call_rt_3_void(rt.rc_set_field_raw, frame, slot, child_res);
-                                    lower.builder.def_var(vars[bname], child_res);
-                                    lower.call_rt_1_void(rt.rc_dec, old_v);
-                                } else {
-                                    lower.call_rt_3_void(rt.rc_set_field_raw, frame, slot, child_res);
-                                    lower.builder.def_var(vars[bname], child_res);
-                                }
-                            }
-                            lower.builder.ins().jump(bb_blocks[*next_bb], &[]);
-                        }
-                        async_cfg::AsyncCfgTerm::Return(val_opt) => {
-                            let final_val = match val_opt {
-                                Some(e) => {
-                                    if fn_returns_rc {
-                                        lower.lower_expr_owned(e, f.ret_ty.as_ref())?
-                                    } else {
-                                        let mut temps = Vec::new();
-                                        let v = lower.lower_expr_borrowed(e, &mut temps)?;
-                                        if !lower.terminated {
-                                            lower.flush_temps(&temps);
-                                        }
-                                        v
-                                    }
-                                }
-                                None => lower.builder.ins().iconst(types::I64, 0),
-                            };
-                            if lower.terminated {
-                                continue;
-                            }
-                            for (vname, &slot) in &cfg.frame_slots {
-                                let cur_v = lower.builder.use_var(vars[vname]);
-                                lower.call_rt_3_void(rt.rc_set_field_raw, frame, slot, cur_v);
-                            }
-                            lower.call_rt_3_void(rt.rc_set_field_raw, frame, 2, final_val);
-                            let done_st = lower.builder.ins().iconst(types::I64, -1);
-                            lower.call_rt_3_void(rt.rc_set_field_raw, frame, 0, done_st);
-                            let ready_ret = lower.builder.ins().iconst(types::I64, 1);
-                            lower.builder.ins().return_(&[ready_ret]);
-                        }
-                    }
-                }
-
-                let actx = lower
-                    .async_preempt_ctx
-                    .take()
-                    .expect("async_preempt_ctx active");
-                lower.builder.switch_to_block(dispatch_block);
-                let st0 = lower.builder.ins().iconst(types::I64, 0);
-                let cmp0 = lower.builder.ins().icmp(IntCC::Equal, cur_state, st0);
-                let mut next_chk = lower.builder.create_block();
-                lower.builder.ins().brif(cmp0, bb_blocks[0], &[], next_chk, &[]);
-                lower.builder.switch_to_block(next_chk);
-                for &(pstate, pblk) in poll_blocks.values() {
-                    let sv = lower.builder.ins().iconst(types::I64, pstate);
-                    let cmp = lower.builder.ins().icmp(IntCC::Equal, cur_state, sv);
-                    next_chk = lower.builder.create_block();
-                    lower.builder.ins().brif(cmp, pblk, &[], next_chk, &[]);
-                    lower.builder.switch_to_block(next_chk);
-                }
-                for &(rstate, rblk) in &actx.extra_resume_states {
-                    let sv = lower.builder.ins().iconst(types::I64, rstate);
-                    let cmp = lower.builder.ins().icmp(IntCC::Equal, cur_state, sv);
-                    next_chk = lower.builder.create_block();
-                    lower.builder.ins().brif(cmp, rblk, &[], next_chk, &[]);
-                    lower.builder.switch_to_block(next_chk);
-                }
-                lower.builder.ins().jump(done_block, &[]);
-
-                lower.builder.seal_all_blocks();
-                builder.finalize();
-            }
-            module
-                .define_function(poll_id, &mut ctx)
-                .map_err(|e| format!("Cranelift async poll failed for `{}`: {}", f.name, e))?;
-            module.clear_context(&mut ctx);
-            compiled_fns.push(f.name.clone());
-            compiled_fns.push(poll_name);
         }
 
         module.finalize_definitions().map_err(|e| e.to_string())?;
@@ -1878,7 +1203,6 @@ pub(super) fn declare_runtime_funcs(module: &mut JITModule) -> Result<RtFuncs, S
         rc_set_field_raw: declare_sig(module, "taut_rc_set_field_raw", 3, false)?,
         rc_get_tag: declare_sig(module, "taut_rc_get_tag", 1, true)?,
         rc_get_len: declare_sig(module, "taut_rc_get_len", 1, true)?,
-        text_new: declare_sig(module, "taut_text_new", 2, true)?,
         text_eq: declare_sig(module, "taut_text_eq", 2, true)?,
         text_cmp: declare_sig(module, "taut_text_cmp", 2, true)?,
         str_concat: declare_sig(module, "taut_str_concat", 2, true)?,
@@ -1931,19 +1255,19 @@ pub(super) fn c_abi_clif_type(ty: &TypeExpr, aliases: &BTreeMap<String, TypeExpr
 }
 
 #[derive(Debug, Clone)]
-pub(super) enum JitCStructAbi {
+pub(in crate::jit) enum JitCStructAbi {
     Direct(Vec<Type>),
     Indirect { size: usize, use_byval: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum JitCAbiLeafKind {
+pub(in crate::jit) enum JitCAbiLeafKind {
     Int,
     F32,
     F64,
 }
 
-pub(super) fn jit_c_struct_layout_of_ty(
+pub(in crate::jit) fn jit_c_struct_layout_of_ty(
     ty: &TypeExpr,
     aliases: &BTreeMap<String, TypeExpr>,
     layout_engine: &LayoutEngine,
@@ -1993,7 +1317,7 @@ pub(super) fn jit_collect_c_abi_leaves(
     }
 }
 
-pub(super) fn jit_classify_c_struct_abi(
+pub(in crate::jit) fn jit_classify_c_struct_abi(
     lay: &StructByteLayout,
     aliases: &BTreeMap<String, TypeExpr>,
     layout_engine: &LayoutEngine,
@@ -2121,6 +1445,5 @@ pub(super) fn declare_core_syscalls(
 
 
 
-mod fn_lower;
 #[cfg(test)]
 mod tests;
