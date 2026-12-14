@@ -12,7 +12,7 @@ on:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -113,7 +113,7 @@ jobs:
       - name: Install Z3 & LLVM/Clang (Linux)
         run: |
           sudo apt-get update
-          sudo apt-get install -y z3 cvc5 clang llvm libsqlite3-dev libssl-dev libcurl4-openssl-dev python3-dev
+          sudo apt-get install -y --no-install-recommends z3 cvc5 clang llvm libsqlite3-dev libssl-dev libcurl4-openssl-dev python3-dev
       - name: Run full Cargo workspace & doc tests (parallel nextest, cold cache)
         env:
           TAUT_NO_DISK_CACHE: "1"
@@ -145,7 +145,7 @@ jobs:
       - name: Install build deps (Linux)
         run: |
           sudo apt-get update
-          sudo apt-get install -y libsqlite3-dev libssl-dev libcurl4-openssl-dev
+          sudo apt-get install -y --no-install-recommends libsqlite3-dev libssl-dev libcurl4-openssl-dev
       - name: Build release taut compiler (reuses main's warm release-ubuntu-latest cache)
         shell: bash
         run: |
@@ -182,7 +182,7 @@ jobs:
       - name: Install Z3, LLVM, Vulkan, Wasm & QEMU (Linux)
         run: |
           sudo apt-get update
-          sudo apt-get install -y z3 cvc5 clang llvm libsqlite3-dev libssl-dev libcurl4-openssl-dev mesa-vulkan-drivers glslc lld wasi-libc qemu-user qemu-system-arm qemu-system-riscv
+          sudo apt-get install -y --no-install-recommends z3 cvc5 clang llvm libsqlite3-dev libssl-dev libcurl4-openssl-dev mesa-vulkan-drivers glslc lld wasi-libc qemu-user qemu-system-arm qemu-system-riscv
       - uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
@@ -297,7 +297,7 @@ jobs:
       - name: Install Z3 & LLVM/Clang (Linux)
         run: |
           sudo apt-get update
-          sudo apt-get install -y z3 clang llvm libsqlite3-dev libssl-dev libcurl4-openssl-dev
+          sudo apt-get install -y --no-install-recommends z3 clang llvm libsqlite3-dev libssl-dev libcurl4-openssl-dev
       - name: Verify Taut stdlib suites (collections, r3, nn, ui, gpu, sync, net, db, web_app)
         run: |
           ./target/release/taut fmt --check std packages
@@ -416,7 +416,7 @@ jobs:
       - name: Install Z3, LLVM, LLD & Python dev (Linux)
         run: |
           sudo apt-get update
-          sudo apt-get install -y z3 clang llvm lld libsqlite3-dev libssl-dev libcurl4-openssl-dev python3-dev
+          sudo apt-get install -y --no-install-recommends z3 clang llvm lld libsqlite3-dev libssl-dev libcurl4-openssl-dev python3-dev
       - name: Verify standalone ecosystem workspace packages (taut-ai, taut-web, taut-desktop, taut-game, taut-math-proofs)
         run: |
           set -euo pipefail
@@ -1095,7 +1095,7 @@ jobs:
       - name: Install Z3, cvc5 & LLVM/Clang (Linux)
         run: |
           sudo apt-get update
-          sudo apt-get install -y z3 cvc5 clang llvm libsqlite3-dev libssl-dev libcurl4-openssl-dev
+          sudo apt-get install -y --no-install-recommends z3 cvc5 clang llvm libsqlite3-dev libssl-dev libcurl4-openssl-dev
       - name: Run Nightly 92-Task SV-COMP, 59-Task Mariposa, Corpus cvc5 Alethe, C11 Sanitizers & 540-Case Continuous Fuzzing
         shell: bash
         run: |
