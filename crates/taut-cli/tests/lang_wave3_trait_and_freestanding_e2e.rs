@@ -476,8 +476,13 @@ pub fn keel_boot_init(mmio_addr UInt64, frame_ppn UInt64) Int64 {
     }
     let sig_len = sig.len() as Int64
     let sig0 = sig[0] as Int64
+    // DEF-77: 512-byte zero-initialized stack array must NEVER cause LLVM `-O2`
+    // `LoopIdiomRecognize` to synthesize an undefined external `call @memset`!
+    var scratch [UInt8; 512] = [0 as UInt8; 512]
+    scratch[0] = (mmio_addr & (255 as UInt64)) as UInt8
+    let scratch_chk = (scratch[0] as Int64) + (scratch[511] as Int64)
     let arch = arch_magic()
-    wrapping { (acc as Int64) + sig_len + sig0 + arch }
+    wrapping { (acc as Int64) + sig_len + sig0 + scratch_chk + arch }
 }
 "#;
     let dir = unique_tmp("freestanding_64");
@@ -590,7 +595,8 @@ pub fn keel_boot_init(mmio_addr UInt64, frame_ppn UInt64) Int64 {
             assert_clean_elf64("kova", target, expected_machine, &obj_kova);
         }
 
-        // 3. `--backend llvm --lib obj --no-runtime` (skip gracefully only if host clang lacks that target backend, e.g. Apple Clang without RISCV)
+        // 3. `--backend llvm --lib obj --no-runtime --opt O2` (DEF-77: must emit 0 `@memset` / 0 undef at `-O2`;
+        //    skip gracefully only if host clang lacks that target backend, e.g. Apple Clang without RISCV)
         let obj_llvm = dir.join(format!("keel_llvm_{}.o", target));
         let build_llvm = Command::new(taut_bin())
             .args([
@@ -600,6 +606,8 @@ pub fn keel_boot_init(mmio_addr UInt64, frame_ppn UInt64) Int64 {
                 target,
                 "--backend",
                 "llvm",
+                "--opt",
+                "O2",
                 "--lib",
                 "obj",
                 "--no-runtime",

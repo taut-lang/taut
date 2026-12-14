@@ -440,7 +440,7 @@ USAGE:
   taut skill [list|show <name>]                   Print built-in authoritative Taut Agent Skills (`SKILL.md`)
   taut audit-completeness [--json] [--write-doc <md>] [--check-doc <md>] [--deep [--seed <u64>] [--cases <N>]]
                                                   Print exhaustive enum×layer & Scalar×Op capability completeness scorecard
-  taut run <file.taut> [--backend auto|jit|aot|mir|kova]
+  taut run [--backend auto|jit|aot|mir|kova] <file.taut|pkg_dir> [-- <program-args...>]
                                                   Verify and execute `main()` via JIT, cached AOT, pure MIR, or Kova MAP_JIT
   taut test [file.taut|pkg_dir] [--backend auto|jit|aot|mir|kova] [--filter <substr>] [-r|--recursive] [--no-leak-check] [--coverage] [--lcov-out <f>] [--min-line <p>] [--min-branch <p>]
                                                   Verify and run `@test fn` tests with per-test Perceus zero-leak checks & dynamic coverage

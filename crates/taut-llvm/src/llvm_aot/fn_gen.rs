@@ -871,14 +871,54 @@ impl<'a> LlvmFnGen<'a> {
         }
         let src_i = self.fresh_tmp();
         let src_p = self.fresh_tmp();
+        self.code.push_str(&format!(
+            "  {} = call i64 @__tn_cstruct_data_ptr(i64 {})\n  {} = inttoptr i64 {} to ptr\n",
+            src_i, src_obj, src_p, src_i
+        ));
+        self.emit_memcpy_bytes(dst_ptr, &src_p, total_bytes);
+        self.flush_temps(&temps);
+        Ok(())
+    }
+
+    pub(super) fn emit_memcpy_bytes(&mut self, dst_ptr: &str, src_ptr: &str, total_bytes: usize) {
+        if total_bytes == 0 {
+            return;
+        }
+        // DEF-77: Under freestanding / `--no-runtime`, large `@llvm.memcpy` calls can still lower
+        // to an external `call @memcpy` libcall even when `"no-builtins"` is set; emit an inline
+        // byte copy loop instead (which `"no-builtins"` keeps free of `LoopIdiomRecognize`).
+        if self.no_runtime && total_bytes > 16 {
+            self.slot_id += 1;
+            let islot = format!("%ncpy_i_{}", self.slot_id);
+            self.entry_allocas
+                .push_str(&format!("  {} = alloca i64\n", islot));
+            let hdr = self.fresh_lbl("ncpy_hdr");
+            let bdy = self.fresh_lbl("ncpy_bdy");
+            let end = self.fresh_lbl("ncpy_end");
+            self.code.push_str(&format!(
+                "  store i64 0, ptr {}\n  br label %{}\n{}:\n",
+                islot, hdr, hdr
+            ));
+            let cur = self.fresh_tmp();
+            let cmp = self.fresh_tmp();
+            let sp = self.fresh_tmp();
+            let dp = self.fresh_tmp();
+            let bv = self.fresh_tmp();
+            let nxt = self.fresh_tmp();
+            self.code.push_str(&format!(
+                "  {} = load i64, ptr {}\n  {} = icmp slt i64 {}, {}\n  br i1 {}, label %{}, label %{}\n{}:\n  {} = getelementptr inbounds i8, ptr {}, i64 {}\n  {} = getelementptr inbounds i8, ptr {}, i64 {}\n  {} = load i8, ptr {}, align 1\n  store i8 {}, ptr {}, align 1\n  {} = add i64 {}, 1\n  store i64 {}, ptr {}\n  br label %{}\n{}:\n",
+                cur, islot, cmp, cur, total_bytes, cmp, bdy, end, bdy,
+                sp, src_ptr, cur, dp, dst_ptr, cur, bv, sp, bv, dp,
+                nxt, cur, nxt, islot, hdr, end
+            ));
+            return;
+        }
         let mc = self.c_abi_arch.memcpy_intrinsic();
         let sz_ty = self.c_abi_arch.size_t_ty();
         self.code.push_str(&format!(
-            "  {} = call i64 @__tn_cstruct_data_ptr(i64 {})\n  {} = inttoptr i64 {} to ptr\n  call void @{}(ptr {}, ptr {}, {} {}, i1 false)\n",
-            src_i, src_obj, src_p, src_i, mc, dst_ptr, src_p, sz_ty, total_bytes
+            "  call void @{}(ptr {}, ptr {}, {} {}, i1 false)\n",
+            mc, dst_ptr, src_ptr, sz_ty, total_bytes
         ));
-        self.flush_temps(&temps);
-        Ok(())
     }
 
     pub(super) fn ptr_pointee_ty(&self, ty: &TypeExpr) -> Option<TypeExpr> {
@@ -1054,12 +1094,11 @@ impl<'a> LlvmFnGen<'a> {
             let (sz, _) = self.layout_engine.size_and_align(&resolved);
             let src_i = self.fresh_tmp();
             let src_p = self.fresh_tmp();
-            let mc = self.c_abi_arch.memcpy_intrinsic();
-            let sz_ty = self.c_abi_arch.size_t_ty();
             self.code.push_str(&format!(
-                "  {} = call i64 @__tn_cstruct_data_ptr(i64 {})\n  {} = inttoptr i64 {} to ptr\n  call void @{}(ptr {}, ptr {}, {} {}, i1 false)\n",
-                src_i, val_i64, src_p, src_i, mc, ptr, src_p, sz_ty, sz
+                "  {} = call i64 @__tn_cstruct_data_ptr(i64 {})\n  {} = inttoptr i64 {} to ptr\n",
+                src_i, val_i64, src_p, src_i
             ));
+            self.emit_memcpy_bytes(&ptr, &src_p, sz);
             return Ok(());
         }
         let vol = if volatile { "volatile " } else { "" };

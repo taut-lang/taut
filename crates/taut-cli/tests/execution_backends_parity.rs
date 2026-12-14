@@ -343,3 +343,248 @@ fn build_wasm_general_public_cli_contract_remains_intact() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn def78_taut_run_forwards_double_dash_program_args_across_backends() {
+    let dir = fresh_tmp_dir("def78_run_args");
+    let cache = dir.join("cache");
+    let src = dir.join("args_probe.taut");
+    let pure_src = dir.join("pure_probe.taut");
+
+    // Cross-OS argv reader (identical pattern to `kova/cli_os.taut` & `keel/tools/common`)
+    // piped directly into `std.os.args.parse_args`.
+    let args_probe = r#"import std.os.args
+import std.os.fs
+import std.os.io
+import std.text
+
+@target(arch = "aarch64")
+fn host_ptr_size() Int { 8 }
+
+@target(arch = "x86_64")
+fn host_ptr_size() Int { 8 }
+
+@target(arch = "x86")
+fn host_ptr_size() Int { 4 }
+
+@target(arch = "aarch64")
+fn read_host_ptr(addr Int) Int { unsafe { (addr as Ptr[Int]).read() } }
+
+@target(arch = "x86_64")
+fn read_host_ptr(addr Int) Int { unsafe { (addr as Ptr[Int]).read() } }
+
+@target(arch = "x86")
+fn read_host_ptr(addr Int) Int { unsafe { (addr as Ptr[UInt32]).read() as Int } }
+
+@target(os = "macos")
+extern "C" fn _NSGetArgc() Ptr[Int32]
+
+@target(os = "macos")
+extern "C" fn _NSGetArgv() Ptr[UInt8]
+
+@target(os = "windows")
+extern "C" fn __p___argc() Ptr[Int32]
+
+@target(os = "windows")
+extern "C" fn __p___argv() Ptr[UInt8]
+
+fn read_c_argv_table(argc Int, argv_ptr Int) List[Text] {
+    var out List[Text] = []
+    if argc <= 0 || argv_ptr == 0 {
+        return out
+    }
+    let stride = host_ptr_size()
+    var i = 0
+    while i < argc {
+        let s_ptr = read_host_ptr(argv_ptr + i * stride)
+        if s_ptr != 0 {
+            var tb = text.TextBuilder.new()
+            var j = 0
+            while j < 4096 {
+                let b = unsafe { ((s_ptr + j) as Ptr[UInt8]).read() as Int }
+                if b == 0 { break }
+                tb.push_byte(b)
+                j += 1
+            }
+            out.push(tb.finish())
+        }
+        i += 1
+    }
+    out
+}
+
+@target(os = "macos")
+fn read_argv() List[Text] {
+    let p_argc = unsafe { _NSGetArgc() }
+    let p_argv = unsafe { _NSGetArgv() }
+    if (p_argc as Int) == 0 || (p_argv as Int) == 0 { return [] }
+    read_c_argv_table(unsafe { p_argc.read() as Int }, read_host_ptr(p_argv as Int))
+}
+
+@target(os = "linux")
+fn read_argv() List[Text] {
+    var out List[Text] = []
+    let Ok(f) = fs.File.open("/proc/self/cmdline", "r") else { return out }
+    var tb = text.TextBuilder.new()
+    var has_bytes = false
+    while true {
+        let chunk = f.read(4096)
+        let got = chunk.len()
+        if got <= 0 { break }
+        var k = 0
+        while k < got {
+            let b = chunk[k] as Int
+            if b == 0 {
+                out.push(tb.finish())
+                tb = text.TextBuilder.new()
+                has_bytes = false
+            } else {
+                tb.push_byte(b)
+                has_bytes = true
+            }
+            k += 1
+        }
+    }
+    if has_bytes { out.push(tb.finish()) }
+    discard f.close()
+    out
+}
+
+@target(os = "windows")
+fn read_argv() List[Text] {
+    let p_argc = unsafe { __p___argc() }
+    let p_argv = unsafe { __p___argv() }
+    if (p_argc as Int) == 0 || (p_argv as Int) == 0 { return [] }
+    read_c_argv_table(unsafe { p_argc.read() as Int }, read_host_ptr(p_argv as Int))
+}
+
+pub fn main() Int {
+    let full = read_argv()
+    var tail List[Text] = []
+    var i = 1
+    while i < len(full) {
+        tail.push(full[i])
+        i += 1
+    }
+    let parsed = args.parse_args(tail, ["arch"])
+    let arch = parsed.get_opt_or("arch", "missing")
+    let interactive = parsed.has_flag("interactive")
+    let help = parsed.has_flag("help")
+    io.println(f"ARGS arch={arch} interactive={interactive} help={help} tail_len={len(tail)}")
+    if help {
+        return 7
+    }
+    assert arch == "riscv64"
+    assert interactive
+    assert len(tail) == 3
+    42
+}
+"#;
+    fs::write(&src, args_probe).unwrap();
+    fs::write(&pure_src, "pub fn main() Int { 99 }\n").unwrap();
+
+    // 1. Default `--backend auto`, `--backend aot` (both flag orders), and `--backend kova` (if installed).
+    let mut cases: Vec<Vec<&str>> = vec![
+        vec!["run", src.to_str().unwrap(), "--", "--arch", "riscv64", "--interactive"],
+        vec!["run", "--backend", "aot", src.to_str().unwrap(), "--", "--arch", "riscv64", "--interactive"],
+        vec!["run", src.to_str().unwrap(), "--backend=aot", "--", "--arch", "riscv64", "--interactive"],
+    ];
+    if taut_kova::is_kova_available() {
+        cases.push(vec![
+            "run",
+            "--backend",
+            "kova",
+            src.to_str().unwrap(),
+            "--",
+            "--arch",
+            "riscv64",
+            "--interactive",
+        ]);
+    }
+    for cli_args in &cases {
+        let out = Command::new(taut_bin())
+            .env("TAUT_CACHE_DIR", &cache)
+            .args(cli_args)
+            .output()
+            .expect("spawn taut run -- <program-args>");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "DEF-78 `taut {:?}` failed:\nstdout:\n{}\nstderr:\n{}",
+            cli_args,
+            stdout,
+            stderr
+        );
+        assert!(
+            stdout.contains("ARGS arch=riscv64 interactive=true help=false tail_len=3"),
+            "DEF-78 `taut {:?}` did not receive forwarded args:\nstdout:\n{}\nstderr:\n{}",
+            cli_args,
+            stdout,
+            stderr
+        );
+        assert!(
+            stdout.contains("main() => 42"),
+            "DEF-78 `taut {:?}` missing `main() => 42`:\nstdout:\n{}",
+            cli_args,
+            stdout
+        );
+    }
+
+    // 2. Per DECISIONS.md, `taut run <file> --help` forwards `--help` to the user program.
+    let help_out = Command::new(taut_bin())
+        .env("TAUT_CACHE_DIR", &cache)
+        .args(["run", src.to_str().unwrap(), "--help"])
+        .output()
+        .expect("spawn taut run <file> --help");
+    let help_stdout = String::from_utf8_lossy(&help_out.stdout);
+    assert!(
+        help_out.status.success() && help_stdout.contains("help=true") && help_stdout.contains("main() => 7"),
+        "expected `taut run <file> --help` to forward `--help`:\nstdout:\n{}\nstderr:\n{}",
+        help_stdout,
+        String::from_utf8_lossy(&help_out.stderr)
+    );
+
+    // 3. Explicit `--backend mir` and `--backend jit` must ALSO accept `-- <program-args...>` cleanly.
+    for backend in ["mir", "jit"] {
+        let out = Command::new(taut_bin())
+            .env("TAUT_CACHE_DIR", &cache)
+            .args([
+                "run",
+                "--backend",
+                backend,
+                pure_src.to_str().unwrap(),
+                "--",
+                "--arch",
+                "riscv64",
+                "--interactive",
+            ])
+            .output()
+            .expect("spawn taut run --backend mir/jit -- <args>");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if backend == "jit" && stderr.contains("requires the Cranelift `jit` feature") {
+            continue;
+        }
+        assert!(
+            out.status.success() && stdout.contains("main() => 99"),
+            "DEF-78 `taut run --backend {} -- <args>` failed:\nstdout:\n{}\nstderr:\n{}",
+            backend,
+            stdout,
+            stderr
+        );
+    }
+
+    // 4. Missing target file before `--` must still fail cleanly with exit code 2.
+    let bad = Command::new(taut_bin())
+        .args(["run", "--", "--arch", "riscv64"])
+        .output()
+        .expect("spawn taut run -- <args> without file");
+    assert_eq!(
+        bad.status.code(),
+        Some(2),
+        "expected exit code 2 when no target file precedes `--`"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

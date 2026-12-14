@@ -107,6 +107,9 @@ impl ResolvedTarget {
         }
         if self.freestanding {
             args.push("-ffreestanding".into());
+            // DEF-77: Prevent LLVM/clang from synthesizing external libc `@memset`/`@memcpy`/
+            // `@memmove`/`@strlen` libcalls in bare-metal freestanding builds.
+            args.push("-fno-builtin".into());
             args.push("-DTAUT_FREESTANDING=1".into());
             // RISC-V 64 bare-metal kernels load at 0x8000_0000+ (outside signed 32-bit `medlow`),
             // requiring PC-relative `medany` (`R_RISCV_PCREL_HI20`/`LO12_I`) unless overridden (`DEF-68`).

@@ -43,7 +43,7 @@ pub use driver::{
     compile_owned_mir_with_kova, find_kova_binary, map_target_to_kova,
     prepare_owned_ssa_mir_meta_and_pkgs_for_kova, prepare_ssa_mir_and_meta_for_kova,
     prepare_ssa_mir_for_kova, prepare_ssa_mir_meta_and_pkgs_for_kova, run_mir_with_kova,
-    run_mir_with_kova_with_meta,
+    run_mir_with_kova_with_meta, run_mir_with_kova_with_meta_and_args,
 };
 pub use fastbin::{
     KovaPreMirFastbinEntry, resolve_pre_mir_fastbin_entry, store_pre_mir_fastbin,

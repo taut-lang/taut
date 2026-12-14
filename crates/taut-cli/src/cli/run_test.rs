@@ -106,7 +106,13 @@ fn run_via_mir(prog: &Program, report: &taut_verify::CheckReport) -> ExitCode {
     }
 }
 
-fn run_via_kova(prog: &Program, report: &taut_verify::CheckReport, file: &str) -> ExitCode {
+fn run_via_kova(
+    prog: &Program,
+    report: &taut_verify::CheckReport,
+    file: &str,
+    program_args: &[String],
+    unchecked_overflow: bool,
+) -> ExitCode {
     let (mir, meta) = match taut_kova::prepare_ssa_mir_and_meta_for_kova(prog, report, None) {
         Ok(m) => m,
         Err(e) => {
@@ -118,8 +124,59 @@ fn run_via_kova(prog: &Program, report: &taut_verify::CheckReport, file: &str) -
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("taut_run");
-    let checked_overflow = std::env::var("TAUT_UNCHECKED_OVERFLOW").as_deref() != Ok("1");
-    match taut_kova::run_mir_with_kova_with_meta(&mir, stem, checked_overflow, Some(meta)) {
+    let checked_overflow = !unchecked_overflow
+        && std::env::var("TAUT_UNCHECKED_OVERFLOW").as_deref() != Ok("1");
+    if !program_args.is_empty() {
+        let bin_path = std::env::temp_dir().join(format!(
+            "taut_kova_run_{}_{}{}",
+            stem,
+            std::process::id(),
+            if cfg!(target_os = "windows") { ".exe" } else { "" }
+        ));
+        let build_opts = taut_kova::KovaBuildOptions {
+            module_name: stem.to_string(),
+            opt_level: "O2".to_string(),
+            checked_overflow,
+            output_kind: taut_kova::KovaOutputKind::Executable,
+            print_return_value: true,
+            force_run_stats_main: true,
+            meta: Some(meta),
+            ..Default::default()
+        };
+        let art = match taut_kova::compile_mir_with_kova(&mir, &bin_path, &build_opts) {
+            Ok(a) => a,
+            Err(e) => {
+                eprintln!("Kova build error: {}", e);
+                return ExitCode::from(1);
+            }
+        };
+        println!(
+            "Verified ({} proofs) & Kova-ready (AOT-link, kir={:.2}ms, compile={:.2}ms) -> executing main()...",
+            report.proofs.len(),
+            art.kir_emit_ms,
+            art.kova_compile_ms + art.link_ms
+        );
+        let status = Command::new(&bin_path).args(program_args).status();
+        let _ = fs::remove_file(&bin_path);
+        return match status {
+            Ok(st) if st.success() => ExitCode::SUCCESS,
+            Ok(st) => {
+                eprintln!("runtime error: process exited with status {}", st);
+                ExitCode::from(1)
+            }
+            Err(e) => {
+                eprintln!("runtime error: failed to launch `{}`: {}", bin_path.display(), e);
+                ExitCode::from(1)
+            }
+        };
+    }
+    match taut_kova::run_mir_with_kova_with_meta_and_args(
+        &mir,
+        stem,
+        checked_overflow,
+        Some(meta),
+        program_args,
+    ) {
         Ok(res) => {
             let mode = if res.used_map_jit { "MAP_JIT" } else { "AOT-link" };
             println!(
@@ -162,7 +219,12 @@ fn program_has_c_src(prog: &Program) -> bool {
     })
 }
 
-fn run_via_aot(prog: &Program, report: &taut_verify::CheckReport) -> ExitCode {
+fn run_via_aot(
+    prog: &Program,
+    report: &taut_verify::CheckReport,
+    program_args: &[String],
+    unchecked_overflow: bool,
+) -> ExitCode {
     if !taut_llvm::llvm_aot::has_clang() {
         eprintln!(
             "error: `--backend=aot` requires `clang` on PATH (install LLVM/clang, or run with `--backend=jit` / `--backend=mir` for pure programs)."
@@ -171,6 +233,8 @@ fn run_via_aot(prog: &Program, report: &taut_verify::CheckReport) -> ExitCode {
     }
     let mut opts = taut_llvm::llvm_aot::BuildOptions::default();
     opts.opt_level = "O0".into();
+    opts.checked_overflow = !unchecked_overflow
+        && std::env::var("TAUT_UNCHECKED_OVERFLOW").as_deref() != Ok("1");
     opts.force_run_stats_main = true;
     opts.build_cache_dir = Some(taut_syntax::cache::build_cache_dir());
     opts.apply_verified_mir(&report.mir);
@@ -188,7 +252,7 @@ fn run_via_aot(prog: &Program, report: &taut_verify::CheckReport) -> ExitCode {
         art.cached_objects,
         art.cached_objects + art.compiled_objects
     );
-    let status = Command::new(&bin_path).status();
+    let status = Command::new(&bin_path).args(program_args).status();
     if is_temp {
         let _ = fs::remove_file(&bin_path);
     }
@@ -206,11 +270,19 @@ fn run_via_aot(prog: &Program, report: &taut_verify::CheckReport) -> ExitCode {
 }
 
 pub(crate) fn cmd_run(args: &[String]) -> ExitCode {
+    const USAGE: &str =
+        "usage: taut run [--backend auto|jit|aot|mir|kova] <file.taut|pkg_dir> [-- <program-args...>]";
     let mut file_opt: Option<&str> = None;
     let mut backend = ExecBackend::Auto;
+    let mut unchecked_overflow = false;
+    let mut program_args: &[String] = &[];
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--" => {
+                program_args = &args[i + 1..];
+                break;
+            }
             "--backend" => {
                 if i + 1 < args.len() {
                     match ExecBackend::parse(&args[i + 1]) {
@@ -236,19 +308,32 @@ pub(crate) fn cmd_run(args: &[String]) -> ExitCode {
                 }
                 i += 1;
             }
+            "--unchecked-overflow" => {
+                unchecked_overflow = true;
+                i += 1;
+            }
+            "-h" | "--help" => {
+                if file_opt.is_some() {
+                    // Per DECISIONS.md (`taut run <file> --help` forwards to user program argv).
+                    program_args = &args[i..];
+                    break;
+                }
+                println!("{}", USAGE);
+                return ExitCode::SUCCESS;
+            }
             other if !other.starts_with('-') && file_opt.is_none() => {
                 file_opt = Some(other);
                 i += 1;
             }
             other => {
                 eprintln!("unknown option `{}` for `taut run`", other);
-                eprintln!("usage: taut run <file.taut> [--backend auto|jit|aot|mir|kova]");
+                eprintln!("{}", USAGE);
                 return ExitCode::from(2);
             }
         }
     }
     let Some(file) = file_opt else {
-        eprintln!("usage: taut run <file.taut> [--backend auto|jit|aot|mir|kova]");
+        eprintln!("{}", USAGE);
         return ExitCode::from(2);
     };
     let prog = match load_and_parse(file) {
@@ -273,15 +358,28 @@ pub(crate) fn cmd_run(args: &[String]) -> ExitCode {
 
     match backend {
         ExecBackend::Mir => return run_via_mir(&prog, &report),
-        ExecBackend::Aot => return run_via_aot(&prog, &report),
-        ExecBackend::Kova => return run_via_kova(&prog, &report, file),
+        ExecBackend::Aot => return run_via_aot(&prog, &report, program_args, unchecked_overflow),
+        ExecBackend::Kova => {
+            return run_via_kova(&prog, &report, file, program_args, unchecked_overflow);
+        }
         ExecBackend::Auto => {
             if program_has_c_src(&prog) {
                 eprintln!(
                     "note: `{}` declares `@ffi.c_src(...)` companion C sources; executing via `--backend=aot` to compile & link them.",
                     file
                 );
-                return run_via_aot(&prog, &report);
+                return run_via_aot(&prog, &report, program_args, unchecked_overflow);
+            }
+            // DEF-78: When program CLI args are forwarded (`taut run <file> -- <args...>`), execute
+            // as an isolated child process so OS `argv` (`_NSGetArgv`/`/proc/self/cmdline`/`__p___argv`)
+            // delivers clean user arguments without `taut`'s own process argv prefix.
+            if !program_args.is_empty() {
+                if taut_llvm::llvm_aot::has_clang() {
+                    return run_via_aot(&prog, &report, program_args, unchecked_overflow);
+                }
+                if taut_kova::is_kova_available() {
+                    return run_via_kova(&prog, &report, file, program_args, unchecked_overflow);
+                }
             }
             #[cfg(not(feature = "jit"))]
             {
@@ -290,7 +388,7 @@ pub(crate) fn cmd_run(args: &[String]) -> ExitCode {
                         return run_via_mir(&prog, &report);
                     }
                 }
-                return run_via_aot(&prog, &report);
+                return run_via_aot(&prog, &report, program_args, unchecked_overflow);
             }
         }
         ExecBackend::Jit => {
@@ -306,7 +404,7 @@ pub(crate) fn cmd_run(args: &[String]) -> ExitCode {
 
     #[cfg(not(feature = "jit"))]
     {
-        let _ = (&prog, &report);
+        let _ = (&prog, &report, unchecked_overflow);
         eprintln!(
             "error: `taut run --backend=jit` requires the Cranelift `jit` feature (rebuild with `--features jit`, or use `--backend=aot` / `--backend=mir`)."
         );
@@ -325,7 +423,7 @@ pub(crate) fn cmd_run(args: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
         taut_rt::perceus::reset_stats();
-        let checked_overflow = !args.iter().any(|a| a == "--unchecked-overflow")
+        let checked_overflow = !unchecked_overflow
             && std::env::var("TAUT_UNCHECKED_OVERFLOW").as_deref() != Ok("1");
         let jit = match JitProgram::compile_with_options(
             &jit_prog,

@@ -212,7 +212,13 @@ fn emit_llvm_ir_units_inner(
     let is_freestanding = opts
         .resolved_target
         .as_ref()
-        .is_some_and(|t| t.freestanding);
+        .is_some_and(|t| t.freestanding)
+        || opts.target_triple.as_deref().is_some_and(|t| {
+            t.contains("-none-")
+                || t.ends_with("-none")
+                || t.contains("freestanding")
+                || t.contains("baremetal")
+        });
     let is_wasm_target = opts
         .target_triple
         .as_deref()
@@ -333,6 +339,13 @@ fn emit_llvm_ir_units_inner(
     } else {
         None
     };
+    // DEF-77: Attach `"no-builtins"` on freestanding targets and `--lib obj --no-runtime` builds so
+    // LLVM `LoopIdiomRecognize` / `MemCpyOpt` never rewrite zero-init or copy loops into external
+    // `@memset`/`@memcpy`/`@memmove`/`@strlen` libcalls (while keeping hosted `SharedLib` <->
+    // `StaticLib --no-runtime` CGU object cache keys identical).
+    let no_builtins_attr =
+        is_freestanding || (opts.no_runtime && opts.output_kind == OutputKind::Object);
+    let has_fn_attr_group = fn_target_cpu.is_some() || no_builtins_attr;
     for f in &sync_fns {
         if let Some(ef) = extern_fns.get(&f.name) {
             let f_rc = f
@@ -685,7 +698,7 @@ fn emit_llvm_ir_units_inner(
         cg.string_prefix = spfx.clone();
         cg.enable_trace = enable_trace_flag;
         cg.no_runtime = opts.no_runtime || is_freestanding;
-        cg.target_cpu_attr = fn_target_cpu.is_some();
+        cg.target_cpu_attr = has_fn_attr_group;
         cg.target_is_macho = target_is_macho;
         cg.interproc_uniqueness = &interproc_uniqueness;
         let is_user_pub_method = opts.output_kind != OutputKind::SharedLib
@@ -760,7 +773,7 @@ fn emit_llvm_ir_units_inner(
             cg_sret.c_abi_arch = c_abi_arch;
             cg_sret.cross_unit_linkage = multi_unit;
             cg_sret.string_prefix = spfx.clone();
-            cg_sret.target_cpu_attr = fn_target_cpu.is_some();
+            cg_sret.target_cpu_attr = has_fn_attr_group;
             cg_sret.no_runtime = opts.no_runtime || is_freestanding;
             cg_sret.interproc_uniqueness = &interproc_uniqueness;
             acc.fn_defs.push_str(&cg_sret.emit_sret_pod_fn(f, &sret_lay)?);
@@ -807,7 +820,7 @@ fn emit_llvm_ir_units_inner(
             cg_opt.c_abi_arch = c_abi_arch;
             cg_opt.cross_unit_linkage = multi_unit;
             cg_opt.string_prefix = spfx.clone();
-            cg_opt.target_cpu_attr = fn_target_cpu.is_some();
+            cg_opt.target_cpu_attr = has_fn_attr_group;
             cg_opt.no_runtime = opts.no_runtime || is_freestanding;
             cg_opt.interproc_uniqueness = &interproc_uniqueness;
             acc.fn_defs.push_str(&cg_opt.emit_opt_unboxed_fn(f)?);
@@ -830,6 +843,7 @@ fn emit_llvm_ir_units_inner(
                 &alias_bases,
                 &records,
                 !drop_registrations.is_empty(),
+                has_fn_attr_group,
             ));
             acc.fn_defs.push('\n');
         }
@@ -844,6 +858,7 @@ fn emit_llvm_ir_units_inner(
                 &alias_bases,
                 &records,
                 false,
+                has_fn_attr_group,
             ));
             acc.fn_defs.push('\n');
         }
@@ -978,6 +993,8 @@ fn emit_llvm_ir_units_inner(
         cg.c_abi_arch = c_abi_arch;
         cg.cross_unit_linkage = multi_unit;
         cg.string_prefix = spfx;
+        cg.no_runtime = opts.no_runtime || is_freestanding;
+        cg.target_cpu_attr = has_fn_attr_group;
         acc.fn_defs.push_str(&cg.emit_async_fn(f)?);
         acc.fn_defs.push('\n');
     }
@@ -1054,6 +1071,8 @@ fn emit_llvm_ir_units_inner(
         cg.c_abi_arch = c_abi_arch;
         cg.cross_unit_linkage = multi_unit;
         cg.string_prefix = spfx;
+        cg.no_runtime = opts.no_runtime || is_freestanding;
+        cg.target_cpu_attr = has_fn_attr_group;
         acc.fn_defs.push_str(&cg.emit_record_parser(rname, layout)?);
         acc.fn_defs.push('\n');
     }
@@ -1089,7 +1108,8 @@ fn emit_llvm_ir_units_inner(
     }
     if !drop_registrations.is_empty() {
         let drop_link = if multi_unit { "hidden" } else { "internal" };
-        root_extra_defs.push_str(&format!("define {} void @__taut_init_drops() {{\nentry:\n", drop_link));
+        let drop_attr = if has_fn_attr_group { " #0" } else { "" };
+        root_extra_defs.push_str(&format!("define {} void @__taut_init_drops(){} {{\nentry:\n", drop_link, drop_attr));
         for (i, (tag, fn_name, is_inout)) in drop_registrations.iter().enumerate() {
             let ptmp = format!("%dp{}", i);
             root_extra_defs.push_str(&format!(
@@ -1626,8 +1646,15 @@ fn emit_llvm_ir_units_inner(
         }
 
         ir.push_str(&acc.fn_defs);
-        if let Some(cpu) = fn_target_cpu {
-            ir.push_str(&format!("\nattributes #0 = {{ \"target-cpu\"=\"{}\" }}\n", cpu));
+        if has_fn_attr_group {
+            let mut attrs = Vec::new();
+            if no_builtins_attr {
+                attrs.push("\"no-builtins\"".to_string());
+            }
+            if let Some(cpu) = fn_target_cpu {
+                attrs.push(format!("\"target-cpu\"=\"{}\"", cpu));
+            }
+            ir.push_str(&format!("\nattributes #0 = {{ {} }}\n", attrs.join(" ")));
         }
         ir.push_str(TAUT_TBAA_METADATA);
 
