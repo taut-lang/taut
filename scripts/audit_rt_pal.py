@@ -44,8 +44,10 @@ CROSS_TARGETS = [
 
 FUNCTIONAL_TEST_TAUT = r"""
 import std.collections
+import std.crypto
 import std.mem
 import std.net.reactor
+import std.os.args
 import std.os.env
 import std.os.fs
 import std.os.net
@@ -121,6 +123,23 @@ fn test_pure_taut_pal_full_surface_and_concurrency() {
     assert !env.Env.set("BAD=KEY", "bad")
     let cwd = env.Env.cwd()
     assert len(cwd) > 0
+
+    // 3b. Direct OS CSPRNG & safe host CLI argv (D-74 Wave 3)
+    let cli_argv = args.argv()
+    assert len(cli_argv) >= 1 && len(cli_argv[0]) > 0
+    match crypto.random_bytes(32) {
+        Ok(rb) => {
+            assert rb.len() == 32
+            var nz = 0
+            var ri = 0
+            while ri < 32 {
+                if rb.get(ri) != 0 { nz += 1 }
+                ri += 1
+            }
+            assert nz > 0
+        }
+        Err(_) => { assert false }
+    }
 
     // 4. Whole-file FS, mkdir_all, rename, exists, remove_file & errno error path
     let root = match env.Env.get("TAUT_PAL_TMP_DIR") {
@@ -1095,7 +1114,7 @@ def main() -> int:
                 )
 
         print(
-            f"Pure-Taut PAL Audit PASS: 3 OS x 130 exports + 256 Core ABI + 68 Sync ABI (454 total, zero drift) | 18/18 cross-arch .o OK | "
+            f"Pure-Taut PAL Audit PASS: 3 OS x 132 exports + 256 Core ABI + 68 Sync ABI (456 total, zero drift) | 18/18 cross-arch .o OK | "
             f"AOT+4T-CAS+AtomicInt+AtomicMem+Mutex+Channel+Select+Condvar+PosixFd+StatDir+Reactor+Frozen+TcpUdpDns+PollTimeout+Exec+Bytes+Cell+List+TautBuf+Bitops+Fmt+FloatFmt+Async+GpuHost+Simd+F16 parity=OK | sanitizers={san_runs}/2 (ASan+UBSan+TSan, live=0) | "
             f"PERF pure={pure_ms:.2f}ms vs legacy_c={legacy_ms:.2f}ms ({ratio:.2f}x) | "
             f"SIZE pure={pure_sz}B vs legacy_c={legacy_sz}B ({sz_ratio:.2f}x)"

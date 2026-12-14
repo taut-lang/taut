@@ -19,6 +19,8 @@ extern "C" fn getchar() Int32
 extern "C" fn strerror(err Int32) Ptr[UInt8]
 extern "C" fn taut_rc_alloc_raw_abi(tag Int, len Int, cap_words Int) Int
 extern "C" fn taut_rc_dec(ptr Int)
+extern "C" fn taut_rt_saved_argc_abi() Int
+extern "C" fn taut_rt_saved_argv_abi() Int
 
 // TautObj header ABI (40 bytes):
 //   +0: rc, +8: tag, +16: len, +24: cap, +32: rc_mask, +40: inline payload bytes
@@ -1356,4 +1358,72 @@ pub fn rt_sys_fs_remove_dir_all(path Int) Int {
     }
     let rm = rt_sys_fs_unlinkat(-100, path, 2)
     if rm == 0 && all_ok != 0 { 1 } else { 0 }
+}
+
+// =========================================================================
+// D-74 Wave 3: Pure-Taut OS CSPRNG (`taut_sys_random_bytes`) & Safe Host CLI `argv` (`taut_sys_args`)
+// =========================================================================
+
+@mem.no_heap
+@ffi.export("taut_sys_random_bytes")
+pub fn rt_sys_random_bytes(n Int) Int {
+    if n < 0 || n > 67108864 {
+        unsafe { tls_fs_last_errno = 22 } // EINVAL
+        return unsafe { taut_rc_alloc_raw_abi(TAUT_TAG_BYTES, 0, 1) }
+    }
+    if n == 0 {
+        unsafe { tls_fs_last_errno = 0 }
+        return unsafe { taut_rc_alloc_raw_abi(TAUT_TAG_BYTES, 0, 1) }
+    }
+    let w = (n + 7) / 8
+    let words = if w < 1 { 1 } else { w }
+    let obj = unsafe { taut_rc_alloc_raw_abi(TAUT_TAG_BYTES, n, words) }
+    if obj == 0 {
+        unsafe { tls_fs_last_errno = 12 } // ENOMEM
+        return unsafe { taut_rc_alloc_raw_abi(TAUT_TAG_BYTES, 0, 1) }
+    }
+    var err = 0
+    let ok = pal_random_bytes((obj + TAUT_OBJ_DATA_OFF) as MutPtr[UInt8], n, mut_ptr_of(err))
+    if ok == 0 {
+        unsafe {
+            taut_rc_dec(obj)
+            tls_fs_last_errno = if err != 0 { err } else { 5 } // EIO
+            return taut_rc_alloc_raw_abi(TAUT_TAG_BYTES, 0, 1)
+        }
+    }
+    unsafe { tls_fs_last_errno = 0 }
+    obj
+}
+
+@mem.no_heap
+@ffi.export("taut_sys_args")
+pub fn rt_sys_args() Int {
+    var argc = unsafe { taut_rt_saved_argc_abi() }
+    var argv = unsafe { taut_rt_saved_argv_abi() }
+    if argc <= 0 || argv == 0 {
+        let fb = pal_args_fallback(mut_ptr_of(argc), mut_ptr_of(argv))
+        if fb != 0 { return fb }
+    }
+    if argc <= 0 || argv == 0 {
+        let empty = unsafe { taut_rc_alloc_raw_abi(4, 0, 1) }
+        if empty != 0 {
+            unsafe { ptr_write((empty + 32) as MutPtr[Int], -1) }
+        }
+        return empty
+    }
+    let list = unsafe { taut_rc_alloc_raw_abi(4, argc, argc) }
+    if list == 0 { return 0 }
+    unsafe { ptr_write((list + 32) as MutPtr[Int], -1) }
+    var i = 0
+    while i < argc {
+        let s_ptr = unsafe { ptr_read((argv + i * 8) as Ptr[Int]) }
+        let item = if s_ptr != 0 {
+            unsafe { taut_text_new(s_ptr, strlen(s_ptr as Ptr[UInt8]) as Int) }
+        } else {
+            unsafe { taut_text_new(0, 0) }
+        }
+        unsafe { ptr_write((list + TAUT_OBJ_DATA_OFF + i * 8) as MutPtr[Int], item) }
+        i += 1
+    }
+    list
 }

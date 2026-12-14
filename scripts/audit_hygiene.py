@@ -572,6 +572,33 @@ def check_no_checked_in_generated_ll(errors: list[str]) -> None:
             )
 
 
+def check_c11_rt_ceiling(errors: list[str]) -> None:
+    """Enforce zero `.c` files under `std/` and lock `crates/taut-rt-src/c/` LOC ceiling (`H18`, D-74 Wave 3).
+
+    D-74 Wave 3 deleted `std/os/term_shim.c` (102 -> 0 LOC) and reduced `crates/taut-rt-src/c/`
+    from 13,398 LOC (13,042 .c + 356 .h) down to 7,950 LOC (1,130 active Hosted Pure-Taut AOT .c LOC).
+    """
+    std_dir = ROOT / "std"
+    if std_dir.is_dir():
+        for p in sorted(std_dir.rglob("*.c")):
+            rel = p.relative_to(ROOT).as_posix()
+            errors.append(
+                f"[H18:c11-rt-ceiling] {rel}: C source file forbidden under std/ (use Pure-Taut extern \"C\" / PAL)"
+            )
+    c_dir = ROOT / "crates/taut-rt-src/c"
+    if c_dir.is_dir():
+        total_loc = 0
+        for p in sorted(c_dir.iterdir()):
+            if p.is_file() and p.suffix in {".c", ".h"}:
+                total_loc += len(p.read_text(encoding="utf-8").splitlines())
+        max_c11_loc = 8100  # Baseline before D-74 Wave 3: 13,398 LOC -> 7,950 LOC (-40.7%)
+        if total_loc > max_c11_loc:
+            errors.append(
+                f"[H18:c11-rt-ceiling] crates/taut-rt-src/c/ total LOC is {total_loc} (ceiling {max_c11_loc}); "
+                f"migrate new runtime logic to Pure-Taut packages/taut-rt/ instead of growing C11"
+            )
+
+
 def main() -> int:
     errors: list[str] = []
     check_duplicate_crypto_codec_tables(errors)
@@ -591,6 +618,7 @@ def main() -> int:
     check_arch_modularity_ratchets(errors)
     check_tcb_boundary(errors)
     check_no_checked_in_generated_ll(errors)
+    check_c11_rt_ceiling(errors)
     if errors:
         print(f"Hygiene audit FAILED ({len(errors)} violation(s)):", file=sys.stderr)
         for e in errors:
@@ -604,7 +632,7 @@ def main() -> int:
         "single-source C11 runtime + zero duplicate FNV-1a/GPT-2 BPE tables outside std/, "
         "0 tracked .wasm binaries, canonical stdlib OOP APIs, authoritative docs/DECISIONS.md governance, "
         "H15 modularity & AST-sprawl ratchets, H16 TCB boundary & zero-escape kernel enforcement, "
-        "H17 0 checked-in generated .ll blobs)"
+        "H17 0 checked-in generated .ll blobs, H18 0 std/*.c & C11 rt <= 8100 LOC)"
     )
     return 0
 

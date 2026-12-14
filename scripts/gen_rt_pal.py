@@ -550,6 +550,9 @@ REQUIRED_EXPORTS = [
     "taut_sys_http_sse_eof",
     "taut_sys_http_sse_error",
     "taut_sys_http_sse_close",
+    # D-74 Wave 3: Direct OS CSPRNG (Linux raw `SYS_getrandom`) & Safe Host CLI `argv` (2 exports)
+    "taut_sys_random_bytes",
+    "taut_sys_args",
 ]
 
 ZERO_COPY_NO_MALLOC_PAL_EXPORTS = (
@@ -586,6 +589,7 @@ ZERO_COPY_NO_MALLOC_PAL_EXPORTS = (
     "taut_sys_http_sse_eof",
     "taut_sys_http_sse_error",
     "taut_sys_http_sse_close",
+    "taut_sys_random_bytes",
 )
 
 FORBIDDEN_CLOCK_CALLS = (
