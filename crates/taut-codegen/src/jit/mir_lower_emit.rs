@@ -379,7 +379,7 @@ impl<'a, 'b> MirJitEmitter<'a, 'b> {
                 let v = self.builder.ins().iconst(types::I64, ptr);
                 self.val_map.insert(*dst, v);
             }
-            MirInst::RcMove { .. } => {}
+            MirInst::RcMove { .. } | MirInst::DropLocal { .. } => {}
             MirInst::Trap { .. } => {
                 self.emit_trap_unwind(self.rt.assert_fail, self.plan.f.span.line);
                 return Ok(true);

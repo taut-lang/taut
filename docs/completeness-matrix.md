@@ -7,7 +7,7 @@
 
 ## Executive Scorecard
 
-- **Exhaustive Enum Variants Audited**: `185` across 13 core compiler/SIMD/proof enums (`1665` layer cells)
+- **Exhaustive Enum Variants Audited**: `186` across 13 core compiler/SIMD/proof enums (`1674` layer cells)
 - **Combinatorial `ScalarKind × Op` Matrix**: `188` `(type, op)` combinations (8 integer widths × 18 ops + 4 float widths × 11 ops)
 - **Builtin Registry (`BUILTIN_DECLS`)**: `389` builtins (`10` Core, `48` GpuKernel, `331` StdIntrinsic; `389` JIT, `389` LLVM AOT, `229` Wasm32, `119` MIR Eval, `48` GPU; `0` zero-target anomalies)
 - **Domain Attributes & Diagnostic Negative Controls**: `11` attribute namespaces + `9` live `compile_fail` diagnostic families (`E01xx`–`E09xx`)
@@ -20,15 +20,15 @@
 
 | Layer | Full | Partial | Gap | N/A | Full / Applicable |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| AST Verify | 149 | 2 | 0 | 34 | 98.7% (149/151) |
-| MIR Lower | 145 | 10 | 0 | 30 | 93.5% (145/155) |
-| MIR M5 Verify | 134 | 12 | 0 | 39 | 91.8% (134/146) |
-| L0 Kernel Cert | 111 | 1 | 0 | 73 | 99.1% (111/112) |
-| LLVM AOT | 152 | 1 | 0 | 32 | 99.3% (152/153) |
-| Cranelift JIT | 152 | 1 | 0 | 32 | 99.3% (152/153) |
-| Wasm Direct | 139 | 9 | 0 | 37 | 93.9% (139/148) |
-| LLVM TV | 120 | 19 | 0 | 46 | 86.3% (120/139) |
-| Overflow Guard | 40 | 0 | 0 | 145 | 100.0% (40/40) |
+| AST Verify | 149 | 2 | 0 | 35 | 98.7% (149/151) |
+| MIR Lower | 146 | 10 | 0 | 30 | 93.6% (146/156) |
+| MIR M5 Verify | 134 | 12 | 0 | 40 | 91.8% (134/146) |
+| L0 Kernel Cert | 111 | 1 | 0 | 74 | 99.1% (111/112) |
+| LLVM AOT | 153 | 1 | 0 | 32 | 99.4% (153/154) |
+| Cranelift JIT | 153 | 1 | 0 | 32 | 99.4% (153/154) |
+| Wasm Direct | 139 | 9 | 0 | 38 | 93.9% (139/148) |
+| LLVM TV | 120 | 19 | 0 | 47 | 86.3% (120/139) |
+| Overflow Guard | 40 | 0 | 0 | 146 | 100.0% (40/40) |
 
 ### Coverage by Language / IR / SIMD / Proof Enum Family
 
@@ -39,7 +39,7 @@
 | `ExprKind` | 243 | 16 | 0 | 101 | 93.8% (243/259) |
 | `Item` | 73 | 5 | 0 | 57 | 93.6% (73/78) |
 | `KernelRule` | 28 | 0 | 0 | 98 | 100.0% (28/28) |
-| `MirInst` | 164 | 11 | 0 | 95 | 93.7% (164/175) |
+| `MirInst` | 167 | 11 | 0 | 101 | 93.8% (167/178) |
 | `MirTerminator` | 24 | 0 | 0 | 12 | 100.0% (24/24) |
 | `Pattern` | 86 | 1 | 0 | 12 | 98.9% (86/87) |
 | `ScalarKind` | 92 | 8 | 0 | 8 | 92.0% (92/100) |
@@ -281,6 +281,7 @@
 | `MirInst` | `Call` | N/A | FULL | FULL | N/A | FULL | FULL | FULL | FULL | N/A |
 | `MirInst` | `MethodCall` | N/A | FULL | FULL | N/A | PARTIAL | PARTIAL | PARTIAL | FULL | N/A |
 | `MirInst` | `RcMove` | N/A | FULL | N/A | N/A | FULL | FULL | N/A | N/A | N/A |
+| `MirInst` | `DropLocal` | N/A | FULL | N/A | N/A | FULL | FULL | N/A | N/A | N/A |
 | `MirInst` | `AddrOfLocal (D-37)` | N/A | FULL | PARTIAL | N/A | FULL | FULL | FULL | PARTIAL | N/A |
 | `MirInst` | `MemLoad (D-37 width-typed)` | N/A | FULL | PARTIAL | N/A | FULL | FULL | FULL | PARTIAL | N/A |
 | `MirInst` | `MemStore (D-37 width-typed)` | N/A | FULL | PARTIAL | N/A | FULL | FULL | FULL | PARTIAL | N/A |
@@ -412,4 +413,4 @@ Every single non-`FULL`, non-`N/A` cell is listed verbatim below so no blind spo
 | 99 | **PARTIAL** | `ScalarKind × Op` | `BF16 unary -` | MIR Oracle | promoted to f64 in MIR |
 | 100 | **PARTIAL** | `Verification Property` | `IEEE-754 Floating Point (`Float32`, `Float64`, `is_finite`)` | L0 Kernel Cert | constant/interval bounds certified; full IEEE-754 uses L1 QF_FP |
 | 101 | **PARTIAL** | `Verification Property` | `IEEE-754 Floating Point (`Float32`, `Float64`, `is_finite`)` | L1 Alethe | Alethe zero-solver checker covers QF_LIA/EUF/Prop; IEEE-754 QF_FP uses Z3/cvc5 L1 |
-| 102 | **PARTIAL** | `Verification Property` | `Single-Source MIR -> LLVM AOT Codegen` | LLVM TV | live by default for pure scalar, control-flow, float, stack-record, stack-tuple, stack-enum & local-list fns; RC/async/FFI fail-closed to AST emitter |
+| 102 | **PARTIAL** | `Verification Property` | `Single-Source MIR -> LLVM AOT Codegen` | LLVM TV | 100% of LLVM AOT codegen lowers directly from taut-mir (legacy AST emitter deleted); QF_BV LLVM TV covers pure scalar, control-flow, float, stack aggregates & local-list fns |

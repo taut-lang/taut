@@ -1335,7 +1335,7 @@ pub fn emit_kir_from_mir(
                 let tailcall_idx: Option<usize> = if is_final_step && !(uses_taut_rt && ((!opts.no_runtime && f.is_no_cow) || f.is_arena)) {
                     bb.insts
                         .iter()
-                        .rposition(|inst| !matches!(inst, MirInst::RcMove { .. }))
+                        .rposition(|inst| !matches!(inst, MirInst::RcMove { .. } | MirInst::DropLocal { .. }))
                         .filter(|&idx| {
                             if let MirInst::Call { dst, callee, args, .. } = &bb.insts[idx] {
                                 args.len() <= opts.max_tailcall_args
@@ -2026,7 +2026,7 @@ pub fn emit_kir_from_mir(
                         };
                         emit_call_or_method(&mut cctx, inst)?;
                     }
-                    MirInst::RcMove { .. } => {}
+                    MirInst::RcMove { .. } | MirInst::DropLocal { .. } => {}
                     MirInst::Trap { .. } => {
                         let _ = writeln!(body_out, "    trap 3");
                         emitted_tail = true;

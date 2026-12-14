@@ -303,6 +303,11 @@ pub enum MirInst {
         inout_field: Option<(String, String)>,
     },
     RcMove { var: String, node_id: NodeId },
+    /// Explicit lexical scope-exit drop for an aggregate/RC local slot (`name`).
+    /// Emitted in reverse declaration order at block exit, `return`, `?` early-return,
+    /// `break`, `continue`, and `match`-arm exit (after any `defer` blocks run).
+    /// Enables exact RAII `Drop` timing and O(1) loop-local Perceus reclamation in MIR backends.
+    DropLocal { name: String },
     /// D-37: Takes the raw memory address of an addressable scalar/pointer local slot
     /// (`Ptr.of(x)` / `MutPtr.of(x)`). Marks `name` as address-taken across all backends so
     /// stack-slot backing and narrow read/write aliasing are identical across MIR eval,
@@ -543,6 +548,10 @@ pub struct MirFunction {
     pub stack_promoted_locals: BTreeSet<String>,
     /// FBIP drop-reuse pairs: `(block_idx, inst_idx) -> dropped_local_name` whose heap slot can be reused in-place.
     pub fbip_reuse_pairs: BTreeMap<(usize, usize), String>,
+    /// Local slot names owned by a stackless async state machine frame (managed by `taut_async_frame_alloc`,
+    /// never dropped on individual `__poll` returns).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub async_frame_vars: BTreeSet<String>,
     pub folded_constants: usize,
     pub dce_removed: usize,
 }
@@ -1495,6 +1504,15 @@ fn lower_program_core(
             .as_ref()
             .map(|t| resolve_mir_type(t, &aliases))
             .unwrap_or(MirType::Unit);
+        for a in &f.attrs {
+            if a.name == "__taut_async_frame_vars" {
+                for arg in &a.args {
+                    if let ExprKind::Str(vname) = &arg.value.kind {
+                        lowerer.async_frame_vars.insert(vname.clone());
+                    }
+                }
+            }
+        }
         lowerer.pending_expected_ast = lowerer.cur_fn_ret_ast.clone();
         let tail = lowerer.lower_block(&f.body);
         if !lowerer.cur_terminated {
@@ -1592,6 +1610,7 @@ fn lower_program_core(
             last_use_move_nodes: BTreeSet::new(),
             stack_promoted_locals: lowerer.stack_promoted,
             fbip_reuse_pairs: BTreeMap::new(),
+            async_frame_vars: lowerer.async_frame_vars,
             folded_constants: 0,
             dce_removed: 0,
         };

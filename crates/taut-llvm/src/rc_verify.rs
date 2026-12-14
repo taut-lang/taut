@@ -797,21 +797,37 @@ pub fn run_loop() Result[Int, Text] {
         let ir = crate::llvm_aot::emit_llvm_ir_with_options(&prog, false)
             .expect("emit LLVM IR for def26 loop match");
         verify_emitted_llvm_rc_balance(&ir)
-            .expect("fixed loop-match IR with fallthrough zero-store must pass rc_verify");
+            .expect("MIR SSA loop-match IR must pass rc_verify with zero stale match slots");
+        assert!(
+            !ir.contains("%mres_"),
+            "100% MIR-only SSA block-param codegen structurally eliminates legacy %mres_* slots (DEF-26)"
+        );
 
-        // Negative fault injection: strip `store i64 0, ptr %mres_` before `br label %mend_`
-        // (re-introducing DEF-26!) and verify `rc_verify` catches the loop-carried UAF fail-closed!
-        let mut poisoned = String::with_capacity(ir.len());
-        let mut stripped = 0usize;
-        for line in ir.lines() {
-            if line.trim().starts_with("store i64 0, ptr %mres_") && !line.contains("alloca") {
-                stripped += 1;
-                continue;
-            }
-            poisoned.push_str(line);
-            poisoned.push('\n');
-        }
-        assert!(stripped >= 1, "expected at least one fallthrough zero-store into %mres_*");
+        // Negative fault injection: verify `rc_verify` still catches DEF-26 loop-carried stale
+        // `%mres_*` UAF fail-closed when a loop falls through without zeroing the match-result slot!
+        let synthetic_def26_ok = r#"
+define internal i64 @taut_fn_loop_match_def26(i64 %arg_0) {
+entry:
+  %mres_1 = alloca i64
+  store i64 0, ptr %mres_1
+  br label %loop_hdr
+loop_hdr:
+  %t0 = call i64 @taut_rc_alloc(i64 5, i64 1)
+  store i64 %t0, ptr %mres_1
+  %t1 = load i64, ptr %mres_1
+  store i64 0, ptr %mres_1
+  call void @__tn_rc_dec(i64 %t1)
+  %cond = icmp ne i64 %arg_0, 0
+  br i1 %cond, label %loop_hdr, label %done
+done:
+  %t2 = load i64, ptr %mres_1
+  call void @__tn_rc_dec(i64 %t2)
+  ret i64 0
+}
+"#;
+        verify_emitted_llvm_rc_balance(synthetic_def26_ok)
+            .expect("zeroed %mres_1 slot must pass rc_verify");
+        let poisoned = synthetic_def26_ok.replace("  store i64 0, ptr %mres_1\n  call void @__tn_rc_dec", "  call void @__tn_rc_dec");
         let err = verify_emitted_llvm_rc_balance(&poisoned)
             .expect_err("rc_verify MUST catch DEF-26 loop-carried stale %mres_* UAF");
         assert!(

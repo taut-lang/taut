@@ -1025,6 +1025,10 @@ fn eval_llvm_block_with_assumes(
                 }
             }
             if let Some((sym, cargs)) = parse_llvm_direct_call(rhs, &regs)? {
+                if matches!(sym.as_str(), "__tn_rc_inc" | "taut_rc_inc") && cargs.len() == 1 {
+                    regs.insert(dst, cargs[0].clone());
+                    continue;
+                }
                 if sym == "taut_rc_alloc" && cargs.len() >= 2 {
                     if let (BvExpr::Const(tag), BvExpr::Const(nfields)) = (&cargs[0], &cargs[1]) {
                         let base = format!("@enum_{}", mem.next_ptr_id.unsigned_abs());
@@ -1153,7 +1157,16 @@ fn eval_llvm_block_with_assumes(
                 }
                 if matches!(sym.as_str(), "__tn_rc_tag" | "taut_rc_get_tag") && cargs.len() == 1 {
                     if let Some(tag_expr) = eval_llvm_sym_handle(&cargs[0].clone().simplify(), &|hid| {
-                        mem.enum_tags.get(&hid).copied().map(BvExpr::Const)
+                        if hid == 0 {
+                            return Some(BvExpr::Const(-1));
+                        }
+                        mem.enum_tags.get(&hid).copied().map(BvExpr::Const).or_else(|| {
+                            mem.ptr_handles.get(&hid).and_then(|(base, off)| {
+                                mem.slots
+                                    .get(&LlvmMemState::slot_key(base, off + 1))
+                                    .cloned()
+                            })
+                        })
                     }) {
                         regs.insert(dst, tag_expr);
                         continue;
@@ -1196,6 +1209,14 @@ fn eval_llvm_block_with_assumes(
                     continue;
                 }
                 if sym == "__tn_cstruct_data_ptr" && cargs.len() == 1 {
+                    if let BvExpr::Const(hid) = &cargs[0]
+                        && let Some((base, off)) = mem.ptr_handles.get(hid).cloned()
+                        && base.starts_with("%stka_")
+                    {
+                        let data_hid = mem.alloc_handle((base, off + 5));
+                        regs.insert(dst, BvExpr::Const(data_hid));
+                        continue;
+                    }
                     regs.insert(dst, cargs[0].clone());
                     continue;
                 }

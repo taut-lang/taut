@@ -153,7 +153,7 @@ pub fn build_verification_property_matrix() -> Vec<VerificationPropertyRow> {
             l2_modelcheck: C::na("codegen"),
             l3_dep_kernel: C::na("codegen"),
             mir_m5: C::full(),
-            llvm_tv: C::partial("live by default for pure scalar, control-flow, float, stack-record, stack-tuple, stack-enum & local-list fns; RC/async/FFI fail-closed to AST emitter"),
+            llvm_tv: C::partial("100% of LLVM AOT codegen lowers directly from taut-mir (legacy AST emitter deleted); QF_BV LLVM TV covers pure scalar, control-flow, float, stack aggregates & local-list fns"),
         },
         VerificationPropertyRow {
             property: "Concurrency, Distributed Protocols & Fair Liveness (DPOR/TLA+/Quint)".into(),

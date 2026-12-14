@@ -47,6 +47,24 @@ impl<'a> FnLowerer<'a> {
         }
         // 1. Direct payload enum constructor (`Ok(x)`, `Err(e)`, `Some(x)`, `Takeover(w)`)
         if let ExprKind::Ident(s) = &callee.kind {
+            if s == "c_fn_ptr"
+                && args.len() == 1
+                && let ExprKind::Ident(target_fn) = &args[0].value.kind
+            {
+                let name_v = self.fresh_val(MirType::Text);
+                self.emit(MirInst::ConstText {
+                    dst: name_v,
+                    val: target_fn.clone(),
+                });
+                let d = self.fresh_val(MirType::Int);
+                self.emit(MirInst::Call {
+                    dst: d,
+                    callee: "__mir_c_fn_ptr".into(),
+                    args: vec![name_v],
+                    ty: MirType::Int,
+                });
+                return Some(d);
+            }
             if s == "static_addr"
                 && args.len() == 1
                 && let ExprKind::Ident(gname) = &args[0].value.kind
@@ -1111,6 +1129,41 @@ impl<'a> FnLowerer<'a> {
         let src_ty = self.val_ty(v);
         let resolved_dst_ty = self.resolve_alias_ast(ty);
         let dst_name = resolved_dst_ty.display_name();
+        let src_ast_name = self
+            .val_ast_types
+            .get(&v)
+            .map(|t| self.resolve_alias_ast(t).display_name());
+        // IEEE-754 Float16 / BFloat16 widening casts to Float64 / Float32 must run regardless of
+        // whether `resolve_mir_type(Float16)` mapped the MIR scalar slot to `Int`, `Float`, or `Any`.
+        if matches!(src_ast_name.as_deref(), Some("Float16" | "BFloat16"))
+            && matches!(dst_name.as_str(), "Float" | "Float64" | "Float32")
+        {
+            let callee = if src_ast_name.as_deref() == Some("Float16") {
+                "__mir_f16_to_f64"
+            } else {
+                "__mir_bf16_to_f64"
+            };
+            let f64_v = self.fresh_val(MirType::Float);
+            self.emit(MirInst::Call {
+                dst: f64_v,
+                callee: callee.into(),
+                args: vec![v],
+                ty: MirType::Float,
+            });
+            if dst_name == "Float32" {
+                let d = self.fresh_val(MirType::Float32);
+                self.val_ast_types.insert(d, resolved_dst_ty);
+                self.emit(MirInst::Call {
+                    dst: d,
+                    callee: "float_to_f32".into(),
+                    args: vec![f64_v],
+                    ty: MirType::Float32,
+                });
+                return Some(d);
+            }
+            self.val_ast_types.insert(f64_v, resolved_dst_ty);
+            return Some(f64_v);
+        }
         if let TypeExpr::Named { name, .. } = &resolved_dst_ty
             && matches!(name.as_str(), "Ptr" | "MutPtr" | "CStr")
             && (src_ty.is_int_like() || src_ty == MirType::Any)
@@ -1368,11 +1421,26 @@ impl<'a> FnLowerer<'a> {
             }
         }
         // Pointer-to-pointer / opaque C pointer casts (representation-identical in MIR/KIR)
-        if matches!(dst_name.as_str(), "CPtr" | "CCharPtr" | "RawPtr")
+        if matches!(dst_name.as_str(), "CPtr" | "CCharPtr" | "RawPtr" | "CStr")
             || dst_name.starts_with("Ptr[")
             || dst_name.starts_with("MutPtr[")
         {
             return Some(v);
+        }
+        if dst_name == "Bool" {
+            let zero = self.fresh_val(MirType::Int);
+            self.emit(MirInst::ConstInt { dst: zero, val: 0 });
+            let d = self.fresh_val(MirType::Bool);
+            self.emit(MirInst::BinOp {
+                dst: d,
+                op: "Ne".into(),
+                lhs: v,
+                rhs: zero,
+                ty: MirType::Bool,
+                proved_no_overflow: true,
+                proved_nonzero_div: false,
+            });
+            return Some(d);
         }
         // IEEE-754 Float16 / BFloat16 half-precision scalar casts
         if matches!(dst_name.as_str(), "Float16" | "BFloat16") {
@@ -1685,6 +1753,25 @@ impl<'a> FnLowerer<'a> {
                 return Some(Some(d));
             }
             let d = self.fresh_val(MirType::Int);
+            let pointee_ast = self
+                .val_ast_types
+                .get(&v)
+                .cloned()
+                .map(|t| match t {
+                    TypeExpr::Array { elem, .. } => *elem,
+                    other => other,
+                });
+            if let Some(elem_ast) = pointee_ast {
+                self.record_val_ast_type(
+                    d,
+                    TypeExpr::Named {
+                        name: if is_mut { "MutPtr" } else { "Ptr" }.into(),
+                        version: None,
+                        args: vec![elem_ast],
+                        span: Span::default(),
+                    },
+                );
+            }
             self.emit(MirInst::Call {
                 dst: d,
                 callee: fname.to_string(),
@@ -1695,8 +1782,12 @@ impl<'a> FnLowerer<'a> {
         }
         if (fname == "ptr_read" || fname == "volatile_read") && args.len() == 1 {
             let pv = self.lower_expr(&args[0].value, None)?;
-            if let Some(pat) = self.val_ast_types.get(&pv).cloned()
-                && let Some(elem_ty) = self.extract_pointee_ty(&pat)
+            let pointee_ty = self
+                .val_ast_types
+                .get(&pv)
+                .cloned()
+                .and_then(|pat| self.extract_pointee_ty(&pat));
+            if let Some(elem_ty) = pointee_ty.clone()
                 && let Some((w, signed, is_float, is_bool, mty)) =
                     self.resolve_mem_scalar_spec(&elem_ty)
             {
@@ -1714,6 +1805,9 @@ impl<'a> FnLowerer<'a> {
                 return Some(Some(d));
             }
             let d = self.fresh_val(MirType::Any);
+            if let Some(elem_ty) = pointee_ty {
+                self.record_val_ast_type(d, elem_ty);
+            }
             self.emit(MirInst::Call {
                 dst: d,
                 callee: fname.to_string(),

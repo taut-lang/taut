@@ -643,7 +643,7 @@ pub(crate) fn eval_mir_inst(
             };
             vals.insert(*dst, res.simplify());
         }
-        MirInst::RcMove { .. } => {}
+        MirInst::RcMove { .. } | MirInst::DropLocal { .. } => {}
         other => return Err(format!("MIR inst `{:?}` outside scalar KIR TV subset", other)),
     }
     Ok(())

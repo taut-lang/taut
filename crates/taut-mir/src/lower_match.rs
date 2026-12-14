@@ -1025,6 +1025,7 @@ impl<'a> FnLowerer<'a> {
             };
             let body_bb = self.new_block(format!("gmatch_body_{}", arm_idx));
             let saved_vars = self.var_map.clone();
+            self.local_scopes.push(Vec::new());
 
             if arm.patterns.len() <= 1 {
                 if let Some(pat) = arm.patterns.first() {
@@ -1061,13 +1062,34 @@ impl<'a> FnLowerer<'a> {
                 if let Some(g) = &arm.guard {
                     let fail_bb = next_arm_bb.unwrap();
                     if let Some(gv) = self.lower_expr(g, None) {
+                        let arm_bound: Vec<String> = self
+                            .local_scopes
+                            .last()
+                            .cloned()
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter(|sl| self.slot_may_need_drop(sl))
+                            .collect();
+                        let else_tgt = if arm_bound.is_empty() {
+                            fail_bb
+                        } else {
+                            self.new_block(format!("gmatch_gfail_{}", arm_idx))
+                        };
                         self.set_term(MirTerminator::Branch {
                             cond: gv,
                             then_bb: body_bb,
                             then_args: Vec::new(),
-                            else_bb: fail_bb,
+                            else_bb: else_tgt,
                             else_args: Vec::new(),
                         });
+                        if !arm_bound.is_empty() {
+                            self.switch_to(else_tgt);
+                            self.emit_drop_locals_slice(&arm_bound);
+                            self.set_term(MirTerminator::Jump {
+                                target: fail_bb,
+                                args: Vec::new(),
+                            });
+                        }
                     }
                 } else {
                     self.set_term(MirTerminator::Jump {
@@ -1116,6 +1138,10 @@ impl<'a> FnLowerer<'a> {
 
             self.switch_to(body_bb);
             let av = self.lower_expr(&arm.body, None);
+            let arm_locals = self.local_scopes.pop().unwrap_or_default();
+            if !self.cur_terminated {
+                self.emit_drop_locals_slice(&arm_locals);
+            }
             self.var_map = saved_vars;
             if !self.cur_terminated {
                 reaching_arms.push((self.cur_bb, av));

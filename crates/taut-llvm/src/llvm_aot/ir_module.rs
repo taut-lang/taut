@@ -97,36 +97,29 @@ fn emit_llvm_ir_units_inner(
         .as_ref()
         .or_else(|| fallback_rep.as_ref().map(|r| &r.mir));
     let gpu_analysis = effective_mir.map(|m| m.gpu_analysis()).unwrap_or_default();
-    let prepared = crate::lower_interfaces::prepare_program_for_codegen_with_hir(
+    let mut prepared = crate::lower_interfaces::prepare_program_for_codegen_with_hir(
         program,
         effective_mir.map(|m| &m.infallible_casts),
         effective_mir.map(|m| &m.hir),
         |p| crate::gpu_shader::inline_embedded_gpu_shaders_with_analysis(p, &gpu_analysis),
     )?;
-    let program = &prepared.program;
     let layouts = LayoutTable::compute(&prepared);
-    let text_cmp_nodes: &BTreeSet<NodeId> = effective_mir
-        .map(|m| &m.hir.text_cmp_nodes)
-        .unwrap_or(&EMPTY_TEXT_CMP_NODES);
-    let prepared_ssa_mir: Option<taut_mir::MirProgram> = if opts.use_mir_llvm_lowering {
-        let hints = taut_mir::MirProofHints {
-            proved_safe_indices: proved_safe_indices.clone(),
-            proved_no_overflow: proved_no_overflow.clone(),
-            proved_nonzero_divs: proved_nonzero_divs.clone(),
-            stack_promotable_vars: stack_promotable_vars.clone(),
-            arena_verified_fns: BTreeSet::new(),
-            fip_verified_fns: BTreeSet::new(),
-            text_cmp_nodes: text_cmp_nodes.clone(),
-        };
-        Some(taut_mir::lower_program_to_ssa_mir(program, &hints))
-    } else {
-        None
+    taut_lower::mir_prep::preprocess_program_for_mir_llvm(&mut prepared.program, &layouts);
+    let program = &prepared.program;
+    let hints = taut_mir::MirProofHints {
+        proved_safe_indices: proved_safe_indices.clone(),
+        proved_no_overflow: proved_no_overflow.clone(),
+        proved_nonzero_divs: proved_nonzero_divs.clone(),
+        stack_promotable_vars: stack_promotable_vars.clone(),
+        arena_verified_fns: BTreeSet::new(),
+        fip_verified_fns: BTreeSet::new(),
+        text_cmp_nodes: effective_mir
+            .map(|m| m.hir.text_cmp_nodes.clone())
+            .unwrap_or_default(),
     };
+    let prepared_ssa_mir = taut_mir::lower_program_to_ssa_mir(program, &hints);
     let effective_last_use_move_nodes = if last_use_move_nodes.is_empty() {
-        prepared_ssa_mir
-            .as_ref()
-            .map(taut_mir::collect_last_use_move_nodes)
-            .unwrap_or_default()
+        taut_mir::collect_last_use_move_nodes(&prepared_ssa_mir)
     } else {
         last_use_move_nodes.clone()
     };
@@ -136,9 +129,7 @@ fn emit_llvm_ir_units_inner(
         effective_last_use_move_nodes,
         &layouts,
     );
-    let non_escaping_vars = &ownership.non_escaping_vars;
-    let stack_promotable_vars = &ownership.stack_promotable_vars;
-    let last_use_move_nodes = &ownership.last_use_move_nodes;
+    let _ = (&ownership.non_escaping_vars, &ownership.stack_promotable_vars, &ownership.last_use_move_nodes);
     let LayoutTable {
         layout_engine,
         alias_preds: _,
@@ -289,7 +280,7 @@ fn emit_llvm_ir_units_inner(
             .map(|vt| (vt.sym_name.as_str(), vt.fn_names.as_slice()))
             .collect();
         let (reachable, used_vts) =
-            compute_reachable_fn_names(&sync_fns, &async_fns, &records, &vtable_by_sym, roots);
+            mir_codegen::opt_abi::compute_reachable_mir_fns(&prepared_ssa_mir, &vtable_by_sym, roots);
         sync_fns.retain(|f| reachable.contains(&f.name));
         async_fns.retain(|f| reachable.contains(&f.name));
         reachable_vtables = Some(used_vts);
@@ -367,15 +358,17 @@ fn emit_llvm_ir_units_inner(
         }
         // User-defined Taut functions always shadow CORE_SYSCALLS intrinsics (`DEF-65`).
         syscall_map.remove(&f.name);
+        let is_async_ctor = f.attrs.iter().any(|a| a.name == "__taut_async_ctor");
         fn_metas.insert(
             f.name.clone(),
             LlvmFnMeta {
                 params_inout: f.params.iter().map(|p| p.is_inout).collect(),
                 param_tys: f.params.iter().map(|p| p.ty.clone()).collect(),
                 ret_ty: f.ret_ty.clone(),
-                returns_rc: f.ret_ty.as_ref().is_some_and(|t| {
-                    is_rc_type_expr(t, &alias_bases, &record_names, &enum_names)
-                }),
+                returns_rc: is_async_ctor
+                    || f.ret_ty.as_ref().is_some_and(|t| {
+                        is_rc_type_expr(t, &alias_bases, &record_names, &enum_names)
+                    }),
             },
         );
     }
@@ -477,91 +470,15 @@ fn emit_llvm_ir_units_inner(
         }
     }
 
-    // Module-level value-layout analysis:
-    // 1. `non_escaping_pod_params`: `(fn_name, param_idx)` where a POD record param is ONLY read via `.field`.
-    // 2. `sret_pod_fns`: functions returning a small POD record (1..=8 scalar fields) eligible for zero-alloc `__sret`.
-    // 3. `opt_unboxed_fns`: functions returning `Option[Scalar]` eligible for zero-alloc `{ i1, i64 }` `__opt_unboxed`.
-    // 4. `opt_unboxed_methods`: resolved `Option[Scalar]` functions whose AST body is proven equivalent to
-    //    `is_some`, `is_none`, or `unwrap_or` (never matched by symbol name alone).
-    let mut non_escaping_pod_params: BTreeSet<(String, usize)> = BTreeSet::new();
-    let mut sret_pod_fns: BTreeMap<String, LlvmRecordLayout> = BTreeMap::new();
-    let mut opt_unboxed_fns: BTreeSet<String> = BTreeSet::new();
-    let mut opt_unboxed_methods: BTreeMap<String, OptUnboxedMethodKind> = BTreeMap::new();
-    for f in &sync_fns {
-        for (pidx, p) in f.params.iter().enumerate() {
-            if !p.is_inout
-                && pod_record_layout_of_ty(&p.ty, &alias_bases, &records).is_some()
-                && param_only_used_for_field_reads(&p.name, &f.body)
-            {
-                non_escaping_pod_params.insert((f.name.clone(), pidx));
-            }
-        }
-        if f.name != "main"
-            && f.type_params.is_empty()
-            && extract_export_name(&f.attrs, &f.name).is_none()
-            && !f.attrs.iter().any(|a| a.name == "mem.arena")
-        {
-            if let Some(rt) = &f.ret_ty {
-                if let Some(lay) = pod_record_layout_of_ty(rt, &alias_bases, &records) {
-                    sret_pod_fns.insert(f.name.clone(), lay);
-                } else if option_scalar_elem_ty(rt, &alias_bases, &record_names, &enum_names).is_some()
-                {
-                    opt_unboxed_fns.insert(f.name.clone());
-                }
-            }
-        }
-        if let Some(kind) =
-            classify_opt_unboxed_method(f, &alias_bases, &record_names, &enum_names)
-        {
-            opt_unboxed_methods.insert(f.name.clone(), kind);
-        }
-    }
-
-    let interproc_uniqueness = compute_interproc_uniqueness(&sync_fns, &records, &alias_bases);
-
-    // Also allow zero-alloc `__sret` for `fresh_unique_fns` returning small records WITH RC fields
-    // (e.g., `Deque.new`, `MinHeap.new`, `Map.new`, `OrderedMap.new`, `CyclicGraph.new`) so callers
-    // holding a provably non-escaping local container can stack-promote the outer header record into
-    // CPU registers via LLVM SROA while still Perceus-freeing all RC fields on scope exit!
-    loop {
-        let mut added = false;
-    for f in &sync_fns {
-            if f.name == "main"
-                || !f.type_params.is_empty()
-                || sret_pod_fns.contains_key(&f.name)
-                || !interproc_uniqueness.fresh_unique_fns.contains(&f.name)
-                || extract_export_name(&f.attrs, &f.name).is_some()
-                || f.attrs.iter().any(|a| a.name == "mem.arena")
-            {
-                continue;
-            }
-            let Some(rt) = &f.ret_ty else {
-                continue;
-            };
-            let rt_base = resolve_alias_ty(rt, &alias_bases);
-            let TypeExpr::Named { name: rname, .. } = &rt_base else {
-                continue;
-            };
-            let Some(lay) = records.get(rname) else {
-                continue;
-            };
-            if lay.c_layout.is_some()
-                || lay.has_drop
-                || lay.fields.is_empty()
-                || lay.fields.len() > 8
-                || lay.rc_mask == (RC_MASK_ALL as i64)
-            {
-                continue;
-            }
-            if fn_returns_only_record_lit_or_sret(f, lay.tag, lay.fields.len(), &sret_pod_fns) {
-                sret_pod_fns.insert(f.name.clone(), lay.clone());
-                added = true;
-            }
-        }
-        if !added {
-            break;
-        }
-    }
+    let (sret_pod_fns, opt_unboxed_fns) = mir_codegen::opt_abi::collect_specialized_abi_fns(
+        &sync_fns,
+        &alias_bases,
+        &records,
+        &record_names,
+        &enum_names,
+    );
+    let opt_unboxed_methods =
+        mir_codegen::opt_abi::classify_opt_unboxed_mir_methods(&prepared_ssa_mir);
 
     struct IrUnitAcc {
         fn_defs: String,
@@ -619,15 +536,31 @@ fn emit_llvm_ir_units_inner(
         || (!is_bare_target && debug_info);
 
     let mir_fn_map: BTreeMap<&str, &taut_mir::MirFunction> = prepared_ssa_mir
-        .as_ref()
-        .map(|mp| mp.functions.iter().map(|mf| (mf.name.as_str(), mf)).collect())
-        .unwrap_or_default();
+        .functions
+        .iter()
+        .map(|mf| (mf.name.as_str(), mf))
+        .collect();
+
+    let pure_scalar_fns: BTreeSet<String> = program
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Fn(f)
+                if f.is_pure
+                    && f.params.iter().all(|p| !p.is_inout)
+                    && fn_metas.get(&f.name).is_some_and(|m| !m.returns_rc) =>
+            {
+                Some(f.name.clone())
+            }
+            _ => None,
+        })
+        .collect();
 
     let emit_sync_fn_into_unit = |f: &FnDecl,
                                   uid: u32,
                                   acc: &mut IrUnitAcc,
                                   lowered_mir: &mut Vec<String>,
-                                  fallback_ast: &mut Vec<String>|
+                                  _fallback_ast: &mut Vec<String>|
      -> Result<(), String> {
         let spfx = if multi_unit {
             format!(".u{}.str.", uid)
@@ -654,56 +587,10 @@ fn emit_llvm_ir_units_inner(
         } else {
             None
         };
-        let mut cg = LlvmFnGen::new(
-            &alias_bases,
-            &records,
-            &record_names,
-            &enum_names,
-            &field_to_idx,
-            &enum_tags,
-            &enum_variants,
-            &fn_metas,
-            &syscall_map,
-            &layout_engine,
-            &extern_fns,
-            dyn_interfaces,
-            &vtable_ifaces,
-            proved_safe_indices,
-            proved_no_overflow,
-            non_escaping_vars,
-            stack_promotable_vars,
-            last_use_move_nodes,
-            &non_escaping_pod_params,
-            &sret_pod_fns,
-            &opt_unboxed_fns,
-            &opt_unboxed_methods,
-            checked_overflow,
-            &mut acc.string_globals,
-            &mut acc.string_intern,
-            &mut acc.unit_enum_tags,
-            &mut acc.rcmask_globals,
-            &mut acc.const_obj_globals,
-            sp_id,
-            &mut acc.dbg_locs,
-            &mut acc.next_md_id,
-        );
-        cg.source_files = &program.source_files;
-        cg.static_globals = &static_globals;
-        cg.const_str_lits = &const_str_lits;
-        cg.text_cmp_nodes = text_cmp_nodes;
-        cg.proved_nonzero_divs = proved_nonzero_divs;
-        cg.rodata_arrays = &rodata_arrays;
-        cg.drop_tags = &drop_tags;
-        cg.has_drops = !drop_registrations.is_empty();
-        cg.c_abi_arch = c_abi_arch;
-        cg.cross_unit_linkage = multi_unit;
-        cg.lib_export_mode = matches!(opts.output_kind, OutputKind::StaticLib | OutputKind::SharedLib);
-        cg.string_prefix = spfx.clone();
-        cg.enable_trace = enable_trace_flag;
-        cg.no_runtime = opts.no_runtime || is_freestanding;
-        cg.target_cpu_attr = has_fn_attr_group;
-        cg.target_is_macho = target_is_macho;
-        cg.interproc_uniqueness = &interproc_uniqueness;
+        let mfn = mir_fn_map
+            .get(f.name.as_str())
+            .copied()
+            .ok_or_else(|| format!("missing SSA MIR function `{}` for LLVM codegen", f.name))?;
         let is_user_pub_method = !is_wasm_target
             && opts.output_kind != OutputKind::SharedLib
             && f.is_pub
@@ -719,122 +606,62 @@ fn emit_llvm_ir_units_inner(
                             && !p.contains("/packages/taut-")
                             && !p.starts_with("packages/taut-")
                     }));
-        let mutable_static_names: BTreeSet<String> = static_globals.keys().cloned().collect();
-        let mir_emitted = if !taut_mir::block_uses_raw_atomic_or_static(
-            &f.body,
-            &mutable_static_names,
-        ) && let Some(mfn) = mir_fn_map.get(f.name.as_str())
-        {
-            mir_lower::try_emit_sync_fn_from_mir(f, mfn, is_user_pub_method, &mut cg)?
-        } else {
-            None
+        let mut env = mir_codegen::MirCodegenEnv {
+            alias_bases: &alias_bases,
+            records: &records,
+            record_names: &record_names,
+            enum_names: &enum_names,
+            field_to_idx: &field_to_idx,
+            enum_tags: &enum_tags,
+            enum_variants: &enum_variants,
+            fn_metas: &fn_metas,
+            pure_scalar_fns: &pure_scalar_fns,
+            syscall_map: &syscall_map,
+            layout_engine: &layout_engine,
+            extern_fns: &extern_fns,
+            static_globals: &static_globals,
+            rodata_arrays: &rodata_arrays,
+            dyn_interfaces,
+            vtable_ifaces: &vtable_ifaces,
+            sret_pod_fns: &sret_pod_fns,
+            opt_unboxed_fns: &opt_unboxed_fns,
+            opt_unboxed_methods: &opt_unboxed_methods,
+            drop_tags: &drop_tags,
+            stack_promotable_vars: stack_promotable_vars.get(&f.name),
+            has_drops: !drop_registrations.is_empty(),
+            source_files: &program.source_files,
+            c_abi_arch,
+            cross_unit_linkage: multi_unit,
+            lib_export_mode: matches!(opts.output_kind, OutputKind::StaticLib | OutputKind::SharedLib),
+            string_prefix: spfx,
+            enable_trace: enable_trace_flag,
+            no_runtime: opts.no_runtime || is_freestanding,
+            target_cpu_attr: has_fn_attr_group,
+            target_is_macho,
+            checked_overflow,
+            string_globals: &mut acc.string_globals,
+            string_intern: &mut acc.string_intern,
+            unit_enum_tags: &mut acc.unit_enum_tags,
+            rcmask_globals: &mut acc.rcmask_globals,
+            const_obj_globals: &mut acc.const_obj_globals,
+            debug_sp_id: sp_id,
+            dbg_locs: &mut acc.dbg_locs,
+            next_md_id: &mut acc.next_md_id,
         };
-        let fn_ir = match mir_emitted {
-            Some(ir_txt) => {
-                lowered_mir.push(f.name.clone());
-                ir_txt
-            }
-            None => {
-                fallback_ast.push(f.name.clone());
-                cg.emit_sync_fn(f, is_user_pub_method)?
-            }
-        };
+        let fn_ir = mir_codegen::emit_fn_from_mir(f, mfn, is_user_pub_method, &mut env)?;
+        lowered_mir.push(f.name.clone());
         acc.fn_defs.push_str(&fn_ir);
         acc.fn_defs.push('\n');
-        if let Some(sret_lay) = sret_pod_fns.get(&f.name).cloned() {
-            let mut cg_sret = LlvmFnGen::new(
-                &alias_bases,
-                &records,
-                &record_names,
-                &enum_names,
-                &field_to_idx,
-                &enum_tags,
-                &enum_variants,
-                &fn_metas,
-                &syscall_map,
-                &layout_engine,
-                &extern_fns,
-                dyn_interfaces,
-                &vtable_ifaces,
-                proved_safe_indices,
-                proved_no_overflow,
-                non_escaping_vars,
-                stack_promotable_vars,
-                last_use_move_nodes,
-                &non_escaping_pod_params,
-                &sret_pod_fns,
-                &opt_unboxed_fns,
-                &opt_unboxed_methods,
-                checked_overflow,
-                &mut acc.string_globals,
-                &mut acc.string_intern,
-                &mut acc.unit_enum_tags,
-                &mut acc.rcmask_globals,
-                &mut acc.const_obj_globals,
-                None,
-                &mut acc.dbg_locs,
-                &mut acc.next_md_id,
-            );
-            cg_sret.static_globals = &static_globals;
-            cg_sret.const_str_lits = &const_str_lits;
-            cg_sret.text_cmp_nodes = text_cmp_nodes;
-            cg_sret.proved_nonzero_divs = proved_nonzero_divs;
-            cg_sret.drop_tags = &drop_tags;
-            cg_sret.c_abi_arch = c_abi_arch;
-            cg_sret.cross_unit_linkage = multi_unit;
-            cg_sret.string_prefix = spfx.clone();
-            cg_sret.target_cpu_attr = has_fn_attr_group;
-            cg_sret.no_runtime = opts.no_runtime || is_freestanding;
-            cg_sret.interproc_uniqueness = &interproc_uniqueness;
-            acc.fn_defs.push_str(&cg_sret.emit_sret_pod_fn(f, &sret_lay)?);
+        if let Some(sret_lay) = sret_pod_fns.get(&f.name) {
+            env.debug_sp_id = None;
+            acc.fn_defs
+                .push_str(&mir_codegen::emit_sret_pod_fn_from_mir(f, mfn, sret_lay, &mut env)?);
             acc.fn_defs.push('\n');
         }
         if opt_unboxed_fns.contains(&f.name) {
-            let mut cg_opt = LlvmFnGen::new(
-                &alias_bases,
-                &records,
-                &record_names,
-                &enum_names,
-                &field_to_idx,
-                &enum_tags,
-                &enum_variants,
-                &fn_metas,
-                &syscall_map,
-                &layout_engine,
-                &extern_fns,
-                dyn_interfaces,
-                &vtable_ifaces,
-                proved_safe_indices,
-                proved_no_overflow,
-                non_escaping_vars,
-                stack_promotable_vars,
-                last_use_move_nodes,
-                &non_escaping_pod_params,
-                &sret_pod_fns,
-                &opt_unboxed_fns,
-                &opt_unboxed_methods,
-                checked_overflow,
-                &mut acc.string_globals,
-                &mut acc.string_intern,
-                &mut acc.unit_enum_tags,
-                &mut acc.rcmask_globals,
-                &mut acc.const_obj_globals,
-                None,
-                &mut acc.dbg_locs,
-                &mut acc.next_md_id,
-            );
-            cg_opt.static_globals = &static_globals;
-            cg_opt.const_str_lits = &const_str_lits;
-            cg_opt.text_cmp_nodes = text_cmp_nodes;
-            cg_opt.proved_nonzero_divs = proved_nonzero_divs;
-            cg_opt.drop_tags = &drop_tags;
-            cg_opt.c_abi_arch = c_abi_arch;
-            cg_opt.cross_unit_linkage = multi_unit;
-            cg_opt.string_prefix = spfx.clone();
-            cg_opt.target_cpu_attr = has_fn_attr_group;
-            cg_opt.no_runtime = opts.no_runtime || is_freestanding;
-            cg_opt.interproc_uniqueness = &interproc_uniqueness;
-            acc.fn_defs.push_str(&cg_opt.emit_opt_unboxed_fn(f)?);
+            env.debug_sp_id = None;
+            acc.fn_defs
+                .push_str(&mir_codegen::emit_opt_unboxed_fn_from_mir(f, mfn, &mut env)?);
             acc.fn_defs.push('\n');
         }
         if let Some(cname) = extract_export_name(&f.attrs, &f.name) {
@@ -955,140 +782,9 @@ fn emit_llvm_ir_units_inner(
         }
     }
 
-    for (f, &uid) in async_fns.iter().zip(async_uids.iter()) {
-        let spfx = if multi_unit {
-            format!(".u{}.str.", uid)
-        } else {
-            ".str.".to_string()
-        };
-        let acc = get_unit(&mut units, uid, dbg_unit_md_start);
-        let mut cg = LlvmFnGen::new(
-            &alias_bases,
-            &records,
-            &record_names,
-            &enum_names,
-            &field_to_idx,
-            &enum_tags,
-            &enum_variants,
-            &fn_metas,
-            &syscall_map,
-            &layout_engine,
-            &extern_fns,
-            dyn_interfaces,
-            &vtable_ifaces,
-            proved_safe_indices,
-            proved_no_overflow,
-            non_escaping_vars,
-            stack_promotable_vars,
-            last_use_move_nodes,
-            &non_escaping_pod_params,
-            &sret_pod_fns,
-            &opt_unboxed_fns,
-            &opt_unboxed_methods,
-            checked_overflow,
-            &mut acc.string_globals,
-            &mut acc.string_intern,
-            &mut acc.unit_enum_tags,
-            &mut acc.rcmask_globals,
-            &mut acc.const_obj_globals,
-            None,
-            &mut acc.dbg_locs,
-            &mut acc.next_md_id,
-        );
-        cg.static_globals = &static_globals;
-        cg.const_str_lits = &const_str_lits;
-        cg.text_cmp_nodes = text_cmp_nodes;
-        cg.proved_nonzero_divs = proved_nonzero_divs;
-        cg.rodata_arrays = &rodata_arrays;
-        cg.drop_tags = &drop_tags;
-        cg.has_drops = !drop_registrations.is_empty();
-        cg.c_abi_arch = c_abi_arch;
-        cg.cross_unit_linkage = multi_unit;
-        cg.string_prefix = spfx;
-        cg.no_runtime = opts.no_runtime || is_freestanding;
-        cg.target_cpu_attr = has_fn_attr_group;
-        acc.fn_defs.push_str(&cg.emit_async_fn(f)?);
-        acc.fn_defs.push('\n');
-    }
-
-    // Emit `Record__parse` helpers only on demand when pruning executable builds (or always for libs).
-    // Collect all referenced `@...__parse` symbols in a single O(|IR|) pass instead of O(R * |IR|).
-    let needed_record_parsers: Option<std::collections::HashSet<String>> = if prune_dead_fns {
-        let mut set = std::collections::HashSet::new();
-        for u in units.values() {
-            let mut refs = std::collections::HashSet::new();
-            collect_referenced_at_syms(&u.fn_defs, &mut refs);
-            for sym in refs {
-                if sym.ends_with("__parse") {
-                    set.insert(sym.to_string());
-                }
-            }
-        }
-        Some(set)
-    } else {
-        None
-    };
-    for (rname, layout) in &records {
-        if layout.fields.is_empty() || layout.c_layout.is_some() {
-            continue;
-        }
-        if let Some(ref needed_parsers) = needed_record_parsers {
-            let needle = format!("@taut_fn_{}__parse", sanitize(rname));
-            if !needed_parsers.contains(&needle) {
-                continue;
-            }
-        }
-        let acc = get_unit(&mut units, root_pkg_id, dbg_unit_md_start);
-        let spfx = if multi_unit {
-            format!(".u{}.str.", root_pkg_id)
-        } else {
-            ".str.".to_string()
-        };
-        let mut cg = LlvmFnGen::new(
-            &alias_bases,
-            &records,
-            &record_names,
-            &enum_names,
-            &field_to_idx,
-            &enum_tags,
-            &enum_variants,
-            &fn_metas,
-            &syscall_map,
-            &layout_engine,
-            &extern_fns,
-            dyn_interfaces,
-            &vtable_ifaces,
-            proved_safe_indices,
-            proved_no_overflow,
-            non_escaping_vars,
-            stack_promotable_vars,
-            last_use_move_nodes,
-            &non_escaping_pod_params,
-            &sret_pod_fns,
-            &opt_unboxed_fns,
-            &opt_unboxed_methods,
-            checked_overflow,
-            &mut acc.string_globals,
-            &mut acc.string_intern,
-            &mut acc.unit_enum_tags,
-            &mut acc.rcmask_globals,
-            &mut acc.const_obj_globals,
-            None,
-            &mut acc.dbg_locs,
-            &mut acc.next_md_id,
-        );
-        cg.drop_tags = &drop_tags;
-        cg.text_cmp_nodes = text_cmp_nodes;
-        cg.proved_nonzero_divs = proved_nonzero_divs;
-        cg.rodata_arrays = &rodata_arrays;
-        cg.c_abi_arch = c_abi_arch;
-        cg.cross_unit_linkage = multi_unit;
-        cg.string_prefix = spfx;
-        cg.no_runtime = opts.no_runtime || is_freestanding;
-        cg.target_cpu_attr = has_fn_attr_group;
-        acc.fn_defs.push_str(&cg.emit_record_parser(rname, layout)?);
-        acc.fn_defs.push('\n');
-    }
+    // All async fns & referenced `Record__parse` helpers were lowered into `sync_fns` by
+    // `taut_lower::mir_prep::preprocess_program_for_mir_llvm` and emitted via `mir_codegen` above.
+    let _ = &async_uids;
 
     let uses_sync = units.values().any(|u| ir_uses_sync_runtime(&u.fn_defs))
         || matches!(opts.output_kind, OutputKind::StaticLib | OutputKind::SharedLib);
@@ -1899,266 +1595,3 @@ fn collect_needed_inline_helpers(
     out.push_str(&emitted_blocks);
     out
 }
-
-fn compute_reachable_fn_names(
-    sync_fns: &[&FnDecl],
-    async_fns: &[&FnDecl],
-    records: &BTreeMap<String, LlvmRecordLayout>,
-    vtable_by_sym: &BTreeMap<&str, &[String]>,
-    roots: BTreeSet<String>,
-) -> (BTreeSet<String>, BTreeSet<String>) {
-    let mut by_name: BTreeMap<&str, &FnDecl> = BTreeMap::new();
-    for f in sync_fns.iter().chain(async_fns.iter()) {
-        by_name.insert(f.name.as_str(), *f);
-    }
-
-    let mut visited: BTreeSet<String> = BTreeSet::new();
-    let mut visited_records: BTreeSet<String> = BTreeSet::new();
-    let mut used_vtables: BTreeSet<String> = BTreeSet::new();
-    let mut queue: Vec<String> = Vec::new();
-    for r in roots {
-        if by_name.contains_key(r.as_str()) && visited.insert(r.clone()) {
-            queue.push(r);
-        }
-    }
-
-    fn walk_block(
-        b: &Block,
-        by_name: &BTreeMap<&str, &FnDecl>,
-        records: &BTreeMap<String, LlvmRecordLayout>,
-        vtable_by_sym: &BTreeMap<&str, &[String]>,
-        visited: &mut BTreeSet<String>,
-        visited_records: &mut BTreeSet<String>,
-        used_vtables: &mut BTreeSet<String>,
-        queue: &mut Vec<String>,
-    ) {
-        for s in &b.stmts {
-            walk_stmt(s, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-        }
-        if let Some(tail) = &b.tail {
-            walk_expr(tail, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-        }
-    }
-
-    fn walk_stmt(
-        s: &Stmt,
-        by_name: &BTreeMap<&str, &FnDecl>,
-        records: &BTreeMap<String, LlvmRecordLayout>,
-        vtable_by_sym: &BTreeMap<&str, &[String]>,
-        visited: &mut BTreeSet<String>,
-        visited_records: &mut BTreeSet<String>,
-        used_vtables: &mut BTreeSet<String>,
-        queue: &mut Vec<String>,
-    ) {
-        match s {
-            Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
-                walk_expr(value, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-            }
-            Stmt::Assign { target, value, .. } => {
-                walk_expr(target, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                walk_expr(value, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-            }
-            Stmt::Return { value, .. } => {
-                if let Some(v) = value {
-                    walk_expr(v, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                }
-            }
-            Stmt::Assert { cond, .. } => {
-                walk_expr(cond, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-            }
-            Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
-                walk_block(body, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-            }
-            Stmt::While { cond, body, .. } => {
-                walk_expr(cond, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                walk_block(body, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-            }
-            Stmt::For {
-                iter, step, body, ..
-            } => {
-                walk_expr(iter, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                if let Some(st) = step {
-                    walk_expr(st, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                }
-                walk_block(body, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-            }
-            Stmt::Break { value, .. } => {
-                if let Some(v) = value {
-                    walk_expr(v, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                }
-            }
-            Stmt::Continue { .. } | Stmt::Ghost { .. } => {}
-            Stmt::Expr { expr, .. } => {
-                walk_expr(expr, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-            }
-        }
-    }
-
-    fn walk_expr(
-        e: &Expr,
-        by_name: &BTreeMap<&str, &FnDecl>,
-        records: &BTreeMap<String, LlvmRecordLayout>,
-        vtable_by_sym: &BTreeMap<&str, &[String]>,
-        visited: &mut BTreeSet<String>,
-        visited_records: &mut BTreeSet<String>,
-        used_vtables: &mut BTreeSet<String>,
-        queue: &mut Vec<String>,
-    ) {
-        match &e.kind {
-            ExprKind::Int(_)
-            | ExprKind::Float(_)
-            | ExprKind::Bool(_)
-            | ExprKind::CStr(_)
-            | ExprKind::ByteStr(_)
-            | ExprKind::UnitValue { .. }
-            | ExprKind::QuoteItems(_)
-            | ExprKind::QuoteMatchArms(_) => {}
-            ExprKind::Str(s) => {
-                if by_name.contains_key(s.as_str()) && visited.insert(s.clone()) {
-                    queue.push(s.clone());
-                }
-                if let Some(&fns) = vtable_by_sym.get(s.as_str()) {
-                    if used_vtables.insert(s.clone()) {
-                        for fn_name in fns {
-                            if by_name.contains_key(fn_name.as_str())
-                                && visited.insert(fn_name.clone())
-                            {
-                                queue.push(fn_name.clone());
-                            }
-                        }
-                    }
-                }
-            }
-            ExprKind::Ident(name) => {
-                if by_name.contains_key(name.as_str()) && visited.insert(name.clone()) {
-                    queue.push(name.clone());
-                }
-            }
-            ExprKind::Binary { left, right, .. } => {
-                walk_expr(left, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                walk_expr(right, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-            }
-            ExprKind::Unary { expr, .. }
-            | ExprKind::TupleIndex { target: expr, .. }
-            | ExprKind::Try(expr)
-            | ExprKind::ArrayRepeat { value: expr, .. }
-            | ExprKind::Cast { expr, .. }
-            | ExprKind::TryCast { expr, .. }
-            | ExprKind::Await(expr)
-            | ExprKind::Old(expr)
-            | ExprKind::GenericInst { expr, .. } => {
-                walk_expr(expr, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-            }
-            ExprKind::Call { callee, args } => {
-                walk_expr(callee, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                for a in args {
-                    walk_expr(&a.value, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                }
-            }
-            ExprKind::Field { target, field } => {
-                walk_expr(target, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                if field == "parse" {
-                    if let ExprKind::Ident(rname) = &target.kind {
-                        if visited_records.insert(rname.clone()) {
-                            if let Some(lay) = records.get(rname) {
-                                for inv in &lay.where_clauses {
-                                    walk_expr(inv, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                                }
-                                for fld in &lay.fields {
-                                    for wc in &fld.preds {
-                                        walk_expr(wc, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            ExprKind::Index { target, index } => {
-                walk_expr(target, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                walk_expr(index, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-            }
-            ExprKind::Range { start, end } => {
-                walk_expr(start, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                walk_expr(end, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-            }
-            ExprKind::Lambda { body, .. } => {
-                walk_expr(body, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-            }
-            ExprKind::RecordLit { fields, .. } => {
-                for (_, fe) in fields {
-                    walk_expr(fe, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                }
-            }
-            ExprKind::RecordUpdate { base, fields, .. } => {
-                walk_expr(base, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                for (_, fe) in fields {
-                    walk_expr(fe, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                }
-            }
-            ExprKind::Tuple(elems) | ExprKind::List(elems) | ExprKind::MacroCall { args: elems, .. } => {
-                for el in elems {
-                    walk_expr(el, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                }
-            }
-            ExprKind::Unsafe(b)
-            | ExprKind::Wrapping(b)
-            | ExprKind::Comptime(b)
-            | ExprKind::QuoteExpr(b)
-            | ExprKind::Block(b) => {
-                walk_block(b, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-            }
-            ExprKind::ComptimeIf {
-                cond,
-                then_block,
-                else_branch,
-            }
-            | ExprKind::If {
-                cond,
-                then_block,
-                else_branch,
-            } => {
-                walk_expr(cond, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                walk_block(then_block, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                if let Some(eb) = else_branch {
-                    walk_expr(eb, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                }
-            }
-            ExprKind::ComptimeFor { iter, body, .. } => {
-                walk_expr(iter, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                walk_block(body, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-            }
-            ExprKind::Match { scrutinee, arms } => {
-                walk_expr(scrutinee, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                for arm in arms {
-                    if let Some(g) = &arm.guard {
-                        walk_expr(g, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                    }
-                    walk_expr(&arm.body, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                }
-            }
-            ExprKind::Quantifier { lo, hi, body, .. } => {
-                walk_expr(lo, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                walk_expr(hi, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                walk_expr(body, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-            }
-        }
-    }
-
-    while let Some(fname) = queue.pop() {
-        if let Some(f) = by_name.get(fname.as_str()) {
-            walk_block(
-                &f.body,
-                &by_name,
-                records,
-                vtable_by_sym,
-                &mut visited,
-                &mut visited_records,
-                &mut used_vtables,
-                &mut queue,
-            );
-        }
-    }
-    (visited, used_vtables)
-}
-

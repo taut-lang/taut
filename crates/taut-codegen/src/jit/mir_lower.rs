@@ -1012,6 +1012,7 @@ impl<'a> MirJitPlan<'a> {
                     | MirInst::ConstCStr { .. }
                     | MirInst::ConstUnit { .. }
                     | MirInst::RcMove { .. }
+                    | MirInst::DropLocal { .. }
                     | MirInst::Trap { .. } => {}
                     MirInst::AddrOfLocal {
                         name,

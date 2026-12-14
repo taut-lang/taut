@@ -14,8 +14,7 @@ use taut_rt_src::abi::{
 };
 use crate::targets::{ResolvedTarget, taut_aot_freestanding_rt_c};
 use crate::{
-    CORE_SYSCALLS, expr_safe_for_consuming_in_place, generic_ty, is_consuming_cow_builtin,
-    is_f32_type_expr, is_float_type_expr, is_rc_type_expr, is_text_type_expr, named_ty,
+    CORE_SYSCALLS, generic_ty, is_consuming_cow_builtin, is_rc_type_expr, named_ty,
     parse_syscall_ret_ty, resolve_alias_ty, scalar_kind_of_ty,
 };
 use sha2::{Digest, Sha256};
@@ -27,17 +26,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use taut_syntax::*;
 
 static AOT_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum BlockMode {
-    /// Produce an owned RC value (caller assumes ownership and will `rc_dec`).
-    Owned,
-    /// Produce a non-RC scalar value (`Int`, `Bool`, `Float`, `Ptr`, ...); RC temps flushed internally.
-    Scalar,
-    /// Statement/discarded context: propagates through `if`/`else if`/`match`/`block` so
-    /// heterogeneous statement arms never upgrade to `Owned`, and always yields `"0"`.
-    Discarded,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputKind {
@@ -197,8 +185,8 @@ pub struct BuildArtifact {
 }
 
 use taut_lower::layout::{
-    EnumVariantLayout as LlvmEnumVariantLayout, FieldLayout as LlvmFieldLayout,
-    FnMeta as LlvmFnMeta, LayoutTable, RecordLayout as LlvmRecordLayout,
+    EnumVariantLayout as LlvmEnumVariantLayout, FnMeta as LlvmFnMeta, LayoutTable,
+    RecordLayout as LlvmRecordLayout,
 };
 use taut_lower::ownership::OwnershipPlan;
 
@@ -593,7 +581,7 @@ fn compute_fast_whole_build_key_with_sanitize(
     sanitize_mode: Option<&str>,
 ) -> String {
     let mut h = Sha256::new();
-    h.update(b"fastbin-v1\x00");
+    h.update(b"fastbin-v2-mir100\x00");
     h.update(runtime_c_templates_digest().as_bytes());
     h.update(b"\x00");
     h.update(taut_verify::program_full_hash(program).as_bytes());
@@ -681,25 +669,13 @@ fn compute_fast_whole_build_key_with_sanitize(
 }
 
 
-mod analysis;
-mod analysis_pod;
 mod c_abi;
 pub(crate) mod driver;
-mod exprs;
-mod exprs_calls;
-mod exprs_fresh;
-mod fn_gen;
-mod fn_gen_flat;
-mod fn_gen_infer;
-mod fn_gen_simd;
 mod ir_module;
-mod mir_lower;
-mod mir_lower_emit;
+mod mir_codegen;
 mod rt_parallel;
-mod stmts;
-mod stmts_assign;
 
-pub use mir_lower::MirLlvmLoweringStats;
+pub use mir_codegen::MirLlvmLoweringStats;
 
 pub use driver::{
     compile_and_run_for_test, compile_cached_exec_path, compile_owned_with_options,
@@ -710,39 +686,9 @@ pub use ir_module::{
     emit_llvm_ir_with_mir_stats, emit_llvm_ir_with_options,
 };
 pub(crate) use ir_module::emit_llvm_ir_and_prepared;
-use analysis::*;
-use analysis_pod::*;
 use c_abi::*;
 
-struct LlvmLoopCtx {
-    label: Option<String>,
-    hdr_lbl: String,
-    exit_lbl: String,
-    rc_scope_depth: usize,
-    temp_scope_depth: usize,
-    res_slot: Option<String>,
-    res_is_rc: bool,
-    res_expected: Option<TypeExpr>,
-}
-
-struct LlvmSavedLexical {
-    var_ptrs: BTreeMap<String, String>,
-    var_types: BTreeMap<String, TypeExpr>,
-    owned_rc_vars: BTreeSet<String>,
-    borrowed_rc_vars: BTreeSet<String>,
-    known_flat_pod_list_vars: BTreeSet<String>,
-    stack_record_allocas: BTreeMap<String, (String, usize)>,
-    stack_cstruct_allocas: BTreeMap<String, (String, usize, usize)>,
-    stack_array_allocas: BTreeMap<String, (String, &'static str, usize, usize, usize)>,
-}
-
-struct AsyncPreemptCtx {
-    frame_slots: BTreeMap<String, i64>,
-    next_state_id: i64,
-    extra_switch_cases: Vec<(i64, String)>,
-}
-
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct FlatPodFieldLayout {
     pub(super) offset: usize,
     pub(super) width: usize,
@@ -750,7 +696,7 @@ pub(super) struct FlatPodFieldLayout {
     pub(super) llvm_ty: &'static str,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct FlatPodLayout {
     pub(super) fields: Vec<FlatPodFieldLayout>,
     pub(super) elem_bytes: usize,
@@ -758,104 +704,113 @@ pub(super) struct FlatPodLayout {
     pub(super) all_wide64: bool,
 }
 
-static EMPTY_STATIC_GLOBALS: BTreeMap<String, (String, TypeExpr, StaticStorage, i64)> =
-    BTreeMap::new();
-static EMPTY_CONST_STRS: BTreeMap<String, String> = BTreeMap::new();
-static EMPTY_TEXT_CMP_NODES: BTreeSet<NodeId> = BTreeSet::new();
-static EMPTY_PROOF_SET: ProofSet = ProofSet::new();
-static EMPTY_RODATA_ARRAYS: BTreeMap<String, taut_syntax::ast_helpers::RodataArraySpec> =
-    BTreeMap::new();
+pub(super) fn sanitize(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
 
-struct LlvmFnGen<'a> {
-    alias_bases: &'a BTreeMap<String, TypeExpr>,
-    records: &'a BTreeMap<String, LlvmRecordLayout>,
-    record_names: &'a BTreeSet<String>,
-    enum_names: &'a BTreeSet<String>,
-    field_to_idx: &'a BTreeMap<String, usize>,
-    enum_tags: &'a BTreeMap<String, i64>,
-    enum_variants: &'a BTreeMap<String, LlvmEnumVariantLayout>,
-    fn_metas: &'a BTreeMap<String, LlvmFnMeta>,
-    syscall_map: &'a BTreeMap<String, &'static str>,
-    layout_engine: &'a LayoutEngine,
-    extern_fns: &'a BTreeMap<String, ExternFnDecl>,
-    static_globals: &'a BTreeMap<String, (String, TypeExpr, StaticStorage, i64)>,
-    const_str_lits: &'a BTreeMap<String, String>,
-    text_cmp_nodes: &'a BTreeSet<NodeId>,
-    rodata_arrays: &'a BTreeMap<String, taut_syntax::ast_helpers::RodataArraySpec>,
-    dyn_interfaces: &'a BTreeMap<String, DynInterfaceLayout>,
-    vtable_ifaces: &'a BTreeMap<String, String>,
-    proved_safe_indices: &'a ProofSet,
-    proved_no_overflow: &'a ProofSet,
-    proved_nonzero_divs: &'a ProofSet,
-    non_escaping_vars: &'a BTreeMap<String, BTreeSet<String>>,
-    stack_promotable_vars: &'a BTreeMap<String, BTreeSet<String>>,
-    last_use_move_nodes: &'a BTreeMap<String, BTreeSet<NodeId>>,
-    non_escaping_pod_params: &'a BTreeSet<(String, usize)>,
-    sret_pod_fns: &'a BTreeMap<String, LlvmRecordLayout>,
-    opt_unboxed_fns: &'a BTreeSet<String>,
-    opt_unboxed_methods: &'a BTreeMap<String, OptUnboxedMethodKind>,
-    checked_overflow: bool,
-    string_globals: &'a mut Vec<(String, String)>,
-    string_intern: &'a mut BTreeMap<String, String>,
-    unit_enum_tags: &'a mut BTreeSet<i64>,
-    rcmask_globals: &'a mut Vec<(String, Vec<u64>)>,
-    const_obj_globals: &'a mut Vec<(String, i64, i64, i64, Vec<u8>)>,
-    debug_sp_id: Option<u32>,
-    dbg_locs: &'a mut Vec<(u32, u32, u32, u32)>,
-    next_md_id: &'a mut u32,
-    tmp: usize,
-    lbl: usize,
-    slot_id: usize,
-    entry_allocas: String,
-    code: String,
-    var_ptrs: BTreeMap<String, String>,
-    var_types: BTreeMap<String, TypeExpr>,
-    inout_vars: BTreeSet<String>,
-    owned_rc_vars: BTreeSet<String>,
-    borrowed_rc_vars: BTreeSet<String>,
-    always_unique_vars: BTreeSet<String>,
-    fresh_heap_unique_vars: BTreeSet<String>,
-    known_flat_pod_list_vars: BTreeSet<String>,
-    flat_pod_push_cache: BTreeMap<String, (String, String)>,
-    always_unique_fields: BTreeSet<(String, String)>,
-    pending_inout_unique_hoists: BTreeMap<usize, Vec<String>>,
-    stack_promoted_locals: BTreeSet<String>,
-    stack_record_allocas: BTreeMap<String, (String, usize)>,
-    stack_cstruct_allocas: BTreeMap<String, (String, usize, usize)>,
-    stack_array_allocas: BTreeMap<String, (String, &'static str, usize, usize, usize)>,
-    interproc_uniqueness: &'a InterprocUniqueness,
-    cur_stack_promotable: BTreeSet<String>,
-    fn_calls_freeze: bool,
-    cur_last_use_move_nodes: BTreeSet<NodeId>,
-    active_arena_mark: Option<String>,
-    no_cow_active: bool,
-    no_runtime: bool,
-    rc_scopes: Vec<Vec<(String, String)>>,
-    stack_rc_scopes: Vec<Vec<(String, LlvmRecordLayout)>>,
-    temp_rc_scopes: Vec<Vec<String>>,
-    loop_stack: Vec<LlvmLoopCtx>,
-    fn_returns_rc: bool,
-    fn_ret_ty: Option<TypeExpr>,
-    sret_out: Option<(String, LlvmRecordLayout)>,
-    opt_unboxed_ret: bool,
-    self_var: Option<String>,
-    cur_fn_preemptible: bool,
-    async_preempt_ctx: Option<AsyncPreemptCtx>,
-    cur_fn_name: String,
-    cur_fn_musttail: bool,
-    cur_fn_param_count: usize,
-    source_files: &'a [String],
-    drop_tags: &'a BTreeSet<i64>,
-    has_drops: bool,
-    c_abi_arch: CAbiArch,
-    cross_unit_linkage: bool,
-    lib_export_mode: bool,
-    string_prefix: String,
-    enable_trace: bool,
-    trace_active: bool,
-    target_cpu_attr: bool,
-    target_is_macho: bool,
-    terminated: bool,
+/// Bundles companion `@ffi.c_src` files and all recursively referenced local `#include "..."` headers
+/// into `bundle_dir`, preserving their relative directory layout from their common ancestor root.
+/// Returns forward-slash relative paths (within `bundle_dir`) for the top-level C sources.
+pub(super) fn bundle_companion_c_sources(
+    c_sources: &[PathBuf],
+    bundle_dir: &Path,
+) -> Result<Vec<String>, String> {
+    if c_sources.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut visited: Vec<PathBuf> = Vec::new();
+    let mut queue: Vec<PathBuf> = Vec::new();
+    for src in c_sources {
+        let canon = fs::canonicalize(src).unwrap_or_else(|_| src.clone());
+        if !visited.contains(&canon) {
+            visited.push(canon.clone());
+            queue.push(canon);
+        }
+    }
+    while let Some(file) = queue.pop() {
+        let Ok(txt) = fs::read_to_string(&file) else {
+            continue;
+        };
+        let parent = file.parent().unwrap_or_else(|| Path::new("."));
+        for line in txt.lines() {
+            let trimmed = line.trim_start();
+            if let Some(rest) = trimmed.strip_prefix("#include") {
+                let rest = rest.trim_start();
+                if let Some(after_q) = rest.strip_prefix('"') {
+                    if let Some(end_q) = after_q.find('"') {
+                        let inc_rel = &after_q[..end_q];
+                        let cand = parent.join(inc_rel);
+                        if cand.exists() {
+                            let canon = fs::canonicalize(&cand).unwrap_or(cand);
+                            if !visited.contains(&canon) {
+                                visited.push(canon.clone());
+                                queue.push(canon);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut common_comps: Vec<std::path::Component<'_>> = visited[0]
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .components()
+        .collect();
+    for f in &visited[1..] {
+        let comps: Vec<std::path::Component<'_>> = f
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .components()
+            .collect();
+        let mut keep = 0usize;
+        while keep < common_comps.len() && keep < comps.len() && common_comps[keep] == comps[keep] {
+            keep += 1;
+        }
+        common_comps.truncate(keep);
+    }
+    let common_root: PathBuf = common_comps.iter().collect();
+    fs::create_dir_all(bundle_dir).map_err(|e| e.to_string())?;
+    for f in &visited {
+        let rel = f
+            .strip_prefix(&common_root)
+            .ok()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from(f.file_name().unwrap_or_default()));
+        let dst = bundle_dir.join(&rel);
+        if let Some(p) = dst.parent() {
+            fs::create_dir_all(p).map_err(|e| e.to_string())?;
+        }
+        fs::copy(f, &dst).map_err(|e| {
+            format!(
+                "failed to bundle companion source {} -> {}: {}",
+                f.display(),
+                dst.display(),
+                e
+            )
+        })?;
+    }
+    let mut rel_csrcs = Vec::with_capacity(c_sources.len());
+    for src in c_sources {
+        let canon = fs::canonicalize(src).unwrap_or_else(|_| src.clone());
+        let rel = canon
+            .strip_prefix(&common_root)
+            .ok()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from(canon.file_name().unwrap_or_default()));
+        rel_csrcs.push(rel.to_string_lossy().replace('\\', "/"));
+    }
+    Ok(rel_csrcs)
 }
 
 /// Normalizes `@codegen.link_section(...)` names for the active object format (`DEF-74`).
@@ -900,20 +855,6 @@ pub(crate) fn normalize_llvm_link_section(raw_sec: &str, is_macho: bool, is_data
         sect.push_str(if is_data { "__data" } else { "__text" });
     }
     format!("{},{}", seg, sect)
-}
-
-static EMPTY_DROP_TAGS: BTreeSet<i64> = BTreeSet::new();
-static EMPTY_INTERPROC_UNIQUENESS: InterprocUniqueness = InterprocUniqueness {
-    fresh_unique_fns: BTreeSet::new(),
-    fresh_unique_fields: BTreeMap::new(),
-    non_escaping_params: BTreeSet::new(),
-    non_escaping_record_fields: BTreeSet::new(),
-};
-
-#[derive(Clone, Copy)]
-enum DirectCallMode<'a> {
-    Sret(&'a str),
-    OptUnboxed,
 }
 
 #[cfg(test)]

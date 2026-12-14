@@ -140,9 +140,8 @@ pub fn compile_program_to_wasm32_llvm(
                     .iter()
                     .find(|a| a.name == "ffi.export")
                     .and_then(|a| a.args.first())
-                    .and_then(|a| match &a.value.kind {
-                        ExprKind::Str(s) => Some(s.clone()),
-                        _ => None,
+                    .and_then(|a| {
+                        taut_syntax::ast_helpers::expr_as_str_lit(&a.value).map(str::to_string)
                     })
                     .unwrap_or_else(|| f.name.clone());
                 if !seen_exports.insert(export_name.clone()) {

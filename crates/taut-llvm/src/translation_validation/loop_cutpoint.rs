@@ -477,7 +477,7 @@ fn eval_mir_until(
                 let res = encode_mir_fn_with_args(callee_fn, mir_ctx, &eval_args, 1)?;
                 vals.insert(*dst, res.simplify());
             }
-            MirInst::RcMove { .. } => {}
+            MirInst::RcMove { .. } | MirInst::DropLocal { .. } => {}
             _ => return Err("unsupported MIR instruction in cutpoint segment".into()),
         }
     }

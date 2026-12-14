@@ -42,6 +42,7 @@ fn test_mir_fn(name: &str, params: Vec<(String, String)>, blocks: Vec<BasicBlock
         last_use_move_nodes: BTreeSet::new(),
         stack_promoted_locals: BTreeSet::new(),
         fbip_reuse_pairs: BTreeMap::new(),
+        async_frame_vars: BTreeSet::new(),
         folded_constants: 0,
         dce_removed: 0,
     }
