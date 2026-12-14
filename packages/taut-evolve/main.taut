@@ -1,0 +1,302 @@
+// packages/taut-evolve/main.taut
+// Standalone Pure-Taut Schema Evolution CLI (`D-75` Stage 1, `crates/taut-evolve` parity).
+// Usage:
+//   taut-evolve check --v1 <v1.json> --v2 <v2.json> [--mode backward|forward|full] \
+//                     [--lock <evolve.lock>] [--emit-migration <out.sql>] [--json]
+//   taut-evolve verify-lock --lock <evolve.lock> [--json]
+//   taut-evolve verify-upgrade [--json]
+
+import std.encoding.json
+import std.os.args
+import std.os.fs
+import std.os.io
+import std.os.path
+import std.text
+
+pub record EvolveMainConfig {
+    pub cmd            EvolveMainCmd
+    pub v1_path        Text
+    pub v2_path        Text
+    pub mode           CompatMode
+    pub lock_path      Text
+    pub migration_path Text
+    pub as_json        Bool
+}
+
+pub record EvolveMainCli {
+    pub version Text
+}
+
+impl EvolveMainCli {
+    pub pure fn new() EvolveMainCli {
+        EvolveMainCli { version = "0.6.1" }
+    }
+
+    pub pure fn usage() Text {
+        let b = text.TextBuilder.new()
+        b.push_line("taut-evolve — Pure-Taut Schema Evolution, Lockfile & Expand-Contract SQL CLI")
+        b.push_line("")
+        b.push_line("Usage:")
+        b.push_line("  taut-evolve check --v1 <v1.json> --v2 <v2.json> [--mode backward|forward|full]")
+        b.push_line("                    [--lock <evolve.lock>] [--emit-migration <out.sql>] [--json]")
+        b.push_line("  taut-evolve verify-lock --lock <evolve.lock> [--json]")
+        b.push_line("  taut-evolve verify-upgrade [--json]")
+        b.push_line("")
+        b.push_line("Options:")
+        b.push_line("  --v1 <file>              Baseline deployed schema JSON snapshot")
+        b.push_line("  --v2 <file>              Candidate schema JSON snapshot")
+        b.push_line("  --mode <mode>            Compatibility mode: backward | forward | full (default: backward)")
+        b.push_line("  --lock <file>            Hash-chained `.evolve.lock` receipt ledger path")
+        b.push_line("  --emit-migration <file>  Write 3-phase Expand-Backfill-Contract SQL DDL script")
+        b.push_line("  --json                   Emit machine-readable JSON output")
+        b.push_line("  -h, --help               Show this usage message")
+        b.finish()
+    }
+
+    /// Parses CLI arguments (`argv[1..]`) purely with zero I/O.
+    pub pure fn parse_config(self, argv List[Text]) Result[EvolveMainConfig, Text] {
+        let parsed = args.parse_args(
+            argv,
+            ["v1", "v2", "mode", "m", "lock", "emit-migration"]
+        )
+        if parsed.has_flag("help") || parsed.has_flag("h") {
+            return Ok(EvolveMainConfig {
+                    cmd = MainCmdHelp,
+                    v1_path = "",
+                    v2_path = "",
+                    mode = Backward,
+                    lock_path = "",
+                    migration_path = "",
+                    as_json = false
+            })
+        }
+        let pos = parsed.positionals()
+        if pos.len() == 0 {
+            return Err("missing subcommand (expected: check|verify-lock|verify-upgrade|help)")
+        }
+        let cmd = EvolveMainCmd.parse(pos[0])?
+        let as_json = parsed.has_flag("json")
+        let raw_mode = match parsed.get_opt("mode") {
+            Some(m) => m
+            None => parsed.get_opt_or("m", "backward")
+        }
+        let mode = parse_compat_mode(raw_mode)?
+        let lock_path = parsed.get_opt_or("lock", "").trim()
+        let migration_path = parsed.get_opt_or("emit-migration", "").trim()
+
+        match cmd {
+            MainCmdHelp => Ok(EvolveMainConfig {
+                    cmd = MainCmdHelp,
+                    v1_path = "",
+                    v2_path = "",
+                    mode,
+                    lock_path = "",
+                    migration_path = "",
+                    as_json
+            })
+            MainCmdVerifyUpgrade => Ok(EvolveMainConfig {
+                    cmd = MainCmdVerifyUpgrade,
+                    v1_path = "",
+                    v2_path = "",
+                    mode,
+                    lock_path = "",
+                    migration_path = "",
+                    as_json
+            })
+            MainCmdVerifyLock => {
+                if lock_path.is_empty() {
+                    return Err("`verify-lock` requires `--lock <evolve.lock>`")
+                }
+                Ok(EvolveMainConfig {
+                        cmd = MainCmdVerifyLock,
+                        v1_path = "",
+                        v2_path = "",
+                        mode,
+                        lock_path,
+                        migration_path = "",
+                        as_json
+                })
+            }
+            MainCmdCheck => {
+                let v1_path = match parsed.get_opt("v1") {
+                    Some(p) => p.trim()
+                    None => if pos.len() >= 3 { pos[1].trim() } else { "" }
+                }
+                let v2_path = match parsed.get_opt("v2") {
+                    Some(p) => p.trim()
+                    None => if pos.len() >= 3 { pos[2].trim() } else { "" }
+                }
+                if v1_path.is_empty() || v2_path.is_empty() {
+                    return Err("`check` requires `--v1 <v1.json> --v2 <v2.json>` (or positional `<v1> <v2>`)")
+                }
+                Ok(EvolveMainConfig {
+                        cmd = MainCmdCheck,
+                        v1_path,
+                        v2_path,
+                        mode,
+                        lock_path,
+                        migration_path,
+                        as_json
+                })
+            }
+        }
+    }
+
+    /// Executes the parsed CLI command against disk files, returning process exit code.
+    pub fn execute(self, cfg EvolveMainConfig) Int {
+        match cfg.cmd {
+            MainCmdHelp => {
+                io.Console.println(EvolveMainCli.usage())
+                0
+            }
+            MainCmdVerifyUpgrade => {
+                let (ok, js) = verify_upgrade_protocols_json()
+                if cfg.as_json {
+                    io.Console.println(js)
+                } else if ok {
+                    io.Console.println("PASS: rolling-upgrade & dual-write backfill protocols verified (8 modelcheck cases)")
+                } else {
+                    io.Console.eprintln("FAIL: rolling-upgrade protocol verification failed")
+                }
+                if ok { 0 } else { 1 }
+            }
+            MainCmdVerifyLock => {
+                let raw = match fs.read(cfg.lock_path) {
+                    Ok(s) => s
+                    Err(e) => {
+                        io.Console.eprintln("error: failed to read `" ++ cfg.lock_path ++ "`: " ++ e.message())
+                        return 1
+                    }
+                }
+                let lock = match EvolutionLockFile.from_json(raw) {
+                    Ok(lf) => lf
+                    Err(e) => {
+                        io.Console.eprintln("error: " ++ e)
+                        return 1
+                    }
+                }
+                match lock.verify_integrity() {
+                    Ok(count) => {
+                        if cfg.as_json {
+                            var obj = json.JsonValue.object()
+                            obj.put("integrity_ok", json.JBool(true))
+                            obj.put("entry_count", json.JInt(count))
+                            io.Console.println(obj.stringify())
+                        } else {
+                            io.Console.println("PASS: `" ++ cfg.lock_path ++ "` integrity verified (" ++ count.to_text() ++ " entry(ies))")
+                        }
+                        0
+                    }
+                    Err(e) => {
+                        if cfg.as_json {
+                            var obj = json.JsonValue.object()
+                            obj.put("integrity_ok", json.JBool(false))
+                            obj.put("error", json.JStr(e))
+                            io.Console.println(obj.stringify())
+                        } else {
+                            io.Console.eprintln("FAIL: " ++ e)
+                        }
+                        1
+                    }
+                }
+            }
+            MainCmdCheck => {
+                let v1_raw = match fs.read(cfg.v1_path) {
+                    Ok(s) => s
+                    Err(e) => {
+                        io.Console.eprintln("error: failed to read `" ++ cfg.v1_path ++ "`: " ++ e.message())
+                        return 1
+                    }
+                }
+                let v2_raw = match fs.read(cfg.v2_path) {
+                    Ok(s) => s
+                    Err(e) => {
+                        io.Console.eprintln("error: failed to read `" ++ cfg.v2_path ++ "`: " ++ e.message())
+                        return 1
+                    }
+                }
+                let v1 = match ProgramSchema.from_json(v1_raw) {
+                    Ok(s) => s
+                    Err(e) => {
+                        io.Console.eprintln("error: invalid v1 schema `" ++ cfg.v1_path ++ "`: " ++ e)
+                        return 1
+                    }
+                }
+                let v2 = match ProgramSchema.from_json(v2_raw) {
+                    Ok(s) => s
+                    Err(e) => {
+                        io.Console.eprintln("error: invalid v2 schema `" ++ cfg.v2_path ++ "`: " ++ e)
+                        return 1
+                    }
+                }
+                let rep = v1.check_evolution(v2, cfg.mode)
+                if !cfg.lock_path.is_empty() {
+                    match EvolutionLockFile.append_file(cfg.lock_path, rep, cfg.v1_path, cfg.v2_path) {
+                        Ok(ent) => {
+                            if !cfg.as_json {
+                                io.Console.println(
+                                    "Appended evolution receipt #"
+                                    ++ ent.seq.raw().to_text()
+                                    ++ " ("
+                                    ++ ent.entry_sha256
+                                    ++ ") -> `"
+                                    ++ cfg.lock_path
+                                    ++ "`"
+                                )
+                            }
+                        }
+                        Err(e) => {
+                            io.Console.eprintln("error: failed to update lockfile: " ++ e)
+                            return 1
+                        }
+                    }
+                }
+                if !cfg.migration_path.is_empty() {
+                    let sql = v1.emit_expand_contract_sql(v2, rep)
+                    let parent = path.Path.parent(cfg.migration_path)
+                    if !parent.is_empty() && parent != "." {
+                        discard fs.mkdir_all(parent)
+                    }
+                    match fs.write(cfg.migration_path, sql) {
+                        Ok(_) => {
+                            if !cfg.as_json {
+                                io.Console.println("Emitted verified Expand-Contract SQL migration -> `" ++ cfg.migration_path ++ "`")
+                            }
+                        }
+                        Err(e) => {
+                            io.Console.eprintln("error: failed to write `" ++ cfg.migration_path ++ "`: " ++ e.message())
+                            return 1
+                        }
+                    }
+                }
+                if cfg.as_json {
+                    io.Console.println(rep.to_json_string())
+                } else {
+                    io.Console.println(rep.format_summary(cfg.v1_path, cfg.v2_path))
+                }
+                if rep.safe_to_release { 0 } else { 1 }
+            }
+        }
+    }
+}
+
+pub fn main() Int {
+    let cli = EvolveMainCli.new()
+    let raw_argv = args.argv()
+    var cli_args List[Text] = []
+    let n = raw_argv.len()
+    var i = 1
+    while i < n {
+        cli_args.push(raw_argv[i])
+        i += 1
+    }
+    let cfg = match cli.parse_config(cli_args) {
+        Ok(c) => c
+        Err(e) => {
+            io.Console.eprintln("error: " ++ e)
+            io.Console.eprintln(EvolveMainCli.usage())
+            return 2
+        }
+    }
+    cli.execute(cfg)
+}

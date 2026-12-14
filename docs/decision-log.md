@@ -393,6 +393,25 @@ As Taut moves toward `1.0` with a growing pure-Taut ecosystem (`kova`, `anvil`, 
 3. **Why resolve `@distinct UInt*` `.raw()` through `LayoutEngine` in Lean 4 export (`DEF-132`)**:
    - `expr_is_unsigned_int` previously only recognized bare scalar names and lacked an `ExprKind::Call` arm for `.raw()`, causing `@distinct pub type PhysAddr = UInt64` expressions like `p.raw() >> 12` to emit signed arithmetic `tautShr` instead of unsigned logical `tautUshr`. Resolving type aliases and unsigned-backed bitfields through `LayoutEngine` and propagating `.raw()`/`.from()` types in `pkg_export.rs` (plus unwrapping `.raw()` in `synth_transitive.rs`) restores exact 64-bit unsigned shift semantics with 0-sorry live Lean 4 verification.
 
+---
+
+## 2026-12-14 · 3-Stage De-Rust, Minimal-PAL De-C & DDC Self-Hosting Roadmap (`D-75`)
+
+### Context & Rationale
+With Pure-Taut `kova` achieving native-speed AOT/JIT parity, `packages/taut-rt/` proving Pure-Taut runtime viability across macOS/Linux/Windows, and `taut` Waves 1–3 (`D-54`–`D-74`) delivering strong nominal typing (`@distinct`), `@ffi.repr`, `--strict-overflow`, and anti-capability-theatre verification, continuing to maintain ~100k+ LOC of Rust compiler/satellite code alongside 13.4k LOC of C11 runtime glue duplicates engineering effort and widens the unaudited language surface outside Taut's own verifier.
+
+### Why 3 Incremental Stages Instead of a Big-Bang Rewrite
+1. **Stage 1 (Satellite De-Rust & Minimal-PAL De-C)**:
+   - Migrating decoupled satellite crates first (`taut-polyglot`, `taut-evolve`, `taut-pkg`, `taut-gpu`, `taut-wasm`) removes ~40k+ LOC of Rust incrementally while dogfooding Pure-Taut CLI/JSON/crypto/testing workflows on every PR without disrupting core compiler stability.
+   - Shrinking `crates/taut-rt-src/c/` below 1.5k LOC aligns host JIT and AOT onto one Pure-Taut runtime (zero C / zero `libc` raw `syscall` on Linux; minimal OS ABI shims strictly where macOS `libSystem` / Win32 require them), and deferring Cranelift (`taut-codegen`) retirement until Kova Tier-2 JIT reaches full `taut run --backend jit` parity preserves dev-loop edit-1-line latency.
+2. **Stage 2 (Formally Verified Pure-Taut TCB & Front-End/Bridge)**:
+   - Porting the proof checker (`packages/taut-kernel/`: Farkas/EUF/BV + De Bruijn `dep_kernel`) first and verifying it in Lean 4 (`0 sorry`) shrinks the trusted computing base while keeping external SMT solvers strictly untrusted certificate producers.
+   - Building Pure-Taut `packages/taut-compiler/` front-end (`taut-syntax`, `taut-mir`) and connecting directly to `kova` / `taut-kit/kova_sdk` retires Rust `crates/taut-kova` cleanly before tackling the full verifier.
+3. **Stage 3 (Full Self-Hosting & 3-Stage DDC Bootstrap)**:
+   - Completing `taut-verify` and `taut-cli`/LSP in Pure Taut, demoting `taut-llvm` to an optional external backend plugin, and compiling the Web Playground via `kova --target wasm32` eliminate mandatory Rust and LLVM build dependencies from day-to-day Taut development.
+   - Freezing the Rust Stage-0 seed and gating on 3-stage Diverse Double-Compiling (`S1 == S2A == S2B`, bit-exact) defends against Ken Thompson trust-trusting bootstrap backdoors while preserving reproducible builds.
+
+
 
 
 

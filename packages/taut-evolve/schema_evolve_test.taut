@@ -1,0 +1,383 @@
+// packages/taut-evolve/schema_evolve_test.taut
+// Comprehensive Unit, Parity & Fail-Closed Regression Suite for the Multi-Entity
+// Schema Evolution Engine, `.evolve.lock` Ledger, Expand-Contract SQL Emitter & CLI (`live=0`).
+
+import std.testing
+import std.text
+
+pure fn sample_v1_schema_json() Text {
+    let b = text.TextBuilder.new()
+    b.push_line("{")
+    b.push_line("  \"schema_version\": 1,")
+    b.push_line("  \"package\": \"billing\",")
+    b.push_line("  \"label\": \"v1.0\",")
+    b.push_line("  \"entities\": [")
+    b.push_line("    {")
+    b.push_line("      \"entity_id\": \"billing.Account\",")
+    b.push_line("      \"record_name\": \"Account\",")
+    b.push_line("      \"version\": 1,")
+    b.push_line("      \"reserved_tags\": [99],")
+    b.push_line("      \"where_checks\": [\"balance_cents >= 0\"],")
+    b.push_line("      \"fields\": [")
+    b.push_line("        { \"tag\": 1, \"name\": \"id\", \"type\": \"Int64\", \"required\": true, \"has_default\": false },")
+    b.push_line("        { \"tag\": 2, \"name\": \"balance_cents\", \"type\": \"Int32\", \"required\": true, \"has_default\": false, \"bounds\": { \"min\": 0, \"max\": 1000000 } },")
+    b.push_line("        { \"tag\": 3, \"name\": \"acct_name\", \"type\": \"Text\", \"required\": true, \"has_default\": false },")
+    b.push_line("        { \"tag\": 4, \"name\": \"legacy_note\", \"type\": \"Text\", \"required\": false, \"has_default\": true }")
+    b.push_line("      ]")
+    b.push_line("    }")
+    b.push_line("  ],")
+    b.push_line("  \"enums\": [")
+    b.push_line("    {")
+    b.push_line("      \"name\": \"AccountState\",")
+    b.push_line("      \"repr\": \"UInt8\",")
+    b.push_line("      \"variants\": [")
+    b.push_line("        { \"tag\": 0, \"name\": \"Active\", \"payload_types\": [] },")
+    b.push_line("        { \"tag\": 1, \"name\": \"Frozen\", \"payload_types\": [] }")
+    b.push_line("      ]")
+    b.push_line("    }")
+    b.push_line("  ],")
+    b.push_line("  \"capabilities\": [")
+    b.push_line("    { \"operation\": \"transfer\", \"required\": [\"idempotency_v1\"], \"supported\": [\"idempotency_v1\", \"dual_write_v2\"] }")
+    b.push_line("  ]")
+    b.push_line("}")
+    b.finish()
+}
+
+pure fn sample_v2_safe_schema_json() Text {
+    let b = text.TextBuilder.new()
+    b.push_line("{")
+    b.push_line("  \"schema_version\": 1,")
+    b.push_line("  \"package\": \"billing\",")
+    b.push_line("  \"label\": \"v2.0\",")
+    b.push_line("  \"entities\": [")
+    b.push_line("    {")
+    b.push_line("      \"entity_id\": \"billing.Account\",")
+    b.push_line("      \"record_name\": \"Account\",")
+    b.push_line("      \"version\": 2,")
+    b.push_line("      \"reserved_tags\": [99],")
+    b.push_line("      \"where_checks\": [\"balance_cents >= -100\"],")
+    b.push_line("      \"fields\": [")
+    b.push_line("        { \"tag\": 1, \"name\": \"id\", \"type\": \"Int64\", \"required\": true, \"has_default\": false },")
+    b.push_line("        { \"tag\": 2, \"name\": \"balance_cents\", \"type\": \"Int64\", \"required\": true, \"has_default\": false, \"bounds\": { \"min\": -100, \"max\": 9000000 } },")
+    b.push_line("        { \"tag\": 3, \"name\": \"display_name\", \"type\": \"Text\", \"required\": true, \"has_default\": false, \"renamed_from\": \"acct_name\" },")
+    b.push_line("        { \"tag\": 5, \"name\": \"currency\", \"type\": \"Text\", \"required\": false, \"has_default\": true, \"default_sql\": \"'USD'\" }")
+    b.push_line("      ]")
+    b.push_line("    }")
+    b.push_line("  ],")
+    b.push_line("  \"enums\": [")
+    b.push_line("    {")
+    b.push_line("      \"name\": \"AccountState\",")
+    b.push_line("      \"repr\": \"UInt16\",")
+    b.push_line("      \"variants\": [")
+    b.push_line("        { \"tag\": 0, \"name\": \"Active\", \"payload_types\": [] },")
+    b.push_line("        { \"tag\": 1, \"name\": \"Frozen\", \"payload_types\": [] },")
+    b.push_line("        { \"tag\": 2, \"name\": \"Closed\", \"payload_types\": [] }")
+    b.push_line("      ]")
+    b.push_line("    }")
+    b.push_line("  ],")
+    b.push_line("  \"capabilities\": [")
+    b.push_line("    { \"operation\": \"transfer\", \"required\": [\"idempotency_v1\", \"dual_write_v2\"], \"supported\": [\"idempotency_v1\", \"dual_write_v2\"] }")
+    b.push_line("  ],")
+    b.push_line("  \"lenses\": [")
+    b.push_line("    {")
+    b.push_line("      \"entity\": \"billing.Account\",")
+    b.push_line("      \"from_ver\": \"v1\",")
+    b.push_line("      \"to_ver\": \"v2\",")
+    b.push_line("      \"totality_proved\": true,")
+    b.push_line("      \"roundtrip_proved\": true,")
+    b.push_line("      \"retained_fields\": [\"id\", \"balance_cents\"],")
+    b.push_line("      \"allow_loss_fields\": [\"legacy_note\"]")
+    b.push_line("    }")
+    b.push_line("  ]")
+    b.push_line("}")
+    b.finish()
+}
+
+pure fn sample_v2_breaking_schema_json() Text {
+    let b = text.TextBuilder.new()
+    b.push_line("{")
+    b.push_line("  \"schema_version\": 1,")
+    b.push_line("  \"package\": \"billing\",")
+    b.push_line("  \"label\": \"v2.0-bad\",")
+    b.push_line("  \"entities\": [")
+    b.push_line("    {")
+    b.push_line("      \"entity_id\": \"billing.Account\",")
+    b.push_line("      \"record_name\": \"Account\",")
+    b.push_line("      \"version\": 2,")
+    b.push_line("      \"fields\": [")
+    b.push_line("        { \"tag\": 1, \"name\": \"id\", \"type\": \"Int32\", \"required\": true, \"has_default\": false },")
+    b.push_line("        { \"tag\": 2, \"name\": \"balance_cents\", \"type\": \"Int32\", \"required\": true, \"has_default\": false, \"bounds\": { \"min\": 50, \"max\": 500 } },")
+    b.push_line("        { \"tag\": 6, \"name\": \"tax_id\", \"type\": \"Text\", \"required\": true, \"has_default\": false },")
+    b.push_line("        { \"tag\": 99, \"name\": \"reused_tag\", \"type\": \"Int64\", \"required\": false, \"has_default\": true }")
+    b.push_line("      ]")
+    b.push_line("    }")
+    b.push_line("  ],")
+    b.push_line("  \"enums\": [")
+    b.push_line("    {")
+    b.push_line("      \"name\": \"AccountState\",")
+    b.push_line("      \"repr\": \"UInt8\",")
+    b.push_line("      \"variants\": [")
+    b.push_line("        { \"tag\": 0, \"name\": \"Active\", \"payload_types\": [] }")
+    b.push_line("      ]")
+    b.push_line("    }")
+    b.push_line("  ],")
+    b.push_line("  \"capabilities\": [")
+    b.push_line("    { \"operation\": \"transfer\", \"required\": [\"idempotency_v1\", \"quantum_tx_v3\"], \"supported\": [\"idempotency_v1\"] }")
+    b.push_line("  ]")
+    b.push_line("}")
+    b.finish()
+}
+
+fn must_parse_schema(raw Text) ProgramSchema {
+    match ProgramSchema.from_json(raw) {
+        Ok(s) => s
+        Err(e) => {
+            testing.assert_true(false, "schema JSON parse failed: " ++ e)
+            ProgramSchema {
+                schema_version = SchemaRev.from(1),
+                package_name = "err",
+                label = "err",
+                entities = [],
+                enums = [],
+                capabilities = [],
+                lenses = []
+            }
+        }
+    }
+}
+
+@test
+fn test_program_schema_json_roundtrip_and_receipt() {
+    let v1 = must_parse_schema(sample_v1_schema_json())
+    let h1 = v1.receipt_sha256()
+    testing.assert_eq_int(h1.len(), 64, "SHA-256 hex receipt length is 64")
+    testing.assert_eq_text(v1.package_name, "billing", "package name")
+    testing.assert_eq_int(v1.entities.len(), 1, "1 entity")
+    testing.assert_eq_int(v1.enums.len(), 1, "1 enum")
+    testing.assert_eq_int(v1.capabilities.len(), 1, "1 capability spec")
+
+    let rt = must_parse_schema(v1.to_json_string())
+    testing.assert_eq_text(rt.receipt_sha256(), h1, "canonical JSON roundtrip preserves exact SHA-256")
+}
+
+@test
+fn test_safe_evolution_widening_rename_lens_and_hotfix() {
+    let v1 = must_parse_schema(sample_v1_schema_json())
+    let v2 = must_parse_schema(sample_v2_safe_schema_json())
+
+    // Reflexive self-evolution must be HotfixCompatible
+    let hotfix = v1.check_evolution(v1, Full)
+    testing.assert_true(hotfix.safe_to_release, "self evolution is safe")
+    testing.assert_eq_int(hotfix.total_issue_count(), 0, "0 issues on self evolution")
+    testing.assert_eq_text(hotfix.entities[0].verdict.name(), "HotfixCompatible", "HotfixCompatible verdict")
+
+    // Safe v1 -> v2 (Int32->Int64 widening, range relaxation, authorized rename, optional field, additive enum, satisfied cap)
+    let rep = v1.check_evolution(v2, Backward)
+    testing.assert_true(rep.safe_to_release, "safe v1->v2 evolution passes Backward mode")
+    testing.assert_eq_int(rep.total_issue_count(), 0, "0 issues on safe v1->v2")
+    testing.assert_eq_text(rep.entities[0].verdict.name(), "WideningBackwardSafe", "WideningBackwardSafe verdict")
+    testing.assert_true(rep.entities[0].upgrade_safe, "entity upgrade_safe")
+    testing.assert_true(rep.entities[0].downgrade_safe, "verified lens makes entity downgrade_safe")
+    testing.assert_eq_int(rep.entities[0].added_optional_fields.len(), 1, "currency added optional")
+    testing.assert_eq_text(rep.enums[0].verdict.name(), "WideningBackwardSafe", "enum additive variant safe")
+    testing.assert_true(rep.capability_checks[0].compatible, "rolling-upgrade capability satisfied")
+
+    let rep_json = rep.to_json_string()
+    testing.assert_contains_text(rep_json, "\"safe_to_release\":true", "JSON safe_to_release true")
+    testing.assert_contains_text(rep_json, "\"verdict\":\"WideningBackwardSafe\"", "JSON verdict")
+}
+
+@test
+fn test_breaking_evolution_catches_all_hazards_with_counterexamples() {
+    let v1 = must_parse_schema(sample_v1_schema_json())
+    let bad = must_parse_schema(sample_v2_breaking_schema_json())
+
+    let rep = v1.check_evolution(bad, Backward)
+    testing.assert_false(rep.safe_to_release, "breaking evolution must fail closed")
+    testing.assert_true(rep.total_issue_count() >= 6, "catches narrowing, range tightening, missing required, required add without default, reserved tag reuse, enum removal, missing capability")
+
+    let ent = rep.entities[0]
+    testing.assert_eq_text(ent.verdict.name(), "DivergentBreaking", "DivergentBreaking verdict")
+    testing.assert_false(ent.upgrade_safe, "breaking entity not upgrade_safe")
+    testing.assert_true(ent.counterexamples.len() >= 2, "concrete lower & upper range counterexamples emitted")
+
+    let summary = rep.format_summary("v1.json", "v2-bad.json")
+    testing.assert_contains_text(summary, "NumericNarrowing", "reports Int64->Int32 narrowing")
+    testing.assert_contains_text(summary, "RangeNarrowed", "reports tightened bounds")
+    testing.assert_contains_text(summary, "RequiredRemoved", "reports removed required acct_name")
+    testing.assert_contains_text(summary, "RequiredAddedNoDefault", "reports required tax_id without default")
+    testing.assert_contains_text(summary, "ReservedTagReused", "reports reused reserved tag #99")
+    testing.assert_contains_text(summary, "EnumVariantRemoved", "reports removed Frozen enum variant")
+    testing.assert_false(rep.capability_checks[0].compatible, "reports missing quantum_tx_v3 capability")
+    testing.assert_eq_text(rep.capability_checks[0].missing[0], "quantum_tx_v3", "exact missing capability")
+}
+
+@test
+fn test_evolve_lock_hash_chain_roundtrip_and_tamper_detection() {
+    let v1 = must_parse_schema(sample_v1_schema_json())
+    let v2 = must_parse_schema(sample_v2_safe_schema_json())
+    let bad = must_parse_schema(sample_v2_breaking_schema_json())
+    let rep1 = v1.check_evolution(v2, Backward)
+    let rep2 = v1.check_evolution(bad, Backward)
+
+    let l0 = EvolutionLockFile.new()
+    let (l1, r1) = l0.append(rep1, "v1.json", "v2.json")
+    let (l2, r2) = l1.append(rep2, "v1.json", "v2-bad.json")
+
+    testing.assert_eq_int(r1.seq.raw(), 1, "first lock seq == 1")
+    testing.assert_eq_text(r1.prev_entry_sha256, "genesis", "first entry chains from genesis")
+    testing.assert_eq_int(r2.seq.raw(), 2, "second lock seq == 2")
+    testing.assert_eq_text(r2.prev_entry_sha256, r1.entry_sha256, "second entry chains from first digest")
+
+    // Verify exact hash parity with crates/taut-evolve::append_evolution_lock formula
+    let expected_h1 = compute_evolve_lock_sha256(
+        1,
+        "v1.json",
+        "v2.json",
+        rep1.v1_receipt_sha256,
+        rep1.v2_receipt_sha256,
+        true,
+        "genesis"
+    )
+    testing.assert_eq_text(r1.entry_sha256, expected_h1, "exact SHA-256 lock formula parity")
+
+    let dumped = l2.to_json_string()
+    let reloaded = match EvolutionLockFile.from_json(dumped) {
+        Ok(lf) => lf
+        Err(e) => {
+            testing.assert_true(false, "lockfile roundtrip failed: " ++ e)
+            l0
+        }
+    }
+    match reloaded.verify_integrity() {
+        Ok(n) => testing.assert_eq_int(n, 2, "2 entries verified intact")
+        Err(e) => testing.assert_true(false, "intact lockfile should verify: " ++ e)
+    }
+
+    // Tamper negative control: flip `safe_to_release` without recomputing hash
+    let tampered_entry = LockReceipt {
+        seq = r2.seq,
+        v1_label = r2.v1_label,
+        v2_label = r2.v2_label,
+        v1_receipt_sha256 = r2.v1_receipt_sha256,
+        v2_receipt_sha256 = r2.v2_receipt_sha256,
+        safe_to_release = true,
+        prev_entry_sha256 = r2.prev_entry_sha256,
+        entry_sha256 = r2.entry_sha256
+    }
+    let tampered_lock = EvolutionLockFile { entries = [r1, tampered_entry] }
+    match tampered_lock.verify_integrity() {
+        Ok(_) => testing.assert_true(false, "tampered lockfile MUST fail closed")
+        Err(msg) => testing.assert_contains_text(msg, "SHA-256 digest mismatch", "detects hash tamper")
+    }
+}
+
+@test
+fn test_expand_contract_sql_deterministic_3_phase_ddl() {
+    let v1 = must_parse_schema(sample_v1_schema_json())
+    let v2 = must_parse_schema(sample_v2_safe_schema_json())
+    let rep = v1.check_evolution(v2, Backward)
+
+    let sql = v1.emit_expand_contract_sql(v2, rep)
+    testing.assert_eq_text(sql, v1.emit_expand_contract_sql(v2, rep), "SQL output is deterministic")
+    testing.assert_contains_text(sql, "BEGIN TRANSACTION;", "transaction start")
+    testing.assert_contains_text(sql, "-- Phase 1 (EXPAND / DUAL-WRITE)", "Phase 1 Expand")
+    testing.assert_contains_text(sql, "ALTER TABLE \"account\" ADD COLUMN \"currency\" TEXT;", "adds currency column")
+    testing.assert_contains_text(
+        sql,
+        "ALTER TABLE \"account\" ADD COLUMN \"display_name\" TEXT; -- dual-write shadow for rename",
+        "dual-write shadow for rename"
+    )
+    testing.assert_contains_text(
+        sql,
+        "CREATE TABLE IF NOT EXISTS \"account_evolution_archive\"",
+        "creates rollback archive table"
+    )
+    testing.assert_contains_text(
+        sql,
+        "-- Phase 2 (BACKFILL): verified lens `billing.Account v1 <-> v2` (totality=true, roundtrip=true)",
+        "verified lens backfill header"
+    )
+    testing.assert_contains_text(
+        sql,
+        "UPDATE \"account\" SET \"currency\" = COALESCE(\"currency\", 'USD');",
+        "backfills default literal"
+    )
+    testing.assert_contains_text(
+        sql,
+        "UPDATE \"account\" SET \"display_name\" = \"acct_name\" WHERE \"display_name\" IS NULL;",
+        "backfills renamed column"
+    )
+    testing.assert_contains_text(sql, "-- Widen column `balance_cents`: Int32 -> Int64", "widening annotation")
+    testing.assert_contains_text(
+        sql,
+        "-- Phase 3 (CONTRACT): execute ONLY after all cluster nodes commit to V2 epoch",
+        "Phase 3 Contract"
+    )
+    testing.assert_contains_text(sql, "--   CHECK (balance_cents >= -100)", "where_checks preserved")
+    testing.assert_contains_text(
+        sql,
+        "-- Post-cutover retire: ALTER TABLE \"account\" DROP COLUMN \"legacy_note\"; -- tag #4",
+        "retired column comment"
+    )
+    testing.assert_contains_text(sql, "COMMIT;", "transaction commit")
+}
+
+@test
+fn test_fail_closed_invalid_schema_and_cli_parsing() {
+    let bad_schemas = [
+        "{broken json",
+        "[]",
+        "{}",
+        "{\"schema_version\": 9, \"package\": \"p\"}",
+        "{\"schema_version\": 1, \"package\": \"  \"}",
+        "{\"schema_version\": 1, \"package\": \"p\", \"entities\": \"not_array\"}",
+        "{\"schema_version\": 1, \"package\": \"p\", \"entities\": [{\"record_name\": \"A\", \"fields\": [{\"name\": \"x\", \"type\": \"Int\", \"bounds\": {\"min\": 10, \"max\": 2}}]}]}"
+    ]
+    for raw in bad_schemas {
+        match ProgramSchema.from_json(raw) {
+            Ok(_) => testing.assert_true(false, "invalid schema JSON must fail closed: " ++ raw)
+            Err(msg) => testing.assert_true(!msg.is_empty(), "error message non-empty")
+        }
+    }
+
+    match EvolutionLockFile.from_json("{\"not\": \"an array\"}") {
+        Ok(_) => testing.assert_true(false, "non-array lockfile must fail closed")
+        Err(msg) => testing.assert_contains_text(msg, "JSON array", "reports non-array lockfile")
+    }
+
+    let cli = EvolveMainCli.new()
+    match cli.parse_config([
+            "check",
+            "--v1",
+            "a.json",
+            "--v2",
+            "b.json",
+            "--mode",
+            "full",
+            "--lock",
+            "evolve.lock",
+            "--emit-migration",
+            "mig.sql",
+            "--json"
+    ]) {
+        Ok(cfg) => {
+            testing.assert_eq_text(cfg.v1_path, "a.json", "v1_path")
+            testing.assert_eq_text(cfg.v2_path, "b.json", "v2_path")
+            testing.assert_eq_text(cfg.lock_path, "evolve.lock", "lock_path")
+            testing.assert_eq_text(cfg.migration_path, "mig.sql", "migration_path")
+            testing.assert_true(cfg.as_json, "as_json flag")
+        }
+        Err(e) => testing.assert_true(false, "valid CLI flags should parse: " ++ e)
+    }
+
+    match cli.parse_config(["check", "--v1", "only_one.json"]) {
+        Ok(_) => testing.assert_true(false, "missing --v2 must fail")
+        Err(msg) => testing.assert_contains_text(msg, "--v2", "error mentions --v2")
+    }
+
+    match cli.parse_config(["verify-lock"]) {
+        Ok(_) => testing.assert_true(false, "verify-lock without --lock must fail")
+        Err(msg) => testing.assert_contains_text(msg, "--lock", "error mentions --lock")
+    }
+}

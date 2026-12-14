@@ -1,0 +1,823 @@
+// packages/taut-evolve/evolve_model.taut
+// Multi-Entity Program Schema Model, Nominal `@distinct` IDs, `@ffi.repr(UInt8)` Tag Enums,
+// and Canonical RFC-8259 JSON Codec (`ProgramSchema.from_json` / `.to_json` / `.receipt_sha256`).
+
+import std.crypto
+import std.encoding.json
+import std.ffi
+import std.text
+
+// =========================================================================
+// 1. Nominal `@distinct` Domain IDs & `@ffi.repr(UInt8)` Tag Enums
+// =========================================================================
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type EntityIdx = Int where self >= 0
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type EnumSchemaIdx = Int where self >= 0
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type FieldTag = Int where self >= 1
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type SchemaRev = Int where self >= 1
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type LockSeq = Int where self >= 1
+
+pub const EVOLVE_SCHEMA_REV Int = 1
+
+@ffi.repr(UInt8)
+pub enum CompatVerdictKind {
+    HotfixCompatible     = 0
+    WideningBackwardSafe = 1
+    NarrowingBreaking    = 2
+    DivergentBreaking    = 3
+}
+
+impl CompatVerdictKind {
+    pub pure fn name(self) Text {
+        match self {
+            HotfixCompatible => "HotfixCompatible"
+            WideningBackwardSafe => "WideningBackwardSafe"
+            NarrowingBreaking => "NarrowingBreaking"
+            DivergentBreaking => "DivergentBreaking"
+        }
+    }
+
+    pub pure fn is_safe(self) Bool {
+        match self {
+            HotfixCompatible => true
+            WideningBackwardSafe => true
+            NarrowingBreaking => false
+            DivergentBreaking => false
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+pub enum EvolutionIssueKind {
+    IssueInvalidTag              = 0
+    IssueDuplicateTag            = 1
+    IssueDuplicateFieldName      = 2
+    IssueReservedTagReused       = 3
+    IssueTagIdentityChanged      = 4
+    IssueRequiredAddedNoDefault  = 5
+    IssueRequiredRemoved         = 6
+    IssueOptionalRemovedNoPolicy = 7
+    IssueNumericNarrowing        = 8
+    IssueTypeIncompatible        = 9
+    IssueRangeNarrowed           = 10
+    IssueEnumVariantRemoved      = 11
+    IssueEnumTagChanged          = 12
+    IssueEnumPayloadChanged      = 13
+    IssueEnumReprNarrowed        = 14
+    IssueCapabilityMissing       = 15
+    IssueEntityRemoved           = 16
+    IssueVersionRegression       = 17
+}
+
+impl EvolutionIssueKind {
+    pub pure fn name(self) Text {
+        match self {
+            IssueInvalidTag => "InvalidTag"
+            IssueDuplicateTag => "DuplicateTag"
+            IssueDuplicateFieldName => "DuplicateFieldName"
+            IssueReservedTagReused => "ReservedTagReused"
+            IssueTagIdentityChanged => "TagIdentityChanged"
+            IssueRequiredAddedNoDefault => "RequiredAddedNoDefault"
+            IssueRequiredRemoved => "RequiredRemoved"
+            IssueOptionalRemovedNoPolicy => "OptionalRemovedNoPolicy"
+            IssueNumericNarrowing => "NumericNarrowing"
+            IssueTypeIncompatible => "TypeIncompatible"
+            IssueRangeNarrowed => "RangeNarrowed"
+            IssueEnumVariantRemoved => "EnumVariantRemoved"
+            IssueEnumTagChanged => "EnumTagChanged"
+            IssueEnumPayloadChanged => "EnumPayloadChanged"
+            IssueEnumReprNarrowed => "EnumReprNarrowed"
+            IssueCapabilityMissing => "CapabilityMissing"
+            IssueEntityRemoved => "EntityRemoved"
+            IssueVersionRegression => "VersionRegression"
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+pub enum EvolveMainCmd {
+    MainCmdCheck         = 0
+    MainCmdVerifyLock    = 1
+    MainCmdVerifyUpgrade = 2
+    MainCmdHelp          = 3
+}
+
+impl EvolveMainCmd {
+    pub pure fn parse(raw Text) Result[EvolveMainCmd, Text] {
+        let s = raw.trim().to_ascii_lower()
+        if s == "check" {
+            return Ok(MainCmdCheck)
+        }
+        if s == "verify-lock" || s == "verify_lock" {
+            return Ok(MainCmdVerifyLock)
+        }
+        if s == "verify-upgrade" || s == "verify_upgrade" {
+            return Ok(MainCmdVerifyUpgrade)
+        }
+        if s == "help" || s == "--help" || s == "-h" {
+            return Ok(MainCmdHelp)
+        }
+        Err("unknown subcommand `" ++ raw ++ "` (expected: check|verify-lock|verify-upgrade|help)")
+    }
+}
+
+// =========================================================================
+// 2. Multi-Entity Program Schema Records (`pub` DTO Fields per D-63)
+// =========================================================================
+
+pub record RangeBounds {
+    pub has_min Bool
+    pub min_val Int
+    pub has_max Bool
+    pub max_val Int
+}
+
+impl RangeBounds {
+    pub pure fn unbounded() RangeBounds {
+        RangeBounds { has_min = false, min_val = 0, has_max = false, max_val = 0 }
+    }
+
+    pub pure fn closed(lo Int, hi Int) RangeBounds {
+        RangeBounds { has_min = true, min_val = lo, has_max = true, max_val = hi }
+    }
+
+    pub pure fn is_bounded(self) Bool {
+        self.has_min || self.has_max
+    }
+
+    pub pure fn equals(self, other RangeBounds) Bool {
+        self.has_min == other.has_min
+            && self.has_max == other.has_max
+            && (!self.has_min || self.min_val == other.min_val)
+            && (!self.has_max || self.max_val == other.max_val)
+    }
+
+    pub pure fn to_json(self) json.JsonValue {
+        var obj = json.JsonValue.object()
+        if self.has_min {
+            obj.put("min", json.JInt(self.min_val))
+        }
+        if self.has_max {
+            obj.put("max", json.JInt(self.max_val))
+        }
+        obj
+    }
+}
+
+pub record EntityField {
+    pub tag          Int
+    pub name         Text
+    pub type_name    Text
+    pub required     Bool
+    pub has_default  Bool
+    pub default_sql  Text
+    pub renamed_from Text
+    pub allow_loss   Bool
+    pub bounds       RangeBounds
+}
+
+pub record LensDeclMeta {
+    pub entity_id         Text
+    pub from_ver          Text
+    pub to_ver            Text
+    pub totality_proved   Bool
+    pub roundtrip_proved  Bool
+    pub retained_fields   List[Text]
+    pub allow_loss_fields List[Text]
+}
+
+impl LensDeclMeta {
+    pub pure fn is_verified(self) Bool {
+        self.totality_proved && self.roundtrip_proved
+    }
+
+    pub pure fn to_json(self) json.JsonValue {
+        var ret_arr = json.JsonValue.array()
+        for r in self.retained_fields {
+            ret_arr.append(json.JStr(r))
+        }
+        var loss_arr = json.JsonValue.array()
+        for l in self.allow_loss_fields {
+            loss_arr.append(json.JStr(l))
+        }
+        var obj = json.JsonValue.object()
+        obj.put("entity", json.JStr(self.entity_id))
+        obj.put("from_ver", json.JStr(self.from_ver))
+        obj.put("to_ver", json.JStr(self.to_ver))
+        obj.put("totality_proved", json.JBool(self.totality_proved))
+        obj.put("roundtrip_proved", json.JBool(self.roundtrip_proved))
+        obj.put("retained_fields", ret_arr)
+        obj.put("allow_loss_fields", loss_arr)
+        obj
+    }
+}
+
+pub record EntitySchema {
+    pub idx           EntityIdx
+    pub entity_id     Text
+    pub record_name   Text
+    pub version       Int
+    pub fields        List[EntityField]
+    pub reserved_tags List[Int]
+    pub where_checks  List[Text]
+}
+
+impl EntitySchema {
+    pub pure fn find_field_by_tag(self, tag Int) Option[EntityField] {
+        for f in self.fields {
+            if f.tag == tag {
+                return Some(f)
+            }
+        }
+        None
+    }
+
+    pub pure fn find_field_by_name(self, name Text) Option[EntityField] {
+        for f in self.fields {
+            if f.name == name {
+                return Some(f)
+            }
+        }
+        None
+    }
+
+    pub pure fn is_tag_reserved(self, tag Int) Bool {
+        for t in self.reserved_tags {
+            if t == tag {
+                return true
+            }
+        }
+        false
+    }
+}
+
+pub record EnumVariantSchema {
+    pub tag           Int
+    pub name          Text
+    pub payload_types List[Text]
+}
+
+pub record EnumSchema {
+    pub idx      EnumSchemaIdx
+    pub name     Text
+    pub repr     Text
+    pub variants List[EnumVariantSchema]
+}
+
+impl EnumSchema {
+    pub pure fn find_variant_by_name(self, name Text) Option[EnumVariantSchema] {
+        for v in self.variants {
+            if v.name == name {
+                return Some(v)
+            }
+        }
+        None
+    }
+}
+
+pub record CapabilitySpec {
+    pub operation Text
+    pub required  List[Text]
+    pub supported List[Text]
+}
+
+pub record ProgramSchema {
+    pub schema_version SchemaRev
+    pub package_name   Text
+    pub label          Text
+    pub entities       List[EntitySchema]
+    pub enums          List[EnumSchema]
+    pub capabilities   List[CapabilitySpec]
+    pub lenses         List[LensDeclMeta]
+}
+
+// =========================================================================
+// 3. Fail-Closed JSON Parser & Canonical Serializer (`ProgramSchema`)
+// =========================================================================
+
+pure fn ev_is_json_object(v json.JsonValue) Bool {
+    match v {
+        json.JObj(_) => true
+        _ => false
+    }
+}
+
+pure fn ev_parse_str_list(parent json.JsonValue, key Text) Result[List[Text], Text] {
+    var out List[Text] = []
+    match parent.get(key) {
+        None => Ok(out)
+        Some(v) => match v {
+            json.JArr(arr) => {
+                for item in arr {
+                    match item.as_str() {
+                        Some(s) => out.push(s.trim())
+                        None => { return Err("field `" ++ key ++ "` must contain strings") }
+                    }
+                }
+                Ok(out)
+            }
+            _ => Err("field `" ++ key ++ "` must be an array")
+        }
+    }
+}
+
+pure fn ev_parse_int_list(parent json.JsonValue, key Text) Result[List[Int], Text] {
+    var out List[Int] = []
+    match parent.get(key) {
+        None => Ok(out)
+        Some(v) => match v {
+            json.JArr(arr) => {
+                for item in arr {
+                    match item.as_int() {
+                        Some(n) => out.push(n)
+                        None => { return Err("field `" ++ key ++ "` must contain integers") }
+                    }
+                }
+                Ok(out)
+            }
+            _ => Err("field `" ++ key ++ "` must be an array")
+        }
+    }
+}
+
+pure fn ev_parse_bounds(fobj json.JsonValue) Result[RangeBounds, Text] {
+    match fobj.get("bounds") {
+        None => Ok(RangeBounds.unbounded())
+        Some(bv) => {
+            if !ev_is_json_object(bv) {
+                return Err("field `bounds` must be a JSON object")
+            }
+            let (has_min, min_val) = match bv.get_int("min") {
+                Some(lo) => (true, lo)
+                None => (false, 0)
+            }
+            let (has_max, max_val) = match bv.get_int("max") {
+                Some(hi) => (true, hi)
+                None => (false, 0)
+            }
+            if has_min && has_max && min_val > max_val {
+                return Err("field `bounds` has min > max")
+            }
+            Ok(RangeBounds { has_min, min_val, has_max, max_val })
+        }
+    }
+}
+
+pure fn ev_parse_entities(root json.JsonValue) Result[List[EntitySchema], Text] {
+    var out List[EntitySchema] = []
+    let items = match root.get("entities") {
+        None => { return Ok(out) }
+        Some(v) => match v {
+            json.JArr(arr) => arr
+            _ => { return Err("schema JSON field `entities` must be an array") }
+        }
+    }
+    let n = items.len()
+    var i = 0
+    while i < n {
+        let item = items[i]
+        if !ev_is_json_object(item) {
+            return Err("schema entity entry must be a JSON object")
+        }
+        let rec_name = match item.get_str("record_name") {
+            Some(s) => s.trim()
+            None => match item.get_str("name") {
+                Some(s2) => s2.trim()
+                None => { return Err("schema entity missing string `record_name`") }
+            }
+        }
+        if rec_name.is_empty() {
+            return Err("schema entity `record_name` must not be empty")
+        }
+        let ent_id = match item.get_str("entity_id") {
+            Some(s) => if s.trim().is_empty() { rec_name } else { s.trim() }
+            None => rec_name
+        }
+        let ver = match item.get_int("version") {
+            Some(v) => {
+                if v < 1 {
+                    return Err("entity `" ++ ent_id ++ "` `version` must be >= 1")
+                }
+                v
+            }
+            None => 1
+        }
+        var fields List[EntityField] = []
+        match item.get("fields") {
+            None => {}
+            Some(fv) => match fv {
+                json.JArr(farr) => {
+                    let fn_len = farr.len()
+                    var fi = 0
+                    while fi < fn_len {
+                        let fobj = farr[fi]
+                        if !ev_is_json_object(fobj) {
+                            return Err("entity `" ++ ent_id ++ "` field entry must be an object")
+                        }
+                        let fname = match fobj.get_str("name") {
+                            Some(s) => s.trim()
+                            None => { return Err("entity `" ++ ent_id ++ "` field missing `name`") }
+                        }
+                        if fname.is_empty() {
+                            return Err("entity `" ++ ent_id ++ "` field `name` must not be empty")
+                        }
+                        let ftype = match fobj.get_str("type") {
+                            Some(s) => s.trim()
+                            None => { return Err("entity `" ++ ent_id ++ "` field `" ++ fname ++ "` missing `type`") }
+                        }
+                        if ftype.is_empty() {
+                            return Err("entity `" ++ ent_id ++ "` field `" ++ fname ++ "` has empty `type`")
+                        }
+                        let tag = match fobj.get_int("tag") {
+                            Some(t) => t
+                            None => fi + 1
+                        }
+                        let required = match fobj.get_bool("required") {
+                            Some(b) => b
+                            None => true
+                        }
+                        let has_default = match fobj.get_bool("has_default") {
+                            Some(b) => b
+                            None => false
+                        }
+                        let default_sql = match fobj.get_str("default_sql") {
+                            Some(s) => s.trim()
+                            None => ""
+                        }
+                        let renamed_from = match fobj.get_str("renamed_from") {
+                            Some(s) => s.trim()
+                            None => ""
+                        }
+                        let allow_loss = match fobj.get_bool("allow_loss") {
+                            Some(b) => b
+                            None => false
+                        }
+                        let bounds = ev_parse_bounds(fobj)?
+                        fields.push(EntityField {
+                                tag,
+                                name = fname,
+                                type_name = ftype,
+                                required,
+                                has_default,
+                                default_sql,
+                                renamed_from,
+                                allow_loss,
+                                bounds
+                        })
+                        fi += 1
+                    }
+                }
+                _ => { return Err("entity `" ++ ent_id ++ "` `fields` must be an array") }
+            }
+        }
+        let reserved_tags = ev_parse_int_list(item, "reserved_tags")?
+        let where_checks = ev_parse_str_list(item, "where_checks")?
+        out.push(EntitySchema {
+                idx = EntityIdx.from(i),
+                entity_id = ent_id,
+                record_name = rec_name,
+                version = ver,
+                fields,
+                reserved_tags,
+                where_checks
+        })
+        i += 1
+    }
+    Ok(out)
+}
+
+pure fn ev_parse_enums(root json.JsonValue) Result[List[EnumSchema], Text] {
+    var out List[EnumSchema] = []
+    let items = match root.get("enums") {
+        None => { return Ok(out) }
+        Some(v) => match v {
+            json.JArr(arr) => arr
+            _ => { return Err("schema JSON field `enums` must be an array") }
+        }
+    }
+    let n = items.len()
+    var i = 0
+    while i < n {
+        let item = items[i]
+        if !ev_is_json_object(item) {
+            return Err("schema enum entry must be a JSON object")
+        }
+        let ename = match item.get_str("name") {
+            Some(s) => s.trim()
+            None => { return Err("schema enum missing string `name`") }
+        }
+        if ename.is_empty() {
+            return Err("schema enum `name` must not be empty")
+        }
+        let repr = match item.get_str("repr") {
+            Some(s) => s.trim()
+            None => ""
+        }
+        var variants List[EnumVariantSchema] = []
+        match item.get("variants") {
+            None => {}
+            Some(vv) => match vv {
+                json.JArr(varr) => {
+                    let vn = varr.len()
+                    var vi = 0
+                    while vi < vn {
+                        let vobj = varr[vi]
+                        if !ev_is_json_object(vobj) {
+                            return Err("enum `" ++ ename ++ "` variant must be an object")
+                        }
+                        let vname = match vobj.get_str("name") {
+                            Some(s) => s.trim()
+                            None => { return Err("enum `" ++ ename ++ "` variant missing `name`") }
+                        }
+                        if vname.is_empty() {
+                            return Err("enum `" ++ ename ++ "` variant `name` must not be empty")
+                        }
+                        let vtag = match vobj.get_int("tag") {
+                            Some(t) => {
+                                if t < 0 {
+                                    return Err("enum `" ++ ename ++ "` variant `" ++ vname ++ "` has negative `tag`")
+                                }
+                                t
+                            }
+                            None => vi
+                        }
+                        let payloads = ev_parse_str_list(vobj, "payload_types")?
+                        variants.push(EnumVariantSchema { tag = vtag, name = vname, payload_types = payloads })
+                        vi += 1
+                    }
+                }
+                _ => { return Err("enum `" ++ ename ++ "` `variants` must be an array") }
+            }
+        }
+        out.push(EnumSchema { idx = EnumSchemaIdx.from(i), name = ename, repr, variants })
+        i += 1
+    }
+    Ok(out)
+}
+
+pure fn ev_parse_capabilities(root json.JsonValue) Result[List[CapabilitySpec], Text] {
+    var out List[CapabilitySpec] = []
+    let items = match root.get("capabilities") {
+        None => { return Ok(out) }
+        Some(v) => match v {
+            json.JArr(arr) => arr
+            _ => { return Err("schema JSON field `capabilities` must be an array") }
+        }
+    }
+    for item in items {
+        if !ev_is_json_object(item) {
+            return Err("capability entry must be an object")
+        }
+        let op = match item.get_str("operation") {
+            Some(s) => s.trim()
+            None => { return Err("capability entry missing string `operation`") }
+        }
+        if op.is_empty() {
+            return Err("capability `operation` must not be empty")
+        }
+        let req = ev_parse_str_list(item, "required")?
+        let sup = ev_parse_str_list(item, "supported")?
+        out.push(CapabilitySpec { operation = op, required = req, supported = sup })
+    }
+    Ok(out)
+}
+
+pure fn ev_parse_lenses(root json.JsonValue) Result[List[LensDeclMeta], Text] {
+    var out List[LensDeclMeta] = []
+    let items = match root.get("lenses") {
+        None => { return Ok(out) }
+        Some(v) => match v {
+            json.JArr(arr) => arr
+            _ => { return Err("schema JSON field `lenses` must be an array") }
+        }
+    }
+    for item in items {
+        if !ev_is_json_object(item) {
+            return Err("lens entry must be an object")
+        }
+        let ent = match item.get_str("entity") {
+            Some(s) => s.trim()
+            None => { return Err("lens entry missing string `entity`") }
+        }
+        if ent.is_empty() {
+            return Err("lens `entity` must not be empty")
+        }
+        let fv = match item.get_str("from_ver") {
+            Some(s) => s.trim()
+            None => "v1"
+        }
+        let tv = match item.get_str("to_ver") {
+            Some(s) => s.trim()
+            None => "v2"
+        }
+        let tot = match item.get_bool("totality_proved") {
+            Some(b) => b
+            None => false
+        }
+        let rt = match item.get_bool("roundtrip_proved") {
+            Some(b) => b
+            None => false
+        }
+        let retained = ev_parse_str_list(item, "retained_fields")?
+        let allow_loss = ev_parse_str_list(item, "allow_loss_fields")?
+        out.push(LensDeclMeta {
+                entity_id = ent,
+                from_ver = fv,
+                to_ver = tv,
+                totality_proved = tot,
+                roundtrip_proved = rt,
+                retained_fields = retained,
+                allow_loss_fields = allow_loss
+        })
+    }
+    Ok(out)
+}
+
+impl ProgramSchema {
+    /// Parses a multi-entity evolution schema snapshot fail-closed from JSON.
+    pub pure fn from_json(raw Text) Result[ProgramSchema, Text] {
+        let root = match json.parse(raw) {
+            Ok(v) => v
+            Err(e) => { return Err("invalid schema JSON at byte " ++ e.pos.to_text() ++ ": " ++ e.message) }
+        }
+        if !ev_is_json_object(root) {
+            return Err("schema JSON root must be an object")
+        }
+        let rev = match root.get_int("schema_version") {
+            Some(v) => v
+            None => 1
+        }
+        if rev != EVOLVE_SCHEMA_REV {
+            return Err("unsupported `schema_version` " ++ rev.to_text() ++ " (expected 1)")
+        }
+        let pkg = match root.get_str("package") {
+            Some(s) => s.trim()
+            None => { return Err("schema JSON missing string `package`") }
+        }
+        if pkg.is_empty() {
+            return Err("schema JSON `package` must not be empty")
+        }
+        let lbl = match root.get_str("label") {
+            Some(s) => s.trim()
+            None => pkg
+        }
+        let entities = ev_parse_entities(root)?
+        let enums = ev_parse_enums(root)?
+        let capabilities = ev_parse_capabilities(root)?
+        let lenses = ev_parse_lenses(root)?
+        Ok(ProgramSchema {
+                schema_version = SchemaRev.from(rev),
+                package_name = pkg,
+                label = lbl,
+                entities,
+                enums,
+                capabilities,
+                lenses
+        })
+    }
+
+    /// Serializes this `ProgramSchema` into canonical JSON.
+    pub pure fn to_json(self) json.JsonValue {
+        var root = json.JsonValue.object()
+        root.put("schema_version", json.JInt(self.schema_version.raw()))
+        root.put("package", json.JStr(self.package_name))
+        root.put("label", json.JStr(self.label))
+
+        var ents = json.JsonValue.array()
+        for e in self.entities {
+            var eobj = json.JsonValue.object()
+            eobj.put("entity_id", json.JStr(e.entity_id))
+            eobj.put("record_name", json.JStr(e.record_name))
+            eobj.put("version", json.JInt(e.version))
+            var farr = json.JsonValue.array()
+            for f in e.fields {
+                var fobj = json.JsonValue.object()
+                fobj.put("tag", json.JInt(f.tag))
+                fobj.put("name", json.JStr(f.name))
+                fobj.put("type", json.JStr(f.type_name))
+                fobj.put("required", json.JBool(f.required))
+                fobj.put("has_default", json.JBool(f.has_default))
+                if !f.default_sql.is_empty() {
+                    fobj.put("default_sql", json.JStr(f.default_sql))
+                }
+                if !f.renamed_from.is_empty() {
+                    fobj.put("renamed_from", json.JStr(f.renamed_from))
+                }
+                if f.allow_loss {
+                    fobj.put("allow_loss", json.JBool(true))
+                }
+                if f.bounds.is_bounded() {
+                    fobj.put("bounds", f.bounds.to_json())
+                }
+                farr.append(fobj)
+            }
+            eobj.put("fields", farr)
+            var rtags = json.JsonValue.array()
+            for rt in e.reserved_tags {
+                rtags.append(json.JInt(rt))
+            }
+            eobj.put("reserved_tags", rtags)
+            var warr = json.JsonValue.array()
+            for w in e.where_checks {
+                warr.append(json.JStr(w))
+            }
+            eobj.put("where_checks", warr)
+            ents.append(eobj)
+        }
+        root.put("entities", ents)
+
+        var en_arr = json.JsonValue.array()
+        for en in self.enums {
+            var enobj = json.JsonValue.object()
+            enobj.put("name", json.JStr(en.name))
+            if !en.repr.is_empty() {
+                enobj.put("repr", json.JStr(en.repr))
+            }
+            var varr = json.JsonValue.array()
+            for v in en.variants {
+                var vobj = json.JsonValue.object()
+                vobj.put("tag", json.JInt(v.tag))
+                vobj.put("name", json.JStr(v.name))
+                var ptarr = json.JsonValue.array()
+                for pt in v.payload_types {
+                    ptarr.append(json.JStr(pt))
+                }
+                vobj.put("payload_types", ptarr)
+                varr.append(vobj)
+            }
+            enobj.put("variants", varr)
+            en_arr.append(enobj)
+        }
+        root.put("enums", en_arr)
+
+        var cap_arr = json.JsonValue.array()
+        for c in self.capabilities {
+            var cobj = json.JsonValue.object()
+            cobj.put("operation", json.JStr(c.operation))
+            var req_arr = json.JsonValue.array()
+            for r in c.required {
+                req_arr.append(json.JStr(r))
+            }
+            var sup_arr = json.JsonValue.array()
+            for s in c.supported {
+                sup_arr.append(json.JStr(s))
+            }
+            cobj.put("required", req_arr)
+            cobj.put("supported", sup_arr)
+            cap_arr.append(cobj)
+        }
+        root.put("capabilities", cap_arr)
+
+        var lens_arr = json.JsonValue.array()
+        for l in self.lenses {
+            lens_arr.append(l.to_json())
+        }
+        root.put("lenses", lens_arr)
+        root
+    }
+
+    pub pure fn to_json_string(self) Text {
+        self.to_json().stringify()
+    }
+
+    /// Deterministic SHA-256 content receipt of this canonical schema snapshot.
+    pub pure fn receipt_sha256(self) Text {
+        crypto.sha256_hex(self.to_json_string())
+    }
+
+    pub pure fn find_entity(self, entity_id Text) Option[EntitySchema] {
+        for e in self.entities {
+            if e.entity_id == entity_id {
+                return Some(e)
+            }
+        }
+        None
+    }
+
+    pub pure fn find_enum(self, name Text) Option[EnumSchema] {
+        for e in self.enums {
+            if e.name == name {
+                return Some(e)
+            }
+        }
+        None
+    }
+
+    pub pure fn find_lens(self, entity_id Text) Option[LensDeclMeta] {
+        for l in self.lenses {
+            if l.entity_id == entity_id {
+                return Some(l)
+            }
+        }
+        None
+    }
+}

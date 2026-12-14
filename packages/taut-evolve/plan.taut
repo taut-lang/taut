@@ -407,7 +407,9 @@ impl MigrationChain {
                     all_ok = false
                 }
                 let vc = len(rep.violations)
-                total_viols += vc
+                if vc <= 1000000000 && total_viols <= 1000000000 {
+                    total_viols += vc
+                }
                 steps.push(ChainStepReport {
                         from_version = cur.version,
                         to_version = nxt.version,
@@ -519,7 +521,7 @@ impl MigrationPlan {
         var i = 0
         while i < n_new
             invariant 0 <= i && i <= n_new
-            invariant expand_ops >= 0
+            invariant 0 <= expand_ops && expand_ops <= 1000000000
         {
             let fld = next.fields[i]
             match prev.find_by_tag(fld.tag) {
@@ -532,7 +534,9 @@ impl MigrationPlan {
                     b.push("\" ")
                     b.push(field_type_sql(fld.field_type))
                     b.push_line(";")
-                    expand_ops += 1
+                    if expand_ops < 1000000000 {
+                        expand_ops += 1
+                    }
                 }
             }
             i += 1
@@ -540,7 +544,9 @@ impl MigrationPlan {
         b.push("CREATE TABLE IF NOT EXISTS \"")
         b.push(table)
         b.push_line("_evolution_archive\" (entity_id BIGINT PRIMARY KEY, payload TEXT NOT NULL, schema_version INTEGER NOT NULL);")
-        expand_ops += 1
+        if expand_ops < 1000000000 {
+            expand_ops += 1
+        }
         b.push_line("")
 
         // Phase 2: BACKFILL (populate added/widened fields via verified bidirectional lens)
@@ -548,7 +554,7 @@ impl MigrationPlan {
         var k = 0
         while k < n_new
             invariant 0 <= k && k <= n_new
-            invariant backfill_ops >= 0
+            invariant 0 <= backfill_ops && backfill_ops <= 1000000000
         {
             let fld = next.fields[k]
             match prev.find_by_tag(fld.tag) {
@@ -560,7 +566,9 @@ impl MigrationPlan {
                         b.push(old_f.field_type.name())
                         b.push(" -> ")
                         b.push_line(fld.field_type.name())
-                        backfill_ops += 1
+                        if backfill_ops < 1000000000 {
+                            backfill_ops += 1
+                        }
                     }
                 }
                 None => {
@@ -573,7 +581,9 @@ impl MigrationPlan {
                     b.push("\", ")
                     b.push(if fld.field_type.code() == 7 { "''" } else { "0" })
                     b.push_line(");")
-                    backfill_ops += 1
+                    if backfill_ops < 1000000000 {
+                        backfill_ops += 1
+                    }
                 }
             }
             k += 1
@@ -586,7 +596,7 @@ impl MigrationPlan {
         var r = 0
         while r < n_old
             invariant 0 <= r && r <= n_old
-            invariant contract_ops >= 0
+            invariant 0 <= contract_ops && contract_ops <= 1000000000
         {
             let old_f = prev.fields[r]
             match next.find_by_tag(old_f.tag) {
@@ -597,7 +607,9 @@ impl MigrationPlan {
                     b.push("` (tag #")
                     b.push(old_f.tag.to_text())
                     b.push_line(") after cutover drain.")
-                    contract_ops += 1
+                    if contract_ops < 1000000000 {
+                        contract_ops += 1
+                    }
                 }
             }
             r += 1
@@ -646,9 +658,15 @@ impl MigrationPlan {
             let hop = MigrationPlan.from_schemas(chain.versions[i], chain.versions[i + 1], chain.mode)
             b.push(hop.sql_script)
             b.push_line("")
-            exp_tot += hop.expand_ops
-            bf_tot += hop.backfill_ops
-            con_tot += hop.contract_ops
+            if hop.expand_ops <= 1000000000 && exp_tot <= 1000000000 {
+                exp_tot += hop.expand_ops
+            }
+            if hop.backfill_ops <= 1000000000 && bf_tot <= 1000000000 {
+                bf_tot += hop.backfill_ops
+            }
+            if hop.contract_ops <= 1000000000 && con_tot <= 1000000000 {
+                con_tot += hop.contract_ops
+            }
             i += 1
         }
         MigrationPlan {
@@ -728,7 +746,7 @@ impl EvolutionLedger {
         } else {
             self.entries[n - 1].entry_sha256
         }
-        let seq = n + 1
+        let seq = if n < 1000000000 { n + 1 } else { 1000000000 }
         let safe = rep.is_compatible()
         let vc = rep.violation_count()
         let h = compute_lock_entry_hash(seq, entity_name, rep.from_version, rep.to_version, safe, vc, prev_hash)
