@@ -1,0 +1,541 @@
+// packages/taut-compiler/lsp/jsonrpc.taut
+// JSON-RPC 2.0 Content-Length framing (pure stream + stdio fd 0/1 transport),
+// exact UTF-8 byte offset <-> LSP UTF-16 (line, character) PosMapper,
+// nominal @distinct IDs, @ffi.repr(UInt8) protocol tags, and pinned pure kernels.
+
+import std.collections
+import std.encoding.json
+import std.ffi
+import std.os.fs
+import std.text
+import std.verify
+import taut_compiler.loader
+import taut_compiler.syntax
+
+pub const MAX_LSP_INT Int = 9223372036854775807
+pub const MAX_FRAME_BYTES Int = 16777216
+
+// ============================================================================
+// Pinned Formal Verification Kernels (LoaderLspMetatheory.lean, 0 sorry)
+// ============================================================================
+
+/// Pinned kernel: Content-Length frame body size is non-negative and within max frame limit.
+@verify.pin("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_frame_len_valid")
+pub pure fn frame_len_valid(body_len Int, max_frame Int) Bool
+    ensures result == (0 <= body_len && body_len <= max_frame)
+{
+    0 <= body_len && body_len <= max_frame
+}
+
+/// Pinned kernel: Content-Length frame slice `[header_end, header_end + body_len]` lies
+/// strictly within `[0, total_len]` with zero integer overflow.
+@verify.pin("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_frame_slice_in_bounds")
+pub pure fn frame_slice_in_bounds(header_end Int, body_len Int, total_len Int) Bool
+    requires 0 <= header_end && header_end <= MAX_LSP_INT && 0 <= total_len && total_len <= MAX_LSP_INT
+    ensures result == (0 <= body_len && header_end <= total_len && body_len <= total_len - header_end)
+{
+    0 <= body_len && header_end <= total_len && body_len <= total_len - header_end
+}
+
+/// Pinned kernel: RFC 3629 UTF-8 leading byte byte-width (`1..=4`, fail-closed fallback `1`).
+@verify.pin("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_utf8_lead_byte_len")
+pub pure fn utf8_lead_byte_len(b Int) Int
+    ensures result >= 1 && result <= 4
+{
+    if b >= 0 && b < 128 {
+        1
+    } else if b >= 192 && b < 224 {
+        2
+    } else if b >= 224 && b < 240 {
+        3
+    } else if b >= 240 && b < 248 {
+        4
+    } else {
+        1
+    }
+}
+
+/// Pinned kernel: UTF-16 code unit count for a UTF-8 codepoint of width `1..=4` bytes
+/// (BMP 1..3 bytes -> 1 unit; supplementary 4 bytes -> 2 UTF-16 surrogate units).
+@verify.pin("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_utf8_codepoint_utf16_units")
+pub pure fn utf8_codepoint_utf16_units(byte_len Int) Int
+    requires byte_len >= 1 && byte_len <= 4
+    ensures result == 1 || result == 2
+{
+    if byte_len == 4 {
+        2
+    } else {
+        1
+    }
+}
+
+/// Pinned kernel: advancing an LSP UTF-16 column by `units` (`1` or `2`) strictly increases column.
+@verify.pin("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_utf16_pos_step_monotone")
+pub pure fn utf16_pos_step_monotone(cur_col Int, units Int) Int
+    requires cur_col >= 0 && units >= 1 && units <= 2 && cur_col <= MAX_LSP_INT - 2
+    ensures result == cur_col + units && result > cur_col
+{
+    cur_col + units
+}
+
+// ============================================================================
+// Nominal @distinct IDs & @ffi.repr(UInt8) LSP Protocol Tags
+// ============================================================================
+
+@distinct
+@derive(Eq, Ord, Hash, Display)
+pub type FrameLen = Int where self >= 0
+
+@distinct
+@derive(Eq, Ord, Hash, Display)
+pub type Utf8Off = Int where self >= 0
+
+@distinct
+@derive(Eq, Ord, Hash, Display)
+pub type Utf16Col = Int where self >= 0
+
+@distinct
+@derive(Eq, Ord, Hash, Display)
+pub type LineNum = Int where self >= 0
+
+@distinct
+@derive(Eq, Ord, Hash, Display)
+pub type DocVersion = Int where self >= 0
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum LspMethod {
+    MInitialize = 0
+    MInitialized = 1
+    MShutdown = 2
+    MExit = 3
+    MDidOpen = 4
+    MDidChange = 5
+    MDidClose = 6
+    MDocSymbol = 7
+    MHover = 8
+    MDefinition = 9
+    MFormatting = 10
+    MProofGoals = 11
+    MUnknown = 12
+}
+
+impl LspMethod {
+    pub pure fn parse(name Text) LspMethod {
+        if name == "initialize" {
+            LspMethod.MInitialize
+        } else if name == "initialized" {
+            LspMethod.MInitialized
+        } else if name == "shutdown" {
+            LspMethod.MShutdown
+        } else if name == "exit" {
+            LspMethod.MExit
+        } else if name == "textDocument/didOpen" {
+            LspMethod.MDidOpen
+        } else if name == "textDocument/didChange" {
+            LspMethod.MDidChange
+        } else if name == "textDocument/didClose" {
+            LspMethod.MDidClose
+        } else if name == "textDocument/documentSymbol" {
+            LspMethod.MDocSymbol
+        } else if name == "textDocument/hover" {
+            LspMethod.MHover
+        } else if name == "textDocument/definition" {
+            LspMethod.MDefinition
+        } else if name == "textDocument/formatting" {
+            LspMethod.MFormatting
+        } else if name == "taut/proofGoals" {
+            LspMethod.MProofGoals
+        } else {
+            LspMethod.MUnknown
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum SymbolKindTag {
+    SkModule = 2
+    SkMethod = 6
+    SkEnum = 10
+    SkInterface = 11
+    SkFunction = 12
+    SkVariable = 13
+    SkConstant = 14
+    SkStruct = 23
+    SkTypeParam = 26
+}
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum DiagSeverity {
+    SevError = 1
+    SevWarning = 2
+    SevInfo = 3
+    SevHint = 4
+}
+
+// ============================================================================
+// Exact UTF-8 Byte Offset <-> LSP UTF-16 (line, character) PosMapper
+// ============================================================================
+
+pub record LspPos {
+    pub line      LineNum
+    pub character Utf16Col
+}
+
+impl LspPos {
+    pub pure fn new(line Int, character Int) LspPos {
+        let l = if line < 0 { 0 } else { line }
+        let c = if character < 0 { 0 } else { character }
+        LspPos { line = LineNum.from(l), character = Utf16Col.from(c) }
+    }
+
+    pub pure fn to_json(self) json.JsonValue {
+        var obj = json.JsonValue.object()
+        obj.put("line", json.JInt(self.line.raw()))
+        obj.put("character", json.JInt(self.character.raw()))
+        obj
+    }
+}
+
+pub record LspRange {
+    pub start LspPos
+    pub end   LspPos
+}
+
+impl LspRange {
+    pub pure fn new(start LspPos, end LspPos) LspRange {
+        LspRange { start = start, end = end }
+    }
+
+    pub pure fn to_json(self) json.JsonValue {
+        var obj = json.JsonValue.object()
+        obj.put("start", self.start.to_json())
+        obj.put("end", self.end.to_json())
+        obj
+    }
+}
+
+pub record PosMapper {
+    pub source      Text
+    pub line_starts List[Int]
+}
+
+impl PosMapper {
+    pub pure fn new(source Text) PosMapper {
+        var starts List[Int] = [0]
+        let n = source.len()
+        var i = 0
+        while i < n {
+            if source.byte_at(i) == 10 {
+                starts.push(loader.sat_inc(i))
+            }
+            i = loader.sat_inc(i)
+        }
+        PosMapper { source = source, line_starts = starts }
+    }
+
+    pub pure fn line_count(self) Int {
+        len(self.line_starts)
+    }
+
+    /// Converts a 0-based UTF-8 byte offset into an exact 0-based LSP UTF-16 `(line, character)`.
+    pub pure fn offset_to_pos(self, off Utf8Off) LspPos {
+        let n = self.source.len()
+        let clamped = if off.raw() > n { n } else { off.raw() }
+        // Find greatest line index whose start <= clamped
+        var line = 0
+        var li = 1
+        while li < len(self.line_starts) {
+            if self.line_starts[li] <= clamped {
+                line = li
+            } else {
+                break
+            }
+            li = loader.sat_inc(li)
+        }
+        let raw_start = if line >= 0 && line < len(self.line_starts) {
+            self.line_starts[line]
+        } else {
+            0
+        }
+        let line_start = if raw_start < 0 { 0 } else { raw_start }
+        var cur = line_start
+        var col = 0
+        while cur < clamped && cur < n
+            invariant cur >= 0 && col >= 0
+        {
+            let step = utf8_lead_byte_len(self.source.byte_at(cur))
+            let units = utf8_codepoint_utf16_units(step)
+            if cur <= MAX_LSP_INT - step && cur + step <= clamped {
+                cur = cur + step
+                if col <= MAX_LSP_INT - 2 {
+                    col = utf16_pos_step_monotone(col, units)
+                }
+            } else {
+                // Offset fell inside a multi-byte sequence; snap cleanly to codepoint boundary.
+                break
+            }
+        }
+        LspPos.new(line, col)
+    }
+
+    /// Converts a 0-based LSP UTF-16 `(line, character)` into its exact UTF-8 byte offset.
+    pub pure fn pos_to_offset(self, pos LspPos) Utf8Off {
+        let n = self.source.len()
+        let total_lines = len(self.line_starts)
+        if total_lines == 0 {
+            return Utf8Off.from(0)
+        }
+        let line = pos.line.raw()
+        if line >= total_lines {
+            return Utf8Off.from(n)
+        }
+        let raw_start = self.line_starts[line]
+        let line_start = if raw_start < 0 { 0 } else { raw_start }
+        let line_end = if loader.sat_inc(line) < total_lines {
+            let next_start = self.line_starts[loader.sat_inc(line)]
+            let before_nl = loader.sat_dec(next_start)
+            if before_nl > line_start && before_nl <= n && self.source.byte_at(loader.sat_dec(before_nl)) == 13 {
+                loader.sat_dec(before_nl)
+            } else {
+                before_nl
+            }
+        } else {
+            n
+        }
+        let target_col = pos.character.raw()
+        var cur = line_start
+        var col = 0
+        while cur < line_end && cur < n && col < target_col
+            invariant cur >= 0 && col >= 0
+        {
+            let step = utf8_lead_byte_len(self.source.byte_at(cur))
+            let units = utf8_codepoint_utf16_units(step)
+            if cur <= MAX_LSP_INT - step && cur + step <= n {
+                cur = cur + step
+            } else {
+                cur = n
+            }
+            if col <= MAX_LSP_INT - 2 {
+                col = utf16_pos_step_monotone(col, units)
+            }
+        }
+        Utf8Off.from(cur)
+    }
+
+    /// Converts a `syntax.Span` into an LSP `LspRange` (exact UTF-16 start & end).
+    pub pure fn span_to_range(self, sp syntax.Span) LspRange {
+        let s_pos = self.offset_to_pos(Utf8Off.from(sp.start.raw()))
+        let e_pos = self.offset_to_pos(Utf8Off.from(sp.end.raw()))
+        LspRange.new(s_pos, e_pos)
+    }
+
+    /// Returns the full-document LSP range `(0, 0) .. end_pos`.
+    pub pure fn full_range(self) LspRange {
+        let end_pos = self.offset_to_pos(Utf8Off.from(self.source.len()))
+        LspRange.new(LspPos.new(0, 0), end_pos)
+    }
+}
+
+// ============================================================================
+// JSON-RPC 2.0 Content-Length Framing Codec (Pure Stream + Stdio Transport)
+// ============================================================================
+
+pub record DecodedFrame {
+    pub body     Text
+    pub next_pos Int
+    pub byte_len FrameLen
+}
+
+pub record JsonRpcCodec {
+    pub max_frame Int
+}
+
+impl JsonRpcCodec {
+    pub pure fn new() JsonRpcCodec {
+        JsonRpcCodec { max_frame = MAX_FRAME_BYTES }
+    }
+
+    /// Encodes a JSON-RPC message body with exact UTF-8 byte `Content-Length` header.
+    pub pure fn encode_frame(body Text) Text {
+        let blen = body.len()
+        if !frame_len_valid(blen, MAX_FRAME_BYTES) {
+            return ""
+        }
+        let b = text.TextBuilder.new()
+        b.push("Content-Length: ")
+        b.push_int(blen)
+        b.push("\r\n\r\n")
+        b.push(body)
+        b.finish()
+    }
+
+    /// Parses the `Content-Length` integer from a header block (case-insensitive key match).
+    pure fn parse_content_length(headers Text) Result[Int, Text] {
+        let lines = headers.split("\r\n")
+        var i = 0
+        while i < len(lines) {
+            let line = lines[i].trim()
+            match line.find(":") {
+                Some(colon) => {
+                    let key = loader.safe_slice(line, 0, colon).trim().to_ascii_lower()
+                    if key == "content-length" {
+                        let raw_val = loader.safe_slice(line, loader.sat_inc(colon), line.len()).trim()
+                        match raw_val.parse_int() {
+                            Ok(n) => {
+                                if !frame_len_valid(n, MAX_FRAME_BYTES) {
+                                    return Err("invalid Content-Length out of bounds")
+                                }
+                                return Ok(n)
+                            }
+                            Err(_) => { return Err("non-integer Content-Length header") }
+                        }
+                    }
+                }
+                None => {}
+            }
+            i = loader.sat_inc(i)
+        }
+        Err("missing Content-Length header")
+    }
+
+    /// Decodes the next framed message starting at byte offset `cursor` in `stream`.
+    pub pure fn decode_next_frame(stream Text, cursor Int) Result[DecodedFrame, Text] {
+        let total = stream.len()
+        if cursor < 0 || cursor > total {
+            return Err("frame cursor out of bounds")
+        }
+        let rest = loader.safe_slice(stream, cursor, total)
+        let sep_rel = match rest.find("\r\n\r\n") {
+            Some(p) => p
+            None => { return Err("incomplete LSP header (missing CRLFCRLF)") }
+        }
+        let headers = loader.safe_slice(rest, 0, sep_rel)
+        let body_len = match JsonRpcCodec.parse_content_length(headers) {
+            Ok(n) => n
+            Err(e) => { return Err(e) }
+        }
+        let header_end = loader.sat_add(cursor, loader.sat_add(sep_rel, 4))
+        if header_end > MAX_LSP_INT || total > MAX_LSP_INT || !frame_slice_in_bounds(header_end, body_len, total) {
+            return Err("truncated LSP frame body")
+        }
+        let body_end = loader.sat_add(header_end, body_len)
+        let body = loader.safe_slice(stream, header_end, body_end)
+        let flen = if body_len >= 0 { FrameLen.from(body_len) } else { FrameLen.from(0) }
+        Ok(DecodedFrame { body = body, next_pos = body_end, byte_len = flen })
+    }
+
+    /// Decodes every sequential framed JSON-RPC message in `stream`.
+    pub pure fn decode_all_frames(stream Text) Result[List[Text], Text] {
+        var out List[Text] = []
+        let total = stream.len()
+        var cur = 0
+        while cur < total {
+            match JsonRpcCodec.decode_next_frame(stream, cur) {
+                Ok(frame) => {
+                    out.push(frame.body)
+                    if frame.next_pos <= cur {
+                        return Err("non-advancing frame cursor")
+                    }
+                    cur = frame.next_pos
+                }
+                Err(e) => { return Err(e) }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Reads one complete `Content-Length` framed message from stdin (`fd 0`).
+    /// Accumulates raw bytes via `Bytes.append` (O(1) amortized, UTF-8 chunk-safe).
+    /// Returns `Ok(None)` cleanly on EOF before any header bytes.
+    pub fn read_stdio_frame(inout pending Bytes) Result[Option[Text], Text] {
+        var reads = 0
+        while reads < 65536 {
+            let snap = pending.to_text()
+            match snap.find("\r\n\r\n") {
+                Some(sep) => {
+                    let headers = loader.safe_slice(snap, 0, sep)
+                    let body_len = match JsonRpcCodec.parse_content_length(headers) {
+                        Ok(n) => n
+                        Err(e) => { return Err(e) }
+                    }
+                    let header_end = loader.sat_add(sep, 4)
+                    let plen = snap.len()
+                    if header_end <= MAX_LSP_INT && plen <= MAX_LSP_INT
+                        && frame_slice_in_bounds(header_end, body_len, plen) {
+                        let body_end = loader.sat_add(header_end, body_len)
+                        let body = loader.safe_slice(snap, header_end, body_end)
+                        let tail = loader.safe_slice(snap, body_end, plen)
+                        pending = Bytes.from_text(tail)
+                        return Ok(Some(body))
+                    }
+                }
+                None => {}
+            }
+            match fs.read_fd(0, 4096) {
+                Ok(chunk) => {
+                    if chunk.len() == 0 {
+                        if pending.len() == 0 {
+                            return Ok(None)
+                        }
+                        return Err("unexpected EOF mid-frame")
+                    }
+                    pending.append(chunk)
+                }
+                Err(_) => {
+                    if pending.len() == 0 {
+                        return Ok(None)
+                    }
+                    return Err("stdin read error")
+                }
+            }
+            reads = loader.sat_inc(reads)
+        }
+        Err("frame exceeded maximum stdio chunk reads")
+    }
+
+    /// Writes a framed JSON-RPC message to stdout (`fd 1`).
+    pub fn write_stdio_frame(body Text) Bool {
+        let framed = JsonRpcCodec.encode_frame(body)
+        if framed.is_empty() {
+            return false
+        }
+        let raw = Bytes.from_text(framed)
+        match fs.write_fd(1, raw) {
+            Ok(_) => true
+            Err(_) => false
+        }
+    }
+
+    /// Builds a JSON-RPC 2.0 success response object.
+    pub pure fn response_ok(id_val json.JsonValue, result json.JsonValue) Text {
+        var obj = json.JsonValue.object()
+        obj.put("jsonrpc", json.JStr("2.0"))
+        obj.put("id", id_val)
+        obj.put("result", result)
+        obj.stringify()
+    }
+
+    /// Builds a JSON-RPC 2.0 error response object.
+    pub pure fn response_err(id_val json.JsonValue, code Int, message Text) Text {
+        var err_obj = json.JsonValue.object()
+        err_obj.put("code", json.JInt(code))
+        err_obj.put("message", json.JStr(message))
+        var obj = json.JsonValue.object()
+        obj.put("jsonrpc", json.JStr("2.0"))
+        obj.put("id", id_val)
+        obj.put("error", err_obj)
+        obj.stringify()
+    }
+
+    /// Builds a JSON-RPC 2.0 notification object.
+    pub pure fn notification(method Text, params json.JsonValue) Text {
+        var obj = json.JsonValue.object()
+        obj.put("jsonrpc", json.JStr("2.0"))
+        obj.put("method", json.JStr(method))
+        obj.put("params", params)
+        obj.stringify()
+    }
+}

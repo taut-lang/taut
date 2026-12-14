@@ -1,0 +1,289 @@
+// packages/taut-compiler/lsp/loader_lsp_test.taut
+// Comprehensive test suite for D-75 Stage 3 Phase 1:
+//   - `taut.toml` manifest parser & path normalization
+//   - Deterministic topological sort & fail-closed E0102 import cycle diagnostics
+//   - Live multi-file self-loading of `packages/taut-compiler`, `packages/taut-kernel`,
+//     `packages/taut-wasm`, and `packages/taut-pkg`
+//   - UTF-8 byte offset <-> LSP UTF-16 (line, character) PosMapper on ASCII, CJK, and emoji
+//   - JSON-RPC 2.0 Content-Length framing positive & negative controls
+//   - Full stateful LSP 3.17 session replay (initialize -> didOpen -> documentSymbol ->
+//     hover -> definition -> formatting -> taut/proofGoals -> didChange -> didClose -> shutdown -> exit)
+
+import std.encoding.json
+import std.os.env
+import std.os.fs
+import std.text
+import taut_compiler.loader
+import taut_compiler.syntax
+
+fn find_repo_root_for_tests() Text {
+    var cur = env.Env.cwd()
+    var step = 0
+    while step < 8 {
+        if fs.is_file(loader.PathUtil.join(cur, "packages/taut-compiler/taut.toml")) {
+            return cur
+        }
+        let par = loader.PathUtil.parent_dir(cur)
+        if par == cur {
+            break
+        }
+        cur = par
+        step = loader.sat_inc(step)
+    }
+    "."
+}
+
+@test
+fn test_manifest_parser_and_path_normalization() {
+    let toml = "# comment\n[package]\nname = \"demo_app\"\nversion = \"0.7.0\"\nedition = \"2026\"\n\n[dependencies]\ntaut_kernel = { path = \"../taut-kernel\", version = \"0.6.1\" }\n\n[dependencies.extra_lib]\npath = \"../extra-lib\"\n\n[workspace]\nmembers = [\n  \"crates/b\",\n  \"crates/a\",\n]\n"
+    match loader.ManifestParser.parse(toml, "/repo/packages/demo-app") {
+        Err(_) => { assert false }
+        Ok(m) => {
+            assert m.name == "demo_app"
+            assert m.version == "0.7.0"
+            assert m.edition == "2026"
+            assert len(m.deps) == 2
+            match m.find_dep("taut_kernel") {
+                Some(d) => {
+                    assert d.path == "../taut-kernel"
+                    assert d.version == "0.6.1"
+                }
+                None => { assert false }
+            }
+            match m.find_dep("extra_lib") {
+                Some(d) => { assert d.path == "../extra-lib" }
+                None => { assert false }
+            }
+            assert len(m.members) == 2
+            assert m.members[0] == "crates/a"
+            assert m.members[1] == "crates/b"
+        }
+    }
+    assert loader.PathUtil.normalize("/a/b/../c/./d") == "/a/c/d"
+    assert loader.PathUtil.join("/repo/packages/demo", "../taut-kernel") == "/repo/packages/taut-kernel"
+}
+
+@test
+fn test_toposort_dag_and_e0102_cycle_detection() {
+    // 1. Diamond DAG: app -> {b, c}, b -> base, c -> base
+    let dag = loader.TopoSorter.sort([
+            loader.TopoNode.new("app", ["b", "c"]),
+            loader.TopoNode.new("b", ["base"]),
+            loader.TopoNode.new("c", ["base"]),
+            loader.TopoNode.new("base", []),
+    ])
+    assert dag.ok
+    assert len(dag.order) == 4
+    assert dag.order[0] == "base"
+    assert dag.order[3] == "app"
+
+    // 2. Negative control: 3-node directed import cycle a -> b -> c -> a
+    let cyc = loader.TopoSorter.sort([
+            loader.TopoNode.new("a", ["b"]),
+            loader.TopoNode.new("b", ["c"]),
+            loader.TopoNode.new("c", ["a"]),
+    ])
+    assert !cyc.ok
+    assert len(cyc.cycle) == 4
+    assert cyc.cycle[0] == cyc.cycle[3]
+    let err = loader.LoaderError.cycle_error("/virtual", cyc.cycle)
+    assert err.code == "E0102"
+    assert err.message.contains("import cycle detected:")
+    assert err.message.contains(" -> ")
+
+    // 3. Self-loop cycle x -> x
+    let self_cyc = loader.TopoSorter.sort([loader.TopoNode.new("x", ["x"])])
+    assert !self_cyc.ok
+    assert len(self_cyc.cycle) == 2
+}
+
+@test
+fn test_self_load_real_packages_compiler_kernel_wasm_pkg() {
+    let repo = find_repo_root_for_tests()
+    let std_dir = loader.PathUtil.join(repo, "std")
+    assert fs.is_dir(std_dir)
+
+    let targets = [
+        "packages/taut-compiler",
+        "packages/taut-kernel",
+        "packages/taut-wasm",
+        "packages/taut-pkg",
+    ]
+    var i = 0
+    while i < len(targets) {
+        let dir = loader.PathUtil.join(repo, targets[i])
+        let proj = loader.ProjectLoader.load_project(dir, std_dir, false)
+        assert proj.is_ok()
+        assert !proj.has_cycle_error()
+        assert len(proj.modules) >= 2
+        assert len(proj.files) >= 5
+        assert len(proj.topo_order) == len(proj.modules)
+        assert proj.total_decls() > 10
+        i = loader.sat_inc(i)
+    }
+}
+
+@test
+fn test_utf8_utf16_pos_mapper_ascii_cjk_emoji_roundtrip() {
+    // Line 0: ASCII (4 bytes, 4 UTF-16)
+    // Line 1: "a中🚀b" => 'a' (1B/1u), '中' (3B/1u), '🚀' (4B/2u), 'b' (1B/1u)
+    // Line 2: "éλz"    => 'é' (2B/1u), 'λ' (2B/1u), 'z' (1B/1u)
+    let src = "abcd\na中🚀b\néλz"
+    let pm = PosMapper.new(src)
+    assert pm.line_count() == 3
+
+    // Verify exact UTF-8 byte offsets <-> UTF-16 columns on line 1 ("a中🚀b")
+    // Line 1 starts at byte 5: 'a'=5, '中'=6..9, '🚀'=9..13, 'b'=13..14
+    let p_a = pm.offset_to_pos(Utf8Off.from(5))
+    assert p_a.line.raw() == 1 && p_a.character.raw() == 0
+
+    let p_cjk = pm.offset_to_pos(Utf8Off.from(6))
+    assert p_cjk.line.raw() == 1 && p_cjk.character.raw() == 1
+
+    let p_emoji = pm.offset_to_pos(Utf8Off.from(9))
+    assert p_emoji.line.raw() == 1 && p_emoji.character.raw() == 2
+
+    // After 4-byte emoji '🚀', UTF-16 column advances by 2 (surrogate pair -> col 4!)
+    let p_b = pm.offset_to_pos(Utf8Off.from(13))
+    assert p_b.line.raw() == 1 && p_b.character.raw() == 4
+    assert pm.pos_to_offset(p_b).raw() == 13
+
+    // Roundtrip every codepoint boundary on line 2 ("éλz", starts at byte 15)
+    let p_lam = pm.offset_to_pos(Utf8Off.from(17))
+    assert p_lam.line.raw() == 2 && p_lam.character.raw() == 1
+    assert pm.pos_to_offset(p_lam).raw() == 17
+
+    let p_z = pm.offset_to_pos(Utf8Off.from(19))
+    assert p_z.line.raw() == 2 && p_z.character.raw() == 2
+    assert pm.pos_to_offset(p_z).raw() == 19
+}
+
+@test
+fn test_jsonrpc_framing_positive_and_negative_controls() {
+    let body1 = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}"
+    let body2 = "{\"jsonrpc\":\"2.0\",\"id\":2,\"text\":\"中文🚀\"}"
+    let stream = JsonRpcCodec.encode_frame(body1) ++ JsonRpcCodec.encode_frame(body2)
+    match JsonRpcCodec.decode_all_frames(stream) {
+        Err(_) => { assert false }
+        Ok(frames) => {
+            assert len(frames) == 2
+            assert frames[0] == body1
+            assert frames[1] == body2
+        }
+    }
+    // Negative controls: truncated body, missing header, negative/oversized Content-Length
+    match JsonRpcCodec.decode_next_frame("Content-Length: 50\r\n\r\nshort", 0) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("truncated") }
+    }
+    match JsonRpcCodec.decode_next_frame("X-Other: 1\r\n\r\n{}", 0) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("missing Content-Length") }
+    }
+    match JsonRpcCodec.decode_next_frame("Content-Length: -5\r\n\r\n", 0) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("out of bounds") }
+    }
+    match JsonRpcCodec.decode_next_frame("Content-Length: 999999999\r\n\r\n{}", 0) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("out of bounds") }
+    }
+}
+
+@test
+fn test_full_lsp_session_replay_all_methods_and_cross_file_def() {
+    let helper_uri = "file:///ws/helper.taut"
+    let helper_src = "@distinct\npub type Weight = Int where self >= 0\n\n@verify.pin(\"proofs/Weight.lean#thm_double\")\npub pure fn double_weight(w Int) Int\n    requires w >= 0\n    ensures result == w + w\n{\n    w + w\n}\n"
+
+    let main_uri = "file:///ws/main.taut"
+    let main_src = "import helper\n\npub record Box {\n    pub val Int\n}\n\nimpl Box {\n    pub pure fn get(self) Int {\n        self.val\n    }\n}\n\npub fn run() Int {\n    double_weight(21)\n}\n"
+
+    var srv = LspServer.new()
+
+    // 1. initialize + initialized
+    let r_init = srv.handle_message("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}")
+    assert len(r_init) == 1 && r_init[0].contains("taut-lsp-pure") && r_init[0].contains("documentFormattingProvider")
+    let r_inited = srv.handle_message("{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}")
+    assert len(r_inited) == 0
+
+    // 2. didOpen helper.taut & main.taut
+    var td_h = json.JsonValue.object()
+    td_h.put("uri", json.JStr(helper_uri))
+    td_h.put("version", json.JInt(1))
+    td_h.put("text", json.JStr(helper_src))
+    var p_oh = json.JsonValue.object()
+    p_oh.put("textDocument", td_h)
+    let r_oh = srv.handle_message(JsonRpcCodec.notification("textDocument/didOpen", p_oh))
+    assert len(r_oh) == 1 && r_oh[0].contains("publishDiagnostics") && r_oh[0].contains("\"diagnostics\":[]")
+
+    var td_m = json.JsonValue.object()
+    td_m.put("uri", json.JStr(main_uri))
+    td_m.put("version", json.JInt(1))
+    td_m.put("text", json.JStr(main_src))
+    var p_om = json.JsonValue.object()
+    p_om.put("textDocument", td_m)
+    let r_om = srv.handle_message(JsonRpcCodec.notification("textDocument/didOpen", p_om))
+    assert len(r_om) == 1 && r_om[0].contains("\"diagnostics\":[]")
+
+    // 3. documentSymbol on main.taut (verifies Box, impl Box with nested child method get, run)
+    let r_sym = srv.handle_message("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/documentSymbol\",\"params\":{\"textDocument\":{\"uri\":\"file:///ws/main.taut\"}}}")
+    assert len(r_sym) == 1 && r_sym[0].contains("Box") && r_sym[0].contains("children") && r_sym[0].contains("\"get\"")
+        && r_sym[0].contains("\"run\"")
+
+    // 4. Cross-file hover & definition on `double_weight` inside main.taut line 13 col 6
+    let r_hov = srv.handle_message("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"textDocument/hover\",\"params\":{\"textDocument\":{\"uri\":\"file:///ws/main.taut\"},\"position\":{\"line\":13,\"character\":6}}}")
+    assert len(r_hov) == 1 && r_hov[0].contains("double_weight") && r_hov[0].contains("@verify.pin")
+
+    let r_def = srv.handle_message("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"textDocument/definition\",\"params\":{\"textDocument\":{\"uri\":\"file:///ws/main.taut\"},\"position\":{\"line\":13,\"character\":6}}}")
+    assert len(r_def) == 1 && r_def[0].contains(helper_uri)
+
+    // 5. Hover on `@distinct pub type Weight = Int where self >= 0` in helper.taut
+    let r_hov_w = srv.handle_message("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/hover\",\"params\":{\"textDocument\":{\"uri\":\"file:///ws/helper.taut\"},\"position\":{\"line\":1,\"character\":10}}}")
+    assert len(r_hov_w) == 1 && r_hov_w[0].contains("@distinct") && r_hov_w[0].contains("where")
+
+    // 6. textDocument/formatting delegated to SyntaxFmt
+    let r_fmt = srv.handle_message("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"textDocument/formatting\",\"params\":{\"textDocument\":{\"uri\":\"file:///ws/helper.taut\"}}}")
+    assert len(r_fmt) == 1 && r_fmt[0].contains("newText") && r_fmt[0].contains("double_weight")
+
+    // 7. taut/proofGoals inside double_weight
+    let r_pg = srv.handle_message("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"taut/proofGoals\",\"params\":{\"textDocument\":{\"uri\":\"file:///ws/helper.taut\"},\"position\":{\"line\":5,\"character\":4}}}")
+    assert len(r_pg) == 1 && r_pg[0].contains("\"inProof\":true") && r_pg[0].contains("double_weight")
+        && r_pg[0].contains("pinned")
+
+    // 8. Live E0102 import cycle via didChange on helper.taut (`import main` creates helper <-> main cycle!)
+    var chg_cyc = json.JsonValue.object()
+    chg_cyc.put("text", json.JStr("import main\n" ++ helper_src))
+    var chgs_cyc = json.JsonValue.array()
+    chgs_cyc.append(chg_cyc)
+    var td_h2 = json.JsonValue.object()
+    td_h2.put("uri", json.JStr(helper_uri))
+    td_h2.put("version", json.JInt(2))
+    var p_ch = json.JsonValue.object()
+    p_ch.put("textDocument", td_h2)
+    p_ch.put("contentChanges", chgs_cyc)
+    let r_cyc = srv.handle_message(JsonRpcCodec.notification("textDocument/didChange", p_ch))
+    assert len(r_cyc) == 1 && r_cyc[0].contains("E0102") && r_cyc[0].contains("import cycle detected")
+
+    // 9. Syntax error diagnostic on didChange + didClose clears diagnostics
+    var chg_bad = json.JsonValue.object()
+    chg_bad.put("text", json.JStr("pub fn broken( {"))
+    var chgs_bad = json.JsonValue.array()
+    chgs_bad.append(chg_bad)
+    var td_h3 = json.JsonValue.object()
+    td_h3.put("uri", json.JStr(helper_uri))
+    td_h3.put("version", json.JInt(3))
+    var p_ch3 = json.JsonValue.object()
+    p_ch3.put("textDocument", td_h3)
+    p_ch3.put("contentChanges", chgs_bad)
+    let r_bad = srv.handle_message(JsonRpcCodec.notification("textDocument/didChange", p_ch3))
+    assert len(r_bad) == 1 && r_bad[0].contains("taut-lsp-pure")
+
+    let r_close = srv.handle_message("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\",\"params\":{\"textDocument\":{\"uri\":\"file:///ws/helper.taut\"}}}")
+    assert len(r_close) == 1 && r_close[0].contains("\"diagnostics\":[]")
+
+    // 10. shutdown + exit
+    let r_sd = srv.handle_message("{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"shutdown\",\"params\":{}}")
+    assert len(r_sd) == 1 && srv.shutdown_requested
+    let r_ex = srv.handle_message("{\"jsonrpc\":\"2.0\",\"method\":\"exit\",\"params\":{}}")
+    assert len(r_ex) == 0 && srv.exit_requested
+}

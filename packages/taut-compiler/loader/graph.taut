@@ -1,0 +1,708 @@
+// packages/taut-compiler/loader/graph.taut
+// Import resolution (local files, workspace packages, path deps, `std.*`),
+// deterministic 3-color DFS topological sort with fail-closed `E0102` cycle
+// diagnostics, and full multi-file project parsing into `LoadedProject`.
+
+import std.os.fs
+import std.text
+import taut_compiler.syntax
+
+pub record TopoNode {
+    pub key  Text
+    pub deps List[Text]
+}
+
+impl TopoNode {
+    pub pure fn new(key Text, deps List[Text]) TopoNode {
+        TopoNode { key = key, deps = deps }
+    }
+}
+
+pub record TopoResult {
+    pub ok    Bool
+    pub order List[Text]
+    pub cycle List[Text]
+}
+
+impl TopoResult {
+    pub pure fn success(order List[Text]) TopoResult {
+        TopoResult { ok = true, order = order, cycle = [] }
+    }
+
+    pub pure fn cyclic(cycle List[Text]) TopoResult {
+        TopoResult { ok = false, order = [], cycle = cycle }
+    }
+}
+
+pub record TopoSorter {
+    pub strict Bool
+}
+
+impl TopoSorter {
+    pub pure fn new() TopoSorter {
+        TopoSorter { strict = true }
+    }
+
+    pure fn find_key_idx(keys List[Text], key Text) Int {
+        var i = 0
+        while i < len(keys) {
+            if keys[i] == key {
+                return i
+            }
+            i = sat_inc(i)
+        }
+        -1
+    }
+
+    pure fn extract_cycle(stack List[Text], target Text) List[Text] {
+        var out List[Text] = []
+        var found = false
+        var i = 0
+        while i < len(stack) {
+            if !found && stack[i] == target {
+                found = true
+            }
+            if found {
+                out.push(stack[i])
+            }
+            i = sat_inc(i)
+        }
+        out.push(target)
+        out
+    }
+
+    pure fn pop_stack(stack List[Text]) List[Text] {
+        let n = len(stack)
+        var out List[Text] = []
+        var i = 0
+        while i < sat_dec(n) {
+            out.push(stack[i])
+            i = sat_inc(i)
+        }
+        out
+    }
+
+    pure fn dfs_visit(
+        idx Int,
+        keys List[Text],
+        adj List[List[Int]],
+        inout colors List[Int],
+        inout stack List[Text],
+        inout order List[Text],
+        inout cycle_out List[Text],
+        depth Int
+    ) Bool {
+        if idx < 0 || idx >= len(colors) || depth > MAX_DFS_DEPTH {
+            return true
+        }
+        let col = VisitColor.from_raw(colors[idx])
+        if col.tag() == VisitColor.Black.tag() {
+            return true
+        }
+        if col.is_gray() {
+            cycle_out = TopoSorter.extract_cycle(stack, keys[idx])
+            return false
+        }
+        colors[idx] = col.advance().tag() as Int
+        stack.push(keys[idx])
+
+        let neighbors = adj[idx]
+        var i = 0
+        while i < len(neighbors) {
+            let nxt = neighbors[i]
+            if nxt >= 0 && nxt < len(colors) {
+                let ncol = VisitColor.from_raw(colors[nxt])
+                if ncol.is_gray() {
+                    cycle_out = TopoSorter.extract_cycle(stack, keys[nxt])
+                    return false
+                }
+                if ncol.tag() == VisitColor.White.tag() {
+                    let ok = TopoSorter.dfs_visit(nxt, keys, adj, colors, stack, order, cycle_out, sat_inc(depth))
+                    if !ok {
+                        return false
+                    }
+                }
+            }
+            i = sat_inc(i)
+        }
+
+        stack = TopoSorter.pop_stack(stack)
+        let cur_gray = VisitColor.from_raw(colors[idx])
+        colors[idx] = cur_gray.advance().tag() as Int
+        order.push(keys[idx])
+        true
+    }
+
+    /// Deterministically sorts `nodes` so every dependency precedes its dependents.
+    /// Emits exact cycle chain on any directed cycle (fail-closed `E0102`) and verifies
+    /// `toposort_edge_respects_order` on every edge of the output.
+    pub pure fn sort(nodes List[TopoNode]) TopoResult {
+        var raw_keys List[Text] = []
+        var i = 0
+        while i < len(nodes) {
+            raw_keys.push(nodes[i].key)
+            i = sat_inc(i)
+        }
+        let keys = PathUtil.sort_unique(raw_keys)
+        let n = len(keys)
+        var adj List[List[Int]] = []
+        var colors List[Int] = []
+        var ki = 0
+        while ki < n {
+            var deps_raw List[Text] = []
+            var ni = 0
+            while ni < len(nodes) {
+                if nodes[ni].key == keys[ki] {
+                    var di = 0
+                    while di < len(nodes[ni].deps) {
+                        deps_raw.push(nodes[ni].deps[di])
+                        di = sat_inc(di)
+                    }
+                }
+                ni = sat_inc(ni)
+            }
+            let sorted_deps = PathUtil.sort_unique(deps_raw)
+            var dep_idxs List[Int] = []
+            var si = 0
+            while si < len(sorted_deps) {
+                let tidx = TopoSorter.find_key_idx(keys, sorted_deps[si])
+                if tidx >= 0 {
+                    dep_idxs.push(tidx)
+                }
+                si = sat_inc(si)
+            }
+            adj.push(dep_idxs)
+            colors.push(VisitColor.White.tag() as Int)
+            ki = sat_inc(ki)
+        }
+
+        var stack List[Text] = []
+        var order List[Text] = []
+        var cycle_out List[Text] = []
+        var v = 0
+        while v < n {
+            if VisitColor.from_raw(colors[v]).tag() == VisitColor.White.tag() {
+                let ok = TopoSorter.dfs_visit(v, keys, adj, colors, stack, order, cycle_out, 0)
+                if !ok {
+                    return TopoResult.cyclic(cycle_out)
+                }
+            }
+            v = sat_inc(v)
+        }
+
+        // Runtime verification of pinned topological-order theorem on every edge
+        var u = 0
+        while u < n {
+            let urank = TopoSorter.find_key_idx(order, keys[u])
+            if !topo_rank_valid(urank, len(order)) {
+                return TopoResult.cyclic([keys[u]])
+            }
+            var ei = 0
+            while ei < len(adj[u]) {
+                let d_idx = adj[u][ei]
+                if d_idx >= 0 && d_idx < n {
+                    let drank = TopoSorter.find_key_idx(order, keys[d_idx])
+                    if !toposort_edge_respects_order(drank, urank) {
+                        return TopoResult.cyclic([keys[u], keys[d_idx], keys[u]])
+                    }
+                }
+                ei = sat_inc(ei)
+            }
+            u = sat_inc(u)
+        }
+        TopoResult.success(order)
+    }
+}
+
+pub record ResolvedTarget {
+    pub found  Bool
+    pub path   Text
+    pub is_dir Bool
+    pub origin DepOrigin
+}
+
+impl ResolvedTarget {
+    pub pure fn missing() ResolvedTarget {
+        ResolvedTarget { found = false, path = "", is_dir = false, origin = DepOrigin.OriginLocal }
+    }
+
+    pub pure fn ok(path Text, is_dir Bool, origin DepOrigin) ResolvedTarget {
+        ResolvedTarget { found = true, path = PathUtil.normalize(path), is_dir = is_dir, origin = origin }
+    }
+}
+
+pub record ImportNormalizer {
+    pub strict Bool
+}
+
+impl ImportNormalizer {
+    pub pure fn new() ImportNormalizer {
+        ImportNormalizer { strict = true }
+    }
+
+    /// Normalizes a raw `DeclKind.DkImport` path (stripping `.*` and `.{A, B}` suffixes)
+    /// into its canonical module key.
+    pub pure fn canonical_module_key(raw Text) Text {
+        var cleaned = raw.trim()
+        match cleaned.find(".{") {
+            Some(pos) => { cleaned = safe_slice(cleaned, 0, pos) }
+            None => {}
+        }
+        if cleaned.ends_with(".*") && cleaned.len() >= 2 {
+            cleaned = safe_slice(cleaned, 0, cleaned.len() - 2)
+        }
+        cleaned
+    }
+
+    /// Extracts all `ImportRef` items from a parsed `ProgramNode`.
+    pub pure fn extract_imports(arena syntax.AstArena, prog syntax.ProgramNode) List[ImportRef] {
+        var out List[ImportRef] = []
+        var i = 0
+        while i < len(prog.decls) {
+            let did = prog.decls[i]
+            if did.is_some() {
+                let idx = did.raw() - 1
+                if idx >= 0 && idx < len(arena.decls) {
+                    let d = arena.decls[idx]
+                    if d.kind.tag() == syntax.DeclKind.DkImport.tag() {
+                        let key = ImportNormalizer.canonical_module_key(d.name)
+                        if !key.is_empty() {
+                            out.push(ImportRef.new(d.name, key, d.target_name, d.span.line, d.span.col))
+                        }
+                    }
+                }
+            }
+            i = sat_inc(i)
+        }
+        out
+    }
+}
+
+pub record ProjectLoader {
+    pub strict Bool
+}
+
+impl ProjectLoader {
+    pub pure fn new() ProjectLoader {
+        ProjectLoader { strict = true }
+    }
+
+    /// Checks if `base/rel` exists as a directory with `.taut` files or as `<base/rel>.taut`.
+    fn probe_module_path(base Text, rel Text, origin DepOrigin) ResolvedTarget {
+        let target = if rel.is_empty() {
+            PathUtil.normalize(base)
+        } else {
+            PathUtil.join(base, rel)
+        }
+        if fs.is_dir(target) {
+            let ents = fs.read_dir(target)
+            var i = 0
+            while i < len(ents) {
+                if ents[i].ends_with(".taut") {
+                    return ResolvedTarget.ok(target, true, origin)
+                }
+                i = sat_inc(i)
+            }
+        }
+        let as_file = target ++ ".taut"
+        if fs.is_file(as_file) {
+            return ResolvedTarget.ok(as_file, false, origin)
+        }
+        // Fallback: allow `<target>/<last_seg>.taut` or `<parent>.taut` when importing a symbol from a module
+        if !rel.is_empty() {
+            match rel.rfind("/") {
+                Some(slash) => {
+                    let parent_rel = safe_slice(rel, 0, slash)
+                    let pdir = PathUtil.join(base, parent_rel)
+                    if fs.is_dir(pdir) {
+                        let ents = fs.read_dir(pdir)
+                        var j = 0
+                        while j < len(ents) {
+                            if ents[j].ends_with(".taut") {
+                                return ResolvedTarget.ok(pdir, true, origin)
+                            }
+                            j = sat_inc(j)
+                        }
+                    }
+                    let pfile = pdir ++ ".taut"
+                    if fs.is_file(pfile) {
+                        return ResolvedTarget.ok(pfile, false, origin)
+                    }
+                }
+                None => {}
+            }
+        }
+        ResolvedTarget.missing()
+    }
+
+    /// Resolves a dotted `module_key` to a filesystem directory or `.taut` file.
+    pub fn resolve_module(
+        manifest PackageManifest,
+        std_root Text,
+        current_dir Text,
+        module_key Text
+    ) ResolvedTarget {
+        // 1. Relative string path import (e.g. "./foo.taut" or "../bar")
+        if module_key.starts_with("./") || module_key.starts_with("../") || module_key.ends_with(".taut") {
+            let cand = PathUtil.join(current_dir, module_key)
+            if fs.is_file(cand) {
+                return ResolvedTarget.ok(cand, false, DepOrigin.OriginLocal)
+            }
+            if fs.is_dir(cand) {
+                return ResolvedTarget.ok(cand, true, DepOrigin.OriginLocal)
+            }
+            let with_ext = cand ++ ".taut"
+            if fs.is_file(with_ext) {
+                return ResolvedTarget.ok(with_ext, false, DepOrigin.OriginLocal)
+            }
+        }
+
+        // 2. `std.*` standard library modules
+        if module_key == "std" || module_key.starts_with("std.") {
+            if !std_root.is_empty() {
+                let rel = if module_key == "std" {
+                    ""
+                } else {
+                    safe_slice(module_key, 4, module_key.len()).replace_all(".", "/")
+                }
+                let r = ProjectLoader.probe_module_path(std_root, rel, DepOrigin.OriginStd)
+                if r.found {
+                    return r
+                }
+            }
+        }
+
+        // 3. Self package (`<pkg_name>` or `<pkg_name>.<submod>`)
+        if module_key == manifest.name {
+            let r = ProjectLoader.probe_module_path(manifest.root_dir, "", DepOrigin.OriginLocal)
+            if r.found {
+                return r
+            }
+        }
+        let self_pfx = manifest.name ++ "."
+        if module_key.starts_with(self_pfx) {
+            let rel = safe_slice(module_key, self_pfx.len(), module_key.len()).replace_all(".", "/")
+            let r = ProjectLoader.probe_module_path(manifest.root_dir, rel, DepOrigin.OriginLocal)
+            if r.found {
+                return r
+            }
+        }
+
+        // 4. Declared `[dependencies]` path dependencies
+        let dot_pos = match module_key.find(".") {
+            Some(p) => p
+            None => module_key.len()
+        }
+        let head = safe_slice(module_key, 0, dot_pos)
+        let tail_rel = if dot_pos < module_key.len() {
+            safe_slice(module_key, sat_inc(dot_pos), module_key.len()).replace_all(".", "/")
+        } else {
+            ""
+        }
+        match manifest.find_dep(head) {
+            Some(dep) => {
+                if !dep.path.is_empty() {
+                    let dep_root = PathUtil.join(manifest.root_dir, dep.path)
+                    let r = ProjectLoader.probe_module_path(dep_root, tail_rel, DepOrigin.OriginPathDep)
+                    if r.found {
+                        return r
+                    }
+                }
+            }
+            None => {}
+        }
+
+        // 5. Monorepo sibling package (`../<head-with-hyphens>`)
+        let sibling = PathUtil.join(PathUtil.parent_dir(manifest.root_dir), head.replace_all("_", "-"))
+        if fs.is_dir(sibling) {
+            let r = ProjectLoader.probe_module_path(sibling, tail_rel, DepOrigin.OriginWorkspace)
+            if r.found {
+                return r
+            }
+        }
+
+        // 6. Local submodule relative to current dir or package root
+        let rel_local = module_key.replace_all(".", "/")
+        let r_cur = ProjectLoader.probe_module_path(current_dir, rel_local, DepOrigin.OriginLocal)
+        if r_cur.found {
+            return r_cur
+        }
+        let r_root = ProjectLoader.probe_module_path(manifest.root_dir, rel_local, DepOrigin.OriginLocal)
+        if r_root.found {
+            return r_root
+        }
+        ResolvedTarget.missing()
+    }
+
+    /// Lists `.taut` source files directly inside `dir` in deterministic sorted order.
+    fn list_module_taut_files(dir Text, include_tests Bool) List[Text] {
+        var found List[Text] = []
+        if fs.is_file(dir) {
+            if dir.ends_with(".taut") {
+                found.push(PathUtil.normalize(dir))
+            }
+            return found
+        }
+        if !fs.is_dir(dir) {
+            return found
+        }
+        let ents = fs.read_dir(dir)
+        var i = 0
+        while i < len(ents) {
+            let name = ents[i]
+            if name.ends_with(".taut") {
+                if include_tests || !name.ends_with("_test.taut") {
+                    found.push(PathUtil.join(dir, name))
+                }
+            }
+            i = sat_inc(i)
+        }
+        PathUtil.sort_unique(found)
+    }
+
+    /// Recursively discovers all local subdirectories of `root_dir` containing `.taut` files.
+    fn discover_local_submodules(
+        pkg_name Text,
+        root_dir Text,
+        cur_dir Text,
+        rel_key Text,
+        inout out_keys List[Text],
+        inout out_dirs List[Text],
+        depth Int
+    ) {
+        if depth > 12 || !fs.is_dir(cur_dir) {
+            return
+        }
+        let ents = PathUtil.sort_texts(fs.read_dir(cur_dir))
+        var has_taut = false
+        var i = 0
+        while i < len(ents) {
+            let name = ents[i]
+            if name.ends_with(".taut") {
+                has_taut = true
+            }
+            i = sat_inc(i)
+        }
+        if has_taut {
+            let mkey = if rel_key.is_empty() { pkg_name } else { pkg_name ++ "." ++ rel_key }
+            out_keys.push(mkey)
+            out_dirs.push(PathUtil.normalize(cur_dir))
+        }
+        var j = 0
+        while j < len(ents) {
+            let name = ents[j]
+            if name != ".git" && name != ".lake" && name != "target" && name != "build"
+                && name != ".taut-cache" && name != "proofs" {
+                let child = PathUtil.join(cur_dir, name)
+                if fs.is_dir(child) {
+                    let sub_key = if rel_key.is_empty() { name } else { rel_key ++ "." ++ name }
+                    ProjectLoader.discover_local_submodules(
+                        pkg_name,
+                        root_dir,
+                        child,
+                        sub_key,
+                        out_keys,
+                        out_dirs,
+                        sat_inc(depth)
+                    )
+                }
+            }
+            j = sat_inc(j)
+        }
+    }
+
+    pure fn find_module_by_key(modules List[LoadedModule], key Text) Int {
+        var i = 0
+        while i < len(modules) {
+            if modules[i].key == key {
+                return i
+            }
+            i = sat_inc(i)
+        }
+        -1
+    }
+
+    /// Loads an entire Taut project rooted at `root_dir`:
+    ///   - Parses `taut.toml` & discovers `std/`
+    ///   - Discovers local modules + transitive imports (`std.*`, workspace, path deps)
+    ///   - Parses every `.taut` file via `taut_compiler.syntax`
+    ///   - Computes deterministic topological compile order with fail-closed `E0102` cycle detection
+    pub fn load_project(root_dir Text, std_override Text, include_tests Bool) LoadedProject {
+        let norm_root = PathUtil.normalize(root_dir)
+        var errors List[LoaderError] = []
+        let manifest = match ManifestParser.load_dir(norm_root) {
+            Ok(m) => m
+            Err(e) => {
+                errors.push(e)
+                PackageManifest.empty(PathUtil.file_name(norm_root), norm_root)
+            }
+        }
+        let std_root = StdDiscovery.find_std_root(norm_root, std_override)
+
+        // Seed worklist with all local modules of this package
+        var seed_keys List[Text] = []
+        var seed_dirs List[Text] = []
+        ProjectLoader.discover_local_submodules(manifest.name, norm_root, norm_root, "", seed_keys, seed_dirs, 0)
+
+        var modules List[LoadedModule] = []
+        var files List[LoadedFile] = []
+        var queue_keys List[Text] = []
+        var queue_dirs List[Text] = []
+        var queue_origins List[DepOrigin] = []
+
+        var si = 0
+        while si < len(seed_keys) {
+            queue_keys.push(seed_keys[si])
+            queue_dirs.push(seed_dirs[si])
+            queue_origins.push(DepOrigin.OriginLocal)
+            si = sat_inc(si)
+        }
+
+        var head = 0
+        while head < len(queue_keys) && len(modules) < 512 {
+            let mkey = queue_keys[head]
+            let mdir = queue_dirs[head]
+            let morigin = queue_origins[head]
+            head = sat_inc(head)
+
+            if ProjectLoader.find_module_by_key(modules, mkey) >= 0 {
+                continue
+            }
+            let mid = ModId.from(len(modules))
+            let pid = if morigin.tag() == DepOrigin.OriginLocal.tag() {
+                PkgId.from(0)
+            } else if morigin.tag() == DepOrigin.OriginStd.tag() {
+                PkgId.from(1)
+            } else {
+                PkgId.from(2)
+            }
+            var lmod = LoadedModule.new(mid, pid, mkey, mdir, morigin)
+            let is_local = morigin.tag() == DepOrigin.OriginLocal.tag()
+            let tfiles = ProjectLoader.list_module_taut_files(mdir, include_tests && is_local)
+            var dep_raw List[Text] = []
+
+            var fi = 0
+            while fi < len(tfiles) {
+                let fpath = tfiles[fi]
+                match fs.read(fpath) {
+                    Err(io_e) => {
+                        errors.push(LoaderError.make("E0101", LoaderErrKind.ErrIo, fpath, "failed to read source file: " ++ io_e.message()))
+                    }
+                    Ok(src) => {
+                        let parsed = syntax.Parser.parse_source_with_recovery(src)
+                        let imps = ImportNormalizer.extract_imports(parsed.arena, parsed.program)
+                        let fid = FileId.from(len(files))
+                        var ei = 0
+                        while ei < len(parsed.errors) {
+                            errors.push(LoaderError.make(parsed.errors[ei].code, LoaderErrKind.ErrParse, fpath, parsed.errors[ei].message))
+                            ei = sat_inc(ei)
+                        }
+                        var ii = 0
+                        while ii < len(imps) {
+                            let imp_key = imps[ii].module_key
+                            if imp_key != mkey {
+                                let cur_dir = if fs.is_dir(mdir) { mdir } else { PathUtil.parent_dir(mdir) }
+                                let resolved = ProjectLoader.resolve_module(manifest, std_root, cur_dir, imp_key)
+                                if resolved.found {
+                                    dep_raw.push(imp_key)
+                                    if ProjectLoader.find_module_by_key(modules, imp_key) < 0 {
+                                        queue_keys.push(imp_key)
+                                        queue_dirs.push(resolved.path)
+                                        queue_origins.push(resolved.origin)
+                                    }
+                                }
+                            }
+                            ii = sat_inc(ii)
+                        }
+                        files.push(LoadedFile {
+                                file_id = fid
+                                path = fpath
+                                source = src
+                                arena = parsed.arena
+                                program = parsed.program
+                                imports = imps
+                                parse_errors = parsed.errors
+                        })
+                        lmod.file_ids.push(fid)
+                    }
+                }
+                fi = sat_inc(fi)
+            }
+            lmod.dep_keys = PathUtil.sort_unique(dep_raw)
+            modules.push(lmod)
+        }
+
+        // Build topological compile order across all loaded modules
+        var topo_nodes List[TopoNode] = []
+        var mi = 0
+        while mi < len(modules) {
+            topo_nodes.push(TopoNode.new(modules[mi].key, modules[mi].dep_keys))
+            mi = sat_inc(mi)
+        }
+        let sorted = TopoSorter.sort(topo_nodes)
+        var topo_order List[ModId] = []
+        if sorted.ok {
+            var oi = 0
+            while oi < len(sorted.order)
+                invariant oi >= 0
+            {
+                let idx = ProjectLoader.find_module_by_key(modules, sorted.order[oi])
+                if idx >= 0 && idx < len(modules) {
+                    modules[idx].topo_rank = TopoRank.from(oi)
+                    topo_order.push(modules[idx].mod_id)
+                }
+                oi = sat_inc(oi)
+            }
+        } else {
+            errors.push(LoaderError.cycle_error(norm_root, sorted.cycle))
+        }
+
+        LoadedProject {
+            manifest = manifest
+            std_root = std_root
+            modules = modules
+            files = files
+            topo_order = topo_order
+            errors = errors
+        }
+    }
+
+    /// Formats a deterministic human-readable report for `--check-graph`.
+    pub pure fn format_report(proj LoadedProject) Text {
+        let b = text.TextBuilder.new()
+        b.push("package: ")
+        b.push_line(proj.manifest.name)
+        b.push("modules: ")
+        b.push_int(len(proj.modules))
+        b.push(" | files: ")
+        b.push_int(len(proj.files))
+        b.push(" | decls: ")
+        b.push_int(proj.total_decls())
+        b.push(" | nodes: ")
+        b.push_int(proj.total_nodes())
+        b.push(" | errors: ")
+        b.push_int(len(proj.errors))
+        b.push_line("")
+        if len(proj.topo_order) > 0 {
+            b.push("topo_order: ")
+            var i = 0
+            while i < len(proj.topo_order) {
+                if i > 0 {
+                    b.push(" -> ")
+                }
+                let mid = proj.topo_order[i].raw()
+                if mid >= 0 && mid < len(proj.modules) {
+                    b.push(proj.modules[mid].key)
+                }
+                i = sat_inc(i)
+            }
+            b.push_line("")
+        }
+        var ei = 0
+        while ei < len(proj.errors) {
+            b.push_line(proj.errors[ei].display())
+            ei = sat_inc(ei)
+        }
+        b.finish()
+    }
+}

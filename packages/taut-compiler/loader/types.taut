@@ -1,0 +1,444 @@
+// packages/taut-compiler/loader/types.taut
+// Nominal @distinct IDs, @ffi.repr(UInt8) tag enums, verified topological-sort
+// and 3-color DFS pure kernels (@verify.pin -> LoaderLspMetatheory.lean), and
+// canonical OOP data structures for the Pure-Taut multi-file project loader.
+
+import std.ffi
+import std.text
+import std.verify
+import taut_compiler.syntax
+
+pub const MAX_LOADER_INT Int = 9223372036854775807
+pub const MAX_DFS_DEPTH Int = 256
+
+/// Checked saturating non-negative increment for `--strict-overflow` loop counters.
+pub pure fn sat_inc(i Int) Int
+    ensures result >= 0
+{
+    if i < 0 {
+        0
+    } else if i < MAX_LOADER_INT {
+        i + 1
+    } else {
+        i
+    }
+}
+
+/// Checked saturating non-negative addition for `--strict-overflow` totals.
+pub pure fn sat_add(a Int, b Int) Int
+    ensures result >= 0
+{
+    let x = if a < 0 { 0 } else { a }
+    let y = if b < 0 { 0 } else { b }
+    if x <= MAX_LOADER_INT - y {
+        x + y
+    } else {
+        MAX_LOADER_INT
+    }
+}
+
+/// Checked non-negative decrement bounded below by 0.
+pub pure fn sat_dec(i Int) Int
+    ensures result >= 0
+{
+    if i <= 0 { 0 } else { i - 1 }
+}
+
+/// Safe clamped substring slice guaranteeing `0 <= lo <= hi <= s.len()`.
+pub pure fn safe_slice(s Text, start Int, end Int) Text {
+    let n = s.len()
+    let lo = if start < 0 {
+        0
+    } else if start > n {
+        n
+    } else {
+        start
+    }
+    let hi = if end < lo {
+        lo
+    } else if end > n {
+        n
+    } else {
+        end
+    }
+    s.slice(lo, hi)
+}
+
+// ============================================================================
+// Pinned Formal Verification Kernels (LoaderLspMetatheory.lean, 0 sorry)
+// ============================================================================
+
+/// Pinned kernel: in a valid topological compile order, every dependency's rank
+/// is non-negative and strictly precedes its importer's rank.
+@verify.pin("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_toposort_edge_respects_order")
+pub pure fn toposort_edge_respects_order(dep_rank Int, user_rank Int) Bool
+    ensures result == (dep_rank >= 0 && user_rank > dep_rank)
+{
+    dep_rank >= 0 && user_rank > dep_rank
+}
+
+/// Pinned kernel: 3-color DFS (`White=0`, `Gray=1`, `Black=2`) encounters a directed
+/// cycle iff an outgoing edge reaches a currently active `Gray` (`1`) ancestor.
+@verify.pin("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_dfs_is_back_edge")
+pub pure fn dfs_is_back_edge(color_tag Int) Bool
+    ensures result == (color_tag == 1)
+{
+    color_tag == 1
+}
+
+/// Pinned kernel: monotonic 3-color DFS state progression `White(0) -> Gray(1) -> Black(2)`.
+@verify.pin("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_dfs_next_color_monotone")
+pub pure fn dfs_next_color(color_tag Int) Int
+    requires color_tag >= 0 && color_tag <= 2
+    ensures result >= color_tag && result <= 2
+{
+    if color_tag == 0 {
+        1
+    } else {
+        2
+    }
+}
+
+/// Pinned kernel: valid topological rank bounds `0 <= rank < total`.
+@verify.pin("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_topo_rank_valid")
+pub pure fn topo_rank_valid(rank Int, total Int) Bool
+    ensures result == (0 <= rank && rank < total)
+{
+    0 <= rank && rank < total
+}
+
+/// Pinned kernel: fail-closed normalization of raw DFS color tags into `{0, 1, 2}`.
+@verify.pin("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_visit_color_tag_safe")
+pub pure fn visit_color_tag_safe(raw Int) Int
+    ensures result >= 0 && result <= 2
+{
+    if raw == 1 {
+        1
+    } else if raw == 2 {
+        2
+    } else {
+        0
+    }
+}
+
+// ============================================================================
+// Nominal @distinct IDs (0 bytes runtime overhead, zero cross-domain confusion)
+// ============================================================================
+
+@distinct
+@derive(Eq, Ord, Hash, Display)
+pub type PkgId = Int where self >= 0
+
+@distinct
+@derive(Eq, Ord, Hash, Display)
+pub type ModId = Int where self >= 0
+
+@distinct
+@derive(Eq, Ord, Hash, Display)
+pub type FileId = Int where self >= 0
+
+@distinct
+@derive(Eq, Ord, Hash, Display)
+pub type DepEdgeId = Int where self >= 0
+
+@distinct
+@derive(Eq, Ord, Hash, Display)
+pub type TopoRank = Int where self >= 0
+
+impl PkgId {
+    pub pure fn root() PkgId {
+        PkgId.from(0)
+    }
+}
+
+impl ModId {
+    pub pure fn root() ModId {
+        ModId.from(0)
+    }
+}
+
+impl FileId {
+    pub pure fn first() FileId {
+        FileId.from(0)
+    }
+}
+
+impl TopoRank {
+    pub pure fn unranked() TopoRank {
+        TopoRank.from(0)
+    }
+
+    pub pure fn is_valid_in(self, total Int) Bool {
+        topo_rank_valid(self.raw(), total)
+    }
+}
+
+// ============================================================================
+// @ffi.repr(UInt8) Tag Enums
+// ============================================================================
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum VisitColor {
+    White = 0
+    Gray = 1
+    Black = 2
+}
+
+impl VisitColor {
+    pub pure fn from_raw(raw Int) VisitColor {
+        let safe = visit_color_tag_safe(raw)
+        if safe == 1 {
+            VisitColor.Gray
+        } else if safe == 2 {
+            VisitColor.Black
+        } else {
+            VisitColor.White
+        }
+    }
+
+    pub pure fn is_gray(self) Bool {
+        dfs_is_back_edge(self.tag() as Int)
+    }
+
+    pub pure fn advance(self) VisitColor {
+        let cur = visit_color_tag_safe(self.tag() as Int)
+        let nxt = dfs_next_color(cur)
+        if nxt == 1 {
+            VisitColor.Gray
+        } else if nxt == 2 {
+            VisitColor.Black
+        } else {
+            VisitColor.White
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum DepOrigin {
+    OriginLocal = 0
+    OriginStd = 1
+    OriginWorkspace = 2
+    OriginPathDep = 3
+}
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum LoaderErrKind {
+    ErrIo = 0
+    ErrManifest = 1
+    ErrParse = 2
+    ErrUnresolvedImport = 3
+    ErrImportCycle = 4
+}
+
+// ============================================================================
+// Core Project Loader Data Structures (Canonical OOP API)
+// ============================================================================
+
+pub record LoaderError {
+    pub code    Text
+    pub kind    LoaderErrKind
+    pub path    Text
+    pub message Text
+    pub cycle   List[Text]
+}
+
+impl LoaderError {
+    pub pure fn make(code Text, kind LoaderErrKind, path Text, message Text) LoaderError {
+        LoaderError {
+            code = code
+            kind = kind
+            path = path
+            message = message
+            cycle = []
+        }
+    }
+
+    pub pure fn cycle_error(path Text, chain List[Text]) LoaderError {
+        let b = text.TextBuilder.new()
+        b.push("import cycle detected: ")
+        var i = 0
+        while i < len(chain) {
+            if i > 0 {
+                b.push(" -> ")
+            }
+            b.push(chain[i])
+            i = sat_inc(i)
+        }
+        let msg = b.finish()
+        LoaderError {
+            code = "E0102"
+            kind = LoaderErrKind.ErrImportCycle
+            path = path
+            message = msg
+            cycle = chain
+        }
+    }
+
+    pub pure fn display(self) Text {
+        if self.path.is_empty() {
+            "error[" ++ self.code ++ "]: " ++ self.message
+        } else {
+            "error[" ++ self.code ++ "] " ++ self.path ++ ": " ++ self.message
+        }
+    }
+}
+
+pub record DepSpec {
+    pub name    Text
+    pub path    Text
+    pub version Text
+}
+
+impl DepSpec {
+    pub pure fn new(name Text, path Text, version Text) DepSpec {
+        DepSpec { name = name, path = path, version = version }
+    }
+}
+
+pub record PackageManifest {
+    pub name     Text
+    pub version  Text
+    pub edition  Text
+    pub root_dir Text
+    pub deps     List[DepSpec]
+    pub members  List[Text]
+}
+
+impl PackageManifest {
+    pub pure fn empty(name Text, root_dir Text) PackageManifest {
+        PackageManifest {
+            name = name
+            version = "0.0.0"
+            edition = "2026"
+            root_dir = root_dir
+            deps = []
+            members = []
+        }
+    }
+
+    pub pure fn find_dep(self, dep_name Text) Option[DepSpec] {
+        var i = 0
+        while i < len(self.deps) {
+            if self.deps[i].name == dep_name {
+                return Some(self.deps[i])
+            }
+            i = sat_inc(i)
+        }
+        None
+    }
+}
+
+pub record ImportRef {
+    pub raw_path   Text
+    pub module_key Text
+    pub alias      Text
+    pub line       Int
+    pub col        Int
+}
+
+impl ImportRef {
+    pub pure fn new(raw_path Text, module_key Text, alias Text, line Int, col Int) ImportRef {
+        ImportRef {
+            raw_path = raw_path
+            module_key = module_key
+            alias = alias
+            line = line
+            col = col
+        }
+    }
+}
+
+pub record LoadedFile {
+    pub file_id      FileId
+    pub path         Text
+    pub source       Text
+    pub arena        syntax.AstArena
+    pub program      syntax.ProgramNode
+    pub imports      List[ImportRef]
+    pub parse_errors List[syntax.SyntaxError]
+}
+
+impl LoadedFile {
+    pub pure fn is_ok(self) Bool {
+        len(self.parse_errors) == 0
+    }
+
+    pub pure fn decl_count(self) Int {
+        len(self.program.decls)
+    }
+}
+
+pub record LoadedModule {
+    pub mod_id    ModId
+    pub pkg_id    PkgId
+    pub key       Text
+    pub dir_path  Text
+    pub origin    DepOrigin
+    pub file_ids  List[FileId]
+    pub dep_keys  List[Text]
+    pub topo_rank TopoRank
+}
+
+impl LoadedModule {
+    pub pure fn new(mod_id ModId, pkg_id PkgId, key Text, dir_path Text, origin DepOrigin) LoadedModule {
+        LoadedModule {
+            mod_id = mod_id
+            pkg_id = pkg_id
+            key = key
+            dir_path = dir_path
+            origin = origin
+            file_ids = []
+            dep_keys = []
+            topo_rank = TopoRank.unranked()
+        }
+    }
+}
+
+pub record LoadedProject {
+    pub manifest   PackageManifest
+    pub std_root   Text
+    pub modules    List[LoadedModule]
+    pub files      List[LoadedFile]
+    pub topo_order List[ModId]
+    pub errors     List[LoaderError]
+}
+
+impl LoadedProject {
+    pub pure fn is_ok(self) Bool {
+        len(self.errors) == 0
+    }
+
+    pub pure fn total_decls(self) Int {
+        var total = 0
+        var i = 0
+        while i < len(self.files) {
+            total = sat_add(total, len(self.files[i].program.decls))
+            i = sat_inc(i)
+        }
+        total
+    }
+
+    pub pure fn total_nodes(self) Int {
+        var total = 0
+        var i = 0
+        while i < len(self.files) {
+            total = sat_add(total, self.files[i].arena.node_count())
+            i = sat_inc(i)
+        }
+        total
+    }
+
+    pub pure fn has_cycle_error(self) Bool {
+        var i = 0
+        while i < len(self.errors) {
+            if self.errors[i].code == "E0102" {
+                return true
+            }
+            i = sat_inc(i)
+        }
+        false
+    }
+}
