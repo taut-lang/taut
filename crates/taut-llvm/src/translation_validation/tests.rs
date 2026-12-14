@@ -1144,3 +1144,228 @@ pub pure fn sum_halves_nonneg(n Int) Int {
         rep_bad
     );
 }
+
+#[test]
+fn tv_precondition_aware_post_o2_and_assume_soundness_with_fault_injection() {
+    let src = r#"
+import std.ffi
+
+pub pure fn bounded_percent(p Int) Int
+    requires p >= 0 && p <= 100
+    ensures result >= 0 && result <= 200
+{
+    if p < 200 {
+        p * 2
+    } else {
+        0
+    }
+}
+
+pub pure fn diff_nonneg(a Int, b Int) Int
+    requires a >= b && a <= 100 && b >= 0
+    ensures result >= 0
+{
+    a - b
+}
+
+pub pure fn u64_ge_ten(u UInt64) UInt64
+    requires u >= 10
+{
+    u
+}
+
+@ffi.export
+pub fn ffi_untrusted_param(p Int) Int
+    requires p >= 0 && p <= 100
+{
+    if p < 200 { p } else { 0 }
+}
+
+pub pure fn unsat_req_fn(x Int) Int
+    requires x >= 10 && x <= 5
+{
+    x + 1
+}
+
+pub fn main() Int {
+    bounded_percent(25) + diff_nonneg(20, 5) + (u64_ge_ten(15 as UInt64) as Int) + ffi_untrusted_param(7)
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse precondition TV suite");
+    let pre_ir = emit_llvm_ir_with_options(&prog, false).expect("emit pre-O2 LLVM IR");
+
+    // 1. Pre-O2 TV: valid functions prove equivalent + all @llvm.assume verified;
+    //    unsatisfiable `unsat_req_fn` MUST NOT prove vacuously!
+    let pre_rep = validate_program_lowering(&prog, &pre_ir).expect("Pre-O2 TV");
+    assert!(pre_rep.ok && pre_rep.failed == 0, "Pre-O2 TV failed: {:?}", pre_rep);
+    for fname in ["bounded_percent", "diff_nonneg", "u64_ge_ten", "ffi_untrusted_param"] {
+        let r = pre_rep
+            .functions
+            .iter()
+            .find(|f| f.fn_name == fname)
+            .unwrap_or_else(|| panic!("missing Pre-O2 TV result for {}", fname));
+        assert_eq!(
+            r.status,
+            TvStatus::ProvedEquivalent,
+            "expected Pre-O2 TV ProvedEquivalent for `{}`, got {:?}",
+            fname,
+            r
+        );
+    }
+    let unsat_r = pre_rep
+        .functions
+        .iter()
+        .find(|f| f.fn_name == "unsat_req_fn")
+        .expect("unsat_req_fn result");
+    assert!(
+        matches!(unsat_r.status, TvStatus::SkippedUnsupported { .. }),
+        "unsatisfiable `requires x >= 10 && x <= 5` MUST NOT return ProvedEquivalent vacuously, got {:?}",
+        unsat_r
+    );
+
+    // 2. Fault Injection #1 (Off-by-one UB @llvm.assume): corrupt `icmp sle i64 %arg_0, 100`
+    //    -> `icmp sle i64 %arg_0, 99` inside `bounded_percent` -> MUST fail closed even when
+    //    `mir_ret == llvm_ret`!
+    let bp_pos = pre_ir.find("@taut_fn_bounded_percent").expect("bounded_percent in IR");
+    let (bp_head, bp_tail) = pre_ir.split_at(bp_pos);
+    let bad_off_by_one = format!(
+        "{}{}",
+        bp_head,
+        bp_tail.replacen("icmp sle i64 %arg_0, 100", "icmp sle i64 %arg_0, 99", 1)
+    );
+    assert_ne!(bad_off_by_one, pre_ir, "expected to mutate entry assume bound 100 -> 99");
+    let rep_obo = validate_program_lowering(&prog, &bad_off_by_one).expect("TV off-by-one assume");
+    assert!(
+        !rep_obo.ok
+            && rep_obo
+                .functions
+                .iter()
+                .any(|f| f.fn_name == "bounded_percent" && matches!(f.status, TvStatus::Mismatch { .. })),
+        "off-by-one UB @llvm.assume (p <= 99 vs requires p <= 100) MUST fail closed as Mismatch: {:?}",
+        rep_obo
+    );
+
+    // 3. Fault Injection #2 (Bogus `@llvm.assume(i1 false)`): injecting `call void @llvm.assume(i1 false)`
+    //    MUST fail closed (proving TV NEVER blindly trusts LLVM IR @llvm.assume!).
+    let bad_assume_false = format!(
+        "{}{}",
+        bp_head,
+        bp_tail.replacen(
+            "call void @llvm.assume(i1 ",
+            "call void @llvm.assume(i1 false)\n  call void @llvm.assume(i1 ",
+            1
+        )
+    );
+    let rep_af = validate_program_lowering(&prog, &bad_assume_false).expect("TV assume false");
+    assert!(
+        !rep_af.ok
+            && rep_af
+                .functions
+                .iter()
+                .any(|f| f.fn_name == "bounded_percent" && matches!(f.status, TvStatus::Mismatch { .. })),
+        "bogus `@llvm.assume(i1 false)` MUST fail closed as Mismatch: {:?}",
+        rep_af
+    );
+
+    // 4. Fault Injection #3 (UInt64 signed-assume UB regression): injecting signed `icmp sge i64 %arg_0, 10`
+    //    into `u64_ge_ten` MUST fail closed on `u >= 2^63`!
+    let u64_pos = pre_ir.find("@taut_fn_u64_ge_ten").expect("u64_ge_ten in IR");
+    let (u64_head, u64_tail) = pre_ir.split_at(u64_pos);
+    let bad_u64_signed_assume = format!(
+        "{}{}",
+        u64_head,
+        u64_tail.replacen(
+            "entry:\n",
+            "entry:\n  %bad_sge = icmp sge i64 %arg_0, 10\n  call void @llvm.assume(i1 %bad_sge)\n",
+            1
+        )
+    );
+    let rep_u64_ub =
+        validate_program_lowering(&prog, &bad_u64_signed_assume).expect("TV u64 signed assume UB");
+    assert!(
+        !rep_u64_ub.ok
+            && rep_u64_ub
+                .functions
+                .iter()
+                .any(|f| f.fn_name == "u64_ge_ten" && matches!(f.status, TvStatus::Mismatch { .. })),
+        "signed `icmp sge i64 %arg_0, 10` assume on UInt64 MUST fail closed as Mismatch (UB for u >= 2^63): {:?}",
+        rep_u64_ub
+    );
+
+    // 5. Fault Injection #4 (`@ffi.export` trust-boundary breach): injecting `@llvm.assume(p <= 100)`
+    //    into `@ffi.export fn ffi_untrusted_param` MUST fail closed because TV refuses to trust
+    //    `requires` across external/FFI boundaries!
+    let ffi_pos = pre_ir
+        .find("@taut_fn_ffi_untrusted_param")
+        .expect("ffi_untrusted_param in IR");
+    let (ffi_head, ffi_tail) = pre_ir.split_at(ffi_pos);
+    let bad_ffi_assume = format!(
+        "{}{}",
+        ffi_head,
+        ffi_tail.replacen(
+            "entry:\n",
+            "entry:\n  %bad_ffi = icmp sle i64 %arg_0, 100\n  call void @llvm.assume(i1 %bad_ffi)\n",
+            1
+        )
+    );
+    let rep_ffi = validate_program_lowering(&prog, &bad_ffi_assume).expect("TV ffi assume breach");
+    assert!(
+        !rep_ffi.ok
+            && rep_ffi
+                .functions
+                .iter()
+                .any(|f| f.fn_name == "ffi_untrusted_param" && matches!(f.status, TvStatus::Mismatch { .. })),
+        "injecting @llvm.assume on @ffi.export fn MUST fail closed as Mismatch: {:?}",
+        rep_ffi
+    );
+
+    // 6. Post-O2 TV + Post-O2 arithmetic fault injection inside `bounded_percent`!
+    if crate::llvm_aot::has_clang() {
+        let (post_ir, tool) = optimize_llvm_ir(&pre_ir, "O2").expect("LLVM -O2 optimize");
+        let post_rep =
+            validate_post_opt_ir(&prog, &pre_ir, &post_ir, "O2", &tool).expect("Post-O2 TV");
+        assert!(
+            post_rep.ok && post_rep.failed == 0,
+            "Post-O2 TV failed on valid precondition suite ({}): {:?}\nPOST-O2 IR:\n{}",
+            tool,
+            post_rep,
+            post_ir
+        );
+        for fname in ["bounded_percent", "diff_nonneg", "u64_ge_ten", "ffi_untrusted_param"] {
+            let r = post_rep
+                .functions
+                .iter()
+                .find(|f| f.fn_name == fname)
+                .unwrap_or_else(|| panic!("missing Post-O2 TV result for {}", fname));
+            assert_eq!(
+                r.status,
+                TvStatus::ProvedEquivalent,
+                "expected Post-O2 TV ProvedEquivalent for `{}`, got {:?}",
+                fname,
+                r
+            );
+        }
+        // Corrupt Post-O2 `bounded_percent` (`shl ... 1` -> `shl ... 2`, i.e., `p * 4` instead of `p * 2`)!
+        let p_pos = post_ir
+            .find("@taut_fn_bounded_percent")
+            .expect("bounded_percent in Post-O2 IR");
+        let (ph, pt) = post_ir.split_at(p_pos);
+        let bad_post_ir = if pt.contains("shl ") {
+            format!("{}{}", ph, pt.replacen(", 1\n", ", 2\n", 1))
+        } else {
+            format!("{}{}", ph, pt.replacen("ret i64 ", "ret i64 0 ; ", 1))
+        };
+        assert_ne!(bad_post_ir, post_ir, "expected to corrupt Post-O2 bounded_percent");
+        let bad_post_rep =
+            validate_post_opt_ir(&prog, &pre_ir, &bad_post_ir, "O2", &tool).expect("Post-O2 fault TV");
+        assert!(
+            !bad_post_rep.ok
+                && bad_post_rep
+                    .functions
+                    .iter()
+                    .any(|f| f.fn_name == "bounded_percent" && matches!(f.status, TvStatus::Mismatch { .. })),
+            "corrupted Post-O2 arithmetic inside requires-guarded fn MUST fail closed: {:?}",
+            bad_post_rep
+        );
+    }
+}

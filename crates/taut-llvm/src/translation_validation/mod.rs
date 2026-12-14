@@ -82,6 +82,8 @@ pub(super) enum BvExpr {
     FpBin(&'static str, Box<BvExpr>, Box<BvExpr>),
     /// IEEE-754 binary64 comparison lifted to 64-bit `0`/`1` (`oeq`, `une`, `olt`, `ole`, `ogt`, `oge`)
     FpCmp(&'static str, Box<BvExpr>, Box<BvExpr>),
+    /// Exact 64-bit signed or unsigned multiplication overflow predicate lifted to 64-bit `0`/`1`.
+    MulOverflow { lhs: Box<BvExpr>, rhs: Box<BvExpr>, signed: bool },
 }
 
 impl BvExpr {
@@ -91,7 +93,9 @@ impl BvExpr {
             BvExpr::Neg(a) | BvExpr::BitNot(a) | BvExpr::BoolNot(a) | BvExpr::CastInt { expr: a, .. } => {
                 a.uses_fp()
             }
-            BvExpr::Bin(_, a, b) | BvExpr::Cmp(_, a, b) => a.uses_fp() || b.uses_fp(),
+            BvExpr::Bin(_, a, b)
+            | BvExpr::Cmp(_, a, b)
+            | BvExpr::MulOverflow { lhs: a, rhs: b, .. } => a.uses_fp() || b.uses_fp(),
             BvExpr::Ite(c, t, e) => c.uses_fp() || t.uses_fp() || e.uses_fp(),
             BvExpr::Param(_) | BvExpr::Const(_) => false,
         }
@@ -192,8 +196,33 @@ impl BvExpr {
                         e.simplify()
                     }
                 }
-                other => BvExpr::Ite(Box::new(other), Box::new(t.simplify()), Box::new(e.simplify())),
+                other => {
+                    let lt = t.simplify();
+                    let le = e.simplify();
+                    if lt == le {
+                        lt
+                    } else {
+                        BvExpr::Ite(Box::new(other), Box::new(lt), Box::new(le))
+                    }
+                }
             },
+            BvExpr::MulOverflow { lhs, rhs, signed } => {
+                let la = lhs.simplify();
+                let rb = rhs.simplify();
+                if let (BvExpr::Const(x), BvExpr::Const(y)) = (&la, &rb) {
+                    let ov = if signed {
+                        x.checked_mul(*y).is_none()
+                    } else {
+                        (*x as u64).checked_mul(*y as u64).is_none()
+                    };
+                    return BvExpr::Const(if ov { 1 } else { 0 });
+                }
+                BvExpr::MulOverflow {
+                    lhs: Box::new(la),
+                    rhs: Box::new(rb),
+                    signed,
+                }
+            }
             BvExpr::FpNeg(a) => BvExpr::FpNeg(Box::new(a.simplify())),
             BvExpr::FpBin(op, a, b) => BvExpr::FpBin(op, Box::new(a.simplify()), Box::new(b.simplify())),
             BvExpr::FpCmp(pred, a, b) => BvExpr::FpCmp(pred, Box::new(a.simplify()), Box::new(b.simplify())),
@@ -276,6 +305,14 @@ impl BvExpr {
                 };
                 format!("(ite {} #x0000000000000001 #x0000000000000000)", cond)
             }
+            BvExpr::MulOverflow { lhs, rhs, signed } => {
+                let ext = if *signed { "sign_extend" } else { "zero_extend" };
+                let a = lhs.to_smt();
+                let b = rhs.to_smt();
+                format!(
+                    "(ite (not (= ((_ {ext} 64) (bvmul {a} {b})) (bvmul ((_ {ext} 64) {a}) ((_ {ext} 64) {b})))) #x0000000000000001 #x0000000000000000)"
+                )
+            }
         }
     }
 }
@@ -295,9 +332,232 @@ pub use post_opt::{
 };
 pub use rc_audit::audit_llvm_ir_rc_balance;
 
-use llvm_eval::{encode_llvm_fn_with_assumes, parse_all_llvm_fns};
+use llvm_eval::{encode_llvm_fn_full, parse_all_llvm_fns};
 use loop_cutpoint::try_validate_unbounded_loop_cutpoint;
 use mir_eval::{TvMirCtx, encode_mir_fn};
+
+// =================================================================================================
+// 3B. Verified Source Precondition Extraction (`FnDecl.requires` -> `Vec<BvExpr>`)
+// =================================================================================================
+
+fn resolve_tv_alias_ty_name<'a>(
+    mut ty: &'a taut_syntax::TypeExpr,
+    aliases: &'a BTreeMap<String, taut_syntax::TypeExpr>,
+) -> Option<&'a str> {
+    for _ in 0..8 {
+        match ty {
+            taut_syntax::TypeExpr::Named { name, args, .. } if args.is_empty() => {
+                if let Some(next) = aliases.get(name.as_str()) {
+                    ty = next;
+                } else {
+                    return Some(name.as_str());
+                }
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn fn_trusts_entry_contracts_for_tv(f: &taut_syntax::FnDecl) -> bool {
+    let is_naked = taut_syntax::has_codegen_naked_attr(&f.attrs);
+    let has_used = taut_syntax::has_codegen_used_attr(&f.attrs);
+    let has_excluded_attr = f.attrs.iter().any(|a| {
+        matches!(
+            a.name.as_str(),
+            "ffi.export"
+                | "verify.skip"
+                | "verify.trusted"
+                | "verify.assume"
+                | "__taut_async_poll"
+                | "__taut_async_ctor"
+        )
+    });
+    !is_naked
+        && !has_used
+        && !f.is_unsafe
+        && !f.is_test
+        && f.name != "main"
+        && !has_excluded_attr
+        && !f.name.starts_with("__")
+}
+
+fn collect_relational_param_requires(
+    se: &taut_mir::MirScalarExpr,
+    param_map: &BTreeMap<String, (usize, bool)>,
+    out: &mut Vec<BvExpr>,
+) {
+    use taut_mir::MirScalarExpr;
+    use taut_syntax::BinOp;
+    match se {
+        MirScalarExpr::Binary(BinOp::And, l, r) => {
+            collect_relational_param_requires(l, param_map, out);
+            collect_relational_param_requires(r, param_map, out);
+        }
+        MirScalarExpr::Binary(op, l, r) => {
+            if let (MirScalarExpr::Var(lx), MirScalarExpr::Var(ry)) = (l.as_ref(), r.as_ref())
+                && let (Some(&(li, lu64)), Some(&(ri, ru64))) =
+                    (param_map.get(lx), param_map.get(ry))
+                && lu64 == ru64
+            {
+                let pred = match (op, lu64) {
+                    (BinOp::Eq, _) => Some("eq"),
+                    (BinOp::Ne, _) => Some("ne"),
+                    (BinOp::Lt, true) => Some("bvult"),
+                    (BinOp::Le, true) => Some("bvule"),
+                    (BinOp::Gt, true) => Some("bvugt"),
+                    (BinOp::Ge, true) => Some("bvuge"),
+                    (BinOp::Lt, false) => Some("bvslt"),
+                    (BinOp::Le, false) => Some("bvsle"),
+                    (BinOp::Gt, false) => Some("bvsgt"),
+                    (BinOp::Ge, false) => Some("bvsge"),
+                    _ => None,
+                };
+                if let Some(p) = pred {
+                    let cmp = BvExpr::Cmp(p, Box::new(BvExpr::Param(li)), Box::new(BvExpr::Param(ri)));
+                    if !out.contains(&cmp) {
+                        out.push(cmp);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn extract_fn_decl_requires(
+    f: &taut_syntax::FnDecl,
+    aliases: &BTreeMap<String, taut_syntax::TypeExpr>,
+) -> Vec<BvExpr> {
+    if f.requires.is_empty() || !fn_trusts_entry_contracts_for_tv(f) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut param_map: BTreeMap<String, (usize, bool)> = BTreeMap::new();
+    for (idx, p) in f.params.iter().enumerate() {
+        if p.is_inout {
+            continue;
+        }
+        let Some(tname) = resolve_tv_alias_ty_name(&p.ty, aliases) else {
+            continue;
+        };
+        let is_scalar_int = matches!(
+            tname,
+            "Int"
+                | "Int64"
+                | "ISize"
+                | "UInt64"
+                | "USize"
+                | "Int8"
+                | "UInt8"
+                | "Byte"
+                | "Int16"
+                | "UInt16"
+                | "Int32"
+                | "UInt32"
+                | "Bool"
+        );
+        if !is_scalar_int {
+            continue;
+        }
+        let is_u64 = matches!(tname, "UInt64" | "USize");
+        param_map.insert(p.name.clone(), (idx, is_u64));
+        let mut bounds = taut_syntax::ast_helpers::IntRangeBounds::default();
+        for req in &f.requires {
+            taut_syntax::ast_helpers::extract_int_bounds_for_var(req, &p.name, &mut bounds);
+        }
+        if is_u64 {
+            if let Some(lo) = bounds.min
+                && lo > 0
+            {
+                let c = BvExpr::Cmp("bvuge", Box::new(BvExpr::Param(idx)), Box::new(BvExpr::Const(lo)));
+                if !out.contains(&c) {
+                    out.push(c);
+                }
+            }
+            if let Some(hi) = bounds.max {
+                let c = if hi >= 0 {
+                    BvExpr::Cmp("bvule", Box::new(BvExpr::Param(idx)), Box::new(BvExpr::Const(hi)))
+                } else {
+                    // Unsigned integer cannot be <= a negative constant -> unsatisfiable precondition.
+                    BvExpr::Const(0)
+                };
+                if !out.contains(&c) {
+                    out.push(c);
+                }
+            }
+        } else {
+            if let Some(lo) = bounds.min {
+                let c = BvExpr::Cmp("bvsge", Box::new(BvExpr::Param(idx)), Box::new(BvExpr::Const(lo)));
+                if !out.contains(&c) {
+                    out.push(c);
+                }
+            }
+            if let Some(hi) = bounds.max {
+                let c = BvExpr::Cmp("bvsle", Box::new(BvExpr::Param(idx)), Box::new(BvExpr::Const(hi)));
+                if !out.contains(&c) {
+                    out.push(c);
+                }
+            }
+        }
+    }
+    for req in &f.requires {
+        if let Some(se) = taut_mir::MirScalarExpr::from_ast(req) {
+            collect_relational_param_requires(&se, &param_map, &mut out);
+        }
+    }
+    out
+}
+
+/// Extracts verified source-level `FnDecl.requires` preconditions (keyed by MIR function name)
+/// strictly for functions inside the internal verified trust boundary (never for `@ffi.export`,
+/// `unsafe`, `main`, `@verify.skip`/`trusted`/`assume`, etc.).
+pub(super) fn extract_fn_requires_map(program: &Program) -> BTreeMap<String, Vec<BvExpr>> {
+    let mut aliases = BTreeMap::new();
+    for item in &program.items {
+        if let taut_syntax::Item::TypeAlias(ta) = item {
+            aliases.insert(ta.name.clone(), ta.base.clone());
+        }
+    }
+    let mut out = BTreeMap::new();
+    for item in &program.items {
+        match item {
+            taut_syntax::Item::Fn(f) => {
+                let reqs = extract_fn_decl_requires(f, &aliases);
+                if !reqs.is_empty() {
+                    out.insert(f.name.clone(), reqs);
+                }
+            }
+            taut_syntax::Item::Impl(imp) => {
+                if let taut_syntax::TypeExpr::Named { name: target_name, .. } = &imp.target_ty {
+                    for m in &imp.methods {
+                        let reqs = extract_fn_decl_requires(m, &aliases);
+                        if !reqs.is_empty() {
+                            out.insert(format!("{}.{}", target_name, m.name), reqs);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Returns true iff `llvm_ir` defines `@<llvm_sym>` with non-internal/non-private external linkage
+/// (e.g. `--lib` exported `pub fn`), in which case external callers are NOT constrained by `requires`.
+pub(super) fn llvm_fn_has_external_linkage(llvm_ir: &str, llvm_sym: &str) -> bool {
+    let needle = format!("@{}(", llvm_sym);
+    for raw in llvm_ir.lines() {
+        let t = raw.trim_start();
+        if t.starts_with("define ") && t.contains(&needle) {
+            return !t.starts_with("define internal ")
+                && !t.starts_with("define private ")
+                && !t.starts_with("define hidden ");
+        }
+    }
+    false
+}
 
 // =================================================================================================
 // 4. SMT-LIB2 `QF_BV` Equivalence Solver (`∀ args : BV64. mir_ret == llvm_ret`)
@@ -320,23 +580,47 @@ pub(super) fn check_bv64_equivalence_for_params(
     mir_expr: &BvExpr,
     llvm_expr: &BvExpr,
 ) -> Result<TvStatus, String> {
-    check_bv64_equivalence_with_assumes(params, mir_expr, llvm_expr, &[])
+    check_bv64_equivalence_full(params, mir_expr, llvm_expr, &[], &[], &[])
 }
 
+#[allow(dead_code)]
 pub(super) fn check_bv64_equivalence_with_assumes(
     params: &[(String, String)],
     mir_expr: &BvExpr,
     llvm_expr: &BvExpr,
     no_trap_assumes: &[BvExpr],
 ) -> Result<TvStatus, String> {
-    if mir_expr == llvm_expr {
+    check_bv64_equivalence_full(params, mir_expr, llvm_expr, &[], no_trap_assumes, &[])
+}
+
+/// Proves bit-exact `QF_BV` equivalence AND `@llvm.assume` soundness under verified source
+/// preconditions `fn_requires` + non-trapping path guards `no_trap_assumes`:
+///
+/// 1. **Non-vacuity gate**: when `fn_requires` is non-empty, confirms `D(params) && fn_requires`
+///    is satisfiable (`sat`) before checking equivalence — an unsatisfiable `requires` NEVER
+///    produces a vacuous `ProvedEquivalent`!
+/// 2. **Joint proof obligation**: proves that for EVERY input satisfying
+///    `D(params) && fn_requires && no_trap_assumes`:
+///    - `mir_ret == llvm_ret`, AND
+///    - EVERY emitted `@llvm.assume(i1 cond)` in `emitted_assume_checks` holds (`cond != 0`).
+pub(super) fn check_bv64_equivalence_full(
+    params: &[(String, String)],
+    mir_expr: &BvExpr,
+    llvm_expr: &BvExpr,
+    fn_requires: &[BvExpr],
+    no_trap_assumes: &[BvExpr],
+    emitted_assume_checks: &[BvExpr],
+) -> Result<TvStatus, String> {
+    if mir_expr == llvm_expr && emitted_assume_checks.is_empty() && fn_requires.is_empty() {
         return Ok(TvStatus::ProvedEquivalent);
     }
     let num_params = params.len();
     let mut smt = String::with_capacity(1024);
     if mir_expr.uses_fp()
         || llvm_expr.uses_fp()
+        || fn_requires.iter().any(|a| a.uses_fp())
         || no_trap_assumes.iter().any(|a| a.uses_fp())
+        || emitted_assume_checks.iter().any(|a| a.uses_fp())
     {
         smt.push_str("(set-logic QF_FPBV)\n");
     } else {
@@ -376,6 +660,17 @@ pub(super) fn check_bv64_equivalence_with_assumes(
             _ => {}
         }
     }
+    for req in fn_requires {
+        smt.push_str(&format!(
+            "(assert (not (= {} #x0000000000000000)))\n",
+            req.to_smt()
+        ));
+    }
+    let check_non_vacuous = !fn_requires.is_empty();
+    if check_non_vacuous {
+        // Verify source preconditions are satisfiable within the parameter type domains!
+        smt.push_str("(push 1)\n(check-sat)\n(pop 1)\n");
+    }
     for assume in no_trap_assumes {
         smt.push_str(&format!(
             "(assert (not (= {} #x0000000000000000)))\n",
@@ -390,7 +685,16 @@ pub(super) fn check_bv64_equivalence_with_assumes(
         "(define-fun llvm_ret () (_ BitVec 64) {})\n",
         llvm_expr.to_smt()
     ));
-    smt.push_str("(assert (not (= mir_ret llvm_ret)))\n");
+    if emitted_assume_checks.is_empty() {
+        smt.push_str("(assert (not (= mir_ret llvm_ret)))\n");
+    } else {
+        let mut disj = Vec::with_capacity(1 + emitted_assume_checks.len());
+        disj.push("(not (= mir_ret llvm_ret))".to_string());
+        for chk in emitted_assume_checks {
+            disj.push(format!("(= {} #x0000000000000000)", chk.to_smt()));
+        }
+        smt.push_str(&format!("(assert (or {}))\n", disj.join(" ")));
+    }
     smt.push_str("(check-sat)\n(get-value (mir_ret llvm_ret");
     for i in 0..num_params {
         smt.push_str(&format!(" arg_{}", i));
@@ -415,11 +719,23 @@ pub(super) fn check_bv64_equivalence_with_assumes(
             .wait_with_output()
             .map_err(|e| format!("failed to read z3 output: {}", e))?;
         let stdout = String::from_utf8_lossy(&out.stdout);
-        let first_line = stdout.lines().next().unwrap_or("").trim();
-        match first_line {
+        let mut lines = stdout.lines();
+        if check_non_vacuous {
+            let pre_sat = lines.next().unwrap_or("").trim();
+            if pre_sat != "sat" {
+                return Ok(TvStatus::SkippedUnsupported {
+                    reason: format!(
+                        "unsatisfiable or non-decidable function requires precondition (`{}`)",
+                        pre_sat
+                    ),
+                });
+            }
+        }
+        let main_line = lines.next().unwrap_or("").trim();
+        match main_line {
             "unsat" => Ok(TvStatus::ProvedEquivalent),
             "sat" => {
-                let model = stdout.lines().skip(1).collect::<Vec<_>>().join(" ");
+                let model = lines.collect::<Vec<_>>().join(" ");
                 Ok(TvStatus::Mismatch {
                     counterexample: model.trim().to_string(),
                 })
@@ -469,6 +785,7 @@ pub fn validate_program_lowering(
             .collect(),
     };
     let llvm_fns = parse_all_llvm_fns(llvm_ir);
+    let fn_requires_map = extract_fn_requires_map(program);
     let mut results = Vec::new();
     let mut proved = 0usize;
     let mut skipped = 0usize;
@@ -479,29 +796,52 @@ pub fn validate_program_lowering(
             continue;
         }
         let llvm_sym = sanitize_llvm_fn_sym(&mfn.name);
+        let fn_reqs: &[BvExpr] = if llvm_fn_has_external_linkage(llvm_ir, &llvm_sym) {
+            &[]
+        } else {
+            fn_requires_map
+                .get(&mfn.name)
+                .map(Vec::as_slice)
+                .unwrap_or(&[])
+        };
         let mir_res = encode_mir_fn(mfn, &mir_ctx);
         let status = match mir_res {
             Err(reason) => {
-                if let Some(loop_status) =
-                    try_validate_unbounded_loop_cutpoint(mfn, &mir_ctx, &llvm_fns, &llvm_sym)?
-                {
+                if let Some(loop_status) = try_validate_unbounded_loop_cutpoint(
+                    mfn,
+                    &mir_ctx,
+                    &llvm_fns,
+                    &llvm_sym,
+                    fn_reqs,
+                )? {
                     loop_status
                 } else {
                     TvStatus::SkippedUnsupported { reason }
                 }
             }
-            Ok(mir_bv) => match encode_llvm_fn_with_assumes(&llvm_fns, &llvm_sym) {
+            Ok(mir_bv) => match encode_llvm_fn_full(&llvm_fns, &llvm_sym) {
                 Err(reason) => {
-                    if let Some(loop_status) =
-                        try_validate_unbounded_loop_cutpoint(mfn, &mir_ctx, &llvm_fns, &llvm_sym)?
-                    {
+                    if let Some(loop_status) = try_validate_unbounded_loop_cutpoint(
+                        mfn,
+                        &mir_ctx,
+                        &llvm_fns,
+                        &llvm_sym,
+                        fn_reqs,
+                    )? {
                         loop_status
                     } else {
                         TvStatus::SkippedUnsupported { reason }
                     }
                 }
-                Ok((llvm_bv, assumes)) => {
-                    check_bv64_equivalence_with_assumes(&mfn.params, &mir_bv, &llvm_bv, &assumes)?
+                Ok((llvm_bv, no_trap_assumes, emitted_assume_checks)) => {
+                    check_bv64_equivalence_full(
+                        &mfn.params,
+                        &mir_bv,
+                        &llvm_bv,
+                        fn_reqs,
+                        &no_trap_assumes,
+                        &emitted_assume_checks,
+                    )?
                 }
             },
         };

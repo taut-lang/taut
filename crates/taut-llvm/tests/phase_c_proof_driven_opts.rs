@@ -666,3 +666,134 @@ pub fn main() Int {
         }
     }
 }
+
+#[test]
+fn def145_u64_unbounded_upper_and_unsafe_controls_and_post_o2_tv() {
+    let src = r#"
+import std.ffi
+
+pure fn u64_ge_ten(u UInt64) UInt64
+    requires u >= 10
+    ensures result >= 10
+{
+    u
+}
+
+pure fn u64_bounded_small(u UInt64) UInt64
+    requires u >= 10 && u <= 100
+    ensures result >= 10 && result <= 100
+{
+    u
+}
+
+unsafe fn unsafe_untrusted_req(p Int) Int
+    requires p >= 0 && p <= 10
+{
+    if p < 20 { p } else { 0 }
+}
+
+pure fn bounded_percent(p Int) Int
+    requires p >= 0 && p <= 100
+    ensures result >= 0 && result <= 200
+{
+    if p < 200 {
+        p * 2
+    } else {
+        0
+    }
+}
+
+pub fn main() Int {
+    // High-bit UInt64 (`2^63 + 5` = `0x8000_0000_0000_0005`), negative as signed i64!
+    let hi = ((1 as UInt64) << 63) + (5 as UInt64)
+    let a = u64_ge_ten(hi)
+    let b = u64_bounded_small(42 as UInt64)
+    let c = unsafe { unsafe_untrusted_req(5) }
+    let d = bounded_percent(30)
+    ((a - hi) as Int) + (b as Int) + c + d
+}
+"#;
+    let prog = parse(src).expect("parse def145 prog");
+    let rep = check_program(&prog);
+    assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+
+    let mut opts = BuildOptions {
+        opt_level: "O3".into(),
+        checked_overflow: true,
+        ..Default::default()
+    };
+    opts.apply_verified_mir(&rep.mir);
+    let (ir, _stats) = emit_llvm_ir_with_mir_stats(&prog, &opts).expect("emit llvm ir");
+    verify_ir_with_llvm_opt(&ir);
+
+    // 1. UInt64 with NO upper bound (`requires u >= 10`) MUST NOT emit signed `@llvm.assume` / `!range`
+    //    (which would be UB for valid `u64 >= 2^63`!).
+    let f_u64_unb = extract_fn_ir(&ir, "taut_fn_u64_ge_ten");
+    assert!(
+        !f_u64_unb.contains("@llvm.assume") && !f_u64_unb.contains("!range"),
+        "UInt64 without explicit upper bound <= i64::MAX must NOT emit signed assume/!range:\n{}",
+        f_u64_unb
+    );
+
+    // 2. UInt64 with explicit `[10, 100]` upper bound IS strictly non-negative and safely emits range hints.
+    let f_u64_bnd = extract_fn_ir(&ir, "taut_fn_u64_bounded_small");
+    assert!(
+        f_u64_bnd.contains("call void @llvm.assume(i1 ") && f_u64_bnd.contains(", !range !"),
+        "UInt64 bounded in [10, 100] should safely emit @llvm.assume and !range:\n{}",
+        f_u64_bnd
+    );
+
+    // 3. `unsafe fn` MUST NOT trust `requires` via `@llvm.assume` or `!range`.
+    let f_uns = extract_fn_ir(&ir, "taut_fn_unsafe_untrusted_req");
+    assert!(
+        !f_uns.contains("@llvm.assume") && !f_uns.contains("!range"),
+        "unsafe fn must NOT emit @llvm.assume or !range:\n{}",
+        f_uns
+    );
+
+    // 4. Pre-O2 AND Post-O2 Translation Validation MUST prove all 4 functions equivalent (including
+    //    `bounded_percent` after `-O2` folds `if p < 200` away using `@llvm.assume`)!
+    let pre_tv = taut_llvm::translation_validation::validate_program_lowering(&prog, &ir)
+        .expect("Pre-O2 TV on def145 prog");
+    assert!(pre_tv.ok && pre_tv.failed == 0, "Pre-O2 TV failed: {:?}", pre_tv);
+    if has_clang() {
+        let post_tv = taut_llvm::translation_validation::validate_program_post_opt_lowering(
+            &prog, &ir, "O2",
+        )
+        .expect("Post-O2 TV on def145 prog");
+        assert!(
+            post_tv.ok && post_tv.failed == 0 && post_tv.proved_mir_vs_post_opt >= 4,
+            "Post-O2 TV failed on def145 prog: {:?}",
+            post_tv
+        );
+
+        // 5. Live execution parity with high-bit `UInt64` (`2^63 + 5`) across O0/O2/O3!
+        for opt_level in ["O0", "O2", "O3"] {
+            let mut run_opts = BuildOptions {
+                opt_level: opt_level.into(),
+                checked_overflow: true,
+                ..Default::default()
+            };
+            run_opts.apply_verified_mir(&rep.mir);
+            let bin = std::env::temp_dir().join(format!(
+                "taut_def145_u64_{}_{}",
+                opt_level,
+                std::process::id()
+            ));
+            let (_art, out) = compile_and_run_for_test(&prog, &bin, &run_opts)
+                .unwrap_or_else(|e| panic!("compile/run failed at {}: {}", opt_level, e));
+            let _ = std::fs::remove_file(&bin);
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success()
+                    && stdout.contains("main() => 107")
+                    && (!stdout.contains("live_objects=") || stdout.contains("live_objects=0")),
+                "unexpected output at {}: status={:?}\nstdout={}\nstderr={}",
+                opt_level,
+                out.status,
+                stdout,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+}

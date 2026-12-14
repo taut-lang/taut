@@ -73,6 +73,20 @@ pub(super) struct ProofOptPlan {
     pub(super) is_acyclic: bool,
 }
 
+/// Returns true if `ty` resolves to an unsigned 64-bit scalar (`UInt64` or `USize`) whose
+/// values can exceed `i64::MAX` (`>= 2^63`, negative in signed `i64` two's complement).
+pub(super) fn is_unsigned_64_scalar_ty(
+    ty: &TypeExpr,
+    alias_bases: &BTreeMap<String, TypeExpr>,
+) -> bool {
+    match resolve_alias_ty(ty, alias_bases) {
+        TypeExpr::Named { name, args, .. } if args.is_empty() => {
+            matches!(name.as_str(), "UInt64" | "USize")
+        }
+        _ => false,
+    }
+}
+
 /// Returns true if `ty` resolves to an integer or boolean scalar represented as a signed/unsigned
 /// value in an LLVM `i64` register (excluding floats, pointers, and RC heap objects).
 pub(super) fn is_integer_or_bool_scalar_ty(
@@ -231,16 +245,25 @@ impl ProofOptPlan {
         }
 
         let has_ffi_export = f.attrs.iter().any(|a| a.name == "ffi.export");
+        let has_unverified_attr = f.attrs.iter().any(|a| {
+            matches!(
+                a.name.as_str(),
+                "verify.skip" | "verify.trusted" | "verify.assume"
+            )
+        });
+        let has_used_attr = taut_syntax::has_codegen_used_attr(&f.attrs);
         let has_arena = f.attrs.iter().any(|a| a.name == "mem.arena");
         let has_no_cow = f.attrs.iter().any(|a| a.name == "mem.no_cow");
 
-        // Never trust entry `requires` contracts across external/FFI/unsafe/entry boundaries!
+        // Never trust entry `requires` contracts across external/FFI/unsafe/unverified/entry boundaries!
         let trust_entry_contracts = !is_naked
             && !f.is_unsafe
             && !f.is_test
             && f.name != "main"
             && !is_user_pub_method
             && !has_ffi_export
+            && !has_unverified_attr
+            && !has_used_attr
             && !(env.lib_export_mode && f.is_pub)
             && !is_async_poll
             && !is_async_ctor
@@ -284,6 +307,7 @@ impl ProofOptPlan {
                 if p.is_inout || !is_integer_or_bool_scalar_ty(&p.ty, env.alias_bases) {
                     continue;
                 }
+                let is_u64 = is_unsigned_64_scalar_ty(&p.ty, env.alias_bases);
                 let mut total = IntRangeBounds::default();
                 if let Some((tlo, thi)) = scalar_ty_range(&p.ty, env.alias_bases, env.checked_overflow) {
                     total.intersect_min(tlo);
@@ -293,22 +317,42 @@ impl ProofOptPlan {
                 for req in &f.requires {
                     extract_int_bounds_for_var(req, &p.name, &mut req_bounds);
                 }
-                if let Some(rlo) = req_bounds.min {
-                    total.intersect_min(rlo);
-                }
-                if let Some(rhi) = req_bounds.max {
-                    total.intersect_max(rhi);
+                // For unsigned 64-bit scalars (`UInt64` / `USize`), values `>= 2^63` have sign bit 1
+                // and compare NEGATIVE under signed `icmp sge`/`sle` or signed `!range`. Only derive
+                // a signed `[lo, hi]` interval when an explicit upper bound `0 <= hi <= i64::MAX`
+                // proves the bit pattern is strictly non-negative!
+                let u64_signed_safe = !is_u64 || req_bounds.max.is_some_and(|rhi| rhi >= 0);
+                if u64_signed_safe {
+                    if is_u64 {
+                        total.intersect_min(req_bounds.min.unwrap_or(0).max(0));
+                        if let Some(rhi) = req_bounds.max {
+                            total.intersect_max(rhi);
+                        }
+                    } else {
+                        if let Some(rlo) = req_bounds.min {
+                            total.intersect_min(rlo);
+                        }
+                        if let Some(rhi) = req_bounds.max {
+                            total.intersect_max(rhi);
+                        }
+                    }
                 }
                 // Only emit entry `@llvm.assume` for explicit `f.requires` bounds (never for
                 // implicit unverified narrow-int params, preserving Post-O2 BV64 TV parity).
-                if !is_rt_core_kernel && (req_bounds.min.is_some() || req_bounds.max.is_some()) {
+                if !is_rt_core_kernel
+                    && u64_signed_safe
+                    && (req_bounds.min.is_some() || req_bounds.max.is_some())
+                {
                     let lo = total.min.unwrap_or(i64::MIN);
                     let hi = total.max.unwrap_or(i64::MAX);
                     if lo <= hi && !(lo == i64::MIN && hi == i64::MAX) {
                         plan.entry_requires_assumes.push((idx, lo, hi));
                     }
                 }
-                if !mutated_slots.contains(&p.name) && !types.addr_taken_locals.contains_key(&p.name) {
+                if !mutated_slots.contains(&p.name)
+                    && !types.addr_taken_locals.contains_key(&p.name)
+                    && u64_signed_safe
+                {
                     if total.min.is_some() || total.max.is_some() {
                         let lo = total.min.unwrap_or(i64::MIN);
                         let hi = total.max.unwrap_or(i64::MAX);
@@ -325,15 +369,24 @@ impl ProofOptPlan {
                 && sret_lay.is_none()
                 && !opt_unboxed_ret
                 && !f.ensures.is_empty()
-                && f.ret_ty
-                    .as_ref()
-                    .is_some_and(|rt| is_integer_or_bool_scalar_ty(rt, env.alias_bases))
+                && let Some(ret_ty) = f.ret_ty.as_ref()
+                && is_integer_or_bool_scalar_ty(ret_ty, env.alias_bases)
             {
+                let ret_is_u64 = is_unsigned_64_scalar_ty(ret_ty, env.alias_bases);
                 let mut ens_bounds = IntRangeBounds::default();
                 for ens in &f.ensures {
                     extract_int_bounds_for_var(ens, "result", &mut ens_bounds);
                 }
-                if ens_bounds.min.is_some() || ens_bounds.max.is_some() {
+                if ret_is_u64 {
+                    if let Some(hi) = ens_bounds.max
+                        && hi >= 0
+                    {
+                        let lo = ens_bounds.min.unwrap_or(0).max(0);
+                        if lo <= hi {
+                            plan.ret_ensures_range = Some((lo, hi));
+                        }
+                    }
+                } else if ens_bounds.min.is_some() || ens_bounds.max.is_some() {
                     let lo = ens_bounds.min.unwrap_or(i64::MIN);
                     let hi = ens_bounds.max.unwrap_or(i64::MAX);
                     if lo <= hi && !(lo == i64::MIN && hi == i64::MAX) {
