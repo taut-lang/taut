@@ -2169,6 +2169,7 @@ pub fn emit_kir_from_mir(
     body_out.insert_str(0, &header);
     drop(header);
     let kir_text = body_out;
+    super::validate::validate_module_extern_call_sigs(&kir_text)?;
 
     Ok(KirModuleOutput {
         kir_text,

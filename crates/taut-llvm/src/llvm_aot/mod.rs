@@ -846,7 +846,52 @@ struct LlvmFnGen<'a> {
     enable_trace: bool,
     trace_active: bool,
     target_cpu_attr: bool,
+    target_is_macho: bool,
     terminated: bool,
+}
+
+/// Normalizes `@codegen.link_section(...)` names for the active object format (`DEF-74`).
+///
+/// ELF and PE/COFF accept single-segment section names such as `.text.boot` or `.data.boot`,
+/// whereas Darwin Mach-O (LLVM/Apple `ld64`) strictly requires comma-separated
+/// `"<segment>,<section>"` pairs with `section.len() <= 16`. Explicit Mach-O pairs containing `,`
+/// are preserved verbatim; ELF-style names on Mach-O are mapped cleanly to `__TEXT,__<san>` /
+/// `__DATA,__<san>` (and `.rodata` -> `__TEXT,__const`).
+pub(crate) fn normalize_llvm_link_section(raw_sec: &str, is_macho: bool, is_data: bool) -> String {
+    let trimmed = raw_sec.trim();
+    if !is_macho || trimmed.contains(',') {
+        return trimmed.to_string();
+    }
+    if trimmed == ".rodata" {
+        return "__TEXT,__const".to_string();
+    }
+    let seg = if trimmed.starts_with(".text") || trimmed.starts_with(".rodata") {
+        "__TEXT"
+    } else if trimmed.starts_with(".data") || trimmed.starts_with(".bss") || is_data {
+        "__DATA"
+    } else {
+        "__TEXT"
+    };
+    let stripped = trimmed.trim_start_matches('.');
+    let mut sect = String::with_capacity(16);
+    if !stripped.starts_with("__") {
+        sect.push_str("__");
+    }
+    for ch in stripped.chars() {
+        if sect.len() >= 16 {
+            break;
+        }
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            sect.push(ch);
+        } else {
+            sect.push('_');
+        }
+    }
+    if sect.len() <= 2 {
+        sect.clear();
+        sect.push_str(if is_data { "__data" } else { "__text" });
+    }
+    format!("{},{}", seg, sect)
 }
 
 static EMPTY_DROP_TAGS: BTreeSet<i64> = BTreeSet::new();
@@ -899,6 +944,64 @@ mod fastbin_key_tests {
         opts_pgo.pgo_gen = Some(PathBuf::from("/tmp/prof.profraw"));
         let k_pgo = compute_fast_whole_build_key_with_sanitize(&prog, &opts_pgo, "-O2", None);
         assert_ne!(k_plain, k_pgo, "fastbin key must distinguish PGO options");
+    }
+
+    #[test]
+    fn def74_macho_and_elf_link_section_normalization_and_ir_emit() {
+        // 1. Direct unit checks for ELF vs Mach-O normalization (incl. 16-char Mach-O cap).
+        assert_eq!(normalize_llvm_link_section(".text.boot", false, false), ".text.boot");
+        assert_eq!(normalize_llvm_link_section(".data.boot", false, true), ".data.boot");
+        assert_eq!(normalize_llvm_link_section(".text.boot", true, false), "__TEXT,__text_boot");
+        assert_eq!(normalize_llvm_link_section(".rodata", true, true), "__TEXT,__const");
+        assert_eq!(normalize_llvm_link_section(".rodata.boot", true, true), "__TEXT,__rodata_boot");
+        assert_eq!(normalize_llvm_link_section(".data.boot", true, true), "__DATA,__data_boot");
+        assert_eq!(normalize_llvm_link_section(".bss.stack", true, true), "__DATA,__bss_stack");
+        assert_eq!(normalize_llvm_link_section("__TEXT,__custom", true, false), "__TEXT,__custom");
+        let long_norm = normalize_llvm_link_section(".text.very_long_custom_boot_section_name", true, false);
+        let (seg, sect) = long_norm.split_once(',').expect("Mach-O comma-separated section");
+        assert_eq!(seg, "__TEXT");
+        assert!(sect.len() <= 16, "Mach-O sectname `{}` exceeded 16 chars", sect);
+
+        // 2. End-to-end LLVM IR emit check for Darwin Mach-O vs freestanding ELF64.
+        let src = r#"
+@codegen.link_section(".text.boot")
+pub fn boot_entry() Int { 42 }
+
+@codegen.link_section(".data.boot")
+@static_global
+var g_boot_flag Int = 7
+
+pub fn main() Int { boot_entry() + g_boot_flag }
+"#;
+        let prog = taut_syntax::parse(src).expect("parse def74");
+
+        let mut opts_macho = BuildOptions::default();
+        opts_macho.target_triple = Some("arm64-apple-darwin".to_string());
+        let ir_macho =
+            emit_llvm_ir_with_build_options(&prog, &opts_macho).expect("emit Mach-O IR");
+        assert!(
+            ir_macho.contains("section \"__TEXT,__text_boot\""),
+            "DEF-74: Mach-O function IR must normalize `.text.boot` to `__TEXT,__text_boot`:\n{}",
+            ir_macho
+        );
+        assert!(
+            ir_macho.contains("section \"__DATA,__data_boot\""),
+            "DEF-74: Mach-O global IR must normalize `.data.boot` to `__DATA,__data_boot`:\n{}",
+            ir_macho
+        );
+        assert!(
+            !ir_macho.contains("section \".text.boot\"") && !ir_macho.contains("section \".data.boot\""),
+            "DEF-74: raw ELF section names must not survive in Mach-O LLVM IR"
+        );
+
+        let mut opts_elf = BuildOptions::default();
+        opts_elf.target_triple = Some("riscv64-unknown-none-elf".to_string());
+        let ir_elf =
+            emit_llvm_ir_with_build_options(&prog, &opts_elf).expect("emit ELF64 IR");
+        assert!(
+            ir_elf.contains("section \".text.boot\"") && ir_elf.contains("section \".data.boot\""),
+            "DEF-74: ELF64 target must keep raw `.text.boot` and `.data.boot` section names"
+        );
     }
 }
 

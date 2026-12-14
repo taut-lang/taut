@@ -1291,7 +1291,10 @@ impl<'a> LlvmFnGen<'a> {
             }
         }
         let sec_attr = taut_syntax::codegen_link_section_attr(&f.attrs)
-            .map(|s| format!(" section \"{}\"", s))
+            .map(|s| {
+                let norm = normalize_llvm_link_section(s, self.target_is_macho, false);
+                format!(" section \"{}\"", norm)
+            })
             .unwrap_or_default();
         let sp_dbg = self
             .debug_sp_id

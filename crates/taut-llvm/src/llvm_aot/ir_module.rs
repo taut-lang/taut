@@ -303,6 +303,13 @@ fn emit_llvm_ir_units_inner(
             },
         );
     }
+    let target_is_macho = if let Some(rt) = &opts.resolved_target {
+        rt.is_apple()
+    } else if let Some(triple) = target_triple {
+        triple.contains("-apple-") || triple.contains("darwin") || triple.contains("macos")
+    } else {
+        cfg!(target_os = "macos")
+    };
     let c_abi_arch = CAbiArch::from_triple(target_triple);
     // Match Clang / Rust's baseline Apple Silicon Darwin ABI CPU (`apple-m1`) on macOS/iOS arm64
     // so Apple `ld64` ThinLTO post-link passes preserve Apple Silicon interleaving & vector tuning
@@ -679,6 +686,7 @@ fn emit_llvm_ir_units_inner(
         cg.enable_trace = enable_trace_flag;
         cg.no_runtime = opts.no_runtime || is_freestanding;
         cg.target_cpu_attr = fn_target_cpu.is_some();
+        cg.target_is_macho = target_is_macho;
         cg.interproc_uniqueness = &interproc_uniqueness;
         let is_user_pub_method = opts.output_kind != OutputKind::SharedLib
             && f.is_pub
@@ -1429,7 +1437,10 @@ fn emit_llvm_ir_units_inner(
             };
             let sec = static_global_sections
                 .get(gsym)
-                .map(|s| format!(", section \"{}\"", s))
+                .map(|s| {
+                    let norm = normalize_llvm_link_section(s, target_is_macho, true);
+                    format!(", section \"{}\"", norm)
+                })
                 .unwrap_or_default();
             let at_sym = format!("@{}", gsym);
             if uid == root_pkg_id {

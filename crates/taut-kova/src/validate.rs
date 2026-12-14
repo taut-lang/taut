@@ -1893,6 +1893,7 @@ fn record_mut_call_args(
             | "kova_taut_mark_rec_shared_if_slot_owned"
             | "kova_taut_rc_dec"
             | "kova_taut_free_words"
+            | "kova_taut_libc_free"
             | "kova_taut_rc_dec_if_rec_unique"
             | "kova_taut_drop_exclusive_rec_cows"
             | "kova_taut_drop_parent_rec_cows"
@@ -1936,6 +1937,198 @@ fn record_mut_call_args(
             .unwrap_or_else(|| (arg.to_string(), PtrOff::Exact(0)));
         mut_sites.push((line_idx, in_entry, false, root, off));
     }
+}
+
+/// Fail-closed module-wide KIR `extern fn` call-site arity & parameter type verifier (`DEF-75`).
+///
+/// Catches any collision or signature drift between internal runtime declarations and user
+/// `extern "C" fn` declarations (such as `extern fn @free(ptr<as0>)` colliding with user
+/// `extern "C" fn free(ptr UInt64)`) directly at KIR emission time with a concrete diagnostic
+/// rather than letting `libkova` fail downstream with an opaque `-3` verify code.
+pub(crate) fn validate_module_extern_call_sigs(kir_text: &str) -> Result<(), String> {
+    fn normalize_kir_ty(raw: &str) -> Option<&'static str> {
+        match raw.trim() {
+            "i64" => Some("i64"),
+            "i32" => Some("i32"),
+            "i16" => Some("i16"),
+            "i8" => Some("i8"),
+            "i1" => Some("i1"),
+            "f64" => Some("f64"),
+            "f32" => Some("f32"),
+            "ptr<as0>" | "ptr" => Some("ptr<as0>"),
+            _ => None,
+        }
+    }
+
+    fn infer_rhs_ty(rhs: &str) -> Option<&'static str> {
+        let op = rhs.split_whitespace().next()?;
+        for suffix in [
+            ".ptr<as0>",
+            ".i64",
+            ".i32",
+            ".i16",
+            ".i8",
+            ".i1",
+            ".f64",
+            ".f32",
+        ] {
+            if op.ends_with(suffix) {
+                return normalize_kir_ty(&suffix[1..]);
+            }
+        }
+        None
+    }
+
+    // 1. Collect all `extern fn @sym(p0, p1, ...) -> (...)` signatures.
+    let mut ext_sigs: BTreeMap<&str, (Vec<&'static str>, bool)> = BTreeMap::new();
+    for line in kir_text.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("extern fn @") else {
+            continue;
+        };
+        let Some((sym, after_sym)) = rest.split_once('(') else {
+            continue;
+        };
+        let Some((params_s, _)) = after_sym.split_once(')') else {
+            continue;
+        };
+        let mut params = Vec::new();
+        let mut is_variadic = false;
+        for raw_p in params_s.split(',') {
+            let p = raw_p.trim();
+            if p.is_empty() {
+                continue;
+            }
+            if p == "..." {
+                is_variadic = true;
+                continue;
+            }
+            if let Some(ty) = normalize_kir_ty(p) {
+                params.push(ty);
+            } else {
+                // Unknown/aggregate param type: skip strict checking for this extern.
+                params.clear();
+                is_variadic = true;
+                break;
+            }
+        }
+        ext_sigs.insert(sym, (params, is_variadic));
+    }
+    if ext_sigs.is_empty() {
+        return Ok(());
+    }
+
+    // 2. Walk every defined function, tracking SSA register types and checking calls to externs.
+    let mut cur_fn: Option<&str> = None;
+    let mut reg_tys: BTreeMap<&str, &'static str> = BTreeMap::new();
+
+    for line in kir_text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with(';') {
+            continue;
+        }
+        if trimmed == "}" {
+            cur_fn = None;
+            reg_tys.clear();
+            continue;
+        }
+        if cur_fn.is_none() {
+            if let Some(first_tok) = trimmed.split_whitespace().next()
+                && (first_tok == "fn" || first_tok.starts_with("fn."))
+                && trimmed.ends_with('{')
+                && let Some(at_pos) = trimmed.find('@')
+            {
+                let after_at = &trimmed[at_pos + 1..];
+                if let Some((fname, _)) = after_at.split_once('(') {
+                    cur_fn = Some(fname);
+                    reg_tys.clear();
+                }
+            }
+            continue;
+        }
+        let Some(fname) = cur_fn else {
+            continue;
+        };
+
+        // Block header with params: `entry(noalias ptr<as0> %p0, i64 %p1):` or `bb1(i64 %v):`
+        if trimmed.ends_with(':') {
+            if let Some(lp) = trimmed.find('(')
+                && let Some(rp) = trimmed.rfind(')')
+                && rp > lp
+            {
+                for raw_p in trimmed[lp + 1..rp].split(',') {
+                    let toks: Vec<&str> = raw_p.split_whitespace().collect();
+                    if toks.len() >= 2 {
+                        let reg = toks[toks.len() - 1];
+                        let ty_tok = toks[toks.len() - 2];
+                        if reg.starts_with('%')
+                            && let Some(ty) = normalize_kir_ty(ty_tok)
+                        {
+                            reg_tys.insert(reg, ty);
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+
+        let rhs = if let Some((lhs, r)) = trimmed.split_once(" = ") {
+            let lhs_reg = lhs.trim();
+            if lhs_reg.starts_with('%')
+                && let Some(ty) = infer_rhs_ty(r.trim())
+            {
+                reg_tys.insert(lhs_reg, ty);
+            }
+            r.trim()
+        } else {
+            trimmed
+        };
+
+        if !(rhs.starts_with("call.") || rhs.starts_with("tailcall.")) {
+            continue;
+        }
+        let Some(at_pos) = rhs.find(" @") else {
+            continue;
+        };
+        let after_at = &rhs[at_pos + 2..];
+        let Some((sym, after_sym)) = after_at.split_once('(') else {
+            continue;
+        };
+        let Some((expected_params, is_variadic)) = ext_sigs.get(sym) else {
+            continue;
+        };
+        let Some((args_s, _)) = after_sym.split_once(')') else {
+            continue;
+        };
+        let args: Vec<&str> = args_s
+            .split(',')
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+            .collect();
+        if (!*is_variadic && args.len() != expected_params.len())
+            || (*is_variadic && args.len() < expected_params.len())
+        {
+            return Err(format!(
+                "DEF-75 Kova KIR extern arity mismatch in `@{}`: call `@{}` passed {} arg(s), expected {}{}",
+                fname,
+                sym,
+                args.len(),
+                if *is_variadic { ">=" } else { "" },
+                expected_params.len()
+            ));
+        }
+        for (i, (arg, &exp_ty)) in args.iter().zip(expected_params.iter()).enumerate() {
+            if let Some(&actual_ty) = reg_tys.get(arg)
+                && actual_ty != exp_ty
+            {
+                return Err(format!(
+                    "DEF-75 Kova KIR extern arg type mismatch in `@{}`: call `@{}` arg #{} (`{}`) has type `{}`, expected `{}`",
+                    fname, sym, i, arg, actual_ty, exp_ty
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

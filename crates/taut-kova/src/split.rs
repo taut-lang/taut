@@ -41,21 +41,56 @@ fn is_std_source_file(path: &str) -> bool {
 
 /// Extract per-function package IDs and canonical package bucket slugs from `prog`.
 pub fn extract_kova_pkg_map(prog: &Program) -> KovaPkgMap {
+    let mut type_packages: BTreeMap<String, u32> = BTreeMap::new();
+    let mut type_is_std: BTreeSet<String> = BTreeSet::new();
+    for item in &prog.items {
+        let (tname, fid) = match item {
+            Item::Record(r) => (&r.name, r.span.file_id),
+            Item::Enum(e) => (&e.name, e.span.file_id),
+            _ => continue,
+        };
+        let pid = prog.file_packages.get(fid as usize).copied().unwrap_or(0);
+        type_packages.insert(tname.clone(), pid);
+        if prog
+            .source_files
+            .get(fid as usize)
+            .is_some_and(|sf| is_std_source_file(sf))
+        {
+            type_is_std.insert(tname.clone());
+        }
+    }
+
     let mut fn_packages: BTreeMap<String, u32> = BTreeMap::new();
     let mut std_fns: BTreeSet<String> = BTreeSet::new();
     for item in &prog.items {
         if let Item::Fn(f) = item {
-            let pkg_id = prog
-                .file_packages
-                .get(f.span.file_id as usize)
-                .copied()
-                .unwrap_or(0);
+            // Route synthetic `file_id == 0` derived methods (`__m__<Type>__<method>` or
+            // `__i__<Type>__<Iface>__<method>`) to their defining type's package (`DEF-75`).
+            let synthetic_owner_ty = if f.span.file_id == 0 {
+                f.name
+                    .strip_prefix("__m__")
+                    .or_else(|| f.name.strip_prefix("__i__"))
+                    .and_then(|rest| rest.split("__").next())
+            } else {
+                None
+            };
+            let pkg_id = synthetic_owner_ty
+                .and_then(|ot| type_packages.get(ot).copied())
+                .unwrap_or_else(|| {
+                    prog.file_packages
+                        .get(f.span.file_id as usize)
+                        .copied()
+                        .unwrap_or(0)
+                });
             fn_packages.insert(f.name.clone(), pkg_id);
-            if prog
-                .source_files
-                .get(f.span.file_id as usize)
-                .is_some_and(|sf| is_std_source_file(sf))
-            {
+            let is_std = synthetic_owner_ty
+                .map(|ot| type_is_std.contains(ot))
+                .unwrap_or_else(|| {
+                    prog.source_files
+                        .get(f.span.file_id as usize)
+                        .is_some_and(|sf| is_std_source_file(sf))
+                });
+            if is_std {
                 std_fns.insert(f.name.clone());
             }
         }
