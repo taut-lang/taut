@@ -58,6 +58,7 @@ pub ghost fn lemma_total_units(n Int)
     ensures 2 * total_units(n) == n * (n + 1)
 {}
 
+@verify.gate
 pub fn reserve_stock(inout inv Inventory, sku Int, qty Int) ReservationToken
     requires qty > 0 && inv.available >= qty
     ensures inv.available == old(inv.available) - qty
