@@ -1669,11 +1669,13 @@ impl<'a> LlvmFnGen<'a> {
         ));
 
         let linkage = if self.cross_unit_linkage { "hidden " } else { "internal " };
+        let attr_suffix = if self.target_cpu_attr { " #0" } else { "" };
         Ok(format!(
-            "define {}i64 @taut_fn_{}__parse({}) {{\nentry:\n{}{}}}\n",
+            "define {}i64 @taut_fn_{}__parse({}){} {{\nentry:\n{}{}}}\n",
             linkage,
             sanitize(rname),
             param_list.join(", "),
+            attr_suffix,
             self.entry_allocas,
             self.code
         ))

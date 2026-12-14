@@ -351,6 +351,7 @@ pub(super) fn emit_c_abi_wrapper(
     aliases: &BTreeMap<String, TypeExpr>,
     records: &BTreeMap<String, LlvmRecordLayout>,
     has_drops: bool,
+    has_fn_attr_group: bool,
 ) -> String {
     let mut sig_params = Vec::new();
     let mut conv_lines = String::new();
@@ -543,12 +544,14 @@ pub(super) fn emit_c_abi_wrapper(
             }
         }
     }
+    let attr_suffix = if has_fn_attr_group { " #0" } else { "" };
     format!(
-        "define {}{} @{}({}) {{\nentry:\n{}}}\n",
+        "define {}{} @{}({}){} {{\nentry:\n{}}}\n",
         linkage,
         ret_llvm,
         cname,
         sig_params.join(", "),
+        attr_suffix,
         body
     )
 }

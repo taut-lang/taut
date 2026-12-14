@@ -544,13 +544,18 @@ fn compile_with_options_impl(
         || uses_net
         || ir_units.iter().any(|(_, u)| ir_uses_async_rt(u));
 
-    let target_clang_args: Vec<String> = if let Some(rt) = &opts.resolved_target {
+    let mut target_clang_args: Vec<String> = if let Some(rt) = &opts.resolved_target {
         rt.clang_compile_args()
     } else if let Some(triple) = &opts.target_triple {
         vec![format!("--target={}", triple)]
     } else {
         Vec::new()
     };
+    if (is_freestanding || (opts.no_runtime && opts.output_kind == OutputKind::Object))
+        && !target_clang_args.iter().any(|a| a == "-fno-builtin")
+    {
+        target_clang_args.push("-fno-builtin".to_string());
+    }
 
     let is_wasm_target = opts
         .target_triple

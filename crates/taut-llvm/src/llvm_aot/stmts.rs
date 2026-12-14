@@ -61,11 +61,13 @@ impl<'a> LlvmFnGen<'a> {
         }
         ctor_body.push_str("  ret i64 %fr\n");
         let linkage = if self.cross_unit_linkage { "hidden " } else { "internal " };
+        let attr_suffix = if self.target_cpu_attr { " #0" } else { "" };
         let ctor_ir = format!(
-            "define {}i64 @taut_fn_{}({}) {{\nentry:\n{}}}\n\n",
+            "define {}i64 @taut_fn_{}({}){} {{\nentry:\n{}}}\n\n",
             linkage,
             sname,
             ctor_params.join(", "),
+            attr_suffix,
             ctor_body
         );
 
@@ -244,8 +246,8 @@ impl<'a> LlvmFnGen<'a> {
         switch_ir.push_str(&format!("{}:\n  ret i64 1\n", done_lbl));
 
         let poll_ir = format!(
-            "define {}i64 @taut_fn_{}__poll(i64 %frame) {{\nentry:\n{}{}{}{}}}\n",
-            linkage, sname, self.entry_allocas, entry_setup_code, switch_ir, blocks_code
+            "define {}i64 @taut_fn_{}__poll(i64 %frame){} {{\nentry:\n{}{}{}{}}}\n",
+            linkage, sname, attr_suffix, self.entry_allocas, entry_setup_code, switch_ir, blocks_code
         );
         Ok(format!("{}{}", ctor_ir, poll_ir))
     }

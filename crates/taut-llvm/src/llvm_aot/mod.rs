@@ -1003,6 +1003,56 @@ pub fn main() Int { boot_entry() + g_boot_flag }
             "DEF-74: ELF64 target must keep raw `.text.boot` and `.data.boot` section names"
         );
     }
+
+    #[test]
+    fn def77_freestanding_and_no_runtime_obj_attach_no_builtins_attr() {
+        let src = r#"
+import std.ffi
+
+@ffi.export("boot_zero_512")
+pub fn boot_zero_512(seed UInt64) Int64 {
+    var buf [UInt8; 512] = [0 as UInt8; 512]
+    buf[0] = (seed & (255 as UInt64)) as UInt8
+    let a = buf[0] as Int64
+    let b = buf[511] as Int64
+    a + b
+}
+"#;
+        let prog = taut_syntax::parse(src).expect("parse def77");
+        for target_name in ["riscv64-freestanding", "aarch64-freestanding"] {
+            let rt = crate::targets::resolve_target(target_name).expect("resolve target");
+            assert!(
+                rt.clang_compile_args().iter().any(|a| a == "-fno-builtin"),
+                "DEF-77: freestanding target `{}` must include `-fno-builtin` in clang args",
+                target_name
+            );
+            let mut opts = BuildOptions::default();
+            opts.output_kind = OutputKind::Object;
+            opts.no_runtime = true;
+            opts.opt_level = "O2".to_string();
+            opts.target_triple = Some(rt.llvm_target.clone());
+            opts.resolved_target = Some(rt);
+            let ir = emit_llvm_ir_with_build_options(&prog, &opts)
+                .unwrap_or_else(|e| panic!("emit IR for {} failed: {}", target_name, e));
+            assert!(
+                ir.contains("attributes #0 = { \"no-builtins\""),
+                "DEF-77: `{}` IR must define `attributes #0 = {{ \"no-builtins\" ... }}`:\n{}",
+                target_name,
+                ir
+            );
+            assert!(
+                ir.contains("define i64 @boot_zero_512(i64 %c_arg_0) #0"),
+                "DEF-77: `@ffi.export` wrapper must carry `#0` (`\"no-builtins\"`) so `-O2` inlining cannot synthesize `@memset`:\n{}",
+                ir
+            );
+            assert!(
+                ir.contains("@taut_fn_boot_zero_512(i64 %arg_0) #0")
+                    || ir.contains("@taut_fn_boot_zero_512(i64 %arg_0) alwaysinline #0"),
+                "DEF-77: `@taut_fn_boot_zero_512` must carry `#0` (`\"no-builtins\"`):\n{}",
+                ir
+            );
+        }
+    }
 }
 
 

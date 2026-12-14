@@ -1434,6 +1434,16 @@ pub fn run_mir_with_kova_with_meta(
     checked_overflow: bool,
     meta: Option<KovaProgramMeta>,
 ) -> Result<KovaRunResult, String> {
+    run_mir_with_kova_with_meta_and_args(mir, module_name, checked_overflow, meta, &[])
+}
+
+pub fn run_mir_with_kova_with_meta_and_args(
+    mir: &MirProgram,
+    module_name: &str,
+    checked_overflow: bool,
+    meta: Option<KovaProgramMeta>,
+    program_args: &[String],
+) -> Result<KovaRunResult, String> {
     let kova_bin = find_kova_binary().ok();
     let has_main = mir.functions.iter().any(|f| f.name == "main");
     if !has_main {
@@ -1466,6 +1476,7 @@ pub fn run_mir_with_kova_with_meta(
     let kir_emit_ms = t_kir.elapsed().as_secs_f64() * 1000.0;
 
     if cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        && program_args.is_empty()
         && !kir_pure.uses_taut_rt
         && kir_pure.extern_fns.is_empty()
         && !kir_pure.has_rodata
@@ -1553,6 +1564,7 @@ pub fn run_mir_with_kova_with_meta(
     let art = compile_mir_with_kova(mir, &tmp_bin, &build_opts)?;
     let t_run = Instant::now();
     let run_out = Command::new(&tmp_bin)
+        .args(program_args)
         .output()
         .map_err(|e| format!("failed to execute Kova binary: {e}"))?;
     let run_ms = t_run.elapsed().as_secs_f64() * 1000.0;
