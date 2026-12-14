@@ -136,11 +136,14 @@ pub(super) fn try_synth_closed_bitwise_decide(
     if !expr_is_closed_decidable_scalar(ens, &ens_vars) {
         return None;
     }
+    // DEF-106: Use `<;>` combinators so if `dsimp only` or `rw` already closes a reflexive
+    // constant equality (e.g. `0xBF00 = 0xBF00` in Lean 4.36+), `decide` runs on 0 remaining
+    // goals cleanly instead of failing with `error: No goals to be solved`.
     if rewrites.is_empty() {
-        Some(format!("by\n  dsimp only [{}]\n  decide", fname))
+        Some(format!("by\n  dsimp only [{}] <;> decide", fname))
     } else {
         Some(format!(
-            "by\n  dsimp only [{}]\n  rw [{}]\n  decide",
+            "by\n  dsimp only [{}] <;> rw [{}] <;> decide",
             fname,
             rewrites.join(", ")
         ))
