@@ -192,6 +192,7 @@ impl L0Env {
             | ExprKind::Float(_)
             | ExprKind::Bool(_)
             | ExprKind::Str(_)
+            | ExprKind::ByteStr(_)
             | ExprKind::Ident(_)
             | ExprKind::UnitValue { .. } => true,
             ExprKind::Unary { expr: inner, .. }
@@ -220,9 +221,21 @@ impl L0Env {
                             || matches!(fname.as_str(), "len" | "is_finite" | "int_to_float" | "byte_at")
                     }
                     ExprKind::Field { target, field }
-                        if matches!(field.as_str(), "len" | "byte_len") && args.is_empty() =>
+                        if matches!(field.as_str(), "len" | "byte_len" | "size" | "raw")
+                            && args.is_empty() =>
                     {
                         self.expr_is_side_effect_free(target)
+                    }
+                    ExprKind::Field { target, field }
+                        if field == "byte_at" && args.len() == 1 =>
+                    {
+                        self.expr_is_side_effect_free(target)
+                    }
+                    ExprKind::Field { target, field }
+                        if self.distinct_ctor_arg(expr).is_some()
+                            || self.resolve_assoc_pure_fn(target, field).is_some() =>
+                    {
+                        true
                     }
                     ExprKind::GenericInst { expr: inner, .. } => {
                         matches!(&inner.kind, ExprKind::Ident(n) if n == "refine_cast")
@@ -354,6 +367,64 @@ impl L0Env {
                         }
                     }
                 }
+                Stmt::Assert { cond, .. } => {
+                    if !benv.expr_is_side_effect_free(cond) {
+                        return None;
+                    }
+                    benv.assume_expr(cond, self_var);
+                }
+                Stmt::Expr { expr, .. } => match &expr.kind {
+                    ExprKind::If {
+                        cond,
+                        then_block,
+                        else_branch: None,
+                    } if Self::l0_block_always_diverges(then_block)
+                        && benv.expr_is_side_effect_free(cond) =>
+                    {
+                        // Reaching the next statement guarantees `then_block` did NOT run,
+                        // so zero mutations occurred inside `then_block` and `!cond` holds!
+                        let neg = Expr {
+                            kind: ExprKind::Unary {
+                                op: UnOp::Not,
+                                expr: cond.clone(),
+                            },
+                            span: cond.span,
+                            id: Default::default(),
+                        };
+                        benv.assume_expr(&neg, self_var);
+                    }
+                    ExprKind::If {
+                        cond,
+                        then_block,
+                        else_branch: Some(eb),
+                    } if benv.expr_is_side_effect_free(cond) => {
+                        let then_div = Self::l0_block_always_diverges(then_block);
+                        let else_div = Self::l0_expr_always_diverges(eb);
+                        if then_div && !else_div {
+                            let neg = Expr {
+                                kind: ExprKind::Unary {
+                                    op: UnOp::Not,
+                                    expr: cond.clone(),
+                                },
+                                span: cond.span,
+                                id: Default::default(),
+                            };
+                            benv.assume_expr(&neg, self_var);
+                            if let ExprKind::Block(eblk) = &eb.kind {
+                                benv = benv.eval_block_env(eblk, self_var)?;
+                            } else if !benv.expr_is_side_effect_free(eb) {
+                                return None;
+                            }
+                        } else if else_div && !then_div {
+                            benv.assume_expr(cond, self_var);
+                            benv = benv.eval_block_env(then_block, self_var)?;
+                        } else {
+                            return None;
+                        }
+                    }
+                    _ if benv.expr_is_side_effect_free(expr) => {}
+                    _ => return None,
+                },
                 _ => return None,
             }
         }

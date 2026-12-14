@@ -608,7 +608,7 @@ impl CheckerCtx {
         if mutated.is_empty() || mutated.len() > MAX_HOUDINI_MUTATED {
             return Vec::new();
         }
-        if !self.strict_overflow
+        if !self.smt.strict_overflow
             && cur_fn.ensures.is_empty()
             && !block_needs_houdini_synthesis(&cur_fn.body)
         {

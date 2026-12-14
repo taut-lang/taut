@@ -1,0 +1,384 @@
+use super::*;
+
+/// Immutable program-wide declaration, symbol, trait/impl, purity, linearity, and package-visibility tables.
+/// Shared across parallel verification workers via O(1) `Arc::clone` and released once item checking ends.
+pub(super) struct TypeDefsState {
+    pub(super) type_aliases: Arc<BTreeMap<String, TypeAliasDecl>>,
+    pub(super) records: Arc<BTreeMap<String, RecordDecl>>,
+    pub(super) enums: Arc<BTreeMap<String, EnumDecl>>,
+    pub(super) enum_variants: Arc<BTreeMap<String, VariantInfo>>,
+    pub(super) bitfields: Arc<BTreeMap<String, BitfieldDecl>>,
+    pub(super) unions: Arc<BTreeMap<String, UnionDecl>>,
+    pub(super) extern_fns: Arc<BTreeMap<String, ExternFnDecl>>,
+    pub(super) consts: Arc<BTreeMap<String, (ConstDecl, Option<i64>, Option<f64>)>>,
+    pub(super) layout: Arc<LayoutEngine>,
+    pub(super) interfaces: Arc<BTreeMap<String, InterfaceDecl>>,
+    pub(super) inherent_methods: Arc<BTreeMap<(String, String), Vec<FnDecl>>>,
+    pub(super) interface_impls: Arc<BTreeSet<(String, String)>>,
+    /// `(TargetType, SourceType)` pairs with `impl From[SourceType] for TargetType`.
+    pub(super) from_impls: Arc<BTreeSet<(String, String)>>,
+    pub(super) impl_methods: Arc<BTreeMap<(String, String), Vec<(String, FnDecl)>>>,
+    /// Associated type bindings: `(TypeName, assoc_name) -> (impl_type_params, raw_assoc_ty)`
+    pub(super) type_assoc_types: Arc<BTreeMap<(String, String), (Vec<String>, TypeExpr)>>,
+    pub(super) pure_fns: Arc<BTreeMap<String, FnDecl>>,
+    pub(super) pure_fn_overloads: Arc<BTreeMap<String, Vec<FnDecl>>>,
+    /// Strongly connected components of recursive functions (self-recursive or mutually recursive).
+    pub(super) recursive_sccs: Arc<BTreeMap<String, usize>>,
+    /// User-defined functions/methods that may diverge; forbidden in erased ghost/proof contexts (`E0433`).
+    pub(super) non_total_fns: Arc<BTreeSet<String>>,
+    pub(super) no_heap_fns: Arc<BTreeSet<String>>,
+    pub(super) fip_fns: Arc<BTreeSet<String>>,
+    pub(super) linear_records: Arc<BTreeSet<String>>,
+    /// Per-variant linear payload types for enums carrying linear records/values.
+    pub(super) linear_enum_payloads: Arc<BTreeMap<(String, String), Vec<Option<String>>>>,
+    /// Enums where EVERY variant carries at least one linear payload (e.g. `TxStep`).
+    pub(super) all_variants_linear_enums: Arc<BTreeSet<String>>,
+    pub(super) must_use_types: Arc<BTreeMap<String, Option<String>>>,
+    pub(super) all_fns: Arc<BTreeMap<String, FnDecl>>,
+    pub(super) fn_overloads: Arc<BTreeMap<String, Vec<FnDecl>>>,
+    /// `(fn_name, (file_id, start, end)) -> canonical lowered symbol` for authoritative `VerifiedHir.generic_calls`.
+    pub(super) fn_lowered_syms: Arc<BTreeMap<(String, (u32, usize, usize)), String>>,
+    /// `(target_head, method_name, (file_id, start, end)) -> canonical lowered symbol` for authoritative `VerifiedHir.method_calls` / `op_calls`.
+    pub(super) method_lowered_syms: Arc<BTreeMap<(String, String, (u32, usize, usize)), String>>,
+    /// Private module-local functions inferred pure via call-graph fixed-point analysis.
+    pub(super) inferred_pure_fns: Arc<BTreeSet<String>>,
+    /// Functions automatically classified as ghost-only (0-byte erased at runtime).
+    pub(super) inferred_ghost_fns: Arc<BTreeSet<String>>,
+    /// Layer-3 `proof fn` names whose De Bruijn LCF proof scripts succeeded (eligible for L3->L1 bridging).
+    pub(super) verified_layer3_proof_fns: Arc<BTreeSet<String>>,
+    /// Inferred precise `modifies` frame summaries: `fn_key -> (param_name -> ParamModifies)`.
+    pub(super) fn_modifies: Arc<BTreeMap<String, BTreeMap<String, ParamModifies>>>,
+    pub(super) async_fns: Arc<BTreeSet<String>>,
+    pub(super) file_packages: Arc<Vec<u32>>,
+    pub(super) file_pkg_roots: Arc<Vec<u32>>,
+    pub(super) source_files: Arc<Vec<String>>,
+    pub(super) lean_bridge_program: Option<Arc<Program>>,
+    pub(super) test_file_ids: Arc<BTreeSet<u32>>,
+    pub(super) file_visibility: Arc<Vec<FileVisibility>>,
+}
+
+impl TypeDefsState {
+    pub(super) fn clone_for_worker(&self) -> Self {
+        Self {
+            type_aliases: Arc::clone(&self.type_aliases),
+            records: Arc::clone(&self.records),
+            enums: Arc::clone(&self.enums),
+            enum_variants: Arc::clone(&self.enum_variants),
+            bitfields: Arc::clone(&self.bitfields),
+            unions: Arc::clone(&self.unions),
+            extern_fns: Arc::clone(&self.extern_fns),
+            consts: Arc::clone(&self.consts),
+            layout: Arc::clone(&self.layout),
+            interfaces: Arc::clone(&self.interfaces),
+            inherent_methods: Arc::clone(&self.inherent_methods),
+            interface_impls: Arc::clone(&self.interface_impls),
+            from_impls: Arc::clone(&self.from_impls),
+            impl_methods: Arc::clone(&self.impl_methods),
+            type_assoc_types: Arc::clone(&self.type_assoc_types),
+            pure_fns: Arc::clone(&self.pure_fns),
+            pure_fn_overloads: Arc::clone(&self.pure_fn_overloads),
+            recursive_sccs: Arc::clone(&self.recursive_sccs),
+            non_total_fns: Arc::clone(&self.non_total_fns),
+            no_heap_fns: Arc::clone(&self.no_heap_fns),
+            fip_fns: Arc::clone(&self.fip_fns),
+            linear_records: Arc::clone(&self.linear_records),
+            linear_enum_payloads: Arc::clone(&self.linear_enum_payloads),
+            all_variants_linear_enums: Arc::clone(&self.all_variants_linear_enums),
+            must_use_types: Arc::clone(&self.must_use_types),
+            all_fns: Arc::clone(&self.all_fns),
+            fn_overloads: Arc::clone(&self.fn_overloads),
+            fn_lowered_syms: Arc::clone(&self.fn_lowered_syms),
+            method_lowered_syms: Arc::clone(&self.method_lowered_syms),
+            inferred_pure_fns: Arc::clone(&self.inferred_pure_fns),
+            inferred_ghost_fns: Arc::clone(&self.inferred_ghost_fns),
+            verified_layer3_proof_fns: Arc::clone(&self.verified_layer3_proof_fns),
+            fn_modifies: Arc::clone(&self.fn_modifies),
+            async_fns: Arc::clone(&self.async_fns),
+            file_packages: Arc::clone(&self.file_packages),
+            file_pkg_roots: Arc::clone(&self.file_pkg_roots),
+            source_files: Arc::clone(&self.source_files),
+            lean_bridge_program: self.lean_bridge_program.as_ref().map(Arc::clone),
+            test_file_ids: Arc::clone(&self.test_file_ids),
+            file_visibility: Arc::clone(&self.file_visibility),
+        }
+    }
+
+    pub(super) fn release_readonly_tables(&mut self) {
+        self.type_aliases = Arc::new(BTreeMap::new());
+        self.records = Arc::new(BTreeMap::new());
+        self.enums = Arc::new(BTreeMap::new());
+        self.enum_variants = Arc::new(BTreeMap::new());
+        self.bitfields = Arc::new(BTreeMap::new());
+        self.unions = Arc::new(BTreeMap::new());
+        self.extern_fns = Arc::new(BTreeMap::new());
+        self.consts = Arc::new(BTreeMap::new());
+        self.layout = Arc::new(LayoutEngine::default());
+        self.interfaces = Arc::new(BTreeMap::new());
+        self.inherent_methods = Arc::new(BTreeMap::new());
+        self.interface_impls = Arc::new(BTreeSet::new());
+        self.from_impls = Arc::new(BTreeSet::new());
+        self.impl_methods = Arc::new(BTreeMap::new());
+        self.type_assoc_types = Arc::new(BTreeMap::new());
+        self.pure_fns = Arc::new(BTreeMap::new());
+        self.pure_fn_overloads = Arc::new(BTreeMap::new());
+        self.recursive_sccs = Arc::new(BTreeMap::new());
+        self.non_total_fns = Arc::new(BTreeSet::new());
+        self.no_heap_fns = Arc::new(BTreeSet::new());
+        self.fip_fns = Arc::new(BTreeSet::new());
+        self.linear_records = Arc::new(BTreeSet::new());
+        self.linear_enum_payloads = Arc::new(BTreeMap::new());
+        self.all_variants_linear_enums = Arc::new(BTreeSet::new());
+        self.must_use_types = Arc::new(BTreeMap::new());
+        self.all_fns = Arc::new(BTreeMap::new());
+        self.fn_overloads = Arc::new(BTreeMap::new());
+        self.fn_lowered_syms = Arc::new(BTreeMap::new());
+        self.method_lowered_syms = Arc::new(BTreeMap::new());
+        self.inferred_pure_fns = Arc::new(BTreeSet::new());
+        self.inferred_ghost_fns = Arc::new(BTreeSet::new());
+        self.verified_layer3_proof_fns = Arc::new(BTreeSet::new());
+        self.fn_modifies = Arc::new(BTreeMap::new());
+        self.async_fns = Arc::new(BTreeSet::new());
+        self.lean_bridge_program = None;
+    }
+}
+
+/// Read-only SMT translation metadata plus verifier execution-mode flags.
+pub(super) struct SmtConfigState {
+    pub(super) smt_pure_fns: Arc<BTreeMap<String, FnDecl>>,
+    pub(super) smt_pure_overloads: Arc<BTreeMap<String, Vec<String>>>,
+    pub(super) smt_float_fns: Arc<BTreeMap<String, crate::smt::SmtSort>>,
+    pub(super) smt_fn_param_sorts: Arc<BTreeMap<String, Vec<crate::smt::SmtSort>>>,
+    pub(super) smt_const_ints: Arc<BTreeMap<String, i64>>,
+    pub(super) smt_bitfields: Arc<BTreeMap<String, taut_syntax::layout::BitfieldLayout>>,
+    pub(super) adt_registry: Arc<crate::smt::SmtAdtRegistry>,
+    pub(super) strict_overflow: bool,
+    pub(super) collect_semantic: bool,
+    pub(super) retain_fn_mem_cache: bool,
+    pub(super) record_kernel_witnesses: bool,
+    pub(super) is_worker: bool,
+    pub(super) collect_pkg_meta: bool,
+}
+
+impl SmtConfigState {
+    pub(super) fn clone_for_worker(&self) -> Self {
+        Self {
+            smt_pure_fns: Arc::clone(&self.smt_pure_fns),
+            smt_pure_overloads: Arc::clone(&self.smt_pure_overloads),
+            smt_float_fns: Arc::clone(&self.smt_float_fns),
+            smt_fn_param_sorts: Arc::clone(&self.smt_fn_param_sorts),
+            smt_const_ints: Arc::clone(&self.smt_const_ints),
+            smt_bitfields: Arc::clone(&self.smt_bitfields),
+            adt_registry: Arc::clone(&self.adt_registry),
+            strict_overflow: self.strict_overflow,
+            collect_semantic: self.collect_semantic,
+            retain_fn_mem_cache: self.retain_fn_mem_cache,
+            record_kernel_witnesses: self.record_kernel_witnesses,
+            is_worker: true,
+            collect_pkg_meta: false,
+        }
+    }
+
+    pub(super) fn release_readonly_tables(&mut self) {
+        self.smt_pure_fns = Arc::new(BTreeMap::new());
+        self.smt_pure_overloads = Arc::new(BTreeMap::new());
+        self.smt_float_fns = Arc::new(BTreeMap::new());
+        self.smt_fn_param_sorts = Arc::new(BTreeMap::new());
+        self.smt_const_ints = Arc::new(BTreeMap::new());
+        self.smt_bitfields = Arc::new(BTreeMap::new());
+        self.adt_registry = Arc::new(crate::smt::SmtAdtRegistry::default());
+    }
+}
+
+/// Active per-function checking, linear/effect, scope, and SSA scratch state.
+/// Reset cleanly after verifying each function/method so capacities never accumulate.
+#[derive(Default)]
+pub(super) struct FnCheckState {
+    pub(super) cur_fn_name: Option<String>,
+    pub(super) cur_fn_span: Option<Span>,
+    /// Active function's explicit `decreases` clauses: `(original_measure_expr, entry_snapshot_var)`.
+    pub(super) cur_fn_decreases: Vec<(Expr, String)>,
+    pub(super) cur_adt_vars: BTreeMap<String, String>,
+    /// Strict structural ADT subterm relation within active `match` arms: `subterm_var -> parent_var`.
+    pub(super) cur_adt_subterms: BTreeMap<String, String>,
+    /// Local variables declared inside the current ghost / scoped `assert { ... }` block.
+    pub(super) cur_ghost_local_vars: BTreeSet<String>,
+    /// Active unsealed invariant-bearing record variables (`D-65`).
+    pub(super) cur_unsealed_records:
+        BTreeMap<String, (RecordDecl, Span, Vec<(Expr, BTreeMap<String, String>)>)>,
+    /// Deferred parent-record `where` checks for OOP sequence/Bytes mutations (`apply_oop_seq_mut`).
+    pub(super) cur_defer_field_inv_check: bool,
+    pub(super) pending_inout_field_inv_checks: Vec<(Expr, String)>,
+    pub(super) cur_type_params: BTreeSet<String>,
+    pub(super) cur_type_param_bounds: BTreeMap<String, Vec<String>>,
+    pub(super) in_unsafe: bool,
+    pub(super) in_ghost: bool,
+    pub(super) in_wrapping: bool,
+    pub(super) cur_revealed_fns: BTreeSet<String>,
+    pub(super) cur_ghost_view_sorts: BTreeMap<String, crate::smt::SmtSort>,
+    pub(super) loop_stack: Vec<(Option<String>, bool)>, // (label, is_value_loop)
+    pub(super) in_critical_section: Option<&'static str>,
+    pub(super) cur_io_caps: Option<BTreeSet<String>>,
+    pub(super) active_phases: Vec<String>,
+    pub(super) ssa_counter: usize,
+    pub(super) cur_float_sorts: BTreeMap<String, crate::smt::SmtSort>,
+    pub(super) cur_bool_vars: BTreeSet<String>,
+    pub(super) cur_uint64_vars: BTreeSet<String>,
+    pub(super) cur_shadowed_consts: BTreeSet<String>,
+    pub(super) cur_used_idents: BTreeSet<String>,
+    pub(super) cur_call_ret_syms: BTreeMap<(usize, usize), String>,
+    pub(super) cur_resolved_calls: BTreeMap<(usize, usize), FnDecl>,
+    pub(super) cur_outer_mutable_vars: BTreeSet<String>,
+    pub(super) cur_closure_mutated_vars: BTreeSet<String>,
+    pub(super) cur_file_id: u32,
+    pub(super) cur_proof_inst: Option<String>,
+    pub(super) cur_inferred_ensures: Vec<Expr>,
+    /// Sound post-check L0 integer intervals for checked compound expressions (`if`/`match`/`block`),
+    /// keyed strictly by valid `NodeId` (`NodeId::DUMMY` is never stored or queried; wrapping contexts clear).
+    pub(super) expr_abs_ints: HashMap<NodeId, AbsInt>,
+}
+
+impl FnCheckState {
+    pub(super) fn reset_per_fn_scratch(&mut self) {
+        self.cur_fn_name = None;
+        self.cur_fn_span = None;
+        self.cur_fn_decreases = Vec::new();
+        self.cur_adt_vars = BTreeMap::new();
+        self.cur_adt_subterms = BTreeMap::new();
+        self.cur_ghost_local_vars = BTreeSet::new();
+        self.cur_unsealed_records.clear();
+        self.cur_defer_field_inv_check = false;
+        self.pending_inout_field_inv_checks.clear();
+        self.cur_type_params = BTreeSet::new();
+        self.cur_type_param_bounds = BTreeMap::new();
+        self.cur_revealed_fns = BTreeSet::new();
+        self.cur_ghost_view_sorts = BTreeMap::new();
+        self.loop_stack = Vec::new();
+        self.cur_io_caps = None;
+        self.active_phases = Vec::new();
+        self.cur_float_sorts = BTreeMap::new();
+        self.cur_bool_vars = BTreeSet::new();
+        self.cur_uint64_vars = BTreeSet::new();
+        self.in_wrapping = false;
+        self.cur_shadowed_consts = BTreeSet::new();
+        self.cur_used_idents = BTreeSet::new();
+        self.cur_call_ret_syms = BTreeMap::new();
+        self.cur_resolved_calls = BTreeMap::new();
+        self.cur_outer_mutable_vars = BTreeSet::new();
+        self.cur_closure_mutated_vars = BTreeSet::new();
+        self.cur_inferred_ensures = Vec::new();
+        self.expr_abs_ints.clear();
+    }
+}
+
+/// Accumulated verification outputs (proofs, diagnostics, HIR, semantic maps, `.tautmeta` counters).
+#[derive(Default)]
+pub(super) struct ProofAccumState {
+    pub(super) fip_verified_fns: BTreeSet<String>,
+    pub(super) arena_verified_fns: BTreeSet<String>,
+    pub(super) no_cow_fns: BTreeSet<String>,
+    pub(super) checkfree_verified_fns: BTreeSet<String>,
+    pub(super) proved_safe_indices: ProofSet,
+    pub(super) proved_no_overflow: ProofSet,
+    pub(super) proved_nonzero_divs: ProofSet,
+    pub(super) farkas_kernel_audited: usize,
+    pub(super) kernel_witnesses: Vec<(String, taut_prove::proof_kernel::KernelRule)>,
+    pub(super) infallible_casts: ProofSet,
+    pub(super) refine_cast_types: BTreeMap<NodeId, TypeExpr>,
+    pub(super) hir: VerifiedHir,
+    pub(super) pending_generic_insts: BTreeMap<String, (String, BTreeMap<String, TypeExpr>)>,
+    pub(super) semantic_local_types: BTreeMap<u64, String>,
+    pub(super) semantic_scopes: Vec<ScopedVarTypes>,
+    pub(super) semantic_expr_end_types: BTreeMap<u64, String>,
+    pub(super) semantic_binding_defs: Vec<ScopedBindingDef>,
+    pub(super) non_escaping_vars: BTreeMap<String, BTreeSet<String>>,
+    pub(super) stack_promotable_vars: BTreeMap<String, BTreeSet<String>>,
+    pub(super) gpu_graphs: Vec<taut_syntax::GpuGraphPlan>,
+    pub(super) kernel_dispatch_contracts:
+        BTreeMap<String, Result<taut_syntax::GpuDispatchContract, String>>,
+    pub(super) bf16_shader_items: BTreeSet<String>,
+    pub(super) fn_summaries: BTreeMap<String, MirFnSummary>,
+    pub(super) proofs: Vec<ProofRecord>,
+    pub(super) diagnostics: Vec<Diagnostic>,
+    pub(super) skipped_pkg_ids: BTreeSet<u32>,
+    pub(super) per_pkg_acc: BTreeMap<u32, crate::pkg_meta_plan::PkgProofAcc>,
+    pub(super) meta_replayed_bounds_elided: usize,
+    pub(super) meta_replayed_overflow_free: usize,
+    pub(super) meta_replayed_nonzero_divs: usize,
+    pub(super) meta_replayed_infallible_casts: usize,
+}
+
+impl ProofAccumState {
+    pub(super) fn take_delta(&mut self, inferred_ensures: &mut Vec<Expr>) -> ItemCheckDelta {
+        ItemCheckDelta {
+            expected_node_count: 0,
+            source_file_id: 0,
+            file_id_paths: BTreeMap::new(),
+            fip_verified_fns: std::mem::take(&mut self.fip_verified_fns),
+            arena_verified_fns: std::mem::take(&mut self.arena_verified_fns),
+            no_cow_fns: std::mem::take(&mut self.no_cow_fns),
+            checkfree_verified_fns: std::mem::take(&mut self.checkfree_verified_fns),
+            proved_safe_indices: std::mem::take(&mut self.proved_safe_indices),
+            proved_no_overflow: std::mem::take(&mut self.proved_no_overflow),
+            proved_nonzero_divs: std::mem::take(&mut self.proved_nonzero_divs),
+            farkas_kernel_audited: std::mem::take(&mut self.farkas_kernel_audited),
+            kernel_witnesses: std::mem::take(&mut self.kernel_witnesses),
+            infallible_casts: std::mem::take(&mut self.infallible_casts),
+            refine_cast_types: std::mem::take(&mut self.refine_cast_types),
+            hir: std::mem::take(&mut self.hir),
+            pending_generic_insts: std::mem::take(&mut self.pending_generic_insts),
+            semantic_local_types: std::mem::take(&mut self.semantic_local_types),
+            semantic_scopes: std::mem::take(&mut self.semantic_scopes),
+            semantic_expr_end_types: std::mem::take(&mut self.semantic_expr_end_types),
+            semantic_binding_defs: std::mem::take(&mut self.semantic_binding_defs),
+            non_escaping_vars: std::mem::take(&mut self.non_escaping_vars),
+            stack_promotable_vars: std::mem::take(&mut self.stack_promotable_vars),
+            gpu_graphs: std::mem::take(&mut self.gpu_graphs),
+            kernel_dispatch_contracts: std::mem::take(&mut self.kernel_dispatch_contracts),
+            bf16_shader_items: std::mem::take(&mut self.bf16_shader_items),
+            fn_summaries: std::mem::take(&mut self.fn_summaries),
+            inferred_ensures: std::mem::take(inferred_ensures),
+            proofs: std::mem::take(&mut self.proofs),
+            diagnostics: std::mem::take(&mut self.diagnostics),
+        }
+    }
+
+    pub(super) fn apply_delta(&mut self, d: ItemCheckDelta) {
+        self.fip_verified_fns.extend(d.fip_verified_fns);
+        self.arena_verified_fns.extend(d.arena_verified_fns);
+        self.no_cow_fns.extend(d.no_cow_fns);
+        self.checkfree_verified_fns.extend(d.checkfree_verified_fns);
+        self.proved_safe_indices.extend_from(d.proved_safe_indices);
+        self.proved_no_overflow.extend_from(d.proved_no_overflow);
+        self.proved_nonzero_divs.extend_from(d.proved_nonzero_divs);
+        self.farkas_kernel_audited += d.farkas_kernel_audited;
+        self.kernel_witnesses.extend(d.kernel_witnesses);
+        self.infallible_casts.extend_from(d.infallible_casts);
+        self.refine_cast_types.extend(d.refine_cast_types);
+        self.hir.extend_from(d.hir);
+        self.pending_generic_insts.extend(d.pending_generic_insts);
+        self.semantic_local_types.extend(d.semantic_local_types);
+        self.semantic_scopes.extend(d.semantic_scopes);
+        self.semantic_expr_end_types.extend(d.semantic_expr_end_types);
+        self.semantic_binding_defs.extend(d.semantic_binding_defs);
+        self.non_escaping_vars.extend(d.non_escaping_vars);
+        self.stack_promotable_vars.extend(d.stack_promotable_vars);
+        self.gpu_graphs.extend(d.gpu_graphs);
+        self.kernel_dispatch_contracts.extend(d.kernel_dispatch_contracts);
+        self.bf16_shader_items.extend(d.bf16_shader_items);
+        self.fn_summaries.extend(d.fn_summaries);
+        self.proofs.extend(d.proofs);
+        self.diagnostics.extend(d.diagnostics);
+    }
+}
+
+/// Top-level verification context cleanly partitioned into 4 cohesive sub-states:
+/// - `defs`: immutable program declarations, methods, traits, and package visibility (`Arc`-shared);
+/// - `smt`: SMT translation tables and verifier execution-mode options;
+/// - `fn_state`: transient per-function checking, scope, linear/effect, and SSA state;
+/// - `acc`: accumulated proof records, diagnostics, HIR, semantic maps, and `.tautmeta` counters.
+pub(super) struct CheckerCtx {
+    pub(super) defs: TypeDefsState,
+    pub(super) smt: SmtConfigState,
+    pub(super) fn_state: FnCheckState,
+    pub(super) acc: ProofAccumState,
+}

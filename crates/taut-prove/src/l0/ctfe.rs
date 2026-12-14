@@ -235,6 +235,31 @@ impl L0Env {
             }
             ExprKind::Block(blk) => self.ctfe_block(blk, locals, budget - 1),
             ExprKind::Call { callee, args } => {
+                if let Some(arg0) = self.distinct_ctor_arg(expr) {
+                    return self.ctfe_expr(arg0, locals, budget - 1);
+                }
+                if let ExprKind::Field { target, field } = &callee.kind {
+                    if field == "raw" && args.is_empty() {
+                        return self.ctfe_expr(target, locals, budget - 1);
+                    }
+                    if let Some((assoc_key, fdecl)) = self.resolve_assoc_pure_fn(target, field) {
+                        let resolved_args: Vec<CallArg> =
+                            match resolve_call_args(&fdecl.params, args, expr.span) {
+                                Ok(res) => res.into_iter().map(|r| r.arg).collect(),
+                                Err(_) => return None,
+                            };
+                        let mut vals = Vec::new();
+                        for a in &resolved_args {
+                            match self.ctfe_expr(&a.value, locals, budget - 1)? {
+                                CtfeFlow::Return(rv) => return Some(CtfeFlow::Return(rv)),
+                                CtfeFlow::Value(v) => vals.push(v),
+                            }
+                        }
+                        return self
+                            .ctfe_call(&assoc_key, &vals, budget - 1)
+                            .map(CtfeFlow::Value);
+                    }
+                }
                 if let ExprKind::GenericInst { expr: inner, .. } = &callee.kind {
                     if matches!(&inner.kind, ExprKind::Ident(n) if n == "refine_cast")
                         && args.len() == 1

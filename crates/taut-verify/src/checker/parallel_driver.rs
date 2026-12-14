@@ -5,7 +5,7 @@ use super::*;
 
 impl CheckerCtx {
     pub(super) fn may_infer_pure_summary(&self, f: &FnDecl) -> bool {
-        if !(f.is_pure || self.inferred_pure_fns.contains(&f.name))
+        if !(f.is_pure || self.defs.inferred_pure_fns.contains(&f.name))
             || !f.ensures.is_empty()
             || !f.type_params.is_empty()
         {
@@ -21,6 +21,9 @@ impl CheckerCtx {
             return false;
         }
         f.ret_ty.as_ref().is_some_and(|rt| {
+            if self.is_repr_int_ty(rt) {
+                return true;
+            }
             let base = self.resolve_base_type(rt);
             match base {
                 TypeExpr::Named { name, .. } => {
@@ -43,24 +46,24 @@ impl CheckerCtx {
         for e in &mut anchored {
             reanchor_expr_spans(e, f.span);
         }
-        if let Some(af) = Arc::make_mut(&mut self.all_fns).get_mut(&f.name) {
+        if let Some(af) = Arc::make_mut(&mut self.defs.all_fns).get_mut(&f.name) {
             if af.span == f.span {
                 af.ensures.extend(anchored.clone());
             }
         }
-        if let Some(ov) = Arc::make_mut(&mut self.fn_overloads).get_mut(&f.name) {
+        if let Some(ov) = Arc::make_mut(&mut self.defs.fn_overloads).get_mut(&f.name) {
             for cand in ov.iter_mut() {
                 if cand.span == f.span {
                     cand.ensures.extend(anchored.clone());
                 }
             }
         }
-        if let Some(pf) = Arc::make_mut(&mut self.pure_fns).get_mut(&f.name) {
+        if let Some(pf) = Arc::make_mut(&mut self.defs.pure_fns).get_mut(&f.name) {
             if pf.span == f.span {
                 pf.ensures.extend(anchored.clone());
             }
         }
-        if let Some(pov) = Arc::make_mut(&mut self.pure_fn_overloads).get_mut(&f.name) {
+        if let Some(pov) = Arc::make_mut(&mut self.defs.pure_fn_overloads).get_mut(&f.name) {
             for cand in pov.iter_mut() {
                 if cand.span == f.span {
                     cand.ensures.extend(anchored.clone());
@@ -99,9 +102,9 @@ impl CheckerCtx {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 let env_idx = env_index.unwrap();
-                let strict_ov = self.strict_overflow;
-                let collect_sem = self.collect_semantic;
-                let retain_mem = self.retain_fn_mem_cache;
+                let strict_ov = self.smt.strict_overflow;
+                let collect_sem = self.smt.collect_semantic;
+                let retain_mem = self.smt.retain_fn_mem_cache;
                 let n_threads = std::thread::available_parallelism()
                     .map(|n| n.get())
                     .unwrap_or(1)
@@ -147,14 +150,14 @@ impl CheckerCtx {
                         env_idx,
                         item,
                         program,
-                        self.strict_overflow,
-                        self.collect_semantic,
+                        self.smt.strict_overflow,
+                        self.smt.collect_semantic,
                     );
                     if let Some(hit) = crate::db::load_fn_delta_cached_for_item_with_opts(
                         &key,
                         item,
                         program,
-                        self.retain_fn_mem_cache,
+                        self.smt.retain_fn_mem_cache,
                     ) {
                         results[idx] = Some((None, hit));
                         continue;
@@ -176,10 +179,10 @@ impl CheckerCtx {
                     } else {
                         Vec::new()
                     };
-                    if ctx.collect_pkg_meta {
+                    if ctx.smt.collect_pkg_meta {
                         let fid = crate::db::item_file_id(items[idx]) as usize;
                         let pid = program.file_packages.get(fid).copied().unwrap_or(0);
-                        let acc = ctx.per_pkg_acc.entry(pid).or_default();
+                        let acc = ctx.acc.per_pkg_acc.entry(pid).or_default();
                         acc.proofs.extend(delta.proofs.iter().cloned());
                         acc.bounds_checks_elided += delta.proved_safe_indices.len();
                         acc.overflow_free_ops += delta.proved_no_overflow.len();
@@ -426,7 +429,7 @@ impl CheckerCtx {
                     drop(out_slots);
                     if !to_persist.is_empty() {
                         if to_persist.len() >= 16 && n_threads > 1 {
-                            let retain_mem = self.retain_fn_mem_cache;
+                            let retain_mem = self.smt.retain_fn_mem_cache;
                             let next_p = std::sync::atomic::AtomicUsize::new(0);
                             let persist_ref = &to_persist;
                             let res_ref = &results;
@@ -458,7 +461,7 @@ impl CheckerCtx {
                                         item,
                                         program,
                                         delta,
-                                        self.retain_fn_mem_cache,
+                                        self.smt.retain_fn_mem_cache,
                                     );
                                 }
                             }
@@ -487,7 +490,7 @@ impl CheckerCtx {
                         item,
                         program,
                         &delta,
-                        self.retain_fn_mem_cache,
+                        self.smt.retain_fn_mem_cache,
                     );
                 }
                 results[orig_idx] = Some((None, delta));
@@ -496,30 +499,30 @@ impl CheckerCtx {
             commit_results(self, results, items);
         } else {
             for (_, _, item) in misses {
-                let p_before = self.proofs.len();
-                let b_before = self.proved_safe_indices.len();
-                let o_before = self.proved_no_overflow.len();
-                let d_before = self.proved_nonzero_divs.len();
-                let c_before = self.infallible_casts.len();
-                let f_before = self.farkas_kernel_audited;
+                let p_before = self.acc.proofs.len();
+                let b_before = self.acc.proved_safe_indices.len();
+                let o_before = self.acc.proved_no_overflow.len();
+                let d_before = self.acc.proved_nonzero_divs.len();
+                let c_before = self.acc.infallible_casts.len();
+                let f_before = self.acc.farkas_kernel_audited;
                 match item {
                     Item::Fn(f) => self.check_fn(f),
                     Item::Impl(imp) => self.check_impl(imp),
                     _ => {}
                 }
-                if self.collect_pkg_meta {
+                if self.smt.collect_pkg_meta {
                     let fid = crate::db::item_file_id(item) as usize;
                     let pid = program.file_packages.get(fid).copied().unwrap_or(0);
-                    let acc = self.per_pkg_acc.entry(pid).or_default();
-                    acc.proofs.extend(self.proofs[p_before..].iter().cloned());
-                    acc.bounds_checks_elided += self.proved_safe_indices.len().saturating_sub(b_before);
-                    acc.overflow_free_ops += self.proved_no_overflow.len().saturating_sub(o_before);
-                    acc.nonzero_divs_proved += self.proved_nonzero_divs.len().saturating_sub(d_before);
-                    acc.infallible_casts += self.infallible_casts.len().saturating_sub(c_before);
-                    acc.farkas_kernel_audited += self.farkas_kernel_audited.saturating_sub(f_before);
+                    let acc = self.acc.per_pkg_acc.entry(pid).or_default();
+                    acc.proofs.extend(self.acc.proofs[p_before..].iter().cloned());
+                    acc.bounds_checks_elided += self.acc.proved_safe_indices.len().saturating_sub(b_before);
+                    acc.overflow_free_ops += self.acc.proved_no_overflow.len().saturating_sub(o_before);
+                    acc.nonzero_divs_proved += self.acc.proved_nonzero_divs.len().saturating_sub(d_before);
+                    acc.infallible_casts += self.acc.infallible_casts.len().saturating_sub(c_before);
+                    acc.farkas_kernel_audited += self.acc.farkas_kernel_audited.saturating_sub(f_before);
                     if let Item::Fn(f) = item
                         && (f.is_pub || f.is_pub_pkg)
-                        && let Some(sm) = self.fn_summaries.get(&f.name)
+                        && let Some(sm) = self.acc.fn_summaries.get(&f.name)
                     {
                         acc.pub_fn_summaries.insert(f.name.clone(), sm.clone());
                     }
@@ -551,10 +554,10 @@ impl CheckerCtx {
         for item in &program.items {
             let item_fid = crate::db::item_file_id(item) as usize;
             let item_pid = program.file_packages.get(item_fid).copied().unwrap_or(0);
-            if self.skipped_pkg_ids.contains(&item_pid) {
+            if self.acc.skipped_pkg_ids.contains(&item_pid) {
                 continue;
             }
-            let decl_proofs_before = self.proofs.len();
+            let decl_proofs_before = self.acc.proofs.len();
             match item {
                 Item::Fn(d) => self.validate_attr_list(&d.attrs, &attr_decls, &already_reported_spans),
                 Item::Record(d) => {
@@ -587,19 +590,19 @@ impl CheckerCtx {
             self.validate_wave7_systems_attrs(item);
             match item {
                 Item::Record(r) => {
-                    let prev_fid = self.cur_file_id;
+                    let prev_fid = self.fn_state.cur_file_id;
                     if r.span.file_id != 0 {
-                        self.cur_file_id = r.span.file_id;
+                        self.fn_state.cur_file_id = r.span.file_id;
                     }
                     self.check_gpu_struct_decl(r);
                     self.check_record_bitfields(r);
-                    let prev_tp = self.cur_type_params.clone();
-                    let prev_bounds = self.cur_type_param_bounds.clone();
+                    let prev_tp = self.fn_state.cur_type_params.clone();
+                    let prev_bounds = self.fn_state.cur_type_param_bounds.clone();
                     for tp in &r.type_params {
-                        self.cur_type_params.insert(tp.clone());
+                        self.fn_state.cur_type_params.insert(tp.clone());
                     }
                     for (k, v) in &r.type_param_bounds {
-                        self.cur_type_param_bounds.insert(k.clone(), v.clone());
+                        self.fn_state.cur_type_param_bounds.insert(k.clone(), v.clone());
                     }
                     for f in &r.fields {
                         self.check_type_bounds(&f.ty, f.span);
@@ -609,7 +612,7 @@ impl CheckerCtx {
                             let actual_ty =
                                 self.infer_expr_type_expected(def, Some(&f.ty), &BTreeMap::new());
                             if !self.types_compatible(&f.ty, &actual_ty) {
-                                self.diagnostics.push(Diagnostic {
+                                self.acc.diagnostics.push(Diagnostic {
                                     code: "E0205".into(),
                                     message: format!(
                                         "default value for field `{}` of `{}` expects `{}`, found `{}`",
@@ -625,22 +628,22 @@ impl CheckerCtx {
                             }
                         }
                     }
-                    self.cur_type_params = prev_tp;
-                    self.cur_type_param_bounds = prev_bounds;
-                    self.cur_file_id = prev_fid;
+                    self.fn_state.cur_type_params = prev_tp;
+                    self.fn_state.cur_type_param_bounds = prev_bounds;
+                    self.fn_state.cur_file_id = prev_fid;
                 }
                 Item::Enum(e) => {
-                    let prev_fid = self.cur_file_id;
+                    let prev_fid = self.fn_state.cur_file_id;
                     if e.span.file_id != 0 {
-                        self.cur_file_id = e.span.file_id;
+                        self.fn_state.cur_file_id = e.span.file_id;
                     }
-                    let prev_tp = self.cur_type_params.clone();
-                    let prev_bounds = self.cur_type_param_bounds.clone();
+                    let prev_tp = self.fn_state.cur_type_params.clone();
+                    let prev_bounds = self.fn_state.cur_type_param_bounds.clone();
                     for tp in &e.type_params {
-                        self.cur_type_params.insert(tp.clone());
+                        self.fn_state.cur_type_params.insert(tp.clone());
                     }
                     for (k, v) in &e.type_param_bounds {
-                        self.cur_type_param_bounds.insert(k.clone(), v.clone());
+                        self.fn_state.cur_type_param_bounds.insert(k.clone(), v.clone());
                     }
                     for v in &e.variants {
                         for f in &v.fields {
@@ -651,7 +654,7 @@ impl CheckerCtx {
                     let has_explicit_disc = e.variants.iter().any(|v| v.discriminant.is_some());
                     if has_int_repr || has_explicit_disc {
                         if let Err(msg) = taut_syntax::layout::enum_variant_discriminants(e) {
-                            self.diagnostics.push(Diagnostic {
+                            self.acc.diagnostics.push(Diagnostic {
                                 code: "E0201".into(),
                                 message: msg,
                                 span: e.span,
@@ -662,39 +665,39 @@ impl CheckerCtx {
                             });
                         }
                     }
-                    self.cur_type_params = prev_tp;
-                    self.cur_type_param_bounds = prev_bounds;
-                    self.cur_file_id = prev_fid;
+                    self.fn_state.cur_type_params = prev_tp;
+                    self.fn_state.cur_type_param_bounds = prev_bounds;
+                    self.fn_state.cur_file_id = prev_fid;
                 }
                 Item::TypeAlias(ta) => {
-                    let prev_fid = self.cur_file_id;
+                    let prev_fid = self.fn_state.cur_file_id;
                     if ta.span.file_id != 0 {
-                        self.cur_file_id = ta.span.file_id;
+                        self.fn_state.cur_file_id = ta.span.file_id;
                     }
-                    let prev_tp = self.cur_type_params.clone();
-                    let prev_bounds = self.cur_type_param_bounds.clone();
+                    let prev_tp = self.fn_state.cur_type_params.clone();
+                    let prev_bounds = self.fn_state.cur_type_param_bounds.clone();
                     for tp in &ta.type_params {
-                        self.cur_type_params.insert(tp.clone());
+                        self.fn_state.cur_type_params.insert(tp.clone());
                     }
                     for (k, v) in &ta.type_param_bounds {
-                        self.cur_type_param_bounds.insert(k.clone(), v.clone());
+                        self.fn_state.cur_type_param_bounds.insert(k.clone(), v.clone());
                     }
                     self.check_type_bounds(&ta.base, ta.span);
                     self.check_distinct_type_alias_decl(ta);
-                    self.cur_type_params = prev_tp;
-                    self.cur_type_param_bounds = prev_bounds;
-                    self.cur_file_id = prev_fid;
+                    self.fn_state.cur_type_params = prev_tp;
+                    self.fn_state.cur_type_param_bounds = prev_bounds;
+                    self.fn_state.cur_file_id = prev_fid;
                 }
                 Item::Bitfield(bf) => self.check_bitfield_decl(bf),
                 Item::Const(c) => self.check_const_decl(c),
                 _ => {}
             }
-            if self.collect_pkg_meta && self.proofs.len() > decl_proofs_before {
-                self.per_pkg_acc
+            if self.smt.collect_pkg_meta && self.acc.proofs.len() > decl_proofs_before {
+                self.acc.per_pkg_acc
                     .entry(item_pid)
                     .or_default()
                     .proofs
-                    .extend(self.proofs[decl_proofs_before..].iter().cloned());
+                    .extend(self.acc.proofs[decl_proofs_before..].iter().cloned());
             }
         }
 
@@ -708,7 +711,7 @@ impl CheckerCtx {
             .filter(|item| {
                 let fid = crate::db::item_file_id(item) as usize;
                 let pid = program.file_packages.get(fid).copied().unwrap_or(0);
-                !self.skipped_pkg_ids.contains(&pid)
+                !self.acc.skipped_pkg_ids.contains(&pid)
                     && matches!(item, Item::Fn(f) if self.may_infer_pure_summary(f))
             })
             .collect();
@@ -716,7 +719,7 @@ impl CheckerCtx {
         for item in &program.items {
             let fid = crate::db::item_file_id(item) as usize;
             let pid = program.file_packages.get(fid).copied().unwrap_or(0);
-            if self.skipped_pkg_ids.contains(&pid) {
+            if self.acc.skipped_pkg_ids.contains(&pid) {
                 continue;
             }
             match item {
@@ -735,7 +738,7 @@ impl CheckerCtx {
         let use_fn_cache =
             has_work && !recording && !bypass_fn_cache && !crate::db::fn_mem_cache_disabled();
         let env_index = if use_fn_cache {
-            Some(crate::db::compute_fn_env_index(program, &self.all_fns))
+            Some(crate::db::compute_fn_env_index(program, &self.defs.all_fns))
         } else {
             None
         };
@@ -743,7 +746,7 @@ impl CheckerCtx {
 
         if !phase1_items.is_empty() {
             let (waves, cyclic_seq) =
-                fn_check_loops::group_phase1_pure_fns_into_waves(phase1_items);
+                fn_check_pure_summary::group_phase1_pure_fns_into_waves(phase1_items);
             for wave in waves {
                 self.verify_items_cached_parallel(
                     &wave,

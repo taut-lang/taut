@@ -12,8 +12,8 @@
 | **`Wrong True` (Soundness Escapes, -32 each)** | **0** | **MUST == 0** |
 | **`Wrong False` (False Rejections, -16 each)** | **0** | 0 |
 | **`Correct True` / `Correct False`** | **103** / **47** | 100% |
-| **`L0Fast` Deterministic Offload Rate** | **71.6%** (1532 L0 vs 607 L1-Z3) | Deterministic fast path |
-| **Dual-Kernel Proof Audit (Rust + Python)** | **103/103 PASS** (2516 certs) | 100% independent replay |
+| **`L0Fast` Deterministic Offload Rate** | **71.6%** (1529 L0 vs 605 L1-Z3) | Deterministic fast path |
+| **Dual-Kernel Proof Audit (Rust + Python)** | **103/103 PASS** (2512 certs) | 100% independent replay |
 | **MIR Reference Execution Parity (`main()`)** | **103/103 PASS** | 100% runtime oracle match |
 | **Median Proof-to-Code Annotation Ratio (`SAFE`)** | **0.48:1** (mean 0.47:1) | Low-overhead ergonomics |
 
@@ -22,7 +22,7 @@
 | Track | Tasks (`SAFE`/`UNSAFE`) | SV-COMP Score | `Wrong True` | `L0Fast` % | Mean Spec:Code |
 |---|---:|---:|---:|---:|---:|
 | `verifythis` | 16 (12/4) | 28 / 28 | 0 | 68.5% | 0.62:1 |
-| `svcomp` | 16 (8/8) | 24 / 24 | 0 | 76.0% | 0.64:1 |
+| `svcomp` | 16 (8/8) | 24 / 24 | 0 | 77.1% | 0.64:1 |
 | `systems` | 10 (6/4) | 16 / 16 | 0 | 82.8% | 0.46:1 |
 | `advanced` | 18 (12/6) | 30 / 30 | 0 | 85.1% | 0.51:1 |
 | `standards` | 32 (21/11) | 53 / 53 | 0 | 75.2% | 0.44:1 |
@@ -61,7 +61,7 @@
 | `sv10` | `svcomp` | Termination | `UNSAFE` | `CORRECT_FALSE` | +1 | 3 / 0 | 0.50:1 | - | - |
 | `sv11` | `svcomp` | BitVectors | `SAFE` | `CORRECT_TRUE` | +2 | 8 / 0 | 1.00:1 | PASS | PASS |
 | `sv12` | `svcomp` | BitVectors | `UNSAFE` | `CORRECT_FALSE` | +1 | 1 / 0 | 1.00:1 | - | - |
-| `sv13` | `svcomp` | Recursive | `SAFE` | `CORRECT_TRUE` | +2 | 12 / 6 | 0.67:1 | PASS | PASS |
+| `sv13` | `svcomp` | Recursive | `SAFE` | `CORRECT_TRUE` | +2 | 9 / 4 | 0.67:1 | PASS | PASS |
 | `sv14` | `svcomp` | Recursive | `UNSAFE` | `CORRECT_FALSE` | +1 | 3 / 1 | 0.60:1 | - | - |
 | `sv15` | `svcomp` | BitVectors-Shift | `SAFE` | `CORRECT_TRUE` | +2 | 3 / 0 | 0.33:1 | PASS | PASS |
 | `sv16` | `svcomp` | BitVectors-Shift | `UNSAFE` | `CORRECT_FALSE` | +1 | 0 / 0 | 0.50:1 | - | - |

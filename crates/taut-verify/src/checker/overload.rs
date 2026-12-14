@@ -16,15 +16,15 @@ impl CheckerCtx {
                 if name == "Any" {
                     return true;
                 }
-                if self.interface_impls.contains(&(iface_name.to_string(), name.clone())) {
+                if self.defs.interface_impls.contains(&(iface_name.to_string(), name.clone())) {
                     return true;
                 }
                 if let TypeExpr::Named { name: orig, .. } = ty {
-                    if self.interface_impls.contains(&(iface_name.to_string(), orig.clone())) {
+                    if self.defs.interface_impls.contains(&(iface_name.to_string(), orig.clone())) {
                         return true;
                     }
                 }
-                if let Some(bounds) = self.cur_type_param_bounds.get(name) {
+                if let Some(bounds) = self.fn_state.cur_type_param_bounds.get(name) {
                     let all_bounds = self.expand_supertraits(bounds);
                     if all_bounds.iter().any(|b| b == iface_name) {
                         return true;
@@ -50,7 +50,7 @@ impl CheckerCtx {
                         let err_ok = args.get(1).map_or(true, |a| self.type_implements(a, iface_name));
                         return ok_ok && err_ok;
                     }
-                    if iface_name == "Eq" && self.enums.contains_key(name) {
+                    if iface_name == "Eq" && self.defs.enums.contains_key(name) {
                         return true;
                     }
                 }
@@ -142,7 +142,7 @@ impl CheckerCtx {
     }
 
     pub(super) fn is_object_safe(&self, iface_name: &str) -> Result<(), String> {
-        let Some(iface) = self.interfaces.get(iface_name) else {
+        let Some(iface) = self.defs.interfaces.get(iface_name) else {
             return Err(format!("unknown trait `{}`", iface_name));
         };
         for m in &iface.methods {
@@ -181,8 +181,8 @@ impl CheckerCtx {
     pub(super) fn check_dyn_type_valid(&mut self, ty: &TypeExpr, span: Span) {
         match ty {
             TypeExpr::Dyn { interface, args, .. } => {
-                if !self.interfaces.contains_key(interface) {
-                    self.diagnostics.push(Diagnostic {
+                if !self.defs.interfaces.contains_key(interface) {
+                    self.acc.diagnostics.push(Diagnostic {
                         code: "E0500".into(),
                         message: format!("unknown trait `{}` in `dyn {}`", interface, interface),
                         span,
@@ -190,7 +190,7 @@ impl CheckerCtx {
                         counterexample: BTreeMap::new(),
                     });
                 } else if let Err(reason) = self.is_object_safe(interface) {
-                    self.diagnostics.push(Diagnostic {
+                    self.acc.diagnostics.push(Diagnostic {
                         code: "E0506".into(),
                         message: reason,
                         span,
@@ -231,7 +231,7 @@ impl CheckerCtx {
         match &base {
             TypeExpr::Dyn { interface, .. } => {
                 for b in self.expand_supertraits(&[interface.clone()]) {
-                    if let Some(idecl) = self.interfaces.get(&b) {
+                    if let Some(idecl) = self.defs.interfaces.get(&b) {
                         if let Some(m) = idecl.methods.iter().find(|m| m.name == method_name) {
                             return vec![iface_method_to_fn_decl(m, recv_ty)];
                         }
@@ -241,9 +241,9 @@ impl CheckerCtx {
             }
             TypeExpr::Named { name, args, .. } => {
                 // 1. Bounded generic type parameter `T` -> check bound interfaces & supertraits
-                if let Some(bounds) = self.cur_type_param_bounds.get(name) {
+                if let Some(bounds) = self.fn_state.cur_type_param_bounds.get(name) {
                     for b in self.expand_supertraits(bounds) {
-                        if let Some(idecl) = self.interfaces.get(&b) {
+                        if let Some(idecl) = self.defs.interfaces.get(&b) {
                             if let Some(m) = idecl.methods.iter().find(|m| m.name == method_name) {
                                 return vec![iface_method_to_fn_decl(m, recv_ty)];
                             }
@@ -258,7 +258,7 @@ impl CheckerCtx {
                     _ => vec![name.clone()],
                 };
                 for tn in &lookup_names {
-                    if let Some(list) = self.inherent_methods.get(&(tn.clone(), method_name.to_string())) {
+                    if let Some(list) = self.defs.inherent_methods.get(&(tn.clone(), method_name.to_string())) {
                         if !list.is_empty() {
                             return list
                                 .iter()
@@ -270,7 +270,7 @@ impl CheckerCtx {
                 // 3. Interface impl method(s) on concrete type (keep first impl per distinct param signature,
                 //    preserving first-impl precedence while allowing parameterized impls like `From[E1]` + `From[E2]`)
                 for tn in &lookup_names {
-                    if let Some(list) = self.impl_methods.get(&(tn.clone(), method_name.to_string())) {
+                    if let Some(list) = self.defs.impl_methods.get(&(tn.clone(), method_name.to_string())) {
                         if !list.is_empty() {
                             let mut seen_sigs: BTreeSet<Vec<String>> = BTreeSet::new();
                             let mut out = Vec::new();
@@ -310,9 +310,9 @@ impl CheckerCtx {
         let fid = if span.file_id != 0 {
             span.file_id as usize
         } else {
-            self.cur_file_id as usize
+            self.fn_state.cur_file_id as usize
         };
-        let Some(path) = self.source_files.get(fid) else {
+        let Some(path) = self.defs.source_files.get(fid) else {
             return false;
         };
         if path.is_empty() || path.starts_with('<') {
@@ -352,9 +352,9 @@ impl CheckerCtx {
     }
 
     pub(super) fn resolve_assoc_method_candidates(&self, type_name: &str, method_name: &str) -> Vec<FnDecl> {
-        if let Some(bounds) = self.cur_type_param_bounds.get(type_name) {
+        if let Some(bounds) = self.fn_state.cur_type_param_bounds.get(type_name) {
             for b in self.expand_supertraits(bounds) {
-                if let Some(idecl) = self.interfaces.get(&b) {
+                if let Some(idecl) = self.defs.interfaces.get(&b) {
                     if let Some(m) = idecl.methods.iter().find(|m| m.name == method_name) {
                         return vec![iface_method_to_fn_decl(m, &named_ty(type_name))];
                     }
@@ -362,7 +362,7 @@ impl CheckerCtx {
             }
         }
         if let Some(list) = self
-            .inherent_methods
+            .defs.inherent_methods
             .get(&(type_name.to_string(), method_name.to_string()))
         {
             if !list.is_empty() {
@@ -370,7 +370,7 @@ impl CheckerCtx {
             }
         }
         if let Some(list) = self
-            .impl_methods
+            .defs.impl_methods
             .get(&(type_name.to_string(), method_name.to_string()))
         {
             if !list.is_empty() {
@@ -399,7 +399,7 @@ impl CheckerCtx {
         while let Some(b) = queue.pop() {
             if seen.insert(b.clone()) {
                 out.push(b.clone());
-                if let Some(idecl) = self.interfaces.get(&b) {
+                if let Some(idecl) = self.defs.interfaces.get(&b) {
                     for sup in &idecl.supertraits {
                         let sname = type_head_name(sup);
                         if !seen.contains(&sname) {
@@ -415,9 +415,9 @@ impl CheckerCtx {
     pub(super) fn has_from_impl(&self, dst: &TypeExpr, src: &TypeExpr) -> bool {
         let bd = self.resolve_base_type(dst);
         let bs = self.resolve_base_type(src);
-        self.from_impls.contains(&(dst.display_name(), src.display_name()))
-            || self.from_impls.contains(&(bd.display_name(), bs.display_name()))
-            || self.from_impls.contains(&(type_head_name(&bd), type_head_name(&bs)))
+        self.defs.from_impls.contains(&(dst.display_name(), src.display_name()))
+            || self.defs.from_impls.contains(&(bd.display_name(), bs.display_name()))
+            || self.defs.from_impls.contains(&(type_head_name(&bd), type_head_name(&bs)))
     }
 
     pub(super) fn has_any_from_impl_for_src(&self, src: &TypeExpr) -> bool {
@@ -425,7 +425,7 @@ impl CheckerCtx {
         let s1 = src.display_name();
         let s2 = bs.display_name();
         let s3 = type_head_name(&bs);
-        self.from_impls
+        self.defs.from_impls
             .iter()
             .any(|(_, s)| s == &s1 || s == &s2 || s == &s3)
     }
@@ -436,7 +436,7 @@ impl CheckerCtx {
         let s2 = bs.display_name();
         let s3 = type_head_name(&bs);
         let mut exact: Vec<String> = self
-            .from_impls
+            .defs.from_impls
             .iter()
             .filter(|(_, s)| s == &s1 || s == &s2)
             .map(|(d, _)| d.clone())
@@ -447,7 +447,7 @@ impl CheckerCtx {
             return Some(named_ty(&exact[0]));
         }
         let mut head: Vec<String> = self
-            .from_impls
+            .defs.from_impls
             .iter()
             .filter(|(_, s)| s == &s3)
             .map(|(d, _)| d.clone())
@@ -516,8 +516,8 @@ impl CheckerCtx {
             return None;
         }
         // Concrete parameter type: compare erased base type keys first for Exact match (rank 2)
-        let p_key = erased_type_key(param_ty, &self.type_aliases);
-        let a_key = erased_type_key(&natural_base, &self.type_aliases);
+        let p_key = erased_type_key(param_ty, &self.defs.type_aliases);
+        let a_key = erased_type_key(&natural_base, &self.defs.type_aliases);
         if natural_base.display_name() != "Any" && !a_key.contains("_Any") && p_key == a_key {
             return Some(2);
         }
@@ -717,7 +717,7 @@ impl CheckerCtx {
         callee_span: Span,
         call_span: Span,
     ) -> Option<Result<FnDecl, Diagnostic>> {
-        let cands = self.fn_overloads.get(fname)?;
+        let cands = self.defs.fn_overloads.get(fname)?;
         let visible: Vec<FnDecl> = cands
             .iter()
             .filter(|c| self.is_symbol_visible_quiet(fname, c.span.file_id, callee_span))
@@ -737,7 +737,7 @@ impl CheckerCtx {
         var_types: &BTreeMap<String, TypeExpr>,
         callee_span: Span,
     ) -> Option<FnDecl> {
-        let cands = self.fn_overloads.get(fname)?;
+        let cands = self.defs.fn_overloads.get(fname)?;
         let visible: Vec<FnDecl> = cands
             .iter()
             .filter(|c| self.is_symbol_visible_quiet(fname, c.span.file_id, callee_span))
@@ -854,7 +854,7 @@ impl CheckerCtx {
             TypeExpr::Array { .. } | TypeExpr::Tuple(_, _) | TypeExpr::Fn { .. } => return None,
             TypeExpr::Named { name, .. } => {
                 if self.scalar_kind_of_ty(&base).is_some()
-                    || self.bitfields.contains_key(name)
+                    || self.defs.bitfields.contains_key(name)
                     || matches!(
                         name.as_str(),
                         "Bool" | "Text" | "Bytes" | "List" | "Any" | "Ptr" | "MutPtr" | "CStr"
@@ -874,7 +874,7 @@ impl CheckerCtx {
                 &repr,
                 TypeExpr::Named { name, .. }
                     if self.scalar_kind_of_ty(&repr).is_some()
-                        || self.bitfields.contains_key(name)
+                        || self.defs.bitfields.contains_key(name)
                         || matches!(
                             name.as_str(),
                             "Bool" | "Text" | "Bytes" | "List" | "Any" | "Ptr" | "MutPtr" | "CStr"
@@ -885,7 +885,7 @@ impl CheckerCtx {
                     TypeExpr::Named { args, .. } => args.as_slice(),
                     _ => &[],
                 };
-                self.impl_methods
+                self.defs.impl_methods
                     .get(&(ta.name.clone(), method.to_string()))
                     .and_then(|list| list.first())
                     .map(|(_, m)| self.instantiate_container_method(m, &ta.name, args))?
@@ -925,7 +925,7 @@ impl CheckerCtx {
         let TypeExpr::Named { name, args, .. } = &base else {
             return None;
         };
-        let (impl_tps, raw_aty) = self.type_assoc_types.get(&(name.clone(), assoc.to_string()))?;
+        let (impl_tps, raw_aty) = self.defs.type_assoc_types.get(&(name.clone(), assoc.to_string()))?;
         if impl_tps.is_empty() {
             return Some(raw_aty.clone());
         }
@@ -951,7 +951,7 @@ impl CheckerCtx {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         let assoc_names: Vec<String> = self
-            .type_assoc_types
+            .defs.type_assoc_types
             .keys()
             .map(|(_, a)| a.clone())
             .collect::<BTreeSet<_>>()
@@ -1140,7 +1140,7 @@ impl CheckerCtx {
             };
             match const_env.eval_const_bool(pred, Some(tp)) {
                 Some(true) => {
-                    self.proofs.push(ProofRecord {
+                    self.acc.proofs.push(ProofRecord {
                         obligation: format!(
                             "const/type parameter `{}` of `{}` satisfies `where` predicate",
                             tp, item_name
@@ -1150,7 +1150,7 @@ impl CheckerCtx {
                     });
                 }
                 Some(false) => {
-                    self.diagnostics.push(Diagnostic {
+                    self.acc.diagnostics.push(Diagnostic {
                         code: "E0505".into(),
                         message: format!(
                             "const/type argument `{}` does not satisfy `where` predicate for parameter `{}` of `{}`",

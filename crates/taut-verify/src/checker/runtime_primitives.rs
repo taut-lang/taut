@@ -86,7 +86,7 @@ impl CheckerCtx {
             } else {
                 "@static_global"
             };
-            self.diagnostics.push(Diagnostic {
+            self.acc.diagnostics.push(Diagnostic {
                 code: "E0825".into(),
                 message: format!(
                     "{} `{}` has disallowed type `{}`: only scalar primitives and `Ptr[T]`/`MutPtr[T]` are permitted",
@@ -102,7 +102,7 @@ impl CheckerCtx {
             });
         }
         if !is_constant_static_init(&c.value) {
-            self.diagnostics.push(Diagnostic {
+            self.acc.diagnostics.push(Diagnostic {
                 code: "E0825".into(),
                 message: format!(
                     "mutable static `{}` requires a compile-time constant initializer",
@@ -134,8 +134,8 @@ impl CheckerCtx {
             "`@static_global`"
         };
         let op_lbl = if is_write { "writing" } else { "reading" };
-        if !self.in_unsafe {
-            self.diagnostics.push(Diagnostic {
+        if !self.fn_state.in_unsafe {
+            self.acc.diagnostics.push(Diagnostic {
                 code: "E0800".into(),
                 message: format!(
                     "{} {} variable `{}` requires an `unsafe` block",
@@ -147,7 +147,7 @@ impl CheckerCtx {
             });
         }
         if cur_fn.is_pure {
-            self.diagnostics.push(Diagnostic {
+            self.acc.diagnostics.push(Diagnostic {
                 code: "E0610".into(),
                 message: format!(
                     "purity violation: `pure fn {}` cannot access {} variable `{}`",
@@ -171,7 +171,7 @@ impl CheckerCtx {
         span: Span,
     ) {
         if matches!(env.check_predicate(pred, None), L0Result::Proved) {
-            self.proofs.push(ProofRecord {
+            self.acc.proofs.push(ProofRecord {
                 obligation: format!("valid C11/LLVM memory ordering for {}", label),
                 tier: ProofTier::L0Fast,
                 span,
@@ -186,7 +186,7 @@ impl CheckerCtx {
         if q.set_goal_expr(pred, &BTreeMap::new()).is_ok() {
             match q.solve() {
                 SmtOutcome::Proved => {
-                    self.proofs.push(ProofRecord {
+                    self.acc.proofs.push(ProofRecord {
                         obligation: format!("valid C11/LLVM memory ordering for {}", label),
                         tier: ProofTier::L1Smt,
                         span,
@@ -194,7 +194,7 @@ impl CheckerCtx {
                     return;
                 }
                 SmtOutcome::Counterexample(ce) => {
-                    self.diagnostics.push(Diagnostic {
+                    self.acc.diagnostics.push(Diagnostic {
                         code: "E0415".into(),
                         message: format!("invalid C11/LLVM memory ordering for {}", label),
                         span,
@@ -206,7 +206,7 @@ impl CheckerCtx {
                 _ => {}
             }
         }
-        self.diagnostics.push(Diagnostic {
+        self.acc.diagnostics.push(Diagnostic {
             code: "E0415".into(),
             message: format!(
                 "unproved C11/LLVM memory ordering for {} (Fail-Closed)",
@@ -250,7 +250,7 @@ impl CheckerCtx {
     ) {
         if fname == "raw_asm" {
             if cur_fn.is_pure {
-                self.diagnostics.push(Diagnostic {
+                self.acc.diagnostics.push(Diagnostic {
                     code: "E0610".into(),
                     message: format!(
                         "purity violation: `pure fn {}` cannot call `raw_asm`",
@@ -264,13 +264,13 @@ impl CheckerCtx {
             if let Some(arg0) = args.first() {
                 let is_const_str = match &arg0.value.kind {
                     ExprKind::Str(_) => true,
-                    ExprKind::Ident(cn) => self.consts.get(cn).is_some_and(|(cd, _, _)| {
+                    ExprKind::Ident(cn) => self.defs.consts.get(cn).is_some_and(|(cd, _, _)| {
                         !cd.is_mutable_static() && matches!(cd.value.kind, ExprKind::Str(_))
                     }),
                     _ => false,
                 };
                 if !is_const_str {
-                    self.diagnostics.push(Diagnostic {
+                    self.acc.diagnostics.push(Diagnostic {
                         code: "E0806".into(),
                         message: "`raw_asm(tmpl)` requires a compile-time constant string literal template".into(),
                         span: arg0.value.span,
@@ -285,7 +285,7 @@ impl CheckerCtx {
         }
         if fname == "asm_memory_barrier" {
             if cur_fn.is_pure {
-                self.diagnostics.push(Diagnostic {
+                self.acc.diagnostics.push(Diagnostic {
                     code: "E0610".into(),
                     message: format!(
                         "purity violation: `pure fn {}` cannot call `asm_memory_barrier`",
@@ -300,7 +300,7 @@ impl CheckerCtx {
         }
         if fname == "static_addr" && args.len() == 1 {
             if cur_fn.is_pure {
-                self.diagnostics.push(Diagnostic {
+                self.acc.diagnostics.push(Diagnostic {
                     code: "E0610".into(),
                     message: format!("purity violation: `pure fn {}` cannot call `static_addr`", cur_fn.name),
                     span,
@@ -310,9 +310,9 @@ impl CheckerCtx {
             }
             match &args[0].value.kind {
                 ExprKind::Ident(target) => {
-                    if let Some((cdecl, _, _)) = self.consts.get(target) {
+                    if let Some((cdecl, _, _)) = self.defs.consts.get(target) {
                         if !cdecl.is_mutable_static() {
-                            self.diagnostics.push(Diagnostic {
+                            self.acc.diagnostics.push(Diagnostic {
                                 code: "E0205".into(),
                                 message: format!(
                                     "`static_addr({})` requires a `@static_global` or `@thread_local` variable, not immutable `const`",
@@ -324,7 +324,7 @@ impl CheckerCtx {
                             });
                         }
                     } else {
-                        self.diagnostics.push(Diagnostic {
+                        self.acc.diagnostics.push(Diagnostic {
                             code: "E0205".into(),
                             message: format!(
                                 "`static_addr({})` target is not a `@static_global` or `@thread_local` variable",
@@ -337,7 +337,7 @@ impl CheckerCtx {
                     }
                 }
                 _ => {
-                    self.diagnostics.push(Diagnostic {
+                    self.acc.diagnostics.push(Diagnostic {
                         code: "E0205".into(),
                         message: "`static_addr` expects a `@static_global` or `@thread_local` identifier".into(),
                         span: args[0].value.span,
@@ -367,7 +367,7 @@ impl CheckerCtx {
         if fname != "atomic_fence" && !args.is_empty() {
             let pty = self.infer_expr_type(&args[0].value, var_types);
             if !self.is_raw_int_ptr_ty(&pty) {
-                self.diagnostics.push(Diagnostic {
+                self.acc.diagnostics.push(Diagnostic {
                     code: "E0205".into(),
                     message: format!(
                         "`{}` expects a 64-bit integer pointer (`Ptr[Int]` / `MutPtr[Int]`), found `{}`",
@@ -531,7 +531,7 @@ impl CheckerCtx {
         span: Span,
     ) {
         if args.is_empty() || args.len() > 9 {
-            self.diagnostics.push(Diagnostic {
+            self.acc.diagnostics.push(Diagnostic {
                 code: "E0202".into(),
                 message: format!(
                     "builtin `{}` expects 1..=9 arguments (`fn_ptr` plus 0..=8 C-ABI args), found {}",
@@ -545,7 +545,7 @@ impl CheckerCtx {
         }
         for (idx, a) in args.iter().enumerate() {
             if let Some(ref k) = a.name {
-                self.diagnostics.push(Diagnostic {
+                self.acc.diagnostics.push(Diagnostic {
                     code: "E0202".into(),
                     message: format!("unknown named argument `{}` for builtin `{}`", k, fname),
                     span: a.value.span,
@@ -562,7 +562,7 @@ impl CheckerCtx {
                     } else if ta.is_empty() {
                         if idx == 0 {
                             name == "Any"
-                                || self.cur_type_params.contains(name)
+                                || self.fn_state.cur_type_params.contains(name)
                                 || matches!(
                                     name.as_str(),
                                     "Int" | "Int64" | "UInt64" | "ISize" | "USize"
@@ -570,7 +570,7 @@ impl CheckerCtx {
                         } else {
                             name == "Any"
                                 || name == "Bool"
-                                || self.cur_type_params.contains(name)
+                                || self.fn_state.cur_type_params.contains(name)
                                 || matches!(ScalarKind::from_name(name), Some(k) if k.is_int())
                         }
                     } else {
@@ -585,7 +585,7 @@ impl CheckerCtx {
                 } else {
                     "integer, `Bool`, `Ptr[T]`, or `MutPtr[T]` C-ABI scalar"
                 };
-                self.diagnostics.push(Diagnostic {
+                self.acc.diagnostics.push(Diagnostic {
                     code: "E0205".into(),
                     message: format!(
                         "builtin `{}` argument {} expects {}, found `{}`",
@@ -637,7 +637,7 @@ impl CheckerCtx {
             match attr.name.as_str() {
                 "mem.align" | "ffi.align" => {
                     if !is_rec_or_union {
-                        self.diagnostics.push(Diagnostic {
+                        self.acc.diagnostics.push(Diagnostic {
                             code: "E0806".into(),
                             message: format!(
                                 "`@{}` is only valid on `record` or `union` declarations, not {}",
@@ -656,7 +656,7 @@ impl CheckerCtx {
                             ExprKind::Int(n) if n > 0 && (n as usize).is_power_of_two()
                         );
                     if !valid && attr.name == "mem.align" {
-                        self.diagnostics.push(Diagnostic {
+                        self.acc.diagnostics.push(Diagnostic {
                             code: "E0806".into(),
                             message: "`@mem.align(N)` requires exactly 1 positive power-of-two integer argument (e.g. 1, 2, 4, 8, 16, 32, 64)".into(),
                             span: attr.span,
@@ -667,7 +667,7 @@ impl CheckerCtx {
                 }
                 "mem.packed" => {
                     if !is_rec_or_union || !attr.args.is_empty() {
-                        self.diagnostics.push(Diagnostic {
+                        self.acc.diagnostics.push(Diagnostic {
                             code: "E0806".into(),
                             message: format!(
                                 "`@mem.packed` takes no arguments and is only valid on `record` or `union`, not {}",
@@ -681,7 +681,7 @@ impl CheckerCtx {
                 }
                 "mem.thread_local" => {
                     if !is_rec_or_enum || !attr.args.is_empty() {
-                        self.diagnostics.push(Diagnostic {
+                        self.acc.diagnostics.push(Diagnostic {
                             code: "E0806".into(),
                             message: format!(
                                 "`@mem.thread_local` takes no arguments and is only valid on `record` or `enum`, not {}",
@@ -695,7 +695,7 @@ impl CheckerCtx {
                 }
                 "codegen.link_section" => {
                     if !is_fn && !is_static_global {
-                        self.diagnostics.push(Diagnostic {
+                        self.acc.diagnostics.push(Diagnostic {
                             code: "E0806".into(),
                             message: format!(
                                 "`@codegen.link_section(\"...\")` is only valid on `fn` or `@static_global var`, not {}",
@@ -713,7 +713,7 @@ impl CheckerCtx {
                             ExprKind::Str(s) if taut_syntax::is_valid_link_section_name(s)
                         );
                     if !valid {
-                        self.diagnostics.push(Diagnostic {
+                        self.acc.diagnostics.push(Diagnostic {
                             code: "E0806".into(),
                             message: "`@codegen.link_section(...)` requires a single non-empty printable ASCII section name string literal (e.g. \".text.boot\")".into(),
                             span: attr.span,
@@ -724,7 +724,7 @@ impl CheckerCtx {
                 }
                 "codegen.naked" => {
                     if !is_fn || is_async_fn || !attr.args.is_empty() {
-                        self.diagnostics.push(Diagnostic {
+                        self.acc.diagnostics.push(Diagnostic {
                             code: "E0806".into(),
                             message: "`@codegen.naked` takes no arguments and is only valid on synchronous `fn` declarations".into(),
                             span: attr.span,
@@ -735,7 +735,7 @@ impl CheckerCtx {
                 }
                 "codegen.used" => {
                     if (!is_fn && !is_static_global) || !attr.args.is_empty() {
-                        self.diagnostics.push(Diagnostic {
+                        self.acc.diagnostics.push(Diagnostic {
                             code: "E0806".into(),
                             message: format!(
                                 "`@codegen.used` takes no arguments and is only valid on `fn` or `@static_global var`, not {}",

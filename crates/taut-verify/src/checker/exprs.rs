@@ -1,662 +1,38 @@
 use super::*;
 
-pub(super) fn scalar_int_bounds_and_bits(sk: Option<ScalarKind>) -> (i128, i128, i128, bool) {
-    match sk {
-        Some(ScalarKind::I8) => (i8::MIN as i128, i8::MAX as i128, 8, false),
-        Some(ScalarKind::I16) => (i16::MIN as i128, i16::MAX as i128, 16, false),
-        Some(ScalarKind::I32) => (i32::MIN as i128, i32::MAX as i128, 32, false),
-        Some(ScalarKind::U8) => (0, u8::MAX as i128, 8, true),
-        Some(ScalarKind::U16) => (0, u16::MAX as i128, 16, true),
-        Some(ScalarKind::U32) => (0, u32::MAX as i128, 32, true),
-        Some(ScalarKind::U64) => (0, u64::MAX as i128, 64, true),
-        _ => (i64::MIN as i128, i64::MAX as i128, 64, false),
-    }
-}
-
-fn binop_sym(op: BinOp) -> &'static str {
-    match op {
-        BinOp::Add => "+",
-        BinOp::Sub => "-",
-        BinOp::Mul => "*",
-        BinOp::Div => "/",
-        BinOp::Mod => "%",
-        BinOp::Shl => "<<",
-        BinOp::Shr => ">>",
-        _ => "op",
-    }
-}
-
-fn fmt_smt_i128(v: i128) -> String {
-    if v < 0 {
-        format!("(- {})", v.unsigned_abs())
-    } else {
-        v.to_string()
-    }
-}
-
 impl CheckerCtx {
-    fn push_l0_int_bounds(
-        &self,
-        q: &mut SmtQuery,
-        env: &L0Env,
-        smt_int_vars: &BTreeSet<String>,
-    ) {
-        for v in smt_int_vars {
-            if v == "_"
-                || self.cur_adt_vars.contains_key(v)
-                || self.cur_float_sorts.contains_key(v)
-                || self.cur_bool_vars.contains(v)
-                || self.cur_ghost_view_sorts.contains_key(v)
-            {
-                continue;
-            }
-            if let Some(ai) = env.ints.get(v) {
-                let sym = crate::smt::smt_ident(v);
-                if ai.interval.min > i128::MIN / 4 {
-                    q.premises
-                        .push(format!("(>= {} {})", sym, fmt_smt_i128(ai.interval.min)));
-                }
-                if ai.interval.max < i128::MAX / 4 {
-                    q.premises
-                        .push(format!("(<= {} {})", sym, fmt_smt_i128(ai.interval.max)));
-                }
-            }
+    /// Evaluates the L0 abstract integer interval of `expr`, combining direct `env.eval_abs_int`
+    /// with any sound branch-joined interval recorded at `expr.id` during `check_expr` (`DEF-121`).
+    /// Strictly fail-closed on `NodeId::DUMMY` and inside `wrapping { ... }` blocks.
+    pub(super) fn eval_checked_expr_abs_int(&self, expr: &Expr, env: &L0Env) -> AbsInt {
+        let direct = env.eval_abs_int(expr, None);
+        if !self.fn_state.in_wrapping
+            && expr.id.is_valid()
+            && let Some(&cached) = self.fn_state.expr_abs_ints.get(&expr.id)
+        {
+            return direct.meet_preserving_wide(cached);
         }
+        direct
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn smt_proves_int_bounds(
-        &self,
-        expr: &Expr,
-        lo: i128,
-        hi: i128,
-        env: &L0Env,
-        smt_int_vars: &BTreeSet<String>,
-        smt_premises: &[(Expr, BTreeMap<String, String>)],
-        speculative: bool,
-    ) -> bool {
-        let mut q = self.new_smt_query();
-        if speculative {
-            q.speculative = true;
-            q.rlimit = 60_000;
-        }
-        self.declare_query_vars(&mut q, smt_int_vars);
-        self.push_l0_int_bounds(&mut q, env, smt_int_vars);
-        for (p, s) in smt_premises {
-            let _ = q.add_premise_expr(p, s);
-        }
-        let Ok(enc) = q.encode_expr(expr, &BTreeMap::new()) else {
-            return false;
-        };
-        q.goal = format!(
-            "(and (>= {} {}) (<= {} {}))",
-            enc,
-            fmt_smt_i128(lo),
-            enc,
-            fmt_smt_i128(hi)
-        );
-        matches!(q.solve(), SmtOutcome::Proved)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn check_shift_count_safety(
-        &mut self,
-        node_id: NodeId,
-        op: BinOp,
-        right: &Expr,
-        sk: Option<ScalarKind>,
-        ty_dep: bool,
-        cur_fn: &FnDecl,
-        env: &L0Env,
-        smt_int_vars: &BTreeSet<String>,
-        smt_premises: &[(Expr, BTreeMap<String, String>)],
-        span: Span,
-    ) {
-        if cur_fn.is_ghost || self.in_ghost {
+    /// Records a sound checked interval for `id`, or removes any stale entry whenever the
+    /// result is `None`, `Top`, empty, or computed inside `wrapping { ... }`.
+    pub(super) fn record_expr_abs_int(&mut self, id: NodeId, val: Option<AbsInt>) {
+        if !id.is_valid() {
             return;
         }
-        let (_, _, bits, _) = scalar_int_bounds_and_bits(sk);
-        let r_iv = env.eval_abs_int(right, None).interval;
-        if r_iv.max < 0 || r_iv.min >= bits {
-            self.diagnostics.push(Diagnostic {
-                code: "E0412".into(),
-                message: format!(
-                    "shift count out of range in `{}` for {}-bit integer (must satisfy `0 <= shift < {}`)",
-                    binop_sym(op),
-                    bits,
-                    bits
-                ),
-                span,
-                notes: vec![format!(
-                    "mask or refine the shift amount to `0 <= shift < {}` to prevent undefined behavior",
-                    bits
-                )],
-                counterexample: BTreeMap::new(),
-            });
+        if self.fn_state.in_wrapping {
+            self.fn_state.expr_abs_ints.remove(&id);
             return;
         }
-        let ge0 = Expr {
-            kind: ExprKind::Binary {
-                op: BinOp::Ge,
-                left: Box::new(right.clone()),
-                right: Box::new(Expr {
-                    kind: ExprKind::Int(0),
-                    span: right.span,
-                    id: Default::default(),
-                }),
-            },
-            span: right.span,
-            id: Default::default(),
-        };
-        let ltw = Expr {
-            kind: ExprKind::Binary {
-                op: BinOp::Lt,
-                left: Box::new(right.clone()),
-                right: Box::new(Expr {
-                    kind: ExprKind::Int(bits as i64),
-                    span: right.span,
-                    id: Default::default(),
-                }),
-            },
-            span: right.span,
-            id: Default::default(),
-        };
-        let l0_ok = (r_iv.min >= 0 && r_iv.max < bits)
-            || (matches!(env.check_predicate(&ge0, None), L0Result::Proved)
-                && matches!(env.check_predicate(&ltw, None), L0Result::Proved));
-        if l0_ok {
-            self.record_proved_no_overflow(node_id, ty_dep);
-            return;
-        }
-        if self.strict_overflow {
-            if self.smt_proves_int_bounds(right, 0, bits - 1, env, smt_int_vars, smt_premises, false) {
-                self.record_proved_no_overflow(node_id, ty_dep);
-                self.proofs.push(ProofRecord {
-                    obligation: format!("shift count in 0..{} for `{}`", bits, binop_sym(op)),
-                    tier: ProofTier::L1Smt,
-                    span,
-                });
-            } else {
-                self.diagnostics.push(Diagnostic {
-                    code: "E0412".into(),
-                    message: format!(
-                        "potential out-of-range shift count in `{}` for {}-bit integer (not proved `0 <= shift < {}`)",
-                        binop_sym(op),
-                        bits,
-                        bits
-                    ),
-                    span,
-                    notes: vec![format!(
-                        "refine shift amount with `where self >= 0 && self < {}` or guard before shifting",
-                        bits
-                    )],
-                    counterexample: BTreeMap::new(),
-                });
+        match val {
+            Some(abs) if abs != AbsInt::top() && !abs.interval.is_empty() => {
+                self.fn_state.expr_abs_ints.insert(id, abs);
+            }
+            _ => {
+                self.fn_state.expr_abs_ints.remove(&id);
             }
         }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn check_signed_div_overflow_safety(
-        &mut self,
-        node_id: NodeId,
-        left: &Expr,
-        right: &Expr,
-        sk: Option<ScalarKind>,
-        ty_dep: bool,
-        cur_fn: &FnDecl,
-        env: &L0Env,
-        smt_int_vars: &BTreeSet<String>,
-        smt_premises: &[(Expr, BTreeMap<String, String>)],
-        span: Span,
-    ) {
-        if cur_fn.is_ghost || self.in_ghost {
-            return;
-        }
-        let (ty_min, _, bits, is_unsigned) = scalar_int_bounds_and_bits(sk);
-        if is_unsigned {
-            self.record_proved_no_overflow(node_id, ty_dep);
-            return;
-        }
-        let l_iv = env.eval_abs_int(left, None).interval;
-        let r_iv = env.eval_abs_int(right, None).interval;
-        if l_iv.min == ty_min && l_iv.max == ty_min && r_iv.min == -1 && r_iv.max == -1 {
-            self.diagnostics.push(Diagnostic {
-                code: "E0412".into(),
-                message: format!(
-                    "signed {}-bit division/modulo overflow (`{} / -1`)",
-                    bits, ty_min
-                ),
-                span,
-                notes: vec![format!(
-                    "guard against `lhs == {} && rhs == -1` to prevent signed division trap/UB",
-                    ty_min
-                )],
-                counterexample: BTreeMap::new(),
-            });
-            return;
-        }
-        if l_iv.min > ty_min || r_iv.min >= 0 || r_iv.max < -1 {
-            self.record_proved_no_overflow(node_id, ty_dep);
-            return;
-        }
-        if self.strict_overflow {
-            let mut q = self.new_smt_query();
-            self.declare_query_vars(&mut q, smt_int_vars);
-            self.push_l0_int_bounds(&mut q, env, smt_int_vars);
-            for (p, s) in smt_premises {
-                let _ = q.add_premise_expr(p, s);
-            }
-            let proved = match (
-                q.encode_expr(left, &BTreeMap::new()),
-                q.encode_expr(right, &BTreeMap::new()),
-            ) {
-                (Ok(le), Ok(re)) => {
-                    q.goal = format!("(or (> {} {}) (not (= {} (- 1))))", le, fmt_smt_i128(ty_min), re);
-                    matches!(q.solve(), SmtOutcome::Proved)
-                }
-                _ => false,
-            };
-            if proved {
-                self.record_proved_no_overflow(node_id, ty_dep);
-                self.proofs.push(ProofRecord {
-                    obligation: "signed division/modulo != MIN / -1".into(),
-                    tier: ProofTier::L1Smt,
-                    span,
-                });
-            } else {
-                self.diagnostics.push(Diagnostic {
-                    code: "E0412".into(),
-                    message: format!(
-                        "potential signed {}-bit division/modulo overflow (`lhs == {} && rhs == -1` not excluded)",
-                        bits, ty_min
-                    ),
-                    span,
-                    notes: vec![format!(
-                        "constrain dividend `> {}` or divisor `> 0` / `!= -1`",
-                        ty_min
-                    )],
-                    counterexample: BTreeMap::new(),
-                });
-            }
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn check_signed_neg_overflow_safety(
-        &mut self,
-        node_id: NodeId,
-        inner: &Expr,
-        sk: Option<ScalarKind>,
-        ty_dep: bool,
-        cur_fn: &FnDecl,
-        env: &L0Env,
-        smt_int_vars: &BTreeSet<String>,
-        smt_premises: &[(Expr, BTreeMap<String, String>)],
-        span: Span,
-    ) {
-        if cur_fn.is_ghost || self.in_ghost {
-            return;
-        }
-        // Negative literal `-9223372036854775808` is lexed as `Unary(Neg, Int(i64::MIN))`;
-        // it represents the literal value `i64::MIN` itself, not a runtime negation of `i64::MIN`.
-        if matches!(inner.kind, ExprKind::Int(n) if n == i64::MIN) {
-            self.record_proved_no_overflow(node_id, ty_dep);
-            return;
-        }
-        let (ty_min, ty_max, bits, is_unsigned) = scalar_int_bounds_and_bits(sk);
-        let v_iv = env.eval_abs_int(inner, None).interval;
-        if is_unsigned {
-            if v_iv.min > 0 {
-                self.diagnostics.push(Diagnostic {
-                    code: "E0412".into(),
-                    message: format!("unsigned {}-bit negation overflow (`-x` with `x > 0`)", bits),
-                    span,
-                    notes: vec!["unsigned integers cannot represent negative values; cast to a signed integer first".into()],
-                    counterexample: BTreeMap::new(),
-                });
-                return;
-            }
-            if v_iv.min == 0 && v_iv.max == 0 {
-                self.record_proved_no_overflow(node_id, ty_dep);
-                return;
-            }
-            if self.strict_overflow {
-                if self.smt_proves_int_bounds(inner, 0, 0, env, smt_int_vars, smt_premises, false) {
-                    self.record_proved_no_overflow(node_id, ty_dep);
-                    self.proofs.push(ProofRecord {
-                        obligation: format!("unsigned {}-bit negation operand == 0", bits),
-                        tier: ProofTier::L1Smt,
-                        span,
-                    });
-                } else {
-                    self.diagnostics.push(Diagnostic {
-                        code: "E0412".into(),
-                        message: format!(
-                            "potential unsigned {}-bit negation overflow (operand not proved `== 0`)",
-                            bits
-                        ),
-                        span,
-                        notes: vec!["cast to a signed integer before negation".into()],
-                        counterexample: BTreeMap::new(),
-                    });
-                }
-            }
-            return;
-        }
-        if v_iv.min == ty_min && v_iv.max == ty_min {
-            self.diagnostics.push(Diagnostic {
-                code: "E0412".into(),
-                message: format!("signed {}-bit negation overflow (`-({})`)", bits, ty_min),
-                span,
-                notes: vec![format!("require operand `> {}` before unary negation", ty_min)],
-                counterexample: BTreeMap::new(),
-            });
-            return;
-        }
-        if v_iv.min > ty_min {
-            self.record_proved_no_overflow(node_id, ty_dep);
-            return;
-        }
-        if self.strict_overflow {
-            if self.smt_proves_int_bounds(inner, ty_min + 1, ty_max, env, smt_int_vars, smt_premises, false) {
-                self.record_proved_no_overflow(node_id, ty_dep);
-                self.proofs.push(ProofRecord {
-                    obligation: format!("signed negation != {}", ty_min),
-                    tier: ProofTier::L1Smt,
-                    span,
-                });
-            } else {
-                self.diagnostics.push(Diagnostic {
-                    code: "E0412".into(),
-                    message: format!(
-                        "potential signed {}-bit negation overflow (operand not proved `> {}`)",
-                        bits, ty_min
-                    ),
-                    span,
-                    notes: vec![format!("refine operand with `where self > {}`", ty_min)],
-                    counterexample: BTreeMap::new(),
-                });
-            }
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn check_strict_binop_overflow(
-        &mut self,
-        node_id: NodeId,
-        op: BinOp,
-        left: &Expr,
-        right: &Expr,
-        sk: Option<ScalarKind>,
-        ty_dep: bool,
-        cur_fn: &FnDecl,
-        env: &L0Env,
-        smt_int_vars: &BTreeSet<String>,
-        smt_premises: &[(Expr, BTreeMap<String, String>)],
-        span: Span,
-    ) {
-        if cur_fn.is_ghost || self.in_ghost {
-            return;
-        }
-        let (ty_min, ty_max, bits, _) = scalar_int_bounds_and_bits(sk);
-        let synth = Expr {
-            kind: ExprKind::Binary {
-                op,
-                left: Box::new(left.clone()),
-                right: Box::new(right.clone()),
-            },
-            span,
-            id: Default::default(),
-        };
-        let res_iv = env.eval_abs_int(&synth, None).interval;
-        if res_iv.min <= res_iv.max && (res_iv.min > ty_max || res_iv.max < ty_min) {
-            self.diagnostics.push(Diagnostic {
-                code: "E0412".into(),
-                message: format!(
-                    "guaranteed {}-bit integer overflow in `{}` (interval [{}..={}] outside `{}..={}`)",
-                    bits,
-                    binop_sym(op),
-                    res_iv.min,
-                    res_iv.max,
-                    ty_min,
-                    ty_max
-                ),
-                span,
-                notes: vec![
-                    "use wider integer types, tighten input bounds, or use `wrapping_add`/`wrapping_sub`/`wrapping_mul` for explicit modular arithmetic".into(),
-                ],
-                counterexample: BTreeMap::new(),
-            });
-            return;
-        }
-        if !self.strict_overflow {
-            return;
-        }
-        if self.smt_proves_int_bounds(&synth, ty_min, ty_max, env, smt_int_vars, smt_premises, false) {
-            self.record_proved_no_overflow(node_id, ty_dep);
-            self.proofs.push(ProofRecord {
-                obligation: format!("overflow-free `{}` within {}-bit bounds", binop_sym(op), bits),
-                tier: ProofTier::L1Smt,
-                span,
-            });
-        } else {
-            self.diagnostics.push(Diagnostic {
-                code: "E0412".into(),
-                message: format!(
-                    "potential {}-bit integer overflow in `{}` (not proved within `{}..={}`)",
-                    bits,
-                    binop_sym(op),
-                    ty_min,
-                    ty_max
-                ),
-                span,
-                notes: vec![
-                    "tighten refinement bounds (e.g. `where self >= ... && self <= ...`) or use `wrapping_add`/`wrapping_sub`/`wrapping_mul` for explicit modular arithmetic".into(),
-                ],
-                counterexample: BTreeMap::new(),
-            });
-        }
-    }
-
-    fn lookup_method_lowered_sym(
-        &self,
-        receiver_ty: &TypeExpr,
-        method_name: &str,
-        def_span: Span,
-    ) -> Option<String> {
-        let base = self.resolve_base_type(receiver_ty);
-        if matches!(base, TypeExpr::Dyn { .. }) {
-            return None;
-        }
-        let mut heads: Vec<String> = Vec::new();
-        if let TypeExpr::Named { name, .. } = receiver_ty {
-            if self.cur_type_params.contains(name) {
-                return None;
-            }
-            heads.push(name.clone());
-        }
-        if let TypeExpr::Named { name, .. } = &base {
-            if self.cur_type_params.contains(name) {
-                return None;
-            }
-            if !heads.contains(name) {
-                heads.push(name.clone());
-            }
-        }
-        let repr = self.resolve_repr_type(receiver_ty);
-        if let TypeExpr::Named { name, .. } = &repr {
-            if !self.cur_type_params.contains(name) && !heads.contains(name) {
-                heads.push(name.clone());
-            }
-        }
-        for head in heads {
-            // Inside a generic template, leave overloaded inherent method resolution to monomorphization.
-            if !self.cur_type_params.is_empty()
-                && self
-                    .inherent_methods
-                    .get(&(head.clone(), method_name.to_string()))
-                    .is_some_and(|v| v.len() > 1)
-            {
-                return None;
-            }
-            if let Some(sym) = self.method_lowered_syms.get(&(
-                head,
-                method_name.to_string(),
-                (def_span.file_id, def_span.start, def_span.end),
-            )) {
-                return Some(sym.clone());
-            }
-        }
-        None
-    }
-
-    pub(super) fn record_hir_method_call(
-        &mut self,
-        expr: &Expr,
-        receiver_ty: TypeExpr,
-        method_name: &str,
-        has_self: bool,
-        inst: &FnDecl,
-        type_args: Vec<TypeExpr>,
-        def_span: Span,
-    ) {
-        if !expr.id.is_valid() {
-            return;
-        }
-        let resolved_sym = self.lookup_method_lowered_sym(&receiver_ty, method_name, def_span);
-        let mut self_sub = BTreeMap::new();
-        self_sub.insert("Self".to_string(), receiver_ty.clone());
-        let ret_ty = inst
-            .ret_ty
-            .as_ref()
-            .map(|rt| subst_type_expr(rt, &self_sub))
-            .unwrap_or_else(|| named_ty("Unit"));
-        self.hir.method_calls.insert(
-            expr.id,
-            ResolvedMethodCall {
-                node_id: expr.id,
-                span: expr.span,
-                receiver_ty,
-                method_name: method_name.to_string(),
-                has_self,
-                ret_ty,
-                type_args,
-                method_def_span: Some(def_span),
-                resolved_sym,
-            },
-        );
-    }
-
-    pub(super) fn record_hir_op_call(
-        &mut self,
-        expr: &Expr,
-        receiver_ty: TypeExpr,
-        method_name: &str,
-        inst: &FnDecl,
-        def_span: Span,
-    ) {
-        if !expr.id.is_valid() {
-            return;
-        }
-        let resolved_sym = self.lookup_method_lowered_sym(&receiver_ty, method_name, def_span);
-        let mut self_sub = BTreeMap::new();
-        self_sub.insert("Self".to_string(), receiver_ty.clone());
-        let ret_ty = inst
-            .ret_ty
-            .as_ref()
-            .map(|rt| subst_type_expr(rt, &self_sub))
-            .unwrap_or_else(|| receiver_ty.clone());
-        self.hir.op_calls.insert(
-            expr.id,
-            ResolvedMethodCall {
-                node_id: expr.id,
-                span: expr.span,
-                receiver_ty,
-                method_name: method_name.to_string(),
-                has_self: true,
-                ret_ty,
-                type_args: Vec::new(),
-                method_def_span: Some(def_span),
-                resolved_sym,
-            },
-        );
-    }
-
-    pub(super) fn record_hir_generic_call(
-        &mut self,
-        expr: &Expr,
-        callee_name: &str,
-        inst: &FnDecl,
-        type_args: Vec<TypeExpr>,
-        def_span: Span,
-    ) {
-        if !expr.id.is_valid() {
-            return;
-        }
-        let is_overloaded = self
-            .fn_overloads
-            .get(callee_name)
-            .is_some_and(|v| v.len() > 1);
-        let resolved_sym = if is_overloaded && !self.cur_type_params.is_empty() {
-            None
-        } else {
-            self.fn_lowered_syms
-                .get(&(
-                    callee_name.to_string(),
-                    (def_span.file_id, def_span.start, def_span.end),
-                ))
-                .cloned()
-        };
-        let ret_ty = inst.ret_ty.clone().unwrap_or_else(|| named_ty("Unit"));
-        self.hir.generic_calls.insert(
-            expr.id,
-            ResolvedGenericCall {
-                node_id: expr.id,
-                span: expr.span,
-                callee_name: callee_name.to_string(),
-                type_args,
-                ret_ty,
-                callee_def_span: Some(def_span),
-                resolved_sym,
-            },
-        );
-    }
-
-    pub(super) fn record_hir_direct_fn_call(
-        &mut self,
-        expr: &Expr,
-        fdecl: &FnDecl,
-        args: &[CallArg],
-        var_types: &BTreeMap<String, TypeExpr>,
-    ) {
-        if !expr.id.is_valid() {
-            return;
-        }
-        let inst = if fdecl.type_params.is_empty() {
-            fdecl.clone()
-        } else {
-            self.instantiate_method_from_args(fdecl, false, args, var_types)
-        };
-        let mut type_args = Vec::new();
-        if !fdecl.type_params.is_empty() {
-            let mut subst = BTreeMap::new();
-            let resolved_slots = resolve_call_args_best_effort(&fdecl.params, args);
-            for (p, opt_ra) in fdecl.params.iter().zip(resolved_slots.iter()) {
-                let Some(ra) = opt_ra else { continue; };
-                if !matches!(ra.arg.value.kind, ExprKind::Lambda { .. }) {
-                    let aty = self.infer_expr_type(&ra.arg.value, var_types);
-                    self.unify_type_pattern(&p.ty, &aty, &fdecl.type_params, &mut subst);
-                }
-            }
-            self.expand_assoc_projections(&mut subst);
-            for tp in &fdecl.type_params {
-                if let Some(ty) = subst.get(tp) {
-                    type_args.push(ty.clone());
-                }
-            }
-        }
-        self.record_hir_generic_call(expr, &fdecl.name, &inst, type_args, fdecl.span);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -725,6 +101,7 @@ impl CheckerCtx {
                 else_branch,
             } => {
                 self.check_expr_if(
+                    expr.id,
                     cond,
                     then_block,
                     else_branch,
@@ -768,6 +145,14 @@ impl CheckerCtx {
                     &mut m,
                     saw_return,
                 );
+                let blk_abs = if block_always_diverges(blk) {
+                    None
+                } else {
+                    blk.tail
+                        .as_deref()
+                        .map(|t| self.eval_checked_expr_abs_int(t, env))
+                };
+                self.record_expr_abs_int(expr.id, blk_abs);
             }
             ExprKind::GenericInst { expr: inner, .. }
             | ExprKind::Await(inner)
@@ -804,15 +189,15 @@ impl CheckerCtx {
                 );
             }
             ExprKind::Ident(name) => {
-                if !self.cur_shadowed_consts.contains(name) {
-                    if let Some((cdecl, _, _)) = self.consts.get(name).cloned() {
+                if !self.fn_state.cur_shadowed_consts.contains(name) {
+                    if let Some((cdecl, _, _)) = self.defs.consts.get(name).cloned() {
                         let def_fid = cdecl.span.file_id;
                         self.check_symbol_visible(name, def_fid, expr.span);
                         self.check_mutable_static_access(name, &cdecl, cur_fn, false, expr.span);
                     }
                 }
                 if !var_types.contains_key(name) {
-                    if let Some(cands) = self.fn_overloads.get(name) {
+                    if let Some(cands) = self.defs.fn_overloads.get(name) {
                         let any_vis = cands
                             .iter()
                             .any(|c| self.is_symbol_visible_quiet(name, c.span.file_id, expr.span));
@@ -887,9 +272,9 @@ impl CheckerCtx {
                     expr.span,
                 );
             } else if self.is_int_ty(&raw_it) && !self.is_float_ty(&raw_it) {
-                if self.in_wrapping {
+                if self.fn_state.in_wrapping {
                     if expr.id.is_valid() {
-                        self.hir.wrapping_arith_nodes.insert(expr.id);
+                        self.acc.hir.wrapping_arith_nodes.insert(expr.id);
                     }
                 } else {
                     let sk = self.scalar_kind_of_ty(&raw_it);
@@ -940,7 +325,7 @@ impl CheckerCtx {
                 if matches!(op, BinOp::And | BinOp::Or | BinOp::Implies) {
                     let pre_r_prem_len = smt_premises.len();
                     let pre_r_call_rets: BTreeSet<String> =
-                        self.cur_call_ret_syms.values().cloned().collect();
+                        self.fn_state.cur_call_ret_syms.values().cloned().collect();
                     let left_anf = self.replace_call_ret_syms(left);
                     let pre_env = Box::new(env.clone());
                     let mut r_env = Box::new(env.clone());
@@ -976,7 +361,7 @@ impl CheckerCtx {
                         saw_return,
                     );
                     let r_new_call_rets: BTreeSet<String> = self
-                        .cur_call_ret_syms
+                        .fn_state.cur_call_ret_syms
                         .values()
                         .filter(|v| !pre_r_call_rets.contains(*v))
                         .cloned()
@@ -1052,7 +437,7 @@ impl CheckerCtx {
                         expr.span,
                     );
                 } else if *op == BinOp::MatMul && raw_lt.display_name() != "Any" {
-                    self.diagnostics.push(Diagnostic {
+                    self.acc.diagnostics.push(Diagnostic {
                         code: "E0205".into(),
                         message: format!(
                             "operator `@` is not defined for type `{}`",
@@ -1117,7 +502,7 @@ impl CheckerCtx {
                     )
                 {
                     if l_simd != r_simd {
-                        self.diagnostics.push(Diagnostic {
+                        self.acc.diagnostics.push(Diagnostic {
                             code: "E0205".into(),
                             message: format!(
                                 "cannot mix `{}` and `{}` in SIMD expression",
@@ -1130,7 +515,7 @@ impl CheckerCtx {
                         });
                     } else if let Some(sk) = l_simd {
                         if sk.binop_builtin(*op).is_none() && user_op_method.is_none() {
-                            self.diagnostics.push(Diagnostic {
+                            self.acc.diagnostics.push(Diagnostic {
                                 code: "E0205".into(),
                                 message: format!(
                                     "operator `{:?}` is not supported on SIMD type `{}`",
@@ -1150,7 +535,7 @@ impl CheckerCtx {
                             || (l_int && r_float)
                             || matches!((l_sk, r_sk), (Some(a), Some(b)) if a != b)
                         {
-                            self.diagnostics.push(Diagnostic {
+                            self.acc.diagnostics.push(Diagnostic {
                                 code: "E0205".into(),
                                 message: format!(
                                     "cannot mix `{}` and `{}` in arithmetic expression",
@@ -1165,9 +550,9 @@ impl CheckerCtx {
                             && r_int
                             && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
                         {
-                            if self.in_wrapping {
+                            if self.fn_state.in_wrapping {
                                 if expr.id.is_valid() {
-                                    self.hir.wrapping_arith_nodes.insert(expr.id);
+                                    self.acc.hir.wrapping_arith_nodes.insert(expr.id);
                                 }
                             } else {
                             let ty_dep = self.type_depends_on_active_tparam(&raw_lt)
@@ -1222,7 +607,7 @@ impl CheckerCtx {
                     }
                     BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
                         if l_float || r_float {
-                            self.diagnostics.push(Diagnostic {
+                            self.acc.diagnostics.push(Diagnostic {
                                 code: "E0205".into(),
                                 message: "bitwise operators are not supported on `Float`".into(),
                                 span: expr.span,
@@ -1232,7 +617,7 @@ impl CheckerCtx {
                         } else if matches!(op, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor)
                             && matches!((l_sk, r_sk), (Some(a), Some(b)) if a != b)
                         {
-                            self.diagnostics.push(Diagnostic {
+                            self.acc.diagnostics.push(Diagnostic {
                                 code: "E0205".into(),
                                 message: format!(
                                     "cannot mix `{}` and `{}` in bitwise expression",
@@ -1283,7 +668,7 @@ impl CheckerCtx {
                             || (l_int && r_float)
                             || matches!((l_sk, r_sk), (Some(a), Some(b)) if a != b)
                         {
-                            self.diagnostics.push(Diagnostic {
+                            self.acc.diagnostics.push(Diagnostic {
                                 code: "E0205".into(),
                                 message: format!(
                                     "cannot compare `{}` and `{}`",
@@ -1295,12 +680,12 @@ impl CheckerCtx {
                                 counterexample: BTreeMap::new(),
                             });
                         } else if (l_text || r_text) && expr.id.is_valid() {
-                            self.hir.text_cmp_nodes.insert(expr.id);
+                            self.acc.hir.text_cmp_nodes.insert(expr.id);
                         }
                     }
                     BinOp::Eq | BinOp::Ne => {
                         if !self.types_compatible(&lt, &rt) {
-                            self.diagnostics.push(Diagnostic {
+                            self.acc.diagnostics.push(Diagnostic {
                                 code: "E0205".into(),
                                 message: format!(
                                     "cannot compare `{}` and `{}` for equality",
@@ -1319,14 +704,14 @@ impl CheckerCtx {
                                         || ln == "Text"
                                         || self.is_int_type_name(ln)
                                         || self.is_float_type_name(ln)
-                                        || self.enums.contains_key(ln);
+                                        || self.defs.enums.contains_key(ln);
                                     !is_prim
                                 }
                                 TypeExpr::Tuple(_, _) => true,
                                 _ => false,
                             };
                             if need_eq && !self.type_implements(&lt, "Eq") {
-                                self.diagnostics.push(Diagnostic {
+                                self.acc.diagnostics.push(Diagnostic {
                                     code: "E0505".into(),
                                     message: format!(
                                         "cannot compare `{}` with `==`/`!=`: type does not implement `Eq`",
@@ -1365,13 +750,13 @@ impl CheckerCtx {
                             if let Some(rule) = self.try_audit_nonzero_div_farkas(right, env) {
                                 self.record_farkas_audit("division denominator != 0", rule);
                             }
-                            self.proofs.push(ProofRecord {
+                            self.acc.proofs.push(ProofRecord {
                                 obligation: "division denominator != 0".into(),
                                 tier: ProofTier::L0Fast,
                                 span: expr.span,
                             });
                         } else {
-                            self.diagnostics.push(Diagnostic {
+                            self.acc.diagnostics.push(Diagnostic {
                                 code: "E0430".into(),
                                 message: "potential division/modulo by zero: denominator is not proved NonZero".into(),
                                 span: expr.span,
@@ -1386,7 +771,7 @@ impl CheckerCtx {
                         if let Some(rule) = self.try_audit_nonzero_div_farkas(right, env) {
                             self.record_farkas_audit("division denominator != 0 (elided)", rule);
                         }
-                        self.proofs.push(ProofRecord {
+                        self.acc.proofs.push(ProofRecord {
                             obligation: "division denominator != 0 (elided)".into(),
                             tier: ProofTier::L0Fast,
                             span: expr.span,
@@ -1429,9 +814,9 @@ impl CheckerCtx {
                 q_vars.insert(var.clone(), q_ty.clone());
                 let mut q_env = Box::new(env.clone());
                 let mut q_smt_vars = smt_int_vars.clone();
-                let prev_gv = self.cur_ghost_view_sorts.clone();
+                let prev_gv = self.fn_state.cur_ghost_view_sorts.clone();
                 if let Some(gvs) = self.ghost_view_sort_of_ty(&q_ty) {
-                    self.cur_ghost_view_sorts.insert(var.clone(), gvs);
+                    self.fn_state.cur_ghost_view_sorts.insert(var.clone(), gvs);
                 } else {
                     q_smt_vars.insert(var.clone());
                 }
@@ -1440,7 +825,7 @@ impl CheckerCtx {
                     self.check_expr(t, cur_fn, &mut q_env, &mut q_smt_vars, &mut q_premises, &q_vars, mutable_vars, active_mutate, saw_return);
                 }
                 self.check_expr(body, cur_fn, &mut q_env, &mut q_smt_vars, &mut q_premises, &q_vars, mutable_vars, active_mutate, saw_return);
-                self.cur_ghost_view_sorts = prev_gv;
+                self.fn_state.cur_ghost_view_sorts = prev_gv;
             }
             ExprKind::Try(inner) => {
                 self.check_expr(
@@ -1464,7 +849,7 @@ impl CheckerCtx {
                                 && !self.types_compatible(&rargs[1], &args[1])
                                 && !self.has_from_impl(&rargs[1], &args[1])
                             {
-                                self.diagnostics.push(Diagnostic {
+                                self.acc.diagnostics.push(Diagnostic {
                                     code: "E0205".into(),
                                     message: format!(
                                         "`?` error type mismatch in `{}`: function returns error `{}`, expression has error `{}`",
@@ -1480,7 +865,7 @@ impl CheckerCtx {
                         }
                         Some(TypeExpr::Named { name: rn, .. }) if rn == "Any" => {}
                         _ => {
-                            self.diagnostics.push(Diagnostic {
+                            self.acc.diagnostics.push(Diagnostic {
                                 code: "E0208".into(),
                                 message: format!(
                                     "operator `?` on `Result` can only be used in a function returning `Result`, but `{}` returns `{}`",
@@ -1500,7 +885,7 @@ impl CheckerCtx {
                     TypeExpr::Named { name, .. } if name == "Option" => match &fn_ret {
                         Some(TypeExpr::Named { name: rn, .. }) if rn == "Option" || rn == "Any" => {}
                         _ => {
-                            self.diagnostics.push(Diagnostic {
+                            self.acc.diagnostics.push(Diagnostic {
                                 code: "E0208".into(),
                                 message: format!(
                                     "operator `?` on `Option` can only be used in a function returning `Option`, but `{}` returns `{}`",
@@ -1519,7 +904,7 @@ impl CheckerCtx {
                     },
                     TypeExpr::Named { name, .. } if name == "Any" => {}
                     other => {
-                        self.diagnostics.push(Diagnostic {
+                        self.acc.diagnostics.push(Diagnostic {
                             code: "E0208".into(),
                             message: format!(
                                 "operator `?` requires `Result` or `Option`, found `{}`",
@@ -1550,7 +935,7 @@ impl CheckerCtx {
                 match tty {
                     TypeExpr::Tuple(elems, _) => {
                         if *index >= elems.len() {
-                            self.diagnostics.push(Diagnostic {
+                            self.acc.diagnostics.push(Diagnostic {
                                 code: "E0206".into(),
                                 message: format!(
                                     "tuple index `.{}` out of bounds for {}-tuple",
@@ -1565,7 +950,7 @@ impl CheckerCtx {
                     }
                     TypeExpr::Named { ref name, .. } if name == "Any" => {}
                     other => {
-                        self.diagnostics.push(Diagnostic {
+                        self.acc.diagnostics.push(Diagnostic {
                             code: "E0206".into(),
                             message: format!(
                                 "cannot use tuple index `.{}` on non-tuple type `{}`",
@@ -1605,7 +990,7 @@ impl CheckerCtx {
                 let st = self.infer_expr_type(start, var_types);
                 let et = self.infer_expr_type(end, var_types);
                 if !self.types_compatible(&named_ty("Int"), &st) {
-                    self.diagnostics.push(Diagnostic {
+                    self.acc.diagnostics.push(Diagnostic {
                         code: "E0205".into(),
                         message: format!(
                             "range start expects `Int`, found `{}`",
@@ -1617,7 +1002,7 @@ impl CheckerCtx {
                     });
                 }
                 if !self.types_compatible(&named_ty("Int"), &et) {
-                    self.diagnostics.push(Diagnostic {
+                    self.acc.diagnostics.push(Diagnostic {
                         code: "E0205".into(),
                         message: format!(
                             "range end expects `Int`, found `{}`",
@@ -1715,27 +1100,27 @@ impl CheckerCtx {
                     && smin >= dmin
                     && smax <= dmax
                     && let Some(crs) = self
-                        .cur_call_ret_syms
+                        .fn_state.cur_call_ret_syms
                         .get(&(inner.span.start, inner.span.end))
                         .cloned()
                 {
-                    self.cur_call_ret_syms
+                    self.fn_state.cur_call_ret_syms
                         .insert((expr.span.start, expr.span.end), crs);
                 }
                 let src_is_repr_int_enum = matches!(
                     &src_ty,
                     TypeExpr::Named { name, .. }
-                        if self.enums.get(name).is_some_and(|e| {
+                        if self.defs.enums.get(name).is_some_and(|e| {
                             taut_syntax::layout::explicit_int_repr_attr(&e.attrs).is_some()
                         })
                 );
                 let src_ok = self.scalar_kind_of_ty(&src_ty).is_some()
                     || src_is_repr_int_enum
-                    || matches!(&src_ty, TypeExpr::Named { name, .. } if matches!(name.as_str(), "Bool" | "Ptr" | "MutPtr" | "CStr" | "Any") || self.bitfields.contains_key(name));
+                    || matches!(&src_ty, TypeExpr::Named { name, .. } if matches!(name.as_str(), "Bool" | "Ptr" | "MutPtr" | "CStr" | "Any") || self.defs.bitfields.contains_key(name));
                 let dst_ok = self.scalar_kind_of_ty(&dst_ty).is_some()
-                    || matches!(&dst_ty, TypeExpr::Named { name, .. } if matches!(name.as_str(), "Bool" | "Ptr" | "MutPtr" | "CStr" | "Any") || self.bitfields.contains_key(name));
+                    || matches!(&dst_ty, TypeExpr::Named { name, .. } if matches!(name.as_str(), "Bool" | "Ptr" | "MutPtr" | "CStr" | "Any") || self.defs.bitfields.contains_key(name));
                 if !src_ok || !dst_ok {
-                    self.diagnostics.push(Diagnostic {
+                    self.acc.diagnostics.push(Diagnostic {
                         code: "E0205".into(),
                         message: format!(
                             "invalid cast from `{}` to `{}`",
@@ -1749,20 +1134,20 @@ impl CheckerCtx {
                 } else if let TypeExpr::Named { name: dst_name, .. } = ty {
                     self.check_type_bounds(ty, expr.span);
                     // If target is a refined type alias (e.g. `Range2to6` or `NonNegative[Int]`), `x as T` MUST be proved statically!
-                    if self.type_aliases.get(dst_name).and_then(|a| a.predicate.as_ref()).is_some() {
+                    if self.defs.type_aliases.get(dst_name).and_then(|a| a.predicate.as_ref()).is_some() {
                         match self.eval_refinement_cast(inner, ty, env, smt_int_vars, smt_premises) {
                             CastVerdict::Infallible => {
                                 let ty_dep = self.type_depends_on_active_tparam(&src_ty)
                                     || self.type_depends_on_active_tparam(ty);
                                 self.record_infallible_cast(expr.id, ty_dep);
-                                self.proofs.push(ProofRecord {
+                                self.acc.proofs.push(ProofRecord {
                                     obligation: format!("infallible refinement cast `as {}`", dst_name),
                                     tier: ProofTier::L0Fast,
                                     span: expr.span,
                                 });
                             }
                             CastVerdict::Disjoint(reason) => {
-                                self.diagnostics.push(Diagnostic {
+                                self.acc.diagnostics.push(Diagnostic {
                                     code: "E0416".into(),
                                     message: format!(
                                         "impossible cast to `{}`: source and target refinements are provably disjoint",
@@ -1841,14 +1226,14 @@ impl CheckerCtx {
                         let ty_dep = self.type_depends_on_active_tparam(&inner_ty)
                             || self.type_depends_on_active_tparam(ty);
                         self.record_infallible_cast(expr.id, ty_dep);
-                        self.proofs.push(ProofRecord {
+                        self.acc.proofs.push(ProofRecord {
                             obligation: format!("`as? {}` proved infallible (check elided)", ty.display_name()),
                             tier: ProofTier::L0Fast,
                             span: expr.span,
                         });
                     }
                     CastVerdict::Disjoint(reason) => {
-                        self.diagnostics.push(Diagnostic {
+                        self.acc.diagnostics.push(Diagnostic {
                             code: "E0416".into(),
                             message: format!(
                                 "impossible fallible cast `as? {}`: source and target refinements are provably disjoint",
@@ -1863,8 +1248,8 @@ impl CheckerCtx {
                 }
             }
             ExprKind::Unsafe(blk) => {
-                let prev = self.in_unsafe;
-                self.in_unsafe = true;
+                let prev = self.fn_state.in_unsafe;
+                self.fn_state.in_unsafe = true;
                 let mut u_vars = var_types.clone();
                 let mut u_mut = mutable_vars.clone();
                 let mut m = active_mutate.clone();
@@ -1879,7 +1264,7 @@ impl CheckerCtx {
                     &mut m,
                     saw_return,
                 );
-                self.in_unsafe = prev;
+                self.fn_state.in_unsafe = prev;
             }
             ExprKind::Wrapping(blk) => {
                 self.check_wrapping_block(
@@ -1893,6 +1278,7 @@ impl CheckerCtx {
                     active_mutate,
                     saw_return,
                 );
+                self.record_expr_abs_int(expr.id, None);
             }
             ExprKind::Index { target, index } => {
                 self.check_expr(
@@ -1924,14 +1310,14 @@ impl CheckerCtx {
                 let resolved_idx = self.resolve_index_hir_op(expr, index, &raw_tty, &tty);
                 self.record_semantic_expr_end_type(expr.span, &resolved_idx.output_ty);
                 if expr.id.is_valid() {
-                    self.hir.index_ops.insert(expr.id, resolved_idx);
+                    self.acc.hir.index_ops.insert(expr.id, resolved_idx);
                 }
                 if matches!(&index.kind, ExprKind::Range { .. }) {
                     // Range slicing (`s[a..b]`, `b[a..b]`, `xs[a..b]`) clamps safely at runtime.
                 } else if let TypeExpr::Array { len, .. } = tty {
                     let idx_abs = env.eval_abs_int(index, None);
                     if idx_abs.interval.max < 0 || idx_abs.interval.min >= len as i128 {
-                        self.diagnostics.push(Diagnostic {
+                        self.acc.diagnostics.push(Diagnostic {
                             code: "E0410".into(),
                             message: format!(
                                 "fixed array index out of bounds for length {}",
@@ -1973,7 +1359,7 @@ impl CheckerCtx {
                                 );
                             }
                         }
-                        self.proofs.push(ProofRecord {
+                        self.acc.proofs.push(ProofRecord {
                             obligation: format!("array index in bounds 0..{} (elided)", len),
                             tier: ProofTier::L0Fast,
                             span: index.span,
@@ -1987,7 +1373,7 @@ impl CheckerCtx {
                             smt_premises,
                         ) {
                             self.record_proved_safe_index(expr.id);
-                            self.proofs.push(ProofRecord {
+                            self.acc.proofs.push(ProofRecord {
                                 obligation: format!("array index in bounds 0..{} (elided)", len),
                                 tier,
                                 span: index.span,
@@ -2022,7 +1408,7 @@ impl CheckerCtx {
                             if let Some(rule) = self.try_audit_list_bounds_farkas(&lpath, index, env) {
                                 self.record_farkas_audit(ob.clone(), rule);
                             }
-                            self.proofs.push(ProofRecord {
+                            self.acc.proofs.push(ProofRecord {
                                 obligation: ob,
                                 tier,
                                 span: index.span,
@@ -2042,14 +1428,14 @@ impl CheckerCtx {
             ExprKind::Field { target, field } => {
                 if let ExprKind::Ident(ename) = &target.kind {
                     if !var_types.contains_key(ename) {
-                        if self.enum_variants.contains_key(&format!("{}.{}", ename, field)) {
-                            if let Some(ed) = self.enums.get(ename) {
+                        if self.defs.enum_variants.contains_key(&format!("{}.{}", ename, field)) {
+                            if let Some(ed) = self.defs.enums.get(ename) {
                                 self.check_symbol_visible(ename, ed.span.file_id, target.span);
                             }
                             return;
                         }
-                        if self.enums.contains_key(ename) {
-                            self.diagnostics.push(Diagnostic {
+                        if self.defs.enums.contains_key(ename) {
+                            self.acc.diagnostics.push(Diagnostic {
                                 code: "E0206".into(),
                                 message: format!("unknown variant `{}` on enum `{}`", field, ename),
                                 span: expr.span,
@@ -2061,15 +1447,15 @@ impl CheckerCtx {
                         let use_fid = if target.span.file_id != 0 {
                             target.span.file_id
                         } else {
-                            self.cur_file_id
+                            self.fn_state.cur_file_id
                         };
                         if let Some(imp_path) = self
-                            .file_visibility
+                            .defs.file_visibility
                             .get(use_fid as usize)
                             .and_then(|v| v.imported_namespaces.get(ename))
                             .map(|(_, p)| p.clone())
                         {
-                            self.diagnostics.push(Diagnostic {
+                            self.acc.diagnostics.push(Diagnostic {
                                 code: "E0106".into(),
                                 message: format!(
                                     "item `{}` not found in module `{}` (`{}`)",
@@ -2101,11 +1487,11 @@ impl CheckerCtx {
                 }
                 let tty = self.resolve_base_type(&raw_tty);
                 if let TypeExpr::Named { name: rname, .. } = tty {
-                    if let Some(rec) = self.records.get(&rname).cloned() {
+                    if let Some(rec) = self.defs.records.get(&rname).cloned() {
                         if let Some(fdecl) = rec.fields.iter().find(|f| f.name == *field) {
                             self.check_record_field_visible(&rec, fdecl, expr.span);
                         } else {
-                            self.diagnostics.push(Diagnostic {
+                            self.acc.diagnostics.push(Diagnostic {
                                 code: "E0206".into(),
                                 message: format!("unknown field `{}` on record `{}`", field, rname),
                                 span: expr.span,
@@ -2113,9 +1499,9 @@ impl CheckerCtx {
                                 counterexample: BTreeMap::new(),
                             });
                         }
-                    } else if let Some(bf) = self.bitfields.get(&rname) {
+                    } else if let Some(bf) = self.defs.bitfields.get(&rname) {
                         if !bf.fields.iter().any(|f| f.name == *field) {
-                            self.diagnostics.push(Diagnostic {
+                            self.acc.diagnostics.push(Diagnostic {
                                 code: "E0206".into(),
                                 message: format!("unknown field `{}` on bitfield `{}`", field, rname),
                                 span: expr.span,
@@ -2123,17 +1509,17 @@ impl CheckerCtx {
                                 counterexample: BTreeMap::new(),
                             });
                         }
-                    } else if let Some(u) = self.unions.get(&rname) {
+                    } else if let Some(u) = self.defs.unions.get(&rname) {
                         if !u.fields.iter().any(|f| f.name == *field) {
-                            self.diagnostics.push(Diagnostic {
+                            self.acc.diagnostics.push(Diagnostic {
                                 code: "E0206".into(),
                                 message: format!("unknown field `{}` on union `{}`", field, rname),
                                 span: expr.span,
                                 notes: vec![],
                                 counterexample: BTreeMap::new(),
                             });
-                        } else if !self.in_unsafe {
-                            self.diagnostics.push(Diagnostic {
+                        } else if !self.fn_state.in_unsafe {
+                            self.acc.diagnostics.push(Diagnostic {
                                 code: "E0800".into(),
                                 message: format!(
                                     "reading field `{}` of untagged union `{}` requires an `unsafe` block",
@@ -2144,8 +1530,8 @@ impl CheckerCtx {
                                 counterexample: BTreeMap::new(),
                             });
                         }
-                    } else if rname != "Any" && !self.cur_type_params.contains(&rname) {
-                        self.diagnostics.push(Diagnostic {
+                    } else if rname != "Any" && !self.fn_state.cur_type_params.contains(&rname) {
+                        self.acc.diagnostics.push(Diagnostic {
                             code: "E0206".into(),
                             message: format!("unknown field `{}` on type `{}`", field, rname),
                             span: expr.span,
@@ -2156,7 +1542,7 @@ impl CheckerCtx {
                 }
             }
             ExprKind::RecordLit { name, fields, .. } => {
-                if let Some(rec) = self.records.get(name) {
+                if let Some(rec) = self.defs.records.get(name) {
                     let def_fid = rec.span.file_id;
                     self.check_symbol_visible(name, def_fid, expr.span);
                 }

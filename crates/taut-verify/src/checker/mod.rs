@@ -1,23 +1,32 @@
+mod alpha_rename;
 mod audit_stream;
 mod builtin_methods;
 mod contracts;
 mod contracts_post;
 mod contracts_phi;
+mod contracts_bounds;
 mod contracts_kernel;
 mod ctx_init;
 mod decls;
 mod diag_polish;
 mod distinct;
 mod exprs;
+mod exprs_overflow_hir;
 mod exprs_calls;
+mod exprs_calls_inout;
 mod exprs_call_dispatch;
+mod exprs_call_field;
 mod exprs_dispatch;
 mod exprs_patterns;
 mod exprs_type_check;
 mod fn_check;
 mod fn_check_assign;
+mod fn_check_assign_field;
+mod fn_check_effects;
 mod fn_check_induction;
 mod fn_check_loops;
+mod fn_check_pure_summary;
+mod fn_check_stmt_loops;
 mod fn_check_stmts;
 mod helpers;
 mod helpers_idents;
@@ -32,14 +41,18 @@ mod parallel_driver;
 mod purity_ghost;
 mod runtime_primitives;
 mod smt_bridge;
+mod state;
 mod subst;
 mod types;
+mod visibility_hir;
+
+use state::{CheckerCtx, FnCheckState, ProofAccumState, SmtConfigState, TypeDefsState};
 
 use smt_bridge::{
     block_has_unguarded_loop, compute_non_total_fns, compute_recursive_fn_sccs,
 };
 
-use fn_check_loops::*;
+use fn_check_pure_summary::*;
 
 pub use diag_polish::emit_repro_test_from_diagnostics;
 pub use lean_bridge::check_cached_verify_lean_cert;
@@ -61,7 +74,7 @@ use crate::mir::{
 use crate::smt::{SmtOutcome, SmtQuery};
 use crate::sync_solver::{DistributedAppManifest, solve_distributed_manifest};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use taut_syntax::*;
 
@@ -513,27 +526,27 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
 
     let mut ctx = CheckerCtx::new(program);
     crate::rss_profile::checkpoint("verify:after_ctx_new");
-    ctx.strict_overflow = cfg.strict_overflow;
-    ctx.collect_semantic = cfg.collect_semantic;
-    ctx.retain_fn_mem_cache = cfg.retain_fn_mem_cache;
+    ctx.smt.strict_overflow = cfg.strict_overflow;
+    ctx.smt.collect_semantic = cfg.collect_semantic;
+    ctx.smt.retain_fn_mem_cache = cfg.retain_fn_mem_cache;
 
     if let Some(ref mut plan) = meta_plan {
-        ctx.collect_pkg_meta = true;
+        ctx.smt.collect_pkg_meta = true;
         if cfg.summary_only && !plan.skipped_pkg_ids.is_empty() {
-            ctx.skipped_pkg_ids = plan.skipped_pkg_ids.clone();
+            ctx.acc.skipped_pkg_ids = plan.skipped_pkg_ids.clone();
             crate::db::record_fn_cache_hits(plan.stats.skipped_items);
             // Replay verified cached proofs, counts, `pub_inferred_ensures`, and `pub_fn_summaries`
             // from every `.tautmeta`-hit package so downstream missed packages inherit identical facts!
             let mut hit_pub_ens: BTreeMap<(u32, String), Vec<Expr>> = BTreeMap::new();
             for &pid in &plan.topo_order {
                 if let Some((meta, reanchored)) = plan.cached_hits.remove(&pid) {
-                    ctx.proofs.extend(reanchored);
-                    ctx.meta_replayed_bounds_elided += meta.proof_summary.bounds_checks_elided;
-                    ctx.meta_replayed_overflow_free += meta.proof_summary.overflow_free_ops;
-                    ctx.meta_replayed_nonzero_divs += meta.proof_summary.nonzero_divs_proved;
-                    ctx.meta_replayed_infallible_casts += meta.proof_summary.infallible_casts;
-                    ctx.farkas_kernel_audited += meta.proof_summary.farkas_kernel_audited;
-                    ctx.fn_summaries.extend(meta.pub_fn_summaries);
+                    ctx.acc.proofs.extend(reanchored);
+                    ctx.acc.meta_replayed_bounds_elided += meta.proof_summary.bounds_checks_elided;
+                    ctx.acc.meta_replayed_overflow_free += meta.proof_summary.overflow_free_ops;
+                    ctx.acc.meta_replayed_nonzero_divs += meta.proof_summary.nonzero_divs_proved;
+                    ctx.acc.meta_replayed_infallible_casts += meta.proof_summary.infallible_casts;
+                    ctx.acc.farkas_kernel_audited += meta.proof_summary.farkas_kernel_audited;
+                    ctx.acc.fn_summaries.extend(meta.pub_fn_summaries);
                     for (fname, ens) in meta.pub_inferred_ensures {
                         if !ens.is_empty() {
                             hit_pub_ens.insert((pid, fname), ens);
@@ -561,35 +574,35 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
     // Run Layer-3 Complete Formal Verification (Iris separation logic + De Bruijn LCF tactics)
     // FIRST so only kernel-verified `proof fn` theorems are eligible for Layer-3 -> Layer-1
     // bridging (strictly Fail-Closed against broken/unverified proofs!).
-    let l3_proofs_before = ctx.proofs.len();
-    let l3_out = layer3::run_layer3_verification(program, &mut ctx.diagnostics, &mut ctx.proofs);
-    if ctx.collect_pkg_meta && ctx.proofs.len() > l3_proofs_before {
-        for p in &ctx.proofs[l3_proofs_before..] {
+    let l3_proofs_before = ctx.acc.proofs.len();
+    let l3_out = layer3::run_layer3_verification(program, &mut ctx.acc.diagnostics, &mut ctx.acc.proofs);
+    if ctx.smt.collect_pkg_meta && ctx.acc.proofs.len() > l3_proofs_before {
+        for p in &ctx.acc.proofs[l3_proofs_before..] {
             let pid = program
                 .file_packages
                 .get(p.span.file_id as usize)
                 .copied()
                 .unwrap_or(0);
-            ctx.per_pkg_acc.entry(pid).or_default().proofs.push(p.clone());
+            ctx.acc.per_pkg_acc.entry(pid).or_default().proofs.push(p.clone());
         }
     }
     for (ob, rule) in l3_out.kernel_witnesses {
         ctx.record_farkas_audit(ob, rule);
     }
-    ctx.verified_layer3_proof_fns = Arc::new(l3_out.verified_proof_fns);
+    ctx.defs.verified_layer3_proof_fns = Arc::new(l3_out.verified_proof_fns);
 
     ctx.check_all_with_options(program, cfg.force_serial, cfg.bypass_fn_cache);
     crate::rss_profile::checkpoint("verify:after_check_all");
-    let gen_proofs_before = ctx.proofs.len();
+    let gen_proofs_before = ctx.acc.proofs.len();
     ctx.check_generic_instantiation_proofs();
-    if ctx.collect_pkg_meta && ctx.proofs.len() > gen_proofs_before {
-        for p in &ctx.proofs[gen_proofs_before..] {
+    if ctx.smt.collect_pkg_meta && ctx.acc.proofs.len() > gen_proofs_before {
+        for p in &ctx.acc.proofs[gen_proofs_before..] {
             let pid = program
                 .file_packages
                 .get(p.span.file_id as usize)
                 .copied()
                 .unwrap_or(0);
-            ctx.per_pkg_acc.entry(pid).or_default().proofs.push(p.clone());
+            ctx.acc.per_pkg_acc.entry(pid).or_default().proofs.push(p.clone());
         }
     }
     crate::rss_profile::checkpoint("verify:after_generic_insts");
@@ -597,14 +610,14 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
     // Merge standalone resolution diagnostics (deduplicating against identical `(code, file_id, line)`
     // or more specific downstream diagnostics at the same site).
     for rd in resolve_rep.diagnostics {
-        let already = ctx.diagnostics.iter().any(|existing| {
+        let already = ctx.acc.diagnostics.iter().any(|existing| {
             existing.span.file_id == rd.span.file_id
                 && existing.span.line == rd.span.line
                 && (existing.code == rd.code
                     || matches!(existing.code.as_str(), "E0105" | "E0106" | "E0203" | "E0206" | "E0500"))
         });
         if !already {
-            ctx.diagnostics.push(rd);
+            ctx.acc.diagnostics.push(rd);
         }
     }
 
@@ -612,18 +625,18 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
     // when frontend emitted zero E01/E02 errors.
     if !precomputed_cfg_diags.is_empty()
         && ctx
-            .diagnostics
+            .acc.diagnostics
             .iter()
             .all(|d| !d.code.starts_with("E01") && !d.code.starts_with("E02"))
     {
         for cd in precomputed_cfg_diags {
-            let already_reported = ctx.diagnostics.iter().any(|existing| {
+            let already_reported = ctx.acc.diagnostics.iter().any(|existing| {
                 existing.code == cd.code
                     && (existing.span.file_id == cd.span.file_id
                         && existing.span.line.abs_diff(cd.span.line) <= 2)
             });
             if !already_reported && matches!(cd.code.as_str(), "E0433" | "E0821") {
-                ctx.diagnostics.push(Diagnostic {
+                ctx.acc.diagnostics.push(Diagnostic {
                     code: cd.code,
                     message: cd.message,
                     span: cd.span,
@@ -636,7 +649,7 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
 
     // D-67 / DEF-86b: Wired `@verify.pin` reachability gate (fail closed on 0-call-site dead spec pins).
     for unwired in crate::pins::find_unwired_verify_pins(program, cfg.strict_wired) {
-        ctx.diagnostics.push(Diagnostic {
+        ctx.acc.diagnostics.push(Diagnostic {
             code: "E0762".into(),
             message: format!(
                 "`@verify.pin` function `{}` (pinned to `{}`) has 0 runtime call sites reachable from entrypoints",
@@ -659,7 +672,7 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
                     f64_shader_items.insert(r.name.clone());
                 }
                 if r.fields.iter().any(|f| ctx.kernel_type_uses_scalar(&f.ty, ScalarKind::BF16, &mut BTreeSet::new())) {
-                    ctx.bf16_shader_items.insert(r.name.clone());
+                    ctx.acc.bf16_shader_items.insert(r.name.clone());
                 }
             }
             Item::Fn(f) if crate::gpu_graph::has_gpu_graph_attr(&f.attrs) => {
@@ -685,16 +698,16 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
     crate::rss_profile::checkpoint("verify:after_ghost");
     ghost_plan.erased_spec_fns.extend(l3_out.erased_spec_fns);
     if ghost_diags.is_empty() {
-        ctx.hir.ghost_plan = Some(ghost_plan);
+        ctx.acc.hir.ghost_plan = Some(ghost_plan);
     } else {
-        ctx.diagnostics.extend(ghost_diags);
+        ctx.acc.diagnostics.extend(ghost_diags);
     }
 
     // Surface structured diagnostics emitted during module attribute resolution or `@comptime.check` hooks
     // (e.g. `E0216` unknown/unimported attribute, `P2010`/`P2014` from `std/sync/topology.taut`,
     // `E0953` from `std/lock/lock.taut`, or custom diagnostics from user domain libraries!).
     for cd in &program.comptime_diagnostics {
-        ctx.diagnostics.push(Diagnostic {
+        ctx.acc.diagnostics.push(Diagnostic {
             code: cd.code.clone(),
             message: cd.message.clone(),
             span: cd.span,
@@ -708,7 +721,7 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
         Ok(m) => m,
         Err(errs) => {
             for e in errs {
-                ctx.diagnostics.push(e);
+                ctx.acc.diagnostics.push(e);
             }
             None
         }
@@ -723,7 +736,7 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
     for c in &proto_report.cases {
         let span = c.diagnostic_span.unwrap_or(Span::new(0, 0, 1, 1));
         if c.passed {
-            ctx.proofs.push(ProofRecord {
+            ctx.acc.proofs.push(ProofRecord {
                 obligation: format!(
                     "modelcheck({:?}, {} states): {} :: {}",
                     c.verdict, c.states_explored, c.protocol, c.case_name
@@ -799,7 +812,7 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
             if let Some(last_state) = c.counterexample_states.last() {
                 notes.push(format!("violating state: {}", last_state));
             }
-            ctx.diagnostics.push(Diagnostic {
+            ctx.acc.diagnostics.push(Diagnostic {
                 code: code.into(),
                 message: headline,
                 span,
@@ -813,26 +826,26 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
     // variables (stripping internal SSA/temp symbols & unrelated global constants, formatting
     // flattened fields as `order.qty`) and explicitly classify concrete refutation vs
     // fail-closed undetermined obligations.
-    polish_diagnostics_for_program(program, &mut ctx.diagnostics);
+    polish_diagnostics_for_program(program, &mut ctx.acc.diagnostics);
 
     let refine_cast_types: BTreeMap<NodeId, String> = ctx
-        .refine_cast_types
+        .acc.refine_cast_types
         .into_iter()
         .map(|(k, v)| (k, v.display_name()))
         .collect();
     // Retain ONLY `NodeId -> Span` entries for proved/annotated `NodeId`s that CLI `--profile-proofs`
     // and LSP hover/inlay hints actually query (~50x smaller RAM & disk JSON than all AST nodes!).
     let mut needed_node_ids: BTreeSet<NodeId> = BTreeSet::new();
-    for pk in &ctx.proved_safe_indices.keys {
+    for pk in &ctx.acc.proved_safe_indices.keys {
         needed_node_ids.insert(pk.node_id);
     }
-    for pk in &ctx.proved_no_overflow.keys {
+    for pk in &ctx.acc.proved_no_overflow.keys {
         needed_node_ids.insert(pk.node_id);
     }
-    for pk in &ctx.proved_nonzero_divs.keys {
+    for pk in &ctx.acc.proved_nonzero_divs.keys {
         needed_node_ids.insert(pk.node_id);
     }
-    for pk in &ctx.infallible_casts.keys {
+    for pk in &ctx.acc.infallible_casts.keys {
         needed_node_ids.insert(pk.node_id);
     }
     for &nid in refine_cast_types.keys() {
@@ -840,43 +853,43 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
     }
     let node_spans = audit_stream::collect_needed_node_spans(program, &needed_node_ids);
     let hir_for_semantic = if cfg.collect_semantic {
-        ctx.hir.clone()
+        ctx.acc.hir.clone()
     } else {
         VerifiedHir::default()
     };
     crate::rss_profile::checkpoint("verify:after_node_spans_and_hir_clone");
     let mir = VerifiedMir {
-        proved_safe_indices: ctx.proved_safe_indices.clone(),
-        proved_no_overflow: ctx.proved_no_overflow.clone(),
-        proved_nonzero_divs: ctx.proved_nonzero_divs.clone(),
-        infallible_casts: ctx.infallible_casts.clone(),
+        proved_safe_indices: ctx.acc.proved_safe_indices.clone(),
+        proved_no_overflow: ctx.acc.proved_no_overflow.clone(),
+        proved_nonzero_divs: ctx.acc.proved_nonzero_divs.clone(),
+        infallible_casts: ctx.acc.infallible_casts.clone(),
         refine_cast_types: refine_cast_types.clone(),
         node_spans,
-        hir: ctx.hir,
-        non_escaping_vars: ctx.non_escaping_vars,
-        stack_promotable_vars: ctx.stack_promotable_vars,
-        fip_verified_fns: ctx.fip_verified_fns,
-        arena_verified_fns: ctx.arena_verified_fns,
-        no_cow_fns: ctx.no_cow_fns,
-        checkfree_verified_fns: ctx.checkfree_verified_fns,
-        gpu_graphs: ctx.gpu_graphs,
-        kernel_dispatch_contracts: ctx.kernel_dispatch_contracts,
-        bf16_shader_items: Some(ctx.bf16_shader_items),
+        hir: ctx.acc.hir,
+        non_escaping_vars: ctx.acc.non_escaping_vars,
+        stack_promotable_vars: ctx.acc.stack_promotable_vars,
+        fip_verified_fns: ctx.acc.fip_verified_fns,
+        arena_verified_fns: ctx.acc.arena_verified_fns,
+        no_cow_fns: ctx.acc.no_cow_fns,
+        checkfree_verified_fns: ctx.acc.checkfree_verified_fns,
+        gpu_graphs: ctx.acc.gpu_graphs,
+        kernel_dispatch_contracts: ctx.acc.kernel_dispatch_contracts,
+        bf16_shader_items: Some(ctx.acc.bf16_shader_items),
         f64_shader_items,
-        fn_summaries: ctx.fn_summaries,
+        fn_summaries: ctx.acc.fn_summaries,
     };
 
     // Flush batched SMT VC disk cache once at the end of module verification (eliminates O(N^2) writes).
     crate::smt::flush_vc_disk_cache();
 
-    let l0_fast_proofs = ctx.proofs.iter().filter(|p| p.tier == ProofTier::L0Fast).count();
-    let l1_smt_proofs = ctx.proofs.iter().filter(|p| p.tier == ProofTier::L1Smt).count();
-    let bounds_checks_elided = ctx.proved_safe_indices.len() + ctx.meta_replayed_bounds_elided;
-    let overflow_free_ops = ctx.proved_no_overflow.len() + ctx.meta_replayed_overflow_free;
-    let nonzero_divs_proved = ctx.proved_nonzero_divs.len() + ctx.meta_replayed_nonzero_divs;
-    let infallible_casts_count = ctx.infallible_casts.len() + ctx.meta_replayed_infallible_casts;
+    let l0_fast_proofs = ctx.acc.proofs.iter().filter(|p| p.tier == ProofTier::L0Fast).count();
+    let l1_smt_proofs = ctx.acc.proofs.iter().filter(|p| p.tier == ProofTier::L1Smt).count();
+    let bounds_checks_elided = ctx.acc.proved_safe_indices.len() + ctx.acc.meta_replayed_bounds_elided;
+    let overflow_free_ops = ctx.acc.proved_no_overflow.len() + ctx.acc.meta_replayed_overflow_free;
+    let nonzero_divs_proved = ctx.acc.proved_nonzero_divs.len() + ctx.acc.meta_replayed_nonzero_divs;
+    let infallible_casts_count = ctx.acc.infallible_casts.len() + ctx.acc.meta_replayed_infallible_casts;
     let contract_proofs = ctx
-        .proofs
+        .acc.proofs
         .iter()
         .filter(|p| {
             !p.obligation.contains("in bounds")
@@ -885,7 +898,7 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
         })
         .count();
     let summary = VerificationSummary {
-        total_proofs: ctx.proofs.len(),
+        total_proofs: ctx.acc.proofs.len(),
         l0_fast_proofs,
         l1_smt_proofs,
         zero_annotation_proofs: bounds_checks_elided
@@ -897,33 +910,33 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
         overflow_free_ops,
         nonzero_divs_proved,
         infallible_casts: infallible_casts_count,
-        farkas_kernel_audited: ctx.farkas_kernel_audited,
+        farkas_kernel_audited: ctx.acc.farkas_kernel_audited,
     };
 
-    let per_pkg_acc = std::mem::take(&mut ctx.per_pkg_acc);
+    let per_pkg_acc = std::mem::take(&mut ctx.acc.per_pkg_acc);
     let meta_stats = meta_plan
         .as_ref()
         .map(|p| p.stats.clone())
         .unwrap_or_default();
 
     let report = CheckReport {
-        ok: ctx.diagnostics.is_empty(),
-        proofs: ctx.proofs,
-        diagnostics: ctx.diagnostics,
+        ok: ctx.acc.diagnostics.is_empty(),
+        proofs: ctx.acc.proofs,
+        diagnostics: ctx.acc.diagnostics,
         manifest,
-        proved_safe_indices: ctx.proved_safe_indices,
-        infallible_casts: ctx.infallible_casts,
+        proved_safe_indices: ctx.acc.proved_safe_indices,
+        infallible_casts: ctx.acc.infallible_casts,
         refine_cast_types,
         mir,
         semantic: SemanticIndex {
-            local_types: ctx.semantic_local_types,
-            scopes: ctx.semantic_scopes,
-            expr_end_types: ctx.semantic_expr_end_types,
-            binding_defs: ctx.semantic_binding_defs,
+            local_types: ctx.acc.semantic_local_types,
+            scopes: ctx.acc.semantic_scopes,
+            expr_end_types: ctx.acc.semantic_expr_end_types,
+            binding_defs: ctx.acc.semantic_binding_defs,
             hir: hir_for_semantic,
         },
         summary,
-        kernel_witnesses: ctx.kernel_witnesses,
+        kernel_witnesses: ctx.acc.kernel_witnesses,
         meta_stats,
     };
     if let Some(plan) = meta_plan {
@@ -953,10 +966,10 @@ impl FrontendTypeOracle {
         let mut ctx = CheckerCtx::new(&expanded);
         // Standalone evolution files often implement `Eq` without importing `std/core/ops.taut`;
         // register the standard prelude `Eq` interface if the file did not define one explicitly.
-        if !ctx.interfaces.contains_key("Eq") {
+        if !ctx.defs.interfaces.contains_key("Eq") {
             if let Ok(prelude) = taut_syntax::parse("trait Eq { fn eq(self, other Self) Bool }") {
                 if let Some(Item::Interface(iface)) = prelude.items.into_iter().next() {
-                    Arc::make_mut(&mut ctx.interfaces).insert("Eq".into(), iface);
+                    Arc::make_mut(&mut ctx.defs.interfaces).insert("Eq".into(), iface);
                 }
             }
         }
@@ -966,10 +979,10 @@ impl FrontendTypeOracle {
     /// Runs the compiler frontend static checker and returns unconditional static
     /// type/name/arity/method/exhaustiveness/interface diagnostics (`E02xx`/`E03xx`/`E05xx`).
     pub fn audit_static_diagnostics(&mut self, program: &Program) -> Vec<Diagnostic> {
-        self.ctx.diagnostics.clear();
+        self.ctx.acc.diagnostics.clear();
         self.ctx.check_all(program);
         self.ctx
-            .diagnostics
+            .acc.diagnostics
             .iter()
             .filter(|d| {
                 d.code.starts_with("E02")
@@ -1078,152 +1091,6 @@ impl ItemCheckDelta {
     }
 }
 
-struct CheckerCtx {
-    type_aliases: Arc<BTreeMap<String, TypeAliasDecl>>,
-    records: Arc<BTreeMap<String, RecordDecl>>,
-    enums: Arc<BTreeMap<String, EnumDecl>>,
-    enum_variants: Arc<BTreeMap<String, VariantInfo>>,
-    bitfields: Arc<BTreeMap<String, BitfieldDecl>>,
-    unions: Arc<BTreeMap<String, UnionDecl>>,
-    extern_fns: Arc<BTreeMap<String, ExternFnDecl>>,
-    consts: Arc<BTreeMap<String, (ConstDecl, Option<i64>, Option<f64>)>>,
-    layout: Arc<LayoutEngine>,
-    interfaces: Arc<BTreeMap<String, InterfaceDecl>>,
-    inherent_methods: Arc<BTreeMap<(String, String), Vec<FnDecl>>>,
-    interface_impls: Arc<BTreeSet<(String, String)>>,
-    /// `(TargetType, SourceType)` pairs with `impl From[SourceType] for TargetType`.
-    from_impls: Arc<BTreeSet<(String, String)>>,
-    impl_methods: Arc<BTreeMap<(String, String), Vec<(String, FnDecl)>>>,
-    /// Associated type bindings: `(TypeName, assoc_name) -> (impl_type_params, raw_assoc_ty)`
-    type_assoc_types: Arc<BTreeMap<(String, String), (Vec<String>, TypeExpr)>>,
-    pure_fns: Arc<BTreeMap<String, FnDecl>>,
-    pure_fn_overloads: Arc<BTreeMap<String, Vec<FnDecl>>>,
-    smt_pure_fns: Arc<BTreeMap<String, FnDecl>>,
-    smt_pure_overloads: Arc<BTreeMap<String, Vec<String>>>,
-    smt_float_fns: Arc<BTreeMap<String, crate::smt::SmtSort>>,
-    smt_fn_param_sorts: Arc<BTreeMap<String, Vec<crate::smt::SmtSort>>>,
-    smt_const_ints: Arc<BTreeMap<String, i64>>,
-    smt_bitfields: Arc<BTreeMap<String, taut_syntax::layout::BitfieldLayout>>,
-    adt_registry: Arc<crate::smt::SmtAdtRegistry>,
-    /// Strongly connected components of recursive functions (self-recursive or mutually recursive).
-    /// Functions in the same SCC share a component id; non-recursive functions are absent.
-    recursive_sccs: Arc<BTreeMap<String, usize>>,
-    /// User-defined functions/methods that may diverge (contain an unguarded `while` without `decreases`,
-    /// an unbounded `loop`, unguarded recursion, or transitively call a non-total function).
-    /// Strictly forbidden in erased `ghost` / `assert { ... }` / `assert ... by { ... }` proof contexts (`E0433`).
-    non_total_fns: Arc<BTreeSet<String>>,
-    cur_fn_name: Option<String>,
-    cur_fn_span: Option<Span>,
-    /// Active function's explicit `decreases` clauses: `(original_measure_expr, entry_snapshot_var)`.
-    cur_fn_decreases: Vec<(Expr, String)>,
-    cur_adt_vars: BTreeMap<String, String>,
-    /// Strict structural ADT subterm relation within active `match` arms: `subterm_var -> parent_var`.
-    cur_adt_subterms: BTreeMap<String, String>,
-    no_heap_fns: Arc<BTreeSet<String>>,
-    fip_fns: Arc<BTreeSet<String>>,
-    fip_verified_fns: BTreeSet<String>,
-    arena_verified_fns: BTreeSet<String>,
-    no_cow_fns: BTreeSet<String>,
-    checkfree_verified_fns: BTreeSet<String>,
-    linear_records: Arc<BTreeSet<String>>,
-    /// Per-variant linear payload types for enums carrying linear records/values:
-    /// `(enum_name, variant_name)` (and `("*", variant_name)` when unambiguous) -> per-slot linear type name.
-    linear_enum_payloads: Arc<BTreeMap<(String, String), Vec<Option<String>>>>,
-    /// Enums where EVERY variant carries at least one linear payload (e.g. `TxStep`),
-    /// so `_ => ...` wildcard arms cannot safely discard a scrutinee of this type.
-    all_variants_linear_enums: Arc<BTreeSet<String>>,
-    must_use_types: Arc<BTreeMap<String, Option<String>>>,
-    all_fns: Arc<BTreeMap<String, FnDecl>>,
-    fn_overloads: Arc<BTreeMap<String, Vec<FnDecl>>>,
-    /// `(fn_name, (file_id, start, end)) -> canonical lowered symbol` for authoritative `VerifiedHir.generic_calls`.
-    fn_lowered_syms: Arc<BTreeMap<(String, (u32, usize, usize)), String>>,
-    /// `(target_head, method_name, (file_id, start, end)) -> canonical lowered symbol` for authoritative `VerifiedHir.method_calls` / `op_calls`.
-    method_lowered_syms: Arc<BTreeMap<(String, String, (u32, usize, usize)), String>>,
-    /// Private module-local functions inferred pure via call-graph fixed-point analysis.
-    inferred_pure_fns: Arc<BTreeSet<String>>,
-    /// Functions automatically classified as ghost-only (0-byte erased at runtime).
-    inferred_ghost_fns: Arc<BTreeSet<String>>,
-    /// Layer-3 `proof fn` names whose De Bruijn LCF proof scripts succeeded (eligible for L3->L1 bridging).
-    verified_layer3_proof_fns: Arc<BTreeSet<String>>,
-    /// Local variables declared inside the current ghost / scoped `assert { ... }` block.
-    cur_ghost_local_vars: BTreeSet<String>,
-    /// Active unsealed invariant-bearing record variables (`D-65`): mutated via field writes
-    /// or `inout` field calls and awaiting automatic `where` restoration on scope exit, early
-    /// `return`, or whole-value escape (`E0421` / `E0502`).
-    cur_unsealed_records: BTreeMap<String, (RecordDecl, Span, Vec<(Expr, BTreeMap<String, String>)>)>,
-    /// Deferred parent-record `where` checks for OOP sequence/Bytes mutations (`apply_oop_seq_mut`).
-    cur_defer_field_inv_check: bool,
-    pending_inout_field_inv_checks: Vec<(Expr, String)>,
-    /// Inferred precise `modifies` frame summaries: `fn_key -> (param_name -> ParamModifies)`.
-    /// Computed conservatively (over-approximated) so unmodified fields of `inout` records
-    /// automatically preserve L0 and SMT frame equalities across calls with zero annotations.
-    fn_modifies: Arc<BTreeMap<String, BTreeMap<String, ParamModifies>>>,
-    async_fns: Arc<BTreeSet<String>>,
-    cur_type_params: BTreeSet<String>,
-    cur_type_param_bounds: BTreeMap<String, Vec<String>>,
-    in_unsafe: bool,
-    in_ghost: bool,
-    in_wrapping: bool,
-    strict_overflow: bool,
-    collect_semantic: bool,
-    retain_fn_mem_cache: bool,
-    cur_revealed_fns: BTreeSet<String>,
-    cur_ghost_view_sorts: BTreeMap<String, crate::smt::SmtSort>,
-    loop_stack: Vec<(Option<String>, bool)>, // (label, is_value_loop)
-    in_critical_section: Option<&'static str>,
-    cur_io_caps: Option<BTreeSet<String>>,
-    active_phases: Vec<String>,
-    ssa_counter: usize,
-    cur_float_sorts: BTreeMap<String, crate::smt::SmtSort>,
-    cur_bool_vars: BTreeSet<String>,
-    cur_uint64_vars: BTreeSet<String>,
-    cur_shadowed_consts: BTreeSet<String>,
-    cur_used_idents: BTreeSet<String>,
-    cur_call_ret_syms: BTreeMap<(usize, usize), String>,
-    cur_resolved_calls: BTreeMap<(usize, usize), FnDecl>,
-    cur_outer_mutable_vars: BTreeSet<String>,
-    cur_closure_mutated_vars: BTreeSet<String>,
-    cur_file_id: u32,
-    file_packages: Arc<Vec<u32>>,
-    file_pkg_roots: Arc<Vec<u32>>,
-    source_files: Arc<Vec<String>>,
-    lean_bridge_program: Option<Arc<Program>>,
-    test_file_ids: Arc<BTreeSet<u32>>,
-    file_visibility: Arc<Vec<FileVisibility>>,
-    proved_safe_indices: ProofSet,
-    proved_no_overflow: ProofSet,
-    proved_nonzero_divs: ProofSet,
-    farkas_kernel_audited: usize,
-    record_kernel_witnesses: bool,
-    kernel_witnesses: Vec<(String, taut_prove::proof_kernel::KernelRule)>,
-    infallible_casts: ProofSet,
-    refine_cast_types: BTreeMap<NodeId, TypeExpr>,
-    hir: VerifiedHir,
-    cur_proof_inst: Option<String>,
-    pending_generic_insts: BTreeMap<String, (String, BTreeMap<String, TypeExpr>)>,
-    semantic_local_types: BTreeMap<u64, String>,
-    semantic_scopes: Vec<ScopedVarTypes>,
-    semantic_expr_end_types: BTreeMap<u64, String>,
-    semantic_binding_defs: Vec<ScopedBindingDef>,
-    non_escaping_vars: BTreeMap<String, BTreeSet<String>>,
-    stack_promotable_vars: BTreeMap<String, BTreeSet<String>>,
-    gpu_graphs: Vec<taut_syntax::GpuGraphPlan>,
-    kernel_dispatch_contracts: BTreeMap<String, Result<taut_syntax::GpuDispatchContract, String>>,
-    bf16_shader_items: BTreeSet<String>,
-    fn_summaries: BTreeMap<String, MirFnSummary>,
-    proofs: Vec<ProofRecord>,
-    diagnostics: Vec<Diagnostic>,
-    is_worker: bool,
-    cur_inferred_ensures: Vec<Expr>,
-    collect_pkg_meta: bool,
-    skipped_pkg_ids: BTreeSet<u32>,
-    per_pkg_acc: BTreeMap<u32, crate::pkg_meta_plan::PkgProofAcc>,
-    meta_replayed_bounds_elided: usize,
-    meta_replayed_overflow_free: usize,
-    meta_replayed_nonzero_divs: usize,
-    meta_replayed_infallible_casts: usize,
-}
-
 fn reanchor_expr_spans(e: &mut Expr, span: Span) {
     e.span = span;
     match &mut e.kind {
@@ -1274,777 +1141,3 @@ fn reanchor_expr_spans(e: &mut Expr, span: Span) {
     }
 }
 
-impl CheckerCtx {
-    pub(super) fn type_depends_on_active_tparam(&self, ty: &TypeExpr) -> bool {
-        if self.cur_type_params.is_empty() {
-            return false;
-        }
-        match ty {
-            TypeExpr::Named { name, args, .. } => {
-                self.cur_type_params.contains(name)
-                    || name
-                        .split_once('.')
-                        .is_some_and(|(head, _)| self.cur_type_params.contains(head))
-                    || args.iter().any(|a| self.type_depends_on_active_tparam(a))
-            }
-            TypeExpr::Dyn { args, .. } => args.iter().any(|a| self.type_depends_on_active_tparam(a)),
-            TypeExpr::Tuple(es, _) => es.iter().any(|e| self.type_depends_on_active_tparam(e)),
-            TypeExpr::Fn { params, ret, .. } => {
-                params.iter().any(|p| self.type_depends_on_active_tparam(p))
-                    || ret
-                        .as_deref()
-                        .is_some_and(|r| self.type_depends_on_active_tparam(r))
-            }
-            TypeExpr::Array { elem, .. } => self.type_depends_on_active_tparam(elem),
-        }
-    }
-
-    pub(super) fn record_proved_safe_index(&mut self, id: NodeId) {
-        match &self.cur_proof_inst {
-            Some(inst) => {
-                self.proved_safe_indices.insert_inst(id, inst.clone());
-            }
-            None => {
-                self.proved_safe_indices.insert_poly(id);
-            }
-        }
-    }
-
-    pub(super) fn record_proved_no_overflow(&mut self, id: NodeId, ty_depends_on_tparam: bool) {
-        if ty_depends_on_tparam && self.cur_proof_inst.is_none() {
-            return;
-        }
-        match &self.cur_proof_inst {
-            Some(inst) => {
-                self.proved_no_overflow.insert_inst(id, inst.clone());
-            }
-            None => {
-                self.proved_no_overflow.insert_poly(id);
-            }
-        }
-    }
-
-    pub(super) fn record_proved_nonzero_div(&mut self, id: NodeId, ty_depends_on_tparam: bool) {
-        if ty_depends_on_tparam && self.cur_proof_inst.is_none() {
-            return;
-        }
-        match &self.cur_proof_inst {
-            Some(inst) => {
-                self.proved_nonzero_divs.insert_inst(id, inst.clone());
-            }
-            None => {
-                self.proved_nonzero_divs.insert_poly(id);
-            }
-        }
-    }
-
-    pub(super) fn record_infallible_cast(&mut self, id: NodeId, ty_depends_on_tparam: bool) {
-        if ty_depends_on_tparam && self.cur_proof_inst.is_none() {
-            return;
-        }
-        match &self.cur_proof_inst {
-            Some(inst) => {
-                self.infallible_casts.insert_inst(id, inst.clone());
-            }
-            None => {
-                self.infallible_casts.insert_poly(id);
-            }
-        }
-    }
-
-    pub(super) fn record_generic_instantiation(
-        &mut self,
-        fdecl: &FnDecl,
-        subst: &BTreeMap<String, TypeExpr>,
-    ) {
-        if self.cur_proof_inst.is_some() || fdecl.type_params.is_empty() || subst.is_empty() {
-            return;
-        }
-        // Only record completely concrete instantiations (no unresolved type params remaining).
-        if !fdecl.type_params.iter().all(|tp| {
-            subst
-                .get(tp)
-                .is_some_and(|t| !self.type_depends_on_active_tparam(t) && t.display_name() != "Any")
-        }) {
-            return;
-        }
-        let mono_name = taut_syntax::mangle_mono_fn_name(&fdecl.name, &fdecl.type_params, subst);
-        self.pending_generic_insts
-            .entry(mono_name)
-            .or_insert_with(|| (fdecl.name.clone(), subst.clone()));
-    }
-
-    /// Re-verifies concrete generic function instantiations to attribute type-dependent safety
-    /// proofs (e.g. `as? T`, `refine_cast[T]`, bit-width overflow `x + 1`) strictly to each
-    /// concrete instantiation (`ProofKey::for_inst(node_id, mono_name)`) without leaking across
-    /// instantiations that share the same generic template AST.
-    fn check_generic_instantiation_proofs(&mut self) {
-        let insts = std::mem::take(&mut self.pending_generic_insts);
-        if insts.is_empty() {
-            return;
-        }
-        for (mono_name, (tmpl_name, subst)) in insts {
-            let Some(tmpl) = self.all_fns.get(&tmpl_name).cloned() else {
-                continue;
-            };
-            let mut spec = tmpl.clone();
-            spec.type_params.clear();
-            spec.type_param_bounds.clear();
-            spec.type_param_where.clear();
-            for p in &mut spec.params {
-                p.ty = subst_type_expr(&p.ty, &subst);
-                if let Some(pred) = &mut p.predicate {
-                    *pred = subst_expr_self(pred, &subst);
-                }
-            }
-            if let Some(rt) = &mut spec.ret_ty {
-                *rt = subst_type_expr(rt, &subst);
-            }
-            spec.requires = spec.requires.iter().map(|e| subst_expr_self(e, &subst)).collect();
-            spec.ensures = spec.ensures.iter().map(|e| subst_expr_self(e, &subst)).collect();
-            spec.body = subst_block_self(&spec.body, &subst);
-
-            let mut worker = self.fork_worker();
-            worker.cur_proof_inst = Some(mono_name);
-            worker.check_fn(&spec);
-            // Merge ONLY instantiation-scoped proofs (avoid duplicating diagnostics/metrics).
-            self.proved_safe_indices.extend_from(worker.proved_safe_indices);
-            self.proved_no_overflow.extend_from(worker.proved_no_overflow);
-            self.proved_nonzero_divs.extend_from(worker.proved_nonzero_divs);
-            self.infallible_casts.extend_from(worker.infallible_casts);
-        }
-    }
-
-    /// Authoritative HIR resolution for `ExprKind::Index { target, index }`.
-    pub(super) fn resolve_index_hir_op(
-        &self,
-        expr: &Expr,
-        index: &Expr,
-        raw_tty: &TypeExpr,
-        tty: &TypeExpr,
-    ) -> ResolvedIndexOp {
-        if matches!(&index.kind, ExprKind::Range { .. }) {
-            match tty {
-                TypeExpr::Named { name, .. } if name == "Text" => {
-                    return ResolvedIndexOp {
-                        node_id: expr.id,
-                        span: expr.span,
-                        receiver_ty: raw_tty.clone(),
-                        key_ty: named_ty("Range"),
-                        output_ty: named_ty("Text"),
-                        kind: IndexTargetKind::TextSlice,
-                    };
-                }
-                TypeExpr::Named { name, .. } if name == "Bytes" => {
-                    return ResolvedIndexOp {
-                        node_id: expr.id,
-                        span: expr.span,
-                        receiver_ty: raw_tty.clone(),
-                        key_ty: named_ty("Range"),
-                        output_ty: named_ty("Bytes"),
-                        kind: IndexTargetKind::BytesRangeSlice,
-                    };
-                }
-                TypeExpr::Named { name, args, .. } if name == "List" => {
-                    let elem_ty = args.first().cloned().unwrap_or_else(|| named_ty("Any"));
-                    return ResolvedIndexOp {
-                        node_id: expr.id,
-                        span: expr.span,
-                        receiver_ty: raw_tty.clone(),
-                        key_ty: named_ty("Range"),
-                        output_ty: tty.clone(),
-                        kind: IndexTargetKind::ListRangeSlice { elem_ty },
-                    };
-                }
-                _ => {}
-            }
-        }
-        match tty {
-            TypeExpr::Array { elem, len, .. } => ResolvedIndexOp {
-                node_id: expr.id,
-                span: expr.span,
-                receiver_ty: raw_tty.clone(),
-                key_ty: named_ty("Int"),
-                output_ty: (**elem).clone(),
-                kind: IndexTargetKind::Array {
-                    elem_ty: (**elem).clone(),
-                    len: *len,
-                },
-            },
-            TypeExpr::Named { name, args, .. } if name == "List" => {
-                let elem_ty = args.first().cloned().unwrap_or_else(|| named_ty("Any"));
-                ResolvedIndexOp {
-                    node_id: expr.id,
-                    span: expr.span,
-                    receiver_ty: raw_tty.clone(),
-                    key_ty: named_ty("Int"),
-                    output_ty: elem_ty.clone(),
-                    kind: IndexTargetKind::List { elem_ty },
-                }
-            }
-            TypeExpr::Named { name, .. } if name == "Bytes" => ResolvedIndexOp {
-                node_id: expr.id,
-                span: expr.span,
-                receiver_ty: raw_tty.clone(),
-                key_ty: named_ty("Int"),
-                output_ty: named_ty("UInt8"),
-                kind: IndexTargetKind::Bytes,
-            },
-            TypeExpr::Named { name, .. } if name == "BytesSlice" => ResolvedIndexOp {
-                node_id: expr.id,
-                span: expr.span,
-                receiver_ty: raw_tty.clone(),
-                key_ty: named_ty("Int"),
-                output_ty: named_ty("UInt8"),
-                kind: IndexTargetKind::BytesSlice,
-            },
-            TypeExpr::Named { name, args, .. } if name == "Span" || name == "MutSpan" => {
-                let elem_ty = args.first().cloned().unwrap_or_else(|| named_ty("UInt8"));
-                ResolvedIndexOp {
-                    node_id: expr.id,
-                    span: expr.span,
-                    receiver_ty: raw_tty.clone(),
-                    key_ty: named_ty("Int"),
-                    output_ty: elem_ty.clone(),
-                    kind: IndexTargetKind::Span {
-                        elem_ty,
-                        proved_safe: false,
-                    },
-                }
-            }
-            _ => {
-                let is_tparam = self.type_depends_on_active_tparam(raw_tty);
-                let (impl_owner, type_args) = match raw_tty {
-                    TypeExpr::Named { name, args, .. } => {
-                        let owner = if is_tparam && self.cur_type_params.contains(name) {
-                            None
-                        } else {
-                            Some(name.clone())
-                        };
-                        (owner, args.clone())
-                    }
-                    _ => match tty {
-                        TypeExpr::Named { name, args, .. } => (Some(name.clone()), args.clone()),
-                        _ => (None, Vec::new()),
-                    },
-                };
-                if let Some(m) = self.resolve_op_method(raw_tty, "index") {
-                    let key_ty = m
-                        .params
-                        .get(1)
-                        .map(|p| p.ty.clone())
-                        .unwrap_or_else(|| named_ty("Any"));
-                    let output_ty = m.ret_ty.clone().unwrap_or_else(|| named_ty("Any"));
-                    ResolvedIndexOp {
-                        node_id: expr.id,
-                        span: expr.span,
-                        receiver_ty: raw_tty.clone(),
-                        key_ty: key_ty.clone(),
-                        output_ty: output_ty.clone(),
-                        kind: IndexTargetKind::UserImpl {
-                            receiver_ty: raw_tty.clone(),
-                            impl_owner,
-                            method_name: "index".into(),
-                            type_args,
-                            key_ty,
-                            output_ty,
-                            method_def_span: if m.span.line > 0 { Some(m.span) } else { None },
-                        },
-                    }
-                } else {
-                    ResolvedIndexOp {
-                        node_id: expr.id,
-                        span: expr.span,
-                        receiver_ty: raw_tty.clone(),
-                        key_ty: named_ty("Int"),
-                        output_ty: named_ty("Any"),
-                        kind: IndexTargetKind::List {
-                            elem_ty: named_ty("Any"),
-                        },
-                    }
-                }
-            }
-        }
-    }
-
-    /// Authoritative HIR resolution for `Stmt::Assign` targeting `ExprKind::Index`.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn resolve_index_assign_hir_op(
-        &self,
-        stmt_id: NodeId,
-        target: &Expr,
-        list_expr: &Expr,
-        op: AssignOp,
-        span: Span,
-        raw_list_ty: &TypeExpr,
-        list_ty: &TypeExpr,
-    ) -> Option<ResolvedIndexAssignOp> {
-        let writeback = match &list_expr.kind {
-            ExprKind::Ident(_) => IndexWritebackStrategy::DirectPlace,
-            ExprKind::Field { target: gp, .. } if matches!(&gp.kind, ExprKind::Ident(_)) => {
-                if matches!(list_ty, TypeExpr::Array { .. })
-                    || matches!(list_ty, TypeExpr::Named { name, .. } if name == "List")
-                {
-                    IndexWritebackStrategy::DirectPlace
-                } else {
-                    IndexWritebackStrategy::ReadModifyWriteBack
-                }
-            }
-            _ => IndexWritebackStrategy::ReadModifyWriteBack,
-        };
-        match list_ty {
-            TypeExpr::Array { elem, len, .. } => Some(ResolvedIndexAssignOp {
-                stmt_id,
-                target_node_id: target.id,
-                span,
-                op,
-                receiver_ty: raw_list_ty.clone(),
-                key_ty: named_ty("Int"),
-                value_ty: (**elem).clone(),
-                kind: IndexAssignKind::Array {
-                    elem_ty: (**elem).clone(),
-                    len: *len,
-                },
-                writeback,
-            }),
-            TypeExpr::Named { name, args, .. } if name == "List" => {
-                let elem_ty = args.first().cloned().unwrap_or_else(|| named_ty("Any"));
-                Some(ResolvedIndexAssignOp {
-                    stmt_id,
-                    target_node_id: target.id,
-                    span,
-                    op,
-                    receiver_ty: raw_list_ty.clone(),
-                    key_ty: named_ty("Int"),
-                    value_ty: elem_ty.clone(),
-                    kind: IndexAssignKind::List { elem_ty },
-                    writeback,
-                })
-            }
-            TypeExpr::Named { name, .. } if name == "Bytes" => Some(ResolvedIndexAssignOp {
-                stmt_id,
-                target_node_id: target.id,
-                span,
-                op,
-                receiver_ty: raw_list_ty.clone(),
-                key_ty: named_ty("Int"),
-                value_ty: named_ty("UInt8"),
-                kind: IndexAssignKind::Bytes,
-                writeback,
-            }),
-            _ => {
-                let m = self.resolve_op_method(raw_list_ty, "index_set")?;
-                let key_ty = m
-                    .params
-                    .get(1)
-                    .map(|p| p.ty.clone())
-                    .unwrap_or_else(|| named_ty("Any"));
-                let value_ty = m
-                    .params
-                    .get(2)
-                    .map(|p| p.ty.clone())
-                    .unwrap_or_else(|| named_ty("Any"));
-                let is_tparam = self.type_depends_on_active_tparam(raw_list_ty);
-                let (impl_owner, type_args) = match raw_list_ty {
-                    TypeExpr::Named { name, args, .. } => {
-                        let owner = if is_tparam && self.cur_type_params.contains(name) {
-                            None
-                        } else {
-                            Some(name.clone())
-                        };
-                        (owner, args.clone())
-                    }
-                    _ => match list_ty {
-                        TypeExpr::Named { name, args, .. } => (Some(name.clone()), args.clone()),
-                        _ => (None, Vec::new()),
-                    },
-                };
-                let get_method_name = self.resolve_op_method(raw_list_ty, "index").map(|_| "index".to_string());
-                Some(ResolvedIndexAssignOp {
-                    stmt_id,
-                    target_node_id: target.id,
-                    span,
-                    op,
-                    receiver_ty: raw_list_ty.clone(),
-                    key_ty: key_ty.clone(),
-                    value_ty: value_ty.clone(),
-                    kind: IndexAssignKind::UserImpl {
-                        receiver_ty: raw_list_ty.clone(),
-                        impl_owner,
-                        set_method_name: "index_set".into(),
-                        get_method_name,
-                        type_args,
-                        key_ty,
-                        value_ty,
-                        set_method_def_span: if m.span.line > 0 { Some(m.span) } else { None },
-                    },
-                    writeback,
-                })
-            }
-        }
-    }
-
-    pub(super) fn push_semantic_scope(&mut self, span: Span, vars: BTreeMap<String, String>) {
-        if !self.collect_semantic {
-            return;
-        }
-        if span.end > span.start && !vars.is_empty() {
-            self.semantic_scopes.push(ScopedVarTypes {
-                file_id: span.file_id,
-                start: span.start,
-                end: span.end,
-                vars,
-            });
-        }
-    }
-
-    pub(super) fn push_semantic_binding_def(&mut self, scope_span: Span, name: String, def_span: Span) {
-        if !self.collect_semantic {
-            return;
-        }
-        if scope_span.end > scope_span.start && def_span.line > 0 {
-            self.semantic_binding_defs.push(ScopedBindingDef {
-                file_id: scope_span.file_id,
-                scope_start: scope_span.start,
-                scope_end: scope_span.end,
-                name,
-                def_span,
-            });
-        }
-    }
-
-    pub(super) fn record_semantic_expr_end_type(&mut self, span: Span, ty: &TypeExpr) {
-        if !self.collect_semantic {
-            return;
-        }
-        if span.end > 0 {
-            if let Some(disp) = semantic_display_type(ty) {
-                self.semantic_expr_end_types
-                    .insert(SemanticIndex::span_key(span.file_id, span.end), disp);
-            }
-        }
-    }
-
-    fn same_package(&self, file_a: u32, file_b: u32) -> bool {
-        if file_a == 0 || file_b == 0 || file_a == file_b {
-            return true;
-        }
-        let pa = self.file_packages.get(file_a as usize).copied().unwrap_or(0);
-        let pb = self.file_packages.get(file_b as usize).copied().unwrap_or(0);
-        pa != 0 && pa == pb
-    }
-
-    fn same_pkg_root(&self, file_a: u32, file_b: u32) -> bool {
-        if file_a == 0 || file_b == 0 || file_a == file_b {
-            return true;
-        }
-        let ra = self.file_pkg_roots.get(file_a as usize).copied().unwrap_or(0);
-        let rb = self.file_pkg_roots.get(file_b as usize).copied().unwrap_or(0);
-        ra != 0 && ra == rb
-    }
-
-    /// `D-63`: Enforce default package-private visibility on `pub record` fields.
-    /// Same-package access (and single-file programs) may access all fields; cross-package
-    /// read/write/construction/destructuring of any non-`pub` field fails closed with `E0235`.
-    pub(super) fn check_record_field_visible(
-        &mut self,
-        rec: &RecordDecl,
-        fdecl: &taut_syntax::FieldDecl,
-        span: Span,
-    ) {
-        if !fdecl.is_pub && !self.same_package(self.cur_file_id, rec.span.file_id) {
-            self.diagnostics.push(Diagnostic {
-                code: "E0235".into(),
-                message: format!(
-                    "field `{}` of record `{}` is package-private; construct via a public method or mark the field `pub`",
-                    fdecl.name, rec.name
-                ),
-                span,
-                notes: vec![format!(
-                    "mark `pub {} {}` on `record {}` to allow direct cross-package access (D-63)",
-                    fdecl.name,
-                    fdecl.ty.display_name(),
-                    rec.name
-                )],
-                counterexample: BTreeMap::new(),
-            });
-        }
-    }
-
-    /// Recursively enforces `D-63` field visibility inside top-level `const` initializers.
-    pub(super) fn check_const_field_visibility(&mut self, expr: &Expr) {
-        match &expr.kind {
-            ExprKind::RecordLit { name, fields, .. } => {
-                if let Some(rec) = self.records.get(name).cloned() {
-                    let provided: BTreeSet<&str> = fields.iter().map(|(n, _)| n.as_str()).collect();
-                    for (fname, fval) in fields {
-                        if let Some(fdecl) = rec.fields.iter().find(|f| f.name == *fname) {
-                            self.check_record_field_visible(&rec, fdecl, fval.span);
-                        }
-                        self.check_const_field_visibility(fval);
-                    }
-                    for fdecl in &rec.fields {
-                        if !provided.contains(fdecl.name.as_str()) && fdecl.default.is_some() {
-                            self.check_record_field_visible(&rec, fdecl, expr.span);
-                        }
-                    }
-                } else {
-                    for (_, fval) in fields {
-                        self.check_const_field_visibility(fval);
-                    }
-                }
-            }
-            ExprKind::Field { target, field } => {
-                self.check_const_field_visibility(target);
-                let vt = BTreeMap::new();
-                let tty = self.resolve_base_type(&self.infer_expr_type(target, &vt));
-                if let TypeExpr::Named { name: rname, .. } = tty {
-                    if let Some(rec) = self.records.get(&rname).cloned() {
-                        if let Some(fdecl) = rec.fields.iter().find(|f| f.name == *field) {
-                            self.check_record_field_visible(&rec, fdecl, expr.span);
-                        }
-                    }
-                }
-            }
-            ExprKind::Call { callee, args } => {
-                self.check_const_field_visibility(callee);
-                for a in args {
-                    self.check_const_field_visibility(&a.value);
-                }
-            }
-            ExprKind::Binary { left, right, .. } => {
-                self.check_const_field_visibility(left);
-                self.check_const_field_visibility(right);
-            }
-            ExprKind::Unary { expr: inner, .. }
-            | ExprKind::Cast { expr: inner, .. }
-            | ExprKind::TryCast { expr: inner, .. }
-            | ExprKind::Try(inner) => {
-                self.check_const_field_visibility(inner);
-            }
-            ExprKind::List(elems) | ExprKind::Tuple(elems) => {
-                for e in elems {
-                    self.check_const_field_visibility(e);
-                }
-            }
-            ExprKind::If { cond, then_block, else_branch } => {
-                self.check_const_field_visibility(cond);
-                if let Some(t) = &then_block.tail {
-                    self.check_const_field_visibility(t);
-                }
-                if let Some(e) = else_branch {
-                    self.check_const_field_visibility(e);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn lookup_type_def_file_id(&self, name: &str) -> Option<u32> {
-        if let Some(r) = self.records.get(name) {
-            return Some(r.span.file_id);
-        }
-        if let Some(e) = self.enums.get(name) {
-            return Some(e.span.file_id);
-        }
-        if let Some(u) = self.unions.get(name) {
-            return Some(u.span.file_id);
-        }
-        if let Some(b) = self.bitfields.get(name) {
-            return Some(b.span.file_id);
-        }
-        if let Some(t) = self.type_aliases.get(name) {
-            return Some(t.span.file_id);
-        }
-        if let Some(i) = self.interfaces.get(name) {
-            return Some(i.span.file_id);
-        }
-        None
-    }
-
-    fn is_symbol_visible_quiet(&self, sym_name: &str, def_file_id: u32, use_span: Span) -> bool {
-        if self.file_visibility.is_empty() {
-            return true;
-        }
-        let use_file_id = if use_span.file_id != 0 {
-            use_span.file_id
-        } else {
-            self.cur_file_id
-        };
-        if use_file_id == 0 || def_file_id == 0 {
-            return true;
-        }
-        let Some(vis) = self.file_visibility.get(use_file_id as usize) else {
-            return true;
-        };
-        let def_pkg = self
-            .file_packages
-            .get(def_file_id as usize)
-            .copied()
-            .unwrap_or(0);
-        if def_pkg == 0 {
-            return true;
-        }
-        // Explicit qualified namespace access (e.g. `types.Positive`, `math.min`):
-        // strictly scoped to the qualified namespace's defining package(s)!
-        if let Some(qpkgs) = vis.qualified_spans.get(&(use_span.start, use_span.end)) {
-            return qpkgs.contains(&def_pkg);
-        }
-        if self.same_package(use_file_id, def_file_id) {
-            return true;
-        }
-        if vis.glob_pkgs.contains(&def_pkg) {
-            return true;
-        }
-        if vis
-            .direct_items
-            .get(sym_name)
-            .is_some_and(|pkgs| pkgs.contains(&def_pkg))
-        {
-            return true;
-        }
-        false
-    }
-
-    fn check_symbol_visible(&mut self, sym_name: &str, def_file_id: u32, use_span: Span) -> bool {
-        if self.is_symbol_visible_quiet(sym_name, def_file_id, use_span) {
-            return true;
-        }
-        let use_file_id = if use_span.file_id != 0 {
-            use_span.file_id
-        } else {
-            self.cur_file_id
-        };
-        let def_pkg = self
-            .file_packages
-            .get(def_file_id as usize)
-            .copied()
-            .unwrap_or(0);
-        let ns_hint = self
-            .file_visibility
-            .get(use_file_id as usize)
-            .and_then(|vis| {
-                vis.imported_namespaces
-                    .iter()
-                    .find(|(_, (pkgs, _))| pkgs.contains(&def_pkg))
-                    .map(|(ns, (_, imp_path))| (ns.clone(), imp_path.clone()))
-            });
-        let (msg, note) = if let Some((ns, imp_path)) = ns_hint {
-            (
-                format!(
-                    "symbol `{}` from `{}` must be qualified as `{}.{}`",
-                    sym_name, imp_path, ns, sym_name
-                ),
-                format!(
-                    "use `{}.{}`, or explicitly import it with `import {}.{{{}}}` or `import {}.*`",
-                    ns, sym_name, imp_path, sym_name, imp_path
-                ),
-            )
-        } else {
-            (
-                format!("symbol `{}` is not imported into this file's scope", sym_name),
-                format!(
-                    "import its module (e.g. `import <pkg>`) and qualify it, or use `import <pkg>.{{{}}}` / `import <pkg>.*`",
-                    sym_name
-                ),
-            )
-        };
-        self.diagnostics.push(Diagnostic {
-            code: "E0108".into(),
-            message: msg,
-            span: use_span,
-            notes: vec![note],
-            counterexample: BTreeMap::new(),
-        });
-        false
-    }
-
-    fn validate_attr_list(
-        &mut self,
-        attrs: &[Attr],
-        attr_decls: &BTreeMap<String, AttrDecl>,
-        already_reported_spans: &BTreeSet<(u32, usize, usize)>,
-    ) {
-        let empty_vars = BTreeMap::new();
-        for attr in attrs {
-            if attr.source_name.is_some() {
-                if let Some(decl) = attr_decls.get(&attr.name) {
-                    let is_variadic = decl.params.iter().any(|p| p.is_variadic);
-                    if is_variadic {
-                        continue;
-                    }
-                    if attr.args.len() != decl.params.len() {
-                        self.diagnostics.push(Diagnostic {
-                            code: "E0202".into(),
-                            message: format!(
-                                "attribute `@{}` expects {} argument(s), found {}",
-                                attr.display_name(),
-                                decl.params.len(),
-                                attr.args.len()
-                            ),
-                            span: attr.span,
-                            notes: vec![],
-                            counterexample: BTreeMap::new(),
-                        });
-                    } else {
-                        for (p, a) in decl.params.iter().zip(attr.args.iter()) {
-                            let aty =
-                                self.infer_expr_type_expected(&a.value, Some(&p.ty), &empty_vars);
-                            if !self.types_compatible(&p.ty, &aty) {
-                                self.diagnostics.push(Diagnostic {
-                                    code: "E0205".into(),
-                                    message: format!(
-                                        "attribute `@{}` parameter `{}` expects `{}`, found `{}`",
-                                        attr.display_name(),
-                                        p.name,
-                                        p.ty.display_name(),
-                                        aty.display_name()
-                                    ),
-                                    span: a.value.span,
-                                    notes: vec![],
-                                    counterexample: BTreeMap::new(),
-                                });
-                            }
-                        }
-                    }
-                }
-            } else if attr.name != "proof.fn" && !taut_syntax::is_builtin_attr_name(&attr.name) {
-                let span_key = (attr.span.file_id, attr.span.start, attr.span.end);
-                if already_reported_spans.contains(&span_key) {
-                    continue;
-                }
-                let hint = if attr.name.starts_with("proof.") {
-                    "add `import std.proof` to bring `@proof.*` Layer-3 formal attributes into scope".to_string()
-                } else if attr.name.starts_with("gpu.") {
-                    "add `import taut_nn.gpu` (or `import taut_gpu.attr as gpu`) to bring `@gpu.*` into scope".to_string()
-                } else if attr.name.starts_with("mem.") {
-                    "add `import std.mem` to bring `@mem.no_heap` / `@mem.arena` / `@mem.fip` / `@mem.no_cow` into scope".to_string()
-                } else if attr.name.starts_with("ffi.") {
-                    "add `import std.ffi` to bring `@ffi.*` into scope".to_string()
-                } else if attr.name.starts_with("verify.") {
-                    "add `import std.verify` to bring `@verify.*` into scope".to_string()
-                } else if attr.name.starts_with("evolve.") {
-                    "add `import taut_evolve.evolve` to bring `@evolve.*` into scope".to_string()
-                } else if attr.name.starts_with("lock.") {
-                    "add `import std.lock` to bring `@lock.lattice` / `@lock.acquires` into scope".to_string()
-                } else if attr.name.starts_with("sync.") {
-                    "add `import std.sync as sync` (or `import std.sync`) to bring `@sync.*` into scope".to_string()
-                } else if attr.name.starts_with("web.") {
-                    "add `import taut_web as web` to bring `@web.*` route attributes into scope".to_string()
-                } else if attr.name.starts_with("db.") {
-                    "add `import taut_db.ddl as db` to bring `@db.*` schema attributes into scope".to_string()
-                } else {
-                    "declare the attribute with `pub attr ...` or `import` the module that exports it".to_string()
-                };
-                self.diagnostics.push(Diagnostic {
-                    code: "E0216".into(),
-                    message: format!("unknown or unimported attribute `@{}`", attr.display_name()),
-                    span: attr.span,
-                    notes: vec![hint],
-                    counterexample: BTreeMap::new(),
-                });
-            }
-        }
-    }
-
-}

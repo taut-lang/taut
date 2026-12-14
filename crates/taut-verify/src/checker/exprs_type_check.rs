@@ -73,7 +73,7 @@ impl CheckerCtx {
         // Handle structural container / generic wrapper expressions BEFORE alias lookup:
         let is_structural_wrapper = !ty_args.is_empty()
             && (matches!(name.as_str(), "List" | "Option" | "Result")
-                || self.enums.contains_key(name));
+                || self.defs.enums.contains_key(name));
         if is_structural_wrapper {
             match &expr.kind {
                 ExprKind::Block(blk) => {
@@ -262,7 +262,7 @@ impl CheckerCtx {
                                 );
                                 return;
                             }
-                        } else if let Some(ed) = self.enums.get(name).cloned() {
+                        } else if let Some(ed) = self.defs.enums.get(name).cloned() {
                             if ed.type_params.len() == ty_args.len()
                                 && (qualifier.is_none() || qualifier == Some(name.as_str()))
                             {
@@ -307,13 +307,13 @@ impl CheckerCtx {
                         if let ExprKind::Int(n) = &expr.kind {
                             AbsInt::exact((*n as u64) as i128)
                         } else {
-                            env.eval_abs_int(expr, None)
+                            self.eval_checked_expr_abs_int(expr, env)
                         }
                     } else {
-                        env.eval_abs_int(expr, None)
+                        self.eval_checked_expr_abs_int(expr, env)
                     };
                     if abs.interval.max < lo || abs.interval.min > hi {
-                        self.diagnostics.push(Diagnostic {
+                        self.acc.diagnostics.push(Diagnostic {
                             code: "E0410".into(),
                             message: format!(
                                 "{} violates range of `{}` ({}..={})",
@@ -344,7 +344,7 @@ impl CheckerCtx {
                                 self.record_farkas_audit(ob.clone(), rule);
                             }
                         }
-                        self.proofs.push(ProofRecord {
+                        self.acc.proofs.push(ProofRecord {
                             obligation: ob,
                             tier: ProofTier::L0Fast,
                             span,
@@ -360,7 +360,7 @@ impl CheckerCtx {
         // nominal isolation. Trust already-typed expressions (`loops[i].header`, `fn(x).idx`,
         // `match` arms returning `T`) without re-proving `where` in SMT.
         if let Some(dname) = self.is_pure_distinct_refinement(ty) {
-            self.proofs.push(ProofRecord {
+            self.acc.proofs.push(ProofRecord {
                 obligation: format!("{} satisfies nominal `@distinct` refinement `{}`", context, dname),
                 tier: ProofTier::L0Fast,
                 span,
@@ -378,8 +378,8 @@ impl CheckerCtx {
                 let mut cond_muts = BTreeSet::new();
                 self.collect_mutated_targets_in_expr_opt(cond, None, &mut cond_muts);
                 if cond_muts.is_empty() {
-                    let diag_before = self.diagnostics.len();
-                    let proofs_before = self.proofs.len();
+                    let diag_before = self.acc.diagnostics.len();
+                    let proofs_before = self.acc.proofs.len();
                     let mut then_env = env.clone();
                     then_env.assume_expr(cond, None);
                     then_env.assume_float_expr(cond, None);
@@ -423,11 +423,11 @@ impl CheckerCtx {
                         context,
                         span,
                     );
-                    if self.diagnostics.len() == diag_before {
+                    if self.acc.diagnostics.len() == diag_before {
                         return;
                     }
-                    self.diagnostics.truncate(diag_before);
-                    self.proofs.truncate(proofs_before);
+                    self.acc.diagnostics.truncate(diag_before);
+                    self.acc.proofs.truncate(proofs_before);
                 }
             } else if let ExprKind::Block(blk) = &expr.kind {
                 let only_pure_lets = blk
@@ -462,8 +462,8 @@ impl CheckerCtx {
                                 .cloned()
                                 .collect()
                         };
-                        let diag_before = self.diagnostics.len();
-                        let proofs_before = self.proofs.len();
+                        let diag_before = self.acc.diagnostics.len();
+                        let proofs_before = self.acc.proofs.len();
                         self.check_expr_satisfies_type(
                             tail_e,
                             ty,
@@ -473,17 +473,17 @@ impl CheckerCtx {
                             context,
                             span,
                         );
-                        if self.diagnostics.len() == diag_before {
+                        if self.acc.diagnostics.len() == diag_before {
                             return;
                         }
-                        self.diagnostics.truncate(diag_before);
-                        self.proofs.truncate(proofs_before);
+                        self.acc.diagnostics.truncate(diag_before);
+                        self.acc.proofs.truncate(proofs_before);
                     }
                 }
             } else if let ExprKind::Match { scrutinee, arms } = &expr.kind {
                 if !arms.is_empty() {
-                    let diag_before = self.diagnostics.len();
-                    let proofs_before = self.proofs.len();
+                    let diag_before = self.acc.diagnostics.len();
+                    let proofs_before = self.acc.proofs.len();
                     let mut prior_muts = BTreeSet::new();
                     self.collect_mutated_targets_in_expr_opt(scrutinee, None, &mut prior_muts);
                     for arm in arms {
@@ -522,11 +522,11 @@ impl CheckerCtx {
                             span,
                         );
                     }
-                    if self.diagnostics.len() == diag_before {
+                    if self.acc.diagnostics.len() == diag_before {
                         return;
                     }
-                    self.diagnostics.truncate(diag_before);
-                    self.proofs.truncate(proofs_before);
+                    self.acc.diagnostics.truncate(diag_before);
+                    self.acc.proofs.truncate(proofs_before);
                 }
             }
             let val_fscalar = self.float_scalar_of_ty(ty);
@@ -535,8 +535,8 @@ impl CheckerCtx {
                 .unwrap_or(crate::smt::SmtSort::Float64);
             if let Some(fval) = eval_const_float_for_scalar(
                 expr,
-                &self.consts,
-                &self.cur_shadowed_consts,
+                &self.defs.consts,
+                &self.fn_state.cur_shadowed_consts,
                 val_fscalar,
             ) {
                 match check_float_refinement_l0(pred, fval) {
@@ -554,7 +554,7 @@ impl CheckerCtx {
                                 self.record_farkas_audit(ob.clone(), rule);
                             }
                         }
-                        self.proofs.push(ProofRecord {
+                        self.acc.proofs.push(ProofRecord {
                             obligation: ob,
                             tier: ProofTier::L0Fast,
                             span,
@@ -562,7 +562,7 @@ impl CheckerCtx {
                         return;
                     }
                     Some(false) => {
-                        self.diagnostics.push(Diagnostic {
+                        self.acc.diagnostics.push(Diagnostic {
                             code: "E0410".into(),
                             message: format!(
                                 "{} ({}) violates float refinement `{}`",
@@ -630,7 +630,7 @@ impl CheckerCtx {
                             }
                         }
                     }
-                    self.proofs.push(ProofRecord {
+                    self.acc.proofs.push(ProofRecord {
                         obligation: ob,
                         tier: ProofTier::L0Fast,
                         span,
@@ -660,7 +660,7 @@ impl CheckerCtx {
                         if taut_prove::proof_kernel::verify_kernel_rule(&rule, None).is_ok() {
                             self.record_farkas_audit(ob.clone(), rule);
                         }
-                        self.proofs.push(ProofRecord {
+                        self.acc.proofs.push(ProofRecord {
                             obligation: ob,
                             tier: ProofTier::L0Fast,
                             span,
@@ -723,7 +723,7 @@ impl CheckerCtx {
                     Err("skip".into())
                 };
                 if matches!(stage1_outcome, Ok(SmtOutcome::Proved)) {
-                    self.proofs.push(ProofRecord {
+                    self.acc.proofs.push(ProofRecord {
                         obligation: format!("{} satisfies float refinement `{}`", context, name),
                         tier: ProofTier::L1Smt,
                         span,
@@ -734,7 +734,7 @@ impl CheckerCtx {
                 // Stage 2: full premises (required before emitting Counterexample or Unknown!)
                 match run_float_smt(smt_premises) {
                     Ok(SmtOutcome::Proved) => {
-                        self.proofs.push(ProofRecord {
+                        self.acc.proofs.push(ProofRecord {
                             obligation: format!("{} satisfies float refinement `{}`", context, name),
                             tier: ProofTier::L1Smt,
                             span,
@@ -742,7 +742,7 @@ impl CheckerCtx {
                         return;
                     }
                     Ok(SmtOutcome::Counterexample(ce)) => {
-                        self.diagnostics.push(Diagnostic {
+                        self.acc.diagnostics.push(Diagnostic {
                             code: "E0410".into(),
                             message: format!("{} may violate float refinement `{}`", context, name),
                             span,
@@ -760,9 +760,9 @@ impl CheckerCtx {
                                 &val_sym,
                                 &bounds,
                                 smt_premises,
-                                &self.smt_pure_fns,
+                                &self.smt.smt_pure_fns,
                             ) {
-                                self.proofs.push(ProofRecord {
+                                self.acc.proofs.push(ProofRecord {
                                     obligation: format!(
                                         "{} satisfies float refinement `{}`",
                                         context, name
@@ -781,7 +781,7 @@ impl CheckerCtx {
                 }
             }
             // Fail-Closed: never silently accept an unproved float refinement!
-            self.diagnostics.push(Diagnostic {
+            self.acc.diagnostics.push(Diagnostic {
                 code: "E0411".into(),
                 message: format!(
                     "unproved float refinement `{}` for {} (Fail-Closed)",
@@ -801,7 +801,7 @@ impl CheckerCtx {
             let mut extra_smt_premises: Vec<(Expr, BTreeMap<String, String>)> = Vec::new();
             let mut extra_smt_vars: BTreeSet<String> = BTreeSet::new();
             let (l0_res, l1_goal, l1_subst) = if let Some(crs) = self
-                .cur_call_ret_syms
+                .fn_state.cur_call_ret_syms
                 .get(&(expr.span.start, expr.span.end))
                 .cloned()
             {
@@ -821,11 +821,11 @@ impl CheckerCtx {
                 }
                 ExprKind::Call { callee, args } => {
                     let fd_opt = self
-                        .cur_resolved_calls
+                        .fn_state.cur_resolved_calls
                         .get(&(expr.span.start, expr.span.end))
                         .cloned()
                         .or_else(|| match &callee.kind {
-                            ExprKind::Ident(fnm) => self.all_fns.get(fnm).cloned().or_else(|| {
+                            ExprKind::Ident(fnm) => self.defs.all_fns.get(fnm).cloned().or_else(|| {
                                 if self.is_known_type_name(fnm) {
                                     self.resolve_assoc_method_sig(fnm, "new")
                                 } else {
@@ -893,7 +893,7 @@ impl CheckerCtx {
                     ) {
                         self.record_farkas_audit(label, rule);
                     }
-                    self.proofs.push(ProofRecord {
+                    self.acc.proofs.push(ProofRecord {
                         obligation: ob,
                         tier: ProofTier::L0Fast,
                         span,
@@ -901,7 +901,7 @@ impl CheckerCtx {
                     return;
                 }
                 L0Result::Disproved(reason) => {
-                    self.diagnostics.push(Diagnostic {
+                    self.acc.diagnostics.push(Diagnostic {
                         code: "E0410".into(),
                         message: format!("{} violates refinement type `{}`", context, name),
                         span,
@@ -915,8 +915,8 @@ impl CheckerCtx {
                     self.declare_query_vars(&mut q, smt_int_vars);
                     for v in &extra_smt_vars {
                         if v != "_"
-                            && !self.cur_float_sorts.contains_key(v)
-                            && !self.cur_bool_vars.contains(v)
+                            && !self.fn_state.cur_float_sorts.contains_key(v)
+                            && !self.fn_state.cur_bool_vars.contains(v)
                         {
                             q.declare_int(v.clone());
                         }
@@ -925,7 +925,7 @@ impl CheckerCtx {
                         let _ = q.add_premise_expr(p, s);
                     }
                     if let Err(e) = q.set_goal_expr(&l1_goal, &l1_subst) {
-                        self.diagnostics.push(Diagnostic {
+                        self.acc.diagnostics.push(Diagnostic {
                             code: "E0411".into(),
                             message: format!("unproved refinement `{}` for {} (Fail-Closed)", name, context),
                             span,
@@ -935,19 +935,19 @@ impl CheckerCtx {
                         return;
                     }
                     match q.solve() {
-                        SmtOutcome::Proved => self.proofs.push(ProofRecord {
+                        SmtOutcome::Proved => self.acc.proofs.push(ProofRecord {
                             obligation: format!("{} satisfies `{}`", context, name),
                             tier: ProofTier::L1Smt,
                             span,
                         }),
-                        SmtOutcome::Counterexample(ce) => self.diagnostics.push(Diagnostic {
+                        SmtOutcome::Counterexample(ce) => self.acc.diagnostics.push(Diagnostic {
                             code: "E0410".into(),
                             message: format!("{} may violate refinement type `{}`", context, name),
                             span,
                             notes: vec!["counterexample found by L1 SMT (Z3)".into()],
                             counterexample: ce,
                         }),
-                        SmtOutcome::Unknown(msg) => self.diagnostics.push(Diagnostic {
+                        SmtOutcome::Unknown(msg) => self.acc.diagnostics.push(Diagnostic {
                             code: "E0411".into(),
                             message: format!("unproved refinement `{}` for {} (Fail-Closed)", name, context),
                             span,
@@ -964,13 +964,13 @@ impl CheckerCtx {
         let mut check_env = env.clone();
         check_env.remove_var_and_fields(&val_sym);
         let call_ret_opt = self
-            .cur_call_ret_syms
+            .fn_state.cur_call_ret_syms
             .get(&(expr.span.start, expr.span.end))
             .cloned();
         if let Some(crs) = &call_ret_opt {
             check_env.rename_symbol(crs, &val_sym);
         } else {
-            let abs = env.eval_abs_int(expr, None);
+            let abs = self.eval_checked_expr_abs_int(expr, env);
             check_env.set_int(val_sym.clone(), abs);
         }
         if let ExprKind::Ident(vname) = &expr.kind {
@@ -1003,14 +1003,14 @@ impl CheckerCtx {
                 ) {
                     self.record_farkas_audit(label, rule);
                 }
-                self.proofs.push(ProofRecord {
+                self.acc.proofs.push(ProofRecord {
                     obligation: ob,
                     tier: ProofTier::L0Fast,
                     span,
                 });
             }
             L0Result::Disproved(reason) => {
-                self.diagnostics.push(Diagnostic {
+                self.acc.diagnostics.push(Diagnostic {
                     code: "E0410".into(),
                     message: format!("{} violates refinement type `{}`", context, name),
                     span,
@@ -1029,7 +1029,7 @@ impl CheckerCtx {
                     q.declare_int(crs.clone());
                     q.premises.push(format!("(= {} {})", val_sym, crs));
                 } else if q.add_binding_eq(&val_sym, expr, &BTreeMap::new()).is_err() {
-                    self.diagnostics.push(Diagnostic {
+                    self.acc.diagnostics.push(Diagnostic {
                         code: "E0411".into(),
                         message: format!("unproved refinement `{}` for {} (Fail-Closed)", name, context),
                         span,
@@ -1041,7 +1041,7 @@ impl CheckerCtx {
                 let mut subst = BTreeMap::new();
                 subst.insert("self".into(), val_sym);
                 if let Err(e) = q.set_goal_expr(pred, &subst) {
-                    self.diagnostics.push(Diagnostic {
+                    self.acc.diagnostics.push(Diagnostic {
                         code: "E0411".into(),
                         message: format!("unproved refinement `{}` for {} (Fail-Closed)", name, context),
                         span,
@@ -1051,19 +1051,19 @@ impl CheckerCtx {
                     return;
                 }
                 match q.solve() {
-                    SmtOutcome::Proved => self.proofs.push(ProofRecord {
+                    SmtOutcome::Proved => self.acc.proofs.push(ProofRecord {
                         obligation: format!("{} satisfies `{}`", context, name),
                         tier: ProofTier::L1Smt,
                         span,
                     }),
-                    SmtOutcome::Counterexample(ce) => self.diagnostics.push(Diagnostic {
+                    SmtOutcome::Counterexample(ce) => self.acc.diagnostics.push(Diagnostic {
                         code: "E0410".into(),
                         message: format!("{} may violate refinement type `{}`", context, name),
                         span,
                         notes: vec!["counterexample found by L1 SMT (Z3)".into()],
                         counterexample: ce,
                     }),
-                    SmtOutcome::Unknown(msg) => self.diagnostics.push(Diagnostic {
+                    SmtOutcome::Unknown(msg) => self.acc.diagnostics.push(Diagnostic {
                         code: "E0411".into(),
                         message: format!("unproved refinement `{}` for {} (Fail-Closed)", name, context),
                         span,
@@ -1085,7 +1085,7 @@ impl CheckerCtx {
         var_types: &BTreeMap<String, TypeExpr>,
         span: Span,
     ) {
-        if let Some(rec) = self.records.get(name).cloned() {
+        if let Some(rec) = self.defs.records.get(name).cloned() {
             let mut rsubst = BTreeMap::new();
             if !rec.type_params.is_empty() {
                 fn unify_lit(
@@ -1137,7 +1137,7 @@ impl CheckerCtx {
                     let actual_ty =
                         self.infer_expr_type_expected(fval, Some(&expected_fty), var_types);
                     if !self.types_compatible(&expected_fty, &actual_ty) {
-                        self.diagnostics.push(Diagnostic {
+                        self.acc.diagnostics.push(Diagnostic {
                             code: "E0205".into(),
                             message: format!(
                                 "field `{}` of `{}` expects `{}`, found `{}`",
@@ -1157,9 +1157,9 @@ impl CheckerCtx {
                             } else {
                                 ((1u64 << bw) - 1) as i128
                             };
-                            let abs = env.eval_abs_int(fval, None);
+                            let abs = self.eval_checked_expr_abs_int(fval, env);
                             if abs.interval.max < 0 || abs.interval.min > max_v {
-                                self.diagnostics.push(Diagnostic {
+                                self.acc.diagnostics.push(Diagnostic {
                                     code: "E0410".into(),
                                     message: format!(
                                         "bitfield `{}.{}` ({}-bit) value out of range 0..={}",
@@ -1173,7 +1173,7 @@ impl CheckerCtx {
                         }
                     }
                 } else {
-                    self.diagnostics.push(Diagnostic {
+                    self.acc.diagnostics.push(Diagnostic {
                         code: "E0204".into(),
                         message: format!("unknown field `{}` in `{}` literal", fname, rec.name),
                         span: fval.span,
@@ -1185,7 +1185,7 @@ impl CheckerCtx {
             for fdecl in &rec.fields {
                 if !provided_names.contains(fdecl.name.as_str()) {
                     if fdecl.default.is_none() {
-                        self.diagnostics.push(Diagnostic {
+                        self.acc.diagnostics.push(Diagnostic {
                             code: "E0204".into(),
                             message: format!(
                                 "missing required field `{}` in `{}` literal",
@@ -1208,7 +1208,7 @@ impl CheckerCtx {
                 smt_premises,
                 span,
             );
-        } else if let Some(bf) = self.bitfields.get(name).cloned() {
+        } else if let Some(bf) = self.defs.bitfields.get(name).cloned() {
             self.check_bitfield_lit(
                 &bf,
                 fields,
@@ -1218,9 +1218,9 @@ impl CheckerCtx {
                 var_types,
                 span,
             );
-        } else if let Some(u) = self.unions.get(name).cloned() {
+        } else if let Some(u) = self.defs.unions.get(name).cloned() {
             if fields.len() != 1 {
-                self.diagnostics.push(Diagnostic {
+                self.acc.diagnostics.push(Diagnostic {
                     code: "E0204".into(),
                     message: format!(
                         "union `{}` literal must initialize exactly 1 field, found {}",
@@ -1236,7 +1236,7 @@ impl CheckerCtx {
                 if let Some(uf) = u.fields.iter().find(|f| f.name == *fname) {
                     let actual = self.infer_expr_type_expected(fval, Some(&uf.ty), var_types);
                     if !self.types_compatible(&uf.ty, &actual) {
-                        self.diagnostics.push(Diagnostic {
+                        self.acc.diagnostics.push(Diagnostic {
                             code: "E0205".into(),
                             message: format!(
                                 "union field `{}.{}` expects `{}`, found `{}`",
@@ -1251,7 +1251,7 @@ impl CheckerCtx {
                         });
                     }
                 } else {
-                    self.diagnostics.push(Diagnostic {
+                    self.acc.diagnostics.push(Diagnostic {
                         code: "E0204".into(),
                         message: format!("unknown field `{}` in union `{}` literal", fname, u.name),
                         span: fval.span,
