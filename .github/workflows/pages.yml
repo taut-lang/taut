@@ -16,7 +16,7 @@ on:
       - "crates/taut-mir/**"
       - "crates/taut-prove/**"
       - "crates/taut-verify/**"
-      - "crates/taut-gpu/**"
+      - "packages/taut-gpu/**"
       - "crates/taut-llvm/**"
       - "crates/taut-rt/**"
       - "crates/taut-cli/src/main.rs"

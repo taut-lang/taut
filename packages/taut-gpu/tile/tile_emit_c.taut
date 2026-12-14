@@ -148,6 +148,10 @@ pure fn tc_emit_simdgroup_mma(b text.TextBuilder, k TileKernelSpec, t TileTarget
 }
 
 pure fn tc_emit_flash_attn(b text.TextBuilder, k TileKernelSpec, t TileTarget) {
+    tc_emit_flash_attn_ex(b, k, t, false)
+}
+
+pure fn tc_emit_flash_attn_ex(b text.TextBuilder, k TileKernelSpec, t TileTarget, start_row_arg Bool) {
     let kn = tile_sanitize_ident(k.name)
     let ty = tc_ty(k.dtype, t)
     let seq = if k.dim_m >= 1 && k.dim_m <= 65536 { k.dim_m } else { 1 }
@@ -187,6 +191,9 @@ pure fn tc_emit_flash_attn(b text.TextBuilder, k TileKernelSpec, t TileTarget) {
         b.push_line("    device const " ++ ty ++ "* k [[buffer(1)]],")
         b.push_line("    device const " ++ ty ++ "* v [[buffer(2)]],")
         b.push_line("    device " ++ ty ++ "* out [[buffer(3)]],")
+        if start_row_arg {
+            b.push_line("    constant unsigned& pos [[buffer(4)]],")
+        }
         b.push_line("    uint3 group [[threadgroup_position_in_grid]],")
         b.push_line("    unsigned lane [[thread_index_in_simdgroup]],")
         b.push_line("    unsigned sg [[simdgroup_index_in_threadgroup]],")
@@ -195,17 +202,23 @@ pure fn tc_emit_flash_attn(b text.TextBuilder, k TileKernelSpec, t TileTarget) {
         b.push_line("    unsigned threads = size.x * size.y * size.z;")
         b.push_line("    unsigned active = min(width, threads - sg * width);")
     } else {
+        let pos_arg = if start_row_arg { ", unsigned pos" } else { "" }
         b.push_line("extern \"C\" __global__ void " ++ kn ++ "(")
-        b.push_line("    const " ++ ty ++ "* q, const " ++ ty ++ "* k, const " ++ ty ++ "* v, " ++ ty ++ "* out) {")
+        b.push_line("    const " ++ ty ++ "* q, const " ++ ty ++ "* k, const " ++ ty ++ "* v, " ++ ty ++ "* out" ++ pos_arg ++ ") {")
         b.push_line("    unsigned tid = threadIdx.x + blockDim.x * (threadIdx.y + blockDim.y * threadIdx.z);")
         b.push_line("    unsigned threads = blockDim.x * blockDim.y * blockDim.z;")
-        b.push_line("    unsigned lane = tid % 32u, sg = tid / 32u;")
+        b.push_line("    unsigned lane = tid % 32u, sg = tid / 32u, width = 32u;")
         b.push_line("    unsigned active = min(32u, threads - sg * 32u);")
         b.push_line("    unsigned mask = __activemask();")
         b.push_line("    dim3 group = blockIdx;")
     }
-    b.push_line("    if (sg != 0u) return;")
-    b.push_line("    unsigned row = group.x, head = group.y;")
+    if start_row_arg {
+        b.push_line("    if (pos >= " ++ seq.to_text() ++ "u || group.y >= " ++ seq.to_text() ++ "u - pos) return;")
+        b.push_line("    unsigned row = pos + group.y, head = group.x * ((threads + width - 1u) / width) + sg;")
+    } else {
+        b.push_line("    if (sg != 0u) return;")
+        b.push_line("    unsigned row = group.x, head = group.y;")
+    }
     b.push_line("    if (row >= " ++ seq.to_text() ++ "u || head >= " ++ heads.to_text() ++ "u || group.z != 0u) return;")
     b.push_line("    const unsigned D = " ++ d.to_text() ++ "u;")
     b.push_line("    const float inv_sqrt_d = " ++ rsqrt_fn ++ "((float)D);")
@@ -597,6 +610,25 @@ pure fn tc_emit_pointwise_or_match(b text.TextBuilder, k TileKernelSpec, t TileT
 }
 
 impl TileModule {
+    /// Emits only the MSL kernel bodies (without `#include` header) for composing into a combined module.
+    pub pure fn emit_msl_body_ex(self, start_row_arg Bool) Text {
+        let b = text.TextBuilder.new()
+        for k in self.kernels {
+            match k.kind {
+                ToGemmTiled => tc_emit_gemm_tiled(b, k, TtMsl)
+                ToSimdgroupMma => tc_emit_simdgroup_mma(b, k, TtMsl)
+                ToFlashAttn => tc_emit_flash_attn_ex(b, k, TtMsl, start_row_arg)
+                ToRmsNormVec => tc_emit_rmsnorm_vec(b, k, TtMsl)
+                ToSwiGluFused => tc_emit_swiglu_fused(b, k, TtMsl)
+                ToQkvFused => tc_emit_qkv_fused(b, k, TtMsl)
+                ToRope => tc_emit_rope(b, k, TtMsl)
+                ToBf16Widen => tc_emit_bf16_widen(b, k, TtMsl)
+                ToElemwisePointwise | ToMatchCfg | ToGatherCopy => tc_emit_pointwise_or_match(b, k, TtMsl)
+            }
+        }
+        b.finish()
+    }
+
     /// Emits complete Apple Metal MSL source (`xcrun metal -Wall -c` zero-warning clean).
     pub pure fn emit_msl(self) Text {
         let b = text.TextBuilder.new()
@@ -614,17 +646,23 @@ impl TileModule {
         }
         b.push_line("using namespace metal;")
         b.push_line("")
+        b.push(self.emit_msl_body_ex(false))
+        b.finish()
+    }
+
+    /// Emits only the CUDA/HIP kernel bodies (without `#include` headers) for composing into a combined module.
+    pub pure fn emit_cuda_body_ex(self, target TileTarget, start_row_arg Bool) Text {
+        let b = text.TextBuilder.new()
         for k in self.kernels {
             match k.kind {
-                ToGemmTiled => tc_emit_gemm_tiled(b, k, TtMsl)
-                ToSimdgroupMma => tc_emit_simdgroup_mma(b, k, TtMsl)
-                ToFlashAttn => tc_emit_flash_attn(b, k, TtMsl)
-                ToRmsNormVec => tc_emit_rmsnorm_vec(b, k, TtMsl)
-                ToSwiGluFused => tc_emit_swiglu_fused(b, k, TtMsl)
-                ToQkvFused => tc_emit_qkv_fused(b, k, TtMsl)
-                ToRope => tc_emit_rope(b, k, TtMsl)
-                ToBf16Widen => tc_emit_bf16_widen(b, k, TtMsl)
-                ToElemwisePointwise | ToMatchCfg | ToGatherCopy => tc_emit_pointwise_or_match(b, k, TtMsl)
+                ToGemmTiled | ToSimdgroupMma => tc_emit_gemm_tiled(b, k, target)
+                ToFlashAttn => tc_emit_flash_attn_ex(b, k, target, start_row_arg)
+                ToRmsNormVec => tc_emit_rmsnorm_vec(b, k, target)
+                ToSwiGluFused => tc_emit_swiglu_fused(b, k, target)
+                ToQkvFused => tc_emit_qkv_fused(b, k, target)
+                ToRope => tc_emit_rope(b, k, target)
+                ToBf16Widen => tc_emit_bf16_widen(b, k, target)
+                ToElemwisePointwise | ToMatchCfg | ToGatherCopy => tc_emit_pointwise_or_match(b, k, target)
             }
         }
         b.finish()
@@ -649,18 +687,7 @@ impl TileModule {
         b.push_line("#include <stdint.h>")
         b.push_line("#include <math.h>")
         b.push_line("")
-        for k in self.kernels {
-            match k.kind {
-                ToGemmTiled | ToSimdgroupMma => tc_emit_gemm_tiled(b, k, target)
-                ToFlashAttn => tc_emit_flash_attn(b, k, target)
-                ToRmsNormVec => tc_emit_rmsnorm_vec(b, k, target)
-                ToSwiGluFused => tc_emit_swiglu_fused(b, k, target)
-                ToQkvFused => tc_emit_qkv_fused(b, k, target)
-                ToRope => tc_emit_rope(b, k, target)
-                ToBf16Widen => tc_emit_bf16_widen(b, k, target)
-                ToElemwisePointwise | ToMatchCfg | ToGatherCopy => tc_emit_pointwise_or_match(b, k, target)
-            }
-        }
+        b.push(self.emit_cuda_body_ex(target, false))
         b.finish()
     }
 }

@@ -113,7 +113,7 @@ pub fn compile_program_to_wasm_with_mir_stats(
         program,
         Some(&rep.mir.infallible_casts),
         rep.verified_hir(),
-        |p| taut_gpu::gpu_shader::inline_embedded_gpu_shaders_with_analysis(p, &gpu_analysis),
+        |p| taut_lower::gpu_bridge::inline_embedded_gpu_shaders_with_analysis(p, &gpu_analysis),
     )?;
     let mir_prog =
         taut_mir::lower_program_to_ssa_mir(&prepared.program, &rep.mir.to_mir_hints());

@@ -39,12 +39,12 @@
 
 ### D-04 · Strict Acyclic Crate Layering
 - Workspace dependency edges strictly flow downward:
-  - Roots (zero internal deps): `taut-syntax` (`serde` only), `taut-rt-src` (pure C11 + ABI tags, zero `build.rs`), `taut-wasm-client`.
+  - Roots (zero internal deps): `taut-syntax` (`serde` only), `taut-rt-src` (pure C11 + ABI tags, zero `build.rs`).
   - Front-end & IR: `taut-pkg`, `taut-mir` -> `[taut-syntax]`.
   - Proof & Verification: `taut-prove` -> `[taut-syntax, taut-mir]`; `taut-verify` -> `[taut-syntax, taut-mir, taut-prove]`.
-  - Lowering & Targets: `taut-gpu` -> `[taut-syntax]`; `taut-lower` -> `[taut-syntax]`; `taut-rt` -> `[taut-rt-src]`; `taut-codegen` -> `[taut-syntax, taut-rt, taut-lower]`; `taut-llvm` -> `[taut-syntax, taut-mir, taut-rt-src, taut-lower, taut-verify, taut-gpu]`.
-  - Tools & Entrypoints: `taut-cli` gates Cranelift behind `default = ["jit"]` so `--no-default-features` always builds cleanly. The browser playground compiles directly from Pure-Taut `packages/taut-compiler/playground/` via `taut build --target wasm32` (`D-75`).
-- Reverse edges (`taut-verify` in `taut-gpu`/`taut-lower`/`taut-codegen`, `taut-rt` in `taut-llvm`, filesystem/JSON/SHA2 in `taut-syntax`) are strictly prohibited.
+  - Lowering & Targets: `taut-lower` -> `[taut-syntax]`; `taut-rt` -> `[taut-rt-src]`; `taut-codegen` -> `[taut-syntax, taut-mir, taut-rt, taut-lower]`; `taut-kova` -> `[taut-syntax, taut-mir, taut-rt-src, taut-lower, taut-verify]`; `taut-llvm` -> `[taut-syntax, taut-mir, taut-rt-src, taut-lower, taut-verify]`.
+  - Tools & Entrypoints: `taut-cli` gates Cranelift behind `default = ["jit", "kova-static"]` so `--no-default-features` always builds cleanly. The browser playground compiles directly from Pure-Taut `packages/taut-compiler/playground/` via `taut build --target wasm32` (`D-75`).
+- Reverse edges (`taut-verify` in `taut-lower`/`taut-codegen`, `taut-rt` in `taut-llvm`, filesystem/JSON/SHA2 in `taut-syntax`) are strictly prohibited.
 
 ### D-05 · `VerifiedHir` as Frontend Semantic Source of Truth
 - `taut-verify` owns all name/method/generic/index/ghost resolution and stores it in `taut_syntax::VerifiedHir`.
@@ -816,7 +816,7 @@
 
 ### D-75 · 3-Stage De-Rust, Minimal-PAL De-C & Incremental Compiler Self-Hosting with DDC Bootstrap
 - **Stage 1 · Satellite De-Rust & Minimal-PAL De-C**:
-  - Migrate satellite Rust crates (`taut-polyglot`, `taut-evolve`, `taut-wasm-client`, `taut-wasm`, `taut-pkg`, `taut-gpu`) into formally verified Pure-Taut `packages/*` modules governed by `taut check --strict-overflow`, Perceus `live=0`, and AOT/Kova parity. `taut-polyglot`, `taut-evolve`, `taut-wasm-client`, and `taut-wasm` are retired from the Cargo workspace; `taut-cli` invokes cached Pure-Taut `packages/taut-{polyglot,evolve,wasm,pkg,gpu/codegen}` via `pure_tools.rs`.
+  - Migrate satellite Rust crates (`taut-polyglot`, `taut-evolve`, `taut-wasm-client`, `taut-wasm`, `taut-pkg`, `taut-gpu`) into formally verified Pure-Taut `packages/*` modules governed by `taut check --strict-overflow`, Perceus `live=0`, and AOT/Kova parity. `taut-polyglot`, `taut-evolve`, `taut-wasm-client`, `taut-wasm`, and `taut-gpu` are retired from the Cargo workspace; `taut-cli` and `taut-lower::gpu_bridge` invoke cached Pure-Taut `packages/taut-{polyglot,evolve,wasm,pkg,gpu}` on demand via `pure_tools.rs`.
   - Shrink `crates/taut-rt-src/c/` from `13.4k` LOC to `< 1.5k` LOC (`D-74` Wave 3): JIT reuses the precompiled Pure-Taut runtime, Linux uses Pure-Taut raw `syscall` with zero C and zero `libc`, and macOS/Windows call OS system libraries via `extern "C"` with only minimal OS ABI shims.
   - Retire `taut-codegen` (Cranelift) once Kova Tier-2 JIT reaches full `taut run --backend jit` parity across hosted platforms.
 - **Stage 2 · Formally Verified Pure-Taut TCB & Front-End/Bridge**:

@@ -194,10 +194,52 @@ pub fn k_vec_scale_shared(inp List[Float32], inout out List[Float32], p VecParam
         "GPU compute kernel verification failed: {:?}",
         rep.diagnostics
     );
-    let analysis = rep.mir.gpu_analysis();
+    // All 6 GPU backends via Pure-Taut `packages/taut-gpu/{shader,tile,graph}/` CLI flags!
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "taut_completeness_gpu_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let compute_file = tmp_dir.join("compute_probe.taut");
+    let msl_out = tmp_dir.join("compute_probe.metal");
+    let cuda_out = tmp_dir.join("compute_probe.cu");
+    let wgsl_out = tmp_dir.join("compute_probe.wgsl");
+    let glsl_out = tmp_dir.join("compute_probe.comp");
+    let hip_out = tmp_dir.join("compute_probe.hip");
+    let host_out = tmp_dir.join(if cfg!(windows) { "compute_probe.exe" } else { "compute_probe" });
+    std::fs::write(
+        &compute_file,
+        format!("{}\npub fn main() Int {{ 0 }}\n", compute_src),
+    )
+    .expect("write compute gpu probe");
+    let gpu_cmd = std::process::Command::new(env!("CARGO_BIN_EXE_taut"))
+        .args([
+            "build",
+            compute_file.to_str().unwrap(),
+            "-o",
+            host_out.to_str().unwrap(),
+            "--emit-msl",
+            msl_out.to_str().unwrap(),
+            "--emit-cuda",
+            cuda_out.to_str().unwrap(),
+            "--emit-wgsl",
+            wgsl_out.to_str().unwrap(),
+            "--emit-spirv-glsl",
+            glsl_out.to_str().unwrap(),
+            "--emit-hip",
+            hip_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run taut build --emit-* for 5 shader backends");
+    assert!(
+        gpu_cmd.status.success(),
+        "Pure-Taut GPU `--emit-*` failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&gpu_cmd.stdout),
+        String::from_utf8_lossy(&gpu_cmd.stderr)
+    );
 
     // Backend 1: Apple Metal (MSL)
-    let msl = taut_gpu::gpu_shader::emit_msl(&prog, &analysis);
+    let msl = std::fs::read_to_string(&msl_out).expect("read emitted MSL shader");
     assert!(
         msl.contains("#include <metal_stdlib>") && msl.contains("k_vec_scale_shared"),
         "MSL emission missing expected Metal kernel:\n{}",
@@ -205,7 +247,7 @@ pub fn k_vec_scale_shared(inp List[Float32], inout out List[Float32], p VecParam
     );
 
     // Backend 2: NVIDIA CUDA
-    let cuda = taut_gpu::gpu_shader::emit_cuda(&prog, &analysis);
+    let cuda = std::fs::read_to_string(&cuda_out).expect("read emitted CUDA shader");
     assert!(
         cuda.contains("__global__") && cuda.contains("k_vec_scale_shared"),
         "CUDA emission missing expected __global__ kernel:\n{}",
@@ -213,7 +255,7 @@ pub fn k_vec_scale_shared(inp List[Float32], inout out List[Float32], p VecParam
     );
 
     // Backend 3: WebGPU WGSL
-    let wgsl = taut_gpu::gpu_shader::emit_wgsl(&prog, &analysis).expect("emit wgsl");
+    let wgsl = std::fs::read_to_string(&wgsl_out).expect("read emitted WGSL shader");
     assert!(
         wgsl.contains("@compute") && wgsl.contains("k_vec_scale_shared"),
         "WGSL emission missing expected @compute kernel:\n{}",
@@ -221,7 +263,7 @@ pub fn k_vec_scale_shared(inp List[Float32], inout out List[Float32], p VecParam
     );
 
     // Backend 4: Vulkan 1.3 SPIR-V GLSL 460
-    let spirv_glsl = taut_gpu::gpu_shader::emit_spirv_glsl(&prog, &analysis);
+    let spirv_glsl = std::fs::read_to_string(&glsl_out).expect("read emitted GLSL shader");
     assert!(
         spirv_glsl.contains("#version 460")
             && spirv_glsl.contains("layout(")
@@ -231,39 +273,8 @@ pub fn k_vec_scale_shared(inp List[Float32], inout out List[Float32], p VecParam
         spirv_glsl
     );
 
-    // Backend 5: AMD ROCm HIP (via Pure-Taut `packages/taut-gpu/codegen` CLI `--emit-hip`)
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "taut_completeness_hip_{}",
-        std::process::id()
-    ));
-    let _ = std::fs::create_dir_all(&tmp_dir);
-    let hip_src = tmp_dir.join("rocm_probe.taut");
-    let hip_out = tmp_dir.join("rocm_probe.hip");
-    let host_out = tmp_dir.join(if cfg!(windows) { "rocm_probe.exe" } else { "rocm_probe" });
-    std::fs::write(
-        &hip_src,
-        format!("{}\npub fn main() Int {{ 0 }}\n", compute_src),
-    )
-    .expect("write hip probe");
-    let hip_cmd = std::process::Command::new(env!("CARGO_BIN_EXE_taut"))
-        .args([
-            "build",
-            hip_src.to_str().unwrap(),
-            "-o",
-            host_out.to_str().unwrap(),
-            "--emit-hip",
-            hip_out.to_str().unwrap(),
-        ])
-        .output()
-        .expect("run taut build --emit-hip");
-    assert!(
-        hip_cmd.status.success(),
-        "Pure-Taut `--emit-hip` failed:\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&hip_cmd.stdout),
-        String::from_utf8_lossy(&hip_cmd.stderr)
-    );
+    // Backend 5: AMD ROCm HIP
     let hip = std::fs::read_to_string(&hip_out).expect("read emitted HIP shader");
-    let _ = std::fs::remove_dir_all(&tmp_dir);
     assert!(
         hip.contains("#include <hip/hip_runtime.h>") && hip.contains("k_vec_scale_shared"),
         "ROCm HIP emission missing expected HIP kernel:\n{}",
@@ -280,14 +291,32 @@ pub fn k_pointwise_tanh_add(a List[Float32], b List[Float32], inout out List[Flo
     let s = a[i] + b[i]
     out[i] = gpu_tanh(s)
 }
+
+pub fn main() Int { 0 }
 "#;
-    let mut hlo_prog = taut_syntax::parse(hlo_src).expect("parse stablehlo kernel");
-    taut_syntax::expand_program(&mut hlo_prog).expect("expand stablehlo kernel");
-    let hlo_rep = taut_verify::check_program(&hlo_prog);
-    assert!(hlo_rep.ok, "StableHLO kernel failed check: {:?}", hlo_rep.diagnostics);
-    let hlo_analysis = hlo_rep.mir.gpu_analysis();
-    let hlo = taut_gpu::gpu_shader::emit_stablehlo(&hlo_prog, &hlo_analysis)
-        .expect("emit stablehlo");
+    let hlo_file = tmp_dir.join("hlo_probe.taut");
+    let hlo_out = tmp_dir.join("hlo_probe.mlir");
+    let hlo_host = tmp_dir.join(if cfg!(windows) { "hlo_probe.exe" } else { "hlo_probe" });
+    std::fs::write(&hlo_file, hlo_src).expect("write hlo probe");
+    let hlo_cmd = std::process::Command::new(env!("CARGO_BIN_EXE_taut"))
+        .args([
+            "build",
+            hlo_file.to_str().unwrap(),
+            "-o",
+            hlo_host.to_str().unwrap(),
+            "--emit-stablehlo",
+            hlo_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run taut build --emit-stablehlo");
+    assert!(
+        hlo_cmd.status.success(),
+        "Pure-Taut `--emit-stablehlo` failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&hlo_cmd.stdout),
+        String::from_utf8_lossy(&hlo_cmd.stderr)
+    );
+    let hlo = std::fs::read_to_string(&hlo_out).expect("read emitted StableHLO");
+    let _ = std::fs::remove_dir_all(&tmp_dir);
     assert!(
         hlo.contains("stablehlo.add")
             && hlo.contains("stablehlo.tanh")

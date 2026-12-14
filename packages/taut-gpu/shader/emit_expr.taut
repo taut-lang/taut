@@ -1,0 +1,529 @@
+// packages/taut-gpu/shader/emit_expr.taut
+// Pure-Taut GPU Shader Expression & Call Lowering (`ShaderEmitCtx` methods)
+// (`D-75` Stage 1 Wave 1D).
+
+import std.encoding.json
+import std.text
+
+impl ShaderEmitCtx {
+    pure fn eval_call_args(inout self, args List[json.JsonValue], indent Int, b text.TextBuilder) List[Text] {
+        let n = args.len()
+        var has_later List[Bool] = []
+        var i = 0
+        while i < n {
+            has_later.push(false)
+            i += 1
+        }
+        var seen = false
+        var ri = n
+        while ri > 0 {
+            ri -= 1
+            has_later[ri] = seen
+            if sh_expr_has_stmts(args[ri]) {
+                seen = true
+            }
+        }
+        var av List[Text] = []
+        var j = 0
+        while j < n {
+            var s = self.emit_expr(args[j], indent, None, b)
+            if has_later[j] && !sh_is_pure_literal(args[j]) {
+                let aty = self.infer_expr_type(args[j])
+                s = self.emit_snapshot_const(indent, "arg", aty, s, b)
+            }
+            av.push(s)
+            j += 1
+        }
+        av
+    }
+
+    pure fn emit_call_expr(
+        inout self,
+        callee json.JsonValue,
+        args List[json.JsonValue],
+        indent Int,
+        b text.TextBuilder
+    ) Text {
+        let ck = match callee.get_str("k") { Some(s) => s, None => "" }
+        let msl = self.target.is_msl()
+        if ck == "ident" {
+            let fname = match callee.get_str("n") { Some(s) => s, None => "" }
+            let cast_i = if msl { "(int)(" } else { "i32(" }
+            if fname == "gpu_global_id_x" { return cast_i ++ "gid.x)" }
+            if fname == "gpu_global_id_y" { return cast_i ++ "gid.y)" }
+            if fname == "gpu_global_id_z" { return cast_i ++ "gid.z)" }
+            if fname == "gpu_local_id_x" { return cast_i ++ "lid.x)" }
+            if fname == "gpu_local_id_y" { return cast_i ++ "lid.y)" }
+            if fname == "gpu_local_id_z" { return cast_i ++ "lid.z)" }
+            if fname == "gpu_group_id_x" { return cast_i ++ (if msl { "tgid" } else { "wgid" }) ++ ".x)" }
+            if fname == "gpu_group_id_y" { return cast_i ++ (if msl { "tgid" } else { "wgid" }) ++ ".y)" }
+            if fname == "gpu_group_id_z" { return cast_i ++ (if msl { "tgid" } else { "wgid" }) ++ ".z)" }
+            if fname == "gpu_lane_id" { return if msl { "(int)(lane_id)" } else { "i32(sg_lane_id)" } }
+            if fname == "gpu_simdgroup_id" { return if msl { "(int)(sg_id)" } else { "i32(sg_id)" } }
+            if fname == "gpu_simd_sum" {
+                let av = self.eval_call_args(args, indent, b)
+                let joined = sh_join(av, ", ")
+                return if msl { "simd_sum(" ++ joined ++ ")" } else { "subgroupAdd(" ++ joined ++ ")" }
+            }
+            if fname == "gpu_simd_max" {
+                let av = self.eval_call_args(args, indent, b)
+                let joined = sh_join(av, ", ")
+                return if msl { "simd_max(" ++ joined ++ ")" } else { "subgroupMax(" ++ joined ++ ")" }
+            }
+            if fname == "gpu_u16_bits_to_f32" {
+                let av = self.eval_call_args(args, indent, b)
+                let a0 = if av.len() > 0 { av[0] } else { "0" }
+                return if msl { "((float)as_type<half>((ushort)(" ++ a0 ++ ")))" } else { "unpack2x16float(u32(" ++ a0 ++ ")).x" }
+            }
+            if fname == "f32_from_bits" {
+                let av = self.eval_call_args(args, indent, b)
+                let a0 = if av.len() > 0 { av[0] } else { "0" }
+                return if msl { "as_type<float>((uint)(" ++ a0 ++ "))" } else { "bitcast<f32>(u32(" ++ a0 ++ "))" }
+            }
+            if fname == "f32_to_bits" {
+                let av = self.eval_call_args(args, indent, b)
+                let a0 = if av.len() > 0 { av[0] } else { "0.0" }
+                return if msl { "((int)as_type<uint>((float)(" ++ a0 ++ ")))" } else { "i32(bitcast<u32>(f32(" ++ a0 ++ ")))" }
+            }
+            if fname == "gpu_u16_bits_to_f16" {
+                let av = self.eval_call_args(args, indent, b)
+                let a0 = if av.len() > 0 { av[0] } else { "0" }
+                return if msl { "as_type<half>((ushort)(" ++ a0 ++ "))" } else { "f16(unpack2x16float(u32(" ++ a0 ++ ")).x)" }
+            }
+            if fname == "gpu_u8_to_i8_f32" {
+                let av = self.eval_call_args(args, indent, b)
+                let a0 = if av.len() > 0 { av[0] } else { "0" }
+                return if msl { "((float)(char)(" ++ a0 ++ "))" } else { "f32((i32(" ++ a0 ++ ") << 24) >> 24)" }
+            }
+            if fname == "gpu_fma" {
+                let av = self.eval_call_args(args, indent, b)
+                return "fma(" ++ sh_join(av, ", ") ++ ")"
+            }
+            if fname == "gpu_mma_zero" {
+                let av = self.eval_call_args(args, indent, b)
+                let slot = if av.len() > 0 { av[0] } else { "0" }
+                return if msl { "_tn_mma_c[" ++ slot ++ "] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f)" } else { "0" }
+            }
+            if fname == "gpu_mma_load_a" {
+                let av = self.eval_call_args(args, indent, b)
+                if av.len() == 5 && msl {
+                    return "simdgroup_load(_tn_mma_a[" ++ av[0] ++ "], &(" ++ av[1] ++ "[" ++ av[2] ++ "]), (ulong)(" ++ av[3] ++ "), ulong2(0, 0), (" ++ av[4] ++ " != 0))"
+                }
+                return "0"
+            }
+            if fname == "gpu_mma_load_b" {
+                let av = self.eval_call_args(args, indent, b)
+                if av.len() == 5 && msl {
+                    return "simdgroup_load(_tn_mma_b[" ++ av[0] ++ "], &(" ++ av[1] ++ "[" ++ av[2] ++ "]), (ulong)(" ++ av[3] ++ "), ulong2(0, 0), (" ++ av[4] ++ " != 0))"
+                }
+                return "0"
+            }
+            if fname == "gpu_mma_load_c" {
+                let av = self.eval_call_args(args, indent, b)
+                if av.len() == 4 && msl {
+                    return "simdgroup_load(_tn_mma_c[" ++ av[0] ++ "], &(" ++ av[1] ++ "[" ++ av[2] ++ "]), (ulong)(" ++ av[3] ++ "))"
+                }
+                return "0"
+            }
+            if fname == "gpu_mma_mad" {
+                let av = self.eval_call_args(args, indent, b)
+                if av.len() == 3 && msl {
+                    return "simdgroup_multiply_accumulate(_tn_mma_c[" ++ av[0] ++ "], _tn_mma_a[" ++ av[1] ++ "], _tn_mma_b[" ++ av[2] ++ "], _tn_mma_c[" ++ av[0] ++ "])"
+                }
+                return "0"
+            }
+            if fname == "gpu_mma_store_sh" {
+                let av = self.eval_call_args(args, indent, b)
+                if av.len() == 4 && msl {
+                    return "simdgroup_store(_tn_mma_c[" ++ av[0] ++ "], &(" ++ av[1] ++ "[" ++ av[2] ++ "]), (ulong)(" ++ av[3] ++ "))"
+                }
+                return "0"
+            }
+            if fname == "gpu_barrier" {
+                return if msl { "threadgroup_barrier(mem_flags::mem_threadgroup)" } else { "workgroupBarrier()" }
+            }
+            if fname == "gpu_simd_barrier" {
+                return if msl { "simdgroup_barrier(mem_flags::mem_threadgroup)" } else { "workgroupBarrier()" }
+            }
+            if fname == "max" || fname == "min" || fname == "abs" || fname == "sqrt" || fname == "clamp" {
+                let av = self.eval_call_args(args, indent, b)
+                return fname ++ "(" ++ sh_join(av, ", ") ++ ")"
+            }
+            if fname == "gpu_exp" || fname == "gpu_sqrt" || fname == "gpu_rsqrt"
+                || fname == "gpu_cos" || fname == "gpu_sin" || fname == "gpu_pow" || fname == "gpu_tanh"
+            {
+                let av = self.eval_call_args(args, indent, b)
+                let fn_out = if fname == "gpu_exp" {
+                    "exp"
+                } else if fname == "gpu_sqrt" {
+                    "sqrt"
+                } else if fname == "gpu_rsqrt" {
+                    if msl { "rsqrt" } else { "inverseSqrt" }
+                } else if fname == "gpu_cos" {
+                    "cos"
+                } else if fname == "gpu_sin" {
+                    "sin"
+                } else if fname == "gpu_pow" {
+                    "pow"
+                } else {
+                    "tanh"
+                }
+                return fn_out ++ "(" ++ sh_join(av, ", ") ++ ")"
+            }
+        } else if ck == "field" {
+            let fld = match callee.get_str("f") { Some(s) => s, None => "" }
+            match callee.get("t") {
+                Some(tgt) => {
+                    let tk = match tgt.get_str("k") { Some(s) => s, None => "" }
+                    if fld == "from_bits" && tk == "ident"
+                        && match tgt.get_str("n") { Some(s) => s == "Float32", None => false } {
+                        let av = self.eval_call_args(args, indent, b)
+                        let a0 = if av.len() > 0 { av[0] } else { "0" }
+                        return if msl { "as_type<float>((uint)(" ++ a0 ++ "))" } else { "bitcast<f32>(u32(" ++ a0 ++ "))" }
+                    }
+                    if fld == "to_bits" && args.len() == 0 {
+                        let recv = self.emit_expr(tgt, indent, None, b)
+                        return if msl { "((int)as_type<uint>((float)(" ++ recv ++ ")))" } else { "i32(bitcast<u32>(f32(" ++ recv ++ ")))" }
+                    }
+                    if args.len() == 0 && (fld == "exp" || fld == "sqrt" || fld == "rsqrt"
+                        || fld == "cos" || fld == "sin" || fld == "tanh" || fld == "abs" || fld == "ln")
+                    {
+                        let recv = self.emit_expr(tgt, indent, None, b)
+                        let fn_out = if fld == "rsqrt" {
+                            if msl { "rsqrt" } else { "inverseSqrt" }
+                        } else if fld == "ln" {
+                            "log"
+                        } else {
+                            fld
+                        }
+                        return fn_out ++ "(" ++ recv ++ ")"
+                    }
+                    if fld == "pow" && args.len() == 1 {
+                        let recv = self.emit_expr(tgt, indent, None, b)
+                        let av = self.eval_call_args(args, indent, b)
+                        return "pow(" ++ recv ++ ", " ++ av[0] ++ ")"
+                    }
+                    if fld == "fma" && args.len() == 2 {
+                        let recv = self.emit_expr(tgt, indent, None, b)
+                        let av = self.eval_call_args(args, indent, b)
+                        return "fma(" ++ recv ++ ", " ++ av[0] ++ ", " ++ av[1] ++ ")"
+                    }
+                }
+                None => {}
+            }
+        }
+        let callee_s = self.emit_expr(callee, indent, None, b)
+        let av = self.eval_call_args(args, indent, b)
+        callee_s ++ "(" ++ sh_join(av, ", ") ++ ")"
+    }
+
+    pub pure fn emit_expr(
+        inout self,
+        expr json.JsonValue,
+        indent Int,
+        expected_cty Option[Text],
+        b text.TextBuilder
+    ) Text {
+        let pad = sh_indent_pad(indent)
+        let k = match expr.get_str("k") { Some(s) => s, None => "" }
+        let msl = self.target.is_msl()
+
+        if k == "int" {
+            let v = match expr.get_int("v") { Some(n) => n, None => 0 }
+            return v.to_text()
+        }
+        if k == "float" {
+            let s = match expr.get_str("v") { Some(v) => v, None => "0.0" }
+            let with_dot = if s.contains(".") || s.contains("e") || s.contains("E") { s } else { s ++ ".0" }
+            return if msl { with_dot ++ "f" } else { with_dot }
+        }
+        if k == "bool" {
+            let bv = match expr.get_bool("v") { Some(v) => v, None => false }
+            return if bv { "true" } else { "false" }
+        }
+        if k == "ident" {
+            let s = match expr.get_str("n") { Some(v) => v, None => "" }
+            return self.resolve_ident(s)
+        }
+        if k == "field" {
+            let fld = match expr.get_str("f") { Some(v) => v, None => "" }
+            match expr.get("t") {
+                Some(tgt) => {
+                    let ts = self.emit_expr(tgt, indent, None, b)
+                    if !msl {
+                        let rec_ty = self.infer_expr_type(tgt)
+                        match sh_find_packed_field(self.bf16_packed_fields, rec_ty, fld) {
+                            Some(pf) => {
+                                let off = if pf.byte_offset >= 0 { pf.byte_offset } else { 0 }
+                                let word = off / 4
+                                let shift = (off % 4) * 8
+                                if pf.kind == "bf16" {
+                                    return "taut_bf16_to_f32((" ++ ts ++ "._bf16_words[" ++ word.to_text() ++ "u] >> " ++ shift.to_text() ++ "u) & 0xffffu)"
+                                }
+                                if pf.kind == "f16" {
+                                    return "f16(unpack2x16float((" ++ ts ++ "._bf16_words[" ++ word.to_text() ++ "u] >> " ++ shift.to_text() ++ "u) & 0xffffu).x)"
+                                }
+                                if pf.kind == "f32" {
+                                    return "bitcast<f32>(" ++ ts ++ "._bf16_words[" ++ word.to_text() ++ "u])"
+                                }
+                                if pf.kind == "i32" {
+                                    return "bitcast<i32>(" ++ ts ++ "._bf16_words[" ++ word.to_text() ++ "u])"
+                                }
+                                return ts ++ "._bf16_words[" ++ word.to_text() ++ "u]"
+                            }
+                            None => {}
+                        }
+                    }
+                    return ts ++ "." ++ fld
+                }
+                None => { return "0" }
+            }
+        }
+        if k == "index" {
+            match (expr.get("t"), expr.get("i")) {
+                (Some(tgt), Some(idx)) => {
+                    let tk = match tgt.get_str("k") { Some(s) => s, None => "" }
+                    if tk == "ident" {
+                        let bname = match tgt.get_str("n") { Some(s) => s, None => "" }
+                        if !self.rename_env.contains(bname) {
+                            match self.subst_buf_reads.get(bname) {
+                                Some(rep) => {
+                                    if sh_expr_has_stmts(idx) {
+                                        let is = self.emit_expr(idx, indent, None, b)
+                                        self.emit_discard(indent, is, b)
+                                    }
+                                    return rep
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                    let ts = self.emit_expr(tgt, indent, None, b)
+                    let is = self.emit_expr(idx, indent, None, b)
+                    if !msl && tk == "ident" {
+                        let bname = match tgt.get_str("n") { Some(s) => s, None => "" }
+                        match self.find_bf16_buf(bname) {
+                            Some(is_io) => {
+                                let wexpr = if is_io {
+                                    "atomicLoad(&" ++ ts ++ "[u32(" ++ is ++ ") >> 1u])"
+                                } else {
+                                    ts ++ "[u32(" ++ is ++ ") >> 1u]"
+                                }
+                                return "taut_bf16_to_f32((" ++ wexpr ++ " >> ((u32(" ++ is ++ ") & 1u) * 16u)) & 0xffffu)"
+                            }
+                            None => {}
+                        }
+                        match self.find_subword_buf(bname) {
+                            Some(sw) => {
+                                if sw.bytes == 1 && !sw.signed {
+                                    return "((" ++ ts ++ "[u32(" ++ is ++ ") >> 2u] >> ((u32(" ++ is ++ ") & 3u) * 8u)) & 0xffu)"
+                                }
+                                if sw.bytes == 1 && sw.signed {
+                                    return "((i32(" ++ ts ++ "[u32(" ++ is ++ ") >> 2u] >> ((u32(" ++ is ++ ") & 3u) * 8u)) << 24) >> 24)"
+                                }
+                                if sw.bytes == 2 && !sw.signed {
+                                    return "((" ++ ts ++ "[u32(" ++ is ++ ") >> 1u] >> ((u32(" ++ is ++ ") & 1u) * 16u)) & 0xffffu)"
+                                }
+                                if sw.bytes == 2 && sw.signed {
+                                    return "((i32(" ++ ts ++ "[u32(" ++ is ++ ") >> 1u] >> ((u32(" ++ is ++ ") & 1u) * 16u)) << 16) >> 16)"
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                    return ts ++ "[" ++ is ++ "]"
+                }
+                _ => { return "0" }
+            }
+        }
+        if k == "cast" {
+            let ty = match expr.get_str("ty") { Some(s) => s, None => "Float32" }
+            let ct = sh_map_type_str(ty, self.target)
+            match expr.get("e") {
+                Some(inner) => {
+                    if msl && ct == "half" {
+                        let ik = match inner.get_str("k") { Some(s) => s, None => "" }
+                        if ik == "call" {
+                            let is_u8 = match inner.get("c") {
+                                Some(c) => match c.get_str("k") {
+                                    Some(ck) => ck == "ident"
+                                        && match c.get_str("n") { Some(n) => n == "gpu_u8_to_i8_f32", None => false }
+                                    None => false
+                                }
+                                None => false
+                            }
+                            if is_u8 {
+                                match inner.get("a") {
+                                    Some(json.JArr(args)) => {
+                                        if args.len() == 1 {
+                                            let a0 = self.emit_expr(args[0], indent, None, b)
+                                            return "((half)(char)(" ++ a0 ++ "))"
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                    let ins = self.emit_expr(inner, indent, None, b)
+                    if !msl && ty == "BFloat16" {
+                        return "taut_bf16_round_f32(f32(" ++ ins ++ "))"
+                    }
+                    return if msl { "((" ++ ct ++ ")(" ++ ins ++ "))" } else { ct ++ "(" ++ ins ++ ")" }
+                }
+                None => { return "0" }
+            }
+        }
+        if k == "un" {
+            let sym = match expr.get_str("op") { Some(s) => s, None => "-" }
+            let ins = match expr.get("e") {
+                Some(inner) => self.emit_expr(inner, indent, expected_cty, b)
+                None => "0"
+            }
+            return "(" ++ sym ++ ins ++ ")"
+        }
+        if k == "bin" {
+            let op = match expr.get_str("op") { Some(s) => s, None => "+" }
+            match (expr.get("l"), expr.get("r")) {
+                (Some(left), Some(right)) => {
+                    if (op == "&&" || op == "||") && sh_expr_has_stmts(right) {
+                        let ls = self.emit_expr(left, indent, Some("bool"), b)
+                        let tmp = self.fresh_tmp("sc")
+                        let init_val = if op == "&&" { "false" } else { "true" }
+                        if msl {
+                            b.push_line(pad ++ "bool " ++ tmp ++ " = " ++ init_val ++ ";")
+                        } else {
+                            b.push_line(pad ++ "var " ++ tmp ++ ": bool = " ++ init_val ++ ";")
+                        }
+                        let cond_s = if op == "&&" { ls } else { "!(" ++ ls ++ ")" }
+                        b.push_line(pad ++ "if (" ++ cond_s ++ ") {")
+                        let inner_ind = if indent >= 0 && indent < 240 { indent + 4 } else { indent }
+                        let rs = self.emit_expr(right, inner_ind, Some("bool"), b)
+                        b.push_line(pad ++ "    " ++ tmp ++ " = " ++ rs ++ ";")
+                        b.push_line(pad ++ "}")
+                        return tmp
+                    }
+                    var ls = self.emit_expr(left, indent, None, b)
+                    if sh_expr_has_stmts(right) && !sh_is_pure_literal(left) {
+                        let lty = self.infer_expr_type(left)
+                        ls = self.emit_snapshot_const(indent, "lhs", lty, ls, b)
+                    }
+                    let rs = self.emit_expr(right, indent, None, b)
+                    return "(" ++ ls ++ " " ++ op ++ " " ++ rs ++ ")"
+                }
+                _ => { return "0" }
+            }
+        }
+        if k == "if" {
+            match (expr.get("c"), expr.get("t")) {
+                (Some(cond), Some(tb)) => {
+                    if !sh_expr_has_stmts(expr) {
+                        let c = self.emit_expr(cond, indent, Some("bool"), b)
+                        let tv = match tb.get("t") {
+                            Some(e) => self.emit_expr(e, indent, expected_cty, b)
+                            None => "0"
+                        }
+                        let ev = match expr.get("e") {
+                            Some(eb) => {
+                                let ek = match eb.get_str("k") { Some(s) => s, None => "" }
+                                if ek == "block" {
+                                    match eb.get("b") {
+                                        Some(bl) => match bl.get("t") {
+                                            Some(x) => self.emit_expr(x, indent, expected_cty, b)
+                                            None => "0"
+                                        }
+                                        None => "0"
+                                    }
+                                } else {
+                                    self.emit_expr(eb, indent, expected_cty, b)
+                                }
+                            }
+                            None => "0"
+                        }
+                        return if msl {
+                            "((" ++ c ++ ") ? (" ++ tv ++ ") : (" ++ ev ++ "))"
+                        } else {
+                            "select(" ++ ev ++ ", " ++ tv ++ ", " ++ c ++ ")"
+                        }
+                    }
+                    let c = self.emit_expr(cond, indent, Some("bool"), b)
+                    let cty = match expected_cty { Some(s) => s, None => self.infer_expr_type(expr) }
+                    let tmp = self.fresh_tmp("if")
+                    self.emit_temp_decl(indent, cty, tmp, b)
+                    b.push_line(pad ++ "if (" ++ c ++ ") {")
+                    let inner_ind = if indent >= 0 && indent < 240 { indent + 4 } else { indent }
+                    self.emit_block_value_into(tb, inner_ind, cty, tmp, b)
+                    match expr.get("e") {
+                        Some(eb) => {
+                            b.push_line(pad ++ "} else {")
+                            self.emit_expr_value_into(eb, inner_ind, cty, tmp, b)
+                        }
+                        None => {}
+                    }
+                    b.push_line(pad ++ "}")
+                    return tmp
+                }
+                _ => { return "0" }
+            }
+        }
+        if k == "match" {
+            match (expr.get("s"), expr.get("arms")) {
+                (Some(scrut), Some(json.JArr(arms))) => {
+                    let cty = match expected_cty { Some(s) => s, None => self.infer_expr_type(expr) }
+                    let tmp = self.fresh_tmp("mres")
+                    self.emit_temp_decl(indent, cty, tmp, b)
+                    self.emit_match_body(scrut, arms, indent, Some((cty, tmp)), b)
+                    return tmp
+                }
+                _ => { return "0" }
+            }
+        }
+        if k == "block" {
+            match expr.get("b") {
+                Some(blk) => {
+                    let has_s = match blk.get("s") {
+                        Some(json.JArr(ss)) => ss.len() > 0
+                        _ => false
+                    }
+                    if !has_s {
+                        return match blk.get("t") {
+                            Some(tail) => self.emit_expr(tail, indent, expected_cty, b)
+                            None => "0"
+                        }
+                    }
+                    match blk.get("t") {
+                        None => {
+                            b.push_line(pad ++ "{")
+                            let inner_ind = if indent >= 0 && indent < 240 { indent + 4 } else { indent }
+                            self.emit_block_scoped(blk, inner_ind, b)
+                            b.push_line(pad ++ "}")
+                            return "0"
+                        }
+                        Some(_) => {
+                            let cty = match expected_cty { Some(s) => s, None => self.infer_expr_type(expr) }
+                            let tmp = self.fresh_tmp("blk")
+                            self.emit_temp_decl(indent, cty, tmp, b)
+                            b.push_line(pad ++ "{")
+                            let inner_ind = if indent >= 0 && indent < 240 { indent + 4 } else { indent }
+                            self.emit_block_value_into(blk, inner_ind, cty, tmp, b)
+                            b.push_line(pad ++ "}")
+                            return tmp
+                        }
+                    }
+                }
+                None => { return "0" }
+            }
+        }
+        if k == "call" {
+            let args = match expr.get("a") {
+                Some(json.JArr(xs)) => xs
+                _ => []
+            }
+            return match expr.get("c") {
+                Some(c) => self.emit_call_expr(c, args, indent, b)
+                None => "0"
+            }
+        }
+        "0"
+    }
+}

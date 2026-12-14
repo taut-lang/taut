@@ -60,7 +60,7 @@ pub(crate) fn compile_program_to_wasm_via_pure_tool(
         program,
         Some(&report.mir.infallible_casts),
         report.verified_hir(),
-        |p| taut_gpu::gpu_shader::inline_embedded_gpu_shaders_with_analysis(p, &gpu_analysis),
+        |p| taut_lower::gpu_bridge::inline_embedded_gpu_shaders_with_analysis(p, &gpu_analysis),
     )?;
     let mir_prog =
         taut_mir::lower_program_to_ssa_mir(&prepared.program, &report.mir.to_mir_hints());

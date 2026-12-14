@@ -1,0 +1,709 @@
+// packages/taut-gpu/shader/emit_stmt.taut
+// Pure-Taut GPU Shader Statement, Match/Pattern, Control-Flow, Stack-Array & BF16 CAS Lowering
+// (`D-75` Stage 1 Wave 1D — exact parity with `crates/taut-gpu/src/gpu_shader/emit_ctx.rs`).
+
+import std.encoding.json
+import std.text
+
+pub enum MatchValue {
+    MvScalar(Text, Text)
+    MvTuple(List[MatchValue])
+}
+
+pub record MatchBinding {
+    pub name  Text
+    pub ty    Text
+    pub value Text
+}
+
+pure fn sh_match_pattern(
+    mv MatchValue,
+    pat json.JsonValue,
+    inout conds List[Text],
+    inout bindings List[MatchBinding]
+) {
+    let pk = match pat.get_str("k") { Some(s) => s, None => "wild" }
+    if pk == "wild" {
+        return
+    }
+    match mv {
+        MvScalar(name, ty) => {
+            if pk == "ident" {
+                let bn = match pat.get_str("n") { Some(s) => s, None => "" }
+                bindings.push(MatchBinding { name = bn, ty, value = name })
+            } else if pk == "int" {
+                let v = match pat.get_int("v") { Some(n) => n, None => 0 }
+                conds.push("(" ++ name ++ " == " ++ v.to_text() ++ ")")
+            } else if pk == "bool" {
+                let bv = match pat.get_bool("v") { Some(v) => v, None => false }
+                let bs = if bv { "true" } else { "false" }
+                conds.push("(" ++ name ++ " == " ++ bs ++ ")")
+            } else if pk == "range" {
+                let s = match pat.get_int("s") { Some(n) => n, None => 0 }
+                let e = match pat.get_int("e") { Some(n) => n, None => 0 }
+                let inc = match pat.get_bool("inc") { Some(v) => v, None => false }
+                let op = if inc { "<=" } else { "<" }
+                conds.push("((" ++ name ++ " >= " ++ s.to_text() ++ ") && (" ++ name ++ " " ++ op ++ " " ++ e.to_text() ++ "))")
+            } else if pk == "bind" {
+                match pat.get("p") {
+                    Some(inner) => sh_match_pattern(MvScalar(name, ty), inner, conds, bindings)
+                    None => {}
+                }
+                let bn = match pat.get_str("n") { Some(s) => s, None => "" }
+                if bn != "_" && !bn.is_empty() {
+                    bindings.push(MatchBinding { name = bn, ty, value = name })
+                }
+            }
+        }
+        MvTuple(vals) => {
+            if pk == "tuple" {
+                match pat.get("ps") {
+                    Some(json.JArr(ps)) => {
+                        if vals.len() == ps.len() {
+                            var i = 0
+                            while i < vals.len() {
+                                sh_match_pattern(vals[i], ps[i], conds, bindings)
+                                i += 1
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+pure fn sh_is_value_builtin_call(expr json.JsonValue) Bool {
+    let k = match expr.get_str("k") { Some(s) => s, None => "" }
+    if k != "call" {
+        return false
+    }
+    match expr.get("c") {
+        Some(c) => {
+            let ck = match c.get_str("k") { Some(s) => s, None => "" }
+            if ck != "ident" {
+                return false
+            }
+            let f = match c.get_str("n") { Some(s) => s, None => "" }
+            f == "gpu_global_id_x" || f == "gpu_global_id_y" || f == "gpu_global_id_z"
+                || f == "gpu_local_id_x" || f == "gpu_local_id_y" || f == "gpu_local_id_z"
+                || f == "gpu_group_id_x" || f == "gpu_group_id_y" || f == "gpu_group_id_z"
+                || f == "gpu_lane_id" || f == "gpu_simdgroup_id"
+                || f == "gpu_simd_sum" || f == "gpu_simd_max"
+                || f == "gpu_u16_bits_to_f32" || f == "gpu_u16_bits_to_f16" || f == "gpu_u8_to_i8_f32"
+                || f == "gpu_fma" || f == "gpu_exp" || f == "gpu_sqrt" || f == "gpu_rsqrt"
+                || f == "gpu_cos" || f == "gpu_sin" || f == "gpu_pow" || f == "gpu_tanh"
+                || f == "max" || f == "min" || f == "abs" || f == "sqrt" || f == "clamp"
+        }
+        None => false
+    }
+}
+
+impl ShaderEmitCtx {
+    pub pure fn snapshot_match_value(
+        inout self,
+        expr json.JsonValue,
+        indent Int,
+        b text.TextBuilder
+    ) MatchValue {
+        let k = match expr.get_str("k") { Some(s) => s, None => "" }
+        if k == "tuple" {
+            var elems List[MatchValue] = []
+            match expr.get("es") {
+                Some(json.JArr(es)) => {
+                    for e in es {
+                        elems.push(self.snapshot_match_value(e, indent, b))
+                    }
+                }
+                _ => {}
+            }
+            return MvTuple(elems)
+        }
+        let ty = self.infer_expr_type(expr)
+        let val = self.emit_expr(expr, indent, Some(ty), b)
+        let nm = self.emit_snapshot_const(indent, "match", ty, val, b)
+        MvScalar(nm, ty)
+    }
+
+    pub pure fn emit_block_value_into(
+        inout self,
+        blk json.JsonValue,
+        indent Int,
+        cty Text,
+        dst Text,
+        b text.TextBuilder
+    ) {
+        let saved_types = self.var_types
+        let saved_rename = self.rename_env
+        let saved_visible = self.visible_names
+        match blk.get("s") {
+            Some(json.JArr(stmts)) => {
+                for stmt in stmts {
+                    self.emit_stmt(stmt, indent, b)
+                }
+            }
+            _ => {}
+        }
+        match blk.get("t") {
+            Some(tail) => {
+                if sh_is_gpu_barrier_call(tail) {
+                    self.emit_expr_stmt(tail, indent, b)
+                } else {
+                    let tv = self.emit_expr(tail, indent, Some(cty), b)
+                    let pad = sh_indent_pad(indent)
+                    b.push_line(pad ++ dst ++ " = " ++ tv ++ ";")
+                }
+            }
+            None => {}
+        }
+        self.var_types = saved_types
+        self.rename_env = saved_rename
+        self.visible_names = saved_visible
+    }
+
+    pub pure fn emit_expr_value_into(
+        inout self,
+        expr json.JsonValue,
+        indent Int,
+        cty Text,
+        dst Text,
+        b text.TextBuilder
+    ) {
+        let k = match expr.get_str("k") { Some(s) => s, None => "" }
+        if k == "block" {
+            match expr.get("b") {
+                Some(blk) => self.emit_block_value_into(blk, indent, cty, dst, b)
+                None => {}
+            }
+            return
+        }
+        if k == "if" && sh_expr_has_stmts(expr) {
+            match (expr.get("c"), expr.get("t")) {
+                (Some(cond), Some(tb)) => {
+                    let pad = sh_indent_pad(indent)
+                    let c = self.emit_expr(cond, indent, Some("bool"), b)
+                    b.push_line(pad ++ "if (" ++ c ++ ") {")
+                    let inner_ind = if indent >= 0 && indent < 240 { indent + 4 } else { indent }
+                    self.emit_block_value_into(tb, inner_ind, cty, dst, b)
+                    match expr.get("e") {
+                        Some(eb) => {
+                            b.push_line(pad ++ "} else {")
+                            self.emit_expr_value_into(eb, inner_ind, cty, dst, b)
+                        }
+                        None => {}
+                    }
+                    b.push_line(pad ++ "}")
+                    return
+                }
+                _ => {}
+            }
+        }
+        let ev = self.emit_expr(expr, indent, Some(cty), b)
+        let pad = sh_indent_pad(indent)
+        b.push_line(pad ++ dst ++ " = " ++ ev ++ ";")
+    }
+
+    pub pure fn emit_match_body(
+        inout self,
+        scrutinee json.JsonValue,
+        arms List[json.JsonValue],
+        indent Int,
+        result_dst Option[(Text, Text)],
+        b text.TextBuilder
+    ) {
+        if arms.len() == 0 {
+            return
+        }
+        let pad = sh_indent_pad(indent)
+        let mv = self.snapshot_match_value(scrutinee, indent, b)
+        let matched = self.fresh_tmp("matched")
+        self.emit_temp_decl(indent, "bool", matched, b)
+        let msl = self.target.is_msl()
+        for arm in arms {
+            var alternatives List[Text] = []
+            var bindings List[MatchBinding] = []
+            match arm.get("ps") {
+                Some(json.JArr(ps)) => {
+                    for p in ps {
+                        var conds List[Text] = []
+                        sh_match_pattern(mv, p, conds, bindings)
+                        if conds.len() == 0 {
+                            alternatives = []
+                            break
+                        }
+                        alternatives.push(sh_join(conds, " && "))
+                    }
+                }
+                _ => {}
+            }
+            let test = if alternatives.len() == 0 {
+                "!" ++ matched
+            } else {
+                "!" ++ matched ++ " && (" ++ sh_join(alternatives, " || ") ++ ")"
+            }
+            b.push_line(pad ++ "if (" ++ test ++ ") {")
+            let saved_types = self.var_types
+            let saved_rename = self.rename_env
+            let saved_visible = self.visible_names
+            for bd in bindings {
+                let nm = self.bind_local(bd.name, bd.ty)
+                if msl {
+                    b.push_line(pad ++ "    const " ++ bd.ty ++ " " ++ nm ++ " = " ++ bd.value ++ ";")
+                } else {
+                    b.push_line(pad ++ "    let " ++ nm ++ " = " ++ bd.value ++ ";")
+                }
+            }
+            var body_ind = if indent >= 0 && indent < 236 { indent + 4 } else { indent }
+            let has_guard = match arm.get("g") {
+                Some(g) => {
+                    let gs = self.emit_expr(g, body_ind, Some("bool"), b)
+                    b.push_line(pad ++ "    if (" ++ gs ++ ") {")
+                    if body_ind >= 0 && body_ind < 240 {
+                        body_ind += 4
+                    }
+                    true
+                }
+                None => false
+            }
+            let body_pad = sh_indent_pad(body_ind)
+            b.push_line(body_pad ++ matched ++ " = true;")
+            match arm.get("b") {
+                Some(arm_body) => match result_dst {
+                    Some((cty, dst)) => self.emit_expr_value_into(arm_body, body_ind, cty, dst, b)
+                    None => self.emit_expr_stmt(arm_body, body_ind, b)
+                }
+                None => {}
+            }
+            if has_guard {
+                b.push_line(pad ++ "    }")
+            }
+            self.var_types = saved_types
+            self.rename_env = saved_rename
+            self.visible_names = saved_visible
+            b.push_line(pad ++ "}")
+        }
+    }
+
+    pub pure fn emit_if_stmt(
+        inout self,
+        cond json.JsonValue,
+        then_block json.JsonValue,
+        else_branch Option[json.JsonValue],
+        indent Int,
+        b text.TextBuilder
+    ) {
+        let pad = sh_indent_pad(indent)
+        let c = self.emit_expr(cond, indent, Some("bool"), b)
+        b.push_line(pad ++ "if (" ++ c ++ ") {")
+        let inner_ind = if indent >= 0 && indent < 240 { indent + 4 } else { indent }
+        self.emit_block_scoped(then_block, inner_ind, b)
+        self.emit_else_tail(else_branch, indent, b)
+    }
+
+    pub pure fn emit_else_tail(
+        inout self,
+        else_branch Option[json.JsonValue],
+        indent Int,
+        b text.TextBuilder
+    ) {
+        let pad = sh_indent_pad(indent)
+        let inner_ind = if indent >= 0 && indent < 240 { indent + 4 } else { indent }
+        match else_branch {
+            Some(eb) => {
+                let ek = match eb.get_str("k") { Some(s) => s, None => "" }
+                if ek == "block" {
+                    b.push_line(pad ++ "} else {")
+                    match eb.get("b") {
+                        Some(blk) => self.emit_block_scoped(blk, inner_ind, b)
+                        None => {}
+                    }
+                    b.push_line(pad ++ "}")
+                } else if ek == "if" {
+                    match (eb.get("c"), eb.get("t")) {
+                        (Some(ec), Some(et)) => {
+                            if !sh_expr_has_stmts(ec) {
+                                let c = self.emit_expr(ec, indent, Some("bool"), b)
+                                b.push_line(pad ++ "} else if (" ++ c ++ ") {")
+                                self.emit_block_scoped(et, inner_ind, b)
+                                self.emit_else_tail(eb.get("e"), indent, b)
+                                return
+                            }
+                        }
+                        _ => {}
+                    }
+                    b.push_line(pad ++ "} else {")
+                    self.emit_expr_stmt(eb, inner_ind, b)
+                    b.push_line(pad ++ "}")
+                } else {
+                    b.push_line(pad ++ "} else {")
+                    self.emit_expr_stmt(eb, inner_ind, b)
+                    b.push_line(pad ++ "}")
+                }
+            }
+            None => b.push_line(pad ++ "}")
+        }
+    }
+
+    pub pure fn emit_expr_stmt(inout self, expr json.JsonValue, indent Int, b text.TextBuilder) {
+        let pad = sh_indent_pad(indent)
+        let k = match expr.get_str("k") { Some(s) => s, None => "" }
+        if k == "if" {
+            match (expr.get("c"), expr.get("t")) {
+                (Some(cond), Some(tb)) => self.emit_if_stmt(cond, tb, expr.get("e"), indent, b)
+                _ => {}
+            }
+            return
+        }
+        if k == "match" {
+            match (expr.get("s"), expr.get("arms")) {
+                (Some(scrut), Some(json.JArr(arms))) => self.emit_match_body(scrut, arms, indent, None, b)
+                _ => {}
+            }
+            return
+        }
+        if k == "block" {
+            b.push_line(pad ++ "{")
+            let inner_ind = if indent >= 0 && indent < 240 { indent + 4 } else { indent }
+            match expr.get("b") {
+                Some(blk) => self.emit_block_scoped(blk, inner_ind, b)
+                None => {}
+            }
+            b.push_line(pad ++ "}")
+            return
+        }
+        if sh_is_gpu_barrier_call(expr) {
+            if self.target.is_msl() {
+                b.push_line(pad ++ "threadgroup_barrier(mem_flags::mem_threadgroup);")
+            } else {
+                b.push_line(pad ++ "workgroupBarrier();")
+            }
+            return
+        }
+        let s = self.emit_expr(expr, indent, None, b)
+        if k == "call" && !sh_is_value_builtin_call(expr) && s != "0" {
+            b.push_line(pad ++ s ++ ";")
+        } else {
+            self.emit_discard(indent, s, b)
+        }
+    }
+
+    pure fn emit_let_stmt(inout self, stmt json.JsonValue, indent Int, b text.TextBuilder) {
+        let pad = sh_indent_pad(indent)
+        let name = match stmt.get_str("n") { Some(s) => s, None => "_" }
+        let is_mut = match stmt.get_bool("m") { Some(v) => v, None => false }
+        let msl = self.target.is_msl()
+        let val = match stmt.get("v") { Some(v) => v, None => json.JsonValue.object() }
+
+        match sh_shared_decl_from_call(name, val) {
+            Some(sh) => {
+                let elem_t = sh_map_scalar(sh.elem_taut, self.target)
+                self.var_types.set(name, elem_t)
+                discard self.visible_names.insert(name)
+                if msl {
+                    b.push_line(pad ++ "threadgroup " ++ elem_t ++ " " ++ name ++ "[" ++ sh.count.to_text() ++ "];")
+                }
+                return
+            }
+            None => {}
+        }
+        if sh_is_gpu_barrier_call(val) {
+            if msl {
+                b.push_line(pad ++ "threadgroup_barrier(mem_flags::mem_threadgroup);")
+            } else {
+                b.push_line(pad ++ "workgroupBarrier();")
+            }
+            return
+        }
+        if name == "_" {
+            self.emit_expr_stmt(val, indent, b)
+            return
+        }
+        let vk = match val.get_str("k") { Some(s) => s, None => "" }
+        if vk == "arr_rep" {
+            let raw_len = match val.get_int("len") { Some(n) => n, None => 1 }
+            let count = if raw_len >= 1 && raw_len <= 16384 { raw_len } else { 1 }
+            let init_expr = match val.get("v") { Some(v) => v, None => json.JsonValue.object() }
+            let elem_cty = match stmt.get_str("arr_elem") {
+                Some(ae) => sh_map_type_str(ae, self.target)
+                None => self.infer_expr_type(init_expr)
+            }
+            let init_val = self.emit_expr(init_expr, indent, Some(elem_cty), b)
+            let init_ref = if sh_is_pure_literal(init_expr) {
+                init_val
+            } else {
+                self.emit_snapshot_const(indent, "arr_init", elem_cty, init_val, b)
+            }
+            let emit_name = self.bind_local(name, elem_cty)
+            let is_zero = sh_is_zero_literal(init_expr)
+            if msl {
+                if count <= 16 {
+                    let qual = if is_mut { "" } else { "const " }
+                    var elems List[Text] = []
+                    var ei = 0
+                    while ei < count {
+                        elems.push(init_ref)
+                        ei += 1
+                    }
+                    b.push_line(pad ++ qual ++ elem_cty ++ " " ++ emit_name ++ "[" ++ count.to_text() ++ "] = {" ++ sh_join(elems, ", ") ++ "};")
+                } else {
+                    let idx_tmp = self.fresh_tmp("ai")
+                    b.push_line(pad ++ elem_cty ++ " " ++ emit_name ++ "[" ++ count.to_text() ++ "];")
+                    b.push_line(pad ++ "for (int " ++ idx_tmp ++ " = 0; " ++ idx_tmp ++ " < " ++ count.to_text() ++ "; " ++ idx_tmp ++ " += 1) { " ++ emit_name ++ "[" ++ idx_tmp ++ "] = " ++ init_ref ++ "; }")
+                }
+            } else {
+                let kw = if is_mut { "var" } else { "let" }
+                if count <= 16 {
+                    var elems List[Text] = []
+                    var ei = 0
+                    while ei < count {
+                        elems.push(init_ref)
+                        ei += 1
+                    }
+                    b.push_line(pad ++ kw ++ " " ++ emit_name ++ ": array<" ++ elem_cty ++ ", " ++ count.to_text() ++ "> = array<" ++ elem_cty ++ ", " ++ count.to_text() ++ ">(" ++ sh_join(elems, ", ") ++ ");")
+                } else if is_zero {
+                    b.push_line(pad ++ kw ++ " " ++ emit_name ++ ": array<" ++ elem_cty ++ ", " ++ count.to_text() ++ "> = array<" ++ elem_cty ++ ", " ++ count.to_text() ++ ">();")
+                } else {
+                    let idx_tmp = self.fresh_tmp("ai")
+                    b.push_line(pad ++ "var " ++ emit_name ++ ": array<" ++ elem_cty ++ ", " ++ count.to_text() ++ ">;")
+                    b.push_line(pad ++ "for (var " ++ idx_tmp ++ ": i32 = 0; " ++ idx_tmp ++ " < " ++ count.to_text() ++ "; " ++ idx_tmp ++ " += 1) { " ++ emit_name ++ "[" ++ idx_tmp ++ "] = " ++ init_ref ++ "; }")
+                }
+            }
+            return
+        }
+        if vk == "list" {
+            match val.get("es") {
+                Some(json.JArr(elems)) => {
+                    if elems.len() > 0 {
+                        let count = elems.len()
+                        let elem_cty = match stmt.get_str("arr_elem") {
+                            Some(ae) => sh_map_type_str(ae, self.target)
+                            None => self.infer_expr_type(elems[0])
+                        }
+                        var rendered List[Text] = []
+                        for el in elems {
+                            rendered.push(self.emit_expr(el, indent, Some(elem_cty), b))
+                        }
+                        let emit_name = self.bind_local(name, elem_cty)
+                        let joined = sh_join(rendered, ", ")
+                        if msl {
+                            let qual = if is_mut { "" } else { "const " }
+                            b.push_line(pad ++ qual ++ elem_cty ++ " " ++ emit_name ++ "[" ++ count.to_text() ++ "] = {" ++ joined ++ "};")
+                        } else {
+                            let kw = if is_mut { "var" } else { "let" }
+                            b.push_line(pad ++ kw ++ " " ++ emit_name ++ ": array<" ++ elem_cty ++ ", " ++ count.to_text() ++ "> = array<" ++ elem_cty ++ ", " ++ count.to_text() ++ ">(" ++ joined ++ ");")
+                        }
+                        return
+                    }
+                }
+                _ => {}
+            }
+        }
+        let decl_cty = match stmt.get_str("ty") {
+            Some(t) => Some(sh_map_type_str(t, self.target))
+            None => None
+        }
+        let rhs = self.emit_expr(val, indent, decl_cty, b)
+        let inferred_cty = match decl_cty {
+            Some(ct) => ct
+            None => self.infer_expr_type(val)
+        }
+        let emit_name = self.bind_local(name, inferred_cty)
+        if msl {
+            let qual = if is_mut { "" } else { "const " }
+            b.push_line(pad ++ qual ++ inferred_cty ++ " " ++ emit_name ++ " = " ++ rhs ++ ";")
+        } else {
+            let kw = if is_mut { "var" } else { "let" }
+            match decl_cty {
+                Some(ct) => b.push_line(pad ++ kw ++ " " ++ emit_name ++ ": " ++ ct ++ " = " ++ rhs ++ ";")
+                None => b.push_line(pad ++ kw ++ " " ++ emit_name ++ " = " ++ rhs ++ ";")
+            }
+        }
+    }
+
+    pure fn emit_assign_stmt(inout self, stmt json.JsonValue, indent Int, b text.TextBuilder) {
+        let pad = sh_indent_pad(indent)
+        let op_s = match stmt.get_str("op") { Some(s) => s, None => "=" }
+        let lhs = match stmt.get("t") { Some(v) => v, None => json.JsonValue.object() }
+        let val = match stmt.get("v") { Some(v) => v, None => json.JsonValue.object() }
+        let lk = match lhs.get_str("k") { Some(s) => s, None => "" }
+        if lk == "index" {
+            match (lhs.get("t"), lhs.get("i")) {
+                (Some(arr), Some(idx)) => {
+                    let arr_s = self.emit_expr(arr, indent, None, b)
+                    var idx_s = self.emit_expr(idx, indent, None, b)
+                    if sh_expr_has_stmts(val) && !sh_is_pure_literal(idx) {
+                        let ity = self.infer_expr_type(idx)
+                        idx_s = self.emit_snapshot_const(indent, "idx", ity, idx_s, b)
+                    }
+                    let elem_ty = self.infer_expr_type(lhs)
+                    let val_s = self.emit_expr(val, indent, Some(elem_ty), b)
+                    if self.target.is_wgsl() {
+                        let ak = match arr.get_str("k") { Some(s) => s, None => "" }
+                        if ak == "ident" {
+                            let bname = match arr.get_str("n") { Some(s) => s, None => "" }
+                            let is_io_bf16 = match self.find_bf16_buf(bname) {
+                                Some(io) => io
+                                None => false
+                            }
+                            if is_io_bf16 {
+                                let bf_i = self.fresh_tmp("bfi")
+                                let bf_w = self.fresh_tmp("bfw")
+                                let bf_sh = self.fresh_tmp("bfsh")
+                                let bf_m = self.fresh_tmp("bfm")
+                                let bf_o = self.fresh_tmp("bfo")
+                                let bf_n = self.fresh_tmp("bfn")
+                                let bf_v = self.fresh_tmp("bfv")
+                                b.push_line(pad ++ "{")
+                                b.push_line(pad ++ "    let " ++ bf_i ++ " = u32(" ++ idx_s ++ ");")
+                                b.push_line(pad ++ "    let " ++ bf_w ++ " = " ++ bf_i ++ " >> 1u;")
+                                b.push_line(pad ++ "    let " ++ bf_sh ++ " = (" ++ bf_i ++ " & 1u) * 16u;")
+                                b.push_line(pad ++ "    let " ++ bf_m ++ " = ~(0xffffu << " ++ bf_sh ++ ");")
+                                b.push_line(pad ++ "    let " ++ bf_v ++ " = f32(" ++ val_s ++ ");")
+                                b.push_line(pad ++ "    loop {")
+                                b.push_line(pad ++ "        let " ++ bf_o ++ " = atomicLoad(&" ++ arr_s ++ "[" ++ bf_w ++ "]);")
+                                let rhs_val = if op_s == "+=" {
+                                    "(taut_bf16_to_f32((" ++ bf_o ++ " >> " ++ bf_sh ++ ") & 0xffffu) + " ++ bf_v ++ ")"
+                                } else if op_s == "-=" {
+                                    "(taut_bf16_to_f32((" ++ bf_o ++ " >> " ++ bf_sh ++ ") & 0xffffu) - " ++ bf_v ++ ")"
+                                } else if op_s == "*=" {
+                                    "(taut_bf16_to_f32((" ++ bf_o ++ " >> " ++ bf_sh ++ ") & 0xffffu) * " ++ bf_v ++ ")"
+                                } else if op_s == "/=" {
+                                    "(taut_bf16_to_f32((" ++ bf_o ++ " >> " ++ bf_sh ++ ") & 0xffffu) / " ++ bf_v ++ ")"
+                                } else {
+                                    bf_v
+                                }
+                                b.push_line(pad ++ "        let " ++ bf_n ++ " = (" ++ bf_o ++ " & " ++ bf_m ++ ") | (taut_f32_to_bf16(" ++ rhs_val ++ ") << " ++ bf_sh ++ ");")
+                                b.push_line(pad ++ "        if (atomicCompareExchangeWeak(&" ++ arr_s ++ "[" ++ bf_w ++ "], " ++ bf_o ++ ", " ++ bf_n ++ ").exchanged) { break; }")
+                                b.push_line(pad ++ "    }")
+                                b.push_line(pad ++ "}")
+                                return
+                            }
+                        }
+                    }
+                    b.push_line(pad ++ arr_s ++ "[" ++ idx_s ++ "] " ++ op_s ++ " " ++ val_s ++ ";")
+                    return
+                }
+                _ => {}
+            }
+        }
+        let lhs_ty = self.infer_expr_type(lhs)
+        let lhs_s = self.emit_expr(lhs, indent, None, b)
+        let val_s = self.emit_expr(val, indent, Some(lhs_ty), b)
+        b.push_line(pad ++ lhs_s ++ " " ++ op_s ++ " " ++ val_s ++ ";")
+    }
+
+    pub pure fn emit_stmt(inout self, stmt json.JsonValue, indent Int, b text.TextBuilder) {
+        let pad = sh_indent_pad(indent)
+        let inner_ind = if indent >= 0 && indent < 240 { indent + 4 } else { indent }
+        let k = match stmt.get_str("k") { Some(s) => s, None => "nop" }
+        if k == "let" {
+            self.emit_let_stmt(stmt, indent, b)
+        } else if k == "assign" {
+            self.emit_assign_stmt(stmt, indent, b)
+        } else if k == "while" {
+            match (stmt.get("c"), stmt.get("b")) {
+                (Some(cond), Some(body)) => {
+                    if !sh_expr_has_stmts(cond) {
+                        let c = self.emit_expr(cond, indent, Some("bool"), b)
+                        b.push_line(pad ++ "while (" ++ c ++ ") {")
+                        self.emit_block_scoped(body, inner_ind, b)
+                        b.push_line(pad ++ "}")
+                    } else {
+                        b.push_line(pad ++ "while (true) {")
+                        let c = self.emit_expr(cond, inner_ind, Some("bool"), b)
+                        b.push_line(pad ++ "    if (!(" ++ c ++ ")) {")
+                        b.push_line(pad ++ "        break;")
+                        b.push_line(pad ++ "    }")
+                        self.emit_block_scoped(body, inner_ind, b)
+                        b.push_line(pad ++ "}")
+                    }
+                }
+                _ => {}
+            }
+        } else if k == "for" {
+            let vname = match stmt.get_str("v") { Some(s) => s, None => "i" }
+            match (stmt.get("s"), stmt.get("e"), stmt.get("b")) {
+                (Some(start_e), Some(end_e), Some(body)) => {
+                    let int_ty = sh_map_scalar("Int32", self.target)
+                    let s_raw = self.emit_expr(start_e, indent, Some(int_ty), b)
+                    let s_val = if sh_is_pure_literal(start_e) {
+                        s_raw
+                    } else {
+                        self.emit_snapshot_const(indent, "start", int_ty, s_raw, b)
+                    }
+                    let e_raw = self.emit_expr(end_e, indent, Some(int_ty), b)
+                    let end_tmp = self.emit_snapshot_const(indent, "end", int_ty, e_raw, b)
+                    let step_str = match stmt.get("st") {
+                        Some(se) => {
+                            let st_v = self.emit_expr(se, indent, Some(int_ty), b)
+                            if sh_is_pure_literal(se) {
+                                st_v
+                            } else {
+                                self.emit_snapshot_const(indent, "step", int_ty, st_v, b)
+                            }
+                        }
+                        None => "1"
+                    }
+                    let saved_types = self.var_types
+                    let saved_rename = self.rename_env
+                    let saved_visible = self.visible_names
+                    let emit_v = self.bind_local(vname, int_ty)
+                    if self.target.is_msl() {
+                        b.push_line(pad ++ "for (" ++ int_ty ++ " " ++ emit_v ++ " = " ++ s_val ++ "; " ++ emit_v ++ " < " ++ end_tmp ++ "; " ++ emit_v ++ " += " ++ step_str ++ ") {")
+                    } else {
+                        b.push_line(pad ++ "for (var " ++ emit_v ++ ": " ++ int_ty ++ " = " ++ s_val ++ "; " ++ emit_v ++ " < " ++ end_tmp ++ "; " ++ emit_v ++ " += " ++ step_str ++ ") {")
+                    }
+                    self.emit_block_scoped(body, inner_ind, b)
+                    b.push_line(pad ++ "}")
+                    self.var_types = saved_types
+                    self.rename_env = saved_rename
+                    self.visible_names = saved_visible
+                }
+                _ => {}
+            }
+        } else if k == "expr" {
+            match stmt.get("e") {
+                Some(e) => self.emit_expr_stmt(e, indent, b)
+                None => {}
+            }
+        } else if k == "ret" {
+            match stmt.get("v") {
+                Some(v) => {
+                    let vs = self.emit_expr(v, indent, None, b)
+                    b.push_line(pad ++ "return " ++ vs ++ ";")
+                }
+                None => b.push_line(pad ++ "return;")
+            }
+        } else if k == "break" {
+            b.push_line(pad ++ "break;")
+        } else if k == "cont" {
+            b.push_line(pad ++ "continue;")
+        }
+    }
+
+    pub pure fn emit_block_scoped(inout self, blk json.JsonValue, indent Int, b text.TextBuilder) {
+        let saved_types = self.var_types
+        let saved_rename = self.rename_env
+        let saved_visible = self.visible_names
+        self.emit_block_inline(blk, indent, b)
+        self.var_types = saved_types
+        self.rename_env = saved_rename
+        self.visible_names = saved_visible
+    }
+
+    pub pure fn emit_block_inline(inout self, blk json.JsonValue, indent Int, b text.TextBuilder) {
+        match blk.get("s") {
+            Some(json.JArr(stmts)) => {
+                for stmt in stmts {
+                    self.emit_stmt(stmt, indent, b)
+                }
+            }
+            _ => {}
+        }
+        match blk.get("t") {
+            Some(tail) => self.emit_expr_stmt(tail, indent, b)
+            None => {}
+        }
+    }
+}

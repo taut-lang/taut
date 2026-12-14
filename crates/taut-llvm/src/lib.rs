@@ -10,7 +10,6 @@ pub mod wasm_llvm;
 pub use rc_verify::verify_emitted_llvm_rc_balance;
 pub use tbaa_verify::{verify_emitted_llvm_tbaa_soundness, verify_runtime_helpers_tbaa_soundness};
 
-pub use taut_gpu::gpu_shader;
 pub use taut_lower::{async_cfg, common, linear_graph, lower_interfaces};
 pub use taut_lower::common::*;
 

@@ -6,6 +6,7 @@ pub mod comptime;
 pub mod derive;
 pub mod desugar;
 pub mod fmt;
+pub mod gpu_bundle_json;
 pub mod gpu_ir;
 pub mod gpu_ir_json;
 pub mod graph_calls;

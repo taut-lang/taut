@@ -23,6 +23,7 @@ pub enum GraphCliCmd {
     GccEmitPlan      = 5
     GccSelfTest      = 6
     GccHelp          = 7
+    GccEmitBundle    = 8
 }
 
 impl GraphCliCmd {
@@ -52,7 +53,10 @@ impl GraphCliCmd {
         if s == "help" || s == "--help" || s == "-h" {
             return Ok(GccHelp)
         }
-        Err("unknown subcommand `" ++ raw ++ "` (expected: emit-msl|emit-cuda|emit-wgsl|emit-glsl|emit-stablehlo|emit-plan|--self-test)")
+        if s == "emit-bundle" || s == "bundle" {
+            return Ok(GccEmitBundle)
+        }
+        Err("unknown subcommand `" ++ raw ++ "` (expected: emit-msl|emit-cuda|emit-wgsl|emit-glsl|emit-stablehlo|emit-plan|emit-bundle|--self-test)")
     }
 
     pub pure fn name(self) Text {
@@ -65,17 +69,20 @@ impl GraphCliCmd {
             GccEmitPlan => "emit-plan"
             GccSelfTest => "self-test"
             GccHelp => "help"
+            GccEmitBundle => "emit-bundle"
         }
     }
 }
 
 pub record GraphCliConfig {
-    pub cmd      GraphCliCmd
-    pub in_path  Text
-    pub preset   Text
-    pub opt_mode GraphOptMode
-    pub out_path Text
-    pub as_json  Bool
+    pub cmd       GraphCliCmd
+    pub in_path   Text
+    pub preset    Text
+    pub emit_kind Text
+    pub opt_spec  Text
+    pub opt_mode  GraphOptMode
+    pub out_path  Text
+    pub as_json   Bool
 }
 
 pub record GraphCli {
@@ -105,13 +112,15 @@ impl GraphCli {
     }
 
     pub pure fn parse_config(self, argv List[Text]) Result[GraphCliConfig, Text] {
-        let parsed = args.parse_args(argv, ["in", "i", "preset", "p", "opt", "out", "o"])
+        let parsed = args.parse_args(argv, ["in", "i", "bundle", "emit", "preset", "p", "opt", "out", "o"])
         if parsed.has_flag("help") || parsed.has_flag("h") {
             return Ok(
                 GraphCliConfig {
                     cmd = GccHelp,
                     in_path = "",
                     preset = "qkv",
+                    emit_kind = "",
+                    opt_spec = "",
                     opt_mode = OptGeneralFusion,
                     out_path = "",
                     as_json = false
@@ -124,15 +133,47 @@ impl GraphCli {
                     cmd = GccSelfTest,
                     in_path = "",
                     preset = "qkv",
+                    emit_kind = "",
+                    opt_spec = "",
                     opt_mode = OptGeneralFusion,
                     out_path = "",
                     as_json = false
                 }
             )
         }
+        let bundle_path = match parsed.get_opt("bundle") {
+            Some(v) => v.trim()
+            None => ""
+        }
+        let emit_kind = match parsed.get_opt("emit") {
+            Some(v) => v.trim()
+            None => ""
+        }
+        let opt_raw = parsed.get_opt_or("opt", "+general_fusion")
+        let out_path = match parsed.get_opt("out") {
+            Some(v) => v.trim()
+            None => parsed.get_opt_or("o", "").trim()
+        }
+        let as_json = parsed.has_flag("json")
+        if !bundle_path.is_empty() {
+            let ek = if emit_kind.is_empty() { "msl" } else { emit_kind }
+            let raw_opt = match parsed.get_opt("opt") { Some(v) => v, None => "" }
+            return Ok(
+                GraphCliConfig {
+                    cmd = GccEmitBundle,
+                    in_path = bundle_path,
+                    preset = "",
+                    emit_kind = ek,
+                    opt_spec = raw_opt,
+                    opt_mode = OptGeneralFusion,
+                    out_path,
+                    as_json
+                }
+            )
+        }
         let pos = parsed.positionals()
         if pos.len() == 0 {
-            return Err("missing subcommand (expected emit-msl|emit-cuda|emit-wgsl|emit-glsl|emit-stablehlo|emit-plan|--self-test)")
+            return Err("missing subcommand (expected emit-msl|emit-cuda|emit-wgsl|emit-glsl|emit-stablehlo|emit-plan|emit-bundle|--self-test)")
         }
         let cmd = GraphCliCmd.parse(pos[0])?
         let in_path = match parsed.get_opt("in") {
@@ -146,14 +187,8 @@ impl GraphCli {
                 None => "qkv"
             }
         }
-        let opt_raw = parsed.get_opt_or("opt", "+general_fusion")
         let opt_mode = GraphOptMode.parse(opt_raw)?
-        let out_path = match parsed.get_opt("out") {
-            Some(v) => v.trim()
-            None => parsed.get_opt_or("o", "").trim()
-        }
-        let as_json = parsed.has_flag("json")
-        Ok(GraphCliConfig { cmd, in_path, preset, opt_mode, out_path, as_json })
+        Ok(GraphCliConfig { cmd, in_path, preset, emit_kind, opt_spec = opt_raw, opt_mode, out_path, as_json })
     }
 
     pure fn load_preset(preset Text) Result[GraphModule, Text] {
@@ -234,6 +269,17 @@ impl GraphCli {
                         return 1
                     }
                 }
+            }
+            GccEmitBundle => {
+                let raw = match fs.read(cfg.in_path) {
+                    Ok(s) => s
+                    Err(e) => {
+                        io.Console.eprintln("error: failed to read `" ++ cfg.in_path ++ "`: " ++ e.message())
+                        return 1
+                    }
+                }
+                let emitted = compile_gpu_bundle(raw, cfg.emit_kind, cfg.opt_spec)
+                return self.write_or_print(emitted, cfg.out_path)
             }
             _ => {}
         }

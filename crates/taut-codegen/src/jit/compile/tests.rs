@@ -126,12 +126,12 @@ mod registry_parity_tests {
         )
         .unwrap();
         for entry in std::fs::read_dir(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../taut-gpu/src/gpu_shader"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/taut-gpu/shader"),
         )
         .unwrap()
         {
             let path = entry.unwrap().path();
-            if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+            if path.extension().and_then(|e| e.to_str()) == Some("taut") {
                 gpu_src.push('\n');
                 gpu_src.push_str(&std::fs::read_to_string(&path).unwrap());
             }

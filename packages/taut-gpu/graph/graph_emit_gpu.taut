@@ -249,6 +249,35 @@ impl CompiledGraph {
         tile.TileModule.new(self.module.name, ks)
     }
 
+    /// Emits verified Apple Metal MSL kernel bodies (`start_row_arg=true` for non-tile `--emit-msl`).
+    pub pure fn emit_msl_body_ex(self, start_row_arg Bool) Result[Text, Text] {
+        let tm = self.to_tile_module()
+        let rep = tile.TileVerifier.default_verifier().verify_module(tm, tile.TtMsl)
+        if !rep.ok {
+            return Err(rep.format_errors())
+        }
+        var standard_ks List[tile.TileKernelSpec] = []
+        let extra = text.TextBuilder.new()
+        let sn = self.stages.len()
+        var i = 0
+        while i < sn {
+            let st = self.stages[i]
+            if !gg_emit_extra_msl_ops(extra, self.module, st) {
+                if i < tm.kernels.len() {
+                    standard_ks.push(tm.kernels[i])
+                }
+            }
+            i += 1
+        }
+        let base_msl = tile.TileModule.new(self.module.name, standard_ks).emit_msl_body_ex(start_row_arg)
+        let extra_s = extra.finish()
+        if extra_s.is_empty() {
+            Ok(base_msl)
+        } else {
+            Ok(base_msl ++ extra_s)
+        }
+    }
+
     /// Emits verified Apple Metal MSL (`xcrun metal -Wall -c` zero-warning clean).
     pub pure fn emit_msl(self) Result[Text, Text] {
         let tm = self.to_tile_module()
@@ -256,7 +285,6 @@ impl CompiledGraph {
         if !rep.ok {
             return Err(rep.format_errors())
         }
-        // Emit standard tile kernels + specialized graph-level LayerNorm/Softmax/Transpose/Slice/Concat/Reduce kernels
         var standard_ks List[tile.TileKernelSpec] = []
         let extra = text.TextBuilder.new()
         let sn = self.stages.len()
@@ -279,6 +307,16 @@ impl CompiledGraph {
         }
     }
 
+    /// Emits verified NVIDIA CUDA or AMD HIP kernel bodies without headers.
+    pub pure fn emit_cuda_body_ex(self, target tile.TileTarget, start_row_arg Bool) Result[Text, Text] {
+        let tm = self.to_tile_module()
+        let rep = tile.TileVerifier.default_verifier().verify_module(tm, target)
+        if !rep.ok {
+            return Err(rep.format_errors())
+        }
+        Ok(tm.emit_cuda_body_ex(target, start_row_arg))
+    }
+
     /// Emits verified NVIDIA CUDA source.
     pub pure fn emit_cuda(self) Result[Text, Text] {
         let tm = self.to_tile_module()
@@ -289,6 +327,16 @@ impl CompiledGraph {
         Ok(tm.emit_cuda_or_hip(tile.TtCuda))
     }
 
+    /// Emits verified WebGPU WGSL kernel bodies without headers.
+    pub pure fn emit_wgsl_body(self) Result[Text, Text] {
+        let tm = self.to_tile_module()
+        let rep = tile.TileVerifier.default_verifier().verify_module(tm, tile.TtWgsl)
+        if !rep.ok {
+            return Err(rep.format_errors())
+        }
+        Ok(tm.emit_wgsl_body())
+    }
+
     /// Emits verified WebGPU WGSL source.
     pub pure fn emit_wgsl(self) Result[Text, Text] {
         let tm = self.to_tile_module()
@@ -297,6 +345,16 @@ impl CompiledGraph {
             return Err(rep.format_errors())
         }
         Ok(tm.emit_wgsl())
+    }
+
+    /// Emits verified Vulkan SPIR-V GLSL 460 kernel bodies without `#version 460`.
+    pub pure fn emit_glsl_body(self) Result[Text, Text] {
+        let tm = self.to_tile_module()
+        let rep = tile.TileVerifier.default_verifier().verify_module(tm, tile.TtGlsl)
+        if !rep.ok {
+            return Err(rep.format_errors())
+        }
+        Ok(tm.emit_glsl_body())
     }
 
     /// Emits verified Vulkan SPIR-V GLSL 460 compute shader source.

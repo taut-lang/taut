@@ -50,7 +50,7 @@ fn prepare_mir_for_exec(
         prog,
         Some(&report.mir.infallible_casts),
         report.verified_hir(),
-        |p| taut_gpu::gpu_shader::inline_embedded_gpu_shaders_with_analysis(p, &gpu_analysis),
+        |p| taut_lower::gpu_bridge::inline_embedded_gpu_shaders_with_analysis(p, &gpu_analysis),
     )?;
     Ok(taut_mir::lower_program_to_ssa_mir(
         &prepared.program,
@@ -415,7 +415,7 @@ pub(crate) fn cmd_run(args: &[String]) -> ExitCode {
     {
         let mut jit_prog = prog.clone();
         let gpu_analysis = report.mir.gpu_analysis();
-        if let Err(e) = taut_gpu::gpu_shader::inline_embedded_gpu_shaders_with_analysis(
+        if let Err(e) = taut_lower::gpu_bridge::inline_embedded_gpu_shaders_with_analysis(
             &mut jit_prog,
             &gpu_analysis,
         ) {
@@ -965,7 +965,7 @@ pub(crate) fn execute_package_tests(
     {
         let mut jit_prog = prog;
         let gpu_analysis = report.mir.gpu_analysis();
-        if let Err(e) = taut_gpu::gpu_shader::inline_embedded_gpu_shaders_with_analysis(
+        if let Err(e) = taut_lower::gpu_bridge::inline_embedded_gpu_shaders_with_analysis(
             &mut jit_prog,
             &gpu_analysis,
         ) {

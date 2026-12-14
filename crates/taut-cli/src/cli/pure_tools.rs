@@ -90,106 +90,18 @@ pub(crate) fn find_pure_tool_entry(pkg_name: &str) -> Result<PathBuf, String> {
     ))
 }
 
-const PURE_TOOL_SKIP_DIRS: &[&str] = &["target", ".lake", ".git", ".taut-cache", "build"];
-
-fn collect_package_taut_sources(
-    root: &Path,
-    dir: &Path,
-    out: &mut Vec<(String, PathBuf)>,
-) -> Result<(), String> {
-    let entries = fs::read_dir(dir)
-        .map_err(|e| format!("failed to read `{}`: {}", dir.display(), e))?;
-    let mut subdirs: Vec<PathBuf> = Vec::new();
-    for entry in entries.flatten() {
-        let p = entry.path();
-        let Ok(ft) = entry.file_type() else {
-            continue;
-        };
-        if ft.is_dir() {
-            let dname = entry.file_name();
-            let dname_str = dname.to_string_lossy();
-            if !PURE_TOOL_SKIP_DIRS.contains(&dname_str.as_ref()) {
-                subdirs.push(p);
-            }
-        } else if ft.is_file() && p.extension().and_then(|s| s.to_str()) == Some("taut") {
-            let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
-            if !fname.ends_with("_test.taut") {
-                let rel = p
-                    .strip_prefix(root)
-                    .unwrap_or(&p)
-                    .components()
-                    .map(|c| c.as_os_str().to_string_lossy())
-                    .collect::<Vec<_>>()
-                    .join("/");
-                out.push((rel, p));
-            }
-        }
-    }
-    subdirs.sort();
-    for sd in subdirs {
-        collect_package_taut_sources(root, &sd, out)?;
-    }
-    Ok(())
-}
-
-/// Fingerprint of the running `taut` executable (canonical path, byte len, mtime secs/nanos)
-/// so rebuilding `taut` within the same `CARGO_PKG_VERSION` always invalidates cached tools.
-fn current_exe_identity() -> String {
-    if let Ok(exe) = env::current_exe() {
-        let canon = exe.canonicalize().unwrap_or(exe);
-        if let Ok(meta) = fs::metadata(&canon) {
-            let len = meta.len();
-            let (secs, nanos) = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| (d.as_secs(), d.subsec_nanos()))
-                .unwrap_or((0, 0));
-            return format!("{}:{}:{}:{}", canon.display(), len, secs, nanos);
-        }
-        return canon.display().to_string();
-    }
-    String::new()
-}
+#[cfg(test)]
+use taut_lower::gpu_bridge::PURE_TOOL_SKIP_DIRS;
 
 /// Deterministic 128-bit content hash over all non-test `.taut` sources recursively under `pkg_dir`
-/// plus compiler version, running executable identity, and host OS/arch (`DEF-147`).
+/// (plus sibling `tile/` and `shader/` directories for `packages/taut-gpu/graph`) plus compiler
+/// version, running executable identity, and host OS/arch (`DEF-147`).
 fn hash_package_sources_with_exe_id(pkg_dir: &Path, exe_id: &str) -> Result<String, String> {
-    let mut files: Vec<(String, PathBuf)> = Vec::new();
-    collect_package_taut_sources(pkg_dir, pkg_dir, &mut files)?;
-    files.sort_by(|a, b| a.0.cmp(&b.0));
-
-    let mut h1: u64 = 0xcbf29ce484222325;
-    let mut h2: u64 = 0x84222325cbf29ce4;
-    let mut feed = |bytes: &[u8]| {
-        for &b in bytes {
-            h1 ^= b as u64;
-            h1 = h1.wrapping_mul(0x100000001b3);
-            h2 = h2.wrapping_mul(0x9e3779b97f4a7c15) ^ (b as u64).wrapping_add(0x517cc1b727220a95);
-        }
-    };
-    feed(b"taut-pure-tool-v2|");
-    feed(env!("CARGO_PKG_VERSION").as_bytes());
-    feed(b"|");
-    feed(exe_id.as_bytes());
-    feed(b"|");
-    feed(env::consts::OS.as_bytes());
-    feed(b"|");
-    feed(env::consts::ARCH.as_bytes());
-    feed(b"|");
-    for (rel_name, path) in &files {
-        feed(rel_name.as_bytes());
-        feed(b":");
-        let data = fs::read(path)
-            .map_err(|e| format!("failed to read `{}`: {}", path.display(), e))?;
-        feed(&data);
-        feed(b"\0");
-    }
-    Ok(format!("{:016x}{:016x}", h1, h2))
+    taut_lower::gpu_bridge::hash_gpu_tool_sources_with_exe_id(pkg_dir, exe_id)
 }
 
 fn hash_package_sources(pkg_dir: &Path) -> Result<String, String> {
-    hash_package_sources_with_exe_id(pkg_dir, &current_exe_identity())
+    taut_lower::gpu_bridge::hash_gpu_tool_sources(pkg_dir)
 }
 
 /// Returns `true` when in-process `libkova` (statically linked or `dlopen`) is ready for fast

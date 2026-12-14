@@ -141,10 +141,15 @@ impl GraphOptMode {
         if s == "none" {
             return Ok(OptNone)
         }
-        if s == "+general_fusion" || s == "none,+general_fusion" || s == "general_fusion" || s == "default" {
+        if s.starts_with("none,") && !s.contains("+general_fusion") {
+            return Ok(OptNone)
+        }
+        if s == "+general_fusion" || s == "none,+general_fusion" || s == "general_fusion"
+            || s == "default" || s == "all" || s.starts_with("all,") || s.contains("+general_fusion")
+        {
             return Ok(OptGeneralFusion)
         }
-        Err("unsupported --opt mode `" ++ raw ++ "` (expected: none|+general_fusion|none,+general_fusion)")
+        Err("unsupported --opt mode `" ++ raw ++ "` (expected: none|+general_fusion|none,+general_fusion|all)")
     }
 
     pub pure fn name(self) Text {
@@ -626,8 +631,12 @@ impl GraphModule {
     pub pure fn from_json(raw Text) Result[GraphModule, Text] {
         let root = match json.parse(raw) {
             Ok(v) => v
-            Err(e) => { return Err("failed to parse graph JSON: " ++ e) }
+            Err(e) => { return Err("failed to parse graph JSON: " ++ e.message) }
         }
+        GraphModule.from_json_value(root)
+    }
+
+    pub pure fn from_json_value(root json.JsonValue) Result[GraphModule, Text] {
         let name = match root.get_str("name") {
             Some(s) => s
             None => { return Err("graph JSON missing required `name`") }

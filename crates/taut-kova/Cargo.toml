@@ -16,4 +16,3 @@ taut-rt = { workspace = true, optional = true }
 taut-rt-src.workspace = true
 taut-lower.workspace = true
 taut-verify.workspace = true
-taut-gpu.workspace = true

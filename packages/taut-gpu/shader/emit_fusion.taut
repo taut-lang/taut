@@ -1,0 +1,533 @@
+// packages/taut-gpu/shader/emit_fusion.taut
+// Pure-Taut AST Producer-Consumer Kernel Fusion (2-Stage & N-Stage Chains) for MSL & WGSL
+// (`D-75` Stage 1 Wave 1D — exact parity with `crates/taut-gpu/src/gpu_shader/fusion.rs`).
+
+import std.encoding.json
+import std.text
+
+pub record FusedParamSpec {
+    pub name     Text
+    pub ty       Text
+    pub elem_ty  Text
+    pub is_buf   Bool
+    pub is_inout Bool
+}
+
+pub record ElemStageExtracted {
+    pub pre_stmts List[json.JsonValue]
+    pub out_rhs   Option[json.JsonValue]
+    pub idx_var   Option[Text]
+}
+
+pure fn sh_extract_elementwise_stage(blk json.JsonValue, out_buf Text) ElemStageExtracted {
+    var idx_var Option[Text] = None
+    var inner_blk = blk
+    match blk.get("s") {
+        Some(json.JArr(stmts)) => {
+            for s in stmts {
+                let sk = match s.get_str("k") { Some(v) => v, None => "" }
+                if sk == "let" {
+                    let nm = match s.get_str("n") { Some(v) => v, None => "" }
+                    match s.get("v") {
+                        Some(v) => {
+                            let vk = match v.get_str("k") { Some(x) => x, None => "" }
+                            if vk == "call" {
+                                match v.get("c") {
+                                    Some(c) => {
+                                        if match c.get_str("k") { Some(x) => x == "ident", None => false }
+                                            && match c.get_str("n") { Some(x) => x == "gpu_global_id_x", None => false }
+                                        {
+                                            idx_var = Some(nm)
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                if sk == "expr" {
+                    match s.get("e") {
+                        Some(e) => {
+                            if match e.get_str("k") { Some(x) => x == "if", None => false } {
+                                match e.get("e") {
+                                    None => match e.get("t") {
+                                        Some(tb) => { inner_blk = tb }
+                                        None => {}
+                                    }
+                                    Some(_) => {}
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    match blk.get("t") {
+        Some(tail) => {
+            if match tail.get_str("k") { Some(x) => x == "if", None => false } {
+                match tail.get("e") {
+                    None => match tail.get("t") {
+                        Some(tb) => { inner_blk = tb }
+                        None => {}
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+        None => {}
+    }
+
+    var pre List[json.JsonValue] = []
+    var out_rhs Option[json.JsonValue] = None
+    match inner_blk.get("s") {
+        Some(json.JArr(stmts)) => {
+            for s in stmts {
+                let sk = match s.get_str("k") { Some(v) => v, None => "" }
+                if sk == "assign" && match s.get_str("op") { Some(o) => o == "=", None => false } {
+                    match s.get("t") {
+                        Some(lhs) => {
+                            if match lhs.get_str("k") { Some(x) => x == "index", None => false } {
+                                match lhs.get("t") {
+                                    Some(arr) => {
+                                        if match arr.get_str("k") { Some(x) => x == "ident", None => false }
+                                            && match arr.get_str("n") { Some(x) => x == out_buf, None => false }
+                                        {
+                                            out_rhs = s.get("v")
+                                            continue
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                pre.push(s)
+            }
+        }
+        _ => {}
+    }
+    ElemStageExtracted { pre_stmts = pre, out_rhs, idx_var }
+}
+
+pure fn sh_fusion_temp_prefix(params List[FusedParamSpec]) Text {
+    var guard = 0
+    while guard < 64 {
+        let cur = "tn_fused_tmp" ++ "_".repeat(guard)
+        var clash = false
+        for p in params {
+            if p.name.starts_with(cur) {
+                clash = true
+            }
+        }
+        if !clash {
+            return cur
+        }
+        guard += 1
+    }
+    "tn_fused_tmp" ++ "_".repeat(64)
+}
+
+pure fn sh_find_out_buf_param(k ShaderKernel) (Text, Text, Text) {
+    for p in k.params {
+        if p.is_inout && p.is_buf {
+            return (p.name, p.ty, p.elem_ty)
+        }
+    }
+    ("out", "List[Float32]", "Float32")
+}
+
+pure fn sh_find_in_buf_name(k ShaderKernel) Text {
+    for p in k.params {
+        if !p.is_inout && p.is_buf {
+            return p.name
+        }
+    }
+    "x"
+}
+
+pure fn sh_replace_map_val(inout m TextMap, from_v Text, to_v Text) {
+    let n = m.vals.len()
+    var i = 0
+    while i < n {
+        if m.vals[i] == from_v {
+            m.vals[i] = to_v
+        }
+        i += 1
+    }
+}
+
+pub pure fn sh_emit_ast_fused_kernel(
+    plan_fn Text,
+    fused_name Text,
+    eliminated_buf Text,
+    k1 ShaderKernel,
+    k2 ShaderKernel,
+    target ShaderTarget,
+    wgsl_group Int,
+    inout wgsl_globals TextSet,
+    b text.TextBuilder
+) {
+    let k1_out_info = sh_find_out_buf_param(k1)
+    let k1_out = k1_out_info.0
+    let k2_in = sh_find_in_buf_name(k2)
+    let k2_out_info = sh_find_out_buf_param(k2)
+    let k2_out = k2_out_info.0
+
+    var fused_params List[FusedParamSpec] = []
+    var k1_subst = TextMap.new()
+    var k2_subst = TextMap.new()
+    var used_names = TextSet.new()
+
+    for p in k1.params {
+        if !p.is_inout && p.is_buf {
+            var nm = p.name
+            var g = 0
+            while !used_names.insert(nm) && g < 32 {
+                nm = "p1_" ++ nm
+                g += 1
+            }
+            k1_subst.set(p.name, nm)
+            fused_params.push(FusedParamSpec { name = nm, ty = p.ty, elem_ty = p.elem_ty, is_buf = true, is_inout = false })
+        }
+    }
+    for p in k2.params {
+        if !p.is_inout && p.is_buf && p.name != k2_in {
+            var nm = p.name
+            var g = 0
+            while !used_names.insert(nm) && g < 32 {
+                nm = "p2_" ++ nm
+                g += 1
+            }
+            k2_subst.set(p.name, nm)
+            fused_params.push(FusedParamSpec { name = nm, ty = p.ty, elem_ty = p.elem_ty, is_buf = true, is_inout = false })
+        }
+    }
+    let out_nm = if used_names.insert("out") { "out" } else { "fused_out" }
+    k2_subst.set(k2_out, out_nm)
+    fused_params.push(FusedParamSpec { name = out_nm, ty = k2_out_info.1, elem_ty = k2_out_info.2, is_buf = true, is_inout = true })
+    let total_nm = "total"
+    fused_params.push(FusedParamSpec { name = total_nm, ty = "UInt32", elem_ty = "UInt32", is_buf = false, is_inout = false })
+
+    let st1 = sh_extract_elementwise_stage(k1.body, k1_out)
+    let st2 = sh_extract_elementwise_stage(k2.body, k2_out)
+    match st1.idx_var { Some(iv) => k1_subst.set(iv, "idx"), None => {} }
+    match st2.idx_var { Some(iv) => k2_subst.set(iv, "idx"), None => {} }
+
+    let fused_tmp = sh_fusion_temp_prefix(fused_params)
+    var k2_reads = TextMap.new()
+    k2_reads.set(k2_in, fused_tmp)
+
+    b.push_line("// Auto-fused (AST inlined) by @gpu.graph `" ++ plan_fn ++ "`: `" ++ k1.name ++ "` + `" ++ k2.name ++ "` (eliminates transient VRAM buffer `" ++ eliminated_buf ++ "`)")
+
+    if target.is_msl() {
+        b.push_line("kernel void " ++ fused_name ++ "(")
+        var pstrs List[Text] = []
+        var pi = 0
+        for fp in fused_params {
+            let bt = sh_map_type_str(fp.elem_ty, target)
+            if fp.is_buf {
+                let qual = if fp.is_inout { "device" } else { "device const" }
+                pstrs.push("    " ++ qual ++ " " ++ bt ++ "* " ++ fp.name ++ " [[buffer(" ++ pi.to_text() ++ ")]]")
+            } else {
+                pstrs.push("    constant " ++ bt ++ "& " ++ fp.name ++ " [[buffer(" ++ pi.to_text() ++ ")]]")
+            }
+            if pi < 1048576 { pi += 1 }
+        }
+        pstrs.push("    uint3 gid [[thread_position_in_grid]]")
+        b.push_line(sh_join(pstrs, ",\n"))
+        b.push_line(") {")
+        b.push_line("    const int idx = (int)(gid.x);")
+        b.push_line("    if (idx < (int)(total)) {")
+        var ctx1 = ShaderEmitCtx.new(target, k1_subst, TextMap.new(), TextMap.new(), k1.params, [])
+        discard ctx1.visible_names.insert("idx")
+        discard ctx1.visible_names.insert(fused_tmp)
+        for s in st1.pre_stmts {
+            ctx1.emit_stmt(s, 8, b)
+        }
+        let prod_expr = match st1.out_rhs {
+            Some(e) => ctx1.emit_expr(e, 8, Some("float"), b)
+            None => "0.0f"
+        }
+        b.push_line("        const float " ++ fused_tmp ++ " = " ++ prod_expr ++ ";")
+        var ctx2 = ShaderEmitCtx.new(target, k2_subst, k2_reads, TextMap.new(), k2.params, [])
+        ctx2.visible_names.extend_from(ctx1.visible_names)
+        ctx2.next_tmp = ctx1.next_tmp
+        ctx2.next_shadow = ctx1.next_shadow
+        for s in st2.pre_stmts {
+            ctx2.emit_stmt(s, 8, b)
+        }
+        let cons_expr = match st2.out_rhs {
+            Some(e) => ctx2.emit_expr(e, 8, Some("float"), b)
+            None => fused_tmp
+        }
+        b.push_line("        " ++ out_nm ++ "[idx] = " ++ cons_expr ++ ";")
+        b.push_line("    }")
+        b.push_line("}")
+        b.push_line("")
+    } else {
+        var wgsl_k1 = k1_subst
+        var wgsl_k2 = k2_subst
+        var wgsl_out_nm = out_nm
+        var wgsl_total_nm = total_nm
+        var pi = 0
+        for fp in fused_params {
+            let gnm = sh_wgsl_global_name(wgsl_globals, fused_name, fp.name)
+            let bt = sh_map_type_str(fp.elem_ty, target)
+            sh_replace_map_val(wgsl_k1, fp.name, gnm)
+            sh_replace_map_val(wgsl_k2, fp.name, gnm)
+            if fp.name == out_nm { wgsl_out_nm = gnm }
+            if fp.name == total_nm { wgsl_total_nm = gnm }
+            if fp.is_buf {
+                let acc = if fp.is_inout { "read_write" } else { "read" }
+                b.push_line("@group(" ++ wgsl_group.to_text() ++ ") @binding(" ++ pi.to_text() ++ ") var<storage, " ++ acc ++ "> " ++ gnm ++ ": array<" ++ bt ++ ">;")
+            } else {
+                b.push_line("@group(" ++ wgsl_group.to_text() ++ ") @binding(" ++ pi.to_text() ++ ") var<uniform> " ++ gnm ++ ": " ++ bt ++ ";")
+            }
+            if pi < 1048576 { pi += 1 }
+        }
+        b.push_line("@compute @workgroup_size(64, 1, 1)")
+        b.push_line("fn " ++ fused_name ++ "(@builtin(global_invocation_id) gid: vec3<u32>) {")
+        b.push_line("    let idx = i32(gid.x);")
+        b.push_line("    if (idx < i32(" ++ wgsl_total_nm ++ ")) {")
+        var ctx1 = ShaderEmitCtx.new(target, wgsl_k1, TextMap.new(), TextMap.new(), k1.params, [])
+        discard ctx1.visible_names.insert("idx")
+        discard ctx1.visible_names.insert(fused_tmp)
+        for s in st1.pre_stmts {
+            ctx1.emit_stmt(s, 8, b)
+        }
+        let prod_expr = match st1.out_rhs {
+            Some(e) => ctx1.emit_expr(e, 8, Some("f32"), b)
+            None => "0.0"
+        }
+        b.push_line("        let " ++ fused_tmp ++ ": f32 = " ++ prod_expr ++ ";")
+        var ctx2 = ShaderEmitCtx.new(target, wgsl_k2, k2_reads, TextMap.new(), k2.params, [])
+        ctx2.visible_names.extend_from(ctx1.visible_names)
+        ctx2.next_tmp = ctx1.next_tmp
+        ctx2.next_shadow = ctx1.next_shadow
+        for s in st2.pre_stmts {
+            ctx2.emit_stmt(s, 8, b)
+        }
+        let cons_expr = match st2.out_rhs {
+            Some(e) => ctx2.emit_expr(e, 8, Some("f32"), b)
+            None => fused_tmp
+        }
+        b.push_line("        " ++ wgsl_out_nm ++ "[idx] = " ++ cons_expr ++ ";")
+        b.push_line("    }")
+        b.push_line("}")
+        b.push_line("")
+    }
+}
+
+pub pure fn sh_emit_ast_fused_chain(
+    plan_fn Text,
+    fused_name Text,
+    eliminated_bufs List[Text],
+    stages List[ShaderKernel],
+    target ShaderTarget,
+    wgsl_group Int,
+    inout wgsl_globals TextSet,
+    b text.TextBuilder
+) {
+    let sn = stages.len()
+    if sn == 0 {
+        return
+    }
+    var fused_params List[FusedParamSpec] = []
+    var stage_substs List[TextMap] = []
+    var stage_in_bufs List[Text] = []
+    var stage_out_bufs List[Text] = []
+    var used_names = TextSet.new()
+
+    var si = 0
+    while si < sn {
+        let k = stages[si]
+        var ksub = TextMap.new()
+        let k_out = sh_find_out_buf_param(k).0
+        let k_in = sh_find_in_buf_name(k)
+        for p in k.params {
+            if !p.is_buf || p.is_inout {
+                continue
+            }
+            if si > 0 && p.name == k_in {
+                continue
+            }
+            var nm = p.name
+            var g = 0
+            while !used_names.insert(nm) && g < 32 {
+                nm = "p" ++ si.to_text() ++ "_" ++ nm
+                g += 1
+            }
+            ksub.set(p.name, nm)
+            fused_params.push(FusedParamSpec { name = nm, ty = p.ty, elem_ty = p.elem_ty, is_buf = true, is_inout = false })
+        }
+        stage_substs.push(ksub)
+        stage_in_bufs.push(k_in)
+        stage_out_bufs.push(k_out)
+        si += 1
+    }
+
+    let last = stages[sn - 1]
+    let last_out_info = sh_find_out_buf_param(last)
+    let out_nm = if used_names.insert("out") { "out" } else { "fused_out" }
+    fused_params.push(FusedParamSpec { name = out_nm, ty = last_out_info.1, elem_ty = last_out_info.2, is_buf = true, is_inout = true })
+    let total_nm = "total"
+    fused_params.push(FusedParamSpec { name = total_nm, ty = "UInt32", elem_ty = "UInt32", is_buf = false, is_inout = false })
+
+    let fused_tmp = sh_fusion_temp_prefix(fused_params)
+    var stage_names List[Text] = []
+    for st in stages {
+        stage_names.push(st.name)
+    }
+    b.push_line("// Auto-fused " ++ sn.to_text() ++ "-stage chain by @gpu.graph `" ++ plan_fn ++ "`: `" ++ sh_join(stage_names, " -> ") ++ "` (eliminates VRAM buffers: " ++ sh_join(eliminated_bufs, ", ") ++ ")")
+
+    if target.is_msl() {
+        b.push_line("kernel void " ++ fused_name ++ "(")
+        var pstrs List[Text] = []
+        var pi = 0
+        for fp in fused_params {
+            let bt = sh_map_type_str(fp.elem_ty, target)
+            if fp.is_buf {
+                let qual = if fp.is_inout { "device" } else { "device const" }
+                pstrs.push("    " ++ qual ++ " " ++ bt ++ "* " ++ fp.name ++ " [[buffer(" ++ pi.to_text() ++ ")]]")
+            } else {
+                pstrs.push("    constant " ++ bt ++ "& " ++ fp.name ++ " [[buffer(" ++ pi.to_text() ++ ")]]")
+            }
+            if pi < 1048576 { pi += 1 }
+        }
+        pstrs.push("    uint3 gid [[thread_position_in_grid]]")
+        b.push_line(sh_join(pstrs, ",\n"))
+        b.push_line(") {")
+        b.push_line("    const int idx = (int)(gid.x);")
+        b.push_line("    if (idx < (int)(total)) {")
+        var chain_vis = TextSet.new()
+        let sn_m1 = sn - 1
+        var ti = 0
+        while ti < sn_m1 {
+            discard chain_vis.insert(fused_tmp ++ "_" ++ ti.to_text())
+            ti += 1
+        }
+        discard chain_vis.insert("idx")
+        var next_tmp = 0
+        var next_shadow = 0
+        var idx_s = 0
+        while idx_s < sn {
+            let k = stages[idx_s]
+            let ex = sh_extract_elementwise_stage(k.body, stage_out_bufs[idx_s])
+            var sub = stage_substs[idx_s]
+            match ex.idx_var { Some(ivn) => sub.set(ivn, "idx"), None => {} }
+            var reads = TextMap.new()
+            if idx_s > 0 {
+                let prev = idx_s - 1
+                reads.set(stage_in_bufs[idx_s], fused_tmp ++ "_" ++ prev.to_text())
+            }
+            var ctx = ShaderEmitCtx.new(target, sub, reads, TextMap.new(), k.params, [])
+            ctx.visible_names.extend_from(chain_vis)
+            ctx.next_tmp = next_tmp
+            ctx.next_shadow = next_shadow
+            for s in ex.pre_stmts {
+                ctx.emit_stmt(s, 8, b)
+            }
+            let expr_s = match ex.out_rhs {
+                Some(e) => ctx.emit_expr(e, 8, Some("float"), b)
+                None => "0.0f"
+            }
+            chain_vis.extend_from(ctx.visible_names)
+            next_tmp = ctx.next_tmp
+            next_shadow = ctx.next_shadow
+            if idx_s < sn_m1 {
+                let tnm = fused_tmp ++ "_" ++ idx_s.to_text()
+                discard chain_vis.insert(tnm)
+                b.push_line("        const float " ++ tnm ++ " = " ++ expr_s ++ ";")
+            } else {
+                b.push_line("        " ++ out_nm ++ "[idx] = " ++ expr_s ++ ";")
+            }
+            idx_s += 1
+        }
+        b.push_line("    }")
+        b.push_line("}")
+        b.push_line("")
+    } else {
+        var wgsl_substs = stage_substs
+        var wgsl_out_nm = out_nm
+        var wgsl_total_nm = total_nm
+        var pi = 0
+        for fp in fused_params {
+            let gnm = sh_wgsl_global_name(wgsl_globals, fused_name, fp.name)
+            let bt = sh_map_type_str(fp.elem_ty, target)
+            var wi = 0
+            while wi < wgsl_substs.len() {
+                var sub_m = wgsl_substs[wi]
+                sh_replace_map_val(sub_m, fp.name, gnm)
+                wgsl_substs[wi] = sub_m
+                wi += 1
+            }
+            if fp.name == out_nm { wgsl_out_nm = gnm }
+            if fp.name == total_nm { wgsl_total_nm = gnm }
+            if fp.is_buf {
+                let acc = if fp.is_inout { "read_write" } else { "read" }
+                b.push_line("@group(" ++ wgsl_group.to_text() ++ ") @binding(" ++ pi.to_text() ++ ") var<storage, " ++ acc ++ "> " ++ gnm ++ ": array<" ++ bt ++ ">;")
+            } else {
+                b.push_line("@group(" ++ wgsl_group.to_text() ++ ") @binding(" ++ pi.to_text() ++ ") var<uniform> " ++ gnm ++ ": " ++ bt ++ ";")
+            }
+            if pi < 1048576 { pi += 1 }
+        }
+        b.push_line("@compute @workgroup_size(64, 1, 1)")
+        b.push_line("fn " ++ fused_name ++ "(@builtin(global_invocation_id) gid: vec3<u32>) {")
+        b.push_line("    let idx = i32(gid.x);")
+        b.push_line("    if (idx < i32(" ++ wgsl_total_nm ++ ")) {")
+        var chain_vis = TextSet.new()
+        let sn_m1 = sn - 1
+        var ti = 0
+        while ti < sn_m1 {
+            discard chain_vis.insert(fused_tmp ++ "_" ++ ti.to_text())
+            ti += 1
+        }
+        discard chain_vis.insert("idx")
+        var next_tmp = 0
+        var next_shadow = 0
+        var idx_s = 0
+        while idx_s < sn {
+            let k = stages[idx_s]
+            let ex = sh_extract_elementwise_stage(k.body, stage_out_bufs[idx_s])
+            var sub = wgsl_substs[idx_s]
+            match ex.idx_var { Some(ivn) => sub.set(ivn, "idx"), None => {} }
+            var reads = TextMap.new()
+            if idx_s > 0 {
+                let prev = idx_s - 1
+                reads.set(stage_in_bufs[idx_s], fused_tmp ++ "_" ++ prev.to_text())
+            }
+            var ctx = ShaderEmitCtx.new(target, sub, reads, TextMap.new(), k.params, [])
+            ctx.visible_names.extend_from(chain_vis)
+            ctx.next_tmp = next_tmp
+            ctx.next_shadow = next_shadow
+            for s in ex.pre_stmts {
+                ctx.emit_stmt(s, 8, b)
+            }
+            let expr_s = match ex.out_rhs {
+                Some(e) => ctx.emit_expr(e, 8, Some("f32"), b)
+                None => "0.0"
+            }
+            chain_vis.extend_from(ctx.visible_names)
+            next_tmp = ctx.next_tmp
+            next_shadow = ctx.next_shadow
+            if idx_s < sn_m1 {
+                let tnm = fused_tmp ++ "_" ++ idx_s.to_text()
+                discard chain_vis.insert(tnm)
+                b.push_line("        let " ++ tnm ++ ": f32 = " ++ expr_s ++ ";")
+            } else {
+                b.push_line("        " ++ wgsl_out_nm ++ "[idx] = " ++ expr_s ++ ";")
+            }
+            idx_s += 1
+        }
+        b.push_line("    }")
+        b.push_line("}")
+        b.push_line("")
+    }
+}

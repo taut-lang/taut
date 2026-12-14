@@ -424,6 +424,14 @@ With Pure-Taut `kova` achieving native-speed AOT/JIT parity, `packages/taut-rt/`
 3. **Pure-Taut `packages/taut-pkg` CLI Integration & Rust Shrink**:
    - Hardened `packages/taut-pkg/lockfile.taut` (`hash_package_tree` with component-wise path sorting matching Rust `Path::cmp` and manifest `include` file parity) and wired `taut pkg {tree, lock, verify, check, info}` onto cached Pure-Taut `packages/taut-pkg/` via `crates/taut-cli/src/cli/pure_pkg.rs`, deleting superseded Rust `format_dep_tree` and dead wrappers (`http_request`, `sync_git_dependencies`, `fnv_hex_dir`) while keeping the 4 `crates/taut-verify` test imports and git/registry sync intact.
 
+## 2026-12-14 · `D-75` Stage 1 Wave 1D — Complete Retirement of `crates/taut-gpu` Onto Pure-Taut `packages/taut-gpu/{shader,tile,graph}`
+
+### Execution & Architectural Notes
+1. **Complete Retirement of `crates/taut-gpu` (`~-19,000+` Net Rust LOC, 5th Retired Workspace Crate)**:
+   - Added zero-dep pure-data JSON serializer `crates/taut-syntax/src/gpu_bundle_json.rs` (`bundle_version = 2`) and thin Pure-Taut launcher `crates/taut-lower/src/gpu_bridge.rs` (zero Rust shader emission, zero `taut-verify` dep, instant no-op fast-path when no `gpu_embedded_*` calls exist).
+   - Implemented complete Pure-Taut structured GPU shader emission (`packages/taut-gpu/shader/{types,emit_ctx,emit_stmt,emit_fusion,emit_backends,emit_webgpu_hlo}.taut`), Linalg+GPU MLIR emission (`packages/taut-gpu/graph/graph_emit_mlir.taut`), and unified bundle driver (`packages/taut-gpu/graph/bundle_driver.taut`), verified with `--strict-overflow` (`0 E0412`) and `live=0` on AOT and Kova.
+   - Routed all 8 GPU CLI flags (`--emit-msl`, `--emit-wgsl`, `--emit-webgpu`, `--emit-cuda`, `--emit-hip`, `--emit-spirv-glsl`, `--emit-stablehlo`, `--emit-mlir`) and all `gpu_embedded_*` / `gpu_embedded_*_opt` intrinsics across `taut-cli`, `taut-llvm`, `taut-kova`, and `taut-codegen` through the cached Pure-Taut GPU compiler (`packages/taut-gpu/graph/main.taut`), and deleted `crates/taut-gpu` completely from the Cargo workspace.
+
 
 
 
