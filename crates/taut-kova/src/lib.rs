@@ -24,6 +24,7 @@ pub mod lower_aggr;
 pub mod lower_ops;
 pub mod microkernel;
 pub use taut_lower::kova_prep as prep;
+pub mod proof_opts;
 pub mod reclaim;
 pub mod record_cow;
 pub mod rt_compile;

@@ -325,6 +325,7 @@ fn compile_unit_kir_inner(
         debug: false,
         target_is_x86_64: kova_target_name.contains("x86_64"),
         no_runtime: true,
+        lib_export_mode: true,
     };
     let out = emit_kir_from_mir(&ssa_mir, &kir_opts);
     taut_syntax::set_active_target_cfg(None);

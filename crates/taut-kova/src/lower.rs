@@ -356,6 +356,7 @@ pub fn emit_kir_from_mir(
     let mut ovf_ops = 0usize;
     let mut tailcalls = 0usize;
     let mut switches = 0usize;
+    let mut precond_assumes = 0usize;
 
     for (f_idx, f) in funcs.iter().enumerate() {
         let sig = sigs[&f.name].clone();
@@ -855,6 +856,7 @@ pub fn emit_kir_from_mir(
             })
             .collect();
         let _ = writeln!(body_out, "entry({}):", entry_params.join(", "));
+        precond_assumes += super::proof_opts::emit_entry_precond_assumes(&mut body_out, f, &sig, opts);
 
         let emit_dbg = opts.debug && !f.is_naked;
         let fn_dbg_line = if emit_dbg { fn_decl_source_line(f) } else { 1 };
@@ -2240,5 +2242,6 @@ pub fn emit_kir_from_mir(
         ovf_ops,
         tailcalls,
         switches,
+        precond_assumes,
     })
 }

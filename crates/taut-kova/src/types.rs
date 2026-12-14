@@ -33,6 +33,9 @@ pub struct KirEmitOptions {
     pub target_is_x86_64: bool,
     /// Omit hosted C runtime guard hooks (`--no-runtime`, e.g. freestanding kernels).
     pub no_runtime: bool,
+    /// True when emitting external-linkage library artifacts (`--lib static/shared/obj`),
+    /// disabling entry contract assumptions on `pub fn` boundaries.
+    pub lib_export_mode: bool,
 }
 
 impl Default for KirEmitOptions {
@@ -47,6 +50,7 @@ impl Default for KirEmitOptions {
             debug: false,
             target_is_x86_64: false,
             no_runtime: false,
+            lib_export_mode: false,
         }
     }
 }
@@ -85,6 +89,7 @@ pub struct KirModuleOutput {
     pub ovf_ops: usize,
     pub tailcalls: usize,
     pub switches: usize,
+    pub precond_assumes: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

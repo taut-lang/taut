@@ -64,6 +64,7 @@ const FLAG_VOLATILE: u16 = 128;
 const FLAG_NOALIAS: u16 = 256;
 const FLAG_READONLY: u16 = 512;
 const FLAG_INVARIANT: u16 = 1024;
+const FLAG_PRECOND: u16 = 8192;
 
 // Core KIR v0.1 Opcodes
 const OP_PARAM: u16 = 1;
@@ -113,6 +114,7 @@ const OP_TAILCALL: u16 = 63;
 const OP_RET: u16 = 64;
 const OP_TRAP: u16 = 65;
 const OP_UNREACHABLE: u16 = 66;
+const OP_ASSUME: u16 = 98;
 
 const OP_FADD: u16 = 70;
 const OP_FSUB: u16 = 71;
@@ -479,6 +481,7 @@ fn parse_flag_part(s: &str) -> Option<u16> {
         "noalias" => FLAG_NOALIAS,
         "readonly" => FLAG_READONLY,
         "invariant" => FLAG_INVARIANT,
+        "precond" => FLAG_PRECOND,
         _ => return None,
     })
 }
@@ -1509,6 +1512,12 @@ pub fn encode_kir_text_to_kbc(src: &str) -> Result<Vec<u8>, String> {
                     }
                     "unreachable" => {
                         vid = f.emit(make_inst(OP_UNREACHABLE, 0, TY_VOID, 0, 0, 0));
+                    }
+                    "assume" => {
+                        let flags = parse_flags_slice(&parts[1..], op_tok.line)?;
+                        let ct = expect_tok(&toks, &mut pos, TokKind::Reg, "assume condition `%c`")?;
+                        let cv = resolve_reg(&reg_map, ct.text, ct.line)?;
+                        vid = f.emit(make_inst(OP_ASSUME, flags, TY_VOID, 0, cv, 0));
                     }
                     _ => {
                         let bop = parse_binop_name(head)
