@@ -32,7 +32,7 @@ pub fn run_last_use_move_pass(
                         gen_sets[bi].insert(target.clone());
                     }
                 }
-                MirInst::StoreLocal { name, .. } => {
+                MirInst::StoreLocal { name, .. } | MirInst::DropLocal { name } => {
                     killed.insert(name.clone());
                 }
                 _ => {}
@@ -72,7 +72,7 @@ pub fn run_last_use_move_pass(
         let mut live = live_out[bi].clone();
         for inst in bb.insts.iter_mut().rev() {
             match inst {
-                MirInst::StoreLocal { name, .. } => {
+                MirInst::StoreLocal { name, .. } | MirInst::DropLocal { name } => {
                     live.remove(name);
                 }
                 MirInst::StoreIndex { target, .. } => {
@@ -480,6 +480,7 @@ pub fn format_mir(mir: &MirProgram) -> String {
                         out.push_str(&format!("    %{} = mcall %{}.{}({})\n", dst.0, receiver.0, method, av.join(", ")));
                     }
                     MirInst::RcMove { var, .. } => out.push_str(&format!("    rc.move ${}\n", var)),
+                    MirInst::DropLocal { name } => out.push_str(&format!("    drop.local ${}\n", name)),
                     MirInst::AddrOfLocal { dst, name, is_mut, width_bytes, signed, is_float } => {
                         let m = if *is_mut { ".mut" } else { "" };
                         let tag = if *is_float { "f" } else if *signed { "i" } else { "u" };
@@ -686,6 +687,7 @@ pub fn let_early_ret() Int {
             last_use_move_nodes: BTreeSet::new(),
             stack_promoted_locals: BTreeSet::new(),
             fbip_reuse_pairs: BTreeMap::new(),
+            async_frame_vars: BTreeSet::new(),
             folded_constants: 0,
             dce_removed: 0,
         };
@@ -775,6 +777,7 @@ pub fn let_early_ret() Int {
             last_use_move_nodes: BTreeSet::new(),
             stack_promoted_locals: BTreeSet::new(),
             fbip_reuse_pairs: BTreeMap::new(),
+            async_frame_vars: BTreeSet::new(),
             folded_constants: 0,
             dce_removed: 0,
         };

@@ -849,7 +849,8 @@ fn is_pure_diamond_arm(
             | MirInst::ConstBool { .. }
             | MirInst::ConstFloat { .. }
             | MirInst::ConstUnit { .. }
-            | MirInst::RcMove { .. } => {}
+            | MirInst::RcMove { .. }
+            | MirInst::DropLocal { .. } => {}
             MirInst::LoadLocal { name, .. } => {
                 if escaping_locals.contains(name) || inout_param_map.contains_key(name) {
                     return false;

@@ -12,6 +12,7 @@ pub mod kova_prep;
 pub mod layout;
 pub mod linear_graph;
 pub mod lower_interfaces;
+pub mod mir_prep;
 pub mod ownership;
 
 pub use common::*;

@@ -354,6 +354,7 @@ pub(crate) fn inst_dst(inst: &MirInst) -> Option<MirVal> {
         | MirInst::StoreIndex { .. }
         | MirInst::MemStore { .. }
         | MirInst::RcMove { .. }
+        | MirInst::DropLocal { .. }
         | MirInst::Trap { .. }
         | MirInst::Unsupported { .. } => None,
     }
@@ -699,7 +700,7 @@ pub(crate) fn emit_select_diamond(
                     }
                     em_tys.insert(*dst, KirScalar::I64);
                 }
-                MirInst::RcMove { .. } => {}
+                MirInst::RcMove { .. } | MirInst::DropLocal { .. } => {}
                 other => return Err(format!("Kova backend: unexpected inst in diamond arm: {:?}", other)),
             }
         }

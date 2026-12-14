@@ -885,6 +885,7 @@ impl<'a> MirWasmLowerer<'a> {
                     | MirInst::ConstBool { .. }
                     | MirInst::ConstUnit { .. }
                     | MirInst::RcMove { .. }
+                    | MirInst::DropLocal { .. }
                     | MirInst::Trap { .. }
                     | MirInst::LoadLocal { .. }
                     | MirInst::StoreLocal { .. } => {}
@@ -1307,7 +1308,7 @@ impl<'a> MirWasmLowerer<'a> {
                 self.emit_i64_const(0);
                 self.emit_set_val(*dst, WasmTy::I64)?;
             }
-            MirInst::RcMove { .. } => {}
+            MirInst::RcMove { .. } | MirInst::DropLocal { .. } => {}
             MirInst::Trap { .. } => {
                 self.code.push(0x00); // unreachable
             }

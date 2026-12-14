@@ -627,7 +627,7 @@ pub(super) fn run_concrete_mir_trace(
                 MirInst::ConstUnit { dst } => {
                     vals.insert(*dst, MirValue::Unit);
                 }
-                MirInst::RcMove { .. } => {}
+                MirInst::RcMove { .. } | MirInst::DropLocal { .. } => {}
                 MirInst::LoadLocal { dst, name, .. } => {
                     let Some(v) = locals.get(name).cloned() else {
                         return ConcreteTraceOutcome::Aborted;

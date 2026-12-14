@@ -11,6 +11,7 @@ pub(crate) struct LoopFrame {
     pub(crate) loop_info_idx: Option<usize>,
     pub(crate) result_slot: Option<String>,
     pub(crate) defer_depth: usize,
+    pub(crate) local_depth: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -87,6 +88,8 @@ pub(crate) struct FnLowerer<'a> {
     pub(crate) loops: Vec<MirLoopInfo>,
     pub(crate) loop_stack: Vec<LoopFrame>,
     pub(crate) defer_scopes: Vec<Vec<(BTreeMap<String, String>, Block)>>,
+    pub(crate) local_scopes: Vec<Vec<String>>,
+    pub(crate) async_frame_vars: BTreeSet<String>,
     pub(crate) cur_bb: usize,
     pub(crate) cur_terminated: bool,
     pub(crate) val_types: BTreeMap<MirVal, MirType>,
@@ -198,6 +201,8 @@ impl<'a> FnLowerer<'a> {
             loops: Vec::new(),
             loop_stack: Vec::new(),
             defer_scopes: Vec::new(),
+            local_scopes: Vec::new(),
+            async_frame_vars: BTreeSet::new(),
             cur_bb: 0,
             cur_terminated: false,
             val_types: BTreeMap::new(),
@@ -553,6 +558,9 @@ impl<'a> FnLowerer<'a> {
         };
         self.var_map.insert(orig.to_string(), slot.clone());
         self.local_types.insert(slot.clone(), ty);
+        if let Some(scope) = self.local_scopes.last_mut() {
+            scope.push(slot.clone());
+        }
         slot
     }
 
@@ -1004,11 +1012,12 @@ impl<'a> FnLowerer<'a> {
                         }
                         this.emit(MirInst::LoadLocal {
                             dst: updated_arr,
-                            name: tmp_slot,
+                            name: tmp_slot.clone(),
                             ty: MirType::Any,
                             is_last_use_move: false,
                             node_id: NodeId::DUMMY,
                         });
+                        this.emit(MirInst::DropLocal { name: tmp_slot });
                         Some(updated_arr)
                     }),
                 )
@@ -1127,11 +1136,12 @@ impl<'a> FnLowerer<'a> {
                         }
                         this.emit(MirInst::LoadLocal {
                             dst: updated_arr,
-                            name: tmp_slot,
+                            name: tmp_slot.clone(),
                             ty: MirType::Any,
                             is_last_use_move: false,
                             node_id: NodeId::DUMMY,
                         });
+                        this.emit(MirInst::DropLocal { name: tmp_slot });
                         Some(updated_arr)
                     }),
                 )
@@ -1164,10 +1174,47 @@ impl<'a> FnLowerer<'a> {
         out
     }
 
+    pub(crate) fn slot_may_need_drop(&self, slot: &str) -> bool {
+        if self.async_frame_vars.contains(slot) {
+            return false;
+        }
+        let ty = self.local_types.get(slot).copied().unwrap_or(MirType::Any);
+        matches!(ty, MirType::Any | MirType::Text)
+    }
+
+    pub(crate) fn emit_drop_locals_slice(&mut self, slots: &[String]) {
+        if self.cur_terminated {
+            return;
+        }
+        for sl in slots.iter().rev() {
+            if self.slot_may_need_drop(sl) {
+                self.emit(MirInst::DropLocal { name: sl.clone() });
+            }
+        }
+    }
+
+    pub(crate) fn emit_drop_locals_from_depth(&mut self, min_depth: usize) {
+        if self.cur_terminated {
+            return;
+        }
+        let mut to_drop = Vec::new();
+        for scope in self.local_scopes.iter().skip(min_depth).rev() {
+            for sl in scope.iter().rev() {
+                if self.slot_may_need_drop(sl) {
+                    to_drop.push(sl.clone());
+                }
+            }
+        }
+        for sl in to_drop {
+            self.emit(MirInst::DropLocal { name: sl });
+        }
+    }
+
     pub(crate) fn lower_block(&mut self, blk: &Block) -> Option<MirVal> {
         let saved_vars = self.var_map.clone();
         let saved_exp = self.pending_expected_ast.take();
         self.defer_scopes.push(Vec::new());
+        self.local_scopes.push(Vec::new());
         for stmt in &blk.stmts {
             if self.cur_terminated {
                 break;
@@ -1542,73 +1589,79 @@ impl<'a> FnLowerer<'a> {
                                     });
                                 }
                             } else {
-                                let idx_clone = (**index).clone();
-                                let val_clone = value.clone();
-                                let op_val = *op;
-                                let assign_node_id = *stmt_id;
-                                let target_node_id = target.id;
-                                if self
-                                    .lower_place_update_mir(arr, Box::new(move |this, cur_arr| {
-                                        let idx = this.lower_expr(&idx_clone, None)?;
-                                        let rhs = this.lower_expr(&val_clone, None)?;
-                                        let safe = this
-                                            .hints
-                                            .proved_safe_indices
-                                            .contains_for(target_node_id, Some(&this.fn_name));
-                                        let arr_ast = this.val_ast_types.get(&cur_arr).cloned();
-                                        let new_v = if op_val != AssignOp::Set {
-                                            let old_v = this.fresh_val(MirType::Any);
-                                            if let Some(et) = arr_ast
-                                                .as_ref()
-                                                .and_then(|a| this.resolve_seq_elem_ast(a))
-                                            {
-                                                this.record_val_ast_type(old_v, et);
-                                            }
-                                            this.emit(MirInst::LoadIndex {
-                                                dst: old_v,
-                                                target: cur_arr,
-                                                index: idx,
-                                                proved_in_bounds: safe,
-                                            });
-                                            let is_u64 = this.val_ty(old_v).is_u64();
-                                            let ty = if matches!(op_val, AssignOp::ShlSet | AssignOp::ShrSet) {
-                                                this.val_ty(old_v)
-                                            } else {
-                                                this.val_ty(old_v).unify(this.val_ty(rhs))
-                                            };
-                                            this.emit_assign_binop(op_val, old_v, rhs, ty, is_u64, assign_node_id, this.cur_span)
-                                        } else {
-                                            rhs
-                                        };
-                                        let tmp_slot = this.alloc_local_slot("__mir_rmw_arr", MirType::Any);
-                                        if let Some(at) = arr_ast.clone() {
-                                            this.local_ast_types.insert(tmp_slot.clone(), at);
-                                        }
-                                        this.emit(MirInst::StoreLocal {
-                                            name: tmp_slot.clone(),
-                                            val: cur_arr,
-                                        });
-                                        this.emit(MirInst::StoreIndex {
-                                            target: tmp_slot.clone(),
-                                            index: idx,
-                                            val: new_v,
-                                            proved_in_bounds: safe,
-                                        });
-                                        let updated = this.fresh_val(MirType::Any);
-                                        if let Some(at) = arr_ast {
-                                            this.val_ast_types.insert(updated, at);
-                                        }
-                                        this.emit(MirInst::LoadLocal {
-                                            dst: updated,
-                                            name: tmp_slot,
-                                            ty: MirType::Any,
-                                            is_last_use_move: false,
-                                            node_id: NodeId::DUMMY,
-                                        });
-                                        Some((updated, None))
-                                    }))
-                                    .is_none()
-                                {
+                                // Pre-evaluate outer place indices, `index`, and `value` BEFORE
+                                // moving out `arr` via `inout_move_out_loads` (`taut_rc_take_slot`)
+                                // so expressions like `s.vals[s.vals.len() - 1] = v` read `s.vals`
+                                // intact and unique nested writes execute with ZERO CoW copies!
+                                let Some(saved) = self.pre_eval_mir_place(arr) else {
+                                    break;
+                                };
+                                let Some(idx) = self.lower_expr(index, None) else {
+                                    break;
+                                };
+                                let Some(rhs) = self.lower_expr(value, None) else {
+                                    break;
+                                };
+                                let Some(cur_arr) = self.load_saved_mir_place_for_inout(&saved, true)
+                                else {
+                                    break;
+                                };
+                                let safe = self
+                                    .hints
+                                    .proved_safe_indices
+                                    .contains_for(target.id, Some(&self.fn_name));
+                                let arr_ast = self.val_ast_types.get(&cur_arr).cloned();
+                                let new_v = if *op != AssignOp::Set {
+                                    let old_v = self.fresh_val(MirType::Any);
+                                    if let Some(et) = arr_ast
+                                        .as_ref()
+                                        .and_then(|a| self.resolve_seq_elem_ast(a))
+                                    {
+                                        self.record_val_ast_type(old_v, et);
+                                    }
+                                    self.emit(MirInst::LoadIndex {
+                                        dst: old_v,
+                                        target: cur_arr,
+                                        index: idx,
+                                        proved_in_bounds: safe,
+                                    });
+                                    let is_u64 = self.val_ty(old_v).is_u64();
+                                    let ty = if matches!(*op, AssignOp::ShlSet | AssignOp::ShrSet) {
+                                        self.val_ty(old_v)
+                                    } else {
+                                        self.val_ty(old_v).unify(self.val_ty(rhs))
+                                    };
+                                    self.emit_assign_binop(*op, old_v, rhs, ty, is_u64, *stmt_id, self.cur_span)
+                                } else {
+                                    rhs
+                                };
+                                let tmp_slot = self.alloc_local_slot("__mir_rmw_arr", MirType::Any);
+                                if let Some(at) = arr_ast.clone() {
+                                    self.local_ast_types.insert(tmp_slot.clone(), at);
+                                }
+                                self.emit(MirInst::StoreLocal {
+                                    name: tmp_slot.clone(),
+                                    val: cur_arr,
+                                });
+                                self.emit(MirInst::StoreIndex {
+                                    target: tmp_slot.clone(),
+                                    index: idx,
+                                    val: new_v,
+                                    proved_in_bounds: safe,
+                                });
+                                let updated = self.fresh_val(MirType::Any);
+                                if let Some(at) = arr_ast {
+                                    self.val_ast_types.insert(updated, at);
+                                }
+                                self.emit(MirInst::LoadLocal {
+                                    dst: updated,
+                                    name: tmp_slot.clone(),
+                                    ty: MirType::Any,
+                                    is_last_use_move: false,
+                                    node_id: NodeId::DUMMY,
+                                });
+                                self.emit(MirInst::DropLocal { name: tmp_slot });
+                                if self.store_saved_mir_place(&saved, updated).is_none() {
                                     break;
                                 }
                             }
@@ -1643,6 +1696,7 @@ impl<'a> FnLowerer<'a> {
                     self.pending_expected_ast = prev_exp;
                     let defers = self.collect_defers_from_depth(0);
                     self.run_defer_blocks(defers);
+                    self.emit_drop_locals_from_depth(0);
                     self.set_term(MirTerminator::Return(rv));
                     break;
                 }
@@ -1766,6 +1820,7 @@ impl<'a> FnLowerer<'a> {
                         loop_info_idx: Some(loop_info_idx),
                         result_slot: None,
                         defer_depth: self.defer_scopes.len(),
+                        local_depth: self.local_scopes.len(),
                     });
                     let _ = self.lower_block(body);
                     self.loop_stack.pop();
@@ -2005,6 +2060,7 @@ impl<'a> FnLowerer<'a> {
                         loop_info_idx: Some(loop_info_idx),
                         result_slot: None,
                         defer_depth: self.defer_scopes.len(),
+                        local_depth: self.local_scopes.len(),
                     });
                     let _ = self.lower_block(body);
                     self.loop_stack.pop();
@@ -2083,6 +2139,7 @@ impl<'a> FnLowerer<'a> {
                         }
                         let defers = self.collect_defers_from_depth(frame.defer_depth);
                         self.run_defer_blocks(defers);
+                        self.emit_drop_locals_from_depth(frame.local_depth);
                         self.set_term(MirTerminator::Jump {
                             target: frame.exit_bb,
                             args: Vec::new(),
@@ -2108,6 +2165,7 @@ impl<'a> FnLowerer<'a> {
                         }
                         let defers = self.collect_defers_from_depth(frame.defer_depth);
                         self.run_defer_blocks(defers);
+                        self.emit_drop_locals_from_depth(frame.local_depth);
                         self.set_term(MirTerminator::Jump {
                             target: frame.hdr_bb,
                             args: Vec::new(),
@@ -2146,9 +2204,13 @@ impl<'a> FnLowerer<'a> {
             r
         };
         let mut scope_defers = self.defer_scopes.pop().unwrap_or_default();
-        if !self.cur_terminated && !scope_defers.is_empty() {
-            scope_defers.reverse();
-            self.run_defer_blocks(scope_defers);
+        let scope_locals = self.local_scopes.pop().unwrap_or_default();
+        if !self.cur_terminated {
+            if !scope_defers.is_empty() {
+                scope_defers.reverse();
+                self.run_defer_blocks(scope_defers);
+            }
+            self.emit_drop_locals_slice(&scope_locals);
         }
         self.var_map = saved_vars;
         res

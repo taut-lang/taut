@@ -60,36 +60,40 @@ declare i64 @taut_sched_tls_get_m_abi()
 @taut_static_g_chan_select_rr = internal global i64 0, align 8
 @taut_static_g_futex_buckets_ptr = internal global i64 0, align 8
 @taut_static_g_futex_init_state = internal global i64 0, align 8
+@.str.0 = private unnamed_addr constant { i64, i64, i64, i64, i64, [24 x i8] } { i64 -1, i64 5, i64 23, i64 3, i64 0, [24 x i8] c"rt_blocking_worker_loop\00" }, align 8
+@.str.1 = private unnamed_addr constant { i64, i64, i64, i64, i64, [31 x i8] } { i64 -1, i64 5, i64 30, i64 4, i64 0, [31 x i8] c"rt_blocking_closure_trampoline\00" }, align 8
+@.str.2 = private unnamed_addr constant { i64, i64, i64, i64, i64, [21 x i8] } { i64 -1, i64 5, i64 20, i64 3, i64 0, [21 x i8] c"rt_thread_trampoline\00" }, align 8
 
 define internal i64 @taut_fn_sync_atomic_width_norm(i64 %arg_0) nounwind {
 entry:
-  %v_width_0 = alloca i64
-  store i64 %arg_0, ptr %v_width_0
-  %mv_0 = load i64, ptr %v_width_0
-  %mt0 = icmp eq i64 %mv_0, 1
-  %mv_2 = zext i1 %mt0 to i64
-  %mt1 = icmp ne i64 %mv_2, 0
-  br i1 %mt1, label %bb_2, label %bb_1
+  %v_width_1 = alloca i64
+  store i64 0, ptr %v_width_1
+  store i64 %arg_0, ptr %v_width_1
+  %mv_0 = load i64, ptr %v_width_1
+  %t1 = icmp eq i64 %mv_0, 1
+  %mv_2 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_2, 0
+  br i1 %t2, label %bb_2, label %bb_1
 bb_2:
   %mv_3 = phi i64 [ 1, %entry ], [ %mv_7, %bb_1 ]
-  %mt2 = icmp ne i64 %mv_3, 0
-  br i1 %mt2, label %bb_4, label %bb_3
+  %t3 = icmp ne i64 %mv_3, 0
+  br i1 %t3, label %bb_4, label %bb_3
 bb_1:
-  %mv_5 = load i64, ptr %v_width_0
-  %mt3 = icmp eq i64 %mv_5, 2
-  %mv_7 = zext i1 %mt3 to i64
+  %mv_5 = load i64, ptr %v_width_1
+  %t4 = icmp eq i64 %mv_5, 2
+  %mv_7 = zext i1 %t4 to i64
   br label %bb_2
 bb_4:
   %mv_8 = phi i64 [ 1, %bb_2 ], [ %mv_12, %bb_3 ]
-  %mt4 = icmp ne i64 %mv_8, 0
-  br i1 %mt4, label %bb_5, label %bb_6
+  %t5 = icmp ne i64 %mv_8, 0
+  br i1 %t5, label %bb_5, label %bb_6
 bb_3:
-  %mv_10 = load i64, ptr %v_width_0
-  %mt5 = icmp eq i64 %mv_10, 4
-  %mv_12 = zext i1 %mt5 to i64
+  %mv_10 = load i64, ptr %v_width_1
+  %t6 = icmp eq i64 %mv_10, 4
+  %mv_12 = zext i1 %t6 to i64
   br label %bb_4
 bb_5:
-  %mv_13 = load i64, ptr %v_width_0
+  %mv_13 = load i64, ptr %v_width_1
   br label %bb_7
 bb_6:
   br label %bb_7
@@ -100,11 +104,12 @@ bb_7:
 
 define internal i64 @taut_fn_sync_atomic_width_mask(i64 %arg_0) nounwind {
 entry:
-  %v_width_0 = alloca i64
-  store i64 %arg_0, ptr %v_width_0
-  %mv_0 = load i64, ptr %v_width_0
-  %mt0 = icmp eq i64 %mv_0, 1
-  %mv_2 = zext i1 %mt0 to i64
+  %v_width_1 = alloca i64
+  store i64 0, ptr %v_width_1
+  store i64 %arg_0, ptr %v_width_1
+  %mv_0 = load i64, ptr %v_width_1
+  %t1 = icmp eq i64 %mv_0, 1
+  %mv_2 = zext i1 %t1 to i64
   switch i64 %mv_0, label %bb_8 [
     i64 1, label %bb_1
     i64 2, label %bb_4
@@ -132,15 +137,18 @@ bb_9:
 
 define internal i64 @taut_fn_sync_atomic_rmw_apply(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
-  %v_cur_0 = alloca i64
-  %v_op_1 = alloca i64
-  %v_rhs_2 = alloca i64
-  store i64 %arg_0, ptr %v_cur_0
-  store i64 %arg_1, ptr %v_op_1
-  store i64 %arg_2, ptr %v_rhs_2
-  %mv_0 = load i64, ptr %v_op_1
-  %mt0 = icmp eq i64 %mv_0, 0
-  %mv_2 = zext i1 %mt0 to i64
+  %v_cur_1 = alloca i64
+  store i64 0, ptr %v_cur_1
+  %v_op_2 = alloca i64
+  store i64 0, ptr %v_op_2
+  %v_rhs_3 = alloca i64
+  store i64 0, ptr %v_rhs_3
+  store i64 %arg_0, ptr %v_cur_1
+  store i64 %arg_1, ptr %v_op_2
+  store i64 %arg_2, ptr %v_rhs_3
+  %mv_0 = load i64, ptr %v_op_2
+  %t1 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %t1 to i64
   switch i64 %mv_0, label %bb_10 [
     i64 0, label %bb_3
     i64 1, label %bb_5
@@ -149,87 +157,81 @@ entry:
     i64 4, label %bb_11
   ]
 bb_3:
-  %mv_3 = load i64, ptr %v_cur_0
-  %mv_4 = load i64, ptr %v_rhs_2
+  %mv_3 = load i64, ptr %v_cur_1
+  %mv_4 = load i64, ptr %v_rhs_3
   %mv_5 = add i64 %mv_3, %mv_4
   br label %bb_1
 bb_1:
   %mv_27 = phi i64 [ %mv_5, %bb_3 ], [ %mv_10, %bb_5 ], [ %mv_15, %bb_7 ], [ %mv_20, %bb_9 ], [ %mv_25, %bb_11 ], [ %mv_26, %bb_10 ]
   ret i64 %mv_27
 bb_5:
-  %mv_8 = load i64, ptr %v_cur_0
-  %mv_9 = load i64, ptr %v_rhs_2
+  %mv_8 = load i64, ptr %v_cur_1
+  %mv_9 = load i64, ptr %v_rhs_3
   %mv_10 = sub i64 %mv_8, %mv_9
   br label %bb_1
 bb_7:
-  %mv_13 = load i64, ptr %v_cur_0
-  %mv_14 = load i64, ptr %v_rhs_2
+  %mv_13 = load i64, ptr %v_cur_1
+  %mv_14 = load i64, ptr %v_rhs_3
   %mv_15 = and i64 %mv_13, %mv_14
   br label %bb_1
 bb_9:
-  %mv_18 = load i64, ptr %v_cur_0
-  %mv_19 = load i64, ptr %v_rhs_2
+  %mv_18 = load i64, ptr %v_cur_1
+  %mv_19 = load i64, ptr %v_rhs_3
   %mv_20 = or i64 %mv_18, %mv_19
   br label %bb_1
 bb_11:
-  %mv_23 = load i64, ptr %v_cur_0
-  %mv_24 = load i64, ptr %v_rhs_2
+  %mv_23 = load i64, ptr %v_cur_1
+  %mv_24 = load i64, ptr %v_rhs_3
   %mv_25 = xor i64 %mv_23, %mv_24
   br label %bb_1
 bb_10:
-  %mv_26 = load i64, ptr %v_rhs_2
+  %mv_26 = load i64, ptr %v_rhs_3
   br label %bb_1
 }
 
-define internal i64 @taut_fn_rt_atomic_mem_load(i64 %arg_0, i64 %arg_1) nounwind {
+define i64 @taut_fn_rt_atomic_mem_load(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_addr_raw_1 = alloca i64
   store i64 0, ptr %v_addr_raw_1
   %v_width_2 = alloca i64
   store i64 0, ptr %v_width_2
-  %ifres_3 = alloca i64
-  store i64 0, ptr %ifres_3
-  %v_w_4 = alloca i64
-  store i64 0, ptr %v_w_4
-  %ifres_5 = alloca i64
-  store i64 0, ptr %ifres_5
+  %v_w_3 = alloca i64
+  store i64 0, ptr %v_w_3
   store i64 %arg_0, ptr %v_addr_raw_1
   store i64 %arg_1, ptr %v_width_2
-  %t1 = load i64, ptr %v_addr_raw_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
+  %mv_0 = load i64, ptr %v_addr_raw_1
+  %t1 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_2, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_3
-  br label %endif_3
-endif_3:
-  %t5 = load i64, ptr %ifres_3
-  %t6 = load i64, ptr %v_width_2
-  %t7 = call i64 @taut_fn_sync_atomic_width_norm(i64 %t6)
-  store i64 %t7, ptr %v_w_4
-  %t8 = load i64, ptr %v_w_4
-  %t9 = icmp eq i64 %t8, 8
-  %t10 = zext i1 %t9 to i64
-  %t11 = icmp ne i64 %t10, 0
-  br i1 %t11, label %then_4, label %else_5
-then_4:
-  %t12 = load i64, ptr %v_addr_raw_1
-  %t13 = inttoptr i64 %t12 to ptr
-  %t14 = load atomic i64, ptr %t13 seq_cst, align 8
-  store i64 %t14, ptr %ifres_5
-  br label %endif_6
-else_5:
-  %t15 = load i64, ptr %v_addr_raw_1
-  %t16 = load i64, ptr %v_w_4
-  %t17 = call i64 @taut_os_atomic_sub_load_abi(i64 %t15, i64 %t16)
-  store i64 %t17, ptr %ifres_5
-  br label %endif_6
-endif_6:
-  %t18 = load i64, ptr %ifres_5
-  ret i64 %t18
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_6 = load i64, ptr %v_width_2
+  %mv_7 = call i64 @taut_fn_sync_atomic_width_norm(i64 %mv_6)
+  store i64 %mv_7, ptr %v_w_3
+  %mv_8 = load i64, ptr %v_w_3
+  %t3 = icmp eq i64 %mv_8, 8
+  %mv_10 = zext i1 %t3 to i64
+  %t4 = icmp ne i64 %mv_10, 0
+  br i1 %t4, label %bb_4, label %bb_5
+bb_4:
+  %mv_11 = load i64, ptr %v_addr_raw_1
+  %mv_12 = add i64 %mv_11, 0
+  %t5 = inttoptr i64 %mv_12 to ptr
+  %mv_14 = load atomic i64, ptr %t5 seq_cst, align 8
+  br label %bb_6
+bb_5:
+  %mv_15 = load i64, ptr %v_addr_raw_1
+  %mv_16 = load i64, ptr %v_w_3
+  %t6 = call i64 @taut_os_atomic_sub_load_abi(i64 %mv_15, i64 %mv_16)
+  %mv_17 = add i64 %t6, 0
+  br label %bb_6
+bb_6:
+  %mv_18 = phi i64 [ %mv_14, %bb_4 ], [ %mv_17, %bb_5 ]
+  ret i64 %mv_18
 }
 
 define i64 @taut_atomic_mem_load(i64 %c_arg_0, i64 %c_arg_1) nounwind {
@@ -238,7 +240,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_atomic_mem_store(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define i64 @taut_fn_rt_atomic_mem_store(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_addr_raw_1 = alloca i64
   store i64 0, ptr %v_addr_raw_1
@@ -246,51 +248,46 @@ entry:
   store i64 0, ptr %v_width_2
   %v_val_3 = alloca i64
   store i64 0, ptr %v_val_3
-  %ifres_4 = alloca i64
-  store i64 0, ptr %ifres_4
-  %v_w_5 = alloca i64
-  store i64 0, ptr %v_w_5
-  %ifres_6 = alloca i64
-  store i64 0, ptr %ifres_6
+  %v_w_4 = alloca i64
+  store i64 0, ptr %v_w_4
   store i64 %arg_0, ptr %v_addr_raw_1
   store i64 %arg_1, ptr %v_width_2
   store i64 %arg_2, ptr %v_val_3
-  %t1 = load i64, ptr %v_addr_raw_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
+  %mv_0 = load i64, ptr %v_addr_raw_1
+  %t1 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_2, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_4
-  br label %endif_3
-endif_3:
-  %t5 = load i64, ptr %ifres_4
-  %t6 = load i64, ptr %v_width_2
-  %t7 = call i64 @taut_fn_sync_atomic_width_norm(i64 %t6)
-  store i64 %t7, ptr %v_w_5
-  %t8 = load i64, ptr %v_w_5
-  %t9 = icmp eq i64 %t8, 8
-  %t10 = zext i1 %t9 to i64
-  %t11 = icmp ne i64 %t10, 0
-  br i1 %t11, label %then_4, label %else_5
-then_4:
-  %t12 = load i64, ptr %v_addr_raw_1
-  %t13 = load i64, ptr %v_val_3
-  %t14 = inttoptr i64 %t12 to ptr
-  store atomic i64 %t13, ptr %t14 seq_cst, align 8
-  store i64 0, ptr %ifres_6
-  br label %endif_6
-else_5:
-  %t15 = load i64, ptr %v_addr_raw_1
-  %t16 = load i64, ptr %v_w_5
-  %t17 = load i64, ptr %v_val_3
-  call void @taut_os_atomic_sub_store_abi(i64 %t15, i64 %t16, i64 %t17)
-  store i64 0, ptr %ifres_6
-  br label %endif_6
-endif_6:
-  %t18 = load i64, ptr %ifres_6
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_6 = load i64, ptr %v_width_2
+  %mv_7 = call i64 @taut_fn_sync_atomic_width_norm(i64 %mv_6)
+  store i64 %mv_7, ptr %v_w_4
+  %mv_8 = load i64, ptr %v_w_4
+  %t3 = icmp eq i64 %mv_8, 8
+  %mv_10 = zext i1 %t3 to i64
+  %t4 = icmp ne i64 %mv_10, 0
+  br i1 %t4, label %bb_4, label %bb_5
+bb_4:
+  %mv_11 = load i64, ptr %v_addr_raw_1
+  %mv_12 = add i64 %mv_11, 0
+  %mv_13 = load i64, ptr %v_val_3
+  %t5 = inttoptr i64 %mv_12 to ptr
+  store atomic i64 %mv_13, ptr %t5 seq_cst, align 8
+  %mv_15 = add i64 0, 0
+  br label %bb_6
+bb_5:
+  %mv_16 = load i64, ptr %v_addr_raw_1
+  %mv_17 = load i64, ptr %v_w_4
+  %mv_18 = load i64, ptr %v_val_3
+  call void @taut_os_atomic_sub_store_abi(i64 %mv_16, i64 %mv_17, i64 %mv_18)
+  %mv_19 = add i64 0, 0
+  br label %bb_6
+bb_6:
+  %mv_20 = phi i64 [ 0, %bb_4 ], [ 0, %bb_5 ]
   ret i64 0
 }
 
@@ -300,7 +297,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_atomic_mem_rmw(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
+define i64 @taut_fn_rt_atomic_mem_rmw(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
 entry:
   %v_addr_raw_1 = alloca i64
   store i64 0, ptr %v_addr_raw_1
@@ -310,234 +307,197 @@ entry:
   store i64 0, ptr %v_op_3
   %v_rhs_4 = alloca i64
   store i64 0, ptr %v_rhs_4
-  %ifres_5 = alloca i64
-  store i64 0, ptr %ifres_5
-  %v_w_6 = alloca i64
-  store i64 0, ptr %v_w_6
-  %ifres_7 = alloca i64
-  store i64 0, ptr %ifres_7
-  %v_p_8 = alloca i64
-  store i64 0, ptr %v_p_8
-  %ifres_9 = alloca i64
-  store i64 0, ptr %ifres_9
-  %ifres_10 = alloca i64
-  store i64 0, ptr %ifres_10
-  %and_11 = alloca i64
-  store i64 0, ptr %and_11
-  %and_12 = alloca i64
-  store i64 0, ptr %and_12
-  %ifres_13 = alloca i64
-  store i64 0, ptr %ifres_13
-  %v_cur_14 = alloca i64
-  store i64 0, ptr %v_cur_14
-  %v_next_15 = alloca i64
-  store i64 0, ptr %v_next_15
-  %v_prev_16 = alloca i64
-  store i64 0, ptr %v_prev_16
-  %ifres_17 = alloca i64
-  store i64 0, ptr %ifres_17
-  %v_mask_18 = alloca i64
-  store i64 0, ptr %v_mask_18
-  %v_cur_19 = alloca i64
-  store i64 0, ptr %v_cur_19
-  %v_next_20 = alloca i64
-  store i64 0, ptr %v_next_20
-  %v_prev_21 = alloca i64
-  store i64 0, ptr %v_prev_21
-  %ifres_22 = alloca i64
-  store i64 0, ptr %ifres_22
+  %v_cur_5 = alloca i64
+  store i64 0, ptr %v_cur_5
+  %v_cur_0_6 = alloca i64
+  store i64 0, ptr %v_cur_0_6
+  %v_mask_7 = alloca i64
+  store i64 0, ptr %v_mask_7
+  %v_next_8 = alloca i64
+  store i64 0, ptr %v_next_8
+  %v_next_1_9 = alloca i64
+  store i64 0, ptr %v_next_1_9
+  %v_p_10 = alloca i64
+  store i64 0, ptr %v_p_10
+  %v_prev_11 = alloca i64
+  store i64 0, ptr %v_prev_11
+  %v_prev_2_12 = alloca i64
+  store i64 0, ptr %v_prev_2_12
+  %v_w_13 = alloca i64
+  store i64 0, ptr %v_w_13
   store i64 %arg_0, ptr %v_addr_raw_1
   store i64 %arg_1, ptr %v_width_2
   store i64 %arg_2, ptr %v_op_3
   store i64 %arg_3, ptr %v_rhs_4
-  %t1 = load i64, ptr %v_addr_raw_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
+  %mv_0 = load i64, ptr %v_addr_raw_1
+  %t1 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_2, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_5
-  br label %endif_3
-endif_3:
-  %t5 = load i64, ptr %ifres_5
-  %t6 = load i64, ptr %v_width_2
-  %t7 = call i64 @taut_fn_sync_atomic_width_norm(i64 %t6)
-  store i64 %t7, ptr %v_w_6
-  %t8 = load i64, ptr %v_w_6
-  %t9 = icmp eq i64 %t8, 8
-  %t10 = zext i1 %t9 to i64
-  %t11 = icmp ne i64 %t10, 0
-  br i1 %t11, label %then_4, label %else_5
-then_4:
-  %t12 = load i64, ptr %v_addr_raw_1
-  store i64 %t12, ptr %v_p_8
-  %t13 = load i64, ptr %v_op_3
-  %t14 = icmp eq i64 %t13, 0
-  %t15 = zext i1 %t14 to i64
-  %t16 = icmp ne i64 %t15, 0
-  br i1 %t16, label %then_7, label %else_8
-then_7:
-  %t17 = load i64, ptr %v_p_8
-  %t18 = load i64, ptr %v_rhs_4
-  %t19 = inttoptr i64 %t17 to ptr
-  %t20 = atomicrmw add ptr %t19, i64 %t18 seq_cst, align 8
-  ret i64 %t20
-else_8:
-  store i64 0, ptr %ifres_9
-  br label %endif_9
-endif_9:
-  %t21 = load i64, ptr %ifres_9
-  %t22 = load i64, ptr %v_op_3
-  %t23 = icmp eq i64 %t22, 1
-  %t24 = zext i1 %t23 to i64
-  %t25 = icmp ne i64 %t24, 0
-  br i1 %t25, label %then_10, label %else_11
-then_10:
-  %t26 = load i64, ptr %v_p_8
-  %t27 = load i64, ptr %v_rhs_4
-  %t28 = inttoptr i64 %t26 to ptr
-  %t29 = atomicrmw sub ptr %t28, i64 %t27 seq_cst, align 8
-  ret i64 %t29
-else_11:
-  store i64 0, ptr %ifres_10
-  br label %endif_12
-endif_12:
-  %t30 = load i64, ptr %ifres_10
-  %t31 = load i64, ptr %v_op_3
-  %t32 = icmp ne i64 %t31, 2
-  %t33 = zext i1 %t32 to i64
-  store i64 0, ptr %and_12
-  %t34 = icmp ne i64 %t33, 0
-  br i1 %t34, label %and_rhs_13, label %and_end_14
-and_rhs_13:
-  %t35 = load i64, ptr %v_op_3
-  %t36 = icmp ne i64 %t35, 3
-  %t37 = zext i1 %t36 to i64
-  %t38 = icmp ne i64 %t37, 0
-  %t39 = zext i1 %t38 to i64
-  store i64 %t39, ptr %and_12
-  br label %and_end_14
-and_end_14:
-  %t40 = load i64, ptr %and_12
-  store i64 0, ptr %and_11
-  %t41 = icmp ne i64 %t40, 0
-  br i1 %t41, label %and_rhs_15, label %and_end_16
-and_rhs_15:
-  %t42 = load i64, ptr %v_op_3
-  %t43 = icmp ne i64 %t42, 4
-  %t44 = zext i1 %t43 to i64
-  %t45 = icmp ne i64 %t44, 0
-  %t46 = zext i1 %t45 to i64
-  store i64 %t46, ptr %and_11
-  br label %and_end_16
-and_end_16:
-  %t47 = load i64, ptr %and_11
-  %t48 = icmp ne i64 %t47, 0
-  br i1 %t48, label %then_17, label %else_18
-then_17:
-  %t49 = load i64, ptr %v_p_8
-  %t50 = load i64, ptr %v_rhs_4
-  %t51 = inttoptr i64 %t49 to ptr
-  %t52 = atomicrmw xchg ptr %t51, i64 %t50 seq_cst, align 8
-  ret i64 %t52
-else_18:
-  store i64 0, ptr %ifres_13
-  br label %endif_19
-endif_19:
-  %t53 = load i64, ptr %ifres_13
-  %t54 = load i64, ptr %v_p_8
-  %t55 = inttoptr i64 %t54 to ptr
-  %t56 = load atomic i64, ptr %t55 seq_cst, align 8
-  store i64 %t56, ptr %v_cur_14
-  br label %whdr_20
-whdr_20:
-  %t57 = icmp ne i64 1, 0
-  br i1 %t57, label %wbody_21, label %wexit_22
-wbody_21:
-  %t58 = load i64, ptr %v_cur_14
-  %t59 = load i64, ptr %v_op_3
-  %t60 = load i64, ptr %v_rhs_4
-  %t61 = call i64 @taut_fn_sync_atomic_rmw_apply(i64 %t58, i64 %t59, i64 %t60)
-  store i64 %t61, ptr %v_next_15
-  %t62 = load i64, ptr %v_p_8
-  %t63 = load i64, ptr %v_cur_14
-  %t64 = load i64, ptr %v_next_15
-  %t65 = inttoptr i64 %t62 to ptr
-  %t66 = cmpxchg ptr %t65, i64 %t63, i64 %t64 seq_cst seq_cst, align 8
-  %t67 = extractvalue { i64, i1 } %t66, 0
-  store i64 %t67, ptr %v_prev_16
-  %t68 = load i64, ptr %v_prev_16
-  %t69 = load i64, ptr %v_cur_14
-  %t70 = icmp eq i64 %t68, %t69
-  %t71 = zext i1 %t70 to i64
-  %t72 = icmp ne i64 %t71, 0
-  br i1 %t72, label %then_23, label %else_24
-then_23:
-  %t73 = load i64, ptr %v_cur_14
-  ret i64 %t73
-else_24:
-  store i64 0, ptr %ifres_17
-  br label %endif_25
-endif_25:
-  %t74 = load i64, ptr %ifres_17
-  %t75 = load i64, ptr %v_prev_16
-  store i64 %t75, ptr %v_cur_14
-  br label %whdr_20
-wexit_22:
-  %t76 = load i64, ptr %v_cur_14
-  ret i64 %t76
-else_5:
-  store i64 0, ptr %ifres_7
-  br label %endif_6
-endif_6:
-  %t77 = load i64, ptr %ifres_7
-  %t78 = load i64, ptr %v_w_6
-  %t79 = call i64 @taut_fn_sync_atomic_width_mask(i64 %t78)
-  store i64 %t79, ptr %v_mask_18
-  %t80 = load i64, ptr %v_addr_raw_1
-  %t81 = load i64, ptr %v_w_6
-  %t82 = call i64 @taut_os_atomic_sub_load_abi(i64 %t80, i64 %t81)
-  store i64 %t82, ptr %v_cur_19
-  br label %whdr_26
-whdr_26:
-  %t83 = icmp ne i64 1, 0
-  br i1 %t83, label %wbody_27, label %wexit_28
-wbody_27:
-  %t84 = load i64, ptr %v_cur_19
-  %t85 = load i64, ptr %v_op_3
-  %t86 = load i64, ptr %v_rhs_4
-  %t87 = call i64 @taut_fn_sync_atomic_rmw_apply(i64 %t84, i64 %t85, i64 %t86)
-  %t88 = load i64, ptr %v_mask_18
-  %t89 = and i64 %t87, %t88
-  store i64 %t89, ptr %v_next_20
-  %t90 = load i64, ptr %v_addr_raw_1
-  %t91 = load i64, ptr %v_w_6
-  %t92 = load i64, ptr %v_cur_19
-  %t93 = load i64, ptr %v_next_20
-  %t94 = call i64 @taut_os_atomic_sub_cas_abi(i64 %t90, i64 %t91, i64 %t92, i64 %t93)
-  store i64 %t94, ptr %v_prev_21
-  %t95 = load i64, ptr %v_prev_21
-  %t96 = load i64, ptr %v_cur_19
-  %t97 = icmp eq i64 %t95, %t96
-  %t98 = zext i1 %t97 to i64
-  %t99 = icmp ne i64 %t98, 0
-  br i1 %t99, label %then_29, label %else_30
-then_29:
-  %t100 = load i64, ptr %v_cur_19
-  ret i64 %t100
-else_30:
-  store i64 0, ptr %ifres_22
-  br label %endif_31
-endif_31:
-  %t101 = load i64, ptr %ifres_22
-  %t102 = load i64, ptr %v_prev_21
-  store i64 %t102, ptr %v_cur_19
-  br label %whdr_26
-wexit_28:
-  %t103 = load i64, ptr %v_cur_19
-  ret i64 %t103
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_6 = load i64, ptr %v_width_2
+  %mv_7 = call i64 @taut_fn_sync_atomic_width_norm(i64 %mv_6)
+  store i64 %mv_7, ptr %v_w_13
+  %mv_8 = load i64, ptr %v_w_13
+  %t3 = icmp eq i64 %mv_8, 8
+  %mv_10 = zext i1 %t3 to i64
+  %t4 = icmp ne i64 %mv_10, 0
+  br i1 %t4, label %bb_4, label %bb_5
+bb_4:
+  %mv_11 = load i64, ptr %v_addr_raw_1
+  %mv_12 = add i64 %mv_11, 0
+  store i64 %mv_12, ptr %v_p_10
+  %mv_13 = load i64, ptr %v_op_3
+  %t5 = icmp eq i64 %mv_13, 0
+  %mv_15 = zext i1 %t5 to i64
+  %t6 = icmp ne i64 %mv_15, 0
+  br i1 %t6, label %bb_7, label %bb_8
+bb_5:
+  br label %bb_6
+bb_7:
+  %mv_16 = load i64, ptr %v_p_10
+  %mv_17 = load i64, ptr %v_rhs_4
+  %t7 = inttoptr i64 %mv_16 to ptr
+  %mv_19 = atomicrmw add ptr %t7, i64 %mv_17 seq_cst, align 8
+  ret i64 %mv_19
+bb_8:
+  br label %bb_9
+bb_6:
+  %mv_75 = load i64, ptr %v_w_13
+  %mv_76 = call i64 @taut_fn_sync_atomic_width_mask(i64 %mv_75)
+  store i64 %mv_76, ptr %v_mask_7
+  %mv_77 = load i64, ptr %v_addr_raw_1
+  %mv_78 = load i64, ptr %v_w_13
+  %t8 = call i64 @taut_os_atomic_sub_load_abi(i64 %mv_77, i64 %mv_78)
+  %mv_79 = add i64 %t8, 0
+  store i64 %mv_79, ptr %v_cur_0_6
+  br label %bb_26
+bb_9:
+  %mv_22 = load i64, ptr %v_op_3
+  %t9 = icmp eq i64 %mv_22, 1
+  %mv_24 = zext i1 %t9 to i64
+  %t10 = icmp ne i64 %mv_24, 0
+  br i1 %t10, label %bb_10, label %bb_11
+bb_26:
+  %t11 = icmp ne i64 1, 0
+  br i1 %t11, label %bb_27, label %bb_28
+bb_10:
+  %mv_25 = load i64, ptr %v_p_10
+  %mv_26 = load i64, ptr %v_rhs_4
+  %t12 = inttoptr i64 %mv_25 to ptr
+  %mv_28 = atomicrmw sub ptr %t12, i64 %mv_26 seq_cst, align 8
+  ret i64 %mv_28
+bb_11:
+  br label %bb_12
+bb_27:
+  %mv_81 = load i64, ptr %v_cur_0_6
+  %mv_82 = load i64, ptr %v_op_3
+  %mv_83 = load i64, ptr %v_rhs_4
+  %mv_84 = call i64 @taut_fn_sync_atomic_rmw_apply(i64 %mv_81, i64 %mv_82, i64 %mv_83)
+  %mv_85 = load i64, ptr %v_mask_7
+  %mv_86 = and i64 %mv_84, %mv_85
+  store i64 %mv_86, ptr %v_next_1_9
+  %mv_87 = load i64, ptr %v_addr_raw_1
+  %mv_88 = load i64, ptr %v_w_13
+  %mv_89 = load i64, ptr %v_cur_0_6
+  %mv_90 = load i64, ptr %v_next_1_9
+  %t13 = call i64 @taut_os_atomic_sub_cas_abi(i64 %mv_87, i64 %mv_88, i64 %mv_89, i64 %mv_90)
+  %mv_91 = add i64 %t13, 0
+  store i64 %mv_91, ptr %v_prev_2_12
+  %mv_92 = load i64, ptr %v_prev_2_12
+  %mv_93 = load i64, ptr %v_cur_0_6
+  %t14 = icmp eq i64 %mv_92, %mv_93
+  %mv_94 = zext i1 %t14 to i64
+  %t15 = icmp ne i64 %mv_94, 0
+  br i1 %t15, label %bb_29, label %bb_30
+bb_28:
+  %mv_100 = load i64, ptr %v_cur_0_6
+  ret i64 %mv_100
+bb_12:
+  %mv_31 = load i64, ptr %v_op_3
+  %t16 = icmp ne i64 %mv_31, 2
+  %mv_33 = zext i1 %t16 to i64
+  %t17 = icmp ne i64 %mv_33, 0
+  br i1 %t17, label %bb_13, label %bb_14
+bb_29:
+  %mv_95 = load i64, ptr %v_cur_0_6
+  ret i64 %mv_95
+bb_30:
+  br label %bb_31
+bb_13:
+  %mv_36 = load i64, ptr %v_op_3
+  %t18 = icmp ne i64 %mv_36, 3
+  %mv_38 = zext i1 %t18 to i64
+  br label %bb_14
+bb_14:
+  %mv_34 = phi i64 [ 0, %bb_12 ], [ %mv_38, %bb_13 ]
+  %t19 = icmp ne i64 %mv_34, 0
+  br i1 %t19, label %bb_15, label %bb_16
+bb_31:
+  %mv_98 = load i64, ptr %v_prev_2_12
+  store i64 %mv_98, ptr %v_cur_0_6
+  br label %bb_26
+bb_15:
+  %mv_41 = load i64, ptr %v_op_3
+  %t20 = icmp ne i64 %mv_41, 4
+  %mv_43 = zext i1 %t20 to i64
+  br label %bb_16
+bb_16:
+  %mv_39 = phi i64 [ 0, %bb_14 ], [ %mv_43, %bb_15 ]
+  %t21 = icmp ne i64 %mv_39, 0
+  br i1 %t21, label %bb_17, label %bb_18
+bb_17:
+  %mv_44 = load i64, ptr %v_p_10
+  %mv_45 = load i64, ptr %v_rhs_4
+  %t22 = inttoptr i64 %mv_44 to ptr
+  %mv_47 = atomicrmw xchg ptr %t22, i64 %mv_45 seq_cst, align 8
+  ret i64 %mv_47
+bb_18:
+  br label %bb_19
+bb_19:
+  %mv_50 = load i64, ptr %v_p_10
+  %t23 = inttoptr i64 %mv_50 to ptr
+  %mv_52 = load atomic i64, ptr %t23 seq_cst, align 8
+  store i64 %mv_52, ptr %v_cur_5
+  br label %bb_20
+bb_20:
+  %t24 = icmp ne i64 1, 0
+  br i1 %t24, label %bb_21, label %bb_22
+bb_21:
+  %mv_54 = load i64, ptr %v_cur_5
+  %mv_55 = load i64, ptr %v_op_3
+  %mv_56 = load i64, ptr %v_rhs_4
+  %mv_57 = call i64 @taut_fn_sync_atomic_rmw_apply(i64 %mv_54, i64 %mv_55, i64 %mv_56)
+  store i64 %mv_57, ptr %v_next_8
+  %mv_58 = load i64, ptr %v_p_10
+  %mv_59 = load i64, ptr %v_cur_5
+  %mv_60 = load i64, ptr %v_next_8
+  %t25 = inttoptr i64 %mv_58 to ptr
+  %t26 = cmpxchg ptr %t25, i64 %mv_59, i64 %mv_60 seq_cst seq_cst, align 8
+  %mv_63 = extractvalue { i64, i1 } %t26, 0
+  store i64 %mv_63, ptr %v_prev_11
+  %mv_64 = load i64, ptr %v_prev_11
+  %mv_65 = load i64, ptr %v_cur_5
+  %t27 = icmp eq i64 %mv_64, %mv_65
+  %mv_66 = zext i1 %t27 to i64
+  %t28 = icmp ne i64 %mv_66, 0
+  br i1 %t28, label %bb_23, label %bb_24
+bb_22:
+  %mv_72 = load i64, ptr %v_cur_5
+  ret i64 %mv_72
+bb_23:
+  %mv_67 = load i64, ptr %v_cur_5
+  ret i64 %mv_67
+bb_24:
+  br label %bb_25
+bb_25:
+  %mv_70 = load i64, ptr %v_prev_11
+  store i64 %mv_70, ptr %v_cur_5
+  br label %bb_20
 }
 
 define i64 @taut_atomic_mem_rmw(i64 %c_arg_0, i64 %c_arg_1, i64 %c_arg_2, i64 %c_arg_3) nounwind {
@@ -546,7 +506,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_atomic_mem_cas(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
+define i64 @taut_fn_rt_atomic_mem_cas(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
 entry:
   %v_addr_raw_1 = alloca i64
   store i64 0, ptr %v_addr_raw_1
@@ -556,56 +516,50 @@ entry:
   store i64 0, ptr %v_expected_3
   %v_desired_4 = alloca i64
   store i64 0, ptr %v_desired_4
-  %ifres_5 = alloca i64
-  store i64 0, ptr %ifres_5
-  %v_w_6 = alloca i64
-  store i64 0, ptr %v_w_6
-  %ifres_7 = alloca i64
-  store i64 0, ptr %ifres_7
+  %v_w_5 = alloca i64
+  store i64 0, ptr %v_w_5
   store i64 %arg_0, ptr %v_addr_raw_1
   store i64 %arg_1, ptr %v_width_2
   store i64 %arg_2, ptr %v_expected_3
   store i64 %arg_3, ptr %v_desired_4
-  %t1 = load i64, ptr %v_addr_raw_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
+  %mv_0 = load i64, ptr %v_addr_raw_1
+  %t1 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_2, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_5
-  br label %endif_3
-endif_3:
-  %t5 = load i64, ptr %ifres_5
-  %t6 = load i64, ptr %v_width_2
-  %t7 = call i64 @taut_fn_sync_atomic_width_norm(i64 %t6)
-  store i64 %t7, ptr %v_w_6
-  %t8 = load i64, ptr %v_w_6
-  %t9 = icmp eq i64 %t8, 8
-  %t10 = zext i1 %t9 to i64
-  %t11 = icmp ne i64 %t10, 0
-  br i1 %t11, label %then_4, label %else_5
-then_4:
-  %t12 = load i64, ptr %v_addr_raw_1
-  %t13 = load i64, ptr %v_expected_3
-  %t14 = load i64, ptr %v_desired_4
-  %t15 = inttoptr i64 %t12 to ptr
-  %t16 = cmpxchg ptr %t15, i64 %t13, i64 %t14 seq_cst seq_cst, align 8
-  %t17 = extractvalue { i64, i1 } %t16, 0
-  store i64 %t17, ptr %ifres_7
-  br label %endif_6
-else_5:
-  %t18 = load i64, ptr %v_addr_raw_1
-  %t19 = load i64, ptr %v_w_6
-  %t20 = load i64, ptr %v_expected_3
-  %t21 = load i64, ptr %v_desired_4
-  %t22 = call i64 @taut_os_atomic_sub_cas_abi(i64 %t18, i64 %t19, i64 %t20, i64 %t21)
-  store i64 %t22, ptr %ifres_7
-  br label %endif_6
-endif_6:
-  %t23 = load i64, ptr %ifres_7
-  ret i64 %t23
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_6 = load i64, ptr %v_width_2
+  %mv_7 = call i64 @taut_fn_sync_atomic_width_norm(i64 %mv_6)
+  store i64 %mv_7, ptr %v_w_5
+  %mv_8 = load i64, ptr %v_w_5
+  %t3 = icmp eq i64 %mv_8, 8
+  %mv_10 = zext i1 %t3 to i64
+  %t4 = icmp ne i64 %mv_10, 0
+  br i1 %t4, label %bb_4, label %bb_5
+bb_4:
+  %mv_11 = load i64, ptr %v_addr_raw_1
+  %mv_12 = add i64 %mv_11, 0
+  %mv_13 = load i64, ptr %v_expected_3
+  %mv_14 = load i64, ptr %v_desired_4
+  %t5 = inttoptr i64 %mv_12 to ptr
+  %t6 = cmpxchg ptr %t5, i64 %mv_13, i64 %mv_14 seq_cst seq_cst, align 8
+  %mv_17 = extractvalue { i64, i1 } %t6, 0
+  br label %bb_6
+bb_5:
+  %mv_18 = load i64, ptr %v_addr_raw_1
+  %mv_19 = load i64, ptr %v_w_5
+  %mv_20 = load i64, ptr %v_expected_3
+  %mv_21 = load i64, ptr %v_desired_4
+  %t7 = call i64 @taut_os_atomic_sub_cas_abi(i64 %mv_18, i64 %mv_19, i64 %mv_20, i64 %mv_21)
+  %mv_22 = add i64 %t7, 0
+  br label %bb_6
+bb_6:
+  %mv_23 = phi i64 [ %mv_17, %bb_4 ], [ %mv_22, %bb_5 ]
+  ret i64 %mv_23
 }
 
 define i64 @taut_atomic_mem_cas(i64 %c_arg_0, i64 %c_arg_1, i64 %c_arg_2, i64 %c_arg_3) nounwind {
@@ -616,73 +570,75 @@ entry:
 
 define internal i64 @taut_fn_rt_blk_ensure_init() nounwind {
 entry:
-  %ifres_1 = alloca i64
-  store i64 0, ptr %ifres_1
-  %ifres_2 = alloca i64
-  store i64 0, ptr %ifres_2
-  %v_mu_3 = alloca i64
-  store i64 0, ptr %v_mu_3
-  %v_cv_4 = alloca i64
-  store i64 0, ptr %v_cv_4
-  %v_q_5 = alloca i64
-  store i64 0, ptr %v_q_5
-  %t1 = ptrtoint ptr @taut_static_g_blk_init to i64
-  %t2 = inttoptr i64 %t1 to ptr
-  %t3 = load atomic i64, ptr %t2 acquire, align 8
-  %t4 = icmp eq i64 %t3, 2
-  %t5 = zext i1 %t4 to i64
-  %t6 = icmp ne i64 %t5, 0
-  br i1 %t6, label %then_1, label %else_2
-then_1:
+  %v_cv_1 = alloca i64
+  store i64 0, ptr %v_cv_1
+  %v_mu_2 = alloca i64
+  store i64 0, ptr %v_mu_2
+  %v_q_3 = alloca i64
+  store i64 0, ptr %v_q_3
+  %mv_0 = ptrtoint ptr @taut_static_g_blk_init to i64
+  %t1 = inttoptr i64 %mv_0 to ptr
+  %mv_2 = load atomic i64, ptr %t1 acquire, align 8
+  %t2 = icmp eq i64 %mv_2, 2
+  %mv_4 = zext i1 %t2 to i64
+  %t3 = icmp ne i64 %mv_4, 0
+  br i1 %t3, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_1
-  br label %endif_3
-endif_3:
-  %t7 = load i64, ptr %ifres_1
-  %t8 = ptrtoint ptr @taut_static_g_blk_init to i64
-  %t9 = inttoptr i64 %t8 to ptr
-  %t10 = cmpxchg ptr %t9, i64 0, i64 1 acq_rel acquire, align 8
-  %t12 = extractvalue { i64, i1 } %t10, 1
-  %t11 = zext i1 %t12 to i64
-  %t13 = icmp ne i64 %t11, 0
-  br i1 %t13, label %then_4, label %else_5
-then_4:
-  %t14 = call i64 @taut_os_mu_alloc()
-  store i64 %t14, ptr %v_mu_3
-  %t15 = call i64 @taut_os_cv_alloc()
-  store i64 %t15, ptr %v_cv_4
-  %t16 = call ptr @calloc(i64 4096, i64 8)
-  %t17 = ptrtoint ptr %t16 to i64
-  store i64 %t17, ptr %v_q_5
-  %t18 = load i64, ptr %v_mu_3
-  store i64 %t18, ptr @taut_static_g_blk_mu
-  %t19 = load i64, ptr %v_cv_4
-  store i64 %t19, ptr @taut_static_g_blk_cv
-  %t20 = load i64, ptr %v_q_5
-  store i64 %t20, ptr @taut_static_g_blk_q_ptr
-  %t21 = ptrtoint ptr @taut_static_g_blk_init to i64
-  %t22 = inttoptr i64 %t21 to ptr
-  store atomic i64 2, ptr %t22 release, align 8
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_7 = ptrtoint ptr @taut_static_g_blk_init to i64
+  %t4 = inttoptr i64 %mv_7 to ptr
+  %t5 = cmpxchg ptr %t4, i64 0, i64 1 acq_rel acquire, align 8
+  %t6 = extractvalue { i64, i1 } %t5, 1
+  %mv_12 = zext i1 %t6 to i64
+  %t7 = icmp ne i64 %mv_12, 0
+  br i1 %t7, label %bb_4, label %bb_5
+bb_4:
+  %t8 = call i64 @taut_os_mu_alloc()
+  %mv_13 = add i64 %t8, 0
+  store i64 %mv_13, ptr %v_mu_2
+  %t9 = call i64 @taut_os_cv_alloc()
+  %mv_14 = add i64 %t9, 0
+  store i64 %mv_14, ptr %v_cv_1
+  %t10 = call ptr @calloc(i64 4096, i64 8)
+  %t11 = ptrtoint ptr %t10 to i64
+  %mv_19 = add i64 %t11, 0
+  %mv_20 = add i64 %mv_19, 0
+  %mv_21 = add i64 %mv_20, 0
+  store i64 %mv_21, ptr %v_q_3
+  %mv_22 = load i64, ptr %v_mu_2
+  store i64 %mv_22, ptr @taut_static_g_blk_mu, align 8
+  %mv_23 = add i64 0, 0
+  %mv_24 = load i64, ptr %v_cv_1
+  store i64 %mv_24, ptr @taut_static_g_blk_cv, align 8
+  %mv_25 = add i64 0, 0
+  %mv_26 = load i64, ptr %v_q_3
+  store i64 %mv_26, ptr @taut_static_g_blk_q_ptr, align 8
+  %mv_27 = add i64 0, 0
+  %mv_28 = ptrtoint ptr @taut_static_g_blk_init to i64
+  %t12 = inttoptr i64 %mv_28 to ptr
+  store atomic i64 2, ptr %t12 release, align 8
+  %mv_31 = add i64 0, 0
   ret i64 0
-else_5:
-  store i64 0, ptr %ifres_2
-  br label %endif_6
-endif_6:
-  %t23 = load i64, ptr %ifres_2
-  br label %whdr_7
-whdr_7:
-  %t24 = ptrtoint ptr @taut_static_g_blk_init to i64
-  %t25 = inttoptr i64 %t24 to ptr
-  %t26 = load atomic i64, ptr %t25 acquire, align 8
-  %t27 = icmp ne i64 %t26, 2
-  %t28 = zext i1 %t27 to i64
-  %t29 = icmp ne i64 %t28, 0
-  br i1 %t29, label %wbody_8, label %wexit_9
-wbody_8:
+bb_5:
+  br label %bb_6
+bb_6:
+  br label %bb_7
+bb_7:
+  %mv_34 = ptrtoint ptr @taut_static_g_blk_init to i64
+  %t13 = inttoptr i64 %mv_34 to ptr
+  %mv_36 = load atomic i64, ptr %t13 acquire, align 8
+  %t14 = icmp ne i64 %mv_36, 2
+  %mv_38 = zext i1 %t14 to i64
+  %t15 = icmp ne i64 %mv_38, 0
+  br i1 %t15, label %bb_8, label %bb_9
+bb_8:
   call void @taut_os_yield_abi()
-  br label %whdr_7
-wexit_9:
+  %mv_39 = add i64 0, 0
+  br label %bb_7
+bb_9:
   ret i64 0
 }
 
@@ -690,179 +646,172 @@ define internal i64 @taut_fn_rt_blocking_worker_loop(i64 %arg_0) nounwind {
 entry:
   %v_unused_arg_1 = alloca i64
   store i64 0, ptr %v_unused_arg_1
-  %v_mu_2 = alloca i64
-  store i64 0, ptr %v_mu_2
-  %v_cv_3 = alloca i64
-  store i64 0, ptr %v_cv_3
-  %v_q_4 = alloca i64
-  store i64 0, ptr %v_q_4
-  %v_head_5 = alloca i64
-  store i64 0, ptr %v_head_5
-  %v_req_6 = alloca i64
-  store i64 0, ptr %v_req_6
-  %ifres_7 = alloca i64
-  store i64 0, ptr %ifres_7
-  %ifres_8 = alloca i64
-  store i64 0, ptr %ifres_8
-  %v_clamped_h_9 = alloca i64
-  store i64 0, ptr %v_clamped_h_9
-  %v_fn_ptr_10 = alloca i64
-  store i64 0, ptr %v_fn_ptr_10
-  %v_arg_11 = alloca i64
-  store i64 0, ptr %v_arg_11
-  %ifres_12 = alloca i64
-  store i64 0, ptr %ifres_12
-  %v_res_13 = alloca i64
-  store i64 0, ptr %v_res_13
-  %v_rmu_14 = alloca i64
-  store i64 0, ptr %v_rmu_14
-  %v_to_wake_15 = alloca i64
-  store i64 0, ptr %v_to_wake_15
-  %ifres_16 = alloca i64
-  store i64 0, ptr %ifres_16
+  %v_arg_2 = alloca i64
+  store i64 0, ptr %v_arg_2
+  %v_clamped_h_3 = alloca i64
+  store i64 0, ptr %v_clamped_h_3
+  %v_cv_4 = alloca i64
+  store i64 0, ptr %v_cv_4
+  %v_fn_ptr_5 = alloca i64
+  store i64 0, ptr %v_fn_ptr_5
+  %v_head_6 = alloca i64
+  store i64 0, ptr %v_head_6
+  %v_mu_7 = alloca i64
+  store i64 0, ptr %v_mu_7
+  %v_q_8 = alloca i64
+  store i64 0, ptr %v_q_8
+  %v_req_9 = alloca i64
+  store i64 0, ptr %v_req_9
+  %v_res_10 = alloca i64
+  store i64 0, ptr %v_res_10
+  %v_rmu_11 = alloca i64
+  store i64 0, ptr %v_rmu_11
+  %v_to_wake_12 = alloca i64
+  store i64 0, ptr %v_to_wake_12
   store i64 %arg_0, ptr %v_unused_arg_1
-  %t1 = load i64, ptr @taut_static_g_blk_mu, align 8
-  store i64 %t1, ptr %v_mu_2
-  %t2 = load i64, ptr @taut_static_g_blk_cv, align 8
-  store i64 %t2, ptr %v_cv_3
-  %t3 = load i64, ptr @taut_static_g_blk_q_ptr, align 8
-  store i64 %t3, ptr %v_q_4
-  br label %whdr_1
-whdr_1:
-  %t4 = icmp ne i64 1, 0
-  br i1 %t4, label %wbody_2, label %wexit_3
-wbody_2:
-  %t5 = load i64, ptr %v_mu_2
-  call void @taut_os_mu_lock(i64 %t5)
-  br label %whdr_4
-whdr_4:
-  %t6 = load i64, ptr @taut_static_g_blk_count, align 8
-  %t7 = icmp eq i64 %t6, 0
-  %t8 = zext i1 %t7 to i64
-  %t9 = icmp ne i64 %t8, 0
-  br i1 %t9, label %wbody_5, label %wexit_6
-wbody_5:
-  %t10 = load i64, ptr @taut_static_g_blk_idle, align 8
-  %t11 = add i64 %t10, 1
-  store i64 %t11, ptr @taut_static_g_blk_idle
-  %t12 = load i64, ptr %v_cv_3
-  %t13 = load i64, ptr %v_mu_2
-  call void @taut_os_cv_wait(i64 %t12, i64 %t13)
-  %t14 = load i64, ptr @taut_static_g_blk_idle, align 8
-  %t15 = sub i64 %t14, 1
-  store i64 %t15, ptr @taut_static_g_blk_idle
-  br label %whdr_4
-wexit_6:
-  %t16 = load i64, ptr @taut_static_g_blk_head, align 8
-  store i64 %t16, ptr %v_head_5
-  %t17 = load i64, ptr %v_q_4
-  %t18 = load i64, ptr %v_head_5
-  %t19 = mul i64 %t18, 8
-  %t20 = add i64 %t17, %t19
-  %t21 = call i64 @taut_fn_s_rd(i64 %t20)
-  store i64 %t21, ptr %v_req_6
-  %t22 = load i64, ptr %v_head_5
-  %t23 = icmp slt i64 %t22, 0
-  %t24 = zext i1 %t23 to i64
-  %t25 = icmp ne i64 %t24, 0
-  br i1 %t25, label %then_7, label %else_8
-then_7:
-  store i64 0, ptr %ifres_7
-  br label %endif_9
-else_8:
-  %t26 = load i64, ptr %v_head_5
-  %t27 = icmp sgt i64 %t26, 4095
-  %t28 = zext i1 %t27 to i64
-  %t29 = icmp ne i64 %t28, 0
-  br i1 %t29, label %then_10, label %else_11
-then_10:
-  store i64 4095, ptr %ifres_8
-  br label %endif_12
-else_11:
-  %t30 = load i64, ptr %v_head_5
-  store i64 %t30, ptr %ifres_8
-  br label %endif_12
-endif_12:
-  %t31 = load i64, ptr %ifres_8
-  store i64 %t31, ptr %ifres_7
-  br label %endif_9
-endif_9:
-  %t32 = load i64, ptr %ifres_7
-  store i64 %t32, ptr %v_clamped_h_9
-  %t33 = load i64, ptr %v_clamped_h_9
-  %t34 = call i64 @taut_fn_sync_blk_q_next(i64 %t33)
-  store i64 %t34, ptr @taut_static_g_blk_head
-  %t35 = load i64, ptr @taut_static_g_blk_count, align 8
-  %t36 = sub i64 %t35, 1
-  store i64 %t36, ptr @taut_static_g_blk_count
-  %t37 = load i64, ptr %v_mu_2
-  call void @taut_os_mu_unlock(i64 %t37)
-  %t38 = load i64, ptr %v_req_6
-  %t39 = add nsw i64 %t38, 0
-  %t40 = call i64 @taut_fn_s_rd(i64 %t39)
-  store i64 %t40, ptr %v_fn_ptr_10
-  %t41 = load i64, ptr %v_req_6
-  %t42 = add i64 %t41, 8
-  %t43 = call i64 @taut_fn_s_rd(i64 %t42)
-  store i64 %t43, ptr %v_arg_11
-  %t44 = load i64, ptr %v_fn_ptr_10
-  %t45 = icmp ne i64 %t44, 0
-  %t46 = zext i1 %t45 to i64
-  %t47 = icmp ne i64 %t46, 0
-  br i1 %t47, label %then_13, label %else_14
-then_13:
-  %t48 = load i64, ptr %v_fn_ptr_10
-  %t49 = load i64, ptr %v_arg_11
-  %t50 = inttoptr i64 %t48 to ptr
-  %t51 = call i64 %t50(i64 %t49)
-  store i64 %t51, ptr %ifres_12
-  br label %endif_15
-else_14:
-  store i64 0, ptr %ifres_12
-  br label %endif_15
-endif_15:
-  %t52 = load i64, ptr %ifres_12
-  store i64 %t52, ptr %v_res_13
-  %t53 = load i64, ptr %v_req_6
-  %t54 = add i64 %t53, 24
-  %t55 = call i64 @taut_fn_s_rd(i64 %t54)
-  store i64 %t55, ptr %v_rmu_14
-  %t56 = load i64, ptr %v_rmu_14
-  call void @taut_os_mu_lock(i64 %t56)
-  %t57 = load i64, ptr %v_req_6
-  %t58 = add i64 %t57, 16
-  %t59 = load i64, ptr %v_res_13
-  %t60 = call i64 @taut_fn_s_wr(i64 %t58, i64 %t59)
-  %t61 = load i64, ptr %v_req_6
-  %t62 = add i64 %t61, 32
-  %t63 = call i64 @taut_fn_s_wr(i64 %t62, i64 1)
-  %t64 = load i64, ptr %v_req_6
-  %t65 = add i64 %t64, 40
-  %t66 = call i64 @taut_fn_s_rd(i64 %t65)
-  store i64 %t66, ptr %v_to_wake_15
-  %t67 = load i64, ptr %v_req_6
-  %t68 = add i64 %t67, 40
-  %t69 = call i64 @taut_fn_s_wr(i64 %t68, i64 0)
-  %t70 = load i64, ptr %v_rmu_14
-  call void @taut_os_mu_unlock(i64 %t70)
-  %t71 = load i64, ptr %v_to_wake_15
-  %t72 = icmp ne i64 %t71, 0
-  %t73 = zext i1 %t72 to i64
-  %t74 = icmp ne i64 %t73, 0
-  br i1 %t74, label %then_16, label %else_17
-then_16:
-  %t75 = load i64, ptr %v_to_wake_15
-  %t76 = call i64 @taut_fn_rt_sched_wake_async_task_abi(i64 %t75)
-  store i64 0, ptr %ifres_16
-  br label %endif_18
-else_17:
-  store i64 0, ptr %ifres_16
-  br label %endif_18
-endif_18:
-  %t77 = load i64, ptr %ifres_16
-  br label %whdr_1
-wexit_3:
+  %mv_0 = load i64, ptr @taut_static_g_blk_mu, align 8
+  store i64 %mv_0, ptr %v_mu_7
+  %mv_1 = load i64, ptr @taut_static_g_blk_cv, align 8
+  store i64 %mv_1, ptr %v_cv_4
+  %mv_2 = load i64, ptr @taut_static_g_blk_q_ptr, align 8
+  store i64 %mv_2, ptr %v_q_8
+  br label %bb_1
+bb_1:
+  %t1 = icmp ne i64 1, 0
+  br i1 %t1, label %bb_2, label %bb_3
+bb_2:
+  %mv_4 = load i64, ptr %v_mu_7
+  call void @taut_os_mu_lock(i64 %mv_4)
+  %mv_5 = add i64 0, 0
+  br label %bb_4
+bb_3:
   ret i64 0
+bb_4:
+  %mv_6 = load i64, ptr @taut_static_g_blk_count, align 8
+  %t2 = icmp eq i64 %mv_6, 0
+  %mv_8 = zext i1 %t2 to i64
+  %t3 = icmp ne i64 %mv_8, 0
+  br i1 %t3, label %bb_5, label %bb_6
+bb_5:
+  %mv_9 = load i64, ptr @taut_static_g_blk_idle, align 8
+  %mv_11 = add i64 %mv_9, 1
+  store i64 %mv_11, ptr @taut_static_g_blk_idle, align 8
+  %mv_12 = add i64 0, 0
+  %mv_13 = load i64, ptr %v_cv_4
+  %mv_14 = load i64, ptr %v_mu_7
+  call void @taut_os_cv_wait(i64 %mv_13, i64 %mv_14)
+  %mv_15 = add i64 0, 0
+  %mv_16 = load i64, ptr @taut_static_g_blk_idle, align 8
+  %mv_18 = sub i64 %mv_16, 1
+  store i64 %mv_18, ptr @taut_static_g_blk_idle, align 8
+  %mv_19 = add i64 0, 0
+  br label %bb_4
+bb_6:
+  %mv_21 = load i64, ptr @taut_static_g_blk_head, align 8
+  store i64 %mv_21, ptr %v_head_6
+  %mv_22 = load i64, ptr %v_q_8
+  %mv_23 = load i64, ptr %v_head_6
+  %mv_25 = mul i64 %mv_23, 8
+  %mv_26 = add i64 %mv_22, %mv_25
+  %mv_27 = call i64 @taut_fn_s_rd(i64 %mv_26)
+  store i64 %mv_27, ptr %v_req_9
+  %mv_28 = load i64, ptr %v_head_6
+  %t4 = icmp slt i64 %mv_28, 0
+  %mv_30 = zext i1 %t4 to i64
+  %t5 = icmp ne i64 %mv_30, 0
+  br i1 %t5, label %bb_7, label %bb_8
+bb_7:
+  br label %bb_9
+bb_8:
+  %mv_32 = load i64, ptr %v_head_6
+  %t6 = icmp sgt i64 %mv_32, 4095
+  %mv_34 = zext i1 %t6 to i64
+  %t7 = icmp ne i64 %mv_34, 0
+  br i1 %t7, label %bb_10, label %bb_11
+bb_9:
+  %mv_38 = phi i64 [ 0, %bb_7 ], [ %mv_37, %bb_12 ]
+  store i64 %mv_38, ptr %v_clamped_h_3
+  %mv_39 = load i64, ptr %v_clamped_h_3
+  %mv_40 = call i64 @taut_fn_sync_blk_q_next(i64 %mv_39)
+  store i64 %mv_40, ptr @taut_static_g_blk_head, align 8
+  %mv_41 = add i64 0, 0
+  %mv_42 = load i64, ptr @taut_static_g_blk_count, align 8
+  %mv_44 = sub i64 %mv_42, 1
+  store i64 %mv_44, ptr @taut_static_g_blk_count, align 8
+  %mv_45 = add i64 0, 0
+  %mv_46 = load i64, ptr %v_mu_7
+  call void @taut_os_mu_unlock(i64 %mv_46)
+  %mv_47 = add i64 0, 0
+  %mv_48 = load i64, ptr %v_req_9
+  %mv_50 = add nsw i64 %mv_48, 0
+  %mv_51 = call i64 @taut_fn_s_rd(i64 %mv_50)
+  store i64 %mv_51, ptr %v_fn_ptr_5
+  %mv_52 = load i64, ptr %v_req_9
+  %mv_54 = add i64 %mv_52, 8
+  %mv_55 = call i64 @taut_fn_s_rd(i64 %mv_54)
+  store i64 %mv_55, ptr %v_arg_2
+  %mv_56 = load i64, ptr %v_fn_ptr_5
+  %t8 = icmp ne i64 %mv_56, 0
+  %mv_58 = zext i1 %t8 to i64
+  %t9 = icmp ne i64 %mv_58, 0
+  br i1 %t9, label %bb_13, label %bb_14
+bb_10:
+  br label %bb_12
+bb_11:
+  %mv_36 = load i64, ptr %v_head_6
+  br label %bb_12
+bb_13:
+  %mv_59 = load i64, ptr %v_fn_ptr_5
+  %mv_60 = add i64 %mv_59, 0
+  %mv_61 = load i64, ptr %v_arg_2
+  %t10 = inttoptr i64 %mv_60 to ptr
+  %mv_62 = call i64 %t10(i64 %mv_61)
+  br label %bb_15
+bb_14:
+  br label %bb_15
+bb_12:
+  %mv_37 = phi i64 [ 4095, %bb_10 ], [ %mv_36, %bb_11 ]
+  br label %bb_9
+bb_15:
+  %mv_64 = phi i64 [ %mv_62, %bb_13 ], [ 0, %bb_14 ]
+  store i64 %mv_64, ptr %v_res_10
+  %mv_65 = load i64, ptr %v_req_9
+  %mv_67 = add i64 %mv_65, 24
+  %mv_68 = call i64 @taut_fn_s_rd(i64 %mv_67)
+  store i64 %mv_68, ptr %v_rmu_11
+  %mv_69 = load i64, ptr %v_rmu_11
+  call void @taut_os_mu_lock(i64 %mv_69)
+  %mv_70 = add i64 0, 0
+  %mv_71 = load i64, ptr %v_req_9
+  %mv_73 = add i64 %mv_71, 16
+  %mv_74 = load i64, ptr %v_res_10
+  %mv_75 = call i64 @taut_fn_s_wr(i64 %mv_73, i64 %mv_74)
+  %mv_76 = load i64, ptr %v_req_9
+  %mv_78 = add i64 %mv_76, 32
+  %mv_80 = call i64 @taut_fn_s_wr(i64 %mv_78, i64 1)
+  %mv_81 = load i64, ptr %v_req_9
+  %mv_83 = add i64 %mv_81, 40
+  %mv_84 = call i64 @taut_fn_s_rd(i64 %mv_83)
+  store i64 %mv_84, ptr %v_to_wake_12
+  %mv_85 = load i64, ptr %v_req_9
+  %mv_87 = add i64 %mv_85, 40
+  %mv_89 = call i64 @taut_fn_s_wr(i64 %mv_87, i64 0)
+  %mv_90 = load i64, ptr %v_rmu_11
+  call void @taut_os_mu_unlock(i64 %mv_90)
+  %mv_91 = add i64 0, 0
+  %mv_92 = load i64, ptr %v_to_wake_12
+  %t11 = icmp ne i64 %mv_92, 0
+  %mv_94 = zext i1 %t11 to i64
+  %t12 = icmp ne i64 %mv_94, 0
+  br i1 %t12, label %bb_16, label %bb_17
+bb_16:
+  %mv_95 = load i64, ptr %v_to_wake_12
+  %mv_96 = call i64 @taut_fn_rt_sched_wake_async_task_abi(i64 %mv_95)
+  br label %bb_18
+bb_17:
+  br label %bb_18
+bb_18:
+  br label %bb_1
 }
 
 define internal i64 @__taut_ccb_rt_blocking_worker_loop(i64 %c_arg_0) nounwind {
@@ -871,170 +820,162 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_sched_submit_blocking(i64 %arg_0, i64 %arg_1) nounwind {
+define i64 @taut_fn_rt_sched_submit_blocking(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_fn_ptr_1 = alloca i64
   store i64 0, ptr %v_fn_ptr_1
   %v_arg_2 = alloca i64
   store i64 0, ptr %v_arg_2
-  %v_req_3 = alloca i64
-  store i64 0, ptr %v_req_3
-  %v_mu_4 = alloca i64
-  store i64 0, ptr %v_mu_4
-  %v_cv_5 = alloca i64
-  store i64 0, ptr %v_cv_5
-  %v_q_6 = alloca i64
-  store i64 0, ptr %v_q_6
-  %v_tail_7 = alloca i64
-  store i64 0, ptr %v_tail_7
-  %ifres_8 = alloca i64
-  store i64 0, ptr %ifres_8
-  %ifres_9 = alloca i64
-  store i64 0, ptr %ifres_9
-  %v_clamped_t_10 = alloca i64
-  store i64 0, ptr %v_clamped_t_10
-  %and_11 = alloca i64
-  store i64 0, ptr %and_11
-  %ifres_12 = alloca i64
-  store i64 0, ptr %ifres_12
-  %v_entry_13 = alloca i64
-  store i64 0, ptr %v_entry_13
-  %ifres_14 = alloca i64
-  store i64 0, ptr %ifres_14
+  %v_clamped_t_3 = alloca i64
+  store i64 0, ptr %v_clamped_t_3
+  %v_cv_4 = alloca i64
+  store i64 0, ptr %v_cv_4
+  %v_entry_5 = alloca i64
+  store i64 0, ptr %v_entry_5
+  %v_mu_6 = alloca i64
+  store i64 0, ptr %v_mu_6
+  %v_q_7 = alloca i64
+  store i64 0, ptr %v_q_7
+  %v_req_8 = alloca i64
+  store i64 0, ptr %v_req_8
+  %v_tail_9 = alloca i64
+  store i64 0, ptr %v_tail_9
   store i64 %arg_0, ptr %v_fn_ptr_1
   store i64 %arg_1, ptr %v_arg_2
-  %t1 = call i64 @taut_fn_rt_blk_ensure_init()
-  %t2 = call ptr @calloc(i64 1, i64 48)
-  %t3 = ptrtoint ptr %t2 to i64
-  store i64 %t3, ptr %v_req_3
-  %t4 = load i64, ptr %v_req_3
-  %t5 = add nsw i64 %t4, 0
-  %t6 = load i64, ptr %v_fn_ptr_1
-  %t7 = call i64 @taut_fn_s_wr(i64 %t5, i64 %t6)
-  %t8 = load i64, ptr %v_req_3
-  %t9 = add i64 %t8, 8
-  %t10 = load i64, ptr %v_arg_2
-  %t11 = call i64 @taut_fn_s_wr(i64 %t9, i64 %t10)
-  %t12 = load i64, ptr %v_req_3
-  %t13 = add i64 %t12, 24
-  %t14 = call i64 @taut_os_mu_alloc()
-  %t15 = call i64 @taut_fn_s_wr(i64 %t13, i64 %t14)
-  %t16 = load i64, ptr @taut_static_g_blk_mu, align 8
-  store i64 %t16, ptr %v_mu_4
-  %t17 = load i64, ptr @taut_static_g_blk_cv, align 8
-  store i64 %t17, ptr %v_cv_5
-  %t18 = load i64, ptr @taut_static_g_blk_q_ptr, align 8
-  store i64 %t18, ptr %v_q_6
-  %t19 = load i64, ptr %v_mu_4
-  call void @taut_os_mu_lock(i64 %t19)
-  br label %whdr_1
-whdr_1:
-  %t20 = load i64, ptr @taut_static_g_blk_count, align 8
-  %t21 = icmp sge i64 %t20, 4096
-  %t22 = zext i1 %t21 to i64
-  %t23 = icmp ne i64 %t22, 0
-  br i1 %t23, label %wbody_2, label %wexit_3
-wbody_2:
-  %t24 = load i64, ptr %v_mu_4
-  call void @taut_os_mu_unlock(i64 %t24)
+  %mv_0 = call i64 @taut_fn_rt_blk_ensure_init()
+  %t1 = call ptr @calloc(i64 1, i64 48)
+  %t2 = ptrtoint ptr %t1 to i64
+  %mv_5 = add i64 %t2, 0
+  %mv_6 = add i64 %mv_5, 0
+  %mv_7 = add i64 %mv_6, 0
+  store i64 %mv_7, ptr %v_req_8
+  %mv_8 = load i64, ptr %v_req_8
+  %mv_10 = add nsw i64 %mv_8, 0
+  %mv_11 = load i64, ptr %v_fn_ptr_1
+  %mv_12 = call i64 @taut_fn_s_wr(i64 %mv_10, i64 %mv_11)
+  %mv_13 = load i64, ptr %v_req_8
+  %mv_15 = add i64 %mv_13, 8
+  %mv_16 = load i64, ptr %v_arg_2
+  %mv_17 = call i64 @taut_fn_s_wr(i64 %mv_15, i64 %mv_16)
+  %mv_18 = load i64, ptr %v_req_8
+  %mv_20 = add i64 %mv_18, 24
+  %t3 = call i64 @taut_os_mu_alloc()
+  %mv_21 = add i64 %t3, 0
+  %mv_22 = call i64 @taut_fn_s_wr(i64 %mv_20, i64 %mv_21)
+  %mv_23 = load i64, ptr @taut_static_g_blk_mu, align 8
+  store i64 %mv_23, ptr %v_mu_6
+  %mv_24 = load i64, ptr @taut_static_g_blk_cv, align 8
+  store i64 %mv_24, ptr %v_cv_4
+  %mv_25 = load i64, ptr @taut_static_g_blk_q_ptr, align 8
+  store i64 %mv_25, ptr %v_q_7
+  %mv_26 = load i64, ptr %v_mu_6
+  call void @taut_os_mu_lock(i64 %mv_26)
+  %mv_27 = add i64 0, 0
+  br label %bb_1
+bb_1:
+  %mv_28 = load i64, ptr @taut_static_g_blk_count, align 8
+  %t4 = icmp sge i64 %mv_28, 4096
+  %mv_30 = zext i1 %t4 to i64
+  %t5 = icmp ne i64 %mv_30, 0
+  br i1 %t5, label %bb_2, label %bb_3
+bb_2:
+  %mv_31 = load i64, ptr %v_mu_6
+  call void @taut_os_mu_unlock(i64 %mv_31)
+  %mv_32 = add i64 0, 0
   call void @taut_os_yield_abi()
-  %t25 = load i64, ptr %v_mu_4
-  call void @taut_os_mu_lock(i64 %t25)
-  br label %whdr_1
-wexit_3:
-  %t26 = load i64, ptr @taut_static_g_blk_tail, align 8
-  store i64 %t26, ptr %v_tail_7
-  %t27 = load i64, ptr %v_q_6
-  %t28 = load i64, ptr %v_tail_7
-  %t29 = mul i64 %t28, 8
-  %t30 = add i64 %t27, %t29
-  %t31 = load i64, ptr %v_req_3
-  %t32 = call i64 @taut_fn_s_wr(i64 %t30, i64 %t31)
-  %t33 = load i64, ptr %v_tail_7
-  %t34 = icmp slt i64 %t33, 0
-  %t35 = zext i1 %t34 to i64
-  %t36 = icmp ne i64 %t35, 0
-  br i1 %t36, label %then_4, label %else_5
-then_4:
-  store i64 0, ptr %ifres_8
-  br label %endif_6
-else_5:
-  %t37 = load i64, ptr %v_tail_7
-  %t38 = icmp sgt i64 %t37, 4095
-  %t39 = zext i1 %t38 to i64
-  %t40 = icmp ne i64 %t39, 0
-  br i1 %t40, label %then_7, label %else_8
-then_7:
-  store i64 4095, ptr %ifres_9
-  br label %endif_9
-else_8:
-  %t41 = load i64, ptr %v_tail_7
-  store i64 %t41, ptr %ifres_9
-  br label %endif_9
-endif_9:
-  %t42 = load i64, ptr %ifres_9
-  store i64 %t42, ptr %ifres_8
-  br label %endif_6
-endif_6:
-  %t43 = load i64, ptr %ifres_8
-  store i64 %t43, ptr %v_clamped_t_10
-  %t44 = load i64, ptr %v_clamped_t_10
-  %t45 = call i64 @taut_fn_sync_blk_q_next(i64 %t44)
-  store i64 %t45, ptr @taut_static_g_blk_tail
-  %t46 = load i64, ptr @taut_static_g_blk_count, align 8
-  %t47 = add i64 %t46, 1
-  store i64 %t47, ptr @taut_static_g_blk_count
-  %t48 = load i64, ptr @taut_static_g_blk_idle, align 8
-  %t49 = icmp eq i64 %t48, 0
-  %t50 = zext i1 %t49 to i64
-  store i64 0, ptr %and_11
-  %t51 = icmp ne i64 %t50, 0
-  br i1 %t51, label %and_rhs_10, label %and_end_11
-and_rhs_10:
-  %t52 = load i64, ptr @taut_static_g_blk_threads, align 8
-  %t53 = icmp slt i64 %t52, 64
-  %t54 = zext i1 %t53 to i64
-  %t55 = icmp ne i64 %t54, 0
-  %t56 = zext i1 %t55 to i64
-  store i64 %t56, ptr %and_11
-  br label %and_end_11
-and_end_11:
-  %t57 = load i64, ptr %and_11
-  %t58 = icmp ne i64 %t57, 0
-  br i1 %t58, label %then_12, label %else_13
-then_12:
-  %t59 = ptrtoint ptr @__taut_ccb_rt_blocking_worker_loop to i64
-  store i64 %t59, ptr %v_entry_13
-  %t60 = load i64, ptr %v_entry_13
-  %t61 = call i64 @taut_os_spawn_detached_abi(i64 %t60, i64 0)
-  %t62 = icmp ne i64 %t61, 0
-  %t63 = zext i1 %t62 to i64
-  %t64 = icmp ne i64 %t63, 0
-  br i1 %t64, label %then_15, label %else_16
-then_15:
-  %t65 = load i64, ptr @taut_static_g_blk_threads, align 8
-  %t66 = add i64 %t65, 1
-  store i64 %t66, ptr @taut_static_g_blk_threads
-  store i64 0, ptr %ifres_14
-  br label %endif_17
-else_16:
-  store i64 0, ptr %ifres_14
-  br label %endif_17
-endif_17:
-  %t67 = load i64, ptr %ifres_14
-  store i64 0, ptr %ifres_12
-  br label %endif_14
-else_13:
-  store i64 0, ptr %ifres_12
-  br label %endif_14
-endif_14:
-  %t68 = load i64, ptr %ifres_12
-  %t69 = load i64, ptr %v_cv_5
-  call void @taut_os_cv_signal(i64 %t69)
-  %t70 = load i64, ptr %v_mu_4
-  call void @taut_os_mu_unlock(i64 %t70)
-  %t71 = load i64, ptr %v_req_3
-  ret i64 %t71
+  %mv_33 = add i64 0, 0
+  %mv_34 = load i64, ptr %v_mu_6
+  call void @taut_os_mu_lock(i64 %mv_34)
+  %mv_35 = add i64 0, 0
+  br label %bb_1
+bb_3:
+  %mv_36 = load i64, ptr @taut_static_g_blk_tail, align 8
+  store i64 %mv_36, ptr %v_tail_9
+  %mv_37 = load i64, ptr %v_q_7
+  %mv_38 = load i64, ptr %v_tail_9
+  %mv_40 = mul i64 %mv_38, 8
+  %mv_41 = add i64 %mv_37, %mv_40
+  %mv_42 = load i64, ptr %v_req_8
+  %mv_43 = call i64 @taut_fn_s_wr(i64 %mv_41, i64 %mv_42)
+  %mv_44 = load i64, ptr %v_tail_9
+  %t6 = icmp slt i64 %mv_44, 0
+  %mv_46 = zext i1 %t6 to i64
+  %t7 = icmp ne i64 %mv_46, 0
+  br i1 %t7, label %bb_4, label %bb_5
+bb_4:
+  br label %bb_6
+bb_5:
+  %mv_48 = load i64, ptr %v_tail_9
+  %t8 = icmp sgt i64 %mv_48, 4095
+  %mv_50 = zext i1 %t8 to i64
+  %t9 = icmp ne i64 %mv_50, 0
+  br i1 %t9, label %bb_7, label %bb_8
+bb_6:
+  %mv_54 = phi i64 [ 0, %bb_4 ], [ %mv_53, %bb_9 ]
+  store i64 %mv_54, ptr %v_clamped_t_3
+  %mv_55 = load i64, ptr %v_clamped_t_3
+  %mv_56 = call i64 @taut_fn_sync_blk_q_next(i64 %mv_55)
+  store i64 %mv_56, ptr @taut_static_g_blk_tail, align 8
+  %mv_57 = add i64 0, 0
+  %mv_58 = load i64, ptr @taut_static_g_blk_count, align 8
+  %mv_60 = add i64 %mv_58, 1
+  store i64 %mv_60, ptr @taut_static_g_blk_count, align 8
+  %mv_61 = add i64 0, 0
+  %mv_63 = load i64, ptr @taut_static_g_blk_idle, align 8
+  %t10 = icmp eq i64 %mv_63, 0
+  %mv_65 = zext i1 %t10 to i64
+  %t11 = icmp ne i64 %mv_65, 0
+  br i1 %t11, label %bb_10, label %bb_11
+bb_7:
+  br label %bb_9
+bb_8:
+  %mv_52 = load i64, ptr %v_tail_9
+  br label %bb_9
+bb_10:
+  %mv_68 = load i64, ptr @taut_static_g_blk_threads, align 8
+  %t12 = icmp slt i64 %mv_68, 64
+  %mv_70 = zext i1 %t12 to i64
+  br label %bb_11
+bb_11:
+  %mv_66 = phi i64 [ 0, %bb_6 ], [ %mv_70, %bb_10 ]
+  %t13 = icmp ne i64 %mv_66, 0
+  br i1 %t13, label %bb_12, label %bb_13
+bb_9:
+  %mv_53 = phi i64 [ 4095, %bb_7 ], [ %mv_52, %bb_8 ]
+  br label %bb_6
+bb_12:
+  %mv_71 = ptrtoint ptr @.str.0 to i64
+  %mv_72 = ptrtoint ptr @__taut_ccb_rt_blocking_worker_loop to i64
+  %mv_73 = add i64 %mv_72, 0
+  store i64 %mv_73, ptr %v_entry_5
+  %mv_74 = load i64, ptr %v_entry_5
+  %t14 = call i64 @taut_os_spawn_detached_abi(i64 %mv_74, i64 0)
+  %mv_76 = add i64 %t14, 0
+  %t15 = icmp ne i64 %mv_76, 0
+  %mv_78 = zext i1 %t15 to i64
+  %t16 = icmp ne i64 %mv_78, 0
+  br i1 %t16, label %bb_15, label %bb_16
+bb_13:
+  br label %bb_14
+bb_15:
+  %mv_79 = load i64, ptr @taut_static_g_blk_threads, align 8
+  %mv_81 = add i64 %mv_79, 1
+  store i64 %mv_81, ptr @taut_static_g_blk_threads, align 8
+  %mv_82 = add i64 0, 0
+  br label %bb_17
+bb_16:
+  br label %bb_17
+bb_14:
+  %mv_88 = load i64, ptr %v_cv_4
+  call void @taut_os_cv_signal(i64 %mv_88)
+  %mv_89 = add i64 0, 0
+  %mv_90 = load i64, ptr %v_mu_6
+  call void @taut_os_mu_unlock(i64 %mv_90)
+  %mv_91 = add i64 0, 0
+  %mv_92 = load i64, ptr %v_req_8
+  ret i64 %mv_92
+bb_17:
+  br label %bb_14
 }
 
 define i64 @taut_sched_submit_blocking(i64 %c_arg_0, i64 %c_arg_1) nounwind {
@@ -1043,43 +984,41 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_sched_blocking_is_done(i64 %arg_0) nounwind {
+define i64 @taut_fn_rt_sched_blocking_is_done(i64 %arg_0) nounwind {
 entry:
   %v_req_ptr_1 = alloca i64
   store i64 0, ptr %v_req_ptr_1
-  %ifres_2 = alloca i64
-  store i64 0, ptr %ifres_2
+  %v_d_2 = alloca i64
+  store i64 0, ptr %v_d_2
   %v_rmu_3 = alloca i64
   store i64 0, ptr %v_rmu_3
-  %v_d_4 = alloca i64
-  store i64 0, ptr %v_d_4
   store i64 %arg_0, ptr %v_req_ptr_1
-  %t1 = load i64, ptr %v_req_ptr_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
+  %mv_0 = load i64, ptr %v_req_ptr_1
+  %t1 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_2, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
   ret i64 1
-else_2:
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-endif_3:
-  %t5 = load i64, ptr %ifres_2
-  %t6 = load i64, ptr %v_req_ptr_1
-  %t7 = add i64 %t6, 24
-  %t8 = call i64 @taut_fn_s_rd(i64 %t7)
-  store i64 %t8, ptr %v_rmu_3
-  %t9 = load i64, ptr %v_rmu_3
-  call void @taut_os_mu_lock(i64 %t9)
-  %t10 = load i64, ptr %v_req_ptr_1
-  %t11 = add i64 %t10, 32
-  %t12 = call i64 @taut_fn_s_rd(i64 %t11)
-  store i64 %t12, ptr %v_d_4
-  %t13 = load i64, ptr %v_rmu_3
-  call void @taut_os_mu_unlock(i64 %t13)
-  %t14 = load i64, ptr %v_d_4
-  ret i64 %t14
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_6 = load i64, ptr %v_req_ptr_1
+  %mv_8 = add i64 %mv_6, 24
+  %mv_9 = call i64 @taut_fn_s_rd(i64 %mv_8)
+  store i64 %mv_9, ptr %v_rmu_3
+  %mv_10 = load i64, ptr %v_rmu_3
+  call void @taut_os_mu_lock(i64 %mv_10)
+  %mv_11 = add i64 0, 0
+  %mv_12 = load i64, ptr %v_req_ptr_1
+  %mv_14 = add i64 %mv_12, 32
+  %mv_15 = call i64 @taut_fn_s_rd(i64 %mv_14)
+  store i64 %mv_15, ptr %v_d_2
+  %mv_16 = load i64, ptr %v_rmu_3
+  call void @taut_os_mu_unlock(i64 %mv_16)
+  %mv_17 = add i64 0, 0
+  %mv_18 = load i64, ptr %v_d_2
+  ret i64 %mv_18
 }
 
 define i64 @taut_sched_blocking_is_done(i64 %c_arg_0) nounwind {
@@ -1088,48 +1027,49 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_sched_blocking_take(i64 %arg_0) nounwind {
+define i64 @taut_fn_rt_sched_blocking_take(i64 %arg_0) nounwind {
 entry:
   %v_req_ptr_1 = alloca i64
   store i64 0, ptr %v_req_ptr_1
-  %ifres_2 = alloca i64
-  store i64 0, ptr %ifres_2
+  %v_res_2 = alloca i64
+  store i64 0, ptr %v_res_2
   %v_rmu_3 = alloca i64
   store i64 0, ptr %v_rmu_3
-  %v_res_4 = alloca i64
-  store i64 0, ptr %v_res_4
   store i64 %arg_0, ptr %v_req_ptr_1
-  %t1 = load i64, ptr %v_req_ptr_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
+  %mv_0 = load i64, ptr %v_req_ptr_1
+  %t1 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_2, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-endif_3:
-  %t5 = load i64, ptr %ifres_2
-  %t6 = load i64, ptr %v_req_ptr_1
-  %t7 = add i64 %t6, 24
-  %t8 = call i64 @taut_fn_s_rd(i64 %t7)
-  store i64 %t8, ptr %v_rmu_3
-  %t9 = load i64, ptr %v_rmu_3
-  call void @taut_os_mu_lock(i64 %t9)
-  %t10 = load i64, ptr %v_req_ptr_1
-  %t11 = add i64 %t10, 16
-  %t12 = call i64 @taut_fn_s_rd(i64 %t11)
-  store i64 %t12, ptr %v_res_4
-  %t13 = load i64, ptr %v_rmu_3
-  call void @taut_os_mu_unlock(i64 %t13)
-  %t14 = load i64, ptr %v_rmu_3
-  call void @taut_os_mu_free(i64 %t14)
-  %t15 = load i64, ptr %v_req_ptr_1
-  %t16 = inttoptr i64 %t15 to ptr
-  call void @free(ptr %t16)
-  %t17 = load i64, ptr %v_res_4
-  ret i64 %t17
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_6 = load i64, ptr %v_req_ptr_1
+  %mv_8 = add i64 %mv_6, 24
+  %mv_9 = call i64 @taut_fn_s_rd(i64 %mv_8)
+  store i64 %mv_9, ptr %v_rmu_3
+  %mv_10 = load i64, ptr %v_rmu_3
+  call void @taut_os_mu_lock(i64 %mv_10)
+  %mv_11 = add i64 0, 0
+  %mv_12 = load i64, ptr %v_req_ptr_1
+  %mv_14 = add i64 %mv_12, 16
+  %mv_15 = call i64 @taut_fn_s_rd(i64 %mv_14)
+  store i64 %mv_15, ptr %v_res_2
+  %mv_16 = load i64, ptr %v_rmu_3
+  call void @taut_os_mu_unlock(i64 %mv_16)
+  %mv_17 = add i64 0, 0
+  %mv_18 = load i64, ptr %v_rmu_3
+  call void @taut_os_mu_free(i64 %mv_18)
+  %mv_19 = add i64 0, 0
+  %mv_20 = load i64, ptr %v_req_ptr_1
+  %mv_21 = add i64 %mv_20, 0
+  %t3 = inttoptr i64 %mv_21 to ptr
+  call void @free(ptr %t3)
+  %mv_22 = add i64 0, 0
+  %mv_23 = load i64, ptr %v_res_2
+  ret i64 %mv_23
 }
 
 define i64 @taut_sched_blocking_take(i64 %c_arg_0) nounwind {
@@ -1138,80 +1078,68 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_sched_blocking_park_abi(i64 %arg_0, i64 %arg_1) nounwind {
+define i64 @taut_fn_rt_sched_blocking_park_abi(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_req_ptr_1 = alloca i64
   store i64 0, ptr %v_req_ptr_1
   %v_task_ptr_2 = alloca i64
   store i64 0, ptr %v_task_ptr_2
-  %ifres_3 = alloca i64
-  store i64 0, ptr %ifres_3
+  %v_already_done_3 = alloca i64
+  store i64 0, ptr %v_already_done_3
   %v_rmu_4 = alloca i64
   store i64 0, ptr %v_rmu_4
-  %v_already_done_5 = alloca i64
-  store i64 0, ptr %v_already_done_5
-  %ifres_6 = alloca i64
-  store i64 0, ptr %ifres_6
-  %ifres_7 = alloca i64
-  store i64 0, ptr %ifres_7
   store i64 %arg_0, ptr %v_req_ptr_1
   store i64 %arg_1, ptr %v_task_ptr_2
-  %t1 = load i64, ptr %v_req_ptr_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
-  %t5 = load i64, ptr %v_task_ptr_2
-  %t6 = call i64 @taut_fn_rt_sched_wake_async_task_abi(i64 %t5)
+  %mv_0 = load i64, ptr %v_req_ptr_1
+  %t1 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_2, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
+  %mv_3 = load i64, ptr %v_task_ptr_2
+  %mv_4 = call i64 @taut_fn_rt_sched_wake_async_task_abi(i64 %mv_3)
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_3
-  br label %endif_3
-endif_3:
-  %t7 = load i64, ptr %ifres_3
-  %t8 = load i64, ptr %v_req_ptr_1
-  %t9 = add i64 %t8, 24
-  %t10 = call i64 @taut_fn_s_rd(i64 %t9)
-  store i64 %t10, ptr %v_rmu_4
-  store i64 0, ptr %v_already_done_5
-  %t11 = load i64, ptr %v_rmu_4
-  call void @taut_os_mu_lock(i64 %t11)
-  %t12 = load i64, ptr %v_req_ptr_1
-  %t13 = add i64 %t12, 32
-  %t14 = call i64 @taut_fn_s_rd(i64 %t13)
-  %t15 = icmp ne i64 %t14, 0
-  %t16 = zext i1 %t15 to i64
-  %t17 = icmp ne i64 %t16, 0
-  br i1 %t17, label %then_4, label %else_5
-then_4:
-  store i64 1, ptr %v_already_done_5
-  store i64 0, ptr %ifres_6
-  br label %endif_6
-else_5:
-  %t18 = load i64, ptr %v_req_ptr_1
-  %t19 = add i64 %t18, 40
-  %t20 = load i64, ptr %v_task_ptr_2
-  %t21 = call i64 @taut_fn_s_wr(i64 %t19, i64 %t20)
-  store i64 0, ptr %ifres_6
-  br label %endif_6
-endif_6:
-  %t22 = load i64, ptr %ifres_6
-  %t23 = load i64, ptr %v_rmu_4
-  call void @taut_os_mu_unlock(i64 %t23)
-  %t24 = load i64, ptr %v_already_done_5
-  %t25 = icmp ne i64 %t24, 0
-  br i1 %t25, label %then_7, label %else_8
-then_7:
-  %t26 = load i64, ptr %v_task_ptr_2
-  %t27 = call i64 @taut_fn_rt_sched_wake_async_task_abi(i64 %t26)
-  store i64 0, ptr %ifres_7
-  br label %endif_9
-else_8:
-  store i64 0, ptr %ifres_7
-  br label %endif_9
-endif_9:
-  %t28 = load i64, ptr %ifres_7
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_7 = load i64, ptr %v_req_ptr_1
+  %mv_9 = add i64 %mv_7, 24
+  %mv_10 = call i64 @taut_fn_s_rd(i64 %mv_9)
+  store i64 %mv_10, ptr %v_rmu_4
+  store i64 0, ptr %v_already_done_3
+  %mv_12 = load i64, ptr %v_rmu_4
+  call void @taut_os_mu_lock(i64 %mv_12)
+  %mv_13 = add i64 0, 0
+  %mv_14 = load i64, ptr %v_req_ptr_1
+  %mv_16 = add i64 %mv_14, 32
+  %mv_17 = call i64 @taut_fn_s_rd(i64 %mv_16)
+  %t3 = icmp ne i64 %mv_17, 0
+  %mv_19 = zext i1 %t3 to i64
+  %t4 = icmp ne i64 %mv_19, 0
+  br i1 %t4, label %bb_4, label %bb_5
+bb_4:
+  store i64 1, ptr %v_already_done_3
+  br label %bb_6
+bb_5:
+  %mv_22 = load i64, ptr %v_req_ptr_1
+  %mv_24 = add i64 %mv_22, 40
+  %mv_25 = load i64, ptr %v_task_ptr_2
+  %mv_26 = call i64 @taut_fn_s_wr(i64 %mv_24, i64 %mv_25)
+  br label %bb_6
+bb_6:
+  %mv_28 = load i64, ptr %v_rmu_4
+  call void @taut_os_mu_unlock(i64 %mv_28)
+  %mv_29 = add i64 0, 0
+  %mv_30 = load i64, ptr %v_already_done_3
+  %t5 = icmp ne i64 %mv_30, 0
+  br i1 %t5, label %bb_7, label %bb_8
+bb_7:
+  %mv_31 = load i64, ptr %v_task_ptr_2
+  %mv_32 = call i64 @taut_fn_rt_sched_wake_async_task_abi(i64 %mv_31)
+  br label %bb_9
+bb_8:
+  br label %bb_9
+bb_9:
   ret i64 0
 }
 
@@ -1225,53 +1153,47 @@ define internal i64 @taut_fn_rt_blocking_closure_trampoline(i64 %arg_0) nounwind
 entry:
   %v_cl_1 = alloca i64
   store i64 0, ptr %v_cl_1
-  %ifres_2 = alloca i64
-  store i64 0, ptr %ifres_2
-  %v_fn_addr_3 = alloca i64
-  store i64 0, ptr %v_fn_addr_3
-  %ifres_4 = alloca i64
-  store i64 0, ptr %ifres_4
-  %v_res_5 = alloca i64
-  store i64 0, ptr %v_res_5
+  %v_fn_addr_2 = alloca i64
+  store i64 0, ptr %v_fn_addr_2
+  %v_res_3 = alloca i64
+  store i64 0, ptr %v_res_3
   store i64 %arg_0, ptr %v_cl_1
-  %t1 = load i64, ptr %v_cl_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
+  %mv_0 = load i64, ptr %v_cl_1
+  %t1 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_2, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-endif_3:
-  %t5 = load i64, ptr %ifres_2
-  %t6 = load i64, ptr %v_cl_1
-  %t7 = add i64 %t6, 40
-  %t8 = call i64 @taut_fn_s_rd(i64 %t7)
-  store i64 %t8, ptr %v_fn_addr_3
-  %t9 = load i64, ptr %v_fn_addr_3
-  %t10 = icmp ne i64 %t9, 0
-  %t11 = zext i1 %t10 to i64
-  %t12 = icmp ne i64 %t11, 0
-  br i1 %t12, label %then_4, label %else_5
-then_4:
-  %t13 = load i64, ptr %v_fn_addr_3
-  %t14 = load i64, ptr %v_cl_1
-  %t15 = inttoptr i64 %t13 to ptr
-  %t16 = call i64 %t15(i64 %t14)
-  store i64 %t16, ptr %ifres_4
-  br label %endif_6
-else_5:
-  store i64 0, ptr %ifres_4
-  br label %endif_6
-endif_6:
-  %t17 = load i64, ptr %ifres_4
-  store i64 %t17, ptr %v_res_5
-  %t18 = load i64, ptr %v_cl_1
-  call void @taut_rc_dec(i64 %t18)
-  %t19 = load i64, ptr %v_res_5
-  ret i64 %t19
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_6 = load i64, ptr %v_cl_1
+  %mv_8 = add i64 %mv_6, 40
+  %mv_9 = call i64 @taut_fn_s_rd(i64 %mv_8)
+  store i64 %mv_9, ptr %v_fn_addr_2
+  %mv_10 = load i64, ptr %v_fn_addr_2
+  %t3 = icmp ne i64 %mv_10, 0
+  %mv_12 = zext i1 %t3 to i64
+  %t4 = icmp ne i64 %mv_12, 0
+  br i1 %t4, label %bb_4, label %bb_5
+bb_4:
+  %mv_13 = load i64, ptr %v_fn_addr_2
+  %mv_14 = add i64 %mv_13, 0
+  %mv_15 = load i64, ptr %v_cl_1
+  %t5 = inttoptr i64 %mv_14 to ptr
+  %mv_16 = call i64 %t5(i64 %mv_15)
+  br label %bb_6
+bb_5:
+  br label %bb_6
+bb_6:
+  %mv_18 = phi i64 [ %mv_16, %bb_4 ], [ 0, %bb_5 ]
+  store i64 %mv_18, ptr %v_res_3
+  %mv_19 = load i64, ptr %v_cl_1
+  call void @taut_rc_dec(i64 %mv_19)
+  %mv_20 = add i64 0, 0
+  %mv_21 = load i64, ptr %v_res_3
+  ret i64 %mv_21
 }
 
 define internal i64 @__taut_ccb_rt_blocking_closure_trampoline(i64 %c_arg_0) nounwind {
@@ -1280,37 +1202,37 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_blocking_spawn_closure(i64 %arg_0) nounwind {
+define i64 @taut_fn_rt_blocking_spawn_closure(i64 %arg_0) nounwind {
 entry:
   %v_closure_ptr_1 = alloca i64
   store i64 0, ptr %v_closure_ptr_1
-  %ifres_2 = alloca i64
-  store i64 0, ptr %ifres_2
-  %v_tramp_3 = alloca i64
-  store i64 0, ptr %v_tramp_3
+  %v_tramp_2 = alloca i64
+  store i64 0, ptr %v_tramp_2
   store i64 %arg_0, ptr %v_closure_ptr_1
-  %t1 = load i64, ptr %v_closure_ptr_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
+  %mv_0 = load i64, ptr %v_closure_ptr_1
+  %t1 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_2, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-endif_3:
-  %t5 = load i64, ptr %ifres_2
-  %t6 = load i64, ptr %v_closure_ptr_1
-  call void @taut_rc_mark_shared(i64 %t6)
-  %t7 = load i64, ptr %v_closure_ptr_1
-  %t8 = call i64 @taut_rc_inc(i64 %t7)
-  %t9 = ptrtoint ptr @__taut_ccb_rt_blocking_closure_trampoline to i64
-  store i64 %t9, ptr %v_tramp_3
-  %t10 = load i64, ptr %v_tramp_3
-  %t11 = load i64, ptr %v_closure_ptr_1
-  %t12 = call i64 @taut_fn_rt_sched_submit_blocking(i64 %t10, i64 %t11)
-  ret i64 %t12
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_6 = load i64, ptr %v_closure_ptr_1
+  call void @taut_rc_mark_shared(i64 %mv_6)
+  %mv_7 = add i64 0, 0
+  %mv_8 = load i64, ptr %v_closure_ptr_1
+  %t3 = call i64 @taut_rc_inc(i64 %mv_8)
+  %mv_9 = add i64 %t3, 0
+  %mv_11 = ptrtoint ptr @.str.1 to i64
+  %mv_12 = ptrtoint ptr @__taut_ccb_rt_blocking_closure_trampoline to i64
+  %mv_13 = add i64 %mv_12, 0
+  store i64 %mv_13, ptr %v_tramp_2
+  %mv_14 = load i64, ptr %v_tramp_2
+  %mv_15 = load i64, ptr %v_closure_ptr_1
+  %mv_16 = call i64 @taut_fn_rt_sched_submit_blocking(i64 %mv_14, i64 %mv_15)
+  ret i64 %mv_16
 }
 
 define i64 @taut_blocking_spawn_closure(i64 %c_arg_0) nounwind {
@@ -1319,33 +1241,29 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_drop_mutex_handle(i64 %arg_0) nounwind {
+define i64 @taut_fn_rt_drop_mutex_handle(i64 %arg_0) nounwind {
 entry:
   %v_raw_1 = alloca i64
   store i64 0, ptr %v_raw_1
   %v_mu_2 = alloca i64
   store i64 0, ptr %v_mu_2
-  %ifres_3 = alloca i64
-  store i64 0, ptr %ifres_3
   store i64 %arg_0, ptr %v_raw_1
-  %t1 = load i64, ptr %v_raw_1
-  store i64 %t1, ptr %v_mu_2
-  %t2 = load i64, ptr %v_mu_2
-  %t3 = call i64 @taut_fn___m__OsMutexPtr__is_null(i64 %t2)
-  %t5 = icmp eq i64 %t3, 0
-  %t4 = zext i1 %t5 to i64
-  %t6 = icmp ne i64 %t4, 0
-  br i1 %t6, label %then_1, label %else_2
-then_1:
-  %t7 = load i64, ptr %v_mu_2
-  call void @taut_os_mu_free(i64 %t7)
-  store i64 0, ptr %ifres_3
-  br label %endif_3
-else_2:
-  store i64 0, ptr %ifres_3
-  br label %endif_3
-endif_3:
-  %t8 = load i64, ptr %ifres_3
+  %mv_0 = load i64, ptr %v_raw_1
+  store i64 %mv_0, ptr %v_mu_2
+  %mv_1 = load i64, ptr %v_mu_2
+  %mv_2 = call i64 @taut_fn___m__OsMutexPtr__is_null(i64 %mv_1)
+  %t1 = icmp eq i64 %mv_2, 0
+  %mv_3 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_3, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
+  %mv_4 = load i64, ptr %v_mu_2
+  call void @taut_os_mu_free(i64 %mv_4)
+  %mv_5 = add i64 0, 0
+  br label %bb_3
+bb_2:
+  br label %bb_3
+bb_3:
   ret i64 0
 }
 
@@ -1355,7 +1273,7 @@ entry:
   ret void
 }
 
-define internal i64 @taut_fn_rt_mutex_new(i64 %arg_0, i64 %arg_1) nounwind {
+define i64 @taut_fn_rt_mutex_new(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_init_val_1 = alloca i64
   store i64 0, ptr %v_init_val_1
@@ -1365,87 +1283,73 @@ entry:
   store i64 0, ptr %v_mu_3
   %v_obj_4 = alloca i64
   store i64 0, ptr %v_obj_4
-  %ifres_5 = alloca i64
-  store i64 0, ptr %ifres_5
-  %ifres_6 = alloca i64
-  store i64 0, ptr %ifres_6
-  %ifres_7 = alloca i64
-  store i64 0, ptr %ifres_7
-  %ifres_8 = alloca i64
-  store i64 0, ptr %ifres_8
   store i64 %arg_0, ptr %v_init_val_1
   store i64 %arg_1, ptr %v_elem_is_rc_2
   %t1 = call i64 @taut_os_mu_alloc()
-  store i64 %t1, ptr %v_mu_3
+  %mv_0 = add i64 %t1, 0
+  store i64 %mv_0, ptr %v_mu_3
   %t2 = call i64 @taut_rc_alloc_raw_abi(i64 14, i64 2, i64 2)
-  store i64 %t2, ptr %v_obj_4
-  %t3 = load i64, ptr %v_obj_4
-  %t4 = call i64 @taut_fn___m__SyncObjPtr__is_null(i64 %t3)
-  %t5 = icmp ne i64 %t4, 0
-  br i1 %t5, label %then_1, label %else_2
-then_1:
-  %t6 = load i64, ptr %v_mu_3
-  %t7 = call i64 @taut_fn___m__OsMutexPtr__is_null(i64 %t6)
-  %t9 = icmp eq i64 %t7, 0
-  %t8 = zext i1 %t9 to i64
-  %t10 = icmp ne i64 %t8, 0
-  br i1 %t10, label %then_4, label %else_5
-then_4:
-  %t11 = load i64, ptr %v_mu_3
-  call void @taut_os_mu_free(i64 %t11)
-  store i64 0, ptr %ifres_6
-  br label %endif_6
-else_5:
-  store i64 0, ptr %ifres_6
-  br label %endif_6
-endif_6:
-  %t12 = load i64, ptr %ifres_6
+  %mv_4 = add i64 %t2, 0
+  store i64 %mv_4, ptr %v_obj_4
+  %mv_5 = load i64, ptr %v_obj_4
+  %mv_6 = call i64 @taut_fn___m__SyncObjPtr__is_null(i64 %mv_5)
+  %t3 = icmp ne i64 %mv_6, 0
+  br i1 %t3, label %bb_1, label %bb_2
+bb_1:
+  %mv_7 = load i64, ptr %v_mu_3
+  %mv_8 = call i64 @taut_fn___m__OsMutexPtr__is_null(i64 %mv_7)
+  %t4 = icmp eq i64 %mv_8, 0
+  %mv_9 = zext i1 %t4 to i64
+  %t5 = icmp ne i64 %mv_9, 0
+  br i1 %t5, label %bb_4, label %bb_5
+bb_2:
+  br label %bb_3
+bb_4:
+  %mv_10 = load i64, ptr %v_mu_3
+  call void @taut_os_mu_free(i64 %mv_10)
+  %mv_11 = add i64 0, 0
+  br label %bb_6
+bb_5:
+  br label %bb_6
+bb_3:
+  %mv_17 = load i64, ptr %v_elem_is_rc_2
+  %t6 = icmp ne i64 %mv_17, 0
+  %mv_19 = zext i1 %t6 to i64
+  %t7 = icmp ne i64 %mv_19, 0
+  br i1 %t7, label %bb_7, label %bb_8
+bb_6:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_5
-  br label %endif_3
-endif_3:
-  %t13 = load i64, ptr %ifres_5
-  %t14 = load i64, ptr %v_elem_is_rc_2
-  %t15 = icmp ne i64 %t14, 0
-  %t16 = zext i1 %t15 to i64
-  %t17 = icmp ne i64 %t16, 0
-  br i1 %t17, label %then_7, label %else_8
-then_7:
-  %t18 = load i64, ptr %v_obj_4
-  %t19 = call i64 @taut_fn___m__SyncObjPtr__write_mask(i64 %t18, i64 2)
-  %t20 = load i64, ptr %v_init_val_1
-  %t21 = icmp ne i64 %t20, 0
-  %t22 = zext i1 %t21 to i64
-  %t23 = icmp ne i64 %t22, 0
-  br i1 %t23, label %then_10, label %else_11
-then_10:
-  %t24 = load i64, ptr %v_init_val_1
-  call void @taut_rc_make_shared(i64 %t24)
-  %t25 = load i64, ptr %v_init_val_1
-  %t26 = call i64 @taut_rc_inc(i64 %t25)
-  store i64 0, ptr %ifres_8
-  br label %endif_12
-else_11:
-  store i64 0, ptr %ifres_8
-  br label %endif_12
-endif_12:
-  %t27 = load i64, ptr %ifres_8
-  store i64 0, ptr %ifres_7
-  br label %endif_9
-else_8:
-  store i64 0, ptr %ifres_7
-  br label %endif_9
-endif_9:
-  %t28 = load i64, ptr %ifres_7
-  %t29 = load i64, ptr %v_obj_4
-  %t30 = load i64, ptr %v_mu_3
-  %t31 = call i64 @taut_fn___m__SyncObjPtr__write_slot(i64 %t29, i64 0, i64 %t30)
-  %t32 = load i64, ptr %v_obj_4
-  %t33 = load i64, ptr %v_init_val_1
-  %t34 = call i64 @taut_fn___m__SyncObjPtr__write_slot(i64 %t32, i64 1, i64 %t33)
-  %t35 = load i64, ptr %v_obj_4
-  ret i64 %t35
+bb_7:
+  %mv_20 = load i64, ptr %v_obj_4
+  %mv_22 = call i64 @taut_fn___m__SyncObjPtr__write_mask(i64 %mv_20, i64 2)
+  %mv_23 = load i64, ptr %v_init_val_1
+  %t8 = icmp ne i64 %mv_23, 0
+  %mv_25 = zext i1 %t8 to i64
+  %t9 = icmp ne i64 %mv_25, 0
+  br i1 %t9, label %bb_10, label %bb_11
+bb_8:
+  br label %bb_9
+bb_10:
+  %mv_26 = load i64, ptr %v_init_val_1
+  call void @taut_rc_make_shared(i64 %mv_26)
+  %mv_27 = add i64 0, 0
+  %mv_28 = load i64, ptr %v_init_val_1
+  %t10 = call i64 @taut_rc_inc(i64 %mv_28)
+  %mv_29 = add i64 %t10, 0
+  br label %bb_12
+bb_11:
+  br label %bb_12
+bb_9:
+  %mv_35 = load i64, ptr %v_obj_4
+  %mv_37 = load i64, ptr %v_mu_3
+  %mv_38 = call i64 @taut_fn___m__SyncObjPtr__write_slot(i64 %mv_35, i64 0, i64 %mv_37)
+  %mv_39 = load i64, ptr %v_obj_4
+  %mv_41 = load i64, ptr %v_init_val_1
+  %mv_42 = call i64 @taut_fn___m__SyncObjPtr__write_slot(i64 %mv_39, i64 1, i64 %mv_41)
+  %mv_43 = load i64, ptr %v_obj_4
+  ret i64 %mv_43
+bb_12:
+  br label %bb_9
 }
 
 define i64 @taut_mutex_new(i64 %c_arg_0, i64 %c_arg_1) nounwind {
@@ -1454,57 +1358,49 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_mutex_lock(i64 %arg_0) nounwind {
+define i64 @taut_fn_rt_mutex_lock(i64 %arg_0) nounwind {
 entry:
   %v_m_1 = alloca i64
   store i64 0, ptr %v_m_1
-  %v_obj_2 = alloca i64
-  store i64 0, ptr %v_obj_2
-  %ifres_3 = alloca i64
-  store i64 0, ptr %ifres_3
-  %v_mu_4 = alloca i64
-  store i64 0, ptr %v_mu_4
-  %ifres_5 = alloca i64
-  store i64 0, ptr %ifres_5
+  %v_mu_2 = alloca i64
+  store i64 0, ptr %v_mu_2
+  %v_obj_3 = alloca i64
+  store i64 0, ptr %v_obj_3
   store i64 %arg_0, ptr %v_m_1
-  %t1 = load i64, ptr %v_m_1
-  store i64 %t1, ptr %v_obj_2
-  %t2 = load i64, ptr %v_obj_2
-  %t3 = call i64 @taut_fn___m__SyncObjPtr__is_null(i64 %t2)
-  %t5 = icmp eq i64 %t3, 0
-  %t4 = zext i1 %t5 to i64
-  %t6 = icmp ne i64 %t4, 0
-  br i1 %t6, label %then_1, label %else_2
-then_1:
-  %t7 = load i64, ptr %v_obj_2
-  %t8 = call i64 @taut_fn___m__SyncObjPtr__read_os_mu(i64 %t7)
-  store i64 %t8, ptr %v_mu_4
-  %t9 = load i64, ptr %v_mu_4
-  %t10 = call i64 @taut_os_mu_trylock(i64 %t9)
-  %t11 = icmp eq i64 %t10, 0
-  %t12 = zext i1 %t11 to i64
-  %t13 = icmp ne i64 %t12, 0
-  br i1 %t13, label %then_4, label %else_5
-then_4:
-  %t14 = call i64 @taut_fn_rt_sched_enter_blocking()
-  %t15 = load i64, ptr %v_mu_4
-  call void @taut_os_mu_lock(i64 %t15)
-  %t16 = call i64 @taut_fn_rt_sched_exit_blocking()
-  store i64 0, ptr %ifres_5
-  br label %endif_6
-else_5:
-  store i64 0, ptr %ifres_5
-  br label %endif_6
-endif_6:
-  %t17 = load i64, ptr %ifres_5
-  store i64 0, ptr %ifres_3
-  br label %endif_3
-else_2:
-  store i64 0, ptr %ifres_3
-  br label %endif_3
-endif_3:
-  %t18 = load i64, ptr %ifres_3
+  %mv_0 = load i64, ptr %v_m_1
+  store i64 %mv_0, ptr %v_obj_3
+  %mv_1 = load i64, ptr %v_obj_3
+  %mv_2 = call i64 @taut_fn___m__SyncObjPtr__is_null(i64 %mv_1)
+  %t1 = icmp eq i64 %mv_2, 0
+  %mv_3 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_3, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
+  %mv_4 = load i64, ptr %v_obj_3
+  %mv_5 = call i64 @taut_fn___m__SyncObjPtr__read_os_mu(i64 %mv_4)
+  store i64 %mv_5, ptr %v_mu_2
+  %mv_6 = load i64, ptr %v_mu_2
+  %t3 = call i64 @taut_os_mu_trylock(i64 %mv_6)
+  %mv_7 = add i64 %t3, 0
+  %t4 = icmp eq i64 %mv_7, 0
+  %mv_9 = zext i1 %t4 to i64
+  %t5 = icmp ne i64 %mv_9, 0
+  br i1 %t5, label %bb_4, label %bb_5
+bb_2:
+  br label %bb_3
+bb_4:
+  %mv_10 = call i64 @taut_fn_rt_sched_enter_blocking()
+  %mv_11 = load i64, ptr %v_mu_2
+  call void @taut_os_mu_lock(i64 %mv_11)
+  %mv_12 = add i64 0, 0
+  %mv_13 = call i64 @taut_fn_rt_sched_exit_blocking()
+  br label %bb_6
+bb_5:
+  br label %bb_6
+bb_3:
   ret i64 0
+bb_6:
+  br label %bb_3
 }
 
 define i64 @taut_mutex_lock(i64 %c_arg_0) nounwind {
@@ -1513,38 +1409,34 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_mutex_unlock(i64 %arg_0) nounwind {
+define i64 @taut_fn_rt_mutex_unlock(i64 %arg_0) nounwind {
 entry:
   %v_m_1 = alloca i64
   store i64 0, ptr %v_m_1
-  %v_obj_2 = alloca i64
-  store i64 0, ptr %v_obj_2
-  %ifres_3 = alloca i64
-  store i64 0, ptr %ifres_3
-  %v_mu_4 = alloca i64
-  store i64 0, ptr %v_mu_4
+  %v_mu_2 = alloca i64
+  store i64 0, ptr %v_mu_2
+  %v_obj_3 = alloca i64
+  store i64 0, ptr %v_obj_3
   store i64 %arg_0, ptr %v_m_1
-  %t1 = load i64, ptr %v_m_1
-  store i64 %t1, ptr %v_obj_2
-  %t2 = load i64, ptr %v_obj_2
-  %t3 = call i64 @taut_fn___m__SyncObjPtr__is_null(i64 %t2)
-  %t5 = icmp eq i64 %t3, 0
-  %t4 = zext i1 %t5 to i64
-  %t6 = icmp ne i64 %t4, 0
-  br i1 %t6, label %then_1, label %else_2
-then_1:
-  %t7 = load i64, ptr %v_obj_2
-  %t8 = call i64 @taut_fn___m__SyncObjPtr__read_os_mu(i64 %t7)
-  store i64 %t8, ptr %v_mu_4
-  %t9 = load i64, ptr %v_mu_4
-  call void @taut_os_mu_unlock(i64 %t9)
-  store i64 0, ptr %ifres_3
-  br label %endif_3
-else_2:
-  store i64 0, ptr %ifres_3
-  br label %endif_3
-endif_3:
-  %t10 = load i64, ptr %ifres_3
+  %mv_0 = load i64, ptr %v_m_1
+  store i64 %mv_0, ptr %v_obj_3
+  %mv_1 = load i64, ptr %v_obj_3
+  %mv_2 = call i64 @taut_fn___m__SyncObjPtr__is_null(i64 %mv_1)
+  %t1 = icmp eq i64 %mv_2, 0
+  %mv_3 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_3, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
+  %mv_4 = load i64, ptr %v_obj_3
+  %mv_5 = call i64 @taut_fn___m__SyncObjPtr__read_os_mu(i64 %mv_4)
+  store i64 %mv_5, ptr %v_mu_2
+  %mv_6 = load i64, ptr %v_mu_2
+  call void @taut_os_mu_unlock(i64 %mv_6)
+  %mv_7 = add i64 0, 0
+  br label %bb_3
+bb_2:
+  br label %bb_3
+bb_3:
   ret i64 0
 }
 
@@ -1554,73 +1446,59 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_mutex_get(i64 %arg_0) nounwind {
+define i64 @taut_fn_rt_mutex_get(i64 %arg_0) nounwind {
 entry:
   %v_m_1 = alloca i64
   store i64 0, ptr %v_m_1
-  %v_obj_2 = alloca i64
-  store i64 0, ptr %v_obj_2
-  %ifres_3 = alloca i64
-  store i64 0, ptr %ifres_3
+  %v_mask_2 = alloca i64
+  store i64 0, ptr %v_mask_2
+  %v_obj_3 = alloca i64
+  store i64 0, ptr %v_obj_3
   %v_v_4 = alloca i64
   store i64 0, ptr %v_v_4
-  %v_mask_5 = alloca i64
-  store i64 0, ptr %v_mask_5
-  %and_6 = alloca i64
-  store i64 0, ptr %and_6
-  %ifres_7 = alloca i64
-  store i64 0, ptr %ifres_7
   store i64 %arg_0, ptr %v_m_1
-  %t1 = load i64, ptr %v_m_1
-  store i64 %t1, ptr %v_obj_2
-  %t2 = load i64, ptr %v_obj_2
-  %t3 = call i64 @taut_fn___m__SyncObjPtr__is_null(i64 %t2)
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
+  %mv_0 = load i64, ptr %v_m_1
+  store i64 %mv_0, ptr %v_obj_3
+  %mv_1 = load i64, ptr %v_obj_3
+  %mv_2 = call i64 @taut_fn___m__SyncObjPtr__is_null(i64 %mv_1)
+  %t1 = icmp ne i64 %mv_2, 0
+  br i1 %t1, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_3
-  br label %endif_3
-endif_3:
-  %t5 = load i64, ptr %ifres_3
-  %t6 = load i64, ptr %v_obj_2
-  %t7 = call i64 @taut_fn___m__SyncObjPtr__read_slot(i64 %t6, i64 1)
-  store i64 %t7, ptr %v_v_4
-  %t8 = load i64, ptr %v_obj_2
-  %t9 = call i64 @taut_fn___m__SyncObjPtr__read_mask(i64 %t8)
-  store i64 %t9, ptr %v_mask_5
-  %t10 = load i64, ptr %v_mask_5
-  %t11 = and i64 %t10, 2
-  %t12 = icmp ne i64 %t11, 0
-  %t13 = zext i1 %t12 to i64
-  store i64 0, ptr %and_6
-  %t14 = icmp ne i64 %t13, 0
-  br i1 %t14, label %and_rhs_4, label %and_end_5
-and_rhs_4:
-  %t15 = load i64, ptr %v_v_4
-  %t16 = icmp ne i64 %t15, 0
-  %t17 = zext i1 %t16 to i64
-  %t18 = icmp ne i64 %t17, 0
-  %t19 = zext i1 %t18 to i64
-  store i64 %t19, ptr %and_6
-  br label %and_end_5
-and_end_5:
-  %t20 = load i64, ptr %and_6
-  %t21 = icmp ne i64 %t20, 0
-  br i1 %t21, label %then_6, label %else_7
-then_6:
-  %t22 = load i64, ptr %v_v_4
-  %t23 = call i64 @taut_rc_inc(i64 %t22)
-  store i64 0, ptr %ifres_7
-  br label %endif_8
-else_7:
-  store i64 0, ptr %ifres_7
-  br label %endif_8
-endif_8:
-  %t24 = load i64, ptr %ifres_7
-  %t25 = load i64, ptr %v_v_4
-  ret i64 %t25
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_6 = load i64, ptr %v_obj_3
+  %mv_8 = call i64 @taut_fn___m__SyncObjPtr__read_slot(i64 %mv_6, i64 1)
+  store i64 %mv_8, ptr %v_v_4
+  %mv_9 = load i64, ptr %v_obj_3
+  %mv_10 = call i64 @taut_fn___m__SyncObjPtr__read_mask(i64 %mv_9)
+  store i64 %mv_10, ptr %v_mask_2
+  %mv_11 = load i64, ptr %v_mask_2
+  %mv_13 = and i64 %mv_11, 2
+  %t2 = icmp ne i64 %mv_13, 0
+  %mv_15 = zext i1 %t2 to i64
+  %t3 = icmp ne i64 %mv_15, 0
+  br i1 %t3, label %bb_4, label %bb_5
+bb_4:
+  %mv_18 = load i64, ptr %v_v_4
+  %t4 = icmp ne i64 %mv_18, 0
+  %mv_20 = zext i1 %t4 to i64
+  br label %bb_5
+bb_5:
+  %mv_16 = phi i64 [ 0, %bb_3 ], [ %mv_20, %bb_4 ]
+  %t5 = icmp ne i64 %mv_16, 0
+  br i1 %t5, label %bb_6, label %bb_7
+bb_6:
+  %mv_21 = load i64, ptr %v_v_4
+  %t6 = call i64 @taut_rc_inc(i64 %mv_21)
+  %mv_22 = add i64 %t6, 0
+  br label %bb_8
+bb_7:
+  br label %bb_8
+bb_8:
+  %mv_26 = load i64, ptr %v_v_4
+  ret i64 %mv_26
 }
 
 define i64 @taut_mutex_get(i64 %c_arg_0) nounwind {
@@ -1629,109 +1507,86 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_mutex_set(i64 %arg_0, i64 %arg_1) nounwind {
+define i64 @taut_fn_rt_mutex_set(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_m_1 = alloca i64
   store i64 0, ptr %v_m_1
   %v_val_2 = alloca i64
   store i64 0, ptr %v_val_2
-  %v_obj_3 = alloca i64
-  store i64 0, ptr %v_obj_3
-  %ifres_4 = alloca i64
-  store i64 0, ptr %ifres_4
-  %v_is_rc_5 = alloca i64
-  store i64 0, ptr %v_is_rc_5
-  %v_old_6 = alloca i64
-  store i64 0, ptr %v_old_6
-  %and_7 = alloca i64
-  store i64 0, ptr %and_7
-  %ifres_8 = alloca i64
-  store i64 0, ptr %ifres_8
-  %and_9 = alloca i64
-  store i64 0, ptr %and_9
-  %ifres_10 = alloca i64
-  store i64 0, ptr %ifres_10
+  %v_is_rc_3 = alloca i64
+  store i64 0, ptr %v_is_rc_3
+  %v_obj_4 = alloca i64
+  store i64 0, ptr %v_obj_4
+  %v_old_5 = alloca i64
+  store i64 0, ptr %v_old_5
   store i64 %arg_0, ptr %v_m_1
   store i64 %arg_1, ptr %v_val_2
-  %t1 = load i64, ptr %v_m_1
-  store i64 %t1, ptr %v_obj_3
-  %t2 = load i64, ptr %v_obj_3
-  %t3 = call i64 @taut_fn___m__SyncObjPtr__is_null(i64 %t2)
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
+  %mv_0 = load i64, ptr %v_m_1
+  store i64 %mv_0, ptr %v_obj_4
+  %mv_1 = load i64, ptr %v_obj_4
+  %mv_2 = call i64 @taut_fn___m__SyncObjPtr__is_null(i64 %mv_1)
+  %t1 = icmp ne i64 %mv_2, 0
+  br i1 %t1, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_4
-  br label %endif_3
-endif_3:
-  %t5 = load i64, ptr %ifres_4
-  %t6 = load i64, ptr %v_obj_3
-  %t7 = call i64 @taut_fn___m__SyncObjPtr__read_mask(i64 %t6)
-  %t8 = and i64 %t7, 2
-  %t9 = icmp ne i64 %t8, 0
-  %t10 = zext i1 %t9 to i64
-  store i64 %t10, ptr %v_is_rc_5
-  %t11 = load i64, ptr %v_obj_3
-  %t12 = call i64 @taut_fn___m__SyncObjPtr__read_slot(i64 %t11, i64 1)
-  store i64 %t12, ptr %v_old_6
-  %t13 = load i64, ptr %v_is_rc_5
-  store i64 0, ptr %and_7
-  %t14 = icmp ne i64 %t13, 0
-  br i1 %t14, label %and_rhs_4, label %and_end_5
-and_rhs_4:
-  %t15 = load i64, ptr %v_val_2
-  %t16 = icmp ne i64 %t15, 0
-  %t17 = zext i1 %t16 to i64
-  %t18 = icmp ne i64 %t17, 0
-  %t19 = zext i1 %t18 to i64
-  store i64 %t19, ptr %and_7
-  br label %and_end_5
-and_end_5:
-  %t20 = load i64, ptr %and_7
-  %t21 = icmp ne i64 %t20, 0
-  br i1 %t21, label %then_6, label %else_7
-then_6:
-  %t22 = load i64, ptr %v_val_2
-  call void @taut_rc_make_shared(i64 %t22)
-  %t23 = load i64, ptr %v_val_2
-  %t24 = call i64 @taut_rc_inc(i64 %t23)
-  store i64 0, ptr %ifres_8
-  br label %endif_8
-else_7:
-  store i64 0, ptr %ifres_8
-  br label %endif_8
-endif_8:
-  %t25 = load i64, ptr %ifres_8
-  %t26 = load i64, ptr %v_obj_3
-  %t27 = load i64, ptr %v_val_2
-  %t28 = call i64 @taut_fn___m__SyncObjPtr__write_slot(i64 %t26, i64 1, i64 %t27)
-  %t29 = load i64, ptr %v_is_rc_5
-  store i64 0, ptr %and_9
-  %t30 = icmp ne i64 %t29, 0
-  br i1 %t30, label %and_rhs_9, label %and_end_10
-and_rhs_9:
-  %t31 = load i64, ptr %v_old_6
-  %t32 = icmp ne i64 %t31, 0
-  %t33 = zext i1 %t32 to i64
-  %t34 = icmp ne i64 %t33, 0
-  %t35 = zext i1 %t34 to i64
-  store i64 %t35, ptr %and_9
-  br label %and_end_10
-and_end_10:
-  %t36 = load i64, ptr %and_9
-  %t37 = icmp ne i64 %t36, 0
-  br i1 %t37, label %then_11, label %else_12
-then_11:
-  %t38 = load i64, ptr %v_old_6
-  call void @taut_rc_dec(i64 %t38)
-  store i64 0, ptr %ifres_10
-  br label %endif_13
-else_12:
-  store i64 0, ptr %ifres_10
-  br label %endif_13
-endif_13:
-  %t39 = load i64, ptr %ifres_10
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_6 = load i64, ptr %v_obj_4
+  %mv_7 = call i64 @taut_fn___m__SyncObjPtr__read_mask(i64 %mv_6)
+  %mv_9 = and i64 %mv_7, 2
+  %t2 = icmp ne i64 %mv_9, 0
+  %mv_11 = zext i1 %t2 to i64
+  store i64 %mv_11, ptr %v_is_rc_3
+  %mv_12 = load i64, ptr %v_obj_4
+  %mv_14 = call i64 @taut_fn___m__SyncObjPtr__read_slot(i64 %mv_12, i64 1)
+  store i64 %mv_14, ptr %v_old_5
+  %mv_15 = load i64, ptr %v_is_rc_3
+  %t3 = icmp ne i64 %mv_15, 0
+  br i1 %t3, label %bb_4, label %bb_5
+bb_4:
+  %mv_18 = load i64, ptr %v_val_2
+  %t4 = icmp ne i64 %mv_18, 0
+  %mv_20 = zext i1 %t4 to i64
+  br label %bb_5
+bb_5:
+  %mv_16 = phi i64 [ 0, %bb_3 ], [ %mv_20, %bb_4 ]
+  %t5 = icmp ne i64 %mv_16, 0
+  br i1 %t5, label %bb_6, label %bb_7
+bb_6:
+  %mv_21 = load i64, ptr %v_val_2
+  call void @taut_rc_make_shared(i64 %mv_21)
+  %mv_22 = add i64 0, 0
+  %mv_23 = load i64, ptr %v_val_2
+  %t6 = call i64 @taut_rc_inc(i64 %mv_23)
+  %mv_24 = add i64 %t6, 0
+  br label %bb_8
+bb_7:
+  br label %bb_8
+bb_8:
+  %mv_28 = load i64, ptr %v_obj_4
+  %mv_30 = load i64, ptr %v_val_2
+  %mv_31 = call i64 @taut_fn___m__SyncObjPtr__write_slot(i64 %mv_28, i64 1, i64 %mv_30)
+  %mv_32 = load i64, ptr %v_is_rc_3
+  %t7 = icmp ne i64 %mv_32, 0
+  br i1 %t7, label %bb_9, label %bb_10
+bb_9:
+  %mv_35 = load i64, ptr %v_old_5
+  %t8 = icmp ne i64 %mv_35, 0
+  %mv_37 = zext i1 %t8 to i64
+  br label %bb_10
+bb_10:
+  %mv_33 = phi i64 [ 0, %bb_8 ], [ %mv_37, %bb_9 ]
+  %t9 = icmp ne i64 %mv_33, 0
+  br i1 %t9, label %bb_11, label %bb_12
+bb_11:
+  %mv_38 = load i64, ptr %v_old_5
+  call void @taut_rc_dec(i64 %mv_38)
+  %mv_39 = add i64 0, 0
+  br label %bb_13
+bb_12:
+  br label %bb_13
+bb_13:
   ret i64 0
 }
 
@@ -1745,53 +1600,56 @@ define internal i64 @taut_fn_rt_chan_notify_waiters_locked(i64 %arg_0) nounwind 
 entry:
   %v_ch_1 = alloca i64
   store i64 0, ptr %v_ch_1
-  %v_w_2 = alloca i64
-  store i64 0, ptr %v_w_2
-  %v_wmu_3 = alloca i64
-  store i64 0, ptr %v_wmu_3
+  %v_sig_p_2 = alloca i64
+  store i64 0, ptr %v_sig_p_2
+  %v_w_3 = alloca i64
+  store i64 0, ptr %v_w_3
   %v_wcv_4 = alloca i64
   store i64 0, ptr %v_wcv_4
-  %v_sig_p_5 = alloca i64
-  store i64 0, ptr %v_sig_p_5
+  %v_wmu_5 = alloca i64
+  store i64 0, ptr %v_wmu_5
   store i64 %arg_0, ptr %v_ch_1
-  %t1 = load i64, ptr %v_ch_1
-  %t2 = add i64 %t1, 40
-  %t3 = call i64 @taut_fn_s_rd(i64 %t2)
-  store i64 %t3, ptr %v_w_2
-  br label %whdr_1
-whdr_1:
-  %t4 = load i64, ptr %v_w_2
-  %t5 = icmp ne i64 %t4, 0
-  %t6 = zext i1 %t5 to i64
-  %t7 = icmp ne i64 %t6, 0
-  br i1 %t7, label %wbody_2, label %wexit_3
-wbody_2:
-  %t8 = load i64, ptr %v_w_2
-  %t9 = add nsw i64 %t8, 0
-  %t10 = call i64 @taut_fn_s_rd(i64 %t9)
-  store i64 %t10, ptr %v_wmu_3
-  %t11 = load i64, ptr %v_w_2
-  %t12 = add i64 %t11, 8
-  %t13 = call i64 @taut_fn_s_rd(i64 %t12)
-  store i64 %t13, ptr %v_wcv_4
-  %t14 = load i64, ptr %v_w_2
-  %t15 = add i64 %t14, 16
-  %t16 = call i64 @taut_fn_s_rd(i64 %t15)
-  store i64 %t16, ptr %v_sig_p_5
-  %t17 = load i64, ptr %v_wmu_3
-  call void @taut_os_mu_lock(i64 %t17)
-  %t18 = load i64, ptr %v_sig_p_5
-  %t19 = call i64 @taut_fn_s_wr(i64 %t18, i64 1)
-  %t20 = load i64, ptr %v_wcv_4
-  call void @taut_os_cv_signal(i64 %t20)
-  %t21 = load i64, ptr %v_wmu_3
-  call void @taut_os_mu_unlock(i64 %t21)
-  %t22 = load i64, ptr %v_w_2
-  %t23 = add i64 %t22, 24
-  %t24 = call i64 @taut_fn_s_rd(i64 %t23)
-  store i64 %t24, ptr %v_w_2
-  br label %whdr_1
-wexit_3:
+  %mv_0 = load i64, ptr %v_ch_1
+  %mv_2 = add i64 %mv_0, 40
+  %mv_3 = call i64 @taut_fn_s_rd(i64 %mv_2)
+  store i64 %mv_3, ptr %v_w_3
+  br label %bb_1
+bb_1:
+  %mv_4 = load i64, ptr %v_w_3
+  %t1 = icmp ne i64 %mv_4, 0
+  %mv_6 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_6, 0
+  br i1 %t2, label %bb_2, label %bb_3
+bb_2:
+  %mv_7 = load i64, ptr %v_w_3
+  %mv_9 = add nsw i64 %mv_7, 0
+  %mv_10 = call i64 @taut_fn_s_rd(i64 %mv_9)
+  store i64 %mv_10, ptr %v_wmu_5
+  %mv_11 = load i64, ptr %v_w_3
+  %mv_13 = add i64 %mv_11, 8
+  %mv_14 = call i64 @taut_fn_s_rd(i64 %mv_13)
+  store i64 %mv_14, ptr %v_wcv_4
+  %mv_15 = load i64, ptr %v_w_3
+  %mv_17 = add i64 %mv_15, 16
+  %mv_18 = call i64 @taut_fn_s_rd(i64 %mv_17)
+  store i64 %mv_18, ptr %v_sig_p_2
+  %mv_19 = load i64, ptr %v_wmu_5
+  call void @taut_os_mu_lock(i64 %mv_19)
+  %mv_20 = add i64 0, 0
+  %mv_21 = load i64, ptr %v_sig_p_2
+  %mv_23 = call i64 @taut_fn_s_wr(i64 %mv_21, i64 1)
+  %mv_24 = load i64, ptr %v_wcv_4
+  call void @taut_os_cv_signal(i64 %mv_24)
+  %mv_25 = add i64 0, 0
+  %mv_26 = load i64, ptr %v_wmu_5
+  call void @taut_os_mu_unlock(i64 %mv_26)
+  %mv_27 = add i64 0, 0
+  %mv_28 = load i64, ptr %v_w_3
+  %mv_30 = add i64 %mv_28, 24
+  %mv_31 = call i64 @taut_fn_s_rd(i64 %mv_30)
+  store i64 %mv_31, ptr %v_w_3
+  br label %bb_1
+bb_3:
   ret i64 0
 }
 
@@ -1805,24 +1663,26 @@ entry:
   store i64 0, ptr %v_mu_3
   store i64 %arg_0, ptr %v_ch_1
   store i64 %arg_1, ptr %v_w_2
-  %t1 = load i64, ptr %v_ch_1
-  %t2 = add nsw i64 %t1, 0
-  %t3 = call i64 @taut_fn_s_rd(i64 %t2)
-  store i64 %t3, ptr %v_mu_3
-  %t4 = load i64, ptr %v_mu_3
-  call void @taut_os_mu_lock(i64 %t4)
-  %t5 = load i64, ptr %v_w_2
-  %t6 = add i64 %t5, 24
-  %t7 = load i64, ptr %v_ch_1
-  %t8 = add i64 %t7, 40
-  %t9 = call i64 @taut_fn_s_rd(i64 %t8)
-  %t10 = call i64 @taut_fn_s_wr(i64 %t6, i64 %t9)
-  %t11 = load i64, ptr %v_ch_1
-  %t12 = add i64 %t11, 40
-  %t13 = load i64, ptr %v_w_2
-  %t14 = call i64 @taut_fn_s_wr(i64 %t12, i64 %t13)
-  %t15 = load i64, ptr %v_mu_3
-  call void @taut_os_mu_unlock(i64 %t15)
+  %mv_0 = load i64, ptr %v_ch_1
+  %mv_2 = add nsw i64 %mv_0, 0
+  %mv_3 = call i64 @taut_fn_s_rd(i64 %mv_2)
+  store i64 %mv_3, ptr %v_mu_3
+  %mv_4 = load i64, ptr %v_mu_3
+  call void @taut_os_mu_lock(i64 %mv_4)
+  %mv_5 = add i64 0, 0
+  %mv_6 = load i64, ptr %v_w_2
+  %mv_8 = add i64 %mv_6, 24
+  %mv_9 = load i64, ptr %v_ch_1
+  %mv_11 = add i64 %mv_9, 40
+  %mv_12 = call i64 @taut_fn_s_rd(i64 %mv_11)
+  %mv_13 = call i64 @taut_fn_s_wr(i64 %mv_8, i64 %mv_12)
+  %mv_14 = load i64, ptr %v_ch_1
+  %mv_16 = add i64 %mv_14, 40
+  %mv_17 = load i64, ptr %v_w_2
+  %mv_18 = call i64 @taut_fn_s_wr(i64 %mv_16, i64 %mv_17)
+  %mv_19 = load i64, ptr %v_mu_3
+  call void @taut_os_mu_unlock(i64 %mv_19)
+  %mv_20 = add i64 0, 0
   ret i64 0
 }
 
@@ -1832,172 +1692,162 @@ entry:
   store i64 0, ptr %v_ch_1
   %v_w_2 = alloca i64
   store i64 0, ptr %v_w_2
-  %v_mu_3 = alloca i64
-  store i64 0, ptr %v_mu_3
-  %v_prev_slot_4 = alloca i64
-  store i64 0, ptr %v_prev_slot_4
-  %v_cur_5 = alloca i64
-  store i64 0, ptr %v_cur_5
-  %ifres_6 = alloca i64
-  store i64 0, ptr %ifres_6
+  %v_cur_3 = alloca i64
+  store i64 0, ptr %v_cur_3
+  %v_mu_4 = alloca i64
+  store i64 0, ptr %v_mu_4
+  %v_prev_slot_5 = alloca i64
+  store i64 0, ptr %v_prev_slot_5
   store i64 %arg_0, ptr %v_ch_1
   store i64 %arg_1, ptr %v_w_2
-  %t1 = load i64, ptr %v_ch_1
-  %t2 = add nsw i64 %t1, 0
-  %t3 = call i64 @taut_fn_s_rd(i64 %t2)
-  store i64 %t3, ptr %v_mu_3
-  %t4 = load i64, ptr %v_mu_3
-  call void @taut_os_mu_lock(i64 %t4)
-  %t5 = load i64, ptr %v_ch_1
-  %t6 = add i64 %t5, 40
-  store i64 %t6, ptr %v_prev_slot_4
-  %t7 = load i64, ptr %v_prev_slot_4
-  %t8 = call i64 @taut_fn_s_rd(i64 %t7)
-  store i64 %t8, ptr %v_cur_5
-  br label %whdr_1
-whdr_1:
-  %t9 = load i64, ptr %v_cur_5
-  %t10 = icmp ne i64 %t9, 0
-  %t11 = zext i1 %t10 to i64
-  %t12 = icmp ne i64 %t11, 0
-  br i1 %t12, label %wbody_2, label %wexit_3
-wbody_2:
-  %t13 = load i64, ptr %v_cur_5
-  %t14 = load i64, ptr %v_w_2
-  %t15 = icmp eq i64 %t13, %t14
-  %t16 = zext i1 %t15 to i64
-  %t17 = icmp ne i64 %t16, 0
-  br i1 %t17, label %then_4, label %else_5
-then_4:
-  %t18 = load i64, ptr %v_prev_slot_4
-  %t19 = load i64, ptr %v_cur_5
-  %t20 = add i64 %t19, 24
-  %t21 = call i64 @taut_fn_s_rd(i64 %t20)
-  %t22 = call i64 @taut_fn_s_wr(i64 %t18, i64 %t21)
-  br label %wexit_3
-else_5:
-  store i64 0, ptr %ifres_6
-  br label %endif_6
-endif_6:
-  %t23 = load i64, ptr %ifres_6
-  %t24 = load i64, ptr %v_cur_5
-  %t25 = add i64 %t24, 24
-  store i64 %t25, ptr %v_prev_slot_4
-  %t26 = load i64, ptr %v_prev_slot_4
-  %t27 = call i64 @taut_fn_s_rd(i64 %t26)
-  store i64 %t27, ptr %v_cur_5
-  br label %whdr_1
-wexit_3:
-  %t28 = load i64, ptr %v_mu_3
-  call void @taut_os_mu_unlock(i64 %t28)
+  %mv_0 = load i64, ptr %v_ch_1
+  %mv_2 = add nsw i64 %mv_0, 0
+  %mv_3 = call i64 @taut_fn_s_rd(i64 %mv_2)
+  store i64 %mv_3, ptr %v_mu_4
+  %mv_4 = load i64, ptr %v_mu_4
+  call void @taut_os_mu_lock(i64 %mv_4)
+  %mv_5 = add i64 0, 0
+  %mv_6 = load i64, ptr %v_ch_1
+  %mv_8 = add i64 %mv_6, 40
+  store i64 %mv_8, ptr %v_prev_slot_5
+  %mv_9 = load i64, ptr %v_prev_slot_5
+  %mv_10 = call i64 @taut_fn_s_rd(i64 %mv_9)
+  store i64 %mv_10, ptr %v_cur_3
+  br label %bb_1
+bb_1:
+  %mv_11 = load i64, ptr %v_cur_3
+  %t1 = icmp ne i64 %mv_11, 0
+  %mv_13 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_13, 0
+  br i1 %t2, label %bb_2, label %bb_3
+bb_2:
+  %mv_14 = load i64, ptr %v_cur_3
+  %mv_15 = load i64, ptr %v_w_2
+  %t3 = icmp eq i64 %mv_14, %mv_15
+  %mv_16 = zext i1 %t3 to i64
+  %t4 = icmp ne i64 %mv_16, 0
+  br i1 %t4, label %bb_4, label %bb_5
+bb_3:
+  %mv_31 = load i64, ptr %v_mu_4
+  call void @taut_os_mu_unlock(i64 %mv_31)
+  %mv_32 = add i64 0, 0
   ret i64 0
+bb_4:
+  %mv_17 = load i64, ptr %v_prev_slot_5
+  %mv_18 = load i64, ptr %v_cur_3
+  %mv_20 = add i64 %mv_18, 24
+  %mv_21 = call i64 @taut_fn_s_rd(i64 %mv_20)
+  %mv_22 = call i64 @taut_fn_s_wr(i64 %mv_17, i64 %mv_21)
+  br label %bb_3
+bb_5:
+  br label %bb_6
+bb_6:
+  %mv_25 = load i64, ptr %v_cur_3
+  %mv_27 = add i64 %mv_25, 24
+  store i64 %mv_27, ptr %v_prev_slot_5
+  %mv_28 = load i64, ptr %v_prev_slot_5
+  %mv_29 = call i64 @taut_fn_s_rd(i64 %mv_28)
+  store i64 %mv_29, ptr %v_cur_3
+  br label %bb_1
 }
 
-define internal i64 @taut_fn_rt_drop_channel_handle(i64 %arg_0, i64 %arg_1) nounwind {
+define i64 @taut_fn_rt_drop_channel_handle(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_raw_1 = alloca i64
   store i64 0, ptr %v_raw_1
   %v_is_rc_2 = alloca i64
   store i64 0, ptr %v_is_rc_2
-  %ifres_3 = alloca i64
-  store i64 0, ptr %ifres_3
-  %v_n_4 = alloca i64
-  store i64 0, ptr %v_n_4
-  %v_nxt_5 = alloca i64
-  store i64 0, ptr %v_nxt_5
-  %ifres_6 = alloca i64
-  store i64 0, ptr %ifres_6
-  %v_v_7 = alloca i64
-  store i64 0, ptr %v_v_7
-  %ifres_8 = alloca i64
-  store i64 0, ptr %ifres_8
+  %v_n_3 = alloca i64
+  store i64 0, ptr %v_n_3
+  %v_nxt_4 = alloca i64
+  store i64 0, ptr %v_nxt_4
+  %v_v_5 = alloca i64
+  store i64 0, ptr %v_v_5
   store i64 %arg_0, ptr %v_raw_1
   store i64 %arg_1, ptr %v_is_rc_2
-  %t1 = load i64, ptr %v_raw_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
+  %mv_0 = load i64, ptr %v_raw_1
+  %t1 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_2, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_3
-  br label %endif_3
-endif_3:
-  %t5 = load i64, ptr %ifres_3
-  %t6 = load i64, ptr %v_raw_1
-  %t7 = add i64 %t6, 24
-  %t8 = call i64 @taut_fn_s_rd(i64 %t7)
-  store i64 %t8, ptr %v_n_4
-  br label %whdr_4
-whdr_4:
-  %t9 = load i64, ptr %v_n_4
-  %t10 = icmp ne i64 %t9, 0
-  %t11 = zext i1 %t10 to i64
-  %t12 = icmp ne i64 %t11, 0
-  br i1 %t12, label %wbody_5, label %wexit_6
-wbody_5:
-  %t13 = load i64, ptr %v_n_4
-  %t14 = add i64 %t13, 8
-  %t15 = call i64 @taut_fn_s_rd(i64 %t14)
-  store i64 %t15, ptr %v_nxt_5
-  %t16 = load i64, ptr %v_is_rc_2
-  %t17 = trunc i64 0 to i32
-  %t18 = sext i32 %t17 to i64
-  %t19 = icmp ne i64 %t16, %t18
-  %t20 = zext i1 %t19 to i64
-  %t21 = icmp ne i64 %t20, 0
-  br i1 %t21, label %then_7, label %else_8
-then_7:
-  %t22 = load i64, ptr %v_n_4
-  %t23 = add nsw i64 %t22, 0
-  %t24 = call i64 @taut_fn_s_rd(i64 %t23)
-  store i64 %t24, ptr %v_v_7
-  %t25 = load i64, ptr %v_v_7
-  %t26 = icmp ne i64 %t25, 0
-  %t27 = zext i1 %t26 to i64
-  %t28 = icmp ne i64 %t27, 0
-  br i1 %t28, label %then_10, label %else_11
-then_10:
-  %t29 = load i64, ptr %v_v_7
-  call void @taut_rc_dec(i64 %t29)
-  store i64 0, ptr %ifres_8
-  br label %endif_12
-else_11:
-  store i64 0, ptr %ifres_8
-  br label %endif_12
-endif_12:
-  %t30 = load i64, ptr %ifres_8
-  store i64 0, ptr %ifres_6
-  br label %endif_9
-else_8:
-  store i64 0, ptr %ifres_6
-  br label %endif_9
-endif_9:
-  %t31 = load i64, ptr %ifres_6
-  %t32 = load i64, ptr %v_n_4
-  %t33 = inttoptr i64 %t32 to ptr
-  call void @free(ptr %t33)
-  %t34 = load i64, ptr %v_nxt_5
-  store i64 %t34, ptr %v_n_4
-  br label %whdr_4
-wexit_6:
-  %t35 = load i64, ptr %v_raw_1
-  %t36 = add i64 %t35, 8
-  %t37 = call i64 @taut_fn_s_rd(i64 %t36)
-  call void @taut_os_cv_free(i64 %t37)
-  %t38 = load i64, ptr %v_raw_1
-  %t39 = add i64 %t38, 16
-  %t40 = call i64 @taut_fn_s_rd(i64 %t39)
-  call void @taut_os_cv_free(i64 %t40)
-  %t41 = load i64, ptr %v_raw_1
-  %t42 = add nsw i64 %t41, 0
-  %t43 = call i64 @taut_fn_s_rd(i64 %t42)
-  call void @taut_os_mu_free(i64 %t43)
-  %t44 = load i64, ptr %v_raw_1
-  %t45 = inttoptr i64 %t44 to ptr
-  call void @free(ptr %t45)
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_5 = load i64, ptr %v_raw_1
+  %mv_7 = add i64 %mv_5, 24
+  %mv_8 = call i64 @taut_fn_s_rd(i64 %mv_7)
+  store i64 %mv_8, ptr %v_n_3
+  br label %bb_4
+bb_4:
+  %mv_9 = load i64, ptr %v_n_3
+  %t3 = icmp ne i64 %mv_9, 0
+  %mv_11 = zext i1 %t3 to i64
+  %t4 = icmp ne i64 %mv_11, 0
+  br i1 %t4, label %bb_5, label %bb_6
+bb_5:
+  %mv_12 = load i64, ptr %v_n_3
+  %mv_14 = add i64 %mv_12, 8
+  %mv_15 = call i64 @taut_fn_s_rd(i64 %mv_14)
+  store i64 %mv_15, ptr %v_nxt_4
+  %mv_16 = load i64, ptr %v_is_rc_2
+  %t5 = icmp ne i64 %mv_16, 0
+  %mv_19 = zext i1 %t5 to i64
+  %t6 = icmp ne i64 %mv_19, 0
+  br i1 %t6, label %bb_7, label %bb_8
+bb_6:
+  %mv_38 = load i64, ptr %v_raw_1
+  %mv_40 = add i64 %mv_38, 8
+  %mv_41 = call i64 @taut_fn_s_rd(i64 %mv_40)
+  call void @taut_os_cv_free(i64 %mv_41)
+  %mv_42 = add i64 0, 0
+  %mv_43 = load i64, ptr %v_raw_1
+  %mv_45 = add i64 %mv_43, 16
+  %mv_46 = call i64 @taut_fn_s_rd(i64 %mv_45)
+  call void @taut_os_cv_free(i64 %mv_46)
+  %mv_47 = add i64 0, 0
+  %mv_48 = load i64, ptr %v_raw_1
+  %mv_50 = add nsw i64 %mv_48, 0
+  %mv_51 = call i64 @taut_fn_s_rd(i64 %mv_50)
+  call void @taut_os_mu_free(i64 %mv_51)
+  %mv_52 = add i64 0, 0
+  %mv_53 = load i64, ptr %v_raw_1
+  %mv_54 = add i64 %mv_53, 0
+  %t7 = inttoptr i64 %mv_54 to ptr
+  call void @free(ptr %t7)
+  %mv_55 = add i64 0, 0
   ret i64 0
+bb_7:
+  %mv_20 = load i64, ptr %v_n_3
+  %mv_22 = add nsw i64 %mv_20, 0
+  %mv_23 = call i64 @taut_fn_s_rd(i64 %mv_22)
+  store i64 %mv_23, ptr %v_v_5
+  %mv_24 = load i64, ptr %v_v_5
+  %t8 = icmp ne i64 %mv_24, 0
+  %mv_26 = zext i1 %t8 to i64
+  %t9 = icmp ne i64 %mv_26, 0
+  br i1 %t9, label %bb_10, label %bb_11
+bb_8:
+  br label %bb_9
+bb_10:
+  %mv_27 = load i64, ptr %v_v_5
+  call void @taut_rc_dec(i64 %mv_27)
+  %mv_28 = add i64 0, 0
+  br label %bb_12
+bb_11:
+  br label %bb_12
+bb_9:
+  %mv_33 = load i64, ptr %v_n_3
+  %mv_34 = add i64 %mv_33, 0
+  %t10 = inttoptr i64 %mv_34 to ptr
+  call void @free(ptr %t10)
+  %mv_35 = add i64 0, 0
+  %mv_36 = load i64, ptr %v_nxt_4
+  store i64 %mv_36, ptr %v_n_3
+  br label %bb_4
+bb_12:
+  br label %bb_9
 }
 
 define void @taut_drop_channel_handle(i64 %c_arg_0, i32 %c_arg_1) nounwind {
@@ -2015,77 +1865,77 @@ entry:
   store i64 0, ptr %v_elem_is_rc_2
   %v_ch_3 = alloca i64
   store i64 0, ptr %v_ch_3
-  %ifres_4 = alloca i64
-  store i64 0, ptr %ifres_4
-  %v_obj_5 = alloca i64
-  store i64 0, ptr %v_obj_5
-  %ifres_6 = alloca i64
-  store i64 0, ptr %ifres_6
+  %v_obj_4 = alloca i64
+  store i64 0, ptr %v_obj_4
   store i64 %arg_0, ptr %v_cap_1
   store i64 %arg_1, ptr %v_elem_is_rc_2
   %t1 = call ptr @calloc(i64 1, i64 72)
   %t2 = ptrtoint ptr %t1 to i64
-  store i64 %t2, ptr %v_ch_3
-  %t3 = load i64, ptr %v_ch_3
-  %t4 = icmp eq i64 %t3, 0
-  %t5 = zext i1 %t4 to i64
-  %t6 = icmp ne i64 %t5, 0
-  br i1 %t6, label %then_1, label %else_2
-then_1:
+  %mv_4 = add i64 %t2, 0
+  %mv_5 = add i64 %mv_4, 0
+  %mv_6 = add i64 %mv_5, 0
+  store i64 %mv_6, ptr %v_ch_3
+  %mv_7 = load i64, ptr %v_ch_3
+  %t3 = icmp eq i64 %mv_7, 0
+  %mv_9 = zext i1 %t3 to i64
+  %t4 = icmp ne i64 %mv_9, 0
+  br i1 %t4, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_4
-  br label %endif_3
-endif_3:
-  %t7 = load i64, ptr %ifres_4
-  %t8 = load i64, ptr %v_ch_3
-  %t9 = add nsw i64 %t8, 0
-  %t10 = call i64 @taut_os_mu_alloc()
-  %t11 = call i64 @taut_fn_s_wr(i64 %t9, i64 %t10)
-  %t12 = load i64, ptr %v_ch_3
-  %t13 = add i64 %t12, 8
-  %t14 = call i64 @taut_os_cv_alloc()
-  %t15 = call i64 @taut_fn_s_wr(i64 %t13, i64 %t14)
-  %t16 = load i64, ptr %v_ch_3
-  %t17 = add i64 %t16, 16
-  %t18 = call i64 @taut_os_cv_alloc()
-  %t19 = call i64 @taut_fn_s_wr(i64 %t17, i64 %t18)
-  %t20 = load i64, ptr %v_ch_3
-  %t21 = add i64 %t20, 56
-  %t22 = load i64, ptr %v_cap_1
-  %t23 = call i64 @taut_fn_s_wr(i64 %t21, i64 %t22)
-  %t24 = call i64 @taut_rc_alloc_raw_abi(i64 15, i64 2, i64 2)
-  store i64 %t24, ptr %v_obj_5
-  %t25 = load i64, ptr %v_obj_5
-  %t26 = add i64 %t25, 40
-  %t27 = load i64, ptr %v_ch_3
-  %t28 = call i64 @taut_fn_s_wr(i64 %t26, i64 %t27)
-  %t29 = load i64, ptr %v_obj_5
-  %t30 = add i64 %t29, 40
-  %t31 = add i64 %t30, 8
-  %t32 = load i64, ptr %v_elem_is_rc_2
-  %t33 = icmp ne i64 %t32, 0
-  %t34 = zext i1 %t33 to i64
-  %t35 = icmp ne i64 %t34, 0
-  br i1 %t35, label %then_4, label %else_5
-then_4:
-  store i64 1, ptr %ifres_6
-  br label %endif_6
-else_5:
-  store i64 0, ptr %ifres_6
-  br label %endif_6
-endif_6:
-  %t36 = load i64, ptr %ifres_6
-  %t37 = call i64 @taut_fn_s_wr(i64 %t31, i64 %t36)
-  %t38 = load i64, ptr %v_obj_5
-  ret i64 %t38
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_13 = load i64, ptr %v_ch_3
+  %mv_15 = add nsw i64 %mv_13, 0
+  %t5 = call i64 @taut_os_mu_alloc()
+  %mv_16 = add i64 %t5, 0
+  %mv_17 = call i64 @taut_fn_s_wr(i64 %mv_15, i64 %mv_16)
+  %mv_18 = load i64, ptr %v_ch_3
+  %mv_20 = add i64 %mv_18, 8
+  %t6 = call i64 @taut_os_cv_alloc()
+  %mv_21 = add i64 %t6, 0
+  %mv_22 = call i64 @taut_fn_s_wr(i64 %mv_20, i64 %mv_21)
+  %mv_23 = load i64, ptr %v_ch_3
+  %mv_25 = add i64 %mv_23, 16
+  %t7 = call i64 @taut_os_cv_alloc()
+  %mv_26 = add i64 %t7, 0
+  %mv_27 = call i64 @taut_fn_s_wr(i64 %mv_25, i64 %mv_26)
+  %mv_28 = load i64, ptr %v_ch_3
+  %mv_30 = add i64 %mv_28, 56
+  %mv_31 = load i64, ptr %v_cap_1
+  %mv_32 = call i64 @taut_fn_s_wr(i64 %mv_30, i64 %mv_31)
+  %t8 = call i64 @taut_rc_alloc_raw_abi(i64 15, i64 2, i64 2)
+  %mv_36 = add i64 %t8, 0
+  store i64 %mv_36, ptr %v_obj_4
+  %mv_37 = load i64, ptr %v_obj_4
+  %mv_39 = add i64 %mv_37, 40
+  %mv_40 = load i64, ptr %v_ch_3
+  %mv_41 = call i64 @taut_fn_s_wr(i64 %mv_39, i64 %mv_40)
+  %mv_42 = load i64, ptr %v_obj_4
+  %mv_44 = add i64 %mv_42, 40
+  %mv_46 = add i64 %mv_44, 8
+  %mv_47 = load i64, ptr %v_elem_is_rc_2
+  %t9 = icmp ne i64 %mv_47, 0
+  %mv_49 = zext i1 %t9 to i64
+  %t10 = icmp ne i64 %mv_49, 0
+  br i1 %t10, label %bb_4, label %bb_5
+bb_4:
+  br label %bb_6
+bb_5:
+  br label %bb_6
+bb_6:
+  %mv_52 = phi i64 [ 1, %bb_4 ], [ 0, %bb_5 ]
+  %mv_53 = call i64 @taut_fn_s_wr(i64 %mv_46, i64 %mv_52)
+  %mv_54 = load i64, ptr %v_obj_4
+  ret i64 %mv_54
 }
 
-define internal i64 @taut_fn_rt_chan_new(i64 %arg_0) nounwind {
+define i64 @taut_fn_rt_chan_new(i64 %arg_0) nounwind {
 entry:
-  %v_elem_is_rc_0 = alloca i64
-  store i64 %arg_0, ptr %v_elem_is_rc_0
-  %mv_1 = load i64, ptr %v_elem_is_rc_0
+  %v_elem_is_rc_1 = alloca i64
+  store i64 0, ptr %v_elem_is_rc_1
+  store i64 %arg_0, ptr %v_elem_is_rc_1
+  %mv_1 = load i64, ptr %v_elem_is_rc_1
   %mv_2 = call i64 @taut_fn_rt_chan_alloc_inner(i64 0, i64 %mv_1)
   ret i64 %mv_2
 }
@@ -2096,15 +1946,17 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_chan_bounded(i64 %arg_0, i64 %arg_1) nounwind {
+define i64 @taut_fn_rt_chan_bounded(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
-  %v_cap_0 = alloca i64
-  %v_elem_is_rc_1 = alloca i64
-  store i64 %arg_0, ptr %v_cap_0
-  store i64 %arg_1, ptr %v_elem_is_rc_1
-  %mv_0 = load i64, ptr %v_cap_0
+  %v_cap_1 = alloca i64
+  store i64 0, ptr %v_cap_1
+  %v_elem_is_rc_2 = alloca i64
+  store i64 0, ptr %v_elem_is_rc_2
+  store i64 %arg_0, ptr %v_cap_1
+  store i64 %arg_1, ptr %v_elem_is_rc_2
+  %mv_0 = load i64, ptr %v_cap_1
   %mv_1 = call i64 @taut_fn_sync_bounded_cap(i64 %mv_0)
-  %mv_2 = load i64, ptr %v_elem_is_rc_1
+  %mv_2 = load i64, ptr %v_elem_is_rc_2
   %mv_3 = call i64 @taut_fn_rt_chan_alloc_inner(i64 %mv_1, i64 %mv_2)
   ret i64 %mv_3
 }
@@ -2123,302 +1975,258 @@ entry:
   store i64 0, ptr %v_val_2
   %v_is_rc_3 = alloca i64
   store i64 0, ptr %v_is_rc_3
-  %ifres_4 = alloca i64
-  store i64 0, ptr %ifres_4
-  %v_opt_5 = alloca i64
-  store i64 0, ptr %v_opt_5
-  %ifres_6 = alloca i64
-  store i64 0, ptr %ifres_6
+  %v_opt_4 = alloca i64
+  store i64 0, ptr %v_opt_4
   store i64 %arg_0, ptr %v_has_val_1
   store i64 %arg_1, ptr %v_val_2
   store i64 %arg_2, ptr %v_is_rc_3
-  %t1 = load i64, ptr %v_has_val_1
-  %t2 = icmp ne i64 %t1, 0
-  br i1 %t2, label %then_1, label %else_2
-then_1:
-  %t3 = call i64 @taut_rc_alloc_raw_abi(i64 3, i64 1, i64 1)
-  store i64 %t3, ptr %v_opt_5
-  %t4 = load i64, ptr %v_is_rc_3
-  %t5 = icmp ne i64 %t4, 0
-  br i1 %t5, label %then_4, label %else_5
-then_4:
-  %t6 = load i64, ptr %v_opt_5
-  %t7 = add i64 %t6, 32
-  %t8 = call i64 @taut_fn_s_wr(i64 %t7, i64 1)
-  store i64 0, ptr %ifres_6
-  br label %endif_6
-else_5:
-  store i64 0, ptr %ifres_6
-  br label %endif_6
-endif_6:
-  %t9 = load i64, ptr %ifres_6
-  %t10 = load i64, ptr %v_opt_5
-  %t11 = add i64 %t10, 40
-  %t12 = load i64, ptr %v_val_2
-  %t13 = call i64 @taut_fn_s_wr(i64 %t11, i64 %t12)
-  %t14 = load i64, ptr %v_opt_5
-  ret i64 %t14
-else_2:
-  store i64 0, ptr %ifres_4
-  br label %endif_3
-endif_3:
-  %t15 = load i64, ptr %ifres_4
-  %t16 = call i64 @taut_rc_alloc(i64 2, i64 0)
-  ret i64 %t16
+  %mv_0 = load i64, ptr %v_has_val_1
+  %t1 = icmp ne i64 %mv_0, 0
+  br i1 %t1, label %bb_1, label %bb_2
+bb_1:
+  %t2 = call i64 @taut_rc_alloc_raw_abi(i64 3, i64 1, i64 1)
+  %mv_4 = add i64 %t2, 0
+  store i64 %mv_4, ptr %v_opt_4
+  %mv_5 = load i64, ptr %v_is_rc_3
+  %t3 = icmp ne i64 %mv_5, 0
+  br i1 %t3, label %bb_4, label %bb_5
+bb_2:
+  br label %bb_3
+bb_4:
+  %mv_6 = load i64, ptr %v_opt_4
+  %mv_8 = add i64 %mv_6, 32
+  %mv_10 = call i64 @taut_fn_s_wr(i64 %mv_8, i64 1)
+  br label %bb_6
+bb_5:
+  br label %bb_6
+bb_3:
+  %t4 = call i64 @taut_rc_alloc(i64 2, i64 0)
+  %mv_23 = add i64 %t4, 0
+  ret i64 %mv_23
+bb_6:
+  %mv_13 = load i64, ptr %v_opt_4
+  %mv_15 = add i64 %mv_13, 40
+  %mv_16 = load i64, ptr %v_val_2
+  %mv_17 = call i64 @taut_fn_s_wr(i64 %mv_15, i64 %mv_16)
+  %mv_18 = load i64, ptr %v_opt_4
+  ret i64 %mv_18
 }
 
-define internal i64 @taut_fn_rt_chan_send(i64 %arg_0, i64 %arg_1) nounwind {
+define i64 @taut_fn_rt_chan_send(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_ch_ptr_1 = alloca i64
   store i64 0, ptr %v_ch_ptr_1
   %v_val_2 = alloca i64
   store i64 0, ptr %v_val_2
-  %ifres_3 = alloca i64
-  store i64 0, ptr %ifres_3
+  %v_cap_3 = alloca i64
+  store i64 0, ptr %v_cap_3
   %v_ch_4 = alloca i64
   store i64 0, ptr %v_ch_4
-  %v_is_rc_5 = alloca i64
-  store i64 0, ptr %v_is_rc_5
-  %v_mu_6 = alloca i64
-  store i64 0, ptr %v_mu_6
-  %v_cap_7 = alloca i64
-  store i64 0, ptr %v_cap_7
-  %and_8 = alloca i64
-  store i64 0, ptr %and_8
-  %and_9 = alloca i64
-  store i64 0, ptr %and_9
-  %ifres_10 = alloca i64
-  store i64 0, ptr %ifres_10
-  %v_cv_nf_11 = alloca i64
-  store i64 0, ptr %v_cv_nf_11
-  %and_12 = alloca i64
-  store i64 0, ptr %and_12
-  %ifres_13 = alloca i64
-  store i64 0, ptr %ifres_13
-  %and_14 = alloca i64
-  store i64 0, ptr %and_14
-  %ifres_15 = alloca i64
-  store i64 0, ptr %ifres_15
-  %v_node_16 = alloca i64
-  store i64 0, ptr %v_node_16
-  %v_tail_17 = alloca i64
-  store i64 0, ptr %v_tail_17
-  %ifres_18 = alloca i64
-  store i64 0, ptr %ifres_18
+  %v_cv_nf_5 = alloca i64
+  store i64 0, ptr %v_cv_nf_5
+  %v_is_rc_6 = alloca i64
+  store i64 0, ptr %v_is_rc_6
+  %v_mu_7 = alloca i64
+  store i64 0, ptr %v_mu_7
+  %v_node_8 = alloca i64
+  store i64 0, ptr %v_node_8
+  %v_tail_9 = alloca i64
+  store i64 0, ptr %v_tail_9
   store i64 %arg_0, ptr %v_ch_ptr_1
   store i64 %arg_1, ptr %v_val_2
-  %t1 = load i64, ptr %v_ch_ptr_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
+  %mv_0 = load i64, ptr %v_ch_ptr_1
+  %t1 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_2, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_3
-  br label %endif_3
-endif_3:
-  %t5 = load i64, ptr %ifres_3
-  %t6 = load i64, ptr %v_ch_ptr_1
-  %t7 = add i64 %t6, 40
-  %t8 = call i64 @taut_fn_s_rd(i64 %t7)
-  store i64 %t8, ptr %v_ch_4
-  %t9 = load i64, ptr %v_ch_ptr_1
-  %t10 = add i64 %t9, 40
-  %t11 = add i64 %t10, 8
-  %t12 = call i64 @taut_fn_s_rd(i64 %t11)
-  %t13 = icmp ne i64 %t12, 0
-  %t14 = zext i1 %t13 to i64
-  store i64 %t14, ptr %v_is_rc_5
-  %t15 = load i64, ptr %v_ch_4
-  %t16 = add nsw i64 %t15, 0
-  %t17 = call i64 @taut_fn_s_rd(i64 %t16)
-  store i64 %t17, ptr %v_mu_6
-  %t18 = load i64, ptr %v_mu_6
-  call void @taut_os_mu_lock(i64 %t18)
-  %t19 = load i64, ptr %v_ch_4
-  %t20 = add i64 %t19, 56
-  %t21 = call i64 @taut_fn_s_rd(i64 %t20)
-  store i64 %t21, ptr %v_cap_7
-  %t22 = load i64, ptr %v_cap_7
-  %t23 = icmp sgt i64 %t22, 0
-  %t24 = zext i1 %t23 to i64
-  store i64 0, ptr %and_9
-  %t25 = icmp ne i64 %t24, 0
-  br i1 %t25, label %and_rhs_4, label %and_end_5
-and_rhs_4:
-  %t26 = load i64, ptr %v_ch_4
-  %t27 = add i64 %t26, 48
-  %t28 = call i64 @taut_fn_s_rd(i64 %t27)
-  %t29 = load i64, ptr %v_cap_7
-  %t30 = icmp sge i64 %t28, %t29
-  %t31 = zext i1 %t30 to i64
-  %t32 = icmp ne i64 %t31, 0
-  %t33 = zext i1 %t32 to i64
-  store i64 %t33, ptr %and_9
-  br label %and_end_5
-and_end_5:
-  %t34 = load i64, ptr %and_9
-  store i64 0, ptr %and_8
-  %t35 = icmp ne i64 %t34, 0
-  br i1 %t35, label %and_rhs_6, label %and_end_7
-and_rhs_6:
-  %t36 = load i64, ptr %v_ch_4
-  %t37 = add i64 %t36, 64
-  %t38 = call i64 @taut_fn_s_rd(i64 %t37)
-  %t39 = icmp eq i64 %t38, 0
-  %t40 = zext i1 %t39 to i64
-  %t41 = icmp ne i64 %t40, 0
-  %t42 = zext i1 %t41 to i64
-  store i64 %t42, ptr %and_8
-  br label %and_end_7
-and_end_7:
-  %t43 = load i64, ptr %and_8
-  %t44 = icmp ne i64 %t43, 0
-  br i1 %t44, label %then_8, label %else_9
-then_8:
-  %t45 = load i64, ptr %v_ch_4
-  %t46 = add i64 %t45, 16
-  %t47 = call i64 @taut_fn_s_rd(i64 %t46)
-  store i64 %t47, ptr %v_cv_nf_11
-  %t48 = call i64 @taut_fn_rt_sched_enter_blocking()
-  br label %whdr_11
-whdr_11:
-  %t49 = load i64, ptr %v_ch_4
-  %t50 = add i64 %t49, 48
-  %t51 = call i64 @taut_fn_s_rd(i64 %t50)
-  %t52 = load i64, ptr %v_cap_7
-  %t53 = icmp sge i64 %t51, %t52
-  %t54 = zext i1 %t53 to i64
-  store i64 0, ptr %and_12
-  %t55 = icmp ne i64 %t54, 0
-  br i1 %t55, label %and_rhs_14, label %and_end_15
-and_rhs_14:
-  %t56 = load i64, ptr %v_ch_4
-  %t57 = add i64 %t56, 64
-  %t58 = call i64 @taut_fn_s_rd(i64 %t57)
-  %t59 = icmp eq i64 %t58, 0
-  %t60 = zext i1 %t59 to i64
-  %t61 = icmp ne i64 %t60, 0
-  %t62 = zext i1 %t61 to i64
-  store i64 %t62, ptr %and_12
-  br label %and_end_15
-and_end_15:
-  %t63 = load i64, ptr %and_12
-  %t64 = icmp ne i64 %t63, 0
-  br i1 %t64, label %wbody_12, label %wexit_13
-wbody_12:
-  %t65 = load i64, ptr %v_cv_nf_11
-  %t66 = load i64, ptr %v_mu_6
-  call void @taut_os_cv_wait(i64 %t65, i64 %t66)
-  br label %whdr_11
-wexit_13:
-  %t67 = call i64 @taut_fn_rt_sched_exit_blocking()
-  store i64 0, ptr %ifres_10
-  br label %endif_10
-else_9:
-  store i64 0, ptr %ifres_10
-  br label %endif_10
-endif_10:
-  %t68 = load i64, ptr %ifres_10
-  %t69 = load i64, ptr %v_ch_4
-  %t70 = add i64 %t69, 64
-  %t71 = call i64 @taut_fn_s_rd(i64 %t70)
-  %t72 = icmp ne i64 %t71, 0
-  %t73 = zext i1 %t72 to i64
-  %t74 = icmp ne i64 %t73, 0
-  br i1 %t74, label %then_16, label %else_17
-then_16:
-  %t75 = load i64, ptr %v_mu_6
-  call void @taut_os_mu_unlock(i64 %t75)
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_6 = load i64, ptr %v_ch_ptr_1
+  %mv_8 = add i64 %mv_6, 40
+  %mv_9 = call i64 @taut_fn_s_rd(i64 %mv_8)
+  store i64 %mv_9, ptr %v_ch_4
+  %mv_10 = load i64, ptr %v_ch_ptr_1
+  %mv_12 = add i64 %mv_10, 40
+  %mv_14 = add i64 %mv_12, 8
+  %mv_15 = call i64 @taut_fn_s_rd(i64 %mv_14)
+  %t3 = icmp ne i64 %mv_15, 0
+  %mv_17 = zext i1 %t3 to i64
+  store i64 %mv_17, ptr %v_is_rc_6
+  %mv_18 = load i64, ptr %v_ch_4
+  %mv_20 = add nsw i64 %mv_18, 0
+  %mv_21 = call i64 @taut_fn_s_rd(i64 %mv_20)
+  store i64 %mv_21, ptr %v_mu_7
+  %mv_22 = load i64, ptr %v_mu_7
+  call void @taut_os_mu_lock(i64 %mv_22)
+  %mv_23 = add i64 0, 0
+  %mv_24 = load i64, ptr %v_ch_4
+  %mv_26 = add i64 %mv_24, 56
+  %mv_27 = call i64 @taut_fn_s_rd(i64 %mv_26)
+  store i64 %mv_27, ptr %v_cap_3
+  %mv_28 = load i64, ptr %v_cap_3
+  %t4 = icmp sgt i64 %mv_28, 0
+  %mv_30 = zext i1 %t4 to i64
+  %t5 = icmp ne i64 %mv_30, 0
+  br i1 %t5, label %bb_4, label %bb_5
+bb_4:
+  %mv_33 = load i64, ptr %v_ch_4
+  %mv_35 = add i64 %mv_33, 48
+  %mv_36 = call i64 @taut_fn_s_rd(i64 %mv_35)
+  %mv_37 = load i64, ptr %v_cap_3
+  %t6 = icmp sge i64 %mv_36, %mv_37
+  %mv_38 = zext i1 %t6 to i64
+  br label %bb_5
+bb_5:
+  %mv_31 = phi i64 [ 0, %bb_3 ], [ %mv_38, %bb_4 ]
+  %t7 = icmp ne i64 %mv_31, 0
+  br i1 %t7, label %bb_6, label %bb_7
+bb_6:
+  %mv_41 = load i64, ptr %v_ch_4
+  %mv_43 = add i64 %mv_41, 64
+  %mv_44 = call i64 @taut_fn_s_rd(i64 %mv_43)
+  %t8 = icmp eq i64 %mv_44, 0
+  %mv_46 = zext i1 %t8 to i64
+  br label %bb_7
+bb_7:
+  %mv_39 = phi i64 [ 0, %bb_5 ], [ %mv_46, %bb_6 ]
+  %t9 = icmp ne i64 %mv_39, 0
+  br i1 %t9, label %bb_8, label %bb_9
+bb_8:
+  %mv_47 = load i64, ptr %v_ch_4
+  %mv_49 = add i64 %mv_47, 16
+  %mv_50 = call i64 @taut_fn_s_rd(i64 %mv_49)
+  store i64 %mv_50, ptr %v_cv_nf_5
+  %mv_51 = call i64 @taut_fn_rt_sched_enter_blocking()
+  br label %bb_11
+bb_9:
+  br label %bb_10
+bb_11:
+  %mv_52 = load i64, ptr %v_ch_4
+  %mv_54 = add i64 %mv_52, 48
+  %mv_55 = call i64 @taut_fn_s_rd(i64 %mv_54)
+  %mv_56 = load i64, ptr %v_cap_3
+  %t10 = icmp sge i64 %mv_55, %mv_56
+  %mv_57 = zext i1 %t10 to i64
+  %t11 = icmp ne i64 %mv_57, 0
+  br i1 %t11, label %bb_14, label %bb_15
+bb_10:
+  %mv_72 = load i64, ptr %v_ch_4
+  %mv_74 = add i64 %mv_72, 64
+  %mv_75 = call i64 @taut_fn_s_rd(i64 %mv_74)
+  %t12 = icmp ne i64 %mv_75, 0
+  %mv_77 = zext i1 %t12 to i64
+  %t13 = icmp ne i64 %mv_77, 0
+  br i1 %t13, label %bb_16, label %bb_17
+bb_14:
+  %mv_60 = load i64, ptr %v_ch_4
+  %mv_62 = add i64 %mv_60, 64
+  %mv_63 = call i64 @taut_fn_s_rd(i64 %mv_62)
+  %t14 = icmp eq i64 %mv_63, 0
+  %mv_65 = zext i1 %t14 to i64
+  br label %bb_15
+bb_15:
+  %mv_58 = phi i64 [ 0, %bb_11 ], [ %mv_65, %bb_14 ]
+  %t15 = icmp ne i64 %mv_58, 0
+  br i1 %t15, label %bb_12, label %bb_13
+bb_16:
+  %mv_78 = load i64, ptr %v_mu_7
+  call void @taut_os_mu_unlock(i64 %mv_78)
+  %mv_79 = add i64 0, 0
   ret i64 0
-else_17:
-  store i64 0, ptr %ifres_13
-  br label %endif_18
-endif_18:
-  %t76 = load i64, ptr %ifres_13
-  %t77 = load i64, ptr %v_is_rc_5
-  store i64 0, ptr %and_14
-  %t78 = icmp ne i64 %t77, 0
-  br i1 %t78, label %and_rhs_19, label %and_end_20
-and_rhs_19:
-  %t79 = load i64, ptr %v_val_2
-  %t80 = icmp ne i64 %t79, 0
-  %t81 = zext i1 %t80 to i64
-  %t82 = icmp ne i64 %t81, 0
-  %t83 = zext i1 %t82 to i64
-  store i64 %t83, ptr %and_14
-  br label %and_end_20
-and_end_20:
-  %t84 = load i64, ptr %and_14
-  %t85 = icmp ne i64 %t84, 0
-  br i1 %t85, label %then_21, label %else_22
-then_21:
-  %t86 = load i64, ptr %v_val_2
-  call void @taut_rc_make_shared(i64 %t86)
-  %t87 = load i64, ptr %v_val_2
-  %t88 = call i64 @taut_rc_inc(i64 %t87)
-  store i64 0, ptr %ifres_15
-  br label %endif_23
-else_22:
-  store i64 0, ptr %ifres_15
-  br label %endif_23
-endif_23:
-  %t89 = load i64, ptr %ifres_15
-  %t90 = call ptr @malloc(i64 16)
-  %t91 = ptrtoint ptr %t90 to i64
-  store i64 %t91, ptr %v_node_16
-  %t92 = load i64, ptr %v_node_16
-  %t93 = add nsw i64 %t92, 0
-  %t94 = load i64, ptr %v_val_2
-  %t95 = call i64 @taut_fn_s_wr(i64 %t93, i64 %t94)
-  %t96 = load i64, ptr %v_node_16
-  %t97 = add i64 %t96, 8
-  %t98 = call i64 @taut_fn_s_wr(i64 %t97, i64 0)
-  %t99 = load i64, ptr %v_ch_4
-  %t100 = add i64 %t99, 32
-  %t101 = call i64 @taut_fn_s_rd(i64 %t100)
-  store i64 %t101, ptr %v_tail_17
-  %t102 = load i64, ptr %v_tail_17
-  %t103 = icmp ne i64 %t102, 0
-  %t104 = zext i1 %t103 to i64
-  %t105 = icmp ne i64 %t104, 0
-  br i1 %t105, label %then_24, label %else_25
-then_24:
-  %t106 = load i64, ptr %v_tail_17
-  %t107 = add i64 %t106, 8
-  %t108 = load i64, ptr %v_node_16
-  %t109 = call i64 @taut_fn_s_wr(i64 %t107, i64 %t108)
-  store i64 0, ptr %ifres_18
-  br label %endif_26
-else_25:
-  %t110 = load i64, ptr %v_ch_4
-  %t111 = add i64 %t110, 24
-  %t112 = load i64, ptr %v_node_16
-  %t113 = call i64 @taut_fn_s_wr(i64 %t111, i64 %t112)
-  store i64 0, ptr %ifres_18
-  br label %endif_26
-endif_26:
-  %t114 = load i64, ptr %ifres_18
-  %t115 = load i64, ptr %v_ch_4
-  %t116 = add i64 %t115, 32
-  %t117 = load i64, ptr %v_node_16
-  %t118 = call i64 @taut_fn_s_wr(i64 %t116, i64 %t117)
-  %t119 = load i64, ptr %v_ch_4
-  %t120 = add i64 %t119, 48
-  %t121 = load i64, ptr %v_ch_4
-  %t122 = add i64 %t121, 48
-  %t123 = call i64 @taut_fn_s_rd(i64 %t122)
-  %t124 = add i64 %t123, 1
-  %t125 = call i64 @taut_fn_s_wr(i64 %t120, i64 %t124)
-  %t126 = load i64, ptr %v_ch_4
-  %t127 = add i64 %t126, 8
-  %t128 = call i64 @taut_fn_s_rd(i64 %t127)
-  call void @taut_os_cv_signal(i64 %t128)
-  %t129 = load i64, ptr %v_ch_4
-  %t130 = call i64 @taut_fn_rt_chan_notify_waiters_locked(i64 %t129)
-  %t131 = load i64, ptr %v_mu_6
-  call void @taut_os_mu_unlock(i64 %t131)
+bb_17:
+  br label %bb_18
+bb_12:
+  %mv_66 = load i64, ptr %v_cv_nf_5
+  %mv_67 = load i64, ptr %v_mu_7
+  call void @taut_os_cv_wait(i64 %mv_66, i64 %mv_67)
+  %mv_68 = add i64 0, 0
+  br label %bb_11
+bb_13:
+  %mv_69 = call i64 @taut_fn_rt_sched_exit_blocking()
+  br label %bb_10
+bb_18:
+  %mv_83 = load i64, ptr %v_is_rc_6
+  %t16 = icmp ne i64 %mv_83, 0
+  br i1 %t16, label %bb_19, label %bb_20
+bb_19:
+  %mv_86 = load i64, ptr %v_val_2
+  %t17 = icmp ne i64 %mv_86, 0
+  %mv_88 = zext i1 %t17 to i64
+  br label %bb_20
+bb_20:
+  %mv_84 = phi i64 [ 0, %bb_18 ], [ %mv_88, %bb_19 ]
+  %t18 = icmp ne i64 %mv_84, 0
+  br i1 %t18, label %bb_21, label %bb_22
+bb_21:
+  %mv_89 = load i64, ptr %v_val_2
+  call void @taut_rc_make_shared(i64 %mv_89)
+  %mv_90 = add i64 0, 0
+  %mv_91 = load i64, ptr %v_val_2
+  %t19 = call i64 @taut_rc_inc(i64 %mv_91)
+  %mv_92 = add i64 %t19, 0
+  br label %bb_23
+bb_22:
+  br label %bb_23
+bb_23:
+  %t20 = call ptr @malloc(i64 16)
+  %t21 = ptrtoint ptr %t20 to i64
+  %mv_98 = add i64 %t21, 0
+  %mv_99 = add i64 %mv_98, 0
+  %mv_100 = add i64 %mv_99, 0
+  store i64 %mv_100, ptr %v_node_8
+  %mv_101 = load i64, ptr %v_node_8
+  %mv_103 = add nsw i64 %mv_101, 0
+  %mv_104 = load i64, ptr %v_val_2
+  %mv_105 = call i64 @taut_fn_s_wr(i64 %mv_103, i64 %mv_104)
+  %mv_106 = load i64, ptr %v_node_8
+  %mv_108 = add i64 %mv_106, 8
+  %mv_110 = call i64 @taut_fn_s_wr(i64 %mv_108, i64 0)
+  %mv_111 = load i64, ptr %v_ch_4
+  %mv_113 = add i64 %mv_111, 32
+  %mv_114 = call i64 @taut_fn_s_rd(i64 %mv_113)
+  store i64 %mv_114, ptr %v_tail_9
+  %mv_115 = load i64, ptr %v_tail_9
+  %t22 = icmp ne i64 %mv_115, 0
+  %mv_117 = zext i1 %t22 to i64
+  %t23 = icmp ne i64 %mv_117, 0
+  br i1 %t23, label %bb_24, label %bb_25
+bb_24:
+  %mv_118 = load i64, ptr %v_tail_9
+  %mv_120 = add i64 %mv_118, 8
+  %mv_121 = load i64, ptr %v_node_8
+  %mv_122 = call i64 @taut_fn_s_wr(i64 %mv_120, i64 %mv_121)
+  br label %bb_26
+bb_25:
+  %mv_123 = load i64, ptr %v_ch_4
+  %mv_125 = add i64 %mv_123, 24
+  %mv_126 = load i64, ptr %v_node_8
+  %mv_127 = call i64 @taut_fn_s_wr(i64 %mv_125, i64 %mv_126)
+  br label %bb_26
+bb_26:
+  %mv_129 = load i64, ptr %v_ch_4
+  %mv_131 = add i64 %mv_129, 32
+  %mv_132 = load i64, ptr %v_node_8
+  %mv_133 = call i64 @taut_fn_s_wr(i64 %mv_131, i64 %mv_132)
+  %mv_134 = load i64, ptr %v_ch_4
+  %mv_136 = add i64 %mv_134, 48
+  %mv_137 = load i64, ptr %v_ch_4
+  %mv_139 = add i64 %mv_137, 48
+  %mv_140 = call i64 @taut_fn_s_rd(i64 %mv_139)
+  %mv_142 = add i64 %mv_140, 1
+  %mv_143 = call i64 @taut_fn_s_wr(i64 %mv_136, i64 %mv_142)
+  %mv_144 = load i64, ptr %v_ch_4
+  %mv_146 = add i64 %mv_144, 8
+  %mv_147 = call i64 @taut_fn_s_rd(i64 %mv_146)
+  call void @taut_os_cv_signal(i64 %mv_147)
+  %mv_148 = add i64 0, 0
+  %mv_149 = load i64, ptr %v_ch_4
+  %mv_150 = call i64 @taut_fn_rt_chan_notify_waiters_locked(i64 %mv_149)
+  %mv_151 = load i64, ptr %v_mu_7
+  call void @taut_os_mu_unlock(i64 %mv_151)
+  %mv_152 = add i64 0, 0
   ret i64 1
 }
 
@@ -2428,200 +2236,173 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_chan_try_send(i64 %arg_0, i64 %arg_1) nounwind {
+define i64 @taut_fn_rt_chan_try_send(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_ch_ptr_1 = alloca i64
   store i64 0, ptr %v_ch_ptr_1
   %v_val_2 = alloca i64
   store i64 0, ptr %v_val_2
-  %ifres_3 = alloca i64
-  store i64 0, ptr %ifres_3
+  %v_cap_3 = alloca i64
+  store i64 0, ptr %v_cap_3
   %v_ch_4 = alloca i64
   store i64 0, ptr %v_ch_4
   %v_is_rc_5 = alloca i64
   store i64 0, ptr %v_is_rc_5
   %v_mu_6 = alloca i64
   store i64 0, ptr %v_mu_6
-  %v_cap_7 = alloca i64
-  store i64 0, ptr %v_cap_7
-  %or_8 = alloca i64
-  store i64 0, ptr %or_8
-  %and_9 = alloca i64
-  store i64 0, ptr %and_9
-  %ifres_10 = alloca i64
-  store i64 0, ptr %ifres_10
-  %and_11 = alloca i64
-  store i64 0, ptr %and_11
-  %ifres_12 = alloca i64
-  store i64 0, ptr %ifres_12
-  %v_node_13 = alloca i64
-  store i64 0, ptr %v_node_13
-  %v_tail_14 = alloca i64
-  store i64 0, ptr %v_tail_14
-  %ifres_15 = alloca i64
-  store i64 0, ptr %ifres_15
+  %v_node_7 = alloca i64
+  store i64 0, ptr %v_node_7
+  %v_tail_8 = alloca i64
+  store i64 0, ptr %v_tail_8
   store i64 %arg_0, ptr %v_ch_ptr_1
   store i64 %arg_1, ptr %v_val_2
-  %t1 = load i64, ptr %v_ch_ptr_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
+  %mv_0 = load i64, ptr %v_ch_ptr_1
+  %t1 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_2, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_3
-  br label %endif_3
-endif_3:
-  %t5 = load i64, ptr %ifres_3
-  %t6 = load i64, ptr %v_ch_ptr_1
-  %t7 = add i64 %t6, 40
-  %t8 = call i64 @taut_fn_s_rd(i64 %t7)
-  store i64 %t8, ptr %v_ch_4
-  %t9 = load i64, ptr %v_ch_ptr_1
-  %t10 = add i64 %t9, 40
-  %t11 = add i64 %t10, 8
-  %t12 = call i64 @taut_fn_s_rd(i64 %t11)
-  %t13 = icmp ne i64 %t12, 0
-  %t14 = zext i1 %t13 to i64
-  store i64 %t14, ptr %v_is_rc_5
-  %t15 = load i64, ptr %v_ch_4
-  %t16 = add nsw i64 %t15, 0
-  %t17 = call i64 @taut_fn_s_rd(i64 %t16)
-  store i64 %t17, ptr %v_mu_6
-  %t18 = load i64, ptr %v_mu_6
-  call void @taut_os_mu_lock(i64 %t18)
-  %t19 = load i64, ptr %v_ch_4
-  %t20 = add i64 %t19, 56
-  %t21 = call i64 @taut_fn_s_rd(i64 %t20)
-  store i64 %t21, ptr %v_cap_7
-  %t22 = load i64, ptr %v_ch_4
-  %t23 = add i64 %t22, 64
-  %t24 = call i64 @taut_fn_s_rd(i64 %t23)
-  %t25 = icmp ne i64 %t24, 0
-  %t26 = zext i1 %t25 to i64
-  store i64 1, ptr %or_8
-  %t27 = icmp ne i64 %t26, 0
-  br i1 %t27, label %or_end_5, label %or_rhs_4
-or_rhs_4:
-  %t28 = load i64, ptr %v_cap_7
-  %t29 = icmp sgt i64 %t28, 0
-  %t30 = zext i1 %t29 to i64
-  store i64 0, ptr %and_9
-  %t31 = icmp ne i64 %t30, 0
-  br i1 %t31, label %and_rhs_6, label %and_end_7
-and_rhs_6:
-  %t32 = load i64, ptr %v_ch_4
-  %t33 = add i64 %t32, 48
-  %t34 = call i64 @taut_fn_s_rd(i64 %t33)
-  %t35 = load i64, ptr %v_cap_7
-  %t36 = icmp sge i64 %t34, %t35
-  %t37 = zext i1 %t36 to i64
-  %t38 = icmp ne i64 %t37, 0
-  %t39 = zext i1 %t38 to i64
-  store i64 %t39, ptr %and_9
-  br label %and_end_7
-and_end_7:
-  %t40 = load i64, ptr %and_9
-  %t41 = icmp ne i64 %t40, 0
-  %t42 = zext i1 %t41 to i64
-  store i64 %t42, ptr %or_8
-  br label %or_end_5
-or_end_5:
-  %t43 = load i64, ptr %or_8
-  %t44 = icmp ne i64 %t43, 0
-  br i1 %t44, label %then_8, label %else_9
-then_8:
-  %t45 = load i64, ptr %v_mu_6
-  call void @taut_os_mu_unlock(i64 %t45)
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_6 = load i64, ptr %v_ch_ptr_1
+  %mv_8 = add i64 %mv_6, 40
+  %mv_9 = call i64 @taut_fn_s_rd(i64 %mv_8)
+  store i64 %mv_9, ptr %v_ch_4
+  %mv_10 = load i64, ptr %v_ch_ptr_1
+  %mv_12 = add i64 %mv_10, 40
+  %mv_14 = add i64 %mv_12, 8
+  %mv_15 = call i64 @taut_fn_s_rd(i64 %mv_14)
+  %t3 = icmp ne i64 %mv_15, 0
+  %mv_17 = zext i1 %t3 to i64
+  store i64 %mv_17, ptr %v_is_rc_5
+  %mv_18 = load i64, ptr %v_ch_4
+  %mv_20 = add nsw i64 %mv_18, 0
+  %mv_21 = call i64 @taut_fn_s_rd(i64 %mv_20)
+  store i64 %mv_21, ptr %v_mu_6
+  %mv_22 = load i64, ptr %v_mu_6
+  call void @taut_os_mu_lock(i64 %mv_22)
+  %mv_23 = add i64 0, 0
+  %mv_24 = load i64, ptr %v_ch_4
+  %mv_26 = add i64 %mv_24, 56
+  %mv_27 = call i64 @taut_fn_s_rd(i64 %mv_26)
+  store i64 %mv_27, ptr %v_cap_3
+  %mv_28 = load i64, ptr %v_ch_4
+  %mv_30 = add i64 %mv_28, 64
+  %mv_31 = call i64 @taut_fn_s_rd(i64 %mv_30)
+  %t4 = icmp ne i64 %mv_31, 0
+  %mv_33 = zext i1 %t4 to i64
+  %t5 = icmp ne i64 %mv_33, 0
+  br i1 %t5, label %bb_5, label %bb_4
+bb_5:
+  %mv_34 = phi i64 [ 1, %bb_3 ], [ %mv_39, %bb_7 ]
+  %t6 = icmp ne i64 %mv_34, 0
+  br i1 %t6, label %bb_8, label %bb_9
+bb_4:
+  %mv_36 = load i64, ptr %v_cap_3
+  %t7 = icmp sgt i64 %mv_36, 0
+  %mv_38 = zext i1 %t7 to i64
+  %t8 = icmp ne i64 %mv_38, 0
+  br i1 %t8, label %bb_6, label %bb_7
+bb_8:
+  %mv_47 = load i64, ptr %v_mu_6
+  call void @taut_os_mu_unlock(i64 %mv_47)
+  %mv_48 = add i64 0, 0
   ret i64 0
-else_9:
-  store i64 0, ptr %ifres_10
-  br label %endif_10
-endif_10:
-  %t46 = load i64, ptr %ifres_10
-  %t47 = load i64, ptr %v_is_rc_5
-  store i64 0, ptr %and_11
-  %t48 = icmp ne i64 %t47, 0
-  br i1 %t48, label %and_rhs_11, label %and_end_12
-and_rhs_11:
-  %t49 = load i64, ptr %v_val_2
-  %t50 = icmp ne i64 %t49, 0
-  %t51 = zext i1 %t50 to i64
-  %t52 = icmp ne i64 %t51, 0
-  %t53 = zext i1 %t52 to i64
-  store i64 %t53, ptr %and_11
-  br label %and_end_12
-and_end_12:
-  %t54 = load i64, ptr %and_11
-  %t55 = icmp ne i64 %t54, 0
-  br i1 %t55, label %then_13, label %else_14
-then_13:
-  %t56 = load i64, ptr %v_val_2
-  call void @taut_rc_make_shared(i64 %t56)
-  %t57 = load i64, ptr %v_val_2
-  %t58 = call i64 @taut_rc_inc(i64 %t57)
-  store i64 0, ptr %ifres_12
-  br label %endif_15
-else_14:
-  store i64 0, ptr %ifres_12
-  br label %endif_15
-endif_15:
-  %t59 = load i64, ptr %ifres_12
-  %t60 = call ptr @malloc(i64 16)
-  %t61 = ptrtoint ptr %t60 to i64
-  store i64 %t61, ptr %v_node_13
-  %t62 = load i64, ptr %v_node_13
-  %t63 = add nsw i64 %t62, 0
-  %t64 = load i64, ptr %v_val_2
-  %t65 = call i64 @taut_fn_s_wr(i64 %t63, i64 %t64)
-  %t66 = load i64, ptr %v_node_13
-  %t67 = add i64 %t66, 8
-  %t68 = call i64 @taut_fn_s_wr(i64 %t67, i64 0)
-  %t69 = load i64, ptr %v_ch_4
-  %t70 = add i64 %t69, 32
-  %t71 = call i64 @taut_fn_s_rd(i64 %t70)
-  store i64 %t71, ptr %v_tail_14
-  %t72 = load i64, ptr %v_tail_14
-  %t73 = icmp ne i64 %t72, 0
-  %t74 = zext i1 %t73 to i64
-  %t75 = icmp ne i64 %t74, 0
-  br i1 %t75, label %then_16, label %else_17
-then_16:
-  %t76 = load i64, ptr %v_tail_14
-  %t77 = add i64 %t76, 8
-  %t78 = load i64, ptr %v_node_13
-  %t79 = call i64 @taut_fn_s_wr(i64 %t77, i64 %t78)
-  store i64 0, ptr %ifres_15
-  br label %endif_18
-else_17:
-  %t80 = load i64, ptr %v_ch_4
-  %t81 = add i64 %t80, 24
-  %t82 = load i64, ptr %v_node_13
-  %t83 = call i64 @taut_fn_s_wr(i64 %t81, i64 %t82)
-  store i64 0, ptr %ifres_15
-  br label %endif_18
-endif_18:
-  %t84 = load i64, ptr %ifres_15
-  %t85 = load i64, ptr %v_ch_4
-  %t86 = add i64 %t85, 32
-  %t87 = load i64, ptr %v_node_13
-  %t88 = call i64 @taut_fn_s_wr(i64 %t86, i64 %t87)
-  %t89 = load i64, ptr %v_ch_4
-  %t90 = add i64 %t89, 48
-  %t91 = load i64, ptr %v_ch_4
-  %t92 = add i64 %t91, 48
-  %t93 = call i64 @taut_fn_s_rd(i64 %t92)
-  %t94 = add i64 %t93, 1
-  %t95 = call i64 @taut_fn_s_wr(i64 %t90, i64 %t94)
-  %t96 = load i64, ptr %v_ch_4
-  %t97 = add i64 %t96, 8
-  %t98 = call i64 @taut_fn_s_rd(i64 %t97)
-  call void @taut_os_cv_signal(i64 %t98)
-  %t99 = load i64, ptr %v_ch_4
-  %t100 = call i64 @taut_fn_rt_chan_notify_waiters_locked(i64 %t99)
-  %t101 = load i64, ptr %v_mu_6
-  call void @taut_os_mu_unlock(i64 %t101)
+bb_9:
+  br label %bb_10
+bb_6:
+  %mv_41 = load i64, ptr %v_ch_4
+  %mv_43 = add i64 %mv_41, 48
+  %mv_44 = call i64 @taut_fn_s_rd(i64 %mv_43)
+  %mv_45 = load i64, ptr %v_cap_3
+  %t9 = icmp sge i64 %mv_44, %mv_45
+  %mv_46 = zext i1 %t9 to i64
+  br label %bb_7
+bb_7:
+  %mv_39 = phi i64 [ 0, %bb_4 ], [ %mv_46, %bb_6 ]
+  br label %bb_5
+bb_10:
+  %mv_52 = load i64, ptr %v_is_rc_5
+  %t10 = icmp ne i64 %mv_52, 0
+  br i1 %t10, label %bb_11, label %bb_12
+bb_11:
+  %mv_55 = load i64, ptr %v_val_2
+  %t11 = icmp ne i64 %mv_55, 0
+  %mv_57 = zext i1 %t11 to i64
+  br label %bb_12
+bb_12:
+  %mv_53 = phi i64 [ 0, %bb_10 ], [ %mv_57, %bb_11 ]
+  %t12 = icmp ne i64 %mv_53, 0
+  br i1 %t12, label %bb_13, label %bb_14
+bb_13:
+  %mv_58 = load i64, ptr %v_val_2
+  call void @taut_rc_make_shared(i64 %mv_58)
+  %mv_59 = add i64 0, 0
+  %mv_60 = load i64, ptr %v_val_2
+  %t13 = call i64 @taut_rc_inc(i64 %mv_60)
+  %mv_61 = add i64 %t13, 0
+  br label %bb_15
+bb_14:
+  br label %bb_15
+bb_15:
+  %t14 = call ptr @malloc(i64 16)
+  %t15 = ptrtoint ptr %t14 to i64
+  %mv_67 = add i64 %t15, 0
+  %mv_68 = add i64 %mv_67, 0
+  %mv_69 = add i64 %mv_68, 0
+  store i64 %mv_69, ptr %v_node_7
+  %mv_70 = load i64, ptr %v_node_7
+  %mv_72 = add nsw i64 %mv_70, 0
+  %mv_73 = load i64, ptr %v_val_2
+  %mv_74 = call i64 @taut_fn_s_wr(i64 %mv_72, i64 %mv_73)
+  %mv_75 = load i64, ptr %v_node_7
+  %mv_77 = add i64 %mv_75, 8
+  %mv_79 = call i64 @taut_fn_s_wr(i64 %mv_77, i64 0)
+  %mv_80 = load i64, ptr %v_ch_4
+  %mv_82 = add i64 %mv_80, 32
+  %mv_83 = call i64 @taut_fn_s_rd(i64 %mv_82)
+  store i64 %mv_83, ptr %v_tail_8
+  %mv_84 = load i64, ptr %v_tail_8
+  %t16 = icmp ne i64 %mv_84, 0
+  %mv_86 = zext i1 %t16 to i64
+  %t17 = icmp ne i64 %mv_86, 0
+  br i1 %t17, label %bb_16, label %bb_17
+bb_16:
+  %mv_87 = load i64, ptr %v_tail_8
+  %mv_89 = add i64 %mv_87, 8
+  %mv_90 = load i64, ptr %v_node_7
+  %mv_91 = call i64 @taut_fn_s_wr(i64 %mv_89, i64 %mv_90)
+  br label %bb_18
+bb_17:
+  %mv_92 = load i64, ptr %v_ch_4
+  %mv_94 = add i64 %mv_92, 24
+  %mv_95 = load i64, ptr %v_node_7
+  %mv_96 = call i64 @taut_fn_s_wr(i64 %mv_94, i64 %mv_95)
+  br label %bb_18
+bb_18:
+  %mv_98 = load i64, ptr %v_ch_4
+  %mv_100 = add i64 %mv_98, 32
+  %mv_101 = load i64, ptr %v_node_7
+  %mv_102 = call i64 @taut_fn_s_wr(i64 %mv_100, i64 %mv_101)
+  %mv_103 = load i64, ptr %v_ch_4
+  %mv_105 = add i64 %mv_103, 48
+  %mv_106 = load i64, ptr %v_ch_4
+  %mv_108 = add i64 %mv_106, 48
+  %mv_109 = call i64 @taut_fn_s_rd(i64 %mv_108)
+  %mv_111 = add i64 %mv_109, 1
+  %mv_112 = call i64 @taut_fn_s_wr(i64 %mv_105, i64 %mv_111)
+  %mv_113 = load i64, ptr %v_ch_4
+  %mv_115 = add i64 %mv_113, 8
+  %mv_116 = call i64 @taut_fn_s_rd(i64 %mv_115)
+  call void @taut_os_cv_signal(i64 %mv_116)
+  %mv_117 = add i64 0, 0
+  %mv_118 = load i64, ptr %v_ch_4
+  %mv_119 = call i64 @taut_fn_rt_chan_notify_waiters_locked(i64 %mv_118)
+  %mv_120 = load i64, ptr %v_mu_6
+  call void @taut_os_mu_unlock(i64 %mv_120)
+  %mv_121 = add i64 0, 0
   ret i64 1
 }
 
@@ -2631,218 +2412,190 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_chan_recv(i64 %arg_0) nounwind {
+define i64 @taut_fn_rt_chan_recv(i64 %arg_0) nounwind {
 entry:
   %v_ch_ptr_1 = alloca i64
   store i64 0, ptr %v_ch_ptr_1
-  %ifres_2 = alloca i64
-  store i64 0, ptr %ifres_2
-  %v_ch_3 = alloca i64
-  store i64 0, ptr %v_ch_3
-  %v_is_rc_4 = alloca i64
-  store i64 0, ptr %v_is_rc_4
-  %v_mu_5 = alloca i64
-  store i64 0, ptr %v_mu_5
-  %and_6 = alloca i64
-  store i64 0, ptr %and_6
-  %ifres_7 = alloca i64
-  store i64 0, ptr %ifres_7
-  %v_cv_ne_8 = alloca i64
-  store i64 0, ptr %v_cv_ne_8
-  %and_9 = alloca i64
-  store i64 0, ptr %and_9
-  %v_head_10 = alloca i64
-  store i64 0, ptr %v_head_10
-  %ifres_11 = alloca i64
-  store i64 0, ptr %ifres_11
-  %v_nxt_12 = alloca i64
-  store i64 0, ptr %v_nxt_12
-  %ifres_13 = alloca i64
-  store i64 0, ptr %ifres_13
-  %v_v_14 = alloca i64
-  store i64 0, ptr %v_v_14
-  %ifres_15 = alloca i64
-  store i64 0, ptr %ifres_15
+  %v_ch_2 = alloca i64
+  store i64 0, ptr %v_ch_2
+  %v_cv_ne_3 = alloca i64
+  store i64 0, ptr %v_cv_ne_3
+  %v_head_4 = alloca i64
+  store i64 0, ptr %v_head_4
+  %v_is_rc_5 = alloca i64
+  store i64 0, ptr %v_is_rc_5
+  %v_mu_6 = alloca i64
+  store i64 0, ptr %v_mu_6
+  %v_nxt_7 = alloca i64
+  store i64 0, ptr %v_nxt_7
+  %v_v_8 = alloca i64
+  store i64 0, ptr %v_v_8
   store i64 %arg_0, ptr %v_ch_ptr_1
-  %t1 = load i64, ptr %v_ch_ptr_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
-  %t5 = call i64 @taut_fn_rt_chan_make_option(i64 0, i64 0, i64 0)
-  ret i64 %t5
-else_2:
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-endif_3:
-  %t6 = load i64, ptr %ifres_2
-  %t7 = load i64, ptr %v_ch_ptr_1
-  %t8 = add i64 %t7, 40
-  %t9 = call i64 @taut_fn_s_rd(i64 %t8)
-  store i64 %t9, ptr %v_ch_3
-  %t10 = load i64, ptr %v_ch_ptr_1
-  %t11 = add i64 %t10, 40
-  %t12 = add i64 %t11, 8
-  %t13 = call i64 @taut_fn_s_rd(i64 %t12)
-  %t14 = icmp ne i64 %t13, 0
-  %t15 = zext i1 %t14 to i64
-  store i64 %t15, ptr %v_is_rc_4
-  %t16 = load i64, ptr %v_ch_3
-  %t17 = add nsw i64 %t16, 0
-  %t18 = call i64 @taut_fn_s_rd(i64 %t17)
-  store i64 %t18, ptr %v_mu_5
-  %t19 = load i64, ptr %v_mu_5
-  call void @taut_os_mu_lock(i64 %t19)
-  %t20 = load i64, ptr %v_ch_3
-  %t21 = add i64 %t20, 24
-  %t22 = call i64 @taut_fn_s_rd(i64 %t21)
-  %t23 = icmp eq i64 %t22, 0
-  %t24 = zext i1 %t23 to i64
-  store i64 0, ptr %and_6
-  %t25 = icmp ne i64 %t24, 0
-  br i1 %t25, label %and_rhs_4, label %and_end_5
-and_rhs_4:
-  %t26 = load i64, ptr %v_ch_3
-  %t27 = add i64 %t26, 64
-  %t28 = call i64 @taut_fn_s_rd(i64 %t27)
-  %t29 = icmp eq i64 %t28, 0
-  %t30 = zext i1 %t29 to i64
-  %t31 = icmp ne i64 %t30, 0
-  %t32 = zext i1 %t31 to i64
-  store i64 %t32, ptr %and_6
-  br label %and_end_5
-and_end_5:
-  %t33 = load i64, ptr %and_6
-  %t34 = icmp ne i64 %t33, 0
-  br i1 %t34, label %then_6, label %else_7
-then_6:
-  %t35 = load i64, ptr %v_ch_3
-  %t36 = add i64 %t35, 8
-  %t37 = call i64 @taut_fn_s_rd(i64 %t36)
-  store i64 %t37, ptr %v_cv_ne_8
-  %t38 = call i64 @taut_fn_rt_sched_enter_blocking()
-  br label %whdr_9
-whdr_9:
-  %t39 = load i64, ptr %v_ch_3
-  %t40 = add i64 %t39, 24
-  %t41 = call i64 @taut_fn_s_rd(i64 %t40)
-  %t42 = icmp eq i64 %t41, 0
-  %t43 = zext i1 %t42 to i64
-  store i64 0, ptr %and_9
-  %t44 = icmp ne i64 %t43, 0
-  br i1 %t44, label %and_rhs_12, label %and_end_13
-and_rhs_12:
-  %t45 = load i64, ptr %v_ch_3
-  %t46 = add i64 %t45, 64
-  %t47 = call i64 @taut_fn_s_rd(i64 %t46)
-  %t48 = icmp eq i64 %t47, 0
-  %t49 = zext i1 %t48 to i64
-  %t50 = icmp ne i64 %t49, 0
-  %t51 = zext i1 %t50 to i64
-  store i64 %t51, ptr %and_9
-  br label %and_end_13
-and_end_13:
-  %t52 = load i64, ptr %and_9
-  %t53 = icmp ne i64 %t52, 0
-  br i1 %t53, label %wbody_10, label %wexit_11
-wbody_10:
-  %t54 = load i64, ptr %v_cv_ne_8
-  %t55 = load i64, ptr %v_mu_5
-  call void @taut_os_cv_wait(i64 %t54, i64 %t55)
-  br label %whdr_9
-wexit_11:
-  %t56 = call i64 @taut_fn_rt_sched_exit_blocking()
-  store i64 0, ptr %ifres_7
-  br label %endif_8
-else_7:
-  store i64 0, ptr %ifres_7
-  br label %endif_8
-endif_8:
-  %t57 = load i64, ptr %ifres_7
-  %t58 = load i64, ptr %v_ch_3
-  %t59 = add i64 %t58, 24
-  %t60 = call i64 @taut_fn_s_rd(i64 %t59)
-  store i64 %t60, ptr %v_head_10
-  %t61 = load i64, ptr %v_head_10
-  %t62 = icmp ne i64 %t61, 0
-  %t63 = zext i1 %t62 to i64
-  %t64 = icmp ne i64 %t63, 0
-  br i1 %t64, label %then_14, label %else_15
-then_14:
-  %t65 = load i64, ptr %v_head_10
-  %t66 = add i64 %t65, 8
-  %t67 = call i64 @taut_fn_s_rd(i64 %t66)
-  store i64 %t67, ptr %v_nxt_12
-  %t68 = load i64, ptr %v_ch_3
-  %t69 = add i64 %t68, 24
-  %t70 = load i64, ptr %v_nxt_12
-  %t71 = call i64 @taut_fn_s_wr(i64 %t69, i64 %t70)
-  %t72 = load i64, ptr %v_nxt_12
-  %t73 = icmp eq i64 %t72, 0
-  %t74 = zext i1 %t73 to i64
-  %t75 = icmp ne i64 %t74, 0
-  br i1 %t75, label %then_17, label %else_18
-then_17:
-  %t76 = load i64, ptr %v_ch_3
-  %t77 = add i64 %t76, 32
-  %t78 = call i64 @taut_fn_s_wr(i64 %t77, i64 0)
-  store i64 0, ptr %ifres_13
-  br label %endif_19
-else_18:
-  store i64 0, ptr %ifres_13
-  br label %endif_19
-endif_19:
-  %t79 = load i64, ptr %ifres_13
-  %t80 = load i64, ptr %v_ch_3
-  %t81 = add i64 %t80, 48
-  %t82 = load i64, ptr %v_ch_3
-  %t83 = add i64 %t82, 48
-  %t84 = call i64 @taut_fn_s_rd(i64 %t83)
-  %t85 = sub i64 %t84, 1
-  %t86 = call i64 @taut_fn_s_wr(i64 %t81, i64 %t85)
-  %t87 = load i64, ptr %v_head_10
-  %t88 = add nsw i64 %t87, 0
-  %t89 = call i64 @taut_fn_s_rd(i64 %t88)
-  store i64 %t89, ptr %v_v_14
-  %t90 = load i64, ptr %v_head_10
-  %t91 = inttoptr i64 %t90 to ptr
-  call void @free(ptr %t91)
-  %t92 = load i64, ptr %v_ch_3
-  %t93 = add i64 %t92, 56
-  %t94 = call i64 @taut_fn_s_rd(i64 %t93)
-  %t95 = icmp sgt i64 %t94, 0
-  %t96 = zext i1 %t95 to i64
-  %t97 = icmp ne i64 %t96, 0
-  br i1 %t97, label %then_20, label %else_21
-then_20:
-  %t98 = load i64, ptr %v_ch_3
-  %t99 = add i64 %t98, 16
-  %t100 = call i64 @taut_fn_s_rd(i64 %t99)
-  call void @taut_os_cv_signal(i64 %t100)
-  store i64 0, ptr %ifres_15
-  br label %endif_22
-else_21:
-  store i64 0, ptr %ifres_15
-  br label %endif_22
-endif_22:
-  %t101 = load i64, ptr %ifres_15
-  %t102 = load i64, ptr %v_mu_5
-  call void @taut_os_mu_unlock(i64 %t102)
-  %t103 = load i64, ptr %v_v_14
-  %t104 = load i64, ptr %v_is_rc_4
-  %t105 = call i64 @taut_fn_rt_chan_make_option(i64 1, i64 %t103, i64 %t104)
-  ret i64 %t105
-else_15:
-  store i64 0, ptr %ifres_11
-  br label %endif_16
-endif_16:
-  %t106 = load i64, ptr %ifres_11
-  %t107 = load i64, ptr %v_mu_5
-  call void @taut_os_mu_unlock(i64 %t107)
-  %t108 = load i64, ptr %v_is_rc_4
-  %t109 = call i64 @taut_fn_rt_chan_make_option(i64 0, i64 0, i64 %t108)
-  ret i64 %t109
+  %mv_0 = load i64, ptr %v_ch_ptr_1
+  %t1 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_2, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
+  %mv_6 = call i64 @taut_fn_rt_chan_make_option(i64 0, i64 0, i64 0)
+  ret i64 %mv_6
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_9 = load i64, ptr %v_ch_ptr_1
+  %mv_11 = add i64 %mv_9, 40
+  %mv_12 = call i64 @taut_fn_s_rd(i64 %mv_11)
+  store i64 %mv_12, ptr %v_ch_2
+  %mv_13 = load i64, ptr %v_ch_ptr_1
+  %mv_15 = add i64 %mv_13, 40
+  %mv_17 = add i64 %mv_15, 8
+  %mv_18 = call i64 @taut_fn_s_rd(i64 %mv_17)
+  %t3 = icmp ne i64 %mv_18, 0
+  %mv_20 = zext i1 %t3 to i64
+  store i64 %mv_20, ptr %v_is_rc_5
+  %mv_21 = load i64, ptr %v_ch_2
+  %mv_23 = add nsw i64 %mv_21, 0
+  %mv_24 = call i64 @taut_fn_s_rd(i64 %mv_23)
+  store i64 %mv_24, ptr %v_mu_6
+  %mv_25 = load i64, ptr %v_mu_6
+  call void @taut_os_mu_lock(i64 %mv_25)
+  %mv_26 = add i64 0, 0
+  %mv_27 = load i64, ptr %v_ch_2
+  %mv_29 = add i64 %mv_27, 24
+  %mv_30 = call i64 @taut_fn_s_rd(i64 %mv_29)
+  %t4 = icmp eq i64 %mv_30, 0
+  %mv_32 = zext i1 %t4 to i64
+  %t5 = icmp ne i64 %mv_32, 0
+  br i1 %t5, label %bb_4, label %bb_5
+bb_4:
+  %mv_35 = load i64, ptr %v_ch_2
+  %mv_37 = add i64 %mv_35, 64
+  %mv_38 = call i64 @taut_fn_s_rd(i64 %mv_37)
+  %t6 = icmp eq i64 %mv_38, 0
+  %mv_40 = zext i1 %t6 to i64
+  br label %bb_5
+bb_5:
+  %mv_33 = phi i64 [ 0, %bb_3 ], [ %mv_40, %bb_4 ]
+  %t7 = icmp ne i64 %mv_33, 0
+  br i1 %t7, label %bb_6, label %bb_7
+bb_6:
+  %mv_41 = load i64, ptr %v_ch_2
+  %mv_43 = add i64 %mv_41, 8
+  %mv_44 = call i64 @taut_fn_s_rd(i64 %mv_43)
+  store i64 %mv_44, ptr %v_cv_ne_3
+  %mv_45 = call i64 @taut_fn_rt_sched_enter_blocking()
+  br label %bb_9
+bb_7:
+  br label %bb_8
+bb_9:
+  %mv_46 = load i64, ptr %v_ch_2
+  %mv_48 = add i64 %mv_46, 24
+  %mv_49 = call i64 @taut_fn_s_rd(i64 %mv_48)
+  %t8 = icmp eq i64 %mv_49, 0
+  %mv_51 = zext i1 %t8 to i64
+  %t9 = icmp ne i64 %mv_51, 0
+  br i1 %t9, label %bb_12, label %bb_13
+bb_8:
+  %mv_66 = load i64, ptr %v_ch_2
+  %mv_68 = add i64 %mv_66, 24
+  %mv_69 = call i64 @taut_fn_s_rd(i64 %mv_68)
+  store i64 %mv_69, ptr %v_head_4
+  %mv_70 = load i64, ptr %v_head_4
+  %t10 = icmp ne i64 %mv_70, 0
+  %mv_72 = zext i1 %t10 to i64
+  %t11 = icmp ne i64 %mv_72, 0
+  br i1 %t11, label %bb_14, label %bb_15
+bb_12:
+  %mv_54 = load i64, ptr %v_ch_2
+  %mv_56 = add i64 %mv_54, 64
+  %mv_57 = call i64 @taut_fn_s_rd(i64 %mv_56)
+  %t12 = icmp eq i64 %mv_57, 0
+  %mv_59 = zext i1 %t12 to i64
+  br label %bb_13
+bb_13:
+  %mv_52 = phi i64 [ 0, %bb_9 ], [ %mv_59, %bb_12 ]
+  %t13 = icmp ne i64 %mv_52, 0
+  br i1 %t13, label %bb_10, label %bb_11
+bb_14:
+  %mv_73 = load i64, ptr %v_head_4
+  %mv_75 = add i64 %mv_73, 8
+  %mv_76 = call i64 @taut_fn_s_rd(i64 %mv_75)
+  store i64 %mv_76, ptr %v_nxt_7
+  %mv_77 = load i64, ptr %v_ch_2
+  %mv_79 = add i64 %mv_77, 24
+  %mv_80 = load i64, ptr %v_nxt_7
+  %mv_81 = call i64 @taut_fn_s_wr(i64 %mv_79, i64 %mv_80)
+  %mv_82 = load i64, ptr %v_nxt_7
+  %t14 = icmp eq i64 %mv_82, 0
+  %mv_84 = zext i1 %t14 to i64
+  %t15 = icmp ne i64 %mv_84, 0
+  br i1 %t15, label %bb_17, label %bb_18
+bb_15:
+  br label %bb_16
+bb_10:
+  %mv_60 = load i64, ptr %v_cv_ne_3
+  %mv_61 = load i64, ptr %v_mu_6
+  call void @taut_os_cv_wait(i64 %mv_60, i64 %mv_61)
+  %mv_62 = add i64 0, 0
+  br label %bb_9
+bb_11:
+  %mv_63 = call i64 @taut_fn_rt_sched_exit_blocking()
+  br label %bb_8
+bb_17:
+  %mv_85 = load i64, ptr %v_ch_2
+  %mv_87 = add i64 %mv_85, 32
+  %mv_89 = call i64 @taut_fn_s_wr(i64 %mv_87, i64 0)
+  br label %bb_19
+bb_18:
+  br label %bb_19
+bb_16:
+  %mv_130 = load i64, ptr %v_mu_6
+  call void @taut_os_mu_unlock(i64 %mv_130)
+  %mv_131 = add i64 0, 0
+  %mv_134 = load i64, ptr %v_is_rc_5
+  %mv_135 = call i64 @taut_fn_rt_chan_make_option(i64 0, i64 0, i64 %mv_134)
+  ret i64 %mv_135
+bb_19:
+  %mv_92 = load i64, ptr %v_ch_2
+  %mv_94 = add i64 %mv_92, 48
+  %mv_95 = load i64, ptr %v_ch_2
+  %mv_97 = add i64 %mv_95, 48
+  %mv_98 = call i64 @taut_fn_s_rd(i64 %mv_97)
+  %mv_100 = sub i64 %mv_98, 1
+  %mv_101 = call i64 @taut_fn_s_wr(i64 %mv_94, i64 %mv_100)
+  %mv_102 = load i64, ptr %v_head_4
+  %mv_104 = add nsw i64 %mv_102, 0
+  %mv_105 = call i64 @taut_fn_s_rd(i64 %mv_104)
+  store i64 %mv_105, ptr %v_v_8
+  %mv_106 = load i64, ptr %v_head_4
+  %mv_107 = add i64 %mv_106, 0
+  %t16 = inttoptr i64 %mv_107 to ptr
+  call void @free(ptr %t16)
+  %mv_108 = add i64 0, 0
+  %mv_109 = load i64, ptr %v_ch_2
+  %mv_111 = add i64 %mv_109, 56
+  %mv_112 = call i64 @taut_fn_s_rd(i64 %mv_111)
+  %t17 = icmp sgt i64 %mv_112, 0
+  %mv_114 = zext i1 %t17 to i64
+  %t18 = icmp ne i64 %mv_114, 0
+  br i1 %t18, label %bb_20, label %bb_21
+bb_20:
+  %mv_115 = load i64, ptr %v_ch_2
+  %mv_117 = add i64 %mv_115, 16
+  %mv_118 = call i64 @taut_fn_s_rd(i64 %mv_117)
+  call void @taut_os_cv_signal(i64 %mv_118)
+  %mv_119 = add i64 0, 0
+  br label %bb_22
+bb_21:
+  br label %bb_22
+bb_22:
+  %mv_122 = load i64, ptr %v_mu_6
+  call void @taut_os_mu_unlock(i64 %mv_122)
+  %mv_123 = add i64 0, 0
+  %mv_125 = load i64, ptr %v_v_8
+  %mv_126 = load i64, ptr %v_is_rc_5
+  %mv_127 = call i64 @taut_fn_rt_chan_make_option(i64 1, i64 %mv_125, i64 %mv_126)
+  ret i64 %mv_127
 }
 
 define i64 @taut_chan_recv(i64 %c_arg_0) nounwind {
@@ -2851,144 +2604,132 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_chan_try_recv(i64 %arg_0) nounwind {
+define i64 @taut_fn_rt_chan_try_recv(i64 %arg_0) nounwind {
 entry:
   %v_ch_ptr_1 = alloca i64
   store i64 0, ptr %v_ch_ptr_1
-  %ifres_2 = alloca i64
-  store i64 0, ptr %ifres_2
-  %v_ch_3 = alloca i64
-  store i64 0, ptr %v_ch_3
+  %v_ch_2 = alloca i64
+  store i64 0, ptr %v_ch_2
+  %v_head_3 = alloca i64
+  store i64 0, ptr %v_head_3
   %v_is_rc_4 = alloca i64
   store i64 0, ptr %v_is_rc_4
   %v_mu_5 = alloca i64
   store i64 0, ptr %v_mu_5
-  %v_head_6 = alloca i64
-  store i64 0, ptr %v_head_6
-  %ifres_7 = alloca i64
-  store i64 0, ptr %ifres_7
-  %v_nxt_8 = alloca i64
-  store i64 0, ptr %v_nxt_8
-  %ifres_9 = alloca i64
-  store i64 0, ptr %ifres_9
-  %v_v_10 = alloca i64
-  store i64 0, ptr %v_v_10
-  %ifres_11 = alloca i64
-  store i64 0, ptr %ifres_11
+  %v_nxt_6 = alloca i64
+  store i64 0, ptr %v_nxt_6
+  %v_v_7 = alloca i64
+  store i64 0, ptr %v_v_7
   store i64 %arg_0, ptr %v_ch_ptr_1
-  %t1 = load i64, ptr %v_ch_ptr_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
-  %t5 = call i64 @taut_fn_rt_chan_make_option(i64 0, i64 0, i64 0)
-  ret i64 %t5
-else_2:
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-endif_3:
-  %t6 = load i64, ptr %ifres_2
-  %t7 = load i64, ptr %v_ch_ptr_1
-  %t8 = add i64 %t7, 40
-  %t9 = call i64 @taut_fn_s_rd(i64 %t8)
-  store i64 %t9, ptr %v_ch_3
-  %t10 = load i64, ptr %v_ch_ptr_1
-  %t11 = add i64 %t10, 40
-  %t12 = add i64 %t11, 8
-  %t13 = call i64 @taut_fn_s_rd(i64 %t12)
-  %t14 = icmp ne i64 %t13, 0
-  %t15 = zext i1 %t14 to i64
-  store i64 %t15, ptr %v_is_rc_4
-  %t16 = load i64, ptr %v_ch_3
-  %t17 = add nsw i64 %t16, 0
-  %t18 = call i64 @taut_fn_s_rd(i64 %t17)
-  store i64 %t18, ptr %v_mu_5
-  %t19 = load i64, ptr %v_mu_5
-  call void @taut_os_mu_lock(i64 %t19)
-  %t20 = load i64, ptr %v_ch_3
-  %t21 = add i64 %t20, 24
-  %t22 = call i64 @taut_fn_s_rd(i64 %t21)
-  store i64 %t22, ptr %v_head_6
-  %t23 = load i64, ptr %v_head_6
-  %t24 = icmp ne i64 %t23, 0
-  %t25 = zext i1 %t24 to i64
-  %t26 = icmp ne i64 %t25, 0
-  br i1 %t26, label %then_4, label %else_5
-then_4:
-  %t27 = load i64, ptr %v_head_6
-  %t28 = add i64 %t27, 8
-  %t29 = call i64 @taut_fn_s_rd(i64 %t28)
-  store i64 %t29, ptr %v_nxt_8
-  %t30 = load i64, ptr %v_ch_3
-  %t31 = add i64 %t30, 24
-  %t32 = load i64, ptr %v_nxt_8
-  %t33 = call i64 @taut_fn_s_wr(i64 %t31, i64 %t32)
-  %t34 = load i64, ptr %v_nxt_8
-  %t35 = icmp eq i64 %t34, 0
-  %t36 = zext i1 %t35 to i64
-  %t37 = icmp ne i64 %t36, 0
-  br i1 %t37, label %then_7, label %else_8
-then_7:
-  %t38 = load i64, ptr %v_ch_3
-  %t39 = add i64 %t38, 32
-  %t40 = call i64 @taut_fn_s_wr(i64 %t39, i64 0)
-  store i64 0, ptr %ifres_9
-  br label %endif_9
-else_8:
-  store i64 0, ptr %ifres_9
-  br label %endif_9
-endif_9:
-  %t41 = load i64, ptr %ifres_9
-  %t42 = load i64, ptr %v_ch_3
-  %t43 = add i64 %t42, 48
-  %t44 = load i64, ptr %v_ch_3
-  %t45 = add i64 %t44, 48
-  %t46 = call i64 @taut_fn_s_rd(i64 %t45)
-  %t47 = sub i64 %t46, 1
-  %t48 = call i64 @taut_fn_s_wr(i64 %t43, i64 %t47)
-  %t49 = load i64, ptr %v_head_6
-  %t50 = add nsw i64 %t49, 0
-  %t51 = call i64 @taut_fn_s_rd(i64 %t50)
-  store i64 %t51, ptr %v_v_10
-  %t52 = load i64, ptr %v_head_6
-  %t53 = inttoptr i64 %t52 to ptr
-  call void @free(ptr %t53)
-  %t54 = load i64, ptr %v_ch_3
-  %t55 = add i64 %t54, 56
-  %t56 = call i64 @taut_fn_s_rd(i64 %t55)
-  %t57 = icmp sgt i64 %t56, 0
-  %t58 = zext i1 %t57 to i64
-  %t59 = icmp ne i64 %t58, 0
-  br i1 %t59, label %then_10, label %else_11
-then_10:
-  %t60 = load i64, ptr %v_ch_3
-  %t61 = add i64 %t60, 16
-  %t62 = call i64 @taut_fn_s_rd(i64 %t61)
-  call void @taut_os_cv_signal(i64 %t62)
-  store i64 0, ptr %ifres_11
-  br label %endif_12
-else_11:
-  store i64 0, ptr %ifres_11
-  br label %endif_12
-endif_12:
-  %t63 = load i64, ptr %ifres_11
-  %t64 = load i64, ptr %v_mu_5
-  call void @taut_os_mu_unlock(i64 %t64)
-  %t65 = load i64, ptr %v_v_10
-  %t66 = load i64, ptr %v_is_rc_4
-  %t67 = call i64 @taut_fn_rt_chan_make_option(i64 1, i64 %t65, i64 %t66)
-  ret i64 %t67
-else_5:
-  store i64 0, ptr %ifres_7
-  br label %endif_6
-endif_6:
-  %t68 = load i64, ptr %ifres_7
-  %t69 = load i64, ptr %v_mu_5
-  call void @taut_os_mu_unlock(i64 %t69)
-  %t70 = load i64, ptr %v_is_rc_4
-  %t71 = call i64 @taut_fn_rt_chan_make_option(i64 0, i64 0, i64 %t70)
-  ret i64 %t71
+  %mv_0 = load i64, ptr %v_ch_ptr_1
+  %t1 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_2, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
+  %mv_6 = call i64 @taut_fn_rt_chan_make_option(i64 0, i64 0, i64 0)
+  ret i64 %mv_6
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_9 = load i64, ptr %v_ch_ptr_1
+  %mv_11 = add i64 %mv_9, 40
+  %mv_12 = call i64 @taut_fn_s_rd(i64 %mv_11)
+  store i64 %mv_12, ptr %v_ch_2
+  %mv_13 = load i64, ptr %v_ch_ptr_1
+  %mv_15 = add i64 %mv_13, 40
+  %mv_17 = add i64 %mv_15, 8
+  %mv_18 = call i64 @taut_fn_s_rd(i64 %mv_17)
+  %t3 = icmp ne i64 %mv_18, 0
+  %mv_20 = zext i1 %t3 to i64
+  store i64 %mv_20, ptr %v_is_rc_4
+  %mv_21 = load i64, ptr %v_ch_2
+  %mv_23 = add nsw i64 %mv_21, 0
+  %mv_24 = call i64 @taut_fn_s_rd(i64 %mv_23)
+  store i64 %mv_24, ptr %v_mu_5
+  %mv_25 = load i64, ptr %v_mu_5
+  call void @taut_os_mu_lock(i64 %mv_25)
+  %mv_26 = add i64 0, 0
+  %mv_27 = load i64, ptr %v_ch_2
+  %mv_29 = add i64 %mv_27, 24
+  %mv_30 = call i64 @taut_fn_s_rd(i64 %mv_29)
+  store i64 %mv_30, ptr %v_head_3
+  %mv_31 = load i64, ptr %v_head_3
+  %t4 = icmp ne i64 %mv_31, 0
+  %mv_33 = zext i1 %t4 to i64
+  %t5 = icmp ne i64 %mv_33, 0
+  br i1 %t5, label %bb_4, label %bb_5
+bb_4:
+  %mv_34 = load i64, ptr %v_head_3
+  %mv_36 = add i64 %mv_34, 8
+  %mv_37 = call i64 @taut_fn_s_rd(i64 %mv_36)
+  store i64 %mv_37, ptr %v_nxt_6
+  %mv_38 = load i64, ptr %v_ch_2
+  %mv_40 = add i64 %mv_38, 24
+  %mv_41 = load i64, ptr %v_nxt_6
+  %mv_42 = call i64 @taut_fn_s_wr(i64 %mv_40, i64 %mv_41)
+  %mv_43 = load i64, ptr %v_nxt_6
+  %t6 = icmp eq i64 %mv_43, 0
+  %mv_45 = zext i1 %t6 to i64
+  %t7 = icmp ne i64 %mv_45, 0
+  br i1 %t7, label %bb_7, label %bb_8
+bb_5:
+  br label %bb_6
+bb_7:
+  %mv_46 = load i64, ptr %v_ch_2
+  %mv_48 = add i64 %mv_46, 32
+  %mv_50 = call i64 @taut_fn_s_wr(i64 %mv_48, i64 0)
+  br label %bb_9
+bb_8:
+  br label %bb_9
+bb_6:
+  %mv_91 = load i64, ptr %v_mu_5
+  call void @taut_os_mu_unlock(i64 %mv_91)
+  %mv_92 = add i64 0, 0
+  %mv_95 = load i64, ptr %v_is_rc_4
+  %mv_96 = call i64 @taut_fn_rt_chan_make_option(i64 0, i64 0, i64 %mv_95)
+  ret i64 %mv_96
+bb_9:
+  %mv_53 = load i64, ptr %v_ch_2
+  %mv_55 = add i64 %mv_53, 48
+  %mv_56 = load i64, ptr %v_ch_2
+  %mv_58 = add i64 %mv_56, 48
+  %mv_59 = call i64 @taut_fn_s_rd(i64 %mv_58)
+  %mv_61 = sub i64 %mv_59, 1
+  %mv_62 = call i64 @taut_fn_s_wr(i64 %mv_55, i64 %mv_61)
+  %mv_63 = load i64, ptr %v_head_3
+  %mv_65 = add nsw i64 %mv_63, 0
+  %mv_66 = call i64 @taut_fn_s_rd(i64 %mv_65)
+  store i64 %mv_66, ptr %v_v_7
+  %mv_67 = load i64, ptr %v_head_3
+  %mv_68 = add i64 %mv_67, 0
+  %t8 = inttoptr i64 %mv_68 to ptr
+  call void @free(ptr %t8)
+  %mv_69 = add i64 0, 0
+  %mv_70 = load i64, ptr %v_ch_2
+  %mv_72 = add i64 %mv_70, 56
+  %mv_73 = call i64 @taut_fn_s_rd(i64 %mv_72)
+  %t9 = icmp sgt i64 %mv_73, 0
+  %mv_75 = zext i1 %t9 to i64
+  %t10 = icmp ne i64 %mv_75, 0
+  br i1 %t10, label %bb_10, label %bb_11
+bb_10:
+  %mv_76 = load i64, ptr %v_ch_2
+  %mv_78 = add i64 %mv_76, 16
+  %mv_79 = call i64 @taut_fn_s_rd(i64 %mv_78)
+  call void @taut_os_cv_signal(i64 %mv_79)
+  %mv_80 = add i64 0, 0
+  br label %bb_12
+bb_11:
+  br label %bb_12
+bb_12:
+  %mv_83 = load i64, ptr %v_mu_5
+  call void @taut_os_mu_unlock(i64 %mv_83)
+  %mv_84 = add i64 0, 0
+  %mv_86 = load i64, ptr %v_v_7
+  %mv_87 = load i64, ptr %v_is_rc_4
+  %mv_88 = call i64 @taut_fn_rt_chan_make_option(i64 1, i64 %mv_86, i64 %mv_87)
+  ret i64 %mv_88
 }
 
 define i64 @taut_chan_try_recv(i64 %c_arg_0) nounwind {
@@ -2997,54 +2738,54 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_chan_close(i64 %arg_0) nounwind {
+define i64 @taut_fn_rt_chan_close(i64 %arg_0) nounwind {
 entry:
   %v_ch_ptr_1 = alloca i64
   store i64 0, ptr %v_ch_ptr_1
-  %ifres_2 = alloca i64
-  store i64 0, ptr %ifres_2
-  %v_ch_3 = alloca i64
-  store i64 0, ptr %v_ch_3
-  %v_mu_4 = alloca i64
-  store i64 0, ptr %v_mu_4
+  %v_ch_2 = alloca i64
+  store i64 0, ptr %v_ch_2
+  %v_mu_3 = alloca i64
+  store i64 0, ptr %v_mu_3
   store i64 %arg_0, ptr %v_ch_ptr_1
-  %t1 = load i64, ptr %v_ch_ptr_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
+  %mv_0 = load i64, ptr %v_ch_ptr_1
+  %t1 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_2, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-endif_3:
-  %t5 = load i64, ptr %ifres_2
-  %t6 = load i64, ptr %v_ch_ptr_1
-  %t7 = add i64 %t6, 40
-  %t8 = call i64 @taut_fn_s_rd(i64 %t7)
-  store i64 %t8, ptr %v_ch_3
-  %t9 = load i64, ptr %v_ch_3
-  %t10 = add nsw i64 %t9, 0
-  %t11 = call i64 @taut_fn_s_rd(i64 %t10)
-  store i64 %t11, ptr %v_mu_4
-  %t12 = load i64, ptr %v_mu_4
-  call void @taut_os_mu_lock(i64 %t12)
-  %t13 = load i64, ptr %v_ch_3
-  %t14 = add i64 %t13, 64
-  %t15 = call i64 @taut_fn_s_wr(i64 %t14, i64 1)
-  %t16 = load i64, ptr %v_ch_3
-  %t17 = add i64 %t16, 8
-  %t18 = call i64 @taut_fn_s_rd(i64 %t17)
-  call void @taut_os_cv_broadcast(i64 %t18)
-  %t19 = load i64, ptr %v_ch_3
-  %t20 = add i64 %t19, 16
-  %t21 = call i64 @taut_fn_s_rd(i64 %t20)
-  call void @taut_os_cv_broadcast(i64 %t21)
-  %t22 = load i64, ptr %v_ch_3
-  %t23 = call i64 @taut_fn_rt_chan_notify_waiters_locked(i64 %t22)
-  %t24 = load i64, ptr %v_mu_4
-  call void @taut_os_mu_unlock(i64 %t24)
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_6 = load i64, ptr %v_ch_ptr_1
+  %mv_8 = add i64 %mv_6, 40
+  %mv_9 = call i64 @taut_fn_s_rd(i64 %mv_8)
+  store i64 %mv_9, ptr %v_ch_2
+  %mv_10 = load i64, ptr %v_ch_2
+  %mv_12 = add nsw i64 %mv_10, 0
+  %mv_13 = call i64 @taut_fn_s_rd(i64 %mv_12)
+  store i64 %mv_13, ptr %v_mu_3
+  %mv_14 = load i64, ptr %v_mu_3
+  call void @taut_os_mu_lock(i64 %mv_14)
+  %mv_15 = add i64 0, 0
+  %mv_16 = load i64, ptr %v_ch_2
+  %mv_18 = add i64 %mv_16, 64
+  %mv_20 = call i64 @taut_fn_s_wr(i64 %mv_18, i64 1)
+  %mv_21 = load i64, ptr %v_ch_2
+  %mv_23 = add i64 %mv_21, 8
+  %mv_24 = call i64 @taut_fn_s_rd(i64 %mv_23)
+  call void @taut_os_cv_broadcast(i64 %mv_24)
+  %mv_25 = add i64 0, 0
+  %mv_26 = load i64, ptr %v_ch_2
+  %mv_28 = add i64 %mv_26, 16
+  %mv_29 = call i64 @taut_fn_s_rd(i64 %mv_28)
+  call void @taut_os_cv_broadcast(i64 %mv_29)
+  %mv_30 = add i64 0, 0
+  %mv_31 = load i64, ptr %v_ch_2
+  %mv_32 = call i64 @taut_fn_rt_chan_notify_waiters_locked(i64 %mv_31)
+  %mv_33 = load i64, ptr %v_mu_3
+  call void @taut_os_mu_unlock(i64 %mv_33)
+  %mv_34 = add i64 0, 0
   ret i64 0
 }
 
@@ -3060,135 +2801,123 @@ entry:
   store i64 0, ptr %v_ch_1
   %v_out_val_2 = alloca i64
   store i64 0, ptr %v_out_val_2
-  %v_mu_3 = alloca i64
-  store i64 0, ptr %v_mu_3
+  %v_closed_3 = alloca i64
+  store i64 0, ptr %v_closed_3
   %v_head_4 = alloca i64
   store i64 0, ptr %v_head_4
-  %ifres_5 = alloca i64
-  store i64 0, ptr %ifres_5
+  %v_mu_5 = alloca i64
+  store i64 0, ptr %v_mu_5
   %v_nxt_6 = alloca i64
   store i64 0, ptr %v_nxt_6
-  %ifres_7 = alloca i64
-  store i64 0, ptr %ifres_7
-  %v_v_8 = alloca i64
-  store i64 0, ptr %v_v_8
-  %ifres_9 = alloca i64
-  store i64 0, ptr %ifres_9
-  %v_closed_10 = alloca i64
-  store i64 0, ptr %v_closed_10
-  %ifres_11 = alloca i64
-  store i64 0, ptr %ifres_11
+  %v_v_7 = alloca i64
+  store i64 0, ptr %v_v_7
   store i64 %arg_0, ptr %v_ch_1
   store i64 %arg_1, ptr %v_out_val_2
-  %t1 = load i64, ptr %v_ch_1
-  %t2 = add nsw i64 %t1, 0
-  %t3 = call i64 @taut_fn_s_rd(i64 %t2)
-  store i64 %t3, ptr %v_mu_3
-  %t4 = load i64, ptr %v_mu_3
-  call void @taut_os_mu_lock(i64 %t4)
-  %t5 = load i64, ptr %v_ch_1
-  %t6 = add i64 %t5, 24
-  %t7 = call i64 @taut_fn_s_rd(i64 %t6)
-  store i64 %t7, ptr %v_head_4
-  %t8 = load i64, ptr %v_head_4
-  %t9 = icmp ne i64 %t8, 0
-  %t10 = zext i1 %t9 to i64
-  %t11 = icmp ne i64 %t10, 0
-  br i1 %t11, label %then_1, label %else_2
-then_1:
-  %t12 = load i64, ptr %v_head_4
-  %t13 = add i64 %t12, 8
-  %t14 = call i64 @taut_fn_s_rd(i64 %t13)
-  store i64 %t14, ptr %v_nxt_6
-  %t15 = load i64, ptr %v_ch_1
-  %t16 = add i64 %t15, 24
-  %t17 = load i64, ptr %v_nxt_6
-  %t18 = call i64 @taut_fn_s_wr(i64 %t16, i64 %t17)
-  %t19 = load i64, ptr %v_nxt_6
-  %t20 = icmp eq i64 %t19, 0
-  %t21 = zext i1 %t20 to i64
-  %t22 = icmp ne i64 %t21, 0
-  br i1 %t22, label %then_4, label %else_5
-then_4:
-  %t23 = load i64, ptr %v_ch_1
-  %t24 = add i64 %t23, 32
-  %t25 = call i64 @taut_fn_s_wr(i64 %t24, i64 0)
-  store i64 0, ptr %ifres_7
-  br label %endif_6
-else_5:
-  store i64 0, ptr %ifres_7
-  br label %endif_6
-endif_6:
-  %t26 = load i64, ptr %ifres_7
-  %t27 = load i64, ptr %v_ch_1
-  %t28 = add i64 %t27, 48
-  %t29 = load i64, ptr %v_ch_1
-  %t30 = add i64 %t29, 48
-  %t31 = call i64 @taut_fn_s_rd(i64 %t30)
-  %t32 = sub i64 %t31, 1
-  %t33 = call i64 @taut_fn_s_wr(i64 %t28, i64 %t32)
-  %t34 = load i64, ptr %v_head_4
-  %t35 = add nsw i64 %t34, 0
-  %t36 = call i64 @taut_fn_s_rd(i64 %t35)
-  store i64 %t36, ptr %v_v_8
-  %t37 = load i64, ptr %v_out_val_2
-  %t38 = load i64, ptr %v_v_8
-  %t39 = inttoptr i64 %t37 to ptr
-  store i64 %t38, ptr %t39, align 1
-  %t40 = load i64, ptr %v_head_4
-  %t41 = inttoptr i64 %t40 to ptr
-  call void @free(ptr %t41)
-  %t42 = load i64, ptr %v_ch_1
-  %t43 = add i64 %t42, 56
-  %t44 = call i64 @taut_fn_s_rd(i64 %t43)
-  %t45 = icmp sgt i64 %t44, 0
-  %t46 = zext i1 %t45 to i64
-  %t47 = icmp ne i64 %t46, 0
-  br i1 %t47, label %then_7, label %else_8
-then_7:
-  %t48 = load i64, ptr %v_ch_1
-  %t49 = add i64 %t48, 16
-  %t50 = call i64 @taut_fn_s_rd(i64 %t49)
-  call void @taut_os_cv_signal(i64 %t50)
-  store i64 0, ptr %ifres_9
-  br label %endif_9
-else_8:
-  store i64 0, ptr %ifres_9
-  br label %endif_9
-endif_9:
-  %t51 = load i64, ptr %ifres_9
-  %t52 = load i64, ptr %v_mu_3
-  call void @taut_os_mu_unlock(i64 %t52)
+  %mv_0 = load i64, ptr %v_ch_1
+  %mv_2 = add nsw i64 %mv_0, 0
+  %mv_3 = call i64 @taut_fn_s_rd(i64 %mv_2)
+  store i64 %mv_3, ptr %v_mu_5
+  %mv_4 = load i64, ptr %v_mu_5
+  call void @taut_os_mu_lock(i64 %mv_4)
+  %mv_5 = add i64 0, 0
+  %mv_6 = load i64, ptr %v_ch_1
+  %mv_8 = add i64 %mv_6, 24
+  %mv_9 = call i64 @taut_fn_s_rd(i64 %mv_8)
+  store i64 %mv_9, ptr %v_head_4
+  %mv_10 = load i64, ptr %v_head_4
+  %t1 = icmp ne i64 %mv_10, 0
+  %mv_12 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_12, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
+  %mv_13 = load i64, ptr %v_head_4
+  %mv_15 = add i64 %mv_13, 8
+  %mv_16 = call i64 @taut_fn_s_rd(i64 %mv_15)
+  store i64 %mv_16, ptr %v_nxt_6
+  %mv_17 = load i64, ptr %v_ch_1
+  %mv_19 = add i64 %mv_17, 24
+  %mv_20 = load i64, ptr %v_nxt_6
+  %mv_21 = call i64 @taut_fn_s_wr(i64 %mv_19, i64 %mv_20)
+  %mv_22 = load i64, ptr %v_nxt_6
+  %t3 = icmp eq i64 %mv_22, 0
+  %mv_24 = zext i1 %t3 to i64
+  %t4 = icmp ne i64 %mv_24, 0
+  br i1 %t4, label %bb_4, label %bb_5
+bb_2:
+  br label %bb_3
+bb_4:
+  %mv_25 = load i64, ptr %v_ch_1
+  %mv_27 = add i64 %mv_25, 32
+  %mv_29 = call i64 @taut_fn_s_wr(i64 %mv_27, i64 0)
+  br label %bb_6
+bb_5:
+  br label %bb_6
+bb_3:
+  %mv_70 = load i64, ptr %v_ch_1
+  %mv_72 = add i64 %mv_70, 64
+  %mv_73 = call i64 @taut_fn_s_rd(i64 %mv_72)
+  store i64 %mv_73, ptr %v_closed_3
+  %mv_74 = load i64, ptr %v_mu_5
+  call void @taut_os_mu_unlock(i64 %mv_74)
+  %mv_75 = add i64 0, 0
+  %mv_76 = load i64, ptr %v_closed_3
+  %t5 = icmp ne i64 %mv_76, 0
+  %mv_78 = zext i1 %t5 to i64
+  %t6 = icmp ne i64 %mv_78, 0
+  br i1 %t6, label %bb_10, label %bb_11
+bb_6:
+  %mv_32 = load i64, ptr %v_ch_1
+  %mv_34 = add i64 %mv_32, 48
+  %mv_35 = load i64, ptr %v_ch_1
+  %mv_37 = add i64 %mv_35, 48
+  %mv_38 = call i64 @taut_fn_s_rd(i64 %mv_37)
+  %mv_40 = sub i64 %mv_38, 1
+  %mv_41 = call i64 @taut_fn_s_wr(i64 %mv_34, i64 %mv_40)
+  %mv_42 = load i64, ptr %v_head_4
+  %mv_44 = add nsw i64 %mv_42, 0
+  %mv_45 = call i64 @taut_fn_s_rd(i64 %mv_44)
+  store i64 %mv_45, ptr %v_v_7
+  %mv_46 = load i64, ptr %v_out_val_2
+  %mv_47 = load i64, ptr %v_v_7
+  %t7 = inttoptr i64 %mv_46 to ptr
+  store i64 %mv_47, ptr %t7, align 1
+  %mv_49 = load i64, ptr %v_head_4
+  %mv_50 = add i64 %mv_49, 0
+  %t8 = inttoptr i64 %mv_50 to ptr
+  call void @free(ptr %t8)
+  %mv_51 = add i64 0, 0
+  %mv_52 = load i64, ptr %v_ch_1
+  %mv_54 = add i64 %mv_52, 56
+  %mv_55 = call i64 @taut_fn_s_rd(i64 %mv_54)
+  %t9 = icmp sgt i64 %mv_55, 0
+  %mv_57 = zext i1 %t9 to i64
+  %t10 = icmp ne i64 %mv_57, 0
+  br i1 %t10, label %bb_7, label %bb_8
+bb_10:
+  %mv_80 = sub nsw i64 0, 1
+  br label %bb_12
+bb_11:
+  br label %bb_12
+bb_7:
+  %mv_58 = load i64, ptr %v_ch_1
+  %mv_60 = add i64 %mv_58, 16
+  %mv_61 = call i64 @taut_fn_s_rd(i64 %mv_60)
+  call void @taut_os_cv_signal(i64 %mv_61)
+  %mv_62 = add i64 0, 0
+  br label %bb_9
+bb_8:
+  br label %bb_9
+bb_12:
+  %mv_82 = phi i64 [ %mv_80, %bb_10 ], [ 0, %bb_11 ]
+  ret i64 %mv_82
+bb_9:
+  %mv_65 = load i64, ptr %v_mu_5
+  call void @taut_os_mu_unlock(i64 %mv_65)
+  %mv_66 = add i64 0, 0
   ret i64 1
-else_2:
-  store i64 0, ptr %ifres_5
-  br label %endif_3
-endif_3:
-  %t53 = load i64, ptr %ifres_5
-  %t54 = load i64, ptr %v_ch_1
-  %t55 = add i64 %t54, 64
-  %t56 = call i64 @taut_fn_s_rd(i64 %t55)
-  store i64 %t56, ptr %v_closed_10
-  %t57 = load i64, ptr %v_mu_3
-  call void @taut_os_mu_unlock(i64 %t57)
-  %t58 = load i64, ptr %v_closed_10
-  %t59 = icmp ne i64 %t58, 0
-  %t60 = zext i1 %t59 to i64
-  %t61 = icmp ne i64 %t60, 0
-  br i1 %t61, label %then_10, label %else_11
-then_10:
-  %t63 = sub nsw i64 0, 1
-  store i64 %t63, ptr %ifres_11
-  br label %endif_12
-else_11:
-  store i64 0, ptr %ifres_11
-  br label %endif_12
-endif_12:
-  %t64 = load i64, ptr %ifres_11
-  ret i64 %t64
 }
 
-define internal i64 @taut_fn_rt_chan_select2_timeout(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
+define i64 @taut_fn_rt_chan_select2_timeout(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
 entry:
   %v_ch_a_ptr_1 = alloca i64
   store i64 0, ptr %v_ch_a_ptr_1
@@ -3198,604 +2927,509 @@ entry:
   store i64 0, ptr %v_timeout_ms_3
   %v_out_val_4 = alloca i64
   store i64 0, ptr %v_out_val_4
-  %ifres_5 = alloca i64
-  store i64 0, ptr %ifres_5
-  %or_6 = alloca i64
-  store i64 0, ptr %or_6
-  %ifres_7 = alloca i64
-  store i64 0, ptr %ifres_7
-  %v_ca_8 = alloca i64
-  store i64 0, ptr %v_ca_8
-  %v_cb_9 = alloca i64
-  store i64 0, ptr %v_cb_9
+  %v_c1_5 = alloca i64
+  store i64 0, ptr %v_c1_5
+  %v_c2_6 = alloca i64
+  store i64 0, ptr %v_c2_6
+  %v_ca_7 = alloca i64
+  store i64 0, ptr %v_ca_7
+  %v_cb_8 = alloca i64
+  store i64 0, ptr %v_cb_8
+  %v_dl_ms_9 = alloca i64
+  store i64 0, ptr %v_dl_ms_9
   %v_prefer_b_10 = alloca i64
   store i64 0, ptr %v_prefer_b_10
-  %v_v_11 = alloca i64
-  store i64 0, ptr %v_v_11
-  %ifres_12 = alloca i64
-  store i64 0, ptr %ifres_12
-  %v_c1_13 = alloca i64
-  store i64 0, ptr %v_c1_13
-  %ifres_14 = alloca i64
-  store i64 0, ptr %ifres_14
-  %v_c2_15 = alloca i64
-  store i64 0, ptr %v_c2_15
-  %ifres_16 = alloca i64
-  store i64 0, ptr %ifres_16
-  %v_r1_code_17 = alloca i64
-  store i64 0, ptr %v_r1_code_17
-  %ifres_18 = alloca i64
-  store i64 0, ptr %ifres_18
-  %v_r2_code_19 = alloca i64
-  store i64 0, ptr %v_r2_code_19
-  %v_sa_20 = alloca i64
-  store i64 0, ptr %v_sa_20
-  %ifres_21 = alloca i64
-  store i64 0, ptr %ifres_21
-  %ifres_22 = alloca i64
-  store i64 0, ptr %ifres_22
-  %v_sb_23 = alloca i64
-  store i64 0, ptr %v_sb_23
-  %ifres_24 = alloca i64
-  store i64 0, ptr %ifres_24
-  %ifres_25 = alloca i64
-  store i64 0, ptr %ifres_25
-  %and_26 = alloca i64
-  store i64 0, ptr %and_26
-  %ifres_27 = alloca i64
-  store i64 0, ptr %ifres_27
-  %ifres_28 = alloca i64
-  store i64 0, ptr %ifres_28
-  %v_sel_mu_29 = alloca i64
-  store i64 0, ptr %v_sel_mu_29
-  %v_sel_cv_30 = alloca i64
-  store i64 0, ptr %v_sel_cv_30
-  %v_sig_box_31 = alloca i64
-  store i64 0, ptr %v_sig_box_31
-  %v_wa_32 = alloca i64
-  store i64 0, ptr %v_wa_32
-  %v_wb_33 = alloca i64
-  store i64 0, ptr %v_wb_33
-  %ifres_34 = alloca i64
-  store i64 0, ptr %ifres_34
-  %ifres_35 = alloca i64
-  store i64 0, ptr %ifres_35
-  %v_dl_ms_36 = alloca i64
-  store i64 0, ptr %v_dl_ms_36
-  %v_ret_37 = alloca i64
-  store i64 0, ptr %v_ret_37
-  %v_s1_38 = alloca i64
-  store i64 0, ptr %v_s1_38
-  %ifres_39 = alloca i64
-  store i64 0, ptr %ifres_39
-  %ifres_40 = alloca i64
-  store i64 0, ptr %ifres_40
-  %v_s2_41 = alloca i64
-  store i64 0, ptr %v_s2_41
-  %ifres_42 = alloca i64
-  store i64 0, ptr %ifres_42
-  %ifres_43 = alloca i64
-  store i64 0, ptr %ifres_43
-  %and_44 = alloca i64
-  store i64 0, ptr %and_44
-  %ifres_45 = alloca i64
-  store i64 0, ptr %ifres_45
-  %v_timed_out_46 = alloca i64
-  store i64 0, ptr %v_timed_out_46
-  %ifres_47 = alloca i64
-  store i64 0, ptr %ifres_47
-  %ifres_48 = alloca i64
-  store i64 0, ptr %ifres_48
-  %ifres_49 = alloca i64
-  store i64 0, ptr %ifres_49
-  %ifres_50 = alloca i64
-  store i64 0, ptr %ifres_50
-  %ifres_51 = alloca i64
-  store i64 0, ptr %ifres_51
+  %v_r1_code_11 = alloca i64
+  store i64 0, ptr %v_r1_code_11
+  %v_r2_code_12 = alloca i64
+  store i64 0, ptr %v_r2_code_12
+  %v_ret_13 = alloca i64
+  store i64 0, ptr %v_ret_13
+  %v_s1_14 = alloca i64
+  store i64 0, ptr %v_s1_14
+  %v_s2_15 = alloca i64
+  store i64 0, ptr %v_s2_15
+  %v_sa_16 = alloca i64
+  store i64 0, ptr %v_sa_16
+  %v_sb_17 = alloca i64
+  store i64 0, ptr %v_sb_17
+  %v_sel_cv_18 = alloca i64
+  store i64 0, ptr %v_sel_cv_18
+  %v_sel_mu_19 = alloca i64
+  store i64 0, ptr %v_sel_mu_19
+  %v_sig_box_20 = alloca i64
+  store i64 0, ptr %v_sig_box_20
+  %v_timed_out_21 = alloca i64
+  store i64 0, ptr %v_timed_out_21
+  %v_v_22 = alloca i64
+  store i64 0, ptr %v_v_22
+  %v_wa_23 = alloca i64
+  store i64 0, ptr %v_wa_23
+  %v_wb_24 = alloca i64
+  store i64 0, ptr %v_wb_24
   store i64 %arg_0, ptr %v_ch_a_ptr_1
   store i64 %arg_1, ptr %v_ch_b_ptr_2
   store i64 %arg_2, ptr %v_timeout_ms_3
   store i64 %arg_3, ptr %v_out_val_4
-  %t1 = load i64, ptr %v_out_val_4
-  %t2 = icmp ne i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
-  %t5 = load i64, ptr %v_out_val_4
-  %t6 = inttoptr i64 %t5 to ptr
-  store i64 0, ptr %t6, align 1
-  store i64 0, ptr %ifres_5
-  br label %endif_3
-else_2:
-  store i64 0, ptr %ifres_5
-  br label %endif_3
-endif_3:
-  %t7 = load i64, ptr %ifres_5
-  %t8 = load i64, ptr %v_ch_a_ptr_1
-  %t9 = icmp eq i64 %t8, 0
-  %t10 = zext i1 %t9 to i64
-  store i64 1, ptr %or_6
-  %t11 = icmp ne i64 %t10, 0
-  br i1 %t11, label %or_end_5, label %or_rhs_4
-or_rhs_4:
-  %t12 = load i64, ptr %v_ch_b_ptr_2
-  %t13 = icmp eq i64 %t12, 0
-  %t14 = zext i1 %t13 to i64
-  %t15 = icmp ne i64 %t14, 0
-  %t16 = zext i1 %t15 to i64
-  store i64 %t16, ptr %or_6
-  br label %or_end_5
-or_end_5:
-  %t17 = load i64, ptr %or_6
-  %t18 = icmp ne i64 %t17, 0
-  br i1 %t18, label %then_6, label %else_7
-then_6:
-  %t20 = sub nsw i64 0, 1
-  ret i64 %t20
-else_7:
-  store i64 0, ptr %ifres_7
-  br label %endif_8
-endif_8:
-  %t21 = load i64, ptr %ifres_7
-  %t22 = load i64, ptr %v_ch_a_ptr_1
-  %t23 = add i64 %t22, 40
-  %t24 = call i64 @taut_fn_s_rd(i64 %t23)
-  store i64 %t24, ptr %v_ca_8
-  %t25 = load i64, ptr %v_ch_b_ptr_2
-  %t26 = add i64 %t25, 40
-  %t27 = call i64 @taut_fn_s_rd(i64 %t26)
-  store i64 %t27, ptr %v_cb_9
-  %t28 = ptrtoint ptr @taut_static_g_chan_select_rr to i64
-  %t29 = inttoptr i64 %t28 to ptr
-  %t30 = atomicrmw add ptr %t29, i64 1 monotonic, align 8
-  %t31 = and i64 %t30, 1
-  %t32 = icmp ne i64 %t31, 0
-  %t33 = zext i1 %t32 to i64
-  store i64 %t33, ptr %v_prefer_b_10
-  store i64 0, ptr %v_v_11
-  %t34 = load i64, ptr %v_prefer_b_10
-  %t35 = icmp ne i64 %t34, 0
-  br i1 %t35, label %then_9, label %else_10
-then_9:
-  %t36 = load i64, ptr %v_cb_9
-  store i64 %t36, ptr %ifres_12
-  br label %endif_11
-else_10:
-  %t37 = load i64, ptr %v_ca_8
-  store i64 %t37, ptr %ifres_12
-  br label %endif_11
-endif_11:
-  %t38 = load i64, ptr %ifres_12
-  store i64 %t38, ptr %v_c1_13
-  %t39 = load i64, ptr %v_prefer_b_10
-  %t40 = icmp ne i64 %t39, 0
-  br i1 %t40, label %then_12, label %else_13
-then_12:
-  %t41 = load i64, ptr %v_ca_8
-  store i64 %t41, ptr %ifres_14
-  br label %endif_14
-else_13:
-  %t42 = load i64, ptr %v_cb_9
-  store i64 %t42, ptr %ifres_14
-  br label %endif_14
-endif_14:
-  %t43 = load i64, ptr %ifres_14
-  store i64 %t43, ptr %v_c2_15
-  %t44 = load i64, ptr %v_prefer_b_10
-  %t45 = icmp ne i64 %t44, 0
-  br i1 %t45, label %then_15, label %else_16
-then_15:
-  store i64 2, ptr %ifres_16
-  br label %endif_17
-else_16:
-  store i64 1, ptr %ifres_16
-  br label %endif_17
-endif_17:
-  %t46 = load i64, ptr %ifres_16
-  store i64 %t46, ptr %v_r1_code_17
-  %t47 = load i64, ptr %v_prefer_b_10
-  %t48 = icmp ne i64 %t47, 0
-  br i1 %t48, label %then_18, label %else_19
-then_18:
-  store i64 1, ptr %ifres_18
-  br label %endif_20
-else_19:
-  store i64 2, ptr %ifres_18
-  br label %endif_20
-endif_20:
-  %t49 = load i64, ptr %ifres_18
-  store i64 %t49, ptr %v_r2_code_19
-  %t50 = load i64, ptr %v_c1_13
-  %t51 = ptrtoint ptr %v_v_11 to i64
-  %t52 = call i64 @taut_fn_rt_chan_pop_status(i64 %t50, i64 %t51)
-  store i64 %t52, ptr %v_sa_20
-  %t53 = load i64, ptr %v_sa_20
-  %t54 = icmp eq i64 %t53, 1
-  %t55 = zext i1 %t54 to i64
-  %t56 = icmp ne i64 %t55, 0
-  br i1 %t56, label %then_21, label %else_22
-then_21:
-  %t57 = load i64, ptr %v_out_val_4
-  %t58 = icmp ne i64 %t57, 0
-  %t59 = zext i1 %t58 to i64
-  %t60 = icmp ne i64 %t59, 0
-  br i1 %t60, label %then_24, label %else_25
-then_24:
-  %t61 = load i64, ptr %v_out_val_4
-  %t62 = load i64, ptr %v_v_11
-  %t63 = inttoptr i64 %t61 to ptr
-  store i64 %t62, ptr %t63, align 1
-  store i64 0, ptr %ifres_22
-  br label %endif_26
-else_25:
-  store i64 0, ptr %ifres_22
-  br label %endif_26
-endif_26:
-  %t64 = load i64, ptr %ifres_22
-  %t65 = load i64, ptr %v_r1_code_17
-  ret i64 %t65
-else_22:
-  store i64 0, ptr %ifres_21
-  br label %endif_23
-endif_23:
-  %t66 = load i64, ptr %ifres_21
-  %t67 = load i64, ptr %v_c2_15
-  %t68 = ptrtoint ptr %v_v_11 to i64
-  %t69 = call i64 @taut_fn_rt_chan_pop_status(i64 %t67, i64 %t68)
-  store i64 %t69, ptr %v_sb_23
-  %t70 = load i64, ptr %v_sb_23
-  %t71 = icmp eq i64 %t70, 1
-  %t72 = zext i1 %t71 to i64
-  %t73 = icmp ne i64 %t72, 0
-  br i1 %t73, label %then_27, label %else_28
-then_27:
-  %t74 = load i64, ptr %v_out_val_4
-  %t75 = icmp ne i64 %t74, 0
-  %t76 = zext i1 %t75 to i64
-  %t77 = icmp ne i64 %t76, 0
-  br i1 %t77, label %then_30, label %else_31
-then_30:
-  %t78 = load i64, ptr %v_out_val_4
-  %t79 = load i64, ptr %v_v_11
-  %t80 = inttoptr i64 %t78 to ptr
-  store i64 %t79, ptr %t80, align 1
-  store i64 0, ptr %ifres_25
-  br label %endif_32
-else_31:
-  store i64 0, ptr %ifres_25
-  br label %endif_32
-endif_32:
-  %t81 = load i64, ptr %ifres_25
-  %t82 = load i64, ptr %v_r2_code_19
-  ret i64 %t82
-else_28:
-  store i64 0, ptr %ifres_24
-  br label %endif_29
-endif_29:
-  %t83 = load i64, ptr %ifres_24
-  %t84 = load i64, ptr %v_sa_20
-  %t86 = sub nsw i64 0, 1
-  %t87 = icmp eq i64 %t84, %t86
-  %t88 = zext i1 %t87 to i64
-  store i64 0, ptr %and_26
-  %t89 = icmp ne i64 %t88, 0
-  br i1 %t89, label %and_rhs_33, label %and_end_34
-and_rhs_33:
-  %t90 = load i64, ptr %v_sb_23
-  %t92 = sub nsw i64 0, 1
-  %t93 = icmp eq i64 %t90, %t92
-  %t94 = zext i1 %t93 to i64
-  %t95 = icmp ne i64 %t94, 0
-  %t96 = zext i1 %t95 to i64
-  store i64 %t96, ptr %and_26
-  br label %and_end_34
-and_end_34:
-  %t97 = load i64, ptr %and_26
-  %t98 = icmp ne i64 %t97, 0
-  br i1 %t98, label %then_35, label %else_36
-then_35:
-  %t100 = sub nsw i64 0, 1
-  ret i64 %t100
-else_36:
-  store i64 0, ptr %ifres_27
-  br label %endif_37
-endif_37:
-  %t101 = load i64, ptr %ifres_27
-  %t102 = load i64, ptr %v_timeout_ms_3
-  %t103 = icmp eq i64 %t102, 0
-  %t104 = zext i1 %t103 to i64
-  %t105 = icmp ne i64 %t104, 0
-  br i1 %t105, label %then_38, label %else_39
-then_38:
+  %mv_0 = load i64, ptr %v_out_val_4
+  %mv_1 = add i64 %mv_0, 0
+  %t1 = icmp ne i64 %mv_1, 0
+  %mv_3 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_3, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
+  %mv_4 = load i64, ptr %v_out_val_4
+  %t3 = inttoptr i64 %mv_4 to ptr
+  store i64 0, ptr %t3, align 1
+  br label %bb_3
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_9 = load i64, ptr %v_ch_a_ptr_1
+  %t4 = icmp eq i64 %mv_9, 0
+  %mv_11 = zext i1 %t4 to i64
+  %t5 = icmp ne i64 %mv_11, 0
+  br i1 %t5, label %bb_5, label %bb_4
+bb_5:
+  %mv_12 = phi i64 [ 1, %bb_3 ], [ %mv_16, %bb_4 ]
+  %t6 = icmp ne i64 %mv_12, 0
+  br i1 %t6, label %bb_6, label %bb_7
+bb_4:
+  %mv_14 = load i64, ptr %v_ch_b_ptr_2
+  %t7 = icmp eq i64 %mv_14, 0
+  %mv_16 = zext i1 %t7 to i64
+  br label %bb_5
+bb_6:
+  %mv_18 = sub nsw i64 0, 1
+  ret i64 %mv_18
+bb_7:
+  br label %bb_8
+bb_8:
+  %mv_21 = load i64, ptr %v_ch_a_ptr_1
+  %mv_23 = add i64 %mv_21, 40
+  %mv_24 = call i64 @taut_fn_s_rd(i64 %mv_23)
+  store i64 %mv_24, ptr %v_ca_7
+  %mv_25 = load i64, ptr %v_ch_b_ptr_2
+  %mv_27 = add i64 %mv_25, 40
+  %mv_28 = call i64 @taut_fn_s_rd(i64 %mv_27)
+  store i64 %mv_28, ptr %v_cb_8
+  %mv_29 = ptrtoint ptr @taut_static_g_chan_select_rr to i64
+  %t8 = inttoptr i64 %mv_29 to ptr
+  %mv_32 = atomicrmw add ptr %t8, i64 1 monotonic, align 8
+  %mv_34 = and i64 %mv_32, 1
+  %t9 = icmp ne i64 %mv_34, 0
+  %mv_36 = zext i1 %t9 to i64
+  store i64 %mv_36, ptr %v_prefer_b_10
+  store i64 0, ptr %v_v_22
+  %mv_38 = load i64, ptr %v_prefer_b_10
+  %t10 = icmp ne i64 %mv_38, 0
+  br i1 %t10, label %bb_9, label %bb_10
+bb_9:
+  %mv_39 = load i64, ptr %v_cb_8
+  br label %bb_11
+bb_10:
+  %mv_40 = load i64, ptr %v_ca_7
+  br label %bb_11
+bb_11:
+  %mv_41 = phi i64 [ %mv_39, %bb_9 ], [ %mv_40, %bb_10 ]
+  store i64 %mv_41, ptr %v_c1_5
+  %mv_42 = load i64, ptr %v_prefer_b_10
+  %t11 = icmp ne i64 %mv_42, 0
+  br i1 %t11, label %bb_12, label %bb_13
+bb_12:
+  %mv_43 = load i64, ptr %v_ca_7
+  br label %bb_14
+bb_13:
+  %mv_44 = load i64, ptr %v_cb_8
+  br label %bb_14
+bb_14:
+  %mv_45 = phi i64 [ %mv_43, %bb_12 ], [ %mv_44, %bb_13 ]
+  store i64 %mv_45, ptr %v_c2_6
+  %mv_46 = load i64, ptr %v_prefer_b_10
+  %t12 = icmp ne i64 %mv_46, 0
+  br i1 %t12, label %bb_15, label %bb_16
+bb_15:
+  br label %bb_17
+bb_16:
+  br label %bb_17
+bb_17:
+  %mv_49 = phi i64 [ 2, %bb_15 ], [ 1, %bb_16 ]
+  store i64 %mv_49, ptr %v_r1_code_11
+  %mv_50 = load i64, ptr %v_prefer_b_10
+  %t13 = icmp ne i64 %mv_50, 0
+  br i1 %t13, label %bb_18, label %bb_19
+bb_18:
+  br label %bb_20
+bb_19:
+  br label %bb_20
+bb_20:
+  %mv_53 = phi i64 [ 1, %bb_18 ], [ 2, %bb_19 ]
+  store i64 %mv_53, ptr %v_r2_code_12
+  %mv_54 = load i64, ptr %v_c1_5
+  %mv_55 = ptrtoint ptr %v_v_22 to i64
+  %mv_56 = call i64 @taut_fn_rt_chan_pop_status(i64 %mv_54, i64 %mv_55)
+  store i64 %mv_56, ptr %v_sa_16
+  %mv_57 = load i64, ptr %v_sa_16
+  %t14 = icmp eq i64 %mv_57, 1
+  %mv_59 = zext i1 %t14 to i64
+  %t15 = icmp ne i64 %mv_59, 0
+  br i1 %t15, label %bb_21, label %bb_22
+bb_21:
+  %mv_60 = load i64, ptr %v_out_val_4
+  %mv_61 = add i64 %mv_60, 0
+  %t16 = icmp ne i64 %mv_61, 0
+  %mv_63 = zext i1 %t16 to i64
+  %t17 = icmp ne i64 %mv_63, 0
+  br i1 %t17, label %bb_24, label %bb_25
+bb_22:
+  br label %bb_23
+bb_24:
+  %mv_64 = load i64, ptr %v_out_val_4
+  %mv_65 = load i64, ptr %v_v_22
+  %t18 = inttoptr i64 %mv_64 to ptr
+  store i64 %mv_65, ptr %t18, align 1
+  br label %bb_26
+bb_25:
+  br label %bb_26
+bb_23:
+  %mv_72 = load i64, ptr %v_c2_6
+  %mv_73 = ptrtoint ptr %v_v_22 to i64
+  %mv_74 = call i64 @taut_fn_rt_chan_pop_status(i64 %mv_72, i64 %mv_73)
+  store i64 %mv_74, ptr %v_sb_17
+  %mv_75 = load i64, ptr %v_sb_17
+  %t19 = icmp eq i64 %mv_75, 1
+  %mv_77 = zext i1 %t19 to i64
+  %t20 = icmp ne i64 %mv_77, 0
+  br i1 %t20, label %bb_27, label %bb_28
+bb_26:
+  %mv_69 = load i64, ptr %v_r1_code_11
+  ret i64 %mv_69
+bb_27:
+  %mv_78 = load i64, ptr %v_out_val_4
+  %mv_79 = add i64 %mv_78, 0
+  %t21 = icmp ne i64 %mv_79, 0
+  %mv_81 = zext i1 %t21 to i64
+  %t22 = icmp ne i64 %mv_81, 0
+  br i1 %t22, label %bb_30, label %bb_31
+bb_28:
+  br label %bb_29
+bb_30:
+  %mv_82 = load i64, ptr %v_out_val_4
+  %mv_83 = load i64, ptr %v_v_22
+  %t23 = inttoptr i64 %mv_82 to ptr
+  store i64 %mv_83, ptr %t23, align 1
+  br label %bb_32
+bb_31:
+  br label %bb_32
+bb_29:
+  %mv_90 = load i64, ptr %v_sa_16
+  %mv_92 = sub nsw i64 0, 1
+  %t24 = icmp eq i64 %mv_90, %mv_92
+  %mv_93 = zext i1 %t24 to i64
+  %t25 = icmp ne i64 %mv_93, 0
+  br i1 %t25, label %bb_33, label %bb_34
+bb_32:
+  %mv_87 = load i64, ptr %v_r2_code_12
+  ret i64 %mv_87
+bb_33:
+  %mv_96 = load i64, ptr %v_sb_17
+  %mv_98 = sub nsw i64 0, 1
+  %t26 = icmp eq i64 %mv_96, %mv_98
+  %mv_99 = zext i1 %t26 to i64
+  br label %bb_34
+bb_34:
+  %mv_94 = phi i64 [ 0, %bb_29 ], [ %mv_99, %bb_33 ]
+  %t27 = icmp ne i64 %mv_94, 0
+  br i1 %t27, label %bb_35, label %bb_36
+bb_35:
+  %mv_101 = sub nsw i64 0, 1
+  ret i64 %mv_101
+bb_36:
+  br label %bb_37
+bb_37:
+  %mv_104 = load i64, ptr %v_timeout_ms_3
+  %t28 = icmp eq i64 %mv_104, 0
+  %mv_106 = zext i1 %t28 to i64
+  %t29 = icmp ne i64 %mv_106, 0
+  br i1 %t29, label %bb_38, label %bb_39
+bb_38:
   ret i64 0
-else_39:
-  store i64 0, ptr %ifres_28
-  br label %endif_40
-endif_40:
-  %t106 = load i64, ptr %ifres_28
-  %t107 = call i64 @taut_os_mu_alloc()
-  store i64 %t107, ptr %v_sel_mu_29
-  %t108 = call i64 @taut_os_cv_alloc()
-  store i64 %t108, ptr %v_sel_cv_30
-  %t109 = call ptr @calloc(i64 1, i64 8)
-  %t110 = ptrtoint ptr %t109 to i64
-  store i64 %t110, ptr %v_sig_box_31
-  %t111 = call ptr @calloc(i64 1, i64 32)
-  %t112 = ptrtoint ptr %t111 to i64
-  store i64 %t112, ptr %v_wa_32
-  %t113 = call ptr @calloc(i64 1, i64 32)
-  %t114 = ptrtoint ptr %t113 to i64
-  store i64 %t114, ptr %v_wb_33
-  %t115 = load i64, ptr %v_wa_32
-  %t116 = add nsw i64 %t115, 0
-  %t117 = load i64, ptr %v_sel_mu_29
-  %t118 = call i64 @taut_fn_s_wr(i64 %t116, i64 %t117)
-  %t119 = load i64, ptr %v_wa_32
-  %t120 = add i64 %t119, 8
-  %t121 = load i64, ptr %v_sel_cv_30
-  %t122 = call i64 @taut_fn_s_wr(i64 %t120, i64 %t121)
-  %t123 = load i64, ptr %v_wa_32
-  %t124 = add i64 %t123, 16
-  %t125 = load i64, ptr %v_sig_box_31
-  %t126 = call i64 @taut_fn_s_wr(i64 %t124, i64 %t125)
-  %t127 = load i64, ptr %v_wb_33
-  %t128 = add nsw i64 %t127, 0
-  %t129 = load i64, ptr %v_sel_mu_29
-  %t130 = call i64 @taut_fn_s_wr(i64 %t128, i64 %t129)
-  %t131 = load i64, ptr %v_wb_33
-  %t132 = add i64 %t131, 8
-  %t133 = load i64, ptr %v_sel_cv_30
-  %t134 = call i64 @taut_fn_s_wr(i64 %t132, i64 %t133)
-  %t135 = load i64, ptr %v_wb_33
-  %t136 = add i64 %t135, 16
-  %t137 = load i64, ptr %v_sig_box_31
-  %t138 = call i64 @taut_fn_s_wr(i64 %t136, i64 %t137)
-  %t139 = load i64, ptr %v_ca_8
-  %t140 = load i64, ptr %v_wa_32
-  %t141 = call i64 @taut_fn_rt_chan_add_waiter(i64 %t139, i64 %t140)
-  %t142 = load i64, ptr %v_cb_9
-  %t143 = load i64, ptr %v_ca_8
-  %t144 = icmp ne i64 %t142, %t143
-  %t145 = zext i1 %t144 to i64
-  %t146 = icmp ne i64 %t145, 0
-  br i1 %t146, label %then_41, label %else_42
-then_41:
-  %t147 = load i64, ptr %v_cb_9
-  %t148 = load i64, ptr %v_wb_33
-  %t149 = call i64 @taut_fn_rt_chan_add_waiter(i64 %t147, i64 %t148)
-  store i64 0, ptr %ifres_34
-  br label %endif_43
-else_42:
-  store i64 0, ptr %ifres_34
-  br label %endif_43
-endif_43:
-  %t150 = load i64, ptr %ifres_34
-  %t151 = load i64, ptr %v_timeout_ms_3
-  %t152 = icmp sgt i64 %t151, 0
-  %t153 = zext i1 %t152 to i64
-  %t154 = icmp ne i64 %t153, 0
-  br i1 %t154, label %then_44, label %else_45
-then_44:
-  %t155 = load i64, ptr %v_timeout_ms_3
-  %t156 = call i64 @taut_os_deadline_now_plus_ms(i64 %t155)
-  store i64 %t156, ptr %ifres_35
-  br label %endif_46
-else_45:
-  store i64 0, ptr %ifres_35
-  br label %endif_46
-endif_46:
-  %t157 = load i64, ptr %ifres_35
-  store i64 %t157, ptr %v_dl_ms_36
-  store i64 0, ptr %v_ret_37
-  br label %whdr_47
-whdr_47:
-  %t158 = icmp ne i64 1, 0
-  br i1 %t158, label %wbody_48, label %wexit_49
-wbody_48:
-  %t159 = load i64, ptr %v_c1_13
-  %t160 = ptrtoint ptr %v_v_11 to i64
-  %t161 = call i64 @taut_fn_rt_chan_pop_status(i64 %t159, i64 %t160)
-  store i64 %t161, ptr %v_s1_38
-  %t162 = load i64, ptr %v_s1_38
-  %t163 = icmp eq i64 %t162, 1
-  %t164 = zext i1 %t163 to i64
-  %t165 = icmp ne i64 %t164, 0
-  br i1 %t165, label %then_50, label %else_51
-then_50:
-  %t166 = load i64, ptr %v_out_val_4
-  %t167 = icmp ne i64 %t166, 0
-  %t168 = zext i1 %t167 to i64
-  %t169 = icmp ne i64 %t168, 0
-  br i1 %t169, label %then_53, label %else_54
-then_53:
-  %t170 = load i64, ptr %v_out_val_4
-  %t171 = load i64, ptr %v_v_11
-  %t172 = inttoptr i64 %t170 to ptr
-  store i64 %t171, ptr %t172, align 1
-  store i64 0, ptr %ifres_40
-  br label %endif_55
-else_54:
-  store i64 0, ptr %ifres_40
-  br label %endif_55
-endif_55:
-  %t173 = load i64, ptr %ifres_40
-  %t174 = load i64, ptr %v_r1_code_17
-  store i64 %t174, ptr %v_ret_37
-  br label %wexit_49
-else_51:
-  store i64 0, ptr %ifres_39
-  br label %endif_52
-endif_52:
-  %t175 = load i64, ptr %ifres_39
-  %t176 = load i64, ptr %v_c2_15
-  %t177 = ptrtoint ptr %v_v_11 to i64
-  %t178 = call i64 @taut_fn_rt_chan_pop_status(i64 %t176, i64 %t177)
-  store i64 %t178, ptr %v_s2_41
-  %t179 = load i64, ptr %v_s2_41
-  %t180 = icmp eq i64 %t179, 1
-  %t181 = zext i1 %t180 to i64
-  %t182 = icmp ne i64 %t181, 0
-  br i1 %t182, label %then_56, label %else_57
-then_56:
-  %t183 = load i64, ptr %v_out_val_4
-  %t184 = icmp ne i64 %t183, 0
-  %t185 = zext i1 %t184 to i64
-  %t186 = icmp ne i64 %t185, 0
-  br i1 %t186, label %then_59, label %else_60
-then_59:
-  %t187 = load i64, ptr %v_out_val_4
-  %t188 = load i64, ptr %v_v_11
-  %t189 = inttoptr i64 %t187 to ptr
-  store i64 %t188, ptr %t189, align 1
-  store i64 0, ptr %ifres_43
-  br label %endif_61
-else_60:
-  store i64 0, ptr %ifres_43
-  br label %endif_61
-endif_61:
-  %t190 = load i64, ptr %ifres_43
-  %t191 = load i64, ptr %v_r2_code_19
-  store i64 %t191, ptr %v_ret_37
-  br label %wexit_49
-else_57:
-  store i64 0, ptr %ifres_42
-  br label %endif_58
-endif_58:
-  %t192 = load i64, ptr %ifres_42
-  %t193 = load i64, ptr %v_s1_38
-  %t195 = sub nsw i64 0, 1
-  %t196 = icmp eq i64 %t193, %t195
-  %t197 = zext i1 %t196 to i64
-  store i64 0, ptr %and_44
-  %t198 = icmp ne i64 %t197, 0
-  br i1 %t198, label %and_rhs_62, label %and_end_63
-and_rhs_62:
-  %t199 = load i64, ptr %v_s2_41
-  %t201 = sub nsw i64 0, 1
-  %t202 = icmp eq i64 %t199, %t201
-  %t203 = zext i1 %t202 to i64
-  %t204 = icmp ne i64 %t203, 0
-  %t205 = zext i1 %t204 to i64
-  store i64 %t205, ptr %and_44
-  br label %and_end_63
-and_end_63:
-  %t206 = load i64, ptr %and_44
-  %t207 = icmp ne i64 %t206, 0
-  br i1 %t207, label %then_64, label %else_65
-then_64:
-  %t209 = sub nsw i64 0, 1
-  store i64 %t209, ptr %v_ret_37
-  br label %wexit_49
-else_65:
-  store i64 0, ptr %ifres_45
-  br label %endif_66
-endif_66:
-  %t210 = load i64, ptr %ifres_45
-  %t211 = load i64, ptr %v_sel_mu_29
-  call void @taut_os_mu_lock(i64 %t211)
-  store i64 0, ptr %v_timed_out_46
-  %t212 = load i64, ptr %v_sig_box_31
-  %t213 = call i64 @taut_fn_s_rd(i64 %t212)
-  %t214 = icmp eq i64 %t213, 0
-  %t215 = zext i1 %t214 to i64
-  %t216 = icmp ne i64 %t215, 0
-  br i1 %t216, label %then_67, label %else_68
-then_67:
-  %t217 = call i64 @taut_fn_rt_sched_enter_blocking()
-  %t218 = load i64, ptr %v_timeout_ms_3
-  %t219 = icmp slt i64 %t218, 0
-  %t220 = zext i1 %t219 to i64
-  %t221 = icmp ne i64 %t220, 0
-  br i1 %t221, label %then_70, label %else_71
-then_70:
-  %t222 = load i64, ptr %v_sel_cv_30
-  %t223 = load i64, ptr %v_sel_mu_29
-  call void @taut_os_cv_wait(i64 %t222, i64 %t223)
-  store i64 0, ptr %ifres_48
-  br label %endif_72
-else_71:
-  %t224 = load i64, ptr %v_sel_cv_30
-  %t225 = load i64, ptr %v_sel_mu_29
-  %t226 = load i64, ptr %v_dl_ms_36
-  %t227 = call i64 @taut_os_cv_timedwait_dl_ms(i64 %t224, i64 %t225, i64 %t226)
-  %t228 = icmp ne i64 %t227, 0
-  %t229 = zext i1 %t228 to i64
-  %t230 = icmp ne i64 %t229, 0
-  br i1 %t230, label %then_73, label %else_74
-then_73:
-  store i64 1, ptr %v_timed_out_46
-  store i64 0, ptr %ifres_49
-  br label %endif_75
-else_74:
-  store i64 0, ptr %ifres_49
-  br label %endif_75
-endif_75:
-  %t231 = load i64, ptr %ifres_49
-  store i64 0, ptr %ifres_48
-  br label %endif_72
-endif_72:
-  %t232 = load i64, ptr %ifres_48
-  %t233 = call i64 @taut_fn_rt_sched_exit_blocking()
-  store i64 0, ptr %ifres_47
-  br label %endif_69
-else_68:
-  store i64 0, ptr %ifres_47
-  br label %endif_69
-endif_69:
-  %t234 = load i64, ptr %ifres_47
-  %t235 = load i64, ptr %v_sig_box_31
-  %t236 = call i64 @taut_fn_s_wr(i64 %t235, i64 0)
-  %t237 = load i64, ptr %v_sel_mu_29
-  call void @taut_os_mu_unlock(i64 %t237)
-  %t238 = load i64, ptr %v_timed_out_46
-  %t239 = icmp ne i64 %t238, 0
-  br i1 %t239, label %then_76, label %else_77
-then_76:
-  store i64 0, ptr %v_ret_37
-  br label %wexit_49
-else_77:
-  store i64 0, ptr %ifres_50
-  br label %endif_78
-endif_78:
-  %t240 = load i64, ptr %ifres_50
-  br label %whdr_47
-wexit_49:
-  %t241 = load i64, ptr %v_ca_8
-  %t242 = load i64, ptr %v_wa_32
-  %t243 = call i64 @taut_fn_rt_chan_remove_waiter(i64 %t241, i64 %t242)
-  %t244 = load i64, ptr %v_cb_9
-  %t245 = load i64, ptr %v_ca_8
-  %t246 = icmp ne i64 %t244, %t245
-  %t247 = zext i1 %t246 to i64
-  %t248 = icmp ne i64 %t247, 0
-  br i1 %t248, label %then_79, label %else_80
-then_79:
-  %t249 = load i64, ptr %v_cb_9
-  %t250 = load i64, ptr %v_wb_33
-  %t251 = call i64 @taut_fn_rt_chan_remove_waiter(i64 %t249, i64 %t250)
-  store i64 0, ptr %ifres_51
-  br label %endif_81
-else_80:
-  store i64 0, ptr %ifres_51
-  br label %endif_81
-endif_81:
-  %t252 = load i64, ptr %ifres_51
-  %t253 = load i64, ptr %v_wa_32
-  %t254 = inttoptr i64 %t253 to ptr
-  call void @free(ptr %t254)
-  %t255 = load i64, ptr %v_wb_33
-  %t256 = inttoptr i64 %t255 to ptr
-  call void @free(ptr %t256)
-  %t257 = load i64, ptr %v_sig_box_31
-  %t258 = inttoptr i64 %t257 to ptr
-  call void @free(ptr %t258)
-  %t259 = load i64, ptr %v_sel_cv_30
-  call void @taut_os_cv_free(i64 %t259)
-  %t260 = load i64, ptr %v_sel_mu_29
-  call void @taut_os_mu_free(i64 %t260)
-  %t261 = load i64, ptr %v_ret_37
-  ret i64 %t261
+bb_39:
+  br label %bb_40
+bb_40:
+  %t30 = call i64 @taut_os_mu_alloc()
+  %mv_110 = add i64 %t30, 0
+  store i64 %mv_110, ptr %v_sel_mu_19
+  %t31 = call i64 @taut_os_cv_alloc()
+  %mv_111 = add i64 %t31, 0
+  store i64 %mv_111, ptr %v_sel_cv_18
+  %t32 = call ptr @calloc(i64 1, i64 8)
+  %t33 = ptrtoint ptr %t32 to i64
+  %mv_116 = add i64 %t33, 0
+  %mv_117 = add i64 %mv_116, 0
+  %mv_118 = add i64 %mv_117, 0
+  store i64 %mv_118, ptr %v_sig_box_20
+  %t34 = call ptr @calloc(i64 1, i64 32)
+  %t35 = ptrtoint ptr %t34 to i64
+  %mv_123 = add i64 %t35, 0
+  %mv_124 = add i64 %mv_123, 0
+  %mv_125 = add i64 %mv_124, 0
+  store i64 %mv_125, ptr %v_wa_23
+  %t36 = call ptr @calloc(i64 1, i64 32)
+  %t37 = ptrtoint ptr %t36 to i64
+  %mv_130 = add i64 %t37, 0
+  %mv_131 = add i64 %mv_130, 0
+  %mv_132 = add i64 %mv_131, 0
+  store i64 %mv_132, ptr %v_wb_24
+  %mv_133 = load i64, ptr %v_wa_23
+  %mv_135 = add nsw i64 %mv_133, 0
+  %mv_136 = load i64, ptr %v_sel_mu_19
+  %mv_137 = call i64 @taut_fn_s_wr(i64 %mv_135, i64 %mv_136)
+  %mv_138 = load i64, ptr %v_wa_23
+  %mv_140 = add i64 %mv_138, 8
+  %mv_141 = load i64, ptr %v_sel_cv_18
+  %mv_142 = call i64 @taut_fn_s_wr(i64 %mv_140, i64 %mv_141)
+  %mv_143 = load i64, ptr %v_wa_23
+  %mv_145 = add i64 %mv_143, 16
+  %mv_146 = load i64, ptr %v_sig_box_20
+  %mv_147 = call i64 @taut_fn_s_wr(i64 %mv_145, i64 %mv_146)
+  %mv_148 = load i64, ptr %v_wb_24
+  %mv_150 = add nsw i64 %mv_148, 0
+  %mv_151 = load i64, ptr %v_sel_mu_19
+  %mv_152 = call i64 @taut_fn_s_wr(i64 %mv_150, i64 %mv_151)
+  %mv_153 = load i64, ptr %v_wb_24
+  %mv_155 = add i64 %mv_153, 8
+  %mv_156 = load i64, ptr %v_sel_cv_18
+  %mv_157 = call i64 @taut_fn_s_wr(i64 %mv_155, i64 %mv_156)
+  %mv_158 = load i64, ptr %v_wb_24
+  %mv_160 = add i64 %mv_158, 16
+  %mv_161 = load i64, ptr %v_sig_box_20
+  %mv_162 = call i64 @taut_fn_s_wr(i64 %mv_160, i64 %mv_161)
+  %mv_163 = load i64, ptr %v_ca_7
+  %mv_164 = load i64, ptr %v_wa_23
+  %mv_165 = call i64 @taut_fn_rt_chan_add_waiter(i64 %mv_163, i64 %mv_164)
+  %mv_166 = load i64, ptr %v_cb_8
+  %mv_167 = load i64, ptr %v_ca_7
+  %t38 = icmp ne i64 %mv_166, %mv_167
+  %mv_168 = zext i1 %t38 to i64
+  %t39 = icmp ne i64 %mv_168, 0
+  br i1 %t39, label %bb_41, label %bb_42
+bb_41:
+  %mv_169 = load i64, ptr %v_cb_8
+  %mv_170 = load i64, ptr %v_wb_24
+  %mv_171 = call i64 @taut_fn_rt_chan_add_waiter(i64 %mv_169, i64 %mv_170)
+  br label %bb_43
+bb_42:
+  br label %bb_43
+bb_43:
+  %mv_174 = load i64, ptr %v_timeout_ms_3
+  %t40 = icmp sgt i64 %mv_174, 0
+  %mv_176 = zext i1 %t40 to i64
+  %t41 = icmp ne i64 %mv_176, 0
+  br i1 %t41, label %bb_44, label %bb_45
+bb_44:
+  %mv_177 = load i64, ptr %v_timeout_ms_3
+  %t42 = call i64 @taut_os_deadline_now_plus_ms(i64 %mv_177)
+  %mv_178 = add i64 %t42, 0
+  br label %bb_46
+bb_45:
+  br label %bb_46
+bb_46:
+  %mv_180 = phi i64 [ %mv_178, %bb_44 ], [ 0, %bb_45 ]
+  store i64 %mv_180, ptr %v_dl_ms_9
+  store i64 0, ptr %v_ret_13
+  br label %bb_47
+bb_47:
+  %t43 = icmp ne i64 1, 0
+  br i1 %t43, label %bb_48, label %bb_49
+bb_48:
+  %mv_183 = load i64, ptr %v_c1_5
+  %mv_184 = ptrtoint ptr %v_v_22 to i64
+  %mv_185 = call i64 @taut_fn_rt_chan_pop_status(i64 %mv_183, i64 %mv_184)
+  store i64 %mv_185, ptr %v_s1_14
+  %mv_186 = load i64, ptr %v_s1_14
+  %t44 = icmp eq i64 %mv_186, 1
+  %mv_188 = zext i1 %t44 to i64
+  %t45 = icmp ne i64 %mv_188, 0
+  br i1 %t45, label %bb_50, label %bb_51
+bb_49:
+  %mv_270 = load i64, ptr %v_ca_7
+  %mv_271 = load i64, ptr %v_wa_23
+  %mv_272 = call i64 @taut_fn_rt_chan_remove_waiter(i64 %mv_270, i64 %mv_271)
+  %mv_273 = load i64, ptr %v_cb_8
+  %mv_274 = load i64, ptr %v_ca_7
+  %t46 = icmp ne i64 %mv_273, %mv_274
+  %mv_275 = zext i1 %t46 to i64
+  %t47 = icmp ne i64 %mv_275, 0
+  br i1 %t47, label %bb_79, label %bb_80
+bb_50:
+  %mv_189 = load i64, ptr %v_out_val_4
+  %mv_190 = add i64 %mv_189, 0
+  %t48 = icmp ne i64 %mv_190, 0
+  %mv_192 = zext i1 %t48 to i64
+  %t49 = icmp ne i64 %mv_192, 0
+  br i1 %t49, label %bb_53, label %bb_54
+bb_51:
+  br label %bb_52
+bb_79:
+  %mv_276 = load i64, ptr %v_cb_8
+  %mv_277 = load i64, ptr %v_wb_24
+  %mv_278 = call i64 @taut_fn_rt_chan_remove_waiter(i64 %mv_276, i64 %mv_277)
+  br label %bb_81
+bb_80:
+  br label %bb_81
+bb_53:
+  %mv_193 = load i64, ptr %v_out_val_4
+  %mv_194 = load i64, ptr %v_v_22
+  %t50 = inttoptr i64 %mv_193 to ptr
+  store i64 %mv_194, ptr %t50, align 1
+  br label %bb_55
+bb_54:
+  br label %bb_55
+bb_52:
+  %mv_201 = load i64, ptr %v_c2_6
+  %mv_202 = ptrtoint ptr %v_v_22 to i64
+  %mv_203 = call i64 @taut_fn_rt_chan_pop_status(i64 %mv_201, i64 %mv_202)
+  store i64 %mv_203, ptr %v_s2_15
+  %mv_204 = load i64, ptr %v_s2_15
+  %t51 = icmp eq i64 %mv_204, 1
+  %mv_206 = zext i1 %t51 to i64
+  %t52 = icmp ne i64 %mv_206, 0
+  br i1 %t52, label %bb_56, label %bb_57
+bb_81:
+  %mv_281 = load i64, ptr %v_wa_23
+  %mv_282 = add i64 %mv_281, 0
+  %t53 = inttoptr i64 %mv_282 to ptr
+  call void @free(ptr %t53)
+  %mv_283 = add i64 0, 0
+  %mv_284 = load i64, ptr %v_wb_24
+  %mv_285 = add i64 %mv_284, 0
+  %t54 = inttoptr i64 %mv_285 to ptr
+  call void @free(ptr %t54)
+  %mv_286 = add i64 0, 0
+  %mv_287 = load i64, ptr %v_sig_box_20
+  %mv_288 = add i64 %mv_287, 0
+  %t55 = inttoptr i64 %mv_288 to ptr
+  call void @free(ptr %t55)
+  %mv_289 = add i64 0, 0
+  %mv_290 = load i64, ptr %v_sel_cv_18
+  call void @taut_os_cv_free(i64 %mv_290)
+  %mv_291 = add i64 0, 0
+  %mv_292 = load i64, ptr %v_sel_mu_19
+  call void @taut_os_mu_free(i64 %mv_292)
+  %mv_293 = add i64 0, 0
+  %mv_294 = load i64, ptr %v_ret_13
+  ret i64 %mv_294
+bb_55:
+  %mv_198 = load i64, ptr %v_r1_code_11
+  store i64 %mv_198, ptr %v_ret_13
+  br label %bb_49
+bb_56:
+  %mv_207 = load i64, ptr %v_out_val_4
+  %mv_208 = add i64 %mv_207, 0
+  %t56 = icmp ne i64 %mv_208, 0
+  %mv_210 = zext i1 %t56 to i64
+  %t57 = icmp ne i64 %mv_210, 0
+  br i1 %t57, label %bb_59, label %bb_60
+bb_57:
+  br label %bb_58
+bb_59:
+  %mv_211 = load i64, ptr %v_out_val_4
+  %mv_212 = load i64, ptr %v_v_22
+  %t58 = inttoptr i64 %mv_211 to ptr
+  store i64 %mv_212, ptr %t58, align 1
+  br label %bb_61
+bb_60:
+  br label %bb_61
+bb_58:
+  %mv_219 = load i64, ptr %v_s1_14
+  %mv_221 = sub nsw i64 0, 1
+  %t59 = icmp eq i64 %mv_219, %mv_221
+  %mv_222 = zext i1 %t59 to i64
+  %t60 = icmp ne i64 %mv_222, 0
+  br i1 %t60, label %bb_62, label %bb_63
+bb_61:
+  %mv_216 = load i64, ptr %v_r2_code_12
+  store i64 %mv_216, ptr %v_ret_13
+  br label %bb_49
+bb_62:
+  %mv_225 = load i64, ptr %v_s2_15
+  %mv_227 = sub nsw i64 0, 1
+  %t61 = icmp eq i64 %mv_225, %mv_227
+  %mv_228 = zext i1 %t61 to i64
+  br label %bb_63
+bb_63:
+  %mv_223 = phi i64 [ 0, %bb_58 ], [ %mv_228, %bb_62 ]
+  %t62 = icmp ne i64 %mv_223, 0
+  br i1 %t62, label %bb_64, label %bb_65
+bb_64:
+  %mv_230 = sub nsw i64 0, 1
+  store i64 %mv_230, ptr %v_ret_13
+  br label %bb_49
+bb_65:
+  br label %bb_66
+bb_66:
+  %mv_233 = load i64, ptr %v_sel_mu_19
+  call void @taut_os_mu_lock(i64 %mv_233)
+  %mv_234 = add i64 0, 0
+  store i64 0, ptr %v_timed_out_21
+  %mv_236 = load i64, ptr %v_sig_box_20
+  %mv_237 = call i64 @taut_fn_s_rd(i64 %mv_236)
+  %t63 = icmp eq i64 %mv_237, 0
+  %mv_239 = zext i1 %t63 to i64
+  %t64 = icmp ne i64 %mv_239, 0
+  br i1 %t64, label %bb_67, label %bb_68
+bb_67:
+  %mv_240 = call i64 @taut_fn_rt_sched_enter_blocking()
+  %mv_241 = load i64, ptr %v_timeout_ms_3
+  %t65 = icmp slt i64 %mv_241, 0
+  %mv_243 = zext i1 %t65 to i64
+  %t66 = icmp ne i64 %mv_243, 0
+  br i1 %t66, label %bb_70, label %bb_71
+bb_68:
+  br label %bb_69
+bb_70:
+  %mv_244 = load i64, ptr %v_sel_cv_18
+  %mv_245 = load i64, ptr %v_sel_mu_19
+  call void @taut_os_cv_wait(i64 %mv_244, i64 %mv_245)
+  %mv_246 = add i64 0, 0
+  br label %bb_72
+bb_71:
+  %mv_247 = load i64, ptr %v_sel_cv_18
+  %mv_248 = load i64, ptr %v_sel_mu_19
+  %mv_249 = load i64, ptr %v_dl_ms_9
+  %t67 = call i64 @taut_os_cv_timedwait_dl_ms(i64 %mv_247, i64 %mv_248, i64 %mv_249)
+  %mv_250 = add i64 %t67, 0
+  %t68 = icmp ne i64 %mv_250, 0
+  %mv_252 = zext i1 %t68 to i64
+  %t69 = icmp ne i64 %mv_252, 0
+  br i1 %t69, label %bb_73, label %bb_74
+bb_69:
+  %mv_261 = load i64, ptr %v_sig_box_20
+  %mv_263 = call i64 @taut_fn_s_wr(i64 %mv_261, i64 0)
+  %mv_264 = load i64, ptr %v_sel_mu_19
+  call void @taut_os_mu_unlock(i64 %mv_264)
+  %mv_265 = add i64 0, 0
+  %mv_266 = load i64, ptr %v_timed_out_21
+  %t70 = icmp ne i64 %mv_266, 0
+  br i1 %t70, label %bb_76, label %bb_77
+bb_72:
+  %mv_258 = call i64 @taut_fn_rt_sched_exit_blocking()
+  br label %bb_69
+bb_73:
+  store i64 1, ptr %v_timed_out_21
+  br label %bb_75
+bb_74:
+  br label %bb_75
+bb_76:
+  store i64 0, ptr %v_ret_13
+  br label %bb_49
+bb_77:
+  br label %bb_78
+bb_75:
+  br label %bb_72
+bb_78:
+  br label %bb_47
 }
 
 define i64 @taut_chan_select2_timeout(i64 %c_arg_0, i64 %c_arg_1, i64 %c_arg_2, ptr %c_arg_3) nounwind {
@@ -3805,7 +3439,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_chan_select_n_timeout(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
+define i64 @taut_fn_rt_chan_select_n_timeout(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
 entry:
   %v_chans_1 = alloca i64
   store i64 0, ptr %v_chans_1
@@ -3815,719 +3449,632 @@ entry:
   store i64 0, ptr %v_timeout_ms_3
   %v_out_val_4 = alloca i64
   store i64 0, ptr %v_out_val_4
-  %ifres_5 = alloca i64
-  store i64 0, ptr %ifres_5
-  %or_6 = alloca i64
-  store i64 0, ptr %or_6
-  %or_7 = alloca i64
-  store i64 0, ptr %or_7
-  %ifres_8 = alloca i64
-  store i64 0, ptr %ifres_8
-  %v_rr_9 = alloca i64
-  store i64 0, ptr %v_rr_9
-  %v_raw_start_10 = alloca i64
-  store i64 0, ptr %v_raw_start_10
-  %or_11 = alloca i64
-  store i64 0, ptr %or_11
-  %ifres_12 = alloca i64
-  store i64 0, ptr %ifres_12
-  %v_start_13 = alloca i64
-  store i64 0, ptr %v_start_13
-  %v_chans_base_14 = alloca i64
-  store i64 0, ptr %v_chans_base_14
-  %v_v_15 = alloca i64
-  store i64 0, ptr %v_v_15
-  %v_all_closed_16 = alloca i64
-  store i64 0, ptr %v_all_closed_16
-  %v_k_17 = alloca i64
-  store i64 0, ptr %v_k_17
-  %v_idx_18 = alloca i64
-  store i64 0, ptr %v_idx_18
-  %v_cp_19 = alloca i64
-  store i64 0, ptr %v_cp_19
-  %ifres_20 = alloca i64
-  store i64 0, ptr %ifres_20
-  %v_ch_21 = alloca i64
-  store i64 0, ptr %v_ch_21
-  %v_st_22 = alloca i64
-  store i64 0, ptr %v_st_22
-  %ifres_23 = alloca i64
-  store i64 0, ptr %ifres_23
-  %ifres_24 = alloca i64
-  store i64 0, ptr %ifres_24
-  %ifres_25 = alloca i64
-  store i64 0, ptr %ifres_25
-  %ifres_26 = alloca i64
-  store i64 0, ptr %ifres_26
-  %ifres_27 = alloca i64
-  store i64 0, ptr %ifres_27
-  %v_sel_mu_28 = alloca i64
-  store i64 0, ptr %v_sel_mu_28
-  %v_sel_cv_29 = alloca i64
-  store i64 0, ptr %v_sel_cv_29
+  %v_all_closed_5 = alloca i64
+  store i64 0, ptr %v_all_closed_5
+  %v_ch_6 = alloca i64
+  store i64 0, ptr %v_ch_6
+  %v_ch_1_7 = alloca i64
+  store i64 0, ptr %v_ch_1_7
+  %v_ch_4_8 = alloca i64
+  store i64 0, ptr %v_ch_4_8
+  %v_chans_base_9 = alloca i64
+  store i64 0, ptr %v_chans_base_9
+  %v_cp_10 = alloca i64
+  store i64 0, ptr %v_cp_10
+  %v_cp_0_11 = alloca i64
+  store i64 0, ptr %v_cp_0_11
+  %v_cp_3_12 = alloca i64
+  store i64 0, ptr %v_cp_3_12
+  %v_dl_ms_13 = alloca i64
+  store i64 0, ptr %v_dl_ms_13
+  %v_dup_14 = alloca i64
+  store i64 0, ptr %v_dup_14
+  %v_found_15 = alloca i64
+  store i64 0, ptr %v_found_15
+  %v_i_16 = alloca i64
+  store i64 0, ptr %v_i_16
+  %v_idx_17 = alloca i64
+  store i64 0, ptr %v_idx_17
+  %v_idx_2_18 = alloca i64
+  store i64 0, ptr %v_idx_2_18
+  %v_inners_19 = alloca i64
+  store i64 0, ptr %v_inners_19
+  %v_j_20 = alloca i64
+  store i64 0, ptr %v_j_20
+  %v_j_6_21 = alloca i64
+  store i64 0, ptr %v_j_6_21
+  %v_k_22 = alloca i64
+  store i64 0, ptr %v_k_22
+  %v_kk_23 = alloca i64
+  store i64 0, ptr %v_kk_23
+  %v_n_unique_24 = alloca i64
+  store i64 0, ptr %v_n_unique_24
+  %v_raw_start_25 = alloca i64
+  store i64 0, ptr %v_raw_start_25
+  %v_ret_26 = alloca i64
+  store i64 0, ptr %v_ret_26
+  %v_rr_27 = alloca i64
+  store i64 0, ptr %v_rr_27
+  %v_sel_cv_28 = alloca i64
+  store i64 0, ptr %v_sel_cv_28
+  %v_sel_mu_29 = alloca i64
+  store i64 0, ptr %v_sel_mu_29
   %v_sig_box_30 = alloca i64
   store i64 0, ptr %v_sig_box_30
-  %v_waiters_31 = alloca i64
-  store i64 0, ptr %v_waiters_31
-  %v_inners_32 = alloca i64
-  store i64 0, ptr %v_inners_32
-  %v_n_unique_33 = alloca i64
-  store i64 0, ptr %v_n_unique_33
-  %v_i_34 = alloca i64
-  store i64 0, ptr %v_i_34
-  %v_cp_35 = alloca i64
-  store i64 0, ptr %v_cp_35
-  %ifres_36 = alloca i64
-  store i64 0, ptr %ifres_36
-  %v_ch_37 = alloca i64
-  store i64 0, ptr %v_ch_37
-  %v_dup_38 = alloca i64
-  store i64 0, ptr %v_dup_38
-  %v_j_39 = alloca i64
-  store i64 0, ptr %v_j_39
-  %ifres_40 = alloca i64
-  store i64 0, ptr %ifres_40
-  %ifres_41 = alloca i64
-  store i64 0, ptr %ifres_41
-  %v_wn_42 = alloca i64
-  store i64 0, ptr %v_wn_42
-  %ifres_43 = alloca i64
-  store i64 0, ptr %ifres_43
-  %v_dl_ms_44 = alloca i64
-  store i64 0, ptr %v_dl_ms_44
-  %v_ret_45 = alloca i64
-  store i64 0, ptr %v_ret_45
-  %v_found_46 = alloca i64
-  store i64 0, ptr %v_found_46
-  %v_kk_47 = alloca i64
-  store i64 0, ptr %v_kk_47
-  %v_idx_48 = alloca i64
-  store i64 0, ptr %v_idx_48
-  %v_cp_49 = alloca i64
-  store i64 0, ptr %v_cp_49
-  %ifres_50 = alloca i64
-  store i64 0, ptr %ifres_50
-  %v_ch_51 = alloca i64
-  store i64 0, ptr %v_ch_51
-  %v_st_52 = alloca i64
-  store i64 0, ptr %v_st_52
-  %ifres_53 = alloca i64
-  store i64 0, ptr %ifres_53
-  %ifres_54 = alloca i64
-  store i64 0, ptr %ifres_54
-  %ifres_55 = alloca i64
-  store i64 0, ptr %ifres_55
-  %ifres_56 = alloca i64
-  store i64 0, ptr %ifres_56
-  %ifres_57 = alloca i64
-  store i64 0, ptr %ifres_57
-  %v_timed_out_58 = alloca i64
-  store i64 0, ptr %v_timed_out_58
-  %ifres_59 = alloca i64
-  store i64 0, ptr %ifres_59
-  %ifres_60 = alloca i64
-  store i64 0, ptr %ifres_60
-  %ifres_61 = alloca i64
-  store i64 0, ptr %ifres_61
-  %ifres_62 = alloca i64
-  store i64 0, ptr %ifres_62
-  %v_j_63 = alloca i64
-  store i64 0, ptr %v_j_63
+  %v_st_31 = alloca i64
+  store i64 0, ptr %v_st_31
+  %v_st_5_32 = alloca i64
+  store i64 0, ptr %v_st_5_32
+  %v_start_33 = alloca i64
+  store i64 0, ptr %v_start_33
+  %v_timed_out_34 = alloca i64
+  store i64 0, ptr %v_timed_out_34
+  %v_v_35 = alloca i64
+  store i64 0, ptr %v_v_35
+  %v_waiters_36 = alloca i64
+  store i64 0, ptr %v_waiters_36
+  %v_wn_37 = alloca i64
+  store i64 0, ptr %v_wn_37
   store i64 %arg_0, ptr %v_chans_1
   store i64 %arg_1, ptr %v_n_2
   store i64 %arg_2, ptr %v_timeout_ms_3
   store i64 %arg_3, ptr %v_out_val_4
-  %t1 = load i64, ptr %v_out_val_4
-  %t2 = icmp ne i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
-  %t5 = load i64, ptr %v_out_val_4
-  %t6 = inttoptr i64 %t5 to ptr
-  store i64 0, ptr %t6, align 1
-  store i64 0, ptr %ifres_5
-  br label %endif_3
-else_2:
-  store i64 0, ptr %ifres_5
-  br label %endif_3
-endif_3:
-  %t7 = load i64, ptr %ifres_5
-  %t8 = load i64, ptr %v_chans_1
-  %t9 = icmp eq i64 %t8, 0
-  %t10 = zext i1 %t9 to i64
-  store i64 1, ptr %or_7
-  %t11 = icmp ne i64 %t10, 0
-  br i1 %t11, label %or_end_5, label %or_rhs_4
-or_rhs_4:
-  %t12 = load i64, ptr %v_n_2
-  %t13 = icmp sle i64 %t12, 0
-  %t14 = zext i1 %t13 to i64
-  %t15 = icmp ne i64 %t14, 0
-  %t16 = zext i1 %t15 to i64
-  store i64 %t16, ptr %or_7
-  br label %or_end_5
-or_end_5:
-  %t17 = load i64, ptr %or_7
-  store i64 1, ptr %or_6
-  %t18 = icmp ne i64 %t17, 0
-  br i1 %t18, label %or_end_7, label %or_rhs_6
-or_rhs_6:
-  %t19 = load i64, ptr %v_n_2
-  %t20 = icmp sgt i64 %t19, 65536
-  %t21 = zext i1 %t20 to i64
-  %t22 = icmp ne i64 %t21, 0
-  %t23 = zext i1 %t22 to i64
-  store i64 %t23, ptr %or_6
-  br label %or_end_7
-or_end_7:
-  %t24 = load i64, ptr %or_6
-  %t25 = icmp ne i64 %t24, 0
-  br i1 %t25, label %then_8, label %else_9
-then_8:
-  %t27 = sub nsw i64 0, 1
-  ret i64 %t27
-else_9:
-  store i64 0, ptr %ifres_8
-  br label %endif_10
-endif_10:
-  %t28 = load i64, ptr %ifres_8
-  %t29 = ptrtoint ptr @taut_static_g_chan_select_rr to i64
-  %t30 = inttoptr i64 %t29 to ptr
-  %t31 = atomicrmw add ptr %t30, i64 1 monotonic, align 8
-  store i64 %t31, ptr %v_rr_9
-  %t32 = load i64, ptr %v_rr_9
-  %t33 = load i64, ptr %v_n_2
-  %t34 = urem i64 %t32, %t33
-  store i64 %t34, ptr %v_raw_start_10
-  %t35 = load i64, ptr %v_raw_start_10
-  %t36 = icmp slt i64 %t35, 0
-  %t37 = zext i1 %t36 to i64
-  store i64 1, ptr %or_11
-  %t38 = icmp ne i64 %t37, 0
-  br i1 %t38, label %or_end_12, label %or_rhs_11
-or_rhs_11:
-  %t39 = load i64, ptr %v_raw_start_10
-  %t40 = load i64, ptr %v_n_2
-  %t41 = icmp sge i64 %t39, %t40
-  %t42 = zext i1 %t41 to i64
-  %t43 = icmp ne i64 %t42, 0
-  %t44 = zext i1 %t43 to i64
-  store i64 %t44, ptr %or_11
-  br label %or_end_12
-or_end_12:
-  %t45 = load i64, ptr %or_11
-  %t46 = icmp ne i64 %t45, 0
-  br i1 %t46, label %then_13, label %else_14
-then_13:
-  store i64 0, ptr %ifres_12
-  br label %endif_15
-else_14:
-  %t47 = load i64, ptr %v_raw_start_10
-  store i64 %t47, ptr %ifres_12
-  br label %endif_15
-endif_15:
-  %t48 = load i64, ptr %ifres_12
-  store i64 %t48, ptr %v_start_13
-  %t49 = load i64, ptr %v_chans_1
-  store i64 %t49, ptr %v_chans_base_14
-  store i64 0, ptr %v_v_15
-  store i64 1, ptr %v_all_closed_16
-  store i64 0, ptr %v_k_17
-  br label %whdr_16
-whdr_16:
-  %t50 = load i64, ptr %v_k_17
-  %t51 = load i64, ptr %v_n_2
-  %t52 = icmp slt i64 %t50, %t51
-  %t53 = zext i1 %t52 to i64
-  %t54 = icmp ne i64 %t53, 0
-  br i1 %t54, label %wbody_17, label %wexit_18
-wbody_17:
-  %t55 = load i64, ptr %v_start_13
-  %t56 = load i64, ptr %v_k_17
-  %t57 = load i64, ptr %v_n_2
-  %t58 = call i64 @taut_fn_sync_select_slot(i64 %t55, i64 %t56, i64 %t57)
-  store i64 %t58, ptr %v_idx_18
-  %t59 = load i64, ptr %v_chans_base_14
-  %t60 = load i64, ptr %v_idx_18
-  %t61 = mul nsw i64 %t60, 8
-  %t62 = add i64 %t59, %t61
-  %t63 = call i64 @taut_fn_s_rd(i64 %t62)
-  store i64 %t63, ptr %v_cp_19
-  %t64 = load i64, ptr %v_cp_19
-  %t65 = icmp ne i64 %t64, 0
-  %t66 = zext i1 %t65 to i64
-  %t67 = icmp ne i64 %t66, 0
-  br i1 %t67, label %then_19, label %else_20
-then_19:
-  %t68 = load i64, ptr %v_cp_19
-  %t69 = add i64 %t68, 40
-  %t70 = call i64 @taut_fn_s_rd(i64 %t69)
-  store i64 %t70, ptr %v_ch_21
-  %t71 = load i64, ptr %v_ch_21
-  %t72 = ptrtoint ptr %v_v_15 to i64
-  %t73 = call i64 @taut_fn_rt_chan_pop_status(i64 %t71, i64 %t72)
-  store i64 %t73, ptr %v_st_22
-  %t74 = load i64, ptr %v_st_22
-  %t75 = icmp eq i64 %t74, 1
-  %t76 = zext i1 %t75 to i64
-  %t77 = icmp ne i64 %t76, 0
-  br i1 %t77, label %then_22, label %else_23
-then_22:
-  %t78 = load i64, ptr %v_out_val_4
-  %t79 = icmp ne i64 %t78, 0
-  %t80 = zext i1 %t79 to i64
-  %t81 = icmp ne i64 %t80, 0
-  br i1 %t81, label %then_25, label %else_26
-then_25:
-  %t82 = load i64, ptr %v_out_val_4
-  %t83 = load i64, ptr %v_v_15
-  %t84 = inttoptr i64 %t82 to ptr
-  store i64 %t83, ptr %t84, align 1
-  store i64 0, ptr %ifres_24
-  br label %endif_27
-else_26:
-  store i64 0, ptr %ifres_24
-  br label %endif_27
-endif_27:
-  %t85 = load i64, ptr %ifres_24
-  %t86 = load i64, ptr %v_idx_18
-  ret i64 %t86
-else_23:
-  store i64 0, ptr %ifres_23
-  br label %endif_24
-endif_24:
-  %t87 = load i64, ptr %ifres_23
-  %t88 = load i64, ptr %v_st_22
-  %t89 = icmp eq i64 %t88, 0
-  %t90 = zext i1 %t89 to i64
-  %t91 = icmp ne i64 %t90, 0
-  br i1 %t91, label %then_28, label %else_29
-then_28:
-  store i64 0, ptr %v_all_closed_16
-  store i64 0, ptr %ifres_25
-  br label %endif_30
-else_29:
-  store i64 0, ptr %ifres_25
-  br label %endif_30
-endif_30:
-  %t92 = load i64, ptr %ifres_25
-  store i64 0, ptr %ifres_20
-  br label %endif_21
-else_20:
-  store i64 0, ptr %ifres_20
-  br label %endif_21
-endif_21:
-  %t93 = load i64, ptr %ifres_20
-  %t94 = load i64, ptr %v_k_17
-  %t95 = add nsw i64 %t94, 1
-  store i64 %t95, ptr %v_k_17
-  br label %whdr_16
-wexit_18:
-  %t96 = load i64, ptr %v_all_closed_16
-  %t97 = icmp ne i64 %t96, 0
-  br i1 %t97, label %then_31, label %else_32
-then_31:
-  %t99 = sub nsw i64 0, 1
-  ret i64 %t99
-else_32:
-  store i64 0, ptr %ifres_26
-  br label %endif_33
-endif_33:
-  %t100 = load i64, ptr %ifres_26
-  %t101 = load i64, ptr %v_timeout_ms_3
-  %t102 = icmp eq i64 %t101, 0
-  %t103 = zext i1 %t102 to i64
-  %t104 = icmp ne i64 %t103, 0
-  br i1 %t104, label %then_34, label %else_35
-then_34:
-  %t106 = sub nsw i64 0, 2
-  ret i64 %t106
-else_35:
-  store i64 0, ptr %ifres_27
-  br label %endif_36
-endif_36:
-  %t107 = load i64, ptr %ifres_27
-  %t108 = call i64 @taut_os_mu_alloc()
-  store i64 %t108, ptr %v_sel_mu_28
-  %t109 = call i64 @taut_os_cv_alloc()
-  store i64 %t109, ptr %v_sel_cv_29
-  %t110 = call ptr @calloc(i64 1, i64 8)
-  %t111 = ptrtoint ptr %t110 to i64
-  store i64 %t111, ptr %v_sig_box_30
-  %t112 = load i64, ptr %v_n_2
-  %t113 = call ptr @calloc(i64 %t112, i64 32)
-  %t114 = ptrtoint ptr %t113 to i64
-  store i64 %t114, ptr %v_waiters_31
-  %t115 = load i64, ptr %v_n_2
-  %t116 = call ptr @calloc(i64 %t115, i64 8)
-  %t117 = ptrtoint ptr %t116 to i64
-  store i64 %t117, ptr %v_inners_32
-  store i64 0, ptr %v_n_unique_33
-  store i64 0, ptr %v_i_34
-  br label %whdr_37
-whdr_37:
-  %t118 = load i64, ptr %v_i_34
-  %t119 = load i64, ptr %v_n_2
-  %t120 = icmp slt i64 %t118, %t119
-  %t121 = zext i1 %t120 to i64
-  %t122 = icmp ne i64 %t121, 0
-  br i1 %t122, label %wbody_38, label %wexit_39
-wbody_38:
-  %t123 = load i64, ptr %v_chans_base_14
-  %t124 = load i64, ptr %v_i_34
-  %t125 = mul nsw i64 %t124, 8
-  %t126 = add i64 %t123, %t125
-  %t127 = call i64 @taut_fn_s_rd(i64 %t126)
-  store i64 %t127, ptr %v_cp_35
-  %t128 = load i64, ptr %v_cp_35
-  %t129 = icmp ne i64 %t128, 0
-  %t130 = zext i1 %t129 to i64
-  %t131 = icmp ne i64 %t130, 0
-  br i1 %t131, label %then_40, label %else_41
-then_40:
-  %t132 = load i64, ptr %v_cp_35
-  %t133 = add i64 %t132, 40
-  %t134 = call i64 @taut_fn_s_rd(i64 %t133)
-  store i64 %t134, ptr %v_ch_37
-  store i64 0, ptr %v_dup_38
-  store i64 0, ptr %v_j_39
-  br label %whdr_43
-whdr_43:
-  %t135 = load i64, ptr %v_j_39
-  %t136 = load i64, ptr %v_n_unique_33
-  %t137 = icmp slt i64 %t135, %t136
-  %t138 = zext i1 %t137 to i64
-  %t139 = icmp ne i64 %t138, 0
-  br i1 %t139, label %wbody_44, label %wexit_45
-wbody_44:
-  %t140 = load i64, ptr %v_inners_32
-  %t141 = load i64, ptr %v_j_39
-  %t142 = mul i64 %t141, 8
-  %t143 = add i64 %t140, %t142
-  %t144 = call i64 @taut_fn_s_rd(i64 %t143)
-  %t145 = load i64, ptr %v_ch_37
-  %t146 = icmp eq i64 %t144, %t145
-  %t147 = zext i1 %t146 to i64
-  %t148 = icmp ne i64 %t147, 0
-  br i1 %t148, label %then_46, label %else_47
-then_46:
-  store i64 1, ptr %v_dup_38
-  br label %wexit_45
-else_47:
-  store i64 0, ptr %ifres_40
-  br label %endif_48
-endif_48:
-  %t149 = load i64, ptr %ifres_40
-  %t150 = load i64, ptr %v_j_39
-  %t151 = add nsw i64 %t150, 1
-  store i64 %t151, ptr %v_j_39
-  br label %whdr_43
-wexit_45:
-  %t152 = load i64, ptr %v_dup_38
-  %t154 = icmp eq i64 %t152, 0
-  %t153 = zext i1 %t154 to i64
-  %t155 = icmp ne i64 %t153, 0
-  br i1 %t155, label %then_49, label %else_50
-then_49:
-  %t156 = load i64, ptr %v_inners_32
-  %t157 = load i64, ptr %v_n_unique_33
-  %t158 = mul i64 %t157, 8
-  %t159 = add i64 %t156, %t158
-  %t160 = load i64, ptr %v_ch_37
-  %t161 = call i64 @taut_fn_s_wr(i64 %t159, i64 %t160)
-  %t162 = load i64, ptr %v_waiters_31
-  %t163 = load i64, ptr %v_n_unique_33
-  %t164 = mul i64 %t163, 32
-  %t165 = add i64 %t162, %t164
-  store i64 %t165, ptr %v_wn_42
-  %t166 = load i64, ptr %v_wn_42
-  %t167 = add i64 %t166, 0
-  %t168 = load i64, ptr %v_sel_mu_28
-  %t169 = call i64 @taut_fn_s_wr(i64 %t167, i64 %t168)
-  %t170 = load i64, ptr %v_wn_42
-  %t171 = add i64 %t170, 8
-  %t172 = load i64, ptr %v_sel_cv_29
-  %t173 = call i64 @taut_fn_s_wr(i64 %t171, i64 %t172)
-  %t174 = load i64, ptr %v_wn_42
-  %t175 = add i64 %t174, 16
-  %t176 = load i64, ptr %v_sig_box_30
-  %t177 = call i64 @taut_fn_s_wr(i64 %t175, i64 %t176)
-  %t178 = load i64, ptr %v_ch_37
-  %t179 = load i64, ptr %v_wn_42
-  %t180 = call i64 @taut_fn_rt_chan_add_waiter(i64 %t178, i64 %t179)
-  %t181 = load i64, ptr %v_n_unique_33
-  %t182 = add i64 %t181, 1
-  store i64 %t182, ptr %v_n_unique_33
-  store i64 0, ptr %ifres_41
-  br label %endif_51
-else_50:
-  store i64 0, ptr %ifres_41
-  br label %endif_51
-endif_51:
-  %t183 = load i64, ptr %ifres_41
-  store i64 0, ptr %ifres_36
-  br label %endif_42
-else_41:
-  store i64 0, ptr %ifres_36
-  br label %endif_42
-endif_42:
-  %t184 = load i64, ptr %ifres_36
-  %t185 = load i64, ptr %v_i_34
-  %t186 = add nsw i64 %t185, 1
-  store i64 %t186, ptr %v_i_34
-  br label %whdr_37
-wexit_39:
-  %t187 = load i64, ptr %v_timeout_ms_3
-  %t188 = icmp sgt i64 %t187, 0
-  %t189 = zext i1 %t188 to i64
-  %t190 = icmp ne i64 %t189, 0
-  br i1 %t190, label %then_52, label %else_53
-then_52:
-  %t191 = load i64, ptr %v_timeout_ms_3
-  %t192 = call i64 @taut_os_deadline_now_plus_ms(i64 %t191)
-  store i64 %t192, ptr %ifres_43
-  br label %endif_54
-else_53:
-  store i64 0, ptr %ifres_43
-  br label %endif_54
-endif_54:
-  %t193 = load i64, ptr %ifres_43
-  store i64 %t193, ptr %v_dl_ms_44
-  %t195 = sub nsw i64 0, 2
-  store i64 %t195, ptr %v_ret_45
-  br label %whdr_55
-whdr_55:
-  %t196 = icmp ne i64 1, 0
-  br i1 %t196, label %wbody_56, label %wexit_57
-wbody_56:
-  store i64 1, ptr %v_all_closed_16
-  store i64 0, ptr %v_found_46
-  store i64 0, ptr %v_kk_47
-  br label %whdr_58
-whdr_58:
-  %t197 = load i64, ptr %v_kk_47
-  %t198 = load i64, ptr %v_n_2
-  %t199 = icmp slt i64 %t197, %t198
-  %t200 = zext i1 %t199 to i64
-  %t201 = icmp ne i64 %t200, 0
-  br i1 %t201, label %wbody_59, label %wexit_60
-wbody_59:
-  %t202 = load i64, ptr %v_start_13
-  %t203 = load i64, ptr %v_kk_47
-  %t204 = load i64, ptr %v_n_2
-  %t205 = call i64 @taut_fn_sync_select_slot(i64 %t202, i64 %t203, i64 %t204)
-  store i64 %t205, ptr %v_idx_48
-  %t206 = load i64, ptr %v_chans_base_14
-  %t207 = load i64, ptr %v_idx_48
-  %t208 = mul nsw i64 %t207, 8
-  %t209 = add i64 %t206, %t208
-  %t210 = call i64 @taut_fn_s_rd(i64 %t209)
-  store i64 %t210, ptr %v_cp_49
-  %t211 = load i64, ptr %v_cp_49
-  %t212 = icmp ne i64 %t211, 0
-  %t213 = zext i1 %t212 to i64
-  %t214 = icmp ne i64 %t213, 0
-  br i1 %t214, label %then_61, label %else_62
-then_61:
-  %t215 = load i64, ptr %v_cp_49
-  %t216 = add i64 %t215, 40
-  %t217 = call i64 @taut_fn_s_rd(i64 %t216)
-  store i64 %t217, ptr %v_ch_51
-  %t218 = load i64, ptr %v_ch_51
-  %t219 = ptrtoint ptr %v_v_15 to i64
-  %t220 = call i64 @taut_fn_rt_chan_pop_status(i64 %t218, i64 %t219)
-  store i64 %t220, ptr %v_st_52
-  %t221 = load i64, ptr %v_st_52
-  %t222 = icmp eq i64 %t221, 1
-  %t223 = zext i1 %t222 to i64
-  %t224 = icmp ne i64 %t223, 0
-  br i1 %t224, label %then_64, label %else_65
-then_64:
-  %t225 = load i64, ptr %v_out_val_4
-  %t226 = icmp ne i64 %t225, 0
-  %t227 = zext i1 %t226 to i64
-  %t228 = icmp ne i64 %t227, 0
-  br i1 %t228, label %then_67, label %else_68
-then_67:
-  %t229 = load i64, ptr %v_out_val_4
-  %t230 = load i64, ptr %v_v_15
-  %t231 = inttoptr i64 %t229 to ptr
-  store i64 %t230, ptr %t231, align 1
-  store i64 0, ptr %ifres_54
-  br label %endif_69
-else_68:
-  store i64 0, ptr %ifres_54
-  br label %endif_69
-endif_69:
-  %t232 = load i64, ptr %ifres_54
-  %t233 = load i64, ptr %v_idx_48
-  store i64 %t233, ptr %v_ret_45
-  store i64 1, ptr %v_found_46
-  br label %wexit_60
-else_65:
-  store i64 0, ptr %ifres_53
-  br label %endif_66
-endif_66:
-  %t234 = load i64, ptr %ifres_53
-  %t235 = load i64, ptr %v_st_52
-  %t236 = icmp eq i64 %t235, 0
-  %t237 = zext i1 %t236 to i64
-  %t238 = icmp ne i64 %t237, 0
-  br i1 %t238, label %then_70, label %else_71
-then_70:
-  store i64 0, ptr %v_all_closed_16
-  store i64 0, ptr %ifres_55
-  br label %endif_72
-else_71:
-  store i64 0, ptr %ifres_55
-  br label %endif_72
-endif_72:
-  %t239 = load i64, ptr %ifres_55
-  store i64 0, ptr %ifres_50
-  br label %endif_63
-else_62:
-  store i64 0, ptr %ifres_50
-  br label %endif_63
-endif_63:
-  %t240 = load i64, ptr %ifres_50
-  %t241 = load i64, ptr %v_kk_47
-  %t242 = add nsw i64 %t241, 1
-  store i64 %t242, ptr %v_kk_47
-  br label %whdr_58
-wexit_60:
-  %t243 = load i64, ptr %v_found_46
-  %t244 = icmp ne i64 %t243, 0
-  br i1 %t244, label %then_73, label %else_74
-then_73:
-  br label %wexit_57
-else_74:
-  store i64 0, ptr %ifres_56
-  br label %endif_75
-endif_75:
-  %t245 = load i64, ptr %ifres_56
-  %t246 = load i64, ptr %v_all_closed_16
-  %t247 = icmp ne i64 %t246, 0
-  br i1 %t247, label %then_76, label %else_77
-then_76:
-  %t249 = sub nsw i64 0, 1
-  store i64 %t249, ptr %v_ret_45
-  br label %wexit_57
-else_77:
-  store i64 0, ptr %ifres_57
-  br label %endif_78
-endif_78:
-  %t250 = load i64, ptr %ifres_57
-  %t251 = load i64, ptr %v_sel_mu_28
-  call void @taut_os_mu_lock(i64 %t251)
-  store i64 0, ptr %v_timed_out_58
-  %t252 = load i64, ptr %v_sig_box_30
-  %t253 = call i64 @taut_fn_s_rd(i64 %t252)
-  %t254 = icmp eq i64 %t253, 0
-  %t255 = zext i1 %t254 to i64
-  %t256 = icmp ne i64 %t255, 0
-  br i1 %t256, label %then_79, label %else_80
-then_79:
-  %t257 = call i64 @taut_fn_rt_sched_enter_blocking()
-  %t258 = load i64, ptr %v_timeout_ms_3
-  %t259 = icmp slt i64 %t258, 0
-  %t260 = zext i1 %t259 to i64
-  %t261 = icmp ne i64 %t260, 0
-  br i1 %t261, label %then_82, label %else_83
-then_82:
-  %t262 = load i64, ptr %v_sel_cv_29
-  %t263 = load i64, ptr %v_sel_mu_28
-  call void @taut_os_cv_wait(i64 %t262, i64 %t263)
-  store i64 0, ptr %ifres_60
-  br label %endif_84
-else_83:
-  %t264 = load i64, ptr %v_sel_cv_29
-  %t265 = load i64, ptr %v_sel_mu_28
-  %t266 = load i64, ptr %v_dl_ms_44
-  %t267 = call i64 @taut_os_cv_timedwait_dl_ms(i64 %t264, i64 %t265, i64 %t266)
-  %t268 = icmp ne i64 %t267, 0
-  %t269 = zext i1 %t268 to i64
-  %t270 = icmp ne i64 %t269, 0
-  br i1 %t270, label %then_85, label %else_86
-then_85:
-  store i64 1, ptr %v_timed_out_58
-  store i64 0, ptr %ifres_61
-  br label %endif_87
-else_86:
-  store i64 0, ptr %ifres_61
-  br label %endif_87
-endif_87:
-  %t271 = load i64, ptr %ifres_61
-  store i64 0, ptr %ifres_60
-  br label %endif_84
-endif_84:
-  %t272 = load i64, ptr %ifres_60
-  %t273 = call i64 @taut_fn_rt_sched_exit_blocking()
-  store i64 0, ptr %ifres_59
-  br label %endif_81
-else_80:
-  store i64 0, ptr %ifres_59
-  br label %endif_81
-endif_81:
-  %t274 = load i64, ptr %ifres_59
-  %t275 = load i64, ptr %v_sig_box_30
-  %t276 = call i64 @taut_fn_s_wr(i64 %t275, i64 0)
-  %t277 = load i64, ptr %v_sel_mu_28
-  call void @taut_os_mu_unlock(i64 %t277)
-  %t278 = load i64, ptr %v_timed_out_58
-  %t279 = icmp ne i64 %t278, 0
-  br i1 %t279, label %then_88, label %else_89
-then_88:
-  %t281 = sub nsw i64 0, 2
-  store i64 %t281, ptr %v_ret_45
-  br label %wexit_57
-else_89:
-  store i64 0, ptr %ifres_62
-  br label %endif_90
-endif_90:
-  %t282 = load i64, ptr %ifres_62
-  br label %whdr_55
-wexit_57:
-  store i64 0, ptr %v_j_63
-  br label %whdr_91
-whdr_91:
-  %t283 = load i64, ptr %v_j_63
-  %t284 = load i64, ptr %v_n_unique_33
-  %t285 = icmp slt i64 %t283, %t284
-  %t286 = zext i1 %t285 to i64
-  %t287 = icmp ne i64 %t286, 0
-  br i1 %t287, label %wbody_92, label %wexit_93
-wbody_92:
-  %t288 = load i64, ptr %v_inners_32
-  %t289 = load i64, ptr %v_j_63
-  %t290 = mul i64 %t289, 8
-  %t291 = add i64 %t288, %t290
-  %t292 = call i64 @taut_fn_s_rd(i64 %t291)
-  %t293 = load i64, ptr %v_waiters_31
-  %t294 = load i64, ptr %v_j_63
-  %t295 = mul i64 %t294, 32
-  %t296 = add i64 %t293, %t295
-  %t297 = call i64 @taut_fn_rt_chan_remove_waiter(i64 %t292, i64 %t296)
-  %t298 = load i64, ptr %v_j_63
-  %t299 = add nsw i64 %t298, 1
-  store i64 %t299, ptr %v_j_63
-  br label %whdr_91
-wexit_93:
-  %t300 = load i64, ptr %v_waiters_31
-  %t301 = inttoptr i64 %t300 to ptr
-  call void @free(ptr %t301)
-  %t302 = load i64, ptr %v_inners_32
-  %t303 = inttoptr i64 %t302 to ptr
-  call void @free(ptr %t303)
-  %t304 = load i64, ptr %v_sig_box_30
-  %t305 = inttoptr i64 %t304 to ptr
-  call void @free(ptr %t305)
-  %t306 = load i64, ptr %v_sel_cv_29
-  call void @taut_os_cv_free(i64 %t306)
-  %t307 = load i64, ptr %v_sel_mu_28
-  call void @taut_os_mu_free(i64 %t307)
-  %t308 = load i64, ptr %v_ret_45
-  ret i64 %t308
+  %mv_0 = load i64, ptr %v_out_val_4
+  %mv_1 = add i64 %mv_0, 0
+  %t1 = icmp ne i64 %mv_1, 0
+  %mv_3 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_3, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
+  %mv_4 = load i64, ptr %v_out_val_4
+  %t3 = inttoptr i64 %mv_4 to ptr
+  store i64 0, ptr %t3, align 1
+  br label %bb_3
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_9 = load i64, ptr %v_chans_1
+  %mv_10 = add i64 %mv_9, 0
+  %t4 = icmp eq i64 %mv_10, 0
+  %mv_12 = zext i1 %t4 to i64
+  %t5 = icmp ne i64 %mv_12, 0
+  br i1 %t5, label %bb_5, label %bb_4
+bb_5:
+  %mv_13 = phi i64 [ 1, %bb_3 ], [ %mv_17, %bb_4 ]
+  %t6 = icmp ne i64 %mv_13, 0
+  br i1 %t6, label %bb_7, label %bb_6
+bb_4:
+  %mv_15 = load i64, ptr %v_n_2
+  %t7 = icmp sle i64 %mv_15, 0
+  %mv_17 = zext i1 %t7 to i64
+  br label %bb_5
+bb_7:
+  %mv_18 = phi i64 [ 1, %bb_5 ], [ %mv_22, %bb_6 ]
+  %t8 = icmp ne i64 %mv_18, 0
+  br i1 %t8, label %bb_8, label %bb_9
+bb_6:
+  %mv_20 = load i64, ptr %v_n_2
+  %t9 = icmp sgt i64 %mv_20, 65536
+  %mv_22 = zext i1 %t9 to i64
+  br label %bb_7
+bb_8:
+  %mv_24 = sub nsw i64 0, 1
+  ret i64 %mv_24
+bb_9:
+  br label %bb_10
+bb_10:
+  %mv_27 = ptrtoint ptr @taut_static_g_chan_select_rr to i64
+  %t10 = inttoptr i64 %mv_27 to ptr
+  %mv_30 = atomicrmw add ptr %t10, i64 1 monotonic, align 8
+  store i64 %mv_30, ptr %v_rr_27
+  %mv_31 = load i64, ptr %v_rr_27
+  %mv_32 = add i64 %mv_31, 0
+  %mv_33 = add i64 %mv_32, 0
+  %mv_34 = load i64, ptr %v_n_2
+  %mv_35 = add i64 %mv_34, 0
+  %mv_36 = urem i64 %mv_33, %mv_35
+  %mv_37 = add i64 %mv_36, 0
+  store i64 %mv_37, ptr %v_raw_start_25
+  %mv_38 = load i64, ptr %v_raw_start_25
+  %t11 = icmp slt i64 %mv_38, 0
+  %mv_40 = zext i1 %t11 to i64
+  %t12 = icmp ne i64 %mv_40, 0
+  br i1 %t12, label %bb_12, label %bb_11
+bb_12:
+  %mv_41 = phi i64 [ 1, %bb_10 ], [ %mv_45, %bb_11 ]
+  %t13 = icmp ne i64 %mv_41, 0
+  br i1 %t13, label %bb_13, label %bb_14
+bb_11:
+  %mv_43 = load i64, ptr %v_raw_start_25
+  %mv_44 = load i64, ptr %v_n_2
+  %t14 = icmp sge i64 %mv_43, %mv_44
+  %mv_45 = zext i1 %t14 to i64
+  br label %bb_12
+bb_13:
+  br label %bb_15
+bb_14:
+  %mv_47 = load i64, ptr %v_raw_start_25
+  br label %bb_15
+bb_15:
+  %mv_48 = phi i64 [ 0, %bb_13 ], [ %mv_47, %bb_14 ]
+  store i64 %mv_48, ptr %v_start_33
+  %mv_49 = load i64, ptr %v_chans_1
+  %mv_50 = add i64 %mv_49, 0
+  store i64 %mv_50, ptr %v_chans_base_9
+  store i64 0, ptr %v_v_35
+  store i64 1, ptr %v_all_closed_5
+  store i64 0, ptr %v_k_22
+  br label %bb_16
+bb_16:
+  %mv_54 = load i64, ptr %v_k_22
+  %mv_55 = load i64, ptr %v_n_2
+  %t15 = icmp slt i64 %mv_54, %mv_55
+  %mv_56 = zext i1 %t15 to i64
+  %t16 = icmp ne i64 %mv_56, 0
+  br i1 %t16, label %bb_17, label %bb_18
+bb_17:
+  %mv_57 = load i64, ptr %v_start_33
+  %mv_58 = load i64, ptr %v_k_22
+  %mv_59 = load i64, ptr %v_n_2
+  %mv_60 = call i64 @taut_fn_sync_select_slot(i64 %mv_57, i64 %mv_58, i64 %mv_59)
+  store i64 %mv_60, ptr %v_idx_17
+  %mv_61 = load i64, ptr %v_chans_base_9
+  %mv_62 = load i64, ptr %v_idx_17
+  %mv_64 = mul nsw i64 %mv_62, 8
+  %mv_65 = add i64 %mv_61, %mv_64
+  %mv_66 = call i64 @taut_fn_s_rd(i64 %mv_65)
+  store i64 %mv_66, ptr %v_cp_10
+  %mv_67 = load i64, ptr %v_cp_10
+  %t17 = icmp ne i64 %mv_67, 0
+  %mv_69 = zext i1 %t17 to i64
+  %t18 = icmp ne i64 %mv_69, 0
+  br i1 %t18, label %bb_19, label %bb_20
+bb_18:
+  %mv_105 = load i64, ptr %v_all_closed_5
+  %t19 = icmp ne i64 %mv_105, 0
+  br i1 %t19, label %bb_31, label %bb_32
+bb_19:
+  %mv_70 = load i64, ptr %v_cp_10
+  %mv_72 = add i64 %mv_70, 40
+  %mv_73 = call i64 @taut_fn_s_rd(i64 %mv_72)
+  store i64 %mv_73, ptr %v_ch_6
+  %mv_74 = load i64, ptr %v_ch_6
+  %mv_75 = ptrtoint ptr %v_v_35 to i64
+  %mv_76 = call i64 @taut_fn_rt_chan_pop_status(i64 %mv_74, i64 %mv_75)
+  store i64 %mv_76, ptr %v_st_31
+  %mv_77 = load i64, ptr %v_st_31
+  %t20 = icmp eq i64 %mv_77, 1
+  %mv_79 = zext i1 %t20 to i64
+  %t21 = icmp ne i64 %mv_79, 0
+  br i1 %t21, label %bb_22, label %bb_23
+bb_20:
+  br label %bb_21
+bb_31:
+  %mv_107 = sub nsw i64 0, 1
+  ret i64 %mv_107
+bb_32:
+  br label %bb_33
+bb_22:
+  %mv_80 = load i64, ptr %v_out_val_4
+  %mv_81 = add i64 %mv_80, 0
+  %t22 = icmp ne i64 %mv_81, 0
+  %mv_83 = zext i1 %t22 to i64
+  %t23 = icmp ne i64 %mv_83, 0
+  br i1 %t23, label %bb_25, label %bb_26
+bb_23:
+  br label %bb_24
+bb_21:
+  %mv_102 = load i64, ptr %v_k_22
+  %mv_103 = add nsw i64 %mv_102, 1
+  store i64 %mv_103, ptr %v_k_22
+  br label %bb_16
+bb_33:
+  %mv_110 = load i64, ptr %v_timeout_ms_3
+  %t24 = icmp eq i64 %mv_110, 0
+  %mv_112 = zext i1 %t24 to i64
+  %t25 = icmp ne i64 %mv_112, 0
+  br i1 %t25, label %bb_34, label %bb_35
+bb_25:
+  %mv_84 = load i64, ptr %v_out_val_4
+  %mv_85 = load i64, ptr %v_v_35
+  %t26 = inttoptr i64 %mv_84 to ptr
+  store i64 %mv_85, ptr %t26, align 1
+  br label %bb_27
+bb_26:
+  br label %bb_27
+bb_24:
+  %mv_92 = load i64, ptr %v_st_31
+  %t27 = icmp eq i64 %mv_92, 0
+  %mv_94 = zext i1 %t27 to i64
+  %t28 = icmp ne i64 %mv_94, 0
+  br i1 %t28, label %bb_28, label %bb_29
+bb_34:
+  %mv_114 = sub nsw i64 0, 2
+  ret i64 %mv_114
+bb_35:
+  br label %bb_36
+bb_27:
+  %mv_89 = load i64, ptr %v_idx_17
+  ret i64 %mv_89
+bb_28:
+  store i64 0, ptr %v_all_closed_5
+  br label %bb_30
+bb_29:
+  br label %bb_30
+bb_36:
+  %t29 = call i64 @taut_os_mu_alloc()
+  %mv_117 = add i64 %t29, 0
+  store i64 %mv_117, ptr %v_sel_mu_29
+  %t30 = call i64 @taut_os_cv_alloc()
+  %mv_118 = add i64 %t30, 0
+  store i64 %mv_118, ptr %v_sel_cv_28
+  %t31 = call ptr @calloc(i64 1, i64 8)
+  %t32 = ptrtoint ptr %t31 to i64
+  %mv_123 = add i64 %t32, 0
+  %mv_124 = add i64 %mv_123, 0
+  %mv_125 = add i64 %mv_124, 0
+  store i64 %mv_125, ptr %v_sig_box_30
+  %mv_126 = load i64, ptr %v_n_2
+  %mv_127 = add i64 %mv_126, 0
+  %t33 = call ptr @calloc(i64 %mv_127, i64 32)
+  %t34 = ptrtoint ptr %t33 to i64
+  %mv_130 = add i64 %t34, 0
+  %mv_131 = add i64 %mv_130, 0
+  %mv_132 = add i64 %mv_131, 0
+  store i64 %mv_132, ptr %v_waiters_36
+  %mv_133 = load i64, ptr %v_n_2
+  %mv_134 = add i64 %mv_133, 0
+  %t35 = call ptr @calloc(i64 %mv_134, i64 8)
+  %t36 = ptrtoint ptr %t35 to i64
+  %mv_137 = add i64 %t36, 0
+  %mv_138 = add i64 %mv_137, 0
+  %mv_139 = add i64 %mv_138, 0
+  store i64 %mv_139, ptr %v_inners_19
+  store i64 0, ptr %v_n_unique_24
+  store i64 0, ptr %v_i_16
+  br label %bb_37
+bb_30:
+  br label %bb_21
+bb_37:
+  %mv_142 = load i64, ptr %v_i_16
+  %mv_143 = load i64, ptr %v_n_2
+  %t37 = icmp slt i64 %mv_142, %mv_143
+  %mv_144 = zext i1 %t37 to i64
+  %t38 = icmp ne i64 %mv_144, 0
+  br i1 %t38, label %bb_38, label %bb_39
+bb_38:
+  %mv_145 = load i64, ptr %v_chans_base_9
+  %mv_146 = load i64, ptr %v_i_16
+  %mv_148 = mul nsw i64 %mv_146, 8
+  %mv_149 = add i64 %mv_145, %mv_148
+  %mv_150 = call i64 @taut_fn_s_rd(i64 %mv_149)
+  store i64 %mv_150, ptr %v_cp_0_11
+  %mv_151 = load i64, ptr %v_cp_0_11
+  %t39 = icmp ne i64 %mv_151, 0
+  %mv_153 = zext i1 %t39 to i64
+  %t40 = icmp ne i64 %mv_153, 0
+  br i1 %t40, label %bb_40, label %bb_41
+bb_39:
+  %mv_222 = load i64, ptr %v_timeout_ms_3
+  %t41 = icmp sgt i64 %mv_222, 0
+  %mv_224 = zext i1 %t41 to i64
+  %t42 = icmp ne i64 %mv_224, 0
+  br i1 %t42, label %bb_52, label %bb_53
+bb_40:
+  %mv_154 = load i64, ptr %v_cp_0_11
+  %mv_156 = add i64 %mv_154, 40
+  %mv_157 = call i64 @taut_fn_s_rd(i64 %mv_156)
+  store i64 %mv_157, ptr %v_ch_1_7
+  store i64 0, ptr %v_dup_14
+  store i64 0, ptr %v_j_20
+  br label %bb_43
+bb_41:
+  br label %bb_42
+bb_52:
+  %mv_225 = load i64, ptr %v_timeout_ms_3
+  %t43 = call i64 @taut_os_deadline_now_plus_ms(i64 %mv_225)
+  %mv_226 = add i64 %t43, 0
+  br label %bb_54
+bb_53:
+  br label %bb_54
+bb_43:
+  %mv_160 = load i64, ptr %v_j_20
+  %mv_161 = load i64, ptr %v_n_unique_24
+  %t44 = icmp slt i64 %mv_160, %mv_161
+  %mv_162 = zext i1 %t44 to i64
+  %t45 = icmp ne i64 %mv_162, 0
+  br i1 %t45, label %bb_44, label %bb_45
+bb_42:
+  %mv_219 = load i64, ptr %v_i_16
+  %mv_220 = add nsw i64 %mv_219, 1
+  store i64 %mv_220, ptr %v_i_16
+  br label %bb_37
+bb_54:
+  %mv_228 = phi i64 [ %mv_226, %bb_52 ], [ 0, %bb_53 ]
+  store i64 %mv_228, ptr %v_dl_ms_13
+  %mv_230 = sub nsw i64 0, 2
+  store i64 %mv_230, ptr %v_ret_26
+  br label %bb_55
+bb_44:
+  %mv_163 = load i64, ptr %v_inners_19
+  %mv_164 = load i64, ptr %v_j_20
+  %mv_166 = mul i64 %mv_164, 8
+  %mv_167 = add i64 %mv_163, %mv_166
+  %mv_168 = call i64 @taut_fn_s_rd(i64 %mv_167)
+  %mv_169 = load i64, ptr %v_ch_1_7
+  %t46 = icmp eq i64 %mv_168, %mv_169
+  %mv_170 = zext i1 %t46 to i64
+  %t47 = icmp ne i64 %mv_170, 0
+  br i1 %t47, label %bb_46, label %bb_47
+bb_45:
+  %mv_178 = load i64, ptr %v_dup_14
+  %t48 = icmp eq i64 %mv_178, 0
+  %mv_179 = zext i1 %t48 to i64
+  %t49 = icmp ne i64 %mv_179, 0
+  br i1 %t49, label %bb_49, label %bb_50
+bb_55:
+  %t50 = icmp ne i64 1, 0
+  br i1 %t50, label %bb_56, label %bb_57
+bb_46:
+  store i64 1, ptr %v_dup_14
+  br label %bb_45
+bb_47:
+  br label %bb_48
+bb_49:
+  %mv_180 = load i64, ptr %v_inners_19
+  %mv_181 = load i64, ptr %v_n_unique_24
+  %mv_183 = mul i64 %mv_181, 8
+  %mv_184 = add i64 %mv_180, %mv_183
+  %mv_185 = load i64, ptr %v_ch_1_7
+  %mv_186 = call i64 @taut_fn_s_wr(i64 %mv_184, i64 %mv_185)
+  %mv_187 = load i64, ptr %v_waiters_36
+  %mv_188 = load i64, ptr %v_n_unique_24
+  %mv_190 = mul i64 %mv_188, 32
+  %mv_191 = add i64 %mv_187, %mv_190
+  store i64 %mv_191, ptr %v_wn_37
+  %mv_192 = load i64, ptr %v_wn_37
+  %mv_194 = add i64 %mv_192, 0
+  %mv_195 = load i64, ptr %v_sel_mu_29
+  %mv_196 = call i64 @taut_fn_s_wr(i64 %mv_194, i64 %mv_195)
+  %mv_197 = load i64, ptr %v_wn_37
+  %mv_199 = add i64 %mv_197, 8
+  %mv_200 = load i64, ptr %v_sel_cv_28
+  %mv_201 = call i64 @taut_fn_s_wr(i64 %mv_199, i64 %mv_200)
+  %mv_202 = load i64, ptr %v_wn_37
+  %mv_204 = add i64 %mv_202, 16
+  %mv_205 = load i64, ptr %v_sig_box_30
+  %mv_206 = call i64 @taut_fn_s_wr(i64 %mv_204, i64 %mv_205)
+  %mv_207 = load i64, ptr %v_ch_1_7
+  %mv_208 = load i64, ptr %v_wn_37
+  %mv_209 = call i64 @taut_fn_rt_chan_add_waiter(i64 %mv_207, i64 %mv_208)
+  %mv_211 = load i64, ptr %v_n_unique_24
+  %mv_212 = add i64 %mv_211, 1
+  store i64 %mv_212, ptr %v_n_unique_24
+  br label %bb_51
+bb_50:
+  br label %bb_51
+bb_56:
+  store i64 1, ptr %v_all_closed_5
+  store i64 0, ptr %v_found_15
+  store i64 0, ptr %v_kk_23
+  br label %bb_58
+bb_57:
+  store i64 0, ptr %v_j_6_21
+  br label %bb_91
+bb_48:
+  %mv_175 = load i64, ptr %v_j_20
+  %mv_176 = add nsw i64 %mv_175, 1
+  store i64 %mv_176, ptr %v_j_20
+  br label %bb_43
+bb_51:
+  br label %bb_42
+bb_58:
+  %mv_235 = load i64, ptr %v_kk_23
+  %mv_236 = load i64, ptr %v_n_2
+  %t51 = icmp slt i64 %mv_235, %mv_236
+  %mv_237 = zext i1 %t51 to i64
+  %t52 = icmp ne i64 %mv_237, 0
+  br i1 %t52, label %bb_59, label %bb_60
+bb_91:
+  %mv_334 = load i64, ptr %v_j_6_21
+  %mv_335 = load i64, ptr %v_n_unique_24
+  %t53 = icmp slt i64 %mv_334, %mv_335
+  %mv_336 = zext i1 %t53 to i64
+  %t54 = icmp ne i64 %mv_336, 0
+  br i1 %t54, label %bb_92, label %bb_93
+bb_59:
+  %mv_238 = load i64, ptr %v_start_33
+  %mv_239 = load i64, ptr %v_kk_23
+  %mv_240 = load i64, ptr %v_n_2
+  %mv_241 = call i64 @taut_fn_sync_select_slot(i64 %mv_238, i64 %mv_239, i64 %mv_240)
+  store i64 %mv_241, ptr %v_idx_2_18
+  %mv_242 = load i64, ptr %v_chans_base_9
+  %mv_243 = load i64, ptr %v_idx_2_18
+  %mv_245 = mul nsw i64 %mv_243, 8
+  %mv_246 = add i64 %mv_242, %mv_245
+  %mv_247 = call i64 @taut_fn_s_rd(i64 %mv_246)
+  store i64 %mv_247, ptr %v_cp_3_12
+  %mv_248 = load i64, ptr %v_cp_3_12
+  %t55 = icmp ne i64 %mv_248, 0
+  %mv_250 = zext i1 %t55 to i64
+  %t56 = icmp ne i64 %mv_250, 0
+  br i1 %t56, label %bb_61, label %bb_62
+bb_60:
+  %mv_287 = load i64, ptr %v_found_15
+  %t57 = icmp ne i64 %mv_287, 0
+  br i1 %t57, label %bb_73, label %bb_74
+bb_92:
+  %mv_337 = load i64, ptr %v_inners_19
+  %mv_338 = load i64, ptr %v_j_6_21
+  %mv_340 = mul i64 %mv_338, 8
+  %mv_341 = add i64 %mv_337, %mv_340
+  %mv_342 = call i64 @taut_fn_s_rd(i64 %mv_341)
+  %mv_343 = load i64, ptr %v_waiters_36
+  %mv_344 = load i64, ptr %v_j_6_21
+  %mv_346 = mul i64 %mv_344, 32
+  %mv_347 = add i64 %mv_343, %mv_346
+  %mv_348 = call i64 @taut_fn_rt_chan_remove_waiter(i64 %mv_342, i64 %mv_347)
+  %mv_350 = load i64, ptr %v_j_6_21
+  %mv_351 = add nsw i64 %mv_350, 1
+  store i64 %mv_351, ptr %v_j_6_21
+  br label %bb_91
+bb_93:
+  %mv_353 = load i64, ptr %v_waiters_36
+  %mv_354 = add i64 %mv_353, 0
+  %t58 = inttoptr i64 %mv_354 to ptr
+  call void @free(ptr %t58)
+  %mv_355 = add i64 0, 0
+  %mv_356 = load i64, ptr %v_inners_19
+  %mv_357 = add i64 %mv_356, 0
+  %t59 = inttoptr i64 %mv_357 to ptr
+  call void @free(ptr %t59)
+  %mv_358 = add i64 0, 0
+  %mv_359 = load i64, ptr %v_sig_box_30
+  %mv_360 = add i64 %mv_359, 0
+  %t60 = inttoptr i64 %mv_360 to ptr
+  call void @free(ptr %t60)
+  %mv_361 = add i64 0, 0
+  %mv_362 = load i64, ptr %v_sel_cv_28
+  call void @taut_os_cv_free(i64 %mv_362)
+  %mv_363 = add i64 0, 0
+  %mv_364 = load i64, ptr %v_sel_mu_29
+  call void @taut_os_mu_free(i64 %mv_364)
+  %mv_365 = add i64 0, 0
+  %mv_366 = load i64, ptr %v_ret_26
+  ret i64 %mv_366
+bb_61:
+  %mv_251 = load i64, ptr %v_cp_3_12
+  %mv_253 = add i64 %mv_251, 40
+  %mv_254 = call i64 @taut_fn_s_rd(i64 %mv_253)
+  store i64 %mv_254, ptr %v_ch_4_8
+  %mv_255 = load i64, ptr %v_ch_4_8
+  %mv_256 = ptrtoint ptr %v_v_35 to i64
+  %mv_257 = call i64 @taut_fn_rt_chan_pop_status(i64 %mv_255, i64 %mv_256)
+  store i64 %mv_257, ptr %v_st_5_32
+  %mv_258 = load i64, ptr %v_st_5_32
+  %t61 = icmp eq i64 %mv_258, 1
+  %mv_260 = zext i1 %t61 to i64
+  %t62 = icmp ne i64 %mv_260, 0
+  br i1 %t62, label %bb_64, label %bb_65
+bb_62:
+  br label %bb_63
+bb_73:
+  br label %bb_57
+bb_74:
+  br label %bb_75
+bb_64:
+  %mv_261 = load i64, ptr %v_out_val_4
+  %mv_262 = add i64 %mv_261, 0
+  %t63 = icmp ne i64 %mv_262, 0
+  %mv_264 = zext i1 %t63 to i64
+  %t64 = icmp ne i64 %mv_264, 0
+  br i1 %t64, label %bb_67, label %bb_68
+bb_65:
+  br label %bb_66
+bb_63:
+  %mv_284 = load i64, ptr %v_kk_23
+  %mv_285 = add nsw i64 %mv_284, 1
+  store i64 %mv_285, ptr %v_kk_23
+  br label %bb_58
+bb_75:
+  %mv_290 = load i64, ptr %v_all_closed_5
+  %t65 = icmp ne i64 %mv_290, 0
+  br i1 %t65, label %bb_76, label %bb_77
+bb_67:
+  %mv_265 = load i64, ptr %v_out_val_4
+  %mv_266 = load i64, ptr %v_v_35
+  %t66 = inttoptr i64 %mv_265 to ptr
+  store i64 %mv_266, ptr %t66, align 1
+  br label %bb_69
+bb_68:
+  br label %bb_69
+bb_66:
+  %mv_274 = load i64, ptr %v_st_5_32
+  %t67 = icmp eq i64 %mv_274, 0
+  %mv_276 = zext i1 %t67 to i64
+  %t68 = icmp ne i64 %mv_276, 0
+  br i1 %t68, label %bb_70, label %bb_71
+bb_76:
+  %mv_292 = sub nsw i64 0, 1
+  store i64 %mv_292, ptr %v_ret_26
+  br label %bb_57
+bb_77:
+  br label %bb_78
+bb_69:
+  %mv_270 = load i64, ptr %v_idx_2_18
+  store i64 %mv_270, ptr %v_ret_26
+  store i64 1, ptr %v_found_15
+  br label %bb_60
+bb_70:
+  store i64 0, ptr %v_all_closed_5
+  br label %bb_72
+bb_71:
+  br label %bb_72
+bb_78:
+  %mv_295 = load i64, ptr %v_sel_mu_29
+  call void @taut_os_mu_lock(i64 %mv_295)
+  %mv_296 = add i64 0, 0
+  store i64 0, ptr %v_timed_out_34
+  %mv_298 = load i64, ptr %v_sig_box_30
+  %mv_299 = call i64 @taut_fn_s_rd(i64 %mv_298)
+  %t69 = icmp eq i64 %mv_299, 0
+  %mv_301 = zext i1 %t69 to i64
+  %t70 = icmp ne i64 %mv_301, 0
+  br i1 %t70, label %bb_79, label %bb_80
+bb_72:
+  br label %bb_63
+bb_79:
+  %mv_302 = call i64 @taut_fn_rt_sched_enter_blocking()
+  %mv_303 = load i64, ptr %v_timeout_ms_3
+  %t71 = icmp slt i64 %mv_303, 0
+  %mv_305 = zext i1 %t71 to i64
+  %t72 = icmp ne i64 %mv_305, 0
+  br i1 %t72, label %bb_82, label %bb_83
+bb_80:
+  br label %bb_81
+bb_82:
+  %mv_306 = load i64, ptr %v_sel_cv_28
+  %mv_307 = load i64, ptr %v_sel_mu_29
+  call void @taut_os_cv_wait(i64 %mv_306, i64 %mv_307)
+  %mv_308 = add i64 0, 0
+  br label %bb_84
+bb_83:
+  %mv_309 = load i64, ptr %v_sel_cv_28
+  %mv_310 = load i64, ptr %v_sel_mu_29
+  %mv_311 = load i64, ptr %v_dl_ms_13
+  %t73 = call i64 @taut_os_cv_timedwait_dl_ms(i64 %mv_309, i64 %mv_310, i64 %mv_311)
+  %mv_312 = add i64 %t73, 0
+  %t74 = icmp ne i64 %mv_312, 0
+  %mv_314 = zext i1 %t74 to i64
+  %t75 = icmp ne i64 %mv_314, 0
+  br i1 %t75, label %bb_85, label %bb_86
+bb_81:
+  %mv_323 = load i64, ptr %v_sig_box_30
+  %mv_325 = call i64 @taut_fn_s_wr(i64 %mv_323, i64 0)
+  %mv_326 = load i64, ptr %v_sel_mu_29
+  call void @taut_os_mu_unlock(i64 %mv_326)
+  %mv_327 = add i64 0, 0
+  %mv_328 = load i64, ptr %v_timed_out_34
+  %t76 = icmp ne i64 %mv_328, 0
+  br i1 %t76, label %bb_88, label %bb_89
+bb_84:
+  %mv_320 = call i64 @taut_fn_rt_sched_exit_blocking()
+  br label %bb_81
+bb_85:
+  store i64 1, ptr %v_timed_out_34
+  br label %bb_87
+bb_86:
+  br label %bb_87
+bb_88:
+  %mv_330 = sub nsw i64 0, 2
+  store i64 %mv_330, ptr %v_ret_26
+  br label %bb_57
+bb_89:
+  br label %bb_90
+bb_87:
+  br label %bb_84
+bb_90:
+  br label %bb_55
 }
 
 define i64 @taut_chan_select_n_timeout(ptr %c_arg_0, i64 %c_arg_1, i64 %c_arg_2, ptr %c_arg_3) nounwind {
@@ -4538,10 +4085,11 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_condvar_new() nounwind {
+define i64 @taut_fn_rt_condvar_new() nounwind {
 entry:
   %t1 = call i64 @taut_os_cv_alloc()
-  ret i64 %t1
+  %mv_0 = add i64 %t1, 0
+  ret i64 %mv_0
 }
 
 define i64 @taut_condvar_new() nounwind {
@@ -4550,33 +4098,29 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_condvar_free(i64 %arg_0) nounwind {
+define i64 @taut_fn_rt_condvar_free(i64 %arg_0) nounwind {
 entry:
   %v_handle_1 = alloca i64
   store i64 0, ptr %v_handle_1
   %v_cv_2 = alloca i64
   store i64 0, ptr %v_cv_2
-  %ifres_3 = alloca i64
-  store i64 0, ptr %ifres_3
   store i64 %arg_0, ptr %v_handle_1
-  %t1 = load i64, ptr %v_handle_1
-  store i64 %t1, ptr %v_cv_2
-  %t2 = load i64, ptr %v_cv_2
-  %t3 = call i64 @taut_fn___m__OsCondvarPtr__is_null(i64 %t2)
-  %t5 = icmp eq i64 %t3, 0
-  %t4 = zext i1 %t5 to i64
-  %t6 = icmp ne i64 %t4, 0
-  br i1 %t6, label %then_1, label %else_2
-then_1:
-  %t7 = load i64, ptr %v_cv_2
-  call void @taut_os_cv_free(i64 %t7)
-  store i64 0, ptr %ifres_3
-  br label %endif_3
-else_2:
-  store i64 0, ptr %ifres_3
-  br label %endif_3
-endif_3:
-  %t8 = load i64, ptr %ifres_3
+  %mv_0 = load i64, ptr %v_handle_1
+  store i64 %mv_0, ptr %v_cv_2
+  %mv_1 = load i64, ptr %v_cv_2
+  %mv_2 = call i64 @taut_fn___m__OsCondvarPtr__is_null(i64 %mv_1)
+  %t1 = icmp eq i64 %mv_2, 0
+  %mv_3 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_3, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
+  %mv_4 = load i64, ptr %v_cv_2
+  call void @taut_os_cv_free(i64 %mv_4)
+  %mv_5 = add i64 0, 0
+  br label %bb_3
+bb_2:
+  br label %bb_3
+bb_3:
   ret i64 0
 }
 
@@ -4586,7 +4130,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_condvar_wait(i64 %arg_0, i64 %arg_1) nounwind {
+define i64 @taut_fn_rt_condvar_wait(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_handle_1 = alloca i64
   store i64 0, ptr %v_handle_1
@@ -4596,49 +4140,40 @@ entry:
   store i64 0, ptr %v_cv_3
   %v_m_4 = alloca i64
   store i64 0, ptr %v_m_4
-  %or_5 = alloca i64
-  store i64 0, ptr %or_5
-  %ifres_6 = alloca i64
-  store i64 0, ptr %ifres_6
-  %v_mu_7 = alloca i64
-  store i64 0, ptr %v_mu_7
+  %v_mu_5 = alloca i64
+  store i64 0, ptr %v_mu_5
   store i64 %arg_0, ptr %v_handle_1
   store i64 %arg_1, ptr %v_mutex_obj_2
-  %t1 = load i64, ptr %v_handle_1
-  store i64 %t1, ptr %v_cv_3
-  %t2 = load i64, ptr %v_mutex_obj_2
-  store i64 %t2, ptr %v_m_4
-  %t3 = load i64, ptr %v_cv_3
-  %t4 = call i64 @taut_fn___m__OsCondvarPtr__is_null(i64 %t3)
-  store i64 1, ptr %or_5
-  %t5 = icmp ne i64 %t4, 0
-  br i1 %t5, label %or_end_2, label %or_rhs_1
-or_rhs_1:
-  %t6 = load i64, ptr %v_m_4
-  %t7 = call i64 @taut_fn___m__SyncObjPtr__is_null(i64 %t6)
-  %t8 = icmp ne i64 %t7, 0
-  %t9 = zext i1 %t8 to i64
-  store i64 %t9, ptr %or_5
-  br label %or_end_2
-or_end_2:
-  %t10 = load i64, ptr %or_5
-  %t11 = icmp ne i64 %t10, 0
-  br i1 %t11, label %then_3, label %else_4
-then_3:
+  %mv_0 = load i64, ptr %v_handle_1
+  store i64 %mv_0, ptr %v_cv_3
+  %mv_1 = load i64, ptr %v_mutex_obj_2
+  store i64 %mv_1, ptr %v_m_4
+  %mv_2 = load i64, ptr %v_cv_3
+  %mv_3 = call i64 @taut_fn___m__OsCondvarPtr__is_null(i64 %mv_2)
+  %t1 = icmp ne i64 %mv_3, 0
+  br i1 %t1, label %bb_2, label %bb_1
+bb_2:
+  %mv_4 = phi i64 [ 1, %entry ], [ %mv_7, %bb_1 ]
+  %t2 = icmp ne i64 %mv_4, 0
+  br i1 %t2, label %bb_3, label %bb_4
+bb_1:
+  %mv_6 = load i64, ptr %v_m_4
+  %mv_7 = call i64 @taut_fn___m__SyncObjPtr__is_null(i64 %mv_6)
+  br label %bb_2
+bb_3:
   ret i64 0
-else_4:
-  store i64 0, ptr %ifres_6
-  br label %endif_5
-endif_5:
-  %t12 = load i64, ptr %ifres_6
-  %t13 = load i64, ptr %v_m_4
-  %t14 = call i64 @taut_fn___m__SyncObjPtr__read_os_mu(i64 %t13)
-  store i64 %t14, ptr %v_mu_7
-  %t15 = call i64 @taut_fn_rt_sched_enter_blocking()
-  %t16 = load i64, ptr %v_cv_3
-  %t17 = load i64, ptr %v_mu_7
-  call void @taut_os_cv_wait(i64 %t16, i64 %t17)
-  %t18 = call i64 @taut_fn_rt_sched_exit_blocking()
+bb_4:
+  br label %bb_5
+bb_5:
+  %mv_11 = load i64, ptr %v_m_4
+  %mv_12 = call i64 @taut_fn___m__SyncObjPtr__read_os_mu(i64 %mv_11)
+  store i64 %mv_12, ptr %v_mu_5
+  %mv_13 = call i64 @taut_fn_rt_sched_enter_blocking()
+  %mv_14 = load i64, ptr %v_cv_3
+  %mv_15 = load i64, ptr %v_mu_5
+  call void @taut_os_cv_wait(i64 %mv_14, i64 %mv_15)
+  %mv_16 = add i64 0, 0
+  %mv_17 = call i64 @taut_fn_rt_sched_exit_blocking()
   ret i64 0
 }
 
@@ -4648,7 +4183,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_condvar_wait_timeout_ns(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define i64 @taut_fn_rt_condvar_wait_timeout_ns(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
   %v_handle_1 = alloca i64
   store i64 0, ptr %v_handle_1
@@ -4660,70 +4195,57 @@ entry:
   store i64 0, ptr %v_cv_4
   %v_m_5 = alloca i64
   store i64 0, ptr %v_m_5
-  %or_6 = alloca i64
-  store i64 0, ptr %or_6
-  %ifres_7 = alloca i64
-  store i64 0, ptr %ifres_7
-  %v_mu_8 = alloca i64
-  store i64 0, ptr %v_mu_8
-  %v_timed_out_9 = alloca i64
-  store i64 0, ptr %v_timed_out_9
-  %ifres_10 = alloca i64
-  store i64 0, ptr %ifres_10
+  %v_mu_6 = alloca i64
+  store i64 0, ptr %v_mu_6
+  %v_timed_out_7 = alloca i64
+  store i64 0, ptr %v_timed_out_7
   store i64 %arg_0, ptr %v_handle_1
   store i64 %arg_1, ptr %v_mutex_obj_2
   store i64 %arg_2, ptr %v_timeout_ns_3
-  %t1 = load i64, ptr %v_handle_1
-  store i64 %t1, ptr %v_cv_4
-  %t2 = load i64, ptr %v_mutex_obj_2
-  store i64 %t2, ptr %v_m_5
-  %t3 = load i64, ptr %v_cv_4
-  %t4 = call i64 @taut_fn___m__OsCondvarPtr__is_null(i64 %t3)
-  store i64 1, ptr %or_6
-  %t5 = icmp ne i64 %t4, 0
-  br i1 %t5, label %or_end_2, label %or_rhs_1
-or_rhs_1:
-  %t6 = load i64, ptr %v_m_5
-  %t7 = call i64 @taut_fn___m__SyncObjPtr__is_null(i64 %t6)
-  %t8 = icmp ne i64 %t7, 0
-  %t9 = zext i1 %t8 to i64
-  store i64 %t9, ptr %or_6
-  br label %or_end_2
-or_end_2:
-  %t10 = load i64, ptr %or_6
-  %t11 = icmp ne i64 %t10, 0
-  br i1 %t11, label %then_3, label %else_4
-then_3:
+  %mv_0 = load i64, ptr %v_handle_1
+  store i64 %mv_0, ptr %v_cv_4
+  %mv_1 = load i64, ptr %v_mutex_obj_2
+  store i64 %mv_1, ptr %v_m_5
+  %mv_2 = load i64, ptr %v_cv_4
+  %mv_3 = call i64 @taut_fn___m__OsCondvarPtr__is_null(i64 %mv_2)
+  %t1 = icmp ne i64 %mv_3, 0
+  br i1 %t1, label %bb_2, label %bb_1
+bb_2:
+  %mv_4 = phi i64 [ 1, %entry ], [ %mv_7, %bb_1 ]
+  %t2 = icmp ne i64 %mv_4, 0
+  br i1 %t2, label %bb_3, label %bb_4
+bb_1:
+  %mv_6 = load i64, ptr %v_m_5
+  %mv_7 = call i64 @taut_fn___m__SyncObjPtr__is_null(i64 %mv_6)
+  br label %bb_2
+bb_3:
   ret i64 0
-else_4:
-  store i64 0, ptr %ifres_7
-  br label %endif_5
-endif_5:
-  %t12 = load i64, ptr %ifres_7
-  %t13 = load i64, ptr %v_m_5
-  %t14 = call i64 @taut_fn___m__SyncObjPtr__read_os_mu(i64 %t13)
-  store i64 %t14, ptr %v_mu_8
-  %t15 = call i64 @taut_fn_rt_sched_enter_blocking()
-  %t16 = load i64, ptr %v_cv_4
-  %t17 = load i64, ptr %v_mu_8
-  %t18 = load i64, ptr %v_timeout_ns_3
-  %t19 = call i64 @taut_os_cv_timedwait_ns(i64 %t16, i64 %t17, i64 %t18)
-  store i64 %t19, ptr %v_timed_out_9
-  %t20 = call i64 @taut_fn_rt_sched_exit_blocking()
-  %t21 = load i64, ptr %v_timed_out_9
-  %t22 = icmp ne i64 %t21, 0
-  %t23 = zext i1 %t22 to i64
-  %t24 = icmp ne i64 %t23, 0
-  br i1 %t24, label %then_6, label %else_7
-then_6:
-  store i64 0, ptr %ifres_10
-  br label %endif_8
-else_7:
-  store i64 1, ptr %ifres_10
-  br label %endif_8
-endif_8:
-  %t25 = load i64, ptr %ifres_10
-  ret i64 %t25
+bb_4:
+  br label %bb_5
+bb_5:
+  %mv_11 = load i64, ptr %v_m_5
+  %mv_12 = call i64 @taut_fn___m__SyncObjPtr__read_os_mu(i64 %mv_11)
+  store i64 %mv_12, ptr %v_mu_6
+  %mv_13 = call i64 @taut_fn_rt_sched_enter_blocking()
+  %mv_14 = load i64, ptr %v_cv_4
+  %mv_15 = load i64, ptr %v_mu_6
+  %mv_16 = load i64, ptr %v_timeout_ns_3
+  %t3 = call i64 @taut_os_cv_timedwait_ns(i64 %mv_14, i64 %mv_15, i64 %mv_16)
+  %mv_17 = add i64 %t3, 0
+  store i64 %mv_17, ptr %v_timed_out_7
+  %mv_18 = call i64 @taut_fn_rt_sched_exit_blocking()
+  %mv_19 = load i64, ptr %v_timed_out_7
+  %t4 = icmp ne i64 %mv_19, 0
+  %mv_21 = zext i1 %t4 to i64
+  %t5 = icmp ne i64 %mv_21, 0
+  br i1 %t5, label %bb_6, label %bb_7
+bb_6:
+  br label %bb_8
+bb_7:
+  br label %bb_8
+bb_8:
+  %mv_24 = phi i64 [ 0, %bb_6 ], [ 1, %bb_7 ]
+  ret i64 %mv_24
 }
 
 define i64 @taut_condvar_wait_timeout_ns(i64 %c_arg_0, i64 %c_arg_1, i64 %c_arg_2) nounwind {
@@ -4732,33 +4254,29 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_condvar_notify_one(i64 %arg_0) nounwind {
+define i64 @taut_fn_rt_condvar_notify_one(i64 %arg_0) nounwind {
 entry:
   %v_handle_1 = alloca i64
   store i64 0, ptr %v_handle_1
   %v_cv_2 = alloca i64
   store i64 0, ptr %v_cv_2
-  %ifres_3 = alloca i64
-  store i64 0, ptr %ifres_3
   store i64 %arg_0, ptr %v_handle_1
-  %t1 = load i64, ptr %v_handle_1
-  store i64 %t1, ptr %v_cv_2
-  %t2 = load i64, ptr %v_cv_2
-  %t3 = call i64 @taut_fn___m__OsCondvarPtr__is_null(i64 %t2)
-  %t5 = icmp eq i64 %t3, 0
-  %t4 = zext i1 %t5 to i64
-  %t6 = icmp ne i64 %t4, 0
-  br i1 %t6, label %then_1, label %else_2
-then_1:
-  %t7 = load i64, ptr %v_cv_2
-  call void @taut_os_cv_signal(i64 %t7)
-  store i64 0, ptr %ifres_3
-  br label %endif_3
-else_2:
-  store i64 0, ptr %ifres_3
-  br label %endif_3
-endif_3:
-  %t8 = load i64, ptr %ifres_3
+  %mv_0 = load i64, ptr %v_handle_1
+  store i64 %mv_0, ptr %v_cv_2
+  %mv_1 = load i64, ptr %v_cv_2
+  %mv_2 = call i64 @taut_fn___m__OsCondvarPtr__is_null(i64 %mv_1)
+  %t1 = icmp eq i64 %mv_2, 0
+  %mv_3 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_3, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
+  %mv_4 = load i64, ptr %v_cv_2
+  call void @taut_os_cv_signal(i64 %mv_4)
+  %mv_5 = add i64 0, 0
+  br label %bb_3
+bb_2:
+  br label %bb_3
+bb_3:
   ret i64 0
 }
 
@@ -4768,33 +4286,29 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_condvar_notify_all(i64 %arg_0) nounwind {
+define i64 @taut_fn_rt_condvar_notify_all(i64 %arg_0) nounwind {
 entry:
   %v_handle_1 = alloca i64
   store i64 0, ptr %v_handle_1
   %v_cv_2 = alloca i64
   store i64 0, ptr %v_cv_2
-  %ifres_3 = alloca i64
-  store i64 0, ptr %ifres_3
   store i64 %arg_0, ptr %v_handle_1
-  %t1 = load i64, ptr %v_handle_1
-  store i64 %t1, ptr %v_cv_2
-  %t2 = load i64, ptr %v_cv_2
-  %t3 = call i64 @taut_fn___m__OsCondvarPtr__is_null(i64 %t2)
-  %t5 = icmp eq i64 %t3, 0
-  %t4 = zext i1 %t5 to i64
-  %t6 = icmp ne i64 %t4, 0
-  br i1 %t6, label %then_1, label %else_2
-then_1:
-  %t7 = load i64, ptr %v_cv_2
-  call void @taut_os_cv_broadcast(i64 %t7)
-  store i64 0, ptr %ifres_3
-  br label %endif_3
-else_2:
-  store i64 0, ptr %ifres_3
-  br label %endif_3
-endif_3:
-  %t8 = load i64, ptr %ifres_3
+  %mv_0 = load i64, ptr %v_handle_1
+  store i64 %mv_0, ptr %v_cv_2
+  %mv_1 = load i64, ptr %v_cv_2
+  %mv_2 = call i64 @taut_fn___m__OsCondvarPtr__is_null(i64 %mv_1)
+  %t1 = icmp eq i64 %mv_2, 0
+  %mv_3 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_3, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
+  %mv_4 = load i64, ptr %v_cv_2
+  call void @taut_os_cv_broadcast(i64 %mv_4)
+  %mv_5 = add i64 0, 0
+  br label %bb_3
+bb_2:
+  br label %bb_3
+bb_3:
   ret i64 0
 }
 
@@ -4806,147 +4320,148 @@ entry:
 
 define internal i64 @taut_fn_rt_futex_ensure_init() nounwind {
 entry:
-  %ifres_1 = alloca i64
-  store i64 0, ptr %ifres_1
-  %v_won_2 = alloca i64
-  store i64 0, ptr %v_won_2
-  %ifres_3 = alloca i64
-  store i64 0, ptr %ifres_3
-  %v_tbl_4 = alloca i64
-  store i64 0, ptr %v_tbl_4
-  %v_i_5 = alloca i64
-  store i64 0, ptr %v_i_5
-  %t1 = ptrtoint ptr @taut_static_g_futex_init_state to i64
-  %t2 = inttoptr i64 %t1 to ptr
-  %t3 = load atomic i64, ptr %t2 acquire, align 8
-  %t4 = icmp eq i64 %t3, 2
-  %t5 = zext i1 %t4 to i64
-  %t6 = icmp ne i64 %t5, 0
-  br i1 %t6, label %then_1, label %else_2
-then_1:
-  %t7 = load i64, ptr @taut_static_g_futex_buckets_ptr, align 8
-  ret i64 %t7
-else_2:
-  store i64 0, ptr %ifres_1
-  br label %endif_3
-endif_3:
-  %t8 = load i64, ptr %ifres_1
-  %t9 = ptrtoint ptr @taut_static_g_futex_init_state to i64
-  %t10 = inttoptr i64 %t9 to ptr
-  %t11 = cmpxchg ptr %t10, i64 0, i64 1 acq_rel acquire, align 8
-  %t13 = extractvalue { i64, i1 } %t11, 1
-  %t12 = zext i1 %t13 to i64
-  store i64 %t12, ptr %v_won_2
-  %t14 = load i64, ptr %v_won_2
-  %t15 = icmp ne i64 %t14, 0
-  br i1 %t15, label %then_4, label %else_5
-then_4:
-  %t16 = call ptr @calloc(i64 64, i64 24)
-  %t17 = ptrtoint ptr %t16 to i64
-  store i64 %t17, ptr %v_tbl_4
-  store i64 0, ptr %v_i_5
-  br label %whdr_7
-whdr_7:
-  %t18 = load i64, ptr %v_i_5
-  %t19 = icmp slt i64 %t18, 64
-  %t20 = zext i1 %t19 to i64
-  %t21 = icmp ne i64 %t20, 0
-  br i1 %t21, label %wbody_8, label %wexit_9
-wbody_8:
-  %t22 = load i64, ptr %v_tbl_4
-  %t23 = load i64, ptr %v_i_5
-  %t24 = mul nsw i64 %t23, 24
-  %t25 = add i64 %t22, %t24
-  %t26 = add i64 %t25, 0
-  %t27 = call i64 @taut_os_mu_alloc()
-  %t28 = call i64 @taut_fn_s_wr(i64 %t26, i64 %t27)
-  %t29 = load i64, ptr %v_i_5
-  %t30 = add nsw i64 %t29, 1
-  store i64 %t30, ptr %v_i_5
-  br label %whdr_7
-wexit_9:
-  %t31 = load i64, ptr %v_tbl_4
-  store i64 %t31, ptr @taut_static_g_futex_buckets_ptr
-  %t32 = ptrtoint ptr @taut_static_g_futex_init_state to i64
-  %t33 = inttoptr i64 %t32 to ptr
-  store atomic i64 2, ptr %t33 release, align 8
-  %t34 = load i64, ptr %v_tbl_4
-  ret i64 %t34
-else_5:
-  store i64 0, ptr %ifres_3
-  br label %endif_6
-endif_6:
-  %t35 = load i64, ptr %ifres_3
-  br label %whdr_10
-whdr_10:
-  %t36 = ptrtoint ptr @taut_static_g_futex_init_state to i64
-  %t37 = inttoptr i64 %t36 to ptr
-  %t38 = load atomic i64, ptr %t37 acquire, align 8
-  %t39 = icmp ne i64 %t38, 2
-  %t40 = zext i1 %t39 to i64
-  %t41 = icmp ne i64 %t40, 0
-  br i1 %t41, label %wbody_11, label %wexit_12
-wbody_11:
+  %v_i_1 = alloca i64
+  store i64 0, ptr %v_i_1
+  %v_tbl_2 = alloca i64
+  store i64 0, ptr %v_tbl_2
+  %v_won_3 = alloca i64
+  store i64 0, ptr %v_won_3
+  %mv_0 = ptrtoint ptr @taut_static_g_futex_init_state to i64
+  %t1 = inttoptr i64 %mv_0 to ptr
+  %mv_2 = load atomic i64, ptr %t1 acquire, align 8
+  %t2 = icmp eq i64 %mv_2, 2
+  %mv_4 = zext i1 %t2 to i64
+  %t3 = icmp ne i64 %mv_4, 0
+  br i1 %t3, label %bb_1, label %bb_2
+bb_1:
+  %mv_5 = load i64, ptr @taut_static_g_futex_buckets_ptr, align 8
+  ret i64 %mv_5
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_8 = ptrtoint ptr @taut_static_g_futex_init_state to i64
+  %t4 = inttoptr i64 %mv_8 to ptr
+  %t5 = cmpxchg ptr %t4, i64 0, i64 1 acq_rel acquire, align 8
+  %t6 = extractvalue { i64, i1 } %t5, 1
+  %mv_13 = zext i1 %t6 to i64
+  store i64 %mv_13, ptr %v_won_3
+  %mv_14 = load i64, ptr %v_won_3
+  %t7 = icmp ne i64 %mv_14, 0
+  br i1 %t7, label %bb_4, label %bb_5
+bb_4:
+  %t8 = call ptr @calloc(i64 64, i64 24)
+  %t9 = ptrtoint ptr %t8 to i64
+  %mv_19 = add i64 %t9, 0
+  %mv_20 = add i64 %mv_19, 0
+  %mv_21 = add i64 %mv_20, 0
+  store i64 %mv_21, ptr %v_tbl_2
+  store i64 0, ptr %v_i_1
+  br label %bb_7
+bb_5:
+  br label %bb_6
+bb_7:
+  %mv_23 = load i64, ptr %v_i_1
+  %t10 = icmp slt i64 %mv_23, 64
+  %mv_25 = zext i1 %t10 to i64
+  %t11 = icmp ne i64 %mv_25, 0
+  br i1 %t11, label %bb_8, label %bb_9
+bb_6:
+  br label %bb_10
+bb_8:
+  %mv_26 = load i64, ptr %v_tbl_2
+  %mv_27 = load i64, ptr %v_i_1
+  %mv_29 = mul nsw i64 %mv_27, 24
+  %mv_30 = add i64 %mv_26, %mv_29
+  %mv_32 = add i64 %mv_30, 0
+  %t12 = call i64 @taut_os_mu_alloc()
+  %mv_33 = add i64 %t12, 0
+  %mv_34 = call i64 @taut_fn_s_wr(i64 %mv_32, i64 %mv_33)
+  %mv_36 = load i64, ptr %v_i_1
+  %mv_37 = add nsw i64 %mv_36, 1
+  store i64 %mv_37, ptr %v_i_1
+  br label %bb_7
+bb_9:
+  %mv_39 = load i64, ptr %v_tbl_2
+  store i64 %mv_39, ptr @taut_static_g_futex_buckets_ptr, align 8
+  %mv_40 = add i64 0, 0
+  %mv_41 = ptrtoint ptr @taut_static_g_futex_init_state to i64
+  %t13 = inttoptr i64 %mv_41 to ptr
+  store atomic i64 2, ptr %t13 release, align 8
+  %mv_44 = add i64 0, 0
+  %mv_45 = load i64, ptr %v_tbl_2
+  ret i64 %mv_45
+bb_10:
+  %mv_48 = ptrtoint ptr @taut_static_g_futex_init_state to i64
+  %t14 = inttoptr i64 %mv_48 to ptr
+  %mv_50 = load atomic i64, ptr %t14 acquire, align 8
+  %t15 = icmp ne i64 %mv_50, 2
+  %mv_52 = zext i1 %t15 to i64
+  %t16 = icmp ne i64 %mv_52, 0
+  br i1 %t16, label %bb_11, label %bb_12
+bb_11:
   call void @taut_os_yield_abi()
-  br label %whdr_10
-wexit_12:
-  %t42 = load i64, ptr @taut_static_g_futex_buckets_ptr, align 8
-  ret i64 %t42
+  %mv_53 = add i64 0, 0
+  br label %bb_10
+bb_12:
+  %mv_54 = load i64, ptr @taut_static_g_futex_buckets_ptr, align 8
+  ret i64 %mv_54
 }
 
 define internal i64 @taut_fn_rt_futex_unlink(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
-  %v_b_0 = alloca i64
-  %v_next_1 = alloca i64
-  %v_prev_2 = alloca i64
-  %v_w_3 = alloca i64
-  store i64 %arg_0, ptr %v_b_0
-  store i64 %arg_1, ptr %v_w_3
-  store i64 0, ptr %v_next_1
-  store i64 0, ptr %v_prev_2
-  %mv_0 = load i64, ptr %v_w_3
+  %v_b_1 = alloca i64
+  store i64 0, ptr %v_b_1
+  %v_w_2 = alloca i64
+  store i64 0, ptr %v_w_2
+  %v_next_3 = alloca i64
+  store i64 0, ptr %v_next_3
+  %v_prev_4 = alloca i64
+  store i64 0, ptr %v_prev_4
+  store i64 %arg_0, ptr %v_b_1
+  store i64 %arg_1, ptr %v_w_2
+  %mv_0 = load i64, ptr %v_w_2
   %mv_1 = call i64 @taut_fn___m__FutexWaiterPtr__prev(i64 %mv_0)
-  store i64 %mv_1, ptr %v_prev_2
-  %mv_2 = load i64, ptr %v_w_3
+  store i64 %mv_1, ptr %v_prev_4
+  %mv_2 = load i64, ptr %v_w_2
   %mv_3 = call i64 @taut_fn___m__FutexWaiterPtr__next(i64 %mv_2)
-  store i64 %mv_3, ptr %v_next_1
-  %mv_4 = load i64, ptr %v_prev_2
+  store i64 %mv_3, ptr %v_next_3
+  %mv_4 = load i64, ptr %v_prev_4
   %mv_5 = call i64 @taut_fn___m__FutexWaiterPtr__is_null(i64 %mv_4)
-  %mt0 = icmp eq i64 %mv_5, 0
-  %mv_6 = zext i1 %mt0 to i64
-  %mt1 = icmp ne i64 %mv_6, 0
-  br i1 %mt1, label %bb_1, label %bb_2
+  %t1 = icmp eq i64 %mv_5, 0
+  %mv_6 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_6, 0
+  br i1 %t2, label %bb_1, label %bb_2
 bb_1:
-  %mv_7 = load i64, ptr %v_prev_2
-  %mv_8 = load i64, ptr %v_next_1
+  %mv_7 = load i64, ptr %v_prev_4
+  %mv_8 = load i64, ptr %v_next_3
   %mv_9 = call i64 @taut_fn___m__FutexWaiterPtr__set_next(i64 %mv_7, i64 %mv_8)
   br label %bb_3
 bb_2:
-  %mv_10 = load i64, ptr %v_b_0
-  %mv_11 = load i64, ptr %v_next_1
+  %mv_10 = load i64, ptr %v_b_1
+  %mv_11 = load i64, ptr %v_next_3
   %mv_12 = call i64 @taut_fn___m__FutexBucketPtr__set_head(i64 %mv_10, i64 %mv_11)
   br label %bb_3
 bb_3:
-  %mv_14 = load i64, ptr %v_next_1
+  %mv_14 = load i64, ptr %v_next_3
   %mv_15 = call i64 @taut_fn___m__FutexWaiterPtr__is_null(i64 %mv_14)
-  %mt2 = icmp eq i64 %mv_15, 0
-  %mv_16 = zext i1 %mt2 to i64
-  %mt3 = icmp ne i64 %mv_16, 0
-  br i1 %mt3, label %bb_4, label %bb_5
+  %t3 = icmp eq i64 %mv_15, 0
+  %mv_16 = zext i1 %t3 to i64
+  %t4 = icmp ne i64 %mv_16, 0
+  br i1 %t4, label %bb_4, label %bb_5
 bb_4:
-  %mv_17 = load i64, ptr %v_next_1
-  %mv_18 = load i64, ptr %v_prev_2
+  %mv_17 = load i64, ptr %v_next_3
+  %mv_18 = load i64, ptr %v_prev_4
   %mv_19 = call i64 @taut_fn___m__FutexWaiterPtr__set_prev(i64 %mv_17, i64 %mv_18)
   br label %bb_6
 bb_5:
-  %mv_20 = load i64, ptr %v_b_0
-  %mv_21 = load i64, ptr %v_prev_2
+  %mv_20 = load i64, ptr %v_b_1
+  %mv_21 = load i64, ptr %v_prev_4
   %mv_22 = call i64 @taut_fn___m__FutexBucketPtr__set_tail(i64 %mv_20, i64 %mv_21)
   br label %bb_6
 bb_6:
-  %mv_24 = load i64, ptr %v_w_3
+  %mv_24 = load i64, ptr %v_w_2
   %mv_26 = call i64 @taut_fn___m__FutexWaiterPtr__set_prev(i64 %mv_24, i64 0)
-  %mv_27 = load i64, ptr %v_w_3
+  %mv_27 = load i64, ptr %v_w_2
   %mv_29 = call i64 @taut_fn___m__FutexWaiterPtr__set_next(i64 %mv_27, i64 0)
   ret i64 0
 }
@@ -4961,370 +4476,333 @@ entry:
   store i64 0, ptr %v_expected_3
   %v_timeout_ns_4 = alloca i64
   store i64 0, ptr %v_timeout_ns_4
-  %v_target_5 = alloca i64
-  store i64 0, ptr %v_target_5
-  %ifres_6 = alloca i64
-  store i64 0, ptr %ifres_6
-  %v_tbl_7 = alloca i64
-  store i64 0, ptr %v_tbl_7
-  %v_bidx_8 = alloca i64
-  store i64 0, ptr %v_bidx_8
-  %v_b_9 = alloca i64
-  store i64 0, ptr %v_b_9
-  %v_mu_10 = alloca i64
-  store i64 0, ptr %v_mu_10
-  %ifres_11 = alloca i64
-  store i64 0, ptr %ifres_11
-  %v_cur32_12 = alloca i64
-  store i64 0, ptr %v_cur32_12
-  %v_eq_13 = alloca i64
-  store i64 0, ptr %v_eq_13
-  %ifres_14 = alloca i64
-  store i64 0, ptr %ifres_14
-  %ifres_15 = alloca i64
-  store i64 0, ptr %ifres_15
-  %v_w_16 = alloca i64
-  store i64 0, ptr %v_w_16
-  %v_cv_17 = alloca i64
-  store i64 0, ptr %v_cv_17
-  %v_old_tail_18 = alloca i64
-  store i64 0, ptr %v_old_tail_18
-  %ifres_19 = alloca i64
-  store i64 0, ptr %ifres_19
-  %ifres_20 = alloca i64
-  store i64 0, ptr %ifres_20
-  %ifres_21 = alloca i64
-  store i64 0, ptr %ifres_21
-  %ifres_22 = alloca i64
-  store i64 0, ptr %ifres_22
-  %ifres_23 = alloca i64
-  store i64 0, ptr %ifres_23
-  %v_clamped_ns_24 = alloca i64
-  store i64 0, ptr %v_clamped_ns_24
-  %v_total_ms_25 = alloca i64
-  store i64 0, ptr %v_total_ms_25
-  %ifres_26 = alloca i64
-  store i64 0, ptr %ifres_26
-  %v_dl_ms_27 = alloca i64
-  store i64 0, ptr %v_dl_ms_27
-  %ifres_28 = alloca i64
-  store i64 0, ptr %ifres_28
-  %v_woken_29 = alloca i64
-  store i64 0, ptr %v_woken_29
-  %ifres_30 = alloca i64
-  store i64 0, ptr %ifres_30
-  %ifres_31 = alloca i64
-  store i64 0, ptr %ifres_31
+  %v_b_5 = alloca i64
+  store i64 0, ptr %v_b_5
+  %v_bidx_6 = alloca i64
+  store i64 0, ptr %v_bidx_6
+  %v_clamped_ns_7 = alloca i64
+  store i64 0, ptr %v_clamped_ns_7
+  %v_cur32_8 = alloca i64
+  store i64 0, ptr %v_cur32_8
+  %v_cv_9 = alloca i64
+  store i64 0, ptr %v_cv_9
+  %v_dl_ms_10 = alloca i64
+  store i64 0, ptr %v_dl_ms_10
+  %v_eq_11 = alloca i64
+  store i64 0, ptr %v_eq_11
+  %v_mu_12 = alloca i64
+  store i64 0, ptr %v_mu_12
+  %v_old_tail_13 = alloca i64
+  store i64 0, ptr %v_old_tail_13
+  %v_target_14 = alloca i64
+  store i64 0, ptr %v_target_14
+  %v_tbl_15 = alloca i64
+  store i64 0, ptr %v_tbl_15
+  %v_total_ms_16 = alloca i64
+  store i64 0, ptr %v_total_ms_16
+  %v_w_17 = alloca i64
+  store i64 0, ptr %v_w_17
+  %v_woken_18 = alloca i64
+  store i64 0, ptr %v_woken_18
   store i64 %arg_0, ptr %v_addr_1
   store i64 %arg_1, ptr %v_is64_2
   store i64 %arg_2, ptr %v_expected_3
   store i64 %arg_3, ptr %v_timeout_ns_4
-  %t1 = load i64, ptr %v_addr_1
-  store i64 %t1, ptr %v_target_5
-  %t2 = load i64, ptr %v_target_5
-  %t3 = call i64 @taut_fn___m__SyncAddr__is_null(i64 %t2)
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
+  %mv_0 = load i64, ptr %v_addr_1
+  store i64 %mv_0, ptr %v_target_14
+  %mv_1 = load i64, ptr %v_target_14
+  %mv_2 = call i64 @taut_fn___m__SyncAddr__is_null(i64 %mv_1)
+  %t1 = icmp ne i64 %mv_2, 0
+  br i1 %t1, label %bb_1, label %bb_2
+bb_1:
   ret i64 1
-else_2:
-  store i64 0, ptr %ifres_6
-  br label %endif_3
-endif_3:
-  %t5 = load i64, ptr %ifres_6
-  %t6 = call i64 @taut_fn_rt_futex_ensure_init()
-  store i64 %t6, ptr %v_tbl_7
-  %t7 = load i64, ptr %v_target_5
-  %t8 = call i64 @taut_fn_sync_futex_bucket(i64 %t7)
-  store i64 %t8, ptr %v_bidx_8
-  %t9 = load i64, ptr %v_tbl_7
-  %t10 = load i64, ptr %v_bidx_8
-  %t11 = mul nsw i64 %t10, 24
-  %t12 = add i64 %t9, %t11
-  store i64 %t12, ptr %v_b_9
-  %t13 = load i64, ptr %v_b_9
-  %t14 = call i64 @taut_fn___m__FutexBucketPtr__mu(i64 %t13)
-  store i64 %t14, ptr %v_mu_10
-  %t15 = load i64, ptr %v_mu_10
-  call void @taut_os_mu_lock(i64 %t15)
-  %t16 = load i64, ptr %v_is64_2
-  %t17 = icmp ne i64 %t16, 0
-  br i1 %t17, label %then_4, label %else_5
-then_4:
-  %t18 = load i64, ptr %v_target_5
-  %t19 = inttoptr i64 %t18 to ptr
-  %t20 = load atomic i64, ptr %t19 seq_cst, align 8
-  %t21 = load i64, ptr %v_expected_3
-  %t22 = icmp eq i64 %t20, %t21
-  %t23 = zext i1 %t22 to i64
-  store i64 %t23, ptr %ifres_11
-  br label %endif_6
-else_5:
-  %t24 = load i64, ptr %v_target_5
-  %t25 = call i64 @taut_fn_rt_atomic_mem_load(i64 %t24, i64 4)
-  store i64 %t25, ptr %v_cur32_12
-  %t26 = load i64, ptr %v_cur32_12
-  %t27 = and i64 %t26, 4294967295
-  %t28 = load i64, ptr %v_expected_3
-  %t29 = and i64 %t28, 4294967295
-  %t30 = icmp eq i64 %t27, %t29
-  %t31 = zext i1 %t30 to i64
-  store i64 %t31, ptr %ifres_11
-  br label %endif_6
-endif_6:
-  %t32 = load i64, ptr %ifres_11
-  store i64 %t32, ptr %v_eq_13
-  %t33 = load i64, ptr %v_eq_13
-  %t35 = icmp eq i64 %t33, 0
-  %t34 = zext i1 %t35 to i64
-  %t36 = icmp ne i64 %t34, 0
-  br i1 %t36, label %then_7, label %else_8
-then_7:
-  %t37 = load i64, ptr %v_mu_10
-  call void @taut_os_mu_unlock(i64 %t37)
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_6 = call i64 @taut_fn_rt_futex_ensure_init()
+  store i64 %mv_6, ptr %v_tbl_15
+  %mv_7 = load i64, ptr %v_target_14
+  %mv_8 = call i64 @taut_fn_sync_futex_bucket(i64 %mv_7)
+  store i64 %mv_8, ptr %v_bidx_6
+  %mv_9 = load i64, ptr %v_tbl_15
+  %mv_10 = load i64, ptr %v_bidx_6
+  %mv_12 = mul nsw i64 %mv_10, 24
+  %mv_13 = add i64 %mv_9, %mv_12
+  store i64 %mv_13, ptr %v_b_5
+  %mv_14 = load i64, ptr %v_b_5
+  %mv_15 = call i64 @taut_fn___m__FutexBucketPtr__mu(i64 %mv_14)
+  store i64 %mv_15, ptr %v_mu_12
+  %mv_16 = load i64, ptr %v_mu_12
+  call void @taut_os_mu_lock(i64 %mv_16)
+  %mv_17 = add i64 0, 0
+  %mv_18 = load i64, ptr %v_is64_2
+  %t2 = icmp ne i64 %mv_18, 0
+  br i1 %t2, label %bb_4, label %bb_5
+bb_4:
+  %mv_19 = load i64, ptr %v_target_14
+  %mv_20 = add i64 %mv_19, 0
+  %t3 = inttoptr i64 %mv_20 to ptr
+  %mv_22 = load atomic i64, ptr %t3 seq_cst, align 8
+  %mv_23 = load i64, ptr %v_expected_3
+  %t4 = icmp eq i64 %mv_22, %mv_23
+  %mv_24 = zext i1 %t4 to i64
+  br label %bb_6
+bb_5:
+  %mv_25 = load i64, ptr %v_target_14
+  %mv_27 = call i64 @taut_fn_rt_atomic_mem_load(i64 %mv_25, i64 4)
+  store i64 %mv_27, ptr %v_cur32_8
+  %mv_28 = load i64, ptr %v_cur32_8
+  %mv_30 = and i64 %mv_28, 4294967295
+  %mv_31 = load i64, ptr %v_expected_3
+  %mv_33 = and i64 %mv_31, 4294967295
+  %t5 = icmp eq i64 %mv_30, %mv_33
+  %mv_34 = zext i1 %t5 to i64
+  br label %bb_6
+bb_6:
+  %mv_35 = phi i64 [ %mv_24, %bb_4 ], [ %mv_34, %bb_5 ]
+  store i64 %mv_35, ptr %v_eq_11
+  %mv_36 = load i64, ptr %v_eq_11
+  %t6 = icmp eq i64 %mv_36, 0
+  %mv_37 = zext i1 %t6 to i64
+  %t7 = icmp ne i64 %mv_37, 0
+  br i1 %t7, label %bb_7, label %bb_8
+bb_7:
+  %mv_38 = load i64, ptr %v_mu_12
+  call void @taut_os_mu_unlock(i64 %mv_38)
+  %mv_39 = add i64 0, 0
   ret i64 1
-else_8:
-  store i64 0, ptr %ifres_14
-  br label %endif_9
-endif_9:
-  %t38 = load i64, ptr %ifres_14
-  %t39 = load i64, ptr %v_timeout_ns_4
-  %t40 = icmp eq i64 %t39, 0
-  %t41 = zext i1 %t40 to i64
-  %t42 = icmp ne i64 %t41, 0
-  br i1 %t42, label %then_10, label %else_11
-then_10:
-  %t43 = load i64, ptr %v_mu_10
-  call void @taut_os_mu_unlock(i64 %t43)
+bb_8:
+  br label %bb_9
+bb_9:
+  %mv_43 = load i64, ptr %v_timeout_ns_4
+  %t8 = icmp eq i64 %mv_43, 0
+  %mv_45 = zext i1 %t8 to i64
+  %t9 = icmp ne i64 %mv_45, 0
+  br i1 %t9, label %bb_10, label %bb_11
+bb_10:
+  %mv_46 = load i64, ptr %v_mu_12
+  call void @taut_os_mu_unlock(i64 %mv_46)
+  %mv_47 = add i64 0, 0
   ret i64 2
-else_11:
-  store i64 0, ptr %ifres_15
-  br label %endif_12
-endif_12:
-  %t44 = load i64, ptr %ifres_15
-  %t45 = call ptr @calloc(i64 1, i64 40)
-  %t46 = ptrtoint ptr %t45 to i64
-  store i64 %t46, ptr %v_w_16
-  %t47 = call i64 @taut_os_cv_alloc()
-  store i64 %t47, ptr %v_cv_17
-  %t48 = load i64, ptr %v_w_16
-  %t49 = load i64, ptr %v_target_5
-  %t50 = call i64 @taut_fn___m__FutexWaiterPtr__set_addr(i64 %t48, i64 %t49)
-  %t51 = load i64, ptr %v_w_16
-  %t52 = load i64, ptr %v_cv_17
-  %t53 = call i64 @taut_fn___m__FutexWaiterPtr__set_cv(i64 %t51, i64 %t52)
-  %t54 = load i64, ptr %v_b_9
-  %t55 = call i64 @taut_fn___m__FutexBucketPtr__tail(i64 %t54)
-  store i64 %t55, ptr %v_old_tail_18
-  %t56 = load i64, ptr %v_w_16
-  %t57 = load i64, ptr %v_old_tail_18
-  %t58 = call i64 @taut_fn___m__FutexWaiterPtr__set_prev(i64 %t56, i64 %t57)
-  %t59 = load i64, ptr %v_old_tail_18
-  %t60 = call i64 @taut_fn___m__FutexWaiterPtr__is_null(i64 %t59)
-  %t62 = icmp eq i64 %t60, 0
-  %t61 = zext i1 %t62 to i64
-  %t63 = icmp ne i64 %t61, 0
-  br i1 %t63, label %then_13, label %else_14
-then_13:
-  %t64 = load i64, ptr %v_old_tail_18
-  %t65 = load i64, ptr %v_w_16
-  %t66 = call i64 @taut_fn___m__FutexWaiterPtr__set_next(i64 %t64, i64 %t65)
-  store i64 0, ptr %ifres_19
-  br label %endif_15
-else_14:
-  %t67 = load i64, ptr %v_b_9
-  %t68 = load i64, ptr %v_w_16
-  %t69 = call i64 @taut_fn___m__FutexBucketPtr__set_head(i64 %t67, i64 %t68)
-  store i64 0, ptr %ifres_19
-  br label %endif_15
-endif_15:
-  %t70 = load i64, ptr %ifres_19
-  %t71 = load i64, ptr %v_b_9
-  %t72 = load i64, ptr %v_w_16
-  %t73 = call i64 @taut_fn___m__FutexBucketPtr__set_tail(i64 %t71, i64 %t72)
-  %t74 = call i64 @taut_fn_rt_sched_enter_blocking()
-  %t75 = load i64, ptr %v_timeout_ns_4
-  %t76 = icmp slt i64 %t75, 0
-  %t77 = zext i1 %t76 to i64
-  %t78 = icmp ne i64 %t77, 0
-  br i1 %t78, label %then_16, label %else_17
-then_16:
-  br label %whdr_19
-whdr_19:
-  %t79 = load i64, ptr %v_w_16
-  %t80 = call i64 @taut_fn___m__FutexWaiterPtr__woken(i64 %t79)
-  %t81 = icmp eq i64 %t80, 0
-  %t82 = zext i1 %t81 to i64
-  %t83 = icmp ne i64 %t82, 0
-  br i1 %t83, label %wbody_20, label %wexit_21
-wbody_20:
-  %t84 = load i64, ptr %v_cv_17
-  %t85 = load i64, ptr %v_mu_10
-  call void @taut_os_cv_wait(i64 %t84, i64 %t85)
-  br label %whdr_19
-wexit_21:
-  store i64 0, ptr %ifres_20
-  br label %endif_18
-else_17:
-  %t86 = load i64, ptr %v_timeout_ns_4
-  %t87 = icmp slt i64 %t86, 1000000
-  %t88 = zext i1 %t87 to i64
-  %t89 = icmp ne i64 %t88, 0
-  br i1 %t89, label %then_22, label %else_23
-then_22:
-  br label %whdr_25
-whdr_25:
-  %t90 = load i64, ptr %v_w_16
-  %t91 = call i64 @taut_fn___m__FutexWaiterPtr__woken(i64 %t90)
-  %t92 = icmp eq i64 %t91, 0
-  %t93 = zext i1 %t92 to i64
-  %t94 = icmp ne i64 %t93, 0
-  br i1 %t94, label %wbody_26, label %wexit_27
-wbody_26:
-  %t95 = load i64, ptr %v_cv_17
-  %t96 = load i64, ptr %v_mu_10
-  %t97 = load i64, ptr %v_timeout_ns_4
-  %t98 = call i64 @taut_os_cv_timedwait_ns(i64 %t95, i64 %t96, i64 %t97)
-  %t99 = icmp ne i64 %t98, 0
-  %t100 = zext i1 %t99 to i64
-  %t101 = icmp ne i64 %t100, 0
-  br i1 %t101, label %then_28, label %else_29
-then_28:
-  br label %wexit_27
-else_29:
-  store i64 0, ptr %ifres_22
-  br label %endif_30
-endif_30:
-  %t102 = load i64, ptr %ifres_22
-  br label %whdr_25
-wexit_27:
-  store i64 0, ptr %ifres_21
-  br label %endif_24
-else_23:
-  %t103 = load i64, ptr %v_timeout_ns_4
-  %t104 = icmp sgt i64 %t103, 3153600000000000000
-  %t105 = zext i1 %t104 to i64
-  %t106 = icmp ne i64 %t105, 0
-  br i1 %t106, label %then_31, label %else_32
-then_31:
-  store i64 3153600000000000000, ptr %ifres_23
-  br label %endif_33
-else_32:
-  %t107 = load i64, ptr %v_timeout_ns_4
-  store i64 %t107, ptr %ifres_23
-  br label %endif_33
-endif_33:
-  %t108 = load i64, ptr %ifres_23
-  store i64 %t108, ptr %v_clamped_ns_24
-  %t109 = load i64, ptr %v_clamped_ns_24
-  %t110 = add nsw i64 %t109, 999999
-  %t111 = sdiv i64 %t110, 1000000
-  store i64 %t111, ptr %v_total_ms_25
-  %t112 = load i64, ptr %v_total_ms_25
-  %t113 = icmp sle i64 %t112, 0
-  %t114 = zext i1 %t113 to i64
-  %t115 = icmp ne i64 %t114, 0
-  br i1 %t115, label %then_34, label %else_35
-then_34:
-  store i64 1, ptr %ifres_26
-  br label %endif_36
-else_35:
-  %t116 = load i64, ptr %v_total_ms_25
-  store i64 %t116, ptr %ifres_26
-  br label %endif_36
-endif_36:
-  %t117 = load i64, ptr %ifres_26
-  %t118 = call i64 @taut_os_deadline_now_plus_ms(i64 %t117)
-  store i64 %t118, ptr %v_dl_ms_27
-  br label %whdr_37
-whdr_37:
-  %t119 = load i64, ptr %v_w_16
-  %t120 = call i64 @taut_fn___m__FutexWaiterPtr__woken(i64 %t119)
-  %t121 = icmp eq i64 %t120, 0
-  %t122 = zext i1 %t121 to i64
-  %t123 = icmp ne i64 %t122, 0
-  br i1 %t123, label %wbody_38, label %wexit_39
-wbody_38:
-  %t124 = load i64, ptr %v_cv_17
-  %t125 = load i64, ptr %v_mu_10
-  %t126 = load i64, ptr %v_dl_ms_27
-  %t127 = call i64 @taut_os_cv_timedwait_dl_ms(i64 %t124, i64 %t125, i64 %t126)
-  %t128 = icmp ne i64 %t127, 0
-  %t129 = zext i1 %t128 to i64
-  %t130 = icmp ne i64 %t129, 0
-  br i1 %t130, label %then_40, label %else_41
-then_40:
-  br label %wexit_39
-else_41:
-  store i64 0, ptr %ifres_28
-  br label %endif_42
-endif_42:
-  %t131 = load i64, ptr %ifres_28
-  br label %whdr_37
-wexit_39:
-  store i64 0, ptr %ifres_21
-  br label %endif_24
-endif_24:
-  %t132 = load i64, ptr %ifres_21
-  store i64 %t132, ptr %ifres_20
-  br label %endif_18
-endif_18:
-  %t133 = load i64, ptr %ifres_20
-  %t134 = call i64 @taut_fn_rt_sched_exit_blocking()
-  %t135 = load i64, ptr %v_w_16
-  %t136 = call i64 @taut_fn___m__FutexWaiterPtr__woken(i64 %t135)
-  store i64 %t136, ptr %v_woken_29
-  %t137 = load i64, ptr %v_woken_29
-  %t138 = icmp eq i64 %t137, 0
-  %t139 = zext i1 %t138 to i64
-  %t140 = icmp ne i64 %t139, 0
-  br i1 %t140, label %then_43, label %else_44
-then_43:
-  %t141 = load i64, ptr %v_b_9
-  %t142 = load i64, ptr %v_w_16
-  %t143 = call i64 @taut_fn_rt_futex_unlink(i64 %t141, i64 %t142)
-  store i64 0, ptr %ifres_30
-  br label %endif_45
-else_44:
-  store i64 0, ptr %ifres_30
-  br label %endif_45
-endif_45:
-  %t144 = load i64, ptr %ifres_30
-  %t145 = load i64, ptr %v_mu_10
-  call void @taut_os_mu_unlock(i64 %t145)
-  %t146 = load i64, ptr %v_cv_17
-  call void @taut_os_cv_free(i64 %t146)
-  %t147 = load i64, ptr %v_w_16
-  %t148 = inttoptr i64 %t147 to ptr
-  call void @free(ptr %t148)
-  %t149 = load i64, ptr %v_woken_29
-  %t150 = icmp ne i64 %t149, 0
-  %t151 = zext i1 %t150 to i64
-  %t152 = icmp ne i64 %t151, 0
-  br i1 %t152, label %then_46, label %else_47
-then_46:
-  store i64 0, ptr %ifres_31
-  br label %endif_48
-else_47:
-  store i64 2, ptr %ifres_31
-  br label %endif_48
-endif_48:
-  %t153 = load i64, ptr %ifres_31
-  ret i64 %t153
+bb_11:
+  br label %bb_12
+bb_12:
+  %t10 = call ptr @calloc(i64 1, i64 40)
+  %t11 = ptrtoint ptr %t10 to i64
+  %mv_55 = add i64 %t11, 0
+  %mv_56 = add i64 %mv_55, 0
+  %mv_57 = add i64 %mv_56, 0
+  store i64 %mv_57, ptr %v_w_17
+  %t12 = call i64 @taut_os_cv_alloc()
+  %mv_58 = add i64 %t12, 0
+  store i64 %mv_58, ptr %v_cv_9
+  %mv_59 = load i64, ptr %v_w_17
+  %mv_60 = load i64, ptr %v_target_14
+  %mv_61 = call i64 @taut_fn___m__FutexWaiterPtr__set_addr(i64 %mv_59, i64 %mv_60)
+  %mv_62 = load i64, ptr %v_w_17
+  %mv_63 = load i64, ptr %v_cv_9
+  %mv_64 = call i64 @taut_fn___m__FutexWaiterPtr__set_cv(i64 %mv_62, i64 %mv_63)
+  %mv_65 = load i64, ptr %v_b_5
+  %mv_66 = call i64 @taut_fn___m__FutexBucketPtr__tail(i64 %mv_65)
+  store i64 %mv_66, ptr %v_old_tail_13
+  %mv_67 = load i64, ptr %v_w_17
+  %mv_68 = load i64, ptr %v_old_tail_13
+  %mv_69 = call i64 @taut_fn___m__FutexWaiterPtr__set_prev(i64 %mv_67, i64 %mv_68)
+  %mv_70 = load i64, ptr %v_old_tail_13
+  %mv_71 = call i64 @taut_fn___m__FutexWaiterPtr__is_null(i64 %mv_70)
+  %t13 = icmp eq i64 %mv_71, 0
+  %mv_72 = zext i1 %t13 to i64
+  %t14 = icmp ne i64 %mv_72, 0
+  br i1 %t14, label %bb_13, label %bb_14
+bb_13:
+  %mv_73 = load i64, ptr %v_old_tail_13
+  %mv_74 = load i64, ptr %v_w_17
+  %mv_75 = call i64 @taut_fn___m__FutexWaiterPtr__set_next(i64 %mv_73, i64 %mv_74)
+  br label %bb_15
+bb_14:
+  %mv_76 = load i64, ptr %v_b_5
+  %mv_77 = load i64, ptr %v_w_17
+  %mv_78 = call i64 @taut_fn___m__FutexBucketPtr__set_head(i64 %mv_76, i64 %mv_77)
+  br label %bb_15
+bb_15:
+  %mv_80 = load i64, ptr %v_b_5
+  %mv_81 = load i64, ptr %v_w_17
+  %mv_82 = call i64 @taut_fn___m__FutexBucketPtr__set_tail(i64 %mv_80, i64 %mv_81)
+  %mv_83 = call i64 @taut_fn_rt_sched_enter_blocking()
+  %mv_84 = load i64, ptr %v_timeout_ns_4
+  %t15 = icmp slt i64 %mv_84, 0
+  %mv_86 = zext i1 %t15 to i64
+  %t16 = icmp ne i64 %mv_86, 0
+  br i1 %t16, label %bb_16, label %bb_17
+bb_16:
+  br label %bb_19
+bb_17:
+  %mv_95 = load i64, ptr %v_timeout_ns_4
+  %t17 = icmp slt i64 %mv_95, 1000000
+  %mv_97 = zext i1 %t17 to i64
+  %t18 = icmp ne i64 %mv_97, 0
+  br i1 %t18, label %bb_22, label %bb_23
+bb_19:
+  %mv_87 = load i64, ptr %v_w_17
+  %mv_88 = call i64 @taut_fn___m__FutexWaiterPtr__woken(i64 %mv_87)
+  %t19 = icmp eq i64 %mv_88, 0
+  %mv_90 = zext i1 %t19 to i64
+  %t20 = icmp ne i64 %mv_90, 0
+  br i1 %t20, label %bb_20, label %bb_21
+bb_22:
+  br label %bb_25
+bb_23:
+  %mv_111 = load i64, ptr %v_timeout_ns_4
+  %t21 = icmp sgt i64 %mv_111, 3153600000000000000
+  %mv_113 = zext i1 %t21 to i64
+  %t22 = icmp ne i64 %mv_113, 0
+  br i1 %t22, label %bb_31, label %bb_32
+bb_20:
+  %mv_91 = load i64, ptr %v_cv_9
+  %mv_92 = load i64, ptr %v_mu_12
+  call void @taut_os_cv_wait(i64 %mv_91, i64 %mv_92)
+  %mv_93 = add i64 0, 0
+  br label %bb_19
+bb_21:
+  br label %bb_18
+bb_25:
+  %mv_98 = load i64, ptr %v_w_17
+  %mv_99 = call i64 @taut_fn___m__FutexWaiterPtr__woken(i64 %mv_98)
+  %t23 = icmp eq i64 %mv_99, 0
+  %mv_101 = zext i1 %t23 to i64
+  %t24 = icmp ne i64 %mv_101, 0
+  br i1 %t24, label %bb_26, label %bb_27
+bb_31:
+  br label %bb_33
+bb_32:
+  %mv_115 = load i64, ptr %v_timeout_ns_4
+  br label %bb_33
+bb_18:
+  %mv_144 = call i64 @taut_fn_rt_sched_exit_blocking()
+  %mv_145 = load i64, ptr %v_w_17
+  %mv_146 = call i64 @taut_fn___m__FutexWaiterPtr__woken(i64 %mv_145)
+  store i64 %mv_146, ptr %v_woken_18
+  %mv_147 = load i64, ptr %v_woken_18
+  %t25 = icmp eq i64 %mv_147, 0
+  %mv_149 = zext i1 %t25 to i64
+  %t26 = icmp ne i64 %mv_149, 0
+  br i1 %t26, label %bb_43, label %bb_44
+bb_26:
+  %mv_102 = load i64, ptr %v_cv_9
+  %mv_103 = load i64, ptr %v_mu_12
+  %mv_104 = load i64, ptr %v_timeout_ns_4
+  %t27 = call i64 @taut_os_cv_timedwait_ns(i64 %mv_102, i64 %mv_103, i64 %mv_104)
+  %mv_105 = add i64 %t27, 0
+  %t28 = icmp ne i64 %mv_105, 0
+  %mv_107 = zext i1 %t28 to i64
+  %t29 = icmp ne i64 %mv_107, 0
+  br i1 %t29, label %bb_28, label %bb_29
+bb_27:
+  br label %bb_24
+bb_33:
+  %mv_116 = phi i64 [ 3153600000000000000, %bb_31 ], [ %mv_115, %bb_32 ]
+  store i64 %mv_116, ptr %v_clamped_ns_7
+  %mv_117 = load i64, ptr %v_clamped_ns_7
+  %mv_119 = add nsw i64 %mv_117, 999999
+  %mv_121 = sdiv i64 %mv_119, 1000000
+  store i64 %mv_121, ptr %v_total_ms_16
+  %mv_122 = load i64, ptr %v_total_ms_16
+  %t30 = icmp sle i64 %mv_122, 0
+  %mv_124 = zext i1 %t30 to i64
+  %t31 = icmp ne i64 %mv_124, 0
+  br i1 %t31, label %bb_34, label %bb_35
+bb_43:
+  %mv_150 = load i64, ptr %v_b_5
+  %mv_151 = load i64, ptr %v_w_17
+  %mv_152 = call i64 @taut_fn_rt_futex_unlink(i64 %mv_150, i64 %mv_151)
+  br label %bb_45
+bb_44:
+  br label %bb_45
+bb_28:
+  br label %bb_27
+bb_29:
+  br label %bb_30
+bb_24:
+  br label %bb_18
+bb_34:
+  br label %bb_36
+bb_35:
+  %mv_126 = load i64, ptr %v_total_ms_16
+  br label %bb_36
+bb_45:
+  %mv_155 = load i64, ptr %v_mu_12
+  call void @taut_os_mu_unlock(i64 %mv_155)
+  %mv_156 = add i64 0, 0
+  %mv_157 = load i64, ptr %v_cv_9
+  call void @taut_os_cv_free(i64 %mv_157)
+  %mv_158 = add i64 0, 0
+  %mv_159 = load i64, ptr %v_w_17
+  %mv_160 = add i64 %mv_159, 0
+  %t32 = inttoptr i64 %mv_160 to ptr
+  call void @free(ptr %t32)
+  %mv_161 = add i64 0, 0
+  %mv_162 = load i64, ptr %v_woken_18
+  %t33 = icmp ne i64 %mv_162, 0
+  %mv_164 = zext i1 %t33 to i64
+  %t34 = icmp ne i64 %mv_164, 0
+  br i1 %t34, label %bb_46, label %bb_47
+bb_30:
+  br label %bb_25
+bb_36:
+  %mv_127 = phi i64 [ 1, %bb_34 ], [ %mv_126, %bb_35 ]
+  %t35 = call i64 @taut_os_deadline_now_plus_ms(i64 %mv_127)
+  %mv_128 = add i64 %t35, 0
+  store i64 %mv_128, ptr %v_dl_ms_10
+  br label %bb_37
+bb_46:
+  br label %bb_48
+bb_47:
+  br label %bb_48
+bb_37:
+  %mv_129 = load i64, ptr %v_w_17
+  %mv_130 = call i64 @taut_fn___m__FutexWaiterPtr__woken(i64 %mv_129)
+  %t36 = icmp eq i64 %mv_130, 0
+  %mv_132 = zext i1 %t36 to i64
+  %t37 = icmp ne i64 %mv_132, 0
+  br i1 %t37, label %bb_38, label %bb_39
+bb_48:
+  %mv_167 = phi i64 [ 0, %bb_46 ], [ 2, %bb_47 ]
+  ret i64 %mv_167
+bb_38:
+  %mv_133 = load i64, ptr %v_cv_9
+  %mv_134 = load i64, ptr %v_mu_12
+  %mv_135 = load i64, ptr %v_dl_ms_10
+  %t38 = call i64 @taut_os_cv_timedwait_dl_ms(i64 %mv_133, i64 %mv_134, i64 %mv_135)
+  %mv_136 = add i64 %t38, 0
+  %t39 = icmp ne i64 %mv_136, 0
+  %mv_138 = zext i1 %t39 to i64
+  %t40 = icmp ne i64 %mv_138, 0
+  br i1 %t40, label %bb_40, label %bb_41
+bb_39:
+  br label %bb_24
+bb_40:
+  br label %bb_39
+bb_41:
+  br label %bb_42
+bb_42:
+  br label %bb_37
 }
 
-define internal i64 @taut_fn_rt_atomic_wait32(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define i64 @taut_fn_rt_atomic_wait32(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
-  %v_addr_raw_0 = alloca i64
-  %v_expected_1 = alloca i64
-  %v_timeout_ns_2 = alloca i64
-  store i64 %arg_0, ptr %v_addr_raw_0
-  store i64 %arg_1, ptr %v_expected_1
-  store i64 %arg_2, ptr %v_timeout_ns_2
-  %mv_0 = load i64, ptr %v_addr_raw_0
-  %mv_2 = load i64, ptr %v_expected_1
+  %v_addr_raw_1 = alloca i64
+  store i64 0, ptr %v_addr_raw_1
+  %v_expected_2 = alloca i64
+  store i64 0, ptr %v_expected_2
+  %v_timeout_ns_3 = alloca i64
+  store i64 0, ptr %v_timeout_ns_3
+  store i64 %arg_0, ptr %v_addr_raw_1
+  store i64 %arg_1, ptr %v_expected_2
+  store i64 %arg_2, ptr %v_timeout_ns_3
+  %mv_0 = load i64, ptr %v_addr_raw_1
+  %mv_2 = load i64, ptr %v_expected_2
   %mv_4 = and i64 %mv_2, 4294967295
-  %mv_5 = load i64, ptr %v_timeout_ns_2
+  %mv_5 = load i64, ptr %v_timeout_ns_3
   %mv_6 = call i64 @taut_fn_rt_atomic_wait_common(i64 %mv_0, i64 0, i64 %mv_4, i64 %mv_5)
   ret i64 %mv_6
 }
@@ -5335,17 +4813,20 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_atomic_wait64(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
+define i64 @taut_fn_rt_atomic_wait64(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
-  %v_addr_raw_0 = alloca i64
-  %v_expected_1 = alloca i64
-  %v_timeout_ns_2 = alloca i64
-  store i64 %arg_0, ptr %v_addr_raw_0
-  store i64 %arg_1, ptr %v_expected_1
-  store i64 %arg_2, ptr %v_timeout_ns_2
-  %mv_0 = load i64, ptr %v_addr_raw_0
-  %mv_2 = load i64, ptr %v_expected_1
-  %mv_3 = load i64, ptr %v_timeout_ns_2
+  %v_addr_raw_1 = alloca i64
+  store i64 0, ptr %v_addr_raw_1
+  %v_expected_2 = alloca i64
+  store i64 0, ptr %v_expected_2
+  %v_timeout_ns_3 = alloca i64
+  store i64 0, ptr %v_timeout_ns_3
+  store i64 %arg_0, ptr %v_addr_raw_1
+  store i64 %arg_1, ptr %v_expected_2
+  store i64 %arg_2, ptr %v_timeout_ns_3
+  %mv_0 = load i64, ptr %v_addr_raw_1
+  %mv_2 = load i64, ptr %v_expected_2
+  %mv_3 = load i64, ptr %v_timeout_ns_3
   %mv_4 = call i64 @taut_fn_rt_atomic_wait_common(i64 %mv_0, i64 1, i64 %mv_2, i64 %mv_3)
   ret i64 %mv_4
 }
@@ -5356,158 +4837,134 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_atomic_notify(i64 %arg_0, i64 %arg_1) nounwind {
+define i64 @taut_fn_rt_atomic_notify(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_addr_raw_1 = alloca i64
   store i64 0, ptr %v_addr_raw_1
   %v_max_count_2 = alloca i64
   store i64 0, ptr %v_max_count_2
-  %v_target_3 = alloca i64
-  store i64 0, ptr %v_target_3
-  %or_4 = alloca i64
-  store i64 0, ptr %or_4
-  %ifres_5 = alloca i64
-  store i64 0, ptr %ifres_5
-  %v_tbl_6 = alloca i64
-  store i64 0, ptr %v_tbl_6
-  %v_bidx_7 = alloca i64
-  store i64 0, ptr %v_bidx_7
-  %v_b_8 = alloca i64
-  store i64 0, ptr %v_b_8
-  %v_mu_9 = alloca i64
-  store i64 0, ptr %v_mu_9
+  %v_b_3 = alloca i64
+  store i64 0, ptr %v_b_3
+  %v_bidx_4 = alloca i64
+  store i64 0, ptr %v_bidx_4
+  %v_cur_5 = alloca i64
+  store i64 0, ptr %v_cur_5
+  %v_mu_6 = alloca i64
+  store i64 0, ptr %v_mu_6
+  %v_nxt_7 = alloca i64
+  store i64 0, ptr %v_nxt_7
+  %v_target_8 = alloca i64
+  store i64 0, ptr %v_target_8
+  %v_tbl_9 = alloca i64
+  store i64 0, ptr %v_tbl_9
   %v_woken_10 = alloca i64
   store i64 0, ptr %v_woken_10
-  %v_cur_11 = alloca i64
-  store i64 0, ptr %v_cur_11
-  %and_12 = alloca i64
-  store i64 0, ptr %and_12
-  %or_13 = alloca i64
-  store i64 0, ptr %or_13
-  %v_nxt_14 = alloca i64
-  store i64 0, ptr %v_nxt_14
-  %ifres_15 = alloca i64
-  store i64 0, ptr %ifres_15
   store i64 %arg_0, ptr %v_addr_raw_1
   store i64 %arg_1, ptr %v_max_count_2
-  %t1 = load i64, ptr %v_addr_raw_1
-  store i64 %t1, ptr %v_target_3
-  %t2 = load i64, ptr %v_target_3
-  %t3 = call i64 @taut_fn___m__SyncAddr__is_null(i64 %t2)
-  store i64 1, ptr %or_4
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %or_end_2, label %or_rhs_1
-or_rhs_1:
-  %t5 = load i64, ptr %v_max_count_2
-  %t6 = icmp eq i64 %t5, 0
-  %t7 = zext i1 %t6 to i64
-  %t8 = icmp ne i64 %t7, 0
-  %t9 = zext i1 %t8 to i64
-  store i64 %t9, ptr %or_4
-  br label %or_end_2
-or_end_2:
-  %t10 = load i64, ptr %or_4
-  %t11 = icmp ne i64 %t10, 0
-  br i1 %t11, label %then_3, label %else_4
-then_3:
+  %mv_0 = load i64, ptr %v_addr_raw_1
+  store i64 %mv_0, ptr %v_target_8
+  %mv_1 = load i64, ptr %v_target_8
+  %mv_2 = call i64 @taut_fn___m__SyncAddr__is_null(i64 %mv_1)
+  %t1 = icmp ne i64 %mv_2, 0
+  br i1 %t1, label %bb_2, label %bb_1
+bb_2:
+  %mv_3 = phi i64 [ 1, %entry ], [ %mv_7, %bb_1 ]
+  %t2 = icmp ne i64 %mv_3, 0
+  br i1 %t2, label %bb_3, label %bb_4
+bb_1:
+  %mv_5 = load i64, ptr %v_max_count_2
+  %t3 = icmp eq i64 %mv_5, 0
+  %mv_7 = zext i1 %t3 to i64
+  br label %bb_2
+bb_3:
   ret i64 0
-else_4:
-  store i64 0, ptr %ifres_5
-  br label %endif_5
-endif_5:
-  %t12 = load i64, ptr %ifres_5
-  %t13 = call i64 @taut_fn_rt_futex_ensure_init()
-  store i64 %t13, ptr %v_tbl_6
-  %t14 = load i64, ptr %v_target_3
-  %t15 = call i64 @taut_fn_sync_futex_bucket(i64 %t14)
-  store i64 %t15, ptr %v_bidx_7
-  %t16 = load i64, ptr %v_tbl_6
-  %t17 = load i64, ptr %v_bidx_7
-  %t18 = mul nsw i64 %t17, 24
-  %t19 = add i64 %t16, %t18
-  store i64 %t19, ptr %v_b_8
-  %t20 = load i64, ptr %v_b_8
-  %t21 = call i64 @taut_fn___m__FutexBucketPtr__mu(i64 %t20)
-  store i64 %t21, ptr %v_mu_9
-  %t22 = load i64, ptr %v_mu_9
-  call void @taut_os_mu_lock(i64 %t22)
+bb_4:
+  br label %bb_5
+bb_5:
+  %mv_11 = call i64 @taut_fn_rt_futex_ensure_init()
+  store i64 %mv_11, ptr %v_tbl_9
+  %mv_12 = load i64, ptr %v_target_8
+  %mv_13 = call i64 @taut_fn_sync_futex_bucket(i64 %mv_12)
+  store i64 %mv_13, ptr %v_bidx_4
+  %mv_14 = load i64, ptr %v_tbl_9
+  %mv_15 = load i64, ptr %v_bidx_4
+  %mv_17 = mul nsw i64 %mv_15, 24
+  %mv_18 = add i64 %mv_14, %mv_17
+  store i64 %mv_18, ptr %v_b_3
+  %mv_19 = load i64, ptr %v_b_3
+  %mv_20 = call i64 @taut_fn___m__FutexBucketPtr__mu(i64 %mv_19)
+  store i64 %mv_20, ptr %v_mu_6
+  %mv_21 = load i64, ptr %v_mu_6
+  call void @taut_os_mu_lock(i64 %mv_21)
+  %mv_22 = add i64 0, 0
   store i64 0, ptr %v_woken_10
-  %t23 = load i64, ptr %v_b_8
-  %t24 = call i64 @taut_fn___m__FutexBucketPtr__head(i64 %t23)
-  store i64 %t24, ptr %v_cur_11
-  br label %whdr_6
-whdr_6:
-  %t25 = load i64, ptr %v_cur_11
-  %t26 = call i64 @taut_fn___m__FutexWaiterPtr__is_null(i64 %t25)
-  %t28 = icmp eq i64 %t26, 0
-  %t27 = zext i1 %t28 to i64
-  store i64 0, ptr %and_12
-  %t29 = icmp ne i64 %t27, 0
-  br i1 %t29, label %and_rhs_9, label %and_end_10
-and_rhs_9:
-  %t30 = load i64, ptr %v_max_count_2
-  %t31 = icmp slt i64 %t30, 0
-  %t32 = zext i1 %t31 to i64
-  store i64 1, ptr %or_13
-  %t33 = icmp ne i64 %t32, 0
-  br i1 %t33, label %or_end_12, label %or_rhs_11
-or_rhs_11:
-  %t34 = load i64, ptr %v_woken_10
-  %t35 = load i64, ptr %v_max_count_2
-  %t36 = icmp slt i64 %t34, %t35
-  %t37 = zext i1 %t36 to i64
-  %t38 = icmp ne i64 %t37, 0
-  %t39 = zext i1 %t38 to i64
-  store i64 %t39, ptr %or_13
-  br label %or_end_12
-or_end_12:
-  %t40 = load i64, ptr %or_13
-  %t41 = icmp ne i64 %t40, 0
-  %t42 = zext i1 %t41 to i64
-  store i64 %t42, ptr %and_12
-  br label %and_end_10
-and_end_10:
-  %t43 = load i64, ptr %and_12
-  %t44 = icmp ne i64 %t43, 0
-  br i1 %t44, label %wbody_7, label %wexit_8
-wbody_7:
-  %t45 = load i64, ptr %v_cur_11
-  %t46 = call i64 @taut_fn___m__FutexWaiterPtr__next(i64 %t45)
-  store i64 %t46, ptr %v_nxt_14
-  %t47 = load i64, ptr %v_cur_11
-  %t48 = call i64 @taut_fn___m__FutexWaiterPtr__addr(i64 %t47)
-  %t49 = load i64, ptr %v_target_3
-  %t50 = icmp eq i64 %t48, %t49
-  %t51 = zext i1 %t50 to i64
-  %t52 = icmp ne i64 %t51, 0
-  br i1 %t52, label %then_13, label %else_14
-then_13:
-  %t53 = load i64, ptr %v_b_8
-  %t54 = load i64, ptr %v_cur_11
-  %t55 = call i64 @taut_fn_rt_futex_unlink(i64 %t53, i64 %t54)
-  %t56 = load i64, ptr %v_cur_11
-  %t57 = call i64 @taut_fn___m__FutexWaiterPtr__set_woken(i64 %t56, i64 1)
-  %t58 = load i64, ptr %v_cur_11
-  %t59 = call i64 @taut_fn___m__FutexWaiterPtr__cv(i64 %t58)
-  call void @taut_os_cv_signal(i64 %t59)
-  %t60 = load i64, ptr %v_woken_10
-  %t61 = add i64 %t60, 1
-  store i64 %t61, ptr %v_woken_10
-  store i64 0, ptr %ifres_15
-  br label %endif_15
-else_14:
-  store i64 0, ptr %ifres_15
-  br label %endif_15
-endif_15:
-  %t62 = load i64, ptr %ifres_15
-  %t63 = load i64, ptr %v_nxt_14
-  store i64 %t63, ptr %v_cur_11
-  br label %whdr_6
-wexit_8:
-  %t64 = load i64, ptr %v_mu_9
-  call void @taut_os_mu_unlock(i64 %t64)
-  %t65 = load i64, ptr %v_woken_10
-  ret i64 %t65
+  %mv_24 = load i64, ptr %v_b_3
+  %mv_25 = call i64 @taut_fn___m__FutexBucketPtr__head(i64 %mv_24)
+  store i64 %mv_25, ptr %v_cur_5
+  br label %bb_6
+bb_6:
+  %mv_26 = load i64, ptr %v_cur_5
+  %mv_27 = call i64 @taut_fn___m__FutexWaiterPtr__is_null(i64 %mv_26)
+  %t4 = icmp eq i64 %mv_27, 0
+  %mv_28 = zext i1 %t4 to i64
+  %t5 = icmp ne i64 %mv_28, 0
+  br i1 %t5, label %bb_9, label %bb_10
+bb_9:
+  %mv_31 = load i64, ptr %v_max_count_2
+  %t6 = icmp slt i64 %mv_31, 0
+  %mv_33 = zext i1 %t6 to i64
+  %t7 = icmp ne i64 %mv_33, 0
+  br i1 %t7, label %bb_12, label %bb_11
+bb_10:
+  %mv_29 = phi i64 [ 0, %bb_6 ], [ %mv_34, %bb_12 ]
+  %t8 = icmp ne i64 %mv_29, 0
+  br i1 %t8, label %bb_7, label %bb_8
+bb_12:
+  %mv_34 = phi i64 [ 1, %bb_9 ], [ %mv_38, %bb_11 ]
+  br label %bb_10
+bb_11:
+  %mv_36 = load i64, ptr %v_woken_10
+  %mv_37 = load i64, ptr %v_max_count_2
+  %t9 = icmp slt i64 %mv_36, %mv_37
+  %mv_38 = zext i1 %t9 to i64
+  br label %bb_12
+bb_7:
+  %mv_39 = load i64, ptr %v_cur_5
+  %mv_40 = call i64 @taut_fn___m__FutexWaiterPtr__next(i64 %mv_39)
+  store i64 %mv_40, ptr %v_nxt_7
+  %mv_41 = load i64, ptr %v_cur_5
+  %mv_42 = call i64 @taut_fn___m__FutexWaiterPtr__addr(i64 %mv_41)
+  %mv_43 = load i64, ptr %v_target_8
+  %t10 = icmp eq i64 %mv_42, %mv_43
+  %mv_44 = zext i1 %t10 to i64
+  %t11 = icmp ne i64 %mv_44, 0
+  br i1 %t11, label %bb_13, label %bb_14
+bb_8:
+  %mv_62 = load i64, ptr %v_mu_6
+  call void @taut_os_mu_unlock(i64 %mv_62)
+  %mv_63 = add i64 0, 0
+  %mv_64 = load i64, ptr %v_woken_10
+  ret i64 %mv_64
+bb_13:
+  %mv_45 = load i64, ptr %v_b_3
+  %mv_46 = load i64, ptr %v_cur_5
+  %mv_47 = call i64 @taut_fn_rt_futex_unlink(i64 %mv_45, i64 %mv_46)
+  %mv_48 = load i64, ptr %v_cur_5
+  %mv_50 = call i64 @taut_fn___m__FutexWaiterPtr__set_woken(i64 %mv_48, i64 1)
+  %mv_51 = load i64, ptr %v_cur_5
+  %mv_52 = call i64 @taut_fn___m__FutexWaiterPtr__cv(i64 %mv_51)
+  call void @taut_os_cv_signal(i64 %mv_52)
+  %mv_53 = add i64 0, 0
+  %mv_55 = load i64, ptr %v_woken_10
+  %mv_56 = add i64 %mv_55, 1
+  store i64 %mv_56, ptr %v_woken_10
+  br label %bb_15
+bb_14:
+  br label %bb_15
+bb_15:
+  %mv_60 = load i64, ptr %v_nxt_7
+  store i64 %mv_60, ptr %v_cur_5
+  br label %bb_6
 }
 
 define i64 @taut_atomic_notify(i64 %c_arg_0, i64 %c_arg_1) nounwind {
@@ -5518,15 +4975,17 @@ entry:
 
 define internal i64 @taut_fn_mn_worker_ptr(i64 %arg_0, i64 %arg_1) alwaysinline nounwind {
 entry:
-  %v_desc_0 = alloca i64
-  %v_idx_1 = alloca i64
-  store i64 %arg_0, ptr %v_desc_0
-  store i64 %arg_1, ptr %v_idx_1
-  %mv_0 = load i64, ptr %v_desc_0
+  %v_desc_1 = alloca i64
+  store i64 0, ptr %v_desc_1
+  %v_idx_2 = alloca i64
+  store i64 0, ptr %v_idx_2
+  store i64 %arg_0, ptr %v_desc_1
+  store i64 %arg_1, ptr %v_idx_2
+  %mv_0 = load i64, ptr %v_desc_1
   %mv_2 = add i64 %mv_0, 8
   %mv_3 = call i64 @taut_fn_s_rd(i64 %mv_2)
-  %mv_4 = load i64, ptr %v_idx_1
-  %mv_5 = load i64, ptr %v_desc_0
+  %mv_4 = load i64, ptr %v_idx_2
+  %mv_5 = load i64, ptr %v_desc_1
   %mv_7 = add i64 %mv_5, 16
   %mv_8 = call i64 @taut_fn_s_rd(i64 %mv_7)
   %mv_9 = mul i64 %mv_4, %mv_8
@@ -5539,389 +4998,353 @@ entry:
   %v_desc_1 = alloca i64
   store i64 0, ptr %v_desc_1
   store i64 %arg_0, ptr %v_desc_1
-  %t1 = load i64, ptr %v_desc_1
-  %t2 = inttoptr i64 %t1 to ptr
-  %t3 = load atomic i64, ptr %t2 acquire, align 8
-  %t4 = icmp ne i64 %t3, 0
-  %t5 = zext i1 %t4 to i64
-  ret i64 %t5
+  %mv_0 = load i64, ptr %v_desc_1
+  %mv_1 = add i64 %mv_0, 0
+  %t1 = inttoptr i64 %mv_1 to ptr
+  %mv_3 = load atomic i64, ptr %t1 acquire, align 8
+  %t2 = icmp ne i64 %mv_3, 0
+  %mv_5 = zext i1 %t2 to i64
+  ret i64 %mv_5
 }
 
 define internal i64 @taut_fn_mn_sched_ensure_init() alwaysinline nounwind {
 entry:
   %v_desc_1 = alloca i64
   store i64 0, ptr %v_desc_1
-  %ifres_2 = alloca i64
-  store i64 0, ptr %ifres_2
   %t1 = call i64 @taut_sched_desc_abi()
-  store i64 %t1, ptr %v_desc_1
-  %t2 = load i64, ptr %v_desc_1
-  %t3 = call i64 @taut_fn_mn_sched_is_inited(i64 %t2)
-  %t5 = icmp eq i64 %t3, 0
-  %t4 = zext i1 %t5 to i64
-  %t6 = icmp ne i64 %t4, 0
-  br i1 %t6, label %then_1, label %else_2
-then_1:
+  %mv_0 = add i64 %t1, 0
+  store i64 %mv_0, ptr %v_desc_1
+  %mv_1 = load i64, ptr %v_desc_1
+  %mv_2 = call i64 @taut_fn_mn_sched_is_inited(i64 %mv_1)
+  %t2 = icmp eq i64 %mv_2, 0
+  %mv_3 = zext i1 %t2 to i64
+  %t3 = icmp ne i64 %mv_3, 0
+  br i1 %t3, label %bb_1, label %bb_2
+bb_1:
   call void @taut_sched_ensure_init_abi()
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-else_2:
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-endif_3:
-  %t7 = load i64, ptr %ifres_2
-  %t8 = load i64, ptr %v_desc_1
-  ret i64 %t8
+  %mv_4 = add i64 0, 0
+  br label %bb_3
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_7 = load i64, ptr %v_desc_1
+  ret i64 %mv_7
 }
 
 define internal i64 @taut_fn_mn_task_alloc_main(i64 %arg_0) nounwind {
 entry:
   %v_desc_1 = alloca i64
   store i64 0, ptr %v_desc_1
-  %v_cur_ptr_2 = alloca i64
-  store i64 0, ptr %v_cur_ptr_2
-  %v_cur_3 = alloca i64
-  store i64 0, ptr %v_cur_3
-  %v_idx_4 = alloca i64
-  store i64 0, ptr %v_idx_4
-  %v_slot_5 = alloca i64
-  store i64 0, ptr %v_slot_5
+  %v_cur_2 = alloca i64
+  store i64 0, ptr %v_cur_2
+  %v_cur_ptr_3 = alloca i64
+  store i64 0, ptr %v_cur_ptr_3
+  %v_heap_t_4 = alloca i64
+  store i64 0, ptr %v_heap_t_4
+  %v_idx_5 = alloca i64
+  store i64 0, ptr %v_idx_5
   %v_rc_ptr_6 = alloca i64
   store i64 0, ptr %v_rc_ptr_6
-  %ifres_7 = alloca i64
-  store i64 0, ptr %ifres_7
-  %v_heap_t_8 = alloca i64
-  store i64 0, ptr %v_heap_t_8
-  %ifres_9 = alloca i64
-  store i64 0, ptr %ifres_9
+  %v_slot_7 = alloca i64
+  store i64 0, ptr %v_slot_7
   store i64 %arg_0, ptr %v_desc_1
-  %t1 = load i64, ptr %v_desc_1
-  %t2 = add i64 %t1, 96
-  %t3 = call i64 @taut_fn_s_rd(i64 %t2)
-  store i64 %t3, ptr %v_cur_ptr_2
-  %t4 = load i64, ptr %v_cur_ptr_2
-  %t5 = call i64 @taut_fn_s_rd(i64 %t4)
-  store i64 %t5, ptr %v_cur_3
-  %t6 = load i64, ptr %v_cur_ptr_2
-  %t7 = load i64, ptr %v_cur_3
-  %t8 = add i64 %t7, 1
-  %t9 = call i64 @taut_fn_s_wr(i64 %t6, i64 %t8)
-  %t10 = load i64, ptr %v_cur_3
-  %t11 = call i64 @taut_fn_sync_sched_task_slot_main(i64 %t10)
-  store i64 %t11, ptr %v_idx_4
-  %t12 = load i64, ptr %v_desc_1
-  %t13 = add i64 %t12, 40
-  %t14 = call i64 @taut_fn_s_rd(i64 %t13)
-  %t15 = load i64, ptr %v_idx_4
-  %t16 = mul nsw i64 %t15, 64
-  %t17 = add i64 %t14, %t16
-  store i64 %t17, ptr %v_slot_5
-  %t18 = load i64, ptr %v_slot_5
-  %t19 = add i64 %t18, 24
-  store i64 %t19, ptr %v_rc_ptr_6
-  %t20 = load i64, ptr %v_rc_ptr_6
-  %t21 = inttoptr i64 %t20 to ptr
-  %t22 = load atomic i64, ptr %t21 acquire, align 8
-  %t23 = icmp eq i64 %t22, 0
-  %t24 = zext i1 %t23 to i64
-  %t25 = icmp ne i64 %t24, 0
-  br i1 %t25, label %then_1, label %else_2
-then_1:
-  %t26 = load i64, ptr %v_slot_5
-  %t27 = add i64 %t26, 16
-  %t28 = call i64 @taut_fn_s_wr(i64 %t27, i64 0)
-  %t29 = load i64, ptr %v_slot_5
-  %t30 = add i64 %t29, 8
-  %t31 = call i64 @taut_fn_s_wr(i64 %t30, i64 0)
-  %t32 = load i64, ptr %v_slot_5
-  %t33 = add i64 %t32, 32
-  %t34 = call i64 @taut_fn_s_wr(i64 %t33, i64 0)
-  %t35 = load i64, ptr %v_slot_5
-  %t36 = add i64 %t35, 40
-  %t37 = call i64 @taut_fn_s_wr(i64 %t36, i64 0)
-  %t38 = load i64, ptr %v_slot_5
-  %t39 = add i64 %t38, 48
-  %t40 = call i64 @taut_fn_s_wr(i64 %t39, i64 0)
-  %t41 = load i64, ptr %v_rc_ptr_6
-  %t42 = inttoptr i64 %t41 to ptr
-  store atomic i64 2, ptr %t42 release, align 8
-  %t43 = load i64, ptr %v_slot_5
-  ret i64 %t43
-else_2:
-  store i64 0, ptr %ifres_7
-  br label %endif_3
-endif_3:
-  %t44 = load i64, ptr %ifres_7
-  %t45 = call ptr @calloc(i64 1, i64 64)
-  %t46 = ptrtoint ptr %t45 to i64
-  store i64 %t46, ptr %v_heap_t_8
-  %t47 = load i64, ptr %v_heap_t_8
-  %t48 = icmp eq i64 %t47, 0
-  %t49 = zext i1 %t48 to i64
-  %t50 = icmp ne i64 %t49, 0
-  br i1 %t50, label %then_4, label %else_5
-then_4:
+  %mv_0 = load i64, ptr %v_desc_1
+  %mv_2 = add i64 %mv_0, 96
+  %mv_3 = call i64 @taut_fn_s_rd(i64 %mv_2)
+  store i64 %mv_3, ptr %v_cur_ptr_3
+  %mv_4 = load i64, ptr %v_cur_ptr_3
+  %mv_5 = call i64 @taut_fn_s_rd(i64 %mv_4)
+  store i64 %mv_5, ptr %v_cur_2
+  %mv_6 = load i64, ptr %v_cur_ptr_3
+  %mv_7 = load i64, ptr %v_cur_2
+  %mv_9 = add i64 %mv_7, 1
+  %mv_10 = call i64 @taut_fn_s_wr(i64 %mv_6, i64 %mv_9)
+  %mv_11 = load i64, ptr %v_cur_2
+  %mv_12 = call i64 @taut_fn_sync_sched_task_slot_main(i64 %mv_11)
+  store i64 %mv_12, ptr %v_idx_5
+  %mv_13 = load i64, ptr %v_desc_1
+  %mv_15 = add i64 %mv_13, 40
+  %mv_16 = call i64 @taut_fn_s_rd(i64 %mv_15)
+  %mv_17 = load i64, ptr %v_idx_5
+  %mv_19 = mul nsw i64 %mv_17, 64
+  %mv_20 = add i64 %mv_16, %mv_19
+  store i64 %mv_20, ptr %v_slot_7
+  %mv_21 = load i64, ptr %v_slot_7
+  %mv_23 = add i64 %mv_21, 24
+  %mv_24 = add i64 %mv_23, 0
+  store i64 %mv_24, ptr %v_rc_ptr_6
+  %mv_25 = load i64, ptr %v_rc_ptr_6
+  %t1 = inttoptr i64 %mv_25 to ptr
+  %mv_27 = load atomic i64, ptr %t1 acquire, align 8
+  %t2 = icmp eq i64 %mv_27, 0
+  %mv_29 = zext i1 %t2 to i64
+  %t3 = icmp ne i64 %mv_29, 0
+  br i1 %t3, label %bb_1, label %bb_2
+bb_1:
+  %mv_30 = load i64, ptr %v_slot_7
+  %mv_32 = add i64 %mv_30, 16
+  %mv_34 = call i64 @taut_fn_s_wr(i64 %mv_32, i64 0)
+  %mv_35 = load i64, ptr %v_slot_7
+  %mv_37 = add i64 %mv_35, 8
+  %mv_39 = call i64 @taut_fn_s_wr(i64 %mv_37, i64 0)
+  %mv_40 = load i64, ptr %v_slot_7
+  %mv_42 = add i64 %mv_40, 32
+  %mv_44 = call i64 @taut_fn_s_wr(i64 %mv_42, i64 0)
+  %mv_45 = load i64, ptr %v_slot_7
+  %mv_47 = add i64 %mv_45, 40
+  %mv_49 = call i64 @taut_fn_s_wr(i64 %mv_47, i64 0)
+  %mv_50 = load i64, ptr %v_slot_7
+  %mv_52 = add i64 %mv_50, 48
+  %mv_54 = call i64 @taut_fn_s_wr(i64 %mv_52, i64 0)
+  %mv_55 = load i64, ptr %v_rc_ptr_6
+  %t4 = inttoptr i64 %mv_55 to ptr
+  store atomic i64 2, ptr %t4 release, align 8
+  %mv_58 = add i64 0, 0
+  %mv_60 = load i64, ptr %v_slot_7
+  ret i64 %mv_60
+bb_2:
+  br label %bb_3
+bb_3:
+  %t5 = call ptr @calloc(i64 1, i64 64)
+  %t6 = ptrtoint ptr %t5 to i64
+  %mv_67 = add i64 %t6, 0
+  %mv_68 = add i64 %mv_67, 0
+  %mv_69 = add i64 %mv_68, 0
+  store i64 %mv_69, ptr %v_heap_t_4
+  %mv_70 = load i64, ptr %v_heap_t_4
+  %t7 = icmp eq i64 %mv_70, 0
+  %mv_72 = zext i1 %t7 to i64
+  %t8 = icmp ne i64 %mv_72, 0
+  br i1 %t8, label %bb_4, label %bb_5
+bb_4:
   ret i64 0
-else_5:
-  store i64 0, ptr %ifres_9
-  br label %endif_6
-endif_6:
-  %t51 = load i64, ptr %ifres_9
-  %t52 = load i64, ptr %v_heap_t_8
-  %t53 = add i64 %t52, 32
-  %t54 = call i64 @taut_fn_s_wr(i64 %t53, i64 0)
-  %t55 = load i64, ptr %v_heap_t_8
-  %t56 = add i64 %t55, 24
-  %t57 = call i64 @taut_fn_s_wr(i64 %t56, i64 2)
-  %t58 = load i64, ptr %v_heap_t_8
-  ret i64 %t58
+bb_5:
+  br label %bb_6
+bb_6:
+  %mv_76 = load i64, ptr %v_heap_t_4
+  %mv_78 = add i64 %mv_76, 32
+  %mv_80 = call i64 @taut_fn_s_wr(i64 %mv_78, i64 0)
+  %mv_81 = load i64, ptr %v_heap_t_4
+  %mv_83 = add i64 %mv_81, 24
+  %mv_85 = call i64 @taut_fn_s_wr(i64 %mv_83, i64 2)
+  %mv_86 = load i64, ptr %v_heap_t_4
+  ret i64 %mv_86
 }
 
 define internal i64 @taut_fn_mn_task_alloc(i64 %arg_0) nounwind {
 entry:
   %v_desc_1 = alloca i64
   store i64 0, ptr %v_desc_1
-  %v_cur_ptr_2 = alloca i64
-  store i64 0, ptr %v_cur_ptr_2
-  %v_c_3 = alloca i64
-  store i64 0, ptr %v_c_3
-  %v_idx_4 = alloca i64
-  store i64 0, ptr %v_idx_4
-  %v_slot_5 = alloca i64
-  store i64 0, ptr %v_slot_5
+  %v_c_2 = alloca i64
+  store i64 0, ptr %v_c_2
+  %v_cur_ptr_3 = alloca i64
+  store i64 0, ptr %v_cur_ptr_3
+  %v_heap_t_4 = alloca i64
+  store i64 0, ptr %v_heap_t_4
+  %v_idx_5 = alloca i64
+  store i64 0, ptr %v_idx_5
   %v_rc_ptr_6 = alloca i64
   store i64 0, ptr %v_rc_ptr_6
-  %ifres_7 = alloca i64
-  store i64 0, ptr %ifres_7
-  %v_heap_t_8 = alloca i64
-  store i64 0, ptr %v_heap_t_8
-  %ifres_9 = alloca i64
-  store i64 0, ptr %ifres_9
+  %v_slot_7 = alloca i64
+  store i64 0, ptr %v_slot_7
   store i64 %arg_0, ptr %v_desc_1
-  %t1 = load i64, ptr %v_desc_1
-  %t2 = add i64 %t1, 88
-  %t3 = call i64 @taut_fn_s_rd(i64 %t2)
-  store i64 %t3, ptr %v_cur_ptr_2
-  %t4 = load i64, ptr %v_cur_ptr_2
-  %t5 = inttoptr i64 %t4 to ptr
-  %t6 = atomicrmw add ptr %t5, i64 1 monotonic, align 8
-  store i64 %t6, ptr %v_c_3
-  %t7 = load i64, ptr %v_c_3
-  %t8 = call i64 @taut_fn_sync_sched_task_slot_worker(i64 %t7)
-  store i64 %t8, ptr %v_idx_4
-  %t9 = load i64, ptr %v_desc_1
-  %t10 = add i64 %t9, 40
-  %t11 = call i64 @taut_fn_s_rd(i64 %t10)
-  %t12 = load i64, ptr %v_idx_4
-  %t13 = mul nsw i64 %t12, 64
-  %t14 = add i64 %t11, %t13
-  store i64 %t14, ptr %v_slot_5
-  %t15 = load i64, ptr %v_slot_5
-  %t16 = add i64 %t15, 24
-  store i64 %t16, ptr %v_rc_ptr_6
-  %t17 = load i64, ptr %v_rc_ptr_6
-  %t18 = inttoptr i64 %t17 to ptr
-  %t19 = cmpxchg ptr %t18, i64 0, i64 2 acq_rel monotonic, align 8
-  %t20 = extractvalue { i64, i1 } %t19, 0
-  %t21 = icmp eq i64 %t20, 0
-  %t22 = zext i1 %t21 to i64
-  %t23 = icmp ne i64 %t22, 0
-  br i1 %t23, label %then_1, label %else_2
-then_1:
-  %t24 = load i64, ptr %v_slot_5
-  %t25 = add i64 %t24, 16
-  %t26 = call i64 @taut_fn_s_wr(i64 %t25, i64 0)
-  %t27 = load i64, ptr %v_slot_5
-  %t28 = add i64 %t27, 8
-  %t29 = call i64 @taut_fn_s_wr(i64 %t28, i64 0)
-  %t30 = load i64, ptr %v_slot_5
-  %t31 = add i64 %t30, 32
-  %t32 = call i64 @taut_fn_s_wr(i64 %t31, i64 0)
-  %t33 = load i64, ptr %v_slot_5
-  %t34 = add i64 %t33, 40
-  %t35 = call i64 @taut_fn_s_wr(i64 %t34, i64 0)
-  %t36 = load i64, ptr %v_slot_5
-  %t37 = add i64 %t36, 48
-  %t38 = call i64 @taut_fn_s_wr(i64 %t37, i64 0)
-  %t39 = load i64, ptr %v_slot_5
-  ret i64 %t39
-else_2:
-  store i64 0, ptr %ifres_7
-  br label %endif_3
-endif_3:
-  %t40 = load i64, ptr %ifres_7
-  %t41 = call ptr @calloc(i64 1, i64 64)
-  %t42 = ptrtoint ptr %t41 to i64
-  store i64 %t42, ptr %v_heap_t_8
-  %t43 = load i64, ptr %v_heap_t_8
-  %t44 = icmp eq i64 %t43, 0
-  %t45 = zext i1 %t44 to i64
-  %t46 = icmp ne i64 %t45, 0
-  br i1 %t46, label %then_4, label %else_5
-then_4:
+  %mv_0 = load i64, ptr %v_desc_1
+  %mv_2 = add i64 %mv_0, 88
+  %mv_3 = call i64 @taut_fn_s_rd(i64 %mv_2)
+  %mv_4 = add i64 %mv_3, 0
+  store i64 %mv_4, ptr %v_cur_ptr_3
+  %mv_5 = load i64, ptr %v_cur_ptr_3
+  %t1 = inttoptr i64 %mv_5 to ptr
+  %mv_8 = atomicrmw add ptr %t1, i64 1 monotonic, align 8
+  store i64 %mv_8, ptr %v_c_2
+  %mv_9 = load i64, ptr %v_c_2
+  %mv_10 = call i64 @taut_fn_sync_sched_task_slot_worker(i64 %mv_9)
+  store i64 %mv_10, ptr %v_idx_5
+  %mv_11 = load i64, ptr %v_desc_1
+  %mv_13 = add i64 %mv_11, 40
+  %mv_14 = call i64 @taut_fn_s_rd(i64 %mv_13)
+  %mv_15 = load i64, ptr %v_idx_5
+  %mv_17 = mul nsw i64 %mv_15, 64
+  %mv_18 = add i64 %mv_14, %mv_17
+  store i64 %mv_18, ptr %v_slot_7
+  %mv_19 = load i64, ptr %v_slot_7
+  %mv_21 = add i64 %mv_19, 24
+  %mv_22 = add i64 %mv_21, 0
+  store i64 %mv_22, ptr %v_rc_ptr_6
+  %mv_23 = load i64, ptr %v_rc_ptr_6
+  %t2 = inttoptr i64 %mv_23 to ptr
+  %t3 = cmpxchg ptr %t2, i64 0, i64 2 acq_rel monotonic, align 8
+  %mv_28 = extractvalue { i64, i1 } %t3, 0
+  %t4 = icmp eq i64 %mv_28, 0
+  %mv_30 = zext i1 %t4 to i64
+  %t5 = icmp ne i64 %mv_30, 0
+  br i1 %t5, label %bb_1, label %bb_2
+bb_1:
+  %mv_31 = load i64, ptr %v_slot_7
+  %mv_33 = add i64 %mv_31, 16
+  %mv_35 = call i64 @taut_fn_s_wr(i64 %mv_33, i64 0)
+  %mv_36 = load i64, ptr %v_slot_7
+  %mv_38 = add i64 %mv_36, 8
+  %mv_40 = call i64 @taut_fn_s_wr(i64 %mv_38, i64 0)
+  %mv_41 = load i64, ptr %v_slot_7
+  %mv_43 = add i64 %mv_41, 32
+  %mv_45 = call i64 @taut_fn_s_wr(i64 %mv_43, i64 0)
+  %mv_46 = load i64, ptr %v_slot_7
+  %mv_48 = add i64 %mv_46, 40
+  %mv_50 = call i64 @taut_fn_s_wr(i64 %mv_48, i64 0)
+  %mv_51 = load i64, ptr %v_slot_7
+  %mv_53 = add i64 %mv_51, 48
+  %mv_55 = call i64 @taut_fn_s_wr(i64 %mv_53, i64 0)
+  %mv_56 = load i64, ptr %v_slot_7
+  ret i64 %mv_56
+bb_2:
+  br label %bb_3
+bb_3:
+  %t6 = call ptr @calloc(i64 1, i64 64)
+  %t7 = ptrtoint ptr %t6 to i64
+  %mv_63 = add i64 %t7, 0
+  %mv_64 = add i64 %mv_63, 0
+  %mv_65 = add i64 %mv_64, 0
+  store i64 %mv_65, ptr %v_heap_t_4
+  %mv_66 = load i64, ptr %v_heap_t_4
+  %t8 = icmp eq i64 %mv_66, 0
+  %mv_68 = zext i1 %t8 to i64
+  %t9 = icmp ne i64 %mv_68, 0
+  br i1 %t9, label %bb_4, label %bb_5
+bb_4:
   ret i64 0
-else_5:
-  store i64 0, ptr %ifres_9
-  br label %endif_6
-endif_6:
-  %t47 = load i64, ptr %ifres_9
-  %t48 = load i64, ptr %v_heap_t_8
-  %t49 = add i64 %t48, 32
-  %t50 = call i64 @taut_fn_s_wr(i64 %t49, i64 0)
-  %t51 = load i64, ptr %v_heap_t_8
-  %t52 = add i64 %t51, 24
-  %t53 = call i64 @taut_fn_s_wr(i64 %t52, i64 2)
-  %t54 = load i64, ptr %v_heap_t_8
-  ret i64 %t54
+bb_5:
+  br label %bb_6
+bb_6:
+  %mv_72 = load i64, ptr %v_heap_t_4
+  %mv_74 = add i64 %mv_72, 32
+  %mv_76 = call i64 @taut_fn_s_wr(i64 %mv_74, i64 0)
+  %mv_77 = load i64, ptr %v_heap_t_4
+  %mv_79 = add i64 %mv_77, 24
+  %mv_81 = call i64 @taut_fn_s_wr(i64 %mv_79, i64 2)
+  %mv_82 = load i64, ptr %v_heap_t_4
+  ret i64 %mv_82
 }
 
-define internal i64 @taut_fn_rt_sched_task_release_abi(i64 %arg_0) nounwind {
+define i64 @taut_fn_rt_sched_task_release_abi(i64 %arg_0) nounwind {
 entry:
   %v_t_1 = alloca i64
   store i64 0, ptr %v_t_1
-  %ifres_2 = alloca i64
-  store i64 0, ptr %ifres_2
-  %v_desc_3 = alloca i64
-  store i64 0, ptr %v_desc_3
-  %v_pool_base_4 = alloca i64
-  store i64 0, ptr %v_pool_base_4
-  %v_pool_end_5 = alloca i64
-  store i64 0, ptr %v_pool_end_5
-  %v_rc_ptr_6 = alloca i64
-  store i64 0, ptr %v_rc_ptr_6
-  %ifres_7 = alloca i64
-  store i64 0, ptr %ifres_7
-  %or_8 = alloca i64
-  store i64 0, ptr %or_8
-  %ifres_9 = alloca i64
-  store i64 0, ptr %ifres_9
-  %ifres_10 = alloca i64
-  store i64 0, ptr %ifres_10
-  %or_11 = alloca i64
-  store i64 0, ptr %or_11
-  %ifres_12 = alloca i64
-  store i64 0, ptr %ifres_12
+  %v_desc_2 = alloca i64
+  store i64 0, ptr %v_desc_2
+  %v_pool_base_3 = alloca i64
+  store i64 0, ptr %v_pool_base_3
+  %v_pool_end_4 = alloca i64
+  store i64 0, ptr %v_pool_end_4
+  %v_rc_ptr_5 = alloca i64
+  store i64 0, ptr %v_rc_ptr_5
   store i64 %arg_0, ptr %v_t_1
-  %t1 = load i64, ptr %v_t_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
+  %mv_0 = load i64, ptr %v_t_1
+  %t1 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_2, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-endif_3:
-  %t5 = load i64, ptr %ifres_2
-  %t6 = call i64 @taut_sched_desc_abi()
-  store i64 %t6, ptr %v_desc_3
-  %t7 = load i64, ptr %v_desc_3
-  %t8 = add i64 %t7, 40
-  %t9 = call i64 @taut_fn_s_rd(i64 %t8)
-  store i64 %t9, ptr %v_pool_base_4
-  %t10 = load i64, ptr %v_desc_3
-  %t11 = add i64 %t10, 48
-  %t12 = call i64 @taut_fn_s_rd(i64 %t11)
-  store i64 %t12, ptr %v_pool_end_5
-  %t13 = load i64, ptr %v_t_1
-  %t14 = add i64 %t13, 24
-  store i64 %t14, ptr %v_rc_ptr_6
-  %t15 = load i64, ptr %v_rc_ptr_6
-  %t16 = inttoptr i64 %t15 to ptr
-  %t17 = load atomic i64, ptr %t16 acquire, align 8
-  %t18 = icmp eq i64 %t17, 1
-  %t19 = zext i1 %t18 to i64
-  %t20 = icmp ne i64 %t19, 0
-  br i1 %t20, label %then_4, label %else_5
-then_4:
-  %t21 = load i64, ptr %v_rc_ptr_6
-  %t22 = inttoptr i64 %t21 to ptr
-  store atomic i64 0, ptr %t22 release, align 8
-  %t23 = load i64, ptr %v_t_1
-  %t24 = load i64, ptr %v_pool_base_4
-  %t25 = icmp slt i64 %t23, %t24
-  %t26 = zext i1 %t25 to i64
-  store i64 1, ptr %or_8
-  %t27 = icmp ne i64 %t26, 0
-  br i1 %t27, label %or_end_8, label %or_rhs_7
-or_rhs_7:
-  %t28 = load i64, ptr %v_t_1
-  %t29 = load i64, ptr %v_pool_end_5
-  %t30 = icmp sge i64 %t28, %t29
-  %t31 = zext i1 %t30 to i64
-  %t32 = icmp ne i64 %t31, 0
-  %t33 = zext i1 %t32 to i64
-  store i64 %t33, ptr %or_8
-  br label %or_end_8
-or_end_8:
-  %t34 = load i64, ptr %or_8
-  %t35 = icmp ne i64 %t34, 0
-  br i1 %t35, label %then_9, label %else_10
-then_9:
-  %t36 = load i64, ptr %v_t_1
-  %t37 = inttoptr i64 %t36 to ptr
-  call void @free(ptr %t37)
-  store i64 0, ptr %ifres_9
-  br label %endif_11
-else_10:
-  store i64 0, ptr %ifres_9
-  br label %endif_11
-endif_11:
-  %t38 = load i64, ptr %ifres_9
+bb_2:
+  br label %bb_3
+bb_3:
+  %t3 = call i64 @taut_sched_desc_abi()
+  %mv_5 = add i64 %t3, 0
+  store i64 %mv_5, ptr %v_desc_2
+  %mv_6 = load i64, ptr %v_desc_2
+  %mv_8 = add i64 %mv_6, 40
+  %mv_9 = call i64 @taut_fn_s_rd(i64 %mv_8)
+  store i64 %mv_9, ptr %v_pool_base_3
+  %mv_10 = load i64, ptr %v_desc_2
+  %mv_12 = add i64 %mv_10, 48
+  %mv_13 = call i64 @taut_fn_s_rd(i64 %mv_12)
+  store i64 %mv_13, ptr %v_pool_end_4
+  %mv_14 = load i64, ptr %v_t_1
+  %mv_16 = add i64 %mv_14, 24
+  %mv_17 = add i64 %mv_16, 0
+  store i64 %mv_17, ptr %v_rc_ptr_5
+  %mv_18 = load i64, ptr %v_rc_ptr_5
+  %t4 = inttoptr i64 %mv_18 to ptr
+  %mv_20 = load atomic i64, ptr %t4 acquire, align 8
+  %t5 = icmp eq i64 %mv_20, 1
+  %mv_22 = zext i1 %t5 to i64
+  %t6 = icmp ne i64 %mv_22, 0
+  br i1 %t6, label %bb_4, label %bb_5
+bb_4:
+  %mv_23 = load i64, ptr %v_rc_ptr_5
+  %t7 = inttoptr i64 %mv_23 to ptr
+  store atomic i64 0, ptr %t7 release, align 8
+  %mv_26 = add i64 0, 0
+  %mv_28 = load i64, ptr %v_t_1
+  %mv_29 = load i64, ptr %v_pool_base_3
+  %t8 = icmp slt i64 %mv_28, %mv_29
+  %mv_30 = zext i1 %t8 to i64
+  %t9 = icmp ne i64 %mv_30, 0
+  br i1 %t9, label %bb_8, label %bb_7
+bb_5:
+  br label %bb_6
+bb_8:
+  %mv_31 = phi i64 [ 1, %bb_4 ], [ %mv_35, %bb_7 ]
+  %t10 = icmp ne i64 %mv_31, 0
+  br i1 %t10, label %bb_9, label %bb_10
+bb_7:
+  %mv_33 = load i64, ptr %v_t_1
+  %mv_34 = load i64, ptr %v_pool_end_4
+  %t11 = icmp sge i64 %mv_33, %mv_34
+  %mv_35 = zext i1 %t11 to i64
+  br label %bb_8
+bb_6:
+  %mv_43 = load i64, ptr %v_rc_ptr_5
+  %t12 = inttoptr i64 %mv_43 to ptr
+  %mv_46 = atomicrmw sub ptr %t12, i64 1 acq_rel, align 8
+  %t13 = icmp eq i64 %mv_46, 1
+  %mv_48 = zext i1 %t13 to i64
+  %t14 = icmp ne i64 %mv_48, 0
+  br i1 %t14, label %bb_12, label %bb_13
+bb_9:
+  %mv_36 = load i64, ptr %v_t_1
+  %mv_37 = add i64 %mv_36, 0
+  %t15 = inttoptr i64 %mv_37 to ptr
+  call void @free(ptr %t15)
+  %mv_38 = add i64 0, 0
+  br label %bb_11
+bb_10:
+  br label %bb_11
+bb_12:
+  %mv_49 = load i64, ptr %v_t_1
+  %mv_50 = load i64, ptr %v_pool_base_3
+  %t16 = icmp slt i64 %mv_49, %mv_50
+  %mv_51 = zext i1 %t16 to i64
+  %t17 = icmp ne i64 %mv_51, 0
+  br i1 %t17, label %bb_16, label %bb_15
+bb_13:
+  br label %bb_14
+bb_11:
   ret i64 0
-else_5:
-  store i64 0, ptr %ifres_7
-  br label %endif_6
-endif_6:
-  %t39 = load i64, ptr %ifres_7
-  %t40 = load i64, ptr %v_rc_ptr_6
-  %t41 = inttoptr i64 %t40 to ptr
-  %t42 = atomicrmw sub ptr %t41, i64 1 acq_rel, align 8
-  %t43 = icmp eq i64 %t42, 1
-  %t44 = zext i1 %t43 to i64
-  %t45 = icmp ne i64 %t44, 0
-  br i1 %t45, label %then_12, label %else_13
-then_12:
-  %t46 = load i64, ptr %v_t_1
-  %t47 = load i64, ptr %v_pool_base_4
-  %t48 = icmp slt i64 %t46, %t47
-  %t49 = zext i1 %t48 to i64
-  store i64 1, ptr %or_11
-  %t50 = icmp ne i64 %t49, 0
-  br i1 %t50, label %or_end_16, label %or_rhs_15
-or_rhs_15:
-  %t51 = load i64, ptr %v_t_1
-  %t52 = load i64, ptr %v_pool_end_5
-  %t53 = icmp sge i64 %t51, %t52
-  %t54 = zext i1 %t53 to i64
-  %t55 = icmp ne i64 %t54, 0
-  %t56 = zext i1 %t55 to i64
-  store i64 %t56, ptr %or_11
-  br label %or_end_16
-or_end_16:
-  %t57 = load i64, ptr %or_11
-  %t58 = icmp ne i64 %t57, 0
-  br i1 %t58, label %then_17, label %else_18
-then_17:
-  %t59 = load i64, ptr %v_t_1
-  %t60 = inttoptr i64 %t59 to ptr
-  call void @free(ptr %t60)
-  store i64 0, ptr %ifres_12
-  br label %endif_19
-else_18:
-  store i64 0, ptr %ifres_12
-  br label %endif_19
-endif_19:
-  %t61 = load i64, ptr %ifres_12
-  store i64 0, ptr %ifres_10
-  br label %endif_14
-else_13:
-  store i64 0, ptr %ifres_10
-  br label %endif_14
-endif_14:
-  %t62 = load i64, ptr %ifres_10
+bb_16:
+  %mv_52 = phi i64 [ 1, %bb_12 ], [ %mv_56, %bb_15 ]
+  %t18 = icmp ne i64 %mv_52, 0
+  br i1 %t18, label %bb_17, label %bb_18
+bb_15:
+  %mv_54 = load i64, ptr %v_t_1
+  %mv_55 = load i64, ptr %v_pool_end_4
+  %t19 = icmp sge i64 %mv_54, %mv_55
+  %mv_56 = zext i1 %t19 to i64
+  br label %bb_16
+bb_14:
   ret i64 0
+bb_17:
+  %mv_57 = load i64, ptr %v_t_1
+  %mv_58 = add i64 %mv_57, 0
+  %t20 = inttoptr i64 %mv_58 to ptr
+  call void @free(ptr %t20)
+  %mv_59 = add i64 0, 0
+  br label %bb_19
+bb_18:
+  br label %bb_19
+bb_19:
+  br label %bb_14
 }
 
 define void @taut_sched_task_release_abi(i64 %c_arg_0) nounwind {
@@ -5930,7 +5353,7 @@ entry:
   ret void
 }
 
-define internal i64 @taut_fn_rt_sched_deque_push_owner_abi(i64 %arg_0, i64 %arg_1) nounwind {
+define i64 @taut_fn_rt_sched_deque_push_owner_abi(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_w_1 = alloca i64
   store i64 0, ptr %v_w_1
@@ -5940,79 +5363,76 @@ entry:
   store i64 0, ptr %v_b_3
   %v_ch_4 = alloca i64
   store i64 0, ptr %v_ch_4
-  %ifres_5 = alloca i64
-  store i64 0, ptr %ifres_5
-  %ifres_6 = alloca i64
-  store i64 0, ptr %ifres_6
-  %v_slot_7 = alloca i64
-  store i64 0, ptr %v_slot_7
+  %v_slot_5 = alloca i64
+  store i64 0, ptr %v_slot_5
   store i64 %arg_0, ptr %v_w_1
   store i64 %arg_1, ptr %v_t_2
-  %t1 = load i64, ptr %v_w_1
-  %t2 = add i64 %t1, 64
-  %t3 = inttoptr i64 %t2 to ptr
-  %t4 = load atomic i64, ptr %t3 monotonic, align 8
-  store i64 %t4, ptr %v_b_3
-  %t5 = load i64, ptr %v_w_1
-  %t6 = add i64 %t5, 72
-  %t7 = call i64 @taut_fn_s_rd(i64 %t6)
-  store i64 %t7, ptr %v_ch_4
-  %t8 = load i64, ptr %v_b_3
-  %t9 = load i64, ptr %v_ch_4
-  %t10 = call i64 @taut_fn_sync_sched_deque_has_room(i64 %t8, i64 %t9)
-  %t12 = icmp eq i64 %t10, 0
-  %t11 = zext i1 %t12 to i64
-  %t13 = icmp ne i64 %t11, 0
-  br i1 %t13, label %then_1, label %else_2
-then_1:
-  %t14 = load i64, ptr %v_w_1
-  %t15 = add nsw i64 %t14, 0
-  %t16 = inttoptr i64 %t15 to ptr
-  %t17 = load atomic i64, ptr %t16 acquire, align 8
-  store i64 %t17, ptr %v_ch_4
-  %t18 = load i64, ptr %v_w_1
-  %t19 = add i64 %t18, 72
-  %t20 = load i64, ptr %v_ch_4
-  %t21 = call i64 @taut_fn_s_wr(i64 %t19, i64 %t20)
-  %t22 = load i64, ptr %v_b_3
-  %t23 = load i64, ptr %v_ch_4
-  %t24 = call i64 @taut_fn_sync_sched_deque_has_room(i64 %t22, i64 %t23)
-  %t26 = icmp eq i64 %t24, 0
-  %t25 = zext i1 %t26 to i64
-  %t27 = icmp ne i64 %t25, 0
-  br i1 %t27, label %then_4, label %else_5
-then_4:
+  %mv_0 = load i64, ptr %v_w_1
+  %mv_2 = add i64 %mv_0, 64
+  %mv_3 = add i64 %mv_2, 0
+  %t1 = inttoptr i64 %mv_3 to ptr
+  %mv_5 = load atomic i64, ptr %t1 monotonic, align 8
+  store i64 %mv_5, ptr %v_b_3
+  %mv_6 = load i64, ptr %v_w_1
+  %mv_8 = add i64 %mv_6, 72
+  %mv_9 = call i64 @taut_fn_s_rd(i64 %mv_8)
+  store i64 %mv_9, ptr %v_ch_4
+  %mv_10 = load i64, ptr %v_b_3
+  %mv_11 = load i64, ptr %v_ch_4
+  %mv_12 = call i64 @taut_fn_sync_sched_deque_has_room(i64 %mv_10, i64 %mv_11)
+  %t2 = icmp eq i64 %mv_12, 0
+  %mv_13 = zext i1 %t2 to i64
+  %t3 = icmp ne i64 %mv_13, 0
+  br i1 %t3, label %bb_1, label %bb_2
+bb_1:
+  %mv_14 = load i64, ptr %v_w_1
+  %mv_16 = add nsw i64 %mv_14, 0
+  %mv_17 = add i64 %mv_16, 0
+  %t4 = inttoptr i64 %mv_17 to ptr
+  %mv_19 = load atomic i64, ptr %t4 acquire, align 8
+  store i64 %mv_19, ptr %v_ch_4
+  %mv_20 = load i64, ptr %v_w_1
+  %mv_22 = add i64 %mv_20, 72
+  %mv_23 = load i64, ptr %v_ch_4
+  %mv_24 = call i64 @taut_fn_s_wr(i64 %mv_22, i64 %mv_23)
+  %mv_25 = load i64, ptr %v_b_3
+  %mv_26 = load i64, ptr %v_ch_4
+  %mv_27 = call i64 @taut_fn_sync_sched_deque_has_room(i64 %mv_25, i64 %mv_26)
+  %t5 = icmp eq i64 %mv_27, 0
+  %mv_28 = zext i1 %t5 to i64
+  %t6 = icmp ne i64 %mv_28, 0
+  br i1 %t6, label %bb_4, label %bb_5
+bb_2:
+  br label %bb_3
+bb_4:
   ret i64 0
-else_5:
-  store i64 0, ptr %ifres_6
-  br label %endif_6
-endif_6:
-  %t28 = load i64, ptr %ifres_6
-  store i64 0, ptr %ifres_5
-  br label %endif_3
-else_2:
-  store i64 0, ptr %ifres_5
-  br label %endif_3
-endif_3:
-  %t29 = load i64, ptr %ifres_5
-  %t30 = load i64, ptr %v_b_3
-  %t31 = call i64 @taut_fn_sync_sched_ring_slot(i64 %t30)
-  store i64 %t31, ptr %v_slot_7
-  %t32 = load i64, ptr %v_w_1
-  %t33 = add i64 %t32, 472
-  %t34 = load i64, ptr %v_slot_7
-  %t35 = mul nsw i64 %t34, 8
-  %t36 = add i64 %t33, %t35
-  %t37 = load i64, ptr %v_t_2
-  %t38 = inttoptr i64 %t36 to ptr
-  store atomic i64 %t37, ptr %t38 monotonic, align 8
-  %t39 = load i64, ptr %v_w_1
-  %t40 = add i64 %t39, 64
-  %t41 = load i64, ptr %v_b_3
-  %t42 = add i64 %t41, 1
-  %t43 = inttoptr i64 %t40 to ptr
-  store atomic i64 %t42, ptr %t43 release, align 8
+bb_5:
+  br label %bb_6
+bb_3:
+  %mv_34 = load i64, ptr %v_b_3
+  %mv_35 = call i64 @taut_fn_sync_sched_ring_slot(i64 %mv_34)
+  store i64 %mv_35, ptr %v_slot_5
+  %mv_36 = load i64, ptr %v_w_1
+  %mv_38 = add i64 %mv_36, 472
+  %mv_39 = load i64, ptr %v_slot_5
+  %mv_41 = mul nsw i64 %mv_39, 8
+  %mv_42 = add i64 %mv_38, %mv_41
+  %mv_43 = add i64 %mv_42, 0
+  %mv_44 = load i64, ptr %v_t_2
+  %t7 = inttoptr i64 %mv_43 to ptr
+  store atomic i64 %mv_44, ptr %t7 monotonic, align 8
+  %mv_46 = add i64 0, 0
+  %mv_47 = load i64, ptr %v_w_1
+  %mv_49 = add i64 %mv_47, 64
+  %mv_50 = add i64 %mv_49, 0
+  %mv_51 = load i64, ptr %v_b_3
+  %mv_53 = add i64 %mv_51, 1
+  %t8 = inttoptr i64 %mv_50 to ptr
+  store atomic i64 %mv_53, ptr %t8 release, align 8
+  %mv_55 = add i64 0, 0
   ret i64 1
+bb_6:
+  br label %bb_3
 }
 
 define i64 @taut_sched_deque_push_owner_abi(i64 %c_arg_0, i64 %c_arg_1) nounwind {
@@ -6033,353 +5453,304 @@ entry:
   store i64 0, ptr %v_dst_4
   %v_is_steal_5 = alloca i64
   store i64 0, ptr %v_is_steal_5
-  %v_buf_base_6 = alloca i64
-  store i64 0, ptr %v_buf_base_6
-  %v_top_7 = alloca i64
-  store i64 0, ptr %v_top_7
-  %v_bot_8 = alloca i64
-  store i64 0, ptr %v_bot_8
-  %v_avail_9 = alloca i64
-  store i64 0, ptr %v_avail_9
-  %ifres_10 = alloca i64
-  store i64 0, ptr %ifres_10
-  %v_take_11 = alloca i64
-  store i64 0, ptr %v_take_11
-  %and_12 = alloca i64
-  store i64 0, ptr %and_12
-  %ifres_13 = alloca i64
-  store i64 0, ptr %ifres_13
-  %v_pc_14 = alloca i64
-  store i64 0, ptr %v_pc_14
-  %ifres_15 = alloca i64
-  store i64 0, ptr %ifres_15
-  %v_clamped_avail_16 = alloca i64
-  store i64 0, ptr %v_clamped_avail_16
-  %ifres_17 = alloca i64
-  store i64 0, ptr %ifres_17
-  %ifres_18 = alloca i64
-  store i64 0, ptr %ifres_18
-  %v_clamped_pc_19 = alloca i64
-  store i64 0, ptr %v_clamped_pc_19
-  %v_i_20 = alloca i64
-  store i64 0, ptr %v_i_20
-  %v_slot_21 = alloca i64
-  store i64 0, ptr %v_slot_21
-  %v_item_22 = alloca i64
-  store i64 0, ptr %v_item_22
-  %ifres_23 = alloca i64
-  store i64 0, ptr %ifres_23
-  %and_24 = alloca i64
-  store i64 0, ptr %and_24
-  %ifres_25 = alloca i64
-  store i64 0, ptr %ifres_25
-  %v_pc_26 = alloca i64
-  store i64 0, ptr %v_pc_26
-  %v_j_27 = alloca i64
-  store i64 0, ptr %v_j_27
-  %ifres_28 = alloca i64
-  store i64 0, ptr %ifres_28
-  %ifres_29 = alloca i64
-  store i64 0, ptr %ifres_29
-  %v_ext_q_30 = alloca i64
-  store i64 0, ptr %v_ext_q_30
-  %ifres_31 = alloca i64
-  store i64 0, ptr %ifres_31
+  %v_avail_6 = alloca i64
+  store i64 0, ptr %v_avail_6
+  %v_bot_7 = alloca i64
+  store i64 0, ptr %v_bot_7
+  %v_buf_base_8 = alloca i64
+  store i64 0, ptr %v_buf_base_8
+  %v_clamped_avail_9 = alloca i64
+  store i64 0, ptr %v_clamped_avail_9
+  %v_clamped_pc_10 = alloca i64
+  store i64 0, ptr %v_clamped_pc_10
+  %v_ext_q_11 = alloca i64
+  store i64 0, ptr %v_ext_q_11
+  %v_i_12 = alloca i64
+  store i64 0, ptr %v_i_12
+  %v_item_13 = alloca i64
+  store i64 0, ptr %v_item_13
+  %v_j_14 = alloca i64
+  store i64 0, ptr %v_j_14
+  %v_pc_15 = alloca i64
+  store i64 0, ptr %v_pc_15
+  %v_pc_0_16 = alloca i64
+  store i64 0, ptr %v_pc_0_16
+  %v_slot_17 = alloca i64
+  store i64 0, ptr %v_slot_17
+  %v_take_18 = alloca i64
+  store i64 0, ptr %v_take_18
+  %v_top_19 = alloca i64
+  store i64 0, ptr %v_top_19
   store i64 %arg_0, ptr %v_buf_ptr_1
   store i64 %arg_1, ptr %v_desc_2
   store i64 %arg_2, ptr %v_src_3
   store i64 %arg_3, ptr %v_dst_4
   store i64 %arg_4, ptr %v_is_steal_5
-  %t1 = load i64, ptr %v_buf_ptr_1
-  store i64 %t1, ptr %v_buf_base_6
-  br label %whdr_1
-whdr_1:
-  %t2 = icmp ne i64 1, 0
-  br i1 %t2, label %wbody_2, label %wexit_3
-wbody_2:
-  %t3 = load i64, ptr %v_src_3
-  %t4 = add nsw i64 %t3, 0
-  %t5 = inttoptr i64 %t4 to ptr
-  %t6 = load atomic i64, ptr %t5 acquire, align 8
-  store i64 %t6, ptr %v_top_7
-  %t7 = load i64, ptr %v_src_3
-  %t8 = add i64 %t7, 64
-  %t9 = inttoptr i64 %t8 to ptr
-  %t10 = load atomic i64, ptr %t9 acquire, align 8
-  store i64 %t10, ptr %v_bot_8
-  %t11 = load i64, ptr %v_bot_8
-  %t12 = load i64, ptr %v_top_7
-  %t13 = sub i64 %t11, %t12
-  store i64 %t13, ptr %v_avail_9
-  %t14 = load i64, ptr %v_avail_9
-  %t15 = icmp sle i64 %t14, 0
-  %t16 = zext i1 %t15 to i64
-  %t17 = icmp ne i64 %t16, 0
-  br i1 %t17, label %then_4, label %else_5
-then_4:
+  %mv_0 = load i64, ptr %v_buf_ptr_1
+  %mv_1 = add i64 %mv_0, 0
+  store i64 %mv_1, ptr %v_buf_base_8
+  br label %bb_1
+bb_1:
+  %t1 = icmp ne i64 1, 0
+  br i1 %t1, label %bb_2, label %bb_3
+bb_2:
+  %mv_3 = load i64, ptr %v_src_3
+  %mv_5 = add nsw i64 %mv_3, 0
+  %mv_6 = add i64 %mv_5, 0
+  %t2 = inttoptr i64 %mv_6 to ptr
+  %mv_8 = load atomic i64, ptr %t2 acquire, align 8
+  store i64 %mv_8, ptr %v_top_19
+  %mv_9 = load i64, ptr %v_src_3
+  %mv_11 = add i64 %mv_9, 64
+  %mv_12 = add i64 %mv_11, 0
+  %t3 = inttoptr i64 %mv_12 to ptr
+  %mv_14 = load atomic i64, ptr %t3 acquire, align 8
+  store i64 %mv_14, ptr %v_bot_7
+  %mv_15 = load i64, ptr %v_bot_7
+  %mv_16 = load i64, ptr %v_top_19
+  %mv_17 = sub i64 %mv_15, %mv_16
+  store i64 %mv_17, ptr %v_avail_6
+  %mv_18 = load i64, ptr %v_avail_6
+  %t4 = icmp sle i64 %mv_18, 0
+  %mv_20 = zext i1 %t4 to i64
+  %t5 = icmp ne i64 %mv_20, 0
+  br i1 %t5, label %bb_4, label %bb_5
+bb_3:
   ret i64 0
-else_5:
-  store i64 0, ptr %ifres_10
-  br label %endif_6
-endif_6:
-  %t18 = load i64, ptr %ifres_10
-  store i64 1, ptr %v_take_11
-  %t19 = load i64, ptr %v_dst_4
-  %t20 = icmp ne i64 %t19, 0
-  %t21 = zext i1 %t20 to i64
-  store i64 0, ptr %and_12
-  %t22 = icmp ne i64 %t21, 0
-  br i1 %t22, label %and_rhs_7, label %and_end_8
-and_rhs_7:
-  %t23 = load i64, ptr %v_avail_9
-  %t24 = icmp sgt i64 %t23, 1
-  %t25 = zext i1 %t24 to i64
-  %t26 = icmp ne i64 %t25, 0
-  %t27 = zext i1 %t26 to i64
-  store i64 %t27, ptr %and_12
-  br label %and_end_8
-and_end_8:
-  %t28 = load i64, ptr %and_12
-  %t29 = icmp ne i64 %t28, 0
-  br i1 %t29, label %then_9, label %else_10
-then_9:
-  %t30 = load i64, ptr %v_dst_4
-  %t31 = add i64 %t30, 192
-  %t32 = call i64 @taut_fn_s_rd(i64 %t31)
-  store i64 %t32, ptr %v_pc_14
-  %t33 = load i64, ptr %v_avail_9
-  %t34 = icmp sgt i64 %t33, 65536
-  %t35 = zext i1 %t34 to i64
-  %t36 = icmp ne i64 %t35, 0
-  br i1 %t36, label %then_12, label %else_13
-then_12:
-  store i64 65536, ptr %ifres_15
-  br label %endif_14
-else_13:
-  %t37 = load i64, ptr %v_avail_9
-  store i64 %t37, ptr %ifres_15
-  br label %endif_14
-endif_14:
-  %t38 = load i64, ptr %ifres_15
-  store i64 %t38, ptr %v_clamped_avail_16
-  %t39 = load i64, ptr %v_pc_14
-  %t40 = icmp slt i64 %t39, 0
-  %t41 = zext i1 %t40 to i64
-  %t42 = icmp ne i64 %t41, 0
-  br i1 %t42, label %then_15, label %else_16
-then_15:
-  store i64 0, ptr %ifres_17
-  br label %endif_17
-else_16:
-  %t43 = load i64, ptr %v_pc_14
-  %t44 = icmp sgt i64 %t43, 32
-  %t45 = zext i1 %t44 to i64
-  %t46 = icmp ne i64 %t45, 0
-  br i1 %t46, label %then_18, label %else_19
-then_18:
-  store i64 32, ptr %ifres_18
-  br label %endif_20
-else_19:
-  %t47 = load i64, ptr %v_pc_14
-  store i64 %t47, ptr %ifres_18
-  br label %endif_20
-endif_20:
-  %t48 = load i64, ptr %ifres_18
-  store i64 %t48, ptr %ifres_17
-  br label %endif_17
-endif_17:
-  %t49 = load i64, ptr %ifres_17
-  store i64 %t49, ptr %v_clamped_pc_19
-  %t50 = load i64, ptr %v_clamped_avail_16
-  %t51 = load i64, ptr %v_is_steal_5
-  %t52 = load i64, ptr %v_clamped_pc_19
-  %t53 = call i64 @taut_fn_sync_sched_batch_take(i64 %t50, i64 %t51, i64 32, i64 %t52)
-  store i64 %t53, ptr %v_take_11
-  store i64 0, ptr %ifres_13
-  br label %endif_11
-else_10:
-  store i64 0, ptr %ifres_13
-  br label %endif_11
-endif_11:
-  %t54 = load i64, ptr %ifres_13
-  store i64 0, ptr %v_i_20
-  br label %whdr_21
-whdr_21:
-  %t55 = load i64, ptr %v_i_20
-  %t56 = load i64, ptr %v_take_11
-  %t57 = icmp slt i64 %t55, %t56
-  %t58 = zext i1 %t57 to i64
-  %t59 = icmp ne i64 %t58, 0
-  br i1 %t59, label %wbody_22, label %wexit_23
-wbody_22:
-  %t60 = load i64, ptr %v_top_7
-  %t61 = load i64, ptr %v_i_20
-  %t62 = add i64 %t60, %t61
-  %t63 = call i64 @taut_fn_sync_sched_ring_slot(i64 %t62)
-  store i64 %t63, ptr %v_slot_21
-  %t64 = load i64, ptr %v_src_3
-  %t65 = add i64 %t64, 472
-  %t66 = load i64, ptr %v_slot_21
-  %t67 = mul nsw i64 %t66, 8
-  %t68 = add i64 %t65, %t67
-  %t69 = inttoptr i64 %t68 to ptr
-  %t70 = load atomic i64, ptr %t69 monotonic, align 8
-  store i64 %t70, ptr %v_item_22
-  %t71 = load i64, ptr %v_buf_base_6
-  %t72 = load i64, ptr %v_i_20
-  %t73 = mul nsw i64 %t72, 8
-  %t74 = add i64 %t71, %t73
-  %t75 = load i64, ptr %v_item_22
-  %t76 = call i64 @taut_fn_s_wr(i64 %t74, i64 %t75)
-  %t77 = load i64, ptr %v_i_20
-  %t78 = add nsw i64 %t77, 1
-  store i64 %t78, ptr %v_i_20
-  br label %whdr_21
-wexit_23:
-  %t79 = load i64, ptr %v_src_3
-  %t80 = add nsw i64 %t79, 0
-  %t81 = load i64, ptr %v_top_7
-  %t82 = load i64, ptr %v_top_7
-  %t83 = load i64, ptr %v_take_11
-  %t84 = add i64 %t82, %t83
-  %t85 = inttoptr i64 %t80 to ptr
-  %t86 = cmpxchg ptr %t85, i64 %t81, i64 %t84 acq_rel monotonic, align 8
-  %t87 = extractvalue { i64, i1 } %t86, 0
-  %t88 = load i64, ptr %v_top_7
-  %t89 = icmp eq i64 %t87, %t88
-  %t90 = zext i1 %t89 to i64
-  %t91 = icmp ne i64 %t90, 0
-  br i1 %t91, label %then_24, label %else_25
-then_24:
-  %t92 = load i64, ptr %v_dst_4
-  %t93 = icmp ne i64 %t92, 0
-  %t94 = zext i1 %t93 to i64
-  store i64 0, ptr %and_24
-  %t95 = icmp ne i64 %t94, 0
-  br i1 %t95, label %and_rhs_27, label %and_end_28
-and_rhs_27:
-  %t96 = load i64, ptr %v_take_11
-  %t97 = icmp sgt i64 %t96, 1
-  %t98 = zext i1 %t97 to i64
-  %t99 = icmp ne i64 %t98, 0
-  %t100 = zext i1 %t99 to i64
-  store i64 %t100, ptr %and_24
-  br label %and_end_28
-and_end_28:
-  %t101 = load i64, ptr %and_24
-  %t102 = icmp ne i64 %t101, 0
-  br i1 %t102, label %then_29, label %else_30
-then_29:
-  %t103 = load i64, ptr %v_dst_4
-  %t104 = add i64 %t103, 192
-  %t105 = call i64 @taut_fn_s_rd(i64 %t104)
-  store i64 %t105, ptr %v_pc_26
-  store i64 1, ptr %v_j_27
-  br label %whdr_32
-whdr_32:
-  %t106 = load i64, ptr %v_j_27
-  %t107 = load i64, ptr %v_take_11
-  %t108 = icmp slt i64 %t106, %t107
-  %t109 = zext i1 %t108 to i64
-  %t110 = icmp ne i64 %t109, 0
-  br i1 %t110, label %wbody_33, label %wexit_34
-wbody_33:
-  %t111 = load i64, ptr %v_dst_4
-  %t112 = add i64 %t111, 216
-  %t113 = load i64, ptr %v_pc_26
-  %t114 = mul i64 %t113, 8
-  %t115 = add i64 %t112, %t114
-  %t116 = load i64, ptr %v_buf_base_6
-  %t117 = load i64, ptr %v_j_27
-  %t118 = mul nsw i64 %t117, 8
-  %t119 = add i64 %t116, %t118
-  %t120 = call i64 @taut_fn_s_rd(i64 %t119)
-  %t121 = call i64 @taut_fn_s_wr(i64 %t115, i64 %t120)
-  %t122 = load i64, ptr %v_pc_26
-  %t123 = add i64 %t122, 1
-  store i64 %t123, ptr %v_pc_26
-  %t124 = load i64, ptr %v_j_27
-  %t125 = add nsw i64 %t124, 1
-  store i64 %t125, ptr %v_j_27
-  br label %whdr_32
-wexit_34:
-  %t126 = load i64, ptr %v_dst_4
-  %t127 = add i64 %t126, 192
-  %t128 = load i64, ptr %v_pc_26
-  %t129 = call i64 @taut_fn_s_wr(i64 %t127, i64 %t128)
-  store i64 0, ptr %ifres_25
-  br label %endif_31
-else_30:
-  store i64 0, ptr %ifres_25
-  br label %endif_31
-endif_31:
-  %t130 = load i64, ptr %ifres_25
-  %t131 = load i64, ptr %v_is_steal_5
-  %t132 = icmp ne i64 %t131, 0
-  %t133 = zext i1 %t132 to i64
-  %t134 = icmp ne i64 %t133, 0
-  br i1 %t134, label %then_35, label %else_36
-then_35:
-  %t135 = load i64, ptr %v_dst_4
-  %t136 = icmp ne i64 %t135, 0
-  %t137 = zext i1 %t136 to i64
-  %t138 = icmp ne i64 %t137, 0
-  br i1 %t138, label %then_38, label %else_39
-then_38:
-  %t139 = load i64, ptr %v_dst_4
-  %t140 = add i64 %t139, 208
-  %t141 = load i64, ptr %v_take_11
-  %t142 = inttoptr i64 %t140 to ptr
-  %t143 = atomicrmw add ptr %t142, i64 %t141 monotonic, align 8
-  store i64 0, ptr %ifres_29
-  br label %endif_40
-else_39:
-  %t144 = load i64, ptr %v_desc_2
-  %t145 = load i64, ptr %v_desc_2
-  %t146 = add i64 %t145, 24
-  %t147 = call i64 @taut_fn_s_rd(i64 %t146)
-  %t148 = add i64 %t147, 8
-  %t149 = call i64 @taut_fn_mn_worker_ptr(i64 %t144, i64 %t148)
-  store i64 %t149, ptr %v_ext_q_30
-  %t150 = load i64, ptr %v_ext_q_30
-  %t151 = add i64 %t150, 208
-  %t152 = load i64, ptr %v_take_11
-  %t153 = inttoptr i64 %t151 to ptr
-  %t154 = atomicrmw add ptr %t153, i64 %t152 monotonic, align 8
-  store i64 0, ptr %ifres_29
-  br label %endif_40
-endif_40:
-  %t155 = load i64, ptr %ifres_29
-  store i64 0, ptr %ifres_28
-  br label %endif_37
-else_36:
-  store i64 0, ptr %ifres_28
-  br label %endif_37
-endif_37:
-  %t156 = load i64, ptr %ifres_28
-  %t157 = load i64, ptr %v_buf_base_6
-  %t158 = call i64 @taut_fn_s_rd(i64 %t157)
-  ret i64 %t158
-else_25:
-  store i64 0, ptr %ifres_23
-  br label %endif_26
-endif_26:
-  %t159 = load i64, ptr %ifres_23
-  %t160 = load i64, ptr %v_is_steal_5
-  %t161 = icmp ne i64 %t160, 0
-  %t162 = zext i1 %t161 to i64
-  %t163 = icmp ne i64 %t162, 0
-  br i1 %t163, label %then_41, label %else_42
-then_41:
+bb_4:
   ret i64 0
-else_42:
-  store i64 0, ptr %ifres_31
-  br label %endif_43
-endif_43:
-  %t164 = load i64, ptr %ifres_31
-  br label %whdr_1
-wexit_3:
+bb_5:
+  br label %bb_6
+bb_6:
+  store i64 1, ptr %v_take_18
+  %mv_25 = load i64, ptr %v_dst_4
+  %t6 = icmp ne i64 %mv_25, 0
+  %mv_27 = zext i1 %t6 to i64
+  %t7 = icmp ne i64 %mv_27, 0
+  br i1 %t7, label %bb_7, label %bb_8
+bb_7:
+  %mv_30 = load i64, ptr %v_avail_6
+  %t8 = icmp sgt i64 %mv_30, 1
+  %mv_32 = zext i1 %t8 to i64
+  br label %bb_8
+bb_8:
+  %mv_28 = phi i64 [ 0, %bb_6 ], [ %mv_32, %bb_7 ]
+  %t9 = icmp ne i64 %mv_28, 0
+  br i1 %t9, label %bb_9, label %bb_10
+bb_9:
+  %mv_33 = load i64, ptr %v_dst_4
+  %mv_35 = add i64 %mv_33, 192
+  %mv_36 = call i64 @taut_fn_s_rd(i64 %mv_35)
+  store i64 %mv_36, ptr %v_pc_15
+  %mv_37 = load i64, ptr %v_avail_6
+  %t10 = icmp sgt i64 %mv_37, 65536
+  %mv_39 = zext i1 %t10 to i64
+  %t11 = icmp ne i64 %mv_39, 0
+  br i1 %t11, label %bb_12, label %bb_13
+bb_10:
+  br label %bb_11
+bb_12:
+  br label %bb_14
+bb_13:
+  %mv_41 = load i64, ptr %v_avail_6
+  br label %bb_14
+bb_11:
+  store i64 0, ptr %v_i_12
+  br label %bb_21
+bb_14:
+  %mv_42 = phi i64 [ 65536, %bb_12 ], [ %mv_41, %bb_13 ]
+  store i64 %mv_42, ptr %v_clamped_avail_9
+  %mv_43 = load i64, ptr %v_pc_15
+  %t12 = icmp slt i64 %mv_43, 0
+  %mv_45 = zext i1 %t12 to i64
+  %t13 = icmp ne i64 %mv_45, 0
+  br i1 %t13, label %bb_15, label %bb_16
+bb_21:
+  %mv_63 = load i64, ptr %v_i_12
+  %mv_64 = load i64, ptr %v_take_18
+  %t14 = icmp slt i64 %mv_63, %mv_64
+  %mv_65 = zext i1 %t14 to i64
+  %t15 = icmp ne i64 %mv_65, 0
+  br i1 %t15, label %bb_22, label %bb_23
+bb_15:
+  br label %bb_17
+bb_16:
+  %mv_47 = load i64, ptr %v_pc_15
+  %t16 = icmp sgt i64 %mv_47, 32
+  %mv_49 = zext i1 %t16 to i64
+  %t17 = icmp ne i64 %mv_49, 0
+  br i1 %t17, label %bb_18, label %bb_19
+bb_22:
+  %mv_66 = load i64, ptr %v_top_19
+  %mv_67 = load i64, ptr %v_i_12
+  %mv_68 = add i64 %mv_66, %mv_67
+  %mv_69 = call i64 @taut_fn_sync_sched_ring_slot(i64 %mv_68)
+  store i64 %mv_69, ptr %v_slot_17
+  %mv_70 = load i64, ptr %v_src_3
+  %mv_72 = add i64 %mv_70, 472
+  %mv_73 = load i64, ptr %v_slot_17
+  %mv_75 = mul nsw i64 %mv_73, 8
+  %mv_76 = add i64 %mv_72, %mv_75
+  %mv_77 = add i64 %mv_76, 0
+  %t18 = inttoptr i64 %mv_77 to ptr
+  %mv_79 = load atomic i64, ptr %t18 monotonic, align 8
+  store i64 %mv_79, ptr %v_item_13
+  %mv_80 = load i64, ptr %v_buf_base_8
+  %mv_81 = load i64, ptr %v_i_12
+  %mv_83 = mul nsw i64 %mv_81, 8
+  %mv_84 = add i64 %mv_80, %mv_83
+  %mv_85 = load i64, ptr %v_item_13
+  %mv_86 = call i64 @taut_fn_s_wr(i64 %mv_84, i64 %mv_85)
+  %mv_88 = load i64, ptr %v_i_12
+  %mv_89 = add nsw i64 %mv_88, 1
+  store i64 %mv_89, ptr %v_i_12
+  br label %bb_21
+bb_23:
+  %mv_91 = load i64, ptr %v_src_3
+  %mv_93 = add nsw i64 %mv_91, 0
+  %mv_94 = add i64 %mv_93, 0
+  %mv_95 = load i64, ptr %v_top_19
+  %mv_96 = load i64, ptr %v_top_19
+  %mv_97 = load i64, ptr %v_take_18
+  %mv_98 = add i64 %mv_96, %mv_97
+  %t19 = inttoptr i64 %mv_94 to ptr
+  %t20 = cmpxchg ptr %t19, i64 %mv_95, i64 %mv_98 acq_rel monotonic, align 8
+  %mv_101 = extractvalue { i64, i1 } %t20, 0
+  %mv_102 = load i64, ptr %v_top_19
+  %t21 = icmp eq i64 %mv_101, %mv_102
+  %mv_103 = zext i1 %t21 to i64
+  %t22 = icmp ne i64 %mv_103, 0
+  br i1 %t22, label %bb_24, label %bb_25
+bb_17:
+  %mv_53 = phi i64 [ 0, %bb_15 ], [ %mv_52, %bb_20 ]
+  store i64 %mv_53, ptr %v_clamped_pc_10
+  %mv_54 = load i64, ptr %v_clamped_avail_9
+  %mv_55 = load i64, ptr %v_is_steal_5
+  %mv_57 = load i64, ptr %v_clamped_pc_10
+  %mv_58 = call i64 @taut_fn_sync_sched_batch_take(i64 %mv_54, i64 %mv_55, i64 32, i64 %mv_57)
+  store i64 %mv_58, ptr %v_take_18
+  br label %bb_11
+bb_18:
+  br label %bb_20
+bb_19:
+  %mv_51 = load i64, ptr %v_pc_15
+  br label %bb_20
+bb_24:
+  %mv_104 = load i64, ptr %v_dst_4
+  %t23 = icmp ne i64 %mv_104, 0
+  %mv_106 = zext i1 %t23 to i64
+  %t24 = icmp ne i64 %mv_106, 0
+  br i1 %t24, label %bb_27, label %bb_28
+bb_25:
+  br label %bb_26
+bb_20:
+  %mv_52 = phi i64 [ 32, %bb_18 ], [ %mv_51, %bb_19 ]
+  br label %bb_17
+bb_27:
+  %mv_109 = load i64, ptr %v_take_18
+  %t25 = icmp sgt i64 %mv_109, 1
+  %mv_111 = zext i1 %t25 to i64
+  br label %bb_28
+bb_28:
+  %mv_107 = phi i64 [ 0, %bb_24 ], [ %mv_111, %bb_27 ]
+  %t26 = icmp ne i64 %mv_107, 0
+  br i1 %t26, label %bb_29, label %bb_30
+bb_26:
+  %mv_185 = load i64, ptr %v_is_steal_5
+  %t27 = icmp ne i64 %mv_185, 0
+  %mv_187 = zext i1 %t27 to i64
+  %t28 = icmp ne i64 %mv_187, 0
+  br i1 %t28, label %bb_41, label %bb_42
+bb_29:
+  %mv_112 = load i64, ptr %v_dst_4
+  %mv_114 = add i64 %mv_112, 192
+  %mv_115 = call i64 @taut_fn_s_rd(i64 %mv_114)
+  store i64 %mv_115, ptr %v_pc_0_16
+  store i64 1, ptr %v_j_14
+  br label %bb_32
+bb_30:
+  br label %bb_31
+bb_41:
   ret i64 0
+bb_42:
+  br label %bb_43
+bb_32:
+  %mv_117 = load i64, ptr %v_j_14
+  %mv_118 = load i64, ptr %v_take_18
+  %t29 = icmp slt i64 %mv_117, %mv_118
+  %mv_119 = zext i1 %t29 to i64
+  %t30 = icmp ne i64 %mv_119, 0
+  br i1 %t30, label %bb_33, label %bb_34
+bb_31:
+  %mv_148 = load i64, ptr %v_is_steal_5
+  %t31 = icmp ne i64 %mv_148, 0
+  %mv_150 = zext i1 %t31 to i64
+  %t32 = icmp ne i64 %mv_150, 0
+  br i1 %t32, label %bb_35, label %bb_36
+bb_43:
+  br label %bb_1
+bb_33:
+  %mv_120 = load i64, ptr %v_dst_4
+  %mv_122 = add i64 %mv_120, 216
+  %mv_123 = load i64, ptr %v_pc_0_16
+  %mv_125 = mul i64 %mv_123, 8
+  %mv_126 = add i64 %mv_122, %mv_125
+  %mv_127 = load i64, ptr %v_buf_base_8
+  %mv_128 = load i64, ptr %v_j_14
+  %mv_130 = mul nsw i64 %mv_128, 8
+  %mv_131 = add i64 %mv_127, %mv_130
+  %mv_132 = call i64 @taut_fn_s_rd(i64 %mv_131)
+  %mv_133 = call i64 @taut_fn_s_wr(i64 %mv_126, i64 %mv_132)
+  %mv_135 = load i64, ptr %v_pc_0_16
+  %mv_136 = add i64 %mv_135, 1
+  store i64 %mv_136, ptr %v_pc_0_16
+  %mv_138 = load i64, ptr %v_j_14
+  %mv_139 = add nsw i64 %mv_138, 1
+  store i64 %mv_139, ptr %v_j_14
+  br label %bb_32
+bb_34:
+  %mv_141 = load i64, ptr %v_dst_4
+  %mv_143 = add i64 %mv_141, 192
+  %mv_144 = load i64, ptr %v_pc_0_16
+  %mv_145 = call i64 @taut_fn_s_wr(i64 %mv_143, i64 %mv_144)
+  br label %bb_31
+bb_35:
+  %mv_151 = load i64, ptr %v_dst_4
+  %t33 = icmp ne i64 %mv_151, 0
+  %mv_153 = zext i1 %t33 to i64
+  %t34 = icmp ne i64 %mv_153, 0
+  br i1 %t34, label %bb_38, label %bb_39
+bb_36:
+  br label %bb_37
+bb_38:
+  %mv_154 = load i64, ptr %v_dst_4
+  %mv_156 = add i64 %mv_154, 208
+  %mv_157 = add i64 %mv_156, 0
+  %mv_158 = load i64, ptr %v_take_18
+  %t35 = inttoptr i64 %mv_157 to ptr
+  %mv_160 = atomicrmw add ptr %t35, i64 %mv_158 monotonic, align 8
+  br label %bb_40
+bb_39:
+  %mv_162 = load i64, ptr %v_desc_2
+  %mv_163 = load i64, ptr %v_desc_2
+  %mv_165 = add i64 %mv_163, 24
+  %mv_166 = call i64 @taut_fn_s_rd(i64 %mv_165)
+  %mv_168 = add i64 %mv_166, 8
+  %mv_169 = call i64 @taut_fn_mn_worker_ptr(i64 %mv_162, i64 %mv_168)
+  store i64 %mv_169, ptr %v_ext_q_11
+  %mv_170 = load i64, ptr %v_ext_q_11
+  %mv_172 = add i64 %mv_170, 208
+  %mv_173 = add i64 %mv_172, 0
+  %mv_174 = load i64, ptr %v_take_18
+  %t36 = inttoptr i64 %mv_173 to ptr
+  %mv_176 = atomicrmw add ptr %t36, i64 %mv_174 monotonic, align 8
+  br label %bb_40
+bb_37:
+  %mv_181 = load i64, ptr %v_buf_base_8
+  %mv_182 = call i64 @taut_fn_s_rd(i64 %mv_181)
+  ret i64 %mv_182
+bb_40:
+  br label %bb_37
 }
 
 define internal i64 @taut_fn_mn_ring_take_batch(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
@@ -6392,243 +5763,158 @@ entry:
   store i64 0, ptr %v_dst_3
   %v_is_steal_4 = alloca i64
   store i64 0, ptr %v_is_steal_4
-  %stkc_5 = alloca [38 x i64], align 8
-  %v_buf_6 = alloca i64
-  store i64 0, ptr %v_buf_6
+  %cstk_buf_5 = alloca [256 x i8], align 8
   store i64 %arg_0, ptr %v_desc_1
   store i64 %arg_1, ptr %v_src_2
   store i64 %arg_2, ptr %v_dst_3
   store i64 %arg_3, ptr %v_is_steal_4
-  %t1 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 0
-  store i64 -2, ptr %t1, align 8
-  %t2 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 1
-  store i64 12, ptr %t2, align 8
-  %t3 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 2
-  store i64 256, ptr %t3, align 8
-  %t4 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 3
-  store i64 33, ptr %t4, align 8
-  %t5 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 4
-  store i64 0, ptr %t5, align 8
-  %t6 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 5
-  %t7 = ptrtoint ptr %stkc_5 to i64
-  %t8 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 5
-  store i64 0, ptr %t8, align 8
-  %t9 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 6
-  store i64 0, ptr %t9, align 8
-  %t10 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 7
-  store i64 0, ptr %t10, align 8
-  %t11 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 8
-  store i64 0, ptr %t11, align 8
-  %t12 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 9
-  store i64 0, ptr %t12, align 8
-  %t13 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 10
-  store i64 0, ptr %t13, align 8
-  %t14 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 11
-  store i64 0, ptr %t14, align 8
-  %t15 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 12
-  store i64 0, ptr %t15, align 8
-  %t16 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 13
-  store i64 0, ptr %t16, align 8
-  %t17 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 14
-  store i64 0, ptr %t17, align 8
-  %t18 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 15
-  store i64 0, ptr %t18, align 8
-  %t19 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 16
-  store i64 0, ptr %t19, align 8
-  %t20 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 17
-  store i64 0, ptr %t20, align 8
-  %t21 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 18
-  store i64 0, ptr %t21, align 8
-  %t22 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 19
-  store i64 0, ptr %t22, align 8
-  %t23 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 20
-  store i64 0, ptr %t23, align 8
-  %t24 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 21
-  store i64 0, ptr %t24, align 8
-  %t25 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 22
-  store i64 0, ptr %t25, align 8
-  %t26 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 23
-  store i64 0, ptr %t26, align 8
-  %t27 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 24
-  store i64 0, ptr %t27, align 8
-  %t28 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 25
-  store i64 0, ptr %t28, align 8
-  %t29 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 26
-  store i64 0, ptr %t29, align 8
-  %t30 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 27
-  store i64 0, ptr %t30, align 8
-  %t31 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 28
-  store i64 0, ptr %t31, align 8
-  %t32 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 29
-  store i64 0, ptr %t32, align 8
-  %t33 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 30
-  store i64 0, ptr %t33, align 8
-  %t34 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 31
-  store i64 0, ptr %t34, align 8
-  %t35 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 32
-  store i64 0, ptr %t35, align 8
-  %t36 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 33
-  store i64 0, ptr %t36, align 8
-  %t37 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 34
-  store i64 0, ptr %t37, align 8
-  %t38 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 35
-  store i64 0, ptr %t38, align 8
-  %t39 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 36
-  store i64 0, ptr %t39, align 8
-  %t40 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 37
-  store i64 0, ptr %t40, align 8
+  store [256 x i8] zeroinitializer, ptr %cstk_buf_5, align 8
+  store i64 0, ptr %cstk_buf_5, align 1
+  %t1 = getelementptr inbounds i8, ptr %cstk_buf_5, i64 8
+  store i64 0, ptr %t1, align 1
+  %t2 = getelementptr inbounds i8, ptr %cstk_buf_5, i64 16
+  store i64 0, ptr %t2, align 1
+  %t3 = getelementptr inbounds i8, ptr %cstk_buf_5, i64 24
+  store i64 0, ptr %t3, align 1
+  %t4 = getelementptr inbounds i8, ptr %cstk_buf_5, i64 32
+  store i64 0, ptr %t4, align 1
+  %t5 = getelementptr inbounds i8, ptr %cstk_buf_5, i64 40
+  store i64 0, ptr %t5, align 1
+  %t6 = getelementptr inbounds i8, ptr %cstk_buf_5, i64 48
   store i64 0, ptr %t6, align 1
-  %t41 = getelementptr inbounds i8, ptr %t6, i64 8
-  store i64 0, ptr %t41, align 1
-  %t42 = getelementptr inbounds i8, ptr %t6, i64 16
-  store i64 0, ptr %t42, align 1
-  %t43 = getelementptr inbounds i8, ptr %t6, i64 24
-  store i64 0, ptr %t43, align 1
-  %t44 = getelementptr inbounds i8, ptr %t6, i64 32
-  store i64 0, ptr %t44, align 1
-  %t45 = getelementptr inbounds i8, ptr %t6, i64 40
-  store i64 0, ptr %t45, align 1
-  %t46 = getelementptr inbounds i8, ptr %t6, i64 48
-  store i64 0, ptr %t46, align 1
-  %t47 = getelementptr inbounds i8, ptr %t6, i64 56
-  store i64 0, ptr %t47, align 1
-  %t48 = getelementptr inbounds i8, ptr %t6, i64 64
-  store i64 0, ptr %t48, align 1
-  %t49 = getelementptr inbounds i8, ptr %t6, i64 72
-  store i64 0, ptr %t49, align 1
-  %t50 = getelementptr inbounds i8, ptr %t6, i64 80
-  store i64 0, ptr %t50, align 1
-  %t51 = getelementptr inbounds i8, ptr %t6, i64 88
-  store i64 0, ptr %t51, align 1
-  %t52 = getelementptr inbounds i8, ptr %t6, i64 96
-  store i64 0, ptr %t52, align 1
-  %t53 = getelementptr inbounds i8, ptr %t6, i64 104
-  store i64 0, ptr %t53, align 1
-  %t54 = getelementptr inbounds i8, ptr %t6, i64 112
-  store i64 0, ptr %t54, align 1
-  %t55 = getelementptr inbounds i8, ptr %t6, i64 120
-  store i64 0, ptr %t55, align 1
-  %t56 = getelementptr inbounds i8, ptr %t6, i64 128
-  store i64 0, ptr %t56, align 1
-  %t57 = getelementptr inbounds i8, ptr %t6, i64 136
-  store i64 0, ptr %t57, align 1
-  %t58 = getelementptr inbounds i8, ptr %t6, i64 144
-  store i64 0, ptr %t58, align 1
-  %t59 = getelementptr inbounds i8, ptr %t6, i64 152
-  store i64 0, ptr %t59, align 1
-  %t60 = getelementptr inbounds i8, ptr %t6, i64 160
-  store i64 0, ptr %t60, align 1
-  %t61 = getelementptr inbounds i8, ptr %t6, i64 168
-  store i64 0, ptr %t61, align 1
-  %t62 = getelementptr inbounds i8, ptr %t6, i64 176
-  store i64 0, ptr %t62, align 1
-  %t63 = getelementptr inbounds i8, ptr %t6, i64 184
-  store i64 0, ptr %t63, align 1
-  %t64 = getelementptr inbounds i8, ptr %t6, i64 192
-  store i64 0, ptr %t64, align 1
-  %t65 = getelementptr inbounds i8, ptr %t6, i64 200
-  store i64 0, ptr %t65, align 1
-  %t66 = getelementptr inbounds i8, ptr %t6, i64 208
-  store i64 0, ptr %t66, align 1
-  %t67 = getelementptr inbounds i8, ptr %t6, i64 216
-  store i64 0, ptr %t67, align 1
-  %t68 = getelementptr inbounds i8, ptr %t6, i64 224
-  store i64 0, ptr %t68, align 1
-  %t69 = getelementptr inbounds i8, ptr %t6, i64 232
-  store i64 0, ptr %t69, align 1
-  %t70 = getelementptr inbounds i8, ptr %t6, i64 240
-  store i64 0, ptr %t70, align 1
-  %t71 = getelementptr inbounds i8, ptr %t6, i64 248
-  store i64 0, ptr %t71, align 1
-  store i64 %t7, ptr %v_buf_6
-  %t72 = getelementptr inbounds [38 x i64], ptr %stkc_5, i64 0, i64 5
-  %t73 = ptrtoint ptr %t72 to i64
-  %t74 = load i64, ptr %v_desc_1
-  %t75 = load i64, ptr %v_src_2
-  %t76 = load i64, ptr %v_dst_3
-  %t77 = load i64, ptr %v_is_steal_4
-  %t78 = call i64 @taut_fn_mn_ring_take_batch_into(i64 %t73, i64 %t74, i64 %t75, i64 %t76, i64 %t77)
-  ret i64 %t78
+  %t7 = getelementptr inbounds i8, ptr %cstk_buf_5, i64 56
+  store i64 0, ptr %t7, align 1
+  %t8 = getelementptr inbounds i8, ptr %cstk_buf_5, i64 64
+  store i64 0, ptr %t8, align 1
+  %t9 = getelementptr inbounds i8, ptr %cstk_buf_5, i64 72
+  store i64 0, ptr %t9, align 1
+  %t10 = getelementptr inbounds i8, ptr %cstk_buf_5, i64 80
+  store i64 0, ptr %t10, align 1
+  %t11 = getelementptr inbounds i8, ptr %cstk_buf_5, i64 88
+  store i64 0, ptr %t11, align 1
+  %t12 = getelementptr inbounds i8, ptr %cstk_buf_5, i64 96
+  store i64 0, ptr %t12, align 1
+  %t13 = getelementptr inbounds i8, ptr %cstk_buf_5, i64 104
+  store i64 0, ptr %t13, align 1
+  %t14 = getelementptr inbounds i8, ptr %cstk_buf_5, i64 112
+  store i64 0, ptr %t14, align 1
+  %t15 = getelementptr inbounds i8, ptr %cstk_buf_5, i64 120
+  store i64 0, ptr %t15, align 1
+  %t16 = getelementptr inbounds i8, ptr %cstk_buf_5, i64 128
+  store i64 0, ptr %t16, align 1
+  %t17 = getelementptr inbounds i8, ptr %cstk_buf_5, i64 136
+  store i64 0, ptr %t17, align 1
+  %t18 = getelementptr inbounds i8, ptr %cstk_buf_5, i64 144
+  store i64 0, ptr %t18, align 1
+  %t19 = getelementptr inbounds i8, ptr %cstk_buf_5, i64 152
+  store i64 0, ptr %t19, align 1
+  %t20 = getelementptr inbounds i8, ptr %cstk_buf_5, i64 160
+  store i64 0, ptr %t20, align 1
+  %t21 = getelementptr inbounds i8, ptr %cstk_buf_5, i64 168
+  store i64 0, ptr %t21, align 1
+  %t22 = getelementptr inbounds i8, ptr %cstk_buf_5, i64 176
+  store i64 0, ptr %t22, align 1
+  %t23 = getelementptr inbounds i8, ptr %cstk_buf_5, i64 184
+  store i64 0, ptr %t23, align 1
+  %t24 = getelementptr inbounds i8, ptr %cstk_buf_5, i64 192
+  store i64 0, ptr %t24, align 1
+  %t25 = getelementptr inbounds i8, ptr %cstk_buf_5, i64 200
+  store i64 0, ptr %t25, align 1
+  %t26 = getelementptr inbounds i8, ptr %cstk_buf_5, i64 208
+  store i64 0, ptr %t26, align 1
+  %t27 = getelementptr inbounds i8, ptr %cstk_buf_5, i64 216
+  store i64 0, ptr %t27, align 1
+  %t28 = getelementptr inbounds i8, ptr %cstk_buf_5, i64 224
+  store i64 0, ptr %t28, align 1
+  %t29 = getelementptr inbounds i8, ptr %cstk_buf_5, i64 232
+  store i64 0, ptr %t29, align 1
+  %t30 = getelementptr inbounds i8, ptr %cstk_buf_5, i64 240
+  store i64 0, ptr %t30, align 1
+  %t31 = getelementptr inbounds i8, ptr %cstk_buf_5, i64 248
+  store i64 0, ptr %t31, align 1
+  %mv_34 = ptrtoint ptr %cstk_buf_5 to i64
+  %mv_35 = add i64 %mv_34, 0
+  %mv_36 = load i64, ptr %v_desc_1
+  %mv_37 = load i64, ptr %v_src_2
+  %mv_38 = load i64, ptr %v_dst_3
+  %mv_39 = load i64, ptr %v_is_steal_4
+  %mv_40 = call i64 @taut_fn_mn_ring_take_batch_into(i64 %mv_35, i64 %mv_36, i64 %mv_37, i64 %mv_38, i64 %mv_39)
+  ret i64 %mv_40
 }
 
-define internal i64 @taut_fn_rt_sched_deque_pop_owner_abi(i64 %arg_0) nounwind {
+define i64 @taut_fn_rt_sched_deque_pop_owner_abi(i64 %arg_0) nounwind {
 entry:
   %v_w_1 = alloca i64
   store i64 0, ptr %v_w_1
-  %v_pc_2 = alloca i64
-  store i64 0, ptr %v_pc_2
-  %ifres_3 = alloca i64
-  store i64 0, ptr %ifres_3
+  %v_desc_2 = alloca i64
+  store i64 0, ptr %v_desc_2
+  %v_hd_3 = alloca i64
+  store i64 0, ptr %v_hd_3
   %v_npc_4 = alloca i64
   store i64 0, ptr %v_npc_4
-  %v_hd_5 = alloca i64
-  store i64 0, ptr %v_hd_5
+  %v_pc_5 = alloca i64
+  store i64 0, ptr %v_pc_5
   %v_tl_6 = alloca i64
   store i64 0, ptr %v_tl_6
-  %ifres_7 = alloca i64
-  store i64 0, ptr %ifres_7
-  %v_desc_8 = alloca i64
-  store i64 0, ptr %v_desc_8
   store i64 %arg_0, ptr %v_w_1
-  %t1 = load i64, ptr %v_w_1
-  %t2 = add i64 %t1, 192
-  %t3 = call i64 @taut_fn_s_rd(i64 %t2)
-  store i64 %t3, ptr %v_pc_2
-  %t4 = load i64, ptr %v_pc_2
-  %t5 = icmp sgt i64 %t4, 0
-  %t6 = zext i1 %t5 to i64
-  %t7 = icmp ne i64 %t6, 0
-  br i1 %t7, label %then_1, label %else_2
-then_1:
-  %t8 = load i64, ptr %v_pc_2
-  %t9 = sub nsw i64 %t8, 1
-  store i64 %t9, ptr %v_npc_4
-  %t10 = load i64, ptr %v_w_1
-  %t11 = add i64 %t10, 192
-  %t12 = load i64, ptr %v_npc_4
-  %t13 = call i64 @taut_fn_s_wr(i64 %t11, i64 %t12)
-  %t14 = load i64, ptr %v_w_1
-  %t15 = add i64 %t14, 216
-  %t16 = load i64, ptr %v_npc_4
-  %t17 = mul i64 %t16, 8
-  %t18 = add i64 %t15, %t17
-  %t19 = call i64 @taut_fn_s_rd(i64 %t18)
-  ret i64 %t19
-else_2:
-  store i64 0, ptr %ifres_3
-  br label %endif_3
-endif_3:
-  %t20 = load i64, ptr %ifres_3
-  %t21 = load i64, ptr %v_w_1
-  %t22 = add nsw i64 %t21, 0
-  %t23 = inttoptr i64 %t22 to ptr
-  %t24 = load atomic i64, ptr %t23 monotonic, align 8
-  store i64 %t24, ptr %v_hd_5
-  %t25 = load i64, ptr %v_w_1
-  %t26 = add i64 %t25, 64
-  %t27 = inttoptr i64 %t26 to ptr
-  %t28 = load atomic i64, ptr %t27 monotonic, align 8
-  store i64 %t28, ptr %v_tl_6
-  %t29 = load i64, ptr %v_hd_5
-  %t30 = load i64, ptr %v_tl_6
-  %t31 = icmp sge i64 %t29, %t30
-  %t32 = zext i1 %t31 to i64
-  %t33 = icmp ne i64 %t32, 0
-  br i1 %t33, label %then_4, label %else_5
-then_4:
+  %mv_0 = load i64, ptr %v_w_1
+  %mv_2 = add i64 %mv_0, 192
+  %mv_3 = call i64 @taut_fn_s_rd(i64 %mv_2)
+  store i64 %mv_3, ptr %v_pc_5
+  %mv_4 = load i64, ptr %v_pc_5
+  %t1 = icmp sgt i64 %mv_4, 0
+  %mv_6 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_6, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
+  %mv_7 = load i64, ptr %v_pc_5
+  %mv_9 = sub nsw i64 %mv_7, 1
+  store i64 %mv_9, ptr %v_npc_4
+  %mv_10 = load i64, ptr %v_w_1
+  %mv_12 = add i64 %mv_10, 192
+  %mv_13 = load i64, ptr %v_npc_4
+  %mv_14 = call i64 @taut_fn_s_wr(i64 %mv_12, i64 %mv_13)
+  %mv_15 = load i64, ptr %v_w_1
+  %mv_17 = add i64 %mv_15, 216
+  %mv_18 = load i64, ptr %v_npc_4
+  %mv_20 = mul i64 %mv_18, 8
+  %mv_21 = add i64 %mv_17, %mv_20
+  %mv_22 = call i64 @taut_fn_s_rd(i64 %mv_21)
+  ret i64 %mv_22
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_25 = load i64, ptr %v_w_1
+  %mv_27 = add nsw i64 %mv_25, 0
+  %mv_28 = add i64 %mv_27, 0
+  %t3 = inttoptr i64 %mv_28 to ptr
+  %mv_30 = load atomic i64, ptr %t3 monotonic, align 8
+  store i64 %mv_30, ptr %v_hd_3
+  %mv_31 = load i64, ptr %v_w_1
+  %mv_33 = add i64 %mv_31, 64
+  %mv_34 = add i64 %mv_33, 0
+  %t4 = inttoptr i64 %mv_34 to ptr
+  %mv_36 = load atomic i64, ptr %t4 monotonic, align 8
+  store i64 %mv_36, ptr %v_tl_6
+  %mv_37 = load i64, ptr %v_hd_3
+  %mv_38 = load i64, ptr %v_tl_6
+  %t5 = icmp sge i64 %mv_37, %mv_38
+  %mv_39 = zext i1 %t5 to i64
+  %t6 = icmp ne i64 %mv_39, 0
+  br i1 %t6, label %bb_4, label %bb_5
+bb_4:
   ret i64 0
-else_5:
-  store i64 0, ptr %ifres_7
-  br label %endif_6
-endif_6:
-  %t34 = load i64, ptr %ifres_7
-  %t35 = call i64 @taut_sched_desc_abi()
-  store i64 %t35, ptr %v_desc_8
-  %t36 = load i64, ptr %v_desc_8
-  %t37 = load i64, ptr %v_w_1
-  %t38 = load i64, ptr %v_w_1
-  %t39 = call i64 @taut_fn_mn_ring_take_batch(i64 %t36, i64 %t37, i64 %t38, i64 0)
-  ret i64 %t39
+bb_5:
+  br label %bb_6
+bb_6:
+  %t7 = call i64 @taut_sched_desc_abi()
+  %mv_43 = add i64 %t7, 0
+  store i64 %mv_43, ptr %v_desc_2
+  %mv_44 = load i64, ptr %v_desc_2
+  %mv_45 = load i64, ptr %v_w_1
+  %mv_46 = load i64, ptr %v_w_1
+  %mv_48 = call i64 @taut_fn_mn_ring_take_batch(i64 %mv_44, i64 %mv_45, i64 %mv_46, i64 0)
+  ret i64 %mv_48
 }
 
 define i64 @taut_sched_deque_pop_owner_abi(i64 %c_arg_0) nounwind {
@@ -6637,52 +5923,51 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_sched_deque_steal_batch_abi(i64 %arg_0, i64 %arg_1) nounwind {
+define i64 @taut_fn_rt_sched_deque_steal_batch_abi(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_victim_1 = alloca i64
   store i64 0, ptr %v_victim_1
   %v_thief_2 = alloca i64
   store i64 0, ptr %v_thief_2
-  %v_hd_3 = alloca i64
-  store i64 0, ptr %v_hd_3
-  %v_tl_4 = alloca i64
-  store i64 0, ptr %v_tl_4
-  %ifres_5 = alloca i64
-  store i64 0, ptr %ifres_5
-  %v_desc_6 = alloca i64
-  store i64 0, ptr %v_desc_6
+  %v_desc_3 = alloca i64
+  store i64 0, ptr %v_desc_3
+  %v_hd_4 = alloca i64
+  store i64 0, ptr %v_hd_4
+  %v_tl_5 = alloca i64
+  store i64 0, ptr %v_tl_5
   store i64 %arg_0, ptr %v_victim_1
   store i64 %arg_1, ptr %v_thief_2
-  %t1 = load i64, ptr %v_victim_1
-  %t2 = add nsw i64 %t1, 0
-  %t3 = inttoptr i64 %t2 to ptr
-  %t4 = load atomic i64, ptr %t3 monotonic, align 8
-  store i64 %t4, ptr %v_hd_3
-  %t5 = load i64, ptr %v_victim_1
-  %t6 = add i64 %t5, 64
-  %t7 = inttoptr i64 %t6 to ptr
-  %t8 = load atomic i64, ptr %t7 monotonic, align 8
-  store i64 %t8, ptr %v_tl_4
-  %t9 = load i64, ptr %v_hd_3
-  %t10 = load i64, ptr %v_tl_4
-  %t11 = icmp sge i64 %t9, %t10
-  %t12 = zext i1 %t11 to i64
-  %t13 = icmp ne i64 %t12, 0
-  br i1 %t13, label %then_1, label %else_2
-then_1:
+  %mv_0 = load i64, ptr %v_victim_1
+  %mv_2 = add nsw i64 %mv_0, 0
+  %mv_3 = add i64 %mv_2, 0
+  %t1 = inttoptr i64 %mv_3 to ptr
+  %mv_5 = load atomic i64, ptr %t1 monotonic, align 8
+  store i64 %mv_5, ptr %v_hd_4
+  %mv_6 = load i64, ptr %v_victim_1
+  %mv_8 = add i64 %mv_6, 64
+  %mv_9 = add i64 %mv_8, 0
+  %t2 = inttoptr i64 %mv_9 to ptr
+  %mv_11 = load atomic i64, ptr %t2 monotonic, align 8
+  store i64 %mv_11, ptr %v_tl_5
+  %mv_12 = load i64, ptr %v_hd_4
+  %mv_13 = load i64, ptr %v_tl_5
+  %t3 = icmp sge i64 %mv_12, %mv_13
+  %mv_14 = zext i1 %t3 to i64
+  %t4 = icmp ne i64 %mv_14, 0
+  br i1 %t4, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_5
-  br label %endif_3
-endif_3:
-  %t14 = load i64, ptr %ifres_5
-  %t15 = call i64 @taut_sched_desc_abi()
-  store i64 %t15, ptr %v_desc_6
-  %t16 = load i64, ptr %v_desc_6
-  %t17 = load i64, ptr %v_victim_1
-  %t18 = load i64, ptr %v_thief_2
-  %t19 = call i64 @taut_fn_mn_ring_take_batch(i64 %t16, i64 %t17, i64 %t18, i64 1)
-  ret i64 %t19
+bb_2:
+  br label %bb_3
+bb_3:
+  %t5 = call i64 @taut_sched_desc_abi()
+  %mv_18 = add i64 %t5, 0
+  store i64 %mv_18, ptr %v_desc_3
+  %mv_19 = load i64, ptr %v_desc_3
+  %mv_20 = load i64, ptr %v_victim_1
+  %mv_21 = load i64, ptr %v_thief_2
+  %mv_23 = call i64 @taut_fn_mn_ring_take_batch(i64 %mv_19, i64 %mv_20, i64 %mv_21, i64 1)
+  ret i64 %mv_23
 }
 
 define i64 @taut_sched_deque_steal_batch_abi(i64 %c_arg_0, i64 %c_arg_1) nounwind {
@@ -6691,71 +5976,70 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_sched_any_work_abi() nounwind {
+define i64 @taut_fn_rt_sched_any_work_abi() nounwind {
 entry:
   %v_desc_1 = alloca i64
   store i64 0, ptr %v_desc_1
-  %v_nq_2 = alloca i64
-  store i64 0, ptr %v_nq_2
+  %v_hd_2 = alloca i64
+  store i64 0, ptr %v_hd_2
   %v_i_3 = alloca i64
   store i64 0, ptr %v_i_3
-  %v_q_4 = alloca i64
-  store i64 0, ptr %v_q_4
-  %v_hd_5 = alloca i64
-  store i64 0, ptr %v_hd_5
+  %v_nq_4 = alloca i64
+  store i64 0, ptr %v_nq_4
+  %v_q_5 = alloca i64
+  store i64 0, ptr %v_q_5
   %v_tl_6 = alloca i64
   store i64 0, ptr %v_tl_6
-  %ifres_7 = alloca i64
-  store i64 0, ptr %ifres_7
   %t1 = call i64 @taut_sched_desc_abi()
-  store i64 %t1, ptr %v_desc_1
-  %t2 = load i64, ptr %v_desc_1
-  %t3 = add i64 %t2, 32
-  %t4 = call i64 @taut_fn_s_rd(i64 %t3)
-  store i64 %t4, ptr %v_nq_2
+  %mv_0 = add i64 %t1, 0
+  store i64 %mv_0, ptr %v_desc_1
+  %mv_1 = load i64, ptr %v_desc_1
+  %mv_3 = add i64 %mv_1, 32
+  %mv_4 = call i64 @taut_fn_s_rd(i64 %mv_3)
+  store i64 %mv_4, ptr %v_nq_4
   store i64 0, ptr %v_i_3
-  br label %whdr_1
-whdr_1:
-  %t5 = load i64, ptr %v_i_3
-  %t6 = load i64, ptr %v_nq_2
-  %t7 = icmp slt i64 %t5, %t6
-  %t8 = zext i1 %t7 to i64
-  %t9 = icmp ne i64 %t8, 0
-  br i1 %t9, label %wbody_2, label %wexit_3
-wbody_2:
-  %t10 = load i64, ptr %v_desc_1
-  %t11 = load i64, ptr %v_i_3
-  %t12 = call i64 @taut_fn_mn_worker_ptr(i64 %t10, i64 %t11)
-  store i64 %t12, ptr %v_q_4
-  %t13 = load i64, ptr %v_q_4
-  %t14 = add nsw i64 %t13, 0
-  %t15 = inttoptr i64 %t14 to ptr
-  %t16 = load atomic i64, ptr %t15 acquire, align 8
-  store i64 %t16, ptr %v_hd_5
-  %t17 = load i64, ptr %v_q_4
-  %t18 = add i64 %t17, 64
-  %t19 = inttoptr i64 %t18 to ptr
-  %t20 = load atomic i64, ptr %t19 acquire, align 8
-  store i64 %t20, ptr %v_tl_6
-  %t21 = load i64, ptr %v_hd_5
-  %t22 = load i64, ptr %v_tl_6
-  %t23 = icmp slt i64 %t21, %t22
-  %t24 = zext i1 %t23 to i64
-  %t25 = icmp ne i64 %t24, 0
-  br i1 %t25, label %then_4, label %else_5
-then_4:
-  ret i64 1
-else_5:
-  store i64 0, ptr %ifres_7
-  br label %endif_6
-endif_6:
-  %t26 = load i64, ptr %ifres_7
-  %t27 = load i64, ptr %v_i_3
-  %t28 = add nsw i64 %t27, 1
-  store i64 %t28, ptr %v_i_3
-  br label %whdr_1
-wexit_3:
+  br label %bb_1
+bb_1:
+  %mv_6 = load i64, ptr %v_i_3
+  %mv_7 = load i64, ptr %v_nq_4
+  %t2 = icmp slt i64 %mv_6, %mv_7
+  %mv_8 = zext i1 %t2 to i64
+  %t3 = icmp ne i64 %mv_8, 0
+  br i1 %t3, label %bb_2, label %bb_3
+bb_2:
+  %mv_9 = load i64, ptr %v_desc_1
+  %mv_10 = load i64, ptr %v_i_3
+  %mv_11 = call i64 @taut_fn_mn_worker_ptr(i64 %mv_9, i64 %mv_10)
+  store i64 %mv_11, ptr %v_q_5
+  %mv_12 = load i64, ptr %v_q_5
+  %mv_14 = add nsw i64 %mv_12, 0
+  %mv_15 = add i64 %mv_14, 0
+  %t4 = inttoptr i64 %mv_15 to ptr
+  %mv_17 = load atomic i64, ptr %t4 acquire, align 8
+  store i64 %mv_17, ptr %v_hd_2
+  %mv_18 = load i64, ptr %v_q_5
+  %mv_20 = add i64 %mv_18, 64
+  %mv_21 = add i64 %mv_20, 0
+  %t5 = inttoptr i64 %mv_21 to ptr
+  %mv_23 = load atomic i64, ptr %t5 acquire, align 8
+  store i64 %mv_23, ptr %v_tl_6
+  %mv_24 = load i64, ptr %v_hd_2
+  %mv_25 = load i64, ptr %v_tl_6
+  %t6 = icmp slt i64 %mv_24, %mv_25
+  %mv_26 = zext i1 %t6 to i64
+  %t7 = icmp ne i64 %mv_26, 0
+  br i1 %t7, label %bb_4, label %bb_5
+bb_3:
   ret i64 0
+bb_4:
+  ret i64 1
+bb_5:
+  br label %bb_6
+bb_6:
+  %mv_31 = load i64, ptr %v_i_3
+  %mv_32 = add nsw i64 %mv_31, 1
+  store i64 %mv_32, ptr %v_i_3
+  br label %bb_1
 }
 
 define i64 @taut_sched_any_work_abi() nounwind {
@@ -6764,299 +6048,245 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_sched_find_work_abi(i64 %arg_0) nounwind {
+define i64 @taut_fn_rt_sched_find_work_abi(i64 %arg_0) nounwind {
 entry:
   %v_self_p_1 = alloca i64
   store i64 0, ptr %v_self_p_1
   %v_desc_2 = alloca i64
   store i64 0, ptr %v_desc_2
-  %ifres_3 = alloca i64
-  store i64 0, ptr %ifres_3
-  %v_my_id_4 = alloca i64
-  store i64 0, ptr %v_my_id_4
-  %ifres_5 = alloca i64
-  store i64 0, ptr %ifres_5
+  %v_ext_t_3 = alloca i64
+  store i64 0, ptr %v_ext_t_3
+  %v_i_4 = alloca i64
+  store i64 0, ptr %v_i_4
+  %v_k_5 = alloca i64
+  store i64 0, ptr %v_k_5
   %v_local_6 = alloca i64
   store i64 0, ptr %v_local_6
-  %ifres_7 = alloca i64
-  store i64 0, ptr %ifres_7
+  %v_my_id_7 = alloca i64
+  store i64 0, ptr %v_my_id_7
   %v_nw_8 = alloca i64
   store i64 0, ptr %v_nw_8
-  %ifres_9 = alloca i64
-  store i64 0, ptr %ifres_9
-  %v_shard_base_10 = alloca i64
-  store i64 0, ptr %v_shard_base_10
-  %v_k_11 = alloca i64
-  store i64 0, ptr %v_k_11
-  %v_vid_12 = alloca i64
-  store i64 0, ptr %v_vid_12
-  %v_stolen_13 = alloca i64
-  store i64 0, ptr %v_stolen_13
-  %ifres_14 = alloca i64
-  store i64 0, ptr %ifres_14
-  %v_ext_t_15 = alloca i64
-  store i64 0, ptr %v_ext_t_15
-  %ifres_16 = alloca i64
-  store i64 0, ptr %ifres_16
-  %and_17 = alloca i64
-  store i64 0, ptr %and_17
-  %ifres_18 = alloca i64
-  store i64 0, ptr %ifres_18
-  %and_19 = alloca i64
-  store i64 0, ptr %and_19
-  %ifres_20 = alloca i64
-  store i64 0, ptr %ifres_20
-  %v_start_21 = alloca i64
-  store i64 0, ptr %v_start_21
-  %v_i_22 = alloca i64
-  store i64 0, ptr %v_i_22
-  %v_vid_23 = alloca i64
-  store i64 0, ptr %v_vid_23
-  %ifres_24 = alloca i64
-  store i64 0, ptr %ifres_24
-  %v_stolen_25 = alloca i64
-  store i64 0, ptr %v_stolen_25
-  %ifres_26 = alloca i64
-  store i64 0, ptr %ifres_26
+  %v_shard_base_9 = alloca i64
+  store i64 0, ptr %v_shard_base_9
+  %v_start_10 = alloca i64
+  store i64 0, ptr %v_start_10
+  %v_stolen_11 = alloca i64
+  store i64 0, ptr %v_stolen_11
+  %v_stolen_1_12 = alloca i64
+  store i64 0, ptr %v_stolen_1_12
+  %v_vid_13 = alloca i64
+  store i64 0, ptr %v_vid_13
+  %v_vid_0_14 = alloca i64
+  store i64 0, ptr %v_vid_0_14
   store i64 %arg_0, ptr %v_self_p_1
   %t1 = call i64 @taut_sched_desc_abi()
-  store i64 %t1, ptr %v_desc_2
-  %t2 = load i64, ptr %v_self_p_1
-  %t3 = icmp ne i64 %t2, 0
-  %t4 = zext i1 %t3 to i64
-  %t5 = icmp ne i64 %t4, 0
-  br i1 %t5, label %then_1, label %else_2
-then_1:
-  %t6 = load i64, ptr %v_self_p_1
-  %t7 = add i64 %t6, 184
-  %t8 = call i64 @taut_fn_s_rd(i64 %t7)
-  store i64 %t8, ptr %ifres_3
-  br label %endif_3
-else_2:
-  %t10 = sub nsw i64 0, 1
-  store i64 %t10, ptr %ifres_3
-  br label %endif_3
-endif_3:
-  %t11 = load i64, ptr %ifres_3
-  store i64 %t11, ptr %v_my_id_4
-  %t12 = load i64, ptr %v_self_p_1
-  %t13 = icmp ne i64 %t12, 0
-  %t14 = zext i1 %t13 to i64
-  %t15 = icmp ne i64 %t14, 0
-  br i1 %t15, label %then_4, label %else_5
-then_4:
-  %t16 = load i64, ptr %v_self_p_1
-  %t17 = call i64 @taut_fn_rt_sched_deque_pop_owner_abi(i64 %t16)
-  store i64 %t17, ptr %v_local_6
-  %t18 = load i64, ptr %v_local_6
-  %t19 = icmp ne i64 %t18, 0
-  %t20 = zext i1 %t19 to i64
-  %t21 = icmp ne i64 %t20, 0
-  br i1 %t21, label %then_7, label %else_8
-then_7:
-  %t22 = load i64, ptr %v_local_6
-  ret i64 %t22
-else_8:
-  store i64 0, ptr %ifres_7
-  br label %endif_9
-endif_9:
-  %t23 = load i64, ptr %ifres_7
-  store i64 0, ptr %ifres_5
-  br label %endif_6
-else_5:
-  store i64 0, ptr %ifres_5
-  br label %endif_6
-endif_6:
-  %t24 = load i64, ptr %ifres_5
-  %t25 = load i64, ptr %v_desc_2
-  %t26 = add i64 %t25, 24
-  %t27 = call i64 @taut_fn_s_rd(i64 %t26)
-  store i64 %t27, ptr %v_nw_8
-  %t28 = load i64, ptr %v_my_id_4
-  %t29 = icmp sge i64 %t28, 0
-  %t30 = zext i1 %t29 to i64
-  %t31 = icmp ne i64 %t30, 0
-  br i1 %t31, label %then_10, label %else_11
-then_10:
-  %t32 = load i64, ptr %v_my_id_4
-  %t33 = and i64 %t32, 7
-  store i64 %t33, ptr %ifres_9
-  br label %endif_12
-else_11:
-  store i64 0, ptr %ifres_9
-  br label %endif_12
-endif_12:
-  %t34 = load i64, ptr %ifres_9
-  store i64 %t34, ptr %v_shard_base_10
-  store i64 0, ptr %v_k_11
-  br label %whdr_13
-whdr_13:
-  %t35 = load i64, ptr %v_k_11
-  %t36 = icmp slt i64 %t35, 8
-  %t37 = zext i1 %t36 to i64
-  %t38 = icmp ne i64 %t37, 0
-  br i1 %t38, label %wbody_14, label %wexit_15
-wbody_14:
-  %t39 = load i64, ptr %v_nw_8
-  %t40 = load i64, ptr %v_shard_base_10
-  %t41 = load i64, ptr %v_k_11
-  %t42 = call i64 @taut_fn_sync_sched_probe_shard(i64 %t40, i64 %t41)
-  %t43 = add i64 %t39, %t42
-  store i64 %t43, ptr %v_vid_12
-  %t44 = load i64, ptr %v_desc_2
-  %t45 = load i64, ptr %v_vid_12
-  %t46 = call i64 @taut_fn_mn_worker_ptr(i64 %t44, i64 %t45)
-  %t47 = load i64, ptr %v_self_p_1
-  %t48 = call i64 @taut_fn_rt_sched_deque_steal_batch_abi(i64 %t46, i64 %t47)
-  store i64 %t48, ptr %v_stolen_13
-  %t49 = load i64, ptr %v_stolen_13
-  %t50 = icmp ne i64 %t49, 0
-  %t51 = zext i1 %t50 to i64
-  %t52 = icmp ne i64 %t51, 0
-  br i1 %t52, label %then_16, label %else_17
-then_16:
-  %t53 = load i64, ptr %v_stolen_13
-  ret i64 %t53
-else_17:
-  store i64 0, ptr %ifres_14
-  br label %endif_18
-endif_18:
-  %t54 = load i64, ptr %ifres_14
-  %t55 = load i64, ptr %v_k_11
-  %t56 = add nsw i64 %t55, 1
-  store i64 %t56, ptr %v_k_11
-  br label %whdr_13
-wexit_15:
-  %t57 = load i64, ptr %v_desc_2
-  %t58 = load i64, ptr %v_nw_8
-  %t59 = add i64 %t58, 8
-  %t60 = call i64 @taut_fn_mn_worker_ptr(i64 %t57, i64 %t59)
-  %t61 = load i64, ptr %v_self_p_1
-  %t62 = call i64 @taut_fn_rt_sched_deque_steal_batch_abi(i64 %t60, i64 %t61)
-  store i64 %t62, ptr %v_ext_t_15
-  %t63 = load i64, ptr %v_ext_t_15
-  %t64 = icmp ne i64 %t63, 0
-  %t65 = zext i1 %t64 to i64
-  %t66 = icmp ne i64 %t65, 0
-  br i1 %t66, label %then_19, label %else_20
-then_19:
-  %t67 = load i64, ptr %v_ext_t_15
-  ret i64 %t67
-else_20:
-  store i64 0, ptr %ifres_16
-  br label %endif_21
-endif_21:
-  %t68 = load i64, ptr %ifres_16
-  %t69 = load i64, ptr %v_nw_8
-  %t70 = icmp sgt i64 %t69, 0
-  %t71 = zext i1 %t70 to i64
-  store i64 0, ptr %and_17
-  %t72 = icmp ne i64 %t71, 0
-  br i1 %t72, label %and_rhs_22, label %and_end_23
-and_rhs_22:
-  %t73 = load i64, ptr %v_nw_8
-  %t74 = icmp sle i64 %t73, 64
-  %t75 = zext i1 %t74 to i64
-  %t76 = icmp ne i64 %t75, 0
-  %t77 = zext i1 %t76 to i64
-  store i64 %t77, ptr %and_17
-  br label %and_end_23
-and_end_23:
-  %t78 = load i64, ptr %and_17
-  %t79 = icmp ne i64 %t78, 0
-  br i1 %t79, label %then_24, label %else_25
-then_24:
-  %t80 = load i64, ptr %v_my_id_4
-  %t81 = icmp sge i64 %t80, 0
-  %t82 = zext i1 %t81 to i64
-  store i64 0, ptr %and_19
-  %t83 = icmp ne i64 %t82, 0
-  br i1 %t83, label %and_rhs_27, label %and_end_28
-and_rhs_27:
-  %t84 = load i64, ptr %v_my_id_4
-  %t85 = load i64, ptr %v_nw_8
-  %t86 = icmp slt i64 %t84, %t85
-  %t87 = zext i1 %t86 to i64
-  %t88 = icmp ne i64 %t87, 0
-  %t89 = zext i1 %t88 to i64
-  store i64 %t89, ptr %and_19
-  br label %and_end_28
-and_end_28:
-  %t90 = load i64, ptr %and_19
-  %t91 = icmp ne i64 %t90, 0
-  br i1 %t91, label %then_29, label %else_30
-then_29:
-  %t92 = load i64, ptr %v_my_id_4
-  %t93 = add nsw i64 %t92, 1
-  store i64 %t93, ptr %ifres_20
-  br label %endif_31
-else_30:
-  store i64 0, ptr %ifres_20
-  br label %endif_31
-endif_31:
-  %t94 = load i64, ptr %ifres_20
-  store i64 %t94, ptr %v_start_21
-  store i64 0, ptr %v_i_22
-  br label %whdr_32
-whdr_32:
-  %t95 = load i64, ptr %v_i_22
-  %t96 = load i64, ptr %v_nw_8
-  %t97 = icmp slt i64 %t95, %t96
-  %t98 = zext i1 %t97 to i64
-  %t99 = icmp ne i64 %t98, 0
-  br i1 %t99, label %wbody_33, label %wexit_34
-wbody_33:
-  %t100 = load i64, ptr %v_start_21
-  %t101 = load i64, ptr %v_i_22
-  %t102 = load i64, ptr %v_nw_8
-  %t103 = call i64 @taut_fn_sync_sched_peer_victim(i64 %t100, i64 %t101, i64 %t102)
-  store i64 %t103, ptr %v_vid_23
-  %t104 = load i64, ptr %v_vid_23
-  %t105 = load i64, ptr %v_my_id_4
-  %t106 = icmp ne i64 %t104, %t105
-  %t107 = zext i1 %t106 to i64
-  %t108 = icmp ne i64 %t107, 0
-  br i1 %t108, label %then_35, label %else_36
-then_35:
-  %t109 = load i64, ptr %v_desc_2
-  %t110 = load i64, ptr %v_vid_23
-  %t111 = call i64 @taut_fn_mn_worker_ptr(i64 %t109, i64 %t110)
-  %t112 = load i64, ptr %v_self_p_1
-  %t113 = call i64 @taut_fn_rt_sched_deque_steal_batch_abi(i64 %t111, i64 %t112)
-  store i64 %t113, ptr %v_stolen_25
-  %t114 = load i64, ptr %v_stolen_25
-  %t115 = icmp ne i64 %t114, 0
-  %t116 = zext i1 %t115 to i64
-  %t117 = icmp ne i64 %t116, 0
-  br i1 %t117, label %then_38, label %else_39
-then_38:
-  %t118 = load i64, ptr %v_stolen_25
-  ret i64 %t118
-else_39:
-  store i64 0, ptr %ifres_26
-  br label %endif_40
-endif_40:
-  %t119 = load i64, ptr %ifres_26
-  store i64 0, ptr %ifres_24
-  br label %endif_37
-else_36:
-  store i64 0, ptr %ifres_24
-  br label %endif_37
-endif_37:
-  %t120 = load i64, ptr %ifres_24
-  %t121 = load i64, ptr %v_i_22
-  %t122 = add nsw i64 %t121, 1
-  store i64 %t122, ptr %v_i_22
-  br label %whdr_32
-wexit_34:
-  store i64 0, ptr %ifres_18
-  br label %endif_26
-else_25:
-  store i64 0, ptr %ifres_18
-  br label %endif_26
-endif_26:
-  %t123 = load i64, ptr %ifres_18
+  %mv_0 = add i64 %t1, 0
+  store i64 %mv_0, ptr %v_desc_2
+  %mv_1 = load i64, ptr %v_self_p_1
+  %t2 = icmp ne i64 %mv_1, 0
+  %mv_3 = zext i1 %t2 to i64
+  %t3 = icmp ne i64 %mv_3, 0
+  br i1 %t3, label %bb_1, label %bb_2
+bb_1:
+  %mv_4 = load i64, ptr %v_self_p_1
+  %mv_6 = add i64 %mv_4, 184
+  %mv_7 = call i64 @taut_fn_s_rd(i64 %mv_6)
+  br label %bb_3
+bb_2:
+  %mv_9 = sub nsw i64 0, 1
+  br label %bb_3
+bb_3:
+  %mv_10 = phi i64 [ %mv_7, %bb_1 ], [ %mv_9, %bb_2 ]
+  store i64 %mv_10, ptr %v_my_id_7
+  %mv_11 = load i64, ptr %v_self_p_1
+  %t4 = icmp ne i64 %mv_11, 0
+  %mv_13 = zext i1 %t4 to i64
+  %t5 = icmp ne i64 %mv_13, 0
+  br i1 %t5, label %bb_4, label %bb_5
+bb_4:
+  %mv_14 = load i64, ptr %v_self_p_1
+  %mv_15 = call i64 @taut_fn_rt_sched_deque_pop_owner_abi(i64 %mv_14)
+  store i64 %mv_15, ptr %v_local_6
+  %mv_16 = load i64, ptr %v_local_6
+  %t6 = icmp ne i64 %mv_16, 0
+  %mv_18 = zext i1 %t6 to i64
+  %t7 = icmp ne i64 %mv_18, 0
+  br i1 %t7, label %bb_7, label %bb_8
+bb_5:
+  br label %bb_6
+bb_7:
+  %mv_19 = load i64, ptr %v_local_6
+  ret i64 %mv_19
+bb_8:
+  br label %bb_9
+bb_6:
+  %mv_24 = load i64, ptr %v_desc_2
+  %mv_26 = add i64 %mv_24, 24
+  %mv_27 = call i64 @taut_fn_s_rd(i64 %mv_26)
+  store i64 %mv_27, ptr %v_nw_8
+  %mv_28 = load i64, ptr %v_my_id_7
+  %t8 = icmp sge i64 %mv_28, 0
+  %mv_30 = zext i1 %t8 to i64
+  %t9 = icmp ne i64 %mv_30, 0
+  br i1 %t9, label %bb_10, label %bb_11
+bb_9:
+  br label %bb_6
+bb_10:
+  %mv_31 = load i64, ptr %v_my_id_7
+  %mv_33 = and i64 %mv_31, 7
+  br label %bb_12
+bb_11:
+  br label %bb_12
+bb_12:
+  %mv_35 = phi i64 [ %mv_33, %bb_10 ], [ 0, %bb_11 ]
+  store i64 %mv_35, ptr %v_shard_base_9
+  store i64 0, ptr %v_k_5
+  br label %bb_13
+bb_13:
+  %mv_37 = load i64, ptr %v_k_5
+  %t10 = icmp slt i64 %mv_37, 8
+  %mv_39 = zext i1 %t10 to i64
+  %t11 = icmp ne i64 %mv_39, 0
+  br i1 %t11, label %bb_14, label %bb_15
+bb_14:
+  %mv_40 = load i64, ptr %v_nw_8
+  %mv_41 = load i64, ptr %v_shard_base_9
+  %mv_42 = load i64, ptr %v_k_5
+  %mv_43 = call i64 @taut_fn_sync_sched_probe_shard(i64 %mv_41, i64 %mv_42)
+  %mv_44 = add i64 %mv_40, %mv_43
+  store i64 %mv_44, ptr %v_vid_13
+  %mv_45 = load i64, ptr %v_desc_2
+  %mv_46 = load i64, ptr %v_vid_13
+  %mv_47 = call i64 @taut_fn_mn_worker_ptr(i64 %mv_45, i64 %mv_46)
+  %mv_48 = load i64, ptr %v_self_p_1
+  %mv_49 = call i64 @taut_fn_rt_sched_deque_steal_batch_abi(i64 %mv_47, i64 %mv_48)
+  store i64 %mv_49, ptr %v_stolen_11
+  %mv_50 = load i64, ptr %v_stolen_11
+  %t12 = icmp ne i64 %mv_50, 0
+  %mv_52 = zext i1 %t12 to i64
+  %t13 = icmp ne i64 %mv_52, 0
+  br i1 %t13, label %bb_16, label %bb_17
+bb_15:
+  %mv_60 = load i64, ptr %v_desc_2
+  %mv_61 = load i64, ptr %v_nw_8
+  %mv_63 = add i64 %mv_61, 8
+  %mv_64 = call i64 @taut_fn_mn_worker_ptr(i64 %mv_60, i64 %mv_63)
+  %mv_65 = load i64, ptr %v_self_p_1
+  %mv_66 = call i64 @taut_fn_rt_sched_deque_steal_batch_abi(i64 %mv_64, i64 %mv_65)
+  store i64 %mv_66, ptr %v_ext_t_3
+  %mv_67 = load i64, ptr %v_ext_t_3
+  %t14 = icmp ne i64 %mv_67, 0
+  %mv_69 = zext i1 %t14 to i64
+  %t15 = icmp ne i64 %mv_69, 0
+  br i1 %t15, label %bb_19, label %bb_20
+bb_16:
+  %mv_53 = load i64, ptr %v_stolen_11
+  ret i64 %mv_53
+bb_17:
+  br label %bb_18
+bb_19:
+  %mv_70 = load i64, ptr %v_ext_t_3
+  ret i64 %mv_70
+bb_20:
+  br label %bb_21
+bb_18:
+  %mv_57 = load i64, ptr %v_k_5
+  %mv_58 = add nsw i64 %mv_57, 1
+  store i64 %mv_58, ptr %v_k_5
+  br label %bb_13
+bb_21:
+  %mv_73 = load i64, ptr %v_nw_8
+  %t16 = icmp sgt i64 %mv_73, 0
+  %mv_75 = zext i1 %t16 to i64
+  %t17 = icmp ne i64 %mv_75, 0
+  br i1 %t17, label %bb_22, label %bb_23
+bb_22:
+  %mv_78 = load i64, ptr %v_nw_8
+  %t18 = icmp sle i64 %mv_78, 64
+  %mv_80 = zext i1 %t18 to i64
+  br label %bb_23
+bb_23:
+  %mv_76 = phi i64 [ 0, %bb_21 ], [ %mv_80, %bb_22 ]
+  %t19 = icmp ne i64 %mv_76, 0
+  br i1 %t19, label %bb_24, label %bb_25
+bb_24:
+  %mv_81 = load i64, ptr %v_my_id_7
+  %t20 = icmp sge i64 %mv_81, 0
+  %mv_83 = zext i1 %t20 to i64
+  %t21 = icmp ne i64 %mv_83, 0
+  br i1 %t21, label %bb_27, label %bb_28
+bb_25:
+  br label %bb_26
+bb_27:
+  %mv_86 = load i64, ptr %v_my_id_7
+  %mv_87 = load i64, ptr %v_nw_8
+  %t22 = icmp slt i64 %mv_86, %mv_87
+  %mv_88 = zext i1 %t22 to i64
+  br label %bb_28
+bb_28:
+  %mv_84 = phi i64 [ 0, %bb_24 ], [ %mv_88, %bb_27 ]
+  %t23 = icmp ne i64 %mv_84, 0
+  br i1 %t23, label %bb_29, label %bb_30
+bb_26:
   ret i64 0
+bb_29:
+  %mv_89 = load i64, ptr %v_my_id_7
+  %mv_91 = add nsw i64 %mv_89, 1
+  br label %bb_31
+bb_30:
+  br label %bb_31
+bb_31:
+  %mv_93 = phi i64 [ %mv_91, %bb_29 ], [ 0, %bb_30 ]
+  store i64 %mv_93, ptr %v_start_10
+  store i64 0, ptr %v_i_4
+  br label %bb_32
+bb_32:
+  %mv_95 = load i64, ptr %v_i_4
+  %mv_96 = load i64, ptr %v_nw_8
+  %t24 = icmp slt i64 %mv_95, %mv_96
+  %mv_97 = zext i1 %t24 to i64
+  %t25 = icmp ne i64 %mv_97, 0
+  br i1 %t25, label %bb_33, label %bb_34
+bb_33:
+  %mv_98 = load i64, ptr %v_start_10
+  %mv_99 = load i64, ptr %v_i_4
+  %mv_100 = load i64, ptr %v_nw_8
+  %mv_101 = call i64 @taut_fn_sync_sched_peer_victim(i64 %mv_98, i64 %mv_99, i64 %mv_100)
+  store i64 %mv_101, ptr %v_vid_0_14
+  %mv_102 = load i64, ptr %v_vid_0_14
+  %mv_103 = load i64, ptr %v_my_id_7
+  %t26 = icmp ne i64 %mv_102, %mv_103
+  %mv_104 = zext i1 %t26 to i64
+  %t27 = icmp ne i64 %mv_104, 0
+  br i1 %t27, label %bb_35, label %bb_36
+bb_34:
+  br label %bb_26
+bb_35:
+  %mv_105 = load i64, ptr %v_desc_2
+  %mv_106 = load i64, ptr %v_vid_0_14
+  %mv_107 = call i64 @taut_fn_mn_worker_ptr(i64 %mv_105, i64 %mv_106)
+  %mv_108 = load i64, ptr %v_self_p_1
+  %mv_109 = call i64 @taut_fn_rt_sched_deque_steal_batch_abi(i64 %mv_107, i64 %mv_108)
+  store i64 %mv_109, ptr %v_stolen_1_12
+  %mv_110 = load i64, ptr %v_stolen_1_12
+  %t28 = icmp ne i64 %mv_110, 0
+  %mv_112 = zext i1 %t28 to i64
+  %t29 = icmp ne i64 %mv_112, 0
+  br i1 %t29, label %bb_38, label %bb_39
+bb_36:
+  br label %bb_37
+bb_38:
+  %mv_113 = load i64, ptr %v_stolen_1_12
+  ret i64 %mv_113
+bb_39:
+  br label %bb_40
+bb_37:
+  %mv_119 = load i64, ptr %v_i_4
+  %mv_120 = add nsw i64 %mv_119, 1
+  store i64 %mv_120, ptr %v_i_4
+  br label %bb_32
+bb_40:
+  br label %bb_37
 }
 
 define i64 @taut_sched_find_work_abi(i64 %c_arg_0) nounwind {
@@ -7065,108 +6295,98 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_sched_wake_one_sleeper_abi() nounwind {
+define i64 @taut_fn_rt_sched_wake_one_sleeper_abi() nounwind {
 entry:
   %v_desc_1 = alloca i64
   store i64 0, ptr %v_desc_1
-  %v_slp_ptr_2 = alloca i64
-  store i64 0, ptr %v_slp_ptr_2
-  %ifres_3 = alloca i64
-  store i64 0, ptr %ifres_3
-  %v_nw_4 = alloca i64
-  store i64 0, ptr %v_nw_4
-  %v_i_5 = alloca i64
-  store i64 0, ptr %v_i_5
-  %v_q_6 = alloca i64
-  store i64 0, ptr %v_q_6
-  %v_p_slp_7 = alloca i64
-  store i64 0, ptr %v_p_slp_7
-  %ifres_8 = alloca i64
-  store i64 0, ptr %ifres_8
-  %ifres_9 = alloca i64
-  store i64 0, ptr %ifres_9
+  %v_i_2 = alloca i64
+  store i64 0, ptr %v_i_2
+  %v_nw_3 = alloca i64
+  store i64 0, ptr %v_nw_3
+  %v_p_slp_4 = alloca i64
+  store i64 0, ptr %v_p_slp_4
+  %v_q_5 = alloca i64
+  store i64 0, ptr %v_q_5
+  %v_slp_ptr_6 = alloca i64
+  store i64 0, ptr %v_slp_ptr_6
   %t1 = call i64 @taut_sched_desc_abi()
-  store i64 %t1, ptr %v_desc_1
-  %t2 = load i64, ptr %v_desc_1
-  %t3 = add i64 %t2, 56
-  %t4 = call i64 @taut_fn_s_rd(i64 %t3)
-  store i64 %t4, ptr %v_slp_ptr_2
-  %t5 = load i64, ptr %v_slp_ptr_2
-  %t6 = inttoptr i64 %t5 to ptr
-  %t7 = load atomic i64, ptr %t6 acquire, align 8
-  %t8 = icmp sgt i64 %t7, 0
-  %t9 = zext i1 %t8 to i64
-  %t10 = icmp ne i64 %t9, 0
-  br i1 %t10, label %then_1, label %else_2
-then_1:
-  %t11 = load i64, ptr %v_desc_1
-  %t12 = add i64 %t11, 24
-  %t13 = call i64 @taut_fn_s_rd(i64 %t12)
-  store i64 %t13, ptr %v_nw_4
-  store i64 0, ptr %v_i_5
-  br label %whdr_4
-whdr_4:
-  %t14 = load i64, ptr %v_i_5
-  %t15 = load i64, ptr %v_nw_4
-  %t16 = icmp slt i64 %t14, %t15
-  %t17 = zext i1 %t16 to i64
-  %t18 = icmp ne i64 %t17, 0
-  br i1 %t18, label %wbody_5, label %wexit_6
-wbody_5:
-  %t19 = load i64, ptr %v_desc_1
-  %t20 = load i64, ptr %v_i_5
-  %t21 = call i64 @taut_fn_mn_worker_ptr(i64 %t19, i64 %t20)
-  store i64 %t21, ptr %v_q_6
-  %t22 = load i64, ptr %v_q_6
-  %t23 = add i64 %t22, 176
-  store i64 %t23, ptr %v_p_slp_7
-  %t24 = load i64, ptr %v_p_slp_7
-  %t25 = inttoptr i64 %t24 to ptr
-  %t26 = load atomic i64, ptr %t25 monotonic, align 8
-  %t27 = icmp ne i64 %t26, 0
-  %t28 = zext i1 %t27 to i64
-  %t29 = icmp ne i64 %t28, 0
-  br i1 %t29, label %then_7, label %else_8
-then_7:
-  %t30 = load i64, ptr %v_p_slp_7
-  %t31 = inttoptr i64 %t30 to ptr
-  %t32 = atomicrmw xchg ptr %t31, i64 0 acq_rel, align 8
-  %t33 = icmp ne i64 %t32, 0
-  %t34 = zext i1 %t33 to i64
-  %t35 = icmp ne i64 %t34, 0
-  br i1 %t35, label %then_10, label %else_11
-then_10:
-  %t36 = load i64, ptr %v_slp_ptr_2
-  %t37 = inttoptr i64 %t36 to ptr
-  %t38 = atomicrmw sub ptr %t37, i64 1 release, align 8
-  %t39 = load i64, ptr %v_i_5
-  call void @taut_sched_p_signal_abi(i64 %t39)
+  %mv_0 = add i64 %t1, 0
+  store i64 %mv_0, ptr %v_desc_1
+  %mv_1 = load i64, ptr %v_desc_1
+  %mv_3 = add i64 %mv_1, 56
+  %mv_4 = call i64 @taut_fn_s_rd(i64 %mv_3)
+  %mv_5 = add i64 %mv_4, 0
+  store i64 %mv_5, ptr %v_slp_ptr_6
+  %mv_6 = load i64, ptr %v_slp_ptr_6
+  %t2 = inttoptr i64 %mv_6 to ptr
+  %mv_8 = load atomic i64, ptr %t2 acquire, align 8
+  %t3 = icmp sgt i64 %mv_8, 0
+  %mv_10 = zext i1 %t3 to i64
+  %t4 = icmp ne i64 %mv_10, 0
+  br i1 %t4, label %bb_1, label %bb_2
+bb_1:
+  %mv_11 = load i64, ptr %v_desc_1
+  %mv_13 = add i64 %mv_11, 24
+  %mv_14 = call i64 @taut_fn_s_rd(i64 %mv_13)
+  store i64 %mv_14, ptr %v_nw_3
+  store i64 0, ptr %v_i_2
+  br label %bb_4
+bb_2:
+  br label %bb_3
+bb_4:
+  %mv_16 = load i64, ptr %v_i_2
+  %mv_17 = load i64, ptr %v_nw_3
+  %t5 = icmp slt i64 %mv_16, %mv_17
+  %mv_18 = zext i1 %t5 to i64
+  %t6 = icmp ne i64 %mv_18, 0
+  br i1 %t6, label %bb_5, label %bb_6
+bb_3:
   ret i64 0
-else_11:
-  store i64 0, ptr %ifres_9
-  br label %endif_12
-endif_12:
-  %t40 = load i64, ptr %ifres_9
-  store i64 0, ptr %ifres_8
-  br label %endif_9
-else_8:
-  store i64 0, ptr %ifres_8
-  br label %endif_9
-endif_9:
-  %t41 = load i64, ptr %ifres_8
-  %t42 = load i64, ptr %v_i_5
-  %t43 = add nsw i64 %t42, 1
-  store i64 %t43, ptr %v_i_5
-  br label %whdr_4
-wexit_6:
-  store i64 0, ptr %ifres_3
-  br label %endif_3
-else_2:
-  store i64 0, ptr %ifres_3
-  br label %endif_3
-endif_3:
-  %t44 = load i64, ptr %ifres_3
+bb_5:
+  %mv_19 = load i64, ptr %v_desc_1
+  %mv_20 = load i64, ptr %v_i_2
+  %mv_21 = call i64 @taut_fn_mn_worker_ptr(i64 %mv_19, i64 %mv_20)
+  store i64 %mv_21, ptr %v_q_5
+  %mv_22 = load i64, ptr %v_q_5
+  %mv_24 = add i64 %mv_22, 176
+  %mv_25 = add i64 %mv_24, 0
+  store i64 %mv_25, ptr %v_p_slp_4
+  %mv_26 = load i64, ptr %v_p_slp_4
+  %t7 = inttoptr i64 %mv_26 to ptr
+  %mv_28 = load atomic i64, ptr %t7 monotonic, align 8
+  %t8 = icmp ne i64 %mv_28, 0
+  %mv_30 = zext i1 %t8 to i64
+  %t9 = icmp ne i64 %mv_30, 0
+  br i1 %t9, label %bb_7, label %bb_8
+bb_6:
+  br label %bb_3
+bb_7:
+  %mv_31 = load i64, ptr %v_p_slp_4
+  %t10 = inttoptr i64 %mv_31 to ptr
+  %mv_34 = atomicrmw xchg ptr %t10, i64 0 acq_rel, align 8
+  %t11 = icmp ne i64 %mv_34, 0
+  %mv_36 = zext i1 %t11 to i64
+  %t12 = icmp ne i64 %mv_36, 0
+  br i1 %t12, label %bb_10, label %bb_11
+bb_8:
+  br label %bb_9
+bb_10:
+  %mv_37 = load i64, ptr %v_slp_ptr_6
+  %t13 = inttoptr i64 %mv_37 to ptr
+  %mv_40 = atomicrmw sub ptr %t13, i64 1 release, align 8
+  %mv_41 = load i64, ptr %v_i_2
+  call void @taut_sched_p_signal_abi(i64 %mv_41)
+  %mv_42 = add i64 0, 0
   ret i64 0
+bb_11:
+  br label %bb_12
+bb_9:
+  %mv_48 = load i64, ptr %v_i_2
+  %mv_49 = add nsw i64 %mv_48, 1
+  store i64 %mv_49, ptr %v_i_2
+  br label %bb_4
+bb_12:
+  br label %bb_9
 }
 
 define void @taut_sched_wake_one_sleeper_abi() nounwind {
@@ -7175,74 +6395,76 @@ entry:
   ret void
 }
 
-define internal i64 @taut_fn_rt_sched_wake_async_task_abi(i64 %arg_0) nounwind {
+define i64 @taut_fn_rt_sched_wake_async_task_abi(i64 %arg_0) nounwind {
 entry:
   %v_t_1 = alloca i64
   store i64 0, ptr %v_t_1
-  %ifres_2 = alloca i64
-  store i64 0, ptr %ifres_2
-  %v_desc_3 = alloca i64
-  store i64 0, ptr %v_desc_3
-  %v_ext_mu_4 = alloca i64
-  store i64 0, ptr %v_ext_mu_4
-  %v_ext_q_5 = alloca i64
-  store i64 0, ptr %v_ext_q_5
-  %v_pushed_6 = alloca i64
-  store i64 0, ptr %v_pushed_6
+  %v_desc_2 = alloca i64
+  store i64 0, ptr %v_desc_2
+  %v_ext_mu_3 = alloca i64
+  store i64 0, ptr %v_ext_mu_3
+  %v_ext_q_4 = alloca i64
+  store i64 0, ptr %v_ext_q_4
+  %v_pushed_5 = alloca i64
+  store i64 0, ptr %v_pushed_5
   store i64 %arg_0, ptr %v_t_1
-  %t1 = load i64, ptr %v_t_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
+  %mv_0 = load i64, ptr %v_t_1
+  %t1 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_2, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-endif_3:
-  %t5 = load i64, ptr %ifres_2
-  %t6 = call i64 @taut_sched_desc_abi()
-  store i64 %t6, ptr %v_desc_3
-  %t7 = load i64, ptr %v_desc_3
-  %t8 = add i64 %t7, 112
-  %t9 = call i64 @taut_fn_s_rd(i64 %t8)
-  store i64 %t9, ptr %v_ext_mu_4
-  %t10 = load i64, ptr %v_desc_3
-  %t11 = load i64, ptr %v_desc_3
-  %t12 = add i64 %t11, 24
-  %t13 = call i64 @taut_fn_s_rd(i64 %t12)
-  %t14 = add i64 %t13, 8
-  %t15 = call i64 @taut_fn_mn_worker_ptr(i64 %t10, i64 %t14)
-  store i64 %t15, ptr %v_ext_q_5
-  %t16 = load i64, ptr %v_ext_mu_4
-  call void @taut_os_mu_lock(i64 %t16)
-  %t17 = load i64, ptr %v_ext_q_5
-  %t18 = load i64, ptr %v_t_1
-  %t19 = call i64 @taut_fn_rt_sched_deque_push_owner_abi(i64 %t17, i64 %t18)
-  store i64 %t19, ptr %v_pushed_6
-  %t20 = load i64, ptr %v_ext_mu_4
-  call void @taut_os_mu_unlock(i64 %t20)
-  br label %whdr_4
-whdr_4:
-  %t21 = load i64, ptr %v_pushed_6
-  %t22 = icmp eq i64 %t21, 0
-  %t23 = zext i1 %t22 to i64
-  %t24 = icmp ne i64 %t23, 0
-  br i1 %t24, label %wbody_5, label %wexit_6
-wbody_5:
+bb_2:
+  br label %bb_3
+bb_3:
+  %t3 = call i64 @taut_sched_desc_abi()
+  %mv_5 = add i64 %t3, 0
+  store i64 %mv_5, ptr %v_desc_2
+  %mv_6 = load i64, ptr %v_desc_2
+  %mv_8 = add i64 %mv_6, 112
+  %mv_9 = call i64 @taut_fn_s_rd(i64 %mv_8)
+  store i64 %mv_9, ptr %v_ext_mu_3
+  %mv_10 = load i64, ptr %v_desc_2
+  %mv_11 = load i64, ptr %v_desc_2
+  %mv_13 = add i64 %mv_11, 24
+  %mv_14 = call i64 @taut_fn_s_rd(i64 %mv_13)
+  %mv_16 = add i64 %mv_14, 8
+  %mv_17 = call i64 @taut_fn_mn_worker_ptr(i64 %mv_10, i64 %mv_16)
+  store i64 %mv_17, ptr %v_ext_q_4
+  %mv_18 = load i64, ptr %v_ext_mu_3
+  call void @taut_os_mu_lock(i64 %mv_18)
+  %mv_19 = add i64 0, 0
+  %mv_20 = load i64, ptr %v_ext_q_4
+  %mv_21 = load i64, ptr %v_t_1
+  %mv_22 = call i64 @taut_fn_rt_sched_deque_push_owner_abi(i64 %mv_20, i64 %mv_21)
+  store i64 %mv_22, ptr %v_pushed_5
+  %mv_23 = load i64, ptr %v_ext_mu_3
+  call void @taut_os_mu_unlock(i64 %mv_23)
+  %mv_24 = add i64 0, 0
+  br label %bb_4
+bb_4:
+  %mv_25 = load i64, ptr %v_pushed_5
+  %t4 = icmp eq i64 %mv_25, 0
+  %mv_27 = zext i1 %t4 to i64
+  %t5 = icmp ne i64 %mv_27, 0
+  br i1 %t5, label %bb_5, label %bb_6
+bb_5:
   call void @taut_os_yield_abi()
-  %t25 = load i64, ptr %v_ext_mu_4
-  call void @taut_os_mu_lock(i64 %t25)
-  %t26 = load i64, ptr %v_ext_q_5
-  %t27 = load i64, ptr %v_t_1
-  %t28 = call i64 @taut_fn_rt_sched_deque_push_owner_abi(i64 %t26, i64 %t27)
-  store i64 %t28, ptr %v_pushed_6
-  %t29 = load i64, ptr %v_ext_mu_4
-  call void @taut_os_mu_unlock(i64 %t29)
-  br label %whdr_4
-wexit_6:
-  %t30 = call i64 @taut_fn_rt_sched_wake_one_sleeper_abi()
+  %mv_28 = add i64 0, 0
+  %mv_29 = load i64, ptr %v_ext_mu_3
+  call void @taut_os_mu_lock(i64 %mv_29)
+  %mv_30 = add i64 0, 0
+  %mv_31 = load i64, ptr %v_ext_q_4
+  %mv_32 = load i64, ptr %v_t_1
+  %mv_33 = call i64 @taut_fn_rt_sched_deque_push_owner_abi(i64 %mv_31, i64 %mv_32)
+  store i64 %mv_33, ptr %v_pushed_5
+  %mv_34 = load i64, ptr %v_ext_mu_3
+  call void @taut_os_mu_unlock(i64 %mv_34)
+  %mv_35 = add i64 0, 0
+  br label %bb_4
+bb_6:
+  %mv_36 = call i64 @taut_fn_rt_sched_wake_one_sleeper_abi()
   ret i64 0
 }
 
@@ -7252,121 +6474,106 @@ entry:
   ret void
 }
 
-define internal i64 @taut_fn_rt_sched_enter_blocking() nounwind {
+define i64 @taut_fn_rt_sched_enter_blocking() nounwind {
 entry:
-  %v_desc_1 = alloca i64
-  store i64 0, ptr %v_desc_1
-  %ifres_2 = alloca i64
-  store i64 0, ptr %ifres_2
+  %v_bd_1 = alloca i64
+  store i64 0, ptr %v_bd_1
+  %v_desc_2 = alloca i64
+  store i64 0, ptr %v_desc_2
   %v_m_3 = alloca i64
   store i64 0, ptr %v_m_3
-  %ifres_4 = alloca i64
-  store i64 0, ptr %ifres_4
+  %v_now_4 = alloca i64
+  store i64 0, ptr %v_now_4
   %v_p_5 = alloca i64
   store i64 0, ptr %v_p_5
-  %ifres_6 = alloca i64
-  store i64 0, ptr %ifres_6
-  %v_bd_7 = alloca i64
-  store i64 0, ptr %v_bd_7
-  %ifres_8 = alloca i64
-  store i64 0, ptr %ifres_8
-  %v_now_9 = alloca i64
-  store i64 0, ptr %v_now_9
-  %ifres_10 = alloca i64
-  store i64 0, ptr %ifres_10
   %t1 = call i64 @taut_sched_desc_abi()
-  store i64 %t1, ptr %v_desc_1
-  %t2 = load i64, ptr %v_desc_1
-  %t3 = call i64 @taut_fn_mn_sched_is_inited(i64 %t2)
-  %t5 = icmp eq i64 %t3, 0
-  %t4 = zext i1 %t5 to i64
-  %t6 = icmp ne i64 %t4, 0
-  br i1 %t6, label %then_1, label %else_2
-then_1:
+  %mv_0 = add i64 %t1, 0
+  store i64 %mv_0, ptr %v_desc_2
+  %mv_1 = load i64, ptr %v_desc_2
+  %mv_2 = call i64 @taut_fn_mn_sched_is_inited(i64 %mv_1)
+  %t2 = icmp eq i64 %mv_2, 0
+  %mv_3 = zext i1 %t2 to i64
+  %t3 = icmp ne i64 %mv_3, 0
+  br i1 %t3, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-endif_3:
-  %t7 = load i64, ptr %ifres_2
-  %t8 = call i64 @taut_sched_tls_get_m_abi()
-  store i64 %t8, ptr %v_m_3
-  %t9 = load i64, ptr %v_m_3
-  %t10 = icmp eq i64 %t9, 0
-  %t11 = zext i1 %t10 to i64
-  %t12 = icmp ne i64 %t11, 0
-  br i1 %t12, label %then_4, label %else_5
-then_4:
+bb_2:
+  br label %bb_3
+bb_3:
+  %t4 = call i64 @taut_sched_tls_get_m_abi()
+  %mv_6 = add i64 %t4, 0
+  store i64 %mv_6, ptr %v_m_3
+  %mv_7 = load i64, ptr %v_m_3
+  %t5 = icmp eq i64 %mv_7, 0
+  %mv_9 = zext i1 %t5 to i64
+  %t6 = icmp ne i64 %mv_9, 0
+  br i1 %t6, label %bb_4, label %bb_5
+bb_4:
   ret i64 0
-else_5:
-  store i64 0, ptr %ifres_4
-  br label %endif_6
-endif_6:
-  %t13 = load i64, ptr %ifres_4
-  %t14 = load i64, ptr %v_m_3
-  %t15 = add i64 %t14, 8
-  %t16 = call i64 @taut_fn_s_rd(i64 %t15)
-  store i64 %t16, ptr %v_p_5
-  %t17 = load i64, ptr %v_p_5
-  %t18 = icmp eq i64 %t17, 0
-  %t19 = zext i1 %t18 to i64
-  %t20 = icmp ne i64 %t19, 0
-  br i1 %t20, label %then_7, label %else_8
-then_7:
+bb_5:
+  br label %bb_6
+bb_6:
+  %mv_12 = load i64, ptr %v_m_3
+  %mv_14 = add i64 %mv_12, 8
+  %mv_15 = call i64 @taut_fn_s_rd(i64 %mv_14)
+  store i64 %mv_15, ptr %v_p_5
+  %mv_16 = load i64, ptr %v_p_5
+  %t7 = icmp eq i64 %mv_16, 0
+  %mv_18 = zext i1 %t7 to i64
+  %t8 = icmp ne i64 %mv_18, 0
+  br i1 %t8, label %bb_7, label %bb_8
+bb_7:
   ret i64 0
-else_8:
-  store i64 0, ptr %ifres_6
-  br label %endif_9
-endif_9:
-  %t21 = load i64, ptr %ifres_6
-  %t22 = load i64, ptr %v_m_3
-  %t23 = add i64 %t22, 32
-  %t24 = call i64 @taut_fn_s_rd(i64 %t23)
-  store i64 %t24, ptr %v_bd_7
-  %t25 = load i64, ptr %v_m_3
-  %t26 = add i64 %t25, 32
-  %t27 = load i64, ptr %v_bd_7
-  %t28 = add i64 %t27, 1
-  %t29 = call i64 @taut_fn_s_wr(i64 %t26, i64 %t28)
-  %t30 = load i64, ptr %v_bd_7
-  %t31 = icmp sgt i64 %t30, 0
-  %t32 = zext i1 %t31 to i64
-  %t33 = icmp ne i64 %t32, 0
-  br i1 %t33, label %then_10, label %else_11
-then_10:
+bb_8:
+  br label %bb_9
+bb_9:
+  %mv_21 = load i64, ptr %v_m_3
+  %mv_23 = add i64 %mv_21, 32
+  %mv_24 = call i64 @taut_fn_s_rd(i64 %mv_23)
+  store i64 %mv_24, ptr %v_bd_1
+  %mv_25 = load i64, ptr %v_m_3
+  %mv_27 = add i64 %mv_25, 32
+  %mv_28 = load i64, ptr %v_bd_1
+  %mv_30 = add i64 %mv_28, 1
+  %mv_31 = call i64 @taut_fn_s_wr(i64 %mv_27, i64 %mv_30)
+  %mv_32 = load i64, ptr %v_bd_1
+  %t9 = icmp sgt i64 %mv_32, 0
+  %mv_34 = zext i1 %t9 to i64
+  %t10 = icmp ne i64 %mv_34, 0
+  br i1 %t10, label %bb_10, label %bb_11
+bb_10:
   ret i64 0
-else_11:
-  store i64 0, ptr %ifres_8
-  br label %endif_12
-endif_12:
-  %t34 = load i64, ptr %ifres_8
-  %t35 = call i64 @taut_sched_mono_ns_abi()
-  store i64 %t35, ptr %v_now_9
-  %t36 = load i64, ptr %v_p_5
-  %t37 = add i64 %t36, 168
-  %t38 = load i64, ptr %v_now_9
-  %t39 = inttoptr i64 %t37 to ptr
-  store atomic i64 %t38, ptr %t39 monotonic, align 8
-  %t40 = load i64, ptr %v_p_5
-  %t41 = add i64 %t40, 128
-  %t42 = inttoptr i64 %t41 to ptr
-  %t43 = cmpxchg ptr %t42, i64 2, i64 3 acq_rel monotonic, align 8
-  %t44 = extractvalue { i64, i1 } %t43, 0
-  %t45 = icmp ne i64 %t44, 2
-  %t46 = zext i1 %t45 to i64
-  %t47 = icmp ne i64 %t46, 0
-  br i1 %t47, label %then_13, label %else_14
-then_13:
-  %t48 = load i64, ptr %v_m_3
-  %t49 = add i64 %t48, 8
-  %t50 = call i64 @taut_fn_s_wr(i64 %t49, i64 0)
-  store i64 0, ptr %ifres_10
-  br label %endif_15
-else_14:
-  store i64 0, ptr %ifres_10
-  br label %endif_15
-endif_15:
-  %t51 = load i64, ptr %ifres_10
+bb_11:
+  br label %bb_12
+bb_12:
+  %t11 = call i64 @taut_sched_mono_ns_abi()
+  %mv_37 = add i64 %t11, 0
+  store i64 %mv_37, ptr %v_now_4
+  %mv_38 = load i64, ptr %v_p_5
+  %mv_40 = add i64 %mv_38, 168
+  %mv_41 = add i64 %mv_40, 0
+  %mv_42 = load i64, ptr %v_now_4
+  %t12 = inttoptr i64 %mv_41 to ptr
+  store atomic i64 %mv_42, ptr %t12 monotonic, align 8
+  %mv_44 = add i64 0, 0
+  %mv_46 = load i64, ptr %v_p_5
+  %mv_48 = add i64 %mv_46, 128
+  %mv_49 = add i64 %mv_48, 0
+  %t13 = inttoptr i64 %mv_49 to ptr
+  %t14 = cmpxchg ptr %t13, i64 2, i64 3 acq_rel monotonic, align 8
+  %mv_54 = extractvalue { i64, i1 } %t14, 0
+  %t15 = icmp ne i64 %mv_54, 2
+  %mv_56 = zext i1 %t15 to i64
+  %t16 = icmp ne i64 %mv_56, 0
+  br i1 %t16, label %bb_13, label %bb_14
+bb_13:
+  %mv_57 = load i64, ptr %v_m_3
+  %mv_59 = add i64 %mv_57, 8
+  %mv_61 = call i64 @taut_fn_s_wr(i64 %mv_59, i64 0)
+  br label %bb_15
+bb_14:
+  br label %bb_15
+bb_15:
   ret i64 0
 }
 
@@ -7376,134 +6583,114 @@ entry:
   ret void
 }
 
-define internal i64 @taut_fn_rt_sched_exit_blocking() nounwind {
+define i64 @taut_fn_rt_sched_exit_blocking() nounwind {
 entry:
-  %v_desc_1 = alloca i64
-  store i64 0, ptr %v_desc_1
-  %ifres_2 = alloca i64
-  store i64 0, ptr %ifres_2
+  %v_bd_1 = alloca i64
+  store i64 0, ptr %v_bd_1
+  %v_desc_2 = alloca i64
+  store i64 0, ptr %v_desc_2
   %v_m_3 = alloca i64
   store i64 0, ptr %v_m_3
-  %ifres_4 = alloca i64
-  store i64 0, ptr %ifres_4
-  %v_bd_5 = alloca i64
-  store i64 0, ptr %v_bd_5
-  %ifres_6 = alloca i64
-  store i64 0, ptr %ifres_6
-  %v_nbd_7 = alloca i64
-  store i64 0, ptr %v_nbd_7
-  %ifres_8 = alloca i64
-  store i64 0, ptr %ifres_8
-  %v_p_9 = alloca i64
-  store i64 0, ptr %v_p_9
-  %ifres_10 = alloca i64
-  store i64 0, ptr %ifres_10
-  %ifres_11 = alloca i64
-  store i64 0, ptr %ifres_11
+  %v_nbd_4 = alloca i64
+  store i64 0, ptr %v_nbd_4
+  %v_p_5 = alloca i64
+  store i64 0, ptr %v_p_5
   %t1 = call i64 @taut_sched_desc_abi()
-  store i64 %t1, ptr %v_desc_1
-  %t2 = load i64, ptr %v_desc_1
-  %t3 = call i64 @taut_fn_mn_sched_is_inited(i64 %t2)
-  %t5 = icmp eq i64 %t3, 0
-  %t4 = zext i1 %t5 to i64
-  %t6 = icmp ne i64 %t4, 0
-  br i1 %t6, label %then_1, label %else_2
-then_1:
+  %mv_0 = add i64 %t1, 0
+  store i64 %mv_0, ptr %v_desc_2
+  %mv_1 = load i64, ptr %v_desc_2
+  %mv_2 = call i64 @taut_fn_mn_sched_is_inited(i64 %mv_1)
+  %t2 = icmp eq i64 %mv_2, 0
+  %mv_3 = zext i1 %t2 to i64
+  %t3 = icmp ne i64 %mv_3, 0
+  br i1 %t3, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-endif_3:
-  %t7 = load i64, ptr %ifres_2
-  %t8 = call i64 @taut_sched_tls_get_m_abi()
-  store i64 %t8, ptr %v_m_3
-  %t9 = load i64, ptr %v_m_3
-  %t10 = icmp eq i64 %t9, 0
-  %t11 = zext i1 %t10 to i64
-  %t12 = icmp ne i64 %t11, 0
-  br i1 %t12, label %then_4, label %else_5
-then_4:
+bb_2:
+  br label %bb_3
+bb_3:
+  %t4 = call i64 @taut_sched_tls_get_m_abi()
+  %mv_6 = add i64 %t4, 0
+  store i64 %mv_6, ptr %v_m_3
+  %mv_7 = load i64, ptr %v_m_3
+  %t5 = icmp eq i64 %mv_7, 0
+  %mv_9 = zext i1 %t5 to i64
+  %t6 = icmp ne i64 %mv_9, 0
+  br i1 %t6, label %bb_4, label %bb_5
+bb_4:
   ret i64 0
-else_5:
-  store i64 0, ptr %ifres_4
-  br label %endif_6
-endif_6:
-  %t13 = load i64, ptr %ifres_4
-  %t14 = load i64, ptr %v_m_3
-  %t15 = add i64 %t14, 32
-  %t16 = call i64 @taut_fn_s_rd(i64 %t15)
-  store i64 %t16, ptr %v_bd_5
-  %t17 = load i64, ptr %v_bd_5
-  %t18 = icmp sle i64 %t17, 0
-  %t19 = zext i1 %t18 to i64
-  %t20 = icmp ne i64 %t19, 0
-  br i1 %t20, label %then_7, label %else_8
-then_7:
+bb_5:
+  br label %bb_6
+bb_6:
+  %mv_12 = load i64, ptr %v_m_3
+  %mv_14 = add i64 %mv_12, 32
+  %mv_15 = call i64 @taut_fn_s_rd(i64 %mv_14)
+  store i64 %mv_15, ptr %v_bd_1
+  %mv_16 = load i64, ptr %v_bd_1
+  %t7 = icmp sle i64 %mv_16, 0
+  %mv_18 = zext i1 %t7 to i64
+  %t8 = icmp ne i64 %mv_18, 0
+  br i1 %t8, label %bb_7, label %bb_8
+bb_7:
   ret i64 0
-else_8:
-  store i64 0, ptr %ifres_6
-  br label %endif_9
-endif_9:
-  %t21 = load i64, ptr %ifres_6
-  %t22 = load i64, ptr %v_bd_5
-  %t23 = sub nsw i64 %t22, 1
-  store i64 %t23, ptr %v_nbd_7
-  %t24 = load i64, ptr %v_m_3
-  %t25 = add i64 %t24, 32
-  %t26 = load i64, ptr %v_nbd_7
-  %t27 = call i64 @taut_fn_s_wr(i64 %t25, i64 %t26)
-  %t28 = load i64, ptr %v_nbd_7
-  %t29 = icmp sgt i64 %t28, 0
-  %t30 = zext i1 %t29 to i64
-  %t31 = icmp ne i64 %t30, 0
-  br i1 %t31, label %then_10, label %else_11
-then_10:
+bb_8:
+  br label %bb_9
+bb_9:
+  %mv_21 = load i64, ptr %v_bd_1
+  %mv_23 = sub nsw i64 %mv_21, 1
+  store i64 %mv_23, ptr %v_nbd_4
+  %mv_24 = load i64, ptr %v_m_3
+  %mv_26 = add i64 %mv_24, 32
+  %mv_27 = load i64, ptr %v_nbd_4
+  %mv_28 = call i64 @taut_fn_s_wr(i64 %mv_26, i64 %mv_27)
+  %mv_29 = load i64, ptr %v_nbd_4
+  %t9 = icmp sgt i64 %mv_29, 0
+  %mv_31 = zext i1 %t9 to i64
+  %t10 = icmp ne i64 %mv_31, 0
+  br i1 %t10, label %bb_10, label %bb_11
+bb_10:
   ret i64 0
-else_11:
-  store i64 0, ptr %ifres_8
-  br label %endif_12
-endif_12:
-  %t32 = load i64, ptr %ifres_8
-  %t33 = load i64, ptr %v_m_3
-  %t34 = add i64 %t33, 8
-  %t35 = call i64 @taut_fn_s_rd(i64 %t34)
-  store i64 %t35, ptr %v_p_9
-  %t36 = load i64, ptr %v_p_9
-  %t37 = icmp eq i64 %t36, 0
-  %t38 = zext i1 %t37 to i64
-  %t39 = icmp ne i64 %t38, 0
-  br i1 %t39, label %then_13, label %else_14
-then_13:
+bb_11:
+  br label %bb_12
+bb_12:
+  %mv_34 = load i64, ptr %v_m_3
+  %mv_36 = add i64 %mv_34, 8
+  %mv_37 = call i64 @taut_fn_s_rd(i64 %mv_36)
+  store i64 %mv_37, ptr %v_p_5
+  %mv_38 = load i64, ptr %v_p_5
+  %t11 = icmp eq i64 %mv_38, 0
+  %mv_40 = zext i1 %t11 to i64
+  %t12 = icmp ne i64 %mv_40, 0
+  br i1 %t12, label %bb_13, label %bb_14
+bb_13:
   ret i64 0
-else_14:
-  store i64 0, ptr %ifres_10
-  br label %endif_15
-endif_15:
-  %t40 = load i64, ptr %ifres_10
-  %t41 = load i64, ptr %v_p_9
-  %t42 = add i64 %t41, 128
-  %t43 = inttoptr i64 %t42 to ptr
-  %t44 = cmpxchg ptr %t43, i64 3, i64 2 acq_rel monotonic, align 8
-  %t45 = extractvalue { i64, i1 } %t44, 0
-  %t46 = icmp eq i64 %t45, 3
-  %t47 = zext i1 %t46 to i64
-  %t48 = icmp ne i64 %t47, 0
-  br i1 %t48, label %then_16, label %else_17
-then_16:
-  %t49 = load i64, ptr %v_p_9
-  %t50 = add i64 %t49, 168
-  %t51 = inttoptr i64 %t50 to ptr
-  store atomic i64 0, ptr %t51 monotonic, align 8
-  store i64 0, ptr %ifres_11
-  br label %endif_18
-else_17:
-  %t52 = load i64, ptr %v_m_3
-  %t53 = add i64 %t52, 8
-  %t54 = call i64 @taut_fn_s_wr(i64 %t53, i64 0)
-  store i64 0, ptr %ifres_11
-  br label %endif_18
-endif_18:
-  %t55 = load i64, ptr %ifres_11
+bb_14:
+  br label %bb_15
+bb_15:
+  %mv_43 = load i64, ptr %v_p_5
+  %mv_45 = add i64 %mv_43, 128
+  %mv_46 = add i64 %mv_45, 0
+  %t13 = inttoptr i64 %mv_46 to ptr
+  %t14 = cmpxchg ptr %t13, i64 3, i64 2 acq_rel monotonic, align 8
+  %mv_51 = extractvalue { i64, i1 } %t14, 0
+  %t15 = icmp eq i64 %mv_51, 3
+  %mv_53 = zext i1 %t15 to i64
+  %t16 = icmp ne i64 %mv_53, 0
+  br i1 %t16, label %bb_16, label %bb_17
+bb_16:
+  %mv_54 = load i64, ptr %v_p_5
+  %mv_56 = add i64 %mv_54, 168
+  %mv_57 = add i64 %mv_56, 0
+  %t17 = inttoptr i64 %mv_57 to ptr
+  store atomic i64 0, ptr %t17 monotonic, align 8
+  %mv_60 = add i64 0, 0
+  br label %bb_18
+bb_17:
+  %mv_62 = load i64, ptr %v_m_3
+  %mv_64 = add i64 %mv_62, 8
+  %mv_66 = call i64 @taut_fn_s_wr(i64 %mv_64, i64 0)
+  br label %bb_18
+bb_18:
   ret i64 0
 }
 
@@ -7513,135 +6700,110 @@ entry:
   ret void
 }
 
-define internal i64 @taut_fn_rt_sched_consume_poll_budget() nounwind {
+define i64 @taut_fn_rt_sched_consume_poll_budget() nounwind {
 entry:
-  %v_desc_1 = alloca i64
-  store i64 0, ptr %v_desc_1
-  %ifres_2 = alloca i64
-  store i64 0, ptr %ifres_2
+  %v_b_1 = alloca i64
+  store i64 0, ptr %v_b_1
+  %v_desc_2 = alloca i64
+  store i64 0, ptr %v_desc_2
   %v_m_3 = alloca i64
   store i64 0, ptr %v_m_3
-  %and_4 = alloca i64
-  store i64 0, ptr %and_4
-  %ifres_5 = alloca i64
-  store i64 0, ptr %ifres_5
-  %v_b_6 = alloca i64
-  store i64 0, ptr %v_b_6
-  %ifres_7 = alloca i64
-  store i64 0, ptr %ifres_7
-  %v_nb_8 = alloca i64
-  store i64 0, ptr %v_nb_8
-  %ifres_9 = alloca i64
-  store i64 0, ptr %ifres_9
-  %v_p_10 = alloca i64
-  store i64 0, ptr %v_p_10
-  %ifres_11 = alloca i64
-  store i64 0, ptr %ifres_11
+  %v_nb_4 = alloca i64
+  store i64 0, ptr %v_nb_4
+  %v_p_5 = alloca i64
+  store i64 0, ptr %v_p_5
   %t1 = call i64 @taut_sched_desc_abi()
-  store i64 %t1, ptr %v_desc_1
-  %t2 = load i64, ptr %v_desc_1
-  %t3 = call i64 @taut_fn_mn_sched_is_inited(i64 %t2)
-  %t5 = icmp eq i64 %t3, 0
-  %t4 = zext i1 %t5 to i64
-  %t6 = icmp ne i64 %t4, 0
-  br i1 %t6, label %then_1, label %else_2
-then_1:
+  %mv_0 = add i64 %t1, 0
+  store i64 %mv_0, ptr %v_desc_2
+  %mv_1 = load i64, ptr %v_desc_2
+  %mv_2 = call i64 @taut_fn_mn_sched_is_inited(i64 %mv_1)
+  %t2 = icmp eq i64 %mv_2, 0
+  %mv_3 = zext i1 %t2 to i64
+  %t3 = icmp ne i64 %mv_3, 0
+  br i1 %t3, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-endif_3:
-  %t7 = load i64, ptr %ifres_2
-  %t8 = call i64 @taut_sched_tls_get_m_abi()
-  store i64 %t8, ptr %v_m_3
-  %t9 = load i64, ptr %v_m_3
-  %t10 = icmp ne i64 %t9, 0
-  %t11 = zext i1 %t10 to i64
-  store i64 0, ptr %and_4
-  %t12 = icmp ne i64 %t11, 0
-  br i1 %t12, label %and_rhs_4, label %and_end_5
-and_rhs_4:
-  %t13 = load i64, ptr %v_m_3
-  %t14 = add i64 %t13, 48
-  %t15 = call i64 @taut_fn_s_rd(i64 %t14)
-  %t16 = icmp ne i64 %t15, 0
-  %t17 = zext i1 %t16 to i64
-  %t18 = icmp ne i64 %t17, 0
-  %t19 = zext i1 %t18 to i64
-  store i64 %t19, ptr %and_4
-  br label %and_end_5
-and_end_5:
-  %t20 = load i64, ptr %and_4
-  %t21 = icmp ne i64 %t20, 0
-  br i1 %t21, label %then_6, label %else_7
-then_6:
-  %t22 = load i64, ptr %v_m_3
-  %t23 = add i64 %t22, 56
-  %t24 = call i64 @taut_fn_s_rd(i64 %t23)
-  store i64 %t24, ptr %v_b_6
-  %t25 = load i64, ptr %v_b_6
-  %t26 = icmp sgt i64 %t25, 0
-  %t27 = zext i1 %t26 to i64
-  %t28 = icmp ne i64 %t27, 0
-  br i1 %t28, label %then_9, label %else_10
-then_9:
-  %t29 = load i64, ptr %v_b_6
-  %t30 = call i64 @taut_fn_sync_sched_poll_budget_next(i64 %t29)
-  store i64 %t30, ptr %v_nb_8
-  %t31 = load i64, ptr %v_m_3
-  %t32 = add i64 %t31, 56
-  %t33 = load i64, ptr %v_nb_8
-  %t34 = call i64 @taut_fn_s_wr(i64 %t32, i64 %t33)
-  %t35 = load i64, ptr %v_nb_8
-  %t36 = icmp eq i64 %t35, 0
-  %t37 = zext i1 %t36 to i64
-  %t38 = icmp ne i64 %t37, 0
-  br i1 %t38, label %then_12, label %else_13
-then_12:
-  %t39 = load i64, ptr %v_m_3
-  %t40 = add i64 %t39, 8
-  %t41 = call i64 @taut_fn_s_rd(i64 %t40)
-  store i64 %t41, ptr %v_p_10
-  %t42 = load i64, ptr %v_p_10
-  %t43 = icmp ne i64 %t42, 0
-  %t44 = zext i1 %t43 to i64
-  %t45 = icmp ne i64 %t44, 0
-  br i1 %t45, label %then_15, label %else_16
-then_15:
-  %t46 = load i64, ptr %v_p_10
-  %t47 = add i64 %t46, 136
-  %t48 = inttoptr i64 %t47 to ptr
-  store atomic i64 1, ptr %t48 monotonic, align 8
-  store i64 0, ptr %ifres_11
-  br label %endif_17
-else_16:
-  store i64 0, ptr %ifres_11
-  br label %endif_17
-endif_17:
-  %t49 = load i64, ptr %ifres_11
+bb_2:
+  br label %bb_3
+bb_3:
+  %t4 = call i64 @taut_sched_tls_get_m_abi()
+  %mv_6 = add i64 %t4, 0
+  store i64 %mv_6, ptr %v_m_3
+  %mv_7 = load i64, ptr %v_m_3
+  %t5 = icmp ne i64 %mv_7, 0
+  %mv_9 = zext i1 %t5 to i64
+  %t6 = icmp ne i64 %mv_9, 0
+  br i1 %t6, label %bb_4, label %bb_5
+bb_4:
+  %mv_12 = load i64, ptr %v_m_3
+  %mv_14 = add i64 %mv_12, 48
+  %mv_15 = call i64 @taut_fn_s_rd(i64 %mv_14)
+  %t7 = icmp ne i64 %mv_15, 0
+  %mv_17 = zext i1 %t7 to i64
+  br label %bb_5
+bb_5:
+  %mv_10 = phi i64 [ 0, %bb_3 ], [ %mv_17, %bb_4 ]
+  %t8 = icmp ne i64 %mv_10, 0
+  br i1 %t8, label %bb_6, label %bb_7
+bb_6:
+  %mv_18 = load i64, ptr %v_m_3
+  %mv_20 = add i64 %mv_18, 56
+  %mv_21 = call i64 @taut_fn_s_rd(i64 %mv_20)
+  store i64 %mv_21, ptr %v_b_1
+  %mv_22 = load i64, ptr %v_b_1
+  %t9 = icmp sgt i64 %mv_22, 0
+  %mv_24 = zext i1 %t9 to i64
+  %t10 = icmp ne i64 %mv_24, 0
+  br i1 %t10, label %bb_9, label %bb_10
+bb_7:
+  br label %bb_8
+bb_9:
+  %mv_25 = load i64, ptr %v_b_1
+  %mv_26 = call i64 @taut_fn_sync_sched_poll_budget_next(i64 %mv_25)
+  store i64 %mv_26, ptr %v_nb_4
+  %mv_27 = load i64, ptr %v_m_3
+  %mv_29 = add i64 %mv_27, 56
+  %mv_30 = load i64, ptr %v_nb_4
+  %mv_31 = call i64 @taut_fn_s_wr(i64 %mv_29, i64 %mv_30)
+  %mv_32 = load i64, ptr %v_nb_4
+  %t11 = icmp eq i64 %mv_32, 0
+  %mv_34 = zext i1 %t11 to i64
+  %t12 = icmp ne i64 %mv_34, 0
+  br i1 %t12, label %bb_12, label %bb_13
+bb_10:
+  br label %bb_11
+bb_8:
+  ret i64 0
+bb_12:
+  %mv_35 = load i64, ptr %v_m_3
+  %mv_37 = add i64 %mv_35, 8
+  %mv_38 = call i64 @taut_fn_s_rd(i64 %mv_37)
+  store i64 %mv_38, ptr %v_p_5
+  %mv_39 = load i64, ptr %v_p_5
+  %t13 = icmp ne i64 %mv_39, 0
+  %mv_41 = zext i1 %t13 to i64
+  %t14 = icmp ne i64 %mv_41, 0
+  br i1 %t14, label %bb_15, label %bb_16
+bb_13:
+  br label %bb_14
+bb_11:
+  br label %bb_8
+bb_15:
+  %mv_42 = load i64, ptr %v_p_5
+  %mv_44 = add i64 %mv_42, 136
+  %mv_45 = add i64 %mv_44, 0
+  %t15 = inttoptr i64 %mv_45 to ptr
+  store atomic i64 1, ptr %t15 monotonic, align 8
+  %mv_48 = add i64 0, 0
+  br label %bb_17
+bb_16:
+  br label %bb_17
+bb_14:
+  br label %bb_11
+bb_17:
   call void @taut_sched_set_preempt_flag_abi(i64 1)
-  store i64 0, ptr %ifres_9
-  br label %endif_14
-else_13:
-  store i64 0, ptr %ifres_9
-  br label %endif_14
-endif_14:
-  %t50 = load i64, ptr %ifres_9
-  store i64 0, ptr %ifres_7
-  br label %endif_11
-else_10:
-  store i64 0, ptr %ifres_7
-  br label %endif_11
-endif_11:
-  %t51 = load i64, ptr %ifres_7
-  store i64 0, ptr %ifres_5
-  br label %endif_8
-else_7:
-  store i64 0, ptr %ifres_5
-  br label %endif_8
-endif_8:
-  %t52 = load i64, ptr %ifres_5
-  ret i64 0
+  %mv_53 = add i64 0, 0
+  br label %bb_14
 }
 
 define void @taut_sched_consume_poll_budget() nounwind {
@@ -7650,96 +6812,76 @@ entry:
   ret void
 }
 
-define internal i64 @taut_fn_rt_async_should_preempt() nounwind {
+define i64 @taut_fn_rt_async_should_preempt() nounwind {
 entry:
   %v_m_1 = alloca i64
   store i64 0, ptr %v_m_1
-  %and_2 = alloca i64
-  store i64 0, ptr %and_2
-  %ifres_3 = alloca i64
-  store i64 0, ptr %ifres_3
-  %ifres_4 = alloca i64
-  store i64 0, ptr %ifres_4
-  %v_p_5 = alloca i64
-  store i64 0, ptr %v_p_5
-  %ifres_6 = alloca i64
-  store i64 0, ptr %ifres_6
-  %ifres_7 = alloca i64
-  store i64 0, ptr %ifres_7
+  %v_p_2 = alloca i64
+  store i64 0, ptr %v_p_2
   %t1 = call i64 @taut_sched_tls_get_m_abi()
-  store i64 %t1, ptr %v_m_1
-  %t2 = load i64, ptr %v_m_1
-  %t3 = icmp ne i64 %t2, 0
-  %t4 = zext i1 %t3 to i64
-  store i64 0, ptr %and_2
-  %t5 = icmp ne i64 %t4, 0
-  br i1 %t5, label %and_rhs_1, label %and_end_2
-and_rhs_1:
-  %t6 = load i64, ptr %v_m_1
-  %t7 = add i64 %t6, 48
-  %t8 = call i64 @taut_fn_s_rd(i64 %t7)
-  %t9 = icmp ne i64 %t8, 0
-  %t10 = zext i1 %t9 to i64
-  %t11 = icmp ne i64 %t10, 0
-  %t12 = zext i1 %t11 to i64
-  store i64 %t12, ptr %and_2
-  br label %and_end_2
-and_end_2:
-  %t13 = load i64, ptr %and_2
-  %t14 = icmp ne i64 %t13, 0
-  br i1 %t14, label %then_3, label %else_4
-then_3:
-  %t15 = load i64, ptr %v_m_1
-  %t16 = add i64 %t15, 56
-  %t17 = call i64 @taut_fn_s_rd(i64 %t16)
-  %t18 = icmp sle i64 %t17, 0
-  %t19 = zext i1 %t18 to i64
-  %t20 = icmp ne i64 %t19, 0
-  br i1 %t20, label %then_6, label %else_7
-then_6:
+  %mv_0 = add i64 %t1, 0
+  store i64 %mv_0, ptr %v_m_1
+  %mv_1 = load i64, ptr %v_m_1
+  %t2 = icmp ne i64 %mv_1, 0
+  %mv_3 = zext i1 %t2 to i64
+  %t3 = icmp ne i64 %mv_3, 0
+  br i1 %t3, label %bb_1, label %bb_2
+bb_1:
+  %mv_6 = load i64, ptr %v_m_1
+  %mv_8 = add i64 %mv_6, 48
+  %mv_9 = call i64 @taut_fn_s_rd(i64 %mv_8)
+  %t4 = icmp ne i64 %mv_9, 0
+  %mv_11 = zext i1 %t4 to i64
+  br label %bb_2
+bb_2:
+  %mv_4 = phi i64 [ 0, %entry ], [ %mv_11, %bb_1 ]
+  %t5 = icmp ne i64 %mv_4, 0
+  br i1 %t5, label %bb_3, label %bb_4
+bb_3:
+  %mv_12 = load i64, ptr %v_m_1
+  %mv_14 = add i64 %mv_12, 56
+  %mv_15 = call i64 @taut_fn_s_rd(i64 %mv_14)
+  %t6 = icmp sle i64 %mv_15, 0
+  %mv_17 = zext i1 %t6 to i64
+  %t7 = icmp ne i64 %mv_17, 0
+  br i1 %t7, label %bb_6, label %bb_7
+bb_4:
+  br label %bb_5
+bb_6:
   ret i64 1
-else_7:
-  store i64 0, ptr %ifres_4
-  br label %endif_8
-endif_8:
-  %t21 = load i64, ptr %ifres_4
-  %t22 = load i64, ptr %v_m_1
-  %t23 = add i64 %t22, 8
-  %t24 = call i64 @taut_fn_s_rd(i64 %t23)
-  store i64 %t24, ptr %v_p_5
-  %t25 = load i64, ptr %v_p_5
-  %t26 = icmp ne i64 %t25, 0
-  %t27 = zext i1 %t26 to i64
-  %t28 = icmp ne i64 %t27, 0
-  br i1 %t28, label %then_9, label %else_10
-then_9:
-  %t29 = load i64, ptr %v_p_5
-  %t30 = add i64 %t29, 136
-  %t31 = inttoptr i64 %t30 to ptr
-  %t32 = load atomic i64, ptr %t31 monotonic, align 8
-  %t33 = icmp ne i64 %t32, 0
-  %t34 = zext i1 %t33 to i64
-  %t35 = icmp ne i64 %t34, 0
-  br i1 %t35, label %then_12, label %else_13
-then_12:
-  ret i64 1
-else_13:
-  store i64 0, ptr %ifres_7
-  br label %endif_14
-endif_14:
-  %t36 = load i64, ptr %ifres_7
+bb_7:
+  br label %bb_8
+bb_5:
   ret i64 0
-else_10:
-  store i64 0, ptr %ifres_6
-  br label %endif_11
-endif_11:
-  %t37 = load i64, ptr %ifres_6
+bb_8:
+  %mv_21 = load i64, ptr %v_m_1
+  %mv_23 = add i64 %mv_21, 8
+  %mv_24 = call i64 @taut_fn_s_rd(i64 %mv_23)
+  store i64 %mv_24, ptr %v_p_2
+  %mv_25 = load i64, ptr %v_p_2
+  %t8 = icmp ne i64 %mv_25, 0
+  %mv_27 = zext i1 %t8 to i64
+  %t9 = icmp ne i64 %mv_27, 0
+  br i1 %t9, label %bb_9, label %bb_10
+bb_9:
+  %mv_28 = load i64, ptr %v_p_2
+  %mv_30 = add i64 %mv_28, 136
+  %mv_31 = add i64 %mv_30, 0
+  %t10 = inttoptr i64 %mv_31 to ptr
+  %mv_33 = load atomic i64, ptr %t10 monotonic, align 8
+  %t11 = icmp ne i64 %mv_33, 0
+  %mv_35 = zext i1 %t11 to i64
+  %t12 = icmp ne i64 %mv_35, 0
+  br i1 %t12, label %bb_12, label %bb_13
+bb_10:
+  br label %bb_11
+bb_12:
   ret i64 1
-else_4:
-  store i64 0, ptr %ifres_3
-  br label %endif_5
-endif_5:
-  %t38 = load i64, ptr %ifres_3
+bb_13:
+  br label %bb_14
+bb_11:
+  ret i64 1
+bb_14:
   ret i64 0
 }
 
@@ -7749,66 +6891,54 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_sched_should_preempt() nounwind {
+define i64 @taut_fn_rt_sched_should_preempt() nounwind {
 entry:
   %v_m_1 = alloca i64
   store i64 0, ptr %v_m_1
-  %ifres_2 = alloca i64
-  store i64 0, ptr %ifres_2
-  %v_p_3 = alloca i64
-  store i64 0, ptr %v_p_3
-  %ifres_4 = alloca i64
-  store i64 0, ptr %ifres_4
-  %ifres_5 = alloca i64
-  store i64 0, ptr %ifres_5
+  %v_p_2 = alloca i64
+  store i64 0, ptr %v_p_2
   %t1 = call i64 @taut_sched_tls_get_m_abi()
-  store i64 %t1, ptr %v_m_1
-  %t2 = load i64, ptr %v_m_1
-  %t3 = icmp ne i64 %t2, 0
-  %t4 = zext i1 %t3 to i64
-  %t5 = icmp ne i64 %t4, 0
-  br i1 %t5, label %then_1, label %else_2
-then_1:
-  %t6 = load i64, ptr %v_m_1
-  %t7 = add i64 %t6, 8
-  %t8 = call i64 @taut_fn_s_rd(i64 %t7)
-  store i64 %t8, ptr %v_p_3
-  %t9 = load i64, ptr %v_p_3
-  %t10 = icmp ne i64 %t9, 0
-  %t11 = zext i1 %t10 to i64
-  %t12 = icmp ne i64 %t11, 0
-  br i1 %t12, label %then_4, label %else_5
-then_4:
-  %t13 = load i64, ptr %v_p_3
-  %t14 = add i64 %t13, 136
-  %t15 = inttoptr i64 %t14 to ptr
-  %t16 = load atomic i64, ptr %t15 monotonic, align 8
-  %t17 = icmp ne i64 %t16, 0
-  %t18 = zext i1 %t17 to i64
-  %t19 = icmp ne i64 %t18, 0
-  br i1 %t19, label %then_7, label %else_8
-then_7:
-  ret i64 1
-else_8:
-  store i64 0, ptr %ifres_5
-  br label %endif_9
-endif_9:
-  %t20 = load i64, ptr %ifres_5
-  store i64 0, ptr %ifres_4
-  br label %endif_6
-else_5:
-  store i64 0, ptr %ifres_4
-  br label %endif_6
-endif_6:
-  %t21 = load i64, ptr %ifres_4
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-else_2:
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-endif_3:
-  %t22 = load i64, ptr %ifres_2
+  %mv_0 = add i64 %t1, 0
+  store i64 %mv_0, ptr %v_m_1
+  %mv_1 = load i64, ptr %v_m_1
+  %t2 = icmp ne i64 %mv_1, 0
+  %mv_3 = zext i1 %t2 to i64
+  %t3 = icmp ne i64 %mv_3, 0
+  br i1 %t3, label %bb_1, label %bb_2
+bb_1:
+  %mv_4 = load i64, ptr %v_m_1
+  %mv_6 = add i64 %mv_4, 8
+  %mv_7 = call i64 @taut_fn_s_rd(i64 %mv_6)
+  store i64 %mv_7, ptr %v_p_2
+  %mv_8 = load i64, ptr %v_p_2
+  %t4 = icmp ne i64 %mv_8, 0
+  %mv_10 = zext i1 %t4 to i64
+  %t5 = icmp ne i64 %mv_10, 0
+  br i1 %t5, label %bb_4, label %bb_5
+bb_2:
+  br label %bb_3
+bb_4:
+  %mv_11 = load i64, ptr %v_p_2
+  %mv_13 = add i64 %mv_11, 136
+  %mv_14 = add i64 %mv_13, 0
+  %t6 = inttoptr i64 %mv_14 to ptr
+  %mv_16 = load atomic i64, ptr %t6 monotonic, align 8
+  %t7 = icmp ne i64 %mv_16, 0
+  %mv_18 = zext i1 %t7 to i64
+  %t8 = icmp ne i64 %mv_18, 0
+  br i1 %t8, label %bb_7, label %bb_8
+bb_5:
+  br label %bb_6
+bb_3:
   ret i64 0
+bb_7:
+  ret i64 1
+bb_8:
+  br label %bb_9
+bb_6:
+  br label %bb_3
+bb_9:
+  br label %bb_6
 }
 
 define i64 @taut_sched_should_preempt() nounwind {
@@ -7817,161 +6947,138 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_sched_preempt_point() nounwind {
+define i64 @taut_fn_rt_sched_preempt_point() nounwind {
 entry:
   %v_desc_1 = alloca i64
   store i64 0, ptr %v_desc_1
-  %ifres_2 = alloca i64
-  store i64 0, ptr %ifres_2
-  %v_m_3 = alloca i64
-  store i64 0, ptr %v_m_3
-  %ifres_4 = alloca i64
-  store i64 0, ptr %ifres_4
-  %v_p_5 = alloca i64
-  store i64 0, ptr %v_p_5
-  %ifres_6 = alloca i64
-  store i64 0, ptr %ifres_6
-  %ifres_7 = alloca i64
-  store i64 0, ptr %ifres_7
-  %ifres_8 = alloca i64
-  store i64 0, ptr %ifres_8
-  %v_pd_9 = alloca i64
-  store i64 0, ptr %v_pd_9
-  %ifres_10 = alloca i64
-  store i64 0, ptr %ifres_10
-  %v_next_t_11 = alloca i64
-  store i64 0, ptr %v_next_t_11
-  %ifres_12 = alloca i64
-  store i64 0, ptr %ifres_12
+  %v_m_2 = alloca i64
+  store i64 0, ptr %v_m_2
+  %v_next_t_3 = alloca i64
+  store i64 0, ptr %v_next_t_3
+  %v_p_4 = alloca i64
+  store i64 0, ptr %v_p_4
+  %v_pd_5 = alloca i64
+  store i64 0, ptr %v_pd_5
   %t1 = call i64 @taut_sched_desc_abi()
-  store i64 %t1, ptr %v_desc_1
-  %t2 = load i64, ptr %v_desc_1
-  %t3 = call i64 @taut_fn_mn_sched_is_inited(i64 %t2)
-  %t5 = icmp eq i64 %t3, 0
-  %t4 = zext i1 %t5 to i64
-  %t6 = icmp ne i64 %t4, 0
-  br i1 %t6, label %then_1, label %else_2
-then_1:
+  %mv_0 = add i64 %t1, 0
+  store i64 %mv_0, ptr %v_desc_1
+  %mv_1 = load i64, ptr %v_desc_1
+  %mv_2 = call i64 @taut_fn_mn_sched_is_inited(i64 %mv_1)
+  %t2 = icmp eq i64 %mv_2, 0
+  %mv_3 = zext i1 %t2 to i64
+  %t3 = icmp ne i64 %mv_3, 0
+  br i1 %t3, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-endif_3:
-  %t7 = load i64, ptr %ifres_2
-  %t8 = call i64 @taut_sched_tls_get_m_abi()
-  store i64 %t8, ptr %v_m_3
-  %t9 = load i64, ptr %v_m_3
-  %t10 = icmp ne i64 %t9, 0
-  %t11 = zext i1 %t10 to i64
-  %t12 = icmp ne i64 %t11, 0
-  br i1 %t12, label %then_4, label %else_5
-then_4:
-  %t13 = load i64, ptr %v_m_3
-  %t14 = add i64 %t13, 8
-  %t15 = call i64 @taut_fn_s_rd(i64 %t14)
-  store i64 %t15, ptr %v_p_5
-  %t16 = load i64, ptr %v_p_5
-  %t17 = icmp ne i64 %t16, 0
-  %t18 = zext i1 %t17 to i64
-  %t19 = icmp ne i64 %t18, 0
-  br i1 %t19, label %then_7, label %else_8
-then_7:
-  %t20 = load i64, ptr %v_p_5
-  %t21 = add i64 %t20, 136
-  %t22 = inttoptr i64 %t21 to ptr
-  %t23 = load atomic i64, ptr %t22 monotonic, align 8
-  %t24 = icmp eq i64 %t23, 0
-  %t25 = zext i1 %t24 to i64
-  %t26 = icmp ne i64 %t25, 0
-  br i1 %t26, label %then_10, label %else_11
-then_10:
-  ret i64 0
-else_11:
-  store i64 0, ptr %ifres_7
-  br label %endif_12
-endif_12:
-  %t27 = load i64, ptr %ifres_7
-  %t28 = load i64, ptr %v_p_5
-  %t29 = add i64 %t28, 136
-  %t30 = inttoptr i64 %t29 to ptr
-  store atomic i64 0, ptr %t30 monotonic, align 8
-  store i64 0, ptr %ifres_6
-  br label %endif_9
-else_8:
-  store i64 0, ptr %ifres_6
-  br label %endif_9
-endif_9:
-  %t31 = load i64, ptr %ifres_6
-  store i64 0, ptr %ifres_4
-  br label %endif_6
-else_5:
-  store i64 0, ptr %ifres_4
-  br label %endif_6
-endif_6:
-  %t32 = load i64, ptr %ifres_4
+bb_2:
+  br label %bb_3
+bb_3:
+  %t4 = call i64 @taut_sched_tls_get_m_abi()
+  %mv_6 = add i64 %t4, 0
+  store i64 %mv_6, ptr %v_m_2
+  %mv_7 = load i64, ptr %v_m_2
+  %t5 = icmp ne i64 %mv_7, 0
+  %mv_9 = zext i1 %t5 to i64
+  %t6 = icmp ne i64 %mv_9, 0
+  br i1 %t6, label %bb_4, label %bb_5
+bb_4:
+  %mv_10 = load i64, ptr %v_m_2
+  %mv_12 = add i64 %mv_10, 8
+  %mv_13 = call i64 @taut_fn_s_rd(i64 %mv_12)
+  store i64 %mv_13, ptr %v_p_4
+  %mv_14 = load i64, ptr %v_p_4
+  %t7 = icmp ne i64 %mv_14, 0
+  %mv_16 = zext i1 %t7 to i64
+  %t8 = icmp ne i64 %mv_16, 0
+  br i1 %t8, label %bb_7, label %bb_8
+bb_5:
+  br label %bb_6
+bb_7:
+  %mv_17 = load i64, ptr %v_p_4
+  %mv_19 = add i64 %mv_17, 136
+  %mv_20 = add i64 %mv_19, 0
+  %t9 = inttoptr i64 %mv_20 to ptr
+  %mv_22 = load atomic i64, ptr %t9 monotonic, align 8
+  %t10 = icmp eq i64 %mv_22, 0
+  %mv_24 = zext i1 %t10 to i64
+  %t11 = icmp ne i64 %mv_24, 0
+  br i1 %t11, label %bb_10, label %bb_11
+bb_8:
+  br label %bb_9
+bb_6:
   call void @taut_sched_set_preempt_flag_abi(i64 0)
-  %t33 = load i64, ptr %v_desc_1
-  %t34 = add i64 %t33, 72
-  %t35 = call i64 @taut_fn_s_rd(i64 %t34)
-  %t36 = inttoptr i64 %t35 to ptr
-  %t37 = atomicrmw add ptr %t36, i64 1 monotonic, align 8
-  %t38 = load i64, ptr %v_m_3
-  %t39 = icmp ne i64 %t38, 0
-  %t40 = zext i1 %t39 to i64
-  %t41 = icmp ne i64 %t40, 0
-  br i1 %t41, label %then_13, label %else_14
-then_13:
-  %t42 = load i64, ptr %v_m_3
-  %t43 = add i64 %t42, 40
-  %t44 = call i64 @taut_fn_s_rd(i64 %t43)
-  store i64 %t44, ptr %v_pd_9
-  %t45 = load i64, ptr %v_pd_9
-  %t46 = icmp slt i64 %t45, 4
-  %t47 = zext i1 %t46 to i64
-  %t48 = icmp ne i64 %t47, 0
-  br i1 %t48, label %then_16, label %else_17
-then_16:
-  %t49 = load i64, ptr %v_m_3
-  %t50 = add i64 %t49, 40
-  %t51 = load i64, ptr %v_pd_9
-  %t52 = add nsw i64 %t51, 1
-  %t53 = call i64 @taut_fn_s_wr(i64 %t50, i64 %t52)
-  %t54 = call i64 @taut_fn_rt_sched_find_work_abi(i64 0)
-  store i64 %t54, ptr %v_next_t_11
-  %t55 = load i64, ptr %v_next_t_11
-  %t56 = icmp ne i64 %t55, 0
-  %t57 = zext i1 %t56 to i64
-  %t58 = icmp ne i64 %t57, 0
-  br i1 %t58, label %then_19, label %else_20
-then_19:
-  %t59 = load i64, ptr %v_next_t_11
-  %t60 = call i64 @taut_fn_rt_sched_run_task_abi(i64 %t59, i64 0)
-  store i64 0, ptr %ifres_12
-  br label %endif_21
-else_20:
-  call void @taut_os_yield_abi()
-  store i64 0, ptr %ifres_12
-  br label %endif_21
-endif_21:
-  %t61 = load i64, ptr %ifres_12
-  %t62 = load i64, ptr %v_m_3
-  %t63 = add i64 %t62, 40
-  %t64 = load i64, ptr %v_pd_9
-  %t65 = call i64 @taut_fn_s_wr(i64 %t63, i64 %t64)
+  %mv_40 = add i64 0, 0
+  %mv_41 = load i64, ptr %v_desc_1
+  %mv_43 = add i64 %mv_41, 72
+  %mv_44 = call i64 @taut_fn_s_rd(i64 %mv_43)
+  %mv_45 = add i64 %mv_44, 0
+  %t12 = inttoptr i64 %mv_45 to ptr
+  %mv_48 = atomicrmw add ptr %t12, i64 1 monotonic, align 8
+  %mv_50 = load i64, ptr %v_m_2
+  %t13 = icmp ne i64 %mv_50, 0
+  %mv_52 = zext i1 %t13 to i64
+  %t14 = icmp ne i64 %mv_52, 0
+  br i1 %t14, label %bb_13, label %bb_14
+bb_10:
   ret i64 0
-else_17:
-  store i64 0, ptr %ifres_10
-  br label %endif_18
-endif_18:
-  %t66 = load i64, ptr %ifres_10
-  store i64 0, ptr %ifres_8
-  br label %endif_15
-else_14:
-  store i64 0, ptr %ifres_8
-  br label %endif_15
-endif_15:
-  %t67 = load i64, ptr %ifres_8
+bb_11:
+  br label %bb_12
+bb_9:
+  br label %bb_6
+bb_13:
+  %mv_53 = load i64, ptr %v_m_2
+  %mv_55 = add i64 %mv_53, 40
+  %mv_56 = call i64 @taut_fn_s_rd(i64 %mv_55)
+  store i64 %mv_56, ptr %v_pd_5
+  %mv_57 = load i64, ptr %v_pd_5
+  %t15 = icmp slt i64 %mv_57, 4
+  %mv_59 = zext i1 %t15 to i64
+  %t16 = icmp ne i64 %mv_59, 0
+  br i1 %t16, label %bb_16, label %bb_17
+bb_14:
+  br label %bb_15
+bb_12:
+  %mv_27 = load i64, ptr %v_p_4
+  %mv_29 = add i64 %mv_27, 136
+  %mv_30 = add i64 %mv_29, 0
+  %t17 = inttoptr i64 %mv_30 to ptr
+  store atomic i64 0, ptr %t17 monotonic, align 8
+  %mv_33 = add i64 0, 0
+  br label %bb_9
+bb_16:
+  %mv_60 = load i64, ptr %v_m_2
+  %mv_62 = add i64 %mv_60, 40
+  %mv_63 = load i64, ptr %v_pd_5
+  %mv_65 = add nsw i64 %mv_63, 1
+  %mv_66 = call i64 @taut_fn_s_wr(i64 %mv_62, i64 %mv_65)
+  %mv_68 = call i64 @taut_fn_rt_sched_find_work_abi(i64 0)
+  store i64 %mv_68, ptr %v_next_t_3
+  %mv_69 = load i64, ptr %v_next_t_3
+  %t18 = icmp ne i64 %mv_69, 0
+  %mv_71 = zext i1 %t18 to i64
+  %t19 = icmp ne i64 %mv_71, 0
+  br i1 %t19, label %bb_19, label %bb_20
+bb_17:
+  br label %bb_18
+bb_15:
   call void @taut_os_yield_abi()
+  %mv_86 = add i64 0, 0
+  ret i64 0
+bb_19:
+  %mv_72 = load i64, ptr %v_next_t_3
+  %mv_74 = call i64 @taut_fn_rt_sched_run_task_abi(i64 %mv_72, i64 0)
+  br label %bb_21
+bb_20:
+  call void @taut_os_yield_abi()
+  %mv_75 = add i64 0, 0
+  br label %bb_21
+bb_18:
+  br label %bb_15
+bb_21:
+  %mv_77 = load i64, ptr %v_m_2
+  %mv_79 = add i64 %mv_77, 40
+  %mv_80 = load i64, ptr %v_pd_5
+  %mv_81 = call i64 @taut_fn_s_wr(i64 %mv_79, i64 %mv_80)
   ret i64 0
 }
 
@@ -7989,371 +7096,309 @@ entry:
   store i64 0, ptr %v_t_2
   %v_m_3 = alloca i64
   store i64 0, ptr %v_m_3
-  %v_pushed_4 = alloca i64
-  store i64 0, ptr %v_pushed_4
-  %v_seq_5 = alloca i64
-  store i64 0, ptr %v_seq_5
+  %v_ext_mu_4 = alloca i64
+  store i64 0, ptr %v_ext_mu_4
+  %v_ext_mu_0_5 = alloca i64
+  store i64 0, ptr %v_ext_mu_0_5
   %v_nw_6 = alloca i64
   store i64 0, ptr %v_nw_6
-  %and_7 = alloca i64
-  store i64 0, ptr %and_7
-  %ifres_8 = alloca i64
-  store i64 0, ptr %ifres_8
-  %v_sp_9 = alloca i64
-  store i64 0, ptr %v_sp_9
+  %v_p_7 = alloca i64
+  store i64 0, ptr %v_p_7
+  %v_pushed_8 = alloca i64
+  store i64 0, ptr %v_pushed_8
+  %v_seq_9 = alloca i64
+  store i64 0, ptr %v_seq_9
   %v_shard_10 = alloca i64
   store i64 0, ptr %v_shard_10
-  %and_11 = alloca i64
-  store i64 0, ptr %and_11
-  %ifres_12 = alloca i64
-  store i64 0, ptr %ifres_12
-  %v_p_13 = alloca i64
-  store i64 0, ptr %v_p_13
-  %ifres_14 = alloca i64
-  store i64 0, ptr %ifres_14
-  %v_ext_mu_15 = alloca i64
-  store i64 0, ptr %v_ext_mu_15
-  %v_ext_mu_16 = alloca i64
-  store i64 0, ptr %v_ext_mu_16
-  %ifres_17 = alloca i64
-  store i64 0, ptr %ifres_17
-  %v_slp_18 = alloca i64
-  store i64 0, ptr %v_slp_18
-  %or_19 = alloca i64
-  store i64 0, ptr %or_19
-  %and_20 = alloca i64
-  store i64 0, ptr %and_20
-  %and_21 = alloca i64
-  store i64 0, ptr %and_21
-  %ifres_22 = alloca i64
-  store i64 0, ptr %ifres_22
+  %v_slp_11 = alloca i64
+  store i64 0, ptr %v_slp_11
+  %v_sp_12 = alloca i64
+  store i64 0, ptr %v_sp_12
   store i64 %arg_0, ptr %v_desc_1
   store i64 %arg_1, ptr %v_t_2
   store i64 %arg_2, ptr %v_m_3
-  store i64 0, ptr %v_pushed_4
-  store i64 0, ptr %v_seq_5
-  %t1 = load i64, ptr %v_desc_1
-  %t2 = add i64 %t1, 24
-  %t3 = call i64 @taut_fn_s_rd(i64 %t2)
-  store i64 %t3, ptr %v_nw_6
-  %t4 = load i64, ptr %v_m_3
-  %t5 = icmp ne i64 %t4, 0
-  %t6 = zext i1 %t5 to i64
-  store i64 0, ptr %and_7
-  %t7 = icmp ne i64 %t6, 0
-  br i1 %t7, label %and_rhs_1, label %and_end_2
-and_rhs_1:
-  %t8 = load i64, ptr %v_m_3
-  %t9 = add i64 %t8, 24
-  %t10 = call i64 @taut_fn_s_rd(i64 %t9)
-  %t11 = icmp ne i64 %t10, 0
-  %t12 = zext i1 %t11 to i64
-  %t13 = icmp ne i64 %t12, 0
-  %t14 = zext i1 %t13 to i64
-  store i64 %t14, ptr %and_7
-  br label %and_end_2
-and_end_2:
-  %t15 = load i64, ptr %and_7
-  %t16 = icmp ne i64 %t15, 0
-  br i1 %t16, label %then_3, label %else_4
-then_3:
-  %t17 = load i64, ptr %v_desc_1
-  %t18 = add i64 %t17, 104
-  %t19 = call i64 @taut_fn_s_rd(i64 %t18)
-  store i64 %t19, ptr %v_sp_9
-  %t20 = load i64, ptr %v_sp_9
-  %t21 = call i64 @taut_fn_s_rd(i64 %t20)
-  store i64 %t21, ptr %v_seq_5
-  %t22 = load i64, ptr %v_sp_9
-  %t23 = load i64, ptr %v_seq_5
-  %t24 = add i64 %t23, 1
-  %t25 = call i64 @taut_fn_s_wr(i64 %t22, i64 %t24)
-  %t26 = load i64, ptr %v_seq_5
-  %t27 = call i64 @taut_fn_sync_sched_inj_shard(i64 %t26)
-  store i64 %t27, ptr %v_shard_10
-  %t28 = load i64, ptr %v_desc_1
-  %t29 = load i64, ptr %v_nw_6
-  %t30 = load i64, ptr %v_shard_10
-  %t31 = add i64 %t29, %t30
-  %t32 = call i64 @taut_fn_mn_worker_ptr(i64 %t28, i64 %t31)
-  %t33 = load i64, ptr %v_t_2
-  %t34 = call i64 @taut_fn_rt_sched_deque_push_owner_abi(i64 %t32, i64 %t33)
-  store i64 %t34, ptr %v_pushed_4
-  store i64 0, ptr %ifres_8
-  br label %endif_5
-else_4:
-  %t35 = load i64, ptr %v_m_3
-  %t36 = icmp ne i64 %t35, 0
-  %t37 = zext i1 %t36 to i64
-  store i64 0, ptr %and_11
-  %t38 = icmp ne i64 %t37, 0
-  br i1 %t38, label %and_rhs_6, label %and_end_7
-and_rhs_6:
-  %t39 = load i64, ptr %v_m_3
-  %t40 = add i64 %t39, 8
-  %t41 = call i64 @taut_fn_s_rd(i64 %t40)
-  %t42 = icmp ne i64 %t41, 0
-  %t43 = zext i1 %t42 to i64
-  %t44 = icmp ne i64 %t43, 0
-  %t45 = zext i1 %t44 to i64
-  store i64 %t45, ptr %and_11
-  br label %and_end_7
-and_end_7:
-  %t46 = load i64, ptr %and_11
-  %t47 = icmp ne i64 %t46, 0
-  br i1 %t47, label %then_8, label %else_9
-then_8:
-  %t48 = load i64, ptr %v_m_3
-  %t49 = add i64 %t48, 8
-  %t50 = call i64 @taut_fn_s_rd(i64 %t49)
-  store i64 %t50, ptr %v_p_13
-  %t51 = load i64, ptr %v_p_13
-  %t52 = add i64 %t51, 128
-  %t53 = inttoptr i64 %t52 to ptr
-  %t54 = cmpxchg ptr %t53, i64 2, i64 1 acq_rel monotonic, align 8
-  %t55 = extractvalue { i64, i1 } %t54, 0
-  %t56 = icmp eq i64 %t55, 2
-  %t57 = zext i1 %t56 to i64
-  %t58 = icmp ne i64 %t57, 0
-  br i1 %t58, label %then_11, label %else_12
-then_11:
-  %t59 = load i64, ptr %v_p_13
-  %t60 = load i64, ptr %v_t_2
-  %t61 = call i64 @taut_fn_rt_sched_deque_push_owner_abi(i64 %t59, i64 %t60)
-  store i64 %t61, ptr %v_pushed_4
-  %t62 = load i64, ptr %v_p_13
-  %t63 = add i64 %t62, 128
-  %t64 = inttoptr i64 %t63 to ptr
-  store atomic i64 2, ptr %t64 release, align 8
-  store i64 0, ptr %ifres_14
-  br label %endif_13
-else_12:
-  %t65 = load i64, ptr %v_m_3
-  %t66 = add i64 %t65, 8
-  %t67 = call i64 @taut_fn_s_wr(i64 %t66, i64 0)
-  %t68 = load i64, ptr %v_desc_1
-  %t69 = add i64 %t68, 112
-  %t70 = call i64 @taut_fn_s_rd(i64 %t69)
-  store i64 %t70, ptr %v_ext_mu_15
-  %t71 = load i64, ptr %v_ext_mu_15
-  call void @taut_os_mu_lock(i64 %t71)
-  %t72 = load i64, ptr %v_desc_1
-  %t73 = load i64, ptr %v_nw_6
-  %t74 = add i64 %t73, 8
-  %t75 = call i64 @taut_fn_mn_worker_ptr(i64 %t72, i64 %t74)
-  %t76 = load i64, ptr %v_t_2
-  %t77 = call i64 @taut_fn_rt_sched_deque_push_owner_abi(i64 %t75, i64 %t76)
-  store i64 %t77, ptr %v_pushed_4
-  %t78 = load i64, ptr %v_ext_mu_15
-  call void @taut_os_mu_unlock(i64 %t78)
-  store i64 0, ptr %ifres_14
-  br label %endif_13
-endif_13:
-  %t79 = load i64, ptr %ifres_14
-  store i64 0, ptr %ifres_12
-  br label %endif_10
-else_9:
-  %t80 = load i64, ptr %v_desc_1
-  %t81 = add i64 %t80, 112
-  %t82 = call i64 @taut_fn_s_rd(i64 %t81)
-  store i64 %t82, ptr %v_ext_mu_16
-  %t83 = load i64, ptr %v_ext_mu_16
-  call void @taut_os_mu_lock(i64 %t83)
-  %t84 = load i64, ptr %v_desc_1
-  %t85 = load i64, ptr %v_nw_6
-  %t86 = add i64 %t85, 8
-  %t87 = call i64 @taut_fn_mn_worker_ptr(i64 %t84, i64 %t86)
-  %t88 = load i64, ptr %v_t_2
-  %t89 = call i64 @taut_fn_rt_sched_deque_push_owner_abi(i64 %t87, i64 %t88)
-  store i64 %t89, ptr %v_pushed_4
-  %t90 = load i64, ptr %v_ext_mu_16
-  call void @taut_os_mu_unlock(i64 %t90)
-  store i64 0, ptr %ifres_12
-  br label %endif_10
-endif_10:
-  %t91 = load i64, ptr %ifres_12
-  store i64 %t91, ptr %ifres_8
-  br label %endif_5
-endif_5:
-  %t92 = load i64, ptr %ifres_8
-  %t93 = load i64, ptr %v_pushed_4
-  %t94 = icmp eq i64 %t93, 0
-  %t95 = zext i1 %t94 to i64
-  %t96 = icmp ne i64 %t95, 0
-  br i1 %t96, label %then_14, label %else_15
-then_14:
-  %t97 = load i64, ptr %v_t_2
-  %t98 = call i64 @taut_fn_rt_sched_run_task_abi(i64 %t97, i64 0)
-  store i64 0, ptr %ifres_17
-  br label %endif_16
-else_15:
-  %t99 = load i64, ptr %v_desc_1
-  %t100 = add i64 %t99, 56
-  %t101 = call i64 @taut_fn_s_rd(i64 %t100)
-  %t102 = inttoptr i64 %t101 to ptr
-  %t103 = load atomic i64, ptr %t102 acquire, align 8
-  store i64 %t103, ptr %v_slp_18
-  %t104 = load i64, ptr %v_slp_18
-  %t105 = load i64, ptr %v_nw_6
-  %t106 = icmp sge i64 %t104, %t105
-  %t107 = zext i1 %t106 to i64
-  store i64 1, ptr %or_19
-  %t108 = icmp ne i64 %t107, 0
-  br i1 %t108, label %or_end_18, label %or_rhs_17
-or_rhs_17:
-  %t109 = load i64, ptr %v_slp_18
-  %t110 = icmp sgt i64 %t109, 0
-  %t111 = zext i1 %t110 to i64
-  store i64 0, ptr %and_21
-  %t112 = icmp ne i64 %t111, 0
-  br i1 %t112, label %and_rhs_19, label %and_end_20
-and_rhs_19:
-  %t113 = load i64, ptr %v_seq_5
-  %t114 = and i64 %t113, 63
-  %t115 = icmp eq i64 %t114, 0
-  %t116 = zext i1 %t115 to i64
-  %t117 = icmp ne i64 %t116, 0
-  %t118 = zext i1 %t117 to i64
-  store i64 %t118, ptr %and_21
-  br label %and_end_20
-and_end_20:
-  %t119 = load i64, ptr %and_21
-  store i64 0, ptr %and_20
-  %t120 = icmp ne i64 %t119, 0
-  br i1 %t120, label %and_rhs_21, label %and_end_22
-and_rhs_21:
-  %t121 = load i64, ptr %v_desc_1
-  %t122 = add i64 %t121, 64
-  %t123 = call i64 @taut_fn_s_rd(i64 %t122)
-  %t124 = inttoptr i64 %t123 to ptr
-  %t125 = load atomic i64, ptr %t124 acquire, align 8
-  %t126 = icmp eq i64 %t125, 0
-  %t127 = zext i1 %t126 to i64
-  %t128 = icmp ne i64 %t127, 0
-  %t129 = zext i1 %t128 to i64
-  store i64 %t129, ptr %and_20
-  br label %and_end_22
-and_end_22:
-  %t130 = load i64, ptr %and_20
-  %t131 = icmp ne i64 %t130, 0
-  %t132 = zext i1 %t131 to i64
-  store i64 %t132, ptr %or_19
-  br label %or_end_18
-or_end_18:
-  %t133 = load i64, ptr %or_19
-  %t134 = icmp ne i64 %t133, 0
-  br i1 %t134, label %then_23, label %else_24
-then_23:
-  %t135 = call i64 @taut_fn_rt_sched_wake_one_sleeper_abi()
-  store i64 0, ptr %ifres_22
-  br label %endif_25
-else_24:
-  store i64 0, ptr %ifres_22
-  br label %endif_25
-endif_25:
-  %t136 = load i64, ptr %ifres_22
-  store i64 0, ptr %ifres_17
-  br label %endif_16
-endif_16:
-  %t137 = load i64, ptr %ifres_17
-  %t138 = load i64, ptr %v_t_2
-  ret i64 %t138
+  store i64 0, ptr %v_pushed_8
+  store i64 0, ptr %v_seq_9
+  %mv_2 = load i64, ptr %v_desc_1
+  %mv_4 = add i64 %mv_2, 24
+  %mv_5 = call i64 @taut_fn_s_rd(i64 %mv_4)
+  store i64 %mv_5, ptr %v_nw_6
+  %mv_6 = load i64, ptr %v_m_3
+  %t1 = icmp ne i64 %mv_6, 0
+  %mv_8 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_8, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
+  %mv_11 = load i64, ptr %v_m_3
+  %mv_13 = add i64 %mv_11, 24
+  %mv_14 = call i64 @taut_fn_s_rd(i64 %mv_13)
+  %t3 = icmp ne i64 %mv_14, 0
+  %mv_16 = zext i1 %t3 to i64
+  br label %bb_2
+bb_2:
+  %mv_9 = phi i64 [ 0, %entry ], [ %mv_16, %bb_1 ]
+  %t4 = icmp ne i64 %mv_9, 0
+  br i1 %t4, label %bb_3, label %bb_4
+bb_3:
+  %mv_17 = load i64, ptr %v_desc_1
+  %mv_19 = add i64 %mv_17, 104
+  %mv_20 = call i64 @taut_fn_s_rd(i64 %mv_19)
+  store i64 %mv_20, ptr %v_sp_12
+  %mv_21 = load i64, ptr %v_sp_12
+  %mv_22 = call i64 @taut_fn_s_rd(i64 %mv_21)
+  store i64 %mv_22, ptr %v_seq_9
+  %mv_23 = load i64, ptr %v_sp_12
+  %mv_24 = load i64, ptr %v_seq_9
+  %mv_26 = add i64 %mv_24, 1
+  %mv_27 = call i64 @taut_fn_s_wr(i64 %mv_23, i64 %mv_26)
+  %mv_28 = load i64, ptr %v_seq_9
+  %mv_29 = call i64 @taut_fn_sync_sched_inj_shard(i64 %mv_28)
+  store i64 %mv_29, ptr %v_shard_10
+  %mv_30 = load i64, ptr %v_desc_1
+  %mv_31 = load i64, ptr %v_nw_6
+  %mv_32 = load i64, ptr %v_shard_10
+  %mv_33 = add i64 %mv_31, %mv_32
+  %mv_34 = call i64 @taut_fn_mn_worker_ptr(i64 %mv_30, i64 %mv_33)
+  %mv_35 = load i64, ptr %v_t_2
+  %mv_36 = call i64 @taut_fn_rt_sched_deque_push_owner_abi(i64 %mv_34, i64 %mv_35)
+  store i64 %mv_36, ptr %v_pushed_8
+  br label %bb_5
+bb_4:
+  %mv_38 = load i64, ptr %v_m_3
+  %t5 = icmp ne i64 %mv_38, 0
+  %mv_40 = zext i1 %t5 to i64
+  %t6 = icmp ne i64 %mv_40, 0
+  br i1 %t6, label %bb_6, label %bb_7
+bb_5:
+  %mv_113 = load i64, ptr %v_pushed_8
+  %t7 = icmp eq i64 %mv_113, 0
+  %mv_115 = zext i1 %t7 to i64
+  %t8 = icmp ne i64 %mv_115, 0
+  br i1 %t8, label %bb_14, label %bb_15
+bb_6:
+  %mv_43 = load i64, ptr %v_m_3
+  %mv_45 = add i64 %mv_43, 8
+  %mv_46 = call i64 @taut_fn_s_rd(i64 %mv_45)
+  %t9 = icmp ne i64 %mv_46, 0
+  %mv_48 = zext i1 %t9 to i64
+  br label %bb_7
+bb_7:
+  %mv_41 = phi i64 [ 0, %bb_4 ], [ %mv_48, %bb_6 ]
+  %t10 = icmp ne i64 %mv_41, 0
+  br i1 %t10, label %bb_8, label %bb_9
+bb_14:
+  %mv_116 = load i64, ptr %v_t_2
+  %mv_118 = call i64 @taut_fn_rt_sched_run_task_abi(i64 %mv_116, i64 0)
+  br label %bb_16
+bb_15:
+  %mv_119 = load i64, ptr %v_desc_1
+  %mv_121 = add i64 %mv_119, 56
+  %mv_122 = call i64 @taut_fn_s_rd(i64 %mv_121)
+  %mv_123 = add i64 %mv_122, 0
+  %t11 = inttoptr i64 %mv_123 to ptr
+  %mv_125 = load atomic i64, ptr %t11 acquire, align 8
+  store i64 %mv_125, ptr %v_slp_11
+  %mv_126 = load i64, ptr %v_slp_11
+  %mv_127 = load i64, ptr %v_nw_6
+  %t12 = icmp sge i64 %mv_126, %mv_127
+  %mv_128 = zext i1 %t12 to i64
+  %t13 = icmp ne i64 %mv_128, 0
+  br i1 %t13, label %bb_18, label %bb_17
+bb_8:
+  %mv_49 = load i64, ptr %v_m_3
+  %mv_51 = add i64 %mv_49, 8
+  %mv_52 = call i64 @taut_fn_s_rd(i64 %mv_51)
+  store i64 %mv_52, ptr %v_p_7
+  %mv_53 = load i64, ptr %v_p_7
+  %mv_55 = add i64 %mv_53, 128
+  %mv_56 = add i64 %mv_55, 0
+  %t14 = inttoptr i64 %mv_56 to ptr
+  %t15 = cmpxchg ptr %t14, i64 2, i64 1 acq_rel monotonic, align 8
+  %mv_61 = extractvalue { i64, i1 } %t15, 0
+  %t16 = icmp eq i64 %mv_61, 2
+  %mv_63 = zext i1 %t16 to i64
+  %t17 = icmp ne i64 %mv_63, 0
+  br i1 %t17, label %bb_11, label %bb_12
+bb_9:
+  %mv_96 = load i64, ptr %v_desc_1
+  %mv_98 = add i64 %mv_96, 112
+  %mv_99 = call i64 @taut_fn_s_rd(i64 %mv_98)
+  store i64 %mv_99, ptr %v_ext_mu_0_5
+  %mv_100 = load i64, ptr %v_ext_mu_0_5
+  call void @taut_os_mu_lock(i64 %mv_100)
+  %mv_101 = add i64 0, 0
+  %mv_102 = load i64, ptr %v_desc_1
+  %mv_103 = load i64, ptr %v_nw_6
+  %mv_105 = add i64 %mv_103, 8
+  %mv_106 = call i64 @taut_fn_mn_worker_ptr(i64 %mv_102, i64 %mv_105)
+  %mv_107 = load i64, ptr %v_t_2
+  %mv_108 = call i64 @taut_fn_rt_sched_deque_push_owner_abi(i64 %mv_106, i64 %mv_107)
+  store i64 %mv_108, ptr %v_pushed_8
+  %mv_109 = load i64, ptr %v_ext_mu_0_5
+  call void @taut_os_mu_unlock(i64 %mv_109)
+  %mv_110 = add i64 0, 0
+  br label %bb_10
+bb_16:
+  %mv_156 = load i64, ptr %v_t_2
+  ret i64 %mv_156
+bb_18:
+  %mv_129 = phi i64 [ 1, %bb_15 ], [ %mv_141, %bb_22 ]
+  %t18 = icmp ne i64 %mv_129, 0
+  br i1 %t18, label %bb_23, label %bb_24
+bb_17:
+  %mv_131 = load i64, ptr %v_slp_11
+  %t19 = icmp sgt i64 %mv_131, 0
+  %mv_133 = zext i1 %t19 to i64
+  %t20 = icmp ne i64 %mv_133, 0
+  br i1 %t20, label %bb_19, label %bb_20
+bb_11:
+  %mv_64 = load i64, ptr %v_p_7
+  %mv_65 = load i64, ptr %v_t_2
+  %mv_66 = call i64 @taut_fn_rt_sched_deque_push_owner_abi(i64 %mv_64, i64 %mv_65)
+  store i64 %mv_66, ptr %v_pushed_8
+  %mv_67 = load i64, ptr %v_p_7
+  %mv_69 = add i64 %mv_67, 128
+  %mv_70 = add i64 %mv_69, 0
+  %t21 = inttoptr i64 %mv_70 to ptr
+  store atomic i64 2, ptr %t21 release, align 8
+  %mv_73 = add i64 0, 0
+  br label %bb_13
+bb_12:
+  %mv_75 = load i64, ptr %v_m_3
+  %mv_77 = add i64 %mv_75, 8
+  %mv_79 = call i64 @taut_fn_s_wr(i64 %mv_77, i64 0)
+  %mv_80 = load i64, ptr %v_desc_1
+  %mv_82 = add i64 %mv_80, 112
+  %mv_83 = call i64 @taut_fn_s_rd(i64 %mv_82)
+  store i64 %mv_83, ptr %v_ext_mu_4
+  %mv_84 = load i64, ptr %v_ext_mu_4
+  call void @taut_os_mu_lock(i64 %mv_84)
+  %mv_85 = add i64 0, 0
+  %mv_86 = load i64, ptr %v_desc_1
+  %mv_87 = load i64, ptr %v_nw_6
+  %mv_89 = add i64 %mv_87, 8
+  %mv_90 = call i64 @taut_fn_mn_worker_ptr(i64 %mv_86, i64 %mv_89)
+  %mv_91 = load i64, ptr %v_t_2
+  %mv_92 = call i64 @taut_fn_rt_sched_deque_push_owner_abi(i64 %mv_90, i64 %mv_91)
+  store i64 %mv_92, ptr %v_pushed_8
+  %mv_93 = load i64, ptr %v_ext_mu_4
+  call void @taut_os_mu_unlock(i64 %mv_93)
+  %mv_94 = add i64 0, 0
+  br label %bb_13
+bb_10:
+  br label %bb_5
+bb_23:
+  %mv_152 = call i64 @taut_fn_rt_sched_wake_one_sleeper_abi()
+  br label %bb_25
+bb_24:
+  br label %bb_25
+bb_19:
+  %mv_136 = load i64, ptr %v_seq_9
+  %mv_138 = and i64 %mv_136, 63
+  %t22 = icmp eq i64 %mv_138, 0
+  %mv_140 = zext i1 %t22 to i64
+  br label %bb_20
+bb_20:
+  %mv_134 = phi i64 [ 0, %bb_17 ], [ %mv_140, %bb_19 ]
+  %t23 = icmp ne i64 %mv_134, 0
+  br i1 %t23, label %bb_21, label %bb_22
+bb_13:
+  br label %bb_10
+bb_25:
+  br label %bb_16
+bb_21:
+  %mv_143 = load i64, ptr %v_desc_1
+  %mv_145 = add i64 %mv_143, 64
+  %mv_146 = call i64 @taut_fn_s_rd(i64 %mv_145)
+  %mv_147 = add i64 %mv_146, 0
+  %t24 = inttoptr i64 %mv_147 to ptr
+  %mv_149 = load atomic i64, ptr %t24 acquire, align 8
+  %t25 = icmp eq i64 %mv_149, 0
+  %mv_151 = zext i1 %t25 to i64
+  br label %bb_22
+bb_22:
+  %mv_141 = phi i64 [ 0, %bb_20 ], [ %mv_151, %bb_21 ]
+  br label %bb_18
 }
 
-define internal i64 @taut_fn_rt_sched_spawn_owned(i64 %arg_0) nounwind {
+define i64 @taut_fn_rt_sched_spawn_owned(i64 %arg_0) nounwind {
 entry:
   %v_closure_ptr_1 = alloca i64
   store i64 0, ptr %v_closure_ptr_1
-  %ifres_2 = alloca i64
-  store i64 0, ptr %ifres_2
-  %v_desc_3 = alloca i64
-  store i64 0, ptr %v_desc_3
-  %v_m_4 = alloca i64
-  store i64 0, ptr %v_m_4
-  %and_5 = alloca i64
-  store i64 0, ptr %and_5
-  %ifres_6 = alloca i64
-  store i64 0, ptr %ifres_6
-  %v_t_7 = alloca i64
-  store i64 0, ptr %v_t_7
-  %ifres_8 = alloca i64
-  store i64 0, ptr %ifres_8
+  %v_desc_2 = alloca i64
+  store i64 0, ptr %v_desc_2
+  %v_m_3 = alloca i64
+  store i64 0, ptr %v_m_3
+  %v_t_4 = alloca i64
+  store i64 0, ptr %v_t_4
   store i64 %arg_0, ptr %v_closure_ptr_1
-  %t1 = load i64, ptr %v_closure_ptr_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
+  %mv_0 = load i64, ptr %v_closure_ptr_1
+  %t1 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_2, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-endif_3:
-  %t5 = load i64, ptr %ifres_2
-  %t6 = load i64, ptr %v_closure_ptr_1
-  call void @taut_rc_mark_shared(i64 %t6)
-  %t7 = call i64 @taut_fn_mn_sched_ensure_init()
-  store i64 %t7, ptr %v_desc_3
-  %t8 = call i64 @taut_sched_get_or_claim_m_abi()
-  store i64 %t8, ptr %v_m_4
-  %t9 = load i64, ptr %v_m_4
-  %t10 = icmp ne i64 %t9, 0
-  %t11 = zext i1 %t10 to i64
-  store i64 0, ptr %and_5
-  %t12 = icmp ne i64 %t11, 0
-  br i1 %t12, label %and_rhs_4, label %and_end_5
-and_rhs_4:
-  %t13 = load i64, ptr %v_m_4
-  %t14 = add i64 %t13, 24
-  %t15 = call i64 @taut_fn_s_rd(i64 %t14)
-  %t16 = icmp ne i64 %t15, 0
-  %t17 = zext i1 %t16 to i64
-  %t18 = icmp ne i64 %t17, 0
-  %t19 = zext i1 %t18 to i64
-  store i64 %t19, ptr %and_5
-  br label %and_end_5
-and_end_5:
-  %t20 = load i64, ptr %and_5
-  %t21 = icmp ne i64 %t20, 0
-  br i1 %t21, label %then_6, label %else_7
-then_6:
-  %t22 = load i64, ptr %v_desc_3
-  %t23 = call i64 @taut_fn_mn_task_alloc_main(i64 %t22)
-  store i64 %t23, ptr %ifres_6
-  br label %endif_8
-else_7:
-  %t24 = load i64, ptr %v_desc_3
-  %t25 = call i64 @taut_fn_mn_task_alloc(i64 %t24)
-  store i64 %t25, ptr %ifres_6
-  br label %endif_8
-endif_8:
-  %t26 = load i64, ptr %ifres_6
-  store i64 %t26, ptr %v_t_7
-  %t27 = load i64, ptr %v_t_7
-  %t28 = icmp eq i64 %t27, 0
-  %t29 = zext i1 %t28 to i64
-  %t30 = icmp ne i64 %t29, 0
-  br i1 %t30, label %then_9, label %else_10
-then_9:
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_6 = load i64, ptr %v_closure_ptr_1
+  call void @taut_rc_mark_shared(i64 %mv_6)
+  %mv_7 = add i64 0, 0
+  %mv_8 = call i64 @taut_fn_mn_sched_ensure_init()
+  store i64 %mv_8, ptr %v_desc_2
+  %t3 = call i64 @taut_sched_get_or_claim_m_abi()
+  %mv_9 = add i64 %t3, 0
+  store i64 %mv_9, ptr %v_m_3
+  %mv_10 = load i64, ptr %v_m_3
+  %t4 = icmp ne i64 %mv_10, 0
+  %mv_12 = zext i1 %t4 to i64
+  %t5 = icmp ne i64 %mv_12, 0
+  br i1 %t5, label %bb_4, label %bb_5
+bb_4:
+  %mv_15 = load i64, ptr %v_m_3
+  %mv_17 = add i64 %mv_15, 24
+  %mv_18 = call i64 @taut_fn_s_rd(i64 %mv_17)
+  %t6 = icmp ne i64 %mv_18, 0
+  %mv_20 = zext i1 %t6 to i64
+  br label %bb_5
+bb_5:
+  %mv_13 = phi i64 [ 0, %bb_3 ], [ %mv_20, %bb_4 ]
+  %t7 = icmp ne i64 %mv_13, 0
+  br i1 %t7, label %bb_6, label %bb_7
+bb_6:
+  %mv_21 = load i64, ptr %v_desc_2
+  %mv_22 = call i64 @taut_fn_mn_task_alloc_main(i64 %mv_21)
+  br label %bb_8
+bb_7:
+  %mv_23 = load i64, ptr %v_desc_2
+  %mv_24 = call i64 @taut_fn_mn_task_alloc(i64 %mv_23)
+  br label %bb_8
+bb_8:
+  %mv_25 = phi i64 [ %mv_22, %bb_6 ], [ %mv_24, %bb_7 ]
+  store i64 %mv_25, ptr %v_t_4
+  %mv_26 = load i64, ptr %v_t_4
+  %t8 = icmp eq i64 %mv_26, 0
+  %mv_28 = zext i1 %t8 to i64
+  %t9 = icmp ne i64 %mv_28, 0
+  br i1 %t9, label %bb_9, label %bb_10
+bb_9:
   ret i64 0
-else_10:
-  store i64 0, ptr %ifres_8
-  br label %endif_11
-endif_11:
-  %t31 = load i64, ptr %ifres_8
-  %t32 = load i64, ptr %v_t_7
-  %t33 = add nsw i64 %t32, 0
-  %t34 = load i64, ptr %v_closure_ptr_1
-  %t35 = call i64 @taut_fn_s_wr(i64 %t33, i64 %t34)
-  %t36 = load i64, ptr %v_t_7
-  %t37 = add i64 %t36, 32
-  %t38 = call i64 @taut_fn_s_wr(i64 %t37, i64 0)
-  %t39 = load i64, ptr %v_desc_3
-  %t40 = load i64, ptr %v_t_7
-  %t41 = load i64, ptr %v_m_4
-  %t42 = call i64 @taut_fn_mn_sched_enqueue_task(i64 %t39, i64 %t40, i64 %t41)
-  ret i64 %t42
+bb_10:
+  br label %bb_11
+bb_11:
+  %mv_32 = load i64, ptr %v_t_4
+  %mv_34 = add nsw i64 %mv_32, 0
+  %mv_35 = load i64, ptr %v_closure_ptr_1
+  %mv_36 = call i64 @taut_fn_s_wr(i64 %mv_34, i64 %mv_35)
+  %mv_37 = load i64, ptr %v_t_4
+  %mv_39 = add i64 %mv_37, 32
+  %mv_41 = call i64 @taut_fn_s_wr(i64 %mv_39, i64 0)
+  %mv_42 = load i64, ptr %v_desc_2
+  %mv_43 = load i64, ptr %v_t_4
+  %mv_44 = load i64, ptr %v_m_3
+  %mv_45 = call i64 @taut_fn_mn_sched_enqueue_task(i64 %mv_42, i64 %mv_43, i64 %mv_44)
+  ret i64 %mv_45
 }
 
 define i64 @taut_sched_spawn_owned(i64 %c_arg_0) nounwind {
@@ -8362,100 +7407,84 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_sched_spawn_async_owned(i64 %arg_0) nounwind {
+define i64 @taut_fn_rt_sched_spawn_async_owned(i64 %arg_0) nounwind {
 entry:
   %v_frame_ptr_1 = alloca i64
   store i64 0, ptr %v_frame_ptr_1
-  %ifres_2 = alloca i64
-  store i64 0, ptr %ifres_2
-  %v_desc_3 = alloca i64
-  store i64 0, ptr %v_desc_3
-  %v_m_4 = alloca i64
-  store i64 0, ptr %v_m_4
-  %and_5 = alloca i64
-  store i64 0, ptr %and_5
-  %ifres_6 = alloca i64
-  store i64 0, ptr %ifres_6
-  %v_t_7 = alloca i64
-  store i64 0, ptr %v_t_7
-  %ifres_8 = alloca i64
-  store i64 0, ptr %ifres_8
+  %v_desc_2 = alloca i64
+  store i64 0, ptr %v_desc_2
+  %v_m_3 = alloca i64
+  store i64 0, ptr %v_m_3
+  %v_t_4 = alloca i64
+  store i64 0, ptr %v_t_4
   store i64 %arg_0, ptr %v_frame_ptr_1
-  %t1 = load i64, ptr %v_frame_ptr_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
+  %mv_0 = load i64, ptr %v_frame_ptr_1
+  %t1 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_2, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-endif_3:
-  %t5 = load i64, ptr %ifres_2
-  %t6 = load i64, ptr %v_frame_ptr_1
-  call void @taut_rc_mark_shared(i64 %t6)
-  %t7 = call i64 @taut_fn_mn_sched_ensure_init()
-  store i64 %t7, ptr %v_desc_3
-  %t8 = call i64 @taut_sched_get_or_claim_m_abi()
-  store i64 %t8, ptr %v_m_4
-  %t9 = load i64, ptr %v_m_4
-  %t10 = icmp ne i64 %t9, 0
-  %t11 = zext i1 %t10 to i64
-  store i64 0, ptr %and_5
-  %t12 = icmp ne i64 %t11, 0
-  br i1 %t12, label %and_rhs_4, label %and_end_5
-and_rhs_4:
-  %t13 = load i64, ptr %v_m_4
-  %t14 = add i64 %t13, 24
-  %t15 = call i64 @taut_fn_s_rd(i64 %t14)
-  %t16 = icmp ne i64 %t15, 0
-  %t17 = zext i1 %t16 to i64
-  %t18 = icmp ne i64 %t17, 0
-  %t19 = zext i1 %t18 to i64
-  store i64 %t19, ptr %and_5
-  br label %and_end_5
-and_end_5:
-  %t20 = load i64, ptr %and_5
-  %t21 = icmp ne i64 %t20, 0
-  br i1 %t21, label %then_6, label %else_7
-then_6:
-  %t22 = load i64, ptr %v_desc_3
-  %t23 = call i64 @taut_fn_mn_task_alloc_main(i64 %t22)
-  store i64 %t23, ptr %ifres_6
-  br label %endif_8
-else_7:
-  %t24 = load i64, ptr %v_desc_3
-  %t25 = call i64 @taut_fn_mn_task_alloc(i64 %t24)
-  store i64 %t25, ptr %ifres_6
-  br label %endif_8
-endif_8:
-  %t26 = load i64, ptr %ifres_6
-  store i64 %t26, ptr %v_t_7
-  %t27 = load i64, ptr %v_t_7
-  %t28 = icmp eq i64 %t27, 0
-  %t29 = zext i1 %t28 to i64
-  %t30 = icmp ne i64 %t29, 0
-  br i1 %t30, label %then_9, label %else_10
-then_9:
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_6 = load i64, ptr %v_frame_ptr_1
+  call void @taut_rc_mark_shared(i64 %mv_6)
+  %mv_7 = add i64 0, 0
+  %mv_8 = call i64 @taut_fn_mn_sched_ensure_init()
+  store i64 %mv_8, ptr %v_desc_2
+  %t3 = call i64 @taut_sched_get_or_claim_m_abi()
+  %mv_9 = add i64 %t3, 0
+  store i64 %mv_9, ptr %v_m_3
+  %mv_10 = load i64, ptr %v_m_3
+  %t4 = icmp ne i64 %mv_10, 0
+  %mv_12 = zext i1 %t4 to i64
+  %t5 = icmp ne i64 %mv_12, 0
+  br i1 %t5, label %bb_4, label %bb_5
+bb_4:
+  %mv_15 = load i64, ptr %v_m_3
+  %mv_17 = add i64 %mv_15, 24
+  %mv_18 = call i64 @taut_fn_s_rd(i64 %mv_17)
+  %t6 = icmp ne i64 %mv_18, 0
+  %mv_20 = zext i1 %t6 to i64
+  br label %bb_5
+bb_5:
+  %mv_13 = phi i64 [ 0, %bb_3 ], [ %mv_20, %bb_4 ]
+  %t7 = icmp ne i64 %mv_13, 0
+  br i1 %t7, label %bb_6, label %bb_7
+bb_6:
+  %mv_21 = load i64, ptr %v_desc_2
+  %mv_22 = call i64 @taut_fn_mn_task_alloc_main(i64 %mv_21)
+  br label %bb_8
+bb_7:
+  %mv_23 = load i64, ptr %v_desc_2
+  %mv_24 = call i64 @taut_fn_mn_task_alloc(i64 %mv_23)
+  br label %bb_8
+bb_8:
+  %mv_25 = phi i64 [ %mv_22, %bb_6 ], [ %mv_24, %bb_7 ]
+  store i64 %mv_25, ptr %v_t_4
+  %mv_26 = load i64, ptr %v_t_4
+  %t8 = icmp eq i64 %mv_26, 0
+  %mv_28 = zext i1 %t8 to i64
+  %t9 = icmp ne i64 %mv_28, 0
+  br i1 %t9, label %bb_9, label %bb_10
+bb_9:
   ret i64 0
-else_10:
-  store i64 0, ptr %ifres_8
-  br label %endif_11
-endif_11:
-  %t31 = load i64, ptr %ifres_8
-  %t32 = load i64, ptr %v_t_7
-  %t33 = add nsw i64 %t32, 0
-  %t34 = load i64, ptr %v_frame_ptr_1
-  %t35 = call i64 @taut_fn_s_wr(i64 %t33, i64 %t34)
-  %t36 = load i64, ptr %v_t_7
-  %t37 = add i64 %t36, 32
-  %t38 = call i64 @taut_fn_s_wr(i64 %t37, i64 1)
-  %t39 = load i64, ptr %v_desc_3
-  %t40 = load i64, ptr %v_t_7
-  %t41 = load i64, ptr %v_m_4
-  %t42 = call i64 @taut_fn_mn_sched_enqueue_task(i64 %t39, i64 %t40, i64 %t41)
-  ret i64 %t42
+bb_10:
+  br label %bb_11
+bb_11:
+  %mv_32 = load i64, ptr %v_t_4
+  %mv_34 = add nsw i64 %mv_32, 0
+  %mv_35 = load i64, ptr %v_frame_ptr_1
+  %mv_36 = call i64 @taut_fn_s_wr(i64 %mv_34, i64 %mv_35)
+  %mv_37 = load i64, ptr %v_t_4
+  %mv_39 = add i64 %mv_37, 32
+  %mv_41 = call i64 @taut_fn_s_wr(i64 %mv_39, i64 1)
+  %mv_42 = load i64, ptr %v_desc_2
+  %mv_43 = load i64, ptr %v_t_4
+  %mv_44 = load i64, ptr %v_m_3
+  %mv_45 = call i64 @taut_fn_mn_sched_enqueue_task(i64 %mv_42, i64 %mv_43, i64 %mv_44)
+  ret i64 %mv_45
 }
 
 define i64 @taut_sched_spawn_async_owned(i64 %c_arg_0) nounwind {
@@ -8464,131 +7493,115 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_sched_join(i64 %arg_0) nounwind {
+define i64 @taut_fn_rt_sched_join(i64 %arg_0) nounwind {
 entry:
   %v_handle_1 = alloca i64
   store i64 0, ptr %v_handle_1
-  %ifres_2 = alloca i64
-  store i64 0, ptr %ifres_2
-  %v_done_ptr_3 = alloca i64
-  store i64 0, ptr %v_done_ptr_3
-  %ifres_4 = alloca i64
-  store i64 0, ptr %ifres_4
+  %v_done_ptr_2 = alloca i64
+  store i64 0, ptr %v_done_ptr_2
+  %v_help_3 = alloca i64
+  store i64 0, ptr %v_help_3
+  %v_idle_spins_4 = alloca i64
+  store i64 0, ptr %v_idle_spins_4
   %v_res_5 = alloca i64
   store i64 0, ptr %v_res_5
-  %v_shard_6 = alloca i64
-  store i64 0, ptr %v_shard_6
-  %v_idle_spins_7 = alloca i64
-  store i64 0, ptr %v_idle_spins_7
-  %v_help_8 = alloca i64
-  store i64 0, ptr %v_help_8
-  %ifres_9 = alloca i64
-  store i64 0, ptr %ifres_9
-  %ifres_10 = alloca i64
-  store i64 0, ptr %ifres_10
-  %v_res_11 = alloca i64
-  store i64 0, ptr %v_res_11
+  %v_res_0_6 = alloca i64
+  store i64 0, ptr %v_res_0_6
+  %v_shard_7 = alloca i64
+  store i64 0, ptr %v_shard_7
   store i64 %arg_0, ptr %v_handle_1
-  %t1 = load i64, ptr %v_handle_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
+  %mv_0 = load i64, ptr %v_handle_1
+  %t1 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_2, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-endif_3:
-  %t5 = load i64, ptr %ifres_2
-  %t6 = load i64, ptr %v_handle_1
-  %t7 = add i64 %t6, 16
-  store i64 %t7, ptr %v_done_ptr_3
-  %t8 = load i64, ptr %v_done_ptr_3
-  %t9 = inttoptr i64 %t8 to ptr
-  %t10 = load atomic i64, ptr %t9 acquire, align 8
-  %t11 = icmp ne i64 %t10, 0
-  %t12 = zext i1 %t11 to i64
-  %t13 = icmp ne i64 %t12, 0
-  br i1 %t13, label %then_4, label %else_5
-then_4:
-  %t14 = load i64, ptr %v_handle_1
-  %t15 = add i64 %t14, 8
-  %t16 = call i64 @taut_fn_s_rd(i64 %t15)
-  store i64 %t16, ptr %v_res_5
-  %t17 = load i64, ptr %v_handle_1
-  %t18 = call i64 @taut_fn_rt_sched_task_release_abi(i64 %t17)
-  %t19 = load i64, ptr %v_res_5
-  ret i64 %t19
-else_5:
-  store i64 0, ptr %ifres_4
-  br label %endif_6
-endif_6:
-  %t20 = load i64, ptr %ifres_4
-  %t21 = load i64, ptr %v_handle_1
-  %t22 = call i64 @taut_fn_sync_sched_join_shard(i64 %t21)
-  store i64 %t22, ptr %v_shard_6
-  store i64 0, ptr %v_idle_spins_7
-  br label %whdr_7
-whdr_7:
-  %t23 = load i64, ptr %v_done_ptr_3
-  %t24 = inttoptr i64 %t23 to ptr
-  %t25 = load atomic i64, ptr %t24 acquire, align 8
-  %t26 = icmp eq i64 %t25, 0
-  %t27 = zext i1 %t26 to i64
-  %t28 = icmp ne i64 %t27, 0
-  br i1 %t28, label %wbody_8, label %wexit_9
-wbody_8:
-  %t29 = call i64 @taut_fn_rt_sched_find_work_abi(i64 0)
-  store i64 %t29, ptr %v_help_8
-  %t30 = load i64, ptr %v_help_8
-  %t31 = icmp ne i64 %t30, 0
-  %t32 = zext i1 %t31 to i64
-  %t33 = icmp ne i64 %t32, 0
-  br i1 %t33, label %then_10, label %else_11
-then_10:
-  %t34 = load i64, ptr %v_help_8
-  %t35 = call i64 @taut_fn_rt_sched_run_task_abi(i64 %t34, i64 0)
-  store i64 0, ptr %v_idle_spins_7
-  store i64 0, ptr %ifres_9
-  br label %endif_12
-else_11:
-  %t36 = load i64, ptr %v_idle_spins_7
-  %t37 = icmp slt i64 %t36, 64
-  %t38 = zext i1 %t37 to i64
-  %t39 = icmp ne i64 %t38, 0
-  br i1 %t39, label %then_13, label %else_14
-then_13:
-  %t40 = load i64, ptr %v_idle_spins_7
-  %t41 = add nsw i64 %t40, 1
-  store i64 %t41, ptr %v_idle_spins_7
-  store i64 0, ptr %ifres_10
-  br label %endif_15
-else_14:
-  %t42 = call i64 @taut_fn_rt_sched_enter_blocking()
-  %t43 = load i64, ptr %v_handle_1
-  %t44 = load i64, ptr %v_shard_6
-  call void @taut_sched_join_park_abi(i64 %t43, i64 %t44)
-  %t45 = call i64 @taut_fn_rt_sched_exit_blocking()
-  store i64 0, ptr %v_idle_spins_7
-  store i64 0, ptr %ifres_10
-  br label %endif_15
-endif_15:
-  %t46 = load i64, ptr %ifres_10
-  store i64 %t46, ptr %ifres_9
-  br label %endif_12
-endif_12:
-  %t47 = load i64, ptr %ifres_9
-  br label %whdr_7
-wexit_9:
-  %t48 = load i64, ptr %v_handle_1
-  %t49 = add i64 %t48, 8
-  %t50 = call i64 @taut_fn_s_rd(i64 %t49)
-  store i64 %t50, ptr %v_res_11
-  %t51 = load i64, ptr %v_handle_1
-  %t52 = call i64 @taut_fn_rt_sched_task_release_abi(i64 %t51)
-  %t53 = load i64, ptr %v_res_11
-  ret i64 %t53
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_6 = load i64, ptr %v_handle_1
+  %mv_8 = add i64 %mv_6, 16
+  %mv_9 = add i64 %mv_8, 0
+  store i64 %mv_9, ptr %v_done_ptr_2
+  %mv_10 = load i64, ptr %v_done_ptr_2
+  %t3 = inttoptr i64 %mv_10 to ptr
+  %mv_12 = load atomic i64, ptr %t3 acquire, align 8
+  %t4 = icmp ne i64 %mv_12, 0
+  %mv_14 = zext i1 %t4 to i64
+  %t5 = icmp ne i64 %mv_14, 0
+  br i1 %t5, label %bb_4, label %bb_5
+bb_4:
+  %mv_15 = load i64, ptr %v_handle_1
+  %mv_17 = add i64 %mv_15, 8
+  %mv_18 = call i64 @taut_fn_s_rd(i64 %mv_17)
+  store i64 %mv_18, ptr %v_res_5
+  %mv_19 = load i64, ptr %v_handle_1
+  %mv_20 = call i64 @taut_fn_rt_sched_task_release_abi(i64 %mv_19)
+  %mv_21 = load i64, ptr %v_res_5
+  ret i64 %mv_21
+bb_5:
+  br label %bb_6
+bb_6:
+  %mv_24 = load i64, ptr %v_handle_1
+  %mv_25 = call i64 @taut_fn_sync_sched_join_shard(i64 %mv_24)
+  store i64 %mv_25, ptr %v_shard_7
+  store i64 0, ptr %v_idle_spins_4
+  br label %bb_7
+bb_7:
+  %mv_27 = load i64, ptr %v_done_ptr_2
+  %t6 = inttoptr i64 %mv_27 to ptr
+  %mv_29 = load atomic i64, ptr %t6 acquire, align 8
+  %t7 = icmp eq i64 %mv_29, 0
+  %mv_31 = zext i1 %t7 to i64
+  %t8 = icmp ne i64 %mv_31, 0
+  br i1 %t8, label %bb_8, label %bb_9
+bb_8:
+  %mv_33 = call i64 @taut_fn_rt_sched_find_work_abi(i64 0)
+  store i64 %mv_33, ptr %v_help_3
+  %mv_34 = load i64, ptr %v_help_3
+  %t9 = icmp ne i64 %mv_34, 0
+  %mv_36 = zext i1 %t9 to i64
+  %t10 = icmp ne i64 %mv_36, 0
+  br i1 %t10, label %bb_10, label %bb_11
+bb_9:
+  %mv_58 = load i64, ptr %v_handle_1
+  %mv_60 = add i64 %mv_58, 8
+  %mv_61 = call i64 @taut_fn_s_rd(i64 %mv_60)
+  store i64 %mv_61, ptr %v_res_0_6
+  %mv_62 = load i64, ptr %v_handle_1
+  %mv_63 = call i64 @taut_fn_rt_sched_task_release_abi(i64 %mv_62)
+  %mv_64 = load i64, ptr %v_res_0_6
+  ret i64 %mv_64
+bb_10:
+  %mv_37 = load i64, ptr %v_help_3
+  %mv_39 = call i64 @taut_fn_rt_sched_run_task_abi(i64 %mv_37, i64 0)
+  store i64 0, ptr %v_idle_spins_4
+  br label %bb_12
+bb_11:
+  %mv_42 = load i64, ptr %v_idle_spins_4
+  %t11 = icmp slt i64 %mv_42, 64
+  %mv_44 = zext i1 %t11 to i64
+  %t12 = icmp ne i64 %mv_44, 0
+  br i1 %t12, label %bb_13, label %bb_14
+bb_12:
+  br label %bb_7
+bb_13:
+  %mv_46 = load i64, ptr %v_idle_spins_4
+  %mv_47 = add nsw i64 %mv_46, 1
+  store i64 %mv_47, ptr %v_idle_spins_4
+  br label %bb_15
+bb_14:
+  %mv_49 = call i64 @taut_fn_rt_sched_enter_blocking()
+  %mv_50 = load i64, ptr %v_handle_1
+  %mv_51 = load i64, ptr %v_shard_7
+  call void @taut_sched_join_park_abi(i64 %mv_50, i64 %mv_51)
+  %mv_52 = add i64 0, 0
+  %mv_53 = call i64 @taut_fn_rt_sched_exit_blocking()
+  store i64 0, ptr %v_idle_spins_4
+  br label %bb_15
+bb_15:
+  br label %bb_12
 }
 
 define i64 @taut_sched_join(i64 %c_arg_0) nounwind {
@@ -8597,13 +7610,13 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_sched_workers() nounwind {
+define i64 @taut_fn_rt_sched_workers() nounwind {
 entry:
-  %v_desc_0 = alloca i64
-  store i64 0, ptr %v_desc_0
+  %v_desc_1 = alloca i64
+  store i64 0, ptr %v_desc_1
   %mv_0 = call i64 @taut_fn_mn_sched_ensure_init()
-  store i64 %mv_0, ptr %v_desc_0
-  %mv_1 = load i64, ptr %v_desc_0
+  store i64 %mv_0, ptr %v_desc_1
+  %mv_1 = load i64, ptr %v_desc_1
   %mv_3 = add i64 %mv_1, 24
   %mv_4 = call i64 @taut_fn_s_rd(i64 %mv_3)
   ret i64 %mv_4
@@ -8615,33 +7628,31 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_sched_preemptions() nounwind {
+define i64 @taut_fn_rt_sched_preemptions() nounwind {
 entry:
   %v_desc_1 = alloca i64
   store i64 0, ptr %v_desc_1
-  %ifres_2 = alloca i64
-  store i64 0, ptr %ifres_2
   %t1 = call i64 @taut_sched_desc_abi()
-  store i64 %t1, ptr %v_desc_1
-  %t2 = load i64, ptr %v_desc_1
-  %t3 = call i64 @taut_fn_mn_sched_is_inited(i64 %t2)
-  %t5 = icmp eq i64 %t3, 0
-  %t4 = zext i1 %t5 to i64
-  %t6 = icmp ne i64 %t4, 0
-  br i1 %t6, label %then_1, label %else_2
-then_1:
+  %mv_0 = add i64 %t1, 0
+  store i64 %mv_0, ptr %v_desc_1
+  %mv_1 = load i64, ptr %v_desc_1
+  %mv_2 = call i64 @taut_fn_mn_sched_is_inited(i64 %mv_1)
+  %t2 = icmp eq i64 %mv_2, 0
+  %mv_3 = zext i1 %t2 to i64
+  %t3 = icmp ne i64 %mv_3, 0
+  br i1 %t3, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-endif_3:
-  %t7 = load i64, ptr %ifres_2
-  %t8 = load i64, ptr %v_desc_1
-  %t9 = add i64 %t8, 72
-  %t10 = call i64 @taut_fn_s_rd(i64 %t9)
-  %t11 = inttoptr i64 %t10 to ptr
-  %t12 = load atomic i64, ptr %t11 monotonic, align 8
-  ret i64 %t12
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_7 = load i64, ptr %v_desc_1
+  %mv_9 = add i64 %mv_7, 72
+  %mv_10 = call i64 @taut_fn_s_rd(i64 %mv_9)
+  %mv_11 = add i64 %mv_10, 0
+  %t4 = inttoptr i64 %mv_11 to ptr
+  %mv_13 = load atomic i64, ptr %t4 monotonic, align 8
+  ret i64 %mv_13
 }
 
 define i64 @taut_sched_preemptions() nounwind {
@@ -8650,33 +7661,31 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_sched_detaches() nounwind {
+define i64 @taut_fn_rt_sched_detaches() nounwind {
 entry:
   %v_desc_1 = alloca i64
   store i64 0, ptr %v_desc_1
-  %ifres_2 = alloca i64
-  store i64 0, ptr %ifres_2
   %t1 = call i64 @taut_sched_desc_abi()
-  store i64 %t1, ptr %v_desc_1
-  %t2 = load i64, ptr %v_desc_1
-  %t3 = call i64 @taut_fn_mn_sched_is_inited(i64 %t2)
-  %t5 = icmp eq i64 %t3, 0
-  %t4 = zext i1 %t5 to i64
-  %t6 = icmp ne i64 %t4, 0
-  br i1 %t6, label %then_1, label %else_2
-then_1:
+  %mv_0 = add i64 %t1, 0
+  store i64 %mv_0, ptr %v_desc_1
+  %mv_1 = load i64, ptr %v_desc_1
+  %mv_2 = call i64 @taut_fn_mn_sched_is_inited(i64 %mv_1)
+  %t2 = icmp eq i64 %mv_2, 0
+  %mv_3 = zext i1 %t2 to i64
+  %t3 = icmp ne i64 %mv_3, 0
+  br i1 %t3, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-endif_3:
-  %t7 = load i64, ptr %ifres_2
-  %t8 = load i64, ptr %v_desc_1
-  %t9 = add i64 %t8, 80
-  %t10 = call i64 @taut_fn_s_rd(i64 %t9)
-  %t11 = inttoptr i64 %t10 to ptr
-  %t12 = load atomic i64, ptr %t11 monotonic, align 8
-  ret i64 %t12
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_7 = load i64, ptr %v_desc_1
+  %mv_9 = add i64 %mv_7, 80
+  %mv_10 = call i64 @taut_fn_s_rd(i64 %mv_9)
+  %mv_11 = add i64 %mv_10, 0
+  %t4 = inttoptr i64 %mv_11 to ptr
+  %mv_13 = load atomic i64, ptr %t4 monotonic, align 8
+  ret i64 %mv_13
 }
 
 define i64 @taut_sched_detaches() nounwind {
@@ -8685,68 +7694,66 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_sched_steals() nounwind {
+define i64 @taut_fn_rt_sched_steals() nounwind {
 entry:
   %v_desc_1 = alloca i64
   store i64 0, ptr %v_desc_1
-  %ifres_2 = alloca i64
-  store i64 0, ptr %ifres_2
+  %v_i_2 = alloca i64
+  store i64 0, ptr %v_i_2
   %v_nq_3 = alloca i64
   store i64 0, ptr %v_nq_3
-  %v_sum_4 = alloca i64
-  store i64 0, ptr %v_sum_4
-  %v_i_5 = alloca i64
-  store i64 0, ptr %v_i_5
-  %v_q_6 = alloca i64
-  store i64 0, ptr %v_q_6
+  %v_q_4 = alloca i64
+  store i64 0, ptr %v_q_4
+  %v_sum_5 = alloca i64
+  store i64 0, ptr %v_sum_5
   %t1 = call i64 @taut_sched_desc_abi()
-  store i64 %t1, ptr %v_desc_1
-  %t2 = load i64, ptr %v_desc_1
-  %t3 = call i64 @taut_fn_mn_sched_is_inited(i64 %t2)
-  %t5 = icmp eq i64 %t3, 0
-  %t4 = zext i1 %t5 to i64
-  %t6 = icmp ne i64 %t4, 0
-  br i1 %t6, label %then_1, label %else_2
-then_1:
+  %mv_0 = add i64 %t1, 0
+  store i64 %mv_0, ptr %v_desc_1
+  %mv_1 = load i64, ptr %v_desc_1
+  %mv_2 = call i64 @taut_fn_mn_sched_is_inited(i64 %mv_1)
+  %t2 = icmp eq i64 %mv_2, 0
+  %mv_3 = zext i1 %t2 to i64
+  %t3 = icmp ne i64 %mv_3, 0
+  br i1 %t3, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-endif_3:
-  %t7 = load i64, ptr %ifres_2
-  %t8 = load i64, ptr %v_desc_1
-  %t9 = add i64 %t8, 32
-  %t10 = call i64 @taut_fn_s_rd(i64 %t9)
-  store i64 %t10, ptr %v_nq_3
-  store i64 0, ptr %v_sum_4
-  store i64 0, ptr %v_i_5
-  br label %whdr_4
-whdr_4:
-  %t11 = load i64, ptr %v_i_5
-  %t12 = load i64, ptr %v_nq_3
-  %t13 = icmp slt i64 %t11, %t12
-  %t14 = zext i1 %t13 to i64
-  %t15 = icmp ne i64 %t14, 0
-  br i1 %t15, label %wbody_5, label %wexit_6
-wbody_5:
-  %t16 = load i64, ptr %v_desc_1
-  %t17 = load i64, ptr %v_i_5
-  %t18 = call i64 @taut_fn_mn_worker_ptr(i64 %t16, i64 %t17)
-  store i64 %t18, ptr %v_q_6
-  %t19 = load i64, ptr %v_q_6
-  %t20 = add i64 %t19, 208
-  %t21 = inttoptr i64 %t20 to ptr
-  %t22 = load atomic i64, ptr %t21 monotonic, align 8
-  %t23 = load i64, ptr %v_sum_4
-  %t24 = add i64 %t23, %t22
-  store i64 %t24, ptr %v_sum_4
-  %t25 = load i64, ptr %v_i_5
-  %t26 = add nsw i64 %t25, 1
-  store i64 %t26, ptr %v_i_5
-  br label %whdr_4
-wexit_6:
-  %t27 = load i64, ptr %v_sum_4
-  ret i64 %t27
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_7 = load i64, ptr %v_desc_1
+  %mv_9 = add i64 %mv_7, 32
+  %mv_10 = call i64 @taut_fn_s_rd(i64 %mv_9)
+  store i64 %mv_10, ptr %v_nq_3
+  store i64 0, ptr %v_sum_5
+  store i64 0, ptr %v_i_2
+  br label %bb_4
+bb_4:
+  %mv_13 = load i64, ptr %v_i_2
+  %mv_14 = load i64, ptr %v_nq_3
+  %t4 = icmp slt i64 %mv_13, %mv_14
+  %mv_15 = zext i1 %t4 to i64
+  %t5 = icmp ne i64 %mv_15, 0
+  br i1 %t5, label %bb_5, label %bb_6
+bb_5:
+  %mv_16 = load i64, ptr %v_desc_1
+  %mv_17 = load i64, ptr %v_i_2
+  %mv_18 = call i64 @taut_fn_mn_worker_ptr(i64 %mv_16, i64 %mv_17)
+  store i64 %mv_18, ptr %v_q_4
+  %mv_19 = load i64, ptr %v_q_4
+  %mv_21 = add i64 %mv_19, 208
+  %mv_22 = add i64 %mv_21, 0
+  %t6 = inttoptr i64 %mv_22 to ptr
+  %mv_24 = load atomic i64, ptr %t6 monotonic, align 8
+  %mv_25 = load i64, ptr %v_sum_5
+  %mv_26 = add i64 %mv_25, %mv_24
+  store i64 %mv_26, ptr %v_sum_5
+  %mv_28 = load i64, ptr %v_i_2
+  %mv_29 = add nsw i64 %mv_28, 1
+  store i64 %mv_29, ptr %v_i_2
+  br label %bb_4
+bb_6:
+  %mv_31 = load i64, ptr %v_sum_5
+  ret i64 %mv_31
 }
 
 define i64 @taut_sched_steals() nounwind {
@@ -8755,68 +7762,66 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_sched_tasks_completed() nounwind {
+define i64 @taut_fn_rt_sched_tasks_completed() nounwind {
 entry:
   %v_desc_1 = alloca i64
   store i64 0, ptr %v_desc_1
-  %ifres_2 = alloca i64
-  store i64 0, ptr %ifres_2
+  %v_i_2 = alloca i64
+  store i64 0, ptr %v_i_2
   %v_nq_3 = alloca i64
   store i64 0, ptr %v_nq_3
-  %v_sum_4 = alloca i64
-  store i64 0, ptr %v_sum_4
-  %v_i_5 = alloca i64
-  store i64 0, ptr %v_i_5
-  %v_q_6 = alloca i64
-  store i64 0, ptr %v_q_6
+  %v_q_4 = alloca i64
+  store i64 0, ptr %v_q_4
+  %v_sum_5 = alloca i64
+  store i64 0, ptr %v_sum_5
   %t1 = call i64 @taut_sched_desc_abi()
-  store i64 %t1, ptr %v_desc_1
-  %t2 = load i64, ptr %v_desc_1
-  %t3 = call i64 @taut_fn_mn_sched_is_inited(i64 %t2)
-  %t5 = icmp eq i64 %t3, 0
-  %t4 = zext i1 %t5 to i64
-  %t6 = icmp ne i64 %t4, 0
-  br i1 %t6, label %then_1, label %else_2
-then_1:
+  %mv_0 = add i64 %t1, 0
+  store i64 %mv_0, ptr %v_desc_1
+  %mv_1 = load i64, ptr %v_desc_1
+  %mv_2 = call i64 @taut_fn_mn_sched_is_inited(i64 %mv_1)
+  %t2 = icmp eq i64 %mv_2, 0
+  %mv_3 = zext i1 %t2 to i64
+  %t3 = icmp ne i64 %mv_3, 0
+  br i1 %t3, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-endif_3:
-  %t7 = load i64, ptr %ifres_2
-  %t8 = load i64, ptr %v_desc_1
-  %t9 = add i64 %t8, 32
-  %t10 = call i64 @taut_fn_s_rd(i64 %t9)
-  store i64 %t10, ptr %v_nq_3
-  store i64 0, ptr %v_sum_4
-  store i64 0, ptr %v_i_5
-  br label %whdr_4
-whdr_4:
-  %t11 = load i64, ptr %v_i_5
-  %t12 = load i64, ptr %v_nq_3
-  %t13 = icmp slt i64 %t11, %t12
-  %t14 = zext i1 %t13 to i64
-  %t15 = icmp ne i64 %t14, 0
-  br i1 %t15, label %wbody_5, label %wexit_6
-wbody_5:
-  %t16 = load i64, ptr %v_desc_1
-  %t17 = load i64, ptr %v_i_5
-  %t18 = call i64 @taut_fn_mn_worker_ptr(i64 %t16, i64 %t17)
-  store i64 %t18, ptr %v_q_6
-  %t19 = load i64, ptr %v_q_6
-  %t20 = add i64 %t19, 200
-  %t21 = inttoptr i64 %t20 to ptr
-  %t22 = load atomic i64, ptr %t21 monotonic, align 8
-  %t23 = load i64, ptr %v_sum_4
-  %t24 = add i64 %t23, %t22
-  store i64 %t24, ptr %v_sum_4
-  %t25 = load i64, ptr %v_i_5
-  %t26 = add nsw i64 %t25, 1
-  store i64 %t26, ptr %v_i_5
-  br label %whdr_4
-wexit_6:
-  %t27 = load i64, ptr %v_sum_4
-  ret i64 %t27
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_7 = load i64, ptr %v_desc_1
+  %mv_9 = add i64 %mv_7, 32
+  %mv_10 = call i64 @taut_fn_s_rd(i64 %mv_9)
+  store i64 %mv_10, ptr %v_nq_3
+  store i64 0, ptr %v_sum_5
+  store i64 0, ptr %v_i_2
+  br label %bb_4
+bb_4:
+  %mv_13 = load i64, ptr %v_i_2
+  %mv_14 = load i64, ptr %v_nq_3
+  %t4 = icmp slt i64 %mv_13, %mv_14
+  %mv_15 = zext i1 %t4 to i64
+  %t5 = icmp ne i64 %mv_15, 0
+  br i1 %t5, label %bb_5, label %bb_6
+bb_5:
+  %mv_16 = load i64, ptr %v_desc_1
+  %mv_17 = load i64, ptr %v_i_2
+  %mv_18 = call i64 @taut_fn_mn_worker_ptr(i64 %mv_16, i64 %mv_17)
+  store i64 %mv_18, ptr %v_q_4
+  %mv_19 = load i64, ptr %v_q_4
+  %mv_21 = add i64 %mv_19, 200
+  %mv_22 = add i64 %mv_21, 0
+  %t6 = inttoptr i64 %mv_22 to ptr
+  %mv_24 = load atomic i64, ptr %t6 monotonic, align 8
+  %mv_25 = load i64, ptr %v_sum_5
+  %mv_26 = add i64 %mv_25, %mv_24
+  store i64 %mv_26, ptr %v_sum_5
+  %mv_28 = load i64, ptr %v_i_2
+  %mv_29 = add nsw i64 %mv_28, 1
+  store i64 %mv_29, ptr %v_i_2
+  br label %bb_4
+bb_6:
+  %mv_31 = load i64, ptr %v_sum_5
+  ret i64 %mv_31
 }
 
 define i64 @taut_sched_tasks_completed() nounwind {
@@ -8825,769 +7830,622 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_sched_run_task_abi(i64 %arg_0, i64 %arg_1) nounwind {
+define i64 @taut_fn_rt_sched_run_task_abi(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
   %v_t_1 = alloca i64
   store i64 0, ptr %v_t_1
   %v_m_2 = alloca i64
   store i64 0, ptr %v_m_2
-  %ifres_3 = alloca i64
-  store i64 0, ptr %ifres_3
-  %v_desc_4 = alloca i64
-  store i64 0, ptr %v_desc_4
-  %ifres_5 = alloca i64
-  store i64 0, ptr %ifres_5
-  %v_p_6 = alloca i64
-  store i64 0, ptr %v_p_6
-  %ifres_7 = alloca i64
-  store i64 0, ptr %ifres_7
-  %v_now_8 = alloca i64
-  store i64 0, ptr %v_now_8
-  %v_task_completed_9 = alloca i64
-  store i64 0, ptr %v_task_completed_9
-  %v_res_10 = alloca i64
-  store i64 0, ptr %v_res_10
-  %v_wait_hint_11 = alloca i64
-  store i64 0, ptr %v_wait_hint_11
-  %v_was_preempted_12 = alloca i64
-  store i64 0, ptr %v_was_preempted_12
-  %ifres_13 = alloca i64
-  store i64 0, ptr %ifres_13
-  %v_cl_14 = alloca i64
-  store i64 0, ptr %v_cl_14
-  %ifres_15 = alloca i64
-  store i64 0, ptr %ifres_15
-  %v_fn_addr_16 = alloca i64
-  store i64 0, ptr %v_fn_addr_16
-  %ifres_17 = alloca i64
-  store i64 0, ptr %ifres_17
-  %v_frame_18 = alloca i64
-  store i64 0, ptr %v_frame_18
-  %ifres_19 = alloca i64
-  store i64 0, ptr %ifres_19
-  %v_budget_m_20 = alloca i64
-  store i64 0, ptr %v_budget_m_20
-  %v_prev_in_async_21 = alloca i64
-  store i64 0, ptr %v_prev_in_async_21
-  %v_prev_budget_22 = alloca i64
-  store i64 0, ptr %v_prev_budget_22
-  %ifres_23 = alloca i64
-  store i64 0, ptr %ifres_23
-  %v_ready_24 = alloca i64
-  store i64 0, ptr %v_ready_24
-  %and_25 = alloca i64
-  store i64 0, ptr %and_25
-  %v_budget_exhausted_26 = alloca i64
-  store i64 0, ptr %v_budget_exhausted_26
-  %ifres_27 = alloca i64
-  store i64 0, ptr %ifres_27
-  %ifres_28 = alloca i64
-  store i64 0, ptr %ifres_28
-  %v_child_fr_29 = alloca i64
-  store i64 0, ptr %v_child_fr_29
-  %ifres_30 = alloca i64
-  store i64 0, ptr %ifres_30
-  %ifres_31 = alloca i64
-  store i64 0, ptr %ifres_31
-  %v_mp_32 = alloca i64
-  store i64 0, ptr %v_mp_32
-  %or_33 = alloca i64
-  store i64 0, ptr %or_33
-  %and_34 = alloca i64
-  store i64 0, ptr %and_34
-  %ifres_35 = alloca i64
-  store i64 0, ptr %ifres_35
-  %and_36 = alloca i64
-  store i64 0, ptr %and_36
-  %ifres_37 = alloca i64
-  store i64 0, ptr %ifres_37
-  %v_cur_p_38 = alloca i64
-  store i64 0, ptr %v_cur_p_38
-  %ifres_39 = alloca i64
-  store i64 0, ptr %ifres_39
-  %ifres_40 = alloca i64
-  store i64 0, ptr %ifres_40
-  %ifres_41 = alloca i64
-  store i64 0, ptr %ifres_41
-  %ifres_42 = alloca i64
-  store i64 0, ptr %ifres_42
-  %v_ext_q_43 = alloca i64
-  store i64 0, ptr %v_ext_q_43
-  %ifres_44 = alloca i64
-  store i64 0, ptr %ifres_44
-  %v_shard_45 = alloca i64
-  store i64 0, ptr %v_shard_45
-  %ifres_46 = alloca i64
-  store i64 0, ptr %ifres_46
-  %v_kind_47 = alloca i64
-  store i64 0, ptr %v_kind_47
-  %v_payload_48 = alloca i64
-  store i64 0, ptr %v_payload_48
-  %ifres_49 = alloca i64
-  store i64 0, ptr %ifres_49
-  %ifres_50 = alloca i64
-  store i64 0, ptr %ifres_50
-  %v_mp2_51 = alloca i64
-  store i64 0, ptr %v_mp2_51
-  %and_52 = alloca i64
-  store i64 0, ptr %and_52
-  %ifres_53 = alloca i64
-  store i64 0, ptr %ifres_53
-  %ifres_54 = alloca i64
-  store i64 0, ptr %ifres_54
-  %ifres_55 = alloca i64
-  store i64 0, ptr %ifres_55
-  %ifres_56 = alloca i64
-  store i64 0, ptr %ifres_56
-  %or_57 = alloca i64
-  store i64 0, ptr %or_57
-  %ifres_58 = alloca i64
-  store i64 0, ptr %ifres_58
-  %ifres_59 = alloca i64
-  store i64 0, ptr %ifres_59
+  %v_budget_exhausted_3 = alloca i64
+  store i64 0, ptr %v_budget_exhausted_3
+  %v_budget_m_4 = alloca i64
+  store i64 0, ptr %v_budget_m_4
+  %v_child_fr_5 = alloca i64
+  store i64 0, ptr %v_child_fr_5
+  %v_cl_6 = alloca i64
+  store i64 0, ptr %v_cl_6
+  %v_cur_p_7 = alloca i64
+  store i64 0, ptr %v_cur_p_7
+  %v_desc_8 = alloca i64
+  store i64 0, ptr %v_desc_8
+  %v_ext_q_9 = alloca i64
+  store i64 0, ptr %v_ext_q_9
+  %v_fn_addr_10 = alloca i64
+  store i64 0, ptr %v_fn_addr_10
+  %v_frame_11 = alloca i64
+  store i64 0, ptr %v_frame_11
+  %v_kind_12 = alloca i64
+  store i64 0, ptr %v_kind_12
+  %v_mp_13 = alloca i64
+  store i64 0, ptr %v_mp_13
+  %v_mp2_14 = alloca i64
+  store i64 0, ptr %v_mp2_14
+  %v_now_15 = alloca i64
+  store i64 0, ptr %v_now_15
+  %v_p_16 = alloca i64
+  store i64 0, ptr %v_p_16
+  %v_payload_17 = alloca i64
+  store i64 0, ptr %v_payload_17
+  %v_prev_budget_18 = alloca i64
+  store i64 0, ptr %v_prev_budget_18
+  %v_prev_in_async_19 = alloca i64
+  store i64 0, ptr %v_prev_in_async_19
+  %v_ready_20 = alloca i64
+  store i64 0, ptr %v_ready_20
+  %v_res_21 = alloca i64
+  store i64 0, ptr %v_res_21
+  %v_shard_22 = alloca i64
+  store i64 0, ptr %v_shard_22
+  %v_task_completed_23 = alloca i64
+  store i64 0, ptr %v_task_completed_23
+  %v_wait_hint_24 = alloca i64
+  store i64 0, ptr %v_wait_hint_24
+  %v_was_preempted_25 = alloca i64
+  store i64 0, ptr %v_was_preempted_25
   store i64 %arg_0, ptr %v_t_1
   store i64 %arg_1, ptr %v_m_2
-  %t1 = load i64, ptr %v_t_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
+  %mv_0 = load i64, ptr %v_t_1
+  %t1 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_2, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_3
-  br label %endif_3
-endif_3:
-  %t5 = load i64, ptr %ifres_3
-  %t6 = call i64 @taut_sched_desc_abi()
-  store i64 %t6, ptr %v_desc_4
-  %t7 = load i64, ptr %v_m_2
-  %t8 = icmp ne i64 %t7, 0
-  %t9 = zext i1 %t8 to i64
-  %t10 = icmp ne i64 %t9, 0
-  br i1 %t10, label %then_4, label %else_5
-then_4:
-  %t11 = load i64, ptr %v_m_2
-  %t12 = add i64 %t11, 8
-  %t13 = call i64 @taut_fn_s_rd(i64 %t12)
-  store i64 %t13, ptr %ifres_5
-  br label %endif_6
-else_5:
-  store i64 0, ptr %ifres_5
-  br label %endif_6
-endif_6:
-  %t14 = load i64, ptr %ifres_5
-  store i64 %t14, ptr %v_p_6
-  %t15 = load i64, ptr %v_p_6
-  %t16 = icmp ne i64 %t15, 0
-  %t17 = zext i1 %t16 to i64
-  %t18 = icmp ne i64 %t17, 0
-  br i1 %t18, label %then_7, label %else_8
-then_7:
-  %t19 = call i64 @taut_sched_mono_ns_abi()
-  store i64 %t19, ptr %v_now_8
-  %t20 = load i64, ptr %v_p_6
-  %t21 = add i64 %t20, 144
-  %t22 = inttoptr i64 %t21 to ptr
-  %t23 = atomicrmw add ptr %t22, i64 1 monotonic, align 8
-  %t24 = load i64, ptr %v_p_6
-  %t25 = add i64 %t24, 160
-  %t26 = load i64, ptr %v_now_8
-  %t27 = inttoptr i64 %t25 to ptr
-  store atomic i64 %t26, ptr %t27 monotonic, align 8
-  %t28 = load i64, ptr %v_p_6
-  %t29 = add i64 %t28, 136
-  %t30 = inttoptr i64 %t29 to ptr
-  store atomic i64 0, ptr %t30 monotonic, align 8
-  %t31 = load i64, ptr %v_p_6
-  %t32 = add i64 %t31, 128
-  %t33 = inttoptr i64 %t32 to ptr
-  store atomic i64 2, ptr %t33 release, align 8
-  store i64 0, ptr %ifres_7
-  br label %endif_9
-else_8:
-  store i64 0, ptr %ifres_7
-  br label %endif_9
-endif_9:
-  %t34 = load i64, ptr %ifres_7
-  store i64 1, ptr %v_task_completed_9
-  store i64 0, ptr %v_res_10
-  store i64 0, ptr %v_wait_hint_11
-  store i64 0, ptr %v_was_preempted_12
-  %t35 = load i64, ptr %v_t_1
-  %t36 = add i64 %t35, 32
-  %t37 = call i64 @taut_fn_s_rd(i64 %t36)
-  %t38 = icmp eq i64 %t37, 0
-  %t39 = zext i1 %t38 to i64
-  %t40 = icmp ne i64 %t39, 0
-  br i1 %t40, label %then_10, label %else_11
-then_10:
-  %t41 = load i64, ptr %v_t_1
-  %t42 = add nsw i64 %t41, 0
-  %t43 = call i64 @taut_fn_s_rd(i64 %t42)
-  store i64 %t43, ptr %v_cl_14
-  %t44 = load i64, ptr %v_cl_14
-  %t45 = icmp ne i64 %t44, 0
-  %t46 = zext i1 %t45 to i64
-  %t47 = icmp ne i64 %t46, 0
-  br i1 %t47, label %then_13, label %else_14
-then_13:
-  %t48 = load i64, ptr %v_cl_14
-  %t49 = add i64 %t48, 40
-  %t50 = call i64 @taut_fn_s_rd(i64 %t49)
-  store i64 %t50, ptr %v_fn_addr_16
-  %t51 = load i64, ptr %v_fn_addr_16
-  %t52 = icmp ne i64 %t51, 0
-  %t53 = zext i1 %t52 to i64
-  %t54 = icmp ne i64 %t53, 0
-  br i1 %t54, label %then_16, label %else_17
-then_16:
-  %t55 = load i64, ptr %v_fn_addr_16
-  %t56 = load i64, ptr %v_cl_14
-  %t57 = inttoptr i64 %t55 to ptr
-  %t58 = call i64 %t57(i64 %t56)
-  store i64 %t58, ptr %v_res_10
-  store i64 0, ptr %ifres_17
-  br label %endif_18
-else_17:
-  store i64 0, ptr %ifres_17
-  br label %endif_18
-endif_18:
-  %t59 = load i64, ptr %ifres_17
-  %t60 = load i64, ptr %v_cl_14
-  call void @taut_rc_dec(i64 %t60)
-  store i64 0, ptr %ifres_15
-  br label %endif_15
-else_14:
-  store i64 0, ptr %ifres_15
-  br label %endif_15
-endif_15:
-  %t61 = load i64, ptr %ifres_15
-  store i64 0, ptr %ifres_13
-  br label %endif_12
-else_11:
-  %t62 = load i64, ptr %v_t_1
-  %t63 = add nsw i64 %t62, 0
-  %t64 = call i64 @taut_fn_s_rd(i64 %t63)
-  store i64 %t64, ptr %v_frame_18
-  %t65 = load i64, ptr %v_m_2
-  %t66 = icmp ne i64 %t65, 0
-  %t67 = zext i1 %t66 to i64
-  %t68 = icmp ne i64 %t67, 0
-  br i1 %t68, label %then_19, label %else_20
-then_19:
-  %t69 = load i64, ptr %v_m_2
-  store i64 %t69, ptr %ifres_19
-  br label %endif_21
-else_20:
-  %t70 = call i64 @taut_sched_get_or_claim_m_abi()
-  store i64 %t70, ptr %ifres_19
-  br label %endif_21
-endif_21:
-  %t71 = load i64, ptr %ifres_19
-  store i64 %t71, ptr %v_budget_m_20
-  store i64 0, ptr %v_prev_in_async_21
-  store i64 64, ptr %v_prev_budget_22
-  %t72 = load i64, ptr %v_budget_m_20
-  %t73 = icmp ne i64 %t72, 0
-  %t74 = zext i1 %t73 to i64
-  %t75 = icmp ne i64 %t74, 0
-  br i1 %t75, label %then_22, label %else_23
-then_22:
-  %t76 = load i64, ptr %v_budget_m_20
-  %t77 = add i64 %t76, 48
-  %t78 = call i64 @taut_fn_s_rd(i64 %t77)
-  store i64 %t78, ptr %v_prev_in_async_21
-  %t79 = load i64, ptr %v_budget_m_20
-  %t80 = add i64 %t79, 56
-  %t81 = call i64 @taut_fn_s_rd(i64 %t80)
-  store i64 %t81, ptr %v_prev_budget_22
-  %t82 = load i64, ptr %v_budget_m_20
-  %t83 = add i64 %t82, 48
-  %t84 = call i64 @taut_fn_s_wr(i64 %t83, i64 1)
-  %t85 = load i64, ptr %v_budget_m_20
-  %t86 = add i64 %t85, 56
-  %t87 = call i64 @taut_fn_s_wr(i64 %t86, i64 64)
-  store i64 0, ptr %ifres_23
-  br label %endif_24
-else_23:
-  store i64 0, ptr %ifres_23
-  br label %endif_24
-endif_24:
-  %t88 = load i64, ptr %ifres_23
-  %t89 = load i64, ptr %v_frame_18
-  %t90 = call i64 @taut_async_poll_frame(i64 %t89)
-  store i64 %t90, ptr %v_ready_24
-  %t91 = load i64, ptr %v_budget_m_20
-  %t92 = icmp ne i64 %t91, 0
-  %t93 = zext i1 %t92 to i64
-  store i64 0, ptr %and_25
-  %t94 = icmp ne i64 %t93, 0
-  br i1 %t94, label %and_rhs_25, label %and_end_26
-and_rhs_25:
-  %t95 = load i64, ptr %v_budget_m_20
-  %t96 = add i64 %t95, 56
-  %t97 = call i64 @taut_fn_s_rd(i64 %t96)
-  %t98 = icmp sle i64 %t97, 0
-  %t99 = zext i1 %t98 to i64
-  %t100 = icmp ne i64 %t99, 0
-  %t101 = zext i1 %t100 to i64
-  store i64 %t101, ptr %and_25
-  br label %and_end_26
-and_end_26:
-  %t102 = load i64, ptr %and_25
-  store i64 %t102, ptr %v_budget_exhausted_26
-  %t103 = load i64, ptr %v_budget_m_20
-  %t104 = icmp ne i64 %t103, 0
-  %t105 = zext i1 %t104 to i64
-  %t106 = icmp ne i64 %t105, 0
-  br i1 %t106, label %then_27, label %else_28
-then_27:
-  %t107 = load i64, ptr %v_budget_m_20
-  %t108 = add i64 %t107, 48
-  %t109 = load i64, ptr %v_prev_in_async_21
-  %t110 = call i64 @taut_fn_s_wr(i64 %t108, i64 %t109)
-  %t111 = load i64, ptr %v_budget_m_20
-  %t112 = add i64 %t111, 56
-  %t113 = load i64, ptr %v_prev_budget_22
-  %t114 = call i64 @taut_fn_s_wr(i64 %t112, i64 %t113)
-  store i64 0, ptr %ifres_27
-  br label %endif_29
-else_28:
-  store i64 0, ptr %ifres_27
-  br label %endif_29
-endif_29:
-  %t115 = load i64, ptr %ifres_27
-  %t116 = load i64, ptr %v_ready_24
-  %t117 = icmp ne i64 %t116, 0
-  %t118 = zext i1 %t117 to i64
-  %t119 = icmp ne i64 %t118, 0
-  br i1 %t119, label %then_30, label %else_31
-then_30:
-  %t120 = load i64, ptr %v_frame_18
-  %t121 = call i64 @taut_async_take_result(i64 %t120)
-  store i64 %t121, ptr %v_res_10
-  %t122 = load i64, ptr %v_frame_18
-  call void @taut_rc_dec(i64 %t122)
-  store i64 1, ptr %v_task_completed_9
-  store i64 0, ptr %ifres_28
-  br label %endif_32
-else_31:
-  store i64 0, ptr %v_task_completed_9
-  %t123 = load i64, ptr %v_frame_18
-  %t124 = add i64 %t123, 40
-  %t125 = add i64 %t124, 24
-  %t126 = call i64 @taut_fn_s_rd(i64 %t125)
-  store i64 %t126, ptr %v_child_fr_29
-  %t127 = load i64, ptr %v_child_fr_29
-  %t128 = icmp ne i64 %t127, 0
-  %t129 = zext i1 %t128 to i64
-  %t130 = icmp ne i64 %t129, 0
-  br i1 %t130, label %then_33, label %else_34
-then_33:
-  %t131 = load i64, ptr %v_child_fr_29
-  call void @taut_rc_mark_shared(i64 %t131)
-  store i64 0, ptr %ifres_30
-  br label %endif_35
-else_34:
-  store i64 0, ptr %ifres_30
-  br label %endif_35
-endif_35:
-  %t132 = load i64, ptr %ifres_30
-  %t133 = load i64, ptr %v_frame_18
-  %t134 = call i64 @taut_async_wait_hint(i64 %t133)
-  store i64 %t134, ptr %v_wait_hint_11
-  %t135 = load i64, ptr %v_m_2
-  %t136 = icmp ne i64 %t135, 0
-  %t137 = zext i1 %t136 to i64
-  %t138 = icmp ne i64 %t137, 0
-  br i1 %t138, label %then_36, label %else_37
-then_36:
-  %t139 = load i64, ptr %v_m_2
-  %t140 = add i64 %t139, 8
-  %t141 = call i64 @taut_fn_s_rd(i64 %t140)
-  store i64 %t141, ptr %ifres_31
-  br label %endif_38
-else_37:
-  store i64 0, ptr %ifres_31
-  br label %endif_38
-endif_38:
-  %t142 = load i64, ptr %ifres_31
-  store i64 %t142, ptr %v_mp_32
-  %t143 = load i64, ptr %v_budget_exhausted_26
-  store i64 1, ptr %or_33
-  %t144 = icmp ne i64 %t143, 0
-  br i1 %t144, label %or_end_40, label %or_rhs_39
-or_rhs_39:
-  %t145 = load i64, ptr %v_mp_32
-  %t146 = icmp ne i64 %t145, 0
-  %t147 = zext i1 %t146 to i64
-  store i64 0, ptr %and_34
-  %t148 = icmp ne i64 %t147, 0
-  br i1 %t148, label %and_rhs_41, label %and_end_42
-and_rhs_41:
-  %t149 = load i64, ptr %v_mp_32
-  %t150 = add i64 %t149, 136
-  %t151 = inttoptr i64 %t150 to ptr
-  %t152 = load atomic i64, ptr %t151 monotonic, align 8
-  %t153 = icmp ne i64 %t152, 0
-  %t154 = zext i1 %t153 to i64
-  %t155 = icmp ne i64 %t154, 0
-  %t156 = zext i1 %t155 to i64
-  store i64 %t156, ptr %and_34
-  br label %and_end_42
-and_end_42:
-  %t157 = load i64, ptr %and_34
-  %t158 = icmp ne i64 %t157, 0
-  %t159 = zext i1 %t158 to i64
-  store i64 %t159, ptr %or_33
-  br label %or_end_40
-or_end_40:
-  %t160 = load i64, ptr %or_33
-  %t161 = icmp ne i64 %t160, 0
-  br i1 %t161, label %then_43, label %else_44
-then_43:
-  store i64 1, ptr %v_was_preempted_12
-  store i64 0, ptr %ifres_35
-  br label %endif_45
-else_44:
-  store i64 0, ptr %ifres_35
-  br label %endif_45
-endif_45:
-  %t162 = load i64, ptr %ifres_35
-  store i64 0, ptr %ifres_28
-  br label %endif_32
-endif_32:
-  %t163 = load i64, ptr %ifres_28
-  store i64 0, ptr %ifres_13
-  br label %endif_12
-endif_12:
-  %t164 = load i64, ptr %ifres_13
-  %t165 = load i64, ptr %v_m_2
-  %t166 = icmp ne i64 %t165, 0
-  %t167 = zext i1 %t166 to i64
-  store i64 0, ptr %and_36
-  %t168 = icmp ne i64 %t167, 0
-  br i1 %t168, label %and_rhs_46, label %and_end_47
-and_rhs_46:
-  %t169 = load i64, ptr %v_m_2
-  %t170 = add i64 %t169, 8
-  %t171 = call i64 @taut_fn_s_rd(i64 %t170)
-  %t172 = icmp ne i64 %t171, 0
-  %t173 = zext i1 %t172 to i64
-  %t174 = icmp ne i64 %t173, 0
-  %t175 = zext i1 %t174 to i64
-  store i64 %t175, ptr %and_36
-  br label %and_end_47
-and_end_47:
-  %t176 = load i64, ptr %and_36
-  %t177 = icmp ne i64 %t176, 0
-  br i1 %t177, label %then_48, label %else_49
-then_48:
-  %t178 = load i64, ptr %v_m_2
-  %t179 = add i64 %t178, 8
-  %t180 = call i64 @taut_fn_s_rd(i64 %t179)
-  store i64 %t180, ptr %v_cur_p_38
-  %t181 = load i64, ptr %v_cur_p_38
-  %t182 = add i64 %t181, 128
-  %t183 = inttoptr i64 %t182 to ptr
-  %t184 = cmpxchg ptr %t183, i64 2, i64 1 acq_rel monotonic, align 8
-  %t185 = extractvalue { i64, i1 } %t184, 0
-  %t186 = icmp eq i64 %t185, 2
-  %t187 = zext i1 %t186 to i64
-  %t188 = icmp ne i64 %t187, 0
-  br i1 %t188, label %then_51, label %else_52
-then_51:
-  %t189 = load i64, ptr %v_cur_p_38
-  %t190 = add i64 %t189, 160
-  %t191 = inttoptr i64 %t190 to ptr
-  store atomic i64 0, ptr %t191 monotonic, align 8
-  %t192 = load i64, ptr %v_cur_p_38
-  %t193 = add i64 %t192, 136
-  %t194 = inttoptr i64 %t193 to ptr
-  store atomic i64 0, ptr %t194 monotonic, align 8
-  %t195 = load i64, ptr %v_cur_p_38
-  %t196 = add i64 %t195, 144
-  %t197 = inttoptr i64 %t196 to ptr
-  %t198 = atomicrmw add ptr %t197, i64 1 monotonic, align 8
-  %t199 = load i64, ptr %v_task_completed_9
-  %t200 = icmp ne i64 %t199, 0
-  %t201 = zext i1 %t200 to i64
-  %t202 = icmp ne i64 %t201, 0
-  br i1 %t202, label %then_54, label %else_55
-then_54:
-  %t203 = load i64, ptr %v_cur_p_38
-  %t204 = add i64 %t203, 200
-  %t205 = inttoptr i64 %t204 to ptr
-  %t206 = atomicrmw add ptr %t205, i64 1 monotonic, align 8
-  store i64 0, ptr %ifres_40
-  br label %endif_56
-else_55:
-  store i64 0, ptr %ifres_40
-  br label %endif_56
-endif_56:
-  %t207 = load i64, ptr %ifres_40
-  store i64 0, ptr %ifres_39
-  br label %endif_53
-else_52:
-  %t208 = load i64, ptr %v_m_2
-  %t209 = add i64 %t208, 8
-  %t210 = call i64 @taut_fn_s_wr(i64 %t209, i64 0)
-  %t211 = load i64, ptr %v_task_completed_9
-  %t212 = icmp eq i64 %t211, 0
-  %t213 = zext i1 %t212 to i64
-  %t214 = icmp ne i64 %t213, 0
-  br i1 %t214, label %then_57, label %else_58
-then_57:
-  store i64 1, ptr %v_was_preempted_12
-  store i64 0, ptr %ifres_41
-  br label %endif_59
-else_58:
-  store i64 0, ptr %ifres_41
-  br label %endif_59
-endif_59:
-  %t215 = load i64, ptr %ifres_41
-  store i64 0, ptr %ifres_39
-  br label %endif_53
-endif_53:
-  %t216 = load i64, ptr %ifres_39
-  store i64 0, ptr %ifres_37
-  br label %endif_50
-else_49:
-  %t217 = load i64, ptr %v_task_completed_9
-  %t218 = icmp ne i64 %t217, 0
-  %t219 = zext i1 %t218 to i64
-  %t220 = icmp ne i64 %t219, 0
-  br i1 %t220, label %then_60, label %else_61
-then_60:
-  %t221 = load i64, ptr %v_desc_4
-  %t222 = load i64, ptr %v_desc_4
-  %t223 = add i64 %t222, 24
-  %t224 = call i64 @taut_fn_s_rd(i64 %t223)
-  %t225 = add i64 %t224, 8
-  %t226 = call i64 @taut_fn_mn_worker_ptr(i64 %t221, i64 %t225)
-  store i64 %t226, ptr %v_ext_q_43
-  %t227 = load i64, ptr %v_ext_q_43
-  %t228 = add i64 %t227, 200
-  %t229 = inttoptr i64 %t228 to ptr
-  %t230 = atomicrmw add ptr %t229, i64 1 monotonic, align 8
-  store i64 0, ptr %ifres_42
-  br label %endif_62
-else_61:
-  store i64 0, ptr %ifres_42
-  br label %endif_62
-endif_62:
-  %t231 = load i64, ptr %ifres_42
-  store i64 %t231, ptr %ifres_37
-  br label %endif_50
-endif_50:
-  %t232 = load i64, ptr %ifres_37
-  %t233 = load i64, ptr %v_task_completed_9
-  %t234 = icmp ne i64 %t233, 0
-  %t235 = zext i1 %t234 to i64
-  %t236 = icmp ne i64 %t235, 0
-  br i1 %t236, label %then_63, label %else_64
-then_63:
-  %t237 = load i64, ptr %v_t_1
-  %t238 = add i64 %t237, 8
-  %t239 = load i64, ptr %v_res_10
-  %t240 = call i64 @taut_fn_s_wr(i64 %t238, i64 %t239)
-  %t241 = load i64, ptr %v_t_1
-  %t242 = add i64 %t241, 16
-  %t243 = inttoptr i64 %t242 to ptr
-  store atomic i64 1, ptr %t243 seq_cst, align 8
-  %t244 = load i64, ptr %v_t_1
-  %t245 = call i64 @taut_fn_sync_sched_join_shard(i64 %t244)
-  store i64 %t245, ptr %v_shard_45
-  %t246 = load i64, ptr %v_shard_45
-  call void @taut_sched_join_wake_abi(i64 %t246)
-  %t247 = load i64, ptr %v_t_1
-  %t248 = call i64 @taut_fn_rt_sched_task_release_abi(i64 %t247)
-  store i64 0, ptr %ifres_44
-  br label %endif_65
-else_64:
-  %t249 = load i64, ptr %v_was_preempted_12
-  %t250 = icmp ne i64 %t249, 0
-  %t251 = zext i1 %t250 to i64
-  %t252 = icmp ne i64 %t251, 0
-  br i1 %t252, label %then_66, label %else_67
-then_66:
-  %t253 = load i64, ptr %v_desc_4
-  %t254 = add i64 %t253, 72
-  %t255 = call i64 @taut_fn_s_rd(i64 %t254)
-  %t256 = inttoptr i64 %t255 to ptr
-  %t257 = atomicrmw add ptr %t256, i64 1 monotonic, align 8
-  store i64 0, ptr %ifres_46
-  br label %endif_68
-else_67:
-  store i64 0, ptr %ifres_46
-  br label %endif_68
-endif_68:
-  %t258 = load i64, ptr %ifres_46
-  %t259 = load i64, ptr %v_wait_hint_11
-  %t260 = ashr i64 %t259, 56
-  %t261 = and i64 %t260, 7
-  store i64 %t261, ptr %v_kind_47
-  %t262 = load i64, ptr %v_wait_hint_11
-  %t263 = and i64 %t262, 72057594037927935
-  store i64 %t263, ptr %v_payload_48
-  %t264 = load i64, ptr %v_kind_47
-  %t265 = icmp eq i64 %t264, 0
-  %t266 = zext i1 %t265 to i64
-  %t267 = icmp ne i64 %t266, 0
-  br i1 %t267, label %then_69, label %else_70
-then_69:
-  %t268 = load i64, ptr %v_m_2
-  %t269 = icmp ne i64 %t268, 0
-  %t270 = zext i1 %t269 to i64
-  %t271 = icmp ne i64 %t270, 0
-  br i1 %t271, label %then_72, label %else_73
-then_72:
-  %t272 = load i64, ptr %v_m_2
-  %t273 = add i64 %t272, 8
-  %t274 = call i64 @taut_fn_s_rd(i64 %t273)
-  store i64 %t274, ptr %ifres_50
-  br label %endif_74
-else_73:
-  store i64 0, ptr %ifres_50
-  br label %endif_74
-endif_74:
-  %t275 = load i64, ptr %ifres_50
-  store i64 %t275, ptr %v_mp2_51
-  %t276 = load i64, ptr %v_was_preempted_12
-  %t277 = icmp eq i64 %t276, 0
-  %t278 = zext i1 %t277 to i64
-  store i64 0, ptr %and_52
-  %t279 = icmp ne i64 %t278, 0
-  br i1 %t279, label %and_rhs_75, label %and_end_76
-and_rhs_75:
-  %t280 = load i64, ptr %v_mp2_51
-  %t281 = icmp ne i64 %t280, 0
-  %t282 = zext i1 %t281 to i64
-  %t283 = icmp ne i64 %t282, 0
-  %t284 = zext i1 %t283 to i64
-  store i64 %t284, ptr %and_52
-  br label %and_end_76
-and_end_76:
-  %t285 = load i64, ptr %and_52
-  %t286 = icmp ne i64 %t285, 0
-  br i1 %t286, label %then_77, label %else_78
-then_77:
-  %t287 = load i64, ptr %v_mp2_51
-  %t288 = load i64, ptr %v_t_1
-  %t289 = call i64 @taut_fn_rt_sched_deque_push_owner_abi(i64 %t287, i64 %t288)
-  %t290 = icmp eq i64 %t289, 0
-  %t291 = zext i1 %t290 to i64
-  %t292 = icmp ne i64 %t291, 0
-  br i1 %t292, label %then_80, label %else_81
-then_80:
-  %t293 = load i64, ptr %v_t_1
-  %t294 = call i64 @taut_fn_rt_sched_wake_async_task_abi(i64 %t293)
-  store i64 0, ptr %ifres_54
-  br label %endif_82
-else_81:
-  %t295 = call i64 @taut_fn_rt_sched_wake_one_sleeper_abi()
-  store i64 0, ptr %ifres_54
-  br label %endif_82
-endif_82:
-  %t296 = load i64, ptr %ifres_54
-  store i64 0, ptr %ifres_53
-  br label %endif_79
-else_78:
-  %t297 = load i64, ptr %v_t_1
-  %t298 = call i64 @taut_fn_rt_sched_wake_async_task_abi(i64 %t297)
-  store i64 0, ptr %ifres_53
-  br label %endif_79
-endif_79:
-  %t299 = load i64, ptr %ifres_53
-  store i64 0, ptr %ifres_49
-  br label %endif_71
-else_70:
-  %t300 = load i64, ptr %v_kind_47
-  %t301 = icmp eq i64 %t300, 4
-  %t302 = zext i1 %t301 to i64
-  %t303 = icmp ne i64 %t302, 0
-  br i1 %t303, label %then_83, label %else_84
-then_83:
-  %t304 = load i64, ptr %v_payload_48
-  %t305 = load i64, ptr %v_t_1
-  %t306 = call i64 @taut_fn_rt_sched_blocking_park_abi(i64 %t304, i64 %t305)
-  store i64 0, ptr %ifres_55
-  br label %endif_85
-else_84:
-  %t307 = load i64, ptr %v_kind_47
-  %t308 = icmp eq i64 %t307, 3
-  %t309 = zext i1 %t308 to i64
-  %t310 = icmp ne i64 %t309, 0
-  br i1 %t310, label %then_86, label %else_87
-then_86:
-  %t311 = load i64, ptr %v_t_1
-  %t312 = load i64, ptr %v_payload_48
-  call void @taut_sched_poller_park_timer_abi(i64 %t311, i64 %t312)
-  store i64 0, ptr %ifres_56
-  br label %endif_88
-else_87:
-  %t313 = load i64, ptr %v_kind_47
-  %t314 = icmp eq i64 %t313, 1
-  %t315 = zext i1 %t314 to i64
-  store i64 1, ptr %or_57
-  %t316 = icmp ne i64 %t315, 0
-  br i1 %t316, label %or_end_90, label %or_rhs_89
-or_rhs_89:
-  %t317 = load i64, ptr %v_kind_47
-  %t318 = icmp eq i64 %t317, 2
-  %t319 = zext i1 %t318 to i64
-  %t320 = icmp ne i64 %t319, 0
-  %t321 = zext i1 %t320 to i64
-  store i64 %t321, ptr %or_57
-  br label %or_end_90
-or_end_90:
-  %t322 = load i64, ptr %or_57
-  %t323 = icmp ne i64 %t322, 0
-  br i1 %t323, label %then_91, label %else_92
-then_91:
-  %t324 = load i64, ptr %v_t_1
-  %t325 = load i64, ptr %v_payload_48
-  %t326 = load i64, ptr %v_kind_47
-  %t327 = icmp eq i64 %t326, 2
-  %t328 = zext i1 %t327 to i64
-  %t329 = icmp ne i64 %t328, 0
-  br i1 %t329, label %then_94, label %else_95
-then_94:
-  store i64 1, ptr %ifres_59
-  br label %endif_96
-else_95:
-  store i64 0, ptr %ifres_59
-  br label %endif_96
-endif_96:
-  %t330 = load i64, ptr %ifres_59
-  call void @taut_sched_poller_park_fd_abi(i64 %t324, i64 %t325, i64 %t330)
-  store i64 0, ptr %ifres_58
-  br label %endif_93
-else_92:
-  %t331 = load i64, ptr %v_t_1
-  %t332 = call i64 @taut_fn_rt_sched_wake_async_task_abi(i64 %t331)
-  store i64 0, ptr %ifres_58
-  br label %endif_93
-endif_93:
-  %t333 = load i64, ptr %ifres_58
-  store i64 %t333, ptr %ifres_56
-  br label %endif_88
-endif_88:
-  %t334 = load i64, ptr %ifres_56
-  store i64 %t334, ptr %ifres_55
-  br label %endif_85
-endif_85:
-  %t335 = load i64, ptr %ifres_55
-  store i64 %t335, ptr %ifres_49
-  br label %endif_71
-endif_71:
-  %t336 = load i64, ptr %ifres_49
-  store i64 0, ptr %ifres_44
-  br label %endif_65
-endif_65:
-  %t337 = load i64, ptr %ifres_44
+bb_2:
+  br label %bb_3
+bb_3:
+  %t3 = call i64 @taut_sched_desc_abi()
+  %mv_5 = add i64 %t3, 0
+  store i64 %mv_5, ptr %v_desc_8
+  %mv_6 = load i64, ptr %v_m_2
+  %t4 = icmp ne i64 %mv_6, 0
+  %mv_8 = zext i1 %t4 to i64
+  %t5 = icmp ne i64 %mv_8, 0
+  br i1 %t5, label %bb_4, label %bb_5
+bb_4:
+  %mv_9 = load i64, ptr %v_m_2
+  %mv_11 = add i64 %mv_9, 8
+  %mv_12 = call i64 @taut_fn_s_rd(i64 %mv_11)
+  br label %bb_6
+bb_5:
+  br label %bb_6
+bb_6:
+  %mv_14 = phi i64 [ %mv_12, %bb_4 ], [ 0, %bb_5 ]
+  store i64 %mv_14, ptr %v_p_16
+  %mv_15 = load i64, ptr %v_p_16
+  %t6 = icmp ne i64 %mv_15, 0
+  %mv_17 = zext i1 %t6 to i64
+  %t7 = icmp ne i64 %mv_17, 0
+  br i1 %t7, label %bb_7, label %bb_8
+bb_7:
+  %t8 = call i64 @taut_sched_mono_ns_abi()
+  %mv_18 = add i64 %t8, 0
+  store i64 %mv_18, ptr %v_now_15
+  %mv_19 = load i64, ptr %v_p_16
+  %mv_21 = add i64 %mv_19, 144
+  %mv_22 = add i64 %mv_21, 0
+  %t9 = inttoptr i64 %mv_22 to ptr
+  %mv_25 = atomicrmw add ptr %t9, i64 1 monotonic, align 8
+  %mv_26 = load i64, ptr %v_p_16
+  %mv_28 = add i64 %mv_26, 160
+  %mv_29 = add i64 %mv_28, 0
+  %mv_30 = load i64, ptr %v_now_15
+  %t10 = inttoptr i64 %mv_29 to ptr
+  store atomic i64 %mv_30, ptr %t10 monotonic, align 8
+  %mv_32 = add i64 0, 0
+  %mv_33 = load i64, ptr %v_p_16
+  %mv_35 = add i64 %mv_33, 136
+  %mv_36 = add i64 %mv_35, 0
+  %t11 = inttoptr i64 %mv_36 to ptr
+  store atomic i64 0, ptr %t11 monotonic, align 8
+  %mv_39 = add i64 0, 0
+  %mv_40 = load i64, ptr %v_p_16
+  %mv_42 = add i64 %mv_40, 128
+  %mv_43 = add i64 %mv_42, 0
+  %t12 = inttoptr i64 %mv_43 to ptr
+  store atomic i64 2, ptr %t12 release, align 8
+  %mv_46 = add i64 0, 0
+  br label %bb_9
+bb_8:
+  br label %bb_9
+bb_9:
+  store i64 1, ptr %v_task_completed_23
+  store i64 0, ptr %v_res_21
+  store i64 0, ptr %v_wait_hint_24
+  store i64 0, ptr %v_was_preempted_25
+  %mv_54 = load i64, ptr %v_t_1
+  %mv_56 = add i64 %mv_54, 32
+  %mv_57 = call i64 @taut_fn_s_rd(i64 %mv_56)
+  %t13 = icmp eq i64 %mv_57, 0
+  %mv_59 = zext i1 %t13 to i64
+  %t14 = icmp ne i64 %mv_59, 0
+  br i1 %t14, label %bb_10, label %bb_11
+bb_10:
+  %mv_60 = load i64, ptr %v_t_1
+  %mv_62 = add nsw i64 %mv_60, 0
+  %mv_63 = call i64 @taut_fn_s_rd(i64 %mv_62)
+  store i64 %mv_63, ptr %v_cl_6
+  %mv_64 = load i64, ptr %v_cl_6
+  %t15 = icmp ne i64 %mv_64, 0
+  %mv_66 = zext i1 %t15 to i64
+  %t16 = icmp ne i64 %mv_66, 0
+  br i1 %t16, label %bb_13, label %bb_14
+bb_11:
+  %mv_85 = load i64, ptr %v_t_1
+  %mv_87 = add nsw i64 %mv_85, 0
+  %mv_88 = call i64 @taut_fn_s_rd(i64 %mv_87)
+  store i64 %mv_88, ptr %v_frame_11
+  %mv_89 = load i64, ptr %v_m_2
+  %t17 = icmp ne i64 %mv_89, 0
+  %mv_91 = zext i1 %t17 to i64
+  %t18 = icmp ne i64 %mv_91, 0
+  br i1 %t18, label %bb_19, label %bb_20
+bb_13:
+  %mv_67 = load i64, ptr %v_cl_6
+  %mv_69 = add i64 %mv_67, 40
+  %mv_70 = call i64 @taut_fn_s_rd(i64 %mv_69)
+  store i64 %mv_70, ptr %v_fn_addr_10
+  %mv_71 = load i64, ptr %v_fn_addr_10
+  %t19 = icmp ne i64 %mv_71, 0
+  %mv_73 = zext i1 %t19 to i64
+  %t20 = icmp ne i64 %mv_73, 0
+  br i1 %t20, label %bb_16, label %bb_17
+bb_14:
+  br label %bb_15
+bb_19:
+  %mv_92 = load i64, ptr %v_m_2
+  br label %bb_21
+bb_20:
+  %t21 = call i64 @taut_sched_get_or_claim_m_abi()
+  %mv_93 = add i64 %t21, 0
+  br label %bb_21
+bb_16:
+  %mv_74 = load i64, ptr %v_fn_addr_10
+  %mv_75 = add i64 %mv_74, 0
+  %mv_76 = load i64, ptr %v_cl_6
+  %t22 = inttoptr i64 %mv_75 to ptr
+  %mv_77 = call i64 %t22(i64 %mv_76)
+  store i64 %mv_77, ptr %v_res_21
+  br label %bb_18
+bb_17:
+  br label %bb_18
+bb_15:
+  br label %bb_12
+bb_21:
+  %mv_94 = phi i64 [ %mv_92, %bb_19 ], [ %mv_93, %bb_20 ]
+  store i64 %mv_94, ptr %v_budget_m_4
+  store i64 0, ptr %v_prev_in_async_19
+  store i64 64, ptr %v_prev_budget_18
+  %mv_97 = load i64, ptr %v_budget_m_4
+  %t23 = icmp ne i64 %mv_97, 0
+  %mv_99 = zext i1 %t23 to i64
+  %t24 = icmp ne i64 %mv_99, 0
+  br i1 %t24, label %bb_22, label %bb_23
+bb_18:
+  %mv_81 = load i64, ptr %v_cl_6
+  call void @taut_rc_dec(i64 %mv_81)
+  %mv_82 = add i64 0, 0
+  br label %bb_15
+bb_12:
+  %mv_204 = load i64, ptr %v_m_2
+  %t25 = icmp ne i64 %mv_204, 0
+  %mv_206 = zext i1 %t25 to i64
+  %t26 = icmp ne i64 %mv_206, 0
+  br i1 %t26, label %bb_46, label %bb_47
+bb_22:
+  %mv_100 = load i64, ptr %v_budget_m_4
+  %mv_102 = add i64 %mv_100, 48
+  %mv_103 = call i64 @taut_fn_s_rd(i64 %mv_102)
+  store i64 %mv_103, ptr %v_prev_in_async_19
+  %mv_104 = load i64, ptr %v_budget_m_4
+  %mv_106 = add i64 %mv_104, 56
+  %mv_107 = call i64 @taut_fn_s_rd(i64 %mv_106)
+  store i64 %mv_107, ptr %v_prev_budget_18
+  %mv_108 = load i64, ptr %v_budget_m_4
+  %mv_110 = add i64 %mv_108, 48
+  %mv_112 = call i64 @taut_fn_s_wr(i64 %mv_110, i64 1)
+  %mv_113 = load i64, ptr %v_budget_m_4
+  %mv_115 = add i64 %mv_113, 56
+  %mv_117 = call i64 @taut_fn_s_wr(i64 %mv_115, i64 64)
+  br label %bb_24
+bb_23:
+  br label %bb_24
+bb_46:
+  %mv_209 = load i64, ptr %v_m_2
+  %mv_211 = add i64 %mv_209, 8
+  %mv_212 = call i64 @taut_fn_s_rd(i64 %mv_211)
+  %t27 = icmp ne i64 %mv_212, 0
+  %mv_214 = zext i1 %t27 to i64
+  br label %bb_47
+bb_47:
+  %mv_207 = phi i64 [ 0, %bb_12 ], [ %mv_214, %bb_46 ]
+  %t28 = icmp ne i64 %mv_207, 0
+  br i1 %t28, label %bb_48, label %bb_49
+bb_24:
+  %mv_120 = load i64, ptr %v_frame_11
+  %t29 = call i64 @taut_async_poll_frame(i64 %mv_120)
+  %mv_121 = add i64 %t29, 0
+  store i64 %mv_121, ptr %v_ready_20
+  %mv_122 = load i64, ptr %v_budget_m_4
+  %t30 = icmp ne i64 %mv_122, 0
+  %mv_124 = zext i1 %t30 to i64
+  %t31 = icmp ne i64 %mv_124, 0
+  br i1 %t31, label %bb_25, label %bb_26
+bb_48:
+  %mv_215 = load i64, ptr %v_m_2
+  %mv_217 = add i64 %mv_215, 8
+  %mv_218 = call i64 @taut_fn_s_rd(i64 %mv_217)
+  store i64 %mv_218, ptr %v_cur_p_7
+  %mv_219 = load i64, ptr %v_cur_p_7
+  %mv_221 = add i64 %mv_219, 128
+  %mv_222 = add i64 %mv_221, 0
+  %t32 = inttoptr i64 %mv_222 to ptr
+  %t33 = cmpxchg ptr %t32, i64 2, i64 1 acq_rel monotonic, align 8
+  %mv_227 = extractvalue { i64, i1 } %t33, 0
+  %t34 = icmp eq i64 %mv_227, 2
+  %mv_229 = zext i1 %t34 to i64
+  %t35 = icmp ne i64 %mv_229, 0
+  br i1 %t35, label %bb_51, label %bb_52
+bb_49:
+  %mv_278 = load i64, ptr %v_task_completed_23
+  %t36 = icmp ne i64 %mv_278, 0
+  %mv_280 = zext i1 %t36 to i64
+  %t37 = icmp ne i64 %mv_280, 0
+  br i1 %t37, label %bb_60, label %bb_61
+bb_25:
+  %mv_127 = load i64, ptr %v_budget_m_4
+  %mv_129 = add i64 %mv_127, 56
+  %mv_130 = call i64 @taut_fn_s_rd(i64 %mv_129)
+  %t38 = icmp sle i64 %mv_130, 0
+  %mv_132 = zext i1 %t38 to i64
+  br label %bb_26
+bb_26:
+  %mv_125 = phi i64 [ 0, %bb_24 ], [ %mv_132, %bb_25 ]
+  store i64 %mv_125, ptr %v_budget_exhausted_3
+  %mv_133 = load i64, ptr %v_budget_m_4
+  %t39 = icmp ne i64 %mv_133, 0
+  %mv_135 = zext i1 %t39 to i64
+  %t40 = icmp ne i64 %mv_135, 0
+  br i1 %t40, label %bb_27, label %bb_28
+bb_51:
+  %mv_230 = load i64, ptr %v_cur_p_7
+  %mv_232 = add i64 %mv_230, 160
+  %mv_233 = add i64 %mv_232, 0
+  %t41 = inttoptr i64 %mv_233 to ptr
+  store atomic i64 0, ptr %t41 monotonic, align 8
+  %mv_236 = add i64 0, 0
+  %mv_237 = load i64, ptr %v_cur_p_7
+  %mv_239 = add i64 %mv_237, 136
+  %mv_240 = add i64 %mv_239, 0
+  %t42 = inttoptr i64 %mv_240 to ptr
+  store atomic i64 0, ptr %t42 monotonic, align 8
+  %mv_243 = add i64 0, 0
+  %mv_244 = load i64, ptr %v_cur_p_7
+  %mv_246 = add i64 %mv_244, 144
+  %mv_247 = add i64 %mv_246, 0
+  %t43 = inttoptr i64 %mv_247 to ptr
+  %mv_250 = atomicrmw add ptr %t43, i64 1 monotonic, align 8
+  %mv_252 = load i64, ptr %v_task_completed_23
+  %t44 = icmp ne i64 %mv_252, 0
+  %mv_254 = zext i1 %t44 to i64
+  %t45 = icmp ne i64 %mv_254, 0
+  br i1 %t45, label %bb_54, label %bb_55
+bb_52:
+  %mv_265 = load i64, ptr %v_m_2
+  %mv_267 = add i64 %mv_265, 8
+  %mv_269 = call i64 @taut_fn_s_wr(i64 %mv_267, i64 0)
+  %mv_270 = load i64, ptr %v_task_completed_23
+  %t46 = icmp eq i64 %mv_270, 0
+  %mv_272 = zext i1 %t46 to i64
+  %t47 = icmp ne i64 %mv_272, 0
+  br i1 %t47, label %bb_57, label %bb_58
+bb_60:
+  %mv_281 = load i64, ptr %v_desc_8
+  %mv_282 = load i64, ptr %v_desc_8
+  %mv_284 = add i64 %mv_282, 24
+  %mv_285 = call i64 @taut_fn_s_rd(i64 %mv_284)
+  %mv_287 = add i64 %mv_285, 8
+  %mv_288 = call i64 @taut_fn_mn_worker_ptr(i64 %mv_281, i64 %mv_287)
+  store i64 %mv_288, ptr %v_ext_q_9
+  %mv_289 = load i64, ptr %v_ext_q_9
+  %mv_291 = add i64 %mv_289, 200
+  %mv_292 = add i64 %mv_291, 0
+  %t48 = inttoptr i64 %mv_292 to ptr
+  %mv_295 = atomicrmw add ptr %t48, i64 1 monotonic, align 8
+  br label %bb_62
+bb_61:
+  br label %bb_62
+bb_27:
+  %mv_136 = load i64, ptr %v_budget_m_4
+  %mv_138 = add i64 %mv_136, 48
+  %mv_139 = load i64, ptr %v_prev_in_async_19
+  %mv_140 = call i64 @taut_fn_s_wr(i64 %mv_138, i64 %mv_139)
+  %mv_141 = load i64, ptr %v_budget_m_4
+  %mv_143 = add i64 %mv_141, 56
+  %mv_144 = load i64, ptr %v_prev_budget_18
+  %mv_145 = call i64 @taut_fn_s_wr(i64 %mv_143, i64 %mv_144)
+  br label %bb_29
+bb_28:
+  br label %bb_29
+bb_54:
+  %mv_255 = load i64, ptr %v_cur_p_7
+  %mv_257 = add i64 %mv_255, 200
+  %mv_258 = add i64 %mv_257, 0
+  %t49 = inttoptr i64 %mv_258 to ptr
+  %mv_261 = atomicrmw add ptr %t49, i64 1 monotonic, align 8
+  br label %bb_56
+bb_55:
+  br label %bb_56
+bb_57:
+  store i64 1, ptr %v_was_preempted_25
+  br label %bb_59
+bb_58:
+  br label %bb_59
+bb_62:
+  br label %bb_50
+bb_29:
+  %mv_148 = load i64, ptr %v_ready_20
+  %t50 = icmp ne i64 %mv_148, 0
+  %mv_150 = zext i1 %t50 to i64
+  %t51 = icmp ne i64 %mv_150, 0
+  br i1 %t51, label %bb_30, label %bb_31
+bb_56:
+  br label %bb_53
+bb_59:
+  br label %bb_53
+bb_50:
+  %mv_300 = load i64, ptr %v_task_completed_23
+  %t52 = icmp ne i64 %mv_300, 0
+  %mv_302 = zext i1 %t52 to i64
+  %t53 = icmp ne i64 %mv_302, 0
+  br i1 %t53, label %bb_63, label %bb_64
+bb_30:
+  %mv_151 = load i64, ptr %v_frame_11
+  %t54 = call i64 @taut_async_take_result(i64 %mv_151)
+  %mv_152 = add i64 %t54, 0
+  store i64 %mv_152, ptr %v_res_21
+  %mv_153 = load i64, ptr %v_frame_11
+  call void @taut_rc_dec(i64 %mv_153)
+  %mv_154 = add i64 0, 0
+  store i64 1, ptr %v_task_completed_23
+  br label %bb_32
+bb_31:
+  store i64 0, ptr %v_task_completed_23
+  %mv_158 = load i64, ptr %v_frame_11
+  %mv_160 = add i64 %mv_158, 40
+  %mv_162 = add i64 %mv_160, 24
+  %mv_163 = call i64 @taut_fn_s_rd(i64 %mv_162)
+  store i64 %mv_163, ptr %v_child_fr_5
+  %mv_164 = load i64, ptr %v_child_fr_5
+  %t55 = icmp ne i64 %mv_164, 0
+  %mv_166 = zext i1 %t55 to i64
+  %t56 = icmp ne i64 %mv_166, 0
+  br i1 %t56, label %bb_33, label %bb_34
+bb_53:
+  br label %bb_50
+bb_63:
+  %mv_303 = load i64, ptr %v_t_1
+  %mv_305 = add i64 %mv_303, 8
+  %mv_306 = load i64, ptr %v_res_21
+  %mv_307 = call i64 @taut_fn_s_wr(i64 %mv_305, i64 %mv_306)
+  %mv_308 = load i64, ptr %v_t_1
+  %mv_310 = add i64 %mv_308, 16
+  %mv_311 = add i64 %mv_310, 0
+  %t57 = inttoptr i64 %mv_311 to ptr
+  store atomic i64 1, ptr %t57 seq_cst, align 8
+  %mv_314 = add i64 0, 0
+  %mv_316 = load i64, ptr %v_t_1
+  %mv_317 = call i64 @taut_fn_sync_sched_join_shard(i64 %mv_316)
+  store i64 %mv_317, ptr %v_shard_22
+  %mv_318 = load i64, ptr %v_shard_22
+  call void @taut_sched_join_wake_abi(i64 %mv_318)
+  %mv_319 = add i64 0, 0
+  %mv_320 = load i64, ptr %v_t_1
+  %mv_321 = call i64 @taut_fn_rt_sched_task_release_abi(i64 %mv_320)
+  br label %bb_65
+bb_64:
+  %mv_322 = load i64, ptr %v_was_preempted_25
+  %t58 = icmp ne i64 %mv_322, 0
+  %mv_324 = zext i1 %t58 to i64
+  %t59 = icmp ne i64 %mv_324, 0
+  br i1 %t59, label %bb_66, label %bb_67
+bb_32:
+  br label %bb_12
+bb_33:
+  %mv_167 = load i64, ptr %v_child_fr_5
+  call void @taut_rc_mark_shared(i64 %mv_167)
+  %mv_168 = add i64 0, 0
+  br label %bb_35
+bb_34:
+  br label %bb_35
+bb_65:
   ret i64 0
+bb_66:
+  %mv_325 = load i64, ptr %v_desc_8
+  %mv_327 = add i64 %mv_325, 72
+  %mv_328 = call i64 @taut_fn_s_rd(i64 %mv_327)
+  %mv_329 = add i64 %mv_328, 0
+  %t60 = inttoptr i64 %mv_329 to ptr
+  %mv_332 = atomicrmw add ptr %t60, i64 1 monotonic, align 8
+  br label %bb_68
+bb_67:
+  br label %bb_68
+bb_35:
+  %mv_171 = load i64, ptr %v_frame_11
+  %t61 = call i64 @taut_async_wait_hint(i64 %mv_171)
+  %mv_172 = add i64 %t61, 0
+  store i64 %mv_172, ptr %v_wait_hint_24
+  %mv_173 = load i64, ptr %v_m_2
+  %t62 = icmp ne i64 %mv_173, 0
+  %mv_175 = zext i1 %t62 to i64
+  %t63 = icmp ne i64 %mv_175, 0
+  br i1 %t63, label %bb_36, label %bb_37
+bb_68:
+  %mv_336 = load i64, ptr %v_wait_hint_24
+  %mv_338 = ashr i64 %mv_336, 56
+  %mv_340 = and i64 %mv_338, 7
+  store i64 %mv_340, ptr %v_kind_12
+  %mv_341 = load i64, ptr %v_wait_hint_24
+  %mv_343 = and i64 %mv_341, 72057594037927935
+  store i64 %mv_343, ptr %v_payload_17
+  %mv_344 = load i64, ptr %v_kind_12
+  %t64 = icmp eq i64 %mv_344, 0
+  %mv_346 = zext i1 %t64 to i64
+  switch i64 %mv_344, label %bb_87 [
+    i64 0, label %bb_69
+    i64 4, label %bb_83
+    i64 3, label %bb_86
+  ]
+bb_36:
+  %mv_176 = load i64, ptr %v_m_2
+  %mv_178 = add i64 %mv_176, 8
+  %mv_179 = call i64 @taut_fn_s_rd(i64 %mv_178)
+  br label %bb_38
+bb_37:
+  br label %bb_38
+bb_69:
+  %mv_347 = load i64, ptr %v_m_2
+  %t65 = icmp ne i64 %mv_347, 0
+  %mv_349 = zext i1 %t65 to i64
+  %t66 = icmp ne i64 %mv_349, 0
+  br i1 %t66, label %bb_72, label %bb_73
+bb_38:
+  %mv_181 = phi i64 [ %mv_179, %bb_36 ], [ 0, %bb_37 ]
+  store i64 %mv_181, ptr %v_mp_13
+  %mv_182 = load i64, ptr %v_budget_exhausted_3
+  %t67 = icmp ne i64 %mv_182, 0
+  br i1 %t67, label %bb_40, label %bb_39
+bb_72:
+  %mv_350 = load i64, ptr %v_m_2
+  %mv_352 = add i64 %mv_350, 8
+  %mv_353 = call i64 @taut_fn_s_rd(i64 %mv_352)
+  br label %bb_74
+bb_73:
+  br label %bb_74
+bb_83:
+  %mv_379 = load i64, ptr %v_payload_17
+  %mv_380 = load i64, ptr %v_t_1
+  %mv_381 = call i64 @taut_fn_rt_sched_blocking_park_abi(i64 %mv_379, i64 %mv_380)
+  br label %bb_85
+bb_40:
+  %mv_183 = phi i64 [ 1, %bb_38 ], [ %mv_188, %bb_42 ]
+  %t68 = icmp ne i64 %mv_183, 0
+  br i1 %t68, label %bb_43, label %bb_44
+bb_39:
+  %mv_185 = load i64, ptr %v_mp_13
+  %t69 = icmp ne i64 %mv_185, 0
+  %mv_187 = zext i1 %t69 to i64
+  %t70 = icmp ne i64 %mv_187, 0
+  br i1 %t70, label %bb_41, label %bb_42
+bb_74:
+  %mv_355 = phi i64 [ %mv_353, %bb_72 ], [ 0, %bb_73 ]
+  store i64 %mv_355, ptr %v_mp2_14
+  %mv_356 = load i64, ptr %v_was_preempted_25
+  %t71 = icmp eq i64 %mv_356, 0
+  %mv_358 = zext i1 %t71 to i64
+  %t72 = icmp ne i64 %mv_358, 0
+  br i1 %t72, label %bb_75, label %bb_76
+bb_85:
+  br label %bb_71
+bb_86:
+  %mv_385 = load i64, ptr %v_t_1
+  %mv_386 = load i64, ptr %v_payload_17
+  call void @taut_sched_poller_park_timer_abi(i64 %mv_385, i64 %mv_386)
+  %mv_387 = add i64 0, 0
+  br label %bb_88
+bb_87:
+  %mv_388 = load i64, ptr %v_kind_12
+  %t73 = icmp eq i64 %mv_388, 1
+  %mv_390 = zext i1 %t73 to i64
+  %t74 = icmp ne i64 %mv_390, 0
+  br i1 %t74, label %bb_90, label %bb_89
+bb_43:
+  store i64 1, ptr %v_was_preempted_25
+  br label %bb_45
+bb_44:
+  br label %bb_45
+bb_41:
+  %mv_190 = load i64, ptr %v_mp_13
+  %mv_192 = add i64 %mv_190, 136
+  %mv_193 = add i64 %mv_192, 0
+  %t75 = inttoptr i64 %mv_193 to ptr
+  %mv_195 = load atomic i64, ptr %t75 monotonic, align 8
+  %t76 = icmp ne i64 %mv_195, 0
+  %mv_197 = zext i1 %t76 to i64
+  br label %bb_42
+bb_42:
+  %mv_188 = phi i64 [ 0, %bb_39 ], [ %mv_197, %bb_41 ]
+  br label %bb_40
+bb_75:
+  %mv_361 = load i64, ptr %v_mp2_14
+  %t77 = icmp ne i64 %mv_361, 0
+  %mv_363 = zext i1 %t77 to i64
+  br label %bb_76
+bb_76:
+  %mv_359 = phi i64 [ 0, %bb_74 ], [ %mv_363, %bb_75 ]
+  %t78 = icmp ne i64 %mv_359, 0
+  br i1 %t78, label %bb_77, label %bb_78
+bb_71:
+  br label %bb_65
+bb_88:
+  br label %bb_85
+bb_90:
+  %mv_391 = phi i64 [ 1, %bb_87 ], [ %mv_395, %bb_89 ]
+  %t79 = icmp ne i64 %mv_391, 0
+  br i1 %t79, label %bb_91, label %bb_92
+bb_89:
+  %mv_393 = load i64, ptr %v_kind_12
+  %t80 = icmp eq i64 %mv_393, 2
+  %mv_395 = zext i1 %t80 to i64
+  br label %bb_90
+bb_45:
+  br label %bb_32
+bb_77:
+  %mv_364 = load i64, ptr %v_mp2_14
+  %mv_365 = load i64, ptr %v_t_1
+  %mv_366 = call i64 @taut_fn_rt_sched_deque_push_owner_abi(i64 %mv_364, i64 %mv_365)
+  %t81 = icmp eq i64 %mv_366, 0
+  %mv_368 = zext i1 %t81 to i64
+  %t82 = icmp ne i64 %mv_368, 0
+  br i1 %t82, label %bb_80, label %bb_81
+bb_78:
+  %mv_373 = load i64, ptr %v_t_1
+  %mv_374 = call i64 @taut_fn_rt_sched_wake_async_task_abi(i64 %mv_373)
+  br label %bb_79
+bb_91:
+  %mv_396 = load i64, ptr %v_t_1
+  %mv_397 = load i64, ptr %v_payload_17
+  %mv_398 = load i64, ptr %v_kind_12
+  %t83 = icmp eq i64 %mv_398, 2
+  %mv_400 = zext i1 %t83 to i64
+  %t84 = icmp ne i64 %mv_400, 0
+  br i1 %t84, label %bb_94, label %bb_95
+bb_92:
+  %mv_405 = load i64, ptr %v_t_1
+  %mv_406 = call i64 @taut_fn_rt_sched_wake_async_task_abi(i64 %mv_405)
+  br label %bb_93
+bb_80:
+  %mv_369 = load i64, ptr %v_t_1
+  %mv_370 = call i64 @taut_fn_rt_sched_wake_async_task_abi(i64 %mv_369)
+  br label %bb_82
+bb_81:
+  %mv_371 = call i64 @taut_fn_rt_sched_wake_one_sleeper_abi()
+  br label %bb_82
+bb_79:
+  br label %bb_71
+bb_94:
+  br label %bb_96
+bb_95:
+  br label %bb_96
+bb_93:
+  br label %bb_88
+bb_82:
+  br label %bb_79
+bb_96:
+  %mv_403 = phi i64 [ 1, %bb_94 ], [ 0, %bb_95 ]
+  call void @taut_sched_poller_park_fd_abi(i64 %mv_396, i64 %mv_397, i64 %mv_403)
+  %mv_404 = add i64 0, 0
+  br label %bb_93
 }
 
 define void @taut_sched_run_task_abi(i64 %c_arg_0, i64 %c_arg_1) nounwind {
@@ -9596,73 +8454,77 @@ entry:
   ret void
 }
 
-define internal i64 @taut_fn_rt_sched_try_claim_idle_p_abi() nounwind {
+define i64 @taut_fn_rt_sched_try_claim_idle_p_abi() nounwind {
 entry:
   %v_desc_1 = alloca i64
   store i64 0, ptr %v_desc_1
-  %v_nw_2 = alloca i64
-  store i64 0, ptr %v_nw_2
-  %v_i_3 = alloca i64
-  store i64 0, ptr %v_i_3
+  %v_i_2 = alloca i64
+  store i64 0, ptr %v_i_2
+  %v_nw_3 = alloca i64
+  store i64 0, ptr %v_nw_3
   %v_p_4 = alloca i64
   store i64 0, ptr %v_p_4
-  %ifres_5 = alloca i64
-  store i64 0, ptr %ifres_5
   %t1 = call i64 @taut_sched_desc_abi()
-  store i64 %t1, ptr %v_desc_1
-  %t2 = load i64, ptr %v_desc_1
-  %t3 = add i64 %t2, 24
-  %t4 = call i64 @taut_fn_s_rd(i64 %t3)
-  store i64 %t4, ptr %v_nw_2
-  store i64 0, ptr %v_i_3
-  br label %whdr_1
-whdr_1:
-  %t5 = load i64, ptr %v_i_3
-  %t6 = load i64, ptr %v_nw_2
-  %t7 = icmp slt i64 %t5, %t6
-  %t8 = zext i1 %t7 to i64
-  %t9 = icmp ne i64 %t8, 0
-  br i1 %t9, label %wbody_2, label %wexit_3
-wbody_2:
-  %t10 = load i64, ptr %v_desc_1
-  %t11 = load i64, ptr %v_i_3
-  %t12 = call i64 @taut_fn_mn_worker_ptr(i64 %t10, i64 %t11)
-  store i64 %t12, ptr %v_p_4
-  %t13 = load i64, ptr %v_p_4
-  %t14 = add i64 %t13, 128
-  %t15 = inttoptr i64 %t14 to ptr
-  %t16 = cmpxchg ptr %t15, i64 0, i64 1 acq_rel monotonic, align 8
-  %t17 = extractvalue { i64, i1 } %t16, 0
-  %t18 = icmp eq i64 %t17, 0
-  %t19 = zext i1 %t18 to i64
-  %t20 = icmp ne i64 %t19, 0
-  br i1 %t20, label %then_4, label %else_5
-then_4:
-  %t21 = load i64, ptr %v_p_4
-  %t22 = add i64 %t21, 136
-  %t23 = inttoptr i64 %t22 to ptr
-  store atomic i64 0, ptr %t23 monotonic, align 8
-  %t24 = load i64, ptr %v_p_4
-  %t25 = add i64 %t24, 160
-  %t26 = inttoptr i64 %t25 to ptr
-  store atomic i64 0, ptr %t26 monotonic, align 8
-  %t27 = load i64, ptr %v_p_4
-  %t28 = add i64 %t27, 168
-  %t29 = inttoptr i64 %t28 to ptr
-  store atomic i64 0, ptr %t29 monotonic, align 8
-  %t30 = load i64, ptr %v_p_4
-  ret i64 %t30
-else_5:
-  store i64 0, ptr %ifres_5
-  br label %endif_6
-endif_6:
-  %t31 = load i64, ptr %ifres_5
-  %t32 = load i64, ptr %v_i_3
-  %t33 = add nsw i64 %t32, 1
-  store i64 %t33, ptr %v_i_3
-  br label %whdr_1
-wexit_3:
+  %mv_0 = add i64 %t1, 0
+  store i64 %mv_0, ptr %v_desc_1
+  %mv_1 = load i64, ptr %v_desc_1
+  %mv_3 = add i64 %mv_1, 24
+  %mv_4 = call i64 @taut_fn_s_rd(i64 %mv_3)
+  store i64 %mv_4, ptr %v_nw_3
+  store i64 0, ptr %v_i_2
+  br label %bb_1
+bb_1:
+  %mv_6 = load i64, ptr %v_i_2
+  %mv_7 = load i64, ptr %v_nw_3
+  %t2 = icmp slt i64 %mv_6, %mv_7
+  %mv_8 = zext i1 %t2 to i64
+  %t3 = icmp ne i64 %mv_8, 0
+  br i1 %t3, label %bb_2, label %bb_3
+bb_2:
+  %mv_9 = load i64, ptr %v_desc_1
+  %mv_10 = load i64, ptr %v_i_2
+  %mv_11 = call i64 @taut_fn_mn_worker_ptr(i64 %mv_9, i64 %mv_10)
+  store i64 %mv_11, ptr %v_p_4
+  %mv_12 = load i64, ptr %v_p_4
+  %mv_14 = add i64 %mv_12, 128
+  %mv_15 = add i64 %mv_14, 0
+  %t4 = inttoptr i64 %mv_15 to ptr
+  %t5 = cmpxchg ptr %t4, i64 0, i64 1 acq_rel monotonic, align 8
+  %mv_20 = extractvalue { i64, i1 } %t5, 0
+  %t6 = icmp eq i64 %mv_20, 0
+  %mv_22 = zext i1 %t6 to i64
+  %t7 = icmp ne i64 %mv_22, 0
+  br i1 %t7, label %bb_4, label %bb_5
+bb_3:
   ret i64 0
+bb_4:
+  %mv_23 = load i64, ptr %v_p_4
+  %mv_25 = add i64 %mv_23, 136
+  %mv_26 = add i64 %mv_25, 0
+  %t8 = inttoptr i64 %mv_26 to ptr
+  store atomic i64 0, ptr %t8 monotonic, align 8
+  %mv_29 = add i64 0, 0
+  %mv_30 = load i64, ptr %v_p_4
+  %mv_32 = add i64 %mv_30, 160
+  %mv_33 = add i64 %mv_32, 0
+  %t9 = inttoptr i64 %mv_33 to ptr
+  store atomic i64 0, ptr %t9 monotonic, align 8
+  %mv_36 = add i64 0, 0
+  %mv_37 = load i64, ptr %v_p_4
+  %mv_39 = add i64 %mv_37, 168
+  %mv_40 = add i64 %mv_39, 0
+  %t10 = inttoptr i64 %mv_40 to ptr
+  store atomic i64 0, ptr %t10 monotonic, align 8
+  %mv_43 = add i64 0, 0
+  %mv_45 = load i64, ptr %v_p_4
+  ret i64 %mv_45
+bb_5:
+  br label %bb_6
+bb_6:
+  %mv_49 = load i64, ptr %v_i_2
+  %mv_50 = add nsw i64 %mv_49, 1
+  store i64 %mv_50, ptr %v_i_2
+  br label %bb_1
 }
 
 define i64 @taut_sched_try_claim_idle_p_abi() nounwind {
@@ -9675,77 +8537,65 @@ define internal i64 @taut_fn_rt_thread_trampoline(i64 %arg_0) nounwind {
 entry:
   %v_rec_1 = alloca i64
   store i64 0, ptr %v_rec_1
-  %ifres_2 = alloca i64
-  store i64 0, ptr %ifres_2
-  %v_cl_3 = alloca i64
-  store i64 0, ptr %v_cl_3
+  %v_cl_2 = alloca i64
+  store i64 0, ptr %v_cl_2
+  %v_fn_addr_3 = alloca i64
+  store i64 0, ptr %v_fn_addr_3
   %v_res_4 = alloca i64
   store i64 0, ptr %v_res_4
-  %ifres_5 = alloca i64
-  store i64 0, ptr %ifres_5
-  %v_fn_addr_6 = alloca i64
-  store i64 0, ptr %v_fn_addr_6
-  %ifres_7 = alloca i64
-  store i64 0, ptr %ifres_7
   store i64 %arg_0, ptr %v_rec_1
-  %t1 = load i64, ptr %v_rec_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
+  %mv_0 = load i64, ptr %v_rec_1
+  %t1 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_2, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-endif_3:
-  %t5 = load i64, ptr %ifres_2
-  %t6 = load i64, ptr %v_rec_1
-  %t7 = call i64 @taut_fn_s_rd(i64 %t6)
-  store i64 %t7, ptr %v_cl_3
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_6 = load i64, ptr %v_rec_1
+  %mv_7 = call i64 @taut_fn_s_rd(i64 %mv_6)
+  store i64 %mv_7, ptr %v_cl_2
   store i64 0, ptr %v_res_4
-  %t8 = load i64, ptr %v_cl_3
-  %t9 = icmp ne i64 %t8, 0
-  %t10 = zext i1 %t9 to i64
-  %t11 = icmp ne i64 %t10, 0
-  br i1 %t11, label %then_4, label %else_5
-then_4:
-  %t12 = load i64, ptr %v_cl_3
-  %t13 = add i64 %t12, 40
-  %t14 = call i64 @taut_fn_s_rd(i64 %t13)
-  store i64 %t14, ptr %v_fn_addr_6
-  %t15 = load i64, ptr %v_fn_addr_6
-  %t16 = icmp ne i64 %t15, 0
-  %t17 = zext i1 %t16 to i64
-  %t18 = icmp ne i64 %t17, 0
-  br i1 %t18, label %then_7, label %else_8
-then_7:
-  %t19 = load i64, ptr %v_fn_addr_6
-  %t20 = load i64, ptr %v_cl_3
-  %t21 = inttoptr i64 %t19 to ptr
-  %t22 = call i64 %t21(i64 %t20)
-  store i64 %t22, ptr %v_res_4
-  store i64 0, ptr %ifres_7
-  br label %endif_9
-else_8:
-  store i64 0, ptr %ifres_7
-  br label %endif_9
-endif_9:
-  %t23 = load i64, ptr %ifres_7
-  %t24 = load i64, ptr %v_cl_3
-  call void @taut_rc_dec(i64 %t24)
-  store i64 0, ptr %ifres_5
-  br label %endif_6
-else_5:
-  store i64 0, ptr %ifres_5
-  br label %endif_6
-endif_6:
-  %t25 = load i64, ptr %ifres_5
-  %t26 = load i64, ptr %v_rec_1
-  %t27 = add i64 %t26, 8
-  %t28 = load i64, ptr %v_res_4
-  %t29 = call i64 @taut_fn_s_wr(i64 %t27, i64 %t28)
+  %mv_9 = load i64, ptr %v_cl_2
+  %t3 = icmp ne i64 %mv_9, 0
+  %mv_11 = zext i1 %t3 to i64
+  %t4 = icmp ne i64 %mv_11, 0
+  br i1 %t4, label %bb_4, label %bb_5
+bb_4:
+  %mv_12 = load i64, ptr %v_cl_2
+  %mv_14 = add i64 %mv_12, 40
+  %mv_15 = call i64 @taut_fn_s_rd(i64 %mv_14)
+  store i64 %mv_15, ptr %v_fn_addr_3
+  %mv_16 = load i64, ptr %v_fn_addr_3
+  %t5 = icmp ne i64 %mv_16, 0
+  %mv_18 = zext i1 %t5 to i64
+  %t6 = icmp ne i64 %mv_18, 0
+  br i1 %t6, label %bb_7, label %bb_8
+bb_5:
+  br label %bb_6
+bb_7:
+  %mv_19 = load i64, ptr %v_fn_addr_3
+  %mv_20 = add i64 %mv_19, 0
+  %mv_21 = load i64, ptr %v_cl_2
+  %t7 = inttoptr i64 %mv_20 to ptr
+  %mv_22 = call i64 %t7(i64 %mv_21)
+  store i64 %mv_22, ptr %v_res_4
+  br label %bb_9
+bb_8:
+  br label %bb_9
+bb_6:
+  %mv_30 = load i64, ptr %v_rec_1
+  %mv_32 = add i64 %mv_30, 8
+  %mv_33 = load i64, ptr %v_res_4
+  %mv_34 = call i64 @taut_fn_s_wr(i64 %mv_32, i64 %mv_33)
   ret i64 0
+bb_9:
+  %mv_26 = load i64, ptr %v_cl_2
+  call void @taut_rc_dec(i64 %mv_26)
+  %mv_27 = add i64 0, 0
+  br label %bb_6
 }
 
 define internal i64 @__taut_ccb_rt_thread_trampoline(i64 %c_arg_0) nounwind {
@@ -9754,86 +8604,85 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_thread_spawn(i64 %arg_0) nounwind {
+define i64 @taut_fn_rt_thread_spawn(i64 %arg_0) nounwind {
 entry:
   %v_closure_ptr_1 = alloca i64
   store i64 0, ptr %v_closure_ptr_1
-  %ifres_2 = alloca i64
-  store i64 0, ptr %ifres_2
+  %v_os_h_2 = alloca i64
+  store i64 0, ptr %v_os_h_2
   %v_rec_3 = alloca i64
   store i64 0, ptr %v_rec_3
-  %ifres_4 = alloca i64
-  store i64 0, ptr %ifres_4
-  %v_tramp_5 = alloca i64
-  store i64 0, ptr %v_tramp_5
-  %v_os_h_6 = alloca i64
-  store i64 0, ptr %v_os_h_6
-  %ifres_7 = alloca i64
-  store i64 0, ptr %ifres_7
+  %v_tramp_4 = alloca i64
+  store i64 0, ptr %v_tramp_4
   store i64 %arg_0, ptr %v_closure_ptr_1
-  %t1 = load i64, ptr %v_closure_ptr_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
+  %mv_0 = load i64, ptr %v_closure_ptr_1
+  %t1 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_2, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-endif_3:
-  %t5 = load i64, ptr %ifres_2
-  %t6 = load i64, ptr %v_closure_ptr_1
-  call void @taut_rc_mark_shared(i64 %t6)
-  %t7 = call ptr @calloc(i64 1, i64 24)
-  %t8 = ptrtoint ptr %t7 to i64
-  store i64 %t8, ptr %v_rec_3
-  %t9 = load i64, ptr %v_rec_3
-  %t10 = icmp eq i64 %t9, 0
-  %t11 = zext i1 %t10 to i64
-  %t12 = icmp ne i64 %t11, 0
-  br i1 %t12, label %then_4, label %else_5
-then_4:
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_6 = load i64, ptr %v_closure_ptr_1
+  call void @taut_rc_mark_shared(i64 %mv_6)
+  %mv_7 = add i64 0, 0
+  %t3 = call ptr @calloc(i64 1, i64 24)
+  %t4 = ptrtoint ptr %t3 to i64
+  %mv_12 = add i64 %t4, 0
+  %mv_13 = add i64 %mv_12, 0
+  %mv_14 = add i64 %mv_13, 0
+  store i64 %mv_14, ptr %v_rec_3
+  %mv_15 = load i64, ptr %v_rec_3
+  %t5 = icmp eq i64 %mv_15, 0
+  %mv_17 = zext i1 %t5 to i64
+  %t6 = icmp ne i64 %mv_17, 0
+  br i1 %t6, label %bb_4, label %bb_5
+bb_4:
   ret i64 0
-else_5:
-  store i64 0, ptr %ifres_4
-  br label %endif_6
-endif_6:
-  %t13 = load i64, ptr %ifres_4
-  %t14 = load i64, ptr %v_rec_3
-  %t15 = load i64, ptr %v_closure_ptr_1
-  %t16 = call i64 @taut_rc_inc(i64 %t15)
-  %t17 = call i64 @taut_fn_s_wr(i64 %t14, i64 %t16)
-  %t18 = ptrtoint ptr @__taut_ccb_rt_thread_trampoline to i64
-  store i64 %t18, ptr %v_tramp_5
-  %t19 = load i64, ptr %v_tramp_5
-  %t20 = load i64, ptr %v_rec_3
-  %t21 = call i64 @taut_os_thread_spawn_joinable_abi(i64 %t19, i64 %t20)
-  store i64 %t21, ptr %v_os_h_6
-  %t22 = load i64, ptr %v_os_h_6
-  %t23 = icmp eq i64 %t22, 0
-  %t24 = zext i1 %t23 to i64
-  %t25 = icmp ne i64 %t24, 0
-  br i1 %t25, label %then_7, label %else_8
-then_7:
-  %t26 = load i64, ptr %v_rec_3
-  %t27 = call i64 @taut_fn_s_rd(i64 %t26)
-  call void @taut_rc_dec(i64 %t27)
-  %t28 = load i64, ptr %v_rec_3
-  %t29 = inttoptr i64 %t28 to ptr
-  call void @free(ptr %t29)
+bb_5:
+  br label %bb_6
+bb_6:
+  %mv_21 = load i64, ptr %v_rec_3
+  %mv_22 = load i64, ptr %v_closure_ptr_1
+  %t7 = call i64 @taut_rc_inc(i64 %mv_22)
+  %mv_23 = add i64 %t7, 0
+  %mv_24 = call i64 @taut_fn_s_wr(i64 %mv_21, i64 %mv_23)
+  %mv_25 = ptrtoint ptr @.str.2 to i64
+  %mv_26 = ptrtoint ptr @__taut_ccb_rt_thread_trampoline to i64
+  %mv_27 = add i64 %mv_26, 0
+  store i64 %mv_27, ptr %v_tramp_4
+  %mv_28 = load i64, ptr %v_tramp_4
+  %mv_29 = load i64, ptr %v_rec_3
+  %t8 = call i64 @taut_os_thread_spawn_joinable_abi(i64 %mv_28, i64 %mv_29)
+  %mv_30 = add i64 %t8, 0
+  store i64 %mv_30, ptr %v_os_h_2
+  %mv_31 = load i64, ptr %v_os_h_2
+  %t9 = icmp eq i64 %mv_31, 0
+  %mv_33 = zext i1 %t9 to i64
+  %t10 = icmp ne i64 %mv_33, 0
+  br i1 %t10, label %bb_7, label %bb_8
+bb_7:
+  %mv_34 = load i64, ptr %v_rec_3
+  %mv_35 = call i64 @taut_fn_s_rd(i64 %mv_34)
+  call void @taut_rc_dec(i64 %mv_35)
+  %mv_36 = add i64 0, 0
+  %mv_37 = load i64, ptr %v_rec_3
+  %mv_38 = add i64 %mv_37, 0
+  %t11 = inttoptr i64 %mv_38 to ptr
+  call void @free(ptr %t11)
+  %mv_39 = add i64 0, 0
   ret i64 0
-else_8:
-  store i64 0, ptr %ifres_7
-  br label %endif_9
-endif_9:
-  %t30 = load i64, ptr %ifres_7
-  %t31 = load i64, ptr %v_rec_3
-  %t32 = add i64 %t31, 16
-  %t33 = load i64, ptr %v_os_h_6
-  %t34 = call i64 @taut_fn_s_wr(i64 %t32, i64 %t33)
-  %t35 = load i64, ptr %v_rec_3
-  ret i64 %t35
+bb_8:
+  br label %bb_9
+bb_9:
+  %mv_43 = load i64, ptr %v_rec_3
+  %mv_45 = add i64 %mv_43, 16
+  %mv_46 = load i64, ptr %v_os_h_2
+  %mv_47 = call i64 @taut_fn_s_wr(i64 %mv_45, i64 %mv_46)
+  %mv_48 = load i64, ptr %v_rec_3
+  ret i64 %mv_48
 }
 
 define i64 @taut_thread_spawn(i64 %c_arg_0) nounwind {
@@ -9842,46 +8691,45 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_thread_join(i64 %arg_0) nounwind {
+define i64 @taut_fn_rt_thread_join(i64 %arg_0) nounwind {
 entry:
   %v_handle_1 = alloca i64
   store i64 0, ptr %v_handle_1
-  %ifres_2 = alloca i64
-  store i64 0, ptr %ifres_2
-  %v_os_h_3 = alloca i64
-  store i64 0, ptr %v_os_h_3
-  %v_res_4 = alloca i64
-  store i64 0, ptr %v_res_4
+  %v_os_h_2 = alloca i64
+  store i64 0, ptr %v_os_h_2
+  %v_res_3 = alloca i64
+  store i64 0, ptr %v_res_3
   store i64 %arg_0, ptr %v_handle_1
-  %t1 = load i64, ptr %v_handle_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
+  %mv_0 = load i64, ptr %v_handle_1
+  %t1 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_2, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-endif_3:
-  %t5 = load i64, ptr %ifres_2
-  %t6 = load i64, ptr %v_handle_1
-  %t7 = add i64 %t6, 16
-  %t8 = call i64 @taut_fn_s_rd(i64 %t7)
-  store i64 %t8, ptr %v_os_h_3
-  %t9 = call i64 @taut_fn_rt_sched_enter_blocking()
-  %t10 = load i64, ptr %v_os_h_3
-  call void @taut_os_thread_join_abi(i64 %t10)
-  %t11 = call i64 @taut_fn_rt_sched_exit_blocking()
-  %t12 = load i64, ptr %v_handle_1
-  %t13 = add i64 %t12, 8
-  %t14 = call i64 @taut_fn_s_rd(i64 %t13)
-  store i64 %t14, ptr %v_res_4
-  %t15 = load i64, ptr %v_handle_1
-  %t16 = inttoptr i64 %t15 to ptr
-  call void @free(ptr %t16)
-  %t17 = load i64, ptr %v_res_4
-  ret i64 %t17
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_6 = load i64, ptr %v_handle_1
+  %mv_8 = add i64 %mv_6, 16
+  %mv_9 = call i64 @taut_fn_s_rd(i64 %mv_8)
+  store i64 %mv_9, ptr %v_os_h_2
+  %mv_10 = call i64 @taut_fn_rt_sched_enter_blocking()
+  %mv_11 = load i64, ptr %v_os_h_2
+  call void @taut_os_thread_join_abi(i64 %mv_11)
+  %mv_12 = add i64 0, 0
+  %mv_13 = call i64 @taut_fn_rt_sched_exit_blocking()
+  %mv_14 = load i64, ptr %v_handle_1
+  %mv_16 = add i64 %mv_14, 8
+  %mv_17 = call i64 @taut_fn_s_rd(i64 %mv_16)
+  store i64 %mv_17, ptr %v_res_3
+  %mv_18 = load i64, ptr %v_handle_1
+  %mv_19 = add i64 %mv_18, 0
+  %t3 = inttoptr i64 %mv_19 to ptr
+  call void @free(ptr %t3)
+  %mv_20 = add i64 0, 0
+  %mv_21 = load i64, ptr %v_res_3
+  ret i64 %mv_21
 }
 
 define i64 @taut_thread_join(i64 %c_arg_0) nounwind {
@@ -9890,30 +8738,26 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_thread_sleep_ms(i64 %arg_0) nounwind {
+define i64 @taut_fn_rt_thread_sleep_ms(i64 %arg_0) nounwind {
 entry:
   %v_ms_1 = alloca i64
   store i64 0, ptr %v_ms_1
-  %ifres_2 = alloca i64
-  store i64 0, ptr %ifres_2
   store i64 %arg_0, ptr %v_ms_1
-  %t1 = load i64, ptr %v_ms_1
-  %t2 = icmp sgt i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
-  %t5 = call i64 @taut_fn_rt_sched_enter_blocking()
-  %t6 = load i64, ptr %v_ms_1
-  call void @taut_os_sleep_ms_abi(i64 %t6)
-  %t7 = call i64 @taut_fn_rt_sched_exit_blocking()
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-else_2:
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-endif_3:
-  %t8 = load i64, ptr %ifres_2
+  %mv_0 = load i64, ptr %v_ms_1
+  %t1 = icmp sgt i64 %mv_0, 0
+  %mv_2 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_2, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
+  %mv_3 = call i64 @taut_fn_rt_sched_enter_blocking()
+  %mv_4 = load i64, ptr %v_ms_1
+  call void @taut_os_sleep_ms_abi(i64 %mv_4)
+  %mv_5 = add i64 0, 0
+  %mv_6 = call i64 @taut_fn_rt_sched_exit_blocking()
+  br label %bb_3
+bb_2:
+  br label %bb_3
+bb_3:
   ret i64 0
 }
 
@@ -9925,49 +8769,53 @@ entry:
 
 define internal i64 @taut_fn_s_rd(i64 %arg_0) alwaysinline nounwind {
 entry:
-  %v_addr_0 = alloca i64
-  store i64 %arg_0, ptr %v_addr_0
-  %mv_0 = load i64, ptr %v_addr_0
+  %v_addr_1 = alloca i64
+  store i64 0, ptr %v_addr_1
+  store i64 %arg_0, ptr %v_addr_1
+  %mv_0 = load i64, ptr %v_addr_1
   %mv_1 = call i64 @taut_fn___m__SyncAddr__rd(i64 %mv_0)
   ret i64 %mv_1
 }
 
 define internal i64 @taut_fn_s_wr(i64 %arg_0, i64 %arg_1) alwaysinline nounwind {
 entry:
-  %v_addr_0 = alloca i64
-  %v_val_1 = alloca i64
-  store i64 %arg_0, ptr %v_addr_0
-  store i64 %arg_1, ptr %v_val_1
-  %mv_0 = load i64, ptr %v_addr_0
-  %mv_1 = load i64, ptr %v_val_1
+  %v_addr_1 = alloca i64
+  store i64 0, ptr %v_addr_1
+  %v_val_2 = alloca i64
+  store i64 0, ptr %v_val_2
+  store i64 %arg_0, ptr %v_addr_1
+  store i64 %arg_1, ptr %v_val_2
+  %mv_0 = load i64, ptr %v_addr_1
+  %mv_1 = load i64, ptr %v_val_2
   %mv_2 = call i64 @taut_fn___m__SyncAddr__wr(i64 %mv_0, i64 %mv_1)
   ret i64 0
 }
 
 define internal i64 @taut_fn_sync_bounded_cap(i64 %arg_0) nounwind {
 entry:
-  %v_req_0 = alloca i64
-  store i64 %arg_0, ptr %v_req_0
-  %mv_0 = load i64, ptr %v_req_0
-  %mt0 = icmp slt i64 %mv_0, 1
-  %mv_2 = zext i1 %mt0 to i64
-  %mt1 = icmp ne i64 %mv_2, 0
-  br i1 %mt1, label %bb_1, label %bb_2
+  %v_req_1 = alloca i64
+  store i64 0, ptr %v_req_1
+  store i64 %arg_0, ptr %v_req_1
+  %mv_0 = load i64, ptr %v_req_1
+  %t1 = icmp slt i64 %mv_0, 1
+  %mv_2 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_2, 0
+  br i1 %t2, label %bb_1, label %bb_2
 bb_1:
   br label %bb_3
 bb_2:
-  %mv_4 = load i64, ptr %v_req_0
-  %mt2 = icmp sgt i64 %mv_4, 1073741824
-  %mv_6 = zext i1 %mt2 to i64
-  %mt3 = icmp ne i64 %mv_6, 0
-  br i1 %mt3, label %bb_4, label %bb_5
+  %mv_4 = load i64, ptr %v_req_1
+  %t3 = icmp sgt i64 %mv_4, 1073741824
+  %mv_6 = zext i1 %t3 to i64
+  %t4 = icmp ne i64 %mv_6, 0
+  br i1 %t4, label %bb_4, label %bb_5
 bb_3:
   %mv_10 = phi i64 [ 1, %bb_1 ], [ %mv_9, %bb_6 ]
   ret i64 %mv_10
 bb_4:
   br label %bb_6
 bb_5:
-  %mv_8 = load i64, ptr %v_req_0
+  %mv_8 = load i64, ptr %v_req_1
   br label %bb_6
 bb_6:
   %mv_9 = phi i64 [ 1073741824, %bb_4 ], [ %mv_8, %bb_5 ]
@@ -9976,31 +8824,34 @@ bb_6:
 
 define internal i64 @taut_fn_sync_select_slot(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
-  %v_k_0 = alloca i64
-  %v_n_1 = alloca i64
-  %v_start_2 = alloca i64
-  %v_sum_3 = alloca i64
-  store i64 %arg_0, ptr %v_start_2
-  store i64 %arg_1, ptr %v_k_0
-  store i64 %arg_2, ptr %v_n_1
-  store i64 0, ptr %v_sum_3
-  %mv_0 = load i64, ptr %v_start_2
-  %mv_1 = load i64, ptr %v_k_0
+  %v_start_1 = alloca i64
+  store i64 0, ptr %v_start_1
+  %v_k_2 = alloca i64
+  store i64 0, ptr %v_k_2
+  %v_n_3 = alloca i64
+  store i64 0, ptr %v_n_3
+  %v_sum_4 = alloca i64
+  store i64 0, ptr %v_sum_4
+  store i64 %arg_0, ptr %v_start_1
+  store i64 %arg_1, ptr %v_k_2
+  store i64 %arg_2, ptr %v_n_3
+  %mv_0 = load i64, ptr %v_start_1
+  %mv_1 = load i64, ptr %v_k_2
   %mv_2 = add nsw i64 %mv_0, %mv_1
-  store i64 %mv_2, ptr %v_sum_3
-  %mv_3 = load i64, ptr %v_sum_3
-  %mv_4 = load i64, ptr %v_n_1
-  %mt0 = icmp sge i64 %mv_3, %mv_4
-  %mv_5 = zext i1 %mt0 to i64
-  %mt1 = icmp ne i64 %mv_5, 0
-  br i1 %mt1, label %bb_1, label %bb_2
+  store i64 %mv_2, ptr %v_sum_4
+  %mv_3 = load i64, ptr %v_sum_4
+  %mv_4 = load i64, ptr %v_n_3
+  %t1 = icmp sge i64 %mv_3, %mv_4
+  %mv_5 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_5, 0
+  br i1 %t2, label %bb_1, label %bb_2
 bb_1:
-  %mv_6 = load i64, ptr %v_sum_3
-  %mv_7 = load i64, ptr %v_n_1
+  %mv_6 = load i64, ptr %v_sum_4
+  %mv_7 = load i64, ptr %v_n_3
   %mv_8 = sub nsw i64 %mv_6, %mv_7
   br label %bb_3
 bb_2:
-  %mv_9 = load i64, ptr %v_sum_3
+  %mv_9 = load i64, ptr %v_sum_4
   br label %bb_3
 bb_3:
   %mv_10 = phi i64 [ %mv_8, %bb_1 ], [ %mv_9, %bb_2 ]
@@ -10009,14 +8860,15 @@ bb_3:
 
 define internal i64 @taut_fn_sync_futex_bucket(i64 %arg_0) nounwind {
 entry:
-  %v_addr_0 = alloca i64
-  store i64 %arg_0, ptr %v_addr_0
-  %mv_0 = load i64, ptr %v_addr_0
+  %v_addr_1 = alloca i64
+  store i64 0, ptr %v_addr_1
+  store i64 %arg_0, ptr %v_addr_1
+  %mv_0 = load i64, ptr %v_addr_1
   %mv_2 = ashr i64 %mv_0, 2
-  %mv_3 = load i64, ptr %v_addr_0
+  %mv_3 = load i64, ptr %v_addr_1
   %mv_5 = ashr i64 %mv_3, 9
   %mv_6 = xor i64 %mv_2, %mv_5
-  %mv_7 = load i64, ptr %v_addr_0
+  %mv_7 = load i64, ptr %v_addr_1
   %mv_9 = ashr i64 %mv_7, 16
   %mv_10 = xor i64 %mv_6, %mv_9
   %mv_12 = and i64 %mv_10, 63
@@ -10025,9 +8877,10 @@ entry:
 
 define internal i64 @taut_fn_sync_blk_q_next(i64 %arg_0) nounwind {
 entry:
-  %v_idx_0 = alloca i64
-  store i64 %arg_0, ptr %v_idx_0
-  %mv_0 = load i64, ptr %v_idx_0
+  %v_idx_1 = alloca i64
+  store i64 0, ptr %v_idx_1
+  store i64 %arg_0, ptr %v_idx_1
+  %mv_0 = load i64, ptr %v_idx_1
   %mv_2 = add nsw i64 %mv_0, 1
   %mv_4 = and i64 %mv_2, 4095
   ret i64 %mv_4
@@ -10035,127 +8888,132 @@ entry:
 
 define internal i64 @taut_fn_sync_sched_ring_slot(i64 %arg_0) nounwind {
 entry:
-  %v_idx_0 = alloca i64
-  store i64 %arg_0, ptr %v_idx_0
-  %mv_0 = load i64, ptr %v_idx_0
+  %v_idx_1 = alloca i64
+  store i64 0, ptr %v_idx_1
+  store i64 %arg_0, ptr %v_idx_1
+  %mv_0 = load i64, ptr %v_idx_1
   %mv_2 = and i64 %mv_0, 4095
   ret i64 %mv_2
 }
 
 define internal i64 @taut_fn_sync_sched_batch_take(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
 entry:
-  %v_avail_0 = alloca i64
-  %v_bounded_1 = alloca i64
-  %v_capped_2 = alloca i64
-  %v_free_priv_3 = alloca i64
-  %v_is_steal_4 = alloca i64
-  %v_max_batch_5 = alloca i64
-  %v_priv_count_6 = alloca i64
-  %v_raw_7 = alloca i64
-  store i64 %arg_0, ptr %v_avail_0
-  store i64 %arg_1, ptr %v_is_steal_4
-  store i64 %arg_2, ptr %v_max_batch_5
-  store i64 %arg_3, ptr %v_priv_count_6
-  store i64 0, ptr %v_bounded_1
-  store i64 0, ptr %v_capped_2
-  store i64 0, ptr %v_free_priv_3
-  store i64 0, ptr %v_raw_7
-  %mv_0 = load i64, ptr %v_avail_0
-  %mt0 = icmp eq i64 %mv_0, 1
-  %mv_2 = zext i1 %mt0 to i64
-  %mt1 = icmp ne i64 %mv_2, 0
-  br i1 %mt1, label %bb_1, label %bb_2
+  %v_avail_1 = alloca i64
+  store i64 0, ptr %v_avail_1
+  %v_is_steal_2 = alloca i64
+  store i64 0, ptr %v_is_steal_2
+  %v_max_batch_3 = alloca i64
+  store i64 0, ptr %v_max_batch_3
+  %v_priv_count_4 = alloca i64
+  store i64 0, ptr %v_priv_count_4
+  %v_bounded_5 = alloca i64
+  store i64 0, ptr %v_bounded_5
+  %v_capped_6 = alloca i64
+  store i64 0, ptr %v_capped_6
+  %v_free_priv_7 = alloca i64
+  store i64 0, ptr %v_free_priv_7
+  %v_raw_8 = alloca i64
+  store i64 0, ptr %v_raw_8
+  store i64 %arg_0, ptr %v_avail_1
+  store i64 %arg_1, ptr %v_is_steal_2
+  store i64 %arg_2, ptr %v_max_batch_3
+  store i64 %arg_3, ptr %v_priv_count_4
+  %mv_0 = load i64, ptr %v_avail_1
+  %t1 = icmp eq i64 %mv_0, 1
+  %mv_2 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_2, 0
+  br i1 %t2, label %bb_1, label %bb_2
 bb_1:
   br label %bb_3
 bb_2:
-  %mv_4 = load i64, ptr %v_is_steal_4
-  %mt2 = icmp ne i64 %mv_4, 0
-  %mv_6 = zext i1 %mt2 to i64
-  %mt3 = icmp ne i64 %mv_6, 0
-  br i1 %mt3, label %bb_4, label %bb_5
+  %mv_4 = load i64, ptr %v_is_steal_2
+  %t3 = icmp ne i64 %mv_4, 0
+  %mv_6 = zext i1 %t3 to i64
+  %t4 = icmp ne i64 %mv_6, 0
+  br i1 %t4, label %bb_4, label %bb_5
 bb_3:
   %mv_30 = phi i64 [ 1, %bb_1 ], [ %mv_29, %bb_6 ]
-  store i64 %mv_30, ptr %v_raw_7
-  %mv_31 = load i64, ptr %v_max_batch_5
-  %mv_32 = load i64, ptr %v_priv_count_6
+  store i64 %mv_30, ptr %v_raw_8
+  %mv_31 = load i64, ptr %v_max_batch_3
+  %mv_32 = load i64, ptr %v_priv_count_4
   %mv_33 = sub nsw i64 %mv_31, %mv_32
-  store i64 %mv_33, ptr %v_free_priv_3
-  %mv_34 = load i64, ptr %v_raw_7
+  store i64 %mv_33, ptr %v_free_priv_7
+  %mv_34 = load i64, ptr %v_raw_8
   %mv_36 = sub nsw i64 %mv_34, 1
-  %mv_37 = load i64, ptr %v_free_priv_3
-  %mt4 = icmp sgt i64 %mv_36, %mv_37
-  %mv_38 = zext i1 %mt4 to i64
-  %mt5 = icmp ne i64 %mv_38, 0
-  br i1 %mt5, label %bb_19, label %bb_20
+  %mv_37 = load i64, ptr %v_free_priv_7
+  %t5 = icmp sgt i64 %mv_36, %mv_37
+  %mv_38 = zext i1 %t5 to i64
+  %t6 = icmp ne i64 %mv_38, 0
+  br i1 %t6, label %bb_19, label %bb_20
 bb_4:
-  %mv_7 = load i64, ptr %v_avail_0
-  %mt6 = icmp sge i64 %mv_7, 32
-  %mv_9 = zext i1 %mt6 to i64
-  %mt7 = icmp ne i64 %mv_9, 0
-  br i1 %mt7, label %bb_7, label %bb_8
+  %mv_7 = load i64, ptr %v_avail_1
+  %t7 = icmp sge i64 %mv_7, 32
+  %mv_9 = zext i1 %t7 to i64
+  %t8 = icmp ne i64 %mv_9, 0
+  br i1 %t8, label %bb_7, label %bb_8
 bb_5:
-  %mv_23 = load i64, ptr %v_avail_0
-  %mv_24 = load i64, ptr %v_max_batch_5
-  %mt8 = icmp sgt i64 %mv_23, %mv_24
-  %mv_25 = zext i1 %mt8 to i64
-  %mt9 = icmp ne i64 %mv_25, 0
-  br i1 %mt9, label %bb_16, label %bb_17
+  %mv_23 = load i64, ptr %v_avail_1
+  %mv_24 = load i64, ptr %v_max_batch_3
+  %t9 = icmp sgt i64 %mv_23, %mv_24
+  %mv_25 = zext i1 %t9 to i64
+  %t10 = icmp ne i64 %mv_25, 0
+  br i1 %t10, label %bb_16, label %bb_17
 bb_19:
-  %mv_39 = load i64, ptr %v_free_priv_3
+  %mv_39 = load i64, ptr %v_free_priv_7
   %mv_41 = add nsw i64 %mv_39, 1
   br label %bb_21
 bb_20:
-  %mv_42 = load i64, ptr %v_raw_7
+  %mv_42 = load i64, ptr %v_raw_8
   br label %bb_21
 bb_7:
-  %mv_10 = load i64, ptr %v_max_batch_5
+  %mv_10 = load i64, ptr %v_max_batch_3
   br label %bb_9
 bb_8:
-  %mv_11 = load i64, ptr %v_avail_0
-  %mt10 = icmp sgt i64 %mv_11, 16
-  %mv_13 = zext i1 %mt10 to i64
-  %mt11 = icmp ne i64 %mv_13, 0
-  br i1 %mt11, label %bb_10, label %bb_11
+  %mv_11 = load i64, ptr %v_avail_1
+  %t11 = icmp sgt i64 %mv_11, 16
+  %mv_13 = zext i1 %t11 to i64
+  %t12 = icmp ne i64 %mv_13, 0
+  br i1 %t12, label %bb_10, label %bb_11
 bb_16:
-  %mv_26 = load i64, ptr %v_max_batch_5
+  %mv_26 = load i64, ptr %v_max_batch_3
   br label %bb_18
 bb_17:
-  %mv_27 = load i64, ptr %v_avail_0
+  %mv_27 = load i64, ptr %v_avail_1
   br label %bb_18
 bb_21:
   %mv_43 = phi i64 [ %mv_41, %bb_19 ], [ %mv_42, %bb_20 ]
-  store i64 %mv_43, ptr %v_capped_2
-  %mv_44 = load i64, ptr %v_capped_2
-  %mv_45 = load i64, ptr %v_avail_0
-  %mt12 = icmp sgt i64 %mv_44, %mv_45
-  %mv_46 = zext i1 %mt12 to i64
-  %mt13 = icmp ne i64 %mv_46, 0
-  br i1 %mt13, label %bb_22, label %bb_23
+  store i64 %mv_43, ptr %v_capped_6
+  %mv_44 = load i64, ptr %v_capped_6
+  %mv_45 = load i64, ptr %v_avail_1
+  %t13 = icmp sgt i64 %mv_44, %mv_45
+  %mv_46 = zext i1 %t13 to i64
+  %t14 = icmp ne i64 %mv_46, 0
+  br i1 %t14, label %bb_22, label %bb_23
 bb_9:
   %mv_22 = phi i64 [ %mv_10, %bb_7 ], [ %mv_21, %bb_12 ]
   br label %bb_6
 bb_10:
-  %mv_14 = load i64, ptr %v_max_batch_5
-  %mt14 = icmp slt i64 %mv_14, 8
-  %mv_16 = zext i1 %mt14 to i64
-  %mt15 = icmp ne i64 %mv_16, 0
-  br i1 %mt15, label %bb_13, label %bb_14
+  %mv_14 = load i64, ptr %v_max_batch_3
+  %t15 = icmp slt i64 %mv_14, 8
+  %mv_16 = zext i1 %t15 to i64
+  %t16 = icmp ne i64 %mv_16, 0
+  br i1 %t16, label %bb_13, label %bb_14
 bb_11:
   br label %bb_12
 bb_18:
   %mv_28 = phi i64 [ %mv_26, %bb_16 ], [ %mv_27, %bb_17 ]
   br label %bb_6
 bb_22:
-  %mv_47 = load i64, ptr %v_avail_0
+  %mv_47 = load i64, ptr %v_avail_1
   br label %bb_24
 bb_23:
-  %mv_48 = load i64, ptr %v_capped_2
+  %mv_48 = load i64, ptr %v_capped_6
   br label %bb_24
 bb_6:
   %mv_29 = phi i64 [ %mv_22, %bb_9 ], [ %mv_28, %bb_18 ]
   br label %bb_3
 bb_13:
-  %mv_17 = load i64, ptr %v_max_batch_5
+  %mv_17 = load i64, ptr %v_max_batch_3
   br label %bb_15
 bb_14:
   br label %bb_15
@@ -10164,19 +9022,19 @@ bb_12:
   br label %bb_9
 bb_24:
   %mv_49 = phi i64 [ %mv_47, %bb_22 ], [ %mv_48, %bb_23 ]
-  store i64 %mv_49, ptr %v_bounded_1
-  %mv_50 = load i64, ptr %v_bounded_1
-  %mt16 = icmp slt i64 %mv_50, 1
-  %mv_52 = zext i1 %mt16 to i64
-  %mt17 = icmp ne i64 %mv_52, 0
-  br i1 %mt17, label %bb_25, label %bb_26
+  store i64 %mv_49, ptr %v_bounded_5
+  %mv_50 = load i64, ptr %v_bounded_5
+  %t17 = icmp slt i64 %mv_50, 1
+  %mv_52 = zext i1 %t17 to i64
+  %t18 = icmp ne i64 %mv_52, 0
+  br i1 %t18, label %bb_25, label %bb_26
 bb_15:
   %mv_19 = phi i64 [ %mv_17, %bb_13 ], [ 8, %bb_14 ]
   br label %bb_12
 bb_25:
   br label %bb_27
 bb_26:
-  %mv_54 = load i64, ptr %v_bounded_1
+  %mv_54 = load i64, ptr %v_bounded_5
   br label %bb_27
 bb_27:
   %mv_55 = phi i64 [ 1, %bb_25 ], [ %mv_54, %bb_26 ]
@@ -10185,9 +9043,10 @@ bb_27:
 
 define internal i64 @taut_fn_sync_sched_join_shard(i64 %arg_0) nounwind {
 entry:
-  %v_task_addr_0 = alloca i64
-  store i64 %arg_0, ptr %v_task_addr_0
-  %mv_0 = load i64, ptr %v_task_addr_0
+  %v_task_addr_1 = alloca i64
+  store i64 0, ptr %v_task_addr_1
+  store i64 %arg_0, ptr %v_task_addr_1
+  %mv_0 = load i64, ptr %v_task_addr_1
   %mv_2 = ashr i64 %mv_0, 6
   %mv_4 = and i64 %mv_2, 15
   ret i64 %mv_4
@@ -10195,18 +9054,20 @@ entry:
 
 define internal i64 @taut_fn_sync_sched_task_slot_main(i64 %arg_0) nounwind {
 entry:
-  %v_cursor_0 = alloca i64
-  store i64 %arg_0, ptr %v_cursor_0
-  %mv_0 = load i64, ptr %v_cursor_0
+  %v_cursor_1 = alloca i64
+  store i64 0, ptr %v_cursor_1
+  store i64 %arg_0, ptr %v_cursor_1
+  %mv_0 = load i64, ptr %v_cursor_1
   %mv_2 = and i64 %mv_0, 32767
   ret i64 %mv_2
 }
 
 define internal i64 @taut_fn_sync_sched_task_slot_worker(i64 %arg_0) nounwind {
 entry:
-  %v_cursor_0 = alloca i64
-  store i64 %arg_0, ptr %v_cursor_0
-  %mv_1 = load i64, ptr %v_cursor_0
+  %v_cursor_1 = alloca i64
+  store i64 0, ptr %v_cursor_1
+  store i64 %arg_0, ptr %v_cursor_1
+  %mv_1 = load i64, ptr %v_cursor_1
   %mv_3 = and i64 %mv_1, 32767
   %mv_4 = add nsw i64 32768, %mv_3
   ret i64 %mv_4
@@ -10214,9 +9075,10 @@ entry:
 
 define internal i64 @taut_fn_sync_sched_inj_shard(i64 %arg_0) nounwind {
 entry:
-  %v_seq_0 = alloca i64
-  store i64 %arg_0, ptr %v_seq_0
-  %mv_0 = load i64, ptr %v_seq_0
+  %v_seq_1 = alloca i64
+  store i64 0, ptr %v_seq_1
+  store i64 %arg_0, ptr %v_seq_1
+  %mv_0 = load i64, ptr %v_seq_1
   %mv_2 = ashr i64 %mv_0, 4
   %mv_4 = and i64 %mv_2, 7
   ret i64 %mv_4
@@ -10224,12 +9086,14 @@ entry:
 
 define internal i64 @taut_fn_sync_sched_probe_shard(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
-  %v_base_0 = alloca i64
-  %v_k_1 = alloca i64
-  store i64 %arg_0, ptr %v_base_0
-  store i64 %arg_1, ptr %v_k_1
-  %mv_0 = load i64, ptr %v_base_0
-  %mv_1 = load i64, ptr %v_k_1
+  %v_base_1 = alloca i64
+  store i64 0, ptr %v_base_1
+  %v_k_2 = alloca i64
+  store i64 0, ptr %v_k_2
+  store i64 %arg_0, ptr %v_base_1
+  store i64 %arg_1, ptr %v_k_2
+  %mv_0 = load i64, ptr %v_base_1
+  %mv_1 = load i64, ptr %v_k_2
   %mv_2 = add nsw i64 %mv_0, %mv_1
   %mv_4 = and i64 %mv_2, 7
   ret i64 %mv_4
@@ -10237,31 +9101,34 @@ entry:
 
 define internal i64 @taut_fn_sync_sched_peer_victim(i64 %arg_0, i64 %arg_1, i64 %arg_2) nounwind {
 entry:
-  %v_num_workers_0 = alloca i64
-  %v_offset_1 = alloca i64
-  %v_s_2 = alloca i64
-  %v_start_3 = alloca i64
-  store i64 %arg_0, ptr %v_start_3
-  store i64 %arg_1, ptr %v_offset_1
-  store i64 %arg_2, ptr %v_num_workers_0
-  store i64 0, ptr %v_s_2
-  %mv_0 = load i64, ptr %v_start_3
-  %mv_1 = load i64, ptr %v_offset_1
+  %v_start_1 = alloca i64
+  store i64 0, ptr %v_start_1
+  %v_offset_2 = alloca i64
+  store i64 0, ptr %v_offset_2
+  %v_num_workers_3 = alloca i64
+  store i64 0, ptr %v_num_workers_3
+  %v_s_4 = alloca i64
+  store i64 0, ptr %v_s_4
+  store i64 %arg_0, ptr %v_start_1
+  store i64 %arg_1, ptr %v_offset_2
+  store i64 %arg_2, ptr %v_num_workers_3
+  %mv_0 = load i64, ptr %v_start_1
+  %mv_1 = load i64, ptr %v_offset_2
   %mv_2 = add nsw i64 %mv_0, %mv_1
-  store i64 %mv_2, ptr %v_s_2
-  %mv_3 = load i64, ptr %v_s_2
-  %mv_4 = load i64, ptr %v_num_workers_0
-  %mt0 = icmp sge i64 %mv_3, %mv_4
-  %mv_5 = zext i1 %mt0 to i64
-  %mt1 = icmp ne i64 %mv_5, 0
-  br i1 %mt1, label %bb_1, label %bb_2
+  store i64 %mv_2, ptr %v_s_4
+  %mv_3 = load i64, ptr %v_s_4
+  %mv_4 = load i64, ptr %v_num_workers_3
+  %t1 = icmp sge i64 %mv_3, %mv_4
+  %mv_5 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_5, 0
+  br i1 %t2, label %bb_1, label %bb_2
 bb_1:
-  %mv_6 = load i64, ptr %v_s_2
-  %mv_7 = load i64, ptr %v_num_workers_0
+  %mv_6 = load i64, ptr %v_s_4
+  %mv_7 = load i64, ptr %v_num_workers_3
   %mv_8 = sub nsw i64 %mv_6, %mv_7
   br label %bb_3
 bb_2:
-  %mv_9 = load i64, ptr %v_s_2
+  %mv_9 = load i64, ptr %v_s_4
   br label %bb_3
 bb_3:
   %mv_10 = phi i64 [ %mv_8, %bb_1 ], [ %mv_9, %bb_2 ]
@@ -10270,28 +9137,31 @@ bb_3:
 
 define internal i64 @taut_fn_sync_sched_deque_has_room(i64 %arg_0, i64 %arg_1) nounwind {
 entry:
-  %v_cached_head_0 = alloca i64
   %v_tail_1 = alloca i64
+  store i64 0, ptr %v_tail_1
+  %v_cached_head_2 = alloca i64
+  store i64 0, ptr %v_cached_head_2
   store i64 %arg_0, ptr %v_tail_1
-  store i64 %arg_1, ptr %v_cached_head_0
+  store i64 %arg_1, ptr %v_cached_head_2
   %mv_0 = load i64, ptr %v_tail_1
-  %mv_1 = load i64, ptr %v_cached_head_0
+  %mv_1 = load i64, ptr %v_cached_head_2
   %mv_2 = sub i64 %mv_0, %mv_1
-  %mt0 = icmp slt i64 %mv_2, 4032
-  %mv_4 = zext i1 %mt0 to i64
+  %t1 = icmp slt i64 %mv_2, 4032
+  %mv_4 = zext i1 %t1 to i64
   ret i64 %mv_4
 }
 
 define internal i64 @taut_fn_sync_sched_poll_budget_next(i64 %arg_0) nounwind {
 entry:
-  %v_budget_0 = alloca i64
-  store i64 %arg_0, ptr %v_budget_0
-  %mv_0 = load i64, ptr %v_budget_0
+  %v_budget_1 = alloca i64
+  store i64 0, ptr %v_budget_1
+  store i64 %arg_0, ptr %v_budget_1
+  %mv_0 = load i64, ptr %v_budget_1
   %mv_2 = sub nsw i64 %mv_0, 1
   ret i64 %mv_2
 }
 
-define internal i64 @taut_fn_rt_sched_enter_blocking_ret() nounwind {
+define i64 @taut_fn_rt_sched_enter_blocking_ret() nounwind {
 entry:
   %mv_0 = call i64 @taut_fn_rt_sched_enter_blocking()
   ret i64 0
@@ -10303,7 +9173,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_sched_exit_blocking_ret() nounwind {
+define i64 @taut_fn_rt_sched_exit_blocking_ret() nounwind {
 entry:
   %mv_0 = call i64 @taut_fn_rt_sched_exit_blocking()
   ret i64 0
@@ -10315,29 +9185,26 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_sched_spawn(i64 %arg_0) nounwind {
+define i64 @taut_fn_rt_sched_spawn(i64 %arg_0) nounwind {
 entry:
   %v_closure_ptr_1 = alloca i64
   store i64 0, ptr %v_closure_ptr_1
-  %ifres_2 = alloca i64
-  store i64 0, ptr %ifres_2
   store i64 %arg_0, ptr %v_closure_ptr_1
-  %t1 = load i64, ptr %v_closure_ptr_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
+  %mv_0 = load i64, ptr %v_closure_ptr_1
+  %t1 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_2, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-endif_3:
-  %t5 = load i64, ptr %ifres_2
-  %t6 = load i64, ptr %v_closure_ptr_1
-  %t7 = call i64 @taut_rc_inc(i64 %t6)
-  %t8 = call i64 @taut_fn_rt_sched_spawn_owned(i64 %t7)
-  ret i64 %t8
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_6 = load i64, ptr %v_closure_ptr_1
+  %t3 = call i64 @taut_rc_inc(i64 %mv_6)
+  %mv_7 = add i64 %t3, 0
+  %mv_8 = call i64 @taut_fn_rt_sched_spawn_owned(i64 %mv_7)
+  ret i64 %mv_8
 }
 
 define i64 @taut_sched_spawn(i64 %c_arg_0) nounwind {
@@ -10346,29 +9213,26 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_sched_spawn_async(i64 %arg_0) nounwind {
+define i64 @taut_fn_rt_sched_spawn_async(i64 %arg_0) nounwind {
 entry:
   %v_frame_ptr_1 = alloca i64
   store i64 0, ptr %v_frame_ptr_1
-  %ifres_2 = alloca i64
-  store i64 0, ptr %ifres_2
   store i64 %arg_0, ptr %v_frame_ptr_1
-  %t1 = load i64, ptr %v_frame_ptr_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
+  %mv_0 = load i64, ptr %v_frame_ptr_1
+  %t1 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_2, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-endif_3:
-  %t5 = load i64, ptr %ifres_2
-  %t6 = load i64, ptr %v_frame_ptr_1
-  %t7 = call i64 @taut_rc_inc(i64 %t6)
-  %t8 = call i64 @taut_fn_rt_sched_spawn_async_owned(i64 %t7)
-  ret i64 %t8
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_6 = load i64, ptr %v_frame_ptr_1
+  %t3 = call i64 @taut_rc_inc(i64 %mv_6)
+  %mv_7 = add i64 %t3, 0
+  %mv_8 = call i64 @taut_fn_rt_sched_spawn_async_owned(i64 %mv_7)
+  ret i64 %mv_8
 }
 
 define i64 @taut_sched_spawn_async(i64 %c_arg_0) nounwind {
@@ -10377,35 +9241,32 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_sched_block_on_pending_async(i64 %arg_0) nounwind {
+define i64 @taut_fn_rt_sched_block_on_pending_async(i64 %arg_0) nounwind {
 entry:
   %v_frame_1 = alloca i64
   store i64 0, ptr %v_frame_1
   %v_h_2 = alloca i64
   store i64 0, ptr %v_h_2
-  %ifres_3 = alloca i64
-  store i64 0, ptr %ifres_3
   store i64 %arg_0, ptr %v_frame_1
-  %t1 = load i64, ptr %v_frame_1
-  %t2 = call i64 @taut_fn_rt_sched_spawn_async_owned(i64 %t1)
-  store i64 %t2, ptr %v_h_2
-  %t3 = load i64, ptr %v_h_2
-  %t4 = icmp eq i64 %t3, 0
-  %t5 = zext i1 %t4 to i64
-  %t6 = icmp ne i64 %t5, 0
-  br i1 %t6, label %then_1, label %else_2
-then_1:
-  %t7 = load i64, ptr %v_frame_1
-  call void @taut_rc_dec(i64 %t7)
+  %mv_0 = load i64, ptr %v_frame_1
+  %mv_1 = call i64 @taut_fn_rt_sched_spawn_async_owned(i64 %mv_0)
+  store i64 %mv_1, ptr %v_h_2
+  %mv_2 = load i64, ptr %v_h_2
+  %t1 = icmp eq i64 %mv_2, 0
+  %mv_4 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_4, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
+  %mv_5 = load i64, ptr %v_frame_1
+  call void @taut_rc_dec(i64 %mv_5)
+  %mv_6 = add i64 0, 0
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_3
-  br label %endif_3
-endif_3:
-  %t8 = load i64, ptr %ifres_3
-  %t9 = load i64, ptr %v_h_2
-  %t10 = call i64 @taut_fn_rt_sched_join(i64 %t9)
-  ret i64 %t10
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_10 = load i64, ptr %v_h_2
+  %mv_11 = call i64 @taut_fn_rt_sched_join(i64 %mv_10)
+  ret i64 %mv_11
 }
 
 define i64 @taut_sched_block_on_pending_async(i64 %c_arg_0) nounwind {
@@ -10414,7 +9275,7 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_sched_yield() nounwind {
+define i64 @taut_fn_rt_sched_yield() nounwind {
 entry:
   %mv_0 = call i64 @taut_fn_rt_sched_preempt_point()
   ret i64 0
@@ -10426,84 +9287,76 @@ entry:
   ret i64 %raw_ret
 }
 
-define internal i64 @taut_fn_rt_async_block_on(i64 %arg_0) nounwind {
+define i64 @taut_fn_rt_async_block_on(i64 %arg_0) nounwind {
 entry:
   %v_frame_1 = alloca i64
   store i64 0, ptr %v_frame_1
-  %ifres_2 = alloca i64
-  store i64 0, ptr %ifres_2
+  %v_res_2 = alloca i64
+  store i64 0, ptr %v_res_2
   %v_spin_3 = alloca i64
   store i64 0, ptr %v_spin_3
-  %ifres_4 = alloca i64
-  store i64 0, ptr %ifres_4
-  %v_res_5 = alloca i64
-  store i64 0, ptr %v_res_5
-  %ifres_6 = alloca i64
-  store i64 0, ptr %ifres_6
   store i64 %arg_0, ptr %v_frame_1
-  %t1 = load i64, ptr %v_frame_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
+  %mv_0 = load i64, ptr %v_frame_1
+  %t1 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %t1 to i64
+  %t2 = icmp ne i64 %mv_2, 0
+  br i1 %t2, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-endif_3:
-  %t5 = load i64, ptr %ifres_2
+bb_2:
+  br label %bb_3
+bb_3:
   store i64 0, ptr %v_spin_3
-  br label %whdr_4
-whdr_4:
-  %t6 = load i64, ptr %v_spin_3
-  %t7 = icmp slt i64 %t6, 8
-  %t8 = zext i1 %t7 to i64
-  %t9 = icmp ne i64 %t8, 0
-  br i1 %t9, label %wbody_5, label %wexit_6
-wbody_5:
-  %t10 = load i64, ptr %v_frame_1
-  %t11 = call i64 @taut_async_poll_frame(i64 %t10)
-  %t12 = icmp ne i64 %t11, 0
-  %t13 = zext i1 %t12 to i64
-  %t14 = icmp ne i64 %t13, 0
-  br i1 %t14, label %then_7, label %else_8
-then_7:
-  %t15 = load i64, ptr %v_frame_1
-  %t16 = call i64 @taut_async_take_result(i64 %t15)
-  store i64 %t16, ptr %v_res_5
-  %t17 = load i64, ptr %v_frame_1
-  call void @taut_rc_dec(i64 %t17)
-  %t18 = load i64, ptr %v_res_5
-  ret i64 %t18
-else_8:
-  store i64 0, ptr %ifres_4
-  br label %endif_9
-endif_9:
-  %t19 = load i64, ptr %ifres_4
-  %t20 = load i64, ptr %v_frame_1
-  %t21 = call i64 @taut_async_wait_hint(i64 %t20)
-  %t22 = icmp ne i64 %t21, 0
-  %t23 = zext i1 %t22 to i64
-  %t24 = icmp ne i64 %t23, 0
-  br i1 %t24, label %then_10, label %else_11
-then_10:
-  %t25 = load i64, ptr %v_frame_1
-  %t26 = call i64 @taut_fn_rt_sched_block_on_pending_async(i64 %t25)
-  ret i64 %t26
-else_11:
-  store i64 0, ptr %ifres_6
-  br label %endif_12
-endif_12:
-  %t27 = load i64, ptr %ifres_6
-  %t28 = load i64, ptr %v_spin_3
-  %t29 = add nsw i64 %t28, 1
-  store i64 %t29, ptr %v_spin_3
-  br label %whdr_4
-wexit_6:
-  %t30 = load i64, ptr %v_frame_1
-  %t31 = call i64 @taut_fn_rt_sched_block_on_pending_async(i64 %t30)
-  ret i64 %t31
+  br label %bb_4
+bb_4:
+  %mv_7 = load i64, ptr %v_spin_3
+  %t3 = icmp slt i64 %mv_7, 8
+  %mv_9 = zext i1 %t3 to i64
+  %t4 = icmp ne i64 %mv_9, 0
+  br i1 %t4, label %bb_5, label %bb_6
+bb_5:
+  %mv_10 = load i64, ptr %v_frame_1
+  %t5 = call i64 @taut_async_poll_frame(i64 %mv_10)
+  %mv_11 = add i64 %t5, 0
+  %t6 = icmp ne i64 %mv_11, 0
+  %mv_13 = zext i1 %t6 to i64
+  %t7 = icmp ne i64 %mv_13, 0
+  br i1 %t7, label %bb_7, label %bb_8
+bb_6:
+  %mv_33 = load i64, ptr %v_frame_1
+  %mv_34 = call i64 @taut_fn_rt_sched_block_on_pending_async(i64 %mv_33)
+  ret i64 %mv_34
+bb_7:
+  %mv_14 = load i64, ptr %v_frame_1
+  %t8 = call i64 @taut_async_take_result(i64 %mv_14)
+  %mv_15 = add i64 %t8, 0
+  store i64 %mv_15, ptr %v_res_2
+  %mv_16 = load i64, ptr %v_frame_1
+  call void @taut_rc_dec(i64 %mv_16)
+  %mv_17 = add i64 0, 0
+  %mv_18 = load i64, ptr %v_res_2
+  ret i64 %mv_18
+bb_8:
+  br label %bb_9
+bb_9:
+  %mv_21 = load i64, ptr %v_frame_1
+  %t9 = call i64 @taut_async_wait_hint(i64 %mv_21)
+  %mv_22 = add i64 %t9, 0
+  %t10 = icmp ne i64 %mv_22, 0
+  %mv_24 = zext i1 %t10 to i64
+  %t11 = icmp ne i64 %mv_24, 0
+  br i1 %t11, label %bb_10, label %bb_11
+bb_10:
+  %mv_25 = load i64, ptr %v_frame_1
+  %mv_26 = call i64 @taut_fn_rt_sched_block_on_pending_async(i64 %mv_25)
+  ret i64 %mv_26
+bb_11:
+  br label %bb_12
+bb_12:
+  %mv_30 = load i64, ptr %v_spin_3
+  %mv_31 = add nsw i64 %mv_30, 1
+  store i64 %mv_31, ptr %v_spin_3
+  br label %bb_4
 }
 
 define i64 @taut_async_block_on(i64 %c_arg_0) nounwind {
@@ -10514,66 +9367,74 @@ entry:
 
 define i64 @taut_fn___m__SyncAddr__is_null(i64 %arg_0) alwaysinline nounwind {
 entry:
-  %v_self_0 = alloca i64
-  store i64 %arg_0, ptr %v_self_0
-  %mv_0 = load i64, ptr %v_self_0
-  %mt0 = icmp eq i64 %mv_0, 0
-  %mv_2 = zext i1 %mt0 to i64
+  %v_self_1 = alloca i64
+  store i64 0, ptr %v_self_1
+  store i64 %arg_0, ptr %v_self_1
+  %mv_0 = load i64, ptr %v_self_1
+  %t1 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %t1 to i64
   ret i64 %mv_2
 }
 
 define i64 @taut_fn___m__SyncAddr__rd(i64 %arg_0) alwaysinline nounwind {
 entry:
-  %v_self_0 = alloca i64
-  store i64 %arg_0, ptr %v_self_0
-  %mv_0 = load i64, ptr %v_self_0
+  %v_self_1 = alloca i64
+  store i64 0, ptr %v_self_1
+  store i64 %arg_0, ptr %v_self_1
+  %mv_0 = load i64, ptr %v_self_1
   %mv_1 = add i64 %mv_0, 0
-  %mt0 = inttoptr i64 %mv_1 to ptr
-  %mv_2 = load i64, ptr %mt0, align 1
+  %t1 = inttoptr i64 %mv_1 to ptr
+  %mv_2 = load i64, ptr %t1, align 1
   ret i64 %mv_2
 }
 
 define i64 @taut_fn___m__SyncAddr__wr(i64 %arg_0, i64 %arg_1) alwaysinline nounwind {
 entry:
-  %v_self_0 = alloca i64
-  %v_val_1 = alloca i64
-  store i64 %arg_0, ptr %v_self_0
-  store i64 %arg_1, ptr %v_val_1
-  %mv_0 = load i64, ptr %v_self_0
+  %v_self_1 = alloca i64
+  store i64 0, ptr %v_self_1
+  %v_val_2 = alloca i64
+  store i64 0, ptr %v_val_2
+  store i64 %arg_0, ptr %v_self_1
+  store i64 %arg_1, ptr %v_val_2
+  %mv_0 = load i64, ptr %v_self_1
   %mv_1 = add i64 %mv_0, 0
-  %mv_2 = load i64, ptr %v_val_1
-  %mt0 = inttoptr i64 %mv_1 to ptr
-  store i64 %mv_2, ptr %mt0, align 1
+  %mv_2 = load i64, ptr %v_val_2
+  %t1 = inttoptr i64 %mv_1 to ptr
+  store i64 %mv_2, ptr %t1, align 1
   ret i64 0
 }
 
 define i64 @taut_fn___m__SyncObjPtr__is_null(i64 %arg_0) alwaysinline nounwind {
 entry:
-  %v_self_0 = alloca i64
-  store i64 %arg_0, ptr %v_self_0
-  %mv_0 = load i64, ptr %v_self_0
-  %mt0 = icmp eq i64 %mv_0, 0
-  %mv_2 = zext i1 %mt0 to i64
+  %v_self_1 = alloca i64
+  store i64 0, ptr %v_self_1
+  store i64 %arg_0, ptr %v_self_1
+  %mv_0 = load i64, ptr %v_self_1
+  %t1 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %t1 to i64
   ret i64 %mv_2
 }
 
 define i64 @taut_fn___m__SyncObjPtr__field_addr(i64 %arg_0, i64 %arg_1) alwaysinline nounwind {
 entry:
-  %v_off_0 = alloca i64
   %v_self_1 = alloca i64
+  store i64 0, ptr %v_self_1
+  %v_off_2 = alloca i64
+  store i64 0, ptr %v_off_2
   store i64 %arg_0, ptr %v_self_1
-  store i64 %arg_1, ptr %v_off_0
+  store i64 %arg_1, ptr %v_off_2
   %mv_0 = load i64, ptr %v_self_1
-  %mv_1 = load i64, ptr %v_off_0
+  %mv_1 = load i64, ptr %v_off_2
   %mv_2 = add i64 %mv_0, %mv_1
   ret i64 %mv_2
 }
 
 define i64 @taut_fn___m__SyncObjPtr__read_mask(i64 %arg_0) alwaysinline nounwind {
 entry:
-  %v_self_0 = alloca i64
-  store i64 %arg_0, ptr %v_self_0
-  %mv_0 = load i64, ptr %v_self_0
+  %v_self_1 = alloca i64
+  store i64 0, ptr %v_self_1
+  store i64 %arg_0, ptr %v_self_1
+  %mv_0 = load i64, ptr %v_self_1
   %mv_2 = call i64 @taut_fn___m__SyncObjPtr__field_addr(i64 %mv_0, i64 32)
   %mv_3 = call i64 @taut_fn___m__SyncAddr__rd(i64 %mv_2)
   ret i64 %mv_3
@@ -10581,25 +9442,29 @@ entry:
 
 define i64 @taut_fn___m__SyncObjPtr__write_mask(i64 %arg_0, i64 %arg_1) alwaysinline nounwind {
 entry:
-  %v_m_0 = alloca i64
   %v_self_1 = alloca i64
+  store i64 0, ptr %v_self_1
+  %v_m_2 = alloca i64
+  store i64 0, ptr %v_m_2
   store i64 %arg_0, ptr %v_self_1
-  store i64 %arg_1, ptr %v_m_0
+  store i64 %arg_1, ptr %v_m_2
   %mv_0 = load i64, ptr %v_self_1
   %mv_2 = call i64 @taut_fn___m__SyncObjPtr__field_addr(i64 %mv_0, i64 32)
-  %mv_3 = load i64, ptr %v_m_0
+  %mv_3 = load i64, ptr %v_m_2
   %mv_4 = call i64 @taut_fn___m__SyncAddr__wr(i64 %mv_2, i64 %mv_3)
   ret i64 0
 }
 
 define i64 @taut_fn___m__SyncObjPtr__read_slot(i64 %arg_0, i64 %arg_1) alwaysinline nounwind {
 entry:
-  %v_idx_0 = alloca i64
   %v_self_1 = alloca i64
+  store i64 0, ptr %v_self_1
+  %v_idx_2 = alloca i64
+  store i64 0, ptr %v_idx_2
   store i64 %arg_0, ptr %v_self_1
-  store i64 %arg_1, ptr %v_idx_0
+  store i64 %arg_1, ptr %v_idx_2
   %mv_0 = load i64, ptr %v_self_1
-  %mv_2 = load i64, ptr %v_idx_0
+  %mv_2 = load i64, ptr %v_idx_2
   %mv_4 = mul i64 %mv_2, 8
   %mv_5 = add i64 40, %mv_4
   %mv_6 = call i64 @taut_fn___m__SyncObjPtr__field_addr(i64 %mv_0, i64 %mv_5)
@@ -10609,68 +9474,77 @@ entry:
 
 define i64 @taut_fn___m__SyncObjPtr__write_slot(i64 %arg_0, i64 %arg_1, i64 %arg_2) alwaysinline nounwind {
 entry:
-  %v_idx_0 = alloca i64
   %v_self_1 = alloca i64
-  %v_val_2 = alloca i64
+  store i64 0, ptr %v_self_1
+  %v_idx_2 = alloca i64
+  store i64 0, ptr %v_idx_2
+  %v_val_3 = alloca i64
+  store i64 0, ptr %v_val_3
   store i64 %arg_0, ptr %v_self_1
-  store i64 %arg_1, ptr %v_idx_0
-  store i64 %arg_2, ptr %v_val_2
+  store i64 %arg_1, ptr %v_idx_2
+  store i64 %arg_2, ptr %v_val_3
   %mv_0 = load i64, ptr %v_self_1
-  %mv_2 = load i64, ptr %v_idx_0
+  %mv_2 = load i64, ptr %v_idx_2
   %mv_4 = mul i64 %mv_2, 8
   %mv_5 = add i64 40, %mv_4
   %mv_6 = call i64 @taut_fn___m__SyncObjPtr__field_addr(i64 %mv_0, i64 %mv_5)
-  %mv_7 = load i64, ptr %v_val_2
+  %mv_7 = load i64, ptr %v_val_3
   %mv_8 = call i64 @taut_fn___m__SyncAddr__wr(i64 %mv_6, i64 %mv_7)
   ret i64 0
 }
 
 define i64 @taut_fn___m__SyncObjPtr__read_os_mu(i64 %arg_0) alwaysinline nounwind {
 entry:
-  %v_self_0 = alloca i64
-  store i64 %arg_0, ptr %v_self_0
-  %mv_0 = load i64, ptr %v_self_0
+  %v_self_1 = alloca i64
+  store i64 0, ptr %v_self_1
+  store i64 %arg_0, ptr %v_self_1
+  %mv_0 = load i64, ptr %v_self_1
   %mv_2 = call i64 @taut_fn___m__SyncObjPtr__read_slot(i64 %mv_0, i64 0)
   ret i64 %mv_2
 }
 
 define i64 @taut_fn___m__OsMutexPtr__is_null(i64 %arg_0) alwaysinline nounwind {
 entry:
-  %v_self_0 = alloca i64
-  store i64 %arg_0, ptr %v_self_0
-  %mv_0 = load i64, ptr %v_self_0
-  %mt0 = icmp eq i64 %mv_0, 0
-  %mv_2 = zext i1 %mt0 to i64
+  %v_self_1 = alloca i64
+  store i64 0, ptr %v_self_1
+  store i64 %arg_0, ptr %v_self_1
+  %mv_0 = load i64, ptr %v_self_1
+  %t1 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %t1 to i64
   ret i64 %mv_2
 }
 
 define i64 @taut_fn___m__OsCondvarPtr__is_null(i64 %arg_0) alwaysinline nounwind {
 entry:
-  %v_self_0 = alloca i64
-  store i64 %arg_0, ptr %v_self_0
-  %mv_0 = load i64, ptr %v_self_0
-  %mt0 = icmp eq i64 %mv_0, 0
-  %mv_2 = zext i1 %mt0 to i64
+  %v_self_1 = alloca i64
+  store i64 0, ptr %v_self_1
+  store i64 %arg_0, ptr %v_self_1
+  %mv_0 = load i64, ptr %v_self_1
+  %t1 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %t1 to i64
   ret i64 %mv_2
 }
 
 define i64 @taut_fn___m__FutexBucketPtr__field_addr(i64 %arg_0, i64 %arg_1) alwaysinline nounwind {
 entry:
-  %v_off_0 = alloca i64
   %v_self_1 = alloca i64
+  store i64 0, ptr %v_self_1
+  %v_off_2 = alloca i64
+  store i64 0, ptr %v_off_2
   store i64 %arg_0, ptr %v_self_1
-  store i64 %arg_1, ptr %v_off_0
+  store i64 %arg_1, ptr %v_off_2
   %mv_0 = load i64, ptr %v_self_1
-  %mv_1 = load i64, ptr %v_off_0
+  %mv_1 = load i64, ptr %v_off_2
   %mv_2 = add i64 %mv_0, %mv_1
   ret i64 %mv_2
 }
 
 define i64 @taut_fn___m__FutexBucketPtr__mu(i64 %arg_0) alwaysinline nounwind {
 entry:
-  %v_self_0 = alloca i64
-  store i64 %arg_0, ptr %v_self_0
-  %mv_0 = load i64, ptr %v_self_0
+  %v_self_1 = alloca i64
+  store i64 0, ptr %v_self_1
+  store i64 %arg_0, ptr %v_self_1
+  %mv_0 = load i64, ptr %v_self_1
   %mv_2 = call i64 @taut_fn___m__FutexBucketPtr__field_addr(i64 %mv_0, i64 0)
   %mv_3 = call i64 @taut_fn___m__SyncAddr__rd(i64 %mv_2)
   ret i64 %mv_3
@@ -10678,9 +9552,10 @@ entry:
 
 define i64 @taut_fn___m__FutexBucketPtr__head(i64 %arg_0) alwaysinline nounwind {
 entry:
-  %v_self_0 = alloca i64
-  store i64 %arg_0, ptr %v_self_0
-  %mv_0 = load i64, ptr %v_self_0
+  %v_self_1 = alloca i64
+  store i64 0, ptr %v_self_1
+  store i64 %arg_0, ptr %v_self_1
+  %mv_0 = load i64, ptr %v_self_1
   %mv_2 = call i64 @taut_fn___m__FutexBucketPtr__field_addr(i64 %mv_0, i64 8)
   %mv_3 = call i64 @taut_fn___m__SyncAddr__rd(i64 %mv_2)
   ret i64 %mv_3
@@ -10688,22 +9563,25 @@ entry:
 
 define i64 @taut_fn___m__FutexBucketPtr__set_head(i64 %arg_0, i64 %arg_1) alwaysinline nounwind {
 entry:
-  %v_self_0 = alloca i64
-  %v_w_1 = alloca i64
-  store i64 %arg_0, ptr %v_self_0
-  store i64 %arg_1, ptr %v_w_1
-  %mv_0 = load i64, ptr %v_self_0
+  %v_self_1 = alloca i64
+  store i64 0, ptr %v_self_1
+  %v_w_2 = alloca i64
+  store i64 0, ptr %v_w_2
+  store i64 %arg_0, ptr %v_self_1
+  store i64 %arg_1, ptr %v_w_2
+  %mv_0 = load i64, ptr %v_self_1
   %mv_2 = call i64 @taut_fn___m__FutexBucketPtr__field_addr(i64 %mv_0, i64 8)
-  %mv_3 = load i64, ptr %v_w_1
+  %mv_3 = load i64, ptr %v_w_2
   %mv_4 = call i64 @taut_fn___m__SyncAddr__wr(i64 %mv_2, i64 %mv_3)
   ret i64 0
 }
 
 define i64 @taut_fn___m__FutexBucketPtr__tail(i64 %arg_0) alwaysinline nounwind {
 entry:
-  %v_self_0 = alloca i64
-  store i64 %arg_0, ptr %v_self_0
-  %mv_0 = load i64, ptr %v_self_0
+  %v_self_1 = alloca i64
+  store i64 0, ptr %v_self_1
+  store i64 %arg_0, ptr %v_self_1
+  %mv_0 = load i64, ptr %v_self_1
   %mv_2 = call i64 @taut_fn___m__FutexBucketPtr__field_addr(i64 %mv_0, i64 16)
   %mv_3 = call i64 @taut_fn___m__SyncAddr__rd(i64 %mv_2)
   ret i64 %mv_3
@@ -10711,44 +9589,50 @@ entry:
 
 define i64 @taut_fn___m__FutexBucketPtr__set_tail(i64 %arg_0, i64 %arg_1) alwaysinline nounwind {
 entry:
-  %v_self_0 = alloca i64
-  %v_w_1 = alloca i64
-  store i64 %arg_0, ptr %v_self_0
-  store i64 %arg_1, ptr %v_w_1
-  %mv_0 = load i64, ptr %v_self_0
+  %v_self_1 = alloca i64
+  store i64 0, ptr %v_self_1
+  %v_w_2 = alloca i64
+  store i64 0, ptr %v_w_2
+  store i64 %arg_0, ptr %v_self_1
+  store i64 %arg_1, ptr %v_w_2
+  %mv_0 = load i64, ptr %v_self_1
   %mv_2 = call i64 @taut_fn___m__FutexBucketPtr__field_addr(i64 %mv_0, i64 16)
-  %mv_3 = load i64, ptr %v_w_1
+  %mv_3 = load i64, ptr %v_w_2
   %mv_4 = call i64 @taut_fn___m__SyncAddr__wr(i64 %mv_2, i64 %mv_3)
   ret i64 0
 }
 
 define i64 @taut_fn___m__FutexWaiterPtr__is_null(i64 %arg_0) alwaysinline nounwind {
 entry:
-  %v_self_0 = alloca i64
-  store i64 %arg_0, ptr %v_self_0
-  %mv_0 = load i64, ptr %v_self_0
-  %mt0 = icmp eq i64 %mv_0, 0
-  %mv_2 = zext i1 %mt0 to i64
+  %v_self_1 = alloca i64
+  store i64 0, ptr %v_self_1
+  store i64 %arg_0, ptr %v_self_1
+  %mv_0 = load i64, ptr %v_self_1
+  %t1 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %t1 to i64
   ret i64 %mv_2
 }
 
 define i64 @taut_fn___m__FutexWaiterPtr__field_addr(i64 %arg_0, i64 %arg_1) alwaysinline nounwind {
 entry:
-  %v_off_0 = alloca i64
   %v_self_1 = alloca i64
+  store i64 0, ptr %v_self_1
+  %v_off_2 = alloca i64
+  store i64 0, ptr %v_off_2
   store i64 %arg_0, ptr %v_self_1
-  store i64 %arg_1, ptr %v_off_0
+  store i64 %arg_1, ptr %v_off_2
   %mv_0 = load i64, ptr %v_self_1
-  %mv_1 = load i64, ptr %v_off_0
+  %mv_1 = load i64, ptr %v_off_2
   %mv_2 = add i64 %mv_0, %mv_1
   ret i64 %mv_2
 }
 
 define i64 @taut_fn___m__FutexWaiterPtr__addr(i64 %arg_0) alwaysinline nounwind {
 entry:
-  %v_self_0 = alloca i64
-  store i64 %arg_0, ptr %v_self_0
-  %mv_0 = load i64, ptr %v_self_0
+  %v_self_1 = alloca i64
+  store i64 0, ptr %v_self_1
+  store i64 %arg_0, ptr %v_self_1
+  %mv_0 = load i64, ptr %v_self_1
   %mv_2 = call i64 @taut_fn___m__FutexWaiterPtr__field_addr(i64 %mv_0, i64 0)
   %mv_3 = call i64 @taut_fn___m__SyncAddr__rd(i64 %mv_2)
   ret i64 %mv_3
@@ -10756,22 +9640,25 @@ entry:
 
 define i64 @taut_fn___m__FutexWaiterPtr__set_addr(i64 %arg_0, i64 %arg_1) alwaysinline nounwind {
 entry:
-  %v_a_0 = alloca i64
   %v_self_1 = alloca i64
+  store i64 0, ptr %v_self_1
+  %v_a_2 = alloca i64
+  store i64 0, ptr %v_a_2
   store i64 %arg_0, ptr %v_self_1
-  store i64 %arg_1, ptr %v_a_0
+  store i64 %arg_1, ptr %v_a_2
   %mv_0 = load i64, ptr %v_self_1
   %mv_2 = call i64 @taut_fn___m__FutexWaiterPtr__field_addr(i64 %mv_0, i64 0)
-  %mv_3 = load i64, ptr %v_a_0
+  %mv_3 = load i64, ptr %v_a_2
   %mv_4 = call i64 @taut_fn___m__SyncAddr__wr(i64 %mv_2, i64 %mv_3)
   ret i64 0
 }
 
 define i64 @taut_fn___m__FutexWaiterPtr__cv(i64 %arg_0) alwaysinline nounwind {
 entry:
-  %v_self_0 = alloca i64
-  store i64 %arg_0, ptr %v_self_0
-  %mv_0 = load i64, ptr %v_self_0
+  %v_self_1 = alloca i64
+  store i64 0, ptr %v_self_1
+  store i64 %arg_0, ptr %v_self_1
+  %mv_0 = load i64, ptr %v_self_1
   %mv_2 = call i64 @taut_fn___m__FutexWaiterPtr__field_addr(i64 %mv_0, i64 8)
   %mv_3 = call i64 @taut_fn___m__SyncAddr__rd(i64 %mv_2)
   ret i64 %mv_3
@@ -10779,22 +9666,25 @@ entry:
 
 define i64 @taut_fn___m__FutexWaiterPtr__set_cv(i64 %arg_0, i64 %arg_1) alwaysinline nounwind {
 entry:
-  %v_c_0 = alloca i64
   %v_self_1 = alloca i64
+  store i64 0, ptr %v_self_1
+  %v_c_2 = alloca i64
+  store i64 0, ptr %v_c_2
   store i64 %arg_0, ptr %v_self_1
-  store i64 %arg_1, ptr %v_c_0
+  store i64 %arg_1, ptr %v_c_2
   %mv_0 = load i64, ptr %v_self_1
   %mv_2 = call i64 @taut_fn___m__FutexWaiterPtr__field_addr(i64 %mv_0, i64 8)
-  %mv_3 = load i64, ptr %v_c_0
+  %mv_3 = load i64, ptr %v_c_2
   %mv_4 = call i64 @taut_fn___m__SyncAddr__wr(i64 %mv_2, i64 %mv_3)
   ret i64 0
 }
 
 define i64 @taut_fn___m__FutexWaiterPtr__woken(i64 %arg_0) alwaysinline nounwind {
 entry:
-  %v_self_0 = alloca i64
-  store i64 %arg_0, ptr %v_self_0
-  %mv_0 = load i64, ptr %v_self_0
+  %v_self_1 = alloca i64
+  store i64 0, ptr %v_self_1
+  store i64 %arg_0, ptr %v_self_1
+  %mv_0 = load i64, ptr %v_self_1
   %mv_2 = call i64 @taut_fn___m__FutexWaiterPtr__field_addr(i64 %mv_0, i64 16)
   %mv_3 = call i64 @taut_fn___m__SyncAddr__rd(i64 %mv_2)
   ret i64 %mv_3
@@ -10802,22 +9692,25 @@ entry:
 
 define i64 @taut_fn___m__FutexWaiterPtr__set_woken(i64 %arg_0, i64 %arg_1) alwaysinline nounwind {
 entry:
-  %v_self_0 = alloca i64
-  %v_v_1 = alloca i64
-  store i64 %arg_0, ptr %v_self_0
-  store i64 %arg_1, ptr %v_v_1
-  %mv_0 = load i64, ptr %v_self_0
+  %v_self_1 = alloca i64
+  store i64 0, ptr %v_self_1
+  %v_v_2 = alloca i64
+  store i64 0, ptr %v_v_2
+  store i64 %arg_0, ptr %v_self_1
+  store i64 %arg_1, ptr %v_v_2
+  %mv_0 = load i64, ptr %v_self_1
   %mv_2 = call i64 @taut_fn___m__FutexWaiterPtr__field_addr(i64 %mv_0, i64 16)
-  %mv_3 = load i64, ptr %v_v_1
+  %mv_3 = load i64, ptr %v_v_2
   %mv_4 = call i64 @taut_fn___m__SyncAddr__wr(i64 %mv_2, i64 %mv_3)
   ret i64 0
 }
 
 define i64 @taut_fn___m__FutexWaiterPtr__prev(i64 %arg_0) alwaysinline nounwind {
 entry:
-  %v_self_0 = alloca i64
-  store i64 %arg_0, ptr %v_self_0
-  %mv_0 = load i64, ptr %v_self_0
+  %v_self_1 = alloca i64
+  store i64 0, ptr %v_self_1
+  store i64 %arg_0, ptr %v_self_1
+  %mv_0 = load i64, ptr %v_self_1
   %mv_2 = call i64 @taut_fn___m__FutexWaiterPtr__field_addr(i64 %mv_0, i64 24)
   %mv_3 = call i64 @taut_fn___m__SyncAddr__rd(i64 %mv_2)
   ret i64 %mv_3
@@ -10825,22 +9718,25 @@ entry:
 
 define i64 @taut_fn___m__FutexWaiterPtr__set_prev(i64 %arg_0, i64 %arg_1) alwaysinline nounwind {
 entry:
-  %v_p_0 = alloca i64
   %v_self_1 = alloca i64
+  store i64 0, ptr %v_self_1
+  %v_p_2 = alloca i64
+  store i64 0, ptr %v_p_2
   store i64 %arg_0, ptr %v_self_1
-  store i64 %arg_1, ptr %v_p_0
+  store i64 %arg_1, ptr %v_p_2
   %mv_0 = load i64, ptr %v_self_1
   %mv_2 = call i64 @taut_fn___m__FutexWaiterPtr__field_addr(i64 %mv_0, i64 24)
-  %mv_3 = load i64, ptr %v_p_0
+  %mv_3 = load i64, ptr %v_p_2
   %mv_4 = call i64 @taut_fn___m__SyncAddr__wr(i64 %mv_2, i64 %mv_3)
   ret i64 0
 }
 
 define i64 @taut_fn___m__FutexWaiterPtr__next(i64 %arg_0) alwaysinline nounwind {
 entry:
-  %v_self_0 = alloca i64
-  store i64 %arg_0, ptr %v_self_0
-  %mv_0 = load i64, ptr %v_self_0
+  %v_self_1 = alloca i64
+  store i64 0, ptr %v_self_1
+  store i64 %arg_0, ptr %v_self_1
+  %mv_0 = load i64, ptr %v_self_1
   %mv_2 = call i64 @taut_fn___m__FutexWaiterPtr__field_addr(i64 %mv_0, i64 32)
   %mv_3 = call i64 @taut_fn___m__SyncAddr__rd(i64 %mv_2)
   ret i64 %mv_3
@@ -10848,13 +9744,15 @@ entry:
 
 define i64 @taut_fn___m__FutexWaiterPtr__set_next(i64 %arg_0, i64 %arg_1) alwaysinline nounwind {
 entry:
-  %v_n_0 = alloca i64
   %v_self_1 = alloca i64
+  store i64 0, ptr %v_self_1
+  %v_n_2 = alloca i64
+  store i64 0, ptr %v_n_2
   store i64 %arg_0, ptr %v_self_1
-  store i64 %arg_1, ptr %v_n_0
+  store i64 %arg_1, ptr %v_n_2
   %mv_0 = load i64, ptr %v_self_1
   %mv_2 = call i64 @taut_fn___m__FutexWaiterPtr__field_addr(i64 %mv_0, i64 32)
-  %mv_3 = load i64, ptr %v_n_0
+  %mv_3 = load i64, ptr %v_n_2
   %mv_4 = call i64 @taut_fn___m__SyncAddr__wr(i64 %mv_2, i64 %mv_3)
   ret i64 0
 }

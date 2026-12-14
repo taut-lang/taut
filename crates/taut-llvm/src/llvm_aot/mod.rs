@@ -593,7 +593,7 @@ fn compute_fast_whole_build_key_with_sanitize(
     sanitize_mode: Option<&str>,
 ) -> String {
     let mut h = Sha256::new();
-    h.update(b"fastbin-v1\x00");
+    h.update(b"fastbin-v2-mir100\x00");
     h.update(runtime_c_templates_digest().as_bytes());
     h.update(b"\x00");
     h.update(taut_verify::program_full_hash(program).as_bytes());
@@ -681,25 +681,39 @@ fn compute_fast_whole_build_key_with_sanitize(
 }
 
 
+#[allow(dead_code)]
 mod analysis;
+#[allow(dead_code)]
 mod analysis_pod;
 mod c_abi;
 pub(crate) mod driver;
+#[allow(dead_code)]
 mod exprs;
+#[allow(dead_code)]
 mod exprs_calls;
+#[allow(dead_code)]
 mod exprs_fresh;
+#[allow(dead_code)]
 mod fn_gen;
+#[allow(dead_code)]
 mod fn_gen_flat;
+#[allow(dead_code)]
 mod fn_gen_infer;
+#[allow(dead_code)]
 mod fn_gen_simd;
 mod ir_module;
+mod mir_codegen;
+#[allow(dead_code)]
 mod mir_lower;
+#[allow(dead_code)]
 mod mir_lower_emit;
 mod rt_parallel;
+#[allow(dead_code)]
 mod stmts;
+#[allow(dead_code)]
 mod stmts_assign;
 
-pub use mir_lower::MirLlvmLoweringStats;
+pub use mir_codegen::MirLlvmLoweringStats;
 
 pub use driver::{
     compile_and_run_for_test, compile_cached_exec_path, compile_owned_with_options,
@@ -742,7 +756,7 @@ struct AsyncPreemptCtx {
     extra_switch_cases: Vec<(i64, String)>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct FlatPodFieldLayout {
     pub(super) offset: usize,
     pub(super) width: usize,
@@ -750,7 +764,7 @@ pub(super) struct FlatPodFieldLayout {
     pub(super) llvm_ty: &'static str,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct FlatPodLayout {
     pub(super) fields: Vec<FlatPodFieldLayout>,
     pub(super) elem_bytes: usize,

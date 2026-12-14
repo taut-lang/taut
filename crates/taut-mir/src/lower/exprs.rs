@@ -984,6 +984,7 @@ proved_nonzero_div: false,
                     }
 
                     let saved_arm_vars = self.var_map.clone();
+                    self.local_scopes.push(Vec::new());
                     if arm.patterns.len() == 1 {
                         if let Pattern::Ident(bname, _) = &arm.patterns[0] {
                             if bname != "_" {
@@ -996,16 +997,39 @@ proved_nonzero_div: false,
                         let gres = self.lower_expr(guard_expr, None);
                         if let Some(gv) = gres {
                             let body_bb = self.new_block(format!("match_body_{}", arm_idx));
+                            let arm_bound: Vec<String> = self
+                                .local_scopes
+                                .last()
+                                .cloned()
+                                .unwrap_or_default()
+                                .into_iter()
+                                .filter(|sl| self.slot_may_need_drop(sl))
+                                .collect();
+                            let else_tgt = if arm_bound.is_empty() {
+                                next_arm_bb.unwrap()
+                            } else {
+                                let gfail = self.new_block(format!("match_gfail_{}", arm_idx));
+                                gfail
+                            };
                             self.set_term(MirTerminator::Branch {
                                 cond: gv,
                                 then_bb: body_bb,
                                 then_args: Vec::new(),
-                                else_bb: next_arm_bb.unwrap(),
+                                else_bb: else_tgt,
                                 else_args: Vec::new(),
                             });
+                            if !arm_bound.is_empty() {
+                                self.switch_to(else_tgt);
+                                self.emit_drop_locals_slice(&arm_bound);
+                                self.set_term(MirTerminator::Jump {
+                                    target: next_arm_bb.unwrap(),
+                                    args: Vec::new(),
+                                });
+                            }
                             self.switch_to(body_bb);
                         } else {
                             // Guard unconditionally terminated (e.g. `return`/`break`/`continue`).
+                            let _ = self.local_scopes.pop();
                             self.var_map = saved_arm_vars;
                             if let Some(nxt) = next_arm_bb {
                                 self.switch_to(nxt);
@@ -1018,6 +1042,10 @@ proved_nonzero_div: false,
                     }
 
                     let av = self.lower_expr(&arm.body, None);
+                    let arm_locals = self.local_scopes.pop().unwrap_or_default();
+                    if !self.cur_terminated {
+                        self.emit_drop_locals_slice(&arm_locals);
+                    }
                     self.var_map = saved_arm_vars;
                     if !self.cur_terminated {
                         reaching_arms.push((self.cur_bb, av));
@@ -1182,7 +1210,11 @@ proved_nonzero_div: false,
                         }),
                     _ => None,
                 };
-                self.set_term(MirTerminator::Return(Some(converted_err.unwrap_or(v))));
+                let ret_err_val = converted_err.unwrap_or(v);
+                let defers = self.collect_defers_from_depth(0);
+                self.run_defer_blocks(defers);
+                self.emit_drop_locals_from_depth(0);
+                self.set_term(MirTerminator::Return(Some(ret_err_val)));
                 self.switch_to(ok_bb);
                 let ok_ast = self.val_ast_types.get(&v).cloned().and_then(|at| {
                     match self.resolve_alias_ast(&at) {

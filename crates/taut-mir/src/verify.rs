@@ -525,6 +525,7 @@ pub fn inst_def(inst: &MirInst) -> Option<(MirVal, MirType)> {
         | MirInst::StoreIndex { .. }
         | MirInst::MemStore { .. }
         | MirInst::RcMove { .. }
+        | MirInst::DropLocal { .. }
         | MirInst::Trap { .. } => None,
     }
 }
@@ -563,6 +564,7 @@ pub fn inst_uses(inst: &MirInst) -> Vec<MirVal> {
         | MirInst::LoadLocal { .. }
         | MirInst::AddrOfLocal { .. }
         | MirInst::RcMove { .. }
+        | MirInst::DropLocal { .. }
         | MirInst::Trap { .. }
         | MirInst::Unsupported { .. } => Vec::new(),
     }

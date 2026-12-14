@@ -160,6 +160,7 @@ fn visit_inst_uses_perceus(inst: &MirInst, mut f: impl FnMut(MirVal)) {
         | MirInst::LoadLocal { .. }
         | MirInst::AddrOfLocal { .. }
         | MirInst::RcMove { .. }
+        | MirInst::DropLocal { .. }
         | MirInst::Trap { .. }
         | MirInst::Unsupported { .. } => {}
     }

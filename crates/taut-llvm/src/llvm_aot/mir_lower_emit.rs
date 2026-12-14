@@ -108,7 +108,9 @@ impl<'a> MirLlvmLowerer<'a> {
             }
             // Ensure `ebb` contains ONLY pure comparison boilerplate (no side effects or defs used outside).
             let pure_dispatch = ebb.insts.iter().all(|inst| match inst {
-                MirInst::ConstInt { .. } | MirInst::RcMove { .. } => true,
+                MirInst::ConstInt { .. }
+                | MirInst::RcMove { .. }
+                | MirInst::DropLocal { .. } => true,
                 MirInst::LoadLocal { name, .. } => {
                     scrut_local.as_deref() == Some(name.as_str())
                 }
@@ -152,7 +154,8 @@ impl<'a> MirLlvmLowerer<'a> {
                 | MirInst::ConstFloat { .. }
                 | MirInst::ConstBool { .. }
                 | MirInst::ConstUnit { .. }
-                | MirInst::RcMove { .. } => {}
+                | MirInst::RcMove { .. }
+                | MirInst::DropLocal { .. } => {}
                 MirInst::ConstText { dst, .. } | MirInst::ConstCStr { dst, .. } => {
                     let gname = self
                         .const_text_globals

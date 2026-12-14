@@ -669,7 +669,7 @@ pub(super) fn eval_mir_block(
                     method
                 ));
             }
-            MirInst::RcMove { .. } => {}
+            MirInst::RcMove { .. } | MirInst::DropLocal { .. } => {}
             other => return Err(format!("MIR inst outside scalar TV subset: {:?}", other)),
         }
     }

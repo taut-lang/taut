@@ -1019,7 +1019,7 @@ pub(crate) fn is_kir_tailcall_chain(
 ) -> bool {
     if bb.insts[call_idx + 1..]
         .iter()
-        .any(|inst| !matches!(inst, MirInst::RcMove { .. }))
+        .any(|inst| !matches!(inst, MirInst::RcMove { .. } | MirInst::DropLocal { .. }))
     {
         return false;
     }
@@ -1041,7 +1041,7 @@ pub(crate) fn is_kir_tailcall_chain(
                 if next_bb
                     .insts
                     .iter()
-                    .any(|inst| !matches!(inst, MirInst::RcMove { .. }))
+                    .any(|inst| !matches!(inst, MirInst::RcMove { .. } | MirInst::DropLocal { .. }))
                 {
                     return false;
                 }
@@ -1598,7 +1598,7 @@ pub(crate) fn detect_switch_plans(
                 MirInst::BinOp { dst, op, lhs, rhs, .. } if dst == cond && op == "Eq" => {
                     eq_pair = Some((*lhs, *rhs));
                 }
-                MirInst::RcMove { .. } => {}
+                MirInst::RcMove { .. } | MirInst::DropLocal { .. } => {}
                 _ if !allow_other_insts => return None,
                 _ => {}
             }

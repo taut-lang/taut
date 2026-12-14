@@ -539,7 +539,7 @@ fn is_tail_call_return_mode(
     let bb = f.blocks.get(bb_idx)?;
     if bb.insts[inst_idx + 1..]
         .iter()
-        .any(|inst| !matches!(inst, MirInst::RcMove { .. }))
+        .any(|inst| !matches!(inst, MirInst::RcMove { .. } | MirInst::DropLocal { .. }))
     {
         return None;
     }
@@ -562,7 +562,7 @@ fn is_tail_call_return_mode(
                 if next_bb
                     .insts
                     .iter()
-                    .any(|inst| !matches!(inst, MirInst::RcMove { .. }))
+                    .any(|inst| !matches!(inst, MirInst::RcMove { .. } | MirInst::DropLocal { .. }))
                 {
                     return None;
                 }
@@ -1291,7 +1291,7 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                     }
                     vals.insert(*dst, ret_val);
                 }
-                MirInst::RcMove { .. } => {}
+                MirInst::RcMove { .. } | MirInst::DropLocal { .. } => {}
                 MirInst::Trap { reason } => {
                     return Err(format!("MIR trap in `{}`: {}", f.name, reason));
                 }

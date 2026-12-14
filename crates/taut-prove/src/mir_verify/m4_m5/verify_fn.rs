@@ -1716,7 +1716,7 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                         val_syms.insert(*dst, ret_sym);
                     }
                 }
-                MirInst::RcMove { .. } => {}
+                MirInst::RcMove { .. } | MirInst::DropLocal { .. } => {}
                 MirInst::Trap { reason }
                     if reason == "non-exhaustive match fallthrough" =>
                 {

@@ -153,6 +153,7 @@ struct AsyncCfgBuilder<'a> {
     cur_bb: usize,
     cur_terminated: bool,
     loop_stack: Vec<(Option<String>, usize, usize)>, // (label, continue_bb, break_bb)
+    lift_sync_while_loops: bool,
 }
 
 impl<'a> AsyncCfgBuilder<'a> {
@@ -432,7 +433,10 @@ impl<'a> AsyncCfgBuilder<'a> {
                 body,
                 span,
             } => {
-                if !expr_contains_await(cond) && !block_contains_await(body) {
+                if !self.lift_sync_while_loops
+                    && !expr_contains_await(cond)
+                    && !block_contains_await(body)
+                {
                     // Synchronous loop — still check if it contains `return` so we lift it to CFG if needed!
                     if !block_contains_return(body) {
                         self.push_stmt(Stmt::While {
@@ -1497,6 +1501,47 @@ pub fn build_async_cfg(
     enum_tags: &BTreeMap<String, i64>,
     fn_ret_tys: &BTreeMap<String, Option<TypeExpr>>,
 ) -> AsyncCfg {
+    build_async_cfg_inner(
+        f,
+        alias_bases,
+        record_names,
+        enum_names,
+        enum_tags,
+        fn_ret_tys,
+        false,
+    )
+}
+
+/// Builds an `AsyncCfg` lifting ALL `while` loops (including await-free CPU-hog loops) into
+/// `PreemptBackEdge` states so MIR-only backends emit stackless M:N cooperative preemption hooks.
+pub fn build_async_cfg_preempt_all_loops(
+    f: &FnDecl,
+    alias_bases: &BTreeMap<String, TypeExpr>,
+    record_names: &BTreeSet<String>,
+    enum_names: &BTreeSet<String>,
+    enum_tags: &BTreeMap<String, i64>,
+    fn_ret_tys: &BTreeMap<String, Option<TypeExpr>>,
+) -> AsyncCfg {
+    build_async_cfg_inner(
+        f,
+        alias_bases,
+        record_names,
+        enum_names,
+        enum_tags,
+        fn_ret_tys,
+        true,
+    )
+}
+
+fn build_async_cfg_inner(
+    f: &FnDecl,
+    alias_bases: &BTreeMap<String, TypeExpr>,
+    record_names: &BTreeSet<String>,
+    enum_names: &BTreeSet<String>,
+    enum_tags: &BTreeMap<String, i64>,
+    fn_ret_tys: &BTreeMap<String, Option<TypeExpr>>,
+    lift_sync_while_loops: bool,
+) -> AsyncCfg {
     let mut builder = AsyncCfgBuilder {
         alias_bases,
         enum_tags,
@@ -1509,6 +1554,7 @@ pub fn build_async_cfg(
         cur_bb: 0,
         cur_terminated: false,
         loop_stack: Vec::new(),
+        lift_sync_while_loops,
     };
     let entry_bb = builder.new_block();
     builder.switch_to(entry_bb);

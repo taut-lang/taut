@@ -214,7 +214,7 @@ pub(crate) fn compute_stack_arrays(
                         if matches!(callee.as_str(), "len" | "is_empty" | "ptr_of" | "mut_ptr_of")
                             && args.len() == 1 => {}
                     MirInst::AddrOfLocal { .. } => {}
-                    MirInst::RcMove { .. } => {}
+                    MirInst::RcMove { .. } | MirInst::DropLocal { .. } => {}
                     _ => {
                         visit_inst_uses(inst, &mut |v| {
                             if let Some(ln) = tracked_vals.get(&v) {
