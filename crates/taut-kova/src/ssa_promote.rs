@@ -587,7 +587,7 @@ pub(crate) fn emit_select_diamond(
                     }
                     other => return Err(format!("Kova backend: unsupported diamond unary op `{}`", other)),
                 },
-                MirInst::BinOp { dst, op, lhs, rhs, ty, proved_no_overflow } => {
+                MirInst::BinOp { dst, op, lhs, rhs, ty, proved_no_overflow, .. } => {
                     let lt = em_tys.get(lhs).copied().unwrap_or(KirScalar::I64);
                     let rt = em_tys.get(rhs).copied().unwrap_or(KirScalar::I64);
                     let is_fp = lt == KirScalar::F64 || rt == KirScalar::F64;

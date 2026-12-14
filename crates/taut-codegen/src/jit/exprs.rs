@@ -834,6 +834,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
                 }
                 let is_unsigned = eff_sk.is_some_and(|k| k.is_unsigned());
                 let is_proved_no_ov = self.is_op_proved_no_overflow(expr.id);
+                let is_proved_nonzero_div = self.is_op_proved_nonzero_div(expr.id);
                 let is_cmp = matches!(
                     op,
                     BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
@@ -842,12 +843,24 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     BinOp::Add | BinOp::Sub | BinOp::Mul => {
                         self.emit_checked_int_arith(l, r, *op, eff_sk, is_proved_no_ov, expr.span.line)
                     }
-                    BinOp::Div => {
-                        self.emit_checked_int_div_rem(l, r, false, eff_sk, is_proved_no_ov, expr.span.line)
-                    }
-                    BinOp::Mod => {
-                        self.emit_checked_int_div_rem(l, r, true, eff_sk, is_proved_no_ov, expr.span.line)
-                    }
+                    BinOp::Div => self.emit_checked_int_div_rem(
+                        l,
+                        r,
+                        false,
+                        eff_sk,
+                        is_proved_no_ov,
+                        is_proved_nonzero_div,
+                        expr.span.line,
+                    ),
+                    BinOp::Mod => self.emit_checked_int_div_rem(
+                        l,
+                        r,
+                        true,
+                        eff_sk,
+                        is_proved_no_ov,
+                        is_proved_nonzero_div,
+                        expr.span.line,
+                    ),
                     BinOp::BitAnd => self.builder.ins().band(l, r),
                     BinOp::BitOr => self.builder.ins().bor(l, r),
                     BinOp::BitXor => self.builder.ins().bxor(l, r),

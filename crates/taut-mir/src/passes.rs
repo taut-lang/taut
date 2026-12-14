@@ -408,8 +408,21 @@ pub fn format_mir(mir: &MirProgram) -> String {
                     MirInst::UnaryOp { dst, op, operand, .. } => {
                         out.push_str(&format!("    %{} = unary.{} %{}\n", dst.0, op, operand.0));
                     }
-                    MirInst::BinOp { dst, op, lhs, rhs, proved_no_overflow, .. } => {
-                        let fl = if *proved_no_overflow { " nsw" } else { "" };
+                    MirInst::BinOp {
+                        dst,
+                        op,
+                        lhs,
+                        rhs,
+                        proved_no_overflow,
+                        proved_nonzero_div,
+                        ..
+                    } => {
+                        let fl = match (*proved_no_overflow, *proved_nonzero_div) {
+                            (true, true) => " nsw nz",
+                            (true, false) => " nsw",
+                            (false, true) => " nz",
+                            (false, false) => "",
+                        };
                         out.push_str(&format!("    %{} = binop.{}{} %{}, %{}\n", dst.0, op, fl, lhs.0, rhs.0));
                     }
                     MirInst::LoadIndex { dst, target, index, proved_in_bounds } => {
@@ -667,6 +680,7 @@ pub fn let_early_ret() Int {
             text_cmp_vals: BTreeSet::new(),
             local_types: BTreeMap::new(),
             local_type_names: BTreeMap::new(),
+            val_type_names: BTreeMap::new(),
             local_stack_arrays: BTreeMap::new(),
             val_stack_arrays: BTreeMap::new(),
             last_use_move_nodes: BTreeSet::new(),
@@ -755,6 +769,7 @@ pub fn let_early_ret() Int {
             text_cmp_vals: BTreeSet::new(),
             local_types: BTreeMap::new(),
             local_type_names: BTreeMap::new(),
+            val_type_names: BTreeMap::new(),
             local_stack_arrays: BTreeMap::new(),
             val_stack_arrays: BTreeMap::new(),
             last_use_move_nodes: BTreeSet::new(),

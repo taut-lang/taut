@@ -856,3 +856,339 @@ pub fn run_distinct_raw() Int {
         assert_eq!(taut_rt::perceus::snapshot_stats().live_objects, 0);
     }
 }
+
+#[test]
+fn proved_nonzero_divs_decoupled_ir_and_runtime_trap_parity() {
+    let src = r#"
+pub fn safe_div(x Int, d Int) Int
+    requires d > 0
+{
+    x / d
+}
+
+pub fn safe_udiv(x UInt64, d UInt64) UInt64
+    requires d > (0 as UInt64)
+{
+    x / d
+}
+
+pub fn nz_div_maybe_neg1(x Int, d Int) Int
+    requires d != 0
+{
+    x / d
+}
+
+pub fn run_safe() Int {
+    let a = safe_div(42, 6)
+    let b = safe_udiv(84 as UInt64, 6 as UInt64) as Int
+    let c = nz_div_maybe_neg1(-20, -4)
+    a + b + c
+}
+
+pub fn main() Int {
+    run_safe()
+}
+"#;
+    let prog = parse(src).expect("parse div soundness fixture");
+    let rep = check_program(&prog);
+    assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+    let hir = rep.verified_hir().expect("verified_hir");
+
+    // 1. Check LLVM IR on BOTH MIR lowering (`use_mir_llvm_lowering = true`) and AST lowering (`false`):
+    //    - `safe_div` (d > 0 -> non-zero AND cannot be -1): 0 div-by-zero checks AND 0 MIN/-1 checks!
+    //    - `safe_udiv` (d > 0u64): 0 div-by-zero checks!
+    //    - `nz_div_maybe_neg1` (d != 0, may be -1): 0 div-by-zero checks, MUST retain MIN/-1 check!
+    //    - Fail-closed negative check: clearing `proved_nonzero_divs` (or seeding ONLY `NodeId::DUMMY`)
+    //      while KEEPING `proved_no_overflow` MUST emit `== 0` + `@llvm.trap()` on BOTH signed & unsigned!
+    for use_mir in [true, false] {
+        let mut opts = BuildOptions::default();
+        opts.apply_verified_mir(&rep.mir);
+        opts.checked_overflow = true;
+        opts.use_mir_llvm_lowering = use_mir;
+        let ir = emit_llvm_ir_with_build_options(&prog, &opts).expect("emit LLVM IR");
+
+        let has_trap = |body: &str| {
+            body.contains("@taut_rt_overflow_trap(") || body.contains("@llvm.trap()")
+        };
+
+        let safe_ir = extract_llvm_fn_body(&ir, "safe_div");
+        assert!(
+            !safe_ir.contains("icmp eq i64 ") && !has_trap(safe_ir),
+            "safe_div (use_mir={}) should elide both div0 and MIN/-1 guards:\n{}",
+            use_mir,
+            safe_ir
+        );
+
+        let safe_u_ir = extract_llvm_fn_body(&ir, "safe_udiv");
+        assert!(
+            !safe_u_ir.contains("icmp eq i64 ") && !has_trap(safe_u_ir),
+            "safe_udiv (use_mir={}) should elide div0 guard:\n{}",
+            use_mir,
+            safe_u_ir
+        );
+
+        let nz_ir = extract_llvm_fn_body(&ir, "nz_div_maybe_neg1");
+        assert!(
+            !nz_ir.contains(", 0\n"),
+            "nz_div_maybe_neg1 (use_mir={}) must elide divisor == 0 check:\n{}",
+            use_mir,
+            nz_ir
+        );
+        assert!(
+            nz_ir.contains("-9223372036854775808") && nz_ir.contains(", -1") && has_trap(nz_ir),
+            "nz_div_maybe_neg1 (use_mir={}) MUST retain signed MIN / -1 overflow guard:\n{}",
+            use_mir,
+            nz_ir
+        );
+
+        // Negative decoupling + NodeId::DUMMY fail-closed check:
+        let mut unproved_opts = opts.clone();
+        unproved_opts.proved_nonzero_divs = taut_syntax::ProofSet::new();
+        unproved_opts.proved_nonzero_divs.insert_poly(NodeId::DUMMY);
+        // Keep `proved_no_overflow` intact to prove it NEVER suppresses the divisor == 0 check!
+        let unproved_ir_full =
+            emit_llvm_ir_with_build_options(&prog, &unproved_opts).expect("emit unproved LLVM IR");
+
+        let unproved_s = extract_llvm_fn_body(&unproved_ir_full, "safe_div");
+        assert!(
+            unproved_s.contains(", 0") && has_trap(unproved_s),
+            "safe_div without proved_nonzero_divs (use_mir={}) MUST fail closed with divisor == 0 trap even when proved_no_overflow is set:\n{}",
+            use_mir,
+            unproved_s
+        );
+
+        let unproved_u = extract_llvm_fn_body(&unproved_ir_full, "safe_udiv");
+        assert!(
+            unproved_u.contains(", 0") && has_trap(unproved_u),
+            "safe_udiv without proved_nonzero_divs (use_mir={}) MUST fail closed with divisor == 0 trap even when proved_no_overflow is set:\n{}",
+            use_mir,
+            unproved_u
+        );
+    }
+
+    // 2. MIR + Cranelift JIT runtime parity for safe calls (`42/6 + 84/6 + (-20)/(-4) = 7 + 14 + 5 = 26`).
+    let prepared = prepare_program_for_codegen_with_hir(
+        &prog,
+        Some(&rep.mir.infallible_casts),
+        Some(hir),
+        |_| Ok(()),
+    )
+    .expect("lower");
+    let mir_prog = lower_program_to_ssa_mir(&prepared.program, &rep.mir.to_mir_hints());
+    assert_eq!(
+        format!("{:?}", eval_mir_fn(&mir_prog, "run_safe", &[]).expect("MIR")),
+        "Int(26)"
+    );
+    // Negative soundness: MIR interpreter MUST reject i64::MIN / -1 on `nz_div_maybe_neg1`!
+    assert!(
+        eval_mir_fn(
+            &mir_prog,
+            "nz_div_maybe_neg1",
+            &[taut_mir::MirValue::Int(i64::MIN), taut_mir::MirValue::Int(-1)],
+        )
+        .is_err(),
+        "MIR MUST trap/err on nz_div_maybe_neg1(i64::MIN, -1)!"
+    );
+
+    {
+        let _perceus_guard = PERCEUS_JIT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        taut_rt::perceus::reset_stats();
+        let jit = JitProgram::compile_with_proofs(
+            &prog,
+            Some(&rep.mir.infallible_casts),
+            Some(hir),
+            Some(&rep.mir.proved_no_overflow),
+            Some(&rep.mir.proved_nonzero_divs),
+            true,
+        )
+        .expect("JIT compile_with_proofs");
+        assert_eq!(jit.call_0("run_safe").expect("JIT run_safe"), 26);
+        assert_eq!(taut_rt::perceus::snapshot_stats().live_objects, 0);
+    }
+
+    // 3. LLVM AOT binary test: verify `nz_div_maybe_neg1(i64::MIN, -1)` traps (non-zero exit)!
+    let trap_src = r#"
+pub fn nz_div_maybe_neg1(x Int, d Int) Int
+    requires d != 0
+{
+    x / d
+}
+
+pub fn main() Int {
+    let min_val = -9223372036854775807 - 1
+    nz_div_maybe_neg1(min_val, -1)
+}
+"#;
+    let trap_prog = parse(trap_src).expect("parse trap_src");
+    let trap_rep = check_program(&trap_prog);
+    assert!(trap_rep.ok, "trap_src verify failed: {:?}", trap_rep.diagnostics);
+    let out_bin = std::env::temp_dir().join(format!(
+        "taut_nz_div_min_m1_trap_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&out_bin);
+    let mut aot_opts = BuildOptions::default();
+    aot_opts.apply_verified_mir(&trap_rep.mir);
+    aot_opts.checked_overflow = true;
+    compile_with_options(&trap_prog, &out_bin, &aot_opts).expect("compile trap binary");
+    let status = std::process::Command::new(&out_bin)
+        .status()
+        .expect("run trap binary");
+    let _ = std::fs::remove_file(&out_bin);
+    assert!(
+        !status.success(),
+        "LLVM AOT MUST trap on nz_div_maybe_neg1(i64::MIN, -1), got exit {:?}",
+        status
+    );
+}
+
+#[test]
+fn hir_single_source_overloads_methods_and_ops_populate_and_reanchor() {
+    let src = r#"
+@distinct @derive(Eq, Ord)
+pub type Offset = Int
+
+impl Offset {
+    pub pure fn add(self, d Int) Offset { Offset.from(self.raw() + d) }
+}
+
+pub record Vec2 {
+    pub x Int
+    pub y Int
+}
+
+impl Vec2 {
+    pub pure fn add(self, other Vec2) Vec2 {
+        Vec2 { x = self.x + other.x, y = self.y + other.y }
+    }
+    pub pure fn neg(self) Vec2 {
+        Vec2 { x = -self.x, y = -self.y }
+    }
+    pub pure fn scale(self, k Int) Vec2 {
+        Vec2 { x = self.x * k, y = self.y * k }
+    }
+    pub pure fn scale(self, kx Int, ky Int) Vec2 {
+        Vec2 { x = self.x * kx, y = self.y * ky }
+    }
+}
+
+pub pure fn pick(a Int) Int { a + 10 }
+pub pure fn pick(a Int, b Int) Int { a + b }
+
+pub fn run_hir_dispatch() Int {
+    let off = Offset.from(1).add(4)
+    let p = Vec2 { x = 2, y = 3 }
+    let q = Vec2 { x = 4, y = 5 }
+    let s = p + q
+    let n = -s
+    let a = s.scale(2)
+    let b = s.scale(3, 4)
+    let o1 = pick(5)
+    let o2 = pick(6, 7)
+    off.raw() + a.x + a.y + b.x + b.y + n.x + n.y + o1 + o2
+}
+"#;
+    let prog = parse(src).expect("parse HIR dispatch test");
+    let rep = check_program(&prog);
+    assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+    let hir = rep.verified_hir().expect("verified_hir");
+
+    // 1. Overloaded top-level calls populate canonical `resolved_sym` in `hir.generic_calls`.
+    let pick_syms: Vec<&str> = hir
+        .generic_calls
+        .values()
+        .filter(|gc| gc.callee_name == "pick")
+        .filter_map(|gc| gc.resolved_sym.as_deref())
+        .collect();
+    assert_eq!(
+        pick_syms.len(),
+        2,
+        "expected both overloaded `pick` calls to carry resolved_sym in HIR, got: {:?}",
+        hir.generic_calls
+    );
+    assert_ne!(
+        pick_syms[0], pick_syms[1],
+        "distinct `pick` overloads must have distinct canonical resolved_sym: {:?}",
+        pick_syms
+    );
+
+    // 2. Overloaded inherent methods populate canonical `resolved_sym` in `hir.method_calls`.
+    let scale_syms: Vec<&str> = hir
+        .method_calls
+        .values()
+        .filter(|mc| mc.method_name == "scale")
+        .filter_map(|mc| mc.resolved_sym.as_deref())
+        .collect();
+    assert_eq!(
+        scale_syms.len(),
+        2,
+        "expected both overloaded `scale` methods to carry resolved_sym in HIR, got: {:?}",
+        hir.method_calls
+    );
+    assert_ne!(scale_syms[0], scale_syms[1]);
+
+    // 3. Binary `+` and unary `-` operator dispatches populate `hir.op_calls` with `resolved_sym`.
+    assert!(
+        hir.op_calls
+            .values()
+            .any(|mc| mc.method_name == "add" && mc.resolved_sym.is_some()),
+        "expected `p + q` recorded in hir.op_calls, got: {:?}",
+        hir.op_calls
+    );
+    assert!(
+        hir.op_calls
+            .values()
+            .any(|mc| mc.method_name == "neg" && mc.resolved_sym.is_some()),
+        "expected `-s` recorded in hir.op_calls, got: {:?}",
+        hir.op_calls
+    );
+
+    // 4. Disk cache re-anchoring preserves `op_calls` and `resolved_sym` cleanly across shifted NodeIds.
+    let cache_dir = std::env::temp_dir().join(format!(
+        "taut_hir_op_calls_cache_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let (rep1, _) = check_program_cached_on_disk(&prog, &cache_dir);
+    assert!(rep1.ok);
+    let shifted = format!("// shifted header\n\npub fn pad_fn() Int {{ 1 }}\n{}", src);
+    let prog2 = parse(&shifted).expect("parse shifted");
+    let (rep2, _) = check_program_cached_on_disk(&prog2, &cache_dir);
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    assert!(rep2.ok, "shifted verify failed: {:?}", rep2.diagnostics);
+    let hir2 = rep2.verified_hir().expect("shifted verified_hir");
+    assert_eq!(
+        hir2.op_calls.len(),
+        hir.op_calls.len(),
+        "cached re-anchored HIR must preserve all op_calls"
+    );
+    assert!(
+        hir2.op_calls.values().all(|mc| mc.resolved_sym.is_some()),
+        "cached re-anchored HIR must preserve resolved_sym on op_calls"
+    );
+
+    // 5. MIR + Cranelift JIT parity (including DEF-96 `@distinct Offset.add` non-hijack!).
+    // Expected: off=5, s=(6,8), n=(-6,-8), a=(12,16), b=(18,32), o1=15, o2=13
+    // 5 + 12 + 16 + 18 + 32 + (-6) + (-8) + 15 + 13 = 97
+    let prepared = prepare_program_for_codegen_with_hir(
+        &prog,
+        Some(&rep.mir.infallible_casts),
+        Some(hir),
+        |_| Ok(()),
+    )
+    .expect("lower");
+    let mir_prog = lower_program_to_ssa_mir(&prepared.program, &rep.mir.to_mir_hints());
+    assert_eq!(
+        format!("{:?}", eval_mir_fn(&mir_prog, "run_hir_dispatch", &[]).expect("MIR")),
+        "Int(97)"
+    );
+
+    {
+        let _perceus_guard = PERCEUS_JIT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        taut_rt::perceus::reset_stats();
+        let jit = JitProgram::compile_with_hir(&prog, Some(&rep.mir.infallible_casts), Some(hir))
+            .expect("JIT");
+        assert_eq!(jit.call_0("run_hir_dispatch").expect("JIT exec"), 97);
+        assert_eq!(taut_rt::perceus::snapshot_stats().live_objects, 0);
+    }
+}

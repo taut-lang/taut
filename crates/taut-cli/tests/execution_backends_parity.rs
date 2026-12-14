@@ -588,3 +588,179 @@ pub fn main() Int {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn proved_nonzero_div_four_backend_ir_elision_and_i64_min_div_neg1_trap_parity() {
+    let dir = fresh_tmp_dir("proved_nz_div");
+    let cache = dir.join("cache");
+
+    // 1. Happy path across mir/jit/aot (and kova when installed): safe signed & unsigned division + nz non-MIN division.
+    let ok_src = dir.join("ok_div.taut");
+    fs::write(
+        &ok_src,
+        r#"
+pub fn safe_div(x Int, d Int) Int
+    requires d > 0
+{
+    x / d
+}
+
+pub fn safe_udiv(x UInt64, d UInt64) UInt64
+    requires d > (0 as UInt64)
+{
+    x / d
+}
+
+pub fn nz_div_maybe_neg1(x Int, d Int) Int
+    requires d != 0
+{
+    x / d
+}
+
+pub fn main() Int {
+    let a = safe_div(42, 6)
+    let b = safe_udiv(60 as UInt64, 5 as UInt64) as Int
+    let c = nz_div_maybe_neg1(-10, -5)
+    let ans = a + b + c
+    print(ans)
+    ans
+}
+"#,
+    )
+    .unwrap();
+
+    for backend in ["mir", "jit", "aot"] {
+        let out = Command::new(taut_bin())
+            .env("TAUT_CACHE_DIR", &cache)
+            .args(["run", "--backend", backend, ok_src.to_str().unwrap()])
+            .output()
+            .expect("spawn taut run ok_div");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if backend == "jit" && stderr.contains("requires the Cranelift `jit` feature") {
+            continue;
+        }
+        assert!(
+            out.status.success() && stdout.contains("main() => 21"),
+            "ok_div --backend={} failed:\nstdout:\n{}\nstderr:\n{}",
+            backend,
+            stdout,
+            stderr
+        );
+    }
+
+    // 2. Negative soundness: `nz_div_maybe_neg1(i64::MIN, -1)` has `proved_nonzero_div == true`
+    //    and `proved_no_overflow == false` -> MUST trap/fail across ALL 4 backends (mir, jit, aot, kova)!
+    let trap_src = dir.join("trap_min_m1.taut");
+    fs::write(
+        &trap_src,
+        r#"
+pub fn nz_div_maybe_neg1(x Int, d Int) Int
+    requires d != 0
+{
+    x / d
+}
+
+pub fn main() Int {
+    let min_val = -9223372036854775807 - 1
+    nz_div_maybe_neg1(min_val, -1)
+}
+"#,
+    )
+    .unwrap();
+
+    for backend in ["mir", "jit", "aot"] {
+        let out = Command::new(taut_bin())
+            .env("TAUT_CACHE_DIR", &cache)
+            .args(["run", "--backend", backend, trap_src.to_str().unwrap()])
+            .output()
+            .expect("spawn taut run trap_min_m1");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if backend == "jit" && stderr.contains("requires the Cranelift `jit` feature") {
+            continue;
+        }
+        assert!(
+            !out.status.success(),
+            "trap_min_m1 --backend={} MUST trap on i64::MIN / -1, but succeeded:\nstdout:\n{}\nstderr:\n{}",
+            backend,
+            String::from_utf8_lossy(&out.stdout),
+            stderr
+        );
+    }
+
+    // 3. When Kova CLI is available on the machine, also verify `--backend kova` build & run
+    //    for both happy path (`21`) and `i64::MIN / -1` trap, plus KIR zero-div-guard elision!
+    let kova_bin = dir.join("ok_div_kova");
+    let kova_kir = dir.join("ok_div.kir");
+    let kova_build = Command::new(taut_bin())
+        .env("TAUT_CACHE_DIR", &cache)
+        .args([
+            "build",
+            "--backend",
+            "kova",
+            "--emit-kir",
+            kova_kir.to_str().unwrap(),
+            ok_src.to_str().unwrap(),
+            "-o",
+            kova_bin.to_str().unwrap(),
+        ])
+        .output()
+        .expect("spawn taut build --backend kova");
+    if kova_build.status.success() {
+        let kir = fs::read_to_string(&kova_kir).unwrap_or_default();
+        assert!(
+            !kir.is_empty(),
+            "expected non-empty emitted KIR for ok_div"
+        );
+        // Extract `safe_div` and `safe_udiv` from emitted KIR: neither should emit a `trap 1`!
+        for fn_sym in ["@taut_fn_safe_div(", "@taut_fn_safe_udiv("] {
+            if let Some(s) = kir.find(fn_sym) {
+                let body = &kir[s..];
+                let end = body.find("\n}\n").unwrap_or(body.len());
+                let slice = &body[..end];
+                assert!(
+                    !slice.contains("trap 1"),
+                    "Kova KIR `{}` should elide all div traps:\n{}",
+                    fn_sym,
+                    slice
+                );
+            }
+        }
+        let run_ok = Command::new(&kova_bin).output().expect("run ok_div_kova");
+        assert!(
+            run_ok.status.success(),
+            "ok_div_kova failed: status={:?}, stdout={}",
+            run_ok.status,
+            String::from_utf8_lossy(&run_ok.stdout)
+        );
+
+        let kova_trap_bin = dir.join("trap_min_m1_kova");
+        let trap_build = Command::new(taut_bin())
+            .env("TAUT_CACHE_DIR", &cache)
+            .args([
+                "build",
+                "--backend",
+                "kova",
+                trap_src.to_str().unwrap(),
+                "-o",
+                kova_trap_bin.to_str().unwrap(),
+            ])
+            .output()
+            .expect("spawn taut build trap_min_m1 --backend kova");
+        assert!(
+            trap_build.status.success(),
+            "trap_min_m1 kova build failed:\n{}",
+            String::from_utf8_lossy(&trap_build.stderr)
+        );
+        let run_trap = Command::new(&kova_trap_bin)
+            .status()
+            .expect("run trap_min_m1_kova");
+        assert!(
+            !run_trap.success(),
+            "Kova binary MUST trap on nz_div_maybe_neg1(i64::MIN, -1), got {:?}",
+            run_trap
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -1415,7 +1415,7 @@ impl<'a> MirWasmLowerer<'a> {
                     (other, _) => return Err(format!("unsupported MIR Wasm unary `{}`", other)),
                 }
             }
-            MirInst::BinOp { dst, op, lhs, rhs, ty, proved_no_overflow } => {
+            MirInst::BinOp { dst, op, lhs, rhs, ty, proved_no_overflow, .. } => {
                 let lt = self.eff_val_ty(*lhs, *ty);
                 let rt = self.eff_val_ty(*rhs, *ty);
                 if self.mfn.text_cmp_vals.contains(dst)

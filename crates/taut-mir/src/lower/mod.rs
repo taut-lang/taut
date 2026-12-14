@@ -262,6 +262,11 @@ impl<'a> FnLowerer<'a> {
             .hints
             .proved_no_overflow
             .contains_for(stmt_id, Some(&self.fn_name));
+        let nonzero_div = matches!(op, AssignOp::DivSet)
+            && self
+                .hints
+                .proved_nonzero_divs
+                .contains_for(stmt_id, Some(&self.fn_name));
         self.emit(MirInst::BinOp {
             dst: d,
             op: bop.to_string(),
@@ -269,6 +274,7 @@ impl<'a> FnLowerer<'a> {
             rhs,
             ty,
             proved_no_overflow: nsw,
+            proved_nonzero_div: nonzero_div,
         });
         d
     }
@@ -1890,6 +1896,7 @@ impl<'a> FnLowerer<'a> {
                         rhs: cur_end,
                         ty: MirType::Bool,
                         proved_no_overflow: true,
+                        proved_nonzero_div: false,
                     });
                     self.set_term(MirTerminator::Branch {
                         cond,
@@ -2040,6 +2047,7 @@ impl<'a> FnLowerer<'a> {
                         ty: range_idx_ty,
                         // Sound when step==1: loop body only executes after `prev_i < cur_end`, so `prev_i < i64::MAX`.
                         proved_no_overflow: no_ovf,
+                        proved_nonzero_div: false,
                     });
                     self.emit(MirInst::StoreLocal { name: idx_slot, val: next_i });
                     self.set_term(MirTerminator::Jump { target: hdr, args: Vec::new() });

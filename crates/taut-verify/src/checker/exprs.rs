@@ -459,6 +459,58 @@ impl CheckerCtx {
         }
     }
 
+    fn lookup_method_lowered_sym(
+        &self,
+        receiver_ty: &TypeExpr,
+        method_name: &str,
+        def_span: Span,
+    ) -> Option<String> {
+        let base = self.resolve_base_type(receiver_ty);
+        if matches!(base, TypeExpr::Dyn { .. }) {
+            return None;
+        }
+        let mut heads: Vec<String> = Vec::new();
+        if let TypeExpr::Named { name, .. } = receiver_ty {
+            if self.cur_type_params.contains(name) {
+                return None;
+            }
+            heads.push(name.clone());
+        }
+        if let TypeExpr::Named { name, .. } = &base {
+            if self.cur_type_params.contains(name) {
+                return None;
+            }
+            if !heads.contains(name) {
+                heads.push(name.clone());
+            }
+        }
+        let repr = self.resolve_repr_type(receiver_ty);
+        if let TypeExpr::Named { name, .. } = &repr {
+            if !self.cur_type_params.contains(name) && !heads.contains(name) {
+                heads.push(name.clone());
+            }
+        }
+        for head in heads {
+            // Inside a generic template, leave overloaded inherent method resolution to monomorphization.
+            if !self.cur_type_params.is_empty()
+                && self
+                    .inherent_methods
+                    .get(&(head.clone(), method_name.to_string()))
+                    .is_some_and(|v| v.len() > 1)
+            {
+                return None;
+            }
+            if let Some(sym) = self.method_lowered_syms.get(&(
+                head,
+                method_name.to_string(),
+                (def_span.file_id, def_span.start, def_span.end),
+            )) {
+                return Some(sym.clone());
+            }
+        }
+        None
+    }
+
     pub(super) fn record_hir_method_call(
         &mut self,
         expr: &Expr,
@@ -472,6 +524,7 @@ impl CheckerCtx {
         if !expr.id.is_valid() {
             return;
         }
+        let resolved_sym = self.lookup_method_lowered_sym(&receiver_ty, method_name, def_span);
         let mut self_sub = BTreeMap::new();
         self_sub.insert("Self".to_string(), receiver_ty.clone());
         let ret_ty = inst
@@ -490,6 +543,42 @@ impl CheckerCtx {
                 ret_ty,
                 type_args,
                 method_def_span: Some(def_span),
+                resolved_sym,
+            },
+        );
+    }
+
+    pub(super) fn record_hir_op_call(
+        &mut self,
+        expr: &Expr,
+        receiver_ty: TypeExpr,
+        method_name: &str,
+        inst: &FnDecl,
+        def_span: Span,
+    ) {
+        if !expr.id.is_valid() {
+            return;
+        }
+        let resolved_sym = self.lookup_method_lowered_sym(&receiver_ty, method_name, def_span);
+        let mut self_sub = BTreeMap::new();
+        self_sub.insert("Self".to_string(), receiver_ty.clone());
+        let ret_ty = inst
+            .ret_ty
+            .as_ref()
+            .map(|rt| subst_type_expr(rt, &self_sub))
+            .unwrap_or_else(|| receiver_ty.clone());
+        self.hir.op_calls.insert(
+            expr.id,
+            ResolvedMethodCall {
+                node_id: expr.id,
+                span: expr.span,
+                receiver_ty,
+                method_name: method_name.to_string(),
+                has_self: true,
+                ret_ty,
+                type_args: Vec::new(),
+                method_def_span: Some(def_span),
+                resolved_sym,
             },
         );
     }
@@ -505,6 +594,20 @@ impl CheckerCtx {
         if !expr.id.is_valid() {
             return;
         }
+        let is_overloaded = self
+            .fn_overloads
+            .get(callee_name)
+            .is_some_and(|v| v.len() > 1);
+        let resolved_sym = if is_overloaded && !self.cur_type_params.is_empty() {
+            None
+        } else {
+            self.fn_lowered_syms
+                .get(&(
+                    callee_name.to_string(),
+                    (def_span.file_id, def_span.start, def_span.end),
+                ))
+                .cloned()
+        };
         let ret_ty = inst.ret_ty.clone().unwrap_or_else(|| named_ty("Unit"));
         self.hir.generic_calls.insert(
             expr.id,
@@ -515,6 +618,7 @@ impl CheckerCtx {
                 type_args,
                 ret_ty,
                 callee_def_span: Some(def_span),
+                resolved_sym,
             },
         );
     }
@@ -767,6 +871,7 @@ impl CheckerCtx {
         if op == UnOp::Neg {
             let raw_it = self.infer_expr_type(inner, var_types);
             if let Some(om) = self.resolve_op_method(&raw_it, "neg") {
+                self.record_hir_op_call(expr, raw_it.clone(), "neg", &om, om.span);
                 self.check_method_call_contract(
                     &format!("{}.neg", raw_it.display_name()),
                     &om,
@@ -927,6 +1032,7 @@ impl CheckerCtx {
                     _ => None,
                 };
                 if let Some(ref om) = user_op_method {
+                    self.record_hir_op_call(expr, raw_lt.clone(), &om.name, om, om.span);
                     let rhs_arg = CallArg {
                         name: None,
                         value: (**right).clone(),
@@ -1230,6 +1336,8 @@ impl CheckerCtx {
                                     notes: vec![format!("add `@derive(Eq)` or `impl Eq for {} {{ ... }}`", lt.display_name())],
                                     counterexample: BTreeMap::new(),
                                 });
+                            } else if let Some(eq_m) = self.resolve_op_method(&raw_lt, "eq") {
+                                self.record_hir_op_call(expr, raw_lt.clone(), "eq", &eq_m, eq_m.span);
                             }
                         }
                     }

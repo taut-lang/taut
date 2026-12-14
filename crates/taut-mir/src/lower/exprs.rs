@@ -289,6 +289,11 @@ impl<'a> FnLowerer<'a> {
                         .hints
                         .proved_no_overflow
                         .contains_for(expr.id, Some(&self.fn_name));
+                    let nonzero_div = matches!(op, BinOp::Div | BinOp::Mod)
+                        && self
+                            .hints
+                            .proved_nonzero_divs
+                            .contains_for(expr.id, Some(&self.fn_name));
                     self.emit(MirInst::BinOp {
                         dst: d,
                         op: op_name.to_string(),
@@ -296,6 +301,7 @@ impl<'a> FnLowerer<'a> {
                         rhs: r,
                         ty,
                         proved_no_overflow: nsw,
+                        proved_nonzero_div: nonzero_div,
                     });
                 }
                 if !is_cmp && ty == MirType::Float32 {
@@ -878,6 +884,7 @@ impl<'a> FnLowerer<'a> {
                                         rhs: c,
                                         ty: MirType::Bool,
                                         proved_no_overflow: false,
+proved_nonzero_div: false,
                                     });
                                     cmp
                                 }
@@ -900,6 +907,7 @@ impl<'a> FnLowerer<'a> {
                                         rhs: lo,
                                         ty: MirType::Bool,
                                         proved_no_overflow: false,
+proved_nonzero_div: false,
                                     });
                                     let c_hi = self.fresh_val(MirType::Bool);
                                     self.emit(MirInst::BinOp {
@@ -915,6 +923,7 @@ impl<'a> FnLowerer<'a> {
                                         rhs: hi,
                                         ty: MirType::Bool,
                                         proved_no_overflow: false,
+proved_nonzero_div: false,
                                     });
                                     let both = self.fresh_val(MirType::Bool);
                                     self.emit(MirInst::BinOp {
@@ -924,6 +933,7 @@ impl<'a> FnLowerer<'a> {
                                         rhs: c_hi,
                                         ty: MirType::Bool,
                                         proved_no_overflow: false,
+proved_nonzero_div: false,
                                     });
                                     both
                                 }
@@ -938,6 +948,7 @@ impl<'a> FnLowerer<'a> {
                                         rhs: c,
                                         ty: MirType::Bool,
                                         proved_no_overflow: false,
+proved_nonzero_div: false,
                                     });
                                     cmp
                                 }
@@ -954,6 +965,7 @@ impl<'a> FnLowerer<'a> {
                                         rhs: eq,
                                         ty: MirType::Bool,
                                         proved_no_overflow: false,
+proved_nonzero_div: false,
                                     });
                                     comb
                                 }
@@ -1115,6 +1127,7 @@ impl<'a> FnLowerer<'a> {
                     rhs: is_some,
                     ty: MirType::Bool,
                     proved_no_overflow: true,
+proved_nonzero_div: false,
                 });
                 let ok_bb = self.new_block("try_ok");
                 let err_bb = self.new_block("try_err");
@@ -1243,6 +1256,7 @@ impl<'a> FnLowerer<'a> {
                             rhs: lo_v,
                             ty: MirType::Bool,
                             proved_no_overflow: true,
+proved_nonzero_div: false,
                         });
                         let le_hi = self.fresh_val(MirType::Bool);
                         self.emit(MirInst::BinOp {
@@ -1252,6 +1266,7 @@ impl<'a> FnLowerer<'a> {
                             rhs: hi_v,
                             ty: MirType::Bool,
                             proved_no_overflow: true,
+proved_nonzero_div: false,
                         });
                         let in_range = self.fresh_val(MirType::Bool);
                         self.emit(MirInst::BinOp {
@@ -1261,6 +1276,7 @@ impl<'a> FnLowerer<'a> {
                             rhs: le_hi,
                             ty: MirType::Bool,
                             proved_no_overflow: true,
+proved_nonzero_div: false,
                         });
                         let ok_bb = self.new_block("trycast_ok");
                         let err_bb = self.new_block("trycast_err");
@@ -1418,6 +1434,7 @@ impl<'a> FnLowerer<'a> {
                     rhs: hi_v,
                     ty: MirType::Bool,
                     proved_no_overflow: true,
+proved_nonzero_div: false,
                 });
                 self.set_term(MirTerminator::Branch {
                     cond: in_range,
@@ -1490,6 +1507,7 @@ impl<'a> FnLowerer<'a> {
                     rhs: one_v,
                     ty: MirType::Int,
                     proved_no_overflow: true,
+proved_nonzero_div: false,
                 });
                 self.emit(MirInst::StoreLocal {
                     name: idx_slot,
@@ -1696,6 +1714,7 @@ impl<'a> FnLowerer<'a> {
                     rhs: mask_v,
                     ty: word_ty,
                     proved_no_overflow: true,
+proved_nonzero_div: false,
                 });
                 m
             };
@@ -1717,6 +1736,7 @@ impl<'a> FnLowerer<'a> {
                     rhs: mul_v,
                     ty: word_ty,
                     proved_no_overflow: true,
+proved_nonzero_div: false,
                 });
                 s
             } else {
@@ -1733,6 +1753,7 @@ impl<'a> FnLowerer<'a> {
                     rhs: sh_v,
                     ty: word_ty,
                     proved_no_overflow: true,
+proved_nonzero_div: false,
                 });
                 s
             };
@@ -1749,6 +1770,7 @@ impl<'a> FnLowerer<'a> {
                         rhs: shifted,
                         ty: word_ty,
                         proved_no_overflow: true,
+proved_nonzero_div: false,
                     });
                     next_acc
                 }
@@ -1814,6 +1836,7 @@ impl<'a> FnLowerer<'a> {
                 rhs: sh_v,
                 ty: word_ty,
                 proved_no_overflow: true,
+proved_nonzero_div: false,
             });
             s
         };
@@ -1830,6 +1853,7 @@ impl<'a> FnLowerer<'a> {
             rhs: mask_v,
             ty: word_ty,
             proved_no_overflow: true,
+proved_nonzero_div: false,
         });
         if fl.is_bool {
             let zero = self.fresh_val(word_ty);
@@ -1842,6 +1866,7 @@ impl<'a> FnLowerer<'a> {
                 rhs: zero,
                 ty: MirType::Bool,
                 proved_no_overflow: true,
+proved_nonzero_div: false,
             });
             b
         } else {
@@ -1875,6 +1900,11 @@ impl<'a> FnLowerer<'a> {
                 .hints
                 .proved_no_overflow
                 .contains_for(stmt_id, Some(&self.fn_name));
+            let nonzero_div = matches!(op, AssignOp::DivSet)
+                && self
+                    .hints
+                    .proved_nonzero_divs
+                    .contains_for(stmt_id, Some(&self.fn_name));
             self.val_lines.insert(d, assign_span.line as u32);
             self.emit(MirInst::BinOp {
                 dst: d,
@@ -1883,6 +1913,7 @@ impl<'a> FnLowerer<'a> {
                 rhs,
                 ty: word_ty,
                 proved_no_overflow: nsw,
+                proved_nonzero_div: nonzero_div,
             });
             d
         } else {
@@ -1908,6 +1939,7 @@ impl<'a> FnLowerer<'a> {
                 rhs: sh_v,
                 ty: word_ty,
                 proved_no_overflow: true,
+proved_nonzero_div: false,
             });
             s
         };
@@ -1924,6 +1956,7 @@ impl<'a> FnLowerer<'a> {
             rhs: old_mask_v,
             ty: word_ty,
             proved_no_overflow: true,
+proved_nonzero_div: false,
         });
         let old_aligned = if fl.bit_offset == 0 {
             old_masked
@@ -1941,6 +1974,7 @@ impl<'a> FnLowerer<'a> {
                 rhs: sh_v,
                 ty: word_ty,
                 proved_no_overflow: true,
+proved_nonzero_div: false,
             });
             s
         };
@@ -1952,6 +1986,7 @@ impl<'a> FnLowerer<'a> {
             rhs: old_aligned,
             ty: word_ty,
             proved_no_overflow: true,
+proved_nonzero_div: false,
         });
         let mask_v = self.fresh_val(word_ty);
         self.emit(MirInst::ConstInt {
@@ -1966,6 +2001,7 @@ impl<'a> FnLowerer<'a> {
             rhs: mask_v,
             ty: word_ty,
             proved_no_overflow: true,
+proved_nonzero_div: false,
         });
         let shifted = if fl.bit_offset == 0 {
             masked
@@ -1983,6 +2019,7 @@ impl<'a> FnLowerer<'a> {
                 rhs: sh_v,
                 ty: word_ty,
                 proved_no_overflow: true,
+proved_nonzero_div: false,
             });
             s
         };
@@ -1994,6 +2031,7 @@ impl<'a> FnLowerer<'a> {
             rhs: shifted,
             ty: word_ty,
             proved_no_overflow: true,
+proved_nonzero_div: false,
         });
         let final_v = if let Some(spec) = back_ty.int_spec() {
             self.maybe_normalize_int(combined, spec)

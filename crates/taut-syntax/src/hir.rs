@@ -7,9 +7,10 @@
 //!     `VerifiedHir` ONLY from verified (`ok == true`) programs without re-inferring resolved impls.
 //!   - LSP may inspect partial-program semantic tables (`SemanticIndex`) even when `ok == false`.
 
-use crate::ast::{AssignOp, Block, Expr, ExprKind, Stmt, TypeExpr};
+use crate::ast::{AssignOp, Block, Expr, ExprKind, ParamDecl, Stmt, TypeAliasDecl, TypeExpr};
 use crate::node_id::NodeId;
 use crate::span::Span;
+use crate::{mangled_overload_name, overload_sig_key};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -140,6 +141,11 @@ pub struct ResolvedMethodCall {
     /// Definition span of the resolved method declaration (for LSP go-to-definition).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub method_def_span: Option<Span>,
+    /// Canonical lowered target symbol (e.g. `__m__Type__method`, `__m__Type__method__ov__...`,
+    /// or `__i__Type__Trait__method`) when resolved to a concrete non-generic-param receiver.
+    /// File-ID independent and cache-safe across `.tautmeta` / disk cache hits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_sym: Option<String>,
 }
 
 /// Authoritative HIR record for a resolved direct or generic function call (`foo(...)`, `id[Int](x)`).
@@ -157,6 +163,70 @@ pub struct ResolvedGenericCall {
     /// Definition span of the resolved function declaration (for LSP go-to-definition).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub callee_def_span: Option<Span>,
+    /// Canonical lowered function symbol (including `__ov__...` overload mangling when overloaded).
+    /// File-ID independent and cache-safe across `.tautmeta` / disk cache hits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_sym: Option<String>,
+}
+
+/// Single-source canonical symbol mangler for `impl Iface[Args...] for Target { fn method }`
+/// shared by `taut-verify` (`VerifiedHir.resolved_sym`) and `taut-lower`.
+pub fn mangle_interface_method_sym(
+    target_head: &str,
+    iface_ty: &TypeExpr,
+    method_name: &str,
+) -> String {
+    let iname = match iface_ty {
+        TypeExpr::Named { name, .. } => name.as_str(),
+        TypeExpr::Dyn { interface, .. } => interface.as_str(),
+        TypeExpr::Tuple(_, _) => "Tuple",
+        TypeExpr::Fn { .. } => "Fn",
+        TypeExpr::Array { .. } => "Array",
+    };
+    let iface_suffix = match iface_ty {
+        TypeExpr::Named { args, .. } if !args.is_empty() => {
+            let parts: Vec<String> = args.iter().map(mangle_type_for_mono).collect();
+            format!("__{}", parts.join("__"))
+        }
+        _ => String::new(),
+    };
+    format!("__i__{target_head}__{iname}{iface_suffix}__{method_name}")
+}
+
+/// Single-source canonical symbol mangler for inherent `impl Target { fn method }`
+/// shared by `taut-verify` (`VerifiedHir.resolved_sym`) and `taut-lower`.
+pub fn mangle_inherent_method_sym(
+    target_head: &str,
+    method_name: &str,
+    is_overloaded: bool,
+    params: &[ParamDecl],
+    combined_type_params: &[String],
+    type_aliases: &BTreeMap<String, TypeAliasDecl>,
+) -> String {
+    let base = format!("__m__{target_head}__{method_name}");
+    if is_overloaded {
+        let sig_key = overload_sig_key(params, combined_type_params, type_aliases);
+        mangled_overload_name(&base, &sig_key)
+    } else {
+        base
+    }
+}
+
+/// Single-source canonical symbol mangler for top-level `fn name`
+/// shared by `taut-verify` (`VerifiedHir.resolved_sym`) and `taut-lower`.
+pub fn mangle_top_fn_sym(
+    fn_name: &str,
+    is_overloaded: bool,
+    params: &[ParamDecl],
+    type_params: &[String],
+    type_aliases: &BTreeMap<String, TypeAliasDecl>,
+) -> String {
+    if is_overloaded {
+        let sig_key = overload_sig_key(params, type_params, type_aliases);
+        mangled_overload_name(fn_name, &sig_key)
+    } else {
+        fn_name.to_string()
+    }
 }
 
 /// Verified runtime erasure plan for `ghost` record fields and specification-only functions.
@@ -362,6 +432,10 @@ pub struct VerifiedHir {
     /// `ExprKind::Call` `NodeId` -> resolved direct / generic function call.
     #[serde(default)]
     pub generic_calls: BTreeMap<NodeId, ResolvedGenericCall>,
+    /// `ExprKind::Binary` / `ExprKind::Unary` `NodeId` -> resolved user-defined operator method
+    /// (`add`/`sub`/`mul`/`div`/`rem`/`matmul`/`neg`/`eq`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub op_calls: BTreeMap<NodeId, ResolvedMethodCall>,
     /// `ExprKind::Binary` (`<`, `<=`, `>`, `>=`) `NodeId`s statically resolved by `taut-verify`
     /// as lexicographical UTF-8 `Text` comparisons (`DEF-03` single-source operator contract).
     #[serde(default)]
@@ -385,6 +459,7 @@ impl VerifiedHir {
             && self.index_assigns.is_empty()
             && self.method_calls.is_empty()
             && self.generic_calls.is_empty()
+            && self.op_calls.is_empty()
             && self.text_cmp_nodes.is_empty()
             && self.wrapping_arith_nodes.is_empty()
             && self.distinct_raw_nodes.is_empty()
@@ -396,6 +471,7 @@ impl VerifiedHir {
         self.index_assigns.extend(other.index_assigns);
         self.method_calls.extend(other.method_calls);
         self.generic_calls.extend(other.generic_calls);
+        self.op_calls.extend(other.op_calls);
         self.text_cmp_nodes.extend(other.text_cmp_nodes);
         self.wrapping_arith_nodes.extend(other.wrapping_arith_nodes);
         self.distinct_raw_nodes.extend(other.distinct_raw_nodes);
@@ -443,6 +519,15 @@ impl VerifiedHir {
                     let mut nv = v.clone();
                     nv.node_id = nk;
                     out.generic_calls.insert(nk, nv);
+                }
+            }
+        }
+        for (k, v) in &self.op_calls {
+            if let Some(&nk) = map.get(k) {
+                if nk.is_valid() {
+                    let mut nv = v.clone();
+                    nv.node_id = nk;
+                    out.op_calls.insert(nk, nv);
                 }
             }
         }
@@ -496,6 +581,12 @@ impl VerifiedHir {
                 out.insert(ds.file_id);
             }
         }
+        for oc in self.op_calls.values() {
+            out.insert(oc.span.file_id);
+            if let Some(ds) = oc.method_def_span {
+                out.insert(ds.file_id);
+            }
+        }
     }
 
     /// Remaps every span and cross-file definition span's `file_id` through `map`, failing closed
@@ -522,6 +613,12 @@ impl VerifiedHir {
         for gc in self.generic_calls.values_mut() {
             gc.span.file_id = map(gc.span.file_id)?;
             if let Some(ref mut ds) = gc.callee_def_span {
+                ds.file_id = map(ds.file_id)?;
+            }
+        }
+        for oc in self.op_calls.values_mut() {
+            oc.span.file_id = map(oc.span.file_id)?;
+            if let Some(ref mut ds) = oc.method_def_span {
                 ds.file_id = map(ds.file_id)?;
             }
         }
@@ -584,6 +681,16 @@ impl VerifiedHir {
             let mut nv = v.clone();
             nv.node_id = nk;
             out.generic_calls.insert(nk, nv);
+        }
+        for (k, v) in &self.op_calls {
+            let idx = k.0.checked_sub(1)? as usize;
+            let nk = *live_ids.get(idx)?;
+            if !nk.is_valid() {
+                return None;
+            }
+            let mut nv = v.clone();
+            nv.node_id = nk;
+            out.op_calls.insert(nk, nv);
         }
         for k in &self.text_cmp_nodes {
             let idx = k.0.checked_sub(1)? as usize;

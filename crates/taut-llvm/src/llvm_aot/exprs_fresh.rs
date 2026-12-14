@@ -963,16 +963,29 @@ impl<'a> LlvmFnGen<'a> {
                     BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
                 );
                 let is_proved_no_ov = self.is_op_proved_no_overflow(expr.id);
+                let is_proved_nonzero_div = self.is_op_proved_nonzero_div(expr.id);
                 let res = match op {
                     BinOp::Add | BinOp::Sub | BinOp::Mul => {
                         self.emit_checked_int_arith(&l, &r, *op, eff_sk, is_proved_no_ov, expr.span.line)
                     }
-                    BinOp::Div => {
-                        self.emit_checked_int_div_rem(&l, &r, false, eff_sk, is_proved_no_ov, expr.span.line)
-                    }
-                    BinOp::Mod => {
-                        self.emit_checked_int_div_rem(&l, &r, true, eff_sk, is_proved_no_ov, expr.span.line)
-                    }
+                    BinOp::Div => self.emit_checked_int_div_rem(
+                        &l,
+                        &r,
+                        false,
+                        eff_sk,
+                        is_proved_no_ov,
+                        is_proved_nonzero_div,
+                        expr.span.line,
+                    ),
+                    BinOp::Mod => self.emit_checked_int_div_rem(
+                        &l,
+                        &r,
+                        true,
+                        eff_sk,
+                        is_proved_no_ov,
+                        is_proved_nonzero_div,
+                        expr.span.line,
+                    ),
                     BinOp::BitAnd => {
                         let out = self.fresh_tmp();
                         self.code.push_str(&format!("  {} = and i64 {}, {}\n", out, l, r));

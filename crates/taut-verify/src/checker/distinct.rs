@@ -638,6 +638,11 @@ impl CheckerCtx {
             });
             return true;
         }
+        if matches!(op, BinOp::Eq | BinOp::Ne)
+            && let Some(eq_m) = self.resolve_op_method(raw_lt, "eq")
+        {
+            self.record_hir_op_call(expr, raw_lt.clone(), "eq", &eq_m, eq_m.span);
+        }
         // For derived `Add`/`Sub` on integer-backed `@distinct` types, run full overflow checking!
         if matches!(op, BinOp::Add | BinOp::Sub)
             && let Some(sk) = self.repr_scalar_kind_of_ty(lt)

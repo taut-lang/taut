@@ -920,20 +920,49 @@ impl<'a> LlvmFnGen<'a> {
         is_rem: bool,
         sk: Option<ScalarKind>,
         proved_no_ov: bool,
+        proved_nonzero_div: bool,
         line: usize,
     ) -> String {
         let is_unsigned = sk.is_some_and(|k| k.is_unsigned());
         let res = self.fresh_tmp();
-        if self.checked_overflow && !proved_no_ov && !is_unsigned {
-            let ty_min = sk.and_then(|k| k.min_i128()).unwrap_or(i64::MIN as i128);
-            let is_min = self.fresh_tmp();
-            let is_m1 = self.fresh_tmp();
-            let bad = self.fresh_tmp();
+        let need_div0 = self.checked_overflow && !proved_nonzero_div;
+        let need_min_m1 = self.checked_overflow && !proved_no_ov && !is_unsigned;
+        if need_div0 || need_min_m1 {
+            let div0_cond = if need_div0 {
+                let is_z = self.fresh_tmp();
+                self.code.push_str(&format!("  {} = icmp eq i64 {}, 0\n", is_z, r));
+                Some(is_z)
+            } else {
+                None
+            };
+            let min_m1_cond = if need_min_m1 {
+                let ty_min = sk.and_then(|k| k.min_i128()).unwrap_or(i64::MIN as i128);
+                let is_min = self.fresh_tmp();
+                let is_m1 = self.fresh_tmp();
+                let ov = self.fresh_tmp();
+                self.code.push_str(&format!(
+                    "  {} = icmp eq i64 {}, {}\n  {} = icmp eq i64 {}, -1\n  {} = and i1 {}, {}\n",
+                    is_min, l, ty_min, is_m1, r, ov, is_min, is_m1
+                ));
+                Some(ov)
+            } else {
+                None
+            };
+            let bad = match (div0_cond, min_m1_cond) {
+                (Some(a), Some(b)) => {
+                    let both = self.fresh_tmp();
+                    self.code
+                        .push_str(&format!("  {} = or i1 {}, {}\n", both, a, b));
+                    both
+                }
+                (Some(a), None) | (None, Some(a)) => a,
+                (None, None) => unreachable!(),
+            };
             let ok_lbl = self.fresh_lbl(if is_rem { "rem_ok" } else { "div_ok" });
             let trap_lbl = self.fresh_lbl(if is_rem { "rem_trap" } else { "div_trap" });
             self.code.push_str(&format!(
-                "  {} = icmp eq i64 {}, {}\n  {} = icmp eq i64 {}, -1\n  {} = and i1 {}, {}\n  br i1 {}, label %{}, label %{}\n{}:\n  call void @taut_rt_overflow_trap(i64 {})\n  unreachable\n{}:\n",
-                is_min, l, ty_min, is_m1, r, bad, is_min, is_m1, bad, trap_lbl, ok_lbl, trap_lbl, line, ok_lbl
+                "  br i1 {}, label %{}, label %{}\n{}:\n  call void @taut_rt_overflow_trap(i64 {})\n  unreachable\n{}:\n",
+                bad, trap_lbl, ok_lbl, trap_lbl, line, ok_lbl
             ));
         }
         let iop = match (is_rem, is_unsigned) {
@@ -985,9 +1014,11 @@ impl<'a> LlvmFnGen<'a> {
         op: AssignOp,
         is_float: bool,
         sk: Option<ScalarKind>,
-        nsw: bool,
+        stmt_id: NodeId,
         line: usize,
     ) -> String {
+        let nsw = self.is_op_proved_no_overflow(stmt_id);
+        let nonzero_div = self.is_op_proved_nonzero_div(stmt_id);
         if matches!(sk, Some(ScalarKind::F16 | ScalarKind::BF16)) {
             let fop = match op {
                 AssignOp::AddSet => "fadd",
@@ -1047,7 +1078,7 @@ impl<'a> LlvmFnGen<'a> {
             AssignOp::AddSet => self.emit_checked_int_arith(cur, rhs, BinOp::Add, sk, nsw, line),
             AssignOp::SubSet => self.emit_checked_int_arith(cur, rhs, BinOp::Sub, sk, nsw, line),
             AssignOp::MulSet => self.emit_checked_int_arith(cur, rhs, BinOp::Mul, sk, nsw, line),
-            AssignOp::DivSet => self.emit_checked_int_div_rem(cur, rhs, false, sk, nsw, line),
+            AssignOp::DivSet => self.emit_checked_int_div_rem(cur, rhs, false, sk, nsw, nonzero_div, line),
             AssignOp::ShlSet => self.emit_checked_int_shift(cur, rhs, true, sk, nsw, line),
             AssignOp::ShrSet => self.emit_checked_int_shift(cur, rhs, false, sk, nsw, line),
             AssignOp::BitAndSet | AssignOp::BitOrSet | AssignOp::BitXorSet => {

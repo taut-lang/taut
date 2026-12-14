@@ -86,7 +86,8 @@ pub use gpu_ir::{
 pub use hir::{
     GhostErasurePlan, IndexAssignKind, IndexTargetKind, IndexWritebackStrategy,
     ResolvedGenericCall, ResolvedIndexAssignOp, ResolvedIndexOp, ResolvedMethodCall, VerifiedHir,
-    expr_references_ghost_field, mangle_mono_fn_name, mangle_type_for_mono,
+    expr_references_ghost_field, mangle_inherent_method_sym, mangle_interface_method_sym,
+    mangle_mono_fn_name, mangle_top_fn_sym, mangle_type_for_mono,
 };
 pub use layout::*;
 pub use literate::{

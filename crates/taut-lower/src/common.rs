@@ -1192,6 +1192,13 @@ pub fn lookup_core_syscall(name: &str) -> Option<&'static CoreSyscallSpec> {
 }
 
 pub fn parse_syscall_ret_ty(spec: &str) -> TypeExpr {
+    if let Some(inner) = spec.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+        let elems = inner
+            .split(',')
+            .map(|a| parse_syscall_ret_ty(a.trim()))
+            .collect();
+        return TypeExpr::Tuple(elems, Span::default());
+    }
     if let Some((head, rest)) = spec.split_once('[') {
         if let Some(inner) = rest.strip_suffix(']') {
             let args = inner

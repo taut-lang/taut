@@ -480,7 +480,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
             rhs
         } else {
             let cur_e = self.emit_mem_load(eptr, 0, elem_ty, false)?;
-            self.emit_compound_op(cur_e, rhs, op, is_flt, sk, self.is_op_proved_no_overflow(stmt_id), assign_line)
+            self.emit_compound_op(cur_e, rhs, op, is_flt, sk, stmt_id, assign_line)
         };
         self.emit_mem_store(eptr, 0, new_val, elem_ty, false)?;
         self.flush_temps(&temps);
@@ -1770,9 +1770,11 @@ impl<'a, 'b> FnLower<'a, 'b> {
         op: AssignOp,
         is_float: bool,
         sk: Option<ScalarKind>,
-        proved_no_ov: bool,
+        stmt_id: NodeId,
         line: usize,
     ) -> Value {
+        let proved_no_ov = self.is_op_proved_no_overflow(stmt_id);
+        let proved_nonzero_div = self.is_op_proved_nonzero_div(stmt_id);
         if matches!(sk, Some(ScalarKind::F16 | ScalarKind::BF16)) {
             let (to_f64, from_f64) = if sk == Some(ScalarKind::F16) {
                 (self.rt.f16_to_f64, self.rt.f64_to_f16)
@@ -1825,7 +1827,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
             AssignOp::AddSet => self.emit_checked_int_arith(cur, rhs, BinOp::Add, sk, proved_no_ov, line),
             AssignOp::SubSet => self.emit_checked_int_arith(cur, rhs, BinOp::Sub, sk, proved_no_ov, line),
             AssignOp::MulSet => self.emit_checked_int_arith(cur, rhs, BinOp::Mul, sk, proved_no_ov, line),
-            AssignOp::DivSet => self.emit_checked_int_div_rem(cur, rhs, false, sk, proved_no_ov, line),
+            AssignOp::DivSet => self.emit_checked_int_div_rem(cur, rhs, false, sk, proved_no_ov, proved_nonzero_div, line),
             AssignOp::BitAndSet => self.builder.ins().band(cur, rhs),
             AssignOp::BitOrSet => self.builder.ins().bor(cur, rhs),
             AssignOp::BitXorSet => self.builder.ins().bxor(cur, rhs),
@@ -1841,6 +1843,11 @@ impl<'a, 'b> FnLower<'a, 'b> {
 
     pub(in crate::jit) fn is_op_proved_no_overflow(&self, id: NodeId) -> bool {
         self.proved_no_overflow
+            .is_some_and(|ps| ps.contains_for(id, self.cur_fn_name.as_deref()))
+    }
+
+    pub(in crate::jit) fn is_op_proved_nonzero_div(&self, id: NodeId) -> bool {
+        self.proved_nonzero_divs
             .is_some_and(|ps| ps.contains_for(id, self.cur_fn_name.as_deref()))
     }
 
@@ -1971,24 +1978,21 @@ impl<'a, 'b> FnLower<'a, 'b> {
         is_rem: bool,
         sk: Option<ScalarKind>,
         proved_no_ov: bool,
+        proved_nonzero_div: bool,
         line: usize,
     ) -> Value {
         let is_unsigned = sk.is_some_and(|k| k.is_unsigned());
-        if is_unsigned {
-            return if is_rem {
-                self.builder.ins().urem(l, r)
-            } else {
-                self.builder.ins().udiv(l, r)
-            };
-        }
-        if self.checked_overflow && !proved_no_ov {
+        let need_div0 = self.checked_overflow && !proved_nonzero_div;
+        let need_min_m1 = self.checked_overflow && !proved_no_ov && !is_unsigned;
+        if need_div0 || need_min_m1 {
             let ty_min = sk.and_then(|k| k.min_i128()).unwrap_or(i64::MIN as i128) as i64;
-            return self.emit_checked_signed_div_or_rem(l, r, ty_min, is_rem, line);
+            return self.emit_checked_div_or_rem(l, r, ty_min, is_unsigned, is_rem, need_div0, need_min_m1, line);
         }
-        if is_rem {
-            self.builder.ins().srem(l, r)
-        } else {
-            self.builder.ins().sdiv(l, r)
+        match (is_unsigned, is_rem) {
+            (true, true) => self.builder.ins().urem(l, r),
+            (true, false) => self.builder.ins().udiv(l, r),
+            (false, true) => self.builder.ins().srem(l, r),
+            (false, false) => self.builder.ins().sdiv(l, r),
         }
     }
 
@@ -2048,19 +2052,38 @@ impl<'a, 'b> FnLower<'a, 'b> {
         self.emit_overflow_trap_branch(ov, neg, line)
     }
 
-    pub(in crate::jit) fn emit_checked_signed_div_or_rem(
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::jit) fn emit_checked_div_or_rem(
         &mut self,
         l: Value,
         r: Value,
         ty_min: i64,
+        is_unsigned: bool,
         is_rem: bool,
+        need_div0: bool,
+        need_min_m1: bool,
         line: usize,
     ) -> Value {
-        let min_c = self.builder.ins().iconst(types::I64, ty_min);
-        let m1_c = self.builder.ins().iconst(types::I64, -1);
-        let is_min = self.builder.ins().icmp(IntCC::Equal, l, min_c);
-        let is_m1 = self.builder.ins().icmp(IntCC::Equal, r, m1_c);
-        let bad = self.builder.ins().band(is_min, is_m1);
+        let div0 = if need_div0 {
+            let z = self.builder.ins().iconst(types::I64, 0);
+            Some(self.builder.ins().icmp(IntCC::Equal, r, z))
+        } else {
+            None
+        };
+        let min_m1 = if need_min_m1 {
+            let min_c = self.builder.ins().iconst(types::I64, ty_min);
+            let m1_c = self.builder.ins().iconst(types::I64, -1);
+            let is_min = self.builder.ins().icmp(IntCC::Equal, l, min_c);
+            let is_m1 = self.builder.ins().icmp(IntCC::Equal, r, m1_c);
+            Some(self.builder.ins().band(is_min, is_m1))
+        } else {
+            None
+        };
+        let bad = match (div0, min_m1) {
+            (Some(a), Some(b)) => self.builder.ins().bor(a, b),
+            (Some(a), None) | (None, Some(a)) => a,
+            (None, None) => unreachable!(),
+        };
         let trap_b = self.builder.create_block();
         let ok_b = self.builder.create_block();
         let merge_b = self.builder.create_block();
@@ -2076,10 +2099,11 @@ impl<'a, 'b> FnLower<'a, 'b> {
 
         self.builder.switch_to_block(ok_b);
         self.builder.seal_block(ok_b);
-        let q = if is_rem {
-            self.builder.ins().srem(l, r)
-        } else {
-            self.builder.ins().sdiv(l, r)
+        let q = match (is_unsigned, is_rem) {
+            (true, true) => self.builder.ins().urem(l, r),
+            (true, false) => self.builder.ins().udiv(l, r),
+            (false, true) => self.builder.ins().srem(l, r),
+            (false, false) => self.builder.ins().sdiv(l, r),
         };
         self.builder.ins().jump(merge_b, &[q.into()]);
 

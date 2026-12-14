@@ -61,6 +61,8 @@ pub struct BuildOptions {
     pub proved_safe_indices: ProofSet,
     /// Exact `(NodeId, inst)` keys of integer `+`/`-`/`*`/`+=`/`-=`/`*=` statically proved overflow-free by `taut-verify`.
     pub proved_no_overflow: ProofSet,
+    /// Exact `(NodeId, inst)` keys of integer `/`/`%`/`/=` statically proved non-zero divisor by `taut-verify`.
+    pub proved_nonzero_divs: ProofSet,
     /// Per-function local variables proved non-escaping (Tier-2 escape analysis -> eliminates COW uniqueness checks).
     pub non_escaping_vars: BTreeMap<String, BTreeSet<String>>,
     /// Per-function local immutable scalar-only records proved safe for zero-malloc LLVM stack `alloca` promotion.
@@ -122,6 +124,7 @@ impl Default for BuildOptions {
             extra_c_sources: Vec::new(),
             proved_safe_indices: ProofSet::new(),
             proved_no_overflow: ProofSet::new(),
+            proved_nonzero_divs: ProofSet::new(),
             non_escaping_vars: BTreeMap::new(),
             stack_promotable_vars: BTreeMap::new(),
             last_use_move_nodes: BTreeMap::new(),
@@ -152,6 +155,7 @@ impl BuildOptions {
     pub fn apply_verified_mir(&mut self, mir: &taut_verify::VerifiedMir) {
         self.proved_safe_indices = mir.proved_safe_indices.clone();
         self.proved_no_overflow = mir.proved_no_overflow.clone();
+        self.proved_nonzero_divs = mir.proved_nonzero_divs.clone();
         self.non_escaping_vars = mir.non_escaping_vars.clone();
         self.stack_promotable_vars = mir.stack_promotable_vars.clone();
         self.verified_mir = Some(mir.clone());
@@ -169,6 +173,7 @@ impl BuildOptions {
     pub fn clear_frontend_state(&mut self) {
         self.proved_safe_indices = ProofSet::new();
         self.proved_no_overflow = ProofSet::new();
+        self.proved_nonzero_divs = ProofSet::new();
         self.non_escaping_vars.clear();
         self.stack_promotable_vars.clear();
         self.last_use_move_nodes.clear();
@@ -595,7 +600,7 @@ fn compute_fast_whole_build_key_with_sanitize(
     h.update(b"\x00");
     let legacy_c_pal = std::env::var("TAUT_RT_LEGACY_C_PAL").as_deref() == Ok("1");
     let opts_sig = format!(
-        "opt={}|kind={:?}|dbg={}|size={}|strip={}|chk_ov={}|mir_ll={}|triple={:?}|rt={:?}|sysroot={:?}|linker={:?}|L={:?}|l={:?}|safe={:?}|noov={:?}|nesc={:?}|stack={:?}|lum={:?}|run_main={}|tests={:?}|no_rt={}|soname={:?}|san={}|pal={}|pgo_gen={:?}|pgo_use={:?}",
+        "opt={}|kind={:?}|dbg={}|size={}|strip={}|chk_ov={}|mir_ll={}|triple={:?}|rt={:?}|sysroot={:?}|linker={:?}|L={:?}|l={:?}|safe={:?}|noov={:?}|nzdiv={:?}|nesc={:?}|stack={:?}|lum={:?}|run_main={}|tests={:?}|no_rt={}|soname={:?}|san={}|pal={}|pgo_gen={:?}|pgo_use={:?}",
         opt_flag,
         opts.output_kind,
         opts.debug_info,
@@ -611,6 +616,7 @@ fn compute_fast_whole_build_key_with_sanitize(
         opts.link_libs,
         opts.proved_safe_indices,
         opts.proved_no_overflow,
+        opts.proved_nonzero_divs,
         opts.non_escaping_vars,
         opts.stack_promotable_vars,
         opts.last_use_move_nodes,
@@ -756,6 +762,7 @@ static EMPTY_STATIC_GLOBALS: BTreeMap<String, (String, TypeExpr, StaticStorage, 
     BTreeMap::new();
 static EMPTY_CONST_STRS: BTreeMap<String, String> = BTreeMap::new();
 static EMPTY_TEXT_CMP_NODES: BTreeSet<NodeId> = BTreeSet::new();
+static EMPTY_PROOF_SET: ProofSet = ProofSet::new();
 static EMPTY_RODATA_ARRAYS: BTreeMap<String, taut_syntax::ast_helpers::RodataArraySpec> =
     BTreeMap::new();
 
@@ -779,6 +786,7 @@ struct LlvmFnGen<'a> {
     vtable_ifaces: &'a BTreeMap<String, String>,
     proved_safe_indices: &'a ProofSet,
     proved_no_overflow: &'a ProofSet,
+    proved_nonzero_divs: &'a ProofSet,
     non_escaping_vars: &'a BTreeMap<String, BTreeSet<String>>,
     stack_promotable_vars: &'a BTreeMap<String, BTreeSet<String>>,
     last_use_move_nodes: &'a BTreeMap<String, BTreeSet<NodeId>>,

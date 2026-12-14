@@ -1046,15 +1046,7 @@ impl LowerCtx {
         let TypeExpr::Named { name, args: rargs, .. } = &base else {
             return None;
         };
-        let lookup_name = if let TypeExpr::Named { name: orig, .. } = ty {
-            if self.has_concrete_method(orig, method_name) {
-                orig.clone()
-            } else {
-                name.clone()
-            }
-        } else {
-            name.clone()
-        };
+        let lookup_name = self.resolve_method_lookup_name(ty, name, method_name);
         let mname = self.resolve_concrete_method(
             &lookup_name,
             method_name,

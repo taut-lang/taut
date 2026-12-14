@@ -201,6 +201,10 @@ pub struct BlockParam {
 pub struct MirProofHints {
     pub proved_safe_indices: ProofSet,
     pub proved_no_overflow: ProofSet,
+    /// Exact `(NodeId, inst)` keys of integer `/`/`%`/`/=`/`%=` statically proved non-zero divisor.
+    /// Strictly separate from `proved_no_overflow` (which proves `!(lhs == MIN && rhs == -1)`).
+    #[serde(default)]
+    pub proved_nonzero_divs: ProofSet,
     pub stack_promotable_vars: BTreeMap<String, BTreeSet<String>>,
     pub arena_verified_fns: BTreeSet<String>,
     pub fip_verified_fns: BTreeSet<String>,
@@ -235,6 +239,11 @@ pub enum MirInst {
         rhs: MirVal,
         ty: MirType,
         proved_no_overflow: bool,
+        /// Statically proved `rhs != 0` for integer `Div`/`Mod`/`UDiv`/`UMod`.
+        /// Independent of `proved_no_overflow` (signed `MIN / -1` guard); fails closed (`false`)
+        /// on `NodeId::DUMMY` or unverified lowering.
+        #[serde(default)]
+        proved_nonzero_div: bool,
     },
     LoadIndex { dst: MirVal, target: MirVal, index: MirVal, proved_in_bounds: bool },
     StoreIndex { target: String, index: MirVal, val: MirVal, proved_in_bounds: bool },
@@ -517,6 +526,10 @@ pub struct MirFunction {
     /// shadowed or reused lexical names in disjoint scopes never alias each other's types.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub local_type_names: BTreeMap<String, String>,
+    /// Exact nominal AST type names keyed by SSA `MirVal` (omitting `"Any"`), eliminating
+    /// duplicate nominal type reconstruction in downstream MIR backends (`taut-kova`, `taut-llvm`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub val_type_names: BTreeMap<MirVal, String>,
     /// Fixed-size scalar/POD stack array metadata keyed by MIR local slot name (`[T; N]`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub local_stack_arrays: BTreeMap<String, MirStackArrayMeta>,
@@ -1551,6 +1564,18 @@ fn lower_program_core(
                 .local_ast_types
                 .iter()
                 .map(|(k, t)| (k.clone(), t.display_name()))
+                .collect(),
+            val_type_names: lowerer
+                .val_ast_types
+                .iter()
+                .filter_map(|(v, t)| {
+                    let dn = t.display_name();
+                    if dn.is_empty() || dn == "Any" {
+                        None
+                    } else {
+                        Some((*v, dn))
+                    }
+                })
                 .collect(),
             local_stack_arrays: lowerer
                 .local_ast_types

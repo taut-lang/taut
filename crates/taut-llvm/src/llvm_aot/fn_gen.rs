@@ -55,6 +55,7 @@ impl<'a> LlvmFnGen<'a> {
             vtable_ifaces,
             proved_safe_indices,
             proved_no_overflow,
+            proved_nonzero_divs: &EMPTY_PROOF_SET,
             non_escaping_vars,
             stack_promotable_vars,
             last_use_move_nodes,
@@ -277,6 +278,12 @@ impl<'a> LlvmFnGen<'a> {
     #[inline]
     pub(super) fn is_op_proved_no_overflow(&self, id: NodeId) -> bool {
         self.proved_no_overflow
+            .contains_for(id, Some(&self.cur_fn_name))
+    }
+
+    #[inline]
+    pub(super) fn is_op_proved_nonzero_div(&self, id: NodeId) -> bool {
+        self.proved_nonzero_divs
             .contains_for(id, Some(&self.cur_fn_name))
     }
 

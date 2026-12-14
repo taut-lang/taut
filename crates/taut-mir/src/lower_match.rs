@@ -15,6 +15,7 @@ impl<'a> FnLowerer<'a> {
                     rhs: c,
                     ty: MirType::Bool,
                     proved_no_overflow: true,
+                    proved_nonzero_div: false,
                 });
                 let ok_bb = self.new_block("pat_ok");
                 self.set_term(MirTerminator::Branch {
@@ -37,6 +38,7 @@ impl<'a> FnLowerer<'a> {
                     rhs: c,
                     ty: MirType::Bool,
                     proved_no_overflow: true,
+                    proved_nonzero_div: false,
                 });
                 let ok_bb = self.new_block("pat_ok");
                 self.set_term(MirTerminator::Branch {
@@ -59,6 +61,7 @@ impl<'a> FnLowerer<'a> {
                     rhs: c,
                     ty: MirType::Bool,
                     proved_no_overflow: true,
+                    proved_nonzero_div: false,
                 });
                 let ok_bb = self.new_block("pat_ok");
                 self.set_term(MirTerminator::Branch {
@@ -288,6 +291,7 @@ impl<'a> FnLowerer<'a> {
                     rhs: lo,
                     ty: MirType::Bool,
                     proved_no_overflow: false,
+                    proved_nonzero_div: false,
                 });
                 let c_hi = self.fresh_val(MirType::Bool);
                 self.emit(MirInst::BinOp {
@@ -303,6 +307,7 @@ impl<'a> FnLowerer<'a> {
                     rhs: hi,
                     ty: MirType::Bool,
                     proved_no_overflow: false,
+                    proved_nonzero_div: false,
                 });
                 let ok = self.fresh_val(MirType::Bool);
                 self.emit(MirInst::BinOp {
@@ -312,6 +317,7 @@ impl<'a> FnLowerer<'a> {
                     rhs: c_hi,
                     ty: MirType::Bool,
                     proved_no_overflow: false,
+                    proved_nonzero_div: false,
                 });
                 let ok_bb = self.new_block("pat_rng_ok");
                 self.set_term(MirTerminator::Branch {

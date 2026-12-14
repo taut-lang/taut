@@ -153,6 +153,7 @@ pub(crate) fn emit_scalar_or_mem_inst(
             rhs,
             ty,
             proved_no_overflow,
+            proved_nonzero_div,
         } => {
             let lreg = reg_name(*lhs);
             let rreg = reg_name(*rhs);
@@ -317,12 +318,82 @@ pub(crate) fn emit_scalar_or_mem_inst(
                     }
                     ctx.emitted_tys.insert(*dst, KirScalar::I64);
                 }
-                "Div" | "UDiv" | "Mod" | "UMod" | "Shl" | "Shr" | "UShr" => {
+                "Div" | "Mod" => {
+                    let mnem = if op == "Mod" { "srem" } else { "sdiv" };
+                    let lc = coerce_reg(ctx.body_out, ctx.next_tmp, ctx.used_bcast, lreg, lt_em, KirScalar::I64);
+                    let rc = coerce_reg(ctx.body_out, ctx.next_tmp, ctx.used_bcast, rreg, rt_em, KirScalar::I64);
+                    let narrow = ty
+                        .int_spec()
+                        .or_else(|| ctx.f.val_types.get(dst).and_then(|t| t.int_spec()))
+                        .or_else(|| ctx.f.val_int_widths.get(dst).copied());
+                    let is_unsigned = narrow.is_some_and(|(_, signed)| !signed);
+                    let need_div0 = ctx.opts.checked_overflow && !*proved_nonzero_div;
+                    let need_min_m1 = ctx.opts.checked_overflow && !*proved_no_overflow && !is_unsigned;
+                    if need_div0 || need_min_m1 {
+                        *ctx.ovf_ops += 1;
+                        let div0_cond = if need_div0 {
+                            let z = (ctx.next_tmp)("divz");
+                            let is_z = (ctx.next_tmp)("divis0");
+                            let _ = writeln!(ctx.body_out, "    {} = const.i64 0", z);
+                            let _ = writeln!(ctx.body_out, "    {} = icmp.eq.i1 {}, {}", is_z, rc, z);
+                            Some(is_z)
+                        } else {
+                            None
+                        };
+                        let min_m1_cond = if need_min_m1 {
+                            let min_v = match narrow {
+                                Some((bits @ (8 | 16 | 32), true)) => -(1i64 << (bits - 1)),
+                                _ => i64::MIN,
+                            };
+                            let min_c = (ctx.next_tmp)("divmin");
+                            let m1_c = (ctx.next_tmp)("divm1");
+                            let is_min = (ctx.next_tmp)("ismin");
+                            let is_m1 = (ctx.next_tmp)("ism1");
+                            let ov = (ctx.next_tmp)("divov");
+                            let _ = writeln!(ctx.body_out, "    {} = const.i64 {}", min_c, min_v);
+                            let _ = writeln!(ctx.body_out, "    {} = const.i64 -1", m1_c);
+                            let _ = writeln!(ctx.body_out, "    {} = icmp.eq.i1 {}, {}", is_min, lc, min_c);
+                            let _ = writeln!(ctx.body_out, "    {} = icmp.eq.i1 {}, {}", is_m1, rc, m1_c);
+                            let _ = writeln!(ctx.body_out, "    {} = and.i1 {}, {}", ov, is_min, is_m1);
+                            Some(ov)
+                        } else {
+                            None
+                        };
+                        let bad = match (div0_cond, min_m1_cond) {
+                            (Some(a), Some(b)) => {
+                                let both = (ctx.next_tmp)("divbad");
+                                let _ = writeln!(ctx.body_out, "    {} = or.i1 {}, {}", both, a, b);
+                                both
+                            }
+                            (Some(a), None) | (None, Some(a)) => a,
+                            (None, None) => unreachable!(),
+                        };
+                        emit_ovf_trap_guard(ctx.body_out, ctx.split_counter, &bad);
+                    } else if ctx.opts.checked_overflow {
+                        *ctx.nsw_ops += 1;
+                    }
+                    let _ = writeln!(ctx.body_out, "    {} = {}.i64 {}, {}", dreg, mnem, lc, rc);
+                    ctx.emitted_tys.insert(*dst, KirScalar::I64);
+                }
+                "UDiv" | "UMod" => {
+                    let mnem = if op == "UMod" { "urem" } else { "udiv" };
+                    let lc = coerce_reg(ctx.body_out, ctx.next_tmp, ctx.used_bcast, lreg, lt_em, KirScalar::I64);
+                    let rc = coerce_reg(ctx.body_out, ctx.next_tmp, ctx.used_bcast, rreg, rt_em, KirScalar::I64);
+                    if ctx.opts.checked_overflow && !*proved_nonzero_div {
+                        *ctx.ovf_ops += 1;
+                        let z = (ctx.next_tmp)("udivz");
+                        let is_z = (ctx.next_tmp)("udivis0");
+                        let _ = writeln!(ctx.body_out, "    {} = const.i64 0", z);
+                        let _ = writeln!(ctx.body_out, "    {} = icmp.eq.i1 {}, {}", is_z, rc, z);
+                        emit_ovf_trap_guard(ctx.body_out, ctx.split_counter, &is_z);
+                    } else if ctx.opts.checked_overflow {
+                        *ctx.nsw_ops += 1;
+                    }
+                    let _ = writeln!(ctx.body_out, "    {} = {}.i64 {}, {}", dreg, mnem, lc, rc);
+                    ctx.emitted_tys.insert(*dst, KirScalar::I64);
+                }
+                "Shl" | "Shr" | "UShr" => {
                     let mnem = match op.as_str() {
-                        "Div" => "sdiv",
-                        "UDiv" => "udiv",
-                        "Mod" => "srem",
-                        "UMod" => "urem",
                         "Shl" => "shl",
                         "Shr" => "ashr",
                         _ => "lshr",
@@ -1042,5 +1113,124 @@ pub fn main() Int { 0 }
         );
         let kbc = encode_kir_text_to_kbc(&kir.kir_text).expect("DEF-80 KIR must encode to .kbc");
         assert!(!kbc.is_empty());
+    }
+
+    #[test]
+    fn proved_nonzero_div_decouples_div0_and_min_m1_guards_in_kir_and_val_type_names() {
+        let src = r#"
+record Boxed {
+    val Int
+}
+pub fn safe_div(x Int, d Int where self > 0) Int { x / d }
+pub fn safe_udiv(x UInt64, d UInt64 where self != 0u64) UInt64 { x / d }
+pub fn nz_div_maybe_neg1(x Int, d Int where self != 0) Int { x / d }
+pub fn make_box(v Int) Boxed { Boxed { val = v } }
+pub fn main() Int { 0 }
+"#;
+        let prog = taut_syntax::parse(src).expect("parse");
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+        assert!(
+            rep.mir.proved_nonzero_divs.len() >= 3,
+            "expected all 3 divisions in proved_nonzero_divs, got {:?}",
+            rep.mir.proved_nonzero_divs
+        );
+
+        // 1. Verified lowering: `safe_div` & `safe_udiv` emit 0 guards; `nz_div_maybe_neg1`
+        //    elides `%divis0` while keeping `%divmin`/`%divm1`/`trap 1` for `i64::MIN / -1`.
+        let mir_verified = lower_program_to_ssa_mir(&prog, &rep.mir.to_mir_hints());
+        let make_box_fn = mir_verified
+            .functions
+            .iter()
+            .find(|f| f.name == "make_box")
+            .expect("make_box MIR");
+        assert!(
+            make_box_fn.val_type_names.values().any(|t| t == "Boxed"),
+            "expected MirFunction.val_type_names to record nominal `Boxed`, got {:?}",
+            make_box_fn.val_type_names
+        );
+
+        let kir_v = emit_kir_from_mir(
+            &mir_verified,
+            &KirEmitOptions {
+                module_name: "proved_nz_verified".into(),
+                checked_overflow: true,
+                rename_main_for_c_entry: true,
+                ..Default::default()
+            },
+        )
+        .expect("emit verified KIR");
+
+        let fn_body = |kir: &str, name: &str| -> String {
+            let marker = format!("@{name}(");
+            let start = kir
+                .find(&marker)
+                .unwrap_or_else(|| panic!("missing fn `{name}` in KIR:\n{kir}"));
+            let tail = &kir[start..];
+            let end = tail.find("\n}\n").map(|i| i + 3).unwrap_or(tail.len());
+            tail[..end].to_string()
+        };
+
+        let body_safe_div = fn_body(&kir_v.kir_text, "taut_fn_safe_div");
+        assert!(
+            body_safe_div.contains("sdiv.i64")
+                && !body_safe_div.contains("divis0")
+                && !body_safe_div.contains("divmin")
+                && !body_safe_div.contains("trap 1"),
+            "safe_div (d > 0) must emit 0 div-by-zero and 0 MIN/-1 guards:\n{}",
+            body_safe_div
+        );
+
+        let body_safe_udiv = fn_body(&kir_v.kir_text, "taut_fn_safe_udiv");
+        assert!(
+            body_safe_udiv.contains("udiv.i64")
+                && !body_safe_udiv.contains("udivis0")
+                && !body_safe_udiv.contains("trap 1"),
+            "safe_udiv (d != 0u64) must emit 0 div-by-zero guards:\n{}",
+            body_safe_udiv
+        );
+
+        let body_nz_div = fn_body(&kir_v.kir_text, "taut_fn_nz_div_maybe_neg1");
+        assert!(
+            body_nz_div.contains("sdiv.i64")
+                && !body_nz_div.contains("divis0")
+                && body_nz_div.contains("divmin")
+                && body_nz_div.contains("divm1")
+                && body_nz_div.contains("trap 1"),
+            "nz_div_maybe_neg1 (d != 0) must elide div-zero check while KEEPING MIN/-1 trap guard:\n{}",
+            body_nz_div
+        );
+
+        // 2. Fail-closed unproved lowering (`proved_nonzero_divs` empty EVEN WITH `proved_no_overflow` set):
+        //    both `safe_div` and `safe_udiv` MUST emit explicit divisor==0 trap guards!
+        let mut hints_no_nz = rep.mir.to_mir_hints();
+        hints_no_nz.proved_nonzero_divs = taut_syntax::ProofSet::new();
+        let mir_unproved = lower_program_to_ssa_mir(&prog, &hints_no_nz);
+        let kir_u = emit_kir_from_mir(
+            &mir_unproved,
+            &KirEmitOptions {
+                module_name: "proved_nz_unproved".into(),
+                checked_overflow: true,
+                rename_main_for_c_entry: true,
+                ..Default::default()
+            },
+        )
+        .expect("emit unproved KIR");
+
+        let u_safe_div = fn_body(&kir_u.kir_text, "taut_fn_safe_div");
+        assert!(
+            u_safe_div.contains("divis0") && u_safe_div.contains("trap 1"),
+            "unproved signed div must fail closed and emit div-by-zero guard:\n{}",
+            u_safe_div
+        );
+        let u_safe_udiv = fn_body(&kir_u.kir_text, "taut_fn_safe_udiv");
+        assert!(
+            u_safe_udiv.contains("udivis0") && u_safe_udiv.contains("trap 1"),
+            "unproved UInt64 div must fail closed and emit div-by-zero guard even when proved_no_overflow is set:\n{}",
+            u_safe_udiv
+        );
+
+        assert!(!encode_kir_text_to_kbc(&kir_v.kir_text).expect("encode verified KIR").is_empty());
+        assert!(!encode_kir_text_to_kbc(&kir_u.kir_text).expect("encode unproved KIR").is_empty());
     }
 }
