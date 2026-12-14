@@ -557,7 +557,7 @@ pub const CLI_SUMMARY_CACHE_VERSION: &str = "v1";
 /// Cache format/semantics version for `.taut-cache/mc_<ver>/<hash>.json`.
 pub const MODELCHECK_CACHE_VERSION: &str = "v1";
 /// Cache format/semantics version for `.taut-cache/fn_<ver>/<hash>.json` (per-function transitive dep-graph early-cutoff cache).
-pub const FN_VERIFY_CACHE_VERSION: &str = "v47";
+pub const FN_VERIFY_CACHE_VERSION: &str = "v48";
 pub(crate) const MAX_SHARDED_CACHE_ENTRIES: usize = 512;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const MAX_FN_SHARDED_CACHE_ENTRIES: usize = 8192;

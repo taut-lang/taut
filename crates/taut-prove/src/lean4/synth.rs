@@ -1644,6 +1644,7 @@ fn try_synth_definitional_rfl(f: &FnDecl, ens: &Expr, fname: &str) -> Option<Str
         local_types: &empty_map,
         record_field_types: &empty_fields,
         repr_tag_fns: &empty_map,
+        lifted_method_fns: &empty_fields,
     };
     let body_lean = super::render_lean_block_with_ctx(&f.body, false, &rctx);
     let rhs_lean = super::render_lean_expr_with_ctx(other, false, &rctx);

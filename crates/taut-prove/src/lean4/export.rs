@@ -232,6 +232,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
     let empty_locals = BTreeMap::new();
     let fn_keys_preview: Vec<String> = fn_entries.iter().map(|e| e.key.clone()).collect();
     let repr_tag_fns = build_repr_tag_fn_map(program, &fn_keys_preview);
+    let lifted_method_fns = build_lifted_method_fn_map(program, &fn_keys_preview);
     let record_field_types = build_record_field_type_map(program);
     let const_render_ctx = LeanRenderCtx {
         overloaded: &empty_overloaded,
@@ -240,6 +241,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
         local_types: &empty_locals,
         record_field_types: &record_field_types,
         repr_tag_fns: &repr_tag_fns,
+        lifted_method_fns: &lifted_method_fns,
     };
     for item in &program.items {
         if let Item::Const(c) = item {
@@ -547,9 +549,11 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
         let dctx = CallDepCtx {
             known_globals: &known_globals,
             overloaded: &overloaded_names,
+            layout: Some(&layout),
             local_types: &fn_local_types,
             record_field_types: &record_field_types,
             repr_tag_fns: &repr_tag_fns,
+            lifted_method_fns: &lifted_method_fns,
         };
         let mut deps = BTreeSet::new();
         if collect_block_call_deps(&f.body, &dctx, &locals, &mut deps) {
@@ -607,6 +611,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
             local_types: &fn_local_types,
             record_field_types: &record_field_types,
             repr_tag_fns: &repr_tag_fns,
+            lifted_method_fns: &lifted_method_fns,
         };
         let is_lemma = f
             .attrs
@@ -1102,6 +1107,7 @@ pub(super) fn export_verify_lean_bridge_spec(
         .collect();
 
     let repr_tag_fns = build_repr_tag_fn_map(program, &fn_keys);
+    let lifted_method_fns = build_lifted_method_fn_map(program, &fn_keys);
     let record_field_types = build_record_field_type_map(program);
 
     // Collect raw ident references per function (body + requires + ensures) for transitive cone BFS
@@ -1132,9 +1138,11 @@ pub(super) fn export_verify_lean_bridge_spec(
         let dctx = CallDepCtx {
             known_globals: &known_globals,
             overloaded: &overloaded_names,
+            layout: Some(&layout),
             local_types: &fn_local_types,
             record_field_types: &record_field_types,
             repr_tag_fns: &repr_tag_fns,
+            lifted_method_fns: &lifted_method_fns,
         };
         let mut deps = BTreeSet::new();
         if collect_block_call_deps(&f.body, &dctx, &locals, &mut deps) {
@@ -1277,6 +1285,7 @@ pub(super) fn export_verify_lean_bridge_spec(
         local_types: &empty_bridge_locals,
         record_field_types: &record_field_types,
         repr_tag_fns: &repr_tag_fns,
+        lifted_method_fns: &lifted_method_fns,
     };
     for item in &program.items {
         if let Item::Const(c) = item {
@@ -1545,6 +1554,7 @@ pub(super) fn export_verify_lean_bridge_spec(
             local_types: &fn_local_types,
             record_field_types: &record_field_types,
             repr_tag_fns: &repr_tag_fns,
+            lifted_method_fns: &lifted_method_fns,
         };
         let is_self_rec = fn_deps[fidx].contains(fn_key)
             || (!overloaded_names.contains(&f.name) && block_mentions_ident(&f.body, &f.name));
@@ -1624,6 +1634,7 @@ pub(super) fn export_verify_lean_bridge_spec(
                 local_types: &fn_local_types,
                 record_field_types: &record_field_types,
                 repr_tag_fns: &repr_tag_fns,
+                lifted_method_fns: &lifted_method_fns,
             };
             let mut forall_binders: Vec<String> = f
                 .type_params

@@ -1299,3 +1299,109 @@ pub pure fn signed_off_shr(s SignedOff) Int64
     let _ = fs::remove_dir_all(&tmp);
 }
 
+#[test]
+fn lean4_def138_textbuilder_push_and_record_push_machine_check() {
+    let src = r#"
+pub record TextBuilder {
+    pub handle Int
+}
+
+impl TextBuilder {
+    pub pure fn new() TextBuilder {
+        TextBuilder { handle = 0 }
+    }
+}
+
+pub pure fn emit_kw(b TextBuilder, s Text) {
+    b.push(s)
+}
+
+pub pure fn emit_cond(b TextBuilder, flag Bool) {
+    if flag {
+        b.push("true")
+    } else {
+        b.push("false")
+    }
+}
+
+pub pure fn emit_local(s Text) {
+    let b = TextBuilder.new()
+    b.push(s)
+}
+
+pub record IntStack {
+    pub items List[Int]
+}
+
+impl IntStack {
+    pub pure fn push(self, x Int) IntStack {
+        IntStack { items = self.items.push(x) }
+    }
+}
+
+pub pure fn push_one_stack(s IntStack, x Int) IntStack
+    ensures result == s.push(x)
+{
+    s.push(x)
+}
+
+pub pure fn list_push_val(xs List[Int], x Int) List[Int]
+    ensures result == xs.push(x)
+{
+    xs.push(x)
+}
+
+pub pure fn clamp_nonneg(n Int) Int
+    ensures result >= 0
+{
+    if n < 0 { 0 } else { n }
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse DEF-138 TextBuilder/List/Record push spec");
+    let tmp = std::env::temp_dir().join(format!(
+        "taut_lean4_def138_push_guard_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    let manifest = write_lean4_export_dir(&tmp, &prog, "Def138PushGuardSpec").expect("export");
+    let spec = fs::read_to_string(tmp.join(&manifest.spec_file)).unwrap();
+
+    // 1. TextBuilder.push MUST NOT be lowered to `b ++ [...]` (`HAppend TextBuilder (List String)`)
+    assert!(
+        !spec.contains("b ++ ["),
+        "DEF-138: TextBuilder.push must NOT lower to Lean List append `b ++ [...]`:\n{}",
+        spec
+    );
+    assert!(
+        !spec.contains("def emit_kw") && !spec.contains("def emit_cond") && !spec.contains("def emit_local"),
+        "DEF-138: pure fns calling unmodeled TextBuilder.push must not emit broken Lean defs:\n{}",
+        spec
+    );
+    // 2. List.push MUST continue lowering to `(xs ++ [x])` and `(self.items ++ [x])`
+    assert!(
+        spec.contains("(xs ++ [x])") && spec.contains("(self.items ++ [x])"),
+        "DEF-138: List.push must still lower to Lean List append:\n{}",
+        spec
+    );
+    // 3. User record pure method `IntStack.push` MUST lower to `(IntStack_push s x)`
+    assert!(
+        spec.contains("(IntStack_push s x)"),
+        "DEF-138: user record `s.push(x)` must lower to lifted `(IntStack_push s x)`:\n{}",
+        spec
+    );
+    assert!(
+        contains_unsound_lean_token(&spec).is_none(),
+        "DEF-138: expected 0 sorry/admit/axiom in spec:\n{}",
+        spec
+    );
+    let rep = verify_lean4_certificates_dir(&tmp).expect("verify lean4 DEF-138");
+    assert!(
+        rep.ok && rep.verified >= 2,
+        "DEF-138 live Lean 4 verification failed (expected >=2 0-sorry proofs): {:?}\nSPEC:\n{}",
+        rep.failed,
+        spec
+    );
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+
