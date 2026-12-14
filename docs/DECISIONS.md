@@ -775,6 +775,40 @@
   - `TAUT_TOOLCHAIN` selects startup dispatch (`local` default, `auto` re-exec when `taut.toml` requires a newer `toolchain`/`taut` version than the active binary, or explicit pinned `tautX.Y.Z`), guarding recursion with `TAUT_TOOLCHAIN_REEXEC=1` and binding `TAUT_STD_DIR` to the switched toolchain's bundled `share/taut/std/`.
   - `taut toolchain <list|current|path [<ver>]>` reports installed bundled toolchains, active compatibility state, and executable paths.
 
+### D-71 · Strict `match` Pattern-vs-Scrutinee Typing, Enum Exhaustiveness & Nominal `@distinct` Indexing
+- **Strict `Pattern::Variant` Type & Arity Checking (`crates/taut-verify/src/checker/exprs_patterns.rs`, closing `DEF-123`)**:
+  - Every `Pattern::Variant` (both unit and single-payload forms) and `Pattern::VariantMulti` inside a `match` expression MUST match the scrutinee's resolved enum type (`Option`, `Result`, or a user `enum`), including qualifier name, variant membership, and payload arity, recursively through nested tuple, record, bind, and payload patterns.
+  - Matching a variant pattern against a non-enum scrutinee (e.g., `Ok(x)`/`Err(e)` on `List[Text]` or `Int`), matching a variant belonging to a different enum (`Ok(x)` on `Option[Int]`, `OtherEnum.Var` on `MyEnum`), attaching a payload to a unit variant (`None(x)`), or passing a mismatched payload arity fails closed with **`E0205`** (`VERIFY_CACHE_VERSION = v55`, `FN_VERIFY_CACHE_VERSION = v44`).
+  - Enum `match` expressions enforce full-branch exhaustiveness (**`E0301`**); wildcard `_` arms are permitted whenever they cover the remaining variants. Existing opt-in `std.verify.strict_match` (`E0302`) remains unchanged and is not mandated on ordinary `match` expressions.
+- **Nominal `@distinct` Built-In Sequence Index Rejection (`crates/taut-verify/src/checker/{distinct,exprs,fn_check_assign}.rs`, closing `DEF-102`)**:
+  - Indexing built-in sequence types (`List[T]`, `[T; N]`, `Bytes`, `BytesSlice`, `Span[T]`, `MutSpan[T]`, `Text`, `ByteStr`) on reads (`xs[i]`), slices (`xs[a..b]`), or element writes (`xs[i] = v`) MUST reject bare `@distinct` nominal types as index expressions fail-closed with **`E0205`**.
+  - Callers MUST either extract the underlying integer explicitly via `.raw()` (`xs[id.raw()]`) or use a nominal-keyed container implementing `ops.Index` such as `std.collections.TypedList[K, V]`.
+
+### D-72 · `union` Keyword Retention & Anti-Capability-Theatre Verification
+- **`union` Keyword Retained (`D-01`)**:
+  - `union` remains in the 35-keyword core lexer set as the sole canonical untagged C-ABI union declaration for `@ffi.repr(C)` systems and hardware interop.
+- **Anti-Capability-Theatre Enforcement**:
+  - Capability and typestate tokens close capability-theatre bypasses across three compiler-enforced invariants:
+    1. **Cross-Package Non-Forgeability (`D-63`)**: non-`pub` fields on `pub record` statically reject external record-literal forgery and direct field tampering (`E0235`).
+    2. **Linear Provenance Integrity**: single-function local mint-and-consume `@linear` capability theatre without crossing an authorized constructor/gate boundary is rejected statically.
+    3. **Gate CFG Dominance (`@verify.gate`)**: security-sensitive sinks annotated with `@verify.gate` statically require CFG dominance of the designated authorization/validation gate along every path reaching the sink.
+
+### D-73 · Zero-`E0412` Core `std/` Under `--strict-overflow` & Default Strict-Overflow Receipts
+- **Core `std/` Strict-Overflow Compliance**:
+  - Core `std/` modules MUST pass `taut check --strict-overflow` with zero `E0412` diagnostics.
+  - Intentional two's-complement modular, cryptographic, and hash arithmetic in `std/` MUST be isolated inside contextual `wrapping { ... }` blocks (`D-59`), while all other arithmetic is discharged via statically verified bounds and invariants.
+- **Default Strict-Overflow Receipts**:
+  - Clean `std/` strict-overflow compliance enables user projects to verify cleanly with `--strict-overflow` and emit `strict_overflow_enabled = true` receipts by default without stdlib false positives.
+
+### D-74 · Zero Checked-In `.ll` Blobs, Pure-Taut Crate Consolidation & Minimal OS PAL Runtime
+- **Zero Generated `.ll` Blobs in Git**:
+  - Checked-in generated LLVM IR `.ll` blobs are retired from Git version control (mirroring `H12` `.wasm` policy) and generated deterministically from Pure-Taut runtime sources during build/packaging.
+- **Pure-Taut Toolchain Consolidation & Runtime Symbol Isolation**:
+  - Redundant Rust helper crates (including `taut-llm`) are retired in favor of Pure-Taut `packages/*` modules.
+  - Runtime link symbols are strictly isolated to prevent host/guest symbol collisions across freestanding, library, and hosted builds (`DEF-124`).
+- **Minimal OS PAL C11 Boundary**:
+  - Residual C11 runtime code shrinks strictly to the minimal OS Platform Abstraction Layer (PAL): direct raw syscalls where the OS ABI guarantees a stable syscall boundary (Linux/BSD) and minimal C-ABI shims strictly where required by the OS (macOS `libSystem`, Win32/UCRT).
+
 
 
 

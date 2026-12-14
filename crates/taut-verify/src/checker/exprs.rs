@@ -1306,8 +1306,29 @@ impl CheckerCtx {
                 let raw_tty = self.infer_expr_type(target, var_types);
                 self.record_semantic_expr_end_type(target.span, &raw_tty);
                 let tty = self.resolve_base_type(&raw_tty);
+                self.check_builtin_sequence_index_not_distinct(target, &raw_tty, &tty, index, var_types);
                 // Record authoritative Typed HIR resolution for `Index` read/slice (shared by lower, MIR, LLVM, JIT & LSP).
                 let resolved_idx = self.resolve_index_hir_op(expr, index, &raw_tty, &tty);
+                if let IndexTargetKind::UserImpl { ref key_ty, .. } = resolved_idx.kind {
+                    let raw_idx_ty = self.infer_expr_type(index, var_types);
+                    let int_lit_ok = matches!(&index.kind, ExprKind::Int(_))
+                        && self.distinct_type_info(key_ty).is_none()
+                        && self.is_int_ty(key_ty);
+                    if !int_lit_ok && !self.types_compatible(key_ty, &raw_idx_ty) {
+                        self.acc.diagnostics.push(Diagnostic {
+                            code: "E0205".into(),
+                            message: format!(
+                                "index type mismatch on `{}`: expected `{}`, found `{}`",
+                                raw_tty.display_name(),
+                                key_ty.display_name(),
+                                raw_idx_ty.display_name()
+                            ),
+                            span: index.span,
+                            notes: vec![],
+                            counterexample: BTreeMap::new(),
+                        });
+                    }
+                }
                 self.record_semantic_expr_end_type(expr.span, &resolved_idx.output_ty);
                 if expr.id.is_valid() {
                     self.acc.hir.index_ops.insert(expr.id, resolved_idx);
