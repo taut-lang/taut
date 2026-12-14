@@ -36,6 +36,7 @@ pub(crate) struct AggregateEmitCtx<'a> {
     pub local_alloc_recs: &'a BTreeSet<MirVal>,
     pub unique_local_records: &'a BTreeSet<String>,
     pub immutable_record_locals: &'a BTreeSet<String>,
+    pub non_invariant_ptr_vals: &'a BTreeSet<MirVal>,
     pub tracked_borrow_locals: &'a BTreeSet<String>,
     pub unboxed_scalar_records: &'a BTreeSet<String>,
     pub flat_pod_enabled: &'a BTreeSet<String>,
@@ -454,10 +455,11 @@ pub(crate) fn emit_aggregate_inst(
                         let _ = writeln!(ctx.body_out, "    jmp {}()", d_lbl);
                         let _ = writeln!(ctx.body_out, "{}():", d_lbl);
                     } else {
-                        let is_inv_field = ctx
-                            .val_local_origin
-                            .get(target)
-                            .is_some_and(|ln| ctx.immutable_record_locals.contains(ln));
+                        let is_inv_field = !ctx.non_invariant_ptr_vals.contains(target)
+                            && ctx
+                                .val_local_origin
+                                .get(target)
+                                .is_some_and(|ln| ctx.immutable_record_locals.contains(ln));
                         let off = (ctx.next_tmp)("foff");
                         let ptr = (ctx.next_tmp)("fptr");
                         let _ = writeln!(ctx.body_out, "    {} = const.i64 {}", off, slot * 8);
@@ -828,7 +830,9 @@ pub(crate) fn emit_aggregate_inst(
             );
             let loaded = (ctx.next_tmp)("ltag");
             let want = (ctx.next_tmp)("wtag");
-            let inv_flag = if ctx.agg_slots.contains_key(target) {
+            let inv_flag = if ctx.agg_slots.contains_key(target)
+                || ctx.non_invariant_ptr_vals.contains(target)
+            {
                 ""
             } else {
                 ".invariant"
@@ -875,7 +879,9 @@ pub(crate) fn emit_aggregate_inst(
             );
             let off = (ctx.next_tmp)("eoff");
             let ptr = (ctx.next_tmp)("eptr");
-            let inv_flag = if ctx.agg_slots.contains_key(target) {
+            let inv_flag = if ctx.agg_slots.contains_key(target)
+                || ctx.non_invariant_ptr_vals.contains(target)
+            {
                 ""
             } else {
                 ".invariant"

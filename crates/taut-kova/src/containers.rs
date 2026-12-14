@@ -32,6 +32,7 @@ pub(crate) struct ContainerEmitCtx<'a> {
     pub(crate) mvs_cow: &'a MvsCowInfo,
     pub(crate) rmw_cell_locals: &'a BTreeSet<String>,
     pub(crate) len_mutated_locals: &'a BTreeSet<String>,
+    pub(crate) non_invariant_ptr_vals: &'a BTreeSet<MirVal>,
     pub(crate) unique_local_lists: &'a BTreeSet<String>,
     pub(crate) unboxed_scalar_records: &'a BTreeSet<String>,
     pub(crate) flat_pod_enabled: &'a BTreeSet<String>,
@@ -352,10 +353,11 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                 KirScalar::I64,
             );
             let target_tn = val_ty_names.get(target).map(String::as_str);
-            let len_is_inv = !mvs_cow.fn_has_mutation
-                || val_local_origin
-                    .get(target)
-                    .is_some_and(|ln| !len_mutated_locals.contains(ln));
+            let len_is_inv = if let Some(ln) = val_local_origin.get(target) {
+                !len_mutated_locals.contains(ln)
+            } else {
+                !mvs_cow.fn_has_mutation && !ctx.non_invariant_ptr_vals.contains(target)
+            };
             if let Some(nwords) = flat_pod_list_words_if_enabled(
                 target_tn,
                 &flat_pod_enabled,

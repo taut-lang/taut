@@ -1029,3 +1029,175 @@ entry(i64 %n):
         err2
     );
 }
+
+#[test]
+fn def135_match_immutable_enum_and_alias_passed_to_non_readonly_call() {
+    let src = r#"
+pub enum JsonVal {
+    JNull
+    JNum(Int)
+    JObj(List[Int])
+}
+
+pub record Pair {
+    pub a Int
+    pub b Int
+}
+
+fn make_val(n Int) JsonVal {
+    if n > 0 {
+        JsonVal.JObj([n, n + 10])
+    } else {
+        JsonVal.JNull
+    }
+}
+
+fn make_rec(n Int) Pair {
+    Pair { a = n, b = n * 2 }
+}
+
+// Non-readonly helpers (allocate/mutate a local list so `is_pure_readonly == false`,
+// forcing Kova KIR to emit non-`call.readonly` calls passing their argument pointer).
+fn helper_val(v JsonVal) Int {
+    var acc = [1]
+    match v {
+        JsonVal.JObj(xs) => {
+            acc = push(acc, xs[0] + xs[1])
+            acc[1]
+        }
+        JsonVal.JNum(x) => {
+            acc = push(acc, x)
+            acc[1]
+        }
+        JsonVal.JNull => 0
+    }
+}
+
+fn helper_rec(p Pair) Int {
+    var acc = [p.a]
+    acc = push(acc, p.b)
+    acc[0] + acc[1]
+}
+
+fn helper_list(xs List[Int]) Int {
+    var acc = [0]
+    acc = push(acc, xs[0] + xs[1])
+    acc[1]
+}
+
+// 1. Exact DEF-135 reproducer: match immutable enum param, then pass to non-readonly helper.
+fn inspect_param(root JsonVal) Int {
+    match root {
+        JsonVal.JObj(_) => {}
+        _ => { return 0 }
+    }
+    helper_val(root)
+}
+
+// 2. Local variable match with payload extraction (`EnumTagEq` + `EnumFieldLoad`) + helper call.
+fn inspect_local_and_payload(n Int) Int {
+    let root = make_val(n)
+    match root {
+        JsonVal.JObj(xs) => {
+            if len(xs) == 0 {
+                return 0
+            }
+        }
+        _ => { return 0 }
+    }
+    helper_val(root)
+}
+
+// 3. Aliased enum local (`let alias = root; match root; helper(alias)`).
+fn inspect_aliased_enum(n Int) Int {
+    let root = make_val(n)
+    let alias = root
+    match root {
+        JsonVal.JObj(_) => {}
+        _ => { return 0 }
+    }
+    helper_val(alias)
+}
+
+// 4. Aliased record local (`let r2 = r; r.a; helper_rec(r2)`).
+fn inspect_aliased_rec(n Int) Int {
+    let r = make_rec(n)
+    let r2 = r
+    let a = r.a
+    a + helper_rec(r2)
+}
+
+// 5. Aliased list local (`let ys = xs; xs[0]; helper_list(ys)`).
+fn inspect_aliased_list(n Int) Int {
+    let xs = [n, n + 5]
+    let ys = xs
+    let first = xs[0]
+    first + helper_list(ys)
+}
+
+// 6. Positive control: non-escaping immutable enum match MUST still emit `load.invariant.i64`.
+fn pure_tag_score(v JsonVal) Int {
+    match v {
+        JsonVal.JObj(xs) => len(xs)
+        JsonVal.JNum(x) => x
+        JsonVal.JNull => 0
+    }
+}
+
+pub fn main() Int {
+    let v = make_val(7)
+    let a = inspect_param(v)
+    let b = inspect_local_and_payload(8)
+    let c = inspect_aliased_enum(9)
+    let d = inspect_aliased_rec(4)
+    let e = inspect_aliased_list(6)
+    let f = pure_tag_score(v)
+    // a = 7+17 = 24, b = 8+18 = 26, c = 9+19 = 28, d = 4+(4+8) = 16, e = 6+(6+11) = 23, f = 2
+    // total = 24 + 26 + 28 + 16 + 23 + 2 = 119
+    a + b + c + d + e + f
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse DEF-135 test");
+    let rep = taut_verify::check_program(&prog);
+    assert!(rep.ok, "DEF-135 verify failed: {:?}", rep.diagnostics);
+    let (mir, meta) =
+        crate::prepare_ssa_mir_and_meta_for_kova(&prog, &rep, None).expect("prep DEF-135 MIR");
+    let kir = crate::emit_kir_from_mir(
+        &mir,
+        &crate::KirEmitOptions {
+            module_name: "def135_load_invariant_call_alias".into(),
+            meta: Some(meta.clone()),
+            ..crate::KirEmitOptions::default()
+        },
+    )
+    .expect("DEF-135 KIR emission + fail-closed load.invariant validation MUST pass");
+
+    // Positive control: `pure_tag_score` never passes `v` to a non-readonly call, so it keeps `load.invariant.i64`.
+    let pure_fn_start = kir
+        .kir_text
+        .find("fn @taut_fn_pure_tag_score(")
+        .expect("pure_tag_score emitted in KIR");
+    let pure_fn_body = &kir.kir_text[pure_fn_start..];
+    let pure_fn_end = pure_fn_body.find("\n}\n").unwrap_or(pure_fn_body.len());
+    assert!(
+        pure_fn_body[..pure_fn_end].contains("load.invariant.i64"),
+        "non-escaping pure enum match should keep `load.invariant.i64`:\n{}",
+        &pure_fn_body[..pure_fn_end]
+    );
+
+    if crate::is_kova_available() {
+        let run = crate::run_mir_with_kova_with_meta(
+            &mir,
+            "def135_load_invariant_call_alias",
+            false,
+            Some(meta),
+        )
+        .expect("run DEF-135 on Kova native backend");
+        assert_eq!(run.exit_code, 0, "stdout: {}", run.stdout);
+        assert!(
+            run.stdout.contains("main() => 119"),
+            "unexpected DEF-135 result (expected 119):\n{}",
+            run.stdout
+        );
+    }
+}

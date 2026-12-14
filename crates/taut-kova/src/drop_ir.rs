@@ -1543,7 +1543,7 @@ pub(crate) fn emit_drop_discarded_fresh_enum(
 
     if !arms.is_empty() {
         let tag_r = next_tmp("detag");
-        let _ = writeln!(body_out, "    {} = load.invariant.i64 {}, align 8", tag_r, enum_reg);
+        let _ = writeln!(body_out, "    {} = load.i64 {}, align 8", tag_r, enum_reg);
         let done_lbl = format!("dedone_{}_{}", bb_id, *split_counter);
         *split_counter += 1;
         for (ai, (vtag, rec_opt)) in arms.iter().enumerate() {

@@ -463,6 +463,247 @@ pub(crate) fn compute_flat_pod_enabled(
     enabled
 }
 
+/// True iff `MirInst::Call` to `callee` is guaranteed to emit either no call (inline/rodata)
+/// or a `call.readonly.*` instruction in KIR (never a mutable call arg in `validate.rs` / Kova 6c).
+fn is_guaranteed_kir_readonly_call(callee: &str, sigs: &BTreeMap<String, FnSig>) -> bool {
+    matches!(
+        callee,
+        "len"
+            | "is_empty"
+            | "byte_at"
+            | "simd_bytes_cmpeq_mask16"
+            | "ctz"
+            | "clz"
+            | "wrapping_add"
+            | "wrapping_sub"
+            | "wrapping_mul"
+            | "saturating_add"
+            | "saturating_sub"
+            | "saturating_mul"
+    ) || taut_mir::parse_rodata_load_callee(callee).is_some()
+        || sigs
+            .get(callee)
+            .is_some_and(|s| s.is_pure_readonly && !matches!(s.ret, KirRet::Void))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum PtrAliasNode {
+    Val(MirVal),
+    Local(String),
+}
+
+/// Builds an undirected alias graph connecting SSA values and locals that may share the same
+/// underlying KIR base pointer (`LoadLocal`, `StoreLocal`, `Copy`, `__ptr_add`, and block params).
+fn build_ptr_alias_graph(f: &MirFunction) -> BTreeMap<PtrAliasNode, Vec<PtrAliasNode>> {
+    let mut adj: BTreeMap<PtrAliasNode, Vec<PtrAliasNode>> = BTreeMap::new();
+    let mut link = |a: PtrAliasNode, b: PtrAliasNode| {
+        adj.entry(a.clone()).or_default().push(b.clone());
+        adj.entry(b).or_default().push(a);
+    };
+    let blk_by_id: BTreeMap<taut_mir::BlockId, &taut_mir::BasicBlock> =
+        f.blocks.iter().map(|b| (b.id, b)).collect();
+    for bb in &f.blocks {
+        for inst in &bb.insts {
+            match inst {
+                MirInst::LoadLocal { dst, name, .. } => {
+                    link(PtrAliasNode::Val(*dst), PtrAliasNode::Local(name.clone()));
+                }
+                MirInst::StoreLocal { name, val } => {
+                    link(PtrAliasNode::Val(*val), PtrAliasNode::Local(name.clone()));
+                }
+                MirInst::UnaryOp {
+                    dst, op, operand, ..
+                } if op == "Copy" => {
+                    link(PtrAliasNode::Val(*dst), PtrAliasNode::Val(*operand));
+                }
+                MirInst::Call {
+                    dst, callee, args, ..
+                } if matches!(callee.as_str(), "__ptr_add" | "ptr_add" | "__mir_ptr_add")
+                    && !args.is_empty() =>
+                {
+                    link(PtrAliasNode::Val(*dst), PtrAliasNode::Val(args[0]));
+                }
+                _ => {}
+            }
+        }
+        let mut link_edge = |tgt: taut_mir::BlockId, args: &[MirVal]| {
+            if let Some(tbb) = blk_by_id.get(&tgt) {
+                for (bp, arg) in tbb.params.iter().zip(args.iter()) {
+                    link(PtrAliasNode::Val(bp.val), PtrAliasNode::Val(*arg));
+                }
+            }
+        };
+        match &bb.term {
+            MirTerminator::Jump { target, args } => link_edge(*target, args),
+            MirTerminator::Branch {
+                then_bb,
+                then_args,
+                else_bb,
+                else_args,
+                ..
+            } => {
+                link_edge(*then_bb, then_args);
+                link_edge(*else_bb, else_args);
+            }
+            _ => {}
+        }
+    }
+    adj
+}
+
+fn flood_ptr_aliases(
+    adj: &BTreeMap<PtrAliasNode, Vec<PtrAliasNode>>,
+    seeds: BTreeSet<PtrAliasNode>,
+) -> BTreeSet<PtrAliasNode> {
+    let mut visited = seeds;
+    let mut work: Vec<PtrAliasNode> = visited.iter().cloned().collect();
+    while let Some(cur) = work.pop() {
+        if let Some(nbrs) = adj.get(&cur) {
+            for nb in nbrs {
+                if visited.insert(nb.clone()) {
+                    work.push(nb.clone());
+                }
+            }
+        }
+    }
+    visited
+}
+
+/// Fail-closed set of SSA `MirVal`s that MUST NOT be dereferenced with `load.invariant.*` (`DEF-135`).
+///
+/// Matches both `validate.rs` Check 2 and Kova's Class 6c `load.invariant` verifier: any value
+/// (or any `LoadLocal`/`StoreLocal`/`Copy`/block-param alias of it) that backs a stack-promoted
+/// aggregate slot, is written via store/field-store/index-store, or is passed to any non-`readonly`
+/// call/method-call/flat-enum helper is marked non-invariant.
+pub(crate) fn collect_non_invariant_ptr_vals(
+    f: &MirFunction,
+    sigs: &BTreeMap<String, FnSig>,
+    agg_slots: &BTreeMap<MirVal, String>,
+    flat_load_slots: &BTreeMap<MirVal, (String, usize)>,
+    escaping_locals: &BTreeSet<String>,
+    stack_array_locals: &BTreeSet<String>,
+) -> BTreeSet<MirVal> {
+    let mut seeds: BTreeSet<PtrAliasNode> = BTreeSet::new();
+    for &v in agg_slots.keys() {
+        seeds.insert(PtrAliasNode::Val(v));
+    }
+    for &v in flat_load_slots.keys() {
+        seeds.insert(PtrAliasNode::Val(v));
+    }
+    for ln in escaping_locals {
+        seeds.insert(PtrAliasNode::Local(ln.clone()));
+    }
+    for ln in stack_array_locals {
+        seeds.insert(PtrAliasNode::Local(ln.clone()));
+    }
+    for &pi in &f.inout_params {
+        if let Some((pname, _)) = f.params.get(pi) {
+            seeds.insert(PtrAliasNode::Local(pname.clone()));
+        }
+    }
+    for pairs in f.call_inout_writebacks.values() {
+        for (_, ln) in pairs {
+            seeds.insert(PtrAliasNode::Local(ln.clone()));
+        }
+    }
+
+    let entry_id = f.blocks.first().map(|b| b.id);
+    let entry_targeted = entry_id.is_some_and(|eid| {
+        f.blocks.iter().any(|b| match &b.term {
+            MirTerminator::Jump { target, .. } => *target == eid,
+            MirTerminator::Branch {
+                then_bb, else_bb, ..
+            } => *then_bb == eid || *else_bb == eid,
+            _ => false,
+        })
+    });
+    let mut store_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for bb in &f.blocks {
+        let is_one_shot_entry = Some(bb.id) == entry_id && !entry_targeted;
+        for inst in &bb.insts {
+            match inst {
+                MirInst::StoreLocal { name, .. } => {
+                    let c = store_counts.entry(name.clone()).or_insert(0);
+                    *c += 1;
+                    if *c >= 2 || !is_one_shot_entry {
+                        seeds.insert(PtrAliasNode::Local(name.clone()));
+                    }
+                }
+                MirInst::FieldStore { target, .. } => {
+                    seeds.insert(PtrAliasNode::Val(*target));
+                }
+                MirInst::MemStore { ptr, .. } => {
+                    seeds.insert(PtrAliasNode::Val(*ptr));
+                }
+                MirInst::AddrOfLocal { dst, name, .. } => {
+                    seeds.insert(PtrAliasNode::Val(*dst));
+                    seeds.insert(PtrAliasNode::Local(name.clone()));
+                }
+                MirInst::StoreIndex { target, val, .. } => {
+                    seeds.insert(PtrAliasNode::Local(target.clone()));
+                    // Flat-enum `StoreIndex` passes `val` to non-readonly `@kova_taut_flat_enum_set`.
+                    seeds.insert(PtrAliasNode::Val(*val));
+                }
+                MirInst::AllocList { elems, .. } => {
+                    // Flat-enum `AllocList` passes elements to non-readonly `@kova_taut_flat_enum_push`.
+                    for ev in elems {
+                        seeds.insert(PtrAliasNode::Val(*ev));
+                    }
+                }
+                MirInst::Call { callee, args, .. } => {
+                    if !is_guaranteed_kir_readonly_call(callee, sigs) {
+                        for a in args {
+                            seeds.insert(PtrAliasNode::Val(*a));
+                        }
+                    }
+                }
+                MirInst::MethodCall {
+                    receiver,
+                    method,
+                    args,
+                    inout_slot,
+                    inout_field,
+                    ..
+                } => {
+                    if let Some(s) = inout_slot {
+                        seeds.insert(PtrAliasNode::Local(s.clone()));
+                    }
+                    if let Some((s, _)) = inout_field {
+                        seeds.insert(PtrAliasNode::Local(s.clone()));
+                    }
+                    if !matches!(
+                        method.as_str(),
+                        "len"
+                            | "is_empty"
+                            | "byte_at"
+                            | "wrapping_add"
+                            | "wrapping_sub"
+                            | "wrapping_mul"
+                    ) {
+                        seeds.insert(PtrAliasNode::Val(*receiver));
+                        for a in args {
+                            seeds.insert(PtrAliasNode::Val(*a));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    if seeds.is_empty() {
+        return BTreeSet::new();
+    }
+    let adj = build_ptr_alias_graph(f);
+    flood_ptr_aliases(&adj, seeds)
+        .into_iter()
+        .filter_map(|n| match n {
+            PtrAliasNode::Val(v) => Some(v),
+            PtrAliasNode::Local(_) => None,
+        })
+        .collect()
+}
+
 /// Returns `(mutated_locals, len_mutated_locals)`:
 /// - `len_mutated_locals`: locals whose container length (`[p + 16]`) could change during the function.
 ///   Note that `StoreIndex` (`xs[i] = v`) NEVER changes `xs.len` (even on COW clone!), so locals only
@@ -475,19 +716,23 @@ pub(crate) fn collect_mutated_locals(
     escaping_locals: &BTreeSet<String>,
 ) -> (BTreeSet<String>, BTreeSet<String>) {
     let mut store_counts: BTreeMap<String, usize> = BTreeMap::new();
-    let mut len_mutated: BTreeSet<String> = escaping_locals.clone();
-    let mut mutated: BTreeSet<String> = escaping_locals.clone();
+    let mut len_seeds: BTreeSet<PtrAliasNode> = escaping_locals
+        .iter()
+        .cloned()
+        .map(PtrAliasNode::Local)
+        .collect();
+    let mut mut_seeds: BTreeSet<PtrAliasNode> = len_seeds.clone();
 
     for &pi in &f.inout_params {
         if let Some((pname, _)) = f.params.get(pi) {
-            len_mutated.insert(pname.clone());
-            mutated.insert(pname.clone());
+            len_seeds.insert(PtrAliasNode::Local(pname.clone()));
+            mut_seeds.insert(PtrAliasNode::Local(pname.clone()));
         }
     }
     for pairs in f.call_inout_writebacks.values() {
         for (_, lname) in pairs {
-            len_mutated.insert(lname.clone());
-            mutated.insert(lname.clone());
+            len_seeds.insert(PtrAliasNode::Local(lname.clone()));
+            mut_seeds.insert(PtrAliasNode::Local(lname.clone()));
         }
     }
 
@@ -498,51 +743,63 @@ pub(crate) fn collect_mutated_locals(
                     let c = store_counts.entry(name.clone()).or_insert(0);
                     *c += 1;
                     if *c >= 2 {
-                        len_mutated.insert(name.clone());
-                        mutated.insert(name.clone());
+                        len_seeds.insert(PtrAliasNode::Local(name.clone()));
+                        mut_seeds.insert(PtrAliasNode::Local(name.clone()));
                     }
                 }
                 MirInst::StoreIndex { target, .. } => {
-                    mutated.insert(target.clone());
+                    mut_seeds.insert(PtrAliasNode::Local(target.clone()));
                 }
                 MirInst::MethodCall {
                     inout_slot,
+                    inout_field,
                     receiver,
                     method,
                     args,
                     ..
                 } => {
                     if let Some(s) = inout_slot {
-                        len_mutated.insert(s.clone());
-                        mutated.insert(s.clone());
+                        len_seeds.insert(PtrAliasNode::Local(s.clone()));
+                        mut_seeds.insert(PtrAliasNode::Local(s.clone()));
+                    }
+                    if let Some((s, _)) = inout_field {
+                        len_seeds.insert(PtrAliasNode::Local(s.clone()));
+                        mut_seeds.insert(PtrAliasNode::Local(s.clone()));
                     }
                     let is_ro = matches!(
                         method.as_str(),
-                        "len" | "is_empty" | "byte_at" | "wrapping_add" | "wrapping_sub" | "wrapping_mul"
+                        "len"
+                            | "is_empty"
+                            | "byte_at"
+                            | "wrapping_add"
+                            | "wrapping_sub"
+                            | "wrapping_mul"
                     );
                     if !is_ro {
+                        len_seeds.insert(PtrAliasNode::Val(*receiver));
+                        mut_seeds.insert(PtrAliasNode::Val(*receiver));
                         if let Some(ln) = val_local_origin.get(receiver) {
-                            len_mutated.insert(ln.clone());
-                            mutated.insert(ln.clone());
+                            len_seeds.insert(PtrAliasNode::Local(ln.clone()));
+                            mut_seeds.insert(PtrAliasNode::Local(ln.clone()));
                         }
                         for a in args {
+                            len_seeds.insert(PtrAliasNode::Val(*a));
+                            mut_seeds.insert(PtrAliasNode::Val(*a));
                             if let Some(ln) = val_local_origin.get(a) {
-                                len_mutated.insert(ln.clone());
-                                mutated.insert(ln.clone());
+                                len_seeds.insert(PtrAliasNode::Local(ln.clone()));
+                                mut_seeds.insert(PtrAliasNode::Local(ln.clone()));
                             }
                         }
                     }
                 }
                 MirInst::Call { callee, args, .. } => {
-                    let is_ro = matches!(callee.as_str(), "len" | "is_empty" | "byte_at")
-                        || taut_mir::parse_rodata_load_callee(callee).is_some()
-                        || sigs.get(callee).is_some_and(|s| s.is_pure_readonly)
-                        || is_readonly_rt_sym(callee);
-                    if !is_ro {
+                    if !is_guaranteed_kir_readonly_call(callee, sigs) {
                         for a in args {
+                            len_seeds.insert(PtrAliasNode::Val(*a));
+                            mut_seeds.insert(PtrAliasNode::Val(*a));
                             if let Some(ln) = val_local_origin.get(a) {
-                                len_mutated.insert(ln.clone());
-                                mutated.insert(ln.clone());
+                                len_seeds.insert(PtrAliasNode::Local(ln.clone()));
+                                mut_seeds.insert(PtrAliasNode::Local(ln.clone()));
                             }
                         }
                     }
@@ -552,6 +809,21 @@ pub(crate) fn collect_mutated_locals(
         }
     }
 
+    let adj = build_ptr_alias_graph(f);
+    let len_mutated: BTreeSet<String> = flood_ptr_aliases(&adj, len_seeds)
+        .into_iter()
+        .filter_map(|n| match n {
+            PtrAliasNode::Local(s) => Some(s),
+            PtrAliasNode::Val(_) => None,
+        })
+        .collect();
+    let mutated: BTreeSet<String> = flood_ptr_aliases(&adj, mut_seeds)
+        .into_iter()
+        .filter_map(|n| match n {
+            PtrAliasNode::Local(s) => Some(s),
+            PtrAliasNode::Val(_) => None,
+        })
+        .collect();
     (mutated, len_mutated)
 }
 
@@ -1138,18 +1410,7 @@ pub(crate) fn collect_immutable_record_locals(
                 }
                 MirInst::FieldStore { target, .. } => mark_mut_val(target, &mut mutated),
                 MirInst::Call { callee, args, .. } => {
-                    let is_ro = sigs.get(callee).is_some_and(|s| s.is_pure_readonly)
-                        || is_readonly_rt_sym(callee)
-                        || matches!(
-                            callee.as_str(),
-                            "len"
-                                | "is_empty"
-                                | "byte_at"
-                                | "simd_bytes_cmpeq_mask16"
-                                | "ctz"
-                                | "clz"
-                        );
-                    if !is_ro {
+                    if !is_guaranteed_kir_readonly_call(callee, sigs) {
                         for a in args { mark_mut_val(a, &mut mutated); }
                     }
                 }
