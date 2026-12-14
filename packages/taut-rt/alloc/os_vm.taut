@@ -1,0 +1,377 @@
+// packages/taut-rt/alloc/os_vm.taut
+// D-74 Wave 4: Pure-Taut Cross-OS Virtual Memory Page Allocator & Aligned Heap Primitives.
+//
+// Zero C11 shims: binds directly to macOS (`mmap`/`munmap`/`posix_memalign`),
+// Linux (raw `SYS_mmap` 9/222 + `SYS_munmap` 11/215 + `posix_memalign`), and
+// Windows (`VirtualAlloc`/`VirtualFree`/`_aligned_malloc`/`_aligned_free`) via `@target`.
+
+import std.ffi
+import std.mem
+
+// =========================================================================
+// Nominal Handles & Bounded Refinements (`D-54`, `D-64`)
+// =========================================================================
+
+@distinct @derive(Eq, Ord, Hash)
+pub type PagePtr = Int
+
+@distinct @derive(Eq, Ord, Hash)
+pub type SlabSize = Int where self >= 0 && self <= 1073741824
+
+@distinct @derive(Eq, Ord, Hash)
+pub type AllocCap = Int where self >= 0 && self <= 16
+
+@distinct @derive(Eq, Ord, Hash)
+pub type ObjHandle = Int
+
+@distinct @derive(Eq, Ord, Hash)
+pub type WorkerThread = Int
+
+pub const NULL_PAGE PagePtr = PagePtr.from(0)
+pub const NULL_OBJ ObjHandle = ObjHandle.from(0)
+pub const NULL_WORKER WorkerThread = WorkerThread.from(0)
+pub const SLAB_GRANULARITY Int = 65536
+
+// =========================================================================
+// Verified Pure Alignment & `DEF-59` Layout Math (0 E0412, Mirrored in Lean 4)
+// =========================================================================
+
+@mem.no_heap
+pub pure fn vm_align8(n Int) Int
+    requires 0 <= n && n <= 1073741824
+    ensures n <= result && result <= n + 7 && result % 8 == 0
+{
+    ((n + 7) / 8) * 8
+}
+
+@mem.no_heap
+pub pure fn vm_align64(n Int) Int
+    requires 0 <= n && n <= 1073741824
+    ensures n <= result && result <= n + 63 && result % 64 == 0
+{
+    ((n + 63) / 64) * 64
+}
+
+@mem.no_heap
+pub pure fn vm_align_pow2(n Int, align Int) Int
+    requires 0 <= n && n <= 1073741824
+    requires align == 8 || align == 16 || align == 32 || align == 64
+    ensures n <= result && result < n + align && result % align == 0
+{
+    if align == 64 {
+        ((n + 63) / 64) * 64
+    } else if align == 32 {
+        ((n + 31) / 32) * 32
+    } else if align == 16 {
+        ((n + 15) / 16) * 16
+    } else {
+        ((n + 7) / 8) * 8
+    }
+}
+
+@mem.no_heap
+pub pure fn vm_page_round(req Int) Int
+    requires 0 <= req && req <= 1006632960
+    ensures 65536 <= result && req <= result && result % 65536 == 0
+{
+    let clamped = if req < 65536 { 65536 } else { req }
+    ((clamped + 65535) / 65536) * 65536
+}
+
+@mem.no_heap
+pub pure fn vm_cstruct_aligned_words(byte_size Int, align Int) Int
+    requires 0 <= byte_size && byte_size <= 1073741824
+    requires align == 8 || align == 16 || align == 32 || align == 64
+    ensures 1 <= result && result * 8 >= byte_size
+{
+    let extra = if align > 8 { align } else { 0 }
+    let w = (byte_size + extra + 7) / 8
+    if w < 1 { 1 } else { w }
+}
+
+@inline
+@mem.no_heap
+pub pure fn vm_ptr_add(base Int, byte_off Int) Int {
+    wrapping { base + byte_off }
+}
+
+@inline
+@mem.no_heap
+pub fn vm_rd64(addr Int) Int {
+    unsafe { ptr_read(addr as Ptr[Int]) }
+}
+
+@inline
+@mem.no_heap
+pub fn vm_wr64(addr Int, val Int) {
+    unsafe { ptr_write(addr as MutPtr[Int], val) }
+}
+
+@inline
+@mem.no_heap
+pub fn vm_rd8(addr Int) Int {
+    unsafe { ptr_read(addr as Ptr[UInt8]) as Int }
+}
+
+@inline
+@mem.no_heap
+pub fn vm_wr8(addr Int, val Int) {
+    unsafe { ptr_write(addr as MutPtr[UInt8], (val & 255) as UInt8) }
+}
+
+@mem.no_heap
+pub fn vm_zero_words(base Int, words Int)
+    requires 0 <= words && words <= 134217728
+{
+    if base == 0 { return }
+    var i = 0
+    while i < words
+        invariant 0 <= i && i <= words
+    {
+        vm_wr64(vm_ptr_add(base, i * 8), 0)
+        i = i + 1
+    }
+}
+
+// =========================================================================
+// Direct OS VM & Aligned Allocator — macOS (libSystem.B.dylib)
+// =========================================================================
+
+@target(os = "macos")
+extern "C" fn mmap(addr MutPtr[UInt8], length USize, prot Int32, flags Int32, fd Int32, offset Int) Int
+
+@target(os = "macos")
+extern "C" fn munmap(addr MutPtr[UInt8], length USize) Int32
+
+@target(os = "macos")
+extern "C" fn posix_memalign(memptr MutPtr[Int], alignment USize, size USize) Int32
+
+@target(os = "macos")
+extern "C" fn free(p MutPtr[UInt8])
+
+@target(os = "macos")
+extern "C" fn pthread_create(tid MutPtr[UInt8], attr Ptr[UInt8], start Int, arg Int) Int32
+
+@target(os = "macos")
+extern "C" fn pthread_join(tid Int, retval MutPtr[UInt8]) Int32
+
+@target(os = "macos")
+pub fn os_vm_alloc_pages(size SlabSize) PagePtr {
+    let n = size.raw()
+    if n <= 0 { return NULL_PAGE }
+    // PROT_READ|PROT_WRITE=3, MAP_PRIVATE|MAP_ANON=0x1002 (4098)
+    let raw = unsafe { mmap(0 as MutPtr[UInt8], n as USize, 3i32, 4098i32, -1i32, 0) }
+    if raw == -1 || raw == 0 { return NULL_PAGE }
+    PagePtr.from(raw)
+}
+
+@target(os = "macos")
+pub fn os_vm_free_pages(p PagePtr, size SlabSize) {
+    let addr = p.raw()
+    let n = size.raw()
+    if addr != 0 && n > 0 {
+        unsafe { discard munmap(addr as MutPtr[UInt8], n as USize) }
+    }
+}
+
+@target(os = "macos")
+pub fn os_aligned_alloc_zero(bytes Int, align Int) Int
+    requires 1 <= bytes && bytes <= 67108864
+    requires align == 8 || align == 16 || align == 32 || align == 64
+{
+    var out Int = 0
+    let rounded = vm_align8(bytes)
+    let rc = unsafe { posix_memalign(mut_ptr_of(out), align as USize, rounded as USize) }
+    if rc != 0i32 || out == 0 { return 0 }
+    vm_zero_words(out, rounded / 8)
+    out
+}
+
+@target(os = "macos")
+pub fn os_aligned_free(ptr Int) {
+    if ptr != 0 {
+        unsafe { free(ptr as MutPtr[UInt8]) }
+    }
+}
+
+@target(os = "macos")
+pub fn os_worker_spawn(entry Int, arg Int) WorkerThread {
+    var tid Int = 0
+    let rc = unsafe { pthread_create(mut_ptr_of(tid) as MutPtr[UInt8], 0 as Ptr[UInt8], entry, arg) }
+    if rc != 0i32 { return NULL_WORKER }
+    WorkerThread.from(tid)
+}
+
+@target(os = "macos")
+pub fn os_worker_join(h WorkerThread) {
+    if h != NULL_WORKER {
+        unsafe { discard pthread_join(h.raw(), 0 as MutPtr[UInt8]) }
+    }
+}
+
+// =========================================================================
+// Direct OS VM & Aligned Allocator — Linux (Raw `SYS_mmap` / `SYS_munmap`)
+// =========================================================================
+
+@target(os = "linux")
+extern "C" fn syscall(num Int, a0 Int, a1 Int, a2 Int, a3 Int, a4 Int, a5 Int) Int
+
+@target(os = "linux")
+extern "C" fn posix_memalign(memptr MutPtr[Int], alignment USize, size USize) Int32
+
+@target(os = "linux")
+extern "C" fn free(p MutPtr[UInt8])
+
+@target(os = "linux")
+extern "C" fn pthread_create(tid MutPtr[UInt8], attr Ptr[UInt8], start Int, arg Int) Int32
+
+@target(os = "linux")
+extern "C" fn pthread_join(tid Int, retval MutPtr[UInt8]) Int32
+
+@target(os = "linux", arch = "x86_64")
+@mem.no_heap
+pure fn linux_sys_mmap_nr() Int { 9 }
+
+@target(os = "linux", arch = "aarch64")
+@mem.no_heap
+pure fn linux_sys_mmap_nr() Int { 222 }
+
+@target(os = "linux", arch = "x86_64")
+@mem.no_heap
+pure fn linux_sys_munmap_nr() Int { 11 }
+
+@target(os = "linux", arch = "aarch64")
+@mem.no_heap
+pure fn linux_sys_munmap_nr() Int { 215 }
+
+@target(os = "linux")
+pub fn os_vm_alloc_pages(size SlabSize) PagePtr {
+    let n = size.raw()
+    if n <= 0 { return NULL_PAGE }
+    // PROT_READ|PROT_WRITE=3, MAP_PRIVATE|MAP_ANONYMOUS=0x22 (34), fd=-1, offset=0
+    let raw = unsafe { syscall(linux_sys_mmap_nr(), 0, n, 3, 34, -1, 0) }
+    if raw == 0 || (raw < 0 && raw >= -4095) { return NULL_PAGE }
+    PagePtr.from(raw)
+}
+
+@target(os = "linux")
+pub fn os_vm_free_pages(p PagePtr, size SlabSize) {
+    let addr = p.raw()
+    let n = size.raw()
+    if addr != 0 && n > 0 {
+        unsafe { discard syscall(linux_sys_munmap_nr(), addr, n, 0, 0, 0, 0) }
+    }
+}
+
+@target(os = "linux")
+pub fn os_aligned_alloc_zero(bytes Int, align Int) Int
+    requires 1 <= bytes && bytes <= 67108864
+    requires align == 8 || align == 16 || align == 32 || align == 64
+{
+    var out Int = 0
+    let rounded = vm_align8(bytes)
+    let rc = unsafe { posix_memalign(mut_ptr_of(out), align as USize, rounded as USize) }
+    if rc != 0i32 || out == 0 { return 0 }
+    vm_zero_words(out, rounded / 8)
+    out
+}
+
+@target(os = "linux")
+pub fn os_aligned_free(ptr Int) {
+    if ptr != 0 {
+        unsafe { free(ptr as MutPtr[UInt8]) }
+    }
+}
+
+@target(os = "linux")
+pub fn os_worker_spawn(entry Int, arg Int) WorkerThread {
+    var tid Int = 0
+    let rc = unsafe { pthread_create(mut_ptr_of(tid) as MutPtr[UInt8], 0 as Ptr[UInt8], entry, arg) }
+    if rc != 0i32 { return NULL_WORKER }
+    WorkerThread.from(tid)
+}
+
+@target(os = "linux")
+pub fn os_worker_join(h WorkerThread) {
+    if h != NULL_WORKER {
+        unsafe { discard pthread_join(h.raw(), 0 as MutPtr[UInt8]) }
+    }
+}
+
+// =========================================================================
+// Direct OS VM & Aligned Allocator — Windows (`VirtualAlloc` / `_aligned_malloc`)
+// =========================================================================
+
+@target(os = "windows")
+extern "C" fn VirtualAlloc(addr MutPtr[UInt8], size USize, alloc_type UInt32, protect UInt32) Int
+
+@target(os = "windows")
+extern "C" fn VirtualFree(addr MutPtr[UInt8], size USize, free_type UInt32) Int32
+
+@target(os = "windows")
+extern "C" fn _aligned_malloc(size USize, alignment USize) Int
+
+@target(os = "windows")
+extern "C" fn _aligned_free(ptr MutPtr[UInt8])
+
+@target(os = "windows")
+extern "C" fn CreateThread(sa Ptr[UInt8], stack USize, entry Int, arg Int, flags UInt32, tid MutPtr[UInt8]) Int
+
+@target(os = "windows")
+extern "C" fn WaitForSingleObject(handle Int, ms UInt32) UInt32
+
+@target(os = "windows")
+extern "C" fn CloseHandle(handle Int) Int32
+
+@target(os = "windows")
+pub fn os_vm_alloc_pages(size SlabSize) PagePtr {
+    let n = size.raw()
+    if n <= 0 { return NULL_PAGE }
+    // MEM_COMMIT|MEM_RESERVE=0x3000 (12288), PAGE_READWRITE=4
+    let raw = unsafe { VirtualAlloc(0 as MutPtr[UInt8], n as USize, 12288u32, 4u32) }
+    if raw == 0 { return NULL_PAGE }
+    PagePtr.from(raw)
+}
+
+@target(os = "windows")
+pub fn os_vm_free_pages(p PagePtr, size SlabSize) {
+    let addr = p.raw()
+    if addr != 0 {
+        // MEM_RELEASE=0x8000 (32768)
+        unsafe { discard VirtualFree(addr as MutPtr[UInt8], 0 as USize, 32768u32) }
+    }
+}
+
+@target(os = "windows")
+pub fn os_aligned_alloc_zero(bytes Int, align Int) Int
+    requires 1 <= bytes && bytes <= 67108864
+    requires align == 8 || align == 16 || align == 32 || align == 64
+{
+    let rounded = vm_align8(bytes)
+    let out = unsafe { _aligned_malloc(rounded as USize, align as USize) }
+    if out == 0 { return 0 }
+    vm_zero_words(out, rounded / 8)
+    out
+}
+
+@target(os = "windows")
+pub fn os_aligned_free(ptr Int) {
+    if ptr != 0 {
+        unsafe { _aligned_free(ptr as MutPtr[UInt8]) }
+    }
+}
+
+@target(os = "windows")
+pub fn os_worker_spawn(entry Int, arg Int) WorkerThread {
+    WorkerThread.from(unsafe { CreateThread(0 as Ptr[UInt8], 0 as USize, entry, arg, 0u32, 0 as MutPtr[UInt8]) })
+}
+
+@target(os = "windows")
+pub fn os_worker_join(h WorkerThread) {
+    if h != NULL_WORKER {
+        unsafe {
+            discard WaitForSingleObject(h.raw(), 4294967295u32)
+            discard CloseHandle(h.raw())
+        }
+    }
+}
