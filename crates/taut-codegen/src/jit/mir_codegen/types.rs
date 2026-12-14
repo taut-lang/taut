@@ -214,6 +214,47 @@ pub(super) fn parse_fixed_array_str(
     })
 }
 
+pub(super) fn parse_fn_ret_type_str(s: &str) -> Option<String> {
+    let start = s.find('(')?;
+    let mut depth = 0i32;
+    let mut end = None;
+    for (off, ch) in s[start..].char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = Some(start + off);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let after = s[end? + 1..].trim();
+    let after = after.strip_prefix("->").map(str::trim).unwrap_or(after);
+    // Strip trailing effect clause ` / Effect` at top level (outside brackets/parens).
+    let mut eff_cut = after.len();
+    let mut bdepth = 0i32;
+    for (i, ch) in after.char_indices() {
+        match ch {
+            '[' | '(' => bdepth += 1,
+            ']' | ')' => bdepth -= 1,
+            '/' if bdepth == 0 => {
+                eff_cut = i;
+                break;
+            }
+            _ => {}
+        }
+    }
+    let ret = after[..eff_cut].trim();
+    if ret.is_empty() {
+        Some("Unit".to_string())
+    } else {
+        Some(ret.to_string())
+    }
+}
+
 pub(super) fn classify_type_name_str(
     raw: &str,
     alias_bases: &BTreeMap<String, TypeExpr>,
@@ -283,9 +324,10 @@ pub(super) fn classify_type_name_str(
             iface: iface.trim().to_string(),
         });
     }
-    if s.starts_with("fn(") {
-        let ret_ty = s.rsplit_once("->").map(|(_, r)| r.trim().to_string());
-        return Some(MirValKind::Closure { ret_ty });
+    if s.starts_with("fn(") || s.starts_with("Fn(") {
+        return Some(MirValKind::Closure {
+            ret_ty: parse_fn_ret_type_str(s),
+        });
     }
     if s.starts_with('(') && s.ends_with(')') {
         let inner = &s[1..s.len() - 1];

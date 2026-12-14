@@ -668,10 +668,13 @@ impl MirRcPlan {
                         }
                     }
                     MirInst::AllocList { dst, elems } => {
-                        let elem_rc = matches!(
-                            types.val_kinds.get(dst),
-                            Some(MirValKind::List { elem_is_rc: true, .. })
-                        ) || elems.iter().any(|e| types.is_val_rc(*e));
+                        let is_fixed_arr =
+                            matches!(types.val_kinds.get(dst), Some(MirValKind::FixedArray(_)));
+                        let elem_rc = !is_fixed_arr
+                            && (matches!(
+                                types.val_kinds.get(dst),
+                                Some(MirValKind::List { elem_is_rc: true, .. })
+                            ) || elems.iter().any(|e| types.is_val_rc(*e)));
                         if elem_rc {
                             for (ei, ev) in elems.iter().enumerate() {
                                 if types.is_val_rc(*ev)

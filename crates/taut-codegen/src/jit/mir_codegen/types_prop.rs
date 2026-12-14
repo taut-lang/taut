@@ -962,18 +962,22 @@ impl MirFnTypeTable {
                     return ch | self.upgrade_val_kind(dst, k);
                 }
             }
-            if let Some(ts) = self.val_type_strs.get(&args[0]).cloned()
-                && let Some((_, rt)) = ts.rsplit_once("->")
-            {
-                let rts = rt.trim().to_string();
-                if !self.val_type_strs.contains_key(&dst) {
-                    self.val_type_strs.insert(dst, rts.clone());
-                    ch = true;
-                }
-                if let Some(k) =
-                    classify_type_name_str(&rts, alias_bases, records, record_names, enum_names)
-                {
-                    return ch | self.upgrade_val_kind(dst, k);
+            if let Some(ts) = self.val_type_strs.get(&args[0]).cloned() {
+                let resolved = resolve_type_name_str(&ts, alias_bases);
+                if let Some(rt) = super::types::parse_fn_ret_type_str(&resolved) {
+                    if !self.val_type_strs.contains_key(&dst) {
+                        self.val_type_strs.insert(dst, rt.clone());
+                        ch = true;
+                    }
+                    if let Some(k) = classify_type_name_str(
+                        &rt,
+                        alias_bases,
+                        records,
+                        record_names,
+                        enum_names,
+                    ) {
+                        return ch | self.upgrade_val_kind(dst, k);
+                    }
                 }
             }
             return ch;

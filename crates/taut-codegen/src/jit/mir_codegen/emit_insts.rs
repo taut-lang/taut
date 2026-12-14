@@ -542,39 +542,24 @@ impl<'a, 'b, 'e> MirJitEmitter<'a, 'b, 'e> {
             return self.emit_float64_bin_op(op, fl, fr, None);
         }
 
-        // Integer & boolean operations (matches `taut-llvm` exact width semantics: arithmetic uses
-        // destination width only; unsigned comparisons detect `U*` ops or `UInt64` operands).
+        // Integer & boolean operations (matches `taut-llvm` exact width & signedness contract:
+        // arithmetic uses destination width; `taut-mir` encodes signed vs unsigned directly in
+        // `Div`/`Mod`/`Shr`/`Lt`/`Le`/`Gt`/`Ge` vs `UDiv`/`UMod`/`UShr`/`ULt`/`ULe`/`UGt`/`UGe`).
         let width = self.mfn.val_int_widths.get(&dst).copied().or_else(|| ty.int_spec());
-        let is_unsigned = width.is_some_and(|(_, s)| !s)
-            || matches!(
-                self.mfn.val_int_widths.get(&lhs),
-                Some(&(64, false))
-            )
-            || matches!(
-                self.mfn.val_int_widths.get(&rhs),
-                Some(&(64, false))
-            )
-            || matches!(
-                self.types.val_kinds.get(&lhs),
-                Some(MirValKind::Scalar(MirType::UInt64))
-            )
-            || matches!(
-                self.types.val_kinds.get(&rhs),
-                Some(MirValKind::Scalar(MirType::UInt64))
-            );
+        let is_unsigned_width = width.is_some_and(|(_, s)| !s);
         let proved = proved_no_overflow || self.mfn.proved_no_overflow_vals.contains(&dst);
         let line = self.val_line(dst);
 
         match op {
             "Add" | "Sub" | "Mul" => Ok(self.emit_checked_int_arith(op, lv, rv, width, proved, line)),
             "Div" | "Mod" | "UDiv" | "UMod" => {
-                let u_op = op == "UDiv" || op == "UMod" || is_unsigned;
+                let u_op = op == "UDiv" || op == "UMod";
                 if !proved_nonzero_div {
                     let z = self.builder.ins().iconst(types::I64, 0);
                     let is_z = self.builder.ins().icmp(IntCC::Equal, rv, z);
                     self.emit_overflow_guard(is_z, line);
                 }
-                if !u_op && !proved {
+                if !u_op && !is_unsigned_width && !proved {
                     let min_c = match width {
                         Some((bits @ (8 | 16 | 32), true)) => -(1i64 << (bits - 1)),
                         _ => i64::MIN,
@@ -627,11 +612,7 @@ impl<'a, 'b, 'e> MirJitEmitter<'a, 'b, 'e> {
                         .icmp(IntCC::UnsignedGreaterThanOrEqual, rv, lim);
                     self.emit_overflow_guard(bad, line);
                 }
-                let res = if is_unsigned {
-                    self.builder.ins().ushr(lv, rv)
-                } else {
-                    self.builder.ins().sshr(lv, rv)
-                };
+                let res = self.builder.ins().sshr(lv, rv);
                 Ok(match width {
                     Some((b @ (8 | 16 | 32), s)) => self.emit_cast_int(res, b, s),
                     _ => res,
@@ -680,16 +661,16 @@ impl<'a, 'b, 'e> MirJitEmitter<'a, 'b, 'e> {
                 Ok(self.builder.ins().uextend(types::I64, c))
             }
             "Eq" | "Ne" | "Lt" | "Le" | "Gt" | "Ge" | "ULt" | "ULe" | "UGt" | "UGe" => {
-                let cc = match (op, is_unsigned) {
-                    ("Eq", _) => IntCC::Equal,
-                    ("Ne", _) => IntCC::NotEqual,
-                    ("ULt", _) | ("Lt", true) => IntCC::UnsignedLessThan,
-                    ("ULe", _) | ("Le", true) => IntCC::UnsignedLessThanOrEqual,
-                    ("UGt", _) | ("Gt", true) => IntCC::UnsignedGreaterThan,
-                    ("UGe", _) | ("Ge", true) => IntCC::UnsignedGreaterThanOrEqual,
-                    ("Lt", false) => IntCC::SignedLessThan,
-                    ("Le", false) => IntCC::SignedLessThanOrEqual,
-                    ("Gt", false) => IntCC::SignedGreaterThan,
+                let cc = match op {
+                    "Eq" => IntCC::Equal,
+                    "Ne" => IntCC::NotEqual,
+                    "ULt" => IntCC::UnsignedLessThan,
+                    "ULe" => IntCC::UnsignedLessThanOrEqual,
+                    "UGt" => IntCC::UnsignedGreaterThan,
+                    "UGe" => IntCC::UnsignedGreaterThanOrEqual,
+                    "Lt" => IntCC::SignedLessThan,
+                    "Le" => IntCC::SignedLessThanOrEqual,
+                    "Gt" => IntCC::SignedGreaterThan,
                     _ => IntCC::SignedGreaterThanOrEqual,
                 };
                 let b = self.builder.ins().icmp(cc, lv, rv);
