@@ -108,7 +108,7 @@
               <tr><td data-label="Task">Data structs &amp; JSON</td><td data-label="Py/TS"><code>@dataclass</code> / <code>interface</code></td><td data-label="Go/Rust"><code>struct</code> + <code>#[derive(Serialize)]</code></td><td data-label="Taut"><code>@derive(Serialize, Deserialize) record User { ... }</code></td></tr>
               <tr><td data-label="Task">List / Map / Loop</td><td data-label="Py/TS"><code>for i, x in enumerate(xs)</code></td><td data-label="Go/Rust"><code>for i, x := range xs</code></td><td data-label="Taut"><code>for (i, x) in xs.enumerate() { ... }</code></td></tr>
               <tr><td data-label="Task">Concurrency</td><td data-label="Py/TS"><code>asyncio</code> / Workers</td><td data-label="Go/Rust">goroutines + <code>chan</code> / <code>mpsc</code></td><td data-label="Taut"><code>sync.thread_start(|| ...)</code> + <code>Channel.new()</code> + <code>http_serve_sharded</code></td></tr>
-              <tr><td data-label="Task">Resource cleanup</td><td data-label="Py/TS"><code>with open(...)</code></td><td data-label="Go/Rust"><code>defer f.Close()</code> / <code>Drop</code></td><td data-label="Taut"><code>impl ops.Drop</code> (auto) or <code>linear record</code> (must choose)</td></tr>
+              <tr><td data-label="Task">Resource cleanup</td><td data-label="Py/TS"><code>with open(...)</code></td><td data-label="Go/Rust"><code>defer f.Close()</code> / <code>Drop</code></td><td data-label="Taut"><code>impl ops.Drop</code> (auto) or <code>@linear record</code> (must choose)</td></tr>
             </tbody>
           </table>
         </div>
@@ -438,7 +438,7 @@ pub fn valid_leap() Date { Date { year = 2024, month = 2, day = 29 } }</code></p
 
       <section class="guide-section" id="business-tx">
         <h2>9. Business Correctness: Conservation Laws, Scoped <code>assert { ...; P }</code> &amp; Linear <code>Tx</code>/<code>FailedTx</code></h2>
-        <p>Enforce double-entry ledger / warehouse stock conservation on <code>inout self</code> methods (zero <code>mutate</code> wrapper needed) and guarantee mandatory database rollback on SQL failure with <code>linear record Tx</code> + <code>FailedTx</code> (<a href="https://github.com/taut-lang/taut/blob/main/examples/business/ledger_double_entry.taut"><code>ledger_double_entry.taut</code></a> &middot; <a href="https://github.com/taut-lang/taut/blob/main/examples/business/linear_tx_protocol.taut"><code>linear_tx_protocol.taut</code></a>).</p>
+        <p>Enforce double-entry ledger / warehouse stock conservation on <code>inout self</code> methods (zero <code>mutate</code> wrapper needed) and guarantee mandatory database rollback on SQL failure with <code>@linear pub record Tx</code> + <code>FailedTx</code> (<a href="https://github.com/taut-lang/taut/blob/main/examples/business/ledger_double_entry.taut"><code>ledger_double_entry.taut</code></a> &middot; <a href="https://github.com/taut-lang/taut/blob/main/examples/business/linear_tx_protocol.taut"><code>linear_tx_protocol.taut</code></a>).</p>
         <div class="command-card">
           <div class="command-header">
             <span>inventory_and_linear_tx.taut</span>
@@ -464,8 +464,8 @@ impl Inventory {
 }
 
 // Linear typestate: FailedTx exposes ONLY rollback(self) — forgetting rollback is E0821!
-pub linear record Tx { id Int }
-pub linear record FailedTx { id Int }
+@linear pub record Tx { id Int }
+@linear pub record FailedTx { id Int }
 pub enum TxStep { Continue(Tx), Failed(FailedTx) }
 
 impl Tx {
