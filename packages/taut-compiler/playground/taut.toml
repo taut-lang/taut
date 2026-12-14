@@ -2,7 +2,7 @@
 name = "taut_playground_pure"
 version = "0.7.0"
 edition = "2026"
-description = "100% Pure-Taut Browser Playground Wasm32 Engine (syntax + verify + taut-kernel + mir + format) preparing retirement of crates/taut-wasm-playground."
+description = "100% Pure-Taut Browser Playground Wasm32 Engine (syntax + verify + taut-kernel + mir + format) replacing the retired crates/taut-wasm-playground."
 
 [dependencies]
 taut_kernel = { path = "../../taut-kernel" }

@@ -30,8 +30,7 @@ The workspace is strictly layered to preserve fast incremental rebuilds and clea
 | | `taut-codegen` (Cranelift JIT) | `[taut-syntax, taut-mir, taut-rt, taut-lower]` (**NEVER** `taut-verify`) |
 | | `taut-kova` (Kova KIR Native/Cross/Wasm) | `[taut-syntax, taut-mir, taut-rt-src, taut-lower, taut-verify, taut-gpu]` (+ optional `taut-rt` behind `kova-static`; **NEVER** `taut-llvm`, `taut-codegen`) |
 | | `taut-llvm` (LLVM AOT & Wasm) | `[taut-syntax, taut-mir, taut-rt-src, taut-lower, taut-verify, taut-gpu]` (**NEVER** `taut-rt`, `taut-kova`, `taut-codegen`) |
-| **Tools & Entrypoints** | `taut-wasm-playground` | `[taut-syntax, taut-mir, taut-lower, taut-verify]` (**NEVER** `taut-pkg`; stdlib loads purely in-memory via `taut_syntax::virtual_std`) |
-| | `taut-cli` | Gates Cranelift behind `default = ["jit", "kova-static"]` (`dep:taut-codegen`, `dep:taut-rt`) so `--no-default-features` always builds cleanly without Cranelift or host C11 builds; invokes Pure-Taut `packages/taut-{polyglot,evolve,wasm,pkg,gpu/codegen}` on demand (`D-75`). |
+| **Tools & Entrypoints** | `taut-cli` | Gates Cranelift behind `default = ["jit", "kova-static"]` (`dep:taut-codegen`, `dep:taut-rt`) so `--no-default-features` always builds cleanly without Cranelift or host C11 builds; invokes Pure-Taut `packages/taut-{polyglot,evolve,wasm,pkg,gpu/codegen}` on demand (`D-75`). The browser playground compiles directly from Pure-Taut `packages/taut-compiler/playground/wasm_entry.taut` via `taut build --target wasm32` (`scripts/build_wasm_playground.sh`). |
 
 ### Hard Dependency Rules
 1. **Never re-introduce reverse edges**: do not add `taut-verify` to `taut-gpu`, `taut-lower`, or `taut-codegen`; do not add `taut-rt` to `taut-llvm`; do not add filesystem/package logic or `serde_json`/`sha2` to `taut-syntax` (put FS/package logic in `taut-pkg`).

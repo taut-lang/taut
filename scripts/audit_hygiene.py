@@ -483,6 +483,10 @@ def check_arch_modularity_ratchets(errors: list[str]) -> None:
             errors.append(
                 f"[H15:crate-dag] `taut-llvm` must stay independent of `{forbidden_dep}`"
             )
+    if (ROOT / "crates/taut-wasm-playground").exists():
+        errors.append(
+            "[H15:crate-dag] retired crate `crates/taut-wasm-playground` must not be re-introduced (use Pure-Taut `packages/taut-compiler/playground/`)"
+        )
 
 
 def check_tcb_boundary(errors: list[str]) -> None:

@@ -46,13 +46,13 @@ fn sanitize_wasm_sym(name: &str) -> String {
         .collect()
 }
 
-/// Scans emitted LLVM IR for object tags actually allocated anywhere outside
-/// `@__taut_init_drops` and strips `taut_rc_register_drop` entries whose tags
-/// are never constructed in reachable IR. Combined with `-Wl,--gc-sections`
+/// Scans emitted LLVM IR reachable from `exported_roots` for object tags actually
+/// allocated outside `@__taut_init_drops` and strips `taut_rc_register_drop` entries
+/// whose tags are never constructed in reachable IR. Combined with `-Wl,--gc-sections`
 /// (without `-Wl,--export-dynamic`), this lets `wasm-ld` dead-strip unreachable
-/// `Drop` glue (e.g. `std.os.fs.File::drop` pulled in transitively by an
-/// imported package's CLI entrypoint) along with its unused host `env` imports.
-fn prune_dead_wasm_drop_registrations(ir: &str) -> String {
+/// `Drop` glue (e.g. `std.os.fs.File::drop` / `DirRoot::drop` pulled in transitively
+/// by an imported package's unexported CLI `main()`) along with all unused host `env` imports.
+fn prune_dead_wasm_drop_registrations(ir: &str, exported_roots: &[String]) -> String {
     let Some(def_start) = [
         "define internal void @__taut_init_drops()",
         "define hidden void @__taut_init_drops()",
@@ -69,7 +69,6 @@ fn prune_dead_wasm_drop_registrations(ir: &str) -> String {
     let fn_end = def_start + body_rel_end + 3;
     let init_fn = &ir[def_start..fn_end];
 
-    let mut live_tags = std::collections::HashSet::<i64>::new();
     let collect_tags_in = |slice: &str, out: &mut std::collections::HashSet<i64>| {
         for needle in [
             "@taut_rc_alloc(i64 ",
@@ -91,10 +90,183 @@ fn prune_dead_wasm_drop_registrations(ir: &str) -> String {
             }
         }
     };
-    collect_tags_in(&ir[..def_start], &mut live_tags);
-    collect_tags_in(&ir[fn_end..], &mut live_tags);
 
+    let collect_at_syms = |slice: &str, out: &mut Vec<String>| {
+        let bytes = slice.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'@' {
+                let start = i + 1;
+                let mut end = start;
+                while end < bytes.len()
+                    && (bytes[end].is_ascii_alphanumeric()
+                        || bytes[end] == b'_'
+                        || bytes[end] == b'.'
+                        || bytes[end] == b'$')
+                {
+                    end += 1;
+                }
+                if end > start {
+                    out.push(slice[start..end].to_string());
+                }
+                i = end;
+            } else {
+                i += 1;
+            }
+        }
+    };
+
+    // Parse all `define ... @<name>(...) { ... }` function bodies and top-level `@<global> = ...` lines
+    let mut fn_bodies = std::collections::HashMap::<&str, &str>::new();
+    let mut global_defs = std::collections::HashMap::<&str, &str>::new();
+    {
+        let mut cur = 0usize;
+        while cur < ir.len() {
+            if let Some(rel) = ir[cur..].find("\ndefine ") {
+                let dstart = cur + rel + 1;
+                if let Some(at_rel) = ir[dstart..].find('@') {
+                    let name_start = dstart + at_rel + 1;
+                    let name_len = ir[name_start..]
+                        .bytes()
+                        .take_while(|b| {
+                            b.is_ascii_alphanumeric() || *b == b'_' || *b == b'.' || *b == b'$'
+                        })
+                        .count();
+                    let fname = &ir[name_start..name_start + name_len];
+                    if let Some(end_rel) = ir[dstart..].find("\n}\n") {
+                        let dend = dstart + end_rel + 3;
+                        if fname != "__taut_init_drops" {
+                            fn_bodies.insert(fname, &ir[dstart..dend]);
+                        }
+                        cur = dend;
+                        continue;
+                    }
+                }
+                cur = dstart + 7;
+            } else {
+                break;
+            }
+        }
+        if ir.starts_with("define ") {
+            if let Some(at_rel) = ir.find('@') {
+                let name_start = at_rel + 1;
+                let name_len = ir[name_start..]
+                    .bytes()
+                    .take_while(|b| {
+                        b.is_ascii_alphanumeric() || *b == b'_' || *b == b'.' || *b == b'$'
+                    })
+                    .count();
+                let fname = &ir[name_start..name_start + name_len];
+                if let Some(end_rel) = ir.find("\n}\n") {
+                    if fname != "__taut_init_drops" {
+                        fn_bodies.insert(fname, &ir[..end_rel + 3]);
+                    }
+                }
+            }
+        }
+        for line in ir.lines() {
+            if let Some(rest) = line.strip_prefix('@') {
+                let name_len = rest
+                    .bytes()
+                    .take_while(|b| {
+                        b.is_ascii_alphanumeric() || *b == b'_' || *b == b'.' || *b == b'$'
+                    })
+                    .count();
+                if name_len > 0 && rest[name_len..].contains('=') {
+                    global_defs.insert(&rest[..name_len], line);
+                }
+            }
+        }
+    }
+
+    // Parse all `(tag, drop_fn_name)` registrations in `@__taut_init_drops`
     let lines: Vec<&str> = init_fn.lines().collect();
+    let mut drop_regs: Vec<(i64, String)> = Vec::new();
+    {
+        let mut i = 0;
+        while i + 1 < lines.len() {
+            if lines[i].contains("= ptrtoint ptr @taut_fn_")
+                && lines[i + 1].contains("call void @taut_rc_register_drop(i64 ")
+            {
+                let drop_fn = lines[i]
+                    .split("ptrtoint ptr @")
+                    .nth(1)
+                    .and_then(|s| s.split_whitespace().next())
+                    .unwrap_or("")
+                    .to_string();
+                if let Some(tag) = lines[i + 1]
+                    .split("call void @taut_rc_register_drop(i64 ")
+                    .nth(1)
+                    .and_then(|s| s.split(',').next())
+                    .and_then(|s| s.trim().parse::<i64>().ok())
+                {
+                    drop_regs.push((tag, drop_fn));
+                }
+                i += 2;
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    let mut live_tags = std::collections::HashSet::<i64>::new();
+    if exported_roots.is_empty() {
+        collect_tags_in(&ir[..def_start], &mut live_tags);
+        collect_tags_in(&ir[fn_end..], &mut live_tags);
+    } else {
+        // Call-graph reachability fixpoint starting strictly from exported Wasm roots
+        let mut visited_fns = std::collections::HashSet::<String>::new();
+        let mut visited_globals = std::collections::HashSet::<String>::new();
+        let mut queue = std::collections::VecDeque::<String>::new();
+        for root in exported_roots {
+            if visited_fns.insert(root.clone()) {
+                queue.push_back(root.clone());
+            }
+        }
+        for fname in fn_bodies.keys() {
+            if fname.starts_with("__taut_init_") && *fname != "__taut_init_drops" {
+                let s = (*fname).to_string();
+                if visited_fns.insert(s.clone()) {
+                    queue.push_back(s);
+                }
+            }
+        }
+        let mut syms = Vec::new();
+        while let Some(cur_fn) = queue.pop_front() {
+            if let Some(body) = fn_bodies.get(cur_fn.as_str()) {
+                collect_tags_in(body, &mut live_tags);
+                syms.clear();
+                collect_at_syms(body, &mut syms);
+                for s in &syms {
+                    if fn_bodies.contains_key(s.as_str()) && visited_fns.insert(s.clone()) {
+                        queue.push_back(s.clone());
+                    } else if let Some(gline) = global_defs.get(s.as_str()) {
+                        if visited_globals.insert(s.clone()) {
+                            let mut gsyms = Vec::new();
+                            collect_at_syms(gline, &mut gsyms);
+                            for gs in gsyms {
+                                if fn_bodies.contains_key(gs.as_str())
+                                    && visited_fns.insert(gs.clone())
+                                {
+                                    queue.push_back(gs);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for (tag, drop_fn) in &drop_regs {
+                if live_tags.contains(tag)
+                    && !drop_fn.is_empty()
+                    && fn_bodies.contains_key(drop_fn.as_str())
+                    && visited_fns.insert(drop_fn.clone())
+                {
+                    queue.push_back(drop_fn.clone());
+                }
+            }
+        }
+    }
+
     let mut kept = Vec::with_capacity(lines.len());
     let mut i = 0;
     while i < lines.len() {
@@ -197,10 +369,6 @@ pub fn compile_program_to_wasm32_llvm(
             .replace("call i32 @memcmp(ptr %ba, ptr %bb, i64 %la)", "call i32 @taut_memcmp_i64(ptr %ba, ptr %bb, i64 %la)");
     }
 
-    // Prune `Drop` registrations for types never allocated in reachable Wasm IR
-    // so `wasm-ld --gc-sections` drops dead `Drop` glue and any host `env` imports it references.
-    ir = prune_dead_wasm_drop_registrations(&ir);
-
     // Collect exported `pub fn`s from the root package (and `main` / explicit `@ffi.export`)
     // so imported stdlib helpers stay internal and can be dead-stripped by `wasm-ld --gc-sections`.
     let root_pkg = program.file_packages.get(1).copied();
@@ -210,6 +378,7 @@ pub fn compile_program_to_wasm32_llvm(
         .map(|d| d.fn_name.as_str())
         .collect();
     let mut seen_exports = std::collections::HashSet::<String>::new();
+    let mut exported_roots = Vec::<String>::new();
     let mut exports_c = String::new();
     for item in &prepared.program.items {
         if let Item::Fn(f) = item {
@@ -245,6 +414,7 @@ pub fn compile_program_to_wasm32_llvm(
                     continue;
                 }
                 ir = ir.replace(&internal_sig, &external_sig);
+                exported_roots.push(format!("taut_fn_{}", sym));
                 let c_params: Vec<String> = (0..f.params.len())
                     .map(|i| format!("int64_t a{}", i))
                     .collect();
@@ -267,6 +437,11 @@ pub fn compile_program_to_wasm32_llvm(
             }
         }
     }
+
+    // Prune `Drop` registrations for types never allocated in IR reachable from exported Wasm roots
+    // so `wasm-ld --gc-sections` drops dead `Drop` glue (e.g. `std.os.fs.File::drop` from an imported
+    // CLI package's unexported `main()`) along with every unused host `env` import.
+    ir = prune_dead_wasm_drop_registrations(&ir, &exported_roots);
 
     let is_wasi = opts
         .target_triple
@@ -1319,6 +1494,11 @@ entry:\n\
   %mv_0 = call i64 @taut_rc_alloc(i64 101, i64 1)\n\
   ret i64 0\n\
 }\n\
+define internal i64 @taut_fn_dead_cli_helper() {\n\
+entry:\n\
+  %mv_dead = call i64 @taut_rc_alloc(i64 102, i64 1)\n\
+  ret i64 0\n\
+}\n\
 define internal void @__taut_init_drops() {\n\
 entry:\n\
   %dp0 = ptrtoint ptr @taut_fn___m__Live__drop to i64\n\
@@ -1327,10 +1507,10 @@ entry:\n\
   call void @taut_rc_register_drop(i64 102, i64 %dp1, i64 1)\n\
   ret void\n\
 }\n";
-        let pruned = prune_dead_wasm_drop_registrations(ir);
+        let pruned = prune_dead_wasm_drop_registrations(ir, &["taut_fn_main".to_string()]);
         assert!(pruned.contains("@taut_fn___m__Live__drop"), "live Drop must be kept:\n{}", pruned);
         assert!(pruned.contains("taut_rc_register_drop(i64 101,"), "live tag 101 must be kept:\n{}", pruned);
-        assert!(!pruned.contains("@taut_fn___m__DeadFile__drop"), "dead Drop must be pruned:\n{}", pruned);
+        assert!(!pruned.contains("@taut_fn___m__DeadFile__drop"), "dead Drop allocated only in unreachable fn must be pruned:\n{}", pruned);
         assert!(!pruned.contains("taut_rc_register_drop(i64 102,"), "dead tag 102 must be pruned:\n{}", pruned);
     }
 

@@ -43,7 +43,7 @@
   - Front-end & IR: `taut-pkg`, `taut-mir` -> `[taut-syntax]`.
   - Proof & Verification: `taut-prove` -> `[taut-syntax, taut-mir]`; `taut-verify` -> `[taut-syntax, taut-mir, taut-prove]`.
   - Lowering & Targets: `taut-gpu` -> `[taut-syntax]`; `taut-lower` -> `[taut-syntax]`; `taut-rt` -> `[taut-rt-src]`; `taut-codegen` -> `[taut-syntax, taut-rt, taut-lower]`; `taut-llvm` -> `[taut-syntax, taut-mir, taut-rt-src, taut-lower, taut-verify, taut-gpu]`.
-  - Tools & Entrypoints: `taut-wasm-playground` -> `[taut-syntax, taut-mir, taut-verify]` (stdlib loaded purely in-memory via `virtual_std`); `taut-cli` gates Cranelift behind `default = ["jit"]` so `--no-default-features` always builds cleanly.
+  - Tools & Entrypoints: `taut-cli` gates Cranelift behind `default = ["jit"]` so `--no-default-features` always builds cleanly. The browser playground compiles directly from Pure-Taut `packages/taut-compiler/playground/` via `taut build --target wasm32` (`D-75`).
 - Reverse edges (`taut-verify` in `taut-gpu`/`taut-lower`/`taut-codegen`, `taut-rt` in `taut-llvm`, filesystem/JSON/SHA2 in `taut-syntax`) are strictly prohibited.
 
 ### D-05 · `VerifiedHir` as Frontend Semantic Source of Truth
@@ -241,7 +241,7 @@
   - Guard-mutation auditing (`scripts/audit_guard_mutation.py`) enforces 8/8 fail-closed security guards (including `G6` resolution scope/field checks and `G8` TCB integrity).
 - **Decoupled Backend Crate DAG & 2,500-LOC Modularity Ceiling (`H15`)**:
   - `crates/taut-kova` (independent of `taut-llvm` and `taut-codegen`) is an isolated leaf crate enforced by `H15:crate-dag`; standalone Wasm 1.0 MVP direct compilation (`taut build-wasm` + client stores), polyglot binding emission, schema evolution, local package tree/lock/verify, and ROCm HIP shader emission run on Pure-Taut `packages/taut-{wasm,polyglot,evolve,pkg,gpu/codegen}` (`D-75`).
-  - Standalone browser playground (`taut-wasm-playground`) stays excluded from root `Cargo.toml` `default-members` while remaining built under `--workspace`.
+  - The standalone browser playground compiles directly from Pure-Taut `packages/taut-compiler/playground/` via `taut build --target wasm32` (`scripts/build_wasm_playground.sh`), retiring the Rust `taut-wasm-playground` crate (`D-75`).
   - Every `.rs` file under `crates/` is capped at `<= 2,500` lines (`H15:arch-monolith`), and CLI/backend `ExprKind::` / `Stmt::` match counts are locked by `H15:ast-sprawl` ceilings so new codegen lands in single-source `taut-mir` lowering.
 - **4-Backend Single-Source `taut-mir` Convergence**:
   - `taut-mir` carries first-class `MirInst::Trap`, per-value exact integer widths (`MirFunction::val_int_widths`), `as Bool` lowering, and full 8-width (`Int8..UInt64`) checked-overflow semantics in `eval_mir_fn`.
@@ -823,7 +823,7 @@
   - Implement `packages/taut-kernel/` (Farkas/EUF/BV proof checker and De Bruijn `dep_kernel`) in Pure Taut with mechanized Lean 4 soundness proofs (`0 sorry`), keeping external SMT solvers strictly outside the TCB.
   - Implement Pure-Taut `packages/taut-compiler/` front-end modules (`taut-syntax`, `taut-mir`, and direct `kova` / `taut-kit/kova_sdk` KIR bridge) retiring Rust `crates/taut-kova`.
 - **Stage 3 · Full Self-Hosting & 3-Stage DDC Bootstrap**:
-  - Port `taut-verify` and `taut-cli`/LSP into Pure-Taut `packages/taut-compiler/`, demote `taut-llvm` to an optional external backend plugin, and compile the Web Playground via `kova --target wasm32`.
+  - Port `taut-verify` and `taut-cli`/LSP into Pure-Taut `packages/taut-compiler/`, demote `taut-llvm` to an optional external backend plugin, and compile the Web Playground directly from Pure-Taut `packages/taut-compiler/playground/` (`taut build --target wasm32`, transitioning to `kova --target wasm32`).
   - Freeze the Rust Stage-0 bootstrap seed and enforce 3-stage Diverse Double-Compiling (DDC) bit-exact bootstrap verification (`S1 == S2A == S2B`).
 
 

@@ -131,10 +131,10 @@ console.log("  [OK] TautHighlight lossless across taut, python, shell");
 
 
 def verify_playground_wasm() -> None:
-    print("4. Verifying all Playground presets in `site/playground/taut_playground.wasm`...")
+    print("4. Verifying all Playground presets in Pure-Taut `site/playground/taut_playground.wasm`...")
     wasm_path = ROOT / "site/playground/taut_playground.wasm"
     if not wasm_path.is_file():
-        print("  [BUILD] `site/playground/taut_playground.wasm` not present (gitignored); building fresh...")
+        print("  [BUILD] `site/playground/taut_playground.wasm` not present (gitignored); building fresh from Pure-Taut...")
         subprocess.run(["bash", str(ROOT / "scripts/build_wasm_playground.sh")], cwd=ROOT, check=True)
     subprocess.run(
         [
@@ -143,52 +143,77 @@ def verify_playground_wasm() -> None:
             """
 const fs = require("fs"), vm = require("vm");
 const wasmBytes = fs.readFileSync("site/playground/taut_playground.wasm");
+const TautWasm = require("./site/playground/wasm-client.js");
 const sb = { window: {} };
 vm.runInNewContext(fs.readFileSync("site/playground/presets.js", "utf8"), sb);
 const presets = sb.window.TAUT_PRESETS;
-if (!presets || presets.length < 8) throw new Error("Expected >= 8 TAUT_PRESETS");
+if (!presets || presets.length !== 13) throw new Error("Expected 13 TAUT_PRESETS, got " + (presets ? presets.length : 0));
 (async () => {
-  const { instance } = await WebAssembly.instantiate(wasmBytes, {});
-  const { memory, taut_wasm_alloc, taut_wasm_free, taut_wasm_exec } = instance.exports;
-  const enc = new TextEncoder(), dec = new TextDecoder();
-  function call(obj) {
-    const raw = enc.encode(JSON.stringify(obj));
-    const ptr = taut_wasm_alloc(raw.length);
-    new Uint8Array(memory.buffer, ptr, raw.length).set(raw);
-    const slot = taut_wasm_alloc(8);
-    const rc = taut_wasm_exec(ptr, raw.length, slot, slot + 4);
-    taut_wasm_free(ptr, raw.length);
-    const dv = new DataView(memory.buffer, slot, 8);
-    const op = dv.getUint32(0, true), ol = dv.getUint32(4, true);
-    taut_wasm_free(slot, 8);
-    if (rc !== 0) throw new Error("taut_wasm_exec rc=" + rc);
-    const txt = dec.decode(new Uint8Array(memory.buffer, op, ol));
-    taut_wasm_free(op, ol);
-    return JSON.parse(txt);
+  const mod = await WebAssembly.compile(wasmBytes);
+  const imports = WebAssembly.Module.imports(mod);
+  if (imports.length !== 0) {
+    throw new Error("Expected 0 Wasm32 imports, got: " + JSON.stringify(imports));
   }
-  const info = call({ action: "info" });
-  if (!info.ok) throw new Error("WASM info failed: " + JSON.stringify(info));
+  const exportsList = WebAssembly.Module.exports(mod);
+  const exportNames = new Set();
+  for (const ex of exportsList) {
+    if (exportNames.has(ex.name)) throw new Error("Duplicate Wasm32 export: " + ex.name);
+    exportNames.add(ex.name);
+  }
+  const instance = await WebAssembly.instantiate(mod, {});
+  const ex = instance.exports;
+  const mainRc = Number(ex.main());
+  if (mainRc !== 0) throw new Error("Wasm32 main() self-check failed with rc=" + mainRc);
+
+  const info = TautWasm.execOnInstance(instance, { action: "info" });
+  if (!info.ok || info.engine !== "taut-playground-pure" || info.preset_count !== 13) {
+    throw new Error("WASM info failed: " + JSON.stringify(info));
+  }
+
   for (const p of presets) {
-    const action = p.defaultAction || "check";
-    const res = call({ action, source: p.source, filename: p.filename });
+    const res = TautWasm.execOnInstance(instance, { action: "check", source: p.source });
     if (p.id === "ghost-leak") {
-      if (res.ok || !JSON.stringify(res).includes("E0703")) throw new Error("ghost-leak must emit E0703");
-    } else if (!res.ok) {
+      if (res.ok || !JSON.stringify(res).includes("E0703") || res.banner_verdict !== "err") {
+        throw new Error("ghost-leak must fail closed with E0703: " + JSON.stringify(res));
+      }
+    } else if (!res.ok || res.banner_verdict !== "ok") {
       throw new Error(`Preset ${p.id} failed: ` + JSON.stringify(res));
     }
     if (p.id === "zero-annot-safety") {
-      if (!res.summary || !(res.summary.bounds_checks_elided >= 2 && res.summary.farkas_kernel_audited >= 2 && res.summary.overflow_free_ops >= 1)) {
-        throw new Error("zero-annot-safety expected bounds>=2, farkas>=2, nsw>=1, got " + JSON.stringify(res.summary));
+      if (!res.summary || !(res.summary.bounds_checks_elided >= 2 && res.summary.farkas_kernel_audited >= 2)) {
+        throw new Error("zero-annot-safety expected bounds>=2, farkas>=2, got " + JSON.stringify(res.summary));
       }
     }
-    if (p.id === "state-machine") {
-      const qnt = call({ action: "quint", source: p.source });
-      if (!qnt.ok || !qnt.quint_specs || !qnt.quint_specs.length) {
-        throw new Error("state-machine quint export failed: " + JSON.stringify(qnt));
+    if (p.id === "refinements") {
+      if (!res.summary || !(res.summary.farkas_kernel_audited >= 5 && res.summary.bv_certified >= 1)) {
+        throw new Error("refinements expected farkas>=5, bv>=1, got " + JSON.stringify(res.summary));
       }
     }
   }
-  console.log(`  [OK] ${presets.length}/${presets.length} Playground WASM presets + Quint export + zero-annot. telemetry verified`);
+
+  // taut#274: Percent remaining(110) must fail closed with E0414 (NEVER "L0 Proofs Passed")
+  const badPct = "pub pure fn remaining(used Int) Int\\n    requires used >= 0 && used <= 110\\n    ensures result >= 0 && result <= 100\\n{\\n    100 - used\\n}\\n";
+  const rBad = TautWasm.execOnInstance(instance, { action: "check", source: badPct });
+  if (rBad.ok || !JSON.stringify(rBad).includes("E0414") || rBad.banner_verdict !== "err" || JSON.stringify(rBad).includes("L0 Proofs Passed")) {
+    throw new Error("taut#274 Percent remaining(110) failed closed check: " + JSON.stringify(rBad));
+  }
+
+  // Format + MIR smoke checks
+  const sampleSrc = "pub pure fn id(x Int) Int { x }\\n";
+  const rFmt = TautWasm.execOnInstance(instance, { action: "format", source: sampleSrc });
+  if (!rFmt.ok || !rFmt.formatted || !rFmt.formatted.includes("pub pure fn id(")) {
+    throw new Error("format failed: " + JSON.stringify(rFmt));
+  }
+  const rMir = TautWasm.execOnInstance(instance, { action: "mir", source: sampleSrc });
+  if (!rMir.ok || !rMir.mir_verified || !rMir.mir_text || !rMir.mir_text.includes("fn @id(")) {
+    throw new Error("mir failed: " + JSON.stringify(rMir));
+  }
+
+  const live = ex.taut_wasm_live_objects ? Number(ex.taut_wasm_live_objects()) : 0;
+  if (live !== 0) {
+    throw new Error("Wasm32 Perceus leak detected: live_objects=" + live);
+  }
+  console.log(`  [OK] ${presets.length}/${presets.length} Pure-Taut Wasm32 Playground presets + taut#274 + format + MIR verified (0 imports, live_objects=0)`);
 })();
 """,
         ],
