@@ -319,7 +319,10 @@ int64_t taut_buf_new(void) {
     TautBuf* b;
     if (g_buf_fl) { b = g_buf_fl; g_buf_fl = *(TautBuf**)b; }
     else b = (TautBuf*)wasm_alloc(sizeof(TautBuf));
-    b->_pad0 = 0; b->cap = 128; b->len = 0; b->data = (uint8_t*)wasm_big_alloc(128);
+#if UINTPTR_MAX <= 0xFFFFFFFFU
+    b->_pad0 = 0;
+#endif
+    b->cap = 128; b->len = 0; b->data = (uint8_t*)wasm_big_alloc(128);
     return (int64_t)(uintptr_t)b;
 }
 static void taut_buf_grow(TautBuf* b, size_t need) {
