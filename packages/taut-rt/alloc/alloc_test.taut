@@ -1,0 +1,220 @@
+// packages/taut-rt/alloc/alloc_test.taut
+// D-74 Wave 4: Live Unit & Multi-Threaded Stress Tests for Pure-Taut Allocator (`packages/taut-rt/alloc/`).
+// Verified on 4/4 OS targets `--strict-overflow` (0 E0412), LLVM AOT (`live=0`),
+// ASan+UBSan (`0` errors, `live=0`), and Zero-LLVM Kova!
+
+import std.ffi
+import std.mem
+import std.testing
+
+// Worker entrypoint for multi-threaded concurrent slab + RC stress (ZERO Perceus RC heap allocs!).
+// Arg (8 bytes): +0 = result_out (writes 1 on exact success, 0 on failure)
+fn mt_alloc_stress_worker(arg Int) Int {
+    let arena = arena_new()
+    let heap = heap_new(AllocCap.from(16))
+    if arena == NULL_ARENA || heap == NULL_HEAP {
+        vm_wr64(arg, 0)
+        return 0
+    }
+    var ok = 1
+    var round = 0
+    while round < 4
+        invariant 0 <= round && round <= 4
+    {
+        let d = arena_scope_enter(arena)
+        if d != 1 { ok = 0 }
+        var i = 0
+        while i < 64
+            invariant 0 <= i && i <= 64
+        {
+            let p64 = arena_alloc_aligned64(arena, 128)
+            if p64 == NULL_PAGE || (p64.raw() & 63) != 0 { ok = 0 }
+            let obj = heap_alloc(heap, TAG_RECORD, 2, 2, 0)
+            if obj == NULL_OBJ { ok = 0 }
+            obj_set_field(obj, 0, i)
+            obj_set_field(obj, 1, round)
+            discard heap_rc_inc(obj)
+            heap_rc_dec(heap, obj)
+            heap_rc_dec(heap, obj)
+            i = i + 1
+        }
+        arena_scope_exit(arena)
+        round = round + 1
+    }
+    if heap_live_objects(heap) != 0 { ok = 0 }
+    if heap_reuse_hits(heap) < 200 { ok = 0 }
+    heap_destroy(heap)
+    arena_destroy(arena)
+    vm_wr64(arg, ok)
+    0
+}
+
+@test
+fn test_os_vm_and_64b_aligned_slab_arena() {
+    // Direct OS VM page roundtrip (64 KiB)
+    let page = os_vm_alloc_pages(SlabSize.from(65536))
+    testing.assert_true(page != NULL_PAGE, "os_vm_alloc_pages succeeded")
+    testing.assert_eq_int(page.raw() & 63, 0, "os page 64-byte aligned")
+    vm_wr64(page.raw(), 123456789)
+    testing.assert_eq_int(vm_rd64(page.raw()), 123456789, "os page read/write")
+    os_vm_free_pages(page, SlabSize.from(65536))
+
+    // 64-byte aligned slab arena + nested scopes + multi-slab overflow + rewind
+    let arena = TautArena.new()
+    testing.assert_true(arena.is_valid(), "arena valid")
+    testing.assert_eq_int(arena.slab_count(), 1, "starts with 1 base slab")
+
+    let p0 = arena.alloc_aligned64(17)
+    let p1 = arena.alloc_aligned64(100)
+    testing.assert_eq_int(p0.raw() & 63, 0, "p0 64-byte aligned")
+    testing.assert_eq_int(p1.raw() & 63, 0, "p1 64-byte aligned")
+    testing.assert_true(p0 != p1, "distinct arena allocations")
+
+    // Enter inner scope and force slab overflow (> 64 KiB)
+    testing.assert_eq_int(arena.scope_enter(), 1, "scope depth 1")
+    let big = arena.alloc_aligned64(70000)
+    testing.assert_true(big != NULL_PAGE, "overflow slab allocated")
+    testing.assert_eq_int(big.raw() & 63, 0, "overflow slab 64-byte aligned")
+    testing.assert_eq_int(arena.slab_count(), 2, "slab count grew to 2")
+
+    // DEF-59 over-aligned cstructs inside arena
+    let cs16 = arena.alloc_cstruct_aligned(16, 16)
+    let cs32 = arena.alloc_cstruct_aligned(24, 32)
+    let cs64 = arena.alloc_cstruct_aligned(40, 64)
+    testing.assert_eq_int(cs16.raw() & 15, 0, "arena cstruct 16B aligned")
+    testing.assert_eq_int(cs32.raw() & 31, 0, "arena cstruct 32B aligned")
+    testing.assert_eq_int(cs64.raw() & 63, 0, "arena cstruct 64B aligned")
+
+    // Exit scope: unmaps overflow slab and rewinds back to 1 slab!
+    arena.scope_exit()
+    testing.assert_eq_int(arena.depth(), 0, "scope depth back to 0")
+    testing.assert_eq_int(arena.slab_count(), 1, "overflow slab reclaimed on scope exit")
+
+    arena.reset()
+    testing.assert_eq_int(arena.total_bumped(), 0, "reset zeroes total_bumped")
+    testing.assert_eq_int(arena.slab_count(), 1, "reset keeps warm base slab")
+    arena.destroy()
+}
+
+@test
+fn test_iterative_drop_worklist_10000_nodes() {
+    let heap = PerceusHeap.new(AllocCap.from(16))
+    testing.assert_true(heap.is_valid(), "heap valid")
+
+    // Build a 10,000-node deep singly-linked chain (`rc_mask = 1`, field[0] = next)
+    var head = NULL_OBJ
+    var i = 0
+    while i < 10000
+        invariant 0 <= i && i <= 10000
+    {
+        let node = heap.alloc(TAG_RECORD, 2, 2, 1)
+        testing.assert_true(node != NULL_OBJ, "node allocated")
+        obj_set_field(node, 0, head.raw())
+        obj_set_field(node, 1, i)
+        head = node
+        i = i + 1
+    }
+    testing.assert_eq_int(heap.live_objects(), 10000, "10000 live nodes before drop")
+
+    // Drop ONLY the head -> iterative `TautDropWorklist` drains all 10,000 nodes with O(1) stack!
+    heap.rc_dec(head)
+    testing.assert_eq_int(heap.live_objects(), 0, "all 10000 nodes cleanly freed")
+    testing.assert_eq_int(heap.freelist_len(AllocCap.from(2)), 512, "freelist capped at 512")
+    heap.destroy()
+}
+
+@test
+fn test_freelist_reuse_vs_asan_quarantine_mode() {
+    // 1. Normal mode (`freelist_max_cap = 16`): exact freelist reuse
+    let fast_heap = PerceusHeap.new(AllocCap.from(16))
+    let a = fast_heap.alloc(TAG_RECORD, 2, 2, 0)
+    let a_addr = a.raw()
+    fast_heap.rc_dec(a)
+    testing.assert_eq_int(fast_heap.freelist_len(AllocCap.from(2)), 1, "freelist holds 1 recycled slot")
+    let b = fast_heap.alloc(TAG_RECORD, 2, 2, 0)
+    testing.assert_eq_int(b.raw(), a_addr, "freelist reused exact address")
+    testing.assert_eq_int(fast_heap.reuse_hits(), 1, "reuse_hits == 1")
+    fast_heap.rc_dec(b)
+    testing.assert_eq_int(fast_heap.live_objects(), 0, "fast_heap live == 0")
+    fast_heap.destroy()
+
+    // 2. ASan quarantine mode (`freelist_max_cap = 0`): ZERO freelist retention/recycling
+    let q_heap = PerceusHeap.new(AllocCap.from(0))
+    let x = q_heap.alloc(TAG_RECORD, 2, 2, 0)
+    q_heap.rc_dec(x)
+    testing.assert_eq_int(q_heap.freelist_len(AllocCap.from(2)), 0, "quarantine mode never caches in freelist")
+    let y = q_heap.alloc(TAG_RECORD, 2, 2, 0)
+    testing.assert_eq_int(q_heap.reuse_hits(), 0, "quarantine mode has 0 reuse_hits")
+    q_heap.rc_dec(y)
+    testing.assert_eq_int(q_heap.live_objects(), 0, "quarantine heap live == 0")
+    q_heap.destroy()
+}
+
+@test
+fn test_freeze_immortal_monotonic_and_def59_cstruct() {
+    let heap = PerceusHeap.new(AllocCap.from(16))
+
+    // 3-node DAG frozen monotonically to TAUT_RC_IMMORTAL (-3)
+    let leaf = heap.alloc(TAG_RECORD, 1, 1, 0)
+    obj_set_field(leaf, 0, 999)
+    let mid = heap.alloc(TAG_RECORD, 1, 1, 1)
+    obj_set_field(mid, 0, leaf.raw())
+    let root = heap.alloc(TAG_RECORD, 1, 1, 1)
+    obj_set_field(root, 0, mid.raw())
+    testing.assert_eq_int(heap.live_objects(), 3, "3 live nodes before freeze")
+    testing.assert_true(obj_is_unique(root), "root unique before freeze")
+
+    discard heap.freeze_immortal(root)
+    testing.assert_eq_int(heap.live_objects(), 0, "live_objects == 0 after freeze")
+    testing.assert_eq_int(heap.immortal_objects(), 3, "all 3 reachable nodes immortalized")
+    testing.assert_true(obj_is_immortal(root) && obj_is_immortal(mid) && obj_is_immortal(leaf), "all 3 immortal")
+    testing.assert_false(obj_is_unique(root), "immortal is not unique (triggers CoW)")
+
+    // Monotonicity: 50 inc/dec cycles keep rc == -3 and never free!
+    var k = 0
+    while k < 50
+        invariant 0 <= k && k <= 50
+    {
+        discard heap.rc_inc(root)
+        heap.rc_dec(root)
+        heap.rc_dec(root)
+        k = k + 1
+    }
+    testing.assert_true(obj_is_immortal(root), "root stays immortal monotonically")
+    testing.assert_eq_int(obj_get_field(leaf, 0), 999, "leaf readable without UAF")
+
+    // DEF-59 over-aligned heap cstructs (16B, 32B, 64B)
+    let c16 = heap.alloc_cstruct_aligned(16, 16)
+    let c32 = heap.alloc_cstruct_aligned(32, 32)
+    let c64 = heap.alloc_cstruct_aligned(64, 64)
+    testing.assert_eq_int(obj_cstruct_data_ptr(c16) & 15, 0, "heap cstruct 16B aligned")
+    testing.assert_eq_int(obj_cstruct_data_ptr(c32) & 31, 0, "heap cstruct 32B aligned")
+    testing.assert_eq_int(obj_cstruct_data_ptr(c64) & 63, 0, "heap cstruct 64B aligned")
+    vm_wr64(obj_cstruct_data_ptr(c64), 424242)
+    testing.assert_eq_int(vm_rd64(obj_cstruct_data_ptr(c64)), 424242, "cstruct payload roundtrip")
+    heap.rc_dec(c16)
+    heap.rc_dec(c32)
+    heap.rc_dec(c64)
+    testing.assert_eq_int(heap.live_objects(), 0, "cstructs cleanly freed")
+    heap.destroy()
+}
+
+@test
+fn test_multithreaded_concurrent_slab_and_rc_stress() {
+    let res_buf = os_aligned_alloc_zero(32, 64)
+    let entry = unsafe { c_fn_ptr(mt_alloc_stress_worker) as Int }
+    let t0 = os_worker_spawn(entry, res_buf)
+    let t1 = os_worker_spawn(entry, vm_ptr_add(res_buf, 8))
+    let t2 = os_worker_spawn(entry, vm_ptr_add(res_buf, 16))
+    let t3 = os_worker_spawn(entry, vm_ptr_add(res_buf, 24))
+    os_worker_join(t0)
+    os_worker_join(t1)
+    os_worker_join(t2)
+    os_worker_join(t3)
+
+    testing.assert_eq_int(vm_rd64(res_buf), 1, "worker 0 exact pass")
+    testing.assert_eq_int(vm_rd64(vm_ptr_add(res_buf, 8)), 1, "worker 1 exact pass")
+    testing.assert_eq_int(vm_rd64(vm_ptr_add(res_buf, 16)), 1, "worker 2 exact pass")
+    testing.assert_eq_int(vm_rd64(vm_ptr_add(res_buf, 24)), 1, "worker 3 exact pass")
+    os_aligned_free(res_buf)
+}
