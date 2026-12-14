@@ -28,6 +28,7 @@ pub(super) mod emit_insts;
 pub(super) mod emit_simd;
 pub(super) mod opt_abi;
 pub(super) mod opt_passes;
+pub(super) mod opt_proofs;
 pub(super) mod rc;
 pub(super) mod rc_passes;
 pub(super) mod types;
@@ -164,6 +165,13 @@ struct MirFnEmitter<'a, 'b, 'e> {
     types: MirFnTypeTable,
     opt: MirOptPlan,
     rc: MirRcPlan,
+    proofs: opt_proofs::ProofOptPlan,
+    /// Per-function LLVM metadata definitions (`!N = !{...}`) emitted right after `}`.
+    fn_md_defs: Vec<String>,
+    /// Deduplication cache for `!range` metadata tuples within this function.
+    range_md_cache: BTreeMap<String, u32>,
+    /// Cached `!llvm.loop` root metadata ID for `vectorize.enable` loops in this function.
+    vec_loop_md_id: Option<u32>,
     reachable: Vec<usize>,
     block_pred_counts: BTreeMap<u32, usize>,
     skipped_switch_blocks: BTreeSet<u32>,
@@ -223,6 +231,84 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
     pub(super) fn fresh_lbl(&mut self, prefix: &str) -> String {
         self.lbl += 1;
         format!("{}_{}", prefix, self.lbl)
+    }
+
+    /// Interns a per-function LLVM metadata node (`!N = <md_expr>`) and returns its ID.
+    pub(super) fn intern_range_md_expr(&mut self, md_expr: String) -> u32 {
+        if let Some(&id) = self.range_md_cache.get(&md_expr) {
+            return id;
+        }
+        let id = *self.env.next_md_id;
+        *self.env.next_md_id += 1;
+        self.fn_md_defs.push(format!("!{} = {}\n", id, md_expr));
+        self.range_md_cache.insert(md_expr, id);
+        id
+    }
+
+    /// Interns a single closed signed `[lo, hi]` LLVM `!range` metadata node (skipping full/empty).
+    pub(super) fn intern_range_md(&mut self, lo: i64, hi: i64) -> Option<u32> {
+        let md_expr = opt_proofs::format_single_range_md(lo, hi)?;
+        Some(self.intern_range_md_expr(md_expr))
+    }
+
+    /// Interns the canonical `!llvm.loop` vectorization hint metadata node for this function.
+    pub(super) fn intern_vec_loop_md(&mut self) -> u32 {
+        if let Some(id) = self.vec_loop_md_id {
+            return id;
+        }
+        let loop_id = *self.env.next_md_id;
+        let vec_id = loop_id + 1;
+        *self.env.next_md_id += 2;
+        self.fn_md_defs
+            .push(format!("!{} = distinct !{{!{}, !{}}}\n", loop_id, loop_id, vec_id));
+        self.fn_md_defs.push(format!(
+            "!{} = !{{!\"llvm.loop.vectorize.enable\", i1 true}}\n",
+            vec_id
+        ));
+        self.vec_loop_md_id = Some(loop_id);
+        loop_id
+    }
+
+    /// Emits `call void @llvm.assume(i1 ...)` encoding the verified closed signed range `[lo, hi]`.
+    pub(super) fn emit_range_assume(&mut self, val_reg: &str, lo: i64, hi: i64) {
+        if lo > hi || (lo == i64::MIN && hi == i64::MAX) {
+            return;
+        }
+        let has_lo = lo > i64::MIN;
+        let has_hi = hi < i64::MAX;
+        match (has_lo, has_hi) {
+            (true, true) if lo == hi => {
+                let c = self.fresh_tmp();
+                self.code.push_str(&format!(
+                    "  {} = icmp eq i64 {}, {}\n  call void @llvm.assume(i1 {})\n",
+                    c, val_reg, lo, c
+                ));
+            }
+            (true, true) => {
+                let c_lo = self.fresh_tmp();
+                let c_hi = self.fresh_tmp();
+                let both = self.fresh_tmp();
+                self.code.push_str(&format!(
+                    "  {} = icmp sge i64 {}, {}\n  {} = icmp sle i64 {}, {}\n  {} = and i1 {}, {}\n  call void @llvm.assume(i1 {})\n",
+                    c_lo, val_reg, lo, c_hi, val_reg, hi, both, c_lo, c_hi, both
+                ));
+            }
+            (true, false) => {
+                let c = self.fresh_tmp();
+                self.code.push_str(&format!(
+                    "  {} = icmp sge i64 {}, {}\n  call void @llvm.assume(i1 {})\n",
+                    c, val_reg, lo, c
+                ));
+            }
+            (false, true) => {
+                let c = self.fresh_tmp();
+                self.code.push_str(&format!(
+                    "  {} = icmp sle i64 {}, {}\n  call void @llvm.assume(i1 {})\n",
+                    c, val_reg, hi, c
+                ));
+            }
+            (false, false) => {}
+        }
     }
 
     #[inline]

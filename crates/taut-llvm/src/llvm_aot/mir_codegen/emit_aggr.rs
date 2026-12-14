@@ -837,12 +837,23 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
             _ => "",
         };
         let expected_tag = self.resolve_enum_tag(en, variant);
+        let tag_range_md = if !self.proofs.is_rt_core_kernel && !self.f.is_unsafe {
+            super::opt_proofs::enum_tag_range_md(en, self.env.enum_tags)
+        } else {
+            None
+        };
         let tr = self.val_reg(target);
         let tv = self.fresh_tmp();
         let c = self.fresh_tmp();
+        let tag_range_suffix = if let Some(md_expr) = tag_range_md {
+            let md_id = self.intern_range_md_expr(md_expr);
+            format!(", !range !{}", md_id)
+        } else {
+            String::new()
+        };
         self.code.push_str(&format!(
-            "  {} = call i64 @__tn_rc_tag(i64 {})\n  {} = icmp eq i64 {}, {}\n  %mv_{} = zext i1 {} to i64\n",
-            tv, tr, c, tv, expected_tag, dst.0, c
+            "  {} = call i64 @__tn_rc_tag(i64 {}){}\n  {} = icmp eq i64 {}, {}\n  %mv_{} = zext i1 {} to i64\n",
+            tv, tr, tag_range_suffix, c, tv, expected_tag, dst.0, c
         ));
         Ok(())
     }
