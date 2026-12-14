@@ -1,0 +1,330 @@
+// packages/taut-kernel/farkas.taut
+// Formally verified Pure-Taut Farkas Linear-Arithmetic UNSAT Certificate Checker
+// (matches `taut-prove::proof_kernel::KernelRule::FarkasUnsat` bit-for-bit).
+//
+// Proves unsatisfiability of a conjunction of linear inequalities:
+//   sum_j (a_{i,j} * x_j) <= c_i    for i = 0 .. m-1
+// given non-negative integer weights w_i >= 0 such that:
+//   1. For every variable j:  sum_i (w_i * a_{i,j}) == 0   (exact cancellation)
+//   2. For the RHS constants: sum_i (w_i * c_i)     <  0   (strict contradiction 0 <= -k, k > 0)
+// Fail-closed on empty input, mismatched lengths, negative weight, non-zero residual,
+// non-negative RHS, or any 64-bit signed arithmetic overflow.
+
+import std.text
+import std.verify
+
+// =========================================================================
+// 1. Pinned Pure Verification Kernels (Exported to Lean 4 `TautSpecDefs.lean`)
+// =========================================================================
+
+/// Pinned predicate: a Farkas weight is valid iff strictly non-negative (`w >= 0`).
+@verify.pin("proofs/lean4/TautKernelMetatheory.lean#thm_farkas_weight_nonneg")
+pub pure fn farkas_weight_nonneg(w Int) Bool
+    ensures result == (w >= 0)
+{
+    w >= 0
+}
+
+/// Pinned predicate: combined Farkas RHS proves contradiction iff strictly negative (`rhs_sum < 0`).
+@verify.pin("proofs/lean4/TautKernelMetatheory.lean#thm_farkas_rhs_contradiction")
+pub pure fn farkas_rhs_contradiction(rhs_sum Int) Bool
+    ensures result == (rhs_sum < 0)
+{
+    rhs_sum < 0
+}
+
+/// Pinned 1-variable 2-row Farkas kernel predicate (bounded for overflow-free execution).
+@verify.pin("proofs/lean4/TautKernelMetatheory.lean#thm_farkas_1var_2row_sound")
+pub pure fn farkas_1var_2row_valid(
+    a1 Int,
+    b1 Int,
+    a2 Int,
+    b2 Int,
+    w1 Int,
+    w2 Int
+) Bool
+    requires a1 >= -1000000000 && a1 <= 1000000000
+    requires b1 >= -1000000000 && b1 <= 1000000000
+    requires a2 >= -1000000000 && a2 <= 1000000000
+    requires b2 >= -1000000000 && b2 <= 1000000000
+    requires w1 >= -1000000000 && w1 <= 1000000000
+    requires w2 >= -1000000000 && w2 <= 1000000000
+    ensures result == (w1 >= 0 && w2 >= 0 && (w1 > 0 || w2 > 0) && w1 * a1 + w2 * a2 == 0 && w1 * b1 + w2 * b2 < 0)
+{
+    w1 >= 0 && w2 >= 0 && (w1 > 0 || w2 > 0) && w1 * a1 + w2 * a2 == 0 && w1 * b1 + w2 * b2 < 0
+}
+
+/// Pinned verdict predicate summarizing multi-variable Farkas acceptance conditions.
+@verify.pin("proofs/lean4/TautKernelMetatheory.lean#thm_farkas_summary_sound")
+pub pure fn farkas_summary_valid(
+    all_weights_nonneg Bool,
+    nonzero_residuals Int,
+    rhs_sum Int
+) Bool
+    requires nonzero_residuals >= 0
+    ensures result == (all_weights_nonneg && nonzero_residuals == 0 && rhs_sum < 0)
+{
+    all_weights_nonneg && nonzero_residuals == 0 && farkas_rhs_contradiction(rhs_sum)
+}
+
+// =========================================================================
+// 2. Certificate Data Model (Sparse Named Terms & Dense Matrix Builders)
+// =========================================================================
+
+pub record FarkasTerm {
+    pub var_id   VarId
+    pub var_name Text
+    pub coeff    Int
+}
+
+impl FarkasTerm {
+    pub pure fn new(var_id VarId, var_name Text, coeff Int) FarkasTerm {
+        FarkasTerm { var_id, var_name, coeff }
+    }
+
+    pub pure fn named(var_name Text, coeff Int) FarkasTerm {
+        FarkasTerm {
+            var_id = VarId.from(0),
+            var_name,
+            coeff,
+        }
+    }
+}
+
+pub record FarkasRow {
+    pub terms List[FarkasTerm]
+    pub rhs   Int
+}
+
+impl FarkasRow {
+    pub pure fn new(terms List[FarkasTerm], rhs Int) FarkasRow {
+        FarkasRow { terms, rhs }
+    }
+}
+
+pub record FarkasCert {
+    pub rows    List[FarkasRow]
+    pub weights List[Int]
+}
+
+impl FarkasCert {
+    pub pure fn new(rows List[FarkasRow], weights List[Int]) FarkasCert {
+        FarkasCert { rows, weights }
+    }
+
+    /// Builds a certificate from dense integer coefficient rows `a_ij * x_j <= rhs_i`.
+    pub pure fn from_dense(
+        var_names List[Text],
+        matrix List[List[Int]],
+        rhs List[Int],
+        weights List[Int]
+    ) Result[FarkasCert, KernelErr] {
+        let m = matrix.len()
+        if m == 0 || m != rhs.len() || m != weights.len() {
+            return Err(KernelErr.new(KernelErrCode.InvalidInput, "dense Farkas matrix/rhs/weights dimension mismatch"))
+        }
+        let n = var_names.len()
+        var rows List[FarkasRow] = []
+        var i = 0
+        while i < m {
+            let row_coeffs = matrix[i]
+            if row_coeffs.len() != n {
+                return Err(KernelErr.new(KernelErrCode.InvalidInput, "dense Farkas row width mismatch"))
+            }
+            var terms List[FarkasTerm] = []
+            var j = 0
+            while j < n {
+                let c = row_coeffs[j]
+                if c != 0 {
+                    terms.push(FarkasTerm.new(VarId.from(j), var_names[j], c))
+                }
+                j = step_inc(j)
+            }
+            rows.push(FarkasRow.new(terms, rhs[i]))
+            i = step_inc(i)
+        }
+        Ok(FarkasCert.new(rows, weights))
+    }
+}
+
+// =========================================================================
+// 3. Fail-Closed Multi-Variable Checked Farkas Certificate Checker
+// =========================================================================
+
+record FarkasAccumEntry {
+    pub var_name Text
+    pub total    Int
+}
+
+pure fn find_accum_index(entries List[FarkasAccumEntry], name Text) Option[Int] {
+    let n = entries.len()
+    var i = 0
+    while i < n {
+        if entries[i].var_name == name {
+            return Some(i)
+        }
+        i = step_inc(i)
+    }
+    None
+}
+
+pub record FarkasChecker {
+    pub max_rows Int
+    where max_rows > 0
+}
+
+impl FarkasChecker {
+    pub pure fn new() FarkasChecker {
+        FarkasChecker { max_rows = 4096 }
+    }
+
+    pub pure fn with_limit(max_rows Int) FarkasChecker
+        requires max_rows > 0
+    {
+        FarkasChecker { max_rows }
+    }
+
+    /// Independently checks a Farkas UNSAT certificate with checked 64-bit integer arithmetic.
+    /// Rejects negative weights, empty/mismatched rows, arithmetic overflow, non-zero variable
+    /// coefficient residuals, or non-negative combined RHS (`>= 0`).
+    pub pure fn verify(self, cert FarkasCert) CheckResult {
+        let m = cert.rows.len()
+        if m == 0 {
+            return CheckResult.rejected(KernelErrCode.InvalidInput, "Farkas certificate has zero rows")
+        }
+        if m > self.max_rows {
+            return CheckResult.rejected(KernelErrCode.InvalidInput, "Farkas certificate exceeds row limit")
+        }
+        if cert.weights.len() != m {
+            return CheckResult.rejected(KernelErrCode.InvalidInput, "Farkas rows/weights length mismatch")
+        }
+
+        var accum List[FarkasAccumEntry] = []
+        var rhs_sum = 0
+        var has_pos_weight = false
+        var all_nonneg = true
+
+        var i = 0
+        while i < m {
+            let safe_i = if i >= 0 { i } else { 0 }
+            let row_idx = RowIdx.from(safe_i)
+            let w = cert.weights[row_idx.raw()]
+            if !farkas_weight_nonneg(w) {
+                all_nonneg = false
+                return CheckResult.rejected(
+                    NegativeWeight,
+                    "Farkas weight at row " ++ text.from_int(row_idx.raw()) ++ " is negative"
+                )
+            }
+            if w > 0 {
+                has_pos_weight = true
+            }
+            let row = cert.rows[row_idx.raw()]
+            if w != 0 {
+                match I64Math.checked_mul(w, row.rhs) {
+                    None => {
+                        return CheckResult.rejected(
+                            ArithmeticOverflow,
+                            "Farkas RHS multiplication overflow at row " ++ text.from_int(row_idx.raw())
+                        )
+                    }
+                    Some(wr) => {
+                        match I64Math.checked_add(rhs_sum, wr) {
+                            None => {
+                                return CheckResult.rejected(
+                                    ArithmeticOverflow,
+                                    "Farkas RHS accumulation overflow at row " ++ text.from_int(row_idx.raw())
+                                )
+                            }
+                            Some(next_rhs) => {
+                                rhs_sum = next_rhs
+                            }
+                        }
+                    }
+                }
+
+                let tlen = row.terms.len()
+                var j = 0
+                while j < tlen {
+                    let term = row.terms[j]
+                    match I64Math.checked_mul(w, term.coeff) {
+                        None => {
+                            return CheckResult.rejected(
+                                ArithmeticOverflow,
+                                "Farkas coefficient multiplication overflow for `" ++ term.var_name ++ "`"
+                            )
+                        }
+                        Some(wc) => {
+                            match find_accum_index(accum, term.var_name) {
+                                Some(slot) => {
+                                    if slot >= 0 && slot < accum.len() {
+                                        let prev = accum[slot].total
+                                        match I64Math.checked_add(prev, wc) {
+                                            None => {
+                                                return CheckResult.rejected(
+                                                    ArithmeticOverflow,
+                                                    "Farkas coefficient accumulation overflow for `" ++ term.var_name ++ "`"
+                                                )
+                                            }
+                                            Some(next_c) => {
+                                                accum[slot] = FarkasAccumEntry {
+                                                    var_name = term.var_name,
+                                                    total = next_c,
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                None => {
+                                    accum.push(FarkasAccumEntry {
+                                            var_name = term.var_name,
+                                            total = wc,
+                                    })
+                                }
+                            }
+                        }
+                    }
+                    j = step_inc(j)
+                }
+            }
+            i = step_inc(i)
+        }
+
+        if !has_pos_weight {
+            return CheckResult.rejected(RhsNonNegative, "Farkas weights are all zero")
+        }
+
+        var nonzero_residuals = 0
+        var first_bad_var = ""
+        var first_bad_val = 0
+        var k = 0
+        let alen = accum.len()
+        while k < alen {
+            if accum[k].total != 0 {
+                if nonzero_residuals == 0 {
+                    first_bad_var = accum[k].var_name
+                    first_bad_val = accum[k].total
+                }
+                nonzero_residuals = step_inc(nonzero_residuals)
+            }
+            k = step_inc(k)
+        }
+
+        if nonzero_residuals > 0 {
+            return CheckResult.rejected(
+                ResidualNonZero,
+                "Farkas variable `" ++ first_bad_var ++ "` did not cancel (residual=" ++ text.from_int(first_bad_val) ++ ")"
+            )
+        }
+
+        let nz = if nonzero_residuals >= 0 { nonzero_residuals } else { 0 }
+        if !farkas_summary_valid(all_nonneg, nz, rhs_sum) {
+            return CheckResult.rejected(
+                RhsNonNegative,
+                "Farkas RHS sum " ++ text.from_int(rhs_sum) ++ " is not strictly negative"
+            )
+        }
+
+        CheckResult.verified(m)
+    }
+}

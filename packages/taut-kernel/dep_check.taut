@@ -1,0 +1,947 @@
+// packages/taut-kernel/dep_check.taut
+// Formally verified Pure-Taut Bidirectional De Bruijn Dependent Type Checker:
+//   - Fuel-bounded WHNF (`beta`, `delta`, `iota`, `zeta`, guarded `Fix` unfolding)
+//   - Definitional equality (`is_def_eq` with `eta` + proof irrelevance in `Prop`)
+//   - Guarded `Fix` structural termination checker (`check_fix_guardedness`)
+//   - Fail-closed bidirectional `infer_type` / `check_type` / `infer_sort`.
+
+import std.ffi
+import std.text
+
+// =========================================================================
+// 1. Environment Declaration & Local Context Types
+// =========================================================================
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum DepDeclKind {
+    DeclAxiom = 0
+    DeclDef   = 1
+    DeclInd   = 2
+    DeclCtor  = 3
+    DeclRec   = 4
+}
+
+pub record DepRecRule {
+    pub ctor_name           Text
+    pub num_fields          Int
+    pub rec_field_positions List[Int]
+    where num_fields >= 0
+}
+
+pub record DepCtorInput {
+    pub name Text
+    pub ty   TermId
+}
+
+impl DepCtorInput {
+    pub pure fn new(name Text, ty TermId) DepCtorInput {
+        DepCtorInput { name, ty }
+    }
+}
+
+pub record DepIndInput {
+    pub name         Text
+    pub level_params List[Text]
+    pub num_params   Int
+    pub ty           TermId
+    pub ctors        List[DepCtorInput]
+    where num_params >= 0
+}
+
+impl DepIndInput {
+    pub pure fn new(
+        name Text,
+        level_params List[Text],
+        num_params Int,
+        ty TermId,
+        ctors List[DepCtorInput]
+    ) DepIndInput
+        requires num_params >= 0
+    {
+        DepIndInput { name, level_params, num_params, ty, ctors }
+    }
+}
+
+pub record DepDefInput {
+    pub name         Text
+    pub level_params List[Text]
+    pub ty           TermId
+    pub val          TermId
+    pub is_theorem   Bool
+}
+
+impl DepDefInput {
+    pub pure fn new(
+        name Text,
+        level_params List[Text],
+        ty TermId,
+        val TermId,
+        is_theorem Bool
+    ) DepDefInput {
+        DepDefInput { name, level_params, ty, val, is_theorem }
+    }
+}
+
+pub record DepEnvEntry {
+    pub name                 Text
+    pub kind                 DepDeclKind
+    pub level_params         List[Text]
+    pub ty                   TermId
+    pub val                  Option[TermId]
+    pub is_theorem           Bool
+    pub ind_name             Text
+    pub num_params           Int
+    pub num_indices          Int
+    pub num_minors           Int
+    pub num_fields           Int
+    pub sort_level           LevelId
+    pub is_subsingleton_prop Bool
+    pub rules                List[DepRecRule]
+    where num_params >= 0 && num_indices >= 0 && num_minors >= 0 && num_fields >= 0
+}
+
+pub record LocalEntry {
+    pub fv   FVarId
+    pub name Text
+    pub ty   TermId
+    pub val  Option[TermId]
+}
+
+pub record LocalCtx {
+    entries List[LocalEntry]
+}
+
+impl LocalCtx {
+    pub pure fn new() LocalCtx {
+        let empty List[LocalEntry] = []
+        LocalCtx { entries = empty }
+    }
+
+    pub pure fn push_var(inout self, fv FVarId, name Text, ty TermId) {
+        self.entries.push(LocalEntry { fv, name, ty, val = None })
+    }
+
+    pub pure fn push_let(inout self, fv FVarId, name Text, ty TermId, val TermId) {
+        self.entries.push(LocalEntry { fv, name, ty, val = Some(val) })
+    }
+
+    pub pure fn lookup(self, fv FVarId) Option[LocalEntry] {
+        var i = self.entries.len()
+        while i > 0 {
+            i = step_dec(i)
+            if self.entries[i].fv.raw() == fv.raw() {
+                return Some(self.entries[i])
+            }
+        }
+        None
+    }
+}
+
+pure fn list_contains_int(xs List[Int], target Int) Bool {
+    let n = xs.len()
+    var i = 0
+    while i < n {
+        if xs[i] == target {
+            return true
+        }
+        i = step_inc(i)
+    }
+    false
+}
+
+pure fn slice_term_ids(xs List[TermId], start Int, end Int) List[TermId] {
+    var out List[TermId] = []
+    if start < 0 || end <= start {
+        return out
+    }
+    let n = xs.len()
+    var i = start
+    while i < end && i < n {
+        out.push(xs[i])
+        i = step_inc(i)
+    }
+    out
+}
+
+// =========================================================================
+// 2. Dependent Type Kernel (`DepKernel`)
+// =========================================================================
+
+pub const DEP_DEFAULT_FUEL Int = 8192
+
+pub record DepKernel {
+    pub levels   LevelArena
+    pub terms    TermArena
+    pub entries  List[DepEnvEntry]
+    pub next_fv  Int
+    pub max_fuel Int
+}
+
+impl DepKernel {
+    pub pure fn new() DepKernel {
+        let empty List[DepEnvEntry] = []
+        DepKernel {
+            levels = LevelArena.new(),
+            terms = TermArena.new(),
+            entries = empty,
+            next_fv = 1,
+            max_fuel = DEP_DEFAULT_FUEL,
+        }
+    }
+
+    pub pure fn fresh_fvar(inout self) FVarId {
+        let cur = if self.next_fv >= 1 { self.next_fv } else { 1 }
+        let id = FVarId.from(cur)
+        self.next_fv = step_inc(cur)
+        id
+    }
+
+    pub pure fn find_entry(self, name Text) Option[DepEnvEntry] {
+        let n = self.entries.len()
+        var i = 0
+        while i < n {
+            if self.entries[i].name == name {
+                return Some(self.entries[i])
+            }
+            i = step_inc(i)
+        }
+        None
+    }
+
+    pub pure fn has_entry(self, name Text) Bool {
+        match self.find_entry(name) {
+            Some(_) => true
+            None => false
+        }
+    }
+
+    pub pure fn remove_entry(inout self, name Text) {
+        var kept List[DepEnvEntry] = []
+        let n = self.entries.len()
+        var i = 0
+        while i < n {
+            if self.entries[i].name != name {
+                kept.push(self.entries[i])
+            }
+            i = step_inc(i)
+        }
+        self.entries = kept
+    }
+
+    pub pure fn set_entry_subsingleton(inout self, name Text, flag Bool) {
+        let n = self.entries.len()
+        var i = 0
+        while i < n {
+            if self.entries[i].name == name {
+                let e = self.entries[i]
+                self.entries[i] = DepEnvEntry {
+                    name = e.name,
+                    kind = e.kind,
+                    level_params = e.level_params,
+                    ty = e.ty,
+                    val = e.val,
+                    is_theorem = e.is_theorem,
+                    ind_name = e.ind_name,
+                    num_params = e.num_params,
+                    num_indices = e.num_indices,
+                    num_minors = e.num_minors,
+                    num_fields = e.num_fields,
+                    sort_level = e.sort_level,
+                    is_subsingleton_prop = flag,
+                    rules = e.rules,
+                }
+                return
+            }
+            i = step_inc(i)
+        }
+    }
+
+    pub pure fn mk_type0(inout self) TermId {
+        let one = self.levels.one()
+        self.terms.mk_sort(one)
+    }
+
+    pub pure fn mk_type_u(inout self, lv LevelId) TermId {
+        let s = self.levels.succ(lv)
+        self.terms.mk_sort(s)
+    }
+
+    // ---------------------------------------------------------------------
+    // Fuel-Bounded WHNF (`beta` / `delta` / `iota` / `zeta` / guarded `Fix`)
+    // ---------------------------------------------------------------------
+
+    pub pure fn whnf(inout self, ctx LocalCtx, tid TermId, fuel Int) Result[TermId, KernelErr]
+        requires fuel >= 0
+    {
+        var cur = tid
+        var rem = fuel
+        while rem > 0 {
+            rem = step_dec(rem)
+            let nd = self.terms.node(cur)
+            if nd.tag == Let {
+                cur = self.terms.subst(nd.t2, 0, nd.t1, 0)
+                continue
+            }
+            if nd.tag == FVar {
+                if nd.idx >= 0 {
+                    match ctx.lookup(FVarId.from(nd.idx)) {
+                        Some(le) => {
+                            match le.val {
+                                Some(v) => {
+                                    cur = v
+                                    continue
+                                }
+                                None => { return Ok(cur) }
+                            }
+                        }
+                        None => { return Ok(cur) }
+                    }
+                }
+                return Ok(cur)
+            }
+            match self.terms.as_named_ref(cur) {
+                Some((cname, clevels)) => {
+                    match self.find_entry(cname) {
+                        Some(entry) => {
+                            if entry.kind == DeclDef && !entry.is_theorem {
+                                match entry.val {
+                                    Some(def_val) => {
+                                        if clevels.len() == entry.level_params.len() {
+                                            cur = self.terms.subst_levels(
+                                                self.levels,
+                                                def_val,
+                                                entry.level_params,
+                                                clevels,
+                                                0
+                                            )
+                                            continue
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                    return Ok(cur)
+                }
+                None => {}
+            }
+            if nd.tag != App {
+                return Ok(cur)
+            }
+
+            let (head, args) = self.terms.split_app(cur)
+            let head_w = match self.whnf(ctx, head, rem) {
+                Err(e) => { return Err(e) }
+                Ok(h) => h
+            }
+            let hnd = self.terms.node(head_w)
+
+            // 1. Beta reduction: `(λ x. body) a0 a1 ...`
+            if hnd.tag == Lam && args.len() > 0 {
+                var reduced = self.terms.subst(hnd.t1, 0, args[0], 0)
+                let rest = slice_term_ids(args, 1, args.len())
+                cur = self.terms.mk_apps(reduced, rest)
+                continue
+            }
+
+            // 2. Delta reduction of transparent Def at head
+            match self.terms.as_named_ref(head_w) {
+                Some((cname, clevels)) => {
+                    match self.find_entry(cname) {
+                        Some(entry) => {
+                            if entry.kind == DeclDef && !entry.is_theorem {
+                                match entry.val {
+                                    Some(def_val) => {
+                                        if clevels.len() == entry.level_params.len() {
+                                            let unfolded = self.terms.subst_levels(
+                                                self.levels,
+                                                def_val,
+                                                entry.level_params,
+                                                clevels,
+                                                0
+                                            )
+                                            cur = self.terms.mk_apps(unfolded, args)
+                                            continue
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                            // 3. Iota reduction of `I.rec` when major premise reduces to constructor `Ctor`!
+                            if entry.kind == DeclRec {
+                                let major_pos = wrapping { entry.num_params + 1 + entry.num_minors + entry.num_indices }
+                                if major_pos >= 0 && args.len() > major_pos {
+                                    let major_w = match self.whnf(ctx, args[major_pos], rem) {
+                                        Err(e) => { return Err(e) }
+                                        Ok(m) => m
+                                    }
+                                    let (mhead, margs) = self.terms.split_app(major_w)
+                                    match self.terms.as_named_ref(mhead) {
+                                        Some((ctor_name, _)) => {
+                                            let rlen = entry.rules.len()
+                                            var ridx = 0
+                                            var matched_rule = -1
+                                            while ridx < rlen {
+                                                if entry.rules[ridx].ctor_name == ctor_name {
+                                                    matched_rule = ridx
+                                                    break
+                                                }
+                                                ridx = step_inc(ridx)
+                                            }
+                                            if matched_rule >= 0 && matched_rule < rlen {
+                                                let rule = entry.rules[matched_rule]
+                                                let expected_margs = wrapping { entry.num_params + rule.num_fields }
+                                                let minor_idx = wrapping { entry.num_params + 1 + matched_rule }
+                                                if expected_margs >= 0 && margs.len() == expected_margs
+                                                    && minor_idx >= 0 && minor_idx < args.len() {
+                                                    let minor_fn = args[minor_idx]
+                                                    let field_args = slice_term_ids(
+                                                        margs,
+                                                        entry.num_params,
+                                                        margs.len()
+                                                    )
+                                                    var call_args = field_args
+                                                    // Append recursive IH applications for recursive fields
+                                                    let rec_prefix_len = wrapping { entry.num_params + 1 + entry.num_minors }
+                                                    let rec_prefix = if rec_prefix_len >= 0
+                                                        && rec_prefix_len <= args.len() {
+                                                        slice_term_ids(args, 0, rec_prefix_len)
+                                                    } else {
+                                                        let empty List[TermId] = []
+                                                        empty
+                                                    }
+                                                    let rec_base = self.terms.mk_apps(head_w, rec_prefix)
+                                                    let rpos_len = rule.rec_field_positions.len()
+                                                    var rp = 0
+                                                    while rp < rpos_len {
+                                                        let fpos = rule.rec_field_positions[rp]
+                                                        if fpos >= 0 && fpos < field_args.len() {
+                                                            let rfield = field_args[fpos]
+                                                            var ih_term = rec_base
+                                                            if entry.num_indices > 0 {
+                                                                match self.infer_type(ctx, rfield, rem) {
+                                                                    Ok(rf_ty) => {
+                                                                        match self.whnf(ctx, rf_ty, rem) {
+                                                                            Ok(rf_ty_w) => {
+                                                                                let (_, rf_ty_args) = self.terms.split_app(rf_ty_w)
+                                                                                if rf_ty_args.len() >= entry.num_params {
+                                                                                    let rf_indices = slice_term_ids(
+                                                                                        rf_ty_args,
+                                                                                        entry.num_params,
+                                                                                        rf_ty_args.len()
+                                                                                    )
+                                                                                    ih_term = self.terms.mk_apps(ih_term, rf_indices)
+                                                                                }
+                                                                            }
+                                                                            Err(_) => {}
+                                                                        }
+                                                                    }
+                                                                    Err(_) => {}
+                                                                }
+                                                            }
+                                                            ih_term = self.terms.mk_app(ih_term, rfield)
+                                                            call_args.push(ih_term)
+                                                        }
+                                                        rp = step_inc(rp)
+                                                    }
+                                                    let trailing = if step_inc(major_pos) <= args.len() {
+                                                        slice_term_ids(args, step_inc(major_pos), args.len())
+                                                    } else {
+                                                        let empty List[TermId] = []
+                                                        empty
+                                                    }
+                                                    let applied = self.terms.mk_apps(minor_fn, call_args)
+                                                    cur = self.terms.mk_apps(applied, trailing)
+                                                    continue
+                                                }
+                                            }
+                                        }
+                                        None => {}
+                                    }
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+
+            // 4. Guarded `Fix` unfolding ONLY when `args[rec_arg]` reduces to a constructor!
+            if hnd.tag == Fix {
+                let ra = hnd.idx
+                if ra >= 0 && ra < args.len() {
+                    let arg_w = match self.whnf(ctx, args[ra], rem) {
+                        Err(e) => { return Err(e) }
+                        Ok(a) => a
+                    }
+                    let (ahead, _) = self.terms.split_app(arg_w)
+                    var is_ctor = false
+                    match self.terms.as_named_ref(ahead) {
+                        Some((aname, _)) => {
+                            match self.find_entry(aname) {
+                                Some(ae) => {
+                                    if ae.kind == DeclCtor {
+                                        is_ctor = true
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                        None => {}
+                    }
+                    if is_ctor {
+                        let unfolded = self.terms.subst(hnd.t1, 0, head_w, 0)
+                        cur = self.terms.mk_apps(unfolded, args)
+                        continue
+                    }
+                }
+            }
+
+            return Ok(self.terms.mk_apps(head_w, args))
+        }
+        Err(KernelErr.new(FuelExhausted, "WHNF reduction exceeded fuel limit"))
+    }
+
+    // ---------------------------------------------------------------------
+    // Definitional Conversion (`is_def_eq`: WHNF + Proof Irrelevance + Eta)
+    // ---------------------------------------------------------------------
+
+    pub pure fn is_def_eq(inout self, ctx LocalCtx, a TermId, b TermId, fuel Int) Result[Bool, KernelErr]
+        requires fuel >= 0
+    {
+        if fuel == 0 {
+            return Err(KernelErr.new(FuelExhausted, "is_def_eq exceeded fuel limit"))
+        }
+        if self.terms.struct_eq(self.levels, a, b, 0) {
+            return Ok(true)
+        }
+        let next_fuel = step_dec(fuel)
+        let aw = match self.whnf(ctx, a, next_fuel) {
+            Err(e) => { return Err(e) }
+            Ok(t) => t
+        }
+        let bw = match self.whnf(ctx, b, next_fuel) {
+            Err(e) => { return Err(e) }
+            Ok(t) => t
+        }
+        if self.terms.struct_eq(self.levels, aw, bw, 0) {
+            return Ok(true)
+        }
+
+        // Proof irrelevance: two proofs of definitionally equal `Prop` types are def-eq!
+        match self.infer_type(ctx, aw, next_fuel) {
+            Ok(ty_a) => {
+                match self.infer_sort(ctx, ty_a, next_fuel) {
+                    Ok(lv_a) => {
+                        let lv_norm = self.levels.normalize(lv_a, 0)
+                        if self.levels.node(lv_norm).tag == Zero {
+                            match self.infer_type(ctx, bw, next_fuel) {
+                                Ok(ty_b) => {
+                                    match self.is_def_eq(ctx, ty_a, ty_b, next_fuel) {
+                                        Ok(same_prop) => {
+                                            if same_prop {
+                                                return Ok(true)
+                                            }
+                                        }
+                                        Err(_) => {}
+                                    }
+                                }
+                                Err(_) => {}
+                            }
+                        }
+                    }
+                    Err(_) => {}
+                }
+            }
+            Err(_) => {}
+        }
+
+        let na = self.terms.node(aw)
+        let nb = self.terms.node(bw)
+
+        if na.tag == Sort && nb.tag == Sort {
+            return Ok(self.levels.eq_norm(na.level, nb.level))
+        }
+        if na.tag == BVar && nb.tag == BVar {
+            return Ok(na.idx == nb.idx)
+        }
+        if na.tag == FVar && nb.tag == FVar {
+            return Ok(na.idx == nb.idx)
+        }
+        match self.terms.as_named_ref(aw) {
+            Some((ca, la)) => {
+                match self.terms.as_named_ref(bw) {
+                    Some((cb, lb)) => {
+                        return Ok(ca == cb && self.levels.eq_list(la, lb))
+                    }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+        if na.tag == App && nb.tag == App {
+            let eq_f = match self.is_def_eq(ctx, na.t0, nb.t0, next_fuel) {
+                Err(e) => { return Err(e) }
+                Ok(v) => v
+            }
+            if !eq_f {
+                return Ok(false)
+            }
+            return self.is_def_eq(ctx, na.t1, nb.t1, next_fuel)
+        }
+        if na.tag == Pi && nb.tag == Pi {
+            let eq_dom = match self.is_def_eq(ctx, na.t0, nb.t0, next_fuel) {
+                Err(e) => { return Err(e) }
+                Ok(v) => v
+            }
+            if !eq_dom {
+                return Ok(false)
+            }
+            let fv = self.fresh_fvar()
+            var ctx2 = ctx
+            ctx2.push_var(fv, na.name, na.t0)
+            let fv_t = self.terms.mk_fvar(fv)
+            let ba = self.terms.subst(na.t1, 0, fv_t, 0)
+            let bb = self.terms.subst(nb.t1, 0, fv_t, 0)
+            return self.is_def_eq(ctx2, ba, bb, next_fuel)
+        }
+        if na.tag == Lam && nb.tag == Lam {
+            let eq_dom = match self.is_def_eq(ctx, na.t0, nb.t0, next_fuel) {
+                Err(e) => { return Err(e) }
+                Ok(v) => v
+            }
+            if !eq_dom {
+                return Ok(false)
+            }
+            let fv = self.fresh_fvar()
+            var ctx2 = ctx
+            ctx2.push_var(fv, na.name, na.t0)
+            let fv_t = self.terms.mk_fvar(fv)
+            let ba = self.terms.subst(na.t1, 0, fv_t, 0)
+            let bb = self.terms.subst(nb.t1, 0, fv_t, 0)
+            return self.is_def_eq(ctx2, ba, bb, next_fuel)
+        }
+        // Eta expansion: `λ x:T. body ≡ f` iff `body[x] ≡ f x`
+        if na.tag == Lam {
+            let fv = self.fresh_fvar()
+            var ctx2 = ctx
+            ctx2.push_var(fv, na.name, na.t0)
+            let fv_t = self.terms.mk_fvar(fv)
+            let ba = self.terms.subst(na.t1, 0, fv_t, 0)
+            let app_b = self.terms.mk_app(bw, fv_t)
+            return self.is_def_eq(ctx2, ba, app_b, next_fuel)
+        }
+        if nb.tag == Lam {
+            let fv = self.fresh_fvar()
+            var ctx2 = ctx
+            ctx2.push_var(fv, nb.name, nb.t0)
+            let fv_t = self.terms.mk_fvar(fv)
+            let app_a = self.terms.mk_app(aw, fv_t)
+            let bb = self.terms.subst(nb.t1, 0, fv_t, 0)
+            return self.is_def_eq(ctx2, app_a, bb, next_fuel)
+        }
+        if na.tag == Fix && nb.tag == Fix {
+            if na.idx != nb.idx {
+                return Ok(false)
+            }
+            let eq_ty = match self.is_def_eq(ctx, na.t0, nb.t0, next_fuel) {
+                Err(e) => { return Err(e) }
+                Ok(v) => v
+            }
+            if !eq_ty {
+                return Ok(false)
+            }
+            let fv = self.fresh_fvar()
+            var ctx2 = ctx
+            ctx2.push_var(fv, na.name, na.t0)
+            let fv_t = self.terms.mk_fvar(fv)
+            let ba = self.terms.subst(na.t1, 0, fv_t, 0)
+            let bb = self.terms.subst(nb.t1, 0, fv_t, 0)
+            return self.is_def_eq(ctx2, ba, bb, next_fuel)
+        }
+
+        Ok(false)
+    }
+
+    // ---------------------------------------------------------------------
+    // Bidirectional Type Inference & Type Checking
+    // ---------------------------------------------------------------------
+
+    pub pure fn infer_sort(inout self, ctx LocalCtx, tid TermId, fuel Int) Result[LevelId, KernelErr]
+        requires fuel >= 0
+    {
+        if fuel == 0 {
+            return Err(KernelErr.new(FuelExhausted, "infer_sort exceeded fuel"))
+        }
+        let next_fuel = step_dec(fuel)
+        let ty = match self.infer_type(ctx, tid, next_fuel) {
+            Err(e) => { return Err(e) }
+            Ok(t) => t
+        }
+        let ty_w = match self.whnf(ctx, ty, next_fuel) {
+            Err(e) => { return Err(e) }
+            Ok(t) => t
+        }
+        let nd = self.terms.node(ty_w)
+        if nd.tag == Sort {
+            Ok(nd.level)
+        } else {
+            Err(KernelErr.new(TypeMismatch, "expected a Sort (Prop or Type u)"))
+        }
+    }
+
+    pub pure fn infer_type(inout self, ctx LocalCtx, tid TermId, fuel Int) Result[TermId, KernelErr]
+        requires fuel >= 0
+    {
+        if fuel == 0 {
+            return Err(KernelErr.new(FuelExhausted, "infer_type exceeded fuel"))
+        }
+        let next_fuel = step_dec(fuel)
+        let nd = self.terms.node(tid)
+        match nd.tag {
+            Sort => {
+                let s = self.levels.succ(nd.level)
+                Ok(self.terms.mk_sort(s))
+            }
+            BVar => {
+                Err(KernelErr.new(UnboundBVar, "unbound de Bruijn variable #" ++ text.from_int(nd.idx)))
+            }
+            FVar => {
+                if nd.idx < 0 {
+                    return Err(KernelErr.new(UnboundBVar, "negative FVar id"))
+                }
+                match ctx.lookup(FVarId.from(nd.idx)) {
+                    Some(e) => Ok(e.ty)
+                    None => Err(KernelErr.new(UnboundBVar, "unknown free variable #" ++ text.from_int(nd.idx)))
+                }
+            }
+            Const => self.infer_named_ref(nd.name, nd.levels)
+            Ind => self.infer_named_ref(nd.name, nd.levels)
+            Ctor => self.infer_named_ref(nd.name, nd.levels)
+            Rec => self.infer_named_ref(nd.name, nd.levels)
+            App => {
+                let f_ty = match self.infer_type(ctx, nd.t0, next_fuel) {
+                    Err(e) => { return Err(e) }
+                    Ok(t) => t
+                }
+                let f_ty_w = match self.whnf(ctx, f_ty, next_fuel) {
+                    Err(e) => { return Err(e) }
+                    Ok(t) => t
+                }
+                let fnd = self.terms.node(f_ty_w)
+                if fnd.tag != Pi {
+                    return Err(KernelErr.new(TypeMismatch, "application head does not have a Pi function type"))
+                }
+                let arg_ty = match self.infer_type(ctx, nd.t1, next_fuel) {
+                    Err(e) => { return Err(e) }
+                    Ok(t) => t
+                }
+                let ok = match self.is_def_eq(ctx, arg_ty, fnd.t0, next_fuel) {
+                    Err(e) => { return Err(e) }
+                    Ok(v) => v
+                }
+                if !ok {
+                    return Err(KernelErr.new(TypeMismatch, "function application argument type mismatch"))
+                }
+                Ok(self.terms.subst(fnd.t1, 0, nd.t1, 0))
+            }
+            Lam => {
+                match self.infer_sort(ctx, nd.t0, next_fuel) {
+                    Err(e) => { return Err(e) }
+                    Ok(_) => {}
+                }
+                let fv = self.fresh_fvar()
+                var ctx2 = ctx
+                ctx2.push_var(fv, nd.name, nd.t0)
+                let fv_t = self.terms.mk_fvar(fv)
+                let body_f = self.terms.subst(nd.t1, 0, fv_t, 0)
+                let body_ty = match self.infer_type(ctx2, body_f, next_fuel) {
+                    Err(e) => { return Err(e) }
+                    Ok(t) => t
+                }
+                let abs_ty = self.terms.abstract_fvar(body_ty, fv, 0, 0)
+                Ok(self.terms.mk_pi(nd.name, nd.t0, abs_ty))
+            }
+            Pi => {
+                let u1 = match self.infer_sort(ctx, nd.t0, next_fuel) {
+                    Err(e) => { return Err(e) }
+                    Ok(l) => l
+                }
+                let fv = self.fresh_fvar()
+                var ctx2 = ctx
+                ctx2.push_var(fv, nd.name, nd.t0)
+                let fv_t = self.terms.mk_fvar(fv)
+                let body_f = self.terms.subst(nd.t1, 0, fv_t, 0)
+                let u2 = match self.infer_sort(ctx2, body_f, next_fuel) {
+                    Err(e) => { return Err(e) }
+                    Ok(l) => l
+                }
+                let im = self.levels.normalize(self.levels.mk_imax(u1, u2), 0)
+                Ok(self.terms.mk_sort(im))
+            }
+            Let => {
+                match self.infer_sort(ctx, nd.t0, next_fuel) {
+                    Err(e) => { return Err(e) }
+                    Ok(_) => {}
+                }
+                match self.check_type(ctx, nd.t1, nd.t0, next_fuel) {
+                    Err(e) => { return Err(e) }
+                    Ok(_) => {}
+                }
+                let fv = self.fresh_fvar()
+                var ctx2 = ctx
+                ctx2.push_let(fv, nd.name, nd.t0, nd.t1)
+                let fv_t = self.terms.mk_fvar(fv)
+                let body_f = self.terms.subst(nd.t2, 0, fv_t, 0)
+                let body_ty = match self.infer_type(ctx2, body_f, next_fuel) {
+                    Err(e) => { return Err(e) }
+                    Ok(t) => t
+                }
+                // Substitute `fv -> val` so `fv` does not escape the let-binding scope.
+                let abs_ty = self.terms.abstract_fvar(body_ty, fv, 0, 0)
+                Ok(self.terms.subst(abs_ty, 0, nd.t1, 0))
+            }
+            Fix => {
+                match self.infer_sort(ctx, nd.t0, next_fuel) {
+                    Err(e) => { return Err(e) }
+                    Ok(_) => {}
+                }
+                let ra = if nd.idx >= 0 { nd.idx } else { 0 }
+                match DepFixGuard.check(self, ctx, nd.name, ra, nd.t0, nd.t1, next_fuel) {
+                    Err(e) => { return Err(e) }
+                    Ok(_) => {}
+                }
+                let fv = self.fresh_fvar()
+                var ctx2 = ctx
+                ctx2.push_var(fv, nd.name, nd.t0)
+                let fv_t = self.terms.mk_fvar(fv)
+                let body_f = self.terms.subst(nd.t1, 0, fv_t, 0)
+                match self.check_type(ctx2, body_f, nd.t0, next_fuel) {
+                    Err(e) => { return Err(e) }
+                    Ok(_) => Ok(nd.t0)
+                }
+            }
+        }
+    }
+
+    pure fn infer_named_ref(inout self, name Text, args List[LevelId]) Result[TermId, KernelErr] {
+        match self.find_entry(name) {
+            None => Err(KernelErr.new(UnknownConst, "unknown constant `" ++ name ++ "`"))
+            Some(entry) => {
+                if args.len() != entry.level_params.len() {
+                    let err_code = if entry.kind == DeclRec && args.len() > entry.level_params.len() {
+                        PropLargeElim
+                    } else {
+                        UniverseMismatch
+                    }
+                    return Err(KernelErr.new(
+                            err_code,
+                            "constant `" ++ name ++ "` expects " ++ text.from_int(entry.level_params.len()) ++ " universe level(s), got " ++ text.from_int(args.len())
+                    ))
+                }
+                Ok(self.terms.subst_levels(self.levels, entry.ty, entry.level_params, args, 0))
+            }
+        }
+    }
+
+    pub pure fn check_type(
+        inout self,
+        ctx LocalCtx,
+        term TermId,
+        expected TermId,
+        fuel Int
+    ) Result[Bool, KernelErr]
+        requires fuel >= 0
+    {
+        let inferred = match self.infer_type(ctx, term, fuel) {
+            Err(e) => { return Err(e) }
+            Ok(t) => t
+        }
+        let ok = match self.is_def_eq(ctx, inferred, expected, fuel) {
+            Err(e) => { return Err(e) }
+            Ok(v) => v
+        }
+        if ok {
+            Ok(true)
+        } else {
+            Err(KernelErr.new(TypeMismatch, "inferred term type is not definitionally equal to expected type"))
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Adding Verified Axioms & Definitions
+    // ---------------------------------------------------------------------
+
+    pub pure fn add_axiom(
+        inout self,
+        name Text,
+        level_params List[Text],
+        ty TermId
+    ) Result[Bool, KernelErr] {
+        if self.has_entry(name) {
+            return Err(KernelErr.new(KernelErrCode.InvalidInput, "duplicate declaration `" ++ name ++ "`"))
+        }
+        let ctx = LocalCtx.new()
+        let fuel = if self.max_fuel > 0 { self.max_fuel } else { DEP_DEFAULT_FUEL }
+        match self.infer_sort(ctx, ty, fuel) {
+            Err(e) => { return Err(e) }
+            Ok(_) => {}
+        }
+        let empty_rules List[DepRecRule] = []
+        self.entries.push(DepEnvEntry {
+                name,
+                kind = DeclAxiom,
+                level_params,
+                ty,
+                val = None,
+                is_theorem = false,
+                ind_name = "",
+                num_params = 0,
+                num_indices = 0,
+                num_minors = 0,
+                num_fields = 0,
+                sort_level = LevelId.from(0),
+                is_subsingleton_prop = false,
+                rules = empty_rules,
+        })
+        Ok(true)
+    }
+
+    pub pure fn add_def(inout self, decl DepDefInput) Result[Bool, KernelErr] {
+        if self.has_entry(decl.name) {
+            return Err(KernelErr.new(KernelErrCode.InvalidInput, "duplicate declaration `" ++ decl.name ++ "`"))
+        }
+        let ctx = LocalCtx.new()
+        let fuel = if self.max_fuel > 0 { self.max_fuel } else { DEP_DEFAULT_FUEL }
+        match self.infer_sort(ctx, decl.ty, fuel) {
+            Err(e) => { return Err(e) }
+            Ok(_) => {}
+        }
+        match self.check_type(ctx, decl.val, decl.ty, fuel) {
+            Err(e) => { return Err(e) }
+            Ok(_) => {}
+        }
+        let empty_rules List[DepRecRule] = []
+        self.entries.push(DepEnvEntry {
+                name = decl.name,
+                kind = DeclDef,
+                level_params = decl.level_params,
+                ty = decl.ty,
+                val = Some(decl.val),
+                is_theorem = decl.is_theorem,
+                ind_name = "",
+                num_params = 0,
+                num_indices = 0,
+                num_minors = 0,
+                num_fields = 0,
+                sort_level = LevelId.from(0),
+                is_subsingleton_prop = false,
+                rules = empty_rules,
+        })
+        Ok(true)
+    }
+}

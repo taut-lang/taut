@@ -1,0 +1,383 @@
+// packages/taut-kernel/dep_guard.taut
+// Guarded Structural Recursion (`Fix`) Termination Checker for `DepKernel`.
+// Ensures every recursive call passes a strictly smaller inductive subterm
+// obtained from recursor elimination on the structural argument, and forbids
+// bare higher-order self-reference escapes.
+
+import std.text
+
+pub record DepFixGuard {
+    pub strict Bool
+}
+
+impl DepFixGuard {
+    pub pure fn new() DepFixGuard {
+        DepFixGuard { strict = true }
+    }
+
+    pub pure fn check(
+        inout kernel DepKernel,
+        ctx LocalCtx,
+        name Text,
+        rec_arg Int,
+        fix_ty TermId,
+        body TermId,
+        fuel Int
+    ) Result[Bool, KernelErr]
+        requires rec_arg >= 0 && fuel >= 0
+    {
+        var ctx2 = ctx
+        let fix_fv = kernel.fresh_fvar()
+        ctx2.push_var(fix_fv, name, fix_ty)
+        let fix_fv_t = kernel.terms.mk_fvar(fix_fv)
+        var cur_body = kernel.terms.subst(body, 0, fix_fv_t, 0)
+        var cur_ty = fix_ty
+        var target_fv = FVarId.from(0)
+        var ind_name = ""
+        var found_target = false
+
+        var idx = 0
+        while idx <= rec_arg {
+            let ty_w = match kernel.whnf(ctx2, cur_ty, fuel) {
+                Err(e) => { return Err(e) }
+                Ok(t) => t
+            }
+            let tnd = kernel.terms.node(ty_w)
+            if tnd.tag != Pi {
+                return Err(KernelErr.new(NonTerminatingFix, "fix `" ++ name ++ "` rec_arg exceeds function arity"))
+            }
+            let bnd = kernel.terms.node(cur_body)
+            if bnd.tag != Lam {
+                return Err(KernelErr.new(NonTerminatingFix, "fix `" ++ name ++ "` body must expose lambda for rec_arg"))
+            }
+            let arg_fv = kernel.fresh_fvar()
+            ctx2.push_var(arg_fv, tnd.name, tnd.t0)
+            if idx == rec_arg {
+                let dom_w = match kernel.whnf(ctx2, tnd.t0, fuel) {
+                    Err(e) => { return Err(e) }
+                    Ok(t) => t
+                }
+                let (head, _) = kernel.terms.split_app(dom_w)
+                match kernel.terms.as_named_ref(head) {
+                    Some((iname, _)) => {
+                        match kernel.find_entry(iname) {
+                            Some(ie) => {
+                                if ie.kind == DeclInd {
+                                    target_fv = arg_fv
+                                    ind_name = iname
+                                    found_target = true
+                                } else {
+                                    return Err(KernelErr.new(NonTerminatingFix, "fix `" ++ name ++ "` rec_arg type is not inductive"))
+                                }
+                            }
+                            None => {
+                                return Err(KernelErr.new(NonTerminatingFix, "fix `" ++ name ++ "` rec_arg type unknown"))
+                            }
+                        }
+                    }
+                    None => {
+                        return Err(KernelErr.new(NonTerminatingFix, "fix `" ++ name ++ "` rec_arg does not have an inductive head"))
+                    }
+                }
+            }
+            let afv_t = kernel.terms.mk_fvar(arg_fv)
+            cur_ty = kernel.terms.subst(tnd.t1, 0, afv_t, 0)
+            cur_body = kernel.terms.subst(bnd.t1, 0, afv_t, 0)
+            idx = step_inc(idx)
+        }
+
+        if !found_target {
+            return Err(KernelErr.new(NonTerminatingFix, "fix `" ++ name ++ "` missing structural argument"))
+        }
+        let empty_smaller List[Int] = []
+        DepFixGuard.check_term(kernel, ctx2, fix_fv, rec_arg, target_fv, ind_name, empty_smaller, cur_body, 0)
+    }
+
+    pure fn check_term(
+        inout kernel DepKernel,
+        ctx LocalCtx,
+        fix_fv FVarId,
+        rec_arg Int,
+        target_fv FVarId,
+        ind_name Text,
+        smaller List[Int],
+        tid TermId,
+        depth Int
+    ) Result[Bool, KernelErr]
+        requires rec_arg >= 0
+    {
+        if depth > 256 {
+            return Err(KernelErr.new(FuelExhausted, "fix guardedness recursion depth exceeded"))
+        }
+        let nd = kernel.terms.node(tid)
+        if nd.tag == FVar {
+            if nd.idx == fix_fv.raw() {
+                return Err(KernelErr.new(NonTerminatingFix, "non-terminating recursion: bare unapplied self-reference in Fix"))
+            }
+            return Ok(true)
+        }
+        match nd.tag {
+            Sort => Ok(true)
+            BVar => Ok(true)
+            Const => Ok(true)
+            Ind => Ok(true)
+            Ctor => Ok(true)
+            Rec => Ok(true)
+            FVar => Ok(true)
+            App => {
+                let (head, args) = kernel.terms.split_app(tid)
+                let hnd = kernel.terms.node(head)
+                // 1. Recursive call `fix_fv a0 ... a_rec ...`: arg `rec_arg` MUST be a tracked smaller subterm!
+                if hnd.tag == FVar && hnd.idx == fix_fv.raw() {
+                    if args.len() <= rec_arg {
+                        return Err(KernelErr.new(NonTerminatingFix, "non-terminating recursion: under-applied recursive call"))
+                    }
+                    let rec_val = kernel.terms.node(args[rec_arg])
+                    if rec_val.tag != FVar || !list_contains_int(smaller, rec_val.idx) {
+                        return Err(KernelErr.new(
+                                NonTerminatingFix,
+                                "non-terminating recursion: rec_arg is not a structurally smaller subterm of `" ++ ind_name ++ "`"
+                        ))
+                    }
+                    let alen = args.len()
+                    var ai = 0
+                    while ai < alen {
+                        match DepFixGuard.check_term(
+                            kernel,
+                            ctx,
+                            fix_fv,
+                            rec_arg,
+                            target_fv,
+                            ind_name,
+                            smaller,
+                            args[ai],
+                            step_inc(depth)
+                        ) {
+                            Err(e) => { return Err(e) }
+                            Ok(_) => {}
+                        }
+                        ai = step_inc(ai)
+                    }
+                    return Ok(true)
+                }
+
+                // 2. Recursor elimination on `target_fv` (or an already-smaller fvar) introduces smaller subterms!
+                match kernel.terms.as_named_ref(head) {
+                    Some((rname, _)) => {
+                        match kernel.find_entry(rname) {
+                            Some(rentry) => {
+                                if rentry.kind == DeclRec && rentry.ind_name == ind_name {
+                                    let major_pos = wrapping { rentry.num_params + 1 + rentry.num_minors + rentry.num_indices }
+                                    if major_pos >= 0 && args.len() > major_pos {
+                                        let mnd = kernel.terms.node(args[major_pos])
+                                        let tracked = mnd.tag == FVar
+                                            && (mnd.idx == target_fv.raw() || list_contains_int(smaller, mnd.idx))
+                                        if tracked {
+                                            let minor_start = wrapping { rentry.num_params + 1 }
+                                            let minor_end = wrapping { minor_start + rentry.num_minors }
+                                            let alen = args.len()
+                                            var idx = 0
+                                            while idx < alen {
+                                                if idx >= minor_start && idx < minor_end {
+                                                    let rule_idx = wrapping { idx - minor_start }
+                                                    if rule_idx >= 0 && rule_idx < rentry.rules.len() {
+                                                        let rule = rentry.rules[rule_idx]
+                                                        var mctx = ctx
+                                                        var msmaller = smaller
+                                                        var cur = args[idx]
+                                                        var fpos = 0
+                                                        while fpos < rule.num_fields {
+                                                            let cnd = kernel.terms.node(cur)
+                                                            if cnd.tag == Lam {
+                                                                let lfv = kernel.fresh_fvar()
+                                                                mctx.push_var(lfv, cnd.name, cnd.t0)
+                                                                if list_contains_int(rule.rec_field_positions, fpos) {
+                                                                    msmaller.push(lfv.raw())
+                                                                }
+                                                                let lfv_t = kernel.terms.mk_fvar(lfv)
+                                                                cur = kernel.terms.subst(cnd.t1, 0, lfv_t, 0)
+                                                            } else {
+                                                                break
+                                                            }
+                                                            fpos = step_inc(fpos)
+                                                        }
+                                                        match DepFixGuard.check_term(
+                                                            kernel,
+                                                            mctx,
+                                                            fix_fv,
+                                                            rec_arg,
+                                                            target_fv,
+                                                            ind_name,
+                                                            msmaller,
+                                                            cur,
+                                                            step_inc(depth)
+                                                        ) {
+                                                            Err(e) => { return Err(e) }
+                                                            Ok(_) => {}
+                                                        }
+                                                    }
+                                                } else {
+                                                    match DepFixGuard.check_term(
+                                                        kernel,
+                                                        ctx,
+                                                        fix_fv,
+                                                        rec_arg,
+                                                        target_fv,
+                                                        ind_name,
+                                                        smaller,
+                                                        args[idx],
+                                                        step_inc(depth)
+                                                    ) {
+                                                        Err(e) => { return Err(e) }
+                                                        Ok(_) => {}
+                                                    }
+                                                }
+                                                idx = step_inc(idx)
+                                            }
+                                            return Ok(true)
+                                        }
+                                    }
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                    None => {}
+                }
+
+                match DepFixGuard.check_term(
+                    kernel,
+                    ctx,
+                    fix_fv,
+                    rec_arg,
+                    target_fv,
+                    ind_name,
+                    smaller,
+                    head,
+                    step_inc(depth)
+                ) {
+                    Err(e) => { return Err(e) }
+                    Ok(_) => {}
+                }
+                let alen = args.len()
+                var ai = 0
+                while ai < alen {
+                    match DepFixGuard.check_term(
+                        kernel,
+                        ctx,
+                        fix_fv,
+                        rec_arg,
+                        target_fv,
+                        ind_name,
+                        smaller,
+                        args[ai],
+                        step_inc(depth)
+                    ) {
+                        Err(e) => { return Err(e) }
+                        Ok(_) => {}
+                    }
+                    ai = step_inc(ai)
+                }
+                Ok(true)
+            }
+            Lam => {
+                match DepFixGuard.check_term(
+                    kernel,
+                    ctx,
+                    fix_fv,
+                    rec_arg,
+                    target_fv,
+                    ind_name,
+                    smaller,
+                    nd.t0,
+                    step_inc(depth)
+                ) {
+                    Err(e) => { return Err(e) }
+                    Ok(_) => {}
+                }
+                let fv = kernel.fresh_fvar()
+                var ctx2 = ctx
+                ctx2.push_var(fv, nd.name, nd.t0)
+                let bf = kernel.terms.subst(nd.t1, 0, kernel.terms.mk_fvar(fv), 0)
+                DepFixGuard.check_term(kernel, ctx2, fix_fv, rec_arg, target_fv, ind_name, smaller, bf, step_inc(depth))
+            }
+            Pi => {
+                match DepFixGuard.check_term(
+                    kernel,
+                    ctx,
+                    fix_fv,
+                    rec_arg,
+                    target_fv,
+                    ind_name,
+                    smaller,
+                    nd.t0,
+                    step_inc(depth)
+                ) {
+                    Err(e) => { return Err(e) }
+                    Ok(_) => {}
+                }
+                let fv = kernel.fresh_fvar()
+                var ctx2 = ctx
+                ctx2.push_var(fv, nd.name, nd.t0)
+                let bf = kernel.terms.subst(nd.t1, 0, kernel.terms.mk_fvar(fv), 0)
+                DepFixGuard.check_term(kernel, ctx2, fix_fv, rec_arg, target_fv, ind_name, smaller, bf, step_inc(depth))
+            }
+            Let => {
+                match DepFixGuard.check_term(
+                    kernel,
+                    ctx,
+                    fix_fv,
+                    rec_arg,
+                    target_fv,
+                    ind_name,
+                    smaller,
+                    nd.t0,
+                    step_inc(depth)
+                ) {
+                    Err(e) => { return Err(e) }
+                    Ok(_) => {}
+                }
+                match DepFixGuard.check_term(
+                    kernel,
+                    ctx,
+                    fix_fv,
+                    rec_arg,
+                    target_fv,
+                    ind_name,
+                    smaller,
+                    nd.t1,
+                    step_inc(depth)
+                ) {
+                    Err(e) => { return Err(e) }
+                    Ok(_) => {}
+                }
+                let fv = kernel.fresh_fvar()
+                var ctx2 = ctx
+                ctx2.push_let(fv, nd.name, nd.t0, nd.t1)
+                let bf = kernel.terms.subst(nd.t2, 0, kernel.terms.mk_fvar(fv), 0)
+                DepFixGuard.check_term(kernel, ctx2, fix_fv, rec_arg, target_fv, ind_name, smaller, bf, step_inc(depth))
+            }
+            Fix => {
+                match DepFixGuard.check_term(
+                    kernel,
+                    ctx,
+                    fix_fv,
+                    rec_arg,
+                    target_fv,
+                    ind_name,
+                    smaller,
+                    nd.t0,
+                    step_inc(depth)
+                ) {
+                    Err(e) => { return Err(e) }
+                    Ok(_) => {}
+                }
+                let fv = kernel.fresh_fvar()
+                var ctx2 = ctx
+                ctx2.push_var(fv, nd.name, nd.t0)
+                let bf = kernel.terms.subst(nd.t1, 0, kernel.terms.mk_fvar(fv), 0)
+                DepFixGuard.check_term(kernel, ctx2, fix_fv, rec_arg, target_fv, ind_name, smaller, bf, step_inc(depth))
+            }
+        }
+    }
+}
