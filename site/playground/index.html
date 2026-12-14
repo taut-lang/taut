@@ -61,13 +61,9 @@
           </span>
         </div>
         <div class="pg-group">
-          <button type="button" class="button button-primary button-sm" data-pg-action="check" title="Check L0 refinements, ghost E0703, and protocols">Check</button>
-          <button type="button" class="button button-secondary button-sm" data-pg-action="run" title="Verify &amp; Run main() in Shared-MIR (Ctrl/Cmd+Enter)">Run</button>
-          <button type="button" class="button button-secondary button-sm" data-pg-action="modelcheck" title="Run exhaustive BFS &amp; Tarjan-SCC liveness (Ctrl/Cmd+Shift+Enter)">Model Check</button>
-          <button type="button" class="button button-ghost button-sm" data-pg-action="tla">TLA+</button>
-          <button type="button" class="button button-ghost button-sm" data-pg-action="quint" title="Export executable Quint (.qnt) specification">Quint</button>
-          <button type="button" class="button button-ghost button-sm" data-pg-action="mir">MIR</button>
-          <button type="button" class="button button-ghost button-sm" data-pg-action="format" title="Format source (Ctrl/Cmd+Shift+F)">Format</button>
+          <button type="button" class="button button-primary button-sm" data-pg-action="check" title="Verify syntax, types, L0/Farkas/BV proofs, ghost E0703 &amp; safety (Ctrl/Cmd+Enter)">Check</button>
+          <button type="button" class="button button-secondary button-sm" data-pg-action="mir" title="Lower &amp; verify Pure-Taut SSA MIR + Perceus RC (Ctrl/Cmd+Shift+Enter)">MIR</button>
+          <button type="button" class="button button-ghost button-sm" data-pg-action="format" title="Format source with Pure-Taut SyntaxFmt (Ctrl/Cmd+Shift+F)">Format</button>
           <button type="button" class="button button-ghost button-sm" id="pg-share">Share URL</button>
           <button type="button" class="button button-ghost button-sm" id="pg-download">.taut</button>
         </div>
@@ -76,8 +72,8 @@
 
     <div class="pg-preset-strip">
       <div class="container-wide pg-preset-desc">
-        <div id="pg-preset-desc">Interactive Taut compiler &amp; verifier running locally in your browser with zero server calls.</div>
-        <div style="font-family:var(--mono);font-size:.78rem;">Shortcuts: <code>⌘/Ctrl+Enter</code> Run · <code>⌘/Ctrl+⇧+Enter</code> Model Check · <code>⌘/Ctrl+⇧+F</code> Format</div>
+        <div id="pg-preset-desc">100% Pure-Taut Wasm32 compiler &amp; verifier running locally in your browser (zero Rust, zero server calls).</div>
+        <div style="font-family:var(--mono);font-size:.78rem;">Shortcuts: <code>⌘/Ctrl+Enter</code> Check · <code>⌘/Ctrl+⇧+Enter</code> MIR · <code>⌘/Ctrl+⇧+F</code> Format</div>
       </div>
     </div>
 
@@ -99,7 +95,7 @@
       <div class="pg-pane pg-output-pane">
         <div class="pg-pane-head">
           <strong id="pg-output-title">Compiler &amp; Verifier Output</strong>
-          <span style="font-family:var(--mono);font-size:.77rem;color:var(--muted);">In-browser: Zero-Annot. Bounds/NSW + L0Fast pack_bits + Ghost + Shared-MIR Model Check + TLA+/Quint · Local CLI adds Z3/cvc5, Lean 4 Export, Receipts &amp; LLVM/Kova AOT</span>
+          <span style="font-family:var(--mono);font-size:.77rem;color:var(--muted);">In-browser Pure-Taut Wasm32: Zero-Annot. Bounds + Farkas/BV Kernel + Ghost E0703 + Linear/Gate Safety + SSA MIR/Perceus + Formatter · Local CLI adds Z3/cvc5, Model Check, TLA+/Quint, Lean 4 &amp; LLVM/Kova AOT</span>
         </div>
         <div id="pg-output" class="pg-output-body" aria-live="polite">
           <div class="pg-banner"><strong>Initializing Taut compiler...</strong></div>

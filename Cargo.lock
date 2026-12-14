@@ -813,18 +813,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "taut-wasm-playground"
-version = "0.6.1"
-dependencies = [
- "serde",
- "serde_json",
- "taut-lower",
- "taut-mir",
- "taut-syntax",
- "taut-verify",
-]
-
-[[package]]
 name = "termcolor"
 version = "1.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

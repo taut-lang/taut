@@ -15,24 +15,6 @@ members = [
     "crates/taut-llvm",
     "crates/taut-codegen",
     "crates/taut-cli",
-    "crates/taut-wasm-playground",
-]
-# Exclude standalone browser playground (`taut-wasm-playground`) from default compiler builds;
-# `cargo test --workspace` still builds all members.
-default-members = [
-    "crates/taut-syntax",
-    "crates/taut-pkg",
-    "crates/taut-prove",
-    "crates/taut-verify",
-    "crates/taut-mir",
-    "crates/taut-rt-src",
-    "crates/taut-rt",
-    "crates/taut-lower",
-    "crates/taut-gpu",
-    "crates/taut-kova",
-    "crates/taut-llvm",
-    "crates/taut-codegen",
-    "crates/taut-cli",
 ]
 
 # Fast developer & test iteration: line-tables-only DWARF + unpacked split-debuginfo
@@ -82,14 +64,6 @@ codegen-units = 256
 incremental = true
 lto = false
 debug = 0
-
-[profile.wasm-release]
-inherits = "release"
-opt-level = "z"
-lto = "fat"
-codegen-units = 1
-panic = "abort"
-strip = "symbols"
 
 [workspace.package]
 version = "0.6.1"

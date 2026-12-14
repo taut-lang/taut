@@ -116,7 +116,7 @@
     }).join("");
     return `<div class="pg-card">
       <div class="pg-card-head">
-        <span>Ghost Field Runtime Erasure (Cranelift JIT &amp; LLVM AOT)</span>
+        <span>Ghost Field Runtime Erasure (0-Byte Native &amp; Wasm32)</span>
         <span class="badge badge-ok">0 B runtime overhead</span>
       </div>
       <div class="table-wrapper" style="margin-top:0;border:0;border-radius:0;">
@@ -198,7 +198,9 @@
   function renderProofs(proofs) {
     if (!proofs || !proofs.length) return "";
     const items = proofs.slice(0, 60).map((p) => {
-      const cls = p.tier === "L0Fast" ? "badge-ok" : "badge-info";
+      const cls = (p.tier === "L0Fast" || p.tier === "TierKernelFarkas" || p.tier === "TierKernelBvBounds" || p.tier === "TierL0Interval")
+        ? "badge-ok"
+        : "badge-info";
       return `<li>
         <span>${esc(p.obligation)}</span>
         <span style="display:flex;gap:.35rem;align-items:center;flex:none;">
@@ -303,23 +305,26 @@
 
     if (res.action === "mir") {
       const verdict = res.ok ? "ok" : "err";
+      const mirBadge = res.mir_verified ? "badge-ok" : "badge-err";
+      const mirBadgeText = res.mir_verified ? "SSA + Perceus RC: PASS" : "MIR Verification: FAIL";
       outputEl.innerHTML = `
         <div class="pg-banner" data-verdict="${verdict}">
           <strong>${res.ok ? "Typed SSA/CFG MIR Lowered &amp; Verified" : "MIR Lowering Error"}</strong>
           <span class="meta">${esc(elapsed)}</span>
         </div>
+        ${res.error ? `<div class="pg-diag-item"><div style="font-weight:620;">${esc(res.error)}</div></div>` : ""}
         ${renderGhostRecords(summary.ghost_records)}
         ${res.mir_text ? `<div class="pg-card">
-          <div class="pg-card-head"><span>Unified Shared-MIR (SSA CFG)</span><span class="badge badge-ok">verify_mir_program: PASS</span></div>
+          <div class="pg-card-head"><span>Pure-Taut SSA MIR + Perceus RC</span><span class="badge ${mirBadge}">${mirBadgeText}</span></div>
           <pre class="pg-code-out">${window.TautHighlight ? window.TautHighlight.highlight(res.mir_text, "mir") : esc(res.mir_text)}</pre>
         </div>` : ""}`;
       return;
     }
 
-    // Check / Run / Model Check
+    // Check / Run / Model Check (honors server/Wasm fail-closed `banner_verdict` & `banner_headline`)
     const onlyWasmSmtDeferred = !res.ok && summary.diagnostic_count > 0 && summary.diagnostic_count === summary.wasm_smt_deferred_count;
-    const verdict = res.ok ? "ok" : (onlyWasmSmtDeferred ? "warn" : "err");
-    const headline = res.ok
+    const verdict = res.banner_verdict || (res.ok ? "ok" : (onlyWasmSmtDeferred ? "warn" : "err"));
+    const headline = res.banner_headline || (res.ok
       ? (res.action === "run"
         ? `Executed \`${res.run_entry}()\` in Shared-MIR`
         : res.action === "modelcheck"
@@ -327,9 +332,9 @@
           : "Verification Passed")
       : (onlyWasmSmtDeferred
         ? "Verification Blocked (Fail-Closed) — Unproved Obligation Needs Local Z3"
-        : (res.error || "Verification Failed"));
+        : (res.error || "Verification Failed")));
 
-    let html = `<div class="pg-banner" data-verdict="${verdict}">
+    let html = `<div class="pg-banner" data-verdict="${esc(verdict)}">
       <strong>${esc(headline)}</strong>
       <span class="meta">${esc(elapsed)}</span>
     </div>`;
@@ -341,6 +346,7 @@
     if (summary.overflow_free_ops) pills.push(`<span class="badge badge-ok">&#x26A1; ${summary.overflow_free_ops} nsw overflow-free</span>`);
     if (summary.nonzero_divs_proved) pills.push(`<span class="badge badge-ok">${summary.nonzero_divs_proved} div!=0 proved</span>`);
     if (summary.farkas_kernel_audited) pills.push(`<span class="badge badge-info">&#x1F6E1; ${summary.farkas_kernel_audited} Farkas kernel</span>`);
+    if (summary.bv_certified) pills.push(`<span class="badge badge-info">&#x1F6E1; ${summary.bv_certified} BV certified</span>`);
     if (summary.modelcheck_cases) pills.push(`<span class="badge badge-info">${summary.modelcheck_cases} model check(s) · ${summary.modelcheck_states} states</span>`);
     if (summary.ghost_records && summary.ghost_records.length) pills.push(`<span class="badge badge-ok">${summary.ghost_records.length} ghost record(s) erased</span>`);
     if (res.mir_verified) pills.push(`<span class="badge badge-ok">MIR verified</span>`);
@@ -375,20 +381,23 @@
     outputEl.innerHTML = html;
   }
 
+  const WASM_ACTIONS = new Set(["check", "mir", "format"]);
+
+  function normalizeAction(action) {
+    return WASM_ACTIONS.has(action) ? action : "check";
+  }
+
   async function runAction(action) {
+    const act = normalizeAction(action);
     const labelMap = {
-      check: "Static Verification (Zero-Annot. + L0 + ghost + protocols)",
-      run: "Verify & Run (Shared-MIR Evaluator)",
-      modelcheck: "Exhaustive Model Check (BFS + Tarjan SCC)",
-      tla: "TLA+ Export",
-      quint: "Quint (.qnt) Export",
-      mir: "Unified Shared-MIR Inspection",
-      format: "Format Source"
+      check: "Static Verification (Pure-Taut L0 + Farkas/BV Kernel + Ghost E0703 + Safety)",
+      mir: "Pure-Taut SSA MIR & Perceus RC Inspection",
+      format: "Canonical Taut Formatter (SyntaxFmt)"
     };
-    if (outputTitle) outputTitle.textContent = labelMap[action] || action;
-    outputEl.innerHTML = `<div class="pg-banner"><strong>Running ${esc(action)}...</strong></div>`;
+    if (outputTitle) outputTitle.textContent = labelMap[act] || act;
+    outputEl.innerHTML = `<div class="pg-banner"><strong>Running ${esc(act)}...</strong></div>`;
     try {
-      const res = await window.TautWasm.exec(action, editor.value);
+      const res = await window.TautWasm.exec(act, editor.value);
       renderResponse(res);
     } catch (err) {
       outputEl.innerHTML = `<div class="pg-banner" data-verdict="err">
@@ -409,7 +418,7 @@
   presetSelect.addEventListener("change", () => {
     const p = loadPresetById(presetSelect.value);
     history.replaceState(null, "", `#preset=${encodeURIComponent(p.id)}`);
-    if (p) runAction(p.defaultAction || "check");
+    if (p) runAction(normalizeAction(p.defaultAction || "check"));
   });
 
   // Action buttons
@@ -475,7 +484,7 @@
       updateCursor();
     } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
       e.preventDefault();
-      runAction(e.shiftKey ? "modelcheck" : "run");
+      runAction(e.shiftKey ? "mir" : "check");
     } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "f") {
       e.preventDefault();
       runAction("format");
@@ -483,7 +492,7 @@
   });
 
   // Parse initial URL hash (#preset=... or #code=...)
-  let initialAction = "run";
+  let initialAction = "check";
   const hash = (window.location.hash || "").replace(/^#/, "");
   const params = new URLSearchParams(hash);
   if (params.get("code")) {
@@ -492,23 +501,23 @@
       if (presetDesc) presetDesc.innerHTML = "<span><strong>Shared snippet:</strong> Loaded from URL hash.</span>";
       updateGutter();
       updateCursor();
-      initialAction = params.get("action") || "check";
+      initialAction = normalizeAction(params.get("action") || "check");
     } catch {
       const p = loadPresetById("refinements");
-      initialAction = p ? p.defaultAction : "check";
+      initialAction = normalizeAction(p ? p.defaultAction : "check");
     }
   } else {
     const pid = params.get("preset") || "refinements";
     const p = loadPresetById(pid);
-    initialAction = params.get("action") || (p ? p.defaultAction : "check");
+    initialAction = normalizeAction(params.get("action") || (p ? p.defaultAction : "check"));
   }
 
-  // Boot the in-browser Taut compiler
+  // Boot the in-browser Pure-Taut Wasm32 compiler
   window.TautWasm.info("./taut_playground.wasm")
     .then((info) => {
       if (statusEl) statusEl.dataset.state = "ready";
       if (statusText) {
-        statusText.textContent = `Compiler ready · v${info.version} · runs locally in browser`;
+        statusText.textContent = `Pure-Taut Wasm32 ready · v${info.version} · 0 imports · runs locally`;
       }
       runAction(initialAction);
     })
