@@ -105,3 +105,26 @@ fn test_file_span_io_arena_roundtrip() {
 
     assert remove_file(path)
 }
+
+@test
+fn test_distinct_fs_handles() {
+    let fd = Fd.from(3)
+    assert fd.raw() == 3
+    let raw = fd.to_raw()
+    assert raw.is_valid()
+    assert !RawFd.from(-1).is_valid()
+    let fh = fd.to_handle()
+    assert fh.to_fd() == fd
+    assert FileHandle.from(3) == fh
+
+    let path = "/tmp/taut_distinct_fd_" ++ time_now_ns().to_text() ++ ".tmp"
+    match File.open(path, mode = "w") {
+        Ok(f) => {
+            assert f.descriptor().raw() >= 0
+            assert f.handle().to_fd() == f.descriptor()
+            assert f.close()
+        }
+        Err(_) => { assert false }
+    }
+    assert remove_file(path)
+}

@@ -1,4 +1,4 @@
-// Pure-Taut Stackless AsyncFrame Core Runtime (D-40 Phase 5 + D-44 Phase 7).
+// Pure-Taut Stackless AsyncFrame Core Runtime (D-40 Phase 5 + D-44 Phase 7 / D-54 `@distinct`).
 // Replaces 8 C-ABI async-frame functions in `taut_perceus_core.c` for native LLVM AOT & Kova
 // (`taut_async_frame_alloc`, `taut_async_frame_alloc_overflow`, `taut_async_yield_create`,
 // `taut_async_take_result`, `taut_async_wait_hint`, `taut_async_yield_poll`,
@@ -27,16 +27,17 @@ const TAG_ASYNC_FRAME Int = 6
 
 @mem.no_heap
 @ffi.export("taut_async_yield_poll")
-pub fn rt_async_yield_poll(frame Int) Int {
-    let st = rt_rc_get_field(frame, 0)
+pub fn rt_async_yield_poll(frame_raw Int) Int {
+    let frame = AsyncFramePtr.from(frame_raw)
+    let st = rt_rc_get_field(frame.raw(), 0)
     if st == 0 {
-        rt_rc_set_field(frame, 0, 1)
+        rt_rc_set_field(frame.raw(), 0, 1)
         rt_async_on_suspend_abi()
         0
     } else {
-        let val = rt_rc_get_field(frame, 4)
-        rt_rc_set_field(frame, 2, val)
-        rt_rc_set_field(frame, 0, -1)
+        let val = rt_rc_get_field(frame.raw(), 4)
+        rt_rc_set_field(frame.raw(), 2, val)
+        rt_rc_set_field(frame.raw(), 0, -1)
         1
     }
 }
@@ -51,69 +52,72 @@ pub fn rt_async_yield_poll_ptr_abi() Int {
 @ffi.export("taut_async_frame_alloc")
 pub fn rt_async_frame_alloc(total_slots Int, poll_fn_ptr Int) Int {
     let slots = if total_slots < 4 { 4 } else { total_slots }
-    let f = rt_rc_alloc(TAG_ASYNC_FRAME, slots)
-    rt_rc_set_field(f, 0, 0)
-    rt_rc_set_field(f, 1, poll_fn_ptr)
-    rt_rc_set_field(f, 2, 0)
-    rt_rc_set_field(f, 3, 0)
-    f
+    let f = AsyncFramePtr.from(rt_rc_alloc(TAG_ASYNC_FRAME, slots))
+    rt_rc_set_field(f.raw(), 0, 0)
+    rt_rc_set_field(f.raw(), 1, poll_fn_ptr)
+    rt_rc_set_field(f.raw(), 2, 0)
+    rt_rc_set_field(f.raw(), 3, 0)
+    f.raw()
 }
 
 @mem.no_heap
 @ffi.export("taut_async_frame_alloc_overflow")
 pub fn rt_async_frame_alloc_overflow(total_slots Int, poll_fn_ptr Int, bitmap_ptr Int) Int {
     let slots = if total_slots < 4 { 4 } else { total_slots }
-    let f = rt_rc_alloc_overflow(TAG_ASYNC_FRAME, slots, bitmap_ptr)
-    rt_rc_set_field_raw(f, 0, 0)
-    rt_rc_set_field_raw(f, 1, poll_fn_ptr)
-    rt_rc_set_field_raw(f, 2, 0)
-    rt_rc_set_field_raw(f, 3, 0)
-    f
+    let f = AsyncFramePtr.from(rt_rc_alloc_overflow(TAG_ASYNC_FRAME, slots, bitmap_ptr))
+    rt_rc_set_field_raw(f.raw(), 0, 0)
+    rt_rc_set_field_raw(f.raw(), 1, poll_fn_ptr)
+    rt_rc_set_field_raw(f.raw(), 2, 0)
+    rt_rc_set_field_raw(f.raw(), 3, 0)
+    f.raw()
 }
 
 @mem.no_heap
 @ffi.export("taut_async_yield_create")
 pub fn rt_async_yield_create(val Int) Int {
     let poll_ptr = rt_async_yield_poll_ptr_abi()
-    let f = rt_async_frame_alloc(5, poll_ptr)
-    rt_rc_set_field(f, 4, val)
-    f
+    let f = AsyncFramePtr.from(rt_async_frame_alloc(5, poll_ptr))
+    rt_rc_set_field(f.raw(), 4, val)
+    f.raw()
 }
 
 @mem.no_heap
 @ffi.export("taut_async_poll_frame")
-pub fn rt_async_poll_frame(frame Int) Int {
-    if frame == 0 { return 1 }
+pub fn rt_async_poll_frame(frame_raw Int) Int {
+    let frame = AsyncFramePtr.from(frame_raw)
+    if frame.is_null() { return 1 }
     unsafe { taut_async_on_poll_abi() }
-    let pp = rt_rc_get_field(frame, 1)
-    if pp == 0 { return 1 }
-    unsafe { c_call_ptr(pp as Ptr[CVoid], frame) }
+    let pp = RawAddr.from(rt_rc_get_field(frame.raw(), 1))
+    if pp.is_null() { return 1 }
+    unsafe { c_call_ptr(pp.raw() as Ptr[CVoid], frame.raw()) }
 }
 
 @mem.no_heap
 @ffi.export("taut_async_take_result")
-pub fn rt_async_take_result(frame Int) Int {
-    if frame == 0 { return 0 }
-    let res = rt_rc_get_field(frame, 2)
-    rt_rc_set_field_raw(frame, 2, 0)
+pub fn rt_async_take_result(frame_raw Int) Int {
+    let frame = AsyncFramePtr.from(frame_raw)
+    if frame.is_null() { return 0 }
+    let res = rt_rc_get_field(frame.raw(), 2)
+    rt_rc_set_field_raw(frame.raw(), 2, 0)
     res
 }
 
 @mem.no_heap
 @ffi.export("taut_async_wait_hint")
-pub fn rt_async_wait_hint(frame Int) Int {
+pub fn rt_async_wait_hint(frame_raw Int) Int {
     let yield_ptr = rt_async_yield_poll_ptr_abi()
-    var cur = frame
+    var cur = AsyncFramePtr.from(frame_raw)
     var depth = 0
-    while depth < 64 && cur != 0 {
-        let tag = rt_rd_i64(cur + OFF_TAG)
+    while depth < 64 && !cur.is_null() {
+        let obj = cur.as_obj()
+        let tag = obj.read_tag()
         if tag != TAG_ASYNC_FRAME { return 0 }
-        let poll_p = rt_rd_i64(cur + OFF_FIELDS + 8)
+        let poll_p = obj.slot_addr(1).rd_i64()
         if poll_p == yield_ptr {
-            return rt_rd_i64(cur + OFF_FIELDS + 32)
+            return obj.slot_addr(4).rd_i64()
         }
-        let child = rt_rd_i64(cur + OFF_FIELDS + 24)
-        if child == 0 || child == cur { return 0 }
+        let child = AsyncFramePtr.from(obj.slot_addr(3).rd_i64())
+        if child.is_null() || child == cur { return 0 }
         cur = child
         depth += 1
     }

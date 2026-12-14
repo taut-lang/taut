@@ -13,22 +13,23 @@ import std.mem
 @mem.no_heap
 @ffi.export("taut_drop_mutex_handle")
 pub fn rt_drop_mutex_handle(raw Int) {
-    if raw != 0 {
-        unsafe { taut_os_mu_free(raw) }
+    let mu = OsMutexPtr.from(raw)
+    if !mu.is_null() {
+        unsafe { taut_os_mu_free(mu.raw()) }
     }
 }
 
 @mem.no_heap
 @ffi.export("taut_mutex_new")
 pub fn rt_mutex_new(init_val Int, elem_is_rc Int) Int {
-    let mu = unsafe { taut_os_mu_alloc() }
-    let obj = unsafe { taut_rc_alloc_raw_abi(SYNC_TAG_MUTEX, 2, 2) }
-    if obj == 0 {
-        if mu != 0 { unsafe { taut_os_mu_free(mu) } }
+    let mu = OsMutexPtr.from(unsafe { taut_os_mu_alloc() })
+    let obj = SyncObjPtr.from(unsafe { taut_rc_alloc_raw_abi(SYNC_TAG_MUTEX, 2, 2) })
+    if obj.is_null() {
+        if !mu.is_null() { unsafe { taut_os_mu_free(mu.raw()) } }
         return 0
     }
     if elem_is_rc != 0 {
-        s_wr(obj + SYNC_OFF_MASK, 2)
+        obj.write_mask(2)
         if init_val != 0 {
             unsafe {
                 taut_rc_make_shared(init_val)
@@ -36,20 +37,21 @@ pub fn rt_mutex_new(init_val Int, elem_is_rc Int) Int {
             }
         }
     }
-    s_wr(obj + SYNC_OFF_FIELDS, mu)
-    s_wr(obj + SYNC_OFF_FIELDS + 8, init_val)
-    obj
+    obj.write_slot(0, mu.raw())
+    obj.write_slot(1, init_val)
+    obj.raw()
 }
 
 @mem.no_heap
 @ffi.export("taut_mutex_lock")
 pub fn rt_mutex_lock(m Int) Int {
-    if m != 0 {
-        let mu = s_rd(m + SYNC_OFF_FIELDS)
-        if unsafe { taut_os_mu_trylock(mu) } == 0 {
+    let obj = SyncObjPtr.from(m)
+    if !obj.is_null() {
+        let mu = obj.read_os_mu()
+        if unsafe { taut_os_mu_trylock(mu.raw()) } == 0 {
             unsafe {
                 rt_sched_enter_blocking()
-                taut_os_mu_lock(mu)
+                taut_os_mu_lock(mu.raw())
                 rt_sched_exit_blocking()
             }
         }
@@ -60,9 +62,10 @@ pub fn rt_mutex_lock(m Int) Int {
 @mem.no_heap
 @ffi.export("taut_mutex_unlock")
 pub fn rt_mutex_unlock(m Int) Int {
-    if m != 0 {
-        let mu = s_rd(m + SYNC_OFF_FIELDS)
-        unsafe { taut_os_mu_unlock(mu) }
+    let obj = SyncObjPtr.from(m)
+    if !obj.is_null() {
+        let mu = obj.read_os_mu()
+        unsafe { taut_os_mu_unlock(mu.raw()) }
     }
     0
 }
@@ -70,9 +73,10 @@ pub fn rt_mutex_unlock(m Int) Int {
 @mem.no_heap
 @ffi.export("taut_mutex_get")
 pub fn rt_mutex_get(m Int) Int {
-    if m == 0 { return 0 }
-    let v = s_rd(m + SYNC_OFF_FIELDS + 8)
-    let mask = s_rd(m + SYNC_OFF_MASK)
+    let obj = SyncObjPtr.from(m)
+    if obj.is_null() { return 0 }
+    let v = obj.read_slot(1)
+    let mask = obj.read_mask()
     if (mask & 2) != 0 && v != 0 {
         unsafe { discard taut_rc_inc(v) }
     }
@@ -82,16 +86,17 @@ pub fn rt_mutex_get(m Int) Int {
 @mem.no_heap
 @ffi.export("taut_mutex_set")
 pub fn rt_mutex_set(m Int, val Int) Int {
-    if m == 0 { return 0 }
-    let is_rc = (s_rd(m + SYNC_OFF_MASK) & 2) != 0
-    let old = s_rd(m + SYNC_OFF_FIELDS + 8)
+    let obj = SyncObjPtr.from(m)
+    if obj.is_null() { return 0 }
+    let is_rc = (obj.read_mask() & 2) != 0
+    let old = obj.read_slot(1)
     if is_rc && val != 0 {
         unsafe {
             taut_rc_make_shared(val)
             discard taut_rc_inc(val)
         }
     }
-    s_wr(m + SYNC_OFF_FIELDS + 8, val)
+    obj.write_slot(1, val)
     if is_rc && old != 0 {
         unsafe { taut_rc_dec(old) }
     }

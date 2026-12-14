@@ -1,4 +1,4 @@
-// Pure-Taut `AtomicInt` Runtime Core (D-36b).
+// Pure-Taut `AtomicInt` Runtime Core (D-36b / D-54 `@distinct` pointer safety).
 // Replaces 100% of `taut_atomic_*` in `taut_sync.c` for native LLVM AOT with
 // L0Fast-proved C11/LLVM memory orderings lowered directly to native LLVM IR atomics.
 
@@ -14,19 +14,20 @@ const OBJ_FIELDS_OFF Int = 40
 @ffi.export("taut_atomic_new")
 pub fn rt_atomic_new(init_val Int) Int {
     unsafe {
-        let obj = taut_rc_alloc_raw_abi(TAG_ATOMIC, 1, 1)
-        if obj != 0 {
-            atomic_store_raw((obj + OBJ_FIELDS_OFF) as MutPtr[Int], init_val, 4)
+        let obj = ObjPtr.from(taut_rc_alloc_raw_abi(TAG_ATOMIC, 1, 1))
+        if !obj.is_null() {
+            atomic_store_raw(obj.payload().as_mut_i64(), init_val, 4)
         }
-        obj
+        obj.raw()
     }
 }
 
 @mem.no_heap
 @ffi.export("taut_atomic_load")
-pub fn rt_atomic_load(a Int, ord Int) Int {
-    if a == 0 { return 0 }
-    let p = (a + OBJ_FIELDS_OFF) as MutPtr[Int]
+pub fn rt_atomic_load(a_raw Int, ord Int) Int {
+    let a = ObjPtr.from(a_raw)
+    if a.is_null() { return 0 }
+    let p = a.payload().as_mut_i64()
     unsafe {
         match ord {
             0 => atomic_load_raw(p, 0),
@@ -39,9 +40,10 @@ pub fn rt_atomic_load(a Int, ord Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_atomic_store")
-pub fn rt_atomic_store(a Int, val Int, ord Int) Int {
-    if a == 0 { return 0 }
-    let p = (a + OBJ_FIELDS_OFF) as MutPtr[Int]
+pub fn rt_atomic_store(a_raw Int, val Int, ord Int) Int {
+    let a = ObjPtr.from(a_raw)
+    if a.is_null() { return 0 }
+    let p = a.payload().as_mut_i64()
     unsafe {
         match ord {
             0 => atomic_store_raw(p, val, 0),
@@ -55,9 +57,10 @@ pub fn rt_atomic_store(a Int, val Int, ord Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_atomic_fetch_add")
-pub fn rt_atomic_fetch_add(a Int, delta Int, ord Int) Int {
-    if a == 0 { return 0 }
-    let p = (a + OBJ_FIELDS_OFF) as MutPtr[Int]
+pub fn rt_atomic_fetch_add(a_raw Int, delta Int, ord Int) Int {
+    let a = ObjPtr.from(a_raw)
+    if a.is_null() { return 0 }
+    let p = a.payload().as_mut_i64()
     unsafe {
         match ord {
             0 => atomic_fetch_add_raw(p, delta, 0),
@@ -71,9 +74,10 @@ pub fn rt_atomic_fetch_add(a Int, delta Int, ord Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_atomic_fetch_sub")
-pub fn rt_atomic_fetch_sub(a Int, delta Int, ord Int) Int {
-    if a == 0 { return 0 }
-    let p = (a + OBJ_FIELDS_OFF) as MutPtr[Int]
+pub fn rt_atomic_fetch_sub(a_raw Int, delta Int, ord Int) Int {
+    let a = ObjPtr.from(a_raw)
+    if a.is_null() { return 0 }
+    let p = a.payload().as_mut_i64()
     unsafe {
         match ord {
             0 => atomic_fetch_sub_raw(p, delta, 0),
@@ -87,9 +91,10 @@ pub fn rt_atomic_fetch_sub(a Int, delta Int, ord Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_atomic_cas")
-pub fn rt_atomic_cas(a Int, expected Int, desired Int, ord Int) Int {
-    if a == 0 { return 0 }
-    let p = (a + OBJ_FIELDS_OFF) as MutPtr[Int]
+pub fn rt_atomic_cas(a_raw Int, expected Int, desired Int, ord Int) Int {
+    let a = ObjPtr.from(a_raw)
+    if a.is_null() { return 0 }
+    let p = a.payload().as_mut_i64()
     let ok = unsafe {
         match ord {
             0 => atomic_cas_raw(p, expected, desired, 0, 0),
@@ -104,9 +109,10 @@ pub fn rt_atomic_cas(a Int, expected Int, desired Int, ord Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_atomic_swap")
-pub fn rt_atomic_swap(a Int, val Int, ord Int) Int {
-    if a == 0 { return 0 }
-    let p = (a + OBJ_FIELDS_OFF) as MutPtr[Int]
+pub fn rt_atomic_swap(a_raw Int, val Int, ord Int) Int {
+    let a = ObjPtr.from(a_raw)
+    if a.is_null() { return 0 }
+    let p = a.payload().as_mut_i64()
     unsafe {
         match ord {
             0 => atomic_xchg_raw(p, val, 0),

@@ -1,0 +1,248 @@
+// Pure-Taut Concurrency Runtime Zero-Cost Nominal Types (`@distinct`, D-54).
+//
+// Prevents cross-domain confusion across synchronization heap addresses (`SyncAddr`),
+// Perceus sync object headers (`SyncObjPtr`), native OS mutex handles (`OsMutexPtr`),
+// native OS condvar handles (`OsCondvarPtr`), 64-bucket futex entries (`FutexBucketPtr`),
+// futex waiter nodes (`FutexWaiterPtr`), and M:N scheduler descriptors/tasks.
+//
+// Erased to zero-cost `i64` by Pass 4.4 (`erase_distinct_type_aliases`), preserving
+// 100% binary ABI parity across all 68 `taut_rt_sync_abi` C-ABI exports.
+
+import std.ffi
+import std.mem
+
+/// Arbitrary byte address inside synchronization runtime structures.
+@distinct @derive(Eq, Ord, Hash)
+pub type SyncAddr = Int
+
+/// Pointer to a Perceus `TautObj` header (`Mutex` / `Channel` / `Option` / boxed value).
+@distinct @derive(Eq, Ord, Hash)
+pub type SyncObjPtr = Int
+
+/// Opaque OS mutex pointer allocated by `taut_os_mu_alloc` (`pthread_mutex_t*` / `SRWLOCK*`).
+@distinct @derive(Eq, Ord, Hash)
+pub type OsMutexPtr = Int
+
+/// Opaque OS condvar pointer allocated by `taut_os_cv_alloc` (`pthread_cond_t*` / `CONDITION_VARIABLE*`).
+@distinct @derive(Eq, Ord, Hash)
+pub type OsCondvarPtr = Int
+
+/// Pointer to a 24-byte entry in the 64-bucket sharded futex table.
+@distinct @derive(Eq, Ord, Hash)
+pub type FutexBucketPtr = Int
+
+/// Pointer to a 40-byte intrusive `FutexWaiter` queue node.
+@distinct @derive(Eq, Ord, Hash)
+pub type FutexWaiterPtr = Int
+
+/// Pointer to an M:N green-thread task control block (`TautTask`).
+@distinct @derive(Eq, Ord, Hash)
+pub type TaskPtr = Int
+
+/// Futex bucket index (`0..=63`), nominally distinct from raw addresses and counts.
+@distinct @derive(Eq, Ord, Hash)
+pub type FutexBucketIdx = Int where self >= 0 && self <= 63
+
+pub const NULL_SYNC_ADDR SyncAddr = SyncAddr.from(0)
+pub const NULL_SYNC_OBJ SyncObjPtr = SyncObjPtr.from(0)
+pub const NULL_OS_MU OsMutexPtr = OsMutexPtr.from(0)
+pub const NULL_OS_CV OsCondvarPtr = OsCondvarPtr.from(0)
+pub const NULL_WAITER FutexWaiterPtr = FutexWaiterPtr.from(0)
+
+impl SyncAddr {
+    @inline
+    @mem.no_heap
+    pub pure fn is_null(self) Bool {
+        self.raw() == 0
+    }
+
+    @inline
+    @mem.no_heap
+    pub pure fn offset(self, delta Int) SyncAddr {
+        SyncAddr.from(self.raw() + delta)
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn rd(self) Int {
+        unsafe { ptr_read(self.raw() as Ptr[Int]) }
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn wr(self, val Int) {
+        unsafe { ptr_write(self.raw() as MutPtr[Int], val) }
+    }
+}
+
+impl SyncObjPtr {
+    @inline
+    @mem.no_heap
+    pub pure fn is_null(self) Bool {
+        self.raw() == 0
+    }
+
+    @inline
+    @mem.no_heap
+    pub pure fn field_addr(self, off Int) SyncAddr {
+        SyncAddr.from(self.raw() + off)
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn read_mask(self) Int {
+        self.field_addr(SYNC_OFF_MASK).rd()
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn write_mask(self, m Int) {
+        self.field_addr(SYNC_OFF_MASK).wr(m)
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn read_slot(self, idx Int) Int {
+        self.field_addr(SYNC_OFF_FIELDS + idx * 8).rd()
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn write_slot(self, idx Int, val Int) {
+        self.field_addr(SYNC_OFF_FIELDS + idx * 8).wr(val)
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn read_os_mu(self) OsMutexPtr {
+        OsMutexPtr.from(self.read_slot(0))
+    }
+}
+
+impl OsMutexPtr {
+    @inline
+    @mem.no_heap
+    pub pure fn is_null(self) Bool {
+        self.raw() == 0
+    }
+}
+
+impl OsCondvarPtr {
+    @inline
+    @mem.no_heap
+    pub pure fn is_null(self) Bool {
+        self.raw() == 0
+    }
+}
+
+impl FutexBucketPtr {
+    @inline
+    @mem.no_heap
+    pub pure fn field_addr(self, off Int) SyncAddr {
+        SyncAddr.from(self.raw() + off)
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn mu(self) OsMutexPtr {
+        OsMutexPtr.from(self.field_addr(FB_OFF_MU).rd())
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn head(self) FutexWaiterPtr {
+        FutexWaiterPtr.from(self.field_addr(FB_OFF_HEAD).rd())
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn set_head(self, w FutexWaiterPtr) {
+        self.field_addr(FB_OFF_HEAD).wr(w.raw())
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn tail(self) FutexWaiterPtr {
+        FutexWaiterPtr.from(self.field_addr(FB_OFF_TAIL).rd())
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn set_tail(self, w FutexWaiterPtr) {
+        self.field_addr(FB_OFF_TAIL).wr(w.raw())
+    }
+}
+
+impl FutexWaiterPtr {
+    @inline
+    @mem.no_heap
+    pub pure fn is_null(self) Bool {
+        self.raw() == 0
+    }
+
+    @inline
+    @mem.no_heap
+    pub pure fn field_addr(self, off Int) SyncAddr {
+        SyncAddr.from(self.raw() + off)
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn addr(self) SyncAddr {
+        SyncAddr.from(self.field_addr(FW_OFF_ADDR).rd())
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn set_addr(self, a SyncAddr) {
+        self.field_addr(FW_OFF_ADDR).wr(a.raw())
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn cv(self) OsCondvarPtr {
+        OsCondvarPtr.from(self.field_addr(FW_OFF_CV).rd())
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn set_cv(self, c OsCondvarPtr) {
+        self.field_addr(FW_OFF_CV).wr(c.raw())
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn woken(self) Int {
+        self.field_addr(FW_OFF_WOKEN).rd()
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn set_woken(self, v Int) {
+        self.field_addr(FW_OFF_WOKEN).wr(v)
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn prev(self) FutexWaiterPtr {
+        FutexWaiterPtr.from(self.field_addr(FW_OFF_PREV).rd())
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn set_prev(self, p FutexWaiterPtr) {
+        self.field_addr(FW_OFF_PREV).wr(p.raw())
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn next(self) FutexWaiterPtr {
+        FutexWaiterPtr.from(self.field_addr(FW_OFF_NEXT).rd())
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn set_next(self, n FutexWaiterPtr) {
+        self.field_addr(FW_OFF_NEXT).wr(n.raw())
+    }
+}

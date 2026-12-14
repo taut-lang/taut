@@ -1,0 +1,93 @@
+// Pure-Taut OS PAL Zero-Cost Nominal Types (`@distinct`, D-54).
+//
+// Prevents cross-domain confusion across Perceus object headers (`PalObjPtr`),
+// inline payload addresses (`PalPayloadPtr`), raw memory addresses (`PalAddr`),
+// open-file table slot handles (`PalFileSlot` in `1..1024`), and C `FILE*` pointers
+// (`PalFilePtr`). Erased to bare `i64` by Pass 4.4 with zero C-ABI overhead.
+
+import std.ffi
+import std.mem
+
+/// Arbitrary 64-bit byte address inside PAL buffers or handle tables.
+@distinct @derive(Eq, Ord, Hash)
+pub type PalAddr = Int
+
+/// Pointer to a Perceus `TautObj` header (`Text` / `Bytes`) crossing the PAL C-ABI.
+@distinct @derive(Eq, Ord, Hash)
+pub type PalObjPtr = Int
+
+/// Pointer to the inline payload area (`obj + 40`) of a `TautObj`.
+@distinct @derive(Eq, Ord, Hash)
+pub type PalPayloadPtr = Int
+
+/// Valid index into the lock-free open-file handle table (`1..=1023`).
+@distinct @derive(Eq, Ord, Hash)
+pub type PalFileSlot = Int where self >= 1 && self < 1024
+
+/// Opaque C `FILE*` stream pointer stored inside the lock-free open-file table.
+@distinct @derive(Eq, Ord, Hash)
+pub type PalFilePtr = Int
+
+impl PalAddr {
+    @inline
+    @mem.no_heap
+    pub pure fn is_null(self) Bool {
+        self.raw() == 0
+    }
+
+    @inline
+    @mem.no_heap
+    pub pure fn slot_mut_i64(self, slot PalFileSlot) MutPtr[Int] {
+        (self.raw() + slot.raw() * 8) as MutPtr[Int]
+    }
+}
+
+impl PalObjPtr {
+    @inline
+    @mem.no_heap
+    pub pure fn is_null(self) Bool {
+        self.raw() == 0
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn len(self) Int {
+        if self.is_null() { return 0 }
+        unsafe { ptr_read((self.raw() + TAUT_OBJ_LEN_OFF) as Ptr[Int]) }
+    }
+
+    @inline
+    @mem.no_heap
+    pub pure fn payload(self) PalPayloadPtr {
+        if self.is_null() { return PalPayloadPtr.from(0) }
+        PalPayloadPtr.from(self.raw() + TAUT_OBJ_DATA_OFF)
+    }
+}
+
+impl PalPayloadPtr {
+    @inline
+    @mem.no_heap
+    pub pure fn as_ptr(self) Ptr[UInt8] {
+        self.raw() as Ptr[UInt8]
+    }
+
+    @inline
+    @mem.no_heap
+    pub pure fn as_mut_ptr(self) MutPtr[UInt8] {
+        self.raw() as MutPtr[UInt8]
+    }
+}
+
+impl PalFilePtr {
+    @inline
+    @mem.no_heap
+    pub pure fn is_null(self) Bool {
+        self.raw() == 0
+    }
+
+    @inline
+    @mem.no_heap
+    pub pure fn as_mut_u8(self) MutPtr[UInt8] {
+        self.raw() as MutPtr[UInt8]
+    }
+}

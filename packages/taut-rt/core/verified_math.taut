@@ -950,3 +950,70 @@ pub pure fn rt_cstruct_align_pad(rem Int, align Int) Int
 {
     if rem == 0 { 8 } else { 8 + (align - rem) }
 }
+
+// =========================================================================
+// 12. Zero-Cost Nominal Runtime Layout Types (`@distinct`, D-54)
+// =========================================================================
+
+/// Non-negative byte offset inside a Perceus object or bump arena (`>= 0`).
+@distinct @derive(Eq, Ord, Hash, Add)
+pub type ArenaOff = Int where self >= 0
+
+/// Non-negative count of 8-byte machine words (`>= 0`), nominally distinct from byte counts.
+@distinct @derive(Eq, Ord, Hash, Add)
+pub type WordCount = Int where self >= 0
+
+/// Perceus runtime object type tag (`0..=63`), nominally distinct from lengths and pointers.
+@distinct @derive(Eq, Ord, Hash)
+pub type ObjTag = Int where self >= 0 && self <= 63
+
+impl WordCount {
+    @inline
+    @mem.no_heap
+    pub pure fn byte_size(self) Int
+        ensures 0 <= result && result == self.raw() * 8
+    {
+        self.raw() * 8
+    }
+}
+
+impl ArenaOff {
+    @inline
+    @mem.no_heap
+    pub pure fn advance(self, delta Int) ArenaOff
+        requires 0 <= delta
+        ensures result.raw() == self.raw() + delta
+    {
+        ArenaOff.from(self.raw() + delta)
+    }
+}
+
+@inline
+@mem.no_heap
+pub pure fn rt_obj_field_arena_off(idx Int) ArenaOff
+    requires 0 <= idx && idx <= 268435456
+    ensures 40 <= result.raw() && result.raw() == 40 + idx * 8
+{
+    ArenaOff.from(40 + idx * 8)
+}
+
+@inline
+@mem.no_heap
+pub pure fn rt_bytes_word_count(n Int, extra Int) WordCount
+    requires 0 <= extra && extra <= 8
+    ensures 1 <= result.raw()
+{
+    let s = if n < 0 { 0 } else if n > 1073741824 { 1073741824 } else { n }
+    let w = (s + extra + 7) / 8
+    WordCount.from(if w < 1 { 1 } else { w })
+}
+
+@inline
+@mem.no_heap
+pub pure fn rt_arena_align8_off(off ArenaOff) ArenaOff
+    requires off.raw() <= 1073741824
+    ensures off.raw() <= result.raw() && result.raw() <= off.raw() + 7
+{
+    let x = off.raw()
+    ArenaOff.from(((x + 7) / 8) * 8)
+}

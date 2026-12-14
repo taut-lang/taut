@@ -310,6 +310,9 @@ Run `verify_mixed_version_upgrade` in the protocol package's CI to exhaustively 
 ## 6. Quick Decision Cheat Sheet
 
 - **Arithmetic / bounds / conservation invariant on a struct?** -> `record ... where` + `inout self` methods (zero `mutate` needed).
+- **Distinct IDs, FDs, pointers, ports, offsets, or word counts?** -> `@distinct pub type Name = Int [where ...]` (`D-54`, 0-byte erased) — never bare `Int`.
+- **C-ABI tags, opcodes, or wire discriminants?** -> `@ffi.repr(UInt8|Int32)` unit `enum` (`D-59`) with `.tag()` / `from_tag(...)`.
+- **FFI/runtime struct offsets or zero-alloc C strings?** -> `comptime size_of[T]()` / `offset_of[T, field]()` (`D-56`) and `c"..."` / `b"..."` `.rodata` literals (`D-55`).
 - **Helper needed inside `requires`/`ensures`/`where`?** -> Private `fn` (automatically inferred pure; add `pub pure fn` only on exported APIs).
 - **Recursive property over natural numbers?** -> Write `ensures` directly (automatic induction fallback).
 - **Multi-step proof hint inside a function?** -> `assert { ...; P }` (scoped, 0-byte erased).
@@ -317,6 +320,36 @@ Run `verify_mixed_version_upgrade` in the protocol package's CI to exhaustively 
 - **Resource requiring explicit decision / strict state order?** -> `linear record` + typestate (`Tx` / `FailedTx`).
 - **Multi-service / multi-repo distributed correctness?** -> Shared protocol package + `impl Role` Liskov check + mixed-version DPOR + `std.testing.sim` DST.
 - **Interactive dependent-type proofs, lock-free concurrency, or compiler lowering audit?** -> `import std.proof`, `taut check --export-lean4 <dir>`, `taut build --validate-lowering`.
+
+---
+
+## 6.5. Strong Nominal Typing (`@distinct`), `@ffi.repr` Enums, `linear record` Typestates & `comptime` Layout
+
+For systems, runtime, compiler, FFI, and domain code, combine four zero-cost Taut primitives so entire bug classes fail at compile time with **0 bytes of runtime overhead**:
+
+1. **Nominal Zero-Cost Handles & Quantities (`@distinct`, `D-54`)**:
+   - Never pass bare `Int` for distinct domains such as file descriptors (`Fd`), socket descriptors (`SocketFd`), TCP/UDP ports (`Port`), object header pointers (`ObjPtr`) vs inline payload pointers (`PayloadPtr`), byte offsets (`ArenaOff`) vs 8-byte word counts (`WordCount`), virtual/physical addresses, or register indices.
+   - Pair `@distinct` with `where` invariants so construction (`Type.from(...)`) is statically verified against bounds, and derive only safe traits (`@derive(Eq, Ord, Hash, Display)`; opt into `Add`/`Sub` only for affine counts/offsets, never opaque handles):
+   ```taut
+   @distinct @derive(Eq, Ord, Hash, Display)
+   pub type Port = Int where self >= 0 && self <= 65535
+
+   @distinct @derive(Eq, Ord, Hash, Add)
+   pub type WordCount = Int where self >= 0
+
+   @distinct @derive(Eq, Ord, Hash)
+   pub type ObjPtr = Int
+
+   @distinct @derive(Eq, Ord, Hash)
+   pub type PayloadPtr = Int
+   ```
+   - Pass 4.4 erases every `@distinct` type to its raw machine scalar (`i64`, `Ptr[T]`, etc.), so `@distinct` imposes **zero boxing, zero indirection, and zero C-ABI change**.
+2. **Closed ABI Discriminants (`@ffi.repr` Unit Enums, `D-59`)**:
+   - Replace untyped `const TAG_* Int` wire/C-ABI discriminants with `@ffi.repr(UInt8)` / `@ffi.repr(Int32)` unit enums and checked `.tag()` / `Enum.from_tag(raw)` conversions.
+3. **Must-Consume Protocol & Resource States (`linear record`, `E0821`)**:
+   - Model transactions, open leases, bump-allocation scopes (`AllocScope`), and capability handoffs as `linear record` typestates so forgetting cleanup or consuming twice is a compile-time error across every control-flow path (`?`, `break`, `return`).
+4. **Compile-Time Layout & Zero-Alloc Static Literals (`D-55`, `D-56`)**:
+   - Use `comptime size_of[T]()`, `align_of[T]()`, and `offset_of[T, field]()` to pin C/kernel/ABI layouts without magic numbers, and `c"..."` / `b"..."` for static `.rodata` slices with zero heap allocation.
 
 ---
 
@@ -350,7 +383,7 @@ To keep syntax small (**36 lexer keywords**), compile times fast, and error diag
 
 ## 8. When to Use Taut Auto-FV vs Static Validators vs Lean 4 (6-Boundary Decision Guide)
 
-Empirical evidence across ~180k+ LOC of production compilers and VMs (`taut`, `kova`, `p9ir`, `plumb`, `anvil`, `wasmvm`) and the [2026-12-13 verification study](research/2026-12-13-taut-verification-study/) shows that the strongest assurance comes from matching each obligation to the right tier of the 3-tier verification pyramid:
+Empirical evidence across ~300k+ LOC of production compilers, runtimes, and microkernel OS code (`taut`, `kova`, `p9ir`, `gantry`, `carve`, `pivot`, `keel`, `wasmvm`) and the [2026-12-13 verification study](research/2026-12-13-taut-verification-study/) shows that the strongest assurance comes from matching each obligation to the right tier of the 3-tier verification pyramid:
 
 | Tier | Tooling in Taut / Kova | Best Fit (High-ROI Sweet Spot) | Empirical Track Record |
 |---|---|---|---|

@@ -421,3 +421,22 @@ fn frozen_immortal_multithreaded_reads_and_cow_isolation() {
     assert len(fcfg.get().inner.nums) == 3
     assert fcfg.get().inner.nums[2] == 3
 }
+
+@test
+fn test_distinct_sync_handles() {
+    assert !MutexHandle.from(0).is_valid()
+    assert MutexHandle.from(1).is_valid()
+    assert !ChanHandle.from(0).is_valid()
+    assert !ThreadHandle.from(0).is_valid()
+    assert !CondvarHandle.from(0).is_valid()
+    assert AtomicPtr.from(0).is_null()
+    assert !AtomicPtr.from(64).is_null()
+
+    let cv = Condvar.new()
+    assert cv.raw_handle().is_valid()
+    cv.close()
+
+    let t = thread_start(|| { 99 })
+    assert t.id().is_valid()
+    assert t.join() == 99
+}
