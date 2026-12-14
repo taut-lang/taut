@@ -1,0 +1,676 @@
+// packages/taut-kernel/bv_bounds.taut
+// Formally verified Pure-Taut Exact Bitvector-Bounds Proof Checker
+// (matches `taut-prove::proof_kernel::KernelRule::BvBoundsUnsat` bit-for-bit).
+//
+// Uses `std.math.bigint.BigInt` bounded to exact signed 128-bit range `[-2^127, 2^127-1]`
+// so 64-bit signed/unsigned `Add`, `Sub`, `Mul`, `BitAnd`, `BitOr`, `Shl`, `Shr`, `Sext`,
+// bit-mask checks, `require_no_wrap`, and `[forbid_lo, forbid_hi]` disjointness execute
+// with 100% mathematical exactness and 0 `E0412` under `--strict-overflow`.
+
+import std.text
+import std.verify
+import std.math.bigint as bi
+
+// =========================================================================
+// 1. Pinned Pure Verification Kernels (Exported to Lean 4 `TautSpecDefs.lean`)
+// =========================================================================
+
+/// Pinned bit-width validator: only canonical machine widths `{8, 16, 32, 64}` are valid.
+@verify.pin("proofs/lean4/TautKernelMetatheory.lean#thm_bv_valid_width_pos")
+pub pure fn bv_valid_width(bits Int) Bool
+    ensures result == (bits == 8 || bits == 16 || bits == 32 || bits == 64)
+{
+    bits == 8 || bits == 16 || bits == 32 || bits == 64
+}
+
+/// Pinned interval containment predicate: `[lo, hi] ⊆ [dom_lo, dom_hi]`.
+@verify.pin("proofs/lean4/TautKernelMetatheory.lean#thm_bv_interval_within_domain")
+pub pure fn bv_interval_within_domain(lo Int, hi Int, dom_lo Int, dom_hi Int) Bool
+    ensures result == (lo <= hi && lo >= dom_lo && hi <= dom_hi)
+{
+    lo <= hi && lo >= dom_lo && hi <= dom_hi
+}
+
+/// Pinned interval disjointness predicate: `[lo, hi] ∩ [forbid_lo, forbid_hi] = ∅`.
+@verify.pin("proofs/lean4/TautKernelMetatheory.lean#thm_bv_intervals_disjoint_sound")
+pub pure fn bv_intervals_disjoint(lo Int, hi Int, forbid_lo Int, forbid_hi Int) Bool
+    ensures result == (lo <= hi && forbid_lo <= forbid_hi && (hi < forbid_lo || lo > forbid_hi))
+{
+    lo <= hi && forbid_lo <= forbid_hi && (hi < forbid_lo || lo > forbid_hi)
+}
+
+/// Pinned shift-amount range guard: shift count interval `[s_lo, s_hi]` must satisfy `0 <= s_lo <= s_hi < bits`.
+@verify.pin("proofs/lean4/TautKernelMetatheory.lean#thm_bv_shift_range_valid")
+pub pure fn bv_shift_range_valid(s_lo Int, s_hi Int, bits Int) Bool
+    ensures result == (bv_valid_width(bits) && s_lo >= 0 && s_lo <= s_hi && s_hi < bits)
+{
+    bv_valid_width(bits) && s_lo >= 0 && s_lo <= s_hi && s_hi < bits
+}
+
+// =========================================================================
+// 2. Exact BigInt Bitwise & Domain Helpers
+// =========================================================================
+
+pure fn bi_min(a bi.BigInt, b bi.BigInt) bi.BigInt {
+    if a.cmp(b) <= 0 { a } else { b }
+}
+
+pure fn bi_max(a bi.BigInt, b bi.BigInt) bi.BigInt {
+    if a.cmp(b) >= 0 { a } else { b }
+}
+
+pure fn bv_pow2_bi(exp Int) bi.BigInt
+    requires exp >= 0 && exp <= 127
+{
+    bi.BigInt.from(2).pow(exp)
+}
+
+pure fn bv_domain_bounds(bits Int, signed Bool) (bi.BigInt, bi.BigInt)
+    requires bits == 8 || bits == 16 || bits == 32 || bits == 64
+{
+    if signed {
+        let half = bv_pow2_bi(bits - 1)
+        (half.neg(), half.sub(bi.BigInt.one()))
+    } else {
+        let top = bv_pow2_bi(bits).sub(bi.BigInt.one())
+        (bi.BigInt.zero(), top)
+    }
+}
+
+/// Exact bitwise AND over non-negative `BigInt` values up to 64 bits.
+pure fn bi_bit_and_u64(a bi.BigInt, b bi.BigInt, bits Int) bi.BigInt
+    requires bits >= 1 && bits <= 64
+{
+    let two = bi.BigInt.from(2)
+    var va = a
+    var vb = b
+    var out = bi.BigInt.zero()
+    var bit_val = bi.BigInt.one()
+    var i = 0
+    while i < bits {
+        let ra = match va.div_rem(two) {
+            Ok((q, r)) => {
+                va = q
+                r
+            }
+            Err(_) => bi.BigInt.zero()
+        }
+        let rb = match vb.div_rem(two) {
+            Ok((q, r)) => {
+                vb = q
+                r
+            }
+            Err(_) => bi.BigInt.zero()
+        }
+        if !ra.is_zero() && !rb.is_zero() {
+            out = out.add(bit_val)
+        }
+        bit_val = bit_val.mul(two)
+        i = step_inc(i)
+    }
+    out
+}
+
+/// Exact bitwise OR over non-negative `BigInt` values up to 64 bits.
+pure fn bi_bit_or_u64(a bi.BigInt, b bi.BigInt, bits Int) bi.BigInt
+    requires bits >= 1 && bits <= 64
+{
+    let two = bi.BigInt.from(2)
+    var va = a
+    var vb = b
+    var out = bi.BigInt.zero()
+    var bit_val = bi.BigInt.one()
+    var i = 0
+    while i < bits {
+        let ra = match va.div_rem(two) {
+            Ok((q, r)) => {
+                va = q
+                r
+            }
+            Err(_) => bi.BigInt.zero()
+        }
+        let rb = match vb.div_rem(two) {
+            Ok((q, r)) => {
+                vb = q
+                r
+            }
+            Err(_) => bi.BigInt.zero()
+        }
+        if !ra.is_zero() || !rb.is_zero() {
+            out = out.add(bit_val)
+        }
+        bit_val = bit_val.mul(two)
+        i = step_inc(i)
+    }
+    out
+}
+
+/// Smallest all-ones mask `2^k - 1 >= v` for non-negative `v` (bounded to `bits`).
+pure fn bi_bit_fill_upper(v bi.BigInt, bits Int) bi.BigInt
+    requires bits >= 1 && bits <= 64
+{
+    if !v.is_positive() {
+        return bi.BigInt.zero()
+    }
+    var k = 0
+    var limit = bi.BigInt.one()
+    let two = bi.BigInt.from(2)
+    while k < bits && limit.cmp(v) <= 0 {
+        limit = limit.mul(two)
+        k = step_inc(k)
+    }
+    limit.sub(bi.BigInt.one())
+}
+
+/// Floor division `floor(x / 2^k)` for arithmetic right shift on signed integers.
+pure fn bi_shr_floor(x bi.BigInt, k Int) bi.BigInt
+    requires k >= 0 && k < 64
+{
+    if k == 0 {
+        return x
+    }
+    let d = bv_pow2_bi(k)
+    match x.div_rem(d) {
+        Err(_) => bi.BigInt.zero()
+        Ok((q, r)) => {
+            if x.is_negative() && !r.is_zero() {
+                q.sub(bi.BigInt.one())
+            } else {
+                q
+            }
+        }
+    }
+}
+
+// =========================================================================
+// 3. BV Bounds Certificate DTO & Exact Fail-Closed Checker
+// =========================================================================
+
+pub record BvBoundsCert {
+    pub bits            Int
+    pub signed          Bool
+    pub op              BvOpTag
+    pub a_lo            bi.BigInt
+    pub a_hi            bi.BigInt
+    pub b_lo            bi.BigInt
+    pub b_hi            bi.BigInt
+    pub out_lo          Option[bi.BigInt]
+    pub out_hi          Option[bi.BigInt]
+    pub a_mask          Option[bi.BigInt]
+    pub b_mask          Option[bi.BigInt]
+    pub require_no_wrap Bool
+    pub forbid_lo       Option[bi.BigInt]
+    pub forbid_hi       Option[bi.BigInt]
+}
+
+impl BvBoundsCert {
+    pub pure fn from_ints(
+        bits Int,
+        signed Bool,
+        op BvOpTag,
+        a_lo Int,
+        a_hi Int,
+        b_lo Int,
+        b_hi Int,
+        require_no_wrap Bool
+    ) BvBoundsCert {
+        BvBoundsCert {
+            bits,
+            signed,
+            op,
+            a_lo = bi.BigInt.from(a_lo),
+            a_hi = bi.BigInt.from(a_hi),
+            b_lo = bi.BigInt.from(b_lo),
+            b_hi = bi.BigInt.from(b_hi),
+            out_lo = None,
+            out_hi = None,
+            a_mask = None,
+            b_mask = None,
+            require_no_wrap,
+            forbid_lo = None,
+            forbid_hi = None,
+        }
+    }
+
+    pub pure fn with_claimed_out(self, out_lo bi.BigInt, out_hi bi.BigInt) BvBoundsCert {
+        BvBoundsCert {
+            bits = self.bits,
+            signed = self.signed,
+            op = self.op,
+            a_lo = self.a_lo,
+            a_hi = self.a_hi,
+            b_lo = self.b_lo,
+            b_hi = self.b_hi,
+            out_lo = Some(out_lo),
+            out_hi = Some(out_hi),
+            a_mask = self.a_mask,
+            b_mask = self.b_mask,
+            require_no_wrap = self.require_no_wrap,
+            forbid_lo = self.forbid_lo,
+            forbid_hi = self.forbid_hi,
+        }
+    }
+
+    pub pure fn with_masks(self, a_mask Option[bi.BigInt], b_mask Option[bi.BigInt]) BvBoundsCert {
+        BvBoundsCert {
+            bits = self.bits,
+            signed = self.signed,
+            op = self.op,
+            a_lo = self.a_lo,
+            a_hi = self.a_hi,
+            b_lo = self.b_lo,
+            b_hi = self.b_hi,
+            out_lo = self.out_lo,
+            out_hi = self.out_hi,
+            a_mask,
+            b_mask,
+            require_no_wrap = self.require_no_wrap,
+            forbid_lo = self.forbid_lo,
+            forbid_hi = self.forbid_hi,
+        }
+    }
+
+    pub pure fn with_forbid(self, forbid_lo bi.BigInt, forbid_hi bi.BigInt) BvBoundsCert {
+        BvBoundsCert {
+            bits = self.bits,
+            signed = self.signed,
+            op = self.op,
+            a_lo = self.a_lo,
+            a_hi = self.a_hi,
+            b_lo = self.b_lo,
+            b_hi = self.b_hi,
+            out_lo = self.out_lo,
+            out_hi = self.out_hi,
+            a_mask = self.a_mask,
+            b_mask = self.b_mask,
+            require_no_wrap = self.require_no_wrap,
+            forbid_lo = Some(forbid_lo),
+            forbid_hi = Some(forbid_hi),
+        }
+    }
+}
+
+pub pure fn parse_bv_op_tag(name Text) Option[BvOpTag] {
+    if name == "add" || name == "Add" { return Some(Add) }
+    if name == "sub" || name == "Sub" { return Some(Sub) }
+    if name == "mul" || name == "Mul" { return Some(Mul) }
+    if name == "bit_and" || name == "BitAnd" { return Some(BitAnd) }
+    if name == "bit_or" || name == "BitOr" { return Some(BitOr) }
+    if name == "shl" || name == "Shl" { return Some(Shl) }
+    if name == "shr" || name == "Shr" { return Some(Shr) }
+    if name == "sext" || name == "Sext" { return Some(Sext) }
+    None
+}
+
+pub record BvBoundsChecker {
+    pub strict_i128 Bool
+}
+
+impl BvBoundsChecker {
+    pub pure fn new() BvBoundsChecker {
+        BvBoundsChecker { strict_i128 = true }
+    }
+
+    /// Validates an optional non-negative bitmask `0 <= mask <= dom_hi` against `[lo, hi]`.
+    pure fn validate_mask(
+        mask Option[bi.BigInt],
+        lo bi.BigInt,
+        hi bi.BigInt,
+        dom_hi bi.BigInt,
+        bits Int,
+        label Text
+    ) Result[bi.BigInt, KernelErr]
+        requires bits >= 1 && bits <= 64
+    {
+        match mask {
+            None => Ok(hi)
+            Some(m) => {
+                if m.is_negative() || m.cmp(dom_hi) > 0 {
+                    return Err(KernelErr.new(InvalidMask, "BV " ++ label ++ " mask out of domain range"))
+                }
+                if lo.is_negative() {
+                    return Err(KernelErr.new(InvalidMask, "BV " ++ label ++ " mask requires non-negative operand"))
+                }
+                if hi.cmp(m) > 0 {
+                    return Err(KernelErr.new(
+                            InvalidMask,
+                            "BV " ++ label ++ " operand upper bound exceeds declared mask"
+                    ))
+                }
+                if lo.eq(hi) && !bi_bit_and_u64(lo, m, bits).eq(lo) {
+                    return Err(KernelErr.new(
+                            InvalidMask,
+                            "BV " ++ label ++ " mask inconsistent with constant operand"
+                    ))
+                }
+                Ok(bi_min(hi, m))
+            }
+        }
+    }
+
+    /// Independently checks a bitvector interval soundness certificate fail-closed.
+    pub pure fn verify(self, cert BvBoundsCert) CheckResult {
+        if !bv_valid_width(cert.bits) {
+            return CheckResult.rejected(
+                InvalidBitWidth,
+                "unsupported bitvector width " ++ text.from_int(cert.bits)
+            )
+        }
+        let bits = cert.bits
+        let (dom_lo, dom_hi) = bv_domain_bounds(bits, cert.signed)
+
+        if cert.a_lo.cmp(cert.a_hi) > 0 || cert.b_lo.cmp(cert.b_hi) > 0 {
+            return CheckResult.rejected(KernelErrCode.InvalidInput, "BV operand interval inverted (lo > hi)")
+        }
+        if cert.a_lo.cmp(dom_lo) < 0 || cert.a_hi.cmp(dom_hi) > 0 {
+            return CheckResult.rejected(BitvectorWrap, "BV operand `a` outside representable domain")
+        }
+        if cert.op != Sext && (cert.b_lo.cmp(dom_lo) < 0 || cert.b_hi.cmp(dom_hi) > 0) {
+            return CheckResult.rejected(BitvectorWrap, "BV operand `b` outside representable domain")
+        }
+
+        // Cross-check scalar pinned predicates when inputs fit in Int64.
+        match cert.a_lo.to_int() {
+            Some(al) => {
+                match cert.a_hi.to_int() {
+                    Some(ah) => {
+                        match dom_lo.to_int() {
+                            Some(dl) => {
+                                match dom_hi.to_int() {
+                                    Some(dh) => {
+                                        if !bv_interval_within_domain(al, ah, dl, dh) {
+                                            return CheckResult.rejected(BitvectorWrap, "BV scalar domain guard failed")
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+
+        let eff_a_hi = match BvBoundsChecker.validate_mask(cert.a_mask, cert.a_lo, cert.a_hi, dom_hi, bits, "a") {
+            Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+            Ok(v) => v
+        }
+        let eff_b_hi = match BvBoundsChecker.validate_mask(cert.b_mask, cert.b_lo, cert.b_hi, dom_hi, bits, "b") {
+            Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+            Ok(v) => v
+        }
+
+        var exact_lo = bi.BigInt.zero()
+        var exact_hi = bi.BigInt.zero()
+
+        match cert.op {
+            Add => {
+                exact_lo = cert.a_lo.add(cert.b_lo)
+                exact_hi = eff_a_hi.add(eff_b_hi)
+            }
+            Sub => {
+                exact_lo = cert.a_lo.sub(eff_b_hi)
+                exact_hi = eff_a_hi.sub(cert.b_lo)
+            }
+            Mul => {
+                let p1 = cert.a_lo.mul(cert.b_lo)
+                let p2 = cert.a_lo.mul(eff_b_hi)
+                let p3 = eff_a_hi.mul(cert.b_lo)
+                let p4 = eff_a_hi.mul(eff_b_hi)
+                exact_lo = bi_min(bi_min(p1, p2), bi_min(p3, p4))
+                exact_hi = bi_max(bi_max(p1, p2), bi_max(p3, p4))
+            }
+            BitAnd => {
+                if cert.a_lo.is_negative() || cert.b_lo.is_negative() {
+                    return CheckResult.rejected(KernelErrCode.InvalidInput, "BV BitAnd requires non-negative operands")
+                }
+                if cert.a_lo.eq(eff_a_hi) && cert.b_lo.eq(eff_b_hi) {
+                    let v = bi_bit_and_u64(cert.a_lo, cert.b_lo, bits)
+                    exact_lo = v
+                    exact_hi = v
+                } else {
+                    exact_lo = bi.BigInt.zero()
+                    exact_hi = bi_min(eff_a_hi, eff_b_hi)
+                    match cert.a_mask {
+                        Some(am) => {
+                            match cert.b_mask {
+                                Some(bm) => {
+                                    let mm = bi_bit_and_u64(am, bm, bits)
+                                    exact_hi = bi_min(exact_hi, mm)
+                                }
+                                None => {}
+                            }
+                        }
+                        None => {}
+                    }
+                }
+            }
+            BitOr => {
+                if cert.a_lo.is_negative() || cert.b_lo.is_negative() {
+                    return CheckResult.rejected(KernelErrCode.InvalidInput, "BV BitOr requires non-negative operands")
+                }
+                if cert.a_lo.eq(eff_a_hi) && cert.b_lo.eq(eff_b_hi) {
+                    let v = bi_bit_or_u64(cert.a_lo, cert.b_lo, bits)
+                    exact_lo = v
+                    exact_hi = v
+                } else {
+                    exact_lo = bi_max(cert.a_lo, cert.b_lo)
+                    let fill_hi = bi_bit_or_u64(
+                        bi_bit_fill_upper(eff_a_hi, bits),
+                        bi_bit_fill_upper(eff_b_hi, bits),
+                        bits
+                    )
+                    var upper = bi_min(dom_hi, fill_hi)
+                    match cert.a_mask {
+                        Some(am) => {
+                            match cert.b_mask {
+                                Some(bm) => {
+                                    let mm = bi_bit_or_u64(am, bm, bits)
+                                    upper = bi_min(upper, mm)
+                                }
+                                None => {}
+                            }
+                        }
+                        None => {}
+                    }
+                    exact_hi = upper
+                }
+            }
+            Shl => {
+                let s_lo = match cert.b_lo.to_int() {
+                    Some(v) => v
+                    None => { return CheckResult.rejected(KernelErrCode.InvalidInput, "BV Shl shift lower bound out of range") }
+                }
+                let s_hi = match cert.b_hi.to_int() {
+                    Some(v) => v
+                    None => { return CheckResult.rejected(KernelErrCode.InvalidInput, "BV Shl shift upper bound out of range") }
+                }
+                if cert.a_lo.is_negative() || !bv_shift_range_valid(s_lo, s_hi, bits) {
+                    return CheckResult.rejected(BitvectorWrap, "BV Shl requires non-negative LHS and shift in [0, bits-1]")
+                }
+                exact_lo = cert.a_lo.mul(bv_pow2_bi(s_lo))
+                exact_hi = eff_a_hi.mul(bv_pow2_bi(s_hi))
+            }
+            Shr => {
+                let s_lo = match cert.b_lo.to_int() {
+                    Some(v) => v
+                    None => { return CheckResult.rejected(KernelErrCode.InvalidInput, "BV Shr shift lower bound out of range") }
+                }
+                let s_hi = match cert.b_hi.to_int() {
+                    Some(v) => v
+                    None => { return CheckResult.rejected(KernelErrCode.InvalidInput, "BV Shr shift upper bound out of range") }
+                }
+                if !bv_shift_range_valid(s_lo, s_hi, bits) {
+                    return CheckResult.rejected(BitvectorWrap, "BV Shr shift count outside [0, bits-1]")
+                }
+                if !cert.signed && cert.a_lo.is_negative() {
+                    return CheckResult.rejected(KernelErrCode.InvalidInput, "unsigned BV Shr requires non-negative operand")
+                }
+                let c1 = bi_shr_floor(cert.a_lo, s_lo)
+                let c2 = bi_shr_floor(cert.a_lo, s_hi)
+                let c3 = bi_shr_floor(eff_a_hi, s_lo)
+                let c4 = bi_shr_floor(eff_a_hi, s_hi)
+                exact_lo = bi_min(bi_min(c1, c2), bi_min(c3, c4))
+                exact_hi = bi_max(bi_max(c1, c2), bi_max(c3, c4))
+            }
+            Sext => {
+                if !cert.signed {
+                    return CheckResult.rejected(KernelErrCode.InvalidInput, "BV Sext requires signed target domain")
+                }
+                let src_bits = match cert.b_lo.to_int() {
+                    Some(v) => v
+                    None => { return CheckResult.rejected(InvalidBitWidth, "BV Sext source width out of range") }
+                }
+                if !cert.b_lo.eq(cert.b_hi) || src_bits < 1 || src_bits >= bits {
+                    return CheckResult.rejected(InvalidBitWidth, "BV Sext requires exact source width in [1, bits-1]")
+                }
+                let half = bv_pow2_bi(src_bits - 1)
+                let sext_lo = half.neg()
+                let sext_hi = half.sub(bi.BigInt.one())
+                if cert.a_lo.cmp(sext_lo) >= 0 && eff_a_hi.cmp(sext_hi) <= 0 {
+                    exact_lo = cert.a_lo
+                    exact_hi = eff_a_hi
+                } else {
+                    exact_lo = sext_lo
+                    exact_hi = sext_hi
+                }
+            }
+        }
+
+        if self.strict_i128 && (!I64Math.fits_i128(exact_lo) || !I64Math.fits_i128(exact_hi)) {
+            return CheckResult.rejected(ArithmeticOverflow, "BV result exceeds signed 128-bit range")
+        }
+
+        var res_lo = exact_lo
+        var res_hi = exact_hi
+        if exact_lo.cmp(dom_lo) < 0 || exact_hi.cmp(dom_hi) > 0 {
+            if cert.require_no_wrap {
+                return CheckResult.rejected(
+                    BitvectorWrap,
+                    "BV result [" ++ exact_lo.to_text() ++ ", " ++ exact_hi.to_text() ++ "] wraps outside [" ++ dom_lo.to_text() ++ ", " ++ dom_hi.to_text() ++ "]"
+                )
+            }
+            if !cert.signed && (cert.op == Add || cert.op == Sub) {
+                let modulus = bv_pow2_bi(bits)
+                if exact_hi.sub(exact_lo).cmp(modulus) >= 0 {
+                    return CheckResult.rejected(BitvectorWrap, "BV modular interval spans full bit-width")
+                }
+                let rem_lo = match exact_lo.div_rem(modulus) {
+                    Ok((_, r)) => if r.is_negative() { r.add(modulus) } else { r }
+                    Err(_) => bi.BigInt.zero()
+                }
+                let rem_hi = match exact_hi.div_rem(modulus) {
+                    Ok((_, r)) => if r.is_negative() { r.add(modulus) } else { r }
+                    Err(_) => bi.BigInt.zero()
+                }
+                if rem_lo.cmp(rem_hi) > 0 {
+                    return CheckResult.rejected(BitvectorWrap, "BV wrapped interval splits across modulus boundary")
+                }
+                res_lo = rem_lo
+                res_hi = rem_hi
+            } else {
+                return CheckResult.rejected(
+                    BitvectorWrap,
+                    "BV result [" ++ exact_lo.to_text() ++ ", " ++ exact_hi.to_text() ++ "] escapes domain"
+                )
+            }
+        }
+
+        var checked_claim = false
+        match cert.out_lo {
+            Some(ol) => {
+                match cert.out_hi {
+                    Some(oh) => {
+                        if ol.cmp(oh) > 0 || ol.cmp(dom_lo) < 0 || oh.cmp(dom_hi) > 0 {
+                            return CheckResult.rejected(BitvectorWrap, "BV claimed output interval invalid or outside domain")
+                        }
+                        if res_lo.cmp(ol) < 0 || res_hi.cmp(oh) > 0 {
+                            return CheckResult.rejected(
+                                BitvectorWrap,
+                                "BV computed range [" ++ res_lo.to_text() ++ ", " ++ res_hi.to_text() ++ "] escapes claimed [" ++ ol.to_text() ++ ", " ++ oh.to_text() ++ "]"
+                            )
+                        }
+                        res_lo = ol
+                        res_hi = oh
+                        checked_claim = true
+                    }
+                    None => {
+                        return CheckResult.rejected(KernelErrCode.InvalidInput, "BV out_lo set without out_hi")
+                    }
+                }
+            }
+            None => {
+                match cert.out_hi {
+                    Some(_) => {
+                        return CheckResult.rejected(KernelErrCode.InvalidInput, "BV out_hi set without out_lo")
+                    }
+                    None => {}
+                }
+            }
+        }
+
+        var checked_forbid = false
+        match cert.forbid_lo {
+            Some(fl) => {
+                match cert.forbid_hi {
+                    Some(fh) => {
+                        if fl.cmp(fh) > 0 {
+                            return CheckResult.rejected(KernelErrCode.InvalidInput, "BV forbidden interval inverted")
+                        }
+                        let disjoint = res_hi.cmp(fl) < 0 || res_lo.cmp(fh) > 0
+                        if !disjoint {
+                            return CheckResult.rejected(
+                                ForbiddenOverlap,
+                                "BV result [" ++ res_lo.to_text() ++ ", " ++ res_hi.to_text() ++ "] overlaps forbidden [" ++ fl.to_text() ++ ", " ++ fh.to_text() ++ "]"
+                            )
+                        }
+                        match res_lo.to_int() {
+                            Some(rl_i) => {
+                                match res_hi.to_int() {
+                                    Some(rh_i) => {
+                                        match fl.to_int() {
+                                            Some(fl_i) => {
+                                                match fh.to_int() {
+                                                    Some(fh_i) => {
+                                                        if !bv_intervals_disjoint(rl_i, rh_i, fl_i, fh_i) {
+                                                            return CheckResult.rejected(ForbiddenOverlap, "BV scalar disjointness guard failed")
+                                                        }
+                                                    }
+                                                    None => {}
+                                                }
+                                            }
+                                            None => {}
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                            None => {}
+                        }
+                        checked_forbid = true
+                    }
+                    None => {
+                        return CheckResult.rejected(KernelErrCode.InvalidInput, "BV forbid_lo set without forbid_hi")
+                    }
+                }
+            }
+            None => {
+                match cert.forbid_hi {
+                    Some(_) => {
+                        return CheckResult.rejected(KernelErrCode.InvalidInput, "BV forbid_hi set without forbid_lo")
+                    }
+                    None => {}
+                }
+            }
+        }
+
+        if !cert.require_no_wrap && !checked_forbid && !checked_claim {
+            return CheckResult.rejected(KernelErrCode.InvalidInput, "BV certificate asserts neither no-wrap, claimed out, nor forbidden interval")
+        }
+
+        CheckResult.verified(1)
+    }
+}

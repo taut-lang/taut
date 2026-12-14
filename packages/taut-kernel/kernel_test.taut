@@ -1,0 +1,870 @@
+// packages/taut-kernel/kernel_test.taut
+// Comprehensive Positive Proofs & Adversarial Forged-Certificate Negative Controls
+// for `packages/taut-kernel`: Farkas, EUF, BV Bounds, De Bruijn Dependent Type Kernel,
+// and Fail-Closed JSON Receipt Auditor.
+
+import std.encoding.json
+import std.math.bigint as bi
+import std.testing
+
+// =========================================================================
+// 1. Farkas Linear-Arithmetic UNSAT Tests (Positive + Adversarial)
+// =========================================================================
+
+@test
+fn test_farkas_positive_and_adversarial_negative() {
+    let checker = FarkasChecker.new()
+
+    // Positive 1: 1-variable contradiction `x <= 5` and `-x <= -6` (weights [1, 1])
+    let c1 = FarkasCert.new(
+        [
+            FarkasRow.new([FarkasTerm.named("x", 1)], 5),
+            FarkasRow.new([FarkasTerm.named("x", -1)], -6),
+        ],
+        [1, 1]
+    )
+    let r1 = checker.verify(c1)
+    testing.assert_true(r1.is_verified(), "1-var Farkas contradiction must verify")
+    testing.assert_eq_int(r1.checks, 2, "1-var row count")
+
+    // Positive 2: 3-variable negative cycle `x - y <= -1`, `y - z <= -1`, `z - x <= -1`
+    let dense = match FarkasCert.from_dense(
+        ["x", "y", "z"],
+        [[1, -1, 0], [0, 1, -1], [-1, 0, 1]],
+        [-1, -1, -1],
+        [2, 2, 2]
+    ) {
+        Ok(c) => c
+        Err(_) => {
+            testing.assert_true(false, "dense Farkas construction failed")
+            c1
+        }
+    }
+    let r2 = checker.verify(dense)
+    testing.assert_true(r2.is_verified(), "3-var negative-cycle Farkas must verify")
+
+    // Adversarial 1: Negative Farkas weight MUST fail closed (`NegativeWeight`)
+    let bad_neg_w = FarkasCert.new(c1.rows, [-1, 1])
+    let r_neg_w = checker.verify(bad_neg_w)
+    testing.assert_true(!r_neg_w.is_verified(), "negative weight must be rejected")
+    match r_neg_w.error {
+        Some(e) => testing.assert_true(e.code == NegativeWeight, "expected NegativeWeight")
+        None => testing.assert_true(false, "expected error payload")
+    }
+
+    // Adversarial 2: Non-zero variable coefficient residual (`2*x - 1*x = x != 0`)
+    let bad_res = FarkasCert.new(c1.rows, [2, 1])
+    let r_res = checker.verify(bad_res)
+    testing.assert_true(!r_res.is_verified(), "non-zero residual must be rejected")
+    match r_res.error {
+        Some(e) => testing.assert_true(e.code == ResidualNonZero, "expected ResidualNonZero")
+        None => testing.assert_true(false, "expected error payload")
+    }
+
+    // Adversarial 3: Non-negative combined RHS (`x <= 5 && -x <= -5 => 0 <= 0`, NOT `< 0`)
+    let bad_rhs = FarkasCert.new(
+        [
+            FarkasRow.new([FarkasTerm.named("x", 1)], 5),
+            FarkasRow.new([FarkasTerm.named("x", -1)], -5),
+        ],
+        [1, 1]
+    )
+    let r_rhs = checker.verify(bad_rhs)
+    testing.assert_true(!r_rhs.is_verified(), "zero combined RHS must be rejected")
+    match r_rhs.error {
+        Some(e) => testing.assert_true(e.code == RhsNonNegative, "expected RhsNonNegative")
+        None => testing.assert_true(false, "expected error payload")
+    }
+
+    // Adversarial 4: 64-bit signed arithmetic overflow MUST fail closed (`ArithmeticOverflow`)
+    let bad_ovf = FarkasCert.new(
+        [
+            FarkasRow.new([FarkasTerm.named("x", KERNEL_I64_MAX)], -1),
+            FarkasRow.new([FarkasTerm.named("x", -KERNEL_I64_MAX)], -1),
+        ],
+        [2, 2]
+    )
+    let r_ovf = checker.verify(bad_ovf)
+    testing.assert_true(!r_ovf.is_verified(), "i64 overflow in Farkas must be rejected")
+    match r_ovf.error {
+        Some(e) => testing.assert_true(e.code == ArithmeticOverflow, "expected ArithmeticOverflow")
+        None => testing.assert_true(false, "expected error payload")
+    }
+
+    // Adversarial 5: All-zero weights MUST fail closed
+    let bad_zero_w = FarkasCert.new(c1.rows, [0, 0])
+    testing.assert_true(!checker.verify(bad_zero_w).is_verified(), "all-zero weights must be rejected")
+}
+
+// =========================================================================
+// 2. EUF Congruence Closure Tests (Positive + Adversarial)
+// =========================================================================
+
+@test
+fn test_euf_congruence_positive_and_adversarial_negative() {
+    let checker = EufChecker.new()
+
+    // Positive 1: Nested multi-argument congruence closure
+    let ok1 = EufCert.new(
+        [
+            EufEq.new("a", "b"),
+            EufEq.new("c", "d"),
+            EufEq.new("g(a, f(c))", "z"),
+        ],
+        EufEq.new("g(b, f(d))", "z")
+    )
+    testing.assert_true(checker.verify(ok1).is_verified(), "nested EUF congruence must verify")
+
+    // Positive 2: Explicit step-by-step proof (`AssertEq`, `Refl`, `Sym`, `Trans`, `Cong`, `ContraDiseq`)
+    let steps = [
+        EufProofStep.assert_eq("a", "b"),
+        EufProofStep.refl("a"),
+        EufProofStep.sym("b", "a"),
+        EufProofStep.cong("f(a)", "f(b)"),
+        EufProofStep.assert_eq("f(b)", "k"),
+        EufProofStep.trans("f(a)", "f(b)", "k"),
+        EufProofStep.contra_diseq("f(a)", "k"),
+    ]
+    testing.assert_true(checker.verify_steps(steps).is_verified(), "explicit EUF step proof must verify")
+
+    // Adversarial 1: Forged congruence with mismatched arity `f(a) = f(a, b)` MUST fail
+    let bad_arity = [
+        EufProofStep.assert_eq("a", "b"),
+        EufProofStep.cong("f(a)", "f(a, b)"),
+        EufProofStep.contra_diseq("f(a)", "f(a, b)"),
+    ]
+    testing.assert_true(!checker.verify_steps(bad_arity).is_verified(), "invalid congruence arity must fail")
+
+    // Adversarial 2: Forged congruence with different function symbols `f(a)` vs `g(b)` MUST fail
+    let bad_sym = EufCert.new([EufEq.new("a", "b")], EufEq.new("f(a)", "g(b)"))
+    let r_sym = checker.verify(bad_sym)
+    testing.assert_true(!r_sym.is_verified(), "symbol mismatch must fail")
+    match r_sym.error {
+        Some(e) => testing.assert_true(e.code == DiseqNotContradicted, "expected DiseqNotContradicted")
+        None => testing.assert_true(false, "expected error")
+    }
+
+    // Adversarial 3: Unentailed disequality `a = b` does NOT entail `f(a) = f(c)`
+    let bad_unent = EufCert.new([EufEq.new("a", "b")], EufEq.new("f(a)", "f(c)"))
+    testing.assert_true(!checker.verify(bad_unent).is_verified(), "unentailed diseq must fail")
+
+    // Adversarial 4: Malformed term syntax MUST fail closed (`MalformedTerm`)
+    let bad_syn = EufCert.new([EufEq.new("f(a, )", "b")], EufEq.new("a", "b"))
+    let r_syn = checker.verify(bad_syn)
+    testing.assert_true(!r_syn.is_verified(), "malformed EUF term must fail")
+    match r_syn.error {
+        Some(e) => testing.assert_true(e.code == MalformedTerm, "expected MalformedTerm")
+        None => testing.assert_true(false, "expected error")
+    }
+}
+
+// =========================================================================
+// 3. Exact Bitvector Bounds Tests (Positive + Adversarial)
+// =========================================================================
+
+@test
+fn test_bv_bounds_positive_and_adversarial_negative() {
+    let checker = BvBoundsChecker.new()
+
+    // Positive 1: Unsigned 8-bit `Add` no-wrap + disjoint forbidden `[251, 255]`
+    let c_add = BvBoundsCert.from_ints(8, false, Add, 0, 100, 0, 150, true)
+    .with_forbid(bi.BigInt.from(251), bi.BigInt.from(255))
+    testing.assert_true(checker.verify(c_add).is_verified(), "u8 non-wrapping Add must verify")
+
+    // Positive 2: Disjoint bitmask `BitAnd` (`0x0F` & `0xF0` == `0`, disjoint from `[1, 255]`)
+    let c_and = BvBoundsCert.from_ints(8, false, BitAnd, 0, 15, 0, 240, true)
+    .with_masks(Some(bi.BigInt.from(15)), Some(bi.BigInt.from(240)))
+    .with_forbid(bi.BigInt.from(1), bi.BigInt.from(255))
+    testing.assert_true(checker.verify(c_and).is_verified(), "masked disjoint BitAnd must verify")
+
+    // Positive 3: Masked `BitOr` (`[0, 15] | [0, 48]` with masks `0x0F`, `0x30` <= `0x3F`, disjoint from `[64, 255]`)
+    let c_or = BvBoundsCert.from_ints(8, false, BitOr, 0, 15, 0, 48, true)
+    .with_masks(Some(bi.BigInt.from(15)), Some(bi.BigInt.from(48)))
+    .with_forbid(bi.BigInt.from(64), bi.BigInt.from(255))
+    testing.assert_true(checker.verify(c_or).is_verified(), "masked BitOr must verify")
+
+    // Positive 4: 64-bit signed `Mul` and `Shl`/`Shr`/`Sext`
+    let c_mul = BvBoundsCert.from_ints(64, true, Mul, -1000, 1000, -1000, 1000, true)
+    .with_forbid(bi.BigInt.from(1000001), bi.BigInt.from(2000000))
+    testing.assert_true(checker.verify(c_mul).is_verified(), "i64 Mul must verify")
+
+    let c_shl = BvBoundsCert.from_ints(32, false, Shl, 1, 15, 1, 4, true)
+    .with_forbid(bi.BigInt.from(0), bi.BigInt.from(1))
+    testing.assert_true(checker.verify(c_shl).is_verified(), "u32 Shl must verify")
+
+    let c_shr = BvBoundsCert.from_ints(32, true, Shr, -16, -8, 1, 2, true)
+    .with_forbid(bi.BigInt.from(0), bi.BigInt.from(100))
+    testing.assert_true(checker.verify(c_shr).is_verified(), "i32 arithmetic Shr must verify")
+
+    let c_sext = BvBoundsCert.from_ints(32, true, Sext, -128, 127, 8, 8, true)
+    .with_forbid(bi.BigInt.from(128), bi.BigInt.from(1000))
+    testing.assert_true(checker.verify(c_sext).is_verified(), "i8->i32 Sext must verify")
+
+    // Positive 5: Unsigned modular wraparound (`250..252 + 10 = 4..6 mod 256`, disjoint from `[7, 255]`)
+    let c_mod = BvBoundsCert.from_ints(8, false, Add, 250, 252, 10, 10, false)
+    .with_forbid(bi.BigInt.from(7), bi.BigInt.from(255))
+    testing.assert_true(checker.verify(c_mod).is_verified(), "u8 modular Add without split must verify")
+
+    // Adversarial 1: Wraparound with `require_no_wrap = true` MUST fail (`BitvectorWrap`)
+    let bad_wrap = BvBoundsCert.from_ints(8, false, Add, 100, 200, 100, 200, true)
+    let r_wrap = checker.verify(bad_wrap)
+    testing.assert_true(!r_wrap.is_verified(), "u8 wraparound must fail")
+    match r_wrap.error {
+        Some(e) => testing.assert_true(e.code == BitvectorWrap, "expected BitvectorWrap")
+        None => testing.assert_true(false, "expected error")
+    }
+
+    // Adversarial 2: Invalid bit-width (`bits = 12`) MUST fail (`InvalidBitWidth`)
+    let bad_bits = BvBoundsCert.from_ints(12, false, Add, 0, 1, 0, 1, true)
+    let r_bits = checker.verify(bad_bits)
+    testing.assert_true(!r_bits.is_verified(), "12-bit width must fail")
+    match r_bits.error {
+        Some(e) => testing.assert_true(e.code == InvalidBitWidth, "expected InvalidBitWidth")
+        None => testing.assert_true(false, "expected error")
+    }
+
+    // Adversarial 3: Inconsistent constant mask (`5 & !2 != 0`) MUST fail (`InvalidMask`)
+    let bad_mask = BvBoundsCert.from_ints(8, false, BitAnd, 5, 5, 1, 1, true)
+    .with_masks(Some(bi.BigInt.from(6)), None)
+    let r_mask = checker.verify(bad_mask)
+    testing.assert_true(!r_mask.is_verified(), "inconsistent bitmask must fail")
+    match r_mask.error {
+        Some(e) => testing.assert_true(e.code == InvalidMask, "expected InvalidMask")
+        None => testing.assert_true(false, "expected error")
+    }
+
+    // Adversarial 4: Overlapping forbidden interval MUST fail (`ForbiddenOverlap`)
+    let bad_forbid = BvBoundsCert.from_ints(8, false, Add, 0, 100, 0, 100, true)
+    .with_forbid(bi.BigInt.from(150), bi.BigInt.from(255))
+    let r_forbid = checker.verify(bad_forbid)
+    testing.assert_true(!r_forbid.is_verified(), "overlapping forbidden interval must fail")
+    match r_forbid.error {
+        Some(e) => testing.assert_true(e.code == ForbiddenOverlap, "expected ForbiddenOverlap")
+        None => testing.assert_true(false, "expected error")
+    }
+}
+
+// =========================================================================
+// 4. De Bruijn Dependent Type Kernel — Positive Proofs & Induction
+// =========================================================================
+
+@test
+fn test_dep_kernel_induction_eq_sym_iota_eta_and_proof_irrelevance() {
+    var dk = DepKernel.new()
+    match DepIndVerifier.add_std_prelude(dk) {
+        Ok(_) => {}
+        Err(e) => testing.assert_true(false, "prelude failed: " ++ e.format())
+    }
+    let empty_lp List[Text] = []
+    let nat = dk.terms.mk_c("Nat")
+    let zero = dk.terms.mk_c("Nat.zero")
+    let succ = dk.terms.mk_c("Nat.succ")
+    let b0 = dk.terms.mk_bvar(0)
+    let b1 = dk.terms.mk_bvar(1)
+    let b2 = dk.terms.mk_bvar(2)
+    let b3 = dk.terms.mk_bvar(3)
+    let one_lv = dk.levels.one()
+    let zero_lv = dk.levels.zero()
+
+    // 1. Define `nat_add : Nat -> Nat -> Nat` via `Nat.rec.{1}`
+    let nat_add_val = dk.terms.mk_lam(
+        "m",
+        nat,
+        dk.terms.mk_lam(
+            "n",
+            nat,
+            dk.terms.mk_apps(
+                dk.terms.mk_rec("Nat.rec", [one_lv]),
+                [
+                    dk.terms.mk_lam("_", nat, nat),
+                    b0,
+                    dk.terms.mk_lam("_", nat, dk.terms.mk_lam("ih", nat, dk.terms.mk_app(succ, b0))),
+                    b1,
+                ]
+            )
+        )
+    )
+    let nat_add_ty = dk.terms.mk_arrow(nat, dk.terms.mk_arrow(nat, nat))
+    match dk.add_def(DepDefInput.new("nat_add", empty_lp, nat_add_ty, nat_add_val, false)) {
+        Ok(_) => {}
+        Err(e) => testing.assert_true(false, "nat_add failed: " ++ e.format())
+    }
+
+    // 2. Verify iota-reduction computes `nat_add 2 1 ≡ 3`
+    let one = dk.terms.mk_app(succ, zero)
+    let two = dk.terms.mk_app(succ, one)
+    let three = dk.terms.mk_app(succ, two)
+    let add_2_1 = dk.terms.mk_apps(dk.terms.mk_c("nat_add"), [two, one])
+    match dk.is_def_eq(LocalCtx.new(), add_2_1, three, DEP_DEFAULT_FUEL) {
+        Ok(eq) => testing.assert_true(eq, "nat_add 2 1 must reduce to 3 via iota")
+        Err(e) => testing.assert_true(false, "is_def_eq failed: " ++ e.format())
+    }
+
+    // 3. Prove `nat_zero_add : Π n : Nat, Eq Nat (nat_add 0 n) n` by `Eq.refl`
+    let eq0 = dk.terms.mk_const("Eq", [zero_lv])
+    let refl0 = dk.terms.mk_const("Eq.refl", [zero_lv])
+    let nza_ty = dk.terms.mk_pi(
+        "n",
+        nat,
+        dk.terms.mk_apps(eq0, [nat, dk.terms.mk_apps(dk.terms.mk_c("nat_add"), [zero, b0]), b0])
+    )
+    let nza_val = dk.terms.mk_lam("n", nat, dk.terms.mk_apps(refl0, [nat, b0]))
+    match dk.add_def(DepDefInput.new("nat_zero_add", empty_lp, nza_ty, nza_val, true)) {
+        Ok(_) => {}
+        Err(e) => testing.assert_true(false, "nat_zero_add failed: " ++ e.format())
+    }
+
+    // 4. Prove universe-polymorphic `eq_sym.{u} : Π (A : Type u) (a b : A), Eq A a b -> Eq A b a`
+    let u_lv = dk.levels.param("u")
+    let type_u = dk.mk_type_u(u_lv)
+    let eq_u = dk.terms.mk_const("Eq", [u_lv])
+    let refl_u = dk.terms.mk_const("Eq.refl", [u_lv])
+    let b4 = dk.terms.mk_bvar(4)
+    let b5 = dk.terms.mk_bvar(5)
+    let eq_sym_ty = dk.terms.mk_pi(
+        "A",
+        type_u,
+        dk.terms.mk_pi(
+            "a",
+            b0,
+            dk.terms.mk_pi(
+                "b",
+                b1,
+                dk.terms.mk_arrow(
+                    dk.terms.mk_apps(eq_u, [b2, b1, b0]),
+                    dk.terms.mk_apps(eq_u, [b2, b0, b1])
+                )
+            )
+        )
+    )
+    let eq_sym_motive = dk.terms.mk_lam(
+        "x",
+        b3,
+        dk.terms.mk_lam(
+            "_",
+            dk.terms.mk_apps(eq_u, [b4, b3, b0]),
+            dk.terms.mk_apps(eq_u, [b5, b1, b4])
+        )
+    )
+    let eq_sym_val = dk.terms.mk_lam(
+        "A",
+        type_u,
+        dk.terms.mk_lam(
+            "a",
+            b0,
+            dk.terms.mk_lam(
+                "b",
+                b1,
+                dk.terms.mk_lam(
+                    "h",
+                    dk.terms.mk_apps(eq_u, [b2, b1, b0]),
+                    dk.terms.mk_apps(
+                        dk.terms.mk_rec("Eq.rec", [zero_lv, u_lv]),
+                        [b3, b2, eq_sym_motive, dk.terms.mk_apps(refl_u, [b3, b2]), b1, b0]
+                    )
+                )
+            )
+        )
+    )
+    match dk.add_def(DepDefInput.new("eq_sym", ["u"], eq_sym_ty, eq_sym_val, true)) {
+        Ok(_) => {}
+        Err(e) => testing.assert_true(false, "eq_sym failed: " ++ e.format())
+    }
+
+    // 5. Proof irrelevance in `Prop` & Eta expansion on functions
+    let true_c = dk.terms.mk_c("True")
+    let true_i = dk.terms.mk_c("True.intro")
+    match dk.add_def(DepDefInput.new("p1", empty_lp, true_c, true_i, true)) {
+        Ok(_) => {}
+        Err(e) => testing.assert_true(false, "p1 failed: " ++ e.format())
+    }
+    match dk.add_def(DepDefInput.new("p2", empty_lp, true_c, true_i, true)) {
+        Ok(_) => {}
+        Err(e) => testing.assert_true(false, "p2 failed: " ++ e.format())
+    }
+    match dk.is_def_eq(LocalCtx.new(), dk.terms.mk_c("p1"), dk.terms.mk_c("p2"), DEP_DEFAULT_FUEL) {
+        Ok(eq) => testing.assert_true(eq, "proof irrelevance for True proofs")
+        Err(e) => testing.assert_true(false, "proof irrelevance failed: " ++ e.format())
+    }
+    let eta_lam = dk.terms.mk_lam("x", nat, dk.terms.mk_app(succ, b0))
+    match dk.is_def_eq(LocalCtx.new(), eta_lam, succ, DEP_DEFAULT_FUEL) {
+        Ok(eq) => testing.assert_true(eq, "eta conversion λ x. Nat.succ x ≡ Nat.succ")
+        Err(e) => testing.assert_true(false, "eta failed: " ++ e.format())
+    }
+
+    // 6. Subsingleton large elimination on `False` (`False.rec.{1}` into `Nat`) succeeds!
+    let exfalso_val = dk.terms.mk_lam(
+        "h",
+        dk.terms.mk_c("False"),
+        dk.terms.mk_apps(
+            dk.terms.mk_rec("False.rec", [one_lv]),
+            [dk.terms.mk_lam("_", dk.terms.mk_c("False"), nat), b0]
+        )
+    )
+    let exfalso_ty = dk.terms.mk_arrow(dk.terms.mk_c("False"), nat)
+    match dk.add_def(DepDefInput.new("exfalso_nat", empty_lp, exfalso_ty, exfalso_val, false)) {
+        Ok(_) => {}
+        Err(e) => testing.assert_true(false, "False large elim into Nat should succeed: " ++ e.format())
+    }
+
+    // 7. Guarded terminating `Fix` using `Nat.rec` structural subterm succeeds!
+    let guarded_fix = dk.terms.mk_fix(
+        "id_fix",
+        0,
+        dk.terms.mk_arrow(nat, nat),
+        dk.terms.mk_lam(
+            "n",
+            nat,
+            dk.terms.mk_apps(
+                dk.terms.mk_rec("Nat.rec", [one_lv]),
+                [
+                    dk.terms.mk_lam("_", nat, nat),
+                    zero,
+                    dk.terms.mk_lam(
+                        "k",
+                        nat,
+                        dk.terms.mk_lam("_", nat, dk.terms.mk_app(succ, dk.terms.mk_app(b3, b1)))
+                    ),
+                    b0,
+                ]
+            )
+        )
+    )
+    match dk.add_def(DepDefInput.new("id_fix", empty_lp, dk.terms.mk_arrow(nat, nat), guarded_fix, false)) {
+        Ok(_) => {}
+        Err(e) => testing.assert_true(false, "guarded Fix should succeed: " ++ e.format())
+    }
+    match dk.is_def_eq(LocalCtx.new(), dk.terms.mk_app(dk.terms.mk_c("id_fix"), two), two, DEP_DEFAULT_FUEL) {
+        Ok(eq) => testing.assert_true(eq, "guarded Fix must compute id_fix 2 ≡ 2")
+        Err(e) => testing.assert_true(false, "guarded Fix whnf failed: " ++ e.format())
+    }
+
+    // 8. Indexed family `Vec (A : Type 0) : Nat -> Type 0` succeeds!
+    let type0 = dk.mk_type0()
+    let vec_c = dk.terms.mk_c("Vec")
+    let vec_ty = dk.terms.mk_pi("A", type0, dk.terms.mk_arrow(nat, type0))
+    let vec_nil = DepCtorInput.new("Vec.nil", dk.terms.mk_pi("A", type0, dk.terms.mk_apps(vec_c, [b0, zero])))
+    let vec_cons = DepCtorInput.new(
+        "Vec.cons",
+        dk.terms.mk_pi(
+            "A",
+            type0,
+            dk.terms.mk_pi(
+                "n",
+                nat,
+                dk.terms.mk_pi(
+                    "hd",
+                    b1,
+                    dk.terms.mk_pi(
+                        "tl",
+                        dk.terms.mk_apps(vec_c, [b2, b1]),
+                        dk.terms.mk_apps(vec_c, [b3, dk.terms.mk_app(succ, b2)])
+                    )
+                )
+            )
+        )
+    )
+    match DepIndVerifier.add_inductive(dk, DepIndInput.new("Vec", empty_lp, 1, vec_ty, [vec_nil, vec_cons])) {
+        Ok(_) => {}
+        Err(e) => testing.assert_true(false, "indexed Vec family failed: " ++ e.format())
+    }
+
+    // 9. De Bruijn shift identity `shift(t, cutoff, 0) == t` & universe leq transitivity
+    let shifted0 = dk.terms.shift(nat_add_val, 0, 0, 0)
+    testing.assert_true(shifted0.raw() == nat_add_val.raw(), "shift by 0 must be identity")
+    let lv2 = dk.levels.succ(one_lv)
+    testing.assert_true(dk.levels.leq(zero_lv, one_lv, 0), "0 <= 1")
+    testing.assert_true(dk.levels.leq(one_lv, lv2, 0), "1 <= 2")
+    testing.assert_true(dk.levels.leq(zero_lv, lv2, 0), "0 <= 2 transitivity")
+}
+
+// =========================================================================
+// 5. De Bruijn Dependent Type Kernel — Adversarial Forgery Rejections
+// =========================================================================
+
+@test
+fn test_dep_kernel_adversarial_soundness_rejections() {
+    var dk = DepKernel.new()
+    match DepIndVerifier.add_std_prelude(dk) {
+        Ok(_) => {}
+        Err(e) => testing.assert_true(false, "prelude failed: " ++ e.format())
+    }
+    let empty_lp List[Text] = []
+    let type0 = dk.mk_type0()
+    let nat = dk.terms.mk_c("Nat")
+    let one_lv = dk.levels.one()
+
+    // Adversarial 1: Non-positive inductive `Bad : Type 0` with `Bad.mk : (Bad -> False) -> Bad`
+    let bad_c = dk.terms.mk_c("Bad")
+    let bad_ctor_ty = dk.terms.mk_arrow(dk.terms.mk_arrow(bad_c, dk.terms.mk_c("False")), bad_c)
+    let bad_ind = DepIndInput.new("Bad", empty_lp, 0, type0, [DepCtorInput.new("Bad.mk", bad_ctor_ty)])
+    match DepIndVerifier.add_inductive(dk, bad_ind) {
+        Ok(_) => testing.assert_true(false, "non-positive inductive MUST be rejected")
+        Err(e) => testing.assert_true(e.code == NonPositiveInductive, "expected NonPositiveInductive")
+    }
+
+    // Adversarial 2: Unguarded non-terminating `Fix`: `fix loop (n : Nat) : Nat := loop n`
+    let loop_fix = dk.terms.mk_fix(
+        "loop_inf",
+        0,
+        dk.terms.mk_arrow(nat, nat),
+        dk.terms.mk_lam("n", nat, dk.terms.mk_app(dk.terms.mk_bvar(1), dk.terms.mk_bvar(0)))
+    )
+    match dk.add_def(DepDefInput.new("loop_inf", empty_lp, dk.terms.mk_arrow(nat, nat), loop_fix, false)) {
+        Ok(_) => testing.assert_true(false, "non-terminating Fix MUST be rejected")
+        Err(e) => testing.assert_true(e.code == NonTerminatingFix, "expected NonTerminatingFix")
+    }
+
+    // Adversarial 3: Bare higher-order `Fix` escape (`fix esc (n : Nat) : Nat := (λ f. Nat.zero) esc`)
+    let escape_fix = dk.terms.mk_fix(
+        "esc",
+        0,
+        dk.terms.mk_arrow(nat, nat),
+        dk.terms.mk_lam(
+            "n",
+            nat,
+            dk.terms.mk_app(
+                dk.terms.mk_lam("f", dk.terms.mk_arrow(nat, nat), dk.terms.mk_c("Nat.zero")),
+                dk.terms.mk_bvar(1)
+            )
+        )
+    )
+    match dk.add_def(DepDefInput.new("esc", empty_lp, dk.terms.mk_arrow(nat, nat), escape_fix, false)) {
+        Ok(_) => testing.assert_true(false, "bare Fix escape MUST be rejected")
+        Err(e) => testing.assert_true(e.code == NonTerminatingFix, "expected NonTerminatingFix on escape")
+    }
+
+    // Adversarial 4: Forged `Prop` large elimination on `Or` (`Or.rec.{1}` into `Type 0`)
+    let forged_or = dk.terms.mk_apps(
+        dk.terms.mk_rec("Or.rec", [one_lv]),
+        [dk.terms.mk_c("True"), dk.terms.mk_c("True")]
+    )
+    match dk.infer_type(LocalCtx.new(), forged_or, DEP_DEFAULT_FUEL) {
+        Ok(_) => testing.assert_true(false, "forged Or.rec large elimination MUST be rejected")
+        Err(e) => testing.assert_true(e.code == PropLargeElim, "expected PropLargeElim")
+    }
+
+    // Adversarial 5: Universe paradox `Type 0 : Type 0` MUST be rejected
+    match dk.add_def(DepDefInput.new("type_in_type", empty_lp, type0, type0, false)) {
+        Ok(_) => testing.assert_true(false, "Type 0 : Type 0 MUST be rejected")
+        Err(e) => testing.assert_true(e.code == TypeMismatch, "expected TypeMismatch for Type:Type")
+    }
+
+    // Adversarial 6: Unbound `BVar(0)` MUST be rejected (`UnboundBVar`)
+    match dk.infer_type(LocalCtx.new(), dk.terms.mk_bvar(0), DEP_DEFAULT_FUEL) {
+        Ok(_) => testing.assert_true(false, "unbound BVar MUST be rejected")
+        Err(e) => testing.assert_true(e.code == UnboundBVar, "expected UnboundBVar")
+    }
+
+    // Adversarial 7: 1-ctor `Prop` with unindexed non-`Prop` field (`ExNat : Prop` with `mk : Nat -> ExNat`)
+    // MUST NOT allow large elimination into `Type 0`!
+    let ex_c = dk.terms.mk_c("ExNat")
+    let ex_ind = DepIndInput.new(
+        "ExNat",
+        empty_lp,
+        0,
+        dk.terms.mk_prop(),
+        [DepCtorInput.new("ExNat.mk", dk.terms.mk_arrow(nat, ex_c))]
+    )
+    match DepIndVerifier.add_inductive(dk, ex_ind) {
+        Ok(_) => {}
+        Err(e) => testing.assert_true(false, "ExNat registration failed: " ++ e.format())
+    }
+    let forged_ex = dk.terms.mk_rec("ExNat.rec", [one_lv])
+    match dk.infer_type(LocalCtx.new(), forged_ex, DEP_DEFAULT_FUEL) {
+        Ok(_) => testing.assert_true(false, "forged ExNat large elimination MUST be rejected")
+        Err(e) => testing.assert_true(e.code == PropLargeElim, "expected PropLargeElim for ExNat")
+    }
+}
+
+// =========================================================================
+// 6. Fail-Closed JSON Receipt Auditor Tests (Kernel & Dep-Kernel + Tamper)
+// =========================================================================
+
+@test
+fn test_receipt_auditor_kernel_and_dep_bundles_and_tampering() {
+    let auditor = ReceiptAuditor.new()
+
+    // 1. Authentic multi-rule `taut-kernel-proof-cert-v1` bundle (Farkas + EUF + BV + RUP)
+    let step_farkas = json.JsonValue.object()
+    .set(
+        "FarkasUnsat",
+        json.JsonValue.object()
+        .set(
+            "constraints",
+            json.JArr([
+                    json.JsonValue.object()
+                    .set("coeffs", json.JArr([json.JArr([json.JStr("x"), json.JInt(1)])]))
+                    .set("rhs", json.JInt(5)),
+                    json.JsonValue.object()
+                    .set("coeffs", json.JArr([json.JArr([json.JStr("x"), json.JInt(-1)])]))
+                    .set("rhs", json.JInt(-6)),
+            ])
+        )
+        .set("multipliers", json.JArr([json.JInt(1), json.JInt(1)]))
+    )
+    let step_euf = json.JsonValue.object()
+    .set(
+        "EufUnsat",
+        json.JsonValue.object()
+        .set("equalities", json.JArr([json.JArr([json.JStr("a"), json.JStr("b")])]))
+        .set("diseq", json.JArr([json.JStr("f(a)"), json.JStr("f(b)")]))
+    )
+    let step_bv = json.JsonValue.object()
+    .set(
+        "BvBoundsUnsat",
+        json.JsonValue.object()
+        .set("bits", json.JInt(8))
+        .set("signed", json.JBool(false))
+        .set("op", json.JStr("Add"))
+        .set("a_lo", json.JStr("0"))
+        .set("a_hi", json.JStr("100"))
+        .set("b_lo", json.JStr("0"))
+        .set("b_hi", json.JStr("100"))
+        .set("out_lo", json.JStr("0"))
+        .set("out_hi", json.JStr("200"))
+        .set("require_no_wrap", json.JBool(true))
+        .set("forbid_lo", json.JStr("201"))
+        .set("forbid_hi", json.JStr("255"))
+    )
+    let step_rup = json.JsonValue.object()
+    .set(
+        "ResolutionUnsat",
+        json.JsonValue.object()
+        .set("clauses", json.JArr([json.JArr([json.JInt(1)]), json.JArr([json.JInt(-1)])]))
+        .set("rup_lemmas", json.JArr([json.JArr([])]))
+    )
+
+    let c0 = ReceiptAuditor.build_signed_cert(0, "farkas", "L0Fast", json.JArr([step_farkas]))
+    let c1 = ReceiptAuditor.build_signed_cert(1, "euf", "L0Fast", json.JArr([step_euf]))
+    let c2 = ReceiptAuditor.build_signed_cert(2, "bv", "L0Fast", json.JArr([step_bv]))
+    let c3 = ReceiptAuditor.build_signed_cert(3, "rup", "L0Fast", json.JArr([step_rup]))
+    let good_bundle = ReceiptAuditor.build_kernel_bundle_json([c0, c1, c2, c3])
+
+    let rep_ok = auditor.audit_json(good_bundle)
+    testing.assert_true(rep_ok.result.is_verified(), "authentic 4-cert bundle must verify: " ++ rep_ok.result.err_message())
+    testing.assert_eq_int(rep_ok.verified, 4, "all 4 certs verified")
+
+    // Adversarial A: Tampered SHA-256 payload MUST return `Tampered`
+    let tampered = good_bundle.replace_all("\"farkas\"", "\"hacked\"")
+    let rep_tamp = auditor.audit_json(tampered)
+    testing.assert_true(rep_tamp.result.is_tampered(), "tampered kernel bundle must be flagged Tampered")
+
+    // Adversarial B: Empty steps certificate (even with validly computed SHA-256!) MUST fail closed
+    let empty_cert = ReceiptAuditor.build_signed_cert(0, "empty", "L0Fast", json.JArr([]))
+    let empty_bundle = ReceiptAuditor.build_kernel_bundle_json([empty_cert])
+    let rep_empty = auditor.audit_json(empty_bundle)
+    testing.assert_true(!rep_empty.result.is_verified(), "empty steps cert must fail closed")
+
+    // Adversarial C: Forged negative Farkas weight freshly re-signed MUST fail mathematically
+    let forged_farkas = json.JsonValue.object()
+    .set(
+        "FarkasUnsat",
+        json.JsonValue.object()
+        .set(
+            "constraints",
+            json.JArr([
+                    json.JsonValue.object()
+                    .set("coeffs", json.JArr([json.JArr([json.JStr("x"), json.JInt(1)])]))
+                    .set("rhs", json.JInt(5)),
+                    json.JsonValue.object()
+                    .set("coeffs", json.JArr([json.JArr([json.JStr("x"), json.JInt(-1)])]))
+                    .set("rhs", json.JInt(-6)),
+            ])
+        )
+        .set("multipliers", json.JArr([json.JInt(-1), json.JInt(1)]))
+    )
+    let forged_cert = ReceiptAuditor.build_signed_cert(0, "forged", "L0Fast", json.JArr([forged_farkas]))
+    let rep_forged = auditor.audit_json(ReceiptAuditor.build_kernel_bundle_json([forged_cert]))
+    testing.assert_true(!rep_forged.result.is_verified(), "re-signed forged negative Farkas weight must fail")
+
+    // 2. Authentic `taut-dep-kernel-cert-v1` bundle (`Nat` + `id_nat`) + tamper rejection
+    let type0_j = json.JsonValue.object().set("Sort", json.JsonValue.object().set("Succ", json.JStr("Zero")))
+    let nat_c_j = json.JsonValue.object().set("Const", json.JArr([json.JStr("Nat"), json.JArr([])]))
+    let nat_succ_ty_j = json.JsonValue.object().set("Pi", json.JArr([json.JStr("_"), nat_c_j, nat_c_j]))
+    let nat_decl_j = json.JsonValue.object().set(
+        "Inductive",
+        json.JsonValue.object()
+        .set("name", json.JStr("Nat"))
+        .set("level_params", json.JArr([]))
+        .set("num_params", json.JInt(0))
+        .set("ty", type0_j)
+        .set(
+            "ctors",
+            json.JArr([
+                    json.JsonValue.object().set("name", json.JStr("Nat.zero")).set("ty", nat_c_j),
+                    json.JsonValue.object().set("name", json.JStr("Nat.succ")).set("ty", nat_succ_ty_j),
+            ])
+        )
+    )
+    let id_def_j = json.JsonValue.object().set(
+        "Def",
+        json.JsonValue.object()
+        .set("name", json.JStr("id_nat"))
+        .set("level_params", json.JArr([]))
+        .set("ty", nat_succ_ty_j)
+        .set("val", json.JsonValue.object().set("Lam", json.JArr([json.JStr("x"), nat_c_j, json.JsonValue.object().set("BVar", json.JInt(0))])))
+        .set("is_theorem", json.JBool(false))
+    )
+    let decls_j = json.JArr([nat_decl_j, id_def_j])
+    let dep_sha = ReceiptAuditor.compute_dep_bundle_sha256(decls_j)
+    let dep_bundle = json.JsonValue.object()
+    .set("format", json.JStr(DEP_KERNEL_CERT_FORMAT))
+    .set("decls", decls_j)
+    .set("bundle_sha256", json.JStr(dep_sha))
+    .stringify()
+
+    let rep_dep_ok = auditor.audit_json(dep_bundle)
+    testing.assert_true(rep_dep_ok.result.is_verified(), "authentic dep-kernel bundle must verify: " ++ rep_dep_ok.result.err_message())
+    testing.assert_eq_int(rep_dep_ok.verified, 2, "2 dep decls replayed")
+
+    let dep_tamp = dep_bundle.replace_all("id_nat", "id_hack")
+    let rep_dep_bad = auditor.audit_json(dep_tamp)
+    testing.assert_true(rep_dep_bad.result.is_tampered(), "tampered dep-kernel bundle must be flagged Tampered")
+
+    // Adversarial D: Freshly re-signed dep-kernel bundle containing non-positive `Bad` MUST fail!
+    let false_j = json.JsonValue.object().set(
+        "Inductive",
+        json.JsonValue.object()
+        .set("name", json.JStr("False"))
+        .set("level_params", json.JArr([]))
+        .set("num_params", json.JInt(0))
+        .set("ty", json.JsonValue.object().set("Sort", json.JStr("Zero")))
+        .set("ctors", json.JArr([]))
+    )
+    let bad_c_j = json.JsonValue.object().set("Const", json.JArr([json.JStr("Bad"), json.JArr([])]))
+    let false_c_j = json.JsonValue.object().set("Const", json.JArr([json.JStr("False"), json.JArr([])]))
+    let bad_to_false_j = json.JsonValue.object().set("Pi", json.JArr([json.JStr("_"), bad_c_j, false_c_j]))
+    let bad_ctor_ty_j = json.JsonValue.object().set("Pi", json.JArr([json.JStr("_"), bad_to_false_j, bad_c_j]))
+    let bad_ind_j = json.JsonValue.object().set(
+        "Inductive",
+        json.JsonValue.object()
+        .set("name", json.JStr("Bad"))
+        .set("level_params", json.JArr([]))
+        .set("num_params", json.JInt(0))
+        .set("ty", type0_j)
+        .set("ctors", json.JArr([json.JsonValue.object().set("name", json.JStr("Bad.mk")).set("ty", bad_ctor_ty_j)]))
+    )
+    let bad_decls_j = json.JArr([false_j, bad_ind_j])
+    let bad_dep_sha = ReceiptAuditor.compute_dep_bundle_sha256(bad_decls_j)
+    let bad_dep_bundle = json.JsonValue.object()
+    .set("format", json.JStr(DEP_KERNEL_CERT_FORMAT))
+    .set("decls", bad_decls_j)
+    .set("bundle_sha256", json.JStr(bad_dep_sha))
+    .stringify()
+    let rep_bad_ind = auditor.audit_json(bad_dep_bundle)
+    testing.assert_true(!rep_bad_ind.result.is_verified(), "re-signed non-positive inductive bundle must fail")
+    match rep_bad_ind.result.error {
+        Some(e) => testing.assert_true(e.code == NonPositiveInductive, "expected NonPositiveInductive from dep bundle")
+        None => testing.assert_true(false, "expected error")
+    }
+}
+
+@test
+fn test_dep_kernel_structural_induction_nat_add_zero_and_cli_self_test() {
+    var dk = DepKernel.new()
+    match DepIndVerifier.add_std_prelude(dk) {
+        Ok(_) => {}
+        Err(e) => testing.assert_true(false, "prelude failed: " ++ e.format())
+    }
+    let empty_lp List[Text] = []
+    let nat = dk.terms.mk_c("Nat")
+    let zero = dk.terms.mk_c("Nat.zero")
+    let succ = dk.terms.mk_c("Nat.succ")
+    let one_lv = dk.levels.one()
+    let zero_lv = dk.levels.zero()
+    let b0 = dk.terms.mk_bvar(0)
+    let b1 = dk.terms.mk_bvar(1)
+    let b2 = dk.terms.mk_bvar(2)
+    let b3 = dk.terms.mk_bvar(3)
+
+    let nat_add_val = dk.terms.mk_lam(
+        "m",
+        nat,
+        dk.terms.mk_lam(
+            "n",
+            nat,
+            dk.terms.mk_apps(
+                dk.terms.mk_rec("Nat.rec", [one_lv]),
+                [
+                    dk.terms.mk_lam("_", nat, nat),
+                    b0,
+                    dk.terms.mk_lam("_", nat, dk.terms.mk_lam("ih", nat, dk.terms.mk_app(succ, b0))),
+                    b1,
+                ]
+            )
+        )
+    )
+    match dk.add_def(DepDefInput.new("nat_add", empty_lp, dk.terms.mk_arrow(nat, dk.terms.mk_arrow(nat, nat)), nat_add_val, false)) {
+        Ok(_) => {}
+        Err(e) => testing.assert_true(false, "nat_add failed: " ++ e.format())
+    }
+
+    // Prove `∀ n : Nat, Eq Nat (nat_add n 0) n` by structural induction (`Nat.rec.{0}` + `Eq.rec.{0, 0}`)!
+    let eq0 = dk.terms.mk_const("Eq", [zero_lv])
+    let refl0 = dk.terms.mk_const("Eq.refl", [zero_lv])
+    let motive = dk.terms.mk_lam(
+        "k",
+        nat,
+        dk.terms.mk_apps(eq0, [nat, dk.terms.mk_apps(dk.terms.mk_c("nat_add"), [b0, zero]), b0])
+    )
+    let inner_motive = dk.terms.mk_lam(
+        "r",
+        nat,
+        dk.terms.mk_lam(
+            "_",
+            dk.terms.mk_apps(eq0, [nat, dk.terms.mk_apps(dk.terms.mk_c("nat_add"), [b2, zero]), b0]),
+            dk.terms.mk_apps(
+                eq0,
+                [
+                    nat,
+                    dk.terms.mk_app(succ, dk.terms.mk_apps(dk.terms.mk_c("nat_add"), [b3, zero])),
+                    dk.terms.mk_app(succ, b1),
+                ]
+            )
+        )
+    )
+    let step = dk.terms.mk_lam(
+        "k",
+        nat,
+        dk.terms.mk_lam(
+            "ih",
+            dk.terms.mk_apps(eq0, [nat, dk.terms.mk_apps(dk.terms.mk_c("nat_add"), [b0, zero]), b0]),
+            dk.terms.mk_apps(
+                dk.terms.mk_rec("Eq.rec", [zero_lv, zero_lv]),
+                [
+                    nat,
+                    dk.terms.mk_apps(dk.terms.mk_c("nat_add"), [b1, zero]),
+                    inner_motive,
+                    dk.terms.mk_apps(refl0, [nat, dk.terms.mk_app(succ, dk.terms.mk_apps(dk.terms.mk_c("nat_add"), [b1, zero]))]),
+                    b1,
+                    b0,
+                ]
+            )
+        )
+    )
+    let naz_ty = dk.terms.mk_pi(
+        "n",
+        nat,
+        dk.terms.mk_apps(eq0, [nat, dk.terms.mk_apps(dk.terms.mk_c("nat_add"), [b0, zero]), b0])
+    )
+    let naz_val = dk.terms.mk_lam(
+        "n",
+        nat,
+        dk.terms.mk_apps(
+            dk.terms.mk_rec("Nat.rec", [zero_lv]),
+            [motive, dk.terms.mk_apps(refl0, [nat, zero]), step, b0]
+        )
+    )
+    match dk.add_def(DepDefInput.new("nat_add_zero", empty_lp, naz_ty, naz_val, true)) {
+        Ok(_) => {}
+        Err(e) => testing.assert_true(false, "nat_add_zero induction proof failed: " ++ e.format())
+    }
+
+    // Also verify KernelCli self-test end-to-end
+    let cli = KernelCli.new()
+    match cli.run_self_test() {
+        Ok(n) => testing.assert_eq_int(n, 5, "all 5 self-test subsystems passed")
+        Err(e) => testing.assert_true(false, "CLI self-test failed: " ++ e.format())
+    }
+}

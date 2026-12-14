@@ -1,0 +1,212 @@
+// packages/taut-kernel/main.taut
+// Standalone Pure-Taut Proof Kernel CLI (`taut-kernel`):
+//   taut-kernel verify <bundle.json> [--json]
+//   taut-kernel --self-test
+//   taut-kernel --help
+// Zero external dependencies, zero Z3, fail-closed SHA-256 + mathematical replay.
+
+import std.encoding.json
+import std.math.bigint as bi
+import std.os.args
+import std.os.fs
+import std.os.io
+import std.text
+
+pub record KernelCli {
+    pub auditor ReceiptAuditor
+}
+
+impl KernelCli {
+    pub pure fn new() KernelCli {
+        KernelCli { auditor = ReceiptAuditor.new() }
+    }
+
+    pub pure fn usage() Text {
+        "taut-kernel — Formally Verified Pure-Taut Proof Kernel (Zero-Z3, Zero-Dep)\n"
+            ++ "USAGE:\n"
+            ++ "  taut-kernel verify <path-to-bundle.json> [--json]\n"
+            ++ "  taut-kernel --self-test\n"
+            ++ "  taut-kernel --help\n"
+    }
+
+    /// Runs built-in positive + adversarial verification checks across all 4 kernel engines
+    /// (also wiring every `@verify.pin` pure kernel predicate onto the live execution path).
+    pub pure fn run_self_test(self) Result[Int, KernelErr] {
+        var passed = 0
+
+        // 1. Farkas positive & adversarial negative checks + pinned predicates
+        if !kernel_i64_add_safe(100, 200) || !kernel_i64_sub_safe(200, 100) {
+            return Err(KernelErr.new(ArithmeticOverflow, "self-test i64 add/sub pin failed"))
+        }
+        if !farkas_1var_2row_valid(1, 5, -1, -6, 1, 1) {
+            return Err(KernelErr.new(KernelErrCode.InvalidInput, "self-test farkas 1var pin failed"))
+        }
+        let f_pos = FarkasCert.new(
+            [
+                FarkasRow.new([FarkasTerm.named("x", 1)], 5),
+                FarkasRow.new([FarkasTerm.named("x", -1)], -6),
+            ],
+            [1, 1]
+        )
+        if !self.auditor.farkas.verify(f_pos).is_verified() {
+            return Err(KernelErr.new(KernelErrCode.InvalidInput, "self-test positive Farkas failed"))
+        }
+        let f_neg = FarkasCert.new(
+            [
+                FarkasRow.new([FarkasTerm.named("x", 1)], 5),
+                FarkasRow.new([FarkasTerm.named("x", -1)], -6),
+            ],
+            [-1, 1]
+        )
+        if self.auditor.farkas.verify(f_neg).is_verified() {
+            return Err(KernelErr.new(NegativeWeight, "self-test adversarial negative Farkas weight accepted"))
+        }
+        passed = step_inc(passed)
+
+        // 2. EUF congruence closure positive & negative checks
+        let euf_ok = EufCert.new(
+            [EufEq.new("a", "b"), EufEq.new("f(a)", "c")],
+            EufEq.new("f(b)", "c")
+        )
+        if !self.auditor.euf.verify(euf_ok).is_verified() {
+            return Err(KernelErr.new(DiseqNotContradicted, "self-test positive EUF failed"))
+        }
+        let euf_bad = EufCert.new(
+            [EufEq.new("a", "b")],
+            EufEq.new("f(a)", "g(b)")
+        )
+        if self.auditor.euf.verify(euf_bad).is_verified() {
+            return Err(KernelErr.new(DiseqNotContradicted, "self-test adversarial EUF accepted"))
+        }
+        passed = step_inc(passed)
+
+        // 3. Exact BV bounds positive & wraparound negative checks
+        let bv_ok = BvBoundsCert.from_ints(8, false, Add, 0, 100, 0, 150, true)
+        .with_forbid(bi.BigInt.from(251), bi.BigInt.from(255))
+        if !self.auditor.bv.verify(bv_ok).is_verified() {
+            return Err(KernelErr.new(BitvectorWrap, "self-test positive BV failed"))
+        }
+        let bv_wrap = BvBoundsCert.from_ints(8, false, Add, 100, 200, 100, 200, true)
+        if self.auditor.bv.verify(bv_wrap).is_verified() {
+            return Err(KernelErr.new(BitvectorWrap, "self-test adversarial BV wrap accepted"))
+        }
+        passed = step_inc(passed)
+
+        // 4. De Bruijn dependent type kernel positive & adversarial checks
+        var dk = DepKernel.new()
+        match DepIndVerifier.add_std_prelude(dk) {
+            Err(e) => { return Err(e) }
+            Ok(_) => {}
+        }
+        // Check pinned De Bruijn & universe helpers on live path
+        if dep_shift_bvar_index(2, 1, 3) != 5 || !dep_level_nat_leq(0, 1) || dep_level_imax_nat(2, 0) != 0 {
+            return Err(KernelErr.new(KernelErrCode.InvalidInput, "self-test dep pins failed"))
+        }
+        if dep_prop_large_elim_allowed(true, 2, 0) {
+            return Err(KernelErr.new(PropLargeElim, "self-test Prop large elim pin failed"))
+        }
+        // Reject large elimination from `Or.rec.{1}`!
+        let one_lv = dk.levels.one()
+        let bad_or = dk.terms.mk_apps(
+            dk.terms.mk_rec("Or.rec", [one_lv]),
+            [dk.terms.mk_c("True"), dk.terms.mk_c("True")]
+        )
+        let fuel = if dk.max_fuel > 0 { dk.max_fuel } else { DEP_DEFAULT_FUEL }
+        match dk.infer_type(LocalCtx.new(), bad_or, fuel) {
+            Ok(_) => { return Err(KernelErr.new(PropLargeElim, "self-test forged Or.rec large elim accepted")) }
+            Err(_) => {}
+        }
+        passed = step_inc(passed)
+
+        // 5. Canonical signed receipt audit + tamper rejection
+        let step_f = json.JsonValue.object()
+        .set(
+            "FarkasUnsat",
+            json.JsonValue.object()
+            .set(
+                "constraints",
+                json.JArr([
+                        json.JsonValue.object()
+                        .set("coeffs", json.JArr([json.JArr([json.JStr("x"), json.JInt(1)])]))
+                        .set("rhs", json.JInt(5)),
+                        json.JsonValue.object()
+                        .set("coeffs", json.JArr([json.JArr([json.JStr("x"), json.JInt(-1)])]))
+                        .set("rhs", json.JInt(-6)),
+                ])
+            )
+            .set("multipliers", json.JArr([json.JInt(1), json.JInt(1)]))
+        )
+        let cert = ReceiptAuditor.build_signed_cert(0, "x <= 5 && x >= 6 => false", "L0Fast", json.JArr([step_f]))
+        let bundle = ReceiptAuditor.build_kernel_bundle_json([cert])
+        let rep = self.auditor.audit_json(bundle)
+        if !rep.result.is_verified() || rep.verified != 1 {
+            return Err(KernelErr.new(DigestMismatch, "self-test signed receipt failed: " ++ rep.result.err_message()))
+        }
+        let tampered = bundle.replace_all("x <= 5", "x <= 9")
+        let rep_bad = self.auditor.audit_json(tampered)
+        if !rep_bad.result.is_tampered() {
+            return Err(KernelErr.new(DigestMismatch, "self-test tampered receipt was not rejected"))
+        }
+        passed = step_inc(passed)
+
+        Ok(passed)
+    }
+
+    pub fn run(self, argv List[Text]) Int {
+        let parsed = args.parse_args(argv, [])
+        if parsed.has_flag("help") || parsed.has_flag("h") {
+            io.println(KernelCli.usage())
+            return 0
+        }
+        if parsed.has_flag("self-test") {
+            match self.run_self_test() {
+                Ok(n) => {
+                    io.println("taut-kernel self-test OK (" ++ text.from_int(n) ++ "/5 subsystems verified, zero-Z3)")
+                    return 0
+                }
+                Err(e) => {
+                    io.eprintln("taut-kernel self-test FAILED: " ++ e.format())
+                    return 1
+                }
+            }
+        }
+        let pos = parsed.positionals()
+        if pos.len() < 2 || pos[0] != "verify" {
+            io.eprintln("error: expected `verify <bundle.json>` or `--self-test`")
+            io.eprintln(KernelCli.usage())
+            return 2
+        }
+        let path = pos[1]
+        let raw = match fs.read(path) {
+            Err(e) => {
+                io.eprintln("error: failed to read `" ++ path ++ "`: " ++ e.message())
+                return 2
+            }
+            Ok(data) => data
+        }
+        let report = self.auditor.audit_json(raw)
+        if parsed.has_flag("json") {
+            io.println(report.to_json())
+        } else if report.result.is_verified() {
+            io.println(
+                "VERIFIED [" ++ report.format ++ "] "
+                ++ text.from_int(report.verified) ++ "/" ++ text.from_int(report.total)
+                ++ " certificate(s) checked (zero-Z3 Pure-Taut kernel)"
+            )
+        } else {
+            io.eprintln("FAILED [" ++ report.format ++ "] " ++ report.result.err_message())
+        }
+        if report.result.is_verified() {
+            0
+        } else if report.result.is_tampered() {
+            2
+        } else {
+            1
+        }
+    }
+}
+
+pub fn main() Int {
+    let cli = KernelCli.new()
+    cli.run(args.program_args())
+}

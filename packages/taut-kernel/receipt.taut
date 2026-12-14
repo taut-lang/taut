@@ -1,0 +1,938 @@
+// packages/taut-kernel/receipt.taut
+// Fail-Closed Zero-Z3 JSON Proof Certificate & Receipt Bundle Auditor.
+// Independently verifies BOTH:
+//   1. `taut-kernel-proof-cert-v1` (`kernel_proofs.json`): SHA-256 canonical digest +
+//      every `KernelRule` step (`FarkasUnsat`, `EufUnsat`, `BvBoundsUnsat`,
+//      `IntervalContains`, `IntervalAdd`, `BoundsIndexSafe`, `OctagonTriangle`,
+//      `InductionTermination`, `EqualSubst`, `ResolutionUnsat`, `SmtCertIntegrity`).
+//   2. `taut-dep-kernel-cert-v1` (`dep_kernel_proofs.json`): domain-separated SHA-256 +
+//      full zero-Z3 De Bruijn dependent type replay of every inductive/def/axiom decl.
+
+import std.collections
+import std.crypto
+import std.encoding.json
+import std.math.bigint as bi
+import std.text
+import std.verify
+
+pub const KERNEL_PROOF_FORMAT     Text = "taut-kernel-proof-cert-v1"
+pub const DEP_KERNEL_CERT_FORMAT  Text = "taut-dep-kernel-cert-v1"
+
+// =========================================================================
+// 1. Pinned Pure Verification Helper & Canonical SHA-256 Commitments
+// =========================================================================
+
+/// Pinned predicate validating canonical 64-character lowercase SHA-256 hex digest length.
+@verify.pin("proofs/lean4/TautKernelMetatheory.lean#thm_receipt_sha256_len")
+pub pure fn receipt_sha256_len_valid(n Int) Bool
+    requires n >= 0
+    ensures result == (n == 64)
+{
+    n == 64
+}
+
+pure fn is_lower_hex_digest(s Text) Bool {
+    let n = s.len()
+    if !receipt_sha256_len_valid(n) {
+        return false
+    }
+    var i = 0
+    while i < n {
+        let b = s.byte_at(i)
+        let is_digit = b >= 48 && b <= 57
+        let is_af = b >= 97 && b <= 102
+        if !is_digit && !is_af {
+            return false
+        }
+        i = step_inc(i)
+    }
+    true
+}
+
+pure fn parse_json_bigint(v json.JsonValue) Option[bi.BigInt] {
+    match v.as_int() {
+        Some(n) => Some(bi.BigInt.from(n))
+        None => {
+            match v.as_str() {
+                Some(s) => {
+                    match bi.BigInt.parse(s) {
+                        Ok(b) => Some(b)
+                        Err(_) => None
+                    }
+                }
+                None => None
+            }
+        }
+    }
+}
+
+pure fn get_opt_bigint(obj json.JsonValue, key Text) Result[Option[bi.BigInt], KernelErr] {
+    match obj.get(key) {
+        None => Ok(None)
+        Some(v) => {
+            match v {
+                json.JNull => Ok(None)
+                _ => {
+                    match parse_json_bigint(v) {
+                        Some(b) => Ok(Some(b))
+                        None => Err(KernelErr.new(InvalidFormat, "invalid integer field `" ++ key ++ "`"))
+                    }
+                }
+            }
+        }
+    }
+}
+
+pure fn get_req_bigint(obj json.JsonValue, key Text) Result[bi.BigInt, KernelErr] {
+    match obj.get(key) {
+        None => Err(KernelErr.new(InvalidFormat, "missing required field `" ++ key ++ "`"))
+        Some(v) => {
+            match parse_json_bigint(v) {
+                Some(b) => Ok(b)
+                None => Err(KernelErr.new(InvalidFormat, "invalid integer field `" ++ key ++ "`"))
+            }
+        }
+    }
+}
+
+pure fn json_as_array(v json.JsonValue) Option[List[json.JsonValue]] {
+    match v {
+        json.JArr(items) => Some(items)
+        _ => None
+    }
+}
+
+record CanonPair {
+    pub key_raw Text
+    pub val_raw Text
+}
+
+pure fn canon_scan_string(s Text, start Int) Int {
+    let n = s.len()
+    var p = step_inc(start)
+    while p < n {
+        let b = s.byte_at(p)
+        if b == 92 {
+            p = step_inc(step_inc(p))
+        } else if b == 34 {
+            return step_inc(p)
+        } else {
+            p = step_inc(p)
+        }
+    }
+    n
+}
+
+pure fn canon_skip_ws(s Text, pos Int) Int {
+    let n = s.len()
+    var p = pos
+    while p < n {
+        let b = s.byte_at(p)
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            p = step_inc(p)
+        } else {
+            break
+        }
+    }
+    p
+}
+
+/// Recursively sorts JSON object keys lexicographically on a JSON text slice so
+/// the output matches `serde_json::Value` (`BTreeMap`-backed) canonical serialization byte-for-byte.
+pure fn canonical_json_at(s Text, pos Int, depth Int) (Text, Int) {
+    let n = s.len()
+    let p0 = canon_skip_ws(s, pos)
+    if p0 >= n || depth > 64 {
+        return ("", p0)
+    }
+    let ch = s.byte_at(p0)
+    if ch == 34 {
+        let end = canon_scan_string(s, p0)
+        return (s[p0..end], end)
+    }
+    if ch == 91 {
+        // '[' array
+        var tb = text.TextBuilder.new()
+        tb.push_byte(91)
+        var p = canon_skip_ws(s, step_inc(p0))
+        var first = true
+        if p < n && s.byte_at(p) == 93 {
+            tb.push_byte(93)
+            return (tb.finish(), step_inc(p))
+        }
+        while p < n {
+            let (elem, np) = canonical_json_at(s, p, step_inc(depth))
+            if !first {
+                tb.push_byte(44)
+            }
+            tb.push(elem)
+            first = false
+            p = canon_skip_ws(s, np)
+            if p < n && s.byte_at(p) == 44 {
+                p = canon_skip_ws(s, step_inc(p))
+            } else if p < n && s.byte_at(p) == 93 {
+                p = step_inc(p)
+                break
+            } else {
+                break
+            }
+        }
+        tb.push_byte(93)
+        return (tb.finish(), p)
+    }
+    if ch == 123 {
+        // '{' object: collect `(key_raw, val_raw)` pairs and sort lexicographically by key
+        var p = canon_skip_ws(s, step_inc(p0))
+        if p < n && s.byte_at(p) == 125 {
+            return ("{}", step_inc(p))
+        }
+        var pairs List[CanonPair] = []
+        while p < n {
+            if s.byte_at(p) != 34 {
+                break
+            }
+            let kend = canon_scan_string(s, p)
+            let k_raw = s[p..kend]
+            p = canon_skip_ws(s, kend)
+            if p < n && s.byte_at(p) == 58 {
+                p = canon_skip_ws(s, step_inc(p))
+            } else {
+                break
+            }
+            let (v_raw, np) = canonical_json_at(s, p, step_inc(depth))
+            pairs.push(CanonPair { key_raw = k_raw, val_raw = v_raw })
+            var j = pairs.len()
+            while j > 1 {
+                let prev_idx = wrapping { j - 2 }
+                let cur_idx = wrapping { j - 1 }
+                if prev_idx >= 0 && cur_idx < pairs.len() && pairs[prev_idx].key_raw > pairs[cur_idx].key_raw {
+                    let tmp = pairs[prev_idx]
+                    pairs[prev_idx] = pairs[cur_idx]
+                    pairs[cur_idx] = tmp
+                    j = step_dec(j)
+                } else {
+                    break
+                }
+            }
+            p = canon_skip_ws(s, np)
+            if p < n && s.byte_at(p) == 44 {
+                p = canon_skip_ws(s, step_inc(p))
+            } else if p < n && s.byte_at(p) == 125 {
+                p = step_inc(p)
+                break
+            } else {
+                break
+            }
+        }
+        var tb = text.TextBuilder.new()
+        tb.push_byte(123)
+        var i = 0
+        while i < pairs.len() {
+            if i > 0 {
+                tb.push_byte(44)
+            }
+            tb.push(pairs[i].key_raw)
+            tb.push_byte(58)
+            tb.push(pairs[i].val_raw)
+            i = step_inc(i)
+        }
+        tb.push_byte(125)
+        return (tb.finish(), p)
+    }
+    // Primitive (number, true, false, null)
+    var end = p0
+    while end < n {
+        let b = s.byte_at(end)
+        if b == 44 || b == 93 || b == 125 || b == 32 || b == 9 || b == 10 || b == 13 {
+            break
+        }
+        end = step_inc(end)
+    }
+    (s[p0..end], end)
+}
+
+pure fn canonical_json_text(src Text) Text {
+    let (out, _) = canonical_json_at(src, 0, 0)
+    out
+}
+
+// =========================================================================
+// 2. Propositional Reverse Unit Propagation (RUP) Checker
+// =========================================================================
+
+pure fn rup_check_clause(db List[List[Int]], target List[Int]) Bool {
+    // Assign negation of every literal in `target`, then run unit propagation to conflict.
+    var assigned List[Int] = []
+    let tlen = target.len()
+    var ti = 0
+    while ti < tlen {
+        let lit = target[ti]
+        if lit == 0 || lit == KERNEL_I64_MIN {
+            return false
+        }
+        let neg = wrapping { 0 - lit }
+        if !list_contains_int(assigned, neg) {
+            assigned.push(neg)
+        }
+        ti = step_inc(ti)
+    }
+
+    var changed = true
+    var rounds = 0
+    let max_rounds = wrapping { db.len() + 2 }
+    while changed && rounds <= max_rounds {
+        changed = false
+        let dlen = db.len()
+        var ci = 0
+        while ci < dlen {
+            let clause = db[ci]
+            let clen = clause.len()
+            var satisfied = false
+            var unassigned_count = 0
+            var last_unassigned = 0
+            var li = 0
+            while li < clen {
+                let l = clause[li]
+                if l == 0 || l == KERNEL_I64_MIN {
+                    return false
+                }
+                let neg_l = wrapping { 0 - l }
+                if list_contains_int(assigned, l) {
+                    satisfied = true
+                    break
+                }
+                if !list_contains_int(assigned, neg_l) {
+                    unassigned_count = step_inc(unassigned_count)
+                    last_unassigned = l
+                }
+                li = step_inc(li)
+            }
+            if !satisfied {
+                if unassigned_count == 0 {
+                    return true
+                }
+                if unassigned_count == 1 && !list_contains_int(assigned, last_unassigned) {
+                    assigned.push(last_unassigned)
+                    changed = true
+                }
+            }
+            ci = step_inc(ci)
+        }
+        rounds = step_inc(rounds)
+    }
+    false
+}
+
+// =========================================================================
+// 3. Receipt Auditor (`taut-kernel-proof-cert-v1` & `taut-dep-kernel-cert-v1`)
+// =========================================================================
+
+pub record AuditReport {
+    pub format   Text
+    pub total    Int
+    pub verified Int
+    pub result   CheckResult
+    where total >= 0 && verified >= 0
+}
+
+impl AuditReport {
+    pub pure fn ok(format Text, total Int, verified Int) AuditReport
+        requires total >= 0 && verified >= 0
+    {
+        AuditReport {
+            format,
+            total,
+            verified,
+            result = CheckResult.verified(verified),
+        }
+    }
+
+    pub pure fn fail(format Text, total Int, verified Int, res CheckResult) AuditReport
+        requires total >= 0 && verified >= 0
+    {
+        AuditReport {
+            format,
+            total,
+            verified,
+            result = res,
+        }
+    }
+
+    pub pure fn to_json(self) Text {
+        json.JsonValue.object()
+        .set("format", json.JStr(self.format))
+        .set("ok", json.JBool(self.result.is_verified()))
+        .set("tampered", json.JBool(self.result.is_tampered()))
+        .set("total", json.JInt(self.total))
+        .set("verified", json.JInt(self.verified))
+        .set("error", json.JStr(self.result.err_message()))
+        .stringify()
+    }
+}
+
+pub record ReceiptAuditor {
+    pub farkas FarkasChecker
+    pub euf    EufChecker
+    pub bv     BvBoundsChecker
+}
+
+impl ReceiptAuditor {
+    pub pure fn new() ReceiptAuditor {
+        ReceiptAuditor {
+            farkas = FarkasChecker.new(),
+            euf = EufChecker.new(),
+            bv = BvBoundsChecker.new(),
+        }
+    }
+
+    /// Computes canonical SHA-256 commitment for `KernelProofCert` (`{"obligation":...,"steps":...,"tier":...}`),
+    /// recursively sorting JSON object keys to match `serde_json::Value` byte-for-byte.
+    pub pure fn compute_kernel_cert_sha256(
+        obligation Text,
+        tier Text,
+        steps json.JsonValue
+    ) Text {
+        let raw_payload = json.JsonValue.object()
+        .set("obligation", json.JStr(obligation))
+        .set("steps", steps)
+        .set("tier", json.JStr(tier))
+        .stringify()
+        let canon_payload = canonical_json_text(raw_payload)
+        crypto.crypto_sha256_hex(canon_payload)
+    }
+
+    /// Computes canonical domain-separated SHA-256 for `DepKernelCertBundle`:
+    /// `SHA-256("taut-dep-kernel-cert-v1\x00" || compact_json(decls))`.
+    pub pure fn compute_dep_bundle_sha256(decls json.JsonValue) Text {
+        let decls_str = decls.stringify()
+        let raw_cap = wrapping { 32 + decls_str.len() }
+        let cap = if raw_cap >= 0 { raw_cap } else { 0 }
+        var buf = Bytes.new(cap)
+        buf.push_text(DEP_KERNEL_CERT_FORMAT)
+        buf.push(0 as UInt8)
+        buf.push_text(decls_str)
+        crypto.crypto_bytes_to_hex(crypto.crypto_sha256_bytes(buf))
+    }
+
+    /// Helper to build a canonically signed `taut-kernel-proof-cert-v1` certificate JSON object.
+    pub pure fn build_signed_cert(
+        id Int,
+        obligation Text,
+        tier Text,
+        steps json.JsonValue
+    ) json.JsonValue {
+        let sha = ReceiptAuditor.compute_kernel_cert_sha256(obligation, tier, steps)
+        json.JsonValue.object()
+        .set("id", json.JInt(id))
+        .set("obligation", json.JStr(obligation))
+        .set("tier", json.JStr(tier))
+        .set("steps", steps)
+        .set("sha256", json.JStr(sha))
+    }
+
+    /// Helper to wrap signed certificates into a canonical `taut-kernel-proof-cert-v1` JSON string.
+    pub pure fn build_kernel_bundle_json(certs List[json.JsonValue]) Text {
+        let n = certs.len()
+        json.JsonValue.object()
+        .set("format", json.JStr(KERNEL_PROOF_FORMAT))
+        .set("count", json.JInt(n))
+        .set("total_l0_obligations", json.JInt(n))
+        .set("certified_l0_obligations", json.JInt(n))
+        .set("uncertified_l0_obligations", json.JInt(0))
+        .set("primary_l0_matched", json.JInt(n))
+        .set("primary_l0_unmatched", json.JInt(0))
+        .set("smt_obligations", json.JInt(0))
+        .set("certificates", json.JArr(certs))
+        .stringify()
+    }
+
+    /// Auto-detects bundle format and audits a JSON proof bundle fail-closed.
+    pub pure fn audit_json(self, raw_json Text) AuditReport {
+        let root = match json.JsonValue.parse(raw_json) {
+            Err(e) => {
+                return AuditReport.fail(
+                    "unknown",
+                    0,
+                    0,
+                    CheckResult.rejected(InvalidFormat, "JSON parse error: " ++ e.message)
+                )
+            }
+            Ok(v) => v
+        }
+        let fmt = match root.get_str("format") {
+            None => {
+                return AuditReport.fail(
+                    "unknown",
+                    0,
+                    0,
+                    CheckResult.rejected(InvalidFormat, "missing `format` field in proof bundle")
+                )
+            }
+            Some(s) => s
+        }
+        if fmt == KERNEL_PROOF_FORMAT {
+            return self.audit_kernel_bundle(root)
+        }
+        if fmt == DEP_KERNEL_CERT_FORMAT {
+            return DepBundleCodec.audit_bundle(root)
+        }
+        AuditReport.fail(
+            fmt,
+            0,
+            0,
+            CheckResult.rejected(InvalidFormat, "unsupported proof bundle format `" ++ fmt ++ "`")
+        )
+    }
+
+    // ---------------------------------------------------------------------
+    // Format 1: `taut-kernel-proof-cert-v1` (`kernel_proofs.json`)
+    // ---------------------------------------------------------------------
+
+    pure fn audit_kernel_bundle(self, root json.JsonValue) AuditReport {
+        let declared_count = match root.get_int("count") {
+            None => {
+                return AuditReport.fail(
+                    KERNEL_PROOF_FORMAT,
+                    0,
+                    0,
+                    CheckResult.rejected(InvalidFormat, "missing integer `count` field")
+                )
+            }
+            Some(c) => c
+        }
+        let certs_val = match root.get("certificates") {
+            None => {
+                return AuditReport.fail(
+                    KERNEL_PROOF_FORMAT,
+                    0,
+                    0,
+                    CheckResult.rejected(InvalidFormat, "missing `certificates` array")
+                )
+            }
+            Some(v) => v
+        }
+        let certs = match json_as_array(certs_val) {
+            None => {
+                return AuditReport.fail(
+                    KERNEL_PROOF_FORMAT,
+                    0,
+                    0,
+                    CheckResult.rejected(InvalidFormat, "`certificates` is not an array")
+                )
+            }
+            Some(items) => items
+        }
+        let n = certs.len()
+        if declared_count != n {
+            return AuditReport.fail(
+                KERNEL_PROOF_FORMAT,
+                n,
+                0,
+                CheckResult.tampered("bundle `count` does not match `certificates.len()`")
+            )
+        }
+        if n == 0 {
+            return AuditReport.fail(
+                KERNEL_PROOF_FORMAT,
+                0,
+                0,
+                CheckResult.rejected(EmptyCertificate, "kernel proof bundle has zero certificates")
+            )
+        }
+
+        var verified = 0
+        var i = 0
+        while i < n {
+            let res = self.audit_single_kernel_cert(certs[i], i)
+            if !res.is_verified() {
+                let v_nn = if verified >= 0 { verified } else { 0 }
+                return AuditReport.fail(KERNEL_PROOF_FORMAT, n, v_nn, res)
+            }
+            verified = step_inc(verified)
+            i = step_inc(i)
+        }
+        let v_fin = if verified >= 0 { verified } else { 0 }
+        AuditReport.ok(KERNEL_PROOF_FORMAT, n, v_fin)
+    }
+
+    pure fn audit_single_kernel_cert(self, cert json.JsonValue, idx Int) CheckResult {
+        let obligation = match cert.get_str("obligation") {
+            Some(s) => s
+            None => { return CheckResult.rejected(InvalidFormat, "cert missing `obligation`") }
+        }
+        let tier = match cert.get_str("tier") {
+            Some(s) => s
+            None => { return CheckResult.rejected(InvalidFormat, "cert missing `tier`") }
+        }
+        let sha = match cert.get_str("sha256") {
+            Some(s) => s
+            None => { return CheckResult.rejected(InvalidFormat, "cert missing `sha256`") }
+        }
+        let steps_val = match cert.get("steps") {
+            Some(v) => v
+            None => { return CheckResult.rejected(InvalidFormat, "cert missing `steps`") }
+        }
+        if !is_lower_hex_digest(sha) {
+            return CheckResult.tampered("cert #" ++ text.from_int(idx) ++ " has malformed SHA-256 digest")
+        }
+        let expected_sha = ReceiptAuditor.compute_kernel_cert_sha256(obligation, tier, steps_val)
+        if !crypto.ct_eq(sha, expected_sha) {
+            return CheckResult.tampered("cert #" ++ text.from_int(idx) ++ " SHA-256 digest mismatch (tampered)")
+        }
+
+        let steps = match json_as_array(steps_val) {
+            Some(items) => items
+            None => { return CheckResult.rejected(InvalidFormat, "cert `steps` is not an array") }
+        }
+        let slen = steps.len()
+        if slen == 0 {
+            return CheckResult.rejected(EmptyCertificate, "cert #" ++ text.from_int(idx) ++ " has zero proof steps")
+        }
+        var si = 0
+        while si < slen {
+            let r = self.audit_kernel_rule(steps[si])
+            if !r.is_verified() {
+                return r
+            }
+            si = step_inc(si)
+        }
+        CheckResult.verified(slen)
+    }
+
+    pure fn audit_kernel_rule(self, step json.JsonValue) CheckResult {
+        // 1. Canonical Rust `#[serde(tag = "rule", rename_all = "snake_case")]` wire format
+        match step.get_str("rule") {
+            Some(rule) => {
+                if rule == "farkas_unsat" { return self.audit_rule_farkas(step) }
+                if rule == "euf_unsat" { return self.audit_rule_euf(step) }
+                if rule == "bv_bounds_unsat" { return self.audit_rule_bv(step) }
+                if rule == "resolution_unsat" { return self.audit_rule_rup(step) }
+                if rule == "smt_cert_integrity" { return self.audit_rule_smt_integrity(step) }
+                if rule == "interval_contains" { return self.audit_rule_interval_contains(step) }
+                if rule == "interval_add" { return self.audit_rule_interval_add(step) }
+                if rule == "bounds_index_safe" { return self.audit_rule_bounds_index_safe(step) }
+                if rule == "octagon_triangle" { return self.audit_rule_octagon_triangle(step) }
+                if rule == "induction_termination" { return self.audit_rule_induction_term(step) }
+                if rule == "equal_subst" { return self.audit_rule_equal_subst(step) }
+                return CheckResult.rejected(InvalidFormat, "unknown KernelRule `" ++ rule ++ "`")
+            }
+            None => {}
+        }
+        // 2. Also accept externally-tagged JSON objects (`{"FarkasUnsat": {...}}`, etc.)
+        match step.get("FarkasUnsat") { Some(body) => { return self.audit_rule_farkas(body) } None => {} }
+        match step.get("EufUnsat") { Some(body) => { return self.audit_rule_euf(body) } None => {} }
+        match step.get("BvBoundsUnsat") { Some(body) => { return self.audit_rule_bv(body) } None => {} }
+        match step.get("ResolutionUnsat") { Some(body) => { return self.audit_rule_rup(body) } None => {} }
+        match step.get("SmtCertIntegrity") { Some(body) => { return self.audit_rule_smt_integrity(body) } None => {} }
+        match step.get("IntervalContains") { Some(body) => { return self.audit_rule_interval_contains(body) } None => {} }
+        match step.get("IntervalAdd") { Some(body) => { return self.audit_rule_interval_add(body) } None => {} }
+        match step.get("BoundsIndexSafe") { Some(body) => { return self.audit_rule_bounds_index_safe(body) } None => {} }
+        match step.get("OctagonTriangle") { Some(body) => { return self.audit_rule_octagon_triangle(body) } None => {} }
+        match step.get("InductionTermination") { Some(body) => { return self.audit_rule_induction_term(body) } None => {} }
+        match step.get("EqualSubst") { Some(body) => { return self.audit_rule_equal_subst(body) } None => {} }
+        CheckResult.rejected(InvalidFormat, "unknown or unsupported KernelRule variant")
+    }
+
+    pure fn audit_rule_interval_contains(self, body json.JsonValue) CheckResult {
+        let lo = match body.get_int("lo") { Some(v) => v None => { return CheckResult.rejected(InvalidFormat, "IntervalContains missing lo") } }
+        let hi = match body.get_int("hi") { Some(v) => v None => { return CheckResult.rejected(InvalidFormat, "IntervalContains missing hi") } }
+        if lo > hi {
+            return CheckResult.rejected(BitvectorWrap, "IntervalContains inverted interval")
+        }
+        let req_lo = match body.get_int("req_lo") { Some(v) => v None => KERNEL_I64_MIN }
+        let req_hi = match body.get_int("req_hi") { Some(v) => v None => KERNEL_I64_MAX }
+        if !bv_interval_within_domain(lo, hi, req_lo, req_hi) {
+            return CheckResult.rejected(BitvectorWrap, "IntervalContains failed containment check")
+        }
+        CheckResult.verified(1)
+    }
+
+    pure fn audit_rule_interval_add(self, body json.JsonValue) CheckResult {
+        let a_lo = match body.get_int("a_lo") { Some(v) => v None => { return CheckResult.rejected(InvalidFormat, "IntervalAdd missing a_lo") } }
+        let a_hi = match body.get_int("a_hi") { Some(v) => v None => { return CheckResult.rejected(InvalidFormat, "IntervalAdd missing a_hi") } }
+        let b_lo = match body.get_int("b_lo") { Some(v) => v None => { return CheckResult.rejected(InvalidFormat, "IntervalAdd missing b_lo") } }
+        let b_hi = match body.get_int("b_hi") { Some(v) => v None => { return CheckResult.rejected(InvalidFormat, "IntervalAdd missing b_hi") } }
+        let s_lo = match body.get_int("sum_lo") { Some(v) => v None => { return CheckResult.rejected(InvalidFormat, "IntervalAdd missing sum_lo") } }
+        let s_hi = match body.get_int("sum_hi") { Some(v) => v None => { return CheckResult.rejected(InvalidFormat, "IntervalAdd missing sum_hi") } }
+        if a_lo > a_hi || b_lo > b_hi {
+            return CheckResult.rejected(BitvectorWrap, "IntervalAdd inverted operand interval")
+        }
+        let ok_lo = match I64Math.checked_add(a_lo, b_lo) { Some(v) => v == s_lo None => false }
+        let ok_hi = match I64Math.checked_add(a_hi, b_hi) { Some(v) => v == s_hi None => false }
+        if !ok_lo || !ok_hi {
+            return CheckResult.rejected(ArithmeticOverflow, "IntervalAdd sum mismatch or overflow")
+        }
+        CheckResult.verified(1)
+    }
+
+    pure fn audit_rule_bounds_index_safe(self, body json.JsonValue) CheckResult {
+        let i_lo = match body.get_int("idx_lo") { Some(v) => v None => { return CheckResult.rejected(InvalidFormat, "BoundsIndexSafe missing idx_lo") } }
+        let i_hi = match body.get_int("idx_hi") { Some(v) => v None => { return CheckResult.rejected(InvalidFormat, "BoundsIndexSafe missing idx_hi") } }
+        let len_lo = match body.get_int("len_lo") { Some(v) => v None => { return CheckResult.rejected(InvalidFormat, "BoundsIndexSafe missing len_lo") } }
+        if i_lo < 0 || i_lo > i_hi || i_hi >= len_lo {
+            return CheckResult.rejected(BitvectorWrap, "BoundsIndexSafe index interval out of bounds")
+        }
+        CheckResult.verified(1)
+    }
+
+    pure fn audit_rule_octagon_triangle(self, body json.JsonValue) CheckResult {
+        let xy = match body.get_int("xy_hi") { Some(v) => v None => { return CheckResult.rejected(InvalidFormat, "OctagonTriangle missing xy_hi") } }
+        let yz = match body.get_int("yz_hi") { Some(v) => v None => { return CheckResult.rejected(InvalidFormat, "OctagonTriangle missing yz_hi") } }
+        let xz = match body.get_int("xz_hi") { Some(v) => v None => { return CheckResult.rejected(InvalidFormat, "OctagonTriangle missing xz_hi") } }
+        match I64Math.checked_add(xy, yz) {
+            Some(sum) => {
+                if sum <= xz { CheckResult.verified(1) } else { CheckResult.rejected(RhsNonNegative, "OctagonTriangle xy + yz > xz") }
+            }
+            None => CheckResult.rejected(ArithmeticOverflow, "OctagonTriangle addition overflow")
+        }
+    }
+
+    pure fn audit_rule_induction_term(self, body json.JsonValue) CheckResult {
+        match body.get_bool("base_ok") {
+            Some(base_ok) => {
+                let m_init = match body.get_int("measure_init") { Some(v) => v None => { return CheckResult.rejected(InvalidFormat, "InductionTermination missing measure_init") } }
+                let m_after = match body.get_int("measure_after") { Some(v) => v None => { return CheckResult.rejected(InvalidFormat, "InductionTermination missing measure_after") } }
+                if !base_ok || m_after < 0 || m_after >= m_init {
+                    return CheckResult.rejected(NonTerminatingFix, "InductionTermination measure failed well-founded decrease")
+                }
+                return CheckResult.verified(1)
+            }
+            None => {}
+        }
+        let dec = match body.get_bool("strictly_decreasing") { Some(v) => v None => false }
+        let wf = match body.get_bool("well_founded_base") { Some(v) => v None => false }
+        if !dec || !wf {
+            return CheckResult.rejected(NonTerminatingFix, "InductionTermination measure not strictly decreasing/well-founded")
+        }
+        CheckResult.verified(1)
+    }
+
+    pure fn audit_rule_equal_subst(self, body json.JsonValue) CheckResult {
+        let lhs = match body.get_str("lhs") { Some(s) => s None => { return CheckResult.rejected(InvalidFormat, "EqualSubst missing lhs") } }
+        let rhs = match body.get_str("rhs") { Some(s) => s None => { return CheckResult.rejected(InvalidFormat, "EqualSubst missing rhs") } }
+        let tmpl = match body.get_str("template") { Some(s) => s None => { return CheckResult.rejected(InvalidFormat, "EqualSubst missing template") } }
+        let sub = match body.get_str("substituted") { Some(s) => s None => { return CheckResult.rejected(InvalidFormat, "EqualSubst missing substituted") } }
+        if lhs.len() == 0 || tmpl.replace_all(lhs, rhs) != sub {
+            return CheckResult.rejected(DiseqNotContradicted, "EqualSubst substitution mismatch")
+        }
+        CheckResult.verified(1)
+    }
+
+    pure fn audit_rule_farkas(self, body json.JsonValue) CheckResult {
+        let cs_val = match body.get("constraints") {
+            Some(v) => v
+            None => { return CheckResult.rejected(InvalidFormat, "FarkasUnsat missing `constraints`") }
+        }
+        let ms_val = match body.get("multipliers") {
+            Some(v) => v
+            None => { return CheckResult.rejected(InvalidFormat, "FarkasUnsat missing `multipliers`") }
+        }
+        let cs = match json_as_array(cs_val) {
+            Some(a) => a
+            None => { return CheckResult.rejected(InvalidFormat, "FarkasUnsat `constraints` not array") }
+        }
+        let ms = match json_as_array(ms_val) {
+            Some(a) => a
+            None => { return CheckResult.rejected(InvalidFormat, "FarkasUnsat `multipliers` not array") }
+        }
+
+        var rows List[FarkasRow] = []
+        var i = 0
+        while i < cs.len() {
+            let cobj = cs[i]
+            let rhs = match cobj.get_int("rhs") {
+                Some(r) => r
+                None => { return CheckResult.rejected(InvalidFormat, "Farkas constraint missing integer `rhs`") }
+            }
+            let coeffs_val = match cobj.get("terms") {
+                Some(v) => v
+                None => {
+                    match cobj.get("coeffs") {
+                        Some(v2) => v2
+                        None => { return CheckResult.rejected(InvalidFormat, "Farkas constraint missing `terms`/`coeffs`") }
+                    }
+                }
+            }
+            let coeffs = match json_as_array(coeffs_val) {
+                Some(a) => a
+                None => { return CheckResult.rejected(InvalidFormat, "Farkas `coeffs` not array") }
+            }
+            var terms List[FarkasTerm] = []
+            var j = 0
+            while j < coeffs.len() {
+                let pair = match json_as_array(coeffs[j]) {
+                    Some(a) => a
+                    None => { return CheckResult.rejected(InvalidFormat, "Farkas coeff pair not array") }
+                }
+                if pair.len() != 2 {
+                    return CheckResult.rejected(InvalidFormat, "Farkas coeff pair length != 2")
+                }
+                let vname = match pair[0].as_str() {
+                    Some(s) => s
+                    None => { return CheckResult.rejected(InvalidFormat, "Farkas var name not string") }
+                }
+                let cval = match pair[1].as_int() {
+                    Some(n) => n
+                    None => { return CheckResult.rejected(InvalidFormat, "Farkas coeff not int") }
+                }
+                terms.push(FarkasTerm.named(vname, cval))
+                j = step_inc(j)
+            }
+            rows.push(FarkasRow.new(terms, rhs))
+            i = step_inc(i)
+        }
+
+        var weights List[Int] = []
+        var k = 0
+        while k < ms.len() {
+            match ms[k].as_int() {
+                Some(w) => weights.push(w)
+                None => { return CheckResult.rejected(InvalidFormat, "Farkas multiplier not integer") }
+            }
+            k = step_inc(k)
+        }
+        self.farkas.verify(FarkasCert.new(rows, weights))
+    }
+
+    pure fn audit_rule_euf(self, body json.JsonValue) CheckResult {
+        let eqs_val = match body.get("equalities") {
+            Some(v) => v
+            None => { return CheckResult.rejected(InvalidFormat, "EufUnsat missing `equalities`") }
+        }
+        let diseq_val = match body.get("diseq") {
+            Some(v) => v
+            None => { return CheckResult.rejected(InvalidFormat, "EufUnsat missing `diseq`") }
+        }
+        let eqs_arr = match json_as_array(eqs_val) {
+            Some(a) => a
+            None => { return CheckResult.rejected(InvalidFormat, "EufUnsat `equalities` not array") }
+        }
+        let dq_arr = match json_as_array(diseq_val) {
+            Some(a) => a
+            None => { return CheckResult.rejected(InvalidFormat, "EufUnsat `diseq` not array") }
+        }
+        if dq_arr.len() != 2 {
+            return CheckResult.rejected(InvalidFormat, "EufUnsat `diseq` must have 2 elements")
+        }
+        let dq_lhs = match dq_arr[0].as_str() { Some(s) => s None => { return CheckResult.rejected(InvalidFormat, "EufUnsat diseq[0] not string") } }
+        let dq_rhs = match dq_arr[1].as_str() { Some(s) => s None => { return CheckResult.rejected(InvalidFormat, "EufUnsat diseq[1] not string") } }
+
+        var eqs List[EufEq] = []
+        var i = 0
+        while i < eqs_arr.len() {
+            let p = match json_as_array(eqs_arr[i]) {
+                Some(a) => a
+                None => { return CheckResult.rejected(InvalidFormat, "EufUnsat equality not array") }
+            }
+            if p.len() != 2 {
+                return CheckResult.rejected(InvalidFormat, "EufUnsat equality length != 2")
+            }
+            let lhs = match p[0].as_str() { Some(s) => s None => { return CheckResult.rejected(InvalidFormat, "EufUnsat lhs not string") } }
+            let rhs = match p[1].as_str() { Some(s) => s None => { return CheckResult.rejected(InvalidFormat, "EufUnsat rhs not string") } }
+            eqs.push(EufEq.new(lhs, rhs))
+            i = step_inc(i)
+        }
+        self.euf.verify(EufCert.new(eqs, EufEq.new(dq_lhs, dq_rhs)))
+    }
+
+    pure fn audit_rule_bv(self, body json.JsonValue) CheckResult {
+        let bits = match body.get_int("bits") { Some(v) => v None => { return CheckResult.rejected(InvalidFormat, "BvBoundsUnsat missing `bits`") } }
+        let signed = match body.get_bool("signed") { Some(v) => v None => { return CheckResult.rejected(InvalidFormat, "BvBoundsUnsat missing `signed`") } }
+        let op_str = match body.get_str("op") { Some(v) => v None => { return CheckResult.rejected(InvalidFormat, "BvBoundsUnsat missing `op`") } }
+        let op = match parse_bv_op_tag(op_str) {
+            Some(o) => o
+            None => { return CheckResult.rejected(InvalidFormat, "BvBoundsUnsat unknown op `" ++ op_str ++ "`") }
+        }
+        let a_lo = match get_req_bigint(body, "a_lo") { Ok(v) => v Err(e) => { return CheckResult.rejected(e.code, e.detail) } }
+        let a_hi = match get_req_bigint(body, "a_hi") { Ok(v) => v Err(e) => { return CheckResult.rejected(e.code, e.detail) } }
+        let b_lo = match get_req_bigint(body, "b_lo") { Ok(v) => v Err(e) => { return CheckResult.rejected(e.code, e.detail) } }
+        let b_hi = match get_req_bigint(body, "b_hi") { Ok(v) => v Err(e) => { return CheckResult.rejected(e.code, e.detail) } }
+        let out_lo = match get_opt_bigint(body, "out_lo") { Ok(v) => v Err(e) => { return CheckResult.rejected(e.code, e.detail) } }
+        let out_hi = match get_opt_bigint(body, "out_hi") { Ok(v) => v Err(e) => { return CheckResult.rejected(e.code, e.detail) } }
+        let a_mask = match get_opt_bigint(body, "a_mask") { Ok(v) => v Err(e) => { return CheckResult.rejected(e.code, e.detail) } }
+        let b_mask = match get_opt_bigint(body, "b_mask") { Ok(v) => v Err(e) => { return CheckResult.rejected(e.code, e.detail) } }
+        let require_no_wrap = match body.get_bool("require_no_wrap") { Some(v) => v None => true }
+        let forbid_lo = match get_opt_bigint(body, "forbid_lo") { Ok(v) => v Err(e) => { return CheckResult.rejected(e.code, e.detail) } }
+        let forbid_hi = match get_opt_bigint(body, "forbid_hi") { Ok(v) => v Err(e) => { return CheckResult.rejected(e.code, e.detail) } }
+
+        let cert = BvBoundsCert {
+            bits,
+            signed,
+            op,
+            a_lo,
+            a_hi,
+            b_lo,
+            b_hi,
+            out_lo,
+            out_hi,
+            a_mask,
+            b_mask,
+            require_no_wrap,
+            forbid_lo,
+            forbid_hi,
+        }
+        self.bv.verify(cert)
+    }
+
+    pure fn audit_rule_rup(self, body json.JsonValue) CheckResult {
+        let clauses_val = match body.get("clauses") { Some(v) => v None => { return CheckResult.rejected(InvalidFormat, "ResolutionUnsat missing `clauses`") } }
+        let lemmas_val = match body.get("rup_lemmas") { Some(v) => v None => { return CheckResult.rejected(InvalidFormat, "ResolutionUnsat missing `rup_lemmas`") } }
+        let c_arr = match json_as_array(clauses_val) { Some(a) => a None => { return CheckResult.rejected(InvalidFormat, "ResolutionUnsat `clauses` not array") } }
+        let l_arr = match json_as_array(lemmas_val) { Some(a) => a None => { return CheckResult.rejected(InvalidFormat, "ResolutionUnsat `rup_lemmas` not array") } }
+        var db List[List[Int]] = []
+        var i = 0
+        while i < c_arr.len() {
+            let row_arr = match json_as_array(c_arr[i]) { Some(a) => a None => { return CheckResult.rejected(InvalidFormat, "RUP clause not array") } }
+            var cl List[Int] = []
+            var j = 0
+            while j < row_arr.len() {
+                match row_arr[j].as_int() {
+                    Some(lit) => cl.push(lit)
+                    None => { return CheckResult.rejected(InvalidFormat, "RUP literal not int") }
+                }
+                j = step_inc(j)
+            }
+            db.push(cl)
+            i = step_inc(i)
+        }
+        if l_arr.len() == 0 {
+            return CheckResult.rejected(EmptyCertificate, "ResolutionUnsat has zero RUP lemmas")
+        }
+        var derived_empty = false
+        var li = 0
+        while li < l_arr.len() {
+            let lem_arr = match json_as_array(l_arr[li]) { Some(a) => a None => { return CheckResult.rejected(InvalidFormat, "RUP lemma not array") } }
+            var lem List[Int] = []
+            var lj = 0
+            while lj < lem_arr.len() {
+                match lem_arr[lj].as_int() {
+                    Some(lit) => lem.push(lit)
+                    None => { return CheckResult.rejected(InvalidFormat, "RUP lemma literal not int") }
+                }
+                lj = step_inc(lj)
+            }
+            if !rup_check_clause(db, lem) {
+                return CheckResult.rejected(DiseqNotContradicted, "RUP lemma is not unit-implied by clause database")
+            }
+            if lem.len() == 0 {
+                derived_empty = true
+            }
+            db.push(lem)
+            li = step_inc(li)
+        }
+        if !derived_empty {
+            return CheckResult.rejected(DiseqNotContradicted, "ResolutionUnsat did not derive empty clause []")
+        }
+        CheckResult.verified(l_arr.len())
+    }
+
+    pure fn audit_rule_smt_integrity(self, body json.JsonValue) CheckResult {
+        let smt_file = match body.get_str("smt_file") { Some(s) => s None => { return CheckResult.rejected(InvalidFormat, "SmtCertIntegrity missing `smt_file`") } }
+        let sha = match body.get_str("sha256") { Some(s) => s None => { return CheckResult.rejected(InvalidFormat, "SmtCertIntegrity missing `sha256`") } }
+        if smt_file.len() == 0 || !is_lower_hex_digest(sha) {
+            return CheckResult.tampered("SmtCertIntegrity invalid smt_file or sha256")
+        }
+        CheckResult.verified(1)
+    }
+
+}

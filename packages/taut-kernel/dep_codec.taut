@@ -1,0 +1,345 @@
+// packages/taut-kernel/dep_codec.taut
+// Zero-Z3 JSON Deserializer & Replay Driver for `taut-dep-kernel-cert-v1`
+// (`dep_kernel_proofs.json` exported by `taut-prove::dep_kernel`).
+
+import std.crypto
+import std.encoding.json
+import std.text
+
+pub record DepBundleCodec {
+    pub strict Bool
+}
+
+impl DepBundleCodec {
+    pub pure fn new() DepBundleCodec {
+        DepBundleCodec { strict = true }
+    }
+
+    /// Independently verifies domain-separated SHA-256 and replays every declaration
+    /// in a `taut-dep-kernel-cert-v1` JSON object with zero Z3.
+    pub pure fn audit_bundle(root json.JsonValue) AuditReport {
+        let decls_val = match root.get("decls") {
+            Some(v) => v
+            None => {
+                return AuditReport.fail(
+                    DEP_KERNEL_CERT_FORMAT,
+                    0,
+                    0,
+                    CheckResult.rejected(InvalidFormat, "dep-kernel bundle missing `decls`")
+                )
+            }
+        }
+        let bundle_sha = match root.get_str("bundle_sha256") {
+            Some(s) => s
+            None => {
+                return AuditReport.fail(
+                    DEP_KERNEL_CERT_FORMAT,
+                    0,
+                    0,
+                    CheckResult.rejected(InvalidFormat, "dep-kernel bundle missing `bundle_sha256`")
+                )
+            }
+        }
+        if !is_lower_hex_digest(bundle_sha) {
+            return AuditReport.fail(
+                DEP_KERNEL_CERT_FORMAT,
+                0,
+                0,
+                CheckResult.tampered("dep-kernel `bundle_sha256` malformed")
+            )
+        }
+        let expected = ReceiptAuditor.compute_dep_bundle_sha256(decls_val)
+        if !crypto.ct_eq(bundle_sha, expected) {
+            return AuditReport.fail(
+                DEP_KERNEL_CERT_FORMAT,
+                0,
+                0,
+                CheckResult.tampered("dep-kernel `bundle_sha256` mismatch (tampered)")
+            )
+        }
+        let decls = match json_as_array(decls_val) {
+            Some(a) => a
+            None => {
+                return AuditReport.fail(
+                    DEP_KERNEL_CERT_FORMAT,
+                    0,
+                    0,
+                    CheckResult.rejected(InvalidFormat, "dep-kernel `decls` is not an array")
+                )
+            }
+        }
+        let n = decls.len()
+        if n == 0 {
+            return AuditReport.fail(
+                DEP_KERNEL_CERT_FORMAT,
+                0,
+                0,
+                CheckResult.rejected(EmptyCertificate, "dep-kernel bundle has zero declarations")
+            )
+        }
+
+        var kernel = DepKernel.new()
+        var verified = 0
+        var i = 0
+        while i < n {
+            match DepBundleCodec.replay_decl(kernel, decls[i]) {
+                Err(e) => {
+                    let v_nn = if verified >= 0 { verified } else { 0 }
+                    return AuditReport.fail(
+                        DEP_KERNEL_CERT_FORMAT,
+                        n,
+                        v_nn,
+                        CheckResult.rejected(e.code, e.detail)
+                    )
+                }
+                Ok(_) => {
+                    verified = step_inc(verified)
+                }
+            }
+            i = step_inc(i)
+        }
+        let v_fin = if verified >= 0 { verified } else { 0 }
+        AuditReport.ok(DEP_KERNEL_CERT_FORMAT, n, v_fin)
+    }
+
+    pub pure fn parse_level(inout kernel DepKernel, v json.JsonValue, depth Int) Result[LevelId, KernelErr] {
+        if depth > 64 {
+            return Err(KernelErr.new(InvalidFormat, "Level JSON nesting too deep"))
+        }
+        match v.as_str() {
+            Some(s) => {
+                if s == "Zero" {
+                    return Ok(kernel.levels.zero())
+                }
+                return Err(KernelErr.new(InvalidFormat, "unknown Level string `" ++ s ++ "`"))
+            }
+            None => {}
+        }
+        match v.get("Succ") {
+            Some(inner) => {
+                let lv = match DepBundleCodec.parse_level(kernel, inner, step_inc(depth)) {
+                    Err(e) => { return Err(e) }
+                    Ok(id) => id
+                }
+                return Ok(kernel.levels.succ(lv))
+            }
+            None => {}
+        }
+        match v.get("Param") {
+            Some(pv) => {
+                match pv.as_str() {
+                    Some(name) => { return Ok(kernel.levels.param(name)) }
+                    None => { return Err(KernelErr.new(InvalidFormat, "Level.Param not string")) }
+                }
+            }
+            None => {}
+        }
+        match v.get("Max") {
+            Some(mv) => {
+                let arr = match json_as_array(mv) { Some(a) => a None => { return Err(KernelErr.new(InvalidFormat, "Level.Max not array")) } }
+                if arr.len() != 2 {
+                    return Err(KernelErr.new(InvalidFormat, "Level.Max length != 2"))
+                }
+                let a = match DepBundleCodec.parse_level(kernel, arr[0], step_inc(depth)) { Err(e) => { return Err(e) } Ok(id) => id }
+                let b = match DepBundleCodec.parse_level(kernel, arr[1], step_inc(depth)) { Err(e) => { return Err(e) } Ok(id) => id }
+                return Ok(kernel.levels.mk_max(a, b))
+            }
+            None => {}
+        }
+        match v.get("IMax") {
+            Some(iv) => {
+                let arr = match json_as_array(iv) { Some(a) => a None => { return Err(KernelErr.new(InvalidFormat, "Level.IMax not array")) } }
+                if arr.len() != 2 {
+                    return Err(KernelErr.new(InvalidFormat, "Level.IMax length != 2"))
+                }
+                let a = match DepBundleCodec.parse_level(kernel, arr[0], step_inc(depth)) { Err(e) => { return Err(e) } Ok(id) => id }
+                let b = match DepBundleCodec.parse_level(kernel, arr[1], step_inc(depth)) { Err(e) => { return Err(e) } Ok(id) => id }
+                return Ok(kernel.levels.mk_imax(a, b))
+            }
+            None => {}
+        }
+        Err(KernelErr.new(InvalidFormat, "unrecognized Level JSON"))
+    }
+
+    pub pure fn parse_term(inout kernel DepKernel, v json.JsonValue, depth Int) Result[TermId, KernelErr] {
+        if depth > 128 {
+            return Err(KernelErr.new(InvalidFormat, "Term JSON nesting too deep"))
+        }
+        match v.get("Sort") {
+            Some(lv_j) => {
+                let lv = match DepBundleCodec.parse_level(kernel, lv_j, 0) { Err(e) => { return Err(e) } Ok(id) => id }
+                return Ok(kernel.terms.mk_sort(lv))
+            }
+            None => {}
+        }
+        match v.get("BVar") {
+            Some(bv) => {
+                match bv.as_int() {
+                    Some(idx) => {
+                        if idx < 0 {
+                            return Err(KernelErr.new(InvalidFormat, "negative BVar index"))
+                        }
+                        return Ok(kernel.terms.mk_bvar(idx))
+                    }
+                    None => { return Err(KernelErr.new(InvalidFormat, "BVar not int")) }
+                }
+            }
+            None => {}
+        }
+        match v.get("FVar") {
+            Some(fv) => {
+                match fv.as_int() {
+                    Some(id) => {
+                        if id < 0 {
+                            return Err(KernelErr.new(InvalidFormat, "negative FVar id"))
+                        }
+                        return Ok(kernel.terms.mk_fvar(FVarId.from(id)))
+                    }
+                    None => { return Err(KernelErr.new(InvalidFormat, "FVar not int")) }
+                }
+            }
+            None => {}
+        }
+        match v.get("Const") {
+            Some(cv) => {
+                let arr = match json_as_array(cv) { Some(a) => a None => { return Err(KernelErr.new(InvalidFormat, "Const not array")) } }
+                if arr.len() != 2 { return Err(KernelErr.new(InvalidFormat, "Const length != 2")) }
+                let name = match arr[0].as_str() { Some(s) => s None => { return Err(KernelErr.new(InvalidFormat, "Const name not str")) } }
+                let larr = match json_as_array(arr[1]) { Some(a) => a None => { return Err(KernelErr.new(InvalidFormat, "Const levels not array")) } }
+                var lvs List[LevelId] = []
+                var i = 0
+                while i < larr.len() {
+                    let lv = match DepBundleCodec.parse_level(kernel, larr[i], 0) { Err(e) => { return Err(e) } Ok(id) => id }
+                    lvs.push(lv)
+                    i = step_inc(i)
+                }
+                return Ok(kernel.terms.mk_const(name, lvs))
+            }
+            None => {}
+        }
+        match v.get("App") {
+            Some(av) => {
+                let arr = match json_as_array(av) { Some(a) => a None => { return Err(KernelErr.new(InvalidFormat, "App not array")) } }
+                if arr.len() != 2 { return Err(KernelErr.new(InvalidFormat, "App length != 2")) }
+                let f = match DepBundleCodec.parse_term(kernel, arr[0], step_inc(depth)) { Err(e) => { return Err(e) } Ok(id) => id }
+                let a = match DepBundleCodec.parse_term(kernel, arr[1], step_inc(depth)) { Err(e) => { return Err(e) } Ok(id) => id }
+                return Ok(kernel.terms.mk_app(f, a))
+            }
+            None => {}
+        }
+        match v.get("Lam") {
+            Some(lv) => {
+                let arr = match json_as_array(lv) { Some(a) => a None => { return Err(KernelErr.new(InvalidFormat, "Lam not array")) } }
+                if arr.len() != 3 { return Err(KernelErr.new(InvalidFormat, "Lam length != 3")) }
+                let nm = match arr[0].as_str() { Some(s) => s None => { return Err(KernelErr.new(InvalidFormat, "Lam name not str")) } }
+                let ty = match DepBundleCodec.parse_term(kernel, arr[1], step_inc(depth)) { Err(e) => { return Err(e) } Ok(id) => id }
+                let bd = match DepBundleCodec.parse_term(kernel, arr[2], step_inc(depth)) { Err(e) => { return Err(e) } Ok(id) => id }
+                return Ok(kernel.terms.mk_lam(nm, ty, bd))
+            }
+            None => {}
+        }
+        match v.get("Pi") {
+            Some(pv) => {
+                let arr = match json_as_array(pv) { Some(a) => a None => { return Err(KernelErr.new(InvalidFormat, "Pi not array")) } }
+                if arr.len() != 3 { return Err(KernelErr.new(InvalidFormat, "Pi length != 3")) }
+                let nm = match arr[0].as_str() { Some(s) => s None => { return Err(KernelErr.new(InvalidFormat, "Pi name not str")) } }
+                let ty = match DepBundleCodec.parse_term(kernel, arr[1], step_inc(depth)) { Err(e) => { return Err(e) } Ok(id) => id }
+                let bd = match DepBundleCodec.parse_term(kernel, arr[2], step_inc(depth)) { Err(e) => { return Err(e) } Ok(id) => id }
+                return Ok(kernel.terms.mk_pi(nm, ty, bd))
+            }
+            None => {}
+        }
+        match v.get("Let") {
+            Some(lv) => {
+                let arr = match json_as_array(lv) { Some(a) => a None => { return Err(KernelErr.new(InvalidFormat, "Let not array")) } }
+                if arr.len() != 4 { return Err(KernelErr.new(InvalidFormat, "Let length != 4")) }
+                let nm = match arr[0].as_str() { Some(s) => s None => { return Err(KernelErr.new(InvalidFormat, "Let name not str")) } }
+                let ty = match DepBundleCodec.parse_term(kernel, arr[1], step_inc(depth)) { Err(e) => { return Err(e) } Ok(id) => id }
+                let vl = match DepBundleCodec.parse_term(kernel, arr[2], step_inc(depth)) { Err(e) => { return Err(e) } Ok(id) => id }
+                let bd = match DepBundleCodec.parse_term(kernel, arr[3], step_inc(depth)) { Err(e) => { return Err(e) } Ok(id) => id }
+                return Ok(kernel.terms.mk_let(nm, ty, vl, bd))
+            }
+            None => {}
+        }
+        match v.get("Fix") {
+            Some(fv) => {
+                let nm = match fv.get_str("name") { Some(s) => s None => { return Err(KernelErr.new(InvalidFormat, "Fix missing name")) } }
+                let ra = match fv.get_int("rec_arg") { Some(n) => n None => { return Err(KernelErr.new(InvalidFormat, "Fix missing rec_arg")) } }
+                if ra < 0 { return Err(KernelErr.new(InvalidFormat, "Fix negative rec_arg")) }
+                let ty_j = match fv.get("ty") { Some(x) => x None => { return Err(KernelErr.new(InvalidFormat, "Fix missing ty")) } }
+                let bd_j = match fv.get("body") { Some(x) => x None => { return Err(KernelErr.new(InvalidFormat, "Fix missing body")) } }
+                let ty = match DepBundleCodec.parse_term(kernel, ty_j, step_inc(depth)) { Err(e) => { return Err(e) } Ok(id) => id }
+                let bd = match DepBundleCodec.parse_term(kernel, bd_j, step_inc(depth)) { Err(e) => { return Err(e) } Ok(id) => id }
+                return Ok(kernel.terms.mk_fix(nm, ra, ty, bd))
+            }
+            None => {}
+        }
+        Err(KernelErr.new(InvalidFormat, "unrecognized Term JSON"))
+    }
+
+    pure fn parse_str_list(obj json.JsonValue, key Text) Result[List[Text], KernelErr] {
+        let arr_v = match obj.get(key) { Some(v) => v None => { return Err(KernelErr.new(InvalidFormat, "missing `" ++ key ++ "`")) } }
+        let arr = match json_as_array(arr_v) { Some(a) => a None => { return Err(KernelErr.new(InvalidFormat, "`" ++ key ++ "` not array")) } }
+        var out List[Text] = []
+        var i = 0
+        while i < arr.len() {
+            match arr[i].as_str() {
+                Some(s) => out.push(s)
+                None => { return Err(KernelErr.new(InvalidFormat, "`" ++ key ++ "` item not string")) }
+            }
+            i = step_inc(i)
+        }
+        Ok(out)
+    }
+
+    pub pure fn replay_decl(inout kernel DepKernel, decl json.JsonValue) Result[Bool, KernelErr] {
+        match decl.get("Inductive") {
+            Some(ind) => {
+                let name = match ind.get_str("name") { Some(s) => s None => { return Err(KernelErr.new(InvalidFormat, "Inductive missing name")) } }
+                let lps = match DepBundleCodec.parse_str_list(ind, "level_params") { Err(e) => { return Err(e) } Ok(xs) => xs }
+                let num_params = match ind.get_int("num_params") { Some(n) => n None => { return Err(KernelErr.new(InvalidFormat, "Inductive missing num_params")) } }
+                if num_params < 0 { return Err(KernelErr.new(InvalidFormat, "Inductive negative num_params")) }
+                let ty_j = match ind.get("ty") { Some(x) => x None => { return Err(KernelErr.new(InvalidFormat, "Inductive missing ty")) } }
+                let ty = match DepBundleCodec.parse_term(kernel, ty_j, 0) { Err(e) => { return Err(e) } Ok(id) => id }
+                let ctors_v = match ind.get("ctors") { Some(x) => x None => { return Err(KernelErr.new(InvalidFormat, "Inductive missing ctors")) } }
+                let ctors_arr = match json_as_array(ctors_v) { Some(a) => a None => { return Err(KernelErr.new(InvalidFormat, "Inductive ctors not array")) } }
+                var ctors List[DepCtorInput] = []
+                var i = 0
+                while i < ctors_arr.len() {
+                    let cj = ctors_arr[i]
+                    let cn = match cj.get_str("name") { Some(s) => s None => { return Err(KernelErr.new(InvalidFormat, "Ctor missing name")) } }
+                    let cty_j = match cj.get("ty") { Some(x) => x None => { return Err(KernelErr.new(InvalidFormat, "Ctor missing ty")) } }
+                    let cty = match DepBundleCodec.parse_term(kernel, cty_j, 0) { Err(e) => { return Err(e) } Ok(id) => id }
+                    ctors.push(DepCtorInput.new(cn, cty))
+                    i = step_inc(i)
+                }
+                return DepIndVerifier.add_inductive(kernel, DepIndInput.new(name, lps, num_params, ty, ctors))
+            }
+            None => {}
+        }
+        match decl.get("Def") {
+            Some(def) => {
+                let name = match def.get_str("name") { Some(s) => s None => { return Err(KernelErr.new(InvalidFormat, "Def missing name")) } }
+                let lps = match DepBundleCodec.parse_str_list(def, "level_params") { Err(e) => { return Err(e) } Ok(xs) => xs }
+                let ty_j = match def.get("ty") { Some(x) => x None => { return Err(KernelErr.new(InvalidFormat, "Def missing ty")) } }
+                let val_j = match def.get("val") { Some(x) => x None => { return Err(KernelErr.new(InvalidFormat, "Def missing val")) } }
+                let is_thm = match def.get_bool("is_theorem") { Some(b) => b None => false }
+                let ty = match DepBundleCodec.parse_term(kernel, ty_j, 0) { Err(e) => { return Err(e) } Ok(id) => id }
+                let val = match DepBundleCodec.parse_term(kernel, val_j, 0) { Err(e) => { return Err(e) } Ok(id) => id }
+                return kernel.add_def(DepDefInput.new(name, lps, ty, val, is_thm))
+            }
+            None => {}
+        }
+        match decl.get("Axiom") {
+            Some(ax) => {
+                let name = match ax.get_str("name") { Some(s) => s None => { return Err(KernelErr.new(InvalidFormat, "Axiom missing name")) } }
+                let lps = match DepBundleCodec.parse_str_list(ax, "level_params") { Err(e) => { return Err(e) } Ok(xs) => xs }
+                let ty_j = match ax.get("ty") { Some(x) => x None => { return Err(KernelErr.new(InvalidFormat, "Axiom missing ty")) } }
+                let ty = match DepBundleCodec.parse_term(kernel, ty_j, 0) { Err(e) => { return Err(e) } Ok(id) => id }
+                return kernel.add_axiom(name, lps, ty)
+            }
+            None => {}
+        }
+        Err(KernelErr.new(InvalidFormat, "unrecognized KernelDecl variant"))
+    }
+}

@@ -1,0 +1,401 @@
+// packages/taut-kernel/dep_level.taut
+// Arena-based Universe Levels (`Zero`, `Succ`, `Max`, `IMax`, `Param`) with
+// normalization, universe comparison (`leq`, `eq_norm`), parameter substitution,
+// and pinned universe / `Prop` large-elimination verification kernels.
+
+import std.text
+import std.verify
+
+// =========================================================================
+// 1. Pinned Pure Verification Kernels (Exported to Lean 4 `TautSpecDefs.lean`)
+// =========================================================================
+
+/// Pinned concrete universe-level ordering (`a <= b`).
+@verify.pin("proofs/lean4/TautKernelMetatheory.lean#thm_dep_level_nat_leq_trans")
+pub pure fn dep_level_nat_leq(a Int, b Int) Bool
+    requires a >= 0 && b >= 0
+    ensures result == (a <= b)
+{
+    a <= b
+}
+
+/// Pinned impredicative `IMax(a, b)` over concrete universe levels (`IMax(a, 0) = 0`, else `max(a, b)`).
+@verify.pin("proofs/lean4/TautKernelMetatheory.lean#thm_dep_level_imax_zero_right")
+pub pure fn dep_level_imax_nat(a Int, b Int) Int
+    requires a >= 0 && b >= 0
+    ensures result >= 0
+    ensures if b == 0 { result == 0 } else if a >= b { result == a } else { result == b }
+{
+    if b == 0 {
+        0
+    } else if a >= b {
+        a
+    } else {
+        b
+    }
+}
+
+/// Pinned non-subsingleton `Prop` large-elimination soundness guard:
+///   - `Type u` (`!is_prop`) always permits large elimination.
+///   - `Prop` (`is_prop`) permits large elimination ONLY for subsingletons:
+///     * 0 constructors (`False`), or
+///     * 1 constructor whose non-param fields all live in `Prop` (`True`, `Eq`, `And`).
+///   - `Prop` inductives with `>= 2` constructors (`Or`) or non-`Prop` fields (`Exists`) MUST return `false`.
+@verify.pin("proofs/lean4/TautKernelMetatheory.lean#thm_prop_non_subsingleton_rejects_large_elim")
+pub pure fn dep_prop_large_elim_allowed(is_prop Bool, ctor_count Int, non_prop_fields Int) Bool
+    requires ctor_count >= 0 && non_prop_fields >= 0
+    ensures result == (!is_prop || ctor_count == 0 || (ctor_count == 1 && non_prop_fields == 0))
+{
+    !is_prop || ctor_count == 0 || (ctor_count == 1 && non_prop_fields == 0)
+}
+
+// =========================================================================
+// 2. Universe Level Arena (`Zero`, `Succ`, `Max`, `IMax`, `Param`)
+// =========================================================================
+
+pub record LevelNode {
+    pub tag  LevelTag
+    pub a    LevelId
+    pub b    LevelId
+    pub name Text
+}
+
+pub record LevelArena {
+    nodes List[LevelNode]
+}
+
+impl LevelArena {
+    pub pure fn new() LevelArena {
+        var nodes List[LevelNode] = []
+        // Slot 0 is always canonical `Level.Zero` (Prop).
+        nodes.push(LevelNode {
+                tag = Zero,
+                a = LevelId.from(0),
+                b = LevelId.from(0),
+                name = "",
+        })
+        LevelArena { nodes }
+    }
+
+    pub pure fn zero(self) LevelId {
+        LevelId.from(0)
+    }
+
+    pub pure fn node(self, id LevelId) LevelNode {
+        let i = id.raw()
+        if i >= 0 && i < self.nodes.len() {
+            self.nodes[i]
+        } else {
+            self.nodes[0]
+        }
+    }
+
+    pub pure fn push_node(inout self, n LevelNode) LevelId {
+        let id = LevelId.from(self.nodes.len())
+        self.nodes.push(n)
+        id
+    }
+
+    pub pure fn succ(inout self, inner LevelId) LevelId {
+        self.push_node(LevelNode {
+                tag = Succ,
+                a = inner,
+                b = LevelId.from(0),
+                name = "",
+        })
+    }
+
+    pub pure fn one(inout self) LevelId {
+        self.succ(LevelId.from(0))
+    }
+
+    pub pure fn from_nat(inout self, k LevelVal) LevelId {
+        var cur = LevelId.from(0)
+        var i = 0
+        let target = k.raw()
+        while i < target && i < 64 {
+            cur = self.succ(cur)
+            i = step_inc(i)
+        }
+        cur
+    }
+
+    pub pure fn param(inout self, name Text) LevelId {
+        self.push_node(LevelNode {
+                tag = Param,
+                a = LevelId.from(0),
+                b = LevelId.from(0),
+                name,
+        })
+    }
+
+    pub pure fn mk_max(inout self, a LevelId, b LevelId) LevelId {
+        self.push_node(LevelNode {
+                tag = Max,
+                a,
+                b,
+                name = "",
+        })
+    }
+
+    pub pure fn mk_imax(inout self, a LevelId, b LevelId) LevelId {
+        self.push_node(LevelNode {
+                tag = IMax,
+                a,
+                b,
+                name = "",
+        })
+    }
+
+    /// Splits a level into `(base_id, k)` where `level == Succ^k(base)`.
+    pub pure fn peel_succ(self, id LevelId) (LevelId, Int) {
+        var cur = id
+        var k = 0
+        var guard = 0
+        while guard < 128 {
+            let nd = self.node(cur)
+            if nd.tag == Succ {
+                cur = nd.a
+                k = step_inc(k)
+            } else {
+                break
+            }
+            guard = step_inc(guard)
+        }
+        (cur, k)
+    }
+
+    /// Returns `Some(k)` if `id` is a concrete closed universe level `Succ^k(Zero)`.
+    pub pure fn as_nat(self, id LevelId) Option[Int] {
+        let (base, k) = self.peel_succ(id)
+        if self.node(base).tag == Zero {
+            Some(k)
+        } else {
+            None
+        }
+    }
+
+    /// Normalizes a universe level expression (`IMax(a, 0) = 0`, `Max(k1, k2)`, `Max(x, x) = x`, etc.).
+    pub pure fn normalize(inout self, id LevelId, depth Int) LevelId {
+        if depth > 64 {
+            return id
+        }
+        let nd = self.node(id)
+        match nd.tag {
+            Zero => LevelId.from(0)
+            Param => id
+            Succ => {
+                let inner = self.normalize(nd.a, step_inc(depth))
+                self.succ(inner)
+            }
+            Max => {
+                let na = self.normalize(nd.a, step_inc(depth))
+                let nb = self.normalize(nd.b, step_inc(depth))
+                if self.struct_eq(na, nb, 0) {
+                    return na
+                }
+                match self.as_nat(na) {
+                    Some(ka) => {
+                        if ka == 0 {
+                            return nb
+                        }
+                        match self.as_nat(nb) {
+                            Some(kb) => {
+                                let ka_nn = if ka >= 0 { ka } else { 0 }
+                                let kb_nn = if kb >= 0 { kb } else { 0 }
+                                let hi = if dep_level_nat_leq(ka_nn, kb_nn) { kb_nn } else { ka_nn }
+                                return self.from_nat(LevelVal.from(hi))
+                            }
+                            None => {}
+                        }
+                    }
+                    None => {}
+                }
+                match self.as_nat(nb) {
+                    Some(kb) => {
+                        if kb == 0 {
+                            return na
+                        }
+                    }
+                    None => {}
+                }
+                let (ba, ka) = self.peel_succ(na)
+                let (bb, kb) = self.peel_succ(nb)
+                if self.struct_eq(ba, bb, 0) {
+                    return if ka >= kb { na } else { nb }
+                }
+                self.mk_max(na, nb)
+            }
+            IMax => {
+                let na = self.normalize(nd.a, step_inc(depth))
+                let nb = self.normalize(nd.b, step_inc(depth))
+                match self.as_nat(nb) {
+                    Some(kb) => {
+                        if kb == 0 {
+                            return LevelId.from(0)
+                        }
+                        match self.as_nat(na) {
+                            Some(ka) => {
+                                let r = dep_level_imax_nat(
+                                    if ka >= 0 { ka } else { 0 },
+                                    if kb >= 0 { kb } else { 0 }
+                                )
+                                return self.from_nat(LevelVal.from(r))
+                            }
+                            None => {
+                                return self.normalize(self.mk_max(na, nb), step_inc(depth))
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                let bnd = self.node(nb)
+                if bnd.tag == Succ {
+                    return self.normalize(self.mk_max(na, nb), step_inc(depth))
+                }
+                if self.struct_eq(na, nb, 0) {
+                    return na
+                }
+                self.mk_imax(na, nb)
+            }
+        }
+    }
+
+    pub pure fn struct_eq(self, a LevelId, b LevelId, depth Int) Bool {
+        if a.raw() == b.raw() {
+            return true
+        }
+        if depth > 64 {
+            return false
+        }
+        let na = self.node(a)
+        let nb = self.node(b)
+        if na.tag != nb.tag {
+            return false
+        }
+        match na.tag {
+            Zero => true
+            Param => na.name == nb.name
+            Succ => self.struct_eq(na.a, nb.a, step_inc(depth))
+            Max => self.struct_eq(na.a, nb.a, step_inc(depth)) && self.struct_eq(na.b, nb.b, step_inc(depth))
+            IMax => self.struct_eq(na.a, nb.a, step_inc(depth)) && self.struct_eq(na.b, nb.b, step_inc(depth))
+        }
+    }
+
+    /// Decides `a <= b` conservatively (sound preorder: `Zero <= b`, `k1 <= k2`, `Max(x, y) <= b`, etc.).
+    pub pure fn leq(inout self, a LevelId, b LevelId, depth Int) Bool {
+        if depth > 64 {
+            return false
+        }
+        let na = self.normalize(a, 0)
+        let nb = self.normalize(b, 0)
+        if self.struct_eq(na, nb, 0) {
+            return true
+        }
+        if self.node(na).tag == Zero {
+            return true
+        }
+        match self.as_nat(na) {
+            Some(ka) => {
+                match self.as_nat(nb) {
+                    Some(kb) => {
+                        return dep_level_nat_leq(
+                            if ka >= 0 { ka } else { 0 },
+                            if kb >= 0 { kb } else { 0 }
+                        )
+                    }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+        let (ba, ka) = self.peel_succ(na)
+        let (bb, kb) = self.peel_succ(nb)
+        if self.struct_eq(ba, bb, 0) {
+            return ka <= kb
+        }
+        let nd_a = self.node(na)
+        if nd_a.tag == Max {
+            return self.leq(nd_a.a, nb, step_inc(depth)) && self.leq(nd_a.b, nb, step_inc(depth))
+        }
+        if nd_a.tag == IMax {
+            return self.leq(nd_a.a, nb, step_inc(depth)) && self.leq(nd_a.b, nb, step_inc(depth))
+        }
+        let nd_b = self.node(nb)
+        if nd_b.tag == Max {
+            return self.leq(na, nd_b.a, step_inc(depth)) || self.leq(na, nd_b.b, step_inc(depth))
+        }
+        if ka > 0 && kb > 0 {
+            let sub_a = self.node(na).a
+            let sub_b = self.node(nb).a
+            return self.leq(sub_a, sub_b, step_inc(depth))
+        }
+        false
+    }
+
+    pub pure fn eq_norm(inout self, a LevelId, b LevelId) Bool {
+        let na = self.normalize(a, 0)
+        let nb = self.normalize(b, 0)
+        if self.struct_eq(na, nb, 0) {
+            return true
+        }
+        self.leq(na, nb, 0) && self.leq(nb, na, 0)
+    }
+
+    pub pure fn eq_list(inout self, xs List[LevelId], ys List[LevelId]) Bool {
+        let n = xs.len()
+        if n != ys.len() {
+            return false
+        }
+        var i = 0
+        while i < n {
+            if !self.eq_norm(xs[i], ys[i]) {
+                return false
+            }
+            i = step_inc(i)
+        }
+        true
+    }
+
+    pub pure fn subst_params(
+        inout self,
+        id LevelId,
+        params List[Text],
+        args List[LevelId],
+        depth Int
+    ) LevelId {
+        if depth > 64 || params.len() == 0 {
+            return id
+        }
+        let nd = self.node(id)
+        match nd.tag {
+            Zero => LevelId.from(0)
+            Param => {
+                let n = params.len()
+                let m = args.len()
+                var i = 0
+                while i < n && i < m {
+                    if params[i] == nd.name {
+                        return args[i]
+                    }
+                    i = step_inc(i)
+                }
+                id
+            }
+            Succ => {
+                let inner = self.subst_params(nd.a, params, args, step_inc(depth))
+                self.succ(inner)
+            }
+            Max => {
+                let sa = self.subst_params(nd.a, params, args, step_inc(depth))
+                let sb = self.subst_params(nd.b, params, args, step_inc(depth))
+                self.normalize(self.mk_max(sa, sb), 0)
+            }
+            IMax => {
+                let sa = self.subst_params(nd.a, params, args, step_inc(depth))
+                let sb = self.subst_params(nd.b, params, args, step_inc(depth))
+                self.normalize(self.mk_imax(sa, sb), 0)
+            }
+        }
+    }
+}

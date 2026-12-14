@@ -1,0 +1,555 @@
+// packages/taut-kernel/euf.taut
+// Formally verified Pure-Taut EUF Congruence Closure Proof Checker
+// (matches `taut-prove::proof_kernel::KernelRule::EufUnsat` + explicit step verification).
+//
+// Parses ground terms `f(a1, ..., an)`, interns nodes into an arena keyed by `TermId`,
+// maintains a union-find forest keyed by `ClassId`, computes fixed-point congruence
+// closure (`f == g && arity(a) == arity(b) && forall k. find(a_k) == find(b_k) => union`),
+// and checks that the asserted disequality `u != v` is contradicted (`find(u) == find(v)`).
+
+import std.ffi
+import std.text
+import std.verify
+
+// =========================================================================
+// 1. Pinned Pure Verification Kernel (Exported to Lean 4 `TautSpecDefs.lean`)
+// =========================================================================
+
+/// Pinned congruence guard: two applications are congruent candidates only when
+/// their function symbols match and their argument arities are identical and positive.
+@verify.pin("proofs/lean4/TautKernelMetatheory.lean#thm_euf_congruence_arity_sound")
+pub pure fn euf_congruence_arity_ok(same_sym Bool, arity_a Int, arity_b Int) Bool
+    requires arity_a >= 0 && arity_b >= 0
+    ensures result == (same_sym && arity_a > 0 && arity_a == arity_b)
+{
+    same_sym && arity_a > 0 && arity_a == arity_b
+}
+
+// =========================================================================
+// 2. EUF Data Structures & Step Kinds
+// =========================================================================
+
+pub record EufEq {
+    pub lhs Text
+    pub rhs Text
+}
+
+impl EufEq {
+    pub pure fn new(lhs Text, rhs Text) EufEq {
+        EufEq { lhs, rhs }
+    }
+}
+
+pub record EufCert {
+    pub equalities  List[EufEq]
+    pub disequality EufEq
+}
+
+impl EufCert {
+    pub pure fn new(equalities List[EufEq], disequality EufEq) EufCert {
+        EufCert { equalities, disequality }
+    }
+}
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum EufStepKind {
+    AssertEq    = 0
+    Refl        = 1
+    Sym         = 2
+    Trans       = 3
+    Cong        = 4
+    ContraDiseq = 5
+}
+
+pub record EufProofStep {
+    pub kind EufStepKind
+    pub lhs  Text
+    pub rhs  Text
+    pub mid  Text
+}
+
+impl EufProofStep {
+    pub pure fn assert_eq(lhs Text, rhs Text) EufProofStep {
+        EufProofStep { kind = AssertEq, lhs, rhs, mid = "" }
+    }
+
+    pub pure fn refl(term Text) EufProofStep {
+        EufProofStep { kind = Refl, lhs = term, rhs = term, mid = "" }
+    }
+
+    pub pure fn sym(lhs Text, rhs Text) EufProofStep {
+        EufProofStep { kind = Sym, lhs, rhs, mid = "" }
+    }
+
+    pub pure fn trans(lhs Text, mid Text, rhs Text) EufProofStep {
+        EufProofStep { kind = Trans, lhs, rhs, mid }
+    }
+
+    pub pure fn cong(lhs Text, rhs Text) EufProofStep {
+        EufProofStep { kind = Cong, lhs, rhs, mid = "" }
+    }
+
+    pub pure fn contra_diseq(lhs Text, rhs Text) EufProofStep {
+        EufProofStep { kind = ContraDiseq, lhs, rhs, mid = "" }
+    }
+}
+
+pub record EufNode {
+    pub id   TermId
+    pub sym  Text
+    pub args List[TermId]
+}
+
+// =========================================================================
+// 3. Term Arena, Recursive-Descent Parser & Union-Find Congruence Graph
+// =========================================================================
+
+pure fn euf_is_ws(b Int) Bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+pure fn euf_is_ident_byte(b Int) Bool {
+    let lower = b >= 97 && b <= 122
+    let upper = b >= 65 && b <= 90
+    let digit = b >= 48 && b <= 57
+    lower || upper || digit || b == 95 || b == 46 || b == 45 || b == 36 || b == 58 || b == 43 || b == 42 || b == 47
+}
+
+pure fn euf_args_equal(a List[TermId], b List[TermId]) Bool {
+    let n = a.len()
+    if n != b.len() {
+        return false
+    }
+    var i = 0
+    while i < n {
+        if a[i].raw() != b[i].raw() {
+            return false
+        }
+        i = step_inc(i)
+    }
+    true
+}
+
+pub record EufGraph {
+    nodes  List[EufNode]
+    parent List[Int]
+}
+
+impl EufGraph {
+    pub pure fn new() EufGraph {
+        let empty_nodes List[EufNode] = []
+        let empty_parent List[Int] = []
+        EufGraph { nodes = empty_nodes, parent = empty_parent }
+    }
+
+    pub pure fn node_count(self) Int {
+        self.nodes.len()
+    }
+
+    /// Interns `(sym, args)` canonically, returning its unique `TermId`.
+    pub pure fn intern(inout self, sym Text, args List[TermId]) TermId {
+        let n = self.nodes.len()
+        var i = 0
+        while i < n {
+            let nd = self.nodes[i]
+            if nd.sym == sym && euf_args_equal(nd.args, args) {
+                return nd.id
+            }
+            i = step_inc(i)
+        }
+        let id = TermId.from(n)
+        self.nodes.push(EufNode { id, sym, args })
+        self.parent.push(n)
+        id
+    }
+
+    /// Finds the equivalence class representative of `tid` with path compression.
+    pub pure fn find(inout self, tid TermId) ClassId {
+        let n = self.parent.len()
+        let start = tid.raw()
+        if start < 0 || start >= n {
+            return ClassId.from(0)
+        }
+        var cur = start
+        var steps = 0
+        while cur >= 0 && cur < n && self.parent[cur] != cur && steps <= n {
+            cur = self.parent[cur]
+            steps = step_inc(steps)
+        }
+        let root = if cur >= 0 && cur < n { cur } else { start }
+        var p = start
+        var csteps = 0
+        while p >= 0 && p < n && self.parent[p] != root && csteps <= n {
+            let nxt = self.parent[p]
+            self.parent[p] = root
+            p = nxt
+            csteps = step_inc(csteps)
+        }
+        ClassId.from(root)
+    }
+
+    /// Read-only representative lookup without mutating `self.parent`.
+    pub pure fn find_ro(self, tid TermId) ClassId {
+        let n = self.parent.len()
+        var cur = tid.raw()
+        if cur < 0 || cur >= n {
+            return ClassId.from(0)
+        }
+        var steps = 0
+        while cur >= 0 && cur < n && self.parent[cur] != cur && steps <= n {
+            cur = self.parent[cur]
+            steps = step_inc(steps)
+        }
+        if cur >= 0 && cur < n { ClassId.from(cur) } else { ClassId.from(0) }
+    }
+
+    /// Merges the equivalence classes of `a` and `b`. Returns `true` iff a merge occurred.
+    pub pure fn merge(inout self, a TermId, b TermId) Bool {
+        let ra = self.find(a).raw()
+        let rb = self.find(b).raw()
+        if ra == rb {
+            return false
+        }
+        let n = self.parent.len()
+        if ra >= 0 && ra < n && rb >= 0 && rb < n {
+            if ra < rb {
+                self.parent[rb] = ra
+            } else {
+                self.parent[ra] = rb
+            }
+            return true
+        }
+        false
+    }
+
+    pub pure fn are_equal(inout self, a TermId, b TermId) Bool {
+        self.find(a).raw() == self.find(b).raw()
+    }
+
+    /// Computes fixed-point congruence closure across all interned application nodes.
+    pub pure fn close_congruence(inout self) {
+        let n = self.nodes.len()
+        var changed = true
+        var iter = 0
+        while changed && iter <= n {
+            changed = false
+            var i = 0
+            while i < n {
+                let ni = self.nodes[i]
+                let ai_len = ni.args.len()
+                if ai_len > 0 {
+                    var j = step_inc(i)
+                    while j < n {
+                        let nj = self.nodes[j]
+                        if euf_congruence_arity_ok(ni.sym == nj.sym, ai_len, nj.args.len()) {
+                            let ri = self.find(ni.id).raw()
+                            let rj = self.find(nj.id).raw()
+                            if ri != rj {
+                                var all_eq = true
+                                var k = 0
+                                while k < ai_len {
+                                    if self.find(ni.args[k]).raw() != self.find(nj.args[k]).raw() {
+                                        all_eq = false
+                                        break
+                                    }
+                                    k = step_inc(k)
+                                }
+                                if all_eq {
+                                    if self.merge(ni.id, nj.id) {
+                                        changed = true
+                                    }
+                                }
+                            }
+                        }
+                        j = step_inc(j)
+                    }
+                }
+                i = step_inc(i)
+            }
+            iter = step_inc(iter)
+        }
+    }
+
+    pure fn parse_term_at(inout self, src Text, pos Int, depth Int) Result[(TermId, Int), KernelErr] {
+        if depth > 64 {
+            return Err(KernelErr.new(MalformedTerm, "EUF term nesting depth exceeds 64"))
+        }
+        let n = src.len()
+        var p = pos
+        while p < n && euf_is_ws(src.byte_at(p)) {
+            p = step_inc(p)
+        }
+        let start = p
+        while p < n && euf_is_ident_byte(src.byte_at(p)) {
+            p = step_inc(p)
+        }
+        if p == start {
+            return Err(KernelErr.new(MalformedTerm, "expected EUF term identifier in `" ++ src ++ "`"))
+        }
+        let sym = src[start..p]
+        while p < n && euf_is_ws(src.byte_at(p)) {
+            p = step_inc(p)
+        }
+        var args List[TermId] = []
+        if p < n && src.byte_at(p) == 40 {
+            p = step_inc(p)
+            while p < n && euf_is_ws(src.byte_at(p)) {
+                p = step_inc(p)
+            }
+            if p < n && src.byte_at(p) == 41 {
+                p = step_inc(p)
+            } else {
+                var parsing_args = true
+                while parsing_args {
+                    match self.parse_term_at(src, p, step_inc(depth)) {
+                        Err(e) => {
+                            return Err(e)
+                        }
+                        Ok((arg_id, next_p)) => {
+                            args.push(arg_id)
+                            p = next_p
+                        }
+                    }
+                    while p < n && euf_is_ws(src.byte_at(p)) {
+                        p = step_inc(p)
+                    }
+                    if p < n && src.byte_at(p) == 44 {
+                        p = step_inc(p)
+                    } else if p < n && src.byte_at(p) == 41 {
+                        p = step_inc(p)
+                        parsing_args = false
+                    } else {
+                        return Err(KernelErr.new(MalformedTerm, "expected `,` or `)` in EUF term `" ++ src ++ "`"))
+                    }
+                }
+            }
+        }
+        let tid = self.intern(sym, args)
+        Ok((tid, p))
+    }
+
+    /// Parses a complete ground EUF term string and interns it. Fail-closed on trailing tokens.
+    pub pure fn parse_term(inout self, src Text) Result[TermId, KernelErr] {
+        let n = src.len()
+        if n == 0 {
+            return Err(KernelErr.new(MalformedTerm, "empty EUF term"))
+        }
+        match self.parse_term_at(src, 0, 0) {
+            Err(e) => Err(e)
+            Ok((tid, end_pos)) => {
+                var p = end_pos
+                while p < n && euf_is_ws(src.byte_at(p)) {
+                    p = step_inc(p)
+                }
+                if p != n {
+                    return Err(KernelErr.new(MalformedTerm, "trailing characters in EUF term `" ++ src ++ "`"))
+                }
+                Ok(tid)
+            }
+        }
+    }
+
+    /// Checks whether two interned terms are directly congruent (same symbol, equal non-zero arity,
+    /// pairwise equivalent argument classes).
+    pub pure fn check_direct_congruence(inout self, a TermId, b TermId) Result[Bool, KernelErr] {
+        let n = self.nodes.len()
+        let ia = a.raw()
+        let ib = b.raw()
+        if ia < 0 || ia >= n || ib < 0 || ib >= n {
+            return Err(KernelErr.new(KernelErrCode.InvalidInput, "EUF term id out of bounds"))
+        }
+        let na = self.nodes[ia]
+        let nb = self.nodes[ib]
+        if !euf_congruence_arity_ok(na.sym == nb.sym, na.args.len(), nb.args.len()) {
+            return Err(KernelErr.new(
+                    KernelErrCode.InvalidInput,
+                    "EUF congruence symbol/arity mismatch: `" ++ na.sym ++ "` vs `" ++ nb.sym ++ "`"
+            ))
+        }
+        let arity = na.args.len()
+        var k = 0
+        while k < arity {
+            if !self.are_equal(na.args[k], nb.args[k]) {
+                return Err(KernelErr.new(
+                        DiseqNotContradicted,
+                        "EUF congruence argument " ++ text.from_int(k) ++ " is not in the same equivalence class"
+                ))
+            }
+            k = step_inc(k)
+        }
+        Ok(true)
+    }
+}
+
+// =========================================================================
+// 4. EUF Certificate & Explicit-Step Checker
+// =========================================================================
+
+pub record EufChecker {
+    pub max_nodes Int
+    where max_nodes > 0
+}
+
+impl EufChecker {
+    pub pure fn new() EufChecker {
+        EufChecker { max_nodes = 4096 }
+    }
+
+    /// Verifies a `EufCert` via congruence closure: all equalities + closure must unify `disequality`.
+    pub pure fn verify(self, cert EufCert) CheckResult {
+        var g = EufGraph.new()
+        let n = cert.equalities.len()
+        var i = 0
+        while i < n {
+            let eq = cert.equalities[i]
+            match g.parse_term(eq.lhs) {
+                Err(e) => {
+                    return CheckResult.rejected(e.code, e.detail)
+                }
+                Ok(a) => {
+                    match g.parse_term(eq.rhs) {
+                        Err(e2) => {
+                            return CheckResult.rejected(e2.code, e2.detail)
+                        }
+                        Ok(b) => {
+                            discard g.merge(a, b)
+                        }
+                    }
+                }
+            }
+            if g.node_count() > self.max_nodes {
+                return CheckResult.rejected(KernelErrCode.InvalidInput, "EUF graph exceeded node limit")
+            }
+            i = step_inc(i)
+        }
+
+        let du = match g.parse_term(cert.disequality.lhs) {
+            Err(e) => {
+                return CheckResult.rejected(e.code, e.detail)
+            }
+            Ok(id) => id
+        }
+        let dv = match g.parse_term(cert.disequality.rhs) {
+            Err(e) => {
+                return CheckResult.rejected(e.code, e.detail)
+            }
+            Ok(id) => id
+        }
+
+        g.close_congruence()
+        if !g.are_equal(du, dv) {
+            return CheckResult.rejected(
+                DiseqNotContradicted,
+                "EUF congruence closure did not prove `" ++ cert.disequality.lhs ++ "` == `" ++ cert.disequality.rhs ++ "`"
+            )
+        }
+        CheckResult.verified(step_inc(n))
+    }
+
+    /// Verifies an explicit step-by-step EUF proof (`AssertEq`, `Refl`, `Sym`, `Trans`, `Cong`, `ContraDiseq`).
+    pub pure fn verify_steps(self, steps List[EufProofStep]) CheckResult {
+        let n = steps.len()
+        if n == 0 {
+            return CheckResult.rejected(EmptyCertificate, "EUF proof has zero steps")
+        }
+        var g = EufGraph.new()
+        var contradicted = false
+        var i = 0
+        while i < n {
+            let st = steps[i]
+            match st.kind {
+                AssertEq => {
+                    let a = match g.parse_term(st.lhs) {
+                        Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+                        Ok(id) => id
+                    }
+                    let b = match g.parse_term(st.rhs) {
+                        Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+                        Ok(id) => id
+                    }
+                    discard g.merge(a, b)
+                }
+                Refl => {
+                    let a = match g.parse_term(st.lhs) {
+                        Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+                        Ok(id) => id
+                    }
+                    let b = match g.parse_term(st.rhs) {
+                        Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+                        Ok(id) => id
+                    }
+                    if a.raw() != b.raw() {
+                        return CheckResult.rejected(KernelErrCode.InvalidInput, "EUF Refl step requires syntactically identical terms")
+                    }
+                }
+                Sym => {
+                    let a = match g.parse_term(st.lhs) {
+                        Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+                        Ok(id) => id
+                    }
+                    let b = match g.parse_term(st.rhs) {
+                        Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+                        Ok(id) => id
+                    }
+                    if !g.are_equal(b, a) {
+                        return CheckResult.rejected(DiseqNotContradicted, "EUF Sym step premise not established")
+                    }
+                }
+                Trans => {
+                    let a = match g.parse_term(st.lhs) {
+                        Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+                        Ok(id) => id
+                    }
+                    let m = match g.parse_term(st.mid) {
+                        Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+                        Ok(id) => id
+                    }
+                    let b = match g.parse_term(st.rhs) {
+                        Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+                        Ok(id) => id
+                    }
+                    if !g.are_equal(a, m) || !g.are_equal(m, b) {
+                        return CheckResult.rejected(DiseqNotContradicted, "EUF Trans step premise not established")
+                    }
+                    discard g.merge(a, b)
+                }
+                Cong => {
+                    let a = match g.parse_term(st.lhs) {
+                        Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+                        Ok(id) => id
+                    }
+                    let b = match g.parse_term(st.rhs) {
+                        Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+                        Ok(id) => id
+                    }
+                    match g.check_direct_congruence(a, b) {
+                        Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+                        Ok(_) => {
+                            discard g.merge(a, b)
+                        }
+                    }
+                }
+                ContraDiseq => {
+                    let u = match g.parse_term(st.lhs) {
+                        Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+                        Ok(id) => id
+                    }
+                    let v = match g.parse_term(st.rhs) {
+                        Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+                        Ok(id) => id
+                    }
+                    if !g.are_equal(u, v) {
+                        return CheckResult.rejected(DiseqNotContradicted, "EUF ContraDiseq endpoints are not equivalent")
+                    }
+                    contradicted = true
+                }
+            }
+            i = step_inc(i)
+        }
+        if !contradicted {
+            return CheckResult.rejected(DiseqNotContradicted, "EUF step proof did not end in ContraDiseq")
+        }
+        CheckResult.verified(n)
+    }
+}

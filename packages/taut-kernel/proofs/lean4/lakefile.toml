@@ -1,0 +1,9 @@
+name = "taut_kernel_proofs"
+version = "0.1.0"
+defaultTargets = ["TautSpecDefs", "TautKernelMetatheory"]
+
+[[lean_lib]]
+name = "TautSpecDefs"
+
+[[lean_lib]]
+name = "TautKernelMetatheory"

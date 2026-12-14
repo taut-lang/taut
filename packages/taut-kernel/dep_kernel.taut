@@ -1,0 +1,646 @@
+// packages/taut-kernel/dep_kernel.taut
+// Arena-based Universe Levels & De Bruijn Dependent-Type Terms (`Sort`, `BVar`, `FVar`,
+// `Const`, `App`, `Lam`, `Pi`, `Let`, `Ind`, `Ctor`, `Rec`, `Fix`) with capture-avoiding
+// `shift`, `subst`, `abstract_fvar`, and universe-level normalization/comparison.
+// Matches `taut-prove::dep_kernel` semantics with flat arena storage (`live = 0`).
+
+import std.text
+import std.verify
+
+// =========================================================================
+// 1. Pinned Pure Verification Kernels (Exported to Lean 4 `TautSpecDefs.lean`)
+// =========================================================================
+
+/// Pinned De Bruijn index shifter: indices `>= cutoff` shift by `delta`; bound indices `< cutoff` are unchanged.
+@verify.pin("proofs/lean4/TautKernelMetatheory.lean#thm_dep_shift_bvar_zero_id")
+pub pure fn dep_shift_bvar_index(idx Int, cutoff Int, delta Int) Int
+    requires idx >= 0 && cutoff >= 0 && delta >= 0
+    requires idx <= 1000000000 && delta <= 1000000000
+    ensures result >= 0
+    ensures if idx >= cutoff { result == idx + delta } else { result == idx }
+{
+    if idx >= cutoff { idx + delta } else { idx }
+}
+
+// =========================================================================
+// 2. De Bruijn Term Arena (`Sort`, `BVar`, `FVar`, `Const`, `App`, `Lam`, `Pi`, `Let`, `Ind`, `Ctor`, `Rec`, `Fix`)
+// =========================================================================
+
+pub record TermNode {
+    pub tag    TermTag
+    pub idx    Int
+    pub level  LevelId
+    pub name   Text
+    pub levels List[LevelId]
+    pub t0     TermId
+    pub t1     TermId
+    pub t2     TermId
+}
+
+pub record TermArena {
+    nodes List[TermNode]
+}
+
+impl TermArena {
+    pub pure fn new() TermArena {
+        var nodes List[TermNode] = []
+        let empty_lv List[LevelId] = []
+        // Slot 0 is canonical `Sort(0)` (`Prop`).
+        nodes.push(TermNode {
+                tag = Sort,
+                idx = 0,
+                level = LevelId.from(0),
+                name = "",
+                levels = empty_lv,
+                t0 = TermId.from(0),
+                t1 = TermId.from(0),
+                t2 = TermId.from(0),
+        })
+        TermArena { nodes }
+    }
+
+    pub pure fn node(self, id TermId) TermNode {
+        let i = id.raw()
+        if i >= 0 && i < self.nodes.len() {
+            self.nodes[i]
+        } else {
+            self.nodes[0]
+        }
+    }
+
+    pure fn alloc(inout self, n TermNode) TermId {
+        let id = TermId.from(self.nodes.len())
+        self.nodes.push(n)
+        id
+    }
+
+    pub pure fn mk_prop(self) TermId {
+        TermId.from(0)
+    }
+
+    pub pure fn mk_sort(inout self, level LevelId) TermId {
+        let empty_lv List[LevelId] = []
+        self.alloc(TermNode {
+                tag = Sort,
+                idx = 0,
+                level,
+                name = "",
+                levels = empty_lv,
+                t0 = TermId.from(0),
+                t1 = TermId.from(0),
+                t2 = TermId.from(0),
+        })
+    }
+
+    pub pure fn mk_bvar(inout self, idx Int) TermId
+        requires idx >= 0
+    {
+        let empty_lv List[LevelId] = []
+        self.alloc(TermNode {
+                tag = BVar,
+                idx,
+                level = LevelId.from(0),
+                name = "",
+                levels = empty_lv,
+                t0 = TermId.from(0),
+                t1 = TermId.from(0),
+                t2 = TermId.from(0),
+        })
+    }
+
+    pub pure fn mk_fvar(inout self, fv FVarId) TermId {
+        let empty_lv List[LevelId] = []
+        self.alloc(TermNode {
+                tag = FVar,
+                idx = fv.raw(),
+                level = LevelId.from(0),
+                name = "",
+                levels = empty_lv,
+                t0 = TermId.from(0),
+                t1 = TermId.from(0),
+                t2 = TermId.from(0),
+        })
+    }
+
+    pub pure fn mk_const(inout self, name Text, levels List[LevelId]) TermId {
+        self.alloc(TermNode {
+                tag = Const,
+                idx = 0,
+                level = LevelId.from(0),
+                name,
+                levels,
+                t0 = TermId.from(0),
+                t1 = TermId.from(0),
+                t2 = TermId.from(0),
+        })
+    }
+
+    pub pure fn mk_c(inout self, name Text) TermId {
+        let empty_lv List[LevelId] = []
+        self.mk_const(name, empty_lv)
+    }
+
+    pub pure fn mk_ind(inout self, name Text, levels List[LevelId]) TermId {
+        self.alloc(TermNode {
+                tag = Ind,
+                idx = 0,
+                level = LevelId.from(0),
+                name,
+                levels,
+                t0 = TermId.from(0),
+                t1 = TermId.from(0),
+                t2 = TermId.from(0),
+        })
+    }
+
+    pub pure fn mk_ctor(inout self, name Text, levels List[LevelId]) TermId {
+        self.alloc(TermNode {
+                tag = Ctor,
+                idx = 0,
+                level = LevelId.from(0),
+                name,
+                levels,
+                t0 = TermId.from(0),
+                t1 = TermId.from(0),
+                t2 = TermId.from(0),
+        })
+    }
+
+    pub pure fn mk_rec(inout self, name Text, levels List[LevelId]) TermId {
+        self.alloc(TermNode {
+                tag = Rec,
+                idx = 0,
+                level = LevelId.from(0),
+                name,
+                levels,
+                t0 = TermId.from(0),
+                t1 = TermId.from(0),
+                t2 = TermId.from(0),
+        })
+    }
+
+    pub pure fn mk_app(inout self, func TermId, arg TermId) TermId {
+        let empty_lv List[LevelId] = []
+        self.alloc(TermNode {
+                tag = App,
+                idx = 0,
+                level = LevelId.from(0),
+                name = "",
+                levels = empty_lv,
+                t0 = func,
+                t1 = arg,
+                t2 = TermId.from(0),
+        })
+    }
+
+    pub pure fn mk_apps(inout self, func TermId, args List[TermId]) TermId {
+        var cur = func
+        let n = args.len()
+        var i = 0
+        while i < n {
+            cur = self.mk_app(cur, args[i])
+            i = step_inc(i)
+        }
+        cur
+    }
+
+    pub pure fn mk_lam(inout self, name Text, ty TermId, body TermId) TermId {
+        let empty_lv List[LevelId] = []
+        self.alloc(TermNode {
+                tag = Lam,
+                idx = 0,
+                level = LevelId.from(0),
+                name,
+                levels = empty_lv,
+                t0 = ty,
+                t1 = body,
+                t2 = TermId.from(0),
+        })
+    }
+
+    pub pure fn mk_pi(inout self, name Text, ty TermId, body TermId) TermId {
+        let empty_lv List[LevelId] = []
+        self.alloc(TermNode {
+                tag = Pi,
+                idx = 0,
+                level = LevelId.from(0),
+                name,
+                levels = empty_lv,
+                t0 = ty,
+                t1 = body,
+                t2 = TermId.from(0),
+        })
+    }
+
+    /// Non-dependent arrow `dom -> cod` (`Pi("_", dom, shift(cod, 0, 1))`).
+    pub pure fn mk_arrow(inout self, dom TermId, cod TermId) TermId {
+        let shifted = self.shift(cod, 0, 1, 0)
+        self.mk_pi("_", dom, shifted)
+    }
+
+    pub pure fn mk_let(inout self, name Text, ty TermId, val TermId, body TermId) TermId {
+        let empty_lv List[LevelId] = []
+        self.alloc(TermNode {
+                tag = Let,
+                idx = 0,
+                level = LevelId.from(0),
+                name,
+                levels = empty_lv,
+                t0 = ty,
+                t1 = val,
+                t2 = body,
+        })
+    }
+
+    pub pure fn mk_fix(inout self, name Text, rec_arg Int, ty TermId, body TermId) TermId
+        requires rec_arg >= 0
+    {
+        let empty_lv List[LevelId] = []
+        self.alloc(TermNode {
+                tag = Fix,
+                idx = rec_arg,
+                level = LevelId.from(0),
+                name,
+                levels = empty_lv,
+                t0 = ty,
+                t1 = body,
+                t2 = TermId.from(0),
+        })
+    }
+
+    /// Capture-avoiding De Bruijn shift (`lift`): shifts free `BVar(k >= cutoff)` by `delta`.
+    /// When `delta == 0`, returns `tid` identically (preserving identity `shift(0, d, t) == t`).
+    pub pure fn shift(inout self, tid TermId, cutoff Int, delta Int, depth Int) TermId
+        requires cutoff >= 0 && delta >= 0
+    {
+        if delta == 0 || depth > 256 {
+            return tid
+        }
+        let nd = self.node(tid)
+        match nd.tag {
+            Sort => tid
+            FVar => tid
+            Const => tid
+            Ind => tid
+            Ctor => tid
+            Rec => tid
+            BVar => {
+                if nd.idx >= 0 && nd.idx <= 1000000000 && delta <= 1000000000 {
+                    let ni = dep_shift_bvar_index(nd.idx, cutoff, delta)
+                    if ni == nd.idx { tid } else { self.mk_bvar(ni) }
+                } else {
+                    tid
+                }
+            }
+            App => {
+                let sf = self.shift(nd.t0, cutoff, delta, step_inc(depth))
+                let sa = self.shift(nd.t1, cutoff, delta, step_inc(depth))
+                self.mk_app(sf, sa)
+            }
+            Lam => {
+                let st = self.shift(nd.t0, cutoff, delta, step_inc(depth))
+                let sb = self.shift(nd.t1, step_inc(cutoff), delta, step_inc(depth))
+                self.mk_lam(nd.name, st, sb)
+            }
+            Pi => {
+                let st = self.shift(nd.t0, cutoff, delta, step_inc(depth))
+                let sb = self.shift(nd.t1, step_inc(cutoff), delta, step_inc(depth))
+                self.mk_pi(nd.name, st, sb)
+            }
+            Let => {
+                let st = self.shift(nd.t0, cutoff, delta, step_inc(depth))
+                let sv = self.shift(nd.t1, cutoff, delta, step_inc(depth))
+                let sb = self.shift(nd.t2, step_inc(cutoff), delta, step_inc(depth))
+                self.mk_let(nd.name, st, sv, sb)
+            }
+            Fix => {
+                let st = self.shift(nd.t0, cutoff, delta, step_inc(depth))
+                let sb = self.shift(nd.t1, step_inc(cutoff), delta, step_inc(depth))
+                let ra = if nd.idx >= 0 { nd.idx } else { 0 }
+                self.mk_fix(nd.name, ra, st, sb)
+            }
+        }
+    }
+
+    /// Capture-avoiding De Bruijn substitution (`instantiate_at`): replaces `BVar(target)` with `repl`.
+    pub pure fn subst(inout self, tid TermId, target Int, repl TermId, depth Int) TermId
+        requires target >= 0
+    {
+        if depth > 256 {
+            return tid
+        }
+        let nd = self.node(tid)
+        match nd.tag {
+            Sort => tid
+            FVar => tid
+            Const => tid
+            Ind => tid
+            Ctor => tid
+            Rec => tid
+            BVar => {
+                if nd.idx == target {
+                    self.shift(repl, 0, target, 0)
+                } else if nd.idx > target {
+                    self.mk_bvar(step_dec(nd.idx))
+                } else {
+                    tid
+                }
+            }
+            App => {
+                let sf = self.subst(nd.t0, target, repl, step_inc(depth))
+                let sa = self.subst(nd.t1, target, repl, step_inc(depth))
+                self.mk_app(sf, sa)
+            }
+            Lam => {
+                let st = self.subst(nd.t0, target, repl, step_inc(depth))
+                let sb = self.subst(nd.t1, step_inc(target), repl, step_inc(depth))
+                self.mk_lam(nd.name, st, sb)
+            }
+            Pi => {
+                let st = self.subst(nd.t0, target, repl, step_inc(depth))
+                let sb = self.subst(nd.t1, step_inc(target), repl, step_inc(depth))
+                self.mk_pi(nd.name, st, sb)
+            }
+            Let => {
+                let st = self.subst(nd.t0, target, repl, step_inc(depth))
+                let sv = self.subst(nd.t1, target, repl, step_inc(depth))
+                let sb = self.subst(nd.t2, step_inc(target), repl, step_inc(depth))
+                self.mk_let(nd.name, st, sv, sb)
+            }
+            Fix => {
+                let st = self.subst(nd.t0, target, repl, step_inc(depth))
+                let sb = self.subst(nd.t1, step_inc(target), repl, step_inc(depth))
+                let ra = if nd.idx >= 0 { nd.idx } else { 0 }
+                self.mk_fix(nd.name, ra, st, sb)
+            }
+        }
+    }
+
+    /// Abstracts `FVar(fv)` back into `BVar(target)`.
+    pub pure fn abstract_fvar(inout self, tid TermId, fv FVarId, target Int, depth Int) TermId
+        requires target >= 0
+    {
+        if depth > 256 {
+            return tid
+        }
+        let nd = self.node(tid)
+        match nd.tag {
+            Sort => tid
+            Const => tid
+            Ind => tid
+            Ctor => tid
+            Rec => tid
+            FVar => {
+                if nd.idx == fv.raw() {
+                    self.mk_bvar(target)
+                } else {
+                    tid
+                }
+            }
+            BVar => {
+                if nd.idx >= target && nd.idx <= 1000000000 {
+                    self.mk_bvar(dep_shift_bvar_index(nd.idx, target, 1))
+                } else {
+                    tid
+                }
+            }
+            App => {
+                let sf = self.abstract_fvar(nd.t0, fv, target, step_inc(depth))
+                let sa = self.abstract_fvar(nd.t1, fv, target, step_inc(depth))
+                self.mk_app(sf, sa)
+            }
+            Lam => {
+                let st = self.abstract_fvar(nd.t0, fv, target, step_inc(depth))
+                let sb = self.abstract_fvar(nd.t1, fv, step_inc(target), step_inc(depth))
+                self.mk_lam(nd.name, st, sb)
+            }
+            Pi => {
+                let st = self.abstract_fvar(nd.t0, fv, target, step_inc(depth))
+                let sb = self.abstract_fvar(nd.t1, fv, step_inc(target), step_inc(depth))
+                self.mk_pi(nd.name, st, sb)
+            }
+            Let => {
+                let st = self.abstract_fvar(nd.t0, fv, target, step_inc(depth))
+                let sv = self.abstract_fvar(nd.t1, fv, target, step_inc(depth))
+                let sb = self.abstract_fvar(nd.t2, fv, step_inc(target), step_inc(depth))
+                self.mk_let(nd.name, st, sv, sb)
+            }
+            Fix => {
+                let st = self.abstract_fvar(nd.t0, fv, target, step_inc(depth))
+                let sb = self.abstract_fvar(nd.t1, fv, step_inc(target), step_inc(depth))
+                let ra = if nd.idx >= 0 { nd.idx } else { 0 }
+                self.mk_fix(nd.name, ra, st, sb)
+            }
+        }
+    }
+
+    /// Substitutes universe level parameters throughout a term.
+    pub pure fn subst_levels(
+        inout self,
+        inout levels LevelArena,
+        tid TermId,
+        params List[Text],
+        args List[LevelId],
+        depth Int
+    ) TermId {
+        if depth > 256 || params.len() == 0 {
+            return tid
+        }
+        let nd = self.node(tid)
+        match nd.tag {
+            BVar => tid
+            FVar => tid
+            Sort => {
+                let nl = levels.subst_params(nd.level, params, args, 0)
+                self.mk_sort(nl)
+            }
+            Const => {
+                let nl = subst_level_list(levels, nd.levels, params, args)
+                self.mk_const(nd.name, nl)
+            }
+            Ind => {
+                let nl = subst_level_list(levels, nd.levels, params, args)
+                self.mk_ind(nd.name, nl)
+            }
+            Ctor => {
+                let nl = subst_level_list(levels, nd.levels, params, args)
+                self.mk_ctor(nd.name, nl)
+            }
+            Rec => {
+                let nl = subst_level_list(levels, nd.levels, params, args)
+                self.mk_rec(nd.name, nl)
+            }
+            App => {
+                let sf = self.subst_levels(levels, nd.t0, params, args, step_inc(depth))
+                let sa = self.subst_levels(levels, nd.t1, params, args, step_inc(depth))
+                self.mk_app(sf, sa)
+            }
+            Lam => {
+                let st = self.subst_levels(levels, nd.t0, params, args, step_inc(depth))
+                let sb = self.subst_levels(levels, nd.t1, params, args, step_inc(depth))
+                self.mk_lam(nd.name, st, sb)
+            }
+            Pi => {
+                let st = self.subst_levels(levels, nd.t0, params, args, step_inc(depth))
+                let sb = self.subst_levels(levels, nd.t1, params, args, step_inc(depth))
+                self.mk_pi(nd.name, st, sb)
+            }
+            Let => {
+                let st = self.subst_levels(levels, nd.t0, params, args, step_inc(depth))
+                let sv = self.subst_levels(levels, nd.t1, params, args, step_inc(depth))
+                let sb = self.subst_levels(levels, nd.t2, params, args, step_inc(depth))
+                self.mk_let(nd.name, st, sv, sb)
+            }
+            Fix => {
+                let st = self.subst_levels(levels, nd.t0, params, args, step_inc(depth))
+                let sb = self.subst_levels(levels, nd.t1, params, args, step_inc(depth))
+                let ra = if nd.idx >= 0 { nd.idx } else { 0 }
+                self.mk_fix(nd.name, ra, st, sb)
+            }
+        }
+    }
+
+    /// Splits `App(...App(f, a0)..., an)` into `(f, [a0, ..., an])`.
+    pub pure fn split_app(self, tid TermId) (TermId, List[TermId]) {
+        var rev List[TermId] = []
+        var cur = tid
+        var guard = 0
+        while guard < 256 {
+            let nd = self.node(cur)
+            if nd.tag == App {
+                rev.push(nd.t1)
+                cur = nd.t0
+            } else {
+                break
+            }
+            guard = step_inc(guard)
+        }
+        var args List[TermId] = []
+        var i = rev.len()
+        while i > 0 {
+            i = step_dec(i)
+            args.push(rev[i])
+        }
+        (cur, args)
+    }
+
+    /// Extracts `(name, levels)` if `tid` is a named reference (`Const`, `Ind`, `Ctor`, or `Rec`).
+    pub pure fn as_named_ref(self, tid TermId) Option[(Text, List[LevelId])] {
+        let nd = self.node(tid)
+        if nd.tag == Const || nd.tag == Ind || nd.tag == Ctor || nd.tag == Rec {
+            Some((nd.name, nd.levels))
+        } else {
+            None
+        }
+    }
+
+    pub pure fn contains_const(self, tid TermId, target Text, depth Int) Bool {
+        if depth > 256 {
+            return false
+        }
+        let nd = self.node(tid)
+        match nd.tag {
+            Sort => false
+            BVar => false
+            FVar => false
+            Const => nd.name == target
+            Ind => nd.name == target
+            Ctor => nd.name == target
+            Rec => nd.name == target
+            App => self.contains_const(nd.t0, target, step_inc(depth))
+                || self.contains_const(nd.t1, target, step_inc(depth))
+            Lam => self.contains_const(nd.t0, target, step_inc(depth))
+                || self.contains_const(nd.t1, target, step_inc(depth))
+            Pi => self.contains_const(nd.t0, target, step_inc(depth))
+                || self.contains_const(nd.t1, target, step_inc(depth))
+            Let => self.contains_const(nd.t0, target, step_inc(depth))
+                || self.contains_const(nd.t1, target, step_inc(depth))
+                || self.contains_const(nd.t2, target, step_inc(depth))
+            Fix => self.contains_const(nd.t0, target, step_inc(depth))
+                || self.contains_const(nd.t1, target, step_inc(depth))
+        }
+    }
+
+    pub pure fn contains_fvar(self, tid TermId, fv FVarId, depth Int) Bool {
+        if depth > 256 {
+            return false
+        }
+        let nd = self.node(tid)
+        match nd.tag {
+            Sort => false
+            BVar => false
+            Const => false
+            Ind => false
+            Ctor => false
+            Rec => false
+            FVar => nd.idx == fv.raw()
+            App => self.contains_fvar(nd.t0, fv, step_inc(depth)) || self.contains_fvar(nd.t1, fv, step_inc(depth))
+            Lam => self.contains_fvar(nd.t0, fv, step_inc(depth)) || self.contains_fvar(nd.t1, fv, step_inc(depth))
+            Pi => self.contains_fvar(nd.t0, fv, step_inc(depth)) || self.contains_fvar(nd.t1, fv, step_inc(depth))
+            Let => self.contains_fvar(nd.t0, fv, step_inc(depth)) || self.contains_fvar(nd.t1, fv, step_inc(depth))
+                || self.contains_fvar(nd.t2, fv, step_inc(depth))
+            Fix => self.contains_fvar(nd.t0, fv, step_inc(depth)) || self.contains_fvar(nd.t1, fv, step_inc(depth))
+        }
+    }
+
+    pub pure fn struct_eq(self, inout levels LevelArena, a TermId, b TermId, depth Int) Bool {
+        if a.raw() == b.raw() {
+            return true
+        }
+        if depth > 128 {
+            return false
+        }
+        let na = self.node(a)
+        let nb = self.node(b)
+        match self.as_named_ref(a) {
+            Some((name_a, lv_a)) => {
+                match self.as_named_ref(b) {
+                    Some((name_b, lv_b)) => {
+                        return name_a == name_b && levels.eq_list(lv_a, lv_b)
+                    }
+                    None => { return false }
+                }
+            }
+            None => {}
+        }
+        if na.tag != nb.tag {
+            return false
+        }
+        match na.tag {
+            Sort => levels.eq_norm(na.level, nb.level)
+            BVar => na.idx == nb.idx
+            FVar => na.idx == nb.idx
+            Const => na.name == nb.name && levels.eq_list(na.levels, nb.levels)
+            Ind => na.name == nb.name && levels.eq_list(na.levels, nb.levels)
+            Ctor => na.name == nb.name && levels.eq_list(na.levels, nb.levels)
+            Rec => na.name == nb.name && levels.eq_list(na.levels, nb.levels)
+            App => self.struct_eq(levels, na.t0, nb.t0, step_inc(depth))
+                && self.struct_eq(levels, na.t1, nb.t1, step_inc(depth))
+            Lam => self.struct_eq(levels, na.t0, nb.t0, step_inc(depth))
+                && self.struct_eq(levels, na.t1, nb.t1, step_inc(depth))
+            Pi => self.struct_eq(levels, na.t0, nb.t0, step_inc(depth))
+                && self.struct_eq(levels, na.t1, nb.t1, step_inc(depth))
+            Let => self.struct_eq(levels, na.t0, nb.t0, step_inc(depth))
+                && self.struct_eq(levels, na.t1, nb.t1, step_inc(depth))
+                && self.struct_eq(levels, na.t2, nb.t2, step_inc(depth))
+            Fix => na.idx == nb.idx && self.struct_eq(levels, na.t0, nb.t0, step_inc(depth))
+                && self.struct_eq(levels, na.t1, nb.t1, step_inc(depth))
+        }
+    }
+}
+
+pure fn subst_level_list(
+    inout levels LevelArena,
+    xs List[LevelId],
+    params List[Text],
+    args List[LevelId]
+) List[LevelId] {
+    var out List[LevelId] = []
+    let n = xs.len()
+    var i = 0
+    while i < n {
+        out.push(levels.subst_params(xs[i], params, args, 0))
+        i = step_inc(i)
+    }
+    out
+}
