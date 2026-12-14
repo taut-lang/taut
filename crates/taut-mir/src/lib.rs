@@ -21,6 +21,7 @@ pub mod eval;
 mod eval_builtins;
 pub mod perceus;
 pub mod verify;
+pub mod wasm_json;
 
 pub use cfg_audit::{CfgAuditDiagnostic, CfgAuditSpec, audit_mir_function_cfg, audit_program_cfg};
 pub use eval::{

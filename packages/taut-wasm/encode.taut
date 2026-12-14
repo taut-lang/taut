@@ -137,6 +137,7 @@ pub enum WasmOpcode {
     OpEnd           = 11
     OpBr            = 12
     OpBrIf          = 13
+    OpBrTable       = 14
     OpReturn        = 15
     OpCall          = 16
     OpDrop          = 26
@@ -152,11 +153,23 @@ pub enum WasmOpcode {
     OpF64Load       = 43
     OpI32Load8S     = 44
     OpI32Load8U     = 45
+    OpI32Load16S    = 46
+    OpI32Load16U    = 47
+    OpI64Load8S     = 48
+    OpI64Load8U     = 49
+    OpI64Load16S    = 50
+    OpI64Load16U    = 51
+    OpI64Load32S    = 52
+    OpI64Load32U    = 53
     OpI32Store      = 54
     OpI64Store      = 55
     OpF32Store      = 56
     OpF64Store      = 57
     OpI32Store8     = 58
+    OpI32Store16    = 59
+    OpI64Store8     = 60
+    OpI64Store16    = 61
+    OpI64Store32    = 62
     OpMemorySize    = 63
     OpMemoryGrow    = 64
     OpI32Const      = 65
@@ -240,16 +253,24 @@ pub enum WasmOpcode {
     OpI32WrapI64    = 167
     OpI32TruncF32S  = 168
     OpI32TruncF64S  = 170
-    OpI64ExtendI32S = 172
-    OpI64ExtendI32U = 173
-    OpI64TruncF32S  = 174
-    OpI64TruncF64S  = 176
-    OpF32ConvertI32S = 178
-    OpF32ConvertI64S = 180
-    OpF32DemoteF64  = 182
-    OpF64ConvertI32S = 183
-    OpF64ConvertI64S = 185
-    OpF64PromoteF32 = 187
+    OpI64ExtendI32S      = 172
+    OpI64ExtendI32U      = 173
+    OpI64TruncF32S       = 174
+    OpI64TruncF32U       = 175
+    OpI64TruncF64S       = 176
+    OpI64TruncF64U       = 177
+    OpF32ConvertI32S     = 178
+    OpF32ConvertI64S     = 180
+    OpF32ConvertI64U     = 181
+    OpF32DemoteF64       = 182
+    OpF64ConvertI32S     = 183
+    OpF64ConvertI64S     = 185
+    OpF64ConvertI64U     = 186
+    OpF64PromoteF32      = 187
+    OpI32ReinterpretF32  = 188
+    OpI64ReinterpretF64  = 189
+    OpF32ReinterpretI32  = 190
+    OpF64ReinterpretI64  = 191
 }
 
 // =========================================================================
@@ -479,6 +500,16 @@ impl WasmBuf {
         self.push_f64_le(val)
     }
 
+    pub pure fn emit_f32_bits_const(inout self, bits Int) {
+        self.push_op(OpF32Const)
+        self.data.push_u32_le(bits)
+    }
+
+    pub pure fn emit_f64_bits_const(inout self, bits Int) {
+        self.push_op(OpF64Const)
+        self.data.push_u64_le(bits)
+    }
+
     pub pure fn emit_local_get(inout self, idx WasmLocalIdx) {
         self.push_op(OpLocalGet)
         self.push_u32_leb(idx.raw())
@@ -532,6 +563,15 @@ impl WasmBuf {
     pub pure fn emit_br_if(inout self, depth Int) {
         self.push_op(OpBrIf)
         self.push_u32_leb(depth)
+    }
+
+    pub pure fn emit_br_table(inout self, targets List[Int], default_target Int) {
+        self.push_op(OpBrTable)
+        self.push_u32_leb(targets.len())
+        for t in targets {
+            self.push_u32_leb(t)
+        }
+        self.push_u32_leb(default_target)
     }
 
     pub pure fn emit_mem_op(inout self, op WasmOpcode, align_pow2 Int, offset WasmMemOffset) {

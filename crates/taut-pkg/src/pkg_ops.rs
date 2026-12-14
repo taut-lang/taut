@@ -449,49 +449,6 @@ pub fn verify_lockfile(pkg_dir: &Path) -> Result<usize, String> {
     Ok(count)
 }
 
-/// Formats a human-readable dependency tree for `taut pkg tree`.
-pub fn format_dep_tree(pkg_dir: &Path) -> Result<String, String> {
-    let canon = fs::canonicalize(pkg_dir).unwrap_or_else(|_| pkg_dir.to_path_buf());
-    let mut graph = BTreeMap::new();
-    resolve_locked_graph(&canon, &mut graph)?;
-    let manifest = TautManifest::load_from_dir(&canon)?
-        .ok_or_else(|| format!("no `taut.toml` found in `{}`", canon.display()))?;
-    let root_name = if manifest.name.is_empty() {
-        canon
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("root")
-            .to_string()
-    } else {
-        manifest.name
-    };
-    let mut out = String::new();
-    pub(super) fn render(
-        name: &str,
-        graph: &BTreeMap<String, LockedPackage>,
-        indent: usize,
-        out: &mut String,
-        seen: &mut BTreeSet<String>,
-    ) {
-        let pad = "  ".repeat(indent);
-        if let Some(pkg) = graph.get(name) {
-            let short_hash = &pkg.sha256[..pkg.sha256.len().min(12)];
-            out.push_str(&format!(
-                "{}{} v{} ({}…)\n",
-                pad, pkg.name, pkg.version, short_hash
-            ));
-            if seen.insert(name.to_string()) {
-                for dep in &pkg.deps {
-                    render(dep, graph, indent + 1, out, seen);
-                }
-            }
-        }
-    }
-    let mut seen = BTreeSet::new();
-    render(&root_name, &graph, 0, &mut out, &mut seen);
-    Ok(out)
-}
-
 /// Result of `taut pkg audit` — validates manifest hygiene, split-repo assets,
 /// secret-leak prevention, and fail-closed `taut.lock` SHA-256 integrity.
 #[derive(Debug, Clone)]
@@ -1264,16 +1221,6 @@ pub fn resolve_auth_token(url: &str, auth_env: Option<&str>, is_git: bool) -> Op
     None
 }
 
-/// Minimal HTTP/1.1 client (pure `std::net::TcpStream` for `http://`, `curl` fallback for `https://`).
-pub fn http_request(
-    method: &str,
-    url: &str,
-    body: Option<&[u8]>,
-    content_type: Option<&str>,
-) -> Result<(u16, Vec<u8>), String> {
-    http_request_with_auth(method, url, body, content_type, None)
-}
-
 /// HTTP/1.1 client with optional `Authorization: Bearer <token>` authentication for private registries.
 pub fn http_request_with_auth(
     method: &str,
@@ -2023,10 +1970,4 @@ pub fn vendor_dependencies(
         vendored.push((dep_name, dst));
     }
     Ok(vendored)
-}
-
-/// Fetches remote `git` dependencies declared in `taut.toml` into `~/.taut/cache/git/`
-/// (compatible wrapper around `sync_all_dependencies`).
-pub fn sync_git_dependencies(pkg_dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
-    sync_all_dependencies(pkg_dir, None)
 }

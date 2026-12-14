@@ -147,6 +147,53 @@ fn pkg_collect_rel_assets(root Text, rel_prefix Text, depth Int, inout out List[
     Ok(true)
 }
 
+pure fn pkg_cmp_rel_path(a Text, b Text) Int {
+    let al = a.len()
+    let bl = b.len()
+    var ai = 0
+    var bi = 0
+    while ai < al && bi < bl {
+        var ae = ai
+        while ae < al && a.byte_at(ae) != b'/' {
+            ae += 1
+        }
+        var be = bi
+        while be < bl && b.byte_at(be) != b'/' {
+            be += 1
+        }
+        let cmp = sv_cmp_text_lex(a[ai..ae], b[bi..be])
+        if cmp != 0 {
+            return cmp
+        }
+        ai = if ae < al { ae + 1 } else { al }
+        bi = if be < bl { be + 1 } else { bl }
+    }
+    if ai < al {
+        1
+    } else if bi < bl {
+        -1
+    } else {
+        0
+    }
+}
+
+pure fn pkg_sort_rel_paths(xs List[Text]) List[Text] {
+    var out = xs
+    let n = out.len()
+    var i = 1
+    while i < n {
+        let key = out[i]
+        var j = i
+        while j > 0 && pkg_cmp_rel_path(out[j - 1], key) > 0 {
+            out[j] = out[j - 1]
+            j -= 1
+        }
+        out[j] = key
+        i += 1
+    }
+    out
+}
+
 /// Computes the deterministic SHA-256 package-tree content digest matching `crates/taut-pkg::hash_package_dir`.
 pub fn hash_package_tree(pkg_dir Text) Result[Text, Text] {
     if !fs.is_dir(pkg_dir) {
@@ -154,7 +201,30 @@ pub fn hash_package_tree(pkg_dir Text) Result[Text, Text] {
     }
     var rels List[Text] = []
     discard pkg_collect_rel_assets(pkg_dir, "", 0, rels)?
-    let sorted = pkg_sort_text_list(rels)
+    match Manifest.load_from_dir(pkg_dir) {
+        Ok(m) => {
+            for extra in m.include {
+                let norm = extra.trim()
+                if !norm.is_empty() {
+                    let ep = path.Path.join(pkg_dir, norm)
+                    if fs.is_file(ep) {
+                        var already = false
+                        for r in rels {
+                            if r == norm {
+                                already = true
+                                break
+                            }
+                        }
+                        if !already {
+                            rels.push(norm)
+                        }
+                    }
+                }
+            }
+        }
+        Err(_) => {}
+    }
+    let sorted = pkg_sort_rel_paths(rels)
     let b = text.TextBuilder.new()
     for rel in sorted {
         let full = path.Path.join(pkg_dir, rel)

@@ -678,8 +678,6 @@ dependencies = [
  "taut-rt",
  "taut-syntax",
  "taut-verify",
- "taut-wasm",
- "taut-wasm-client",
 ]
 
 [[package]]
@@ -700,8 +698,6 @@ dependencies = [
  "taut-rt",
  "taut-syntax",
  "taut-verify",
- "taut-wasm",
- "taut-wasm-client",
 ]
 
 [[package]]
@@ -815,21 +811,6 @@ dependencies = [
  "taut-prove",
  "taut-syntax",
 ]
-
-[[package]]
-name = "taut-wasm"
-version = "0.6.1"
-dependencies = [
- "taut-gpu",
- "taut-lower",
- "taut-mir",
- "taut-syntax",
- "taut-verify",
-]
-
-[[package]]
-name = "taut-wasm-client"
-version = "0.6.1"
 
 [[package]]
 name = "taut-wasm-playground"
