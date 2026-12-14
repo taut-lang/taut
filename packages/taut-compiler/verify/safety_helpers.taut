@@ -1,0 +1,530 @@
+// packages/taut-compiler/verify/safety_helpers.taut
+// Gate outcome-polarity condition helpers (`DEF-130`) and AST type/ident helpers.
+
+import std.text
+import taut_compiler.syntax
+
+impl SafetyChecker {
+    pure fn check_if_expr(
+        inout self,
+        arena syntax.AstArena,
+        en syntax.ExprNode,
+        types TypeTable,
+        inout env SafetyEnv,
+        is_gate_fn Bool,
+        is_test_fn Bool,
+        has_prereq_linear Bool,
+        in_ghost Bool,
+        loop_depth Int,
+        is_return_pos Bool,
+        depth Int
+    ) Bool {
+        let cond_g = self.check_expr(
+            arena,
+            en.cond,
+            types,
+            env,
+            is_gate_fn,
+            is_test_fn,
+            has_prereq_linear,
+            in_ghost,
+            loop_depth,
+            false,
+            v_inc(depth)
+        )
+        if !ghost_flow_allowed(in_ghost, cond_g) {
+            self.add_diag(
+                DiagCode.E0703,
+                "ghost expression cannot control runtime `if` branch",
+                "guard ghost branching inside `ghost { ... }`",
+                en.span
+            )
+        }
+        var then_env = env.clone_env()
+        var else_env = env.clone_env()
+        // Extract gate outcome polarity for `then` vs `else` (`DEF-130`)
+        if !in_ghost {
+            self.apply_cond_gate_polarity(arena, en.cond, env, then_env, else_env)
+        }
+
+        let base_lin_count = len(env.linears)
+        self.check_stmts(
+            arena,
+            en.stmts,
+            types,
+            then_env,
+            is_gate_fn,
+            is_test_fn,
+            has_prereq_linear,
+            in_ghost,
+            loop_depth,
+            v_inc(depth)
+        )
+        if !then_env.diverged {
+            self.check_unconsumed_linears(then_env, base_lin_count, en.span)
+        }
+
+        if en.rhs.is_some() {
+            discard self.check_expr(
+                arena,
+                en.rhs,
+                types,
+                else_env,
+                is_gate_fn,
+                is_test_fn,
+                has_prereq_linear,
+                in_ghost,
+                loop_depth,
+                is_return_pos,
+                v_inc(depth)
+            )
+            if !else_env.diverged {
+                self.check_unconsumed_linears(else_env, base_lin_count, en.span)
+            }
+        }
+
+        self.merge_branch_envs(env, then_env, else_env, base_lin_count, en.span)
+        false
+    }
+
+    pure fn check_match_expr(
+        inout self,
+        arena syntax.AstArena,
+        en syntax.ExprNode,
+        types TypeTable,
+        inout env SafetyEnv,
+        is_gate_fn Bool,
+        is_test_fn Bool,
+        has_prereq_linear Bool,
+        in_ghost Bool,
+        loop_depth Int,
+        is_return_pos Bool,
+        depth Int
+    ) Bool {
+        let sg = self.check_expr(
+            arena,
+            en.lhs,
+            types,
+            env,
+            is_gate_fn,
+            is_test_fn,
+            has_prereq_linear,
+            in_ghost,
+            loop_depth,
+            false,
+            v_inc(depth)
+        )
+        if !ghost_flow_allowed(in_ghost, sg) {
+            self.add_diag(DiagCode.E0703, "ghost expression cannot be matched in runtime `match`", "", en.span)
+        }
+        let scr_gate = self.resolve_gate_subject(arena, en.lhs, env)
+        let base_lin_count = len(env.linears)
+        var joined_init = false
+        var joined_env = env.clone_env()
+        var ai = 0
+        while ai < len(en.arms) {
+            let arm = en.arms[ai]
+            var arm_env = env.clone_env()
+            if !in_ghost && !scr_gate.is_empty() {
+                let arm_pol = self.match_arm_gate_polarity(arena, arm.pat, scr_gate)
+                if arm_pol.tag() != GatePolarity.GateNone.tag() {
+                    arm_env.set_gate(scr_gate, arm_pol)
+                }
+            }
+            discard self.check_expr(
+                arena,
+                arm.body,
+                types,
+                arm_env,
+                is_gate_fn,
+                is_test_fn,
+                has_prereq_linear,
+                in_ghost,
+                loop_depth,
+                is_return_pos,
+                v_inc(depth)
+            )
+            if !arm_env.diverged {
+                self.check_unconsumed_linears(arm_env, base_lin_count, arm.span)
+                if !joined_init {
+                    joined_env = arm_env
+                    joined_init = true
+                } else {
+                    self.merge_branch_envs(joined_env, joined_env.clone_env(), arm_env, base_lin_count, arm.span)
+                }
+            }
+            ai = v_inc(ai)
+        }
+        if joined_init {
+            env = joined_env
+        } else {
+            env.diverged = true
+        }
+        false
+    }
+
+    pure fn merge_branch_envs(
+        inout self,
+        inout out_env SafetyEnv,
+        a SafetyEnv,
+        b SafetyEnv,
+        base_lin_count Int,
+        sp syntax.Span
+    ) {
+        if a.diverged && b.diverged {
+            out_env.diverged = true
+            return
+        }
+        if a.diverged {
+            out_env = b
+            return
+        }
+        if b.diverged {
+            out_env = a
+            return
+        }
+        // Check linear consistency on every shared outer binding
+        var i = 0
+        while i < base_lin_count && i < len(a.linears) && i < len(b.linears) {
+            let sa = a.linears[i].state.tag() as Int
+            let sb = b.linears[i].state.tag() as Int
+            if !lin_branch_consistent(sa, sb) {
+                self.add_diag(
+                    DiagCode.E0821,
+                    "`@linear` binding `" ++ a.linears[i].name ++ "` is consumed inconsistently across branches",
+                    "consume `" ++ a.linears[i].name ++ "` on every branch or none",
+                    sp
+                )
+            }
+            // Take consumed state if either branch consumed to avoid cascading errors
+            let merged_st = if sa == 2 || sb == 2 { LinearState.LinConsumed } else { a.linears[i].state }
+            if i < len(out_env.linears) {
+                let s0 = out_env.linears[i]
+                out_env.linears[i] = LinearSlot {
+                    name = s0.name
+                    ty_name = s0.ty_name
+                    state = merged_st
+                    loop_depth = s0.loop_depth
+                    minted_local = s0.minted_local
+                    minted_unauth = s0.minted_unauth
+                    decl_span = s0.decl_span
+                }
+            }
+            i = v_inc(i)
+        }
+        // Forward must-dominate gate join: a gate stays Positive only if Positive in BOTH branches
+        var merged_gates List[GateFact] = []
+        var gi = 0
+        while gi < len(a.gates) {
+            let gname = a.gates[gi].gate_name
+            let pa = a.gates[gi].pol.tag() as Int
+            let pb = b.get_gate(gname).tag() as Int
+            if gate_allows_sink(pa) && gate_allows_sink(pb) {
+                merged_gates.push(GateFact { gate_name = gname, pol = GatePolarity.GatePositive })
+            }
+            gi = v_inc(gi)
+        }
+        out_env.gates = merged_gates
+        out_env.diverged = false
+    }
+
+    // ========================================================================
+    // 6. Gate Outcome-Polarity Condition Helpers (`DEF-130`)
+    // ========================================================================
+
+    pure fn apply_cond_gate_polarity(
+        self,
+        arena syntax.AstArena,
+        cond syntax.ExprId,
+        base_env SafetyEnv,
+        inout then_env SafetyEnv,
+        inout else_env SafetyEnv
+    ) {
+        match arena_get_expr(arena, cond) {
+            Some(ce) => {
+                // `if !gate(...)` or `if !ok`
+                if ce.kind.tag() == syntax.ExprKind.ExUnary.tag() && ce.un_op.tag() == syntax.UnOpKind.UnNot.tag() {
+                    let gname = self.resolve_gate_subject(arena, ce.lhs, base_env)
+                    if !gname.is_empty() {
+                        match self.find_gate_meta(gname) {
+                            Some(gm) => {
+                                if gm.valid_ret {
+                                    let pos = if gm.ok_bool { GatePolarity.GatePositive } else { GatePolarity.GateNegative }
+                                    let neg = self.polarity_from_tag(gate_negate_polarity(pos.tag() as Int))
+                                    then_env.set_gate(gname, neg)
+                                    else_env.set_gate(gname, pos)
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                    return
+                }
+                // `if gate(...)` or `if ok`
+                let direct_g = self.resolve_gate_subject(arena, cond, base_env)
+                if !direct_g.is_empty() {
+                    match self.find_gate_meta(direct_g) {
+                        Some(gm) => {
+                            if gm.valid_ret {
+                                let pos = if gm.ok_bool { GatePolarity.GatePositive } else { GatePolarity.GateNegative }
+                                let neg = self.polarity_from_tag(gate_negate_polarity(pos.tag() as Int))
+                                then_env.set_gate(direct_g, pos)
+                                else_env.set_gate(direct_g, neg)
+                            }
+                        }
+                        None => {}
+                    }
+                    return
+                }
+                // `if gate(...) == true / false / N / Enum.Ok` or `if a && b`
+                if ce.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+                    if ce.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
+                        self.apply_cond_gate_polarity(arena, ce.lhs, base_env, then_env, else_env)
+                        self.apply_cond_gate_polarity(arena, ce.rhs, base_env, then_env, else_env)
+                        return
+                    }
+                    if ce.bin_op.tag() == syntax.BinOpKind.BinEq.tag()
+                        || ce.bin_op.tag() == syntax.BinOpKind.BinNe.tag() {
+                        let lg = self.resolve_gate_subject(arena, ce.lhs, base_env)
+                        if !lg.is_empty() {
+                            match self.find_gate_meta(lg) {
+                                Some(gm) => {
+                                    if gm.valid_ret {
+                                        let rhs_matches = self.expr_matches_gate_ok(arena, ce.rhs, gm)
+                                        let then_pos = if ce.bin_op.tag() == syntax.BinOpKind.BinEq.tag() { rhs_matches } else { !rhs_matches }
+                                        let p_then = if then_pos { GatePolarity.GatePositive } else { GatePolarity.GateNegative }
+                                        let p_else = self.polarity_from_tag(gate_negate_polarity(p_then.tag() as Int))
+                                        then_env.set_gate(lg, p_then)
+                                        else_env.set_gate(lg, p_else)
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+
+    pure fn match_arm_gate_polarity(self, arena syntax.AstArena, pat syntax.PatId, gate_name Text) GatePolarity {
+        match arena_get_pat(arena, pat) {
+            Some(pn) => {
+                if pn.name == "Ok" || pn.name == "Some" {
+                    return GatePolarity.GatePositive
+                }
+                if pn.name == "Err" || pn.name == "None" {
+                    return GatePolarity.GateNegative
+                }
+                match self.find_gate_meta(gate_name) {
+                    Some(gm) => {
+                        if !gm.ok_tag.is_empty() && pn.name == gm.ok_tag {
+                            return GatePolarity.GatePositive
+                        }
+                        if pn.kind.tag() == syntax.PatKind.PatWild.tag() {
+                            return GatePolarity.GateNegative
+                        }
+                        GatePolarity.GateNegative
+                    }
+                    None => GatePolarity.GateNone
+                }
+            }
+            None => GatePolarity.GateNone
+        }
+    }
+
+    pure fn expr_matches_gate_ok(self, arena syntax.AstArena, eid syntax.ExprId, gm GateDeclMeta) Bool {
+        match arena_get_expr(arena, eid) {
+            Some(en) => {
+                if en.kind.tag() == syntax.ExprKind.ExBool.tag() {
+                    return (en.text == "true") == gm.ok_bool
+                }
+                if en.kind.tag() == syntax.ExprKind.ExInt.tag() && gm.has_ok_arg {
+                    match parse_int_lit(en.text) {
+                        Some(v) => { return v == gm.ok_int }
+                        None => {}
+                    }
+                }
+                if (en.kind.tag() == syntax.ExprKind.ExIdent.tag() || en.kind.tag() == syntax.ExprKind.ExField.tag())
+                    && !gm.ok_tag.is_empty() {
+                    return en.text == gm.ok_tag
+                }
+                false
+            }
+            None => false
+        }
+    }
+
+    pure fn polarity_from_tag(self, t Int) GatePolarity {
+        if t == 1 {
+            GatePolarity.GatePositive
+        } else if t == 2 {
+            GatePolarity.GateNegative
+        } else {
+            GatePolarity.GateNone
+        }
+    }
+
+    pure fn resolve_gate_subject(self, arena syntax.AstArena, eid syntax.ExprId, env SafetyEnv) Text {
+        let direct = self.expr_direct_gate_name(arena, eid)
+        if !direct.is_empty() {
+            return direct
+        }
+        let id = self.expr_direct_ident(arena, eid)
+        if !id.is_empty() {
+            return env.lookup_gate_var(id)
+        }
+        ""
+    }
+
+    pure fn expr_direct_gate_name(self, arena syntax.AstArena, eid syntax.ExprId) Text {
+        match arena_get_expr(arena, eid) {
+            Some(en) => {
+                if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
+                    let cname = self.expr_direct_ident(arena, en.lhs)
+                    if !cname.is_empty() && self.find_gate_meta(cname).is_some() {
+                        return cname
+                    }
+                }
+                if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && (en.text == "is_ok" || en.text == "is_some") {
+                    return self.expr_direct_gate_name(arena, en.lhs)
+                }
+                ""
+            }
+            None => ""
+        }
+    }
+
+    pure fn expr_direct_unauth_minter(self, arena syntax.AstArena, eid syntax.ExprId) Text {
+        match arena_get_expr(arena, eid) {
+            Some(en) => {
+                if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
+                    let cname = self.expr_direct_ident(arena, en.lhs)
+                    if !cname.is_empty() {
+                        return self.find_unauth_minter(cname)
+                    }
+                }
+                ""
+            }
+            None => ""
+        }
+    }
+
+    pure fn expr_is_linear_lit(self, arena syntax.AstArena, eid syntax.ExprId, lin_ty Text) Bool {
+        match arena_get_expr(arena, eid) {
+            Some(en) => en.kind.tag() == syntax.ExprKind.ExRecordLit.tag() && en.text == lin_ty
+            None => false
+        }
+    }
+
+    pure fn expr_linear_type(self, arena syntax.AstArena, eid syntax.ExprId, ann_ty TypeId, types TypeTable) Text {
+        if types.is_linear_type(ann_ty) {
+            return self.extract_linear_record_name(types.get(ann_ty), types)
+        }
+        match arena_get_expr(arena, eid) {
+            Some(en) => {
+                if en.kind.tag() == syntax.ExprKind.ExRecordLit.tag() {
+                    match types.find_record(en.text) {
+                        Some(r) => {
+                            if r.is_linear { return r.name }
+                        }
+                        None => {}
+                    }
+                }
+                if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
+                    let cname = self.expr_direct_ident(arena, en.lhs)
+                    match types.find_fn(cname) {
+                        Some(fs) => {
+                            if types.is_linear_type(fs.ret_ty) {
+                                return self.extract_linear_record_name(types.get(fs.ret_ty), types)
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
+                    let recv = self.expr_direct_ident(arena, en.lhs)
+                    match types.find_method(recv, en.text) {
+                        Some(m) => {
+                            if types.is_linear_type(m.ret_ty) {
+                                return self.extract_linear_record_name(types.get(m.ret_ty), types)
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                ""
+            }
+            None => ""
+        }
+    }
+
+    pure fn extract_linear_record_name(self, ty Ty, types TypeTable) Text {
+        if ty.kind.tag() == TyKind.TyRecord.tag() {
+            return ty.name
+        }
+        if ty.kind.tag() == TyKind.TyOption.tag() || ty.kind.tag() == TyKind.TyResult.tag() {
+            let e = types.get(ty.elem)
+            if e.kind.tag() == TyKind.TyRecord.tag() {
+                return e.name
+            }
+        }
+        ""
+    }
+
+    pure fn expr_direct_ident(self, arena syntax.AstArena, eid syntax.ExprId) Text {
+        match arena_get_expr(arena, eid) {
+            Some(en) => {
+                if en.kind.tag() == syntax.ExprKind.ExIdent.tag() { en.text } else { "" }
+            }
+            None => ""
+        }
+    }
+
+    pure fn expr_root_ident(self, arena syntax.AstArena, eid syntax.ExprId) Text {
+        match arena_get_expr(arena, eid) {
+            Some(en) => {
+                if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                    en.text
+                } else if en.kind.tag() == syntax.ExprKind.ExField.tag() {
+                    self.expr_root_ident(arena, en.lhs)
+                } else {
+                    ""
+                }
+            }
+            None => ""
+        }
+    }
+
+    pure fn lookup_ast_ty(self, arena syntax.AstArena, tid syntax.TypeId, types TypeTable) TypeId {
+        if !tid.is_some() {
+            return TypeId.from(0)
+        }
+        let idx = tid.raw() - 1
+        if idx < 0 || idx >= len(arena.types) {
+            return TypeId.from(0)
+        }
+        let tn = arena.types[idx]
+        if tn.name == "List" || tn.name == "Option" || tn.name == "Result" {
+            // Check already-interned or match primitive/record inside TypeTable
+            let found = types.lookup_named_type(tn.name)
+            if found.raw() > 0 { return found }
+            // Look for matching compound type in types.types
+            var i = 0
+            while i < len(types.types) {
+                if types.types[i].name == tn.name {
+                    if len(tn.args) == 0 {
+                        return types.types[i].id
+                    }
+                    let arg0 = self.lookup_ast_ty(arena, tn.args[0], types)
+                    if types.types[i].elem.raw() == arg0.raw() {
+                        return types.types[i].id
+                    }
+                }
+                i = v_inc(i)
+            }
+        }
+        types.lookup_named_type(tn.name)
+    }
+}

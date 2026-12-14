@@ -1,0 +1,888 @@
+// packages/taut-compiler/verify/types.taut
+// Nominal @distinct semantic IDs, @ffi.repr(UInt8) type/diagnostic/safety tags,
+// typed semantic HIR tables (TypeTable, SymTable, VerifiedHir), and AST helpers.
+
+import std.ffi
+import std.text
+import taut_compiler.syntax
+
+pub const VERIFY_I64_MAX Int = 9223372036854775807
+pub const VERIFY_I64_MIN Int = -9223372036854775807 - 1
+pub const VERIFY_MAX_DEPTH Int = 48
+
+/// Checked saturating non-negative increment for loop counters under `--strict-overflow`.
+pub pure fn v_inc(i Int) Int
+    ensures result >= 0
+{
+    if i < 0 {
+        0
+    } else if i < VERIFY_I64_MAX {
+        i + 1
+    } else {
+        i
+    }
+}
+
+/// Safe signed 64-bit integer division (`b != 0`, `I64_MIN / -1` guarded).
+pub pure fn safe_i64_div(a Int, b Int) Int {
+    if b == 0 {
+        0
+    } else if b == -1 {
+        if a > -9223372036854775807 - 1 { 0 - a } else { a }
+    } else {
+        a / b
+    }
+}
+
+/// Safe signed 64-bit integer remainder (`b != 0`, `I64_MIN % -1` guarded).
+pub pure fn safe_i64_rem(a Int, b Int) Int {
+    if b == 0 || b == -1 {
+        0
+    } else {
+        a % b
+    }
+}
+
+/// Checked non-negative decrement bounded below by 0.
+pub pure fn v_dec(i Int) Int
+    ensures result >= 0
+{
+    if i <= 0 { 0 } else { i - 1 }
+}
+
+/// Parses a decimal integer literal string (with optional `_` separators and leading `-`).
+pub pure fn parse_int_lit(raw Text) Option[Int] {
+    let n = raw.len()
+    if n == 0 {
+        return None
+    }
+    var i = 0
+    var neg = false
+    if raw.byte_at(0) == b'-' {
+        neg = true
+        i = 1
+    }
+    if i >= n {
+        return None
+    }
+    // Skip hex/bin/oct prefixes gracefully as None (interval top)
+    if i + 1 < n && raw.byte_at(i) == b'0' {
+        let p = raw.byte_at(i + 1)
+        if p == b'x' || p == b'X' || p == b'b' || p == b'B' || p == b'o' || p == b'O' {
+            return None
+        }
+    }
+    var acc = 0
+    var digits = 0
+    while i < n {
+        let ch = raw.byte_at(i)
+        if ch == b'_' {
+            i = v_inc(i)
+            continue
+        }
+        // Stop at type suffix like `u64` / `i32`
+        if ch == b'i' || ch == b'u' || ch == b'I' || ch == b'U' {
+            break
+        }
+        if ch < b'0' || ch > b'9' {
+            return None
+        }
+        let d = (ch as Int) - (b'0' as Int)
+        if acc < 0 || d < 0 || d > 9 {
+            return None
+        }
+        if acc > 922337203685477580 {
+            return None
+        }
+        if acc == 922337203685477580 && d > 7 {
+            return None
+        }
+        acc = acc * 10 + d
+        digits = v_inc(digits)
+        i = v_inc(i)
+    }
+    if digits == 0 || acc < 0 {
+        return None
+    }
+    if neg {
+        Some(0 - acc)
+    } else {
+        Some(acc)
+    }
+}
+
+// ============================================================================
+// 1. Zero-Cost Nominal `@distinct` Semantic IDs (`D-54`)
+// ============================================================================
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type TypeId = Int where self >= 0
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type SymId = Int where self >= 0
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type ScopeId = Int where self >= 0
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type ObligId = Int where self >= 0
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type GateId = Int where self >= 0
+
+// ============================================================================
+// 2. `@ffi.repr(UInt8)` Canonical Semantic & Diagnostic Tags (`D-60`)
+// ============================================================================
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum TyKind {
+    TyUnknown  = 0
+    TyUnit     = 1
+    TyBool     = 2
+    TyInt      = 3
+    TyInt8     = 4
+    TyInt16    = 5
+    TyInt32    = 6
+    TyInt64    = 7
+    TyUInt8    = 8
+    TyUInt16   = 9
+    TyUInt32   = 10
+    TyUInt64   = 11
+    TyFloat    = 12
+    TyFloat32  = 13
+    TyText     = 14
+    TyBytes    = 15
+    TyList     = 16
+    TyOption   = 17
+    TyResult   = 18
+    TyRecord   = 19
+    TyEnum     = 20
+    TyDistinct = 21
+    TyFn       = 22
+    TyTuple    = 23
+    TyError    = 24
+}
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum DiagCode {
+    E0201 = 0
+    E0202 = 1
+    E0205 = 2
+    E0206 = 3
+    E0207 = 4
+    E0235 = 5
+    E0301 = 6
+    E0410 = 7
+    E0411 = 8
+    E0412 = 9
+    E0413 = 10
+    E0414 = 11
+    E0703 = 12
+    E0763 = 13
+    E0821 = 14
+    E0823 = 15
+    E0001 = 16
+}
+
+impl DiagCode {
+    pub pure fn code_str(self) Text {
+        match self {
+            E0201 => "E0201"
+            E0202 => "E0202"
+            E0205 => "E0205"
+            E0206 => "E0206"
+            E0207 => "E0207"
+            E0235 => "E0235"
+            E0301 => "E0301"
+            E0410 => "E0410"
+            E0411 => "E0411"
+            E0412 => "E0412"
+            E0413 => "E0413"
+            E0414 => "E0414"
+            E0703 => "E0703"
+            E0763 => "E0763"
+            E0821 => "E0821"
+            E0823 => "E0823"
+            E0001 => "E0001"
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum ProofTier {
+    TierL0Interval     = 0
+    TierKernelFarkas   = 1
+    TierKernelBvBounds = 2
+}
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum SymKind {
+    SymVar    = 0
+    SymParam  = 1
+    SymFn     = 2
+    SymType   = 3
+    SymField  = 4
+    SymMethod = 5
+    SymConst  = 6
+}
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum LinearState {
+    LinUninit   = 0
+    LinLive     = 1
+    LinConsumed = 2
+}
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum GatePolarity {
+    GateNone     = 0
+    GatePositive = 1
+    GateNegative = 2
+}
+
+// ============================================================================
+// 3. Semantic Type, Symbol, Diagnostic, Proof & VerifiedHir Records
+// ============================================================================
+
+pub record Ty {
+    pub id      TypeId
+    pub kind    TyKind
+    pub name    Text
+    pub elem    TypeId
+    pub extra   TypeId
+    pub has_ref Bool
+    pub ref_lo  Int
+    pub ref_hi  Int
+}
+
+impl Ty {
+    pub pure fn is_int_scalar(self) Bool {
+        match self.kind {
+            TyInt => true
+            TyInt8 => true
+            TyInt16 => true
+            TyInt32 => true
+            TyInt64 => true
+            TyUInt8 => true
+            TyUInt16 => true
+            TyUInt32 => true
+            TyUInt64 => true
+            _ => false
+        }
+    }
+
+    pub pure fn is_numeric(self) Bool {
+        self.is_int_scalar() || self.kind.tag() == TyKind.TyFloat.tag() || self.kind.tag() == TyKind.TyFloat32.tag()
+    }
+
+    pub pure fn is_distinct(self) Bool {
+        self.kind.tag() == TyKind.TyDistinct.tag()
+    }
+
+    pub pure fn is_enum_like(self) Bool {
+        self.kind.tag() == TyKind.TyEnum.tag()
+            || self.kind.tag() == TyKind.TyOption.tag()
+            || self.kind.tag() == TyKind.TyResult.tag()
+    }
+
+    pub pure fn display_name(self) Text {
+        if !self.name.is_empty() {
+            return self.name
+        }
+        match self.kind {
+            TyUnknown => "Any"
+            TyUnit => "Unit"
+            TyBool => "Bool"
+            TyInt => "Int"
+            TyInt8 => "Int8"
+            TyInt16 => "Int16"
+            TyInt32 => "Int32"
+            TyInt64 => "Int64"
+            TyUInt8 => "UInt8"
+            TyUInt16 => "UInt16"
+            TyUInt32 => "UInt32"
+            TyUInt64 => "UInt64"
+            TyFloat => "Float"
+            TyFloat32 => "Float32"
+            TyText => "Text"
+            TyBytes => "Bytes"
+            TyList => "List"
+            TyOption => "Option"
+            TyResult => "Result"
+            TyRecord => "Record"
+            TyEnum => "Enum"
+            TyDistinct => "Distinct"
+            TyFn => "Fn"
+            TyTuple => "Tuple"
+            TyError => "<error>"
+        }
+    }
+}
+
+pub record FieldInfo {
+    pub name     Text
+    pub ty       TypeId
+    pub vis      syntax.VisKind
+    pub is_ghost Bool
+    pub owner    Text
+}
+
+pub record RecordInfo {
+    pub name         Text
+    pub ty_id        TypeId
+    pub fields       List[FieldInfo]
+    pub is_linear    Bool
+    pub is_ghost     Bool
+    pub is_external  Bool
+    pub where_exprs  List[syntax.ExprId]
+}
+
+pub record EnumInfo {
+    pub name      Text
+    pub ty_id     TypeId
+    pub variants  List[Text]
+    pub is_repr   Bool
+}
+
+pub record DistinctInfo {
+    pub name        Text
+    pub ty_id       TypeId
+    pub base_ty     TypeId
+    pub is_distinct Bool
+    pub has_bounds  Bool
+    pub bound_lo    Int
+    pub bound_hi    Int
+    pub where_expr  syntax.ExprId
+}
+
+pub record MethodInfo {
+    pub owner         Text
+    pub name          Text
+    pub has_self      Bool
+    pub is_inout_self Bool
+    pub is_pure       Bool
+    pub param_names   List[Text]
+    pub param_tys     List[TypeId]
+    pub ret_ty        TypeId
+    pub decl_id       syntax.DeclId
+}
+
+pub record FnSigInfo {
+    pub name         Text
+    pub is_pure      Bool
+    pub is_ghost     Bool
+    pub is_gate      Bool
+    pub gate_ok_tag  Text
+    pub is_sink      Bool
+    pub param_names  List[Text]
+    pub param_tys    List[TypeId]
+    pub param_inout  List[Bool]
+    pub ret_ty       TypeId
+    pub decl_id      syntax.DeclId
+    pub clauses      List[syntax.ExprId]
+}
+
+pub record TypeTable {
+    pub types     List[Ty]
+    pub records   List[RecordInfo]
+    pub enums     List[EnumInfo]
+    pub distincts List[DistinctInfo]
+    pub methods   List[MethodInfo]
+    pub fns       List[FnSigInfo]
+}
+
+impl TypeTable {
+    pub pure fn new() TypeTable {
+        var tbl = TypeTable {
+            types = []
+            records = []
+            enums = []
+            distincts = []
+            methods = []
+            fns = []
+        }
+        // Pre-intern primitive types at fixed indices 0..16
+        discard tbl.intern_prim(TyKind.TyUnknown, "Any")
+        discard tbl.intern_prim(TyKind.TyUnit, "Unit")
+        discard tbl.intern_prim(TyKind.TyBool, "Bool")
+        discard tbl.intern_prim(TyKind.TyInt, "Int")
+        discard tbl.intern_prim(TyKind.TyInt8, "Int8")
+        discard tbl.intern_prim(TyKind.TyInt16, "Int16")
+        discard tbl.intern_prim(TyKind.TyInt32, "Int32")
+        discard tbl.intern_prim(TyKind.TyInt64, "Int64")
+        discard tbl.intern_prim(TyKind.TyUInt8, "UInt8")
+        discard tbl.intern_prim(TyKind.TyUInt16, "UInt16")
+        discard tbl.intern_prim(TyKind.TyUInt32, "UInt32")
+        discard tbl.intern_prim(TyKind.TyUInt64, "UInt64")
+        discard tbl.intern_prim(TyKind.TyFloat, "Float")
+        discard tbl.intern_prim(TyKind.TyFloat32, "Float32")
+        discard tbl.intern_prim(TyKind.TyText, "Text")
+        discard tbl.intern_prim(TyKind.TyBytes, "Bytes")
+        discard tbl.intern_prim(TyKind.TyError, "<error>")
+        tbl
+    }
+
+    pub pure fn intern_prim(inout self, kind TyKind, name Text) TypeId {
+        let id = TypeId.from(len(self.types))
+        self.types.push(Ty {
+                id = id
+                kind = kind
+                name = name
+                elem = TypeId.from(0)
+                extra = TypeId.from(0)
+                has_ref = false
+                ref_lo = VERIFY_I64_MIN
+                ref_hi = VERIFY_I64_MAX
+        })
+        id
+    }
+
+    pub pure fn intern_compound(inout self, kind TyKind, name Text, elem TypeId, extra TypeId) TypeId {
+        let id = TypeId.from(len(self.types))
+        self.types.push(Ty {
+                id = id
+                kind = kind
+                name = name
+                elem = elem
+                extra = extra
+                has_ref = false
+                ref_lo = VERIFY_I64_MIN
+                ref_hi = VERIFY_I64_MAX
+        })
+        id
+    }
+
+    pub pure fn ty_unknown(self) TypeId { TypeId.from(0) }
+    pub pure fn ty_unit(self) TypeId { TypeId.from(1) }
+    pub pure fn ty_bool(self) TypeId { TypeId.from(2) }
+    pub pure fn ty_int(self) TypeId { TypeId.from(3) }
+    pub pure fn ty_float(self) TypeId { TypeId.from(12) }
+    pub pure fn ty_text(self) TypeId { TypeId.from(14) }
+    pub pure fn ty_bytes(self) TypeId { TypeId.from(15) }
+    pub pure fn ty_error(self) TypeId { TypeId.from(16) }
+
+    pub pure fn get(self, id TypeId) Ty {
+        let idx = id.raw()
+        if idx >= 0 && idx < len(self.types) {
+            return self.types[idx]
+        }
+        Ty {
+            id = TypeId.from(0)
+            kind = TyKind.TyUnknown
+            name = "Any"
+            elem = TypeId.from(0)
+            extra = TypeId.from(0)
+            has_ref = false
+            ref_lo = VERIFY_I64_MIN
+            ref_hi = VERIFY_I64_MAX
+        }
+    }
+
+    pub pure fn find_record(self, name Text) Option[RecordInfo] {
+        var i = 0
+        while i < len(self.records) {
+            if self.records[i].name == name {
+                return Some(self.records[i])
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    pub pure fn find_enum(self, name Text) Option[EnumInfo] {
+        var i = 0
+        while i < len(self.enums) {
+            if self.enums[i].name == name {
+                return Some(self.enums[i])
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    pub pure fn find_distinct(self, name Text) Option[DistinctInfo] {
+        var i = 0
+        while i < len(self.distincts) {
+            if self.distincts[i].name == name {
+                return Some(self.distincts[i])
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    pub pure fn find_fn(self, name Text) Option[FnSigInfo] {
+        var i = 0
+        while i < len(self.fns) {
+            if self.fns[i].name == name {
+                return Some(self.fns[i])
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    pub pure fn find_method(self, owner Text, mname Text) Option[MethodInfo] {
+        var i = 0
+        while i < len(self.methods) {
+            if self.methods[i].owner == owner && self.methods[i].name == mname {
+                return Some(self.methods[i])
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    pub pure fn is_known_type_name(self, name Text) Bool {
+        if name == "Int" || name == "Int8" || name == "Int16" || name == "Int32" || name == "Int64"
+            || name == "UInt8" || name == "UInt16" || name == "UInt32" || name == "UInt64"
+            || name == "Float" || name == "Float32" || name == "Float64" || name == "Bool"
+            || name == "Text" || name == "Bytes" || name == "Unit" || name == "List"
+            || name == "Option" || name == "Result" || name == "GhostSeq" || name == "GhostMap"
+            || name == "GhostSet" || name == "GhostMultiset" {
+            return true
+        }
+        if self.find_record(name).is_some() { return true }
+        if self.find_enum(name).is_some() { return true }
+        if self.find_distinct(name).is_some() { return true }
+        false
+    }
+
+    pub pure fn is_linear_type(self, id TypeId) Bool {
+        let t = self.get(id)
+        if t.kind.tag() == TyKind.TyRecord.tag() {
+            match self.find_record(t.name) {
+                Some(r) => { return r.is_linear }
+                None => {}
+            }
+        }
+        if t.kind.tag() == TyKind.TyOption.tag() || t.kind.tag() == TyKind.TyResult.tag() {
+            return self.is_linear_type(t.elem) || self.is_linear_type(t.extra)
+        }
+        false
+    }
+
+    pub pure fn is_ghost_type(self, id TypeId) Bool {
+        let t = self.get(id)
+        if t.name == "GhostSeq" || t.name == "GhostMap" || t.name == "GhostSet" || t.name == "GhostMultiset" {
+            return true
+        }
+        if t.kind.tag() == TyKind.TyRecord.tag() {
+            match self.find_record(t.name) {
+                Some(r) => { return r.is_ghost }
+                None => {}
+            }
+        }
+        false
+    }
+
+    pub pure fn lookup_named_type(self, name Text) TypeId {
+        if name == "Unit" { return TypeId.from(1) }
+        if name == "Bool" { return TypeId.from(2) }
+        if name == "Int" { return TypeId.from(3) }
+        if name == "Int8" { return TypeId.from(4) }
+        if name == "Int16" { return TypeId.from(5) }
+        if name == "Int32" { return TypeId.from(6) }
+        if name == "Int64" { return TypeId.from(7) }
+        if name == "UInt8" { return TypeId.from(8) }
+        if name == "UInt16" { return TypeId.from(9) }
+        if name == "UInt32" { return TypeId.from(10) }
+        if name == "UInt64" { return TypeId.from(11) }
+        if name == "Float" || name == "Float64" { return TypeId.from(12) }
+        if name == "Float32" { return TypeId.from(13) }
+        if name == "Text" { return TypeId.from(14) }
+        if name == "Bytes" { return TypeId.from(15) }
+        match self.find_record(name) {
+            Some(r) => { return r.ty_id }
+            None => {}
+        }
+        match self.find_enum(name) {
+            Some(e) => { return e.ty_id }
+            None => {}
+        }
+        match self.find_distinct(name) {
+            Some(d) => { return d.ty_id }
+            None => {}
+        }
+        TypeId.from(0)
+    }
+
+    pub pure fn resolve_ast_type(inout self, arena syntax.AstArena, tid syntax.TypeId) TypeId {
+        if !tid.is_some() {
+            return self.ty_unknown()
+        }
+        let idx = tid.raw() - 1
+        if idx < 0 || idx >= len(arena.types) {
+            return self.ty_unknown()
+        }
+        let tn = arena.types[idx]
+        match tn.kind {
+            TyNamed => {
+                if tn.name == "List" {
+                    let elem = if len(tn.args) >= 1 { self.resolve_ast_type(arena, tn.args[0]) } else { self.ty_unknown() }
+                    return self.intern_compound(TyKind.TyList, "List", elem, self.ty_unknown())
+                }
+                if tn.name == "Option" {
+                    let elem = if len(tn.args) >= 1 { self.resolve_ast_type(arena, tn.args[0]) } else { self.ty_unknown() }
+                    return self.intern_compound(TyKind.TyOption, "Option", elem, self.ty_unknown())
+                }
+                if tn.name == "Result" {
+                    let ok_t = if len(tn.args) >= 1 { self.resolve_ast_type(arena, tn.args[0]) } else { self.ty_unknown() }
+                    let err_t = if len(tn.args) >= 2 { self.resolve_ast_type(arena, tn.args[1]) } else { self.ty_unknown() }
+                    return self.intern_compound(TyKind.TyResult, "Result", ok_t, err_t)
+                }
+                if tn.name == "GhostSeq" || tn.name == "GhostMap" || tn.name == "GhostSet"
+                    || tn.name == "GhostMultiset" {
+                    let elem = if len(tn.args) >= 1 { self.resolve_ast_type(arena, tn.args[0]) } else { self.ty_unknown() }
+                    return self.intern_compound(TyKind.TyRecord, tn.name, elem, self.ty_unknown())
+                }
+                self.lookup_named_type(tn.name)
+            }
+            TyTuple => {
+                let e0 = if len(tn.args) >= 1 { self.resolve_ast_type(arena, tn.args[0]) } else { self.ty_unknown() }
+                let e1 = if len(tn.args) >= 2 { self.resolve_ast_type(arena, tn.args[1]) } else { self.ty_unknown() }
+                self.intern_compound(TyKind.TyTuple, "Tuple", e0, e1)
+            }
+            TyArray => {
+                let elem = if len(tn.args) >= 1 { self.resolve_ast_type(arena, tn.args[0]) } else { self.ty_unknown() }
+                self.intern_compound(TyKind.TyList, "Array", elem, self.ty_unknown())
+            }
+            TyFn => self.intern_compound(TyKind.TyFn, "Fn", self.ty_unknown(), self.ty_unknown())
+            _ => self.ty_unknown()
+        }
+    }
+}
+
+pub record SymEntry {
+    pub id       SymId
+    pub scope    ScopeId
+    pub kind     SymKind
+    pub name     Text
+    pub ty       TypeId
+    pub is_mut   Bool
+    pub is_ghost Bool
+}
+
+pub record SymTable {
+    pub entries    List[SymEntry]
+    pub next_scope Int
+}
+
+impl SymTable {
+    pub pure fn new() SymTable {
+        SymTable { entries = [], next_scope = 1 }
+    }
+
+    pub pure fn enter_scope(inout self) ScopeId {
+        let s = if self.next_scope < 0 { 0 } else { self.next_scope }
+        self.next_scope = v_inc(s)
+        ScopeId.from(s)
+    }
+
+    pub pure fn insert(
+        inout self,
+        scope ScopeId,
+        kind SymKind,
+        name Text,
+        ty TypeId,
+        is_mut Bool,
+        is_ghost Bool
+    ) SymId {
+        let id = SymId.from(len(self.entries))
+        self.entries.push(SymEntry { id, scope, kind, name, ty, is_mut, is_ghost })
+        id
+    }
+
+    pub pure fn lookup(self, name Text) Option[SymEntry] {
+        var i = len(self.entries)
+        while i > 0 {
+            let idx = v_dec(i)
+            if self.entries[idx].name == name {
+                return Some(self.entries[idx])
+            }
+            i = idx
+        }
+        None
+    }
+
+    pub pure fn truncate_to(inout self, mark Int) {
+        let m = if mark < 0 { 0 } else { mark }
+        while len(self.entries) > m {
+            discard self.entries.pop()
+        }
+    }
+}
+
+pub record Diag {
+    pub code    DiagCode
+    pub message Text
+    pub hint    Text
+    pub line    Int
+    pub col     Int
+}
+
+impl Diag {
+    pub pure fn new(code DiagCode, message Text, hint Text, span syntax.Span) Diag {
+        Diag {
+            code = code
+            message = message
+            hint = hint
+            line = span.line
+            col = span.col
+        }
+    }
+
+    pub pure fn format(self) Text {
+        let b = text.TextBuilder.new()
+        b.push("error[")
+        b.push(self.code.code_str())
+        b.push("] at ")
+        b.push_int(self.line)
+        b.push(":")
+        b.push_int(self.col)
+        b.push(": ")
+        b.push(self.message)
+        if !self.hint.is_empty() {
+            b.push(" (hint: ")
+            b.push(self.hint)
+            b.push(")")
+        }
+        b.finish()
+    }
+}
+
+pub record ProofEntry {
+    pub id      ObligId
+    pub tier    ProofTier
+    pub detail  Text
+    pub line    Int
+}
+
+pub record ExprTypeEntry {
+    pub expr_id syntax.ExprId
+    pub ty_id   TypeId
+}
+
+pub record VerifiedHir {
+    pub types      TypeTable
+    pub expr_types List[ExprTypeEntry]
+}
+
+impl VerifiedHir {
+    pub pure fn new(types TypeTable) VerifiedHir {
+        VerifiedHir { types = types, expr_types = [] }
+    }
+
+    pub pure fn record_expr_ty(inout self, eid syntax.ExprId, tid TypeId) {
+        self.expr_types.push(ExprTypeEntry { expr_id = eid, ty_id = tid })
+    }
+
+    pub pure fn expr_ty(self, eid syntax.ExprId) TypeId {
+        var i = len(self.expr_types)
+        while i > 0 {
+            let idx = v_dec(i)
+            if self.expr_types[idx].expr_id.raw() == eid.raw() {
+                return self.expr_types[idx].ty_id
+            }
+            i = idx
+        }
+        TypeId.from(0)
+    }
+}
+
+pub record VerifyReport {
+    pub ok               Bool
+    pub diagnostics      List[Diag]
+    pub proofs           List[ProofEntry]
+    pub l0_proofs        Int
+    pub farkas_certified Int
+    pub bv_certified     Int
+    pub hir              VerifiedHir
+}
+
+impl VerifyReport {
+    pub pure fn has_code(self, c DiagCode) Bool {
+        var i = 0
+        while i < len(self.diagnostics) {
+            if self.diagnostics[i].code.tag() == c.tag() {
+                return true
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    pub pure fn total_proofs(self) Int {
+        len(self.proofs)
+    }
+}
+
+/// Checks if an attribute list contains an attribute matching `path`.
+pub pure fn attrs_has(attrs List[syntax.AttrNode], path Text) Bool {
+    var i = 0
+    while i < len(attrs) {
+        if attrs[i].path == path {
+            return true
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+/// Safe arena lookup for `ExprNode` (`ExprId` is 1-based; 0 is none).
+pub pure fn arena_get_expr(arena syntax.AstArena, eid syntax.ExprId) Option[syntax.ExprNode] {
+    if !eid.is_some() {
+        return None
+    }
+    let idx = eid.raw() - 1
+    if idx >= 0 && idx < len(arena.exprs) {
+        Some(arena.exprs[idx])
+    } else {
+        None
+    }
+}
+
+/// Safe arena lookup for `StmtNode` (`StmtId` is 1-based; 0 is none).
+pub pure fn arena_get_stmt(arena syntax.AstArena, sid syntax.StmtId) Option[syntax.StmtNode] {
+    if !sid.is_some() {
+        return None
+    }
+    let idx = sid.raw() - 1
+    if idx >= 0 && idx < len(arena.stmts) {
+        Some(arena.stmts[idx])
+    } else {
+        None
+    }
+}
+
+/// Safe arena lookup for `DeclNode` (`DeclId` is 1-based; 0 is none).
+pub pure fn arena_get_decl(arena syntax.AstArena, did syntax.DeclId) Option[syntax.DeclNode] {
+    if !did.is_some() {
+        return None
+    }
+    let idx = did.raw() - 1
+    if idx >= 0 && idx < len(arena.decls) {
+        Some(arena.decls[idx])
+    } else {
+        None
+    }
+}
+
+/// Safe arena lookup for `PatNode` (`PatId` is 1-based; 0 is none).
+pub pure fn arena_get_pat(arena syntax.AstArena, pid syntax.PatId) Option[syntax.PatNode] {
+    if !pid.is_some() {
+        return None
+    }
+    let idx = pid.raw() - 1
+    if idx >= 0 && idx < len(arena.pats) {
+        Some(arena.pats[idx])
+    } else {
+        None
+    }
+}

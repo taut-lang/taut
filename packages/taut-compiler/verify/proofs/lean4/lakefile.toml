@@ -1,0 +1,9 @@
+name = "taut_compiler_verify_proofs"
+version = "0.1.0"
+defaultTargets = ["TautSpecDefs", "VerifyMetatheory"]
+
+[[lean_lib]]
+name = "TautSpecDefs"
+
+[[lean_lib]]
+name = "VerifyMetatheory"

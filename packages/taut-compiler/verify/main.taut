@@ -1,0 +1,261 @@
+// packages/taut-compiler/verify/main.taut
+// Pure-Taut Semantic Verifier & Type/Refinement/Safety Checker Entrypoint (`D-75` Stage 2 Phase 4).
+// Pipeline: `taut_compiler.syntax.Parser` -> `Resolver` (`VerifiedHir`) ->
+//           `L0Verifier` (`taut_kernel` Farkas & BV certificates) ->
+//           `SafetyChecker` (`E0821` linear, `D-72` `E0763`/`E0823`, `E0703` ghost).
+
+import taut_kernel as tk
+import std.os.args
+import std.os.fs
+import std.os.io
+import std.text
+import taut_compiler.syntax
+
+pub record PureVerifier {}
+
+impl PureVerifier {
+    /// Runs the complete Pure-Taut parse -> resolve -> L0/kernel verify -> safety rules pipeline.
+    pub pure fn check_source(src Text, strict_overflow Bool) VerifyReport {
+        match syntax.Parser.parse_source(src) {
+            Err(se) => {
+                let d = Diag {
+                    code = DiagCode.E0001
+                    message = "syntax error: " ++ se.message
+                    hint = "fix syntax error before verification"
+                    line = se.span.line
+                    col = se.span.col
+                }
+                VerifyReport {
+                    ok = false
+                    diagnostics = [d]
+                    proofs = []
+                    l0_proofs = 0
+                    farkas_certified = 0
+                    bv_certified = 0
+                    hir = VerifiedHir.new(TypeTable.new())
+                }
+            }
+            Ok(parsed) => {
+                var diags List[Diag] = []
+                var pe = 0
+                while pe < len(parsed.errors) {
+                    let se = parsed.errors[pe]
+                    diags.push(Diag {
+                            code = DiagCode.E0001
+                            message = "syntax error: " ++ se.message
+                            hint = ""
+                            line = se.span.line
+                            col = se.span.col
+                    })
+                    pe = v_inc(pe)
+                }
+
+                // Pass 1 & 2: Symbol & Type resolution -> VerifiedHir
+                var resolver = Resolver.new()
+                let hir = resolver.resolve_program(parsed.arena, parsed.program)
+                var ri = 0
+                while ri < len(resolver.diagnostics) {
+                    diags.push(resolver.diagnostics[ri])
+                    ri = v_inc(ri)
+                }
+
+                // Pass 3: L0 Interval Abstract Interpretation + `taut_kernel` Farkas/BV certificates
+                var l0 = L0Verifier.new(strict_overflow)
+                l0.verify_program(parsed.arena, parsed.program, hir.types)
+                var li = 0
+                while li < len(l0.diagnostics) {
+                    diags.push(l0.diagnostics[li])
+                    li = v_inc(li)
+                }
+
+                // Pass 4: Safety rules (E0821 linear, D-72 E0763/E0823 gate/provenance, E0703 ghost)
+                var safety = SafetyChecker.new()
+                safety.check_program(parsed.arena, parsed.program, hir.types)
+                var si = 0
+                while si < len(safety.diagnostics) {
+                    diags.push(safety.diagnostics[si])
+                    si = v_inc(si)
+                }
+
+                VerifyReport {
+                    ok = len(diags) == 0
+                    diagnostics = diags
+                    proofs = l0.proofs
+                    l0_proofs = l0.l0_proofs
+                    farkas_certified = l0.farkas_certified
+                    bv_certified = l0.bv_certified
+                    hir = hir
+                }
+            }
+        }
+    }
+
+    /// Formats a `VerifyReport` as deterministic machine-readable JSON.
+    pub pure fn format_json(report VerifyReport) Text {
+        let b = text.TextBuilder.new()
+        b.push("{\"ok\":")
+        b.push(if report.ok { "true" } else { "false" })
+        b.push(",\"l0_proofs\":")
+        b.push_int(report.l0_proofs)
+        b.push(",\"farkas_certified\":")
+        b.push_int(report.farkas_certified)
+        b.push(",\"bv_certified\":")
+        b.push_int(report.bv_certified)
+        b.push(",\"diagnostics\":[")
+        var i = 0
+        while i < len(report.diagnostics) {
+            if i > 0 { b.push(",") }
+            let d = report.diagnostics[i]
+            b.push("{\"code\":\"")
+            b.push(d.code.code_str())
+            b.push("\",\"line\":")
+            b.push_int(d.line)
+            b.push(",\"col\":")
+            b.push_int(d.col)
+            b.push(",\"message\":\"")
+            push_json_escaped(b, d.message)
+            b.push("\"}")
+            i = v_inc(i)
+        }
+        b.push("]}")
+        b.finish()
+    }
+
+    /// Formats a `VerifyReport` for human CLI output.
+    pub pure fn format_human(report VerifyReport) Text {
+        let b = text.TextBuilder.new()
+        if report.ok {
+            b.push("OK: verified cleanly (proofs=")
+            b.push_int(report.l0_proofs)
+            b.push(", farkas=")
+            b.push_int(report.farkas_certified)
+            b.push(", bv=")
+            b.push_int(report.bv_certified)
+            b.push(")")
+        } else {
+            var i = 0
+            while i < len(report.diagnostics) {
+                if i > 0 { b.push("\n") }
+                b.push(report.diagnostics[i].format())
+                i = v_inc(i)
+            }
+        }
+        b.finish()
+    }
+}
+
+pure fn push_json_escaped(b text.TextBuilder, s Text) {
+    let n = s.len()
+    var i = 0
+    while i < n {
+        let c = s.byte_at(i)
+        if c == b'"' {
+            b.push("\\\"")
+        } else if c == b'\\' {
+            b.push("\\\\")
+        } else if c == b'\n' {
+            b.push("\\n")
+        } else if c == b'\r' {
+            b.push("\\r")
+        } else if c == b'\t' {
+            b.push("\\t")
+        } else if i >= 0 && i < n {
+            b.push(s.slice(i, v_inc(i)))
+        }
+        i = v_inc(i)
+    }
+}
+
+pure fn run_builtin_self_test() Bool {
+    // 1. Positive L0 + Farkas relational bounds + BV overflow + non-zero divisor test
+    let ok_src = "pub pure fn safe_op(xs List[Int], i Int, d Int) Int\n    requires i >= 0\n    requires i <= 10000\n    requires i < len(xs)\n    requires d >= 1\n    requires d <= 100\n{\n    let v = xs[i]\n    let q = i / d\n    q + 1\n}\n"
+    let r_ok = PureVerifier.check_source(ok_src, true)
+    if !r_ok.ok || r_ok.farkas_certified < 1 || r_ok.bv_certified < 1 {
+        return false
+    }
+
+    // 2. Negative E0414 concrete counterexample probe
+    let bad_sub = "pub pure fn remaining(x Int) Int\n    requires x >= 0\n    requires x <= 110\n    ensures result >= 0\n{\n    100 - x\n}\n"
+    let r_ce = PureVerifier.check_source(bad_sub, false)
+    if r_ce.ok || !r_ce.has_code(DiagCode.E0414) {
+        return false
+    }
+
+    // 3. Negative E0763 gate dominance
+    let bad_gate = "@verify.gate\npub fn check_auth(u Int) Bool { u > 0 }\n@verify.requires_gate(check_auth)\npub fn run_admin(u Int) Int { u }\npub fn bad_entry(u Int) Int { run_admin(u) }\n"
+    let r_gate = PureVerifier.check_source(bad_gate, false)
+    if r_gate.ok || !r_gate.has_code(DiagCode.E0763) {
+        return false
+    }
+
+    // 4. Negative E0821 linear double-consume
+    let bad_lin = "@linear\npub record Tok { pub v Int }\n@mem.consume\npub fn consume(t Tok) Int { t.v }\npub fn dbl(t Tok) Int {\n    let a = consume(t)\n    let b = consume(t)\n    a + b\n}\n"
+    let r_lin = PureVerifier.check_source(bad_lin, false)
+    if r_lin.ok || !r_lin.has_code(DiagCode.E0821) {
+        return false
+    }
+
+    true
+}
+
+pub fn main() Int {
+    let argv = args.raw_args()
+    if len(argv) < 2 {
+        io.println("usage: taut-verify-pure check <file.taut> [--strict-overflow] [--json] | --self-test | --help")
+        return 2
+    }
+    let cmd = argv[1]
+    if cmd == "--help" || cmd == "-h" {
+        io.println("taut-verify-pure: 100% Pure-Taut Semantic & Formal Verifier (D-75 Stage 2)")
+        io.println("  check <file.taut> [--strict-overflow] [--json]")
+        io.println("  --self-test")
+        return 0
+    }
+    if cmd == "--self-test" {
+        if run_builtin_self_test() {
+            io.println("taut-verify-pure: self-test PASS (4/4 core verifier checks + taut_kernel Farkas/BV)")
+            return 0
+        }
+        io.println("taut-verify-pure: self-test FAIL")
+        return 1
+    }
+    if cmd == "check" {
+        var path = ""
+        var strict_ov = false
+        var json_mode = false
+        var i = 2
+        while i < len(argv) {
+            let a = argv[i]
+            if a == "--strict-overflow" {
+                strict_ov = true
+            } else if a == "--json" {
+                json_mode = true
+            } else if path.is_empty() {
+                path = a
+            }
+            i = v_inc(i)
+        }
+        if path.is_empty() {
+            io.println("error: missing <file.taut> argument")
+            return 2
+        }
+        match fs.read(path) {
+            Err(_) => {
+                io.println("error: could not read file `" ++ path ++ "`")
+                return 2
+            }
+            Ok(src) => {
+                let rep = PureVerifier.check_source(src, strict_ov)
+                if json_mode {
+                    io.println(PureVerifier.format_json(rep))
+                } else {
+                    io.println(PureVerifier.format_human(rep))
+                }
+                if rep.ok { 0 } else { 1 }
+            }
+        }
+    } else {
+        io.println("error: unknown command `" ++ cmd ++ "` (try `--help`)")
+        2
+    }
+}
