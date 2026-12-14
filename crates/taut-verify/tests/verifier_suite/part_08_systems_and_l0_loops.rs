@@ -997,6 +997,7 @@ pub pure fn use_domain_names(protocol Int, view Int, bounds Int, output Int, str
         let lin_borrow_ok = parse(
             r#"
 import std.mem
+import std.verify
 
 @linear
 pub record RenderPass {
@@ -1018,6 +1019,7 @@ pub fn inspect_pass(p RenderPass) Int {
     p.draws
 }
 
+@verify.gate
 pub fn open_pass(ok Bool) Result[RenderPass, Int] {
     if ok {
         Ok(RenderPass { draws = 0 })

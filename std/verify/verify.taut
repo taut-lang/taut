@@ -31,7 +31,7 @@ pub attr lean(...args Any)
 pub attr pin(...args Any)
 
 @builtin_attr("verify.gate")
-pub attr gate()
+pub attr gate(...args Any)
 
 @builtin_attr("verify.requires_gate")
 pub attr requires_gate(...args Any)

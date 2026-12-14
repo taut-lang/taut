@@ -704,14 +704,21 @@ pub(super) fn resolve_expr_type_name(
             Some(name.rsplit('.').next().unwrap_or(name).to_string())
         }
         ExprKind::Call { callee, args } => {
-            if args.len() == 1
-                && let ExprKind::Field { target, field } = &callee.kind
-                && field == "from_raw"
-            {
-                match &target.kind {
-                    ExprKind::Ident(tn) => return Some(tn.clone()),
-                    ExprKind::Field { field: tn, .. } => return Some(tn.clone()),
-                    _ => {}
+            if let ExprKind::Field { target, field } = &callee.kind {
+                if args.is_empty() && field == "raw" {
+                    return resolve_expr_type_name(
+                        target,
+                        local_types,
+                        record_field_types,
+                        repr_tag_fns,
+                    );
+                }
+                if args.len() == 1 && matches!(field.as_str(), "from_raw" | "from" | "new") {
+                    match &target.kind {
+                        ExprKind::Ident(tn) => return Some(tn.clone()),
+                        ExprKind::Field { field: tn, .. } => return Some(tn.clone()),
+                        _ => {}
+                    }
                 }
             }
             None
@@ -810,6 +817,155 @@ fn collect_expr_local_types(
             }
         }
         _ => {}
+    }
+}
+
+pub(super) fn is_unsigned_scalar_name(name: &str) -> bool {
+    let short = strip_pkg_mangle_prefix(name.rsplit('.').next().unwrap_or(name));
+    matches!(
+        short,
+        "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte"
+    )
+}
+
+fn strip_pkg_mangle_prefix(name: &str) -> &str {
+    if let Some(rest) = name.strip_prefix("__p")
+        && let Some(idx) = rest.find("__")
+        && rest[..idx].chars().all(|c| c.is_ascii_digit())
+    {
+        return &rest[idx + 2..];
+    }
+    name
+}
+
+/// Resolves a type name (including `@distinct` aliases, plain type aliases, `@ffi.repr(UInt*)`
+/// enums, and unsigned-backed bitfields) through `LayoutEngine` to decide whether its underlying
+/// machine representation is an unsigned integer scalar (`DEF-83`, `DEF-132`).
+pub(super) fn is_unsigned_type_name(name: &str, layout: Option<&LayoutEngine>) -> bool {
+    if is_unsigned_scalar_name(name) {
+        return true;
+    }
+    let Some(le) = layout else {
+        return false;
+    };
+    let mut cur = name.to_string();
+    for _ in 0..8 {
+        let short = strip_pkg_mangle_prefix(cur.rsplit('.').next().unwrap_or(cur.as_str())).to_string();
+        if is_unsigned_scalar_name(&short) {
+            return true;
+        }
+        let next = le
+            .aliases
+            .get(&cur)
+            .or_else(|| le.aliases.get(&short))
+            .or_else(|| {
+                le.aliases.iter().find_map(|(k, v)| {
+                    let ks = strip_pkg_mangle_prefix(k.rsplit('.').next().unwrap_or(k.as_str()));
+                    (ks == short).then_some(v)
+                })
+            });
+        if let Some(TypeExpr::Named { name: base, .. }) = next {
+            cur = base.clone();
+            continue;
+        }
+        let bf = le
+            .bitfields
+            .get(&cur)
+            .or_else(|| le.bitfields.get(&short))
+            .or_else(|| {
+                le.bitfields.iter().find_map(|(k, v)| {
+                    let ks = strip_pkg_mangle_prefix(k.rsplit('.').next().unwrap_or(k.as_str()));
+                    (ks == short).then_some(v)
+                })
+            });
+        if let Some(bf_decl) = bf {
+            if let TypeExpr::Named { name: bname, .. } = &bf_decl.backing_ty {
+                return is_unsigned_type_name(bname, Some(le));
+            }
+            if let Some(bl) = le.bitfield_layout(&bf_decl.name) {
+                return bl.backing.is_unsigned();
+            }
+        }
+        break;
+    }
+    false
+}
+
+/// Returns `true` iff `expr` has an unsigned integer type (`UInt8..UInt64`/`USize`/`Byte`),
+/// including `.raw()` on `@distinct UInt*` or unsigned-backed bitfields, so `>>` lowers to
+/// logical `tautUshr` (`BitVec.ushiftRight`) instead of signed arithmetic `tautShr` (`DEF-83`, `DEF-132`).
+pub(super) fn expr_is_unsigned_int(expr: &Expr, ctx: &super::LeanRenderCtx<'_>) -> bool {
+    match &expr.kind {
+        ExprKind::Cast { ty, .. } | ExprKind::TryCast { ty, .. } => {
+            if let TypeExpr::Named { name, .. } = ty {
+                is_unsigned_type_name(name, ctx.layout)
+            } else {
+                false
+            }
+        }
+        ExprKind::Ident(name) => ctx
+            .local_types
+            .get(name)
+            .is_some_and(|t| is_unsigned_type_name(t, ctx.layout)),
+        ExprKind::Field { target, field } => {
+            resolve_expr_type_name(target, ctx.local_types, ctx.record_field_types, ctx.repr_tag_fns)
+                .and_then(|recv| ctx.record_field_types.get(&(recv, field.clone())))
+                .is_some_and(|ft| is_unsigned_type_name(ft, ctx.layout))
+        }
+        ExprKind::Call { callee, args } => {
+            if let ExprKind::Field { target, field } = &callee.kind {
+                if args.is_empty() && field == "raw" {
+                    return expr_is_unsigned_int(target, ctx);
+                }
+                if args.len() == 1 && matches!(field.as_str(), "from" | "new" | "from_raw") {
+                    let tname = match &target.kind {
+                        ExprKind::Ident(tn) => Some(tn.as_str()),
+                        ExprKind::Field { field: tn, .. } => Some(tn.as_str()),
+                        _ => None,
+                    };
+                    if let Some(tn) = tname {
+                        return is_unsigned_type_name(tn, ctx.layout);
+                    }
+                }
+            }
+            false
+        }
+        ExprKind::Binary { op, left, right } => {
+            matches!(
+                op,
+                BinOp::Add
+                    | BinOp::Sub
+                    | BinOp::Mul
+                    | BinOp::Div
+                    | BinOp::Mod
+                    | BinOp::BitAnd
+                    | BinOp::BitOr
+                    | BinOp::BitXor
+                    | BinOp::Shl
+                    | BinOp::Shr
+            ) && (expr_is_unsigned_int(left, ctx) || expr_is_unsigned_int(right, ctx))
+        }
+        ExprKind::Unary { expr: inner, .. } | ExprKind::GenericInst { expr: inner, .. } => {
+            expr_is_unsigned_int(inner, ctx)
+        }
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
+            b.tail.as_deref().is_some_and(|t| expr_is_unsigned_int(t, ctx))
+        }
+        ExprKind::If {
+            then_block,
+            else_branch,
+            ..
+        } => {
+            then_block
+                .tail
+                .as_deref()
+                .is_some_and(|t| expr_is_unsigned_int(t, ctx))
+                || else_branch
+                    .as_deref()
+                    .is_some_and(|e| expr_is_unsigned_int(e, ctx))
+        }
+        ExprKind::Match { arms, .. } => arms.iter().any(|a| expr_is_unsigned_int(&a.body, ctx)),
+        _ => false,
     }
 }
 
