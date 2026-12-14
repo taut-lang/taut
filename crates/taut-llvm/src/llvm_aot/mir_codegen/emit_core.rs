@@ -118,6 +118,7 @@ pub(super) fn emit_fn_impl(
         env.records,
         env.sret_pod_fns,
         env.opt_unboxed_fns,
+        env.opt_unboxed_methods,
         sret_lay.as_ref(),
         opt_unboxed_ret,
     );

@@ -65,6 +65,7 @@ pub(super) struct MirCodegenEnv<'a> {
     pub(super) vtable_ifaces: &'a BTreeMap<String, String>,
     pub(super) sret_pod_fns: &'a BTreeMap<String, LlvmRecordLayout>,
     pub(super) opt_unboxed_fns: &'a BTreeSet<String>,
+    pub(super) opt_unboxed_methods: &'a BTreeMap<String, opt_abi::OptUnboxedMethodKind>,
     pub(super) drop_tags: &'a BTreeSet<i64>,
     pub(super) has_drops: bool,
     pub(super) source_files: &'a [String],
@@ -684,5 +685,239 @@ pub fn main() Int {
             "DEF-113 leaked objects: {}",
             stdout
         );
+    }
+
+    #[test]
+    fn mir_llvm_single_source_lowers_for_mutate_inout_and_scalar_enums() {
+        let src = r#"
+pub record Pair {
+    a Int
+    b Int
+}
+
+pub fn add_inout(inout acc Int, delta Int) Int {
+    acc = acc + delta
+    acc
+}
+
+pub fn add_twice_nested_inout(inout acc Int, delta Int) Int {
+    discard add_inout(acc, delta)
+    add_inout(acc, delta)
+}
+
+pub fn sum_for_range(n Int) Int {
+    var total = 0
+    for i in 1..=n {
+        total = total + i
+    }
+    total
+}
+
+pub fn mutate_pair_sum(x Int, y Int) Int {
+    var p = Pair { a = x, b = y }
+    p.a = p.a + 3
+    p.b = p.b * 2
+    p.a + p.b
+}
+
+pub fn scalar_option_result_sum(flag Bool, v Int) Int {
+    let opt Option[Int] = if flag { Some(v) } else { None }
+    let res Result[Int, Int] = if v > 0 { Ok(v + 1) } else { Err(-1) }
+    let a = match opt {
+        Some(x) => x
+        None => 0
+    }
+    let b = match res {
+        Ok(y) => y
+        Err(e) => e
+    }
+    a + b
+}
+
+pub fn float_list_dot_scale(scale Float) Int {
+    var xs List[Float] = [1.5, 2.5, 4.0]
+    xs[1] = xs[1] * scale
+    let total = xs[0] + xs[1] + xs[2]
+    if total > 10.4 && total < 10.6 { 11 } else { 0 }
+}
+
+pub fn main() Int {
+    var acc = 10
+    let r1 = add_twice_nested_inout(acc, 5)
+    let r2 = sum_for_range(5)
+    let r3 = mutate_pair_sum(4, 6)
+    let r4 = scalar_option_result_sum(true, 7)
+    let r5 = float_list_dot_scale(2.0)
+    acc + r1 + r2 + r3 + r4 + r5
+}
+"#;
+        let prog = taut_syntax::parse(src).expect("parse mir_codegen expanded program");
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+
+        let mut opts = BuildOptions {
+            opt_level: "O2".into(),
+            ..Default::default()
+        };
+        opts.apply_verified_mir(&rep.mir);
+        let (ir, stats) = emit_llvm_ir_with_mir_stats(&prog, &opts).expect("emit llvm ir");
+        for fn_name in [
+            "add_inout",
+            "add_twice_nested_inout",
+            "sum_for_range",
+            "mutate_pair_sum",
+            "scalar_option_result_sum",
+            "float_list_dot_scale",
+            "main",
+        ] {
+            assert!(
+                stats.lowered_from_mir.iter().any(|s| s == fn_name),
+                "expected `{}` in lowered_from_mir, stats={:?}",
+                fn_name,
+                stats
+            );
+            let marker = "; lowered from single-source taut-mir\ndefine";
+            let fn_sig = format!("@taut_fn_{}(", fn_name);
+            let pos = ir.find(&fn_sig).unwrap_or_else(|| {
+                panic!("missing LLVM fn `{}` in IR", fn_name);
+            });
+            let prefix = &ir[pos.saturating_sub(96)..pos];
+            assert!(
+                prefix.contains(marker),
+                "expected `{}` to lower via single-source taut-mir, got prefix:\n{}",
+                fn_name,
+                prefix
+            );
+        }
+
+        if has_clang() {
+            let bin = std::env::temp_dir().join(format!(
+                "taut_mir_lower_expanded_{}",
+                std::process::id()
+            ));
+            let (_art, out) = compile_and_run_for_test(&prog, &bin, &opts)
+                .expect("AOT compile & run expanded MIR-lowered program");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && stdout.contains("main() => 100"),
+                "unexpected AOT output: status={:?}\nstdout={}\nstderr={}",
+                out.status,
+                stdout,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+
+    #[test]
+    fn mir_llvm_single_source_covers_narrow_ints_text_push_defer_and_zero_leaks() {
+        let src = r#"
+pub enum Dir {
+    North
+    South
+    East
+    West
+}
+
+pub fn dir_score(d Int) Int {
+    let dir = if d == 0 { Dir.North } else if d == 1 { Dir.South } else if d == 2 { Dir.East } else { Dir.West }
+    match dir {
+        Dir.North => 10
+        Dir.South => 20
+        Dir.East => 30
+        Dir.West => 40
+    }
+}
+
+pub fn narrow_arith(a Int32, b UInt16) Int {
+    let s Int32 = a + (5 as Int32)
+    let u UInt16 = b + (3 as UInt16)
+    (s as Int) + (u as Int)
+}
+
+pub fn list_push_loop(n Int) Int {
+    var xs List[Int] = [1, 2]
+    var i = 0
+    while i < n {
+        xs.push(i + 10)
+        i = i + 1
+    }
+    var sum = 0
+    var j = 0
+    while j < len(xs) {
+        sum = sum + xs[j]
+        j = j + 1
+    }
+    sum
+}
+
+pub fn greet_tag(a Text, b Text) Text {
+    let joined = a ++ "-" ++ b
+    joined
+}
+
+pub fn defer_counter(inout acc Int) Int {
+    defer {
+        acc = acc + 7
+    }
+    acc = acc + 3
+    acc
+}
+
+pub fn main() Int {
+    let d = dir_score(2)
+    let n = narrow_arith(10 as Int32, 4 as UInt16)
+    let l = list_push_loop(3)
+    let g = greet_tag("hi", "taut")
+    let g_ok = if g == "hi-taut" && len(g) == 7 { 100 } else { 0 }
+    var c = 0
+    let before_defer = defer_counter(c)
+    // d=30, n=22, l=1+2+10+11+12=36, g_ok=100, before_defer=3, c=10 => 201
+    d + n + l + g_ok + before_defer + c
+}
+"#;
+        let prog = taut_syntax::parse(src).expect("parse mir_codegen wave2 program");
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+
+        let mut opts = BuildOptions {
+            opt_level: "O2".into(),
+            ..Default::default()
+        };
+        opts.apply_verified_mir(&rep.mir);
+        let (_ir, stats) = emit_llvm_ir_with_mir_stats(&prog, &opts).expect("emit llvm ir");
+        for fn_name in [
+            "dir_score",
+            "narrow_arith",
+            "list_push_loop",
+            "greet_tag",
+            "defer_counter",
+            "main",
+        ] {
+            assert!(
+                stats.lowered_from_mir.iter().any(|s| s == fn_name),
+                "expected `{}` to compile via single-source taut-mir -> LLVM, stats={:?}",
+                fn_name,
+                stats
+            );
+        }
+
+        if has_clang() {
+            let bin = std::env::temp_dir().join(format!(
+                "taut_mir_lower_wave2_{}",
+                std::process::id()
+            ));
+            let (_art, out) = compile_and_run_for_test(&prog, &bin, &opts)
+                .expect("AOT compile & run wave2 MIR-lowered program");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success()
+                    && stdout.contains("main() => 201")
+                    && stdout.contains("live_objects=0"),
+                "unexpected wave2 AOT output: status={:?}\nstdout={}\nstderr={}",
+                out.status,
+                stdout,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
     }
 }

@@ -106,9 +106,6 @@ fn emit_llvm_ir_units_inner(
     let layouts = LayoutTable::compute(&prepared);
     taut_lower::mir_prep::preprocess_program_for_mir_llvm(&mut prepared.program, &layouts);
     let program = &prepared.program;
-    let text_cmp_nodes: &BTreeSet<NodeId> = effective_mir
-        .map(|m| &m.hir.text_cmp_nodes)
-        .unwrap_or(&EMPTY_TEXT_CMP_NODES);
     let hints = taut_mir::MirProofHints {
         proved_safe_indices: proved_safe_indices.clone(),
         proved_no_overflow: proved_no_overflow.clone(),
@@ -116,7 +113,9 @@ fn emit_llvm_ir_units_inner(
         stack_promotable_vars: stack_promotable_vars.clone(),
         arena_verified_fns: BTreeSet::new(),
         fip_verified_fns: BTreeSet::new(),
-        text_cmp_nodes: text_cmp_nodes.clone(),
+        text_cmp_nodes: effective_mir
+            .map(|m| m.hir.text_cmp_nodes.clone())
+            .unwrap_or_default(),
     };
     let prepared_ssa_mir = taut_mir::lower_program_to_ssa_mir(program, &hints);
     let effective_last_use_move_nodes = if last_use_move_nodes.is_empty() {
@@ -478,6 +477,8 @@ fn emit_llvm_ir_units_inner(
         &record_names,
         &enum_names,
     );
+    let opt_unboxed_methods =
+        mir_codegen::opt_abi::classify_opt_unboxed_mir_methods(&prepared_ssa_mir);
 
     struct IrUnitAcc {
         fn_defs: String,
@@ -624,6 +625,7 @@ fn emit_llvm_ir_units_inner(
             vtable_ifaces: &vtable_ifaces,
             sret_pod_fns: &sret_pod_fns,
             opt_unboxed_fns: &opt_unboxed_fns,
+            opt_unboxed_methods: &opt_unboxed_methods,
             drop_tags: &drop_tags,
             has_drops: !drop_registrations.is_empty(),
             source_files: &program.source_files,
@@ -1592,266 +1594,3 @@ fn collect_needed_inline_helpers(
     out.push_str(&emitted_blocks);
     out
 }
-
-fn compute_reachable_fn_names(
-    sync_fns: &[&FnDecl],
-    async_fns: &[&FnDecl],
-    records: &BTreeMap<String, LlvmRecordLayout>,
-    vtable_by_sym: &BTreeMap<&str, &[String]>,
-    roots: BTreeSet<String>,
-) -> (BTreeSet<String>, BTreeSet<String>) {
-    let mut by_name: BTreeMap<&str, &FnDecl> = BTreeMap::new();
-    for f in sync_fns.iter().chain(async_fns.iter()) {
-        by_name.insert(f.name.as_str(), *f);
-    }
-
-    let mut visited: BTreeSet<String> = BTreeSet::new();
-    let mut visited_records: BTreeSet<String> = BTreeSet::new();
-    let mut used_vtables: BTreeSet<String> = BTreeSet::new();
-    let mut queue: Vec<String> = Vec::new();
-    for r in roots {
-        if by_name.contains_key(r.as_str()) && visited.insert(r.clone()) {
-            queue.push(r);
-        }
-    }
-
-    fn walk_block(
-        b: &Block,
-        by_name: &BTreeMap<&str, &FnDecl>,
-        records: &BTreeMap<String, LlvmRecordLayout>,
-        vtable_by_sym: &BTreeMap<&str, &[String]>,
-        visited: &mut BTreeSet<String>,
-        visited_records: &mut BTreeSet<String>,
-        used_vtables: &mut BTreeSet<String>,
-        queue: &mut Vec<String>,
-    ) {
-        for s in &b.stmts {
-            walk_stmt(s, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-        }
-        if let Some(tail) = &b.tail {
-            walk_expr(tail, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-        }
-    }
-
-    fn walk_stmt(
-        s: &Stmt,
-        by_name: &BTreeMap<&str, &FnDecl>,
-        records: &BTreeMap<String, LlvmRecordLayout>,
-        vtable_by_sym: &BTreeMap<&str, &[String]>,
-        visited: &mut BTreeSet<String>,
-        visited_records: &mut BTreeSet<String>,
-        used_vtables: &mut BTreeSet<String>,
-        queue: &mut Vec<String>,
-    ) {
-        match s {
-            Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
-                walk_expr(value, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-            }
-            Stmt::Assign { target, value, .. } => {
-                walk_expr(target, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                walk_expr(value, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-            }
-            Stmt::Return { value, .. } => {
-                if let Some(v) = value {
-                    walk_expr(v, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                }
-            }
-            Stmt::Assert { cond, .. } => {
-                walk_expr(cond, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-            }
-            Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
-                walk_block(body, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-            }
-            Stmt::While { cond, body, .. } => {
-                walk_expr(cond, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                walk_block(body, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-            }
-            Stmt::For {
-                iter, step, body, ..
-            } => {
-                walk_expr(iter, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                if let Some(st) = step {
-                    walk_expr(st, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                }
-                walk_block(body, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-            }
-            Stmt::Break { value, .. } => {
-                if let Some(v) = value {
-                    walk_expr(v, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                }
-            }
-            Stmt::Continue { .. } | Stmt::Ghost { .. } => {}
-            Stmt::Expr { expr, .. } => {
-                walk_expr(expr, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-            }
-        }
-    }
-
-    fn walk_expr(
-        e: &Expr,
-        by_name: &BTreeMap<&str, &FnDecl>,
-        records: &BTreeMap<String, LlvmRecordLayout>,
-        vtable_by_sym: &BTreeMap<&str, &[String]>,
-        visited: &mut BTreeSet<String>,
-        visited_records: &mut BTreeSet<String>,
-        used_vtables: &mut BTreeSet<String>,
-        queue: &mut Vec<String>,
-    ) {
-        match &e.kind {
-            ExprKind::Int(_)
-            | ExprKind::Float(_)
-            | ExprKind::Bool(_)
-            | ExprKind::CStr(_)
-            | ExprKind::ByteStr(_)
-            | ExprKind::UnitValue { .. }
-            | ExprKind::QuoteItems(_)
-            | ExprKind::QuoteMatchArms(_) => {}
-            ExprKind::Str(s) => {
-                if by_name.contains_key(s.as_str()) && visited.insert(s.clone()) {
-                    queue.push(s.clone());
-                }
-                if let Some(&fns) = vtable_by_sym.get(s.as_str()) {
-                    if used_vtables.insert(s.clone()) {
-                        for fn_name in fns {
-                            if by_name.contains_key(fn_name.as_str())
-                                && visited.insert(fn_name.clone())
-                            {
-                                queue.push(fn_name.clone());
-                            }
-                        }
-                    }
-                }
-            }
-            ExprKind::Ident(name) => {
-                if by_name.contains_key(name.as_str()) && visited.insert(name.clone()) {
-                    queue.push(name.clone());
-                }
-            }
-            ExprKind::Binary { left, right, .. } => {
-                walk_expr(left, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                walk_expr(right, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-            }
-            ExprKind::Unary { expr, .. }
-            | ExprKind::TupleIndex { target: expr, .. }
-            | ExprKind::Try(expr)
-            | ExprKind::ArrayRepeat { value: expr, .. }
-            | ExprKind::Cast { expr, .. }
-            | ExprKind::TryCast { expr, .. }
-            | ExprKind::Await(expr)
-            | ExprKind::Old(expr)
-            | ExprKind::GenericInst { expr, .. } => {
-                walk_expr(expr, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-            }
-            ExprKind::Call { callee, args } => {
-                walk_expr(callee, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                for a in args {
-                    walk_expr(&a.value, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                }
-            }
-            ExprKind::Field { target, field } => {
-                walk_expr(target, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                if field == "parse" {
-                    if let ExprKind::Ident(rname) = &target.kind {
-                        if visited_records.insert(rname.clone()) {
-                            if let Some(lay) = records.get(rname) {
-                                for inv in &lay.where_clauses {
-                                    walk_expr(inv, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                                }
-                                for fld in &lay.fields {
-                                    for wc in &fld.preds {
-                                        walk_expr(wc, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            ExprKind::Index { target, index } => {
-                walk_expr(target, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                walk_expr(index, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-            }
-            ExprKind::Range { start, end } => {
-                walk_expr(start, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                walk_expr(end, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-            }
-            ExprKind::Lambda { body, .. } => {
-                walk_expr(body, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-            }
-            ExprKind::RecordLit { fields, .. } => {
-                for (_, fe) in fields {
-                    walk_expr(fe, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                }
-            }
-            ExprKind::RecordUpdate { base, fields, .. } => {
-                walk_expr(base, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                for (_, fe) in fields {
-                    walk_expr(fe, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                }
-            }
-            ExprKind::Tuple(elems) | ExprKind::List(elems) | ExprKind::MacroCall { args: elems, .. } => {
-                for el in elems {
-                    walk_expr(el, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                }
-            }
-            ExprKind::Unsafe(b)
-            | ExprKind::Wrapping(b)
-            | ExprKind::Comptime(b)
-            | ExprKind::QuoteExpr(b)
-            | ExprKind::Block(b) => {
-                walk_block(b, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-            }
-            ExprKind::ComptimeIf {
-                cond,
-                then_block,
-                else_branch,
-            }
-            | ExprKind::If {
-                cond,
-                then_block,
-                else_branch,
-            } => {
-                walk_expr(cond, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                walk_block(then_block, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                if let Some(eb) = else_branch {
-                    walk_expr(eb, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                }
-            }
-            ExprKind::ComptimeFor { iter, body, .. } => {
-                walk_expr(iter, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                walk_block(body, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-            }
-            ExprKind::Match { scrutinee, arms } => {
-                walk_expr(scrutinee, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                for arm in arms {
-                    if let Some(g) = &arm.guard {
-                        walk_expr(g, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                    }
-                    walk_expr(&arm.body, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                }
-            }
-            ExprKind::Quantifier { lo, hi, body, .. } => {
-                walk_expr(lo, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                walk_expr(hi, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-                walk_expr(body, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
-            }
-        }
-    }
-
-    while let Some(fname) = queue.pop() {
-        if let Some(f) = by_name.get(fname.as_str()) {
-            walk_block(
-                &f.body,
-                &by_name,
-                records,
-                vtable_by_sym,
-                &mut visited,
-                &mut visited_records,
-                &mut used_vtables,
-                &mut queue,
-            );
-        }
-    }
-    (visited, used_vtables)
-}
-

@@ -94,6 +94,7 @@ impl MirOptPlan {
         records: &BTreeMap<String, LlvmRecordLayout>,
         sret_pod_fns: &BTreeMap<String, LlvmRecordLayout>,
         opt_unboxed_fns: &BTreeSet<String>,
+        opt_unboxed_methods: &BTreeMap<String, super::opt_abi::OptUnboxedMethodKind>,
         sret_lay: Option<&LlvmRecordLayout>,
         opt_unboxed_ret: bool,
     ) -> Self {
@@ -491,6 +492,21 @@ impl MirOptPlan {
                             MirInst::EnumFieldLoad { target, index, .. } => {
                                 *target == *dst && *index == 0
                             }
+                            MirInst::Call { callee: mc, args, .. } => {
+                                if let Some(&kind) = opt_unboxed_methods.get(mc) {
+                                    match kind {
+                                        super::opt_abi::OptUnboxedMethodKind::IsSome
+                                        | super::opt_abi::OptUnboxedMethodKind::IsNone => {
+                                            args.len() == 1 && args[0] == *dst
+                                        }
+                                        super::opt_abi::OptUnboxedMethodKind::UnwrapOr => {
+                                            args.len() == 2 && args[0] == *dst && args[1] != *dst
+                                        }
+                                    }
+                                } else {
+                                    false
+                                }
+                            }
                             _ => false,
                         },
                         _ => false,
@@ -867,7 +883,13 @@ fn find_rmw_move_out_loads(
                 if name.starts_with("__io_val_") || name.starts_with("__rmw_val_"))
         })
     });
-    if !has_rmw_tmp {
+    let has_consuming_call = reachable.iter().any(|&bi| {
+        mfn.blocks[bi].insts.iter().any(|inst| {
+            matches!(inst, MirInst::Call { callee, args, .. }
+                if !args.is_empty() && super::rc::is_consuming_first_arg_call(callee))
+        })
+    });
+    if !has_rmw_tmp && !has_consuming_call {
         return out;
     }
 
@@ -1277,6 +1299,109 @@ fn find_rmw_move_out_loads(
             }
             if hole_safe {
                 out.insert(c.leaf_val, c.ancestors.clone());
+            }
+        }
+
+        // Pass C: Direct consuming field update (`root.f = push(root.f, v)` / `list_pop_shrink(root.f)`):
+        // move `root.f` out via `@taut_rc_take_slot` iff ZERO instructions between `FieldLoad` and
+        // `FieldStore` can observe or mutate `root` (preserves arg eval order & zero-hole invariant!).
+        if has_consuming_call {
+            for (i_call, inst) in bb.insts.iter().enumerate() {
+                let MirInst::Call {
+                    dst: call_dst,
+                    callee,
+                    args,
+                    ..
+                } = inst
+                else {
+                    continue;
+                };
+                if args.is_empty() || !super::rc::is_consuming_first_arg_call(callee) {
+                    continue;
+                }
+                let leaf_val = args[0];
+                if out.contains_key(&leaf_val) || val_uses.get(&leaf_val).map_or(0, Vec::len) != 1 {
+                    continue;
+                }
+                let Some(&i_load) = def_idx.get(&leaf_val) else {
+                    continue;
+                };
+                if i_load >= i_call || !leaf_supported(&bb.insts[i_load]) {
+                    continue;
+                }
+                let MirInst::FieldLoad { target, field, .. } = &bb.insts[i_load] else {
+                    continue;
+                };
+                let Some(&i_root) = def_idx.get(target) else {
+                    continue;
+                };
+                if i_root >= i_load {
+                    continue;
+                }
+                let MirInst::LoadLocal {
+                    name: root_local, ..
+                } = &bb.insts[i_root]
+                else {
+                    continue;
+                };
+                // Must be stored straight back to `root_local.field` in `bb` right after `i_call`.
+                let mut found_wb: Option<(usize, usize)> = None;
+                for (i_wb, winst) in bb.insts.iter().enumerate().skip(i_call + 1) {
+                    if let MirInst::FieldStore {
+                        dst: fs_dst,
+                        target: wb_t,
+                        field: wf,
+                        val: wb_v,
+                    } = winst
+                        && wf == field
+                        && *wb_v == *call_dst
+                        && let Some(&i_wb_root) = def_idx.get(wb_t)
+                        && matches!(&bb.insts[i_wb_root], MirInst::LoadLocal { name: ln, .. } if ln == root_local)
+                        && bb.insts[i_wb + 1..].iter().take(2).any(|si| {
+                            matches!(si, MirInst::StoreLocal { name: sn, val: sv } if sn == root_local && *sv == *fs_dst)
+                        })
+                    {
+                        found_wb = Some((i_wb_root, i_wb));
+                        break;
+                    }
+                }
+                let Some((i_wb_root, i_wb)) = found_wb else {
+                    continue;
+                };
+                // Zero-Hole-Observation safety: no instruction in `(i_load + 1..i_wb)` (except the
+                // writeback's own `LoadLocal(root_local)` at `i_wb_root` and `i_call` itself) may
+                // observe, alias, or mutate `root_local`!
+                let mut safe = true;
+                for k in (i_load + 1)..i_wb {
+                    if k == i_wb_root || k == i_call {
+                        continue;
+                    }
+                    match &bb.insts[k] {
+                        MirInst::LoadLocal { name, .. }
+                        | MirInst::StoreLocal { name, .. }
+                        | MirInst::AddrOfLocal { name, .. }
+                        | MirInst::DropLocal { name }
+                        | MirInst::StoreIndex { target: name, .. }
+                            if name == root_local =>
+                        {
+                            safe = false;
+                            break;
+                        }
+                        MirInst::Call { .. } | MirInst::MethodCall { .. } => {
+                            // Reject any intervening call (e.g. `push(b.xs, replace_buf(b))`!).
+                            safe = false;
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                if safe
+                    && !args[1..].iter().any(|a| {
+                        val_local_origin.get(a).map(String::as_str) == Some(root_local.as_str())
+                    })
+                {
+                    out.insert(leaf_val, Vec::new());
+                }
             }
         }
     }

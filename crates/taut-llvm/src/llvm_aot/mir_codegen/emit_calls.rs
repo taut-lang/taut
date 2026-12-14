@@ -86,6 +86,39 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
         callee: &str,
         args: &[MirVal],
     ) -> Result<(), String> {
+        // 0. Zero-alloc fused `Option[Scalar]` method calls (`.is_some()`, `.is_none()`, `.unwrap_or()`)
+        if let Some(&kind) = self.env.opt_unboxed_methods.get(callee)
+            && let Some((tag_i1, pay_i64)) = args
+                .first()
+                .and_then(|a| self.unboxed_opt_regs.get(a).cloned())
+        {
+            match kind {
+                super::opt_abi::OptUnboxedMethodKind::IsSome => {
+                    self.code.push_str(&format!(
+                        "  %mv_{} = zext i1 {} to i64\n",
+                        dst.0, tag_i1
+                    ));
+                    return Ok(());
+                }
+                super::opt_abi::OptUnboxedMethodKind::IsNone => {
+                    let inv = self.fresh_tmp();
+                    self.code.push_str(&format!(
+                        "  {} = xor i1 {}, true\n  %mv_{} = zext i1 {} to i64\n",
+                        inv, tag_i1, dst.0, inv
+                    ));
+                    return Ok(());
+                }
+                super::opt_abi::OptUnboxedMethodKind::UnwrapOr if args.len() == 2 => {
+                    let fb = self.val_reg(args[1]);
+                    self.code.push_str(&format!(
+                        "  %mv_{} = select i1 {}, i64 {}, i64 {}\n",
+                        dst.0, tag_i1, pay_i64, fb
+                    ));
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
         // 1. Static mutable globals (`__mir_static_load/store/addr::<name>`)
         if let Some(gname) = callee.strip_prefix("__mir_static_load::") {
             let (gsym, _, _, _) = self

@@ -430,7 +430,12 @@ pub(super) fn compute_slot_move_outs_and_frontier_drops(
                                         if ubb == bid {
                                             uii.is_none_or(|k| k >= ii)
                                         } else {
-                                            reach_from_bid.is_some_and(|rs| rs.contains(&ubb))
+                                            // If `ov` was defined in a different block `ov_bb` (e.g.
+                                            // a loop condition `while len(xs) < n`), any use of `ov`
+                                            // inside `ov_bb` itself happened BEFORE entering `bid` (and
+                                            // on any backedge `ov` is freshly redefined in `ov_bb`)!
+                                            ubb != ov_bb
+                                                && reach_from_bid.is_some_and(|rs| rs.contains(&ubb))
                                         }
                                     })
                                 })
