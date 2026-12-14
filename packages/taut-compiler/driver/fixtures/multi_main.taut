@@ -1,0 +1,17 @@
+// packages/taut-compiler/driver/fixtures/multi_main.taut
+// Multi-file DDC test fixture importing `./multi_lib.taut`.
+
+import "./multi_lib.taut"
+
+pub fn main() Int {
+    let a = square_plus_one(6)
+    let b = square_plus_one(2)
+    // a = 37, b = 5 -> 42
+    if a + b == 42 {
+        println("MULTI_FILE_DDC_OK sum=42")
+        0
+    } else {
+        println("MULTI_FILE_DDC_FAIL")
+        1
+    }
+}

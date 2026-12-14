@@ -1,0 +1,605 @@
+// packages/taut-compiler/driver/pipeline.taut
+// Unified Pure-Taut Self-Hosting Compiler Pipeline uniting ALL 6 Pure-Taut subsystems:
+//   `taut_compiler.loader` + `taut_compiler.syntax` + `taut_verify_pure` (`taut_kernel`) +
+//   `taut_compiler.mir` (`perceus_rc` + `kbc_emit`) + `kova compile` + `cc` + `taut_compiler.lsp`.
+
+import taut_kernel
+import std.collections
+import std.crypto
+import std.os.env
+import std.os.fs
+import std.os.process
+import std.text
+import taut_compiler.loader
+import taut_compiler.mir
+import taut_compiler.syntax
+import taut_compiler_driver.spec
+import taut_verify_pure
+
+pub record CompilerPipeline {
+    pub version Text
+}
+
+impl CompilerPipeline {
+    pub pure fn new() CompilerPipeline {
+        CompilerPipeline { version = "0.7.0" }
+    }
+
+    /// Computes canonical 64-character lowercase SHA-256 hex digest of `data`.
+    pub pure fn sha256_hex_bytes(data Bytes) Text {
+        let digest = crypto.crypto_sha256_bytes(data)
+        crypto.crypto_bytes_to_hex(digest)
+    }
+
+    /// Discovers the `kova` binary (`KOVA_BIN` -> `$HOME/.local/bin/kova` -> `kova`).
+    pub fn find_kova_bin() Text {
+        match env.Env.get("KOVA_BIN") {
+            Some(p) => {
+                if !p.is_empty() && fs.is_file(p) {
+                    return p
+                }
+            }
+            None => {}
+        }
+        match env.Env.get("HOME") {
+            Some(h) => {
+                let local_kova = loader.PathUtil.join(h, ".local/bin/kova")
+                if fs.is_file(local_kova) {
+                    return local_kova
+                }
+            }
+            None => {}
+        }
+        "kova"
+    }
+
+    /// Detects host Kova target triple (`aarch64-macos`, `aarch64-linux`, `x86_64-linux`).
+    pub fn detect_kova_target(override_target Text) Text {
+        if !override_target.is_empty() {
+            return override_target
+        }
+        match env.Env.get("TAUT_KOVA_TARGET") {
+            Some(t) => {
+                if !t.is_empty() {
+                    return t
+                }
+            }
+            None => {}
+        }
+        let u_os = process.Process.spawn_capture("uname", ["-s"])
+        let u_arch = process.Process.spawn_capture("uname", ["-m"])
+        let os_s = u_os.stdout.trim()
+        let arch_s = u_arch.stdout.trim()
+        if os_s == "Darwin" {
+            "aarch64-macos"
+        } else if arch_s == "aarch64" || arch_s == "arm64" {
+            "aarch64-linux"
+        } else {
+            "x86_64-linux"
+        }
+    }
+
+    /// Derives a clean module identifier from a `.taut` file path.
+    pure fn module_name_from_path(path Text) Text {
+        let base = loader.PathUtil.file_name(path)
+        let stem = match base.strip_suffix(".taut") {
+            Some(s) => s
+            None => base
+        }
+        if stem.is_empty() { "taut_mod" } else { stem.replace_all("-", "_") }
+    }
+
+    /// Checks a single source string through `taut_verify_pure` (backed by `taut_kernel` Farkas/BV).
+    pub pure fn check_source(src Text, strict_overflow Bool) CheckSummary {
+        let rep = taut_verify_pure.PureVerifier.check_source(src, strict_overflow)
+        var msgs List[Text] = []
+        var i = 0
+        while i < len(rep.diagnostics) {
+            msgs.push(rep.diagnostics[i].format())
+            i = d_inc(i)
+        }
+        let l0p = if rep.l0_proofs < 0 { 0 } else { rep.l0_proofs }
+        let fp = if rep.farkas_certified < 0 { 0 } else { rep.farkas_certified }
+        let bvp = if rep.bv_certified < 0 { 0 } else { rep.bv_certified }
+        CheckSummary {
+            ok = rep.ok
+            files_checked = 1
+            modules_loaded = 1
+            l0_proofs = ProofTotal.from(l0p)
+            farkas_certified = ProofTotal.from(fp)
+            bv_certified = ProofTotal.from(bvp)
+            diag_count = DiagTotal.from(len(msgs))
+            messages = msgs
+            json_body = taut_verify_pure.PureVerifier.format_json(rep)
+        }
+    }
+
+    /// Checks a file OR multi-file project directory using `loader` + `syntax` + `taut_verify_pure`.
+    pub fn check_path(path Text, strict_overflow Bool, std_override Text) CheckSummary {
+        if fs.is_dir(path) {
+            let proj = loader.ProjectLoader.load_project(path, std_override, false)
+            var msgs List[Text] = []
+            var ei = 0
+            while ei < len(proj.errors) {
+                msgs.push(proj.errors[ei].display())
+                ei = d_inc(ei)
+            }
+            var total_l0 = 0
+            var total_farkas = 0
+            var total_bv = 0
+            var files_ok = 0
+            var mi = 0
+            while mi < len(proj.modules) {
+                if proj.modules[mi].origin.tag() == loader.DepOrigin.OriginLocal.tag() {
+                    var fi = 0
+                    while fi < len(proj.modules[mi].file_ids) {
+                        let fid = proj.modules[mi].file_ids[fi].raw()
+                        if fid >= 0 && fid < len(proj.files) {
+                            let lf = proj.files[fid]
+                            let rep = taut_verify_pure.PureVerifier.check_source(lf.source, strict_overflow)
+                            files_ok = d_inc(files_ok)
+                            total_l0 = d_add(total_l0, rep.l0_proofs)
+                            total_farkas = d_add(total_farkas, rep.farkas_certified)
+                            total_bv = d_add(total_bv, rep.bv_certified)
+                            var di = 0
+                            while di < len(rep.diagnostics) {
+                                msgs.push(lf.path ++ ": " ++ rep.diagnostics[di].format())
+                                di = d_inc(di)
+                            }
+                        }
+                        fi = d_inc(fi)
+                    }
+                }
+                mi = d_inc(mi)
+            }
+            let ok = proj.is_ok() && len(msgs) == 0
+            let jb = text.TextBuilder.new()
+            jb.push("{\"ok\":")
+            jb.push(if ok { "true" } else { "false" })
+            jb.push(",\"modules\":")
+            jb.push_int(len(proj.modules))
+            jb.push(",\"files_checked\":")
+            jb.push_int(files_ok)
+            jb.push(",\"l0_proofs\":")
+            jb.push_int(total_l0)
+            jb.push(",\"farkas_certified\":")
+            jb.push_int(total_farkas)
+            jb.push(",\"bv_certified\":")
+            jb.push_int(total_bv)
+            jb.push(",\"diagnostics\":")
+            jb.push_int(len(msgs))
+            jb.push("}")
+            let c_l0 = if total_l0 < 0 { 0 } else { total_l0 }
+            let c_fk = if total_farkas < 0 { 0 } else { total_farkas }
+            let c_bv = if total_bv < 0 { 0 } else { total_bv }
+            return CheckSummary {
+                ok = ok
+                files_checked = files_ok
+                modules_loaded = len(proj.modules)
+                l0_proofs = ProofTotal.from(c_l0)
+                farkas_certified = ProofTotal.from(c_fk)
+                bv_certified = ProofTotal.from(c_bv)
+                diag_count = DiagTotal.from(len(msgs))
+                messages = msgs
+                json_body = jb.finish()
+            }
+        }
+        match fs.read(path) {
+            Err(e) => {
+                let msg = "error[E0101]: cannot read `" ++ path ++ "`: " ++ e.message()
+                CheckSummary {
+                    ok = false
+                    files_checked = 0
+                    modules_loaded = 0
+                    l0_proofs = ProofTotal.from(0)
+                    farkas_certified = ProofTotal.from(0)
+                    bv_certified = ProofTotal.from(0)
+                    diag_count = DiagTotal.from(1)
+                    messages = [msg]
+                    json_body = "{\"ok\":false,\"diagnostics\":[{\"code\":\"E0101\"}]}"
+                }
+            }
+            Ok(src) => CompilerPipeline.check_source(src, strict_overflow)
+        }
+    }
+
+    /// Bundles a `.taut` source file with any local relative imports (`import "./foo.taut"`)
+    /// in deterministic topological order with fail-closed `E0102` cycle detection.
+    pub fn bundle_source_with_local_imports(entry_path Text) Result[Text, Text] {
+        let norm_entry = loader.PathUtil.normalize(entry_path)
+        let base_dir = loader.PathUtil.parent_dir(norm_entry)
+        var visited_paths List[Text] = []
+        var visited_srcs List[Text] = []
+        var topo_nodes List[loader.TopoNode] = []
+        var queue List[Text] = [norm_entry]
+        var head = 0
+        while head < len(queue) && len(visited_paths) < 64 {
+            let cur = queue[head]
+            head = d_inc(head)
+            var already = false
+            var vi = 0
+            while vi < len(visited_paths) {
+                if visited_paths[vi] == cur {
+                    already = true
+                }
+                vi = d_inc(vi)
+            }
+            if already {
+                continue
+            }
+            let src = match fs.read(cur) {
+                Ok(s) => s
+                Err(e) => { return Err("error[E0101]: failed to read `" ++ cur ++ "`: " ++ e.message()) }
+            }
+            let parsed = syntax.Parser.parse_source_with_recovery(src)
+            let imps = loader.ImportNormalizer.extract_imports(parsed.arena, parsed.program)
+            var deps List[Text] = []
+            let cur_dir = loader.PathUtil.parent_dir(cur)
+            var ii = 0
+            while ii < len(imps) {
+                let raw_k = imps[ii].module_key
+                if raw_k.starts_with("./") || raw_k.starts_with("../") || raw_k.ends_with(".taut") {
+                    let dep_path = loader.PathUtil.join(cur_dir, raw_k)
+                    deps.push(dep_path)
+                    queue.push(dep_path)
+                }
+                ii = d_inc(ii)
+            }
+            visited_paths.push(cur)
+            visited_srcs.push(src)
+            topo_nodes.push(loader.TopoNode.new(cur, deps))
+        }
+        // Single-file fast path (preserves exact source text verbatim)
+        if len(visited_paths) == 1 {
+            return Ok(visited_srcs[0])
+        }
+        // Verify acyclicity across local file imports via pinned `loader.TopoSorter`
+        let sorted = loader.TopoSorter.sort(topo_nodes)
+        if !sorted.ok {
+            let cyc_err = loader.LoaderError.cycle_error(base_dir, sorted.cycle)
+            return Err(cyc_err.display())
+        }
+        let b = text.TextBuilder.new()
+        var oi = 0
+        while oi < len(sorted.order) {
+            let target = sorted.order[oi]
+            var idx = 0
+            while idx < len(visited_paths) {
+                if visited_paths[idx] == target {
+                    // Strip local relative `import "./..."` lines when concatenating into unified module
+                    let lines = visited_srcs[idx].lines()
+                    var li = 0
+                    while li < len(lines) {
+                        let t = lines[li].trim()
+                        if !(t.starts_with("import \"./") || t.starts_with("import \"../")) {
+                            b.push_line(lines[li])
+                        }
+                        li = d_inc(li)
+                    }
+                    b.push_line("")
+                }
+                idx = d_inc(idx)
+            }
+            oi = d_inc(oi)
+        }
+        Ok(b.finish())
+    }
+
+    /// Runs the Pure-Taut front-end + verifier gate + MIR + Perceus RC (`DEF-134`) + KBC v1 emitter.
+    /// STRICTLY FAIL-CLOSED: refuses to emit `.kbc` when `!skip_verify` and verification fails!
+    pub pure fn compile_source_to_kbc(
+        mod_name Text,
+        src Text,
+        strict_overflow Bool,
+        skip_verify Bool
+    ) Result[(Bytes, Int, Int, spec.GateVerdict, CheckSummary), Text] {
+        var summary = CheckSummary.ok_empty()
+        var gate = spec.GateVerdict.GateSkipped
+        if !skip_verify {
+            summary = CompilerPipeline.check_source(src, strict_overflow)
+            if !spec.verify_gate_fail_closed(summary.ok)
+                || !spec.verify_gate_allows_emit(summary.ok, false) {
+                return Err("FAIL-CLOSED verification gate rejected `" ++ mod_name ++ "`:\n" ++ summary.format_human())
+            }
+            gate = spec.GateVerdict.GatePassed
+        } else {
+            if !spec.verify_gate_allows_emit(false, skip_verify) {
+                return Err("FAIL-CLOSED internal gate violation")
+            }
+        }
+
+        // Lower AST -> SSA MIR
+        var m = match mir.AstLowerer.lower_source(mod_name, src) {
+            Ok(mm) => mm
+            Err(e) => { return Err("MIR lowering failed: " ++ e) }
+        }
+        // Validate SSA invariants before RC planning
+        match m.validate_ssa() {
+            Ok(_) => {}
+            Err(e) => { return Err("MIR SSA validation failed: " ++ e) }
+        }
+        // Run formally verified Perceus RC planner (`DEF-134` proved)
+        let planner = mir.PerceusPlanner.new()
+        let plans = match planner.run_module(m) {
+            Ok(ps) => ps
+            Err(e) => { return Err("Perceus RC planning failed: " ++ e) }
+        }
+        // Emit Kova `.kbc` v1 wire bytes & validate header fail-closed
+        let emitter = mir.KbcEmitter.new()
+        let kbc = match emitter.emit_module(m) {
+            Ok(bs) => bs
+            Err(e) => { return Err("KBC v1 emission failed: " ++ e) }
+        }
+        let hdr = match mir.KbcEmitter.validate_header(kbc) {
+            Ok(h) => h
+            Err(e) => { return Err("KBC header validation failed: " ++ e) }
+        }
+        Ok((kbc, hdr.fn_count, len(plans), gate, summary))
+    }
+
+    /// Invokes `kova compile <kbc> <target> <obj> [-O2]` + `cc <obj> -o <exe>` to produce
+    /// a standalone native executable with ZERO LLVM and ZERO Rust!
+    pub fn compile_file_to_native(in_path Text, opts CompileOptions) Result[BuildArtifact, Text] {
+        let bundled = match CompilerPipeline.bundle_source_with_local_imports(in_path) {
+            Ok(s) => s
+            Err(e) => { return Err(e) }
+        }
+        let mod_name = CompilerPipeline.module_name_from_path(in_path)
+        let compiled = match CompilerPipeline.compile_source_to_kbc(
+            mod_name,
+            bundled,
+            opts.strict_overflow,
+            opts.skip_verify
+        ) {
+            Ok(v) => v
+            Err(e) => { return Err(e) }
+        }
+        let kbc = compiled.0
+        let fn_count = compiled.1
+        let rc_plans = compiled.2
+        let gate = compiled.3
+        let check_stats = compiled.4
+        let kbc_sha = CompilerPipeline.sha256_hex_bytes(kbc)
+        if !spec.sha256_hex_len_ok(kbc_sha.len()) {
+            return Err("invalid SHA-256 digest length for .kbc")
+        }
+
+        let kbc_path = if !opts.emit_kbc_path.is_empty() {
+            opts.emit_kbc_path
+        } else {
+            "/tmp/tautc_pure_" ++ mod_name ++ ".kbc"
+        }
+        match fs.write_bytes(kbc_path, kbc) {
+            Ok(_) => {}
+            Err(e) => { return Err("failed to write .kbc `" ++ kbc_path ++ "`: " ++ e.message()) }
+        }
+
+        let obj_path = if !opts.emit_obj_path.is_empty() {
+            opts.emit_obj_path
+        } else {
+            "/tmp/tautc_pure_" ++ mod_name ++ ".o"
+        }
+        let kova_bin = CompilerPipeline.find_kova_bin()
+        let target = CompilerPipeline.detect_kova_target(opts.target_override)
+        var kova_args List[Text] = ["compile", kbc_path, target, obj_path]
+        let oflag = opts.opt_level.kova_flag()
+        if !oflag.is_empty() {
+            kova_args.push(oflag)
+        }
+        let kova_res = process.Process.spawn_capture(kova_bin, kova_args)
+        if !kova_res.is_ok() {
+            if opts.emit_kbc_path.is_empty() {
+                discard fs.remove_file(kbc_path)
+            }
+            return Err("kova compile failed (exit=" ++ text.from_int(kova_res.exit_code) ++ "):\n" ++ kova_res.stderr ++ kova_res.stdout)
+        }
+
+        let obj_bytes_raw = match fs.read_bytes(obj_path) {
+            Ok(b) => b
+            Err(e) => { return Err("failed to read compiled .o `" ++ obj_path ++ "`: " ++ e.message()) }
+        }
+        let obj_sha = CompilerPipeline.sha256_hex_bytes(obj_bytes_raw)
+
+        let out_bin = if !opts.out_path.is_empty() {
+            opts.out_path
+        } else {
+            "/tmp/tautc_pure_" ++ mod_name ++ "_bin"
+        }
+        let link_res = process.Process.spawn_capture("cc", [obj_path, "-o", out_bin])
+        if opts.emit_kbc_path.is_empty() {
+            discard fs.remove_file(kbc_path)
+        }
+        if opts.emit_obj_path.is_empty() {
+            discard fs.remove_file(obj_path)
+        }
+        if !link_res.is_ok() {
+            return Err("cc link failed (exit=" ++ text.from_int(link_res.exit_code) ++ "):\n" ++ link_res.stderr)
+        }
+
+        Ok(BuildArtifact {
+                out_path = out_bin
+                kbc_bytes = ArtifactBytes.from(len(kbc))
+                obj_bytes = ArtifactBytes.from(len(obj_bytes_raw))
+                kbc_sha256 = kbc_sha
+                obj_sha256 = obj_sha
+                fn_count = fn_count
+                rc_plans = rc_plans
+                gate = gate
+                check_stats = check_stats
+        })
+    }
+
+    /// Compiles `in_path` via Pure-Taut + Kova and executes the resulting native binary directly.
+    pub fn run_file(in_path Text, opts CompileOptions) Result[process.CommandOutput, Text] {
+        var run_opts = opts
+        let mod_name = CompilerPipeline.module_name_from_path(in_path)
+        let tmp_bin = "/tmp/tautc_pure_run_" ++ mod_name
+        run_opts.out_path = tmp_bin
+        let art = match CompilerPipeline.compile_file_to_native(in_path, run_opts) {
+            Ok(a) => a
+            Err(e) => { return Err(e) }
+        }
+        let exec_res = process.Process.spawn_capture(art.out_path, [])
+        discard fs.remove_file(art.out_path)
+        Ok(exec_res)
+    }
+
+    /// Formats a `.taut` source file via `syntax.SyntaxFmt.format_program`.
+    pub fn format_file(in_path Text, check_only Bool) Result[(Bool, Text), Text] {
+        let src = match fs.read(in_path) {
+            Ok(s) => s
+            Err(e) => { return Err("failed to read `" ++ in_path ++ "`: " ++ e.message()) }
+        }
+        let parsed = match syntax.Parser.parse_source(src) {
+            Ok(p) => p
+            Err(se) => { return Err("parse error: " ++ se.message) }
+        }
+        let formatted = syntax.SyntaxFmt.format_program(parsed.arena, parsed.program)
+        let unchanged = formatted == src
+        if !check_only && !unchanged {
+            match fs.write(in_path, formatted) {
+                Ok(_) => {}
+                Err(e) => { return Err("failed to write `" ++ in_path ++ "`: " ++ e.message()) }
+            }
+        }
+        Ok((unchanged, formatted))
+    }
+
+    /// Independently audits a Taut JSON proof receipt using `taut_kernel.ReceiptAuditor`.
+    pub fn verify_receipt_file(path Text) Result[taut_kernel.AuditReport, Text] {
+        let raw = match fs.read(path) {
+            Ok(s) => s
+            Err(e) => { return Err("failed to read receipt `" ++ path ++ "`: " ++ e.message()) }
+        }
+        let auditor = taut_kernel.ReceiptAuditor.new()
+        Ok(auditor.audit_json(raw))
+    }
+
+    /// Automated 3-Stage Diverse Double-Compiling (DDC) determinism & fixed-point harness:
+    ///   - Compiles `target_path` independently in Pass A (`S2A`) and Pass B (`S2B`),
+    ///     comparing SHA-256 of both `.kbc` and `.o` artifacts.
+    ///   - If `opts.peer_compiler` is provided (e.g. LLVM-built Stage-1 vs Kova-built Stage-1),
+    ///     invokes the peer compiler to emit peer `.kbc` + `.o` and verifies cross-compiler
+    ///     `S1_kova == S1_llvm` bit-exactness!
+    ///   - Executes the compiled native `S2A` binary and verifies exit code `0`.
+    pub fn bootstrap_check_target(target_path Text, opts CompileOptions) Result[DdcReport, Text] {
+        var stage = StageId.s0()
+        stage = stage.next()
+        let mod_name = CompilerPipeline.module_name_from_path(target_path)
+
+        var opts_a = opts
+        opts_a.out_path = "/tmp/tautc_ddc_s2a_" ++ mod_name
+        opts_a.emit_kbc_path = "/tmp/tautc_ddc_s2a_" ++ mod_name ++ ".kbc"
+        opts_a.emit_obj_path = "/tmp/tautc_ddc_s2a_" ++ mod_name ++ ".o"
+        let art_a = match CompilerPipeline.compile_file_to_native(target_path, opts_a) {
+            Ok(a) => a
+            Err(e) => { return Err("DDC S2A compile failed: " ++ e) }
+        }
+        stage = stage.next()
+
+        var opts_b = opts
+        opts_b.out_path = "/tmp/tautc_ddc_s2b_" ++ mod_name
+        opts_b.emit_kbc_path = "/tmp/tautc_ddc_s2b_" ++ mod_name ++ ".kbc"
+        opts_b.emit_obj_path = "/tmp/tautc_ddc_s2b_" ++ mod_name ++ ".o"
+        let art_b = match CompilerPipeline.compile_file_to_native(target_path, opts_b) {
+            Ok(b) => b
+            Err(e) => {
+                discard fs.remove_file(opts_a.out_path)
+                discard fs.remove_file(opts_a.emit_kbc_path)
+                discard fs.remove_file(opts_a.emit_obj_path)
+                return Err("DDC S2B compile failed: " ++ e)
+            }
+        }
+        stage = stage.next()
+
+        let exec_res = process.Process.spawn_capture(art_a.out_path, [])
+
+        var peer_kbc_sha = ""
+        var peer_obj_sha = ""
+        var s1_equiv = true
+        if !opts.peer_compiler.is_empty() {
+            let pkbc = "/tmp/tautc_ddc_peer_" ++ mod_name ++ ".kbc"
+            let pobj = "/tmp/tautc_ddc_peer_" ++ mod_name ++ ".o"
+            let pbin = "/tmp/tautc_ddc_peer_" ++ mod_name
+            var pargs List[Text] = ["build", target_path, "-o", pbin, "--emit-kbc", pkbc, "--emit-obj", pobj]
+            if opts.strict_overflow {
+                pargs.push("--strict-overflow")
+            }
+            if opts.skip_verify {
+                pargs.push("--skip-verify")
+            }
+            let pres = process.Process.spawn_capture(opts.peer_compiler, pargs)
+            if pres.is_ok() {
+                match fs.read_bytes(pkbc) {
+                    Ok(pb) => { peer_kbc_sha = CompilerPipeline.sha256_hex_bytes(pb) }
+                    Err(_) => { s1_equiv = false }
+                }
+                match fs.read_bytes(pobj) {
+                    Ok(po) => { peer_obj_sha = CompilerPipeline.sha256_hex_bytes(po) }
+                    Err(_) => { s1_equiv = false }
+                }
+                let kbc_ok = spec.ddc_hashes_match(
+                    spec.sha256_hex_len_ok(art_a.kbc_sha256.len()),
+                    spec.sha256_hex_len_ok(peer_kbc_sha.len()),
+                    art_a.kbc_sha256 == peer_kbc_sha
+                )
+                let obj_ok = spec.ddc_hashes_match(
+                    spec.sha256_hex_len_ok(art_a.obj_sha256.len()),
+                    spec.sha256_hex_len_ok(peer_obj_sha.len()),
+                    art_a.obj_sha256 == peer_obj_sha
+                )
+                s1_equiv = kbc_ok && obj_ok
+            } else {
+                s1_equiv = false
+            }
+            discard fs.remove_file(pkbc)
+            discard fs.remove_file(pobj)
+            discard fs.remove_file(pbin)
+        }
+
+        // Clean up S2A / S2B temporary build outputs
+        discard fs.remove_file(opts_a.out_path)
+        discard fs.remove_file(opts_a.emit_kbc_path)
+        discard fs.remove_file(opts_a.emit_obj_path)
+        discard fs.remove_file(opts_b.out_path)
+        discard fs.remove_file(opts_b.emit_kbc_path)
+        discard fs.remove_file(opts_b.emit_obj_path)
+
+        let s2_kbc_eq = spec.ddc_hashes_match(
+            spec.sha256_hex_len_ok(art_a.kbc_sha256.len()),
+            spec.sha256_hex_len_ok(art_b.kbc_sha256.len()),
+            art_a.kbc_sha256 == art_b.kbc_sha256
+        )
+        let s2_obj_eq = spec.ddc_hashes_match(
+            spec.sha256_hex_len_ok(art_a.obj_sha256.len()),
+            spec.sha256_hex_len_ok(art_b.obj_sha256.len()),
+            art_a.obj_sha256 == art_b.obj_sha256
+        )
+        let fixed_ok = spec.ddc_fixed_point_holds(s1_equiv, s2_kbc_eq && s2_obj_eq)
+            && exec_res.is_ok()
+        let status = if fixed_ok {
+            spec.DdcStatus.DdcBitExact
+        } else {
+            spec.DdcStatus.DdcDiverged
+        }
+        let detail = if fixed_ok {
+            "0-byte diff verified across S2A == S2B (.kbc & .o) and native exec PASS"
+        } else {
+            "DDC mismatch or non-zero native exec exit"
+        }
+        Ok(DdcReport {
+                status = status
+                stage_reached = stage
+                target_path = target_path
+                kbc_sha256_s2a = art_a.kbc_sha256
+                kbc_sha256_s2b = art_b.kbc_sha256
+                obj_sha256_s2a = art_a.obj_sha256
+                obj_sha256_s2b = art_b.obj_sha256
+                peer_kbc_sha256 = peer_kbc_sha
+                peer_obj_sha256 = peer_obj_sha
+                exec_exit_code = exec_res.exit_code
+                exec_stdout = exec_res.stdout
+                detail = detail
+        })
+    }
+}

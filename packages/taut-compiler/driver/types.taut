@@ -1,0 +1,237 @@
+// packages/taut-compiler/driver/types.taut
+// Nominal @distinct IDs, checked arithmetic helpers, and canonical OOP DTOs
+// for the unified Pure-Taut compiler driver (`tautc-pure`).
+
+import std.text
+import taut_compiler_driver.spec
+
+/// Checked saturating non-negative increment for `--strict-overflow` loop counters.
+pub pure fn d_inc(i Int) Int
+    ensures result >= 0
+{
+    if i < 0 {
+        0
+    } else if i < spec.MAX_DRIVER_INT {
+        i + 1
+    } else {
+        i
+    }
+}
+
+/// Checked saturating non-negative addition for `--strict-overflow` totals.
+pub pure fn d_add(a Int, b Int) Int
+    ensures result >= 0
+{
+    let x = if a < 0 { 0 } else { a }
+    let y = if b < 0 { 0 } else { b }
+    if x <= spec.MAX_DRIVER_INT - y {
+        x + y
+    } else {
+        spec.MAX_DRIVER_INT
+    }
+}
+
+/// Checked non-negative decrement bounded below by 0.
+pub pure fn d_dec(i Int) Int
+    ensures result >= 0
+{
+    if i <= 0 { 0 } else { i - 1 }
+}
+
+// ============================================================================
+// Nominal @distinct IDs (0 bytes runtime overhead)
+// ============================================================================
+
+@distinct
+@derive(Eq, Ord, Hash, Display)
+pub type StageId = Int where self >= 0 && self <= 3
+
+@distinct
+@derive(Eq, Ord, Hash, Display)
+pub type ArtifactBytes = Int where self >= 0
+
+@distinct
+@derive(Eq, Ord, Hash, Display)
+pub type ProofTotal = Int where self >= 0
+
+@distinct
+@derive(Eq, Ord, Hash, Display)
+pub type DiagTotal = Int where self >= 0
+
+impl StageId {
+    pub pure fn s0() StageId {
+        StageId.from(0)
+    }
+
+    pub pure fn s1() StageId {
+        StageId.from(1)
+    }
+
+    pub pure fn s2a() StageId {
+        StageId.from(2)
+    }
+
+    pub pure fn s2b() StageId {
+        StageId.from(3)
+    }
+
+    pub pure fn next(self) StageId {
+        StageId.from(spec.stage_monotonic_advance(self.raw()))
+    }
+}
+
+// ============================================================================
+// Core Driver Configuration & Result Records
+// ============================================================================
+
+pub record CompileOptions {
+    pub out_path        Text
+    pub emit_kbc_path   Text
+    pub emit_obj_path   Text
+    pub std_override    Text
+    pub peer_compiler   Text
+    pub target_override Text
+    pub opt_level       spec.OptLevel
+    pub strict_overflow Bool
+    pub skip_verify     Bool
+    pub json_output     Bool
+    pub fmt_check_only  Bool
+}
+
+impl CompileOptions {
+    pub pure fn default() CompileOptions {
+        CompileOptions {
+            out_path = ""
+            emit_kbc_path = ""
+            emit_obj_path = ""
+            std_override = ""
+            peer_compiler = ""
+            target_override = ""
+            opt_level = spec.OptLevel.OptO2
+            strict_overflow = false
+            skip_verify = false
+            json_output = false
+            fmt_check_only = false
+        }
+    }
+}
+
+pub record CheckSummary {
+    pub ok               Bool
+    pub files_checked    Int
+    pub modules_loaded   Int
+    pub l0_proofs        ProofTotal
+    pub farkas_certified ProofTotal
+    pub bv_certified     ProofTotal
+    pub diag_count       DiagTotal
+    pub messages         List[Text]
+    pub json_body        Text
+}
+
+impl CheckSummary {
+    pub pure fn ok_empty() CheckSummary {
+        CheckSummary {
+            ok = true
+            files_checked = 0
+            modules_loaded = 0
+            l0_proofs = ProofTotal.from(0)
+            farkas_certified = ProofTotal.from(0)
+            bv_certified = ProofTotal.from(0)
+            diag_count = DiagTotal.from(0)
+            messages = []
+            json_body = "{\"ok\":true}"
+        }
+    }
+
+    pub pure fn format_human(self) Text {
+        let b = text.TextBuilder.new()
+        if self.ok {
+            b.push("PASS (files=")
+            b.push_int(self.files_checked)
+            b.push(", modules=")
+            b.push_int(self.modules_loaded)
+            b.push(", l0_proofs=")
+            b.push_int(self.l0_proofs.raw())
+            b.push(", farkas=")
+            b.push_int(self.farkas_certified.raw())
+            b.push(", bv=")
+            b.push_int(self.bv_certified.raw())
+            b.push(")")
+        } else {
+            b.push("FAIL (diagnostics=")
+            b.push_int(self.diag_count.raw())
+            b.push(")")
+            var i = 0
+            while i < len(self.messages) {
+                b.push("\n  ")
+                b.push(self.messages[i])
+                i = d_inc(i)
+            }
+        }
+        b.finish()
+    }
+}
+
+pub record BuildArtifact {
+    pub out_path    Text
+    pub kbc_bytes   ArtifactBytes
+    pub obj_bytes   ArtifactBytes
+    pub kbc_sha256  Text
+    pub obj_sha256  Text
+    pub fn_count    Int
+    pub rc_plans    Int
+    pub gate        spec.GateVerdict
+    pub check_stats CheckSummary
+}
+
+pub record DdcReport {
+    pub status          spec.DdcStatus
+    pub stage_reached   StageId
+    pub target_path     Text
+    pub kbc_sha256_s2a  Text
+    pub kbc_sha256_s2b  Text
+    pub obj_sha256_s2a  Text
+    pub obj_sha256_s2b  Text
+    pub peer_kbc_sha256 Text
+    pub peer_obj_sha256 Text
+    pub exec_exit_code  Int
+    pub exec_stdout     Text
+    pub detail          Text
+}
+
+impl DdcReport {
+    pub pure fn is_bit_exact(self) Bool {
+        self.status.tag() == spec.DdcStatus.DdcBitExact.tag()
+    }
+
+    pub pure fn format_human(self) Text {
+        let b = text.TextBuilder.new()
+        b.push("DDC bootstrap-check: ")
+        b.push_line(self.status.name())
+        b.push("  target:     ")
+        b.push_line(self.target_path)
+        b.push("  stage:      S")
+        b.push_int(self.stage_reached.raw())
+        b.push_line("")
+        b.push("  kbc_s2a:    ")
+        b.push_line(self.kbc_sha256_s2a)
+        b.push("  kbc_s2b:    ")
+        b.push_line(self.kbc_sha256_s2b)
+        b.push("  obj_s2a:    ")
+        b.push_line(self.obj_sha256_s2a)
+        b.push("  obj_s2b:    ")
+        b.push_line(self.obj_sha256_s2b)
+        if !self.peer_kbc_sha256.is_empty() {
+            b.push("  peer_kbc:   ")
+            b.push_line(self.peer_kbc_sha256)
+            b.push("  peer_obj:   ")
+            b.push_line(self.peer_obj_sha256)
+        }
+        b.push("  exec_exit:  ")
+        b.push_int(self.exec_exit_code)
+        b.push_line("")
+        b.push("  detail:     ")
+        b.push_line(self.detail)
+        b.finish()
+    }
+}

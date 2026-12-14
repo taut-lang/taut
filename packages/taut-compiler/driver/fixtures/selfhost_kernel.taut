@@ -1,0 +1,89 @@
+// packages/taut-compiler/driver/selfhost_kernel.taut
+// Self-contained Pure-Taut Mini-Compiler & Bytecode Evaluator Kernel used as a live
+// 3-stage DDC self-compilation target (`S1_kova` vs `S1_llvm` -> `S2A` == `S2B` native ARM64!).
+// Exercises records, nested record projections (`DEF-134`), enums + exhaustive match,
+// verified `requires`/`ensures` contracts, recursion (`fib`, `gcd`), loops, and ghost erasure.
+
+pub record InnerSlot {
+    pub val Int
+}
+
+pub record OuterFrame {
+    pub inner InnerSlot
+    pub bias  Int
+}
+
+pub enum MiniOp {
+    OpPush(Int)
+    OpAdd(Int)
+    OpMul(Int)
+    OpHalt
+}
+
+pub pure fn make_outer_frame(base Int, bias Int) OuterFrame {
+    OuterFrame { inner = InnerSlot { val = base }, bias = bias }
+}
+
+/// DEF-134 nested projection test: borrows `inner` out of fresh `OuterFrame` temporary.
+pub pure fn eval_nested_frame(base Int, bias Int) Int {
+    let v = make_outer_frame(base, bias).inner.val
+    v + bias
+}
+
+pub pure fn eval_op(acc Int, op MiniOp) Int {
+    match op {
+        MiniOp.OpPush(x) => x
+        MiniOp.OpAdd(x) => acc + x
+        MiniOp.OpMul(x) => acc * x
+        MiniOp.OpHalt => acc
+    }
+}
+
+pub pure fn fib(n Int) Int
+    requires n >= 0 && n <= 30
+{
+    if n <= 1 {
+        n
+    } else {
+        fib(n - 1) + fib(n - 2)
+    }
+}
+
+pub pure fn gcd(a Int, b Int) Int
+    requires a >= 0 && b >= 0
+{
+    if b <= 0 {
+        a
+    } else {
+        gcd(b, a % b)
+    }
+}
+
+/// Evaluates a tiny stack/accumulator bytecode sequence deterministically.
+pub pure fn run_mini_compiler_vm() Int {
+    var acc = eval_op(0, MiniOp.OpPush(10))
+    acc = eval_op(acc, MiniOp.OpAdd(11))
+    acc = eval_op(acc, MiniOp.OpMul(2))
+    acc = eval_op(acc, MiniOp.OpHalt)
+    acc
+}
+
+pub fn main() Int {
+    ghost {
+        let proof_tag = 999999
+        discard proof_tag
+    }
+    let f15 = fib(15)
+    let g = gcd(1071, 462)
+    let vm = run_mini_compiler_vm()
+    let nested = eval_nested_frame(30, 12)
+    // Expected: fib(15)=610, gcd(1071,462)=21, vm=42, nested=42 -> checksum = 715
+    let total = f15 + g + vm + nested
+    if total == 715 {
+        println("SELFHOST_KERNEL_OK total=715 fib15=610 gcd=21 vm=42 nested=42")
+        0
+    } else {
+        println("SELFHOST_KERNEL_FAIL")
+        1
+    }
+}

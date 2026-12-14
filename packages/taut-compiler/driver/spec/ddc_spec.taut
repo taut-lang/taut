@@ -1,0 +1,162 @@
+// packages/taut-compiler/driver/spec/ddc_spec.taut
+// Pure, zero-dependency formal specification kernels for Taut's Unified Self-Hosting
+// Compiler Driver (`tautc-pure`) and Diverse Double-Compiling (DDC) Bootstrap.
+// Exported verbatim to `packages/taut-compiler/driver/proofs/lean4/TautSpecDefs.lean`
+// via `taut check --strict-overflow --export-lean4 <dir> packages/taut-compiler/driver/spec/`.
+
+import std.ffi
+import std.text
+import std.verify
+
+pub const MAX_DRIVER_INT Int = 9223372036854775807
+
+// ============================================================================
+// Pinned Formal Verification Kernels (DriverDdcMetatheory.lean, 0 sorry)
+// ============================================================================
+
+/// Pinned kernel: fail-closed verification gate — emitting `.kbc` is allowed iff
+/// verification succeeded OR the user explicitly passed `--skip-verify`.
+@verify.pin("proofs/lean4/DriverDdcMetatheory.lean#thm_verify_gate_allows_emit")
+pub pure fn verify_gate_allows_emit(verify_ok Bool, skip_verify Bool) Bool
+    ensures result == (verify_ok || skip_verify)
+{
+    verify_ok || skip_verify
+}
+
+/// Pinned kernel: strict fail-closed emission invariant (`!verify_ok -> !emit_kbc`).
+@verify.pin("proofs/lean4/DriverDdcMetatheory.lean#thm_verify_gate_fail_closed")
+pub pure fn verify_gate_fail_closed(verify_ok Bool) Bool
+    ensures result == verify_ok
+{
+    verify_ok
+}
+
+/// Pinned kernel: Stage-1 Diverse Double-Compiling (DDC) artifact equivalence —
+/// both independent Stage-1 builds (`S1_kova` and `S1_llvm`) succeeded with valid
+/// 64-char SHA-256 digests and produced bit-identical outputs.
+@verify.pin("proofs/lean4/DriverDdcMetatheory.lean#thm_ddc_hashes_match")
+pub pure fn ddc_hashes_match(h_kova_ok Bool, h_llvm_ok Bool, hashes_eq Bool) Bool
+    ensures result == (h_kova_ok && h_llvm_ok && hashes_eq)
+{
+    h_kova_ok && h_llvm_ok && hashes_eq
+}
+
+/// Pinned kernel: Thompson Trusting Trust 3-Stage DDC Theorem —
+/// cross-compiler Stage-1 equivalence AND Stage-2 fixed-point (`S2A == S2B`)
+/// jointly establish trusted self-hosting artifact equivalence.
+@verify.pin("proofs/lean4/DriverDdcMetatheory.lean#thm_ddc_fixed_point_holds")
+pub pure fn ddc_fixed_point_holds(s1_equiv Bool, s2a_eq_s2b Bool) Bool
+    ensures result == (s1_equiv && s2a_eq_s2b)
+{
+    s1_equiv && s2a_eq_s2b
+}
+
+/// Pinned kernel: monotonic 3-stage bootstrap progression (`S0(0) -> S1(1) -> S2A(2) -> S2B(3)`).
+@verify.pin("proofs/lean4/DriverDdcMetatheory.lean#thm_stage_monotonic_advance")
+pub pure fn stage_monotonic_advance(stage Int) Int
+    requires stage >= 0 && stage <= 3
+    ensures result >= stage && result <= 3
+{
+    if stage < 3 {
+        stage + 1
+    } else {
+        3
+    }
+}
+
+/// Pinned kernel: canonical 64-character lowercase SHA-256 hex digest length check.
+@verify.pin("proofs/lean4/DriverDdcMetatheory.lean#thm_sha256_hex_len_ok")
+pub pure fn sha256_hex_len_ok(n Int) Bool
+    ensures result == (n == 64)
+{
+    n == 64
+}
+
+// ============================================================================
+// @ffi.repr(UInt8) Tag Enums
+// ============================================================================
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum DriverCmd {
+    CmdHelp = 0
+    CmdCheck = 1
+    CmdBuild = 2
+    CmdRun = 3
+    CmdFmt = 4
+    CmdLsp = 5
+    CmdVerifyReceipt = 6
+    CmdBootstrapCheck = 7
+    CmdSelfTest = 8
+    CmdUnknown = 9
+}
+
+impl DriverCmd {
+    pub pure fn parse(word Text) DriverCmd {
+        if word == "--help" || word == "-h" || word == "help" {
+            DriverCmd.CmdHelp
+        } else if word == "check" {
+            DriverCmd.CmdCheck
+        } else if word == "build" {
+            DriverCmd.CmdBuild
+        } else if word == "run" {
+            DriverCmd.CmdRun
+        } else if word == "fmt" {
+            DriverCmd.CmdFmt
+        } else if word == "lsp" {
+            DriverCmd.CmdLsp
+        } else if word == "verify-receipt" {
+            DriverCmd.CmdVerifyReceipt
+        } else if word == "bootstrap-check" {
+            DriverCmd.CmdBootstrapCheck
+        } else if word == "--self-test" || word == "self-test" {
+            DriverCmd.CmdSelfTest
+        } else {
+            DriverCmd.CmdUnknown
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum OptLevel {
+    OptO0 = 0
+    OptO2 = 1
+    OptO3 = 2
+}
+
+impl OptLevel {
+    pub pure fn parse(s Text) OptLevel {
+        if s == "O0" || s == "-O0" {
+            OptLevel.OptO0
+        } else if s == "O3" || s == "-O3" {
+            OptLevel.OptO3
+        } else {
+            OptLevel.OptO2
+        }
+    }
+
+    pub pure fn kova_flag(self) Text {
+        match self {
+            OptO0 => ""
+            OptO2 => "-O2"
+            OptO3 => "-O3"
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum GateVerdict {
+    GateBlocked = 0
+    GatePassed = 1
+    GateSkipped = 2
+}
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum DdcStatus {
+    DdcUnchecked = 0
+    DdcDiverged = 1
+    DdcBitExact = 2
+}

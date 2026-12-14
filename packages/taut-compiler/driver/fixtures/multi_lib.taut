@@ -1,0 +1,9 @@
+// packages/taut-compiler/driver/fixtures/multi_lib.taut
+// Helper module imported by `multi_main.taut` via relative import for multi-file DDC proof.
+
+pub pure fn square_plus_one(x Int) Int
+    requires x >= 0 && x <= 1000
+    ensures result >= 1
+{
+    x * x + 1
+}

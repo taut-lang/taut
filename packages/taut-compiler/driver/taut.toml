@@ -1,0 +1,10 @@
+[package]
+name = "taut_compiler_driver"
+version = "0.7.0"
+edition = "2026"
+description = "Unified Pure-Taut Self-Hosting Compiler Driver (tautc-pure) & 3-Stage DDC Bootstrap Harness (D-75 Stage 3)."
+
+[dependencies]
+taut_compiler = { path = ".." }
+taut_verify_pure = { path = "../verify" }
+taut_kernel = { path = "../../taut-kernel" }

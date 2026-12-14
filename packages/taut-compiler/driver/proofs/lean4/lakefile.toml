@@ -1,0 +1,9 @@
+name = "taut_compiler_driver_ddc_proofs"
+version = "0.1.0"
+defaultTargets = ["DriverDdcMetatheory"]
+
+[[lean_lib]]
+name = "TautSpecDefs"
+
+[[lean_lib]]
+name = "DriverDdcMetatheory"

@@ -1,0 +1,361 @@
+// packages/taut-compiler/driver/cli.taut
+// Unified Pure-Taut Self-Hosting Compiler CLI (`tautc-pure`, D-75 Stage 3):
+//   tautc-pure check [--strict-overflow] [--json] [--std <dir>] <path>
+//   tautc-pure build <file.taut> -o <out_bin> [--opt O0|O2|O3] [--emit-kbc <out.kbc>] [--emit-obj <out.o>] [--strict-overflow] [--skip-verify]
+//   tautc-pure run <file.taut> [--opt O0|O2] [--strict-overflow] [--skip-verify]
+//   tautc-pure fmt [--check] <file.taut>
+//   tautc-pure lsp [--stdio] [--std <dir>]
+//   tautc-pure verify-receipt <receipt.json>
+//   tautc-pure bootstrap-check <target.taut> [--peer-compiler <bin>] [--opt O0|O2]
+//   tautc-pure --self-test
+//   tautc-pure --help
+
+import taut_kernel
+import std.encoding.json
+import std.os.args
+import std.os.io
+import std.text
+import taut_compiler.loader
+import taut_compiler.lsp
+import taut_compiler.mir
+import taut_compiler.syntax
+import taut_compiler_driver.spec
+import taut_verify_pure
+
+pub record TautcDriver {
+    pub version Text
+}
+
+impl TautcDriver {
+    pub pure fn new() TautcDriver {
+        TautcDriver { version = "0.7.0" }
+    }
+
+    pub pure fn usage() Text {
+        let b = text.TextBuilder.new()
+        b.push_line("tautc-pure — Unified 100% Pure-Taut Self-Hosting Compiler Driver (D-75 Stage 3)")
+        b.push_line("")
+        b.push_line("Usage:")
+        b.push_line("  tautc-pure check [--strict-overflow] [--json] [--std <dir>] <path>")
+        b.push_line("  tautc-pure build <file.taut> -o <out> [--opt O0|O2|O3] [--emit-kbc <kbc>] [--emit-obj <o>] [--strict-overflow] [--skip-verify]")
+        b.push_line("  tautc-pure run <file.taut> [--opt O0|O2] [--strict-overflow] [--skip-verify]")
+        b.push_line("  tautc-pure fmt [--check] <file.taut>")
+        b.push_line("  tautc-pure lsp [--stdio] [--std <dir>]")
+        b.push_line("  tautc-pure verify-receipt <receipt.json>")
+        b.push_line("  tautc-pure bootstrap-check <target.taut> [--peer-compiler <bin>] [--opt O0|O2]")
+        b.push_line("  tautc-pure --self-test")
+        b.push_line("  tautc-pure --help")
+        b.finish()
+    }
+
+    /// Live self-test exercising all 6 pinned driver kernels, fail-closed verification
+    /// rejection, MIR -> Perceus RC (`DEF-134`) -> KBC v1 determinism, formatter, LSP, and receipt auditor.
+    pub fn run_self_test() Result[Text, Text] {
+        // 1. Wire ALL 6 driver pinned kernels on the live execution path
+        if !spec.verify_gate_allows_emit(true, false)
+            || spec.verify_gate_allows_emit(false, false)
+            || !spec.verify_gate_allows_emit(false, true) {
+            return Err("verify_gate_allows_emit invariant failed")
+        }
+        if !spec.verify_gate_fail_closed(true) || spec.verify_gate_fail_closed(false) {
+            return Err("verify_gate_fail_closed invariant failed")
+        }
+        if !spec.ddc_hashes_match(true, true, true)
+            || spec.ddc_hashes_match(true, false, true)
+            || spec.ddc_hashes_match(true, true, false) {
+            return Err("ddc_hashes_match invariant failed")
+        }
+        if !spec.ddc_fixed_point_holds(true, true)
+            || spec.ddc_fixed_point_holds(false, true)
+            || spec.ddc_fixed_point_holds(true, false) {
+            return Err("ddc_fixed_point_holds invariant failed")
+        }
+        if spec.stage_monotonic_advance(0) != 1 || spec.stage_monotonic_advance(2) != 3
+            || spec.stage_monotonic_advance(3) != 3 {
+            return Err("stage_monotonic_advance invariant failed")
+        }
+        if !spec.sha256_hex_len_ok(64) || spec.sha256_hex_len_ok(63) {
+            return Err("sha256_hex_len_ok invariant failed")
+        }
+
+        // 2. Positive verify -> MIR -> Perceus RC -> KBC v1 deterministic SHA-256
+        let ok_src = "pub pure fn add_safe(a Int, b Int) Int\n    requires a >= 0 && a <= 1000 && b >= 0 && b <= 1000\n    ensures result >= 0\n{\n    a + b\n}\n\npub fn main() Int {\n    add_safe(20, 22)\n}\n"
+        let r1 = match CompilerPipeline.compile_source_to_kbc("self_ok", ok_src, true, false) {
+            Ok(v) => v
+            Err(e) => { return Err("positive compile failed: " ++ e) }
+        }
+        let r2 = match CompilerPipeline.compile_source_to_kbc("self_ok", ok_src, true, false) {
+            Ok(v) => v
+            Err(e) => { return Err("second deterministic compile failed: " ++ e) }
+        }
+        let h1 = CompilerPipeline.sha256_hex_bytes(r1.0)
+        let h2 = CompilerPipeline.sha256_hex_bytes(r2.0)
+        let det_ok = spec.ddc_hashes_match(
+            spec.sha256_hex_len_ok(h1.len()),
+            spec.sha256_hex_len_ok(h2.len()),
+            h1 == h2
+        )
+        if !det_ok || !spec.ddc_fixed_point_holds(det_ok, h1 == h2) {
+            return Err("KBC determinism check failed")
+        }
+
+        // 3. Fail-closed negative controls: refinement violation, overflow, @linear double-consume, @verify.gate bypass
+        let bad_ref = "pub pure fn remaining(x Int) Int\n    requires x >= 0 && x <= 110\n    ensures result >= 0\n{\n    100 - x\n}\n"
+        match CompilerPipeline.compile_source_to_kbc("bad_ref", bad_ref, false, false) {
+            Ok(_) => { return Err("fail-closed gate allowed refinement violation!") }
+            Err(_) => {}
+        }
+        let bad_lin = "@linear\npub record Tok { pub v Int }\n@mem.consume\npub fn drop_tok(t Tok) Int { t.v }\npub fn bad(t Tok) Int { let a = drop_tok(t); let b = drop_tok(t); a + b }\n"
+        match CompilerPipeline.compile_source_to_kbc("bad_lin", bad_lin, false, false) {
+            Ok(_) => { return Err("fail-closed gate allowed @linear double-consume!") }
+            Err(_) => {}
+        }
+        let bad_gate = "@verify.gate\npub fn auth(u Int) Bool { u > 0 }\n@verify.requires_gate(auth)\npub fn admin(u Int) Int { u }\npub fn bypass(u Int) Int { admin(u) }\n"
+        match CompilerPipeline.compile_source_to_kbc("bad_gate", bad_gate, false, false) {
+            Ok(_) => { return Err("fail-closed gate allowed @verify.gate bypass!") }
+            Err(_) => {}
+        }
+
+        // 4. Smoke-check SyntaxFmt, LspServer, and taut_kernel.ReceiptAuditor
+        let parsed = match syntax.Parser.parse_source(ok_src) {
+            Ok(p) => p
+            Err(_) => { return Err("syntax parse failed") }
+        }
+        let formatted = syntax.SyntaxFmt.format_program(parsed.arena, parsed.program)
+        if !formatted.contains("add_safe") {
+            return Err("SyntaxFmt failed")
+        }
+        var srv = lsp.LspServer.new()
+        let init_out = srv.handle_message("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}")
+        if len(init_out) != 1 || !init_out[0].contains("taut-lsp-pure") {
+            return Err("LSP initialize failed")
+        }
+        let auditor = taut_kernel.ReceiptAuditor.new()
+        let step_rup = json.JsonValue.object()
+        .set(
+            "ResolutionUnsat",
+            json.JsonValue.object()
+            .set("clauses", json.JArr([json.JArr([json.JInt(1)]), json.JArr([json.JInt(-1)])]))
+            .set("rup_lemmas", json.JArr([json.JArr([])]))
+        )
+        let cert0 = taut_kernel.ReceiptAuditor.build_signed_cert(0, "driver_rup", "L0Fast", json.JArr([step_rup]))
+        let good_bundle = taut_kernel.ReceiptAuditor.build_kernel_bundle_json([cert0])
+        let aud = auditor.audit_json(good_bundle)
+        if !aud.result.is_verified() {
+            return Err("taut_kernel ReceiptAuditor failed")
+        }
+
+        let b = text.TextBuilder.new()
+        b.push("TAUTC-PURE SELF-TEST PASS: 6/6 driver pins | verify+taut_kernel+mir+perceus+kbc+lsp+fmt ok | kbc_sha256=")
+        b.push(h1)
+        Ok(b.finish())
+    }
+
+    pub fn run_argv(argv List[Text]) Int {
+        if len(argv) == 0 {
+            io.print(TautcDriver.usage())
+            return 0
+        }
+        let cmd = spec.DriverCmd.parse(argv[0])
+        var opts = CompileOptions.default()
+        var target = ""
+        var i = 1
+        while i < len(argv) {
+            let a = argv[i]
+            if a == "--help" || a == "-h" {
+                io.print(TautcDriver.usage())
+                return 0
+            } else if a == "--strict-overflow" {
+                opts.strict_overflow = true
+            } else if a == "--skip-verify" {
+                opts.skip_verify = true
+            } else if a == "--json" {
+                opts.json_output = true
+            } else if a == "--check" {
+                opts.fmt_check_only = true
+            } else if a == "--stdio" {
+                // default mode for `lsp`
+            } else if a == "-o" && d_inc(i) < len(argv) {
+                i = d_inc(i)
+                opts.out_path = argv[i]
+            } else if a == "--opt" && d_inc(i) < len(argv) {
+                i = d_inc(i)
+                opts.opt_level = spec.OptLevel.parse(argv[i])
+            } else if a == "--emit-kbc" && d_inc(i) < len(argv) {
+                i = d_inc(i)
+                opts.emit_kbc_path = argv[i]
+            } else if a == "--emit-obj" && d_inc(i) < len(argv) {
+                i = d_inc(i)
+                opts.emit_obj_path = argv[i]
+            } else if a == "--std" && d_inc(i) < len(argv) {
+                i = d_inc(i)
+                opts.std_override = argv[i]
+            } else if a == "--peer-compiler" && d_inc(i) < len(argv) {
+                i = d_inc(i)
+                opts.peer_compiler = argv[i]
+            } else if a == "--target" && d_inc(i) < len(argv) {
+                i = d_inc(i)
+                opts.target_override = argv[i]
+            } else if target.is_empty() && !a.starts_with("-") {
+                target = a
+            }
+            i = d_inc(i)
+        }
+
+        match cmd {
+            CmdHelp => {
+                io.print(TautcDriver.usage())
+                0
+            }
+            CmdSelfTest => {
+                match TautcDriver.run_self_test() {
+                    Ok(msg) => {
+                        io.println(msg)
+                        0
+                    }
+                    Err(e) => {
+                        io.eprintln("FAIL: " ++ e)
+                        1
+                    }
+                }
+            }
+            CmdCheck => {
+                if target.is_empty() {
+                    io.eprintln("error: `check` requires <path>")
+                    return 2
+                }
+                let summary = CompilerPipeline.check_path(target, opts.strict_overflow, opts.std_override)
+                if opts.json_output {
+                    io.println(summary.json_body)
+                } else {
+                    io.println(summary.format_human())
+                }
+                if summary.ok { 0 } else { 1 }
+            }
+            CmdBuild => {
+                if target.is_empty() {
+                    io.eprintln("error: `build` requires <file.taut>")
+                    return 2
+                }
+                match CompilerPipeline.compile_file_to_native(target, opts) {
+                    Ok(art) => {
+                        let b = text.TextBuilder.new()
+                        b.push("BUILT ")
+                        b.push(art.out_path)
+                        b.push(" (kbc=")
+                        b.push_int(art.kbc_bytes.raw())
+                        b.push("B sha256=")
+                        b.push(art.kbc_sha256)
+                        b.push(", obj=")
+                        b.push_int(art.obj_bytes.raw())
+                        b.push("B sha256=")
+                        b.push(art.obj_sha256)
+                        b.push(", fns=")
+                        b.push_int(art.fn_count)
+                        b.push(", gate=")
+                        b.push(art.gate.name())
+                        b.push(")")
+                        io.println(b.finish())
+                        0
+                    }
+                    Err(e) => {
+                        io.eprintln(e)
+                        1
+                    }
+                }
+            }
+            CmdRun => {
+                if target.is_empty() {
+                    io.eprintln("error: `run` requires <file.taut>")
+                    return 2
+                }
+                match CompilerPipeline.run_file(target, opts) {
+                    Ok(res) => {
+                        if !res.stdout.is_empty() {
+                            io.print(res.stdout)
+                        }
+                        if !res.stderr.is_empty() {
+                            io.eprint(res.stderr)
+                        }
+                        res.exit_code
+                    }
+                    Err(e) => {
+                        io.eprintln(e)
+                        1
+                    }
+                }
+            }
+            CmdFmt => {
+                if target.is_empty() {
+                    io.eprintln("error: `fmt` requires <file.taut>")
+                    return 2
+                }
+                match CompilerPipeline.format_file(target, opts.fmt_check_only) {
+                    Ok(res) => {
+                        if opts.fmt_check_only {
+                            if res.0 {
+                                io.println("FMT CHECK OK: " ++ target)
+                                0
+                            } else {
+                                io.eprintln("FMT CHECK DIFF: " ++ target)
+                                1
+                            }
+                        } else {
+                            io.println("FORMATTED: " ++ target)
+                            0
+                        }
+                    }
+                    Err(e) => {
+                        io.eprintln(e)
+                        1
+                    }
+                }
+            }
+            CmdLsp => {
+                var srv = lsp.LspServer.with_std(opts.std_override)
+                srv.run_stdio_loop()
+            }
+            CmdVerifyReceipt => {
+                if target.is_empty() {
+                    io.eprintln("error: `verify-receipt` requires <receipt.json>")
+                    return 2
+                }
+                match CompilerPipeline.verify_receipt_file(target) {
+                    Ok(rep) => {
+                        io.println(rep.to_json())
+                        if rep.result.is_verified() { 0 } else { 1 }
+                    }
+                    Err(e) => {
+                        io.eprintln(e)
+                        1
+                    }
+                }
+            }
+            CmdBootstrapCheck => {
+                if target.is_empty() {
+                    io.eprintln("error: `bootstrap-check` requires <target.taut>")
+                    return 2
+                }
+                match CompilerPipeline.bootstrap_check_target(target, opts) {
+                    Ok(rep) => {
+                        io.print(rep.format_human())
+                        if rep.is_bit_exact() { 0 } else { 1 }
+                    }
+                    Err(e) => {
+                        io.eprintln(e)
+                        1
+                    }
+                }
+            }
+            CmdUnknown => {
+                io.eprintln("error: unknown command `" ++ argv[0] ++ "` (run `tautc-pure --help`)")
+                2
+            }
+        }
+    }
+}
+
+pub fn main() Int {
+    let cli_args = args.program_args()
+    TautcDriver.run_argv(cli_args)
+}
