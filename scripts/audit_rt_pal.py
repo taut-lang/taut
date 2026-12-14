@@ -738,7 +738,12 @@ fn test_pure_taut_pal_full_surface_and_concurrency() {
             match net.tcp_listen("127.0.0.1:0") {
                 Ok(rl) => {
                     let rport = rl.local_port()
-                    assert rx.register(rl.fd, reactor.EVENT_READ, 77)
+                    let rl_fd = match rl.socket_fd() {
+                        Some(s) => s.raw()
+                        None => -1
+                    }
+                    assert rl_fd >= 0
+                    assert rx.register(rl_fd, reactor.EVENT_READ, 77)
                     assert len(rx.wait(5, 8)) == 0
                     let rcli = sync.spawn(|| {
                         match net.tcp_connect_timeout("127.0.0.1", rport, 2000) {
@@ -759,7 +764,7 @@ fn test_pure_taut_pal_full_surface_and_concurrency() {
                         Err(_) => { assert false }
                     }
                     assert sync.join(rcli) == 1
-                    assert rx.unregister(rl.fd)
+                    assert rx.unregister(rl_fd)
                     rl.close()
                 }
                 Err(_) => { assert false }

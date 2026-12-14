@@ -222,8 +222,8 @@ pub fn select2_recv[A, B](ch_a Channel[A], ch_b Channel[B]) Option[Result[A, B]]
 
 /// Result returned by N-way channel multiplexers (`select_recv_any` / `select_recv_any_timeout`).
 pub record SelectReady[T] {
-    index Int
-    value T
+    pub index Int
+    pub value T
 }
 
 /// Fairly multiplexes an arbitrary list of N typed channels with bounded timeout (`timeout_ms < 0` waits indefinitely).
