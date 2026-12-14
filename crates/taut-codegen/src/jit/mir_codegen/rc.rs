@@ -128,6 +128,14 @@ pub(super) fn call_returns_fresh_rc(
     if matches!(val_kind, Some(MirValKind::FixedArray(_))) {
         return false;
     }
+    // DEF-148: A Taut function defined in this program ALWAYS determines RC
+    // return ownership from its verified return type (`meta.returns_rc`), NEVER
+    // from builtin name/prefix heuristics (e.g. `atomic_*`, `wrapping_*`, `simd_*`).
+    if let Some(meta) = fn_metas.get(callee)
+        && meta.is_defined_taut_fn
+    {
+        return meta.returns_rc;
+    }
     if is_consuming_cow_builtin(callee)
         || matches!(
             callee,
@@ -198,13 +206,30 @@ pub(super) fn call_returns_fresh_rc(
             | "future_wait_hint"
             | "rc_is_immortal"
             | "weak_is_alive"
+            | "wrapping_add"
+            | "wrapping_sub"
+            | "wrapping_mul"
+            | "saturating_add"
+            | "saturating_sub"
+            | "saturating_mul"
+            | "atomic_load"
+            | "atomic_store"
+            | "atomic_fetch_add"
+            | "atomic_fetch_sub"
+            | "atomic_cas"
+            | "atomic_swap"
+            | "atomic_load_raw"
+            | "atomic_store_raw"
+            | "atomic_xchg_raw"
+            | "atomic_fetch_add_raw"
+            | "atomic_fetch_sub_raw"
+            | "atomic_cas_raw"
+            | "atomic_cas_val_raw"
+            | "atomic_fence"
     ) || callee.starts_with("__print_")
         || callee.starts_with("__mir_static_")
         || callee.starts_with("__mir_rodata_load_")
         || callee.starts_with("__mir_to_")
-        || callee.starts_with("wrapping_")
-        || callee.starts_with("saturating_")
-        || (callee.starts_with("atomic_") && callee != "atomic_new")
     {
         return false;
     }

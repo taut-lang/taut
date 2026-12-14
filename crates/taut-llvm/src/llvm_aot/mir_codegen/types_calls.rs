@@ -640,7 +640,9 @@ impl MirFnTypeTable {
                     },
                 );
         }
-        if callee.starts_with("simd_") {
+        if !fn_metas.get(callee).is_some_and(|m| m.is_defined_taut_fn)
+            && callee.starts_with("simd_")
+        {
             if let Some(sk) = infer_simd_builtin_ret_kind(callee) {
                 return ch | self.upgrade_val_kind(dst, sk);
             }

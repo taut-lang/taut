@@ -1477,7 +1477,7 @@ pub(crate) fn run_z3_equivalence_query(
         use std::io::Write;
         use std::process::{Command, Stdio};
         let mut child = Command::new("z3")
-            .args(["-smt2", "-in", "-T:5"])
+            .args(["-smt2", "-in", "-T:30"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

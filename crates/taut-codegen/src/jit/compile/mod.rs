@@ -635,6 +635,7 @@ impl JitProgram {
                     param_tys: vec![named_ty(pty)],
                     ret_ty: Some(named_ty("Unit")),
                     returns_rc: false,
+                    is_defined_taut_fn: false,
                 },
             );
         }
@@ -702,6 +703,7 @@ impl JitProgram {
                     param_tys: ef.params.iter().map(|p| p.ty.clone()).collect(),
                     ret_ty: ef.ret_ty.clone(),
                     returns_rc: ret_cstruct.is_some(),
+                    is_defined_taut_fn: false,
                 },
             );
         }
@@ -731,6 +733,7 @@ impl JitProgram {
                             || f.ret_ty.as_ref().is_some_and(|t| {
                                 is_rc_type_expr(t, &alias_bases, &record_names, &enum_names)
                             }),
+                        is_defined_taut_fn: true,
                     },
                 );
             }
@@ -1456,6 +1459,7 @@ pub(super) fn declare_core_syscalls(
                 param_tys: vec![named_ty("Any"); spec.arity],
                 ret_ty: Some(parse_syscall_ret_ty(spec.ret_ty)),
                 returns_rc: spec.returns_rc,
+                is_defined_taut_fn: false,
             },
         );
         if spec.c_symbol.is_empty() {

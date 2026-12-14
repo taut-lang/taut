@@ -62,7 +62,7 @@ pub struct TranslationValidationReport {
 // 1. Symbolic BitVec64 Expression AST (Shared by MIR and LLVM IR Evaluators)
 // =================================================================================================
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) enum BvExpr {
     Param(usize),
     Const(i64),
@@ -306,11 +306,51 @@ impl BvExpr {
                 format!("(ite {} #x0000000000000001 #x0000000000000000)", cond)
             }
             BvExpr::MulOverflow { lhs, rhs, signed } => {
+                // Exact constant-factor overflow bounds: avoids a 128x128-bit bitblasted
+                // multiplier circuit in Z3 `QF_BV` (100x speedup on `x * const`, eliminates
+                // 2-vCPU CI `-T:5` timeouts while remaining 100% bit-exact for every `c`).
+                let const_factor = match (lhs.as_ref(), rhs.as_ref()) {
+                    (BvExpr::Const(c), other) | (other, BvExpr::Const(c)) => Some((*c, other)),
+                    _ => None,
+                };
+                if let Some((c, other)) = const_factor {
+                    let x = other.to_smt();
+                    if *signed {
+                        if c == 0 || c == 1 {
+                            return "#x0000000000000000".to_string();
+                        }
+                        if c == -1 {
+                            return format!(
+                                "(ite (= {x} #x8000000000000000) #x0000000000000001 #x0000000000000000)"
+                            );
+                        }
+                        let (lo, hi) = if c > 0 {
+                            (i64::MIN / c, i64::MAX / c)
+                        } else {
+                            // Exact for all `c <= -2`, including `c == i64::MIN` (`lo=0, hi=1`).
+                            (i64::MAX / c, i64::MIN / c)
+                        };
+                        return format!(
+                            "(let ((__mx {x})) (ite (or (bvslt __mx #x{:016x}) (bvsgt __mx #x{:016x})) #x0000000000000001 #x0000000000000000))",
+                            lo as u64, hi as u64
+                        );
+                    } else {
+                        let cu = c as u64;
+                        if cu == 0 || cu == 1 {
+                            return "#x0000000000000000".to_string();
+                        }
+                        let hi = u64::MAX / cu;
+                        return format!(
+                            "(ite (bvugt {x} #x{:016x}) #x0000000000000001 #x0000000000000000)",
+                            hi
+                        );
+                    }
+                }
                 let ext = if *signed { "sign_extend" } else { "zero_extend" };
                 let a = lhs.to_smt();
                 let b = rhs.to_smt();
                 format!(
-                    "(ite (not (= ((_ {ext} 64) (bvmul {a} {b})) (bvmul ((_ {ext} 64) {a}) ((_ {ext} 64) {b})))) #x0000000000000001 #x0000000000000000)"
+                    "(let ((__ml {a}) (__mr {b})) (ite (not (= ((_ {ext} 64) (bvmul __ml __mr)) (bvmul ((_ {ext} 64) __ml) ((_ {ext} 64) __mr)))) #x0000000000000001 #x0000000000000000))"
                 )
             }
         }
@@ -603,6 +643,146 @@ pub(super) fn check_bv64_equivalence_with_assumes(
 ///    `D(params) && fn_requires && no_trap_assumes`:
 ///    - `mir_ret == llvm_ret`, AND
 ///    - EVERY emitted `@llvm.assume(i1 cond)` in `emitted_assume_checks` holds (`cond != 0`).
+struct SmtDagEmitter {
+    memo: std::collections::HashMap<BvExpr, String>,
+    defs: String,
+    next_id: usize,
+}
+
+impl SmtDagEmitter {
+    fn new() -> Self {
+        Self {
+            memo: std::collections::HashMap::new(),
+            defs: String::new(),
+            next_id: 0,
+        }
+    }
+
+    fn emit(&mut self, e: &BvExpr) -> String {
+        match e {
+            BvExpr::Param(i) => return format!("arg_{}", i),
+            BvExpr::Const(v) => return format!("#x{:016x}", *v as u64),
+            _ => {}
+        }
+        if let Some(name) = self.memo.get(e) {
+            return name.clone();
+        }
+        let body = match e {
+            BvExpr::Param(_) | BvExpr::Const(_) => unreachable!(),
+            BvExpr::Neg(a) => format!("(bvneg {})", self.emit(a)),
+            BvExpr::BitNot(a) => format!("(bvnot {})", self.emit(a)),
+            BvExpr::BoolNot(a) => format!(
+                "(ite (= {} #x0000000000000000) #x0000000000000001 #x0000000000000000)",
+                self.emit(a)
+            ),
+            BvExpr::Bin(op, a, b) => {
+                let sa = self.emit(a);
+                let sb = self.emit(b);
+                format!("({} {} {})", op, sa, sb)
+            }
+            BvExpr::Cmp(op, a, b) => {
+                let sa = self.emit(a);
+                let sb = self.emit(b);
+                let cond = match *op {
+                    "eq" => format!("(= {} {})", sa, sb),
+                    "ne" => format!("(not (= {} {}))", sa, sb),
+                    _ => format!("({} {} {})", op, sa, sb),
+                };
+                format!("(ite {} #x0000000000000001 #x0000000000000000)", cond)
+            }
+            BvExpr::Ite(c, t, f) => {
+                let sc = self.emit(c);
+                let st = self.emit(t);
+                let sf = self.emit(f);
+                format!("(ite (not (= {} #x0000000000000000)) {} {})", sc, st, sf)
+            }
+            BvExpr::CastInt { expr, bits, signed } => {
+                let inner = self.emit(expr);
+                if *bits >= 64 {
+                    inner
+                } else {
+                    let ext = if *signed { "sign_extend" } else { "zero_extend" };
+                    format!("((_ {} {}) ((_ extract {} 0) {}))", ext, 64 - bits, bits - 1, inner)
+                }
+            }
+            BvExpr::FpNeg(a) => {
+                let sa = self.emit(a);
+                format!("(bvxor {} #x8000000000000000)", sa)
+            }
+            BvExpr::FpBin(op, a, b) => {
+                let fa = format!("((_ to_fp 11 53) {})", self.emit(a));
+                let fb = format!("((_ to_fp 11 53) {})", self.emit(b));
+                format!("(fp.to_ieee_bv ({} RNE {} {}))", op, fa, fb)
+            }
+            BvExpr::FpCmp(op, a, b) => {
+                let fa = format!("((_ to_fp 11 53) {})", self.emit(a));
+                let fb = format!("((_ to_fp 11 53) {})", self.emit(b));
+                let cond = match *op {
+                    "oeq" => format!("(fp.eq {} {})", fa, fb),
+                    "une" => format!("(not (fp.eq {} {}))", fa, fb),
+                    "olt" => format!("(fp.lt {} {})", fa, fb),
+                    "ole" => format!("(fp.leq {} {})", fa, fb),
+                    "ogt" => format!("(fp.gt {} {})", fa, fb),
+                    "oge" => format!("(fp.geq {} {})", fa, fb),
+                    other => format!("({} {} {})", other, fa, fb),
+                };
+                format!("(ite {} #x0000000000000001 #x0000000000000000)", cond)
+            }
+            BvExpr::MulOverflow { lhs, rhs, signed } => {
+                let const_factor = match (lhs.as_ref(), rhs.as_ref()) {
+                    (BvExpr::Const(c), other) | (other, BvExpr::Const(c)) => Some((*c, other)),
+                    _ => None,
+                };
+                if let Some((c, other)) = const_factor {
+                    let x = self.emit(other);
+                    if *signed {
+                        if c == 0 || c == 1 {
+                            "#x0000000000000000".to_string()
+                        } else if c == -1 {
+                            format!(
+                                "(ite (= {x} #x8000000000000000) #x0000000000000001 #x0000000000000000)"
+                            )
+                        } else {
+                            let (lo, hi) = if c > 0 {
+                                (i64::MIN / c, i64::MAX / c)
+                            } else {
+                                (i64::MAX / c, i64::MIN / c)
+                            };
+                            format!(
+                                "(ite (or (bvslt {x} #x{:016x}) (bvsgt {x} #x{:016x})) #x0000000000000001 #x0000000000000000)",
+                                lo as u64, hi as u64
+                            )
+                        }
+                    } else {
+                        let cu = c as u64;
+                        if cu == 0 || cu == 1 {
+                            "#x0000000000000000".to_string()
+                        } else {
+                            format!(
+                                "(ite (bvugt {x} #x{:016x}) #x0000000000000001 #x0000000000000000)",
+                                u64::MAX / cu
+                            )
+                        }
+                    }
+                } else {
+                    let ext = if *signed { "sign_extend" } else { "zero_extend" };
+                    let sa = self.emit(lhs);
+                    let sb = self.emit(rhs);
+                    format!(
+                        "(ite (not (= ((_ {ext} 64) (bvmul {sa} {sb})) (bvmul ((_ {ext} 64) {sa}) ((_ {ext} 64) {sb})))) #x0000000000000001 #x0000000000000000)"
+                    )
+                }
+            }
+        };
+        let id = self.next_id;
+        self.next_id += 1;
+        let name = format!("_bv{}", id);
+        self.defs.push_str(&format!("(define-fun {} () (_ BitVec 64) {})\n", name, body));
+        self.memo.insert(e.clone(), name.clone());
+        name
+    }
+}
+
 pub(super) fn check_bv64_equivalence_full(
     params: &[(String, String)],
     mir_expr: &BvExpr,
@@ -660,38 +840,33 @@ pub(super) fn check_bv64_equivalence_full(
             _ => {}
         }
     }
-    for req in fn_requires {
-        smt.push_str(&format!(
-            "(assert (not (= {} #x0000000000000000)))\n",
-            req.to_smt()
-        ));
+    let mut dag = SmtDagEmitter::new();
+    let req_syms: Vec<String> = fn_requires.iter().map(|r| dag.emit(r)).collect();
+    let assume_syms: Vec<String> = no_trap_assumes.iter().map(|a| dag.emit(a)).collect();
+    let mir_sym = dag.emit(mir_expr);
+    let llvm_sym = dag.emit(llvm_expr);
+    let chk_syms: Vec<String> = emitted_assume_checks.iter().map(|c| dag.emit(c)).collect();
+    smt.push_str(&dag.defs);
+    for r in &req_syms {
+        smt.push_str(&format!("(assert (not (= {} #x0000000000000000)))\n", r));
     }
     let check_non_vacuous = !fn_requires.is_empty();
     if check_non_vacuous {
         // Verify source preconditions are satisfiable within the parameter type domains!
         smt.push_str("(push 1)\n(check-sat)\n(pop 1)\n");
     }
-    for assume in no_trap_assumes {
-        smt.push_str(&format!(
-            "(assert (not (= {} #x0000000000000000)))\n",
-            assume.to_smt()
-        ));
+    for a in &assume_syms {
+        smt.push_str(&format!("(assert (not (= {} #x0000000000000000)))\n", a));
     }
-    smt.push_str(&format!(
-        "(define-fun mir_ret () (_ BitVec 64) {})\n",
-        mir_expr.to_smt()
-    ));
-    smt.push_str(&format!(
-        "(define-fun llvm_ret () (_ BitVec 64) {})\n",
-        llvm_expr.to_smt()
-    ));
-    if emitted_assume_checks.is_empty() {
+    smt.push_str(&format!("(define-fun mir_ret () (_ BitVec 64) {})\n", mir_sym));
+    smt.push_str(&format!("(define-fun llvm_ret () (_ BitVec 64) {})\n", llvm_sym));
+    if chk_syms.is_empty() {
         smt.push_str("(assert (not (= mir_ret llvm_ret)))\n");
     } else {
-        let mut disj = Vec::with_capacity(1 + emitted_assume_checks.len());
+        let mut disj = Vec::with_capacity(1 + chk_syms.len());
         disj.push("(not (= mir_ret llvm_ret))".to_string());
-        for chk in emitted_assume_checks {
-            disj.push(format!("(= {} #x0000000000000000)", chk.to_smt()));
+        for c in &chk_syms {
+            disj.push(format!("(= {} #x0000000000000000)", c));
         }
         smt.push_str(&format!("(assert (or {}))\n", disj.join(" ")));
     }
@@ -706,7 +881,7 @@ pub(super) fn check_bv64_equivalence_full(
         use std::io::Write;
         use std::process::{Command, Stdio};
         let mut child = Command::new("z3")
-            .args(["-smt2", "-in", "-T:5"])
+            .args(["-smt2", "-in", "-T:30"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

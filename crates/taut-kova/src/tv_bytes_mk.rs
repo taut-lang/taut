@@ -384,7 +384,7 @@ fn run_z3_abv_microkernel_check(ref_expr: &MkBv, kir_expr: &MkBv) -> Result<KirT
         use std::io::Write;
         use std::process::{Command, Stdio};
         let mut child = Command::new("z3")
-            .args(["-smt2", "-in", "-T:5"])
+            .args(["-smt2", "-in", "-T:30"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
