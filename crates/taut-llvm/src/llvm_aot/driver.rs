@@ -593,7 +593,7 @@ fn compile_with_options_impl(
         && !is_freestanding
         && !is_wasm_target
         && !is_cross_os_bundle;
-    let use_pure_taut_pal = use_pure_taut_core && (uses_sys_core || uses_os || uses_net);
+    let use_pure_taut_pal = use_pure_taut_core && (uses_sys_core || uses_os || uses_net || uses_sync || uses_http);
     let use_pure_taut_sync = use_pure_taut_core && uses_sync;
     let include_core_simd = is_lib_export
         || ir_units
@@ -1299,7 +1299,7 @@ fn compile_with_options_impl(
                         cmd.arg("-lbcrypt");
                     }
                 } else {
-                    if (uses_http || uses_sync || matches!(opts.output_kind, OutputKind::StaticLib | OutputKind::SharedLib) || is_target_gpu_bundle) && !is_freestanding {
+                    if (uses_http || uses_sync || use_pure_taut_pal || matches!(opts.output_kind, OutputKind::StaticLib | OutputKind::SharedLib) || is_target_gpu_bundle) && !is_freestanding {
                         cmd.arg("-lpthread");
                     }
                     if ((cfg!(target_os = "linux") && can_native_link) || is_target_gpu_bundle || (use_pure_taut_pal && !apple_target)) && !is_freestanding {

@@ -1,0 +1,249 @@
+// packages/taut-rt/sync/poller_core.taut
+// D-74 Wave 4B: Pure-Taut Cross-OS Lazy Async Netpoller & Timer Thread.
+// Replaces ~150 active C11 LOC (`tn_poller_*`) in `crates/taut-rt-src/c/taut_sync.c`.
+//
+// Zero OS `#ifdef`s: delegates fd readiness to Pure-Taut `taut_reactor_*` (`kqueue`/`epoll`/`WSAPoll`)
+// and timers/wakeups to `taut_os_mu_*` / `taut_os_cv_*` / `taut_sched_mono_ns_abi`.
+
+import std.ffi
+import std.mem
+
+const TASK_OFF_WAIT_FD Int = 56
+const TASK_OFF_WAIT_IS_WRITE Int = 60
+
+@static_global var g_poller_init_state Int = 0
+@static_global var g_poller_mu Int = 0
+@static_global var g_poller_cv Int = 0
+@static_global var g_poller_rfd Int = -1
+@static_global var g_poller_started Int = 0
+@static_global var g_poller_timer_head Int = 0
+@static_global var g_poller_fd_head Int = 0
+
+@mem.no_heap
+fn poller_mono_ms() Int {
+    unsafe { taut_time_now_ns() / 1000000 }
+}
+
+@mem.no_heap
+fn poller_ensure_mu() {
+    let st_p = unsafe { static_addr(g_poller_init_state) }
+    if unsafe { atomic_load_raw(st_p, 1) } == 2 { return }
+    if unsafe { atomic_cas_raw(st_p, 0, 1, 3, 1) } {
+        let mu = unsafe { taut_os_mu_alloc() }
+        let cv = unsafe { taut_os_cv_alloc() }
+        unsafe {
+            g_poller_mu = mu
+            g_poller_cv = cv
+            atomic_store_raw(st_p, 2, 2)
+        }
+    } else {
+        while unsafe { atomic_load_raw(st_p, 1) } != 2 {
+            unsafe { taut_os_yield_abi() }
+        }
+    }
+}
+
+@mem.no_heap
+fn poller_unlink_fd_locked(target Int) Bool {
+    var prev = 0
+    var cur = unsafe { g_poller_fd_head }
+    while cur != 0 {
+        let nxt = s_rd(cur + TASK_OFF_NEXT_WAIT)
+        if cur == target {
+            if prev == 0 {
+                unsafe { g_poller_fd_head = nxt }
+            } else {
+                s_wr(prev + TASK_OFF_NEXT_WAIT, nxt)
+            }
+            s_wr(cur + TASK_OFF_NEXT_WAIT, 0)
+            return true
+        }
+        prev = cur
+        cur = nxt
+    }
+    false
+}
+
+@mem.no_heap
+fn poller_wake_list(list_head Int) {
+    var cur = list_head
+    while cur != 0 {
+        let nxt = s_rd(cur + TASK_OFF_NEXT_WAIT)
+        s_wr(cur + TASK_OFF_NEXT_WAIT, 0)
+        rt_sched_wake_async_task_abi(cur)
+        cur = nxt
+    }
+}
+
+@ffi.repr(C)
+record PollerOutBuf64 {
+    w0 Int,  w1 Int,  w2 Int,  w3 Int,  w4 Int,  w5 Int,  w6 Int,  w7 Int,
+    w8 Int,  w9 Int,  w10 Int, w11 Int, w12 Int, w13 Int, w14 Int, w15 Int,
+    w16 Int, w17 Int, w18 Int, w19 Int, w20 Int, w21 Int, w22 Int, w23 Int,
+    w24 Int, w25 Int, w26 Int, w27 Int, w28 Int, w29 Int, w30 Int, w31 Int,
+    w32 Int, w33 Int, w34 Int, w35 Int, w36 Int, w37 Int, w38 Int, w39 Int,
+    w40 Int, w41 Int, w42 Int, w43 Int, w44 Int, w45 Int, w46 Int, w47 Int,
+    w48 Int, w49 Int, w50 Int, w51 Int, w52 Int, w53 Int, w54 Int, w55 Int,
+    w56 Int, w57 Int, w58 Int, w59 Int, w60 Int, w61 Int, w62 Int, w63 Int,
+}
+
+fn poller_loop(arg Int) Int {
+    var out_buf = PollerOutBuf64 {
+        w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0,
+        w8 = 0, w9 = 0, w10 = 0, w11 = 0, w12 = 0, w13 = 0, w14 = 0, w15 = 0,
+        w16 = 0, w17 = 0, w18 = 0, w19 = 0, w20 = 0, w21 = 0, w22 = 0, w23 = 0,
+        w24 = 0, w25 = 0, w26 = 0, w27 = 0, w28 = 0, w29 = 0, w30 = 0, w31 = 0,
+        w32 = 0, w33 = 0, w34 = 0, w35 = 0, w36 = 0, w37 = 0, w38 = 0, w39 = 0,
+        w40 = 0, w41 = 0, w42 = 0, w43 = 0, w44 = 0, w45 = 0, w46 = 0, w47 = 0,
+        w48 = 0, w49 = 0, w50 = 0, w51 = 0, w52 = 0, w53 = 0, w54 = 0, w55 = 0,
+        w56 = 0, w57 = 0, w58 = 0, w59 = 0, w60 = 0, w61 = 0, w62 = 0, w63 = 0,
+    }
+    let out_p = mut_ptr_of(out_buf) as Int
+    let mu = unsafe { g_poller_mu }
+    let cv = unsafe { g_poller_cv }
+    while true {
+        let now = poller_mono_ms()
+        var next_dl = 9223372036854775807
+        var ready_list = 0
+        unsafe { taut_os_mu_lock(mu) }
+        // Drain expired timers
+        var t_prev = 0
+        var t_cur = unsafe { g_poller_timer_head }
+        while t_cur != 0 {
+            let nxt = s_rd(t_cur + TASK_OFF_NEXT_WAIT)
+            let dl = s_rd(t_cur + TASK_OFF_WAIT_DL)
+            if dl <= now {
+                if t_prev == 0 { unsafe { g_poller_timer_head = nxt } } else { s_wr(t_prev + TASK_OFF_NEXT_WAIT, nxt) }
+                s_wr(t_cur + TASK_OFF_NEXT_WAIT, ready_list)
+                ready_list = t_cur
+            } else {
+                if dl < next_dl { next_dl = dl }
+                t_prev = t_cur
+            }
+            t_cur = nxt
+        }
+        // Drain expired fd waits (50ms safety net)
+        let rfd = unsafe { g_poller_rfd }
+        var f_prev = 0
+        var f_cur = unsafe { g_poller_fd_head }
+        while f_cur != 0 {
+            let nxt = s_rd(f_cur + TASK_OFF_NEXT_WAIT)
+            let dl = s_rd(f_cur + TASK_OFF_WAIT_DL)
+            if dl <= now {
+                if f_prev == 0 { unsafe { g_poller_fd_head = nxt } } else { s_wr(f_prev + TASK_OFF_NEXT_WAIT, nxt) }
+                let fd = unsafe { ptr_read((f_cur + TASK_OFF_WAIT_FD) as Ptr[Int32]) as Int }
+                if rfd >= 0 && fd >= 0 { unsafe { discard taut_reactor_del(rfd, fd) } }
+                s_wr(f_cur + TASK_OFF_NEXT_WAIT, ready_list)
+                ready_list = f_cur
+            } else {
+                if dl < next_dl { next_dl = dl }
+                f_prev = f_cur
+            }
+            f_cur = nxt
+        }
+        let has_fds = unsafe { g_poller_fd_head != 0 }
+        let has_timers = unsafe { g_poller_timer_head != 0 }
+        if !has_fds && ready_list == 0 {
+            if !has_timers {
+                unsafe { taut_os_cv_wait(cv, mu) }
+            } else {
+                let now2 = poller_mono_ms()
+                if next_dl > now2 {
+                    let diff = next_dl - now2
+                    let wms = if diff > 50 { 50 } else { diff }
+                    unsafe { discard taut_os_cv_timedwait_ns(cv, mu, wms * 1000000) }
+                }
+            }
+            unsafe { taut_os_mu_unlock(mu) }
+            continue
+        }
+        unsafe { taut_os_mu_unlock(mu) }
+        poller_wake_list(ready_list)
+
+        if has_fds && rfd >= 0 {
+            var wait_ms = 10
+            if next_dl != 9223372036854775807 {
+                let now3 = poller_mono_ms()
+                wait_ms = if next_dl <= now3 { 0 } else if next_dl - now3 > 10 { 10 } else { next_dl - now3 }
+            }
+            let n = unsafe { taut_reactor_wait_raw_abi(rfd, out_p, 64, wait_ms) }
+            if n > 0 {
+                var fd_ready = 0
+                unsafe { taut_os_mu_lock(mu) }
+                var i = 0
+                while i < n {
+                    let t_tok = s_rd(out_p + i * 8)
+                    if t_tok != 0 && poller_unlink_fd_locked(t_tok) {
+                        let fd = unsafe { ptr_read((t_tok + TASK_OFF_WAIT_FD) as Ptr[Int32]) as Int }
+                        if fd >= 0 { unsafe { discard taut_reactor_del(rfd, fd) } }
+                        s_wr(t_tok + TASK_OFF_NEXT_WAIT, fd_ready)
+                        fd_ready = t_tok
+                    }
+                    i = i + 1
+                }
+                unsafe { taut_os_mu_unlock(mu) }
+                poller_wake_list(fd_ready)
+            }
+        }
+    }
+    0
+}
+
+@mem.no_heap
+fn poller_ensure_started_locked() {
+    if unsafe { g_poller_started } != 0 { return }
+    let rfd = unsafe { taut_reactor_new() }
+    unsafe { g_poller_rfd = rfd }
+    let entry = unsafe { c_fn_ptr(poller_loop) as Int }
+    unsafe {
+        discard taut_os_spawn_detached_abi(entry, 0)
+        g_poller_started = 1
+    }
+}
+
+pub fn rt_poller_park_timer(t Int, deadline_ms Int) {
+    if deadline_ms <= poller_mono_ms() {
+        rt_sched_wake_async_task_abi(t)
+        return
+    }
+    poller_ensure_mu()
+    let mu = unsafe { g_poller_mu }
+    let cv = unsafe { g_poller_cv }
+    unsafe { taut_os_mu_lock(mu) }
+    poller_ensure_started_locked()
+    s_wr(t + TASK_OFF_WAIT_DL, deadline_ms)
+    s_wr(t + TASK_OFF_NEXT_WAIT, unsafe { g_poller_timer_head })
+    unsafe {
+        g_poller_timer_head = t
+        taut_os_cv_signal(cv)
+        taut_os_mu_unlock(mu)
+    }
+}
+
+pub fn rt_poller_park_fd(t Int, fd Int, is_write Int) {
+    poller_ensure_mu()
+    let mu = unsafe { g_poller_mu }
+    let cv = unsafe { g_poller_cv }
+    unsafe { taut_os_mu_lock(mu) }
+    poller_ensure_started_locked()
+    let rfd = unsafe { g_poller_rfd }
+    unsafe {
+        ptr_write((t + TASK_OFF_WAIT_FD) as MutPtr[Int32], fd as Int32)
+        ptr_write((t + TASK_OFF_WAIT_IS_WRITE) as MutPtr[Int32], is_write as Int32)
+    }
+    s_wr(t + TASK_OFF_WAIT_DL, poller_mono_ms() + 50)
+    s_wr(t + TASK_OFF_NEXT_WAIT, unsafe { g_poller_fd_head })
+    unsafe { g_poller_fd_head = t }
+    let mask = if is_write != 0 { 2 } else { 1 }
+    let added = if rfd >= 0 && fd >= 0 { unsafe { taut_reactor_add(rfd, fd, mask, t) } } else { 0 }
+    if added == 0 {
+        discard poller_unlink_fd_locked(t)
+        unsafe { taut_os_mu_unlock(mu) }
+        rt_sched_wake_async_task_abi(t)
+        return
+    }
+    unsafe {
+        taut_os_cv_signal(cv)
+        taut_os_mu_unlock(mu)
+    }
+}

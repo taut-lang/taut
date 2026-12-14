@@ -1,9 +1,9 @@
 /* ===== Taut Unified Cross-OS I/O, Filesystem & Process Runtime (C11) =====
- * Hosted 64-bit AOT/Kova uses Pure-Taut `packages/taut-rt/os_pal.taut` (`TAUT_RT_PURE_TAUT_PAL`)
- * for all OS/FS/Env/CSPRNG/Argv primitives; ONLY `taut_sys_exec_args` (`fork`/`execvp`/`CreateProcessA`)
- * remains active in C11 on hosted Pure-Taut builds. Cranelift JIT & legacy targets use the `#ifndef` PAL.
+ * Hosted 64-bit AOT/Kova uses Pure-Taut `packages/taut-rt/{os_pal,sync_pal}.taut` (`TAUT_RT_PURE_TAUT_PAL`)
+ * for 100% of OS/FS/Env/CSPRNG/Argv/Process primitives (0 active hosted AOT C11 LOC!).
+ * Cranelift JIT, 32-bit hosted AOT, and `TAUT_RT_LEGACY_C_PAL=1` use this `#ifndef` PAL.
  */
-#ifndef TAUT_OS_INCLUDED
+#if !defined(TAUT_OS_INCLUDED) && !defined(TAUT_RT_PURE_TAUT_PAL)
 #define TAUT_OS_INCLUDED 1
 
 #include <errno.h>
@@ -50,31 +50,23 @@
 #  define TAUT_EXIT_BLOCKING()  ((void)0)
 #endif
 
-#ifdef TAUT_RT_PURE_TAUT_PAL
-extern void taut_sys_fs_set_errno_abi(int64_t err);
-extern void taut_sys_exec_set_exit_code_abi(int64_t code);
-extern void taut_sys_exec_set_stderr_abi(int64_t buf_ptr, int64_t len);
-#  define TAUT_SET_FS_ERRNO(v) taut_sys_fs_set_errno_abi((int64_t)(v))
-#  define TAUT_SET_EXEC_EXIT_CODE(v) taut_sys_exec_set_exit_code_abi((int64_t)(v))
-#else
 static TAUT_TLS char* g_exec_stderr_buf = NULL;
 static TAUT_TLS size_t g_exec_stderr_len = 0;
 static TAUT_TLS int64_t g_exec_exit_code = 0;
 static TAUT_TLS int64_t g_fs_last_errno = 0;
 static TAUT_TLS int g_stdin_eof = 0;
 static TAUT_TLS int g_file_ok = 1;
-#  define TAUT_SET_FS_ERRNO(v) (g_fs_last_errno = (int64_t)(v))
-#  define TAUT_SET_EXEC_EXIT_CODE(v) (g_exec_exit_code = (int64_t)(v))
-#  define TAUT_MAX_OPEN_FILES 1024
+#define TAUT_SET_FS_ERRNO(v) (g_fs_last_errno = (int64_t)(v))
+#define TAUT_SET_EXEC_EXIT_CODE(v) (g_exec_exit_code = (int64_t)(v))
+#define TAUT_MAX_OPEN_FILES 1024
 static FILE* g_open_files[TAUT_MAX_OPEN_FILES];
-#  ifdef TAUT_THREAD_SAFE
+#ifdef TAUT_THREAD_SAFE
 static pthread_mutex_t g_open_files_mu = PTHREAD_MUTEX_INITIALIZER;
-#    define TAUT_OS_FILES_LOCK()   pthread_mutex_lock(&g_open_files_mu)
-#    define TAUT_OS_FILES_UNLOCK() pthread_mutex_unlock(&g_open_files_mu)
-#  else
-#    define TAUT_OS_FILES_LOCK()   ((void)0)
-#    define TAUT_OS_FILES_UNLOCK() ((void)0)
-#  endif
+#  define TAUT_OS_FILES_LOCK()   pthread_mutex_lock(&g_open_files_mu)
+#  define TAUT_OS_FILES_UNLOCK() pthread_mutex_unlock(&g_open_files_mu)
+#else
+#  define TAUT_OS_FILES_LOCK()   ((void)0)
+#  define TAUT_OS_FILES_UNLOCK() ((void)0)
 #endif
 
 static inline const char* taut_text_cstr(int64_t s) {
@@ -153,11 +145,7 @@ int64_t taut_sys_exec_args(int64_t prog, int64_t args_list) {
     const char* p = taut_text_cstr(prog);
     TautObj* lh = (TautObj*)(uintptr_t)args_list;
     int64_t argc = lh ? lh->len : 0;
-#ifndef TAUT_RT_PURE_TAUT_PAL
     if (g_exec_stderr_buf) { free(g_exec_stderr_buf); g_exec_stderr_buf = NULL; g_exec_stderr_len = 0; }
-#else
-    taut_sys_exec_set_stderr_abi(0, 0);
-#endif
 #if !defined(_WIN32)
     char* stack_argv[32];
     char** argv = ((size_t)(argc + 2) <= 32) ? stack_argv : (char**)malloc(sizeof(char*) * (size_t)(argc + 2));
@@ -181,11 +169,7 @@ int64_t taut_sys_exec_args(int64_t prog, int64_t args_list) {
     size_t out_len = 0, err_len = 0; char* out_buf = NULL; char* err_buf = NULL;
     TAUT_ENTER_BLOCKING();
     taut_drain_pipes(out_pipe[0], err_pipe[0], &out_buf, &out_len, &err_buf, &err_len);
-#  ifndef TAUT_RT_PURE_TAUT_PAL
     g_exec_stderr_buf = err_buf; g_exec_stderr_len = err_len;
-#  else
-    taut_sys_exec_set_stderr_abi((int64_t)(uintptr_t)err_buf, (int64_t)err_len);
-#  endif
     close(out_pipe[0]); close(err_pipe[0]);
     int st = 0;
     if (pid > 0) {
@@ -228,11 +212,7 @@ int64_t taut_sys_exec_args(int64_t prog, int64_t args_list) {
     DWORD exit_code = 1; if (!GetExitCodeProcess(pi.hProcess, &exit_code)) exit_code = (DWORD)-1;
     CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
     TAUT_SET_EXEC_EXIT_CODE((int64_t)(int32_t)exit_code);
-#  ifndef TAUT_RT_PURE_TAUT_PAL
     g_exec_stderr_buf = err_ctx.buf; g_exec_stderr_len = err_ctx.len;
-#  else
-    taut_sys_exec_set_stderr_abi((int64_t)(uintptr_t)err_ctx.buf, (int64_t)err_ctx.len);
-#  endif
     TAUT_EXIT_BLOCKING();
     int64_t res = taut_text_new((int64_t)(uintptr_t)out_buf, (int64_t)out_len);
     free(out_buf);
@@ -240,8 +220,7 @@ int64_t taut_sys_exec_args(int64_t prog, int64_t args_list) {
 #endif
 }
 
-/* ===== Legacy C11 / Cranelift JIT OS & Filesystem PAL (skipped under Pure-Taut PAL) ===== */
-#ifndef TAUT_RT_PURE_TAUT_PAL
+/* ===== Legacy C11 / Cranelift JIT OS & Filesystem PAL ===== */
 static char* taut_os_strdup(const char* s) {
     size_t n = strlen(s); char* o = (char*)malloc(n + 1); if (o) memcpy(o, s, n + 1); return o;
 }
@@ -881,5 +860,4 @@ int64_t taut_sys_random_bytes(int64_t n) {
     TAUT_SET_FS_ERRNO(0);
     return (int64_t)(uintptr_t)obj;
 }
-#endif /* !TAUT_RT_PURE_TAUT_PAL */
-#endif /* TAUT_OS_INCLUDED */
+#endif /* !TAUT_OS_INCLUDED && !TAUT_RT_PURE_TAUT_PAL */

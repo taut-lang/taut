@@ -114,6 +114,9 @@ REQUIRED_SYNC_ABI_EXPORTS = [
     "taut_thread_spawn",
     "taut_thread_join",
     "taut_thread_sleep_ms",
+    # D-74 Wave 4B: Pure-Taut Async DNS Offload (2 exports; M:N worker/sysmon/poller init is internal)
+    "taut_net_dns_async_start",
+    "taut_net_dns_async_take",
 ]
 
 TARGETS = [
@@ -394,6 +397,11 @@ REQUIRED_CORE_ABI_EXPORTS = [
     "taut_rc_inc_n_abi",
     "taut_async_on_suspend_abi",
     "taut_async_suspends_count",
+    # D-74 Wave 4B: Pure-Taut Bump Arena Slab Alloc & Host CLI argv Capture (4 exports)
+    "taut_arena_alloc_obj_abi",
+    "taut_rt_set_args",
+    "taut_rt_saved_argc_abi",
+    "taut_rt_saved_argv_abi",
 ]
 
 CORE_ABI_RENAME_EXPORTS = {
@@ -553,6 +561,28 @@ REQUIRED_EXPORTS = [
     # D-74 Wave 3: Direct OS CSPRNG (Linux raw `SYS_getrandom`) & Safe Host CLI `argv` (2 exports)
     "taut_sys_random_bytes",
     "taut_sys_args",
+    # D-74 Wave 4B: Pure-Taut Cross-OS Sync Primitives, Raw Reactor Poll & Process Exec (21 exports)
+    "taut_os_mu_alloc",
+    "taut_os_mu_free",
+    "taut_os_mu_lock",
+    "taut_os_mu_trylock",
+    "taut_os_mu_unlock",
+    "taut_os_cv_alloc",
+    "taut_os_cv_free",
+    "taut_os_cv_signal",
+    "taut_os_cv_broadcast",
+    "taut_os_cv_wait",
+    "taut_os_cv_timedwait_ns",
+    "taut_os_deadline_now_plus_ms",
+    "taut_os_cv_timedwait_dl_ms",
+    "taut_os_spawn_detached_abi",
+    "taut_os_thread_spawn_joinable_abi",
+    "taut_os_thread_join_abi",
+    "taut_os_yield_abi",
+    "taut_os_sleep_ms_abi",
+    "taut_thread_hw_concurrency",
+    "taut_reactor_wait_raw_abi",
+    "taut_sys_exec_args",
 ]
 
 ZERO_COPY_NO_MALLOC_PAL_EXPORTS = (

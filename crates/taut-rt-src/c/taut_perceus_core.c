@@ -624,11 +624,13 @@ typedef struct {
     int64_t arena_paused_depth; /* +1040 */
 } TautArenaState;
 
+#ifndef TAUT_RT_PURE_TAUT_CORE
 static TautSlab* taut_slab_new(size_t min_bytes, TautSlab* prev) {
     size_t cap = min_bytes > TAUT_ARENA_SLAB_SIZE ? min_bytes : TAUT_ARENA_SLAB_SIZE;
     TautSlab* s = (TautSlab*)taut_alloc_bytes_aligned64(sizeof(TautSlab) + cap);
     s->prev = prev; s->used = 0; s->cap = cap; return s;
 }
+#endif
 
 #ifdef TAUT_THREAD_SAFE
 #define TAUT_MT_MAX_CACHES  256
@@ -816,8 +818,11 @@ int64_t taut_alloc_scope_used(void) {
 int64_t taut_alloc_scope_active(void) { return taut_cur_arena()->arena_depth > 0 ? 1 : 0; }
 #else
 int64_t taut_arena_state_ptr_abi(void) { return (int64_t)(uintptr_t)taut_cur_arena(); }
+int64_t taut_alloc_aligned64_abi(int64_t n) { return (int64_t)(uintptr_t)taut_alloc_bytes_aligned64((size_t)(n > 0 ? n : 64)); }
+extern int64_t taut_arena_alloc_obj_abi(int64_t arena_ptr, int64_t tag, int64_t lu, int64_t cap);
 #endif
 
+#ifndef TAUT_RT_PURE_TAUT_CORE
 static inline TautObj* taut_arena_alloc_obj(TautArenaState* a, int64_t tag, int64_t lu, int64_t cap) {
     int64_t pad = taut_flat_pad_words(tag);
     size_t align_mask = pad > 0 ? 63u : 7u;
@@ -829,6 +834,11 @@ static inline TautObj* taut_arena_alloc_obj(TautArenaState* a, int64_t tag, int6
     obj->rc = -2; obj->tag = tag; obj->len = lu; obj->cap = cap; obj->rc_mask = 0;
     return obj;
 }
+#else
+static inline TautObj* taut_arena_alloc_obj(TautArenaState* a, int64_t tag, int64_t lu, int64_t cap) {
+    return (TautObj*)(uintptr_t)taut_arena_alloc_obj_abi((int64_t)(uintptr_t)a, tag, lu, cap);
+}
+#endif
 
 #ifdef TAUT_USE_SYNC
 void taut_drop_mutex_handle(int64_t raw);
@@ -892,52 +902,13 @@ int64_t taut_rc_alloc_raw_abi(int64_t tag, int64_t len, int64_t cap) { return (i
 int64_t taut_rc_is_unique_abi(int64_t ptr) { return ptr ? (taut_obj_is_unique((TautObj*)(uintptr_t)ptr) ? 1 : 0) : 0; }
 
 #ifdef TAUT_RT_PURE_TAUT_CORE
-extern int64_t taut_rc_alloc(int64_t tag, int64_t len);
-extern int64_t taut_rc_alloc_overflow(int64_t tag, int64_t len, int64_t bitmap_ptr);
-extern void taut_rc_set_rc_mask(int64_t ptr, int64_t mask);
-extern int64_t taut_rc_cow_clone_slow_abi(int64_t ptr);
 extern int64_t taut_rc_ensure_unique(int64_t ptr);
-extern int64_t taut_rc_drop_reuse(int64_t ptr, int64_t tag, int64_t len, int64_t rc_mask);
-extern int64_t taut_rc_get_field(int64_t ptr, int64_t idx);
-extern void taut_rc_set_field(int64_t ptr, int64_t idx, int64_t val);
-extern void taut_rc_set_field_raw(int64_t ptr, int64_t idx, int64_t val);
-extern int64_t taut_rc_get_tag(int64_t ptr);
-extern int64_t taut_rc_get_len(int64_t ptr);
 extern int64_t taut_text_new(int64_t data_ptr, int64_t byte_len);
-extern const char* taut_text_data_ptr(int64_t ptr);
-extern int64_t taut_text_byte_len(int64_t ptr);
-extern void* taut_obj_fields_ptr(int64_t ptr);
-extern int64_t taut_text_eq(int64_t a, int64_t b);
-extern int64_t taut_text_cmp(int64_t a, int64_t b);
-extern int64_t taut_list_push(int64_t ptr, int64_t val);
-extern int64_t taut_list_f32_filled(int64_t len);
-extern int64_t taut_list_filled(int64_t len, int64_t init_val, int64_t elem_is_rc);
-extern int64_t taut_flat_list_filled(int64_t len, int64_t elem_bytes, const void* init_ptr);
-extern int64_t taut_flat_list_push(int64_t ptr, int64_t elem_bytes, const void* val_ptr);
-extern int64_t taut_flat_pod_list_filled(int64_t len, int64_t elem_bytes, const void* init_ptr);
 extern int64_t taut_flat_pod_list_push(int64_t ptr, int64_t elem_bytes, const void* val_ptr);
-extern int64_t taut_cstruct_alloc(int64_t byte_size);
-extern int64_t taut_cstruct_alloc_aligned(int64_t byte_size, int64_t align);
-extern int64_t taut_cstruct_data_ptr(int64_t obj);
-extern int64_t taut_list_pop_shrink(int64_t ptr);
-extern int64_t taut_list_clear(int64_t ptr);
-extern int64_t taut_list_extend(int64_t dst, int64_t src);
 extern int64_t taut_list_slice(int64_t ptr, int64_t start, int64_t end);
-extern void taut_rc_make_shared(int64_t ptr);
 #  ifndef TAUT_THREAD_SAFE
 extern void taut_rc_mark_shared(int64_t ptr);
 #  endif
-extern int64_t taut_async_yield_poll(int64_t frame);
-extern int64_t taut_async_yield_poll_ptr_abi(void);
-extern int64_t taut_async_frame_alloc(int64_t total_slots, int64_t poll_fn_ptr);
-extern int64_t taut_async_frame_alloc_overflow(int64_t total_slots, int64_t poll_fn_ptr, int64_t bitmap_ptr);
-extern int64_t taut_async_yield_create(int64_t val);
-extern int64_t taut_async_poll_frame(int64_t frame);
-extern int64_t taut_async_take_result(int64_t frame);
-extern int64_t taut_async_wait_hint(int64_t frame);
-extern int64_t taut_cell_new(int64_t init_val, int64_t elem_is_rc);
-extern int64_t taut_cell_get(int64_t cell);
-extern int64_t taut_cell_set(int64_t cell, int64_t val);
 #endif
 
 #ifndef TAUT_RT_PURE_TAUT_CORE
@@ -993,7 +964,6 @@ void taut_drops_unlock_abi(void) {}
 #endif
 
 #if defined(TAUT_RT_PURE_TAUT_CORE)
-extern void taut_rc_register_drop(int64_t tag, int64_t fn_ptr, int64_t is_inout);
 extern int64_t taut_rc_lookup_drop_abi(int64_t tag, int64_t* out_is_inout);
 #elif defined(TAUT_TARGET_FREESTANDING)
 void taut_rc_register_drop(int64_t tag, int64_t fn_ptr, int64_t is_inout) { (void)tag; (void)fn_ptr; (void)is_inout; }
@@ -1054,10 +1024,6 @@ int64_t taut_weak_is_alive(int64_t weak_obj) { (void)weak_obj; return 0; }
 #elif defined(TAUT_RT_PURE_TAUT_CORE)
 extern void taut_weak_invalidate_target(int64_t target);
 extern void taut_weak_release_cb(int64_t cb_addr);
-extern void taut_weak_retain_cb(int64_t cb_addr);
-extern int64_t taut_weak_new(int64_t target);
-extern int64_t taut_weak_upgrade(int64_t weak_obj);
-extern int64_t taut_weak_is_alive(int64_t weak_obj);
 #else
 typedef struct TautWeakCB { int64_t target; int alive; int64_t weak_count; struct TautWeakCB* next; } TautWeakCB;
 #  if defined(TAUT_TARGET_WASM32)
@@ -1162,6 +1128,7 @@ int64_t taut_weak_is_alive(int64_t weak_obj) {
 }
 #endif
 
+#ifndef TAUT_RT_PURE_TAUT_CORE
 static inline int taut_obj_can_realloc(TautObj* obj, int is_uniq) {
 #ifdef TAUT_NO_LIBC
     (void)obj; (void)is_uniq; return 0;
@@ -1171,6 +1138,7 @@ static inline int taut_obj_can_realloc(TautObj* obj, int is_uniq) {
     (void)obj; return is_uniq;
 #endif
 }
+#endif
 
 static inline void taut_drop_wl_push(TautDropWorklist* wl, TautObj* obj) {
     if (TAUT_LIKELY(wl->heap_buf == NULL && wl->len < TAUT_DROP_WL_INLINE)) { wl->inline_buf[wl->len++] = obj; return; }
@@ -1931,9 +1899,11 @@ int64_t taut_list_extend(int64_t dst, int64_t src) {
 
 /* ===== Cell & Stackless AsyncFrame Runtime ===== */
 #if defined(TAUT_INCLUDE_SYNC) || defined(TAUT_USE_SYNC)
-extern int64_t taut_sched_should_preempt(void);
 extern void taut_sched_consume_poll_budget(void);
+#  ifndef TAUT_RT_PURE_TAUT_CORE
+extern int64_t taut_sched_should_preempt(void);
 extern int64_t taut_sched_block_on_pending_async(int64_t frame);
+#  endif
 #endif
 
 #ifndef TAUT_RT_PURE_TAUT_CORE
@@ -2021,6 +1991,11 @@ int64_t taut_async_wait_hint(int64_t frame) {
 #endif /* !TAUT_RT_PURE_TAUT_CORE */
 
 #if !defined(TAUT_RT_PURE_TAUT_SYNC)
+#  ifdef TAUT_RT_PURE_TAUT_CORE
+extern int64_t taut_async_poll_frame(int64_t frame);
+extern int64_t taut_async_take_result(int64_t frame);
+extern int64_t taut_async_wait_hint(int64_t frame);
+#  endif
 int64_t taut_async_block_on(int64_t frame) {
     if (!frame) return 0;
 #if defined(TAUT_INCLUDE_SYNC) || defined(TAUT_USE_SYNC)
@@ -2071,6 +2046,7 @@ void taut_sched_exit_blocking(void) {}
 #endif
 
 /* Safe host CLI argv capture (`DEF-85`) & constant-time optimizer barrier (`DEF-86a`). */
+#ifndef TAUT_RT_PURE_TAUT_CORE
 static int g_taut_saved_argc = 0;
 static char** g_taut_saved_argv = NULL;
 
@@ -2080,6 +2056,9 @@ void taut_rt_set_args(int argc, char** argv) {
 }
 int64_t taut_rt_saved_argc_abi(void) { return (int64_t)g_taut_saved_argc; }
 int64_t taut_rt_saved_argv_abi(void) { return (int64_t)(uintptr_t)g_taut_saved_argv; }
+#else
+extern void taut_rt_set_args(int argc, char** argv);
+#endif
 int64_t taut_ct_barrier_int(int64_t x) { volatile int64_t v = x; return v; }
 
 #ifdef TAUT_INCLUDE_PORTABLE_CORE

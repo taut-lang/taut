@@ -24,23 +24,21 @@ extern "C" fn taut_rc_mark_shared(ptr Int)
 extern "C" fn taut_async_poll_frame(frame Int) Int
 extern "C" fn taut_async_take_result(frame Int) Int
 extern "C" fn taut_async_wait_hint(frame Int) Int
-// Thin M:N scheduler OS/TLS/condvar leaf hooks in `taut_sync.c` (~32 LOC total).
-extern "C" fn taut_sched_desc_abi() Int
-extern "C" fn taut_sched_ensure_init_abi()
-extern "C" fn taut_sched_tls_get_m_abi() Int
-extern "C" fn taut_sched_get_or_claim_m_abi() Int
-extern "C" fn taut_sched_mono_ns_abi() Int
-extern "C" fn taut_sched_p_signal_abi(p_idx Int)
-extern "C" fn taut_sched_join_wake_abi(shard_idx Int)
-extern "C" fn taut_sched_join_park_abi(task_ptr Int, shard_idx Int)
-extern "C" fn taut_sched_poller_park_timer_abi(task_ptr Int, deadline_ms Int)
-extern "C" fn taut_sched_poller_park_fd_abi(task_ptr Int, fd Int, is_write Int)
+// Minimal atomic leaf hooks in `taut_sync.c` (~22 active LOC total).
 extern "C" fn taut_sched_set_preempt_flag_abi(val Int)
 extern "C" fn taut_os_atomic_sub_load_abi(addr Int, width Int) Int
 extern "C" fn taut_os_atomic_sub_store_abi(addr Int, width Int, val Int)
 extern "C" fn taut_os_atomic_sub_cas_abi(addr Int, width Int, expected Int, desired Int) Int
+// Cross-OS PAL clock, reactor, hw_concurrency & DNS hooks in `packages/taut-rt/{pal_*,net_pal,sync_pal}.taut`.
+extern "C" fn taut_time_now_ns() Int
+extern "C" fn taut_thread_hw_concurrency() Int
+extern "C" fn taut_reactor_new() Int
+extern "C" fn taut_reactor_add(rfd Int, fd Int, mask Int, token Int) Int
+extern "C" fn taut_reactor_del(rfd Int, fd Int) Int
+extern "C" fn taut_reactor_wait_raw_abi(rfd Int, out_ptr Int, cap Int, timeout_ms Int) Int
+extern "C" fn taut_net_dns_lookup(host_text Int) Int
 
-// Thin cross-OS (POSIX pthread + Win32 SRWLOCK/CV) synchronization hooks in `taut_sync.c` (~45 LOC total).
+// Cross-OS (POSIX pthread + Win32 SRWLOCK/CV) synchronization hooks in `packages/taut-rt/sync_pal.taut`.
 extern "C" fn taut_os_mu_alloc() Int
 extern "C" fn taut_os_mu_free(mu Int)
 extern "C" fn taut_os_mu_lock(mu Int)

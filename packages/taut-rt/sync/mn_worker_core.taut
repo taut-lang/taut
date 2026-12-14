@@ -1,0 +1,501 @@
+// packages/taut-rt/sync/mn_worker_core.taut
+// D-74 Wave 4B: Pure-Taut M:N Worker Loop, Sysmon Preemption/Detach Loop, M-Pool Handoff & Join-Park.
+// Replaces ~280 active C11 LOC in `crates/taut-rt-src/c/taut_sync.c`:
+//   - `tn_m_alloc_and_start`, `tn_handoff_p_to_m`, `tn_sysmon_detach_p`, `tn_sysmon_loop`,
+//     `tn_m_worker_loop`, `tn_sched_join_park_impl`, `taut_sched_p_signal_abi`,
+//     `taut_sched_join_wake_abi`, `taut_sched_join_park_abi`.
+
+import std.ffi
+import std.mem
+
+// `TautP` extra offset (matching `taut_sync.c`)
+const P_OFF_LAST_SEEN_EPOCH Int = 152
+
+// `TautM` offsets (0..72 bit-identical to `taut_sync.c`; +80..96 owned by Pure-Taut worker pool)
+const M_OFF_ID Int = 0
+const M_OFF_HANDOFF_P Int = 16
+const M_OFF_IN_IDLE Int = 64
+const M_OFF_SHUTDOWN Int = 72
+const M_OFF_WAKE_MU Int = 80
+const M_OFF_WAKE_CV Int = 88
+const M_OFF_NEXT_IDLE Int = 96
+const M_ALLOC_BYTES Int = 112
+
+const TN_MAX_MS Int = 128
+const TN_MAX_SPINNING Int = 1
+const TN_JOIN_SHARDS Int = 16
+const TN_TASK_POOL_CAP Int = 65536
+const P_ALLOC_STRIDE Int = 33280
+const TN_PREEMPT_QUANTUM_NS Int = 500000
+const TN_ACTIVE_DETACH_NS Int = 2000000
+const TN_PASSIVE_DETACH_NS Int = 10000000
+
+// Pure-Taut TLS `TautM*` + M:N scheduler descriptor & pools (zero C11 scheduler state!)
+@thread_local var tls_sched_m Int = 0
+@static_global var g_sched_init_state Int = 0
+@static_global var g_sched_desc_ptr Int = 0
+@static_global var g_sched_sleeping Int = 0
+@static_global var g_sched_spinning Int = 0
+@static_global var g_sched_preemptions Int = 0
+@static_global var g_sched_detaches Int = 0
+@static_global var g_task_pool_cursor Int = 0
+@static_global var g_main_task_cursor Int = 0
+@static_global var g_main_stripe_seq Int = 0
+@static_global var g_main_claimed Int = 0
+@static_global var g_main_m_ptr Int = 0
+
+// Pure-Taut M-pool & per-P / per-join-shard OS mutex/condvar tables (zero OS struct ABI dependencies!)
+@static_global var g_mpool_mu Int = 0
+@static_global var g_idle_m_head Int = 0
+@static_global var g_total_ms Int = 0
+@static_global var g_next_m_id Int = 1
+@static_global var g_workers_started Int = 0
+@static_global var g_p_wake_mus Int = 0 // 64 * 8B array of OsMutexPtr
+@static_global var g_p_wake_cvs Int = 0 // 64 * 8B array of OsCondvarPtr
+@static_global var g_j_mus Int = 0 // 16 * 8B array of OsMutexPtr
+@static_global var g_j_cvs Int = 0 // 16 * 8B array of OsCondvarPtr
+@static_global var g_j_waiters Int = 0 // 16 * 8B array of atomic waiter counts
+
+@inline
+@mem.no_heap
+pub fn mn_tls_get_m() Int {
+    unsafe { tls_sched_m }
+}
+
+@inline
+@mem.no_heap
+pub fn mn_tls_set_m(m Int) {
+    unsafe { tls_sched_m = m }
+}
+
+@inline
+@mem.no_heap
+pub fn mn_sched_desc() Int {
+    unsafe { atomic_load_raw(static_addr(g_sched_desc_ptr), 1) }
+}
+
+@mem.no_heap
+pub fn mn_sched_get_or_claim_m() Int {
+    let m = unsafe { tls_sched_m }
+    if m != 0 { return m }
+    if unsafe { atomic_cas_raw(static_addr(g_main_claimed), 0, 1, 3, 0) } {
+        let mm = unsafe { g_main_m_ptr }
+        if mm != 0 {
+            s_wr(mm + M_OFF_IS_MAIN, 1)
+            unsafe { tls_sched_m = mm }
+            return mm
+        }
+    }
+    0
+}
+
+// Verified sysmon action logic (matches `taut_rt_core_sysmon_action` in `packages/taut-rt-core/rt_core.taut`):
+//   0 = none, 1 = preempt, 2 = detach_active (syscall), 3 = detach_passive (stuck user)
+@mem.no_heap
+pure fn mn_sysmon_action(status Int, same_ep Int, elapsed_ns Int) Int {
+    if status == TN_P_SYSCALL {
+        if elapsed_ns >= TN_ACTIVE_DETACH_NS { 2 } else { 0 }
+    } else if status == TN_P_USER {
+        if same_ep != 0 && elapsed_ns >= TN_PASSIVE_DETACH_NS { 3 }
+        else if elapsed_ns >= TN_PREEMPT_QUANTUM_NS { 1 }
+        else { 0 }
+    } else {
+        0
+    }
+}
+
+@mem.no_heap
+pub fn mn_p_signal(p_idx Int) {
+    if p_idx < 0 || p_idx >= 64 { return }
+    let mus = unsafe { g_p_wake_mus }
+    let cvs = unsafe { g_p_wake_cvs }
+    if mus == 0 || cvs == 0 { return }
+    let mu = s_rd(mus + p_idx * 8)
+    let cv = s_rd(cvs + p_idx * 8)
+    unsafe {
+        taut_os_mu_lock(mu)
+        taut_os_cv_signal(cv)
+        taut_os_mu_unlock(mu)
+    }
+}
+
+@mem.no_heap
+pub fn mn_join_wake(shard_idx Int) {
+    let idx = shard_idx & 15
+    let mus = unsafe { g_j_mus }
+    let cvs = unsafe { g_j_cvs }
+    let wts = unsafe { g_j_waiters }
+    if mus == 0 || cvs == 0 || wts == 0 { return }
+    if unsafe { atomic_load_raw((wts + idx * 8) as MutPtr[Int], 4) } > 0 {
+        let mu = s_rd(mus + idx * 8)
+        let cv = s_rd(cvs + idx * 8)
+        unsafe {
+            taut_os_mu_lock(mu)
+            taut_os_cv_broadcast(cv)
+            taut_os_mu_unlock(mu)
+        }
+    }
+}
+
+@mem.no_heap
+pub fn mn_join_park(task_ptr Int, shard_idx Int) {
+    let idx = shard_idx & 15
+    let mus = unsafe { g_j_mus }
+    let cvs = unsafe { g_j_cvs }
+    let wts = unsafe { g_j_waiters }
+    if mus == 0 || cvs == 0 || wts == 0 {
+        unsafe { taut_os_yield_abi() }
+        return
+    }
+    let mu = s_rd(mus + idx * 8)
+    let cv = s_rd(cvs + idx * 8)
+    let wt_p = (wts + idx * 8) as MutPtr[Int]
+    unsafe { taut_os_mu_lock(mu) }
+    discard unsafe { atomic_fetch_add_raw(wt_p, 1, 4) }
+    while unsafe { atomic_load_raw((task_ptr + TASK_OFF_DONE) as MutPtr[Int], 4) } == 0
+        && rt_sched_any_work_abi() == 0 {
+        unsafe { discard taut_os_cv_timedwait_ns(cv, mu, 10000000) }
+    }
+    discard unsafe { atomic_fetch_sub_raw(wt_p, 1, 0) }
+    unsafe { taut_os_mu_unlock(mu) }
+}
+
+fn mn_worker_loop(m Int) Int {
+    if m == 0 { return 0 }
+    mn_tls_set_m(m)
+    let m_mu = s_rd(m + M_OFF_WAKE_MU)
+    let m_cv = s_rd(m + M_OFF_WAKE_CV)
+    unsafe { taut_os_mu_lock(m_mu) }
+    let init_p = s_rd(m + M_OFF_HANDOFF_P)
+    s_wr(m + M_OFF_P, init_p)
+    s_wr(m + M_OFF_HANDOFF_P, 0)
+    unsafe { taut_os_mu_unlock(m_mu) }
+    discard unsafe { atomic_fetch_add_raw(static_addr(g_workers_started), 1, 2) }
+
+    let desc = mn_sched_desc()
+    let n_w = s_rd(desc + DESC_NUM_WORKERS)
+    let spin_p = s_rd(desc + DESC_SPINNING_PTR) as MutPtr[Int]
+    let sleep_p = s_rd(desc + DESC_SLEEPING_PTR) as MutPtr[Int]
+    let p_mus = unsafe { g_p_wake_mus }
+    let p_cvs = unsafe { g_p_wake_cvs }
+
+    while true {
+        while s_rd(m + M_OFF_P) == 0 {
+            let claimed = rt_sched_try_claim_idle_p_abi()
+            if claimed != 0 {
+                s_wr(m + M_OFF_P, claimed)
+                break
+            }
+            let pm = unsafe { g_mpool_mu }
+            unsafe { taut_os_mu_lock(pm) }
+            s_wr(m + M_OFF_NEXT_IDLE, unsafe { g_idle_m_head })
+            unsafe { g_idle_m_head = m }
+            s_wr(m + M_OFF_IN_IDLE, 1)
+            unsafe { taut_os_mu_unlock(pm) }
+
+            unsafe { taut_os_mu_lock(m_mu) }
+            while s_rd(m + M_OFF_HANDOFF_P) == 0 && s_rd(m + M_OFF_SHUTDOWN) == 0 {
+                unsafe { taut_os_cv_wait(m_cv, m_mu) }
+            }
+            let hp = s_rd(m + M_OFF_HANDOFF_P)
+            s_wr(m + M_OFF_P, hp)
+            s_wr(m + M_OFF_HANDOFF_P, 0)
+            unsafe { taut_os_mu_unlock(m_mu) }
+        }
+
+        let p = s_rd(m + M_OFF_P)
+        let pid = s_rd(p + P_OFF_ID)
+        var t = 0
+        if (unsafe { atomic_load_raw((p + P_OFF_LOCAL_COMPLETED) as MutPtr[Int], 0) } & 15) == 15 {
+            t = rt_sched_deque_steal_batch_abi(mn_worker_ptr(desc, n_w + (pid & 7)), p)
+            if t == 0 {
+                t = rt_sched_deque_steal_batch_abi(mn_worker_ptr(desc, n_w + TN_INJ_SHARDS), p)
+            }
+        }
+        if t == 0 { t = rt_sched_deque_pop_owner_abi(p) }
+        if t == 0 { t = rt_sched_find_work_abi(p) }
+        if t != 0 {
+            if unsafe { atomic_load_raw(spin_p, 0) } == 0
+                && unsafe { atomic_load_raw(sleep_p, 0) } > 0
+                && (s_rd(p + P_OFF_PRIV_COUNT) > 0 || rt_sched_any_work_abi() != 0) {
+                rt_sched_wake_one_sleeper_abi()
+            }
+            rt_sched_run_task_abi(t, m)
+            continue
+        }
+
+        // Bounded adaptive spin before parking on P's condvar
+        var is_spinner = false
+        var cur_sp = unsafe { atomic_load_raw(spin_p, 0) }
+        while cur_sp < TN_MAX_SPINNING {
+            if unsafe { atomic_cas_raw(spin_p, cur_sp, cur_sp + 1, 3, 0) } {
+                is_spinner = true
+                break
+            }
+            cur_sp = unsafe { atomic_load_raw(spin_p, 0) }
+        }
+        if is_spinner {
+            let start_ns = unsafe { taut_time_now_ns() }
+            var iters = 0
+            while true {
+                t = rt_sched_find_work_abi(p)
+                if t != 0 {
+                    let prev_sp = unsafe { atomic_fetch_sub_raw(spin_p, 1, 3) }
+                    if prev_sp == 1 && unsafe { atomic_load_raw(sleep_p, 0) } > 0 && rt_sched_any_work_abi() != 0 {
+                        rt_sched_wake_one_sleeper_abi()
+                    }
+                    rt_sched_run_task_abi(t, m)
+                    break
+                }
+                iters = iters + 1
+                if (iters & 15) == 0 {
+                    if unsafe { taut_time_now_ns() } - start_ns >= 1000000 {
+                        discard unsafe { atomic_fetch_sub_raw(spin_p, 1, 3) }
+                        break
+                    }
+                    unsafe { taut_os_yield_abi() }
+                }
+            }
+            if t != 0 { continue }
+        }
+
+        if pid >= 0 && pid < 64 && p_mus != 0 && p_cvs != 0 {
+            let p_mu = s_rd(p_mus + pid * 8)
+            let p_cv = s_rd(p_cvs + pid * 8)
+            unsafe { taut_os_mu_lock(p_mu) }
+            unsafe {
+                atomic_store_raw((p + P_OFF_SLEEPING) as MutPtr[Int], 1, 4)
+                discard atomic_fetch_add_raw(sleep_p, 1, 4)
+            }
+            if rt_sched_any_work_abi() == 0 {
+                unsafe { taut_os_cv_wait(p_cv, p_mu) }
+            }
+            if unsafe { atomic_xchg_raw((p + P_OFF_SLEEPING) as MutPtr[Int], 0, 3) } != 0 {
+                discard unsafe { atomic_fetch_sub_raw(sleep_p, 1, 2) }
+            }
+            unsafe { taut_os_mu_unlock(p_mu) }
+        }
+    }
+    0
+}
+
+fn mn_m_alloc_and_start(initial_p Int) Int {
+    let m = unsafe { calloc(1 as USize, M_ALLOC_BYTES as USize) as Int }
+    if m == 0 { return 0 }
+    let mid = unsafe { atomic_fetch_add_raw(static_addr(g_next_m_id), 1, 0) }
+    let mu = unsafe { taut_os_mu_alloc() }
+    let cv = unsafe { taut_os_cv_alloc() }
+    if mu == 0 || cv == 0 {
+        unsafe {
+            taut_os_cv_free(cv)
+            taut_os_mu_free(mu)
+            free(m as MutPtr[UInt8])
+        }
+        return 0
+    }
+    s_wr(m + M_OFF_ID, mid)
+    s_wr(m + M_OFF_HANDOFF_P, initial_p)
+    s_wr(m + M_OFF_WAKE_MU, mu)
+    s_wr(m + M_OFF_WAKE_CV, cv)
+    let entry = unsafe { c_fn_ptr(mn_worker_loop) as Int }
+    if unsafe { taut_os_spawn_detached_abi(entry, m) } == 0 {
+        unsafe {
+            taut_os_cv_free(cv)
+            taut_os_mu_free(mu)
+            free(m as MutPtr[UInt8])
+        }
+        return 0
+    }
+    m
+}
+
+fn mn_handoff_p_to_m(p Int) {
+    unsafe {
+        atomic_store_raw((p + P_OFF_PREEMPT_FLAG) as MutPtr[Int], 0, 0)
+        atomic_store_raw((p + P_OFF_RUN_START_NS) as MutPtr[Int], 0, 0)
+        atomic_store_raw((p + P_OFF_SYSCALL_NS) as MutPtr[Int], 0, 0)
+        let prev_ep = atomic_fetch_add_raw((p + P_OFF_RUN_EPOCH) as MutPtr[Int], 1, 0)
+        s_wr(p + P_OFF_LAST_SEEN_EPOCH, prev_ep + 1)
+        atomic_store_raw((p + P_OFF_STATUS) as MutPtr[Int], TN_P_SCHED, 2)
+    }
+    let pm = unsafe { g_mpool_mu }
+    unsafe { taut_os_mu_lock(pm) }
+    let m = unsafe { g_idle_m_head }
+    if m != 0 {
+        unsafe { g_idle_m_head = s_rd(m + M_OFF_NEXT_IDLE) }
+        s_wr(m + M_OFF_NEXT_IDLE, 0)
+        s_wr(m + M_OFF_IN_IDLE, 0)
+        unsafe { taut_os_mu_unlock(pm) }
+        let m_mu = s_rd(m + M_OFF_WAKE_MU)
+        let m_cv = s_rd(m + M_OFF_WAKE_CV)
+        unsafe { taut_os_mu_lock(m_mu) }
+        s_wr(m + M_OFF_HANDOFF_P, p)
+        unsafe {
+            taut_os_cv_signal(m_cv)
+            taut_os_mu_unlock(m_mu)
+        }
+        return
+    }
+    if unsafe { g_total_ms } < TN_MAX_MS {
+        unsafe { g_total_ms = g_total_ms + 1 }
+        unsafe { taut_os_mu_unlock(pm) }
+        if mn_m_alloc_and_start(p) == 0 {
+            unsafe {
+                taut_os_mu_lock(pm)
+                g_total_ms = g_total_ms - 1
+                taut_os_mu_unlock(pm)
+                atomic_store_raw((p + P_OFF_STATUS) as MutPtr[Int], TN_P_IDLE, 2)
+            }
+        }
+        return
+    }
+    unsafe {
+        taut_os_mu_unlock(pm)
+        atomic_store_raw((p + P_OFF_STATUS) as MutPtr[Int], TN_P_IDLE, 2)
+    }
+}
+
+fn mn_sysmon_detach_p(desc Int, p Int, expected_status Int) {
+    if unsafe { atomic_cas_raw((p + P_OFF_STATUS) as MutPtr[Int], expected_status, TN_P_HANDOFF, 3, 0) } {
+        discard unsafe { atomic_fetch_add_raw(s_rd(desc + DESC_DETACHES_PTR) as MutPtr[Int], 1, 0) }
+        mn_handoff_p_to_m(p)
+    }
+}
+
+fn mn_sysmon_loop(arg Int) Int {
+    let desc = mn_sched_desc()
+    let n_w = s_rd(desc + DESC_NUM_WORKERS)
+    while true {
+        unsafe { taut_os_sleep_ms_abi(1) }
+        let now = unsafe { taut_time_now_ns() }
+        var any_preempt = 0
+        var i = 0
+        while i < n_w {
+            let p = mn_worker_ptr(desc, i)
+            let st = unsafe { atomic_load_raw((p + P_OFF_STATUS) as MutPtr[Int], 1) }
+            if st == TN_P_SYSCALL {
+                let sc_ns = unsafe { atomic_load_raw((p + P_OFF_SYSCALL_NS) as MutPtr[Int], 0) }
+                if sc_ns != 0 && now > sc_ns && mn_sysmon_action(TN_P_SYSCALL, 1, now - sc_ns) == 2 {
+                    mn_sysmon_detach_p(desc, p, TN_P_SYSCALL)
+                }
+            } else if st == TN_P_USER {
+                if unsafe { atomic_load_raw((p + P_OFF_PREEMPT_FLAG) as MutPtr[Int], 0) } != 0 {
+                    any_preempt = 1
+                }
+                let ep = unsafe { atomic_load_raw((p + P_OFF_RUN_EPOCH) as MutPtr[Int], 0) }
+                let rs = unsafe { atomic_load_raw((p + P_OFF_RUN_START_NS) as MutPtr[Int], 0) }
+                if rs != 0 && now > rs {
+                    let same_ep = if ep == s_rd(p + P_OFF_LAST_SEEN_EPOCH) { 1 } else { 0 }
+                    let act = mn_sysmon_action(TN_P_USER, same_ep, now - rs)
+                    if act == 3 {
+                        mn_sysmon_detach_p(desc, p, TN_P_USER)
+                    } else if act == 1 {
+                        unsafe { atomic_store_raw((p + P_OFF_PREEMPT_FLAG) as MutPtr[Int], 1, 0) }
+                        any_preempt = 1
+                    } else if same_ep == 0 {
+                        s_wr(p + P_OFF_LAST_SEEN_EPOCH, ep)
+                        if now - rs >= TN_PREEMPT_QUANTUM_NS {
+                            unsafe { atomic_store_raw((p + P_OFF_PREEMPT_FLAG) as MutPtr[Int], 1, 0) }
+                            any_preempt = 1
+                        }
+                    }
+                }
+            } else if st == TN_P_IDLE && rt_sched_any_work_abi() != 0 {
+                if unsafe { atomic_cas_raw((p + P_OFF_STATUS) as MutPtr[Int], TN_P_IDLE, TN_P_HANDOFF, 3, 0) } {
+                    mn_handoff_p_to_m(p)
+                }
+            }
+            i = i + 1
+        }
+        unsafe { taut_sched_set_preempt_flag_abi(any_preempt) }
+    }
+    0
+}
+
+pub fn mn_sched_ensure_init() Int {
+    let st_p = unsafe { static_addr(g_sched_init_state) }
+    if unsafe { atomic_load_raw(st_p, 1) } == 2 {
+        return unsafe { g_sched_desc_ptr }
+    }
+    if unsafe { atomic_cas_raw(st_p, 0, 1, 3, 1) } {
+        let hw = unsafe { taut_thread_hw_concurrency() }
+        var n_w = if hw > 2 { hw - 1 } else { hw }
+        if n_w < 2 { n_w = 2 } else if n_w > 16 { n_w = 16 }
+        let n_q = n_w + TN_INJ_SHARDS + 1
+        let workers = unsafe { calloc(n_q as USize, P_ALLOC_STRIDE as USize) as Int }
+        var wi_init = 0
+        while wi_init < n_q {
+            let p = workers + wi_init * P_ALLOC_STRIDE
+            s_wr(p + P_OFF_STATUS, if wi_init < n_w { TN_P_SCHED } else { TN_P_IDLE })
+            s_wr(p + P_OFF_ID, wi_init)
+            wi_init = wi_init + 1
+        }
+        let task_pool = unsafe { calloc(TN_TASK_POOL_CAP as USize, TASK_SIZE as USize) as Int }
+        let main_m = unsafe { calloc(1 as USize, M_ALLOC_BYTES as USize) as Int }
+        let desc = unsafe { calloc(1 as USize, 128 as USize) as Int }
+        s_wr(desc + DESC_WORKERS_BASE, workers)
+        s_wr(desc + DESC_WORKER_STRIDE, P_ALLOC_STRIDE)
+        s_wr(desc + DESC_NUM_WORKERS, n_w)
+        s_wr(desc + DESC_NUM_QUEUES, n_q)
+        s_wr(desc + DESC_TASK_POOL_BASE, task_pool)
+        s_wr(desc + DESC_TASK_POOL_END, task_pool + TN_TASK_POOL_CAP * TASK_SIZE)
+        s_wr(desc + DESC_SLEEPING_PTR, unsafe { static_addr(g_sched_sleeping) as Int })
+        s_wr(desc + DESC_SPINNING_PTR, unsafe { static_addr(g_sched_spinning) as Int })
+        s_wr(desc + DESC_PREEMPTIONS_PTR, unsafe { static_addr(g_sched_preemptions) as Int })
+        s_wr(desc + DESC_DETACHES_PTR, unsafe { static_addr(g_sched_detaches) as Int })
+        s_wr(desc + DESC_TASK_POOL_CUR_PTR, unsafe { static_addr(g_task_pool_cursor) as Int })
+        s_wr(desc + DESC_MAIN_TASK_CUR_PTR, unsafe { static_addr(g_main_task_cursor) as Int })
+        s_wr(desc + DESC_MAIN_STRIPE_PTR, unsafe { static_addr(g_main_stripe_seq) as Int })
+        s_wr(desc + DESC_EXT_MU_PTR, unsafe { taut_os_mu_alloc() })
+
+        let pm = unsafe { taut_os_mu_alloc() }
+        let p_mus = unsafe { calloc(64 as USize, 8 as USize) as Int }
+        let p_cvs = unsafe { calloc(64 as USize, 8 as USize) as Int }
+        let j_mus = unsafe { calloc(16 as USize, 8 as USize) as Int }
+        let j_cvs = unsafe { calloc(16 as USize, 8 as USize) as Int }
+        let j_wts = unsafe { calloc(16 as USize, 8 as USize) as Int }
+        var qi = 0
+        while qi < n_q && qi < 64 {
+            s_wr(p_mus + qi * 8, unsafe { taut_os_mu_alloc() })
+            s_wr(p_cvs + qi * 8, unsafe { taut_os_cv_alloc() })
+            qi = qi + 1
+        }
+        var ji = 0
+        while ji < TN_JOIN_SHARDS {
+            s_wr(j_mus + ji * 8, unsafe { taut_os_mu_alloc() })
+            s_wr(j_cvs + ji * 8, unsafe { taut_os_cv_alloc() })
+            ji = ji + 1
+        }
+        unsafe {
+            g_main_m_ptr = main_m
+            g_mpool_mu = pm
+            g_p_wake_mus = p_mus
+            g_p_wake_cvs = p_cvs
+            g_j_mus = j_mus
+            g_j_cvs = j_cvs
+            g_j_waiters = j_wts
+            g_total_ms = n_w
+            atomic_store_raw(static_addr(g_sched_desc_ptr), desc, 2)
+        }
+        var wi = 0
+        while wi < n_w {
+            discard mn_m_alloc_and_start(workers + wi * P_ALLOC_STRIDE)
+            wi = wi + 1
+        }
+        let started_p = unsafe { static_addr(g_workers_started) }
+        while unsafe { atomic_load_raw(started_p, 1) } < n_w {
+            unsafe { taut_os_yield_abi() }
+        }
+        let sysmon_entry = unsafe { c_fn_ptr(mn_sysmon_loop) as Int }
+        unsafe {
+            discard taut_os_spawn_detached_abi(sysmon_entry, 0)
+            atomic_store_raw(desc as MutPtr[Int], 1, 2)
+            atomic_store_raw(st_p, 2, 2)
+        }
+        return desc
+    }
+    while unsafe { atomic_load_raw(st_p, 1) } != 2 {
+        unsafe { taut_os_yield_abi() }
+    }
+    unsafe { g_sched_desc_ptr }
+}
