@@ -173,6 +173,7 @@ impl CheckerCtx {
                             .get(&(value.span.start, value.span.end))
                             .cloned()
                     };
+                    self.check_unqualified_variant_ambiguity(value, ty.as_ref(), var_types);
                     let inferred = self.infer_expr_type_expected(value, ty.as_ref(), var_types);
                     let effective_ty = if let Some(t) = ty {
                         self.check_dyn_type_valid(t, *span);
@@ -1038,6 +1039,7 @@ impl CheckerCtx {
                             );
                         }
                         if let Some(ret_ty) = &cur_fn.ret_ty {
+                            self.check_unqualified_variant_ambiguity(e, Some(ret_ty), var_types);
                             let actual_ty = self.infer_expr_type_expected(e, Some(ret_ty), var_types);
                             if !self.types_compatible(ret_ty, &actual_ty) {
                                 self.acc.diagnostics.push(Diagnostic {

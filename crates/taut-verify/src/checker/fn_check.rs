@@ -917,6 +917,7 @@ impl CheckerCtx {
                 // are silently discarded; `@must_use` (including `Result`) must be handled or `discard`ed!
                 self.check_unused_must_use_expr(ret_expr, &f_canon.name, &var_types, ret_expr.span);
             } else if let Some(ret_ty) = &f_canon.ret_ty {
+                self.check_unqualified_variant_ambiguity(ret_expr, Some(ret_ty), &var_types);
                 let actual_ty = self.infer_expr_type_expected(ret_expr, Some(ret_ty), &var_types);
                 if !self.types_compatible(ret_ty, &actual_ty) {
                     self.acc.diagnostics.push(Diagnostic {
@@ -1177,7 +1178,9 @@ impl CheckerCtx {
                                             }
                                         }
                                     }
-                                    if let Some(vinfo) = self.defs.enum_variants.get(fnm) {
+                                    if let ResolvedVariant::Found(vinfo) =
+                                        self.resolve_enum_variant(fnm, None, callee.span)
+                                    {
                                         if self.defs.linear_records.contains(&vinfo.enum_name) {
                                             return Some(vinfo.enum_name.clone());
                                         }

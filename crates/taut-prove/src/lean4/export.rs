@@ -234,6 +234,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
     let repr_tag_fns = build_repr_tag_fn_map(program, &fn_keys_preview);
     let lifted_method_fns = build_lifted_method_fn_map(program, &fn_keys_preview);
     let record_field_types = build_record_field_type_map(program);
+    let enum_variant_sets = build_enum_variant_sets(program);
     let const_render_ctx = LeanRenderCtx {
         overloaded: &empty_overloaded,
         distinct_types: &distinct_types,
@@ -242,6 +243,8 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
         record_field_types: &record_field_types,
         repr_tag_fns: &repr_tag_fns,
         lifted_method_fns: &lifted_method_fns,
+        enum_variant_sets: &enum_variant_sets,
+        ret_enum_hint: None,
     };
     for item in &program.items {
         if let Item::Const(c) = item {
@@ -604,6 +607,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
         let fn_key = &fn_keys[fidx];
         let fname = sanitize_lean_ident(fn_key);
         let fn_local_types = build_fn_local_types(f, &record_field_types, &repr_tag_fns);
+        let ret_enum_hint = extract_ret_enum_hint(f.ret_ty.as_ref(), &enum_variant_sets);
         let render_ctx = LeanRenderCtx {
             overloaded: &overloaded_names,
             distinct_types: &distinct_types,
@@ -612,6 +616,8 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
             record_field_types: &record_field_types,
             repr_tag_fns: &repr_tag_fns,
             lifted_method_fns: &lifted_method_fns,
+            enum_variant_sets: &enum_variant_sets,
+            ret_enum_hint: ret_enum_hint.as_deref(),
         };
         let is_lemma = f
             .attrs
@@ -1278,6 +1284,7 @@ pub(super) fn export_verify_lean_bridge_spec(
 
     // 1. Referenced scalar constants
     let empty_bridge_locals = BTreeMap::new();
+    let bridge_enum_variant_sets = build_enum_variant_sets(program);
     let bridge_const_ctx = LeanRenderCtx {
         overloaded: &overloaded_names,
         distinct_types: &distinct_types,
@@ -1286,6 +1293,8 @@ pub(super) fn export_verify_lean_bridge_spec(
         record_field_types: &record_field_types,
         repr_tag_fns: &repr_tag_fns,
         lifted_method_fns: &lifted_method_fns,
+        enum_variant_sets: &bridge_enum_variant_sets,
+        ret_enum_hint: None,
     };
     for item in &program.items {
         if let Item::Const(c) = item {
@@ -1547,6 +1556,7 @@ pub(super) fn export_verify_lean_bridge_spec(
             )
         }));
         let fn_local_types = build_fn_local_types(f, &record_field_types, &repr_tag_fns);
+        let ret_enum_hint = extract_ret_enum_hint(f.ret_ty.as_ref(), &bridge_enum_variant_sets);
         let bridge_render_ctx = LeanRenderCtx {
             overloaded: &overloaded_names,
             distinct_types: &distinct_types,
@@ -1555,6 +1565,8 @@ pub(super) fn export_verify_lean_bridge_spec(
             record_field_types: &record_field_types,
             repr_tag_fns: &repr_tag_fns,
             lifted_method_fns: &lifted_method_fns,
+            enum_variant_sets: &bridge_enum_variant_sets,
+            ret_enum_hint: ret_enum_hint.as_deref(),
         };
         let is_self_rec = fn_deps[fidx].contains(fn_key)
             || (!overloaded_names.contains(&f.name) && block_mentions_ident(&f.body, &f.name));
@@ -1627,6 +1639,8 @@ pub(super) fn export_verify_lean_bridge_spec(
 
         if emitted_def && !has_unsafe_or_extern_dep && !f.ensures.is_empty() {
             let fn_local_types = build_fn_local_types(f, &record_field_types, &repr_tag_fns);
+            let ret_enum_hint =
+                extract_ret_enum_hint(f.ret_ty.as_ref(), &bridge_enum_variant_sets);
             let bridge_render_ctx = LeanRenderCtx {
                 overloaded: &overloaded_names,
                 distinct_types: &distinct_types,
@@ -1635,6 +1649,8 @@ pub(super) fn export_verify_lean_bridge_spec(
                 record_field_types: &record_field_types,
                 repr_tag_fns: &repr_tag_fns,
                 lifted_method_fns: &lifted_method_fns,
+                enum_variant_sets: &bridge_enum_variant_sets,
+                ret_enum_hint: ret_enum_hint.as_deref(),
             };
             let mut forall_binders: Vec<String> = f
                 .type_params

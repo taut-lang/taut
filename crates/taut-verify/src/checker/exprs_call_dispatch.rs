@@ -430,7 +430,21 @@ impl CheckerCtx {
                         }
                     }
                     lambdas_checked = true;
-                } else if let Some(vi) = self.defs.enum_variants.get(fname).cloned() {
+                } else if let Some(vi) = match self.resolve_enum_variant(fname, None, expr.span) {
+                    ResolvedVariant::Found(v) => Some(v.clone()),
+                    ResolvedVariant::Ambiguous(cands) => {
+                        let matching: Vec<&VariantInfo> = cands
+                            .into_iter()
+                            .filter(|c| c.payload_tys.len() == args.len())
+                            .collect();
+                        if matching.len() == 1 {
+                            Some(matching[0].clone())
+                        } else {
+                            None
+                        }
+                    }
+                    ResolvedVariant::NotFound => None,
+                } {
                     self.check_variant_ctor_args(fname, &vi, args, var_types, expr.span);
                     for a in args {
                         self.check_unsealed_record_escape(

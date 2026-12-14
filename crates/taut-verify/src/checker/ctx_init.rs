@@ -50,6 +50,7 @@ impl CheckerCtx {
         let mut records = BTreeMap::new();
         let mut enums = BTreeMap::new();
         let mut enum_variants = BTreeMap::new();
+        let mut enum_variants_by_name: BTreeMap<String, Vec<VariantInfo>> = BTreeMap::new();
         let mut bitfields = BTreeMap::new();
         let mut unions = BTreeMap::new();
         let mut extern_fns = BTreeMap::new();
@@ -110,9 +111,17 @@ impl CheckerCtx {
                         let info = VariantInfo {
                             enum_name: e.name.clone(),
                             payload_tys,
+                            file_id: e.span.file_id,
                         };
                         if !matches!(v.name.as_str(), "None" | "Some" | "Ok" | "Err") {
                             enum_variants.entry(v.name.clone()).or_insert_with(|| info.clone());
+                            let list = enum_variants_by_name.entry(v.name.clone()).or_default();
+                            if !list.iter().any(|existing| {
+                                existing.enum_name == info.enum_name
+                                    && existing.file_id == info.file_id
+                            }) {
+                                list.push(info.clone());
+                            }
                         }
                         enum_variants.insert(format!("{}.{}", e.name, v.name), info);
                     }
@@ -874,6 +883,7 @@ impl CheckerCtx {
                 records: Arc::new(records),
                 enums: Arc::new(enums),
                 enum_variants: Arc::new(enum_variants),
+                enum_variants_by_name: Arc::new(enum_variants_by_name),
                 bitfields: Arc::new(bitfields),
                 unions: Arc::new(unions),
                 extern_fns: Arc::new(extern_fns),
