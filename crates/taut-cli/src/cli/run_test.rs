@@ -113,51 +113,42 @@ fn run_via_kova(
     program_args: &[String],
     unchecked_overflow: bool,
 ) -> ExitCode {
-    let (mir, meta) = match taut_kova::prepare_ssa_mir_and_meta_for_kova(prog, report, None) {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("Kova MIR lowering error: {}", e);
-            return ExitCode::from(1);
-        }
-    };
     let stem = Path::new(file)
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("taut_run");
     let checked_overflow = !unchecked_overflow
         && std::env::var("TAUT_UNCHECKED_OVERFLOW").as_deref() != Ok("1");
-    if !program_args.is_empty() {
-        let bin_path = std::env::temp_dir().join(format!(
-            "taut_kova_run_{}_{}{}",
-            stem,
-            std::process::id(),
-            if cfg!(target_os = "windows") { ".exe" } else { "" }
-        ));
-        let build_opts = taut_kova::KovaBuildOptions {
-            module_name: stem.to_string(),
-            opt_level: "O2".to_string(),
-            checked_overflow,
-            output_kind: taut_kova::KovaOutputKind::Executable,
-            print_return_value: true,
-            force_run_stats_main: true,
-            meta: Some(meta),
-            ..Default::default()
-        };
-        let art = match taut_kova::compile_mir_with_kova(&mir, &bin_path, &build_opts) {
-            Ok(a) => a,
-            Err(e) => {
-                eprintln!("Kova build error: {}", e);
-                return ExitCode::from(1);
-            }
-        };
+    let cache_dir = taut_syntax::cache::build_cache_dir();
+    let base_build_opts = taut_kova::KovaBuildOptions {
+        module_name: stem.to_string(),
+        opt_level: "O2".to_string(),
+        checked_overflow,
+        output_kind: taut_kova::KovaOutputKind::Executable,
+        print_return_value: true,
+        force_run_stats_main: true,
+        build_cache_dir: Some(cache_dir),
+        ..Default::default()
+    };
+    let fastbin_entry = taut_kova::resolve_pre_mir_fastbin_entry(
+        prog,
+        report,
+        &base_build_opts,
+        Path::new(stem),
+    )
+    .ok()
+    .flatten();
+    if let Some(entry) = &fastbin_entry
+        && entry.cache_path.is_file()
+    {
+        taut_syntax::cache::touch_if_stale(&entry.cache_path);
+        let t_run = std::time::Instant::now();
         println!(
-            "Verified ({} proofs) & Kova-ready (AOT-link, kir={:.2}ms, compile={:.2}ms) -> executing main()...",
-            report.proofs.len(),
-            art.kir_emit_ms,
-            art.kova_compile_ms + art.link_ms
+            "Verified ({} proofs) & Kova-ready (AOT-cached, kir=0.00ms, compile=0.00ms) -> executing main()...",
+            report.proofs.len()
         );
-        let status = Command::new(&bin_path).args(program_args).status();
-        let _ = fs::remove_file(&bin_path);
+        let status = Command::new(&entry.cache_path).args(program_args).status();
+        let _ = t_run;
         return match status {
             Ok(st) if st.success() => ExitCode::SUCCESS,
             Ok(st) => {
@@ -165,7 +156,77 @@ fn run_via_kova(
                 ExitCode::from(1)
             }
             Err(e) => {
-                eprintln!("runtime error: failed to launch `{}`: {}", bin_path.display(), e);
+                eprintln!(
+                    "runtime error: failed to launch `{}`: {}",
+                    entry.cache_path.display(),
+                    e
+                );
+                ExitCode::from(1)
+            }
+        };
+    }
+
+    let (mir, meta) = match taut_kova::prepare_ssa_mir_and_meta_for_kova(prog, report, None) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("Kova MIR lowering error: {}", e);
+            return ExitCode::from(1);
+        }
+    };
+    // Pure zero-IO zero-arg scalar programs on Apple Silicon can use zero-linker MAP_JIT;
+    // any program with `program_args` or runtime/extern calls compiles & populates the pre-MIR
+    // Kova fastbin cache so subsequent `taut run --backend kova` invocations execute in ~6ms!
+    let try_cached_aot = !program_args.is_empty()
+        || !cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        || !prog.items.iter().all(|it| !matches!(it, taut_syntax::Item::ExternFn(_)))
+        || fastbin_entry.is_some();
+    if try_cached_aot {
+        let bin_path = std::env::temp_dir().join(format!(
+            "taut_kova_run_{}_{}{}",
+            stem,
+            std::process::id(),
+            if cfg!(target_os = "windows") { ".exe" } else { "" }
+        ));
+        let mut build_opts = base_build_opts;
+        build_opts.meta = Some(meta);
+        let art = match taut_kova::compile_mir_with_kova(&mir, &bin_path, &build_opts) {
+            Ok(a) => a,
+            Err(e) => {
+                eprintln!("Kova build error: {}", e);
+                return ExitCode::from(1);
+            }
+        };
+        let mut cleanup_tmp = true;
+        let run_path = if let Some(entry) = &fastbin_entry {
+            taut_kova::store_pre_mir_fastbin(entry, &bin_path, &art);
+            if entry.cache_path.is_file() {
+                let _ = fs::remove_file(&bin_path);
+                cleanup_tmp = false;
+                entry.cache_path.clone()
+            } else {
+                bin_path.clone()
+            }
+        } else {
+            bin_path.clone()
+        };
+        println!(
+            "Verified ({} proofs) & Kova-ready (AOT-link, kir={:.2}ms, compile={:.2}ms) -> executing main()...",
+            report.proofs.len(),
+            art.kir_emit_ms,
+            art.kova_compile_ms + art.link_ms
+        );
+        let status = Command::new(&run_path).args(program_args).status();
+        if cleanup_tmp {
+            let _ = fs::remove_file(&bin_path);
+        }
+        return match status {
+            Ok(st) if st.success() => ExitCode::SUCCESS,
+            Ok(st) => {
+                eprintln!("runtime error: process exited with status {}", st);
+                ExitCode::from(1)
+            }
+            Err(e) => {
+                eprintln!("runtime error: failed to launch `{}`: {}", run_path.display(), e);
                 ExitCode::from(1)
             }
         };
