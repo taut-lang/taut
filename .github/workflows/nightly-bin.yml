@@ -3,6 +3,14 @@ name: Rolling Nightly Prebuilt Binaries
 on:
   push:
     branches: [main]
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/**'
+      - 'std/**'
+      - 'api/**'
+      - 'packages/taut-rt/**'
+      - '.github/workflows/nightly-bin.yml'
   workflow_dispatch:
 
 concurrency:
@@ -57,7 +65,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libsqlite3-dev libssl-dev libcurl4-openssl-dev pkg-config
+          sudo apt-get install -y -qq --no-install-recommends libsqlite3-dev libssl-dev libcurl4-openssl-dev pkg-config
 
       - name: Build release taut binary
         shell: bash

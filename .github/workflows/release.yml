@@ -3,6 +3,15 @@ name: Release Multi-Platform Packages
 on:
   pull_request:
     branches: [main]
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/**'
+      - 'std/**'
+      - 'api/**'
+      - 'packages/taut-rt/**'
+      - 'packaging/**'
+      - '.github/workflows/release.yml'
   push:
     tags:
       - 'v*'
@@ -134,9 +143,9 @@ jobs:
         run: |
           sudo apt-get update -qq
           if [ "${{ matrix.cross }}" = "true" ]; then
-            sudo apt-get install -y -qq "${{ matrix.cross_pkg }}"
+            sudo apt-get install -y -qq --no-install-recommends "${{ matrix.cross_pkg }}"
           else
-            sudo apt-get install -y -qq libcurl4-openssl-dev libssl-dev pkg-config
+            sudo apt-get install -y -qq --no-install-recommends libcurl4-openssl-dev libssl-dev pkg-config
           fi
 
       - name: Build release binaries (${{ matrix.label || matrix.target }})
@@ -150,9 +159,11 @@ jobs:
             export "AR_${TARGET_UNDER}=${{ matrix.cross_ar }}"
           fi
           cargo build --release --target "${{ matrix.target }}" -p taut-cli --bin taut
-          for EXTRA_TARGET in ${{ matrix.extra_targets }}; do
-            cargo build --release --target "${EXTRA_TARGET}" -p taut-cli --bin taut
-          done
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            for EXTRA_TARGET in ${{ matrix.extra_targets }}; do
+              cargo build --release --target "${EXTRA_TARGET}" -p taut-cli --bin taut
+            done
+          fi
 
       - name: Package archive (Unix)
         if: runner.os != 'Windows'
@@ -185,9 +196,11 @@ jobs:
             PRIMARY_SMOKE="true"
           fi
           package_one "${{ matrix.target }}" "${PRIMARY_SMOKE}"
-          for EXTRA_TARGET in ${{ matrix.extra_targets }}; do
-            package_one "${EXTRA_TARGET}" "false"
-          done
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            for EXTRA_TARGET in ${{ matrix.extra_targets }}; do
+              package_one "${EXTRA_TARGET}" "false"
+            done
+          fi
 
       - name: Package archive (Windows)
         if: runner.os == 'Windows'
@@ -214,7 +227,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq rpm dpkg-dev
+          sudo apt-get install -y -qq --no-install-recommends rpm dpkg-dev
           chmod +x packaging/fury/build_linux_pkgs.sh
           packaging/fury/build_linux_pkgs.sh \
             "${{ steps.meta.outputs.version }}" \
