@@ -101,8 +101,8 @@ tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "${TMP_DIR}"
 UNPACKED="${TMP_DIR}/taut-${VERSION}-${TARGET}"
 
 mkdir -p "${INSTALL_DIR}/bin" "${INSTALL_DIR}/share/taut"
-cp "${UNPACKED}/bin/taut" "${UNPACKED}/bin/taut-llm" "${INSTALL_DIR}/bin/"
-chmod +x "${INSTALL_DIR}/bin/taut" "${INSTALL_DIR}/bin/taut-llm"
+cp "${UNPACKED}/bin/taut" "${INSTALL_DIR}/bin/"
+chmod +x "${INSTALL_DIR}/bin/taut"
 rm -rf "${INSTALL_DIR}/share/taut/std"
 cp -R "${UNPACKED}/share/taut/std" "${INSTALL_DIR}/share/taut/std"
 

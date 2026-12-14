@@ -40,8 +40,7 @@ cat > "${OUT}" <<EOF
     }
   },
   "bin": [
-    "bin\\\\taut.exe",
-    "bin\\\\taut-llm.exe"
+    "bin\\\\taut.exe"
   ],
   "env_set": {
     "TAUT_STD_DIR": "\$dir\\\\share\\\\taut\\\\std"

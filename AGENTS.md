@@ -20,7 +20,7 @@ The workspace is strictly layered to preserve fast incremental rebuilds and clea
 
 | Layer | Crates | Allowed Workspace Dependencies |
 |---|---|---|
-| **Roots (zero internal deps)** | `taut-syntax` (ext: `serde` only), `taut-rt-src` (pure C11 + ABI tags, zero `build.rs`), `taut-wasm-client`, `taut-llm` | `[]` |
+| **Roots (zero internal deps)** | `taut-syntax` (ext: `serde` only), `taut-rt-src` (pure C11 + ABI tags, zero `build.rs`), `taut-wasm-client` | `[]` |
 | **Front-end & Analysis** | `taut-pkg`, `taut-mir` | `[taut-syntax]` |
 | **Proof & Verification** | `taut-prove` | `[taut-syntax, taut-mir]` |
 | | `taut-verify` | `[taut-syntax, taut-mir, taut-prove]` |

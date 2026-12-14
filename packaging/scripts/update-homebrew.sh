@@ -49,7 +49,7 @@ class Taut < Formula
   depends_on "z3" => :recommended
 
   def install
-    bin.install "bin/taut", "bin/taut-llm"
+    bin.install "bin/taut"
     (share/"taut").install "share/taut/std"
   end
 

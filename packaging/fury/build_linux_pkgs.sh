@@ -27,8 +27,8 @@ DEB_STAGE="$(mktemp -d)"
 trap 'rm -rf "${DEB_STAGE}"' EXIT
 
 mkdir -p "${DEB_STAGE}/DEBIAN" "${DEB_STAGE}/usr/bin" "${DEB_STAGE}/usr/share/taut" "${DEB_STAGE}/usr/share/doc/taut"
-cp "${BIN_DIR}/taut" "${BIN_DIR}/taut-llm" "${DEB_STAGE}/usr/bin/"
-chmod 0755 "${DEB_STAGE}/usr/bin/taut" "${DEB_STAGE}/usr/bin/taut-llm"
+cp "${BIN_DIR}/taut" "${DEB_STAGE}/usr/bin/"
+chmod 0755 "${DEB_STAGE}/usr/bin/taut"
 cp -R "${ROOT_DIR}/std" "${DEB_STAGE}/usr/share/taut/std"
 cp "${ROOT_DIR}/LICENSE" "${DEB_STAGE}/usr/share/doc/taut/copyright"
 
@@ -73,13 +73,11 @@ model checking, erased ghost fields, Perceus RC, and single-source GPU kernels.
 %install
 mkdir -p %{buildroot}/usr/bin %{buildroot}/usr/share/taut %{buildroot}/usr/share/doc/taut
 install -m 0755 "${ROOT_DIR}/${BIN_DIR}/taut" %{buildroot}/usr/bin/taut
-install -m 0755 "${ROOT_DIR}/${BIN_DIR}/taut-llm" %{buildroot}/usr/bin/taut-llm
 cp -R "${ROOT_DIR}/std" %{buildroot}/usr/share/taut/std
 install -m 0644 "${ROOT_DIR}/LICENSE" %{buildroot}/usr/share/doc/taut/LICENSE
 
 %files
 /usr/bin/taut
-/usr/bin/taut-llm
 /usr/share/taut/std
 /usr/share/doc/taut/LICENSE
 EOF

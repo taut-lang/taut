@@ -1,6 +1,6 @@
 # `taut-lang/setup-taut`
 
-GitHub Action to install a SHA-256 verified **Taut** compiler toolchain (`taut`, `taut-llm`, and `std/`) across all 9 release targets — Linux (`x64`, `ARM64`, `x86`, `ARMv7`), macOS (`ARM64`, `x64`), and Windows (`x64`, `ARM64`, `x86`) — with optional Z3 & LLVM setup.
+GitHub Action to install a SHA-256 verified **Taut** compiler toolchain (`taut` and `std/`) across all 9 release targets — Linux (`x64`, `ARM64`, `x86`, `ARMv7`), macOS (`ARM64`, `x64`), and Windows (`x64`, `ARM64`, `x86`) — with optional Z3 & LLVM setup.
 
 ## Usage
 
