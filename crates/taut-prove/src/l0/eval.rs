@@ -1,6 +1,177 @@
 use super::*;
 
 impl L0Env {
+    /// Extract the single argument of a `@distinct` scalar constructor call (`T.from(x)`,
+    /// `T.new(x)`, `m.T.from(x)`, or `T[A].from(x)`), returning `None` for non-distinct types.
+    pub fn distinct_ctor_arg<'a>(&self, expr: &'a Expr) -> Option<&'a Expr> {
+        let ExprKind::Call { callee, args } = &expr.kind else {
+            return None;
+        };
+        if args.len() != 1 {
+            return None;
+        }
+        let ExprKind::Field { target, field } = &callee.kind else {
+            return None;
+        };
+        if field != "from" && field != "new" {
+            return None;
+        }
+        let dname = Self::extract_type_target_name(target)?;
+        if self.is_distinct_type_name(dname) {
+            Some(&args[0].value)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn extract_type_target_name(target: &Expr) -> Option<&str> {
+        match &target.kind {
+            ExprKind::Ident(n) => Some(n.as_str()),
+            ExprKind::Field { field, .. } => Some(field.as_str()),
+            ExprKind::GenericInst { expr: inner, .. } => Self::extract_type_target_name(inner),
+            _ => None,
+        }
+    }
+
+    pub(super) fn is_distinct_type_name(&self, name: &str) -> bool {
+        if let Some(ta) = self.type_aliases.get(name) {
+            return ta.is_distinct;
+        }
+        let suffix = format!("__{}", name);
+        let mut found = false;
+        for (k, ta) in self.type_aliases.iter() {
+            if k.starts_with("__p") && k.ends_with(&suffix) {
+                if !ta.is_distinct {
+                    return false;
+                }
+                found = true;
+            }
+        }
+        found
+    }
+
+    /// Resolve a pure associated method `Type.method(...)` or `mod.Type.method(...)` registered
+    /// in `self.pure_fns` under `Type::method`.
+    pub(super) fn resolve_assoc_pure_fn<'a>(
+        &'a self,
+        target: &Expr,
+        field: &str,
+    ) -> Option<(String, &'a FnDecl)> {
+        let tname = Self::extract_type_target_name(target)?;
+        let key = format!("{}::{}", tname, field);
+        if let Some(fdecl) = self.pure_fns.get(&key)
+            && fdecl.is_pure
+        {
+            return Some((key, fdecl));
+        }
+        None
+    }
+
+    pub(super) fn l0_block_always_diverges(blk: &Block) -> bool {
+        if blk.stmts.iter().any(|s| match s {
+            Stmt::Return { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => true,
+            Stmt::Expr { expr, .. } => Self::l0_expr_always_diverges(expr),
+            _ => false,
+        }) {
+            return true;
+        }
+        blk.tail
+            .as_deref()
+            .is_some_and(Self::l0_expr_always_diverges)
+    }
+
+    pub(super) fn l0_expr_always_diverges(expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Block(b) => Self::l0_block_always_diverges(b),
+            ExprKind::Call { callee, .. } => {
+                matches!(&callee.kind, ExprKind::Ident(n) if n == "panic" || n == "unreachable")
+            }
+            ExprKind::If {
+                then_block,
+                else_branch: Some(eb),
+                ..
+            } => Self::l0_block_always_diverges(then_block) && Self::l0_expr_always_diverges(eb),
+            ExprKind::Match { arms, .. } => {
+                !arms.is_empty() && arms.iter().all(|a| Self::l0_expr_always_diverges(&a.body))
+            }
+            _ => false,
+        }
+    }
+
+    fn eval_pure_fn_call_summary(
+        &self,
+        fdecl: &FnDecl,
+        args: &[CallArg],
+        self_var: Option<&str>,
+    ) -> AbsInt {
+        if self.rec_cycle_fns.contains(&fdecl.name) {
+            return AbsInt::top();
+        }
+        let mut summary_env = L0Env {
+            pure_fns: self.pure_fns.clone(),
+            pure_fn_overloads: self.pure_fn_overloads.clone(),
+            type_aliases: self.type_aliases.clone(),
+            revealed_fns: self.revealed_fns.clone(),
+            ..Default::default()
+        };
+        if let Ok(slots) = resolve_call_args(&fdecl.params, args, Span::default()) {
+            for (p, s) in fdecl.params.iter().zip(slots.iter()) {
+                if !p.is_inout && p.name != "result" && p.name != "self" {
+                    summary_env.set_int(p.name.clone(), self.eval_abs_int(&s.arg.value, self_var));
+                }
+            }
+        }
+        if let Some(rt) = &fdecl.ret_ty {
+            if let Some(sk) = self.resolve_base_scalar(rt)
+                && sk.is_int()
+                && let (Some(lo), Some(hi)) = (sk.min_i128(), sk.max_i128())
+            {
+                summary_env.set_int("result", AbsInt::from_interval(Interval { min: lo, max: hi }));
+            }
+            if let TypeExpr::Named { name: rty, args: rargs, .. } = rt
+                && let Some(alias) = self.type_aliases.get(rty)
+                && let Some(pred) = instantiate_alias_predicate(alias, rargs)
+            {
+                summary_env.assume_expr(&pred, Some("result"));
+            }
+        }
+        for ens in &fdecl.ensures {
+            summary_env.assume_expr(ens, Some("result"));
+        }
+        let mut out = summary_env.get_int("result");
+        if fdecl.body.stmts.is_empty()
+            && let Some(body_expr) = &fdecl.body.tail
+            && Self::is_bitwise_mask_expr(body_expr)
+            && let Ok(slots) = resolve_call_args(&fdecl.params, args, Span::default())
+        {
+            let mut next_cycle = self.rec_cycle_fns.clone();
+            next_cycle.insert(fdecl.name.clone());
+            let mut call_env = L0Env {
+                pure_fns: self.pure_fns.clone(),
+                pure_fn_overloads: self.pure_fn_overloads.clone(),
+                type_aliases: self.type_aliases.clone(),
+                revealed_fns: self.revealed_fns.clone(),
+                rec_cycle_fns: next_cycle,
+                ..Default::default()
+            };
+            for (p, s) in fdecl.params.iter().zip(slots.iter()) {
+                call_env.set_int(p.name.clone(), self.eval_abs_int(&s.arg.value, self_var));
+                if let Some((am, ap)) = self.eval_bit_mask(&s.arg.value, self_var) {
+                    call_env.set_bit_mask(p.name.clone(), am, ap);
+                }
+            }
+            if let Some((rm, rp)) = call_env.eval_bit_mask_inner(body_expr, None, 1) {
+                if rp <= i64::MAX as u64 {
+                    out = out.refine_interval(Interval {
+                        min: rm as i128,
+                        max: rp as i128,
+                    });
+                }
+            }
+        }
+        out
+    }
+
     /// Evaluate abstract integer semantics of an expression.
     pub fn eval_abs_int(&self, expr: &Expr, self_var: Option<&str>) -> AbsInt {
         match &expr.kind {
@@ -53,27 +224,9 @@ impl L0Env {
                 }
                 AbsInt::top()
             }
-            ExprKind::Call { callee, args }
-                if matches!(&callee.kind, ExprKind::Field { field, .. } if field == "from" || field == "new")
-                    && args.len() == 1 =>
-            {
-                if let ExprKind::Field { target, .. } = &callee.kind {
-                    let dname = match &target.kind {
-                        ExprKind::Ident(n) => Some(n.as_str()),
-                        ExprKind::GenericInst { expr: inner, .. } => match &inner.kind {
-                            ExprKind::Ident(n) => Some(n.as_str()),
-                            _ => None,
-                        },
-                        _ => None,
-                    };
-                    if dname
-                        .and_then(|n| self.type_aliases.get(n))
-                        .is_some_and(|ta| ta.is_distinct)
-                    {
-                        return self.eval_abs_int(&args[0].value, self_var);
-                    }
-                }
-                AbsInt::top()
+            ExprKind::Call { .. } if self.distinct_ctor_arg(expr).is_some() => {
+                let arg0 = self.distinct_ctor_arg(expr).unwrap();
+                self.eval_abs_int(arg0, self_var)
             }
             ExprKind::Call { callee, args }
                 if (matches!(&callee.kind, ExprKind::Ident(s) if s == "len" || s == "bytes_len")
@@ -483,7 +636,7 @@ impl L0Env {
                         return self.eval_abs_int(&args[0].value, self_var);
                     }
                 }
-                if let ExprKind::Field { field, .. } = &callee.kind {
+                if let ExprKind::Field { target, field } = &callee.kind {
                     if matches!(field.as_str(), "len" | "byte_len" | "size") && args.is_empty() {
                         return AbsInt::top().refine_interval(Interval {
                             min: 0,
@@ -492,6 +645,26 @@ impl L0Env {
                     }
                     if field == "byte_at" && args.len() == 1 {
                         return AbsInt::top().refine_interval(Interval { min: -1, max: 255 });
+                    }
+                    if let Some((assoc_key, fdecl)) = self.resolve_assoc_pure_fn(target, field) {
+                        let mut const_args = Vec::new();
+                        let mut all_const = true;
+                        for a in args {
+                            if let Some(v) = self.eval_const_int(&a.value, self_var) {
+                                const_args.push(CtfeVal::Int(v));
+                            } else if let Some(b) = self.eval_const_bool(&a.value, self_var) {
+                                const_args.push(CtfeVal::Bool(b));
+                            } else {
+                                all_const = false;
+                                break;
+                            }
+                        }
+                        if all_const {
+                            if let Some(CtfeVal::Int(v)) = self.ctfe_call(&assoc_key, &const_args, 256) {
+                                return AbsInt::exact(v);
+                            }
+                        }
+                        return self.eval_pure_fn_call_summary(fdecl, args, self_var);
                     }
                 }
                 if let ExprKind::Ident(fname) = &callee.kind {
@@ -526,62 +699,7 @@ impl L0Env {
                     // 2. Otherwise use callee return-type refinement & `ensures` summary bounds on `result`
                     // (strictly gated outside the caller's recursive SCC to prevent circular soundness bugs!).
                     if let Some(fdecl) = self.resolve_pure_fn(fname, args, self_var) {
-                        if !self.rec_cycle_fns.contains(&fdecl.name) {
-                            let mut summary_env = L0Env {
-                                pure_fns: self.pure_fns.clone(),
-                                pure_fn_overloads: self.pure_fn_overloads.clone(),
-                                type_aliases: self.type_aliases.clone(),
-                                ..Default::default()
-                            };
-                            if let Some(TypeExpr::Named { name: rty, args: rargs, .. }) = &fdecl.ret_ty {
-                                if let Some(sk) = taut_syntax::ScalarKind::from_name(rty)
-                                    && sk.is_int()
-                                    && let (Some(lo), Some(hi)) = (sk.min_i128(), sk.max_i128())
-                                {
-                                    summary_env.set_int("result", AbsInt::from_interval(Interval { min: lo, max: hi }));
-                                }
-                                if let Some(alias) = self.type_aliases.get(rty) {
-                                    if let Some(pred) = instantiate_alias_predicate(alias, rargs) {
-                                        summary_env.assume_expr(&pred, Some("result"));
-                                    }
-                                }
-                            }
-                            for ens in &fdecl.ensures {
-                                summary_env.assume_expr(ens, Some("result"));
-                            }
-                            let mut out = summary_env.get_int("result");
-                            if fdecl.body.stmts.is_empty()
-                                && let Some(body_expr) = &fdecl.body.tail
-                                && Self::is_bitwise_mask_expr(body_expr)
-                                && let Ok(slots) = resolve_call_args(&fdecl.params, args, Span::default())
-                            {
-                                let mut next_cycle = self.rec_cycle_fns.clone();
-                                next_cycle.insert(fdecl.name.clone());
-                                let mut call_env = L0Env {
-                                    pure_fns: self.pure_fns.clone(),
-                                    pure_fn_overloads: self.pure_fn_overloads.clone(),
-                                    type_aliases: self.type_aliases.clone(),
-                                    revealed_fns: self.revealed_fns.clone(),
-                                    rec_cycle_fns: next_cycle,
-                                    ..Default::default()
-                                };
-                                for (p, s) in fdecl.params.iter().zip(slots.iter()) {
-                                    call_env.set_int(p.name.clone(), self.eval_abs_int(&s.arg.value, self_var));
-                                    if let Some((am, ap)) = self.eval_bit_mask(&s.arg.value, self_var) {
-                                        call_env.set_bit_mask(p.name.clone(), am, ap);
-                                    }
-                                }
-                                if let Some((rm, rp)) = call_env.eval_bit_mask_inner(body_expr, None, 1) {
-                                    if rp <= i64::MAX as u64 {
-                                        out = out.refine_interval(Interval {
-                                            min: rm as i128,
-                                            max: rp as i128,
-                                        });
-                                    }
-                                }
-                            }
-                            return out;
-                        }
+                        return self.eval_pure_fn_call_summary(fdecl, args, self_var);
                     }
                     // 3. Higher-order function value call `f(args)` -> apply declared return refinement!
                     if let Some(TypeExpr::Named { name: rty, args: rargs, .. }) =
@@ -647,16 +765,9 @@ impl L0Env {
                 };
                 let mut joined: Option<AbsInt> = None;
                 for arm in arms {
-                    // Skip diverging arm blocks (`{ return ... }`, `{ continue }`, `{ break }`)
-                    if let ExprKind::Block(b) = &arm.body.kind {
-                        if b.tail.is_none()
-                            && matches!(
-                                b.stmts.last(),
-                                Some(Stmt::Return { .. } | Stmt::Break { .. } | Stmt::Continue { .. })
-                            )
-                        {
-                            continue;
-                        }
+                    // Skip diverging arm bodies (`return ...`, `break`, `continue`, exhaustive diverging `if`/`match`)
+                    if Self::l0_expr_always_diverges(&arm.body) {
+                        continue;
                     }
                     let mut bound = BTreeSet::new();
                     for pat in &arm.patterns {
@@ -1434,5 +1545,61 @@ impl L0Env {
             _ => L0Result::Unknown,
         }
     }
+}
 
+#[cfg(test)]
+mod def101_l0_tests {
+    use super::*;
+
+    #[test]
+    fn def101_text_match_with_diverging_guard_and_distinct_ctor_eval_in_l0() {
+        let src = r#"
+@distinct
+pub type RegId = Int where self >= -1 && self <= 31
+
+pub pure fn f(name Text) Int {
+    match name {
+        "ZERO" => 0
+        "X1" => 1
+        "S0" | "FP" => 8
+        _ => {
+            if name.len() >= 2 && (name.byte_at(0) as Int) == 88 {
+                return 15
+            }
+            -1
+        }
+    }
+}
+
+pub pure fn g() RegId { RegId.from(31) }
+pub pure fn h() RegId { core.RegId.from(7) }
+"#;
+        let prog = taut_syntax::parse(src).expect("parse");
+        let mut type_aliases = BTreeMap::new();
+        let mut fns = BTreeMap::new();
+        for item in &prog.items {
+            match item {
+                Item::TypeAlias(ta) => {
+                    type_aliases.insert(ta.name.clone(), ta.clone());
+                }
+                Item::Fn(f) => {
+                    fns.insert(f.name.clone(), f.clone());
+                }
+                _ => {}
+            }
+        }
+        let env = L0Env {
+            type_aliases: Arc::new(type_aliases),
+            ..Default::default()
+        };
+        let f_tail = fns["f"].body.tail.as_ref().unwrap();
+        let f_abs = env.eval_abs_int(f_tail, None);
+        assert_eq!(f_abs.interval, Interval { min: -1, max: 8 });
+
+        let g_tail = fns["g"].body.tail.as_ref().unwrap();
+        assert_eq!(env.eval_abs_int(g_tail, None).interval, Interval::exact(31));
+
+        let h_tail = fns["h"].body.tail.as_ref().unwrap();
+        assert_eq!(env.eval_abs_int(h_tail, None).interval, Interval::exact(7));
+    }
 }

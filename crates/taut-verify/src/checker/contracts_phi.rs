@@ -8,7 +8,7 @@ impl CheckerCtx {
         if let Some((base, field)) = target.split_once('.') {
             if let Some(bty) = var_types.get(base) {
                 if let TypeExpr::Named { name: rname, .. } = self.resolve_base_type(bty) {
-                    if let Some(rec) = self.records.get(&rname) {
+                    if let Some(rec) = self.defs.records.get(&rname) {
                         if let Some(fld) = rec.fields.iter().find(|f| f.name == field) {
                             return Some(fld.ty.clone());
                         }
@@ -379,9 +379,9 @@ impl CheckerCtx {
             if is_scalar {
                 let prev = self.fresh_internal_name(&format!("__ssa_{}", mv.replace('.', "_")));
                 if let Some(fsort) = target_ty.as_ref().and_then(|t| self.float_sort_of_ty(t)) {
-                    self.cur_float_sorts.insert(prev.clone(), fsort);
+                    self.fn_state.cur_float_sorts.insert(prev.clone(), fsort);
                 } else if target_ty.as_ref().is_some_and(|t| self.is_bool_ty(t)) {
-                    self.cur_bool_vars.insert(prev.clone());
+                    self.fn_state.cur_bool_vars.insert(prev.clone());
                 } else {
                     smt_int_vars.insert(prev.clone());
                 }
@@ -787,7 +787,7 @@ impl CheckerCtx {
                 };
                 match &callee.kind {
                     ExprKind::Ident(fname) => {
-                        if let Some(cands) = self.fn_overloads.get(fname) {
+                        if let Some(cands) = self.defs.fn_overloads.get(fname) {
                             let resolved_fd = var_types.and_then(|vt| {
                                 self.select_overload(fname, cands, false, &[], args, vt, Span::default()).ok()
                             });
@@ -810,7 +810,7 @@ impl CheckerCtx {
                     }
                     ExprKind::GenericInst { expr: inner, type_args } => {
                         if let ExprKind::Ident(fname) = &inner.kind {
-                            if let Some(cands) = self.fn_overloads.get(fname) {
+                            if let Some(cands) = self.defs.fn_overloads.get(fname) {
                                 let resolved_fd = var_types.and_then(|vt| {
                                     self.select_overload(fname, cands, false, type_args, args, vt, Span::default()).ok()
                                 });
@@ -886,21 +886,21 @@ impl CheckerCtx {
                             // inspect ALL methods named `field` across inherent methods, impl methods,
                             // and interfaces for BOTH `inout self` AND explicit `inout` arguments!
                             let mut candidates: Vec<&[_]> = Vec::new();
-                            for ((_, mn), fds) in self.inherent_methods.iter() {
+                            for ((_, mn), fds) in self.defs.inherent_methods.iter() {
                                 if mn == field {
                                     for fd in fds {
                                         candidates.push(&fd.params);
                                     }
                                 }
                             }
-                            for ((_, mn), fds) in self.impl_methods.iter() {
+                            for ((_, mn), fds) in self.defs.impl_methods.iter() {
                                 if mn == field {
                                     for (_, fd) in fds {
                                         candidates.push(&fd.params);
                                     }
                                 }
                             }
-                            for iface in self.interfaces.values() {
+                            for iface in self.defs.interfaces.values() {
                                 for m in &iface.methods {
                                     if &m.name == field {
                                         candidates.push(&m.params);

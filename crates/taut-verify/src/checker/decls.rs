@@ -19,7 +19,7 @@ impl CheckerCtx {
                         return Some(found);
                     }
                 }
-                if let Some(rec) = self.records.get(&name) {
+                if let Some(rec) = self.defs.records.get(&name) {
                     if taut_syntax::has_thread_local_type_attr(&rec.attrs) {
                         return Some(("ThreadLocal", ty.display_name()));
                     }
@@ -29,7 +29,7 @@ impl CheckerCtx {
                         }
                     }
                 }
-                if let Some(en) = self.enums.get(&name) {
+                if let Some(en) = self.defs.enums.get(&name) {
                     if taut_syntax::has_thread_local_type_attr(&en.attrs) {
                         return Some(("ThreadLocal", ty.display_name()));
                     }
@@ -75,7 +75,7 @@ impl CheckerCtx {
 
         for cap in &mutated_outer {
             if var_types.contains_key(cap) {
-                self.diagnostics.push(Diagnostic {
+                self.acc.diagnostics.push(Diagnostic {
                     code: "E0611".into(),
                     message: format!(
                         "cannot mutate outer variable `{}` across concurrent boundary `{}` (implicitly boxed into non-Send `Cell`)",
@@ -97,7 +97,7 @@ impl CheckerCtx {
             if let Some(cty) = var_types.get(&cap) {
                 if let Some((kind, desc)) = self.find_non_send_in_type(cty, 0) {
                     if kind == "Cell" {
-                        self.diagnostics.push(Diagnostic {
+                        self.acc.diagnostics.push(Diagnostic {
                             code: "E0611".into(),
                             message: format!(
                                 "cannot capture non-Send `{}` (`{}`) across concurrent boundary `{}`",
@@ -109,8 +109,8 @@ impl CheckerCtx {
                             ],
                             counterexample: BTreeMap::new(),
                         });
-                    } else if kind == "ThreadLocal" && !self.in_unsafe {
-                        self.diagnostics.push(Diagnostic {
+                    } else if kind == "ThreadLocal" && !self.fn_state.in_unsafe {
+                        self.acc.diagnostics.push(Diagnostic {
                             code: "E0810".into(),
                             message: format!(
                                 "cannot capture `@mem.thread_local` value `{}` (`{}`) across concurrent boundary `{}`",
@@ -122,8 +122,8 @@ impl CheckerCtx {
                             ],
                             counterexample: BTreeMap::new(),
                         });
-                    } else if kind == "RawPtr" && !self.in_unsafe {
-                        self.diagnostics.push(Diagnostic {
+                    } else if kind == "RawPtr" && !self.fn_state.in_unsafe {
+                        self.acc.diagnostics.push(Diagnostic {
                             code: "E0810".into(),
                             message: format!(
                                 "cannot capture non-Send raw pointer `{}` (`{}`) across OS thread boundary outside `unsafe`",
@@ -149,7 +149,7 @@ impl CheckerCtx {
     ) {
         if let Some((kind, desc)) = self.find_non_send_in_type(elem_ty, 0) {
             if kind == "Cell" {
-                self.diagnostics.push(Diagnostic {
+                self.acc.diagnostics.push(Diagnostic {
                     code: "E0611".into(),
                     message: format!(
                         "cannot send non-Send `{}` through `Channel` ({})",
@@ -161,8 +161,8 @@ impl CheckerCtx {
                     ],
                     counterexample: BTreeMap::new(),
                 });
-            } else if kind == "ThreadLocal" && !self.in_unsafe {
-                self.diagnostics.push(Diagnostic {
+            } else if kind == "ThreadLocal" && !self.fn_state.in_unsafe {
+                self.acc.diagnostics.push(Diagnostic {
                     code: "E0810".into(),
                     message: format!(
                         "cannot send `@mem.thread_local` type `{}` through `Channel` ({})",
@@ -174,8 +174,8 @@ impl CheckerCtx {
                     ],
                     counterexample: BTreeMap::new(),
                 });
-            } else if kind == "RawPtr" && !self.in_unsafe {
-                self.diagnostics.push(Diagnostic {
+            } else if kind == "RawPtr" && !self.fn_state.in_unsafe {
+                self.acc.diagnostics.push(Diagnostic {
                     code: "E0810".into(),
                     message: format!(
                         "cannot send non-Send raw pointer `{}` through `Channel` outside `unsafe` ({})",
@@ -236,7 +236,7 @@ impl CheckerCtx {
                     return true;
                 }
                 if args.is_empty()
-                    && let Some(rec) = self.records.get(&name)
+                    && let Some(rec) = self.defs.records.get(&name)
                     && taut_syntax::is_c_layout_attrs(&rec.attrs)
                 {
                     return rec
@@ -325,10 +325,10 @@ impl CheckerCtx {
                 ) {
                     return true;
                 }
-                if self.bitfields.contains_key(&name) {
+                if self.defs.bitfields.contains_key(&name) {
                     return false;
                 }
-                if let Some(rec) = self.records.get(&name) {
+                if let Some(rec) = self.defs.records.get(&name) {
                     let mut subst: BTreeMap<String, TypeExpr> = BTreeMap::new();
                     for (tp, ta) in rec.type_params.iter().zip(args.iter()) {
                         subst.insert(tp.clone(), ta.clone());
@@ -342,7 +342,7 @@ impl CheckerCtx {
                         self.type_is_rc_for_no_cow(&fty, depth + 1)
                     });
                 }
-                if let Some(en) = self.enums.get(&name) {
+                if let Some(en) = self.defs.enums.get(&name) {
                     let mut subst: BTreeMap<String, TypeExpr> = BTreeMap::new();
                     for (tp, ta) in en.type_params.iter().zip(args.iter()) {
                         subst.insert(tp.clone(), ta.clone());
@@ -380,7 +380,7 @@ impl CheckerCtx {
                 if args.iter().any(|a| self.type_contains_raw_ptr(a, depth + 1)) {
                     return true;
                 }
-                if let Some(rec) = self.records.get(&name) {
+                if let Some(rec) = self.defs.records.get(&name) {
                     if rec
                         .fields
                         .iter()
@@ -389,7 +389,7 @@ impl CheckerCtx {
                         return true;
                     }
                 }
-                if let Some(en) = self.enums.get(&name) {
+                if let Some(en) = self.defs.enums.get(&name) {
                     if en.variants.iter().any(|v| {
                         v.fields
                             .iter()
@@ -421,7 +421,7 @@ impl CheckerCtx {
         call_span: Span,
     ) {
         if self.type_contains_raw_ptr(call_ret_ty, 0) {
-            self.diagnostics.push(Diagnostic {
+            self.acc.diagnostics.push(Diagnostic {
                 code: "E0808".into(),
                 message: format!(
                     "raw FFI slice pointer cannot escape lexical scope of `std.ffi.{}` via return type `{}`",
@@ -448,7 +448,7 @@ impl CheckerCtx {
                 if let Some(cty) = var_types.get(&cap)
                     && self.type_contains_raw_ptr(cty, 0)
                 {
-                    self.diagnostics.push(Diagnostic {
+                    self.acc.diagnostics.push(Diagnostic {
                         code: "E0808".into(),
                         message: format!(
                             "raw FFI slice pointer cannot escape lexical scope of `std.ffi.{}` via captured variable `{}` (`{}`)",
@@ -483,7 +483,7 @@ impl CheckerCtx {
                 if name == "Array" && args.len() == 2 {
                     return self.is_gpu_pod_type(&args[0], depth + 1);
                 }
-                if let Some(sub) = self.records.get(&name) {
+                if let Some(sub) = self.defs.records.get(&name) {
                     return taut_syntax::has_gpu_struct(&sub.attrs)
                         || taut_syntax::has_repr_c(&sub.attrs);
                 }
@@ -499,7 +499,7 @@ impl CheckerCtx {
             return;
         };
         if !matches!(mode.as_str(), "std140" | "std430" | "metal") {
-            self.diagnostics.push(Diagnostic {
+            self.acc.diagnostics.push(Diagnostic {
                 code: "E0830".into(),
                 message: format!(
                     "`@gpu.struct` on `{}` has unsupported layout mode `{}` (expected `std140`, `std430`, or `metal`)",
@@ -515,7 +515,7 @@ impl CheckerCtx {
         for f in &rec.fields {
             if !self.is_gpu_pod_type(&f.ty, 0) {
                 bad = true;
-                self.diagnostics.push(Diagnostic {
+                self.acc.diagnostics.push(Diagnostic {
                     code: "E0830".into(),
                     message: format!(
                         "`@gpu.struct` record `{}` field `{}` has non-POD / heap-managed type `{}`",
@@ -533,15 +533,15 @@ impl CheckerCtx {
         }
         if !bad {
             let mut eng = LayoutEngine::default();
-            for (k, r) in self.records.iter() {
+            for (k, r) in self.defs.records.iter() {
                 eng.records.insert(k.clone(), r.clone());
             }
-            for (k, ta) in self.type_aliases.iter() {
+            for (k, ta) in self.defs.type_aliases.iter() {
                 eng.aliases.insert(k.clone(), ta.base.clone());
             }
             if let Some(lay) = eng.struct_layout(&rec.name) {
                 if mode == "std140" && lay.size % 16 != 0 {
-                    self.diagnostics.push(Diagnostic {
+                    self.acc.diagnostics.push(Diagnostic {
                         code: "E0830".into(),
                         message: format!(
                             "`@gpu.struct(\"std140\")` record `{}` size {}B is not 16-byte aligned",
@@ -552,7 +552,7 @@ impl CheckerCtx {
                         counterexample: BTreeMap::new(),
                     });
                 } else {
-                    self.proofs.push(ProofRecord {
+                    self.acc.proofs.push(ProofRecord {
                         obligation: format!(
                             "@gpu.struct({}) POD & layout proof for `{}` ({}B, align {}B)",
                             mode, rec.name, lay.size, lay.align
@@ -575,7 +575,7 @@ impl CheckerCtx {
             let base = self.resolve_base_type(&f.ty);
             if matches!(&base, TypeExpr::Named { name, .. } if name == "Bool") {
                 if bw != 1 {
-                    self.diagnostics.push(Diagnostic {
+                    self.acc.diagnostics.push(Diagnostic {
                         code: "E0610".into(),
                         message: format!(
                             "bitfield `{}.{}` of type `Bool` must have width `: 1` (got `: {}`)",
@@ -601,7 +601,7 @@ impl CheckerCtx {
                 _ => None,
             };
             let Some(type_bits) = max_bits else {
-                self.diagnostics.push(Diagnostic {
+                self.acc.diagnostics.push(Diagnostic {
                     code: "E0610".into(),
                     message: format!(
                         "bitfield `{}.{}` type `{}` must be `Bool` or an integer type",
@@ -616,7 +616,7 @@ impl CheckerCtx {
                 continue;
             };
             if bw == 0 || bw > type_bits {
-                self.diagnostics.push(Diagnostic {
+                self.acc.diagnostics.push(Diagnostic {
                     code: "E0610".into(),
                     message: format!(
                         "bitfield `{}.{}` width `: {}` must be in 1..={} for type `{}`",
@@ -633,8 +633,8 @@ impl CheckerCtx {
             }
         }
         if bf_count > 0 {
-            if let Some(plan) = self.layout.mixed_bitfield_plan(&rec.name) {
-                self.proofs.push(ProofRecord {
+            if let Some(plan) = self.defs.layout.mixed_bitfield_plan(&rec.name) {
+                self.acc.proofs.push(ProofRecord {
                     obligation: format!(
                         "mixed bitfield layout for `{}` ({} bitfields packed into {} storage unit(s))",
                         rec.name,
@@ -655,7 +655,7 @@ impl CheckerCtx {
             _ => None,
         };
         let Some(sk) = sk.filter(|k| k.is_unsigned()) else {
-            self.diagnostics.push(Diagnostic {
+            self.acc.diagnostics.push(Diagnostic {
                 code: "E0610".into(),
                 message: format!(
                     "bitfield `{}` backing type `{}` must be an unsigned integer (UInt8/UInt16/UInt32/UInt64)",
@@ -673,7 +673,7 @@ impl CheckerCtx {
                 let base = self.resolve_base_type(fty);
                 if matches!(&base, TypeExpr::Named { name, .. } if name == "Bool") {
                     if f.bits != 1 {
-                        self.diagnostics.push(Diagnostic {
+                        self.acc.diagnostics.push(Diagnostic {
                             code: "E0610".into(),
                             message: format!(
                                 "bitfield `{}.{}` of type `Bool` must have width `: 1` (got `: {}`)",
@@ -699,7 +699,7 @@ impl CheckerCtx {
                     };
                     match type_bits {
                         None => {
-                            self.diagnostics.push(Diagnostic {
+                            self.acc.diagnostics.push(Diagnostic {
                                 code: "E0610".into(),
                                 message: format!(
                                     "bitfield `{}.{}` type `{}` must be `Bool` or an integer type",
@@ -713,7 +713,7 @@ impl CheckerCtx {
                             });
                         }
                         Some(tb) if f.bits == 0 || f.bits > tb => {
-                            self.diagnostics.push(Diagnostic {
+                            self.acc.diagnostics.push(Diagnostic {
                                 code: "E0610".into(),
                                 message: format!(
                                     "bitfield `{}.{}` width `: {}` must be in 1..={} for type `{}`",
@@ -735,7 +735,7 @@ impl CheckerCtx {
         }
         let total_bits: u32 = bf.fields.iter().map(|f| f.bits).sum();
         if total_bits > sk.bit_width() {
-            self.diagnostics.push(Diagnostic {
+            self.acc.diagnostics.push(Diagnostic {
                 code: "E0610".into(),
                 message: format!(
                     "bitfield `{}` uses {} bits, exceeding backing `{}` ({} bits)",
@@ -749,7 +749,7 @@ impl CheckerCtx {
                 counterexample: BTreeMap::new(),
             });
         } else {
-            self.proofs.push(ProofRecord {
+            self.acc.proofs.push(ProofRecord {
                 obligation: format!(
                     "bitfield `{}` ({} / {} bits) fits in `{}`",
                     bf.name,
@@ -764,9 +764,9 @@ impl CheckerCtx {
     }
 
     pub(super) fn check_const_decl(&mut self, c: &ConstDecl) {
-        let prev_fid = self.cur_file_id;
+        let prev_fid = self.fn_state.cur_file_id;
         if c.span.file_id != 0 {
-            self.cur_file_id = c.span.file_id;
+            self.fn_state.cur_file_id = c.span.file_id;
         }
         if c.is_mutable_static() {
             self.check_mutable_static_decl(c);
@@ -776,7 +776,7 @@ impl CheckerCtx {
         let vt = BTreeMap::new();
         let actual = self.infer_expr_type_expected(&c.value, Some(&c.ty), &vt);
         if !self.types_compatible(&c.ty, &actual) {
-            self.diagnostics.push(Diagnostic {
+            self.acc.diagnostics.push(Diagnostic {
                 code: "E0205".into(),
                 message: format!(
                     "const `{}` expects `{}`, found `{}`",
@@ -789,14 +789,14 @@ impl CheckerCtx {
                 counterexample: BTreeMap::new(),
             });
         }
-        self.cur_file_id = prev_fid;
+        self.fn_state.cur_file_id = prev_fid;
     }
 
 
     pub(super) fn check_type_bounds(&mut self, ty: &TypeExpr, span: Span) {
         match ty {
             TypeExpr::Named { name, args, span: ty_span, .. } => {
-                if !self.cur_type_params.contains(name) {
+                if !self.fn_state.cur_type_params.contains(name) {
                     if let Some(def_fid) = self.lookup_type_def_file_id(name) {
                         let eff_span = if ty_span.file_id != 0 || ty_span.start != 0 || ty_span.end != 0 {
                             *ty_span
@@ -806,13 +806,13 @@ impl CheckerCtx {
                         self.check_symbol_visible(name, def_fid, eff_span);
                     }
                 }
-                if let Some(rec) = self.records.get(name).cloned() {
+                if let Some(rec) = self.defs.records.get(name).cloned() {
                     let mut rec_subst = BTreeMap::new();
                     for (tp, ta) in rec.type_params.iter().zip(args.iter()) {
                         rec_subst.insert(tp.clone(), ta.clone());
                         let ta_name = ta.display_name();
                         if ta_name != "Any"
-                            && !self.cur_type_params.contains(&ta_name)
+                            && !self.fn_state.cur_type_params.contains(&ta_name)
                             && !ta_name
                                 .chars()
                                 .next()
@@ -824,7 +824,7 @@ impl CheckerCtx {
                                         continue;
                                     }
                                     if !self.type_implements(ta, b) {
-                                        self.diagnostics.push(Diagnostic {
+                                        self.acc.diagnostics.push(Diagnostic {
                                             code: "E0505".into(),
                                             message: format!(
                                                 "type `{}` does not satisfy trait bound `{}` for type parameter `{}` of `{}`",
@@ -852,13 +852,13 @@ impl CheckerCtx {
                         );
                     }
                 }
-                if let Some(en) = self.enums.get(name).cloned() {
+                if let Some(en) = self.defs.enums.get(name).cloned() {
                     let mut en_subst = BTreeMap::new();
                     for (tp, ta) in en.type_params.iter().zip(args.iter()) {
                         en_subst.insert(tp.clone(), ta.clone());
                         let ta_name = ta.display_name();
                         if ta_name != "Any"
-                            && !self.cur_type_params.contains(&ta_name)
+                            && !self.fn_state.cur_type_params.contains(&ta_name)
                             && !ta_name
                                 .chars()
                                 .next()
@@ -870,7 +870,7 @@ impl CheckerCtx {
                                         continue;
                                     }
                                     if !self.type_implements(ta, b) {
-                                        self.diagnostics.push(Diagnostic {
+                                        self.acc.diagnostics.push(Diagnostic {
                                             code: "E0505".into(),
                                             message: format!(
                                                 "type `{}` does not satisfy trait bound `{}` for type parameter `{}` of `{}`",
@@ -898,7 +898,7 @@ impl CheckerCtx {
                         );
                     }
                 }
-                if let Some(alias) = self.type_aliases.get(name).cloned() {
+                if let Some(alias) = self.defs.type_aliases.get(name).cloned() {
                     if !alias.type_params.is_empty()
                         && (!alias.type_param_bounds.is_empty() || !alias.type_param_where.is_empty())
                     {
@@ -912,7 +912,7 @@ impl CheckerCtx {
                             if let Some(ta) = bindings.get(tp) {
                                 let ta_name = ta.display_name();
                                 if ta_name != "Any"
-                                    && !self.cur_type_params.contains(&ta_name)
+                                    && !self.fn_state.cur_type_params.contains(&ta_name)
                                     && !ta_name
                                         .chars()
                                         .next()
@@ -924,7 +924,7 @@ impl CheckerCtx {
                                                 continue;
                                             }
                                             if !self.type_implements(ta, b) {
-                                                self.diagnostics.push(Diagnostic {
+                                                self.acc.diagnostics.push(Diagnostic {
                                                     code: "E0505".into(),
                                                     message: format!(
                                                         "type `{}` does not satisfy trait bound `{}` for type parameter `{}` of `{}`",
@@ -995,30 +995,30 @@ impl CheckerCtx {
     }
 
     pub(super) fn is_known_type_name(&self, name: &str) -> bool {
-        self.records.contains_key(name)
-            || self.enums.contains_key(name)
-            || self.bitfields.contains_key(name)
-            || self.unions.contains_key(name)
-            || self.type_aliases.contains_key(name)
-            || self.cur_type_params.contains(name)
+        self.defs.records.contains_key(name)
+            || self.defs.enums.contains_key(name)
+            || self.defs.bitfields.contains_key(name)
+            || self.defs.unions.contains_key(name)
+            || self.defs.type_aliases.contains_key(name)
+            || self.fn_state.cur_type_params.contains(name)
             || crate::resolve::is_builtin_type_name(name)
     }
 
     pub(super) fn check_impl(&mut self, imp: &ImplDecl) {
-        let prev_file_id = self.cur_file_id;
-        let prev_ssa_counter = self.ssa_counter;
-        self.ssa_counter = 0;
+        let prev_file_id = self.fn_state.cur_file_id;
+        let prev_ssa_counter = self.fn_state.ssa_counter;
+        self.fn_state.ssa_counter = 0;
         if imp.span.file_id != 0 {
-            self.cur_file_id = imp.span.file_id;
+            self.fn_state.cur_file_id = imp.span.file_id;
         }
         let tname = type_head_name(&imp.target_ty);
-        let prev_tp = self.cur_type_params.clone();
-        let prev_bounds = self.cur_type_param_bounds.clone();
+        let prev_tp = self.fn_state.cur_type_params.clone();
+        let prev_bounds = self.fn_state.cur_type_param_bounds.clone();
         for tp in &imp.type_params {
-            self.cur_type_params.insert(tp.clone());
+            self.fn_state.cur_type_params.insert(tp.clone());
         }
         for (k, v) in &imp.type_param_bounds {
-            self.cur_type_param_bounds.insert(k.clone(), v.clone());
+            self.fn_state.cur_type_param_bounds.insert(k.clone(), v.clone());
         }
         self.check_type_bounds(&imp.target_ty, imp.span);
         if let Some(iface_ty) = &imp.interface {
@@ -1027,18 +1027,18 @@ impl CheckerCtx {
 
         if let Some(iface_ty) = &imp.interface {
             let iname = type_head_name(iface_ty);
-            let Some(idecl) = self.interfaces.get(&iname).cloned() else {
-                self.diagnostics.push(Diagnostic {
+            let Some(idecl) = self.defs.interfaces.get(&iname).cloned() else {
+                self.acc.diagnostics.push(Diagnostic {
                     code: "E0500".into(),
                     message: format!("unknown trait `{}` in `impl {} for {}`", iname, iname, tname),
                     span: imp.span,
                     notes: vec![],
                     counterexample: BTreeMap::new(),
                 });
-                self.cur_type_params = prev_tp;
-                self.cur_type_param_bounds = prev_bounds;
-                self.cur_file_id = prev_file_id;
-        self.ssa_counter = prev_ssa_counter;
+                self.fn_state.cur_type_params = prev_tp;
+                self.fn_state.cur_type_param_bounds = prev_bounds;
+                self.fn_state.cur_file_id = prev_file_id;
+        self.fn_state.ssa_counter = prev_ssa_counter;
                 return;
             };
 
@@ -1054,7 +1054,7 @@ impl CheckerCtx {
                 .collect();
             for req_assoc in &idecl.assoc_types {
                 if !bound_assocs.contains(req_assoc.as_str()) {
-                    self.diagnostics.push(Diagnostic {
+                    self.acc.diagnostics.push(Diagnostic {
                         code: "E0501".into(),
                         message: format!(
                             "missing associated type `{}` in `impl {} for {}`",
@@ -1071,7 +1071,7 @@ impl CheckerCtx {
             for sup in &idecl.supertraits {
                 let sup_name = type_head_name(sup);
                 if !self.type_implements(&imp.target_ty, &sup_name) {
-                    self.diagnostics.push(Diagnostic {
+                    self.acc.diagnostics.push(Diagnostic {
                         code: "E0501".into(),
                         message: format!(
                             "type `{}` implements `{}` without required supertrait `{}`",
@@ -1086,7 +1086,7 @@ impl CheckerCtx {
 
             // Merge target's existing associated types (e.g. from supertrait `Index`) with this impl's bindings
             let mut eff_assoc_bindings = imp.assoc_bindings.clone();
-            for ((at_ty, at_name), (_, at_val)) in self.type_assoc_types.iter() {
+            for ((at_ty, at_name), (_, at_val)) in self.defs.type_assoc_types.iter() {
                 if at_ty == &tname && !eff_assoc_bindings.iter().any(|(k, _)| k == at_name) {
                     eff_assoc_bindings.push((at_name.clone(), at_val.clone()));
                 }
@@ -1112,7 +1112,7 @@ impl CheckerCtx {
                 }
                 let Some(impl_m) = provided_map.get(&im.name) else {
                     if im.default_body.is_none() {
-                        self.diagnostics.push(Diagnostic {
+                        self.acc.diagnostics.push(Diagnostic {
                             code: "E0501".into(),
                             message: format!(
                                 "missing method `{}` in `impl {} for {}`",
@@ -1130,7 +1130,7 @@ impl CheckerCtx {
 
                 // Signature compatibility: arity, `inout`, parameter types, return type
                 if concrete_m.params.len() != expected.params.len() {
-                    self.diagnostics.push(Diagnostic {
+                    self.acc.diagnostics.push(Diagnostic {
                         code: "E0502".into(),
                         message: format!(
                             "method `{}` in `impl {} for {}` expects {} parameter(s), found {}",
@@ -1147,7 +1147,7 @@ impl CheckerCtx {
                 } else {
                     for (ep, ap) in expected.params.iter().zip(concrete_m.params.iter()) {
                         if ep.is_inout != ap.is_inout {
-                            self.diagnostics.push(Diagnostic {
+                            self.acc.diagnostics.push(Diagnostic {
                                 code: "E0502".into(),
                                 message: format!(
                                     "method `{}` in `impl {} for {}`: parameter `{}` `inout` mismatch with trait `{}`",
@@ -1159,7 +1159,7 @@ impl CheckerCtx {
                             });
                         }
                         if !self.types_compatible(&ep.ty, &ap.ty) {
-                            self.diagnostics.push(Diagnostic {
+                            self.acc.diagnostics.push(Diagnostic {
                                 code: "E0502".into(),
                                 message: format!(
                                     "method `{}` in `impl {} for {}`: parameter `{}` expects `{}`, found `{}`",
@@ -1179,7 +1179,7 @@ impl CheckerCtx {
                 }
                 match (&expected.ret_ty, &concrete_m.ret_ty) {
                     (Some(ert), Some(art)) if !self.types_compatible(ert, art) => {
-                        self.diagnostics.push(Diagnostic {
+                        self.acc.diagnostics.push(Diagnostic {
                             code: "E0502".into(),
                             message: format!(
                                 "method `{}` in `impl {} for {}`: return type expects `{}`, found `{}`",
@@ -1195,7 +1195,7 @@ impl CheckerCtx {
                         });
                     }
                     (Some(ert), None) => {
-                        self.diagnostics.push(Diagnostic {
+                        self.acc.diagnostics.push(Diagnostic {
                             code: "E0502".into(),
                             message: format!(
                                 "method `{}` in `impl {} for {}` must return `{}`",
@@ -1214,7 +1214,7 @@ impl CheckerCtx {
 
                 // Effect discipline: interface `pure` / `@mem.no_heap` / `async` MUST be honored!
                 if expected.is_pure && !concrete_m.is_pure {
-                    self.diagnostics.push(Diagnostic {
+                    self.acc.diagnostics.push(Diagnostic {
                         code: "E0503".into(),
                         message: format!(
                             "effect mismatch in `impl {} for {}`: trait method `{}` requires `pure`",
@@ -1228,7 +1228,7 @@ impl CheckerCtx {
                 let iface_no_heap = expected.attrs.iter().any(|a| a.name == "mem.no_heap");
                 let impl_no_heap = concrete_m.attrs.iter().any(|a| a.name == "mem.no_heap");
                 if iface_no_heap && !impl_no_heap {
-                    self.diagnostics.push(Diagnostic {
+                    self.acc.diagnostics.push(Diagnostic {
                         code: "E0503".into(),
                         message: format!(
                             "effect mismatch in `impl {} for {}`: trait method `{}` requires `@mem.no_heap`",
@@ -1240,7 +1240,7 @@ impl CheckerCtx {
                     });
                 }
                 if expected.is_async != concrete_m.is_async {
-                    self.diagnostics.push(Diagnostic {
+                    self.acc.diagnostics.push(Diagnostic {
                         code: "E0503".into(),
                         message: format!(
                             "effect mismatch in `impl {} for {}`: `async` modifier of `{}` does not match trait `{}`",
@@ -1267,9 +1267,9 @@ impl CheckerCtx {
                     &mut concrete_m,
                 );
                 concrete_m.name = format!("{}::{}::{}", tname, iname, im.name);
-                let diag_before = self.diagnostics.len();
+                let diag_before = self.acc.diagnostics.len();
                 self.check_fn(&concrete_m);
-                if self.diagnostics.len() == diag_before {
+                if self.acc.diagnostics.len() == diag_before {
                     let ob = format!(
                         "impl `{}` for `{}` satisfies `{}` contract (Liskov)",
                         iname, tname, im.name
@@ -1283,7 +1283,7 @@ impl CheckerCtx {
                     if taut_prove::proof_kernel::verify_kernel_rule(&rule, None).is_ok() {
                         self.record_farkas_audit(ob.clone(), rule);
                     }
-                    self.proofs.push(ProofRecord {
+                    self.acc.proofs.push(ProofRecord {
                         obligation: ob,
                         tier: ProofTier::L0Fast,
                         span: impl_m.span,
@@ -1299,10 +1299,10 @@ impl CheckerCtx {
             }
         }
 
-        self.cur_type_params = prev_tp;
-        self.cur_type_param_bounds = prev_bounds;
-        self.cur_file_id = prev_file_id;
-        self.ssa_counter = prev_ssa_counter;
+        self.fn_state.cur_type_params = prev_tp;
+        self.fn_state.cur_type_param_bounds = prev_bounds;
+        self.fn_state.cur_file_id = prev_file_id;
+        self.fn_state.ssa_counter = prev_ssa_counter;
     }
 
     /// Enforces Liskov Behavioral Subtyping (`E0504`) between an interface method contract
@@ -1362,7 +1362,7 @@ impl CheckerCtx {
                     && self.resolve_alias_predicate(&ap.ty).is_some()
                     && !matches!(self.eval_type_subsumption(&ep.ty, &ap.ty), CastVerdict::Infallible)
                 {
-                    self.diagnostics.push(Diagnostic {
+                    self.acc.diagnostics.push(Diagnostic {
                         code: "E0504".into(),
                         message: format!(
                             "Liskov parameter refinement violation in `impl {} for {}`: method `{}` narrows parameter `{}` from `{}` to `{}`",
@@ -1401,9 +1401,9 @@ impl CheckerCtx {
         // 4. Contravariant preconditions: `expected.param_types && expected.requires ==> impl.requires`
         if !concrete_m.requires.is_empty() && expected.params.len() == concrete_m.params.len() {
             let mut env = L0Env {
-                pure_fns: self.pure_fns.clone(),
-                pure_fn_overloads: self.pure_fn_overloads.clone(),
-                type_aliases: self.type_aliases.clone(),
+                pure_fns: self.defs.pure_fns.clone(),
+                pure_fn_overloads: self.defs.pure_fn_overloads.clone(),
+                type_aliases: self.defs.type_aliases.clone(),
                 ..Default::default()
             };
             let mut smt_int_vars = BTreeSet::new();
@@ -1453,52 +1453,52 @@ impl CheckerCtx {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn check_impl_inherent_header(&mut self, imp: &ImplDecl) {
-        let prev_file_id = self.cur_file_id;
-        let prev_ssa_counter = self.ssa_counter;
-        self.ssa_counter = 0;
+        let prev_file_id = self.fn_state.cur_file_id;
+        let prev_ssa_counter = self.fn_state.ssa_counter;
+        self.fn_state.ssa_counter = 0;
         if imp.span.file_id != 0 {
-            self.cur_file_id = imp.span.file_id;
+            self.fn_state.cur_file_id = imp.span.file_id;
         }
-        let prev_tp = self.cur_type_params.clone();
-        let prev_bounds = self.cur_type_param_bounds.clone();
+        let prev_tp = self.fn_state.cur_type_params.clone();
+        let prev_bounds = self.fn_state.cur_type_param_bounds.clone();
         for tp in &imp.type_params {
-            self.cur_type_params.insert(tp.clone());
+            self.fn_state.cur_type_params.insert(tp.clone());
         }
         for (k, v) in &imp.type_param_bounds {
-            self.cur_type_param_bounds.insert(k.clone(), v.clone());
+            self.fn_state.cur_type_param_bounds.insert(k.clone(), v.clone());
         }
         self.check_type_bounds(&imp.target_ty, imp.span);
-        self.cur_type_params = prev_tp;
-        self.cur_type_param_bounds = prev_bounds;
-        self.cur_file_id = prev_file_id;
-        self.ssa_counter = prev_ssa_counter;
+        self.fn_state.cur_type_params = prev_tp;
+        self.fn_state.cur_type_param_bounds = prev_bounds;
+        self.fn_state.cur_file_id = prev_file_id;
+        self.fn_state.ssa_counter = prev_ssa_counter;
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn check_impl_inherent_method(&mut self, imp: &ImplDecl, method_idx: usize) {
-        let prev_file_id = self.cur_file_id;
-        let prev_ssa_counter = self.ssa_counter;
-        self.ssa_counter = 0;
+        let prev_file_id = self.fn_state.cur_file_id;
+        let prev_ssa_counter = self.fn_state.ssa_counter;
+        self.fn_state.ssa_counter = 0;
         if imp.span.file_id != 0 {
-            self.cur_file_id = imp.span.file_id;
+            self.fn_state.cur_file_id = imp.span.file_id;
         }
         let tname = type_head_name(&imp.target_ty);
-        let prev_tp = self.cur_type_params.clone();
-        let prev_bounds = self.cur_type_param_bounds.clone();
+        let prev_tp = self.fn_state.cur_type_params.clone();
+        let prev_bounds = self.fn_state.cur_type_param_bounds.clone();
         for tp in &imp.type_params {
-            self.cur_type_params.insert(tp.clone());
+            self.fn_state.cur_type_params.insert(tp.clone());
         }
         for (k, v) in &imp.type_param_bounds {
-            self.cur_type_param_bounds.insert(k.clone(), v.clone());
+            self.fn_state.cur_type_param_bounds.insert(k.clone(), v.clone());
         }
         let m = &imp.methods[method_idx];
         let mut concrete_m = subst_fn_self(m, &imp.target_ty);
         concrete_m.name = format!("{}::{}", tname, m.name);
         self.check_fn(&concrete_m);
-        self.cur_type_params = prev_tp;
-        self.cur_type_param_bounds = prev_bounds;
-        self.cur_file_id = prev_file_id;
-        self.ssa_counter = prev_ssa_counter;
+        self.fn_state.cur_type_params = prev_tp;
+        self.fn_state.cur_type_param_bounds = prev_bounds;
+        self.fn_state.cur_file_id = prev_file_id;
+        self.fn_state.ssa_counter = prev_ssa_counter;
     }
 
 }

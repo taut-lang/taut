@@ -86,7 +86,7 @@ impl CheckerCtx {
     pub(super) fn distinct_type_info(&self, ty: &TypeExpr) -> Option<(TypeAliasDecl, TypeExpr)> {
         let base = self.resolve_base_type(ty);
         if let TypeExpr::Named { name, args, .. } = &base
-            && let Some(ta) = self.type_aliases.get(name)
+            && let Some(ta) = self.defs.type_aliases.get(name)
             && ta.is_distinct
         {
             let inst_base = instantiate_alias_base(ta, args);
@@ -107,7 +107,7 @@ impl CheckerCtx {
             let TypeExpr::Named { name, args, .. } = cur else {
                 return None;
             };
-            let alias = self.type_aliases.get(&name)?;
+            let alias = self.defs.type_aliases.get(&name)?;
             if alias.is_distinct {
                 return alias.predicate.as_ref().map(|_| alias.name.clone());
             }
@@ -122,7 +122,7 @@ impl CheckerCtx {
 
     /// Returns `true` iff `name` refers to a `@distinct` type alias.
     pub(super) fn is_distinct_type_name(&self, name: &str) -> bool {
-        self.type_aliases.get(name).is_some_and(|ta| ta.is_distinct)
+        self.defs.type_aliases.get(name).is_some_and(|ta| ta.is_distinct)
     }
 
     /// Resolves `Type.from(x)` / `Type.new(x)` or `Type[T].from(x)` / `Type[T].new(x)` when `Type`
@@ -144,7 +144,7 @@ impl CheckerCtx {
             },
             _ => return None,
         };
-        let ta = self.type_aliases.get(tname)?;
+        let ta = self.defs.type_aliases.get(tname)?;
         if !ta.is_distinct {
             return None;
         }
@@ -174,7 +174,7 @@ impl CheckerCtx {
         let derives = ta.distinct_derives();
         for d in &derives {
             if !DISTINCT_ALLOWED_DERIVES.contains(&d.as_str()) {
-                self.diagnostics.push(Diagnostic {
+                self.acc.diagnostics.push(Diagnostic {
                     code: "E0506".into(),
                     message: format!(
                         "unsupported `@derive({})` on `@distinct` type `{}`",
@@ -190,7 +190,7 @@ impl CheckerCtx {
             }
             if d == "Add" || d == "Sub" {
                 let Some(sk) = repr_scalar else {
-                    self.diagnostics.push(Diagnostic {
+                    self.acc.diagnostics.push(Diagnostic {
                         code: "E0506".into(),
                         message: format!(
                             "`@derive({})` on `@distinct` type `{}` requires a numeric scalar base type, found `{}`",
@@ -275,7 +275,7 @@ impl CheckerCtx {
             l0.assume_expr(&pa, None);
             l0.assume_expr(&pb, None);
             if matches!(l0.check_predicate(&p_res, None), L0Result::Proved) {
-                self.proofs.push(ProofRecord {
+                self.acc.proofs.push(ProofRecord {
                     obligation: format!(
                         "@derive({}) refinement closure on `@distinct {}`",
                         derive_name, ta.name
@@ -305,7 +305,7 @@ impl CheckerCtx {
         };
         match outcome {
             SmtOutcome::Proved => {
-                self.proofs.push(ProofRecord {
+                self.acc.proofs.push(ProofRecord {
                     obligation: format!(
                         "@derive({}) refinement closure on `@distinct {}`",
                         derive_name, ta.name
@@ -315,7 +315,7 @@ impl CheckerCtx {
                 });
             }
             SmtOutcome::Counterexample(model) => {
-                self.diagnostics.push(Diagnostic {
+                self.acc.diagnostics.push(Diagnostic {
                     code: "E0412".into(),
                     message: format!(
                         "`@derive({})` on `@distinct` type `{}` violates refinement closure: `where` predicate is not closed under `{}`",
@@ -333,7 +333,7 @@ impl CheckerCtx {
                 });
             }
             SmtOutcome::Unknown(reason) => {
-                self.diagnostics.push(Diagnostic {
+                self.acc.diagnostics.push(Diagnostic {
                     code: "E0412".into(),
                     message: format!(
                         "`@derive({})` on `@distinct` type `{}` could not prove refinement closure",
@@ -364,7 +364,7 @@ impl CheckerCtx {
         span: Span,
     ) {
         if args.len() != 1 {
-            self.diagnostics.push(Diagnostic {
+            self.acc.diagnostics.push(Diagnostic {
                 code: "E0202".into(),
                 message: format!(
                     "`{}.{}` expects 1 argument, found {}",
@@ -381,7 +381,7 @@ impl CheckerCtx {
         let arg_expr = &args[0].value;
         let arg_ty = self.infer_expr_type_expected(arg_expr, Some(base_ty), var_types);
         if !self.types_compatible(base_ty, &arg_ty) {
-            self.diagnostics.push(Diagnostic {
+            self.acc.diagnostics.push(Diagnostic {
                 code: "E0205".into(),
                 message: format!(
                     "`{}.{}` expects `{}`, found `{}`",
@@ -411,7 +411,7 @@ impl CheckerCtx {
                 l0_ok = true;
             }
             if l0_ok {
-                self.proofs.push(ProofRecord {
+                self.acc.proofs.push(ProofRecord {
                     obligation: format!(
                         "`{}.{}(...)` satisfies `where` refinement",
                         distinct_ty.display_name(),
@@ -426,8 +426,8 @@ impl CheckerCtx {
             self.declare_query_vars(&mut q, smt_int_vars);
             if let ExprKind::Ident(sym) = &resolved_arg.kind
                 && !smt_int_vars.contains(sym)
-                && !self.cur_bool_vars.contains(sym)
-                && !self.cur_float_sorts.contains_key(sym)
+                && !self.fn_state.cur_bool_vars.contains(sym)
+                && !self.fn_state.cur_float_sorts.contains_key(sym)
             {
                 q.declare_int(sym.clone());
             }
@@ -441,7 +441,7 @@ impl CheckerCtx {
             };
             match outcome {
                 SmtOutcome::Proved => {
-                    self.proofs.push(ProofRecord {
+                    self.acc.proofs.push(ProofRecord {
                         obligation: format!(
                             "`{}.{}(...)` satisfies `where` refinement",
                             distinct_ty.display_name(),
@@ -452,7 +452,7 @@ impl CheckerCtx {
                     });
                 }
                 SmtOutcome::Counterexample(model) => {
-                    self.diagnostics.push(Diagnostic {
+                    self.acc.diagnostics.push(Diagnostic {
                         code: "E0412".into(),
                         message: format!(
                             "refinement violation in `{}.{}(...)`: argument does not satisfy `{}`'s `where` clause",
@@ -466,7 +466,7 @@ impl CheckerCtx {
                     });
                 }
                 SmtOutcome::Unknown(reason) => {
-                    self.diagnostics.push(Diagnostic {
+                    self.acc.diagnostics.push(Diagnostic {
                         code: "E0412".into(),
                         message: format!(
                             "unproved refinement in `{}.{}(...)`: could not prove `{}`'s `where` clause",
@@ -587,7 +587,7 @@ impl CheckerCtx {
             BinOp::Implies => "==>",
         };
         if !self.types_compatible(lt, rt) {
-            self.diagnostics.push(Diagnostic {
+            self.acc.diagnostics.push(Diagnostic {
                 code: "E0205".into(),
                 message: format!(
                     "cannot apply `{}` to distinct types `{}` and `{}`",
@@ -625,7 +625,7 @@ impl CheckerCtx {
                     ta.name, ta.name
                 ),
             };
-            self.diagnostics.push(Diagnostic {
+            self.acc.diagnostics.push(Diagnostic {
                 code: "E0205".into(),
                 message: format!(
                     "operator `{}` is not enabled on `@distinct` type `{}`",
@@ -689,7 +689,7 @@ impl CheckerCtx {
                 UnOp::BitNot => "~",
                 UnOp::Not => "!",
             };
-            self.diagnostics.push(Diagnostic {
+            self.acc.diagnostics.push(Diagnostic {
                 code: "E0205".into(),
                 message: format!(
                     "unary operator `{}` is not enabled on `@distinct` type `{}`",
@@ -720,18 +720,18 @@ impl CheckerCtx {
         // Propagate `: N` bitfield bindings (`let pte = Sv39Pte { ... }` / `Sv39Pte.from_raw(...)`)
         // into `smt_int_vars` and `smt_premises` so `pte.raw()` encodes in exact `QF_BV` (`DEF-66`).
         if let TypeExpr::Named { name: bf_name, .. } = self.resolve_base_type(effective_ty)
-            && self.bitfields.contains_key(&bf_name)
+            && self.defs.bitfields.contains_key(&bf_name)
         {
             smt_int_vars.insert(name.to_string());
             let is_bf_rhs = match &value.kind {
-                ExprKind::RecordLit { name: rn, .. } => self.bitfields.contains_key(rn),
+                ExprKind::RecordLit { name: rn, .. } => self.defs.bitfields.contains_key(rn),
                 ExprKind::Ident(_) => true,
                 ExprKind::Call { callee, args } => matches!(
                     &callee.kind,
                     ExprKind::Field { target, field }
                         if field == "from_raw"
                             && args.len() == 1
-                            && matches!(&target.kind, ExprKind::Ident(tn) if self.bitfields.contains_key(tn))
+                            && matches!(&target.kind, ExprKind::Ident(tn) if self.defs.bitfields.contains_key(tn))
                 ),
                 _ => false,
             };
@@ -782,7 +782,7 @@ impl CheckerCtx {
                     },
                     _ => None,
                 };
-                if let Some(ta) = dname.and_then(|n| self.type_aliases.get(n))
+                if let Some(ta) = dname.and_then(|n| self.defs.type_aliases.get(n))
                     && ta.is_distinct
                 {
                     let resolved_arg = self.replace_call_ret_syms(&args[0].value);
@@ -826,7 +826,7 @@ impl CheckerCtx {
             let len = bytes.len();
             let idx_abs = env.eval_abs_int(index, None);
             if idx_abs.interval.max < 0 || idx_abs.interval.min >= len as i128 {
-                self.diagnostics.push(Diagnostic {
+                self.acc.diagnostics.push(Diagnostic {
                     code: "E0410".into(),
                     message: format!("byte string literal index out of bounds for length {}", len),
                     span: index.span,
@@ -838,12 +838,12 @@ impl CheckerCtx {
                 });
             } else if idx_abs.interval.min >= 0 && idx_abs.interval.max < len as i128 {
                 self.record_proved_safe_index(expr.id);
-                if let Some(op) = self.hir.index_ops.get_mut(&expr.id)
+                if let Some(op) = self.acc.hir.index_ops.get_mut(&expr.id)
                     && let IndexTargetKind::Span { proved_safe, .. } = &mut op.kind
                 {
                     *proved_safe = true;
                 }
-                self.proofs.push(ProofRecord {
+                self.acc.proofs.push(ProofRecord {
                     obligation: format!("byte string index in bounds 0..{} (elided)", len),
                     tier: ProofTier::L0Fast,
                     span: index.span,
@@ -858,7 +858,7 @@ impl CheckerCtx {
             if idx_abs.interval.max < 0
                 || (len_abs.interval.max < i64::MAX as i128 && idx_abs.interval.min >= len_abs.interval.max)
             {
-                self.diagnostics.push(Diagnostic {
+                self.acc.diagnostics.push(Diagnostic {
                     code: "E0410".into(),
                     message: format!("span index `{}` out of bounds", lpath),
                     span: index.span,
@@ -870,12 +870,12 @@ impl CheckerCtx {
                 });
             } else if idx_abs.interval.min >= 0 && idx_abs.interval.max < len_abs.interval.min {
                 self.record_proved_safe_index(expr.id);
-                if let Some(op) = self.hir.index_ops.get_mut(&expr.id)
+                if let Some(op) = self.acc.hir.index_ops.get_mut(&expr.id)
                     && let IndexTargetKind::Span { proved_safe, .. } = &mut op.kind
                 {
                     *proved_safe = true;
                 }
-                self.proofs.push(ProofRecord {
+                self.acc.proofs.push(ProofRecord {
                     obligation: format!(
                         "span index `{}[...]` proved in bounds `0 <= idx < {}.len` (bounds-check elided)",
                         lpath, lpath
@@ -891,12 +891,12 @@ impl CheckerCtx {
                 smt_premises,
             ) {
                 self.record_proved_safe_index(expr.id);
-                if let Some(op) = self.hir.index_ops.get_mut(&expr.id)
+                if let Some(op) = self.acc.hir.index_ops.get_mut(&expr.id)
                     && let IndexTargetKind::Span { proved_safe, .. } = &mut op.kind
                 {
                     *proved_safe = true;
                 }
-                self.proofs.push(ProofRecord {
+                self.acc.proofs.push(ProofRecord {
                     obligation: format!(
                         "span index `{}[...]` proved in bounds `0 <= idx < {}.len` (bounds-check elided)",
                         lpath, lpath

@@ -22,20 +22,20 @@ impl CheckerCtx {
         // Explicit recursive `decreases` verification BEFORE widening `inout` targets so
         // pre-call argument values remain intact in `env` / `smt_premises`.
         let is_rec_call = self.is_in_same_rec_cycle(fdecl);
-        let explicit_rec_ok = if arity_ok && is_rec_call && !self.cur_fn_decreases.is_empty() {
-            let is_direct_self = self.cur_fn_name.as_deref() == Some(fdecl.name.as_str());
+        let explicit_rec_ok = if arity_ok && is_rec_call && !self.fn_state.cur_fn_decreases.is_empty() {
+            let is_direct_self = self.fn_state.cur_fn_name.as_deref() == Some(fdecl.name.as_str());
             let callee_measures: Option<Vec<Expr>> = if is_direct_self {
-                Some(self.cur_fn_decreases.iter().map(|(e, _)| e.clone()).collect())
+                Some(self.fn_state.cur_fn_decreases.iter().map(|(e, _)| e.clone()).collect())
             } else {
                 let cm = Self::flatten_decreases(&fdecl.decreases);
-                if cm.len() == self.cur_fn_decreases.len() {
+                if cm.len() == self.fn_state.cur_fn_decreases.len() {
                     Some(cm)
                 } else {
                     None
                 }
             };
             if let Some(cmeasures) = callee_measures {
-                let diag_before = self.diagnostics.len();
+                let diag_before = self.acc.diagnostics.len();
                 let mut call_measures = Vec::with_capacity(cmeasures.len());
                 for m in &cmeasures {
                     let cm = substitute_expr_idents(m, param_arg_map);
@@ -74,7 +74,7 @@ impl CheckerCtx {
                             op: BinOp::Lt,
                             left: Box::new(call_measures[i].clone()),
                             right: Box::new(Expr {
-                                kind: ExprKind::Ident(self.cur_fn_decreases[i].1.clone()),
+                                kind: ExprKind::Ident(self.fn_state.cur_fn_decreases[i].1.clone()),
                                 span,
                                 id: Default::default(),
                             }),
@@ -89,7 +89,7 @@ impl CheckerCtx {
                                 op: BinOp::Eq,
                                 left: Box::new(call_measures[j].clone()),
                                 right: Box::new(Expr {
-                                    kind: ExprKind::Ident(self.cur_fn_decreases[j].1.clone()),
+                                    kind: ExprKind::Ident(self.fn_state.cur_fn_decreases[j].1.clone()),
                                     span,
                                     id: Default::default(),
                                 }),
@@ -133,7 +133,7 @@ impl CheckerCtx {
                         span,
                     );
                 }
-                Some(self.diagnostics.len() == diag_before)
+                Some(self.acc.diagnostics.len() == diag_before)
             } else {
                 None
             }
@@ -157,9 +157,9 @@ impl CheckerCtx {
             });
             let precise_mod_fields: Option<BTreeSet<String>> = matching_param_name.as_ref().and_then(|pn| {
                 let fn_map = self
-                    .fn_modifies
+                    .defs.fn_modifies
                     .get(label)
-                    .or_else(|| self.fn_modifies.get(&fdecl.name))?;
+                    .or_else(|| self.defs.fn_modifies.get(&fdecl.name))?;
                 match fn_map.get(pn) {
                     Some(ParamModifies::Fields(fs)) => Some(fs.clone()),
                     _ => None,
@@ -174,12 +174,12 @@ impl CheckerCtx {
                 env.remove_var_and_fields(v);
                 let prev = self.fresh_internal_name(&format!("__ssa_{}", v.replace('.', "_")));
                 if let Some(fsort) = self.float_sort_of_ty(pty) {
-                    self.cur_float_sorts.insert(prev.clone(), fsort);
+                    self.fn_state.cur_float_sorts.insert(prev.clone(), fsort);
                 } else if self.is_bool_ty(pty) {
-                    self.cur_bool_vars.insert(prev.clone());
+                    self.fn_state.cur_bool_vars.insert(prev.clone());
                 } else if let Some(gvs) = self.ghost_view_sort_of_ty(pty) {
-                    self.cur_ghost_view_sorts.insert(prev.clone(), gvs);
-                    self.cur_ghost_view_sorts.insert(v.clone(), gvs);
+                    self.fn_state.cur_ghost_view_sorts.insert(prev.clone(), gvs);
+                    self.fn_state.cur_ghost_view_sorts.insert(v.clone(), gvs);
                 } else {
                     smt_int_vars.insert(prev.clone());
                 }
@@ -198,7 +198,7 @@ impl CheckerCtx {
                     env.remove_var_and_fields(v);
                 }
                 if let TypeExpr::Named { name: rname, .. } = self.resolve_base_type(pty) {
-                    if let Some(rec) = self.records.get(&rname).cloned() {
+                    if let Some(rec) = self.defs.records.get(&rname).cloned() {
                         for fld in &rec.fields {
                             let fk = format!("{}.{}", v, fld.name);
                             let gv_sort = self.ghost_view_sort_of_ty(&fld.ty);
@@ -213,12 +213,12 @@ impl CheckerCtx {
                                     fld.name
                                 ));
                                 if let Some(fsort) = self.float_sort_of_ty(&fld.ty) {
-                                    self.cur_float_sorts.insert(prev_fk.clone(), fsort);
+                                    self.fn_state.cur_float_sorts.insert(prev_fk.clone(), fsort);
                                 } else if self.is_bool_ty(&fld.ty) {
-                                    self.cur_bool_vars.insert(prev_fk.clone());
+                                    self.fn_state.cur_bool_vars.insert(prev_fk.clone());
                                 } else if let Some(gvs) = gv_sort {
-                                    self.cur_ghost_view_sorts.insert(prev_fk.clone(), gvs);
-                                    self.cur_ghost_view_sorts.insert(fk.clone(), gvs);
+                                    self.fn_state.cur_ghost_view_sorts.insert(prev_fk.clone(), gvs);
+                                    self.fn_state.cur_ghost_view_sorts.insert(fk.clone(), gvs);
                                 } else {
                                     smt_int_vars.insert(prev_fk.clone());
                                 }
@@ -297,10 +297,10 @@ impl CheckerCtx {
         //    (`E0752`) before the theorem's postcondition is instantiated!
         let is_layer3_proof_fn = fdecl.attrs.iter().any(|a| a.name == "proof.fn");
         let layer3_bridge_ok = if is_layer3_proof_fn {
-            if !self.verified_layer3_proof_fns.contains(&fdecl.name) {
+            if !self.defs.verified_layer3_proof_fns.contains(&fdecl.name) {
                 false
             } else {
-                let diag_before = self.diagnostics.len();
+                let diag_before = self.acc.diagnostics.len();
                 for p in &fdecl.params {
                     let base = self.resolve_base_type(&p.ty);
                     let is_signed_int = matches!(
@@ -340,7 +340,7 @@ impl CheckerCtx {
                         }
                     }
                 }
-                self.diagnostics.len() == diag_before
+                self.acc.diagnostics.len() == diag_before
             }
         } else {
             true
@@ -352,12 +352,12 @@ impl CheckerCtx {
         // unbounded `loop`, unguarded recursion, or transitive call to one) is strictly forbidden!
         // Prevents partial-correctness `while x >= 0 invariant x >= 0 { x = 0 }` from leaking
         // `ensures false` into an erased proof block and falsifying runtime `ensures`!
-        let non_total_in_ghost = self.in_ghost
+        let non_total_in_ghost = self.fn_state.in_ghost
             && !fdecl.attrs.iter().any(|a| a.name == "proof.fn")
-            && (self.non_total_fns.contains(&fdecl.name)
+            && (self.defs.non_total_fns.contains(&fdecl.name)
                 || block_has_unguarded_loop(&fdecl.body));
         if non_total_in_ghost {
-            self.diagnostics.push(Diagnostic {
+            self.acc.diagnostics.push(Diagnostic {
                 code: "E0433".into(),
                 message: format!(
                     "cannot call potentially non-terminating function `{}` inside `ghost`/proof context (total correctness required)",
@@ -384,10 +384,10 @@ impl CheckerCtx {
 
         let ret_has_refinement = ret_ty.is_some_and(|rt| match rt {
             TypeExpr::Named { name, .. } => {
-                self.type_aliases
+                self.defs.type_aliases
                     .get(name)
                     .is_some_and(|a| a.predicate.is_some())
-                    || self.records.get(name).is_some_and(|r| {
+                    || self.defs.records.get(name).is_some_and(|r| {
                         !r.where_clauses.is_empty() || r.fields.iter().any(|f| f.predicate.is_some())
                     })
             }
@@ -422,16 +422,16 @@ impl CheckerCtx {
                 && mutated_inout_targets.is_empty()
                 && fdecl.type_params.is_empty()
             {
-                self.smt_pure_fns
+                self.smt.smt_pure_fns
                     .get(label)
                     .filter(|sf| sf.span == fdecl.span && sf.params.len() == fdecl.params.len())
                     .map(|_| label.to_string())
                     .or_else(|| {
-                        self.smt_pure_overloads.get(label).and_then(|cands| {
+                        self.smt.smt_pure_overloads.get(label).and_then(|cands| {
                             cands
                                 .iter()
                                 .find(|cand| {
-                                    self.smt_pure_fns.get(*cand).is_some_and(|sf| {
+                                    self.smt.smt_pure_fns.get(*cand).is_some_and(|sf| {
                                         sf.span == fdecl.span
                                             && sf.params.len() == fdecl.params.len()
                                     })
@@ -511,7 +511,7 @@ impl CheckerCtx {
                     if taut_prove::proof_kernel::verify_kernel_rule(&rule, None).is_ok() {
                         self.record_farkas_audit(ob.clone(), rule);
                     }
-                    self.proofs.push(ProofRecord {
+                    self.acc.proofs.push(ProofRecord {
                         obligation: ob,
                         tier: ProofTier::L0Fast,
                         span,
@@ -527,14 +527,14 @@ impl CheckerCtx {
                     if taut_prove::proof_kernel::verify_kernel_rule(&rule, None).is_ok() {
                         self.record_farkas_audit(ob.clone(), rule);
                     }
-                    self.proofs.push(ProofRecord {
+                    self.acc.proofs.push(ProofRecord {
                         obligation: ob,
                         tier: ProofTier::L0Fast,
                         span,
                     });
                 }
             }
-            self.cur_call_ret_syms
+            self.fn_state.cur_call_ret_syms
                 .insert((span.start, span.end), call_ret);
         }
     }
@@ -562,15 +562,15 @@ impl CheckerCtx {
         smt_premises: &[(Expr, BTreeMap<String, String>)],
         span: Span,
     ) -> bool {
-        let is_direct_self = self.cur_fn_name.as_deref() == Some(callee.name.as_str());
+        let is_direct_self = self.fn_state.cur_fn_name.as_deref() == Some(callee.name.as_str());
         for p in &callee.params {
             let Some(arg_e) = param_arg_map.get(&p.name) else {
                 continue;
             };
             // 1. Structural ADT subterm descent: `arg_e` is a strict subterm of `p` extracted in `match p { ... }`
             if self
-                .adt_registry
-                .adt_name_for_type(&p.ty, &self.type_aliases)
+                .smt.adt_registry
+                .adt_name_for_type(&p.ty, &self.defs.type_aliases)
                 .is_some()
             {
                 if let ExprKind::Ident(arg_v) = &arg_e.kind {
@@ -645,7 +645,7 @@ impl CheckerCtx {
     /// directly to their already-constrained call return symbols.
     pub(super) fn replace_call_ret_syms(&self, expr: &Expr) -> Expr {
         if let Some(crs) = self
-            .cur_call_ret_syms
+            .fn_state.cur_call_ret_syms
             .get(&(expr.span.start, expr.span.end))
         {
             return Expr {
@@ -1054,11 +1054,11 @@ impl CheckerCtx {
         smt_int_vars: &mut BTreeSet<String>,
         smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
     ) {
-        self.cur_defer_field_inv_check = prev_defer;
+        self.fn_state.cur_defer_field_inv_check = prev_defer;
         if let Some(snap) = oop_seq_snap {
             self.apply_oop_seq_mut(snap, span, env, smt_int_vars, smt_premises, var_types);
         }
-        let pending = std::mem::take(&mut self.pending_inout_field_inv_checks);
+        let pending = std::mem::take(&mut self.fn_state.pending_inout_field_inv_checks);
         for (fexpr, lbl) in pending {
             self.check_inout_field_parent_invariants(
                 &fexpr,

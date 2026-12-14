@@ -23,7 +23,7 @@ impl CheckerCtx {
             Ok(Some(s)) => s,
             Ok(None) => return false,
             Err((msg, span)) => {
-                self.diagnostics.push(Diagnostic {
+                self.acc.diagnostics.push(Diagnostic {
                     code: "E0752".into(),
                     message: msg,
                     span,
@@ -42,7 +42,7 @@ impl CheckerCtx {
 
         // Fail-closed safety boundary: reject `unsafe fn`, `unsafe { ... }`, `inout`, or impure fns.
         if f.is_unsafe {
-            self.diagnostics.push(Diagnostic {
+            self.acc.diagnostics.push(Diagnostic {
                 code: "E0752".into(),
                 message: format!(
                     "`@verify.lean` cannot verify `unsafe fn {}` (fail-closed safety boundary)",
@@ -56,8 +56,8 @@ impl CheckerCtx {
             });
             return true;
         }
-        if !(f.is_pure || self.inferred_pure_fns.contains(&f.name)) {
-            self.diagnostics.push(Diagnostic {
+        if !(f.is_pure || self.defs.inferred_pure_fns.contains(&f.name)) {
+            self.acc.diagnostics.push(Diagnostic {
                 code: "E0752".into(),
                 message: format!(
                     "`@verify.lean` on `{}` requires a side-effect-free `pure fn`",
@@ -72,8 +72,8 @@ impl CheckerCtx {
             return true;
         }
 
-        let Some(prog_arc) = self.lean_bridge_program.as_ref().map(Arc::clone) else {
-            self.diagnostics.push(Diagnostic {
+        let Some(prog_arc) = self.defs.lean_bridge_program.as_ref().map(Arc::clone) else {
+            self.acc.diagnostics.push(Diagnostic {
                 code: "E0752".into(),
                 message: format!(
                     "`@verify.lean` internal error on `{}`: missing program snapshot",
@@ -90,7 +90,7 @@ impl CheckerCtx {
             Ok(outcome) => {
                 let mode = if outcome.cached { "cached" } else { "fresh" };
                 for ens in &f.ensures {
-                    self.proofs.push(ProofRecord {
+                    self.acc.proofs.push(ProofRecord {
                         obligation: format!(
                             "Lean4 certified ({}): ensures on `{}` [{}]",
                             mode, f.name, outcome.proof_target
@@ -116,7 +116,7 @@ impl CheckerCtx {
                         proof_path, thm_hint
                     ));
                 }
-                self.diagnostics.push(Diagnostic {
+                self.acc.diagnostics.push(Diagnostic {
                     code: "E0752".into(),
                     message: format!("`@verify.lean` Lean 4 verification failed on `{}`", f.name),
                     span: attr_span,

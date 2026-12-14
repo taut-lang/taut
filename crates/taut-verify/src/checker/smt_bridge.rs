@@ -6,7 +6,7 @@ impl CheckerCtx {
             if args.is_empty() {
                 if let Some((head, assoc)) = name.split_once('.') {
                     if let Some((impl_tps, resolved)) =
-                        self.type_assoc_types.get(&(head.to_string(), assoc.to_string()))
+                        self.defs.type_assoc_types.get(&(head.to_string(), assoc.to_string()))
                     {
                         if impl_tps.is_empty() {
                             return self.resolve_base_type(resolved);
@@ -14,13 +14,13 @@ impl CheckerCtx {
                     }
                 }
             }
-            if let Some(alias) = self.type_aliases.get(name) {
+            if let Some(alias) = self.defs.type_aliases.get(name) {
                 if !alias.is_distinct {
                     let instantiated = instantiate_alias_base(alias, args);
                     return self.resolve_base_type(&instantiated);
                 }
             }
-            if let Some(rec) = self.records.get(name) {
+            if let Some(rec) = self.defs.records.get(name) {
                 if !rec.type_params.is_empty()
                     && (args.len() < rec.type_params.len()
                         || args.iter().any(|a| a.as_named_arg().is_some()))
@@ -49,7 +49,7 @@ impl CheckerCtx {
                     };
                 }
             }
-            if let Some(en) = self.enums.get(name) {
+            if let Some(en) = self.defs.enums.get(name) {
                 if !en.type_params.is_empty()
                     && (args.len() < en.type_params.len()
                         || args.iter().any(|a| a.as_named_arg().is_some()))
@@ -89,7 +89,7 @@ impl CheckerCtx {
                 if ScalarKind::from_name(&name) == Some(kind) {
                     return true;
                 }
-                if let Some(record) = self.records.get(&name) {
+                if let Some(record) = self.defs.records.get(&name) {
                     if !records.insert(name.clone()) {
                         return args.iter().any(|arg| self.kernel_type_uses_scalar(arg, kind, records));
                     }
@@ -116,10 +116,10 @@ impl CheckerCtx {
 
     pub(super) fn check_kernel_precision(&mut self, kernel: &FnDecl, ty: &TypeExpr, span: Span) {
         if self.kernel_type_uses_scalar(ty, ScalarKind::BF16, &mut BTreeSet::new()) {
-            self.bf16_shader_items.insert(kernel.name.clone());
+            self.acc.bf16_shader_items.insert(kernel.name.clone());
         }
         if self.kernel_type_uses_scalar(ty, ScalarKind::F64, &mut BTreeSet::new()) {
-            self.diagnostics.push(Diagnostic {
+            self.acc.diagnostics.push(Diagnostic {
                 code: "E0844".into(),
                 message: format!("portable @gpu.kernel cannot preserve Float64 precision in `{}`", ty.display_name()),
                 notes: vec!["use Float32 operands for a single-precision kernel, or perform the Float64 operation on the host".into()],
@@ -136,7 +136,7 @@ impl CheckerCtx {
         let mut cur = self.resolve_base_type(ty);
         for _ in 0..8 {
             if let TypeExpr::Named { name, args, .. } = &cur
-                && let Some(alias) = self.type_aliases.get(name)
+                && let Some(alias) = self.defs.type_aliases.get(name)
             {
                 let instantiated = instantiate_alias_base(alias, args);
                 cur = self.resolve_base_type(&instantiated);
@@ -162,7 +162,7 @@ impl CheckerCtx {
         if let Some(sk) = ScalarKind::from_name(name) {
             return Some(sk);
         }
-        if let Some(alias) = self.type_aliases.get(name) {
+        if let Some(alias) = self.defs.type_aliases.get(name) {
             if !alias.is_distinct {
                 if let TypeExpr::Named { name: base, .. } = self.resolve_base_type(&alias.base) {
                     return ScalarKind::from_name(&base);
@@ -217,7 +217,7 @@ impl CheckerCtx {
     }
 
     pub(super) fn declare_query_vars(&self, q: &mut SmtQuery, smt_int_vars: &BTreeSet<String>) {
-        for (av, ename) in &self.cur_adt_vars {
+        for (av, ename) in &self.fn_state.cur_adt_vars {
             if av == "_" {
                 continue;
             }
@@ -225,19 +225,19 @@ impl CheckerCtx {
         }
         for v in smt_int_vars {
             if v == "_"
-                || self.cur_adt_vars.contains_key(v)
-                || self.cur_float_sorts.contains_key(v)
-                || self.cur_bool_vars.contains(v)
-                || self.cur_ghost_view_sorts.contains_key(v)
+                || self.fn_state.cur_adt_vars.contains_key(v)
+                || self.fn_state.cur_float_sorts.contains_key(v)
+                || self.fn_state.cur_bool_vars.contains(v)
+                || self.fn_state.cur_ghost_view_sorts.contains_key(v)
             {
                 continue;
             }
             q.declare_int(v.clone());
-            if self.cur_uint64_vars.contains(v) {
+            if self.fn_state.cur_uint64_vars.contains(v) {
                 q.mark_uint64_var(v.clone());
             }
         }
-        for (fv, &sort) in &self.cur_float_sorts {
+        for (fv, &sort) in &self.fn_state.cur_float_sorts {
             if fv == "_" {
                 continue;
             }
@@ -247,13 +247,13 @@ impl CheckerCtx {
                 _ => q.declare_real(fv.clone()),
             }
         }
-        for bv in &self.cur_bool_vars {
+        for bv in &self.fn_state.cur_bool_vars {
             if bv == "_" {
                 continue;
             }
             q.declare_bool(bv.clone());
         }
-        for (gv, &sort) in &self.cur_ghost_view_sorts {
+        for (gv, &sort) in &self.fn_state.cur_ghost_view_sorts {
             if gv == "_" {
                 continue;
             }
@@ -307,8 +307,8 @@ impl CheckerCtx {
         active_mutate: &Option<String>,
         saw_return: &mut bool,
     ) {
-        let prev = self.in_wrapping;
-        self.in_wrapping = true;
+        let prev = self.fn_state.in_wrapping;
+        self.fn_state.in_wrapping = true;
         let mut w_vars = var_types.clone();
         let mut w_mut = mutable_vars.clone();
         let mut m = active_mutate.clone();
@@ -323,12 +323,12 @@ impl CheckerCtx {
             &mut m,
             saw_return,
         );
-        self.in_wrapping = prev;
+        self.fn_state.in_wrapping = prev;
     }
 
     #[inline(never)]
     pub(super) fn wrap_smt_rhs(&self, rhs: &Expr, span: Span) -> Expr {
-        if self.in_wrapping {
+        if self.fn_state.in_wrapping {
             Expr {
                 kind: ExprKind::Wrapping(Block {
                     stmts: Vec::new(),
@@ -346,7 +346,7 @@ impl CheckerCtx {
     #[inline(never)]
     pub(super) fn check_bitfield_raw_arity(&mut self, args: &[CallArg], span: Span) {
         if !args.is_empty() {
-            self.diagnostics.push(Diagnostic {
+            self.acc.diagnostics.push(Diagnostic {
                 code: "E0202".into(),
                 message: "bitfield `.raw()` expects 0 arguments".into(),
                 span,
@@ -390,7 +390,7 @@ impl CheckerCtx {
         collect_expr_float_refs(expr, &mut needed);
         let mut bounds = BTreeMap::new();
         for name in needed {
-            let Some(&sort) = self.cur_float_sorts.get(&name) else {
+            let Some(&sort) = self.fn_state.cur_float_sorts.get(&name) else {
                 continue;
             };
             let Some((lo, hi)) = env.floats.get(&name).copied() else {
@@ -461,7 +461,7 @@ impl CheckerCtx {
                     && self.expr_smt_encodable(eb)
             }
             ExprKind::RecordLit { name, fields, .. } => {
-                self.bitfields.contains_key(name)
+                self.defs.bitfields.contains_key(name)
                     && fields.iter().all(|(_, e)| self.expr_smt_encodable(e))
             }
             ExprKind::Call { callee, args } => {
@@ -471,7 +471,7 @@ impl CheckerCtx {
                     }
                     if field == "from_raw"
                         && args.len() == 1
-                        && matches!(&target.kind, ExprKind::Ident(tn) if self.bitfields.contains_key(tn))
+                        && matches!(&target.kind, ExprKind::Ident(tn) if self.defs.bitfields.contains_key(tn))
                         && self.expr_smt_encodable(&args[0].value)
                     {
                         return true;
@@ -551,7 +551,7 @@ impl CheckerCtx {
                 }
                 if let ExprKind::Field { target, field } = &callee.kind {
                     if let ExprKind::Ident(ename) = &target.kind {
-                        if self.adt_registry.lookup_qualified(ename, field).is_some()
+                        if self.smt.adt_registry.lookup_qualified(ename, field).is_some()
                             && args.iter().all(|a| self.expr_smt_encodable(&a.value))
                         {
                             return true;
@@ -599,9 +599,9 @@ impl CheckerCtx {
                 {
                     return true;
                 }
-                (self.smt_pure_fns.contains_key(fname)
-                    || self.smt_pure_overloads.contains_key(fname)
-                    || self.adt_registry.lookup_variant(fname).is_some())
+                (self.smt.smt_pure_fns.contains_key(fname)
+                    || self.smt.smt_pure_overloads.contains_key(fname)
+                    || self.smt.adt_registry.lookup_variant(fname).is_some())
                     && args.iter().all(|a| self.expr_smt_encodable(&a.value))
             }
             _ => false,
@@ -639,7 +639,7 @@ impl CheckerCtx {
     }
 
     pub(super) fn is_in_same_rec_cycle(&self, callee: &FnDecl) -> bool {
-        if self.cur_fn_span == Some(callee.span) {
+        if self.fn_state.cur_fn_span == Some(callee.span) {
             return true;
         }
         // An impl method sharing a bare name with a free wrapper function (e.g. `GradTensor.relu`
@@ -647,12 +647,12 @@ impl CheckerCtx {
         if callee.params.first().is_some_and(|p| p.name == "self") {
             return false;
         }
-        let Some(caller) = self.cur_fn_name.as_deref() else {
+        let Some(caller) = self.fn_state.cur_fn_name.as_deref() else {
             return false;
         };
         match (
-            self.recursive_sccs.get(caller),
-            self.recursive_sccs.get(&callee.name),
+            self.defs.recursive_sccs.get(caller),
+            self.defs.recursive_sccs.get(&callee.name),
         ) {
             (Some(a), Some(b)) => a == b,
             _ => false,
@@ -662,7 +662,7 @@ impl CheckerCtx {
     pub(super) fn is_strict_adt_subterm(&self, candidate: &str, ancestor: &str) -> bool {
         let mut cur = candidate;
         for _ in 0..32 {
-            let Some(parent) = self.cur_adt_subterms.get(cur) else {
+            let Some(parent) = self.fn_state.cur_adt_subterms.get(cur) else {
                 return false;
             };
             if parent == ancestor {
@@ -924,7 +924,7 @@ pub(super) fn compute_non_total_fns(
         }
         if recursive_sccs.contains_key(name)
             && f.decreases.is_empty()
-            && !fn_check_loops::is_well_founded_nat_rec_fn(f)
+            && !fn_check_pure_summary::is_well_founded_nat_rec_fn(f)
             && !fn_has_structural_adt_match(f)
             && !f.is_ghost
         {

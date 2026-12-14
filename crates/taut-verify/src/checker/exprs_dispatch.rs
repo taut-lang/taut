@@ -4,7 +4,7 @@ impl CheckerCtx {
     #[inline(never)]
     pub(super) fn check_reveal_call(&mut self, args: &[CallArg], env: &mut L0Env, span: Span) {
         if args.len() != 1 {
-            self.diagnostics.push(Diagnostic {
+            self.acc.diagnostics.push(Diagnostic {
                 code: "E0202".into(),
                 message: format!("`reveal` expects 1 function identifier, found {}", args.len()),
                 span,
@@ -15,16 +15,16 @@ impl CheckerCtx {
         }
         match &args[0].value.kind {
             ExprKind::Ident(target_fn) => {
-                if self.all_fns.contains_key(target_fn) || self.pure_fns.contains_key(target_fn) {
-                    self.cur_revealed_fns.insert(target_fn.clone());
+                if self.defs.all_fns.contains_key(target_fn) || self.defs.pure_fns.contains_key(target_fn) {
+                    self.fn_state.cur_revealed_fns.insert(target_fn.clone());
                     env.revealed_fns.insert(target_fn.clone());
-                    self.proofs.push(ProofRecord {
+                    self.acc.proofs.push(ProofRecord {
                         obligation: format!("reveal `{}` definition in proof scope", target_fn),
                         tier: ProofTier::L0Fast,
                         span,
                     });
                 } else {
-                    self.diagnostics.push(Diagnostic {
+                    self.acc.diagnostics.push(Diagnostic {
                         code: "E0201".into(),
                         message: format!("`reveal` target `{}` is not a known function", target_fn),
                         span: args[0].value.span,
@@ -34,7 +34,7 @@ impl CheckerCtx {
                 }
             }
             _ => {
-                self.diagnostics.push(Diagnostic {
+                self.acc.diagnostics.push(Diagnostic {
                     code: "E0205".into(),
                     message: "`reveal` expects a function identifier (e.g. `reveal(fee)`)".into(),
                     span: args[0].value.span,
@@ -73,7 +73,7 @@ impl CheckerCtx {
             saw_return,
         );
         let pre_prem_len = smt_premises.len();
-        let pre_call_rets: BTreeSet<String> = self.cur_call_ret_syms.values().cloned().collect();
+        let pre_call_rets: BTreeSet<String> = self.fn_state.cur_call_ret_syms.values().cloned().collect();
         let cond_anf = self.replace_call_ret_syms(cond);
         let pre_env = Box::new(env.clone());
         let mut then_env = Box::new(env.clone());
@@ -84,7 +84,7 @@ impl CheckerCtx {
         then_premises.push((cond_anf.clone(), BTreeMap::new()));
         let mut then_vars = var_types.clone();
         let mut then_mut = mutable_vars.clone();
-        let entry_unsealed = self.cur_unsealed_records.clone();
+        let entry_unsealed = self.fn_state.cur_unsealed_records.clone();
         let mut m = active_mutate.clone();
         self.check_block(
             then_block,
@@ -107,15 +107,15 @@ impl CheckerCtx {
                 then_block.span,
             );
         }
-        let then_unsealed = std::mem::replace(&mut self.cur_unsealed_records, entry_unsealed.clone());
+        let then_unsealed = std::mem::replace(&mut self.fn_state.cur_unsealed_records, entry_unsealed.clone());
         let then_new_call_rets: BTreeSet<String> = self
-            .cur_call_ret_syms
+            .fn_state.cur_call_ret_syms
             .values()
             .filter(|v| !pre_call_rets.contains(*v))
             .cloned()
             .collect();
         let pre_else_call_rets: BTreeSet<String> =
-            self.cur_call_ret_syms.values().cloned().collect();
+            self.fn_state.cur_call_ret_syms.values().cloned().collect();
         let mut else_state: Option<(
             Box<L0Env>,
             BTreeSet<String>,
@@ -159,16 +159,16 @@ impl CheckerCtx {
                     eb.span,
                 );
             }
-            else_unsealed = std::mem::take(&mut self.cur_unsealed_records);
+            else_unsealed = std::mem::take(&mut self.fn_state.cur_unsealed_records);
             let else_new_call_rets: BTreeSet<String> = self
-                .cur_call_ret_syms
+                .fn_state.cur_call_ret_syms
                 .values()
                 .filter(|v| !pre_else_call_rets.contains(*v))
                 .cloned()
                 .collect();
             else_state = Some((else_env, else_smt_vars, else_premises, else_new_call_rets));
         }
-        self.cur_unsealed_records = match (then_diverges, else_diverges) {
+        self.fn_state.cur_unsealed_records = match (then_diverges, else_diverges) {
             (false, true) => then_unsealed,
             (true, false) => else_unsealed,
             (true, true) => BTreeMap::new(),
@@ -342,10 +342,10 @@ impl CheckerCtx {
             .iter()
             .filter(|v| {
                 !outer_smt_vars.contains(*v)
-                    && !self.cur_bool_vars.contains(*v)
-                    && !self.cur_float_sorts.contains_key(*v)
-                    && !self.cur_adt_vars.contains_key(*v)
-                    && !self.cur_ghost_view_sorts.contains_key(*v)
+                    && !self.fn_state.cur_bool_vars.contains(*v)
+                    && !self.fn_state.cur_float_sorts.contains_key(*v)
+                    && !self.fn_state.cur_adt_vars.contains_key(*v)
+                    && !self.fn_state.cur_ghost_view_sorts.contains_key(*v)
             })
             .cloned()
             .collect();
@@ -574,8 +574,8 @@ impl CheckerCtx {
                     );
                 }
             }
-            let prev_adt_vars = self.cur_adt_vars.clone();
-            let prev_adt_subterms = self.cur_adt_subterms.clone();
+            let prev_adt_vars = self.fn_state.cur_adt_vars.clone();
+            let prev_adt_subterms = self.fn_state.cur_adt_subterms.clone();
             self.assume_adt_match_arm_facts(
                 scrutinee,
                 &st,
@@ -634,7 +634,7 @@ impl CheckerCtx {
             } else {
                 None
             };
-            let entry_arm_unsealed = self.cur_unsealed_records.clone();
+            let entry_arm_unsealed = self.fn_state.cur_unsealed_records.clone();
             self.check_expr(
                 &arm.body,
                 cur_fn,
@@ -655,14 +655,14 @@ impl CheckerCtx {
                     arm.body.span,
                 );
             }
-            let arm_unsealed = std::mem::replace(&mut self.cur_unsealed_records, entry_arm_unsealed);
+            let arm_unsealed = std::mem::replace(&mut self.fn_state.cur_unsealed_records, entry_arm_unsealed);
             if !arm_diverges {
                 for (k, v) in arm_unsealed {
-                    self.cur_unsealed_records.entry(k).or_insert(v);
+                    self.fn_state.cur_unsealed_records.entry(k).or_insert(v);
                 }
             }
-            self.cur_adt_vars = prev_adt_vars;
-            self.cur_adt_subterms = prev_adt_subterms;
+            self.fn_state.cur_adt_vars = prev_adt_vars;
+            self.fn_state.cur_adt_subterms = prev_adt_subterms;
             if !arm_diverges {
                 if let Some((pre_env, pre_vars, pre_prems)) = pre_body_snap {
                     surviving_outer_states.push((pre_env, pre_vars, pre_prems, bound_names));
@@ -809,7 +809,7 @@ impl CheckerCtx {
                 }
                 Pattern::Bool(b, sp) => {
                     arm_env.bools.insert(fk.clone(), *b);
-                    self.cur_bool_vars.insert(fk.clone());
+                    self.fn_state.cur_bool_vars.insert(fk.clone());
                     arm_premises.push((
                         Self::make_bind_eq(
                             fk,
@@ -834,8 +834,8 @@ impl CheckerCtx {
                             BTreeMap::new(),
                         ));
                     } else if arm_vars.get(bname).is_some_and(|t| self.is_bool_ty(t)) {
-                        self.cur_bool_vars.insert(bname.clone());
-                        self.cur_bool_vars.insert(fk.clone());
+                        self.fn_state.cur_bool_vars.insert(bname.clone());
+                        self.fn_state.cur_bool_vars.insert(fk.clone());
                         arm_premises.push((
                             Self::make_bind_eq(bname.clone(), fk_expr, *sp),
                             BTreeMap::new(),

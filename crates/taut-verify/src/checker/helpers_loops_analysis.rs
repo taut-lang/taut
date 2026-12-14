@@ -111,7 +111,7 @@ impl CheckerCtx {
                         for (arg_idx, a) in args.iter().enumerate() {
                             if matches!(&a.value.kind, ExprKind::Ident(v) if v == xs) {
                                 if !known_safe_builtin {
-                                    let may_be_inout = match this.fn_overloads.get(fname) {
+                                    let may_be_inout = match this.defs.fn_overloads.get(fname) {
                                         Some(ov) => ov.iter().any(|f| {
                                             f.params.get(arg_idx).is_some_and(|p| p.is_inout)
                                         }),
@@ -754,7 +754,7 @@ impl CheckerCtx {
         match &expr.kind {
             ExprKind::Call { callee, args } => {
                 if let ExprKind::Ident(fnm) = &callee.kind {
-                    if let Some(fd) = self.all_fns.get(fnm) {
+                    if let Some(fd) = self.defs.all_fns.get(fnm) {
                         for (i, a) in args.iter().enumerate() {
                             if fd.params.get(i).is_some_and(|p| p.is_inout)
                                 && matches!(&a.value.kind, ExprKind::Ident(v) if v == iv)

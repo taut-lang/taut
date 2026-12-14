@@ -2,8 +2,8 @@ use super::*;
 
 impl CheckerCtx {
     pub(super) fn check_fn(&mut self, f: &FnDecl) {
-        let diag_start = self.diagnostics.len();
-        let named = graph_calls::named_graph_calls(f, |op| self.all_fns.get(op)
+        let diag_start = self.acc.diagnostics.len();
+        let named = graph_calls::named_graph_calls(f, |op| self.defs.all_fns.get(op)
             .is_some_and(|d|d.is_pure && d.params.iter().all(|p|!p.is_inout)));
         if f.is_evolution_lens_fn() {
             return;
@@ -19,41 +19,41 @@ impl CheckerCtx {
             return;
         }
         let f = named.as_ref().unwrap_or(f);
-        let prev_tp = self.cur_type_params.clone();
-        let prev_bounds = self.cur_type_param_bounds.clone();
-        let prev_unsafe = self.in_unsafe;
-        let prev_ghost = self.in_ghost;
-        let prev_wrapping = self.in_wrapping;
-        let prev_revealed = std::mem::take(&mut self.cur_revealed_fns);
-        let prev_gv_sorts = std::mem::take(&mut self.cur_ghost_view_sorts);
-        let prev_floats = std::mem::take(&mut self.cur_float_sorts);
-        let prev_bools = std::mem::take(&mut self.cur_bool_vars);
-        let prev_uint64s = std::mem::take(&mut self.cur_uint64_vars);
-        let prev_shadowed_consts = std::mem::take(&mut self.cur_shadowed_consts);
-        let prev_used_idents = std::mem::take(&mut self.cur_used_idents);
-        let prev_call_ret_syms = std::mem::take(&mut self.cur_call_ret_syms);
-        let prev_resolved_calls = std::mem::take(&mut self.cur_resolved_calls);
-        let prev_outer_mutable_vars = std::mem::take(&mut self.cur_outer_mutable_vars);
-        let prev_closure_mutated_vars = std::mem::take(&mut self.cur_closure_mutated_vars);
-        let prev_file_id = self.cur_file_id;
-        let prev_ssa_counter = self.ssa_counter;
-        let prev_fn_name = self.cur_fn_name.replace(f.name.clone());
-        let prev_fn_span = self.cur_fn_span.replace(f.span);
-        let prev_adt_vars = std::mem::take(&mut self.cur_adt_vars);
-        let prev_adt_subterms = std::mem::take(&mut self.cur_adt_subterms);
-        let prev_fn_decreases = std::mem::take(&mut self.cur_fn_decreases);
-        self.ssa_counter = 0;
-        self.in_unsafe = f.is_unsafe;
-        self.in_ghost = f.is_ghost;
-        self.in_wrapping = false;
+        let prev_tp = self.fn_state.cur_type_params.clone();
+        let prev_bounds = self.fn_state.cur_type_param_bounds.clone();
+        let prev_unsafe = self.fn_state.in_unsafe;
+        let prev_ghost = self.fn_state.in_ghost;
+        let prev_wrapping = self.fn_state.in_wrapping;
+        let prev_revealed = std::mem::take(&mut self.fn_state.cur_revealed_fns);
+        let prev_gv_sorts = std::mem::take(&mut self.fn_state.cur_ghost_view_sorts);
+        let prev_floats = std::mem::take(&mut self.fn_state.cur_float_sorts);
+        let prev_bools = std::mem::take(&mut self.fn_state.cur_bool_vars);
+        let prev_uint64s = std::mem::take(&mut self.fn_state.cur_uint64_vars);
+        let prev_shadowed_consts = std::mem::take(&mut self.fn_state.cur_shadowed_consts);
+        let prev_used_idents = std::mem::take(&mut self.fn_state.cur_used_idents);
+        let prev_call_ret_syms = std::mem::take(&mut self.fn_state.cur_call_ret_syms);
+        let prev_resolved_calls = std::mem::take(&mut self.fn_state.cur_resolved_calls);
+        let prev_outer_mutable_vars = std::mem::take(&mut self.fn_state.cur_outer_mutable_vars);
+        let prev_closure_mutated_vars = std::mem::take(&mut self.fn_state.cur_closure_mutated_vars);
+        let prev_file_id = self.fn_state.cur_file_id;
+        let prev_ssa_counter = self.fn_state.ssa_counter;
+        let prev_fn_name = self.fn_state.cur_fn_name.replace(f.name.clone());
+        let prev_fn_span = self.fn_state.cur_fn_span.replace(f.span);
+        let prev_adt_vars = std::mem::take(&mut self.fn_state.cur_adt_vars);
+        let prev_adt_subterms = std::mem::take(&mut self.fn_state.cur_adt_subterms);
+        let prev_fn_decreases = std::mem::take(&mut self.fn_state.cur_fn_decreases);
+        self.fn_state.ssa_counter = 0;
+        self.fn_state.in_unsafe = f.is_unsafe;
+        self.fn_state.in_ghost = f.is_ghost;
+        self.fn_state.in_wrapping = false;
         if f.span.file_id != 0 {
-            self.cur_file_id = f.span.file_id;
+            self.fn_state.cur_file_id = f.span.file_id;
         }
         for tp in &f.type_params {
-            self.cur_type_params.insert(tp.clone());
+            self.fn_state.cur_type_params.insert(tp.clone());
         }
         for (k, v) in &f.type_param_bounds {
-            self.cur_type_param_bounds.insert(k.clone(), v.clone());
+            self.fn_state.cur_type_param_bounds.insert(k.clone(), v.clone());
         }
         for p in &f.params {
             self.check_type_bounds(&p.ty, p.span);
@@ -63,7 +63,7 @@ impl CheckerCtx {
         }
         for pin_attr in f.attrs.iter().filter(|a| a.name == "verify.pin") {
             if let Err(msg) = crate::pins::parse_verify_pin_attr(pin_attr) {
-                self.diagnostics.push(Diagnostic {
+                self.acc.diagnostics.push(Diagnostic {
                     code: "E0806".into(),
                     message: msg,
                     span: pin_attr.span,
@@ -106,7 +106,7 @@ impl CheckerCtx {
                 }
             }
             if f.is_async {
-                self.diagnostics.push(Diagnostic {
+                self.acc.diagnostics.push(Diagnostic {
                     code: "E0218".into(),
                     message: format!(
                         "`@codegen.musttail` cannot be applied to `async fn {}`",
@@ -118,7 +118,7 @@ impl CheckerCtx {
                 });
             }
             if block_contains_defer(&f.body) {
-                self.diagnostics.push(Diagnostic {
+                self.acc.diagnostics.push(Diagnostic {
                     code: "E0218".into(),
                     message: format!(
                         "`@codegen.musttail` cannot be applied to `{}` because its body contains `defer`",
@@ -134,41 +134,41 @@ impl CheckerCtx {
         // Pre-populate `cur_used_idents` BEFORE creating ANY verifier-synthesized symbols
         // (`old__*`, `__len__*`, `__arr__*`, `__up_*`, `__uc_*`, `__sh_*`, `__ssa_*`, `__call_ret_*`)!
         for p in &f.params {
-            self.cur_used_idents.insert(p.name.clone());
+            self.fn_state.cur_used_idents.insert(p.name.clone());
             if let Some(pred) = &p.predicate {
-                collect_all_idents_expr(pred, &mut self.cur_used_idents);
+                collect_all_idents_expr(pred, &mut self.fn_state.cur_used_idents);
             }
         }
-        for cname in self.consts.keys() {
-            self.cur_used_idents.insert(cname.clone());
+        for cname in self.defs.consts.keys() {
+            self.fn_state.cur_used_idents.insert(cname.clone());
         }
         for (tp, pred) in &f.type_param_where {
-            self.cur_used_idents.insert(tp.clone());
-            collect_all_idents_expr(pred, &mut self.cur_used_idents);
+            self.fn_state.cur_used_idents.insert(tp.clone());
+            collect_all_idents_expr(pred, &mut self.fn_state.cur_used_idents);
         }
         for req in &f.requires {
-            collect_all_idents_expr(req, &mut self.cur_used_idents);
+            collect_all_idents_expr(req, &mut self.fn_state.cur_used_idents);
         }
         for ens in &f.ensures {
-            collect_all_idents_expr(ens, &mut self.cur_used_idents);
+            collect_all_idents_expr(ens, &mut self.fn_state.cur_used_idents);
         }
         for dec in &f.decreases {
-            collect_all_idents_expr(dec, &mut self.cur_used_idents);
+            collect_all_idents_expr(dec, &mut self.fn_state.cur_used_idents);
         }
-        collect_all_idents_block(&f.body, &mut self.cur_used_idents);
+        collect_all_idents_block(&f.body, &mut self.fn_state.cur_used_idents);
 
         let mut rec_cycle_fns: BTreeSet<String> = BTreeSet::new();
-        if let Some(&cid) = self.recursive_sccs.get(&f.name) {
-            for (fnm, &c) in self.recursive_sccs.iter() {
+        if let Some(&cid) = self.defs.recursive_sccs.get(&f.name) {
+            for (fnm, &c) in self.defs.recursive_sccs.iter() {
                 if c == cid {
                     rec_cycle_fns.insert(fnm.clone());
                 }
             }
         }
         let mut env = L0Env {
-            pure_fns: self.pure_fns.clone(),
-            pure_fn_overloads: self.pure_fn_overloads.clone(),
-            type_aliases: self.type_aliases.clone(),
+            pure_fns: self.defs.pure_fns.clone(),
+            pure_fn_overloads: self.defs.pure_fn_overloads.clone(),
+            type_aliases: self.defs.type_aliases.clone(),
             rec_cycle_fns,
             ..Default::default()
         };
@@ -189,30 +189,30 @@ impl CheckerCtx {
             }
         }
         let const_entries: Vec<(String, ConstDecl, Option<i64>, Option<f64>)> = self
-            .consts
+            .defs.consts
             .iter()
             .map(|(k, (c, iv, fv))| (k.clone(), c.clone(), *iv, *fv))
             .collect();
         for (cname, cdecl, iv, fv) in const_entries {
             let def_pkg = self
-                .file_packages
+                .defs.file_packages
                 .get(cdecl.span.file_id as usize)
                 .copied()
                 .unwrap_or(0);
             let reachable = self.is_symbol_visible_quiet(&cname, cdecl.span.file_id, Span::default())
                 || self
-                    .file_visibility
-                    .get(self.cur_file_id as usize)
+                    .defs.file_visibility
+                    .get(self.fn_state.cur_file_id as usize)
                     .is_some_and(|vis| vis.qualified_spans.values().any(|pkgs| pkgs.contains(&def_pkg)));
             if !reachable {
                 continue;
             }
             if raw_param_names.contains(&cname) {
-                self.cur_shadowed_consts.insert(cname);
+                self.fn_state.cur_shadowed_consts.insert(cname);
                 continue;
             }
             let eff_cname = if cname == "result" || cname.contains("__") {
-                self.cur_shadowed_consts.insert(cname.clone());
+                self.fn_state.cur_shadowed_consts.insert(cname.clone());
                 let fresh = self.fresh_internal_name("__uc");
                 canon_map.insert(cname, fresh.clone());
                 fresh
@@ -228,9 +228,9 @@ impl CheckerCtx {
                     let fsort = self
                         .float_sort_of_ty(&cdecl.ty)
                         .unwrap_or(crate::smt::SmtSort::Float64);
-                    self.cur_float_sorts.insert(eff_cname.clone(), fsort);
+                    self.fn_state.cur_float_sorts.insert(eff_cname.clone(), fsort);
                 } else if self.is_bool_ty(&cdecl.ty) {
-                    self.cur_bool_vars.insert(eff_cname.clone());
+                    self.fn_state.cur_bool_vars.insert(eff_cname.clone());
                 }
                 continue;
             }
@@ -254,7 +254,7 @@ impl CheckerCtx {
                 let fsort = self
                     .float_sort_of_ty(&cdecl.ty)
                     .unwrap_or(crate::smt::SmtSort::Float64);
-                self.cur_float_sorts.insert(eff_cname.clone(), fsort);
+                self.fn_state.cur_float_sorts.insert(eff_cname.clone(), fsort);
                 if was_canonicalized {
                     smt_premises.push((
                         Self::make_bind_eq(
@@ -267,7 +267,7 @@ impl CheckerCtx {
                 }
             }
             if self.is_bool_ty(&cdecl.ty) {
-                self.cur_bool_vars.insert(eff_cname.clone());
+                self.fn_state.cur_bool_vars.insert(eff_cname.clone());
                 if was_canonicalized {
                     if let ExprKind::Bool(b) = cdecl.value.kind {
                         env.bools.insert(eff_cname.clone(), b);
@@ -343,7 +343,7 @@ impl CheckerCtx {
             }
         }
         let param_names: BTreeSet<String> = f_canon.params.iter().map(|p| p.name.clone()).collect();
-        collect_lambda_mutated_vars_block(&f_canon.body, &mut self.cur_closure_mutated_vars);
+        collect_lambda_mutated_vars_block(&f_canon.body, &mut self.fn_state.cur_closure_mutated_vars);
 
         // 0b. Validate parameter default expressions in isolated const-only scope (no param/local capture)
         for (tp, pred) in &f.type_param_where {
@@ -357,7 +357,7 @@ impl CheckerCtx {
         for p in &f_canon.params {
             if let Some(def) = &p.default {
                 if p.is_inout {
-                    self.diagnostics.push(Diagnostic {
+                    self.acc.diagnostics.push(Diagnostic {
                         code: "E0202".into(),
                         message: format!(
                             "`inout` parameter `{}` of `{}` cannot have a default value",
@@ -387,7 +387,7 @@ impl CheckerCtx {
                     );
                     let def_ty = self.infer_expr_type_expected(def, Some(&p.ty), &def_var_types);
                     if !self.types_compatible(&p.ty, &def_ty) {
-                        self.diagnostics.push(Diagnostic {
+                        self.acc.diagnostics.push(Diagnostic {
                             code: "E0205".into(),
                             message: format!(
                                 "default value for parameter `{}` of `{}`: expected `{}`, found `{}`",
@@ -460,7 +460,7 @@ impl CheckerCtx {
             // Snapshot entry state `old__p` (and `old__p__field`) for `inout` parameters so `ensures` can prove `old(...)`!
             if p.is_inout {
                 let old_k = format!("old__{}", p.name);
-                self.cur_used_idents.insert(old_k.clone());
+                self.fn_state.cur_used_idents.insert(old_k.clone());
                 if self.is_repr_int_ty(&p.ty) {
                     let cur_abs = env.get_int(&p.name);
                     env.set_int(old_k.clone(), cur_abs);
@@ -483,7 +483,7 @@ impl CheckerCtx {
                     if let Some((lo, hi)) = env.floats.get(&p.name).copied() {
                         env.set_float(old_k.clone(), lo, hi);
                     }
-                    self.cur_float_sorts.insert(old_k.clone(), fsort);
+                    self.fn_state.cur_float_sorts.insert(old_k.clone(), fsort);
                     smt_premises.push((
                         Self::make_bind_eq(
                             old_k,
@@ -493,7 +493,7 @@ impl CheckerCtx {
                         BTreeMap::new(),
                     ));
                 } else if self.is_bool_ty(&p.ty) {
-                    self.cur_bool_vars.insert(old_k.clone());
+                    self.fn_state.cur_bool_vars.insert(old_k.clone());
                     smt_premises.push((
                         Self::make_bind_eq(
                             old_k,
@@ -503,8 +503,8 @@ impl CheckerCtx {
                         BTreeMap::new(),
                     ));
                 } else if let Some(gvs) = self.ghost_view_sort_of_ty(&p.ty) {
-                    self.cur_ghost_view_sorts.insert(old_k.clone(), gvs);
-                    self.cur_ghost_view_sorts.insert(p.name.clone(), gvs);
+                    self.fn_state.cur_ghost_view_sorts.insert(old_k.clone(), gvs);
+                    self.fn_state.cur_ghost_view_sorts.insert(p.name.clone(), gvs);
                     smt_premises.push((
                         Self::make_bind_eq(
                             old_k,
@@ -514,11 +514,11 @@ impl CheckerCtx {
                         BTreeMap::new(),
                     ));
                 } else if let TypeExpr::Named { name: rname, .. } = self.resolve_base_type(&p.ty) {
-                    if let Some(rec) = self.records.get(&rname).cloned() {
+                    if let Some(rec) = self.defs.records.get(&rname).cloned() {
                         for fld in &rec.fields {
                             let fk = format!("{}.{}", p.name, fld.name);
                             let ok = format!("old__{}__{}", p.name, fld.name);
-                            self.cur_used_idents.insert(ok.clone());
+                            self.fn_state.cur_used_idents.insert(ok.clone());
                             if self.is_int_type_name(&fld.ty.display_name()) {
                                 let cur_abs = env.get_int(&fk);
                                 env.set_int(ok.clone(), cur_abs);
@@ -538,8 +538,8 @@ impl CheckerCtx {
                                     BTreeMap::new(),
                                 ));
                             } else if let Some(gvs) = self.ghost_view_sort_of_ty(&fld.ty) {
-                                self.cur_ghost_view_sorts.insert(ok.clone(), gvs);
-                                self.cur_ghost_view_sorts.insert(fk.clone(), gvs);
+                                self.fn_state.cur_ghost_view_sorts.insert(ok.clone(), gvs);
+                                self.fn_state.cur_ghost_view_sorts.insert(fk.clone(), gvs);
                                 smt_premises.push((
                                     Self::make_bind_eq(
                                         ok,
@@ -599,7 +599,7 @@ impl CheckerCtx {
             let eq = Self::make_bind_eq(snap.clone(), canon_d.clone(), canon_d.span);
             env.assume_expr(&eq, None);
             smt_premises.push((eq, BTreeMap::new()));
-            self.cur_fn_decreases.push((orig_d, snap));
+            self.fn_state.cur_fn_decreases.push((orig_d, snap));
         }
 
         // 3. Static Effect, Purity & Memory Contract Checks (`async`, `pure`, `@mem.no_heap`, `@mem.fip`, `@mem.arena`, `@mem.no_cow`, Tier-2 Escape & Stack Promotion)
@@ -613,10 +613,10 @@ impl CheckerCtx {
             analyze_function_escapes(f)
         };
         if !non_esc.is_empty() {
-            self.non_escaping_vars.insert(f.name.clone(), non_esc.clone());
+            self.acc.non_escaping_vars.insert(f.name.clone(), non_esc.clone());
         }
         let scalar_only_records: BTreeSet<String> = self
-            .records
+            .defs.records
             .iter()
             .filter(|(_, r)| {
                 !r.attrs.iter().any(|a| a.name == "ffi.repr" || a.name == "ffi.packed")
@@ -636,22 +636,22 @@ impl CheckerCtx {
             })
             .map(|(k, _)| k.clone())
             .collect();
-        let effective_ghost = f.is_ghost || self.inferred_ghost_fns.contains(&f.name);
+        let effective_ghost = f.is_ghost || self.defs.inferred_ghost_fns.contains(&f.name);
         let stack_promo = if effective_ghost {
             BTreeSet::new()
         } else {
             compute_stack_promotable_vars(f, &non_esc, &scalar_only_records)
         };
         if !stack_promo.is_empty() {
-            self.stack_promotable_vars
+            self.acc.stack_promotable_vars
                 .insert(f.name.clone(), stack_promo.clone());
         }
         let is_checkfree = f.attrs.iter().any(|a| a.name == "verify.checkfree");
-        self.fn_summaries.insert(
+        self.acc.fn_summaries.insert(
             f.name.clone(),
             MirFnSummary {
                 name: f.name.clone(),
-                is_pure: f.is_pure || self.inferred_pure_fns.contains(&f.name),
+                is_pure: f.is_pure || self.defs.inferred_pure_fns.contains(&f.name),
                 is_ghost: effective_ghost,
                 is_fip,
                 is_arena,
@@ -665,26 +665,26 @@ impl CheckerCtx {
             },
         );
         if !effective_ghost {
-            let prev_io_caps = self.cur_io_caps.clone();
-            self.cur_io_caps = f.declared_io_caps();
+            let prev_io_caps = self.fn_state.cur_io_caps.clone();
+            self.fn_state.cur_io_caps = f.declared_io_caps();
             self.check_block_effects(&f.body, f.is_async, f.is_pure, no_heap, &f.name, false);
-            self.cur_io_caps = prev_io_caps;
+            self.fn_state.cur_io_caps = prev_io_caps;
             if is_fip {
                 let non_alloc_builtins: BTreeSet<&str> = BUILTIN_SIGS
                     .iter()
                     .filter(|b| !b.allocates)
                     .map(|b| b.name)
                     .collect();
-                let fip_diags = verify_fip_function(f, &self.fip_fns, &self.no_heap_fns, &non_alloc_builtins);
+                let fip_diags = verify_fip_function(f, &self.defs.fip_fns, &self.defs.no_heap_fns, &non_alloc_builtins);
                 if fip_diags.is_empty() {
-                    self.fip_verified_fns.insert(f.name.clone());
-                    self.proofs.push(ProofRecord {
+                    self.acc.fip_verified_fns.insert(f.name.clone());
+                    self.acc.proofs.push(ProofRecord {
                         obligation: format!("@mem.fip zero-net-alloc proof for `{}`", f.name),
                         tier: ProofTier::L0Fast,
                         span: f.span,
                     });
                 } else {
-                    self.diagnostics.extend(fip_diags);
+                    self.acc.diagnostics.extend(fip_diags);
                 }
             }
             if is_arena {
@@ -703,14 +703,14 @@ impl CheckerCtx {
                 };
                 let arena_diags = verify_arena_function(f, &is_rc_ty);
                 if arena_diags.is_empty() {
-                    self.arena_verified_fns.insert(f.name.clone());
-                    self.proofs.push(ProofRecord {
+                    self.acc.arena_verified_fns.insert(f.name.clone());
+                    self.acc.proofs.push(ProofRecord {
                         obligation: format!("@mem.arena Tier-2 slab scope safety proof for `{}`", f.name),
                         tier: ProofTier::L0Fast,
                         span: f.span,
                     });
                 } else {
-                    self.diagnostics.extend(arena_diags);
+                    self.acc.diagnostics.extend(arena_diags);
                 }
             }
         }
@@ -727,7 +727,7 @@ impl CheckerCtx {
         for k in raw_param_names {
             initial_scope.insert(k);
         }
-        for cname in self.consts.keys() {
+        for cname in self.defs.consts.keys() {
             initial_scope.insert(cname.clone());
         }
         for v in canon_map.values() {
@@ -741,18 +741,18 @@ impl CheckerCtx {
         let alpha_body =
             self.alpha_rename_body_with_init(&f.body, &initial_scope, &canon_map, &canon_map);
         let mut active_mutate: Option<String> = None;
-        let prev_unsealed = std::mem::take(&mut self.cur_unsealed_records);
-        let prev_in_ghost = self.in_ghost;
-        let prev_ghost_locals = self.cur_ghost_local_vars.clone();
+        let prev_unsealed = std::mem::take(&mut self.fn_state.cur_unsealed_records);
+        let prev_in_ghost = self.fn_state.in_ghost;
+        let prev_ghost_locals = self.fn_state.cur_ghost_local_vars.clone();
         if effective_ghost {
-            self.in_ghost = true;
+            self.fn_state.in_ghost = true;
         }
         let pre_body_env = env.clone();
         let pre_body_smt_vars = smt_int_vars.clone();
         let pre_body_premises = smt_premises.clone();
         let pre_body_var_types = var_types.clone();
         let pre_body_mut_vars = mutable_vars.clone();
-        let pre_body_adt_vars = self.cur_adt_vars.clone();
+        let pre_body_adt_vars = self.fn_state.cur_adt_vars.clone();
         let mut saw_return = false;
         let tail_expr = self.check_block(
             &alpha_body,
@@ -765,8 +765,8 @@ impl CheckerCtx {
             &mut active_mutate,
             &mut saw_return,
         );
-        self.in_ghost = prev_in_ghost;
-        self.cur_ghost_local_vars = prev_ghost_locals;
+        self.fn_state.in_ghost = prev_in_ghost;
+        self.fn_state.cur_ghost_local_vars = prev_ghost_locals;
         if !saw_return {
             self.seal_unsealed_records(
                 Some(&alpha_body),
@@ -778,7 +778,7 @@ impl CheckerCtx {
                 f.span,
             );
         }
-        self.cur_unsealed_records = prev_unsealed;
+        self.fn_state.cur_unsealed_records = prev_unsealed;
 
         // Verify `@mem.no_cow` AFTER Step 4 so `self.hir.method_calls` (keyed by `NodeId`)
         // carries exact resolved `(receiver_ty, method_name)` for every call in `f`'s body,
@@ -789,7 +789,7 @@ impl CheckerCtx {
             let is_mutating_method_call = |call_expr: &Expr, target: &Expr, field: &str| -> bool {
                 // 1. Authoritative HIR resolution keyed strictly by `NodeId`.
                 if call_expr.id.is_valid()
-                    && let Some(mc) = self.hir.method_calls.get(&call_expr.id)
+                    && let Some(mc) = self.acc.hir.method_calls.get(&call_expr.id)
                 {
                     if !mc.has_self {
                         return false;
@@ -860,7 +860,7 @@ impl CheckerCtx {
                 )
             };
             let mut fn_inout_params: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
-            for (fname, fds) in self.fn_overloads.iter() {
+            for (fname, fds) in self.defs.fn_overloads.iter() {
                 let mut idxs = BTreeSet::new();
                 for fd in fds {
                     for (pi, p) in fd.params.iter().enumerate() {
@@ -880,7 +880,7 @@ impl CheckerCtx {
                 &fn_inout_params,
             );
             if no_cow_diags.is_empty() {
-                self.no_cow_fns.insert(f.name.clone());
+                self.acc.no_cow_fns.insert(f.name.clone());
                 let ob = format!("@mem.no_cow zero-CoW uniqueness proof for `{}`", f.name);
                 let rule = taut_prove::proof_kernel::KernelRule::EqualSubst {
                     lhs: "cow_sites".into(),
@@ -891,13 +891,13 @@ impl CheckerCtx {
                 if taut_prove::proof_kernel::verify_kernel_rule(&rule, None).is_ok() {
                     self.record_farkas_audit(ob.clone(), rule);
                 }
-                self.proofs.push(ProofRecord {
+                self.acc.proofs.push(ProofRecord {
                     obligation: ob,
                     tier: ProofTier::L0Fast,
                     span: f.span,
                 });
             } else {
-                self.diagnostics.extend(no_cow_diags);
+                self.acc.diagnostics.extend(no_cow_diags);
             }
         }
 
@@ -918,7 +918,7 @@ impl CheckerCtx {
             } else if let Some(ret_ty) = &f_canon.ret_ty {
                 let actual_ty = self.infer_expr_type_expected(ret_expr, Some(ret_ty), &var_types);
                 if !self.types_compatible(ret_ty, &actual_ty) {
-                    self.diagnostics.push(Diagnostic {
+                    self.acc.diagnostics.push(Diagnostic {
                         code: "E0205".into(),
                         message: format!(
                             "return type mismatch in `{}`: expected `{}`, found `{}`",
@@ -970,7 +970,7 @@ impl CheckerCtx {
             // `[lo, hi]` intervals, exact affine equalities, branch-relational bounds (min/max/abs/clamp),
             // and List/Text length summaries for unannotated `pure fn`s so callers discharge
             // bounds, refinement, and overflow proofs with ZERO annotations!
-            if !saw_return && self.diagnostics.len() == diag_start && self.may_infer_pure_summary(f) {
+            if !saw_return && self.acc.diagnostics.len() == diag_start && self.may_infer_pure_summary(f) {
                 let mut inferred_ens = Vec::new();
                 let mut inferred_interval: Option<(i64, i64)> = None;
 
@@ -1040,14 +1040,14 @@ impl CheckerCtx {
                 inferred_ens.extend(rel_ens);
 
                 if !inferred_ens.is_empty() {
-                    self.cur_inferred_ensures.extend(inferred_ens.clone());
+                    self.fn_state.cur_inferred_ensures.extend(inferred_ens.clone());
                     // Drop `env` first so `Arc::strong_count == 1` and `Arc::make_mut` mutates in-place (zero clone!).
                     drop(env);
-                    if !self.is_worker {
+                    if !self.smt.is_worker {
                         self.apply_phase1_inferred_ensures(f, &inferred_ens);
                     }
                     if let Some((lo, hi)) = inferred_interval {
-                        if let Some(sum) = self.fn_summaries.get_mut(&f.name) {
+                        if let Some(sum) = self.acc.fn_summaries.get_mut(&f.name) {
                             sum.inferred_ret_interval = Some((lo, hi));
                         }
                     }
@@ -1090,14 +1090,14 @@ impl CheckerCtx {
                 };
                 let cf_diags = verify_checkfree_function(
                     f,
-                    &self.proved_safe_indices,
-                    &self.proved_no_overflow,
-                    &self.proved_nonzero_divs,
-                    &self.infallible_casts,
+                    &self.acc.proved_safe_indices,
+                    &self.acc.proved_no_overflow,
+                    &self.acc.proved_nonzero_divs,
+                    &self.acc.infallible_casts,
                     &is_flt_expr,
                 );
                 if cf_diags.is_empty() {
-                    self.checkfree_verified_fns.insert(f.name.clone());
+                    self.acc.checkfree_verified_fns.insert(f.name.clone());
                     let ob = format!("@verify.checkfree zero-runtime-checks proof for `{}`", f.name);
                     let rule = taut_prove::proof_kernel::KernelRule::EqualSubst {
                         lhs: "unproved_checks".into(),
@@ -1108,42 +1108,42 @@ impl CheckerCtx {
                     if taut_prove::proof_kernel::verify_kernel_rule(&rule, None).is_ok() {
                         self.record_farkas_audit(ob.clone(), rule);
                     }
-                    self.proofs.push(ProofRecord {
+                    self.acc.proofs.push(ProofRecord {
                         obligation: ob,
                         tier: ProofTier::L0Fast,
                         span: f.span,
                     });
                 } else {
-                    self.diagnostics.extend(cf_diags);
+                    self.acc.diagnostics.extend(cf_diags);
                 }
             }
         }
-        if !self.linear_records.is_empty() {
+        if !self.defs.linear_records.is_empty() {
                 let infer_linear_ty = |e: &Expr, lmap: &BTreeMap<String, String>| -> Option<String> {
                     match &e.kind {
                         ExprKind::RecordLit { name, .. } => Some(name.clone()),
                         ExprKind::Ident(v) => lmap.get(v).cloned().or_else(|| {
                             var_types
                                 .get(v)
-                                .and_then(|t| type_expr_to_linear_name(t, &self.linear_records))
+                                .and_then(|t| type_expr_to_linear_name(t, &self.defs.linear_records))
                         }),
                         ExprKind::Try(inner) => {
                             let base = match &inner.kind {
                                 ExprKind::Ident(v) => lmap.get(v).cloned(),
                                 _ => {
                                     let t = self.infer_expr_type(inner, &var_types);
-                                    type_expr_to_linear_name(&t, &self.linear_records)
+                                    type_expr_to_linear_name(&t, &self.defs.linear_records)
                                 }
                             }?;
-                            unwrap_try_linear_ty(&base, &self.linear_records)
+                            unwrap_try_linear_ty(&base, &self.defs.linear_records)
                         }
                         ExprKind::Tuple(elems) => {
                             let mut has_lin = false;
                             let mut slots = Vec::with_capacity(elems.len());
                             for el in elems {
                                 let t = self.infer_expr_type(el, &var_types);
-                                if let Some(ln) = type_expr_to_linear_name(&t, &self.linear_records)
-                                    .filter(|s| is_linear_ty_name(s, &self.linear_records))
+                                if let Some(ln) = type_expr_to_linear_name(&t, &self.defs.linear_records)
+                                    .filter(|s| is_linear_ty_name(s, &self.defs.linear_records))
                                 {
                                     has_lin = true;
                                     slots.push(ln);
@@ -1159,15 +1159,15 @@ impl CheckerCtx {
                         }
                         ExprKind::Match { .. } | ExprKind::If { .. } | ExprKind::Block(_) => {
                             let t = self.infer_expr_type(e, &var_types);
-                            type_expr_to_linear_name(&t, &self.linear_records)
+                            type_expr_to_linear_name(&t, &self.defs.linear_records)
                         }
                         ExprKind::Call { callee, args } => {
                             match &callee.kind {
                                 ExprKind::Ident(fnm) => {
                                     if (fnm == "Ok" || fnm == "Err" || fnm == "Some") && args.len() == 1 {
                                         let arg_t = self.infer_expr_type(&args[0].value, &var_types);
-                                        if let Some(an) = type_expr_to_linear_name(&arg_t, &self.linear_records) {
-                                            if is_linear_ty_name(&an, &self.linear_records) {
+                                        if let Some(an) = type_expr_to_linear_name(&arg_t, &self.defs.linear_records) {
+                                            if is_linear_ty_name(&an, &self.defs.linear_records) {
                                                 return Some(match fnm.as_str() {
                                                     "Ok" => format!("Result[{},_]", an),
                                                     "Err" => format!("Result[_,{}]", an),
@@ -1176,23 +1176,23 @@ impl CheckerCtx {
                                             }
                                         }
                                     }
-                                    if let Some(vinfo) = self.enum_variants.get(fnm) {
-                                        if self.linear_records.contains(&vinfo.enum_name) {
+                                    if let Some(vinfo) = self.defs.enum_variants.get(fnm) {
+                                        if self.defs.linear_records.contains(&vinfo.enum_name) {
                                             return Some(vinfo.enum_name.clone());
                                         }
                                     }
-                                    self.all_fns.get(fnm).and_then(|fd| {
+                                    self.defs.all_fns.get(fnm).and_then(|fd| {
                                         fd.ret_ty
                                             .as_ref()
-                                            .and_then(|rt| type_expr_to_linear_name(rt, &self.linear_records))
+                                            .and_then(|rt| type_expr_to_linear_name(rt, &self.defs.linear_records))
                                     })
                                 }
                                 ExprKind::Field { target, field } => {
                                     // Enum variant ctor `Result.Ok(tok)` / `Result.Err(tok)` / `Option.Some(tok)` / `TxStep.Fail(ft, err)`
                                     if (field == "Ok" || field == "Err" || field == "Some") && args.len() == 1 {
                                         let arg_t = self.infer_expr_type(&args[0].value, &var_types);
-                                        if let Some(an) = type_expr_to_linear_name(&arg_t, &self.linear_records) {
-                                            if is_linear_ty_name(&an, &self.linear_records) {
+                                        if let Some(an) = type_expr_to_linear_name(&arg_t, &self.defs.linear_records) {
+                                            if is_linear_ty_name(&an, &self.defs.linear_records) {
                                                 return Some(match field.as_str() {
                                                     "Ok" => format!("Result[{},_]", an),
                                                     "Err" => format!("Result[_,{}]", an),
@@ -1203,8 +1203,8 @@ impl CheckerCtx {
                                     }
                                     if let ExprKind::Ident(ename) = &target.kind {
                                         let q = format!("{}.{}", ename, field);
-                                        if let Some(vinfo) = self.enum_variants.get(&q) {
-                                            if self.linear_records.contains(&vinfo.enum_name) {
+                                        if let Some(vinfo) = self.defs.enum_variants.get(&q) {
+                                            if self.defs.linear_records.contains(&vinfo.enum_name) {
                                                 return Some(vinfo.enum_name.clone());
                                             }
                                         }
@@ -1216,23 +1216,23 @@ impl CheckerCtx {
                                             .cloned()
                                             .or_else(|| {
                                                 var_types.get(s).and_then(|t| {
-                                                    type_expr_to_linear_name(t, &self.linear_records)
+                                                    type_expr_to_linear_name(t, &self.defs.linear_records)
                                                 })
                                             })
                                             .or_else(|| Some(s.clone())),
                                         _ => {
                                             let rt = self.infer_expr_type(target, &var_types);
-                                            type_expr_to_linear_name(&rt, &self.linear_records)
+                                            type_expr_to_linear_name(&rt, &self.defs.linear_records)
                                         }
                                     };
                                     recv_name.and_then(|rty| {
                                         self.resolve_method_sig(&named_ty(&rty), field)
                                             .or_else(|| self.resolve_assoc_method_sig(&rty, field))
-                                            .or_else(|| self.all_fns.get(&format!("{}::{}", rty, field)).cloned())
-                                            .or_else(|| self.all_fns.get(&format!("{}.{}", rty, field)).cloned())
+                                            .or_else(|| self.defs.all_fns.get(&format!("{}::{}", rty, field)).cloned())
+                                            .or_else(|| self.defs.all_fns.get(&format!("{}.{}", rty, field)).cloned())
                                             .and_then(|fd| {
                                                 fd.ret_ty.as_ref().and_then(|rt| {
-                                                    type_expr_to_linear_name(rt, &self.linear_records)
+                                                    type_expr_to_linear_name(rt, &self.defs.linear_records)
                                                 })
                                             })
                                     })
@@ -1250,12 +1250,12 @@ impl CheckerCtx {
                         };
                         let fd_opt: Option<FnDecl> = match &callee.kind {
                             ExprKind::Ident(fnm) => self
-                                .fn_overloads
+                                .defs.fn_overloads
                                 .get(fnm)
                                 .and_then(|cands| {
                                     self.select_overload(fnm, cands, false, &[], args, &var_types, Span::default()).ok()
                                 })
-                                .or_else(|| self.all_fns.get(fnm).cloned()),
+                                .or_else(|| self.defs.all_fns.get(fnm).cloned()),
                             ExprKind::Field { target, field } => {
                                 let rty = match &target.kind {
                                     ExprKind::Ident(s) => lmap
@@ -1263,21 +1263,21 @@ impl CheckerCtx {
                                         .cloned()
                                         .or_else(|| {
                                             var_types.get(s).and_then(|t| {
-                                                type_expr_to_linear_name(t, &self.linear_records)
+                                                type_expr_to_linear_name(t, &self.defs.linear_records)
                                             })
                                         })
                                         .or_else(|| Some(s.clone())),
                                     _ => {
                                         let rt = self.infer_expr_type(target, &var_types);
-                                        type_expr_to_linear_name(&rt, &self.linear_records)
+                                        type_expr_to_linear_name(&rt, &self.defs.linear_records)
                                     }
                                 };
                                 rty.and_then(|r| {
                                     self.resolve_method_overload_best(&named_ty(&r), field, &[], args, &var_types)
                                         .or_else(|| self.resolve_method_sig(&named_ty(&r), field))
                                         .or_else(|| self.resolve_assoc_method_sig(&r, field))
-                                        .or_else(|| self.all_fns.get(&format!("{}::{}", r, field)).cloned())
-                                        .or_else(|| self.all_fns.get(&format!("{}.{}", r, field)).cloned())
+                                        .or_else(|| self.defs.all_fns.get(&format!("{}::{}", r, field)).cloned())
+                                        .or_else(|| self.defs.all_fns.get(&format!("{}.{}", r, field)).cloned())
                                 })
                             }
                             _ => None,
@@ -1292,22 +1292,22 @@ impl CheckerCtx {
                     };
                 let lin_diags = verify_linear_tokens(
                     f,
-                    &self.linear_records,
-                    &self.linear_enum_payloads,
-                    &self.all_variants_linear_enums,
+                    &self.defs.linear_records,
+                    &self.defs.linear_enum_payloads,
+                    &self.defs.all_variants_linear_enums,
                     &infer_linear_ty,
                     &is_param_borrowing,
                 );
-                self.diagnostics.extend(lin_diags);
+                self.acc.diagnostics.extend(lin_diags);
             }
         if !f.is_ghost {
             if crate::gpu_graph::has_kernel_attr(&f.attrs) {
                 for p in &f.params { self.check_kernel_precision(f, &p.ty, p.span); }
                 if let Some(ret) = &f.ret_ty { self.check_kernel_precision(f, ret, f.span); }
-                let inlined_f = crate::gpu_graph::inline_gpu_device_calls_in_fn(f, &self.all_fns);
+                let inlined_f = crate::gpu_graph::inline_gpu_device_calls_in_fn(f, &self.defs.all_fns);
                 let (k_diags, k_proofs) = crate::gpu_graph::verify_gpu_kernel_safety(&inlined_f);
-                self.diagnostics.extend(k_diags);
-                self.proofs.extend(k_proofs);
+                self.acc.diagnostics.extend(k_diags);
+                self.acc.proofs.extend(k_proofs);
                 if let Some(attr) = crate::gpu_writes::bounded_attribute(&inlined_f) {
                     let wgsl_f = crate::gpu_graph::fold_gpu_target_capabilities_in_fn(
                         &inlined_f, false, false, true,
@@ -1320,7 +1320,7 @@ impl CheckerCtx {
                     } else {
                         Err("kernel lacks its bounded write proof".into())
                     };
-                    self.kernel_dispatch_contracts.insert(f.name.clone(), contract);
+                    self.acc.kernel_dispatch_contracts.insert(f.name.clone(), contract);
                 }
             } else if crate::gpu_graph::has_device_attr(&f.attrs) {
                 for p in &f.params { self.check_kernel_precision(f, &p.ty, p.span); }
@@ -1328,35 +1328,35 @@ impl CheckerCtx {
             }
             if crate::gpu_graph::has_gpu_graph_attr(&f.attrs) {
                 let (plan, g_diags, g_proofs) =
-                    crate::gpu_graph::analyze_gpu_graph_fn(f, &self.all_fns);
-                self.diagnostics.extend(g_diags);
-                self.proofs.extend(g_proofs);
-                self.gpu_graphs.push(plan);
+                    crate::gpu_graph::analyze_gpu_graph_fn(f, &self.defs.all_fns);
+                self.acc.diagnostics.extend(g_diags);
+                self.acc.proofs.extend(g_proofs);
+                self.acc.gpu_graphs.push(plan);
             }
         }
-        self.cur_type_params = prev_tp;
-        self.cur_type_param_bounds = prev_bounds;
-        self.in_unsafe = prev_unsafe;
-        self.in_ghost = prev_ghost;
-        self.in_wrapping = prev_wrapping;
-        self.cur_revealed_fns = prev_revealed;
-        self.cur_ghost_view_sorts = prev_gv_sorts;
-        self.cur_float_sorts = prev_floats;
-        self.cur_bool_vars = prev_bools;
-        self.cur_uint64_vars = prev_uint64s;
-        self.cur_shadowed_consts = prev_shadowed_consts;
-        self.cur_used_idents = prev_used_idents;
-        self.cur_call_ret_syms = prev_call_ret_syms;
-        self.cur_resolved_calls = prev_resolved_calls;
-        self.cur_outer_mutable_vars = prev_outer_mutable_vars;
-        self.cur_closure_mutated_vars = prev_closure_mutated_vars;
-        self.cur_file_id = prev_file_id;
-        self.ssa_counter = prev_ssa_counter;
-        self.cur_fn_name = prev_fn_name;
-        self.cur_fn_span = prev_fn_span;
-        self.cur_adt_vars = prev_adt_vars;
-        self.cur_adt_subterms = prev_adt_subterms;
-        self.cur_fn_decreases = prev_fn_decreases;
+        self.fn_state.cur_type_params = prev_tp;
+        self.fn_state.cur_type_param_bounds = prev_bounds;
+        self.fn_state.in_unsafe = prev_unsafe;
+        self.fn_state.in_ghost = prev_ghost;
+        self.fn_state.in_wrapping = prev_wrapping;
+        self.fn_state.cur_revealed_fns = prev_revealed;
+        self.fn_state.cur_ghost_view_sorts = prev_gv_sorts;
+        self.fn_state.cur_float_sorts = prev_floats;
+        self.fn_state.cur_bool_vars = prev_bools;
+        self.fn_state.cur_uint64_vars = prev_uint64s;
+        self.fn_state.cur_shadowed_consts = prev_shadowed_consts;
+        self.fn_state.cur_used_idents = prev_used_idents;
+        self.fn_state.cur_call_ret_syms = prev_call_ret_syms;
+        self.fn_state.cur_resolved_calls = prev_resolved_calls;
+        self.fn_state.cur_outer_mutable_vars = prev_outer_mutable_vars;
+        self.fn_state.cur_closure_mutated_vars = prev_closure_mutated_vars;
+        self.fn_state.cur_file_id = prev_file_id;
+        self.fn_state.ssa_counter = prev_ssa_counter;
+        self.fn_state.cur_fn_name = prev_fn_name;
+        self.fn_state.cur_fn_span = prev_fn_span;
+        self.fn_state.cur_adt_vars = prev_adt_vars;
+        self.fn_state.cur_adt_subterms = prev_adt_subterms;
+        self.fn_state.cur_fn_decreases = prev_fn_decreases;
     }
 
 }

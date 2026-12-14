@@ -1,542 +1,6 @@
 use super::*;
 
 impl CheckerCtx {
-    pub(super) fn check_block_effects(
-        &mut self,
-        blk: &Block,
-        in_async: bool,
-        in_pure: bool,
-        no_heap: bool,
-        fn_name: &str,
-        inside_block_on: bool,
-    ) {
-        let saved_crit = self.in_critical_section;
-        let mut lock_depth = 0usize;
-        for s in &blk.stmts {
-            match s {
-                Stmt::Let { ty, value, .. } => {
-                    let is_stack_pod_array_lit = ty.as_ref().is_some_and(|t| {
-                        matches!(
-                            self.resolve_base_type(t),
-                            TypeExpr::Array { ref elem, .. } if self.is_pod_stack_type(elem, 0)
-                        )
-                    }) && matches!(&value.kind, ExprKind::List(_));
-                    if is_stack_pod_array_lit {
-                        if let ExprKind::List(elems) = &value.kind {
-                            for e in elems {
-                                self.check_expr_effects(e, in_async, in_pure, no_heap, fn_name, inside_block_on);
-                            }
-                        }
-                    } else {
-                        self.check_expr_effects(value, in_async, in_pure, no_heap, fn_name, inside_block_on);
-                    }
-                }
-                Stmt::LetTuple { value, .. } => {
-                    self.check_expr_effects(value, in_async, in_pure, no_heap, fn_name, inside_block_on);
-                }
-                Stmt::Assign { target, value, span, .. } => {
-                    if !self.active_phases.is_empty() {
-                        if let Some(root) = expr_root_ident(target) {
-                            if self.active_phases.iter().any(|p| p == root) {
-                                self.diagnostics.push(Diagnostic {
-                                    code: "E0862".into(),
-                                    message: format!(
-                                        "cannot reassign or structurally mutate pinned store `{}` inside `phase({})` block in `{}`",
-                                        root, root, fn_name
-                                    ),
-                                    span: *span,
-                                    notes: vec![
-                                        "complete the `phase(...)` access block before reassigning or mutating the store handle".into(),
-                                    ],
-                                    counterexample: BTreeMap::new(),
-                                });
-                            }
-                        }
-                    }
-                    self.check_expr_effects(value, in_async, in_pure, no_heap, fn_name, inside_block_on);
-                }
-                Stmt::Return { value: Some(e), .. } => {
-                    self.check_expr_effects(e, in_async, in_pure, no_heap, fn_name, inside_block_on);
-                }
-                Stmt::Expr { expr: e, .. } => {
-                    self.check_expr_effects(e, in_async, in_pure, no_heap, fn_name, inside_block_on);
-                    if is_lock_acquire_expr(e) {
-                        lock_depth += 1;
-                        if self.in_critical_section.is_none() {
-                            self.in_critical_section = Some("mutex lock");
-                        }
-                    } else if is_lock_release_expr(e) {
-                        lock_depth = lock_depth.saturating_sub(1);
-                        if lock_depth == 0 {
-                            self.in_critical_section = saved_crit;
-                        }
-                    }
-                }
-                Stmt::Assert { cond, .. } => {
-                    self.check_expr_effects(cond, in_async, in_pure, no_heap, fn_name, inside_block_on);
-                }
-                Stmt::Phase { target, body, .. } => {
-                    let prev = self.in_critical_section;
-                    self.in_critical_section = Some("phase");
-                    self.active_phases.push(target.clone());
-                    self.check_phase_escape(body, target, fn_name);
-                    self.check_block_effects(body, in_async, in_pure, no_heap, fn_name, inside_block_on);
-                    self.active_phases.pop();
-                    self.in_critical_section = prev;
-                }
-                Stmt::Defer { body, .. } => {
-                    self.check_block_effects(body, in_async, in_pure, no_heap, fn_name, inside_block_on);
-                }
-                Stmt::Ghost { .. } => {
-                    // Ghost blocks are erased before codegen -> zero runtime effect or heap allocation!
-                }
-                Stmt::While { cond, body, .. } => {
-                    self.check_expr_effects(cond, in_async, in_pure, no_heap, fn_name, inside_block_on);
-                    self.check_block_effects(body, in_async, in_pure, no_heap, fn_name, inside_block_on);
-                }
-                Stmt::For { iter, body, .. } => {
-                    self.check_expr_effects(iter, in_async, in_pure, no_heap, fn_name, inside_block_on);
-                    self.check_block_effects(body, in_async, in_pure, no_heap, fn_name, inside_block_on);
-                }
-                _ => {}
-            }
-        }
-        if let Some(t) = &blk.tail {
-            self.check_expr_effects(t, in_async, in_pure, no_heap, fn_name, inside_block_on);
-        }
-        self.in_critical_section = saved_crit;
-    }
-
-    pub(super) fn check_expr_effects(
-        &mut self,
-        expr: &Expr,
-        in_async: bool,
-        in_pure: bool,
-        no_heap: bool,
-        fn_name: &str,
-        inside_block_on: bool,
-    ) {
-        match &expr.kind {
-            ExprKind::Await(inner) => {
-                if let Some(crit) = self.in_critical_section {
-                    let (code, msg, note) = if crit == "phase" {
-                        (
-                            "E0861",
-                            format!(
-                                "cannot suspend with `await` inside `phase(...)` short access block in `{}`",
-                                fn_name
-                            ),
-                            "exit the `phase(...)` block before awaiting to preserve handle stability and prevent view invalidation",
-                        )
-                    } else {
-                        (
-                            "E0603",
-                            format!(
-                                "cannot suspend with `await` inside `{}` critical section in `{}`",
-                                crit, fn_name
-                            ),
-                            "release locks or complete `mutate` before awaiting to prevent deadlocks and broken invariants",
-                        )
-                    };
-                    self.diagnostics.push(Diagnostic {
-                        code: code.into(),
-                        message: msg,
-                        span: expr.span,
-                        notes: vec![note.into()],
-                        counterexample: BTreeMap::new(),
-                    });
-                }
-                if in_pure {
-                    self.diagnostics.push(Diagnostic {
-                        code: "E0602".into(),
-                        message: format!("pure function `{}` cannot use `await`", fn_name),
-                        span: expr.span,
-                        notes: vec!["remove `pure` or move suspension to an `async fn`".into()],
-                        counterexample: BTreeMap::new(),
-                    });
-                } else if !in_async {
-                    self.diagnostics.push(Diagnostic {
-                        code: "E0601".into(),
-                        message: format!(
-                            "async effect violation: `await` used inside synchronous function `{}`",
-                            fn_name
-                        ),
-                        span: expr.span,
-                        notes: vec![
-                            "mark the enclosing function `async fn` or drive futures via `block_on(...)`".into(),
-                        ],
-                        counterexample: BTreeMap::new(),
-                    });
-                }
-                self.check_expr_effects(inner, in_async, in_pure, no_heap, fn_name, true);
-            }
-            ExprKind::RecordLit { name, fields, .. } => {
-                let is_stack_pod_c_record = self.bitfields.contains_key(name)
-                    || self.records.get(name).is_some_and(|rec| {
-                        taut_syntax::is_c_layout_attrs(&rec.attrs)
-                            && rec.fields.iter().all(|f| self.is_pod_stack_type(&f.ty, 0))
-                    });
-                if no_heap && !is_stack_pod_c_record {
-                    self.diagnostics.push(Diagnostic {
-                        code: "E0701".into(),
-                        message: format!(
-                            "`@mem.no_heap` contract violated in `{}`: record allocation `{}`",
-                            fn_name, name
-                        ),
-                        span: expr.span,
-                        notes: vec!["functions annotated `@mem.no_heap` must stay strictly stack/register-only".into()],
-                        counterexample: BTreeMap::new(),
-                    });
-                }
-                for (fname_field, v) in fields {
-                    let is_pod_arr_field = is_stack_pod_c_record
-                        && matches!(&v.kind, ExprKind::List(_))
-                        && self.records.get(name).is_some_and(|rec| {
-                            rec.fields.iter().any(|f| {
-                                f.name == *fname_field
-                                    && matches!(
-                                        self.resolve_base_type(&f.ty),
-                                        TypeExpr::Array { ref elem, .. } if self.is_pod_stack_type(elem, 0)
-                                    )
-                            })
-                        });
-                    if is_pod_arr_field {
-                        if let ExprKind::List(elems) = &v.kind {
-                            for e in elems {
-                                self.check_expr_effects(e, in_async, in_pure, no_heap, fn_name, inside_block_on);
-                            }
-                        }
-                    } else {
-                        self.check_expr_effects(v, in_async, in_pure, no_heap, fn_name, inside_block_on);
-                    }
-                }
-            }
-            ExprKind::ArrayRepeat { value, .. } => {
-                // Scalar/POD `[T; N]` repeat literals live on the stack (zero heap alloc);
-                // recursively checking `value` still catches heap element allocations like `["hi"; 4]`.
-                self.check_expr_effects(value, in_async, in_pure, no_heap, fn_name, inside_block_on);
-            }
-            ExprKind::List(elems) => {
-                if no_heap {
-                    self.diagnostics.push(Diagnostic {
-                        code: "E0701".into(),
-                        message: format!(
-                            "`@mem.no_heap` contract violated in `{}`: heap list allocation",
-                            fn_name
-                        ),
-                        span: expr.span,
-                        notes: vec!["avoid dynamic `List` literals inside `@mem.no_heap` functions".into()],
-                        counterexample: BTreeMap::new(),
-                    });
-                }
-                for e in elems {
-                    self.check_expr_effects(e, in_async, in_pure, no_heap, fn_name, inside_block_on);
-                }
-            }
-            ExprKind::Str(_) => {
-                if no_heap {
-                    self.diagnostics.push(Diagnostic {
-                        code: "E0701".into(),
-                        message: format!(
-                            "`@mem.no_heap` contract violated in `{}`: heap Text allocation",
-                            fn_name
-                        ),
-                        span: expr.span,
-                        notes: vec!["avoid dynamic `Text` allocations inside `@mem.no_heap` functions".into()],
-                        counterexample: BTreeMap::new(),
-                    });
-                }
-            }
-            ExprKind::Call { callee, args } => {
-                let is_block_on = matches!(&callee.kind, ExprKind::Ident(s) if s == "block_on" || s == "async_task");
-                if let ExprKind::Ident(fname) = &callee.kind {
-                    let is_overloaded_user_fn = self.fn_overloads.get(fname).is_some_and(|v| v.len() > 1);
-                    if !is_overloaded_user_fn {
-                        if self.async_fns.contains(fname) && !in_async && !inside_block_on {
-                            self.diagnostics.push(Diagnostic {
-                                code: "E0601".into(),
-                                message: format!(
-                                    "async effect violation: `{}` is `async` and cannot be called directly from sync fn `{}`",
-                                    fname, fn_name
-                                ),
-                                span: expr.span,
-                                notes: vec![format!("use `await {}(...)` inside an `async fn` or `block_on({}(...))`", fname, fname)],
-                                counterexample: BTreeMap::new(),
-                            });
-                        }
-                        // Purity enforcement: `pure fn` cannot call impure user functions or impure OS syscalls!
-                        if in_pure {
-                            if let Some(target_fn) = self.all_fns.get(fname) {
-                                let eff_params = target_fn.effect_params();
-                                let decl_effs = target_fn.declared_effects();
-                                let is_effect_poly_pure = !eff_params.is_empty()
-                                    && decl_effs
-                                        .iter()
-                                        .all(|e| e == "pure" || eff_params.contains(e));
-                                let has_impure_decl = decl_effs
-                                    .iter()
-                                    .any(|e| matches!(e.as_str(), "io" | "net" | "db" | "async"));
-                                if has_impure_decl || (!target_fn.is_pure && !is_effect_poly_pure) {
-                                    self.diagnostics.push(Diagnostic {
-                                        code: "E0610".into(),
-                                        message: format!(
-                                            "purity violation: `pure fn {}` cannot call non-pure function `{}`",
-                                            fn_name, fname
-                                        ),
-                                        span: expr.span,
-                                        notes: vec![format!("mark `{}` as `pure fn`, make it effect-polymorphic `[effect E] / E`, or remove `pure` from `{}`", fname, fn_name)],
-                                        counterexample: BTreeMap::new(),
-                                    });
-                                }
-                            } else if let Some(b) = lookup_builtin(fname) {
-                                if !b.is_pure {
-                                    self.diagnostics.push(Diagnostic {
-                                        code: "E0610".into(),
-                                        message: format!(
-                                            "purity violation: `pure fn {}` cannot call impure builtin/syscall `{}`",
-                                            fn_name, fname
-                                        ),
-                                        span: expr.span,
-                                        notes: vec!["remove `pure` or move I/O effects out of pure functions".into()],
-                                        counterexample: BTreeMap::new(),
-                                    });
-                                }
-                            }
-                        }
-                        // Fine-grained `io[Cap]` capability enforcement (`E0860`, docs/05 §2.1 & ADR-0001 D04)
-                        if let Some(allowed_caps) = self.cur_io_caps.clone() {
-                            self.check_call_io_caps(fname, args, &allowed_caps, fn_name, expr.span);
-                        }
-                        // Phase structural mutation guard (`E0862`) for `store_remove`/`store_clear`/`store_compact`
-                        if !self.active_phases.is_empty()
-                            && matches!(
-                                fname.as_str(),
-                                "store_remove" | "store_clear" | "store_compact"
-                            )
-                        {
-                            if let Some(first_arg) = args.first() {
-                                if let Some(root) = expr_root_ident(&first_arg.value) {
-                                    if self.active_phases.iter().any(|p| p == root) {
-                                        self.diagnostics.push(Diagnostic {
-                                            code: "E0862".into(),
-                                            message: format!(
-                                                "cannot call structural mutation `{}` on pinned store `{}` inside `phase({})` block in `{}`",
-                                                fname, root, root, fn_name
-                                            ),
-                                            span: expr.span,
-                                            notes: vec![
-                                                "defer store removal/clearing until after the `phase(...)` block exits".into(),
-                                            ],
-                                            counterexample: BTreeMap::new(),
-                                        });
-                                    }
-                                }
-                            }
-                        }
-                        // `@mem.no_heap` enforcement on calls!
-                        if no_heap {
-                            if self.all_fns.contains_key(fname) {
-                                if !self.no_heap_fns.contains(fname) {
-                                    self.diagnostics.push(Diagnostic {
-                                        code: "E0701".into(),
-                                        message: format!(
-                                            "`@mem.no_heap` contract violated in `{}`: callee `{}` is not annotated `@mem.no_heap`",
-                                            fn_name, fname
-                                        ),
-                                        span: expr.span,
-                                        notes: vec![format!("annotate `{}` with `@mem.no_heap` to call it from a no-alloc hot path", fname)],
-                                        counterexample: BTreeMap::new(),
-                                    });
-                                }
-                            } else if let Some(b) = lookup_builtin(fname) {
-                                if b.allocates {
-                                    self.diagnostics.push(Diagnostic {
-                                        code: "E0701".into(),
-                                        message: format!(
-                                            "`@mem.no_heap` contract violated in `{}`: `{}(...)` allocates on the heap",
-                                            fn_name, fname
-                                        ),
-                                        span: expr.span,
-                                        notes: vec![],
-                                        counterexample: BTreeMap::new(),
-                                    });
-                                }
-                            } else if self.enum_variants.contains_key(fname) {
-                                self.diagnostics.push(Diagnostic {
-                                    code: "E0701".into(),
-                                    message: format!(
-                                        "`@mem.no_heap` contract violated in `{}`: enum allocation `{}(...)`",
-                                        fn_name, fname
-                                    ),
-                                    span: expr.span,
-                                    notes: vec![],
-                                    counterexample: BTreeMap::new(),
-                                });
-                            }
-                        }
-                    }
-                }
-                if let ExprKind::Field { target: recv, field } = &callee.kind {
-                    if !self.active_phases.is_empty()
-                        && matches!(
-                            field.as_str(),
-                            "remove" | "clear" | "compact" | "swap_remove" | "truncate" | "drain"
-                        )
-                    {
-                        if let Some(root) = expr_root_ident(recv) {
-                            if self.active_phases.iter().any(|p| p == root) {
-                                self.diagnostics.push(Diagnostic {
-                                    code: "E0862".into(),
-                                    message: format!(
-                                        "cannot call structural mutation `{}.{}(...)` inside `phase({})` block in `{}`",
-                                        root, field, root, fn_name
-                                    ),
-                                    span: expr.span,
-                                    notes: vec![
-                                        "structural removal/compaction is forbidden during an active `phase(...)` access window; perform it after exiting the block".into(),
-                                    ],
-                                    counterexample: BTreeMap::new(),
-                                });
-                            }
-                        }
-                    }
-                    if let Some(allowed_caps) = self.cur_io_caps.clone() {
-                        if let Some(req_cap) = builtin_required_io_cap(field) {
-                            if !allowed_caps.contains(req_cap) {
-                                let allowed_str = format_io_caps(&allowed_caps);
-                                self.diagnostics.push(Diagnostic {
-                                    code: "E0860".into(),
-                                    message: format!(
-                                        "capability violation in `{}`: method `.{}()` requires `io[{}]`, but function declares `{}`",
-                                        fn_name, field, req_cap, allowed_str
-                                    ),
-                                    span: expr.span,
-                                    notes: vec![format!("add `{}` to the function's `/ io[...]` capability list", req_cap)],
-                                    counterexample: BTreeMap::new(),
-                                });
-                            }
-                        }
-                    }
-                    if no_heap && field == "parse" {
-                        self.diagnostics.push(Diagnostic {
-                            code: "E0701".into(),
-                            message: format!(
-                                "`@mem.no_heap` contract violated in `{}`: `.parse(...)` allocates a Result/Record",
-                                fn_name
-                            ),
-                            span: expr.span,
-                            notes: vec![],
-                            counterexample: BTreeMap::new(),
-                        });
-                    }
-                }
-                let skip_const_str_arg = matches!(
-                    &callee.kind,
-                    ExprKind::Ident(n) if n == "raw_asm" || n == "offset_of" || n == "text_cstr_ptr"
-                );
-                for a in args {
-                    if skip_const_str_arg && matches!(a.value.kind, ExprKind::Str(_)) {
-                        continue;
-                    }
-                    self.check_expr_effects(
-                        &a.value,
-                        in_async,
-                        in_pure,
-                        no_heap,
-                        fn_name,
-                        inside_block_on || is_block_on,
-                    );
-                }
-            }
-            ExprKind::Binary { op, left, right } => {
-                if no_heap && matches!(op, BinOp::Concat) {
-                    self.diagnostics.push(Diagnostic {
-                        code: "E0701".into(),
-                        message: format!(
-                            "`@mem.no_heap` contract violated in `{}`: string concatenation `++` allocates on the heap",
-                            fn_name
-                        ),
-                        span: expr.span,
-                        notes: vec![],
-                        counterexample: BTreeMap::new(),
-                    });
-                }
-                self.check_expr_effects(left, in_async, in_pure, no_heap, fn_name, inside_block_on);
-                self.check_expr_effects(right, in_async, in_pure, no_heap, fn_name, inside_block_on);
-            }
-            ExprKind::Unary { expr: inner, .. } => {
-                self.check_expr_effects(inner, in_async, in_pure, no_heap, fn_name, inside_block_on);
-            }
-            ExprKind::If {
-                cond,
-                then_block,
-                else_branch,
-            } => {
-                self.check_expr_effects(cond, in_async, in_pure, no_heap, fn_name, inside_block_on);
-                self.check_block_effects(then_block, in_async, in_pure, no_heap, fn_name, inside_block_on);
-                if let Some(eb) = else_branch {
-                    self.check_expr_effects(eb, in_async, in_pure, no_heap, fn_name, inside_block_on);
-                }
-            }
-            ExprKind::Match { scrutinee, arms } => {
-                self.check_expr_effects(scrutinee, in_async, in_pure, no_heap, fn_name, inside_block_on);
-                for a in arms {
-                    self.check_expr_effects(&a.body, in_async, in_pure, no_heap, fn_name, inside_block_on);
-                }
-            }
-            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
-                self.check_block_effects(b, in_async, in_pure, no_heap, fn_name, inside_block_on);
-            }
-            ExprKind::Index { target, index } => {
-                self.check_expr_effects(target, in_async, in_pure, no_heap, fn_name, inside_block_on);
-                self.check_expr_effects(index, in_async, in_pure, no_heap, fn_name, inside_block_on);
-            }
-            ExprKind::Field { target, .. } | ExprKind::Cast { expr: target, .. } | ExprKind::TryCast { expr: target, .. } => {
-                self.check_expr_effects(target, in_async, in_pure, no_heap, fn_name, inside_block_on);
-            }
-            ExprKind::Tuple(elems) => {
-                if no_heap {
-                    self.diagnostics.push(Diagnostic {
-                        code: "E0701".into(),
-                        message: format!(
-                            "`@mem.no_heap` contract violated in `{}`: heap tuple allocation",
-                            fn_name
-                        ),
-                        span: expr.span,
-                        notes: vec!["avoid tuple allocations inside `@mem.no_heap` functions".into()],
-                        counterexample: BTreeMap::new(),
-                    });
-                }
-                for e in elems {
-                    self.check_expr_effects(e, in_async, in_pure, no_heap, fn_name, inside_block_on);
-                }
-            }
-            ExprKind::TupleIndex { target, .. } | ExprKind::Try(target) => {
-                self.check_expr_effects(target, in_async, in_pure, no_heap, fn_name, inside_block_on);
-            }
-            ExprKind::Range { start, end } => {
-                self.check_expr_effects(start, in_async, in_pure, no_heap, fn_name, inside_block_on);
-                self.check_expr_effects(end, in_async, in_pure, no_heap, fn_name, inside_block_on);
-            }
-            ExprKind::Lambda { body, .. } => {
-                if no_heap {
-                    self.diagnostics.push(Diagnostic {
-                        code: "E0701".into(),
-                        message: format!(
-                            "`@mem.no_heap` contract violated in `{}`: closure allocation",
-                            fn_name
-                        ),
-                        span: expr.span,
-                        notes: vec!["avoid closures inside `@mem.no_heap` functions".into()],
-                        counterexample: BTreeMap::new(),
-                    });
-                }
-                self.check_expr_effects(body, false, in_pure, no_heap, fn_name, false);
-            }
-            _ => {}
-        }
-    }
-
     pub(super) fn push_elem_bounds_quantifier(
         var_name: &str,
         eabs: AbsInt,
@@ -635,17 +99,17 @@ impl CheckerCtx {
     }
 
     pub(super) fn new_smt_query(&self) -> SmtQuery {
-        SmtQuery::new(Arc::clone(&self.smt_pure_fns))
-            .with_type_aliases(Arc::clone(&self.type_aliases))
-            .with_pure_fn_overloads(Arc::clone(&self.smt_pure_overloads))
+        SmtQuery::new(Arc::clone(&self.smt.smt_pure_fns))
+            .with_type_aliases(Arc::clone(&self.defs.type_aliases))
+            .with_pure_fn_overloads(Arc::clone(&self.smt.smt_pure_overloads))
             .with_precomputed_sorts(
-                Arc::clone(&self.smt_float_fns),
-                Arc::clone(&self.smt_fn_param_sorts),
+                Arc::clone(&self.smt.smt_float_fns),
+                Arc::clone(&self.smt.smt_fn_param_sorts),
             )
-            .with_revealed_fns(self.cur_revealed_fns.clone())
-            .with_adt_registry(Arc::clone(&self.adt_registry))
-            .with_const_ints(Arc::clone(&self.smt_const_ints))
-            .with_bitfields(Arc::clone(&self.smt_bitfields))
+            .with_revealed_fns(self.fn_state.cur_revealed_fns.clone())
+            .with_adt_registry(Arc::clone(&self.smt.adt_registry))
+            .with_const_ints(Arc::clone(&self.smt.smt_const_ints))
+            .with_bitfields(Arc::clone(&self.smt.smt_bitfields))
     }
 
     #[inline(never)]
@@ -663,12 +127,12 @@ impl CheckerCtx {
         mutable_vars: &BTreeSet<String>,
         active_mutate: &mut Option<String>,
     ) {
-        let prev_ghost = self.in_ghost;
-        let diag_before = self.diagnostics.len();
-        let prev_revealed = self.cur_revealed_fns.clone();
-        let prev_gv = self.cur_ghost_view_sorts.clone();
-        let prev_ghost_locals = self.cur_ghost_local_vars.clone();
-        self.in_ghost = true;
+        let prev_ghost = self.fn_state.in_ghost;
+        let diag_before = self.acc.diagnostics.len();
+        let prev_revealed = self.fn_state.cur_revealed_fns.clone();
+        let prev_gv = self.fn_state.cur_ghost_view_sorts.clone();
+        let prev_ghost_locals = self.fn_state.cur_ghost_local_vars.clone();
+        self.fn_state.in_ghost = true;
         let mut p_env = env.clone();
         let mut p_int_vars = smt_int_vars.clone();
         let mut p_premises = smt_premises.clone();
@@ -708,11 +172,11 @@ impl CheckerCtx {
             "E0434",
             span,
         );
-        self.in_ghost = prev_ghost;
-        self.cur_revealed_fns = prev_revealed;
-        self.cur_ghost_view_sorts = prev_gv;
-        self.cur_ghost_local_vars = prev_ghost_locals;
-        if self.diagnostics.len() == diag_before {
+        self.fn_state.in_ghost = prev_ghost;
+        self.fn_state.cur_revealed_fns = prev_revealed;
+        self.fn_state.cur_ghost_view_sorts = prev_gv;
+        self.fn_state.cur_ghost_local_vars = prev_ghost_locals;
+        if self.acc.diagnostics.len() == diag_before {
             env.assume_expr(cond, None);
             env.assume_float_expr(cond, None);
             smt_premises.push((cond.clone(), BTreeMap::new()));
@@ -739,12 +203,12 @@ impl CheckerCtx {
         mutable_vars: &BTreeSet<String>,
         active_mutate: &mut Option<String>,
     ) {
-        let prev_ghost = self.in_ghost;
-        let diag_before = self.diagnostics.len();
-        let prev_revealed = self.cur_revealed_fns.clone();
-        let prev_gv = self.cur_ghost_view_sorts.clone();
-        let prev_ghost_locals = self.cur_ghost_local_vars.clone();
-        self.in_ghost = true;
+        let prev_ghost = self.fn_state.in_ghost;
+        let diag_before = self.acc.diagnostics.len();
+        let prev_revealed = self.fn_state.cur_revealed_fns.clone();
+        let prev_gv = self.fn_state.cur_ghost_view_sorts.clone();
+        let prev_ghost_locals = self.fn_state.cur_ghost_local_vars.clone();
+        self.fn_state.in_ghost = true;
         let mut p_env = env.clone();
         let mut p_int_vars = smt_int_vars.clone();
         let mut p_premises = smt_premises.clone();
@@ -815,11 +279,11 @@ impl CheckerCtx {
         let safe_to_export = exp_refs
             .iter()
             .all(|v| !mutated_locals.contains(v) && !local_subst.contains_key(v));
-        self.in_ghost = prev_ghost;
-        self.cur_revealed_fns = prev_revealed;
-        self.cur_ghost_view_sorts = prev_gv;
-        self.cur_ghost_local_vars = prev_ghost_locals;
-        if safe_to_export && self.diagnostics.len() == diag_before {
+        self.fn_state.in_ghost = prev_ghost;
+        self.fn_state.cur_revealed_fns = prev_revealed;
+        self.fn_state.cur_ghost_view_sorts = prev_gv;
+        self.fn_state.cur_ghost_local_vars = prev_ghost_locals;
+        if safe_to_export && self.acc.diagnostics.len() == diag_before {
             env.assume_expr(&exported, None);
             env.assume_float_expr(&exported, None);
             smt_premises.push((exported, BTreeMap::new()));
@@ -850,9 +314,9 @@ impl CheckerCtx {
         {
             return;
         }
-        let diag_before = self.diagnostics.len();
+        let diag_before = self.acc.diagnostics.len();
         self.check_ensures(f_canon, ens, tail_expr, env, smt_int_vars, smt_premises, var_types);
-        if self.diagnostics.len() > diag_before {
+        if self.acc.diagnostics.len() > diag_before {
             // 1. Path-sensitive per-branch `ensures` verification (handles recursive `if`/`match`
             // functions & lemmas, structural ADT induction like `rev(rev xs) == xs` / Hutton's Razor,
             // and `if`/`else` contradiction branches with zero new annotations!).
@@ -864,14 +328,14 @@ impl CheckerCtx {
                 Some(Stmt::Expr { expr, .. })
                     if matches!(&expr.kind, ExprKind::If { .. } | ExprKind::Match { .. })
             );
-            let has_exhaust_err = self.diagnostics[..diag_before]
+            let has_exhaust_err = self.acc.diagnostics[..diag_before]
                 .iter()
                 .any(|d| d.code == "E0305" || d.code == "E0306");
             if has_branching_body && !has_exhaust_err {
-                let prev_adt = self.cur_adt_vars.clone();
-                let prev_sub = self.cur_adt_subterms.clone();
-                self.cur_adt_vars = pre_body_adt_vars.clone();
-                self.cur_adt_subterms.clear();
+                let prev_adt = self.fn_state.cur_adt_vars.clone();
+                let prev_sub = self.fn_state.cur_adt_subterms.clone();
+                self.fn_state.cur_adt_vars = pre_body_adt_vars.clone();
+                self.fn_state.cur_adt_subterms.clear();
                 let ok_branch = self.try_prove_ensures_per_branch_block(
                     f_canon,
                     ens,
@@ -882,11 +346,11 @@ impl CheckerCtx {
                     pre_body_var_types,
                     pre_body_mut_vars,
                 );
-                self.cur_adt_vars = prev_adt;
-                self.cur_adt_subterms = prev_sub;
+                self.fn_state.cur_adt_vars = prev_adt;
+                self.fn_state.cur_adt_subterms = prev_sub;
                 if ok_branch {
-                    self.diagnostics.truncate(diag_before);
-                    self.proofs.push(ProofRecord {
+                    self.acc.diagnostics.truncate(diag_before);
+                    self.acc.proofs.push(ProofRecord {
                         obligation: format!("path-sensitive branch induction for ensures on `{}`", f_canon.name),
                         tier: ProofTier::L1Smt,
                         span: ens.span,
@@ -906,7 +370,7 @@ impl CheckerCtx {
                 }
                 let has_wf_rec = is_well_founded_nat_rec_fn(f_canon)
                     || rec_calls.iter().any(|(fname, _)| {
-                        self.smt_pure_fns
+                        self.smt.smt_pure_fns
                             .get(fname)
                             .is_some_and(|rf| is_well_founded_nat_rec_fn(rf))
                     });
@@ -919,7 +383,7 @@ impl CheckerCtx {
                         smt_premises,
                     )
                 {
-                    self.diagnostics.truncate(diag_before);
+                    self.acc.diagnostics.truncate(diag_before);
                 }
             }
         }
@@ -940,8 +404,8 @@ impl CheckerCtx {
         base_var_types: &BTreeMap<String, TypeExpr>,
         base_mut_vars: &BTreeSet<String>,
     ) -> bool {
-        let diag_save = self.diagnostics.len();
-        let proofs_save = self.proofs.len();
+        let diag_save = self.acc.diagnostics.len();
+        let proofs_save = self.acc.proofs.len();
         let mut env = base_env.clone();
         let mut smt_vars = base_smt_vars.clone();
         let mut premises = base_premises.to_vec();
@@ -985,9 +449,9 @@ impl CheckerCtx {
                 &mut active_mut,
                 &mut saw_ret,
             );
-            if self.diagnostics.len() > diag_save {
-                self.diagnostics.truncate(diag_save);
-                self.proofs.truncate(proofs_save);
+            if self.acc.diagnostics.len() > diag_save {
+                self.acc.diagnostics.truncate(diag_save);
+                self.acc.proofs.truncate(proofs_save);
                 return false;
             }
             if saw_ret {
@@ -1007,8 +471,8 @@ impl CheckerCtx {
                 &mut_vars,
             );
             if !ok {
-                self.diagnostics.truncate(diag_save);
-                self.proofs.truncate(proofs_save);
+                self.acc.diagnostics.truncate(diag_save);
+                self.acc.proofs.truncate(proofs_save);
             }
             return ok;
         }
@@ -1027,9 +491,9 @@ impl CheckerCtx {
                 &mut active_mut,
                 &mut saw_ret,
             );
-            if self.diagnostics.len() > diag_save {
-                self.diagnostics.truncate(diag_save);
-                self.proofs.truncate(proofs_save);
+            if self.acc.diagnostics.len() > diag_save {
+                self.acc.diagnostics.truncate(diag_save);
+                self.acc.proofs.truncate(proofs_save);
                 return false;
             }
             if saw_ret {
@@ -1039,7 +503,7 @@ impl CheckerCtx {
             // Z3 binds `result` directly to the inductive hypothesis return value!
             eff_tail_owned = Some(self.subst_rec_calls_with_ret_syms(te, &f_canon.name));
         }
-        let d_before_ens = self.diagnostics.len();
+        let d_before_ens = self.acc.diagnostics.len();
         self.check_ensures(
             f_canon,
             ens,
@@ -1049,9 +513,9 @@ impl CheckerCtx {
             &premises,
             &var_types,
         );
-        if self.diagnostics.len() > d_before_ens {
-            self.diagnostics.truncate(diag_save);
-            self.proofs.truncate(proofs_save);
+        if self.acc.diagnostics.len() > d_before_ens {
+            self.acc.diagnostics.truncate(diag_save);
+            self.acc.proofs.truncate(proofs_save);
             return false;
         }
         true
@@ -1165,8 +629,8 @@ impl CheckerCtx {
                     for p in &arm.patterns {
                         collect_pattern_bindings(p, &mut bound_names);
                     }
-                    let prev_adt = self.cur_adt_vars.clone();
-                    let prev_sub = self.cur_adt_subterms.clone();
+                    let prev_adt = self.fn_state.cur_adt_vars.clone();
+                    let prev_sub = self.fn_state.cur_adt_subterms.clone();
                     for bname in &bound_names {
                         if let Some(bty) = arm_vars.get(bname).cloned() {
                             self.assume_type_facts(
@@ -1195,8 +659,8 @@ impl CheckerCtx {
                         &arm_vars,
                         base_mut_vars,
                     );
-                    self.cur_adt_vars = prev_adt;
-                    self.cur_adt_subterms = prev_sub;
+                    self.fn_state.cur_adt_vars = prev_adt;
+                    self.fn_state.cur_adt_subterms = prev_sub;
                     if !ok_arm {
                         return false;
                     }
@@ -1226,7 +690,7 @@ impl CheckerCtx {
     pub(super) fn subst_rec_calls_with_ret_syms(&self, expr: &Expr, rec_fn_name: &str) -> Expr {
         if let ExprKind::Call { callee, .. } = &expr.kind {
             if matches!(&callee.kind, ExprKind::Ident(n) if n == rec_fn_name) {
-                if let Some(sym) = self.cur_call_ret_syms.get(&(expr.span.start, expr.span.end)) {
+                if let Some(sym) = self.fn_state.cur_call_ret_syms.get(&(expr.span.start, expr.span.end)) {
                     return Expr {
                         kind: ExprKind::Ident(sym.clone()),
                         span: expr.span,
@@ -1278,8 +742,8 @@ impl CheckerCtx {
             return;
         }
         let Some(ename) = self
-            .adt_registry
-            .adt_name_for_type(scrutinee_ty, &self.type_aliases)
+            .smt.adt_registry
+            .adt_name_for_type(scrutinee_ty, &self.defs.type_aliases)
         else {
             return;
         };
@@ -1290,7 +754,7 @@ impl CheckerCtx {
         let pat = &arm.patterns[0];
         let (vname, sub_pats): (String, Vec<Option<String>>) = match pat {
             Pattern::Ident(v, _) => {
-                if self.adt_registry.lookup_qualified(&ename, v).is_some() {
+                if self.smt.adt_registry.lookup_qualified(&ename, v).is_some() {
                     (v.clone(), vec![])
                 } else {
                     return;
@@ -1319,7 +783,7 @@ impl CheckerCtx {
             }
             _ => return,
         };
-        let Some(vi) = self.adt_registry.lookup_qualified(&ename, &vname).cloned() else {
+        let Some(vi) = self.smt.adt_registry.lookup_qualified(&ename, &vname).cloned() else {
             return;
         };
         if sub_pats.len() != vi.field_sorts.len() {
@@ -1332,14 +796,14 @@ impl CheckerCtx {
                 None => self.fresh_internal_name(&format!("__adt_w_{}", idx)),
             };
             if let Some(ref field_en) = vi.field_enum_refs[idx] {
-                self.cur_adt_vars.insert(sym.clone(), field_en.clone());
+                self.fn_state.cur_adt_vars.insert(sym.clone(), field_en.clone());
                 if field_en == &ename {
                     if let Some(ref parent_var) = sc_ident {
-                        self.cur_adt_subterms.insert(sym.clone(), parent_var.clone());
+                        self.fn_state.cur_adt_subterms.insert(sym.clone(), parent_var.clone());
                     }
                 }
             } else if vi.field_sorts[idx] == "Bool" {
-                self.cur_bool_vars.insert(sym.clone());
+                self.fn_state.cur_bool_vars.insert(sym.clone());
             } else {
                 arm_smt_vars.insert(sym.clone());
             }
@@ -1431,13 +895,13 @@ impl CheckerCtx {
         let mut wf_rec_fns: BTreeSet<String> = BTreeSet::new();
         let mut wf_unfoldings: Vec<(String, Vec<Expr>)> = Vec::new();
         for (fname, args) in rec_calls {
-            let Some(rf) = self.smt_pure_fns.get(&fname) else {
+            let Some(rf) = self.smt.smt_pure_fns.get(&fname) else {
                 continue;
             };
             let is_opaque = rf.attrs.iter().any(|a| {
                 let n = a.name.as_str();
                 n == "verify.opaque" || n == "opaque" || n.ends_with(".opaque")
-            }) && !self.cur_revealed_fns.contains(&rf.name);
+            }) && !self.fn_state.cur_revealed_fns.contains(&rf.name);
             if is_opaque {
                 continue;
             }
@@ -1447,7 +911,7 @@ impl CheckerCtx {
             }
         }
         let self_is_wf_val = f.ret_ty.is_some()
-            && self.smt_pure_fns.contains_key(&f.name)
+            && self.smt.smt_pure_fns.contains_key(&f.name)
             && is_well_founded_nat_rec_fn(f);
         if self_is_wf_val {
             wf_rec_fns.insert(f.name.clone());
@@ -1583,7 +1047,7 @@ impl CheckerCtx {
                 continue;
             }
 
-            self.proofs.push(ProofRecord {
+            self.acc.proofs.push(ProofRecord {
                 obligation: format!(
                     "@verify.induct base+step induction on `{}` for ensures on `{}`",
                     n_name, f.name
@@ -1647,19 +1111,19 @@ impl CheckerCtx {
         if let TypeExpr::Named { name, args, span, .. } = ty {
             if name == "Bool" && args.is_empty() {
                 if var_name != "_" {
-                    self.cur_bool_vars.insert(var_name.to_string());
+                    self.fn_state.cur_bool_vars.insert(var_name.to_string());
                     // When cast to Int (`flag as Int`), a Bool is strictly in `{0, 1}` (bitmask `(0, 1)`).
                     env.set_bit_mask(var_name.to_string(), 0, 1);
                 }
                 return;
             }
-            if args.is_empty() && self.adt_registry.enums.contains_key(name) {
+            if args.is_empty() && self.smt.adt_registry.enums.contains_key(name) {
                 if var_name != "_" {
-                    self.cur_adt_vars.insert(var_name.to_string(), name.clone());
+                    self.fn_state.cur_adt_vars.insert(var_name.to_string(), name.clone());
                     // For unit enums with non-negative discriminants (e.g. `@ffi.repr(UInt8)` opcodes),
                     // seed exact discriminant known-bits `(must_ones, possible_ones)` so `pack_bits`
                     // & `(op as Int)` discharge in 100% L0Fast (`KernelRule::BvBoundsUnsat`).
-                    if let Some(ed) = self.enums.get(name)
+                    if let Some(ed) = self.defs.enums.get(name)
                         && !ed.variants.is_empty()
                         && taut_syntax::layout::explicit_int_repr_attr(&ed.attrs).is_some()
                         && ed.variants.iter().all(|v| v.fields.is_empty())
@@ -1688,7 +1152,7 @@ impl CheckerCtx {
             }
             if let Some(gvs) = self.ghost_view_sort_of_ty(ty) {
                 if var_name != "_" {
-                    self.cur_ghost_view_sorts.insert(var_name.to_string(), gvs);
+                    self.fn_state.cur_ghost_view_sorts.insert(var_name.to_string(), gvs);
                 }
                 return;
             }
@@ -1739,7 +1203,7 @@ impl CheckerCtx {
                                         BTreeMap::new(),
                                     ));
                                 } else if sk == ScalarKind::U64 {
-                                    self.cur_uint64_vars.insert(var_name.to_string());
+                                    self.fn_state.cur_uint64_vars.insert(var_name.to_string());
                                     // Exact u64::MAX = 2 * i64::MAX + 1 = 18446744073709551615
                                     let max_u64_expr = Expr {
                                         kind: ExprKind::Binary {
@@ -1782,10 +1246,10 @@ impl CheckerCtx {
                         } else {
                             crate::smt::SmtSort::Float64
                         };
-                        self.cur_float_sorts.insert(var_name.to_string(), fsort);
+                        self.fn_state.cur_float_sorts.insert(var_name.to_string(), fsort);
                     }
                 }
-            } else if let Some(alias) = self.type_aliases.get(name).cloned() {
+            } else if let Some(alias) = self.defs.type_aliases.get(name).cloned() {
                 let ty_args: &[TypeExpr] = match ty {
                     TypeExpr::Named { args, .. } => args.as_slice(),
                     _ => &[],
@@ -1801,7 +1265,7 @@ impl CheckerCtx {
                     subst.insert("self".into(), var_name.to_string());
                     smt_premises.push((pred, subst));
                 }
-            } else if let Some(rec) = self.records.get(name).cloned() {
+            } else if let Some(rec) = self.defs.records.get(name).cloned() {
                 let mut field_subst = BTreeMap::new();
                 field_subst.insert("self".into(), var_name.to_string());
                 for field in &rec.fields {
@@ -1821,7 +1285,7 @@ impl CheckerCtx {
                     env.assume_expr(&rewritten, Some(var_name));
                     smt_premises.push((rewritten, BTreeMap::new()));
                 }
-            } else if let Some(bf) = self.bitfields.get(name).cloned() {
+            } else if let Some(bf) = self.defs.bitfields.get(name).cloned() {
                 // Expose the packed bitfield value to L1 SMT (`QF_BV`) so `pte.raw()` and
                 // `let pte = Bitfield { ... }` pack cleanly via shift/mask/OR (`DEF-66`).
                 smt_int_vars.insert(var_name.to_string());
@@ -1829,7 +1293,7 @@ impl CheckerCtx {
                     self.resolve_base_type(&bf.backing_ty),
                     TypeExpr::Named { ref name, .. } if matches!(name.as_str(), "UInt64" | "USize" | "U64")
                 ) {
-                    self.cur_uint64_vars.insert(var_name.to_string());
+                    self.fn_state.cur_uint64_vars.insert(var_name.to_string());
                 }
                 for field in &bf.fields {
                     let fvar = format!("{}.{}", var_name, field.name);

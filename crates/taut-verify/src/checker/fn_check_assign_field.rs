@@ -1,0 +1,792 @@
+use super::*;
+
+impl CheckerCtx {
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn check_assign_field(
+        &mut self,
+        stmt_id: &NodeId,
+        target: &Expr,
+        obj: &Expr,
+        field: &str,
+        op: &AssignOp,
+        value: &Expr,
+        span: &Span,
+        assign_call_ret_sym: &Option<String>,
+        cur_fn: &FnDecl,
+        env: &mut L0Env,
+        smt_int_vars: &mut BTreeSet<String>,
+        smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
+        var_types: &mut BTreeMap<String, TypeExpr>,
+        mutable_vars: &mut BTreeSet<String>,
+        active_mutate: &mut Option<String>,
+        saw_return: &mut bool,
+    ) {
+                            if let ExprKind::Ident(var) = &obj.kind {
+                                if !var_types.contains_key(var) {
+                                    let disp = unshadow_semantic_name(var).unwrap_or_else(|| var.clone());
+                                    self.acc.diagnostics.push(Diagnostic {
+                                        code: "E0201".into(),
+                                        message: format!(
+                                            "undefined variable `{}` in field assignment `{}.{}`",
+                                            disp, disp, field
+                                        ),
+                                        span: *span,
+                                        notes: vec![],
+                                        counterexample: BTreeMap::new(),
+                                    });
+                                    return;
+                                }
+                                if !mutable_vars.contains(var) && var_types.contains_key(var) {
+                                    self.acc.diagnostics.push(Diagnostic {
+                                        code: "E0203".into(),
+                                        message: format!(
+                                            "cannot mutate field `{}.{}` on immutable binding `{}`",
+                                            var, field, var
+                                        ),
+                                        span: *span,
+                                        notes: vec![format!("declare `{}` with `var` or `inout`", var)],
+                                        counterexample: BTreeMap::new(),
+                                    });
+                                }
+                                let is_inside_mutate = active_mutate.as_deref() == Some(var.as_str());
+                                if let Some(ty) = var_types.get(var).cloned() {
+                                    let resolved_ty = self.resolve_base_type(&ty);
+                                    let rec_name = type_head_name(&resolved_ty);
+                                    if let Some(rec) = self.defs.records.get(&rec_name).cloned() {
+                                        let field_decl = rec.fields.iter().find(|f| f.name == *field);
+                                        let Some(fdecl) = field_decl else {
+                                            self.acc.diagnostics.push(Diagnostic {
+                                                code: "E0206".into(),
+                                                message: format!(
+                                                    "unknown field `{}` on record `{}`",
+                                                    field, rec_name
+                                                ),
+                                                span: *span,
+                                                notes: vec![],
+                                                counterexample: BTreeMap::new(),
+                                            });
+                                            return;
+                                        };
+                                        self.check_record_field_visible(&rec, fdecl, *span);
+                                        let mut eff_fty = fdecl.ty.clone();
+                                        if let TypeExpr::Named { args: obj_args, .. } = &resolved_ty {
+                                            if !rec.type_params.is_empty() && !obj_args.is_empty() {
+                                                let mut fsubst = BTreeMap::new();
+                                                for (tp, ta) in rec.type_params.iter().zip(obj_args.iter()) {
+                                                    fsubst.insert(tp.clone(), ta.clone());
+                                                }
+                                                eff_fty = subst_type_expr(&eff_fty, &fsubst);
+                                            }
+                                        }
+                                        if matches!(op, AssignOp::ShlSet | AssignOp::ShrSet) {
+                                            if self.is_float_ty(&eff_fty) {
+                                                self.acc.diagnostics.push(Diagnostic {
+                                                    code: "E0205".into(),
+                                                    message: format!(
+                                                        "bitwise shift assignment is not supported on `Float` field `{}.{}`",
+                                                        rec_name, field
+                                                    ),
+                                                    span: *span,
+                                                    notes: vec![],
+                                                    counterexample: BTreeMap::new(),
+                                                });
+                                            } else {
+                                                let rhs_base = self.resolve_base_type(&self.infer_expr_type(value, var_types));
+                                                if rhs_base.display_name() != "Any" && !self.is_int_ty(&rhs_base) {
+                                                    self.acc.diagnostics.push(Diagnostic {
+                                                        code: "E0205".into(),
+                                                        message: format!(
+                                                            "shift count for `{}.{}` expects an integer, found `{}`",
+                                                            rec_name,
+                                                            field,
+                                                            rhs_base.display_name()
+                                                        ),
+                                                        span: *span,
+                                                        notes: vec![],
+                                                        counterexample: BTreeMap::new(),
+                                                    });
+                                                }
+                                            }
+                                        } else if matches!(
+                                            op,
+                                            AssignOp::BitAndSet | AssignOp::BitOrSet | AssignOp::BitXorSet
+                                        ) && self.is_float_ty(&eff_fty)
+                                        {
+                                            self.acc.diagnostics.push(Diagnostic {
+                                                code: "E0205".into(),
+                                                message: format!(
+                                                    "bitwise assignment is not supported on `Float` field `{}.{}`",
+                                                    rec_name, field
+                                                ),
+                                                span: *span,
+                                                notes: vec![],
+                                                counterexample: BTreeMap::new(),
+                                            });
+                                        } else {
+                                            let rhs_ty = self.infer_expr_type_expected(value, Some(&eff_fty), var_types);
+                                            if !self.types_compatible(&eff_fty, &rhs_ty) {
+                                                self.acc.diagnostics.push(Diagnostic {
+                                                    code: "E0205".into(),
+                                                    message: format!(
+                                                        "type mismatch assigning to field `{}.{}`: expected `{}`, found `{}`",
+                                                        rec_name,
+                                                        field,
+                                                        eff_fty.display_name(),
+                                                        rhs_ty.display_name()
+                                                    ),
+                                                    span: *span,
+                                                    notes: vec![],
+                                                    counterexample: BTreeMap::new(),
+                                                });
+                                            }
+                                        }
+                                        // D-65 + DEF-91: Direct field mutation on an invariant-bearing
+                                        // record marks `var` as unsealed for automatic `where` restoration
+                                        // on scope exit, early `return`, or whole-value escape (zero
+                                        // `mutate` wrapper required; `@distinct` fields don't escalate).
+                                        let _ = is_inside_mutate;
+                                        if self.record_has_field_or_where_invariant(&rec) {
+                                            self.mark_record_unsealed(var, &rec, *span, smt_premises);
+                                        }
+                                        let fkey = format!("{}.{}", var, field);
+                                        let new_val_expr = match assign_op_to_binop(*op) {
+                                            None => value.clone(),
+                                            Some(bop) => Expr {
+                                                kind: ExprKind::Binary {
+                                                    op: bop,
+                                                    left: Box::new(target.clone()),
+                                                    right: Box::new(value.clone()),
+                                                },
+                                                span: *span,
+                                             id: Default::default() },
+                                        };
+                                        if self.fn_state.in_ghost
+                                            && !cur_fn.is_ghost
+                                            && !fdecl.is_ghost
+                                        {
+                                            self.acc.diagnostics.push(Diagnostic {
+                                                code: "E0702".into(),
+                                                message: format!(
+                                                    "ghost block cannot mutate non-ghost field `{}.{}`",
+                                                    var, field
+                                                ),
+                                                span: *span,
+                                                notes: vec!["only `ghost` fields may be updated inside a `ghost { ... }` block".into()],
+                                                counterexample: BTreeMap::new(),
+                                            });
+                                        }
+                                        if let Some(bw) = fdecl.bit_width {
+                                            if !self.is_bool_ty(&fdecl.ty) {
+                                                let max_v = if bw >= 64 {
+                                                    u64::MAX as i128
+                                                } else {
+                                                    ((1u64 << bw) - 1) as i128
+                                                };
+                                                let babs = env.eval_abs_int(&new_val_expr, None);
+                                                if babs.interval.max < 0 || babs.interval.min > max_v {
+                                                    self.acc.diagnostics.push(Diagnostic {
+                                                        code: "E0410".into(),
+                                                        message: format!(
+                                                            "bitfield `{}.{}` ({}-bit) value out of range 0..={}",
+                                                            rec.name, field, bw, max_v
+                                                        ),
+                                                        span: *span,
+                                                        notes: vec![],
+                                                        counterexample: BTreeMap::new(),
+                                                    });
+                                                }
+                                            }
+                                        }
+                                        if let Some(bop) = assign_op_to_binop(*op) {
+                                            let f_is_float = self.is_float_ty(&eff_fty);
+                                            if !f_is_float {
+                                                let target_sk = self.scalar_kind_of_ty(&eff_fty);
+                                                let ty_dep = self.type_depends_on_active_tparam(&eff_fty);
+                                                if matches!(bop, BinOp::Add | BinOp::Sub | BinOp::Mul) {
+                                                    if self.fn_state.in_wrapping {
+                                                        if stmt_id.is_valid() {
+                                                            self.acc.hir.wrapping_arith_nodes.insert(*stmt_id);
+                                                        }
+                                                    } else if crate::mir::prove_binop_no_overflow(bop, target, value, target_sk, env) {
+                                                        self.record_proved_no_overflow(*stmt_id, ty_dep);
+                                                        if let Some(rule) = self.try_audit_overflow_farkas(
+                                                            bop,
+                                                            target,
+                                                            value,
+                                                            target_sk,
+                                                            env,
+                                                        ) {
+                                                            self.record_farkas_audit(
+                                                                format!("overflow-free field `{:?}` (nsw)", bop),
+                                                                rule,
+                                                            );
+                                                        }
+                                                    } else {
+                                                        self.check_strict_binop_overflow(
+                                                            *stmt_id,
+                                                            bop,
+                                                            target,
+                                                            value,
+                                                            target_sk,
+                                                            ty_dep,
+                                                            cur_fn,
+                                                            env,
+                                                            smt_int_vars,
+                                                            smt_premises,
+                                                            *span,
+                                                        );
+                                                    }
+                                                } else if matches!(bop, BinOp::Div | BinOp::Mod) {
+                                                    let denom = env.eval_abs_int(value, None);
+                                                    if !denom.non_zero {
+                                                        self.acc.diagnostics.push(Diagnostic {
+                                                            code: "E0430".into(),
+                                                            message: "potential division by zero in `/=`: denominator is not proved NonZero".into(),
+                                                            span: *span,
+                                                            notes: vec!["guard denominator with `if denom != 0`".into()],
+                                                            counterexample: BTreeMap::new(),
+                                                        });
+                                                    } else {
+                                                        self.record_proved_nonzero_div(*stmt_id, ty_dep);
+                                                        if let Some(rule) = self.try_audit_nonzero_div_farkas(value, env) {
+                                                            self.record_farkas_audit("field `/=` denominator != 0", rule);
+                                                        }
+                                                    }
+                                                    self.check_signed_div_overflow_safety(
+                                                        *stmt_id,
+                                                        target,
+                                                        value,
+                                                        target_sk,
+                                                        ty_dep,
+                                                        cur_fn,
+                                                        env,
+                                                        smt_int_vars,
+                                                        smt_premises,
+                                                        *span,
+                                                    );
+                                                } else if matches!(bop, BinOp::Shl | BinOp::Shr) {
+                                                    self.check_shift_count_safety(
+                                                        *stmt_id,
+                                                        bop,
+                                                        value,
+                                                        target_sk,
+                                                        ty_dep,
+                                                        cur_fn,
+                                                        env,
+                                                        smt_int_vars,
+                                                        smt_premises,
+                                                        *span,
+                                                    );
+                                                }
+                                            }
+                                        }
+                                        let f_sk = field_decl.and_then(|f| self.float_scalar_of_ty(&f.ty));
+                                        let dst_lk = format!("__len__{}__{}", var, field);
+                                        let old_field_len = env.get_int(&dst_lk);
+                                        let new_abs = env.eval_abs_int(&new_val_expr, None);
+                                        let new_float_iv = env.eval_abs_float_with_prec(&new_val_expr, None, f_sk);
+                                        let new_is_finite = env.eval_is_finite_with_prec(&new_val_expr, None, f_sk);
+                                        let new_list_lit_len: Option<i64> = match &new_val_expr.kind {
+                                            ExprKind::List(elems) => Some(elems.len() as i64),
+                                            _ => None,
+                                        };
+                                        // Detect list-length-preserving/transforming field updates BEFORE wiping L0 facts:
+                                        enum FieldListLenOp {
+                                            None,
+                                            PushSame,
+                                            PopSame,
+                                            Filled(Expr),
+                                            CopyFrom(String, AbsInt),
+                                        }
+                                        let field_list_op = if op == &AssignOp::Set
+                                            && field_decl.is_some_and(|f| {
+                                                matches!(
+                                                    self.resolve_base_type(&f.ty),
+                                                    TypeExpr::Named { ref name, .. }
+                                                        if name == "List" || name == "Text" || name == "Bytes"
+                                                )
+                                            }) {
+                                            match &new_val_expr.kind {
+                                                ExprKind::Call { callee, args } => {
+                                                    if is_list_filled_callee(callee) && args.len() == 2 {
+                                                        FieldListLenOp::Filled(args[0].value.clone())
+                                                    } else if let ExprKind::Ident(cn) = &callee.kind {
+                                                        if cn == "push"
+                                                            && args.len() == 2
+                                                            && expr_simple_path(&args[0].value).as_deref() == Some(fkey.as_str())
+                                                        {
+                                                            FieldListLenOp::PushSame
+                                                        } else if cn == "list_pop_shrink"
+                                                            && args.len() == 1
+                                                            && expr_simple_path(&args[0].value).as_deref() == Some(fkey.as_str())
+                                                        {
+                                                            FieldListLenOp::PopSame
+                                                        } else if let Some(crs) = assign_call_ret_sym {
+                                                            let src_lk = format!("__len__{}", crs);
+                                                            let src_abs = env.get_int(&src_lk);
+                                                            FieldListLenOp::CopyFrom(src_lk, src_abs)
+                                                        } else {
+                                                            FieldListLenOp::None
+                                                        }
+                                                    } else if let Some(crs) = assign_call_ret_sym {
+                                                        let src_lk = format!("__len__{}", crs);
+                                                        let src_abs = env.get_int(&src_lk);
+                                                        FieldListLenOp::CopyFrom(src_lk, src_abs)
+                                                    } else {
+                                                        FieldListLenOp::None
+                                                    }
+                                                }
+                                                _ => {
+                                                    if let Some(sp_src) = expr_simple_path(&new_val_expr) {
+                                                        if sp_src != fkey {
+                                                            let src_lk = format!("__len__{}", sp_src.replace('.', "__"));
+                                                            let src_abs = env.get_int(&src_lk);
+                                                            FieldListLenOp::CopyFrom(src_lk, src_abs)
+                                                        } else {
+                                                            FieldListLenOp::None
+                                                        }
+                                                    } else {
+                                                        FieldListLenOp::None
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            FieldListLenOp::None
+                                        };
+                                        // Preserve exact affine linear equalities across `fkey = new_val_expr` (e.g., `self.avail -= qty; self.reserved += qty`).
+                                        let mut next_lin_env = L0Env {
+                                            linear_eqs: env.linear_eqs.clone(),
+                                            ..Default::default()
+                                        };
+                                        next_lin_env.apply_linear_assign(&fkey, &new_val_expr, None);
+                                        // Wipe stale L0 facts for `fkey` (`p.v`, `__len__p__v`, `__arr__p__v`) BEFORE storing post-assignment facts!
+                                        env.remove_var_and_fields(&fkey);
+                                        env.linear_eqs = next_lin_env.linear_eqs;
+                                        if let Some(sk) = f_sk {
+                                            env.float_precisions.insert(fkey.clone(), sk);
+                                        }
+                                        env.set_int(fkey.clone(), new_abs);
+                                        if new_is_finite {
+                                            env.finite_floats.insert(fkey.clone());
+                                        }
+                                        if let Some((lo, hi)) = new_float_iv {
+                                            env.set_float(fkey.clone(), lo, hi);
+                                        }
+                                        let is_scalar_field = field_decl.is_some_and(|f| {
+                                            self.is_int_ty(&f.ty)
+                                                || self.is_float_ty(&f.ty)
+                                                || self.is_bool_ty(&f.ty)
+                                                || self.ghost_view_sort_of_ty(&f.ty).is_some()
+                                        });
+                                        if is_scalar_field && self.expr_smt_encodable(&new_val_expr) {
+                                            let prev_fkey = self.fresh_internal_name(&format!("__ssa_{}_{}", var, field));
+                                            if let Some(fsort) = field_decl.and_then(|f| self.float_sort_of_ty(&f.ty)) {
+                                                self.fn_state.cur_float_sorts.insert(prev_fkey.clone(), fsort);
+                                                self.fn_state.cur_float_sorts.insert(fkey.clone(), fsort);
+                                            } else if field_decl.is_some_and(|f| self.is_bool_ty(&f.ty)) {
+                                                self.fn_state.cur_bool_vars.insert(prev_fkey.clone());
+                                                self.fn_state.cur_bool_vars.insert(fkey.clone());
+                                            } else if let Some(gvs) = field_decl.and_then(|f| self.ghost_view_sort_of_ty(&f.ty)) {
+                                                self.fn_state.cur_ghost_view_sorts.insert(prev_fkey.clone(), gvs);
+                                                self.fn_state.cur_ghost_view_sorts.insert(fkey.clone(), gvs);
+                                            } else {
+                                                smt_int_vars.insert(prev_fkey.clone());
+                                                smt_int_vars.insert(fkey.clone());
+                                            }
+                                            let mut rhs_renamed = new_val_expr.clone();
+                                            rename_ident_in_expr(&mut rhs_renamed, &fkey, &prev_fkey);
+                                            rename_ident_in_premises(smt_premises, &fkey, &prev_fkey);
+                                            smt_premises.push((
+                                                Self::make_bind_eq(fkey, rhs_renamed, *span),
+                                                BTreeMap::new(),
+                                            ));
+                                        } else {
+                                            match field_list_op {
+                                                FieldListLenOp::PushSame => {
+                                                    let prev_lk = self.fresh_internal_name(&format!("__ssa_len_{}_{}", var, field));
+                                                    let new_len_abs = AbsInt::top().refine_interval(
+                                                        old_field_len.interval.add(Interval { min: 1, max: 1 }),
+                                                    );
+                                                    env.set_int(dst_lk.clone(), new_len_abs);
+                                                    smt_int_vars.insert(prev_lk.clone());
+                                                    smt_int_vars.insert(dst_lk.clone());
+                                                    rename_ident_in_premises(smt_premises, &dst_lk, &prev_lk);
+                                                    // Also drop stale array element premises for `fkey` without losing `prev_lk`!
+                                                    let arr_key = format!("__arr__{}", fkey.replace('.', "__"));
+                                                    smt_premises.retain(|(p, s)| !premise_mentions_target(p, s, &arr_key));
+                                                    smt_premises.push((
+                                                        Expr {
+                                                            kind: ExprKind::Binary {
+                                                                op: BinOp::Eq,
+                                                                left: Box::new(Expr { kind: ExprKind::Ident(dst_lk), span: *span , id: Default::default() }),
+                                                                right: Box::new(Expr {
+                                                                    kind: ExprKind::Binary {
+                                                                        op: BinOp::Add,
+                                                                        left: Box::new(Expr { kind: ExprKind::Ident(prev_lk), span: *span , id: Default::default() }),
+                                                                        right: Box::new(Expr { kind: ExprKind::Int(1), span: *span , id: Default::default() }),
+                                                                    },
+                                                                    span: *span,
+                                                                 id: Default::default() }),
+                                                            },
+                                                            span: *span,
+                                                         id: Default::default() },
+                                                        BTreeMap::new(),
+                                                    ));
+                                                }
+                                                FieldListLenOp::PopSame => {
+                                                    let prev_lk = self.fresh_internal_name(&format!("__ssa_len_{}_{}", var, field));
+                                                    let popped_min = (old_field_len.interval.min - 1).max(0);
+                                                    let popped_max = (old_field_len.interval.max - 1).max(0);
+                                                    env.set_int(
+                                                        dst_lk.clone(),
+                                                        AbsInt::top().refine_interval(Interval { min: popped_min, max: popped_max }),
+                                                    );
+                                                    smt_int_vars.insert(prev_lk.clone());
+                                                    smt_int_vars.insert(dst_lk.clone());
+                                                    rename_ident_in_premises(smt_premises, &dst_lk, &prev_lk);
+                                                    let arr_key = format!("__arr__{}", fkey.replace('.', "__"));
+                                                    smt_premises.retain(|(p, s)| !premise_mentions_target(p, s, &arr_key));
+                                                    let ite_expr = Expr {
+                                                        kind: ExprKind::If {
+                                                            cond: Box::new(Expr {
+                                                                kind: ExprKind::Binary {
+                                                                    op: BinOp::Gt,
+                                                                    left: Box::new(Expr { kind: ExprKind::Ident(prev_lk.clone()), span: *span , id: Default::default() }),
+                                                                    right: Box::new(Expr { kind: ExprKind::Int(0), span: *span , id: Default::default() }),
+                                                                },
+                                                                span: *span,
+                                                             id: Default::default() }),
+                                                            then_block: Block {
+                                                                stmts: vec![],
+                                                                tail: Some(Box::new(Expr {
+                                                                    kind: ExprKind::Binary {
+                                                                        op: BinOp::Sub,
+                                                                        left: Box::new(Expr { kind: ExprKind::Ident(prev_lk), span: *span , id: Default::default() }),
+                                                                        right: Box::new(Expr { kind: ExprKind::Int(1), span: *span , id: Default::default() }),
+                                                                    },
+                                                                    span: *span,
+                                                                 id: Default::default() })),
+                                                                span: *span,
+                                                            },
+                                                            else_branch: Some(Box::new(Expr { kind: ExprKind::Int(0), span: *span , id: Default::default() })),
+                                                        },
+                                                        span: *span,
+                                                     id: Default::default() };
+                                                    smt_premises.push((
+                                                        Expr {
+                                                            kind: ExprKind::Binary {
+                                                                op: BinOp::Eq,
+                                                                left: Box::new(Expr { kind: ExprKind::Ident(dst_lk), span: *span , id: Default::default() }),
+                                                                right: Box::new(ite_expr),
+                                                            },
+                                                            span: *span,
+                                                         id: Default::default() },
+                                                        BTreeMap::new(),
+                                                    ));
+                                                }
+                                                FieldListLenOp::Filled(n_expr) => {
+                                                    smt_premises.retain(|(p, s)| !premise_mentions_target(p, s, &fkey));
+                                                    let n_abs = env.eval_abs_int(&n_expr, None);
+                                                    let fl_min = n_abs.interval.min.max(0);
+                                                    let fl_max = n_abs.interval.max.max(0);
+                                                    env.set_int(
+                                                        dst_lk.clone(),
+                                                        AbsInt::top().refine_interval(Interval { min: fl_min, max: fl_max }),
+                                                    );
+                                                    if self.expr_smt_encodable(&n_expr) {
+                                                        smt_int_vars.insert(dst_lk.clone());
+                                                        let rhs_len = if n_abs.interval.min >= 0 {
+                                                            n_expr
+                                                        } else {
+                                                            Expr {
+                                                                kind: ExprKind::If {
+                                                                    cond: Box::new(Expr {
+                                                                        kind: ExprKind::Binary {
+                                                                            op: BinOp::Ge,
+                                                                            left: Box::new(n_expr.clone()),
+                                                                            right: Box::new(Expr { kind: ExprKind::Int(0), span: *span , id: Default::default() }),
+                                                                        },
+                                                                        span: *span,
+                                                                     id: Default::default() }),
+                                                                    then_block: Block {
+                                                                        stmts: vec![],
+                                                                        tail: Some(Box::new(n_expr)),
+                                                                        span: *span,
+                                                                    },
+                                                                    else_branch: Some(Box::new(Expr { kind: ExprKind::Int(0), span: *span , id: Default::default() })),
+                                                                },
+                                                                span: *span,
+                                                             id: Default::default() }
+                                                        };
+                                                        smt_premises.push((
+                                                            Expr {
+                                                                kind: ExprKind::Binary {
+                                                                    op: BinOp::Eq,
+                                                                    left: Box::new(Expr { kind: ExprKind::Ident(dst_lk), span: *span , id: Default::default() }),
+                                                                    right: Box::new(rhs_len),
+                                                                },
+                                                                span: *span,
+                                                             id: Default::default() },
+                                                            BTreeMap::new(),
+                                                        ));
+                                                    }
+                                                }
+                                                FieldListLenOp::CopyFrom(src_lk, src_abs) => {
+                                                    smt_premises.retain(|(p, s)| !premise_mentions_target(p, s, &fkey));
+                                                    env.set_int(dst_lk.clone(), src_abs);
+                                                    smt_int_vars.insert(dst_lk.clone());
+                                                    smt_int_vars.insert(src_lk.clone());
+                                                    smt_premises.push((
+                                                        Expr {
+                                                            kind: ExprKind::Binary {
+                                                                op: BinOp::Eq,
+                                                                left: Box::new(Expr { kind: ExprKind::Ident(dst_lk), span: *span , id: Default::default() }),
+                                                                right: Box::new(Expr { kind: ExprKind::Ident(src_lk), span: *span , id: Default::default() }),
+                                                            },
+                                                            span: *span,
+                                                         id: Default::default() },
+                                                        BTreeMap::new(),
+                                                    ));
+                                                }
+                                                FieldListLenOp::None => {
+                                                    smt_premises.retain(|(p, s)| !premise_mentions_target(p, s, &fkey));
+                                                    if let Some(n) = new_list_lit_len {
+                                                        env.set_int(dst_lk.clone(), AbsInt::exact(n as i128));
+                                                        smt_int_vars.insert(dst_lk.clone());
+                                                        smt_premises.push((
+                                                            Expr {
+                                                                kind: ExprKind::Binary {
+                                                                    op: BinOp::Eq,
+                                                                    left: Box::new(Expr { kind: ExprKind::Ident(dst_lk), span: *span , id: Default::default() }),
+                                                                    right: Box::new(Expr { kind: ExprKind::Int(n), span: *span , id: Default::default() }),
+                                                                },
+                                                                span: *span,
+                                                             id: Default::default() },
+                                                            BTreeMap::new(),
+                                                        ));
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else if let Some(bf) = self.defs.bitfields.get(&rec_name).cloned() {
+                                        if let Some(bfd) = bf.fields.iter().find(|f| f.name == *field) {
+                                            let expected_fty = bfd
+                                                .ty
+                                                .clone()
+                                                .unwrap_or_else(|| bf.backing_ty.clone());
+                                            let actual_ty = self.infer_expr_type_expected(
+                                                value,
+                                                Some(&expected_fty),
+                                                var_types,
+                                            );
+                                            if !self.types_compatible(&expected_fty, &actual_ty) {
+                                                self.acc.diagnostics.push(Diagnostic {
+                                                    code: "E0205".into(),
+                                                    message: format!(
+                                                        "type mismatch assigning to bitfield `{}.{}`: expected `{}`, found `{}`",
+                                                        bf.name,
+                                                        field,
+                                                        expected_fty.display_name(),
+                                                        actual_ty.display_name()
+                                                    ),
+                                                    span: *span,
+                                                    notes: vec![],
+                                                    counterexample: BTreeMap::new(),
+                                                });
+                                            } else if !self.is_bool_ty(&expected_fty) {
+                                                let max_v = if bfd.bits >= 64 {
+                                                    u64::MAX as i128
+                                                } else {
+                                                    ((1u64 << bfd.bits) - 1) as i128
+                                                };
+                                                let babs = env.eval_abs_int(value, None);
+                                                if babs.interval.max < 0 || babs.interval.min > max_v {
+                                                    self.acc.diagnostics.push(Diagnostic {
+                                                        code: "E0410".into(),
+                                                        message: format!(
+                                                            "bitfield `{}.{}` ({}-bit) value out of range 0..={}",
+                                                            bf.name, field, bfd.bits, max_v
+                                                        ),
+                                                        span: *span,
+                                                        notes: vec![],
+                                                        counterexample: BTreeMap::new(),
+                                                    });
+                                                }
+                                                if let Some(pred) = &bfd.predicate {
+                                                    let mut local_env = env.clone();
+                                                    local_env.set_int(bfd.name.clone(), babs);
+                                                    if let L0Result::Disproved(reason) =
+                                                        local_env.check_predicate(pred, Some(&bfd.name))
+                                                    {
+                                                        self.acc.diagnostics.push(Diagnostic {
+                                                            code: "E0412".into(),
+                                                            message: format!(
+                                                                "refinement constraint not satisfied assigning to bitfield `{}.{}`",
+                                                                bf.name, field
+                                                            ),
+                                                            span: *span,
+                                                            notes: vec![reason],
+                                                            counterexample: BTreeMap::new(),
+                                                        });
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            self.acc.diagnostics.push(Diagnostic {
+                                                code: "E0206".into(),
+                                                message: format!(
+                                                    "unknown field `{}` on bitfield `{}`",
+                                                    field, bf.name
+                                                ),
+                                                span: *span,
+                                                notes: vec![],
+                                                counterexample: BTreeMap::new(),
+                                            });
+                                        }
+                                    } else if let Some(u) = self.defs.unions.get(&rec_name).cloned() {
+                                        if let Some(uf) = u.fields.iter().find(|f| f.name == *field) {
+                                            let rhs_ty = self.infer_expr_type_expected(value, Some(&uf.ty), var_types);
+                                            if !self.types_compatible(&uf.ty, &rhs_ty) {
+                                                self.acc.diagnostics.push(Diagnostic {
+                                                    code: "E0205".into(),
+                                                    message: format!(
+                                                        "type mismatch assigning to union field `{}.{}`: expected `{}`, found `{}`",
+                                                        u.name,
+                                                        field,
+                                                        uf.ty.display_name(),
+                                                        rhs_ty.display_name()
+                                                    ),
+                                                    span: *span,
+                                                    notes: vec![],
+                                                    counterexample: BTreeMap::new(),
+                                                });
+                                            }
+                                        } else {
+                                            self.acc.diagnostics.push(Diagnostic {
+                                                code: "E0206".into(),
+                                                message: format!(
+                                                    "unknown field `{}` on union `{}`",
+                                                    field, u.name
+                                                ),
+                                                span: *span,
+                                                notes: vec![],
+                                                counterexample: BTreeMap::new(),
+                                            });
+                                        }
+                                    } else if rec_name != "Any" && !self.fn_state.cur_type_params.contains(&rec_name) {
+                                        self.acc.diagnostics.push(Diagnostic {
+                                            code: "E0206".into(),
+                                            message: format!(
+                                                "cannot assign to field `{}` on non-record type `{}`",
+                                                field,
+                                                resolved_ty.display_name()
+                                            ),
+                                            span: *span,
+                                            notes: vec![],
+                                            counterexample: BTreeMap::new(),
+                                        });
+                                    }
+                                }
+                            } else {
+                                self.check_expr(
+                                    obj,
+                                    cur_fn,
+                                    env,
+                                    smt_int_vars,
+                                    smt_premises,
+                                    var_types,
+                                    mutable_vars,
+                                    active_mutate,
+                                    saw_return,
+                                );
+                                if let Some(v) = expr_root_ident(obj) {
+                                    if !mutable_vars.contains(v) && var_types.contains_key(v) {
+                                        self.acc.diagnostics.push(Diagnostic {
+                                            code: "E0203".into(),
+                                            message: format!(
+                                                "cannot mutate field `.{}` through immutable binding `{}`",
+                                                field, v
+                                            ),
+                                            span: *span,
+                                            notes: vec![format!("declare `{}` with `var` or `inout`", v)],
+                                            counterexample: BTreeMap::new(),
+                                        });
+                                    }
+                                }
+                                let obj_ty = self.resolve_base_type(&self.infer_expr_type(obj, var_types));
+                                let rec_name = type_head_name(&obj_ty);
+                                if let Some(rec) = self.defs.records.get(&rec_name).cloned() {
+                                    if let Some(fdecl) = rec.fields.iter().find(|f| f.name == *field) {
+                                        self.check_record_field_visible(&rec, fdecl, *span);
+                                        let mut fty = fdecl.ty.clone();
+                                        if let TypeExpr::Named { args: obj_args, .. } = &obj_ty {
+                                            if !rec.type_params.is_empty() && !obj_args.is_empty() {
+                                                let mut fsubst = BTreeMap::new();
+                                                for (tp, ta) in rec.type_params.iter().zip(obj_args.iter()) {
+                                                    fsubst.insert(tp.clone(), ta.clone());
+                                                }
+                                                fty = subst_type_expr(&fty, &fsubst);
+                                            }
+                                        }
+                                        let rhs_ty = self.infer_expr_type_expected(value, Some(&fty), var_types);
+                                        if !self.types_compatible(&fty, &rhs_ty) {
+                                            self.acc.diagnostics.push(Diagnostic {
+                                                code: "E0205".into(),
+                                                message: format!(
+                                                    "type mismatch assigning to field `{}.{}`: expected `{}`, found `{}`",
+                                                    rec_name,
+                                                    field,
+                                                    fty.display_name(),
+                                                    rhs_ty.display_name()
+                                                ),
+                                                span: *span,
+                                                notes: vec![],
+                                                counterexample: BTreeMap::new(),
+                                            });
+                                        }
+                                    } else {
+                                        self.acc.diagnostics.push(Diagnostic {
+                                            code: "E0206".into(),
+                                            message: format!("unknown field `{}` on record `{}`", field, rec_name),
+                                            span: *span,
+                                            notes: vec![],
+                                            counterexample: BTreeMap::new(),
+                                        });
+                                    }
+                                } else if let Some(bf) = self.defs.bitfields.get(&rec_name).cloned() {
+                                    if !bf.fields.iter().any(|f| f.name == *field) {
+                                        self.acc.diagnostics.push(Diagnostic {
+                                            code: "E0206".into(),
+                                            message: format!("unknown field `{}` on bitfield `{}`", field, bf.name),
+                                            span: *span,
+                                            notes: vec![],
+                                            counterexample: BTreeMap::new(),
+                                        });
+                                    }
+                                } else if let Some(u) = self.defs.unions.get(&rec_name).cloned() {
+                                    if !u.fields.iter().any(|f| f.name == *field) {
+                                        self.acc.diagnostics.push(Diagnostic {
+                                            code: "E0206".into(),
+                                            message: format!("unknown field `{}` on union `{}`", field, u.name),
+                                            span: *span,
+                                            notes: vec![],
+                                            counterexample: BTreeMap::new(),
+                                        });
+                                    }
+                                } else if rec_name != "Any" && !self.fn_state.cur_type_params.contains(&rec_name) {
+                                    self.acc.diagnostics.push(Diagnostic {
+                                        code: "E0206".into(),
+                                        message: format!(
+                                            "cannot assign to field `{}` on non-record type `{}`",
+                                            field,
+                                            obj_ty.display_name()
+                                        ),
+                                        span: *span,
+                                        notes: vec![],
+                                        counterexample: BTreeMap::new(),
+                                    });
+                                }
+                            }
+    }
+}

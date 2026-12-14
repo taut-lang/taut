@@ -8,7 +8,7 @@ impl CheckerCtx {
         match &te.kind {
             ExprKind::RecordLit { name, fields, .. } => {
                 let mut out = fields.clone();
-                if let Some(rec) = self.records.get(name) {
+                if let Some(rec) = self.defs.records.get(name) {
                     let provided: BTreeSet<&str> =
                         fields.iter().map(|(k, _)| k.as_str()).collect();
                     for fd in &rec.fields {
@@ -23,7 +23,7 @@ impl CheckerCtx {
             }
             ExprKind::RecordUpdate { name, base, fields, .. } => {
                 let mut out = fields.clone();
-                if let Some(rec) = self.records.get(name) {
+                if let Some(rec) = self.defs.records.get(name) {
                     let overridden: BTreeSet<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();
                     for fd in &rec.fields {
                         if !overridden.contains(fd.name.as_str()) {
@@ -77,7 +77,7 @@ impl CheckerCtx {
         var_types: &BTreeMap<String, TypeExpr>,
     ) {
         // Isolate postcondition return symbol `result` from any user parameter/const named `result`!
-        let result_collides = var_types.contains_key("result") || self.consts.contains_key("result");
+        let result_collides = var_types.contains_key("result") || self.defs.consts.contains_key("result");
         let ret_sym = if result_collides {
             self.fresh_internal_name("__ret")
         } else {
@@ -109,7 +109,7 @@ impl CheckerCtx {
         let mut ret_rec_smt_prems: Vec<(Expr, BTreeMap<String, String>)> = Vec::new();
         if let Some(rt) = &f.ret_ty
             && let TypeExpr::Named { name: rname, .. } = self.resolve_base_type(rt)
-            && let Some(rec) = self.records.get(&rname).cloned()
+            && let Some(rec) = self.defs.records.get(&rname).cloned()
         {
             let mut tmp_reals = BTreeSet::new();
             for fld in &rec.fields {
@@ -150,12 +150,14 @@ impl CheckerCtx {
                     te.span,
                 );
                 check_env.assume_expr(&unpack_eq, None);
-            } else if taut_prove::l0::L0Env::extract_linear_form(te, None).is_some() {
+            } else if let Some(lin_te) = Some(env.distinct_ctor_arg(te).unwrap_or(te))
+                && taut_prove::l0::L0Env::extract_linear_form(lin_te, None).is_some()
+            {
                 let lin_eq = Expr::new(
                     ExprKind::Binary {
                         op: BinOp::Eq,
                         left: Box::new(Expr::new(ExprKind::Ident(ret_sym.clone()), te.span)),
-                        right: Box::new(te.clone()),
+                        right: Box::new(lin_te.clone()),
                     },
                     te.span,
                 );
@@ -227,7 +229,7 @@ impl CheckerCtx {
             } else if let ExprKind::Ident(src_name) = &te.kind
                 && let Some(TypeExpr::Named { name: rname, .. }) =
                     f.ret_ty.as_ref().map(|rt| self.resolve_base_type(rt))
-                && let Some(rec) = self.records.get(&rname).cloned()
+                && let Some(rec) = self.defs.records.get(&rname).cloned()
             {
                 for fld in &rec.fields {
                     let rf = format!("{}.{}", ret_sym, fld.name);
@@ -305,7 +307,7 @@ impl CheckerCtx {
                                 check_env.copy_bytes_state(&fp, &ret_sym);
                             }
                         } else if let Some(crs) = self
-                            .cur_call_ret_syms
+                            .fn_state.cur_call_ret_syms
                             .get(&(te.span.start, te.span.end))
                             .cloned()
                         {
@@ -342,7 +344,7 @@ impl CheckerCtx {
                 ) {
                     self.record_farkas_audit(label, rule);
                 }
-                self.proofs.push(ProofRecord {
+                self.acc.proofs.push(ProofRecord {
                     obligation: format!("ensures on `{}`", f.name),
                     tier: ProofTier::L0Fast,
                     span: ens.span,
@@ -350,7 +352,7 @@ impl CheckerCtx {
                 return;
             }
             L0Result::Disproved(reason) => {
-                self.diagnostics.push(Diagnostic {
+                self.acc.diagnostics.push(Diagnostic {
                     code: "V1004".into(),
                     message: format!("postcondition `ensures` violated on `{}`", f.name),
                     span: ens.span,
@@ -368,7 +370,7 @@ impl CheckerCtx {
         // fields and assume their field type refinements in `q`.
         if let Some(rt) = &f.ret_ty
             && let TypeExpr::Named { name: rname, .. } = self.resolve_base_type(rt)
-            && let Some(rec) = self.records.get(&rname).cloned()
+            && let Some(rec) = self.defs.records.get(&rname).cloned()
         {
             for fld in &rec.fields {
                 let rf_smt = format!("{}__{}", ret_sym, fld.name);
@@ -386,7 +388,7 @@ impl CheckerCtx {
             }
             for v in &ret_rec_smt_vars {
                 let sv = v.replace('.', "__");
-                if sv != "_" && !self.cur_float_sorts.contains_key(v) && !self.cur_bool_vars.contains(v) {
+                if sv != "_" && !self.fn_state.cur_float_sorts.contains_key(v) && !self.fn_state.cur_bool_vars.contains(v) {
                     q.declare_int(sv);
                 }
             }
@@ -405,7 +407,7 @@ impl CheckerCtx {
         } else if let Some(ename) = f
             .ret_ty
             .as_ref()
-            .and_then(|rt| self.adt_registry.adt_name_for_type(rt, &self.type_aliases))
+            .and_then(|rt| self.smt.adt_registry.adt_name_for_type(rt, &self.defs.type_aliases))
         {
             q.declare_adt(ret_sym.clone(), ename);
         } else if let Some(gvs) = f
@@ -443,7 +445,7 @@ impl CheckerCtx {
         }
         if let Some(te) = tail_expr {
             if let Some((rname, fields)) = self.unwrap_record_lit_or_update(te) {
-                let rec_decl = self.records.get(&rname).cloned();
+                let rec_decl = self.defs.records.get(&rname).cloned();
                 for (fname, fexpr) in &fields {
                     let rf_smt = format!("{}__{}", ret_sym, fname);
                     let fty = rec_decl
@@ -507,7 +509,7 @@ impl CheckerCtx {
             } else if let ExprKind::Ident(src_name) = &te.kind
                 && let Some(TypeExpr::Named { name: rname, .. }) =
                     f.ret_ty.as_ref().map(|rt| self.resolve_base_type(rt))
-                && let Some(rec) = self.records.get(&rname).cloned()
+                && let Some(rec) = self.defs.records.get(&rname).cloned()
             {
                 for fld in &rec.fields {
                     let r_fld = format!("{}__{}", ret_sym, fld.name);
@@ -626,7 +628,7 @@ impl CheckerCtx {
                                 q.premises.push(format!("(= {} {})", rak, sak));
                             }
                         } else if let Some(crs) = self
-                            .cur_call_ret_syms
+                            .fn_state.cur_call_ret_syms
                             .get(&(te.span.start, te.span.end))
                             .cloned()
                         {
@@ -659,7 +661,7 @@ impl CheckerCtx {
                             // Also propagate Record field values & field lengths when tail-calling a Record-returning fn!
                             if let Some(rt) = &f.ret_ty {
                                 if let TypeExpr::Named { name: rname, .. } = self.resolve_base_type(rt) {
-                                    if let Some(rec) = self.records.get(&rname).cloned() {
+                                    if let Some(rec) = self.defs.records.get(&rname).cloned() {
                                         for fld in &rec.fields {
                                             let r_fld = format!("{}__{}", ret_sym, fld.name);
                                             let c_fld = format!("{}__{}", crs, fld.name);
@@ -702,7 +704,7 @@ impl CheckerCtx {
             q.premises.push(format!("(= {} {})", ret_sym, body_smt));
         }
         if let Err(e) = q.set_goal_expr(ens, &ens_subst) {
-            self.diagnostics.push(Diagnostic {
+            self.acc.diagnostics.push(Diagnostic {
                 code: "V1005".into(),
                 message: format!("unproved `ensures` on `{}` (Fail-Closed)", f.name),
                 span: ens.span,
@@ -733,7 +735,7 @@ impl CheckerCtx {
                         rup_rule,
                     );
                 }
-                self.proofs.push(ProofRecord {
+                self.acc.proofs.push(ProofRecord {
                     obligation: format!("ensures on `{}`", f.name),
                     tier: ProofTier::L1Smt,
                     span: ens.span,
@@ -741,7 +743,7 @@ impl CheckerCtx {
             }
             SmtOutcome::Counterexample(ce) => {
                 if dropped_call_contract_premise {
-                    self.diagnostics.push(Diagnostic {
+                    self.acc.diagnostics.push(Diagnostic {
                         code: "V1005".into(),
                         message: format!("unproved `ensures` on `{}` (Fail-Closed)", f.name),
                         span: ens.span,
@@ -751,7 +753,7 @@ impl CheckerCtx {
                         counterexample: BTreeMap::new(),
                     });
                 } else {
-                    self.diagnostics.push(Diagnostic {
+                    self.acc.diagnostics.push(Diagnostic {
                         code: "V1004".into(),
                         message: format!("postcondition `ensures` may be violated on `{}`", f.name),
                         span: ens.span,
@@ -771,17 +773,17 @@ impl CheckerCtx {
                         &ret_sym,
                         &bounds,
                         smt_premises,
-                        &self.smt_pure_fns,
+                        &self.smt.smt_pure_fns,
                     )
                 {
-                    self.proofs.push(ProofRecord {
+                    self.acc.proofs.push(ProofRecord {
                         obligation: format!("ensures on `{}`", f.name),
                         tier: ProofTier::L1Smt,
                         span: ens.span,
                     });
                     return;
                 }
-                self.diagnostics.push(Diagnostic {
+                self.acc.diagnostics.push(Diagnostic {
                     code: "V1005".into(),
                     message: format!("unproved `ensures` on `{}` (Fail-Closed)", f.name),
                     span: ens.span,
@@ -821,7 +823,7 @@ impl CheckerCtx {
                     }
                 }
                 break;
-            } else if let Some(alias) = self.type_aliases.get(&name) {
+            } else if let Some(alias) = self.defs.type_aliases.get(&name) {
                 if let Some(pred) = instantiate_alias_predicate(alias, &args) {
                     tmp.assume_expr(&pred, Some("__elem__"));
                     refined = true;
@@ -845,7 +847,7 @@ impl CheckerCtx {
             let TypeExpr::Named { name, args, .. } = cur else {
                 break;
             };
-            let Some(alias) = self.type_aliases.get(&name) else {
+            let Some(alias) = self.defs.type_aliases.get(&name) else {
                 break;
             };
             if let Some(p) = instantiate_alias_predicate(alias, &args) {
@@ -894,9 +896,9 @@ impl CheckerCtx {
         };
 
         let mut env = L0Env {
-            pure_fns: self.pure_fns.clone(),
-            pure_fn_overloads: self.pure_fn_overloads.clone(),
-            type_aliases: self.type_aliases.clone(),
+            pure_fns: self.defs.pure_fns.clone(),
+            pure_fn_overloads: self.defs.pure_fn_overloads.clone(),
+            type_aliases: self.defs.type_aliases.clone(),
             ..Default::default()
         };
         let mut smt_int_vars = BTreeSet::new();
@@ -1040,7 +1042,7 @@ impl CheckerCtx {
                     env.float_precisions.insert(var_name.to_string(), sk);
                     real_vars.insert(var_name.to_string());
                 }
-            } else if let Some(alias) = self.type_aliases.get(name) {
+            } else if let Some(alias) = self.defs.type_aliases.get(name) {
                 self.assume_type_facts_readonly(var_name, &alias.base, env, smt_int_vars, real_vars, smt_premises);
                 let ty_args: &[TypeExpr] = match ty {
                     TypeExpr::Named { args, .. } => args.as_slice(),
@@ -1618,35 +1620,35 @@ impl CheckerCtx {
             smt_int_vars.insert(nk);
         }
         let float_moves: Vec<(String, String, crate::smt::SmtSort)> = self
-            .cur_float_sorts
+            .fn_state.cur_float_sorts
             .iter()
             .filter_map(|(k, &fs)| {
                 crate::l0::rename_key_var(k, call_ret, target).map(|nk| (k.clone(), nk, fs))
             })
             .collect();
         for (ok, nk, fs) in float_moves {
-            self.cur_float_sorts.remove(&ok);
-            self.cur_float_sorts.entry(nk).or_insert(fs);
+            self.fn_state.cur_float_sorts.remove(&ok);
+            self.fn_state.cur_float_sorts.entry(nk).or_insert(fs);
         }
         let bool_moves: Vec<(String, String)> = self
-            .cur_bool_vars
+            .fn_state.cur_bool_vars
             .iter()
             .filter_map(|k| crate::l0::rename_key_var(k, call_ret, target).map(|nk| (k.clone(), nk)))
             .collect();
         for (ok, nk) in bool_moves {
-            self.cur_bool_vars.remove(&ok);
-            self.cur_bool_vars.insert(nk);
+            self.fn_state.cur_bool_vars.remove(&ok);
+            self.fn_state.cur_bool_vars.insert(nk);
         }
         let gv_moves: Vec<(String, String, crate::smt::SmtSort)> = self
-            .cur_ghost_view_sorts
+            .fn_state.cur_ghost_view_sorts
             .iter()
             .filter_map(|(k, &gs)| {
                 crate::l0::rename_key_var(k, call_ret, target).map(|nk| (k.clone(), nk, gs))
             })
             .collect();
         for (ok, nk, gs) in gv_moves {
-            self.cur_ghost_view_sorts.remove(&ok);
-            self.cur_ghost_view_sorts.entry(nk).or_insert(gs);
+            self.fn_state.cur_ghost_view_sorts.remove(&ok);
+            self.fn_state.cur_ghost_view_sorts.entry(nk).or_insert(gs);
         }
     }
 }
