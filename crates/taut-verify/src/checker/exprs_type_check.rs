@@ -934,6 +934,16 @@ impl CheckerCtx {
                         });
                         return;
                     }
+                    if let Some(ce) = q.try_probe_counterexample() {
+                        self.acc.diagnostics.push(Diagnostic {
+                            code: "E0410".into(),
+                            message: format!("{} may violate refinement type `{}`", context, name),
+                            span,
+                            notes: vec!["concrete counterexample found by L0 verifier".into()],
+                            counterexample: ce,
+                        });
+                        return;
+                    }
                     match q.solve() {
                         SmtOutcome::Proved => self.acc.proofs.push(ProofRecord {
                             obligation: format!("{} satisfies `{}`", context, name),
@@ -1047,6 +1057,16 @@ impl CheckerCtx {
                         span,
                         notes: vec![e],
                         counterexample: BTreeMap::new(),
+                    });
+                    return;
+                }
+                if let Some(ce) = q.try_probe_counterexample() {
+                    self.acc.diagnostics.push(Diagnostic {
+                        code: "E0410".into(),
+                        message: format!("{} may violate refinement type `{}`", context, name),
+                        span,
+                        notes: vec!["concrete counterexample found by L0 verifier".into()],
+                        counterexample: ce,
                     });
                     return;
                 }

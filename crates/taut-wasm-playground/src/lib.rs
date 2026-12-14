@@ -951,4 +951,63 @@ pub fn main() Text {
         assert!(rv.contains("f=3.5|f32=1.5|acc=16|"), "unexpected float/loop in: {rv}");
         assert!(rv.contains("p=Packet(id=7, name=ok)|eq=false"), "unexpected derive Display/Default/Eq in: {rv}");
     }
+
+    #[test]
+    fn wasm_playground_refutes_remaining_unconstrained_percent_via_l0_probe_without_z3() {
+        let bad_src = r#"
+pub type Percent = Int where 0 <= self && self <= 100
+pub pure fn remaining(used Int) Percent { 100 - used }
+pub fn main() Int {
+    let left Percent = remaining(110)
+    print(left)
+    left
+}
+"#;
+        let chk = call("check", bad_src);
+        assert_eq!(chk["ok"], false, "unconstrained remaining() must fail check: {chk}");
+        assert_eq!(
+            chk["summary"]["wasm_smt_deferred_count"], 0,
+            "L0 probe must refute immediately with 0 deferred SMT diagnostics: {chk}"
+        );
+        let diags = chk["diagnostics"].as_array().unwrap();
+        let e0410 = diags
+            .iter()
+            .find(|d| d["code"] == "E0410")
+            .unwrap_or_else(|| panic!("expected E0410 diagnostic, got: {chk}"));
+        assert_eq!(e0410["wasm_smt_deferred"], false);
+        assert_eq!(e0410["counterexample"]["used"], "-1");
+        assert!(
+            e0410["notes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n.as_str().unwrap_or("").contains("L0 verifier")),
+            "expected L0 verifier note, got: {e0410}"
+        );
+
+        // Run must also be blocked (fail-closed, not allowed through as deferred!).
+        let run = call("run", bad_src);
+        assert_eq!(run["ok"], false, "run must be blocked on E0410: {run}");
+
+        // Tightening `used` to `Percent` proves `remaining` via L0 and catches `remaining(110)` via E0410.
+        let call_bad_src = r#"
+pub type Percent = Int where 0 <= self && self <= 100
+pub pure fn remaining(used Percent) Percent { 100 - used }
+pub fn main() Int {
+    let left Percent = remaining(110)
+    left
+}
+"#;
+        let chk2 = call("check", call_bad_src);
+        assert_eq!(chk2["ok"], false, "remaining(110) must fail check: {chk2}");
+        assert_eq!(chk2["summary"]["wasm_smt_deferred_count"], 0);
+        assert!(
+            chk2["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["code"] == "E0410" && d["wasm_smt_deferred"] == false),
+            "expected non-deferred E0410 at remaining(110), got: {chk2}"
+        );
+    }
 }

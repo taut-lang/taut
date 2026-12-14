@@ -687,6 +687,20 @@ impl CheckerCtx {
                     }
                 }
                 let te_resolved = self.replace_call_ret_syms(te);
+                let crs_bound = self
+                    .fn_state
+                    .cur_call_ret_syms
+                    .get(&(te.span.start, te.span.end))
+                    .is_some_and(|crs| {
+                        q.is_expr_declared(
+                            &Expr {
+                                kind: ExprKind::Ident(crs.clone()),
+                                span: te.span,
+                                id: Default::default(),
+                            },
+                            &BTreeMap::new(),
+                        )
+                    });
                 if q.add_binding_eq(&ret_sym, &te_resolved, &BTreeMap::new()).is_ok() {
                     // bound via proof-only ANF call-return symbols (linked to callee `ensures`
                     // under exact branch path conditions AND pure `define-fun` bodies)
@@ -696,12 +710,19 @@ impl CheckerCtx {
                     && let Ok(body_smt) = q.encode_block_with_default_fp(&f.body, &BTreeMap::new(), ret_fp_sort)
                 {
                     q.premises.push(format!("(= {} {})", ret_sym, body_smt));
+                } else if !crs_bound {
+                    q.allow_concrete_probe = false;
                 }
             }
         } else if q.is_block_declared(&f.body, &BTreeMap::new())
             && let Ok(body_smt) = q.encode_block_with_default_fp(&f.body, &BTreeMap::new(), ret_fp_sort)
         {
             q.premises.push(format!("(= {} {})", ret_sym, body_smt));
+        } else {
+            q.allow_concrete_probe = false;
+        }
+        if dropped_call_contract_premise {
+            q.allow_concrete_probe = false;
         }
         if let Err(e) = q.set_goal_expr(ens, &ens_subst) {
             self.acc.diagnostics.push(Diagnostic {
@@ -710,6 +731,16 @@ impl CheckerCtx {
                 span: ens.span,
                 notes: vec![e],
                 counterexample: BTreeMap::new(),
+            });
+            return;
+        }
+        if let Some(ce) = q.try_probe_counterexample() {
+            self.acc.diagnostics.push(Diagnostic {
+                code: "V1004".into(),
+                message: format!("postcondition `ensures` may be violated on `{}`", f.name),
+                span: ens.span,
+                notes: vec!["concrete counterexample found by L0 verifier".into()],
+                counterexample: ce,
             });
             return;
         }
