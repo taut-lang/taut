@@ -324,6 +324,26 @@ Building large pure-Taut compilers and runtimes (`kova`, `anvil`, `plumb`, `spin
 2. **Why 64-bit freestanding targets (`riscv64-freestanding`, `aarch64-freestanding`, `x86_64-freestanding`) + `--lib obj --no-runtime` stdlib pruning**:
    - Building 64-bit micro-OS kernels (`taut-lang/keel`) requires ELF64 relocatable objects (`EM_RISCV`, `EM_AARCH64`, `EM_X86_64`, `-mno-red-zone` on x86_64) with zero undefined runtime/libc symbols. Pruning unreachable `std/` helpers during `--lib obj --no-runtime` in both `taut-llvm` and `taut-kova` allows kernels to import zero-heap stdlib modules (`std.mem`, `std.freestanding`) without pulling hosted `taut_rc_*`/`taut_sys_*` symbols into the emitted `.o`.
 
+---
+
+## 2026-12-14 · Standard Library Tiering, Frozen `api/` Liskov Gate & 3-Axis `taut.toml` Compatibility (`D-69`, `D-70`)
+
+### Problem Statement & Ecosystem Drivers
+As Taut moves toward `1.0` with a growing pure-Taut ecosystem (`kova`, `anvil`, `plumb`, `spindle`, `wasmvm`, `keel`, `p9ir`, `taut-kit`), two stability gaps needed a permanent mechanical solution:
+1. **Unchecked `std/` API & formal-contract drift**: Breaking changes to a public signature, `pub` field visibility, `pure`/`@mem.no_heap` guarantee, or even a tightened `requires` / loosened `ensures` clause silently broke downstream callers' proofs without a CI compatibility gate.
+2. **Coupled compiler/stdlib/semantics versioning**: A single `min_taut_version` floor could not distinguish between (a) the maximum `std/` API surface a package is allowed to depend on (`taut = "X.Y"`), (b) which newer compiler toolchain should be invoked automatically (`toolchain = "tautX.Y.Z"`), and (c) opt-in per-package behavioral switches (`[compat]`).
+
+### Design Trade-Offs & Chosen Architecture
+1. **Why Go-style `api/` snapshots + Z3 Liskov entailment (`D-70`) instead of pure textual diffing**:
+   - Textual signature diffs catch renames and type changes, but cannot distinguish a backwards-compatible contract improvement (relaxing `requires x >= 0` -> `requires x >= -1` or strengthening `ensures result >= 0` -> `ensures result > 0`) from a breaking Liskov violation (tightening `requires` or weakening `ensures`).
+   - Extracting canonical AST lines in `taut-pkg::api_spec` (zero regex, normalizing file-local `import ... as alias` prefixes) and pairing `taut-pkg::api_spec_check` with a live Z3 `SmtQuery` entailment oracle in `taut-cli` keeps `taut-pkg` strictly `[taut-syntax]`-only (zero reverse workspace edges) while giving `taut api check` exact semantic Liskov verification.
+2. **Why `E0236` lives in `taut-pkg` via `prog.comptime_diagnostics`**:
+   - Enforcing per-package `taut = "X.Y"` stdlib API ceilings right after `expand_program` in `taut-pkg` automatically covers `taut check`, `build`, `run`, `test`, and `lsp`, invalidates `.tautmeta` and verification caches automatically via `prog.comptime_diagnostics`, and preserves the strict crate DAG.
+3. **Why bundled `~/.taut/toolchains/taut-<ver>/` pairs compiler + `std/` atomically**:
+   - Like Go's `GOTOOLCHAIN`, switching to a newer compiler binary without switching `std/` causes subtle runtime/intrinsic skew. Re-executing with `TAUT_TOOLCHAIN_REEXEC=1` and binding `TAUT_STD_DIR` to the switched toolchain's bundled `share/taut/std/` keeps compiler, `std/`, and `api/` locked in lockstep while leaving `TAUT_TOOLCHAIN=local` as the zero-overhead default.
+4. **Why `D-69` separates Tier-0 freestanding, Tier-1 frozen hosted `std/`, and Tier-2 `packages/*`**:
+   - Freezing domain-specific AI/UI/Web/DB frameworks inside `std/` at `1.0` would either ossify fast-moving frameworks or force breaking `std/` changes. Tiering guarantees Tier-0 stays bare-metal safe (`keel`), Tier-1 stays backwards-compatible forever under `D-70`, and Tier-2 iterates independently in `packages/*`.
+
 
 
 

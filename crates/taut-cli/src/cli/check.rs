@@ -36,8 +36,10 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
     let include_tests = args.iter().any(|a| a == "--tests");
     let mir_verify_mode = args.iter().any(|a| a == "--mir-verify")
         || std::env::var("TAUT_MIR_VERIFY").as_deref() == Ok("1");
-    let strict_overflow_mode = args.iter().any(|a| a == "--strict-overflow")
-        || std::env::var("TAUT_STRICT_OVERFLOW").as_deref() == Ok("1");
+    let cli_strict_overflow = args.iter().any(|a| a == "--strict-overflow");
+    let env_strict_overflow = std::env::var("TAUT_STRICT_OVERFLOW").ok();
+    let mut strict_overflow_mode = cli_strict_overflow
+        || env_strict_overflow.as_deref() == Some("1");
     let strict_wired_mode = args.iter().any(|a| a == "--strict-wired")
         || std::env::var("TAUT_STRICT_WIRED").as_deref() == Ok("1");
     let no_meta_cache = args.iter().any(|a| a == "--no-meta-cache")
@@ -195,6 +197,14 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         eprintln!("usage: taut check [file.taut|pkg_dir]... [--tests] [--workspace] [--json] [--print-dep-graph] [--profile-proofs] [--profile-compile] [--verbose-std] [--no-meta-cache] [--format text|json|sarif] [--emit-proofs <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>] [--emit-meta <out.tautmeta>]");
         return ExitCode::from(2);
     };
+
+    if !cli_strict_overflow && env_strict_overflow.is_none() {
+        if let Ok(Some(m)) = taut_pkg::find_enclosing_manifest_unchecked(Path::new(file)) {
+            if let Some(v) = m.compat_bool("strict_overflow") {
+                strict_overflow_mode = v;
+            }
+        }
+    }
 
     let t_total = std::time::Instant::now();
     taut_verify::rss_profile::checkpoint("cli:start");

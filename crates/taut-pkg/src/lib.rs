@@ -164,6 +164,12 @@ pub struct TautManifest {
     pub publish_registries: Vec<String>,
     /// Optional extra relative file paths to bundle during `taut pkg publish`.
     pub include: Vec<String>,
+    /// Per-package forward-compatible language & stdlib API ceiling (`taut = "0.7"`, `D-70`).
+    pub taut: Option<String>,
+    /// Minimum/preferred bundled toolchain auto-switch target (`toolchain = "taut0.7.2"`, `D-70`).
+    pub toolchain: Option<String>,
+    /// Explicit per-package compatibility overrides declared under `[compat]` (e.g. `strict_overflow = false`, `D-70`).
+    pub compat: BTreeMap<String, String>,
     /// Optional minimum required `taut` compiler SemVer (`min_taut_version = "0.4.0"`).
     pub min_taut_version: Option<String>,
     /// Optional exact pinned `taut` compiler SemVer (`taut_version = "0.4.0"`).
@@ -188,6 +194,7 @@ impl TautManifest {
             Root,
             Module,
             Toolchain,
+            Compat,
             Workspace,
             Configuration,
             Registry(String),
@@ -232,6 +239,8 @@ impl TautManifest {
                     sec = Section::Module;
                 } else if header == "toolchain" {
                     sec = Section::Toolchain;
+                } else if header == "compat" {
+                    sec = Section::Compat;
                 } else if header == "workspace" {
                     sec = Section::Workspace;
                 } else if header == "configuration" || header == "config" {
@@ -281,6 +290,16 @@ impl TautManifest {
                     "include" => {
                         manifest.include = parse_toml_str_array(v_trimmed);
                     }
+                    "taut" => {
+                        if !val.is_empty() {
+                            manifest.taut = Some(val);
+                        }
+                    }
+                    "toolchain" => {
+                        if !val.is_empty() {
+                            manifest.toolchain = Some(val);
+                        }
+                    }
                     "min_taut_version" => {
                         if !val.is_empty() {
                             manifest.min_taut_version = Some(val);
@@ -294,6 +313,16 @@ impl TautManifest {
                     _ => {}
                 },
                 Section::Toolchain => match key {
+                    "taut" => {
+                        if !val.is_empty() {
+                            manifest.taut = Some(val);
+                        }
+                    }
+                    "toolchain" => {
+                        if !val.is_empty() {
+                            manifest.toolchain = Some(val);
+                        }
+                    }
                     "min_taut_version" | "min_version" => {
                         if !val.is_empty() {
                             manifest.min_taut_version = Some(val);
@@ -306,6 +335,9 @@ impl TautManifest {
                     }
                     _ => {}
                 },
+                Section::Compat => {
+                    manifest.compat.insert(key.to_string(), val);
+                }
                 Section::Workspace => {
                     if key == "members" {
                         manifest.workspace_members = parse_toml_str_array(v_trimmed);
@@ -354,7 +386,9 @@ impl TautManifest {
         Ok(manifest)
     }
 
-    pub fn load_from_dir(dir: &Path) -> Result<Option<Self>, String> {
+    /// Loads `taut.toml` from `dir` without checking the active toolchain version
+    /// (used during startup `TAUT_TOOLCHAIN=auto` dispatch before delegating to a newer toolchain).
+    pub fn load_from_dir_unchecked(dir: &Path) -> Result<Option<Self>, String> {
         let toml_path = dir.join("taut.toml");
         if !toml_path.is_file() {
             return Ok(None);
@@ -363,27 +397,77 @@ impl TautManifest {
             .map_err(|e| format!("failed to read `{}`: {}", toml_path.display(), e))?;
         let canon_dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
         let manifest = Self::parse(&src, canon_dir)?;
+        Ok(Some(manifest))
+    }
+
+    pub fn load_from_dir(dir: &Path) -> Result<Option<Self>, String> {
+        let Some(manifest) = Self::load_from_dir_unchecked(dir)? else {
+            return Ok(None);
+        };
         manifest.check_toolchain_version(env!("CARGO_PKG_VERSION"))?;
         Ok(Some(manifest))
     }
 
-    /// Fail-closed SemVer verification of `min_taut_version` and `taut_version` declared in `taut.toml`.
-    pub fn check_toolchain_version(&self, current_ver: &str) -> Result<(), String> {
-        fn parse_semver3(s: &str) -> Option<(u64, u64, u64)> {
-            let core = s.trim().trim_start_matches('v').split('-').next()?;
-            let mut parts = core.split('.');
-            let maj = parts.next()?.parse::<u64>().ok()?;
-            let min = parts.next().unwrap_or("0").parse::<u64>().ok()?;
-            let pat = parts.next().unwrap_or("0").parse::<u64>().ok()?;
-            if parts.next().is_some() {
-                return None;
-            }
-            Some((maj, min, pat))
+    /// Parses a boolean override from `[compat]` (e.g. `strict_overflow = true|false`).
+    pub fn compat_bool(&self, key: &str) -> Option<bool> {
+        match self.compat.get(key).map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("true" | "1" | "yes" | "on") => Some(true),
+            Some("false" | "0" | "no" | "off") => Some(false),
+            _ => None,
         }
-        let cur = parse_semver3(current_ver)
+    }
+
+    /// Parses the forward-compatible `taut = "X.Y"` ceiling if declared.
+    pub fn parsed_taut_version(&self) -> Result<Option<toolchain::TautVersion>, String> {
+        match self.taut.as_deref() {
+            None => Ok(None),
+            Some(raw) => toolchain::TautVersion::parse(raw).map(Some).ok_or_else(|| {
+                format!(
+                    "`{}/taut.toml`: invalid `taut = \"{}\"` (expected `major.minor` or SemVer, e.g. `0.7`)",
+                    self.root_dir.display(),
+                    raw
+                )
+            }),
+        }
+    }
+
+    /// Fail-closed SemVer verification of 3-axis `taut`/`toolchain` (`D-70`) and legacy
+    /// `min_taut_version`/`taut_version` declared in `taut.toml`.
+    pub fn check_toolchain_version(&self, current_ver: &str) -> Result<(), String> {
+        let cur = toolchain::TautVersion::parse(current_ver)
             .ok_or_else(|| format!("invalid current taut version `{}`", current_ver))?;
+        if let Some(req_v) = self.parsed_taut_version()? {
+            if !cur.satisfies_floor(req_v) {
+                let tc_hint = self
+                    .toolchain
+                    .as_deref()
+                    .map(|tc| format!(" (or set `TAUT_TOOLCHAIN=auto` to switch to `{}`)", tc))
+                    .unwrap_or_else(|| {
+                        " (upgrade your toolchain or set `TAUT_TOOLCHAIN=auto` with a bundled `~/.taut/toolchains/` install)".to_string()
+                    });
+                return Err(format!(
+                    "`{}/taut.toml` requires `taut = \"{}\"` (forward-compatible floor), but active toolchain is `taut {}`{}",
+                    self.root_dir.display(),
+                    req_v,
+                    current_ver,
+                    tc_hint
+                ));
+            }
+        }
+        if let Some(ref tc) = self.toolchain {
+            if !tc.eq_ignore_ascii_case("local")
+                && !tc.eq_ignore_ascii_case("default")
+                && toolchain::TautVersion::parse(tc).is_none()
+            {
+                return Err(format!(
+                    "`{}/taut.toml`: invalid `toolchain = \"{}\"` (expected e.g. `taut0.7.2`, `0.7.2`, or `local`)",
+                    self.root_dir.display(),
+                    tc
+                ));
+            }
+        }
         if let Some(ref req) = self.min_taut_version {
-            let min_v = parse_semver3(req).ok_or_else(|| {
+            let min_v = toolchain::TautVersion::parse(req).ok_or_else(|| {
                 format!(
                     "`{}/taut.toml`: invalid `min_taut_version = \"{}\"` (expected SemVer e.g. `0.4.0`)",
                     self.root_dir.display(),
@@ -400,14 +484,14 @@ impl TautManifest {
             }
         }
         if let Some(ref pinned) = self.taut_version {
-            let pin_v = parse_semver3(pinned).ok_or_else(|| {
+            let pin_v = toolchain::TautVersion::parse(pinned).ok_or_else(|| {
                 format!(
                     "`{}/taut.toml`: invalid `taut_version = \"{}\"` (expected SemVer e.g. `0.4.0`)",
                     self.root_dir.display(),
                     pinned
                 )
             })?;
-            if cur != pin_v {
+            if cur.as_tuple() != pin_v.as_tuple() {
                 return Err(format!(
                     "`{}/taut.toml` pins exact toolchain `taut_version = \"{}\"` , but active toolchain is `taut {}`",
                     self.root_dir.display(),
@@ -724,6 +808,32 @@ pub(crate) fn unquote_toml_str(s: &str) -> String {
     } else {
         s.to_string()
     }
+}
+
+/// Walk upward from `start` to find the nearest enclosing `taut.toml` module manifest
+/// without rejecting newer `taut`/`toolchain` requirements (for `TAUT_TOOLCHAIN=auto` dispatch).
+pub fn find_enclosing_manifest_unchecked(start: &Path) -> Result<Option<TautManifest>, String> {
+    let base = if start.is_file() {
+        start.parent().unwrap_or_else(|| Path::new("."))
+    } else {
+        start
+    };
+    let mut cur = fs::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
+    for _ in 0..16 {
+        if let Some(m) = TautManifest::load_from_dir_unchecked(&cur)? {
+            if m.name.is_empty() && !m.workspace_members.is_empty() {
+                if !cur.pop() {
+                    break;
+                }
+                continue;
+            }
+            return Ok(Some(m));
+        }
+        if !cur.pop() {
+            break;
+        }
+    }
+    Ok(None)
 }
 
 /// Walk upward from `start` to find the nearest enclosing `taut.toml` module manifest.
@@ -1110,9 +1220,73 @@ pub fn load_package_with_overlays(
     prog.items.shrink_to_fit();
     pkg_rss_checkpoint("pkg:after_drop_loader");
     taut_syntax::expand_program(&mut prog)?;
+    // Enforce per-package `taut = "X.Y"` stdlib API version ceilings (`E0236`, `D-70`).
+    enforce_std_api_ceilings(&mut prog, entry, manifest.as_ref())?;
     prog.items.shrink_to_fit();
     pkg_rss_checkpoint("pkg:after_expand_program");
     Ok(prog)
+}
+
+fn enforce_std_api_ceilings(
+    prog: &mut Program,
+    entry: &Path,
+    root_manifest: Option<&TautManifest>,
+) -> Result<(), String> {
+    let mut dir_cache: BTreeMap<PathBuf, Option<(toolchain::TautVersion, String)>> = BTreeMap::new();
+    let mut file_ceilings: BTreeMap<u32, (toolchain::TautVersion, String)> = BTreeMap::new();
+    let root_dir_canon = root_manifest.map(|m| m.root_dir.clone());
+    let root_ceiling = match root_manifest {
+        Some(m) => m
+            .parsed_taut_version()?
+            .map(|v| (v, m.root_dir.join("taut.toml").display().to_string())),
+        None => None,
+    };
+
+    for (fid, path_str) in prog.source_files.iter().enumerate() {
+        if fid == 0 || path_str.starts_with('<') {
+            continue;
+        }
+        let norm = path_str.replace('\\', "/");
+        if norm.contains("/std/") || norm.starts_with("std/") {
+            continue;
+        }
+        let p = Path::new(path_str);
+        let dir = p.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
+        let entry_val = if let Some(cached) = dir_cache.get(&dir) {
+            cached.clone()
+        } else {
+            let computed = if root_dir_canon
+                .as_ref()
+                .is_some_and(|rd| dir == *rd || dir.starts_with(rd))
+            {
+                root_ceiling.clone()
+            } else {
+                match find_enclosing_manifest(&dir)? {
+                    Some(m) => m
+                        .parsed_taut_version()?
+                        .map(|v| (v, m.root_dir.join("taut.toml").display().to_string())),
+                    None => None,
+                }
+            };
+            dir_cache.insert(dir, computed.clone());
+            computed
+        };
+        if let Some(ceiling) = entry_val {
+            file_ceilings.insert(fid as u32, ceiling);
+        }
+    }
+
+    if file_ceilings.is_empty() {
+        return Ok(());
+    }
+    let Some(api_dir) = toolchain::discover_api_dir(entry) else {
+        return Ok(());
+    };
+    let Ok(baseline) = api_spec::load_api_dir(&api_dir) else {
+        return Ok(());
+    };
+    api_spec_check::check_program_std_api_version(prog, &file_ceilings, &baseline.version_index);
+    Ok(())
 }
 
 pub(crate) enum ResolvedImportTarget {
@@ -1187,13 +1361,22 @@ pub(crate) fn source_file_stem(path: &Path) -> String {
 }
 
 
+pub mod api_spec;
+pub mod api_spec_check;
+mod api_spec_parse;
+#[cfg(test)]
+mod api_spec_tests;
 pub mod dep_graph;
 mod loader;
 mod pkg_ops;
 mod rewrite;
+pub mod toolchain;
 
+pub use api_spec::*;
+pub use api_spec_check::*;
 pub use dep_graph::*;
 pub use pkg_ops::*;
+pub use toolchain::*;
 use loader::*;
 use rewrite::*;
 

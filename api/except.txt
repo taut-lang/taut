@@ -1,0 +1,3 @@
+# Approved Standard Library API Compatibility Exceptions (D-70)
+# Each line MUST match the exact canonical `pkg <mod>, ...` grammar and include a `#<pr-or-decision>` rationale tag.
+# Empty on baseline `taut0.6.txt`.

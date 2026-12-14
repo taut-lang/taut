@@ -83,7 +83,13 @@ fn run_main() -> ExitCode {
         }
     }
 
+    if let Some(code) = cli::api::maybe_reexec_toolchain(&args) {
+        return code;
+    }
+
     match subcmd {
+        "api" => cli::api::cmd_api(sub_args),
+        "toolchain" => cli::api::cmd_toolchain(sub_args),
         "check" => cli::check::cmd_check(sub_args),
         "run" => cli::run_test::cmd_run(sub_args),
         "test" => cli::run_test::cmd_test(sub_args),
@@ -141,6 +147,32 @@ fn has_help_flag(args: &[String]) -> bool {
 
 fn subcommand_help(subcmd: &str) -> Option<&'static str> {
     match subcmd {
+        "api" => Some(
+            "taut api — Dump & verify frozen standard-library API & Liskov formal contracts (D-70)\n\n\
+             USAGE:\n  \
+               taut api dump [--std-dir <path>] [--out <path>] [--pkg <prefix>]\n  \
+               taut api check [--api-dir <path>] [--std-dir <path>] [--pkg <prefix>] [--require-next] [--json]\n\n\
+             OPTIONS:\n  \
+               --std-dir <path>            Override `std/` directory root\n  \
+               --api-dir <path>            Override `api/` baseline directory root\n  \
+               --out <path>                Write canonical sorted API spec to `<path>`\n  \
+               --pkg <prefix>              Filter extraction/check to packages matching `<prefix>`\n  \
+               --require-next              Fail closed on any new public API not staged in `api/next/*.txt` with `#<id>`\n  \
+               --no-smt                    Disable Z3 SMT Liskov entailment oracle (exact alpha-renamed check only)\n  \
+               --json                      Emit structured JSON compatibility report\n  \
+               -h, --help                  Print this help message",
+        ),
+        "toolchain" => Some(
+            "taut toolchain — Inspect bundled `~/.taut/toolchains/` installations & active compatibility mode (D-70)\n\n\
+             USAGE:\n  \
+               taut toolchain list [--json]\n  \
+               taut toolchain current [--json]\n  \
+               taut toolchain path [<version>]\n\n\
+             ENVIRONMENT:\n  \
+               TAUT_TOOLCHAIN              `local` (default), `auto`, or pinned tag like `taut0.7.2`\n  \
+               TAUT_TOOLCHAINS_DIR         Override `~/.taut/toolchains/` root directory\n  \
+               -h, --help                  Print this help message",
+        ),
         "check" => Some(
             "taut check — Run L0 + L1 (Z3) Fail-Closed verification & Protocol Solver\n\n\
              USAGE:\n  \
@@ -463,6 +495,10 @@ USAGE:
                                                   Verify schema evolution compatibility, ledger & Expand-Contract SQL
   taut modelcheck [file.taut] [--export-tla <dir>] [--export-quint <dir>] [--backend rust|tla|quint] [--replay <trace.jsonl>] [--json]
                                                   Run L2-b protocol safety/liveness model checker, TLA+/Quint export & trace replay
+  taut api <dump|check> [--api-dir <dir>] [--std-dir <dir>] [--out <file>] [--require-next] [--json]
+                                                  Dump & verify frozen `std/` API + Liskov formal contracts against `api/`
+  taut toolchain <list|current|path> [<ver>] [--json]
+                                                  Inspect bundled `~/.taut/toolchains/` installations & active compatibility mode
   taut pkg <init|lock|verify|tree|add|sync|publish|search> [dir]
                                                   Manage `taut.toml`, `taut.lock` SHA-256 ledger, git deps & local registry
   taut cache <dir|status|gc|clean|warmup-std> [--max-mb N] [--keep-versions K] [--max-age-days D]
