@@ -139,6 +139,52 @@ pub pure fn bad_match(name Text) RegId
 
 #[test]
 fn def100_inline_test_trait_bounds_not_poisoned_by_normal_mode_tautmeta() {
+    struct CacheEnvGuard {
+        prev_cache_dir: Option<std::ffi::OsString>,
+        prev_no_cache: Option<std::ffi::OsString>,
+        prev_no_disk: Option<std::ffi::OsString>,
+        prev_no_meta: Option<std::ffi::OsString>,
+    }
+    impl CacheEnvGuard {
+        fn enable_isolated(cache_dir: &std::path::Path) -> Self {
+            let g = Self {
+                prev_cache_dir: std::env::var_os("TAUT_CACHE_DIR"),
+                prev_no_cache: std::env::var_os("TAUT_NO_CACHE"),
+                prev_no_disk: std::env::var_os("TAUT_NO_DISK_CACHE"),
+                prev_no_meta: std::env::var_os("TAUT_NO_META_CACHE"),
+            };
+            unsafe {
+                std::env::set_var("TAUT_CACHE_DIR", cache_dir);
+                std::env::remove_var("TAUT_NO_CACHE");
+                std::env::remove_var("TAUT_NO_DISK_CACHE");
+                std::env::remove_var("TAUT_NO_META_CACHE");
+            }
+            g
+        }
+    }
+    impl Drop for CacheEnvGuard {
+        fn drop(&mut self) {
+            unsafe {
+                match &self.prev_cache_dir {
+                    Some(v) => std::env::set_var("TAUT_CACHE_DIR", v),
+                    None => std::env::remove_var("TAUT_CACHE_DIR"),
+                }
+                match &self.prev_no_cache {
+                    Some(v) => std::env::set_var("TAUT_NO_CACHE", v),
+                    None => std::env::remove_var("TAUT_NO_CACHE"),
+                }
+                match &self.prev_no_disk {
+                    Some(v) => std::env::set_var("TAUT_NO_DISK_CACHE", v),
+                    None => std::env::remove_var("TAUT_NO_DISK_CACHE"),
+                }
+                match &self.prev_no_meta {
+                    Some(v) => std::env::set_var("TAUT_NO_META_CACHE", v),
+                    None => std::env::remove_var("TAUT_NO_META_CACHE"),
+                }
+            }
+        }
+    }
+
     let uniq = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -149,7 +195,10 @@ fn def100_inline_test_trait_bounds_not_poisoned_by_normal_mode_tautmeta() {
         uniq
     ));
     let pkg_dir = tmp.join("pkg");
+    let cache_dir = tmp.join("cache");
     let _ = std::fs::create_dir_all(&pkg_dir);
+    let _ = std::fs::create_dir_all(&cache_dir);
+    let _cache_guard = CacheEnvGuard::enable_isolated(&cache_dir);
 
     let bad_key_src = r#"
 import std.collections
