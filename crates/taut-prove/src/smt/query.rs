@@ -1850,7 +1850,13 @@ impl SmtQuery {
             }
         }
         for lv in &auto_len_vars {
-            out.push_str(&format!("(assert (>= {} 0))\n", smt_ident(lv)));
+            let sym = smt_ident(lv);
+            out.push_str(&format!(
+                "(assert (and (>= {} 0) (<= {} {})))\n",
+                sym,
+                sym,
+                i64::MAX
+            ));
         }
         for p in &self.premises {
             out.push_str(&format!("(assert {})\n", p));

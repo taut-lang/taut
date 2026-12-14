@@ -97,9 +97,35 @@ fn poll_fd_ready(rfd Int, fd Int, events Int, timeout_ms Int) Int {
     len(evs)
 }
 
+pure fn sat_deadline(now Int, ms Int) Int {
+    if ms <= 0 {
+        return now
+    }
+    if now >= 0 && now <= 9223372036854775807 - ms {
+        now + ms
+    } else if now < 0 {
+        now + ms
+    } else {
+        9223372036854775807
+    }
+}
+
+pure fn sat_rem(dl Int, now Int) Int {
+    if dl <= now {
+        return 0
+    }
+    if now >= 0 {
+        dl - now
+    } else if dl <= 9223372036854775807 + now {
+        dl - now
+    } else {
+        9223372036854775807
+    }
+}
+
 /// Non-blocking Reactor-multiplexed timer sleep (ZERO `thread_sleep_ms` blocking in `AsyncExecutor`!).
 pub async fn async_sleep_ms(ms Int) Int {
-    let deadline = time_now_ms() + ms
+    let deadline = sat_deadline(time_now_ms(), ms)
     while time_now_ms() < deadline {
         await yield_val(wait_timer(deadline))
     }
@@ -109,15 +135,15 @@ pub async fn async_sleep_ms(ms Int) Int {
 /// Non-blocking Reactor-multiplexed timer sleep with bounded cancellation latency.
 /// Returns `true` if the full sleep elapsed, or `false` if `tok` was cancelled early.
 pub async fn async_sleep_cancellable(ms Int, tok CancelToken) Bool {
-    let deadline = time_now_ms() + ms
+    let deadline = sat_deadline(time_now_ms(), ms)
     while time_now_ms() < deadline {
         if tok.is_cancelled() {
             return false
         }
         let now = time_now_ms()
-        let rem = deadline - now
+        let rem = sat_rem(deadline, now)
         let step = if rem > 20 { 20 } else { rem }
-        await yield_val(wait_timer(now + step))
+        await yield_val(wait_timer(sat_deadline(now, step)))
     }
     !tok.is_cancelled()
 }
@@ -125,7 +151,7 @@ pub async fn async_sleep_cancellable(ms Int, tok CancelToken) Bool {
 /// Pure Reactor-driven non-blocking TCP accept (suspends on `wait_read(listen_fd)`).
 pub async fn async_accept_nb(listen_fd Int, timeout_ms Int) Int {
     net_set_nonblocking(listen_fd, true)
-    let deadline = time_now_ms() + timeout_ms
+    let deadline = sat_deadline(time_now_ms(), timeout_ms)
     var client_fd = net_tcp_accept(listen_fd)
     while client_fd < 0 && time_now_ms() < deadline {
         await yield_val(wait_read(listen_fd))
@@ -141,7 +167,7 @@ pub async fn async_accept_nb(listen_fd Int, timeout_ms Int) Int {
 /// Pure Reactor-driven non-blocking TCP read (suspends on `wait_read(fd)` until bytes arrive or timeout).
 pub async fn async_tcp_read(fd Int, max_bytes Int, timeout_ms Int) Bytes {
     net_set_nonblocking(fd, true)
-    let deadline = time_now_ms() + timeout_ms
+    let deadline = sat_deadline(time_now_ms(), timeout_ms)
     var buf = net_read(fd, max_bytes)
     while buf.len() == 0 && time_now_ms() < deadline {
         await yield_val(wait_read(fd))
@@ -153,7 +179,7 @@ pub async fn async_tcp_read(fd Int, max_bytes Int, timeout_ms Int) Bytes {
 /// Pure Reactor-driven non-blocking TCP write (suspends on `wait_write(fd)` if socket buffer is full).
 pub async fn async_tcp_write(fd Int, data Bytes, timeout_ms Int) Int {
     net_set_nonblocking(fd, true)
-    let deadline = time_now_ms() + timeout_ms
+    let deadline = sat_deadline(time_now_ms(), timeout_ms)
     var n = net_write(fd, data)
     while n < 0 && time_now_ms() < deadline {
         await yield_val(wait_write(fd))
@@ -180,7 +206,7 @@ pub async fn async_tcp_connect(host Text, port Int, timeout_ms Int) Int {
     if n == 0 {
         return -1
     }
-    let deadline = time_now_ms() + timeout_ms
+    let deadline = sat_deadline(time_now_ms(), timeout_ms)
     var idx = 0
     while idx < n {
         let fd = net_tcp_connect_nb(ips[idx], port)
@@ -202,7 +228,7 @@ pub async fn async_tcp_connect(host Text, port Int, timeout_ms Int) Int {
 /// Backwards-compatible Reactor-coupled TCP accept.
 pub async fn async_accept(rfd Int, listen_fd Int, timeout_ms Int) Int {
     net_set_nonblocking(listen_fd, true)
-    let deadline = time_now_ms() + timeout_ms
+    let deadline = sat_deadline(time_now_ms(), timeout_ms)
     var client_fd = net_tcp_accept(listen_fd)
     while client_fd < 0 && time_now_ms() < deadline {
         await yield_val(wait_read(listen_fd))
@@ -275,7 +301,7 @@ fn park_on_hints(reactor rct.Reactor, hints List[Int]) {
             reg_fds = push(reg_fds, payload)
         } else if kind == WAIT_KIND_TIMER {
             has_timer = true
-            let rem = payload - now
+            let rem = sat_rem(payload, now)
             if rem <= 0 {
                 has_yield = true
             } else if rem < min_wait {
@@ -330,7 +356,9 @@ impl AsyncExecutor {
                     if future_poll(f) {
                         results[i] = future_result(f)
                         done[i] = 1
-                        remaining -= 1
+                        if remaining > 0 {
+                            remaining -= 1
+                        }
                         if reg_fd[i] >= 0 {
                             self.reactor.unregister(reg_fd[i])
                             reg_fd[i] = -1
@@ -392,7 +420,7 @@ impl AsyncExecutor {
                         }
                         if timer_dl[k] > 0 {
                             has_timer = true
-                            let rem = timer_dl[k] - now
+                            let rem = sat_rem(timer_dl[k], now)
                             if rem <= 0 {
                                 ready[k] = 1
                                 any_ready = true
@@ -413,7 +441,7 @@ impl AsyncExecutor {
                         let tid = rct.event_token(evs[ei])
                         if tid >= 0 && tid < n && done[tid] == 0 {
                             ready[tid] = 1
-                            woke += 1
+                            woke = wrapping_add(woke, 1)
                         }
                         ei += 1
                     }
@@ -422,7 +450,7 @@ impl AsyncExecutor {
                     while ti < n {
                         if done[ti] == 0 && timer_dl[ti] > 0 && timer_dl[ti] <= now_after {
                             ready[ti] = 1
-                            woke += 1
+                            woke = wrapping_add(woke, 1)
                         }
                         ti += 1
                     }
@@ -541,7 +569,9 @@ impl AsyncExecutor {
                     if future_poll(f) {
                         results[i] = Some(future_result(f))
                         done[i] = 1
-                        remaining -= 1
+                        if remaining > 0 {
+                            remaining -= 1
+                        }
                         if reg_fd[i] >= 0 {
                             self.reactor.unregister(reg_fd[i])
                             reg_fd[i] = -1
@@ -603,7 +633,7 @@ impl AsyncExecutor {
                         }
                         if timer_dl[k] > 0 {
                             has_timer = true
-                            let rem = timer_dl[k] - now
+                            let rem = sat_rem(timer_dl[k], now)
                             if rem <= 0 {
                                 ready[k] = 1
                                 any_ready = true
@@ -624,7 +654,7 @@ impl AsyncExecutor {
                         let tid = rct.event_token(evs[ei])
                         if tid >= 0 && tid < n && done[tid] == 0 {
                             ready[tid] = 1
-                            woke += 1
+                            woke = wrapping_add(woke, 1)
                         }
                         ei += 1
                     }
@@ -633,7 +663,7 @@ impl AsyncExecutor {
                     while ti < n {
                         if done[ti] == 0 && timer_dl[ti] > 0 && timer_dl[ti] <= now_after {
                             ready[ti] = 1
-                            woke += 1
+                            woke = wrapping_add(woke, 1)
                         }
                         ti += 1
                     }
@@ -680,7 +710,7 @@ async fn _mn_scoped_run(f fn() Future[Int], tok CancelToken) Int {
         let k = wait_hint_kind(h)
         if k == WAIT_KIND_TIMER {
             let dl = wait_hint_payload(h)
-            let cap_dl = time_now_ms() + 15
+            let cap_dl = sat_deadline(time_now_ms(), 15)
             let step_dl = if dl > cap_dl { cap_dl } else { dl }
             await yield_val(wait_timer(step_dl))
         } else if h != 0 {

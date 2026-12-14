@@ -12,12 +12,24 @@ import std.core as types
 import std.core as ops
 import std.core as iter
 
+const BTREE_MAX_NODES Int = 288230376151711740
+
+@inline
+pure fn btree_clamp_nmeta(n Int) Int
+    ensures result >= 0 && result <= 288230376151711740
+{
+    if n < 0 { 0 } else if n > 288230376151711740 { 288230376151711740 } else { n }
+}
+
 /// Compact branchless lower_bound inside a contiguous B-Tree node slice `keys[base .. base + nkeys]`.
 /// Returns smallest `pos` in `0..=nkeys` where `keys[base + pos] >= target`.
 @inline
-pure fn btree_node_lb[K ops.Ord](keys List[K], base Int, nkeys Int, target K) Int {
+pure fn btree_node_lb[K ops.Ord](keys List[K], base Int, nkeys Int, target K) Int
+    requires nkeys >= 0 && nkeys <= 31
+    ensures result >= 0 && result <= nkeys
+{
     let klen = len(keys)
-    if base < 0 || nkeys <= 0 || base + nkeys > klen {
+    if base < 0 || nkeys <= 0 || klen - base < nkeys {
         return 0
     }
     var pos = 0
@@ -84,18 +96,20 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
     }
 
     @cold
-    pure fn alloc_node(inout self, is_leaf Bool, fill_k K, fill_v V) Int {
+    pure fn alloc_node(inout self, is_leaf Bool, fill_k K, fill_v V) Int
+        ensures result >= -1 && result < 288230376151711740
+    {
         let m_init = if is_leaf { 32 as Int32 } else { 0 as Int32 }
         var u = -1
         mutate self {
             let fh = self.free_head
-            let nmeta = len(self.meta)
+            let nmeta = btree_clamp_nmeta(len(self.meta))
             if fh >= 0 && fh < nmeta {
                 let base = fh * 32
                 self.free_head = self.children[base] as Int
                 self.meta[fh] = m_init
                 u = fh
-            } else {
+            } else if nmeta < 288230376151711740 {
                 u = nmeta
                 self.meta = push(self.meta, m_init)
                 var j = 0
@@ -112,7 +126,8 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
 
     @inline
     pure fn free_node(inout self, u Int) {
-        if u < 0 || u >= len(self.meta) {
+        let nmeta = btree_clamp_nmeta(len(self.meta))
+        if u < 0 || u >= nmeta {
             return
         }
         let base = u * 32
@@ -127,7 +142,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
     /// promoting median index 15 into `parent` (which has `< 31` keys).
     @cold
     pure fn split_child(inout self, parent Int, idx Int, child Int) {
-        let nmeta = len(self.meta)
+        let nmeta = btree_clamp_nmeta(len(self.meta))
         if parent < 0 || parent >= nmeta || child < 0 || child >= nmeta || idx < 0 || idx >= 31 {
             return
         }
@@ -137,6 +152,9 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
         let med_k = self.keys[cbase + 15]
         let med_v = self.vals[cbase + 15]
         let right = self.alloc_node(child_is_leaf, med_k, med_v)
+        if right < 0 {
+            return
+        }
         let rbase = right * 32
         let pbase = parent * 32
         mutate self {
@@ -195,7 +213,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
     /// (and collapsing `root` if `parent` was the root and becomes empty).
     @cold
     pure fn merge_children(inout self, parent Int, idx Int, lc Int, rc Int) {
-        let nmeta = len(self.meta)
+        let nmeta = btree_clamp_nmeta(len(self.meta))
         if parent < 0 || parent >= nmeta || lc < 0 || lc >= nmeta || rc < 0 || rc >= nmeta || idx < 0 || idx >= 31 {
             return
         }
@@ -272,7 +290,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
     /// Ensures `parent.children[idx]` has at least 16 keys (via borrow from left/right sibling or merge),
     /// returning the child node index to descend into.
     pure fn ensure_child_has_spare(inout self, parent Int, idx Int) Int {
-        let nmeta = len(self.meta)
+        let nmeta = btree_clamp_nmeta(len(self.meta))
         if parent < 0 || parent >= nmeta || idx < 0 || idx > 31 {
             return -1
         }
@@ -398,7 +416,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
     @cold
     pure fn replace_with_max(inout self, dst_slot Int, start Int) {
         var u = start
-        while u >= 0 && u < len(self.meta) {
+        while u >= 0 && u < btree_clamp_nmeta(len(self.meta)) {
             let m = self.meta[u] as Int
             let un = m & 31
             if m >= 32 {
@@ -422,7 +440,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
     @cold
     pure fn replace_with_min(inout self, dst_slot Int, start Int) {
         var u = start
-        while u >= 0 && u < len(self.meta) {
+        while u >= 0 && u < btree_clamp_nmeta(len(self.meta)) {
             let m = self.meta[u] as Int
             let un = m & 31
             if m >= 32 {
@@ -456,7 +474,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
     @inline
     pub pure fn get(self, key K) Option[V] {
         var cur = self.root
-        let nmeta = len(self.meta)
+        let nmeta = btree_clamp_nmeta(len(self.meta))
         let klen = len(self.keys)
         let vlen = len(self.vals)
         let clen = len(self.children)
@@ -483,7 +501,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
     @inline
     pub pure fn get_or(self, key K, default V) V {
         var cur = self.root
-        let nmeta = len(self.meta)
+        let nmeta = btree_clamp_nmeta(len(self.meta))
         let klen = len(self.keys)
         let vlen = len(self.vals)
         let clen = len(self.children)
@@ -510,7 +528,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
     @inline
     pub pure fn contains_key(self, key K) Bool {
         var cur = self.root
-        let nmeta = len(self.meta)
+        let nmeta = btree_clamp_nmeta(len(self.meta))
         let klen = len(self.keys)
         let clen = len(self.children)
         while cur >= 0 && cur < nmeta {
@@ -538,6 +556,9 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
     pub pure fn set(inout self, key K, val V) {
         if self.root < 0 {
             let r = self.alloc_node(true, key, val)
+            if r < 0 {
+                return
+            }
             let rbase = r * 32
             mutate self {
                 if rbase < len(self.keys) && rbase < len(self.vals) && r < len(self.meta) {
@@ -553,6 +574,9 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
         if self.root < len(self.meta) && ((self.meta[self.root] as Int) & 31) == 31 {
             let old_root = self.root
             let new_root = self.alloc_node(false, key, val)
+            if new_root < 0 {
+                return
+            }
             mutate self {
                 let nrbase = new_root * 32
                 if nrbase < len(self.children) {
@@ -563,7 +587,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
             self.split_child(new_root, 0, old_root)
         }
         var cur = self.root
-        while cur >= 0 && cur < len(self.meta) {
+        while cur >= 0 && cur < btree_clamp_nmeta(len(self.meta)) {
             let m = self.meta[cur] as Int
             let is_leaf = m >= 32
             let nkeys = m & 31
@@ -596,7 +620,9 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
                             self.vals[base + pos] = val
                         }
                         self.meta[cur] = (nkeys + 33) as Int32
-                        self.count += 1
+                        if self.count < 9223372036854775807 {
+                            self.count += 1
+                        }
                     }
                 }
                 return
@@ -623,7 +649,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
     @inline
     pub pure fn remove(inout self, key K) Option[V] {
         var cur = self.root
-        while cur >= 0 && cur < len(self.meta) {
+        while cur >= 0 && cur < btree_clamp_nmeta(len(self.meta)) {
             let m = self.meta[cur] as Int
             let is_leaf = m >= 32
             let nkeys = m & 31
@@ -697,7 +723,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
 
     pub pure fn min_entry(self) Option[(K, V)] {
         var cur = self.root
-        let nmeta = len(self.meta)
+        let nmeta = btree_clamp_nmeta(len(self.meta))
         while cur >= 0 && cur < nmeta {
             let m = self.meta[cur] as Int
             let base = cur * 32
@@ -717,7 +743,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
 
     pub pure fn max_entry(self) Option[(K, V)] {
         var cur = self.root
-        let nmeta = len(self.meta)
+        let nmeta = btree_clamp_nmeta(len(self.meta))
         while cur >= 0 && cur < nmeta {
             let m = self.meta[cur] as Int
             let nkeys = m & 31
@@ -741,7 +767,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
     pub pure fn floor_key(self, target K) Option[K] {
         var cur = self.root
         var best_slot = -1
-        let nmeta = len(self.meta)
+        let nmeta = btree_clamp_nmeta(len(self.meta))
         let klen = len(self.keys)
         let clen = len(self.children)
         while cur >= 0 && cur < nmeta {
@@ -775,7 +801,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
     pub pure fn ceil_key(self, target K) Option[K] {
         var cur = self.root
         var best_slot = -1
-        let nmeta = len(self.meta)
+        let nmeta = btree_clamp_nmeta(len(self.meta))
         let klen = len(self.keys)
         let clen = len(self.children)
         while cur >= 0 && cur < nmeta {
@@ -813,7 +839,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
         var stk = list_filled(32, 0)
         var sp = 0
         var cur = self.root
-        let nmeta = len(self.meta)
+        let nmeta = btree_clamp_nmeta(len(self.meta))
         while cur >= 0 && cur < nmeta && sp < 32 {
             let m = self.meta[cur] as Int
             if (m & 31) > 0 {
@@ -830,6 +856,9 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
             let frame = stk[sp]
             let u = frame >> 5
             let idx = frame & 31
+            if u < 0 || u >= nmeta {
+                break
+            }
             let m = self.meta[u] as Int
             let nkeys = m & 31
             let base = u * 32
@@ -865,7 +894,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
         var stk = list_filled(32, 0)
         var sp = 0
         var cur = self.root
-        let nmeta = len(self.meta)
+        let nmeta = btree_clamp_nmeta(len(self.meta))
         while cur >= 0 && cur < nmeta && sp < 32 {
             let m = self.meta[cur] as Int
             if (m & 31) > 0 {
@@ -882,6 +911,9 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
             let frame = stk[sp]
             let u = frame >> 5
             let idx = frame & 31
+            if u < 0 || u >= nmeta {
+                break
+            }
             let m = self.meta[u] as Int
             let nkeys = m & 31
             let base = u * 32
@@ -917,7 +949,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
         var stk = list_filled(32, 0)
         var sp = 0
         var cur = self.root
-        let nmeta = len(self.meta)
+        let nmeta = btree_clamp_nmeta(len(self.meta))
         let klen = len(self.keys)
         let clen = len(self.children)
         while cur >= 0 && cur < nmeta && sp < 32 {
@@ -942,6 +974,9 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
             let frame = stk[sp]
             let u = frame >> 5
             let idx = frame & 31
+            if u < 0 || u >= nmeta {
+                break
+            }
             let m = self.meta[u] as Int
             let nkeys = m & 31
             let base = u * 32
@@ -992,7 +1027,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
     pub pure fn iter(self) OrderedMapIter[K, V] {
         var stk List[Int] = []
         var cur = self.root
-        let nmeta = len(self.meta)
+        let nmeta = btree_clamp_nmeta(len(self.meta))
         while cur >= 0 && cur < nmeta {
             let m = self.meta[cur] as Int
             if (m & 31) > 0 {
@@ -1028,7 +1063,7 @@ impl[K ops.Ord, V] iter.Iterator for OrderedMapIter[K, V] {
         discard self.stack.pop()
         let u = frame >> 5
         let idx = frame & 31
-        let nmeta = len(self.map.meta)
+        let nmeta = btree_clamp_nmeta(len(self.map.meta))
         if u < 0 || u >= nmeta {
             return None
         }

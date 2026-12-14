@@ -23,7 +23,7 @@ pure fn buf_push_u8_digits(b Int, val Int, pad_eight Bool) {
             count += 1
         }
     } else {
-        while v > 0 {
+        while v > 0 && count < 8 {
             let q = v / 10
             let d = v - q * 10
             packed = (packed << 8) | (48 + d)
@@ -242,10 +242,13 @@ impl Text {
     pub pure fn find_byte(self, target Int) Option[types.NonNegative] {
         let slen = len(self)
         var i = 0
-        while i + 16 <= slen {
+        while i >= 0 && slen - i >= 16 {
             let m = simd_bytes_cmpeq_mask16(self, i, target)
             if m != 0 {
-                return Some(types.clamp_non_neg(i + ctz(m)))
+                let off = ctz(m)
+                if off >= 0 && off < 16 {
+                    return Some(types.clamp_non_neg(i + off))
+                }
             }
             i += 16
         }
@@ -262,15 +265,18 @@ impl Text {
         let slen = len(self)
         var i = 0
         var total = 0
-        while i + 16 <= slen {
+        while slen - i >= 16 {
             let m = simd_bytes_cmpeq_mask16(self, i, target)
             if m != 0 {
-                total += popcnt(m)
+                let pc = popcnt(m)
+                if pc > 0 && total <= slen - pc {
+                    total += pc
+                }
             }
             i += 16
         }
         while i < slen {
-            if byte_at(self, i) == target {
+            if byte_at(self, i) == target && total < slen {
                 total += 1
             }
             i += 1
@@ -294,10 +300,14 @@ impl Text {
         var i = start
         let limit = slen - nlen
         while i <= limit {
-            if i + 16 <= slen {
+            if slen - i >= 16 {
                 var m = simd_bytes_cmpeq_mask16(self, i, first)
-                while m != 0 {
-                    let cand = i + ctz(m)
+                while m > 0 {
+                    let off = ctz(m)
+                    if off < 0 || off >= 16 {
+                        break
+                    }
+                    let cand = i + off
                     if cand > limit {
                         return None
                     }
@@ -354,7 +364,7 @@ impl Text {
             None => self
             Some(pos) => {
                 let left = self[..pos]
-                let right = self[pos + tlen..]
+                let right = if pos <= len(self) - tlen { self[pos + tlen..] } else { "" }
                 left ++ replacement ++ right
             }
         }
@@ -378,7 +388,11 @@ impl Text {
                 Some(idx) => {
                     buf_push_str(b, self[p_ok..idx])
                     buf_push_str(b, replacement)
-                    pos = idx + tlen
+                    if idx <= slen - tlen {
+                        pos = idx + tlen
+                    } else {
+                        break
+                    }
                 }
             }
         }
@@ -496,8 +510,9 @@ impl Text {
             return None
         }
         let first = byte_at(needle, 0)
-        var i = slen - nlen
-        while i >= 0 {
+        let limit = slen - nlen
+        var i = limit
+        while i >= 0 && i <= limit {
             if byte_at(self, i) == first {
                 var matched = true
                 var j = 1
@@ -536,7 +551,11 @@ impl Text {
                 }
                 Some(idx) => {
                     out = push(out, self[p_ok..idx])
-                    pos = idx + dlen
+                    if idx <= slen - dlen {
+                        pos = idx + dlen
+                    } else {
+                        break
+                    }
                 }
             }
         }

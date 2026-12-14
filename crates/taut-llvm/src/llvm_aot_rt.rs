@@ -36,6 +36,7 @@ void taut_trace_push(int64_t fn_name_ptr, int64_t file_ptr, int64_t line) {
     (void)fn_name_ptr; (void)file_ptr; (void)line;
 }
 void taut_trace_pop(void) {}
+void taut_rt_set_args(int argc, char** argv) { (void)argc; (void)argv; }
 
 int64_t taut_rt_panic(int64_t msg_obj, int64_t file_ptr, int64_t line) {
     const char* file = file_ptr ? (const char*)(uintptr_t)file_ptr : "<unknown>";
@@ -124,7 +125,8 @@ extern int64_t taut_fn_main(void);
 "#;
 
 pub(crate) const TAUT_AOT_MAIN_STATS_C: &str = r#"
-int main(void) {
+int main(int argc, char** argv) {
+    taut_rt_set_args(argc, argv);
     int64_t res = taut_fn_main();
     int64_t tot_live = taut_total_live();
     int64_t tot_allocs = taut_total_allocs();
@@ -139,7 +141,8 @@ int main(void) {
 "#;
 
 pub(crate) const TAUT_AOT_MAIN_CLI_C: &str = r#"
-int main(void) {
+int main(int argc, char** argv) {
+    taut_rt_set_args(argc, argv);
     int64_t res = taut_fn_main();
     if (getenv("TAUT_PRINT_STATS") != NULL) {
         int64_t tot_live = taut_total_live();
@@ -156,7 +159,8 @@ int main(void) {
 /// (prints `main() => <val>`, emits Perceus/Async stats when non-zero, and returns exit code 0
 /// on normal return while panics/assert failures still exit non-zero).
 pub(crate) const TAUT_AOT_MAIN_RUN_C: &str = r#"
-int main(void) {
+int main(int argc, char** argv) {
+    taut_rt_set_args(argc, argv);
     int64_t res = taut_fn_main();
     int64_t tot_live = taut_total_live();
     int64_t tot_allocs = taut_total_allocs();
@@ -206,6 +210,7 @@ static int taut_run_test_case(int idx) {
     return 0;
 }}
 int main(int argc, char** argv) {{
+    taut_rt_set_args(argc, argv);
     int count = {};
     if (argc >= 3 && strcmp(argv[1], "--one") == 0) {{
         int idx = atoi(argv[2]);

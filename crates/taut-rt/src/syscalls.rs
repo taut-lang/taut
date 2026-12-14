@@ -48,6 +48,10 @@ unsafe extern "C" {
     pub safe fn taut_sys_is_eof() -> i64;
     pub safe fn taut_sys_env(key: i64) -> i64;
     pub safe fn taut_sys_cwd() -> i64;
+    pub safe fn taut_sys_args() -> i64;
+    pub safe fn taut_sys_random_bytes(n: i64) -> i64;
+    pub safe fn taut_ct_barrier_int(x: i64) -> i64;
+    pub fn taut_rt_set_args(argc: std::ffi::c_int, argv: *mut *mut std::ffi::c_char);
     pub safe fn taut_sys_read_file(path: i64) -> i64;
     pub safe fn taut_sys_file_ok() -> i64;
     pub safe fn taut_sys_write_file(path: i64, content: i64) -> i64;

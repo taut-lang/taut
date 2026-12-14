@@ -232,3 +232,94 @@ fn http_multiplexed_hardened_resists_slowloris_and_header_flood_without_blocking
     assert served == 2
     assert evicted.load(sync.ORDER_SEQ_CST) >= 4
 }
+
+@test
+fn http_strict_rfc9112_smuggling_rejection_and_400_loopback() {
+    // 1. Ambiguous CL + TE smuggling rejected fail-closed
+    match parse_http_request_strict(
+        "POST /transfer HTTP/1.1\r\nHost: bank.local\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
+    ) {
+        BadRequest(_) => {}
+        _ => { assert false }
+    }
+    // 2. Duplicate Content-Length rejected
+    match parse_http_request_strict(
+        "POST /a HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\nContent-Length: 4\r\n\r\ntest"
+    ) {
+        BadRequest(_) => {}
+        _ => { assert false }
+    }
+    // 3. Whitespace before colon rejected
+    match parse_http_request_strict("GET / HTTP/1.1\r\nHost : evil.local\r\n\r\n") {
+        BadRequest(_) => {}
+        _ => { assert false }
+    }
+    // 4. obs-fold rejected
+    match parse_http_request_strict("GET / HTTP/1.1\r\nHost: ok\r\nX-A: one\r\n two\r\n\r\n") {
+        BadRequest(_) => {}
+        _ => { assert false }
+    }
+    // 5. Bare LF rejected
+    match parse_http_request_strict("GET / HTTP/1.1\nHost: ok\n\n") {
+        BadRequest(_) => {}
+        _ => { assert false }
+    }
+    // 6. Missing Host on HTTP/1.1 rejected
+    match parse_http_request_strict("GET / HTTP/1.1\r\nUser-Agent: curl\r\n\r\n") {
+        BadRequest(_) => {}
+        _ => { assert false }
+    }
+    // 7. Duplicate Host on HTTP/1.1 rejected
+    match parse_http_request_strict("GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n") {
+        BadRequest(_) => {}
+        _ => { assert false }
+    }
+    // 8. Malformed chunk size (+5 / non-hex / missing CRLF) rejected
+    match parse_http_request_strict(
+        "POST /c HTTP/1.1\r\nHost: ok\r\nTransfer-Encoding: chunked\r\n\r\n+5\r\nhello\r\n0\r\n\r\n"
+    ) {
+        BadRequest(_) => {}
+        _ => { assert false }
+    }
+    match parse_http_request_strict(
+        "POST /c HTTP/1.1\r\nHost: ok\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhelloXX0\r\n\r\n"
+    ) {
+        BadRequest(_) => {}
+        _ => { assert false }
+    }
+    // 9. Signed Content-Length rejected
+    match parse_http_request_strict(
+        "POST /c HTTP/1.1\r\nHost: ok\r\nContent-Length: +5\r\n\r\nhello"
+    ) {
+        BadRequest(_) => {}
+        _ => { assert false }
+    }
+    // 10. Live TCP loopback: server immediately replies HTTP/1.1 400 Bad Request on CL+TE smuggling
+    let port_box = atomic_new(0)
+    let stop_flag = atomic_new(0)
+    let srv = sync.thread_start(|| {
+            http_serve_reactor("127.0.0.1:0", 1, port_box, stop_flag, |_req| {
+                    http_ok("should-not-run")
+            })
+    })
+    var port = 0
+    while port == 0 {
+        port = port_box.load(sync.ORDER_SEQ_CST)
+        if port == 0 {
+            thread_sleep_ms(2)
+        }
+    }
+    let host = f"127.0.0.1:{text.from_int(port)}"
+    let sfd = net_tcp_connect(host)
+    assert sfd >= 0
+    discard net_write_text(
+        sfd,
+        "POST /smuggle HTTP/1.1\r\nHost: local\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
+    )
+    let reply = net_read_text(sfd, 1024)
+    assert len(reply) >= 12 && reply[..12] == "HTTP/1.1 400"
+    net_close(sfd)
+    stop_flag.store(1, sync.ORDER_SEQ_CST)
+    let served = srv.join()
+    assert served == 0
+}

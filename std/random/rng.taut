@@ -70,14 +70,17 @@ impl Rng {
         requires lo < hi
         ensures result >= lo && result < hi
     {
-        let fits_signed = if lo >= 0 {
-            true
-        } else if hi <= 0 {
-            hi < 0 || lo >= -9223372036854775807
-        } else {
-            hi <= 9223372036854775807 + lo
+        if lo >= 0 && hi <= 9223372036854775807 {
+            let span = hi - lo
+            let off = self.next_bounded(span)
+            return lo + off
         }
-        if fits_signed {
+        if hi <= 0 && (hi < 0 || lo >= -9223372036854775807) {
+            let span = hi - lo
+            let off = self.next_bounded(span)
+            return lo + off
+        }
+        if hi > 0 && hi <= 9223372036854775807 + lo {
             let span = hi - lo
             let off = self.next_bounded(span)
             return lo + off

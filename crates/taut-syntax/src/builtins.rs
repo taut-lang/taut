@@ -489,6 +489,10 @@ pub const BUILTIN_DECLS: &[BuiltinDecl] = &[
     // Wave 7A: D-01-compliant contextual bare-metal inline assembly & compiler memory barrier (unsafe, @mem.no_heap)
     BuiltinDecl { id: BuiltinId(384), name: "raw_asm", tier: BuiltinTier::StdIntrinsic, arity: 1, is_pure: false, allocates: false, is_unsafe: true, param_types: &["Text"], ret_type: "Unit", targets: TargetSupport::HOST_JIT.union(TargetSupport::LLVM_AOT).union(TargetSupport::WASM32).union(TargetSupport::MIR_EVAL) },
     BuiltinDecl { id: BuiltinId(385), name: "asm_memory_barrier", tier: BuiltinTier::StdIntrinsic, arity: 0, is_pure: false, allocates: false, is_unsafe: true, param_types: &[], ret_type: "Unit", targets: TargetSupport::HOST_JIT.union(TargetSupport::LLVM_AOT).union(TargetSupport::WASM32).union(TargetSupport::MIR_EVAL) },
+    // Pit-of-Success Safe Runtime Primitives (`DEF-85` safe CLI argv, OS CSPRNG, `DEF-86a` constant-time barrier)
+    BuiltinDecl { id: BuiltinId(386), name: "sys_args", tier: BuiltinTier::StdIntrinsic, arity: 0, is_pure: false, allocates: true, is_unsafe: false, param_types: &[], ret_type: "List[Text]", targets: TargetSupport::HOST_JIT.union(TargetSupport::LLVM_AOT) },
+    BuiltinDecl { id: BuiltinId(387), name: "sys_random_bytes", tier: BuiltinTier::StdIntrinsic, arity: 1, is_pure: false, allocates: true, is_unsafe: false, param_types: &["AnyInt"], ret_type: "Bytes", targets: TargetSupport::HOST_JIT.union(TargetSupport::LLVM_AOT) },
+    BuiltinDecl { id: BuiltinId(388), name: "ct_barrier_int", tier: BuiltinTier::StdIntrinsic, arity: 1, is_pure: true, allocates: false, is_unsafe: false, param_types: &["AnyInt"], ret_type: "Int", targets: TargetSupport::HOST_JIT.union(TargetSupport::LLVM_AOT).union(TargetSupport::WASM32).union(TargetSupport::MIR_EVAL) },
 ];
 
 #[cfg(test)]

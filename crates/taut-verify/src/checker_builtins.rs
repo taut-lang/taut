@@ -130,6 +130,9 @@ pub fn std_intrinsic_replacement_hint(name: &str) -> &'static str {
         s if s.starts_with("sys_env") || s.starts_with("sys_set_env") || s == "sys_cwd" => {
             "import `std.os.env` and use `env.*` APIs instead"
         }
+        "sys_args" => "import `std.os.args` and use `args.argv()` / `args.raw_args()` / `args.program_args()` instead",
+        "sys_random_bytes" => "import `std.crypto` and use `crypto.random_bytes(n)` instead",
+        "ct_barrier_int" => "import `std.crypto` and use `crypto.ct_eq_bytes` / `crypto.ct_eq` instead",
         s if s.starts_with("sys_exec") => "import `std.os.process` and use `process.*` APIs instead",
         s if s.starts_with("sys_write_") || s.starts_with("sys_read_") || s == "sys_is_eof" => {
             "import `std.os.io` (or use `print(...)`) instead"

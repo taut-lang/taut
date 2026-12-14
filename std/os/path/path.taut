@@ -97,7 +97,9 @@ impl Path {
         }
         match trimmed.rfind("/") {
             None => trimmed
-            Some(pos) => trimmed[pos + 1..end]
+            Some(pos) => {
+                if pos < end { trimmed[pos + 1..end] } else { "" }
+            }
         }
     }
 
@@ -108,7 +110,7 @@ impl Path {
         match name.rfind(".") {
             None => None
             Some(dot) => {
-                if dot == 0 || dot + 1 >= n {
+                if dot == 0 || n - dot <= 1 {
                     None
                 } else {
                     Some(name[dot + 1..n])

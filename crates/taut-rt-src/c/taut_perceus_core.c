@@ -3603,6 +3603,20 @@ void taut_sched_exit_blocking(void) {}
 #  endif
 #endif
 
+/* Safe host CLI argv capture (`DEF-85`) & constant-time optimizer barrier (`DEF-86a`). */
+static int g_taut_saved_argc = 0;
+static char** g_taut_saved_argv = NULL;
+
+void taut_rt_set_args(int argc, char** argv) {
+    g_taut_saved_argc = (argc > 0 && argv != NULL) ? argc : 0;
+    g_taut_saved_argv = (argc > 0 && argv != NULL) ? argv : NULL;
+}
+
+int64_t taut_ct_barrier_int(int64_t x) {
+    volatile int64_t v = x;
+    return v;
+}
+
 #ifdef TAUT_INCLUDE_PORTABLE_CORE
 #  include "taut_portable_core.c"
 #endif

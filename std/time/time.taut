@@ -17,33 +17,47 @@ pub record DateTime {
 }
 
 pure fn floor_div(a Int, b Int where self > 0) Int {
-    if a >= 0 { a / b } else { -((-a + b - 1) / b) }
+    if a >= 0 {
+        a / b
+    } else {
+        let q = a / b
+        let r = a % b
+        if r != 0 {
+            if q > -9223372036854775808 { q - 1 } else { q }
+        } else {
+            q
+        }
+    }
 }
 
 /// Howard Hinnant O(1) days since 1970-01-01 (proleptic Gregorian calendar).
 pub pure fn days_from_civil(year Int, month Int, day Int) Int {
-    let y = if month <= 2 { year - 1 } else { year }
-    let era = floor_div(y, 400)
-    let yoe = y - era * 400
-    let mp = if month > 2 { month - 3 } else { month + 9 }
-    let doy = (153 * mp + 2) / 5 + day - 1
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
-    era * 146097 + doe - 719468
+    wrapping {
+        let y = if month <= 2 { year - 1 } else { year }
+        let era = floor_div(y, 400)
+        let yoe = y - era * 400
+        let mp = if month > 2 { month - 3 } else { month + 9 }
+        let doy = (153 * mp + 2) / 5 + day - 1
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        era * 146097 + doe - 719468
+    }
 }
 
 /// Howard Hinnant O(1) civil `(year, month, day)` from days since 1970-01-01.
 pub pure fn civil_from_days(z_in Int) (Int, Int, Int) {
-    let z = z_in + 719468
-    let era = floor_div(z, 146097)
-    let doe = z - era * 146097
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
-    let y0 = yoe + era * 400
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
-    let mp = (5 * doy + 2) / 153
-    let d = doy - (153 * mp + 2) / 5 + 1
-    let m = if mp < 10 { mp + 3 } else { mp - 9 }
-    let y = if m <= 2 { y0 + 1 } else { y0 }
-    (y, m, d)
+    wrapping {
+        let z = z_in + 719468
+        let era = floor_div(z, 146097)
+        let doe = z - era * 146097
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+        let y0 = yoe + era * 400
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+        let mp = (5 * doy + 2) / 153
+        let d = doy - (153 * mp + 2) / 5 + 1
+        let m = if mp < 10 { mp + 3 } else { mp - 9 }
+        let y = if m <= 2 { y0 + 1 } else { y0 }
+        (y, m, d)
+    }
 }
 
 pub pure fn is_leap_year_gregorian(y Int) Bool {
@@ -62,12 +76,14 @@ pub pure fn days_in_month_gregorian(y Int, m Int) Int {
 
 pub pure fn datetime_to_unix_secs(dt DateTime) Int {
     let days = days_from_civil(dt.year, dt.month, dt.day)
-    days * 86400 + dt.hour * 3600 + dt.minute * 60 + dt.second
+    wrapping {
+        days * 86400 + dt.hour * 3600 + dt.minute * 60 + dt.second
+    }
 }
 
 pub pure fn unix_secs_to_datetime(ts Int) DateTime {
     let days = floor_div(ts, 86400)
-    let rem = ts - days * 86400
+    let rem = wrapping { ts - days * 86400 }
     let (y, m, d) = civil_from_days(days)
     let h = rem / 3600
     let min = (rem % 3600) / 60
@@ -108,7 +124,8 @@ pub pure fn format_rfc3339(dt DateTime) Text {
 }
 
 pure fn parse_fixed_digits(s Text, start Int, count Int) Result[Int, Text] {
-    if start < 0 || start + count > len(s) {
+    let slen = len(s)
+    if start < 0 || count < 0 || count > 9 || slen - start < count {
         return Err("unexpected end of RFC 3339 timestamp")
     }
     var acc = 0
@@ -117,6 +134,9 @@ pure fn parse_fixed_digits(s Text, start Int, count Int) Result[Int, Text] {
         let b = byte_at(s, start + i)
         if b < 48 || b > 57 {
             return Err("expected ASCII digit in RFC 3339 timestamp")
+        }
+        if acc < 0 || acc > 99999999 {
+            return Err("RFC 3339 integer overflow")
         }
         acc = acc * 10 + (b - 48)
         i += 1
@@ -155,7 +175,7 @@ pub pure fn parse_rfc3339(s Text) Result[DateTime, Text] {
 }
 
 pub pure fn duration_from_secs_ms(secs Int, ms Int) Int {
-    secs * 1000 + ms
+    wrapping { secs * 1000 + ms }
 }
 
 pub fn monotonic_ms() Int {
@@ -184,15 +204,18 @@ impl Duration {
     }
 
     pub pure fn from_micros(us types.NonNegative) Duration {
-        Duration { nanos = types.clamp_non_neg(us * 1000) }
+        let ns = if us <= 9223372036854775 { us * 1000 } else { 9223372036854775807 }
+        Duration { nanos = types.clamp_non_neg(ns) }
     }
 
     pub pure fn from_millis(ms types.NonNegative) Duration {
-        Duration { nanos = types.clamp_non_neg(ms * 1000000) }
+        let ns = if ms <= 9223372036854 { ms * 1000000 } else { 9223372036854775807 }
+        Duration { nanos = types.clamp_non_neg(ns) }
     }
 
     pub pure fn from_secs(secs types.NonNegative) Duration {
-        Duration { nanos = types.clamp_non_neg(secs * 1000000000) }
+        let ns = if secs <= 9223372036 { secs * 1000000000 } else { 9223372036854775807 }
+        Duration { nanos = types.clamp_non_neg(ns) }
     }
 
     @mem.no_heap
@@ -221,7 +244,12 @@ impl Duration {
     }
 
     pub pure fn add(self, other Duration) Duration {
-        Duration { nanos = types.clamp_non_neg(self.nanos + other.nanos) }
+        let sum = if self.nanos <= 9223372036854775807 - other.nanos {
+            self.nanos + other.nanos
+        } else {
+            9223372036854775807
+        }
+        Duration { nanos = types.clamp_non_neg(sum) }
     }
 
     pub pure fn sub_sat(self, other Duration) Duration {
@@ -256,7 +284,15 @@ impl Instant {
 
     pub fn elapsed_ns(self) types.NonNegative {
         let now = time_now_ns()
-        if now >= self.nanos { types.clamp_non_neg(now - self.nanos) } else { 0 }
+        if now >= self.nanos {
+            if self.nanos >= 0 {
+                types.clamp_non_neg(now - self.nanos)
+            } else {
+                types.clamp_non_neg(wrapping_sub(now, self.nanos))
+            }
+        } else {
+            0
+        }
     }
 
     pub fn elapsed_ms(self) types.NonNegative {
@@ -279,17 +315,17 @@ impl DateTime {
     }
 
     pub pure fn add_secs(self, delta Int) DateTime {
-        unix_secs_to_datetime(datetime_to_unix_secs(self) + delta)
+        unix_secs_to_datetime(wrapping_add(datetime_to_unix_secs(self), delta))
     }
 
     pub pure fn diff_secs(self, other DateTime) Int {
-        datetime_to_unix_secs(self) - datetime_to_unix_secs(other)
+        wrapping_sub(datetime_to_unix_secs(self), datetime_to_unix_secs(other))
     }
 
     /// Day of week in `[0, 6]` where `0 = Sunday, 1 = Monday, ..., 6 = Saturday` (1970-01-01 was Thursday = 4).
     pub pure fn weekday(self) types.NonNegative {
         let d = days_from_civil(self.year, self.month, self.day)
-        let r = (d + 4) % 7
+        let r = wrapping { (d + 4) % 7 }
         if r >= 0 { types.clamp_non_neg(r) } else { types.clamp_non_neg(r + 7) }
     }
 
@@ -325,20 +361,24 @@ pub record TimeZone {
 /// N-th occurrence (1-based) of `target_dow` (0=Sun..6=Sat) in `(year, month)`.
 pub pure fn nth_weekday_of_month(year Int, month Int, target_dow Int, nth Int) Int {
     let first_days = days_from_civil(year, month, 1)
-    let r = (first_days + 4) % 7
-    let first_dow = if r >= 0 { r } else { r + 7 }
-    let delta = (target_dow - first_dow + 7) % 7
-    1 + delta + (nth - 1) * 7
+    wrapping {
+        let r = (first_days + 4) % 7
+        let first_dow = if r >= 0 { r } else { r + 7 }
+        let delta = (target_dow - first_dow + 7) % 7
+        1 + delta + (nth - 1) * 7
+    }
 }
 
 /// Last occurrence of `target_dow` (0=Sun..6=Sat) in `(year, month)`.
 pub pure fn last_weekday_of_month(year Int, month Int, target_dow Int) Int {
     let dim = days_in_month_gregorian(year, month)
     let last_days = days_from_civil(year, month, dim)
-    let r = (last_days + 4) % 7
-    let last_dow = if r >= 0 { r } else { r + 7 }
-    let back = (last_dow - target_dow + 7) % 7
-    dim - back
+    wrapping {
+        let r = (last_days + 4) % 7
+        let last_dow = if r >= 0 { r } else { r + 7 }
+        let back = (last_dow - target_dow + 7) % 7
+        dim - back
+    }
 }
 
 impl TimeZone {
@@ -406,10 +446,10 @@ impl TimeZone {
             // US DST: 2nd Sunday of March 02:00 standard time -> 1st Sunday of November 02:00 DST (01:00 std)
             let mar_sun = nth_weekday_of_month(y, 3, 0, 2)
             let nov_sun = nth_weekday_of_month(y, 11, 0, 1)
-            let start_utc = datetime_to_unix_secs(DateTime { year = y, month = 3, day = mar_sun, hour = 2, minute = 0, second = 0 }) - self.std_offset_s
-            let end_utc = datetime_to_unix_secs(DateTime { year = y, month = 11, day = nov_sun, hour = 1, minute = 0, second = 0 }) - self.std_offset_s
+            let start_utc = wrapping_sub(datetime_to_unix_secs(DateTime { year = y, month = 3, day = mar_sun, hour = 2, minute = 0, second = 0 }), self.std_offset_s)
+            let end_utc = wrapping_sub(datetime_to_unix_secs(DateTime { year = y, month = 11, day = nov_sun, hour = 1, minute = 0, second = 0 }), self.std_offset_s)
             if unix_secs >= start_utc && unix_secs < end_utc {
-                return self.std_offset_s + 3600
+                return wrapping_add(self.std_offset_s, 3600)
             }
             return self.std_offset_s
         }
@@ -420,7 +460,7 @@ impl TimeZone {
             let start_utc = datetime_to_unix_secs(DateTime { year = y, month = 3, day = mar_sun, hour = 1, minute = 0, second = 0 })
             let end_utc = datetime_to_unix_secs(DateTime { year = y, month = 10, day = oct_sun, hour = 1, minute = 0, second = 0 })
             if unix_secs >= start_utc && unix_secs < end_utc {
-                return self.std_offset_s + 3600
+                return wrapping_add(self.std_offset_s, 3600)
             }
             return self.std_offset_s
         }
@@ -444,7 +484,13 @@ pub pure fn format_offset_rfc3339(offset_secs Int) Text {
     } else {
         tb.push("-")
     }
-    let mag = if offset_secs >= 0 { offset_secs } else { -offset_secs }
+    let mag = if offset_secs >= 0 {
+        offset_secs
+    } else if offset_secs > -9223372036854775807 {
+        -offset_secs
+    } else {
+        9223372036854775807
+    }
     let hh = mag / 3600
     let mm = (mag % 3600) / 60
     push_pad2(tb, hh)
@@ -457,14 +503,14 @@ impl ZonedDateTime {
     pub pure fn from_unix_secs(ts Int, tz TimeZone) ZonedDateTime {
         let off = tz.offset_at(ts)
         ZonedDateTime {
-            local_dt = unix_secs_to_datetime(ts + off),
+            local_dt = unix_secs_to_datetime(wrapping_add(ts, off)),
             offset_secs = off,
             zone_name = tz.name
         }
     }
 
     pub pure fn to_unix_secs(self) Int {
-        datetime_to_unix_secs(self.local_dt) - self.offset_secs
+        wrapping_sub(datetime_to_unix_secs(self.local_dt), self.offset_secs)
     }
 
     pub pure fn in_zone(self, tz TimeZone) ZonedDateTime {

@@ -48,6 +48,7 @@ fn main() {
     }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo:rustc-link-lib=ws2_32");
+        println!("cargo:rustc-link-lib=bcrypt");
     } else if std::env::var("CARGO_CFG_TARGET_FAMILY").as_deref() == Ok("unix") {
         let is_apple = std::env::var("CARGO_CFG_TARGET_VENDOR").as_deref() == Ok("apple");
         let target = std::env::var("TARGET").unwrap_or_default();

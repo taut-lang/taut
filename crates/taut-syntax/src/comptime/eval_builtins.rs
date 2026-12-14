@@ -73,6 +73,9 @@ impl<'a> Evaluator<'a> {
                 let n = (expect_int(&vals[1])? as u32) & 63;
                 return Ok(Some(CtVal::Int(x.rotate_right(n) as i64)));
             }
+            "ct_barrier_int" if vals.len() == 1 => {
+                return Ok(Some(CtVal::Int(expect_int(&vals[0])?)));
+            }
             "math_sqrt" | "gpu_sqrt" if vals.len() == 1 => {
                 return Ok(Some(CtVal::Float(expect_float(&vals[0])?.sqrt())));
             }

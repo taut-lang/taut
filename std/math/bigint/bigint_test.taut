@@ -1,0 +1,107 @@
+// Unit tests for `std.math.bigint`: exact arbitrary-precision arithmetic, operator traits,
+// edge cases (`Int64::MIN`, negative div/rem), and exact `factorial(30)` & `factorial(50)` (`live=0`).
+
+pure fn bigint_factorial(n Int) BigInt
+    requires n >= 0
+{
+    var acc = BigInt.one()
+    var i = 2
+    while i <= n {
+        acc = acc * BigInt.from(i)
+        i += 1
+    }
+    acc
+}
+
+@test
+fn test_bigint_factorial_30_and_50() {
+    let f30 = bigint_factorial(30)
+    assert f30.to_text() == "265252859812191058636308480000000"
+    let f50 = bigint_factorial(50)
+    assert f50.to_text() == "30414093201713378043612608166064768844377641568960512000000000000"
+    // Exact division & remainder roundtrip: 50! / 30! * 30! == 50! and 50! % 30! == 0
+    let q = f50 / f30
+    let r = f50 % f30
+    assert r == BigInt.zero()
+    assert q * f30 == f50
+}
+
+@test
+fn test_bigint_operators_parse_and_edge_cases() {
+    assert BigInt.zero().is_zero()
+    assert !BigInt.zero().is_negative()
+    assert BigInt.zero().to_text() == "0"
+    assert BigInt.one().to_text() == "1"
+
+    // Int64::MIN exact handling without overflow
+    let min64 = BigInt.from(-9223372036854775807 - 1)
+    assert min64.to_text() == "-9223372036854775808"
+    assert (-min64).to_text() == "9223372036854775808"
+    match min64.to_int() {
+        Some(v) => { assert v == -9223372036854775807 - 1 }
+        None => { assert false }
+    }
+    match (-min64).to_int() {
+        Some(_) => { assert false }
+        None => {}
+    }
+
+    // Parse + arithmetic + carry propagation across base-10^9 limbs
+    let a = match BigInt.parse("999999999999999999999999999999") {
+        Ok(v) => v
+        Err(_) => {
+            assert false
+            BigInt.zero()
+        }
+    }
+    let b = a + BigInt.one()
+    assert b.to_text() == "1000000000000000000000000000000"
+    assert (b - BigInt.one()) == a
+    assert a.cmp(b) < 0
+    assert b.cmp(a) > 0
+    assert a != b
+
+    // Negative division & remainder identity: (x / y) * y + (x % y) == x
+    let x = match BigInt.parse("-12345678901234567890123456789") {
+        Ok(v) => v
+        Err(_) => {
+            assert false
+            BigInt.zero()
+        }
+    }
+    let y = match BigInt.parse("98765432109876543") {
+        Ok(v) => v
+        Err(_) => {
+            assert false
+            BigInt.one()
+        }
+    }
+    match x.div_rem(y) {
+        Ok((q, r)) => {
+            assert q * y + r == x
+            assert r.abs().cmp(y.abs()) < 0
+            assert q.is_negative()
+            assert r.is_negative()
+        }
+        Err(_) => { assert false }
+    }
+
+    // Division by zero returns Err in div_rem
+    match x.div_rem(BigInt.zero()) {
+        Ok(_) => { assert false }
+        Err(_) => {}
+    }
+
+    // Parse error rejection
+    match BigInt.parse("") {
+        Ok(_) => { assert false }
+        Err(_) => {}
+    }
+    match BigInt.parse("-12a34") {
+        Ok(_) => { assert false }
+        Err(_) => {}
+    }
+
+    // Power: 2^100
+    assert BigInt.from(2).pow(100).to_text() == "1267650600228229401496703205376"
+}

@@ -19,6 +19,9 @@ pub pure fn gcd(a Int, b Int) NonNegative {
     var x = abs(a)
     var y = abs(b)
     while y != 0 {
+        if y == -1 {
+            return 1
+        }
         let r = x % y
         x = y
         y = r
@@ -36,7 +39,7 @@ pub pure fn lcm(a Int, b Int) NonNegative {
         return 0
     }
     let d Positive = g
-    clamp_non_neg((abs(a) / d) * abs(b))
+    clamp_non_neg(wrapping_mul(abs(a) / d, abs(b)))
 }
 
 /// Returns `true` iff `n` is a strictly positive power of two.
@@ -63,7 +66,7 @@ pub pure fn next_pow2(n Int) Positive {
 pub pure fn ilog2(n Positive) NonNegative {
     var x Int = n
     var k = 0
-    while x > 1 {
+    while x > 1 && k < 63 {
         x = x >> 1
         k += 1
     }
@@ -103,7 +106,13 @@ pub pure fn div_floor(a Int, b Positive) Int {
     if a >= 0 {
         a / b
     } else {
-        -(((-a) + b - 1) / b)
+        let q = a / b
+        let r = a % b
+        if r != 0 {
+            if q > -9223372036854775808 { q - 1 } else { q }
+        } else {
+            q
+        }
     }
 }
 
@@ -123,7 +132,7 @@ pub pure fn mod_euclid(a Int, b Positive) NonNegative
 /// Overflow-safe integer midpoint `(a + b) / 2` rounded toward `a`.
 @mem.no_heap
 pub pure fn midpoint(a Int, b Int) Int {
-    (a & b) + ((a ^ b) >> 1)
+    wrapping_add(a & b, (a ^ b) >> 1)
 }
 
 /// Hardware population count (number of set 1-bits in 64-bit integer).
@@ -344,7 +353,7 @@ pub pure fn sum(xs List[Int]) Int {
     let n = len(xs)
     var i = 0
     while i < n {
-        acc += xs[i]
+        acc = wrapping_add(acc, xs[i])
         i += 1
     }
     acc
@@ -353,7 +362,7 @@ pub pure fn sum(xs List[Int]) Int {
 pub pure fn sum(first Int, ...rest Int) Int {
     var acc = first
     for x in rest {
-        acc += x
+        acc = wrapping_add(acc, x)
     }
     acc
 }
@@ -390,7 +399,7 @@ pub pure fn mean(first Float, ...rest Float) Float {
     for x in rest {
         acc += x
     }
-    acc / ((1 + len(rest)) as Float)
+    acc / (1.0 + (len(rest) as Float))
 }
 
 pub pure fn mean(xs List[Int]) Option[Float] {
@@ -402,11 +411,11 @@ pub pure fn mean(xs List[Int]) Option[Float] {
 }
 
 pub pure fn mean(first Int, ...rest Int) Float {
-    var acc = first
+    var acc = first as Float
     for x in rest {
-        acc += x
+        acc += x as Float
     }
-    (acc as Float) / ((1 + len(rest)) as Float)
+    acc / (1.0 + (len(rest) as Float))
 }
 
 /// Population variance (Welford's numerically stable single-pass algorithm).

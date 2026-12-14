@@ -18,6 +18,7 @@
 #  include <direct.h>
 #  include <io.h>
 #  include <windows.h>
+#  include <bcrypt.h>
 #  define taut_os_getcwd(buf, sz) _getcwd((buf), (int)(sz))
 #  define taut_os_popen(cmd, m)   _popen((cmd), (m))
 #  define taut_os_pclose(fp)      _pclose(fp)
@@ -34,6 +35,11 @@
 #  include <poll.h>
 #  include <sys/wait.h>
 #  include <unistd.h>
+#  if defined(__APPLE__)
+#    include <crt_externs.h>
+#  elif defined(__linux__)
+#    include <sys/random.h>
+#  endif
 #  define taut_os_getcwd(buf, sz) getcwd((buf), (sz))
 #  define taut_os_popen(cmd, m)   popen((cmd), (m))
 #  define taut_os_pclose(fp)      pclose(fp)
@@ -1366,5 +1372,164 @@ int64_t taut_sys_fs_readdir_fd(int64_t dir_fd) {
 #endif
 }
 #endif /* !TAUT_RT_PURE_TAUT_PAL */
+
+/* =========================================================================
+ * Always-compiled safe host CLI `argv` (`DEF-85`) & OS CSPRNG (`std.crypto`)
+ * Shared single-source across Cranelift JIT, LLVM AOT, and Kova AOT.
+ * ========================================================================= */
+
+int64_t taut_sys_args(void) {
+    int argc = g_taut_saved_argc;
+    char** argv = g_taut_saved_argv;
+#if defined(__APPLE__)
+    if (argc <= 0 || argv == NULL) {
+        int* ap = _NSGetArgc();
+        char*** av = _NSGetArgv();
+        if (ap && av && *ap > 0 && *av != NULL) {
+            argc = *ap;
+            argv = *av;
+        }
+    }
+#elif defined(_WIN32)
+    if (argc <= 0 || argv == NULL) {
+        int* ap = __p___argc();
+        char*** av = __p___argv();
+        if (ap && av && *ap > 0 && *av != NULL) {
+            argc = *ap;
+            argv = *av;
+        }
+    }
+#elif defined(__linux__)
+    if (argc <= 0 || argv == NULL) {
+        FILE* fp = fopen("/proc/self/cmdline", "rb");
+        if (fp) {
+            size_t cap = 1024, len = 0;
+            char* buf = (char*)malloc(cap);
+            if (buf) {
+                size_t r;
+                while ((r = fread(buf + len, 1, cap - len, fp)) > 0) {
+                    len += r;
+                    if (len == cap) {
+                        cap *= 2;
+                        char* nb = (char*)realloc(buf, cap);
+                        if (!nb) { free(buf); buf = NULL; break; }
+                        buf = nb;
+                    }
+                }
+            }
+            fclose(fp);
+            if (buf && len > 0) {
+                size_t count = 0;
+                for (size_t i = 0; i < len; i++) {
+                    if (buf[i] == '\0') count++;
+                }
+                if (buf[len - 1] != '\0') count++;
+                TautObj* list = taut_rc_alloc_raw(4, (int64_t)count, (int64_t)(count > 0 ? count : 1));
+                list->rc_mask = UINT64_MAX;
+                size_t pos = 0, idx = 0;
+                while (pos < len && idx < count) {
+                    size_t end = pos;
+                    while (end < len && buf[end] != '\0') end++;
+                    list->fields[idx++] = taut_text_new((int64_t)(uintptr_t)(buf + pos), (int64_t)(end - pos));
+                    pos = end + 1;
+                }
+                free(buf);
+                return (int64_t)(uintptr_t)list;
+            }
+            if (buf) free(buf);
+        }
+    }
+#endif
+    if (argc <= 0 || argv == NULL) {
+        TautObj* empty = taut_rc_alloc_raw(4, 0, 1);
+        empty->rc_mask = UINT64_MAX;
+        return (int64_t)(uintptr_t)empty;
+    }
+    TautObj* list = taut_rc_alloc_raw(4, (int64_t)argc, (int64_t)argc);
+    list->rc_mask = UINT64_MAX;
+    for (int i = 0; i < argc; i++) {
+        const char* s = argv[i] ? argv[i] : "";
+        list->fields[i] = taut_text_new((int64_t)(uintptr_t)s, (int64_t)strlen(s));
+    }
+    return (int64_t)(uintptr_t)list;
+}
+
+int64_t taut_sys_random_bytes(int64_t n) {
+    if (n < 0 || n > 67108864) {
+        TAUT_SET_FS_ERRNO(EINVAL);
+        return (int64_t)(uintptr_t)taut_rc_alloc_raw(10, 0, 1);
+    }
+    if (n == 0) {
+        TAUT_SET_FS_ERRNO(0);
+        return (int64_t)(uintptr_t)taut_rc_alloc_raw(10, 0, 1);
+    }
+    int64_t words = (n + 7) / 8;
+    if (words < 1) words = 1;
+    TautObj* obj = taut_rc_alloc_raw(10, n, words);
+    if (!obj) {
+        TAUT_SET_FS_ERRNO(ENOMEM);
+        return (int64_t)(uintptr_t)taut_rc_alloc_raw(10, 0, 1);
+    }
+    uint8_t* dst = (uint8_t*)obj->fields;
+    int ok = 1;
+    int err = 0;
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+    arc4random_buf(dst, (size_t)n);
+#elif defined(_WIN32)
+    if (BCryptGenRandom(NULL, (PUCHAR)dst, (ULONG)n, BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
+        ok = 0;
+        err = EIO;
+    }
+#else
+    size_t got = 0;
+#  if defined(__linux__)
+    int use_urandom = 0;
+    while (got < (size_t)n) {
+        ssize_t r = getrandom(dst + got, (size_t)n - got, 0);
+        if (r > 0) {
+            got += (size_t)r;
+        } else if (r < 0 && errno == EINTR) {
+            continue;
+        } else if (r < 0 && errno == ENOSYS) {
+            use_urandom = 1;
+            break;
+        } else {
+            ok = 0;
+            err = (r < 0) ? errno : EIO;
+            break;
+        }
+    }
+    if (use_urandom)
+#  endif
+    {
+        int fd = open("/dev/urandom", O_RDONLY);
+        if (fd < 0) {
+            ok = 0;
+            err = errno;
+        } else {
+            while (got < (size_t)n) {
+                ssize_t r = read(fd, dst + got, (size_t)n - got);
+                if (r > 0) {
+                    got += (size_t)r;
+                } else if (r < 0 && errno == EINTR) {
+                    continue;
+                } else {
+                    ok = 0;
+                    err = (r < 0) ? errno : EIO;
+                    break;
+                }
+            }
+            close(fd);
+        }
+    }
+#endif
+    if (!ok) {
+        taut_rc_dec((int64_t)(uintptr_t)obj);
+        TAUT_SET_FS_ERRNO(err ? err : EIO);
+        return (int64_t)(uintptr_t)taut_rc_alloc_raw(10, 0, 1);
+    }
+    TAUT_SET_FS_ERRNO(0);
+    return (int64_t)(uintptr_t)obj;
+}
 
 #endif /* TAUT_OS_INCLUDED */

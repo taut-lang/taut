@@ -496,6 +496,7 @@ impl CheckerCtx {
                         BinOp::Sub => Some("sub"),
                         BinOp::Mul => Some("mul"),
                         BinOp::Div => Some("div"),
+                        BinOp::Mod => Some("rem"),
                         BinOp::MatMul => Some("matmul"),
                         _ => None,
                     };

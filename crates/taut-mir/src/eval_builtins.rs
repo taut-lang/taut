@@ -397,6 +397,7 @@ pub(crate) fn try_eval_builtin_call(
         "rotr64" if args.len() == 2 => Ok(Some(MirValue::Int(
             (args[0].as_i64()? as u64).rotate_right((args[1].as_i64()? as u32) & 63) as i64,
         ))),
+        "ct_barrier_int" if args.len() == 1 => Ok(Some(MirValue::Int(args[0].as_i64()?))),
         "math_sqrt" | "gpu_sqrt" if args.len() == 1 => match &args[0] {
             MirValue::Float(x) => Ok(Some(MirValue::Float(x.sqrt()))),
             MirValue::Int(n) => Ok(Some(MirValue::Float((*n as f64).sqrt()))),

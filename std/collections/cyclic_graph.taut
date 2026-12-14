@@ -137,12 +137,12 @@ impl CyclicGraph {
                 self.free_node_head = gh >> 32
                 let next_g = (gh & 4294967295) + 1
                 self.nodes[fh] = NodeSlot { val, gen_head = (-1 << 32) | (next_g & 4294967295) }
-                self.live_nodes += 1
+                self.live_nodes = wrapping_add(self.live_nodes, 1)
                 out_id = (next_g << 32) | fh
             } else {
                 let slot = nslots
                 self.nodes = push(self.nodes, NodeSlot { val, gen_head = (-1 << 32) | 1 })
-                self.live_nodes += 1
+                self.live_nodes = wrapping_add(self.live_nodes, 1)
                 out_id = (1 << 32) | slot
             }
         }
@@ -180,7 +180,7 @@ impl CyclicGraph {
                 self.edges = push(self.edges, EdgeSlot { to = to_id, next = prev_head })
             }
             self.nodes[fs] = NodeSlot { val = fnd.val, gen_head = (eidx << 32) | fg }
-            self.live_edges += 1
+            self.live_edges = wrapping_add(self.live_edges, 1)
         }
         true
     }
@@ -208,15 +208,17 @@ impl CyclicGraph {
                 let nxt = self.edges[cur].next
                 self.edges[cur] = EdgeSlot { to = -1, next = feh }
                 feh = cur
-                removed += 1
+                if removed < nedges {
+                    removed += 1
+                }
                 cur = nxt
             }
             self.free_edge_head = feh
-            self.live_edges -= removed
+            self.live_edges = wrapping_sub(self.live_edges, removed)
             let next_g = (g + 1) & 4294967295
             self.nodes[slot] = NodeSlot { val = 0, gen_head = (self.free_node_head << 32) | next_g }
             self.free_node_head = slot
-            self.live_nodes -= 1
+            self.live_nodes = wrapping_sub(self.live_nodes, 1)
         }
         true
     }
@@ -260,14 +262,16 @@ impl CyclicGraph {
                     }
                     self.edges[cur] = EdgeSlot { to = -1, next = feh }
                     feh = cur
-                    pruned += 1
+                    if pruned < nedges {
+                        pruned += 1
+                    }
                 }
                 cur = nxt
             }
             if pruned > 0 {
                 self.nodes[slot] = NodeSlot { val = nd.val, gen_head = (head << 32) | g }
                 self.free_edge_head = feh
-                self.live_edges -= pruned
+                self.live_edges = wrapping_sub(self.live_edges, pruned)
             }
         }
         pruned

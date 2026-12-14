@@ -444,9 +444,32 @@ pub(crate) fn cmd_run(args: &[String]) -> ExitCode {
             jit.compiled_fns.len(),
             jit.derived_parsers
         );
+        let mut jit_cstrings: Vec<std::ffi::CString> = Vec::with_capacity(program_args.len() + 1);
+        jit_cstrings.push(
+            std::ffi::CString::new(file).unwrap_or_else(|_| std::ffi::CString::new("taut").unwrap()),
+        );
+        for a in program_args {
+            jit_cstrings.push(
+                std::ffi::CString::new(a.as_str())
+                    .unwrap_or_else(|_| std::ffi::CString::new("").unwrap()),
+            );
+        }
+        let mut jit_argv_ptrs: Vec<*mut std::ffi::c_char> = jit_cstrings
+            .iter()
+            .map(|c| c.as_ptr() as *mut std::ffi::c_char)
+            .collect();
+        unsafe {
+            taut_rt::syscalls::taut_rt_set_args(
+                jit_argv_ptrs.len() as std::ffi::c_int,
+                jit_argv_ptrs.as_mut_ptr(),
+            );
+        }
         taut_rt::perceus::set_abort_on_host_error(true);
         let call_res = jit.call_0("main");
         taut_rt::perceus::set_abort_on_host_error(false);
+        unsafe {
+            taut_rt::syscalls::taut_rt_set_args(0, std::ptr::null_mut());
+        }
         match call_res {
             Ok(val) => {
                 let st = taut_rt::perceus::snapshot_stats();

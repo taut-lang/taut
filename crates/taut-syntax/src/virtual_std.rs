@@ -46,6 +46,9 @@ fn virtual_std_module(dotted: &str) -> Option<(&'static str, &'static str)> {
         "std.os.vmem" => {
             Some(("std.os.vmem", include_str!("../../../std/os/vmem/vmem.taut")))
         }
+        "std.math.bigint" => {
+            Some(("std.math.bigint", include_str!("../../../std/math/bigint/bigint.taut")))
+        }
         _ => None,
     }
 }
@@ -371,6 +374,68 @@ fn load_virtual_mod_table(
             };
             if let Some(s) = target_segs {
                 let dep_dotted = s.join(".");
+                if dep_dotted == "std.core" {
+                    if !loaded_mods.contains_key("std.core") {
+                        loaded_mods.insert("std.core", BTreeMap::new());
+                        let core_src = concat!(
+                            include_str!("../../../std/core/types.taut"),
+                            "\n",
+                            include_str!("../../../std/core/slice.taut"),
+                            "\n",
+                            include_str!("../../../std/core/ops.taut")
+                        );
+                        let cfid = *next_fid;
+                        *next_fid += 1;
+                        loaded_fids.push((cfid, "std.core"));
+                        let cprog = parse_with_file_id(core_src, cfid).map_err(|e| {
+                            format!("virtual std module `std.core` parse error: {}", e)
+                        })?;
+                        let mut core_ns_attrs: BTreeMap<String, BTreeMap<String, String>> =
+                            BTreeMap::new();
+                        let mut core_items = Vec::new();
+                        for cmi in cprog.items {
+                            if let Item::Import {
+                                alias: calias,
+                                kind: Some(ImportKind::Package(cs)),
+                                ..
+                            } = &cmi
+                            {
+                                let cdep = cs.join(".");
+                                if let Some(ctbl) = load_virtual_mod_table(
+                                    &cdep,
+                                    loaded_mods,
+                                    loaded_fids,
+                                    extra_items,
+                                    next_fid,
+                                )? {
+                                    let ns = calias
+                                        .clone()
+                                        .unwrap_or_else(|| cs.last().cloned().unwrap_or_default());
+                                    core_ns_attrs.insert(ns, ctbl.clone());
+                                    if calias.is_none() && cs.len() > 1 {
+                                        core_ns_attrs.insert(cdep, ctbl);
+                                    }
+                                }
+                                continue;
+                            }
+                            core_items.push(cmi);
+                        }
+                        if !core_ns_attrs.is_empty() {
+                            let empty_direct = BTreeMap::new();
+                            let mut cdiags = Vec::new();
+                            for cmi in &mut core_items {
+                                rewrite_item_attrs_map(
+                                    cmi,
+                                    &core_ns_attrs,
+                                    &empty_direct,
+                                    &mut cdiags,
+                                );
+                            }
+                        }
+                        extra_items.extend(core_items);
+                    }
+                    continue;
+                }
                 if let Some(dep_tbl) = load_virtual_mod_table(
                     &dep_dotted,
                     loaded_mods,

@@ -55,7 +55,11 @@ impl[T ops.Hash + ops.Eq] Set[T] {
     }
 
     pub pure fn with_capacity(expected_items types.NonNegative) Set[T] {
-        let needed = types.clamp_non_neg((expected_items * 10) / 7 + 1)
+        let needed = if expected_items <= 461168601842738790 {
+            types.clamp_non_neg((expected_items * 10) / 7 + 1)
+        } else {
+            4611686018427387904
+        }
         let cap = map_next_pow2_cap(needed)
         let empty_items List[T] = []
         let empty_hashes List[Int] = []
@@ -106,7 +110,7 @@ impl[T ops.Hash + ops.Eq] Set[T] {
             if idx >= 0 && self.hashes[idx] == h && self.items[idx] == item {
                 return true
             }
-            slot = (slot + 1) & mask
+            slot = wrapping_add(slot, 1) & mask
             probes += 1
         }
         false
@@ -122,7 +126,7 @@ impl[T ops.Hash + ops.Eq] Set[T] {
         while i < total {
             var slot = self.hashes[i] & mask
             while (new_buckets[slot] as Int) != -1 {
-                slot = (slot + 1) & mask
+                slot = wrapping_add(slot, 1) & mask
             }
             new_buckets[slot] = i as Int32
             i += 1
@@ -136,7 +140,16 @@ impl[T ops.Hash + ops.Eq] Set[T] {
     }
 
     pub pure fn reserve(inout self, additional types.NonNegative) {
-        let needed = types.clamp_non_neg(((self.count + additional) * 10) / 7 + 1)
+        let total = if self.count <= 9223372036854775807 - additional {
+            self.count + additional
+        } else {
+            4611686018427387904
+        }
+        let needed = if total <= 461168601842738790 {
+            types.clamp_non_neg((total * 10) / 7 + 1)
+        } else {
+            4611686018427387904
+        }
         if needed > len(self.buckets) {
             self.rehash(needed)
         }
@@ -147,11 +160,24 @@ impl[T ops.Hash + ops.Eq] Set[T] {
         let cur_cap = len(self.buckets)
         if cur_cap == 0 {
             self.rehash(8)
-        } else if (self.used + 1) * 10 >= cur_cap * 7 {
-            if (self.count + 1) * 2 >= cur_cap {
-                self.rehash(types.clamp_non_neg(cur_cap * 2))
+        } else {
+            let need_grow = if cur_cap <= 922337203685477580 && self.used < 922337203685477580 {
+                (self.used + 1) * 10 >= cur_cap * 7
             } else {
-                self.rehash(cur_cap)
+                true
+            }
+            if need_grow {
+                let need_double = if self.count < 922337203685477580 {
+                    (self.count + 1) * 2 >= cur_cap
+                } else {
+                    true
+                }
+                if need_double {
+                    let dbl = if cur_cap < 4611686018427387904 { cur_cap * 2 } else { 4611686018427387904 }
+                    self.rehash(types.clamp_non_neg(dbl))
+                } else {
+                    self.rehash(cur_cap)
+                }
             }
         }
         let cap = len(self.buckets)
@@ -169,14 +195,20 @@ impl[T ops.Hash + ops.Eq] Set[T] {
                     mutate self {
                         self.items = push(self.items, item)
                         self.hashes = push(self.hashes, h)
-                        self.count += 1
+                        if self.count < 9223372036854775807 {
+                            self.count += 1
+                        }
                     }
                 } else {
                     mutate self {
                         self.items = push(self.items, item)
                         self.hashes = push(self.hashes, h)
-                        self.count += 1
-                        self.used += 1
+                        if self.count < 9223372036854775807 {
+                            self.count += 1
+                        }
+                        if self.used < 9223372036854775807 {
+                            self.used += 1
+                        }
                     }
                 }
                 self.buckets[target] = new_idx as Int32
@@ -189,7 +221,7 @@ impl[T ops.Hash + ops.Eq] Set[T] {
             } else if self.hashes[idx] == h && self.items[idx] == item {
                 return false
             }
-            slot = (slot + 1) & mask
+            slot = wrapping_add(slot, 1) & mask
             probes += 1
         }
         false
@@ -224,7 +256,7 @@ impl[T ops.Hash + ops.Eq] Set[T] {
                             self.buckets[b] = idx as Int32
                             break
                         }
-                        b = (b + 1) & mask
+                        b = wrapping_add(b, 1) & mask
                         bp += 1
                     }
                 }
@@ -242,7 +274,7 @@ impl[T ops.Hash + ops.Eq] Set[T] {
                 }
                 return true
             }
-            slot = (slot + 1) & mask
+            slot = wrapping_add(slot, 1) & mask
             probes += 1
         }
         false
@@ -368,7 +400,11 @@ impl[T ops.Hash + ops.Eq] Set[T] {
                 self.buckets = empty_buckets
             }
         } else {
-            let needed = types.clamp_non_neg((keep * 10) / 7 + 1)
+            let needed = if keep <= 461168601842738790 {
+                types.clamp_non_neg((keep * 10) / 7 + 1)
+            } else {
+                4611686018427387904
+            }
             self.rehash(needed)
         }
     }

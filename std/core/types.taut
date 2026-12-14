@@ -90,6 +90,12 @@ pub pure fn clamp_non_neg(x Float) NonNegFloat
 
 @mem.no_heap
 pub pure fn div_exact(a Int, b NonZero) Int {
+    if b == -1 {
+        if a < -9223372036854775807 {
+            return a
+        }
+        return -a
+    }
     a / b
 }
 
