@@ -734,6 +734,29 @@
   - Right-shift `>>` on unsigned integer types (`UInt8`, `UInt16`, `UInt32`, `UInt64`, `USize`, `Byte`) emits logical `tautUshr` (`BitVec.ushiftRight`), preserving signed arithmetic `tautShr` (`BitVec.sshiftRight`) for signed integer types.
   - `synth.rs` + `synth_transitive.rs` support transitive pure-callee unfolding (`dsimp only [caller, callee, ...]`) and verified `taut_obl_<callee>_ensures_k` lemma reuse so pure verified wrappers discharge with `0 sorry`.
 
+### D-69 · Standard Library Tiering & Pre-1.0 Surface Boundaries
+- **Tier-0 Core (`freestanding` / `@mem.no_heap`)**:
+  - `std.core`, `std.mem` (`Span[T]`, `MutSpan[T]`, `Volatile[T]`, `ScratchArena`, `AllocScope`), `std.math`, `std.freestanding`, `std.verify`, `std.ffi`, and `std.collections.fixed_vec` MUST remain zero-OS, zero-libc, and `@mem.no_heap`-usable across bare-metal, Wasm, and hosted targets.
+- **Tier-1 Frozen Hosted Standard Library (`std/`)**:
+  - Stable, additive-only hosted core modules (`std.collections`, `std.encoding.{json,base64,hex,csv,url,wire,compress}`, `std.io` streaming traits `Reader`/`Writer`/`BufReader`/`BufWriter`, `std.os.{fs,net,http,env,process,vmem}`, `std.sync`, `std.time`, `std.crypto` including AEAD/Ed25519/HKDF, `std.context` cancellation/deadline propagation, `std.testing`, `std.fmt`, `std.path`, `std.regex`) are governed by the `D-70` frozen API and Liskov contract gate.
+- **Tier-2 Ecosystem Domain Packages (`packages/*`)**:
+  - High-velocity domain frameworks (`std.ai`, `std.nn`, `std.ui`, `std.web`, `std.db`, `std.evolve`, `std.interop.objc`, and heavy GPU shader/runtime stacks) migrate out of `std/` into independently versioned `packages/*` before the `api/taut1.0.txt` freeze so `std/` remains lean, auditable, and backwards-compatible indefinitely.
+
+### D-70 · Frozen `api/` Standard-Library Contract Spec, Liskov Compatibility Verification & 3-Axis `taut.toml` Toolchain Compatibility
+- **Machine-Enforced `api/` Standard Library Freeze (`api/`, `crates/taut-pkg/src/api_spec*.rs`, `crates/taut-cli/src/cli/api.rs`)**:
+  - Public `std/` surfaces are frozen in versioned snapshots `api/taut<major>.<minor>.txt` (starting at pre-1.0 baseline `api/taut0.6.txt`), with staged additions in `api/next/<id>.txt` (every entry tagged `#<pr-or-decision>`) and explicit auditable removals in `api/except.txt`.
+  - `taut api dump [--std-dir <path>] [--out <path>]` extracts deterministic sorted declarations directly from parsed `std/` AST (`record (opaque)` / `{ pub f Ty }`, `enum @ffi.repr`, `trait`, `distinct type`, `type`, `const`, `fn`, `method`, `impl`, `attr`, `macro`, `bitfield`, `union`, preserving `@linear`, `D-63` `pub` field visibility, `pure`, `@mem.no_heap`, `@mem.no_cow`, `requires`, `ensures`, and `where`).
+  - `taut api check [--api-dir <path>] [--std-dir <path>] [--require-next] [--json]` fails closed on removed/renamed symbols, signature/field/variant/trait incompatibilities, dropped guarantees (`pure`, `@mem.no_heap`, `@mem.no_cow`, `@linear`), unregistered new public symbols under `--require-next`, and **Liskov Contract Breakage**: strengthened `requires` (`!(old_req => new_req)`) or weakened `ensures` (`!((old_req ∧ new_ens) => old_ens)`), verified via AST alpha-renaming plus Z3 SMT entailment (`SmtQuery`).
+- **`taut.toml` 3-Axis Compatibility & Per-Package `E0236` Stdlib Ceiling (`crates/taut-pkg/src/{lib,toolchain,api_spec_check}.rs`, `crates/taut-cli/src/cli/check.rs`)**:
+  - `taut.toml` supports three orthogonal compatibility axes alongside legacy `min_taut_version`/`taut_version`:
+    1. `taut = "X.Y"`: forward-compatible minimum language/stdlib API version; newer toolchains compile `taut = "X.Y"` packages cleanly while `crates/taut-pkg` fails closed with `E0236` whenever a package references a `std.*` symbol introduced after its declared `taut = "X.Y"` version in `api/taut*.txt`.
+    2. `toolchain = "tautX.Y.Z"`: minimum/preferred toolchain version for auto-switching.
+    3. `[compat]`: explicit per-package behavioral compatibility overrides (e.g. `strict_overflow = true|false`, applied by `taut check` when `--strict-overflow` and `TAUT_STRICT_OVERFLOW` are unset).
+- **Bundled `~/.taut/toolchains/` Co-Located Stdlib & `taut toolchain` CLI (`crates/taut-pkg/src/toolchain.rs`, `crates/taut-cli/src/cli/api.rs`)**:
+  - Bundled toolchains under `~/.taut/toolchains/taut-<X.Y.Z>/` (`TAUT_TOOLCHAINS_DIR` / `$TAUT_HOME/toolchains`) co-locate `bin/taut`, `share/taut/std/`, and `share/taut/api/` as one atomic unit.
+  - `TAUT_TOOLCHAIN` selects startup dispatch (`local` default, `auto` re-exec when `taut.toml` requires a newer `toolchain`/`taut` version than the active binary, or explicit pinned `tautX.Y.Z`), guarding recursion with `TAUT_TOOLCHAIN_REEXEC=1` and binding `TAUT_STD_DIR` to the switched toolchain's bundled `share/taut/std/`.
+  - `taut toolchain <list|current|path [<ver>]>` reports installed bundled toolchains, active compatibility state, and executable paths.
+
 
 
 

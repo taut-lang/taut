@@ -1,3 +1,4 @@
+pub(crate) mod api;
 pub(crate) mod bindgen;
 pub(crate) mod build;
 pub(crate) mod check;
