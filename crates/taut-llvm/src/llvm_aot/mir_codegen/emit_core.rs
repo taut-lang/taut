@@ -434,6 +434,7 @@ pub(super) fn emit_fn_impl(
         }
         let skip_trace = is_async_poll
             || is_async_ctor
+            || emitter.proofs.elide_trace
             || f.name.starts_with("__")
             || f.attrs.iter().any(|a| {
                 matches!(

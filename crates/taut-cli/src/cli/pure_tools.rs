@@ -90,25 +90,73 @@ pub(crate) fn find_pure_tool_entry(pkg_name: &str) -> Result<PathBuf, String> {
     ))
 }
 
-/// Deterministic 128-bit content hash over all non-test `.taut` sources in `pkg_dir`
-/// plus compiler version and host OS/arch.
-fn hash_package_sources(pkg_dir: &Path) -> Result<String, String> {
-    let mut files: Vec<(String, PathBuf)> = Vec::new();
-    let entries = fs::read_dir(pkg_dir)
-        .map_err(|e| format!("failed to read `{}`: {}", pkg_dir.display(), e))?;
+const PURE_TOOL_SKIP_DIRS: &[&str] = &["target", ".lake", ".git", ".taut-cache", "build"];
+
+fn collect_package_taut_sources(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<(String, PathBuf)>,
+) -> Result<(), String> {
+    let entries = fs::read_dir(dir)
+        .map_err(|e| format!("failed to read `{}`: {}", dir.display(), e))?;
+    let mut subdirs: Vec<PathBuf> = Vec::new();
     for entry in entries.flatten() {
         let p = entry.path();
-        if p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("taut") {
-            let name = p
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("")
-                .to_string();
-            if !name.ends_with("_test.taut") {
-                files.push((name, p));
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_dir() {
+            let dname = entry.file_name();
+            let dname_str = dname.to_string_lossy();
+            if !PURE_TOOL_SKIP_DIRS.contains(&dname_str.as_ref()) {
+                subdirs.push(p);
+            }
+        } else if ft.is_file() && p.extension().and_then(|s| s.to_str()) == Some("taut") {
+            let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if !fname.ends_with("_test.taut") {
+                let rel = p
+                    .strip_prefix(root)
+                    .unwrap_or(&p)
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                out.push((rel, p));
             }
         }
     }
+    subdirs.sort();
+    for sd in subdirs {
+        collect_package_taut_sources(root, &sd, out)?;
+    }
+    Ok(())
+}
+
+/// Fingerprint of the running `taut` executable (canonical path, byte len, mtime secs/nanos)
+/// so rebuilding `taut` within the same `CARGO_PKG_VERSION` always invalidates cached tools.
+fn current_exe_identity() -> String {
+    if let Ok(exe) = env::current_exe() {
+        let canon = exe.canonicalize().unwrap_or(exe);
+        if let Ok(meta) = fs::metadata(&canon) {
+            let len = meta.len();
+            let (secs, nanos) = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| (d.as_secs(), d.subsec_nanos()))
+                .unwrap_or((0, 0));
+            return format!("{}:{}:{}:{}", canon.display(), len, secs, nanos);
+        }
+        return canon.display().to_string();
+    }
+    String::new()
+}
+
+/// Deterministic 128-bit content hash over all non-test `.taut` sources recursively under `pkg_dir`
+/// plus compiler version, running executable identity, and host OS/arch (`DEF-147`).
+fn hash_package_sources_with_exe_id(pkg_dir: &Path, exe_id: &str) -> Result<String, String> {
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    collect_package_taut_sources(pkg_dir, pkg_dir, &mut files)?;
     files.sort_by(|a, b| a.0.cmp(&b.0));
 
     let mut h1: u64 = 0xcbf29ce484222325;
@@ -120,15 +168,17 @@ fn hash_package_sources(pkg_dir: &Path) -> Result<String, String> {
             h2 = h2.wrapping_mul(0x9e3779b97f4a7c15) ^ (b as u64).wrapping_add(0x517cc1b727220a95);
         }
     };
-    feed(b"taut-pure-tool-v1|");
+    feed(b"taut-pure-tool-v2|");
     feed(env!("CARGO_PKG_VERSION").as_bytes());
+    feed(b"|");
+    feed(exe_id.as_bytes());
     feed(b"|");
     feed(env::consts::OS.as_bytes());
     feed(b"|");
     feed(env::consts::ARCH.as_bytes());
     feed(b"|");
-    for (name, path) in &files {
-        feed(name.as_bytes());
+    for (rel_name, path) in &files {
+        feed(rel_name.as_bytes());
         feed(b":");
         let data = fs::read(path)
             .map_err(|e| format!("failed to read `{}`: {}", path.display(), e))?;
@@ -138,8 +188,26 @@ fn hash_package_sources(pkg_dir: &Path) -> Result<String, String> {
     Ok(format!("{:016x}{:016x}", h1, h2))
 }
 
+fn hash_package_sources(pkg_dir: &Path) -> Result<String, String> {
+    hash_package_sources_with_exe_id(pkg_dir, &current_exe_identity())
+}
+
+/// Returns `true` when in-process `libkova` (statically linked or `dlopen`) is ready for fast
+/// cold Pure-Taut tool builds (`DEF-147`).
+fn has_inproc_libkova() -> bool {
+    if env::var("KOVA_NO_FFI").ok().as_deref() == Some("1") {
+        return false;
+    }
+    if taut_kova::check_static_libkova_abi().is_some_and(|r| r.is_ok()) {
+        return true;
+    }
+    let kova_bin = taut_kova::find_kova_binary().ok();
+    taut_kova::find_libkova_path(kova_bin.as_deref()).is_some()
+}
+
 /// Returns a content-hashed cached native executable compiled from `packages/<pkg_name>/main.taut`.
-/// Compiles on first miss via `taut_llvm` (`-O1`) into `cache_root()/pure_tools/` with atomic rename.
+/// Compiles on first miss via in-process `taut-kova` (`-O2`) when `libkova` is available, with
+/// automatic `taut_llvm` (`-O1`) fallback into `cache_root()/pure_tools/` with atomic rename.
 pub(crate) fn ensure_pure_tool_bin(pkg_name: &str, env_override: &str) -> Result<PathBuf, String> {
     if let Ok(override_path) = env::var(env_override) {
         let p = PathBuf::from(override_path.trim());
@@ -185,11 +253,42 @@ pub(crate) fn ensure_pure_tool_bin(pkg_name: &str, env_override: &str) -> Result
         nanos,
         ext
     ));
-    let mut opts = taut_llvm::llvm_aot::BuildOptions::default();
-    opts.opt_level = "O1".into();
-    opts.apply_verified_mir(&report.mir);
-    taut_llvm::llvm_aot::compile_with_options(&prog, &tmp_bin, &opts)
-        .map_err(|e| format!("failed to compile Pure-Taut tool `{pkg_name}`: {e}"))?;
+
+    let compile_with_llvm =
+        |prog: &Program, report: &taut_verify::CheckReport| -> Result<(), String> {
+            let mut opts = taut_llvm::llvm_aot::BuildOptions::default();
+            opts.opt_level = "O1".into();
+            opts.apply_verified_mir(&report.mir);
+            taut_llvm::llvm_aot::compile_with_options(prog, &tmp_bin, &opts)
+                .map_err(|e| format!("failed to compile Pure-Taut tool `{pkg_name}`: {e}"))?;
+            Ok(())
+        };
+
+    if has_inproc_libkova() {
+        let kova_res = taut_kova::prepare_owned_ssa_mir_meta_and_pkgs_for_kova(prog, report, None)
+            .and_then(|(kova_mir, kova_meta, kova_pkg_map)| {
+                let kova_opts = taut_kova::KovaBuildOptions {
+                    module_name: safe_pkg.clone(),
+                    opt_level: "O2".into(),
+                    checked_overflow: true,
+                    output_kind: taut_kova::KovaOutputKind::Executable,
+                    build_cache_dir: Some(taut_syntax::cache::build_cache_dir()),
+                    meta: Some(kova_meta),
+                    pkg_map: Some(kova_pkg_map),
+                    ..Default::default()
+                };
+                taut_kova::compile_owned_mir_with_kova(kova_mir, &tmp_bin, kova_opts)
+            });
+        if kova_res.is_err() {
+            let _ = fs::remove_file(&tmp_bin);
+            let fb_prog = taut_pkg::load_package(&entry, taut_pkg::LoadMode::Production)
+                .map_err(|e| format!("failed to reload Pure-Taut tool `{pkg_name}`: {e}"))?;
+            let (fb_report, _) = super::common::verify_program_cached(&fb_prog);
+            compile_with_llvm(&fb_prog, &fb_report)?;
+        }
+    } else {
+        compile_with_llvm(&prog, &report)?;
+    }
 
     if let Err(rename_err) = fs::rename(&tmp_bin, &cached_bin) {
         if cached_bin.is_file() {
@@ -698,4 +797,81 @@ pub(crate) fn run_polyglot_file(
             target, filename, keys
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hash_package_sources_walks_subdirs_and_skips_ignored_dirs() {
+        let root = make_unique_temp_dir("taut_pure_tools_hash_rec").expect("temp dir");
+        fs::write(root.join("main.taut"), "pub fn main() Int { 0 }\n").unwrap();
+        fs::create_dir_all(root.join("api/nested")).unwrap();
+        fs::write(root.join("api/check.taut"), "pub fn ok() Int { 1 }\n").unwrap();
+        fs::write(root.join("api/nested/helper.taut"), "pub fn h() Int { 2 }\n").unwrap();
+        fs::write(root.join("pkg_test.taut"), "@test fn t() { assert true }\n").unwrap();
+        for skip in PURE_TOOL_SKIP_DIRS {
+            let sd = root.join(skip);
+            fs::create_dir_all(&sd).unwrap();
+            fs::write(sd.join("ignored.taut"), "pub fn x() Int { 1 }\n").unwrap();
+        }
+
+        let h_base =
+            hash_package_sources_with_exe_id(&root, "taut:100:1700000000:0").expect("base hash");
+        let h_same =
+            hash_package_sources_with_exe_id(&root, "taut:100:1700000000:0").expect("same hash");
+        assert_eq!(h_base, h_same, "hash must be deterministic");
+
+        // Modifying a test file or any skipped directory MUST NOT change the hash.
+        fs::write(root.join("pkg_test.taut"), "@test fn t() { assert 1 == 1 }\n").unwrap();
+        for skip in PURE_TOOL_SKIP_DIRS {
+            fs::write(root.join(skip).join("ignored.taut"), "pub fn x() Int { 999 }\n").unwrap();
+        }
+        let h_after_ignored = hash_package_sources_with_exe_id(&root, "taut:100:1700000000:0")
+            .expect("after ignored edits");
+        assert_eq!(
+            h_base, h_after_ignored,
+            "changes in _test.taut or skipped build dirs must not invalidate cache"
+        );
+
+        // Editing a deeply nested subdirectory `.taut` file MUST invalidate the hash.
+        fs::write(root.join("api/nested/helper.taut"), "pub fn h() Int { 3 }\n").unwrap();
+        let h_after_sub_edit = hash_package_sources_with_exe_id(&root, "taut:100:1700000000:0")
+            .expect("after subdir edit");
+        assert_ne!(
+            h_base, h_after_sub_edit,
+            "editing nested subdirectory `.taut` must invalidate pure_tools cache"
+        );
+
+        // Adding a new `.taut` file inside a new subdirectory MUST invalidate the hash.
+        fs::create_dir_all(root.join("codegen")).unwrap();
+        fs::write(root.join("codegen/emit.taut"), "pub fn e() Int { 4 }\n").unwrap();
+        let h_after_sub_add = hash_package_sources_with_exe_id(&root, "taut:100:1700000000:0")
+            .expect("after subdir add");
+        assert_ne!(
+            h_after_sub_edit, h_after_sub_add,
+            "adding subdirectory `.taut` file must invalidate pure_tools cache"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hash_package_sources_invalidates_on_exe_identity_change() {
+        let root = make_unique_temp_dir("taut_pure_tools_hash_exe").expect("temp dir");
+        fs::write(root.join("main.taut"), "pub fn main() Int { 42 }\n").unwrap();
+
+        let h1 = hash_package_sources_with_exe_id(&root, "/bin/taut:47293600:1700000000:111")
+            .expect("h1");
+        let h2 = hash_package_sources_with_exe_id(&root, "/bin/taut:47293600:1700000001:111")
+            .expect("h2");
+        let h3 = hash_package_sources_with_exe_id(&root, "/bin/taut:47293999:1700000000:111")
+            .expect("h3");
+        assert_ne!(h1, h2, "exe mtime change must bust pure_tools cache");
+        assert_ne!(h1, h3, "exe byte-length change must bust pure_tools cache");
+        assert_ne!(h2, h3, "distinct exe identities must hash distinctly");
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

@@ -797,3 +797,229 @@ pub fn main() Int {
         }
     }
 }
+
+#[test]
+fn def146_o2_elides_trace_unlocks_pure_attrs_preserves_traps_and_debug_and_post_o2_tv() {
+    let src = r#"
+pure fn pure_licm_step(a Int, b Int) Int
+    requires a >= 0 && a <= 10000 && b >= 0 && b <= 10000
+{
+    let x = a * 3 + b * 5 + 7
+    let y = (x * 7 + a) ^ (b * 13 + 11)
+    (y & 65535) + (a * b)
+}
+
+pure fn shift_step(x Int, s Int) Int
+    requires s >= 0 && s < 64
+{
+    let a = (x << s) ^ (x >> (63 - s))
+    (a << (s & 7)) ^ (a >> 3)
+}
+
+pure fn pure_looping(n Int) Int
+    requires n >= 0 && n <= 1000
+{
+    var acc = 0
+    var i = 0
+    while i < n {
+        acc = wrapping_add(acc, i)
+        i += 1
+    }
+    acc
+}
+
+pure fn pure_readonly_sum(xs List[Int]) Int {
+    var acc = 0
+    var i = 0
+    let n = len(xs)
+    while i < n {
+        acc = wrapping_add(acc, xs[i])
+        i += 1
+    }
+    acc
+}
+
+pure fn trapping_unproved_add(a Int, b Int) Int {
+    a + b
+}
+
+pure fn pure_calls_trapping(a Int, b Int) Int {
+    trapping_unproved_add(a, b)
+}
+
+pure fn unproved_neg(x Int) Int {
+    -x
+}
+
+fn mutating_inout(inout x Int, d Int) Int {
+    x = wrapping_add(x, d)
+    x
+}
+
+pub fn main() Int {
+    var xs List[Int] = []
+    xs = push(xs, 3)
+    xs = push(xs, 7)
+    var v = 10
+    let m = mutating_inout(v, 5)
+    let a = pure_licm_step(12, 34)
+    let b = shift_step(123, 5)
+    let c = pure_looping(8)
+    let d = pure_readonly_sum(xs)
+    let e = pure_calls_trapping(1, 2)
+    let f = unproved_neg(4)
+    wrapping_add(a, wrapping_add(b, wrapping_add(c, wrapping_add(d, wrapping_add(e, wrapping_add(f, m))))))
+}
+"#;
+    let prog = parse(src).expect("parse def146 prog");
+    let rep = check_program(&prog);
+    assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+
+    // 1. Non-debug `-O2`: proven-pure non-trapping functions elide `@taut_trace_push`/`pop`
+    //    and unlock `memory(none)` / `memory(read)` / `willreturn`!
+    let mut o2_opts = BuildOptions {
+        opt_level: "O2".into(),
+        checked_overflow: true,
+        debug_info: false,
+        ..Default::default()
+    };
+    o2_opts.apply_verified_mir(&rep.mir);
+    let (ir_o2, _stats) = emit_llvm_ir_with_mir_stats(&prog, &o2_opts).expect("emit O2 llvm ir");
+    taut_llvm::rc_verify::verify_emitted_llvm_rc_balance(&ir_o2)
+        .expect("O2 IR must pass rc_verify");
+    taut_llvm::tbaa_verify::verify_emitted_llvm_tbaa_soundness(&ir_o2)
+        .expect("O2 IR must pass tbaa_verify");
+    verify_ir_with_llvm_opt(&ir_o2);
+
+    for sym in ["taut_fn_pure_licm_step", "taut_fn_shift_step"] {
+        let f_ir = extract_fn_ir(&ir_o2, sym);
+        let hdr = f_ir.lines().next().unwrap();
+        assert!(
+            hdr.contains("memory(none) nofree nosync nounwind willreturn"),
+            "expected memory(none)+willreturn at -O2 on `{}`, got:\n{}",
+            sym,
+            f_ir
+        );
+        assert!(
+            !f_ir.contains("@taut_trace_push") && !f_ir.contains("@taut_trace_pop"),
+            "expected trace push/pop elided at -O2 on proven-pure `{}`, got:\n{}",
+            sym,
+            f_ir
+        );
+    }
+    let f_shift = extract_fn_ir(&ir_o2, "taut_fn_shift_step");
+    assert!(
+        !f_shift.contains("shift_trap"),
+        "expected shift_trap eliminated in shift_step at -O2:\n{}",
+        f_shift
+    );
+
+    let f_loop = extract_fn_ir(&ir_o2, "taut_fn_pure_looping");
+    let h_loop = f_loop.lines().next().unwrap();
+    assert!(
+        h_loop.contains("memory(none) nofree nosync nounwind")
+            && !h_loop.contains("willreturn")
+            && !f_loop.contains("@taut_trace_push"),
+        "expected memory(none) without willreturn and no trace on pure_looping at -O2:\n{}",
+        f_loop
+    );
+
+    let f_ro = extract_fn_ir(&ir_o2, "taut_fn_pure_readonly_sum");
+    let h_ro = f_ro.lines().next().unwrap();
+    assert!(
+        h_ro.contains("memory(read) nofree nosync nounwind")
+            && !h_ro.contains("memory(none)")
+            && !f_ro.contains("@taut_trace_push"),
+        "expected memory(read) and no trace on pure_readonly_sum at -O2:\n{}",
+        f_ro
+    );
+
+    // Potentially-trapping or impure functions MUST preserve `@taut_trace_push`/`pop` at `-O2`
+    // and MUST NOT receive `memory(none)`/`memory(read)`/`willreturn`!
+    for trap_sym in [
+        "taut_fn_trapping_unproved_add",
+        "taut_fn_pure_calls_trapping",
+        "taut_fn_unproved_neg",
+        "taut_fn_mutating_inout",
+        "taut_fn_main",
+    ] {
+        let f_ir = extract_fn_ir(&ir_o2, trap_sym);
+        let hdr = f_ir.lines().next().unwrap();
+        assert!(
+            f_ir.contains("@taut_trace_push") && f_ir.contains("@taut_trace_pop"),
+            "potentially-trapping/impure `{}` must preserve trace frames at -O2:\n{}",
+            trap_sym,
+            f_ir
+        );
+        assert!(
+            !hdr.contains("memory(none)")
+                && !hdr.contains("memory(read)")
+                && !hdr.contains("willreturn"),
+            "potentially-trapping/impure `{}` must NOT receive pure LLVM attrs at -O2:\n{}",
+            trap_sym,
+            hdr
+        );
+    }
+
+    // 2. `--debug` (`debug_info = true`) at `-O2`: MUST preserve trace frames on EVERY function!
+    let mut dbg_opts = BuildOptions {
+        opt_level: "O2".into(),
+        checked_overflow: true,
+        debug_info: true,
+        ..Default::default()
+    };
+    dbg_opts.apply_verified_mir(&rep.mir);
+    let (ir_dbg, _) = emit_llvm_ir_with_mir_stats(&prog, &dbg_opts).expect("emit debug O2 ir");
+    for sym in ["taut_fn_pure_licm_step", "taut_fn_shift_step"] {
+        let f_ir = extract_fn_ir(&ir_dbg, sym);
+        let hdr = f_ir.lines().next().unwrap();
+        assert!(
+            f_ir.contains("@taut_trace_push") && f_ir.contains("@taut_trace_pop"),
+            "--debug build must preserve trace frames on `{}`:\n{}",
+            sym,
+            f_ir
+        );
+        assert!(
+            !hdr.contains("memory(none)") && !hdr.contains("willreturn"),
+            "--debug build with active trace must NOT emit memory(none)/willreturn on `{}`:\n{}",
+            sym,
+            hdr
+        );
+    }
+
+    // 3. Pre-O2 AND Post-O2 Translation Validation MUST pass on the `-O2` emitted IR!
+    let pre_tv = taut_llvm::translation_validation::validate_program_lowering(&prog, &ir_o2)
+        .expect("Pre-O2 TV on def146 O2 IR");
+    assert!(
+        pre_tv.ok && pre_tv.failed == 0,
+        "Pre-O2 TV failed on def146 O2 IR: {:?}",
+        pre_tv
+    );
+    if has_clang() {
+        let post_tv = taut_llvm::translation_validation::validate_program_post_opt_lowering(
+            &prog, &ir_o2, "O2",
+        )
+        .expect("Post-O2 TV on def146 O2 IR");
+        assert!(
+            post_tv.ok && post_tv.failed == 0 && post_tv.proved_mir_vs_post_opt >= 2,
+            "Post-O2 TV failed on def146 O2 IR: {:?}",
+            post_tv
+        );
+
+        // 4. Live execution parity at `-O2` with `live_objects=0`!
+        let bin = std::env::temp_dir().join(format!("taut_def146_o2_{}", std::process::id()));
+        let (_art, out) = compile_and_run_for_test(&prog, &bin, &o2_opts)
+            .expect("compile/run def146 at O2");
+        let _ = std::fs::remove_file(&bin);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success()
+                && stdout.contains("main() =>")
+                && (!stdout.contains("live_objects=") || stdout.contains("live_objects=0")),
+            "unexpected def146 O2 run output: status={:?}\nstdout={}\nstderr={}",
+            out.status,
+            stdout,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
