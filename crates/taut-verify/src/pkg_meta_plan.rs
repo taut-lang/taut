@@ -201,6 +201,8 @@ pub(crate) fn derive_pkg_name_and_identity(files: &[String], is_std: bool) -> (S
 fn attr_is_global_check(name: &str) -> bool {
     name.starts_with("verify.model_check")
         || name == "model_check"
+        || name == "verify.gate"
+        || name == "verify.requires_gate"
         || name.starts_with("lock.")
         || name.starts_with("sync.")
         || name == "gpu.graph"

@@ -1334,6 +1334,10 @@ pub record SealedBlock {
 }
 
 impl UnsealedBlock {
+    pub fn new(id Int) UnsealedBlock {
+        UnsealedBlock { id = id, code = [] }
+    }
+
     pub fn emit(inout self, inst UInt32) {
         self.code.push(inst)
     }
@@ -1352,7 +1356,7 @@ impl UnsealedBlock {
 pub fn build_block(n Int) SealedBlock
     requires n >= 0 && n <= 16
 {
-    var b = UnsealedBlock { id = 7, code = [] }
+    var b = UnsealedBlock.new(7)
     for i in 0..n {
         let rd = i
         let rn = (i + 1) & 31
@@ -1421,6 +1425,10 @@ fn llvm_aot_round4_lin3_nested_loop_inout_self_zero_leak_and_zero_cow() {
 }
 
 impl Lin3 {
+    pub fn new(a Int, b Int) Lin3 {
+        Lin3 { a = a, b = b, c = 0 }
+    }
+
     pub fn bump(inout self) {
         self.c += 1
     }
@@ -1434,7 +1442,7 @@ pub fn main() Int {
     var total = 0
     var r = 0
     while r < 3 {
-        var x = Lin3 { a = r, b = 2, c = 0 }
+        var x = Lin3.new(r, 2)
         var i = 0
         while i < 5 {
             x.bump()

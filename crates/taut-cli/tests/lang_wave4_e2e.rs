@@ -53,6 +53,12 @@ fn wave4_d62_linear_attr_clean_cut_and_legacy_rejection() {
 }
 
 impl Lease {
+    pub pure fn open(id Int) Lease
+        ensures result.id == id
+    {
+        Lease { id }
+    }
+
     pub pure fn release(self) Int {
         self.id
     }
@@ -60,7 +66,7 @@ impl Lease {
 
 pub fn main() Int {
     let linear = 40
-    let tok = Lease { id = 2 }
+    let tok = Lease.open(2)
     let res = linear + tok.release()
     assert res == 42
     print(res)

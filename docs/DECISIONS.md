@@ -784,14 +784,14 @@
   - Indexing built-in sequence types (`List[T]`, `[T; N]`, `Bytes`, `BytesSlice`, `Span[T]`, `MutSpan[T]`, `Text`, `ByteStr`) on reads (`xs[i]`), slices (`xs[a..b]`), or element writes (`xs[i] = v`) MUST reject bare `@distinct` nominal types as index expressions fail-closed with **`E0205`**.
   - Callers MUST either extract the underlying integer explicitly via `.raw()` (`xs[id.raw()]`) or use a nominal-keyed container implementing `ops.Index` such as `std.collections.TypedList[K, V]`.
 
-### D-72 · `union` Keyword Retention & Anti-Capability-Theatre Verification
+### D-72 · `union` Keyword Retention & Anti-Capability-Theatre Verification (`E0823`, `E0763`)
 - **`union` Keyword Retained (`D-01`)**:
   - `union` remains in the 35-keyword core lexer set as the sole canonical untagged C-ABI union declaration for `@ffi.repr(C)` systems and hardware interop.
-- **Anti-Capability-Theatre Enforcement**:
-  - Capability and typestate tokens close capability-theatre bypasses across three compiler-enforced invariants:
+- **Anti-Capability-Theatre Enforcement (`std/verify/verify.taut`, `api/next/d72-verify-gate.txt`, `crates/taut-verify/src/{verify_gate,verify_gate_linear}.rs`)**:
+  - Capability and typestate tokens close capability-theatre bypasses across three compiler-enforced invariants (`VERIFY_CACHE_VERSION = v56`, `FN_VERIFY_CACHE_VERSION = v45`):
     1. **Cross-Package Non-Forgeability (`D-63`)**: non-`pub` fields on `pub record` statically reject external record-literal forgery and direct field tampering (`E0235`).
-    2. **Linear Provenance Integrity**: single-function local mint-and-consume `@linear` capability theatre without crossing an authorized constructor/gate boundary is rejected statically.
-    3. **Gate CFG Dominance (`@verify.gate`)**: security-sensitive sinks annotated with `@verify.gate` statically require CFG dominance of the designated authorization/validation gate along every path reaching the sink.
+    2. **Anti-Mint-and-Consume `@linear` Provenance (`E0823`)**: any non-`@verify.gate`, non-`@test` function that both directly constructs a `@linear record` literal (`Tok { ... }`) and consumes it locally inside the same function without crossing a return/parameter boundary fails closed with **`E0823`**. Constructor factories that return `@linear` values, `@verify.gate` functions, `@test` functions, and callers consuming factory-returned handles remain permitted.
+    3. **Gate CFG Dominance (`@verify.gate` + `@verify.requires_gate`, `E0763`)**: `@verify.gate` designates an authoritative security/capability gate, and `@verify.requires_gate(gate_fn, ...)` on a sink enforces via forward must-dominate CFG dataflow that every reachable non-test path to the sink is dominated by a verified call to `gate_fn` (`Bool` truth-guarded, `Result`/`Option` `?`/`Ok`/`Some`/`is_ok`-guarded, or non-fallible call) or transitively propagates `@verify.requires_gate(gate_fn)` to callers (failing closed on entrypoints `main`/`@ffi.export`/`@codegen.used`/`@gpu.kernel` and rejecting `ghost`-only or bypassed paths with **`E0763`**).
 
 ### D-73 · Zero-`E0412` Core `std/` Under `--strict-overflow` & Default Strict-Overflow Receipts
 - **Core `std/` Strict-Overflow Compliance**:

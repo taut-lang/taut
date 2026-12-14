@@ -154,6 +154,12 @@ pub enum PwTag {
 }
 
 impl PwTok {
+    pub pure fn open(id Int) PwTok
+        ensures result.id == id
+    {
+        PwTok { id }
+    }
+
     pub pure fn bump(inout self, d Int)
         requires self.id >= 0 && self.id <= 100000 && d >= 0 && d <= 1000
         ensures self.id == old(self.id) + d
@@ -503,7 +509,7 @@ fn synthesize_pairwise_fn(
         }
         MirControl::EarlyReturn => {
             if guard == MirGuard::LinearConsume {
-                "if a == 0 {\n        let t_early = PwTok { id = step + 1 }\n        return t_early.consume()\n    }\n    let cf_val = step + 2".to_string()
+                "if a == 0 {\n        let t_early = PwTok.open(step + 1)\n        return t_early.consume()\n    }\n    let cf_val = step + 2".to_string()
             } else {
                 "if a == 0 {\n        return step + 1\n    }\n    let cf_val = step + 2".to_string()
             }
@@ -513,7 +519,7 @@ fn synthesize_pairwise_fn(
     // 4. Guard suffix (linear resource consumption or pure/overflow-elided return).
     let tail_block = match guard {
         MirGuard::LinearConsume => {
-            "let tok = PwTok { id = cf_val }\n    tok.consume()".to_string()
+            "let tok = PwTok.open(cf_val)\n    tok.consume()".to_string()
         }
         MirGuard::PureContract | MirGuard::OverflowElided => "cf_val".to_string(),
     };
@@ -857,10 +863,10 @@ pub fn run_deep_differential_audit(seed: u64, cases: usize) -> DeepAuditReport {
             _ => {
                 // Linear record (`inout self` mutation + linear `consume`) + Perceus zero-leak
                 let orig = format!(
-                    "var tok = PwTok {{ id = a }}\n    tok.bump(b)\n    tok.bump({k1})\n    tok.consume()"
+                    "var tok = PwTok.open(a)\n    tok.bump(b)\n    tok.bump({k1})\n    tok.consume()"
                 );
                 let twin = format!(
-                    "var tok = PwTok {{ id = a + {k1} }}\n    tok.bump(b)\n    tok.consume()"
+                    "var tok = PwTok.open(a + {k1})\n    tok.bump(b)\n    tok.consume()"
                 );
                 (orig, twin)
             }

@@ -802,13 +802,19 @@ pub record TxToken {
     id Int
 }
 
+impl TxToken {
+    pub fn open(id Int) TxToken {
+        TxToken { id }
+    }
+}
+
 @mem.consume
 pub fn commit(t TxToken) Int {
     t.id
 }
 
 pub fn good_tx() Int {
-    let tx = TxToken { id = 7 }
+    let tx = TxToken.open(7)
     let id_peek = tx.id
     commit(tx) + id_peek
 }

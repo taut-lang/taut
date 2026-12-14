@@ -804,11 +804,14 @@ pub ghost fn bad_unbounded_forall() {
 }
 
 impl ReservationToken {
+    pub fn open(sku Int, qty Int) ReservationToken {
+        ReservationToken { sku = sku, qty = qty }
+    }
     pub fn consume(self) {}
 }
 
 pub fn valid_linear_flow(sku Int, qty Int) Int {
-    let tok = ReservationToken { sku = sku, qty = qty }
+    let tok = ReservationToken.open(sku, qty)
     tok.consume()
     qty
 }

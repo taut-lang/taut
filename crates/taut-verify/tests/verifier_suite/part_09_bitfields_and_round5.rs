@@ -216,6 +216,10 @@ pub record SealedBlock {
 }
 
 impl UnsealedBlock {
+    pub fn new(id Int) UnsealedBlock {
+        UnsealedBlock { id = id, insts = [] }
+    }
+
     pub fn emit_inst(inout self, op Int32) {
         self.insts.push(op)
     }
@@ -238,7 +242,7 @@ pub fn helper_emit(inout b UnsealedBlock, op Int32) {
 pub fn build_pipeline(n Int) SealedBlock
     requires n >= 0 && n <= 100
 {
-    var b = UnsealedBlock { id = 1, insts = [] }
+    var b = UnsealedBlock.new(1)
     b.emit_inst(10 as Int32)
     helper_emit(b, 20 as Int32)
     for i in 0..n {

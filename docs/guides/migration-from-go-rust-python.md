@@ -115,6 +115,10 @@ pub enum Step {
 }
 
 impl DbTx {
+    pub fn begin(tx_id Int) DbTx {
+        DbTx { tx_id }
+    }
+
     pub fn exec(self, ok Bool) Step {
         if ok {
             Step.Ready(self)
@@ -131,7 +135,7 @@ impl FailedTx {
 }
 
 pub fn run_transaction(ok Bool) Int {
-    let tx = DbTx { tx_id = 42 }
+    let tx = DbTx.begin(42)
     match tx.exec(ok) {
         Step.Ready(live) => live.commit()
         Step.Aborted(failed) => failed.rollback()

@@ -529,11 +529,11 @@ pub pure fn euf_rup_bad_{k}(x Int, y Int, p Bool, q Bool, r Bool) Int
         (
             "linear_single_use",
             r#"@linear pub record Tok { id Int }
-               impl Tok { pub fn consume(self) Int { self.id } }
-               pub fn ok(b Bool) Int { let t = Tok { id = 1 }; if b { t.consume() } else { t.consume() } }"#,
+               impl Tok { pub fn open(id Int) Tok { Tok { id } } pub fn consume(self) Int { self.id } }
+               pub fn ok(b Bool) Int { let t = Tok.open(1); if b { t.consume() } else { t.consume() } }"#,
             r#"@linear pub record Tok { id Int }
-               impl Tok { pub fn consume(self) Int { self.id } }
-               pub fn bad(b Bool) Bool { let t = Tok { id = 1 }; b && (t.consume() > 0) }"#,
+               impl Tok { pub fn open(id Int) Tok { Tok { id } } pub fn consume(self) Int { self.id } }
+               pub fn bad(b Bool) Bool { let t = Tok.open(1); b && (t.consume() > 0) }"#,
         ),
         (
             "liskov_contract",
@@ -1056,34 +1056,35 @@ pub pure fn partial_div() Int ensures result < 0 {
     let lin_header = r#"
 @linear pub record Lease { id Int }
 impl Lease {
+    pub fn open(id Int) Lease { Lease { id } }
     pub fn release(self) Int { self.id }
 }
 "#;
     let linear_matrix: Vec<(&str, &str, &str)> = vec![
         (
             "linear_x_if_else",
-            "pub fn f(b Bool) Int { let l = Lease { id = 1 }; if b { l.release() } else { l.release() } }",
-            "pub fn f(b Bool) Int { let l = Lease { id = 1 }; if b { l.release() } else { 0 } }",
+            "pub fn f(b Bool) Int { let l = Lease.open(1); if b { l.release() } else { l.release() } }",
+            "pub fn f(b Bool) Int { let l = Lease.open(1); if b { l.release() } else { 0 } }",
         ),
         (
             "linear_x_short_circuit",
-            "pub fn f(b Bool) Int { let l = Lease { id = 2 }; let v = l.release(); if b && (v > 0) { v } else { 0 } }",
-            "pub fn f(b Bool) Bool { let l = Lease { id = 2 }; b && (l.release() > 0) }",
+            "pub fn f(b Bool) Int { let l = Lease.open(2); let v = l.release(); if b && (v > 0) { v } else { 0 } }",
+            "pub fn f(b Bool) Bool { let l = Lease.open(2); b && (l.release() > 0) }",
         ),
         (
             "linear_x_match_arms",
-            "pub fn f(k Int) Int { let l = Lease { id = 3 }; match k { 0 => l.release(), _ => l.release() } }",
-            "pub fn f(k Int) Int { let l = Lease { id = 3 }; match k { 0 => l.release(), _ => 0 } }",
+            "pub fn f(k Int) Int { let l = Lease.open(3); match k { 0 => l.release(), _ => l.release() } }",
+            "pub fn f(k Int) Int { let l = Lease.open(3); match k { 0 => l.release(), _ => 0 } }",
         ),
         (
             "linear_x_early_return",
-            "pub fn f(b Bool) Int { let l = Lease { id = 4 }; if b { return l.release() }; l.release() }",
-            "pub fn f(b Bool) Int { let l = Lease { id = 4 }; if b { return 0 }; l.release() }",
+            "pub fn f(b Bool) Int { let l = Lease.open(4); if b { return l.release() }; l.release() }",
+            "pub fn f(b Bool) Int { let l = Lease.open(4); if b { return 0 }; l.release() }",
         ),
         (
             "linear_x_double_consume",
-            "pub fn f() Int { let l = Lease { id = 5 }; l.release() }",
-            "pub fn f() Int { let l = Lease { id = 5 }; l.release() + l.release() }",
+            "pub fn f() Int { let l = Lease.open(5); l.release() }",
+            "pub fn f() Int { let l = Lease.open(5); l.release() + l.release() }",
         ),
     ];
     for (cell, ok_body, bad_body) in linear_matrix {

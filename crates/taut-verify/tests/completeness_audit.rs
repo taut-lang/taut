@@ -510,6 +510,9 @@ pub record SealedBlock {
 }
 
 impl UnsealedBlock {
+    pub fn new() UnsealedBlock {
+        UnsealedBlock { count = 0 }
+    }
     pub fn emit_inst(inout self) {
         self.count = self.count + 1
     }
@@ -519,7 +522,7 @@ impl UnsealedBlock {
 }
 
 pub fn build_block() SealedBlock {
-    var b = UnsealedBlock { count = 0 }
+    var b = UnsealedBlock.new()
     b.emit_inst()
     b.emit_inst()
     b.seal()
