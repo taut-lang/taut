@@ -1111,39 +1111,68 @@ fn generic_read[R ops.ByteReader](r R, max_bytes Int) Bytes {{
     r.read_bytes(max_bytes)
 }}
 
-fn open_and_auto_drop_file(path Text) AtomicInt {{
-    match fs.File.open(path, "wb") {{
-        Ok(f) => {{
-            let st = f.open_state
-            discard generic_write(f, "RAII_OK".to_bytes())
-            // Deliberately do NOT call f.close(): Drop must flush & close automatically!
-            st
-        }}
-        Err(_) => AtomicInt.new(-1)
+record DropWitness {{
+    flag AtomicInt
+}}
+
+impl ops.Drop for DropWitness {{
+    fn drop(inout self) {{
+        self.flag.store(0, 3)
     }}
 }}
 
-fn open_and_auto_drop_sockets() (AtomicInt, AtomicInt, AtomicInt) {{
-    let st_tcp = match net.tcp_listen("127.0.0.1:0") {{
-        Ok(l) => l.open_state
-        Err(_) => AtomicInt.new(-1)
+fn trigger_local_drop() AtomicInt {{
+    let st = AtomicInt.new(1)
+    let w = DropWitness {{ flag = st }}
+    // Scope exit MUST run DropWitness.drop and flip `st` to 0
+    if w.flag.load(2) != 1 {{
+        return AtomicInt.new(-1)
     }}
-    let st_udp = match net.udp_bind("127.0.0.1:0") {{
-        Ok(u) => u.open_state
-        Err(_) => AtomicInt.new(-1)
+    st
+}}
+
+fn open_and_auto_drop_file(path Text) Bool {{
+    match fs.File.open(path, "wb") {{
+        Ok(f) => {{
+            let was_open = f.is_open()
+            let written = generic_write(f, "RAII_OK".to_bytes())
+            // Deliberately do NOT call f.close(): Drop must flush & close automatically!
+            was_open && written == 7
+        }}
+        Err(_) => false
     }}
-    let st_rx = match reactor.reactor_open() {{
-        Ok(r) => r.open_state
-        Err(_) => AtomicInt.new(-1)
+}}
+
+fn open_and_auto_drop_sockets() (Int, Int, Bool) {{
+    let tcp_fd = match net.tcp_listen("127.0.0.1:0") {{
+        Ok(l) => match l.socket_fd() {{
+            Some(s) => if l.is_open() && l.local_port() > 0 {{ s.raw() }} else {{ -1 }}
+            None => -1
+        }}
+        Err(_) => -1
     }}
-    (st_tcp, st_udp, st_rx)
+    let udp_fd = match net.udp_bind("127.0.0.1:0") {{
+        Ok(u) => match u.socket_fd() {{
+            Some(s) => if u.is_open() && u.local_port() > 0 {{ s.raw() }} else {{ -1 }}
+            None => -1
+        }}
+        Err(_) => -1
+    }}
+    let rx_ok = match reactor.reactor_open() {{
+        Ok(r) => r.is_open() && r.handle().is_valid()
+        Err(_) => false
+    }}
+    (tcp_fd, udp_fd, rx_ok)
 }}
 
 pub fn main() Int {{
+    let witness_state = trigger_local_drop()
+    if witness_state.load(2) != 0 {{
+        return -1
+    }}
+
     let path = "{path}"
-    let file_state = open_and_auto_drop_file(path)
-    // Auto-drop MUST have flipped open_state to 0
-    if file_state.load(2) != 0 {{
+    if !open_and_auto_drop_file(path) {{
         return -1
     }}
 
@@ -1163,12 +1192,20 @@ pub fn main() Int {{
         return -4
     }}
 
-    let (st_tcp, st_udp, st_rx) = open_and_auto_drop_sockets()
-    if st_tcp.load(2) != 0 {{ return -5 }}
-    if st_udp.load(2) != 0 {{ return -6 }}
-    if st_rx.load(2) != 0 {{ return -7 }}
+    let (tcp_fd, udp_fd, rx_ok) = open_and_auto_drop_sockets()
+    if tcp_fd < 0 || net.raw_tcp_local_port(tcp_fd) >= 0 {{ return -5 }}
+    if udp_fd < 0 || net.raw_tcp_local_port(udp_fd) >= 0 {{ return -6 }}
+    if !rx_ok {{ return -7 }}
+    match reactor.reactor_open() {{
+        Ok(r2) => {{
+            if !r2.is_open() {{ return -8 }}
+            r2.close()
+            if r2.is_open() {{ return -9 }}
+        }}
+        Err(_) => {{ return -10 }}
+    }}
 
-    discard fs.remove_file(path)
+    if !fs.remove_file(path) {{ return -11 }}
     0
 }}
 "#,

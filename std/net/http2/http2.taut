@@ -147,9 +147,9 @@ pub pure fn hpack_entry_size(h H2Header) types.Positive
 
 /// Bounded HPACK Dynamic Table maintaining `current_bytes <= max_bytes` on every insertion/resize.
 pub record HpackTable {
-    entries       List[H2Header]
-    current_bytes types.NonNegative
-    max_bytes     types.NonNegative
+    pub entries       List[H2Header]
+    pub current_bytes types.NonNegative
+    pub max_bytes     types.NonNegative
     where current_bytes <= max_bytes
 }
 
@@ -487,24 +487,24 @@ pub enum H2StreamState {
 }
 
 pub record H2Stream {
-    id          types.Positive
-    state       H2StreamState
-    send_window Int
-    recv_window Int
-    headers     List[H2Header]
-    body        Bytes
+    pub id          types.Positive
+    pub state       H2StreamState
+    pub send_window Int
+    pub recv_window Int
+    pub headers     List[H2Header]
+    pub body        Bytes
 }
 
 pub record H2Connection {
-    conn_send_window       Int
-    conn_recv_window       Int
-    initial_window_size    types.Positive
-    max_concurrent_streams types.Positive
-    last_stream_id         types.NonNegative
-    goaway_received        Bool
-    hpack_enc              HpackTable
-    hpack_dec              HpackTable
-    streams                List[H2Stream]
+    pub conn_send_window       Int
+    pub conn_recv_window       Int
+    pub initial_window_size    types.Positive
+    pub max_concurrent_streams types.Positive
+    pub last_stream_id         types.NonNegative
+    pub goaway_received        Bool
+    pub hpack_enc              HpackTable
+    pub hpack_dec              HpackTable
+    pub streams                List[H2Stream]
 }
 
 pub pure fn h2_conn_new() H2Connection {

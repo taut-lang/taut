@@ -13,11 +13,11 @@ import std.mem
 // =========================================================================
 
 pub record OpRegistration {
-    name         Text
-    version      types.Positive
-    has_vjp      Bool
-    supports_f32 Bool
-    supports_f64 Bool
+    pub name         Text
+    pub version      types.Positive
+    pub has_vjp      Bool
+    pub supports_f32 Bool
+    pub supports_f64 Bool
 }
 
 pub pure fn rmsnorm_op_spec() OpRegistration {
@@ -83,8 +83,8 @@ pub pure fn rmsnorm_forward(
 }
 
 pub record RmsNormGrad {
-    dx List[Float]
-    dw List[Float]
+    pub dx List[Float]
+    pub dw List[Float]
 }
 
 /// Exact analytical reverse-mode VJP for `rmsnorm_forward`:
@@ -143,7 +143,7 @@ pub pure fn rmsnorm_vjp(
 // =========================================================================
 
 pub record RngKey {
-    state Int
+    pub state Int
 }
 
 @mem.no_heap
@@ -197,23 +197,23 @@ pub pure fn apply_stateless_dropout(xs List[Float], key RngKey, keep_prob UnitIn
 // =========================================================================
 
 pub record TrainStepReceipt {
-    consumed_batches types.NonNegative
-    committed_steps  types.NonNegative
-    skipped_overflow Bool
-    scale            Float
-    loss             Float
+    pub consumed_batches types.NonNegative
+    pub committed_steps  types.NonNegative
+    pub skipped_overflow Bool
+    pub scale            Float
+    pub loss             Float
 }
 
 pub record TrainCheckpoint {
-    schema_version   types.Positive
-    committed_steps  types.NonNegative
-    consumed_batches types.NonNegative
-    scale            Float
-    rng_seed         Int
-    weights          List[Float]
-    adam_m           List[Float]
-    adam_v           List[Float]
-    adam_step        types.NonNegative
+    pub schema_version   types.Positive
+    pub committed_steps  types.NonNegative
+    pub consumed_batches types.NonNegative
+    pub scale            Float
+    pub rng_seed         Int
+    pub weights          List[Float]
+    pub adam_m           List[Float]
+    pub adam_v           List[Float]
+    pub adam_step        types.NonNegative
 }
 
 pub pure fn grads_all_finite(gs List[Float]) Bool {
@@ -346,11 +346,11 @@ pub pure fn checkpoint_validate_restore(ckpt TrainCheckpoint, expected_params ty
 // =========================================================================
 
 pub record RankGrad {
-    rank          types.NonNegative
-    valid_samples types.NonNegative
-    grads         List[Float]
-    has_overflow  Bool
-    device_lost   Bool
+    pub rank          types.NonNegative
+    pub valid_samples types.NonNegative
+    pub grads         List[Float]
+    pub has_overflow  Bool
+    pub device_lost   Bool
 }
 
 pub enum AllReduceOutcome {

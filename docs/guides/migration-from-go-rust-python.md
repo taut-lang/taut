@@ -98,14 +98,14 @@ fn test_channel_fan_in() {
 
 ### Rust `&mut self` & lifetimes -> Taut `inout self` & Perceus value semantics
 
-You never fight lifetime parameters (`'a`, `Rc<RefCell<T>>`, `Arc<Mutex<T>>`) just to hold references or build graphs/trees. When a value has reference count `1` (the common case), Perceus mutates it **in place at C `-O3` speed**. When you want Rust-style must-consume typestate safety (e.g., mandatory transaction commit/rollback), mark a record `linear record`.
+You never fight lifetime parameters (`'a`, `Rc<RefCell<T>>`, `Arc<Mutex<T>>`) just to hold references or build graphs/trees. When a value has reference count `1` (the common case), Perceus mutates it **in place at C `-O3` speed**. When you want Rust-style must-consume typestate safety (e.g., mandatory transaction commit/rollback), mark a record `@linear pub record`.
 
 ```taut
-pub linear record DbTx {
+@linear pub record DbTx {
     tx_id Int
 }
 
-pub linear record FailedTx {
+@linear pub record FailedTx {
     tx_id Int
 }
 

@@ -2,7 +2,7 @@
 // Provenance: Clean-room Taut port of affine/linear file-descriptor typestate protocol.
 // License: MIT
 
-pub linear record OpenChannel {
+@linear pub record OpenChannel {
     id Int
     sent Int
 }

@@ -45,10 +45,10 @@ pub pure fn bitmap_5x7_row(cp Int, row Int where self >= 0 && self < 7) Int {
 }
 
 pub record GlyphAtlasBuffer {
-    atlas_w types.Positive
-    atlas_h types.Positive
-    packer  scene.GlyphAtlasPacker
-    pixels  List[Int]
+    pub atlas_w types.Positive
+    pub atlas_h types.Positive
+    pub packer  scene.GlyphAtlasPacker
+    pub pixels  List[Int]
 }
 
 pub pure fn glyph_atlas_buffer_new(atlas_w types.Positive, atlas_h types.Positive) GlyphAtlasBuffer
@@ -64,20 +64,20 @@ pub pure fn glyph_atlas_buffer_new(atlas_w types.Positive, atlas_h types.Positiv
 }
 
 pub record GlyphQuad {
-    codepoint Int
-    x         Float
-    y         Float
-    w         Float
-    h         Float
-    u0        Float
-    v0        Float
-    u1        Float
-    v1        Float
+    pub codepoint Int
+    pub x         Float
+    pub y         Float
+    pub w         Float
+    pub h         Float
+    pub u0        Float
+    pub v0        Float
+    pub u1        Float
+    pub v1        Float
 }
 
 pub record TextRasterResult {
-    atlas GlyphAtlasBuffer
-    quads List[GlyphQuad]
+    pub atlas GlyphAtlasBuffer
+    pub quads List[GlyphQuad]
 }
 
 /// Looks up an already-packed glyph rect in `packer.glyphs`.

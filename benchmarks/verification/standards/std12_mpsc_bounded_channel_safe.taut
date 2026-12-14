@@ -95,7 +95,7 @@ impl StateMachine for MpscState {
     }
 }
 
-pub linear record SendPermit {
+@linear pub record SendPermit {
     slot Int
 }
 

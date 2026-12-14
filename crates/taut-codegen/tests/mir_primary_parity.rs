@@ -390,7 +390,7 @@ fn d26_directory_as_package_isolation_shared_privates_and_file_import_e0110() {
     .unwrap();
     fs::write(
         base.join("backend/emitted/emitted.taut"),
-        "pub record EmittedObj {\n    code Int\n}\n",
+        "pub record EmittedObj {\n    pub code Int\n}\n",
     )
     .unwrap();
     // Multi-file package `backend/exe_macho/` splits seamlessly across `helpers.taut` and `link.taut`:
@@ -402,14 +402,14 @@ fn d26_directory_as_package_isolation_shared_privates_and_file_import_e0110() {
     .unwrap();
     fs::write(
         base.join("backend/exe_macho/link.taut"),
-        "import backend.emitted as em\n\npub record Config {\n    bias Int\n}\n\npub enum Mode {\n    Fast\n    Full\n}\n\npub fn link_exe(obj em.EmittedObj) Int {\n    obj.code + macho_bias()\n}\n\npub fn eval_cfg(c Config, m Mode) Int {\n    let bonus = match m { Mode.Fast => 1 Mode.Full => 2 }\n    c.bias + bonus\n}\n",
+        "import backend.emitted as em\n\npub record Config {\n    pub bias Int\n}\n\npub enum Mode {\n    Fast\n    Full\n}\n\npub fn link_exe(obj em.EmittedObj) Int {\n    obj.code + macho_bias()\n}\n\npub fn eval_cfg(c Config, m Mode) Int {\n    let bonus = match m { Mode.Fast => 1 Mode.Full => 2 }\n    c.bias + bonus\n}\n",
     )
     .unwrap();
     // Distinct directory package `backend/exe_elf/` exports the exact same `(link_exe, EmittedObj)`
     // signature AND colliding nominal types (`Config`, `Mode`) with incompatible fields — zero collision!
     fs::write(
         base.join("backend/exe_elf/link.taut"),
-        "import backend.emitted as em_types\n\npub record Config {\n    scale Int\n    extra Int\n}\n\npub enum Mode {\n    Fast\n    Full\n}\n\npub fn link_exe(obj em_types.EmittedObj) Int {\n    obj.code + 200\n}\n\npub fn eval_cfg(c Config, m Mode) Int {\n    let bonus = match m { Mode.Fast => 10 Mode.Full => 20 }\n    c.scale * 3 + c.extra + bonus\n}\n",
+        "import backend.emitted as em_types\n\npub record Config {\n    pub scale Int\n    pub extra Int\n}\n\npub enum Mode {\n    Fast\n    Full\n}\n\npub fn link_exe(obj em_types.EmittedObj) Int {\n    obj.code + 200\n}\n\npub fn eval_cfg(c Config, m Mode) Int {\n    let bonus = match m { Mode.Fast => 10 Mode.Full => 20 }\n    c.scale * 3 + c.extra + bonus\n}\n",
     )
     .unwrap();
     // Facade directory package re-exporting `backend.exe_macho`

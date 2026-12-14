@@ -95,7 +95,7 @@ fn wave8c_three_package_dag_tautmeta_cold_warm_private_edit_pub_invalidation_and
 
     let base_v1 = r#"
 pub record Gauge {
-    val Int where val >= 0
+    pub val Int where val >= 0
 }
 
 fn private_tweak(x Int) Int
@@ -242,7 +242,7 @@ pub fn main() Int {
     //    `mid` + `app` HIT `.tautmeta` (`meta=2/3 pkgs` skipped!).
     let base_v2 = r#"
 pub record Gauge {
-    val Int where val >= 0
+    pub val Int where val >= 0
 }
 
 // Rewritten private body + brand-new private helper

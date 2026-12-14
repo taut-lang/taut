@@ -12,17 +12,17 @@ import std.core as types
 import std.text
 
 pub record SafeTensorEntry {
-    name       Text
-    dtype      Text
-    shape      List[Int]
-    byte_start Int
-    byte_end   Int
+    pub name       Text
+    pub dtype      Text
+    pub shape      List[Int]
+    pub byte_start Int
+    pub byte_end   Int
 }
 
 pub record SafeTensorsFile {
-    data_base Int
-    entries   List[SafeTensorEntry]
-    raw       Bytes
+    pub data_base Int
+    pub entries   List[SafeTensorEntry]
+    pub raw       Bytes
 }
 
 /// Converts a finite/special binary64 value to its exact IEEE-754 binary16 16-bit pattern (RNE).

@@ -69,14 +69,14 @@ version = "0.1.0"
         proto_dir.join("commerce_protocol.taut"),
         r#"
 pub record ReserveCmd {
-    req_id Int where self > 0
-    qty Int where self > 0
+    pub req_id Int where self > 0
+    pub qty Int where self > 0
 }
 
 pub record ReserveAck {
-    req_id Int where self > 0
-    accepted Bool
-    remaining Int where self >= 0
+    pub req_id Int where self > 0
+    pub accepted Bool
+    pub remaining Int where self >= 0
 }
 
 pub trait InventoryRole {
