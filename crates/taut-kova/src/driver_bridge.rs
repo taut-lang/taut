@@ -288,23 +288,23 @@ pub(crate) fn build_c_entry_stub(
 ) -> String {
     if returns_unit {
         format!(
-            "#include <stdio.h>\nextern void taut_main(void);\nint main(void) {{ taut_main(); {} return 0; }}\n",
+            "#include <stdio.h>\nextern void taut_rt_set_args(int, char**);\nextern void taut_main(void);\nint main(int argc, char** argv) {{ taut_rt_set_args(argc, argv); taut_main(); {} return 0; }}\n",
             if print_ret { "printf(\"main() => 0\\n\");" } else { "" }
         )
     } else if returns_float {
         format!(
-            "#include <stdio.h>\nextern double taut_main(void);\nint main(void) {{ double r = taut_main(); {} return 0; }}\n",
+            "#include <stdio.h>\nextern void taut_rt_set_args(int, char**);\nextern double taut_main(void);\nint main(int argc, char** argv) {{ taut_rt_set_args(argc, argv); double r = taut_main(); {} return 0; }}\n",
             if print_ret { "printf(\"main() => %.6f\\n\", r);" } else { "(void)r;" }
         )
     } else if returns_bool {
         format!(
-            "#include <stdio.h>\n#include <stdint.h>\nextern int8_t taut_main(void);\nint main(void) {{ int8_t r = taut_main(); {} return {}; }}\n",
+            "#include <stdio.h>\n#include <stdint.h>\nextern void taut_rt_set_args(int, char**);\nextern int8_t taut_main(void);\nint main(int argc, char** argv) {{ taut_rt_set_args(argc, argv); int8_t r = taut_main(); {} return {}; }}\n",
             if print_ret { "printf(\"main() => %s\\n\", r ? \"true\" : \"false\");" } else { "(void)r;" },
             if cli_mode { "(int)r" } else { "0" }
         )
     } else {
         format!(
-            "#include <stdio.h>\n#include <stdint.h>\nextern int64_t taut_main(void);\nint main(void) {{ int64_t r = taut_main(); {} return {}; }}\n",
+            "#include <stdio.h>\n#include <stdint.h>\nextern void taut_rt_set_args(int, char**);\nextern int64_t taut_main(void);\nint main(int argc, char** argv) {{ taut_rt_set_args(argc, argv); int64_t r = taut_main(); {} return {}; }}\n",
             if print_ret { "printf(\"main() => %lld\\n\", (long long)r);" } else { "(void)r;" },
             if cli_mode { "(int)r" } else { "0" }
         )
@@ -324,7 +324,9 @@ fn build_c_test_harness(test_syms: &[String]) -> String {
         s.push_str(&format!("extern void {}(void);\n", sym));
     }
     s.push_str(
-        "int main(int argc, char** argv) {\n\
+        "extern void taut_rt_set_args(int, char**);\n\
+         int main(int argc, char** argv) {\n\
+         \x20   taut_rt_set_args(argc, argv);\n\
          \x20   int from_idx = 0;\n\
          \x20   if (argc >= 3 && strcmp(argv[1], \"--from\") == 0) from_idx = atoi(argv[2]);\n",
     );

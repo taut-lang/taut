@@ -1,0 +1,328 @@
+// Taut Standard Library — Layer 3: std/os/fs/dir_root.taut
+// Pit-of-Success capability-confined directory handle (`DirRoot`) making
+// CWE-22 path traversal and CWE-59 symlink escape impossible by construction.
+//
+// Security guarantees:
+//   - Single-pass percent decoding + strict path segment validation (rejecting empty paths,
+//     leading `/` or `\`, NUL bytes, backslashes, drive colons, `.` and `..` segments,
+//     empty/double-slash segments, and malformed `%` escapes)
+//   - On POSIX (macOS/Linux/BSD): opens the root directory FD with `O_RDONLY | O_DIRECTORY | O_NOFOLLOW`
+//     and traverses EVERY path component strictly one segment at a time via
+//     `openat(cur_fd, seg, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)` (zero TOCTOU symlink race!),
+//     opening the leaf file with `O_RDONLY | O_NOFOLLOW` and verifying `fstat(fd).is_file`
+//   - On Windows (where `openat` with `O_DIRECTORY | O_NOFOLLOW` returns `ERR_ENOSYS`):
+//     validates every prefix with `lstat` (rejecting symlinks/reparse points) before reading
+//   - Deterministic RAII `Drop` closes the root directory FD idempotently (`live_objects == 0`).
+
+import std.core as ops
+
+const DIR_ROOT_MAX_READ_BYTES Int = 67108864
+
+pure fn dir_root_hex_val(c Int) Int
+    ensures result >= -1 && result <= 15
+{
+    if c >= b'0' && c <= b'9' {
+        return c - b'0'
+    }
+    if c >= b'a' && c <= b'f' {
+        return c - b'a' + 10
+    }
+    if c >= b'A' && c <= b'F' {
+        return c - b'A' + 10
+    }
+    -1
+}
+
+/// Validates and decodes a relative path with a SINGLE percent-decode pass, returning
+/// strictly safe single-component path segments (never `.`, `..`, empty, absolute, NUL, or `\`).
+pure fn dir_root_validate_segments(rel_path Text) Result[List[Text], FsError] {
+    let raw_len = len(rel_path)
+    if raw_len == 0 {
+        return Err(IoFailure("confined path must not be empty"))
+    }
+    let first0 = byte_at(rel_path, 0)
+    if first0 == b'/' || first0 == b'\\' {
+        return Err(IoFailure("confined path must be relative"))
+    }
+    // Single-pass percent decode; reject NUL, backslash, drive-letter colon, and malformed `%XX`.
+    var decoded_buf = buf_new()
+    var i = 0
+    while i >= 0 && i < raw_len {
+        let c = byte_at(rel_path, i)
+        if c == 0 {
+            discard buf_finish(decoded_buf)
+            return Err(IoFailure("confined path must not contain NUL"))
+        }
+        if c == b'\\' {
+            discard buf_finish(decoded_buf)
+            return Err(IoFailure("confined path must not contain backslash"))
+        }
+        if c == b':' {
+            discard buf_finish(decoded_buf)
+            return Err(IoFailure("confined path must not contain colon"))
+        }
+        if c == b'%' {
+            if raw_len - i <= 2 {
+                discard buf_finish(decoded_buf)
+                return Err(IoFailure("malformed percent-encoding in confined path"))
+            }
+            let hi = dir_root_hex_val(byte_at(rel_path, i + 1))
+            let lo = dir_root_hex_val(byte_at(rel_path, i + 2))
+            if hi < 0 || lo < 0 {
+                discard buf_finish(decoded_buf)
+                return Err(IoFailure("invalid hex escape in confined path"))
+            }
+            let dec = hi * 16 + lo
+            if dec == 0 || dec == b'\\' || dec == b'/' || dec == b':' {
+                discard buf_finish(decoded_buf)
+                return Err(IoFailure("forbidden encoded separator or NUL in confined path"))
+            }
+            buf_push_byte(decoded_buf, dec)
+            i += 3
+            continue
+        }
+        buf_push_byte(decoded_buf, c)
+        i += 1
+    }
+    let clean = buf_finish(decoded_buf)
+    let clen = len(clean)
+    if clen == 0 || byte_at(clean, 0) == b'/' || byte_at(clean, clen - 1) == b'/' {
+        return Err(IoFailure("confined path must not start or end with '/'"))
+    }
+    var segs List[Text] = []
+    var seg_start = 0
+    var pos = 0
+    while pos < clen {
+        if byte_at(clean, pos) == b'/' {
+            let seg = clean[seg_start..pos]
+            if len(seg) == 0 || seg == "." || seg == ".." {
+                return Err(IoFailure("path traversal segment rejected in confined path"))
+            }
+            segs = push(segs, seg)
+            seg_start = pos + 1
+        }
+        pos += 1
+    }
+    let last_seg = clean[seg_start..clen]
+    if len(last_seg) == 0 || last_seg == "." || last_seg == ".." {
+        return Err(IoFailure("path traversal segment rejected in confined path"))
+    }
+    segs = push(segs, last_seg)
+    if len(segs) == 0 {
+        return Err(IoFailure("confined path contains no valid segments"))
+    }
+    Ok(segs)
+}
+
+/// Capability-confined directory handle preventing CWE-22 traversal and CWE-59 symlink escapes.
+pub record DirRoot {
+    dir_fd     RawFd
+    root_path  Text
+    open_state AtomicInt
+}
+
+impl DirRoot {
+    /// Opens `root` as a confined directory capability.
+    /// Rejects non-directories and symlink roots fail-closed.
+    pub fn open(root Text) Result[DirRoot, FsError] {
+        if len(root) == 0 {
+            return Err(IoFailure("DirRoot path must not be empty"))
+        }
+        var j = 0
+        while j < len(root) {
+            if byte_at(root, j) == 0 {
+                return Err(IoFailure("DirRoot path must not contain NUL"))
+            }
+            j += 1
+        }
+        match openat(AT_FDCWD, root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW, 0) {
+            Ok(fd) => {
+                Ok(DirRoot {
+                        dir_fd = RawFd.from(fd),
+                        root_path = root,
+                        open_state = atomic_new(1)
+                })
+            }
+            Err(pe) => {
+                if pe.kind == ERR_ENOSYS {
+                    // Windows fallback: verify root exists, is a directory, and is not a symlink.
+                    if !is_dir(root) {
+                        return Err(NotFound(root))
+                    }
+                    match lstat(root) {
+                        Ok(st) => {
+                            if st.is_symlink || !st.is_dir {
+                                return Err(IoFailure("DirRoot target must be a real directory"))
+                            }
+                        }
+                        Err(_) => {}
+                    }
+                    return Ok(DirRoot {
+                            dir_fd = RawFd.from(-1),
+                            root_path = root,
+                            open_state = atomic_new(1)
+                    })
+                }
+                if pe.kind == ERR_ENOENT {
+                    Err(NotFound(root))
+                } else {
+                    Err(IoFailure("failed to open DirRoot `" ++ root ++ "`"))
+                }
+            }
+        }
+    }
+
+    pub pure fn path(self) Text {
+        self.root_path
+    }
+
+    pub fn is_open(self) Bool {
+        atomic_load(self.open_state, 2) != 0
+    }
+
+    pub fn close(self) Bool {
+        if atomic_swap(self.open_state, 0, 3) != 0 {
+            if self.dir_fd.is_valid() {
+                discard close_fd(self.dir_fd.raw())
+            }
+            return true
+        }
+        false
+    }
+
+    /// Reads a regular file strictly confined inside this `DirRoot` (CWE-22 & CWE-59 safe).
+    pub fn read_confined(self, rel_path Text) Result[Bytes, FsError] {
+        if !self.is_open() {
+            return Err(IoFailure("DirRoot handle is closed"))
+        }
+        let segs = dir_root_validate_segments(rel_path)?
+        let n_segs = len(segs)
+        if self.dir_fd.is_valid() {
+            var cur_fd = self.dir_fd.raw()
+            var owns_cur = false
+            var idx = 0
+            while idx < n_segs - 1 {
+                let next_res = openat(cur_fd, segs[idx], O_RDONLY | O_DIRECTORY | O_NOFOLLOW, 0)
+                if owns_cur {
+                    discard close_fd(cur_fd)
+                }
+                match next_res {
+                    Ok(nfd) => {
+                        cur_fd = nfd
+                        owns_cur = true
+                    }
+                    Err(pe) => {
+                        if pe.kind == ERR_ENOENT {
+                            return Err(NotFound(rel_path))
+                        }
+                        return Err(IoFailure("confined directory traversal rejected: " ++ rel_path))
+                    }
+                }
+                idx += 1
+            }
+            let leaf_res = openat(cur_fd, segs[n_segs - 1], O_RDONLY | O_NOFOLLOW, 0)
+            if owns_cur {
+                discard close_fd(cur_fd)
+            }
+            let file_fd = match leaf_res {
+                Ok(ffd) => ffd
+                Err(pe) => {
+                    if pe.kind == ERR_ENOENT {
+                        return Err(NotFound(rel_path))
+                    }
+                    return Err(IoFailure("confined file open rejected: " ++ rel_path))
+                }
+            }
+            match fstat(file_fd) {
+                Ok(st) => {
+                    if !st.is_file || st.is_symlink {
+                        discard close_fd(file_fd)
+                        return Err(IoFailure("confined target is not a regular file: " ++ rel_path))
+                    }
+                    if st.size > DIR_ROOT_MAX_READ_BYTES {
+                        discard close_fd(file_fd)
+                        return Err(IoFailure("confined file exceeds 64 MiB safety limit"))
+                    }
+                }
+                Err(_) => {
+                    discard close_fd(file_fd)
+                    return Err(IoFailure("failed to stat confined file: " ++ rel_path))
+                }
+            }
+            var out = bytes_new(0)
+            while true {
+                match read_fd(file_fd, 65536) {
+                    Ok(chunk) => {
+                        let clen = chunk.len()
+                        if clen == 0 {
+                            break
+                        }
+                        if clen > DIR_ROOT_MAX_READ_BYTES || out.len() > DIR_ROOT_MAX_READ_BYTES - clen {
+                            discard close_fd(file_fd)
+                            return Err(IoFailure("confined file exceeds 64 MiB safety limit"))
+                        }
+                        out = bytes_append(out, chunk)
+                    }
+                    Err(_) => {
+                        discard close_fd(file_fd)
+                        return Err(IoFailure("failed to read confined file: " ++ rel_path))
+                    }
+                }
+            }
+            discard close_fd(file_fd)
+            return Ok(out)
+        }
+        // Windows fallback: walk prefixes verifying no symlink component before reading.
+        var wi = 0
+        var final_full = self.root_path
+        while wi < n_segs {
+            let pb = buf_new()
+            buf_push_str(pb, self.root_path)
+            var pj = 0
+            while pj <= wi {
+                buf_push_byte(pb, b'/')
+                buf_push_str(pb, segs[pj])
+                pj += 1
+            }
+            let cur_full = buf_finish(pb)
+            match lstat(cur_full) {
+                Ok(st) => {
+                    if st.is_symlink {
+                        return Err(IoFailure("symlink escape rejected in confined path: " ++ rel_path))
+                    }
+                    if wi + 1 < n_segs && !st.is_dir {
+                        return Err(IoFailure("non-directory component in confined path: " ++ rel_path))
+                    }
+                    if wi + 1 == n_segs && !st.is_file {
+                        return Err(IoFailure("confined target is not a regular file: " ++ rel_path))
+                    }
+                }
+                Err(pe) => {
+                    if pe.kind == ERR_ENOENT {
+                        return Err(NotFound(rel_path))
+                    }
+                    return Err(IoFailure("failed to validate confined path: " ++ rel_path))
+                }
+            }
+            final_full = cur_full
+            wi += 1
+        }
+        read_bytes(final_full)
+    }
+
+    /// Reads a UTF-8 text file strictly confined inside this `DirRoot`.
+    pub fn read_text_confined(self, rel_path Text) Result[Text, FsError] {
+        let data = self.read_confined(rel_path)?
+        Ok(bytes_to_text(data))
+    }
+}
+
+impl ops.Drop for DirRoot {
+    fn drop(inout self) {
+        if atomic_swap(self.open_state, 0, 3) != 0 {
+            if self.dir_fd.is_valid() {
+                discard close_fd(self.dir_fd.raw())
+            }
+        }
+    }
+}

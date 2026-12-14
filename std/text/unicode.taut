@@ -41,7 +41,7 @@ pub pure fn utf8_next_char(s Text, byte_idx Int) Option[(Int, Int)] {
     }
     // 3-byte sequence: 0xE0..0xEF
     if b0 >= 224 && b0 <= 239 {
-        if byte_idx + 2 >= n {
+        if n - byte_idx <= 2 {
             return None
         }
         let b1 = byte_at(s, byte_idx + 1)
@@ -62,7 +62,7 @@ pub pure fn utf8_next_char(s Text, byte_idx Int) Option[(Int, Int)] {
     }
     // 4-byte sequence: 0xF0..0xF4
     if b0 >= 240 && b0 <= 244 {
-        if byte_idx + 3 >= n {
+        if n - byte_idx <= 3 {
             return None
         }
         let b1 = byte_at(s, byte_idx + 1)
@@ -124,7 +124,9 @@ pub pure fn utf8_char_count(s Text) Option[types.NonNegative] {
         match utf8_next_char(s, i) {
             Some((_, nxt)) => {
                 i = nxt
-                count += 1
+                if count < n {
+                    count += 1
+                }
             }
             None => { return None }
         }
@@ -225,7 +227,9 @@ pub pure fn utf8_slice_chars(s Text, start_cp types.NonNegative, end_cp types.No
         match utf8_next_char(s, i) {
             Some((_, nxt)) => {
                 i = nxt
-                cp_idx += 1
+                if cp_idx < n {
+                    cp_idx += 1
+                }
             }
             None => { break }
         }
@@ -601,7 +605,9 @@ pub pure fn utf8_grapheme_count(s Text) Option[types.NonNegative] {
         match utf8_next_grapheme(s, i) {
             Some((_, nxt)) => {
                 i = nxt
-                count += 1
+                if count < n {
+                    count += 1
+                }
             }
             None => { return None }
         }

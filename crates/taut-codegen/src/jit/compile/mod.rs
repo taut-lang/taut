@@ -144,6 +144,9 @@ impl JitProgram {
         jit_builder.symbol("taut_sys_env", syscalls::taut_sys_env as *const u8);
         jit_builder.symbol("taut_sys_set_env", syscalls::taut_sys_set_env as *const u8);
         jit_builder.symbol("taut_sys_cwd", syscalls::taut_sys_cwd as *const u8);
+        jit_builder.symbol("taut_sys_args", syscalls::taut_sys_args as *const u8);
+        jit_builder.symbol("taut_sys_random_bytes", syscalls::taut_sys_random_bytes as *const u8);
+        jit_builder.symbol("taut_ct_barrier_int", syscalls::taut_ct_barrier_int as *const u8);
         jit_builder.symbol("taut_sys_read_file", syscalls::taut_sys_read_file as *const u8);
         jit_builder.symbol("taut_sys_file_ok", syscalls::taut_sys_file_ok as *const u8);
         jit_builder.symbol("taut_sys_write_file", syscalls::taut_sys_write_file as *const u8);

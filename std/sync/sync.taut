@@ -158,7 +158,12 @@ impl[T] Channel[T] {
 /// Returns `Some(Ok(a))` when `ch_a` delivers, `Some(Err(b))` when `ch_b` delivers,
 /// or `None` on timeout. Alternates probe order so neither channel starves under load.
 pub fn select2_recv_timeout[A, B](ch_a Channel[A], ch_b Channel[B], timeout_ms Int) Option[Result[A, B]] {
-    let deadline = if timeout_ms >= 0 { time_now_ms() + timeout_ms } else { 0 }
+    let now0 = time_now_ms()
+    let deadline = if timeout_ms >= 0 {
+        if now0 >= 0 && now0 <= 9223372036854775807 - timeout_ms { now0 + timeout_ms } else { 9223372036854775807 }
+    } else {
+        0
+    }
     var turn = 0
     var backoff_ms = 0
     while true {
@@ -184,20 +189,25 @@ pub fn select2_recv_timeout[A, B](ch_a Channel[A], ch_b Channel[B], timeout_ms I
         if timeout_ms == 0 {
             return None
         }
-        if timeout_ms > 0 && time_now_ms() >= deadline {
+        let now = time_now_ms()
+        if timeout_ms > 0 && now >= deadline {
             return None
         }
-        turn += 1
+        turn = turn ^ 1
         if backoff_ms == 0 {
             backoff_ms = 1
             thread_sleep_ms(1)
         } else {
-            let rem = if timeout_ms > 0 { deadline - time_now_ms() } else { backoff_ms }
+            let rem = if timeout_ms > 0 {
+                if deadline > now && now >= 0 { deadline - now } else { 0 }
+            } else {
+                backoff_ms
+            }
             let sleep_t = if rem < backoff_ms { rem } else { backoff_ms }
             if sleep_t > 0 {
                 thread_sleep_ms(sleep_t)
             }
-            if backoff_ms < 4 {
+            if backoff_ms > 0 && backoff_ms < 4 {
                 backoff_ms = backoff_ms * 2
             }
         }
@@ -223,13 +233,21 @@ pub fn select_recv_any_timeout[T](chans List[Channel[T]], timeout_ms Int) Option
     if n <= 0 {
         return None
     }
-    let deadline = if timeout_ms >= 0 { time_now_ms() + timeout_ms } else { 0 }
+    let now0 = time_now_ms()
+    let deadline = if timeout_ms >= 0 {
+        if now0 >= 0 && now0 <= 9223372036854775807 - timeout_ms { now0 + timeout_ms } else { 9223372036854775807 }
+    } else {
+        0
+    }
     var turn = 0
     var backoff_ms = 0
     while true {
+        if turn < 0 || turn >= n {
+            turn = 0
+        }
         var k = 0
         while k < n {
-            let idx = (turn + k) % n
+            let idx = if k < n - turn { turn + k } else { k - (n - turn) }
             match chans[idx].try_recv() {
                 Some(v) => { return Some(SelectReady { index = idx, value = v }) }
                 None => {}
@@ -239,20 +257,25 @@ pub fn select_recv_any_timeout[T](chans List[Channel[T]], timeout_ms Int) Option
         if timeout_ms == 0 {
             return None
         }
-        if timeout_ms > 0 && time_now_ms() >= deadline {
+        let now = time_now_ms()
+        if timeout_ms > 0 && now >= deadline {
             return None
         }
-        turn += 1
+        turn = if turn < n - 1 { turn + 1 } else { 0 }
         if backoff_ms == 0 {
             backoff_ms = 1
             thread_sleep_ms(1)
         } else {
-            let rem = if timeout_ms > 0 { deadline - time_now_ms() } else { backoff_ms }
+            let rem = if timeout_ms > 0 {
+                if deadline > now && now >= 0 { deadline - now } else { 0 }
+            } else {
+                backoff_ms
+            }
             let sleep_t = if rem < backoff_ms { rem } else { backoff_ms }
             if sleep_t > 0 {
                 thread_sleep_ms(sleep_t)
             }
-            if backoff_ms < 4 {
+            if backoff_ms > 0 && backoff_ms < 4 {
                 backoff_ms = backoff_ms * 2
             }
         }

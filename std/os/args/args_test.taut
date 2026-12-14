@@ -1,0 +1,19 @@
+// Unit tests for safe zero-`unsafe` CLI argument access (`std.os.args`, DEF-85).
+
+@test
+fn test_raw_args_and_parser() {
+    let raw = raw_args()
+    let av = argv()
+    assert len(raw) == len(av)
+    // Hosted executable always receives at least argv[0]
+    assert len(raw) >= 1
+    let pargs = program_args()
+    assert len(pargs) + 1 == len(raw)
+
+    let parsed = parse_args(["--verbose", "--port=8080", "-o", "out.bin", "--", "-literal"], ["port", "o"])
+    assert parsed.has_flag("verbose")
+    assert match parsed.get_int_opt("port", 80) { Ok(p) => p == 8080 Err(_) => false }
+    assert parsed.get_opt_or("o", "") == "out.bin"
+    assert len(parsed.positionals()) == 1
+    assert parsed.positionals()[0] == "-literal"
+}

@@ -18,7 +18,11 @@ impl Dotenv {
             let p_ok = types.clamp_non_neg(pos)
             let nl = content.find_from("\n", p_ok).unwrap_or(n)
             let line = content[p_ok..nl].trim()
-            pos = nl + 1
+            if nl < n {
+                pos = nl + 1
+            } else {
+                pos = n
+            }
             if line.is_empty() || byte_at(line, 0) == b'#' {
                 continue
             }
@@ -33,7 +37,7 @@ impl Dotenv {
                         continue
                     }
                     let k = clean[..eq].trim()
-                    var v = clean[eq + 1..].trim()
+                    var v = if eq < len(clean) { clean[eq + 1..].trim() } else { "" }
                     let vlen = v.len()
                     if vlen >= 2 {
                         let first = byte_at(v, 0)

@@ -1,0 +1,279 @@
+// Taut Standard Library — Layer 2: std/crypto/x25519.taut
+// Pure-Taut Constant-Time RFC 7748 X25519 Key Exchange & Safe OS CSPRNG (`random_bytes`).
+//
+// Security properties:
+//   - Constant-time Montgomery ladder over GF(2^255 - 19) using 16 x 16-bit signed limbs
+//     (zero 64-bit signed overflow: max intermediate < 2^44 << Int64::MAX)
+//   - Constant-time conditional swap (`cswap`) hardened via `ct_barrier_int` against compiler branching
+//   - Canonical RFC 7748 clamping, bit-255 masking, canonical reduction mod (2^255 - 19),
+//     and constant-time rejection of all-zero low-order shared secrets (`CryptoError.LowOrderPoint`)
+//   - Safe OS CSPRNG `random_bytes(n)` backed by `arc4random_buf` / `getrandom` / `BCryptGenRandom`
+
+/// Structured cryptographic failure type for key exchange and OS CSPRNG APIs.
+pub enum CryptoError {
+    InvalidKeyLength(Text)
+    LowOrderPoint(Text)
+    RngFailure(Text)
+}
+
+impl CryptoError {
+    pub pure fn message(self) Text {
+        match self {
+            InvalidKeyLength(m) => m
+            LowOrderPoint(m) => m
+            RngFailure(m) => m
+        }
+    }
+}
+
+/// Returns `n` cryptographically secure random bytes from the OS CSPRNG
+/// (`arc4random_buf` on macOS/BSD, `getrandom`/`/dev/urandom` on Linux, `BCryptGenRandom` on Windows).
+pub fn random_bytes(n Int) Result[Bytes, CryptoError] {
+    if n < 0 || n > 67108864 {
+        return Err(RngFailure("random_bytes length must be in 0..=67108864"))
+    }
+    if n == 0 {
+        return Ok(bytes_new(0))
+    }
+    let out = sys_random_bytes(n)
+    if out.len() != n {
+        return Err(RngFailure("OS CSPRNG failed to generate requested bytes"))
+    }
+    Ok(out)
+}
+
+// --- GF(2^255 - 19) Field Arithmetic (16 x 16-bit signed limbs, constant-time) ---
+
+pure fn fe_zero() List[Int] {
+    list_filled(16, 0)
+}
+
+pure fn fe_one() List[Int] {
+    var out = list_filled(16, 0)
+    out[0] = 1
+    out
+}
+
+pure fn fe_a24() List[Int] {
+    // (486662 - 2) / 4 = 121665 = 0x1db41 = 56129 + 1 * 65536
+    var out = list_filled(16, 0)
+    out[0] = 56129
+    out[1] = 1
+    out
+}
+
+pure fn fe_carry(inout o List[Int]) {
+    var i = 0
+    while i < 16 {
+        let c = o[i] >> 16
+        if i < 15 {
+            o[i + 1] = wrapping { o[i + 1] + c }
+        } else {
+            o[0] = wrapping { o[0] + c * 38 }
+        }
+        o[i] = wrapping { o[i] - (c << 16) }
+        i += 1
+    }
+}
+
+pure fn fe_add(a List[Int], b List[Int]) List[Int] {
+    var o = list_filled(16, 0)
+    var i = 0
+    while i < 16 {
+        o[i] = wrapping { a[i] + b[i] }
+        i += 1
+    }
+    o
+}
+
+pure fn fe_sub(a List[Int], b List[Int]) List[Int] {
+    var o = list_filled(16, 0)
+    var i = 0
+    while i < 16 {
+        o[i] = wrapping { a[i] - b[i] }
+        i += 1
+    }
+    o
+}
+
+pure fn fe_mul(a List[Int], b List[Int]) List[Int] {
+    var t = list_filled(31, 0)
+    var i = 0
+    while i < 16 {
+        let ai = a[i]
+        var j = 0
+        while j < 16 {
+            t[i + j] = wrapping { t[i + j] + ai * b[j] }
+            j += 1
+        }
+        i += 1
+    }
+    var k = 0
+    while k < 15 {
+        t[k] = wrapping { t[k] + 38 * t[k + 16] }
+        k += 1
+    }
+    var o = list_filled(16, 0)
+    var m = 0
+    while m < 16 {
+        o[m] = t[m]
+        m += 1
+    }
+    fe_carry(o)
+    fe_carry(o)
+    o
+}
+
+pure fn fe_sq(a List[Int]) List[Int] {
+    fe_mul(a, a)
+}
+
+pure fn fe_inv(z List[Int]) List[Int] {
+    var c = z
+    var a = 253
+    while a >= 0 {
+        c = fe_sq(c)
+        if a != 2 && a != 4 {
+            c = fe_mul(c, z)
+        }
+        a -= 1
+    }
+    c
+}
+
+pure fn fe_cswap(inout p List[Int], inout q List[Int], bit Int) {
+    let mask = ct_barrier_int(wrapping { 0 - (bit & 1) })
+    var i = 0
+    while i < 16 {
+        let t = mask & (p[i] ^ q[i])
+        p[i] = p[i] ^ t
+        q[i] = q[i] ^ t
+        i += 1
+    }
+}
+
+pure fn fe_unpack25519(u Bytes) List[Int] {
+    var o = list_filled(16, 0)
+    var i = 0
+    while i < 16 {
+        let lo = bytes_get(u, i * 2) as Int
+        let hi = bytes_get(u, i * 2 + 1) as Int
+        o[i] = lo | (hi << 8)
+        i += 1
+    }
+    // RFC 7748 §5: clear bit 255 of u-coordinate
+    o[15] = o[15] & 32767
+    o
+}
+
+pure fn fe_pack25519(n List[Int]) Bytes {
+    var t = list_filled(16, 0)
+    var i = 0
+    while i < 16 {
+        t[i] = n[i]
+        i += 1
+    }
+    fe_carry(t)
+    fe_carry(t)
+    fe_carry(t)
+
+    var m = list_filled(16, 0)
+    var j = 0
+    while j < 2 {
+        m[0] = wrapping { t[0] - 65517 }
+        var k = 1
+        while k < 15 {
+            m[k] = wrapping { t[k] - 65535 - ((m[k - 1] >> 16) & 1) }
+            m[k - 1] = m[k - 1] & 65535
+            k += 1
+        }
+        m[15] = wrapping { t[15] - 32767 - ((m[14] >> 16) & 1) }
+        let b = (m[15] >> 16) & 1
+        m[14] = m[14] & 65535
+        fe_cswap(t, m, 1 - b)
+        j += 1
+    }
+
+    var out = bytes_new(32)
+    var w = 0
+    while w < 16 {
+        out = bytes_push(out, (t[w] & 255) as UInt8)
+        out = bytes_push(out, ((t[w] >> 8) & 255) as UInt8)
+        w += 1
+    }
+    out
+}
+
+/// Computes the RFC 7748 X25519 scalar multiplication `X25519(scalar, peer_pub)`.
+/// Rejects keys not equal to 32 bytes (`InvalidKeyLength`) and all-zero low-order shared
+/// secrets (`LowOrderPoint`, RFC 7748 §6.1) in constant time.
+pub pure fn x25519(scalar Bytes, peer_pub Bytes) Result[Bytes, CryptoError] {
+    if scalar.len() != 32 {
+        return Err(InvalidKeyLength("X25519 scalar must be exactly 32 bytes"))
+    }
+    if peer_pub.len() != 32 {
+        return Err(InvalidKeyLength("X25519 peer public key must be exactly 32 bytes"))
+    }
+    var z = list_filled(32, 0)
+    var i = 0
+    while i < 32 {
+        z[i] = bytes_get(scalar, i) as Int
+        i += 1
+    }
+    // RFC 7748 §5 clamping
+    z[0] = z[0] & 248
+    z[31] = (z[31] & 127) | 64
+
+    let x1 = fe_unpack25519(peer_pub)
+    var x2 = fe_one()
+    var z2 = fe_zero()
+    var x3 = x1
+    var z3 = fe_one()
+    let a24 = fe_a24()
+
+    var bit_idx = 254
+    while bit_idx >= 0 {
+        let r = (z[bit_idx >> 3] >> (bit_idx & 7)) & 1
+        fe_cswap(x2, x3, r)
+        fe_cswap(z2, z3, r)
+
+        let a = fe_add(x2, z2)
+        let aa = fe_sq(a)
+        let b = fe_sub(x2, z2)
+        let bb = fe_sq(b)
+        let e = fe_sub(aa, bb)
+        let c = fe_add(x3, z3)
+        let d = fe_sub(x3, z3)
+        let da = fe_mul(d, a)
+        let cb = fe_mul(c, b)
+
+        x3 = fe_sq(fe_add(da, cb))
+        z3 = fe_mul(x1, fe_sq(fe_sub(da, cb)))
+        x2 = fe_mul(aa, bb)
+        z2 = fe_mul(e, fe_add(aa, fe_mul(a24, e)))
+
+        fe_cswap(x2, x3, r)
+        fe_cswap(z2, z3, r)
+        bit_idx -= 1
+    }
+
+    let shared = fe_pack25519(fe_mul(x2, fe_inv(z2)))
+    // Constant-time all-zero shared secret rejection (RFC 7748 §6.1)
+    var nz = 0
+    var k = 0
+    while k < 32 {
+        nz = ct_barrier_int(nz | (bytes_get(shared, k) as Int))
+        k += 1
+    }
+    if nz == 0 {
+        return Err(LowOrderPoint("X25519 produced all-zero shared secret (low-order peer point)"))
+    }
+    Ok(shared)
+}
+
+/// Derives the 32-byte RFC 7748 X25519 public key from a 32-byte private `scalar` using basepoint `u = 9`.
+pub pure fn x25519_public_key(scalar Bytes) Result[Bytes, CryptoError] {
+    var basepoint = bytes_filled(32, 0 as UInt8)
+    basepoint = bytes_set(basepoint, 0, 9 as UInt8)
+    x25519(scalar, basepoint)
+}

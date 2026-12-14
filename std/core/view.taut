@@ -8,11 +8,12 @@ pub record BytesView {
     data Bytes
     off  Int
     len  Int
+    where off >= 0 && len >= 0 && off <= len(data) && len <= len(data) - off
 }
 
 /// Creates a clamped zero-copy view `[off, off + length)` over `buf`.
 pub pure fn bytes_view(buf Bytes, off Int, length Int) BytesView {
-    let blen = buf.len()
+    let blen = len(buf)
     let st = if off < 0 { 0 } else if off > blen { blen } else { off }
     let avail = blen - st
     let n = if length < 0 { 0 } else if length > avail { avail } else { length }
@@ -59,7 +60,7 @@ pub pure fn view_to_text(v BytesView) Text {
 pub pure fn view_fnv1a(v BytesView) Int {
     var h = 2166136261
     for i in 0..v.len {
-        h = ((h ^ (bytes_get(v.data, v.off + i) as Int)) * 16777619) & 2147483647
+        h = wrapping_mul(h ^ (bytes_get(v.data, v.off + i) as Int), 16777619) & 2147483647
     }
     h
 }

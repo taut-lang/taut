@@ -1,0 +1,79 @@
+// Live unit tests for `std.collections.TypedList[K, V]` (D-64) with `@distinct` nominal ID keys (`live=0`).
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type TestBlockId = Int where self >= 0
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type TestVRegId = Int where self >= 0
+
+impl ListKey for TestBlockId {
+    pub pure fn to_index(self) Int
+        ensures result >= 0
+    {
+        self.raw()
+    }
+
+    pub pure fn from_index(idx Int) TestBlockId
+        requires idx >= 0
+    {
+        TestBlockId.from(idx)
+    }
+}
+
+impl ListKey for TestVRegId {
+    pub pure fn to_index(self) Int
+        ensures result >= 0
+    {
+        self.raw()
+    }
+
+    pub pure fn from_index(idx Int) TestVRegId
+        requires idx >= 0
+    {
+        TestVRegId.from(idx)
+    }
+}
+
+@test
+fn test_typed_list_distinct_keys_and_bounds() {
+    var blocks = TypedList[TestBlockId, Text].new()
+    assert blocks.is_empty()
+    assert blocks.len() == 0
+
+    let b0 = blocks.push("entry")
+    let b1 = blocks.push("loop_body")
+    let b2 = blocks.push("exit")
+    assert blocks.len() == 3
+    assert b0 == TestBlockId.from(0)
+    assert b1 == TestBlockId.from(1)
+    assert b2 == TestBlockId.from(2)
+
+    assert blocks.get(b0) == "entry"
+    assert blocks.get(b1) == "loop_body"
+    assert blocks[b2] == "exit"
+
+    blocks.set(b1, "loop_hdr")
+    assert blocks.get(b1) == "loop_hdr"
+    assert blocks.contains_key(b1)
+    assert !blocks.contains_key(TestBlockId.from(99))
+    match blocks.get_opt(TestBlockId.from(99)) {
+        None => {}
+        Some(_) => { assert false }
+    }
+    assert !blocks.try_set(TestBlockId.from(99), "oob")
+    assert blocks.try_set(b2, "ret")
+    assert blocks.get(b2) == "ret"
+
+    // Separate nominal key domain (`TestVRegId`) with scalar values
+    var vregs = TypedList[TestVRegId, Int].with_capacity(8)
+    let v0 = vregs.push(100)
+    let v1 = vregs.push(200)
+    assert vregs.get(v0) + vregs.get(v1) == 300
+    match vregs.pop() {
+        Some(x) => { assert x == 200 }
+        None => { assert false }
+    }
+    assert vregs.len() == 1
+    vregs.clear()
+    assert vregs.is_empty()
+}

@@ -1037,8 +1037,8 @@ fn compile_with_options_impl(
                             clang_args.push_str(&format!(" \"%DIR%{}\\{}\"", bundle_dir_name, win_rel));
                             msvc_args.push_str(&format!(" \"%DIR%{}\\{}\"", bundle_dir_name, win_rel));
                         }
-                        clang_args.push_str(" -lws2_32");
-                        msvc_args.push_str(" ws2_32.lib");
+                        clang_args.push_str(" -lws2_32 -lbcrypt");
+                        msvc_args.push_str(" ws2_32.lib bcrypt.lib");
                         for lib in &all_link_libs {
                             clang_args.push_str(&format!(" -l{}", lib));
                             msvc_args.push_str(&format!(" {}.lib", lib));
@@ -1296,6 +1296,9 @@ fn compile_with_options_impl(
                 if windows_target || is_target_win_bundle {
                     if uses_net || is_target_win_bundle {
                         cmd.arg("-lws2_32");
+                    }
+                    if uses_os || is_target_win_bundle {
+                        cmd.arg("-lbcrypt");
                     }
                     if uses_http && !use_pure_taut_pal {
                         cmd.arg("-lcurl");

@@ -1,0 +1,81 @@
+// Positive & negative-control security tests for `std.os.fs.DirRoot` (CWE-22 & CWE-59, `live=0`).
+
+@test
+fn test_dir_root_confined_reads_and_escape_rejection() {
+    let base = "/tmp/taut_dir_root_test_" ++ time_now_ns().to_text()
+    let root_dir = base ++ "/public"
+    let sub_dir = root_dir ++ "/assets"
+    let outside_file = base ++ "/secret.txt"
+    let inside_file = sub_dir ++ "/hello.txt"
+
+    assert mkdir_all(sub_dir)
+    match write(outside_file, "TOP_SECRET_OUTSIDE") {
+        Ok(_) => {}
+        Err(_) => { assert false }
+    }
+    match write(inside_file, "hello confined world") {
+        Ok(_) => {}
+        Err(_) => { assert false }
+    }
+
+    // Create symlink escape vectors (file symlink + directory symlink pointing outside root)
+    let file_link = root_dir ++ "/leak_file.txt"
+    let dir_link = root_dir ++ "/leak_dir"
+    discard symlink(outside_file, file_link)
+    discard symlink(base, dir_link)
+
+    let root = match DirRoot.open(root_dir) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            panic("DirRoot.open failed")
+        }
+    }
+    assert root.is_open()
+
+    // 1. Positive control: nested regular file inside root succeeds cleanly
+    match root.read_text_confined("assets/hello.txt") {
+        Ok(txt) => { assert txt == "hello confined world" }
+        Err(_) => { assert false }
+    }
+    match root.read_confined("assets/hello.txt") {
+        Ok(b) => { assert b.len() == 20 }
+        Err(_) => { assert false }
+    }
+
+    // 2. Negative controls: CWE-22 path traversal, backslashes, absolute paths, dot segments, percent escapes
+    match root.read_confined("../secret.txt") { Ok(_) => { assert false } Err(_) => {} }
+    match root.read_confined("assets/../../secret.txt") { Ok(_) => { assert false } Err(_) => {} }
+    match root.read_confined("./assets/hello.txt") { Ok(_) => { assert false } Err(_) => {} }
+    match root.read_confined("/etc/passwd") { Ok(_) => { assert false } Err(_) => {} }
+    match root.read_confined("assets\\hello.txt") { Ok(_) => { assert false } Err(_) => {} }
+    match root.read_confined("%2e%2e/secret.txt") { Ok(_) => { assert false } Err(_) => {} }
+    match root.read_confined("assets/%2e%2e/%2e%2e/secret.txt") { Ok(_) => { assert false } Err(_) => {} }
+    match root.read_confined("assets%2fhello.txt") { Ok(_) => { assert false } Err(_) => {} }
+    match root.read_confined("assets%5chello.txt") { Ok(_) => { assert false } Err(_) => {} }
+    match root.read_confined("assets/hello.txt%00.png") { Ok(_) => { assert false } Err(_) => {} }
+    match root.read_confined("assets/hello%2") { Ok(_) => { assert false } Err(_) => {} }
+    match root.read_confined("") { Ok(_) => { assert false } Err(_) => {} }
+    match root.read_confined("assets") { Ok(_) => { assert false } Err(_) => {} }
+
+    // 3. Negative controls: CWE-59 direct symlink file and symlink directory escape MUST be rejected!
+    match root.read_confined("leak_file.txt") { Ok(_) => { assert false } Err(_) => {} }
+    match root.read_confined("leak_dir/secret.txt") { Ok(_) => { assert false } Err(_) => {} }
+
+    // 4. Negative control: symlink root itself rejected by DirRoot.open
+    match DirRoot.open(dir_link) {
+        Ok(bad) => {
+            discard bad.close()
+            assert false
+        }
+        Err(_) => {}
+    }
+
+    // 5. Closing DirRoot prevents subsequent reads and is idempotent
+    assert root.close()
+    assert !root.is_open()
+    assert !root.close()
+    match root.read_confined("assets/hello.txt") { Ok(_) => { assert false } Err(_) => {} }
+
+    discard remove_dir_all(base)
+}

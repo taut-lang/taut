@@ -39,17 +39,26 @@ impl Iterator for RangeIter {
     type Item = Int
 
     pub pure fn next(inout self) Option[Int] {
+        let v = self.cur
         if self.step > 0 {
             if self.cur >= self.end {
                 return None
+            }
+            if self.cur <= 9223372036854775807 - self.step {
+                self.cur = self.cur + self.step
+            } else {
+                self.cur = self.end
             }
         } else {
             if self.cur <= self.end {
                 return None
             }
+            if self.cur >= -9223372036854775808 - self.step {
+                self.cur = self.cur + self.step
+            } else {
+                self.cur = self.end
+            }
         }
-        let v = self.cur
-        self.cur = self.cur + self.step
         Some(v)
     }
 }
@@ -284,7 +293,11 @@ impl[I Iterator] Iterator for EnumerateIter[I] {
         match self.inner.next() {
             Some(v) => {
                 let i = self.idx
-                let next_idx = clamp_non_neg(self.idx + 1)
+                let next_idx = if self.idx < 9223372036854775807 {
+                    clamp_non_neg(self.idx + 1)
+                } else {
+                    self.idx
+                }
                 mutate self {
                     self.idx = next_idx
                 }
@@ -328,7 +341,11 @@ pub pure fn iter_count[I Iterator](inout it I) NonNegative {
     var n = 0
     while true {
         match it.next() {
-            Some(_) => { n += 1 }
+            Some(_) => {
+                if n < 9223372036854775807 {
+                    n += 1
+                }
+            }
             None => { break }
         }
     }
@@ -389,7 +406,11 @@ pub pure fn iter_nth[I Iterator](inout it I, n NonNegative) Option[I.Item] {
                 if i == n {
                     return Some(v)
                 }
-                i += 1
+                if i < n {
+                    i += 1
+                } else {
+                    return None
+                }
             }
             None => { break }
         }

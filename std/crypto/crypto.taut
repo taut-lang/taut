@@ -7,21 +7,31 @@ import std.text
 import std.text as builder
 import std.encoding.base64
 
-pure fn cr_u32(x Int) Int {
+pure fn cr_u32(x Int) Int
+    ensures result >= 0 && result <= 4294967295
+{
     x & 4294967295
 }
 
-pure fn cr_rotr32(x Int, n Int) Int {
+pure fn cr_rotr32(x Int, n Int) Int
+    requires n >= 1 && n <= 31
+    ensures result >= 0 && result <= 4294967295
+{
     let v = cr_u32(x)
     cr_u32((v >> n) | (v << (32 - n)))
 }
 
-pure fn cr_rotl32(x Int, n Int) Int {
+pure fn cr_rotl32(x Int, n Int) Int
+    requires n >= 1 && n <= 31
+    ensures result >= 0 && result <= 4294967295
+{
     let v = cr_u32(x)
     cr_u32((v << n) | (v >> (32 - n)))
 }
 
-pure fn cr_hex_digit(n Int) Int {
+pure fn cr_hex_digit(n Int) Int
+    requires n >= 0 && n <= 15
+{
     if n < 10 { 48 + n } else { 87 + n }
 }
 
@@ -38,17 +48,20 @@ pub pure fn crypto_bytes_to_hex(data Bytes) Text {
     tb.finish()
 }
 
-/// Constant-time equality over two `Bytes` buffers (mitigates timing side-channels).
+/// Hardened constant-time equality over two `Bytes` buffers (`DEF-86a`).
+/// Always scans `max(la, lb)` iterations (never stopping at `min(la, lb)` or differing bytes)
+/// and folds differences through an opaque volatile compiler barrier (`ct_barrier_int`) so
+/// optimizing backends cannot convert the loop into an early-exit `memcmp`.
 pub pure fn ct_eq_bytes(a Bytes, b Bytes) Bool {
     let la = a.len()
     let lb = b.len()
-    var diff = la ^ lb
-    let n = if la < lb { la } else { lb }
+    var diff = ct_barrier_int(la ^ lb)
+    let n = if la > lb { la } else { lb }
     var i = 0
     while i < n {
-        let ba = bytes_get(a, i) as Int
-        let bb = bytes_get(b, i) as Int
-        diff = diff | (ba ^ bb)
+        let ba = if i < la { bytes_get(a, i) as Int } else { 0 }
+        let bb = if i < lb { bytes_get(b, i) as Int } else { 0 }
+        diff = ct_barrier_int(diff | (ba ^ bb))
         i += 1
     }
     diff == 0
@@ -73,8 +86,9 @@ const SHA256_K List[Int] = [
 /// Pure Taut FIPS 180-4 SHA-256 returning 32-byte `Bytes` digest.
 pub pure fn crypto_sha256_bytes(msg Bytes) Bytes {
     let orig_len = msg.len()
-    let bit_len = orig_len * 8
-    var padded = bytes_new(orig_len + 72)
+    let bit_len = wrapping_mul(orig_len, 8)
+    let init_cap = if orig_len <= 9223372036854775807 - 72 { orig_len + 72 } else { orig_len }
+    var padded = bytes_new(init_cap)
     padded = bytes_append(padded, msg)
     padded = bytes_push(padded, 128 as UInt8)
     while (padded.len() % 64) != 56 {
@@ -94,54 +108,56 @@ pub pure fn crypto_sha256_bytes(msg Bytes) Bytes {
     var w List[Int] = list_filled(64, 0)
     let total = padded.len()
     var off = 0
-    while off < total {
+    while off >= 0 && total - off >= 64 {
         var t = 0
         while t < 16 {
             w[t] = bytes_read_u32_be(padded, off + t * 4) as Int
             t += 1
         }
-        while t < 64 {
-            let wm15 = w[t - 15]
-            let s0 = cr_rotr32(wm15, 7) ^ cr_rotr32(wm15, 18) ^ (wm15 >> 3)
-            let wm2 = w[t - 2]
-            let s1 = cr_rotr32(wm2, 17) ^ cr_rotr32(wm2, 19) ^ (wm2 >> 10)
-            w[t] = cr_u32(w[t - 16] + s0 + w[t - 7] + s1)
-            t += 1
+        wrapping {
+            while t < 64 {
+                let wm15 = w[t - 15]
+                let s0 = cr_rotr32(wm15, 7) ^ cr_rotr32(wm15, 18) ^ (wm15 >> 3)
+                let wm2 = w[t - 2]
+                let s1 = cr_rotr32(wm2, 17) ^ cr_rotr32(wm2, 19) ^ (wm2 >> 10)
+                w[t] = cr_u32(w[t - 16] + s0 + w[t - 7] + s1)
+                t += 1
+            }
+            var a = h0
+            var b = h1
+            var c = h2
+            var d = h3
+            var e = h4
+            var f = h5
+            var g = h6
+            var hh = h7
+            var r = 0
+            while r < 64 {
+                let s1 = cr_rotr32(e, 6) ^ cr_rotr32(e, 11) ^ cr_rotr32(e, 25)
+                let ch = (e & f) ^ (cr_u32(~e) & g)
+                let t1 = cr_u32(hh + s1 + ch + SHA256_K[r] + w[r])
+                let s0 = cr_rotr32(a, 2) ^ cr_rotr32(a, 13) ^ cr_rotr32(a, 22)
+                let maj = (a & b) ^ (a & c) ^ (b & c)
+                let t2 = cr_u32(s0 + maj)
+                hh = g
+                g = f
+                f = e
+                e = cr_u32(d + t1)
+                d = c
+                c = b
+                b = a
+                a = cr_u32(t1 + t2)
+                r += 1
+            }
+            h0 = cr_u32(h0 + a)
+            h1 = cr_u32(h1 + b)
+            h2 = cr_u32(h2 + c)
+            h3 = cr_u32(h3 + d)
+            h4 = cr_u32(h4 + e)
+            h5 = cr_u32(h5 + f)
+            h6 = cr_u32(h6 + g)
+            h7 = cr_u32(h7 + hh)
         }
-        var a = h0
-        var b = h1
-        var c = h2
-        var d = h3
-        var e = h4
-        var f = h5
-        var g = h6
-        var hh = h7
-        var r = 0
-        while r < 64 {
-            let s1 = cr_rotr32(e, 6) ^ cr_rotr32(e, 11) ^ cr_rotr32(e, 25)
-            let ch = (e & f) ^ (cr_u32(~e) & g)
-            let t1 = cr_u32(hh + s1 + ch + SHA256_K[r] + w[r])
-            let s0 = cr_rotr32(a, 2) ^ cr_rotr32(a, 13) ^ cr_rotr32(a, 22)
-            let maj = (a & b) ^ (a & c) ^ (b & c)
-            let t2 = cr_u32(s0 + maj)
-            hh = g
-            g = f
-            f = e
-            e = cr_u32(d + t1)
-            d = c
-            c = b
-            b = a
-            a = cr_u32(t1 + t2)
-            r += 1
-        }
-        h0 = cr_u32(h0 + a)
-        h1 = cr_u32(h1 + b)
-        h2 = cr_u32(h2 + c)
-        h3 = cr_u32(h3 + d)
-        h4 = cr_u32(h4 + e)
-        h5 = cr_u32(h5 + f)
-        h6 = cr_u32(h6 + g)
-        h7 = cr_u32(h7 + hh)
         off += 64
     }
     var out = bytes_new(32)
@@ -163,8 +179,9 @@ pub pure fn crypto_sha256_hex(msg Text) Text {
 /// Pure Taut RFC 3174 SHA-1 returning 20-byte `Bytes` digest.
 pub pure fn crypto_sha1_bytes(msg Bytes) Bytes {
     let orig_len = msg.len()
-    let bit_len = orig_len * 8
-    var padded = bytes_new(orig_len + 72)
+    let bit_len = wrapping_mul(orig_len, 8)
+    let init_cap = if orig_len <= 9223372036854775807 - 72 { orig_len + 72 } else { orig_len }
+    var padded = bytes_new(init_cap)
     padded = bytes_append(padded, msg)
     padded = bytes_push(padded, 128 as UInt8)
     while (padded.len() % 64) != 56 {
@@ -179,51 +196,53 @@ pub pure fn crypto_sha1_bytes(msg Bytes) Bytes {
     var w List[Int] = list_filled(80, 0)
     let total = padded.len()
     var off = 0
-    while off < total {
+    while off >= 0 && total - off >= 64 {
         var t = 0
         while t < 16 {
             w[t] = bytes_read_u32_be(padded, off + t * 4) as Int
             t += 1
         }
-        while t < 80 {
-            w[t] = cr_rotl32(w[t - 3] ^ w[t - 8] ^ w[t - 14] ^ w[t - 16], 1)
-            t += 1
-        }
-        var a = h0
-        var b = h1
-        var c = h2
-        var d = h3
-        var e = h4
-        var r = 0
-        while r < 80 {
-            var f = 0
-            var k = 0
-            if r < 20 {
-                f = (b & c) | (cr_u32(~b) & d)
-                k = 1518500249
-            } else if r < 40 {
-                f = b ^ c ^ d
-                k = 1859775393
-            } else if r < 60 {
-                f = (b & c) | (b & d) | (c & d)
-                k = 2400959708
-            } else {
-                f = b ^ c ^ d
-                k = 3395469782
+        wrapping {
+            while t < 80 {
+                w[t] = cr_rotl32(w[t - 3] ^ w[t - 8] ^ w[t - 14] ^ w[t - 16], 1)
+                t += 1
             }
-            let tmp = cr_u32(cr_rotl32(a, 5) + f + e + k + w[r])
-            e = d
-            d = c
-            c = cr_rotl32(b, 30)
-            b = a
-            a = tmp
-            r += 1
+            var a = h0
+            var b = h1
+            var c = h2
+            var d = h3
+            var e = h4
+            var r = 0
+            while r < 80 {
+                var f = 0
+                var k = 0
+                if r < 20 {
+                    f = (b & c) | (cr_u32(~b) & d)
+                    k = 1518500249
+                } else if r < 40 {
+                    f = b ^ c ^ d
+                    k = 1859775393
+                } else if r < 60 {
+                    f = (b & c) | (b & d) | (c & d)
+                    k = 2400959708
+                } else {
+                    f = b ^ c ^ d
+                    k = 3395469782
+                }
+                let tmp = cr_u32(cr_rotl32(a, 5) + f + e + k + w[r])
+                e = d
+                d = c
+                c = cr_rotl32(b, 30)
+                b = a
+                a = tmp
+                r += 1
+            }
+            h0 = cr_u32(h0 + a)
+            h1 = cr_u32(h1 + b)
+            h2 = cr_u32(h2 + c)
+            h3 = cr_u32(h3 + d)
+            h4 = cr_u32(h4 + e)
         }
-        h0 = cr_u32(h0 + a)
-        h1 = cr_u32(h1 + b)
-        h2 = cr_u32(h2 + c)
-        h3 = cr_u32(h3 + d)
-        h4 = cr_u32(h4 + e)
         off += 64
     }
     var out = bytes_new(20)
@@ -243,7 +262,9 @@ pub pure fn crypto_sha1_hex(msg Text) Text {
 pub pure fn crypto_hmac_sha256(key Bytes, msg Bytes) Bytes {
     let kbuf = if key.len() > 64 { crypto_sha256_bytes(key) } else { key }
     let klen = kbuf.len()
-    var ipad = bytes_new(64 + msg.len())
+    let mlen = msg.len()
+    let ipad_cap = if mlen <= 9223372036854775807 - 64 { 64 + mlen } else { mlen }
+    var ipad = bytes_new(ipad_cap)
     var opad = bytes_new(96)
     var i = 0
     while i < 64 {
@@ -265,7 +286,9 @@ pub pure fn crypto_hmac_sha256_hex(key Text, msg Text) Text {
 /// RFC 2898 PBKDF2-HMAC-SHA-256 (32-byte derived key).
 pub pure fn crypto_pbkdf2_hmac_sha256(password Text, salt Bytes, iterations Int where self >= 1) Bytes {
     let pwd_b = text_to_bytes(password)
-    var salt1 = bytes_new(salt.len() + 4)
+    let slen = salt.len()
+    let s_cap = if slen <= 9223372036854775807 - 4 { slen + 4 } else { slen }
+    var salt1 = bytes_new(s_cap)
     salt1 = bytes_append(salt1, salt)
     salt1 = bytes_push(salt1, 0)
     salt1 = bytes_push(salt1, 0)
@@ -319,7 +342,8 @@ pub pure fn base64url_encode(data Bytes) Text {
 /// Decodes Standard Base64 or URL-safe Base64URL (padded or unpadded).
 pub pure fn base64_decode_any(s Text) Bytes {
     let n = len(s)
-    var out = bytes_new((n * 3) / 4 + 2)
+    let cap = (n / 4) * 3 + 2
+    var out = bytes_new(cap)
     var acc = 0
     var bits = 0
     var i = 0
@@ -329,8 +353,10 @@ pub pure fn base64_decode_any(s Text) Bytes {
         let v = b64_val_any(c)
         if v >= 0 {
             acc = (acc << 6) | v
-            bits += 6
-            if bits >= 8 {
+            if bits >= 0 && bits < 56 {
+                bits += 6
+            }
+            if bits >= 8 && bits < 64 {
                 bits -= 8
                 out.push(((acc >> bits) & 255) as UInt8)
             }
@@ -367,7 +393,7 @@ pub pure fn jwt_verify_hs256(token Text, secret Text) Result[Text, Text] {
         }
         i += 1
     }
-    if dot1 <= 0 || dot2 <= dot1 + 1 || dot2 + 1 >= n {
+    if dot1 <= 0 || dot1 >= n || dot2 < 0 || dot2 >= n || dot2 - dot1 <= 1 || n - dot2 <= 1 {
         return Err("malformed JWT: expected header.payload.signature")
     }
     let signing_input = token[..dot2]

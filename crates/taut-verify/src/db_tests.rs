@@ -720,6 +720,68 @@ pub pure fn midpoint_ov(lo Int, hi Int) Int
     }
 
     #[test]
+    fn strict_overflow_record_field_bounds_and_len_upper_bound() {
+        let src_ok = r#"
+pub record Window[T] {
+    owner List[T]
+    start Int
+    count Int
+    where start >= 0 && count >= 0 && start + count <= len(owner)
+}
+
+impl[T] Window[T] {
+    pub pure fn get(self, idx Int) T
+        requires idx >= 0 && idx < self.count
+    {
+        self.owner[self.start + idx]
+    }
+}
+"#;
+        let prog_ok = taut_syntax::parse(src_ok).expect("parse Window");
+        let rep_ok = crate::check_program_strict_overflow(&prog_ok);
+        assert!(
+            rep_ok.ok,
+            "record-field invariant + len() <= i64::MAX must prove `self.start + idx` overflow-free, got: {:?}",
+            rep_ok.diagnostics
+        );
+
+        let src_bad = r#"
+pub pure fn len_plus_one(xs List[Int]) Int {
+    len(xs) + 1
+}
+"#;
+        let prog_bad = taut_syntax::parse(src_bad).expect("parse len_plus_one");
+        let rep_bad = crate::check_program_strict_overflow(&prog_bad);
+        assert!(
+            !rep_bad.ok && rep_bad.diagnostics.iter().any(|d| d.code == "E0412"),
+            "len(xs) + 1 MUST still fail closed with E0412 under strict-overflow, got: {:?}",
+            rep_bad.diagnostics
+        );
+    }
+
+    #[test]
+    fn virtual_std_math_bigint_single_file_verifies_strict_overflow() {
+        let src = r#"
+import std.math.bigint
+
+pub pure fn demo(a Int, b Int) Text {
+    let x = BigInt.from(a)
+    let y = BigInt.from(b)
+    let prod = (x + BigInt.one()) * y
+    let rem = if y.is_zero() { BigInt.zero() } else { prod % y }
+    rem.to_text()
+}
+"#;
+        let prog = taut_syntax::parse(src).expect("parse virtual std.math.bigint");
+        let rep = crate::check_program_strict_overflow(&prog);
+        assert!(
+            rep.ok,
+            "virtual_std std.math.bigint + Rem (%) must verify cleanly under strict-overflow, got: {:?}",
+            rep.diagnostics
+        );
+    }
+
+    #[test]
     fn phase1_cached_inferred_ensures_and_user_pkg_cone_isolation() {
         // 1. Phase-1 pure summary inference (`clamp_idx` without explicit `ensures`) must
         //    persist its inferred interval/ensures across warm `fn_v24` cache hits so downstream

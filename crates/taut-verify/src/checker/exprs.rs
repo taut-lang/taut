@@ -35,6 +35,35 @@ fn fmt_smt_i128(v: i128) -> String {
 }
 
 impl CheckerCtx {
+    fn push_l0_int_bounds(
+        &self,
+        q: &mut SmtQuery,
+        env: &L0Env,
+        smt_int_vars: &BTreeSet<String>,
+    ) {
+        for v in smt_int_vars {
+            if v == "_"
+                || self.cur_adt_vars.contains_key(v)
+                || self.cur_float_sorts.contains_key(v)
+                || self.cur_bool_vars.contains(v)
+                || self.cur_ghost_view_sorts.contains_key(v)
+            {
+                continue;
+            }
+            if let Some(ai) = env.ints.get(v) {
+                let sym = crate::smt::smt_ident(v);
+                if ai.interval.min > i128::MIN / 4 {
+                    q.premises
+                        .push(format!("(>= {} {})", sym, fmt_smt_i128(ai.interval.min)));
+                }
+                if ai.interval.max < i128::MAX / 4 {
+                    q.premises
+                        .push(format!("(<= {} {})", sym, fmt_smt_i128(ai.interval.max)));
+                }
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn smt_proves_int_bounds(
         &self,
@@ -52,16 +81,7 @@ impl CheckerCtx {
             q.rlimit = 60_000;
         }
         self.declare_query_vars(&mut q, smt_int_vars);
-        for v in smt_int_vars {
-            if let Some(ai) = env.ints.get(v) {
-                if ai.interval.min > i128::MIN / 4 {
-                    q.premises.push(format!("(>= {} {})", v, fmt_smt_i128(ai.interval.min)));
-                }
-                if ai.interval.max < i128::MAX / 4 {
-                    q.premises.push(format!("(<= {} {})", v, fmt_smt_i128(ai.interval.max)));
-                }
-            }
-        }
+        self.push_l0_int_bounds(&mut q, env, smt_int_vars);
         for (p, s) in smt_premises {
             let _ = q.add_premise_expr(p, s);
         }
@@ -223,16 +243,7 @@ impl CheckerCtx {
         if self.strict_overflow {
             let mut q = self.new_smt_query();
             self.declare_query_vars(&mut q, smt_int_vars);
-            for v in smt_int_vars {
-                if let Some(ai) = env.ints.get(v) {
-                    if ai.interval.min > i128::MIN / 4 {
-                        q.premises.push(format!("(>= {} {})", v, fmt_smt_i128(ai.interval.min)));
-                    }
-                    if ai.interval.max < i128::MAX / 4 {
-                        q.premises.push(format!("(<= {} {})", v, fmt_smt_i128(ai.interval.max)));
-                    }
-                }
-            }
+            self.push_l0_int_bounds(&mut q, env, smt_int_vars);
             for (p, s) in smt_premises {
                 let _ = q.add_premise_expr(p, s);
             }
@@ -908,6 +919,7 @@ impl CheckerCtx {
                     BinOp::Sub => self.resolve_op_method(&raw_lt, "sub"),
                     BinOp::Mul => self.resolve_op_method(&raw_lt, "mul"),
                     BinOp::Div => self.resolve_op_method(&raw_lt, "div"),
+                    BinOp::Mod => self.resolve_op_method(&raw_lt, "rem"),
                     BinOp::MatMul => self.resolve_op_method(&raw_lt, "matmul"),
                     _ => None,
                 };

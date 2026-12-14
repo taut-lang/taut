@@ -90,7 +90,13 @@ pub pure fn sse_parse_stream(raw Text) List[SseEvent] {
                     has_data = true
                 }
             }
+            if i == n {
+                break
+            }
             line_start = i + 1
+        }
+        if i >= n {
+            break
         }
         i += 1
     }

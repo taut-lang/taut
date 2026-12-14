@@ -1,0 +1,139 @@
+// Taut Standard Library — Layer 1: std/collections/typed_list.taut
+// Zero-cost `@distinct`-keyed typed list `TypedList[K, V]` (D-64).
+//
+// Lets compilers, VMs, and kernels index vectors directly by nominal ID types
+// (`BlockId`, `VRegId`, `FuncIdx`) with ZERO `.raw()` noise and ZERO cross-ID
+// indexing bugs (passing a `VRegId` to a `TypedList[BlockId, Block]` is a static
+// compile-time type error `E0205`).
+
+import std.core as types
+import std.core as ops
+
+/// Nominal index key trait for `TypedList[K, V]` (D-64).
+/// Implement for any zero-cost `@distinct` integer handle/ID type (`BlockId`, `VRegId`, `FuncIdx`).
+pub trait ListKey {
+    pure fn to_index(self) Int
+        ensures result >= 0
+    pure fn from_index(idx Int) Self
+        requires idx >= 0
+}
+
+impl ListKey for Int {
+    pub pure fn to_index(self) Int
+        ensures result >= 0
+    {
+        if self < 0 { 0 } else { self }
+    }
+
+    pub pure fn from_index(idx Int) Int
+        requires idx >= 0
+    {
+        idx
+    }
+}
+
+/// Strongly typed list indexed by nominal key type `K` instead of bare `Int`.
+pub record TypedList[K ListKey, V] {
+    items List[V]
+}
+
+impl[K ListKey, V] TypedList[K, V] {
+    /// Creates an empty `TypedList[K, V]`.
+    pub pure fn new() TypedList[K, V] {
+        let empty List[V] = []
+        TypedList { items = empty }
+    }
+
+    /// Creates an empty `TypedList[K, V]` reserving logical capacity hint `cap`.
+    pub pure fn with_capacity(cap types.NonNegative) TypedList[K, V] {
+        discard cap
+        let empty List[V] = []
+        TypedList { items = empty }
+    }
+
+    /// Creates a `TypedList[K, V]` pre-filled with `n` copies of `init`.
+    pub pure fn filled(n types.NonNegative, init V) TypedList[K, V] {
+        TypedList { items = list_filled(n, init) }
+    }
+
+    @inline
+    pub pure fn len(self) types.NonNegative {
+        len(self.items)
+    }
+
+    @inline
+    pub pure fn is_empty(self) Bool {
+        len(self.items) == 0
+    }
+
+    /// Appends `val` and returns its newly assigned nominal key `K`.
+    pub fn push(inout self, val V) K {
+        let idx = len(self.items)
+        self.items.push(val)
+        K.from_index(idx)
+    }
+
+    /// Returns whether key `k` refers to a valid slot in this list.
+    @inline
+    pub pure fn contains_key(self, k K) Bool {
+        let idx = k.to_index()
+        idx >= 0 && idx < len(self.items)
+    }
+
+    /// Indexed read by nominal key `k` (bounds-checked at runtime unless statically elided).
+    @inline
+    pub pure fn get(self, k K) V {
+        self.items[k.to_index()]
+    }
+
+    /// Bounds-checked safe read by nominal key `k`.
+    pub pure fn get_opt(self, k K) Option[V] {
+        let idx = k.to_index()
+        if idx < 0 || idx >= len(self.items) {
+            return None
+        }
+        Some(self.items[idx])
+    }
+
+    /// Overwrites slot `k` in-place (bounds-checked at runtime unless statically elided).
+    pub fn set(inout self, k K, val V) {
+        self.items[k.to_index()] = val
+    }
+
+    /// Bounds-checked overwrite returning `true` when `k` is in range.
+    pub fn try_set(inout self, k K, val V) Bool {
+        let idx = k.to_index()
+        if idx < 0 || idx >= len(self.items) {
+            return false
+        }
+        self.items[idx] = val
+        true
+    }
+
+    /// Removes and returns the last element, or `None` if empty.
+    pub fn pop(inout self) Option[V] {
+        if len(self.items) == 0 {
+            return None
+        }
+        self.items.pop()
+    }
+
+    /// Removes all elements while preserving the underlying list allocation when unique.
+    pub fn clear(inout self) {
+        self.items = list_clear(self.items)
+    }
+
+    /// Returns a value-semantic view of the underlying `List[V]`.
+    pub pure fn as_list(self) List[V] {
+        self.items
+    }
+}
+
+impl[K ListKey, V] ops.Index for TypedList[K, V] {
+    type Key = K
+    type Output = V
+
+    pub pure fn index(self, key K) V {
+        self.items[key.to_index()]
+    }
+}

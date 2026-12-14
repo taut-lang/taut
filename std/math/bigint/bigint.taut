@@ -1,0 +1,569 @@
+// Taut Standard Library — Layer 1: std/math/bigint/bigint.taut
+// Arbitrary-precision signed integer (`BigInt`) in pure Taut (base 10^9 limbs).
+//
+// Design properties:
+//   - Overflow-free 64-bit limb arithmetic: `(10^9 - 1)^2 + 2*(10^9 - 1) < 10^18 < Int64::MAX`
+//   - Canonical representation: zero has `neg = false` and `len(limbs) == 0`; no trailing zero limbs
+//   - Zero external dependencies; Perceus RC leak-free (`live_objects == 0`)
+//   - Full OOP methods + operator traits (`Add`, `Sub`, `Mul`, `Div`, `Rem`, `Neg`, `Eq`, `Ord`, `Display`, `Zero`, `Default`)
+
+import std.core.{Add, Sub, Mul, Div, Rem, Neg, Eq, Ord, Display, Zero, Default}
+
+const BIGINT_BASE Int = 1000000000
+
+/// Arbitrary-precision signed integer stored in little-endian base-10^9 limbs.
+pub record BigInt {
+    neg   Bool
+    limbs List[Int]
+}
+
+pure fn bigint_norm_limbs(xs List[Int]) List[Int] {
+    var out = xs
+    while len(out) > 0 && out[len(out) - 1] == 0 {
+        discard out.pop()
+    }
+    out
+}
+
+pure fn bigint_make(neg Bool, limbs List[Int]) BigInt {
+    let norm = bigint_norm_limbs(limbs)
+    if len(norm) == 0 {
+        BigInt { neg = false, limbs = norm }
+    } else {
+        BigInt { neg, limbs = norm }
+    }
+}
+
+pure fn bigint_mag_cmp(a List[Int], b List[Int]) Int {
+    let la = len(a)
+    let lb = len(b)
+    if la < lb {
+        return -1
+    }
+    if la > lb {
+        return 1
+    }
+    var i = la - 1
+    while i >= 0 {
+        let av = a[i]
+        let bv = b[i]
+        if av < bv {
+            return -1
+        }
+        if av > bv {
+            return 1
+        }
+        i -= 1
+    }
+    0
+}
+
+pure fn bigint_mag_add(a List[Int], b List[Int]) List[Int] {
+    let la = len(a)
+    let lb = len(b)
+    let n = if la > lb { la } else { lb }
+    var out List[Int] = []
+    var carry = 0
+    var i = 0
+    while i < n {
+        let av = if i < la { a[i] } else { 0 }
+        let bv = if i < lb { b[i] } else { 0 }
+        let s = wrapping { av + bv + carry }
+        if s >= BIGINT_BASE {
+            out = push(out, wrapping { s - BIGINT_BASE })
+            carry = 1
+        } else {
+            out = push(out, s)
+            carry = 0
+        }
+        i += 1
+    }
+    if carry > 0 {
+        out = push(out, carry)
+    }
+    bigint_norm_limbs(out)
+}
+
+// Requires magnitude `a >= b`.
+pure fn bigint_mag_sub(a List[Int], b List[Int]) List[Int] {
+    let la = len(a)
+    let lb = len(b)
+    var out List[Int] = []
+    var borrow = 0
+    var i = 0
+    while i < la {
+        let av = a[i]
+        let bv = if i < lb { b[i] } else { 0 }
+        let d = wrapping { av - bv - borrow }
+        if d < 0 {
+            out = push(out, wrapping { d + BIGINT_BASE })
+            borrow = 1
+        } else {
+            out = push(out, d)
+            borrow = 0
+        }
+        i += 1
+    }
+    bigint_norm_limbs(out)
+}
+
+pure fn bigint_mag_mul_small(a List[Int], m Int) List[Int] {
+    if m <= 0 || len(a) == 0 {
+        let empty List[Int] = []
+        return empty
+    }
+    let la = len(a)
+    var out List[Int] = []
+    var carry = 0
+    var i = 0
+    while i < la {
+        let prod = wrapping { a[i] * m + carry }
+        out = push(out, prod % BIGINT_BASE)
+        carry = prod / BIGINT_BASE
+        i += 1
+    }
+    if carry > 0 {
+        out = push(out, carry)
+    }
+    bigint_norm_limbs(out)
+}
+
+pure fn bigint_mag_mul(a List[Int], b List[Int]) List[Int] {
+    let la = len(a)
+    let lb = len(b)
+    if la == 0 || lb == 0 {
+        let empty List[Int] = []
+        return empty
+    }
+    var res List[Int] = list_filled(wrapping { la + lb }, 0)
+    var i = 0
+    while i < la {
+        let ai = a[i]
+        var carry = 0
+        var j = 0
+        while j < lb {
+            let idx = wrapping { i + j }
+            let prod = wrapping { res[idx] + ai * b[j] + carry }
+            res[idx] = prod % BIGINT_BASE
+            carry = prod / BIGINT_BASE
+            j += 1
+        }
+        var k = wrapping { i + lb }
+        while carry > 0 && k < len(res) {
+            let s = wrapping { res[k] + carry }
+            res[k] = s % BIGINT_BASE
+            carry = s / BIGINT_BASE
+            k += 1
+        }
+        i += 1
+    }
+    bigint_norm_limbs(res)
+}
+
+pure fn bigint_mag_prepend_limb(xs List[Int], limb Int) List[Int] {
+    let n = len(xs)
+    if n == 0 && limb == 0 {
+        let empty List[Int] = []
+        return empty
+    }
+    var out List[Int] = [limb]
+    var i = 0
+    while i < n {
+        out = push(out, xs[i])
+        i += 1
+    }
+    bigint_norm_limbs(out)
+}
+
+// Requires `len(b) > 0`. Returns `(quotient_limbs, remainder_limbs)`.
+pure fn bigint_mag_div_rem(a List[Int], b List[Int]) (List[Int], List[Int]) {
+    let cmp0 = bigint_mag_cmp(a, b)
+    if cmp0 < 0 {
+        let empty List[Int] = []
+        return (empty, a)
+    }
+    if cmp0 == 0 {
+        let one List[Int] = [1]
+        let empty List[Int] = []
+        return (one, empty)
+    }
+    let la = len(a)
+    let lb = len(b)
+    if lb == 1 {
+        let d = b[0]
+        if d <= 0 {
+            let empty List[Int] = []
+            return (empty, empty)
+        }
+        var q List[Int] = list_filled(la, 0)
+        var rem = 0
+        var i = la - 1
+        while i >= 0 {
+            let cur = wrapping { rem * BIGINT_BASE + a[i] }
+            q[i] = cur / d
+            rem = cur % d
+            i -= 1
+        }
+        let r_limbs = if rem == 0 {
+            let empty List[Int] = []
+            empty
+        } else {
+            [rem]
+        }
+        return (bigint_norm_limbs(q), r_limbs)
+    }
+    var q List[Int] = list_filled(la, 0)
+    var rem List[Int] = []
+    var i = la - 1
+    while i >= 0 {
+        rem = bigint_mag_prepend_limb(rem, a[i])
+        if bigint_mag_cmp(rem, b) >= 0 {
+            var lo = 1
+            var hi = BIGINT_BASE - 1
+            var best = 0
+            while lo <= hi {
+                let mid = wrapping { lo + (hi - lo) / 2 }
+                let prod = bigint_mag_mul_small(b, mid)
+                let c = bigint_mag_cmp(prod, rem)
+                if c <= 0 {
+                    best = mid
+                    lo = wrapping { mid + 1 }
+                } else {
+                    hi = wrapping { mid - 1 }
+                }
+            }
+            q[i] = best
+            if best > 0 {
+                let sub_val = bigint_mag_mul_small(b, best)
+                rem = bigint_mag_sub(rem, sub_val)
+            }
+        }
+        i -= 1
+    }
+    (bigint_norm_limbs(q), bigint_norm_limbs(rem))
+}
+
+impl BigInt {
+    /// Returns exact `0`.
+    pub pure fn zero() BigInt {
+        let empty List[Int] = []
+        BigInt { neg = false, limbs = empty }
+    }
+
+    /// Returns exact `1`.
+    pub pure fn one() BigInt {
+        BigInt { neg = false, limbs = [1] }
+    }
+
+    /// Converts any signed 64-bit `Int` (including `Int64::MIN`) into an exact `BigInt`.
+    pub pure fn from(n Int) BigInt {
+        if n == 0 {
+            return BigInt.zero()
+        }
+        // Handle Int64::MIN (-9223372036854775808) without signed negation overflow.
+        if n == -9223372036854775807 - 1 {
+            return BigInt { neg = true, limbs = [854775808, 223372036, 9] }
+        }
+        let is_neg = n < 0
+        var mag = if is_neg { wrapping { 0 - n } } else { n }
+        var limbs List[Int] = []
+        while mag > 0 {
+            limbs = push(limbs, mag % BIGINT_BASE)
+            mag = mag / BIGINT_BASE
+        }
+        BigInt { neg = is_neg, limbs }
+    }
+
+    /// Parses an optional-sign decimal integer string (e.g. `"-123456789012345678901234567890"`).
+    pub pure fn parse(s Text) Result[BigInt, Text] {
+        let n = len(s)
+        var start = 0
+        while start < n && (byte_at(s, start) == b' ' || byte_at(s, start) == b'\t') {
+            start += 1
+        }
+        var end = n
+        while end > start && (byte_at(s, end - 1) == b' ' || byte_at(s, end - 1) == b'\t') {
+            end -= 1
+        }
+        if start >= end {
+            return Err("empty BigInt string")
+        }
+        var is_neg = false
+        let first = byte_at(s, start)
+        if first == b'-' {
+            is_neg = true
+            start += 1
+        } else if first == b'+' {
+            start += 1
+        }
+        if start >= end {
+            return Err("missing digits in BigInt string")
+        }
+        var idx = start
+        while idx < end {
+            let c = byte_at(s, idx)
+            if c < b'0' || c > b'9' {
+                return Err("invalid digit in BigInt string")
+            }
+            idx += 1
+        }
+        var limbs List[Int] = []
+        var chunk_end = end
+        while chunk_end > start {
+            let chunk_start = if chunk_end - start > 9 { chunk_end - 9 } else { start }
+            var val = 0
+            var k = chunk_start
+            while k < chunk_end {
+                let d = byte_at(s, k) - b'0'
+                val = wrapping { val * 10 + d }
+                k += 1
+            }
+            limbs = push(limbs, val)
+            chunk_end = chunk_start
+        }
+        Ok(bigint_make(is_neg, limbs))
+    }
+
+    pub pure fn is_zero(self) Bool {
+        len(self.limbs) == 0
+    }
+
+    pub pure fn is_negative(self) Bool {
+        self.neg && len(self.limbs) > 0
+    }
+
+    pub pure fn is_positive(self) Bool {
+        !self.neg && len(self.limbs) > 0
+    }
+
+    pub pure fn abs(self) BigInt {
+        BigInt { neg = false, limbs = self.limbs }
+    }
+
+    pub pure fn neg(self) BigInt {
+        if len(self.limbs) == 0 {
+            self
+        } else {
+            BigInt { neg = !self.neg, limbs = self.limbs }
+        }
+    }
+
+    pub pure fn cmp(self, other BigInt) Int {
+        let a_zero = len(self.limbs) == 0
+        let b_zero = len(other.limbs) == 0
+        if a_zero && b_zero {
+            return 0
+        }
+        if self.neg != other.neg {
+            return if self.neg { -1 } else { 1 }
+        }
+        let mc = bigint_mag_cmp(self.limbs, other.limbs)
+        if self.neg { wrapping { 0 - mc } } else { mc }
+    }
+
+    pub pure fn eq(self, other BigInt) Bool {
+        self.cmp(other) == 0
+    }
+
+    pub pure fn add(self, other BigInt) BigInt {
+        if self.neg == other.neg {
+            return bigint_make(self.neg, bigint_mag_add(self.limbs, other.limbs))
+        }
+        let c = bigint_mag_cmp(self.limbs, other.limbs)
+        if c == 0 {
+            return BigInt.zero()
+        }
+        if c > 0 {
+            bigint_make(self.neg, bigint_mag_sub(self.limbs, other.limbs))
+        } else {
+            bigint_make(other.neg, bigint_mag_sub(other.limbs, self.limbs))
+        }
+    }
+
+    pub pure fn sub(self, other BigInt) BigInt {
+        self.add(other.neg())
+    }
+
+    pub pure fn mul(self, other BigInt) BigInt {
+        let limbs = bigint_mag_mul(self.limbs, other.limbs)
+        bigint_make(self.neg != other.neg, limbs)
+    }
+
+    /// Checked Euclidean-truncating division returning `(quotient, remainder)` where
+    /// `q * other + r == self` and `|r| < |other|`. Returns `Err` when `other == 0`.
+    pub pure fn div_rem(self, other BigInt) Result[(BigInt, BigInt), Text] {
+        if other.is_zero() {
+            return Err("BigInt division by zero")
+        }
+        let (ql, rl) = bigint_mag_div_rem(self.limbs, other.limbs)
+        let q = bigint_make(self.neg != other.neg, ql)
+        let r = bigint_make(self.neg, rl)
+        Ok((q, r))
+    }
+
+    pub pure fn div_checked(self, other BigInt) Result[BigInt, Text] {
+        match self.div_rem(other) {
+            Ok((q, _)) => Ok(q)
+            Err(e) => Err(e)
+        }
+    }
+
+    pub pure fn rem_checked(self, other BigInt) Result[BigInt, Text] {
+        match self.div_rem(other) {
+            Ok((_, r)) => Ok(r)
+            Err(e) => Err(e)
+        }
+    }
+
+    /// Truncating division (`a / b`); panics on division by zero (use `div_rem` / `div_checked` for fallible division).
+    pub pure fn div(self, other BigInt) BigInt {
+        match self.div_rem(other) {
+            Ok((q, _)) => q
+            Err(e) => panic(e)
+        }
+    }
+
+    /// Truncating remainder (`a % b`); panics on division by zero (use `div_rem` / `rem_checked` for fallible remainder).
+    pub pure fn rem(self, other BigInt) BigInt {
+        match self.div_rem(other) {
+            Ok((_, r)) => r
+            Err(e) => panic(e)
+        }
+    }
+
+    /// Binary exponentiation (`self^exp` for non-negative `exp`).
+    pub pure fn pow(self, exp Int) BigInt
+        requires exp >= 0
+    {
+        var base = self
+        var e = exp
+        var acc = BigInt.one()
+        while e > 0 {
+            if (e & 1) != 0 {
+                acc = acc.mul(base)
+            }
+            e = e >> 1
+            if e > 0 {
+                base = base.mul(base)
+            }
+        }
+        acc
+    }
+
+    /// Converts to signed 64-bit `Int` if value fits in `[Int64::MIN, Int64::MAX]`.
+    pub pure fn to_int(self) Option[Int] {
+        if self.is_zero() {
+            return Some(0)
+        }
+        let min_bi = BigInt.from(-9223372036854775807 - 1)
+        let max_bi = BigInt.from(9223372036854775807)
+        if self.cmp(min_bi) < 0 || self.cmp(max_bi) > 0 {
+            return None
+        }
+        if self.eq(min_bi) {
+            return Some(-9223372036854775807 - 1)
+        }
+        var acc = 0
+        var i = len(self.limbs) - 1
+        while i >= 0 {
+            acc = wrapping { acc * BIGINT_BASE + self.limbs[i] }
+            i -= 1
+        }
+        if self.neg { Some(wrapping { 0 - acc }) } else { Some(acc) }
+    }
+
+    /// Formats this `BigInt` as a canonical base-10 string.
+    pub pure fn to_text(self) Text {
+        let n = len(self.limbs)
+        if n == 0 {
+            return "0"
+        }
+        let b = buf_new()
+        if self.neg {
+            buf_push_byte(b, b'-')
+        }
+        buf_push_int(b, self.limbs[n - 1])
+        var i = n - 2
+        while i >= 0 {
+            let v = self.limbs[i]
+            var div = 100000000
+            while div >= 1 {
+                let d = (v / div) % 10
+                buf_push_byte(b, wrapping { 48 + d })
+                div = div / 10
+            }
+            i -= 1
+        }
+        buf_finish(b)
+    }
+
+    pub pure fn display(self) Text {
+        self.to_text()
+    }
+}
+
+impl Add for BigInt {
+    pub pure fn add(self, other BigInt) BigInt {
+        self.add(other)
+    }
+}
+
+impl Sub for BigInt {
+    pub pure fn sub(self, other BigInt) BigInt {
+        self.sub(other)
+    }
+}
+
+impl Mul for BigInt {
+    pub pure fn mul(self, other BigInt) BigInt {
+        self.mul(other)
+    }
+}
+
+impl Div for BigInt {
+    pub pure fn div(self, other BigInt) BigInt {
+        self.div(other)
+    }
+}
+
+impl Rem for BigInt {
+    pub pure fn rem(self, other BigInt) BigInt {
+        self.rem(other)
+    }
+}
+
+impl Neg for BigInt {
+    pub pure fn neg(self) BigInt {
+        self.neg()
+    }
+}
+
+impl Eq for BigInt {
+    pub pure fn eq(self, other BigInt) Bool {
+        self.eq(other)
+    }
+}
+
+impl Ord for BigInt {
+    pub pure fn cmp(self, other BigInt) Int {
+        self.cmp(other)
+    }
+}
+
+impl Display for BigInt {
+    pub pure fn display(self) Text {
+        self.to_text()
+    }
+}
+
+impl Zero for BigInt {
+    pub pure fn zero() BigInt {
+        BigInt.zero()
+    }
+}
+
+impl Default for BigInt {
+    pub pure fn default() BigInt {
+        BigInt.zero()
+    }
+}

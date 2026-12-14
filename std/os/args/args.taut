@@ -29,6 +29,38 @@ pure fn args_wants_value(name Text, value_flags List[Text]) Bool {
     false
 }
 
+/// Returns the full host process argument vector (`argv[0..argc]`) safely with zero `unsafe` FFI (`DEF-85`).
+pub fn raw_args() List[Text] {
+    sys_args()
+}
+
+/// Alias for `raw_args()`: returns the full host process argument vector (`argv[0..argc]`).
+pub fn argv() List[Text] {
+    sys_args()
+}
+
+/// Returns command-line arguments passed after the program name (`argv[1..]`).
+pub fn program_args() List[Text] {
+    let all = sys_args()
+    let n = len(all)
+    if n <= 1 {
+        let empty List[Text] = []
+        return empty
+    }
+    var out List[Text] = []
+    var i = 1
+    while i < n {
+        out = push(out, all[i])
+        i += 1
+    }
+    out
+}
+
+/// Parses the current process's `program_args()` using `value_flags`.
+pub fn parse_current(value_flags List[Text]) CliArgs {
+    parse_args(program_args(), value_flags)
+}
+
 /// Parses `argv` (excluding program name, or pass full args with `skip_first = true`).
 /// `value_flags` lists option names (without leading `-`/`--`, e.g. `["port", "o", "config"]`)
 /// that consume the next argument when not given via `--key=val`.
@@ -56,7 +88,7 @@ pub pure fn parse_args(argv List[Text], value_flags List[Text]) CliArgs {
             match body.find("=") {
                 Some(eq) => {
                     let k = body[..eq]
-                    let v = body[eq + 1..]
+                    let v = if eq < len(body) { body[eq + 1..] } else { "" }
                     options.set(k, v)
                     flags.insert(k)
                 }
@@ -77,7 +109,7 @@ pub pure fn parse_args(argv List[Text], value_flags List[Text]) CliArgs {
             match body.find("=") {
                 Some(eq) => {
                     let k = body[..eq]
-                    let v = body[eq + 1..]
+                    let v = if eq < len(body) { body[eq + 1..] } else { "" }
                     options.set(k, v)
                     flags.insert(k)
                 }

@@ -41,7 +41,7 @@ pure fn deque_grow_push_back_buf[T](
         let old_mask = old_cap - 1
         var i = 0
         while i < count {
-            next_buf[i] = buf[(head + i) & old_mask]
+            next_buf[i] = buf[wrapping_add(head, i) & old_mask]
             i += 1
         }
         next_buf[count] = item
@@ -65,7 +65,7 @@ pure fn deque_grow_push_front_buf[T](
         let old_mask = old_cap - 1
         var i = 0
         while i < count {
-            next_buf[i] = buf[(head + i) & old_mask]
+            next_buf[i] = buf[wrapping_add(head, i) & old_mask]
             i += 1
         }
         next_buf[new_cap - 1] = item
@@ -151,7 +151,7 @@ impl[T] Deque[T] {
             }
             return
         }
-        let tail = (self.head + self.count) & (self.cap - 1)
+        let tail = wrapping_add(self.head, self.count) & (self.cap - 1)
         mutate self {
             self.buf[tail] = item
             self.count += 1
@@ -189,7 +189,7 @@ impl[T] Deque[T] {
             return None
         }
         let item = self.buf[self.head]
-        let next_head = (self.head + 1) & (self.cap - 1)
+        let next_head = wrapping_add(self.head, 1) & (self.cap - 1)
         let next_count = self.count - 1
         mutate self {
             self.head = next_head
@@ -203,7 +203,7 @@ impl[T] Deque[T] {
         if self.count == 0 {
             return None
         }
-        let back_idx = (self.head + self.count - 1) & (self.cap - 1)
+        let back_idx = wrapping_sub(wrapping_add(self.head, self.count), 1) & (self.cap - 1)
         let item = self.buf[back_idx]
         let next_count = self.count - 1
         mutate self {
@@ -218,7 +218,7 @@ impl[T] Deque[T] {
             return fallback
         }
         let item = self.buf[self.head]
-        let next_head = (self.head + 1) & (self.cap - 1)
+        let next_head = wrapping_add(self.head, 1) & (self.cap - 1)
         let next_count = self.count - 1
         mutate self {
             self.head = next_head
@@ -232,7 +232,7 @@ impl[T] Deque[T] {
         if self.count == 0 {
             return fallback
         }
-        let back_idx = (self.head + self.count - 1) & (self.cap - 1)
+        let back_idx = wrapping_sub(wrapping_add(self.head, self.count), 1) & (self.cap - 1)
         let item = self.buf[back_idx]
         let next_count = self.count - 1
         mutate self {
@@ -254,7 +254,7 @@ impl[T] Deque[T] {
         if self.count == 0 {
             return fallback
         }
-        let idx = (self.head + self.count - 1) & (self.cap - 1)
+        let idx = wrapping_sub(wrapping_add(self.head, self.count), 1) & (self.cap - 1)
         self.buf[idx]
     }
 
@@ -271,7 +271,7 @@ impl[T] Deque[T] {
         if self.count == 0 {
             return None
         }
-        let back_idx = (self.head + self.count - 1) & (self.cap - 1)
+        let back_idx = wrapping_sub(wrapping_add(self.head, self.count), 1) & (self.cap - 1)
         Some(self.buf[back_idx])
     }
 
@@ -279,7 +279,7 @@ impl[T] Deque[T] {
         if idx >= self.count {
             return None
         }
-        Some(self.buf[(self.head + idx) & (self.cap - 1)])
+        Some(self.buf[wrapping_add(self.head, idx) & (self.cap - 1)])
     }
 
     /// Direct O(1) indexed read with fallback (zero `Option` boxing).
@@ -287,14 +287,14 @@ impl[T] Deque[T] {
         if idx >= self.count {
             return fallback
         }
-        self.buf[(self.head + idx) & (self.cap - 1)]
+        self.buf[wrapping_add(self.head, idx) & (self.cap - 1)]
     }
 
     pub pure fn set(inout self, idx types.NonNegative, item T) Bool {
         if idx >= self.count {
             return false
         }
-        let pos = (self.head + idx) & (self.cap - 1)
+        let pos = wrapping_add(self.head, idx) & (self.cap - 1)
         self.buf[pos] = item
         true
     }
@@ -338,7 +338,7 @@ impl[T] Deque[T] {
         }
         var i = 0
         while i < self.count {
-            out = push(out, self.buf[(self.head + i) & (self.cap - 1)])
+            out = push(out, self.buf[wrapping_add(self.head, i) & (self.cap - 1)])
             i += 1
         }
         out
@@ -373,7 +373,11 @@ impl[T] iter.Iterator for DequeIter[T] {
         let v = self.dq.get(self.offset)
         match v {
             Some(item) => {
-                let next_off = types.clamp_non_neg(self.offset + 1)
+                let next_off = if self.offset < 9223372036854775807 {
+                    types.clamp_non_neg(self.offset + 1)
+                } else {
+                    self.offset
+                }
                 mutate self {
                     self.offset = next_off
                 }
