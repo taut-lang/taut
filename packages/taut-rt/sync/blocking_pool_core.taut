@@ -209,3 +209,43 @@ pub fn rt_blocking_spawn_closure(closure_ptr Int) Int {
     let tramp = unsafe { c_fn_ptr(rt_blocking_closure_trampoline) as Int }
     rt_sched_submit_blocking(tramp, closure_ptr)
 }
+
+@mem.no_heap
+pub fn rt_dns_async_trampoline(host_text Int) Int {
+    let list = unsafe { taut_net_dns_lookup(host_text) }
+    if list != 0 {
+        unsafe { taut_rc_mark_shared(list) }
+        let n = s_rd(list + 16)
+        var i = 0
+        while i < n {
+            let elem = s_rd(list + SYNC_OFF_FIELDS + i * 8)
+            if elem != 0 {
+                unsafe { taut_rc_mark_shared(elem) }
+            }
+            i = i + 1
+        }
+    }
+    if host_text != 0 {
+        unsafe { taut_rc_dec(host_text) }
+    }
+    list
+}
+
+@mem.no_heap
+@ffi.export("taut_net_dns_async_start")
+pub fn rt_net_dns_async_start(host_text Int) Int {
+    if host_text != 0 {
+        unsafe {
+            taut_rc_mark_shared(host_text)
+            discard taut_rc_inc(host_text)
+        }
+    }
+    let tramp = unsafe { c_fn_ptr(rt_dns_async_trampoline) as Int }
+    rt_sched_submit_blocking(tramp, host_text)
+}
+
+@mem.no_heap
+@ffi.export("taut_net_dns_async_take")
+pub fn rt_net_dns_async_take(req_ptr Int) Int {
+    rt_sched_blocking_take(req_ptr)
+}

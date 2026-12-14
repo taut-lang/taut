@@ -8,12 +8,12 @@
 #endif
 
 #if defined(TAUT_RT_PURE_TAUT_CORE) && !defined(TAUT_TARGET_FREESTANDING) && !defined(TAUT_TARGET_WASM32)
+#  ifndef TAUT_RT_PURE_TAUT_PAL
 extern int64_t taut_str_slice(int64_t s, int64_t start, int64_t end);
 extern int64_t taut_bytes_new(int64_t cap_bytes);
 extern int64_t taut_bytes_push(int64_t b, int64_t byte_val);
 extern int64_t taut_bytes_append(int64_t dst, int64_t src);
 extern int64_t taut_bytes_append_range(int64_t dst, int64_t src, int64_t start, int64_t end);
-#  ifndef TAUT_RT_PURE_TAUT_PAL
 extern int64_t taut_byte_at(int64_t s, int64_t idx);
 extern int64_t taut_byte_to_text(int64_t b);
 extern int64_t taut_str_concat(int64_t a, int64_t b);

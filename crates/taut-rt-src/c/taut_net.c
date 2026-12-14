@@ -1,8 +1,9 @@
 /* ===== Taut Unified Cross-OS Non-Blocking Sockets, Event Reactor & Clock (C11) =====
- * Hosted 64-bit AOT/Kova uses Pure-Taut `packages/taut-rt/net_pal.taut` (`TAUT_RT_PURE_TAUT_PAL`).
+ * Hosted 64-bit AOT/Kova uses Pure-Taut `packages/taut-rt/{net_pal,sync_pal,sync/blocking_pool_core}.taut`
+ * (`TAUT_RT_PURE_TAUT_PAL` + `TAUT_RT_PURE_TAUT_SYNC` -> 0 active hosted AOT C11 LOC!).
  * Cranelift JIT, 32-bit hosted AOT, `TAUT_RT_LEGACY_C_PAL=1`, and `test_rt_tsan.c` use this PAL.
  */
-#ifndef TAUT_NET_INCLUDED
+#if !defined(TAUT_NET_INCLUDED) && (!defined(TAUT_RT_PURE_TAUT_PAL) || !defined(TAUT_RT_PURE_TAUT_SYNC))
 #define TAUT_NET_INCLUDED 1
 
 #if defined(_WIN32)
@@ -573,7 +574,7 @@ int64_t taut_net_tcp_connect_timeout(const uint8_t* host_ptr, int64_t host_len, 
 extern int64_t taut_net_dns_lookup(int64_t host_text);
 #endif /* !TAUT_RT_PURE_TAUT_PAL */
 
-#if defined(TAUT_SYNC_INCLUDED) || defined(TAUT_INCLUDE_SYNC) || defined(TAUT_USE_SYNC)
+#if (defined(TAUT_SYNC_INCLUDED) || defined(TAUT_INCLUDE_SYNC) || defined(TAUT_USE_SYNC)) && !defined(TAUT_RT_PURE_TAUT_SYNC)
 static int64_t taut_dns_async_trampoline(int64_t host_text) {
     int64_t list = taut_net_dns_lookup(host_text);
     if (list != 0) {

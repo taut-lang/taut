@@ -304,10 +304,5 @@ int64_t taut_simd_u8x16_shuffle(int64_t table, int64_t indices) {
     }
     return (int64_t)(uintptr_t)out;
 }
-#else
-extern int64_t taut_f64_to_f16(int64_t bits);
-extern int64_t taut_f16_to_f64(int64_t bits);
-extern int64_t taut_f64_to_bf16(int64_t bits);
-extern int64_t taut_bf16_to_f64(int64_t bits);
 #endif /* !TAUT_RT_PURE_TAUT_CORE */
 #endif /* TAUT_SIMD_RT_INCLUDED */

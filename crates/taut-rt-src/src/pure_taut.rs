@@ -63,6 +63,10 @@ pub const RT_PAL_TAUT_SRCS: &[(&str, &str)] = &[
         include_str!("../../../packages/taut-rt/pal_windows.taut"),
     ),
     (
+        "packages/taut-rt/sync_pal.taut",
+        include_str!("../../../packages/taut-rt/sync_pal.taut"),
+    ),
+    (
         "packages/taut-rt/systems.taut",
         include_str!("../../../packages/taut-rt/systems.taut"),
     ),
@@ -159,6 +163,14 @@ pub const RT_SYNC_ABI_TAUT_SRCS: &[(&str, &str)] = &[
         include_str!("../../../packages/taut-rt/sync/mn_sched_core.taut"),
     ),
     (
+        "packages/taut-rt/sync/mn_worker_core.taut",
+        include_str!("../../../packages/taut-rt/sync/mn_worker_core.taut"),
+    ),
+    (
+        "packages/taut-rt/sync/poller_core.taut",
+        include_str!("../../../packages/taut-rt/sync/poller_core.taut"),
+    ),
+    (
         "packages/taut-rt/sync/sched_helpers_core.taut",
         include_str!("../../../packages/taut-rt/sync/sched_helpers_core.taut"),
     ),
@@ -243,7 +255,7 @@ pub const FORBIDDEN_RT_CORE_IR_CALLS: &[&str] = &[
     "free",
 ];
 
-/// 256 exported Pure-Taut Core ABI C-ABI symbols from `packages/taut-rt/core/`.
+/// 260 exported Pure-Taut Core ABI C-ABI symbols from `packages/taut-rt/core/`.
 pub const RT_CORE_ABI_EXPORTS: &[&str] = &[
     "taut_atomic_new",
     "taut_atomic_load",
@@ -501,6 +513,10 @@ pub const RT_CORE_ABI_EXPORTS: &[&str] = &[
     "taut_rc_inc_n_abi",
     "taut_async_on_suspend_abi",
     "taut_async_suspends_count",
+    "taut_arena_alloc_obj_abi",
+    "taut_rt_set_args",
+    "taut_rt_saved_argc_abi",
+    "taut_rt_saved_argv_abi",
 ];
 
 pub const RT_CORE_ABI_RENAME_EXPORTS: &[(&str, &str)] = &[
@@ -509,7 +525,7 @@ pub const RT_CORE_ABI_RENAME_EXPORTS: &[(&str, &str)] = &[
     ("__pure_taut_rt_overflow_trap", "taut_rt_overflow_trap"),
 ];
 
-/// 68 exported Pure-Taut Sync ABI C-ABI symbols from `packages/taut-rt/sync/`.
+/// 70 exported Pure-Taut Sync ABI C-ABI symbols from `packages/taut-rt/sync/`.
 pub const RT_SYNC_ABI_EXPORTS: &[&str] = &[
     "taut_drop_mutex_handle",
     "taut_mutex_new",
@@ -579,6 +595,8 @@ pub const RT_SYNC_ABI_EXPORTS: &[&str] = &[
     "taut_thread_spawn",
     "taut_thread_join",
     "taut_thread_sleep_ms",
+    "taut_net_dns_async_start",
+    "taut_net_dns_async_take",
 ];
 
 pub const RT_SYNC_ABI_RENAME_EXPORTS: &[(&str, &str)] = &[
@@ -588,7 +606,7 @@ pub const RT_SYNC_ABI_RENAME_EXPORTS: &[(&str, &str)] = &[
     ("__pure_taut_async_block_on", "taut_async_block_on"),
 ];
 
-/// 132 exported Pure-Taut cross-OS PAL C-ABI symbols from `packages/taut-rt/`.
+/// 153 exported Pure-Taut cross-OS PAL C-ABI symbols from `packages/taut-rt/`.
 pub const RT_PAL_EXPORTS: &[&str] = &[
     "taut_raw_alloc",
     "taut_raw_free",
@@ -722,6 +740,27 @@ pub const RT_PAL_EXPORTS: &[&str] = &[
     "taut_sys_http_sse_close",
     "taut_sys_random_bytes",
     "taut_sys_args",
+    "taut_os_mu_alloc",
+    "taut_os_mu_free",
+    "taut_os_mu_lock",
+    "taut_os_mu_trylock",
+    "taut_os_mu_unlock",
+    "taut_os_cv_alloc",
+    "taut_os_cv_free",
+    "taut_os_cv_signal",
+    "taut_os_cv_broadcast",
+    "taut_os_cv_wait",
+    "taut_os_cv_timedwait_ns",
+    "taut_os_deadline_now_plus_ms",
+    "taut_os_cv_timedwait_dl_ms",
+    "taut_os_spawn_detached_abi",
+    "taut_os_thread_spawn_joinable_abi",
+    "taut_os_thread_join_abi",
+    "taut_os_yield_abi",
+    "taut_os_sleep_ms_abi",
+    "taut_thread_hw_concurrency",
+    "taut_reactor_wait_raw_abi",
+    "taut_sys_exec_args",
 ];
 
 pub const ZERO_COPY_NO_MALLOC_PAL_EXPORTS: &[&str] = &[
@@ -780,9 +819,9 @@ mod tests {
     #[test]
     fn embedded_pure_taut_rt_tables_have_expected_export_counts() {
         assert_eq!(RT_CORE_EXPORTS.len(), 36);
-        assert_eq!(RT_CORE_ABI_EXPORTS.len(), 256);
-        assert_eq!(RT_SYNC_ABI_EXPORTS.len(), 68);
-        assert_eq!(RT_PAL_EXPORTS.len(), 132);
+        assert_eq!(RT_CORE_ABI_EXPORTS.len(), 260);
+        assert_eq!(RT_SYNC_ABI_EXPORTS.len(), 70);
+        assert_eq!(RT_PAL_EXPORTS.len(), 153);
         for (label, list) in [
             ("rt_core", RT_CORE_EXPORTS),
             ("core_abi", RT_CORE_ABI_EXPORTS),

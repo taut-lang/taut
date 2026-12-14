@@ -20,8 +20,11 @@ extern "C" fn taut_drops_lock_abi()
 extern "C" fn taut_drops_unlock_abi()
 extern "C" fn taut_rt_live_sub_abi(delta Int)
 extern "C" fn taut_arena_state_ptr_abi() Int
+extern "C" fn taut_alloc_aligned64_abi(n Int) Int
 
 @static_global var g_rt_empty_cstr UInt8 = 0u8
+@static_global var g_rt_saved_argc Int = 0
+@static_global var g_rt_saved_argv Int = 0
 @static_global var g_drops_ptr Int = 0
 @static_global var g_drops_len Int = 0
 @static_global var g_drops_cap Int = 0
@@ -1258,4 +1261,68 @@ pub fn rt_rc_inc_n_abi(ptr Int, n Int) {
     if r.is_positive_live() {
         unsafe { discard atomic_fetch_add_raw(rc_ptr, n, 0) }
     }
+}
+
+@mem.no_heap
+@ffi.export("taut_arena_alloc_obj_abi")
+pub fn rt_arena_alloc_obj_abi(arena_ptr Int, tag Int, lu Int, cap Int) Int {
+    let st = ArenaStatePtr.from(arena_ptr)
+    let pad = if tag == 17 || tag == 18 || tag == 21 { 3 } else { 0 }
+    let align_mask = if pad > 0 { 63 } else { 7 }
+    let raw_bytes = 40 + (cap + pad) * 8
+    let bytes = if raw_bytes < 40 { 40 } else { (raw_bytes + 7) & (-8) }
+    var slab = st.read_slab()
+    var start = if !slab.is_null() {
+        let u = slab.used()
+        (u + align_mask) & (0 - align_mask - 1)
+    } else {
+        0
+    }
+    if slab.is_null() || start + bytes > slab.cap() {
+        let scap = if bytes > 65536 { bytes } else { 65536 }
+        let ns = SlabPtr.from(unsafe { taut_alloc_aligned64_abi(64 + scap) })
+        ns.set_prev(slab)
+        ns.set_used(0)
+        ns.set_cap(scap)
+        st.write_slab(ns)
+        slab = ns
+        start = 0
+    }
+    let obj = ObjPtr.from(slab.raw() + 64 + start)
+    slab.set_used(start + bytes)
+    obj.addr().wr_i64(-2)
+    obj.write_tag(tag)
+    obj.write_len(lu)
+    obj.write_cap(cap)
+    obj.write_mask(0)
+    obj.raw()
+}
+
+@mem.no_heap
+@ffi.export("taut_rt_set_args")
+pub fn rt_set_args(argc Int32, argv Int) {
+    let ac = argc as Int
+    if ac > 0 && argv != 0 {
+        unsafe {
+            g_rt_saved_argc = ac
+            g_rt_saved_argv = argv
+        }
+    } else {
+        unsafe {
+            g_rt_saved_argc = 0
+            g_rt_saved_argv = 0
+        }
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_rt_saved_argc_abi")
+pub fn rt_saved_argc_abi() Int {
+    unsafe { g_rt_saved_argc }
+}
+
+@mem.no_heap
+@ffi.export("taut_rt_saved_argv_abi")
+pub fn rt_saved_argv_abi() Int {
+    unsafe { g_rt_saved_argv }
 }

@@ -570,10 +570,13 @@ def check_no_checked_in_generated_ll(errors: list[str]) -> None:
 
 
 def check_c11_rt_ceiling(errors: list[str]) -> None:
-    """Enforce zero `.c` files under `std/` and lock `crates/taut-rt-src/c/` LOC ceiling (`H18`, D-74 Wave 3).
+    """Enforce zero `.c` files under `std/` and lock `crates/taut-rt-src/c/` raw + active LOC ceilings (`H18`, D-74 Wave 4B).
 
     D-74 Wave 3 deleted `std/os/term_shim.c` (102 -> 0 LOC) and reduced `crates/taut-rt-src/c/`
-    from 13,398 LOC (13,042 .c + 356 .h) down to 7,950 LOC (1,130 active Hosted Pure-Taut AOT .c LOC).
+    from 13,398 LOC down to 7,955 raw / 1,109 active Hosted Pure-Taut AOT .c LOC.
+    D-74 Wave 4B migrated the M:N scheduler loop, sysmon, poller, OS sync/thread PAL, process exec,
+    async DNS, bump-arena slab allocation, and CLI argv capture into Pure Taut, ratcheting
+    raw C11 to <= 7,850 LOC and active Hosted Pure-Taut AOT C11 down to 395 LOC (ceiling 420).
     """
     std_dir = ROOT / "std"
     if std_dir.is_dir():
@@ -588,12 +591,47 @@ def check_c11_rt_ceiling(errors: list[str]) -> None:
         for p in sorted(c_dir.iterdir()):
             if p.is_file() and p.suffix in {".c", ".h"}:
                 total_loc += len(p.read_text(encoding="utf-8").splitlines())
-        max_c11_loc = 8100  # Baseline before D-74 Wave 3: 13,398 LOC -> 7,950 LOC (-40.7%)
+        max_c11_loc = 7850  # Baseline: 13,398 -> 7,955 (Wave 3) -> 7,811 (Wave 4B)
         if total_loc > max_c11_loc:
             errors.append(
                 f"[H18:c11-rt-ceiling] crates/taut-rt-src/c/ total LOC is {total_loc} (ceiling {max_c11_loc}); "
                 f"migrate new runtime logic to Pure-Taut packages/taut-rt/ instead of growing C11"
             )
+        if sys.platform != "win32":
+            import shutil
+            import subprocess
+            clang_bin = shutil.which("clang")
+            if clang_bin:
+                active_loc = 0
+                for p in sorted(c_dir.glob("*.c")):
+                    if p.name == "taut_cov.c":
+                        continue
+                    src = (
+                        "#define TAUT_RT_PURE_TAUT_PAL 1\n"
+                        "#define TAUT_RT_PURE_TAUT_CORE 1\n"
+                        "#define TAUT_RT_PURE_TAUT_SYNC 1\n"
+                        "#define TAUT_THREAD_SAFE 1\n"
+                        "#define TAUT_USE_SYNC 1\n"
+                        f'#include "{p}"\n'
+                    )
+                    pp = subprocess.run([clang_bin, "-E", "-x", "c", "-"], input=src, text=True, capture_output=True)
+                    if pp.returncode == 0:
+                        in_file = False
+                        target_str = str(p)
+                        for raw in pp.stdout.splitlines():
+                            if raw.startswith("# "):
+                                m = re.match(r'# \d+ "([^"]+)"', raw)
+                                if m:
+                                    in_file = m.group(1) == target_str
+                                continue
+                            if in_file and raw.strip():
+                                active_loc += 1
+                max_active_loc = 420  # Baseline: 2,916 (Wave 6B) -> 1,109 (Wave 3) -> 395 (Wave 4B)
+                if active_loc > max_active_loc:
+                    errors.append(
+                        f"[H18:c11-rt-ceiling] active Hosted Pure-Taut AOT C11 LOC is {active_loc} (ceiling {max_active_loc}); "
+                        f"keep superseded C11 paths guarded under #ifndef TAUT_RT_PURE_TAUT_*"
+                    )
 
 
 def main() -> int:
@@ -629,7 +667,7 @@ def main() -> int:
         "single-source C11 runtime + zero duplicate FNV-1a/GPT-2 BPE tables outside std/, "
         "0 tracked .wasm binaries, canonical stdlib OOP APIs, authoritative docs/DECISIONS.md governance, "
         "H15 modularity & AST-sprawl ratchets, H16 TCB boundary & zero-escape kernel enforcement, "
-        "H17 0 checked-in generated .ll blobs, H18 0 std/*.c & C11 rt <= 8100 LOC)"
+        "H17 0 checked-in generated .ll blobs, H18 0 std/*.c & C11 rt <= 7850 raw / <= 420 active LOC)"
     )
     return 0
 
