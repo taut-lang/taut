@@ -25,11 +25,22 @@ impl CommandOutput {
     }
 }
 
+/// Positive OS process identifier (`> 0`), nominally distinct from bare `Int`.
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type ProcessId = Int where self > 0
+
 pub record Process {
-    pid Int
+    pid ProcessId
 }
 
 impl Process {
+    pub pure fn from_pid(pid ProcessId) Process {
+        Process { pid = pid }
+    }
+
+    pub pure fn id(self) ProcessId {
+        self.pid
+    }
     pub fn exec(cmd Text) ExecOutput {
         let out = sys_exec(cmd)
         let code = sys_exec_exit_code()

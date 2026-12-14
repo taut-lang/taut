@@ -5,31 +5,43 @@
 import std.core as types
 import std.text
 
+/// Opaque host HTTP stream handle, nominally distinct from bare `Int` and file descriptors.
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type HttpHandle = Int
+
 pub record HttpStream {
-    handle Int
+    handle HttpHandle
 }
 
 impl HttpStream {
     pub fn open(method Text, url Text, headers Text, body Text) HttpStream {
         HttpStream {
-            handle = sys_http_open(method, url, headers, body)
+            handle = HttpHandle.from(sys_http_open(method, url, headers, body))
         }
     }
 
+    pub pure fn raw_handle(self) HttpHandle {
+        self.handle
+    }
+
+    pub pure fn is_valid(self) Bool {
+        self.handle.raw() != 0
+    }
+
     pub fn next_line(self) Option[Text] {
-        if sys_http_sse_eof(self.handle) {
+        if sys_http_sse_eof(self.handle.raw()) {
             return None
         }
-        let line = sys_http_sse_next_line(self.handle)
-        if sys_http_sse_eof(self.handle) {
+        let line = sys_http_sse_next_line(self.handle.raw())
+        if sys_http_sse_eof(self.handle.raw()) {
             return None
         }
         Some(line)
     }
 
     pub fn close(self) Result[Int, Text] {
-        let err = sys_http_sse_error(self.handle)
-        sys_http_sse_close(self.handle)
+        let err = sys_http_sse_error(self.handle.raw())
+        sys_http_sse_close(self.handle.raw())
         if !err.is_empty() {
             return Err(err)
         }

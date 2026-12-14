@@ -14,69 +14,66 @@ import std.mem
 @mem.no_heap
 @ffi.export("taut_byte_at")
 pub fn rt_byte_at(s Int, idx Int) Int {
-    if s == 0 || idx < 0 { return -1 }
-    unsafe {
-        let slen = ptr_read((s + OFF_LEN) as Ptr[Int])
-        if idx >= slen { return -1 }
-        ptr_read(ptr_add((s + OFF_FIELDS) as Ptr[UInt8], idx)) as Int
-    }
+    let obj = ObjPtr.from(s)
+    if obj.is_null() || idx < 0 { return -1 }
+    let slen = obj.read_len()
+    if idx >= slen { return -1 }
+    obj.payload().byte_addr(idx).rd_u8() as Int
 }
 
 @mem.no_heap
 @ffi.export("taut_str_slice")
 pub fn rt_str_slice(s Int, start Int, end Int) Int {
-    if s == 0 { return rt_text_new(0, 0) }
-    unsafe {
-        let slen = ptr_read((s + OFF_LEN) as Ptr[Int])
-        let st = rt_clamp_start(slen, start)
-        let en = rt_clamp_end(slen, st, end)
-        if st >= en { return rt_text_new(0, 0) }
-        rt_text_new(s + OFF_FIELDS + st, en - st)
-    }
+    let obj = ObjPtr.from(s)
+    if obj.is_null() { return rt_text_new(0, 0) }
+    let slen = obj.read_len()
+    let st = rt_clamp_start(slen, start)
+    let en = rt_clamp_end(slen, st, end)
+    if st >= en { return rt_text_new(0, 0) }
+    rt_text_new(obj.payload().byte_addr(st).raw(), en - st)
 }
 
 @mem.no_heap
 @ffi.export("taut_byte_to_text")
 pub fn rt_byte_to_text(b Int) Int {
-    unsafe {
-        let obj = taut_rc_alloc_raw_abi(TAG_TEXT, 1, 1)
-        if obj == 0 { return 0 }
-        let dst = (obj + OFF_FIELDS) as MutPtr[UInt8]
-        ptr_write(dst, (b & 255) as UInt8)
-        ptr_write(ptr_add(dst, 1), 0u8)
-        obj
-    }
+    let obj = ObjPtr.from(unsafe { taut_rc_alloc_raw_abi(TAG_TEXT, 1, 1) })
+    if obj.is_null() { return 0 }
+    let dst = obj.payload()
+    dst.byte_addr(0).wr_u8((b & 255) as UInt8)
+    dst.byte_addr(1).wr_u8(0u8)
+    obj.raw()
 }
 
 @mem.no_heap
 @ffi.export("taut_str_concat")
 pub fn rt_str_concat(a Int, b Int) Int {
-    unsafe {
-        let la = if a != 0 { ptr_read((a + OFF_LEN) as Ptr[Int]) } else { 0 }
-        let lb = if b != 0 { ptr_read((b + OFF_LEN) as Ptr[Int]) } else { 0 }
-        let total = la + lb
-        let words = rt_bytes_words(total, 1)
-        let obj = taut_rc_alloc_raw_abi(TAG_TEXT, total, words)
-        if obj == 0 { return 0 }
-        let dst = (obj + OFF_FIELDS) as MutPtr[UInt8]
-        if la > 0 {
-            discard memcpy(dst, (a + OFF_FIELDS) as Ptr[UInt8], la as USize)
-        }
-        if lb > 0 {
-            discard memcpy(ptr_add(dst, la), (b + OFF_FIELDS) as Ptr[UInt8], lb as USize)
-        }
-        ptr_write(ptr_add(dst, total), 0u8)
-        obj
+    let oa = ObjPtr.from(a)
+    let ob = ObjPtr.from(b)
+    let la = if !oa.is_null() { oa.read_len() } else { 0 }
+    let lb = if !ob.is_null() { ob.read_len() } else { 0 }
+    let total = la + lb
+    let words = rt_bytes_word_count(total, 1)
+    let obj = ObjPtr.from(unsafe { taut_rc_alloc_raw_abi(TAG_TEXT, total, words.raw()) })
+    if obj.is_null() { return 0 }
+    let dst = obj.payload()
+    if la > 0 {
+        unsafe { discard memcpy(dst.as_mut_ptr(), oa.payload().as_ptr(), la as USize) }
     }
+    if lb > 0 {
+        unsafe { discard memcpy(dst.byte_addr(la).as_mut_u8(), ob.payload().as_ptr(), lb as USize) }
+    }
+    dst.byte_addr(total).wr_u8(0u8)
+    obj.raw()
 }
 
 @mem.no_heap
 @ffi.export("taut_text_cstr_ptr")
 pub fn rt_text_cstr_ptr(s Int) Int {
-    if s == 0 {
+    let obj = ObjPtr.from(s)
+    if obj.is_null() {
         return unsafe { static_addr(g_empty_cstr_nul) as Int }
     }
-    s + OFF_FIELDS
+    obj.payload().raw()
 }
 
 // --- Bytes Core Operations (35 exports) ---
@@ -85,88 +82,84 @@ pub fn rt_text_cstr_ptr(s Int) Int {
 @ffi.export("taut_bytes_new")
 pub fn rt_bytes_new(cap_bytes Int) Int {
     let cb = if cap_bytes < 0 { 0 } else { cap_bytes }
-    let words = rt_bytes_words(cb, 0)
-    unsafe { taut_rc_alloc_raw_abi(TAG_BYTES, 0, words) }
+    let words = rt_bytes_word_count(cb, 0)
+    unsafe { taut_rc_alloc_raw_abi(TAG_BYTES, 0, words.raw()) }
 }
 
 @mem.no_heap
 @ffi.export("taut_bytes_filled")
 pub fn rt_bytes_filled(len_bytes Int, fill_byte Int) Int {
     let lb = if len_bytes < 0 { 0 } else { len_bytes }
-    let words = rt_bytes_words(lb, 0)
-    unsafe {
-        let obj = taut_rc_alloc_raw_abi(TAG_BYTES, lb, words)
-        if obj != 0 && lb > 0 {
-            discard memset((obj + OFF_FIELDS) as MutPtr[UInt8], (fill_byte & 255) as Int32, lb as USize)
-        }
-        obj
+    let words = rt_bytes_word_count(lb, 0)
+    let obj = ObjPtr.from(unsafe { taut_rc_alloc_raw_abi(TAG_BYTES, lb, words.raw()) })
+    if !obj.is_null() && lb > 0 {
+        unsafe { discard memset(obj.payload().as_mut_ptr(), (fill_byte & 255) as Int32, lb as USize) }
     }
+    obj.raw()
 }
 
 @mem.no_heap
 @ffi.export("taut_bytes_len")
 pub fn rt_bytes_len(b Int) Int {
-    if b == 0 { return 0 }
-    unsafe { ptr_read((b + OFF_LEN) as Ptr[Int]) }
+    let obj = ObjPtr.from(b)
+    if obj.is_null() { return 0 }
+    obj.read_len()
 }
 
 @mem.no_heap
 @ffi.export("taut_bytes_get")
 pub fn rt_bytes_get(b Int, idx Int) Int {
-    if b == 0 || idx < 0 { return 0 }
-    unsafe {
-        let blen = ptr_read((b + OFF_LEN) as Ptr[Int])
-        if idx >= blen { return 0 }
-        ptr_read(ptr_add((b + OFF_FIELDS) as Ptr[UInt8], idx)) as Int
-    }
+    let obj = ObjPtr.from(b)
+    if obj.is_null() || idx < 0 { return 0 }
+    let blen = obj.read_len()
+    if idx >= blen { return 0 }
+    obj.payload().byte_addr(idx).rd_u8() as Int
 }
 
 @mem.no_heap
 @ffi.export("taut_bytes_set")
 pub fn rt_bytes_set(b Int, idx Int, byte_val Int) Int {
-    if b == 0 || idx < 0 { return b }
-    unsafe {
-        let uniq = rt_rc_ensure_unique(b)
-        let blen = ptr_read((uniq + OFF_LEN) as Ptr[Int])
-        if idx < blen {
-            ptr_write(ptr_add((uniq + OFF_FIELDS) as MutPtr[UInt8], idx), (byte_val & 255) as UInt8)
-        }
-        uniq
+    let obj = ObjPtr.from(b)
+    if obj.is_null() || idx < 0 { return b }
+    let uniq = ObjPtr.from(rt_rc_ensure_unique(obj.raw()))
+    let blen = uniq.read_len()
+    if idx < blen {
+        uniq.payload().byte_addr(idx).wr_u8((byte_val & 255) as UInt8)
     }
+    uniq.raw()
 }
 
 @mem.no_heap
 @ffi.export("taut_bytes_push")
 pub fn rt_bytes_push(b Int, byte_val Int) Int {
     let bv = (byte_val & 255) as UInt8
-    if b == 0 { return rt_bytes_filled(1, byte_val & 255) }
-    unsafe {
-        let old_len = ptr_read((b + OFF_LEN) as Ptr[Int])
-        let cap_bytes = ptr_read((b + OFF_CAP) as Ptr[Int]) * 8
-        let is_uniq = taut_rc_is_unique_abi(b) != 0
-        if is_uniq && old_len < cap_bytes {
-            ptr_write(ptr_add((b + OFF_FIELDS) as MutPtr[UInt8], old_len), bv)
-            ptr_write((b + OFF_LEN) as MutPtr[Int], old_len + 1)
-            return b
-        }
-        if !is_uniq {
-            rt_cow_record_abi(TAG_BYTES, old_len, old_len)
-        }
-        let new_cap = if old_len >= cap_bytes {
-            rt_next_bytes_cap(cap_bytes, old_len + 1)
-        } else {
-            rt_next_bytes_cap(0, old_len + 16)
-        }
-        let new_words = rt_bytes_words(new_cap, 0)
-        let fresh = taut_rc_alloc_raw_abi(TAG_BYTES, old_len + 1, new_words)
-        let dst = (fresh + OFF_FIELDS) as MutPtr[UInt8]
-        if old_len > 0 {
-            discard memcpy(dst, (b + OFF_FIELDS) as Ptr[UInt8], old_len as USize)
-        }
-        ptr_write(ptr_add(dst, old_len), bv)
-        taut_rc_dec(b)
-        fresh
+    let obj = ObjPtr.from(b)
+    if obj.is_null() { return rt_bytes_filled(1, byte_val & 255) }
+    let old_len = obj.read_len()
+    let cap_bytes = obj.read_cap() * 8
+    let is_uniq = unsafe { taut_rc_is_unique_abi(obj.raw()) } != 0
+    if is_uniq && old_len < cap_bytes {
+        obj.payload().byte_addr(old_len).wr_u8(bv)
+        obj.write_len(old_len + 1)
+        return obj.raw()
     }
+    if !is_uniq {
+        rt_cow_record_abi(TAG_BYTES, old_len, old_len)
+    }
+    let new_cap = if old_len >= cap_bytes {
+        rt_next_bytes_cap(cap_bytes, old_len + 1)
+    } else {
+        rt_next_bytes_cap(0, old_len + 16)
+    }
+    let new_words = rt_bytes_word_count(new_cap, 0)
+    let fresh = ObjPtr.from(unsafe { taut_rc_alloc_raw_abi(TAG_BYTES, old_len + 1, new_words.raw()) })
+    let dst = fresh.payload()
+    if old_len > 0 {
+        unsafe { discard memcpy(dst.as_mut_ptr(), obj.payload().as_ptr(), old_len as USize) }
+    }
+    dst.byte_addr(old_len).wr_u8(bv)
+    unsafe { taut_rc_dec(obj.raw()) }
+    fresh.raw()
 }
 
 @mem.no_heap

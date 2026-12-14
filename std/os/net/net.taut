@@ -12,6 +12,30 @@ extern "C" fn taut_net_set_reuseport(fd Int, on Int) Int
 extern "C" fn taut_net_read_ptr(fd Int, dst MutPtr[UInt8], max_bytes Int) Int
 extern "C" fn taut_net_write_ptr(fd Int, src Ptr[UInt8], count Int) Int
 
+/// Valid non-negative OS socket descriptor (`>= 0`), nominally distinct from file descriptors and bare `Int`.
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type SocketFd = Int where self >= 0
+
+/// Valid TCP/UDP network port (`0..=65535`), nominally distinct from bare `Int`.
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type Port = Int where self >= 0 && self <= 65535
+
+impl SocketFd {
+    pub pure fn is_valid(self) Bool {
+        self.raw() >= 0
+    }
+}
+
+impl Port {
+    pub pure fn is_ephemeral(self) Bool {
+        self.raw() == 0
+    }
+
+    pub pure fn is_privileged(self) Bool {
+        self.raw() > 0 && self.raw() < 1024
+    }
+}
+
 /// Structured socket I/O error for zero-allocation `Span[UInt8]` / `MutSpan[UInt8]` operations.
 pub enum NetError {
     Closed
@@ -57,6 +81,11 @@ pub fn poll_readable(fd Int, timeout_ms Int) Int {
     unsafe { taut_net_poll_readable(fd, timeout_ms) }
 }
 
+/// Polls a typed `SocketFd` for readability up to `timeout_ms` milliseconds.
+pub fn poll_socket_readable(fd SocketFd, timeout_ms Int) Int {
+    unsafe { taut_net_poll_readable(fd.raw(), timeout_ms) }
+}
+
 /// Ignores process-wide `SIGPIPE` on POSIX platforms (no-op returning `true` on Windows).
 pub fn ignore_sigpipe() Bool {
     unsafe { taut_net_ignore_sigpipe() == 0 }
@@ -73,6 +102,23 @@ impl TcpListener {
 
     pub fn local_port(self) Int {
         net_tcp_local_port(self.fd)
+    }
+
+    pub fn socket_fd(self) Option[SocketFd] {
+        if self.fd >= 0 {
+            Some(SocketFd.from(self.fd))
+        } else {
+            None
+        }
+    }
+
+    pub fn port(self) Option[Port] {
+        let p = net_tcp_local_port(self.fd)
+        if p >= 0 && p <= 65535 {
+            Some(Port.from(p))
+        } else {
+            None
+        }
     }
 
     pub fn accept(self) Result[TcpStream, Int] {
@@ -126,8 +172,21 @@ impl TcpStream {
         Ok(TcpStream { fd, open_state = atomic_new(1) })
     }
 
+    /// Connects to `host:port` using a validated `Port` (`0..=65535`).
+    pub fn connect_port(host Text, port Port, timeout_ms Int) Result[TcpStream, Int] {
+        TcpStream.connect_timeout(host, port.raw(), timeout_ms)
+    }
+
     pub fn is_open(self) Bool {
         self.fd >= 0 && atomic_load(self.open_state, 2) != 0
+    }
+
+    pub fn socket_fd(self) Option[SocketFd] {
+        if self.fd >= 0 {
+            Some(SocketFd.from(self.fd))
+        } else {
+            None
+        }
     }
 
     pub fn read(self, max_bytes Int) Bytes {
@@ -257,6 +316,23 @@ impl UdpSocket {
         net_udp_local_port(self.fd)
     }
 
+    pub fn socket_fd(self) Option[SocketFd] {
+        if self.fd >= 0 {
+            Some(SocketFd.from(self.fd))
+        } else {
+            None
+        }
+    }
+
+    pub fn port(self) Option[Port] {
+        let p = net_udp_local_port(self.fd)
+        if p >= 0 && p <= 65535 {
+            Some(Port.from(p))
+        } else {
+            None
+        }
+    }
+
     pub fn send_to(self, data Bytes, addr Text) Int {
         net_udp_send_to(self.fd, data, addr)
     }
@@ -338,6 +414,14 @@ impl UnixListener {
         self.fd >= 0 && atomic_load(self.open_state, 2) != 0
     }
 
+    pub fn socket_fd(self) Option[SocketFd] {
+        if self.fd >= 0 {
+            Some(SocketFd.from(self.fd))
+        } else {
+            None
+        }
+    }
+
     pub fn accept(self) Result[UnixStream, Int] {
         let cfd = net_unix_accept(self.fd)
         if cfd < 0 {
@@ -369,6 +453,14 @@ impl ops.Drop for UnixListener {
 impl UnixStream {
     pub fn is_open(self) Bool {
         self.fd >= 0 && atomic_load(self.open_state, 2) != 0
+    }
+
+    pub fn socket_fd(self) Option[SocketFd] {
+        if self.fd >= 0 {
+            Some(SocketFd.from(self.fd))
+        } else {
+            None
+        }
     }
 
     pub fn read(self, max_bytes Int) Bytes {

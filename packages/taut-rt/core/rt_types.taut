@@ -1,0 +1,501 @@
+// Pure-Taut Runtime Core Zero-Cost Nominal Types (`@distinct`, D-54).
+//
+// Prevents cross-domain confusion across object header pointers (`ObjPtr`), inline payload
+// pointers (`PayloadPtr`), arbitrary raw memory addresses (`RawAddr`), byte/arena offsets
+// (`ArenaOff`), 8-byte word counts (`WordCount`), Perceus type tags (`ObjTag`), reference
+// counts (`RefCount`), and dedicated runtime control-block pointers (`BufHandle`, `WeakCbPtr`,
+// `AsyncFramePtr`, `ArenaStatePtr`, `SlabPtr`, `WorklistPtr`).
+//
+// Pass 4.4 (`erase_distinct_type_aliases`) erases every `@distinct` type to bare `Int` (`i64`)
+// with zero runtime boxing, preserving 100% C-ABI compatibility across all 256 exports.
+
+import std.ffi
+import std.mem
+
+/// Arbitrary 64-bit byte address inside runtime-managed memory (never a word count or tag).
+@distinct @derive(Eq, Ord, Hash)
+pub type RawAddr = Int
+
+/// Pointer to a 40-byte Perceus `TautObj` header (`+0 rc, +8 tag, +16 len, +24 cap, +32 mask, +40 fields`).
+@distinct @derive(Eq, Ord, Hash)
+pub type ObjPtr = Int
+
+/// Pointer to the inline payload area (`obj + 40`) of a `TautObj` (never passed to `taut_rc_dec`).
+@distinct @derive(Eq, Ord, Hash)
+pub type PayloadPtr = Int
+
+/// Perceus reference count word (positive live counts or negative immortal/stack/arena sentinels).
+@distinct @derive(Eq, Ord, Hash)
+pub type RefCount = Int
+
+/// Pointer to a `TautBuf` growable byte buffer struct (`buf_core.taut`).
+@distinct @derive(Eq, Ord, Hash)
+pub type BufHandle = Int
+
+/// Pointer to a `TautWeakCB` weak-reference control block (`weak_core.taut`).
+@distinct @derive(Eq, Ord, Hash)
+pub type WeakCbPtr = Int
+
+/// Pointer to a stackless `AsyncFrame` Perceus object (`async_core.taut`).
+@distinct @derive(Eq, Ord, Hash)
+pub type AsyncFramePtr = Int
+
+/// Pointer to the thread-local `TautArenaState` control struct (`perceus_core.taut`).
+@distinct @derive(Eq, Ord, Hash)
+pub type ArenaStatePtr = Int
+
+/// Pointer to a chunked bump-arena `TautSlab` header (`perceus_core.taut`).
+@distinct @derive(Eq, Ord, Hash)
+pub type SlabPtr = Int
+
+/// Pointer to a `TautDropWorklist` iterative drop stack (`perceus_core.taut`).
+@distinct @derive(Eq, Ord, Hash)
+pub type WorklistPtr = Int
+
+pub const NULL_ADDR      RawAddr       = RawAddr.from(0)
+pub const NULL_OBJ       ObjPtr        = ObjPtr.from(0)
+pub const NULL_PAYLOAD   PayloadPtr    = PayloadPtr.from(0)
+pub const NULL_BUF       BufHandle     = BufHandle.from(0)
+pub const NULL_WEAK_CB   WeakCbPtr     = WeakCbPtr.from(0)
+pub const NULL_FRAME     AsyncFramePtr = AsyncFramePtr.from(0)
+pub const NULL_SLAB      SlabPtr       = SlabPtr.from(0)
+
+impl RawAddr {
+    @inline
+    @mem.no_heap
+    pub pure fn is_null(self) Bool {
+        self.raw() == 0
+    }
+
+    @inline
+    @mem.no_heap
+    pub pure fn offset(self, delta Int) RawAddr {
+        RawAddr.from(self.raw() + delta)
+    }
+
+    @inline
+    @mem.no_heap
+    pub pure fn as_ptr_u8(self) Ptr[UInt8] {
+        self.raw() as Ptr[UInt8]
+    }
+
+    @inline
+    @mem.no_heap
+    pub pure fn as_mut_u8(self) MutPtr[UInt8] {
+        self.raw() as MutPtr[UInt8]
+    }
+
+    @inline
+    @mem.no_heap
+    pub pure fn as_mut_i64(self) MutPtr[Int] {
+        self.raw() as MutPtr[Int]
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn rd_i64(self) Int {
+        unsafe { ptr_read(self.raw() as Ptr[Int]) }
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn wr_i64(self, val Int) {
+        unsafe { ptr_write(self.raw() as MutPtr[Int], val) }
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn rd_u8(self) UInt8 {
+        unsafe { ptr_read(self.raw() as Ptr[UInt8]) }
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn wr_u8(self, val UInt8) {
+        unsafe { ptr_write(self.raw() as MutPtr[UInt8], val) }
+    }
+}
+
+impl ObjPtr {
+    @inline
+    @mem.no_heap
+    pub pure fn is_null(self) Bool {
+        self.raw() == 0
+    }
+
+    @inline
+    @mem.no_heap
+    pub pure fn addr(self) RawAddr {
+        RawAddr.from(self.raw())
+    }
+
+    @inline
+    @mem.no_heap
+    pub pure fn header_addr(self, off Int) RawAddr {
+        RawAddr.from(self.raw() + off)
+    }
+
+    @inline
+    @mem.no_heap
+    pub pure fn payload(self) PayloadPtr {
+        PayloadPtr.from(self.raw() + OFF_FIELDS)
+    }
+
+    @inline
+    @mem.no_heap
+    pub pure fn slot_addr(self, idx Int) RawAddr {
+        RawAddr.from(self.raw() + OFF_FIELDS + idx * 8)
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn read_rc(self) RefCount {
+        RefCount.from(self.addr().rd_i64())
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn read_tag(self) Int {
+        self.header_addr(OFF_TAG).rd_i64()
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn write_tag(self, tag Int) {
+        self.header_addr(OFF_TAG).wr_i64(tag)
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn read_len(self) Int {
+        self.header_addr(OFF_LEN).rd_i64()
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn write_len(self, n Int) {
+        self.header_addr(OFF_LEN).wr_i64(n)
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn read_cap(self) Int {
+        self.header_addr(OFF_CAP).rd_i64()
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn write_cap(self, cap_words Int) {
+        self.header_addr(OFF_CAP).wr_i64(cap_words)
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn read_mask(self) Int {
+        self.header_addr(OFF_MASK).rd_i64()
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn write_mask(self, mask Int) {
+        self.header_addr(OFF_MASK).wr_i64(mask)
+    }
+}
+
+impl PayloadPtr {
+    @inline
+    @mem.no_heap
+    pub pure fn is_null(self) Bool {
+        self.raw() == 0
+    }
+
+    @inline
+    @mem.no_heap
+    pub pure fn addr(self) RawAddr {
+        RawAddr.from(self.raw())
+    }
+
+    @inline
+    @mem.no_heap
+    pub pure fn byte_addr(self, off Int) RawAddr {
+        RawAddr.from(self.raw() + off)
+    }
+
+    @inline
+    @mem.no_heap
+    pub pure fn as_ptr(self) Ptr[UInt8] {
+        self.raw() as Ptr[UInt8]
+    }
+
+    @inline
+    @mem.no_heap
+    pub pure fn as_mut_ptr(self) MutPtr[UInt8] {
+        self.raw() as MutPtr[UInt8]
+    }
+
+    @inline
+    @mem.no_heap
+    pub pure fn as_mut_i64(self) MutPtr[Int] {
+        self.raw() as MutPtr[Int]
+    }
+}
+
+impl RefCount {
+    @inline
+    @mem.no_heap
+    pub pure fn is_positive_live(self) Bool {
+        rt_rc_is_positive_live(self.raw())
+    }
+
+    @inline
+    @mem.no_heap
+    pub pure fn is_immortal(self) Bool {
+        rt_rc_is_immortal_val(self.raw())
+    }
+}
+
+impl BufHandle {
+    @inline
+    @mem.no_heap
+    pub pure fn is_null(self) Bool {
+        self.raw() == 0
+    }
+
+    @inline
+    @mem.no_heap
+    pub pure fn field_addr(self, off Int) RawAddr {
+        RawAddr.from(self.raw() + off)
+    }
+
+    @inline
+    @mem.no_heap
+    pub pure fn inline_addr(self) RawAddr {
+        RawAddr.from(self.raw() + BUF_OFF_INLINE)
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn read_data(self) RawAddr {
+        RawAddr.from(self.field_addr(BUF_OFF_DATA).rd_i64())
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn write_data(self, p RawAddr) {
+        self.field_addr(BUF_OFF_DATA).wr_i64(p.raw())
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn read_len(self) Int {
+        self.field_addr(BUF_OFF_LEN).rd_i64()
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn write_len(self, n Int) {
+        self.field_addr(BUF_OFF_LEN).wr_i64(n)
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn read_cap(self) Int {
+        self.field_addr(BUF_OFF_CAP).rd_i64()
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn write_cap(self, c Int) {
+        self.field_addr(BUF_OFF_CAP).wr_i64(c)
+    }
+}
+
+impl WeakCbPtr {
+    @inline
+    @mem.no_heap
+    pub pure fn is_null(self) Bool {
+        self.raw() == 0
+    }
+
+    @inline
+    @mem.no_heap
+    pub pure fn field_addr(self, off Int) RawAddr {
+        RawAddr.from(self.raw() + off)
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn target(self) ObjPtr {
+        ObjPtr.from(self.field_addr(WCB_OFF_TARGET).rd_i64())
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn set_target(self, t ObjPtr) {
+        self.field_addr(WCB_OFF_TARGET).wr_i64(t.raw())
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn alive(self) Int {
+        self.field_addr(WCB_OFF_ALIVE).rd_i64()
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn set_alive(self, v Int) {
+        self.field_addr(WCB_OFF_ALIVE).wr_i64(v)
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn count(self) Int {
+        self.field_addr(WCB_OFF_COUNT).rd_i64()
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn set_count(self, c Int) {
+        self.field_addr(WCB_OFF_COUNT).wr_i64(c)
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn next(self) WeakCbPtr {
+        WeakCbPtr.from(self.field_addr(WCB_OFF_NEXT).rd_i64())
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn set_next(self, nxt WeakCbPtr) {
+        self.field_addr(WCB_OFF_NEXT).wr_i64(nxt.raw())
+    }
+}
+
+impl AsyncFramePtr {
+    @inline
+    @mem.no_heap
+    pub pure fn is_null(self) Bool {
+        self.raw() == 0
+    }
+
+    @inline
+    @mem.no_heap
+    pub pure fn as_obj(self) ObjPtr {
+        ObjPtr.from(self.raw())
+    }
+}
+
+impl ArenaStatePtr {
+    @inline
+    @mem.no_heap
+    pub pure fn field_addr(self, off Int) RawAddr {
+        RawAddr.from(self.raw() + off)
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn read_slab(self) SlabPtr {
+        SlabPtr.from(self.field_addr(0).rd_i64())
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn write_slab(self, s SlabPtr) {
+        self.field_addr(0).wr_i64(s.raw())
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn read_depth(self) Int {
+        self.field_addr(8).rd_i64()
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn write_depth(self, d Int) {
+        self.field_addr(8).wr_i64(d)
+    }
+
+    @inline
+    @mem.no_heap
+    pub pure fn mark_addr(self, idx Int) RawAddr {
+        RawAddr.from(self.raw() + 16 + idx * 16)
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn read_paused_depth(self) Int {
+        self.field_addr(1040).rd_i64()
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn write_paused_depth(self, d Int) {
+        self.field_addr(1040).wr_i64(d)
+    }
+}
+
+impl SlabPtr {
+    @inline
+    @mem.no_heap
+    pub pure fn is_null(self) Bool {
+        self.raw() == 0
+    }
+
+    @inline
+    @mem.no_heap
+    pub pure fn field_addr(self, off Int) RawAddr {
+        RawAddr.from(self.raw() + off)
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn prev(self) SlabPtr {
+        SlabPtr.from(self.field_addr(0).rd_i64())
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn set_prev(self, p SlabPtr) {
+        self.field_addr(0).wr_i64(p.raw())
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn used(self) Int {
+        self.field_addr(8).rd_i64()
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn set_used(self, u Int) {
+        self.field_addr(8).wr_i64(u)
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn cap(self) Int {
+        self.field_addr(16).rd_i64()
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn set_cap(self, c Int) {
+        self.field_addr(16).wr_i64(c)
+    }
+}
+
+impl WorklistPtr {
+    @inline
+    @mem.no_heap
+    pub pure fn addr(self) RawAddr {
+        RawAddr.from(self.raw())
+    }
+
+    @inline
+    @mem.no_heap
+    pub pure fn field_addr(self, off Int) RawAddr {
+        RawAddr.from(self.raw() + off)
+    }
+}

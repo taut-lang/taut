@@ -230,3 +230,54 @@ fn test_socket_timeout_and_reuseport() {
         Err(_) => { assert false }
     }
 }
+
+@test
+fn test_distinct_net_handles_and_ports() {
+    let ephem = Port.from(0)
+    assert ephem.is_ephemeral()
+    let http_port = Port.from(80)
+    assert !http_port.is_ephemeral()
+    assert http_port.raw() == 80
+
+    match tcp_listen("127.0.0.1:0") {
+        Ok(l) => {
+            match l.socket_fd() {
+                Some(sfd) => {
+                    assert sfd.raw() >= 0
+                    assert poll_socket_readable(sfd, 5) == 0
+                }
+                None => { assert false }
+            }
+            match l.port() {
+                Some(p) => {
+                    assert !p.is_ephemeral()
+                    let srv = sync.spawn(|| {
+                            match l.accept() {
+                                Ok(ss) => {
+                                    assert ss.read_text(16) == "ok"
+                                    ss.close()
+                                    1
+                                }
+                                Err(_) => 0,
+                            }
+                    })
+                    match TcpStream.connect_port("127.0.0.1", p, 1000) {
+                        Ok(cs) => {
+                            match cs.socket_fd() {
+                                Some(cfd) => { assert cfd.raw() >= 0 }
+                                None => { assert false }
+                            }
+                            assert cs.write_text("ok") == 2
+                            cs.close()
+                        }
+                        Err(_) => { assert false }
+                    }
+                    assert sync.join(srv) == 1
+                }
+                None => { assert false }
+            }
+            l.close()
+        }
+        Err(_) => { assert false }
+    }
+}

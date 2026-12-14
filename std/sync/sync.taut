@@ -8,17 +8,71 @@ pub const ORDER_RELEASE Int = 2
 pub const ORDER_ACQ_REL Int = 3
 pub const ORDER_SEQ_CST Int = 4
 
+/// Opaque OS mutex handle, nominally distinct from channels, threads, and bare `Int`.
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type MutexHandle = Int
+
+/// Opaque OS channel handle, nominally distinct from mutexes, threads, and bare `Int`.
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type ChanHandle = Int
+
+/// Opaque OS thread handle, nominally distinct from mutexes, channels, and bare `Int`.
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type ThreadHandle = Int
+
+/// Opaque OS condition-variable handle, nominally distinct from bare `Int`.
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type CondvarHandle = Int
+
+/// Opaque raw atomic memory address handle, nominally distinct from counts and IDs.
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type AtomicPtr = Int
+
+impl MutexHandle {
+    pub pure fn is_valid(self) Bool {
+        self.raw() != 0
+    }
+}
+
+impl ChanHandle {
+    pub pure fn is_valid(self) Bool {
+        self.raw() != 0
+    }
+}
+
+impl ThreadHandle {
+    pub pure fn is_valid(self) Bool {
+        self.raw() != 0
+    }
+}
+
+impl CondvarHandle {
+    pub pure fn is_valid(self) Bool {
+        self.raw() != 0
+    }
+}
+
+impl AtomicPtr {
+    pub pure fn is_null(self) Bool {
+        self.raw() == 0
+    }
+}
+
 pub record Thread {
-    handle Int
+    handle ThreadHandle
 }
 
 pub fn thread_start(f fn() Int) Thread {
-    Thread { handle = thread_spawn(f) }
+    Thread { handle = ThreadHandle.from(thread_spawn(f)) }
 }
 
 impl Thread {
+    pub pure fn id(self) ThreadHandle {
+        self.handle
+    }
+
     pub fn join(self) Int {
-        thread_join(self.handle)
+        thread_join(self.handle.raw())
     }
 }
 
@@ -257,18 +311,18 @@ pub async fn async_stream_collect[T](inout stream ChannelStream[T], limit Int) L
 // Structured Concurrency: TaskScope guarantees every spawned worker thread is joined
 // deterministically before scope exit, with lock-free cooperative cancellation.
 pub record TaskScope {
-    handles List[Int]
+    handles List[ThreadHandle]
     cancelled AtomicInt
 }
 
 impl TaskScope {
     pub fn new() TaskScope {
-        let hs List[Int] = []
+        let hs List[ThreadHandle] = []
         TaskScope { handles = hs, cancelled = atomic_new(0) }
     }
 
     pub fn spawn(inout self, f fn() Int) {
-        let h = thread_spawn(f)
+        let h = ThreadHandle.from(thread_spawn(f))
         self.handles = push(self.handles, h)
     }
 
@@ -289,11 +343,11 @@ impl TaskScope {
         var i = 0
         let n = len(self.handles)
         while i < n {
-            let rv = thread_join(self.handles[i])
+            let rv = thread_join(self.handles[i].raw())
             results = push(results, rv)
             i += 1
         }
-        let empty List[Int] = []
+        let empty List[ThreadHandle] = []
         self.handles = empty
         results
     }
@@ -353,18 +407,18 @@ pub fn oneshot[T]() (OneShotTx[T], OneShotRx[T]) {
 /// Linear structured-concurrency scope: MUST be terminated via `join_all(self)` or
 /// `cancel_and_join(self)` — forgetting to join spawned threads is a compile-time `E0821` error.
 pub linear record LinearTaskScope {
-    handles   List[Int]
+    handles   List[ThreadHandle]
     cancelled AtomicInt
 }
 
 impl LinearTaskScope {
     pub fn new() LinearTaskScope {
-        let hs List[Int] = []
+        let hs List[ThreadHandle] = []
         LinearTaskScope { handles = hs, cancelled = atomic_new(0) }
     }
 
     pub fn spawn(inout self, f fn() Int) {
-        let h = thread_spawn(f)
+        let h = ThreadHandle.from(thread_spawn(f))
         self.handles = push(self.handles, h)
     }
 
@@ -377,7 +431,7 @@ impl LinearTaskScope {
         var i = 0
         let n = len(self.handles)
         while i < n {
-            let rv = thread_join(self.handles[i])
+            let rv = thread_join(self.handles[i].raw())
             results = push(results, rv)
             i += 1
         }
@@ -397,57 +451,61 @@ impl LinearTaskScope {
 /// Condition variable supporting indefinite wait and nanosecond-precision timed wait.
 /// Backed by Perceus RC + RAII `Drop` so shared references across threads free cleanly once RC reaches 0.
 pub record Condvar {
-    handle     Int
+    handle     CondvarHandle
     open_state AtomicInt
 }
 
 impl Condvar {
     pub fn new() Condvar {
-        Condvar { handle = sys_condvar_new(), open_state = atomic_new(1) }
+        Condvar { handle = CondvarHandle.from(sys_condvar_new()), open_state = atomic_new(1) }
+    }
+
+    pub pure fn raw_handle(self) CondvarHandle {
+        self.handle
     }
 
     /// Atomically unlocks `m`, blocks until notified, then re-locks `m`.
     pub fn wait[T](self, m Mutex[T]) {
-        if self.handle != 0 && atomic_load(self.open_state, ORDER_ACQUIRE) != 0 {
-            discard sys_condvar_wait(self.handle, m)
+        if self.handle.is_valid() && atomic_load(self.open_state, ORDER_ACQUIRE) != 0 {
+            discard sys_condvar_wait(self.handle.raw(), m)
         }
     }
 
     /// Atomically unlocks `m`, blocks up to `timeout_ns` nanoseconds (`< 0` waits indefinitely),
     /// then re-locks `m`. Returns `true` if woken/notified, `false` if timed out.
     pub fn wait_timeout_ns[T](self, m Mutex[T], timeout_ns Int) Bool {
-        if self.handle == 0 || atomic_load(self.open_state, ORDER_ACQUIRE) == 0 {
+        if !self.handle.is_valid() || atomic_load(self.open_state, ORDER_ACQUIRE) == 0 {
             return false
         }
-        sys_condvar_wait_timeout_ns(self.handle, m, timeout_ns)
+        sys_condvar_wait_timeout_ns(self.handle.raw(), m, timeout_ns)
     }
 
     /// Wakes one thread waiting on this condition variable.
     pub fn notify_one(self) {
-        if self.handle != 0 && atomic_load(self.open_state, ORDER_ACQUIRE) != 0 {
-            discard sys_condvar_notify_one(self.handle)
+        if self.handle.is_valid() && atomic_load(self.open_state, ORDER_ACQUIRE) != 0 {
+            discard sys_condvar_notify_one(self.handle.raw())
         }
     }
 
     /// Wakes all threads waiting on this condition variable.
     pub fn notify_all(self) {
-        if self.handle != 0 && atomic_load(self.open_state, ORDER_ACQUIRE) != 0 {
-            discard sys_condvar_notify_all(self.handle)
+        if self.handle.is_valid() && atomic_load(self.open_state, ORDER_ACQUIRE) != 0 {
+            discard sys_condvar_notify_all(self.handle.raw())
         }
     }
 
     /// Explicitly destroys the underlying OS condition variable (idempotent).
     pub fn close(self) {
-        if self.handle != 0 && atomic_swap(self.open_state, 0, ORDER_ACQ_REL) != 0 {
-            discard sys_condvar_free(self.handle)
+        if self.handle.is_valid() && atomic_swap(self.open_state, 0, ORDER_ACQ_REL) != 0 {
+            discard sys_condvar_free(self.handle.raw())
         }
     }
 }
 
 impl ops.Drop for Condvar {
     fn drop(inout self) {
-        if self.handle != 0 && atomic_swap(self.open_state, 0, ORDER_ACQ_REL) != 0 {
-            discard sys_condvar_free(self.handle)
+        if self.handle.is_valid() && atomic_swap(self.open_state, 0, ORDER_ACQ_REL) != 0 {
+            discard sys_condvar_free(self.handle.raw())
         }
     }
 }

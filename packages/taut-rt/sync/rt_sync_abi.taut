@@ -67,18 +67,18 @@ const SYNC_TAG_SOME Int = 3
 const SYNC_TAG_MUTEX Int = 14
 const SYNC_TAG_CHANNEL Int = 15
 
-// --- Minimal Audited Leaf Memory Helpers ---
+// --- Minimal Audited Leaf Memory Helpers (delegates to `@distinct SyncAddr`) ---
 
 @inline
 @mem.no_heap
 fn s_rd(addr Int) Int {
-    unsafe { ptr_read(addr as Ptr[Int]) }
+    SyncAddr.from(addr).rd()
 }
 
 @inline
 @mem.no_heap
 fn s_wr(addr Int, val Int) {
-    unsafe { ptr_write(addr as MutPtr[Int], val) }
+    SyncAddr.from(addr).wr(val)
 }
 
 // --- Verified Pure Sync Index & Capacity Helpers ---

@@ -194,6 +194,113 @@ pub fn gpu_dispatch_typed(
     }
 }
 
+/// Opaque GPU device buffer handle, nominally distinct from kernel pipelines, libraries, and byte offsets.
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type GpuBufHandle = Int
+
+/// Opaque GPU compute pipeline/kernel handle, nominally distinct from buffer handles and offsets.
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type GpuKernelHandle = Int
+
+/// Opaque compiled GPU shader library handle, nominally distinct from buffers and pipelines.
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type GpuLibHandle = Int
+
+/// Opaque GPU memory-mapped file handle, nominally distinct from device buffers.
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type GpuMmapHandle = Int
+
+pub const NULL_GPU_BUF    GpuBufHandle    = GpuBufHandle.from(0)
+pub const NULL_GPU_KERNEL GpuKernelHandle = GpuKernelHandle.from(0)
+
+impl GpuBufHandle {
+    pub fn alloc(byte_len Int) GpuBufHandle {
+        GpuBufHandle.from(gpu_buf_alloc(byte_len))
+    }
+
+    pub pure fn is_valid(self) Bool {
+        self.raw() > 0
+    }
+
+    pub fn free(self) {
+        if self.is_valid() {
+            gpu_buf_free(self.raw())
+        }
+    }
+
+    pub fn write_f32(self, byte_off Int, xs List[Float32]) {
+        gpu_buf_write_f32(self.raw(), byte_off, xs)
+    }
+
+    pub fn read_f32(self, byte_off Int, count Int) List[Float32] {
+        gpu_buf_read_f32(self.raw(), byte_off, count)
+    }
+
+    pub fn write_i32(self, byte_off Int, xs List[Int32]) {
+        gpu_buf_write_i32(self.raw(), byte_off, xs)
+    }
+
+    pub fn read_i32(self, byte_off Int, count Int) List[Int32] {
+        gpu_buf_read_i32(self.raw(), byte_off, count)
+    }
+
+    pub fn write_bytes(self, byte_off Int, data Bytes) {
+        gpu_buf_write_bytes(self.raw(), byte_off, data)
+    }
+
+    pub fn read_bytes(self, byte_off Int, count Int) Bytes {
+        gpu_buf_read_bytes(self.raw(), byte_off, count)
+    }
+}
+
+impl GpuLibHandle {
+    pub fn compile(src Text) GpuLibHandle {
+        GpuLibHandle.from(gpu_lib_compile(src))
+    }
+
+    pub pure fn is_valid(self) Bool {
+        self.raw() > 0
+    }
+
+    pub fn kernel(self, name Text) GpuKernelHandle {
+        GpuKernelHandle.from(gpu_pipe_get(self.raw(), name))
+    }
+}
+
+impl GpuKernelHandle {
+    pub pure fn is_valid(self) Bool {
+        self.raw() > 0
+    }
+
+    pub fn dispatch_typed(
+        self,
+        params Bytes,
+        b0 GpuBufHandle = NULL_GPU_BUF, o0 Int = 0,
+        b1 GpuBufHandle = NULL_GPU_BUF, o1 Int = 0,
+        b2 GpuBufHandle = NULL_GPU_BUF, o2 Int = 0,
+        b3 GpuBufHandle = NULL_GPU_BUF, o3 Int = 0,
+        b4 GpuBufHandle = NULL_GPU_BUF, o4 Int = 0,
+        b5 GpuBufHandle = NULL_GPU_BUF, o5 Int = 0,
+        n_bufs Int = 0,
+        gx Int = 1, gy Int = 1, gz Int = 1,
+        tx Int = 1, ty Int = 1, tz Int = 1,
+    ) Bool {
+        gpu_dispatch_typed(
+            self.raw(),
+            params,
+            b0 = b0.raw(), o0 = o0,
+            b1 = b1.raw(), o1 = o1,
+            b2 = b2.raw(), o2 = o2,
+            b3 = b3.raw(), o3 = o3,
+            b4 = b4.raw(), o4 = o4,
+            b5 = b5.raw(), o5 = o5,
+            n_bufs = n_bufs,
+            gx = gx, gy = gy, gz = gz,
+            tx = tx, ty = ty, tz = tz,
+        )
+    }
+}
+
 pub pure fn ceil_div(a Int, b Int) Int {
     if b <= 0 || a <= 0 { return 1 }
     (a + b - 1) / b

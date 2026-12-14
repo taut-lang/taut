@@ -17,61 +17,60 @@ const MAX_LIST_CAP Int = 268435456
 @mem.no_heap
 @ffi.export("taut_list_push")
 pub fn rt_list_push(ptr Int, val Int) Int {
-    unsafe {
-        if ptr == 0 {
-            let f = rt_rc_alloc(TAG_LIST, 1)
-            rt_rc_set_field(f, 0, val)
-            return f
-        }
-        let old_len = ptr_read((ptr + OFF_LEN) as Ptr[Int])
-        let old_cap = ptr_read((ptr + OFF_CAP) as Ptr[Int])
-        let raw_rc = ptr_read(ptr as Ptr[Int])
-        let is_uniq = if raw_rc == 1 { true } else { taut_rc_is_unique_abi(ptr) != 0 }
-        if is_uniq && old_len < old_cap {
-            ptr_write((ptr + OFF_FIELDS + old_len * 8) as MutPtr[Int], val)
-            ptr_write((ptr + OFF_LEN) as MutPtr[Int], old_len + 1)
-            rt_rc_stat_reuse_abi()
-            return ptr
-        }
-        let mask = ptr_read((ptr + OFF_MASK) as Ptr[Int])
-        let new_cap = if old_len >= old_cap {
-            rt_next_list_cap(old_cap, old_len + 1)
-        } else {
-            rt_next_list_cap(0, old_len + 4)
-        }
-        if is_uniq && rt_rc_can_realloc_abi(ptr) != 0 {
-            let bytes = rt_checked_alloc_bytes(HDR_SIZE, new_cap, 8)
-            if bytes < 0 { rt_abort_abi() }
-            let grown = realloc(ptr as MutPtr[UInt8], bytes as USize) as Int
-            if grown == 0 { rt_abort_abi() }
-            ptr_write((grown + OFF_CAP) as MutPtr[Int], new_cap)
-            ptr_write((grown + OFF_FIELDS + old_len * 8) as MutPtr[Int], val)
-            ptr_write((grown + OFF_LEN) as MutPtr[Int], old_len + 1)
-            rt_rc_stat_reuse_abi()
-            return grown
-        }
-        let fp = rt_rc_alloc(TAG_LIST, new_cap)
-        ptr_write((fp + OFF_LEN) as MutPtr[Int], old_len + 1)
-        ptr_write((fp + OFF_MASK) as MutPtr[Int], mask)
-        var i = 0
-        while i < old_len {
-            let elem = ptr_read((ptr + OFF_FIELDS + i * 8) as Ptr[Int])
-            ptr_write((fp + OFF_FIELDS + i * 8) as MutPtr[Int], elem)
-            if !is_uniq && mask == RC_MASK_ALL && elem != 0 {
-                discard taut_rc_inc(elem)
-            }
-            i += 1
-        }
-        ptr_write((fp + OFF_FIELDS + old_len * 8) as MutPtr[Int], val)
-        if !is_uniq {
-            rt_cow_record_abi(TAG_LIST, old_len, old_len * 8)
-        } else {
-            rt_rc_stat_reuse_abi()
-            ptr_write((ptr + OFF_MASK) as MutPtr[Int], 0)
-        }
-        taut_rc_dec(ptr)
-        fp
+    let obj = ObjPtr.from(ptr)
+    if obj.is_null() {
+        let f = rt_rc_alloc(TAG_LIST, 1)
+        rt_rc_set_field(f, 0, val)
+        return f
     }
+    let old_len = obj.read_len()
+    let old_cap = obj.read_cap()
+    let raw_rc = obj.read_rc()
+    let is_uniq = if raw_rc.raw() == 1 { true } else { unsafe { taut_rc_is_unique_abi(obj.raw()) } != 0 }
+    if is_uniq && old_len < old_cap {
+        obj.slot_addr(old_len).wr_i64(val)
+        obj.write_len(old_len + 1)
+        rt_rc_stat_reuse_abi()
+        return obj.raw()
+    }
+    let mask = obj.read_mask()
+    let new_cap = if old_len >= old_cap {
+        rt_next_list_cap(old_cap, old_len + 1)
+    } else {
+        rt_next_list_cap(0, old_len + 4)
+    }
+    if is_uniq && rt_rc_can_realloc_abi(obj.raw()) != 0 {
+        let bytes = rt_checked_alloc_bytes(HDR_SIZE, new_cap, 8)
+        if bytes < 0 { rt_abort_abi() }
+        let grown = ObjPtr.from(unsafe { realloc(obj.addr().as_mut_u8(), bytes as USize) as Int })
+        if grown.is_null() { rt_abort_abi() }
+        grown.write_cap(new_cap)
+        grown.slot_addr(old_len).wr_i64(val)
+        grown.write_len(old_len + 1)
+        rt_rc_stat_reuse_abi()
+        return grown.raw()
+    }
+    let fp = ObjPtr.from(rt_rc_alloc(TAG_LIST, new_cap))
+    fp.write_len(old_len + 1)
+    fp.write_mask(mask)
+    var i = 0
+    while i < old_len {
+        let elem = obj.slot_addr(i).rd_i64()
+        fp.slot_addr(i).wr_i64(elem)
+        if !is_uniq && mask == RC_MASK_ALL && elem != 0 {
+            unsafe { discard taut_rc_inc(elem) }
+        }
+        i += 1
+    }
+    fp.slot_addr(old_len).wr_i64(val)
+    if !is_uniq {
+        rt_cow_record_abi(TAG_LIST, old_len, old_len * 8)
+    } else {
+        rt_rc_stat_reuse_abi()
+        obj.write_mask(0)
+    }
+    unsafe { taut_rc_dec(obj.raw()) }
+    fp.raw()
 }
 
 @mem.no_heap
@@ -81,13 +80,11 @@ pub fn rt_list_f32_filled(len_arg Int) Int {
     let total_bytes = n * 4
     let w = (total_bytes + 7) / 8
     let words = if w < 2 { 2 } else { w }
-    unsafe {
-        let fresh = taut_rc_alloc_raw_abi(TAG_LIST_FLAT_4, n, words)
-        if total_bytes > 0 {
-            discard memset((fresh + OFF_FIELDS) as MutPtr[UInt8], 0i32, total_bytes as USize)
-        }
-        fresh
+    let fresh = ObjPtr.from(unsafe { taut_rc_alloc_raw_abi(TAG_LIST_FLAT_4, n, words) })
+    if total_bytes > 0 {
+        unsafe { discard memset(fresh.payload().as_mut_ptr(), 0i32, total_bytes as USize) }
     }
+    fresh.raw()
 }
 
 @mem.no_heap
@@ -95,35 +92,33 @@ pub fn rt_list_f32_filled(len_arg Int) Int {
 pub fn rt_list_filled(len_arg Int, init_val Int, elem_is_rc Int) Int {
     let n = if len_arg < 0 { 0 } else { len_arg }
     let cap = if n < 1 { 1 } else { n }
-    unsafe {
-        let fresh = taut_rc_alloc_raw_abi(TAG_LIST, n, cap)
-        if elem_is_rc != 0 {
-            ptr_write((fresh + OFF_MASK) as MutPtr[Int], RC_MASK_ALL)
-            if init_val != 0 && n > 0 {
-                rt_rc_inc_n_abi(init_val, n)
-            }
+    let fresh = ObjPtr.from(unsafe { taut_rc_alloc_raw_abi(TAG_LIST, n, cap) })
+    if elem_is_rc != 0 {
+        fresh.write_mask(RC_MASK_ALL)
+        if init_val != 0 && n > 0 {
+            rt_rc_inc_n_abi(init_val, n)
         }
-        if init_val == 0 {
-            if n > 0 {
-                discard memset((fresh + OFF_FIELDS) as MutPtr[UInt8], 0i32, (n * 8) as USize)
-            }
-        } else {
-            var i = 0
-            while i + 4 <= n {
-                let base = fresh + OFF_FIELDS + i * 8
-                ptr_write(base as MutPtr[Int], init_val)
-                ptr_write((base + 8) as MutPtr[Int], init_val)
-                ptr_write((base + 16) as MutPtr[Int], init_val)
-                ptr_write((base + 24) as MutPtr[Int], init_val)
-                i += 4
-            }
-            while i < n {
-                ptr_write((fresh + OFF_FIELDS + i * 8) as MutPtr[Int], init_val)
-                i += 1
-            }
-        }
-        fresh
     }
+    if init_val == 0 {
+        if n > 0 {
+            unsafe { discard memset(fresh.payload().as_mut_ptr(), 0i32, (n * 8) as USize) }
+        }
+    } else {
+        var i = 0
+        while i + 4 <= n {
+            let base = fresh.slot_addr(i)
+            base.wr_i64(init_val)
+            base.offset(8).wr_i64(init_val)
+            base.offset(16).wr_i64(init_val)
+            base.offset(24).wr_i64(init_val)
+            i += 4
+        }
+        while i < n {
+            fresh.slot_addr(i).wr_i64(init_val)
+            i += 1
+        }
+    }
+    fresh.raw()
 }
 
 @mem.no_heap

@@ -2,13 +2,28 @@
 // Implements deterministic RAII `Drop` with idempotent double-close protection.
 
 import std.core as ops
+import std.os.net as os_net
 
 pub const EVENT_READ  Int = 1
 pub const EVENT_WRITE Int = 2
 pub const EVENT_EOF   Int = 4
 
+/// Opaque OS event-reactor handle (`kqueue`/`epoll`/`WSAPoll`), nominally distinct from sockets and bare `Int`.
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type ReactorHandle = Int
+
+/// Re-exported nominal `SocketFd` (`>= 0`) and `Port` (`0..=65535`) shared with `std.os.net`.
+pub type SocketFd = os_net.SocketFd
+pub type Port = os_net.Port
+
+impl ReactorHandle {
+    pub pure fn is_valid(self) Bool {
+        self.raw() >= 0
+    }
+}
+
 pub record Reactor {
-    fd         Int
+    fd         ReactorHandle
     open_state AtomicInt
 }
 
@@ -17,7 +32,7 @@ pub fn reactor_open() Result[Reactor, Text] {
     if fd < 0 {
         Err("failed to create OS reactor (kqueue/epoll/WSAPoll)")
     } else {
-        Ok(Reactor { fd, open_state = atomic_new(1) })
+        Ok(Reactor { fd = ReactorHandle.from(fd), open_state = atomic_new(1) })
     }
 }
 
@@ -43,36 +58,48 @@ pub pure fn event_is_eof(packed Int) Bool {
 
 impl Reactor {
     pub fn invalid() Reactor {
-        Reactor { fd = -1, open_state = atomic_new(0) }
+        Reactor { fd = ReactorHandle.from(-1), open_state = atomic_new(0) }
+    }
+
+    pub pure fn handle(self) ReactorHandle {
+        self.fd
     }
 
     pub fn is_open(self) Bool {
-        self.fd >= 0 && atomic_load(self.open_state, 2) != 0
+        self.fd.is_valid() && atomic_load(self.open_state, 2) != 0
     }
 
     pub fn register(self, sock_fd Int, events Int, token Int) Bool {
-        reactor_add(self.fd, sock_fd, events, token)
+        reactor_add(self.fd.raw(), sock_fd, events, token)
+    }
+
+    pub fn register_socket(self, sock SocketFd, events Int, token Int) Bool {
+        reactor_add(self.fd.raw(), sock.raw(), events, token)
     }
 
     pub fn unregister(self, sock_fd Int) Bool {
-        reactor_del(self.fd, sock_fd)
+        reactor_del(self.fd.raw(), sock_fd)
+    }
+
+    pub fn unregister_socket(self, sock SocketFd) Bool {
+        reactor_del(self.fd.raw(), sock.raw())
     }
 
     pub fn wait(self, timeout_ms Int, max_events Int) List[Int] {
-        reactor_wait(self.fd, timeout_ms, max_events)
+        reactor_wait(self.fd.raw(), timeout_ms, max_events)
     }
 
     pub fn close(self) {
-        if self.fd >= 0 && atomic_swap(self.open_state, 0, 3) != 0 {
-            reactor_close(self.fd)
+        if self.fd.is_valid() && atomic_swap(self.open_state, 0, 3) != 0 {
+            reactor_close(self.fd.raw())
         }
     }
 }
 
 impl ops.Drop for Reactor {
     fn drop(inout self) {
-        if self.fd >= 0 && atomic_swap(self.open_state, 0, 3) != 0 {
-            reactor_close(self.fd)
+        if self.fd.is_valid() && atomic_swap(self.open_state, 0, 3) != 0 {
+            reactor_close(self.fd.raw())
         }
     }
 }

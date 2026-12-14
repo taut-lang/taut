@@ -16,4 +16,5 @@ examples/showcase/web_openui_studio/openui.mjs
 **/.venv/
 **/__pycache__/
 /output/
+proofs/lean4/.lake/
 

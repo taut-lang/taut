@@ -104,10 +104,53 @@ pub const SEEK_END     Int = 2
 
 pub type SeekWhence = Int where 0 <= self && self <= 2
 
+/// Valid non-negative OS file descriptor (`>= 0`), nominally distinct from bare `Int`.
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type Fd = Int where self >= 0
+
+/// Unvalidated raw OS file descriptor (may hold negative sentinel values such as `-1`).
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type RawFd = Int
+
+/// Valid non-negative OS file handle (`>= 0`), nominally distinct from raw descriptors and sockets.
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type FileHandle = Int where self >= 0
+
+impl Fd {
+    pub pure fn to_raw(self) RawFd {
+        RawFd.from(self.raw())
+    }
+
+    pub pure fn to_handle(self) FileHandle {
+        FileHandle.from(self.raw())
+    }
+}
+
+impl RawFd {
+    pub pure fn is_valid(self) Bool {
+        self.raw() >= 0
+    }
+
+    pub pure fn to_fd(self) Option[Fd] {
+        let v = self.raw()
+        if v >= 0 {
+            Some(Fd.from(v))
+        } else {
+            None
+        }
+    }
+}
+
+impl FileHandle {
+    pub pure fn to_fd(self) Fd {
+        Fd.from(self.raw())
+    }
+}
+
 /// Streaming binary file handle (`open`, `read`, `write`, `seek`, `flush`, `close`)
 /// with deterministic RAII `Drop` automatic close and double-close protection.
 pub record File {
-    fd         Int
+    fd         Fd
     open_state AtomicInt
 }
 
@@ -120,25 +163,33 @@ impl File {
         if h < 0 {
             return Err(IoFailure("failed to open `" ++ path ++ "` with mode `" ++ mode ++ "`"))
         }
-        Ok(File { fd = h, open_state = atomic_new(1) })
+        Ok(File { fd = Fd.from(h), open_state = atomic_new(1) })
+    }
+
+    pub pure fn descriptor(self) Fd {
+        self.fd
+    }
+
+    pub pure fn handle(self) FileHandle {
+        self.fd.to_handle()
     }
 
     pub fn is_open(self) Bool {
-        self.fd >= 0 && atomic_load(self.open_state, 2) != 0
+        self.fd.raw() >= 0 && atomic_load(self.open_state, 2) != 0
     }
 
     pub fn read(self, max_bytes Int) Bytes {
         if !self.is_open() || max_bytes <= 0 {
             return bytes_new(0)
         }
-        sys_fs_read_bytes(self.fd, max_bytes)
+        sys_fs_read_bytes(self.fd.raw(), max_bytes)
     }
 
     pub fn write(self, data Bytes) Result[Int, FsError] {
         if !self.is_open() {
             return Err(IoFailure("file handle is closed"))
         }
-        let n = sys_fs_write_bytes(self.fd, data)
+        let n = sys_fs_write_bytes(self.fd.raw(), data)
         if n < 0 {
             return Err(IoFailure("file write failed"))
         }
@@ -157,7 +208,7 @@ impl File {
         if cap <= 0 {
             return Ok(0)
         }
-        let n = unsafe { taut_sys_fs_read_ptr(self.fd, dst.as_mut_ptr(), cap) }
+        let n = unsafe { taut_sys_fs_read_ptr(self.fd.raw(), dst.as_mut_ptr(), cap) }
         if n < 0 {
             return Err(IoFailure("file read_into failed"))
         }
@@ -174,7 +225,7 @@ impl File {
         if count <= 0 {
             return Ok(0)
         }
-        let n = unsafe { taut_sys_fs_write_ptr(self.fd, src.as_ptr(), count) }
+        let n = unsafe { taut_sys_fs_write_ptr(self.fd.raw(), src.as_ptr(), count) }
         if n < 0 {
             return Err(IoFailure("file write_span failed"))
         }
@@ -188,7 +239,7 @@ impl File {
         if whence < SEEK_START || whence > SEEK_END {
             return Err(IoFailure("invalid seek whence (must be 0..=2)"))
         }
-        let pos = sys_fs_seek(self.fd, offset, whence)
+        let pos = sys_fs_seek(self.fd.raw(), offset, whence)
         if pos < 0 {
             return Err(IoFailure("file seek failed"))
         }
@@ -203,12 +254,12 @@ impl File {
         if !self.is_open() {
             return false
         }
-        sys_fs_flush(self.fd)
+        sys_fs_flush(self.fd.raw())
     }
 
     pub fn close(self) Bool {
-        if self.fd >= 0 && atomic_swap(self.open_state, 0, 3) != 0 {
-            return sys_fs_close(self.fd)
+        if self.fd.raw() >= 0 && atomic_swap(self.open_state, 0, 3) != 0 {
+            return sys_fs_close(self.fd.raw())
         }
         false
     }
@@ -225,14 +276,14 @@ impl ops.ByteWriter for File {
         if !self.is_open() {
             return -1
         }
-        sys_fs_write_bytes(self.fd, data)
+        sys_fs_write_bytes(self.fd.raw(), data)
     }
 }
 
 impl ops.Drop for File {
     fn drop(inout self) {
-        if self.fd >= 0 && atomic_swap(self.open_state, 0, 3) != 0 {
-            sys_fs_close(self.fd)
+        if self.fd.raw() >= 0 && atomic_swap(self.open_state, 0, 3) != 0 {
+            sys_fs_close(self.fd.raw())
         }
     }
 }
