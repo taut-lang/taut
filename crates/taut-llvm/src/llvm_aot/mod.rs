@@ -547,16 +547,11 @@ pub(super) fn host_clang_version_sig() -> &'static str {
 fn runtime_c_templates_digest() -> &'static str {
     static DIGEST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     DIGEST.get_or_init(|| {
-        sha256_hex_parts(&[
+        let mut parts: Vec<&[u8]> = vec![
+            b"rt-tpl-v2-def124-zero-ll",
             env!("CARGO_PKG_VERSION").as_bytes(),
             host_clang_version_sig().as_bytes(),
             taut_aot_runtime_c().as_bytes(),
-            taut_rt_src::RT_CORE_LLVM_IR_SRC.as_bytes(),
-            taut_rt_src::RT_CORE_ABI_LLVM_IR_SRC.as_bytes(),
-            taut_rt_src::RT_SYNC_ABI_LLVM_IR_SRC.as_bytes(),
-            taut_rt_src::RT_PAL_DARWIN_LLVM_IR_SRC.as_bytes(),
-            taut_rt_src::RT_PAL_LINUX_LLVM_IR_SRC.as_bytes(),
-            taut_rt_src::RT_PAL_WINDOWS_LLVM_IR_SRC.as_bytes(),
             taut_aot_systems_core_c().as_bytes(),
             TAUT_AOT_SYNC_C.as_bytes(),
             TAUT_AOT_NET_C.as_bytes(),
@@ -565,7 +560,9 @@ fn runtime_c_templates_digest() -> &'static str {
             TAUT_AOT_MAIN_CLI_C.as_bytes(),
             TAUT_AOT_MAIN_STATS_C.as_bytes(),
             TAUT_AOT_MAIN_RUN_C.as_bytes(),
-        ])
+        ];
+        parts.extend(taut_rt_src::pure_taut_rt_all_source_bytes());
+        sha256_hex_parts(&parts)
     })
 }
 
@@ -673,6 +670,7 @@ mod c_abi;
 pub(crate) mod driver;
 mod ir_module;
 mod mir_codegen;
+pub mod rt_compile;
 mod rt_parallel;
 
 pub use mir_codegen::MirLlvmLoweringStats;

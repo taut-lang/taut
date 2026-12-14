@@ -15,7 +15,7 @@
 //!    so cross-package inlining parity matches monolithic `-O3` builds.
 
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::path::Path;
 use taut_syntax::{Item, Program};
@@ -506,11 +506,24 @@ fn rewrite_fn_body<'a>(
 
 /// Return the byte offset of `@` in a KIR function header (`fn[.naked][.used] [section "..."] @sym(...)`).
 fn parse_fn_header_at_pos(trimmed: &str) -> Option<usize> {
-    let first_tok = trimmed.split_whitespace().next()?;
-    if first_tok != "fn" && !first_tok.starts_with("fn.") {
-        return None;
+    let mut offset = 0usize;
+    let rest_all = trimmed;
+    loop {
+        let rem = &rest_all[offset..];
+        let trimmed_rem = rem.trim_start();
+        offset += rem.len() - trimmed_rem.len();
+        let tok = trimmed_rem.split_whitespace().next()?;
+        if matches!(tok, "local" | "hidden" | "weak" | "naked" | "used") {
+            offset += tok.len();
+            continue;
+        }
+        if tok != "fn" && !tok.starts_with("fn.") {
+            return None;
+        }
+        offset += tok.len();
+        break;
     }
-    let after_kw = &trimmed[first_tok.len()..];
+    let after_kw = &rest_all[offset..];
     let mut in_str = false;
     let mut esc = false;
     for (idx, b) in after_kw.bytes().enumerate() {
@@ -527,7 +540,7 @@ fn parse_fn_header_at_pos(trimmed: &str) -> Option<usize> {
         if b == b'"' {
             in_str = true;
         } else if b == b'@' {
-            return Some(first_tok.len() + idx);
+            return Some(offset + idx);
         }
     }
     None
@@ -1009,44 +1022,85 @@ pub fn split_kir_by_package(
 
 /// Scopes module-defined internal KIR helpers (`fn @kova_taut_*`, `fn @__kova_mk_*`,
 /// `fn @__kova_cold_*`, `fn @__kova_drop_*`, `fn @__kova_freeze_*`, `data @str_*`,
-/// `data @__kova_enum_*`) with a deterministic module-content hash prefix so multiple
-/// `--lib static` / `--lib static --no-runtime` archives can be co-linked into the same
-/// host binary with zero duplicate symbols, while leaving `extern fn` declarations and
-/// `@ffi.export` symbols completely untouched.
-pub(crate) fn scope_static_lib_internal_symbols(kir_text: &str, module_name: &str) -> String {
+/// `data @__kova_enum_*`) — and, when `exported_c_symbols` is non-empty (`DEF-124`), ALL
+/// non-`@ffi.export` defined functions and globals — with a deterministic module-content hash
+/// prefix plus `local` (single-unit) / `hidden` (multi-unit) linkage so multiple `--lib static`
+/// archives can be co-linked into the same host binary with zero symbol clashes.
+pub(crate) fn scope_static_lib_internal_symbols(
+    kir_text: &str,
+    module_name: &str,
+    exported_c_symbols: &[String],
+    localize_single_unit: bool,
+    kir_fn_to_pkg: &mut BTreeMap<String, u32>,
+) -> String {
     let mut h = Sha256::new();
-    h.update(b"kova-static-lib-scope-v1\0");
+    h.update(b"kova-static-lib-scope-v2-def124\0");
     h.update(module_name.as_bytes());
     h.update(b"\0");
     h.update(kir_text.as_bytes());
     let dig = h.finalize();
     let tag: String = dig.iter().take(4).map(|b| format!("{:02x}", b)).collect();
 
+    let exported_set: HashSet<&str> = exported_c_symbols.iter().map(|s| s.as_str()).collect();
+    let isolate_all_non_exports = !exported_set.is_empty();
+    let vis_kw = if localize_single_unit { "local " } else { "hidden " };
+
     let mut renames: HashMap<String, String> = HashMap::new();
+    let mut vis_syms: HashSet<String> = HashSet::new();
     for line in kir_text.lines() {
         let trimmed = line.trim_start();
         if let Some(at_pos) = parse_fn_header_at_pos(trimmed)
             && let Some(sym) = parse_at_symbol(&trimmed[at_pos + 1..])
         {
             if let Some(rest) = sym.strip_prefix("kova_taut_") {
-                renames.insert(sym.to_string(), format!("__ksl_{}_{}", tag, rest));
+                let ns = format!("__ksl_{}_{}", tag, rest);
+                vis_syms.insert(ns.clone());
+                renames.insert(sym.to_string(), ns);
             } else if sym.starts_with("__kova_mk_")
                 || sym.starts_with("__kova_cold_")
                 || sym.starts_with("__kova_drop_")
                 || sym.starts_with("__kova_freeze_")
             {
-                renames.insert(sym.to_string(), format!("__ksl_{}_{}", tag, sym));
+                let ns = format!("__ksl_{}_{}", tag, sym);
+                vis_syms.insert(ns.clone());
+                renames.insert(sym.to_string(), ns);
+            } else if isolate_all_non_exports
+                && !exported_set.contains(sym)
+                && !trimmed.contains(".used")
+                && !trimmed.starts_with("used ")
+            {
+                let ns = format!("__ksl_{}_{}", tag, sym);
+                vis_syms.insert(ns.clone());
+                renames.insert(sym.to_string(), ns);
             }
-        } else if trimmed.starts_with("data @")
+        } else if (trimmed.starts_with("data @")
+            || trimmed.starts_with("data.mut @")
+            || trimmed.starts_with("bss @")
+            || trimmed.starts_with("tls @"))
             && let Some(at_pos) = trimmed.find('@')
             && let Some(sym) = parse_at_symbol(&trimmed[at_pos + 1..])
-            && (sym.starts_with("str_") || sym.starts_with("__kova_enum_"))
         {
-            renames.insert(sym.to_string(), format!("__ksl_{}_{}", tag, sym));
+            if sym.starts_with("str_")
+                || sym.starts_with("__kova_enum_")
+                || (isolate_all_non_exports && !exported_set.contains(sym))
+            {
+                let ns = format!("__ksl_{}_{}", tag, sym);
+                vis_syms.insert(ns.clone());
+                renames.insert(sym.to_string(), ns);
+            }
         }
     }
     if renames.is_empty() {
         return kir_text.to_string();
+    }
+
+    if !kir_fn_to_pkg.is_empty() {
+        let mut updated = BTreeMap::new();
+        for (k, v) in std::mem::take(kir_fn_to_pkg) {
+            let nk = renames.get(&k).cloned().unwrap_or(k);
+            updated.insert(nk, v);
+        }
+        *kir_fn_to_pkg = updated;
     }
 
     let bytes = kir_text.as_bytes();
@@ -1093,7 +1147,37 @@ pub(crate) fn scope_static_lib_internal_symbols(kir_text: &str, module_name: &st
         i += 1;
     }
     out.push_str(&kir_text[copy_from..]);
-    out
+
+    if !isolate_all_non_exports {
+        return out;
+    }
+    let mut with_vis = String::with_capacity(out.len() + vis_syms.len() * 8);
+    for line in out.lines() {
+        let trimmed = line.trim_start();
+        let needs_vis = if let Some(at_pos) = parse_fn_header_at_pos(trimmed)
+            && let Some(sym) = parse_at_symbol(&trimmed[at_pos + 1..])
+        {
+            vis_syms.contains(sym)
+                && !trimmed.starts_with("local ")
+                && !trimmed.starts_with("hidden ")
+        } else if (trimmed.starts_with("data @")
+            || trimmed.starts_with("data.mut @")
+            || trimmed.starts_with("bss @")
+            || trimmed.starts_with("tls @"))
+            && let Some(at_pos) = trimmed.find('@')
+            && let Some(sym) = parse_at_symbol(&trimmed[at_pos + 1..])
+        {
+            vis_syms.contains(sym)
+        } else {
+            false
+        };
+        if needs_vis {
+            with_vis.push_str(vis_kw);
+        }
+        with_vis.push_str(line);
+        with_vis.push('\n');
+    }
+    with_vis
 }
 
 #[cfg(test)]

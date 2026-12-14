@@ -32,7 +32,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 RT_CORE_DIR = ROOT / "packages" / "taut-rt-core"
 RT_CORE_TAUT = RT_CORE_DIR / "rt_core.taut"
-OUT_LL = ROOT / "crates" / "taut-rt-src" / "ir" / "taut_rt_core.ll"
+RETIRED_OUT_LL = ROOT / "crates" / "taut-rt-src" / "ir" / "taut_rt_core.ll"
 OUT_H = ROOT / "crates" / "taut-rt-src" / "c" / "taut_rt_core_gen.h"
 
 EXPORTED_FNS = [
@@ -533,11 +533,20 @@ static inline int64_t taut_rt_core_blocking_q_next(int64_t idx) {{
 def main() -> int:
     ap = argparse.ArgumentParser(description="Generate or drift-check Taut verified runtime microkernel artifacts.")
     ap.add_argument("--taut-bin", default=None, help="Path to taut binary")
-    ap.add_argument("--check", action="store_true", help="Fail if generated artifacts differ from checked-in files")
+    ap.add_argument("--check", action="store_true", help="Fail if generated C header differs or retired .ll blob exists")
+    ap.add_argument("--emit-ll", default=None, help="Optional path to emit live-compiled clean alwaysinline LLVM IR")
     args = ap.parse_args()
 
     taut_bin = find_taut_bin(args.taut_bin)
     src_sha256 = compute_pkg_sha256()
+
+    if RETIRED_OUT_LL.exists():
+        print(
+            f"FAIL-CLOSED (H17): retired checked-in `{RETIRED_OUT_LL.relative_to(ROOT)}` must not exist "
+            "(D-74 compiles rt_core on demand from embedded packages/taut-rt-core/*.taut)",
+            file=sys.stderr,
+        )
+        return 1
 
     # 1. Formally verify packages/taut-rt-core/ with strict overflow + MIR CFG verifier
     chk = subprocess.run(
@@ -580,21 +589,21 @@ def main() -> int:
         ll_out = extract_clean_ir(tmp_ll.read_text(encoding="utf-8"), src_sha256)
     h_out = render_c_header(src_sha256)
 
+    if args.emit_ll:
+        emit_p = Path(args.emit_ll)
+        emit_p.parent.mkdir(parents=True, exist_ok=True)
+        emit_p.write_text(ll_out, encoding="utf-8")
+
     if args.check:
-        if not OUT_LL.is_file() or OUT_LL.read_text(encoding="utf-8") != ll_out:
-            print(f"DRIFT: `{OUT_LL}` is out of sync with `packages/taut-rt-core/*.taut`; run `python3 scripts/gen_rt_core.py`", file=sys.stderr)
-            return 1
         if not OUT_H.is_file() or OUT_H.read_text(encoding="utf-8") != h_out:
             print(f"DRIFT: `{OUT_H}` is out of sync with `packages/taut-rt-core/*.taut`; run `python3 scripts/gen_rt_core.py`", file=sys.stderr)
             return 1
-        print(f"RT-Core Generator Drift Check PASS: {len(EXPORTED_FNS)} verified kernels (sha256={src_sha256[:12]})")
+        print(f"RT-Core Generator Drift Check PASS: {len(EXPORTED_FNS)} verified kernels (live IR, sha256={src_sha256[:12]})")
         return 0
 
-    OUT_LL.parent.mkdir(parents=True, exist_ok=True)
     OUT_H.parent.mkdir(parents=True, exist_ok=True)
-    OUT_LL.write_text(ll_out, encoding="utf-8")
     OUT_H.write_text(h_out, encoding="utf-8")
-    print(f"Generated {OUT_LL.relative_to(ROOT)} ({len(ll_out)}B) & {OUT_H.relative_to(ROOT)} ({len(h_out)}B) [{len(EXPORTED_FNS)} kernels, sha256={src_sha256[:12]}]")
+    print(f"Generated {OUT_H.relative_to(ROOT)} ({len(h_out)}B) [{len(EXPORTED_FNS)} live-verified kernels, sha256={src_sha256[:12]}]")
     return 0
 
 

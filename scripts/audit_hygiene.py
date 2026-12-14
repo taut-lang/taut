@@ -548,6 +548,37 @@ def check_tcb_boundary(errors: list[str]) -> None:
         )
 
 
+def check_no_checked_in_generated_ll(errors: list[str]) -> None:
+    """Reject checked-in generated `.ll` runtime blobs (`H17`, D-74 Wave 2).
+
+    Only the 4 small hand-written LLVM IR helper templates under `crates/taut-llvm/runtime/ir/`
+    are permitted in Git; Pure-Taut runtime modules compile on demand from embedded `.taut` sources.
+    """
+    import subprocess
+    allowed_prefix = "crates/taut-llvm/runtime/ir/"
+    res = subprocess.run(
+        ["git", "ls-files", "*.ll"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode == 0:
+        for line in res.stdout.splitlines():
+            p = line.strip()
+            if p and not p.startswith(allowed_prefix):
+                errors.append(
+                    f"[H17:no-checked-in-ll] {p}: generated .ll blob must not be committed to Git "
+                    f"(D-74: Pure-Taut runtime compiles on demand from embedded .taut sources)"
+                )
+    rt_ir_dir = ROOT / "crates/taut-rt-src/ir"
+    if rt_ir_dir.is_dir():
+        for p in sorted(rt_ir_dir.glob("*.ll")):
+            rel = p.relative_to(ROOT).as_posix()
+            errors.append(
+                f"[H17:no-checked-in-ll] {rel}: retired generated runtime .ll file must not exist under crates/taut-rt-src/ir/"
+            )
+
+
 def main() -> int:
     errors: list[str] = []
     check_duplicate_crypto_codec_tables(errors)
@@ -566,6 +597,7 @@ def main() -> int:
     check_decisions_governance(errors)
     check_arch_modularity_ratchets(errors)
     check_tcb_boundary(errors)
+    check_no_checked_in_generated_ll(errors)
     if errors:
         print(f"Hygiene audit FAILED ({len(errors)} violation(s)):", file=sys.stderr)
         for e in errors:
@@ -578,7 +610,8 @@ def main() -> int:
         "0 retired @ghost/@bitfield/@bits/let _ =, 0 legacy text/SIMD/firewalled StdIntrinsic calls outside std/, "
         "single-source C11 runtime + zero duplicate FNV-1a/GPT-2 BPE tables outside std/, "
         "0 tracked .wasm binaries, canonical stdlib OOP APIs, authoritative docs/DECISIONS.md governance, "
-        "H15 modularity & AST-sprawl ratchets, H16 TCB boundary & zero-escape kernel enforcement)"
+        "H15 modularity & AST-sprawl ratchets, H16 TCB boundary & zero-escape kernel enforcement, "
+        "H17 0 checked-in generated .ll blobs)"
     )
     return 0
 

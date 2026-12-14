@@ -656,8 +656,8 @@ pub fn emit_kir_from_mir(
                     {
                         Some(*dst)
                     }
-                    MirInst::AllocRecord { dst, record, .. }
-                        if !escaped_vals.contains(dst)
+                    MirInst::AllocRecord { dst, record, stack_promoted, .. }
+                        if (!escaped_vals.contains(dst) || *stack_promoted)
                             && record_drop_graph.is_flat_shell_record(Some(record.as_str())) =>
                     {
                         Some(*dst)
@@ -1054,13 +1054,16 @@ pub fn emit_kir_from_mir(
                         sname
                     };
                     match inst {
-                        MirInst::AllocRecord { dst, record, fields, .. }
-                            if !escaped_vals.contains(dst)
+                        MirInst::AllocRecord { dst, record, fields, stack_promoted, .. }
+                            if (!escaped_vals.contains(dst) || *stack_promoted)
                                 && !is_unboxed_scalar_rec(record, &unboxed_scalar_records)
                                 && !inline_pod_plan.inline_alloc_fields.contains_key(dst) =>
                         {
                             let words = layouts.record_word_count(record, fields);
-                            let sname = emit_hdr_slot(&mut body_out, "agg", dst.0, words, !call_passed_vals.contains(dst));
+                            let noesc = !*stack_promoted
+                                && !escaped_vals.contains(dst)
+                                && !call_passed_vals.contains(dst);
+                            let sname = emit_hdr_slot(&mut body_out, "agg", dst.0, words, noesc);
                             agg_slots.insert(*dst, sname);
                         }
                         MirInst::AllocEnum { dst, fields, .. }
@@ -1331,8 +1334,16 @@ pub fn emit_kir_from_mir(
                 let is_final_step =
                     step_idx + 1 == chain.steps.len() && chain.override_jump.is_none();
 
-                // Detect tail-call opportunity (never tailcall across inout params, exit frees, `@mem.no_cow`/`@mem.arena` epilogues, or stack-arg calls!)
-                let tailcall_idx: Option<usize> = if is_final_step && !(uses_taut_rt && ((!opts.no_runtime && f.is_no_cow) || f.is_arena)) {
+                let has_addr_of_local = f.blocks.iter().any(|b| {
+                    b.insts.iter().any(|i| {
+                        matches!(i, MirInst::Call { callee, .. } if matches!(callee.as_str(), "ptr_of" | "mut_ptr_of"))
+                    })
+                });
+                // Detect tail-call opportunity (never tailcall across inout params, exit frees, `ptr_of`/`mut_ptr_of` stack borrows, `@mem.no_cow`/`@mem.arena` epilogues, or stack-arg calls!)
+                let tailcall_idx: Option<usize> = if is_final_step
+                    && !has_addr_of_local
+                    && !(uses_taut_rt && ((!opts.no_runtime && f.is_no_cow) || f.is_arena))
+                {
                     bb.insts
                         .iter()
                         .rposition(|inst| !matches!(inst, MirInst::RcMove { .. } | MirInst::DropLocal { .. }))
@@ -2179,8 +2190,26 @@ pub fn emit_kir_from_mir(
         let _ = writeln!(header, "{}", decl);
     }
     drop(data_blobs);
+    let mut defined_syms: BTreeSet<&str> = emitted_fns.iter().map(|s| s.as_str()).collect();
+    for line in body_out.lines() {
+        let trimmed = line.trim_start();
+        if !trimmed.starts_with("extern ") && trimmed.contains("fn ") {
+            if let Some(at) = trimmed.find("fn @").or_else(|| trimmed.find(" @")) {
+                let after = &trimmed[at..];
+                if let Some(a2) = after.find('@') {
+                    let rest = &after[a2 + 1..];
+                    if let Some(lp) = rest.find('(') {
+                        defined_syms.insert(&rest[..lp]);
+                    }
+                }
+            }
+        }
+    }
     let mut extern_fns = Vec::with_capacity(extern_decls.len());
     for (name, decl) in extern_decls {
+        if defined_syms.contains(name.as_str()) {
+            continue;
+        }
         let _ = writeln!(header, "{}", decl);
         extern_fns.push(name);
     }

@@ -601,35 +601,33 @@ fn compile_with_options_impl(
             .any(|(_, u)| u.contains("@taut_simd_") || u.contains("simd_"));
     let mut pure_taut_rt_irs: Vec<(String, std::borrow::Cow<'static, str>)> = Vec::new();
     if use_pure_taut_core {
+        let core_ir = rt_compile::get_or_compile_pure_rt_ir(rt_compile::PureRtUnit::CoreAbi)?;
         for (chunk_tag, chunk_ir) in
-            rt_parallel::split_pure_rt_core_ir(taut_rt_src::RT_CORE_ABI_LLVM_IR_SRC, include_core_simd)
+            rt_parallel::split_pure_rt_core_ir(core_ir.as_str(), include_core_simd)
         {
             pure_taut_rt_irs.push((chunk_tag, std::borrow::Cow::Owned(chunk_ir)));
         }
     }
     if use_pure_taut_sync {
+        let sync_ir = rt_compile::get_or_compile_pure_rt_ir(rt_compile::PureRtUnit::SyncAbi)?;
         pure_taut_rt_irs.push((
             "sync_abi".to_string(),
-            std::borrow::Cow::Borrowed(taut_rt_src::RT_SYNC_ABI_LLVM_IR_SRC),
+            std::borrow::Cow::Owned((*sync_ir).clone()),
         ));
     }
     if use_pure_taut_pal {
-        if apple_target {
-            pure_taut_rt_irs.push((
-                "pal_darwin".to_string(),
-                std::borrow::Cow::Borrowed(taut_rt_src::RT_PAL_DARWIN_LLVM_IR_SRC),
-            ));
+        let (pal_tag, pal_unit) = if apple_target {
+            ("pal_darwin", rt_compile::PureRtUnit::PalDarwin)
         } else if windows_target {
-            pure_taut_rt_irs.push((
-                "pal_windows".to_string(),
-                std::borrow::Cow::Borrowed(taut_rt_src::RT_PAL_WINDOWS_LLVM_IR_SRC),
-            ));
+            ("pal_windows", rt_compile::PureRtUnit::PalWindows)
         } else {
-            pure_taut_rt_irs.push((
-                "pal_linux".to_string(),
-                std::borrow::Cow::Borrowed(taut_rt_src::RT_PAL_LINUX_LLVM_IR_SRC),
-            ));
-        }
+            ("pal_linux", rt_compile::PureRtUnit::PalLinux)
+        };
+        let pal_ir = rt_compile::get_or_compile_pure_rt_ir(pal_unit)?;
+        pure_taut_rt_irs.push((
+            pal_tag.to_string(),
+            std::borrow::Cow::Owned((*pal_ir).clone()),
+        ));
     }
 
     let mut rt_c = String::with_capacity(if skip_runtime_artifacts {

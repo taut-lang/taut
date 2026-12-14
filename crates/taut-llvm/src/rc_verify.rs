@@ -838,22 +838,34 @@ done:
 
     #[test]
     fn pure_taut_runtime_ir_files_pass_rc_balance_and_tbaa_verifiers() {
-        let ir_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../taut-rt-src/ir");
-        for name in [
-            "taut_rt_core_abi.ll",
-            "taut_rt_sync_abi.ll",
-            "taut_rt_pal_darwin.ll",
-            "taut_rt_pal_linux.ll",
-            "taut_rt_pal_windows.ll",
+        use crate::llvm_aot::rt_compile::{PureRtUnit, get_or_compile_pure_rt_ir};
+        for unit in [
+            PureRtUnit::RtCore,
+            PureRtUnit::CoreAbi,
+            PureRtUnit::SyncAbi,
+            PureRtUnit::PalDarwin,
+            PureRtUnit::PalLinux,
+            PureRtUnit::PalWindows,
         ] {
-            let p = ir_dir.join(name);
-            let ir = std::fs::read_to_string(&p)
-                .unwrap_or_else(|e| panic!("failed to read {}: {e}", p.display()));
-            verify_emitted_llvm_rc_balance(&ir)
-                .unwrap_or_else(|e| panic!("{name} failed static RC balance verifier: {e}"));
-            crate::tbaa_verify::verify_emitted_llvm_tbaa_soundness(&ir)
-                .unwrap_or_else(|e| panic!("{name} failed static TBAA verifier: {e}"));
+            let ir = get_or_compile_pure_rt_ir(unit)
+                .unwrap_or_else(|e| panic!("{} failed on-demand runtime compile: {e}", unit.tag()));
+            if unit != PureRtUnit::RtCore {
+                verify_emitted_llvm_rc_balance(ir.as_str())
+                    .unwrap_or_else(|e| panic!("{} failed static RC balance verifier: {e}", unit.tag()));
+                crate::tbaa_verify::verify_emitted_llvm_tbaa_soundness(ir.as_str())
+                    .unwrap_or_else(|e| panic!("{} failed static TBAA verifier: {e}", unit.tag()));
+                // DEF-124 regression guard: zero leaked `taut_fn_*` external symbols!
+                let leaked: Vec<&str> = ir
+                    .lines()
+                    .filter(|l| l.starts_with("define ") && !l.starts_with("define internal ") && l.contains("@taut_fn_"))
+                    .collect();
+                assert!(
+                    leaked.is_empty(),
+                    "DEF-124: {} leaked non-internal taut_fn_* symbols: {:?}",
+                    unit.tag(),
+                    leaked
+                );
+            }
         }
     }
 }

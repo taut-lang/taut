@@ -26,6 +26,7 @@ pub mod microkernel;
 pub use taut_lower::kova_prep as prep;
 pub mod reclaim;
 pub mod record_cow;
+pub mod rt_compile;
 pub mod split;
 pub mod ssa_opt;
 pub mod ssa_promote;
