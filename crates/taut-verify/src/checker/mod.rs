@@ -74,7 +74,7 @@ use crate::mir::{
 use crate::smt::{SmtOutcome, SmtQuery};
 use crate::sync_solver::{DistributedAppManifest, solve_distributed_manifest};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use taut_syntax::*;
 

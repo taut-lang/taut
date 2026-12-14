@@ -212,3 +212,172 @@ fn test_map_missing_hash() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn def121_impure_if_match_block_tail_intervals_l0_fast_and_fail_closed() {
+    let ok_src = r#"
+type Reg0_15 = Int where 0 <= self && self <= 15
+
+fn side_effect(inout buf List[Int], r Reg0_15) {
+    buf.push(r)
+}
+
+// Exact Kova x64 `div_r` pattern: impure `then` block with local `dt` + `else { rm }`.
+pub fn emit_div(inout buf List[Int], rn Reg0_15, rm Reg0_15) Reg0_15 {
+    let div_r = if rm == 0 || rm == 2 {
+        let dt = if rn == 10 { 11 } else { 10 }
+        side_effect(buf, dt)
+        dt
+    } else {
+        rm
+    }
+    side_effect(buf, div_r)
+    div_r
+}
+
+// Impure `match` with side effects in arms + direct argument & `var` reassignment.
+pub fn emit_match_and_block(inout buf List[Int], tag Int, rm Reg0_15) Reg0_15 {
+    let m_r = match tag {
+        0 => {
+            let tmp = 3
+            side_effect(buf, tmp)
+            tmp
+        }
+        1 => {
+            side_effect(buf, 7)
+            7
+        }
+        _ => rm
+    }
+    side_effect(buf, m_r)
+
+    var r Reg0_15 = 0
+    r = {
+        let b = if tag == 0 { 4 } else { 9 }
+        side_effect(buf, b)
+        b
+    }
+    side_effect(buf, r)
+
+    // Direct impure `if` passed straight as refined call argument:
+    side_effect(buf, if tag == 0 {
+        let k = 12
+        side_effect(buf, k)
+        k
+    } else {
+        rm
+    })
+    r
+}
+"#;
+    let prog = parse(ok_src).expect("parse ok");
+    let rep = check_program(&prog);
+    assert!(rep.ok, "DEF-121 valid program failed: {:?}", rep.diagnostics);
+    let l1_proofs: Vec<_> = rep
+        .proofs
+        .iter()
+        .filter(|p| p.tier == ProofTier::L1Smt)
+        .collect();
+    assert!(
+        l1_proofs.is_empty(),
+        "DEF-121: expected 0 L1-Z3 proofs (purely L0Fast), got: {:?}",
+        l1_proofs
+    );
+
+    // Negative control 1: out-of-range branch value (`16`) MUST fail closed with E0410!
+    let bad_oob = r#"
+type Reg0_15 = Int where 0 <= self && self <= 15
+fn side_effect(inout buf List[Int], r Int) { buf.push(r) }
+pub fn bad_div(inout buf List[Int], rm Reg0_15) Reg0_15 {
+    let div_r = if rm == 0 {
+        let dt = 16
+        side_effect(buf, dt)
+        dt
+    } else {
+        rm
+    }
+    div_r
+}
+"#;
+    let rep_oob = check_program(&parse(bad_oob).expect("parse bad_oob"));
+    assert!(!rep_oob.ok, "DEF-121 negative control 1 MUST fail closed on 16");
+    assert!(
+        rep_oob.diagnostics.iter().any(|d| d.code == "E0410"),
+        "expected E0410, got: {:?}",
+        rep_oob.diagnostics
+    );
+
+    // Negative control 2: unbounded Int parameter branch MUST fail closed!
+    let bad_unbounded = r#"
+type Reg0_15 = Int where 0 <= self && self <= 15
+fn side_effect(inout buf List[Int], r Int) { buf.push(r) }
+pub fn bad_unb(inout buf List[Int], u Int, rm Reg0_15) Reg0_15 {
+    let div_r = if rm == 0 {
+        side_effect(buf, u)
+        u
+    } else {
+        rm
+    }
+    div_r
+}
+"#;
+    let rep_unb = check_program(&parse(bad_unbounded).expect("parse bad_unbounded"));
+    assert!(!rep_unb.ok, "DEF-121 negative control 2 MUST fail closed on unbounded Int");
+    assert!(
+        rep_unb.diagnostics.iter().any(|d| d.code == "E0410" || d.code == "E0411"),
+        "expected E0410/E0411, got: {:?}",
+        rep_unb.diagnostics
+    );
+
+    // Negative control 3: `wrapping { ... }` MUST NOT fabricate non-wrapping bounds!
+    let bad_wrap = r#"
+type Reg0_15 = Int where 0 <= self && self <= 15
+fn side_effect(inout buf List[Int], r Int) { buf.push(r) }
+pub fn bad_wrapping(inout buf List[Int], a Reg0_15, b Int) Reg0_15 {
+    let w = wrapping {
+        let dt = if a == 0 { a + b } else { 1 }
+        side_effect(buf, dt)
+        dt
+    }
+    w
+}
+"#;
+    let rep_wrap = check_program(&parse(bad_wrap).expect("parse bad_wrap"));
+    assert!(!rep_wrap.ok, "DEF-121 negative control 3 MUST fail closed inside wrapping block");
+    assert!(
+        rep_wrap.diagnostics.iter().any(|d| d.code == "E0410" || d.code == "E0411"),
+        "expected E0410/E0411, got: {:?}",
+        rep_wrap.diagnostics
+    );
+
+    // Negative control 4: loop widening MUST NOT observe stale pre-loop expr_abs_ints!
+    let bad_loop = r#"
+type Reg0_15 = Int where 0 <= self && self <= 15
+fn side_effect(inout buf List[Int], r Int) { buf.push(r) }
+pub fn bad_loop_stale(inout buf List[Int], n Int, cond Bool) Reg0_15 {
+    var x Int = 0
+    var i Int = 0
+    var out Reg0_15 = 0
+    while i < n {
+        let v = if cond {
+            side_effect(buf, x)
+            x
+        } else {
+            0
+        }
+        out = v
+        x = x + 100
+        i = i + 1
+    }
+    out
+}
+"#;
+    let rep_loop = check_program(&parse(bad_loop).expect("parse bad_loop"));
+    assert!(!rep_loop.ok, "DEF-121 negative control 4 MUST fail closed when loop widens x");
+    assert!(
+        rep_loop.diagnostics.iter().any(|d| d.code == "E0410" || d.code == "E0411"),
+        "expected E0410/E0411, got: {:?}",
+        rep_loop.diagnostics
+    );
+}
+

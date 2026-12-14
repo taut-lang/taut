@@ -183,7 +183,7 @@ impl CheckerCtx {
                                                 } else {
                                                     ((1u64 << bw) - 1) as i128
                                                 };
-                                                let babs = env.eval_abs_int(&new_val_expr, None);
+                                                let babs = self.eval_checked_expr_abs_int(&new_val_expr, env);
                                                 if babs.interval.max < 0 || babs.interval.min > max_v {
                                                     self.acc.diagnostics.push(Diagnostic {
                                                         code: "E0410".into(),
@@ -284,7 +284,7 @@ impl CheckerCtx {
                                         let f_sk = field_decl.and_then(|f| self.float_scalar_of_ty(&f.ty));
                                         let dst_lk = format!("__len__{}__{}", var, field);
                                         let old_field_len = env.get_int(&dst_lk);
-                                        let new_abs = env.eval_abs_int(&new_val_expr, None);
+                                        let new_abs = self.eval_checked_expr_abs_int(&new_val_expr, env);
                                         let new_float_iv = env.eval_abs_float_with_prec(&new_val_expr, None, f_sk);
                                         let new_is_finite = env.eval_is_finite_with_prec(&new_val_expr, None, f_sk);
                                         let new_list_lit_len: Option<i64> = match &new_val_expr.kind {
@@ -600,7 +600,7 @@ impl CheckerCtx {
                                                 } else {
                                                     ((1u64 << bfd.bits) - 1) as i128
                                                 };
-                                                let babs = env.eval_abs_int(value, None);
+                                                let babs = self.eval_checked_expr_abs_int(value, env);
                                                 if babs.interval.max < 0 || babs.interval.min > max_v {
                                                     self.acc.diagnostics.push(Diagnostic {
                                                         code: "E0410".into(),

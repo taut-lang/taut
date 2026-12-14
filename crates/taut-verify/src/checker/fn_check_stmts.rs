@@ -315,7 +315,7 @@ impl CheckerCtx {
                         } else {
                             None
                         };
-                    let pre_abs = if self.fn_state.in_wrapping { AbsInt::top() } else if let Some(ref fk) = let_else_rec_field_src { env.get_int(fk) } else { env.eval_abs_int(value, None) };
+                    let pre_abs = if self.fn_state.in_wrapping { AbsInt::top() } else if let Some(ref fk) = let_else_rec_field_src { env.get_int(fk) } else { self.eval_checked_expr_abs_int(value, env) };
                     let pre_bit_mask = if let Some(ref fk) = let_else_rec_field_src {
                         env.bit_masks.get(fk).copied()
                     } else {
@@ -339,7 +339,7 @@ impl CheckerCtx {
                                     .map(|f| f.ty.clone())
                                     .unwrap_or_else(|| self.infer_expr_type(fexpr, var_types));
                                 let fsk = self.float_scalar_of_ty(&fty);
-                                let fabs = env.eval_abs_int(fexpr, None);
+                                let fabs = self.eval_checked_expr_abs_int(fexpr, env);
                                 let fiv = env.eval_abs_float_with_prec(fexpr, None, fsk);
                                 let ffin = env.eval_is_finite_with_prec(fexpr, None, fsk);
                                 let fp_info = expr_simple_path(fexpr).map(|fp| {
@@ -587,7 +587,7 @@ impl CheckerCtx {
                         for (tidx, eexpr) in telems.iter().enumerate() {
                             let tkey = format!("{}.{}", name, tidx);
                             let ety = self.infer_expr_type(eexpr, var_types);
-                            let eabs = env.eval_abs_int(eexpr, None);
+                            let eabs = self.eval_checked_expr_abs_int(eexpr, env);
                             env.set_int(tkey.clone(), eabs);
                             if let Some(fsort) = self.float_sort_of_ty(&ety) {
                                 self.fn_state.cur_float_sorts.insert(tkey.clone(), fsort);
@@ -1134,7 +1134,7 @@ impl CheckerCtx {
                                     .iter()
                                     .map(|e| {
                                         (
-                                            env.eval_abs_int(e, None),
+                                            self.eval_checked_expr_abs_int(e, env),
                                             env.eval_abs_float(e, None),
                                             env.eval_is_finite(e, None),
                                             expr_simple_path(e),

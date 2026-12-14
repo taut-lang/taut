@@ -307,10 +307,10 @@ impl CheckerCtx {
                         if let ExprKind::Int(n) = &expr.kind {
                             AbsInt::exact((*n as u64) as i128)
                         } else {
-                            env.eval_abs_int(expr, None)
+                            self.eval_checked_expr_abs_int(expr, env)
                         }
                     } else {
-                        env.eval_abs_int(expr, None)
+                        self.eval_checked_expr_abs_int(expr, env)
                     };
                     if abs.interval.max < lo || abs.interval.min > hi {
                         self.acc.diagnostics.push(Diagnostic {
@@ -970,7 +970,7 @@ impl CheckerCtx {
         if let Some(crs) = &call_ret_opt {
             check_env.rename_symbol(crs, &val_sym);
         } else {
-            let abs = env.eval_abs_int(expr, None);
+            let abs = self.eval_checked_expr_abs_int(expr, env);
             check_env.set_int(val_sym.clone(), abs);
         }
         if let ExprKind::Ident(vname) = &expr.kind {
@@ -1157,7 +1157,7 @@ impl CheckerCtx {
                             } else {
                                 ((1u64 << bw) - 1) as i128
                             };
-                            let abs = env.eval_abs_int(fval, None);
+                            let abs = self.eval_checked_expr_abs_int(fval, env);
                             if abs.interval.max < 0 || abs.interval.min > max_v {
                                 self.acc.diagnostics.push(Diagnostic {
                                     code: "E0410".into(),

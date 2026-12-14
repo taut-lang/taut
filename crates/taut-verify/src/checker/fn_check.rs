@@ -42,6 +42,7 @@ impl CheckerCtx {
         let prev_adt_vars = std::mem::take(&mut self.fn_state.cur_adt_vars);
         let prev_adt_subterms = std::mem::take(&mut self.fn_state.cur_adt_subterms);
         let prev_fn_decreases = std::mem::take(&mut self.fn_state.cur_fn_decreases);
+        let prev_expr_abs_ints = std::mem::take(&mut self.fn_state.expr_abs_ints);
         self.fn_state.ssa_counter = 0;
         self.fn_state.in_unsafe = f.is_unsafe;
         self.fn_state.in_ghost = f.is_ghost;
@@ -1357,6 +1358,7 @@ impl CheckerCtx {
         self.fn_state.cur_adt_vars = prev_adt_vars;
         self.fn_state.cur_adt_subterms = prev_adt_subterms;
         self.fn_state.cur_fn_decreases = prev_fn_decreases;
+        self.fn_state.expr_abs_ints = prev_expr_abs_ints;
     }
 
 }

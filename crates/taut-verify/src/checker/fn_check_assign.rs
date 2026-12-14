@@ -292,7 +292,7 @@ impl CheckerCtx {
                             let new_abs = if self.fn_state.in_wrapping {
                                 AbsInt::top()
                             } else {
-                                env.eval_abs_int(&new_expr, None)
+                                self.eval_checked_expr_abs_int(&new_expr, env)
                             };
                             let new_float_iv = env.eval_abs_float_with_prec(&new_expr, None, v_fsk);
                             let new_is_finite = env.eval_is_finite_with_prec(&new_expr, None, v_fsk);
@@ -334,7 +334,7 @@ impl CheckerCtx {
                                                         .map(|f| f.ty.clone())
                                                         .unwrap_or_else(|| self.infer_expr_type(fexpr, var_types));
                                                     let fsk = self.float_scalar_of_ty(&fty);
-                                                    let fabs = env.eval_abs_int(fexpr, None);
+                                                    let fabs = self.eval_checked_expr_abs_int(fexpr, env);
                                                     let fiv = env.eval_abs_float_with_prec(fexpr, None, fsk);
                                                     let ffin = env.eval_is_finite_with_prec(fexpr, None, fsk);
                                                     let mut frefs = BTreeSet::new();
@@ -789,7 +789,7 @@ impl CheckerCtx {
                                 if expr_simple_path(list_expr).is_some() {
                                     let lpath = expr_simple_path(list_expr).unwrap();
                                     let idx_proved_in_bounds = if let Some(alen) = fixed_arr_len {
-                                        let idx_abs = env.eval_abs_int(index, None);
+                                        let idx_abs = self.eval_checked_expr_abs_int(index, env);
                                         if idx_abs.interval.max < 0
                                             || idx_abs.interval.min >= alen as i128
                                         {

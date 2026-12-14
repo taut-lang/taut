@@ -1,6 +1,40 @@
 use super::*;
 
 impl CheckerCtx {
+    /// Evaluates the L0 abstract integer interval of `expr`, combining direct `env.eval_abs_int`
+    /// with any sound branch-joined interval recorded at `expr.id` during `check_expr` (`DEF-121`).
+    /// Strictly fail-closed on `NodeId::DUMMY` and inside `wrapping { ... }` blocks.
+    pub(super) fn eval_checked_expr_abs_int(&self, expr: &Expr, env: &L0Env) -> AbsInt {
+        let direct = env.eval_abs_int(expr, None);
+        if !self.fn_state.in_wrapping
+            && expr.id.is_valid()
+            && let Some(&cached) = self.fn_state.expr_abs_ints.get(&expr.id)
+        {
+            return direct.meet_preserving_wide(cached);
+        }
+        direct
+    }
+
+    /// Records a sound checked interval for `id`, or removes any stale entry whenever the
+    /// result is `None`, `Top`, empty, or computed inside `wrapping { ... }`.
+    pub(super) fn record_expr_abs_int(&mut self, id: NodeId, val: Option<AbsInt>) {
+        if !id.is_valid() {
+            return;
+        }
+        if self.fn_state.in_wrapping {
+            self.fn_state.expr_abs_ints.remove(&id);
+            return;
+        }
+        match val {
+            Some(abs) if abs != AbsInt::top() && !abs.interval.is_empty() => {
+                self.fn_state.expr_abs_ints.insert(id, abs);
+            }
+            _ => {
+                self.fn_state.expr_abs_ints.remove(&id);
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn check_expr(
         &mut self,
@@ -67,6 +101,7 @@ impl CheckerCtx {
                 else_branch,
             } => {
                 self.check_expr_if(
+                    expr.id,
                     cond,
                     then_block,
                     else_branch,
@@ -110,6 +145,14 @@ impl CheckerCtx {
                     &mut m,
                     saw_return,
                 );
+                let blk_abs = if block_always_diverges(blk) {
+                    None
+                } else {
+                    blk.tail
+                        .as_deref()
+                        .map(|t| self.eval_checked_expr_abs_int(t, env))
+                };
+                self.record_expr_abs_int(expr.id, blk_abs);
             }
             ExprKind::GenericInst { expr: inner, .. }
             | ExprKind::Await(inner)
@@ -1235,6 +1278,7 @@ impl CheckerCtx {
                     active_mutate,
                     saw_return,
                 );
+                self.record_expr_abs_int(expr.id, None);
             }
             ExprKind::Index { target, index } => {
                 self.check_expr(

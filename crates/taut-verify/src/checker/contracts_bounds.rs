@@ -465,7 +465,7 @@ impl CheckerCtx {
         }
         let lk = format!("__len__{}", lpath.replace('.', "__"));
         let len_iv = env.get_int(&lk).interval;
-        let idx_iv = env.eval_abs_int(index, None).interval;
+        let idx_iv = self.eval_checked_expr_abs_int(index, env).interval;
         if len_iv.min > len_iv.max
             || idx_iv.min > idx_iv.max
             || env.ints.values().any(|a| a.interval.min > a.interval.max)

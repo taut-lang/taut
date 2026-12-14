@@ -130,7 +130,7 @@ impl CheckerCtx {
             }
         }
         if let Some(te) = tail_expr {
-            let abs = env.eval_abs_int(te, None);
+            let abs = self.eval_checked_expr_abs_int(te, env);
             check_env.set_int(ret_sym.clone(), abs);
             if let Some((bm, bp)) = env.eval_bit_mask(te, None) {
                 check_env.set_bit_mask(ret_sym.clone(), bm, bp);
@@ -191,7 +191,7 @@ impl CheckerCtx {
             if let Some((_, fields)) = self.unwrap_record_lit_or_update(te) {
                 for (fname, fexpr) in &fields {
                     let rf = format!("{}.{}", ret_sym, fname);
-                    check_env.set_int(rf.clone(), env.eval_abs_int(fexpr, None));
+                    check_env.set_int(rf.clone(), self.eval_checked_expr_abs_int(fexpr, env));
                     if let Some(fp) = expr_simple_path(fexpr) {
                         check_env.diffs.insert((rf.clone(), fp.clone()), 0);
                         check_env.diffs.insert((fp.clone(), rf.clone()), 0);
@@ -220,7 +220,7 @@ impl CheckerCtx {
             } else if let ExprKind::Tuple(elems) = &te.kind {
                 for (tidx, eexpr) in elems.iter().enumerate() {
                     let rt = format!("{}.{}", ret_sym, tidx);
-                    check_env.set_int(rt.clone(), env.eval_abs_int(eexpr, None));
+                    check_env.set_int(rt.clone(), self.eval_checked_expr_abs_int(eexpr, env));
                     if let Some(ep) = expr_simple_path(eexpr) {
                         check_env.diffs.insert((rt.clone(), ep.clone()), 0);
                         check_env.diffs.insert((ep.clone(), rt.clone()), 0);

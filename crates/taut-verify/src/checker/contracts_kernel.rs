@@ -1251,7 +1251,13 @@ impl CheckerCtx {
         };
         let a_iv = env.eval_abs_int(left, None).interval;
         let b_iv = env.eval_abs_int(right, None).interval;
-        if a_iv.min < dom_lo || a_iv.max > dom_hi || b_iv.min < dom_lo || b_iv.max > dom_hi {
+        if a_iv.is_empty()
+            || b_iv.is_empty()
+            || a_iv.min < dom_lo
+            || a_iv.max > dom_hi
+            || b_iv.min < dom_lo
+            || b_iv.max > dom_hi
+        {
             return None;
         }
         let (a_mask, b_mask) = if matches!(bv_op, KernelBvOp::BitAnd | KernelBvOp::BitOr) {
@@ -1307,7 +1313,11 @@ impl CheckerCtx {
                         0i128
                     } else {
                         let lead = 128 - hi_bits.leading_zeros();
-                        ((1u128 << lead) - 1) as i128
+                        if lead >= 127 {
+                            i128::MAX
+                        } else {
+                            ((1u128 << lead) - 1) as i128
+                        }
                     };
                     let mut hi = upper_mask.min(dom_hi);
                     if let (Some(ma), Some(mb)) = (a_mask, b_mask) {

@@ -49,6 +49,7 @@ impl CheckerCtx {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn check_expr_if(
         &mut self,
+        expr_id: NodeId,
         cond: &Expr,
         then_block: &Block,
         else_branch: &Option<Box<Expr>>,
@@ -180,6 +181,38 @@ impl CheckerCtx {
                 merged
             }
         };
+        // DEF-121: Capture sound joined L0 integer interval across surviving `if`/`else`
+        // tails BEFORE dropping `then_env` / `else_env` (recovers bounds for impure `if` blocks).
+        let joined_if_abs: Option<AbsInt> = if let Some(eb) = else_branch {
+            let then_val = if then_diverges {
+                None
+            } else {
+                then_block
+                    .tail
+                    .as_deref()
+                    .map(|t| self.eval_checked_expr_abs_int(t, &then_env))
+            };
+            let else_val = if else_diverges {
+                None
+            } else {
+                else_state
+                    .as_ref()
+                    .map(|(e_env, _, _, _)| self.eval_checked_expr_abs_int(eb, e_env))
+            };
+            match (then_diverges, else_diverges) {
+                (false, true) => then_val,
+                (true, false) => else_val,
+                (false, false) => match (then_val, else_val) {
+                    (Some(a), Some(b)) => Some(a.join(b)),
+                    _ => None,
+                },
+                (true, true) => None,
+            }
+        } else {
+            None
+        };
+        self.record_expr_abs_int(expr_id, joined_if_abs);
+
         let mut mutated = BTreeSet::new();
         self.collect_mutated_targets_in_block(then_block, var_types, &mut mutated);
         if let Some(eb) = else_branch {
@@ -426,6 +459,7 @@ impl CheckerCtx {
         let mut fall_premises = smt_premises.clone();
         let mut mutated = BTreeSet::new();
         let mut branch_envs: Vec<L0Env> = Vec::new();
+        let mut joined_match_abs: Option<AbsInt> = None;
         let mut surviving_outer_states: Vec<(
             Box<L0Env>,
             BTreeSet<String>,
@@ -675,9 +709,15 @@ impl CheckerCtx {
                         BTreeSet::new(),
                     ));
                 }
+                let arm_abs = self.eval_checked_expr_abs_int(&arm.body, &arm_env);
+                joined_match_abs = Some(match joined_match_abs {
+                    Some(prev) => prev.join(arm_abs),
+                    None => arm_abs,
+                });
                 branch_envs.push(*arm_env);
             }
         }
+        self.record_expr_abs_int(expr.id, joined_match_abs);
         // If `match` has a UNIQUE surviving arm (all other arms diverge, e.g. `let ... else`),
         // any normal exit MUST have passed through that arm: soundly propagate outer-variable
         // pattern narrowing (`p.tag == 7`, `x in lo..=hi`, etc.) into the post-match environment!

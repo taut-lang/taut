@@ -232,6 +232,9 @@ pub(super) struct FnCheckState {
     pub(super) cur_file_id: u32,
     pub(super) cur_proof_inst: Option<String>,
     pub(super) cur_inferred_ensures: Vec<Expr>,
+    /// Sound post-check L0 integer intervals for checked compound expressions (`if`/`match`/`block`),
+    /// keyed strictly by valid `NodeId` (`NodeId::DUMMY` is never stored or queried; wrapping contexts clear).
+    pub(super) expr_abs_ints: HashMap<NodeId, AbsInt>,
 }
 
 impl FnCheckState {
@@ -263,6 +266,7 @@ impl FnCheckState {
         self.cur_outer_mutable_vars = BTreeSet::new();
         self.cur_closure_mutated_vars = BTreeSet::new();
         self.cur_inferred_ensures = Vec::new();
+        self.expr_abs_ints.clear();
     }
 }
 
