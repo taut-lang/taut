@@ -1,0 +1,714 @@
+// packages/taut-pkg/api/extractor_expr.taut
+// Canonical AST Type & Expression Formatter + Token-Assisted Span Recovery
+// over `taut_compiler.syntax` (`D-70` exact parity with `crates/taut-pkg/src/api_spec.rs`).
+
+import std.collections
+import std.text
+import taut_compiler.syntax
+
+pub pure fn ext_canonicalize_type_name(name Text, aliases collections.Map[Text, Text]) Text {
+    let dot = sp_find_byte(name, b'.', 0)
+    if dot > 0 && dot < name.len() {
+        let prefix = api_slice(name, 0, dot)
+        let rest = api_slice(name, dot + 1, name.len())
+        match aliases.get(prefix) {
+            Some(full_pkg) => { return full_pkg ++ "." ++ rest }
+            None => {}
+        }
+    }
+    name
+}
+
+pub pure fn ext_collect_import_aliases(
+    arena syntax.AstArena,
+    decls List[syntax.DeclId]
+) collections.Map[Text, Text] {
+    var aliases collections.Map[Text, Text] = collections.Map.new()
+    let dn = decls.len()
+    var i = 0
+    while i < dn {
+        let did = decls[i]
+        if did.is_some() {
+            let idx = did.raw() - 1
+            if idx >= 0 && idx < arena.decls.len() {
+                let d = arena.decls[idx]
+                if d.kind.tag() == syntax.DeclKind.DkImport.tag() {
+                    let path = d.name
+                    let alias = d.target_name
+                    if path.contains(".{") || path.ends_with(".*") {
+                        // Selective or glob import: does not bind a namespace alias.
+                    } else if path.contains("/") || path.ends_with(".taut") {
+                        if !alias.is_empty() {
+                            aliases.set(alias, path)
+                        }
+                    } else if !path.is_empty() {
+                        let ns = if !alias.is_empty() {
+                            alias
+                        } else {
+                            let segs = path.split(".")
+                            let sn = segs.len()
+                            if sn > 0 { segs[sn - 1] } else { path }
+                        }
+                        aliases.set(ns, path)
+                    }
+                }
+            }
+        }
+        i = api_step_inc(i)
+    }
+    aliases
+}
+
+pub pure fn ext_tok_at_or_after(tokens List[syntax.Token], byte_off Int) Int {
+    let n = tokens.len()
+    var lo Int = 0
+    var hi Int = n
+    while lo < hi && lo >= 0 && hi <= n {
+        let diff = hi - lo
+        let half = diff / 2
+        if half < 0 || half >= diff {
+            break
+        }
+        let mid = lo + half
+        if mid < 0 || mid >= n {
+            break
+        }
+        if tokens[mid].span.start.raw() < byte_off {
+            lo = api_step_inc(mid)
+        } else {
+            hi = mid
+        }
+    }
+    lo
+}
+
+pub pure fn ext_escape_str_lit(s Text) Text {
+    let b = text.TextBuilder.new()
+    b.push("\"")
+    let n = s.len()
+    var i = 0
+    while i < n {
+        let ch = s.byte_at(i)
+        if ch == b'\\' {
+            b.push("\\\\")
+        } else if ch == b'"' {
+            b.push("\\\"")
+        } else if ch == b'\n' {
+            b.push("\\n")
+        } else if ch == b'\r' {
+            b.push("\\r")
+        } else if ch == b'\t' {
+            b.push("\\t")
+        } else {
+            b.push_byte(ch)
+        }
+        i = api_step_inc(i)
+    }
+    b.push("\"")
+    b.finish()
+}
+
+pure fn ext_strip_int_suffix(s Text) Text {
+    let suffixes = ["i128", "u128", "i64", "u64", "i32", "u32", "i16", "u16", "i8", "u8"]
+    var i = 0
+    while i < suffixes.len() {
+        match s.strip_suffix(suffixes[i]) {
+            Some(r) => { return r }
+            None => {}
+        }
+        i = api_step_inc(i)
+    }
+    s
+}
+
+pub pure fn ext_format_int_lit(raw Text) Text {
+    let stripped = ext_strip_int_suffix(raw.trim())
+    let b = text.TextBuilder.new()
+    let n = stripped.len()
+    var i = 0
+    while i < n {
+        let ch = stripped.byte_at(i)
+        if ch != b'_' {
+            b.push_byte(ch)
+        }
+        i = api_step_inc(i)
+    }
+    let clean = b.finish()
+    let cn = clean.len()
+    if cn == 0 {
+        return "0"
+    }
+    if clean.starts_with("0x") || clean.starts_with("0X") {
+        var acc = 0
+        var k = 2
+        while k < cn
+            invariant acc >= 0
+        {
+            let c = clean.byte_at(k)
+            let d = if c >= b'0' && c <= b'9' {
+                c - b'0'
+            } else if c >= b'a' && c <= b'f' {
+                10 + (c - b'a')
+            } else if c >= b'A' && c <= b'F' {
+                10 + (c - b'A')
+            } else {
+                0
+            }
+            if acc <= 576460752303423486 {
+                acc = acc * 16 + d
+            }
+            k = api_step_inc(k)
+        }
+        return acc.to_text()
+    }
+    if clean.starts_with("0b") || clean.starts_with("0B") {
+        var acc = 0
+        var k = 2
+        while k < cn
+            invariant acc >= 0
+        {
+            let c = clean.byte_at(k)
+            let d = if c == b'1' { 1 } else { 0 }
+            if acc <= 4611686018427387900 {
+                acc = acc * 2 + d
+            }
+            k = api_step_inc(k)
+        }
+        return acc.to_text()
+    }
+    if clean.starts_with("0o") || clean.starts_with("0O") {
+        var acc = 0
+        var k = 2
+        while k < cn
+            invariant acc >= 0
+        {
+            let c = clean.byte_at(k)
+            let d = if c >= b'0' && c <= b'7' { c - b'0' } else { 0 }
+            if acc <= 1152921504606846970 {
+                acc = acc * 8 + d
+            }
+            k = api_step_inc(k)
+        }
+        return acc.to_text()
+    }
+    clean
+}
+
+pub pure fn ext_format_float_lit(raw Text) Text {
+    var s = raw.trim()
+    match s.strip_suffix("f64") {
+        Some(r) => { s = r }
+        None => match s.strip_suffix("f32") {
+            Some(r) => { s = r }
+            None => {}
+        }
+    }
+    let b = text.TextBuilder.new()
+    let n = s.len()
+    var i = 0
+    while i < n {
+        let ch = s.byte_at(i)
+        if ch != b'_' {
+            b.push_byte(ch)
+        }
+        i = api_step_inc(i)
+    }
+    let clean = b.finish()
+    if clean.contains(".") || clean.contains("e") || clean.contains("E") {
+        clean
+    } else {
+        clean ++ ".0"
+    }
+}
+
+pub pure fn ext_binop_prec(op syntax.BinOpKind) Int {
+    match op {
+        BinOr => 2
+        BinAnd => 3
+        BinEq | BinNe | BinLt | BinLe | BinGt | BinGe => 4
+        BinBitOr => 5
+        BinBitXor => 6
+        BinBitAnd => 7
+        BinShl | BinShr => 8
+        BinAdd | BinSub | BinConcat => 9
+        BinMul | BinDiv | BinRem | BinMatMul => 10
+        BinNone => 0
+    }
+}
+
+pub pure fn ext_binop_sym(op syntax.BinOpKind) Text {
+    match op {
+        BinOr => "||"
+        BinAnd => "&&"
+        BinBitOr => "|"
+        BinBitXor => "^"
+        BinBitAnd => "&"
+        BinEq => "=="
+        BinNe => "!="
+        BinLt => "<"
+        BinLe => "<="
+        BinGt => ">"
+        BinGe => ">="
+        BinShl => "<<"
+        BinShr => ">>"
+        BinAdd => "+"
+        BinSub => "-"
+        BinConcat => "++"
+        BinMul => "*"
+        BinDiv => "/"
+        BinRem => "%"
+        BinMatMul => "@"
+        BinNone => "?"
+    }
+}
+
+pub pure fn ext_format_type(
+    arena syntax.AstArena,
+    tokens List[syntax.Token],
+    tid syntax.TypeId,
+    aliases collections.Map[Text, Text]
+) Text {
+    if !tid.is_some() {
+        return "Unit"
+    }
+    let idx = tid.raw() - 1
+    if idx < 0 || idx >= arena.types.len() {
+        return "Unit"
+    }
+    let node = arena.types[idx]
+    match node.kind {
+        TyNamed => {
+            let b = text.TextBuilder.new()
+            let at_pos = sp_find_byte(node.name, b'@', 0)
+            if at_pos > 0 && at_pos < node.name.len() {
+                b.push(ext_canonicalize_type_name(api_slice(node.name, 0, at_pos), aliases))
+                b.push(api_slice(node.name, at_pos, node.name.len()))
+            } else {
+                b.push(ext_canonicalize_type_name(node.name, aliases))
+            }
+            let an = node.args.len()
+            if an > 0 {
+                b.push("[")
+                var i = 0
+                while i < an {
+                    if i > 0 { b.push(", ") }
+                    b.push(ext_format_type(arena, tokens, node.args[i], aliases))
+                    i = api_step_inc(i)
+                }
+                b.push("]")
+            }
+            b.finish()
+        }
+        TyDyn => {
+            let b = text.TextBuilder.new()
+            b.push("dyn ")
+            b.push(ext_canonicalize_type_name(node.name, aliases))
+            let an = node.args.len()
+            if an > 0 {
+                b.push("[")
+                var i = 0
+                while i < an {
+                    if i > 0 { b.push(", ") }
+                    b.push(ext_format_type(arena, tokens, node.args[i], aliases))
+                    i = api_step_inc(i)
+                }
+                b.push("]")
+            }
+            b.finish()
+        }
+        TyTuple => {
+            let b = text.TextBuilder.new()
+            b.push("(")
+            let an = node.args.len()
+            var i = 0
+            while i < an {
+                if i > 0 { b.push(", ") }
+                b.push(ext_format_type(arena, tokens, node.args[i], aliases))
+                i = api_step_inc(i)
+            }
+            b.push(")")
+            b.finish()
+        }
+        TyFn => {
+            let b = text.TextBuilder.new()
+            b.push("fn(")
+            let an = node.args.len()
+            var i = 0
+            while i < an {
+                if i > 0 { b.push(", ") }
+                b.push(ext_format_type(arena, tokens, node.args[i], aliases))
+                i = api_step_inc(i)
+            }
+            b.push(")")
+            if node.ret_ty.is_some() {
+                b.push(" ")
+                b.push(ext_format_type(arena, tokens, node.ret_ty, aliases))
+            }
+            if node.effects.len() > 0 {
+                b.push(" / ")
+                b.push(api_join_texts(node.effects, ", "))
+            }
+            b.finish()
+        }
+        TyArray => {
+            let elem_s = if node.args.len() > 0 {
+                ext_format_type(arena, tokens, node.args[0], aliases)
+            } else {
+                "Unit"
+            }
+            let len_s = ext_format_expr(arena, tokens, node.arr_len, aliases, 0)
+            "[" ++ elem_s ++ "; " ++ len_s ++ "]"
+        }
+        TyInferred => "_"
+    }
+}
+
+pure fn ext_slice_tokens_for_range(tokens List[syntax.Token], start_idx Int, end_idx Int) List[syntax.Token] {
+    var out List[syntax.Token] = []
+    let n = tokens.len()
+    var i = if start_idx < 0 { 0 } else { start_idx }
+    let lim = if end_idx > n { n } else { end_idx }
+    while i < lim {
+        out.push(tokens[i])
+        i = api_step_inc(i)
+    }
+    out.push(syntax.Token.new(syntax.TokKind.Eof, "", syntax.Span.zero()))
+    out
+}
+
+pure fn ext_generic_inst_suffix_between(
+    tokens List[syntax.Token],
+    after_byte Int,
+    before_byte Int,
+    aliases collections.Map[Text, Text]
+) Text {
+    let n = tokens.len()
+    var ti = ext_tok_at_or_after(tokens, after_byte)
+    while ti < n && tokens[ti].span.start.raw() < before_byte {
+        if tokens[ti].is_kind(syntax.TokKind.LBracket) {
+            let open_ti = ti
+            var depth = 0
+            var k = ti
+            var close_ti = -1
+            while k < n && tokens[k].span.start.raw() < before_byte {
+                if tokens[k].is_kind(syntax.TokKind.LBracket) {
+                    depth = api_step_inc(depth)
+                } else if tokens[k].is_kind(syntax.TokKind.RBracket) {
+                    depth = api_step_dec(depth)
+                    if depth == 0 {
+                        close_ti = k
+                        break
+                    }
+                }
+                k = api_step_inc(k)
+            }
+            if close_ti > open_ti {
+                let sub = ext_slice_tokens_for_range(tokens, open_ti + 1, close_ti)
+                var p = syntax.Parser.new(sub, false)
+                let b = text.TextBuilder.new()
+                b.push("[")
+                var first = true
+                while !p.at_eof() {
+                    p.skip_newlines()
+                    if p.at_eof() { break }
+                    match p.parse_type_expr() {
+                        Ok(tid) => {
+                            if !first { b.push(", ") }
+                            first = false
+                            b.push(ext_format_type(p.arena, sub, tid, aliases))
+                        }
+                        Err(_) => { break }
+                    }
+                    p.skip_newlines()
+                    if !p.eat(syntax.TokKind.Comma) { break }
+                }
+                b.push("]")
+                return b.finish()
+            }
+            break
+        }
+        ti = api_step_inc(ti)
+    }
+    ""
+}
+
+pure fn ext_format_quantifier(
+    arena syntax.AstArena,
+    tokens List[syntax.Token],
+    node syntax.ExprNode,
+    is_forall Bool,
+    aliases collections.Map[Text, Text]
+) Text {
+    let kw = if is_forall { "forall" } else { "exists" }
+    let n = tokens.len()
+    let kw_ti = ext_tok_at_or_after(tokens, node.span.start.raw())
+    var var_name = "i"
+    var is_typed = false
+    var type_s = ""
+    let next_ti = api_step_inc(kw_ti)
+    if next_ti < n && tokens[next_ti].is_kind(syntax.TokKind.Ident) {
+        var_name = tokens[next_ti].text
+        let after_v = api_step_inc(next_ti)
+        if after_v < n && !tokens[after_v].is_kind(syntax.TokKind.KwIn) {
+            is_typed = true
+            let start_ty = if tokens[after_v].is_kind(syntax.TokKind.Colon) {
+                api_step_inc(after_v)
+            } else {
+                after_v
+            }
+            var end_ty = start_ty
+            while end_ty < n && !tokens[end_ty].is_kind(syntax.TokKind.Colon)
+                && !tokens[end_ty].is_kind(syntax.TokKind.FatArrow)
+                && !tokens[end_ty].is_kind(syntax.TokKind.LBrace)
+                && !tokens[end_ty].is_kind(syntax.TokKind.At) {
+                end_ty = api_step_inc(end_ty)
+            }
+            let sub = ext_slice_tokens_for_range(tokens, start_ty, end_ty)
+            var p = syntax.Parser.new(sub, false)
+            match p.parse_type_expr() {
+                Ok(tid) => { type_s = ext_format_type(p.arena, sub, tid, aliases) }
+                Err(_) => {}
+            }
+        }
+    }
+    let body_s = ext_format_expr(arena, tokens, node.lhs, aliases, 0)
+    if is_typed && !type_s.is_empty() {
+        return kw ++ " " ++ var_name ++ " " ++ type_s ++ ": " ++ body_s
+    }
+    if node.args.len() > 0 {
+        let dom_id = node.args[0]
+        if dom_id.is_some() {
+            let didx = dom_id.raw() - 1
+            if didx >= 0 && didx < arena.exprs.len() {
+                let dn = arena.exprs[didx]
+                if dn.kind.tag() == syntax.ExprKind.ExRange.tag() {
+                    let lo_s = ext_format_expr(arena, tokens, dn.lhs, aliases, 0)
+                    let hi_s = ext_format_expr(arena, tokens, dn.rhs, aliases, 0)
+                    return kw ++ " " ++ var_name ++ " in " ++ lo_s ++ ".." ++ hi_s ++ ": " ++ body_s
+                }
+            }
+        }
+    }
+    kw ++ " " ++ var_name ++ ": " ++ body_s
+}
+
+pub pure fn ext_format_expr(
+    arena syntax.AstArena,
+    tokens List[syntax.Token],
+    eid syntax.ExprId,
+    aliases collections.Map[Text, Text],
+    parent_prec Int
+) Text {
+    if !eid.is_some() {
+        return "<expr>"
+    }
+    let idx = eid.raw() - 1
+    if idx < 0 || idx >= arena.exprs.len() {
+        return "<expr>"
+    }
+    let node = arena.exprs[idx]
+    match node.kind {
+        ExInt => ext_format_int_lit(node.text)
+        ExFloat => ext_format_float_lit(node.text)
+        ExBool => node.text
+        ExStr => ext_escape_str_lit(node.text)
+        ExCStr => "c" ++ ext_escape_str_lit(node.text)
+        ExByteStr => "b" ++ ext_escape_str_lit(node.text)
+        ExIdent => node.text
+        ExUnary => {
+            let sym = match node.un_op {
+                UnNeg => "-"
+                UnNot => "!"
+                UnBitNot => "~"
+                UnAwait => "await "
+            }
+            sym ++ ext_format_expr(arena, tokens, node.lhs, aliases, 11)
+        }
+        ExImplies => {
+            let ls = ext_format_expr(arena, tokens, node.lhs, aliases, 1)
+            let rs = ext_format_expr(arena, tokens, node.rhs, aliases, 2)
+            let body = ls ++ " => " ++ rs
+            if 1 < parent_prec { "(" ++ body ++ ")" } else { body }
+        }
+        ExBinary => {
+            let p = ext_binop_prec(node.bin_op)
+            let ls = ext_format_expr(arena, tokens, node.lhs, aliases, p)
+            let rs = ext_format_expr(arena, tokens, node.rhs, aliases, api_step_inc(p))
+            let body = ls ++ " " ++ ext_binop_sym(node.bin_op) ++ " " ++ rs
+            if p < parent_prec { "(" ++ body ++ ")" } else { body }
+        }
+        ExCall => {
+            var callee_s = ext_format_expr(arena, tokens, node.lhs, aliases, 12)
+            if node.lhs.is_some() {
+                let lidx = node.lhs.raw() - 1
+                if lidx >= 0 && lidx < arena.exprs.len() {
+                    let gs = ext_generic_inst_suffix_between(
+                        tokens,
+                        arena.exprs[lidx].span.end.raw(),
+                        node.span.start.raw(),
+                        aliases
+                    )
+                    if !gs.is_empty() {
+                        callee_s = callee_s ++ gs
+                    }
+                }
+            }
+            let b = text.TextBuilder.new()
+            b.push(callee_s)
+            b.push("(")
+            let an = node.args.len()
+            var i = 0
+            while i < an {
+                if i > 0 { b.push(", ") }
+                b.push(ext_format_expr(arena, tokens, node.args[i], aliases, 0))
+                i = api_step_inc(i)
+            }
+            b.push(")")
+            b.finish()
+        }
+        ExMethodCall => {
+            var recv_s = ext_format_expr(arena, tokens, node.lhs, aliases, 12)
+            if node.lhs.is_some() {
+                let lidx = node.lhs.raw() - 1
+                if lidx >= 0 && lidx < arena.exprs.len() {
+                    let ln = arena.exprs[lidx]
+                    if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                        match aliases.get(ln.text) {
+                            Some(full) => { recv_s = full }
+                            None => {}
+                        }
+                    }
+                    let gs = ext_generic_inst_suffix_between(
+                        tokens,
+                        ln.span.end.raw(),
+                        node.span.start.raw(),
+                        aliases
+                    )
+                    if !gs.is_empty() {
+                        recv_s = recv_s ++ gs
+                    }
+                }
+            }
+            let b = text.TextBuilder.new()
+            b.push(recv_s)
+            b.push(".")
+            b.push(node.text)
+            b.push("(")
+            let an = node.args.len()
+            var i = 0
+            while i < an {
+                if i > 0 { b.push(", ") }
+                b.push(ext_format_expr(arena, tokens, node.args[i], aliases, 0))
+                i = api_step_inc(i)
+            }
+            b.push(")")
+            b.finish()
+        }
+        ExField => {
+            if node.lhs.is_some() {
+                let lidx = node.lhs.raw() - 1
+                if lidx >= 0 && lidx < arena.exprs.len() {
+                    let ln = arena.exprs[lidx]
+                    if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                        match aliases.get(ln.text) {
+                            Some(full) => { return full ++ "." ++ node.text }
+                            None => {}
+                        }
+                    }
+                }
+            }
+            ext_format_expr(arena, tokens, node.lhs, aliases, 12) ++ "." ++ node.text
+        }
+        ExTupleIdx => ext_format_expr(arena, tokens, node.lhs, aliases, 12) ++ "." ++ node.text
+        ExIndex => {
+            ext_format_expr(arena, tokens, node.lhs, aliases, 12)
+                ++ "[" ++ ext_format_expr(arena, tokens, node.rhs, aliases, 0) ++ "]"
+        }
+        ExOld => {
+            let inner = if node.args.len() > 0 { node.args[0] } else { node.lhs }
+            "old(" ++ ext_format_expr(arena, tokens, inner, aliases, 0) ++ ")"
+        }
+        ExTry => ext_format_expr(arena, tokens, node.lhs, aliases, 12) ++ "?"
+        ExAwait => "await " ++ ext_format_expr(arena, tokens, node.lhs, aliases, 11)
+        ExRange => {
+            ext_format_expr(arena, tokens, node.lhs, aliases, 10)
+                ++ ".." ++ ext_format_expr(arena, tokens, node.rhs, aliases, 10)
+        }
+        ExTuple => {
+            let b = text.TextBuilder.new()
+            b.push("(")
+            let an = node.args.len()
+            var i = 0
+            while i < an {
+                if i > 0 { b.push(", ") }
+                b.push(ext_format_expr(arena, tokens, node.args[i], aliases, 0))
+                i = api_step_inc(i)
+            }
+            b.push(")")
+            b.finish()
+        }
+        ExList => {
+            let b = text.TextBuilder.new()
+            b.push("[")
+            let an = node.args.len()
+            var i = 0
+            while i < an {
+                if i > 0 { b.push(", ") }
+                b.push(ext_format_expr(arena, tokens, node.args[i], aliases, 0))
+                i = api_step_inc(i)
+            }
+            b.push("]")
+            b.finish()
+        }
+        ExArrayRepeat => {
+            "[" ++ ext_format_expr(arena, tokens, node.lhs, aliases, 0)
+                ++ "; " ++ ext_format_expr(arena, tokens, node.rhs, aliases, 0) ++ "]"
+        }
+        ExCast => {
+            let op_s = if node.text == "as?" { " as? " } else { " as " }
+            let body = ext_format_expr(arena, tokens, node.lhs, aliases, 11)
+                ++ op_s ++ ext_format_type(arena, tokens, node.ty, aliases)
+            if 11 < parent_prec && op_s == " as " { "(" ++ body ++ ")" } else { body }
+        }
+        ExForall => ext_format_quantifier(arena, tokens, node, true, aliases)
+        ExExists => ext_format_quantifier(arena, tokens, node, false, aliases)
+        ExBlock => {
+            if node.stmts.len() == 1 {
+                let sid = node.stmts[0]
+                if sid.is_some() {
+                    let sidx = sid.raw() - 1
+                    if sidx >= 0 && sidx < arena.stmts.len() {
+                        let st = arena.stmts[sidx]
+                        if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                            return ext_format_expr(arena, tokens, st.expr, aliases, parent_prec)
+                        }
+                    }
+                }
+            }
+            "{ ... }"
+        }
+        ExIf => {
+            let c = ext_format_expr(arena, tokens, node.cond, aliases, 0)
+            var t = "..."
+            if node.stmts.len() == 1 {
+                let sid = node.stmts[0]
+                if sid.is_some() {
+                    let sidx = sid.raw() - 1
+                    if sidx >= 0 && sidx < arena.stmts.len() {
+                        let st = arena.stmts[sidx]
+                        if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                            t = ext_format_expr(arena, tokens, st.expr, aliases, 0)
+                        }
+                    }
+                }
+            }
+            if node.rhs.is_some() {
+                "if " ++ c ++ " { " ++ t ++ " } else { "
+                    ++ ext_format_expr(arena, tokens, node.rhs, aliases, 0) ++ " }"
+            } else {
+                "if " ++ c ++ " { " ++ t ++ " }"
+            }
+        }
+        _ => "<expr>"
+    }
+}

@@ -1,0 +1,734 @@
+// packages/taut-pkg/api/spec_parser.taut
+// Pure-Taut Canonical `api/*.txt` Line Parser & `api/` Directory Loader (`D-70`).
+
+import std.os.fs
+import std.text
+
+pub record ApiSpecParser {
+    pub next_id Int
+}
+
+impl ApiSpecParser {
+    pub pure fn new() ApiSpecParser {
+        ApiSpecParser { next_id = 1 }
+    }
+
+    pure fn alloc_id(inout self) Int {
+        let id = self.next_id
+        self.next_id = api_step_inc(self.next_id)
+        id
+    }
+
+    pub pure fn parse_line(inout self, raw Text) Result[Option[ApiEntry], Text] {
+        let trimmed = raw.trim()
+        if trimmed.is_empty() || trimmed.starts_with("#") {
+            return Ok(None)
+        }
+        let (body, has_tag, tag) = sp_strip_trailing_tag(trimmed)
+        let rest = match body.strip_prefix("pkg ") {
+            Some(r) => r
+            None => { return Err("expected `pkg <mod>, ...`, got `" ++ body ++ "`") }
+        }
+        let comma = sp_find_byte(rest, b',', 0)
+        if comma < 0 || comma >= rest.len() {
+            return Err("missing `,` after package name in `" ++ body ++ "`")
+        }
+        let pkg = api_slice(rest, 0, comma).trim()
+        let decl = api_slice(rest, comma + 1, rest.len()).trim()
+        let eid = self.alloc_id()
+
+        // 1. fn
+        match decl.strip_prefix("fn ") {
+            Some(after) => {
+                let (name, tps, rem) = sp_parse_name_and_tparams(after)
+                let close = sp_find_matching_delim(rem, 0, b'(', b')')
+                if close < 0 || close >= rem.len() {
+                    return Err("malformed fn parameter list in `" ++ body ++ "`")
+                }
+                let params = sp_parse_param_list(api_slice(rem, 1, close))
+                let (ret_ty, g, reqs, enss, _) = sp_parse_callable_tail(api_slice(rem, close + 1, rem.len()))
+                var e = ApiEntry.empty(eid, pkg, ApiItemKind.AkFn, name)
+                e.type_params = tps
+                e.params = params
+                e.ret_ty = ret_ty
+                e.guarantees = g
+                e.requires = reqs
+                e.ensures = enss
+                e.has_tag = has_tag
+                e.tag = tag
+                e.finalize()
+                return Ok(Some(e))
+            }
+            None => {}
+        }
+
+        // 2. method
+        match decl.strip_prefix("method (") {
+            Some(after) => {
+                let syn = "(" ++ after
+                let r_close_syn = sp_find_matching_delim(syn, 0, b'(', b')')
+                if r_close_syn < 1 || r_close_syn > after.len() {
+                    return Err("malformed method receiver in `" ++ body ++ "`")
+                }
+                let r_close = r_close_syn - 1
+                let recv = api_slice(after, 0, r_close).trim()
+                let after_recv = api_slice(after, r_close + 1, after.len()).trim()
+                let (name, tps, rem) = sp_parse_name_and_tparams(after_recv)
+                let close = sp_find_matching_delim(rem, 0, b'(', b')')
+                if close < 0 || close >= rem.len() {
+                    return Err("malformed method parameter list in `" ++ body ++ "`")
+                }
+                let params = sp_parse_param_list(api_slice(rem, 1, close))
+                let (ret_ty, g, reqs, enss, _) = sp_parse_callable_tail(api_slice(rem, close + 1, rem.len()))
+                var e = ApiEntry.empty(eid, pkg, ApiItemKind.AkMethod, name)
+                e.has_recv = true
+                e.receiver = recv
+                e.type_params = tps
+                e.params = params
+                e.ret_ty = ret_ty
+                e.guarantees = g
+                e.requires = reqs
+                e.ensures = enss
+                e.has_tag = has_tag
+                e.tag = tag
+                e.finalize()
+                return Ok(Some(e))
+            }
+            None => {}
+        }
+
+        // 3. const
+        match decl.strip_prefix("const ") {
+            Some(after) => {
+                let (cname, cty, ok) = sp_split_once_ws(after)
+                if !ok {
+                    return Err("malformed const declaration `" ++ body ++ "`")
+                }
+                var e = ApiEntry.empty(eid, pkg, ApiItemKind.AkConst, cname)
+                e.ret_ty = cty
+                e.has_tag = has_tag
+                e.tag = tag
+                e.finalize()
+                return Ok(Some(e))
+            }
+            None => {}
+        }
+
+        // 4. distinct type / type
+        if decl.starts_with("distinct type ") || decl.starts_with("type ") {
+            var is_distinct = false
+            var after = ""
+            match decl.strip_prefix("distinct type ") {
+                Some(r) => {
+                    is_distinct = true
+                    after = r
+                }
+                None => match decl.strip_prefix("type ") {
+                    Some(r) => { after = r }
+                    None => {}
+                }
+            }
+            let (name, tps, rem0) = sp_parse_name_and_tparams(after)
+            var rem = rem0
+            var derives List[Text] = []
+            match rem.strip_prefix("@derive(") {
+                Some(ad) => {
+                    let syn = "(" ++ ad
+                    let c_syn = sp_find_matching_delim(syn, 0, b'(', b')')
+                    if c_syn < 1 || c_syn > ad.len() {
+                        return Err("malformed @derive in `" ++ body ++ "`")
+                    }
+                    let c = c_syn - 1
+                    derives = sp_split_top_level(api_slice(ad, 0, c), b',')
+                    rem = api_slice(ad, c + 1, ad.len()).trim()
+                }
+                None => {}
+            }
+            let rhs = match rem.strip_prefix("=") {
+                Some(r) => r.trim()
+                None => { return Err("missing `=` in type alias `" ++ body ++ "`") }
+            }
+            let wi = sp_find_top_level_kw(rhs, "where", 0)
+            var base_ty = rhs
+            var wcs List[Text] = []
+            if wi >= 0 && wi <= rhs.len() - 5 {
+                base_ty = api_slice(rhs, 0, wi).trim()
+                let wp = api_slice(rhs, wi + 5, rhs.len()).trim()
+                if !wp.is_empty() {
+                    wcs.push(wp)
+                }
+            }
+            let kind = if is_distinct { ApiItemKind.AkDistinctType } else { ApiItemKind.AkTypeAlias }
+            var e = ApiEntry.empty(eid, pkg, kind, name)
+            e.is_distinct = is_distinct
+            e.type_params = tps
+            e.derives = derives
+            e.base_ty = base_ty
+            e.where_clauses = wcs
+            e.has_tag = has_tag
+            e.tag = tag
+            e.finalize()
+            return Ok(Some(e))
+        }
+
+        // 5. record / linear record / ghost record
+        if decl.starts_with("record ") || decl.starts_with("linear record ")
+            || decl.starts_with("ghost record ") || decl.starts_with("ghost linear record ") {
+            var s = decl
+            var is_ghost = false
+            var is_linear = false
+            match s.strip_prefix("ghost ") {
+                Some(r) => {
+                    is_ghost = true
+                    s = r
+                }
+                None => {}
+            }
+            match s.strip_prefix("linear ") {
+                Some(r) => {
+                    is_linear = true
+                    s = r
+                }
+                None => {}
+            }
+            let after = match s.strip_prefix("record ") {
+                Some(r) => r
+                None => ""
+            }
+            let (name, tps, rem0) = sp_parse_name_and_tparams(after)
+            var rem = rem0
+            var has_repr = false
+            var repr = ""
+            var is_packed = false
+            var is_tl = false
+            var keep = true
+            while keep {
+                keep = false
+                rem = rem.trim()
+                match rem.strip_prefix("@ffi.repr(") {
+                    Some(ar) => {
+                        let syn = "(" ++ ar
+                        let c_syn = sp_find_matching_delim(syn, 0, b'(', b')')
+                        if c_syn < 1 || c_syn > ar.len() {
+                            return Err("malformed @ffi.repr in `" ++ body ++ "`")
+                        }
+                        let c = c_syn - 1
+                        has_repr = true
+                        repr = api_slice(ar, 0, c).trim()
+                        rem = api_slice(ar, c + 1, ar.len())
+                        keep = true
+                    }
+                    None => match rem.strip_prefix("@ffi.packed") {
+                        Some(r) => {
+                            is_packed = true
+                            rem = r
+                            keep = true
+                        }
+                        None => match rem.strip_prefix("@mem.thread_local") {
+                            Some(r) => {
+                                is_tl = true
+                                rem = r
+                                keep = true
+                            }
+                            None => {}
+                        }
+                    }
+                }
+            }
+            rem = rem.trim()
+            var is_opaque = true
+            var fields List[ApiRecordField] = []
+            var tail = ""
+            match rem.strip_prefix("(opaque)") {
+                Some(r) => {
+                    is_opaque = true
+                    tail = r.trim()
+                }
+                None => {
+                    if rem.len() > 0 && rem.byte_at(0) == b'{' {
+                        let close = sp_find_matching_delim(rem, 0, b'{', b'}')
+                        if close < 0 || close >= rem.len() {
+                            return Err("malformed record fields in `" ++ body ++ "`")
+                        }
+                        is_opaque = false
+                        fields = sp_parse_record_fields_block(api_slice(rem, 1, close))
+                        tail = api_slice(rem, close + 1, rem.len()).trim()
+                    } else {
+                        return Err("expected `(opaque)` or `{ ... }` in `" ++ body ++ "`")
+                    }
+                }
+            }
+            var wcs List[Text] = []
+            var wrem = tail
+            while true {
+                let wi = sp_find_top_level_kw(wrem, "where", 0)
+                if wi < 0 || wi > wrem.len() - 5 {
+                    break
+                }
+                let after_w = api_slice(wrem, wi + 5, wrem.len()).trim()
+                let nw = sp_find_top_level_kw(after_w, "where", 0)
+                if nw >= 0 && nw <= after_w.len() {
+                    wcs.push(api_slice(after_w, 0, nw).trim())
+                    wrem = api_slice(after_w, nw, after_w.len())
+                } else {
+                    if !after_w.is_empty() {
+                        wcs.push(after_w)
+                    }
+                    break
+                }
+            }
+            var e = ApiEntry.empty(eid, pkg, ApiItemKind.AkRecord, name)
+            e.type_params = tps
+            e.is_linear = is_linear
+            e.is_ghost = is_ghost
+            e.has_repr = has_repr
+            e.repr = repr
+            e.is_packed = is_packed
+            e.is_thread_local = is_tl
+            e.is_opaque = is_opaque
+            e.fields = fields
+            e.where_clauses = wcs
+            e.has_tag = has_tag
+            e.tag = tag
+            e.finalize()
+            return Ok(Some(e))
+        }
+
+        // 6. enum
+        match decl.strip_prefix("enum ") {
+            Some(after) => {
+                let (name, tps, rem0) = sp_parse_name_and_tparams(after)
+                var rem = rem0
+                var has_repr = false
+                var repr = ""
+                match rem.strip_prefix("@ffi.repr(") {
+                    Some(ar) => {
+                        let syn = "(" ++ ar
+                        let c_syn = sp_find_matching_delim(syn, 0, b'(', b')')
+                        if c_syn < 1 || c_syn > ar.len() {
+                            return Err("malformed @ffi.repr in `" ++ body ++ "`")
+                        }
+                        let c = c_syn - 1
+                        has_repr = true
+                        repr = api_slice(ar, 0, c).trim()
+                        rem = api_slice(ar, c + 1, ar.len()).trim()
+                    }
+                    None => {}
+                }
+                let close = sp_find_matching_delim(rem, 0, b'{', b'}')
+                if close < 0 || close >= rem.len() {
+                    return Err("malformed enum body in `" ++ body ++ "`")
+                }
+                let vparts = sp_split_top_level(api_slice(rem, 1, close), b',')
+                let vn = vparts.len()
+                var variants List[ApiEnumVariant] = []
+                var vi = 0
+                while vi < vn {
+                    let v = vparts[vi]
+                    let op = sp_find_byte(v, b'(', 0)
+                    if op >= 0 && op < v.len() {
+                        let vname = api_slice(v, 0, op).trim()
+                        let cl = sp_find_matching_delim(v, op, b'(', b')')
+                        let end_p = if cl > op && cl < v.len() { cl } else { api_step_dec(v.len()) }
+                        let ptys = if op + 1 <= end_p { sp_split_top_level(api_slice(v, op + 1, end_p), b',') } else { [] }
+                        variants.push(ApiEnumVariant.new(vi, vname, ptys))
+                    } else {
+                        variants.push(ApiEnumVariant.new(vi, v.trim(), []))
+                    }
+                    vi = api_step_inc(vi)
+                }
+                var e = ApiEntry.empty(eid, pkg, ApiItemKind.AkEnum, name)
+                e.type_params = tps
+                e.has_repr = has_repr
+                e.repr = repr
+                e.variants = variants
+                e.has_tag = has_tag
+                e.tag = tag
+                e.finalize()
+                return Ok(Some(e))
+            }
+            None => {}
+        }
+
+        // 7. trait
+        match decl.strip_prefix("trait ") {
+            Some(after) => {
+                let (name, tps, rem0) = sp_parse_name_and_tparams(after)
+                var rem = rem0
+                var supers List[Text] = []
+                match rem.strip_prefix(":") {
+                    Some(ac) => {
+                        let brace = sp_find_byte(ac, b'{', 0)
+                        if brace < 0 {
+                            return Err("missing `{` in trait `" ++ body ++ "`")
+                        }
+                        let sparts = sp_split_top_level(api_slice(ac, 0, brace), b'+')
+                        let sn = sparts.len()
+                        var si = 0
+                        while si < sn {
+                            let st = sparts[si].trim()
+                            if !st.is_empty() {
+                                supers.push(st)
+                            }
+                            si = api_step_inc(si)
+                        }
+                        rem = api_slice(ac, brace, ac.len())
+                    }
+                    None => {}
+                }
+                let close = sp_find_matching_delim(rem, 0, b'{', b'}')
+                if close < 0 || close >= rem.len() {
+                    return Err("malformed trait body in `" ++ body ++ "`")
+                }
+                let members = sp_split_top_level(api_slice(rem, 1, close), b';')
+                let mn = members.len()
+                var assoc List[Text] = []
+                var methods List[ApiTraitMethod] = []
+                var mi = 0
+                while mi < mn {
+                    let mem = members[mi]
+                    match mem.strip_prefix("type ") {
+                        Some(at) => { assoc.push(at.trim()) }
+                        None => match mem.strip_prefix("fn ") {
+                            Some(fns) => {
+                                let (mname, mtp, mrem) = sp_parse_name_and_tparams(fns)
+                                let mc = sp_find_matching_delim(mrem, 0, b'(', b')')
+                                if mc < 0 || mc + 1 > mrem.len() {
+                                    return Err("malformed trait method `" ++ mem ++ "`")
+                                }
+                                let ps = sp_parse_param_list(api_slice(mrem, 1, mc))
+                                let (
+                                    rt,
+                                    g,
+                                    reqs,
+                                    enss,
+                                    hdef
+                                ) = sp_parse_callable_tail(api_slice(mrem, mc + 1, mrem.len()))
+                                methods.push(ApiTraitMethod {
+                                        id = ApiMethodId.from(methods.len())
+                                        name = mname
+                                        type_params = mtp
+                                        params = ps
+                                        ret_ty = rt
+                                        guarantees = g
+                                        requires = reqs
+                                        ensures = enss
+                                        has_default = hdef
+                                })
+                            }
+                            None => {}
+                        }
+                    }
+                    mi = api_step_inc(mi)
+                }
+                var e = ApiEntry.empty(eid, pkg, ApiItemKind.AkTrait, name)
+                e.type_params = tps
+                e.supertraits = supers
+                e.assoc_types = assoc
+                e.trait_methods = methods
+                e.has_tag = has_tag
+                e.tag = tag
+                e.finalize()
+                return Ok(Some(e))
+            }
+            None => {}
+        }
+
+        // 8. impl
+        match decl.strip_prefix("impl ") {
+            Some(after) => {
+                let (tname, tgt, ok) = sp_split_once_str(after, " for ")
+                if !ok {
+                    return Err("malformed impl entry `" ++ body ++ "`")
+                }
+                var e = ApiEntry.empty(eid, pkg, ApiItemKind.AkImpl, after.trim())
+                e.trait_name = tname.trim()
+                e.target_ty = tgt.trim()
+                e.has_tag = has_tag
+                e.tag = tag
+                e.finalize()
+                return Ok(Some(e))
+            }
+            None => {}
+        }
+
+        // 9. attr
+        match decl.strip_prefix("attr ") {
+            Some(after) => {
+                let op = sp_find_byte(after, b'(', 0)
+                if op < 0 {
+                    return Err("malformed attr entry `" ++ body ++ "`")
+                }
+                let cl = sp_find_matching_delim(after, op, b'(', b')')
+                if cl < 0 || cl <= op {
+                    return Err("malformed attr params `" ++ body ++ "`")
+                }
+                var e = ApiEntry.empty(eid, pkg, ApiItemKind.AkAttr, api_slice(after, 0, op).trim())
+                e.params = sp_parse_param_list(api_slice(after, op + 1, cl))
+                e.has_tag = has_tag
+                e.tag = tag
+                e.finalize()
+                return Ok(Some(e))
+            }
+            None => {}
+        }
+
+        // 10. macro
+        match decl.strip_prefix("macro ") {
+            Some(after) => {
+                let op = sp_find_byte(after, b'(', 0)
+                if op < 0 {
+                    return Err("malformed macro entry `" ++ body ++ "`")
+                }
+                let cl = sp_find_matching_delim(after, op, b'(', b')')
+                if cl < 0 || cl <= op {
+                    return Err("malformed macro params `" ++ body ++ "`")
+                }
+                var e = ApiEntry.empty(eid, pkg, ApiItemKind.AkMacro, api_slice(after, 0, op).trim())
+                e.macro_params = sp_split_top_level(api_slice(after, op + 1, cl), b',')
+                e.has_tag = has_tag
+                e.tag = tag
+                e.finalize()
+                return Ok(Some(e))
+            }
+            None => {}
+        }
+
+        // 11. bitfield
+        match decl.strip_prefix("bitfield ") {
+            Some(after) => {
+                let colon = sp_find_byte(after, b':', 0)
+                if colon < 0 || colon >= after.len() {
+                    return Err("malformed bitfield `" ++ body ++ "`")
+                }
+                let bname = api_slice(after, 0, colon).trim()
+                let rem = api_slice(after, colon + 1, after.len())
+                let brace = sp_find_byte(rem, b'{', 0)
+                if brace < 0 {
+                    return Err("missing `{` in bitfield `" ++ body ++ "`")
+                }
+                let backing = api_slice(rem, 0, brace).trim()
+                let close = sp_find_matching_delim(rem, brace, b'{', b'}')
+                if close < 0 || close <= brace {
+                    return Err("malformed bitfield body `" ++ body ++ "`")
+                }
+                let fparts = sp_split_top_level(api_slice(rem, brace + 1, close), b',')
+                var fields List[ApiRecordField] = []
+                var fi = 0
+                let fn_cnt = fparts.len()
+                while fi < fn_cnt {
+                    let fp = fparts[fi]
+                    let fc = sp_find_byte(fp, b':', 0)
+                    if fc >= 0 && fc < fp.len() {
+                        let fnm = api_slice(fp, 0, fc).trim()
+                        let bw = sp_parse_bit_width(api_slice(fp, fc + 1, fp.len()))
+                        fields.push(ApiRecordField.new(fi, fnm, "", false, "", bw))
+                    }
+                    fi = api_step_inc(fi)
+                }
+                var e = ApiEntry.empty(eid, pkg, ApiItemKind.AkBitfield, bname)
+                e.base_ty = backing
+                e.fields = fields
+                e.has_tag = has_tag
+                e.tag = tag
+                e.finalize()
+                return Ok(Some(e))
+            }
+            None => {}
+        }
+
+        // 12. union
+        match decl.strip_prefix("union ") {
+            Some(after) => {
+                let brace = sp_find_byte(after, b'{', 0)
+                if brace < 0 {
+                    return Err("missing `{` in union `" ++ body ++ "`")
+                }
+                let uname = api_slice(after, 0, brace).trim()
+                let close = sp_find_matching_delim(after, brace, b'{', b'}')
+                if close < 0 || close <= brace {
+                    return Err("malformed union body `" ++ body ++ "`")
+                }
+                var e = ApiEntry.empty(eid, pkg, ApiItemKind.AkUnion, uname)
+                e.fields = sp_parse_record_fields_block(api_slice(after, brace + 1, close))
+                e.has_tag = has_tag
+                e.tag = tag
+                e.finalize()
+                return Ok(Some(e))
+            }
+            None => {}
+        }
+
+        Err("unrecognized API spec line `" ++ body ++ "`")
+    }
+
+    pub pure fn parse_text(inout self, content Text, source_label Text) Result[List[ApiEntry], Text] {
+        let lines = content.split("\n")
+        let n = lines.len()
+        var out List[ApiEntry] = []
+        var i = 0
+        while i < n {
+            match self.parse_line(lines[i]) {
+                Ok(Some(ent)) => { out.push(ent) }
+                Ok(None) => {}
+                Err(e) => {
+                    let lno = api_step_inc(i)
+                    return Err(source_label ++ ":" ++ lno.to_text() ++ ": " ++ e)
+                }
+            }
+            i = api_step_inc(i)
+        }
+        Ok(out)
+    }
+}
+
+pure fn sp_index_entry_version(inout baseline ApiBaseline, e ApiEntry, ver ApiVersion) {
+    match e.kind {
+        AkMethod => {
+            if !e.recv_base.is_empty() {
+                baseline.record_version(e.pkg, e.recv_base ++ "." ++ e.name, ver)
+                baseline.record_version(e.pkg, e.recv_base, ver)
+            }
+        }
+        AkImpl => {}
+        _ => {
+            baseline.record_version(e.pkg, e.name, ver)
+        }
+    }
+}
+
+pure fn sp_sort_versioned_paths(
+    vers List[ApiVersion],
+    paths List[Text]
+) (List[ApiVersion], List[Text]) {
+    var vs = vers
+    var ps = paths
+    let n = vs.len()
+    var i = 1
+    while i < n {
+        var j = i
+        while j > 0 {
+            let prev = j - 1
+            let cmp = vs[prev].compare(vs[j])
+            let swap = (vs[prev].satisfies_floor(vs[j]) && cmp != 0) || (cmp == 0 && ps[prev] > ps[j])
+            if swap {
+                let tv = vs[prev]
+                vs[prev] = vs[j]
+                vs[j] = tv
+                let tp = ps[prev]
+                ps[prev] = ps[j]
+                ps[j] = tp
+                j = prev
+            } else {
+                break
+            }
+        }
+        i = api_step_inc(i)
+    }
+    (vs, ps)
+}
+
+pub fn api_load_dir(api_dir Text) Result[ApiBaseline, Text] {
+    if !fs.is_dir(api_dir) {
+        return Err("API directory `" ++ api_dir ++ "` does not exist")
+    }
+    var parser = ApiSpecParser.new()
+    var baseline = ApiBaseline.empty()
+
+    // 1. Load exceptions (`api/except.txt`)
+    let except_path = api_dir ++ "/except.txt"
+    if fs.is_file(except_path) {
+        let raw = match fs.read(except_path) {
+            Ok(s) => s
+            Err(e) => { return Err("failed to read `" ++ except_path ++ "`: " ++ e.message()) }
+        }
+        let ex_entries = parser.parse_text(raw, except_path)?
+        let en = ex_entries.len()
+        var ei = 0
+        while ei < en {
+            let ent = ex_entries[ei]
+            if !baseline.exception_lines.has(ent.canonical_line) {
+                baseline.exception_lines.set(ent.canonical_line, true)
+                baseline.exceptions_count = api_step_inc(baseline.exceptions_count)
+            }
+            baseline.exception_keys.set(ent.key_str, true)
+            ei = api_step_inc(ei)
+        }
+    }
+
+    // 2. Discover and sort versioned `taut*.txt` files
+    let raw_names = api_sort_texts(fs.read_dir(api_dir))
+    var vers List[ApiVersion] = []
+    var vpaths List[Text] = []
+    let rn = raw_names.len()
+    var ri = 0
+    while ri < rn {
+        let fname = raw_names[ri]
+        let full = api_dir ++ "/" ++ fname
+        if fs.is_file(full) {
+            match ApiVersion.parse_api_filename(fname) {
+                Some(v) => {
+                    vers.push(v)
+                    vpaths.push(full)
+                }
+                None => {}
+            }
+        }
+        ri = api_step_inc(ri)
+    }
+    let (s_vers, s_paths) = sp_sort_versioned_paths(vers, vpaths)
+    let vn = s_paths.len()
+    var vi = 0
+    while vi < vn {
+        let p = s_paths[vi]
+        let ver = s_vers[vi]
+        let raw = match fs.read(p) {
+            Ok(s) => s
+            Err(e) => { return Err("failed to read `" ++ p ++ "`: " ++ e.message()) }
+        }
+        let entries = parser.parse_text(raw, p)?
+        let cnt = entries.len()
+        var j = 0
+        while j < cnt {
+            let e = entries[j]
+            sp_index_entry_version(baseline, e, ver)
+            if !baseline.exception_lines.has(e.canonical_line) && !baseline.exception_keys.has(e.key_str) {
+                baseline.insert_effective(e)
+            }
+            j = api_step_inc(j)
+        }
+        vi = api_step_inc(vi)
+    }
+
+    // 3. Load staged `api/next/*.txt` files
+    let next_dir = api_dir ++ "/next"
+    if fs.is_dir(next_dir) {
+        let nnames = api_sort_texts(fs.read_dir(next_dir))
+        let nn = nnames.len()
+        var ni = 0
+        while ni < nn {
+            let fname = nnames[ni]
+            let full = next_dir ++ "/" ++ fname
+            if fs.is_file(full) && fname.ends_with(".txt") {
+                let raw = match fs.read(full) {
+                    Ok(s) => s
+                    Err(e) => { return Err("failed to read `" ++ full ++ "`: " ++ e.message()) }
+                }
+                let entries = parser.parse_text(raw, full)?
+                let cnt = entries.len()
+                var j = 0
+                while j < cnt {
+                    let e = entries[j]
+                    if !baseline.exception_lines.has(e.canonical_line) && !baseline.exception_keys.has(e.key_str) {
+                        baseline.insert_effective(e)
+                    }
+                    j = api_step_inc(j)
+                }
+                baseline.next_files.push(ApiNextFile { path = full, entries = entries })
+            }
+            ni = api_step_inc(ni)
+        }
+    }
+
+    Ok(baseline)
+}

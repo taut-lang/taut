@@ -1,0 +1,636 @@
+// packages/taut-pkg/api/spec_types.taut
+// Pure-Taut D-70 Frozen Standard Library API Spec DTOs, Nominal @distinct IDs,
+// @ffi.repr(UInt8) Tag Enums, ApiVersion, and Canonical Formatter.
+
+import std.collections
+import std.ffi
+import std.text
+
+pub const MAX_API_INT Int = 9223372036854775807
+
+pub pure fn api_step_inc(i Int) Int
+    ensures result >= 0
+{
+    if i < 0 {
+        0
+    } else if i < MAX_API_INT {
+        i + 1
+    } else {
+        i
+    }
+}
+
+pub pure fn api_step_dec(i Int) Int
+    ensures result >= 0
+{
+    if i <= 0 { 0 } else { i - 1 }
+}
+
+// ============================================================================
+// Nominal @distinct IDs (0 bytes runtime overhead)
+// ============================================================================
+
+@distinct
+@derive(Eq, Ord, Hash, Display)
+pub type ApiEntryId = Int where self >= 0
+
+@distinct
+@derive(Eq, Ord, Hash, Display)
+pub type ApiParamId = Int where self >= 0
+
+@distinct
+@derive(Eq, Ord, Hash, Display)
+pub type ApiFieldId = Int where self >= 0
+
+@distinct
+@derive(Eq, Ord, Hash, Display)
+pub type ApiVariantId = Int where self >= 0
+
+@distinct
+@derive(Eq, Ord, Hash, Display)
+pub type ApiMethodId = Int where self >= 0
+
+// ============================================================================
+// @ffi.repr(UInt8) Tag Enums
+// ============================================================================
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum ApiItemKind {
+    AkRecord       = 0
+    AkEnum         = 1
+    AkTrait        = 2
+    AkDistinctType = 3
+    AkTypeAlias    = 4
+    AkConst        = 5
+    AkFn           = 6
+    AkMethod       = 7
+    AkImpl         = 8
+    AkAttr         = 9
+    AkMacro        = 10
+    AkBitfield     = 11
+    AkUnion        = 12
+}
+
+impl ApiItemKind {
+    pub pure fn as_str(self) Text {
+        match self {
+            AkRecord => "record"
+            AkEnum => "enum"
+            AkTrait => "trait"
+            AkDistinctType => "distinct type"
+            AkTypeAlias => "type"
+            AkConst => "const"
+            AkFn => "fn"
+            AkMethod => "method"
+            AkImpl => "impl"
+            AkAttr => "attr"
+            AkMacro => "macro"
+            AkBitfield => "bitfield"
+            AkUnion => "union"
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum ApiDiffKind {
+    DkCompatible                = 0
+    DkRemovedSymbol             = 1
+    DkSignatureChanged          = 2
+    DkGuaranteeDropped          = 3
+    DkStrengthenedRequires      = 4
+    DkWeakenedEnsures           = 5
+    DkRecordIncompatible        = 6
+    DkEnumIncompatible          = 7
+    DkTraitIncompatible         = 8
+    DkTypeAliasIncompatible     = 9
+    DkConstTypeChanged          = 10
+    DkBitfieldOrUnionIncompat   = 11
+    DkUnregisteredNewApi        = 12
+    DkMissingNextTag            = 13
+    DkAddedSymbol               = 14
+}
+
+impl ApiDiffKind {
+    pub pure fn as_str(self) Text {
+        match self {
+            DkCompatible => "compatible"
+            DkRemovedSymbol => "removed-symbol"
+            DkSignatureChanged => "signature-changed"
+            DkGuaranteeDropped => "guarantee-dropped"
+            DkStrengthenedRequires => "liskov-strengthened-requires"
+            DkWeakenedEnsures => "liskov-weakened-ensures"
+            DkRecordIncompatible => "record-incompatible"
+            DkEnumIncompatible => "enum-incompatible"
+            DkTraitIncompatible => "trait-incompatible"
+            DkTypeAliasIncompatible => "type-alias-incompatible"
+            DkConstTypeChanged => "const-type-changed"
+            DkBitfieldOrUnionIncompat => "bitfield-or-union-incompatible"
+            DkUnregisteredNewApi => "unregistered-new-api"
+            DkMissingNextTag => "missing-next-tag"
+            DkAddedSymbol => "added-symbol"
+        }
+    }
+}
+
+// ============================================================================
+// ApiVersion (D-70 `taut<X>.<Y>.txt` & 3-axis toolchain versioning)
+// ============================================================================
+
+pub record ApiVersion {
+    pub major     Int
+    pub minor     Int
+    pub patch     Int
+    pub has_patch Bool
+}
+
+pure fn api_parse_nonneg_int(raw Text) Option[Int] {
+    let s = raw.trim()
+    let n = s.len()
+    if n == 0 || n > 12 {
+        return None
+    }
+    var acc = 0
+    var i = 0
+    while i < n
+        invariant acc >= 0 && acc <= 999999999
+    {
+        let ch = s.byte_at(i)
+        if ch < b'0' || ch > b'9' {
+            return None
+        }
+        let d = ch - b'0'
+        if acc > 99999999 {
+            return None
+        }
+        acc = acc * 10 + d
+        i = api_step_inc(i)
+    }
+    Some(acc)
+}
+
+impl ApiVersion {
+    pub pure fn new(major Int, minor Int, patch Int, has_patch Bool) ApiVersion {
+        let mj = if major < 0 { 0 } else { major }
+        let mn = if minor < 0 { 0 } else { minor }
+        let pt = if patch < 0 { 0 } else { patch }
+        ApiVersion {
+            major = mj
+            minor = mn
+            patch = pt
+            has_patch = has_patch
+        }
+    }
+
+    pub pure fn parse(raw Text) Option[ApiVersion] {
+        var s = raw.trim()
+        match s.strip_prefix("taut-") {
+            Some(r) => { s = r }
+            None => match s.strip_prefix("taut") {
+                Some(r) => { s = r }
+                None => match s.strip_prefix("v") {
+                    Some(r) => { s = r }
+                    None => {}
+                }
+            }
+        }
+        let parts = s.split(".")
+        let np = parts.len()
+        if np < 2 || np > 3 {
+            return None
+        }
+        let maj = match api_parse_nonneg_int(parts[0]) {
+            Some(v) => v
+            None => { return None }
+        }
+        let min = match api_parse_nonneg_int(parts[1]) {
+            Some(v) => v
+            None => { return None }
+        }
+        if np == 3 {
+            let pat = match api_parse_nonneg_int(parts[2]) {
+                Some(v) => v
+                None => { return None }
+            }
+            Some(ApiVersion.new(maj, min, pat, true))
+        } else {
+            Some(ApiVersion.new(maj, min, 0, false))
+        }
+    }
+
+    pub pure fn parse_api_filename(fname Text) Option[ApiVersion] {
+        let mid = match fname.strip_prefix("taut") {
+            Some(r) => match r.strip_suffix(".txt") {
+                Some(m) => m
+                None => { return None }
+            }
+            None => { return None }
+        }
+        if mid.is_empty() {
+            return None
+        }
+        let b0 = mid.byte_at(0)
+        if b0 < b'0' || b0 > b'9' {
+            return None
+        }
+        ApiVersion.parse(mid)
+    }
+
+    pub pure fn compare(self, other ApiVersion) Int {
+        if self.major != other.major {
+            return if self.major < other.major { -1 } else { 1 }
+        }
+        if self.minor != other.minor {
+            return if self.minor < other.minor { -1 } else { 1 }
+        }
+        if self.patch != other.patch {
+            return if self.patch < other.patch { -1 } else { 1 }
+        }
+        0
+    }
+
+    pub pure fn satisfies_floor(self, floor ApiVersion) Bool {
+        api_version_ge(self.major, self.minor, self.patch, floor.major, floor.minor, floor.patch)
+    }
+
+    pub pure fn allows_api_introduced_in(self, intro ApiVersion) Bool {
+        if self.major != intro.major {
+            self.major > intro.major
+        } else {
+            self.minor >= intro.minor
+        }
+    }
+
+    pub pure fn major_minor_string(self) Text {
+        self.major.to_text() ++ "." ++ self.minor.to_text()
+    }
+
+    pub pure fn full_string(self) Text {
+        self.major.to_text() ++ "." ++ self.minor.to_text() ++ "." ++ self.patch.to_text()
+    }
+}
+
+// ============================================================================
+// Structured API Entry DTOs
+// ============================================================================
+
+pub record ApiGuarantees {
+    pub is_pure   Bool
+    pub is_async  Bool
+    pub is_unsafe Bool
+    pub no_heap   Bool
+    pub no_cow    Bool
+}
+
+impl ApiGuarantees {
+    pub pure fn empty() ApiGuarantees {
+        ApiGuarantees {
+            is_pure = false
+            is_async = false
+            is_unsafe = false
+            no_heap = false
+            no_cow = false
+        }
+    }
+
+    pub pure fn to_mask(self) Int {
+        var m = 0
+        if self.is_pure { m = m + 1 }
+        if self.no_heap { m = m + 2 }
+        if self.no_cow { m = m + 4 }
+        if self.is_async { m = m + 8 }
+        if self.is_unsafe { m = m + 16 }
+        m
+    }
+
+    pub pure fn format_suffix(self) Text {
+        let b = text.TextBuilder.new()
+        if self.is_pure { b.push(" pure") }
+        if self.is_async { b.push(" async") }
+        if self.is_unsafe { b.push(" unsafe") }
+        if self.no_heap { b.push(" @mem.no_heap") }
+        if self.no_cow { b.push(" @mem.no_cow") }
+        b.finish()
+    }
+}
+
+pub record ApiParam {
+    pub id          ApiParamId
+    pub name        Text
+    pub ty          Text
+    pub is_inout    Bool
+    pub is_variadic Bool
+    pub has_where   Bool
+    pub where_pred  Text
+}
+
+impl ApiParam {
+    pub pure fn new(
+        id Int,
+        name Text,
+        ty Text,
+        is_inout Bool,
+        is_variadic Bool,
+        has_where Bool,
+        where_pred Text
+    ) ApiParam {
+        let pid = if id < 0 { 0 } else { id }
+        ApiParam {
+            id = ApiParamId.from(pid)
+            name = name
+            ty = ty
+            is_inout = is_inout
+            is_variadic = is_variadic
+            has_where = has_where
+            where_pred = where_pred
+        }
+    }
+
+    pub pure fn format_canon(self) Text {
+        let b = text.TextBuilder.new()
+        if self.is_inout { b.push("inout ") }
+        if self.is_variadic { b.push("...") }
+        b.push(self.name)
+        if !self.ty.is_empty() && !(self.name == "self" && self.ty == "Self") {
+            b.push(" ")
+            b.push(self.ty)
+        }
+        if self.has_where && !self.where_pred.is_empty() {
+            b.push(" where ")
+            b.push(self.where_pred)
+        }
+        b.finish()
+    }
+}
+
+pub record ApiRecordField {
+    pub id        ApiFieldId
+    pub name      Text
+    pub ty        Text
+    pub has_pred  Bool
+    pub predicate Text
+    pub bit_width Int
+}
+
+impl ApiRecordField {
+    pub pure fn new(id Int, name Text, ty Text, has_pred Bool, predicate Text, bit_width Int) ApiRecordField {
+        let fid = if id < 0 { 0 } else { id }
+        ApiRecordField {
+            id = ApiFieldId.from(fid)
+            name = name
+            ty = ty
+            has_pred = has_pred
+            predicate = predicate
+            bit_width = bit_width
+        }
+    }
+}
+
+pub record ApiEnumVariant {
+    pub id          ApiVariantId
+    pub name        Text
+    pub payload_tys List[Text]
+}
+
+impl ApiEnumVariant {
+    pub pure fn new(id Int, name Text, payload_tys List[Text]) ApiEnumVariant {
+        let vid = if id < 0 { 0 } else { id }
+        ApiEnumVariant {
+            id = ApiVariantId.from(vid)
+            name = name
+            payload_tys = payload_tys
+        }
+    }
+}
+
+pub record ApiTraitMethod {
+    pub id          ApiMethodId
+    pub name        Text
+    pub type_params List[Text]
+    pub params      List[ApiParam]
+    pub ret_ty      Text
+    pub guarantees  ApiGuarantees
+    pub requires    List[Text]
+    pub ensures     List[Text]
+    pub has_default Bool
+}
+
+pub record ApiEntry {
+    pub id              ApiEntryId
+    pub pkg             Text
+    pub kind            ApiItemKind
+    pub name            Text
+    pub key_str         Text
+    pub recv_base       Text
+    pub has_recv        Bool
+    pub receiver        Text
+    pub type_params     List[Text]
+    pub params          List[ApiParam]
+    pub ret_ty          Text
+    pub guarantees      ApiGuarantees
+    pub requires        List[Text]
+    pub ensures         List[Text]
+    pub is_linear       Bool
+    pub is_ghost        Bool
+    pub is_packed       Bool
+    pub is_thread_local Bool
+    pub has_repr        Bool
+    pub repr            Text
+    pub is_opaque       Bool
+    pub fields          List[ApiRecordField]
+    pub where_clauses   List[Text]
+    pub variants        List[ApiEnumVariant]
+    pub supertraits     List[Text]
+    pub assoc_types     List[Text]
+    pub trait_methods   List[ApiTraitMethod]
+    pub is_distinct     Bool
+    pub derives         List[Text]
+    pub base_ty         Text
+    pub trait_name      Text
+    pub target_ty       Text
+    pub macro_params    List[Text]
+    pub canonical_line  Text
+    pub has_tag         Bool
+    pub tag             Text
+}
+
+pub pure fn api_join_texts(xs List[Text], sep Text) Text {
+    let n = xs.len()
+    if n == 0 {
+        return ""
+    }
+    let b = text.TextBuilder.new()
+    var i = 0
+    while i < n {
+        if i > 0 {
+            b.push(sep)
+        }
+        b.push(xs[i])
+        i = api_step_inc(i)
+    }
+    b.finish()
+}
+
+pub pure fn api_base_type_name(ty_str Text) Text {
+    let n = ty_str.len()
+    var i = 0
+    while i < n {
+        if ty_str.byte_at(i) == b'[' {
+            return api_slice(ty_str, 0, i).trim()
+        }
+        i = api_step_inc(i)
+    }
+    ty_str.trim()
+}
+
+pub pure fn api_overload_sig(params List[ApiParam]) Text {
+    let n = params.len()
+    let b = text.TextBuilder.new()
+    var i = 0
+    while i < n {
+        if i > 0 {
+            b.push(",")
+        }
+        let p = params[i]
+        if p.is_inout { b.push("inout ") }
+        if p.is_variadic { b.push("...") }
+        b.push(p.ty)
+        i = api_step_inc(i)
+    }
+    b.finish()
+}
+
+pub pure fn api_format_params(params List[ApiParam]) Text {
+    let n = params.len()
+    let b = text.TextBuilder.new()
+    var i = 0
+    while i < n {
+        if i > 0 {
+            b.push(", ")
+        }
+        b.push(params[i].format_canon())
+        i = api_step_inc(i)
+    }
+    b.finish()
+}
+
+impl ApiEntry {
+    pub pure fn empty(id Int, pkg Text, kind ApiItemKind, name Text) ApiEntry {
+        let eid = if id < 0 { 0 } else { id }
+        ApiEntry {
+            id = ApiEntryId.from(eid)
+            pkg = pkg
+            kind = kind
+            name = name
+            key_str = ""
+            recv_base = ""
+            has_recv = false
+            receiver = ""
+            type_params = []
+            params = []
+            ret_ty = ""
+            guarantees = ApiGuarantees.empty()
+            requires = []
+            ensures = []
+            is_linear = false
+            is_ghost = false
+            is_packed = false
+            is_thread_local = false
+            has_repr = false
+            repr = ""
+            is_opaque = true
+            fields = []
+            where_clauses = []
+            variants = []
+            supertraits = []
+            assoc_types = []
+            trait_methods = []
+            is_distinct = false
+            derives = []
+            base_ty = ""
+            trait_name = ""
+            target_ty = ""
+            macro_params = []
+            canonical_line = ""
+            has_tag = false
+            tag = ""
+        }
+    }
+
+    pub pure fn display_symbol(self) Text {
+        if self.has_recv {
+            "(" ++ self.receiver ++ ")." ++ self.name
+        } else {
+            self.name
+        }
+    }
+
+    pub pure fn name_group_key(self) Text {
+        let rb = if self.has_recv { self.recv_base } else { "" }
+        self.pkg ++ "\t" ++ self.kind.tag().to_text() ++ "\t" ++ rb ++ "\t" ++ self.name
+    }
+
+}
+
+pub record ApiNextFile {
+    pub path    Text
+    pub entries List[ApiEntry]
+}
+
+pub record ApiBaseline {
+    pub effective          List[ApiEntry]
+    pub effective_idx      collections.Map[Text, Int]
+    pub next_files         List[ApiNextFile]
+    pub exception_lines    collections.Map[Text, Bool]
+    pub exception_keys     collections.Map[Text, Bool]
+    pub exceptions_count   Int
+    pub version_index      collections.Map[Text, ApiVersion]
+}
+
+impl ApiBaseline {
+    pub pure fn empty() ApiBaseline {
+        ApiBaseline {
+            effective = []
+            effective_idx = collections.Map.new()
+            next_files = []
+            exception_lines = collections.Map.new()
+            exception_keys = collections.Map.new()
+            exceptions_count = 0
+            version_index = collections.Map.new()
+        }
+    }
+
+    pub pure fn insert_effective(inout self, entry ApiEntry) {
+        match self.effective_idx.get(entry.key_str) {
+            Some(idx) => {
+                if idx >= 0 && idx < self.effective.len() {
+                    self.effective[idx] = entry
+                }
+            }
+            None => {
+                let idx = self.effective.len()
+                self.effective.push(entry)
+                self.effective_idx.set(entry.key_str, idx)
+            }
+        }
+    }
+
+    pub pure fn record_version(inout self, pkg Text, sym Text, ver ApiVersion) {
+        let k = pkg ++ "::" ++ sym
+        match self.version_index.get(k) {
+            Some(cur) => {
+                if ver.compare(cur) < 0 {
+                    self.version_index.set(k, ver)
+                }
+            }
+            None => {
+                self.version_index.set(k, ver)
+            }
+        }
+    }
+
+    pub pure fn introduced_in(self, pkg Text, sym Text) Option[ApiVersion] {
+        self.version_index.get(pkg ++ "::" ++ sym)
+    }
+}

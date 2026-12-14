@@ -1,0 +1,810 @@
+// packages/taut-pkg/api/compat_compare.taut
+// Pure-Taut D-70 Per-Entry Structural & Liskov Contract Comparator.
+
+import std.collections
+import std.text
+
+pure fn cc_push_violation(
+    inout vs List[ApiViolation],
+    kind ApiDiffKind,
+    pkg Text,
+    sym Text,
+    msg Text,
+    has_base Bool,
+    base_line Text,
+    has_live Bool,
+    live_line Text
+) {
+    if !api_diff_is_breaking(kind.tag() as Int) {
+        return
+    }
+    vs.push(ApiViolation {
+            kind = kind
+            pkg = pkg
+            symbol = sym
+            message = msg
+            has_baseline = has_base
+            baseline_line = base_line
+            has_live = has_live
+            live_line = live_line
+    })
+}
+
+pure fn cc_check_guarantees(
+    pkg Text,
+    sym Text,
+    old_g ApiGuarantees,
+    new_g ApiGuarantees,
+    base_line Text,
+    live_line Text,
+    inout vs List[ApiViolation]
+) {
+    if api_guarantees_compatible(
+        old_g.is_pure,
+        old_g.no_heap,
+        old_g.no_cow,
+        old_g.is_async,
+        old_g.is_unsafe,
+        new_g.is_pure,
+        new_g.no_heap,
+        new_g.no_cow,
+        new_g.is_async,
+        new_g.is_unsafe
+    ) {
+        return
+    }
+    if old_g.is_pure && !new_g.is_pure {
+        cc_push_violation(
+            vs,
+            ApiDiffKind.DkGuaranteeDropped,
+            pkg,
+            sym,
+            "`" ++ sym ++ "` dropped `pure` guarantee",
+            true,
+            base_line,
+            true,
+            live_line
+        )
+    }
+    if old_g.no_heap && !new_g.no_heap {
+        cc_push_violation(
+            vs,
+            ApiDiffKind.DkGuaranteeDropped,
+            pkg,
+            sym,
+            "`" ++ sym ++ "` dropped `@mem.no_heap` guarantee",
+            true,
+            base_line,
+            true,
+            live_line
+        )
+    }
+    if old_g.no_cow && !new_g.no_cow {
+        cc_push_violation(
+            vs,
+            ApiDiffKind.DkGuaranteeDropped,
+            pkg,
+            sym,
+            "`" ++ sym ++ "` dropped `@mem.no_cow` guarantee",
+            true,
+            base_line,
+            true,
+            live_line
+        )
+    }
+    if old_g.is_async != new_g.is_async {
+        cc_push_violation(
+            vs,
+            ApiDiffKind.DkSignatureChanged,
+            pkg,
+            sym,
+            "`" ++ sym ++ "` changed `async` calling convention",
+            true,
+            base_line,
+            true,
+            live_line
+        )
+    }
+    if !old_g.is_unsafe && new_g.is_unsafe {
+        cc_push_violation(
+            vs,
+            ApiDiffKind.DkGuaranteeDropped,
+            pkg,
+            sym,
+            "`" ++ sym ++ "` became `unsafe` (breaking safe callers)",
+            true,
+            base_line,
+            true,
+            live_line
+        )
+    }
+}
+
+pure fn cc_check_liskov(
+    pkg Text,
+    sym Text,
+    old_params List[ApiParam],
+    new_params List[ApiParam],
+    old_req List[Text],
+    new_req List[Text],
+    old_ens List[Text],
+    new_ens List[Text],
+    base_line Text,
+    live_line Text,
+    inout checks_counter Int,
+    inout vs List[ApiViolation]
+) {
+    let old_map = cc_build_alpha_map(old_params)
+    let new_map = cc_build_alpha_map(new_params)
+    var old_reqs_norm List[Text] = []
+    var i = 0
+    while i < old_params.len() {
+        let p = old_params[i]
+        if p.has_where && !p.where_pred.is_empty() {
+            var pm = old_map
+            let pname = if p.name == "self" { "self" } else { "__p" ++ i.to_text() }
+            pm.set("self", pname)
+            old_reqs_norm.push(api_alpha_rename_expr(p.where_pred, pm))
+        }
+        i = api_step_inc(i)
+    }
+    i = 0
+    while i < old_req.len() {
+        let r = old_req[i].trim()
+        if !r.is_empty() {
+            old_reqs_norm.push(api_alpha_rename_expr(r, old_map))
+        }
+        i = api_step_inc(i)
+    }
+
+    var new_reqs_norm List[Text] = []
+    i = 0
+    while i < new_params.len() {
+        let p = new_params[i]
+        if p.has_where && !p.where_pred.is_empty() {
+            var pm = new_map
+            let pname = if p.name == "self" { "self" } else { "__p" ++ i.to_text() }
+            pm.set("self", pname)
+            new_reqs_norm.push(api_alpha_rename_expr(p.where_pred, pm))
+        }
+        i = api_step_inc(i)
+    }
+    i = 0
+    while i < new_req.len() {
+        let r = new_req[i].trim()
+        if !r.is_empty() {
+            new_reqs_norm.push(api_alpha_rename_expr(r, new_map))
+        }
+        i = api_step_inc(i)
+    }
+
+    // 1. Contravariant preconditions: old_req => new_req
+    var req_ok = true
+    i = 0
+    while i < new_reqs_norm.len() {
+        let nr = new_reqs_norm[i]
+        let v = api_check_entailment(old_reqs_norm, nr, checks_counter)
+        if v.tag() != EntailmentVerdict.EvProved.tag() {
+            req_ok = false
+            cc_push_violation(
+                vs,
+                ApiDiffKind.DkStrengthenedRequires,
+                pkg,
+                sym,
+                "Liskov contract break on `" ++ sym ++ "`: strengthened `requires` `" ++ nr ++ "` not implied by baseline precondition",
+                true,
+                base_line,
+                true,
+                live_line
+            )
+        }
+        i = api_step_inc(i)
+    }
+
+    // 2. Covariant postconditions: (old_req && new_ens) => old_ens
+    var ens_ok = true
+    if old_ens.len() > 0 {
+        var ens_assumptions = old_reqs_norm
+        i = 0
+        while i < new_ens.len() {
+            let ne = new_ens[i].trim()
+            if !ne.is_empty() {
+                ens_assumptions.push(api_alpha_rename_expr(ne, new_map))
+            }
+            i = api_step_inc(i)
+        }
+        i = 0
+        while i < old_ens.len() {
+            let oe_raw = old_ens[i].trim()
+            if !oe_raw.is_empty() {
+                let oe = api_alpha_rename_expr(oe_raw, old_map)
+                let v = api_check_entailment(ens_assumptions, oe, checks_counter)
+                if v.tag() != EntailmentVerdict.EvProved.tag() {
+                    ens_ok = false
+                    cc_push_violation(
+                        vs,
+                        ApiDiffKind.DkWeakenedEnsures,
+                        pkg,
+                        sym,
+                        "Liskov contract break on `" ++ sym ++ "`: weakened `ensures` — baseline guarantee `" ++ oe ++ "` is no longer implied",
+                        true,
+                        base_line,
+                        true,
+                        live_line
+                    )
+                }
+            }
+            i = api_step_inc(i)
+        }
+    }
+    discard api_contract_liskov_ok(req_ok, ens_ok)
+}
+
+pure fn cc_texts_contains(xs List[Text], target Text) Bool {
+    var i = 0
+    while i < xs.len() {
+        if xs[i] == target {
+            return true
+        }
+        i = api_step_inc(i)
+    }
+    false
+}
+
+pure fn cc_texts_equal(a List[Text], b List[Text]) Bool {
+    if a.len() != b.len() {
+        return false
+    }
+    var i = 0
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i = api_step_inc(i)
+    }
+    true
+}
+
+pure fn cc_params_types_match(a List[ApiParam], b List[ApiParam]) Bool {
+    if !api_arity_compatible(a.len(), b.len()) {
+        return false
+    }
+    var i = 0
+    while i < a.len() {
+        if a[i].ty != b[i].ty || a[i].is_inout != b[i].is_inout || a[i].is_variadic != b[i].is_variadic {
+            return false
+        }
+        i = api_step_inc(i)
+    }
+    true
+}
+
+pure fn cc_compare_entries(
+    old ApiEntry,
+    live ApiEntry,
+    inout checks_counter Int,
+    inout vs List[ApiViolation]
+) {
+    let sym = old.display_symbol()
+    let bl = old.canonical_line
+    let ll = live.canonical_line
+    if old.kind.tag() != live.kind.tag() {
+        cc_push_violation(
+            vs,
+            ApiDiffKind.DkSignatureChanged,
+            old.pkg,
+            sym,
+            "public declaration `" ++ sym ++ "` changed kind",
+            true,
+            bl,
+            true,
+            ll
+        )
+        return
+    }
+    match old.kind {
+        AkFn | AkMethod => {
+            if old.receiver != live.receiver || !api_arity_compatible(old.type_params.len(), live.type_params.len())
+                || old.ret_ty != live.ret_ty {
+                cc_push_violation(
+                    vs,
+                    ApiDiffKind.DkSignatureChanged,
+                    old.pkg,
+                    sym,
+                    "callable signature changed for `" ++ sym ++ "` (expected return `" ++ old.ret_ty ++ "`, found `" ++ live.ret_ty ++ "`)",
+                    true,
+                    bl,
+                    true,
+                    ll
+                )
+                return
+            }
+            if !cc_params_types_match(old.params, live.params) {
+                cc_push_violation(
+                    vs,
+                    ApiDiffKind.DkSignatureChanged,
+                    old.pkg,
+                    sym,
+                    "parameter types/modifiers changed for `" ++ sym ++ "`",
+                    true,
+                    bl,
+                    true,
+                    ll
+                )
+                return
+            }
+            cc_check_guarantees(old.pkg, sym, old.guarantees, live.guarantees, bl, ll, vs)
+            cc_check_liskov(
+                old.pkg,
+                sym,
+                old.params,
+                live.params,
+                old.requires,
+                live.requires,
+                old.ensures,
+                live.ensures,
+                bl,
+                ll,
+                checks_counter,
+                vs
+            )
+        }
+        AkRecord => {
+            if !api_arity_compatible(old.type_params.len(), live.type_params.len()) {
+                cc_push_violation(
+                    vs,
+                    ApiDiffKind.DkRecordIncompatible,
+                    old.pkg,
+                    sym,
+                    "record `" ++ sym ++ "` generic parameter count changed",
+                    true,
+                    bl,
+                    true,
+                    ll
+                )
+            }
+            if old.is_linear != live.is_linear {
+                cc_push_violation(
+                    vs,
+                    ApiDiffKind.DkRecordIncompatible,
+                    old.pkg,
+                    sym,
+                    "record `" ++ sym ++ "` linear ownership contract changed",
+                    true,
+                    bl,
+                    true,
+                    ll
+                )
+            }
+            if old.is_ghost != live.is_ghost || old.has_repr != live.has_repr || old.repr != live.repr
+                || old.is_packed != live.is_packed || old.is_thread_local != live.is_thread_local {
+                cc_push_violation(
+                    vs,
+                    ApiDiffKind.DkRecordIncompatible,
+                    old.pkg,
+                    sym,
+                    "record `" ++ sym ++ "` layout/memory attributes changed",
+                    true,
+                    bl,
+                    true,
+                    ll
+                )
+            }
+            if !api_visibility_compatible(!old.is_opaque, !live.is_opaque) {
+                cc_push_violation(
+                    vs,
+                    ApiDiffKind.DkRecordIncompatible,
+                    old.pkg,
+                    sym,
+                    "record `" ++ sym ++ "` hid previously exposed `pub` fields (became opaque)",
+                    true,
+                    bl,
+                    true,
+                    ll
+                )
+            } else if !old.is_opaque && !live.is_opaque {
+                var nmap collections.Map[Text, Int] = collections.Map.new()
+                var ni = 0
+                while ni < live.fields.len() {
+                    nmap.set(live.fields[ni].name, ni)
+                    ni = api_step_inc(ni)
+                }
+                var oi = 0
+                while oi < old.fields.len() {
+                    let of = old.fields[oi]
+                    match nmap.get(of.name) {
+                        None => {
+                            cc_push_violation(
+                                vs,
+                                ApiDiffKind.DkRecordIncompatible,
+                                old.pkg,
+                                sym,
+                                "record `" ++ sym ++ "` removed or hid `pub` field `" ++ of.name ++ "`",
+                                true,
+                                bl,
+                                true,
+                                ll
+                            )
+                        }
+                        Some(nidx) => {
+                            if nidx >= 0 && nidx < live.fields.len() {
+                                let nf = live.fields[nidx]
+                                if of.ty != nf.ty {
+                                    cc_push_violation(
+                                        vs,
+                                        ApiDiffKind.DkRecordIncompatible,
+                                        old.pkg,
+                                        sym,
+                                        "record `" ++ sym ++ "` field `" ++ of.name ++ "` changed type `" ++ of.ty ++ "` -> `" ++ nf.ty ++ "`",
+                                        true,
+                                        bl,
+                                        true,
+                                        ll
+                                    )
+                                }
+                                if of.has_pred != nf.has_pred || of.predicate != nf.predicate {
+                                    let ok = if !nf.has_pred {
+                                        true
+                                    } else if of.has_pred {
+                                        api_check_entailment(
+                                            [of.predicate],
+                                            nf.predicate,
+                                            checks_counter
+                                        ).tag() == EntailmentVerdict.EvProved.tag()
+                                    } else {
+                                        false
+                                    }
+                                    if !ok {
+                                        cc_push_violation(
+                                            vs,
+                                            ApiDiffKind.DkRecordIncompatible,
+                                            old.pkg,
+                                            sym,
+                                            "record `" ++ sym ++ "` field `" ++ of.name ++ "` tightened `where` refinement",
+                                            true,
+                                            bl,
+                                            true,
+                                            ll
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    oi = api_step_inc(oi)
+                }
+            }
+            if !cc_texts_equal(old.where_clauses, live.where_clauses) {
+                var wi = 0
+                while wi < live.where_clauses.len() {
+                    let nwc = live.where_clauses[wi]
+                    if api_check_entailment(old.where_clauses, nwc, checks_counter).tag() != EntailmentVerdict.EvProved.tag() {
+                        cc_push_violation(
+                            vs,
+                            ApiDiffKind.DkRecordIncompatible,
+                            old.pkg,
+                            sym,
+                            "record `" ++ sym ++ "` strengthened `where` invariant with `" ++ nwc ++ "`",
+                            true,
+                            bl,
+                            true,
+                            ll
+                        )
+                    }
+                    wi = api_step_inc(wi)
+                }
+            }
+        }
+        AkEnum => {
+            if !api_arity_compatible(old.type_params.len(), live.type_params.len())
+                || old.has_repr != live.has_repr || old.repr != live.repr {
+                cc_push_violation(
+                    vs,
+                    ApiDiffKind.DkEnumIncompatible,
+                    old.pkg,
+                    sym,
+                    "enum `" ++ sym ++ "` generic arity or `@ffi.repr` changed",
+                    true,
+                    bl,
+                    true,
+                    ll
+                )
+            }
+            var nmap collections.Map[Text, Int] = collections.Map.new()
+            var ni = 0
+            while ni < live.variants.len() {
+                nmap.set(live.variants[ni].name, ni)
+                ni = api_step_inc(ni)
+            }
+            var oi = 0
+            while oi < old.variants.len() {
+                let ov = old.variants[oi]
+                match nmap.get(ov.name) {
+                    None => {
+                        cc_push_violation(
+                            vs,
+                            ApiDiffKind.DkEnumIncompatible,
+                            old.pkg,
+                            sym,
+                            "enum `" ++ sym ++ "` removed variant `" ++ ov.name ++ "`",
+                            true,
+                            bl,
+                            true,
+                            ll
+                        )
+                    }
+                    Some(nidx) => {
+                        if nidx >= 0 && nidx < live.variants.len() {
+                            if !cc_texts_equal(ov.payload_tys, live.variants[nidx].payload_tys) {
+                                cc_push_violation(
+                                    vs,
+                                    ApiDiffKind.DkEnumIncompatible,
+                                    old.pkg,
+                                    sym,
+                                    "enum `" ++ sym ++ "` variant `" ++ ov.name ++ "` payload changed",
+                                    true,
+                                    bl,
+                                    true,
+                                    ll
+                                )
+                            }
+                        }
+                    }
+                }
+                oi = api_step_inc(oi)
+            }
+        }
+        AkTrait => {
+            if !api_arity_compatible(old.type_params.len(), live.type_params.len()) {
+                cc_push_violation(
+                    vs,
+                    ApiDiffKind.DkTraitIncompatible,
+                    old.pkg,
+                    sym,
+                    "trait `" ++ sym ++ "` generic parameter count changed",
+                    true,
+                    bl,
+                    true,
+                    ll
+                )
+            }
+            var si = 0
+            while si < live.supertraits.len() {
+                if !cc_texts_contains(old.supertraits, live.supertraits[si]) {
+                    cc_push_violation(
+                        vs,
+                        ApiDiffKind.DkTraitIncompatible,
+                        old.pkg,
+                        sym,
+                        "trait `" ++ sym ++ "` added new supertrait requirement `" ++ live.supertraits[si] ++ "`",
+                        true,
+                        bl,
+                        true,
+                        ll
+                    )
+                }
+                si = api_step_inc(si)
+            }
+            var ai = 0
+            while ai < old.assoc_types.len() {
+                if !cc_texts_contains(live.assoc_types, old.assoc_types[ai]) {
+                    cc_push_violation(
+                        vs,
+                        ApiDiffKind.DkTraitIncompatible,
+                        old.pkg,
+                        sym,
+                        "trait `" ++ sym ++ "` removed associated type `" ++ old.assoc_types[ai] ++ "`",
+                        true,
+                        bl,
+                        true,
+                        ll
+                    )
+                }
+                ai = api_step_inc(ai)
+            }
+            ai = 0
+            while ai < live.assoc_types.len() {
+                if !cc_texts_contains(old.assoc_types, live.assoc_types[ai]) {
+                    cc_push_violation(
+                        vs,
+                        ApiDiffKind.DkTraitIncompatible,
+                        old.pkg,
+                        sym,
+                        "trait `" ++ sym ++ "` added new required associated type `" ++ live.assoc_types[ai] ++ "`",
+                        true,
+                        bl,
+                        true,
+                        ll
+                    )
+                }
+                ai = api_step_inc(ai)
+            }
+            var nmap collections.Map[Text, Int] = collections.Map.new()
+            var omap collections.Map[Text, Int] = collections.Map.new()
+            var mi = 0
+            while mi < live.trait_methods.len() {
+                nmap.set(live.trait_methods[mi].name, mi)
+                mi = api_step_inc(mi)
+            }
+            mi = 0
+            while mi < old.trait_methods.len() {
+                omap.set(old.trait_methods[mi].name, mi)
+                mi = api_step_inc(mi)
+            }
+            mi = 0
+            while mi < old.trait_methods.len() {
+                let om = old.trait_methods[mi]
+                match nmap.get(om.name) {
+                    None => {
+                        cc_push_violation(
+                            vs,
+                            ApiDiffKind.DkTraitIncompatible,
+                            old.pkg,
+                            sym,
+                            "trait `" ++ sym ++ "` removed method `" ++ om.name ++ "`",
+                            true,
+                            bl,
+                            true,
+                            ll
+                        )
+                    }
+                    Some(nidx) => {
+                        if nidx >= 0 && nidx < live.trait_methods.len() {
+                            let nm = live.trait_methods[nidx]
+                            let msig = sym ++ "." ++ om.name
+                            if om.ret_ty != nm.ret_ty || !cc_params_types_match(om.params, nm.params) {
+                                cc_push_violation(
+                                    vs,
+                                    ApiDiffKind.DkTraitIncompatible,
+                                    old.pkg,
+                                    sym,
+                                    "trait method `" ++ msig ++ "` signature changed",
+                                    true,
+                                    bl,
+                                    true,
+                                    ll
+                                )
+                            } else {
+                                cc_check_guarantees(old.pkg, msig, om.guarantees, nm.guarantees, bl, ll, vs)
+                                cc_check_liskov(
+                                    old.pkg,
+                                    msig,
+                                    om.params,
+                                    nm.params,
+                                    om.requires,
+                                    nm.requires,
+                                    om.ensures,
+                                    nm.ensures,
+                                    bl,
+                                    ll,
+                                    checks_counter,
+                                    vs
+                                )
+                            }
+                        }
+                    }
+                }
+                mi = api_step_inc(mi)
+            }
+            mi = 0
+            while mi < live.trait_methods.len() {
+                let nm = live.trait_methods[mi]
+                if !omap.has(nm.name) && !nm.has_default {
+                    cc_push_violation(
+                        vs,
+                        ApiDiffKind.DkTraitIncompatible,
+                        old.pkg,
+                        sym,
+                        "trait `" ++ sym ++ "` added new required method `" ++ nm.name ++ "` without default impl",
+                        true,
+                        bl,
+                        true,
+                        ll
+                    )
+                }
+                mi = api_step_inc(mi)
+            }
+        }
+        AkDistinctType | AkTypeAlias => {
+            if old.is_distinct != live.is_distinct
+                || !api_arity_compatible(old.type_params.len(), live.type_params.len())
+                || old.base_ty != live.base_ty {
+                cc_push_violation(
+                    vs,
+                    ApiDiffKind.DkTypeAliasIncompatible,
+                    old.pkg,
+                    sym,
+                    "type alias `" ++ sym ++ "` base/distinct definition changed (`" ++ old.base_ty ++ "` -> `" ++ live.base_ty ++ "`)",
+                    true,
+                    bl,
+                    true,
+                    ll
+                )
+            }
+            var di = 0
+            while di < old.derives.len() {
+                if !cc_texts_contains(live.derives, old.derives[di]) {
+                    cc_push_violation(
+                        vs,
+                        ApiDiffKind.DkTypeAliasIncompatible,
+                        old.pkg,
+                        sym,
+                        "distinct type `" ++ sym ++ "` dropped `@derive(" ++ old.derives[di] ++ ")`",
+                        true,
+                        bl,
+                        true,
+                        ll
+                    )
+                }
+                di = api_step_inc(di)
+            }
+            if !cc_texts_equal(old.where_clauses, live.where_clauses) {
+                let ok = if live.where_clauses.len() == 0 {
+                    true
+                } else if old.where_clauses.len() > 0 {
+                    api_check_entailment(
+                        old.where_clauses,
+                        live.where_clauses[0],
+                        checks_counter
+                    ).tag() == EntailmentVerdict.EvProved.tag()
+                } else {
+                    false
+                }
+                if !ok {
+                    cc_push_violation(
+                        vs,
+                        ApiDiffKind.DkTypeAliasIncompatible,
+                        old.pkg,
+                        sym,
+                        "type `" ++ sym ++ "` tightened `where` predicate",
+                        true,
+                        bl,
+                        true,
+                        ll
+                    )
+                }
+            }
+        }
+        AkConst => {
+            if old.ret_ty != live.ret_ty {
+                cc_push_violation(
+                    vs,
+                    ApiDiffKind.DkConstTypeChanged,
+                    old.pkg,
+                    sym,
+                    "const `" ++ sym ++ "` type changed `" ++ old.ret_ty ++ "` -> `" ++ live.ret_ty ++ "`",
+                    true,
+                    bl,
+                    true,
+                    ll
+                )
+            }
+        }
+        AkBitfield | AkUnion => {
+            cc_push_violation(
+                vs,
+                ApiDiffKind.DkBitfieldOrUnionIncompat,
+                old.pkg,
+                sym,
+                old.kind.as_str() ++ " `" ++ sym ++ "` layout changed",
+                true,
+                bl,
+                true,
+                ll
+            )
+        }
+        _ => {
+            cc_push_violation(
+                vs,
+                ApiDiffKind.DkSignatureChanged,
+                old.pkg,
+                sym,
+                "public declaration `" ++ sym ++ "` changed incompatibly",
+                true,
+                bl,
+                true,
+                ll
+            )
+        }
+    }
+}

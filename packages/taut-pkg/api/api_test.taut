@@ -1,0 +1,217 @@
+// packages/taut-pkg/api/api_test.taut
+// Unit & negative-control tests for Pure-Taut D-70 API Spec Parser, Extractor & Liskov Checker.
+
+import std.collections
+import std.testing
+
+@test
+fn test_canonical_grammar_round_trip_all_kinds() {
+    let lines = [
+        "pkg std.core, const MAX_LEN Int",
+        "pkg std.core, distinct type Fd @derive(Eq, Ord) = Int where self >= 0",
+        "pkg std.core, type NonNegative = Int where self >= 0",
+        "pkg std.core, record OpaqueHandle (opaque)",
+        "pkg std.mem, linear record ScratchArena @mem.thread_local { pub cap Int, pub used Int } where self.used <= self.cap",
+        "pkg std.core, enum Status @ffi.repr(UInt8) { Ok(Int), Err(Text), Pending }",
+        "pkg std.core, trait Reader: Eq { type Output; fn read(inout self, n Int) Int pure requires n >= 0 ensures result >= 0; fn read_all(inout self) Bytes = default }",
+        "pkg std.core, fn clamp(x Int, lo Int, hi Int) Int pure @mem.no_heap requires lo <= hi ensures lo <= result && result <= hi",
+        "pkg std.collections, method (Bytes) is_empty(self) Bool pure @mem.no_cow ensures result == (bytes_len(self) == 0)",
+        "pkg std.core, impl Eq for Fd",
+        "pkg std.verify, attr lean(...args Any)",
+        "pkg std.core, macro assert_eq(a, b)",
+        "pkg std.hw, bitfield Reg : UInt64 { en: 1, mode: 3 }",
+        "pkg std.ffi, union Word { pub i Int, pub u UInt64 }"
+    ]
+    var parser = ApiSpecParser.new()
+    var i = 0
+    while i < lines.len() {
+        let raw = lines[i]
+        let tagged = raw ++ " #D-70"
+        match parser.parse_line(tagged) {
+            Ok(Some(ent)) => {
+                testing.assert_eq_text(ent.canonical_line, raw, "canonical line round-trip")
+                testing.assert_true(ent.has_tag, "expected trailing tag")
+                testing.assert_eq_text(ent.tag, "D-70", "tag value")
+            }
+            _ => { testing.assert_true(false, "failed to parse canonical line") }
+        }
+        i = api_step_inc(i)
+    }
+}
+
+@test
+fn test_api_version_parsing_and_ordering() {
+    let v06 = match ApiVersion.parse("0.6") { Some(v) => v, None => ApiVersion.new(0, 0, 0, false) }
+    let v061 = match ApiVersion.parse("0.6.1") { Some(v) => v, None => ApiVersion.new(0, 0, 0, false) }
+    let v07 = match ApiVersion.parse("taut0.7") { Some(v) => v, None => ApiVersion.new(0, 0, 0, false) }
+    let v08 = match ApiVersion.parse("v0.8.0") { Some(v) => v, None => ApiVersion.new(0, 0, 0, false) }
+
+    testing.assert_eq_text(v06.major_minor_string(), "0.6", "major_minor")
+    testing.assert_true(!v06.has_patch, "0.6 has no patch")
+    testing.assert_true(v061.has_patch, "0.6.1 has patch")
+    testing.assert_true(v08.satisfies_floor(v06), "0.8 >= 0.6")
+    testing.assert_true(v08.satisfies_floor(v07), "0.8 >= 0.7")
+    testing.assert_true(!v061.satisfies_floor(v07), "0.6.1 < 0.7")
+    testing.assert_true(v06.allows_api_introduced_in(v06), "0.6 allows 0.6")
+    testing.assert_true(!v06.allows_api_introduced_in(v07), "0.6 rejects 0.7")
+    testing.assert_true(v07.allows_api_introduced_in(v06), "0.7 allows 0.6")
+
+    match ApiVersion.parse_api_filename("taut0.6.txt") {
+        Some(v) => { testing.assert_eq_text(v.major_minor_string(), "0.6", "taut0.6.txt") }
+        None => { testing.assert_true(false, "expected Some for taut0.6.txt") }
+    }
+    match ApiVersion.parse_api_filename("except.txt") {
+        Some(_) => { testing.assert_true(false, "except.txt is not versioned") }
+        None => {}
+    }
+}
+
+@test
+fn test_compat_liskov_widening_and_breaking_negative_controls() {
+    var parser = ApiSpecParser.new()
+    let base_src = "pkg std.demo, fn f(x Int) Int pure @mem.no_heap requires x >= 10 ensures result >= 5\n"
+        ++ "pkg std.demo, distinct type Handle @derive(Eq, Ord) = Int where self >= 0\n"
+        ++ "pkg std.demo, record Box { pub val Int }\n"
+    let base_entries = match parser.parse_text(base_src, "base") {
+        Ok(es) => es
+        Err(_) => []
+    }
+    testing.assert_eq(base_entries.len(), 3, "baseline count")
+
+    var base = ApiBaseline.empty()
+    var i = 0
+    while i < base_entries.len() {
+        base.insert_effective(base_entries[i])
+        i = api_step_inc(i)
+    }
+
+    // 1. Alpha-renaming + weakened requires (`x >= 10` => `n >= 0`) + strengthened ensures (`result >= 20` => `result >= 5`): PASS!
+    let compat_src = "pkg std.demo, fn f(n Int) Int pure @mem.no_heap requires n >= 0 ensures result >= 20\n"
+        ++ "pkg std.demo, distinct type Handle @derive(Eq, Hash, Ord) = Int where self >= 0\n"
+        ++ "pkg std.demo, record Box { pub val Int, pub extra Bool }\n"
+    let compat_entries = match parser.parse_text(compat_src, "compat") {
+        Ok(es) => es
+        Err(_) => []
+    }
+    let rep_ok = ApiCompatChecker.new(true).check(base, ApiSpec { entries = compat_entries })
+    testing.assert_true(rep_ok.ok, "compatible widening + alpha-renaming must pass")
+    testing.assert_eq(rep_ok.violations.len(), 0, "0 violations expected")
+
+    // 2. Tightened requires, weakened ensures, dropped @mem.no_heap, changed distinct base + dropped @derive, hidden record field -> FAIL!
+    let broken_src = "pkg std.demo, fn f(x Int) Int pure requires x >= 20 ensures result >= 1\n"
+        ++ "pkg std.demo, distinct type Handle @derive(Eq) = UInt64 where self >= 0\n"
+        ++ "pkg std.demo, record Box (opaque)\n"
+    let broken_entries = match parser.parse_text(broken_src, "broken") {
+        Ok(es) => es
+        Err(_) => []
+    }
+    let rep_bad = ApiCompatChecker.new(false).check(base, ApiSpec { entries = broken_entries })
+    testing.assert_true(!rep_bad.ok, "breaking changes must fail closed")
+    testing.assert_true(rep_bad.violations.len() >= 5, "at least 5 violations expected")
+
+    // 3. Removed symbol -> DkRemovedSymbol; unregistered new symbol with require_next -> DkUnregisteredNewApi
+    let removed_src = "pkg std.demo, distinct type Handle @derive(Eq, Ord) = Int where self >= 0\n"
+        ++ "pkg std.demo, record Box { pub val Int }\n"
+        ++ "pkg std.demo, const BRAND_NEW Int\n"
+    let removed_entries = match parser.parse_text(removed_src, "removed") {
+        Ok(es) => es
+        Err(_) => []
+    }
+    let rep_rem = ApiCompatChecker.new(true).check(base, ApiSpec { entries = removed_entries })
+    testing.assert_true(!rep_rem.ok, "removal + unregistered new symbol must fail")
+    testing.assert_eq(rep_rem.new_symbols.len(), 1, "1 new symbol")
+    testing.assert_eq(rep_rem.violations.len(), 2, "2 violations")
+    testing.assert_eq(
+        rep_rem.violations[0].kind.tag() as Int,
+        ApiDiffKind.DkRemovedSymbol.tag() as Int,
+        "removed-symbol"
+    )
+    testing.assert_eq(
+        rep_rem.violations[1].kind.tag() as Int,
+        ApiDiffKind.DkUnregisteredNewApi.tag() as Int,
+        "unregistered-new-api"
+    )
+
+    // 4. `except.txt` exemption allows a breaking removal cleanly
+    var exempt_base = ApiBaseline.empty()
+    exempt_base.exception_lines.set(base_entries[0].canonical_line, true)
+    exempt_base.exception_keys.set(base_entries[0].key_str, true)
+    exempt_base.exceptions_count = 1
+    exempt_base.insert_effective(base_entries[1])
+    exempt_base.insert_effective(base_entries[2])
+    let rep_ex = ApiCompatChecker.new(false).check(exempt_base, ApiSpec { entries = [base_entries[1], base_entries[2]] })
+    testing.assert_true(rep_ex.ok, "exempted removal must pass")
+    testing.assert_eq(rep_ex.exceptions_applied, 1, "1 exception applied")
+
+    // 5. Alpha rename preserves `.field` accesses
+    var rmap collections.Map[Text, Text] = collections.Map.new()
+    rmap.set("x", "__p0")
+    testing.assert_eq_text(
+        api_alpha_rename_expr("x >= 0 && self.x <= x", rmap),
+        "__p0 >= 0 && self.x <= __p0",
+        "alpha rename preserves field"
+    )
+}
+
+@test
+fn test_ast_extractor_on_taut_source_and_cli_parsing() {
+    let src = "import std.core as core\n"
+        ++ "pub const MAX_SZ Int = 64\n"
+        ++ "@distinct @derive(Ord, Eq)\n"
+        ++ "pub type Slot = Int where self >= 0\n"
+        ++ "pub record Item {\n"
+        ++ "    pub id Slot\n"
+        ++ "    secret Int\n"
+        ++ "}\n"
+        ++ "impl Item {\n"
+        ++ "    pub pure fn get_id(self) Slot\n"
+        ++ "        ensures result >= 0\n"
+        ++ "    {\n"
+        ++ "        self.id\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "pub pure fn add_nonneg(a core.NonNegative, b Int) Int\n"
+        ++ "    requires b >= 0\n"
+        ++ "    ensures result == a + b\n"
+        ++ "{\n"
+        ++ "    a + b\n"
+        ++ "}\n"
+    let entries = match ext_extract_source_entries("std.sample", src, "sample.taut") {
+        Ok(es) => api_sort_entries_by_line(es)
+        Err(_) => []
+    }
+    testing.assert_eq(entries.len(), 5, "5 extracted symbols")
+    testing.assert_eq_text(entries[0].canonical_line, "pkg std.sample, const MAX_SZ Int", "const")
+    testing.assert_eq_text(
+        entries[1].canonical_line,
+        "pkg std.sample, distinct type Slot @derive(Eq, Ord) = Int where self >= 0",
+        "distinct"
+    )
+    testing.assert_eq_text(
+        entries[2].canonical_line,
+        "pkg std.sample, fn add_nonneg(a std.core.NonNegative, b Int) Int pure requires b >= 0 ensures result == a + b",
+        "fn"
+    )
+    testing.assert_eq_text(
+        entries[3].canonical_line,
+        "pkg std.sample, method (Item) get_id(self) Slot pure ensures result >= 0",
+        "method"
+    )
+    testing.assert_eq_text(entries[4].canonical_line, "pkg std.sample, record Item { pub id Slot }", "record")
+
+    let cli = ApiCli.new()
+    match cli.parse_config(["check", "--std", "std", "--api-dir", "api", "--require-next", "--json"]) {
+        Ok(cfg) => {
+            testing.assert_eq(cfg.cmd.tag() as Int, ApiCliCmd.AcCheck.tag() as Int, "cmd check")
+            testing.assert_eq_text(cfg.std_dir, "std", "std_dir")
+            testing.assert_eq_text(cfg.api_dir, "api", "api_dir")
+            testing.assert_true(cfg.require_next, "require_next")
+            testing.assert_true(cfg.as_json, "as_json")
+        }
+        Err(_) => { testing.assert_true(false, "parse_config failed") }
+    }
+    match cli.run_self_test() {
+        Ok(_) => {}
+        Err(_) => { testing.assert_true(false, "self-test failed") }
+    }
+}

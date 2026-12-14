@@ -1,0 +1,202 @@
+// packages/taut-pkg/api/compat_checker.taut
+// Pure-Taut D-70 Whole-Spec Compatibility Checker & Diff Engine (`ApiCompatChecker`).
+
+import std.collections
+import std.text
+
+pub record ApiCompatChecker {
+    pub require_next Bool
+}
+
+impl ApiCompatChecker {
+    pub pure fn new(require_next Bool) ApiCompatChecker {
+        ApiCompatChecker { require_next = require_next }
+    }
+
+    pub pure fn check(self, baseline ApiBaseline, live ApiSpec) ApiCheckReport {
+        var live_idx collections.Map[Text, Int] = collections.Map.new()
+        var live_by_name collections.Map[Text, Int] = collections.Map.new()
+        let ln = live.entries.len()
+        var i = 0
+        while i < ln {
+            let e = live.entries[i]
+            live_idx.set(e.key_str, i)
+            if !live_by_name.has(e.name_group_key()) {
+                live_by_name.set(e.name_group_key(), i)
+            }
+            i = api_step_inc(i)
+        }
+
+        var violations List[ApiViolation] = []
+        var new_symbols List[Text] = []
+        var checks_counter = 0
+        var breaking_count = 0
+        var unreg_count = 0
+        var missing_tags = 0
+
+        // 1. Validate every baseline symbol is still present and compatible in live `std/`.
+        let bn = baseline.effective.len()
+        var bi = 0
+        while bi < bn {
+            let old_e = baseline.effective[bi]
+            match live_idx.get(old_e.key_str) {
+                None => {
+                    let sym = old_e.display_symbol()
+                    match live_by_name.get(old_e.name_group_key()) {
+                        Some(cidx) => {
+                            let hint = if cidx >= 0 && cidx < ln { live.entries[cidx].canonical_line } else { "" }
+                            cc_push_violation(
+                                violations,
+                                ApiDiffKind.DkSignatureChanged,
+                                old_e.pkg,
+                                sym,
+                                "signature changed for `" ++ sym ++ "` in `" ++ old_e.pkg ++ "`",
+                                true,
+                                old_e.canonical_line,
+                                !hint.is_empty(),
+                                hint
+                            )
+                            breaking_count = api_step_inc(breaking_count)
+                        }
+                        None => {
+                            cc_push_violation(
+                                violations,
+                                ApiDiffKind.DkRemovedSymbol,
+                                old_e.pkg,
+                                sym,
+                                "removed or renamed public " ++ old_e.kind.as_str() ++ " `" ++ sym ++ "` in `" ++ old_e.pkg ++ "`",
+                                true,
+                                old_e.canonical_line,
+                                false,
+                                ""
+                            )
+                            breaking_count = api_step_inc(breaking_count)
+                        }
+                    }
+                }
+                Some(lidx) => {
+                    if lidx >= 0 && lidx < ln {
+                        let new_e = live.entries[lidx]
+                        if old_e.canonical_line != new_e.canonical_line {
+                            let before = violations.len()
+                            cc_compare_entries(old_e, new_e, checks_counter, violations)
+                            if violations.len() > before {
+                                breaking_count = api_step_inc(breaking_count)
+                            }
+                        }
+                    }
+                }
+            }
+            bi = api_step_inc(bi)
+        }
+
+        // 2. Check for unregistered new public APIs when `--require-next` is enabled.
+        var li = 0
+        while li < ln {
+            let le = live.entries[li]
+            if !baseline.effective_idx.has(le.key_str)
+                && !baseline.exception_lines.has(le.canonical_line)
+                && !baseline.exception_keys.has(le.key_str) {
+                new_symbols.push(le.canonical_line)
+                if self.require_next {
+                    let sym = le.display_symbol()
+                    cc_push_violation(
+                        violations,
+                        ApiDiffKind.DkUnregisteredNewApi,
+                        le.pkg,
+                        sym,
+                        "unregistered new public API `" ++ sym ++ "` in `" ++ le.pkg ++ "` (add to `api/next/<id>.txt` with trailing `#<pr-or-decision>`)",
+                        false,
+                        "",
+                        true,
+                        le.canonical_line
+                    )
+                    unreg_count = api_step_inc(unreg_count)
+                }
+            }
+            li = api_step_inc(li)
+        }
+
+        // 3. Enforce `#<id>` tag on all `api/next/*.txt` entries when `--require-next`.
+        if self.require_next {
+            var nfi = 0
+            while nfi < baseline.next_files.len() {
+                let nf = baseline.next_files[nfi]
+                var ei = 0
+                while ei < nf.entries.len() {
+                    let ent = nf.entries[ei]
+                    if !ent.has_tag || ent.tag.trim().is_empty() {
+                        let sym = ent.display_symbol()
+                        cc_push_violation(
+                            violations,
+                            ApiDiffKind.DkMissingNextTag,
+                            ent.pkg,
+                            sym,
+                            "`" ++ nf.path ++ "` entry `" ++ sym ++ "` is missing required trailing `#<pr-or-decision>` tag",
+                            true,
+                            ent.canonical_line,
+                            false,
+                            ""
+                        )
+                        missing_tags = api_step_inc(missing_tags)
+                    }
+                    ei = api_step_inc(ei)
+                }
+                nfi = api_step_inc(nfi)
+            }
+        }
+
+        let bc = if breaking_count < 0 { 0 } else { breaking_count }
+        let uc = if unreg_count < 0 { 0 } else { unreg_count }
+        let mt = if missing_tags < 0 { 0 } else { missing_tags }
+        let ok = api_strict_gate_ok(bc, uc, mt) && violations.len() == 0
+        ApiCheckReport {
+            ok = ok
+            baseline_symbols = bn
+            live_symbols = ln
+            exceptions_applied = baseline.exceptions_count
+            new_symbols = new_symbols
+            liskov_checks = checks_counter
+            violations = violations
+        }
+    }
+
+    pub pure fn diff(self, baseline ApiBaseline, live ApiSpec) ApiDiffSummary {
+        let rep = self.check(baseline, live)
+        var live_idx collections.Map[Text, Int] = collections.Map.new()
+        var i = 0
+        while i < live.entries.len() {
+            live_idx.set(live.entries[i].key_str, i)
+            i = api_step_inc(i)
+        }
+        var removed List[Text] = []
+        var changed_ok List[Text] = []
+        var bi = 0
+        while bi < baseline.effective.len() {
+            let old_e = baseline.effective[bi]
+            match live_idx.get(old_e.key_str) {
+                None => { removed.push(old_e.canonical_line) }
+                Some(lidx) => {
+                    if lidx >= 0 && lidx < live.entries.len() {
+                        let new_e = live.entries[lidx]
+                        if old_e.canonical_line != new_e.canonical_line {
+                            var tmp_v List[ApiViolation] = []
+                            var tmp_c = 0
+                            cc_compare_entries(old_e, new_e, tmp_c, tmp_v)
+                            if tmp_v.len() == 0 {
+                                changed_ok.push(new_e.canonical_line)
+                            }
+                        }
+                    }
+                }
+            }
+            bi = api_step_inc(bi)
+        }
+        ApiDiffSummary {
+            added = rep.new_symbols
+            removed = removed
+            changed_ok = changed_ok
+            violations = rep.violations
+        }
+    }
+}

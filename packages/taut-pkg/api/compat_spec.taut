@@ -1,0 +1,458 @@
+// packages/taut-pkg/api/compat_spec.taut
+// Pure-Taut D-70 Verified Spec Kernels (`@verify.pin`), Alpha-Renaming & Liskov Entailment Engine.
+
+import std.collections
+import std.ffi
+import std.text
+import std.verify
+
+// ============================================================================
+// Pinned Pure Spec Kernels (Proved 0-sorry in proofs/lean4/ApiSpecMetatheory.lean)
+// ============================================================================
+
+/// Pinned kernel: lexicographical `(major, minor, patch)` ordering `a >= b`.
+@verify.pin("proofs/lean4/ApiSpecMetatheory.lean#thm_api_version_ge_refl")
+pub pure fn api_version_ge(
+    maj_a Int,
+    min_a Int,
+    pat_a Int,
+    maj_b Int,
+    min_b Int,
+    pat_b Int
+) Bool
+    ensures result == (maj_a > maj_b || (maj_a == maj_b && (min_a > min_b || (min_a == min_b && pat_a >= pat_b))))
+{
+    maj_a > maj_b || (maj_a == maj_b && (min_a > min_b || (min_a == min_b && pat_a >= pat_b)))
+}
+
+/// Pinned kernel: function/method guarantee compatibility over 5-bit flags
+/// (`pure=1, no_heap=2, no_cow=4, async=8, unsafe=16`).
+@verify.pin("proofs/lean4/ApiSpecMetatheory.lean#thm_api_guarantees_compatible_refl")
+pub pure fn api_guarantees_compatible(
+    old_pure Bool,
+    old_no_heap Bool,
+    old_no_cow Bool,
+    old_async Bool,
+    old_unsafe Bool,
+    new_pure Bool,
+    new_no_heap Bool,
+    new_no_cow Bool,
+    new_async Bool,
+    new_unsafe Bool
+) Bool
+    ensures result == ((!old_pure || new_pure) && (!old_no_heap || new_no_heap) && (!old_no_cow || new_no_cow) && (old_async == new_async) && (old_unsafe || !new_unsafe))
+{
+    (!old_pure || new_pure)
+        && (!old_no_heap || new_no_heap)
+        && (!old_no_cow || new_no_cow)
+        && (old_async == new_async)
+        && (old_unsafe || !new_unsafe)
+}
+
+/// Pinned kernel: exact arity preservation for type parameters and call arguments.
+@verify.pin("proofs/lean4/ApiSpecMetatheory.lean#thm_api_arity_compatible_refl")
+pub pure fn api_arity_compatible(old_arity Int, new_arity Int) Bool
+    ensures result == (old_arity == new_arity)
+{
+    old_arity == new_arity
+}
+
+/// Pinned kernel: visibility compatibility (`old_pub => new_pub`; public cannot narrow).
+@verify.pin("proofs/lean4/ApiSpecMetatheory.lean#thm_api_visibility_compatible_refl")
+pub pure fn api_visibility_compatible(old_is_pub Bool, new_is_pub Bool) Bool
+    ensures result == (!old_is_pub || new_is_pub)
+{
+    !old_is_pub || new_is_pub
+}
+
+/// Pinned kernel: integer interval inclusion `[old_lo, old_hi] ⊆ [new_lo, new_hi]`.
+@verify.pin("proofs/lean4/ApiSpecMetatheory.lean#thm_api_liskov_interval_refl")
+pub pure fn api_liskov_interval_implies(old_lo Int, old_hi Int, new_lo Int, new_hi Int) Bool
+    ensures result == (old_lo >= new_lo && old_hi <= new_hi)
+{
+    old_lo >= new_lo && old_hi <= new_hi
+}
+
+/// Pinned kernel: lower-bound entailment `(x >= old_c) => (x >= new_c)` iff `old_c >= new_c`.
+@verify.pin("proofs/lean4/ApiSpecMetatheory.lean#thm_api_liskov_lower_bound_trans")
+pub pure fn api_liskov_lower_bound_implies(old_c Int, new_c Int) Bool
+    ensures result == (old_c >= new_c)
+{
+    old_c >= new_c
+}
+
+/// Pinned kernel: upper-bound entailment `(x <= old_c) => (x <= new_c)` iff `old_c <= new_c`.
+@verify.pin("proofs/lean4/ApiSpecMetatheory.lean#thm_api_liskov_upper_bound_trans")
+pub pure fn api_liskov_upper_bound_implies(old_c Int, new_c Int) Bool
+    ensures result == (old_c <= new_c)
+{
+    old_c <= new_c
+}
+
+/// Pinned kernel: combined Liskov behavioral subtyping verdict (contravariant req + covariant ens).
+@verify.pin("proofs/lean4/ApiSpecMetatheory.lean#thm_api_contract_liskov_sound")
+pub pure fn api_contract_liskov_ok(req_entails Bool, ens_entails Bool) Bool
+    ensures result == (req_entails && ens_entails)
+{
+    req_entails && ens_entails
+}
+
+/// Pinned kernel: breaking-change classification (`ApiDiffKind` tags `1..=13`).
+@verify.pin("proofs/lean4/ApiSpecMetatheory.lean#thm_api_diff_is_breaking_bounds")
+pub pure fn api_diff_is_breaking(kind_tag Int) Bool
+    ensures result == (kind_tag >= 1 && kind_tag <= 13)
+{
+    kind_tag >= 1 && kind_tag <= 13
+}
+
+/// Pinned kernel: strict D-70 compatibility gate fails closed on any breaking or unregistered diff.
+@verify.pin("proofs/lean4/ApiSpecMetatheory.lean#thm_api_strict_gate_monotone")
+pub pure fn api_strict_gate_ok(breaking_count Int, unregistered_count Int, missing_tags Int) Bool
+    requires breaking_count >= 0 && unregistered_count >= 0 && missing_tags >= 0
+    ensures result == (breaking_count == 0 && unregistered_count == 0 && missing_tags == 0)
+{
+    breaking_count == 0 && unregistered_count == 0 && missing_tags == 0
+}
+
+// ============================================================================
+// Violations, Reports & Entailment Verdicts
+// ============================================================================
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum EntailmentVerdict {
+    EvProved  = 0
+    EvRefuted = 1
+    EvUnknown = 2
+}
+
+pub record ApiViolation {
+    pub kind          ApiDiffKind
+    pub pkg           Text
+    pub symbol        Text
+    pub message       Text
+    pub has_baseline  Bool
+    pub baseline_line Text
+    pub has_live      Bool
+    pub live_line     Text
+}
+
+pub record ApiCheckReport {
+    pub ok                 Bool
+    pub baseline_symbols   Int
+    pub live_symbols       Int
+    pub exceptions_applied Int
+    pub new_symbols        List[Text]
+    pub liskov_checks      Int
+    pub violations         List[ApiViolation]
+}
+
+pub record ApiDiffSummary {
+    pub added       List[Text]
+    pub removed     List[Text]
+    pub changed_ok  List[Text]
+    pub violations  List[ApiViolation]
+}
+
+// ============================================================================
+// Alpha-Renaming & Liskov Entailment Engine
+// ============================================================================
+
+/// Token-boundary-aware alpha-renaming preserving string literals and `.field` accesses.
+pub pure fn api_alpha_rename_expr(expr_src Text, mapping collections.Map[Text, Text]) Text {
+    let trimmed = expr_src.trim()
+    if mapping.is_empty() {
+        return trimmed
+    }
+    let n = trimmed.len()
+    let b = text.TextBuilder.new()
+    var i = 0
+    var in_str = false
+    var esc = false
+    while i < n {
+        let ch = trimmed.byte_at(i)
+        if esc {
+            b.push_byte(ch)
+            esc = false
+            i = api_step_inc(i)
+            continue
+        }
+        if in_str {
+            b.push_byte(ch)
+            if ch == b'\\' {
+                esc = true
+            } else if ch == b'"' {
+                in_str = false
+            }
+            i = api_step_inc(i)
+            continue
+        }
+        if ch == b'"' {
+            in_str = true
+            b.push_byte(ch)
+            i = api_step_inc(i)
+            continue
+        }
+        let is_start = (ch >= b'a' && ch <= b'z') || (ch >= b'A' && ch <= b'Z') || ch == b'_'
+        if is_start {
+            let start = i
+            while i < n {
+                let c2 = trimmed.byte_at(i)
+                let ok = (c2 >= b'a' && c2 <= b'z') || (c2 >= b'A' && c2 <= b'Z')
+                    || (c2 >= b'0' && c2 <= b'9') || c2 == b'_'
+                if !ok { break }
+                i = api_step_inc(i)
+            }
+            let word = api_slice(trimmed, start, i)
+            let prev_is_dot = start > 0 && trimmed.byte_at(api_step_dec(start)) == b'.'
+            if !prev_is_dot {
+                match mapping.get(word) {
+                    Some(rep) => {
+                        b.push(rep)
+                        continue
+                    }
+                    None => {}
+                }
+            }
+            b.push(word)
+        } else {
+            b.push_byte(ch)
+            i = api_step_inc(i)
+        }
+    }
+    b.finish()
+}
+
+pure fn cc_build_alpha_map(params List[ApiParam]) collections.Map[Text, Text] {
+    var m collections.Map[Text, Text] = collections.Map.new()
+    let n = params.len()
+    var i = 0
+    while i < n {
+        let p = params[i]
+        let canon = if p.name == "self" { "self" } else { "__p" ++ i.to_text() }
+        if p.name != canon {
+            m.set(p.name, canon)
+        }
+        i = api_step_inc(i)
+    }
+    m
+}
+
+pure fn cc_strip_outer_parens(raw Text) Text {
+    var s = raw.trim()
+    while s.len() >= 2 && s.byte_at(0) == b'(' {
+        let close = sp_find_matching_delim(s, 0, b'(', b')')
+        if close == api_step_dec(s.len()) {
+            s = api_slice(s, 1, close).trim()
+        } else {
+            break
+        }
+    }
+    s
+}
+
+/// Splits top-level `A && B` conjuncts for atomic Liskov entailment checking.
+pure fn cc_split_and_conjuncts(raw Text) List[Text] {
+    let s = cc_strip_outer_parens(raw)
+    let n = s.len()
+    var out List[Text] = []
+    var seg = 0
+    var p_dep = 0
+    var b_dep = 0
+    var in_str = false
+    var i = 0
+    while i < n {
+        let ch = s.byte_at(i)
+        if ch == b'"' {
+            in_str = !in_str
+        } else if !in_str {
+            if ch == b'(' { p_dep = api_step_inc(p_dep) }
+            else if ch == b')' { p_dep = api_step_dec(p_dep) }
+            else if ch == b'[' { b_dep = api_step_inc(b_dep) }
+            else if ch == b']' { b_dep = api_step_dec(b_dep) }
+            else if ch == b'&' && p_dep == 0 && b_dep == 0 && api_step_inc(i) < n
+                && s.byte_at(api_step_inc(i)) == b'&' {
+                let part = cc_strip_outer_parens(api_slice(s, seg, i))
+                if !part.is_empty() {
+                    out.push(part)
+                }
+                seg = api_step_inc(api_step_inc(i))
+                i = seg
+                continue
+            }
+        }
+        i = api_step_inc(i)
+    }
+    if seg <= n {
+        let tail = cc_strip_outer_parens(api_slice(s, seg, n))
+        if !tail.is_empty() {
+            out.push(tail)
+        }
+    }
+    out
+}
+
+pure fn cc_parse_signed_int(raw Text) Option[Int] {
+    let s = raw.trim()
+    if s.is_empty() {
+        return None
+    }
+    if s.byte_at(0) == b'-' {
+        if s.len() <= 1 {
+            return None
+        }
+        match api_parse_nonneg_int(api_slice(s, 1, s.len())) {
+            Some(v) => if v >= 0 && v <= 999999999 { Some(0 - v) } else { None }
+            None => None
+        }
+    } else {
+        api_parse_nonneg_int(s)
+    }
+}
+
+/// Parses an atomic linear integer bound into `(is_ok, var_name, kind, bound_val)`:
+/// `kind`: `1` => `var >= c`, `2` => `var <= c`, `3` => `var == c`.
+pure fn cc_parse_linear_bound(expr Text) (Bool, Text, Int, Int) {
+    let s = cc_strip_outer_parens(expr)
+    let ops = [">=", "<=", "==", ">", "<"]
+    var oi = 0
+    while oi < ops.len() {
+        let op = ops[oi]
+        let (lhs_raw, rhs_raw, found) = sp_split_once_str(s, op)
+        if found {
+            let lhs = lhs_raw.trim()
+            let rhs = rhs_raw.trim()
+            match cc_parse_signed_int(rhs) {
+                Some(c) => {
+                    if op == ">=" { return (true, lhs, 1, c) }
+                    if op == ">" && c < MAX_API_INT { return (true, lhs, 1, c + 1) }
+                    if op == "<=" { return (true, lhs, 2, c) }
+                    if op == "<" && c > -9000000000000000000 { return (true, lhs, 2, c - 1) }
+                    if op == "==" { return (true, lhs, 3, c) }
+                }
+                None => match cc_parse_signed_int(lhs) {
+                    Some(c) => {
+                        if op == "<=" { return (true, rhs, 1, c) }
+                        if op == "<" && c < MAX_API_INT { return (true, rhs, 1, c + 1) }
+                        if op == ">=" { return (true, rhs, 2, c) }
+                        if op == ">" && c > -9000000000000000000 { return (true, rhs, 2, c - 1) }
+                        if op == "==" { return (true, rhs, 3, c) }
+                    }
+                    None => {}
+                }
+            }
+            break
+        }
+        oi = api_step_inc(oi)
+    }
+    (false, "", 0, 0)
+}
+
+pure fn cc_check_atomic_entailment(assumptions List[Text], goal Text) EntailmentVerdict {
+    let g = cc_strip_outer_parens(goal)
+    if g == "true" {
+        return EntailmentVerdict.EvProved
+    }
+    // 1. Direct syntactic match
+    let an = assumptions.len()
+    var i = 0
+    while i < an {
+        if cc_strip_outer_parens(assumptions[i]) == g {
+            return EntailmentVerdict.EvProved
+        }
+        i = api_step_inc(i)
+    }
+    // 2. Linear integer inequality entailment using pinned Liskov kernels
+    let (g_ok, g_var, g_kind, g_c) = cc_parse_linear_bound(g)
+    if g_ok {
+        var has_lo = false
+        var best_lo = 0
+        var has_hi = false
+        var best_hi = 0
+        var ai = 0
+        while ai < an {
+            let (a_ok, a_var, a_kind, a_c) = cc_parse_linear_bound(assumptions[ai])
+            if a_ok && a_var == g_var {
+                if a_kind == 1 || a_kind == 3 {
+                    if !has_lo || a_c > best_lo {
+                        has_lo = true
+                        best_lo = a_c
+                    }
+                }
+                if a_kind == 2 || a_kind == 3 {
+                    if !has_hi || a_c < best_hi {
+                        has_hi = true
+                        best_hi = a_c
+                    }
+                }
+            }
+            ai = api_step_inc(ai)
+        }
+        if g_kind == 1 && has_lo {
+            if api_liskov_lower_bound_implies(best_lo, g_c) {
+                return EntailmentVerdict.EvProved
+            }
+            return EntailmentVerdict.EvRefuted
+        }
+        if g_kind == 2 && has_hi {
+            if api_liskov_upper_bound_implies(best_hi, g_c) {
+                return EntailmentVerdict.EvProved
+            }
+            return EntailmentVerdict.EvRefuted
+        }
+        if g_kind == 3 && has_lo && has_hi {
+            if api_liskov_interval_implies(best_lo, best_hi, g_c, g_c) {
+                return EntailmentVerdict.EvProved
+            }
+            return EntailmentVerdict.EvRefuted
+        }
+    }
+    EntailmentVerdict.EvUnknown
+}
+
+pub pure fn api_check_entailment(
+    raw_assumptions List[Text],
+    goal Text,
+    inout checks_counter Int
+) EntailmentVerdict {
+    var flat_assumptions List[Text] = []
+    var ai = 0
+    while ai < raw_assumptions.len() {
+        let parts = cc_split_and_conjuncts(raw_assumptions[ai])
+        var pi = 0
+        while pi < parts.len() {
+            flat_assumptions.push(parts[pi])
+            pi = api_step_inc(pi)
+        }
+        ai = api_step_inc(ai)
+    }
+    let goal_parts = cc_split_and_conjuncts(goal)
+    if goal_parts.len() == 0 {
+        return EntailmentVerdict.EvProved
+    }
+    var gi = 0
+    while gi < goal_parts.len() {
+        let g = goal_parts[gi]
+        let quick_exact = cc_strip_outer_parens(g) == "true"
+        var syntactic = quick_exact
+        if !syntactic {
+            var si = 0
+            while si < flat_assumptions.len() {
+                if flat_assumptions[si] == g {
+                    syntactic = true
+                    break
+                }
+                si = api_step_inc(si)
+            }
+        }
+        if !syntactic {
+            checks_counter = api_step_inc(checks_counter)
+            let v = cc_check_atomic_entailment(flat_assumptions, g)
+            if v.tag() != EntailmentVerdict.EvProved.tag() {
+                return v
+            }
+        }
+        gi = api_step_inc(gi)
+    }
+    EntailmentVerdict.EvProved
+}
