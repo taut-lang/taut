@@ -116,20 +116,24 @@ pub(super) struct LeanRenderCtx<'a> {
     pub(super) local_types: &'a BTreeMap<String, String>,
     pub(super) record_field_types: &'a BTreeMap<(String, String), String>,
     pub(super) repr_tag_fns: &'a BTreeMap<String, String>,
+    pub(super) lifted_method_fns: &'a BTreeMap<(String, String), String>,
 }
 
 pub(super) struct CallDepCtx<'a> {
     pub(super) known_globals: &'a BTreeSet<String>,
     pub(super) overloaded: &'a BTreeSet<String>,
+    pub(super) layout: Option<&'a LayoutEngine>,
     pub(super) local_types: &'a BTreeMap<String, String>,
     pub(super) record_field_types: &'a BTreeMap<(String, String), String>,
     pub(super) repr_tag_fns: &'a BTreeMap<String, String>,
+    pub(super) lifted_method_fns: &'a BTreeMap<(String, String), String>,
 }
 
 use pkg_export::{
-    block_uses_bitwise, block_uses_bytes_codec, build_fn_local_types, build_record_field_type_map,
-    build_repr_tag_fn_map, expr_is_unsigned_int, expr_uses_bitwise, expr_uses_bytes_codec,
-    is_unsigned_scalar_name, rendered_lean_uses_bitwise_prelude, rendered_lean_uses_bytes_prelude,
+    block_uses_bitwise, block_uses_bytes_codec, build_fn_local_types, build_lifted_method_fn_map,
+    build_record_field_type_map, build_repr_tag_fn_map, expr_is_unsigned_int, expr_uses_bitwise,
+    expr_uses_bytes_codec, is_supported_lean_builtin_method, is_unsigned_scalar_name,
+    render_lean_method_call, rendered_lean_uses_bitwise_prelude, rendered_lean_uses_bytes_prelude,
     resolve_expr_type_name, short_named_type,
 };
 
@@ -560,6 +564,7 @@ pub(super) fn render_lean_expr(expr: &Expr, prop_mode: bool) -> String {
         local_types: &empty_map,
         record_field_types: &empty_fields,
         repr_tag_fns: &empty_map,
+        lifted_method_fns: &empty_fields,
     };
     render_lean_expr_with_ctx(expr, prop_mode, &ctx)
 }
@@ -579,6 +584,7 @@ pub(super) fn render_lean_expr_ctx(
         local_types: &empty_map,
         record_field_types: &empty_fields,
         repr_tag_fns: &empty_map,
+        lifted_method_fns: &empty_fields,
     };
     render_lean_expr_with_ctx(expr, prop_mode, &ctx)
 }
@@ -852,79 +858,19 @@ pub(super) fn render_lean_expr_with_ctx(
                     .iter()
                     .map(|a| render_lean_expr_with_ctx(&a.value, false, ctx))
                     .collect();
-                match field.as_str() {
-                    "empty" if rargs.is_empty() && recv.contains("GhostSeq") => {
-                        return "([] : List Int)".to_string();
-                    }
-                    "len" if rargs.is_empty() => return format!("(Int.ofNat {}.length)", recv),
-                    "push" if rargs.len() == 1 => return format!("({} ++ [{}])", recv, rargs[0]),
-                    "get" if rargs.len() == 1 => return format!("(tautGet {} {})", recv, rargs[0]),
-                    "insert" if rargs.len() == 1 => {
-                        return format!("(tautSetInsert {} {})", recv, rargs[0]);
-                    }
-                    "insert" if rargs.len() == 2 => {
-                        return format!("(tautMapInsert {} {} {})", recv, rargs[0], rargs[1]);
-                    }
-                    "contains" if rargs.len() == 1 => {
-                        return format!("(tautSetContains {} {})", recv, rargs[0]);
-                    }
-                    "count" if rargs.len() == 1 => {
-                        return format!("(tautMsetCount {} {})", recv, rargs[0]);
-                    }
-                    "union" if rargs.len() == 1 => {
-                        return format!("(tautSetUnion {} {})", recv, rargs[0]);
-                    }
-                    "wrapping_add" if rargs.len() == 1 => {
-                        return format!("(tautWrapAdd {} {})", recv, rargs[0]);
-                    }
-                    "wrapping_sub" if rargs.len() == 1 => {
-                        return format!("(tautWrapSub {} {})", recv, rargs[0]);
-                    }
-                    "wrapping_mul" if rargs.len() == 1 => {
-                        return format!("(tautWrapMul {} {})", recv, rargs[0]);
-                    }
-                    "read_u16_le" if rargs.len() == 1 => {
-                        return format!("(bytesReadU16Le {} {})", recv, rargs[0]);
-                    }
-                    "read_u32_le" if rargs.len() == 1 => {
-                        return format!("(bytesReadU32Le {} {})", recv, rargs[0]);
-                    }
-                    "read_u64_le" if rargs.len() == 1 => {
-                        return format!("(bytesReadU64Le {} {})", recv, rargs[0]);
-                    }
-                    "write_u16_le" if rargs.len() == 2 => {
-                        return format!("(bytesWriteU16Le {} {} {})", recv, rargs[0], rargs[1]);
-                    }
-                    "write_u32_le" if rargs.len() == 2 => {
-                        return format!("(bytesWriteU32Le {} {} {})", recv, rargs[0], rargs[1]);
-                    }
-                    "write_u64_le" if rargs.len() == 2 => {
-                        return format!("(bytesWriteU64Le {} {} {})", recv, rargs[0], rargs[1]);
-                    }
-                    "tag" if rargs.is_empty() => {
-                        if let Some(enum_ty) = resolve_expr_type_name(
-                            target,
-                            ctx.local_types,
-                            ctx.record_field_types,
-                            ctx.repr_tag_fns,
-                        ) && let Some(tag_fn) = ctx.repr_tag_fns.get(&enum_ty)
-                        {
-                            return format!("({} {})", sanitize_lean_ident(tag_fn), recv);
-                        }
-                        return format!("({}.tag)", recv);
-                    }
-                    _ => {
-                        if rargs.is_empty() {
-                            return format!("({}.{})", recv, sanitize_lean_ident(field));
-                        }
-                        return format!(
-                            "({}.{} {})",
-                            recv,
-                            sanitize_lean_ident(field),
-                            rargs.join(" ")
-                        );
-                    }
-                }
+                let target_ty = resolve_expr_type_name(
+                    target,
+                    ctx.local_types,
+                    ctx.record_field_types,
+                    ctx.repr_tag_fns,
+                );
+                return render_lean_method_call(
+                    field.as_str(),
+                    &recv,
+                    &rargs,
+                    target_ty.as_deref(),
+                    ctx,
+                );
             }
             let cname = match &callee.kind {
                 ExprKind::Ident(s) => s.as_str(),
@@ -1498,44 +1444,36 @@ fn collect_expr_call_deps(
                 {
                     return collect_expr_call_deps(&args[0].value, dctx, locals, deps);
                 }
+                let target_ty = resolve_expr_type_name(
+                    target,
+                    dctx.local_types,
+                    dctx.record_field_types,
+                    dctx.repr_tag_fns,
+                );
                 if field == "tag" && args.is_empty() {
-                    if let Some(enum_ty) = resolve_expr_type_name(
-                        target,
-                        dctx.local_types,
-                        dctx.record_field_types,
-                        dctx.repr_tag_fns,
-                    ) && let Some(tag_fn) = dctx.repr_tag_fns.get(&enum_ty)
+                    if let Some(enum_ty) = target_ty
+                        && let Some(tag_fn) = dctx.repr_tag_fns.get(&enum_ty)
                     {
                         deps.insert(tag_fn.clone());
                     }
                     return collect_expr_call_deps(target, dctx, locals, deps);
                 }
-                let supported_method = matches!(
+                if !is_supported_lean_builtin_method(
                     field.as_str(),
-                    "empty"
-                        | "len"
-                        | "push"
-                        | "get"
-                        | "insert"
-                        | "contains"
-                        | "count"
-                        | "union"
-                        | "wrapping_add"
-                        | "wrapping_sub"
-                        | "wrapping_mul"
-                        | "read_u16_le"
-                        | "read_u32_le"
-                        | "read_u64_le"
-                        | "write_u16_le"
-                        | "write_u32_le"
-                        | "write_u64_le"
-                        | "raw"
-                        | "from_raw"
-                        | "tag"
-                        | "from_tag"
-                        | "name"
-                );
-                if !supported_method {
+                    args.len(),
+                    target_ty.as_deref(),
+                    dctx.layout,
+                ) {
+                    if let Some(ty_name) = target_ty.as_deref()
+                        && let Some(lifted) =
+                            dctx.lifted_method_fns.get(&(ty_name.to_string(), field.clone()))
+                    {
+                        deps.insert(lifted.clone());
+                        return collect_expr_call_deps(target, dctx, locals, deps)
+                            && args
+                                .iter()
+                                .all(|a| collect_expr_call_deps(&a.value, dctx, locals, deps));
+                    }
                     return false;
                 }
                 return collect_expr_call_deps(target, dctx, locals, deps)

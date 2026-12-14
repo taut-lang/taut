@@ -664,6 +664,245 @@ pub(super) fn build_repr_tag_fn_map(
     map
 }
 
+pub(super) fn build_lifted_method_fn_map(
+    program: &Program,
+    fn_keys: &[String],
+) -> BTreeMap<(String, String), String> {
+    let key_set: BTreeSet<&str> = fn_keys.iter().map(String::as_str).collect();
+    let mut map = BTreeMap::new();
+    for item in &program.items {
+        if let Item::Impl(imp) = item {
+            let target_base = imp
+                .target_ty
+                .display_name()
+                .split('[')
+                .next()
+                .unwrap_or("Self")
+                .rsplit('.')
+                .next()
+                .unwrap_or("Self")
+                .to_string();
+            let target_san = sanitize_lean_ident_raw(&target_base);
+            for m in &imp.methods {
+                if !m.is_pure
+                    || m.params.iter().any(|p| p.is_inout)
+                    || !m.params.first().is_some_and(|p| p.name == "self")
+                {
+                    continue;
+                }
+                let base_key = format!("{}_{}", target_san, m.name);
+                let arity_key = format!("{}_a{}", base_key, m.params.len());
+                let resolved = if key_set.contains(base_key.as_str()) {
+                    Some(base_key)
+                } else if key_set.contains(arity_key.as_str()) {
+                    Some(arity_key)
+                } else {
+                    None
+                };
+                if let Some(k) = resolved {
+                    map.entry((target_base.clone(), m.name.clone())).or_insert(k);
+                }
+            }
+        }
+    }
+    map
+}
+
+pub(super) fn resolve_lean_alias_head(name: &str, layout: Option<&LayoutEngine>) -> String {
+    let mut cur = strip_pkg_mangle_prefix(name.rsplit('.').next().unwrap_or(name)).to_string();
+    let Some(le) = layout else {
+        return cur;
+    };
+    for _ in 0..8 {
+        let next = le
+            .aliases
+            .get(&cur)
+            .or_else(|| {
+                le.aliases.iter().find_map(|(k, v)| {
+                    let ks = strip_pkg_mangle_prefix(k.rsplit('.').next().unwrap_or(k.as_str()));
+                    (ks == cur).then_some(v)
+                })
+            });
+        if let Some(TypeExpr::Named { name: base, .. }) = next {
+            let bshort =
+                strip_pkg_mangle_prefix(base.rsplit('.').next().unwrap_or(base.as_str())).to_string();
+            if bshort == cur {
+                break;
+            }
+            cur = bshort;
+        } else {
+            break;
+        }
+    }
+    cur
+}
+
+pub(super) fn is_lean_seq_type(name: &str, layout: Option<&LayoutEngine>) -> bool {
+    let head = resolve_lean_alias_head(name, layout);
+    matches!(head.as_str(), "List" | "GhostSeq" | "Bytes" | "BytesSlice")
+}
+
+pub(super) fn is_lean_len_type(name: &str, layout: Option<&LayoutEngine>) -> bool {
+    let head = resolve_lean_alias_head(name, layout);
+    matches!(
+        head.as_str(),
+        "List" | "GhostSeq" | "Bytes" | "BytesSlice" | "Text" | "String"
+    )
+}
+
+pub(super) fn is_lean_map_or_seq_type(name: &str, layout: Option<&LayoutEngine>) -> bool {
+    let head = resolve_lean_alias_head(name, layout);
+    matches!(
+        head.as_str(),
+        "List" | "GhostSeq" | "Bytes" | "BytesSlice" | "GhostMap" | "Map"
+    )
+}
+
+pub(super) fn is_lean_set_like_type(name: &str, layout: Option<&LayoutEngine>) -> bool {
+    let head = resolve_lean_alias_head(name, layout);
+    matches!(
+        head.as_str(),
+        "GhostSet" | "Set" | "GhostMultiset" | "GhostMap" | "Map"
+    )
+}
+
+pub(super) fn is_supported_lean_builtin_method(
+    field: &str,
+    argc: usize,
+    target_ty: Option<&str>,
+    layout: Option<&LayoutEngine>,
+) -> bool {
+    match field {
+        "push" => argc == 1 && target_ty.is_none_or(|t| is_lean_seq_type(t, layout)),
+        "len" => argc == 0 && target_ty.is_none_or(|t| is_lean_len_type(t, layout)),
+        "get" => argc == 1 && target_ty.is_none_or(|t| is_lean_map_or_seq_type(t, layout)),
+        "insert" => {
+            (argc == 1 && target_ty.is_none_or(|t| is_lean_set_like_type(t, layout)))
+                || (argc == 2 && target_ty.is_none_or(|t| is_lean_map_or_seq_type(t, layout)))
+        }
+        "contains" | "count" | "union" => {
+            argc == 1 && target_ty.is_none_or(|t| is_lean_set_like_type(t, layout))
+        }
+        "empty"
+        | "wrapping_add"
+        | "wrapping_sub"
+        | "wrapping_mul"
+        | "read_u16_le"
+        | "read_u32_le"
+        | "read_u64_le"
+        | "write_u16_le"
+        | "write_u32_le"
+        | "write_u64_le"
+        | "raw"
+        | "from_raw"
+        | "tag"
+        | "from_tag"
+        | "name" => true,
+        _ => false,
+    }
+}
+
+pub(super) fn render_lean_method_call(
+    field: &str,
+    recv: &str,
+    rargs: &[String],
+    target_ty: Option<&str>,
+    ctx: &super::LeanRenderCtx<'_>,
+) -> String {
+    match field {
+        "empty" if rargs.is_empty() && recv.contains("GhostSeq") => "([] : List Int)".to_string(),
+        "len" if rargs.is_empty() && target_ty.is_none_or(|t| is_lean_len_type(t, ctx.layout)) => {
+            format!("(Int.ofNat {}.length)", recv)
+        }
+        "push"
+            if rargs.len() == 1 && target_ty.is_none_or(|t| is_lean_seq_type(t, ctx.layout)) =>
+        {
+            format!("({} ++ [{}])", recv, rargs[0])
+        }
+        "get"
+            if rargs.len() == 1
+                && target_ty.is_none_or(|t| is_lean_map_or_seq_type(t, ctx.layout)) =>
+        {
+            format!("(tautGet {} {})", recv, rargs[0])
+        }
+        "insert"
+            if rargs.len() == 1
+                && target_ty.is_none_or(|t| is_lean_set_like_type(t, ctx.layout)) =>
+        {
+            format!("(tautSetInsert {} {})", recv, rargs[0])
+        }
+        "insert"
+            if rargs.len() == 2
+                && target_ty.is_none_or(|t| is_lean_map_or_seq_type(t, ctx.layout)) =>
+        {
+            format!("(tautMapInsert {} {} {})", recv, rargs[0], rargs[1])
+        }
+        "contains"
+            if rargs.len() == 1
+                && target_ty.is_none_or(|t| is_lean_set_like_type(t, ctx.layout)) =>
+        {
+            format!("(tautSetContains {} {})", recv, rargs[0])
+        }
+        "count"
+            if rargs.len() == 1
+                && target_ty.is_none_or(|t| is_lean_set_like_type(t, ctx.layout)) =>
+        {
+            format!("(tautMsetCount {} {})", recv, rargs[0])
+        }
+        "union"
+            if rargs.len() == 1
+                && target_ty.is_none_or(|t| is_lean_set_like_type(t, ctx.layout)) =>
+        {
+            format!("(tautSetUnion {} {})", recv, rargs[0])
+        }
+        "wrapping_add" if rargs.len() == 1 => format!("(tautWrapAdd {} {})", recv, rargs[0]),
+        "wrapping_sub" if rargs.len() == 1 => format!("(tautWrapSub {} {})", recv, rargs[0]),
+        "wrapping_mul" if rargs.len() == 1 => format!("(tautWrapMul {} {})", recv, rargs[0]),
+        "read_u16_le" if rargs.len() == 1 => format!("(bytesReadU16Le {} {})", recv, rargs[0]),
+        "read_u32_le" if rargs.len() == 1 => format!("(bytesReadU32Le {} {})", recv, rargs[0]),
+        "read_u64_le" if rargs.len() == 1 => format!("(bytesReadU64Le {} {})", recv, rargs[0]),
+        "write_u16_le" if rargs.len() == 2 => {
+            format!("(bytesWriteU16Le {} {} {})", recv, rargs[0], rargs[1])
+        }
+        "write_u32_le" if rargs.len() == 2 => {
+            format!("(bytesWriteU32Le {} {} {})", recv, rargs[0], rargs[1])
+        }
+        "write_u64_le" if rargs.len() == 2 => {
+            format!("(bytesWriteU64Le {} {} {})", recv, rargs[0], rargs[1])
+        }
+        "tag" if rargs.is_empty() => {
+            if let Some(enum_ty) = target_ty
+                && let Some(tag_fn) = ctx.repr_tag_fns.get(enum_ty)
+            {
+                return format!("({} {})", sanitize_lean_ident(tag_fn), recv);
+            }
+            format!("({}.tag)", recv)
+        }
+        _ => {
+            if let Some(ty_name) = target_ty
+                && let Some(lifted) = ctx
+                    .lifted_method_fns
+                    .get(&(ty_name.to_string(), field.to_string()))
+            {
+                if rargs.is_empty() {
+                    return format!("({} {})", sanitize_lean_ident(lifted), recv);
+                }
+                return format!(
+                    "({} {} {})",
+                    sanitize_lean_ident(lifted),
+                    recv,
+                    rargs.join(" ")
+                );
+            }
+            if rargs.is_empty() {
+                format!("({}.{})", recv, sanitize_lean_ident(field))
+            } else {
+                format!("({}.{} {})", recv, sanitize_lean_ident(field), rargs.join(" "))
+            }
+        }
+    }
+}
+
 pub(super) fn build_record_field_type_map(
     program: &Program,
 ) -> BTreeMap<(String, String), String> {
@@ -700,6 +939,9 @@ pub(super) fn resolve_expr_type_name(
             resolve_expr_type_name(inner, local_types, record_field_types, repr_tag_fns)
         }
         ExprKind::Ident(name) => local_types.get(name).cloned(),
+        ExprKind::List(_) => Some("List".to_string()),
+        ExprKind::Str(_) => Some("Text".to_string()),
+        ExprKind::ByteStr(_) => Some("Bytes".to_string()),
         ExprKind::RecordLit { name, .. } | ExprKind::RecordUpdate { name, .. } => {
             Some(name.rsplit('.').next().unwrap_or(name).to_string())
         }
@@ -713,12 +955,29 @@ pub(super) fn resolve_expr_type_name(
                         repr_tag_fns,
                     );
                 }
-                if args.len() == 1 && matches!(field.as_str(), "from_raw" | "from" | "new") {
-                    match &target.kind {
+                if args.len() <= 1
+                    && matches!(
+                        field.as_str(),
+                        "from_raw" | "from" | "new" | "with_capacity" | "empty" | "zeroed"
+                    )
+                {
+                    let inner_target = match &target.kind {
+                        ExprKind::GenericInst { expr, .. } => expr.as_ref(),
+                        _ => target.as_ref(),
+                    };
+                    match &inner_target.kind {
                         ExprKind::Ident(tn) => return Some(tn.clone()),
                         ExprKind::Field { field: tn, .. } => return Some(tn.clone()),
                         _ => {}
                     }
+                }
+                if matches!(field.as_str(), "push" | "insert" | "union") {
+                    return resolve_expr_type_name(
+                        target,
+                        local_types,
+                        record_field_types,
+                        repr_tag_fns,
+                    );
                 }
             }
             None

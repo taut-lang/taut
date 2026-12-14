@@ -1,5 +1,10 @@
 use super::*;
 
+#[inline]
+pub(super) fn fn_has_self_receiver(m: &FnDecl) -> bool {
+    m.params.first().is_some_and(|p| p.name == "self")
+}
+
 impl CheckerCtx {
     pub(super) fn type_implements(&self, ty: &TypeExpr, iface_name: &str) -> bool {
         let base = self.resolve_base_type(ty);
@@ -250,6 +255,7 @@ impl CheckerCtx {
                         }
                     }
                 }
+                let mut static_fallback: Vec<FnDecl> = Vec::new();
                 // 2. Inherent method(s) on exact or base type name
                 let lookup_names: Vec<String> = match recv_ty {
                     TypeExpr::Named { name: orig, .. } if orig != name => {
@@ -260,10 +266,21 @@ impl CheckerCtx {
                 for tn in &lookup_names {
                     if let Some(list) = self.defs.inherent_methods.get(&(tn.clone(), method_name.to_string())) {
                         if !list.is_empty() {
-                            return list
+                            let insts: Vec<FnDecl> = list
                                 .iter()
                                 .map(|m| self.instantiate_container_method(m, tn, args))
                                 .collect();
+                            let self_insts: Vec<FnDecl> = insts
+                                .iter()
+                                .filter(|m| fn_has_self_receiver(m))
+                                .cloned()
+                                .collect();
+                            if !self_insts.is_empty() {
+                                return self_insts;
+                            }
+                            if static_fallback.is_empty() {
+                                static_fallback = insts;
+                            }
                         }
                     }
                 }
@@ -285,7 +302,17 @@ impl CheckerCtx {
                                     out.push(inst);
                                 }
                             }
-                            return out;
+                            let self_out: Vec<FnDecl> = out
+                                .iter()
+                                .filter(|m| fn_has_self_receiver(m))
+                                .cloned()
+                                .collect();
+                            if !self_out.is_empty() {
+                                return self_out;
+                            }
+                            if static_fallback.is_empty() {
+                                static_fallback = out;
+                            }
                         }
                     }
                 }
@@ -293,7 +320,7 @@ impl CheckerCtx {
                 if let Some(m) = self.builtin_core_container_method(name, args, method_name) {
                     return vec![m];
                 }
-                Vec::new()
+                static_fallback
             }
             TypeExpr::Array { .. } => {
                 if let Some(m) = self.builtin_core_container_method("Array", &[base.clone()], method_name) {
@@ -303,6 +330,25 @@ impl CheckerCtx {
             }
             _ => Vec::new(),
         }
+    }
+
+    fn record_has_callable_field(&self, recv_ty: &TypeExpr, field: &str) -> bool {
+        let base = self.resolve_base_type(recv_ty);
+        let TypeExpr::Named { name, .. } = base else {
+            return false;
+        };
+        let Some(rec) = self.defs.records.get(&name) else {
+            return false;
+        };
+        let Some(fdecl) = rec.fields.iter().find(|f| f.name == field) else {
+            return false;
+        };
+        let fbase = self.resolve_base_type(&fdecl.ty);
+        matches!(fbase, TypeExpr::Fn { .. })
+            || self
+                .resolve_method_candidates(&fdecl.ty, "call")
+                .iter()
+                .any(fn_has_self_receiver)
     }
 
 
@@ -348,7 +394,7 @@ impl CheckerCtx {
     pub(super) fn resolve_method_sig(&self, recv_ty: &TypeExpr, method_name: &str) -> Option<FnDecl> {
         self.resolve_method_candidates(recv_ty, method_name)
             .into_iter()
-            .next()
+            .find(fn_has_self_receiver)
     }
 
     pub(super) fn resolve_assoc_method_candidates(&self, type_name: &str, method_name: &str) -> Vec<FnDecl> {
@@ -542,6 +588,21 @@ impl CheckerCtx {
         span: Span,
     ) -> Result<FnDecl, Diagnostic> {
         if cands.len() == 1 {
+            if has_self && !fn_has_self_receiver(&cands[0]) {
+                return Err(Diagnostic {
+                    code: "E0205".into(),
+                    message: format!(
+                        "associated function `{}` has no `self` parameter; call it as `{}(...)` instead of on an instance",
+                        label, label
+                    ),
+                    span,
+                    notes: vec![format!(
+                        "associated functions without `self` must be called on the type (`{}(...)`)",
+                        label
+                    )],
+                    counterexample: BTreeMap::new(),
+                });
+            }
             return Ok(cands[0].clone());
         }
         // Score each matching candidate with a rank vector aligned to explicitly passed `args[0..args.len()]`
@@ -762,8 +823,31 @@ impl CheckerCtx {
         if cands.is_empty() {
             return None;
         }
+        let self_cands: Vec<FnDecl> = cands
+            .iter()
+            .filter(|c| fn_has_self_receiver(c))
+            .cloned()
+            .collect();
         let label = format!("{}.{}", recv_ty.display_name(), method_name);
-        Some(self.select_overload(&label, &cands, true, type_args, args, var_types, span))
+        if self_cands.is_empty() {
+            if self.record_has_callable_field(recv_ty, method_name) {
+                return None;
+            }
+            return Some(Err(Diagnostic {
+                code: "E0205".into(),
+                message: format!(
+                    "associated function `{}` has no `self` parameter; call it as `{}(...)` instead of on an instance",
+                    label, label
+                ),
+                span,
+                notes: vec![format!(
+                    "associated functions without `self` must be called on the type (`{}(...)`)",
+                    label
+                )],
+                counterexample: BTreeMap::new(),
+            }));
+        }
+        Some(self.select_overload(&label, &self_cands, true, type_args, args, var_types, span))
     }
 
     pub(super) fn resolve_method_overload_best(
@@ -774,7 +858,11 @@ impl CheckerCtx {
         args: &[CallArg],
         var_types: &BTreeMap<String, TypeExpr>,
     ) -> Option<FnDecl> {
-        let cands = self.resolve_method_candidates(recv_ty, method_name);
+        let cands: Vec<FnDecl> = self
+            .resolve_method_candidates(recv_ty, method_name)
+            .into_iter()
+            .filter(fn_has_self_receiver)
+            .collect();
         if cands.is_empty() {
             return None;
         }
