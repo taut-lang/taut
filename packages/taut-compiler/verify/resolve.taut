@@ -1,0 +1,474 @@
+// packages/taut-compiler/verify/resolve.taut
+// Two-pass Pure-Taut Symbol & Type Resolver producing `VerifiedHir`:
+// - Resolves primitives, containers, records, enums, @distinct, @ffi.repr, @linear, impl methods
+// - Enforces DEF-137 (rejects instance calls to static associated methods with E0205)
+// - Enforces DEF-123 (rejects variant patterns against mismatched/non-enum scrutinees with E0205)
+// - Enforces E0301 (exhaustive match on enums/Option/Result/Bool)
+// - Enforces D-63 E0235 (package-private field visibility on external/foreign records)
+// - Enforces D-54/D-71 (@distinct nominal type isolation & bare @distinct index rejection)
+
+import std.text
+import taut_compiler.syntax
+
+pub record Resolver {
+    pub types       TypeTable
+    pub syms        SymTable
+    pub hir         VerifiedHir
+    pub diagnostics List[Diag]
+}
+
+impl Resolver {
+    pub pure fn new() Resolver {
+        let tt = TypeTable.new()
+        Resolver {
+            types = tt
+            syms = SymTable.new()
+            hir = VerifiedHir.new(TypeTable.new())
+            diagnostics = []
+        }
+    }
+
+    pub pure fn add_diag(inout self, code DiagCode, msg Text, hint Text, sp syntax.Span) {
+        self.diagnostics.push(Diag.new(code, msg, hint, sp))
+    }
+
+    /// Runs Pass 1 (declaration collection) and Pass 2 (expression/statement typechecking).
+    pub pure fn resolve_program(inout self, arena syntax.AstArena, prog syntax.ProgramNode) VerifiedHir {
+        // Pass 1a: declare all records, enums, and type aliases so forward references resolve
+        var i = 0
+        while i < len(prog.decls) {
+            match arena_get_decl(arena, prog.decls[i]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkRecord.tag() {
+                        let tid = self.types.intern_compound(
+                            TyKind.TyRecord,
+                            d.name,
+                            self.types.ty_unknown(),
+                            self.types.ty_unknown()
+                        )
+                        self.types.records.push(RecordInfo {
+                                name = d.name
+                                ty_id = tid
+                                fields = []
+                                is_linear = attrs_has(d.attrs, "linear")
+                                is_ghost = d.is_ghost
+                                is_external = attrs_has(d.attrs, "external_pkg") || attrs_has(d.attrs, "foreign_pkg")
+                                where_exprs = d.clauses
+                        })
+                    } else if d.kind.tag() == syntax.DeclKind.DkEnum.tag() {
+                        let tid = self.types.intern_compound(
+                            TyKind.TyEnum,
+                            d.name,
+                            self.types.ty_unknown(),
+                            self.types.ty_unknown()
+                        )
+                        var vs List[Text] = []
+                        var vi = 0
+                        while vi < len(d.variants) {
+                            vs.push(d.variants[vi].name)
+                            vi = v_inc(vi)
+                        }
+                        self.types.enums.push(EnumInfo {
+                                name = d.name
+                                ty_id = tid
+                                variants = vs
+                                is_repr = attrs_has(d.attrs, "ffi.repr")
+                        })
+                    } else if d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() {
+                        let is_dist = attrs_has(d.attrs, "distinct")
+                        let base_id = self.types.resolve_ast_type(arena, d.ret_ty)
+                        var has_b = false
+                        var blo = VERIFY_I64_MIN
+                        var bhi = VERIFY_I64_MAX
+                        var wexpr = syntax.ExprId.none()
+                        if len(d.clauses) > 0 {
+                            wexpr = d.clauses[0]
+                            let iv = extract_self_refinement_bounds(arena, wexpr)
+                            if !iv.is_top() && !iv.empty {
+                                has_b = true
+                                blo = iv.lo
+                                bhi = iv.hi
+                            }
+                        }
+                        let tid = TypeId.from(len(self.types.types))
+                        let base_t = self.types.get(base_id)
+                        self.types.types.push(Ty {
+                                id = tid
+                                kind = if is_dist { TyKind.TyDistinct } else { base_t.kind }
+                                name = d.name
+                                elem = base_id
+                                extra = TypeId.from(0)
+                                has_ref = has_b
+                                ref_lo = blo
+                                ref_hi = bhi
+                        })
+                        self.types.distincts.push(DistinctInfo {
+                                name = d.name
+                                ty_id = tid
+                                base_ty = base_id
+                                is_distinct = is_dist
+                                has_bounds = has_b
+                                bound_lo = blo
+                                bound_hi = bhi
+                                where_expr = wexpr
+                        })
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+
+        // Pass 1b: resolve record field types, top-level fn signatures, consts, and impl methods
+        let root_scope = self.syms.enter_scope()
+        var j = 0
+        while j < len(prog.decls) {
+            match arena_get_decl(arena, prog.decls[j]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkRecord.tag() {
+                        var fs List[FieldInfo] = []
+                        var fi = 0
+                        while fi < len(d.fields) {
+                            let f = d.fields[fi]
+                            let fty = self.types.resolve_ast_type(arena, f.ty)
+                            fs.push(FieldInfo {
+                                    name = f.name
+                                    ty = fty
+                                    vis = f.vis
+                                    is_ghost = f.is_ghost
+                                    owner = d.name
+                            })
+                            fi = v_inc(fi)
+                        }
+                        self.update_record_fields(d.name, fs)
+                    } else if d.kind.tag() == syntax.DeclKind.DkConst.tag() {
+                        let cty = self.types.resolve_ast_type(arena, d.ret_ty)
+                        discard self.syms.insert(root_scope, SymKind.SymConst, d.name, cty, false, false)
+                    } else if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                        self.register_fn_sig(arena, d, prog.decls[j])
+                    } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                        let owner_name = d.name
+                        var mi = 0
+                        while mi < len(d.methods) {
+                            match arena_get_decl(arena, d.methods[mi]) {
+                                Some(md) => {
+                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                        self.register_impl_method(arena, owner_name, md, d.methods[mi])
+                                    }
+                                }
+                                None => {}
+                            }
+                            mi = v_inc(mi)
+                        }
+                    }
+                }
+                None => {}
+            }
+            j = v_inc(j)
+        }
+
+        // Pass 2: type-check every function and method body
+        self.hir = VerifiedHir.new(self.types)
+        var k = 0
+        while k < len(prog.decls) {
+            match arena_get_decl(arena, prog.decls[k]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                        self.check_fn_body(arena, "", d)
+                    } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                        var mi = 0
+                        while mi < len(d.methods) {
+                            match arena_get_decl(arena, d.methods[mi]) {
+                                Some(md) => {
+                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                        self.check_fn_body(arena, d.name, md)
+                                    }
+                                }
+                                None => {}
+                            }
+                            mi = v_inc(mi)
+                        }
+                    }
+                }
+                None => {}
+            }
+            k = v_inc(k)
+        }
+
+        self.hir.types = self.types
+        self.hir
+    }
+
+    pure fn update_record_fields(inout self, name Text, fs List[FieldInfo]) {
+        var i = 0
+        while i < len(self.types.records) {
+            if self.types.records[i].name == name {
+                let r = self.types.records[i]
+                self.types.records[i] = RecordInfo {
+                    name = r.name
+                    ty_id = r.ty_id
+                    fields = fs
+                    is_linear = r.is_linear
+                    is_ghost = r.is_ghost
+                    is_external = r.is_external
+                    where_exprs = r.where_exprs
+                }
+                return
+            }
+            i = v_inc(i)
+        }
+    }
+
+    pure fn register_fn_sig(inout self, arena syntax.AstArena, d syntax.DeclNode, did syntax.DeclId) {
+        var pnames List[Text] = []
+        var ptys List[TypeId] = []
+        var pinouts List[Bool] = []
+        var i = 0
+        while i < len(d.params) {
+            let p = d.params[i]
+            pnames.push(p.name)
+            ptys.push(self.types.resolve_ast_type(arena, p.ty))
+            pinouts.push(p.is_inout)
+            i = v_inc(i)
+        }
+        let rty = if d.ret_ty.is_some() { self.types.resolve_ast_type(arena, d.ret_ty) } else { self.types.ty_unit() }
+        var ok_tag = ""
+        var ai = 0
+        while ai < len(d.attrs) {
+            if d.attrs[ai].path == "verify.gate" && len(d.attrs[ai].args) > 0 {
+                match arena_get_expr(arena, d.attrs[ai].args[0]) {
+                    Some(ae) => {
+                        if ae.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+                            match arena_get_expr(arena, ae.rhs) {
+                                Some(rv) => { ok_tag = rv.text }
+                                None => {}
+                            }
+                        } else {
+                            ok_tag = ae.text
+                        }
+                    }
+                    None => {}
+                }
+            }
+            ai = v_inc(ai)
+        }
+        self.types.fns.push(FnSigInfo {
+                name = d.name
+                is_pure = d.is_pure
+                is_ghost = d.is_ghost
+                is_gate = attrs_has(d.attrs, "verify.gate")
+                gate_ok_tag = ok_tag
+                is_sink = attrs_has(d.attrs, "verify.sink")
+                param_names = pnames
+                param_tys = ptys
+                param_inout = pinouts
+                ret_ty = rty
+                decl_id = did
+                clauses = d.clauses
+        })
+    }
+
+    pure fn register_impl_method(inout self, arena syntax.AstArena, owner Text, md syntax.DeclNode, did syntax.DeclId) {
+        var pnames List[Text] = []
+        var ptys List[TypeId] = []
+        var has_self = false
+        var is_inout_self = false
+        var i = 0
+        while i < len(md.params) {
+            let p = md.params[i]
+            if i == 0 && p.name == "self" {
+                has_self = true
+                is_inout_self = p.is_inout
+                pnames.push("self")
+                ptys.push(self.types.lookup_named_type(owner))
+            } else {
+                pnames.push(p.name)
+                ptys.push(self.types.resolve_ast_type(arena, p.ty))
+            }
+            i = v_inc(i)
+        }
+        let rty = if md.ret_ty.is_some() { self.types.resolve_ast_type(arena, md.ret_ty) } else { self.types.ty_unit() }
+        self.types.methods.push(MethodInfo {
+                owner = owner
+                name = md.name
+                has_self = has_self
+                is_inout_self = is_inout_self
+                is_pure = md.is_pure
+                param_names = pnames
+                param_tys = ptys
+                ret_ty = rty
+                decl_id = did
+        })
+    }
+
+    pure fn check_fn_body(inout self, arena syntax.AstArena, owner Text, d syntax.DeclNode) {
+        if len(d.body) == 0 {
+            return
+        }
+        let mark = len(self.syms.entries)
+        let sc = self.syms.enter_scope()
+        var i = 0
+        while i < len(d.params) {
+            let p = d.params[i]
+            let pty = if p.name == "self" && !owner.is_empty() {
+                self.types.lookup_named_type(owner)
+            } else {
+                self.types.resolve_ast_type(arena, p.ty)
+            }
+            discard self.syms.insert(
+                sc,
+                SymKind.SymParam,
+                p.name,
+                pty,
+                p.is_inout || p.is_var,
+                self.types.is_ghost_type(pty)
+            )
+            i = v_inc(i)
+        }
+        let ret_ty = if d.ret_ty.is_some() { self.types.resolve_ast_type(arena, d.ret_ty) } else { self.types.ty_unit() }
+        let body_ty = self.check_stmt_list(arena, owner, d.body, ret_ty, 0)
+        if !self.types_compatible(ret_ty, body_ty) {
+            self.add_diag(
+                DiagCode.E0205,
+                "return type mismatch in `" ++ d.name ++ "`: expected `" ++ self.types.get(ret_ty).display_name() ++ "`, found `" ++ self.types.get(body_ty).display_name() ++ "`",
+                "",
+                d.span
+            )
+        }
+        self.syms.truncate_to(mark)
+    }
+
+    pure fn types_compatible(self, expected TypeId, actual TypeId) Bool {
+        let et = self.types.get(expected)
+        let at = self.types.get(actual)
+        if et.kind.tag() == TyKind.TyUnknown.tag() || at.kind.tag() == TyKind.TyUnknown.tag() {
+            return true
+        }
+        if et.kind.tag() == TyKind.TyError.tag() || at.kind.tag() == TyKind.TyError.tag() {
+            return true
+        }
+        if et.kind.tag() == TyKind.TyUnit.tag() && at.kind.tag() == TyKind.TyUnit.tag() {
+            return true
+        }
+        // Strict nominal @distinct isolation (D-54): never implicitly unify @distinct with raw base or another @distinct
+        if et.is_distinct() || at.is_distinct() {
+            return et.is_distinct() && at.is_distinct() && et.name == at.name
+        }
+        if et.is_int_scalar() && at.is_int_scalar() {
+            return true
+        }
+        if et.kind.tag() == at.kind.tag() {
+            if et.kind.tag() == TyKind.TyRecord.tag() || et.kind.tag() == TyKind.TyEnum.tag() {
+                return et.name == at.name
+            }
+            return true
+        }
+        false
+    }
+
+    pure fn check_stmt_list(
+        inout self,
+        arena syntax.AstArena,
+        owner Text,
+        stmts List[syntax.StmtId],
+        ret_ty TypeId,
+        depth Int
+    ) TypeId {
+        if depth > VERIFY_MAX_DEPTH {
+            return self.types.ty_unknown()
+        }
+        let mark = len(self.syms.entries)
+        let sc = self.syms.enter_scope()
+        var last_ty = self.types.ty_unit()
+        var i = 0
+        while i < len(stmts) {
+            match arena_get_stmt(arena, stmts[i]) {
+                Some(st) => {
+                    if st.kind.tag() == syntax.StmtKind.StLet.tag() || st.kind.tag() == syntax.StmtKind.StVar.tag() {
+                        let init_ty = self.check_expr(arena, owner, st.expr, v_inc(depth))
+                        let ann_ty = self.types.resolve_ast_type(arena, st.ty)
+                        let final_ty = if ann_ty.raw() != 0 {
+                            if !self.types_compatible(ann_ty, init_ty) {
+                                self.add_diag(
+                                    DiagCode.E0205,
+                                    "type mismatch on `" ++ st.name ++ "`: expected `" ++ self.types.get(ann_ty).display_name() ++ "`, found `" ++ self.types.get(init_ty).display_name() ++ "`",
+                                    "use explicit `.from(...)` or `.raw()` for `@distinct` boundaries",
+                                    st.span
+                                )
+                            }
+                            ann_ty
+                        } else {
+                            init_ty
+                        }
+                        if !st.name.is_empty() {
+                            let is_v = st.kind.tag() == syntax.StmtKind.StVar.tag()
+                            discard self.syms.insert(
+                                sc,
+                                SymKind.SymVar,
+                                st.name,
+                                final_ty,
+                                is_v,
+                                self.types.is_ghost_type(final_ty)
+                            )
+                        }
+                        last_ty = self.types.ty_unit()
+                    } else if st.kind.tag() == syntax.StmtKind.StAssign.tag() {
+                        let lty = self.check_expr(arena, owner, st.lhs, v_inc(depth))
+                        let rty = self.check_expr(arena, owner, st.expr, v_inc(depth))
+                        if !self.types_compatible(lty, rty) {
+                            self.add_diag(
+                                DiagCode.E0205,
+                                "assignment type mismatch: expected `" ++ self.types.get(lty).display_name() ++ "`, found `" ++ self.types.get(rty).display_name() ++ "`",
+                                "",
+                                st.span
+                            )
+                        }
+                        last_ty = self.types.ty_unit()
+                    } else if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                        last_ty = self.check_expr(arena, owner, st.expr, v_inc(depth))
+                    } else if st.kind.tag() == syntax.StmtKind.StReturn.tag() {
+                        if st.expr.is_some() {
+                            let rty = self.check_expr(arena, owner, st.expr, v_inc(depth))
+                            if !self.types_compatible(ret_ty, rty) {
+                                self.add_diag(
+                                    DiagCode.E0205,
+                                    "return value mismatch: expected `" ++ self.types.get(ret_ty).display_name() ++ "`, found `" ++ self.types.get(rty).display_name() ++ "`",
+                                    "",
+                                    st.span
+                                )
+                            }
+                            last_ty = rty
+                        } else {
+                            last_ty = self.types.ty_unit()
+                        }
+                    } else if st.kind.tag() == syntax.StmtKind.StWhile.tag() {
+                        discard self.check_expr(arena, owner, st.expr, v_inc(depth))
+                        discard self.check_stmt_list(arena, owner, st.body, ret_ty, v_inc(depth))
+                        last_ty = self.types.ty_unit()
+                    } else if st.kind.tag() == syntax.StmtKind.StFor.tag() {
+                        discard self.check_expr(arena, owner, st.expr, v_inc(depth))
+                        let fmark = len(self.syms.entries)
+                        let fsc = self.syms.enter_scope()
+                        if !st.name.is_empty() {
+                            discard self.syms.insert(fsc, SymKind.SymVar, st.name, self.types.ty_int(), false, false)
+                        }
+                        discard self.check_stmt_list(arena, owner, st.body, ret_ty, v_inc(depth))
+                        self.syms.truncate_to(fmark)
+                        last_ty = self.types.ty_unit()
+                    } else if st.kind.tag() == syntax.StmtKind.StGhost.tag() {
+                        discard self.check_stmt_list(arena, owner, st.body, ret_ty, v_inc(depth))
+                        last_ty = self.types.ty_unit()
+                    } else if st.kind.tag() == syntax.StmtKind.StAssert.tag()
+                        || st.kind.tag() == syntax.StmtKind.StDiscard.tag() {
+                        discard self.check_expr(arena, owner, st.expr, v_inc(depth))
+                        last_ty = self.types.ty_unit()
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+        self.syms.truncate_to(mark)
+        last_ty
+    }
+}

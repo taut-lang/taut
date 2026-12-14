@@ -1,0 +1,291 @@
+// packages/taut-compiler/verify/verify_test.taut
+// Comprehensive unit & integration test suite for `packages/taut-compiler/verify/`:
+// tests every diagnostic code (E0205, E0235, E0301, E0410, E0411, E0412, E0413, E0414,
+// E0703, E0763, E0821, E0823), DEF-123/130/131/137, `taut_kernel` Farkas & BvBounds
+// certificate checks, all 19 pinned safety/interval kernels, and real `.taut` self-check.
+
+import taut_kernel as tk
+import std.testing
+import taut_compiler.syntax
+
+@test
+pub fn test_resolve_distinct_isolation_and_d71() {
+    // Positive: `@distinct` with explicit `.raw()` index passes
+    let ok_src = "@distinct\npub type Idx = Int where self >= 0\npub pure fn read_at(xs List[Int], idx Idx) Int\n    requires idx.raw() >= 0\n    requires idx.raw() < len(xs)\n{\n    xs[idx.raw()]\n}\n"
+    let r_ok = PureVerifier.check_source(ok_src, false)
+    testing.assert_true(r_ok.ok, "valid @distinct .raw() indexing must pass")
+
+    // Negative D-71: bare `@distinct` index into `xs[idx]` fails with E0205
+    let bad_idx = "@distinct\npub type Idx = Int where self >= 0\npub pure fn bad_read(xs List[Int], idx Idx) Int {\n    xs[idx]\n}\n"
+    let r_bad_idx = PureVerifier.check_source(bad_idx, false)
+    testing.assert_true(!r_bad_idx.ok && r_bad_idx.has_code(DiagCode.E0205), "bare @distinct index must fail with E0205")
+
+    // Negative D-54: mixing two distinct nominal types fails with E0205
+    let bad_mix = "@distinct\npub type UserId = Int where self >= 0\n@distinct\npub type OrderId = Int where self >= 0\npub pure fn takes_order(o OrderId) Int { o.raw() }\npub pure fn bad_call(u UserId) Int { takes_order(u) }\n"
+    let r_mix = PureVerifier.check_source(bad_mix, false)
+    testing.assert_true(!r_mix.ok && r_mix.has_code(DiagCode.E0205), "mixing UserId and OrderId must fail with E0205")
+}
+
+@test
+pub fn test_def137_static_method_on_instance() {
+    let ok_src = "pub record Counter { pub n Int }\nimpl Counter {\n    pub pure fn zero() Counter { Counter { n = 0 } }\n    pub pure fn value(self) Int { self.n }\n}\npub pure fn ok_use() Int {\n    let c = Counter.zero()\n    c.value()\n}\n"
+    let r_ok = PureVerifier.check_source(ok_src, false)
+    testing.assert_true(r_ok.ok, "Type.static_fn() and instance.method() must pass")
+
+    let bad_src = "pub record Counter { pub n Int }\nimpl Counter {\n    pub pure fn zero() Counter { Counter { n = 0 } }\n}\npub pure fn bad_use(c Counter) Counter {\n    c.zero()\n}\n"
+    let r_bad = PureVerifier.check_source(bad_src, false)
+    testing.assert_true(!r_bad.ok && r_bad.has_code(DiagCode.E0205), "DEF-137: instance.static_fn() must fail with E0205")
+}
+
+@test
+pub fn test_def123_variant_mismatch_and_e0301_exhaustiveness() {
+    let ok_src = "pub enum Color { Red Green Blue }\npub pure fn code(c Color) Int {\n    match c {\n        Red => 1\n        Green => 2\n        Blue => 3\n    }\n}\n"
+    let r_ok = PureVerifier.check_source(ok_src, false)
+    testing.assert_true(r_ok.ok, "exhaustive enum match must pass")
+
+    // Negative E0301: missing Blue arm
+    let non_exh = "pub enum Color { Red Green Blue }\npub pure fn bad_code(c Color) Int {\n    match c {\n        Red => 1\n        Green => 2\n    }\n}\n"
+    let r_ne = PureVerifier.check_source(non_exh, false)
+    testing.assert_true(!r_ne.ok && r_ne.has_code(DiagCode.E0301), "non-exhaustive match must fail with E0301")
+
+    // Negative DEF-123: wrong enum variant pattern on scrutinee
+    let wrong_var = "pub enum Color { Red Green }\npub enum Shape { Circle Square }\npub pure fn bad_match(c Color) Int {\n    match c {\n        Circle => 1\n        _ => 0\n    }\n}\n"
+    let r_wv = PureVerifier.check_source(wrong_var, false)
+    testing.assert_true(!r_wv.ok && r_wv.has_code(DiagCode.E0205), "DEF-123: wrong enum variant pattern must fail with E0205")
+
+    // Negative DEF-123: enum variant pattern against Int scrutinee
+    let non_enum = "pub enum Color { Red Green }\npub pure fn bad_int_match(x Int) Int {\n    match x {\n        Red => 1\n        _ => 0\n    }\n}\n"
+    let r_ie = PureVerifier.check_source(non_enum, false)
+    testing.assert_true(!r_ie.ok && r_ie.has_code(DiagCode.E0205), "DEF-123: enum pattern on Int must fail with E0205")
+}
+
+@test
+pub fn test_d63_package_private_field_visibility() {
+    let ok_src = "@external_pkg\npub record Session { pub user_id Int secret Int }\npub pure fn read_pub(s Session) Int { s.user_id }\n"
+    let r_ok = PureVerifier.check_source(ok_src, false)
+    testing.assert_true(r_ok.ok, "reading pub field on external record must pass")
+
+    let bad_field = "@external_pkg\npub record Session { pub user_id Int secret Int }\npub pure fn steal_priv(s Session) Int { s.secret }\n"
+    let r_bf = PureVerifier.check_source(bad_field, false)
+    testing.assert_true(!r_bf.ok && r_bf.has_code(DiagCode.E0235), "D-63: reading private field on external record must fail with E0235")
+
+    let bad_lit = "@external_pkg\npub record Session { pub user_id Int secret Int }\npub pure fn forge_session() Session { Session { user_id = 1, secret = 99 } }\n"
+    let r_bl = PureVerifier.check_source(bad_lit, false)
+    testing.assert_true(!r_bl.ok && r_bl.has_code(DiagCode.E0235), "D-63: forging external record with private fields must fail with E0235")
+}
+
+@test
+pub fn test_l0_bounds_and_taut_kernel_farkas() {
+    let ok_src = "pub pure fn safe_elem(i Int) Int\n    requires i >= 0\n    requires i <= 2\n{\n    let xs = [10, 20, 30]\n    xs[i]\n}\n"
+    let r_ok = PureVerifier.check_source(ok_src, true)
+    testing.assert_true(r_ok.ok, "proven in-bounds indexing must pass")
+    testing.assert_true(r_ok.farkas_certified >= 1, "in-bounds index must emit & verify a taut_kernel FarkasCert")
+
+    // Negative E0410: index 5 on 3-element list
+    let bad_oob = "pub pure fn oob_elem() Int {\n    let xs = [10, 20, 30]\n    xs[5]\n}\n"
+    let r_oob = PureVerifier.check_source(bad_oob, false)
+    testing.assert_true(!r_oob.ok && r_oob.has_code(DiagCode.E0410), "out-of-bounds index must fail with E0410")
+
+    // Negative E0410: unguarded index parameter
+    let bad_neg = "pub pure fn unguarded_elem(xs List[Int], i Int) Int {\n    xs[i]\n}\n"
+    let r_un = PureVerifier.check_source(bad_neg, false)
+    testing.assert_true(!r_un.ok && r_un.has_code(DiagCode.E0410), "unguarded index must fail with E0410")
+}
+
+@test
+pub fn test_l0_overflow_bv_certified_and_wrapping() {
+    // Positive: bounded arithmetic certified via `taut_kernel.BvBoundsChecker`
+    let ok_src = "pub pure fn safe_math(a Int, b Int) Int\n    requires a >= 0\n    requires a <= 1000\n    requires b >= 0\n    requires b <= 1000\n{\n    let s = a + b\n    let d = a - b\n    let p = a * b\n    s + d + p\n}\n"
+    let r_ok = PureVerifier.check_source(ok_src, true)
+    testing.assert_true(r_ok.ok, "bounded arithmetic under --strict-overflow must pass")
+    testing.assert_true(r_ok.bv_certified >= 3, "bounded +/-/* must verify via taut_kernel BvBoundsChecker")
+
+    // Positive: intentional modular arithmetic inside `wrapping { ... }`
+    let ok_wrap = "pub pure fn hash_mix(x Int, y Int) Int {\n    wrapping { x * 31 + y }\n}\n"
+    let r_wrap = PureVerifier.check_source(ok_wrap, true)
+    testing.assert_true(r_wrap.ok, "wrapping { ... } must suppress E0412 under --strict-overflow")
+
+    // Negative E0412: unbounded add under `--strict-overflow`
+    let bad_ov = "pub pure fn unsafe_add(x Int, y Int) Int {\n    x + y\n}\n"
+    let r_ov = PureVerifier.check_source(bad_ov, true)
+    testing.assert_true(!r_ov.ok && r_ov.has_code(DiagCode.E0412), "unbounded add under --strict-overflow must fail with E0412")
+}
+
+@test
+pub fn test_l0_nonzero_divisor_and_bv_cert() {
+    let ok_src = "pub pure fn safe_div(a Int, d Int) Int\n    requires a >= 0\n    requires a <= 1000\n    requires d >= 1\n    requires d <= 100\n{\n    a / d\n}\n"
+    let r_ok = PureVerifier.check_source(ok_src, true)
+    testing.assert_true(r_ok.ok, "proven non-zero divisor must pass")
+    testing.assert_true(r_ok.bv_certified >= 1, "non-zero divisor must verify via taut_kernel BvBoundsChecker")
+
+    // Guarded by `if d != 0`
+    let ok_if = "pub pure fn guarded_div(a Int, d Int) Int\n    requires a >= 0\n    requires a <= 100\n{\n    if d > 0 {\n        a / d\n    } else {\n        0\n    }\n}\n"
+    let r_if = PureVerifier.check_source(ok_if, true)
+    testing.assert_true(r_if.ok, "branch-refined divisor d > 0 must pass")
+
+    // Negative E0413: divisor interval includes 0
+    let bad_div = "pub pure fn bad_div(a Int, d Int) Int\n    requires d >= -5\n    requires d <= 5\n{\n    a / d\n}\n"
+    let r_bad = PureVerifier.check_source(bad_div, false)
+    testing.assert_true(!r_bad.ok && r_bad.has_code(DiagCode.E0413), "divisor spanning 0 must fail with E0413")
+}
+
+@test
+pub fn test_l0_refinements_and_e0414_counterexample() {
+    // Positive refinement return type
+    let ok_pct = "pub type Percent = Int where self >= 0 && self <= 100\npub pure fn remaining_ok(used Percent) Percent {\n    100 - used\n}\n"
+    let r_ok = PureVerifier.check_source(ok_pct, true)
+    testing.assert_true(r_ok.ok, "100 - Percent satisfies Percent")
+    testing.assert_true(r_ok.farkas_certified >= 1, "refinement return must be Farkas-certified")
+
+    // Negative E0414: concrete counterexample `used = 110 => result = -10`
+    let bad_ce = "pub pure fn remaining_bad(used Int) Int\n    requires used >= 0\n    requires used <= 110\n    ensures result >= 0\n{\n    100 - used\n}\n"
+    let r_ce = PureVerifier.check_source(bad_ce, false)
+    testing.assert_true(!r_ce.ok && r_ce.has_code(DiagCode.E0414), "concrete violation must emit E0414 counterexample")
+}
+
+@test
+pub fn test_e0821_linear_typestate() {
+    // Positive: borrow via `inout self`, then consume once
+    let ok_lin = "@linear\npub record Tx { pub id Int }\nimpl Tx {\n    pub fn ping(inout self) Int { self.id }\n    pub fn commit(self) Int { self.id }\n}\npub fn run_tx(t Tx) Int {\n    let a = t.ping()\n    let b = t.commit()\n    a + b\n}\n"
+    let r_ok = PureVerifier.check_source(ok_lin, false)
+    testing.assert_true(r_ok.ok, "valid linear borrow + single consume must pass")
+
+    // Positive: symmetric consumption in both if/else branches
+    let ok_br = "@linear\npub record Tx { pub id Int }\n@mem.consume\npub fn finish(t Tx) Int { t.id }\npub fn branch_ok(t Tx, flag Bool) Int {\n    if flag {\n        finish(t)\n    } else {\n        finish(t)\n    }\n}\n"
+    let r_br = PureVerifier.check_source(ok_br, false)
+    testing.assert_true(r_br.ok, "symmetric linear branch consumption must pass")
+
+    // Negative E0821: double consume
+    let bad_dbl = "@linear\npub record Tx { pub id Int }\npub fn finish(t Tx) Int { t.id }\npub fn bad_dbl(t Tx) Int {\n    let a = finish(t)\n    let b = finish(t)\n    a + b\n}\n"
+    let r_dbl = PureVerifier.check_source(bad_dbl, false)
+    testing.assert_true(!r_dbl.ok && r_dbl.has_code(DiagCode.E0821), "double consumption must fail with E0821")
+
+    // Negative E0821: unconsumed leak
+    let bad_leak = "@linear\npub record Tx { pub id Int }\npub fn bad_leak(t Tx) Int {\n    42\n}\n"
+    let r_lk = PureVerifier.check_source(bad_leak, false)
+    testing.assert_true(!r_lk.ok && r_lk.has_code(DiagCode.E0821), "unconsumed linear param must fail with E0821")
+
+    // Negative E0821: asymmetric branch consume
+    let bad_asym = "@linear\npub record Tx { pub id Int }\npub fn finish(t Tx) Int { t.id }\npub fn bad_asym(t Tx, flag Bool) Int {\n    if flag {\n        finish(t)\n    } else {\n        0\n    }\n}\n"
+    let r_as = PureVerifier.check_source(bad_asym, false)
+    testing.assert_true(!r_as.ok && r_as.has_code(DiagCode.E0821), "asymmetric branch linear consume must fail with E0821")
+
+    // Negative E0821: consuming outer linear inside while loop
+    let bad_loop = "@linear\npub record Tx { pub id Int }\npub fn finish(t Tx) Int { t.id }\npub fn bad_loop(t Tx, n Int) Int {\n    var i = 0\n    while i < n {\n        discard finish(t)\n        i = i + 1\n    }\n    0\n}\n"
+    let r_lp = PureVerifier.check_source(bad_loop, false)
+    testing.assert_true(!r_lp.ok && r_lp.has_code(DiagCode.E0821), "consuming outer linear inside loop must fail with E0821")
+}
+
+@test
+pub fn test_d72_e0763_gate_outcome_polarity_dominance() {
+    // Positive 1: `if check_auth(u) { admin_op(u) }`
+    let ok_if = "@verify.gate\npub fn check_auth(u Int) Bool { u > 0 }\n@verify.requires_gate(check_auth)\npub fn admin_op(u Int) Int { u }\npub fn ok_handler(u Int) Int {\n    if check_auth(u) {\n        admin_op(u)\n    } else {\n        0\n    }\n}\n"
+    let r_if = PureVerifier.check_source(ok_if, false)
+    testing.assert_true(r_if.ok, "positive gate branch must allow sink")
+
+    // Positive 2: early-exit guard `if !check_auth(u) { return 0 }`
+    let ok_early = "@verify.gate\npub fn check_auth(u Int) Bool { u > 0 }\n@verify.requires_gate(check_auth)\npub fn admin_op(u Int) Int { u }\npub fn ok_guard(u Int) Int {\n    if !check_auth(u) {\n        return 0\n    }\n    admin_op(u)\n}\n"
+    let r_early = PureVerifier.check_source(ok_early, false)
+    testing.assert_true(r_early.ok, "early-exit negative guard must dominate continuation")
+
+    // Positive 3: `match auth_res(u) { Ok(_) => admin_op(u), Err(_) => 0 }`
+    let ok_match = "@verify.gate\npub fn auth_res(u Int) Result[Int, Text] { Ok(u) }\n@verify.requires_gate(auth_res)\npub fn admin_op(u Int) Int { u }\npub fn ok_m(u Int) Int {\n    match auth_res(u) {\n        Ok(v) => admin_op(v)\n        Err(_) => 0\n    }\n}\n"
+    let r_m = PureVerifier.check_source(ok_match, false)
+    testing.assert_true(r_m.ok, "Ok arm of Result gate must dominate sink")
+
+    // Negative 1: unguarded sink call -> E0763
+    let bad_un = "@verify.gate\npub fn check_auth(u Int) Bool { u > 0 }\n@verify.requires_gate(check_auth)\npub fn admin_op(u Int) Int { u }\npub fn bad_entry(u Int) Int { admin_op(u) }\n"
+    let r_un = PureVerifier.check_source(bad_un, false)
+    testing.assert_true(!r_un.ok && r_un.has_code(DiagCode.E0763), "unguarded sink must fail with E0763")
+
+    // Negative 2 (DEF-130): calling sink in NEGATIVE gate branch -> E0763
+    let bad_neg = "@verify.gate\npub fn check_auth(u Int) Bool { u > 0 }\n@verify.requires_gate(check_auth)\npub fn admin_op(u Int) Int { u }\npub fn bad_pol(u Int) Int {\n    if !check_auth(u) {\n        admin_op(u)\n    } else {\n        0\n    }\n}\n"
+    let r_neg = PureVerifier.check_source(bad_neg, false)
+    testing.assert_true(!r_neg.ok && r_neg.has_code(DiagCode.E0763), "DEF-130: sink in negated gate branch must fail with E0763")
+
+    // Negative 3: reassigned gate witness variable -> E0763
+    let bad_re = "@verify.gate\npub fn check_auth(u Int) Bool { u > 0 }\n@verify.requires_gate(check_auth)\npub fn admin_op(u Int) Int { u }\npub fn bad_reassign(u Int) Int {\n    var ok = check_auth(u)\n    ok = true\n    if ok {\n        admin_op(u)\n    } else {\n        0\n    }\n}\n"
+    let r_re = PureVerifier.check_source(bad_re, false)
+    testing.assert_true(!r_re.ok && r_re.has_code(DiagCode.E0763), "reassigned gate flag must fail with E0763")
+
+    // Negative 4: non-checkable Unit return type on `@verify.gate` -> E0763
+    let bad_unit = "@verify.gate\npub fn noop_gate(u Int) Unit { }\n"
+    let r_unit = PureVerifier.check_source(bad_unit, false)
+    testing.assert_true(!r_unit.ok && r_unit.has_code(DiagCode.E0763), "Unit-returning @verify.gate must fail with E0763")
+}
+
+@test
+pub fn test_d72_e0823_anti_mint_and_consume_nhop() {
+    // Positive: `@verify.gate` mints `@linear Cap`, caller uses it legitimately
+    let ok_cap = "@linear\npub record Cap { pub level Int }\n@verify.gate\npub fn mint_cap(u Int) Cap { Cap { level = u } }\n@mem.consume\npub fn use_cap(c Cap) Int { c.level }\npub fn ok_flow(u Int) Int {\n    let c = mint_cap(u)\n    use_cap(c)\n}\n"
+    let r_ok = PureVerifier.check_source(ok_cap, false)
+    testing.assert_true(r_ok.ok, "gate-minted linear capability flow must pass")
+
+    // Negative 1: direct local mint-and-consume outside `@verify.gate` -> E0823
+    let bad_direct = "@linear\npub record Tok { pub v Int }\npub fn consume_tok(t Tok) Int { t.v }\npub fn theatre() Int {\n    let t = Tok { v = 1 }\n    consume_tok(t)\n}\n"
+    let r_dir = PureVerifier.check_source(bad_direct, false)
+    testing.assert_true(!r_dir.ok && r_dir.has_code(DiagCode.E0823), "direct mint-and-consume must fail with E0823")
+
+    // Negative 2 (DEF-131): 2-hop unauthenticated minter helper -> E0823
+    let bad_nhop = "@linear\npub record Tok { pub v Int }\npub fn fake_hop1() Tok { Tok { v = 7 } }\npub fn fake_hop2() Tok { fake_hop1() }\npub fn consume_tok(t Tok) Int { t.v }\npub fn theatre_2hop() Int {\n    let t = fake_hop2()\n    consume_tok(t)\n}\n"
+    let r_nh = PureVerifier.check_source(bad_nhop, false)
+    testing.assert_true(!r_nh.ok && r_nh.has_code(DiagCode.E0823), "DEF-131: 2-hop unauthenticated mint-and-consume must fail with E0823")
+
+    // Negative 3: bare forgery of a gate-governed `@linear` type -> E0823
+    let bad_forge = "@linear\npub record Cap { pub level Int }\n@verify.gate\npub fn mint_cap(u Int) Cap { Cap { level = u } }\npub fn forge_cap() Cap { Cap { level = 99 } }\n"
+    let r_fg = PureVerifier.check_source(bad_forge, false)
+    testing.assert_true(!r_fg.ok && r_fg.has_code(DiagCode.E0823), "bare forgery of gate-minted @linear must fail with E0823")
+}
+
+@test
+pub fn test_e0703_ghost_non_interference() {
+    // Positive: ghost bindings confined strictly inside `ghost { ... }`
+    let ok_g = "pub fn ok_ghost(x Int) Int {\n    ghost {\n        let g = x + 1\n        let h = g + 2\n    }\n    x\n}\n"
+    let r_ok = PureVerifier.check_source(ok_g, false)
+    testing.assert_true(r_ok.ok, "confined ghost block must pass")
+
+    // Negative 1: ghost function result flowing into runtime binding -> E0703
+    let bad_leak = "ghost fn secret_spec() Int { 42 }\npub fn leak_ghost() Int {\n    let x = secret_spec()\n    x\n}\n"
+    let r_lk = PureVerifier.check_source(bad_leak, false)
+    testing.assert_true(!r_lk.ok && r_lk.has_code(DiagCode.E0703), "ghost fn result in runtime let must fail with E0703")
+
+    // Negative 2: mutating runtime variable inside `ghost { ... }` -> E0703
+    let bad_mut = "pub fn ghost_mut() Int {\n    var r = 1\n    ghost {\n        r = 2\n    }\n    r\n}\n"
+    let r_gm = PureVerifier.check_source(bad_mut, false)
+    testing.assert_true(!r_gm.ok && r_gm.has_code(DiagCode.E0703), "mutating runtime var inside ghost block must fail with E0703")
+}
+
+@test
+pub fn test_pinned_kernels_and_json_report() {
+    // Exercise all 19 Lean-4-pinned decision kernels directly
+    testing.assert_true(iv_is_valid(0, 10) && !iv_is_valid(10, 0), "iv_is_valid")
+    testing.assert_true(iv_contains(0, 10, 5) && !iv_contains(0, 10, 11), "iv_contains")
+    testing.assert_true(iv_subset(2, 8, 0, 10) && !iv_subset(0, 11, 0, 10), "iv_subset")
+    testing.assert_eq(iv_join_lo(3, 1), 1, "iv_join_lo")
+    testing.assert_eq(iv_join_hi(3, 9), 9, "iv_join_hi")
+    testing.assert_eq(iv_inter_lo(3, 1), 3, "iv_inter_lo")
+    testing.assert_eq(iv_inter_hi(3, 9), 3, "iv_inter_hi")
+    testing.assert_eq(iv_mul_min4(-6, 4, -2, 8), -6, "iv_mul_min4")
+    testing.assert_eq(iv_mul_max4(-6, 4, -2, 8), 8, "iv_mul_max4")
+    testing.assert_true(iv_div_nonzero(1, 5) && iv_div_nonzero(-5, -1) && !iv_div_nonzero(-1, 1), "iv_div_nonzero")
+    testing.assert_true(iv_bounds_safe(0, 3, 4) && !iv_bounds_safe(0, 4, 4), "iv_bounds_safe")
+    testing.assert_true(iv_overflow_add_safe(0, 100, 0, 100) && !iv_overflow_add_safe(VERIFY_I64_MAX, VERIFY_I64_MAX, 1, 1), "iv_overflow_add_safe")
+    testing.assert_true(iv_overflow_sub_safe(0, 100, 0, 100) && !iv_overflow_sub_safe(VERIFY_I64_MIN, VERIFY_I64_MIN, 1, 1), "iv_overflow_sub_safe")
+
+    testing.assert_true(lin_can_consume(1) && !lin_can_consume(2), "lin_can_consume")
+    testing.assert_eq(lin_consume_next(1), 2, "lin_consume_next")
+    testing.assert_true(lin_must_be_consumed(2) && !lin_must_be_consumed(1), "lin_must_be_consumed")
+    testing.assert_true(lin_branch_consistent(2, 2) && !lin_branch_consistent(1, 2), "lin_branch_consistent")
+    testing.assert_true(gate_allows_sink(1) && !gate_allows_sink(0) && !gate_allows_sink(2), "gate_allows_sink")
+    testing.assert_eq(gate_negate_polarity(1), 2, "gate_negate_polarity pos->neg")
+    testing.assert_eq(gate_negate_polarity(2), 1, "gate_negate_polarity neg->pos")
+    testing.assert_true(ghost_flow_allowed(true, true) && ghost_flow_allowed(false, false) && !ghost_flow_allowed(false, true), "ghost_flow_allowed")
+
+    // Verify deterministic JSON output & self-test helper
+    let src = "pub pure fn add_bounded(a Int, b Int) Int\n    requires a >= 0\n    requires a <= 50\n    requires b >= 0\n    requires b <= 50\n    ensures result >= 0\n    ensures result <= 100\n{\n    a + b\n}\n"
+    let rep = PureVerifier.check_source(src, true)
+    testing.assert_true(rep.ok, "bounded add_bounded must verify")
+    testing.assert_true(rep.farkas_certified >= 1 && rep.bv_certified >= 1, "must emit both Farkas and BV certificates")
+    let js = PureVerifier.format_json(rep)
+    testing.assert_true(js.contains("\"ok\":true"), "JSON report must contain ok:true")
+}

@@ -1,0 +1,789 @@
+// packages/taut-compiler/verify/safety_rules.taut
+// Formal Safety Rules Checker over `taut_compiler.syntax` + `VerifiedHir`:
+//   - E0821: Linear typestate single-consumption, branch consistency & loop-capture check
+//   - D-72 E0763 (DEF-130): `@verify.gate` / `@verify.requires_gate` outcome-polarity CFG dominance
+//   - D-72 E0823 (DEF-131): N-hop anti-mint-and-consume `@linear` provenance enforcement
+//   - E0703: Ghost non-interference (zero ghost-to-runtime data/control leaks)
+// Every core decision predicate is pinned via `@verify.pin` to Lean 4 theorems (`0 sorry`).
+
+import std.text
+import std.verify
+import taut_compiler.syntax
+
+// ============================================================================
+// 1. Pinned Pure Safety Decision Kernels (100% Wired to Lean 4)
+// ============================================================================
+
+/// Returns true iff a `@linear` binding in `state` (`0=Uninit, 1=Live, 2=Consumed`) may be consumed.
+@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_lin_can_consume_sound")
+pub pure fn lin_can_consume(state Int) Bool {
+    state == 1
+}
+
+/// Computes the next linear state after consuming a binding (`Live(1) -> Consumed(2)`).
+@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_lin_consume_next_sound")
+pub pure fn lin_consume_next(state Int) Int {
+    if state == 1 { 2 } else { state }
+}
+
+/// Returns true iff a `@linear` binding is legally discharged at scope exit (`Uninit` or `Consumed`).
+@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_lin_must_be_consumed_sound")
+pub pure fn lin_must_be_consumed(state Int) Bool {
+    state == 0 || state == 2
+}
+
+/// Returns true iff two control-flow join branches agree on a `@linear` binding's state.
+@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_lin_branch_consistent_sound")
+pub pure fn lin_branch_consistent(s1 Int, s2 Int) Bool {
+    s1 == s2
+}
+
+/// Returns true iff a gate's dominating polarity (`0=None, 1=Positive, 2=Negative`) allows a sink.
+@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_gate_allows_sink_sound")
+pub pure fn gate_allows_sink(pol Int) Bool {
+    pol == 1
+}
+
+/// Negates a gate outcome polarity across boolean negation / `else` branches (`1 <-> 2`, `0 -> 0`).
+@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_gate_negate_polarity_sound")
+pub pure fn gate_negate_polarity(pol Int) Int {
+    if pol == 1 {
+        2
+    } else if pol == 2 {
+        1
+    } else {
+        0
+    }
+}
+
+/// Ghost non-interference kernel: a ghost expression may flow only into a ghost context.
+@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_ghost_flow_allowed_sound")
+pub pure fn ghost_flow_allowed(in_ghost_ctx Bool, expr_is_ghost Bool) Bool {
+    in_ghost_ctx || !expr_is_ghost
+}
+
+// ============================================================================
+// 2. Interprocedural Gate / Linear Provenance Metadata & Flow State
+// ============================================================================
+
+pub record GateDeclMeta {
+    pub id           GateId
+    pub name         Text
+    pub ok_kind      Int
+    pub ok_bool      Bool
+    pub ok_tag       Text
+    pub ok_int       Int
+    pub has_ok_arg   Bool
+    pub valid_ret    Bool
+    pub mints_linear Bool
+}
+
+pub record SinkReqMeta {
+    pub fn_name       Text
+    pub req_gates     List[Text]
+    pub is_any_sink   Bool
+}
+
+pub record UnauthMinterEntry {
+    pub fn_name   Text
+    pub lin_type  Text
+    pub is_direct Bool
+}
+
+pub record LinearSlot {
+    pub name          Text
+    pub ty_name       Text
+    pub state         LinearState
+    pub loop_depth    Int
+    pub minted_local  Bool
+    pub minted_unauth Bool
+    pub decl_span     syntax.Span
+}
+
+pub record GateFact {
+    pub gate_name Text
+    pub pol       GatePolarity
+}
+
+pub record GateVarWitness {
+    pub var_name  Text
+    pub gate_name Text
+    pub valid     Bool
+}
+
+pub record GhostVarEntry {
+    pub name     Text
+    pub is_ghost Bool
+}
+
+pub record SafetyEnv {
+    pub linears     List[LinearSlot]
+    pub gates       List[GateFact]
+    pub gate_vars   List[GateVarWitness]
+    pub ghosts      List[GhostVarEntry]
+    pub diverged    Bool
+}
+
+impl SafetyEnv {
+    pub pure fn new() SafetyEnv {
+        SafetyEnv {
+            linears = []
+            gates = []
+            gate_vars = []
+            ghosts = []
+            diverged = false
+        }
+    }
+
+    pub pure fn clone_env(self) SafetyEnv {
+        var ls List[LinearSlot] = []
+        var i = 0
+        while i < len(self.linears) {
+            ls.push(self.linears[i])
+            i = v_inc(i)
+        }
+        var gs List[GateFact] = []
+        var j = 0
+        while j < len(self.gates) {
+            gs.push(self.gates[j])
+            j = v_inc(j)
+        }
+        var gvs List[GateVarWitness] = []
+        var k = 0
+        while k < len(self.gate_vars) {
+            gvs.push(self.gate_vars[k])
+            k = v_inc(k)
+        }
+        var ghs List[GhostVarEntry] = []
+        var m = 0
+        while m < len(self.ghosts) {
+            ghs.push(self.ghosts[m])
+            m = v_inc(m)
+        }
+        SafetyEnv {
+            linears = ls
+            gates = gs
+            gate_vars = gvs
+            ghosts = ghs
+            diverged = self.diverged
+        }
+    }
+
+    pub pure fn find_linear_idx(self, name Text) Int {
+        var i = len(self.linears)
+        while i > 0 {
+            let idx = v_dec(i)
+            if self.linears[idx].name == name {
+                return idx
+            }
+            i = idx
+        }
+        -1
+    }
+
+    pub pure fn bind_linear(
+        inout self,
+        name Text,
+        ty_name Text,
+        loop_depth Int,
+        minted_local Bool,
+        minted_unauth Bool,
+        sp syntax.Span
+    ) {
+        self.linears.push(LinearSlot {
+                name = name
+                ty_name = ty_name
+                state = LinearState.LinLive
+                loop_depth = loop_depth
+                minted_local = minted_local
+                minted_unauth = minted_unauth
+                decl_span = sp
+        })
+    }
+
+    pub pure fn set_gate(inout self, gate_name Text, pol GatePolarity) {
+        var i = 0
+        while i < len(self.gates) {
+            if self.gates[i].gate_name == gate_name {
+                self.gates[i] = GateFact { gate_name = gate_name, pol = pol }
+                return
+            }
+            i = v_inc(i)
+        }
+        self.gates.push(GateFact { gate_name = gate_name, pol = pol })
+    }
+
+    pub pure fn get_gate(self, gate_name Text) GatePolarity {
+        var i = 0
+        while i < len(self.gates) {
+            if self.gates[i].gate_name == gate_name {
+                return self.gates[i].pol
+            }
+            i = v_inc(i)
+        }
+        GatePolarity.GateNone
+    }
+
+    pub pure fn has_any_positive_gate(self) Bool {
+        var i = 0
+        while i < len(self.gates) {
+            if gate_allows_sink(self.gates[i].pol.tag() as Int) {
+                return true
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    pub pure fn set_gate_var(inout self, var_name Text, gate_name Text) {
+        var i = 0
+        while i < len(self.gate_vars) {
+            if self.gate_vars[i].var_name == var_name {
+                self.gate_vars[i] = GateVarWitness { var_name = var_name, gate_name = gate_name, valid = true }
+                return
+            }
+            i = v_inc(i)
+        }
+        self.gate_vars.push(GateVarWitness { var_name = var_name, gate_name = gate_name, valid = true })
+    }
+
+    pub pure fn invalidate_gate_var(inout self, var_name Text) {
+        var i = 0
+        while i < len(self.gate_vars) {
+            if self.gate_vars[i].var_name == var_name {
+                self.gate_vars[i] = GateVarWitness {
+                    var_name = var_name
+                    gate_name = self.gate_vars[i].gate_name
+                    valid = false
+                }
+            }
+            i = v_inc(i)
+        }
+    }
+
+    pub pure fn lookup_gate_var(self, var_name Text) Text {
+        var i = len(self.gate_vars)
+        while i > 0 {
+            let idx = v_dec(i)
+            if self.gate_vars[idx].var_name == var_name {
+                if self.gate_vars[idx].valid {
+                    return self.gate_vars[idx].gate_name
+                }
+                return ""
+            }
+            i = idx
+        }
+        ""
+    }
+
+    pub pure fn set_ghost_var(inout self, name Text, is_ghost Bool) {
+        self.ghosts.push(GhostVarEntry { name = name, is_ghost = is_ghost })
+    }
+
+    pub pure fn is_ghost_var(self, name Text) Bool {
+        var i = len(self.ghosts)
+        while i > 0 {
+            let idx = v_dec(i)
+            if self.ghosts[idx].name == name {
+                return self.ghosts[idx].is_ghost
+            }
+            i = idx
+        }
+        false
+    }
+
+    pub pure fn is_runtime_var(self, name Text) Bool {
+        var i = len(self.ghosts)
+        while i > 0 {
+            let idx = v_dec(i)
+            if self.ghosts[idx].name == name {
+                return !self.ghosts[idx].is_ghost
+            }
+            i = idx
+        }
+        false
+    }
+}
+
+// ============================================================================
+// 3. SafetyChecker: E0821 + D-72 (E0763, E0823) + E0703
+// ============================================================================
+
+pub record SafetyChecker {
+    pub diagnostics       List[Diag]
+    pub gates             List[GateDeclMeta]
+    pub sinks             List[SinkReqMeta]
+    pub gate_minted_types List[Text]
+    pub unauth_minters    List[UnauthMinterEntry]
+}
+
+impl SafetyChecker {
+    pub pure fn new() SafetyChecker {
+        SafetyChecker {
+            diagnostics = []
+            gates = []
+            sinks = []
+            gate_minted_types = []
+            unauth_minters = []
+        }
+    }
+
+    pub pure fn add_diag(inout self, code DiagCode, msg Text, hint Text, sp syntax.Span) {
+        self.diagnostics.push(Diag.new(code, msg, hint, sp))
+    }
+
+    /// Main entry point: collects gate/sink/minter summaries then checks every function & method.
+    pub pure fn check_program(
+        inout self,
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        types TypeTable
+    ) {
+        self.collect_gate_and_sink_metadata(arena, prog, types)
+        self.collect_unauth_minters(arena, prog, types)
+
+        var i = 0
+        while i < len(prog.decls) {
+            match arena_get_decl(arena, prog.decls[i]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                        self.check_fn_decl(arena, d, types, "")
+                    } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                        let owner = self.decl_impl_owner(arena, d)
+                        var mi = 0
+                        while mi < len(d.methods) {
+                            match arena_get_decl(arena, d.methods[mi]) {
+                                Some(md) => {
+                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                        self.check_fn_decl(arena, md, types, owner)
+                                    }
+                                }
+                                None => {}
+                            }
+                            mi = v_inc(mi)
+                        }
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+    }
+
+    pure fn decl_impl_owner(self, arena syntax.AstArena, d syntax.DeclNode) Text {
+        if !d.name.is_empty() {
+            return d.name
+        }
+        if d.ret_ty.is_some() {
+            let idx = d.ret_ty.raw() - 1
+            if idx >= 0 && idx < len(arena.types) {
+                return arena.types[idx].name
+            }
+        }
+        ""
+    }
+
+    pure fn find_gate_meta(self, name Text) Option[GateDeclMeta] {
+        var i = 0
+        while i < len(self.gates) {
+            if self.gates[i].name == name {
+                return Some(self.gates[i])
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    pure fn find_sink_meta(self, name Text) Option[SinkReqMeta] {
+        var i = 0
+        while i < len(self.sinks) {
+            if self.sinks[i].fn_name == name {
+                return Some(self.sinks[i])
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    pure fn is_gate_minted_type(self, ty_name Text) Bool {
+        var i = 0
+        while i < len(self.gate_minted_types) {
+            if self.gate_minted_types[i] == ty_name {
+                return true
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    pure fn find_unauth_minter(self, fn_name Text) Text {
+        var i = 0
+        while i < len(self.unauth_minters) {
+            if self.unauth_minters[i].fn_name == fn_name {
+                return self.unauth_minters[i].lin_type
+            }
+            i = v_inc(i)
+        }
+        ""
+    }
+
+    pure fn collect_gate_and_sink_metadata(
+        inout self,
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        types TypeTable
+    ) {
+        var i = 0
+        while i < len(prog.decls) {
+            match arena_get_decl(arena, prog.decls[i]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                        self.register_fn_gate_sink(arena, d, types)
+                    } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                        var mi = 0
+                        while mi < len(d.methods) {
+                            match arena_get_decl(arena, d.methods[mi]) {
+                                Some(md) => {
+                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                        self.register_fn_gate_sink(arena, md, types)
+                                    }
+                                }
+                                None => {}
+                            }
+                            mi = v_inc(mi)
+                        }
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+    }
+
+    pure fn register_fn_gate_sink(
+        inout self,
+        arena syntax.AstArena,
+        d syntax.DeclNode,
+        types TypeTable
+    ) {
+        let rty_id = self.lookup_ast_ty(arena, d.ret_ty, types)
+        let rty = types.get(rty_id)
+        var ai = 0
+        while ai < len(d.attrs) {
+            let attr = d.attrs[ai]
+            if attr.path == "verify.gate" {
+                var has_ok = len(attr.args) > 0
+                var ok_b = true
+                var ok_tag = ""
+                var ok_int = 0
+                if has_ok {
+                    match arena_get_expr(arena, attr.args[0]) {
+                        Some(ae) => {
+                            if ae.kind.tag() == syntax.ExprKind.ExBool.tag() {
+                                ok_b = (ae.text == "true")
+                            } else if ae.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                ok_tag = ae.text
+                            } else if ae.kind.tag() == syntax.ExprKind.ExField.tag() {
+                                ok_tag = ae.text
+                            } else if ae.kind.tag() == syntax.ExprKind.ExInt.tag() {
+                                match parse_int_lit(ae.text) {
+                                    Some(iv) => { ok_int = iv }
+                                    None => {}
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                let is_lin_ret = types.is_linear_type(rty_id)
+                let valid = rty.kind.tag() == TyKind.TyBool.tag()
+                    || rty.kind.tag() == TyKind.TyResult.tag()
+                    || rty.kind.tag() == TyKind.TyOption.tag()
+                    || is_lin_ret
+                    || (has_ok && (rty.kind.tag() == TyKind.TyEnum.tag() || rty.is_int_scalar()))
+                if !valid {
+                    self.add_diag(
+                        DiagCode.E0763,
+                        "`@verify.gate` function `" ++ d.name ++ "` has non-checkable return type `" ++ rty.display_name() ++ "`",
+                        "return Bool, Result, Option, @linear record, or specify `@verify.gate(ok = ...)`",
+                        d.span
+                    )
+                }
+                let gid = GateId.from(len(self.gates))
+                self.gates.push(GateDeclMeta {
+                        id = gid
+                        name = d.name
+                        ok_kind = rty.kind.tag() as Int
+                        ok_bool = ok_b
+                        ok_tag = ok_tag
+                        ok_int = ok_int
+                        has_ok_arg = has_ok
+                        valid_ret = valid
+                        mints_linear = is_lin_ret
+                })
+                if is_lin_ret {
+                    let lin_name = self.extract_linear_record_name(rty, types)
+                    if !lin_name.is_empty() && !self.is_gate_minted_type(lin_name) {
+                        self.gate_minted_types.push(lin_name)
+                    }
+                }
+            } else if attr.path == "verify.requires_gate" {
+                var reqs List[Text] = []
+                var ri = 0
+                while ri < len(attr.args) {
+                    match arena_get_expr(arena, attr.args[ri]) {
+                        Some(ae) => {
+                            if !ae.text.is_empty() {
+                                reqs.push(ae.text)
+                            }
+                        }
+                        None => {}
+                    }
+                    ri = v_inc(ri)
+                }
+                self.sinks.push(SinkReqMeta { fn_name = d.name, req_gates = reqs, is_any_sink = len(reqs) == 0 })
+            } else if attr.path == "verify.sink" {
+                self.sinks.push(SinkReqMeta { fn_name = d.name, req_gates = [], is_any_sink = true })
+            }
+            ai = v_inc(ai)
+        }
+    }
+
+    /// Computes N-hop unauthenticated `@linear` minting helpers (`D-72` `E0823` / `DEF-131`).
+    pure fn collect_unauth_minters(
+        inout self,
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        types TypeTable
+    ) {
+        var round = 0
+        while round < 12 {
+            var changed = false
+            var i = 0
+            while i < len(prog.decls) {
+                match arena_get_decl(arena, prog.decls[i]) {
+                    Some(d) => {
+                        if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                            if self.maybe_register_unauth_minter(arena, d, types, false) {
+                                changed = true
+                            }
+                        } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                            var mi = 0
+                            while mi < len(d.methods) {
+                                match arena_get_decl(arena, d.methods[mi]) {
+                                    Some(md) => {
+                                        if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                            // Preserve `pub` associated OOP RAII constructors for non-gate-governed handles
+                                            let is_pub_ctor = md.vis.tag() == syntax.VisKind.VisPub.tag()
+                                            if self.maybe_register_unauth_minter(arena, md, types, is_pub_ctor) {
+                                                changed = true
+                                            }
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                mi = v_inc(mi)
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                i = v_inc(i)
+            }
+            if !changed {
+                break
+            }
+            round = v_inc(round)
+        }
+    }
+
+    pure fn maybe_register_unauth_minter(
+        inout self,
+        arena syntax.AstArena,
+        d syntax.DeclNode,
+        types TypeTable,
+        is_pub_impl_ctor Bool
+    ) Bool {
+        if !self.find_unauth_minter(d.name).is_empty() {
+            return false
+        }
+        if attrs_has(d.attrs, "verify.gate") || attrs_has(d.attrs, "test") {
+            return false
+        }
+        // Check if function returns a linear record
+        let rty_id = self.lookup_ast_ty(arena, d.ret_ty, types)
+        if !types.is_linear_type(rty_id) {
+            return false
+        }
+        let lin_name = self.extract_linear_record_name(types.get(rty_id), types)
+        if lin_name.is_empty() {
+            return false
+        }
+        // Public associated OOP constructors are preserved when the linear type is NOT gate-governed
+        if is_pub_impl_ctor && !self.is_gate_minted_type(lin_name) {
+            return false
+        }
+        // If function takes any prerequisite `@linear` parameter, it's a typestate transition, not a minter
+        var pi = 0
+        while pi < len(d.params) {
+            let pty = self.lookup_ast_ty(arena, d.params[pi].ty, types)
+            if types.is_linear_type(pty) {
+                return false
+            }
+            pi = v_inc(pi)
+        }
+        // If body calls any `@verify.gate`, it's authorized
+        if self.stmts_call_any_gate(arena, d.body, 0) {
+            return false
+        }
+        // Direct mint via record literal `LinType { ... }` OR N-hop call to an existing unauth minter
+        let direct = self.stmts_mint_linear_lit(arena, d.body, lin_name, 0)
+        let nhop = self.stmts_call_unauth_minter(arena, d.body, 0)
+        if direct || !nhop.is_empty() {
+            let resolved_lin = if direct { lin_name } else { nhop }
+            self.unauth_minters.push(UnauthMinterEntry {
+                    fn_name = d.name
+                    lin_type = resolved_lin
+                    is_direct = direct
+            })
+            return true
+        }
+        false
+    }
+
+    pure fn stmts_call_any_gate(self, arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Bool {
+        if depth > 24 { return false }
+        var i = 0
+        while i < len(stmts) {
+            match arena_get_stmt(arena, stmts[i]) {
+                Some(sn) => {
+                    if self.expr_calls_any_gate(arena, sn.expr, v_inc(depth)) { return true }
+                    if self.stmts_call_any_gate(arena, sn.body, v_inc(depth)) { return true }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    pure fn expr_calls_any_gate(self, arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+        if depth > 24 { return false }
+        match arena_get_expr(arena, eid) {
+            Some(en) => {
+                if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
+                    match arena_get_expr(arena, en.lhs) {
+                        Some(cal) => {
+                            if cal.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                if self.find_gate_meta(cal.text).is_some() {
+                                    return true
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                if self.expr_calls_any_gate(arena, en.lhs, v_inc(depth)) { return true }
+                if self.expr_calls_any_gate(arena, en.rhs, v_inc(depth)) { return true }
+                if self.expr_calls_any_gate(arena, en.cond, v_inc(depth)) { return true }
+                if self.stmts_call_any_gate(arena, en.stmts, v_inc(depth)) { return true }
+                var ai = 0
+                while ai < len(en.args) {
+                    if self.expr_calls_any_gate(arena, en.args[ai], v_inc(depth)) { return true }
+                    ai = v_inc(ai)
+                }
+                false
+            }
+            None => false
+        }
+    }
+
+    pure fn stmts_mint_linear_lit(
+        self,
+        arena syntax.AstArena,
+        stmts List[syntax.StmtId],
+        lin_name Text,
+        depth Int
+    ) Bool {
+        if depth > 24 { return false }
+        var i = 0
+        while i < len(stmts) {
+            match arena_get_stmt(arena, stmts[i]) {
+                Some(sn) => {
+                    if self.expr_mints_linear_lit(arena, sn.expr, lin_name, v_inc(depth)) { return true }
+                    if self.stmts_mint_linear_lit(arena, sn.body, lin_name, v_inc(depth)) { return true }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    pure fn expr_mints_linear_lit(self, arena syntax.AstArena, eid syntax.ExprId, lin_name Text, depth Int) Bool {
+        if depth > 24 { return false }
+        match arena_get_expr(arena, eid) {
+            Some(en) => {
+                if en.kind.tag() == syntax.ExprKind.ExRecordLit.tag() && en.text == lin_name {
+                    return true
+                }
+                if self.expr_mints_linear_lit(arena, en.lhs, lin_name, v_inc(depth)) { return true }
+                if self.expr_mints_linear_lit(arena, en.rhs, lin_name, v_inc(depth)) { return true }
+                if self.stmts_mint_linear_lit(arena, en.stmts, lin_name, v_inc(depth)) { return true }
+                var ai = 0
+                while ai < len(en.args) {
+                    if self.expr_mints_linear_lit(arena, en.args[ai], lin_name, v_inc(depth)) { return true }
+                    ai = v_inc(ai)
+                }
+                false
+            }
+            None => false
+        }
+    }
+
+    pure fn stmts_call_unauth_minter(self, arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Text {
+        if depth > 24 { return "" }
+        var i = 0
+        while i < len(stmts) {
+            match arena_get_stmt(arena, stmts[i]) {
+                Some(sn) => {
+                    let r1 = self.expr_calls_unauth_minter(arena, sn.expr, v_inc(depth))
+                    if !r1.is_empty() { return r1 }
+                    let r2 = self.stmts_call_unauth_minter(arena, sn.body, v_inc(depth))
+                    if !r2.is_empty() { return r2 }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+        ""
+    }
+
+    pure fn expr_calls_unauth_minter(self, arena syntax.AstArena, eid syntax.ExprId, depth Int) Text {
+        if depth > 24 { return "" }
+        match arena_get_expr(arena, eid) {
+            Some(en) => {
+                if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
+                    match arena_get_expr(arena, en.lhs) {
+                        Some(cal) => {
+                            if cal.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                let m = self.find_unauth_minter(cal.text)
+                                if !m.is_empty() { return m }
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                let r1 = self.expr_calls_unauth_minter(arena, en.lhs, v_inc(depth))
+                if !r1.is_empty() { return r1 }
+                let r2 = self.expr_calls_unauth_minter(arena, en.rhs, v_inc(depth))
+                if !r2.is_empty() { return r2 }
+                let r3 = self.stmts_call_unauth_minter(arena, en.stmts, v_inc(depth))
+                if !r3.is_empty() { return r3 }
+                ""
+            }
+            None => ""
+        }
+    }
+
+}

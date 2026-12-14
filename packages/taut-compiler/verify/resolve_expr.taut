@@ -1,0 +1,576 @@
+// packages/taut-compiler/verify/resolve_expr.taut
+// Expression typechecking, DEF-137 static-method rejection, DEF-123 variant pattern checks,
+// E0301 match exhaustiveness, D-63 E0235 field visibility, and D-54/D-71 @distinct isolation.
+
+import std.text
+import taut_compiler.syntax
+
+impl Resolver {
+    pure fn check_expr(inout self, arena syntax.AstArena, owner Text, eid syntax.ExprId, depth Int) TypeId {
+        if depth > VERIFY_MAX_DEPTH {
+            return self.types.ty_unknown()
+        }
+        let en = match arena_get_expr(arena, eid) {
+            Some(n) => n
+            None => { return self.types.ty_unknown() }
+        }
+        var res = self.types.ty_unknown()
+        if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
+            res = self.types.ty_int()
+        } else if en.kind.tag() == syntax.ExprKind.ExFloat.tag() {
+            res = self.types.ty_float()
+        } else if en.kind.tag() == syntax.ExprKind.ExBool.tag() {
+            res = self.types.ty_bool()
+        } else if en.kind.tag() == syntax.ExprKind.ExStr.tag() || en.kind.tag() == syntax.ExprKind.ExFStr.tag() {
+            res = self.types.ty_text()
+        } else if en.kind.tag() == syntax.ExprKind.ExByteStr.tag() {
+            res = self.types.ty_bytes()
+        } else if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            match self.syms.lookup(en.text) {
+                Some(sym) => { res = sym.ty }
+                None => {
+                    if en.text == "None" {
+                        res = self.types.intern_compound(
+                            TyKind.TyOption,
+                            "Option",
+                            self.types.ty_unknown(),
+                            self.types.ty_unknown()
+                        )
+                    } else if self.types.is_known_type_name(en.text) {
+                        res = self.types.lookup_named_type(en.text)
+                    } else if self.types.find_fn(en.text).is_some() {
+                        res = self.types.intern_compound(
+                            TyKind.TyFn,
+                            en.text,
+                            self.types.ty_unknown(),
+                            self.types.ty_unknown()
+                        )
+                    } else {
+                        // Allow bare enum variant identifiers
+                        let v_enum = self.find_variant_owner_enum(en.text)
+                        match v_enum {
+                            Some(ev) => { res = ev.ty_id }
+                            None => {
+                                self.add_diag(DiagCode.E0201, "undefined identifier `" ++ en.text ++ "`", "", en.span)
+                                res = self.types.ty_error()
+                            }
+                        }
+                    }
+                }
+            }
+        } else if en.kind.tag() == syntax.ExprKind.ExUnary.tag() {
+            let inner = self.check_expr(arena, owner, en.lhs, v_inc(depth))
+            res = if en.un_op.tag() == syntax.UnOpKind.UnNot.tag() { self.types.ty_bool() } else { inner }
+        } else if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+            let lt = self.check_expr(arena, owner, en.lhs, v_inc(depth))
+            let rt = self.check_expr(arena, owner, en.rhs, v_inc(depth))
+            let op = en.bin_op.tag()
+            if op == syntax.BinOpKind.BinEq.tag() || op == syntax.BinOpKind.BinNe.tag()
+                || op == syntax.BinOpKind.BinLt.tag() || op == syntax.BinOpKind.BinLe.tag()
+                || op == syntax.BinOpKind.BinGt.tag() || op == syntax.BinOpKind.BinGe.tag()
+                || op == syntax.BinOpKind.BinAnd.tag() || op == syntax.BinOpKind.BinOr.tag() {
+                res = self.types.ty_bool()
+            } else if op == syntax.BinOpKind.BinConcat.tag() {
+                res = self.types.ty_text()
+            } else {
+                if !self.types_compatible(lt, rt) {
+                    self.add_diag(
+                        DiagCode.E0205,
+                        "binary operand type mismatch: `" ++ self.types.get(lt).display_name() ++ "` vs `" ++ self.types.get(rt).display_name() ++ "`",
+                        "",
+                        en.span
+                    )
+                }
+                res = lt
+            }
+        } else if en.kind.tag() == syntax.ExprKind.ExField.tag() {
+            let rty_id = self.check_expr(arena, owner, en.lhs, v_inc(depth))
+            let rty = self.types.get(rty_id)
+            if rty.kind.tag() == TyKind.TyRecord.tag() {
+                match self.types.find_record(rty.name) {
+                    Some(rec) => {
+                        var found = false
+                        var fi = 0
+                        while fi < len(rec.fields) {
+                            let fld = rec.fields[fi]
+                            if fld.name == en.text {
+                                found = true
+                                res = fld.ty
+                                // D-63 E0235: enforce package-private field visibility when external record accessed outside impl
+                                if rec.is_external && fld.vis.tag() != syntax.VisKind.VisPub.tag()
+                                    && owner != rec.name {
+                                    self.add_diag(
+                                        DiagCode.E0235,
+                                        "field `" ++ en.text ++ "` of record `" ++ rec.name ++ "` is package-private",
+                                        "mark the field `pub` or expose a public accessor method",
+                                        en.span
+                                    )
+                                }
+                                break
+                            }
+                            fi = v_inc(fi)
+                        }
+                        if !found {
+                            self.add_diag(
+                                DiagCode.E0206,
+                                "unknown field `" ++ en.text ++ "` on record `" ++ rec.name ++ "`",
+                                "",
+                                en.span
+                            )
+                            res = self.types.ty_error()
+                        }
+                    }
+                    None => {}
+                }
+            } else if rty.kind.tag() == TyKind.TyEnum.tag() {
+                res = rty_id
+            }
+        } else if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
+            let tgt_id = self.check_expr(arena, owner, en.lhs, v_inc(depth))
+            let idx_id = self.check_expr(arena, owner, en.rhs, v_inc(depth))
+            let idx_t = self.types.get(idx_id)
+            // D-71 DEF-102: reject bare @distinct index on built-in List/Bytes
+            if idx_t.is_distinct() {
+                self.add_diag(
+                    DiagCode.E0205,
+                    "cannot index built-in sequence with nominal `@distinct` type `" ++ idx_t.display_name() ++ "`",
+                    "use `.raw()` or `TypedList[" ++ idx_t.display_name() ++ ", V]`",
+                    en.span
+                )
+            }
+            let tgt_t = self.types.get(tgt_id)
+            res = if tgt_t.kind.tag() == TyKind.TyList.tag() { tgt_t.elem } else { self.types.ty_unknown() }
+        } else if en.kind.tag() == syntax.ExprKind.ExRecordLit.tag() {
+            match self.types.find_record(en.text) {
+                Some(rec) => {
+                    res = rec.ty_id
+                    // D-63 E0235: reject struct literal construction of external record with private fields
+                    if rec.is_external && owner != rec.name {
+                        var fi = 0
+                        while fi < len(rec.fields) {
+                            if rec.fields[fi].vis.tag() != syntax.VisKind.VisPub.tag() {
+                                self.add_diag(
+                                    DiagCode.E0235,
+                                    "cannot construct external record `" ++ rec.name ++ "` with package-private field `" ++ rec.fields[fi].name ++ "`",
+                                    "call `" ++ rec.name ++ ".new(...)` instead",
+                                    en.span
+                                )
+                                break
+                            }
+                            fi = v_inc(fi)
+                        }
+                    }
+                }
+                None => {
+                    res = self.types.lookup_named_type(en.text)
+                }
+            }
+            var ai = 0
+            while ai < len(en.args) {
+                discard self.check_expr(arena, owner, en.args[ai], v_inc(depth))
+                ai = v_inc(ai)
+            }
+        } else if en.kind.tag() == syntax.ExprKind.ExList.tag() {
+            var elem_t = self.types.ty_unknown()
+            var ai = 0
+            while ai < len(en.args) {
+                let at = self.check_expr(arena, owner, en.args[ai], v_inc(depth))
+                if ai == 0 { elem_t = at }
+                ai = v_inc(ai)
+            }
+            res = self.types.intern_compound(TyKind.TyList, "List", elem_t, self.types.ty_unknown())
+        } else if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
+            res = self.check_method_call(arena, owner, en, v_inc(depth))
+        } else if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
+            res = self.check_fn_call(arena, owner, en, v_inc(depth))
+        } else if en.kind.tag() == syntax.ExprKind.ExIf.tag() {
+            discard self.check_expr(arena, owner, en.cond, v_inc(depth))
+            let t_ty = self.check_stmt_list(arena, owner, en.stmts, self.types.ty_unknown(), v_inc(depth))
+            if en.rhs.is_some() {
+                discard self.check_expr(arena, owner, en.rhs, v_inc(depth))
+            }
+            res = t_ty
+        } else if en.kind.tag() == syntax.ExprKind.ExMatch.tag() {
+            res = self.check_match_expr(arena, owner, en, v_inc(depth))
+        } else if en.kind.tag() == syntax.ExprKind.ExBlock.tag() || en.kind.tag() == syntax.ExprKind.ExWrapping.tag() {
+            res = self.check_stmt_list(arena, owner, en.stmts, self.types.ty_unknown(), v_inc(depth))
+        } else if en.kind.tag() == syntax.ExprKind.ExTry.tag() {
+            let inner = self.check_expr(arena, owner, en.lhs, v_inc(depth))
+            let it = self.types.get(inner)
+            res = if it.kind.tag() == TyKind.TyResult.tag()
+                || it.kind.tag() == TyKind.TyOption.tag() { it.elem } else { inner }
+        }
+        self.hir.record_expr_ty(eid, res)
+        res
+    }
+
+    pure fn check_method_call(inout self, arena syntax.AstArena, owner Text, en syntax.ExprNode, depth Int) TypeId {
+        var arg_tys List[TypeId] = []
+        var ai = 0
+        while ai < len(en.args) {
+            arg_tys.push(self.check_expr(arena, owner, en.args[ai], v_inc(depth)))
+            ai = v_inc(ai)
+        }
+        // Determine whether receiver is a static type qualifier (`Type.method(...)`) or an instance value
+        var is_type_qual = false
+        var type_qual_name = ""
+        match arena_get_expr(arena, en.lhs) {
+            Some(rn) => {
+                if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                    if self.syms.lookup(rn.text).is_none() && self.types.is_known_type_name(rn.text) {
+                        is_type_qual = true
+                        type_qual_name = rn.text
+                    }
+                }
+            }
+            None => {}
+        }
+
+        if is_type_qual {
+            // Enum variant constructor `Enum.Variant(...)`
+            match self.types.find_enum(type_qual_name) {
+                Some(ei) => {
+                    var vi = 0
+                    while vi < len(ei.variants) {
+                        if ei.variants[vi] == en.text {
+                            return ei.ty_id
+                        }
+                        vi = v_inc(vi)
+                    }
+                }
+                None => {}
+            }
+            // @distinct boundary constructors `T.from(x)` / `T.try_from(x)`
+            match self.types.find_distinct(type_qual_name) {
+                Some(di) => {
+                    if en.text == "from" { return di.ty_id }
+                    if en.text == "try_from" {
+                        return self.types.intern_compound(TyKind.TyOption, "Option", di.ty_id, self.types.ty_unknown())
+                    }
+                }
+                None => {}
+            }
+            // Static associated method `Type.static_fn(...)`
+            match self.types.find_method(type_qual_name, en.text) {
+                Some(mi) => { return mi.ret_ty }
+                None => {
+                    if type_qual_name == "TextBuilder" || type_qual_name == "Bytes" || type_qual_name == "List" {
+                        return self.types.lookup_named_type(type_qual_name)
+                    }
+                    self.add_diag(
+                        DiagCode.E0207,
+                        "unknown associated method `" ++ en.text ++ "` on type `" ++ type_qual_name ++ "`",
+                        "",
+                        en.span
+                    )
+                    return self.types.ty_error()
+                }
+            }
+        }
+
+        // Instance receiver `recv.method(args)`
+        let recv_id = self.check_expr(arena, owner, en.lhs, v_inc(depth))
+        let recv_t = self.types.get(recv_id)
+        if en.text == "raw" && recv_t.is_distinct() {
+            match self.types.find_distinct(recv_t.name) {
+                Some(di) => { return di.base_ty }
+                None => { return self.types.ty_int() }
+            }
+        }
+        if en.text == "tag" && recv_t.kind.tag() == TyKind.TyEnum.tag() {
+            return self.types.ty_int()
+        }
+        if en.text == "len"
+            && (recv_t.kind.tag() == TyKind.TyList.tag() || recv_t.kind.tag() == TyKind.TyText.tag() || recv_t.kind.tag() == TyKind.TyBytes.tag()) {
+            return self.types.ty_int()
+        }
+        if en.text == "push" && recv_t.kind.tag() == TyKind.TyList.tag() {
+            return self.types.ty_unit()
+        }
+        // Check `impl` methods on receiver type — enforce DEF-137!
+        match self.types.find_method(recv_t.name, en.text) {
+            Some(mi) => {
+                if !mi.has_self {
+                    self.add_diag(
+                        DiagCode.E0205,
+                        "associated function `" ++ recv_t.name ++ "." ++ en.text ++ "` has no `self` parameter; call it as `" ++ recv_t.name ++ "." ++ en.text ++ "(...)` instead of on an instance",
+                        "call `" ++ recv_t.name ++ "." ++ en.text ++ "(...)` on the type name",
+                        en.span
+                    )
+                    return self.types.ty_error()
+                }
+                return mi.ret_ty
+            }
+            None => {}
+        }
+        self.types.ty_unknown()
+    }
+
+    pure fn check_fn_call(inout self, arena syntax.AstArena, owner Text, en syntax.ExprNode, depth Int) TypeId {
+        var arg_tys List[TypeId] = []
+        var ai = 0
+        while ai < len(en.args) {
+            arg_tys.push(self.check_expr(arena, owner, en.args[ai], v_inc(depth)))
+            ai = v_inc(ai)
+        }
+        match arena_get_expr(arena, en.lhs) {
+            Some(cn) => {
+                if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                    if cn.text == "Some" && len(arg_tys) == 1 {
+                        return self.types.intern_compound(
+                            TyKind.TyOption,
+                            "Option",
+                            arg_tys[0],
+                            self.types.ty_unknown()
+                        )
+                    }
+                    if cn.text == "Ok" && len(arg_tys) == 1 {
+                        return self.types.intern_compound(
+                            TyKind.TyResult,
+                            "Result",
+                            arg_tys[0],
+                            self.types.ty_unknown()
+                        )
+                    }
+                    if cn.text == "Err" && len(arg_tys) == 1 {
+                        return self.types.intern_compound(
+                            TyKind.TyResult,
+                            "Result",
+                            self.types.ty_unknown(),
+                            arg_tys[0]
+                        )
+                    }
+                    if cn.text == "len" {
+                        return self.types.ty_int()
+                    }
+                    match self.types.find_fn(cn.text) {
+                        Some(fsig) => {
+                            if len(arg_tys) != len(fsig.param_tys) {
+                                self.add_diag(
+                                    DiagCode.E0202,
+                                    "function `" ++ cn.text ++ "` expects " ++ text.from_int(len(fsig.param_tys)) ++ " argument(s), found " ++ text.from_int(len(arg_tys)),
+                                    "",
+                                    en.span
+                                )
+                            } else {
+                                var pi = 0
+                                while pi < len(arg_tys) {
+                                    if !self.types_compatible(fsig.param_tys[pi], arg_tys[pi]) {
+                                        self.add_diag(
+                                            DiagCode.E0205,
+                                            "argument `" ++ fsig.param_names[pi] ++ "` of `" ++ cn.text ++ "` expects `" ++ self.types.get(fsig.param_tys[pi]).display_name() ++ "`, found `" ++ self.types.get(arg_tys[pi]).display_name() ++ "`",
+                                            "",
+                                            en.span
+                                        )
+                                    }
+                                    pi = v_inc(pi)
+                                }
+                            }
+                            return fsig.ret_ty
+                        }
+                        None => {}
+                    }
+                }
+            }
+            None => {}
+        }
+        self.types.ty_unknown()
+    }
+
+    pure fn find_variant_owner_enum(self, vname Text) Option[EnumInfo] {
+        var i = 0
+        while i < len(self.types.enums) {
+            let e = self.types.enums[i]
+            var vi = 0
+            while vi < len(e.variants) {
+                if e.variants[vi] == vname {
+                    return Some(e)
+                }
+                vi = v_inc(vi)
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    pure fn check_match_expr(inout self, arena syntax.AstArena, owner Text, en syntax.ExprNode, depth Int) TypeId {
+        let scrut_id = self.check_expr(arena, owner, en.lhs, v_inc(depth))
+        let scrut_t = self.types.get(scrut_id)
+        var has_wild = false
+        var covered List[Text] = []
+        var res_ty = self.types.ty_unknown()
+
+        var i = 0
+        while i < len(en.arms) {
+            let arm = en.arms[i]
+            let mark = len(self.syms.entries)
+            let sc = self.syms.enter_scope()
+            match arena_get_pat(arena, arm.pat) {
+                Some(pn) => {
+                    if pn.kind.tag() == syntax.PatKind.PatWild.tag() {
+                        has_wild = true
+                    } else if pn.kind.tag() == syntax.PatKind.PatBool.tag() {
+                        covered.push(pn.name)
+                    } else if pn.kind.tag() == syntax.PatKind.PatIdent.tag()
+                        || pn.kind.tag() == syntax.PatKind.PatVariant.tag() {
+                        let short_v = self.pat_short_variant(pn.name)
+                        let is_builtin_res = short_v == "Ok" || short_v == "Err"
+                        let is_builtin_opt = short_v == "Some" || short_v == "None"
+                        let is_var_pat = pn.kind.tag() == syntax.PatKind.PatVariant.tag() || is_builtin_res
+                            || is_builtin_opt || self.find_variant_owner_enum(short_v).is_some()
+                        if is_var_pat {
+                            // DEF-123: reject mismatched variant patterns on non-enum or wrong enum!
+                            if is_builtin_res {
+                                if scrut_t.kind.tag() != TyKind.TyResult.tag()
+                                    && scrut_t.kind.tag() != TyKind.TyUnknown.tag() {
+                                    self.add_diag(
+                                        DiagCode.E0205,
+                                        "pattern `" ++ pn.name ++ "` expects `Result[T, E]`, but scrutinee has type `" ++ scrut_t.display_name() ++ "`",
+                                        "match variants that belong to the scrutinee's type",
+                                        arm.span
+                                    )
+                                }
+                            } else if is_builtin_opt {
+                                if scrut_t.kind.tag() != TyKind.TyOption.tag()
+                                    && scrut_t.kind.tag() != TyKind.TyUnknown.tag() {
+                                    self.add_diag(
+                                        DiagCode.E0205,
+                                        "pattern `" ++ pn.name ++ "` expects `Option[T]`, but scrutinee has type `" ++ scrut_t.display_name() ++ "`",
+                                        "match variants that belong to the scrutinee's type",
+                                        arm.span
+                                    )
+                                }
+                            } else if scrut_t.kind.tag() == TyKind.TyEnum.tag() {
+                                if !self.enum_has_variant(scrut_t.name, short_v) {
+                                    self.add_diag(
+                                        DiagCode.E0205,
+                                        "variant `" ++ pn.name ++ "` does not belong to enum `" ++ scrut_t.name ++ "`",
+                                        "",
+                                        arm.span
+                                    )
+                                }
+                            } else if scrut_t.kind.tag() != TyKind.TyUnknown.tag() {
+                                self.add_diag(
+                                    DiagCode.E0205,
+                                    "variant pattern `" ++ pn.name ++ "` cannot match non-enum type `" ++ scrut_t.display_name() ++ "`",
+                                    "",
+                                    arm.span
+                                )
+                            }
+                            covered.push(short_v)
+                            // Bind payload pattern identifiers
+                            var pi = 0
+                            while pi < len(pn.sub_pats) {
+                                match arena_get_pat(arena, pn.sub_pats[pi]) {
+                                    Some(spn) => {
+                                        if spn.kind.tag() == syntax.PatKind.PatIdent.tag() {
+                                            let bty = if short_v == "Ok"
+                                                || short_v == "Some" { scrut_t.elem } else if short_v == "Err" { scrut_t.extra } else { self.types.ty_unknown() }
+                                            discard self.syms.insert(sc, SymKind.SymVar, spn.name, bty, false, false)
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                pi = v_inc(pi)
+                            }
+                        } else {
+                            // Plain lowercase identifier pattern acts as catch-all binding
+                            has_wild = true
+                            discard self.syms.insert(sc, SymKind.SymVar, pn.name, scrut_id, false, false)
+                        }
+                    }
+                }
+                None => {}
+            }
+            let bt = self.check_expr(arena, owner, arm.body, v_inc(depth))
+            if i == 0 { res_ty = bt }
+            self.syms.truncate_to(mark)
+            i = v_inc(i)
+        }
+
+        // E0301: exhaustiveness check for Enum / Option / Result / Bool
+        if !has_wild {
+            if scrut_t.kind.tag() == TyKind.TyEnum.tag() {
+                match self.types.find_enum(scrut_t.name) {
+                    Some(ei) => {
+                        var vi = 0
+                        while vi < len(ei.variants) {
+                            if !list_has_text(covered, ei.variants[vi]) {
+                                self.add_diag(
+                                    DiagCode.E0301,
+                                    "non-exhaustive `match` on enum `" ++ scrut_t.name ++ "`: missing variant `" ++ ei.variants[vi] ++ "`",
+                                    "handle `" ++ ei.variants[vi] ++ "` or add a `_ => ...` arm",
+                                    en.span
+                                )
+                            }
+                            vi = v_inc(vi)
+                        }
+                    }
+                    None => {}
+                }
+            } else if scrut_t.kind.tag() == TyKind.TyOption.tag() {
+                if !list_has_text(covered, "Some") || !list_has_text(covered, "None") {
+                    self.add_diag(
+                        DiagCode.E0301,
+                        "non-exhaustive `match` on `Option`",
+                        "cover both `Some` and `None`",
+                        en.span
+                    )
+                }
+            } else if scrut_t.kind.tag() == TyKind.TyResult.tag() {
+                if !list_has_text(covered, "Ok") || !list_has_text(covered, "Err") {
+                    self.add_diag(
+                        DiagCode.E0301,
+                        "non-exhaustive `match` on `Result`",
+                        "cover both `Ok` and `Err`",
+                        en.span
+                    )
+                }
+            } else if scrut_t.kind.tag() == TyKind.TyBool.tag() {
+                if !list_has_text(covered, "true") || !list_has_text(covered, "false") {
+                    self.add_diag(
+                        DiagCode.E0301,
+                        "non-exhaustive `match` on `Bool`",
+                        "cover both `true` and `false`",
+                        en.span
+                    )
+                }
+            }
+        }
+        res_ty
+    }
+
+    pure fn pat_short_variant(self, name Text) Text {
+        let n = name.len()
+        var last_dot = -1
+        var i = 0
+        while i < n {
+            if name.byte_at(i) == b'.' {
+                last_dot = i
+            }
+            i = v_inc(i)
+        }
+        if last_dot >= 0 && v_inc(last_dot) < n {
+            return name.slice(v_inc(last_dot), n)
+        }
+        name
+    }
+
+    pure fn enum_has_variant(self, ename Text, vname Text) Bool {
+        match self.types.find_enum(ename) {
+            Some(ei) => list_has_text(ei.variants, vname)
+            None => false
+        }
+    }
+}
+
+pub pure fn list_has_text(xs List[Text], target Text) Bool {
+    var i = 0
+    while i < len(xs) {
+        if xs[i] == target {
+            return true
+        }
+        i = v_inc(i)
+    }
+    false
+}

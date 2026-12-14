@@ -1,0 +1,764 @@
+// packages/taut-compiler/verify/safety_flow.taut
+// Flow-sensitive E0821 linear typestate, D-72 E0763/E0823 gate/provenance, and E0703 ghost checker.
+
+import std.text
+import taut_compiler.syntax
+
+impl SafetyChecker {
+    // ========================================================================
+    // 4. Per-Function Flow-Sensitive Checking
+    // ========================================================================
+
+    pure fn check_fn_decl(
+        inout self,
+        arena syntax.AstArena,
+        d syntax.DeclNode,
+        types TypeTable,
+        impl_owner Text
+    ) {
+        if len(d.body) == 0 {
+            return
+        }
+        let is_gate_fn = attrs_has(d.attrs, "verify.gate")
+        let is_test_fn = attrs_has(d.attrs, "test")
+        let is_consumer_fn = attrs_has(d.attrs, "mem.consume")
+        let is_borrow_fn = attrs_has(d.attrs, "mem.borrow")
+        let in_ghost_fn = d.is_ghost
+        var has_prereq_linear = false
+
+        var env = SafetyEnv.new()
+        // Seed any declared `@verify.requires_gate(g)` on this function as already satisfied inside its body
+        match self.find_sink_meta(d.name) {
+            Some(sm) => {
+                var gi = 0
+                while gi < len(sm.req_gates) {
+                    env.set_gate(sm.req_gates[gi], GatePolarity.GatePositive)
+                    gi = v_inc(gi)
+                }
+            }
+            None => {}
+        }
+
+        // Seed parameters (linear parameters start LinLive unless inout, @mem.consume, @mem.borrow, or own `impl T` method)
+        var pi = 0
+        while pi < len(d.params) {
+            let p = d.params[pi]
+            let pty_id = if p.name == "self" && !impl_owner.is_empty() {
+                types.lookup_named_type(impl_owner)
+            } else {
+                self.lookup_ast_ty(arena, p.ty, types)
+            }
+            let pty = types.get(pty_id)
+            if types.is_linear_type(pty_id) {
+                has_prereq_linear = true
+                let lname = self.extract_linear_record_name(pty, types)
+                let is_own_method = !lname.is_empty() && impl_owner == lname
+                if !p.is_inout && !is_consumer_fn && !is_borrow_fn && !is_own_method {
+                    env.bind_linear(p.name, lname, 0, false, false, p.span)
+                }
+            }
+            let p_ghost = in_ghost_fn || types.is_ghost_type(pty_id)
+            env.set_ghost_var(p.name, p_ghost)
+            pi = v_inc(pi)
+        }
+
+        self.check_stmts(arena, d.body, types, env, is_gate_fn, is_test_fn, has_prereq_linear, in_ghost_fn, 0, 0)
+
+        // Check all linear bindings are consumed on normal exit
+        if !env.diverged {
+            self.check_unconsumed_linears(env, 0, d.span)
+        }
+    }
+
+    pure fn check_unconsumed_linears(inout self, env SafetyEnv, start_idx Int, exit_sp syntax.Span) {
+        var i = start_idx
+        while i < len(env.linears) {
+            let slot = env.linears[i]
+            if !lin_must_be_consumed(slot.state.tag() as Int) {
+                self.add_diag(
+                    DiagCode.E0821,
+                    "unconsumed `@linear` binding `" ++ slot.name ++ "` of type `" ++ slot.ty_name ++ "`",
+                    "consume `" ++ slot.name ++ "` explicitly or return it before leaving scope",
+                    slot.decl_span
+                )
+            }
+            i = v_inc(i)
+        }
+    }
+
+    pure fn check_stmts(
+        inout self,
+        arena syntax.AstArena,
+        stmts List[syntax.StmtId],
+        types TypeTable,
+        inout env SafetyEnv,
+        is_gate_fn Bool,
+        is_test_fn Bool,
+        has_prereq_linear Bool,
+        in_ghost Bool,
+        loop_depth Int,
+        depth Int
+    ) {
+        if depth > VERIFY_MAX_DEPTH {
+            return
+        }
+        let n = len(stmts)
+        var i = 0
+        while i < n {
+            let is_tail = i + 1 == n
+            match arena_get_stmt(arena, stmts[i]) {
+                Some(sn) => {
+                    self.check_stmt(
+                        arena, sn, types, env, is_gate_fn, is_test_fn,
+                        has_prereq_linear, in_ghost, loop_depth, is_tail, v_inc(depth)
+                    )
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+    }
+
+    pure fn check_stmt(
+        inout self,
+        arena syntax.AstArena,
+        sn syntax.StmtNode,
+        types TypeTable,
+        inout env SafetyEnv,
+        is_gate_fn Bool,
+        is_test_fn Bool,
+        has_prereq_linear Bool,
+        in_ghost Bool,
+        loop_depth Int,
+        is_tail Bool,
+        depth Int
+    ) {
+        if depth > VERIFY_MAX_DEPTH {
+            return
+        }
+        let k = sn.kind.tag()
+        if k == syntax.StmtKind.StGhost.tag() {
+            self.check_stmts(
+                arena,
+                sn.body,
+                types,
+                env,
+                is_gate_fn,
+                is_test_fn,
+                has_prereq_linear,
+                true,
+                loop_depth,
+                v_inc(depth)
+            )
+            return
+        }
+        if k == syntax.StmtKind.StLet.tag() || k == syntax.StmtKind.StVar.tag() {
+            let init_is_ghost = self.check_expr(
+                arena, sn.expr, types, env, is_gate_fn, is_test_fn,
+                has_prereq_linear, in_ghost, loop_depth, true, v_inc(depth)
+            )
+            let ann_ty = self.lookup_ast_ty(arena, sn.ty, types)
+            let var_is_ghost = in_ghost || types.is_ghost_type(ann_ty)
+            if !ghost_flow_allowed(var_is_ghost, init_is_ghost) {
+                self.add_diag(
+                    DiagCode.E0703,
+                    "ghost value cannot flow into runtime binding `" ++ sn.name ++ "`",
+                    "move `" ++ sn.name ++ "` inside a `ghost { ... }` block",
+                    sn.span
+                )
+            }
+            env.set_ghost_var(sn.name, var_is_ghost || init_is_ghost)
+            // Track gate witness if init is a direct `@verify.gate` call
+            let gate_src = self.expr_direct_gate_name(arena, sn.expr)
+            if !gate_src.is_empty() && !in_ghost {
+                env.set_gate_var(sn.name, gate_src)
+            }
+            // Track `@linear` binding & provenance (`minted_local` / `minted_unauth`)
+            let lin_ty = self.expr_linear_type(arena, sn.expr, ann_ty, types)
+            if !lin_ty.is_empty() {
+                let is_direct_lit = self.expr_is_linear_lit(arena, sn.expr, lin_ty)
+                let unauth_src = self.expr_direct_unauth_minter(arena, sn.expr)
+                env.bind_linear(sn.name, lin_ty, loop_depth, is_direct_lit, !unauth_src.is_empty(), sn.span)
+            }
+            return
+        }
+        if k == syntax.StmtKind.StAssign.tag() {
+            let rhs_ghost = self.check_expr(
+                arena, sn.expr, types, env, is_gate_fn, is_test_fn,
+                has_prereq_linear, in_ghost, loop_depth, false, v_inc(depth)
+            )
+            let target_name = self.expr_root_ident(arena, sn.lhs)
+            if !target_name.is_empty() {
+                // Reassigning a gate witness variable invalidates its gate proof!
+                env.invalidate_gate_var(target_name)
+                if in_ghost && env.is_runtime_var(target_name) {
+                    self.add_diag(
+                        DiagCode.E0703,
+                        "cannot mutate runtime variable `" ++ target_name ++ "` inside `ghost` block",
+                        "ghost blocks must not interfere with runtime state",
+                        sn.span
+                    )
+                }
+                let tgt_is_ghost = env.is_ghost_var(target_name)
+                if !ghost_flow_allowed(in_ghost || tgt_is_ghost, rhs_ghost) {
+                    self.add_diag(
+                        DiagCode.E0703,
+                        "ghost value cannot be assigned to runtime variable `" ++ target_name ++ "`",
+                        "keep ghost values strictly inside `ghost` contexts",
+                        sn.span
+                    )
+                }
+            }
+            return
+        }
+        if k == syntax.StmtKind.StReturn.tag() {
+            let rv_ghost = self.check_expr(
+                arena, sn.expr, types, env, is_gate_fn, is_test_fn,
+                has_prereq_linear, in_ghost, loop_depth, true, v_inc(depth)
+            )
+            if !ghost_flow_allowed(in_ghost, rv_ghost) {
+                self.add_diag(
+                    DiagCode.E0703,
+                    "ghost value cannot be returned from non-ghost function",
+                    "mark function `ghost fn` or return a runtime value",
+                    sn.span
+                )
+            }
+            self.check_unconsumed_linears(env, 0, sn.span)
+            env.diverged = true
+            return
+        }
+        if k == syntax.StmtKind.StWhile.tag() {
+            let cond_ghost = self.check_expr(
+                arena, sn.expr, types, env, is_gate_fn, is_test_fn,
+                has_prereq_linear, in_ghost, loop_depth, false, v_inc(depth)
+            )
+            if !ghost_flow_allowed(in_ghost, cond_ghost) {
+                self.add_diag(
+                    DiagCode.E0703,
+                    "ghost expression cannot control runtime `while` loop condition",
+                    "branch only on runtime values outside `ghost` blocks",
+                    sn.span
+                )
+            }
+            var body_env = env.clone_env()
+            let mark = len(body_env.linears)
+            self.check_stmts(
+                arena, sn.body, types, body_env, is_gate_fn, is_test_fn,
+                has_prereq_linear, in_ghost, v_inc(loop_depth), v_inc(depth)
+            )
+            if !body_env.diverged {
+                self.check_unconsumed_linears(body_env, mark, sn.span)
+            }
+            return
+        }
+        if k == syntax.StmtKind.StFor.tag() {
+            let iter_ghost = self.check_expr(
+                arena, sn.expr, types, env, is_gate_fn, is_test_fn,
+                has_prereq_linear, in_ghost, loop_depth, false, v_inc(depth)
+            )
+            if !ghost_flow_allowed(in_ghost, iter_ghost) {
+                self.add_diag(DiagCode.E0703, "ghost expression cannot control runtime `for` loop", "", sn.span)
+            }
+            var body_env = env.clone_env()
+            body_env.set_ghost_var(sn.name, in_ghost)
+            let mark = len(body_env.linears)
+            self.check_stmts(
+                arena, sn.body, types, body_env, is_gate_fn, is_test_fn,
+                has_prereq_linear, in_ghost, v_inc(loop_depth), v_inc(depth)
+            )
+            if !body_env.diverged {
+                self.check_unconsumed_linears(body_env, mark, sn.span)
+            }
+            return
+        }
+        if k == syntax.StmtKind.StDiscard.tag() {
+            // Discarding a `@linear` binding or literal directly is illegal (E0821)!
+            let dlin = self.expr_linear_type(arena, sn.expr, TypeId.from(0), types)
+            if !dlin.is_empty() {
+                self.add_diag(
+                    DiagCode.E0821,
+                    "cannot `discard` `@linear` value of type `" ++ dlin ++ "`",
+                    "consume the linear value via an explicit transition or destructor",
+                    sn.span
+                )
+            }
+            discard self.check_expr(
+                arena, sn.expr, types, env, is_gate_fn, is_test_fn,
+                has_prereq_linear, in_ghost, loop_depth, false, v_inc(depth)
+            )
+            return
+        }
+        if k == syntax.StmtKind.StExpr.tag() {
+            let eg = self.check_expr(
+                arena, sn.expr, types, env, is_gate_fn, is_test_fn,
+                has_prereq_linear, in_ghost, loop_depth, is_tail, v_inc(depth)
+            )
+            if is_tail && !ghost_flow_allowed(in_ghost, eg) {
+                self.add_diag(
+                    DiagCode.E0703,
+                    "ghost expression cannot be the runtime return value of a non-ghost function",
+                    "wrap ghost logic in `ghost { ... }` or mark the function `ghost fn`",
+                    sn.span
+                )
+            }
+            return
+        }
+        if k == syntax.StmtKind.StBreak.tag() || k == syntax.StmtKind.StContinue.tag() {
+            env.diverged = true
+            return
+        }
+    }
+
+    // ========================================================================
+    // 5. Expression Checking (Returns `true` if expression has Ghost taint)
+    // ========================================================================
+
+    pure fn check_expr(
+        inout self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        types TypeTable,
+        inout env SafetyEnv,
+        is_gate_fn Bool,
+        is_test_fn Bool,
+        has_prereq_linear Bool,
+        in_ghost Bool,
+        loop_depth Int,
+        is_return_pos Bool,
+        depth Int
+    ) Bool {
+        if depth > VERIFY_MAX_DEPTH {
+            return false
+        }
+        match arena_get_expr(arena, eid) {
+            Some(en) => {
+                let k = en.kind.tag()
+                if k == syntax.ExprKind.ExIdent.tag() {
+                    let lidx = env.find_linear_idx(en.text)
+                    if lidx >= 0 && is_return_pos {
+                        self.consume_linear_slot(env, lidx, loop_depth, is_gate_fn, is_test_fn, true, en.span)
+                    } else if lidx >= 0 {
+                        // Reading a consumed linear variable is illegal (E0821)
+                        if !lin_can_consume(env.linears[lidx].state.tag() as Int) {
+                            self.add_diag(
+                                DiagCode.E0821,
+                                "use of already-consumed `@linear` binding `" ++ en.text ++ "`",
+                                "each `@linear` value may be consumed at most once",
+                                en.span
+                            )
+                        }
+                    }
+                    return env.is_ghost_var(en.text)
+                }
+                if k == syntax.ExprKind.ExRecordLit.tag() {
+                    // Check D-72 E0823: forging a gate-minted `@linear` literal outside `@verify.gate` / `@test`
+                    if !is_gate_fn && !is_test_fn && !has_prereq_linear && self.is_gate_minted_type(en.text) {
+                        self.add_diag(
+                            DiagCode.E0823,
+                            "forbidden bare construction of gate-governed `@linear` type `" ++ en.text ++ "` outside `@verify.gate`",
+                            "obtain `" ++ en.text ++ "` exclusively through an authorized `@verify.gate` function",
+                            en.span
+                        )
+                    }
+                    var any_g = false
+                    var ai = 0
+                    while ai < len(en.args) {
+                        if self.check_expr(arena, en.args[ai], types, env, is_gate_fn, is_test_fn, has_prereq_linear, in_ghost, loop_depth, false, v_inc(depth)) {
+                            any_g = true
+                        }
+                        ai = v_inc(ai)
+                    }
+                    match types.find_record(en.text) {
+                        Some(r) => {
+                            if r.is_ghost { return true }
+                        }
+                        None => {}
+                    }
+                    return any_g
+                }
+                if k == syntax.ExprKind.ExCall.tag() {
+                    return self.check_call_expr(
+                        arena,
+                        en,
+                        types,
+                        env,
+                        is_gate_fn,
+                        is_test_fn,
+                        has_prereq_linear,
+                        in_ghost,
+                        loop_depth,
+                        v_inc(depth)
+                    )
+                }
+                if k == syntax.ExprKind.ExMethodCall.tag() {
+                    return self.check_method_call_expr(
+                        arena,
+                        en,
+                        types,
+                        env,
+                        is_gate_fn,
+                        is_test_fn,
+                        has_prereq_linear,
+                        in_ghost,
+                        loop_depth,
+                        v_inc(depth)
+                    )
+                }
+                if k == syntax.ExprKind.ExIf.tag() {
+                    return self.check_if_expr(
+                        arena,
+                        en,
+                        types,
+                        env,
+                        is_gate_fn,
+                        is_test_fn,
+                        has_prereq_linear,
+                        in_ghost,
+                        loop_depth,
+                        is_return_pos,
+                        v_inc(depth)
+                    )
+                }
+                if k == syntax.ExprKind.ExMatch.tag() {
+                    return self.check_match_expr(
+                        arena,
+                        en,
+                        types,
+                        env,
+                        is_gate_fn,
+                        is_test_fn,
+                        has_prereq_linear,
+                        in_ghost,
+                        loop_depth,
+                        is_return_pos,
+                        v_inc(depth)
+                    )
+                }
+                if k == syntax.ExprKind.ExTry.tag() {
+                    let g = self.check_expr(
+                        arena,
+                        en.lhs,
+                        types,
+                        env,
+                        is_gate_fn,
+                        is_test_fn,
+                        has_prereq_linear,
+                        in_ghost,
+                        loop_depth,
+                        false,
+                        v_inc(depth)
+                    )
+                    // `gate_fn(...)?` establishes positive gate polarity on the continuation!
+                    let gname = self.expr_direct_gate_name(arena, en.lhs)
+                    if !gname.is_empty() && !in_ghost {
+                        match self.find_gate_meta(gname) {
+                            Some(gm) => {
+                                if gm.valid_ret {
+                                    env.set_gate(gname, GatePolarity.GatePositive)
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                    return g
+                }
+                if k == syntax.ExprKind.ExBlock.tag() || k == syntax.ExprKind.ExWrapping.tag() {
+                    let mark = len(env.linears)
+                    self.check_stmts(
+                        arena,
+                        en.stmts,
+                        types,
+                        env,
+                        is_gate_fn,
+                        is_test_fn,
+                        has_prereq_linear,
+                        in_ghost,
+                        loop_depth,
+                        v_inc(depth)
+                    )
+                    if !env.diverged {
+                        self.check_unconsumed_linears(env, mark, en.span)
+                    }
+                    return false
+                }
+                if k == syntax.ExprKind.ExBinary.tag() || k == syntax.ExprKind.ExIndex.tag() {
+                    let lg = self.check_expr(
+                        arena,
+                        en.lhs,
+                        types,
+                        env,
+                        is_gate_fn,
+                        is_test_fn,
+                        has_prereq_linear,
+                        in_ghost,
+                        loop_depth,
+                        false,
+                        v_inc(depth)
+                    )
+                    let rg = self.check_expr(
+                        arena,
+                        en.rhs,
+                        types,
+                        env,
+                        is_gate_fn,
+                        is_test_fn,
+                        has_prereq_linear,
+                        in_ghost,
+                        loop_depth,
+                        false,
+                        v_inc(depth)
+                    )
+                    return lg || rg
+                }
+                if k == syntax.ExprKind.ExUnary.tag() || k == syntax.ExprKind.ExCast.tag()
+                    || k == syntax.ExprKind.ExField.tag() {
+                    return self.check_expr(
+                        arena,
+                        en.lhs,
+                        types,
+                        env,
+                        is_gate_fn,
+                        is_test_fn,
+                        has_prereq_linear,
+                        in_ghost,
+                        loop_depth,
+                        false,
+                        v_inc(depth)
+                    )
+                }
+                false
+            }
+            None => false
+        }
+    }
+
+    pure fn check_call_expr(
+        inout self,
+        arena syntax.AstArena,
+        en syntax.ExprNode,
+        types TypeTable,
+        inout env SafetyEnv,
+        is_gate_fn Bool,
+        is_test_fn Bool,
+        has_prereq_linear Bool,
+        in_ghost Bool,
+        loop_depth Int,
+        depth Int
+    ) Bool {
+        let callee_name = self.expr_root_ident(arena, en.lhs)
+        // 1. Check `@verify.requires_gate` / `@verify.sink` dominance (`E0763`)
+        if !is_test_fn && !in_ghost && !callee_name.is_empty() {
+            match self.find_sink_meta(callee_name) {
+                Some(sm) => {
+                    if sm.is_any_sink {
+                        if !env.has_any_positive_gate() {
+                            self.add_diag(
+                                DiagCode.E0763,
+                                "sink `" ++ callee_name ++ "` called without a dominating positive `@verify.gate`",
+                                "guard this call behind a verified positive branch of an `@verify.gate` function",
+                                en.span
+                            )
+                        }
+                    } else {
+                        var gi = 0
+                        while gi < len(sm.req_gates) {
+                            let req_g = sm.req_gates[gi]
+                            let pol = env.get_gate(req_g)
+                            if !gate_allows_sink(pol.tag() as Int) {
+                                self.add_diag(
+                                    DiagCode.E0763,
+                                    "call to `" ++ callee_name ++ "` is not dominated by positive outcome of `@verify.gate` `" ++ req_g ++ "`",
+                                    "verify `" ++ req_g ++ "` succeeds on every control-flow path reaching `" ++ callee_name ++ "`",
+                                    en.span
+                                )
+                            }
+                            gi = v_inc(gi)
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+
+        // 2. If calling a `@verify.gate` returning a `@linear` capability, record positive gate polarity
+        if !in_ghost && !callee_name.is_empty() {
+            match self.find_gate_meta(callee_name) {
+                Some(gm) => {
+                    if gm.valid_ret && gm.mints_linear {
+                        env.set_gate(callee_name, GatePolarity.GatePositive)
+                    }
+                }
+                None => {}
+            }
+        }
+
+        // 3. Evaluate arguments, consume by-value `@linear` args, and check ghost leaks
+        let callee_sig = types.find_fn(callee_name)
+        let callee_is_ghost = match callee_sig {
+            Some(fs) => fs.is_ghost
+            None => false
+        }
+        var ai = 0
+        while ai < len(en.args) {
+            let aid = en.args[ai]
+            let is_inout_param = match callee_sig {
+                Some(fs) => if ai < len(fs.param_inout) { fs.param_inout[ai] } else { false }
+                None => false
+            }
+            // Check expression first (reads/ghost check) BEFORE consuming by-value `@linear` arg
+            let ag = self.check_expr(
+                arena,
+                aid,
+                types,
+                env,
+                is_gate_fn,
+                is_test_fn,
+                has_prereq_linear,
+                in_ghost || callee_is_ghost,
+                loop_depth,
+                false,
+                v_inc(depth)
+            )
+            let arg_ident = self.expr_direct_ident(arena, aid)
+            if !arg_ident.is_empty() && !is_inout_param {
+                let lidx = env.find_linear_idx(arg_ident)
+                if lidx >= 0 {
+                    self.consume_linear_slot(env, lidx, loop_depth, is_gate_fn, is_test_fn, false, en.span)
+                }
+            }
+            if !ghost_flow_allowed(in_ghost || callee_is_ghost, ag) {
+                self.add_diag(
+                    DiagCode.E0703,
+                    "ghost argument passed to non-ghost function `" ++ callee_name ++ "`",
+                    "do not pass ghost values into runtime functions",
+                    en.span
+                )
+            }
+            ai = v_inc(ai)
+        }
+        callee_is_ghost
+    }
+
+    pure fn check_method_call_expr(
+        inout self,
+        arena syntax.AstArena,
+        en syntax.ExprNode,
+        types TypeTable,
+        inout env SafetyEnv,
+        is_gate_fn Bool,
+        is_test_fn Bool,
+        has_prereq_linear Bool,
+        in_ghost Bool,
+        loop_depth Int,
+        depth Int
+    ) Bool {
+        // Check receiver expression BEFORE consuming `self`
+        var any_g = self.check_expr(
+            arena,
+            en.lhs,
+            types,
+            env,
+            is_gate_fn,
+            is_test_fn,
+            has_prereq_linear,
+            in_ghost,
+            loop_depth,
+            false,
+            v_inc(depth)
+        )
+        let recv_name = self.expr_direct_ident(arena, en.lhs)
+        if !recv_name.is_empty() {
+            let lidx = env.find_linear_idx(recv_name)
+            if lidx >= 0 {
+                let ty_name = env.linears[lidx].ty_name
+                let consumes_self = match types.find_method(ty_name, en.text) {
+                    Some(m) => m.has_self && !m.is_inout_self
+                    None => true
+                }
+                if consumes_self {
+                    self.consume_linear_slot(env, lidx, loop_depth, is_gate_fn, is_test_fn, false, en.span)
+                }
+            }
+        }
+        var ai = 0
+        while ai < len(en.args) {
+            let aid = en.args[ai]
+            if self.check_expr(arena, aid, types, env, is_gate_fn, is_test_fn, has_prereq_linear, in_ghost, loop_depth, false, v_inc(depth)) {
+                any_g = true
+            }
+            let arg_ident = self.expr_direct_ident(arena, aid)
+            if !arg_ident.is_empty() {
+                let lidx = env.find_linear_idx(arg_ident)
+                if lidx >= 0 {
+                    self.consume_linear_slot(env, lidx, loop_depth, is_gate_fn, is_test_fn, false, en.span)
+                }
+            }
+            ai = v_inc(ai)
+        }
+        if !ghost_flow_allowed(in_ghost, any_g) && recv_name != "GhostSeq" && recv_name != "GhostMap"
+            && recv_name != "GhostSet" {
+            self.add_diag(
+                DiagCode.E0703,
+                "ghost value cannot participate in runtime method call `." ++ en.text ++ "`",
+                "restrict ghost operations to `ghost { ... }` blocks",
+                en.span
+            )
+        }
+        any_g
+    }
+
+    pure fn consume_linear_slot(
+        inout self,
+        inout env SafetyEnv,
+        lidx Int,
+        loop_depth Int,
+        is_gate_fn Bool,
+        is_test_fn Bool,
+        is_return_move Bool,
+        sp syntax.Span
+    ) {
+        if lidx < 0 || lidx >= len(env.linears) {
+            return
+        }
+        let slot = env.linears[lidx]
+        if !lin_can_consume(slot.state.tag() as Int) {
+            self.add_diag(
+                DiagCode.E0821,
+                "double consumption of `@linear` binding `" ++ slot.name ++ "`",
+                "a `@linear` value can be moved/consumed exactly once",
+                sp
+            )
+            return
+        }
+        if slot.loop_depth < loop_depth {
+            self.add_diag(
+                DiagCode.E0821,
+                "cannot consume outer `@linear` binding `" ++ slot.name ++ "` inside a loop",
+                "a loop may execute multiple iterations and double-consume `" ++ slot.name ++ "`",
+                sp
+            )
+        }
+        // D-72 E0823 (DEF-131): anti-mint-and-consume check on local consumption (not returning to caller)
+        if !is_return_move && !is_gate_fn && !is_test_fn && (slot.minted_local || slot.minted_unauth) {
+            self.add_diag(
+                DiagCode.E0823,
+                "anti-capability-theatre violation: `" ++ slot.name ++ "` (`@linear " ++ slot.ty_name ++ "`) was minted without an `@verify.gate` and consumed locally",
+                "mint `@linear` capability tokens inside an `@verify.gate` function rather than mint-and-consume locally",
+                sp
+            )
+        }
+        let next_tag = lin_consume_next(slot.state.tag() as Int)
+        let next_st = if next_tag == 2 { LinearState.LinConsumed } else { slot.state }
+        env.linears[lidx] = LinearSlot {
+            name = slot.name
+            ty_name = slot.ty_name
+            state = next_st
+            loop_depth = slot.loop_depth
+            minted_local = slot.minted_local
+            minted_unauth = slot.minted_unauth
+            decl_span = slot.decl_span
+        }
+    }
+
+}

@@ -1,0 +1,412 @@
+// packages/taut-compiler/verify/l0_interval.taut
+// Pure-Taut L0 Abstract Interpretation Domain (64-bit signed closed intervals)
+// and 12 Lean-4-pinned sound lattice & overflow kernels.
+
+import taut_kernel as tk
+import std.text
+import std.verify
+
+// ============================================================================
+// 1. Pinned Pure Interval Lattice Kernels (Exported to Lean 4)
+// ============================================================================
+
+/// Pinned kernel: an interval `[lo, hi]` is non-empty iff `lo <= hi`.
+@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_iv_valid_sound")
+pub pure fn iv_is_valid(lo Int, hi Int) Bool
+    ensures result == (lo <= hi)
+{
+    lo <= hi
+}
+
+/// Pinned kernel: membership `x in [lo, hi]`.
+@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_iv_contains_sound")
+pub pure fn iv_contains(lo Int, hi Int, x Int) Bool
+    ensures result == (lo <= x && x <= hi)
+{
+    lo <= x && x <= hi
+}
+
+/// Pinned kernel: interval containment `[a_lo, a_hi] <= [b_lo, b_hi]`.
+@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_iv_subset_sound")
+pub pure fn iv_subset(a_lo Int, a_hi Int, b_lo Int, b_hi Int) Bool
+    ensures result == (a_lo <= a_hi && b_lo <= b_hi && a_lo >= b_lo && a_hi <= b_hi)
+{
+    a_lo <= a_hi && b_lo <= b_hi && a_lo >= b_lo && a_hi <= b_hi
+}
+
+/// Pinned kernel: lower bound of lattice join `min(a_lo, b_lo)`.
+@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_iv_join_sound")
+pub pure fn iv_join_lo(a_lo Int, b_lo Int) Int
+    ensures result <= a_lo && result <= b_lo
+{
+    if a_lo <= b_lo { a_lo } else { b_lo }
+}
+
+/// Pinned kernel: upper bound of lattice join `max(a_hi, b_hi)`.
+@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_iv_join_sound")
+pub pure fn iv_join_hi(a_hi Int, b_hi Int) Int
+    ensures result >= a_hi && result >= b_hi
+{
+    if a_hi >= b_hi { a_hi } else { b_hi }
+}
+
+/// Pinned kernel: lower bound of lattice intersection `max(a_lo, b_lo)`.
+@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_iv_inter_sound")
+pub pure fn iv_inter_lo(a_lo Int, b_lo Int) Int
+    ensures result >= a_lo && result >= b_lo
+{
+    if a_lo >= b_lo { a_lo } else { b_lo }
+}
+
+/// Pinned kernel: upper bound of lattice intersection `min(a_hi, b_hi)`.
+@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_iv_inter_sound")
+pub pure fn iv_inter_hi(a_hi Int, b_hi Int) Int
+    ensures result <= a_hi && result <= b_hi
+{
+    if a_hi <= b_hi { a_hi } else { b_hi }
+}
+
+/// Pinned kernel: minimum of 4 corner products for interval multiplication.
+@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_iv_mul_corners_sound")
+pub pure fn iv_mul_min4(p1 Int, p2 Int, p3 Int, p4 Int) Int
+    ensures result <= p1 && result <= p2 && result <= p3 && result <= p4
+{
+    let m1 = if p1 <= p2 { p1 } else { p2 }
+    let m2 = if p3 <= p4 { p3 } else { p4 }
+    if m1 <= m2 { m1 } else { m2 }
+}
+
+/// Pinned kernel: maximum of 4 corner products for interval multiplication.
+@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_iv_mul_corners_sound")
+pub pure fn iv_mul_max4(p1 Int, p2 Int, p3 Int, p4 Int) Int
+    ensures result >= p1 && result >= p2 && result >= p3 && result >= p4
+{
+    let m1 = if p1 >= p2 { p1 } else { p2 }
+    let m2 = if p3 >= p4 { p3 } else { p4 }
+    if m1 >= m2 { m1 } else { m2 }
+}
+
+/// Pinned kernel: interval excludes zero iff `lo > 0 || hi < 0`.
+@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_iv_div_nonzero_sound")
+pub pure fn iv_div_nonzero(lo Int, hi Int) Bool
+    ensures result == (lo <= hi && (lo > 0 || hi < 0))
+{
+    lo <= hi && (lo > 0 || hi < 0)
+}
+
+/// Pinned kernel: index interval `[idx_lo, idx_hi]` is strictly in bounds `[0, len_lo)`.
+@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_iv_bounds_safe_sound")
+pub pure fn iv_bounds_safe(idx_lo Int, idx_hi Int, len_lo Int) Bool
+    ensures result == (idx_lo <= idx_hi && idx_lo >= 0 && idx_hi < len_lo)
+{
+    idx_lo <= idx_hi && idx_lo >= 0 && idx_hi < len_lo
+}
+
+/// Pinned kernel: exact 64-bit signed addition overflow safety across intervals.
+@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_iv_add_sound")
+pub pure fn iv_overflow_add_safe(a_lo Int, a_hi Int, b_lo Int, b_hi Int) Bool {
+    a_lo <= a_hi
+        && b_lo <= b_hi
+        && (if b_lo < 0 { a_lo >= (-9223372036854775807 - 1) - b_lo } else { true })
+        && (if b_hi > 0 { a_hi <= 9223372036854775807 - b_hi } else { true })
+}
+
+/// Pinned kernel: exact 64-bit signed subtraction overflow safety across intervals.
+@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_iv_sub_sound")
+pub pure fn iv_overflow_sub_safe(a_lo Int, a_hi Int, b_lo Int, b_hi Int) Bool {
+    a_lo <= a_hi
+        && b_lo <= b_hi
+        && (if b_hi > 0 { a_lo >= (-9223372036854775807 - 1) + b_hi } else { true })
+        && (if b_lo < 0 { a_hi <= 9223372036854775807 + b_lo } else { true })
+}
+
+// ============================================================================
+// 2. Closed 64-bit Signed Integer Interval Domain
+// ============================================================================
+
+pub record Interval {
+    pub lo    Int
+    pub hi    Int
+    pub empty Bool
+}
+
+pub record IvOpResult {
+    pub iv          Interval
+    pub overflow_ok Bool
+}
+
+impl Interval {
+    pub pure fn top() Interval {
+        Interval { lo = VERIFY_I64_MIN, hi = VERIFY_I64_MAX, empty = false }
+    }
+
+    pub pure fn bottom() Interval {
+        Interval { lo = 1, hi = 0, empty = true }
+    }
+
+    pub pure fn point(v Int) Interval {
+        Interval { lo = v, hi = v, empty = false }
+    }
+
+    pub pure fn range(lo Int, hi Int) Interval {
+        if !iv_is_valid(lo, hi) {
+            return Interval.bottom()
+        }
+        Interval { lo = lo, hi = hi, empty = false }
+    }
+
+    pub pure fn non_neg() Interval {
+        Interval { lo = 0, hi = VERIFY_I64_MAX, empty = false }
+    }
+
+    pub pure fn is_top(self) Bool {
+        !self.empty && self.lo == VERIFY_I64_MIN && self.hi == VERIFY_I64_MAX
+    }
+
+    pub pure fn is_point(self) Bool {
+        !self.empty && self.lo == self.hi
+    }
+
+    pub pure fn contains(self, x Int) Bool {
+        !self.empty && iv_contains(self.lo, self.hi, x)
+    }
+
+    pub pure fn subset_of(self, other Interval) Bool {
+        if self.empty { return true }
+        if other.empty { return false }
+        iv_subset(self.lo, self.hi, other.lo, other.hi)
+    }
+
+    pub pure fn join(self, other Interval) Interval {
+        if self.empty { return other }
+        if other.empty { return self }
+        Interval.range(iv_join_lo(self.lo, other.lo), iv_join_hi(self.hi, other.hi))
+    }
+
+    pub pure fn intersect(self, other Interval) Interval {
+        if self.empty || other.empty { return Interval.bottom() }
+        Interval.range(iv_inter_lo(self.lo, other.lo), iv_inter_hi(self.hi, other.hi))
+    }
+
+    /// Standard widening operator for guaranteed loop convergence.
+    pub pure fn widen(self, next Interval) Interval {
+        if self.empty { return next }
+        if next.empty { return self }
+        let lo = if next.lo < self.lo { VERIFY_I64_MIN } else { self.lo }
+        let hi = if next.hi > self.hi { VERIFY_I64_MAX } else { self.hi }
+        Interval.range(lo, hi)
+    }
+
+    pub pure fn neg(self) IvOpResult {
+        if self.empty {
+            return IvOpResult { iv = Interval.bottom(), overflow_ok = true }
+        }
+        if self.lo == VERIFY_I64_MIN {
+            return IvOpResult { iv = Interval.top(), overflow_ok = false }
+        }
+        let nlo = wrapping { 0 - self.hi }
+        let nhi = wrapping { 0 - self.lo }
+        IvOpResult { iv = Interval.range(nlo, nhi), overflow_ok = true }
+    }
+
+    pub pure fn add(self, other Interval) IvOpResult {
+        if self.empty || other.empty {
+            return IvOpResult { iv = Interval.bottom(), overflow_ok = true }
+        }
+        if !iv_overflow_add_safe(self.lo, self.hi, other.lo, other.hi) {
+            return IvOpResult { iv = Interval.top(), overflow_ok = false }
+        }
+        let lo = wrapping { self.lo + other.lo }
+        let hi = wrapping { self.hi + other.hi }
+        IvOpResult { iv = Interval.range(lo, hi), overflow_ok = true }
+    }
+
+    pub pure fn sub(self, other Interval) IvOpResult {
+        if self.empty || other.empty {
+            return IvOpResult { iv = Interval.bottom(), overflow_ok = true }
+        }
+        if !iv_overflow_sub_safe(self.lo, self.hi, other.lo, other.hi) {
+            return IvOpResult { iv = Interval.top(), overflow_ok = false }
+        }
+        let lo = wrapping { self.lo - other.hi }
+        let hi = wrapping { self.hi - other.lo }
+        IvOpResult { iv = Interval.range(lo, hi), overflow_ok = true }
+    }
+
+    pub pure fn mul(self, other Interval) IvOpResult {
+        if self.empty || other.empty {
+            return IvOpResult { iv = Interval.bottom(), overflow_ok = true }
+        }
+        let p1 = tk.I64Math.checked_mul(self.lo, other.lo)
+        let p2 = tk.I64Math.checked_mul(self.lo, other.hi)
+        let p3 = tk.I64Math.checked_mul(self.hi, other.lo)
+        let p4 = tk.I64Math.checked_mul(self.hi, other.hi)
+        match p1 {
+            None => { return IvOpResult { iv = Interval.top(), overflow_ok = false } }
+            Some(v1) => match p2 {
+                None => { return IvOpResult { iv = Interval.top(), overflow_ok = false } }
+                Some(v2) => match p3 {
+                    None => { return IvOpResult { iv = Interval.top(), overflow_ok = false } }
+                    Some(v3) => match p4 {
+                        None => { return IvOpResult { iv = Interval.top(), overflow_ok = false } }
+                        Some(v4) => IvOpResult {
+                            iv = Interval.range(iv_mul_min4(v1, v2, v3, v4), iv_mul_max4(v1, v2, v3, v4)),
+                            overflow_ok = true
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub pure fn div(self, other Interval) IvOpResult {
+        if self.empty || other.empty {
+            return IvOpResult { iv = Interval.bottom(), overflow_ok = true }
+        }
+        if !iv_div_nonzero(other.lo, other.hi) {
+            return IvOpResult { iv = Interval.top(), overflow_ok = false }
+        }
+        if self.lo == VERIFY_I64_MIN && other.contains(-1) {
+            return IvOpResult { iv = Interval.top(), overflow_ok = false }
+        }
+        // Safe non-zero, non-(I64_MIN/-1) division at 4 corners
+        let d1 = if other.lo != 0 { other.lo } else { 1 }
+        let d2 = if other.hi != 0 { other.hi } else { 1 }
+        let q1 = safe_i64_div(self.lo, d1)
+        let q2 = safe_i64_div(self.lo, d2)
+        let q3 = safe_i64_div(self.hi, d1)
+        let q4 = safe_i64_div(self.hi, d2)
+        IvOpResult {
+            iv = Interval.range(iv_mul_min4(q1, q2, q3, q4), iv_mul_max4(q1, q2, q3, q4)),
+            overflow_ok = true
+        }
+    }
+
+    pub pure fn rem(self, other Interval) IvOpResult {
+        if self.empty || other.empty {
+            return IvOpResult { iv = Interval.bottom(), overflow_ok = true }
+        }
+        if !iv_div_nonzero(other.lo, other.hi) {
+            return IvOpResult { iv = Interval.top(), overflow_ok = false }
+        }
+        if other.lo > 0 && other.hi < VERIFY_I64_MAX {
+            let bound = other.hi - 1
+            if self.lo >= 0 {
+                return IvOpResult { iv = Interval.range(0, bound), overflow_ok = true }
+            }
+            return IvOpResult { iv = Interval.range(0 - bound, bound), overflow_ok = true }
+        }
+        IvOpResult { iv = Interval.top(), overflow_ok = true }
+    }
+
+    pub pure fn bitand(self, other Interval) IvOpResult {
+        if self.empty || other.empty {
+            return IvOpResult { iv = Interval.bottom(), overflow_ok = true }
+        }
+        if other.is_point() && other.lo >= 0 {
+            return IvOpResult { iv = Interval.range(0, other.lo), overflow_ok = true }
+        }
+        if self.is_point() && self.lo >= 0 {
+            return IvOpResult { iv = Interval.range(0, self.lo), overflow_ok = true }
+        }
+        if self.lo >= 0 && other.lo >= 0 {
+            let cap = if self.hi <= other.hi { self.hi } else { other.hi }
+            return IvOpResult { iv = Interval.range(0, cap), overflow_ok = true }
+        }
+        IvOpResult { iv = Interval.top(), overflow_ok = true }
+    }
+
+    pub pure fn bitor(self, other Interval) IvOpResult {
+        if self.empty || other.empty {
+            return IvOpResult { iv = Interval.bottom(), overflow_ok = true }
+        }
+        if self.lo >= 0 && other.lo >= 0 {
+            let lo = if self.lo >= other.lo { self.lo } else { other.lo }
+            return IvOpResult { iv = Interval.range(lo, VERIFY_I64_MAX), overflow_ok = true }
+        }
+        IvOpResult { iv = Interval.top(), overflow_ok = true }
+    }
+
+    pub pure fn shl(self, other Interval) IvOpResult {
+        if self.empty || other.empty {
+            return IvOpResult { iv = Interval.bottom(), overflow_ok = true }
+        }
+        let s_lo = other.lo
+        let s_hi = other.hi
+        if s_lo < 0 || s_hi < 0 || s_lo >= 63 || s_hi >= 63 {
+            return IvOpResult { iv = Interval.top(), overflow_ok = false }
+        }
+        if self.lo >= 0 && s_hi <= 30 && s_lo <= 30 && self.hi <= 1073741823 {
+            let mult = 1 << s_hi
+            let mlo = 1 << s_lo
+            let rlo = tk.I64Math.checked_mul(self.lo, mlo)
+            let rhi = tk.I64Math.checked_mul(self.hi, mult)
+            match rlo {
+                Some(lo) => match rhi {
+                    Some(hi) => { return IvOpResult { iv = Interval.range(lo, hi), overflow_ok = true } }
+                    None => {}
+                }
+                None => {}
+            }
+        }
+        IvOpResult { iv = Interval.top(), overflow_ok = false }
+    }
+
+    pub pure fn shr(self, other Interval) IvOpResult {
+        if self.empty || other.empty {
+            return IvOpResult { iv = Interval.bottom(), overflow_ok = true }
+        }
+        let s_lo = other.lo
+        let s_hi = other.hi
+        if s_lo < 0 || s_hi < 0 || s_lo >= 64 || s_hi >= 64 {
+            return IvOpResult { iv = Interval.top(), overflow_ok = false }
+        }
+        let v1 = self.lo >> s_lo
+        let v2 = self.lo >> s_hi
+        let v3 = self.hi >> s_lo
+        let v4 = self.hi >> s_hi
+        IvOpResult {
+            iv = Interval.range(iv_mul_min4(v1, v2, v3, v4), iv_mul_max4(v1, v2, v3, v4)),
+            overflow_ok = true
+        }
+    }
+
+    pub pure fn refine_lt(self, c Int) Interval {
+        if self.empty || c == VERIFY_I64_MIN { return Interval.bottom() }
+        self.intersect(Interval.range(VERIFY_I64_MIN, wrapping { c - 1 }))
+    }
+
+    pub pure fn refine_le(self, c Int) Interval {
+        if self.empty { return Interval.bottom() }
+        self.intersect(Interval.range(VERIFY_I64_MIN, c))
+    }
+
+    pub pure fn refine_gt(self, c Int) Interval {
+        if self.empty || c == VERIFY_I64_MAX { return Interval.bottom() }
+        self.intersect(Interval.range(wrapping { c + 1 }, VERIFY_I64_MAX))
+    }
+
+    pub pure fn refine_ge(self, c Int) Interval {
+        if self.empty { return Interval.bottom() }
+        self.intersect(Interval.range(c, VERIFY_I64_MAX))
+    }
+
+    pub pure fn refine_ne(self, c Int) Interval {
+        if self.empty { return Interval.bottom() }
+        if self.lo == c && self.hi == c { return Interval.bottom() }
+        if self.lo == c && c < VERIFY_I64_MAX {
+            return Interval.range(wrapping { c + 1 }, self.hi)
+        }
+        if self.hi == c && c > VERIFY_I64_MIN {
+            return Interval.range(self.lo, wrapping { c - 1 })
+        }
+        self
+    }
+
+    pub pure fn format(self) Text {
+        if self.empty {
+            return "bottom"
+        }
+        "[" ++ text.from_int(self.lo) ++ ", " ++ text.from_int(self.hi) ++ "]"
+    }
+}
