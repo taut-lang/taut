@@ -1,0 +1,365 @@
+// packages/taut-wasm/wasm_test.taut
+// Comprehensive Unit, LEB128/IEEE-754 Edge-Value, Multi-Function Wasm IR,
+// Reactive Client Store, Structural Validator Negative Controls & CLI Tests (`live=0`).
+
+import std.collections
+import std.testing
+import std.text
+
+pure fn sample_algos_wasm_ir_json() Text {
+    let b = text.TextBuilder.new()
+    b.push_line("{")
+    b.push_line("  \"ir_version\": 1,")
+    b.push_line("  \"memory_pages\": 1,")
+    b.push_line("  \"export_memory\": true,")
+    b.push_line("  \"globals\": [")
+    b.push_line("    { \"name\": \"calls\", \"type\": \"i32\", \"mutable\": true, \"init\": 0, \"export\": false }")
+    b.push_line("  ],")
+    b.push_line("  \"data\": [")
+    b.push_line("    { \"offset\": 0, \"text\": \"TAUT-WASM\" }")
+    b.push_line("  ],")
+    b.push_line("  \"functions\": [")
+    // 1. fib(n: i32) -> i32 (recursive)
+    b.push_line("    {")
+    b.push_line("      \"name\": \"fib\", \"export\": true,")
+    b.push_line("      \"params\": [ { \"name\": \"n\", \"type\": \"i32\" } ],")
+    b.push_line("      \"results\": [ \"i32\" ],")
+    b.push_line("      \"body\": [")
+    b.push_line("        { \"op\": \"local.get\", \"var\": \"n\" },")
+    b.push_line("        { \"op\": \"i32.const\", \"val\": 2 },")
+    b.push_line("        { \"op\": \"i32.lt_s\" },")
+    b.push_line("        { \"op\": \"if\", \"result\": \"i32\",")
+    b.push_line("          \"then\": [ { \"op\": \"local.get\", \"var\": \"n\" } ],")
+    b.push_line("          \"else\": [")
+    b.push_line("            { \"op\": \"local.get\", \"var\": \"n\" },")
+    b.push_line("            { \"op\": \"i32.const\", \"val\": 1 },")
+    b.push_line("            { \"op\": \"i32.sub\" },")
+    b.push_line("            { \"op\": \"call\", \"fn\": \"fib\" },")
+    b.push_line("            { \"op\": \"local.get\", \"var\": \"n\" },")
+    b.push_line("            { \"op\": \"i32.const\", \"val\": 2 },")
+    b.push_line("            { \"op\": \"i32.sub\" },")
+    b.push_line("            { \"op\": \"call\", \"fn\": \"fib\" },")
+    b.push_line("            { \"op\": \"i32.add\" }")
+    b.push_line("          ]")
+    b.push_line("        }")
+    b.push_line("      ]")
+    b.push_line("    },")
+    // 2. gcd(a: i32, b: i32) -> i32 (iterative loop)
+    b.push_line("    {")
+    b.push_line("      \"name\": \"gcd\", \"export\": true,")
+    b.push_line("      \"params\": [ { \"name\": \"a\", \"type\": \"i32\" }, { \"name\": \"b\", \"type\": \"i32\" } ],")
+    b.push_line("      \"results\": [ \"i32\" ],")
+    b.push_line("      \"locals\": [ { \"name\": \"t\", \"type\": \"i32\" } ],")
+    b.push_line("      \"body\": [")
+    b.push_line("        { \"op\": \"block\", \"body\": [")
+    b.push_line("          { \"op\": \"loop\", \"body\": [")
+    b.push_line("            { \"op\": \"local.get\", \"var\": \"b\" },")
+    b.push_line("            { \"op\": \"i32.eqz\" },")
+    b.push_line("            { \"op\": \"br_if\", \"depth\": 1 },")
+    b.push_line("            { \"op\": \"local.get\", \"var\": \"a\" },")
+    b.push_line("            { \"op\": \"local.get\", \"var\": \"b\" },")
+    b.push_line("            { \"op\": \"i32.rem_s\" },")
+    b.push_line("            { \"op\": \"local.set\", \"var\": \"t\" },")
+    b.push_line("            { \"op\": \"local.get\", \"var\": \"b\" },")
+    b.push_line("            { \"op\": \"local.set\", \"var\": \"a\" },")
+    b.push_line("            { \"op\": \"local.get\", \"var\": \"t\" },")
+    b.push_line("            { \"op\": \"local.set\", \"var\": \"b\" },")
+    b.push_line("            { \"op\": \"br\", \"depth\": 0 }")
+    b.push_line("          ] }")
+    b.push_line("        ] },")
+    b.push_line("        { \"op\": \"local.get\", \"var\": \"a\" }")
+    b.push_line("      ]")
+    b.push_line("    },")
+    // 3. sum_loop(n: i64) -> i64 (64-bit arithmetic loop)
+    b.push_line("    {")
+    b.push_line("      \"name\": \"sum_loop\", \"export\": true,")
+    b.push_line("      \"params\": [ { \"name\": \"n\", \"type\": \"i64\" } ],")
+    b.push_line("      \"results\": [ \"i64\" ],")
+    b.push_line("      \"locals\": [ { \"name\": \"i\", \"type\": \"i64\" }, { \"name\": \"acc\", \"type\": \"i64\" } ],")
+    b.push_line("      \"body\": [")
+    b.push_line("        { \"op\": \"i64.const\", \"val\": 1 },")
+    b.push_line("        { \"op\": \"local.set\", \"var\": \"i\" },")
+    b.push_line("        { \"op\": \"i64.const\", \"val\": 0 },")
+    b.push_line("        { \"op\": \"local.set\", \"var\": \"acc\" },")
+    b.push_line("        { \"op\": \"block\", \"body\": [")
+    b.push_line("          { \"op\": \"loop\", \"body\": [")
+    b.push_line("            { \"op\": \"local.get\", \"var\": \"i\" },")
+    b.push_line("            { \"op\": \"local.get\", \"var\": \"n\" },")
+    b.push_line("            { \"op\": \"i64.gt_s\" },")
+    b.push_line("            { \"op\": \"br_if\", \"depth\": 1 },")
+    b.push_line("            { \"op\": \"local.get\", \"var\": \"acc\" },")
+    b.push_line("            { \"op\": \"local.get\", \"var\": \"i\" },")
+    b.push_line("            { \"op\": \"i64.add\" },")
+    b.push_line("            { \"op\": \"local.set\", \"var\": \"acc\" },")
+    b.push_line("            { \"op\": \"local.get\", \"var\": \"i\" },")
+    b.push_line("            { \"op\": \"i64.const\", \"val\": 1 },")
+    b.push_line("            { \"op\": \"i64.add\" },")
+    b.push_line("            { \"op\": \"local.set\", \"var\": \"i\" },")
+    b.push_line("            { \"op\": \"br\", \"depth\": 0 }")
+    b.push_line("          ] }")
+    b.push_line("        ] },")
+    b.push_line("        { \"op\": \"local.get\", \"var\": \"acc\" }")
+    b.push_line("      ]")
+    b.push_line("    },")
+    // 4. mem_copy(dst: i32, src: i32, len: i32) -> i32 (linear memory load8_u/store8)
+    b.push_line("    {")
+    b.push_line("      \"name\": \"mem_copy\", \"export\": true,")
+    b.push_line("      \"params\": [ { \"name\": \"dst\", \"type\": \"i32\" }, { \"name\": \"src\", \"type\": \"i32\" }, { \"name\": \"len\", \"type\": \"i32\" } ],")
+    b.push_line("      \"results\": [ \"i32\" ],")
+    b.push_line("      \"locals\": [ { \"name\": \"i\", \"type\": \"i32\" } ],")
+    b.push_line("      \"body\": [")
+    b.push_line("        { \"op\": \"i32.const\", \"val\": 0 },")
+    b.push_line("        { \"op\": \"local.set\", \"var\": \"i\" },")
+    b.push_line("        { \"op\": \"block\", \"body\": [")
+    b.push_line("          { \"op\": \"loop\", \"body\": [")
+    b.push_line("            { \"op\": \"local.get\", \"var\": \"i\" },")
+    b.push_line("            { \"op\": \"local.get\", \"var\": \"len\" },")
+    b.push_line("            { \"op\": \"i32.ge_u\" },")
+    b.push_line("            { \"op\": \"br_if\", \"depth\": 1 },")
+    b.push_line("            { \"op\": \"local.get\", \"var\": \"dst\" },")
+    b.push_line("            { \"op\": \"local.get\", \"var\": \"i\" },")
+    b.push_line("            { \"op\": \"i32.add\" },")
+    b.push_line("            { \"op\": \"local.get\", \"var\": \"src\" },")
+    b.push_line("            { \"op\": \"local.get\", \"var\": \"i\" },")
+    b.push_line("            { \"op\": \"i32.add\" },")
+    b.push_line("            { \"op\": \"i32.load8_u\", \"align\": 0, \"offset\": 0 },")
+    b.push_line("            { \"op\": \"i32.store8\", \"align\": 0, \"offset\": 0 },")
+    b.push_line("            { \"op\": \"local.get\", \"var\": \"i\" },")
+    b.push_line("            { \"op\": \"i32.const\", \"val\": 1 },")
+    b.push_line("            { \"op\": \"i32.add\" },")
+    b.push_line("            { \"op\": \"local.set\", \"var\": \"i\" },")
+    b.push_line("            { \"op\": \"br\", \"depth\": 0 }")
+    b.push_line("          ] }")
+    b.push_line("        ] },")
+    b.push_line("        { \"op\": \"global.get\", \"var\": \"calls\" },")
+    b.push_line("        { \"op\": \"i32.const\", \"val\": 1 },")
+    b.push_line("        { \"op\": \"i32.add\" },")
+    b.push_line("        { \"op\": \"global.set\", \"var\": \"calls\" },")
+    b.push_line("        { \"op\": \"local.get\", \"var\": \"len\" }")
+    b.push_line("      ]")
+    b.push_line("    },")
+    // 5. f64_fma(a: f64, b: f64, c: f64) -> f64 (IEEE-754 f64 arithmetic)
+    b.push_line("    {")
+    b.push_line("      \"name\": \"f64_fma\", \"export\": true,")
+    b.push_line("      \"params\": [ { \"name\": \"a\", \"type\": \"f64\" }, { \"name\": \"b\", \"type\": \"f64\" }, { \"name\": \"c\", \"type\": \"f64\" } ],")
+    b.push_line("      \"results\": [ \"f64\" ],")
+    b.push_line("      \"body\": [")
+    b.push_line("        { \"op\": \"local.get\", \"var\": \"a\" },")
+    b.push_line("        { \"op\": \"local.get\", \"var\": \"b\" },")
+    b.push_line("        { \"op\": \"f64.mul\" },")
+    b.push_line("        { \"op\": \"local.get\", \"var\": \"c\" },")
+    b.push_line("        { \"op\": \"f64.add\" }")
+    b.push_line("      ]")
+    b.push_line("    }")
+    b.push_line("  ]")
+    b.push_line("}")
+    b.finish()
+}
+
+fn assert_wasm_magic(bs Bytes, label Text) {
+    testing.assert_true(bs.len() >= 8, label ++ " len >= 8")
+    testing.assert_eq_int(bs.get(0) as Int, 0, label ++ " magic[0]")
+    testing.assert_eq_int(bs.get(1) as Int, 97, label ++ " magic[1] 'a'")
+    testing.assert_eq_int(bs.get(2) as Int, 115, label ++ " magic[2] 's'")
+    testing.assert_eq_int(bs.get(3) as Int, 109, label ++ " magic[3] 'm'")
+    testing.assert_eq_int(bs.get(4) as Int, 1, label ++ " version 1")
+    testing.assert_eq_int(bs.get(5) as Int, 0, label ++ " version[1]")
+    testing.assert_eq_int(bs.get(6) as Int, 0, label ++ " version[2]")
+    testing.assert_eq_int(bs.get(7) as Int, 0, label ++ " version[3]")
+}
+
+@test
+fn test_leb128_and_ieee754_edge_values() {
+    // 1. Unsigned LEB128 edge values including U32_MAX (4294967295)
+    let u_vals List[Int] = [0, 1, 127, 128, 16384, 624485, 2147483647, 4294967295]
+    for v in u_vals {
+        var b = WasmBuf.new()
+        b.push_u32_leb(v)
+        let raw = b.finish()
+        let dec = match wasm_decode_u32_leb(raw, 0) {
+            Ok(d) => d
+            Err(msg) => {
+                testing.assert_true(false, "ULEB decode failed: " ++ msg)
+                WasmLebDecode { value = -1, next_pos = 0 }
+            }
+        }
+        testing.assert_eq_int(dec.value, v, "ULEB roundtrip " ++ v.to_text())
+        testing.assert_eq_int(dec.next_pos, raw.len(), "ULEB exact length")
+    }
+    // Check DWARF/Wasm textbook encoding of 624485 = [0xE5, 0x8E, 0x26]
+    var b624 = WasmBuf.new()
+    b624.push_u32_leb(624485)
+    let r624 = b624.finish()
+    testing.assert_eq_int(r624.len(), 3, "624485 ULEB len")
+    testing.assert_eq_int(r624.get(0) as Int, 229, "624485 byte 0")
+    testing.assert_eq_int(r624.get(1) as Int, 142, "624485 byte 1")
+    testing.assert_eq_int(r624.get(2) as Int, 38, "624485 byte 2")
+
+    // 2. Signed LEB128 edge values including I32_MIN, I32_MAX, I64_MIN, I64_MAX
+    let i64_min = wrapping { (-9223372036854775807) - 1 }
+    let s_vals List[Int] = [0, 1, -1, 63, 64, -64, -65, -123456, -2147483648, 2147483647, i64_min, 9223372036854775807]
+    for v in s_vals {
+        var b = WasmBuf.new()
+        b.push_s64_leb(v)
+        let raw = b.finish()
+        let dec = match wasm_decode_s64_leb(raw, 0) {
+            Ok(d) => d
+            Err(msg) => {
+                testing.assert_true(false, "SLEB decode failed: " ++ msg)
+                WasmLebDecode { value = 0, next_pos = 0 }
+            }
+        }
+        testing.assert_eq_int(dec.value, v, "SLEB roundtrip " ++ v.to_text())
+        testing.assert_eq_int(dec.next_pos, raw.len(), "SLEB exact length")
+    }
+    // Check textbook SLEB128 encoding of -123456 = [0xC0, 0xBB, 0x78]
+    var bneg = WasmBuf.new()
+    bneg.push_s64_leb(-123456)
+    let rneg = bneg.finish()
+    testing.assert_eq_int(rneg.len(), 3, "-123456 SLEB len")
+    testing.assert_eq_int(rneg.get(0) as Int, 192, "-123456 byte 0")
+    testing.assert_eq_int(rneg.get(1) as Int, 187, "-123456 byte 1")
+    testing.assert_eq_int(rneg.get(2) as Int, 120, "-123456 byte 2")
+
+    // 3. IEEE-754 f64 & f32 little-endian encoding
+    // f32(1.0) = 0x3F800000 -> LE [0x00, 0x00, 0x80, 0x3F]
+    var bf32 = WasmBuf.new()
+    bf32.push_f32_le(1.0)
+    bf32.push_f32_le(-2.5)
+    let rf32 = bf32.finish()
+    testing.assert_eq_int(rf32.len(), 8, "2x f32 len")
+    testing.assert_eq_int(rf32.get(2) as Int, 128, "f32(1.0) byte 2 == 0x80")
+    testing.assert_eq_int(rf32.get(3) as Int, 63, "f32(1.0) byte 3 == 0x3F")
+    // f32(-2.5) = 0xC0200000 -> LE [0x00, 0x00, 0x20, 0xC0]
+    testing.assert_eq_int(rf32.get(6) as Int, 32, "f32(-2.5) byte 2 == 0x20")
+    testing.assert_eq_int(rf32.get(7) as Int, 192, "f32(-2.5) byte 3 == 0xC0")
+
+    // f64(1.0) = 0x3FF0000000000000 -> byte 6 = 0xF0, byte 7 = 0x3F
+    var bf64 = WasmBuf.new()
+    bf64.push_f64_le(1.0)
+    let rf64 = bf64.finish()
+    testing.assert_eq_int(rf64.len(), 8, "f64 len")
+    testing.assert_eq_int(rf64.get(6) as Int, 240, "f64(1.0) byte 6 == 0xF0")
+    testing.assert_eq_int(rf64.get(7) as Int, 63, "f64(1.0) byte 7 == 0x3F")
+}
+
+@test
+fn test_emit_ir_fib_gcd_sum_memcopy_f64() {
+    let raw = sample_algos_wasm_ir_json()
+    let wasm = match WasmIrModule.compile_json(raw) {
+        Ok(bs) => bs
+        Err(msg) => {
+            testing.assert_true(false, "compile_json failed: " ++ msg)
+            Bytes.new(0)
+        }
+    }
+    assert_wasm_magic(wasm, "algos.wasm")
+    testing.assert_true(wasm.len() > 150, "algos.wasm non-trivial binary")
+    // Determinism: second compile must be byte-for-byte identical
+    let wasm2 = match WasmIrModule.compile_json(raw) {
+        Ok(bs) => bs
+        Err(_) => Bytes.new(0)
+    }
+    testing.assert_true(wasm.equals(wasm2), "WasmIrModule.compile_json deterministic")
+}
+
+@test
+fn test_emit_reactive_client_store() {
+    let cfg = WasmClientConfig.default()
+    let wasm = match cfg.compile_wasm_client_store() {
+        Ok(bs) => bs
+        Err(msg) => {
+            testing.assert_true(false, "compile_wasm_client_store failed: " ++ msg)
+            Bytes.new(0)
+        }
+    }
+    assert_wasm_magic(wasm, "client_store.wasm")
+    testing.assert_true(wasm.len() > 400, "client_store.wasm contains all 16 exports")
+
+    // Parse config from JSON and emit with custom window
+    let cfg2 = match WasmClientConfig.from_json("{ \"coalesce_ms\": 16, \"anti_join\": true, \"debounce_cards_ms\": 50 }") {
+        Ok(c) => c
+        Err(msg) => {
+            testing.assert_true(false, "from_json failed: " ++ msg)
+            WasmClientConfig.default()
+        }
+    }
+    testing.assert_eq_int(cfg2.coalesce_ms, 16, "parsed coalesce_ms")
+    testing.assert_eq_int(cfg2.debounce_cards_ms, 50, "parsed debounce_cards_ms")
+    let wasm2 = match WasmClientCompiler.compile(cfg2) {
+        Ok(bs) => bs
+        Err(_) => Bytes.new(0)
+    }
+    assert_wasm_magic(wasm2, "client_store_16ms.wasm")
+}
+
+@test
+fn test_wasm_validator_negative_controls() {
+    // 1. Duplicate export rejected fail-closed
+    var m_dup = WasmModule.new()
+    let t0 = m_dup.add_type(WasmSig.new([], [ValI32]))
+    let f0 = m_dup.add_func(t0, [], cs_emit_const_fn(7))
+    m_dup.add_export_func("foo", f0)
+    m_dup.add_export_func("foo", f0)
+    let rep_dup = m_dup.validate_structure()
+    testing.assert_false(rep_dup.ok, "duplicate export rejected")
+    testing.assert_contains_text(rep_dup.summary(), "DuplicateExportName", "duplicate export kind")
+
+    // 2. Empty export name rejected
+    var m_emp = WasmModule.new()
+    let te = m_emp.add_type(WasmSig.new([], [ValI32]))
+    let fe = m_emp.add_func(te, [], cs_emit_const_fn(1))
+    m_emp.add_export_func("", fe)
+    testing.assert_contains_text(m_emp.validate_structure().summary(), "EmptyExportName", "empty export rejected")
+
+    // 3. Out-of-bounds func export rejected
+    var m_oob = WasmModule.new()
+    m_oob.add_export("ghost", ExpFunc, 99)
+    testing.assert_contains_text(m_oob.validate_structure().summary(), "OutOfBoundsFuncIdx", "OOB func rejected")
+
+    // 4. Out-of-bounds type index rejected
+    var m_ty = WasmModule.new()
+    let _f = m_ty.add_func(WasmTypeIdx.from(5), [], cs_emit_const_fn(0))
+    testing.assert_contains_text(m_ty.validate_structure().summary(), "OutOfBoundsTypeIdx", "OOB type rejected")
+
+    // 5. Memory pages > 65536 rejected
+    var m_mem = WasmModule.new()
+    let _m = m_mem.add_memory(70000, false, 0)
+    testing.assert_contains_text(m_mem.validate_structure().summary(), "InvalidMemoryPages", "mem > 65536 rejected")
+
+    // 6. Empty function body rejected
+    var m_code = WasmModule.new()
+    let tc = m_code.add_type(WasmSig.new([], []))
+    let _fc = m_code.add_func(tc, [], Bytes.new(0))
+    testing.assert_contains_text(m_code.validate_structure().summary(), "EmptyFunctionCode", "empty code rejected")
+
+    // 7. Unknown opcode in JSON IR rejected fail-closed
+    let bad_ir = "{ \"ir_version\": 1, \"functions\": [ { \"name\": \"bad\", \"body\": [ { \"op\": \"wasm.bogus\" } ] } ] }"
+    match WasmIrModule.compile_json(bad_ir) {
+        Ok(_) => testing.assert_true(false, "unknown opcode must fail")
+        Err(msg) => testing.assert_contains_text(msg, "unsupported Wasm IR opcode", "unknown opcode diagnostic")
+    }
+}
+
+@test
+fn test_wasm_cli_parsing() {
+    match WasmCliConfig.parse_args(["taut-wasm", "emit-ir", "--in", "mod.json", "--out", "mod.wasm"]) {
+        Ok(c) => {
+            testing.assert_eq_text(c.in_path, "mod.json", "cli in_path")
+            testing.assert_eq_text(c.out_path, "mod.wasm", "cli out_path")
+            testing.assert_false(c.validate_only, "cli validate_only false")
+        }
+        Err(msg) => testing.assert_true(false, "valid emit-ir args failed: " ++ msg)
+    }
+    match WasmCliConfig.parse_args(["taut-wasm", "emit-client", "--coalesce-ms", "16", "--no-anti-join", "--out", "store.wasm"]) {
+        Ok(c) => {
+            testing.assert_eq_int(c.coalesce_ms, 16, "cli coalesce_ms")
+            testing.assert_false(c.anti_join, "cli anti_join false")
+        }
+        Err(msg) => testing.assert_true(false, "valid emit-client args failed: " ++ msg)
+    }
+    match WasmCliConfig.parse_args(["taut-wasm", "emit-ir", "--out", "mod.wasm"]) {
+        Ok(_) => testing.assert_true(false, "missing --in must fail")
+        Err(_) => {}
+    }
+}

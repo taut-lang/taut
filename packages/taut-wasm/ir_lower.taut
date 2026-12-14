@@ -1,0 +1,853 @@
+// Pure-Taut JSON-IR -> WebAssembly 1.0 MVP Compiler (`packages/taut-wasm/ir_lower.taut`).
+//
+// Parses structured JSON module IR (`memory_pages`, `globals`, `data`, `functions`,
+// typed locals/params, structured `block`/`loop`/`if`, linear-memory loads/stores,
+// full `i32`/`i64`/`f32`/`f64` arithmetic/bitwise/comparison/casts, and recursive calls)
+// directly into a validated `WasmModule` and spec-compliant `.wasm` binary.
+
+import std.collections
+import std.encoding.json
+import std.ffi
+
+pub const WASM_IR_SCHEMA_VERSION Int = 1
+
+@ffi.repr(UInt8)
+pub enum WasmIrOp {
+    IrOpSimple    = 0
+    IrOpConstI32  = 1
+    IrOpConstI64  = 2
+    IrOpConstF32  = 3
+    IrOpConstF64  = 4
+    IrOpLocalGet  = 5
+    IrOpLocalSet  = 6
+    IrOpLocalTee  = 7
+    IrOpGlobalGet = 8
+    IrOpGlobalSet = 9
+    IrOpCall      = 10
+    IrOpBlock     = 11
+    IrOpLoop      = 12
+    IrOpIf        = 13
+    IrOpBr        = 14
+    IrOpBrIf      = 15
+    IrOpMemLoad   = 16
+    IrOpMemStore  = 17
+    IrOpMemCtrl   = 18
+}
+
+pure fn wasm_ir_is_obj(v json.JsonValue) Bool {
+    match v {
+        json.JObj(_) => true
+        _ => false
+    }
+}
+
+pure fn wasm_ir_hex_nibble(ch Int) Int {
+    if ch >= 48 && ch <= 57 {
+        return ch - 48
+    }
+    if ch >= 65 && ch <= 70 {
+        return ch - 55
+    }
+    if ch >= 97 && ch <= 102 {
+        return ch - 87
+    }
+    -1
+}
+
+pure fn wasm_ir_parse_hex(raw Text) Result[Bytes, Text] {
+    let s = raw.trim()
+    let b = Bytes.from_text(s)
+    let n = b.len()
+    if (n % 2) != 0 {
+        return Err("hex string length must be even")
+    }
+    if n == 0 {
+        return Ok(Bytes.new(0))
+    }
+    var out = Bytes.new(n >> 1)
+    let lim = n - 1
+    var i = 0
+    while i < lim {
+        let hi = wasm_ir_hex_nibble(b.get(i) as Int)
+        let lo = wasm_ir_hex_nibble(b.get(i + 1) as Int)
+        if hi < 0 || lo < 0 {
+            return Err("invalid hex digit in data segment")
+        }
+        out.push(((hi << 4) | lo) as UInt8)
+        i += 2
+    }
+    Ok(out)
+}
+
+pure fn wasm_ir_find_name(names List[Text], target Text) Option[Int] {
+    var i = 0
+    while i < names.len() {
+        if names[i] == target {
+            return Some(i)
+        }
+        i += 1
+    }
+    None
+}
+
+pure fn wasm_ir_get_num_float(obj json.JsonValue, key Text) Option[Float] {
+    match obj.get_float(key) {
+        Some(f) => Some(f)
+        None => match obj.get_int(key) {
+            Some(n) => Some(n as Float)
+            None => None
+        }
+    }
+}
+
+pure fn wasm_ir_lookup_simple_op(op Text) Option[WasmOpcode] {
+    if op == "unreachable" { return Some(OpUnreachable) }
+    if op == "nop" { return Some(OpNop) }
+    if op == "return" { return Some(OpReturn) }
+    if op == "drop" { return Some(OpDrop) }
+    if op == "select" { return Some(OpSelect) }
+    // i32 comparisons
+    if op == "i32.eqz" { return Some(OpI32Eqz) }
+    if op == "i32.eq" { return Some(OpI32Eq) }
+    if op == "i32.ne" { return Some(OpI32Ne) }
+    if op == "i32.lt_s" { return Some(OpI32LtS) }
+    if op == "i32.lt_u" { return Some(OpI32LtU) }
+    if op == "i32.gt_s" { return Some(OpI32GtS) }
+    if op == "i32.gt_u" { return Some(OpI32GtU) }
+    if op == "i32.le_s" { return Some(OpI32LeS) }
+    if op == "i32.le_u" { return Some(OpI32LeU) }
+    if op == "i32.ge_s" { return Some(OpI32GeS) }
+    if op == "i32.ge_u" { return Some(OpI32GeU) }
+    // i64 comparisons
+    if op == "i64.eqz" { return Some(OpI64Eqz) }
+    if op == "i64.eq" { return Some(OpI64Eq) }
+    if op == "i64.ne" { return Some(OpI64Ne) }
+    if op == "i64.lt_s" { return Some(OpI64LtS) }
+    if op == "i64.lt_u" { return Some(OpI64LtU) }
+    if op == "i64.gt_s" { return Some(OpI64GtS) }
+    if op == "i64.gt_u" { return Some(OpI64GtU) }
+    if op == "i64.le_s" { return Some(OpI64LeS) }
+    if op == "i64.le_u" { return Some(OpI64LeU) }
+    if op == "i64.ge_s" { return Some(OpI64GeS) }
+    if op == "i64.ge_u" { return Some(OpI64GeU) }
+    // f32 / f64 comparisons
+    if op == "f32.eq" { return Some(OpF32Eq) }
+    if op == "f32.ne" { return Some(OpF32Ne) }
+    if op == "f32.lt" { return Some(OpF32Lt) }
+    if op == "f32.gt" { return Some(OpF32Gt) }
+    if op == "f32.le" { return Some(OpF32Le) }
+    if op == "f32.ge" { return Some(OpF32Ge) }
+    if op == "f64.eq" { return Some(OpF64Eq) }
+    if op == "f64.ne" { return Some(OpF64Ne) }
+    if op == "f64.lt" { return Some(OpF64Lt) }
+    if op == "f64.gt" { return Some(OpF64Gt) }
+    if op == "f64.le" { return Some(OpF64Le) }
+    if op == "f64.ge" { return Some(OpF64Ge) }
+    // i32 arithmetic & bitwise
+    if op == "i32.add" { return Some(OpI32Add) }
+    if op == "i32.sub" { return Some(OpI32Sub) }
+    if op == "i32.mul" { return Some(OpI32Mul) }
+    if op == "i32.div_s" { return Some(OpI32DivS) }
+    if op == "i32.div_u" { return Some(OpI32DivU) }
+    if op == "i32.rem_s" { return Some(OpI32RemS) }
+    if op == "i32.rem_u" { return Some(OpI32RemU) }
+    if op == "i32.and" { return Some(OpI32And) }
+    if op == "i32.or" { return Some(OpI32Or) }
+    if op == "i32.xor" { return Some(OpI32Xor) }
+    if op == "i32.shl" { return Some(OpI32Shl) }
+    if op == "i32.shr_s" { return Some(OpI32ShrS) }
+    if op == "i32.shr_u" { return Some(OpI32ShrU) }
+    // i64 arithmetic & bitwise
+    if op == "i64.add" { return Some(OpI64Add) }
+    if op == "i64.sub" { return Some(OpI64Sub) }
+    if op == "i64.mul" { return Some(OpI64Mul) }
+    if op == "i64.div_s" { return Some(OpI64DivS) }
+    if op == "i64.div_u" { return Some(OpI64DivU) }
+    if op == "i64.rem_s" { return Some(OpI64RemS) }
+    if op == "i64.rem_u" { return Some(OpI64RemU) }
+    if op == "i64.and" { return Some(OpI64And) }
+    if op == "i64.or" { return Some(OpI64Or) }
+    if op == "i64.xor" { return Some(OpI64Xor) }
+    if op == "i64.shl" { return Some(OpI64Shl) }
+    if op == "i64.shr_s" { return Some(OpI64ShrS) }
+    if op == "i64.shr_u" { return Some(OpI64ShrU) }
+    // f32 / f64 arithmetic
+    if op == "f32.abs" { return Some(OpF32Abs) }
+    if op == "f32.neg" { return Some(OpF32Neg) }
+    if op == "f32.sqrt" { return Some(OpF32Sqrt) }
+    if op == "f32.add" { return Some(OpF32Add) }
+    if op == "f32.sub" { return Some(OpF32Sub) }
+    if op == "f32.mul" { return Some(OpF32Mul) }
+    if op == "f32.div" { return Some(OpF32Div) }
+    if op == "f64.abs" { return Some(OpF64Abs) }
+    if op == "f64.neg" { return Some(OpF64Neg) }
+    if op == "f64.sqrt" { return Some(OpF64Sqrt) }
+    if op == "f64.add" { return Some(OpF64Add) }
+    if op == "f64.sub" { return Some(OpF64Sub) }
+    if op == "f64.mul" { return Some(OpF64Mul) }
+    if op == "f64.div" { return Some(OpF64Div) }
+    // Conversions
+    if op == "i32.wrap_i64" { return Some(OpI32WrapI64) }
+    if op == "i32.trunc_f32_s" { return Some(OpI32TruncF32S) }
+    if op == "i32.trunc_f64_s" { return Some(OpI32TruncF64S) }
+    if op == "i64.extend_i32_s" { return Some(OpI64ExtendI32S) }
+    if op == "i64.extend_i32_u" { return Some(OpI64ExtendI32U) }
+    if op == "i64.trunc_f32_s" { return Some(OpI64TruncF32S) }
+    if op == "i64.trunc_f64_s" { return Some(OpI64TruncF64S) }
+    if op == "f32.convert_i32_s" { return Some(OpF32ConvertI32S) }
+    if op == "f32.convert_i64_s" { return Some(OpF32ConvertI64S) }
+    if op == "f32.demote_f64" { return Some(OpF32DemoteF64) }
+    if op == "f64.convert_i32_s" { return Some(OpF64ConvertI32S) }
+    if op == "f64.convert_i64_s" { return Some(OpF64ConvertI64S) }
+    if op == "f64.promote_f32" { return Some(OpF64PromoteF32) }
+    None
+}
+
+pure fn wasm_ir_lookup_mem_op(op Text) Option[WasmOpcode] {
+    if op == "i32.load" { return Some(OpI32Load) }
+    if op == "i64.load" { return Some(OpI64Load) }
+    if op == "f32.load" { return Some(OpF32Load) }
+    if op == "f64.load" { return Some(OpF64Load) }
+    if op == "i32.load8_s" { return Some(OpI32Load8S) }
+    if op == "i32.load8_u" { return Some(OpI32Load8U) }
+    if op == "i32.store" { return Some(OpI32Store) }
+    if op == "i64.store" { return Some(OpI64Store) }
+    if op == "f32.store" { return Some(OpF32Store) }
+    if op == "f64.store" { return Some(OpF64Store) }
+    if op == "i32.store8" { return Some(OpI32Store8) }
+    None
+}
+
+pure fn wasm_ir_default_align(op WasmOpcode) Int {
+    match op {
+        OpI32Load8S => 0
+        OpI32Load8U => 0
+        OpI32Store8 => 0
+        OpI64Load => 3
+        OpF64Load => 3
+        OpI64Store => 3
+        OpF64Store => 3
+        _ => 2
+    }
+}
+
+pure fn wasm_ir_classify_op(op Text) Option[WasmIrOp] {
+    if op == "i32.const" { return Some(IrOpConstI32) }
+    if op == "i64.const" { return Some(IrOpConstI64) }
+    if op == "f32.const" { return Some(IrOpConstF32) }
+    if op == "f64.const" { return Some(IrOpConstF64) }
+    if op == "local.get" { return Some(IrOpLocalGet) }
+    if op == "local.set" { return Some(IrOpLocalSet) }
+    if op == "local.tee" { return Some(IrOpLocalTee) }
+    if op == "global.get" { return Some(IrOpGlobalGet) }
+    if op == "global.set" { return Some(IrOpGlobalSet) }
+    if op == "call" { return Some(IrOpCall) }
+    if op == "block" { return Some(IrOpBlock) }
+    if op == "loop" { return Some(IrOpLoop) }
+    if op == "if" { return Some(IrOpIf) }
+    if op == "br" { return Some(IrOpBr) }
+    if op == "br_if" { return Some(IrOpBrIf) }
+    if op == "memory.size" || op == "memory.grow" { return Some(IrOpMemCtrl) }
+    match wasm_ir_lookup_mem_op(op) {
+        Some(mo) => match mo {
+            OpI32Store => { return Some(IrOpMemStore) }
+            OpI64Store => { return Some(IrOpMemStore) }
+            OpF32Store => { return Some(IrOpMemStore) }
+            OpF64Store => { return Some(IrOpMemStore) }
+            OpI32Store8 => { return Some(IrOpMemStore) }
+            _ => { return Some(IrOpMemLoad) }
+        }
+        None => {}
+    }
+    match wasm_ir_lookup_simple_op(op) {
+        Some(_) => Some(IrOpSimple)
+        None => None
+    }
+}
+
+pure fn wasm_ir_resolve_local(
+    obj json.JsonValue,
+    local_names List[Text]
+) Result[WasmLocalIdx, Text] {
+    match obj.get_int("idx") {
+        Some(n) => {
+            if n < 0 || n >= local_names.len() {
+                return Err("local index " ++ n.to_text() ++ " out of bounds")
+            }
+            return Ok(WasmLocalIdx.from(n))
+        }
+        None => {}
+    }
+    match obj.get_str("var") {
+        Some(name) => match wasm_ir_find_name(local_names, name) {
+            Some(idx) => if idx >= 0 { Ok(WasmLocalIdx.from(idx)) } else { Err("negative local idx") }
+            None => Err("unknown local variable `" ++ name ++ "`")
+        }
+        None => match obj.get_str("name") {
+            Some(name) => match wasm_ir_find_name(local_names, name) {
+                Some(idx) => if idx >= 0 { Ok(WasmLocalIdx.from(idx)) } else { Err("negative local idx") }
+                None => Err("unknown local variable `" ++ name ++ "`")
+            }
+            None => Err("local instruction missing `var`/`idx`")
+        }
+    }
+}
+
+pure fn wasm_ir_resolve_global(
+    obj json.JsonValue,
+    global_names List[Text]
+) Result[WasmGlobalIdx, Text] {
+    match obj.get_int("idx") {
+        Some(n) => {
+            if n < 0 || n >= global_names.len() {
+                return Err("global index " ++ n.to_text() ++ " out of bounds")
+            }
+            return Ok(WasmGlobalIdx.from(n))
+        }
+        None => {}
+    }
+    match obj.get_str("var") {
+        Some(name) => match wasm_ir_find_name(global_names, name) {
+            Some(idx) => if idx >= 0 { Ok(WasmGlobalIdx.from(idx)) } else { Err("negative global idx") }
+            None => Err("unknown global `" ++ name ++ "`")
+        }
+        None => match obj.get_str("name") {
+            Some(name) => match wasm_ir_find_name(global_names, name) {
+                Some(idx) => if idx >= 0 { Ok(WasmGlobalIdx.from(idx)) } else { Err("negative global idx") }
+                None => Err("unknown global `" ++ name ++ "`")
+            }
+            None => Err("global instruction missing `var`/`idx`")
+        }
+    }
+}
+
+pure fn wasm_ir_resolve_func(
+    obj json.JsonValue,
+    fn_names List[Text]
+) Result[WasmFuncIdx, Text] {
+    match obj.get_int("idx") {
+        Some(n) => {
+            if n < 0 || n >= fn_names.len() {
+                return Err("call target index " ++ n.to_text() ++ " out of bounds")
+            }
+            return Ok(WasmFuncIdx.from(n))
+        }
+        None => {}
+    }
+    match obj.get_str("fn") {
+        Some(name) => match wasm_ir_find_name(fn_names, name) {
+            Some(idx) => if idx >= 0 { Ok(WasmFuncIdx.from(idx)) } else { Err("negative func idx") }
+            None => Err("unknown call target function `" ++ name ++ "`")
+        }
+        None => match obj.get_str("name") {
+            Some(name) => match wasm_ir_find_name(fn_names, name) {
+                Some(idx) => if idx >= 0 { Ok(WasmFuncIdx.from(idx)) } else { Err("negative func idx") }
+                None => Err("unknown call target function `" ++ name ++ "`")
+            }
+            None => Err("`call` instruction missing `fn`/`idx`")
+        }
+    }
+}
+
+pure fn wasm_ir_emit_ins_list(
+    inout b WasmBuf,
+    ins_val json.JsonValue,
+    local_names List[Text],
+    global_names List[Text],
+    fn_names List[Text],
+    depth Int
+) Result[Int, Text] {
+    if depth < 0 || depth > 64 {
+        return Err("Wasm IR nesting depth exceeds limit (64)")
+    }
+    let items = match ins_val {
+        json.JArr(xs) => xs
+        _ => { return Err("Wasm IR instruction list must be a JSON array") }
+    }
+    var count = 0
+    for item in items {
+        if !wasm_ir_is_obj(item) {
+            return Err("Wasm IR instruction must be a JSON object")
+        }
+        let op_str = match item.get_str("op") {
+            Some(s) => s.trim()
+            None => { return Err("Wasm IR instruction missing string `op`") }
+        }
+        let cls = match wasm_ir_classify_op(op_str) {
+            Some(c) => c
+            None => { return Err("unsupported Wasm IR opcode `" ++ op_str ++ "`") }
+        }
+        match cls {
+            IrOpSimple => {
+                match wasm_ir_lookup_simple_op(op_str) {
+                    Some(op) => b.push_op(op)
+                    None => { return Err("internal opcode lookup failure for `" ++ op_str ++ "`") }
+                }
+            }
+            IrOpConstI32 => {
+                let v = match item.get_int("val") {
+                    Some(n) => n
+                    None => { return Err("`i32.const` missing integer `val`") }
+                }
+                b.emit_i32_const(v)
+            }
+            IrOpConstI64 => {
+                let v = match item.get_int("val") {
+                    Some(n) => n
+                    None => { return Err("`i64.const` missing integer `val`") }
+                }
+                b.emit_i64_const(v)
+            }
+            IrOpConstF32 => {
+                let v = match wasm_ir_get_num_float(item, "val") {
+                    Some(f) => f
+                    None => { return Err("`f32.const` missing numeric `val`") }
+                }
+                b.emit_f32_const(v)
+            }
+            IrOpConstF64 => {
+                let v = match wasm_ir_get_num_float(item, "val") {
+                    Some(f) => f
+                    None => { return Err("`f64.const` missing numeric `val`") }
+                }
+                b.emit_f64_const(v)
+            }
+            IrOpLocalGet => {
+                let lidx = wasm_ir_resolve_local(item, local_names)?
+                b.emit_local_get(lidx)
+            }
+            IrOpLocalSet => {
+                let lidx = wasm_ir_resolve_local(item, local_names)?
+                b.emit_local_set(lidx)
+            }
+            IrOpLocalTee => {
+                let lidx = wasm_ir_resolve_local(item, local_names)?
+                b.emit_local_tee(lidx)
+            }
+            IrOpGlobalGet => {
+                let gidx = wasm_ir_resolve_global(item, global_names)?
+                b.emit_global_get(gidx)
+            }
+            IrOpGlobalSet => {
+                let gidx = wasm_ir_resolve_global(item, global_names)?
+                b.emit_global_set(gidx)
+            }
+            IrOpCall => {
+                let fidx = wasm_ir_resolve_func(item, fn_names)?
+                b.emit_call(fidx)
+            }
+            IrOpBlock => {
+                let bt_s = match item.get_str("result") {
+                    Some(s) => s
+                    None => "void"
+                }
+                let bt = WasmValType.parse(bt_s)?
+                b.emit_block(bt)
+                match item.get("body") {
+                    Some(body_v) => {
+                        let sub = wasm_ir_emit_ins_list(b, body_v, local_names, global_names, fn_names, depth + 1)?
+                        if count <= 1073741824 && sub >= 0 && sub <= 1073741824 {
+                            count += sub
+                        }
+                    }
+                    None => {}
+                }
+                b.push_op(OpEnd)
+            }
+            IrOpLoop => {
+                let bt_s = match item.get_str("result") {
+                    Some(s) => s
+                    None => "void"
+                }
+                let bt = WasmValType.parse(bt_s)?
+                b.emit_loop(bt)
+                match item.get("body") {
+                    Some(body_v) => {
+                        let sub = wasm_ir_emit_ins_list(b, body_v, local_names, global_names, fn_names, depth + 1)?
+                        if count <= 1073741824 && sub >= 0 && sub <= 1073741824 {
+                            count += sub
+                        }
+                    }
+                    None => {}
+                }
+                b.push_op(OpEnd)
+            }
+            IrOpIf => {
+                let bt_s = match item.get_str("result") {
+                    Some(s) => s
+                    None => "void"
+                }
+                let bt = WasmValType.parse(bt_s)?
+                b.emit_if(bt)
+                match item.get("then") {
+                    Some(tv) => {
+                        let sub = wasm_ir_emit_ins_list(b, tv, local_names, global_names, fn_names, depth + 1)?
+                        if count <= 1073741824 && sub >= 0 && sub <= 1073741824 {
+                            count += sub
+                        }
+                    }
+                    None => { return Err("`if` instruction missing `then` array") }
+                }
+                match item.get("else") {
+                    Some(ev) => {
+                        b.push_op(OpElse)
+                        let sub = wasm_ir_emit_ins_list(b, ev, local_names, global_names, fn_names, depth + 1)?
+                        if count <= 1073741824 && sub >= 0 && sub <= 1073741824 {
+                            count += sub
+                        }
+                    }
+                    None => {}
+                }
+                b.push_op(OpEnd)
+            }
+            IrOpBr => {
+                let d = match item.get_int("depth") {
+                    Some(n) => n
+                    None => 0
+                }
+                if d < 0 {
+                    return Err("`br` depth must be >= 0")
+                }
+                b.emit_br(d)
+            }
+            IrOpBrIf => {
+                let d = match item.get_int("depth") {
+                    Some(n) => n
+                    None => 0
+                }
+                if d < 0 {
+                    return Err("`br_if` depth must be >= 0")
+                }
+                b.emit_br_if(d)
+            }
+            IrOpMemLoad => {
+                let mop = match wasm_ir_lookup_mem_op(op_str) {
+                    Some(o) => o
+                    None => { return Err("unknown mem load `" ++ op_str ++ "`") }
+                }
+                let align = match item.get_int("align") {
+                    Some(a) => a
+                    None => wasm_ir_default_align(mop)
+                }
+                let off = match item.get_int("offset") {
+                    Some(o) => o
+                    None => 0
+                }
+                if align < 0 || off < 0 {
+                    return Err("memory load `align` and `offset` must be >= 0")
+                }
+                b.emit_mem_op(mop, align, WasmMemOffset.from(off))
+            }
+            IrOpMemStore => {
+                let mop = match wasm_ir_lookup_mem_op(op_str) {
+                    Some(o) => o
+                    None => { return Err("unknown mem store `" ++ op_str ++ "`") }
+                }
+                let align = match item.get_int("align") {
+                    Some(a) => a
+                    None => wasm_ir_default_align(mop)
+                }
+                let off = match item.get_int("offset") {
+                    Some(o) => o
+                    None => 0
+                }
+                if align < 0 || off < 0 {
+                    return Err("memory store `align` and `offset` must be >= 0")
+                }
+                b.emit_mem_op(mop, align, WasmMemOffset.from(off))
+            }
+            IrOpMemCtrl => {
+                if op_str == "memory.size" {
+                    b.push_op(OpMemorySize)
+                } else {
+                    b.push_op(OpMemoryGrow)
+                }
+                b.push_u8(0 as UInt8)
+            }
+        }
+        if count < 1073741824 {
+            count += 1
+        }
+    }
+    Ok(count)
+}
+
+pub record WasmIrModule {
+    pub module WasmModule
+}
+
+impl WasmIrModule {
+    /// Parses a JSON-IR specification into a validated `WasmModule`.
+    pub pure fn from_json(raw Text) Result[WasmModule, Text] {
+        let root = match json.parse(raw) {
+            Ok(v) => v
+            Err(e) => { return Err("invalid Wasm IR JSON at byte " ++ e.pos.to_text() ++ ": " ++ e.message) }
+        }
+        if !wasm_ir_is_obj(root) {
+            return Err("Wasm IR JSON root must be an object")
+        }
+        let ver = match root.get_int("ir_version") {
+            Some(n) => n
+            None => 1
+        }
+        if ver != WASM_IR_SCHEMA_VERSION {
+            return Err("unsupported Wasm `ir_version` " ++ ver.to_text() ++ " (expected 1)")
+        }
+
+        var m = WasmModule.new()
+
+        // 1. Optional linear memory
+        let mem_pages = match root.get_int("memory_pages") {
+            Some(n) => n
+            None => 0
+        }
+        if mem_pages > 0 {
+            let has_max = match root.get_int("max_memory_pages") {
+                Some(_) => true
+                None => false
+            }
+            let max_p = match root.get_int("max_memory_pages") {
+                Some(n) => n
+                None => 0
+            }
+            let midx = m.add_memory(mem_pages, has_max, max_p)
+            let exp_mem = match root.get_bool("export_memory") {
+                Some(b) => b
+                None => true
+            }
+            if exp_mem {
+                m.add_export_memory("memory", midx)
+            }
+        }
+
+        // 2. Globals
+        var global_names List[Text] = []
+        match root.get("globals") {
+            None => {}
+            Some(gv) => match gv {
+                json.JArr(garr) => {
+                    for gobj in garr {
+                        if !wasm_ir_is_obj(gobj) {
+                            return Err("global entry must be a JSON object")
+                        }
+                        let gname = match gobj.get_str("name") {
+                            Some(s) => s.trim()
+                            None => { return Err("global entry missing `name`") }
+                        }
+                        let gty_s = match gobj.get_str("type") {
+                            Some(s) => s
+                            None => "i32"
+                        }
+                        let gty = WasmValType.parse(gty_s)?
+                        let gmut = match gobj.get_bool("mutable") {
+                            Some(b) => b
+                            None => true
+                        }
+                        let init_i = match gobj.get_int("init") {
+                            Some(n) => n
+                            None => 0
+                        }
+                        let init_f = match wasm_ir_get_num_float(gobj, "init") {
+                            Some(f) => f
+                            None => 0.0
+                        }
+                        let gidx = m.add_global(gty, gmut, init_i, init_f)
+                        global_names.push(gname)
+                        let gexp = match gobj.get_bool("export") {
+                            Some(b) => b
+                            None => false
+                        }
+                        if gexp {
+                            m.add_export_global(gname, gidx)
+                        }
+                    }
+                }
+                _ => { return Err("`globals` must be an array") }
+            }
+        }
+
+        // 3. Data segments
+        match root.get("data") {
+            None => {}
+            Some(dv) => match dv {
+                json.JArr(darr) => {
+                    for dobj in darr {
+                        if !wasm_ir_is_obj(dobj) {
+                            return Err("data segment must be a JSON object")
+                        }
+                        let off = match dobj.get_int("offset") {
+                            Some(n) => n
+                            None => 0
+                        }
+                        if off < 0 {
+                            return Err("data segment `offset` must be >= 0")
+                        }
+                        let payload = match dobj.get_str("text") {
+                            Some(s) => Bytes.from_text(s)
+                            None => match dobj.get_str("hex") {
+                                Some(h) => wasm_ir_parse_hex(h)?
+                                None => { return Err("data segment requires `text` or `hex`") }
+                            }
+                        }
+                        m.add_data(0, WasmMemOffset.from(off), payload)
+                    }
+                }
+                _ => { return Err("`data` must be an array") }
+            }
+        }
+
+        // 4. Functions (Pass 1: register all function names for forward/recursive calls)
+        let farr = match root.get("functions") {
+            Some(fv) => match fv {
+                json.JArr(xs) => xs
+                _ => { return Err("`functions` must be a JSON array") }
+            }
+            None => { return Err("Wasm IR JSON missing array `functions`") }
+        }
+        var fn_names List[Text] = []
+        for fobj in farr {
+            if !wasm_ir_is_obj(fobj) {
+                return Err("function entry must be a JSON object")
+            }
+            let fname = match fobj.get_str("name") {
+                Some(s) => s.trim()
+                None => { return Err("function entry missing `name`") }
+            }
+            if fname.is_empty() {
+                return Err("function `name` must not be empty")
+            }
+            fn_names.push(fname)
+        }
+
+        // Pass 2: lower each function signature, locals, instructions, and exports
+        for fobj in farr {
+            let fname = match fobj.get_str("name") {
+                Some(s) => s.trim()
+                None => ""
+            }
+            var param_tys List[WasmValType] = []
+            var local_names List[Text] = []
+            match fobj.get("params") {
+                None => {}
+                Some(pv) => match pv {
+                    json.JArr(parr) => {
+                        for pobj in parr {
+                            if !wasm_ir_is_obj(pobj) {
+                                return Err("param in `" ++ fname ++ "` must be an object")
+                            }
+                            let pname = match pobj.get_str("name") {
+                                Some(s) => s.trim()
+                                None => { return Err("param in `" ++ fname ++ "` missing `name`") }
+                            }
+                            let pty_s = match pobj.get_str("type") {
+                                Some(s) => s
+                                None => "i32"
+                            }
+                            let pty = WasmValType.parse(pty_s)?
+                            param_tys.push(pty)
+                            local_names.push(pname)
+                        }
+                    }
+                    _ => { return Err("`params` in `" ++ fname ++ "` must be an array") }
+                }
+            }
+
+            var res_tys List[WasmValType] = []
+            match fobj.get("results") {
+                None => {}
+                Some(rv) => match rv {
+                    json.JArr(rarr) => {
+                        for ritem in rarr {
+                            match ritem {
+                                json.JStr(rs) => {
+                                    let rt = WasmValType.parse(rs)?
+                                    res_tys.push(rt)
+                                }
+                                _ => { return Err("result type in `" ++ fname ++ "` must be string") }
+                            }
+                        }
+                    }
+                    _ => { return Err("`results` in `" ++ fname ++ "` must be an array") }
+                }
+            }
+
+            var extra_locals List[WasmValType] = []
+            match fobj.get("locals") {
+                None => {}
+                Some(lv) => match lv {
+                    json.JArr(larr) => {
+                        for lobj in larr {
+                            if !wasm_ir_is_obj(lobj) {
+                                return Err("local in `" ++ fname ++ "` must be an object")
+                            }
+                            let lname = match lobj.get_str("name") {
+                                Some(s) => s.trim()
+                                None => { return Err("local in `" ++ fname ++ "` missing `name`") }
+                            }
+                            let lty_s = match lobj.get_str("type") {
+                                Some(s) => s
+                                None => "i32"
+                            }
+                            let lty = WasmValType.parse(lty_s)?
+                            extra_locals.push(lty)
+                            local_names.push(lname)
+                        }
+                    }
+                    _ => { return Err("`locals` in `" ++ fname ++ "` must be an array") }
+                }
+            }
+
+            var body_buf = WasmBuf.new()
+            match fobj.get("body") {
+                Some(bv) => {
+                    let emitted = wasm_ir_emit_ins_list(body_buf, bv, local_names, global_names, fn_names, 0)?
+                    if emitted < 0 {
+                        return Err("invalid emitted instruction count")
+                    }
+                }
+                None => { return Err("function `" ++ fname ++ "` missing `body` array") }
+            }
+            body_buf.push_op(OpEnd)
+
+            let tidx = m.add_type(WasmSig.new(param_tys, res_tys))
+            let fidx = m.add_func(tidx, extra_locals, body_buf.finish())
+
+            let do_export = match fobj.get_bool("export") {
+                Some(b) => b
+                None => true
+            }
+            if do_export {
+                let exp_name = match fobj.get_str("export_name") {
+                    Some(s) => s.trim()
+                    None => fname
+                }
+                m.add_export_func(exp_name, fidx)
+            }
+        }
+
+        // Optional start function
+        match root.get_str("start") {
+            Some(sname) => match wasm_ir_find_name(fn_names, sname) {
+                Some(idx) => {
+                    if idx >= 0 {
+                        m.set_start(WasmFuncIdx.from(idx))
+                    }
+                }
+                None => { return Err("unknown `start` function `" ++ sname ++ "`") }
+            }
+            None => {}
+        }
+
+        let rep = m.validate_structure()
+        if !rep.ok {
+            return Err("Wasm module validation failed: " ++ rep.summary())
+        }
+        Ok(m)
+    }
+
+    /// Parses JSON-IR and emits a validated standalone `.wasm` 1.0 MVP binary.
+    pub pure fn compile_json(raw Text) Result[Bytes, Text] {
+        let m = WasmIrModule.from_json(raw)?
+        m.emit_wasm()
+    }
+}

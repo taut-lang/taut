@@ -1,0 +1,5 @@
+[package]
+name = "taut_wasm"
+version = "0.6.1"
+edition = "2026"
+description = "Pure-Taut WebAssembly 1.0 MVP binary encoder, structural validator, JSON-IR compiler, and reactive client store generator."
