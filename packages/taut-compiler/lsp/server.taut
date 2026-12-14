@@ -1,0 +1,461 @@
+// packages/taut-compiler/lsp/server.taut
+// Stateful OOP Pure-Taut Language Server (`LspServer`) implementing LSP 3.17:
+//   - initialize / initialized / shutdown / exit
+//   - textDocument/didOpen / didChange (full + incremental UTF-16 range) / didClose
+//   - textDocument/publishDiagnostics (syntax + live E0102 import cycle diagnostics)
+//   - textDocument/documentSymbol / hover / definition / formatting / taut/proofGoals
+
+import std.collections
+import std.encoding.json
+import std.os.fs
+import std.text
+import taut_compiler.loader
+
+pub record LspServer {
+    pub initialized        Bool
+    pub shutdown_requested Bool
+    pub exit_requested     Bool
+    pub root_path          Text
+    pub std_override       Text
+    pub docs               List[OpenDoc]
+    pub workspace          Option[loader.LoadedProject]
+}
+
+impl LspServer {
+    pub pure fn new() LspServer {
+        LspServer {
+            initialized = false
+            shutdown_requested = false
+            exit_requested = false
+            root_path = ""
+            std_override = ""
+            docs = []
+            workspace = None
+        }
+    }
+
+    pub pure fn with_std(std_override Text) LspServer {
+        var srv = LspServer.new()
+        srv.std_override = std_override
+        srv
+    }
+
+    pure fn find_doc_idx(self, uri Text) Int {
+        var i = 0
+        while i < len(self.docs) {
+            if self.docs[i].uri == uri {
+                return i
+            }
+            i = loader.sat_inc(i)
+        }
+        -1
+    }
+
+    /// Derives a logical module key for an open document URI (basename without `.taut`).
+    pure fn doc_module_key(doc OpenDoc) Text {
+        let base = loader.PathUtil.file_name(doc.path)
+        match base.strip_suffix(".taut") {
+            Some(stem) => stem
+            None => base
+        }
+    }
+
+    /// Runs `loader.TopoSorter.sort` across all open LSP documents to detect live `E0102` cycles.
+    pure fn refresh_open_doc_cycles(inout self) {
+        var nodes List[loader.TopoNode] = []
+        var i = 0
+        while i < len(self.docs) {
+            let key = LspServer.doc_module_key(self.docs[i])
+            var deps List[Text] = []
+            var j = 0
+            while j < len(self.docs[i].imports) {
+                deps.push(self.docs[i].imports[j].module_key)
+                j = loader.sat_inc(j)
+            }
+            nodes.push(loader.TopoNode.new(key, deps))
+            i = loader.sat_inc(i)
+        }
+        let sorted = loader.TopoSorter.sort(nodes)
+        var k = 0
+        while k < len(self.docs) {
+            if sorted.ok {
+                self.docs[k].cycle_errors = []
+            } else {
+                let dkey = LspServer.doc_module_key(self.docs[k])
+                var in_cycle = false
+                var ci = 0
+                while ci < len(sorted.cycle) {
+                    if sorted.cycle[ci] == dkey {
+                        in_cycle = true
+                    }
+                    ci = loader.sat_inc(ci)
+                }
+                if in_cycle {
+                    self.docs[k].cycle_errors = [loader.LoaderError.cycle_error(self.docs[k].path, sorted.cycle)]
+                } else {
+                    self.docs[k].cycle_errors = []
+                }
+            }
+            k = loader.sat_inc(k)
+        }
+    }
+
+    pure fn build_publish_diagnostics(doc OpenDoc) Text {
+        var params = json.JsonValue.object()
+        params.put("uri", json.JStr(doc.uri))
+        params.put("diagnostics", DocAnalyzer.diagnostics_json(doc))
+        JsonRpcCodec.notification("textDocument/publishDiagnostics", params)
+    }
+
+    pure fn extract_uri_and_pos(params json.JsonValue) Option[(Text, LspPos)] {
+        let td = match params.get("textDocument") {
+            Some(v) => v
+            None => { return None }
+        }
+        let uri = match td.get_str("uri") {
+            Some(u) => u
+            None => { return None }
+        }
+        let pos_obj = match params.get("position") {
+            Some(v) => v
+            None => { return None }
+        }
+        let line = match pos_obj.get_int("line") {
+            Some(l) => l
+            None => 0
+        }
+        let ch = match pos_obj.get_int("character") {
+            Some(c) => c
+            None => 0
+        }
+        Some((uri, LspPos.new(line, ch)))
+    }
+
+    pure fn apply_content_change(current Text, change json.JsonValue) Text {
+        let new_text = match change.get_str("text") {
+            Some(t) => t
+            None => { return current }
+        }
+        match change.get("range") {
+            None => new_text
+            Some(rng) => {
+                let s_obj = match rng.get("start") {
+                    Some(v) => v
+                    None => { return new_text }
+                }
+                let e_obj = match rng.get("end") {
+                    Some(v) => v
+                    None => { return new_text }
+                }
+                let sl = match s_obj.get_int("line") { Some(v) => v, None => 0 }
+                let sc = match s_obj.get_int("character") { Some(v) => v, None => 0 }
+                let el = match e_obj.get_int("line") { Some(v) => v, None => 0 }
+                let ec = match e_obj.get_int("character") { Some(v) => v, None => 0 }
+                let mapper = PosMapper.new(current)
+                let s_off = mapper.pos_to_offset(LspPos.new(sl, sc)).raw()
+                let e_off = mapper.pos_to_offset(LspPos.new(el, ec)).raw()
+                let pfx = loader.safe_slice(current, 0, s_off)
+                let sfx = loader.safe_slice(current, e_off, current.len())
+                pfx ++ new_text ++ sfx
+            }
+        }
+    }
+
+    /// Builds the `initialize` server capabilities response payload.
+    pure fn build_initialize_result() json.JsonValue {
+        var sync = json.JsonValue.object()
+        sync.put("openClose", json.JBool(true))
+        sync.put("change", json.JInt(2))
+        var caps = json.JsonValue.object()
+        caps.put("textDocumentSync", sync)
+        caps.put("documentSymbolProvider", json.JBool(true))
+        caps.put("hoverProvider", json.JBool(true))
+        caps.put("definitionProvider", json.JBool(true))
+        caps.put("documentFormattingProvider", json.JBool(true))
+        var info = json.JsonValue.object()
+        info.put("name", json.JStr("taut-lsp-pure"))
+        info.put("version", json.JStr("0.7.0"))
+        var res = json.JsonValue.object()
+        res.put("capabilities", caps)
+        res.put("serverInfo", info)
+        res
+    }
+
+    /// Dispatches one JSON-RPC 2.0 message and returns 0 or more outgoing JSON payloads.
+    pub fn handle_message(inout self, raw_json Text) List[Text] {
+        var out List[Text] = []
+        let msg = match json.JsonValue.parse(raw_json) {
+            Ok(v) => v
+            Err(e) => {
+                out.push(JsonRpcCodec.response_err(json.JsonValue.null(), -32700, "parse error: " ++ e.message))
+                return out
+            }
+        }
+        let id_opt = msg.get("id")
+        let method_name = match msg.get_str("method") {
+            Some(m) => m
+            None => ""
+        }
+        let params = match msg.get("params") {
+            Some(p) => p
+            None => json.JsonValue.object()
+        }
+        let method = LspMethod.parse(method_name)
+        match method {
+            MInitialize => {
+                self.initialized = true
+                match params.get_str("rootUri") {
+                    Some(ruri) => {
+                        let rpath = OpenDoc.uri_to_path(ruri)
+                        self.root_path = rpath
+                        if !rpath.is_empty() && fs.is_dir(rpath) {
+                            self.workspace = Some(loader.ProjectLoader.load_project(rpath, self.std_override, false))
+                        }
+                    }
+                    None => {}
+                }
+                match id_opt {
+                    Some(idv) => { out.push(JsonRpcCodec.response_ok(idv, LspServer.build_initialize_result())) }
+                    None => {}
+                }
+            }
+            MInitialized => {}
+            MShutdown => {
+                self.shutdown_requested = true
+                match id_opt {
+                    Some(idv) => { out.push(JsonRpcCodec.response_ok(idv, json.JsonValue.null())) }
+                    None => {}
+                }
+            }
+            MExit => {
+                self.exit_requested = true
+            }
+            MDidOpen => {
+                match params.get("textDocument") {
+                    Some(td) => {
+                        let uri = match td.get_str("uri") { Some(u) => u, None => "" }
+                        let ver = match td.get_int("version") { Some(v) => v, None => 1 }
+                        let content = match td.get_str("text") { Some(t) => t, None => "" }
+                        if !uri.is_empty() {
+                            let doc = OpenDoc.open(uri, ver, content)
+                            let idx = self.find_doc_idx(uri)
+                            if idx >= 0 && idx < len(self.docs) {
+                                self.docs[idx] = doc
+                            } else {
+                                self.docs.push(doc)
+                            }
+                            self.refresh_open_doc_cycles()
+                            let ridx = self.find_doc_idx(uri)
+                            if ridx >= 0 && ridx < len(self.docs) {
+                                out.push(LspServer.build_publish_diagnostics(self.docs[ridx]))
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+            MDidChange => {
+                match params.get("textDocument") {
+                    Some(td) => {
+                        let uri = match td.get_str("uri") { Some(u) => u, None => "" }
+                        let ver = match td.get_int("version") { Some(v) => v, None => 1 }
+                        let idx = self.find_doc_idx(uri)
+                        if idx >= 0 && idx < len(self.docs) {
+                            var updated = self.docs[idx].text
+                            match params.get("contentChanges") {
+                                Some(changes) => {
+                                    var ci = 0
+                                    while ci < changes.len()
+                                        invariant ci >= 0
+                                    {
+                                        match changes.at(ci) {
+                                            Some(chg) => {
+                                                updated = LspServer.apply_content_change(updated, chg)
+                                            }
+                                            None => {}
+                                        }
+                                        ci = loader.sat_inc(ci)
+                                    }
+                                }
+                                None => {}
+                            }
+                            self.docs[idx] = OpenDoc.open(uri, ver, updated)
+                            self.refresh_open_doc_cycles()
+                            out.push(LspServer.build_publish_diagnostics(self.docs[idx]))
+                        }
+                    }
+                    None => {}
+                }
+            }
+            MDidClose => {
+                match params.get("textDocument") {
+                    Some(td) => {
+                        let uri = match td.get_str("uri") { Some(u) => u, None => "" }
+                        var kept List[OpenDoc] = []
+                        var i = 0
+                        while i < len(self.docs) {
+                            if self.docs[i].uri != uri {
+                                kept.push(self.docs[i])
+                            }
+                            i = loader.sat_inc(i)
+                        }
+                        self.docs = kept
+                        self.refresh_open_doc_cycles()
+                        var clear_p = json.JsonValue.object()
+                        clear_p.put("uri", json.JStr(uri))
+                        clear_p.put("diagnostics", json.JsonValue.array())
+                        out.push(JsonRpcCodec.notification("textDocument/publishDiagnostics", clear_p))
+                    }
+                    None => {}
+                }
+            }
+            MDocSymbol => {
+                let res = match params.get("textDocument") {
+                    Some(td) => {
+                        let uri = match td.get_str("uri") { Some(u) => u, None => "" }
+                        let idx = self.find_doc_idx(uri)
+                        if idx >= 0 && idx < len(self.docs) {
+                            DocAnalyzer.document_symbols_json(self.docs[idx])
+                        } else {
+                            json.JsonValue.array()
+                        }
+                    }
+                    None => json.JsonValue.array()
+                }
+                match id_opt {
+                    Some(idv) => { out.push(JsonRpcCodec.response_ok(idv, res)) }
+                    None => {}
+                }
+            }
+            MHover => {
+                let res = match LspServer.extract_uri_and_pos(params) {
+                    Some(up) => {
+                        let idx = self.find_doc_idx(up.0)
+                        if idx >= 0 && idx < len(self.docs) {
+                            DocAnalyzer.hover_json(self.docs[idx], up.1, self.docs, self.workspace)
+                        } else {
+                            json.JsonValue.null()
+                        }
+                    }
+                    None => json.JsonValue.null()
+                }
+                match id_opt {
+                    Some(idv) => { out.push(JsonRpcCodec.response_ok(idv, res)) }
+                    None => {}
+                }
+            }
+            MDefinition => {
+                let res = match LspServer.extract_uri_and_pos(params) {
+                    Some(up) => {
+                        let idx = self.find_doc_idx(up.0)
+                        if idx >= 0 && idx < len(self.docs) {
+                            DocAnalyzer.definition_json(self.docs[idx], up.1, self.docs, self.workspace)
+                        } else {
+                            json.JsonValue.null()
+                        }
+                    }
+                    None => json.JsonValue.null()
+                }
+                match id_opt {
+                    Some(idv) => { out.push(JsonRpcCodec.response_ok(idv, res)) }
+                    None => {}
+                }
+            }
+            MFormatting => {
+                let res = match params.get("textDocument") {
+                    Some(td) => {
+                        let uri = match td.get_str("uri") { Some(u) => u, None => "" }
+                        let idx = self.find_doc_idx(uri)
+                        if idx >= 0 && idx < len(self.docs) {
+                            DocAnalyzer.formatting_json(self.docs[idx])
+                        } else {
+                            json.JsonValue.array()
+                        }
+                    }
+                    None => json.JsonValue.array()
+                }
+                match id_opt {
+                    Some(idv) => { out.push(JsonRpcCodec.response_ok(idv, res)) }
+                    None => {}
+                }
+            }
+            MProofGoals => {
+                let res = match LspServer.extract_uri_and_pos(params) {
+                    Some(up) => {
+                        let idx = self.find_doc_idx(up.0)
+                        if idx >= 0 && idx < len(self.docs) {
+                            DocAnalyzer.proof_goals_json(self.docs[idx], up.1)
+                        } else {
+                            var empty = json.JsonValue.object()
+                            empty.put("inProof", json.JBool(false))
+                            empty.put("goals", json.JsonValue.array())
+                            empty
+                        }
+                    }
+                    None => {
+                        var empty = json.JsonValue.object()
+                        empty.put("inProof", json.JBool(false))
+                        empty.put("goals", json.JsonValue.array())
+                        empty
+                    }
+                }
+                match id_opt {
+                    Some(idv) => { out.push(JsonRpcCodec.response_ok(idv, res)) }
+                    None => {}
+                }
+            }
+            MUnknown => {
+                match id_opt {
+                    Some(idv) => {
+                        out.push(JsonRpcCodec.response_err(idv, -32601, "method not found: " ++ method_name))
+                    }
+                    None => {}
+                }
+            }
+        }
+        out
+    }
+
+    /// Replays a framed Content-Length stream end-to-end and returns all raw JSON outgoing messages.
+    pub fn handle_framed_stream(inout self, stream Text) Result[List[Text], Text] {
+        let frames = match JsonRpcCodec.decode_all_frames(stream) {
+            Ok(fs_list) => fs_list
+            Err(e) => { return Err(e) }
+        }
+        var responses List[Text] = []
+        var i = 0
+        while i < len(frames) {
+            let emitted = self.handle_message(frames[i])
+            var j = 0
+            while j < len(emitted) {
+                responses.push(emitted[j])
+                j = loader.sat_inc(j)
+            }
+            if self.exit_requested {
+                break
+            }
+            i = loader.sat_inc(i)
+        }
+        Ok(responses)
+    }
+
+    /// Runs the live stdio LSP event loop (`Content-Length` over fd 0 / fd 1).
+    pub fn run_stdio_loop(inout self) Int {
+        var pending = Bytes.with_capacity(4096)
+        while !self.exit_requested {
+            match JsonRpcCodec.read_stdio_frame(pending) {
+                Ok(Some(body)) => {
+                    let emitted = self.handle_message(body)
+                    var i = 0
+                    while i < len(emitted) {
+                        discard JsonRpcCodec.write_stdio_frame(emitted[i])
+                        i = loader.sat_inc(i)
+                    }
+                }
+                Ok(None) => { break }
+                Err(_) => { return 1 }
+            }
+        }
+        if self.shutdown_requested { 0 } else { 1 }
+    }
+}

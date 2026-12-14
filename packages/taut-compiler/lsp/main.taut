@@ -1,0 +1,262 @@
+// packages/taut-compiler/lsp/main.taut
+// Standalone Pure-Taut LSP Server & Project Graph CLI (`taut-lsp-pure`):
+//   taut-lsp-pure                         (stdio LSP 3.17 server)
+//   taut-lsp-pure --stdio                 (stdio LSP 3.17 server)
+//   taut-lsp-pure --check-graph <dir> [--std <dir>] [--include-tests]
+//   taut-lsp-pure --self-test
+//   taut-lsp-pure --help
+
+import std.encoding.json
+import std.os.args
+import std.os.io
+import std.text
+import taut_compiler.loader
+import taut_compiler.syntax
+
+pub record LspCli {
+    pub version Text
+}
+
+impl LspCli {
+    pub pure fn new() LspCli {
+        LspCli { version = "0.7.0" }
+    }
+
+    pub pure fn usage() Text {
+        let b = text.TextBuilder.new()
+        b.push_line("taut-lsp-pure — Pure-Taut Multi-File Loader & LSP 3.17 Server (D-75 Stage 3)")
+        b.push_line("")
+        b.push_line("Usage:")
+        b.push_line("  taut-lsp-pure [--stdio]                                   Run stdio LSP server")
+        b.push_line("  taut-lsp-pure --check-graph <dir> [--std <dir>] [--tests] Load & verify module DAG")
+        b.push_line("  taut-lsp-pure --self-test                                 Verify pins, DAG & LSP replay")
+        b.push_line("  taut-lsp-pure --help                                      Show help")
+        b.finish()
+    }
+
+    pure fn build_request(id Int, method Text, params json.JsonValue) Text {
+        var obj = json.JsonValue.object()
+        obj.put("jsonrpc", json.JStr("2.0"))
+        obj.put("id", json.JInt(id))
+        obj.put("method", json.JStr(method))
+        obj.put("params", params)
+        JsonRpcCodec.encode_frame(obj.stringify())
+    }
+
+    pure fn build_notif(method Text, params json.JsonValue) Text {
+        var obj = json.JsonValue.object()
+        obj.put("jsonrpc", json.JStr("2.0"))
+        obj.put("method", json.JStr(method))
+        obj.put("params", params)
+        JsonRpcCodec.encode_frame(obj.stringify())
+    }
+
+    /// Exercises all 20 pinned pure kernels (10 syntax + 5 loader + 5 LSP),
+    /// pure DAG + E0102 cycle checks, UTF-16 CJK/emoji PosMapper roundtrip,
+    /// and a full end-to-end framed LSP session replay.
+    pub fn run_self_test() Result[Text, Text] {
+        // 1. Wire all 10 syntax pinned kernels on the live path
+        if syntax.node_id_is_valid(0) || !syntax.node_id_is_valid(1) {
+            return Err("syntax.node_id_is_valid failed")
+        }
+        if syntax.node_id_next(0) != 1 {
+            return Err("syntax.node_id_next failed")
+        }
+        if !syntax.span_ordered(0, 8) || syntax.span_merge_start(8, 2) != 2 || syntax.span_merge_end(2, 9) != 9 {
+            return Err("syntax.span kernels failed")
+        }
+        if !syntax.lex_step_progress(0, 1, 5) || !syntax.lex_span_within(0, 4, 5) {
+            return Err("syntax.lexer kernels failed")
+        }
+        if syntax.pratt_binop_prec(17) != 9 || !syntax.pratt_should_bind(9, 8) || syntax.pratt_next_min_bp(8) != 9 {
+            return Err("syntax.pratt kernels failed")
+        }
+
+        // 2. Wire all 5 loader pinned kernels on the live path
+        if !loader.toposort_edge_respects_order(0, 1) || loader.toposort_edge_respects_order(2, 1) {
+            return Err("loader.toposort_edge_respects_order failed")
+        }
+        if !loader.dfs_is_back_edge(1) || loader.dfs_is_back_edge(0) || loader.dfs_is_back_edge(2) {
+            return Err("loader.dfs_is_back_edge failed")
+        }
+        if loader.dfs_next_color(0) != 1 || loader.dfs_next_color(1) != 2 {
+            return Err("loader.dfs_next_color failed")
+        }
+        if !loader.topo_rank_valid(0, 3) || loader.topo_rank_valid(3, 3) {
+            return Err("loader.topo_rank_valid failed")
+        }
+        if loader.visit_color_tag_safe(99) != 0 || loader.visit_color_tag_safe(2) != 2 {
+            return Err("loader.visit_color_tag_safe failed")
+        }
+
+        // 3. Wire all 5 LSP pinned kernels on the live path
+        if !frame_len_valid(64, MAX_FRAME_BYTES) || frame_len_valid(-1, MAX_FRAME_BYTES) {
+            return Err("lsp.frame_len_valid failed")
+        }
+        if !frame_slice_in_bounds(20, 10, 30) || frame_slice_in_bounds(20, 11, 30) {
+            return Err("lsp.frame_slice_in_bounds failed")
+        }
+        if utf8_lead_byte_len(65) != 1 || utf8_lead_byte_len(228) != 3 || utf8_lead_byte_len(240) != 4 {
+            return Err("lsp.utf8_lead_byte_len failed")
+        }
+        if utf8_codepoint_utf16_units(3) != 1 || utf8_codepoint_utf16_units(4) != 2 {
+            return Err("lsp.utf8_codepoint_utf16_units failed")
+        }
+        if utf16_pos_step_monotone(0, 2) != 2 {
+            return Err("lsp.utf16_pos_step_monotone failed")
+        }
+
+        // 4. Pure DAG sort + E0102 cycle negative control
+        let dag_res = loader.TopoSorter.sort([
+                loader.TopoNode.new("app", ["mid", "core"]),
+                loader.TopoNode.new("mid", ["core"]),
+                loader.TopoNode.new("core", []),
+        ])
+        if !dag_res.ok || len(dag_res.order) != 3 || dag_res.order[0] != "core" || dag_res.order[2] != "app" {
+            return Err("DAG topological order failed")
+        }
+        let cyc_res = loader.TopoSorter.sort([
+                loader.TopoNode.new("a", ["b"]),
+                loader.TopoNode.new("b", ["c"]),
+                loader.TopoNode.new("c", ["a"]),
+        ])
+        if cyc_res.ok || len(cyc_res.cycle) < 3 {
+            return Err("E0102 cycle detection failed")
+        }
+
+        // 5. UTF-8 <-> UTF-16 CJK + emoji PosMapper roundtrip
+        let uni = "let s = \"中文🚀ok\"\n"
+        let pm = PosMapper.new(uni)
+        let ok_off = if uni.len() >= 4 { uni.len() - 4 } else { 0 }
+        let p_ok = pm.offset_to_pos(Utf8Off.from(ok_off))
+        let back_off = pm.pos_to_offset(p_ok)
+        if back_off.raw() != ok_off {
+            return Err("UTF-16 PosMapper roundtrip failed")
+        }
+
+        // 6. Full framed LSP session replay
+        let sample_uri = "file:///virtual/demo.taut"
+        let sample_src = "@distinct\npub type Score = Int where self >= 0\n\n@verify.pin(\"proofs/Demo.lean#thm_inc\")\npub pure fn inc_score(x Int) Int\n    requires x >= 0\n    ensures result == x + 1\n{\n    x + 1\n}\n\npub fn main() Int {\n    inc_score(41)\n}\n"
+        let b = text.TextBuilder.new()
+        b.push(LspCli.build_request(1, "initialize", json.JsonValue.object()))
+        b.push(LspCli.build_notif("initialized", json.JsonValue.object()))
+
+        var td_open = json.JsonValue.object()
+        td_open.put("uri", json.JStr(sample_uri))
+        td_open.put("languageId", json.JStr("taut"))
+        td_open.put("version", json.JInt(1))
+        td_open.put("text", json.JStr(sample_src))
+        var open_p = json.JsonValue.object()
+        open_p.put("textDocument", td_open)
+        b.push(LspCli.build_notif("textDocument/didOpen", open_p))
+
+        var td_ref = json.JsonValue.object()
+        td_ref.put("uri", json.JStr(sample_uri))
+        var sym_p = json.JsonValue.object()
+        sym_p.put("textDocument", td_ref)
+        b.push(LspCli.build_request(2, "textDocument/documentSymbol", sym_p))
+
+        var hov_p = json.JsonValue.object()
+        hov_p.put("textDocument", td_ref)
+        hov_p.put("position", LspPos.new(12, 6).to_json())
+        b.push(LspCli.build_request(3, "textDocument/hover", hov_p))
+        b.push(LspCli.build_request(4, "textDocument/definition", hov_p))
+
+        var fmt_p = json.JsonValue.object()
+        fmt_p.put("textDocument", td_ref)
+        b.push(LspCli.build_request(5, "textDocument/formatting", fmt_p))
+
+        var pg_p = json.JsonValue.object()
+        pg_p.put("textDocument", td_ref)
+        pg_p.put("position", LspPos.new(5, 4).to_json())
+        b.push(LspCli.build_request(6, "taut/proofGoals", pg_p))
+
+        b.push(LspCli.build_request(7, "shutdown", json.JsonValue.object()))
+        b.push(LspCli.build_notif("exit", json.JsonValue.object()))
+
+        var srv = LspServer.new()
+        let stream = b.finish()
+        let out = match srv.handle_framed_stream(stream) {
+            Ok(msgs) => msgs
+            Err(e) => { return Err("LSP stream replay failed: " ++ e) }
+        }
+        // Expected 8 outgoing messages: init, publishDiagnostics, documentSymbol, hover, definition, formatting, proofGoals, shutdown
+        if len(out) != 8 || !srv.shutdown_requested || !srv.exit_requested {
+            return Err("unexpected LSP replay message count")
+        }
+        if !out[2].contains("inc_score") || !out[3].contains("@verify.pin") || !out[4].contains(sample_uri)
+            || !out[5].contains("newText") || !out[6].contains("pinned") {
+            return Err("LSP replay response payload mismatch")
+        }
+        Ok("SELF-TEST PASS: 20/20 pinned kernels wired | DAG+E0102 ok | UTF-16 CJK/emoji ok | LSP 8/8 responses ok")
+    }
+
+    pub fn run_argv(argv List[Text]) Int {
+        if len(argv) == 0 {
+            var srv = LspServer.new()
+            return srv.run_stdio_loop()
+        }
+        var mode = "stdio"
+        var target_dir = ""
+        var std_override = ""
+        var include_tests = false
+
+        var i = 0
+        while i < len(argv) {
+            let a = argv[i]
+            if a == "--help" || a == "-h" {
+                io.print(LspCli.usage())
+                return 0
+            } else if a == "--self-test" {
+                mode = "self-test"
+            } else if a == "--stdio" {
+                mode = "stdio"
+            } else if a == "--tests" || a == "--include-tests" {
+                include_tests = true
+            } else if a == "--check-graph" {
+                mode = "check-graph"
+                if loader.sat_inc(i) < len(argv) {
+                    i = loader.sat_inc(i)
+                    target_dir = argv[i]
+                }
+            } else if a == "--std" {
+                if loader.sat_inc(i) < len(argv) {
+                    i = loader.sat_inc(i)
+                    std_override = argv[i]
+                }
+            } else if target_dir.is_empty() && !a.starts_with("-") {
+                target_dir = a
+            }
+            i = loader.sat_inc(i)
+        }
+
+        if mode == "self-test" {
+            match LspCli.run_self_test() {
+                Ok(msg) => {
+                    io.println(msg)
+                    return 0
+                }
+                Err(e) => {
+                    io.eprintln("FAIL: " ++ e)
+                    return 1
+                }
+            }
+        }
+        if mode == "check-graph" {
+            if target_dir.is_empty() {
+                io.eprintln("error: --check-graph requires a project directory path")
+                return 1
+            }
+            let proj = loader.ProjectLoader.load_project(target_dir, std_override, include_tests)
+            io.print(loader.ProjectLoader.format_report(proj))
+            if proj.is_ok() { return 0 } else { return 1 }
+        }
+        var srv = LspServer.with_std(std_override)
+        srv.run_stdio_loop()
+    }
+}
+
+pub fn main() Int {
+    let cli_args = args.program_args()
+    LspCli.run_argv(cli_args)
+}

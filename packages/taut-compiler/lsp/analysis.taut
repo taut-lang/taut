@@ -1,0 +1,740 @@
+// packages/taut-compiler/lsp/analysis.taut
+// LSP document representation & semantic/syntactic providers built directly on
+// `taut_compiler.syntax` and `taut_compiler.loader`:
+//   - publishDiagnostics (syntax errors + E0102 import cycles)
+//   - textDocument/documentSymbol (hierarchical functions, types, impl methods)
+//   - textDocument/hover (signatures, where refinements, @distinct/@linear/@verify.pin badges)
+//   - textDocument/definition (same-file, open-doc, and cross-file loaded module resolution)
+//   - textDocument/formatting (delegated directly to `syntax.SyntaxFmt.format_program`)
+//   - taut/proofGoals (structured @verify.pin + requires/ensures/where/proof summary)
+
+import std.encoding.json
+import std.text
+import taut_compiler.loader
+import taut_compiler.syntax
+
+pub record OpenDoc {
+    pub uri          Text
+    pub path         Text
+    pub version      DocVersion
+    pub text         Text
+    pub mapper       PosMapper
+    pub parsed       syntax.ParseOutput
+    pub imports      List[loader.ImportRef]
+    pub cycle_errors List[loader.LoaderError]
+}
+
+impl OpenDoc {
+    pub pure fn uri_to_path(uri Text) Text {
+        match uri.strip_prefix("file://") {
+            Some(p) => loader.PathUtil.normalize(p)
+            None => uri
+        }
+    }
+
+    pub pure fn path_to_uri(path Text) Text {
+        if path.starts_with("file://") {
+            path
+        } else if path.starts_with("/") {
+            "file://" ++ path
+        } else {
+            "file:///" ++ path
+        }
+    }
+
+    pub pure fn open(uri Text, version Int, content Text) OpenDoc {
+        let ver = if version < 0 { 0 } else { version }
+        let parsed = syntax.Parser.parse_source_with_recovery(content)
+        let imps = loader.ImportNormalizer.extract_imports(parsed.arena, parsed.program)
+        OpenDoc {
+            uri = uri
+            path = OpenDoc.uri_to_path(uri)
+            version = DocVersion.from(ver)
+            text = content
+            mapper = PosMapper.new(content)
+            parsed = parsed
+            imports = imps
+            cycle_errors = []
+        }
+    }
+}
+
+pub record DocAnalyzer {
+    pub strict Bool
+}
+
+impl DocAnalyzer {
+    pub pure fn new() DocAnalyzer {
+        DocAnalyzer { strict = true }
+    }
+
+    pure fn is_ident_byte(b Int) Bool {
+        (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z')
+            || (b >= b'0' && b <= b'9') || b == b'_'
+    }
+
+    /// Extracts `(qualifier, ident)` at UTF-8 byte offset `off` (e.g. `foo.bar` -> `("foo", "bar")`).
+    pub pure fn symbol_at_offset(src Text, off Int) (Text, Text) {
+        let n = src.len()
+        if n == 0 {
+            return ("", "")
+        }
+        var p = if off < 0 {
+            0
+        } else if off >= n {
+            loader.sat_dec(n)
+        } else {
+            off
+        }
+        if !DocAnalyzer.is_ident_byte(src.byte_at(p)) && p > 0
+            && DocAnalyzer.is_ident_byte(src.byte_at(loader.sat_dec(p))) {
+            p = loader.sat_dec(p)
+        }
+        if !DocAnalyzer.is_ident_byte(src.byte_at(p)) {
+            return ("", "")
+        }
+        var start = p
+        while start > 0 && DocAnalyzer.is_ident_byte(src.byte_at(loader.sat_dec(start))) {
+            start = loader.sat_dec(start)
+        }
+        var end = p
+        while end < n && DocAnalyzer.is_ident_byte(src.byte_at(end)) {
+            end = loader.sat_inc(end)
+        }
+        let ident = loader.safe_slice(src, start, end)
+        var qual = ""
+        if start >= 2 && src.byte_at(loader.sat_dec(start)) == b'.' {
+            var qend = loader.sat_dec(start)
+            var qstart = qend
+            while qstart > 0 && DocAnalyzer.is_ident_byte(src.byte_at(loader.sat_dec(qstart))) {
+                qstart = loader.sat_dec(qstart)
+            }
+            if qstart < qend {
+                qual = loader.safe_slice(src, qstart, qend)
+            }
+        }
+        (qual, ident)
+    }
+
+    pure fn decl_symbol_kind(kind syntax.DeclKind) SymbolKindTag {
+        match kind {
+            DkFn | DkExtern | DkMacro => SymbolKindTag.SkFunction
+            DkRecord | DkUnion => SymbolKindTag.SkStruct
+            DkEnum => SymbolKindTag.SkEnum
+            DkTrait => SymbolKindTag.SkInterface
+            DkImpl | DkImport => SymbolKindTag.SkModule
+            DkTypeAlias => SymbolKindTag.SkTypeParam
+            DkConst => SymbolKindTag.SkConstant
+            DkStaticVar => SymbolKindTag.SkVariable
+            _ => SymbolKindTag.SkVariable
+        }
+    }
+
+    pure fn render_type(arena syntax.AstArena, tid syntax.TypeId, depth Int) Text {
+        if !tid.is_some() || depth > 16 {
+            return ""
+        }
+        let idx = tid.raw() - 1
+        if idx < 0 || idx >= len(arena.types) {
+            return ""
+        }
+        let t = arena.types[idx]
+        let b = text.TextBuilder.new()
+        match t.kind {
+            TyNamed => {
+                b.push(t.name)
+                if len(t.args) > 0 {
+                    b.push("[")
+                    var i = 0
+                    while i < len(t.args) {
+                        if i > 0 { b.push(", ") }
+                        b.push(DocAnalyzer.render_type(arena, t.args[i], loader.sat_inc(depth)))
+                        i = loader.sat_inc(i)
+                    }
+                    b.push("]")
+                }
+            }
+            TyDyn => {
+                b.push("dyn ")
+                b.push(t.name)
+            }
+            TyTuple => {
+                b.push("(")
+                var i = 0
+                while i < len(t.args) {
+                    if i > 0 { b.push(", ") }
+                    b.push(DocAnalyzer.render_type(arena, t.args[i], loader.sat_inc(depth)))
+                    i = loader.sat_inc(i)
+                }
+                b.push(")")
+            }
+            TyArray => {
+                b.push("[")
+                if len(t.args) > 0 {
+                    b.push(DocAnalyzer.render_type(arena, t.args[0], loader.sat_inc(depth)))
+                }
+                b.push("; N]")
+            }
+            TyFn => { b.push("fn(...)") }
+            TyInferred => { b.push("_") }
+        }
+        b.finish()
+    }
+
+    pure fn render_expr_short(arena syntax.AstArena, eid syntax.ExprId, depth Int) Text {
+        if !eid.is_some() || depth > 16 {
+            return ""
+        }
+        let idx = eid.raw() - 1
+        if idx < 0 || idx >= len(arena.exprs) {
+            return ""
+        }
+        let e = arena.exprs[idx]
+        let b = text.TextBuilder.new()
+        match e.kind {
+            ExInt | ExFloat | ExBool | ExIdent => { b.push(e.text) }
+            ExStr => {
+                b.push("\"")
+                b.push(e.text)
+                b.push("\"")
+            }
+            ExBinary => {
+                b.push(DocAnalyzer.render_expr_short(arena, e.lhs, loader.sat_inc(depth)))
+                b.push(" ")
+                b.push(DocAnalyzer.binop_sym(e.bin_op))
+                b.push(" ")
+                b.push(DocAnalyzer.render_expr_short(arena, e.rhs, loader.sat_inc(depth)))
+            }
+            ExUnary => {
+                b.push(e.un_op.name())
+                b.push("(")
+                b.push(DocAnalyzer.render_expr_short(arena, e.lhs, loader.sat_inc(depth)))
+                b.push(")")
+            }
+            ExField => {
+                b.push(DocAnalyzer.render_expr_short(arena, e.lhs, loader.sat_inc(depth)))
+                b.push(".")
+                b.push(e.text)
+            }
+            ExCall => {
+                b.push(DocAnalyzer.render_expr_short(arena, e.lhs, loader.sat_inc(depth)))
+                b.push("(")
+                var i = 0
+                while i < len(e.args) {
+                    if i > 0 { b.push(", ") }
+                    b.push(DocAnalyzer.render_expr_short(arena, e.args[i], loader.sat_inc(depth)))
+                    i = loader.sat_inc(i)
+                }
+                b.push(")")
+            }
+            _ => { b.push(e.kind.name()) }
+        }
+        b.finish()
+    }
+
+    pure fn binop_sym(op syntax.BinOpKind) Text {
+        match op {
+            BinOr => "||"
+            BinAnd => "&&"
+            BinEq => "=="
+            BinNe => "!="
+            BinLt => "<"
+            BinLe => "<="
+            BinGt => ">"
+            BinGe => ">="
+            BinAdd => "+"
+            BinSub => "-"
+            BinMul => "*"
+            BinDiv => "/"
+            BinRem => "%"
+            BinBitAnd => "&"
+            BinBitOr => "|"
+            BinBitXor => "^"
+            BinShl => "<<"
+            BinShr => ">>"
+            BinConcat => "++"
+            BinMatMul => "@"
+            BinNone => "?"
+        }
+    }
+
+    /// Formats a rich hover signature + attribute badges (`@distinct`, `@linear`, `@verify.pin`, `where`, `requires`/`ensures`).
+    pub pure fn format_hover_markdown(arena syntax.AstArena, d syntax.DeclNode, owner_type Text) Text {
+        let b = text.TextBuilder.new()
+        b.push("```taut\n")
+        // Attributes
+        var badges List[Text] = []
+        var ai = 0
+        while ai < len(d.attrs) {
+            let ap = d.attrs[ai].path
+            b.push("@")
+            b.push(ap)
+            if len(d.attrs[ai].args) > 0 {
+                b.push("(")
+                var aj = 0
+                while aj < len(d.attrs[ai].args) {
+                    if aj > 0 { b.push(", ") }
+                    b.push(DocAnalyzer.render_expr_short(arena, d.attrs[ai].args[aj], 0))
+                    aj = loader.sat_inc(aj)
+                }
+                b.push(")")
+            }
+            b.push("\n")
+            if ap == "distinct" {
+                badges.push("@distinct")
+            } else if ap == "linear" {
+                badges.push("@linear")
+            } else if ap == "verify.pin" {
+                badges.push("@verify.pin")
+            } else if ap == "mem.no_heap" {
+                badges.push("@mem.no_heap")
+            }
+            ai = loader.sat_inc(ai)
+        }
+        match d.vis {
+            VisPub => { b.push("pub ") }
+            VisPubPkg => { b.push("pub(pkg) ") }
+            VisPrivate => {}
+        }
+        if d.is_proof { b.push("proof ") }
+        if d.is_ghost { b.push("ghost ") }
+        if d.is_pure { b.push("pure ") }
+        if d.is_async { b.push("async ") }
+        if d.is_unsafe { b.push("unsafe ") }
+        match d.kind {
+            DkFn | DkExtern => {
+                b.push("fn ")
+                if !owner_type.is_empty() {
+                    b.push(owner_type)
+                    b.push(".")
+                }
+                b.push(d.name)
+                b.push("(")
+                var pi = 0
+                while pi < len(d.params) {
+                    if pi > 0 { b.push(", ") }
+                    if d.params[pi].is_inout { b.push("inout ") }
+                    b.push(d.params[pi].name)
+                    if d.params[pi].ty.is_some() {
+                        b.push(" ")
+                        b.push(DocAnalyzer.render_type(arena, d.params[pi].ty, 0))
+                    }
+                    pi = loader.sat_inc(pi)
+                }
+                b.push(")")
+                if d.ret_ty.is_some() {
+                    b.push(" ")
+                    b.push(DocAnalyzer.render_type(arena, d.ret_ty, 0))
+                }
+            }
+            DkRecord => {
+                b.push("record ")
+                b.push(d.name)
+            }
+            DkEnum => {
+                b.push("enum ")
+                b.push(d.name)
+            }
+            DkTrait => {
+                b.push("trait ")
+                b.push(d.name)
+            }
+            DkTypeAlias => {
+                b.push("type ")
+                b.push(d.name)
+                if d.ret_ty.is_some() {
+                    b.push(" = ")
+                    b.push(DocAnalyzer.render_type(arena, d.ret_ty, 0))
+                }
+                if len(d.clauses) > 0 {
+                    b.push(" where ")
+                    b.push(DocAnalyzer.render_expr_short(arena, d.clauses[0], 0))
+                } else if d.expr.is_some() {
+                    b.push(" where ")
+                    b.push(DocAnalyzer.render_expr_short(arena, d.expr, 0))
+                }
+            }
+            DkConst => {
+                b.push("const ")
+                b.push(d.name)
+            }
+            _ => {
+                b.push(d.kind.name())
+                b.push(" ")
+                b.push(d.name)
+            }
+        }
+        if d.kind.tag() != syntax.DeclKind.DkTypeAlias.tag() {
+            var ci = 0
+            while ci < len(d.clauses) {
+                b.push("\n    contract ")
+                b.push(DocAnalyzer.render_expr_short(arena, d.clauses[ci], 0))
+                ci = loader.sat_inc(ci)
+            }
+        }
+        b.push("\n```")
+        if len(badges) > 0 {
+            b.push("\n\nBadges: ")
+            var bi = 0
+            while bi < len(badges) {
+                if bi > 0 { b.push(" | ") }
+                b.push("`")
+                b.push(badges[bi])
+                b.push("`")
+                bi = loader.sat_inc(bi)
+            }
+        }
+        b.finish()
+    }
+
+    /// Emits LSP `publishDiagnostics` diagnostics array for syntax errors + import cycle errors.
+    pub pure fn diagnostics_json(doc OpenDoc) json.JsonValue {
+        var arr = json.JsonValue.array()
+        var i = 0
+        while i < len(doc.parsed.errors) {
+            let err = doc.parsed.errors[i]
+            var d = json.JsonValue.object()
+            d.put("range", doc.mapper.span_to_range(err.span).to_json())
+            d.put("severity", json.JInt(DiagSeverity.SevError.tag() as Int))
+            d.put("code", json.JStr(err.code))
+            d.put("source", json.JStr("taut-lsp-pure"))
+            d.put("message", json.JStr(err.message))
+            arr.append(d)
+            i = loader.sat_inc(i)
+        }
+        var ci = 0
+        while ci < len(doc.cycle_errors) {
+            let cerr = doc.cycle_errors[ci]
+            var d = json.JsonValue.object()
+            d.put("range", LspRange.new(LspPos.new(0, 0), LspPos.new(0, 1)).to_json())
+            d.put("severity", json.JInt(DiagSeverity.SevError.tag() as Int))
+            d.put("code", json.JStr(cerr.code))
+            d.put("source", json.JStr("taut-loader-pure"))
+            d.put("message", json.JStr(cerr.message))
+            arr.append(d)
+            ci = loader.sat_inc(ci)
+        }
+        arr
+    }
+
+    /// Emits hierarchical LSP `DocumentSymbol[]` for all declarations and impl/trait methods.
+    pub pure fn document_symbols_json(doc OpenDoc) json.JsonValue {
+        let arena = doc.parsed.arena
+        let prog = doc.parsed.program
+        var arr = json.JsonValue.array()
+        var i = 0
+        while i < len(prog.decls) {
+            let did = prog.decls[i]
+            if did.is_some() {
+                let idx = did.raw() - 1
+                if idx >= 0 && idx < len(arena.decls) {
+                    let d = arena.decls[idx]
+                    if d.kind.tag() != syntax.DeclKind.DkImport.tag() {
+                        let range_j = doc.mapper.span_to_range(d.span).to_json()
+                        var sym = json.JsonValue.object()
+                        let disp_name = if d.kind.tag() == syntax.DeclKind.DkImpl.tag() && !d.target_name.is_empty() {
+                            "impl " ++ d.target_name ++ " for " ++ d.name
+                        } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                            "impl " ++ d.name
+                        } else {
+                            d.name
+                        }
+                        sym.put("name", json.JStr(disp_name))
+                        sym.put("kind", json.JInt(DocAnalyzer.decl_symbol_kind(d.kind).tag() as Int))
+                        sym.put("range", range_j)
+                        sym.put("selectionRange", range_j)
+                        if len(d.methods) > 0 {
+                            var children = json.JsonValue.array()
+                            var mi = 0
+                            while mi < len(d.methods) {
+                                let mdid = d.methods[mi]
+                                if mdid.is_some() {
+                                    let midx = mdid.raw() - 1
+                                    if midx >= 0 && midx < len(arena.decls) {
+                                        let m = arena.decls[midx]
+                                        let mr = doc.mapper.span_to_range(m.span).to_json()
+                                        var msym = json.JsonValue.object()
+                                        msym.put("name", json.JStr(m.name))
+                                        msym.put("kind", json.JInt(SymbolKindTag.SkMethod.tag() as Int))
+                                        msym.put("range", mr)
+                                        msym.put("selectionRange", mr)
+                                        children.append(msym)
+                                    }
+                                }
+                                mi = loader.sat_inc(mi)
+                            }
+                            sym.put("children", children)
+                        }
+                        arr.append(sym)
+                    }
+                }
+            }
+            i = loader.sat_inc(i)
+        }
+        arr
+    }
+
+    /// Searches a single parsed AST for a top-level declaration or method matching `(qual, name)`.
+    pure fn find_decl_in_ast(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        qual Text,
+        name Text
+    ) Option[(syntax.DeclNode, Text)] {
+        var i = 0
+        while i < len(prog.decls) {
+            let did = prog.decls[i]
+            if did.is_some() {
+                let idx = did.raw() - 1
+                if idx >= 0 && idx < len(arena.decls) {
+                    let d = arena.decls[idx]
+                    if d.kind.tag() != syntax.DeclKind.DkImport.tag()
+                        && d.kind.tag() != syntax.DeclKind.DkImpl.tag()
+                        && d.name == name {
+                        return Some((d, ""))
+                    }
+                    if d.kind.tag() == syntax.DeclKind.DkImpl.tag() || d.kind.tag() == syntax.DeclKind.DkTrait.tag() {
+                        if qual.is_empty() || qual == d.name {
+                            var mi = 0
+                            while mi < len(d.methods) {
+                                let mdid = d.methods[mi]
+                                if mdid.is_some() {
+                                    let midx = mdid.raw() - 1
+                                    if midx >= 0 && midx < len(arena.decls) {
+                                        let m = arena.decls[midx]
+                                        if m.name == name {
+                                            return Some((m, d.name))
+                                        }
+                                    }
+                                }
+                                mi = loader.sat_inc(mi)
+                            }
+                        }
+                    }
+                }
+            }
+            i = loader.sat_inc(i)
+        }
+        None
+    }
+
+    /// Resolves `(qual, name)` across current doc, all open docs, and loaded project files.
+    pure fn lookup_symbol(
+        doc OpenDoc,
+        qual Text,
+        name Text,
+        open_docs List[OpenDoc],
+        ws Option[loader.LoadedProject]
+    ) Option[(Text, PosMapper, syntax.AstArena, syntax.DeclNode, Text)] {
+        if name.is_empty() {
+            return None
+        }
+        // 1. Current document
+        match DocAnalyzer.find_decl_in_ast(doc.parsed.arena, doc.parsed.program, qual, name) {
+            Some(found) => {
+                return Some((doc.uri, doc.mapper, doc.parsed.arena, found.0, found.1))
+            }
+            None => {}
+        }
+        // 2. Other open documents in the LSP session
+        var oi = 0
+        while oi < len(open_docs) {
+            let od = open_docs[oi]
+            if od.uri != doc.uri {
+                match DocAnalyzer.find_decl_in_ast(od.parsed.arena, od.parsed.program, qual, name) {
+                    Some(found) => {
+                        return Some((od.uri, od.mapper, od.parsed.arena, found.0, found.1))
+                    }
+                    None => {}
+                }
+            }
+            oi = loader.sat_inc(oi)
+        }
+        // 3. Loaded project modules/files from `taut_compiler.loader`
+        match ws {
+            Some(proj) => {
+                var fi = 0
+                while fi < len(proj.files) {
+                    let lf = proj.files[fi]
+                    match DocAnalyzer.find_decl_in_ast(lf.arena, lf.program, qual, name) {
+                        Some(found) => {
+                            let uri = OpenDoc.path_to_uri(lf.path)
+                            return Some((uri, PosMapper.new(lf.source), lf.arena, found.0, found.1))
+                        }
+                        None => {}
+                    }
+                    fi = loader.sat_inc(fi)
+                }
+            }
+            None => {}
+        }
+        None
+    }
+
+    /// Handles `textDocument/hover` at `pos`.
+    pub pure fn hover_json(
+        doc OpenDoc,
+        pos LspPos,
+        open_docs List[OpenDoc],
+        ws Option[loader.LoadedProject]
+    ) json.JsonValue {
+        let off = doc.mapper.pos_to_offset(pos)
+        let sym = DocAnalyzer.symbol_at_offset(doc.text, off.raw())
+        match DocAnalyzer.lookup_symbol(doc, sym.0, sym.1, open_docs, ws) {
+            Some(hit) => {
+                let md = DocAnalyzer.format_hover_markdown(hit.2, hit.3, hit.4)
+                var contents = json.JsonValue.object()
+                contents.put("kind", json.JStr("markdown"))
+                contents.put("value", json.JStr(md))
+                var res = json.JsonValue.object()
+                res.put("contents", contents)
+                res
+            }
+            None => json.JsonValue.null()
+        }
+    }
+
+    /// Handles `textDocument/definition` at `pos`.
+    pub pure fn definition_json(
+        doc OpenDoc,
+        pos LspPos,
+        open_docs List[OpenDoc],
+        ws Option[loader.LoadedProject]
+    ) json.JsonValue {
+        let off = doc.mapper.pos_to_offset(pos)
+        let sym = DocAnalyzer.symbol_at_offset(doc.text, off.raw())
+        match DocAnalyzer.lookup_symbol(doc, sym.0, sym.1, open_docs, ws) {
+            Some(hit) => {
+                var loc = json.JsonValue.object()
+                loc.put("uri", json.JStr(hit.0))
+                loc.put("range", hit.1.span_to_range(hit.3.span).to_json())
+                loc
+            }
+            None => json.JsonValue.null()
+        }
+    }
+
+    /// Handles `textDocument/formatting` by delegating to `syntax.SyntaxFmt.format_program`.
+    pub pure fn formatting_json(doc OpenDoc) json.JsonValue {
+        if !doc.parsed.is_ok() {
+            return json.JsonValue.array()
+        }
+        let formatted = syntax.SyntaxFmt.format_program(doc.parsed.arena, doc.parsed.program)
+        var edit = json.JsonValue.object()
+        edit.put("range", doc.mapper.full_range().to_json())
+        edit.put("newText", json.JStr(formatted))
+        var arr = json.JsonValue.array()
+        arr.append(edit)
+        arr
+    }
+
+    /// Finds the enclosing declaration (or method) containing byte offset `off`.
+    pure fn find_enclosing_decl(arena syntax.AstArena, prog syntax.ProgramNode, off Int) Option[syntax.DeclNode] {
+        var i = 0
+        while i < len(prog.decls) {
+            let did = prog.decls[i]
+            if did.is_some() {
+                let idx = did.raw() - 1
+                if idx >= 0 && idx < len(arena.decls) {
+                    let d = arena.decls[idx]
+                    if off >= d.span.start.raw() && off <= d.span.end.raw() {
+                        // Prefer enclosing method inside impl/trait block if cursor is inside one
+                        var mi = 0
+                        while mi < len(d.methods) {
+                            let mdid = d.methods[mi]
+                            if mdid.is_some() {
+                                let midx = mdid.raw() - 1
+                                if midx >= 0 && midx < len(arena.decls) {
+                                    let m = arena.decls[midx]
+                                    if off >= m.span.start.raw() && off <= m.span.end.raw() {
+                                        return Some(m)
+                                    }
+                                }
+                            }
+                            mi = loader.sat_inc(mi)
+                        }
+                        return Some(d)
+                    }
+                }
+            }
+            i = loader.sat_inc(i)
+        }
+        None
+    }
+
+    /// Handles `taut/proofGoals` returning structured proof/contract/@verify.pin summary at cursor.
+    pub pure fn proof_goals_json(doc OpenDoc, pos LspPos) json.JsonValue {
+        let off = doc.mapper.pos_to_offset(pos)
+        let arena = doc.parsed.arena
+        match DocAnalyzer.find_enclosing_decl(arena, doc.parsed.program, off.raw()) {
+            None => {
+                var out = json.JsonValue.object()
+                out.put("inProof", json.JBool(false))
+                out.put("goals", json.JsonValue.array())
+                out
+            }
+            Some(d) => {
+                var pin_target = ""
+                var ai = 0
+                while ai < len(d.attrs) {
+                    if d.attrs[ai].path == "verify.pin" && len(d.attrs[ai].args) > 0 {
+                        pin_target = DocAnalyzer.render_expr_short(arena, d.attrs[ai].args[0], 0)
+                    }
+                    ai = loader.sat_inc(ai)
+                }
+                var goals = json.JsonValue.array()
+                var clauses = json.JsonValue.array()
+                var gid = 0
+                if !pin_target.is_empty() {
+                    var g = json.JsonValue.object()
+                    g.put("id", json.JInt(gid))
+                    g.put("kind", json.JStr("verify.pin"))
+                    g.put("target", json.JStr(pin_target))
+                    goals.append(g)
+                    gid = loader.sat_inc(gid)
+                }
+                if d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() && d.expr.is_some() {
+                    let w = DocAnalyzer.render_expr_short(arena, d.expr, 0)
+                    clauses.append(json.JStr("where " ++ w))
+                    var g = json.JsonValue.object()
+                    g.put("id", json.JInt(gid))
+                    g.put("kind", json.JStr("where"))
+                    g.put("target", json.JStr(w))
+                    goals.append(g)
+                    gid = loader.sat_inc(gid)
+                }
+                var ci = 0
+                while ci < len(d.clauses) {
+                    let ctext = DocAnalyzer.render_expr_short(arena, d.clauses[ci], 0)
+                    let is_where = d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag()
+                    clauses.append(json.JStr(if is_where { "where " ++ ctext } else { ctext }))
+                    var g = json.JsonValue.object()
+                    g.put("id", json.JInt(gid))
+                    g.put("kind", json.JStr(if is_where { "where" } else { "contract" }))
+                    g.put("target", json.JStr(ctext))
+                    goals.append(g)
+                    gid = loader.sat_inc(gid)
+                    ci = loader.sat_inc(ci)
+                }
+                let has_spec = d.is_proof || !pin_target.is_empty() || len(d.clauses) > 0
+                    || (d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() && d.expr.is_some())
+                let status = if !pin_target.is_empty() {
+                    "pinned"
+                } else if has_spec {
+                    "verified-spec"
+                } else {
+                    "none"
+                }
+                var out = json.JsonValue.object()
+                out.put("inProof", json.JBool(has_spec))
+                out.put("theorem", json.JStr(d.name))
+                out.put("declKind", json.JStr(d.kind.name()))
+                out.put("pinTarget", json.JStr(pin_target))
+                out.put("clauses", clauses)
+                out.put("goals", goals)
+                out.put("status", json.JStr(status))
+                out
+            }
+        }
+    }
+}
