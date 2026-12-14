@@ -454,7 +454,7 @@ def check_arch_modularity_ratchets(errors: list[str]) -> None:
         ("crates/taut-cli/src", 5, 10, "centralize AST queries in crates/taut-syntax/src/ast_helpers.rs"),
         ("crates/taut-polyglot/src", 5, 0, "keep polyglot binding emission strictly declarative over signatures"),
         ("crates/taut-wasm/src", 110, 30, "route new Wasm32 codegen through single-source taut-mir lowering"),
-        ("crates/taut-codegen/src", 260, 45, "route new Cranelift JIT codegen through single-source taut-mir lowering"),
+        ("crates/taut-codegen/src", 0, 0, "taut-codegen is 100% single-source taut-mir; never re-introduce direct AST lowering"),
         ("crates/taut-llvm/src", 0, 0, "taut-llvm is 100% single-source taut-mir; never re-introduce direct AST lowering"),
     ]
     for rel_dir, ek_cap, st_cap, hint in ast_caps:

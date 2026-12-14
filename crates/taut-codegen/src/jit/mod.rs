@@ -1,6 +1,6 @@
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
-    AbiParam, ArgumentPurpose, Block as ClifBlock, BlockArg, InstBuilder, MemFlags, StackSlot,
+    AbiParam, ArgumentPurpose, Block as ClifBlock, InstBuilder, MemFlags, StackSlot,
     StackSlotData, StackSlotKind, TrapCode, Type, Value, types,
 };
 use cranelift_codegen::settings::{self, Configurable};
@@ -9,7 +9,7 @@ use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
 use std::collections::{BTreeMap, BTreeSet};
 use taut_lower::lower_interfaces::{
-    DynInterfaceLayout, prepare_program_for_codegen_with_hir,
+    DynInterfaceLayout, DynMethodLayout, prepare_program_for_codegen_with_hir,
 };
 use taut_lower::*;
 use taut_rt::perceus;
@@ -18,24 +18,9 @@ use taut_rt::{syscalls, systems};
 use taut_syntax::*;
 
 mod compile;
-mod exprs;
-mod exprs_simd;
-mod mir_lower;
-mod mir_lower_emit;
-mod stmts;
+mod mir_codegen;
 
-use taut_lower::layout::{EnumVariantLayout, FieldLayout, FnMeta, LayoutTable, RecordLayout};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::jit) enum BlockMode {
-    /// Produce an owned RC value (caller assumes ownership and will `rc_dec`).
-    Owned,
-    /// Produce a non-RC scalar value (`Int`, `Bool`, `Float`, `Ptr`, ...); RC temps flushed internally.
-    Scalar,
-    /// Statement/discarded context: propagates through `if`/`else if`/`match`/`block` so
-    /// heterogeneous statement arms never upgrade to `Owned`, and always yields `0`.
-    Discarded,
-}
+use taut_lower::layout::{EnumVariantLayout, FnMeta, LayoutTable, RecordLayout};
 
 #[derive(Clone, Copy)]
 struct RtFuncs {
@@ -61,7 +46,6 @@ struct RtFuncs {
     rc_set_field_raw: FuncId,
     rc_get_tag: FuncId,
     rc_get_len: FuncId,
-    text_new: FuncId,
     text_eq: FuncId,
     text_cmp: FuncId,
     str_concat: FuncId,
@@ -152,84 +136,6 @@ fn program_calls_builtin(program: &Program, target: &str) -> bool {
         }
         _ => false,
     })
-}
-
-
-struct LoopCtx {
-    label: Option<String>,
-    hdr_blk: ClifBlock,
-    exit_blk: ClifBlock,
-    rc_scope_depth: usize,
-    temp_scope_depth: usize,
-    res_var: Option<Variable>,
-    res_is_rc: bool,
-    res_expected: Option<TypeExpr>,
-}
-
-struct SavedLexical {
-    vars: BTreeMap<String, Variable>,
-    var_types: BTreeMap<String, TypeExpr>,
-    owned_rc_vars: BTreeSet<String>,
-    borrowed_rc_vars: BTreeSet<String>,
-    stack_array_slots: BTreeMap<String, (StackSlot, usize, usize, i32)>,
-}
-
-struct JitAsyncPreemptCtx {
-    frame_val: Value,
-    frame_slots: BTreeMap<String, i64>,
-    frame_vars: BTreeMap<String, Variable>,
-    next_state_id: i64,
-    extra_resume_states: Vec<(i64, ClifBlock)>,
-}
-
-struct FnLower<'a, 'b> {
-    module: &'a mut JITModule,
-    builder: &'a mut FunctionBuilder<'b>,
-    rt: RtFuncs,
-    func_ids: &'a BTreeMap<String, FuncId>,
-    fn_metas: &'a BTreeMap<String, FnMeta>,
-    alias_bases: &'a BTreeMap<String, TypeExpr>,
-    records: &'a BTreeMap<String, RecordLayout>,
-    record_names: &'a BTreeSet<String>,
-    enum_names: &'a BTreeSet<String>,
-    field_to_idx: &'a BTreeMap<String, usize>,
-    enum_tags: &'a BTreeMap<String, i64>,
-    enum_variants: &'a BTreeMap<String, EnumVariantLayout>,
-    dyn_interfaces: &'a BTreeMap<String, DynInterfaceLayout>,
-    vtable_data_ids: &'a BTreeMap<String, DataId>,
-    unit_enum_data_ids: &'a BTreeMap<i64, DataId>,
-    vtable_ifaces: &'a BTreeMap<String, String>,
-    layout_engine: &'a LayoutEngine,
-    extern_fns: &'a BTreeMap<String, ExternFnDecl>,
-    extern_func_ids: &'a BTreeMap<String, FuncId>,
-    c_callback_ids: &'a BTreeMap<String, FuncId>,
-    static_bindings: &'a BTreeMap<String, JitStaticBinding>,
-    rodata_array_ptrs: &'a BTreeMap<String, (i64, taut_syntax::ast_helpers::RodataArraySpec)>,
-    interned_strings: &'a mut Vec<Box<[u8]>>,
-    overflow_rc_masks: &'a mut Vec<Box<[u64]>>,
-    source_files: &'a [String],
-    trace_active: bool,
-    no_cow_active: bool,
-    vars: BTreeMap<String, Variable>,
-    var_types: BTreeMap<String, TypeExpr>,
-    inout_vars: BTreeSet<String>,
-    owned_rc_vars: BTreeSet<String>,
-    borrowed_rc_vars: BTreeSet<String>,
-    stack_array_slots: BTreeMap<String, (StackSlot, usize, usize, i32)>,
-    rc_scopes: Vec<Vec<(String, Variable)>>,
-    temp_rc_scopes: Vec<Vec<Value>>,
-    loop_stack: Vec<LoopCtx>,
-    fn_returns_rc: bool,
-    fn_ret_ty: Option<TypeExpr>,
-    self_var: Option<String>,
-    check_host_errors: bool,
-    checked_overflow: bool,
-    proved_no_overflow: Option<&'a ProofSet>,
-    proved_nonzero_divs: Option<&'a ProofSet>,
-    text_cmp_nodes: Option<&'a BTreeSet<NodeId>>,
-    cur_fn_name: Option<String>,
-    async_preempt_ctx: Option<JitAsyncPreemptCtx>,
-    terminated: bool,
 }
 
 
@@ -2013,5 +1919,191 @@ pub fn main() Int {
             "LLVM AOT @ffi.repr(Int32) enum mismatch: {}",
             stdout
         );
+    }
+
+    /// Regression test for `DEF-134` in Cranelift JIT (`MirRcPlan` Step 5 transitive
+    /// `borrowed_children` tracking): returning or branching on a borrowed projection
+    /// (`FieldLoad`/`LoadIndex`/`TupleLoad`) of a `FreshOwned` temporary MUST retain
+    /// the child BEFORE releasing the temporary parent (zero heap UAF, zero leaks).
+    #[test]
+    fn def134_returned_borrowed_projection_from_fresh_owner_zero_uaf_and_zero_leaks() {
+        let src = r#"
+pub record Inner {
+    pub label Text
+    pub nums List[Int]
+}
+
+pub record Outer {
+    pub inner Inner
+    pub items List[Text]
+}
+
+fn make_inner(i Int) Inner {
+    let tag = "item_" ++ int_to_text(i)
+    Inner { label = tag, nums = [i, i + 1, i + 2] }
+}
+
+fn make_outer(i Int) Outer {
+    let s0 = "a_" ++ int_to_text(i)
+    let s1 = "b_" ++ int_to_text(i)
+    Outer { inner = make_inner(i), items = [s0, s1] }
+}
+
+fn make_list(i Int) List[Text] {
+    ["x_" ++ int_to_text(i), "y_" ++ int_to_text(i)]
+}
+
+fn ret_direct_field(i Int) Text {
+    make_inner(i).label
+}
+
+fn ret_direct_list_field(i Int) List[Int] {
+    make_inner(i).nums
+}
+
+fn ret_nested_field(i Int) Text {
+    make_outer(i).inner.label
+}
+
+fn ret_direct_index(i Int) Text {
+    make_list(i)[0]
+}
+
+fn ret_chained_field_index(i Int) Text {
+    make_outer(i).items[1]
+}
+
+fn ret_branch_field(c Bool, i Int) Text {
+    if c {
+        make_inner(i).label
+    } else {
+        make_outer(i).inner.label
+    }
+}
+
+pub fn main() Int {
+    var acc = 0
+    var i = 0
+    while i < 200 {
+        let a = ret_direct_field(i)
+        let ns = ret_direct_list_field(i)
+        let b = ret_nested_field(i)
+        let c = ret_direct_index(i)
+        let d = ret_chained_field_index(i)
+        let e = ret_branch_field(i % 2 == 0, i)
+        assert a == b
+        assert a == e
+        assert len(ns) == 3 && ns[1] == i + 1
+        acc = acc + len(a) + len(b) + len(c) + len(d) + len(e) + ns[0]
+        i += 1
+    }
+    acc
+}
+"#;
+        let prog = parse(src).expect("parse DEF-134 JIT regression test");
+        let rep = taut_verify::checker::check_program(&prog);
+        assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+
+        let _lock = PERCEUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let jit = JitProgram::compile(&prog).expect("JIT compile DEF-134 test");
+        perceus::reset_stats();
+        let res = jit.call_0("main").expect("JIT run DEF-134 test");
+        let st = perceus::snapshot_stats();
+        assert!(res > 0, "expected positive accumulated lengths, got {}", res);
+        assert_eq!(
+            st.live_objects, 0,
+            "DEF-134 JIT borrowed-projection test leaked objects: {:?}",
+            st
+        );
+    }
+
+    /// Regression test for live unspilled `FreshOwned` temporary cleanup on host-error abort
+    /// (`emit_cleanup_abort_slots`) and `JitProgram::drain_exec_workers`: passing a temporary
+    /// heap value or closure into a failing call / aborting spawned thread must leave 0 leaks.
+    #[test]
+    fn host_error_abort_with_live_unspilled_temp_args_and_worker_unwind_zero_leaks() {
+        let src = r#"
+fn fail_with_temp(xs List[Int], s Text) Int {
+    discard len(xs) + len(s)
+    tg_host_unsupported("synthetic_abort")
+    99
+}
+
+pub fn direct_abort() Int {
+    let r = fail_with_temp([1, 2, 3], "tmp_" ++ int_to_text(7))
+    r + 1
+}
+
+pub fn worker_abort() Int {
+    let h = thread_spawn(|| {
+        let tmp = [10, 20, 30]
+        discard fail_with_temp(tmp, "worker_" ++ int_to_text(3))
+        1
+    })
+    let res = thread_join(h)
+    res
+}
+
+fn start_with_delay(f fn() Int) Int {
+    let h = thread_spawn(f)
+    // Deterministic busy spin so the worker hits `tg_host_unsupported` BEFORE this wrapper
+    // returns to `worker_abort_before_join`, forcing `emit_check_host_error_abort` to unwind
+    // while the caller's temporary closure is live in `live_unspilled_temps`!
+    var i = 0
+    while i < 200000 {
+        i += 1
+    }
+    h
+}
+
+pub fn worker_abort_before_join() Int {
+    let h = start_with_delay(|| {
+        let tmp = [10, 20, 30]
+        discard fail_with_temp(tmp, "worker_" ++ int_to_text(9))
+        1
+    })
+    thread_join(h)
+}
+"#;
+        let prog = parse(src).expect("parse host-error temp abort test");
+        let _lock = PERCEUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let jit = JitProgram::compile(&prog).expect("JIT compile host-error temp abort test");
+        for iter in 0..8 {
+            perceus::reset_stats();
+            let err1 = jit
+                .call_0("direct_abort")
+                .expect_err("direct_abort must return host error");
+            assert!(err1.contains("synthetic_abort"), "unexpected err1: {}", err1);
+            let st1 = perceus::snapshot_stats();
+            assert_eq!(
+                st1.live_objects, 0,
+                "direct_abort iter {} leaked live_unspilled_temps: {:?}",
+                iter, st1
+            );
+
+            perceus::reset_stats();
+            let err2 = jit
+                .call_0("worker_abort")
+                .expect_err("worker_abort must return host error");
+            assert!(err2.contains("synthetic_abort"), "unexpected err2: {}", err2);
+            let st2 = perceus::snapshot_stats();
+            assert_eq!(
+                st2.live_objects, 0,
+                "worker_abort iter {} leaked worker/temp objects: {:?}",
+                iter, st2
+            );
+
+            perceus::reset_stats();
+            let err3 = jit
+                .call_0("worker_abort_before_join")
+                .expect_err("worker_abort_before_join must return host error");
+            assert!(err3.contains("synthetic_abort"), "unexpected err3: {}", err3);
+            let st3 = perceus::snapshot_stats();
+            assert_eq!(
+                st3.live_objects, 0,
+                "worker_abort_before_join iter {} leaked closure/worker objects: {:?}",
+                iter, st3
+            );
+        }
     }
 }
