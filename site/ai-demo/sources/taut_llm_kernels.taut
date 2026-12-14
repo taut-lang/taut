@@ -13,7 +13,7 @@
 //   - Grouped-Query Attention (GQA) with online numerically-stable softmax
 //   - 2-stage GPU Argmax (4-byte readback per greedy token)
 
-import std.nn.gpu
+import taut_nn.gpu
 
 // =========================================================================
 // Typed `@gpu.struct("std430")` Uniform Parameter Blocks

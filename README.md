@@ -174,7 +174,7 @@ If production code ever branches on `s.ever_revoked` (e.g. `if s.ever_revoked { 
 Write a GPU kernel once with static bounds and cross-thread write-disjointness checks, and emit **Metal, CUDA, Vulkan SPIR-V, WGSL, and ROCm HIP** from the same source:
 
 ```taut
-import std.nn.gpu
+import taut_nn.gpu
 
 @gpu.kernel(grid_x = 8, grid_y = 1, grid_z = 1, group_x = 4, group_y = 1, group_z = 1)
 pub fn saxpy(x List[Float32], y List[Float32], inout out List[Float32], alpha Float32) {
@@ -219,8 +219,8 @@ If you know PyTorch, `std/nn` feels immediately familiar — except tensor shape
 | `x @ w` / `head(blk(x))` → runtime `RuntimeError` | `x @ w` & `head(blk(x))` → **compile-time `E0440`** on `Matrix[R, C]` & `nn.Tensor[R, C]` |
 
 ```taut
-import std.gpu.tensor
-import std.nn as nn
+import taut_gpu.tensor
+import taut_nn as nn
 
 // 1. Compile-time shape verification: Matrix[4, 8] @ Matrix[8, 2] -> Matrix[4, 2]
 //    Changing Matrix[8, 2] -> Matrix[6, 2] is rejected statically before runtime (E0440)!
@@ -278,7 +278,7 @@ Full finite-difference gradient checks, XOR MLP convergence, Transformer trainin
 Taut's built-in `std/ai/llm` runs quantized GGUF LLMs (Q4_0 / Q4_1 / Q6_K / Q8_0) in **100% Pure Taut** across Metal and CUDA — surpassing our legacy 20,283-line Objective-C engine on every metric (**415+ tok/s Q4_0 decode**, **5.4 ms TTFT**, **157 ms load**, **290 tok/s Q8_0 decode** on Apple M4 Max `Llama-3.2-1B`, zero AI C/ObjC shims; [`std/ai/llm.taut`](std/ai/llm.taut), [`std/ai/kernels.taut`](std/ai/kernels.taut)):
 
 ```taut,no_run
-import std.ai.llm
+import taut_ai.llm
 import std.os.io
 
 // 100% Pure-Taut GPU LLM inference (Metal / CUDA, zero AI C/ObjC code):
@@ -295,9 +295,9 @@ For LLM **training & fine-tuning**, Taut pairs declarative `@gpu.graph` optimize
 
 ```taut
 import std.core as types
-import std.gpu.tensor
-import std.nn as nn
-import std.nn.gpu
+import taut_gpu.tensor
+import taut_nn as nn
+import taut_nn.gpu
 
 // Declarative GPU training op: master-weight-free FP16 AdamW (zero hand-written GPU kernels)
 @gpu.graph("tensor_dataflow")

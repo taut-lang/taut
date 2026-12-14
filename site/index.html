@@ -237,8 +237,8 @@ for _ in range(25):
                   <span>Taut <code>std/nn</code> &mdash; static shape proofs + PyTorch-style autograd</span>
                   <span class="badge badge-ok">Verified L0/L1</span>
                 </div>
-                <pre><code data-lang="taut" data-taut="no_run">import std.gpu.tensor
-import std.nn as nn
+                <pre><code data-lang="taut" data-taut="no_run">import taut_gpu.tensor
+import taut_nn as nn
 
 // Changing Matrix[8, 2] -&gt; Matrix[6, 2] fails AT COMPILE TIME (E0440)!
 pub pure fn verified_proj(x tensor.Matrix[4, 8], w tensor.Matrix[8, 2]) tensor.Matrix[4, 2] {
@@ -276,7 +276,7 @@ pub fn train_transformer(data List[Float], targets List[Int])
                   <span>100% Pure-Taut LLM Inference (<code>std/ai/llm.taut</code>)</span>
                   <span class="badge badge-ok">415+ tok/s Q4_0</span>
                 </div>
-                <pre><code data-lang="taut" data-taut="no_run">import std.ai.llm
+                <pre><code data-lang="taut" data-taut="no_run">import taut_ai.llm
 import std.os.io
 
 // Zero AI C/ObjC shims: GGUF Q4_0/Q4_1/Q6_K/Q8_0 kernels written in Pure Taut!
@@ -295,9 +295,9 @@ pub fn run_local_llm(gguf_path Text, prompt Text) Result[Int, Text] {
                   <span class="badge badge-ok">std/nn/train.taut</span>
                 </div>
                 <pre><code data-lang="taut" data-taut="no_run">import std.core as types
-import std.gpu.tensor
-import std.nn as nn
-import std.nn.gpu
+import taut_gpu.tensor
+import taut_nn as nn
+import taut_nn.gpu
 
 // Declarative GPU training graph (Philox SR FP16 AdamW, -50% VRAM)
 @gpu.graph("tensor_dataflow")
@@ -665,7 +665,7 @@ pub pure fn safe_inv(l Ledger) Bool { l.balance &gt;= 0 }</code></pre>
               <h3>Verified Kernels, Receipts &amp; Lean 4 Audit</h3>
               <p>Prove GPU write-disjointness, constant-space <code>@mem.fip</code> reuse, export 0-<code>sorry</code> Lean 4 proofs (<code>--export-lean4</code>), and seal SHA-256 receipts (<code>--receipt-out</code> / <code>taut receipt diff</code>).</p>
             </div>
-            <pre class="ladder-snippet"><code data-lang="taut" data-taut="no_run">import std.nn.gpu
+            <pre class="ladder-snippet"><code data-lang="taut" data-taut="no_run">import taut_nn.gpu
 @gpu.kernel(grid_x = 8, grid_y = 1, grid_z = 1, group_x = 4, group_y = 1, group_z = 1)
 pub fn saxpy(x List[Float32], inout out List[Float32]) { out[gpu_global_id_x()] = x[gpu_global_id_x()] }</code></pre>
           </article>

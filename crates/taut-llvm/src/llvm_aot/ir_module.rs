@@ -704,7 +704,8 @@ fn emit_llvm_ir_units_inner(
         cg.target_cpu_attr = has_fn_attr_group;
         cg.target_is_macho = target_is_macho;
         cg.interproc_uniqueness = &interproc_uniqueness;
-        let is_user_pub_method = opts.output_kind != OutputKind::SharedLib
+        let is_user_pub_method = !is_wasm_target
+            && opts.output_kind != OutputKind::SharedLib
             && f.is_pub
             && f.name.starts_with("__m__")
             && (f.span.file_id == 0
@@ -712,7 +713,12 @@ fn emit_llvm_ir_units_inner(
                 || program
                     .source_files
                     .get(f.span.file_id as usize)
-                    .is_some_and(|p| !p.contains("/std/") && !p.starts_with("std/")));
+                    .is_some_and(|p| {
+                        !p.contains("/std/")
+                            && !p.starts_with("std/")
+                            && !p.contains("/packages/taut-")
+                            && !p.starts_with("packages/taut-")
+                    }));
         let mutable_static_names: BTreeSet<String> = static_globals.keys().cloned().collect();
         let mir_emitted = if !taut_mir::block_uses_raw_atomic_or_static(
             &f.body,

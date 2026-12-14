@@ -607,7 +607,7 @@ pub pure fn verify_wf_catches_crash_loop() Bool { true }</code></pre>
             <span>account_evolution.taut</span>
             <button class="copy-button" type="button" data-copy="cb-7" hidden>Copy</button>
           </div>
-          <pre><code id="cb-7" data-lang="taut" data-taut="no_run">import std.evolve
+          <pre><code id="cb-7" data-lang="taut" data-taut="no_run">import taut_evolve.evolve
 
 @evolve.schema("acme.Account")
 pub record Account {
@@ -701,17 +701,17 @@ pub pure fn checksum_series(n Int where 0 &lt;= self &amp;&amp; self &lt;= 1000)
 
       <section class="guide-section" id="gamedev-gpui">
         <h2>16. GameDev (120 FPS <code>@mem.fip</code> ECS) &amp; Native GPUI Desktop Apps</h2>
-        <p>Write stutter-free game physics with <code>@mem.fip</code> (Functional-In-Place zero-alloc struct reuse) and zero-annotation bounds elision on SoA entity loops, or build GPU-accelerated desktop interfaces with <code>std.ui.{vdom,openui,layout,scene,gpui_app}</code> where every layout box is statically proved finite and non-negative. Explore our full apps: <a href="https://github.com/taut-lang/taut/tree/main/apps/prism-tempo"><code>apps/prism-tempo/</code></a> (3D Metal + Wasm game), <a href="https://github.com/taut-lang/taut/blob/main/examples/gamedev/ecs_physics_sandbox.taut"><code>ecs_physics_sandbox.taut</code></a>, <a href="https://github.com/taut-lang/taut/blob/main/examples/gpui/virtual_log_viewer_gpui.taut"><code>virtual_log_viewer_gpui.taut</code></a>, and <a href="https://github.com/taut-lang/taut/blob/main/examples/showcase/quant_kline_gpui.taut"><code>quant_kline_gpui.taut</code></a>.</p>
+        <p>Write stutter-free game physics with <code>@mem.fip</code> (Functional-In-Place zero-alloc struct reuse) and zero-annotation bounds elision on SoA entity loops, or build GPU-accelerated desktop interfaces with <code>taut_ui.{vdom,openui,layout,scene,gpui_app}</code> where every layout box is statically proved finite and non-negative. Explore our full apps: <a href="https://github.com/taut-lang/taut/tree/main/apps/prism-tempo"><code>apps/prism-tempo/</code></a> (3D Metal + Wasm game), <a href="https://github.com/taut-lang/taut/blob/main/examples/gamedev/ecs_physics_sandbox.taut"><code>ecs_physics_sandbox.taut</code></a>, <a href="https://github.com/taut-lang/taut/blob/main/examples/gpui/virtual_log_viewer_gpui.taut"><code>virtual_log_viewer_gpui.taut</code></a>, and <a href="https://github.com/taut-lang/taut/blob/main/examples/showcase/quant_kline_gpui.taut"><code>quant_kline_gpui.taut</code></a>.</p>
         <div class="command-card">
           <div class="command-header">
             <span>gamedev_and_gpui.taut</span>
             <button class="copy-button" type="button" data-copy="cb-gd" hidden>Copy</button>
           </div>
           <pre><code id="cb-gd" data-lang="taut">import std.mem
-import std.ui.vdom as vd
-import std.ui.openui as oui
-import std.ui.layout
-import std.ui.scene as scn
+import taut_ui.vdom as vd
+import taut_ui.openui as oui
+import taut_ui.layout
+import taut_ui.scene as scn
 
 pub record Body2D { x Float, y Float, vx Float, vy Float }
 
@@ -746,7 +746,7 @@ pub fn main() Int {
             <span>saxpy_kernel.taut (see <code>apps/taut-ai-bench/kernels/ai_kernels.taut</code>)</span>
             <button class="copy-button" type="button" data-copy="cb-6" hidden>Copy</button>
           </div>
-          <pre><code id="cb-6" data-lang="taut">import std.nn.gpu
+          <pre><code id="cb-6" data-lang="taut">import taut_nn.gpu
 
 @gpu.kernel(grid_x = 8, grid_y = 1, grid_z = 1, group_x = 4, group_y = 1, group_z = 1)
 pub fn k_saxpy_f32(
@@ -767,7 +767,7 @@ pub fn k_saxpy_f32(
 
       <section class="guide-section" id="pytorch-nn">
         <h2>18. PyTorch-Style ML &amp; Transformer Training (<code>std/nn</code>)</h2>
-        <p>Taut's <code>std/nn</code> mirrors PyTorch's <code>nn.Linear</code>, <code>nn.TransformerEncoderLayer</code>, callable layers (<code>head(blk(seq))</code>), operator-overloaded <code>x @ w</code>, <code>loss.backward()</code>, and <code>opt.step()</code> — plus <strong>compile-time shape proofs</strong> on <code>Matrix[R, C]</code>, <code>nn.Tensor[R, C]</code>, and layer composition with zero-GC Perceus memory management (<code>live_objects = 0</code>). Full tests live in <a href="https://github.com/taut-lang/taut/blob/main/std/nn/nn_test.taut"><code>std/nn/nn_test.taut</code></a>.</p>
+        <p>Taut's <code>std/nn</code> mirrors PyTorch's <code>nn.Linear</code>, <code>nn.TransformerEncoderLayer</code>, callable layers (<code>head(blk(seq))</code>), operator-overloaded <code>x @ w</code>, <code>loss.backward()</code>, and <code>opt.step()</code> — plus <strong>compile-time shape proofs</strong> on <code>Matrix[R, C]</code>, <code>nn.Tensor[R, C]</code>, and layer composition with zero-GC Perceus memory management (<code>live_objects = 0</code>). Full tests live in <a href="https://github.com/taut-lang/taut/blob/main/packages/taut-nn/nn_test.taut"><code>std/nn/nn_test.taut</code></a>.</p>
         <div class="compare-grid">
           <div class="command-card">
             <div class="command-header">
@@ -794,8 +794,8 @@ for _ in range(25):
               <span>transformer_train.taut</span>
               <button class="copy-button" type="button" data-copy="cb-9" hidden>Copy</button>
             </div>
-            <pre><code id="cb-9" data-lang="taut">import std.gpu.tensor
-import std.nn as nn
+            <pre><code id="cb-9" data-lang="taut">import taut_gpu.tensor
+import taut_nn as nn
 
 // Caught AT COMPILE TIME if inner dims disagree (E0440)!
 pub pure fn verified_proj(x tensor.Matrix[4, 8], w tensor.Matrix[8, 2]) tensor.Matrix[4, 2] {
@@ -835,7 +835,7 @@ pub fn train_transformer() Float {
 
       <section class="guide-section" id="llama-llm">
         <h2>19. Llama-3 Inference, LoRA &amp; LLM Training (<code>std/ai/llm</code>, <code>std/nn/train</code>)</h2>
-        <p>Compose PyTorch/Candle-style GPU modules over zero-copy mmap'd GGUF weights (<a href="https://github.com/taut-lang/taut/blob/main/apps/taut-ai-bench/pure_taut/gpu_nn.taut"><code>gpu_nn.taut</code></a>, <a href="https://github.com/taut-lang/taut/blob/main/apps/taut-ai-bench/pure_taut/pure_vllm.taut"><code>pure_vllm.taut</code></a>) — and pair them with declarative <code>@gpu.graph</code> FP16 AdamW and verified reverse-mode VJP training (<a href="https://github.com/taut-lang/taut/blob/main/std/nn/train.taut"><code>std/nn/train.taut</code></a>).</p>
+        <p>Compose PyTorch/Candle-style GPU modules over zero-copy mmap'd GGUF weights (<a href="https://github.com/taut-lang/taut/blob/main/apps/taut-ai-bench/pure_taut/gpu_nn.taut"><code>gpu_nn.taut</code></a>, <a href="https://github.com/taut-lang/taut/blob/main/apps/taut-ai-bench/pure_taut/pure_vllm.taut"><code>pure_vllm.taut</code></a>) — and pair them with declarative <code>@gpu.graph</code> FP16 AdamW and verified reverse-mode VJP training (<a href="https://github.com/taut-lang/taut/blob/main/packages/taut-nn/train.taut"><code>std/nn/train.taut</code></a>).</p>
         <div class="command-card">
           <div class="command-header">
             <span>pure_taut_llm.taut (<code>std/ai/llm.taut</code> — 100% Pure-Taut Metal / CUDA GGUF inference)</span>
@@ -844,7 +844,7 @@ pub fn train_transformer() Float {
               <button class="copy-button" type="button" data-copy="cb-10a" hidden>Copy</button>
             </div>
           </div>
-          <pre><code id="cb-10a" data-lang="taut" data-taut="no_run">import std.ai.llm
+          <pre><code id="cb-10a" data-lang="taut" data-taut="no_run">import taut_ai.llm
 import std.os.io
 
 // 100% Pure-Taut GPU LLM inference (Q4_0/Q4_1/Q6_K/Q8_0, 415+ tok/s on M4 Max):
@@ -863,9 +863,9 @@ pub fn run_local_llm(gguf_path Text, prompt Text) Result[Int, Text] {
             <button class="copy-button" type="button" data-copy="cb-10b" hidden>Copy</button>
           </div>
           <pre><code id="cb-10b" data-lang="taut">import std.core as types
-import std.gpu.tensor
-import std.nn as nn
-import std.nn.gpu
+import taut_gpu.tensor
+import taut_nn as nn
+import taut_nn.gpu
 
 // Declarative GPU training op: master-weight-free FP16 AdamW with Philox stochastic rounding
 @gpu.graph("tensor_dataflow")
