@@ -12,8 +12,8 @@
 | **`Wrong True` (Soundness Escapes, -32 each)** | **0** | **MUST == 0** |
 | **`Wrong False` (False Rejections, -16 each)** | **0** | 0 |
 | **`Correct True` / `Correct False`** | **103** / **47** | 100% |
-| **`L0Fast` Deterministic Offload Rate** | **71.6%** (1529 L0 vs 605 L1-Z3) | Deterministic fast path |
-| **Dual-Kernel Proof Audit (Rust + Python)** | **103/103 PASS** (2512 certs) | 100% independent replay |
+| **`L0Fast` Deterministic Offload Rate** | **71.7%** (1534 L0 vs 605 L1-Z3) | Deterministic fast path |
+| **Dual-Kernel Proof Audit (Rust + Python)** | **103/103 PASS** (2518 certs) | 100% independent replay |
 | **MIR Reference Execution Parity (`main()`)** | **103/103 PASS** | 100% runtime oracle match |
 | **Median Proof-to-Code Annotation Ratio (`SAFE`)** | **0.48:1** (mean 0.47:1) | Low-overhead ergonomics |
 
@@ -23,9 +23,9 @@
 |---|---:|---:|---:|---:|---:|
 | `verifythis` | 16 (12/4) | 28 / 28 | 0 | 68.5% | 0.62:1 |
 | `svcomp` | 16 (8/8) | 24 / 24 | 0 | 77.1% | 0.64:1 |
-| `systems` | 10 (6/4) | 16 / 16 | 0 | 82.8% | 0.46:1 |
-| `advanced` | 18 (12/6) | 30 / 30 | 0 | 85.1% | 0.51:1 |
-| `standards` | 32 (21/11) | 53 / 53 | 0 | 75.2% | 0.44:1 |
+| `systems` | 10 (6/4) | 16 / 16 | 0 | 83.1% | 0.47:1 |
+| `advanced` | 18 (12/6) | 30 / 30 | 0 | 85.2% | 0.51:1 |
+| `standards` | 32 (21/11) | 53 / 53 | 0 | 75.3% | 0.44:1 |
 | `verifythis_archive` | 38 (32/6) | 70 / 70 | 0 | 65.7% | 0.47:1 |
 | `svcomp_heap_wmm` | 20 (12/8) | 32 / 32 | 0 | 65.4% | 0.18:1 |
 
@@ -66,7 +66,7 @@
 | `sv15` | `svcomp` | BitVectors-Shift | `SAFE` | `CORRECT_TRUE` | +2 | 3 / 0 | 0.33:1 | PASS | PASS |
 | `sv16` | `svcomp` | BitVectors-Shift | `UNSAFE` | `CORRECT_FALSE` | +1 | 0 / 0 | 0.50:1 | - | - |
 | `sys01` | `systems` | Slice-Bounds | `SAFE` | `CORRECT_TRUE` | +2 | 11 / 6 | 1.00:1 | PASS | PASS |
-| `sys02` | `systems` | Linear-Typestate | `SAFE` | `CORRECT_TRUE` | +2 | 5 / 2 | 0.33:1 | PASS | PASS |
+| `sys02` | `systems` | Linear-Typestate | `SAFE` | `CORRECT_TRUE` | +2 | 6 / 2 | 0.35:1 | PASS | PASS |
 | `sys03` | `systems` | Linear-Typestate | `UNSAFE` | `CORRECT_FALSE` | +1 | 0 / 0 | 0.00:1 | - | - |
 | `sys04` | `systems` | ISA-Codec | `SAFE` | `CORRECT_TRUE` | +2 | 17 / 0 | 0.47:1 | PASS | PASS |
 | `sys05` | `systems` | ISA-Codec | `UNSAFE` | `CORRECT_FALSE` | +1 | 8 / 0 | 0.14:1 | - | - |
@@ -87,7 +87,7 @@
 | `adv10` | `advanced` | Concurrency-DPOR | `SAFE` | `CORRECT_TRUE` | +2 | 7 / 1 | 0.02:1 | PASS | PASS |
 | `adv11` | `advanced` | Concurrency-DPOR | `SAFE` | `CORRECT_TRUE` | +2 | 12 / 2 | 0.01:1 | PASS | PASS |
 | `adv12` | `advanced` | Concurrency-DPOR | `UNSAFE` | `CORRECT_FALSE` | +1 | 0 / 1 | 0.00:1 | - | - |
-| `adv13` | `advanced` | Concurrency-DPOR | `SAFE` | `CORRECT_TRUE` | +2 | 17 / 1 | 0.53:1 | PASS | PASS |
+| `adv13` | `advanced` | Concurrency-DPOR | `SAFE` | `CORRECT_TRUE` | +2 | 19 / 1 | 0.53:1 | PASS | PASS |
 | `adv14` | `advanced` | Concurrency-DPOR | `UNSAFE` | `CORRECT_FALSE` | +1 | 1 / 0 | 0.00:1 | - | - |
 | `adv15` | `advanced` | IEEE-754 | `SAFE` | `CORRECT_TRUE` | +2 | 7 / 0 | 0.56:1 | PASS | PASS |
 | `adv16` | `advanced` | IEEE-754 | `SAFE` | `CORRECT_TRUE` | +2 | 2 / 0 | 1.00:1 | PASS | PASS |
@@ -104,13 +104,13 @@
 | `std09` | `standards` | Concurrency-Kernel | `SAFE` | `CORRECT_TRUE` | +2 | 18 / 1 | 0.01:1 | PASS | PASS |
 | `std10` | `standards` | Consensus-Raft | `SAFE` | `CORRECT_TRUE` | +2 | 23 / 1 | 0.04:1 | PASS | PASS |
 | `std11` | `standards` | Consensus-Raft | `UNSAFE` | `CORRECT_FALSE` | +1 | 12 / 0 | 0.05:1 | - | - |
-| `std12` | `standards` | Concurrency-Channel | `SAFE` | `CORRECT_TRUE` | +2 | 15 / 3 | 0.08:1 | PASS | PASS |
+| `std12` | `standards` | Concurrency-Channel | `SAFE` | `CORRECT_TRUE` | +2 | 16 / 3 | 0.09:1 | PASS | PASS |
 | `std13` | `standards` | SEI-CERT-C | `SAFE` | `CORRECT_TRUE` | +2 | 17 / 7 | 0.32:1 | PASS | PASS |
 | `std14` | `standards` | CWE-190 | `UNSAFE` | `CORRECT_FALSE` | +1 | 0 / 1 | 1.00:1 | - | - |
 | `std15` | `standards` | CWE-125 | `SAFE` | `CORRECT_TRUE` | +2 | 26 / 5 | 0.55:1 | PASS | PASS |
 | `std16` | `standards` | CWE-191 | `UNSAFE` | `CORRECT_FALSE` | +1 | 0 / 0 | 1.50:1 | - | - |
 | `std17` | `standards` | CWE-369 | `SAFE` | `CORRECT_TRUE` | +2 | 11 / 1 | 0.38:1 | PASS | PASS |
-| `std18` | `standards` | CWE-404 | `SAFE` | `CORRECT_TRUE` | +2 | 9 / 9 | 0.41:1 | PASS | PASS |
+| `std18` | `standards` | CWE-404 | `SAFE` | `CORRECT_TRUE` | +2 | 10 / 9 | 0.42:1 | PASS | PASS |
 | `std19` | `standards` | IEEE-754-2019 | `SAFE` | `CORRECT_TRUE` | +2 | 5 / 1 | 1.50:1 | PASS | PASS |
 | `std20` | `standards` | IEEE-754-2019 | `SAFE` | `CORRECT_TRUE` | +2 | 2 / 0 | 1.00:1 | PASS | PASS |
 | `std21` | `standards` | IEEE-754-2019 | `UNSAFE` | `CORRECT_FALSE` | +1 | 0 / 0 | 0.50:1 | - | - |

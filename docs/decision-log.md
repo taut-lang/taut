@@ -371,6 +371,16 @@ As Taut moves toward `1.0` with a growing pure-Taut ecosystem (`kova`, `anvil`, 
    - Keeping `union` in the 35-keyword set avoids churn for C-ABI FFI bindings while capability-theatre enforcement pairs `D-63` private fields with static `@linear` provenance checks and `@verify.gate` CFG dominance.
    - Making core `std/` zero-`E0412` under `--strict-overflow` (isolating intentional modular math in `wrapping {}`) removes the last barrier to `strict_overflow_enabled=true` user receipts by default, while retiring generated `.ll` blobs from Git, consolidating redundant Rust crates into Pure-Taut packages, isolating runtime symbols (`DEF-124`), and shrinking C11 to the minimal OS PAL boundary keep the repository auditable and self-hosted.
 
+---
+
+## 2026-12-14 · `D-72` Anti-Mint-and-Consume `@linear` (`E0823`) & `@verify.gate` / `@verify.requires_gate` CFG Dominance (`E0763`)
+
+### Implementation Rationale
+1. **Why pair `E0823` with `D-63` private fields**:
+   - `D-63` stops cross-package capability forgery, while `E0823` closes same-package/same-function capability theatre (`let tok = AuthedCap { ... }; run_exec(tok)`) without false positives on legitimate RAII factories (`Mem.alloc()` -> `mem.free()`), cross-phase typestate functions, `@verify.gate` functions, or `@test` fixtures.
+2. **Why forward must-dominate CFG dataflow (zero Z3) for `@verify.requires_gate` (`E0763`)**:
+   - Control-flow gate bypasses (e.g., `KEEL-01`'s `sys_exit -> arch_poweroff` skipping `halt_allowed`, conditional `if cond { if !gate() { return } }; sink()`, ignored `Bool`/`Result` return values, reassigned flag spoofing, 0-trip loops, or `ghost`-only gate calls) are pure structural dominance defects. A deterministic forward must-dominate lattice (set intersection at merge points, De Morgan boolean condition propagation, `?`/`match Ok` fallible tracking, and transitive caller propagation failing closed on entrypoints) catches every bypass instantaneously with zero SMT flakiness while producing `L0Fast` dominance proof records.
+
 
 
 

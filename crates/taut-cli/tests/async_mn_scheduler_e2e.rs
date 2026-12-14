@@ -785,6 +785,12 @@ pub record SealedBatch {
 }
 
 impl WorkBatch {
+    pub pure fn new(id Int) WorkBatch
+        ensures result.id == id && result.acc == 0
+    {
+        WorkBatch { id = id, acc = 0 }
+    }
+
     pub pure fn push_val(inout self, v Int where self >= 0 && self <= 1000)
         requires self.acc >= 0 && self.acc <= 1000000
         ensures self.acc == old(self.acc) + v
@@ -801,7 +807,7 @@ impl WorkBatch {
 }
 
 async fn run_linear_worker(seed Int where self >= 1 && self <= 10) Int {
-    var b = WorkBatch { id = seed, acc = 0 }
+    var b = WorkBatch.new(seed)
     var i = 0
     while i < 8 invariant i >= 0 && i <= 8 && b.acc >= 0 && b.acc <= i * 100 decreases 8 - i {
         b.push_val(seed + i)

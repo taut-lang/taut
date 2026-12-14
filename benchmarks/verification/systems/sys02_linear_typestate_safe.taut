@@ -13,6 +13,12 @@ pub record ClosedChannel {
 }
 
 impl OpenChannel {
+    pub pure fn open(cid Int) OpenChannel
+        ensures result.id == cid && result.sent == 0
+    {
+        OpenChannel { id = cid, sent = 0 }
+    }
+
     pub fn write_pkt(inout self, bytes Int where 0 <= self && self <= 4096)
         requires self.sent >= 0 && self.sent <= 1000000
         ensures self.sent == old(self.sent) + bytes
@@ -30,7 +36,7 @@ impl OpenChannel {
 pub fn run_session(cid Int) ClosedChannel
     ensures result.id == cid && result.total_sent == 192
 {
-    var ch = OpenChannel { id = cid, sent = 0 }
+    var ch = OpenChannel.open(cid)
     ch.write_pkt(64)
     ch.write_pkt(128)
     ch.close()

@@ -664,6 +664,22 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
         });
     }
 
+    // D-72: Anti-mint-and-consume `@linear` theatre (`E0823`) + `@verify.gate` /
+    // `@verify.requires_gate(...)` CFG dominance verification (`E0763`).
+    let d72_rep = crate::verify_gate::check_d72_linear_and_gates(program, &ctx.acc.hir);
+    ctx.acc.diagnostics.extend(d72_rep.diagnostics);
+    for p in d72_rep.proofs {
+        if ctx.smt.collect_pkg_meta {
+            let pid = program
+                .file_packages
+                .get(p.span.file_id as usize)
+                .copied()
+                .unwrap_or(0);
+            ctx.acc.per_pkg_acc.entry(pid).or_default().proofs.push(p.clone());
+        }
+        ctx.acc.proofs.push(p);
+    }
+
     let mut f64_shader_items = BTreeSet::new();
     for item in &program.items {
         match item {

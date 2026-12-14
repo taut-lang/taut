@@ -262,13 +262,16 @@ pub fn bad_loop_break(n Int where self >= 0 && self <= 10) Int {
         r#"
 @linear pub record Lease { id Int }
 impl Lease {
+    pub fn open(id Int) Lease {
+        Lease { id }
+    }
     pub fn consume(self) Int {
         self.id
     }
 }
 
 pub fn good_early_return(flag Bool) Int {
-    let tok = Lease { id = 42 }
+    let tok = Lease.open(42)
     if flag {
         return tok.consume() + 1
     }
