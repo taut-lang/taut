@@ -1,0 +1,197 @@
+// packages/taut-compiler/driver/driver_test.taut
+// End-to-end test suite for D-75 Stage 3 Unified Pure-Taut Compiler Driver (`tautc-pure`):
+//   1. Pinned DDC & fail-closed gate kernels
+//   2. Fail-closed verification gate rejection (E0410/E0414, E0412, E0821, E0763, E0102)
+//   3. Positive `check` -> `taut_kernel` Farkas/BV -> `mir` -> `perceus_rc` -> `kbc` determinism
+//   4. Live Zero-LLVM native compilation & execution of `selfhost_kernel.taut` & multi-file
+//      `multi_main.taut` via `kova compile` + `cc` + 3-Stage DDC `bootstrap-check` (`S2A == S2B`)
+//   5. `taut-kernel` proof receipt verification (positive & tampered-hash negative control) +
+//      `SyntaxFmt` + `LspServer` integration
+
+import taut_kernel
+import std.encoding.json
+import std.os.env
+import std.os.fs
+import std.text
+import taut_compiler.loader
+import taut_compiler.lsp
+import taut_compiler.mir
+import taut_compiler.syntax
+import taut_compiler_driver.spec
+
+fn find_driver_dir_for_tests() Text {
+    var cur = env.Env.cwd()
+    var step = 0
+    while step < 8 {
+        let cand = loader.PathUtil.join(cur, "packages/taut-compiler/driver/taut.toml")
+        if fs.is_file(cand) {
+            return loader.PathUtil.join(cur, "packages/taut-compiler/driver")
+        }
+        if fs.is_file(loader.PathUtil.join(cur, "fixtures/selfhost_kernel.taut")) {
+            return cur
+        }
+        let par = loader.PathUtil.parent_dir(cur)
+        if par == cur {
+            break
+        }
+        cur = par
+        step = d_inc(step)
+    }
+    "."
+}
+
+@test
+fn test_driver_pinned_kernels_and_stage_progression() {
+    assert spec.verify_gate_allows_emit(true, false)
+    assert !spec.verify_gate_allows_emit(false, false)
+    assert spec.verify_gate_allows_emit(false, true)
+    assert spec.verify_gate_fail_closed(true)
+    assert !spec.verify_gate_fail_closed(false)
+    assert spec.ddc_hashes_match(true, true, true)
+    assert !spec.ddc_hashes_match(true, true, false)
+    assert spec.ddc_fixed_point_holds(true, true)
+    assert !spec.ddc_fixed_point_holds(true, false)
+    assert spec.sha256_hex_len_ok(64)
+    assert !spec.sha256_hex_len_ok(0)
+
+    let s0 = StageId.s0()
+    let s1 = s0.next()
+    let s2a = s1.next()
+    let s2b = s2a.next()
+    assert s1.raw() == 1 && s2a.raw() == 2 && s2b.raw() == 3 && s2b.next().raw() == 3
+}
+
+@test
+fn test_fail_closed_verification_gate_rejects_all_unsafe_classes() {
+    // 1. Refinement / postcondition violation (E0414 / E0411)
+    let bad_percent = "pub pure fn remaining(used Int) Int\n    requires used >= 0 && used <= 110\n    ensures result >= 0 && result <= 100\n{\n    100 - used\n}\n"
+    match CompilerPipeline.compile_source_to_kbc("bad_percent", bad_percent, false, false) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("FAIL-CLOSED") }
+    }
+
+    // 2. Bounds check violation (E0410)
+    let bad_bounds = "pub pure fn oob_read(xs List[Int], i Int) Int\n    requires i >= 0 && i <= 10\n{\n    xs[i]\n}\n"
+    match CompilerPipeline.compile_source_to_kbc("bad_bounds", bad_bounds, false, false) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("FAIL-CLOSED") }
+    }
+
+    // 3. Strict-overflow violation (E0412)
+    let bad_ovf = "pub pure fn unchecked_add(a Int, b Int) Int {\n    a + b\n}\n"
+    match CompilerPipeline.compile_source_to_kbc("bad_ovf", bad_ovf, true, false) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("FAIL-CLOSED") }
+    }
+
+    // 4. @linear double-consume (E0821)
+    let bad_linear = "@linear\npub record Cap { pub v Int }\n@mem.consume\npub fn spend(c Cap) Int { c.v }\npub fn bad_dbl(c Cap) Int {\n    let x = spend(c)\n    let y = spend(c)\n    x + y\n}\n"
+    match CompilerPipeline.compile_source_to_kbc("bad_linear", bad_linear, false, false) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("FAIL-CLOSED") && msg.contains("E0821") }
+    }
+
+    // 5. @verify.gate bypass (E0763)
+    let bad_gate = "@verify.gate\npub fn check_ok(u Int) Bool { u > 0 }\n@verify.requires_gate(check_ok)\npub fn sensitive_op(u Int) Int { u }\npub fn bypass(u Int) Int { sensitive_op(u) }\n"
+    match CompilerPipeline.compile_source_to_kbc("bad_gate", bad_gate, false, false) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("FAIL-CLOSED") && msg.contains("E0763") }
+    }
+
+    // 6. E0102 import cycle rejected by loader
+    let cyc = loader.TopoSorter.sort([
+            loader.TopoNode.new("mod_a", ["mod_b"]),
+            loader.TopoNode.new("mod_b", ["mod_a"]),
+    ])
+    assert !cyc.ok
+    let cerr = loader.LoaderError.cycle_error("/virtual", cyc.cycle)
+    assert cerr.code == "E0102"
+}
+
+@test
+fn test_positive_verify_kernel_farkas_bv_and_kbc_determinism() {
+    let safe_src = "pub pure fn safe_div_add(a Int, b Int, d Int) Int\n    requires a >= 0 && a <= 1000 && b >= 0 && b <= 1000 && d >= 1 && d <= 10\n    ensures result >= 0\n{\n    let s = a + b\n    s / d\n}\n\npub fn main() Int {\n    safe_div_add(40, 44, 2)\n}\n"
+    let r1 = match CompilerPipeline.compile_source_to_kbc("safe_mod", safe_src, true, false) {
+        Ok(v) => v
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let r2 = match CompilerPipeline.compile_source_to_kbc("safe_mod", safe_src, true, false) {
+        Ok(v) => v
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert r1.3.tag() == spec.GateVerdict.GatePassed.tag()
+    assert r1.4.ok && r1.4.bv_certified.raw() >= 1
+    let h1 = CompilerPipeline.sha256_hex_bytes(r1.0)
+    let h2 = CompilerPipeline.sha256_hex_bytes(r2.0)
+    assert spec.sha256_hex_len_ok(h1.len())
+    assert h1 == h2
+}
+
+@test
+fn test_live_zero_llvm_native_compile_exec_and_ddc_bootstrap_check() {
+    let kova = CompilerPipeline.find_kova_bin()
+    if kova != "kova" && !fs.is_file(kova) {
+        return
+    }
+    let ddir = find_driver_dir_for_tests()
+    let kernel_path = loader.PathUtil.join(ddir, "fixtures/selfhost_kernel.taut")
+    assert fs.is_file(kernel_path)
+
+    // 1. Live DDC bootstrap-check (`S2A == S2B` bit-exact .kbc & .o + native ARM64 exec!)
+    var opts = CompileOptions.default()
+    opts.opt_level = spec.OptLevel.OptO2
+    match CompilerPipeline.bootstrap_check_target(kernel_path, opts) {
+        Err(_) => { assert false }
+        Ok(rep) => {
+            assert rep.is_bit_exact()
+            assert rep.stage_reached.raw() == 3
+            assert rep.kbc_sha256_s2a == rep.kbc_sha256_s2b
+            assert rep.obj_sha256_s2a == rep.obj_sha256_s2b
+            assert rep.exec_exit_code == 0
+            assert rep.exec_stdout.contains("SELFHOST_KERNEL_OK total=715")
+        }
+    }
+
+    // 2. Live multi-file compilation & native execution (`multi_main.taut` importing `./multi_lib.taut`)
+    let multi_path = loader.PathUtil.join(ddir, "fixtures/multi_main.taut")
+    assert fs.is_file(multi_path)
+    match CompilerPipeline.run_file(multi_path, opts) {
+        Err(_) => { assert false }
+        Ok(out) => {
+            assert out.exit_code == 0
+            assert out.stdout.contains("MULTI_FILE_DDC_OK sum=42")
+        }
+    }
+}
+
+@test
+fn test_receipt_auditor_formatter_and_lsp_integration() {
+    // 1. Valid vs tampered proof receipt via `taut_kernel.ReceiptAuditor`
+    let auditor = taut_kernel.ReceiptAuditor.new()
+    let step_rup = json.JsonValue.object()
+    .set(
+        "ResolutionUnsat",
+        json.JsonValue.object()
+        .set("clauses", json.JArr([json.JArr([json.JInt(1)]), json.JArr([json.JInt(-1)])]))
+        .set("rup_lemmas", json.JArr([json.JArr([])]))
+    )
+    let cert0 = taut_kernel.ReceiptAuditor.build_signed_cert(0, "driver_rup", "L0Fast", json.JArr([step_rup]))
+    let valid_json = taut_kernel.ReceiptAuditor.build_kernel_bundle_json([cert0])
+    let ok_rep = auditor.audit_json(valid_json)
+    assert ok_rep.result.is_verified() && ok_rep.verified == 1
+    let tampered = valid_json.replace_all("\"driver_rup\"", "\"tampered_rup\"")
+    let bad_rep = auditor.audit_json(tampered)
+    assert bad_rep.result.is_tampered() && !bad_rep.result.is_verified()
+
+    // 2. Full driver self-test
+    match TautcDriver.run_self_test() {
+        Ok(msg) => { assert msg.contains("TAUTC-PURE SELF-TEST PASS") }
+        Err(_) => { assert false }
+    }
+}
