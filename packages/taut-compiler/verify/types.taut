@@ -7,7 +7,7 @@ import std.text
 import taut_compiler.syntax
 
 pub const VERIFY_I64_MAX Int = 9223372036854775807
-pub const VERIFY_I64_MIN Int = -9223372036854775807 - 1
+pub const VERIFY_I64_MIN Int = -9223372036854775808
 pub const VERIFY_MAX_DEPTH Int = 48
 
 /// Checked saturating non-negative increment for loop counters under `--strict-overflow`.
@@ -25,21 +25,25 @@ pub pure fn v_inc(i Int) Int
 
 /// Safe signed 64-bit integer division (`b != 0`, `I64_MIN / -1` guarded).
 pub pure fn safe_i64_div(a Int, b Int) Int {
-    if b == 0 {
-        0
-    } else if b == -1 {
-        if a > -9223372036854775807 - 1 { 0 - a } else { a }
-    } else {
+    if b >= 1 {
         a / b
+    } else if b <= -2 {
+        a / b
+    } else if b == -1 {
+        if a > VERIFY_I64_MIN { 0 - a } else { a }
+    } else {
+        0
     }
 }
 
 /// Safe signed 64-bit integer remainder (`b != 0`, `I64_MIN % -1` guarded).
 pub pure fn safe_i64_rem(a Int, b Int) Int {
-    if b == 0 || b == -1 {
-        0
-    } else {
+    if b >= 1 {
         a % b
+    } else if b <= -2 {
+        a % b
+    } else {
+        0
     }
 }
 
@@ -91,13 +95,13 @@ pub pure fn parse_int_lit(raw Text) Option[Int] {
         if acc < 0 || d < 0 || d > 9 {
             return None
         }
-        if acc > 922337203685477580 {
+        if acc < 922337203685477580 {
+            acc = acc * 10 + d
+        } else if acc == 922337203685477580 && d <= 7 {
+            acc = 9223372036854775800 + d
+        } else {
             return None
         }
-        if acc == 922337203685477580 && d > 7 {
-            return None
-        }
-        acc = acc * 10 + d
         digits = v_inc(digits)
         i = v_inc(i)
     }

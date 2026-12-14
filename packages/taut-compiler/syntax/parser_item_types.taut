@@ -9,7 +9,7 @@ pure fn parse_bitfield_width(s Text) Int {
         let ch = s.byte_at(i)
         if ch >= b'0' && ch <= b'9' {
             let d = ch - b'0'
-            if acc <= 1000 {
+            if acc >= 0 && acc <= 1000 {
                 acc = acc * 10 + d
             }
         }

@@ -24,8 +24,12 @@ pub pure fn d_add(a Int, b Int) Int
 {
     let x = if a < 0 { 0 } else { a }
     let y = if b < 0 { 0 } else { b }
-    if x <= spec.MAX_DRIVER_INT - y {
-        x + y
+    if x <= 4611686018427387903 && y <= 4611686018427387903 {
+        return x + y
+    }
+    let rem = (spec.MAX_DRIVER_INT - x) - y
+    if rem >= 0 {
+        spec.MAX_DRIVER_INT - rem
     } else {
         spec.MAX_DRIVER_INT
     }

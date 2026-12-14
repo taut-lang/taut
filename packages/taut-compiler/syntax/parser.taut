@@ -247,10 +247,17 @@ impl Parser {
 
     pub pure fn peek_offset(self, offset Int) Token {
         let p = self.pos.raw()
-        if offset < 0 || offset > MAX_SYNTAX_INT - p {
+        if offset < 0 {
             return self.eof_token()
         }
-        self.tok_at(p + offset)
+        if p <= 4611686018427387903 && offset <= 4611686018427387903 {
+            return self.tok_at(p + offset)
+        }
+        let rem = (MAX_SYNTAX_INT - p) - offset
+        if rem < 0 {
+            return self.eof_token()
+        }
+        self.tok_at(MAX_SYNTAX_INT - rem)
     }
 
     pub pure fn skip_newlines(inout self) {

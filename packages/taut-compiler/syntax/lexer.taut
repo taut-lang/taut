@@ -141,10 +141,18 @@ impl Lexer {
     }
 
     pure fn peek_at(self, offset Int) Int {
-        if self.pos < 0 || offset < 0 || offset > MAX_SYNTAX_INT - self.pos {
+        if self.pos < 0 || offset < 0 {
             return -1
         }
-        let idx = self.pos + offset
+        let idx = if self.pos <= 4611686018427387903 && offset <= 4611686018427387903 {
+            self.pos + offset
+        } else {
+            let rem = (MAX_SYNTAX_INT - self.pos) - offset
+            if rem < 0 {
+                return -1
+            }
+            MAX_SYNTAX_INT - rem
+        }
         if idx >= 0 && idx < self.src_len {
             self.src.byte_at(idx)
         } else {

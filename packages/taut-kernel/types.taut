@@ -235,7 +235,7 @@ impl CheckResult {
 // =========================================================================
 
 pub const KERNEL_I64_MAX Int = 9223372036854775807
-pub const KERNEL_I64_MIN Int = -9223372036854775807 - 1
+pub const KERNEL_I64_MIN Int = -9223372036854775808
 
 /// Pinned pure predicate certifying signed 64-bit addition `a + b` cannot overflow.
 @verify.pin("proofs/lean4/TautKernelMetatheory.lean#thm_i64_add_safe_sound")

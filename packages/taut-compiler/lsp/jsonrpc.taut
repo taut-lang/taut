@@ -268,14 +268,28 @@ impl PosMapper {
         {
             let step = utf8_lead_byte_len(self.source.byte_at(cur))
             let units = utf8_codepoint_utf16_units(step)
-            if cur <= MAX_LSP_INT - step && cur + step <= clamped {
-                cur = cur + step
-                if col <= MAX_LSP_INT - 2 {
-                    col = utf16_pos_step_monotone(col, units)
+            if cur <= MAX_LSP_INT - 4 {
+                let next_cur = cur + step
+                if next_cur <= clamped {
+                    cur = next_cur
+                    if col <= MAX_LSP_INT - 2 {
+                        col = utf16_pos_step_monotone(col, units)
+                    }
+                } else {
+                    // Offset fell inside a multi-byte sequence; snap cleanly to codepoint boundary.
+                    break
                 }
             } else {
-                // Offset fell inside a multi-byte sequence; snap cleanly to codepoint boundary.
-                break
+                let rem = (MAX_LSP_INT - cur) - step
+                if rem >= 0 && MAX_LSP_INT - rem <= clamped {
+                    cur = MAX_LSP_INT - rem
+                    if col <= MAX_LSP_INT - 2 {
+                        col = utf16_pos_step_monotone(col, units)
+                    }
+                } else {
+                    // Offset fell inside a multi-byte sequence; snap cleanly to codepoint boundary.
+                    break
+                }
             }
         }
         LspPos.new(line, col)
@@ -313,10 +327,20 @@ impl PosMapper {
         {
             let step = utf8_lead_byte_len(self.source.byte_at(cur))
             let units = utf8_codepoint_utf16_units(step)
-            if cur <= MAX_LSP_INT - step && cur + step <= n {
-                cur = cur + step
+            if cur <= MAX_LSP_INT - 4 {
+                let next_cur = cur + step
+                if next_cur <= n {
+                    cur = next_cur
+                } else {
+                    cur = n
+                }
             } else {
-                cur = n
+                let rem = (MAX_LSP_INT - cur) - step
+                if rem >= 0 && MAX_LSP_INT - rem <= n {
+                    cur = MAX_LSP_INT - rem
+                } else {
+                    cur = n
+                }
             }
             if col <= MAX_LSP_INT - 2 {
                 col = utf16_pos_step_monotone(col, units)

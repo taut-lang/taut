@@ -1,0 +1,112 @@
+// Unit tests for `std.encoding.json` boundary conditions, SIMD scanning,
+// UTF-16 surrogate pair unescaping, literal cursors, and streaming deserializer.
+
+@test
+fn test_json_unescape_escapes_and_surrogates() {
+    // 16+ byte clean prefix before escapes exercises the SIMD fast scan + scalar escape decoder.
+    let s1 = match JsonValue.parse("\"0123456789abcdef012345\\n\\r\\t\\\"\\\\\\/\\b\\fend\"") {
+        Ok(v) => v.as_str().unwrap_or("")
+        Err(_) => ""
+    }
+    let expected_s1 = "0123456789abcdef012345\n\r\t\"\\/" ++ codepoint_to_utf8(8) ++ codepoint_to_utf8(12) ++ "end"
+    assert s1 == expected_s1
+
+    // BMP unicode escapes (`\u4f60\u597d`) + ASCII escape
+    let s2 = match JsonValue.parse("\"\\u4f60\\u597d!\\u0041\"") {
+        Ok(v) => v.as_str().unwrap_or("")
+        Err(_) => ""
+    }
+    assert s2 == "你好!A"
+
+    // RFC 8259 UTF-16 surrogate pair (`\uD83D\uDE00` -> U+1F600 😀)
+    let s3 = match JsonValue.parse("\"prefix_0123456789_\\uD83D\\uDE00_suffix\"") {
+        Ok(v) => v.as_str().unwrap_or("")
+        Err(_) => ""
+    }
+    assert s3 == "prefix_0123456789_😀_suffix"
+
+    // Unpaired high surrogate and unpaired low surrogate both map to U+FFFD
+    let fffd = codepoint_to_utf8(65533)
+    let s4 = match JsonValue.parse("\"\\uD800|\\uDC00\"") {
+        Ok(v) => v.as_str().unwrap_or("")
+        Err(_) => ""
+    }
+    assert s4 == fffd ++ "|" ++ fffd
+
+    // Short / truncated `\u` at end of range falls back cleanly without panic
+    let u_short = json_unescape_range("\\u12", 0, 4)
+    assert u_short == "u12"
+    let u_hi_short = json_unescape_range("\\uD83D\\u12", 0, 10)
+    assert u_hi_short == fffd ++ "u12"
+}
+
+@test
+fn test_json_literals_whitespace_and_errors() {
+    // 20 leading spaces exercises the 16-byte SIMD whitespace scanner in `json_skip_ws_cursor`
+    let ws = "                    "
+    assert match JsonValue.parse(ws ++ "true") {
+        Ok(v) => v.as_bool().unwrap_or(false)
+        Err(_) => false
+    }
+    assert match JsonValue.parse(ws ++ "false") {
+        Ok(v) => !v.as_bool().unwrap_or(true)
+        Err(_) => false
+    }
+    assert match JsonValue.parse(ws ++ "null") {
+        Ok(JNull) => true
+        _ => false
+    }
+
+    // Truncated literals at exact length boundaries (3, 4, 3 bytes) must fail cleanly
+    assert match JsonValue.parse("tru") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert match JsonValue.parse("fals") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert match JsonValue.parse("nul") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    // Unterminated string / trailing backslash
+    assert match JsonValue.parse("\"abc\\") {
+        Err(_) => true
+        Ok(_) => false
+    }
+}
+
+@test
+fn test_json_escape_roundtrip_and_deserializer() {
+    // 24+ byte clean prefix before quotes/backslashes/newlines exercises SIMD `json_write_escaped`
+    let raw = "abcdefghijklmnopqrstuvwxyz\"\\\n\t0123456789abcdef"
+    let serialized = JStr(raw).stringify()
+    let parsed = match JsonValue.parse(serialized) {
+        Ok(v) => v.as_str().unwrap_or("")
+        Err(_) => ""
+    }
+    assert parsed == raw
+
+    // Direct streaming `JsonDeserializer` checks (`is_next_null`, `expect_bool`, `skip_value`)
+    var d_null = JsonDeserializer.new("   null")
+    assert d_null.is_next_null()
+    var d_not_null = JsonDeserializer.new("nul")
+    assert !d_not_null.is_next_null()
+
+    var d_t = JsonDeserializer.new("  true")
+    assert match d_t.expect_bool() {
+        Ok(b) => b
+        Err(_) => false
+    }
+    var d_f = JsonDeserializer.new("  false")
+    assert match d_f.expect_bool() {
+        Ok(b) => !b
+        Err(_) => false
+    }
+    var d_skip = JsonDeserializer.new("{\"a\":\"x\\\"y\",\"b\":[1,2,3]} ")
+    assert match d_skip.skip_value() {
+        Ok(ok) => ok
+        Err(_) => false
+    }
+}
