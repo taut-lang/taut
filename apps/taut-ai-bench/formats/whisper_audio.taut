@@ -107,9 +107,9 @@ pub pure fn exp_f64(x Float) Float {
 // =========================================================================
 
 pub record WavAudio {
-    sample_rate Int
-    num_samples Int
-    samples     List[Float32]
+    pub sample_rate Int
+    pub num_samples Int
+    pub samples     List[Float32]
 }
 
 pure fn tag_eq4(buf Bytes, off Int, c0 Int, c1 Int, c2 Int, c3 Int) Bool {

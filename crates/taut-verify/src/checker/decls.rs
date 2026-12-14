@@ -764,10 +764,15 @@ impl CheckerCtx {
     }
 
     pub(super) fn check_const_decl(&mut self, c: &ConstDecl) {
+        let prev_fid = self.cur_file_id;
+        if c.span.file_id != 0 {
+            self.cur_file_id = c.span.file_id;
+        }
         if c.is_mutable_static() {
             self.check_mutable_static_decl(c);
         }
         self.check_distinct_const_value(&c.value);
+        self.check_const_field_visibility(&c.value);
         let vt = BTreeMap::new();
         let actual = self.infer_expr_type_expected(&c.value, Some(&c.ty), &vt);
         if !self.types_compatible(&c.ty, &actual) {
@@ -784,6 +789,7 @@ impl CheckerCtx {
                 counterexample: BTreeMap::new(),
             });
         }
+        self.cur_file_id = prev_fid;
     }
 
 

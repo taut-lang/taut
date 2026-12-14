@@ -241,6 +241,7 @@ pub fn expand_comptime_and_macros(program: &mut Program) -> Result<(), String> {
         }
     }
     crate::derive::expand_distinct_json_derives(program, &mut prov_out, &mut next_prov_id);
+    crate::derive::expand_distinct_try_from(program, &mut prov_out, &mut next_prov_id);
 
     // Pass 1c: expand generic `@gpu.specialize(spec_name = Type | [Type1, ...], ...)` kernels
     // into concrete monomorphized `@gpu.kernel` / `@gpu.device` items BEFORE Pass 2 evaluates

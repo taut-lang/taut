@@ -25,6 +25,10 @@ impl TextBuilder {
         buf_push_slice(self.handle, s, start, end)
     }
 
+    pub pure fn push_int(self, n Int) {
+        buf_push_int(self.handle, n)
+    }
+
     pub pure fn push_bytes_range(self, src Bytes, off Int, count Int) {
         buf_push_bytes_range(self.handle, src, off, count)
     }

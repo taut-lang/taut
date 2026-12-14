@@ -644,7 +644,7 @@ pub fn main() Int {
     title: "Inventory Conservation & Linear Tx",
     pillar: "Business Contracts",
     defaultAction: "run",
-    description: "Full multi-field conservation invariant (`avail + reserved == total`) + `inout self` `old(...)` postcondition + `linear record Tx` rollback proved 100% in-browser in pure-Rust L0 (zero Z3!).",
+    description: "Full multi-field conservation invariant (`avail + reserved == total`) + `inout self` `old(...)` postcondition + `@linear pub record Tx` rollback proved 100% in-browser in pure-Rust L0 (zero Z3!).",
     source: `// Business Correctness: Multi-Field Conservation Law + Linear Transaction Typestate (100% In-Browser L0!)
 // Try changing \`self.reserved += qty\` to \`self.reserved += qty + 1\`, or deleting \`ft.rollback()\`:
 // both are caught at compile time inside WebAssembly with ZERO Z3!
@@ -679,8 +679,8 @@ impl Inventory {
     }
 }
 
-pub linear record Tx { id Int }
-pub linear record FailedTx { id Int }
+@linear pub record Tx { id Int }
+@linear pub record FailedTx { id Int }
 pub enum TxStep { Continue(Tx), Failed(FailedTx) }
 
 impl Tx {

@@ -14,18 +14,18 @@ import std.nn.gpu
 
 @gpu.struct("std430")
 pub record GpuParams {
-    p0 Int32
-    p1 Int32
-    p2 Int32
-    p3 Int32
-    p4 Int32
-    p5 Int32
-    p6 Int32
-    p7 Int32
-    f0 Float32
-    f1 Float32
-    f2 Float32
-    f3 Float32
+    pub p0 Int32
+    pub p1 Int32
+    pub p2 Int32
+    pub p3 Int32
+    pub p4 Int32
+    pub p5 Int32
+    pub p6 Int32
+    pub p7 Int32
+    pub f0 Float32
+    pub f1 Float32
+    pub f2 Float32
+    pub f3 Float32
 }
 
 // Reusable 256-thread (8-simdgroup) reduction helper inlined & barrier-verified at compile time.

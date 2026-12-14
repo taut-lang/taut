@@ -80,47 +80,47 @@ pub pure fn ai_ceil_div(a Int, b Int) Int { hal.ceil_div(a, b) }
 
 @derive(Default)
 pub record LlmPipelines {
-    lib                  Int
-    embed_q8_0           Int
-    embed_q4_0           Int
-    embed_q6_k           Int
-    embed_q8_0_batch     Int
-    embed_q4_0_batch     Int
-    embed_q6_k_batch     Int
-    rmsnorm              Int
-    rmsnorm_f16          Int
-    q8_0_gemv            Int
-    q4_0_gemv            Int
-    q4_1_gemv            Int
-    q6_k_gemv            Int
-    q4_0_gemv_qkv        Int
-    q8_0_gemv_qkv        Int
-    q4_0_gate_up_swiglu  Int
-    q8_0_gate_up_swiglu  Int
-    gemv_f32             Int
-    q8_0_gemm_mma        Int
-    q8_0_gemm_batch_mma  Int
-    q4_0_gemm_batch_mma  Int
-    q4_1_gemm_batch_mma  Int
-    q4_0_gemm_small_b    Int
-    q4_1_gemm_small_b    Int
-    q8_0_gemm_small_b    Int
-    precompute_rope_inv  Int
-    rope_gqa_decode      Int
-    splitk_reduce        Int
-    rope_kv              Int
-    rope_kv_batch        Int
-    gqa_attn             Int
-    gqa_prefill_attn     Int
-    paged_kv_scatter     Int
-    paged_gqa_decode     Int
-    swiglu_mul           Int
-    swiglu_mul_f16       Int
-    add_vec              Int
-    argmax_s1            Int
-    argmax_s2            Int
-    moe_topk_router      Int
-    moe_expert_accum     Int
+    pub lib                  Int
+    pub embed_q8_0           Int
+    pub embed_q4_0           Int
+    pub embed_q6_k           Int
+    pub embed_q8_0_batch     Int
+    pub embed_q4_0_batch     Int
+    pub embed_q6_k_batch     Int
+    pub rmsnorm              Int
+    pub rmsnorm_f16          Int
+    pub q8_0_gemv            Int
+    pub q4_0_gemv            Int
+    pub q4_1_gemv            Int
+    pub q6_k_gemv            Int
+    pub q4_0_gemv_qkv        Int
+    pub q8_0_gemv_qkv        Int
+    pub q4_0_gate_up_swiglu  Int
+    pub q8_0_gate_up_swiglu  Int
+    pub gemv_f32             Int
+    pub q8_0_gemm_mma        Int
+    pub q8_0_gemm_batch_mma  Int
+    pub q4_0_gemm_batch_mma  Int
+    pub q4_1_gemm_batch_mma  Int
+    pub q4_0_gemm_small_b    Int
+    pub q4_1_gemm_small_b    Int
+    pub q8_0_gemm_small_b    Int
+    pub precompute_rope_inv  Int
+    pub rope_gqa_decode      Int
+    pub splitk_reduce        Int
+    pub rope_kv              Int
+    pub rope_kv_batch        Int
+    pub gqa_attn             Int
+    pub gqa_prefill_attn     Int
+    pub paged_kv_scatter     Int
+    pub paged_gqa_decode     Int
+    pub swiglu_mul           Int
+    pub swiglu_mul_f16       Int
+    pub add_vec              Int
+    pub argmax_s1            Int
+    pub argmax_s2            Int
+    pub moe_topk_router      Int
+    pub moe_expert_accum     Int
 }
 
 fn pipe_get(lib Int, name Text) Int {

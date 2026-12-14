@@ -22,14 +22,14 @@ import std.nn as safetensors
 
 /// Compile-time refined Transformer architecture configuration (supports MHA & GQA!).
 pub record TransformerConfig {
-    vocab_size  types.Positive
-    d_model     types.Positive
-    n_layers    types.Positive
-    n_heads     types.Positive
-    n_kv_heads  types.Positive
-    d_head      types.Positive
-    d_ff        types.Positive
-    max_seq_len types.Positive
+    pub vocab_size  types.Positive
+    pub d_model     types.Positive
+    pub n_layers    types.Positive
+    pub n_heads     types.Positive
+    pub n_kv_heads  types.Positive
+    pub d_head      types.Positive
+    pub d_ff        types.Positive
+    pub max_seq_len types.Positive
 }
 
 // =========================================================================

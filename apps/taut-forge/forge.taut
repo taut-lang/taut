@@ -44,16 +44,16 @@ pub const ROLE_ADMIN    RoleLevel = 3
 
 @derive(Serialize, Deserialize, JsonSchema)
 pub record LoginReq {
-    username Text
-    password Text
+    pub username Text
+    pub password Text
 }
 
 @derive(Serialize, Deserialize, JsonSchema)
 pub record LoginResp {
-    token    Text
-    username Text
-    role     Text
-    role_lvl RoleLevel
+    pub token    Text
+    pub username Text
+    pub role     Text
+    pub role_lvl RoleLevel
 }
 
 @derive(Serialize, Deserialize, JsonSchema)
@@ -150,7 +150,7 @@ impl RateWindowQuota {
 }
 
 /// Linear typestate ticket guaranteeing every order mutation is explicitly committed or aborted (`E0821`).
-pub linear record OrderAuditTicket {
+@linear pub record OrderAuditTicket {
     order_total types.Positive
 }
 
@@ -255,9 +255,9 @@ pub fn rate_limit_middleware(lim RateLimiter) middleware.Middleware {
 // =========================================================================
 
 pub record AuthClaims {
-    sub      Text
-    role     Text
-    role_lvl RoleLevel
+    pub sub      Text
+    pub role     Text
+    pub role_lvl RoleLevel
 }
 
 pub pure fn role_level_from_name(role Text) RoleLevel
@@ -290,13 +290,13 @@ pub record ForgeDetailError {
 
 @derive(Serialize)
 pub record ForgeError {
-    error Text
+    pub error Text
 }
 
 @derive(Serialize)
 pub record ForgeDeletedResp {
-    deleted Bool
-    id      Int
+    pub deleted Bool
+    pub id      Int
 }
 
 @derive(Serialize)
@@ -307,11 +307,11 @@ pub record ForgeRateLimitError {
 
 @derive(Serialize)
 pub record ForgeHealthResp {
-    status    Text
-    framework Text
-    engine    Text
-    sqlite    Text
-    verified  Bool
+    pub status    Text
+    pub framework Text
+    pub engine    Text
+    pub sqlite    Text
+    pub verified  Bool
 }
 
 @derive(Serialize)
@@ -324,24 +324,24 @@ pub record ForgeH2Probe {
 
 @derive(Serialize)
 pub record ForgeSseBootEvent {
-    kind      Text
-    framework Text
-    status    Text
+    pub kind      Text
+    pub framework Text
+    pub status    Text
 }
 
 @derive(Serialize)
 pub record ForgeSseSecurityEvent {
-    kind       Text
-    jwt        Text
-    rbac       Text
-    rate_limit Text
+    pub kind       Text
+    pub jwt        Text
+    pub rbac       Text
+    pub rate_limit Text
 }
 
 @derive(Serialize)
 pub record ForgeSseStorageEvent {
-    kind              Text
-    engine            Text
-    check_constraints Bool
+    pub kind              Text
+    pub engine            Text
+    pub check_constraints Bool
 }
 
 pub pure fn forge_sign_jwt(username Text, role Text, secret Text) Text {
@@ -406,12 +406,12 @@ pub pure fn forge_require_role(
 // =========================================================================
 
 pub record ForgeMetrics {
-    requests_total  AtomicInt
-    errors_4xx      AtomicInt
-    errors_5xx      AtomicInt
-    orders_created  AtomicInt
-    orders_deleted  AtomicInt
-    total_lat_us    AtomicInt
+    pub requests_total  AtomicInt
+    pub errors_4xx      AtomicInt
+    pub errors_5xx      AtomicInt
+    pub orders_created  AtomicInt
+    pub orders_deleted  AtomicInt
+    pub total_lat_us    AtomicInt
 }
 
 pub fn forge_metrics_new() ForgeMetrics {

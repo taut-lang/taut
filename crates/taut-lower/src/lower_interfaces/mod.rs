@@ -1244,6 +1244,7 @@ where
                                     if emitted_words.insert(slot.storage_field.clone()) {
                                         phys_fields.push(FieldDecl {
                                             attrs: Vec::new(),
+                                            is_pub: false,
                                             is_ghost: false,
                                             name: slot.storage_field.clone(),
                                             ty: named_ty(slot.storage_ty.canonical_name()),

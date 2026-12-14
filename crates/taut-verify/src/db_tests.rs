@@ -1343,7 +1343,7 @@ pub pure fn scale2(x Int) Int
         std::fs::write(
             pkg_a.join("pkg_a.taut"),
             r#"pub record Boxed {
-    val Int
+    pub val Int
 }
 
 impl Boxed {

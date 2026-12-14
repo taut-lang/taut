@@ -210,11 +210,11 @@ pub ghost pure fn theorem_struct_layout_step_monotonic(
     field_size Int,
     field_align Int
 ) Bool
-requires 0 <= cur_offset && cur_offset <= 1000000
-requires cur_align >= 1 && (cur_align == 1 || cur_align == 2 || cur_align == 4 || cur_align == 8)
-requires 1 <= field_size && field_size <= 1000000
-requires field_align >= 1 && (field_align == 1 || field_align == 2 || field_align == 4 || field_align == 8)
-ensures result
+    requires 0 <= cur_offset && cur_offset <= 1000000
+    requires cur_align >= 1 && (cur_align == 1 || cur_align == 2 || cur_align == 4 || cur_align == 8)
+    requires 1 <= field_size && field_size <= 1000000
+    requires field_align >= 1 && (field_align == 1 || field_align == 2 || field_align == 4 || field_align == 8)
+    ensures result
 {
     let aligned_off = abi_align_up(cur_offset, field_align)
     let next_off = aligned_off + field_size
@@ -232,8 +232,8 @@ ensures result
 /// Proves every non-void ABI scalar code (`1..=15`) has positive power-of-two size and alignment
 /// with zero internal padding (`size % align == 0`) across all 7 polyglot FFI targets.
 pub ghost pure fn theorem_polyglot_scalar_size_align(code Int) Bool
-requires 1 <= code && code <= 15
-ensures result
+    requires 1 <= code && code <= 15
+    ensures result
 {
     let sz = abi_size_of_code(code)
     let al = abi_align_of_code(code)
@@ -248,11 +248,11 @@ pub ghost pure fn theorem_two_field_layout_disjoint(
     s2 Int,
     a2 Int
 ) Bool
-requires 1 <= s1 && s1 <= 1024
-requires 1 <= s2 && s2 <= 1024
-requires a1 >= 1 && (a1 == 1 || a1 == 2 || a1 == 4 || a1 == 8)
-requires a2 >= 1 && (a2 == 1 || a2 == 2 || a2 == 4 || a2 == 8)
-ensures result
+    requires 1 <= s1 && s1 <= 1024
+    requires 1 <= s2 && s2 <= 1024
+    requires a1 >= 1 && (a1 == 1 || a1 == 2 || a1 == 4 || a1 == 8)
+    requires a2 >= 1 && (a2 == 1 || a2 == 2 || a2 == 4 || a2 == 8)
+    ensures result
 {
     let step1 = theorem_struct_layout_step_monotonic(0, 1, s1, a1)
     let step2 = theorem_struct_layout_step_monotonic(s1, a1, s2, a2)

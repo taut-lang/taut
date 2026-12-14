@@ -45,14 +45,14 @@ pub pure fn dtype_nbytes(dtype Int, numel Int) Int
 }
 
 pub record GpuTensor {
-    buf   Int
-    off   Int
-    dtype Int
-    d0    Int
-    d1    Int
-    d2    Int
-    d3    Int
-    rank  Int
+    pub buf   Int
+    pub off   Int
+    pub dtype Int
+    pub d0    Int
+    pub d1    Int
+    pub d2    Int
+    pub d3    Int
+    pub rank  Int
 }
 
 impl GpuTensor {
@@ -137,16 +137,16 @@ pub pure fn align_up_256(n Int) Int
 }
 
 pub record ArenaAlloc {
-    slabs      List[Int]
-    cursors    List[Int]
-    slab_cap   Int
-    next_slab  Int
-    peak_bytes Int
+    pub slabs      List[Int]
+    pub cursors    List[Int]
+    pub slab_cap   Int
+    pub next_slab  Int
+    pub peak_bytes Int
     where slab_cap >= 0 && next_slab >= 0 && peak_bytes >= 0
 }
 
 /// Linear scratch scope token guaranteeing every `enter_scope()` is paired with `exit_scope()` (`E0821`).
-pub linear record ArenaScratchScope {
+@linear pub record ArenaScratchScope {
     saved_cursors List[Int]
 }
 

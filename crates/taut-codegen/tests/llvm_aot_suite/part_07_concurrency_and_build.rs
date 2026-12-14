@@ -66,9 +66,13 @@ pub fn main() Int {
         Err(_) => { return -11 }
     }
     let port = listener.local_port()
+    let listen_fd = match listener.socket_fd() {
+        Some(s) => s.raw()
+        None => { return -11 }
+    }
     let tok = async_net.CancelToken.new()
     let results = exec.run_all([
-        async_task(async_echo_server_task(listener.fd)),
+        async_task(async_echo_server_task(listen_fd)),
         async_task(async_echo_client_task(port)),
         async_task(async_net.async_sleep_ms(15)),
         async_task(cancellable_counter(tok)),

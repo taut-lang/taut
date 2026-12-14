@@ -43,49 +43,49 @@ pub record LayerWeights {
 }
 
 pub record GenerateResult {
-    text          Text
-    tokens        List[Int]
-    prompt_tokens Int
-    ttft_ms       Float
-    decode_ms     Float
-    tok_per_sec   Float
+    pub text          Text
+    pub tokens        List[Int]
+    pub prompt_tokens Int
+    pub ttft_ms       Float
+    pub decode_ms     Float
+    pub tok_per_sec   Float
 }
 
 @derive(Default)
 pub record LLM {
-    ready       Bool
-    err_msg     Text
-    mmap_buf    Int
-    pipes       hal.LlmPipelines
-    meta        gguf.GgufModelMeta
-    embd_off    Int
-    embd_ty     Int
-    lm_off      Int
-    lm_ty       Int
-    all_q8_0    Bool
-    out_norm    Int
-    rope_freqs  Int = -1
-    layers      List[LayerWeights]
-    b_x         Int
-    b_xn        Int
-    b_q         Int
-    b_k         Int
-    b_v         Int
-    b_qkv       Int
-    b_attn      Int
-    b_gate      Int
-    b_up        Int
-    b_logits    Int
-    b_pv        Int
-    b_pi        Int
-    b_tok       Int
-    b_kcache    Int
-    b_vcache    Int
-    b_pids      Int
-    b_split     Int
-    b_act_f16   Int
-    b_rope_inv  Int
-    max_ctx     Int
+    pub ready       Bool
+    pub err_msg     Text
+    pub mmap_buf    Int
+    pub pipes       hal.LlmPipelines
+    pub meta        gguf.GgufModelMeta
+    pub embd_off    Int
+    pub embd_ty     Int
+    pub lm_off      Int
+    pub lm_ty       Int
+    pub all_q8_0    Bool
+    pub out_norm    Int
+    pub rope_freqs  Int = -1
+    pub layers      List[LayerWeights]
+    pub b_x         Int
+    pub b_xn        Int
+    pub b_q         Int
+    pub b_k         Int
+    pub b_v         Int
+    pub b_qkv       Int
+    pub b_attn      Int
+    pub b_gate      Int
+    pub b_up        Int
+    pub b_logits    Int
+    pub b_pv        Int
+    pub b_pi        Int
+    pub b_tok       Int
+    pub b_kcache    Int
+    pub b_vcache    Int
+    pub b_pids      Int
+    pub b_split     Int
+    pub b_act_f16   Int
+    pub b_rope_inv  Int
+    pub max_ctx     Int
 }
 
 pub fn now_ms() Float { hal.ai_now_ms() }
@@ -771,18 +771,18 @@ impl LLM {
 // =========================================================================
 
 pub record MoECache {
-    n_slots         types.Positive
-    slot_bytes      types.Positive
-    expert_stride   types.Positive
-    gpu_slab        Int
-    ssd_fd          Int
-    slot_eids       List[Int]
-    slot_stamp      List[Int]
-    clock           types.NonNegative
-    hits            types.NonNegative
-    misses          types.NonNegative
-    evictions       types.NonNegative
-    ssd_bytes_read  types.NonNegative
+    pub n_slots         types.Positive
+    pub slot_bytes      types.Positive
+    pub expert_stride   types.Positive
+    pub gpu_slab        Int
+    pub ssd_fd          Int
+    pub slot_eids       List[Int]
+    pub slot_stamp      List[Int]
+    pub clock           types.NonNegative
+    pub hits            types.NonNegative
+    pub misses          types.NonNegative
+    pub evictions       types.NonNegative
+    pub ssd_bytes_read  types.NonNegative
 }
 
 impl MoECache {

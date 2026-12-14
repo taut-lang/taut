@@ -5,9 +5,9 @@ import std.text as builder
 import std.net.http
 
 pub record SseEvent {
-    event Text
-    id    Text
-    data  Text
+    pub event Text
+    pub id    Text
+    pub data  Text
 }
 
 pub pure fn sse_format_event(ev SseEvent) Text {

@@ -46,14 +46,14 @@ extern "C" {
 
 @linear
 pub record TpuBuffer {
-    handle   Int
-    n_elems  Int
-    dtype    Int
+    pub handle   Int
+    pub n_elems  Int
+    pub dtype    Int
 }
 
 @linear
 pub record TpuExecutable {
-    handle Int
+    pub handle Int
 }
 
 pub fn tpu_init() Bool {

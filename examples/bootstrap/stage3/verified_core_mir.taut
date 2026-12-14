@@ -12,7 +12,7 @@
 
 // An unsealed record handle mid-mutation MUST be consumed linearly (cannot be leaked,
 // duplicated, or dropped across early returns / branches without passing `seal_record`).
-pub linear record UnsealedHandle {
+@linear pub record UnsealedHandle {
     rec_id     Int
     a          Int
     b          Int

@@ -264,7 +264,7 @@ ERROR_FAMILY_META: list[tuple[str, str, str, str]] = [
 # Contextual keywords & built-in types synced into site/site.js alongside lexer.rs core keywords.
 CONTEXTUAL_KEYWORDS = [
     "discard", "requires", "ensures", "decreases", "invariant",
-    "ghost", "linear", "macro", "attr", "quote", "unquote", "unquote_ident",
+    "ghost", "macro", "attr", "quote", "unquote", "unquote_ident",
     "pack_bits", "forall", "exists", "old", "self", "result",
     "phase", "select", "io",
 ]

@@ -9,10 +9,10 @@ import std.math.{sqrt_nonnegative_float}
 import std.text
 
 pub record SolveResult {
-    x                List[Float]
-    scaled_residual  Float
-    max_abs_residual Float
-    min_pivot        Float
+    pub x                List[Float]
+    pub scaled_residual  Float
+    pub max_abs_residual Float
+    pub min_pivot        Float
 }
 
 pure fn abs_f(x Float) Float {

@@ -29,9 +29,9 @@ pub const VLM_EOS_ID          Int = 49279  // <end_of_utterance>
 pub const VLM_VOCAB_SIZE      Int = 49280
 
 pub record RgbImage {
-    width  Int
-    height Int
-    rgb    Bytes // width * height * 3 tightly packed RGB bytes (top-down row-major)
+    pub width  Int
+    pub height Int
+    pub rgb    Bytes // width * height * 3 tightly packed RGB bytes (top-down row-major)
 }
 
 pure fn ppm_skip_ws_comments(buf Bytes, n Int, p Int) Int {

@@ -11,10 +11,10 @@ Most teams stay entirely in **Layer 0** and **Layer 1** and only opt into **Laye
 | Layer | Audience | Extra Syntax to Learn | Guarantees Earned |
 |---|---|---|---|
 | **Layer 0 · Everyday Code** | All developers | **0** | Bounds/overflow/div-zero proofs, memory safety (`live_objects == 0`), automatic private helper purity, automatic loop conservation, automatic structural induction |
-| **Layer 1 · Engineering Contracts** | Business & systems developers (~95% of real-world needs) | **4 words**: `where`, `requires`, `ensures`, `assert` (plus `linear record` & `old(x)`) | Ledger/inventory conservation, strict transaction & state-machine lifecycles, zero-boilerplate `inout self` invariant checks, API Liskov refinement |
+| **Layer 1 · Engineering Contracts** | Business & systems developers (~95% of real-world needs) | **4 words**: `where`, `requires`, `ensures`, `assert` (plus `@linear record` & `old(x)`) | Ledger/inventory conservation, strict transaction & state-machine lifecycles, zero-boilerplate `inout self` invariant checks, API Liskov refinement |
 | **Layer 2 · Expert Proofs** | Protocol, kernel, and math authors (`import std.proof`) | `ghost`, `by { ... }`, `assert P by { ... }` | Zero-Z3 De Bruijn dependent type kernel, LCF tactics + LSP Live Goal Panel, Iris concurrent separation logic, `--export-lean4`, `--validate-lowering` |
 
-**Golden Rule**: Express domain invariants with **ordinary types** (`record ... where`, `type ... where`, `enum`, `trait`, `linear record`) instead of inventing domain-specific annotations. Native types compose with generics, refactoring, IDE navigation, and serialization automatically.
+**Golden Rule**: Express domain invariants with **ordinary types** (`record ... where`, `type ... where`, `enum`, `trait`, `@linear record`) instead of inventing domain-specific annotations. Native types compose with generics, refactoring, IDE navigation, and serialization automatically.
 
 ---
 
@@ -137,10 +137,10 @@ pub fn add_zero_right(n Int)
 
 ## 4. Linear Typestate Best Practices (`Tx` / `FailedTx` / Obligation Tokens)
 
-### 4.1 When to Use RAII `Drop` vs `linear record`
+### 4.1 When to Use RAII `Drop` vs `@linear record`
 
 - **Use `ops.Drop`** when a resource has **one unambiguous default cleanup** on scope exit (e.g., `File.close()`, `TcpStream.close()`, `MutexGuard.unlock()`).
-- **Use `linear record`** when an obligation requires an **explicit business decision on every control-flow path** — no silent drop, no copy, no double-use (`E0821`). Classic examples:
+- **Use `@linear record`** when an obligation requires an **explicit business decision on every control-flow path** — no silent drop, no copy, no double-use (`E0821`). Classic examples:
   - Database transactions (`commit` vs `rollback`)
   - Inventory/payment reservation tickets (`confirm` vs `release`)
   - RPC reply capabilities (`reply` exactly once)
@@ -152,7 +152,7 @@ Enforce **all four** real-world transaction invariants strictly at compile time 
 
 1. **Must begin first**: Only `db.begin()` constructs a `Tx`.
 2. **Mutual exclusion**: `commit(self)` and `rollback(self)` consume `self` by value — calling `rollback()` after `commit()` (or vice versa, or calling either twice) is rejected with `E0821` (use-after-consume).
-3. **Mandatory rollback on SQL error & forbidding commit-after-failure**: Split tainted transactions into a distinct `linear record FailedTx` that exposes **only `rollback(self)`** (no `commit`, no `exec`), wrapped in `enum TxStep { Continue(Tx), Failed(FailedTx, DbErr) }`.
+3. **Mandatory rollback on SQL error & forbidding commit-after-failure**: Split tainted transactions into a distinct `@linear record FailedTx` that exposes **only `rollback(self)`** (no `commit`, no `exec`), wrapped in `enum TxStep { Continue(Tx), Failed(FailedTx, DbErr) }`.
    - Forgetting `ft.rollback()` — whether returning `Err(err)`, **swallowing the error without returning**, hitting `break`/`continue`, or wildcard-discarding `TxStep.Failed(_, err)` — is rejected with `E0821`.
    - Attempting `ft.commit()` on a failed transaction is rejected as a compile-time type error.
 4. **No silent leak across `?`**: Taut rejects `?` early-return propagation while an unconsumed linear handle is already live in scope (`E0821`), forcing explicit rollback before propagating errors.
@@ -167,12 +167,12 @@ pub record Db {
     id Int
 }
 
-pub linear record Tx {
+@linear pub record Tx {
     conn_id Int
 }
 
 // Distinct typestate for tainted transactions: ONLY `rollback(self)` is legal!
-pub linear record FailedTx {
+@linear pub record FailedTx {
     conn_id Int
 }
 
@@ -317,13 +317,13 @@ Run `verify_mixed_version_upgrade` in the protocol package's CI to exhaustively 
 - **Recursive property over natural numbers?** -> Write `ensures` directly (automatic induction fallback).
 - **Multi-step proof hint inside a function?** -> `assert { ...; P }` (scoped, 0-byte erased).
 - **Resource with one default cleanup?** -> `impl ops.Drop`.
-- **Resource requiring explicit decision / strict state order?** -> `linear record` + typestate (`Tx` / `FailedTx`).
+- **Resource requiring explicit decision / strict state order?** -> `@linear record` + typestate (`Tx` / `FailedTx`).
 - **Multi-service / multi-repo distributed correctness?** -> Shared protocol package + `impl Role` Liskov check + mixed-version DPOR + `std.testing.sim` DST.
 - **Interactive dependent-type proofs, lock-free concurrency, or compiler lowering audit?** -> `import std.proof`, `taut check --export-lean4 <dir>`, `taut build --validate-lowering`.
 
 ---
 
-## 6.5. Strong Nominal Typing (`@distinct`), `@ffi.repr` Enums, `linear record` Typestates & `comptime` Layout
+## 6.5. Strong Nominal Typing (`@distinct`), `@ffi.repr` Enums, `@linear record` Typestates & `comptime` Layout
 
 For systems, runtime, compiler, FFI, and domain code, combine four zero-cost Taut primitives so entire bug classes fail at compile time with **0 bytes of runtime overhead**:
 
@@ -346,8 +346,8 @@ For systems, runtime, compiler, FFI, and domain code, combine four zero-cost Tau
    - Pass 4.4 erases every `@distinct` type to its raw machine scalar (`i64`, `Ptr[T]`, etc.), so `@distinct` imposes **zero boxing, zero indirection, and zero C-ABI change**.
 2. **Closed ABI Discriminants (`@ffi.repr` Unit Enums, `D-59`)**:
    - Replace untyped `const TAG_* Int` wire/C-ABI discriminants with `@ffi.repr(UInt8)` / `@ffi.repr(Int32)` unit enums and checked `.tag()` / `Enum.from_tag(raw)` conversions.
-3. **Must-Consume Protocol & Resource States (`linear record`, `E0821`)**:
-   - Model transactions, open leases, bump-allocation scopes (`AllocScope`), and capability handoffs as `linear record` typestates so forgetting cleanup or consuming twice is a compile-time error across every control-flow path (`?`, `break`, `return`).
+3. **Must-Consume Protocol & Resource States (`@linear record`, `E0821`)**:
+   - Model transactions, open leases, bump-allocation scopes (`AllocScope`), and capability handoffs as `@linear record` typestates so forgetting cleanup or consuming twice is a compile-time error across every control-flow path (`?`, `break`, `return`).
 4. **Compile-Time Layout & Zero-Alloc Static Literals (`D-55`, `D-56`)**:
    - Use `comptime size_of[T]()`, `align_of[T]()`, and `offset_of[T, field]()` to pin C/kernel/ABI layouts without magic numbers, and `c"..."` / `b"..."` for static `.rodata` slices with zero heap allocation.
 
@@ -362,7 +362,7 @@ Taut is a **programming language first** — its formal system exists to verify 
 | Domain / Proof Class | Taut Mechanism | Typical Proof Cost | Independent Audit |
 |---|---|---|---|
 | **1. Everyday Memory & Arithmetic Safety** | Zero-annotation L0+L1 bounds elision, `nsw` overflow, div-by-zero, finite-float, Perceus `live_objects == 0` | **0% annotations** | In-process `FarkasUnsat` kernel |
-| **2. Business & Systems Contracts** | `record ... where`, `type ... where`, `requires`/`ensures`/`old()`, auto-`mutate`, scoped `assert { ...; P }`, `linear record` typestate | **1–3% annotations** | Fail-Closed L0 + Z3/cvc5 `.smt2` |
+| **2. Business & Systems Contracts** | `record ... where`, `type ... where`, `requires`/`ensures`/`old()`, auto-`mutate`, scoped `assert { ...; P }`, `@linear record` typestate | **1–3% annotations** | Fail-Closed L0 + Z3/cvc5 `.smt2` |
 | **3. Functional Correctness of Recursive Algorithms & Compilers** | Native user-`enum` ADT `declare-datatypes` + path-sensitive structural induction (e.g. `rev(rev xs) == xs`, **Hutton's Razor** compiler correctness, **Insertion Sort** sortedness + multiset count permutation, **$\sqrt{2}$ irrationality**) | **1–2 contract lines + inductive lemma** | Z3/cvc5 `.smt2` + `--export-lean4` |
 | **4. Distributed Protocols & Concurrency** | Shared-MIR `StateMachine` BFS + Tarjan-SCC `WF`/`SF` liveness, Assume-Guarantee `trait` Liskov checks, Mixed-Version Source-DPOR, `@lock.lattice` deadlock freedom, `std.testing.sim` DST | **Executable production MIR** | TLC (`--export-tla`) / Quint (`--export-quint`) |
 | **5. Hardware, Memory & Schema Contracts** | `@gpu.kernel` `E0842` barrier uniformity & `E0843` disjoint-write proofs, static `Matrix[R, C]` shapes, `@mem.no_heap`/`@mem.fip`/`@mem.arena`, `@evolve.migration` bidirectional lenses | **1 attribute line** | Compile-time Fail-Closed |
@@ -387,7 +387,7 @@ Empirical evidence across ~300k+ LOC of production compilers, runtimes, and micr
 
 | Tier | Tooling in Taut / Kova | Best Fit (High-ROI Sweet Spot) | Empirical Track Record |
 |---|---|---|---|
-| **Tier 1 · Taut Auto-FV (L0 + SMT + Model Check)** | `--strict-overflow`, `where` / `requires` / `ensures`, `linear record`, `@verify.model_check`, exact `QF_BV` bitvector contracts | Bounds/overflow/div-zero safety, ledger/state conservation, bitfield encoder/decoder specs, bounded concurrent protocol exploration (`0` extra proof scripts) | **0 escaped OOB/overflow bugs** across ~180k+ LOC; **122/122** AArch64 encoder mutations refuted (`0 unknown`) |
+| **Tier 1 · Taut Auto-FV (L0 + SMT + Model Check)** | `--strict-overflow`, `where` / `requires` / `ensures`, `@linear record`, `@verify.model_check`, exact `QF_BV` bitvector contracts | Bounds/overflow/div-zero safety, ledger/state conservation, bitfield encoder/decoder specs, bounded concurrent protocol exploration (`0` extra proof scripts) | **0 escaped OOB/overflow bugs** across ~180k+ LOC; **122/122** AArch64 encoder mutations refuted (`0 unknown`) |
 | **Tier 2 · Always-On Static IR & Machine-Code Validators** | `taut-llvm` `tbaa_verify.rs` + `rc_verify.rs`, `taut-kova` `validate.rs`, Kova Track-C `post_ra_verify` + `emit_clobber_{verify,rv64}.taut`, `build.rs` `kova.h` FFI check | Whole-compilation invariants across compiler lowering, Perceus RC/TBAA hygiene, C-ABI narrow-return extensions, physical-register clobbers, and FFI header drift — zero manual proofs, runs on every build | **Caught 12 real compiler bugs on first run** (`DEF-08`, `DEF-26`, `DEF-27` ×4, `DEF-29` ×6) |
 | **Tier 3 · Lean 4 (`--export-lean4` / `@verify.lean`)** | `taut check --export-lean4 <dir>`, `taut verify-proofs --solver lean4`, standalone Lean 4.36+ proofs | Properties crossing any of the **6 boundaries below** where SMT/L0 is incomplete, undecidable, or must be audited under a minimal dependent-type kernel | **0-`sorry`** kernel replay (`propext`, `Quot.sound` only) for compiler metatheory & universal pass soundness |
 

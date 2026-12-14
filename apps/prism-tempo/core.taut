@@ -260,142 +260,142 @@ pub record ObstacleBox {
 }
 
 pub record GlassPane {
-    cx     Float
-    cy     Float
-    cz     Float
-    sx     Float
-    sy     Float
-    sz     Float
-    intact Bool
+    pub cx     Float
+    pub cy     Float
+    pub cz     Float
+    pub sx     Float
+    pub sy     Float
+    pub sz     Float
+    pub intact Bool
 }
 
 pub record WorldWeapon {
-    id     Int
-    kind   Int
-    ammo   AmmoPts
-    x      Float
-    y      Float
-    z      Float
-    vx     Float
-    vy     Float
-    vz     Float
-    yaw    Float
-    mode   Int // 0=pedestal, 1=airborne, 2=thrown, 3=dropped
-    age    Float
-    alive  Bool
+    pub id     Int
+    pub kind   Int
+    pub ammo   AmmoPts
+    pub x      Float
+    pub y      Float
+    pub z      Float
+    pub vx     Float
+    pub vy     Float
+    pub vz     Float
+    pub yaw    Float
+    pub mode   Int // 0=pedestal, 1=airborne, 2=thrown, 3=dropped
+    pub age    Float
+    pub alive  Bool
 }
 
 pub record EnemyUnit {
-    id        Int
-    kind      Int
-    weapon    Int
-    x         Float
-    y         Float
-    z         Float
-    vx        Float
-    vz        Float
-    yaw       Float
-    hp        Int
-    max_hp    Int
-    radius    Float
-    fire_cd   Float
-    telegraph Float
-    stunned   Float
-    strafe    Float
-    alive     Bool
-    disarmed  Bool
+    pub id        Int
+    pub kind      Int
+    pub weapon    Int
+    pub x         Float
+    pub y         Float
+    pub z         Float
+    pub vx        Float
+    pub vz        Float
+    pub yaw       Float
+    pub hp        Int
+    pub max_hp    Int
+    pub radius    Float
+    pub fire_cd   Float
+    pub telegraph Float
+    pub stunned   Float
+    pub strafe    Float
+    pub alive     Bool
+    pub disarmed  Bool
 }
 
 pub record Bullet {
-    id      Int
-    owner   Int // 0=enemy, 1=player
-    x       Float
-    y       Float
-    z       Float
-    px      Float
-    py      Float
-    pz      Float
-    vx      Float
-    vy      Float
-    vz      Float
-    age     Float
-    alive   Bool
+    pub id      Int
+    pub owner   Int // 0=enemy, 1=player
+    pub x       Float
+    pub y       Float
+    pub z       Float
+    pub px      Float
+    pub py      Float
+    pub pz      Float
+    pub vx      Float
+    pub vy      Float
+    pub vz      Float
+    pub age     Float
+    pub alive   Bool
 }
 
 pub record Shard {
-    x      Float
-    y      Float
-    z      Float
-    vx     Float
-    vy     Float
-    vz     Float
-    yaw    Float
-    scale  Float
-    mat    Int
-    age    Float
-    alive  Bool
+    pub x      Float
+    pub y      Float
+    pub z      Float
+    pub vx     Float
+    pub vy     Float
+    pub vz     Float
+    pub yaw    Float
+    pub scale  Float
+    pub mat    Int
+    pub age    Float
+    pub alive  Bool
 }
 
 pub record PlayerState {
-    x          Float
-    y          Float
-    z          Float
-    yaw        Float
-    pitch      Float
-    hp         HealthPts
-    max_hp     HealthPts
-    shield     Int
-    weapon     Int
-    ammo       AmmoPts
-    attack_cd  Float
-    throw_cd   Float
-    dash_cd    Float
-    dash_t     Float
-    dash_dx    Float
-    dash_dz    Float
-    invuln     Float
-    recoil     Float
-    flash      Float
-    combo      types.NonNegative
-    combo_t    Float
-    score      types.NonNegative
-    kills      types.NonNegative
-    catches    types.NonNegative
-    shattered  types.NonNegative
-    sliced     types.NonNegative
+    pub x          Float
+    pub y          Float
+    pub z          Float
+    pub yaw        Float
+    pub pitch      Float
+    pub hp         HealthPts
+    pub max_hp     HealthPts
+    pub shield     Int
+    pub weapon     Int
+    pub ammo       AmmoPts
+    pub attack_cd  Float
+    pub throw_cd   Float
+    pub dash_cd    Float
+    pub dash_t     Float
+    pub dash_dx    Float
+    pub dash_dz    Float
+    pub invuln     Float
+    pub recoil     Float
+    pub flash      Float
+    pub combo      types.NonNegative
+    pub combo_t    Float
+    pub score      types.NonNegative
+    pub kills      types.NonNegative
+    pub catches    types.NonNegative
+    pub shattered  types.NonNegative
+    pub sliced     types.NonNegative
 }
 
 pub record PrismWorld {
-    seed        Int
-    phase       Int
-    arena       ArenaId
-    half_w      Float
-    half_d      Float
-    time_scale  Float
-    hitstop     Float
-    sim_time    Float
-    real_time   Float
-    relics      Int
-    next_id     Int
-    player      PlayerState
-    obstacles   List[ObstacleBox]
-    glass_walls List[GlassPane]
-    enemies     List[EnemyUnit]
-    weapons     List[WorldWeapon]
-    bullets     List[Bullet]
-    shards      List[Shard]
-    flash_msg   Text
-    flash_t     Float
-    sfx_mask    Int // bit0=shot, bit1=shatter, bit2=kill, bit3=catch, bit4=slice, bit5=hurt, bit6=dash
+    pub seed        Int
+    pub phase       Int
+    pub arena       ArenaId
+    pub half_w      Float
+    pub half_d      Float
+    pub time_scale  Float
+    pub hitstop     Float
+    pub sim_time    Float
+    pub real_time   Float
+    pub relics      Int
+    pub next_id     Int
+    pub player      PlayerState
+    pub obstacles   List[ObstacleBox]
+    pub glass_walls List[GlassPane]
+    pub enemies     List[EnemyUnit]
+    pub weapons     List[WorldWeapon]
+    pub bullets     List[Bullet]
+    pub shards      List[Shard]
+    pub flash_msg   Text
+    pub flash_t     Float
+    pub sfx_mask    Int // bit0=shot, bit1=shatter, bit2=kill, bit3=catch, bit4=slice, bit5=hurt, bit6=dash
 }
 
 pub record FrameInput {
-    dt          Float
-    move_x      Float // -1..1 right
-    move_z      Float // -1..1 forward
-    dyaw        Float
-    dpitch      Float
-    buttons     Int   // BTN_* bitmask
+    pub dt          Float
+    pub move_x      Float // -1..1 right
+    pub move_z      Float // -1..1 forward
+    pub dyaw        Float
+    pub dpitch      Float
+    pub buttons     Int   // BTN_* bitmask
 }
 
 // =========================================================================

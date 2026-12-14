@@ -42,18 +42,18 @@ pub type MXFP4 = UInt8
 
 @gpu.struct("std430")
 pub record MatMulParams {
-    m UInt32
-    n UInt32
-    k UInt32
-    _pad UInt32
+    pub m UInt32
+    pub n UInt32
+    pub k UInt32
+    pub _pad UInt32
 }
 
 /// 2D dense tensor parameterized by optional element `DType` (defaults to `Float32`).
 /// Backwards-compatible: bare `Tensor2D` resolves directly to `Tensor2D[Float32]`.
 pub record Tensor2D[DType = Float32] {
-    rows types.Positive
-    cols types.Positive
-    data List[DType]
+    pub rows types.Positive
+    pub cols types.Positive
+    pub data List[DType]
 }
 
 /// Const-Generic Dependent-Shape Matrix Type Alias (`Matrix[R, C]` / `Matrix[R, C, DType = Float16]`):
@@ -63,8 +63,8 @@ Tensor2D[DType] where self.rows == R && self.cols == C && len(self.data) == R * 
 
 /// General N-dimensional dense tensor parameterized by optional element `DType` (defaults to `Float32`).
 pub record NdTensor[DType = Float32] {
-    shape List[types.Positive]
-    data  List[DType]
+    pub shape List[types.Positive]
+    pub data  List[DType]
 }
 
 /// Variadic Dependent-Shape Tensor (`Tensor[4]`, `Tensor[4, 8]`, `Tensor[1, 1, 2, 3, 4, DType = Float16]`):

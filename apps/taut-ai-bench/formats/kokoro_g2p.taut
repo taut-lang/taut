@@ -1114,9 +1114,9 @@ pure fn normalize_us_flaps(ps Text) Text {
 }
 
 pub record KokoroG2pResult {
-    phonemes    Text
-    phoneme_len Int
-    token_ids   List[Int]
+    pub phonemes    Text
+    pub phoneme_len Int
+    pub token_ids   List[Int]
 }
 
 /// Full 100% Pure-Taut English Text -> IPA Phonemes -> Kokoro Token IDs (`[0, ...ids..., 0]`)!

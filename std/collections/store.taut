@@ -9,8 +9,8 @@ import std.mem
 
 @derive(Eq, Hash)
 pub record Handle {
-    index Int
-    gen   Int
+    pub index Int
+    pub gen   Int
 }
 
 pub record Store[T] {

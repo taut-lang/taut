@@ -360,6 +360,8 @@ pub struct RecordDecl {
 pub struct FieldDecl {
     pub attrs: Vec<Attr>,
     #[serde(default)]
+    pub is_pub: bool,
+    #[serde(default)]
     pub is_ghost: bool,
     pub name: String,
     pub ty: TypeExpr,

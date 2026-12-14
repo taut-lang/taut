@@ -252,42 +252,42 @@ pub pure fn reduce_mean_f64(xs List[Float]) Result[Float, Text] {
 // =========================================================================
 
 pub record DeviceCap {
-    name          Text
-    supports_f64  Bool
-    supports_f16  Bool
-    supports_bf16 Bool
-    max_mem_bytes types.NonNegative
-    is_gpu        Bool
+    pub name          Text
+    pub supports_f64  Bool
+    pub supports_f16  Bool
+    pub supports_bf16 Bool
+    pub max_mem_bytes types.NonNegative
+    pub is_gpu        Bool
 }
 
 pub record PlacementPolicy {
-    keep_on_device   Bool
-    forbid_host_copy Bool
-    pinned_device    Text
+    pub keep_on_device   Bool
+    pub forbid_host_copy Bool
+    pub pinned_device    Text
 }
 
 pub record OpRequirement {
-    node_id         types.NonNegative
-    op_name         Text
-    required_dtype  DTypeKind
-    required_accum  AccumMode
-    workspace_bytes types.NonNegative
-    tensor_bytes    types.NonNegative
+    pub node_id         types.NonNegative
+    pub op_name         Text
+    pub required_dtype  DTypeKind
+    pub required_accum  AccumMode
+    pub workspace_bytes types.NonNegative
+    pub tensor_bytes    types.NonNegative
 }
 
 pub record StageReceipt {
-    node_id         types.NonNegative
-    op_name         Text
-    backend_name    Text
-    effective_accum AccumMode
-    copied_bytes    types.NonNegative
-    fallback_reason Text
+    pub node_id         types.NonNegative
+    pub op_name         Text
+    pub backend_name    Text
+    pub effective_accum AccumMode
+    pub copied_bytes    types.NonNegative
+    pub fallback_reason Text
 }
 
 pub record ExecutionPlan {
-    stages                List[StageReceipt]
-    total_copied_bytes    types.NonNegative
-    total_workspace_bytes types.NonNegative
+    pub stages                List[StageReceipt]
+    pub total_copied_bytes    types.NonNegative
+    pub total_workspace_bytes types.NonNegative
 }
 
 pure fn cap_supports_op(cap DeviceCap, op OpRequirement) Bool {

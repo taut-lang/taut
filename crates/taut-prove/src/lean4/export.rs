@@ -593,6 +593,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
         })
         .collect();
     let fn_order = topo_sort_indices(fn_list.len(), &fn_edges);
+    let mut pure_callees: BTreeMap<String, PureCalleeInfo<'_>> = BTreeMap::new();
 
     for &fidx in &fn_order {
         let f = fn_list[fidx];
@@ -702,6 +703,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
             continue;
         }
 
+        let mut fn_verified_ensures: Vec<(String, &Expr)> = Vec::new();
         for (eidx, ens) in f.ensures.iter().enumerate() {
             if !emitted_def && expr_mentions_ident(ens, "result") && !is_lemma {
                 lean.push_str(&format!(
@@ -805,8 +807,13 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                 &refined_aliases,
                 &scalar_int_consts,
                 &repr_tag_fns,
+                &pure_callees,
+                &render_ctx,
             )
             .unwrap_or_else(|| "by\n  sorry".to_string());
+            if !proof_body.contains("sorry") {
+                fn_verified_ensures.push((thm_name.clone(), ens));
+            }
             lean.push_str(&format!(
                 "-- Taut Obligation: {} [{}] sha256={}\n{} := {}\n\n",
                 obl_id,
@@ -823,6 +830,24 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                 lean_statement: statement,
                 statement_sha256: stmt_sha,
             });
+        }
+        if emitted_def && !is_self_rec && f.type_params.is_empty() {
+            let info = PureCalleeInfo {
+                fn_decl: f,
+                lean_name: fname.clone(),
+                verified_ensures: fn_verified_ensures,
+            };
+            pure_callees.insert(
+                fn_key.clone(),
+                PureCalleeInfo {
+                    fn_decl: info.fn_decl,
+                    lean_name: info.lean_name.clone(),
+                    verified_ensures: info.verified_ensures.clone(),
+                },
+            );
+            if !overloaded_names.contains(&f.name) && f.name != *fn_key {
+                pure_callees.insert(f.name.clone(), info);
+            }
         }
     }
 

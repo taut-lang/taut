@@ -1901,7 +1901,7 @@ fn lift_closures_in_stmt(
 
 // Live Stage-3 linear verification-before-emission gate (enforced statically by `taut check`
 // AND self-compiled bit-exact across Stage-3 <-> Stage-4 fixed point):
-pub linear record UnsealedIrModule {
+@linear pub record UnsealedIrModule {
     ir_verified_fns Int,
     ir_emitted_fns Int,
     ir_target_fns Int,
@@ -2029,8 +2029,6 @@ pub fn compile_taut_file(src Text) Text {
             }
         } else if pk(tk, pos) == 1 && pt(tt, pos) == "ghost" {
             next_fn_ghost = 1
-            pos += 1
-        } else if pk(tk, pos) == 1 && pt(tt, pos) == "linear" {
             pos += 1
         } else if pk(tk, pos) == 11 || pk(tk, pos) == 12 || pk(tk, pos) == 58 {
             pos += 1

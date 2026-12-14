@@ -6,7 +6,7 @@
 import std.proof
 
 pub proof fn peano_zero_add(n Int)
-ensures 0 + n == n
+    ensures 0 + n == n
 {
     proof {
         intro n
@@ -15,7 +15,7 @@ ensures 0 + n == n
 }
 
 pub proof fn peano_add_zero(n Int)
-ensures n + 0 == n
+    ensures n + 0 == n
 {
     proof {
         intro n
@@ -27,7 +27,7 @@ ensures n + 0 == n
 }
 
 pub proof fn peano_add_succ(a Int, b Int)
-ensures a + succ(b) == succ(a + b)
+    ensures a + succ(b) == succ(a + b)
 {
     proof {
         intros a b
@@ -39,7 +39,7 @@ ensures a + succ(b) == succ(a + b)
 }
 
 pub proof fn peano_add_comm(a Int, b Int)
-ensures a + b == b + a
+    ensures a + b == b + a
 {
     proof {
         intros a b
@@ -53,7 +53,7 @@ ensures a + b == b + a
 }
 
 pub proof fn peano_add_assoc(a Int, b Int, c Int)
-ensures (a + b) + c == a + (b + c)
+    ensures (a + b) + c == a + (b + c)
 {
     proof {
         intros a b c
@@ -65,7 +65,7 @@ ensures (a + b) + c == a + (b + c)
 }
 
 pub proof fn peano_mul_zero_left(n Int)
-ensures 0 * n == 0
+    ensures 0 * n == 0
 {
     proof {
         intro n
@@ -96,9 +96,9 @@ pub proof fn prop_and_assoc_lr[P, Q, R](h And[And[P, Q], R]) And[P, And[Q, R]] {
 }
 
 pub proof fn prop_eq_trans(a Int, b Int, c Int)
-requires a == b
-requires b == c
-ensures a == c
+    requires a == b
+    requires b == c
+    ensures a == c
 {
     proof {
         intros a b c h1 h2

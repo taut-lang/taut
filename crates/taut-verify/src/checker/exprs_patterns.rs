@@ -462,6 +462,7 @@ impl CheckerCtx {
                 for (fname, fpat) in fields {
                     seen.insert(fname.clone());
                     if let Some(fd) = rec.fields.iter().find(|f| &f.name == fname) {
+                        self.check_record_field_visible(&rec, fd, *span);
                         let fty = subst_type_expr(&fd.ty, &tsubst);
                         self.validate_single_pattern(&fty, fpat);
                     } else {

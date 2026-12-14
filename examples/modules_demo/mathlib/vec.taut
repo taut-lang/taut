@@ -1,8 +1,8 @@
 pub const UNIT_SCALE Int = 10
 
 pub record Vec2 {
-    x Int
-    y Int
+    pub x Int
+    pub y Int
 }
 
 pure fn internal_scale(v Int) Int {

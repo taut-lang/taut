@@ -986,3 +986,131 @@ pub pure fn fmt_indent_advance(cur_indent Int, delta Int) Int
     );
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn lean4_def83_unsigned_right_shift_logical_ushiftright_machine_check() {
+    let src = r#"
+pub pure fn ushr_msb_const() UInt64
+    ensures result == 0x4000000000000000u64
+{
+    0x8000000000000000u64 >> 1u64
+}
+
+pub pure fn ushr_param_msb(x UInt64) UInt64
+    requires x == 0x8000000000000000u64
+    ensures result == 0x4000000000000000u64
+{
+    x >> 1u64
+}
+
+pub pure fn sshr_param_neg(x Int64) Int64
+    requires x == (-4 as Int64)
+    ensures result == (-2 as Int64)
+{
+    x >> (1 as Int64)
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse DEF-83 unsigned/signed right-shift test");
+    let tmp = std::env::temp_dir().join(format!(
+        "taut_lean4_def83_ushr_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    let manifest = write_lean4_export_dir(&tmp, &prog, "Def83UshrSpec").expect("export");
+    let spec = fs::read_to_string(tmp.join(&manifest.spec_file)).unwrap();
+
+    assert!(
+        spec.contains("def tautUshr") && spec.contains("(tautUshr "),
+        "DEF-83: unsigned right-shift MUST emit logical `tautUshr` (BitVec.ushiftRight):\n{}",
+        spec
+    );
+    assert!(
+        spec.contains("(tautShr x 1)"),
+        "DEF-83: signed Int64 right-shift MUST retain arithmetic `tautShr` (BitVec.sshiftRight):\n{}",
+        spec
+    );
+    assert!(
+        contains_unsound_lean_token(&spec).is_none(),
+        "DEF-83: expected 0 sorry/admit/axiom in unsigned shift spec:\n{}",
+        spec
+    );
+    let rep = verify_lean4_certificates_dir(&tmp).expect("verify lean4 DEF-83");
+    assert!(
+        rep.ok && rep.verified == 3,
+        "DEF-83 live Lean 4 verification failed (expected 3/3 0-sorry proofs): {:?}",
+        rep.failed
+    );
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn lean4_def89_transitive_pure_callee_unfolding_and_lemma_reuse_machine_check() {
+    let src = r#"
+@distinct pub type PyValBits = Int
+
+pub pure fn abi_val_hi16(v Int) Int
+    ensures 0 <= result && result <= 65535
+{
+    (v >> 48) & 65535
+}
+
+pub pure fn val_hi16_wrapper(v Int) Int
+    ensures 0 <= result && result <= 65535
+{
+    abi_val_hi16(v)
+}
+
+impl PyValBits {
+    pub pure fn hi16(self) Int
+        ensures 0 <= result && result <= 65535
+    {
+        abi_val_hi16(self.raw())
+    }
+}
+
+pub pure fn clamp_nonneg(x Int) Int
+    ensures result >= 0
+{
+    if x < 0 { 0 } else { x }
+}
+
+pub pure fn double_clamped(x Int) Int
+    ensures result >= 0
+{
+    clamp_nonneg(x) + clamp_nonneg(x)
+}
+
+pub pure fn double_hi16_sum(a Int, b Int) Int
+    ensures 0 <= result && result <= 131070
+{
+    abi_val_hi16(a) + abi_val_hi16(b)
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse DEF-89 wrapper spec");
+    let tmp = std::env::temp_dir().join(format!(
+        "taut_lean4_def89_unfold_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    let manifest = write_lean4_export_dir(&tmp, &prog, "Def89UnfoldSpec").expect("export");
+    let spec = fs::read_to_string(tmp.join(&manifest.spec_file)).unwrap();
+
+    assert_eq!(
+        manifest.obligations.len(),
+        6,
+        "expected 6 obligations (abi_val_hi16, val_hi16_wrapper, PyValBits::hi16, clamp_nonneg, double_clamped, double_hi16_sum)"
+    );
+    assert!(
+        contains_unsound_lean_token(&spec).is_none(),
+        "DEF-89: expected 0 sorry/admit/axiom across pure wrappers and lemma reuse:\n{}",
+        spec
+    );
+    let rep = verify_lean4_certificates_dir(&tmp).expect("verify lean4 DEF-89");
+    assert!(
+        rep.ok && rep.verified == 6,
+        "DEF-89 live Lean 4 verification failed (expected 6/6 0-sorry proofs): {:?}\nSPEC:\n{}",
+        rep.failed,
+        spec
+    );
+    let _ = fs::remove_dir_all(&tmp);
+}

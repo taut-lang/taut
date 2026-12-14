@@ -688,9 +688,15 @@ pub(super) fn resolve_expr_type_name(
     repr_tag_fns: &BTreeMap<String, String>,
 ) -> Option<String> {
     match &expr.kind {
-        ExprKind::Cast { expr: inner, .. }
-        | ExprKind::TryCast { expr: inner, .. }
-        | ExprKind::GenericInst { expr: inner, .. } => {
+        ExprKind::Cast { expr: inner, ty } | ExprKind::TryCast { expr: inner, ty } => {
+            if let Some(t) = short_named_type(ty)
+                && super::is_unsigned_scalar_name(&t)
+            {
+                return Some(t);
+            }
+            resolve_expr_type_name(inner, local_types, record_field_types, repr_tag_fns)
+        }
+        ExprKind::GenericInst { expr: inner, .. } => {
             resolve_expr_type_name(inner, local_types, record_field_types, repr_tag_fns)
         }
         ExprKind::Ident(name) => local_types.get(name).cloned(),
@@ -727,7 +733,7 @@ pub(super) fn resolve_expr_type_name(
                 .get(&(recv_ty, field.clone()))
                 .cloned()
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => b
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => b
             .tail
             .as_deref()
             .and_then(|t| resolve_expr_type_name(t, local_types, record_field_types, repr_tag_fns)),
@@ -1013,6 +1019,7 @@ pub(super) fn rendered_lean_uses_bitwise_prelude(s: &str) -> bool {
         || s.contains("tautBxor")
         || s.contains("tautShl")
         || s.contains("tautShr")
+        || s.contains("tautUshr")
         || s.contains("tautBnot")
         || s.contains("tautPack")
         || s.contains("taut_bv_")

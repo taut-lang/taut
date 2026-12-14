@@ -9,20 +9,20 @@ import std.text
 import std.ui.vdom
 
 pub record LayoutRect {
-    x types.NonNegFloat
-    y types.NonNegFloat
-    w types.NonNegFloat
-    h types.NonNegFloat
+    pub x types.NonNegFloat
+    pub y types.NonNegFloat
+    pub w types.NonNegFloat
+    pub h types.NonNegFloat
 }
 
 pub record LayoutBox {
-    kind  Text
-    key   Text
-    rect  LayoutRect
-    label Text
-    value Text
-    delta Text
-    extra Text
+    pub kind  Text
+    pub key   Text
+    pub rect  LayoutRect
+    pub label Text
+    pub value Text
+    pub delta Text
+    pub extra Text
 }
 
 pure fn clamp_nonneg_f(v Float) types.NonNegFloat {

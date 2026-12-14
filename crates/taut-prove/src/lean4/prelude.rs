@@ -41,6 +41,7 @@ def tautBor  (a b : Int) : Int := (BitVec.ofInt 64 a ||| BitVec.ofInt 64 b).toIn
 def tautBxor (a b : Int) : Int := (BitVec.ofInt 64 a ^^^ BitVec.ofInt 64 b).toInt
 def tautShl  (a b : Int) : Int := (BitVec.ofInt 64 a <<< b.toNat).toInt
 def tautShr  (a b : Int) : Int := ((BitVec.ofInt 64 a).sshiftRight b.toNat).toInt
+def tautUshr (a b : Int) : Int := ((BitVec.ofInt 64 a).ushiftRight b.toNat).toInt
 
 theorem taut_bv_ofInt_bor (a b : Int) :
     BitVec.ofInt 64 (tautBor a b) = BitVec.ofInt 64 a ||| BitVec.ofInt 64 b := BitVec.ofInt_toInt
@@ -52,6 +53,8 @@ theorem taut_bv_ofInt_shl (a b : Int) :
     BitVec.ofInt 64 (tautShl a b) = BitVec.ofInt 64 a <<< b.toNat := BitVec.ofInt_toInt
 theorem taut_bv_ofInt_shr (a b : Int) :
     BitVec.ofInt 64 (tautShr a b) = (BitVec.ofInt 64 a).sshiftRight b.toNat := BitVec.ofInt_toInt
+theorem taut_bv_ofInt_ushr (a b : Int) :
+    BitVec.ofInt 64 (tautUshr a b) = (BitVec.ofInt 64 a).ushiftRight b.toNat := BitVec.ofInt_toInt
 theorem taut_bv_and_idem (a m : BitVec 64) :
     (a &&& m) &&& m = a &&& m := by
   rw [BitVec.and_assoc, BitVec.and_self]
@@ -85,6 +88,12 @@ theorem taut_bv_shr_eq_int (a s b : Int)
     (h : (BitVec.ofInt 64 a).sshiftRight s.toNat = BitVec.ofInt 64 b) :
     tautShr a s = b := by
   dsimp only [tautShr]; rw [h]; exact taut_ofInt_toInt_nonneg b hb
+
+theorem taut_bv_ushr_eq_int (a s b : Int)
+    (hb : 0 ≤ b ∧ b < ((2^63 : Nat) : Int))
+    (h : (BitVec.ofInt 64 a).ushiftRight s.toNat = BitVec.ofInt 64 b) :
+    tautUshr a s = b := by
+  dsimp only [tautUshr]; rw [h]; exact taut_ofInt_toInt_nonneg b hb
 
 theorem taut_bv_extract_or (a b m : BitVec 64) (s : Nat) :
     ((a ||| b).sshiftRight s) &&& m = ((a.sshiftRight s) &&& m) ||| ((b.sshiftRight s) &&& m) := by

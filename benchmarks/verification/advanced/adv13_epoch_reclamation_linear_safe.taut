@@ -5,7 +5,7 @@
 pub type NodeIdx = Int where 0 <= self && self <= 65535
 pub type AbaTag = Int where 0 <= self && self <= 65535
 
-pub linear record EpochGuard {
+@linear pub record EpochGuard {
     epoch Int
     pinned_head UInt32
 }

@@ -100,7 +100,7 @@ fn std_regex_thompson_nfa_and_redos_immunity() {
         Ok(r) => r
         Err(_) => {
             assert false
-            regex.Regex { states = [], classes = [], start = 0, anchor_start = false, anchor_end = false }
+            panic("regex compile failed")
         }
     }
     assert regex.regex_is_match(re_id, "alice_42@taut.dev")
@@ -111,7 +111,7 @@ fn std_regex_thompson_nfa_and_redos_immunity() {
         Ok(r) => r
         Err(_) => {
             assert false
-            regex.Regex { states = [], classes = [], start = 0, anchor_start = false, anchor_end = false }
+            panic("regex compile failed")
         }
     }
     match regex.regex_find(re_ord, "order #SELL-9081 filled") {
@@ -126,7 +126,7 @@ fn std_regex_thompson_nfa_and_redos_immunity() {
         Ok(r) => r
         Err(_) => {
             assert false
-            regex.Regex { states = [], classes = [], start = 0, anchor_start = false, anchor_end = false }
+            panic("regex compile failed")
         }
     }
     assert !regex.regex_is_match(re_evil, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")

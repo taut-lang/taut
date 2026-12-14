@@ -149,7 +149,7 @@ pub enum PwTag {
     Two(Int, Int)
 }
 
-pub linear record PwTok {
+@linear pub record PwTok {
     id Int
 }
 
@@ -206,7 +206,7 @@ pub const ILLEGAL_PAIR_CONTROLS: &[IllegalPairControl] = &[
         pair_desc: "LinearConsume × IfElse (branch leak)",
         expected_code: "E0821",
         src: r#"
-pub linear record Tok { id Int }
+@linear pub record Tok { id Int }
 pub fn consume(t Tok) Int { t.id }
 pub fn bad_leak(c Bool) Int {
     let t = Tok { id = 1 }
@@ -220,7 +220,7 @@ pub fn bad_leak(c Bool) Int {
         pair_desc: "LinearConsume × Straight (double move)",
         expected_code: "E0821",
         src: r#"
-pub linear record Tok { id Int }
+@linear pub record Tok { id Int }
 pub fn consume(t Tok) Int { t.id }
 pub fn bad_double() Int {
     let t = Tok { id = 1 }

@@ -143,10 +143,10 @@ pub pure fn is_valid_py_method_flags(flags Int) Bool
 
 /// Proves element-stride bounds safety for `UInt8`, `Int32`/`Float32`, and `Int64`/`Float64` zero-copy buffer indexing.
 pub ghost pure fn theorem_py_buffer_stride_bounds(byte_len Int, elem_bytes Int, idx Int) Bool
-requires 0 <= byte_len && byte_len <= 1073741824
-requires elem_bytes == 1 || elem_bytes == 4 || elem_bytes == 8
-requires 0 <= idx && idx < py_buf_elem_count(byte_len, elem_bytes)
-ensures result
+    requires 0 <= byte_len && byte_len <= 1073741824
+    requires elem_bytes == 1 || elem_bytes == 4 || elem_bytes == 8
+    requires 0 <= idx && idx < py_buf_elem_count(byte_len, elem_bytes)
+    ensures result
 {
     let off = py_buf_byte_offset(idx, elem_bytes, byte_len)
     if elem_bytes == 1 {

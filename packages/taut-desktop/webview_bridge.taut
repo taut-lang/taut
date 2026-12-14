@@ -31,11 +31,11 @@ pub attr ipc_cmd(name Text)
 
 /// Verified WebView shell configuration.
 pub record WebViewConfig {
-    title     Text
-    width     types.Positive
-    height    types.Positive
-    resizable Bool
-    devtools  Bool
+    pub title     Text
+    pub width     types.Positive
+    pub height    types.Positive
+    pub resizable Bool
+    pub devtools  Bool
 }
 
 /// Typed JSON-RPC request envelope sent from WebView JS -> Taut Native Backend.

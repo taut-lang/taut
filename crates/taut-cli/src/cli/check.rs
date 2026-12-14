@@ -38,6 +38,8 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         || std::env::var("TAUT_MIR_VERIFY").as_deref() == Ok("1");
     let strict_overflow_mode = args.iter().any(|a| a == "--strict-overflow")
         || std::env::var("TAUT_STRICT_OVERFLOW").as_deref() == Ok("1");
+    let strict_wired_mode = args.iter().any(|a| a == "--strict-wired")
+        || std::env::var("TAUT_STRICT_WIRED").as_deref() == Ok("1");
     let no_meta_cache = args.iter().any(|a| a == "--no-meta-cache")
         || taut_verify::meta_cache_disabled();
     let mut i = 0usize;
@@ -109,7 +111,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
                 fail_on_unproved_unsafe = true;
                 i += 1;
             }
-            "--json" | "--profile-proofs" | "--profile-compile" | "--verbose-std" | "--print-dep-graph" | "--workspace" | "--tests" | "--mir-verify" | "--strict-overflow" | "--no-meta-cache" => i += 1,
+            "--json" | "--profile-proofs" | "--profile-compile" | "--verbose-std" | "--print-dep-graph" | "--workspace" | "--tests" | "--mir-verify" | "--strict-overflow" | "--strict-wired" | "--no-meta-cache" => i += 1,
             s if !s.starts_with('-') => {
                 files.push(s);
                 i += 1;
@@ -248,11 +250,13 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
 
     let use_disk_cache = !mir_verify_mode
         && !strict_overflow_mode
+        && !strict_wired_mode
         && emit_proofs.is_none()
         && emit_repro_test.is_none()
         && disk_cache_enabled();
     let use_meta_cache = !no_meta_cache
         && !mir_verify_mode
+        && !strict_wired_mode
         && emit_proofs.is_none()
         && emit_repro_test.is_none()
         && disk_cache_enabled();
@@ -277,6 +281,10 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         );
         let all_hit = rep.meta_stats.all_packages_hit;
         (rep, all_hit)
+    } else if strict_wired_mode {
+        let mut cfg = taut_verify::CheckConfig::for_cli(strict_overflow_mode);
+        cfg.strict_wired = true;
+        (taut_verify::check_program_with_config(&prog, cfg), false)
     } else if strict_overflow_mode {
         (check_program_for_cli(&prog, true), false)
     } else if use_disk_cache {
@@ -1043,6 +1051,7 @@ pub(crate) fn cmd_verify_proofs(args: &[String]) -> ExitCode {
     let mut scan_paths: Vec<PathBuf> = Vec::new();
     let mut lean_files: Vec<PathBuf> = Vec::new();
     let mut update_pins = false;
+    let mut strict_wired = false;
     let mut report_json: Option<PathBuf> = None;
     let mut i = 0usize;
     while i < args.len() {
@@ -1071,6 +1080,10 @@ pub(crate) fn cmd_verify_proofs(args: &[String]) -> ExitCode {
                 update_pins = true;
                 i += 1;
             }
+            "--strict-wired" => {
+                strict_wired = true;
+                i += 1;
+            }
             "--report-json" if i + 1 < args.len() => {
                 report_json = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
@@ -1087,7 +1100,7 @@ pub(crate) fn cmd_verify_proofs(args: &[String]) -> ExitCode {
     }
     if dir_arg.is_none() && pins_file.is_none() && lean_files.is_empty() {
         eprintln!(
-            "usage: taut verify-proofs [<proof_dir>] [--solver kernel|dep-kernel|lean4|z3|cvc5|all|auto] [--pins <verify/pins.txt>] [--root <dir>] [--scan <path>]... [--update-pins] [--lean <file.lean>]... [--report-json <out.json>]"
+            "usage: taut verify-proofs [<proof_dir>] [--solver kernel|dep-kernel|lean4|z3|cvc5|all|auto] [--pins <verify/pins.txt>] [--root <dir>] [--scan <path>]... [--update-pins] [--strict-wired] [--lean <file.lean>]... [--report-json <out.json>]"
         );
         return ExitCode::from(2);
     }
@@ -1138,16 +1151,18 @@ pub(crate) fn cmd_verify_proofs(args: &[String]) -> ExitCode {
             update_pins,
             lean_files,
             run_lean,
+            strict_wired,
         };
         match taut_verify::pins::run_pins_audit(&opts) {
             Ok(rep) => {
                 println!(
-                    "Taut Native Pin & Proof Auditor: {} ({}/{} pins verified, {} drifted, {} missing, {} Lean 4 file(s) audited)",
+                    "Taut Native Pin & Proof Auditor: {} ({}/{} pins verified, {} drifted, {} missing, {} unwired, {} Lean 4 file(s) audited)",
                     if rep.ok { "PASS" } else { "FAIL" },
                     rep.verified,
                     rep.total,
                     rep.drifted,
                     rep.missing,
+                    rep.unwired,
                     rep.lean4_audits.len()
                 );
                 for e in &rep.errors {

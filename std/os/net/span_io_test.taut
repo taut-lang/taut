@@ -44,7 +44,7 @@ fn test_tcp_stream_span_io_loopback_roundtrip() {
     }
 
     // Client writes 48 bytes via zero-alloc `write_span`
-    let tx_span = unsafe { mem.Span[UInt8].from_raw((arena.buf + tx_sl.off) as Ptr[UInt8], 48) }
+    let tx_span = unsafe { mem.Span[UInt8].from_raw((arena.base_addr() + tx_sl.off) as Ptr[UInt8], 48) }
     match client.write_span(tx_span) {
         Ok(n) => { assert n == 48 }
         Err(_) => { assert false }
@@ -59,7 +59,7 @@ fn test_tcp_stream_span_io_loopback_roundtrip() {
     var got = 0
     while got < 48 {
         var rem = unsafe {
-            mem.MutSpan[UInt8].from_raw((arena.buf + rx_sl.off + got) as MutPtr[UInt8], 48 - got)
+            mem.MutSpan[UInt8].from_raw((arena.base_addr() + rx_sl.off + got) as MutPtr[UInt8], 48 - got)
         }
         match server.read_into(rem) {
             Ok(n) => {
@@ -73,8 +73,8 @@ fn test_tcp_stream_span_io_loopback_roundtrip() {
         }
     }
     assert got == 48
-    let rx_view = unsafe { mem.Span[UInt8].from_raw((arena.buf + rx_sl.off) as Ptr[UInt8], 48) }
-    if rx_view.len == 48 {
+    let rx_view = unsafe { mem.Span[UInt8].from_raw((arena.base_addr() + rx_sl.off) as Ptr[UInt8], 48) }
+    if rx_view.len() == 48 {
         var j = 0
         while j < 48 {
             assert rx_view.get_byte(j) == ((j * 5 + 33) & 255) as UInt8
@@ -92,7 +92,7 @@ fn test_tcp_stream_span_io_loopback_roundtrip() {
     var egot = 0
     while egot < 48 {
         var erem = unsafe {
-            mem.MutSpan[UInt8].from_raw((arena.buf + echo_sl.off + egot) as MutPtr[UInt8], 48 - egot)
+            mem.MutSpan[UInt8].from_raw((arena.base_addr() + echo_sl.off + egot) as MutPtr[UInt8], 48 - egot)
         }
         match client.read_into(erem) {
             Ok(n) => {
@@ -106,8 +106,8 @@ fn test_tcp_stream_span_io_loopback_roundtrip() {
         }
     }
     assert egot == 48
-    let echo_view = unsafe { mem.Span[UInt8].from_raw((arena.buf + echo_sl.off) as Ptr[UInt8], 48) }
-    if echo_view.len == 48 {
+    let echo_view = unsafe { mem.Span[UInt8].from_raw((arena.base_addr() + echo_sl.off) as Ptr[UInt8], 48) }
+    if echo_view.len() == 48 {
         var k = 0
         while k < 48 {
             assert echo_view.get_byte(k) == ((k * 5 + 33) & 255) as UInt8

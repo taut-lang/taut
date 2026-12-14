@@ -13,7 +13,7 @@ Taut provides four zero-GC data-modeling tools. Pick the lightest one that enfor
 | **Refined alias** (`type Reg5 = Int where self >= 0 && self <= 31`) | Transparent (`Reg5` interoperates with `Int`) | Identical to `Base` | Domain ranges, bit widths, validated indices shared across arithmetic helpers |
 | **Distinct type** (`@distinct pub type BlockId = Int32 where self >= 0`, `D-54`) | **Strict** (0 implicit conversions; `BlockId` != `Int32` != `VRegId`) | **Identical to `Base`** (0 bytes overhead, flat 4B `List[BlockId]`) | Compiler IR IDs, opaque FFI pointers (`PyObjPtr`, `GoMutexPtr`), units, aligned offsets |
 | **Invariant record** (`record Ring { ... } where ...`) | Nominal composite | Flat POD or Perceus record | Multi-field state with conservation laws (`head <= cap`, `avail + reserved == total`) |
-| **Linear record** (`linear record MappedFile { ... }`) | Nominal + exact-once (`E0821`) | Flat POD / handle | OS descriptors, `mmap` regions, `ScratchArena`, `AllocScope`, W^X code memory |
+| **Linear record** (`@linear pub record MappedFile { ... }`) | Nominal + exact-once (`E0821`) | Flat POD / handle | OS descriptors, `mmap` regions, `ScratchArena`, `AllocScope`, W^X code memory |
 
 ---
 
@@ -165,6 +165,6 @@ Mutable Value Semantics (MVS) gives you value-level safety with in-place mutatio
 4. **`@verify.checkfree`**: Requires every bounds, overflow, and division check in the function to be statically discharged (0 runtime panic branches).
 5. **Stack arrays & arenas (`D-51`)**:
    - Fixed scalar/POD arrays `[T; N]` live on the stack (zero `malloc`, zero RC).
-   - Temporary bulk scratch memory belongs in `linear record ScratchArena` or `with_bump_scope` (`std.mem`), never unbounded `List` churn.
+   - Temporary bulk scratch memory belongs in `@linear pub record ScratchArena` or `with_bump_scope` (`std.mem`), never unbounded `List` churn.
    - Read-only cross-thread lookup tables belong in `std.sync.Frozen[T]` (immortal RC, zero atomic traffic on read).
 6. **Module statics (`D-35`)**: Use `@static_global var` / `@thread_local var` strictly for scalar/pointer/`@distinct` primitives (`E0825`) accessed inside `unsafe` blocks, paired with verified `atomic_*_raw` memory orderings (`E0415`).

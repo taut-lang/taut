@@ -8,13 +8,13 @@ pub type UserAge = Int where 0 <= self && self <= 150
 
 @derive(Serialize, Deserialize, JsonSchema)
 pub record CreateUserReq {
-    name Text
-    age  UserAge
+    pub name Text
+    pub age  UserAge
 }
 
 @derive(Serialize, Deserialize, JsonSchema)
 pub record UserDto {
-    id   UserId
-    name Text
-    age  UserAge
+    pub id   UserId
+    pub name Text
+    pub age  UserAge
 }

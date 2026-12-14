@@ -666,6 +666,7 @@ impl CheckerCtx {
                                             });
                                             return;
                                         };
+                                        self.check_record_field_visible(&rec, fdecl, *span);
                                         let mut eff_fty = fdecl.ty.clone();
                                         if let TypeExpr::Named { args: obj_args, .. } = &resolved_ty {
                                             if !rec.type_params.is_empty() && !obj_args.is_empty() {
@@ -1329,6 +1330,7 @@ impl CheckerCtx {
                                 let rec_name = type_head_name(&obj_ty);
                                 if let Some(rec) = self.records.get(&rec_name).cloned() {
                                     if let Some(fdecl) = rec.fields.iter().find(|f| f.name == *field) {
+                                        self.check_record_field_visible(&rec, fdecl, *span);
                                         let mut fty = fdecl.ty.clone();
                                         if let TypeExpr::Named { args: obj_args, .. } = &obj_ty {
                                             if !rec.type_params.is_empty() && !obj_args.is_empty() {

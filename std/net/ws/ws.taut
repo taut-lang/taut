@@ -14,11 +14,11 @@ pub const WS_OP_PING   Int = 9
 pub const WS_OP_PONG   Int = 10
 
 pub record WsFrame {
-    fin      Bool
-    opcode   Int
-    masked   Bool
-    payload  Text
-    consumed Int
+    pub fin      Bool
+    pub opcode   Int
+    pub masked   Bool
+    pub payload  Text
+    pub consumed Int
 }
 
 /// Pure Taut RFC 3174 SHA-1 returning 20-byte `Bytes` digest (delegates to `std.crypto`).

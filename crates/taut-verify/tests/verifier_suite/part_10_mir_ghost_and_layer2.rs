@@ -798,7 +798,7 @@ pub ghost fn bad_unbounded_forall() {
     #[test]
     fn f4_ghost_linear_records_single_consumption_and_zero_drop() {
         let ok_src = r#"
-pub ghost linear record ReservationToken {
+@linear pub ghost record ReservationToken {
     sku Int
     qty Int
 }
@@ -817,13 +817,13 @@ pub fn valid_linear_flow(sku Int, qty Int) Int {
         let rep_ok = check_program(&prog_ok);
         assert!(
             rep_ok.ok,
-            "F4 valid ghost linear record flow failed: {:?}",
+            "F4 valid @@linear ghost record flow failed: {:?}",
             rep_ok.diagnostics
         );
 
         // Negative 1: silent drop of `ghost linear` token -> E0821
         let drop_src = parse(r#"
-pub ghost linear record ReservationToken {
+@linear pub ghost record ReservationToken {
     sku Int
     qty Int
 }
@@ -842,7 +842,7 @@ pub fn dropped_token(sku Int, qty Int) Int {
 
         // Negative 2: double consumption of `ghost linear` token -> E0821
         let double_src = parse(r#"
-pub ghost linear record ReservationToken {
+@linear pub ghost record ReservationToken {
     sku Int
     qty Int
 }

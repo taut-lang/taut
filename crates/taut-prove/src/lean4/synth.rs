@@ -44,7 +44,7 @@ fn bits_needed_for_max(max_val: i64) -> Option<u32> {
     }
 }
 
-fn strip_casts(expr: &Expr) -> &Expr {
+pub(super) fn strip_casts(expr: &Expr) -> &Expr {
     let mut cur = expr;
     loop {
         match &cur.kind {
@@ -59,7 +59,7 @@ fn strip_casts(expr: &Expr) -> &Expr {
     }
 }
 
-fn is_int_or_bool_ty(ty: &TypeExpr, refined_aliases: &RefinedAliasMap) -> bool {
+pub(super) fn is_int_or_bool_ty(ty: &TypeExpr, refined_aliases: &RefinedAliasMap) -> bool {
     match ty {
         TypeExpr::Named { name, args, .. } => {
             if args.is_empty()
@@ -92,7 +92,7 @@ fn is_int_or_bool_ty(ty: &TypeExpr, refined_aliases: &RefinedAliasMap) -> bool {
     }
 }
 
-fn expr_is_pure_decidable_arith(expr: &Expr, allow_nonconst_mul: bool) -> bool {
+pub(super) fn expr_is_pure_decidable_arith(expr: &Expr, allow_nonconst_mul: bool) -> bool {
     match &expr.kind {
         ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Ident(_) => true,
         ExprKind::Unary { op, expr: inner } => {
@@ -1102,7 +1102,18 @@ fn synthesize_bitpack_proof(
     None
 }
 
-/// Synthesizes a complete, zero-`sorry` Lean 4 proof script for decidable pure functions.
+/// Metadata about an already-emitted non-recursive pure helper function available for
+/// transitive unfolding (`dsimp only [caller, callee]`) or verified `ensures` lemma reuse (`DEF-89`).
+pub(super) struct PureCalleeInfo<'a> {
+    pub(super) fn_decl: &'a FnDecl,
+    pub(super) lean_name: String,
+    /// Zero-`sorry` verified `(lean_theorem_name, ensures_expr)` pairs emitted earlier in topo order.
+    pub(super) verified_ensures: Vec<(String, &'a Expr)>,
+}
+
+/// Synthesizes a complete, zero-`sorry` Lean 4 proof script for decidable pure functions,
+/// including `DEF-89` transitive pure-callee unfolding (`dsimp only [caller, callee]`) and
+/// verified `taut_obl_<callee>_ensures_k` lemma reuse.
 pub(super) fn synthesize_lean4_proof(
     f: &FnDecl,
     ens: &Expr,
@@ -1112,9 +1123,85 @@ pub(super) fn synthesize_lean4_proof(
     refined_aliases: &RefinedAliasMap,
     consts: &BTreeMap<String, i64>,
     repr_tag_fns: &BTreeMap<String, String>,
+    pure_callees: &BTreeMap<String, PureCalleeInfo<'_>>,
+    render_ctx: &super::LeanRenderCtx<'_>,
 ) -> Option<String> {
     if !emitted_def || is_self_rec || !f.type_params.is_empty() {
         return None;
+    }
+
+    // Fast path: direct synthesis on `f` without unfolding callees.
+    if let Some(pf) = synthesize_lean4_proof_core(
+        f,
+        ens,
+        fname,
+        refined_aliases,
+        consts,
+        repr_tag_fns,
+    ) {
+        return Some(pf);
+    }
+
+    // DEF-89 Strategy 1: Transitive pure-callee AST inlining + multi-def `dsimp only [caller, callee1, ...]`.
+    if !pure_callees.is_empty() {
+        let mut unfolded: Vec<String> = vec![fname.to_string()];
+        let inlined_body = super::synth_transitive::inline_pure_callees_block(
+            &f.body,
+            pure_callees,
+            render_ctx.distinct_types,
+            0,
+            &mut unfolded,
+        );
+        let inlined_ens = super::synth_transitive::inline_pure_callees_expr(
+            ens,
+            pure_callees,
+            render_ctx.distinct_types,
+            0,
+            &mut unfolded,
+        );
+        if unfolded.len() > 1 {
+            let mut f_inlined = f.clone();
+            f_inlined.body = inlined_body;
+            let unfold_list = unfolded.join(", ");
+            if let Some(pf) = synthesize_lean4_proof_core(
+                &f_inlined,
+                &inlined_ens,
+                &unfold_list,
+                refined_aliases,
+                consts,
+                repr_tag_fns,
+            ) {
+                return Some(pf);
+            }
+        }
+
+        // DEF-89 Strategy 2: Reuse verified `taut_obl_<callee>_ensures_k` lemmas as `have` hypotheses.
+        if let Some(pf) = super::synth_transitive::try_synth_callee_ensures_lemma_reuse(
+            f,
+            ens,
+            fname,
+            refined_aliases,
+            pure_callees,
+            render_ctx,
+        ) {
+            return Some(pf);
+        }
+    }
+
+    None
+}
+
+fn synthesize_lean4_proof_core(
+    f: &FnDecl,
+    ens: &Expr,
+    fname: &str,
+    refined_aliases: &RefinedAliasMap,
+    consts: &BTreeMap<String, i64>,
+    repr_tag_fns: &BTreeMap<String, String>,
+) -> Option<String> {
+    // Pattern 0 (DEF-83): Closed or constant-constrained decidable scalar/bitwise computation (`decide`).
+    if let Some(dec_pf) = super::synth_transitive::try_synth_closed_bitwise_decide(f, ens, fname) {
+        return Some(dec_pf);
     }
 
     // Pattern 4: Built-in `Bytes` endian read/write algebraic axioms (supports `Bytes` params/returns).

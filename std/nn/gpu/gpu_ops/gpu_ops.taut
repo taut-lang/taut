@@ -11,10 +11,10 @@ import std.gpu.metal as gpu
 
 @gpu.struct("std430")
 pub record NnLinearDims {
-    batch   UInt32
-    in_dim  UInt32
-    out_dim UInt32
-    pad     UInt32
+    pub batch   UInt32
+    pub in_dim  UInt32
+    pub out_dim UInt32
+    pub pad     UInt32
 }
 
 @gpu.kernel

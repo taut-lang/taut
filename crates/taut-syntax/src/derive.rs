@@ -800,3 +800,267 @@ pub(crate) fn expand_distinct_json_derives(
     }
     program.items.extend(generated);
 }
+
+fn subst_self_ident_expr(expr: &Expr, replacement: &str) -> Expr {
+    let kind = match &expr.kind {
+        ExprKind::Ident(s) if s == "self" => ExprKind::Ident(replacement.to_string()),
+        ExprKind::Binary { op, left, right } => ExprKind::Binary {
+            op: *op,
+            left: Box::new(subst_self_ident_expr(left, replacement)),
+            right: Box::new(subst_self_ident_expr(right, replacement)),
+        },
+        ExprKind::Unary { op, expr: inner } => ExprKind::Unary {
+            op: *op,
+            expr: Box::new(subst_self_ident_expr(inner, replacement)),
+        },
+        ExprKind::Call { callee, args } => ExprKind::Call {
+            callee: Box::new(subst_self_ident_expr(callee, replacement)),
+            args: args
+                .iter()
+                .map(|a| CallArg {
+                    name: a.name.clone(),
+                    value: subst_self_ident_expr(&a.value, replacement),
+                })
+                .collect(),
+        },
+        ExprKind::Field { target, field } => ExprKind::Field {
+            target: Box::new(subst_self_ident_expr(target, replacement)),
+            field: field.clone(),
+        },
+        ExprKind::Index { target, index } => ExprKind::Index {
+            target: Box::new(subst_self_ident_expr(target, replacement)),
+            index: Box::new(subst_self_ident_expr(index, replacement)),
+        },
+        ExprKind::TupleIndex { target, index } => ExprKind::TupleIndex {
+            target: Box::new(subst_self_ident_expr(target, replacement)),
+            index: *index,
+        },
+        ExprKind::Cast { expr: inner, ty } => ExprKind::Cast {
+            expr: Box::new(subst_self_ident_expr(inner, replacement)),
+            ty: ty.clone(),
+        },
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => ExprKind::If {
+            cond: Box::new(subst_self_ident_expr(cond, replacement)),
+            then_block: Block {
+                stmts: then_block.stmts.clone(),
+                tail: then_block
+                    .tail
+                    .as_ref()
+                    .map(|t| Box::new(subst_self_ident_expr(t, replacement))),
+                span: then_block.span,
+            },
+            else_branch: else_branch
+                .as_ref()
+                .map(|e| Box::new(subst_self_ident_expr(e, replacement))),
+        },
+        ExprKind::List(elems) => ExprKind::List(
+            elems
+                .iter()
+                .map(|e| subst_self_ident_expr(e, replacement))
+                .collect(),
+        ),
+        ExprKind::Tuple(elems) => ExprKind::Tuple(
+            elems
+                .iter()
+                .map(|e| subst_self_ident_expr(e, replacement))
+                .collect(),
+        ),
+        other => other.clone(),
+    };
+    Expr {
+        kind,
+        span: expr.span,
+        id: Default::default(),
+    }
+}
+
+/// Auto-synthesizes `pub pure fn try_from(v Base) Option[T]` on every `@distinct ... where` type
+/// (`D-64a`) unless an explicit user `try_from` method is already declared in `impl T { ... }`.
+pub(crate) fn expand_distinct_try_from(
+    program: &mut Program,
+    prov_out: &mut BTreeMap<crate::NodeId, crate::NodeProvenance>,
+    next_prov_id: &mut u32,
+) {
+    let mut existing_try_from: BTreeSet<String> = BTreeSet::new();
+    for item in &program.items {
+        if let Item::Impl(imp) = item
+            && imp.interface.is_none()
+            && imp.methods.iter().any(|m| m.name == "try_from")
+        {
+            if let TypeExpr::Named { name, .. } = &imp.target_ty {
+                existing_try_from.insert(name.clone());
+            }
+        }
+    }
+
+    let mut generated: Vec<Item> = Vec::new();
+    for item in &program.items {
+        let Item::TypeAlias(ta) = item else { continue };
+        if !ta.is_distinct {
+            continue;
+        }
+        let Some(pred) = &ta.predicate else { continue };
+        if existing_try_from.contains(&ta.name) {
+            continue;
+        }
+
+        let sp = ta.span;
+        let tp_args: Vec<TypeExpr> = ta
+            .type_params
+            .iter()
+            .map(|tp| TypeExpr::Named {
+                name: tp.clone(),
+                version: None,
+                args: Vec::new(),
+                span: sp,
+            })
+            .collect();
+        let target_ty = TypeExpr::Named {
+            name: ta.name.clone(),
+            version: None,
+            args: tp_args.clone(),
+            span: sp,
+        };
+        let ret_ty = TypeExpr::Named {
+            name: "Option".into(),
+            version: None,
+            args: vec![target_ty.clone()],
+            span: sp,
+        };
+
+        let param_name = "v".to_string();
+        let cond_expr = subst_self_ident_expr(pred, &param_name);
+
+        let type_ref = if tp_args.is_empty() {
+            Expr {
+                kind: ExprKind::Ident(ta.name.clone()),
+                span: sp,
+                id: Default::default(),
+            }
+        } else {
+            Expr {
+                kind: ExprKind::GenericInst {
+                    expr: Box::new(Expr {
+                        kind: ExprKind::Ident(ta.name.clone()),
+                        span: sp,
+                        id: Default::default(),
+                    }),
+                    type_args: tp_args,
+                },
+                span: sp,
+                id: Default::default(),
+            }
+        };
+        let from_call = Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(Expr {
+                    kind: ExprKind::Field {
+                        target: Box::new(type_ref),
+                        field: "from".into(),
+                    },
+                    span: sp,
+                    id: Default::default(),
+                }),
+                args: vec![CallArg {
+                    name: None,
+                    value: Expr {
+                        kind: ExprKind::Ident(param_name.clone()),
+                        span: sp,
+                        id: Default::default(),
+                    },
+                }],
+            },
+            span: sp,
+            id: Default::default(),
+        };
+        let some_call = Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(Expr {
+                    kind: ExprKind::Ident("Some".into()),
+                    span: sp,
+                    id: Default::default(),
+                }),
+                args: vec![CallArg {
+                    name: None,
+                    value: from_call,
+                }],
+            },
+            span: sp,
+            id: Default::default(),
+        };
+        let none_expr = Expr {
+            kind: ExprKind::Ident("None".into()),
+            span: sp,
+            id: Default::default(),
+        };
+        let body_expr = Expr {
+            kind: ExprKind::If {
+                cond: Box::new(cond_expr),
+                then_block: Block {
+                    stmts: Vec::new(),
+                    tail: Some(Box::new(some_call)),
+                    span: sp,
+                },
+                else_branch: Some(Box::new(none_expr)),
+            },
+            span: sp,
+            id: Default::default(),
+        };
+
+        let method = FnDecl {
+            attrs: Vec::new(),
+            is_pub: ta.is_pub,
+            is_pub_pkg: ta.is_pub_pkg,
+            is_pure: true,
+            is_async: false,
+            is_test: false,
+            is_unsafe: false,
+            is_comptime: false,
+            is_ghost: false,
+            name: "try_from".into(),
+            type_params: Vec::new(),
+            type_param_bounds: BTreeMap::new(),
+            type_param_where: BTreeMap::new(),
+            params: vec![ParamDecl {
+                is_inout: false,
+                is_comptime: false,
+                is_variadic: false,
+                name: param_name,
+                ty: ta.base.clone(),
+                predicate: None,
+                default: None,
+                span: sp,
+            }],
+            ret_ty: Some(ret_ty),
+            effects: Vec::new(),
+            requires: Vec::new(),
+            ensures: Vec::new(),
+            decreases: Vec::new(),
+            body: Block {
+                stmts: Vec::new(),
+                tail: Some(Box::new(body_expr)),
+                span: sp,
+            },
+            span: sp,
+        };
+
+        let mut items = vec![Item::Impl(ImplDecl {
+            attrs: Vec::new(),
+            type_params: ta.type_params.clone(),
+            type_param_bounds: ta.type_param_bounds.clone(),
+            type_param_where: ta.type_param_where.clone(),
+            interface: None,
+            target_ty,
+            assoc_bindings: Vec::new(),
+            methods: vec![method],
+            span: sp,
+        })];
+        crate::mark_expanded_items_provenance(&mut items, sp, None, prov_out, next_prov_id);
+        generated.extend(items);
+    }
+    program.items.extend(generated);
+}

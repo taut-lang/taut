@@ -293,7 +293,7 @@ pub fn leak(x Int) Int {
     fs::write(
         &v7_lin,
         r#"
-pub linear record Token { id Int }
+@linear pub record Token { id Int }
 impl Token { pub fn consume(self) Int { self.id } }
 pub fn leak_on_early_ret(flag Bool) Int {
     let t = Token { id = 7 }

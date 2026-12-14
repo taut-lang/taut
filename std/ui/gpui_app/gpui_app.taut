@@ -10,13 +10,13 @@ import std.text
 import std.ui.layout
 
 pub record HitTarget {
-    id     Text
-    kind   Text
-    action Text
-    x      Int
-    y      Int
-    w      Int
-    h      Int
+    pub id     Text
+    pub kind   Text
+    pub action Text
+    pub x      Int
+    pub y      Int
+    pub w      Int
+    pub h      Int
 }
 
 pub enum GpuiActionEvent {

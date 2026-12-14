@@ -10,24 +10,24 @@ import std.ui.vdom
 import std.ui.layout
 
 pub record SceneQuad {
-    x        Float32
-    y        Float32
-    w        Float32
-    h        Float32
-    r        Float32
-    g        Float32
-    b        Float32
-    a        Float32
-    radius   Float32
-    border_w Float32
-    br       Float32
-    bg       Float32
+    pub x        Float32
+    pub y        Float32
+    pub w        Float32
+    pub h        Float32
+    pub r        Float32
+    pub g        Float32
+    pub b        Float32
+    pub a        Float32
+    pub radius   Float32
+    pub border_w Float32
+    pub br       Float32
+    pub bg       Float32
 }
 
 pub record SceneGraph {
-    width  Int where 1 <= self && self <= 4096
-    height Int where 1 <= self && self <= 4096
-    quads  List[SceneQuad]
+    pub width  Int where 1 <= self && self <= 4096
+    pub height Int where 1 <= self && self <= 4096
+    pub quads  List[SceneQuad]
 }
 
 pure fn parse_csv_ints(s Text) List[Int] {
@@ -154,10 +154,10 @@ pub pure fn vdom_to_scene(
 // =========================================================================
 
 pub record ClipRect {
-    x Float
-    y Float
-    w Float where self >= 0.0
-    h Float where self >= 0.0
+    pub x Float
+    pub y Float
+    pub w Float where self >= 0.0
+    pub h Float where self >= 0.0
 }
 
 /// Culls and clips `SceneGraph` quads against a 2D scissor `ClipRect` before GPU upload.
@@ -191,21 +191,21 @@ pub pure fn scene_clip_quads(scene SceneGraph, clip ClipRect) SceneGraph {
 }
 
 pub record GlyphAtlasRect {
-    codepoint Int
-    x         types.NonNegative
-    y         types.NonNegative
-    w         types.Positive
-    h         types.Positive
+    pub codepoint Int
+    pub x         types.NonNegative
+    pub y         types.NonNegative
+    pub w         types.Positive
+    pub h         types.Positive
 }
 
 /// Verified shelf bin-packer for GPU glyph texture atlases (`0 <= cursor_x <= atlas_w`, `0 <= cursor_y <= atlas_h`).
 pub record GlyphAtlasPacker {
-    atlas_w  types.Positive
-    atlas_h  types.Positive
-    cursor_x types.NonNegative
-    cursor_y types.NonNegative
-    shelf_h  types.NonNegative
-    glyphs   List[GlyphAtlasRect]
+    pub atlas_w  types.Positive
+    pub atlas_h  types.Positive
+    pub cursor_x types.NonNegative
+    pub cursor_y types.NonNegative
+    pub shelf_h  types.NonNegative
+    pub glyphs   List[GlyphAtlasRect]
 }
 
 impl GlyphAtlasPacker {
@@ -266,12 +266,12 @@ pub enum A11yRole {
 }
 
 pub record A11yNode {
-    role  A11yRole
-    label Text
-    x     Float
-    y     Float
-    w     Float
-    h     Float
+    pub role  A11yRole
+    pub label Text
+    pub x     Float
+    pub y     Float
+    pub w     Float
+    pub h     Float
 }
 
 /// Lowers `LayoutBox`es into a semantic accessibility (a11y) tree for screen readers & keyboard navigation.

@@ -34,20 +34,20 @@ pub enum OpenUiExpr {
 }
 
 pub record OpenUiCall {
-    name Text
-    args List[OpenUiExpr]
+    pub name Text
+    pub args List[OpenUiExpr]
 }
 
 pub record OpenUiStatement {
-    id   Text
-    expr OpenUiExpr
+    pub id   Text
+    pub expr OpenUiExpr
 }
 
 pub record OpenUiDoc {
-    statements     List[OpenUiStatement]
-    root_id        Text
-    is_complete    Bool
-    skipped_lines  types.NonNegative
+    pub statements     List[OpenUiStatement]
+    pub root_id        Text
+    pub is_complete    Bool
+    pub skipped_lines  types.NonNegative
 }
 
 pub record OpenUiComponentSchema {

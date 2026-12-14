@@ -12,17 +12,17 @@ import std.math.numerics
 // =========================================================================
 
 pub record DLViewDesc {
-    dtype                numerics.DTypeKind
-    device_type          Int
-    shape                List[Int]
-    strides              List[Int]
-    byte_offset          Int
-    buffer_bytes         types.NonNegative
-    writable             Bool
-    producer_stream_id   Int
-    consumer_stream_id   Int
-    stream_synced        Bool
-    active_consumers     types.NonNegative
+    pub dtype                numerics.DTypeKind
+    pub device_type          Int
+    pub shape                List[Int]
+    pub strides              List[Int]
+    pub byte_offset          Int
+    pub buffer_bytes         types.NonNegative
+    pub writable             Bool
+    pub producer_stream_id   Int
+    pub consumer_stream_id   Int
+    pub stream_synced        Bool
+    pub active_consumers     types.NonNegative
 }
 
 /// Checks whether any dimension with `shape[d] > 1` has `strides[d] == 0` (broadcast-aliased storage).
@@ -107,12 +107,12 @@ pub pure fn dlpack_release_consumer(active_consumers types.Positive) (types.NonN
 // =========================================================================
 
 pub record OnnxNodeDesc {
-    node_id        types.NonNegative
-    op_type        Text
-    opset          types.Positive
-    is_quantized   Bool
-    has_scale      Bool
-    has_zero_point Bool
+    pub node_id        types.NonNegative
+    pub op_type        Text
+    pub opset          types.Positive
+    pub is_quantized   Bool
+    pub has_scale      Bool
+    pub has_zero_point Bool
 }
 
 pure fn onnx_op_supported(op Text) Bool {

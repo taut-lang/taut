@@ -166,7 +166,7 @@ def gen_linear_rc_pressure(rng: random.Random, cid: int, fault: bool) -> DeepCas
             acc = acc.wrapping_add(h.seal())
 """
     src = f"""
-pub linear record Lease_{cid} {{
+@linear pub record Lease_{cid} {{
     id Int
     budget Int
     hits Int

@@ -40,10 +40,10 @@ pure fn init_zero_bias(out_features Dim) List[Float] {
 
 /// Callable Linear layer (`y = x @ W + b`) with compile-time `x.cols == self.in_features` verification.
 pub record Linear {
-    in_features  Dim
-    out_features Dim
-    weight       Parameter
-    bias         Parameter
+    pub in_features  Dim
+    pub out_features Dim
+    pub weight       Parameter
+    pub bias         Parameter
     where weight.rows == in_features && weight.cols == out_features && bias.rows == 1 && bias.cols == out_features
 }
 
@@ -145,11 +145,11 @@ impl SelfAttention {
 /// Callable Pre-Norm Residual Transformer Encoder Layer (`nn.TransformerEncoderLayer(d_model=4, dim_feedforward=8, seed=17)`)
 /// statically enforcing `x.cols == self.d_model` and preserving `[T, d_model]` across residual/FFN paths!
 pub record TransformerEncoderLayer {
-    d_model         Dim
-    dim_feedforward Dim
-    attn            SelfAttention
-    ff1             Linear
-    ff2             Linear
+    pub d_model         Dim
+    pub dim_feedforward Dim
+    pub attn            SelfAttention
+    pub ff1             Linear
+    pub ff2             Linear
     where attn.d_model == d_model && ff1.in_features == d_model && ff1.out_features == dim_feedforward
         && ff2.in_features == dim_feedforward && ff2.out_features == d_model
 }
@@ -293,13 +293,13 @@ impl MixedPrecisionLinear {
 
 /// Verified OOP PyTorch-style `AdamW` optimizer with statically checked `PosFloat`/`UnitInterval`/`NonNegFloat` hyperparameters.
 pub record AdamW {
-    params       List[Parameter]
-    states       List[AdamWParamState]
-    lr           PosFloat
-    weight_decay types.NonNegFloat
-    beta1        UnitInterval
-    beta2        UnitInterval
-    eps          PosFloat
+    pub params       List[Parameter]
+    pub states       List[AdamWParamState]
+    pub lr           PosFloat
+    pub weight_decay types.NonNegFloat
+    pub beta1        UnitInterval
+    pub beta2        UnitInterval
+    pub eps          PosFloat
 }
 
 impl AdamW {

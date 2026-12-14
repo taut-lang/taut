@@ -8,12 +8,12 @@ import std.core as types
 import std.mem
 
 pub record DateTime {
-    year   Int
-    month  Int
-    day    Int
-    hour   Int
-    minute Int
-    second Int
+    pub year   Int
+    pub month  Int
+    pub day    Int
+    pub hour   Int
+    pub minute Int
+    pub second Int
 }
 
 pure fn floor_div(a Int, b Int where self > 0) Int {
@@ -191,7 +191,7 @@ pub fn monotonic_ns() Int {
 // ---------------------------------------------------------------------------
 
 pub record Duration {
-    nanos types.NonNegative
+    pub nanos types.NonNegative
 }
 
 impl Duration {
@@ -469,9 +469,9 @@ impl TimeZone {
 }
 
 pub record ZonedDateTime {
-    local_dt    DateTime
-    offset_secs Int
-    zone_name   Text
+    pub local_dt    DateTime
+    pub offset_secs Int
+    pub zone_name   Text
 }
 
 pub pure fn format_offset_rfc3339(offset_secs Int) Text {

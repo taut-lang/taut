@@ -2,7 +2,7 @@
 // Provenance: Clean-room Taut single-fault mutant of linear typestate obligation.
 // License: MIT
 
-pub linear record OpenHandle {
+@linear pub record OpenHandle {
     fd Int
 }
 

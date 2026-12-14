@@ -300,7 +300,7 @@ pub fn rodata_len() Int {
     let hdr = b"PING"
     unsafe {
         let n1 = strlen(c"GOROOT") as Int
-        n1 + hdr.len
+        n1 + hdr.len()
     }
 }
 
@@ -354,7 +354,7 @@ pub fn static_rodata_len() Int {
     unsafe {
         let n1 = strlen(c"GOROOT") as Int
         let n2 = strlen(g_key) as Int
-        n1 + n2 + hdr.len
+        n1 + n2 + hdr.len()
     }
 }
 
@@ -449,7 +449,7 @@ impl HeaderTypeId {
 }
 
 pub record Slot {
-    id HeaderTypeId
+    pub id HeaderTypeId
 }
 
 pub pure fn make_id(n Int) HeaderTypeId {

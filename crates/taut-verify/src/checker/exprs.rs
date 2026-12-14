@@ -1980,8 +1980,10 @@ impl CheckerCtx {
                 }
                 let tty = self.resolve_base_type(&raw_tty);
                 if let TypeExpr::Named { name: rname, .. } = tty {
-                    if let Some(rec) = self.records.get(&rname) {
-                        if !rec.fields.iter().any(|f| f.name == *field) {
+                    if let Some(rec) = self.records.get(&rname).cloned() {
+                        if let Some(fdecl) = rec.fields.iter().find(|f| f.name == *field) {
+                            self.check_record_field_visible(&rec, fdecl, expr.span);
+                        } else {
                             self.diagnostics.push(Diagnostic {
                                 code: "E0206".into(),
                                 message: format!("unknown field `{}` on record `{}`", field, rname),
@@ -2060,184 +2062,15 @@ impl CheckerCtx {
                         val.span,
                     );
                 }
-                if let Some(rec) = self.records.get(name).cloned() {
-                    let mut rsubst = BTreeMap::new();
-                    if !rec.type_params.is_empty() {
-                        fn unify_lit(
-                            pat: &TypeExpr,
-                            actual: &TypeExpr,
-                            tps: &[String],
-                            subst: &mut BTreeMap<String, TypeExpr>,
-                        ) {
-                            match (pat, actual) {
-                                (TypeExpr::Named { name, args, .. }, _)
-                                    if args.is_empty() && tps.contains(name) =>
-                                {
-                                    if actual.display_name() != "Any" {
-                                        subst.entry(name.clone()).or_insert_with(|| actual.clone());
-                                    }
-                                }
-                                (
-                                    TypeExpr::Named { name: pn, args: pa, .. },
-                                    TypeExpr::Named { name: an, args: aa, .. },
-                                ) if pn == an && pa.len() == aa.len() => {
-                                    for (x, y) in pa.iter().zip(aa.iter()) {
-                                        unify_lit(x, y, tps, subst);
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
-                        for (fname, fval) in fields {
-                            if let Some(fdecl) = rec.fields.iter().find(|f| f.name == *fname) {
-                                let aty = self.infer_expr_type(fval, var_types);
-                                unify_lit(&fdecl.ty, &aty, &rec.type_params, &mut rsubst);
-                            }
-                        }
-                        for (tp, def) in &rec.type_param_defaults {
-                            rsubst.entry(tp.clone()).or_insert_with(|| def.clone());
-                        }
-                    }
-                    // Check unknown & missing required fields + field type compatibility!
-                    let provided_names: BTreeSet<&str> =
-                        fields.iter().map(|(n, _)| n.as_str()).collect();
-                    for (fname, fval) in fields {
-                        if let Some(fdecl) = rec.fields.iter().find(|f| f.name == *fname) {
-                            let expected_fty = if rsubst.is_empty() {
-                                fdecl.ty.clone()
-                            } else {
-                                subst_type_expr(&fdecl.ty, &rsubst)
-                            };
-                            let actual_ty =
-                                self.infer_expr_type_expected(fval, Some(&expected_fty), var_types);
-                            if !self.types_compatible(&expected_fty, &actual_ty) {
-                                self.diagnostics.push(Diagnostic {
-                                    code: "E0205".into(),
-                                    message: format!(
-                                        "field `{}` of `{}` expects `{}`, found `{}`",
-                                        fname,
-                                        rec.name,
-                                        expected_fty.display_name(),
-                                        actual_ty.display_name()
-                                    ),
-                                    span: fval.span,
-                                    notes: vec![],
-                                    counterexample: BTreeMap::new(),
-                                });
-                            } else if let Some(bw) = fdecl.bit_width {
-                                if !self.is_bool_ty(&expected_fty) {
-                                    let max_v = if bw >= 64 {
-                                        u64::MAX as i128
-                                    } else {
-                                        ((1u64 << bw) - 1) as i128
-                                    };
-                                    let abs = env.eval_abs_int(fval, None);
-                                    if abs.interval.max < 0 || abs.interval.min > max_v {
-                                        self.diagnostics.push(Diagnostic {
-                                            code: "E0410".into(),
-                                            message: format!(
-                                                "bitfield `{}.{}` ({}-bit) value out of range 0..={}",
-                                                rec.name, fname, bw, max_v
-                                            ),
-                                            span: fval.span,
-                                            notes: vec![],
-                                            counterexample: BTreeMap::new(),
-                                        });
-                                    }
-                                }
-                            }
-                        } else {
-                            self.diagnostics.push(Diagnostic {
-                                code: "E0204".into(),
-                                message: format!(
-                                    "unknown field `{}` in `{}` literal",
-                                    fname, rec.name
-                                ),
-                                span: fval.span,
-                                notes: vec![],
-                                counterexample: BTreeMap::new(),
-                            });
-                        }
-                    }
-                    for fdecl in &rec.fields {
-                        if fdecl.default.is_none() && !provided_names.contains(fdecl.name.as_str()) {
-                            self.diagnostics.push(Diagnostic {
-                                code: "E0204".into(),
-                                message: format!(
-                                    "missing required field `{}` in `{}` literal",
-                                    fdecl.name, rec.name
-                                ),
-                                span: expr.span,
-                                notes: vec![],
-                                counterexample: BTreeMap::new(),
-                            });
-                        }
-                    }
-                    self.check_record_construction(
-                        &rec,
-                        fields,
-                        env,
-                        smt_int_vars,
-                        smt_premises,
-                        expr.span,
-                    );
-                } else if let Some(bf) = self.bitfields.get(name).cloned() {
-                    self.check_bitfield_lit(
-                        &bf,
-                        fields,
-                        env,
-                        smt_int_vars,
-                        smt_premises,
-                        var_types,
-                        expr.span,
-                    );
-                } else if let Some(u) = self.unions.get(name).cloned() {
-                    if fields.len() != 1 {
-                        self.diagnostics.push(Diagnostic {
-                            code: "E0204".into(),
-                            message: format!(
-                                "union `{}` literal must initialize exactly 1 field, found {}",
-                                u.name,
-                                fields.len()
-                            ),
-                            span: expr.span,
-                            notes: vec![],
-                            counterexample: BTreeMap::new(),
-                        });
-                    }
-                    for (fname, fval) in fields {
-                        if let Some(uf) = u.fields.iter().find(|f| f.name == *fname) {
-                            let actual =
-                                self.infer_expr_type_expected(fval, Some(&uf.ty), var_types);
-                            if !self.types_compatible(&uf.ty, &actual) {
-                                self.diagnostics.push(Diagnostic {
-                                    code: "E0205".into(),
-                                    message: format!(
-                                        "union field `{}.{}` expects `{}`, found `{}`",
-                                        u.name,
-                                        fname,
-                                        uf.ty.display_name(),
-                                        actual.display_name()
-                                    ),
-                                    span: fval.span,
-                                    notes: vec![],
-                                    counterexample: BTreeMap::new(),
-                                });
-                            }
-                        } else {
-                            self.diagnostics.push(Diagnostic {
-                                code: "E0204".into(),
-                                message: format!(
-                                    "unknown field `{}` in union `{}` literal",
-                                    fname, u.name
-                                ),
-                                span: fval.span,
-                                notes: vec![],
-                                counterexample: BTreeMap::new(),
-                            });
-                        }
-                    }
-                }
+                self.check_record_lit_expr(
+                    name,
+                    fields,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    var_types,
+                    expr.span,
+                );
             }
             _ => {}
         }

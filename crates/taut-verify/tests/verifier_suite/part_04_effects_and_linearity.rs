@@ -2152,7 +2152,7 @@ pub pure fn bad() Int { total(1, "nope", 3) }
             r#"pub type Positive = Int where self > 0
 pub pure fn double_pos(x Positive) Positive { x + x }
 pub const BASE Positive = 10
-pub record Pair { a Positive, b Int }
+pub record Pair { pub a Positive, pub b Int }
 "#,
         )
         .unwrap();

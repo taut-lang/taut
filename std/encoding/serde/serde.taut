@@ -35,8 +35,8 @@ pub attr tag(key Text)
 /// Error returned by any `Deserializer` or derived `Deserialize` implementation.
 @derive(Eq, Display)
 pub record SerdeError {
-    pos     Int
-    message Text
+    pub pos     Int
+    pub message Text
 }
 
 pub pure fn serde_err(pos Int, message Text) SerdeError {

@@ -205,7 +205,7 @@ pub pure fn encode_bad_width(rd ArmReg, rm ArmReg) Int
     #[test]
     fn kova_p2_linear_record_inout_self_ergonomics_and_negative_controls() {
         let base_decls = r#"
-pub linear record UnsealedBlock {
+@linear pub record UnsealedBlock {
     id Int
     insts List[Int32]
 }

@@ -141,7 +141,7 @@ pub pure fn write_oob_neg(inout xs List[Int]) Int
 #[test]
 fn redteam_linear_resource_control_flow_bypasses_fail_closed() {
     let linear_prelude = r#"
-pub linear record LockTok {
+@linear pub record LockTok {
     id Int
 }
 

@@ -19,7 +19,7 @@ fn test_file_span_io_arena_roundtrip() {
         assert arena.write_u8(tx_sl.off + i, (i * 7 + 13) & 255)
         i += 1
     }
-    let tx_span = unsafe { mem.Span[UInt8].from_raw((arena.buf + tx_sl.off) as Ptr[UInt8], 64) }
+    let tx_span = unsafe { mem.Span[UInt8].from_raw((arena.base_addr() + tx_sl.off) as Ptr[UInt8], 64) }
 
     let wf = match File.open(path, mode = "w") {
         Ok(f) => f
@@ -47,7 +47,7 @@ fn test_file_span_io_arena_roundtrip() {
     }
 
     // 2. Read back directly into `MutSpan[UInt8]` (ZERO intermediate `Bytes` allocation)
-    var rx_span = unsafe { mem.MutSpan[UInt8].from_raw((arena.buf + rx_sl.off) as MutPtr[UInt8], 64) }
+    var rx_span = unsafe { mem.MutSpan[UInt8].from_raw((arena.base_addr() + rx_sl.off) as MutPtr[UInt8], 64) }
     let rf = match File.open(path, mode = "r") {
         Ok(f) => f
         Err(_) => {
@@ -55,7 +55,7 @@ fn test_file_span_io_arena_roundtrip() {
             panic("failed to open temp file for read")
         }
     }
-    if rx_span.len == 64 {
+    if rx_span.len() == 64 {
         match rf.read_into(rx_span) {
             Ok(n) => { assert n == 64 }
             Err(_) => { assert false }
@@ -79,8 +79,8 @@ fn test_file_span_io_arena_roundtrip() {
         Ok(pos) => { assert pos == 16 }
         Err(_) => { assert false }
     }
-    var sub_span = unsafe { mem.MutSpan[UInt8].from_raw((arena.buf + sub_sl.off) as MutPtr[UInt8], 32) }
-    if sub_span.len == 32 {
+    var sub_span = unsafe { mem.MutSpan[UInt8].from_raw((arena.base_addr() + sub_sl.off) as MutPtr[UInt8], 32) }
+    if sub_span.len() == 32 {
         match rf.read_into(sub_span) {
             Ok(n) => { assert n == 32 }
             Err(_) => { assert false }

@@ -7,7 +7,7 @@ pub type TxnErrCode = Int where self == 1 || self == 2
 pub const ERR_WRITE_FAILED TxnErrCode = 1
 pub const ERR_VALIDATION_FAILED TxnErrCode = 2
 
-pub linear record FileTxn {
+@linear pub record FileTxn {
     fd Int
     written Int
 }

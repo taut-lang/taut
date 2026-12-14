@@ -159,6 +159,7 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
                --receipt-out <file>        Emit SHA-256-sealed Verification Receipt (spec cone hash & assumptions)\n  \
                --mir-verify                Run hybrid MIR CFG verifier alongside AST verifier\n  \
                --strict-overflow           Fail closed on unproved signed integer overflows\n  \
+               --strict-wired              Fail closed on unwired `@verify.pin` functions with 0 runtime call sites (D-67)\n  \
                --formal-coverage           Compute orthogonal formal verification coverage (D-53 strict per-layer)\n  \
                --formal-coverage-format    Select formal coverage format (`summary|json|markdown`)\n  \
                --formal-coverage-out <f>   Write formal coverage report to file `<f>`\n  \
@@ -277,6 +278,7 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
                --root <dir>                Root directory for resolving relative pin/Lean paths\n  \
                --scan <path>               Scan .taut files/dirs for `@verify.pin(...)` attributes\n  \
                --update-pins               Recompute and write canonical token-hash pins manifest\n  \
+               --strict-wired              Fail closed on unwired `@verify.pin` functions with 0 runtime call sites (D-67)\n  \
                --lean <file.lean>          Audit standalone Lean 4 proof file (`0 sorry`, `#print axioms`)\n  \
                --report-json <path>        Emit strict D-53 non-conflating verification receipt JSON\n  \
                -h, --help                  Print this help message",
