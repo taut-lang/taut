@@ -1,0 +1,9 @@
+name = "taut_compiler_mir_containers_proofs"
+version = "0.1.0"
+defaultTargets = ["MirContainersMetatheory"]
+
+[[lean_lib]]
+name = "TautSpecDefs"
+
+[[lean_lib]]
+name = "MirContainersMetatheory"

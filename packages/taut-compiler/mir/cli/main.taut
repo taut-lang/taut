@@ -25,13 +25,13 @@ impl MirCompilerCli {
         b.push_line("taut-compiler-mir — Pure-Taut AST -> MIR -> Perceus RC -> KBC v1 Compiler")
         b.push_line("")
         b.push_line("Usage:")
-        b.push_line("  taut-compiler-mir compile <file.taut> -o <out.kbc> [--dump-mir] [--dump-rc]")
+        b.push_line("  taut-compiler-mir compile <file.taut> [<more.taut>...] -o <out.kbc> [--dump-mir] [--dump-rc]")
         b.push_line("  taut-compiler-mir --self-test")
         b.push_line("  taut-compiler-mir --help")
         b.finish()
     }
 
-    /// Exercises all 20 pinned syntax + MIR/Perceus/KBC kernels and end-to-end compilation.
+    /// Exercises all 24 pinned syntax + MIR/Perceus/KBC kernels and end-to-end compilation.
     pub pure fn run_self_test() Result[Text, Text] {
         // Syntax pinned kernels (10)
         if syntax.node_id_is_valid(0) || !syntax.node_id_is_valid(1) {
@@ -49,7 +49,7 @@ impl MirCompilerCli {
         if syntax.pratt_binop_prec(17) != 9 || !syntax.pratt_should_bind(9, 8) || syntax.pratt_next_min_bp(8) != 9 {
             return Err("syntax pratt kernels failed")
         }
-        // MIR / Perceus RC / KBC pinned kernels (10)
+        // MIR / Perceus RC / KBC / Phase 4 pinned kernels (14)
         if !mir.ssa_def_before_use(0, 3) || mir.ssa_def_before_use(3, 3) {
             return Err("ssa_def_before_use failed")
         }
@@ -80,6 +80,18 @@ impl MirCompilerCli {
         if !mir.kbc_is_terminator_op(64) || mir.kbc_is_terminator_op(10) {
             return Err("kbc_is_terminator_op failed")
         }
+        if mir.distinct_erase_word_size(8) != 8 {
+            return Err("distinct_erase_word_size failed")
+        }
+        if !mir.distinct_range_valid(5, true, 0, true, 10) || mir.distinct_range_valid(11, true, 0, true, 10) {
+            return Err("distinct_range_valid failed")
+        }
+        if !mir.ffi_repr_tag_roundtrip_ok(1, 0, 2) || mir.ffi_repr_tag_roundtrip_ok(3, 0, 2) {
+            return Err("ffi_repr_tag_roundtrip_ok failed")
+        }
+        if mir.try_epilogue_exits(2, 3) != 5 {
+            return Err("try_epilogue_exits failed")
+        }
 
         // End-to-end self-test compile: Taut source -> AST -> MIR -> Perceus RC -> KBC v1
         let sample = "pub fn fib(n Int) Int { if n <= 1 { n } else { fib(n - 1) + fib(n - 2) } }\npub fn main() Int { fib(10) }\n"
@@ -100,7 +112,7 @@ impl MirCompilerCli {
         match mir.KbcEmitter.validate_header(kbc) {
             Ok(hdr) => {
                 let b = text.TextBuilder.new()
-                b.push("self-test PASS: 20/20 pinned kernels + MIR SSA + Perceus RC + KBC v1 (")
+                b.push("self-test PASS: 24/24 pinned kernels + MIR SSA + Perceus RC + KBC v1 (")
                 b.push_int(len(kbc))
                 b.push(" bytes, fns=")
                 b.push_int(hdr.fn_count)
@@ -117,7 +129,7 @@ impl MirCompilerCli {
             return 0
         }
         var cmd = ""
-        var in_path = ""
+        var in_paths List[Text] = []
         var out_path = ""
         var dump_mir = false
         var dump_rc = false
@@ -138,8 +150,8 @@ impl MirCompilerCli {
                 out_path = argv[i]
             } else if cmd.is_empty() && a == "compile" {
                 cmd = "compile"
-            } else if in_path.is_empty() {
-                in_path = a
+            } else {
+                in_paths.push(a)
             }
             i = mir.mir_inc(i)
         }
@@ -155,22 +167,38 @@ impl MirCompilerCli {
                 }
             }
         }
-        if in_path.is_empty() {
-            io.eprintln("error: `compile` requires an input `<file.taut>` path")
+        if len(in_paths) == 0 {
+            io.eprintln("error: `compile` requires at least one `<file.taut>` path")
             return 1
         }
-        let src = match fs.read(in_path) {
-            Ok(s) => s
-            Err(_) => {
-                io.eprintln("error: could not read `" ++ in_path ++ "`")
-                return 1
+        var sources List[Text] = []
+        var pi2 = 0
+        while pi2 < len(in_paths) {
+            let p = in_paths[pi2]
+            match fs.read(p) {
+                Ok(s) => { sources.push(s) }
+                Err(_) => {
+                    io.eprintln("error: could not read `" ++ p ++ "`")
+                    return 1
+                }
             }
+            pi2 = mir.mir_inc(pi2)
         }
-        var m = match mir.AstLowerer.lower_source("taut_mod", src) {
-            Ok(mm) => mm
-            Err(e) => {
-                io.eprintln("lower error: " ++ e)
-                return 1
+        var m = if len(sources) == 1 {
+            match mir.AstLowerer.lower_source("taut_mod", sources[0]) {
+                Ok(mm) => mm
+                Err(e) => {
+                    io.eprintln("lower error: " ++ e)
+                    return 1
+                }
+            }
+        } else {
+            match mir.AstLowerer.lower_modules("taut_mod", sources) {
+                Ok(mm) => mm
+                Err(e) => {
+                    io.eprintln("lower error: " ++ e)
+                    return 1
+                }
             }
         }
         let planner = mir.PerceusPlanner.new()

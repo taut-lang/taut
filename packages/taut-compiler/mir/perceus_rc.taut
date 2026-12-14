@@ -97,7 +97,7 @@ impl PerceusPlanner {
 
     pure fn is_borrow_projection(op MirOpKind) Bool {
         op.tag() == MirOpKind.OpFieldGet.tag() || op.tag() == MirOpKind.OpEnumPayload.tag()
-            || op.tag() == MirOpKind.OpCopy.tag()
+            || op.tag() == MirOpKind.OpCopy.tag() || op.tag() == MirOpKind.OpListGet.tag()
     }
 
     pure fn record_use(inout last_use List[Int], v MirValId, pos Int) {
@@ -121,7 +121,8 @@ impl PerceusPlanner {
         var is_managed_val = List.filled(cap, false)
         var edges List[BorrowEdge] = []
         var ret_vals = List.filled(cap, false)
-        var ret_count = 0
+        var try_ret_count = 0
+        var base_ret_count = 0
 
         var cursor = 0
         var bi = 0
@@ -139,6 +140,12 @@ impl PerceusPlanner {
                             is_managed_val[dv] = true
                         }
                         if ins.op.tag() == MirOpKind.OpAllocRecord.tag()
+                            || ins.op.tag() == MirOpKind.OpEnumNew.tag()
+                            || ins.op.tag() == MirOpKind.OpListNew.tag()
+                            || ins.op.tag() == MirOpKind.OpListFilled.tag()
+                            || ins.op.tag() == MirOpKind.OpBytesNew.tag()
+                            || ins.op.tag() == MirOpKind.OpTextConcat.tag()
+                            || ins.op.tag() == MirOpKind.OpTextFromInt.tag()
                             || (ins.op.tag() == MirOpKind.OpCall.tag() && ins.ty.is_managed()) {
                             is_owned_temp[dv] = true
                             direct_last[dv] = cursor
@@ -160,11 +167,29 @@ impl PerceusPlanner {
                     PerceusPlanner.record_use(direct_last, ins.args[ai], cursor)
                     ai = mir_inc(ai)
                 }
-                // If an owned temporary is stored into a local slot, ownership transfers to the local
+                // Ownership transfer: storing an owned temporary into a local, record, enum, or list transfers ownership
                 if ins.op.tag() == MirOpKind.OpLocalStore.tag() && ins.a0.is_some() {
                     let sv = ins.a0.raw()
                     if sv >= 0 && sv < cap {
                         is_owned_temp[sv] = false
+                    }
+                } else if (ins.op.tag() == MirOpKind.OpFieldSet.tag() || ins.op.tag() == MirOpKind.OpListPush.tag())
+                    && ins.a1.is_some() {
+                    let sv = ins.a1.raw()
+                    if sv >= 0 && sv < cap {
+                        is_owned_temp[sv] = false
+                    }
+                } else if ins.op.tag() == MirOpKind.OpAllocRecord.tag()
+                    || ins.op.tag() == MirOpKind.OpEnumNew.tag()
+                    || ins.op.tag() == MirOpKind.OpListNew.tag()
+                    || ins.op.tag() == MirOpKind.OpListSet.tag() {
+                    var ti = 0
+                    while ti < len(ins.args) {
+                        let sv = ins.args[ti].raw()
+                        if sv >= 0 && sv < cap {
+                            is_owned_temp[sv] = false
+                        }
+                        ti = mir_inc(ti)
                     }
                 }
                 cursor = mir_inc(cursor)
@@ -176,15 +201,27 @@ impl PerceusPlanner {
             var tai = 0
             while tai < len(tm.args) {
                 PerceusPlanner.record_use(direct_last, tm.args[tai], cursor)
+                let tv = tm.args[tai].raw()
+                if tv >= 0 && tv < cap {
+                    is_owned_temp[tv] = false
+                }
                 tai = mir_inc(tai)
             }
             var eai = 0
             while eai < len(tm.else_args) {
                 PerceusPlanner.record_use(direct_last, tm.else_args[eai], cursor)
+                let ev = tm.else_args[eai].raw()
+                if ev >= 0 && ev < cap {
+                    is_owned_temp[ev] = false
+                }
                 eai = mir_inc(eai)
             }
             if tm.kind.tag() == MirTermKind.TermReturn.tag() {
-                ret_count = mir_inc(ret_count)
+                if blk.label.starts_with("try_err_") {
+                    try_ret_count = mir_inc(try_ret_count)
+                } else {
+                    base_ret_count = mir_inc(base_ret_count)
+                }
                 if tm.ret_val.is_some() {
                     let rv = tm.ret_val.raw()
                     if rv >= 0 && rv < cap {
@@ -270,8 +307,11 @@ impl PerceusPlanner {
             }
             li = mir_inc(li)
         }
+        let tr_clamped = if try_ret_count < 0 { 0 } else if try_ret_count <= 100000 { try_ret_count } else { 100000 }
+        let br_clamped = if base_ret_count < 0 { 0 } else if base_ret_count <= 100000 { base_ret_count } else { 100000 }
+        let ret_count = try_epilogue_exits(tr_clamped, br_clamped)
         let use_epilog = self.enable_shared_epilogue && ret_count >= 2 && len(mlocals) >= 1
-        let rc_clamped = if ret_count < 0 { 0 } else if ret_count <= 1000000 { ret_count } else { 1000000 }
+        let rc_clamped = if ret_count <= 1000000 { ret_count } else { 1000000 }
         let ml_clamped = if len(mlocals) <= 1000000 { len(mlocals) } else { 1000000 }
         let ep_ops = perceus_epilogue_ops(rc_clamped, ml_clamped)
 

@@ -283,13 +283,13 @@ pub fn main() Int {
         assert b1[i] == b2[i]
         i = mir.mir_inc(i)
     }
-    // Header validation passes
+    // Header validation passes (2 user fns + 25 built-in KBC runtime helpers = 27)
     match mir.KbcEmitter.validate_header(b1) {
         Err(_) => { assert false }
         Ok(hdr) => {
             assert hdr.version == 1
             assert hdr.flags == 1
-            assert hdr.fn_count == 6
+            assert hdr.fn_count == 27
         }
     }
     // Negative controls: truncated and corrupted magic fail closed
@@ -303,5 +303,287 @@ pub fn main() Int {
     match mir.KbcEmitter.validate_header(bad_magic) {
         Ok(_) => { assert false }
         Err(msg) => { assert msg.contains("invalid .kbc magic") }
+    }
+}
+
+@test
+fn test_containers_list_bytes_text_lowering_and_kbc() {
+    let src = """
+pub fn main() Int {
+    var xs = List.filled(4, 5)
+    xs[1] = 12
+    xs.push(9)
+    let popped = xs.pop()
+    var sum = popped
+    for i, x in xs {
+        sum += i + x
+    }
+    var bs = Bytes.new()
+    bs.push(65)
+    bs.push(66)
+    bs[0] = 70
+    let s = "n=" ++ text.from_int(sum)
+    if s == "n=42" && !s.is_empty() && !xs.is_empty() && !bs.is_empty() && bs[0] == 70 {
+        s.len() + s.byte_at(0)
+    } else {
+        0
+    }
+}
+"""
+    var m = match mir.AstLowerer.lower_source("containers_mod", src) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let dumped = m.dump()
+    assert dumped.contains("OpListFilled")
+    assert dumped.contains("OpListSet")
+    assert dumped.contains("OpListPush")
+    assert dumped.contains("OpListPop")
+    assert dumped.contains("OpBytesNew")
+    assert dumped.contains("OpBytesSet")
+    assert dumped.contains("OpTextConcat")
+    assert dumped.contains("OpTextFromInt")
+    assert dumped.contains("OpTextEq")
+    let planner = mir.PerceusPlanner.new()
+    match planner.run_module(m) {
+        Ok(_) => {}
+        Err(_) => { assert false }
+    }
+    let emitter = mir.KbcEmitter.new()
+    match emitter.emit_module(m) {
+        Err(_) => { assert false }
+        Ok(kbc) => {
+            match mir.KbcEmitter.validate_header(kbc) {
+                Ok(hdr) => {
+                    assert hdr.version == 1
+                    assert hdr.fn_count == 26
+                }
+                Err(_) => { assert false }
+            }
+        }
+    }
+}
+
+@test
+fn test_distinct_zero_overhead_and_ffi_repr_roundtrip() {
+    let src = """
+@distinct
+pub type Port = Int where self >= 1 && self <= 65535
+
+@ffi.repr(UInt8)
+pub enum OpTag {
+    Nop = 0
+    Add = 1
+    Halt = 2
+}
+
+pub fn check_tag(v Int) Int {
+    let p = match Port.try_from(v) {
+        Some(port) => port.raw()
+        None => 0
+    }
+    let op = OpTag.Add
+    let same = op == OpTag.Add
+    let back = match OpTag.from_tag(op.tag()) {
+        Some(t) => t.tag()
+        None => -1
+    }
+    if same { p + back } else { 0 }
+}
+"""
+    var m = match mir.AstLowerer.lower_source("distinct_mod", src) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert len(m.distincts) == 1
+    assert m.distincts[0].has_lo && m.distincts[0].lo == 1
+    assert m.distincts[0].has_hi && m.distincts[0].hi == 65535
+    let w = m.distincts[0].base_ty.word_len
+    assert w >= 0
+    assert mir.distinct_erase_word_size(w) == 1
+    assert mir.distinct_range_valid(8080, true, 1, true, 65535)
+    assert !mir.distinct_range_valid(0, true, 1, true, 65535)
+    assert mir.ffi_repr_tag_roundtrip_ok(1, 0, 2)
+    assert !mir.ffi_repr_tag_roundtrip_ok(9, 0, 2)
+    let dumped = m.dump()
+    assert dumped.contains("OpEnumTag")
+    assert !dumped.contains("OpAllocRecord")
+    let emitter = mir.KbcEmitter.new()
+    match emitter.emit_module(m) {
+        Ok(kbc) => {
+            assert len(kbc) > 200
+        }
+        Err(_) => { assert false }
+    }
+}
+
+@test
+fn test_option_result_try_shared_epilogue_and_container_def134() {
+    let src = """
+pub record ErrInfo {
+    pub code Int
+    pub msg  Text
+}
+
+pub record Inner {
+    pub val Int
+}
+
+pub record Outer {
+    pub inner Inner
+}
+
+pub fn parse_pos(x Int) Result[Int, ErrInfo] {
+    if x < 0 {
+        return Err(ErrInfo { code = 1, msg = "neg" })
+    }
+    Ok(x)
+}
+
+pub fn sum_two_try(a Int, b Int) Result[Int, ErrInfo] {
+    let scratch List[Int] = [1, 2, 3]
+    let x = parse_pos(a)?
+    let y = parse_pos(b)?
+    Ok(x + y + scratch[0])
+}
+
+pub fn make_outers() List[Outer] {
+    [Outer { inner = Inner { val = 42 } }]
+}
+
+pub fn read_list_nested() Int {
+    let v = make_outers()[0].inner.val
+    v + 1
+}
+"""
+    var m = match mir.AstLowerer.lower_source("try_def134_mod", src) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let planner = mir.PerceusPlanner.new()
+    // 1. Verify DEF-134 transitive chain across `List[Outer] -> Outer -> Inner -> val`
+    let fidx = m.find_func("read_list_nested")
+    assert fidx >= 0
+    let rf = m.funcs[fidx]
+    let rplan = planner.plan_function(rf)
+    assert len(rplan.borrow_edges) >= 3
+    var ei = 0
+    while ei < len(rplan.borrow_edges) {
+        let ed = rplan.borrow_edges[ei]
+        assert mir.perceus_parent_covers_child(
+            rplan.effective_last_use[ed.parent.raw()],
+            rplan.effective_last_use[ed.child.raw()]
+        )
+        ei = mir.mir_inc(ei)
+    }
+    match mir.RcVerifier.verify_rc_plan(rf, rplan) {
+        Ok(ok) => { assert ok }
+        Err(_) => { assert false }
+    }
+    // Negative control: premature RcDec on container parent MUST fail closed with DEF-134
+    assert len(rplan.rc_decs) >= 1
+    var bad_plan = rplan
+    bad_plan.rc_decs[0].inst_pos = 0
+    if bad_plan.effective_last_use[bad_plan.rc_decs[0].val.raw()] > 0 {
+        match mir.RcVerifier.verify_rc_plan(rf, bad_plan) {
+            Ok(_) => { assert false }
+            Err(msg) => { assert msg.contains("DEF-134") }
+        }
+    }
+    // 2. Verify `?` early-returns compose into a single shared `%__mir_ret_epilogue`
+    match planner.run_module(m) {
+        Err(_) => { assert false }
+        Ok(plans) => {
+            var found_try = false
+            var pi = 0
+            while pi < len(plans) {
+                if plans[pi].func_name == "sum_two_try" {
+                    found_try = true
+                    assert plans[pi].return_count == mir.try_epilogue_exits(2, 1)
+                    assert plans[pi].has_shared_epilog
+                    assert len(plans[pi].managed_locals) >= 1
+                }
+                pi = mir.mir_inc(pi)
+            }
+            assert found_try
+            assert m.dump().contains("%__mir_ret_epilogue")
+        }
+    }
+}
+
+@test
+fn test_ghost_erasure_and_multi_module_proof_kernel_self_compile() {
+    let mod_kernel = """
+pub ghost pure fn lemma_farkas_sound(a Int, b Int)
+    requires a == b
+    ensures a == b
+{
+    assert {
+        a == b
+    }
+}
+
+pub pure fn check_farkas_vec(coeffs List[Int], rhss List[Int], lams List[Int]) Bool {
+    var i = 0
+    var csum = 0
+    var rsum = 0
+    var any_pos = false
+    while i < len(lams) {
+        let lam = lams[i]
+        if lam < 0 {
+            return false
+        }
+        if lam > 0 {
+            any_pos = true
+        }
+        csum += lam * coeffs[i]
+        rsum += lam * rhss[i]
+        i += 1
+    }
+    any_pos && csum == 0 && rsum < 0
+}
+"""
+    let mod_driver = """
+pub fn main() Int {
+    let ok = check_farkas_vec([2, -2], [3, -4], [1, 1])
+    let bad = check_farkas_vec([2, -2], [3, -2], [1, 1])
+    if ok && !bad { 42 } else { 1 }
+}
+"""
+    var m = match mir.AstLowerer.lower_modules("kernel_selfhost", [mod_kernel, mod_driver]) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    // Ghost proof function MUST be 0-byte erased (only `check_farkas_vec` and `main` remain)
+    assert len(m.funcs) == 2
+    assert m.find_func("lemma_farkas_sound") < 0
+    let planner = mir.PerceusPlanner.new()
+    match planner.run_module(m) {
+        Ok(_) => {}
+        Err(_) => { assert false }
+    }
+    let emitter = mir.KbcEmitter.new()
+    match emitter.emit_module(m) {
+        Err(_) => { assert false }
+        Ok(kbc) => {
+            match mir.KbcEmitter.validate_header(kbc) {
+                Ok(hdr) => {
+                    assert hdr.fn_count == 27
+                }
+                Err(_) => { assert false }
+            }
+        }
     }
 }
