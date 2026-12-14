@@ -1,0 +1,71 @@
+// packages/taut-compiler/playground/wasm_entry.taut
+// Standalone Wasm32 (`--target wasm32`) exported ABI entrypoints for the Pure-Taut
+// Browser Playground Engine (zero Rust, zero server, Perceus `live_objects == 0`).
+// Note: `taut build --target wasm32` (`wasm_llvm.rs`) automatically exports every
+// root-package `pub fn` under its bare symbol name in Wasm32.
+
+/// Wasm32 export: checks Taut source and returns Playground JSON response.
+/// `strict_overflow != 0` enables `--strict-overflow` (`E0412`) checks.
+pub pure fn playground_check_json(src Text, strict_overflow Int) Text {
+    PlaygroundEngine.check_json(src, strict_overflow != 0)
+}
+
+/// Wasm32 export: formats Taut source via `taut_compiler.syntax.SyntaxFmt`.
+pub pure fn playground_format(src Text) Text {
+    PlaygroundEngine.format_source(src)
+}
+
+/// Wasm32 export: formats Taut source and returns Playground JSON (`{ ok, action: "format", formatted }`).
+pub pure fn playground_format_json(src Text) Text {
+    PlaygroundEngine.format_json(src)
+}
+
+/// Wasm32 export: lowers & verifies SSA MIR + Perceus RC, returning Playground JSON.
+pub pure fn playground_mir_json(src Text) Text {
+    PlaygroundEngine.mir_json(src)
+}
+
+/// Wasm32 export: unified JSON request dispatcher (`info` / `check` / `format` / `mir` / `presets`).
+pub pure fn playground_exec_json(req_json Text) Text {
+    PlaygroundEngine.exec_request_json(req_json)
+}
+
+/// Wasm32 export: returns playground engine info JSON (`action = "info"`).
+pub pure fn playground_info_json() Text {
+    PlaygroundEngine.info_json()
+}
+
+/// Wasm32 export: returns the canonical Web Playground preset count (`13`).
+pub pure fn playground_preset_count() Int {
+    PlaygroundEngine.preset_count()
+}
+
+/// Freestanding self-check entrypoint executable under BOTH Node.js V8 and `wasmvm-kova`
+/// (`wasmvm-kova run --export main ...` returns `0` iff all positive & fail-closed checks pass).
+pub pure fn main() Int {
+    if playground_preset_count() != 13 {
+        return 1
+    }
+    let info = playground_info_json()
+    if !info.contains("taut-playground-pure") {
+        return 2
+    }
+    // 1. Positive Farkas + BV verified snippet
+    let ok_src = "pub pure fn safe_add(a Int, b Int) Int\n    requires a >= 0 && a <= 1000 && b >= 0 && b <= 1000\n    ensures result >= 0\n{\n    a + b\n}\n"
+    let r_ok = playground_check_json(ok_src, 1)
+    if !r_ok.contains("\"ok\":true") || !r_ok.contains("\"banner_verdict\":\"ok\"") {
+        return 3
+    }
+    // 2. Fail-closed `Percent` `remaining(110)` concrete counterexample (`E0414`)
+    let bad_pct = "pub pure fn remaining(used Int) Int\n    requires used >= 0 && used <= 110\n    ensures result >= 0 && result <= 100\n{\n    100 - used\n}\n"
+    let r_bad = playground_check_json(bad_pct, 0)
+    if !r_bad.contains("\"ok\":false") || !r_bad.contains("E0414") || r_bad.contains("L0 Proofs Passed") {
+        return 4
+    }
+    // 3. Canonical formatting via `SyntaxFmt`
+    let formatted = playground_format(ok_src)
+    if !formatted.contains("safe_add") {
+        return 5
+    }
+    0
+}
