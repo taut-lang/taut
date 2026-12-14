@@ -135,7 +135,7 @@ fn test_cursor_span_cursor_and_read_exact() {
         }
         Err(_) => { assert false }
     }
-    if buf.len == 8 {
+    if buf.len() == 8 {
         assert buf.get_byte(0) == 104u8 // 'h'
         assert buf.get_byte(7) == 97u8  // 'a'
     } else {
@@ -145,7 +145,7 @@ fn test_cursor_span_cursor_and_read_exact() {
     // Remaining span view matches "ut-io"
     let rem_sp = cur.as_span()
     assert rem_sp.len() == 5
-    if rem_sp.len == 5 {
+    if rem_sp.len() == 5 {
         assert rem_sp.get_byte(0) == 117u8 // 'u'
         assert rem_sp.get_byte(4) == 111u8 // 'o'
     } else {
@@ -156,7 +156,7 @@ fn test_cursor_span_cursor_and_read_exact() {
     var chunked = ChunkedReader.new(text_to_bytes("01234567"), 3)
     match read_exact(chunked, buf) {
         Ok(_) => {
-            if buf.len == 8 {
+            if buf.len() == 8 {
                 assert buf.get_byte(0) == 48u8
                 assert buf.get_byte(7) == 55u8
             } else {
@@ -180,7 +180,7 @@ fn test_cursor_span_cursor_and_read_exact() {
     match read_exact(sc, buf) {
         Ok(_) => {
             assert sc.position() == 8 && sc.remaining() == 0
-            if buf.len == 8 {
+            if buf.len() == 8 {
                 assert buf.get_byte(0) == 83u8 // 'S'
                 assert buf.get_byte(7) == 33u8 // '!'
             } else {

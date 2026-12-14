@@ -180,16 +180,15 @@ pub fn read_to_bytes_bounded[R Reader](inout r R, max_bytes Int) Result[Bytes, I
         return Err(IoError.Other("failed to allocate 1024-byte read scratch buffer"))
     }
     let msp = unsafe { MutSpan[UInt8].from_raw(raw, 1024) }
-    if msp.len != 1024 {
+    let msp_len = msp.len()
+    if msp_len != 1024 {
         unsafe { discard raw_free(raw, 1024) }
         return Err(IoError.Other("unexpected scratch span length"))
     }
     let init_cap = if max_bytes < 4096 { max_bytes } else { 4096 }
     var out = bytes_new(init_cap)
     var err_opt Option[IoError] = None
-    while true
-        invariant msp.len == 1024
-    {
+    while true {
         var chunk = msp.subspan(0, 1024)
         match r.read(chunk) {
             Err(e) => {
@@ -211,7 +210,7 @@ pub fn read_to_bytes_bounded[R Reader](inout r R, max_bytes Int) Result[Bytes, I
                 }
                 var i = 0
                 while i < n
-                    invariant msp.len == 1024
+                    invariant 0 <= i && i <= n
                 {
                     out = bytes_push(out, msp.get_byte(i))
                     i += 1
