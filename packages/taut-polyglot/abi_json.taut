@@ -1,0 +1,700 @@
+// Pure-Taut Polyglot Binding Generator — Canonical ABI JSON Codec (`abi_version = 1`)
+// Fail-closed parser (`AbiModule.from_json`) and serializer (`AbiModule.to_json`).
+
+import std.encoding.json
+import std.text
+
+// =========================================================================
+// 5. Canonical ABI JSON Parser (`AbiModule.from_json`) & Serializer (`.to_json`)
+// =========================================================================
+
+pure fn poly_collect_named_array(root json.JsonValue, key Text) Result[List[Text], Text] {
+    var names List[Text] = []
+    match root.get(key) {
+        None => Ok(names)
+        Some(v) => match v {
+            json.JArr(items) => {
+                for item in items {
+                    match item.get_str("name") {
+                        Some(nm) => {
+                            if !nm.trim().is_empty() {
+                                names.push(nm.trim())
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                Ok(names)
+            }
+            _ => Err("ABI JSON field `" ++ key ++ "` must be an array")
+        }
+    }
+}
+
+pure fn poly_parse_param(
+    v json.JsonValue,
+    c_structs List[Text],
+    enums List[Text],
+    records List[Text]
+) Result[AbiParam, Text] {
+    let pname = match v.get_str("name") {
+        Some(s) => s.trim()
+        None => { return Err("ABI param missing string `name`") }
+    }
+    if pname.is_empty() {
+        return Err("ABI param `name` must not be empty")
+    }
+    let ty_str = match v.get_str("type") {
+        Some(s) => s.trim()
+        None => { return Err("ABI param `" ++ pname ++ "` missing string `type`") }
+    }
+    if ty_str.is_empty() {
+        return Err("ABI param `" ++ pname ++ "` has empty `type`")
+    }
+    let c_ty = match v.get_str("c_type") {
+        Some(s) => s
+        None => ""
+    }
+    let has_rc = match v.get_bool("is_rc") {
+        Some(_) => true
+        None => false
+    }
+    let rc_val = match v.get_bool("is_rc") {
+        Some(b) => b
+        None => false
+    }
+    let is_inout = match v.get_bool("is_inout") {
+        Some(b) => b
+        None => false
+    }
+    let ty = AbiType.from_raw(ty_str, c_ty, has_rc, rc_val, c_structs, enums, records)
+    Ok(AbiParam { name = pname, ty, is_inout })
+}
+
+pure fn poly_parse_functions(
+    root json.JsonValue,
+    c_structs List[Text],
+    enums List[Text],
+    records List[Text]
+) Result[List[AbiFunc], Text] {
+    var out List[AbiFunc] = []
+    let items = match root.get("functions") {
+        None => { return Ok(out) }
+        Some(v) => match v {
+            json.JArr(arr) => arr
+            _ => { return Err("ABI JSON field `functions` must be an array") }
+        }
+    }
+    let n = items.len()
+    var i = 0
+    while i < n {
+        let item = items[i]
+        let fname = match item.get_str("name") {
+            Some(s) => s.trim()
+            None => { return Err("ABI function missing string `name`") }
+        }
+        if fname.is_empty() {
+            return Err("ABI function `name` must not be empty")
+        }
+        let c_sym = match item.get_str("c_symbol") {
+            Some(s) => if s.trim().is_empty() { fname } else { s.trim() }
+            None => fname
+        }
+        let is_async = match item.get_bool("is_async") {
+            Some(b) => b
+            None => false
+        }
+        let is_pure = match item.get_bool("is_pure") {
+            Some(b) => b
+            None => false
+        }
+        var params List[AbiParam] = []
+        match item.get("params") {
+            None => {}
+            Some(pv) => match pv {
+                json.JArr(parr) => {
+                    for p_item in parr {
+                        let p = poly_parse_param(p_item, c_structs, enums, records)?
+                        params.push(p)
+                    }
+                }
+                _ => { return Err("ABI function `" ++ fname ++ "` field `params` must be an array") }
+            }
+        }
+        let ret_str = match item.get_str("return_type") {
+            Some(s) => s
+            None => "Unit"
+        }
+        let ret_c = match item.get_str("return_c_type") {
+            Some(s) => s
+            None => ""
+        }
+        let has_ret_rc = match item.get_bool("return_is_rc") {
+            Some(_) => true
+            None => false
+        }
+        let ret_rc = match item.get_bool("return_is_rc") {
+            Some(b) => b
+            None => false
+        }
+        let ret = AbiType.from_raw(ret_str, ret_c, has_ret_rc, ret_rc, c_structs, enums, records)
+        out.push(AbiFunc {
+                idx = FuncIdx.from(i),
+                name = fname,
+                c_symbol = c_sym,
+                is_async,
+                is_pure,
+                params,
+                ret
+        })
+        i += 1
+    }
+    Ok(out)
+}
+
+pure fn poly_parse_records(
+    root json.JsonValue,
+    c_structs List[Text],
+    enums List[Text],
+    records List[Text]
+) Result[List[AbiRecord], Text] {
+    var out List[AbiRecord] = []
+    let items = match root.get("records") {
+        None => { return Ok(out) }
+        Some(v) => match v {
+            json.JArr(arr) => arr
+            _ => { return Err("ABI JSON field `records` must be an array") }
+        }
+    }
+    let n = items.len()
+    var i = 0
+    while i < n {
+        let item = items[i]
+        let rname = match item.get_str("name") {
+            Some(s) => s.trim()
+            None => { return Err("ABI record missing string `name`") }
+        }
+        if rname.is_empty() {
+            return Err("ABI record `name` must not be empty")
+        }
+        let rc_mask = match item.get_int("rc_mask") {
+            Some(m) => {
+                if m < 0 {
+                    return Err("ABI record `" ++ rname ++ "` has negative `rc_mask`")
+                }
+                m
+            }
+            None => 0
+        }
+        var fields List[AbiField] = []
+        match item.get("fields") {
+            None => {}
+            Some(fv) => match fv {
+                json.JArr(farr) => {
+                    let fn_len = farr.len()
+                    var fi = 0
+                    while fi < fn_len {
+                        let fitem = farr[fi]
+                        let fname = match fitem.get_str("name") {
+                            Some(s) => s.trim()
+                            None => { return Err("ABI record `" ++ rname ++ "` field missing `name`") }
+                        }
+                        if fname.is_empty() {
+                            return Err("ABI record `" ++ rname ++ "` field has empty `name`")
+                        }
+                        let fidx_raw = match fitem.get_int("index") {
+                            Some(ix) => {
+                                if ix < 0 {
+                                    return Err("ABI record `" ++ rname ++ "` field `" ++ fname ++ "` has negative `index`")
+                                }
+                                ix
+                            }
+                            None => fi
+                        }
+                        let fty_str = match fitem.get_str("type") {
+                            Some(s) => s.trim()
+                            None => { return Err("ABI record `" ++ rname ++ "` field `" ++ fname ++ "` missing `type`") }
+                        }
+                        let fc_ty = match fitem.get_str("c_type") {
+                            Some(s) => s
+                            None => ""
+                        }
+                        let fhas_rc = match fitem.get_bool("is_rc") {
+                            Some(_) => true
+                            None => false
+                        }
+                        let frc = match fitem.get_bool("is_rc") {
+                            Some(b) => b
+                            None => false
+                        }
+                        let fty = AbiType.from_raw(fty_str, fc_ty, fhas_rc, frc, c_structs, enums, records)
+                        fields.push(AbiField { idx = FieldIdx.from(fidx_raw), name = fname, ty = fty })
+                        fi += 1
+                    }
+                }
+                _ => { return Err("ABI record `" ++ rname ++ "` field `fields` must be an array") }
+            }
+        }
+        var methods List[AbiMethod] = []
+        match item.get("methods") {
+            None => {}
+            Some(mv) => match mv {
+                json.JArr(marr) => {
+                    for mitem in marr {
+                        let mname = match mitem.get_str("name") {
+                            Some(s) => s.trim()
+                            None => { return Err("ABI record `" ++ rname ++ "` method missing `name`") }
+                        }
+                        if mname.is_empty() {
+                            return Err("ABI record `" ++ rname ++ "` method has empty `name`")
+                        }
+                        let msym = match mitem.get_str("c_symbol") {
+                            Some(s) => if s.trim().is_empty() { "taut_fn___m__" ++ rname ++ "__" ++ mname } else { s.trim() }
+                            None => "taut_fn___m__" ++ rname ++ "__" ++ mname
+                        }
+                        let masync = match mitem.get_bool("is_async") {
+                            Some(b) => b
+                            None => false
+                        }
+                        let mpure = match mitem.get_bool("is_pure") {
+                            Some(b) => b
+                            None => false
+                        }
+                        var mparams List[AbiParam] = []
+                        var has_mparams = false
+                        match mitem.get("params") {
+                            None => {}
+                            Some(mpv) => match mpv {
+                                json.JArr(mparr) => {
+                                    has_mparams = true
+                                    for mp in mparr {
+                                        let parsed_p = poly_parse_param(mp, c_structs, enums, records)?
+                                        mparams.push(parsed_p)
+                                    }
+                                }
+                                _ => { return Err("ABI method `" ++ mname ++ "` field `params` must be an array") }
+                            }
+                        }
+                        let pcount = match mitem.get_int("param_count") {
+                            Some(c) => {
+                                if c < 0 {
+                                    return Err("ABI method `" ++ mname ++ "` has negative `param_count`")
+                                }
+                                c
+                            }
+                            None => mparams.len()
+                        }
+                        if !has_mparams && pcount > 1 {
+                            var pi = 1
+                            while pi < pcount {
+                                let arg_ty = AbiType.parse("Int", c_structs, enums, records)
+                                mparams.push(AbiParam { name = "arg" ++ pi.to_text(), ty = arg_ty, is_inout = false })
+                                pi += 1
+                            }
+                        }
+                        let mret_str = match mitem.get_str("return_type") {
+                            Some(s) => s
+                            None => "Unit"
+                        }
+                        let mret = AbiType.parse(mret_str, c_structs, enums, records)
+                        methods.push(AbiMethod {
+                                name = mname,
+                                c_symbol = msym,
+                                is_async = masync,
+                                is_pure = mpure,
+                                param_count = pcount,
+                                params = mparams,
+                                ret = mret
+                        })
+                    }
+                }
+                _ => { return Err("ABI record `" ++ rname ++ "` field `methods` must be an array") }
+            }
+        }
+        out.push(AbiRecord {
+                idx = RecordIdx.from(i),
+                name = rname,
+                rc_mask,
+                fields,
+                methods
+        })
+        i += 1
+    }
+    Ok(out)
+}
+
+pure fn poly_parse_c_structs(
+    root json.JsonValue,
+    c_structs List[Text],
+    enums List[Text],
+    records List[Text]
+) Result[List[AbiCStruct], Text] {
+    var out List[AbiCStruct] = []
+    let items = match root.get("c_structs") {
+        None => { return Ok(out) }
+        Some(v) => match v {
+            json.JArr(arr) => arr
+            _ => { return Err("ABI JSON field `c_structs` must be an array") }
+        }
+    }
+    let n = items.len()
+    var i = 0
+    while i < n {
+        let item = items[i]
+        let sname = match item.get_str("name") {
+            Some(s) => s.trim()
+            None => { return Err("ABI c_struct missing string `name`") }
+        }
+        if sname.is_empty() {
+            return Err("ABI c_struct `name` must not be empty")
+        }
+        let size_bytes = match item.get_int("size_bytes") {
+            Some(sz) => {
+                if sz < 0 {
+                    return Err("ABI c_struct `" ++ sname ++ "` has negative `size_bytes`")
+                }
+                sz
+            }
+            None => 0
+        }
+        let align_bytes = match item.get_int("align_bytes") {
+            Some(al) => {
+                if al < 1 {
+                    return Err("ABI c_struct `" ++ sname ++ "` `align_bytes` must be >= 1")
+                }
+                al
+            }
+            None => 1
+        }
+        let is_packed = match item.get_bool("is_packed") {
+            Some(b) => b
+            None => false
+        }
+        var fields List[AbiCField] = []
+        match item.get("fields") {
+            None => {}
+            Some(fv) => match fv {
+                json.JArr(farr) => {
+                    for fitem in farr {
+                        let fname = match fitem.get_str("name") {
+                            Some(s) => s.trim()
+                            None => { return Err("ABI c_struct `" ++ sname ++ "` field missing `name`") }
+                        }
+                        if fname.is_empty() {
+                            return Err("ABI c_struct `" ++ sname ++ "` field has empty `name`")
+                        }
+                        let fty_str = match fitem.get_str("type") {
+                            Some(s) => s.trim()
+                            None => { return Err("ABI c_struct `" ++ sname ++ "` field `" ++ fname ++ "` missing `type`") }
+                        }
+                        let fc_ty = match fitem.get_str("c_type") {
+                            Some(s) => s
+                            None => ""
+                        }
+                        let byte_offset = match fitem.get_int("byte_offset") {
+                            Some(off) => {
+                                if off < 0 {
+                                    return Err("ABI c_struct `" ++ sname ++ "` field `" ++ fname ++ "` has negative `byte_offset`")
+                                }
+                                off
+                            }
+                            None => 0
+                        }
+                        let byte_size = match fitem.get_int("byte_size") {
+                            Some(sz) => {
+                                if sz < 0 {
+                                    return Err("ABI c_struct `" ++ sname ++ "` field `" ++ fname ++ "` has negative `byte_size`")
+                                }
+                                sz
+                            }
+                            None => 0
+                        }
+                        let align = match fitem.get_int("align") {
+                            Some(al) => {
+                                if al < 1 {
+                                    return Err("ABI c_struct `" ++ sname ++ "` field `" ++ fname ++ "` `align` must be >= 1")
+                                }
+                                al
+                            }
+                            None => 1
+                        }
+                        let fty = AbiType.from_raw(fty_str, fc_ty, true, false, c_structs, enums, records)
+                        fields.push(AbiCField { name = fname, ty = fty, byte_offset, byte_size, align })
+                    }
+                }
+                _ => { return Err("ABI c_struct `" ++ sname ++ "` field `fields` must be an array") }
+            }
+        }
+        out.push(AbiCStruct {
+                idx = StructIdx.from(i),
+                name = sname,
+                size_bytes,
+                align_bytes,
+                is_packed,
+                fields
+        })
+        i += 1
+    }
+    Ok(out)
+}
+
+pure fn poly_parse_enums(
+    root json.JsonValue,
+    c_structs List[Text],
+    enums List[Text],
+    records List[Text]
+) Result[List[AbiEnum], Text] {
+    var out List[AbiEnum] = []
+    let items = match root.get("enums") {
+        None => { return Ok(out) }
+        Some(v) => match v {
+            json.JArr(arr) => arr
+            _ => { return Err("ABI JSON field `enums` must be an array") }
+        }
+    }
+    let n = items.len()
+    var i = 0
+    while i < n {
+        let item = items[i]
+        let ename = match item.get_str("name") {
+            Some(s) => s.trim()
+            None => { return Err("ABI enum missing string `name`") }
+        }
+        if ename.is_empty() {
+            return Err("ABI enum `name` must not be empty")
+        }
+        let repr = match item.get_str("repr") {
+            Some(s) => s.trim()
+            None => ""
+        }
+        var variants List[AbiVariant] = []
+        match item.get("variants") {
+            None => {}
+            Some(vv) => match vv {
+                json.JArr(varr) => {
+                    let vn = varr.len()
+                    var vi = 0
+                    while vi < vn {
+                        let vitem = varr[vi]
+                        let vname = match vitem.get_str("name") {
+                            Some(s) => s.trim()
+                            None => { return Err("ABI enum `" ++ ename ++ "` variant missing `name`") }
+                        }
+                        if vname.is_empty() {
+                            return Err("ABI enum `" ++ ename ++ "` variant has empty `name`")
+                        }
+                        let tag = match vitem.get_int("tag") {
+                            Some(t) => {
+                                if t < 0 {
+                                    return Err("ABI enum `" ++ ename ++ "` variant `" ++ vname ++ "` has negative `tag`")
+                                }
+                                t
+                            }
+                            None => vi
+                        }
+                        var payloads List[AbiType] = []
+                        match vitem.get("payload_types") {
+                            None => {}
+                            Some(ptv) => match ptv {
+                                json.JArr(ptarr) => {
+                                    for pt in ptarr {
+                                        match pt.as_str() {
+                                            Some(pts) => {
+                                                payloads.push(AbiType.parse(pts, c_structs, enums, records))
+                                            }
+                                            None => {
+                                                return Err("ABI enum `" ++ ename ++ "` variant `" ++ vname ++ "` payload_types must be strings")
+                                            }
+                                        }
+                                    }
+                                }
+                                _ => { return Err("ABI enum `" ++ ename ++ "` variant `payload_types` must be an array") }
+                            }
+                        }
+                        variants.push(AbiVariant { tag, name = vname, payload_types = payloads })
+                        vi += 1
+                    }
+                }
+                _ => { return Err("ABI enum `" ++ ename ++ "` field `variants` must be an array") }
+            }
+        }
+        out.push(AbiEnum { idx = EnumIdx.from(i), name = ename, repr, variants })
+        i += 1
+    }
+    Ok(out)
+}
+
+pure fn poly_is_json_object(v json.JsonValue) Bool {
+    match v {
+        json.JObj(_) => true
+        _ => false
+    }
+}
+
+impl AbiModule {
+    /// Parses canonical `emit_abi_json` v1 JSON fail-closed into an `AbiModule`.
+    pub pure fn from_json(raw Text) Result[AbiModule, Text] {
+        let root = match json.parse(raw) {
+            Ok(v) => v
+            Err(e) => { return Err("invalid ABI JSON at byte " ++ e.pos.to_text() ++ ": " ++ e.message) }
+        }
+        if !poly_is_json_object(root) {
+            return Err("ABI JSON root must be a JSON object")
+        }
+        let ver_int = match root.get_int("abi_version") {
+            Some(v) => v
+            None => { return Err("ABI JSON missing integer `abi_version`") }
+        }
+        if ver_int != ABI_SCHEMA_VERSION {
+            return Err("unsupported `abi_version` " ++ ver_int.to_text() ++ " (expected 1)")
+        }
+        let mod_name = match root.get_str("module") {
+            Some(s) => s.trim()
+            None => { return Err("ABI JSON missing string `module`") }
+        }
+        if mod_name.is_empty() {
+            return Err("ABI JSON `module` must not be empty")
+        }
+        let c_struct_names = poly_collect_named_array(root, "c_structs")?
+        let enum_names = poly_collect_named_array(root, "enums")?
+        let record_names = poly_collect_named_array(root, "records")?
+
+        let functions = poly_parse_functions(root, c_struct_names, enum_names, record_names)?
+        let records = poly_parse_records(root, c_struct_names, enum_names, record_names)?
+        let c_structs = poly_parse_c_structs(root, c_struct_names, enum_names, record_names)?
+        let enums = poly_parse_enums(root, c_struct_names, enum_names, record_names)?
+
+        Ok(AbiModule {
+                abi_version = AbiVersion.from(ver_int),
+                module_name = mod_name,
+                functions,
+                records,
+                c_structs,
+                enums
+        })
+    }
+
+    /// Serializes this `AbiModule` into canonical `abi_version = 1` JSON.
+    pub pure fn to_json(self) Text {
+        var root = json.JsonValue.object()
+        root.put("abi_version", json.JInt(self.abi_version.raw()))
+        root.put("module", json.JStr(self.module_name))
+
+        var fns_arr = json.JsonValue.array()
+        for f in self.functions {
+            var fobj = json.JsonValue.object()
+            fobj.put("name", json.JStr(f.name))
+            fobj.put("c_symbol", json.JStr(f.c_symbol))
+            fobj.put("is_async", json.JBool(f.is_async))
+            fobj.put("is_pure", json.JBool(f.is_pure))
+            var parr = json.JsonValue.array()
+            for p in f.params {
+                var pobj = json.JsonValue.object()
+                pobj.put("name", json.JStr(p.name))
+                pobj.put("type", json.JStr(p.ty.raw))
+                pobj.put("c_type", json.JStr(p.ty.c_type))
+                pobj.put("is_rc", json.JBool(p.ty.is_rc))
+                pobj.put("is_inout", json.JBool(p.is_inout))
+                parr.append(pobj)
+            }
+            fobj.put("params", parr)
+            fobj.put("return_type", json.JStr(f.ret.raw))
+            fobj.put("return_c_type", json.JStr(f.ret.c_type))
+            fobj.put("return_is_rc", json.JBool(f.ret.is_rc))
+            fns_arr.append(fobj)
+        }
+        root.put("functions", fns_arr)
+
+        var recs_arr = json.JsonValue.array()
+        for r in self.records {
+            var robj = json.JsonValue.object()
+            robj.put("name", json.JStr(r.name))
+            robj.put("rc_mask", json.JInt(r.rc_mask))
+            var farr = json.JsonValue.array()
+            for fld in r.fields {
+                var flobj = json.JsonValue.object()
+                flobj.put("index", json.JInt(fld.idx.raw()))
+                flobj.put("name", json.JStr(fld.name))
+                flobj.put("type", json.JStr(fld.ty.raw))
+                flobj.put("c_type", json.JStr(fld.ty.c_type))
+                flobj.put("is_rc", json.JBool(fld.ty.is_rc))
+                farr.append(flobj)
+            }
+            robj.put("fields", farr)
+            var marr = json.JsonValue.array()
+            for m in r.methods {
+                var mobj = json.JsonValue.object()
+                mobj.put("name", json.JStr(m.name))
+                mobj.put("c_symbol", json.JStr(m.c_symbol))
+                mobj.put("is_async", json.JBool(m.is_async))
+                mobj.put("is_pure", json.JBool(m.is_pure))
+                mobj.put("param_count", json.JInt(m.param_count))
+                var mparr = json.JsonValue.array()
+                for mp in m.params {
+                    var mpobj = json.JsonValue.object()
+                    mpobj.put("name", json.JStr(mp.name))
+                    mpobj.put("type", json.JStr(mp.ty.raw))
+                    mpobj.put("c_type", json.JStr(mp.ty.c_type))
+                    mpobj.put("is_rc", json.JBool(mp.ty.is_rc))
+                    mpobj.put("is_inout", json.JBool(mp.is_inout))
+                    mparr.append(mpobj)
+                }
+                mobj.put("params", mparr)
+                mobj.put("return_type", json.JStr(m.ret.raw))
+                marr.append(mobj)
+            }
+            robj.put("methods", marr)
+            recs_arr.append(robj)
+        }
+        root.put("records", recs_arr)
+
+        var cs_arr = json.JsonValue.array()
+        for cs in self.c_structs {
+            var cobj = json.JsonValue.object()
+            cobj.put("name", json.JStr(cs.name))
+            cobj.put("size_bytes", json.JInt(cs.size_bytes))
+            cobj.put("align_bytes", json.JInt(cs.align_bytes))
+            cobj.put("is_packed", json.JBool(cs.is_packed))
+            var cfarr = json.JsonValue.array()
+            for cf in cs.fields {
+                var cfobj = json.JsonValue.object()
+                cfobj.put("name", json.JStr(cf.name))
+                cfobj.put("type", json.JStr(cf.ty.raw))
+                cfobj.put("c_type", json.JStr(cf.ty.c_type))
+                cfobj.put("byte_offset", json.JInt(cf.byte_offset))
+                cfobj.put("byte_size", json.JInt(cf.byte_size))
+                cfobj.put("align", json.JInt(cf.align))
+                cfarr.append(cfobj)
+            }
+            cobj.put("fields", cfarr)
+            cs_arr.append(cobj)
+        }
+        root.put("c_structs", cs_arr)
+
+        var en_arr = json.JsonValue.array()
+        for en in self.enums {
+            var eobj = json.JsonValue.object()
+            eobj.put("name", json.JStr(en.name))
+            if !en.repr.is_empty() {
+                eobj.put("repr", json.JStr(en.repr))
+            }
+            var varr = json.JsonValue.array()
+            for v in en.variants {
+                var vobj = json.JsonValue.object()
+                vobj.put("tag", json.JInt(v.tag))
+                vobj.put("name", json.JStr(v.name))
+                var ptarr = json.JsonValue.array()
+                for pt in v.payload_types {
+                    ptarr.append(json.JStr(pt.raw))
+                }
+                vobj.put("payload_types", ptarr)
+                varr.append(vobj)
+            }
+            eobj.put("variants", varr)
+            en_arr.append(eobj)
+        }
+        root.put("enums", en_arr)
+
+        root.stringify()
+    }
+}

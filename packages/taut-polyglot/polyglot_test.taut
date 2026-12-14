@@ -1,0 +1,424 @@
+// Pure-Taut Polyglot Binding Generator — Comprehensive Unit & Parity Test Suite
+// Covers all 6 targets (C, TS/Wasm, Python, Node-API, Swift, Java JNI), ABI JSON roundtrip,
+// records/methods/`@ffi.repr(C)` structs/enums/slices/Option/Result, identifier & string escaping,
+// fail-closed invalid ABI JSON handling, and CLI argument parsing (`live=0`).
+
+import std.testing
+import std.text
+
+pure fn sample_rich_abi_json() Text {
+    let b = text.TextBuilder.new()
+    b.push_line("{")
+    b.push_line("  \"abi_version\": 1,")
+    b.push_line("  \"module\": \"demo_mod\",")
+    b.push_line("  \"c_structs\": [")
+    b.push_line("    {")
+    b.push_line("      \"name\": \"Vec2C\",")
+    b.push_line("      \"size_bytes\": 8,")
+    b.push_line("      \"align_bytes\": 4,")
+    b.push_line("      \"is_packed\": false,")
+    b.push_line("      \"fields\": [")
+    b.push_line("        { \"name\": \"x\", \"type\": \"Float32\", \"c_type\": \"float\", \"byte_offset\": 0, \"byte_size\": 4, \"align\": 4 },")
+    b.push_line("        { \"name\": \"y\", \"type\": \"Float32\", \"c_type\": \"float\", \"byte_offset\": 4, \"byte_size\": 4, \"align\": 4 }")
+    b.push_line("      ]")
+    b.push_line("    },")
+    b.push_line("    {")
+    b.push_line("      \"name\": \"WireHdr\",")
+    b.push_line("      \"size_bytes\": 5,")
+    b.push_line("      \"align_bytes\": 1,")
+    b.push_line("      \"is_packed\": true,")
+    b.push_line("      \"fields\": [")
+    b.push_line("        { \"name\": \"flags\", \"type\": \"UInt8\", \"c_type\": \"uint8_t\", \"byte_offset\": 0, \"byte_size\": 1, \"align\": 1 },")
+    b.push_line("        { \"name\": \"seq\", \"type\": \"UInt32\", \"c_type\": \"uint32_t\", \"byte_offset\": 1, \"byte_size\": 4, \"align\": 1 }")
+    b.push_line("      ]")
+    b.push_line("    }")
+    b.push_line("  ],")
+    b.push_line("  \"enums\": [")
+    b.push_line("    {")
+    b.push_line("      \"name\": \"Status\",")
+    b.push_line("      \"repr\": \"UInt8\",")
+    b.push_line("      \"variants\": [")
+    b.push_line("        { \"tag\": 0, \"name\": \"Ok\", \"payload_types\": [] },")
+    b.push_line("        { \"tag\": 2, \"name\": \"Denied\", \"payload_types\": [] }")
+    b.push_line("      ]")
+    b.push_line("    },")
+    b.push_line("    {")
+    b.push_line("      \"name\": \"Event\",")
+    b.push_line("      \"variants\": [")
+    b.push_line("        { \"tag\": 0, \"name\": \"Ping\", \"payload_types\": [] },")
+    b.push_line("        { \"tag\": 1, \"name\": \"Message\", \"payload_types\": [\"Text\", \"Int\"] }")
+    b.push_line("      ]")
+    b.push_line("    }")
+    b.push_line("  ],")
+    b.push_line("  \"records\": [")
+    b.push_line("    {")
+    b.push_line("      \"name\": \"Box2D\",")
+    b.push_line("      \"rc_mask\": 1,")
+    b.push_line("      \"fields\": [")
+    b.push_line("        { \"index\": 0, \"name\": \"name\", \"type\": \"Text\", \"c_type\": \"int64_t\", \"is_rc\": true },")
+    b.push_line("        { \"index\": 1, \"name\": \"width\", \"type\": \"Float\", \"c_type\": \"double\", \"is_rc\": false }")
+    b.push_line("      ],")
+    b.push_line("      \"methods\": [")
+    b.push_line("        {")
+    b.push_line("          \"name\": \"area\",")
+    b.push_line("          \"c_symbol\": \"taut_fn___m__Box2D__area\",")
+    b.push_line("          \"is_async\": false,")
+    b.push_line("          \"is_pure\": true,")
+    b.push_line("          \"param_count\": 2,")
+    b.push_line("          \"params\": [")
+    b.push_line("            { \"name\": \"height\", \"type\": \"Float\", \"c_type\": \"double\", \"is_rc\": false, \"is_inout\": false }")
+    b.push_line("          ],")
+    b.push_line("          \"return_type\": \"Float\"")
+    b.push_line("        }")
+    b.push_line("      ]")
+    b.push_line("    }")
+    b.push_line("  ],")
+    b.push_line("  \"functions\": [")
+    b.push_line("    {")
+    b.push_line("      \"name\": \"greet\",")
+    b.push_line("      \"c_symbol\": \"greet\",")
+    b.push_line("      \"is_async\": false,")
+    b.push_line("      \"is_pure\": true,")
+    b.push_line("      \"params\": [")
+    b.push_line("        { \"name\": \"who\", \"type\": \"Text\", \"c_type\": \"int64_t\", \"is_rc\": true, \"is_inout\": false }")
+    b.push_line("      ],")
+    b.push_line("      \"return_type\": \"Text\",")
+    b.push_line("      \"return_c_type\": \"int64_t\",")
+    b.push_line("      \"return_is_rc\": true")
+    b.push_line("    },")
+    b.push_line("    {")
+    b.push_line("      \"name\": \"add_i\",")
+    b.push_line("      \"c_symbol\": \"add_i\",")
+    b.push_line("      \"is_async\": false,")
+    b.push_line("      \"is_pure\": true,")
+    b.push_line("      \"params\": [")
+    b.push_line("        { \"name\": \"a\", \"type\": \"Int\", \"c_type\": \"int64_t\", \"is_rc\": false, \"is_inout\": false },")
+    b.push_line("        { \"name\": \"b\", \"type\": \"Int\", \"c_type\": \"int64_t\", \"is_rc\": false, \"is_inout\": false }")
+    b.push_line("      ],")
+    b.push_line("      \"return_type\": \"Int\",")
+    b.push_line("      \"return_c_type\": \"int64_t\",")
+    b.push_line("      \"return_is_rc\": false")
+    b.push_line("    },")
+    b.push_line("    {")
+    b.push_line("      \"name\": \"scale_vec\",")
+    b.push_line("      \"c_symbol\": \"scale_vec\",")
+    b.push_line("      \"is_async\": false,")
+    b.push_line("      \"is_pure\": true,")
+    b.push_line("      \"params\": [")
+    b.push_line("        { \"name\": \"v\", \"type\": \"Vec2C\", \"c_type\": \"Vec2C\", \"is_rc\": false, \"is_inout\": false },")
+    b.push_line("        { \"name\": \"k\", \"type\": \"Float32\", \"c_type\": \"float\", \"is_rc\": false, \"is_inout\": false }")
+    b.push_line("      ],")
+    b.push_line("      \"return_type\": \"Vec2C\",")
+    b.push_line("      \"return_c_type\": \"Vec2C\",")
+    b.push_line("      \"return_is_rc\": false")
+    b.push_line("    },")
+    b.push_line("    {")
+    b.push_line("      \"name\": \"transform_payload\",")
+    b.push_line("      \"c_symbol\": \"transform_payload\",")
+    b.push_line("      \"is_async\": true,")
+    b.push_line("      \"is_pure\": false,")
+    b.push_line("      \"params\": [")
+    b.push_line("        { \"name\": \"raw\", \"type\": \"Bytes\", \"c_type\": \"int64_t\", \"is_rc\": true, \"is_inout\": false },")
+    b.push_line("        { \"name\": \"weights\", \"type\": \"List[Float32]\", \"c_type\": \"int64_t\", \"is_rc\": true, \"is_inout\": false },")
+    b.push_line("        { \"name\": \"slice_in\", \"type\": \"Slice[UInt8]\", \"c_type\": \"int64_t\", \"is_rc\": true, \"is_inout\": false },")
+    b.push_line("        { \"name\": \"opt_tag\", \"type\": \"Option[Int]\", \"c_type\": \"int64_t\", \"is_rc\": true, \"is_inout\": false }")
+    b.push_line("      ],")
+    b.push_line("      \"return_type\": \"Result[Bytes, Text]\",")
+    b.push_line("      \"return_c_type\": \"int64_t\",")
+    b.push_line("      \"return_is_rc\": true")
+    b.push_line("    },")
+    b.push_line("    {")
+    b.push_line("      \"name\": \"ping_void\",")
+    b.push_line("      \"c_symbol\": \"ping_void\",")
+    b.push_line("      \"is_async\": false,")
+    b.push_line("      \"is_pure\": false,")
+    b.push_line("      \"params\": [],")
+    b.push_line("      \"return_type\": \"Unit\",")
+    b.push_line("      \"return_c_type\": \"void\",")
+    b.push_line("      \"return_is_rc\": false")
+    b.push_line("    }")
+    b.push_line("  ]")
+    b.push_line("}")
+    b.finish()
+}
+
+fn must_parse_sample() AbiModule {
+    match AbiModule.from_json(sample_rich_abi_json()) {
+        Ok(m) => m
+        Err(e) => {
+            testing.assert_true(false, "sample ABI JSON failed to parse: " ++ e)
+            AbiModule {
+                abi_version = AbiVersion.from(1),
+                module_name = "err",
+                functions = [],
+                records = [],
+                c_structs = [],
+                enums = []
+            }
+        }
+    }
+}
+
+@test
+fn test_abi_json_parse_and_roundtrip() {
+    let mod1 = must_parse_sample()
+    testing.assert_eq_int(mod1.abi_version.raw(), 1, "abi_version == 1")
+    testing.assert_eq_text(mod1.module_name, "demo_mod", "module_name")
+    testing.assert_eq_int(mod1.functions.len(), 5, "5 functions")
+    testing.assert_eq_int(mod1.records.len(), 1, "1 record")
+    testing.assert_eq_int(mod1.c_structs.len(), 2, "2 c_structs")
+    testing.assert_eq_int(mod1.enums.len(), 2, "2 enums")
+
+    let dumped = mod1.to_json()
+    testing.assert_contains_text(dumped, "\"abi_version\":1", "serialized abi_version")
+    testing.assert_contains_text(dumped, "\"module\":\"demo_mod\"", "serialized module")
+    testing.assert_contains_text(dumped, "Result[Bytes, Text]", "serialized Result type")
+
+    let mod2 = match AbiModule.from_json(dumped) {
+        Ok(m) => m
+        Err(e) => {
+            testing.assert_true(false, "roundtrip from_json failed: " ++ e)
+            mod1
+        }
+    }
+    testing.assert_eq_text(mod2.module_name, mod1.module_name, "roundtrip module")
+    testing.assert_eq_int(mod2.functions.len(), mod1.functions.len(), "roundtrip fn count")
+    testing.assert_eq_int(mod2.records.len(), mod1.records.len(), "roundtrip record count")
+    testing.assert_eq_int(mod2.c_structs.len(), mod1.c_structs.len(), "roundtrip c_struct count")
+    testing.assert_eq_int(mod2.enums.len(), mod1.enums.len(), "roundtrip enum count")
+    testing.assert_eq_text(mod2.c_structs[0].name, "Vec2C", "roundtrip Vec2C")
+    testing.assert_eq_int(mod2.c_structs[0].fields[1].byte_offset, 4, "roundtrip y offset")
+}
+
+@test
+fn test_identifier_sanitization_and_escaping() {
+    testing.assert_eq_text(sanitize_ident("my-mod.v2"), "my_mod_v2", "sanitize punctuation")
+    testing.assert_eq_text(sanitize_ident("123abc"), "_123abc", "sanitize leading digit")
+    testing.assert_eq_text(sanitize_ident(""), "taut_module", "sanitize empty fallback")
+    testing.assert_eq_text(escape_jni_ident("add_i"), "add_1i", "JNI underscore escaping")
+    testing.assert_eq_text(escape_jni_ident("com.example.my_pkg"), "com_example_my_1pkg", "JNI package escaping")
+    testing.assert_eq_text(to_pascal_case("demo_mod-v2"), "DemoModV2", "PascalCase")
+    testing.assert_eq_text(to_pascal_case(""), "TautModule", "PascalCase empty fallback")
+    testing.assert_eq_text(escape_c_string("a\"b\\c\nd\te"), "a\\\"b\\\\c\\nd\\te", "C string escaping")
+}
+
+@test
+fn test_fail_closed_invalid_abi_json() {
+    let bad_cases = [
+        "{not valid json",
+        "[1, 2, 3]",
+        "{}",
+        "{\"abi_version\": 2, \"module\": \"demo\"}",
+        "{\"abi_version\": 1}",
+        "{\"abi_version\": 1, \"module\": \"   \"}",
+        "{\"abi_version\": 1, \"module\": \"demo\", \"functions\": \"bad\"}",
+        "{\"abi_version\": 1, \"module\": \"demo\", \"c_structs\": [{\"name\": \"S\", \"size_bytes\": -1}]}",
+        "{\"abi_version\": 1, \"module\": \"demo\", \"enums\": [{\"name\": \"E\", \"variants\": [{\"name\": \"A\", \"tag\": -5}]}]}",
+        "{\"abi_version\": 1, \"module\": \"demo\", \"records\": [{\"name\": \"R\", \"rc_mask\": -1}]}"
+    ]
+    for raw in bad_cases {
+        match AbiModule.from_json(raw) {
+            Ok(_) => testing.assert_true(false, "invalid ABI JSON must fail closed: " ++ raw)
+            Err(msg) => testing.assert_true(!msg.is_empty(), "non-empty error message")
+        }
+    }
+    match TargetKind.parse("cobol") {
+        Ok(_) => testing.assert_true(false, "invalid target must fail")
+        Err(msg) => testing.assert_contains_text(msg, "unsupported target", "error mentions unsupported target")
+    }
+}
+
+@test
+fn test_emit_c_header() {
+    let mod = must_parse_sample()
+    let hdr = mod.emit_c_header()
+    testing.assert_eq_text(hdr, mod.emit_c_header(), "C header deterministic")
+    testing.assert_contains_text(hdr, "#pragma once", "pragma once")
+    testing.assert_contains_text(hdr, "extern \"C\" {", "C++ guard")
+    testing.assert_contains_text(hdr, "typedef int64_t taut_handle_t;", "handle typedef")
+    testing.assert_contains_text(hdr, "typedef struct Vec2C {", "Vec2C struct")
+    testing.assert_contains_text(hdr, "__attribute__((packed))", "packed WireHdr")
+    testing.assert_contains_text(hdr, "_Static_assert(sizeof(Vec2C) == 8", "C11 size assert")
+    testing.assert_contains_text(hdr, "typedef uint8_t Status_repr_t;", "unit enum repr")
+    testing.assert_contains_text(hdr, "Status_Denied = 2", "unit enum tag")
+    testing.assert_contains_text(hdr, "Event_TAG_Message = 1", "tagged enum tag")
+    testing.assert_contains_text(hdr, "typedef taut_handle_t Box2D_t;", "record handle")
+    testing.assert_contains_text(
+        hdr,
+        "extern double taut_fn___m__Box2D__area(Box2D_t self, double height);",
+        "record method"
+    )
+    testing.assert_contains_text(hdr, "extern Vec2C scale_vec(Vec2C v, float k);", "C struct fn")
+    testing.assert_contains_text(hdr, "extern void ping_void(void);", "void fn")
+}
+
+@test
+fn test_emit_typescript_and_wasm_mjs() {
+    let mod = must_parse_sample()
+    let dts = mod.emit_typescript_dts()
+    let mjs = mod.emit_wasm_mjs()
+    testing.assert_contains_text(dts, "export type TautResult<T, E> =", "TautResult union")
+    testing.assert_contains_text(dts, "export interface Box2D {", "Box2D interface")
+    testing.assert_contains_text(dts, "export interface Vec2C {", "Vec2C interface")
+    testing.assert_contains_text(dts, "export type Event =", "Event discriminated union")
+    testing.assert_contains_text(dts, "readonly values: [string, bigint]", "Event payload tuple")
+    testing.assert_contains_text(dts, "export interface TautWasmExports extends WebAssembly.Exports", "Wasm exports")
+    testing.assert_contains_text(dts, "Promise<TautResult<Uint8Array, string>>", "async Result return")
+    testing.assert_contains_text(dts, "opt_tag: bigint | null", "Option param")
+    testing.assert_contains_text(dts, "slice_in: ReadonlyArray<bigint>", "Slice param")
+    testing.assert_contains_text(dts, "export declare function loadTautWasm(", "loader decl")
+
+    testing.assert_contains_text(mjs, "export async function loadTautWasm(", "mjs loader")
+    testing.assert_contains_text(mjs, "const __h_who = writeText(who);", "mjs text marshal")
+    testing.assert_contains_text(mjs, "const __h_raw = writeBytes(raw);", "mjs bytes marshal")
+    testing.assert_contains_text(mjs, "const __h_weights = writeF32List(weights);", "mjs f32 list marshal")
+    testing.assert_contains_text(mjs, "freeHandle(__h_who);", "mjs cleanup")
+    testing.assert_contains_text(
+        mjs,
+        "try { return readText(__raw); } finally { freeHandle(__raw); }",
+        "mjs ret cleanup"
+    )
+}
+
+@test
+fn test_emit_python_suite() {
+    let mod = must_parse_sample()
+    let py_c = mod.emit_python_c_ext()
+    let pyi = mod.emit_python_pyi()
+    let pyproject = mod.emit_python_pyproject()
+    let setup_py = mod.emit_python_setup_py()
+    let manifest = mod.emit_python_manifest_in()
+
+    testing.assert_contains_text(py_c, "PyInit_demo_mod", "PyInit symbol")
+    testing.assert_contains_text(py_c, "PyTaut_Box2D_Type", "Box2D PyType")
+    testing.assert_contains_text(py_c, "PyTautC_Vec2C_Type", "Vec2C PyType")
+    testing.assert_contains_text(py_c, "TnC_Vec2C", "TnC_Vec2C struct")
+    testing.assert_contains_text(py_c, "taut_fn___m__Box2D__area", "Box2D method symbol")
+    testing.assert_contains_text(py_c, "Py_BEGIN_ALLOW_THREADS", "GIL release")
+    testing.assert_contains_text(py_c, "METH_FASTCALL", "METH_FASTCALL")
+    testing.assert_contains_text(py_c, "Py_MOD_GIL_NOT_USED", "PEP 703 free-threaded")
+    testing.assert_contains_text(py_c, "taut_rc_make_shared", "shared RC")
+    testing.assert_contains_text(py_c, "as_tensor_f32", "as_tensor_f32")
+    testing.assert_contains_text(py_c, "gil_not_used", "gil_not_used")
+    testing.assert_contains_text(py_c, "PyObject_GetBuffer", "PEP 3118 buffer")
+    testing.assert_contains_text(py_c, "PyTautTensor_Type", "TautTensor type")
+    testing.assert_contains_text(py_c, "PyTautTensor_releasebuffer", "releasebuffer")
+    testing.assert_contains_text(py_c, "PyTautTensor_reshape", "reshape")
+    testing.assert_contains_text(py_c, "TnDLManagedTensor", "DLPack struct")
+    testing.assert_contains_text(py_c, "__dlpack__", "DLPack method")
+    testing.assert_contains_text(py_c, "py_tn_from_dlpack", "from_dlpack")
+
+    testing.assert_contains_text(pyi, "class Box2D:", "pyi Box2D")
+    testing.assert_contains_text(pyi, "class Vec2C:", "pyi Vec2C")
+    testing.assert_contains_text(pyi, "class TautTensor:", "pyi TautTensor")
+    testing.assert_contains_text(pyi, "def reshape(self, shape: tuple[int, ...]) -> TautTensor:", "pyi reshape")
+    testing.assert_contains_text(pyi, "def from_dlpack(obj: object) -> TautTensor:", "pyi from_dlpack")
+    testing.assert_contains_text(pyi, "def greet(who: str) -> str:", "pyi greet")
+
+    testing.assert_contains_text(pyproject, "name = \"demo_mod\"", "pyproject name")
+    testing.assert_contains_text(pyproject, "DLPack", "pyproject desc")
+    testing.assert_contains_text(setup_py, "MOD_NAME = \"demo_mod\"", "setup MOD_NAME")
+    testing.assert_contains_text(setup_py, "Py_GIL_DISABLED", "setup Py_GIL_DISABLED")
+    testing.assert_contains_text(setup_py, "TautBuildExt", "setup TautBuildExt")
+    testing.assert_contains_text(setup_py, "lib{MOD_NAME}.a", "setup static lib")
+    testing.assert_contains_text(manifest, "include demo_mod_pyext.c", "manifest c")
+    testing.assert_contains_text(manifest, "include libdemo_mod.a", "manifest static lib")
+}
+
+@test
+fn test_emit_napi_suite() {
+    let mod = must_parse_sample()
+    let napi_c = mod.emit_napi_c_addon()
+    let napi_dts = mod.emit_napi_dts()
+
+    testing.assert_contains_text(napi_c, "napi_define_class", "napi class")
+    testing.assert_contains_text(napi_c, "napi_is_typedarray", "napi typedarray")
+    testing.assert_contains_text(napi_c, "napi_create_external_arraybuffer", "napi external buffer")
+    testing.assert_contains_text(napi_c, "tn_napi_finalize_obj", "napi finalizer")
+    testing.assert_contains_text(napi_c, "taut_fn___m__Box2D__area", "napi method symbol")
+    testing.assert_contains_text(napi_c, "napi_module_register", "napi module register")
+    testing.assert_contains_text(napi_c, "liveObjects", "napi liveObjects")
+
+    testing.assert_contains_text(napi_dts, "export declare class Box2D", "napi dts class")
+    testing.assert_contains_text(napi_dts, "area(height: number): number;", "napi dts method")
+    testing.assert_contains_text(napi_dts, "export declare function greet(who: string): string;", "napi dts greet")
+    testing.assert_contains_text(napi_dts, "export declare function liveObjects(): number;", "napi dts liveObjects")
+}
+
+@test
+fn test_emit_swift_and_modulemap() {
+    let mod = must_parse_sample()
+    let sw = mod.emit_swift_bindings()
+    let mm = mod.emit_swift_modulemap("demo_mod.h")
+
+    testing.assert_contains_text(sw, "import Foundation", "swift foundation")
+    testing.assert_contains_text(sw, "@_silgen_name(\"greet\")", "swift silgen")
+    testing.assert_contains_text(sw, "public func greet(_ who: String) -> String", "swift greet signature")
+    testing.assert_contains_text(sw, "defer { if __h_who != 0 { _tn_rc_dec(__h_who) } }", "swift defer rc dec")
+    testing.assert_contains_text(sw, "public func tautLiveObjects() -> Int64", "swift liveObjects")
+    testing.assert_contains_text(sw, "public struct Vec2C: Sendable, Equatable", "swift struct")
+    testing.assert_contains_text(sw, "public enum Status: Int64, Sendable, Equatable", "swift unit enum")
+    testing.assert_contains_text(sw, "case Message(String, Int64)", "swift payload enum")
+
+    testing.assert_contains_text(mm, "module CDemoMod {", "modulemap module")
+    testing.assert_contains_text(mm, "header \"demo_mod.h\"", "modulemap header")
+    testing.assert_contains_text(mm, "export *", "modulemap export")
+}
+
+@test
+fn test_emit_jni_and_java() {
+    let mod = must_parse_sample()
+    let jni_c = mod.emit_jni_c_bridge("com.example.my_pkg", "Demo")
+    let java_src = mod.emit_java_bindings("com.example.my_pkg", "Demo", "demo_mod")
+
+    testing.assert_contains_text(jni_c, "#include <jni.h>", "jni header")
+    testing.assert_contains_text(jni_c, "Java_com_example_my_1pkg_Demo_greet", "jni greet mangling")
+    testing.assert_contains_text(jni_c, "Java_com_example_my_1pkg_Demo_add_1i", "jni underscore mangling")
+    testing.assert_contains_text(jni_c, "GetStringUTFChars", "jni utf8 decode")
+    testing.assert_contains_text(jni_c, "NewStringUTF", "jni utf8 encode")
+    testing.assert_contains_text(jni_c, "Java_com_example_my_1pkg_Demo_liveObjects", "jni liveObjects")
+
+    testing.assert_contains_text(java_src, "package com.example.my_pkg;", "java package")
+    testing.assert_contains_text(java_src, "public final class Demo", "java class")
+    testing.assert_contains_text(java_src, "System.loadLibrary(\"demo_mod\");", "java loadLibrary")
+    testing.assert_contains_text(java_src, "public static final int Status_Denied = 2;", "java enum const")
+    testing.assert_contains_text(java_src, "public static native String greet(String who);", "java greet")
+    testing.assert_contains_text(java_src, "public static native long add_i(long a, long b);", "java add_i")
+    testing.assert_contains_text(java_src, "public static native long liveObjects();", "java liveObjects")
+}
+
+@test
+fn test_target_dispatch_and_cli_parsing() {
+    let mod = must_parse_sample()
+    let all_files = mod.emit_target(TargetAll, "com.example", "DemoBindings")
+    testing.assert_eq_int(all_files.len(), 14, "TargetAll emits 14 files across 6 targets")
+    testing.assert_eq_text(all_files[0].filename, "demo_mod.h", "c header filename")
+    testing.assert_eq_text(all_files[1].filename, "demo_mod.d.ts", "ts dts filename")
+    testing.assert_eq_text(all_files[2].filename, "demo_mod.mjs", "wasm mjs filename")
+    testing.assert_eq_text(all_files[3].filename, "demo_mod_pyext.c", "python c ext filename")
+    testing.assert_eq_text(all_files[8].filename, "demo_mod_napi.c", "napi c filename")
+    testing.assert_eq_text(all_files[10].filename, "Bindings.swift", "swift filename")
+    testing.assert_eq_text(all_files[12].filename, "demo_mod_jni.c", "jni c filename")
+    testing.assert_eq_text(all_files[13].filename, "DemoBindings.java", "java filename")
+
+    let cli = PolyglotCli.new()
+    match cli.parse_config(["--abi", "foo.abi.json", "--target", "python", "--out", "/tmp/out"]) {
+        Ok(cfg) => {
+            testing.assert_false(cfg.show_help, "not help")
+            testing.assert_eq_text(cfg.abi_path, "foo.abi.json", "abi_path")
+            testing.assert_eq_text(cfg.target.name(), "python", "target python")
+            testing.assert_eq_text(cfg.out_dir, "/tmp/out", "out_dir")
+        }
+        Err(e) => testing.assert_true(false, "valid CLI args should parse: " ++ e)
+    }
+
+    match cli.parse_config(["--help"]) {
+        Ok(cfg) => testing.assert_true(cfg.show_help, "--help sets show_help")
+        Err(e) => testing.assert_true(false, "--help should parse: " ++ e)
+    }
+
+    match cli.parse_config(["--target", "c", "--out", "/tmp/out"]) {
+        Ok(_) => testing.assert_true(false, "missing --abi must fail")
+        Err(e) => testing.assert_contains_text(e, "--abi", "error mentions --abi")
+    }
+}

@@ -1,0 +1,799 @@
+// Pure-Taut Polyglot Binding Generator — CPython 3 C-API Extension & Packaging Emitters
+// Emits `<mod>_pyext.c`, `<mod>.pyi`, `pyproject.toml`, `setup.py`, and `MANIFEST.in`.
+
+import std.text
+
+pure fn py_emit_rc_predecls(b text.TextBuilder, params List[AbiParam]) {
+    for p in params {
+        if py_param_needs_cleanup(p.ty.kind) {
+            b.push("    int64_t ")
+            b.push(sanitize_ident(p.name))
+            b.push_line(" = 0;")
+        }
+    }
+}
+
+pure fn py_emit_arg_unpack(b text.TextBuilder, p AbiParam, idx Int) {
+    let pname = sanitize_ident(p.name)
+    let arg_expr = "args[" ++ idx.to_text() ++ "]"
+    match p.ty.kind {
+        TyFloat => {
+            b.push("    double ")
+            b.push(pname)
+            b.push(" = PyFloat_AsDouble(")
+            b.push(arg_expr)
+            b.push_line("); if (PyErr_Occurred()) goto cleanup;")
+        }
+        TyFloat32 => {
+            b.push("    float ")
+            b.push(pname)
+            b.push(" = (float)PyFloat_AsDouble(")
+            b.push(arg_expr)
+            b.push_line("); if (PyErr_Occurred()) goto cleanup;")
+        }
+        TyBool => {
+            b.push("    int __b_")
+            b.push(pname)
+            b.push(" = PyObject_IsTrue(")
+            b.push(arg_expr)
+            b.push_line("); if (__b_" ++ pname ++ " < 0) goto cleanup;")
+            b.push("    bool ")
+            b.push(pname)
+            b.push(" = __b_")
+            b.push(pname)
+            b.push_line(" != 0;")
+        }
+        TyText => {
+            b.push("    ")
+            b.push(pname)
+            b.push(" = tn_py_to_text(")
+            b.push(arg_expr)
+            b.push_line("); if (!" ++ pname ++ " && PyErr_Occurred()) goto cleanup;")
+        }
+        TyBytes => {
+            b.push("    ")
+            b.push(pname)
+            b.push(" = tn_py_to_bytes(")
+            b.push(arg_expr)
+            b.push_line("); if (!" ++ pname ++ " && PyErr_Occurred()) goto cleanup;")
+        }
+        TyListInt => {
+            b.push("    ")
+            b.push(pname)
+            b.push(" = tn_py_to_list_i64(")
+            b.push(arg_expr)
+            b.push_line("); if (!" ++ pname ++ " && PyErr_Occurred()) goto cleanup;")
+        }
+        TyListFloat => {
+            b.push("    ")
+            b.push(pname)
+            b.push(" = tn_py_to_list_f64(")
+            b.push(arg_expr)
+            b.push_line("); if (!" ++ pname ++ " && PyErr_Occurred()) goto cleanup;")
+        }
+        TyListFloat32 => {
+            b.push("    ")
+            b.push(pname)
+            b.push(" = tn_py_to_list_f32(")
+            b.push(arg_expr)
+            b.push_line("); if (!" ++ pname ++ " && PyErr_Occurred()) goto cleanup;")
+        }
+        TyCStruct => {
+            let cs = sanitize_ident(p.ty.name)
+            b.push("    if (!PyObject_TypeCheck(")
+            b.push(arg_expr)
+            b.push(", &PyTautC_")
+            b.push(cs)
+            b.push("_Type)) { PyErr_SetString(PyExc_TypeError, \"expected ")
+            b.push(cs)
+            b.push_line("\"); goto cleanup; }")
+            b.push("    TnC_")
+            b.push(cs)
+            b.push(" ")
+            b.push(pname)
+            b.push(" = ((PyTautC_")
+            b.push(cs)
+            b.push("*)")
+            b.push(arg_expr)
+            b.push_line(")->val;")
+        }
+        TyRecord => {
+            let rn = sanitize_ident(p.ty.name)
+            b.push("    if (!PyObject_TypeCheck(")
+            b.push(arg_expr)
+            b.push(", &PyTaut_")
+            b.push(rn)
+            b.push("_Type)) { PyErr_SetString(PyExc_TypeError, \"expected ")
+            b.push(rn)
+            b.push_line("\"); goto cleanup; }")
+            b.push("    ")
+            b.push(pname)
+            b.push(" = ((PyTaut_")
+            b.push(rn)
+            b.push("*)")
+            b.push(arg_expr)
+            b.push_line(")->handle;")
+            b.push("    if (")
+            b.push(pname)
+            b.push(") taut_rc_inc(")
+            b.push(pname)
+            b.push_line(");")
+        }
+        _ => {
+            b.push("    int64_t ")
+            b.push(pname)
+            b.push(" = PyLong_AsLongLong(")
+            b.push(arg_expr)
+            b.push_line("); if (PyErr_Occurred()) goto cleanup;")
+        }
+    }
+}
+
+pure fn py_emit_ret_box(b text.TextBuilder, ret AbiType, res_var Text) {
+    match ret.kind {
+        TyVoid => b.push_line("    Py_INCREF(Py_None); py_out = Py_None;")
+        TyFloat => {
+            b.push("    py_out = PyFloat_FromDouble(")
+            b.push(res_var)
+            b.push_line(");")
+        }
+        TyFloat32 => {
+            b.push("    py_out = PyFloat_FromDouble((double)")
+            b.push(res_var)
+            b.push_line(");")
+        }
+        TyBool => {
+            b.push("    py_out = PyBool_FromLong(")
+            b.push(res_var)
+            b.push_line(" ? 1 : 0);")
+        }
+        TyText => {
+            b.push("    py_out = tn_py_from_text_take(")
+            b.push(res_var)
+            b.push_line(");")
+        }
+        TyBytes => {
+            b.push("    py_out = tn_py_from_bytes_take(")
+            b.push(res_var)
+            b.push_line(");")
+        }
+        TyListInt => {
+            b.push("    py_out = tn_py_from_list_i64_take(")
+            b.push(res_var)
+            b.push_line(");")
+        }
+        TyListFloat => {
+            b.push("    py_out = tn_py_from_list_f64_take(")
+            b.push(res_var)
+            b.push_line(");")
+        }
+        TyListFloat32 => {
+            b.push("    py_out = tn_py_from_list_f32_take(")
+            b.push(res_var)
+            b.push_line(");")
+        }
+        TyCStruct => {
+            let cs = sanitize_ident(ret.name)
+            b.push("    { PyTautC_")
+            b.push(cs)
+            b.push("* o = PyObject_New(PyTautC_")
+            b.push(cs)
+            b.push(", &PyTautC_")
+            b.push(cs)
+            b.push("_Type); if (o) { o->val = ")
+            b.push(res_var)
+            b.push_line("; } py_out = (PyObject*)o; }")
+        }
+        TyRecord => {
+            let rn = sanitize_ident(ret.name)
+            b.push("    { PyTaut_")
+            b.push(rn)
+            b.push("* o = PyObject_New(PyTaut_")
+            b.push(rn)
+            b.push(", &PyTaut_")
+            b.push(rn)
+            b.push("_Type); if (o) { o->handle = ")
+            b.push(res_var)
+            b.push("; } else if (")
+            b.push(res_var)
+            b.push(") { taut_rc_dec(")
+            b.push(res_var)
+            b.push_line("); } py_out = (PyObject*)o; }")
+        }
+        _ => {
+            b.push("    py_out = PyLong_FromLongLong((long long)")
+            b.push(res_var)
+            b.push_line(");")
+        }
+    }
+}
+
+pure fn py_param_needs_cleanup(kind AbiTypeKind) Bool {
+    match kind {
+        TyText => true
+        TyBytes => true
+        TyListInt => true
+        TyListFloat => true
+        TyListFloat32 => true
+        TyRecord => true
+        _ => false
+    }
+}
+
+pure fn py_emit_c_struct_type(b text.TextBuilder, mod_ident Text, cs AbiCStruct) {
+    let cname = sanitize_ident(cs.name)
+    if cs.is_packed {
+        b.push("typedef struct __attribute__((packed)) { ")
+    } else {
+        b.push("typedef struct { ")
+    }
+    if cs.fields.len() == 0 {
+        b.push("uint8_t _empty; ")
+    } else {
+        for f in cs.fields {
+            b.push(f.ty.c_type)
+            b.push(" ")
+            b.push(sanitize_ident(f.name))
+            b.push("; ")
+        }
+    }
+    b.push("} TnC_")
+    b.push(cname)
+    b.push_line(";")
+    b.push("typedef struct { PyObject_HEAD TnC_")
+    b.push(cname)
+    b.push(" val; } PyTautC_")
+    b.push(cname)
+    b.push_line(";")
+    b.push("static PyTypeObject PyTautC_")
+    b.push(cname)
+    b.push_line("_Type;")
+    for f in cs.fields {
+        let fname = sanitize_ident(f.name)
+        b.push("static PyObject* PyTautC_")
+        b.push(cname)
+        b.push("_get_")
+        b.push(fname)
+        b.push("(PyTautC_")
+        b.push(cname)
+        b.push_line("* self, void* closure) { (void)closure;")
+        match f.ty.kind {
+            TyFloat => b.push_line("    return PyFloat_FromDouble(self->val." ++ fname ++ ");")
+            TyFloat32 => b.push_line("    return PyFloat_FromDouble((double)self->val." ++ fname ++ ");")
+            TyBool => b.push_line("    return PyBool_FromLong(self->val." ++ fname ++ " ? 1 : 0);")
+            _ => b.push_line("    return PyLong_FromLongLong((long long)self->val." ++ fname ++ ");")
+        }
+        b.push_line("}")
+    }
+    b.push("static PyGetSetDef PyTautC_")
+    b.push(cname)
+    b.push_line("_getset[] = {")
+    for f in cs.fields {
+        let fname = sanitize_ident(f.name)
+        b.push("    {\"")
+        b.push(fname)
+        b.push("\", (getter)PyTautC_")
+        b.push(cname)
+        b.push("_get_")
+        b.push(fname)
+        b.push_line(", NULL, NULL, NULL},")
+    }
+    b.push_line("    {NULL, NULL, NULL, NULL, NULL}")
+    b.push_line("};")
+    b.push("static int PyTautC_")
+    b.push(cname)
+    b.push("_init(PyTautC_")
+    b.push(cname)
+    b.push_line("* self, PyObject* args, PyObject* kwds) {")
+    b.push_line("    (void)kwds; memset(&self->val, 0, sizeof(self->val));")
+    let fn_len = cs.fields.len()
+    b.push("    if (PyTuple_GET_SIZE(args) != ")
+    b.push_int(fn_len)
+    b.push_line(") { PyErr_SetString(PyExc_TypeError, \"wrong argument count\"); return -1; }")
+    var fi = 0
+    while fi < fn_len {
+        let f = cs.fields[fi]
+        let fname = sanitize_ident(f.name)
+        let elem = "PyTuple_GET_ITEM(args, " ++ fi.to_text() ++ ")"
+        match f.ty.kind {
+            TyFloat => b.push_line("    self->val." ++ fname ++ " = PyFloat_AsDouble(" ++ elem ++ ");")
+            TyFloat32 => b.push_line("    self->val." ++ fname ++ " = (float)PyFloat_AsDouble(" ++ elem ++ ");")
+            TyBool => b.push_line("    self->val." ++ fname ++ " = PyObject_IsTrue(" ++ elem ++ ") != 0;")
+            _ => b.push_line("    self->val." ++ fname ++ " = (" ++ f.ty.c_type ++ ")PyLong_AsLongLong(" ++ elem ++ ");")
+        }
+        b.push_line("    if (PyErr_Occurred()) return -1;")
+        fi += 1
+    }
+    b.push_line("    return 0;")
+    b.push_line("}")
+    b.push("static PyObject* PyTautC_")
+    b.push(cname)
+    b.push("_to_bytes(PyTautC_")
+    b.push(cname)
+    b.push_line("* self, PyObject* Py_UNUSED(ignored)) {")
+    b.push("    return PyBytes_FromStringAndSize((const char*)&self->val, sizeof(TnC_")
+    b.push(cname)
+    b.push_line("));")
+    b.push_line("}")
+    b.push("static PyObject* PyTautC_")
+    b.push(cname)
+    b.push("_from_bytes(PyTypeObject* cls, PyObject* arg) {")
+    b.push_line("    Py_buffer view;")
+    b.push_line("    if (PyObject_GetBuffer(arg, &view, PyBUF_SIMPLE) != 0) return NULL;")
+    b.push("    if ((size_t)view.len != sizeof(TnC_")
+    b.push(cname)
+    b.push_line(")) { PyBuffer_Release(&view); PyErr_SetString(PyExc_ValueError, \"byte length mismatch\"); return NULL; }")
+    b.push("    PyTautC_")
+    b.push(cname)
+    b.push("* out = (PyTautC_")
+    b.push(cname)
+    b.push("*)cls->tp_alloc(cls, 0);")
+    b.push("    if (out) memcpy(&out->val, view.buf, sizeof(TnC_")
+    b.push(cname)
+    b.push_line("));")
+    b.push_line("    PyBuffer_Release(&view);")
+    b.push_line("    return (PyObject*)out;")
+    b.push_line("}")
+    b.push("static PyMethodDef PyTautC_")
+    b.push(cname)
+    b.push_line("_methods[] = {")
+    b.push("    {\"to_bytes\", (PyCFunction)PyTautC_")
+    b.push(cname)
+    b.push_line("_to_bytes, METH_NOARGS, \"Serialize raw C struct bytes.\"},")
+    b.push("    {\"from_bytes\", (PyCFunction)PyTautC_")
+    b.push(cname)
+    b.push_line("_from_bytes, METH_O | METH_CLASS, \"Deserialize raw C struct bytes.\"},")
+    b.push_line("    {NULL, NULL, 0, NULL}")
+    b.push_line("};")
+    b.push("static PyTypeObject PyTautC_")
+    b.push(cname)
+    b.push_line("_Type = {")
+    b.push_line("    PyVarObject_HEAD_INIT(NULL, 0)")
+    b.push("    .tp_name = \"")
+    b.push(mod_ident)
+    b.push(".")
+    b.push(cname)
+    b.push_line("\",")
+    b.push("    .tp_basicsize = sizeof(PyTautC_")
+    b.push(cname)
+    b.push_line("),")
+    b.push_line("    .tp_flags = Py_TPFLAGS_DEFAULT,")
+    b.push("    .tp_new = PyType_GenericNew,")
+    b.push("    .tp_init = (initproc)PyTautC_")
+    b.push(cname)
+    b.push_line("_init,")
+    b.push("    .tp_getset = PyTautC_")
+    b.push(cname)
+    b.push_line("_getset,")
+    b.push("    .tp_methods = PyTautC_")
+    b.push(cname)
+    b.push_line("_methods,")
+    b.push_line("};")
+    b.push_line("")
+}
+
+pure fn py_emit_record_type(b text.TextBuilder, mod_ident Text, rec AbiRecord) {
+    let rname = sanitize_ident(rec.name)
+    b.push("typedef struct { PyObject_HEAD int64_t handle; } PyTaut_")
+    b.push(rname)
+    b.push_line(";")
+    b.push("static PyTypeObject PyTaut_")
+    b.push(rname)
+    b.push_line("_Type;")
+    for m in rec.methods {
+        b.push("extern ")
+        b.push(m.ret.bridge_c_type())
+        b.push(" ")
+        b.push(sanitize_ident(m.c_symbol))
+        b.push("(int64_t self")
+        for mp in m.params {
+            b.push(", ")
+            b.push(mp.ty.bridge_c_type())
+            b.push(" ")
+            b.push(sanitize_ident(mp.name))
+        }
+        b.push_line(");")
+    }
+    b.push("static void PyTaut_")
+    b.push(rname)
+    b.push("_dealloc(PyTaut_")
+    b.push(rname)
+    b.push_line("* self) {")
+    b.push_line("    if (self->handle) taut_rc_dec(self->handle);")
+    b.push_line("    Py_TYPE(self)->tp_free((PyObject*)self);")
+    b.push_line("}")
+    for f in rec.fields {
+        let fname = sanitize_ident(f.name)
+        b.push("static PyObject* PyTaut_")
+        b.push(rname)
+        b.push("_get_")
+        b.push(fname)
+        b.push("(PyTaut_")
+        b.push(rname)
+        b.push_line("* self, void* closure) { (void)closure;")
+        b.push("    int64_t raw = taut_obj_get(self->handle, ")
+        b.push_int(f.idx.raw())
+        b.push_line(");")
+        match f.ty.kind {
+            TyFloat => b.push_line("    double v = 0.0; memcpy(&v, &raw, 8); return PyFloat_FromDouble(v);")
+            TyFloat32 => b.push_line("    float v = 0.0f; memcpy(&v, &raw, 4); return PyFloat_FromDouble((double)v);")
+            TyBool => b.push_line("    return PyBool_FromLong(raw != 0 ? 1 : 0);")
+            TyText => b.push_line("    return tn_py_from_text_borrow(raw);")
+            _ => b.push_line("    return PyLong_FromLongLong(raw);")
+        }
+        b.push_line("}")
+    }
+    b.push("static PyGetSetDef PyTaut_")
+    b.push(rname)
+    b.push_line("_getset[] = {")
+    for f in rec.fields {
+        let fname = sanitize_ident(f.name)
+        b.push("    {\"")
+        b.push(fname)
+        b.push("\", (getter)PyTaut_")
+        b.push(rname)
+        b.push("_get_")
+        b.push(fname)
+        b.push_line(", NULL, NULL, NULL},")
+    }
+    b.push_line("    {NULL, NULL, NULL, NULL, NULL}")
+    b.push_line("};")
+    for m in rec.methods {
+        let mname = sanitize_ident(m.name)
+        let msym = sanitize_ident(m.c_symbol)
+        b.push("static PyObject* PyTaut_")
+        b.push(rname)
+        b.push("_m_")
+        b.push(mname)
+        b.push("(PyTaut_")
+        b.push(rname)
+        b.push_line("* self, PyObject* const* args, Py_ssize_t nargs) {")
+        let pn = m.params.len()
+        b.push("    if (nargs != ")
+        b.push_int(pn)
+        b.push_line(") { PyErr_SetString(PyExc_TypeError, \"method arity mismatch\"); return NULL; }")
+        b.push_line("    PyObject* py_out = NULL;")
+        py_emit_rc_predecls(b, m.params)
+        var pi = 0
+        while pi < pn {
+            py_emit_arg_unpack(b, m.params[pi], pi)
+            pi += 1
+        }
+        match m.ret.kind {
+            TyVoid => {}
+            _ => {
+                b.push("    ")
+                b.push(m.ret.bridge_c_type())
+                b.push_line(" __res;")
+            }
+        }
+        b.push_line("    Py_BEGIN_ALLOW_THREADS")
+        match m.ret.kind {
+            TyVoid => {
+                b.push("    ")
+                b.push(msym)
+                b.push("(self->handle")
+            }
+            _ => {
+                b.push("    __res = ")
+                b.push(msym)
+                b.push("(self->handle")
+            }
+        }
+        for mp in m.params {
+            b.push(", ")
+            b.push(sanitize_ident(mp.name))
+        }
+        b.push_line(");")
+        b.push_line("    Py_END_ALLOW_THREADS")
+        py_emit_ret_box(b, m.ret, "__res")
+        b.push_line("cleanup:")
+        for mp in m.params {
+            if py_param_needs_cleanup(mp.ty.kind) {
+                let mn = sanitize_ident(mp.name)
+                b.push("    if (")
+                b.push(mn)
+                b.push(") taut_rc_dec(")
+                b.push(mn)
+                b.push_line(");")
+            }
+        }
+        b.push_line("    return py_out;")
+        b.push_line("}")
+    }
+    b.push("static PyMethodDef PyTaut_")
+    b.push(rname)
+    b.push_line("_methods[] = {")
+    for m in rec.methods {
+        let mname = sanitize_ident(m.name)
+        b.push("    {\"")
+        b.push(mname)
+        b.push("\", (PyCFunction)(void(*)(void))PyTaut_")
+        b.push(rname)
+        b.push("_m_")
+        b.push(mname)
+        b.push_line(", METH_FASTCALL, NULL},")
+    }
+    b.push_line("    {NULL, NULL, 0, NULL}")
+    b.push_line("};")
+    b.push("static int PyTaut_")
+    b.push(rname)
+    b.push("_init(PyTaut_")
+    b.push(rname)
+    b.push_line("* self, PyObject* args, PyObject* kwds) {")
+    b.push_line("    (void)kwds;")
+    let fn_len = rec.fields.len()
+    b.push("    if (PyTuple_GET_SIZE(args) != ")
+    b.push_int(fn_len)
+    b.push_line(") { PyErr_SetString(PyExc_TypeError, \"field count mismatch\"); return -1; }")
+    b.push("    int64_t h = taut_obj_alloc(")
+    b.push_int(fn_len)
+    b.push(", ")
+    b.push_int(rec.rc_mask)
+    b.push_line(");")
+    var fi = 0
+    while fi < fn_len {
+        let f = rec.fields[fi]
+        let elem = "PyTuple_GET_ITEM(args, " ++ fi.to_text() ++ ")"
+        match f.ty.kind {
+            TyFloat => {
+                b.push("    { double v = PyFloat_AsDouble(")
+                b.push(elem)
+                b.push("); if (PyErr_Occurred()) { taut_rc_dec(h); return -1; } int64_t raw = 0; memcpy(&raw, &v, 8); taut_obj_set(h, ")
+                b.push_int(f.idx.raw())
+                b.push_line(", raw); }")
+            }
+            TyText => {
+                b.push("    { int64_t s = tn_py_to_text(")
+                b.push(elem)
+                b.push("); if (!s && PyErr_Occurred()) { taut_rc_dec(h); return -1; } taut_obj_set(h, ")
+                b.push_int(f.idx.raw())
+                b.push_line(", s); }")
+            }
+            _ => {
+                b.push("    { int64_t v = PyLong_AsLongLong(")
+                b.push(elem)
+                b.push("); if (PyErr_Occurred()) { taut_rc_dec(h); return -1; } taut_obj_set(h, ")
+                b.push_int(f.idx.raw())
+                b.push_line(", v); }")
+            }
+        }
+        fi += 1
+    }
+    b.push_line("    self->handle = h;")
+    b.push_line("    return 0;")
+    b.push_line("}")
+    b.push("static PyTypeObject PyTaut_")
+    b.push(rname)
+    b.push_line("_Type = {")
+    b.push_line("    PyVarObject_HEAD_INIT(NULL, 0)")
+    b.push("    .tp_name = \"")
+    b.push(mod_ident)
+    b.push(".")
+    b.push(rname)
+    b.push_line("\",")
+    b.push("    .tp_basicsize = sizeof(PyTaut_")
+    b.push(rname)
+    b.push_line("),")
+    b.push("    .tp_dealloc = (destructor)PyTaut_")
+    b.push(rname)
+    b.push_line("_dealloc,")
+    b.push_line("    .tp_flags = Py_TPFLAGS_DEFAULT,")
+    b.push_line("    .tp_new = PyType_GenericNew,")
+    b.push("    .tp_init = (initproc)PyTaut_")
+    b.push(rname)
+    b.push_line("_init,")
+    b.push("    .tp_getset = PyTaut_")
+    b.push(rname)
+    b.push_line("_getset,")
+    b.push("    .tp_methods = PyTaut_")
+    b.push(rname)
+    b.push_line("_methods,")
+    b.push_line("};")
+    b.push_line("")
+}
+
+impl AbiModule {
+    /// Emits a full CPython 3 C-API native extension source (`<mod>_pyext.c`).
+    pub pure fn emit_python_c_ext(self) Text {
+        let mod_ident = self.safe_module_ident()
+        let b = text.TextBuilder.new()
+        py_emit_runtime_preamble(b, mod_ident)
+
+        for cs in self.c_structs {
+            py_emit_c_struct_type(b, mod_ident, cs)
+        }
+        for rec in self.records {
+            py_emit_record_type(b, mod_ident, rec)
+        }
+
+        // Exported function C externs & METH_FASTCALL wrappers
+        for f in self.functions {
+            let sym = sanitize_ident(f.c_symbol)
+            b.push("extern ")
+            b.push(f.ret.bridge_c_type())
+            b.push(" ")
+            b.push(sym)
+            b.push("(")
+            let pn = f.params.len()
+            if pn == 0 {
+                b.push("void")
+            } else {
+                var pi = 0
+                while pi < pn {
+                    if pi > 0 {
+                        b.push(", ")
+                    }
+                    b.push(f.params[pi].ty.bridge_c_type())
+                    b.push(" ")
+                    b.push(sanitize_ident(f.params[pi].name))
+                    pi += 1
+                }
+            }
+            b.push_line(");")
+        }
+        b.push_line("")
+
+        for f in self.functions {
+            let fname = sanitize_ident(f.name)
+            let sym = sanitize_ident(f.c_symbol)
+            let pn = f.params.len()
+            b.push("static PyObject* py_tn_fn_")
+            b.push(fname)
+            b.push_line("(PyObject* self, PyObject* const* args, Py_ssize_t nargs) {")
+            b.push_line("    (void)self;")
+            b.push("    if (nargs != ")
+            b.push_int(pn)
+            b.push_line(") { PyErr_SetString(PyExc_TypeError, \"argument count mismatch\"); return NULL; }")
+            b.push_line("    PyObject* py_out = NULL;")
+            py_emit_rc_predecls(b, f.params)
+            var pi = 0
+            while pi < pn {
+                py_emit_arg_unpack(b, f.params[pi], pi)
+                pi += 1
+            }
+            match f.ret.kind {
+                TyVoid => {}
+                _ => {
+                    b.push("    ")
+                    b.push(f.ret.bridge_c_type())
+                    b.push_line(" __res;")
+                }
+            }
+            b.push_line("    Py_BEGIN_ALLOW_THREADS")
+            match f.ret.kind {
+                TyVoid => {
+                    b.push("    ")
+                    b.push(sym)
+                    b.push("(")
+                }
+                _ => {
+                    b.push("    __res = ")
+                    b.push(sym)
+                    b.push("(")
+                }
+            }
+            var ai = 0
+            while ai < pn {
+                if ai > 0 {
+                    b.push(", ")
+                }
+                b.push(sanitize_ident(f.params[ai].name))
+                ai += 1
+            }
+            b.push_line(");")
+            b.push_line("    Py_END_ALLOW_THREADS")
+            py_emit_ret_box(b, f.ret, "__res")
+            b.push_line("cleanup:")
+            for p in f.params {
+                if py_param_needs_cleanup(p.ty.kind) {
+                    let pname = sanitize_ident(p.name)
+                    b.push("    if (")
+                    b.push(pname)
+                    b.push(") taut_rc_dec(")
+                    b.push(pname)
+                    b.push_line(");")
+                }
+            }
+            b.push_line("    return py_out;")
+            b.push_line("}")
+            b.push_line("")
+        }
+
+        b.push("static PyMethodDef ")
+        b.push(mod_ident)
+        b.push_line("_methods[] = {")
+        for f in self.functions {
+            let fname = sanitize_ident(f.name)
+            b.push("    {\"")
+            b.push(fname)
+            b.push("\", (PyCFunction)(void(*)(void))py_tn_fn_")
+            b.push(fname)
+            b.push_line(", METH_FASTCALL, NULL},")
+        }
+        b.push_line("    {\"as_tensor_f64\", (PyCFunction)py_tn_as_tensor_f64, METH_O, \"Create Float64 TautTensor.\"},")
+        b.push_line("    {\"as_tensor_f32\", (PyCFunction)py_tn_as_tensor_f32, METH_O, \"Create Float32 TautTensor.\"},")
+        b.push_line("    {\"as_tensor_i64\", (PyCFunction)py_tn_as_tensor_i64, METH_O, \"Create Int64 TautTensor.\"},")
+        b.push_line("    {\"from_dlpack\", (PyCFunction)py_tn_from_dlpack, METH_O, \"Import tensor from DLPack.\"},")
+        b.push_line("    {\"live_objects\", (PyCFunction)py_tn_live_objects, METH_NOARGS, \"Return live Perceus heap object count.\"},")
+        b.push_line("    {\"gil_not_used\", (PyCFunction)py_tn_gil_not_used, METH_NOARGS, \"True when built for PEP 703 free-threaded CPython.\"},")
+        b.push_line("    {NULL, NULL, 0, NULL}")
+        b.push_line("};")
+        b.push_line("")
+        b.push("static struct PyModuleDef ")
+        b.push(mod_ident)
+        b.push_line("_module = {")
+        b.push_line("    PyModuleDef_HEAD_INIT,")
+        b.push("    \"")
+        b.push(mod_ident)
+        b.push_line("\",")
+        b.push_line("    \"Taut polyglot native CPython extension (PEP 3118 + DLPack + PEP 703).\",")
+        b.push_line("    -1,")
+        b.push("    ")
+        b.push(mod_ident)
+        b.push_line("_methods,")
+        b.push_line("    NULL, NULL, NULL, NULL")
+        b.push_line("};")
+        b.push_line("")
+        b.push("PyMODINIT_FUNC PyInit_")
+        b.push(mod_ident)
+        b.push_line("(void) {")
+        b.push_line("    if (PyType_Ready(&PyTautTensor_Type) < 0) return NULL;")
+        for cs in self.c_structs {
+            let cname = sanitize_ident(cs.name)
+            b.push("    if (PyType_Ready(&PyTautC_")
+            b.push(cname)
+            b.push_line("_Type) < 0) return NULL;")
+        }
+        for rec in self.records {
+            let rname = sanitize_ident(rec.name)
+            b.push("    if (PyType_Ready(&PyTaut_")
+            b.push(rname)
+            b.push_line("_Type) < 0) return NULL;")
+        }
+        b.push("    PyObject* m = PyModule_Create(&")
+        b.push(mod_ident)
+        b.push_line("_module);")
+        b.push_line("    if (!m) return NULL;")
+        b.push_line("#ifdef Py_GIL_DISABLED")
+        b.push_line("    if (PyUnstable_Module_SetGIL(m, Py_MOD_GIL_NOT_USED) < 0) { Py_DECREF(m); return NULL; }")
+        b.push_line("#endif")
+        b.push_line("    Py_INCREF(&PyTautTensor_Type);")
+        b.push_line("    PyModule_AddObject(m, \"TautTensor\", (PyObject*)&PyTautTensor_Type);")
+        for cs in self.c_structs {
+            let cname = sanitize_ident(cs.name)
+            b.push("    Py_INCREF(&PyTautC_")
+            b.push(cname)
+            b.push("_Type); PyModule_AddObject(m, \"")
+            b.push(cname)
+            b.push("\", (PyObject*)&PyTautC_")
+            b.push(cname)
+            b.push_line("_Type);")
+        }
+        for rec in self.records {
+            let rname = sanitize_ident(rec.name)
+            b.push("    Py_INCREF(&PyTaut_")
+            b.push(rname)
+            b.push("_Type); PyModule_AddObject(m, \"")
+            b.push(rname)
+            b.push("\", (PyObject*)&PyTaut_")
+            b.push(rname)
+            b.push_line("_Type);")
+        }
+        for en in self.enums {
+            let ename = sanitize_ident(en.name)
+            for v in en.variants {
+                b.push("    PyModule_AddIntConstant(m, \"")
+                b.push(ename)
+                b.push("_")
+                b.push(sanitize_ident(v.name))
+                b.push("\", ")
+                b.push_int(v.tag)
+                b.push_line(");")
+            }
+        }
+        b.push_line("    return m;")
+        b.push_line("}")
+        b.finish()
+    }
+}

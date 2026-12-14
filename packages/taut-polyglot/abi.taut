@@ -1,0 +1,708 @@
+// Pure-Taut Polyglot Binding Generator — Canonical ABI IR & JSON Codec
+// Matches `emit_abi_json` v1 schema (`crates/taut-polyglot` parity, D-75 Stage 1).
+
+import std.core as types
+import std.ffi
+import std.text
+
+// =========================================================================
+// 1. Nominal `@distinct` Domain Types & `@ffi.repr(UInt8)` Tag Enums
+// =========================================================================
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type AbiVersion = Int where self >= 1
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type FuncIdx = Int where self >= 0
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type RecordIdx = Int where self >= 0
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type StructIdx = Int where self >= 0
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type EnumIdx = Int where self >= 0
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type FieldIdx = Int where self >= 0
+
+pub const ABI_SCHEMA_VERSION Int = 1
+
+@ffi.repr(UInt8)
+pub enum TargetKind {
+    TargetC      = 0
+    TargetTs     = 1
+    TargetPython = 2
+    TargetNapi   = 3
+    TargetSwift  = 4
+    TargetJni    = 5
+    TargetAll    = 6
+}
+
+impl TargetKind {
+    pub pure fn parse(raw Text) Result[TargetKind, Text] {
+        let lower = raw.trim().to_ascii_lower()
+        if lower == "c" || lower == "h" || lower == "c99" {
+            return Ok(TargetC)
+        }
+        if lower == "ts" || lower == "typescript" || lower == "wasm" {
+            return Ok(TargetTs)
+        }
+        if lower == "py" || lower == "python" {
+            return Ok(TargetPython)
+        }
+        if lower == "napi" || lower == "node" || lower == "nodejs" {
+            return Ok(TargetNapi)
+        }
+        if lower == "swift" {
+            return Ok(TargetSwift)
+        }
+        if lower == "jni" || lower == "java" {
+            return Ok(TargetJni)
+        }
+        if lower == "all" {
+            return Ok(TargetAll)
+        }
+        Err("unsupported target `" ++ raw ++ "` (expected: c|ts|python|napi|swift|jni|all)")
+    }
+
+    pub pure fn name(self) Text {
+        match self {
+            TargetC => "c"
+            TargetTs => "ts"
+            TargetPython => "python"
+            TargetNapi => "napi"
+            TargetSwift => "swift"
+            TargetJni => "jni"
+            TargetAll => "all"
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+pub enum AbiTypeKind {
+    TyVoid        = 0
+    TyInt         = 1
+    TyInt8        = 2
+    TyInt16       = 3
+    TyInt32       = 4
+    TyInt64       = 5
+    TyUInt8       = 6
+    TyUInt16      = 7
+    TyUInt32      = 8
+    TyUInt64      = 9
+    TyFloat       = 10
+    TyFloat32     = 11
+    TyBool        = 12
+    TyText        = 13
+    TyBytes       = 14
+    TyListInt     = 15
+    TyListFloat   = 16
+    TyListFloat32 = 17
+    TyListInt32   = 18
+    TyListUInt32  = 19
+    TyOption      = 20
+    TyResult      = 21
+    TyRecord      = 22
+    TyCStruct     = 23
+    TyEnum        = 24
+    TySlice       = 25
+    TyPtr         = 26
+    TyMutPtr      = 27
+    TyOpaque      = 28
+}
+
+// =========================================================================
+// 2. Canonical ABI IR Records (`pub` DTO Fields per D-63)
+// =========================================================================
+
+pub record AbiType {
+    pub kind      AbiTypeKind
+    pub raw       Text
+    pub name      Text
+    pub inner     Text
+    pub err_inner Text
+    pub c_type    Text
+    pub is_rc     Bool
+}
+
+pub record AbiParam {
+    pub name     Text
+    pub ty       AbiType
+    pub is_inout Bool
+}
+
+pub record AbiFunc {
+    pub idx      FuncIdx
+    pub name     Text
+    pub c_symbol Text
+    pub is_async Bool
+    pub is_pure  Bool
+    pub params   List[AbiParam]
+    pub ret      AbiType
+}
+
+pub record AbiField {
+    pub idx  FieldIdx
+    pub name Text
+    pub ty   AbiType
+}
+
+pub record AbiMethod {
+    pub name        Text
+    pub c_symbol    Text
+    pub is_async    Bool
+    pub is_pure     Bool
+    pub param_count Int
+    pub params      List[AbiParam]
+    pub ret         AbiType
+}
+
+pub record AbiRecord {
+    pub idx     RecordIdx
+    pub name    Text
+    pub rc_mask Int
+    pub fields  List[AbiField]
+    pub methods List[AbiMethod]
+}
+
+pub record AbiCField {
+    pub name        Text
+    pub ty          AbiType
+    pub byte_offset Int
+    pub byte_size   Int
+    pub align       Int
+}
+
+pub record AbiCStruct {
+    pub idx         StructIdx
+    pub name        Text
+    pub size_bytes  Int
+    pub align_bytes Int
+    pub is_packed   Bool
+    pub fields      List[AbiCField]
+}
+
+pub record AbiVariant {
+    pub tag           Int
+    pub name          Text
+    pub payload_types List[AbiType]
+}
+
+pub record AbiEnum {
+    pub idx      EnumIdx
+    pub name     Text
+    pub repr     Text
+    pub variants List[AbiVariant]
+}
+
+pub record AbiModule {
+    pub abi_version AbiVersion
+    pub module_name Text
+    pub functions   List[AbiFunc]
+    pub records     List[AbiRecord]
+    pub c_structs   List[AbiCStruct]
+    pub enums       List[AbiEnum]
+}
+
+pub record GeneratedFile {
+    pub filename Text
+    pub content  Text
+}
+
+impl GeneratedFile {
+    pub pure fn new(filename Text, content Text) GeneratedFile {
+        GeneratedFile { filename, content }
+    }
+}
+
+// =========================================================================
+// 3. Shared Identifier Sanitization & Escaping Helpers
+// =========================================================================
+
+pure fn poly_is_ident_char(ch Int) Bool {
+    (ch >= b'a' && ch <= b'z') || (ch >= b'A' && ch <= b'Z') || (ch >= b'0' && ch <= b'9') || ch == b'_'
+}
+
+pure fn poly_is_digit(ch Int) Bool {
+    ch >= b'0' && ch <= b'9'
+}
+
+pure fn poly_hex_digit(nibble Int) Int {
+    let v = nibble & 15
+    if v < 10 { b'0' + v } else { b'a' + (v - 10) }
+}
+
+/// Sanitizes an arbitrary module or symbol name into a valid C/Python/Swift/JS identifier.
+pub pure fn sanitize_ident(raw Text) Text {
+    let n = raw.len()
+    if n == 0 {
+        return "taut_module"
+    }
+    let b = text.TextBuilder.new()
+    if poly_is_digit(raw.byte_at(0)) {
+        b.push_byte(b'_')
+    }
+    var i = 0
+    while i < n {
+        let ch = raw.byte_at(i)
+        if poly_is_ident_char(ch) {
+            b.push_byte(ch)
+        } else {
+            b.push_byte(b'_')
+        }
+        i += 1
+    }
+    let out = b.finish()
+    if out.is_empty() { "taut_module" } else { out }
+}
+
+/// Escapes a string for safe embedding inside a double-quoted C/Java/Swift/JS string literal.
+pub pure fn escape_c_string(s Text) Text {
+    let n = s.len()
+    let b = text.TextBuilder.new()
+    var i = 0
+    while i < n {
+        let ch = s.byte_at(i)
+        if ch == b'\\' {
+            b.push("\\\\")
+        } else if ch == b'"' {
+            b.push("\\\"")
+        } else if ch == b'\n' {
+            b.push("\\n")
+        } else if ch == b'\r' {
+            b.push("\\r")
+        } else if ch == b'\t' {
+            b.push("\\t")
+        } else if ch >= 32 && ch <= 126 {
+            b.push_byte(ch)
+        } else {
+            let masked = ch & 255
+            b.push("\\x")
+            b.push_byte(poly_hex_digit(masked >> 4))
+            b.push_byte(poly_hex_digit(masked & 15))
+        }
+        i += 1
+    }
+    b.finish()
+}
+
+/// Escapes a package or identifier segment according to the JNI mangling specification (`_` -> `_1`, `.` -> `_`).
+pub pure fn escape_jni_ident(s Text) Text {
+    let n = s.len()
+    let b = text.TextBuilder.new()
+    var i = 0
+    while i < n {
+        let ch = s.byte_at(i)
+        if ch == b'_' {
+            b.push("_1")
+        } else if ch == b'.' {
+            b.push_byte(b'_')
+        } else if poly_is_ident_char(ch) {
+            b.push_byte(ch)
+        } else {
+            b.push("_1")
+        }
+        i += 1
+    }
+    b.finish()
+}
+
+/// Converts a snake_case or kebab-case identifier into PascalCase (`demo_mod` -> `DemoMod`).
+pub pure fn to_pascal_case(raw Text) Text {
+    let n = raw.len()
+    let b = text.TextBuilder.new()
+    var cap_next = true
+    var wrote = false
+    var i = 0
+    while i < n {
+        let ch = raw.byte_at(i)
+        if ch == b'_' || ch == b'-' || ch == b'.' || ch == b' ' {
+            cap_next = true
+        } else if poly_is_ident_char(ch) {
+            if !wrote && poly_is_digit(ch) {
+                b.push_byte(b'T')
+            }
+            if cap_next && ch >= b'a' && ch <= b'z' {
+                b.push_byte(ch - 32)
+            } else {
+                b.push_byte(ch)
+            }
+            cap_next = false
+            wrote = true
+        } else {
+            cap_next = true
+        }
+        i += 1
+    }
+    let out = b.finish()
+    if out.is_empty() { "TautModule" } else { out }
+}
+
+/// Finds the first top-level `,` outside nested `[...]` brackets (e.g. inside `Result[T, E]`).
+pub pure fn split_top_level_comma(s Text) Option[Int] {
+    let n = s.len()
+    var depth = 0
+    var i = 0
+    while i < n {
+        let ch = s.byte_at(i)
+        if ch == b'[' {
+            if depth < 1024 {
+                depth += 1
+            }
+        } else if ch == b']' {
+            if depth > 0 {
+                depth -= 1
+            }
+        } else if ch == b',' && depth == 0 {
+            return Some(i)
+        }
+        i += 1
+    }
+    None
+}
+
+pure fn poly_list_contains_text(xs List[Text], target Text) Bool {
+    for x in xs {
+        if x == target {
+            return true
+        }
+    }
+    false
+}
+
+pure fn poly_unwrap_generic(s Text, prefix Text) Option[Text] {
+    if !s.starts_with(prefix) || !s.ends_with("]") {
+        return None
+    }
+    let plen = prefix.len()
+    let n = s.len()
+    if n <= plen {
+        return None
+    }
+    let end = n - 1
+    if plen > end {
+        return None
+    }
+    Some(s[plen..end].trim())
+}
+
+// =========================================================================
+// 4. `AbiType` Classification & Canonical C/Bridge Mapping
+// =========================================================================
+
+impl AbiType {
+    pub pure fn default_c_type_for_kind(kind AbiTypeKind, name Text) Text {
+        match kind {
+            TyVoid => "void"
+            TyInt => "int64_t"
+            TyInt8 => "int8_t"
+            TyInt16 => "int16_t"
+            TyInt32 => "int32_t"
+            TyInt64 => "int64_t"
+            TyUInt8 => "uint8_t"
+            TyUInt16 => "uint16_t"
+            TyUInt32 => "uint32_t"
+            TyUInt64 => "uint64_t"
+            TyFloat => "double"
+            TyFloat32 => "float"
+            TyBool => "bool"
+            TyText => "int64_t"
+            TyBytes => "int64_t"
+            TyListInt => "int64_t"
+            TyListFloat => "int64_t"
+            TyListFloat32 => "int64_t"
+            TyListInt32 => "int64_t"
+            TyListUInt32 => "int64_t"
+            TyOption => "int64_t"
+            TyResult => "int64_t"
+            TyRecord => "int64_t"
+            TyCStruct => sanitize_ident(name)
+            TyEnum => sanitize_ident(name)
+            TySlice => "int64_t"
+            TyPtr => "const void*"
+            TyMutPtr => "void*"
+            TyOpaque => "int64_t"
+        }
+    }
+
+    pub pure fn default_is_rc_for_kind(kind AbiTypeKind) Bool {
+        match kind {
+            TyText => true
+            TyBytes => true
+            TyListInt => true
+            TyListFloat => true
+            TyListFloat32 => true
+            TyListInt32 => true
+            TyListUInt32 => true
+            TyOption => true
+            TyResult => true
+            TyRecord => true
+            TySlice => true
+            _ => false
+        }
+    }
+
+    /// Parses a Taut type signature string into a structured `AbiType`.
+    pub pure fn parse(
+        ty_str Text,
+        c_structs List[Text],
+        enums List[Text],
+        records List[Text]
+    ) AbiType {
+        AbiType.from_raw(ty_str, "", false, false, c_structs, enums, records)
+    }
+
+    pub pure fn from_raw(
+        ty_str Text,
+        explicit_c_type Text,
+        has_is_rc Bool,
+        explicit_is_rc Bool,
+        c_structs List[Text],
+        enums List[Text],
+        records List[Text]
+    ) AbiType {
+        let s = ty_str.trim()
+        var kind = TyOpaque
+        var name = s
+        var inner = ""
+        var err_inner = ""
+
+        if s == "Unit" || s == "Void" || s == "CVoid" || s.is_empty() {
+            kind = TyVoid
+            name = "Unit"
+        } else if s == "Int" || s == "ISize" || s == "CInt" {
+            kind = TyInt
+        } else if s == "Int8" {
+            kind = TyInt8
+        } else if s == "Int16" {
+            kind = TyInt16
+        } else if s == "Int32" {
+            kind = TyInt32
+        } else if s == "Int64" {
+            kind = TyInt64
+        } else if s == "UInt8" || s == "Byte" {
+            kind = TyUInt8
+        } else if s == "UInt16" {
+            kind = TyUInt16
+        } else if s == "UInt32" || s == "CUInt" {
+            kind = TyUInt32
+        } else if s == "UInt64" || s == "USize" || s == "CSize" {
+            kind = TyUInt64
+        } else if s == "Float" || s == "Float64" {
+            kind = TyFloat
+        } else if s == "Float32" {
+            kind = TyFloat32
+        } else if s == "Bool" {
+            kind = TyBool
+        } else if s == "Text" {
+            kind = TyText
+        } else if s == "Bytes" {
+            kind = TyBytes
+        } else if s == "List[Int]" || s == "List[Int64]" {
+            kind = TyListInt
+            inner = "Int"
+        } else if s == "List[Float]" || s == "List[Float64]" {
+            kind = TyListFloat
+            inner = "Float"
+        } else if s == "List[Float32]" {
+            kind = TyListFloat32
+            inner = "Float32"
+        } else if s == "List[Int32]" {
+            kind = TyListInt32
+            inner = "Int32"
+        } else if s == "List[UInt32]" {
+            kind = TyListUInt32
+            inner = "UInt32"
+        } else {
+            match poly_unwrap_generic(s, "Option[") {
+                Some(arg) => {
+                    kind = TyOption
+                    inner = arg
+                }
+                None => match poly_unwrap_generic(s, "Result[") {
+                    Some(body) => {
+                        kind = TyResult
+                        match split_top_level_comma(body) {
+                            Some(pos) => {
+                                let bn = body.len()
+                                if pos >= 0 && pos < bn {
+                                    inner = body[0..pos].trim()
+                                    err_inner = body[pos + 1..bn].trim()
+                                } else {
+                                    inner = body
+                                }
+                            }
+                            None => {
+                                inner = body
+                                err_inner = "Text"
+                            }
+                        }
+                    }
+                    None => match poly_unwrap_generic(s, "Slice[") {
+                        Some(arg) => {
+                            kind = TySlice
+                            inner = arg
+                        }
+                        None => match poly_unwrap_generic(s, "Span[") {
+                            Some(arg) => {
+                                kind = TySlice
+                                inner = arg
+                            }
+                            None => match poly_unwrap_generic(s, "Ptr[") {
+                                Some(arg) => {
+                                    kind = TyPtr
+                                    inner = arg
+                                }
+                                None => match poly_unwrap_generic(s, "MutPtr[") {
+                                    Some(arg) => {
+                                        kind = TyMutPtr
+                                        inner = arg
+                                    }
+                                    None => {
+                                        if poly_list_contains_text(c_structs, s) {
+                                            kind = TyCStruct
+                                        } else if poly_list_contains_text(enums, s) {
+                                            kind = TyEnum
+                                        } else if poly_list_contains_text(records, s) {
+                                            kind = TyRecord
+                                        } else {
+                                            kind = TyOpaque
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let resolved_c = if explicit_c_type.trim().is_empty() {
+            AbiType.default_c_type_for_kind(kind, name)
+        } else {
+            explicit_c_type.trim()
+        }
+        let resolved_rc = if has_is_rc {
+            explicit_is_rc
+        } else {
+            AbiType.default_is_rc_for_kind(kind)
+        }
+        AbiType {
+            kind,
+            raw = if s.is_empty() { "Unit" } else { s },
+            name,
+            inner,
+            err_inner,
+            c_type = resolved_c,
+            is_rc = resolved_rc
+        }
+    }
+
+    pub pure fn is_int_family(self) Bool {
+        match self.kind {
+            TyInt => true
+            TyInt8 => true
+            TyInt16 => true
+            TyInt32 => true
+            TyInt64 => true
+            TyUInt8 => true
+            TyUInt16 => true
+            TyUInt32 => true
+            TyUInt64 => true
+            _ => false
+        }
+    }
+
+    pub pure fn bridge_c_type(self) Text {
+        match self.kind {
+            TyVoid => "void"
+            TyFloat => "double"
+            TyFloat32 => "float"
+            TyBool => "bool"
+            TyCStruct => "TnC_" ++ sanitize_ident(self.name)
+            TyPtr => "const void*"
+            TyMutPtr => "void*"
+            _ => "int64_t"
+        }
+    }
+
+    pub pure fn header_c_type(self) Text {
+        match self.kind {
+            TyVoid => "void"
+            TyInt => "int64_t"
+            TyInt8 => "int8_t"
+            TyInt16 => "int16_t"
+            TyInt32 => "int32_t"
+            TyInt64 => "int64_t"
+            TyUInt8 => "uint8_t"
+            TyUInt16 => "uint16_t"
+            TyUInt32 => "uint32_t"
+            TyUInt64 => "uint64_t"
+            TyFloat => "double"
+            TyFloat32 => "float"
+            TyBool => "bool"
+            TyCStruct => sanitize_ident(self.name)
+            TyEnum => sanitize_ident(self.name)
+            TyRecord => sanitize_ident(self.name) ++ "_t"
+            TyPtr => {
+                if self.inner == "UInt8" || self.inner == "Int8" {
+                    "const char*"
+                } else {
+                    "const void*"
+                }
+            }
+            TyMutPtr => {
+                if self.inner == "UInt8" || self.inner == "Int8" {
+                    "char*"
+                } else {
+                    "void*"
+                }
+            }
+            _ => "taut_handle_t"
+        }
+    }
+}
+
+impl AbiModule {
+    pub pure fn safe_module_ident(self) Text {
+        sanitize_ident(self.module_name)
+    }
+
+    pub pure fn has_c_struct(self, name Text) Bool {
+        for cs in self.c_structs {
+            if cs.name == name {
+                return true
+            }
+        }
+        false
+    }
+
+    pub pure fn find_c_struct(self, name Text) Option[AbiCStruct] {
+        for cs in self.c_structs {
+            if cs.name == name {
+                return Some(cs)
+            }
+        }
+        None
+    }
+
+    pub pure fn has_record(self, name Text) Bool {
+        for r in self.records {
+            if r.name == name {
+                return true
+            }
+        }
+        false
+    }
+
+    pub pure fn has_enum(self, name Text) Bool {
+        for e in self.enums {
+            if e.name == name {
+                return true
+            }
+        }
+        false
+    }
+}
