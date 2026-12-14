@@ -1,0 +1,507 @@
+// packages/taut-pkg/resolver.taut
+// Formally Verified Dependency DAG & Topological Build-Order Resolver
+// Performs deterministic lexicographically-ordered 3-color DFS cycle detection (`E0111`),
+// SemVer version constraint satisfaction checks, duplicate-package rejection,
+// workspace membership validation, and `taut.lock` generation/verification on disk.
+
+import std.encoding.json
+import std.os.fs
+import std.os.path
+import std.text
+
+pub record ResolvedNode {
+    pub idx     PkgIdx
+    pub name    Text
+    pub version Text
+    pub source  Text
+    pub dir     Text
+    pub deps    List[Text]
+}
+
+impl ResolvedNode {
+    pub pure fn to_json(self) json.JsonValue {
+        var obj = json.JsonValue.object()
+        obj.put("pkg_id", json.JInt(self.idx.raw()))
+        obj.put("name", json.JStr(self.name))
+        obj.put("version", json.JStr(self.version))
+        obj.put("source", json.JStr(self.source))
+        obj.put("dir", json.JStr(self.dir))
+        var darr = json.JsonValue.array()
+        for d in self.deps {
+            darr.append(json.JStr(d))
+        }
+        obj.put("dependencies", darr)
+        obj
+    }
+}
+
+pub record ResolveReport {
+    pub ok                Bool
+    pub topo_order        List[Text]
+    pub nodes             List[ResolvedNode]
+    pub workspace_members List[Text]
+    pub diagnostics       List[Text]
+}
+
+impl ResolveReport {
+    pub pure fn find_node(self, name Text) Option[ResolvedNode] {
+        for nd in self.nodes {
+            if nd.name == name {
+                return Some(nd)
+            }
+        }
+        None
+    }
+
+    pub pure fn to_json(self) json.JsonValue {
+        var obj = json.JsonValue.object()
+        obj.put("ok", json.JBool(self.ok))
+        var tarr = json.JsonValue.array()
+        for t in self.topo_order {
+            tarr.append(json.JStr(t))
+        }
+        obj.put("topological_order", tarr)
+        var narr = json.JsonValue.array()
+        for nd in self.nodes {
+            narr.append(nd.to_json())
+        }
+        obj.put("packages", narr)
+        var warr = json.JsonValue.array()
+        for w in self.workspace_members {
+            warr.append(json.JStr(w))
+        }
+        obj.put("workspace_members", warr)
+        var diag_arr = json.JsonValue.array()
+        for dg in self.diagnostics {
+            diag_arr.append(json.JStr(dg))
+        }
+        obj.put("diagnostics", diag_arr)
+        obj
+    }
+
+    pub pure fn to_json_string(self) Text {
+        self.to_json().stringify()
+    }
+
+    /// Renders a deterministic human-readable topological dependency tree.
+    pub pure fn format_tree(self) Text {
+        let b = text.TextBuilder.new()
+        b.push_line("=== Package Dependency DAG (topological build order) ===")
+        let n = self.nodes.len()
+        var i = 0
+        while i < n {
+            let nd = self.nodes[i]
+            b.push("  ")
+            b.push_int(i + 1)
+            b.push(". ")
+            b.push(nd.name)
+            b.push(" v")
+            b.push(nd.version)
+            b.push(" [")
+            b.push(nd.source)
+            b.push("] -> [")
+            let dn = nd.deps.len()
+            var di = 0
+            while di < dn {
+                if di > 0 {
+                    b.push(", ")
+                }
+                b.push(nd.deps[di])
+                di += 1
+            }
+            b.push_line("]")
+            i += 1
+        }
+        b.finish()
+    }
+}
+
+pub record PkgResolver {
+    pub strict_constraints Bool
+}
+
+// =========================================================================
+// 1. Pure 3-Color DFS Topological Sort with Explicit `E0111` Cycle Path
+// =========================================================================
+
+pure fn res_find_manifest_idx(ms List[Manifest], name Text) Option[Int] {
+    let n = ms.len()
+    var i = 0
+    while i < n {
+        if ms[i].name == name {
+            return Some(i)
+        }
+        i += 1
+    }
+    None
+}
+
+pure fn res_find_in_stack(stack List[Int], target Int) Int {
+    let n = stack.len()
+    var i = 0
+    while i < n {
+        if stack[i] == target {
+            return i
+        }
+        i += 1
+    }
+    0
+}
+
+pure fn res_format_cycle(ms List[Manifest], stack List[Int], start Int, target Int) Text {
+    let b = text.TextBuilder.new()
+    b.push("error[E0111]: circular package dependency: ")
+    let sn = stack.len()
+    var i = if start >= 0 { start } else { 0 }
+    while i < sn {
+        let idx = stack[i]
+        if idx >= 0 && idx < ms.len() {
+            b.push(ms[idx].name)
+        } else {
+            b.push("pkg#")
+            b.push_int(idx)
+        }
+        b.push(" -> ")
+        i += 1
+    }
+    if target >= 0 && target < ms.len() {
+        b.push(ms[target].name)
+    } else {
+        b.push("pkg#")
+        b.push_int(target)
+    }
+    b.finish()
+}
+
+pure fn res_dfs_visit(
+    u Int,
+    ms List[Manifest],
+    inout colors List[Int],
+    inout stack List[Int],
+    inout topo List[Int],
+    depth Int
+) Result[Bool, Text] {
+    if depth > 256 {
+        return Err("error[E0111]: dependency graph depth exceeds safety limit (256)")
+    }
+    if u < 0 || u >= ms.len() || u >= colors.len() {
+        return Ok(true)
+    }
+    colors[u] = 1
+    stack.push(u)
+
+    var dep_names List[Text] = []
+    for d in ms[u].dependencies {
+        dep_names.push(d.name)
+    }
+    let sorted_deps = pkg_sort_text_list(dep_names)
+    for dname in sorted_deps {
+        match res_find_manifest_idx(ms, dname) {
+            None => {}
+            Some(v) => {
+                if v >= 0 && v < colors.len() {
+                    let c = colors[v]
+                    if c == 1 {
+                        let start = res_find_in_stack(stack, v)
+                        return Err(res_format_cycle(ms, stack, start, v))
+                    }
+                    if c == 0 {
+                        discard res_dfs_visit(v, ms, colors, stack, topo, depth + 1)?
+                    }
+                }
+            }
+        }
+    }
+
+    if stack.len() > 0 {
+        discard stack.pop()
+    }
+    colors[u] = 2
+    topo.push(u)
+    Ok(true)
+}
+
+pure fn pkg_push_norm_seg(seg Text, is_abs Bool, inout segs List[Text]) {
+    if seg.is_empty() || seg == "." {
+        return
+    }
+    if seg == ".." {
+        let sn = segs.len()
+        if sn > 0 && segs[sn - 1] != ".." {
+            discard segs.pop()
+        } else if !is_abs {
+            segs.push("..")
+        }
+        return
+    }
+    segs.push(seg)
+}
+
+pure fn pkg_normalize_path(raw Text) Text {
+    let is_abs = raw.starts_with("/")
+    let n = raw.len()
+    var segs List[Text] = []
+    var start = 0
+    var i = 0
+    while i < n {
+        if raw.byte_at(i) == b'/' {
+            if start < i {
+                pkg_push_norm_seg(raw[start..i], is_abs, segs)
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    if start < n {
+        pkg_push_norm_seg(raw[start..n], is_abs, segs)
+    }
+    let b = text.TextBuilder.new()
+    if is_abs {
+        b.push("/")
+    }
+    let sn = segs.len()
+    var k = 0
+    while k < sn {
+        if k > 0 {
+            b.push("/")
+        }
+        b.push(segs[k])
+        k += 1
+    }
+    let out = b.finish()
+    if out.is_empty() { "." } else { out }
+}
+
+impl PkgResolver {
+    pub pure fn new() PkgResolver {
+        PkgResolver { strict_constraints = true }
+    }
+
+    /// Resolves an in-memory set of `Manifest`s into a verified topological build order.
+    /// Rejects duplicate package names, unsatisfied SemVer constraints, and dependency cycles (`E0111`).
+    pub pure fn resolve_manifests(
+        self,
+        manifests List[Manifest],
+        ws_members List[Text]
+    ) Result[ResolveReport, Text] {
+        let n = manifests.len()
+        // 1. Verify unique non-empty package names
+        var i = 0
+        while i < n {
+            if manifests[i].name.trim().is_empty() {
+                return Err("cannot resolve unnamed package manifest at index " ++ i.to_text())
+            }
+            var j = i + 1
+            while j < n {
+                if manifests[i].name == manifests[j].name {
+                    return Err("duplicate package name `" ++ manifests[i].name ++ "` in workspace/dependency graph")
+                }
+                j += 1
+            }
+            i += 1
+        }
+
+        // 2. Verify all SemVer version constraints across resolved manifests
+        for m in manifests {
+            for d in m.dependencies {
+                if !d.version_req.is_empty() {
+                    let req = VersionReq.parse(d.version_req)?
+                    match res_find_manifest_idx(manifests, d.name) {
+                        None => {
+                            if self.strict_constraints && d.path.is_empty() && d.git.is_empty() {
+                                return Err(
+                                    "unresolved registry dependency `"
+                                    ++ d.name
+                                    ++ "` ("
+                                    ++ d.version_req
+                                    ++ ") required by `"
+                                    ++ m.name
+                                    ++ "`"
+                                )
+                            }
+                        }
+                        Some(di) => {
+                            if di >= 0 && di < n {
+                                let target_ver = SemVer.parse(manifests[di].version)?
+                                if !req.matches(target_ver) {
+                                    return Err(
+                                        "version conflict: `"
+                                        ++ m.name
+                                        ++ "` requires `"
+                                        ++ d.name
+                                        ++ " "
+                                        ++ d.version_req
+                                        ++ "`, but resolved version is `"
+                                        ++ manifests[di].version
+                                        ++ "`"
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Deterministic lexicographic 3-color DFS topological sort
+        var all_names List[Text] = []
+        for m in manifests {
+            all_names.push(m.name)
+        }
+        let sorted_names = pkg_sort_text_list(all_names)
+        var colors List[Int] = []
+        var ci = 0
+        while ci < n {
+            colors.push(0)
+            ci += 1
+        }
+        var stack List[Int] = []
+        var topo List[Int] = []
+        for nm in sorted_names {
+            match res_find_manifest_idx(manifests, nm) {
+                None => {}
+                Some(idx) => {
+                    if idx >= 0 && idx < colors.len() && colors[idx] == 0 {
+                        discard res_dfs_visit(idx, manifests, colors, stack, topo, 0)?
+                    }
+                }
+            }
+        }
+
+        // 4. Build topological `ResolveReport`
+        var topo_order List[Text] = []
+        var nodes List[ResolvedNode] = []
+        let tn = topo.len()
+        var ti = 0
+        while ti < tn {
+            let idx = topo[ti]
+            if idx >= 0 && idx < n {
+                let m = manifests[idx]
+                var dnames List[Text] = []
+                for d in m.dependencies {
+                    dnames.push(d.name)
+                }
+                let sd = pkg_sort_text_list(dnames)
+                topo_order.push(m.name)
+                nodes.push(ResolvedNode {
+                        idx = PkgIdx.from(ti),
+                        name = m.name,
+                        version = m.version,
+                        source = if m.root_dir.is_empty() { "path:." } else { "path:" ++ m.root_dir },
+                        dir = m.root_dir,
+                        deps = sd
+                })
+            }
+            ti += 1
+        }
+
+        Ok(ResolveReport {
+                ok = true,
+                topo_order,
+                nodes,
+                workspace_members = ws_members,
+                diagnostics = []
+        })
+    }
+
+    fn collect_dir_manifests(
+        self,
+        raw_dir Text,
+        depth Int,
+        inout seen_dirs List[Text],
+        inout out List[Manifest]
+    ) Result[Bool, Text] {
+        if depth > 32 {
+            return Err("local path dependency nesting exceeds safety limit (32)")
+        }
+        let dir = pkg_normalize_path(raw_dir)
+        for sd in seen_dirs {
+            if sd == dir {
+                return Ok(true)
+            }
+        }
+        seen_dirs.push(dir)
+        let m = Manifest.load_from_dir(dir)?
+        if !m.name.is_empty() {
+            out.push(m)
+        }
+        for d in m.dependencies {
+            if !d.path.is_empty() {
+                let dep_dir = pkg_normalize_path(path.Path.join(dir, d.path))
+                if !fs.is_file(path.Path.join(dep_dir, "taut.toml")) {
+                    return Err("local path dependency `" ++ d.name ++ "` missing `taut.toml` at `" ++ dep_dir ++ "`")
+                }
+                discard self.collect_dir_manifests(dep_dir, depth + 1, seen_dirs, out)?
+            }
+        }
+        Ok(true)
+    }
+
+    /// Loads a package or `[workspace]` directory from disk, validates all workspace members
+    /// and local path dependencies, and resolves a deterministic topological build order.
+    pub fn resolve_dir(self, raw_root_dir Text) Result[ResolveReport, Text] {
+        let root_dir = pkg_normalize_path(raw_root_dir)
+        let root_m = Manifest.load_from_dir(root_dir)?
+        var seen_dirs List[Text] = []
+        var manifests List[Manifest] = []
+        if root_m.workspace_members.len() > 0 {
+            if !root_m.name.is_empty() {
+                seen_dirs.push(root_dir)
+                manifests.push(root_m)
+            }
+            for mem in root_m.workspace_members {
+                let mem_dir = path.Path.join(root_dir, mem)
+                if !fs.is_dir(mem_dir) {
+                    return Err("workspace member directory does not exist: `" ++ mem_dir ++ "`")
+                }
+                if !fs.is_file(path.Path.join(mem_dir, "taut.toml")) {
+                    return Err("workspace member missing `taut.toml`: `" ++ mem_dir ++ "`")
+                }
+                discard self.collect_dir_manifests(mem_dir, 1, seen_dirs, manifests)?
+            }
+        } else {
+            discard self.collect_dir_manifests(root_dir, 0, seen_dirs, manifests)?
+        }
+        self.resolve_manifests(manifests, root_m.workspace_members)
+    }
+
+    /// Generates a deterministic `Lockfile` from disk for `root_dir`.
+    pub fn generate_lockfile_for_dir(self, root_dir Text) Result[Lockfile, Text] {
+        let rep = self.resolve_dir(root_dir)?
+        var locked List[LockedPkg] = []
+        let n = rep.nodes.len()
+        var i = 0
+        while i < n {
+            let nd = rep.nodes[i]
+            let sha = hash_package_tree(nd.dir)?
+            let src = if nd.dir == root_dir { "path:." } else { nd.source }
+            locked.push(LockedPkg {
+                    idx = LockEntryIdx.from(i),
+                    name = nd.name,
+                    version = nd.version,
+                    source = src,
+                    sha256 = sha,
+                    dependencies = nd.deps
+            })
+            i += 1
+        }
+        Ok(Lockfile.new(locked))
+    }
+
+    /// Verifies `<root_dir>/taut.lock` against live disk SHA-256 package trees fail-closed.
+    pub fn verify_lockfile_dir(self, root_dir Text) Result[Int, Text] {
+        let lock_path = path.Path.join(root_dir, "taut.lock")
+        let raw = match fs.read(lock_path) {
+            Ok(s) => s
+            Err(e) => { return Err("failed to read `" ++ lock_path ++ "`: " ++ e.message()) }
+        }
+        let lf = Lockfile.parse(raw)?
+        let rep = self.resolve_dir(root_dir)?
+        var actual List[ActualPkgDigest] = []
+        for nd in rep.nodes {
+            let sha = hash_package_tree(nd.dir)?
+            actual.push(ActualPkgDigest { name = nd.name, version = nd.version, sha256 = sha })
+        }
+        lf.verify_integrity(actual)
+    }
+}

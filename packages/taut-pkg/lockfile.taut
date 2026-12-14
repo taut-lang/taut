@@ -1,0 +1,409 @@
+// packages/taut-pkg/lockfile.taut
+// Pure-Taut `taut.lock` Parser, Serializer & Fail-Closed SHA-256 Package-Tree Verifier
+// 100% compatible with `crates/taut-pkg/src/pkg_ops.rs` (`taut.lock` v1 & `hash_package_dir`).
+
+import std.crypto
+import std.encoding.json
+import std.os.fs
+import std.os.path
+import std.text
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type LockEntryIdx = Int where self >= 0
+
+pub const LOCKFILE_VERSION Int = 1
+
+pub record LockedPkg {
+    pub idx          LockEntryIdx
+    pub name         Text
+    pub version      Text
+    pub source       Text
+    pub sha256       Text
+    pub dependencies List[Text]
+}
+
+impl LockedPkg {
+    pub pure fn to_json(self) json.JsonValue {
+        var obj = json.JsonValue.object()
+        obj.put("name", json.JStr(self.name))
+        obj.put("version", json.JStr(self.version))
+        obj.put("source", json.JStr(self.source))
+        obj.put("sha256", json.JStr(self.sha256))
+        var darr = json.JsonValue.array()
+        for d in self.dependencies {
+            darr.append(json.JStr(d))
+        }
+        obj.put("dependencies", darr)
+        obj
+    }
+}
+
+pub record ActualPkgDigest {
+    pub name    Text
+    pub version Text
+    pub sha256  Text
+}
+
+pub record Lockfile {
+    pub format_version Int
+    pub packages       List[LockedPkg]
+}
+
+// =========================================================================
+// 1. Deterministic Package-Tree SHA-256 Content Hashing (`hash_package_dir`)
+// =========================================================================
+
+pure fn pkg_is_hex_sha256(s Text) Bool {
+    let n = s.len()
+    if n != 64 {
+        return false
+    }
+    var i = 0
+    while i < n {
+        let ch = s.byte_at(i)
+        let ok = (ch >= b'0' && ch <= b'9')
+            || (ch >= b'a' && ch <= b'f')
+            || (ch >= b'A' && ch <= b'F')
+        if !ok {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+pure fn pkg_is_asset_file(fname Text) Bool {
+    if fname == "taut.toml" || fname == "README.md" || fname == "LICENSE" {
+        return true
+    }
+    match path.Path.extension(fname) {
+        None => false
+        Some(ext) => {
+            ext == "taut"
+                || ext == "c"
+                || ext == "h"
+                || ext == "cc"
+                || ext == "cpp"
+                || ext == "hpp"
+                || ext == "m"
+                || ext == "mm"
+                || ext == "metal"
+                || ext == "wgsl"
+                || ext == "cu"
+                || ext == "cuh"
+                || ext == "glsl"
+                || ext == "vert"
+                || ext == "frag"
+                || ext == "comp"
+                || ext == "py"
+                || ext == "pyi"
+                || ext == "ts"
+                || ext == "js"
+        }
+    }
+}
+
+pure fn pkg_sort_text_list(xs List[Text]) List[Text] {
+    var out = xs
+    let n = out.len()
+    var i = 1
+    while i < n {
+        let key = out[i]
+        var j = i
+        while j > 0 && sv_cmp_text_lex(out[j - 1], key) > 0 {
+            out[j] = out[j - 1]
+            j -= 1
+        }
+        out[j] = key
+        i += 1
+    }
+    out
+}
+
+fn pkg_collect_rel_assets(root Text, rel_prefix Text, depth Int, inout out List[Text]) Result[Bool, Text] {
+    if depth > 32 {
+        return Err("package directory nesting exceeds safety limit (32)")
+    }
+    let cur = if rel_prefix.is_empty() { root } else { path.Path.join(root, rel_prefix) }
+    let entries = fs.read_dir(cur)
+    for name in entries {
+        if name.is_empty() || name.starts_with(".") || name == "target" || name == "node_modules" {
+            continue
+        }
+        let child_rel = if rel_prefix.is_empty() { name } else { rel_prefix ++ "/" ++ name }
+        let child_abs = path.Path.join(root, child_rel)
+        if fs.is_dir(child_abs) {
+            // Do not cross into nested independent packages containing their own `taut.toml`
+            if fs.is_file(path.Path.join(child_abs, "taut.toml")) {
+                continue
+            }
+            discard pkg_collect_rel_assets(root, child_rel, depth + 1, out)?
+        } else if fs.is_file(child_abs) {
+            if pkg_is_asset_file(name) {
+                out.push(child_rel)
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// Computes the deterministic SHA-256 package-tree content digest matching `crates/taut-pkg::hash_package_dir`.
+pub fn hash_package_tree(pkg_dir Text) Result[Text, Text] {
+    if !fs.is_dir(pkg_dir) {
+        return Err("package directory not found: `" ++ pkg_dir ++ "`")
+    }
+    var rels List[Text] = []
+    discard pkg_collect_rel_assets(pkg_dir, "", 0, rels)?
+    let sorted = pkg_sort_text_list(rels)
+    let b = text.TextBuilder.new()
+    for rel in sorted {
+        let full = path.Path.join(pkg_dir, rel)
+        let data = match fs.read_bytes(full) {
+            Ok(bs) => bs
+            Err(e) => { return Err("failed to hash `" ++ full ++ "`: " ++ e.message()) }
+        }
+        b.push(rel)
+        b.push_byte(0)
+        b.push_bytes_range(data, 0, data.len())
+        b.push_byte(10)
+    }
+    Ok(crypto.sha256_hex(b.finish()))
+}
+
+// =========================================================================
+// 2. `Lockfile` Parser, Serializer & Fail-Closed Integrity Verifier
+// =========================================================================
+
+impl Lockfile {
+    pub pure fn new(packages List[LockedPkg]) Lockfile {
+        Lockfile { format_version = LOCKFILE_VERSION, packages }
+    }
+
+    pub pure fn find_package(self, name Text) Option[LockedPkg] {
+        for p in self.packages {
+            if p.name == name {
+                return Some(p)
+            }
+        }
+        None
+    }
+
+    /// Parses `taut.lock` fail-closed into a `Lockfile`.
+    pub pure fn parse(src Text) Result[Lockfile, Text] {
+        let lines = src.lines()
+        var version = 0
+        var pkgs List[LockedPkg] = []
+        var in_pkg = false
+        var cur_name = ""
+        var cur_ver = ""
+        var cur_src = ""
+        var cur_sha = ""
+        var cur_deps List[Text] = []
+
+        for raw in lines {
+            let line = toml_strip_comment(raw).trim()
+            if line.is_empty() {
+                continue
+            }
+            if line == "[[package]]" {
+                if in_pkg {
+                    if cur_name.is_empty() || cur_sha.is_empty() {
+                        return Err("`taut.lock` `[[package]]` entry missing required `name` or `sha256`")
+                    }
+                    let idx = pkgs.len()
+                    pkgs.push(LockedPkg {
+                            idx = LockEntryIdx.from(idx),
+                            name = cur_name,
+                            version = cur_ver,
+                            source = cur_src,
+                            sha256 = cur_sha,
+                            dependencies = cur_deps
+                    })
+                }
+                in_pkg = true
+                cur_name = ""
+                cur_ver = ""
+                cur_src = ""
+                cur_sha = ""
+                cur_deps = []
+                continue
+            }
+            let eq = match toml_find_char_top(line, b'=') {
+                Some(p) => p
+                None => { return Err("malformed `taut.lock` line: `" ++ line ++ "`") }
+            }
+            let ln = line.len()
+            if eq < 0 || eq >= ln {
+                return Err("malformed `taut.lock` line: `" ++ line ++ "`")
+            }
+            let k = line[0..eq].trim()
+            let v_raw = line[eq + 1..ln].trim()
+            if !in_pkg {
+                if k == "version" {
+                    let parsed_v = match v_raw.parse_int() {
+                        Ok(n) => n
+                        Err(_) => { return Err("invalid integer `version` in `taut.lock`: `" ++ v_raw ++ "`") }
+                    }
+                    version = parsed_v
+                } else {
+                    return Err("unexpected top-level key `" ++ k ++ "` in `taut.lock`")
+                }
+            } else if k == "name" {
+                cur_name = toml_unquote_checked(v_raw)?
+            } else if k == "version" {
+                cur_ver = toml_unquote_checked(v_raw)?
+            } else if k == "source" {
+                cur_src = toml_unquote_checked(v_raw)?
+            } else if k == "sha256" {
+                cur_sha = toml_unquote_checked(v_raw)?
+            } else if k == "dependencies" {
+                cur_deps = toml_parse_str_array(v_raw)?
+            } else {
+                return Err("unknown key `" ++ k ++ "` in `taut.lock` `[[package]]`")
+            }
+        }
+        if in_pkg {
+            if cur_name.is_empty() || cur_sha.is_empty() {
+                return Err("`taut.lock` trailing `[[package]]` entry missing required `name` or `sha256`")
+            }
+            let idx = pkgs.len()
+            pkgs.push(LockedPkg {
+                    idx = LockEntryIdx.from(idx),
+                    name = cur_name,
+                    version = cur_ver,
+                    source = cur_src,
+                    sha256 = cur_sha,
+                    dependencies = cur_deps
+            })
+        }
+        if version != LOCKFILE_VERSION {
+            return Err("unsupported or missing `taut.lock` version " ++ version.to_text() ++ " (expected 1)")
+        }
+        Ok(Lockfile { format_version = version, packages = pkgs })
+    }
+
+    /// Serializes this `Lockfile` deterministically in canonical `taut.lock` v1 TOML format.
+    pub pure fn to_toml(self) Text {
+        // Sort package entries by name deterministically
+        var names List[Text] = []
+        for p in self.packages {
+            names.push(p.name)
+        }
+        let sorted_names = pkg_sort_text_list(names)
+        let b = text.TextBuilder.new()
+        b.push_line("# Generated by `taut pkg lock` — do not edit manually")
+        b.push("version = ")
+        b.push_int(self.format_version)
+        b.push_line("")
+        b.push_line("")
+        for nm in sorted_names {
+            match self.find_package(nm) {
+                None => {}
+                Some(p) => {
+                    b.push_line("[[package]]")
+                    b.push("name = \"")
+                    b.push(toml_escape_str(p.name))
+                    b.push_line("\"")
+                    b.push("version = \"")
+                    b.push(toml_escape_str(p.version))
+                    b.push_line("\"")
+                    b.push("source = \"")
+                    b.push(toml_escape_str(p.source))
+                    b.push_line("\"")
+                    b.push("sha256 = \"")
+                    b.push(toml_escape_str(p.sha256))
+                    b.push_line("\"")
+                    if p.dependencies.len() > 0 {
+                        let sdeps = pkg_sort_text_list(p.dependencies)
+                        b.push("dependencies = [")
+                        let dn = sdeps.len()
+                        var di = 0
+                        while di < dn {
+                            if di > 0 {
+                                b.push(", ")
+                            }
+                            b.push("\"")
+                            b.push(toml_escape_str(sdeps[di]))
+                            b.push("\"")
+                            di += 1
+                        }
+                        b.push_line("]")
+                    }
+                    b.push_line("")
+                }
+            }
+        }
+        b.finish()
+    }
+
+    /// Verifies every locked package entry against `actual` digests fail-closed.
+    pub pure fn verify_integrity(self, actual List[ActualPkgDigest]) Result[Int, Text] {
+        var issues List[Text] = []
+        for locked in self.packages {
+            if locked.sha256 == "unsynced" || locked.sha256 == "missing" || !pkg_is_hex_sha256(locked.sha256) {
+                issues.push(
+                    "package `" ++ locked.name ++ "` has non-verified digest `" ++ locked.sha256 ++ "` in `taut.lock`"
+                )
+                continue
+            }
+            var found = false
+            for act in actual {
+                if act.name == locked.name {
+                    found = true
+                    if act.sha256.to_ascii_lower() != locked.sha256.to_ascii_lower() {
+                        issues.push(
+                            "SHA-256 mismatch for package `"
+                            ++ locked.name
+                            ++ "` (locked="
+                            ++ locked.sha256
+                            ++ " vs actual="
+                            ++ act.sha256
+                            ++ ")"
+                        )
+                    } else if !locked.version.is_empty() && !act.version.is_empty() && act.version != locked.version {
+                        issues.push(
+                            "version mismatch for package `"
+                            ++ locked.name
+                            ++ "` (locked="
+                            ++ locked.version
+                            ++ " vs actual="
+                            ++ act.version
+                            ++ ")"
+                        )
+                    }
+                    break
+                }
+            }
+            if !found {
+                issues.push("locked package `" ++ locked.name ++ "` is no longer present in dependency graph")
+            }
+        }
+        for act in actual {
+            match self.find_package(act.name) {
+                Some(_) => {}
+                None => issues.push("unlocked package `" ++ act.name ++ "` present on disk but missing from `taut.lock`")
+            }
+        }
+        if issues.len() > 0 {
+            let b = text.TextBuilder.new()
+            b.push_line("FAIL-CLOSED: `taut.lock` SHA-256 integrity check failed:")
+            for iss in issues {
+                b.push("  - ")
+                b.push_line(iss)
+            }
+            return Err(b.finish())
+        }
+        Ok(self.packages.len())
+    }
+
+    pub pure fn to_json(self) json.JsonValue {
+        var obj = json.JsonValue.object()
+        obj.put("version", json.JInt(self.format_version))
+        var arr = json.JsonValue.array()
+        for p in self.packages {
+            arr.append(p.to_json())
+        }
+        obj.put("packages", arr)
+        obj
+    }
+}

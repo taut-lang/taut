@@ -1,0 +1,724 @@
+// packages/taut-pkg/semver.taut
+// Pure-Taut SemVer 2.0.0 Parser, Verified Total-Order Comparator, and Range Matcher
+// Supports `^`, `~`, `>=`, `<=`, `>`, `<`, `=`, `*` / `x`, and comma-AND constraints.
+
+import std.ffi
+import std.text
+
+// =========================================================================
+// 1. Nominal `@distinct` Domain Types & `@ffi.repr(UInt8)` Tag Enums
+// =========================================================================
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type SemVerMajor = Int where self >= 0
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type SemVerMinor = Int where self >= 0
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type SemVerPatch = Int where self >= 0
+
+@ffi.repr(UInt8)
+pub enum ConstraintOp {
+    OpExact    = 0
+    OpCaret    = 1
+    OpTilde    = 2
+    OpGe       = 3
+    OpLe       = 4
+    OpGt       = 5
+    OpLt       = 6
+    OpWildcard = 7
+}
+
+impl ConstraintOp {
+    pub pure fn symbol(self) Text {
+        match self {
+            OpExact => "="
+            OpCaret => "^"
+            OpTilde => "~"
+            OpGe => ">="
+            OpLe => "<="
+            OpGt => ">"
+            OpLt => "<"
+            OpWildcard => "*"
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+pub enum PkgErrKind {
+    ErrMalformedManifest = 0
+    ErrMissingField      = 1
+    ErrInvalidSemVer     = 2
+    ErrDependencyCycle   = 3
+    ErrVersionConflict   = 4
+    ErrLockfileMismatch  = 5
+    ErrWorkspaceInvalid  = 6
+    ErrIoFailure         = 7
+}
+
+impl PkgErrKind {
+    pub pure fn name(self) Text {
+        match self {
+            ErrMalformedManifest => "MalformedManifest"
+            ErrMissingField => "MissingField"
+            ErrInvalidSemVer => "InvalidSemVer"
+            ErrDependencyCycle => "DependencyCycle"
+            ErrVersionConflict => "VersionConflict"
+            ErrLockfileMismatch => "LockfileMismatch"
+            ErrWorkspaceInvalid => "WorkspaceInvalid"
+            ErrIoFailure => "IoFailure"
+        }
+    }
+}
+
+// =========================================================================
+// 2. Formally Verified SemVer Core Total-Order Algebra (L0Fast / L1 Z3)
+// =========================================================================
+
+/// Canonical 3-way lexicographic comparison over non-negative `(major, minor, patch)`.
+/// Returns `-1` if `a < b`, `0` if `a == b`, `1` if `a > b`.
+pub pure fn semver_cmp_core(
+    a_maj Int,
+    a_min Int,
+    a_pat Int,
+    b_maj Int,
+    b_min Int,
+    b_pat Int
+) Int
+    requires a_maj >= 0 && a_min >= 0 && a_pat >= 0
+    requires b_maj >= 0 && b_min >= 0 && b_pat >= 0
+    ensures result == -1 || result == 0 || result == 1
+    ensures (result == 0) == (a_maj == b_maj && a_min == b_min && a_pat == b_pat)
+{
+    if a_maj < b_maj {
+        return -1
+    }
+    if a_maj > b_maj {
+        return 1
+    }
+    if a_min < b_min {
+        return -1
+    }
+    if a_min > b_min {
+        return 1
+    }
+    if a_pat < b_pat {
+        return -1
+    }
+    if a_pat > b_pat {
+        return 1
+    }
+    0
+}
+
+/// Proves reflexivity: every version compares equal to itself.
+pub ghost pure fn lemma_semver_reflexive(maj Int, min Int, pat Int) Bool
+    requires maj >= 0 && min >= 0 && pat >= 0
+    ensures result
+{
+    semver_cmp_core(maj, min, pat, maj, min, pat) == 0
+}
+
+/// Proves antisymmetry: `cmp(a, b) == -cmp(b, a)` across all non-negative SemVer triples.
+pub ghost pure fn lemma_semver_antisymmetric(
+    a_maj Int,
+    a_min Int,
+    a_pat Int,
+    b_maj Int,
+    b_min Int,
+    b_pat Int
+) Bool
+    requires a_maj >= 0 && a_min >= 0 && a_pat >= 0
+    requires b_maj >= 0 && b_min >= 0 && b_pat >= 0
+    ensures result
+{
+    semver_cmp_core(a_maj, a_min, a_pat, b_maj, b_min, b_pat)
+    == -semver_cmp_core(b_maj, b_min, b_pat, a_maj, a_min, a_pat)
+}
+
+/// Proves transitivity: `a <= b` and `b <= c` implies `a <= c`.
+pub ghost pure fn lemma_semver_transitive(
+    a_maj Int,
+    a_min Int,
+    a_pat Int,
+    b_maj Int,
+    b_min Int,
+    b_pat Int,
+    c_maj Int,
+    c_min Int,
+    c_pat Int
+) Bool
+    requires a_maj >= 0 && a_min >= 0 && a_pat >= 0
+    requires b_maj >= 0 && b_min >= 0 && b_pat >= 0
+    requires c_maj >= 0 && c_min >= 0 && c_pat >= 0
+    requires semver_cmp_core(a_maj, a_min, a_pat, b_maj, b_min, b_pat) <= 0
+    requires semver_cmp_core(b_maj, b_min, b_pat, c_maj, c_min, c_pat) <= 0
+    ensures result
+{
+    semver_cmp_core(a_maj, a_min, a_pat, c_maj, c_min, c_pat) <= 0
+}
+
+// =========================================================================
+// 3. `SemVer` Record, Parser & SemVer 2.0.0 Precedence
+// =========================================================================
+
+pub record SemVer {
+    pub major      SemVerMajor
+    pub minor      SemVerMinor
+    pub patch      SemVerPatch
+    pub prerelease Text
+    pub build_meta Text
+}
+
+pure fn sv_parse_nonneg_part(raw Text, allow_leading_zero Bool) Result[Int, Text] {
+    let n = raw.len()
+    if n == 0 {
+        return Err("empty numeric SemVer component")
+    }
+    if n > 18 {
+        return Err("SemVer numeric component `" ++ raw ++ "` exceeds 18 digits")
+    }
+    if !allow_leading_zero && n > 1 && raw.byte_at(0) == b'0' {
+        return Err("SemVer numeric component `" ++ raw ++ "` must not have leading zeros")
+    }
+    var acc = 0
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+        invariant 0 <= acc && acc <= 999999999999999999
+    {
+        let ch = raw.byte_at(i)
+        if ch < b'0' || ch > b'9' {
+            return Err("invalid digit in SemVer component `" ++ raw ++ "`")
+        }
+        let d = ch - b'0'
+        if acc > 99999999999999999 {
+            return Err("SemVer numeric component overflow in `" ++ raw ++ "`")
+        }
+        acc = acc * 10 + d
+        i += 1
+    }
+    Ok(acc)
+}
+
+pure fn sv_is_ident_char(ch Int) Bool {
+    (ch >= b'0' && ch <= b'9')
+        || (ch >= b'a' && ch <= b'z')
+        || (ch >= b'A' && ch <= b'Z')
+        || ch == b'-'
+}
+
+pure fn sv_all_digits(s Text) Bool {
+    let n = s.len()
+    if n == 0 {
+        return false
+    }
+    var i = 0
+    while i < n {
+        let ch = s.byte_at(i)
+        if ch < b'0' || ch > b'9' {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+pure fn sv_split_dots(s Text) List[Text] {
+    var out List[Text] = []
+    let n = s.len()
+    var start = 0
+    var i = 0
+    while i < n {
+        if s.byte_at(i) == b'.' {
+            if start <= i {
+                out.push(s[start..i])
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    if start <= n {
+        out.push(s[start..n])
+    }
+    out
+}
+
+pure fn sv_validate_dot_idents(raw Text, is_prerelease Bool) Result[Bool, Text] {
+    if raw.is_empty() {
+        return Err("empty SemVer metadata/prerelease segment")
+    }
+    let parts = sv_split_dots(raw)
+    for p in parts {
+        let pn = p.len()
+        if pn == 0 {
+            return Err("empty dot-separated identifier in `" ++ raw ++ "`")
+        }
+        var i = 0
+        while i < pn {
+            if !sv_is_ident_char(p.byte_at(i)) {
+                return Err("invalid character in SemVer identifier `" ++ p ++ "`")
+            }
+            i += 1
+        }
+        if is_prerelease && sv_all_digits(p) && pn > 1 && p.byte_at(0) == b'0' {
+            return Err("numeric prerelease identifier `" ++ p ++ "` must not have leading zeros")
+        }
+    }
+    Ok(true)
+}
+
+pure fn sv_cmp_text_lex(a Text, b Text) Int {
+    let na = a.len()
+    let nb = b.len()
+    let limit = if na < nb { na } else { nb }
+    var i = 0
+    while i < limit {
+        let ca = a.byte_at(i)
+        let cb = b.byte_at(i)
+        if ca < cb {
+            return -1
+        }
+        if ca > cb {
+            return 1
+        }
+        i += 1
+    }
+    if na < nb {
+        return -1
+    }
+    if na > nb {
+        return 1
+    }
+    0
+}
+
+pure fn sv_cmp_prerelease(a Text, b Text) Int {
+    if a.is_empty() && b.is_empty() {
+        return 0
+    }
+    if a.is_empty() {
+        return 1
+    }
+    if b.is_empty() {
+        return -1
+    }
+    let pa = sv_split_dots(a)
+    let pb = sv_split_dots(b)
+    let na = pa.len()
+    let nb = pb.len()
+    let limit = if na < nb { na } else { nb }
+    var i = 0
+    while i < limit {
+        let ia = pa[i]
+        let ib = pb[i]
+        let a_num = sv_all_digits(ia)
+        let b_num = sv_all_digits(ib)
+        if a_num && b_num {
+            let va = match sv_parse_nonneg_part(ia, true) {
+                Ok(v) => v
+                Err(_) => 0
+            }
+            let vb = match sv_parse_nonneg_part(ib, true) {
+                Ok(v) => v
+                Err(_) => 0
+            }
+            if va < vb {
+                return -1
+            }
+            if va > vb {
+                return 1
+            }
+        } else if a_num && !b_num {
+            return -1
+        } else if !a_num && b_num {
+            return 1
+        } else {
+            let c = sv_cmp_text_lex(ia, ib)
+            if c != 0 {
+                return c
+            }
+        }
+        i += 1
+    }
+    if na < nb {
+        return -1
+    }
+    if na > nb {
+        return 1
+    }
+    0
+}
+
+impl SemVer {
+    pub pure fn new(major Int, minor Int, patch Int) SemVer
+        requires major >= 0 && minor >= 0 && patch >= 0
+    {
+        SemVer {
+            major = SemVerMajor.from(major),
+            minor = SemVerMinor.from(minor),
+            patch = SemVerPatch.from(patch),
+            prerelease = "",
+            build_meta = ""
+        }
+    }
+
+    /// Parses strict SemVer 2.0.0 (`MAJOR.MINOR.PATCH[-PRERELEASE][+BUILD]`).
+    pub pure fn parse(raw Text) Result[SemVer, Text] {
+        let s = raw.trim()
+        if s.is_empty() {
+            return Err("empty SemVer string")
+        }
+        let n = s.len()
+        var plus_pos = -1
+        var i = 0
+        while i < n {
+            if s.byte_at(i) == b'+' {
+                plus_pos = i
+                break
+            }
+            i += 1
+        }
+        let (before_build, build_meta) = if plus_pos >= 0 && plus_pos < n {
+            let bm = s[plus_pos + 1..n]
+            discard sv_validate_dot_idents(bm, false)?
+            (s[0..plus_pos], bm)
+        } else {
+            (s, "")
+        }
+
+        let bn = before_build.len()
+        var dash_pos = -1
+        var j = 0
+        while j < bn {
+            if before_build.byte_at(j) == b'-' {
+                dash_pos = j
+                break
+            }
+            j += 1
+        }
+        let (core, prerelease) = if dash_pos >= 0 && dash_pos < bn {
+            let pr = before_build[dash_pos + 1..bn]
+            discard sv_validate_dot_idents(pr, true)?
+            (before_build[0..dash_pos], pr)
+        } else {
+            (before_build, "")
+        }
+
+        let parts = sv_split_dots(core)
+        if parts.len() != 3 {
+            return Err("invalid SemVer `" ++ raw ++ "` (expected `MAJOR.MINOR.PATCH`)")
+        }
+        let maj = sv_parse_nonneg_part(parts[0], false)?
+        let min = sv_parse_nonneg_part(parts[1], false)?
+        let pat = sv_parse_nonneg_part(parts[2], false)?
+        if maj < 0 || min < 0 || pat < 0 {
+            return Err("negative SemVer component in `" ++ raw ++ "`")
+        }
+        Ok(SemVer {
+                major = SemVerMajor.from(maj),
+                minor = SemVerMinor.from(min),
+                patch = SemVerPatch.from(pat),
+                prerelease,
+                build_meta
+        })
+    }
+
+    /// Parses relaxed toolchain/API versions (`0.7`, `v0.7.2`, `taut0.7.2`, `taut-0.7.2`).
+    pub pure fn parse_toolchain(raw Text) Result[SemVer, Text] {
+        var s = raw.trim()
+        match s.strip_prefix("taut-") {
+            Some(r) => { s = r }
+            None => match s.strip_prefix("taut") {
+                Some(r) => { s = r }
+                None => match s.strip_prefix("v") {
+                    Some(r) => { s = r }
+                    None => {}
+                }
+            }
+        }
+        let parts = sv_split_dots(s)
+        if parts.len() == 2 {
+            return SemVer.parse(parts[0] ++ "." ++ parts[1] ++ ".0")
+        }
+        SemVer.parse(s)
+    }
+
+    /// SemVer 2.0.0 total precedence comparison (`-1`, `0`, `1`; ignores build metadata per §10).
+    pub pure fn cmp(self, other SemVer) Int
+        ensures result == -1 || result == 0 || result == 1
+    {
+        let core_c = semver_cmp_core(
+            self.major.raw(),
+            self.minor.raw(),
+            self.patch.raw(),
+            other.major.raw(),
+            other.minor.raw(),
+            other.patch.raw()
+        )
+        if core_c != 0 {
+            return core_c
+        }
+        sv_cmp_prerelease(self.prerelease, other.prerelease)
+    }
+
+    pub pure fn equals(self, other SemVer) Bool {
+        self.cmp(other) == 0
+    }
+
+    pub pure fn lt(self, other SemVer) Bool {
+        self.cmp(other) < 0
+    }
+
+    pub pure fn le(self, other SemVer) Bool {
+        self.cmp(other) <= 0
+    }
+
+    pub pure fn gt(self, other SemVer) Bool {
+        self.cmp(other) > 0
+    }
+
+    pub pure fn ge(self, other SemVer) Bool {
+        self.cmp(other) >= 0
+    }
+
+    pub pure fn to_text(self) Text {
+        let b = text.TextBuilder.new()
+        b.push_int(self.major.raw())
+        b.push(".")
+        b.push_int(self.minor.raw())
+        b.push(".")
+        b.push_int(self.patch.raw())
+        if !self.prerelease.is_empty() {
+            b.push("-")
+            b.push(self.prerelease)
+        }
+        if !self.build_meta.is_empty() {
+            b.push("+")
+            b.push(self.build_meta)
+        }
+        b.finish()
+    }
+}
+
+// =========================================================================
+// 4. SemVer Range Requirements (`^`, `~`, `>=`, `<=`, `>`, `<`, `=`, `*`, `,`)
+// =========================================================================
+
+pub record VersionPredicate {
+    pub op        ConstraintOp
+    pub version   SemVer
+    pub has_major Bool
+    pub has_minor Bool
+    pub has_patch Bool
+}
+
+pub record VersionReq {
+    pub raw        Text
+    pub predicates List[VersionPredicate]
+}
+
+pure fn sv_is_wildcard_tok(s Text) Bool {
+    s == "*" || s == "x" || s == "X"
+}
+
+pure fn sv_parse_partial_version(raw Text) Result[(SemVer, Bool, Bool, Bool, Bool), Text] {
+    let s = raw.trim()
+    if sv_is_wildcard_tok(s) {
+        return Ok((SemVer.new(0, 0, 0), false, false, false, true))
+    }
+    if s.contains("-") || s.contains("+") {
+        let full = SemVer.parse(s)?
+        return Ok((full, true, true, true, false))
+    }
+    let parts = sv_split_dots(s)
+    let pn = parts.len()
+    if pn < 1 || pn > 3 {
+        return Err("invalid version pattern `" ++ raw ++ "`")
+    }
+    if sv_is_wildcard_tok(parts[0]) {
+        return Ok((SemVer.new(0, 0, 0), false, false, false, true))
+    }
+    let maj = sv_parse_nonneg_part(parts[0], false)?
+    if maj < 0 {
+        return Err("invalid major version in `" ++ raw ++ "`")
+    }
+    if pn == 1 {
+        return Ok((SemVer.new(maj, 0, 0), true, false, false, false))
+    }
+    if sv_is_wildcard_tok(parts[1]) {
+        return Ok((SemVer.new(maj, 0, 0), true, false, false, true))
+    }
+    let min = sv_parse_nonneg_part(parts[1], false)?
+    if min < 0 {
+        return Err("invalid minor version in `" ++ raw ++ "`")
+    }
+    if pn == 2 {
+        return Ok((SemVer.new(maj, min, 0), true, true, false, false))
+    }
+    if sv_is_wildcard_tok(parts[2]) {
+        return Ok((SemVer.new(maj, min, 0), true, true, false, true))
+    }
+    let pat = sv_parse_nonneg_part(parts[2], false)?
+    if pat < 0 {
+        return Err("invalid patch version in `" ++ raw ++ "`")
+    }
+    Ok((SemVer.new(maj, min, pat), true, true, true, false))
+}
+
+pure fn sv_parse_single_pred(raw Text) Result[VersionPredicate, Text] {
+    let s = raw.trim()
+    if s.is_empty() {
+        return Err("empty version requirement clause")
+    }
+    if sv_is_wildcard_tok(s) {
+        return Ok(VersionPredicate {
+                op = OpWildcard,
+                version = SemVer.new(0, 0, 0),
+                has_major = false,
+                has_minor = false,
+                has_patch = false
+        })
+    }
+    var op = OpCaret
+    var rest = s
+    if s.starts_with(">=") {
+        op = OpGe
+        rest = s[2..s.len()].trim()
+    } else if s.starts_with("<=") {
+        op = OpLe
+        rest = s[2..s.len()].trim()
+    } else if s.starts_with(">") {
+        op = OpGt
+        rest = s[1..s.len()].trim()
+    } else if s.starts_with("<") {
+        op = OpLt
+        rest = s[1..s.len()].trim()
+    } else if s.starts_with("=") {
+        op = OpExact
+        rest = s[1..s.len()].trim()
+    } else if s.starts_with("^") {
+        op = OpCaret
+        rest = s[1..s.len()].trim()
+    } else if s.starts_with("~") {
+        op = OpTilde
+        rest = s[1..s.len()].trim()
+    }
+    let (ver, has_major, has_minor, has_patch, is_wild) = sv_parse_partial_version(rest)?
+    let final_op = if is_wild { OpWildcard } else { op }
+    Ok(VersionPredicate { op = final_op, version = ver, has_major, has_minor, has_patch })
+}
+
+impl VersionPredicate {
+    pub pure fn matches(self, v SemVer) Bool {
+        let lo = self.version
+        let maj = lo.major.raw()
+        let min = lo.minor.raw()
+        let pat = lo.patch.raw()
+        match self.op {
+            OpWildcard => {
+                if !self.has_major {
+                    return v.prerelease.is_empty()
+                }
+                if !self.has_minor {
+                    return v.major.raw() == maj && v.prerelease.is_empty()
+                }
+                v.major.raw() == maj && v.minor.raw() == min && v.prerelease.is_empty()
+            }
+            OpExact => {
+                if self.has_patch {
+                    return v.cmp(lo) == 0
+                }
+                if self.has_minor {
+                    return v.major.raw() == maj && v.minor.raw() == min && v.prerelease.is_empty()
+                }
+                v.major.raw() == maj && v.prerelease.is_empty()
+            }
+            OpGe => v.ge(lo)
+            OpLe => v.le(lo)
+            OpGt => v.gt(lo)
+            OpLt => v.lt(lo)
+            OpTilde => {
+                if !v.ge(lo) {
+                    return false
+                }
+                if !self.has_minor {
+                    if maj < 999999999999999999 {
+                        return v.lt(SemVer.new(maj + 1, 0, 0))
+                    }
+                    return true
+                }
+                if min < 999999999999999999 {
+                    return v.lt(SemVer.new(maj, min + 1, 0))
+                }
+                true
+            }
+            OpCaret => {
+                if !v.ge(lo) {
+                    return false
+                }
+                if maj > 0 {
+                    if maj < 999999999999999999 {
+                        return v.lt(SemVer.new(maj + 1, 0, 0))
+                    }
+                    return true
+                }
+                if !self.has_minor {
+                    return v.lt(SemVer.new(1, 0, 0))
+                }
+                if min > 0 || !self.has_patch {
+                    if min < 999999999999999999 {
+                        return v.lt(SemVer.new(0, min + 1, 0))
+                    }
+                    return true
+                }
+                if pat < 999999999999999999 {
+                    return v.lt(SemVer.new(0, 0, pat + 1))
+                }
+                true
+            }
+        }
+    }
+}
+
+impl VersionReq {
+    /// Parses a comma-separated AND version requirement (e.g. `">=1.2.0, <2.0.0"`, `"^0.6.1"`, `"*"`).
+    pub pure fn parse(raw Text) Result[VersionReq, Text] {
+        let s = raw.trim()
+        if s.is_empty() {
+            return Err("empty version requirement")
+        }
+        var preds List[VersionPredicate] = []
+        let n = s.len()
+        var start = 0
+        var i = 0
+        while i < n {
+            if s.byte_at(i) == b',' {
+                if start <= i {
+                    let p = sv_parse_single_pred(s[start..i])?
+                    preds.push(p)
+                }
+                start = i + 1
+            }
+            i += 1
+        }
+        if start <= n {
+            let p = sv_parse_single_pred(s[start..n])?
+            preds.push(p)
+        }
+        if preds.len() == 0 {
+            return Err("version requirement contains no predicates")
+        }
+        Ok(VersionReq { raw = s, predicates = preds })
+    }
+
+    pub pure fn matches(self, v SemVer) Bool {
+        for p in self.predicates {
+            if !p.matches(v) {
+                return false
+            }
+        }
+        true
+    }
+}

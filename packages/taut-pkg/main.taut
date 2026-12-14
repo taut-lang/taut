@@ -1,0 +1,287 @@
+// packages/taut-pkg/main.taut
+// Standalone Pure-Taut Package Manager CLI (`D-75` Stage 1, `crates/taut-pkg` parity).
+// Usage:
+//   taut-pkg <check-manifest|resolve|verify-lock|lock|tree> [--dir <path>] [--json]
+
+import std.encoding.json
+import std.ffi
+import std.os.args
+import std.os.fs
+import std.os.io
+import std.os.path
+import std.text
+
+@ffi.repr(UInt8)
+pub enum PkgCliCmd {
+    CmdCheckManifest = 0
+    CmdResolve       = 1
+    CmdVerifyLock    = 2
+    CmdLock          = 3
+    CmdTree          = 4
+    CmdHelp          = 5
+}
+
+impl PkgCliCmd {
+    pub pure fn parse(raw Text) Result[PkgCliCmd, Text] {
+        let s = raw.trim().to_ascii_lower()
+        if s == "check-manifest" || s == "check_manifest" {
+            return Ok(CmdCheckManifest)
+        }
+        if s == "resolve" {
+            return Ok(CmdResolve)
+        }
+        if s == "verify-lock" || s == "verify_lock" {
+            return Ok(CmdVerifyLock)
+        }
+        if s == "lock" {
+            return Ok(CmdLock)
+        }
+        if s == "tree" {
+            return Ok(CmdTree)
+        }
+        if s == "help" || s == "--help" || s == "-h" {
+            return Ok(CmdHelp)
+        }
+        Err("unknown subcommand `" ++ raw ++ "` (expected: check-manifest|resolve|verify-lock|lock|tree|help)")
+    }
+
+    pub pure fn name(self) Text {
+        match self {
+            CmdCheckManifest => "check-manifest"
+            CmdResolve => "resolve"
+            CmdVerifyLock => "verify-lock"
+            CmdLock => "lock"
+            CmdTree => "tree"
+            CmdHelp => "help"
+        }
+    }
+}
+
+pub record PkgCliConfig {
+    pub cmd     PkgCliCmd
+    pub dir     Text
+    pub out     Text
+    pub as_json Bool
+}
+
+pub record PkgCli {
+    pub version Text
+}
+
+impl PkgCli {
+    pub pure fn new() PkgCli {
+        PkgCli { version = "0.6.1" }
+    }
+
+    pub pure fn usage() Text {
+        let b = text.TextBuilder.new()
+        b.push_line("taut-pkg — Pure-Taut Package Manager, Manifest, Lockfile & DAG Resolver")
+        b.push_line("")
+        b.push_line("Usage:")
+        b.push_line("  taut-pkg check-manifest [--dir <path>] [--json]")
+        b.push_line("  taut-pkg resolve        [--dir <path>] [--json]")
+        b.push_line("  taut-pkg verify-lock    [--dir <path>] [--json]")
+        b.push_line("  taut-pkg lock           [--dir <path>] [--out <taut.lock>]")
+        b.push_line("  taut-pkg tree           [--dir <path>] [--json]")
+        b.push_line("")
+        b.push_line("Options:")
+        b.push_line("  --dir <path>   Package or workspace directory (default: `.`)")
+        b.push_line("  --out <file>   Output lockfile path for `lock` (default: `<dir>/taut.lock`)")
+        b.push_line("  --json         Emit structured JSON output")
+        b.push_line("  -h, --help     Show this usage message")
+        b.finish()
+    }
+
+    /// Parses CLI argument tokens (`argv[1..]`) purely with zero I/O.
+    pub pure fn parse_config(self, argv List[Text]) Result[PkgCliConfig, Text] {
+        let parsed = args.parse_args(argv, ["dir", "d", "out", "o"])
+        if parsed.has_flag("help") || parsed.has_flag("h") {
+            return Ok(PkgCliConfig {
+                    cmd = CmdHelp,
+                    dir = ".",
+                    out = "",
+                    as_json = false
+            })
+        }
+        let pos = parsed.positionals()
+        if pos.len() == 0 {
+            return Err("missing subcommand (expected: check-manifest|resolve|verify-lock|lock|tree)")
+        }
+        let cmd = PkgCliCmd.parse(pos[0])?
+        let dir = match parsed.get_opt("dir") {
+            Some(d) => d.trim()
+            None => match parsed.get_opt("d") {
+                Some(d2) => d2.trim()
+                None => "."
+            }
+        }
+        if dir.is_empty() {
+            return Err("`--dir` path must not be empty")
+        }
+        let out = match parsed.get_opt("out") {
+            Some(o) => o.trim()
+            None => parsed.get_opt_or("o", "").trim()
+        }
+        let as_json = parsed.has_flag("json")
+        Ok(PkgCliConfig { cmd, dir, out, as_json })
+    }
+
+    /// Executes the parsed subcommand against disk files and returns process exit code.
+    pub fn execute(self, cfg PkgCliConfig) Int {
+        let resolver = PkgResolver.new()
+        match cfg.cmd {
+            CmdHelp => {
+                io.Console.println(PkgCli.usage())
+                0
+            }
+            CmdCheckManifest => {
+                match Manifest.load_from_dir(cfg.dir) {
+                    Ok(m) => {
+                        if cfg.as_json {
+                            io.Console.println(m.to_json().stringify())
+                        } else if m.is_workspace_only() {
+                            io.Console.println(
+                                "PASS: valid workspace manifest at `"
+                                ++ cfg.dir
+                                ++ "` ("
+                                ++ m.workspace_members.len().to_text()
+                                ++ " member(s))"
+                            )
+                        } else {
+                            io.Console.println(
+                                "PASS: valid package `"
+                                ++ m.name
+                                ++ "` v"
+                                ++ m.version
+                                ++ " ("
+                                ++ m.dependencies.len().to_text()
+                                ++ " dep(s))"
+                            )
+                        }
+                        0
+                    }
+                    Err(e) => {
+                        io.Console.eprintln("error: " ++ e)
+                        1
+                    }
+                }
+            }
+            CmdResolve => {
+                match resolver.resolve_dir(cfg.dir) {
+                    Ok(rep) => {
+                        if cfg.as_json {
+                            io.Console.println(rep.to_json_string())
+                        } else {
+                            io.Console.println(rep.format_tree())
+                        }
+                        0
+                    }
+                    Err(e) => {
+                        io.Console.eprintln("error: " ++ e)
+                        1
+                    }
+                }
+            }
+            CmdTree => {
+                match resolver.resolve_dir(cfg.dir) {
+                    Ok(rep) => {
+                        if cfg.as_json {
+                            io.Console.println(rep.to_json_string())
+                        } else {
+                            io.Console.println(rep.format_tree())
+                        }
+                        0
+                    }
+                    Err(e) => {
+                        io.Console.eprintln("error: " ++ e)
+                        1
+                    }
+                }
+            }
+            CmdLock => {
+                match resolver.generate_lockfile_for_dir(cfg.dir) {
+                    Ok(lf) => {
+                        let dst = if cfg.out.is_empty() {
+                            path.Path.join(cfg.dir, "taut.lock")
+                        } else {
+                            cfg.out
+                        }
+                        match fs.write(dst, lf.to_toml()) {
+                            Ok(_) => {
+                                if cfg.as_json {
+                                    io.Console.println(lf.to_json().stringify())
+                                } else {
+                                    io.Console.println(
+                                        "Locked "
+                                        ++ lf.packages.len().to_text()
+                                        ++ " package(s) -> `"
+                                        ++ dst
+                                        ++ "`"
+                                    )
+                                }
+                                0
+                            }
+                            Err(e) => {
+                                io.Console.eprintln("error: failed to write `" ++ dst ++ "`: " ++ e.message())
+                                1
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        io.Console.eprintln("error: " ++ e)
+                        1
+                    }
+                }
+            }
+            CmdVerifyLock => {
+                match resolver.verify_lockfile_dir(cfg.dir) {
+                    Ok(count) => {
+                        if cfg.as_json {
+                            var obj = json.JsonValue.object()
+                            obj.put("integrity_ok", json.JBool(true))
+                            obj.put("package_count", json.JInt(count))
+                            io.Console.println(obj.stringify())
+                        } else {
+                            io.Console.println(
+                                "PASS: `taut.lock` SHA-256 verified (" ++ count.to_text() ++ " package(s))"
+                            )
+                        }
+                        0
+                    }
+                    Err(e) => {
+                        if cfg.as_json {
+                            var obj = json.JsonValue.object()
+                            obj.put("integrity_ok", json.JBool(false))
+                            obj.put("error", json.JStr(e))
+                            io.Console.println(obj.stringify())
+                        } else {
+                            io.Console.eprintln(e)
+                        }
+                        1
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn main() Int {
+    let cli = PkgCli.new()
+    let raw_argv = args.argv()
+    var cli_args List[Text] = []
+    let n = raw_argv.len()
+    var i = 1
+    while i < n {
+        cli_args.push(raw_argv[i])
+        i += 1
+    }
+    let cfg = match cli.parse_config(cli_args) {
+        Ok(c) => c
+        Err(e) => {
+            io.Console.eprintln("error: " ++ e)
+            io.Console.eprintln(PkgCli.usage())
+            return 2
+        }
+    }
+    cli.execute(cfg)
+}

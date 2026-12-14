@@ -1,0 +1,353 @@
+// packages/taut-pkg/pkg_test.taut
+// Comprehensive Unit & Fail-Closed Test Suite for `packages/taut-pkg/` (`live=0` on AOT & Kova).
+// Covers SemVer 2.0.0 ranges, `taut.toml` parsing & roundtrip, 3-color DFS topological DAG &
+// cycle detection (`E0111`), `taut.lock` SHA-256 tamper rejection, and CLI parsing.
+
+import std.crypto
+import std.testing
+import std.text
+
+fn must_semver(raw Text) SemVer {
+    match SemVer.parse(raw) {
+        Ok(v) => v
+        Err(e) => {
+            testing.assert_true(false, "SemVer.parse failed for `" ++ raw ++ "`: " ++ e)
+            SemVer.new(0, 0, 0)
+        }
+    }
+}
+
+fn must_req(raw Text) VersionReq {
+    match VersionReq.parse(raw) {
+        Ok(r) => r
+        Err(e) => {
+            testing.assert_true(false, "VersionReq.parse failed for `" ++ raw ++ "`: " ++ e)
+            VersionReq { raw = "", predicates = [] }
+        }
+    }
+}
+
+fn must_manifest(src Text, dir Text) Manifest {
+    match Manifest.parse(src, dir) {
+        Ok(m) => m
+        Err(e) => {
+            testing.assert_true(false, "Manifest.parse failed: " ++ e)
+            Manifest {
+                name = "err",
+                version = "0.0.0",
+                edition = "2026",
+                description = "",
+                taut_floor = "",
+                toolchain = "",
+                private_pkg = false,
+                include = [],
+                dependencies = [],
+                workspace_members = [],
+                features = [],
+                compat = [],
+                root_dir = dir
+            }
+        }
+    }
+}
+
+@test
+fn test_semver_parsing_ordering_and_ranges() {
+    let v100 = must_semver("1.0.0")
+    let v123 = must_semver("1.2.3")
+    let v129 = must_semver("1.2.9")
+    let v130 = must_semver("1.3.0")
+    let v200 = must_semver("2.0.0")
+    let v023 = must_semver("0.2.3")
+    let v029 = must_semver("0.2.9")
+    let v030 = must_semver("0.3.0")
+    let v003 = must_semver("0.0.3")
+    let v004 = must_semver("0.0.4")
+    let pre1 = must_semver("1.0.0-alpha.1")
+    let pre2 = must_semver("1.0.0-alpha.2")
+    let pre_beta = must_semver("1.0.0-beta")
+    let build_a = must_semver("1.0.0+build.1")
+    let build_b = must_semver("1.0.0+build.99")
+
+    // SemVer 2.0.0 precedence: prerelease < release; build metadata ignored
+    testing.assert_true(pre1.lt(pre2), "alpha.1 < alpha.2")
+    testing.assert_true(pre2.lt(pre_beta), "alpha.2 < beta")
+    testing.assert_true(pre_beta.lt(v100), "prerelease < normal release")
+    testing.assert_true(build_a.equals(build_b), "build metadata ignored in precedence")
+    testing.assert_eq_text(pre1.to_text(), "1.0.0-alpha.1", "roundtrip to_text")
+
+    // Caret (`^`) rules across 1.x, 0.2.x, 0.0.3
+    let r_caret_1 = must_req("^1.2.3")
+    testing.assert_true(r_caret_1.matches(v123), "^1.2.3 matches 1.2.3")
+    testing.assert_true(r_caret_1.matches(v130), "^1.2.3 matches 1.3.0")
+    testing.assert_false(r_caret_1.matches(v100), "^1.2.3 rejects 1.0.0")
+    testing.assert_false(r_caret_1.matches(v200), "^1.2.3 rejects 2.0.0")
+
+    let r_caret_02 = must_req("^0.2.3")
+    testing.assert_true(r_caret_02.matches(v023), "^0.2.3 matches 0.2.3")
+    testing.assert_true(r_caret_02.matches(v029), "^0.2.3 matches 0.2.9")
+    testing.assert_false(r_caret_02.matches(v030), "^0.2.3 rejects 0.3.0")
+
+    let r_caret_003 = must_req("^0.0.3")
+    testing.assert_true(r_caret_003.matches(v003), "^0.0.3 matches 0.0.3")
+    testing.assert_false(r_caret_003.matches(v004), "^0.0.3 rejects 0.0.4")
+
+    // Tilde (`~`) rules
+    let r_tilde = must_req("~1.2.3")
+    testing.assert_true(r_tilde.matches(v123), "~1.2.3 matches 1.2.3")
+    testing.assert_true(r_tilde.matches(v129), "~1.2.3 matches 1.2.9")
+    testing.assert_false(r_tilde.matches(v130), "~1.2.3 rejects 1.3.0")
+
+    // Comma-AND compound range + exact + wildcard
+    let r_and = must_req(">=1.2.0, <2.0.0")
+    testing.assert_true(r_and.matches(v123), "range matches 1.2.3")
+    testing.assert_false(r_and.matches(v100), "range rejects 1.0.0")
+    testing.assert_false(r_and.matches(v200), "range rejects 2.0.0")
+
+    let r_eq = must_req("=1.2.3")
+    testing.assert_true(r_eq.matches(v123), "=1.2.3 matches 1.2.3")
+    testing.assert_false(r_eq.matches(v129), "=1.2.3 rejects 1.2.9")
+
+    let r_wild = must_req("*")
+    testing.assert_true(r_wild.matches(v200), "* matches 2.0.0")
+    let r_wild_0 = must_req("0.*")
+    testing.assert_true(r_wild_0.matches(v023), "0.* matches 0.2.3")
+    testing.assert_false(r_wild_0.matches(v100), "0.* rejects 1.0.0")
+
+    // Fail-closed invalid SemVer negative controls
+    let bad_versions = ["", "1.2", "01.2.3", "1.2.3.4", "1.2.a", "1.0.0-", "1.0.0+"]
+    for bv in bad_versions {
+        match SemVer.parse(bv) {
+            Ok(_) => testing.assert_true(false, "invalid SemVer must fail: " ++ bv)
+            Err(e) => testing.assert_true(!e.is_empty(), "non-empty error")
+        }
+    }
+}
+
+@test
+fn test_manifest_parse_roundtrip_and_fail_closed() {
+    let b = text.TextBuilder.new()
+    b.push_line("# Realistic Taut package manifest")
+    b.push_line("[package]")
+    b.push_line("name = \"demo_app\"")
+    b.push_line("version = \"0.6.1\"")
+    b.push_line("edition = \"2026\"")
+    b.push_line("taut = \"0.6\"")
+    b.push_line("toolchain = \"taut0.6.1\"")
+    b.push_line("")
+    b.push_line("[dependencies]")
+    b.push_line("core_lib = { path = \"../core_lib\", version = \"^0.6.0\" }")
+    b.push_line("kova_sdk = { git = \"https://github.com/taut-lang/taut-kit\", tag = \"v0.2.0\" }")
+    b.push_line("json_ext = \"~1.4.0\"")
+    b.push_line("")
+    b.push_line("[features]")
+    b.push_line("default = [\"fast_simd\"]")
+    b.push_line("fast_simd = []")
+    b.push_line("")
+    b.push_line("[compat]")
+    b.push_line("strict_overflow = \"true\"")
+    let src = b.finish()
+
+    let m = must_manifest(src, "/repo/demo_app")
+    testing.assert_eq_text(m.name, "demo_app", "package name")
+    testing.assert_eq_text(m.version, "0.6.1", "package version")
+    testing.assert_eq_text(m.edition, "2026", "edition")
+    testing.assert_eq_text(m.toolchain, "taut0.6.1", "toolchain")
+    testing.assert_eq_int(m.dependencies.len(), 3, "3 dependencies")
+    testing.assert_eq_text(m.dependencies[0].source_kind.name(), "path", "dep 0 path")
+    testing.assert_eq_text(m.dependencies[1].source_kind.name(), "git", "dep 1 git")
+    testing.assert_eq_text(m.dependencies[1].git_ref_label(), "v0.2.0", "dep 1 tag ref")
+    testing.assert_eq_text(m.dependencies[2].source_kind.name(), "registry", "dep 2 registry")
+    testing.assert_eq_int(m.features.len(), 2, "2 features")
+    testing.assert_eq_int(m.compat.len(), 1, "1 compat entry")
+
+    // Roundtrip to_toml -> parse
+    let rt = must_manifest(m.to_toml(), "/repo/demo_app")
+    testing.assert_eq_text(rt.name, m.name, "roundtrip name")
+    testing.assert_eq_text(rt.version, m.version, "roundtrip version")
+    testing.assert_eq_int(rt.dependencies.len(), 3, "roundtrip deps")
+
+    // Workspace-only root manifest (like repo root `taut.toml`)
+    let ws = must_manifest("[workspace]\nmembers = [\"packages/taut-evolve\", \"packages/taut-pkg\"]\n", "/repo")
+    testing.assert_true(ws.is_workspace_only(), "workspace-only root")
+    testing.assert_eq_int(ws.workspace_members.len(), 2, "2 workspace members")
+
+    // Fail-closed malformed manifest cases
+    let bad_tomls = [
+        "[package]\nversion = \"1.0.0\"\n",
+        "[package]\nname = \"bad\"\nversion = \"not-semver\"\n",
+        "[package]\nname = \"unclosed\n",
+        "[package\nname = \"broken_header\"\n",
+        "[package]\nname = \"dup\"\n[dependencies]\na = \"^1.0\"\na = \"^2.0\"\n",
+        "[package]\nname = \"no_eq\"\njust_garbage_line\n"
+    ]
+    for bad in bad_tomls {
+        match Manifest.parse(bad, "/tmp") {
+            Ok(_) => testing.assert_true(false, "malformed manifest must fail: " ++ bad)
+            Err(e) => testing.assert_true(!e.is_empty(), "non-empty manifest error")
+        }
+    }
+}
+
+@test
+fn test_resolver_diamond_dag_cycles_and_version_conflicts() {
+    let m_base = must_manifest("[package]\nname = \"base\"\nversion = \"1.2.0\"\n", "/ws/base")
+    let m_left = must_manifest(
+        "[package]\nname = \"left\"\nversion = \"1.0.0\"\n[dependencies]\nbase = { path = \"../base\", version = \"^1.1.0\" }\n",
+        "/ws/left"
+    )
+    let m_right = must_manifest(
+        "[package]\nname = \"right\"\nversion = \"1.0.0\"\n[dependencies]\nbase = { path = \"../base\", version = \">=1.0.0, <2.0.0\" }\n",
+        "/ws/right"
+    )
+    let m_app = must_manifest(
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\nleft = { path = \"../left\", version = \"^1.0.0\" }\nright = { path = \"../right\", version = \"^1.0.0\" }\n",
+        "/ws/app"
+    )
+
+    let res = PkgResolver.new()
+    // Deterministic topological order independent of input slice permutation
+    let rep1 = match res.resolve_manifests([m_app, m_right, m_left, m_base], []) {
+        Ok(r) => r
+        Err(e) => {
+            testing.assert_true(false, "diamond DAG should resolve: " ++ e)
+            ResolveReport { ok = false, topo_order = [], nodes = [], workspace_members = [], diagnostics = [] }
+        }
+    }
+    let rep2 = match res.resolve_manifests([m_base, m_left, m_app, m_right], []) {
+        Ok(r) => r
+        Err(e) => {
+            testing.assert_true(false, "permuted diamond DAG should resolve: " ++ e)
+            rep1
+        }
+    }
+    testing.assert_eq_int(rep1.topo_order.len(), 4, "4 resolved packages")
+    testing.assert_eq_text(rep1.topo_order[0], "base", "base builds first")
+    testing.assert_eq_text(rep1.topo_order[1], "left", "left builds second (lexicographic)")
+    testing.assert_eq_text(rep1.topo_order[2], "right", "right builds third")
+    testing.assert_eq_text(rep1.topo_order[3], "app", "app builds last")
+    testing.assert_eq_text(rep1.to_json_string(), rep2.to_json_string(), "topological order is permutation-invariant")
+
+    // Negative control 1: 3-node cycle (`a -> b -> c -> a`) must fail with `E0111` + cycle chain
+    let cyc_a = must_manifest("[package]\nname = \"a\"\nversion = \"1.0.0\"\n[dependencies]\nb = { path = \"../b\" }\n", "/c/a")
+    let cyc_b = must_manifest("[package]\nname = \"b\"\nversion = \"1.0.0\"\n[dependencies]\nc = { path = \"../c\" }\n", "/c/b")
+    let cyc_c = must_manifest("[package]\nname = \"c\"\nversion = \"1.0.0\"\n[dependencies]\na = { path = \"../a\" }\n", "/c/c")
+    match res.resolve_manifests([cyc_a, cyc_b, cyc_c], []) {
+        Ok(_) => testing.assert_true(false, "cyclic dependency graph MUST fail closed")
+        Err(msg) => {
+            testing.assert_contains_text(msg, "E0111", "cycle error has E0111")
+            testing.assert_contains_text(msg, "a -> b -> c -> a", "reports exact cycle chain")
+        }
+    }
+
+    // Negative control 2: SemVer conflict
+    let conflict_app = must_manifest(
+        "[package]\nname = \"bad_app\"\nversion = \"0.1.0\"\n[dependencies]\nbase = { path = \"../base\", version = \"^2.0.0\" }\n",
+        "/ws/bad_app"
+    )
+    match res.resolve_manifests([conflict_app, m_base], []) {
+        Ok(_) => testing.assert_true(false, "SemVer conflict MUST fail closed")
+        Err(msg) => testing.assert_contains_text(msg, "version conflict", "reports SemVer conflict")
+    }
+
+    // Negative control 3: duplicate package name
+    match res.resolve_manifests([m_base, m_base], []) {
+        Ok(_) => testing.assert_true(false, "duplicate package name MUST fail closed")
+        Err(msg) => testing.assert_contains_text(msg, "duplicate package name", "reports duplicate package name")
+    }
+}
+
+@test
+fn test_lockfile_roundtrip_and_tampered_sha256_rejection() {
+    let h_base = crypto.sha256_hex("base-tree-v1")
+    let h_app = crypto.sha256_hex("app-tree-v1")
+    let lf = Lockfile.new([
+            LockedPkg {
+                idx = LockEntryIdx.from(0),
+                name = "app",
+                version = "0.1.0",
+                source = "path:.",
+                sha256 = h_app,
+                dependencies = ["base"]
+            },
+            LockedPkg {
+                idx = LockEntryIdx.from(1),
+                name = "base",
+                version = "1.2.0",
+                source = "path:../base",
+                sha256 = h_base,
+                dependencies = []
+            }
+    ])
+
+    let toml_out = lf.to_toml()
+    testing.assert_contains_text(toml_out, "version = 1", "lockfile version")
+    testing.assert_contains_text(toml_out, "[[package]]", "lockfile package block")
+    testing.assert_contains_text(toml_out, "dependencies = [\"base\"]", "lockfile deps")
+
+    let parsed = match Lockfile.parse(toml_out) {
+        Ok(p) => p
+        Err(e) => {
+            testing.assert_true(false, "Lockfile.parse roundtrip failed: " ++ e)
+            lf
+        }
+    }
+    let actual = [
+        ActualPkgDigest { name = "app", version = "0.1.0", sha256 = h_app },
+        ActualPkgDigest { name = "base", version = "1.2.0", sha256 = h_base }
+    ]
+    match parsed.verify_integrity(actual) {
+        Ok(cnt) => testing.assert_eq_int(cnt, 2, "2 packages verified")
+        Err(e) => testing.assert_true(false, "valid lockfile should verify: " ++ e)
+    }
+
+    // Tampered SHA-256 negative control
+    let tampered_actual = [
+        ActualPkgDigest { name = "app", version = "0.1.0", sha256 = h_app },
+        ActualPkgDigest { name = "base", version = "1.2.0", sha256 = crypto.sha256_hex("tampered-base") }
+    ]
+    match parsed.verify_integrity(tampered_actual) {
+        Ok(_) => testing.assert_true(false, "tampered SHA-256 MUST fail closed")
+        Err(msg) => testing.assert_contains_text(msg, "SHA-256 mismatch", "detects tampered digest")
+    }
+
+    // Placeholder `unsynced` digest negative control
+    let unsynced_lf = Lockfile.new([
+            LockedPkg {
+                idx = LockEntryIdx.from(0),
+                name = "app",
+                version = "0.1.0",
+                source = "path:.",
+                sha256 = "unsynced",
+                dependencies = []
+            }
+    ])
+    match unsynced_lf.verify_integrity([ActualPkgDigest { name = "app", version = "0.1.0", sha256 = h_app }]) {
+        Ok(_) => testing.assert_true(false, "unsynced placeholder MUST fail closed")
+        Err(msg) => testing.assert_contains_text(msg, "non-verified digest", "rejects unsynced placeholder")
+    }
+}
+
+@test
+fn test_cli_arg_parsing() {
+    let cli = PkgCli.new()
+    match cli.parse_config(["resolve", "--dir", "packages/taut-evolve", "--json"]) {
+        Ok(cfg) => {
+            testing.assert_eq_text(cfg.cmd.name(), "resolve", "cmd resolve")
+            testing.assert_eq_text(cfg.dir, "packages/taut-evolve", "dir")
+            testing.assert_true(cfg.as_json, "as_json")
+        }
+        Err(e) => testing.assert_true(false, "valid resolve args should parse: " ++ e)
+    }
+    match cli.parse_config(["verify-lock", "--dir", "/tmp/proj"]) {
+        Ok(cfg) => {
+            testing.assert_eq_text(cfg.cmd.name(), "verify-lock", "cmd verify-lock")
+            testing.assert_eq_text(cfg.dir, "/tmp/proj", "dir")
+        }
+        Err(e) => testing.assert_true(false, "valid verify-lock args should parse: " ++ e)
+    }
+    match cli.parse_config(["unknown-cmd"]) {
+        Ok(_) => testing.assert_true(false, "unknown subcommand must fail")
+        Err(e) => testing.assert_contains_text(e, "unknown subcommand", "error reports unknown subcommand")
+    }
+}
