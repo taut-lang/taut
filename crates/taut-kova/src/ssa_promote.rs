@@ -587,7 +587,7 @@ pub(crate) fn emit_select_diamond(
                     }
                     other => return Err(format!("Kova backend: unsupported diamond unary op `{}`", other)),
                 },
-                MirInst::BinOp { dst, op, lhs, rhs, .. } => {
+                MirInst::BinOp { dst, op, lhs, rhs, ty, proved_no_overflow } => {
                     let lt = em_tys.get(lhs).copied().unwrap_or(KirScalar::I64);
                     let rt = em_tys.get(rhs).copied().unwrap_or(KirScalar::I64);
                     let is_fp = lt == KirScalar::F64 || rt == KirScalar::F64;
@@ -602,10 +602,22 @@ pub(crate) fn emit_select_diamond(
                         }
                         "Add" | "Sub" | "Mul" => {
                             let m = match op.as_str() { "Add" => "add", "Sub" => "sub", _ => "mul" };
-                            *nsw += 1;
                             let lc = coerce_reg(out, &mut |p| nt(p), ub, reg_name(*lhs), lt, KirScalar::I64);
                             let rc = coerce_reg(out, &mut |p| nt(p), ub, reg_name(*rhs), rt, KirScalar::I64);
-                            let _ = writeln!(out, "    {} = {}.nsw.i64 {}, {}", dreg, m, lc, rc);
+                            let width = ty.int_spec();
+                            match (width, *proved_no_overflow) {
+                                (None | Some((64, true)), true) => {
+                                    *nsw += 1;
+                                    let _ = writeln!(out, "    {} = {}.nsw.i64 {}, {}", dreg, m, lc, rc);
+                                }
+                                (Some((64, false)), true) => {
+                                    *nsw += 1;
+                                    let _ = writeln!(out, "    {} = {}.nuw.i64 {}, {}", dreg, m, lc, rc);
+                                }
+                                _ => {
+                                    let _ = writeln!(out, "    {} = {}.i64 {}, {}", dreg, m, lc, rc);
+                                }
+                            }
                             em_tys.insert(*dst, KirScalar::I64);
                         }
                         "BitAnd" | "BitOr" | "BitXor" => {

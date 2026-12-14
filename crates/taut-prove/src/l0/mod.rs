@@ -220,6 +220,37 @@ impl AbsInt {
         }
     }
 
+    /// Construct an abstract integer directly from an exact `Interval` without clamping to
+    /// `Interval::FULL_I64` (essential for `UInt64`, whose domain `[0, u64::MAX]` exceeds `i64::MAX`).
+    pub fn from_interval(iv: Interval) -> Self {
+        Self {
+            interval: iv,
+            cong: if iv.min == iv.max {
+                Congruence::exact(iv.min)
+            } else {
+                Congruence::TOP
+            },
+            non_zero: iv.min > 0 || iv.max < 0,
+        }
+    }
+
+    /// Meet two abstract integers while never letting an unknown `Interval::FULL_I64` fallback
+    /// (`AbsInt::top()`) unsoundly clamp a wider `UInt64` interval (`max > i64::MAX`) down to `i64::MAX`.
+    pub fn meet_preserving_wide(self, other: Self) -> Self {
+        let interval = if other.interval == Interval::FULL_I64 && self.interval.max > i64::MAX as i128 {
+            self.interval
+        } else if self.interval == Interval::FULL_I64 && other.interval.max > i64::MAX as i128 {
+            other.interval
+        } else {
+            self.interval.intersect(other.interval)
+        };
+        Self {
+            interval,
+            cong: self.cong.meet(other.cong),
+            non_zero: self.non_zero || other.non_zero || interval.min > 0 || interval.max < 0,
+        }
+    }
+
     pub fn refine_interval(mut self, iv: Interval) -> Self {
         self.interval = self.interval.intersect(iv);
         if self.interval.min > 0 || self.interval.max < 0 {
@@ -1793,21 +1824,21 @@ impl L0Env {
         ) {
             let mut cur = self.get_int(&var);
             match op {
-                BinOp::Gt => cur = cur.refine_interval(Interval { min: c + 1, max: i64::MAX as i128 }),
-                BinOp::Ge => cur = cur.refine_interval(Interval { min: c, max: i64::MAX as i128 }),
-                BinOp::Lt => cur = cur.refine_interval(Interval { min: i64::MIN as i128, max: c - 1 }),
-                BinOp::Le => cur = cur.refine_interval(Interval { min: i64::MIN as i128, max: c }),
+                BinOp::Gt => cur = cur.refine_interval(Interval { min: c.saturating_add(1), max: cur.interval.max }),
+                BinOp::Ge => cur = cur.refine_interval(Interval { min: c, max: cur.interval.max }),
+                BinOp::Lt => cur = cur.refine_interval(Interval { min: cur.interval.min, max: c.saturating_sub(1) }),
+                BinOp::Le => cur = cur.refine_interval(Interval { min: cur.interval.min, max: c }),
                 BinOp::Eq => cur = cur.refine_interval(Interval::exact(c)),
                 BinOp::Ne => {
                     if c == 0 {
                         cur.non_zero = true;
                     }
-                    if cur.interval.min == c && c < i64::MAX as i128 {
+                    if cur.interval.min == c && c < cur.interval.max {
                         cur = cur.refine_interval(Interval {
                             min: c + 1,
                             max: cur.interval.max,
                         });
-                    } else if cur.interval.max == c && c > i64::MIN as i128 {
+                    } else if cur.interval.max == c && c > cur.interval.min {
                         cur = cur.refine_interval(Interval {
                             min: cur.interval.min,
                             max: c - 1,
@@ -1888,7 +1919,7 @@ impl L0Env {
                             if let Some(lo_b) = c0.checked_sub(d_ba) {
                                 cur = cur.refine_interval(Interval {
                                     min: lo_b,
-                                    max: i64::MAX as i128,
+                                    max: cur.interval.max,
                                 });
                             }
                         }
@@ -1896,7 +1927,7 @@ impl L0Env {
                             // a - b <= d_ab  ==>  var <= d_ab + c0
                             if let Some(hi_b) = d_ab.checked_add(c0) {
                                 cur = cur.refine_interval(Interval {
-                                    min: i64::MIN as i128,
+                                    min: cur.interval.min,
                                     max: hi_b,
                                 });
                             }
@@ -1990,10 +2021,10 @@ impl L0Env {
             let ri = self.eval_abs_int(right, self_var).interval;
             let mut cur = self.get_int(&var);
             match op {
-                BinOp::Le => cur = cur.refine_interval(Interval { min: i64::MIN as i128, max: ri.max }),
-                BinOp::Lt => cur = cur.refine_interval(Interval { min: i64::MIN as i128, max: ri.max.saturating_sub(1) }),
-                BinOp::Ge => cur = cur.refine_interval(Interval { min: ri.min, max: i64::MAX as i128 }),
-                BinOp::Gt => cur = cur.refine_interval(Interval { min: ri.min.saturating_add(1), max: i64::MAX as i128 }),
+                BinOp::Le => cur = cur.refine_interval(Interval { min: cur.interval.min, max: ri.max }),
+                BinOp::Lt => cur = cur.refine_interval(Interval { min: cur.interval.min, max: ri.max.saturating_sub(1) }),
+                BinOp::Ge => cur = cur.refine_interval(Interval { min: ri.min, max: cur.interval.max }),
+                BinOp::Gt => cur = cur.refine_interval(Interval { min: ri.min.saturating_add(1), max: cur.interval.max }),
                 BinOp::Eq => cur = cur.refine_interval(ri),
                 _ => {}
             }
@@ -2003,10 +2034,10 @@ impl L0Env {
             let li = self.eval_abs_int(left, self_var).interval;
             let mut cur = self.get_int(&var);
             match op {
-                BinOp::Ge => cur = cur.refine_interval(Interval { min: i64::MIN as i128, max: li.max }),
-                BinOp::Gt => cur = cur.refine_interval(Interval { min: i64::MIN as i128, max: li.max.saturating_sub(1) }),
-                BinOp::Le => cur = cur.refine_interval(Interval { min: li.min, max: i64::MAX as i128 }),
-                BinOp::Lt => cur = cur.refine_interval(Interval { min: li.min.saturating_add(1), max: i64::MAX as i128 }),
+                BinOp::Ge => cur = cur.refine_interval(Interval { min: cur.interval.min, max: li.max }),
+                BinOp::Gt => cur = cur.refine_interval(Interval { min: cur.interval.min, max: li.max.saturating_sub(1) }),
+                BinOp::Le => cur = cur.refine_interval(Interval { min: li.min, max: cur.interval.max }),
+                BinOp::Lt => cur = cur.refine_interval(Interval { min: li.min.saturating_add(1), max: cur.interval.max }),
                 BinOp::Eq => cur = cur.refine_interval(li),
                 _ => {}
             }

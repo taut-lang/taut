@@ -142,8 +142,23 @@ pub fn prove_binop_no_overflow(
         return false;
     }
     let (ty_min, ty_max) = scalar_int_bounds(target_sk);
-    let li = env.eval_abs_int(left, None).interval;
-    let ri = env.eval_abs_int(right, None).interval;
+    let mut li = env.eval_abs_int(left, None).interval;
+    let mut ri = env.eval_abs_int(right, None).interval;
+    // DEF-80 soundness guard: an untracked expression falls back to `Interval::FULL_I64`
+    // (`[i64::MIN, i64::MAX]`). For `UInt64`, widen that fallback to `[0, u64::MAX]` so unknown
+    // `UInt64` operands can never falsely prove `a + b <= u64::MAX` (`2 * i64::MAX < u64::MAX`).
+    if target_sk == Some(ScalarKind::U64) {
+        let full_u64 = taut_prove::l0::Interval {
+            min: 0,
+            max: u64::MAX as i128,
+        };
+        if li == taut_prove::l0::Interval::FULL_I64 {
+            li = full_u64;
+        }
+        if ri == taut_prove::l0::Interval::FULL_I64 {
+            ri = full_u64;
+        }
+    }
 
     // 1. Exact mathematical i128 interval proof (handles constants, Range types, Int8..UInt32, bounded loops)
     let exact_bounds = match op {
@@ -1903,3 +1918,44 @@ pub use crate::mir_linear::{
     access_paths_overlap, extract_access_path, is_linear_ty_name,
     type_expr_to_linear_name, unwrap_try_linear_ty, verify_linear_tokens,
 };
+
+#[cfg(test)]
+mod def80_u64_l0_tests {
+    use crate::checker::check_program;
+    use taut_syntax::parse;
+
+    #[test]
+    fn def80_unconstrained_u64_add_is_never_falsely_proved_no_overflow() {
+        let bad_src = r#"
+pub fn add_u64(a UInt64, b UInt64) UInt64 { a + b }
+pub fn add_u64_ge(a UInt64, b UInt64) UInt64
+    requires a >= (10 as UInt64)
+{
+    a + b
+}
+"#;
+        let prog = parse(bad_src).expect("parse");
+        let rep = check_program(&prog);
+        assert!(rep.ok, "check_program failed: {:?}", rep.diagnostics);
+        assert!(
+            rep.mir.proved_no_overflow.is_empty(),
+            "DEF-80 soundness regression: unconstrained UInt64 + UInt64 MUST NOT be in proved_no_overflow! got={:?}",
+            rep.mir.proved_no_overflow
+        );
+
+        let safe_src = r#"
+pub fn add_u64_bounded(a UInt64, b UInt64) UInt64
+    requires a <= (100 as UInt64) && b <= (100 as UInt64)
+{
+    a + b
+}
+"#;
+        let prog2 = parse(safe_src).expect("parse");
+        let rep2 = check_program(&prog2);
+        assert!(rep2.ok, "check_program bounded failed: {:?}", rep2.diagnostics);
+        assert!(
+            !rep2.mir.proved_no_overflow.is_empty(),
+            "bounded UInt64 + UInt64 (a <= 100 && b <= 100) should still prove overflow-free"
+        );
+    }
+}

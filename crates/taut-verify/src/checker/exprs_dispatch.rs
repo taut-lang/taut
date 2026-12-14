@@ -772,14 +772,7 @@ impl CheckerCtx {
                 Pattern::Ident(bname, sp) if bname != "_" => {
                     let f_abs = arm_env.get_int(&fk);
                     let b_cur = arm_env.get_int(bname);
-                    arm_env.set_int(
-                        bname.clone(),
-                        taut_prove::l0::AbsInt {
-                            interval: b_cur.interval.intersect(f_abs.interval),
-                            cong: b_cur.cong.meet(f_abs.cong),
-                            non_zero: b_cur.non_zero || f_abs.non_zero,
-                        },
-                    );
+                    arm_env.set_int(bname.clone(), b_cur.meet_preserving_wide(f_abs));
                     arm_env.diffs.insert((bname.clone(), fk.clone()), 0);
                     arm_env.diffs.insert((fk.clone(), bname.clone()), 0);
                     arm_env.add_linear_var_eq(bname, &fk);
@@ -827,14 +820,7 @@ impl CheckerCtx {
         for (k, abs) in &sole_env.ints {
             if is_safe_outer(k) {
                 let cur = env.get_int(k);
-                env.set_int(
-                    k.clone(),
-                    taut_prove::l0::AbsInt {
-                        interval: cur.interval.intersect(abs.interval),
-                        cong: cur.cong.meet(abs.cong),
-                        non_zero: cur.non_zero || abs.non_zero,
-                    },
-                );
+                env.set_int(k.clone(), cur.meet_preserving_wide(*abs));
             }
         }
         for (k, &bval) in &sole_env.bools {

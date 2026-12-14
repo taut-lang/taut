@@ -276,12 +276,13 @@ impl<'a> KbcFunc<'a> {
 
 struct KbcDataBlob<'a> {
     name: &'a str,
-    kind: u8, // 0=Rodata, 1=Data, 2=Bss
+    kind: u8, // 0=Rodata, 1=Data, 2=Bss, 3=Tls
     align: u16,
     sym_flags: u32,
     section_name: &'a str,
     bytes: Vec<u8>,
     bss_size: u32,
+    relocs: Vec<(u32, &'a str, i64)>,
 }
 
 #[inline]
@@ -741,10 +742,17 @@ pub fn encode_kir_text_to_kbc(src: &str) -> Result<Vec<u8>, String> {
         }
         let cur = tok_at(&toks, pos);
         if cur.kind == TokKind::Ident
-            && matches!(cur.text, "data" | "data.used" | "data.mut" | "data.mut.used")
+            && matches!(
+                cur.text,
+                "data" | "data.used" | "data.mut" | "data.mut.used" | "tls" | "tls.used"
+            )
         {
-            let kind = if matches!(cur.text, "data.mut" | "data.mut.used") { 1u8 } else { 0u8 };
-            if matches!(cur.text, "data.used" | "data.mut.used") {
+            let kind = match cur.text {
+                "data.mut" | "data.mut.used" => 1u8,
+                "tls" | "tls.used" => 3u8,
+                _ => 0u8,
+            };
+            if matches!(cur.text, "data.used" | "data.mut.used" | "tls.used") {
                 sym_flags |= SYM_USED;
             }
             pos += 1;
@@ -758,6 +766,17 @@ pub fn encode_kir_text_to_kbc(src: &str) -> Result<Vec<u8>, String> {
             let dstr = expect_tok(&toks, &mut pos, TokKind::Str, "data string literal")?;
             let dbytes = unescape_data_bytes(dstr.text)?;
             let dalign = parse_align_clause(&toks, &mut pos)?;
+            let mut relocs: Vec<(u32, &str, i64)> = Vec::new();
+            while tok_at(&toks, pos).kind == TokKind::Comma
+                && tok_at(&toks, pos + 1).kind == TokKind::Ident
+                && tok_at(&toks, pos + 1).text == "reloc"
+            {
+                pos += 2;
+                let ot = expect_tok(&toks, &mut pos, TokKind::Int, "reloc byte offset")?;
+                let roff = parse_int_lit(ot.text)? as u32;
+                let st = expect_tok(&toks, &mut pos, TokKind::Global, "reloc target `@sym`")?;
+                relocs.push((roff, st.text, 0));
+            }
             let idx = data_blobs.len();
             data_index.entry(dname.text).or_insert(idx);
             data_blobs.push(KbcDataBlob {
@@ -768,6 +787,7 @@ pub fn encode_kir_text_to_kbc(src: &str) -> Result<Vec<u8>, String> {
                 section_name: sec_name,
                 bytes: dbytes,
                 bss_size: 0,
+                relocs,
             });
             continue;
         }
@@ -796,6 +816,7 @@ pub fn encode_kir_text_to_kbc(src: &str) -> Result<Vec<u8>, String> {
                 section_name: sec_name,
                 bytes: Vec::new(),
                 bss_size: bsz as u32,
+                relocs: Vec::new(),
             });
             continue;
         }
@@ -1425,6 +1446,7 @@ pub fn encode_kir_text_to_kbc(src: &str) -> Result<Vec<u8>, String> {
                             "bswap" => (14u16, 1usize),
                             "rotl" => (15u16, 2usize),
                             "rotr" => (16u16, 2usize),
+                            "umulh" => (17u16, 2usize),
                             "abs" => (23u16, 1usize),
                             "fsqrt" => (31u16, 1usize),
                             "fabs" => (32u16, 1usize),
@@ -1537,7 +1559,8 @@ pub fn encode_kir_text_to_kbc(src: &str) -> Result<Vec<u8>, String> {
     }
 
     // Serialize into exact `.kbc` v1 binary format matching `kova/ir/binary.taut`
-    let has_ext = funcs.iter().any(|f| f.sym_flags != 0);
+    let has_ext = funcs.iter().any(|f| f.sym_flags != 0)
+        || data_blobs.iter().any(|db| !db.relocs.is_empty());
     let has_dsf = data_blobs.iter().any(|db| db.sym_flags != 0);
     let has_w7 = funcs
         .iter()
@@ -1618,8 +1641,13 @@ pub fn encode_kir_text_to_kbc(src: &str) -> Result<Vec<u8>, String> {
             push_u32(&mut out, 0); // param_attrs len
             push_u32(&mut out, 0); // ret_attrs len
         }
-        for _ in &data_blobs {
-            push_u32(&mut out, 0); // relocs len
+        for db in &data_blobs {
+            push_u32(&mut out, db.relocs.len() as u32);
+            for &(roff, rsym, radd) in &db.relocs {
+                push_u32(&mut out, roff);
+                push_lp_str(&mut out, rsym);
+                out.extend_from_slice(&radd.to_le_bytes());
+            }
         }
         push_u32(&mut out, 0); // target_op_names len
     }

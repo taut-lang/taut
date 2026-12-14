@@ -56,6 +56,8 @@ pub(crate) struct FnLowerer<'a> {
     pub(crate) const_values: &'a BTreeMap<String, MirConst>,
     pub(crate) const_exprs: &'a BTreeMap<String, Expr>,
     pub(crate) rodata_arrays: &'a BTreeMap<String, taut_syntax::ast_helpers::RodataArraySpec>,
+    pub(crate) static_globals: &'a BTreeMap<String, MirStaticGlobal>,
+    pub(crate) static_global_ast_types: &'a BTreeMap<String, TypeExpr>,
     /// Maps unqualified variant name (e.g. `Takeover`, `TermNone`, `Ok`) or qualified
     /// `Enum.Variant` to `(enum_name, arity)`.
     pub(crate) enum_variants: &'a BTreeMap<String, (String, usize)>,
@@ -136,6 +138,8 @@ impl<'a> FnLowerer<'a> {
         const_values: &'a BTreeMap<String, MirConst>,
         const_exprs: &'a BTreeMap<String, Expr>,
         rodata_arrays: &'a BTreeMap<String, taut_syntax::ast_helpers::RodataArraySpec>,
+        static_globals: &'a BTreeMap<String, MirStaticGlobal>,
+        static_global_ast_types: &'a BTreeMap<String, TypeExpr>,
         enum_variants: &'a BTreeMap<String, (String, usize)>,
         known_type_names: &'a BTreeSet<String>,
         inout_self_methods: &'a BTreeSet<String>,
@@ -175,6 +179,8 @@ impl<'a> FnLowerer<'a> {
             const_values,
             const_exprs,
             rodata_arrays,
+            static_globals,
+            static_global_ast_types,
             enum_variants,
             known_type_names,
             inout_self_methods,
@@ -1279,6 +1285,48 @@ impl<'a> FnLowerer<'a> {
                             let Some(rhs) = self.lower_expr(value, None) else {
                                 break;
                             };
+                            if !self.var_map.contains_key(n)
+                                && let Some(sg) = self.static_globals.get(n).cloned()
+                            {
+                                let slot_int_spec = sg.ty.int_spec();
+                                let mut store_val = if *op != AssignOp::Set {
+                                    let lhs = self.fresh_val(sg.ty);
+                                    self.emit(MirInst::Call {
+                                        dst: lhs,
+                                        callee: format!("__mir_static_load::{}", sg.name),
+                                        args: Vec::new(),
+                                        ty: sg.ty,
+                                    });
+                                    let is_u64 = sg.ty.is_u64();
+                                    let ty = if matches!(*op, AssignOp::ShlSet | AssignOp::ShrSet) {
+                                        sg.ty
+                                    } else {
+                                        self.val_ty(lhs).unify(self.val_ty(rhs))
+                                    };
+                                    self.emit_assign_binop(
+                                        *op,
+                                        lhs,
+                                        rhs,
+                                        ty,
+                                        is_u64,
+                                        *stmt_id,
+                                        *assign_span,
+                                    )
+                                } else {
+                                    rhs
+                                };
+                                if let Some(spec) = slot_int_spec {
+                                    store_val = self.maybe_normalize_int(store_val, spec);
+                                }
+                                let unit_d = self.fresh_val(MirType::Unit);
+                                self.emit(MirInst::Call {
+                                    dst: unit_d,
+                                    callee: format!("__mir_static_store::{}", sg.name),
+                                    args: vec![store_val],
+                                    ty: MirType::Unit,
+                                });
+                                continue;
+                            }
                             let slot = self.resolve_slot(n);
                             let slot_ty = self.local_types.get(&slot).copied().unwrap_or(MirType::Any);
                             let slot_int_spec = slot_ty.int_spec();

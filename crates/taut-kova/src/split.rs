@@ -93,6 +93,25 @@ pub fn extract_kova_pkg_map(prog: &Program) -> KovaPkgMap {
             if is_std {
                 std_fns.insert(f.name.clone());
             }
+        } else if let Item::Const(c) = item
+            && c.is_mutable_static()
+        {
+            // Route `@static_global` / `@thread_local` address accessors to the static's defining
+            // package so each mutable static is emitted in exactly ONE split object unit (`DEF-81`).
+            let (_, acc) = super::lower_ops::static_global_sym_and_accessor(&c.name);
+            let pkg_id = prog
+                .file_packages
+                .get(c.span.file_id as usize)
+                .copied()
+                .unwrap_or(0);
+            fn_packages.insert(acc.clone(), pkg_id);
+            if prog
+                .source_files
+                .get(c.span.file_id as usize)
+                .is_some_and(|sf| is_std_source_file(sf))
+            {
+                std_fns.insert(acc);
+            }
         }
     }
 
@@ -119,6 +138,28 @@ pub fn extract_kova_pkg_map(prog: &Program) -> KovaPkgMap {
         pkg_buckets,
         std_fns,
     }
+}
+
+/// Maps every MIR function symbol and every `@static_global` / `@thread_local` accessor symbol
+/// to its owning package ID for per-package KIR splitting (`DEF-81`).
+pub(crate) fn populate_kir_fn_to_pkg_from_mir(
+    mir: &taut_mir::MirProgram,
+    pm: KovaPkgMap,
+    rename_main: bool,
+    meta: Option<&super::prep::KovaProgramMeta>,
+) -> (BTreeMap<String, u32>, BTreeMap<u32, String>) {
+    let mut kir_fn_to_pkg: BTreeMap<String, u32> = BTreeMap::new();
+    for f in &mir.functions {
+        let ksym = super::types::kir_fn_symbol_name(&f.name, rename_main, meta);
+        let pid = pm.fn_packages.get(&f.name).copied().unwrap_or(0);
+        kir_fn_to_pkg.insert(ksym, pid);
+    }
+    for gname in mir.static_globals.keys() {
+        let (_, acc) = super::lower_ops::static_global_sym_and_accessor(gname);
+        let pid = pm.fn_packages.get(&acc).copied().unwrap_or(0);
+        kir_fn_to_pkg.insert(acc, pid);
+    }
+    (kir_fn_to_pkg, pm.pkg_buckets)
 }
 
 /// One self-contained KIR compilation unit produced by `split_kir_by_package`.
@@ -230,15 +271,91 @@ fn scan_body_symbols<'a>(body: &'a str) -> (Vec<&'a str>, Vec<&'a str>, Vec<&'a 
     (direct_calls, sym_addr_refs, all_refs, inst_count)
 }
 
-/// Parse monolithic KIR v0.1 text emitted by `lower.rs` into top-level `data`, `extern fn`, and `fn` items.
+/// Extract the `@name` symbol from a top-level global data/bss/tls declaration line
+/// (skipping any quoted `section "..."` attribute before `@name`).
+fn parse_global_decl_sym(trimmed: &str) -> Option<&str> {
+    let first_tok = trimmed.split_whitespace().next()?;
+    let is_global_kw = matches!(
+        first_tok,
+        "data" | "data.used" | "data.mut" | "data.mut.used" | "bss" | "bss.used" | "tls" | "tls.used"
+    );
+    if !is_global_kw {
+        return None;
+    }
+    let after_kw = &trimmed[first_tok.len()..];
+    let mut in_str = false;
+    let mut esc = false;
+    for (idx, b) in after_kw.bytes().enumerate() {
+        if in_str {
+            if esc {
+                esc = false;
+            } else if b == b'\\' {
+                esc = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+        } else if b == b'@' {
+            return parse_at_symbol(&after_kw[idx + 1..]);
+        }
+    }
+    None
+}
+
+/// Extract any `@target` relocation symbol references after `=` in a verbatim global declaration
+/// (e.g., `, reloc 0 @__kova_static_cstr_*`), skipping string literal bytes.
+fn collect_global_reloc_targets<'a>(decl_line: &'a str, out: &mut Vec<&'a str>) {
+    let Some((_, rhs)) = decl_line.split_once('=') else {
+        return;
+    };
+    let bytes = rhs.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut in_str = false;
+    while i < len {
+        let b = bytes[i];
+        if in_str {
+            if b == b'\\' && i + 1 < len {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+            i += 1;
+            continue;
+        }
+        if b == b'@' {
+            if let Some(sym) = parse_at_symbol(&rhs[i + 1..]) {
+                out.push(sym);
+                i += 1 + sym.len();
+                continue;
+            }
+        }
+        i += 1;
+    }
+}
+
+/// Parse monolithic KIR v0.1 text emitted by `lower.rs` into top-level `data`, verbatim mutable/
+/// bss/tls globals, `extern fn`, and `fn` items.
 fn parse_monolithic_kir<'a>(
     kir_text: &'a str,
 ) -> (
     HashMap<&'a str, &'a str>,
     HashMap<&'a str, &'a str>,
+    HashMap<&'a str, &'a str>,
     Vec<ParsedKirFn<'a>>,
 ) {
     let mut data_decls: HashMap<&'a str, &'a str> = HashMap::new();
+    let mut verbatim_globals: HashMap<&'a str, &'a str> = HashMap::new();
     let mut extern_decls: HashMap<&'a str, &'a str> = HashMap::new();
     let mut fns: Vec<ParsedKirFn<'a>> = Vec::new();
 
@@ -262,10 +379,16 @@ fn parse_monolithic_kir<'a>(
         }
         if let Some(rest) = trimmed.strip_prefix("data @") {
             if let Some(name) = parse_at_symbol(rest) {
-                if let Some(eq_idx) = rest.find('=') {
+                if name.starts_with("__kova_static_cstr_") {
+                    verbatim_globals.insert(name, trimmed);
+                } else if let Some(eq_idx) = rest.find('=') {
                     data_decls.insert(name, rest[eq_idx + 1..].trim());
                 }
             }
+            continue;
+        }
+        if let Some(name) = parse_global_decl_sym(trimmed) {
+            verbatim_globals.insert(name, trimmed);
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("extern fn @") {
@@ -325,7 +448,7 @@ fn parse_monolithic_kir<'a>(
         }
     }
 
-    (data_decls, extern_decls, fns)
+    (data_decls, verbatim_globals, extern_decls, fns)
 }
 
 /// Rewrite `@sym` tokens inside `body` using:
@@ -444,6 +567,7 @@ fn assemble_kir_unit<'a>(
     fns: &[ParsedKirFn<'a>],
     fn_by_name: &HashMap<&'a str, usize>,
     data_decls: &HashMap<&'a str, &'a str>,
+    verbatim_globals: &HashMap<&'a str, &'a str>,
     extern_decls: &HashMap<&'a str, &'a str>,
 ) -> KirUnit {
     // 1. Transitive closure of referenced microkernels (`__kova_mk_*`, `__kova_cold_*`, `kova_taut_*`).
@@ -506,6 +630,43 @@ fn assemble_kir_unit<'a>(
     }
     for &mki in &unit_mk_indices {
         collect_data(mki);
+    }
+
+    // 3b. Collect verbatim globals (`data.mut`/`bss`/`tls` + `c"..."` reloc targets) referenced
+    //     by this unit's owning functions without renaming or duplicating across units (`DEF-81`).
+    let mut unit_verbatim_globals: BTreeMap<&'a str, &'a str> = BTreeMap::new();
+    let mut vg_queue: VecDeque<&'a str> = VecDeque::new();
+    let mut seed_vg = |fi: usize| {
+        for &r in &fns[fi].all_refs {
+            if let Some(&decl_line) = verbatim_globals.get(r)
+                && !unit_verbatim_globals.contains_key(r)
+            {
+                unit_verbatim_globals.insert(r, decl_line);
+                vg_queue.push_back(r);
+            }
+        }
+    };
+    for &fi in primary_indices {
+        seed_vg(fi);
+    }
+    for &(_, lfi) in cloned_leaves {
+        seed_vg(lfi);
+    }
+    for &mki in &unit_mk_indices {
+        seed_vg(mki);
+    }
+    let mut reloc_targets: Vec<&'a str> = Vec::new();
+    while let Some(gname) = vg_queue.pop_front() {
+        reloc_targets.clear();
+        collect_global_reloc_targets(unit_verbatim_globals[gname], &mut reloc_targets);
+        for &target in &reloc_targets {
+            if let Some(&decl_line) = verbatim_globals.get(target)
+                && !unit_verbatim_globals.contains_key(target)
+            {
+                unit_verbatim_globals.insert(target, decl_line);
+                vg_queue.push_back(target);
+            }
+        }
     }
 
     // 4. Rewrite all function bodies into `body_buf` while recording exact post-rewrite refs.
@@ -582,9 +743,16 @@ fn assemble_kir_unit<'a>(
 
     // 6. Assemble final unit KIR text.
     let mut kir_text = String::with_capacity(
-        body_buf.len() + ordered_data.len() * 64 + unit_externs.len() * 64 + 64,
+        body_buf.len()
+            + unit_verbatim_globals.len() * 80
+            + ordered_data.len() * 64
+            + unit_externs.len() * 64
+            + 64,
     );
     let _ = writeln!(kir_text, "module \"{}_{}\"", module_name, unit_tag);
+    for decl_line in unit_verbatim_globals.values() {
+        let _ = writeln!(kir_text, "{}", decl_line);
+    }
     for (dname, payload) in &ordered_data {
         let _ = writeln!(kir_text, "data @{} = {}", dname, payload);
     }
@@ -618,7 +786,7 @@ pub fn for_each_split_kir_unit<F>(
 where
     F: FnMut(usize, usize, KirUnit) -> Result<(), String>,
 {
-    let (data_decls, extern_decls, fns) = parse_monolithic_kir(kir_text);
+    let (data_decls, verbatim_globals, extern_decls, fns) = parse_monolithic_kir(kir_text);
     let mut fn_by_name: HashMap<&str, usize> = HashMap::with_capacity(fns.len());
     let mut drop_indices: Vec<usize> = Vec::new();
     let mut initial_fn_pkg: Vec<u32> = Vec::with_capacity(fns.len());
@@ -665,7 +833,7 @@ where
         }
         let pid_a = initial_fn_pkg[idx];
         for &sym in &f.sym_addr_refs {
-            if data_decls.contains_key(sym) {
+            if data_decls.contains_key(sym) || verbatim_globals.contains_key(sym) {
                 continue;
             }
             if let Some(&target_idx) = fn_by_name.get(sym)
@@ -760,6 +928,7 @@ where
                         || has_ext_fn_addr
                         || cf.name == "taut_main"
                         || cf.name == "main"
+                        || cf.name.starts_with("__kova_static_addr_")
                         || !cf.header_sig.starts_with("fn @")
                         || cf.inst_count > inline_leaf_max_insts
                     {
@@ -781,6 +950,7 @@ where
             &fns,
             &fn_by_name,
             &data_decls,
+            &verbatim_globals,
             &extern_decls,
         );
         on_unit(unit_idx, total_units, unit)?;
@@ -799,6 +969,7 @@ where
             &fns,
             &fn_by_name,
             &data_decls,
+            &verbatim_globals,
             &extern_decls,
         );
         on_unit(unit_idx, total_units, unit)?;
@@ -1177,6 +1348,122 @@ entry(ptr<as0> %p):
                     assert!(all_defs.insert(sym.clone()), "duplicate fn `@{}` across split units!", sym);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn split_kir_preserves_static_globals_tls_relocs_and_never_clones_accessors() {
+        let kir = "\
+module \"static_split\"
+data @__kova_static_cstr_taut_static_pkg1__key = \"GOROOT\\00\", align 1
+data.mut @taut_static_pkg1__cnt = \"\\29\\00\\00\\00\\00\\00\\00\\00\", align 8
+bss @taut_static_pkg1__zero = 8, align 8
+tls @taut_static_pkg1__tls = \"\\07\\00\\00\\00\\00\\00\\00\\00\", align 8
+data.mut @taut_static_pkg1__key = \"\\00\\00\\00\\00\\00\\00\\00\\00\", align 8, reloc 0 @__kova_static_cstr_taut_static_pkg1__key
+
+fn @__kova_static_addr_taut_static_pkg1__cnt() -> (ptr<as0>) cc(c) {
+  entry:
+    %p = sym_addr.ptr<as0> @taut_static_pkg1__cnt
+    ret %p
+}
+
+fn @__kova_static_addr_taut_static_pkg1__zero() -> (ptr<as0>) cc(c) {
+  entry:
+    %p = sym_addr.ptr<as0> @taut_static_pkg1__zero
+    ret %p
+}
+
+fn @__kova_static_addr_taut_static_pkg1__tls() -> (ptr<as0>) cc(c) {
+  entry:
+    %p = sym_addr.ptr<as0> @taut_static_pkg1__tls
+    ret %p
+}
+
+fn @__kova_static_addr_taut_static_pkg1__key() -> (ptr<as0>) cc(c) {
+  entry:
+    %p = sym_addr.ptr<as0> @taut_static_pkg1__key
+    ret %p
+}
+
+fn @taut_fn_pkg1_read() -> (i64) cc(c) {
+  entry:
+    %p1 = call.readonly.ptr<as0> @__kova_static_addr_taut_static_pkg1__cnt()
+    %v1 = load.i64 %p1, align 8
+    %p2 = call.readonly.ptr<as0> @__kova_static_addr_taut_static_pkg1__zero()
+    %v2 = load.i64 %p2, align 8
+    %p3 = call.readonly.ptr<as0> @__kova_static_addr_taut_static_pkg1__tls()
+    %v3 = load.i64 %p3, align 8
+    %p4 = call.readonly.ptr<as0> @__kova_static_addr_taut_static_pkg1__key()
+    %v4 = load.i64 %p4, align 8
+    %s1 = add.i64 %v1, %v2
+    %s2 = add.i64 %s1, %v3
+    %s3 = add.i64 %s2, %v4
+    ret %s3
+}
+
+fn @taut_main() -> (i64) cc(c) {
+  entry:
+    %p = call.readonly.ptr<as0> @__kova_static_addr_taut_static_pkg1__cnt()
+    %v = load.i64 %p, align 8
+    %r = call.i64 @taut_fn_pkg1_read()
+    %out = add.i64 %v, %r
+    ret %out
+}
+";
+        let mut fn_to_pkg = BTreeMap::new();
+        for acc in [
+            "__kova_static_addr_taut_static_pkg1__cnt",
+            "__kova_static_addr_taut_static_pkg1__zero",
+            "__kova_static_addr_taut_static_pkg1__tls",
+            "__kova_static_addr_taut_static_pkg1__key",
+            "taut_fn_pkg1_read",
+        ] {
+            fn_to_pkg.insert(acc.to_string(), 1);
+        }
+        fn_to_pkg.insert("taut_main".to_string(), 2);
+        let mut buckets = BTreeMap::new();
+        buckets.insert(1, "pkg_state".to_string());
+        buckets.insert(2, "pkg_main".to_string());
+
+        // Enable aggressive leaf cloning (`inline_leaf_max_insts = 64`) to prove `@__kova_static_addr_*`
+        // accessors are NEVER cloned into another unit!
+        let units = split_kir_by_package(kir, "static_split", &fn_to_pkg, &buckets, 64)
+            .expect("should split into 2 package units");
+        assert_eq!(units.len(), 2);
+
+        let u_state = units.iter().find(|u| u.bucket == "pkg_state").expect("pkg_state unit");
+        let u_main = units.iter().find(|u| u.bucket == "pkg_main").expect("pkg_main unit");
+
+        for decl in [
+            "data.mut @taut_static_pkg1__cnt",
+            "bss @taut_static_pkg1__zero",
+            "tls @taut_static_pkg1__tls",
+            "data.mut @taut_static_pkg1__key",
+            "data @__kova_static_cstr_taut_static_pkg1__key",
+        ] {
+            assert!(
+                u_state.kir_text.contains(decl),
+                "owning unit pkg_state missing `{}`:\n{}",
+                decl,
+                u_state.kir_text
+            );
+            assert!(
+                !u_main.kir_text.contains(decl),
+                "consumer unit pkg_main must NOT duplicate `{}`:\n{}",
+                decl,
+                u_main.kir_text
+            );
+        }
+        assert!(
+            u_main.kir_text.contains("extern fn @__kova_static_addr_taut_static_pkg1__cnt() -> (ptr<as0>) cc(c)")
+                && !u_main.kir_text.lines().any(|l| l.starts_with("fn @__kova_static_addr_"))
+                && !u_main.kir_text.contains("___kova_static_addr_"),
+            "pkg_main must call static accessor as extern (never cloned!):\n{}",
+            u_main.kir_text
+        );
+        for u in &units {
+            crate::encode_kir_text_to_kbc(&u.kir_text)
+                .unwrap_or_else(|e| panic!("unit `{}` failed KBC encode: {}\n{}", u.bucket, e, u.kir_text));
         }
     }
 }

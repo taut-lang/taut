@@ -55,6 +55,7 @@ pub fn emit_kir_from_mir(
 
     let mut uses_taut_rt = detect_uses_taut_rt(&funcs)
         || funcs.iter().any(|f| !f.text_cmp_vals.is_empty())
+        || (!opts.no_runtime && !mir.static_globals.is_empty())
         || opts
             .meta
             .as_ref()
@@ -347,6 +348,7 @@ pub fn emit_kir_from_mir(
     let mut str_blob_cache: BTreeMap<String, String> = BTreeMap::new();
     let mut cstr_blob_cache: BTreeMap<Vec<u8>, String> = BTreeMap::new();
     let mut rodata_arr_syms: BTreeMap<String, String> = BTreeMap::new();
+    let mut used_statics: BTreeSet<String> = BTreeSet::new();
     let mut enum_tag_blob_cache: BTreeMap<i64, String> = BTreeMap::new();
     let mut body_out = String::with_capacity(mir.functions.len().saturating_mul(2048));
     let mut emitted_fns = Vec::new();
@@ -1955,6 +1957,7 @@ pub fn emit_kir_from_mir(
                             extern_decls: &mut extern_decls,
                             body_out: &mut body_out,
                             next_tmp: &mut next_tmp,
+                            split_counter: &mut split_counter,
                             used_bcast: &mut used_bcast,
                             nsw_ops: &mut nsw_ops,
                             ovf_ops: &mut ovf_ops,
@@ -2002,6 +2005,9 @@ pub fn emit_kir_from_mir(
                             stack_arrays: &stack_arrays,
                             rodata_arrays: &mir.rodata_arrays,
                             rodata_arr_syms: &mut rodata_arr_syms,
+                            static_globals: &mir.static_globals,
+                            used_statics: &mut used_statics,
+                            val_const_ints: &val_const_ints,
                             data_blobs: &mut data_blobs,
                             promoted_push_cur: &mut promoted_push_cur,
                             inline_int_ord_cmp,
@@ -2149,9 +2155,16 @@ pub fn emit_kir_from_mir(
     microkernels.emit_definitions(&mut extern_decls, &mut body_out);
     super::kir_bridge::emit_needed_kir_bridge_helpers(&mut extern_decls, &mut body_out);
 
+    let mut static_global_decls: Vec<String> = Vec::new();
+    super::lower_ops::emit_static_global_decls_and_accessors(
+        &mir.static_globals,
+        &used_statics,
+        &mut static_global_decls,
+        &mut body_out,
+    );
     let mut header = String::with_capacity(4096);
     let _ = writeln!(header, "module \"{}\"", opts.module_name);
-    let has_rodata = !data_blobs.is_empty();
+    let has_rodata = !data_blobs.is_empty() || !static_global_decls.is_empty();
     for (dname, payload) in &data_blobs {
         let _ = writeln!(
             header,
@@ -2159,6 +2172,9 @@ pub fn emit_kir_from_mir(
             dname,
             escape_kir_bytes(payload)
         );
+    }
+    for decl in &static_global_decls {
+        let _ = writeln!(header, "{}", decl);
     }
     drop(data_blobs);
     let mut extern_fns = Vec::with_capacity(extern_decls.len());

@@ -60,6 +60,9 @@ pub(crate) struct CallEmitCtx<'a> {
     pub(crate) stack_arrays: &'a StackArrayPlan,
     pub(crate) rodata_arrays: &'a BTreeMap<String, taut_syntax::ast_helpers::RodataArraySpec>,
     pub(crate) rodata_arr_syms: &'a mut BTreeMap<String, String>,
+    pub(crate) static_globals: &'a BTreeMap<String, taut_mir::MirStaticGlobal>,
+    pub(crate) used_statics: &'a mut BTreeSet<String>,
+    pub(crate) val_const_ints: &'a BTreeMap<MirVal, i64>,
     pub(crate) data_blobs: &'a mut Vec<(String, Vec<u8>)>,
     pub(crate) promoted_push_cur: &'a mut BTreeMap<(taut_mir::BlockId, usize), (String, String, String)>,
     pub(crate) inline_int_ord_cmp: bool,
@@ -85,6 +88,9 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
         && args.len() == 1
     {
         return super::stack_arrays::emit_rodata_array_load(ctx, *dst, tname, proved, args[0]);
+    }
+    if super::lower_ops::try_emit_static_or_raw_atomic_call(ctx, inst)? {
+        return Ok(());
     }
     let f = ctx.f;
     let bb = ctx.bb;

@@ -547,12 +547,45 @@ pub fn parse_rodata_load_callee(callee: &str) -> Option<(&str, bool)> {
     }
 }
 
+/// Parses a mutable `@static_global`/`@thread_local` load callee (`__mir_static_load::<name>`).
+pub fn parse_static_load_callee(callee: &str) -> Option<&str> {
+    callee.strip_prefix("__mir_static_load::")
+}
+
+/// Parses a mutable `@static_global`/`@thread_local` store callee (`__mir_static_store::<name>`).
+pub fn parse_static_store_callee(callee: &str) -> Option<&str> {
+    callee.strip_prefix("__mir_static_store::")
+}
+
+/// Parses a `static_addr(<name>)` callee (`__mir_static_addr::<name>`).
+pub fn parse_static_addr_callee(callee: &str) -> Option<&str> {
+    callee.strip_prefix("__mir_static_addr::")
+}
+
+/// Metadata for a module-level `@static_global var` / `@thread_local var` scalar/pointer slot (`DEF-81`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MirStaticGlobal {
+    pub name: String,
+    pub ty: MirType,
+    pub is_thread_local: bool,
+    pub init_bits: i64,
+    #[serde(default)]
+    pub cstr_bytes: Option<Vec<u8>>,
+    #[serde(default)]
+    pub link_section: Option<String>,
+    #[serde(default)]
+    pub is_used: bool,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MirProgram {
     pub functions: Vec<MirFunction>,
     /// Immutable compile-time constant scalar fixed-size lookup tables lowered to static `.rodata`.
     #[serde(default)]
     pub rodata_arrays: BTreeMap<String, taut_syntax::ast_helpers::RodataArraySpec>,
+    /// Mutable module-level `@static_global` / `@thread_local` scalar/pointer slots (`DEF-81`).
+    #[serde(default)]
+    pub static_globals: BTreeMap<String, MirStaticGlobal>,
 }
 
 /// Exact two's-complement integer truncation + sign/zero extension matching Cranelift JIT
@@ -747,6 +780,15 @@ pub fn check_mir_exec_eligibility_for_entries<S: AsRef<str>>(
                                 queue.push_back(target_fn.name.as_str());
                             }
                             continue;
+                        }
+                        if parse_static_load_callee(callee).is_some()
+                            || parse_static_store_callee(callee).is_some()
+                            || parse_static_addr_callee(callee).is_some()
+                        {
+                            return Err(format!(
+                                "function `{}` accesses mutable `@static_global`/`@thread_local` storage (unsupported by pure MIR evaluator)",
+                                cur_name
+                            ));
                         }
                         if callee.starts_with("__mir_")
                             || callee.starts_with("__print_")
@@ -989,7 +1031,8 @@ fn lower_program_core(
     let mut const_values: BTreeMap<String, MirConst> = BTreeMap::new();
     let mut const_exprs: BTreeMap<String, Expr> = BTreeMap::new();
     let mut rodata_arrays: BTreeMap<String, taut_syntax::ast_helpers::RodataArraySpec> = BTreeMap::new();
-    let mut mutable_statics: BTreeSet<String> = BTreeSet::new();
+    let mut static_globals: BTreeMap<String, MirStaticGlobal> = BTreeMap::new();
+    let mut static_global_ast_types: BTreeMap<String, TypeExpr> = BTreeMap::new();
     let mut enum_variants: BTreeMap<String, (String, usize)> = BTreeMap::new();
     let mut known_type_names: BTreeSet<String> = BTreeSet::new();
     // Built-in Option / Result variants & standard collections
@@ -1094,7 +1137,24 @@ fn lower_program_core(
             }
             Item::Const(c) => {
                 if c.is_mutable_static() {
-                    mutable_statics.insert(c.name.clone());
+                    let ty = resolve_mir_type(&c.ty, &aliases);
+                    static_global_ast_types.insert(c.name.clone(), c.ty.clone());
+                    static_globals.insert(
+                        c.name.clone(),
+                        MirStaticGlobal {
+                            name: c.name.clone(),
+                            ty,
+                            is_thread_local: matches!(
+                                c.storage,
+                                taut_syntax::StaticStorage::ThreadLocal
+                            ),
+                            init_bits: c.value.eval_static_init_bits(),
+                            cstr_bytes: c.value.as_static_cstr_bytes().map(|b| b.to_vec()),
+                            link_section: taut_syntax::codegen_link_section_attr(&c.attrs)
+                                .map(|s| s.to_string()),
+                            is_used: taut_syntax::has_codegen_used_attr(&c.attrs),
+                        },
+                    );
                     continue;
                 }
                 let cv = match &c.value.kind {
@@ -1336,9 +1396,6 @@ fn lower_program_core(
 
     let mut functions = Vec::new();
     for (full_name, f, self_record_ty) in lower_fn_list {
-        if block_uses_raw_atomic_or_static(&f.body, &mutable_statics) {
-            continue;
-        }
         let cur_ret_ast = f.ret_ty.as_ref().map(|rt| {
             if rt.display_name() == "Self" {
                 if let Some(sr) = &self_record_ty {
@@ -1370,6 +1427,8 @@ fn lower_program_core(
             &const_values,
             &const_exprs,
             &rodata_arrays,
+            &static_globals,
+            &static_global_ast_types,
             &enum_variants,
             &known_type_names,
             &inout_self_methods,
@@ -1527,7 +1586,7 @@ fn lower_program_core(
         }
         functions.push(mf);
     }
-    MirProgram { functions, rodata_arrays }
+    MirProgram { functions, rodata_arrays, static_globals }
 }
 
 /// Backend-agnostic scalar loop-invariant expression decoded from `MirLoopInfo.invariants`,

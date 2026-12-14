@@ -539,11 +539,7 @@ impl CheckerCtx {
             }
             for (k, abs) in joined_ints {
                 let existing = env.get_int(&k);
-                let combined = AbsInt {
-                    interval: existing.interval.intersect(abs.interval),
-                    cong: existing.cong.meet(abs.cong),
-                    non_zero: existing.non_zero || abs.non_zero,
-                };
+                let combined = existing.meet_preserving_wide(abs);
                 env.set_int(k.clone(), combined);
                 if !emitted_phi
                     && k == *mv

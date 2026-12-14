@@ -487,6 +487,19 @@ fn test_concurrent_raw_atomics_and_tls() {
         combined_output(&aot)
     );
 
+    // 2b. Kova Native Backend (DEF-81: @static_global, @thread_local, atomic_*_raw)
+    if taut_kova::is_kova_available() {
+        let kova = run_taut(
+            &["test", "--backend", "kova", test_path.to_str().unwrap()],
+            &[],
+        );
+        assert!(
+            kova.status.success(),
+            "Kova multithread raw-atomic/TLS test failed:\n{}",
+            combined_output(&kova)
+        );
+    }
+
     // 3. LLVM AOT + ASan/UBSan + TSan on Unix hosts where clang supports sanitizers
     #[cfg(unix)]
     {
@@ -609,6 +622,144 @@ fn test_cross_target_pal_package_and_cache_isolation() {
             expected_id,
             &ir[..ir.len().min(1200)]
         );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// DEF-81: Multi-module `@static_global`, `@thread_local`, `c"..."` static initializers,
+/// `static_addr`, and `atomic_*_raw` across helper functions AND direct cross-module reads/writes
+/// MUST compile and share a single global address across BOTH `--backend aot` and `--backend kova`
+/// (both split `TAUT_KOVA_NO_SPLIT=0` and monolithic `TAUT_KOVA_NO_SPLIT=1`).
+#[test]
+fn test_def81_multimodule_static_global_tls_and_raw_atomics_kova_split_and_aot() {
+    let dir = fresh_temp_dir("def81_multimod");
+    let pkg_dir = dir.join("app");
+    let state_dir = pkg_dir.join("pkg_state");
+    fs::create_dir_all(&state_dir).unwrap();
+
+    fs::write(
+        pkg_dir.join("taut.toml"),
+        "[package]\nname = \"def81_app\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        state_dir.join("state.taut"),
+        r#"
+@static_global pub var g_counter Int = 41
+@static_global pub var g_zero Int = 0
+@thread_local pub var g_tls Int = 7
+@static_global pub var g_key Ptr[UInt8] = c"GOROOT"
+
+pub fn bump_counter(delta Int) Int {
+    unsafe {
+        g_counter = g_counter + delta
+        g_counter
+    }
+}
+
+pub fn counter_addr() MutPtr[Int] {
+    unsafe { static_addr(g_counter) }
+}
+
+pub fn bump_zero(delta Int) Int {
+    unsafe {
+        g_zero += delta
+        g_zero
+    }
+}
+
+pub fn bump_tls(delta Int) Int {
+    unsafe {
+        g_tls = g_tls + delta
+        g_tls
+    }
+}
+
+pub fn key_first_byte() Int {
+    unsafe {
+        let p = g_key
+        p.read() as Int
+    }
+}
+"#,
+    )
+    .unwrap();
+    let main_path = pkg_dir.join("main.taut");
+    fs::write(
+        &main_path,
+        r#"
+import pkg_state
+
+pub fn main() Int {
+    // 1. Helper call inside defining package mutates @static_global
+    let v1 = pkg_state.bump_counter(1)
+    assert v1 == 42
+
+    // 2. Direct cross-module read/write & static_addr identity across split object units!
+    unsafe {
+        assert pkg_state.g_counter == 42
+        let addr_here = static_addr(pkg_state.g_counter)
+        let addr_there = pkg_state.counter_addr()
+        assert (addr_here as Int) == (addr_there as Int)
+
+        pkg_state.g_counter += 10
+        assert pkg_state.g_counter == 52
+        assert pkg_state.bump_counter(8) == 60
+
+        // 3. Raw atomic ops on cross-module static_addr
+        let old_add = atomic_fetch_add_raw(addr_here, 5, 3)
+        assert old_add == 60
+        let old_sub = atomic_fetch_sub_raw(addr_here, 2, 3)
+        assert old_sub == 65
+        assert atomic_load_raw(addr_here, 1) == 63
+        let prev_xchg = atomic_xchg_raw(addr_here, 100, 4)
+        assert prev_xchg == 63
+        assert atomic_cas_raw(addr_here, 100, 123, 3, 1)
+        assert atomic_cas_val_raw(addr_here, 999, 888, 1, 0) == 123
+        atomic_store_raw(addr_here, 77, 2)
+        atomic_fence(3)
+        assert pkg_state.g_counter == 77
+
+        // 4. Zero-initialized BSS global, TLS global, and c"..." reloc global
+        assert pkg_state.bump_zero(19) == 19
+        assert pkg_state.g_zero == 19
+        assert pkg_state.bump_tls(3) == 10
+        assert pkg_state.g_tls == 10
+        assert pkg_state.key_first_byte() == 71
+    }
+
+    print("DEF81_OK")
+    0
+}
+"#,
+    )
+    .unwrap();
+
+    // 1. LLVM AOT baseline
+    let aot = run_taut(&["run", "--backend", "aot", main_path.to_str().unwrap()], &[]);
+    let aot_txt = combined_output(&aot);
+    assert!(
+        aot.status.success() && aot_txt.contains("DEF81_OK"),
+        "DEF-81 AOT run failed:\n{}",
+        aot_txt
+    );
+
+    // 2. Kova monolithic (`TAUT_KOVA_NO_SPLIT=1`) AND Kova per-package split (`TAUT_KOVA_NO_SPLIT=0`)
+    if taut_kova::is_kova_available() {
+        for no_split in ["1", "0"] {
+            let kova = run_taut(
+                &["run", "--backend", "kova", main_path.to_str().unwrap()],
+                &[("TAUT_KOVA_NO_SPLIT", no_split)],
+            );
+            let kova_txt = combined_output(&kova);
+            assert!(
+                kova.status.success() && kova_txt.contains("DEF81_OK"),
+                "DEF-81 Kova run (TAUT_KOVA_NO_SPLIT={}) failed:\n{}",
+                no_split,
+                kova_txt
+            );
+        }
     }
 
     let _ = fs::remove_dir_all(&dir);

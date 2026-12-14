@@ -78,6 +78,20 @@ impl<'a> FnLowerer<'a> {
                 if self.var_map.contains_key(name) {
                     return Some(self.record_load(name, expr.id));
                 }
+                // 1b. Module-level `@static_global` / `@thread_local` mutable storage (`DEF-81`)
+                if let Some(sg) = self.static_globals.get(name) {
+                    let d = self.fresh_val(sg.ty);
+                    if let Some(at) = self.static_global_ast_types.get(name).cloned() {
+                        self.record_val_ast_type(d, at);
+                    }
+                    self.emit(MirInst::Call {
+                        dst: d,
+                        callee: format!("__mir_static_load::{}", sg.name),
+                        args: Vec::new(),
+                        ty: sg.ty,
+                    });
+                    return Some(d);
+                }
                 // 2. Top-level scalar `const`
                 if let Some(cv) = self.const_values.get(name) {
                     return Some(match cv {

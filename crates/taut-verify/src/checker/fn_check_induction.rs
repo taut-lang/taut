@@ -1714,7 +1714,7 @@ impl CheckerCtx {
                         if sk != ScalarKind::I64 {
                             env.set_int(
                                 var_name,
-                                AbsInt::top().refine_interval(Interval { min: lo, max: hi }),
+                                AbsInt::from_interval(Interval { min: lo, max: hi }),
                             );
                             if var_name != "_" {
                                 if let Ok(lo64) = i64::try_from(lo) {

@@ -1276,7 +1276,10 @@ pub(crate) fn is_readonly_builtin_name(callee: &str) -> bool {
                 | "f64_to_bf16"
                 | "f16_to_f64"
                 | "bf16_to_f64"
+                | "atomic_load_raw"
         ) || taut_mir::parse_rodata_load_callee(callee).is_some()
+            || taut_mir::parse_static_load_callee(callee).is_some()
+            || taut_mir::parse_static_addr_callee(callee).is_some()
 }
 
 /// True iff `method` is a pure read-only, non-escaping builtin/container method.
