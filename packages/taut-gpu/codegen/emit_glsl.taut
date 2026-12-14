@@ -1,0 +1,366 @@
+// packages/taut-gpu/codegen/emit_glsl.taut
+// Vulkan GLSL 450 Compute Shader (`.comp`) Emitter (`D-75` Stage 1).
+// Emits `#version 450`, `layout(local_size_x = ...) in;`, `layout(std430, set = 0, binding = N) buffer`,
+// `shared` arrays, `barrier()`, `subgroupAdd(...)`, and `gl_GlobalInvocationID`.
+
+import std.text
+
+pure fn glsl_scalar(sc GpuScalarKind) Text {
+    match sc {
+        ScalarF16 => "float16_t"
+        ScalarBF16 => "float"
+        ScalarF32 => "float"
+        ScalarI32 => "int"
+        ScalarU32 => "uint"
+        ScalarBool => "bool"
+    }
+}
+
+pure fn glsl_builtin(name Text) Text {
+    if name == "gid_x" {
+        return "gl_GlobalInvocationID.x"
+    }
+    if name == "gid_y" {
+        return "gl_GlobalInvocationID.y"
+    }
+    if name == "gid_z" {
+        return "gl_GlobalInvocationID.z"
+    }
+    if name == "lid_x" {
+        return "gl_LocalInvocationID.x"
+    }
+    if name == "lid_y" {
+        return "gl_LocalInvocationID.y"
+    }
+    if name == "lid_z" {
+        return "gl_LocalInvocationID.z"
+    }
+    if name == "group_x" {
+        return "gl_WorkGroupID.x"
+    }
+    if name == "group_y" {
+        return "gl_WorkGroupID.y"
+    }
+    if name == "group_z" {
+        return "gl_WorkGroupID.z"
+    }
+    if name == "wg_x" {
+        return "gl_WorkGroupSize.x"
+    }
+    if name == "wg_y" {
+        return "gl_WorkGroupSize.y"
+    }
+    if name == "wg_z" {
+        return "gl_WorkGroupSize.z"
+    }
+    if name == "local_linear_id" {
+        return "gl_LocalInvocationIndex"
+    }
+    if name == "simd_lane_id" {
+        return "(gl_LocalInvocationIndex & 31u)"
+    }
+    "0u"
+}
+
+pure fn glsl_math_fn(name Text) Text {
+    if name == "rsqrt" {
+        return "inversesqrt"
+    }
+    if name == "sqrt" {
+        return "sqrt"
+    }
+    if name == "exp" {
+        return "exp"
+    }
+    if name == "log" {
+        return "log"
+    }
+    if name == "abs" {
+        return "abs"
+    }
+    if name == "max" {
+        return "max"
+    }
+    if name == "min" {
+        return "min"
+    }
+    if name == "tanh" {
+        return "tanh"
+    }
+    if name == "sin" {
+        return "sin"
+    }
+    if name == "cos" {
+        return "cos"
+    }
+    gpu_sanitize_ident(name)
+}
+
+pure fn glsl_emit_expr(b text.TextBuilder, k GpuKernel, eidx ExprIdx, depth Int) {
+    if depth > 64 {
+        b.push("0u")
+        return
+    }
+    let idx = eidx.raw()
+    if idx < 0 || idx >= k.exprs.len() {
+        b.push("0u")
+        return
+    }
+    let e = k.exprs[idx]
+    match e.kind {
+        ExprLitInt => {
+            b.push_int(e.int_val)
+            match e.scalar {
+                ScalarU32 => b.push("u")
+                _ => {}
+            }
+        }
+        ExprLitFloat => {
+            let fl = if e.float_lit.contains(".") { e.float_lit } else { e.float_lit ++ ".0" }
+            match e.scalar {
+                ScalarF16 => {
+                    b.push("float16_t(")
+                    b.push(fl)
+                    b.push(")")
+                }
+                _ => b.push(fl)
+            }
+        }
+        ExprLitBool => b.push(if e.bool_val { "true" } else { "false" })
+        ExprVar => b.push(gpu_sanitize_ident(e.text_val))
+        ExprBuiltin => b.push(glsl_builtin(e.text_val))
+        ExprBinary => {
+            b.push("(")
+            glsl_emit_expr(b, k, e.a, depth + 1)
+            b.push(" ")
+            b.push(e.op.symbol())
+            b.push(" ")
+            glsl_emit_expr(b, k, e.b, depth + 1)
+            b.push(")")
+        }
+        ExprNeg => {
+            b.push("(-(")
+            glsl_emit_expr(b, k, e.a, depth + 1)
+            b.push("))")
+        }
+        ExprCast => {
+            b.push(glsl_scalar(e.scalar))
+            b.push("(")
+            glsl_emit_expr(b, k, e.a, depth + 1)
+            b.push(")")
+        }
+        ExprBufLoad => {
+            b.push(gpu_sanitize_ident(e.text_val))
+            b.push("_data[")
+            glsl_emit_expr(b, k, e.a, depth + 1)
+            b.push("]")
+        }
+        ExprSharedLoad => {
+            b.push(gpu_sanitize_ident(e.text_val))
+            b.push("[")
+            glsl_emit_expr(b, k, e.a, depth + 1)
+            b.push("]")
+        }
+        ExprMathCall => {
+            b.push(glsl_math_fn(e.text_val))
+            b.push("(")
+            glsl_emit_expr(b, k, e.a, depth + 1)
+            if e.int_val != 0 {
+                b.push(", ")
+                glsl_emit_expr(b, k, e.b, depth + 1)
+            }
+            b.push(")")
+        }
+        ExprSimdSum => {
+            b.push("subgroupAdd(")
+            glsl_emit_expr(b, k, e.a, depth + 1)
+            b.push(")")
+        }
+        ExprSelect => {
+            b.push("((")
+            glsl_emit_expr(b, k, e.a, depth + 1)
+            b.push(") ? (")
+            glsl_emit_expr(b, k, e.b, depth + 1)
+            b.push(") : (")
+            glsl_emit_expr(b, k, e.c, depth + 1)
+            b.push("))")
+        }
+    }
+}
+
+pure fn glsl_emit_stmts(b text.TextBuilder, k GpuKernel, sids List[StmtIdx], indent Int, depth Int) {
+    if depth < 0 || depth > 64 || indent < 0 || indent > 64 {
+        return
+    }
+    for sid in sids {
+        let idx = sid.raw()
+        if idx < 0 || idx >= k.stmts.len() {
+            continue
+        }
+        let st = k.stmts[idx]
+        match st.kind {
+            StmtLet => {
+                msl_push_indent(b, indent)
+                b.push(glsl_scalar(st.scalar))
+                b.push(" ")
+                b.push(gpu_sanitize_ident(st.name))
+                b.push(" = ")
+                glsl_emit_expr(b, k, st.expr_a, 0)
+                b.push_line(";")
+            }
+            StmtAssign => {
+                msl_push_indent(b, indent)
+                b.push(gpu_sanitize_ident(st.name))
+                b.push(" = ")
+                glsl_emit_expr(b, k, st.expr_a, 0)
+                b.push_line(";")
+            }
+            StmtBufStore => {
+                msl_push_indent(b, indent)
+                b.push(gpu_sanitize_ident(st.name))
+                b.push("_data[")
+                glsl_emit_expr(b, k, st.expr_a, 0)
+                b.push("] = ")
+                glsl_emit_expr(b, k, st.expr_b, 0)
+                b.push_line(";")
+            }
+            StmtSharedStore => {
+                msl_push_indent(b, indent)
+                b.push(gpu_sanitize_ident(st.name))
+                b.push("[")
+                glsl_emit_expr(b, k, st.expr_a, 0)
+                b.push("] = ")
+                glsl_emit_expr(b, k, st.expr_b, 0)
+                b.push_line(";")
+            }
+            StmtIf => {
+                msl_push_indent(b, indent)
+                b.push("if (")
+                glsl_emit_expr(b, k, st.expr_a, 0)
+                b.push_line(") {")
+                glsl_emit_stmts(b, k, st.then_stmts, indent + 1, depth + 1)
+                if st.else_stmts.len() > 0 {
+                    msl_push_indent(b, indent)
+                    b.push_line("} else {")
+                    glsl_emit_stmts(b, k, st.else_stmts, indent + 1, depth + 1)
+                }
+                msl_push_indent(b, indent)
+                b.push_line("}")
+            }
+            StmtForRange => {
+                let iv = gpu_sanitize_ident(st.name)
+                msl_push_indent(b, indent)
+                b.push("for (uint ")
+                b.push(iv)
+                b.push(" = ")
+                glsl_emit_expr(b, k, st.expr_a, 0)
+                b.push("; ")
+                b.push(iv)
+                b.push(" < ")
+                glsl_emit_expr(b, k, st.expr_b, 0)
+                b.push("; ++")
+                b.push(iv)
+                b.push_line(") {")
+                glsl_emit_stmts(b, k, st.then_stmts, indent + 1, depth + 1)
+                msl_push_indent(b, indent)
+                b.push_line("}")
+            }
+            StmtBarrier => {
+                msl_push_indent(b, indent)
+                b.push_line("barrier();")
+            }
+            StmtReturn => {
+                msl_push_indent(b, indent)
+                b.push_line("return;")
+            }
+        }
+    }
+}
+
+impl GpuKernel {
+    /// Emits a standalone Vulkan GLSL 450 compute shader (`.comp`) for this kernel.
+    pub pure fn emit_glsl_comp(self) Text {
+        let b = text.TextBuilder.new()
+        b.push_line("#version 450")
+        b.push("// Auto-generated by `taut-gpu/codegen` (Pure-Taut) — Vulkan GLSL 450 kernel `")
+        b.push(gpu_sanitize_ident(self.name))
+        b.push_line("`")
+        if self.uses_f16() {
+            b.push_line("#extension GL_EXT_shader_16bit_storage : require")
+            b.push_line("#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require")
+        }
+        if self.uses_simd_sum() {
+            b.push_line("#extension GL_KHR_shader_subgroup_arithmetic : enable")
+        }
+        b.push("layout(local_size_x = ")
+        b.push_int(self.wg_x)
+        b.push(", local_size_y = ")
+        b.push_int(self.wg_y)
+        b.push(", local_size_z = ")
+        b.push_int(self.wg_z)
+        b.push_line(") in;")
+        b.push_line("")
+
+        for p in self.params {
+            let pname = gpu_sanitize_ident(p.name)
+            let stype = glsl_scalar(p.ty.scalar)
+            if p.ty.is_buffer {
+                b.push("layout(std430, set = 0, binding = ")
+                b.push_int(p.binding)
+                b.push(") ")
+                if p.read_only {
+                    b.push("readonly ")
+                }
+                b.push("buffer Buf_")
+                b.push(pname)
+                b.push(" { ")
+                b.push(stype)
+                b.push(" ")
+                b.push(pname)
+                b.push_line("_data[]; };")
+            } else {
+                b.push("layout(std140, set = 0, binding = ")
+                b.push_int(p.binding)
+                b.push(") uniform Uni_")
+                b.push(pname)
+                b.push(" { ")
+                b.push(stype)
+                b.push(" ")
+                b.push(pname)
+                b.push_line("; };")
+            }
+        }
+        for sm in self.shared {
+            b.push("shared ")
+            b.push(glsl_scalar(sm.elem_ty))
+            b.push(" ")
+            b.push(gpu_sanitize_ident(sm.name))
+            b.push("[")
+            b.push_int(sm.elem_count)
+            b.push_line("];")
+        }
+        b.push_line("")
+        b.push_line("void main() {")
+        glsl_emit_stmts(b, self, self.body, 1, 0)
+        b.push_line("}")
+        b.finish()
+    }
+}
+
+impl GpuModule {
+    /// Emits Vulkan GLSL 450 compute shader source(s) concatenated cleanly for single-string inspection,
+    /// or use `emit_target(GpuTargetGlsl)` for one `.comp` file per kernel.
+    pub pure fn emit_glsl(self) Text {
+        let b = text.TextBuilder.new()
+        let kn = self.kernels.len()
+        var ki = 0
+        while ki < kn {
+            if ki > 0 {
+                b.push_line("")
+            }
+            b.push(self.kernels[ki].emit_glsl_comp())
+            ki += 1
+        }
+        b.finish()
+    }
+}

@@ -1,0 +1,408 @@
+// packages/taut-gpu/codegen/emit_wgsl.taut
+// WebGPU Shading Language (`.wgsl`) Compute Shader Emitter (`D-75` Stage 1).
+// Emits `@group(G) @binding(N) var<storage, ...>`, `var<workgroup>`, `workgroupBarrier()`,
+// `@compute @workgroup_size(X, Y, Z)`, and `@builtin(global_invocation_id)`.
+
+import std.text
+
+pure fn wgsl_scalar(sc GpuScalarKind) Text {
+    match sc {
+        ScalarF16 => "f16"
+        ScalarBF16 => "f32"
+        ScalarF32 => "f32"
+        ScalarI32 => "i32"
+        ScalarU32 => "u32"
+        ScalarBool => "bool"
+    }
+}
+
+pure fn wgsl_builtin(name Text) Text {
+    if name == "gid_x" {
+        return "gid.x"
+    }
+    if name == "gid_y" {
+        return "gid.y"
+    }
+    if name == "gid_z" {
+        return "gid.z"
+    }
+    if name == "lid_x" {
+        return "lid.x"
+    }
+    if name == "lid_y" {
+        return "lid.y"
+    }
+    if name == "lid_z" {
+        return "lid.z"
+    }
+    if name == "group_x" {
+        return "gpid.x"
+    }
+    if name == "group_y" {
+        return "gpid.y"
+    }
+    if name == "group_z" {
+        return "gpid.z"
+    }
+    if name == "local_linear_id" {
+        return "local_idx"
+    }
+    if name == "simd_lane_id" {
+        return "(local_idx & 31u)"
+    }
+    "0u"
+}
+
+pure fn wgsl_math_fn(name Text) Text {
+    if name == "rsqrt" {
+        return "inverseSqrt"
+    }
+    if name == "sqrt" {
+        return "sqrt"
+    }
+    if name == "exp" {
+        return "exp"
+    }
+    if name == "log" {
+        return "log"
+    }
+    if name == "abs" {
+        return "abs"
+    }
+    if name == "max" {
+        return "max"
+    }
+    if name == "min" {
+        return "min"
+    }
+    if name == "tanh" {
+        return "tanh"
+    }
+    if name == "sin" {
+        return "sin"
+    }
+    if name == "cos" {
+        return "cos"
+    }
+    gpu_sanitize_ident(name)
+}
+
+pure fn wgsl_scoped_ident(prefix Text, name Text) Text {
+    let clean = gpu_sanitize_ident(name)
+    if prefix.is_empty() { clean } else { prefix ++ "_" ++ clean }
+}
+
+pure fn wgsl_emit_expr(
+    b text.TextBuilder,
+    k GpuKernel,
+    prefix Text,
+    eidx ExprIdx,
+    depth Int
+) {
+    if depth > 64 {
+        b.push("0u")
+        return
+    }
+    let idx = eidx.raw()
+    if idx < 0 || idx >= k.exprs.len() {
+        b.push("0u")
+        return
+    }
+    let e = k.exprs[idx]
+    match e.kind {
+        ExprLitInt => {
+            b.push_int(e.int_val)
+            match e.scalar {
+                ScalarU32 => b.push("u")
+                ScalarI32 => b.push("i")
+                _ => {}
+            }
+        }
+        ExprLitFloat => {
+            let fl = if e.float_lit.contains(".") { e.float_lit } else { e.float_lit ++ ".0" }
+            match e.scalar {
+                ScalarF16 => {
+                    b.push(fl)
+                    b.push("h")
+                }
+                _ => {
+                    b.push(fl)
+                    b.push("f")
+                }
+            }
+        }
+        ExprLitBool => b.push(if e.bool_val { "true" } else { "false" })
+        ExprVar => {
+            match gpu_find_param(k, e.text_val) {
+                Some(_) => b.push(wgsl_scoped_ident(prefix, e.text_val))
+                None => b.push(gpu_sanitize_ident(e.text_val))
+            }
+        }
+        ExprBuiltin => {
+            if e.text_val == "wg_x" {
+                b.push_int(k.wg_x)
+                b.push("u")
+            } else if e.text_val == "wg_y" {
+                b.push_int(k.wg_y)
+                b.push("u")
+            } else if e.text_val == "wg_z" {
+                b.push_int(k.wg_z)
+                b.push("u")
+            } else {
+                b.push(wgsl_builtin(e.text_val))
+            }
+        }
+        ExprBinary => {
+            b.push("(")
+            wgsl_emit_expr(b, k, prefix, e.a, depth + 1)
+            b.push(" ")
+            b.push(e.op.symbol())
+            b.push(" ")
+            wgsl_emit_expr(b, k, prefix, e.b, depth + 1)
+            b.push(")")
+        }
+        ExprNeg => {
+            b.push("(-(")
+            wgsl_emit_expr(b, k, prefix, e.a, depth + 1)
+            b.push("))")
+        }
+        ExprCast => {
+            b.push(wgsl_scalar(e.scalar))
+            b.push("(")
+            wgsl_emit_expr(b, k, prefix, e.a, depth + 1)
+            b.push(")")
+        }
+        ExprBufLoad => {
+            b.push(wgsl_scoped_ident(prefix, e.text_val))
+            b.push("[")
+            wgsl_emit_expr(b, k, prefix, e.a, depth + 1)
+            b.push("]")
+        }
+        ExprSharedLoad => {
+            b.push(wgsl_scoped_ident(prefix, e.text_val))
+            b.push("[")
+            wgsl_emit_expr(b, k, prefix, e.a, depth + 1)
+            b.push("]")
+        }
+        ExprMathCall => {
+            b.push(wgsl_math_fn(e.text_val))
+            b.push("(")
+            wgsl_emit_expr(b, k, prefix, e.a, depth + 1)
+            if e.int_val != 0 {
+                b.push(", ")
+                wgsl_emit_expr(b, k, prefix, e.b, depth + 1)
+            }
+            b.push(")")
+        }
+        ExprSimdSum => {
+            b.push("tn_wgsl_reduce_sum(local_idx, ")
+            wgsl_emit_expr(b, k, prefix, e.a, depth + 1)
+            b.push(")")
+        }
+        ExprSelect => {
+            b.push("select(")
+            wgsl_emit_expr(b, k, prefix, e.c, depth + 1)
+            b.push(", ")
+            wgsl_emit_expr(b, k, prefix, e.b, depth + 1)
+            b.push(", ")
+            wgsl_emit_expr(b, k, prefix, e.a, depth + 1)
+            b.push(")")
+        }
+    }
+}
+
+pure fn wgsl_emit_stmts(
+    b text.TextBuilder,
+    k GpuKernel,
+    prefix Text,
+    sids List[StmtIdx],
+    indent Int,
+    depth Int
+) {
+    if depth < 0 || depth > 64 || indent < 0 || indent > 64 {
+        return
+    }
+    for sid in sids {
+        let idx = sid.raw()
+        if idx < 0 || idx >= k.stmts.len() {
+            continue
+        }
+        let st = k.stmts[idx]
+        match st.kind {
+            StmtLet => {
+                msl_push_indent(b, indent)
+                b.push(if st.is_mut { "var " } else { "let " })
+                b.push(gpu_sanitize_ident(st.name))
+                b.push(": ")
+                b.push(wgsl_scalar(st.scalar))
+                b.push(" = ")
+                wgsl_emit_expr(b, k, prefix, st.expr_a, 0)
+                b.push_line(";")
+            }
+            StmtAssign => {
+                msl_push_indent(b, indent)
+                b.push(gpu_sanitize_ident(st.name))
+                b.push(" = ")
+                wgsl_emit_expr(b, k, prefix, st.expr_a, 0)
+                b.push_line(";")
+            }
+            StmtBufStore => {
+                msl_push_indent(b, indent)
+                b.push(wgsl_scoped_ident(prefix, st.name))
+                b.push("[")
+                wgsl_emit_expr(b, k, prefix, st.expr_a, 0)
+                b.push("] = ")
+                wgsl_emit_expr(b, k, prefix, st.expr_b, 0)
+                b.push_line(";")
+            }
+            StmtSharedStore => {
+                msl_push_indent(b, indent)
+                b.push(wgsl_scoped_ident(prefix, st.name))
+                b.push("[")
+                wgsl_emit_expr(b, k, prefix, st.expr_a, 0)
+                b.push("] = ")
+                wgsl_emit_expr(b, k, prefix, st.expr_b, 0)
+                b.push_line(";")
+            }
+            StmtIf => {
+                msl_push_indent(b, indent)
+                b.push("if (")
+                wgsl_emit_expr(b, k, prefix, st.expr_a, 0)
+                b.push_line(") {")
+                wgsl_emit_stmts(b, k, prefix, st.then_stmts, indent + 1, depth + 1)
+                if st.else_stmts.len() > 0 {
+                    msl_push_indent(b, indent)
+                    b.push_line("} else {")
+                    wgsl_emit_stmts(b, k, prefix, st.else_stmts, indent + 1, depth + 1)
+                }
+                msl_push_indent(b, indent)
+                b.push_line("}")
+            }
+            StmtForRange => {
+                let iv = gpu_sanitize_ident(st.name)
+                msl_push_indent(b, indent)
+                b.push("for (var ")
+                b.push(iv)
+                b.push(": u32 = ")
+                wgsl_emit_expr(b, k, prefix, st.expr_a, 0)
+                b.push("; ")
+                b.push(iv)
+                b.push(" < ")
+                wgsl_emit_expr(b, k, prefix, st.expr_b, 0)
+                b.push("; ")
+                b.push(iv)
+                b.push(" = ")
+                b.push(iv)
+                b.push_line(" + 1u) {")
+                wgsl_emit_stmts(b, k, prefix, st.then_stmts, indent + 1, depth + 1)
+                msl_push_indent(b, indent)
+                b.push_line("}")
+            }
+            StmtBarrier => {
+                msl_push_indent(b, indent)
+                b.push_line("workgroupBarrier();")
+            }
+            StmtReturn => {
+                msl_push_indent(b, indent)
+                b.push_line("return;")
+            }
+        }
+    }
+}
+
+impl GpuModule {
+    /// Emits portable WebGPU Shading Language (`.wgsl`) for all kernels in this module.
+    pub pure fn emit_wgsl(self) Text {
+        let b = text.TextBuilder.new()
+        b.push_line("// Auto-generated by `taut-gpu/codegen` (Pure-Taut) — WebGPU WGSL")
+        var any_f16 = false
+        var any_simd = false
+        for k in self.kernels {
+            if k.uses_f16() {
+                any_f16 = true
+            }
+            if k.uses_simd_sum() {
+                any_simd = true
+            }
+        }
+        if any_f16 {
+            b.push_line("enable f16;")
+        }
+        b.push_line("")
+        if any_simd {
+            b.push_line("var<workgroup> tn_wgsl_reduce_buf: array<f32, 32>;")
+            b.push_line("fn tn_wgsl_reduce_sum(local_idx: u32, v: f32) -> f32 {")
+            b.push_line("    let lane: u32 = local_idx & 31u;")
+            b.push_line("    tn_wgsl_reduce_buf[lane] = v;")
+            b.push_line("    workgroupBarrier();")
+            b.push_line("    var acc: f32 = 0.0f;")
+            b.push_line("    for (var i: u32 = 0u; i < 32u; i = i + 1u) {")
+            b.push_line("        acc = acc + tn_wgsl_reduce_buf[i];")
+            b.push_line("    }")
+            b.push_line("    workgroupBarrier();")
+            b.push_line("    return acc;")
+            b.push_line("}")
+            b.push_line("")
+        }
+
+        let multi = self.kernels.len() > 1
+        let kn = self.kernels.len()
+        var ki = 0
+        while ki < kn {
+            let k = self.kernels[ki]
+            let kname = gpu_sanitize_ident(k.name)
+            let prefix = if multi { kname } else { "" }
+            for p in k.params {
+                let pname = wgsl_scoped_ident(prefix, p.name)
+                let stype = wgsl_scalar(p.ty.scalar)
+                b.push("@group(")
+                b.push_int(ki)
+                b.push(") @binding(")
+                b.push_int(p.binding)
+                b.push(") ")
+                if p.ty.is_buffer {
+                    b.push(if p.read_only { "var<storage, read> " } else { "var<storage, read_write> " })
+                    b.push(pname)
+                    b.push(": array<")
+                    b.push(stype)
+                    b.push_line(">;")
+                } else {
+                    b.push("var<uniform> ")
+                    b.push(pname)
+                    b.push(": ")
+                    b.push(stype)
+                    b.push_line(";")
+                }
+            }
+            for sm in k.shared {
+                b.push("var<workgroup> ")
+                b.push(wgsl_scoped_ident(prefix, sm.name))
+                b.push(": array<")
+                b.push(wgsl_scalar(sm.elem_ty))
+                b.push(", ")
+                b.push_int(sm.elem_count)
+                b.push_line(">;")
+            }
+            b.push("@compute @workgroup_size(")
+            b.push_int(k.wg_x)
+            b.push(", ")
+            b.push_int(k.wg_y)
+            b.push(", ")
+            b.push_int(k.wg_z)
+            b.push_line(")")
+            b.push("fn ")
+            b.push(kname)
+            b.push_line("(")
+            b.push_line("    @builtin(global_invocation_id) gid: vec3<u32>,")
+            b.push_line("    @builtin(local_invocation_id) lid: vec3<u32>,")
+            b.push_line("    @builtin(workgroup_id) gpid: vec3<u32>,")
+            b.push_line("    @builtin(local_invocation_index) local_idx: u32")
+            b.push_line(") {")
+            wgsl_emit_stmts(b, k, prefix, k.body, 1, 0)
+            b.push_line("}")
+            b.push_line("")
+            ki += 1
+        }
+        b.finish()
+    }
+}

@@ -1,0 +1,787 @@
+// packages/taut-gpu/codegen/ir_json.taut
+// Fail-Closed JSON Parser & Serializer (`GpuModule.from_json` / `.to_json`)
+// Flattens human-readable nested kernel JSON ASTs into the typed flat-arena IR (`ExprIdx`/`StmtIdx`).
+
+import std.encoding.json
+import std.text
+
+pure fn gpu_is_ident_ch(ch Int) Bool {
+    (ch >= b'a' && ch <= b'z')
+        || (ch >= b'A' && ch <= b'Z')
+        || (ch >= b'0' && ch <= b'9')
+        || ch == b'_'
+}
+
+/// Sanitizes any identifier into a safe shader symbol across MSL/CUDA/HIP/WGSL/GLSL.
+pub pure fn gpu_sanitize_ident(raw Text) Text {
+    let n = raw.len()
+    if n == 0 {
+        return "k_unnamed"
+    }
+    let b = text.TextBuilder.new()
+    let first = raw.byte_at(0)
+    if first >= b'0' && first <= b'9' {
+        b.push_byte(b'_')
+    }
+    var i = 0
+    while i < n {
+        let ch = raw.byte_at(i)
+        if gpu_is_ident_ch(ch) {
+            b.push_byte(ch)
+        } else {
+            b.push_byte(b'_')
+        }
+        i += 1
+    }
+    let out = b.finish()
+    if out.is_empty() { "k_unnamed" } else { out }
+}
+
+pure fn gpu_is_json_obj(v json.JsonValue) Bool {
+    match v {
+        json.JObj(_) => true
+        _ => false
+    }
+}
+
+pure fn gpu_push_expr(inout exprs List[GpuExpr], e GpuExpr) ExprIdx {
+    let idx = exprs.len()
+    exprs.push(GpuExpr { ..e, idx = ExprIdx.from(idx) })
+    ExprIdx.from(idx)
+}
+
+pure fn gpu_push_stmt(inout stmts List[GpuStmt], s GpuStmt) StmtIdx {
+    let idx = stmts.len()
+    stmts.push(GpuStmt { ..s, idx = StmtIdx.from(idx) })
+    StmtIdx.from(idx)
+}
+
+pure fn gpu_parse_expr_json(
+    v json.JsonValue,
+    depth Int,
+    inout exprs List[GpuExpr]
+) Result[ExprIdx, Text] {
+    if depth > 64 {
+        return Err("GPU IR expression nesting exceeds limit (64)")
+    }
+    if !gpu_is_json_obj(v) {
+        return Err("GPU IR expression must be a JSON object")
+    }
+    let kind_str = match v.get_str("kind") {
+        Some(s) => s.trim()
+        None => { return Err("GPU IR expression missing string `kind`") }
+    }
+    let z = ExprIdx.from(0)
+    if kind_str == "lit_int" {
+        let n = match v.get_int("val") {
+            Some(x) => x
+            None => { return Err("`lit_int` missing integer `val`") }
+        }
+        let sc = match v.get_str("scalar") {
+            Some(s) => GpuScalarKind.parse(s)?
+            None => ScalarU32
+        }
+        return Ok(gpu_push_expr(exprs, GpuExpr {
+                    idx = z,
+                    kind = ExprLitInt,
+                    scalar = sc,
+                    int_val = n,
+                    float_lit = "",
+                    bool_val = false,
+                    text_val = "",
+                    op = BinAdd,
+                    a = z,
+                    b = z,
+                    c = z
+        }))
+    }
+    if kind_str == "lit_float" {
+        let flit = match v.get_str("val") {
+            Some(s) => s.trim()
+            None => match v.get_int("val") {
+                Some(n) => n.to_text() ++ ".0"
+                None => { return Err("`lit_float` missing `val`") }
+            }
+        }
+        let sc = match v.get_str("scalar") {
+            Some(s) => GpuScalarKind.parse(s)?
+            None => ScalarF32
+        }
+        return Ok(gpu_push_expr(exprs, GpuExpr {
+                    idx = z,
+                    kind = ExprLitFloat,
+                    scalar = sc,
+                    int_val = 0,
+                    float_lit = flit,
+                    bool_val = false,
+                    text_val = "",
+                    op = BinAdd,
+                    a = z,
+                    b = z,
+                    c = z
+        }))
+    }
+    if kind_str == "lit_bool" {
+        let bv = match v.get_bool("val") {
+            Some(b) => b
+            None => { return Err("`lit_bool` missing bool `val`") }
+        }
+        return Ok(gpu_push_expr(exprs, GpuExpr {
+                    idx = z,
+                    kind = ExprLitBool,
+                    scalar = ScalarBool,
+                    int_val = 0,
+                    float_lit = "",
+                    bool_val = bv,
+                    text_val = "",
+                    op = BinAdd,
+                    a = z,
+                    b = z,
+                    c = z
+        }))
+    }
+    if kind_str == "var" {
+        let nm = match v.get_str("name") {
+            Some(s) => s.trim()
+            None => { return Err("`var` expression missing string `name`") }
+        }
+        if nm.is_empty() {
+            return Err("`var` expression has empty `name`")
+        }
+        return Ok(gpu_push_expr(exprs, GpuExpr {
+                    idx = z,
+                    kind = ExprVar,
+                    scalar = ScalarF32,
+                    int_val = 0,
+                    float_lit = "",
+                    bool_val = false,
+                    text_val = nm,
+                    op = BinAdd,
+                    a = z,
+                    b = z,
+                    c = z
+        }))
+    }
+    if kind_str == "builtin" {
+        let nm = match v.get_str("name") {
+            Some(s) => s.trim()
+            None => { return Err("`builtin` expression missing string `name`") }
+        }
+        return Ok(gpu_push_expr(exprs, GpuExpr {
+                    idx = z,
+                    kind = ExprBuiltin,
+                    scalar = ScalarU32,
+                    int_val = 0,
+                    float_lit = "",
+                    bool_val = false,
+                    text_val = nm,
+                    op = BinAdd,
+                    a = z,
+                    b = z,
+                    c = z
+        }))
+    }
+    if kind_str == "binop" {
+        let op_str = match v.get_str("op") {
+            Some(s) => s
+            None => { return Err("`binop` missing string `op`") }
+        }
+        let op = GpuBinOp.parse(op_str)?
+        let lv = match v.get("lhs") {
+            Some(x) => x
+            None => { return Err("`binop` missing `lhs`") }
+        }
+        let rv = match v.get("rhs") {
+            Some(x) => x
+            None => { return Err("`binop` missing `rhs`") }
+        }
+        let lhs = gpu_parse_expr_json(lv, depth + 1, exprs)?
+        let rhs = gpu_parse_expr_json(rv, depth + 1, exprs)?
+        return Ok(gpu_push_expr(exprs, GpuExpr {
+                    idx = z,
+                    kind = ExprBinary,
+                    scalar = ScalarF32,
+                    int_val = 0,
+                    float_lit = "",
+                    bool_val = false,
+                    text_val = "",
+                    op,
+                    a = lhs,
+                    b = rhs,
+                    c = z
+        }))
+    }
+    if kind_str == "neg" {
+        let iv = match v.get("expr") {
+            Some(x) => x
+            None => { return Err("`neg` missing `expr`") }
+        }
+        let inner = gpu_parse_expr_json(iv, depth + 1, exprs)?
+        return Ok(gpu_push_expr(exprs, GpuExpr {
+                    idx = z,
+                    kind = ExprNeg,
+                    scalar = ScalarF32,
+                    int_val = 0,
+                    float_lit = "",
+                    bool_val = false,
+                    text_val = "",
+                    op = BinSub,
+                    a = inner,
+                    b = z,
+                    c = z
+        }))
+    }
+    if kind_str == "cast" {
+        let sc_str = match v.get_str("to") {
+            Some(s) => s
+            None => { return Err("`cast` missing target type `to`") }
+        }
+        let sc = GpuScalarKind.parse(sc_str)?
+        let iv = match v.get("expr") {
+            Some(x) => x
+            None => { return Err("`cast` missing `expr`") }
+        }
+        let inner = gpu_parse_expr_json(iv, depth + 1, exprs)?
+        return Ok(gpu_push_expr(exprs, GpuExpr {
+                    idx = z,
+                    kind = ExprCast,
+                    scalar = sc,
+                    int_val = 0,
+                    float_lit = "",
+                    bool_val = false,
+                    text_val = "",
+                    op = BinAdd,
+                    a = inner,
+                    b = z,
+                    c = z
+        }))
+    }
+    if kind_str == "buf_load" {
+        let nm = match v.get_str("buf") {
+            Some(s) => s.trim()
+            None => { return Err("`buf_load` missing string `buf`") }
+        }
+        let ixv = match v.get("index") {
+            Some(x) => x
+            None => { return Err("`buf_load` missing `index`") }
+        }
+        let ix = gpu_parse_expr_json(ixv, depth + 1, exprs)?
+        return Ok(gpu_push_expr(exprs, GpuExpr {
+                    idx = z,
+                    kind = ExprBufLoad,
+                    scalar = ScalarF32,
+                    int_val = 0,
+                    float_lit = "",
+                    bool_val = false,
+                    text_val = nm,
+                    op = BinAdd,
+                    a = ix,
+                    b = z,
+                    c = z
+        }))
+    }
+    if kind_str == "shared_load" {
+        let nm = match v.get_str("shared") {
+            Some(s) => s.trim()
+            None => { return Err("`shared_load` missing string `shared`") }
+        }
+        let ixv = match v.get("index") {
+            Some(x) => x
+            None => { return Err("`shared_load` missing `index`") }
+        }
+        let ix = gpu_parse_expr_json(ixv, depth + 1, exprs)?
+        return Ok(gpu_push_expr(exprs, GpuExpr {
+                    idx = z,
+                    kind = ExprSharedLoad,
+                    scalar = ScalarF32,
+                    int_val = 0,
+                    float_lit = "",
+                    bool_val = false,
+                    text_val = nm,
+                    op = BinAdd,
+                    a = ix,
+                    b = z,
+                    c = z
+        }))
+    }
+    if kind_str == "math" {
+        let fn_name = match v.get_str("fn") {
+            Some(s) => s.trim()
+            None => { return Err("`math` expression missing `fn`") }
+        }
+        let av = match v.get("arg") {
+            Some(x) => x
+            None => { return Err("`math` expression missing `arg`") }
+        }
+        let a_id = gpu_parse_expr_json(av, depth + 1, exprs)?
+        let b_id = match v.get("arg2") {
+            Some(bv) => gpu_parse_expr_json(bv, depth + 1, exprs)?
+            None => z
+        }
+        let has_b = match v.get("arg2") {
+            Some(_) => 1
+            None => 0
+        }
+        return Ok(gpu_push_expr(exprs, GpuExpr {
+                    idx = z,
+                    kind = ExprMathCall,
+                    scalar = ScalarF32,
+                    int_val = has_b,
+                    float_lit = "",
+                    bool_val = false,
+                    text_val = fn_name,
+                    op = BinAdd,
+                    a = a_id,
+                    b = b_id,
+                    c = z
+        }))
+    }
+    if kind_str == "simd_sum" {
+        let av = match v.get("expr") {
+            Some(x) => x
+            None => { return Err("`simd_sum` missing `expr`") }
+        }
+        let a_id = gpu_parse_expr_json(av, depth + 1, exprs)?
+        return Ok(gpu_push_expr(exprs, GpuExpr {
+                    idx = z,
+                    kind = ExprSimdSum,
+                    scalar = ScalarF32,
+                    int_val = 0,
+                    float_lit = "",
+                    bool_val = false,
+                    text_val = "",
+                    op = BinAdd,
+                    a = a_id,
+                    b = z,
+                    c = z
+        }))
+    }
+    if kind_str == "select" {
+        let cv = match v.get("cond") {
+            Some(x) => x
+            None => { return Err("`select` missing `cond`") }
+        }
+        let tv = match v.get("then_val") {
+            Some(x) => x
+            None => { return Err("`select` missing `then_val`") }
+        }
+        let ev = match v.get("else_val") {
+            Some(x) => x
+            None => { return Err("`select` missing `else_val`") }
+        }
+        let c_id = gpu_parse_expr_json(cv, depth + 1, exprs)?
+        let t_id = gpu_parse_expr_json(tv, depth + 1, exprs)?
+        let e_id = gpu_parse_expr_json(ev, depth + 1, exprs)?
+        return Ok(gpu_push_expr(exprs, GpuExpr {
+                    idx = z,
+                    kind = ExprSelect,
+                    scalar = ScalarF32,
+                    int_val = 0,
+                    float_lit = "",
+                    bool_val = false,
+                    text_val = "",
+                    op = BinAdd,
+                    a = c_id,
+                    b = t_id,
+                    c = e_id
+        }))
+    }
+    Err("unsupported GPU IR expression kind `" ++ kind_str ++ "`")
+}
+
+pure fn gpu_parse_stmt_list_json(
+    v json.JsonValue,
+    depth Int,
+    inout exprs List[GpuExpr],
+    inout stmts List[GpuStmt]
+) Result[List[StmtIdx], Text] {
+    if depth > 64 {
+        return Err("GPU IR statement nesting exceeds limit (64)")
+    }
+    let arr = match v {
+        json.JArr(items) => items
+        _ => { return Err("GPU IR statement list must be a JSON array") }
+    }
+    let z = ExprIdx.from(0)
+    let zs = StmtIdx.from(0)
+    var out List[StmtIdx] = []
+    for item in arr {
+        if !gpu_is_json_obj(item) {
+            return Err("GPU IR statement must be a JSON object")
+        }
+        let kind_str = match item.get_str("kind") {
+            Some(s) => s.trim()
+            None => { return Err("GPU IR statement missing `kind`") }
+        }
+        if kind_str == "let" {
+            let nm = match item.get_str("name") {
+                Some(s) => s.trim()
+                None => { return Err("`let` statement missing `name`") }
+            }
+            let sc = match item.get_str("scalar") {
+                Some(s) => GpuScalarKind.parse(s)?
+                None => ScalarF32
+            }
+            let is_mut = match item.get_bool("mut") {
+                Some(b) => b
+                None => false
+            }
+            let vv = match item.get("val") {
+                Some(x) => x
+                None => { return Err("`let` statement missing `val`") }
+            }
+            let eid = gpu_parse_expr_json(vv, 0, exprs)?
+            out.push(gpu_push_stmt(stmts, GpuStmt {
+                        idx = zs,
+                        kind = StmtLet,
+                        name = nm,
+                        scalar = sc,
+                        is_mut,
+                        expr_a = eid,
+                        expr_b = z,
+                        then_stmts = [],
+                        else_stmts = []
+            }))
+        } else if kind_str == "assign" {
+            let nm = match item.get_str("name") {
+                Some(s) => s.trim()
+                None => { return Err("`assign` statement missing `name`") }
+            }
+            let vv = match item.get("val") {
+                Some(x) => x
+                None => { return Err("`assign` statement missing `val`") }
+            }
+            let eid = gpu_parse_expr_json(vv, 0, exprs)?
+            out.push(gpu_push_stmt(stmts, GpuStmt {
+                        idx = zs,
+                        kind = StmtAssign,
+                        name = nm,
+                        scalar = ScalarF32,
+                        is_mut = true,
+                        expr_a = eid,
+                        expr_b = z,
+                        then_stmts = [],
+                        else_stmts = []
+            }))
+        } else if kind_str == "buf_store" {
+            let nm = match item.get_str("buf") {
+                Some(s) => s.trim()
+                None => { return Err("`buf_store` missing `buf`") }
+            }
+            let iv = match item.get("index") {
+                Some(x) => x
+                None => { return Err("`buf_store` missing `index`") }
+            }
+            let vv = match item.get("val") {
+                Some(x) => x
+                None => { return Err("`buf_store` missing `val`") }
+            }
+            let ix_id = gpu_parse_expr_json(iv, 0, exprs)?
+            let val_id = gpu_parse_expr_json(vv, 0, exprs)?
+            out.push(gpu_push_stmt(stmts, GpuStmt {
+                        idx = zs,
+                        kind = StmtBufStore,
+                        name = nm,
+                        scalar = ScalarF32,
+                        is_mut = true,
+                        expr_a = ix_id,
+                        expr_b = val_id,
+                        then_stmts = [],
+                        else_stmts = []
+            }))
+        } else if kind_str == "shared_store" {
+            let nm = match item.get_str("shared") {
+                Some(s) => s.trim()
+                None => { return Err("`shared_store` missing `shared`") }
+            }
+            let iv = match item.get("index") {
+                Some(x) => x
+                None => { return Err("`shared_store` missing `index`") }
+            }
+            let vv = match item.get("val") {
+                Some(x) => x
+                None => { return Err("`shared_store` missing `val`") }
+            }
+            let ix_id = gpu_parse_expr_json(iv, 0, exprs)?
+            let val_id = gpu_parse_expr_json(vv, 0, exprs)?
+            out.push(gpu_push_stmt(stmts, GpuStmt {
+                        idx = zs,
+                        kind = StmtSharedStore,
+                        name = nm,
+                        scalar = ScalarF32,
+                        is_mut = true,
+                        expr_a = ix_id,
+                        expr_b = val_id,
+                        then_stmts = [],
+                        else_stmts = []
+            }))
+        } else if kind_str == "if" {
+            let cv = match item.get("cond") {
+                Some(x) => x
+                None => { return Err("`if` statement missing `cond`") }
+            }
+            let tv = match item.get("then") {
+                Some(x) => x
+                None => { return Err("`if` statement missing `then`") }
+            }
+            let cid = gpu_parse_expr_json(cv, 0, exprs)?
+            let then_s = gpu_parse_stmt_list_json(tv, depth + 1, exprs, stmts)?
+            let else_s = match item.get("else") {
+                Some(ev) => gpu_parse_stmt_list_json(ev, depth + 1, exprs, stmts)?
+                None => []
+            }
+            out.push(gpu_push_stmt(stmts, GpuStmt {
+                        idx = zs,
+                        kind = StmtIf,
+                        name = "",
+                        scalar = ScalarBool,
+                        is_mut = false,
+                        expr_a = cid,
+                        expr_b = z,
+                        then_stmts = then_s,
+                        else_stmts = else_s
+            }))
+        } else if kind_str == "for" {
+            let ivar = match item.get_str("var") {
+                Some(s) => s.trim()
+                None => { return Err("`for` statement missing loop `var`") }
+            }
+            let sv = match item.get("start") {
+                Some(x) => x
+                None => { return Err("`for` statement missing `start`") }
+            }
+            let ev = match item.get("end") {
+                Some(x) => x
+                None => { return Err("`for` statement missing `end`") }
+            }
+            let bv = match item.get("body") {
+                Some(x) => x
+                None => { return Err("`for` statement missing `body`") }
+            }
+            let s_id = gpu_parse_expr_json(sv, 0, exprs)?
+            let e_id = gpu_parse_expr_json(ev, 0, exprs)?
+            let body_s = gpu_parse_stmt_list_json(bv, depth + 1, exprs, stmts)?
+            out.push(gpu_push_stmt(stmts, GpuStmt {
+                        idx = zs,
+                        kind = StmtForRange,
+                        name = ivar,
+                        scalar = ScalarU32,
+                        is_mut = true,
+                        expr_a = s_id,
+                        expr_b = e_id,
+                        then_stmts = body_s,
+                        else_stmts = []
+            }))
+        } else if kind_str == "barrier" {
+            out.push(gpu_push_stmt(stmts, GpuStmt {
+                        idx = zs,
+                        kind = StmtBarrier,
+                        name = "",
+                        scalar = ScalarBool,
+                        is_mut = false,
+                        expr_a = z,
+                        expr_b = z,
+                        then_stmts = [],
+                        else_stmts = []
+            }))
+        } else if kind_str == "return" {
+            out.push(gpu_push_stmt(stmts, GpuStmt {
+                        idx = zs,
+                        kind = StmtReturn,
+                        name = "",
+                        scalar = ScalarBool,
+                        is_mut = false,
+                        expr_a = z,
+                        expr_b = z,
+                        then_stmts = [],
+                        else_stmts = []
+            }))
+        } else {
+            return Err("unsupported GPU IR statement kind `" ++ kind_str ++ "`")
+        }
+    }
+    Ok(out)
+}
+
+impl GpuModule {
+    /// Parses a GPU kernel IR module fail-closed from JSON into flat typed arenas.
+    pub pure fn from_json(raw Text) Result[GpuModule, Text] {
+        let root = match json.parse(raw) {
+            Ok(v) => v
+            Err(e) => { return Err("invalid GPU IR JSON at byte " ++ e.pos.to_text() ++ ": " ++ e.message) }
+        }
+        if !gpu_is_json_obj(root) {
+            return Err("GPU IR JSON root must be a JSON object")
+        }
+        let ver = match root.get_int("ir_version") {
+            Some(n) => n
+            None => 1
+        }
+        if ver != GPU_IR_SCHEMA_VERSION {
+            return Err("unsupported GPU `ir_version` " ++ ver.to_text() ++ " (expected 1)")
+        }
+        let mod_name = match root.get_str("module") {
+            Some(s) => s.trim()
+            None => { return Err("GPU IR JSON missing string `module`") }
+        }
+        if mod_name.is_empty() {
+            return Err("GPU IR JSON `module` must not be empty")
+        }
+        let max_sh = match root.get_int("max_shared_bytes") {
+            Some(n) => if n > 0 { n } else { GPU_DEFAULT_MAX_SHARED_BYTES }
+            None => GPU_DEFAULT_MAX_SHARED_BYTES
+        }
+        let max_wg = match root.get_int("max_wg_threads") {
+            Some(n) => if n > 0 { n } else { GPU_DEFAULT_MAX_WG_THREADS }
+            None => GPU_DEFAULT_MAX_WG_THREADS
+        }
+        let karr = match root.get("kernels") {
+            Some(v) => match v {
+                json.JArr(items) => items
+                _ => { return Err("GPU IR `kernels` must be a JSON array") }
+            }
+            None => { return Err("GPU IR JSON missing array `kernels`") }
+        }
+        var kernels List[GpuKernel] = []
+        let kn = karr.len()
+        var ki = 0
+        while ki < kn {
+            let kobj = karr[ki]
+            if !gpu_is_json_obj(kobj) {
+                return Err("GPU kernel entry must be a JSON object")
+            }
+            let kname = match kobj.get_str("name") {
+                Some(s) => s.trim()
+                None => { return Err("GPU kernel missing `name`") }
+            }
+            if kname.is_empty() {
+                return Err("GPU kernel `name` must not be empty")
+            }
+            let wg_x = match kobj.get_int("wg_x") {
+                Some(n) => n
+                None => 64
+            }
+            let wg_y = match kobj.get_int("wg_y") {
+                Some(n) => n
+                None => 1
+            }
+            let wg_z = match kobj.get_int("wg_z") {
+                Some(n) => n
+                None => 1
+            }
+            var params List[GpuBufferParam] = []
+            match kobj.get("params") {
+                None => {}
+                Some(pv) => match pv {
+                    json.JArr(parr) => {
+                        let pn = parr.len()
+                        var pi = 0
+                        while pi < pn {
+                            let pobj = parr[pi]
+                            if !gpu_is_json_obj(pobj) {
+                                return Err("kernel `" ++ kname ++ "` param must be object")
+                            }
+                            let pname = match pobj.get_str("name") {
+                                Some(s) => s.trim()
+                                None => { return Err("kernel `" ++ kname ++ "` param missing `name`") }
+                            }
+                            let binding = match pobj.get_int("binding") {
+                                Some(b) => b
+                                None => pi
+                            }
+                            let sc_str = match pobj.get_str("scalar") {
+                                Some(s) => s
+                                None => "Float32"
+                            }
+                            let sc = GpuScalarKind.parse(sc_str)?
+                            let is_buf = match pobj.get_bool("is_buffer") {
+                                Some(b) => b
+                                None => true
+                            }
+                            let ro = match pobj.get_bool("read_only") {
+                                Some(b) => b
+                                None => !is_buf
+                            }
+                            let as_str = match pobj.get_str("addr_space") {
+                                Some(s) => s
+                                None => if is_buf { "device" } else { "constant" }
+                            }
+                            let aspace = GpuAddrSpace.parse(as_str)?
+                            params.push(GpuBufferParam {
+                                    idx = BufferIdx.from(pi),
+                                    name = pname,
+                                    binding,
+                                    ty = GpuType { scalar = sc, addr_space = aspace, is_buffer = is_buf },
+                                    read_only = ro
+                            })
+                            pi += 1
+                        }
+                    }
+                    _ => { return Err("kernel `" ++ kname ++ "` `params` must be an array") }
+                }
+            }
+            var shared List[GpuSharedMem] = []
+            match kobj.get("shared") {
+                None => {}
+                Some(sv) => match sv {
+                    json.JArr(sarr) => {
+                        let sn = sarr.len()
+                        var si = 0
+                        while si < sn {
+                            let sobj = sarr[si]
+                            if !gpu_is_json_obj(sobj) {
+                                return Err("kernel `" ++ kname ++ "` shared entry must be object")
+                            }
+                            let sname = match sobj.get_str("name") {
+                                Some(s) => s.trim()
+                                None => { return Err("kernel `" ++ kname ++ "` shared entry missing `name`") }
+                            }
+                            let sc_str = match sobj.get_str("scalar") {
+                                Some(s) => s
+                                None => "Float32"
+                            }
+                            let sc = GpuScalarKind.parse(sc_str)?
+                            let cnt = match sobj.get_int("elem_count") {
+                                Some(n) => n
+                                None => 0
+                            }
+                            shared.push(GpuSharedMem {
+                                    idx = SharedIdx.from(si),
+                                    name = sname,
+                                    elem_ty = sc,
+                                    elem_count = cnt
+                            })
+                            si += 1
+                        }
+                    }
+                    _ => { return Err("kernel `" ++ kname ++ "` `shared` must be an array") }
+                }
+            }
+            var exprs List[GpuExpr] = []
+            var stmts List[GpuStmt] = []
+            let body = match kobj.get("body") {
+                Some(bv) => gpu_parse_stmt_list_json(bv, 0, exprs, stmts)?
+                None => []
+            }
+            kernels.push(GpuKernel {
+                    idx = KernelIdx.from(ki),
+                    name = kname,
+                    wg_x,
+                    wg_y,
+                    wg_z,
+                    params,
+                    shared,
+                    exprs,
+                    stmts,
+                    body
+            })
+            ki += 1
+        }
+        Ok(GpuModule {
+                name = mod_name,
+                max_shared_bytes = max_sh,
+                max_wg_threads = max_wg,
+                kernels
+        })
+    }
+}

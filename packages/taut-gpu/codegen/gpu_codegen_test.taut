@@ -1,0 +1,270 @@
+// packages/taut-gpu/codegen/gpu_codegen_test.taut
+// Comprehensive Unit, Safety Verifier Negative Controls & 5-Target GPU Shader Suite (`live=0`).
+// Verifies `vec_add`, `tiled_matmul` (shared memory + barrier), and `rmsnorm` (simd_sum + rsqrt)
+// across Apple Metal (MSL), NVIDIA CUDA, AMD ROCm HIP, WebGPU WGSL, and Vulkan GLSL 450.
+
+import std.testing
+import std.text
+
+pure fn sample_three_kernels_json() Text {
+    let b = text.TextBuilder.new()
+    b.push_line("{")
+    b.push_line("  \"ir_version\": 1,")
+    b.push_line("  \"module\": \"ai_kernels\",")
+    b.push_line("  \"max_shared_bytes\": 32768,")
+    b.push_line("  \"kernels\": [")
+    // 1. vec_add
+    b.push_line("    {")
+    b.push_line("      \"name\": \"vec_add\",")
+    b.push_line("      \"wg_x\": 64, \"wg_y\": 1, \"wg_z\": 1,")
+    b.push_line("      \"params\": [")
+    b.push_line("        { \"name\": \"a\", \"binding\": 0, \"scalar\": \"Float32\", \"is_buffer\": true, \"read_only\": true },")
+    b.push_line("        { \"name\": \"b\", \"binding\": 1, \"scalar\": \"Float32\", \"is_buffer\": true, \"read_only\": true },")
+    b.push_line("        { \"name\": \"out_buf\", \"binding\": 2, \"scalar\": \"Float32\", \"is_buffer\": true, \"read_only\": false },")
+    b.push_line("        { \"name\": \"n\", \"binding\": 3, \"scalar\": \"UInt32\", \"is_buffer\": false, \"read_only\": true }")
+    b.push_line("      ],")
+    b.push_line("      \"body\": [")
+    b.push_line("        { \"kind\": \"let\", \"name\": \"idx\", \"scalar\": \"UInt32\", \"val\": { \"kind\": \"builtin\", \"name\": \"gid_x\" } },")
+    b.push_line("        {")
+    b.push_line("          \"kind\": \"if\",")
+    b.push_line("          \"cond\": { \"kind\": \"binop\", \"op\": \"<\", \"lhs\": { \"kind\": \"var\", \"name\": \"idx\" }, \"rhs\": { \"kind\": \"var\", \"name\": \"n\" } },")
+    b.push_line("          \"then\": [")
+    b.push_line("            {")
+    b.push_line("              \"kind\": \"buf_store\", \"buf\": \"out_buf\",")
+    b.push_line("              \"index\": { \"kind\": \"var\", \"name\": \"idx\" },")
+    b.push_line("              \"val\": {")
+    b.push_line("                \"kind\": \"binop\", \"op\": \"+\",")
+    b.push_line("                \"lhs\": { \"kind\": \"buf_load\", \"buf\": \"a\", \"index\": { \"kind\": \"var\", \"name\": \"idx\" } },")
+    b.push_line("                \"rhs\": { \"kind\": \"buf_load\", \"buf\": \"b\", \"index\": { \"kind\": \"var\", \"name\": \"idx\" } }")
+    b.push_line("              }")
+    b.push_line("            }")
+    b.push_line("          ]")
+    b.push_line("        }")
+    b.push_line("      ]")
+    b.push_line("    },")
+    // 2. tiled_matmul (shared memory + uniform barrier)
+    b.push_line("    {")
+    b.push_line("      \"name\": \"tiled_matmul\",")
+    b.push_line("      \"wg_x\": 16, \"wg_y\": 16, \"wg_z\": 1,")
+    b.push_line("      \"params\": [")
+    b.push_line("        { \"name\": \"lhs\", \"binding\": 0, \"scalar\": \"Float32\", \"is_buffer\": true, \"read_only\": true },")
+    b.push_line("        { \"name\": \"rhs\", \"binding\": 1, \"scalar\": \"Float32\", \"is_buffer\": true, \"read_only\": true },")
+    b.push_line("        { \"name\": \"dst\", \"binding\": 2, \"scalar\": \"Float32\", \"is_buffer\": true, \"read_only\": false },")
+    b.push_line("        { \"name\": \"dim\", \"binding\": 3, \"scalar\": \"UInt32\", \"is_buffer\": false, \"read_only\": true }")
+    b.push_line("      ],")
+    b.push_line("      \"shared\": [")
+    b.push_line("        { \"name\": \"tile_a\", \"scalar\": \"Float32\", \"elem_count\": 256 },")
+    b.push_line("        { \"name\": \"tile_b\", \"scalar\": \"Float32\", \"elem_count\": 256 }")
+    b.push_line("      ],")
+    b.push_line("      \"body\": [")
+    b.push_line("        { \"kind\": \"let\", \"name\": \"row\", \"scalar\": \"UInt32\", \"val\": { \"kind\": \"builtin\", \"name\": \"gid_y\" } },")
+    b.push_line("        { \"kind\": \"let\", \"name\": \"col\", \"scalar\": \"UInt32\", \"val\": { \"kind\": \"builtin\", \"name\": \"gid_x\" } },")
+    b.push_line("        { \"kind\": \"let\", \"name\": \"ty\", \"scalar\": \"UInt32\", \"val\": { \"kind\": \"builtin\", \"name\": \"lid_y\" } },")
+    b.push_line("        { \"kind\": \"let\", \"name\": \"tx\", \"scalar\": \"UInt32\", \"val\": { \"kind\": \"builtin\", \"name\": \"lid_x\" } },")
+    b.push_line("        { \"kind\": \"let\", \"name\": \"sidx\", \"scalar\": \"UInt32\", \"val\": { \"kind\": \"binop\", \"op\": \"+\", \"lhs\": { \"kind\": \"binop\", \"op\": \"*\", \"lhs\": { \"kind\": \"var\", \"name\": \"ty\" }, \"rhs\": { \"kind\": \"lit_int\", \"val\": 16 } }, \"rhs\": { \"kind\": \"var\", \"name\": \"tx\" } } },")
+    b.push_line("        { \"kind\": \"let\", \"name\": \"acc\", \"scalar\": \"Float32\", \"mut\": true, \"val\": { \"kind\": \"lit_float\", \"val\": \"0.0\" } },")
+    b.push_line("        { \"kind\": \"shared_store\", \"shared\": \"tile_a\", \"index\": { \"kind\": \"var\", \"name\": \"sidx\" }, \"val\": { \"kind\": \"buf_load\", \"buf\": \"lhs\", \"index\": { \"kind\": \"var\", \"name\": \"sidx\" } } },")
+    b.push_line("        { \"kind\": \"shared_store\", \"shared\": \"tile_b\", \"index\": { \"kind\": \"var\", \"name\": \"sidx\" }, \"val\": { \"kind\": \"buf_load\", \"buf\": \"rhs\", \"index\": { \"kind\": \"var\", \"name\": \"sidx\" } } },")
+    b.push_line("        { \"kind\": \"barrier\" },")
+    b.push_line("        {")
+    b.push_line("          \"kind\": \"for\", \"var\": \"k\",")
+    b.push_line("          \"start\": { \"kind\": \"lit_int\", \"val\": 0 },")
+    b.push_line("          \"end\": { \"kind\": \"lit_int\", \"val\": 16 },")
+    b.push_line("          \"body\": [")
+    b.push_line("            {")
+    b.push_line("              \"kind\": \"assign\", \"name\": \"acc\",")
+    b.push_line("              \"val\": {")
+    b.push_line("                \"kind\": \"binop\", \"op\": \"+\",")
+    b.push_line("                \"lhs\": { \"kind\": \"var\", \"name\": \"acc\" },")
+    b.push_line("                \"rhs\": {")
+    b.push_line("                  \"kind\": \"binop\", \"op\": \"*\",")
+    b.push_line("                  \"lhs\": { \"kind\": \"shared_load\", \"shared\": \"tile_a\", \"index\": { \"kind\": \"binop\", \"op\": \"+\", \"lhs\": { \"kind\": \"binop\", \"op\": \"*\", \"lhs\": { \"kind\": \"var\", \"name\": \"ty\" }, \"rhs\": { \"kind\": \"lit_int\", \"val\": 16 } }, \"rhs\": { \"kind\": \"var\", \"name\": \"k\" } } },")
+    b.push_line("                  \"rhs\": { \"kind\": \"shared_load\", \"shared\": \"tile_b\", \"index\": { \"kind\": \"binop\", \"op\": \"+\", \"lhs\": { \"kind\": \"binop\", \"op\": \"*\", \"lhs\": { \"kind\": \"var\", \"name\": \"k\" }, \"rhs\": { \"kind\": \"lit_int\", \"val\": 16 } }, \"rhs\": { \"kind\": \"var\", \"name\": \"tx\" } } }")
+    b.push_line("                }")
+    b.push_line("              }")
+    b.push_line("            }")
+    b.push_line("          ]")
+    b.push_line("        },")
+    b.push_line("        { \"kind\": \"barrier\" },")
+    b.push_line("        {")
+    b.push_line("          \"kind\": \"if\",")
+    b.push_line("          \"cond\": { \"kind\": \"binop\", \"op\": \"&&\", \"lhs\": { \"kind\": \"binop\", \"op\": \"<\", \"lhs\": { \"kind\": \"var\", \"name\": \"row\" }, \"rhs\": { \"kind\": \"var\", \"name\": \"dim\" } }, \"rhs\": { \"kind\": \"binop\", \"op\": \"<\", \"lhs\": { \"kind\": \"var\", \"name\": \"col\" }, \"rhs\": { \"kind\": \"var\", \"name\": \"dim\" } } },")
+    b.push_line("          \"then\": [")
+    b.push_line("            { \"kind\": \"buf_store\", \"buf\": \"dst\", \"index\": { \"kind\": \"binop\", \"op\": \"+\", \"lhs\": { \"kind\": \"binop\", \"op\": \"*\", \"lhs\": { \"kind\": \"var\", \"name\": \"row\" }, \"rhs\": { \"kind\": \"var\", \"name\": \"dim\" } }, \"rhs\": { \"kind\": \"var\", \"name\": \"col\" } }, \"val\": { \"kind\": \"var\", \"name\": \"acc\" } }")
+    b.push_line("          ]")
+    b.push_line("        }")
+    b.push_line("      ]")
+    b.push_line("    },")
+    // 3. rmsnorm (warp/simd reduction + rsqrt)
+    b.push_line("    {")
+    b.push_line("      \"name\": \"rmsnorm\",")
+    b.push_line("      \"wg_x\": 32, \"wg_y\": 1, \"wg_z\": 1,")
+    b.push_line("      \"params\": [")
+    b.push_line("        { \"name\": \"x\", \"binding\": 0, \"scalar\": \"Float32\", \"is_buffer\": true, \"read_only\": true },")
+    b.push_line("        { \"name\": \"w\", \"binding\": 1, \"scalar\": \"Float32\", \"is_buffer\": true, \"read_only\": true },")
+    b.push_line("        { \"name\": \"y\", \"binding\": 2, \"scalar\": \"Float32\", \"is_buffer\": true, \"read_only\": false },")
+    b.push_line("        { \"name\": \"eps\", \"binding\": 3, \"scalar\": \"Float32\", \"is_buffer\": false, \"read_only\": true }")
+    b.push_line("      ],")
+    b.push_line("      \"body\": [")
+    b.push_line("        { \"kind\": \"let\", \"name\": \"idx\", \"scalar\": \"UInt32\", \"val\": { \"kind\": \"builtin\", \"name\": \"gid_x\" } },")
+    b.push_line("        { \"kind\": \"let\", \"name\": \"xv\", \"scalar\": \"Float32\", \"val\": { \"kind\": \"buf_load\", \"buf\": \"x\", \"index\": { \"kind\": \"var\", \"name\": \"idx\" } } },")
+    b.push_line("        { \"kind\": \"let\", \"name\": \"sq\", \"scalar\": \"Float32\", \"val\": { \"kind\": \"binop\", \"op\": \"*\", \"lhs\": { \"kind\": \"var\", \"name\": \"xv\" }, \"rhs\": { \"kind\": \"var\", \"name\": \"xv\" } } },")
+    b.push_line("        { \"kind\": \"let\", \"name\": \"sum_sq\", \"scalar\": \"Float32\", \"val\": { \"kind\": \"simd_sum\", \"expr\": { \"kind\": \"var\", \"name\": \"sq\" } } },")
+    b.push_line("        { \"kind\": \"let\", \"name\": \"mean_sq\", \"scalar\": \"Float32\", \"val\": { \"kind\": \"binop\", \"op\": \"/\", \"lhs\": { \"kind\": \"var\", \"name\": \"sum_sq\" }, \"rhs\": { \"kind\": \"lit_float\", \"val\": \"32.0\" } } },")
+    b.push_line("        { \"kind\": \"let\", \"name\": \"inv\", \"scalar\": \"Float32\", \"val\": { \"kind\": \"math\", \"fn\": \"rsqrt\", \"arg\": { \"kind\": \"binop\", \"op\": \"+\", \"lhs\": { \"kind\": \"var\", \"name\": \"mean_sq\" }, \"rhs\": { \"kind\": \"var\", \"name\": \"eps\" } } } },")
+    b.push_line("        { \"kind\": \"buf_store\", \"buf\": \"y\", \"index\": { \"kind\": \"var\", \"name\": \"idx\" }, \"val\": { \"kind\": \"binop\", \"op\": \"*\", \"lhs\": { \"kind\": \"binop\", \"op\": \"*\", \"lhs\": { \"kind\": \"var\", \"name\": \"xv\" }, \"rhs\": { \"kind\": \"var\", \"name\": \"inv\" } }, \"rhs\": { \"kind\": \"buf_load\", \"buf\": \"w\", \"index\": { \"kind\": \"var\", \"name\": \"idx\" } } } }")
+    b.push_line("      ]")
+    b.push_line("    }")
+    b.push_line("  ]")
+    b.push_line("}")
+    b.finish()
+}
+
+fn must_parse_gpu_mod(raw Text) GpuModule {
+    match GpuModule.from_json(raw) {
+        Ok(m) => m
+        Err(e) => {
+            testing.assert_true(false, "GpuModule.from_json failed: " ++ e)
+            GpuModule { name = "err", max_shared_bytes = 32768, max_wg_threads = 1024, kernels = [] }
+        }
+    }
+}
+
+@test
+fn test_ir_json_roundtrip_and_safety_pass() {
+    let m1 = must_parse_gpu_mod(sample_three_kernels_json())
+    testing.assert_eq_text(m1.name, "ai_kernels", "module name")
+    testing.assert_eq_int(m1.kernels.len(), 3, "3 kernels")
+    testing.assert_eq_int(m1.kernels[1].shared_memory_bytes(), 2048, "tiled_matmul uses 2048B shared mem")
+
+    let safety = m1.verify_safety()
+    testing.assert_true(safety.ok, "valid kernels pass safety verification")
+    testing.assert_eq_int(safety.kernels_checked, 3, "3 kernels checked")
+    testing.assert_eq_int(safety.violations.len(), 0, "0 safety violations")
+
+    let rt = must_parse_gpu_mod(m1.to_json_string())
+    testing.assert_eq_int(rt.kernels.len(), 3, "roundtrip kernel count")
+    testing.assert_true(rt.verify_safety().ok, "roundtrip safety passes")
+}
+
+@test
+fn test_safety_verifier_negative_controls() {
+    // 1. Divergent barrier inside thread-dependent `if` MUST fail closed
+    let div_barrier_json = "{\"ir_version\":1,\"module\":\"bad1\",\"kernels\":[{\"name\":\"deadlock_k\",\"wg_x\":64,\"params\":[{\"name\":\"out\",\"binding\":0,\"scalar\":\"Float32\",\"is_buffer\":true,\"read_only\":false}],\"body\":[{\"kind\":\"let\",\"name\":\"i\",\"scalar\":\"UInt32\",\"val\":{\"kind\":\"builtin\",\"name\":\"lid_x\"}},{\"kind\":\"if\",\"cond\":{\"kind\":\"binop\",\"op\":\"<\",\"lhs\":{\"kind\":\"var\",\"name\":\"i\"},\"rhs\":{\"kind\":\"lit_int\",\"val\":16}},\"then\":[{\"kind\":\"barrier\"}]}]}]}"
+    let s1 = must_parse_gpu_mod(div_barrier_json).verify_safety()
+    testing.assert_false(s1.ok, "divergent barrier must fail")
+    testing.assert_eq_text(s1.violations[0].kind.name(), "DivergentBarrier", "reports DivergentBarrier")
+
+    // 2. Shared memory > 32 KiB overflow MUST fail closed (8193 * 4 = 32772 > 32768)
+    let sh_overflow_json = "{\"ir_version\":1,\"module\":\"bad2\",\"kernels\":[{\"name\":\"big_sh\",\"wg_x\":64,\"shared\":[{\"name\":\"s\",\"scalar\":\"Float32\",\"elem_count\":8193}],\"body\":[]}]}"
+    let s2 = must_parse_gpu_mod(sh_overflow_json).verify_safety()
+    testing.assert_false(s2.ok, ">32KiB shared mem must fail")
+    testing.assert_eq_text(s2.violations[0].kind.name(), "SharedMemOverflow", "reports SharedMemOverflow")
+
+    // 3. Duplicate buffer binding MUST fail closed
+    let dup_bind_json = "{\"ir_version\":1,\"module\":\"bad3\",\"kernels\":[{\"name\":\"dup_b\",\"wg_x\":64,\"params\":[{\"name\":\"a\",\"binding\":0},{\"name\":\"b\",\"binding\":0}],\"body\":[]}]}"
+    let s3 = must_parse_gpu_mod(dup_bind_json).verify_safety()
+    testing.assert_false(s3.ok, "duplicate binding must fail")
+    testing.assert_eq_text(s3.violations[0].kind.name(), "DuplicateBinding", "reports DuplicateBinding")
+
+    // 4. Zero workgroup dim MUST fail closed
+    let zero_wg_json = "{\"ir_version\":1,\"module\":\"bad4\",\"kernels\":[{\"name\":\"zero_wg\",\"wg_x\":0,\"wg_y\":1,\"wg_z\":1,\"body\":[]}]}"
+    let s4 = must_parse_gpu_mod(zero_wg_json).verify_safety()
+    testing.assert_false(s4.ok, "zero workgroup dim must fail")
+    testing.assert_eq_text(s4.violations[0].kind.name(), "InvalidWorkgroup", "reports InvalidWorkgroup")
+
+    // 5. Out-of-bounds static shared index & write to read-only buffer MUST fail closed
+    let oob_ro_json = "{\"ir_version\":1,\"module\":\"bad5\",\"kernels\":[{\"name\":\"oob_ro\",\"wg_x\":32,\"params\":[{\"name\":\"ro\",\"binding\":0,\"read_only\":true}],\"shared\":[{\"name\":\"sm\",\"scalar\":\"Float32\",\"elem_count\":16}],\"body\":[{\"kind\":\"shared_store\",\"shared\":\"sm\",\"index\":{\"kind\":\"lit_int\",\"val\":16},\"val\":{\"kind\":\"lit_float\",\"val\":\"1.0\"}},{\"kind\":\"buf_store\",\"buf\":\"ro\",\"index\":{\"kind\":\"lit_int\",\"val\":0},\"val\":{\"kind\":\"lit_float\",\"val\":\"1.0\"}}]}]}"
+    let s5 = must_parse_gpu_mod(oob_ro_json).verify_safety()
+    testing.assert_false(s5.ok, "OOB shared & write-to-RO must fail")
+    testing.assert_eq_int(s5.violations.len(), 2, "2 violations detected")
+    testing.assert_eq_text(s5.violations[0].kind.name(), "IndexOutOfBounds", "detects shared OOB")
+    testing.assert_eq_text(s5.violations[1].kind.name(), "WriteToReadOnly", "detects RO write")
+}
+
+@test
+fn test_emit_all_five_gpu_backends_for_real_kernels() {
+    let mod = must_parse_gpu_mod(sample_three_kernels_json())
+
+    // 1. Apple Metal Shading Language (`.metal`)
+    let msl = mod.emit_msl()
+    testing.assert_eq_text(msl, mod.emit_msl(), "MSL deterministic")
+    testing.assert_contains_text(msl, "#include <metal_stdlib>", "MSL header")
+    testing.assert_contains_text(msl, "kernel void vec_add(", "MSL vec_add")
+    testing.assert_contains_text(msl, "kernel void tiled_matmul(", "MSL tiled_matmul")
+    testing.assert_contains_text(msl, "kernel void rmsnorm(", "MSL rmsnorm")
+    testing.assert_contains_text(msl, "device const float* a [[buffer(0)]]", "MSL device const buffer")
+    testing.assert_contains_text(msl, "uint3 gid [[thread_position_in_grid]]", "MSL gid builtin")
+    testing.assert_contains_text(msl, "threadgroup float tile_a[256];", "MSL threadgroup shared")
+    testing.assert_contains_text(msl, "threadgroup_barrier(mem_flags::mem_threadgroup);", "MSL barrier")
+    testing.assert_contains_text(msl, "simd_sum(sq)", "MSL simd_sum")
+    testing.assert_contains_text(msl, "rsqrt((mean_sq + eps))", "MSL rsqrt")
+
+    // 2. NVIDIA CUDA (`.cu`) & AMD ROCm HIP (`.hip`)
+    let cuda = mod.emit_cuda()
+    let hip = mod.emit_hip()
+    testing.assert_contains_text(cuda, "extern \"C\" __global__ void vec_add(", "CUDA global")
+    testing.assert_contains_text(cuda, "__shared__ float tile_a[256];", "CUDA shared")
+    testing.assert_contains_text(cuda, "__syncthreads();", "CUDA barrier")
+    testing.assert_contains_text(cuda, "__shfl_down_sync(mask, v, offset)", "CUDA warp shuffle")
+    testing.assert_contains_text(cuda, "rsqrtf((mean_sq + eps))", "CUDA rsqrtf")
+    testing.assert_contains_text(hip, "#include <hip/hip_runtime.h>", "HIP header")
+    testing.assert_contains_text(hip, "__shfl_down(v, offset)", "HIP warp shuffle")
+
+    // 3. WebGPU WGSL (`.wgsl`)
+    let wgsl = mod.emit_wgsl()
+    testing.assert_contains_text(wgsl, "@compute @workgroup_size(16, 16, 1)", "WGSL workgroup_size")
+    testing.assert_contains_text(wgsl, "@group(0) @binding(0) var<storage, read>", "WGSL storage read")
+    testing.assert_contains_text(wgsl, "var<workgroup> tiled_matmul_tile_a: array<f32, 256>;", "WGSL workgroup array")
+    testing.assert_contains_text(wgsl, "workgroupBarrier();", "WGSL barrier")
+    testing.assert_contains_text(wgsl, "@builtin(global_invocation_id) gid: vec3<u32>", "WGSL builtin")
+    testing.assert_contains_text(wgsl, "inverseSqrt((mean_sq + rmsnorm_eps))", "WGSL inverseSqrt")
+
+    // 4. Vulkan GLSL 450 (`.comp`)
+    let glsl = mod.emit_glsl()
+    testing.assert_contains_text(glsl, "#version 450", "GLSL 450 header")
+    testing.assert_contains_text(
+        glsl,
+        "layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;",
+        "GLSL local_size"
+    )
+    testing.assert_contains_text(
+        glsl,
+        "layout(std430, set = 0, binding = 0) readonly buffer Buf_a",
+        "GLSL std430 buffer"
+    )
+    testing.assert_contains_text(glsl, "shared float tile_a[256];", "GLSL shared array")
+    testing.assert_contains_text(glsl, "barrier();", "GLSL barrier")
+    testing.assert_contains_text(glsl, "gl_GlobalInvocationID.x", "GLSL gid")
+    testing.assert_contains_text(glsl, "subgroupAdd(sq)", "GLSL subgroupAdd")
+    testing.assert_contains_text(glsl, "inversesqrt((mean_sq + eps))", "GLSL inversesqrt")
+
+    // 5. TargetAll dispatch emits 7 artifacts (1 metal + 1 cu + 1 hip + 1 wgsl + 3 comp)
+    let all_files = mod.emit_target(GpuTargetAll)
+    testing.assert_eq_int(all_files.len(), 7, "TargetAll emits 7 shader files")
+}
+
+@test
+fn test_gpu_cli_parsing() {
+    let cli = GpuCodegenCli.new()
+    match cli.parse_config(["--ir", "kernels.json", "--target", "msl", "--out", "/tmp/shaders"]) {
+        Ok(cfg) => {
+            testing.assert_false(cfg.show_help, "not help")
+            testing.assert_eq_text(cfg.ir_path, "kernels.json", "ir_path")
+            testing.assert_eq_text(cfg.target.name(), "msl", "target msl")
+            testing.assert_eq_text(cfg.out_dir, "/tmp/shaders", "out_dir")
+        }
+        Err(e) => testing.assert_true(false, "valid CLI args should parse: " ++ e)
+    }
+    match cli.parse_config(["--ir", "kernels.json", "--verify-only", "--json"]) {
+        Ok(cfg) => {
+            testing.assert_true(cfg.verify_only, "verify_only")
+            testing.assert_true(cfg.as_json, "as_json")
+        }
+        Err(e) => testing.assert_true(false, "verify-only should parse without --out: " ++ e)
+    }
+    match cli.parse_config(["--ir", "k.json", "--target", "directx", "--out", "/tmp/x"]) {
+        Ok(_) => testing.assert_true(false, "invalid target must fail")
+        Err(e) => testing.assert_contains_text(e, "unsupported GPU target", "reports unsupported target")
+    }
+}

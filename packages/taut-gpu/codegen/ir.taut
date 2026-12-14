@@ -1,0 +1,443 @@
+// packages/taut-gpu/codegen/ir.taut
+// Pure-Taut Flat-Arena GPU Kernel IR & Static GPU Safety Verifier (`D-75` Stage 1).
+// Enforces barrier uniformity (deadlock freedom), shared-memory budgets (<= 32 KiB default),
+// non-zero workgroup dimensions, unique buffer bindings, read-only write protection,
+// and static index-bounds checks.
+
+import std.encoding.json
+import std.ffi
+import std.text
+
+// =========================================================================
+// 1. Nominal `@distinct` Arena IDs & `@ffi.repr(UInt8)` Tag Enums
+// =========================================================================
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type KernelIdx = Int where self >= 0
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type BufferIdx = Int where self >= 0
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type VarIdx = Int where self >= 0
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type StmtIdx = Int where self >= 0
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type ExprIdx = Int where self >= 0
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type SharedIdx = Int where self >= 0
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type WorkgroupDim = Int where self >= 1 && self <= 1024
+
+pub const GPU_DEFAULT_MAX_SHARED_BYTES Int = 32768
+pub const GPU_DEFAULT_MAX_WG_THREADS   Int = 1024
+pub const GPU_IR_SCHEMA_VERSION        Int = 1
+
+@ffi.repr(UInt8)
+pub enum GpuTargetKind {
+    GpuTargetMsl  = 0
+    GpuTargetCuda = 1
+    GpuTargetHip  = 2
+    GpuTargetWgsl = 3
+    GpuTargetGlsl = 4
+    GpuTargetAll  = 5
+}
+
+impl GpuTargetKind {
+    pub pure fn parse(raw Text) Result[GpuTargetKind, Text] {
+        let s = raw.trim().to_ascii_lower()
+        if s == "msl" || s == "metal" {
+            return Ok(GpuTargetMsl)
+        }
+        if s == "cuda" || s == "cu" {
+            return Ok(GpuTargetCuda)
+        }
+        if s == "hip" || s == "rocm" {
+            return Ok(GpuTargetHip)
+        }
+        if s == "wgsl" || s == "webgpu" {
+            return Ok(GpuTargetWgsl)
+        }
+        if s == "glsl" || s == "vulkan" || s == "spirv" {
+            return Ok(GpuTargetGlsl)
+        }
+        if s == "all" {
+            return Ok(GpuTargetAll)
+        }
+        Err("unsupported GPU target `" ++ raw ++ "` (expected: msl|cuda|hip|wgsl|glsl|all)")
+    }
+
+    pub pure fn name(self) Text {
+        match self {
+            GpuTargetMsl => "msl"
+            GpuTargetCuda => "cuda"
+            GpuTargetHip => "hip"
+            GpuTargetWgsl => "wgsl"
+            GpuTargetGlsl => "glsl"
+            GpuTargetAll => "all"
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+pub enum GpuScalarKind {
+    ScalarF16  = 0
+    ScalarBF16 = 1
+    ScalarF32  = 2
+    ScalarI32  = 3
+    ScalarU32  = 4
+    ScalarBool = 5
+}
+
+impl GpuScalarKind {
+    pub pure fn parse(raw Text) Result[GpuScalarKind, Text] {
+        let s = raw.trim()
+        if s == "Float16" || s == "f16" || s == "half" {
+            return Ok(ScalarF16)
+        }
+        if s == "BFloat16" || s == "bf16" || s == "bfloat" {
+            return Ok(ScalarBF16)
+        }
+        if s == "Float32" || s == "Float" || s == "f32" || s == "float" {
+            return Ok(ScalarF32)
+        }
+        if s == "Int32" || s == "Int" || s == "i32" || s == "int" {
+            return Ok(ScalarI32)
+        }
+        if s == "UInt32" || s == "USize" || s == "u32" || s == "uint" {
+            return Ok(ScalarU32)
+        }
+        if s == "Bool" || s == "bool" {
+            return Ok(ScalarBool)
+        }
+        Err("unsupported GPU scalar type `" ++ raw ++ "`")
+    }
+
+    pub pure fn name(self) Text {
+        match self {
+            ScalarF16 => "Float16"
+            ScalarBF16 => "BFloat16"
+            ScalarF32 => "Float32"
+            ScalarI32 => "Int32"
+            ScalarU32 => "UInt32"
+            ScalarBool => "Bool"
+        }
+    }
+
+    pub pure fn byte_size(self) Int
+        ensures result >= 1 && result <= 4
+    {
+        match self {
+            ScalarF16 => 2
+            ScalarBF16 => 2
+            ScalarF32 => 4
+            ScalarI32 => 4
+            ScalarU32 => 4
+            ScalarBool => 1
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+pub enum GpuAddrSpace {
+    AddrDevice      = 0
+    AddrThreadgroup = 1
+    AddrConstant    = 2
+    AddrPrivate     = 3
+}
+
+impl GpuAddrSpace {
+    pub pure fn parse(raw Text) Result[GpuAddrSpace, Text] {
+        let s = raw.trim().to_ascii_lower()
+        if s == "device" || s == "storage" || s == "global" {
+            return Ok(AddrDevice)
+        }
+        if s == "threadgroup" || s == "shared" || s == "workgroup" {
+            return Ok(AddrThreadgroup)
+        }
+        if s == "constant" || s == "uniform" {
+            return Ok(AddrConstant)
+        }
+        if s == "private" || s == "thread" {
+            return Ok(AddrPrivate)
+        }
+        Err("unsupported GPU address space `" ++ raw ++ "`")
+    }
+
+    pub pure fn name(self) Text {
+        match self {
+            AddrDevice => "device"
+            AddrThreadgroup => "threadgroup"
+            AddrConstant => "constant"
+            AddrPrivate => "private"
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+pub enum GpuBinOp {
+    BinAdd = 0
+    BinSub = 1
+    BinMul = 2
+    BinDiv = 3
+    BinMod = 4
+    BinLt  = 5
+    BinLe  = 6
+    BinGt  = 7
+    BinGe  = 8
+    BinEq  = 9
+    BinNe  = 10
+    BinAnd = 11
+    BinOr  = 12
+}
+
+impl GpuBinOp {
+    pub pure fn parse(raw Text) Result[GpuBinOp, Text] {
+        let s = raw.trim()
+        if s == "+" || s == "add" {
+            return Ok(BinAdd)
+        }
+        if s == "-" || s == "sub" {
+            return Ok(BinSub)
+        }
+        if s == "*" || s == "mul" {
+            return Ok(BinMul)
+        }
+        if s == "/" || s == "div" {
+            return Ok(BinDiv)
+        }
+        if s == "%" || s == "mod" {
+            return Ok(BinMod)
+        }
+        if s == "<" || s == "lt" {
+            return Ok(BinLt)
+        }
+        if s == "<=" || s == "le" {
+            return Ok(BinLe)
+        }
+        if s == ">" || s == "gt" {
+            return Ok(BinGt)
+        }
+        if s == ">=" || s == "ge" {
+            return Ok(BinGe)
+        }
+        if s == "==" || s == "eq" {
+            return Ok(BinEq)
+        }
+        if s == "!=" || s == "ne" {
+            return Ok(BinNe)
+        }
+        if s == "&&" || s == "and" {
+            return Ok(BinAnd)
+        }
+        if s == "||" || s == "or" {
+            return Ok(BinOr)
+        }
+        Err("unsupported GPU binary operator `" ++ raw ++ "`")
+    }
+
+    pub pure fn symbol(self) Text {
+        match self {
+            BinAdd => "+"
+            BinSub => "-"
+            BinMul => "*"
+            BinDiv => "/"
+            BinMod => "%"
+            BinLt => "<"
+            BinLe => "<="
+            BinGt => ">"
+            BinGe => ">="
+            BinEq => "=="
+            BinNe => "!="
+            BinAnd => "&&"
+            BinOr => "||"
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+pub enum GpuExprKind {
+    ExprLitInt      = 0
+    ExprLitFloat    = 1
+    ExprLitBool     = 2
+    ExprVar         = 3
+    ExprBuiltin     = 4
+    ExprBinary      = 5
+    ExprNeg         = 6
+    ExprCast        = 7
+    ExprBufLoad     = 8
+    ExprSharedLoad  = 9
+    ExprMathCall    = 10
+    ExprSimdSum     = 11
+    ExprSelect      = 12
+}
+
+@ffi.repr(UInt8)
+pub enum GpuStmtKind {
+    StmtLet         = 0
+    StmtAssign      = 1
+    StmtBufStore    = 2
+    StmtSharedStore = 3
+    StmtIf          = 4
+    StmtForRange    = 5
+    StmtBarrier     = 6
+    StmtReturn      = 7
+}
+
+@ffi.repr(UInt8)
+pub enum GpuSafetyErrKind {
+    ErrInvalidWorkgroup  = 0
+    ErrDuplicateBinding  = 1
+    ErrSharedMemOverflow = 2
+    ErrDivergentBarrier  = 3
+    ErrIndexOutOfBounds  = 4
+    ErrWriteToReadOnly   = 5
+    ErrUnknownSymbol     = 6
+}
+
+impl GpuSafetyErrKind {
+    pub pure fn name(self) Text {
+        match self {
+            ErrInvalidWorkgroup => "InvalidWorkgroup"
+            ErrDuplicateBinding => "DuplicateBinding"
+            ErrSharedMemOverflow => "SharedMemOverflow"
+            ErrDivergentBarrier => "DivergentBarrier"
+            ErrIndexOutOfBounds => "IndexOutOfBounds"
+            ErrWriteToReadOnly => "WriteToReadOnly"
+            ErrUnknownSymbol => "UnknownSymbol"
+        }
+    }
+}
+
+// =========================================================================
+// 2. Flat-Arena GPU Kernel IR Records (`pub` DTO Fields per D-63)
+// =========================================================================
+
+pub record GpuType {
+    pub scalar     GpuScalarKind
+    pub addr_space GpuAddrSpace
+    pub is_buffer  Bool
+}
+
+pub record GpuBufferParam {
+    pub idx       BufferIdx
+    pub name      Text
+    pub binding   Int
+    pub ty        GpuType
+    pub read_only Bool
+}
+
+pub record GpuSharedMem {
+    pub idx        SharedIdx
+    pub name       Text
+    pub elem_ty    GpuScalarKind
+    pub elem_count Int
+}
+
+pub record GpuExpr {
+    pub idx       ExprIdx
+    pub kind      GpuExprKind
+    pub scalar    GpuScalarKind
+    pub int_val   Int
+    pub float_lit Text
+    pub bool_val  Bool
+    pub text_val  Text
+    pub op        GpuBinOp
+    pub a         ExprIdx
+    pub b         ExprIdx
+    pub c         ExprIdx
+}
+
+pub record GpuStmt {
+    pub idx        StmtIdx
+    pub kind       GpuStmtKind
+    pub name       Text
+    pub scalar     GpuScalarKind
+    pub is_mut     Bool
+    pub expr_a     ExprIdx
+    pub expr_b     ExprIdx
+    pub then_stmts List[StmtIdx]
+    pub else_stmts List[StmtIdx]
+}
+
+pub record GpuKernel {
+    pub idx       KernelIdx
+    pub name      Text
+    pub wg_x      Int
+    pub wg_y      Int
+    pub wg_z      Int
+    pub params    List[GpuBufferParam]
+    pub shared    List[GpuSharedMem]
+    pub exprs     List[GpuExpr]
+    pub stmts     List[GpuStmt]
+    pub body      List[StmtIdx]
+}
+
+pub record GpuModule {
+    pub name             Text
+    pub max_shared_bytes Int
+    pub max_wg_threads   Int
+    pub kernels          List[GpuKernel]
+}
+
+pub record GpuSafetyViolation {
+    pub kind   GpuSafetyErrKind
+    pub kernel Text
+    pub detail Text
+}
+
+impl GpuSafetyViolation {
+    pub pure fn new(kind GpuSafetyErrKind, kernel Text, detail Text) GpuSafetyViolation {
+        GpuSafetyViolation { kind, kernel, detail }
+    }
+
+    pub pure fn to_json(self) json.JsonValue {
+        var obj = json.JsonValue.object()
+        obj.put("kind", json.JStr(self.kind.name()))
+        obj.put("kernel", json.JStr(self.kernel))
+        obj.put("detail", json.JStr(self.detail))
+        obj
+    }
+}
+
+pub record GpuSafetyReport {
+    pub ok              Bool
+    pub kernels_checked Int
+    pub shared_bytes    Int
+    pub violations      List[GpuSafetyViolation]
+}
+
+impl GpuSafetyReport {
+    pub pure fn to_json(self) json.JsonValue {
+        var obj = json.JsonValue.object()
+        obj.put("ok", json.JBool(self.ok))
+        obj.put("kernels_checked", json.JInt(self.kernels_checked))
+        obj.put("shared_bytes", json.JInt(self.shared_bytes))
+        var varr = json.JsonValue.array()
+        for v in self.violations {
+            varr.append(v.to_json())
+        }
+        obj.put("violations", varr)
+        obj
+    }
+
+    pub pure fn to_json_string(self) Text {
+        self.to_json().stringify()
+    }
+}
+
+pub record GpuShaderArtifact {
+    pub filename Text
+    pub target   GpuTargetKind
+    pub content  Text
+}
+
+impl GpuShaderArtifact {
+    pub pure fn new(filename Text, target GpuTargetKind, content Text) GpuShaderArtifact {
+        GpuShaderArtifact { filename, target, content }
+    }
+}
