@@ -1204,7 +1204,14 @@ impl CheckerCtx {
                     if fname == "Ok" && args.len() == 1 && !self.defs.all_fns.contains_key(fname) {
                         let exp_ok = match expected.map(|t| self.resolve_base_type(t)) {
                             Some(TypeExpr::Named { name, args: ea, .. })
-                                if name == "Result" && !ea.is_empty() =>
+                                if name == "Result"
+                                    && !ea.is_empty()
+                                    && matches!(
+                                        self.resolve_base_type(&ea[0]),
+                                        TypeExpr::Named { name: ref en, .. }
+                                            if self.defs.enums.contains_key(en)
+                                                || matches!(en.as_str(), "Option" | "Result")
+                                    ) =>
                             {
                                 Some(ea[0].clone())
                             }
@@ -1225,7 +1232,14 @@ impl CheckerCtx {
                     if fname == "Err" && args.len() == 1 && !self.defs.all_fns.contains_key(fname) {
                         let exp_err = match expected.map(|t| self.resolve_base_type(t)) {
                             Some(TypeExpr::Named { name, args: ea, .. })
-                                if name == "Result" && ea.len() >= 2 =>
+                                if name == "Result"
+                                    && ea.len() >= 2
+                                    && matches!(
+                                        self.resolve_base_type(&ea[1]),
+                                        TypeExpr::Named { name: ref en, .. }
+                                            if self.defs.enums.contains_key(en)
+                                                || matches!(en.as_str(), "Option" | "Result")
+                                    ) =>
                             {
                                 Some(ea[1].clone())
                             }
@@ -1246,7 +1260,14 @@ impl CheckerCtx {
                     if fname == "Some" && args.len() == 1 && !self.defs.all_fns.contains_key(fname) {
                         let exp_elem = match expected.map(|t| self.resolve_base_type(t)) {
                             Some(TypeExpr::Named { name, args: ea, .. })
-                                if name == "Option" && !ea.is_empty() =>
+                                if name == "Option"
+                                    && !ea.is_empty()
+                                    && matches!(
+                                        self.resolve_base_type(&ea[0]),
+                                        TypeExpr::Named { name: ref en, .. }
+                                            if self.defs.enums.contains_key(en)
+                                                || matches!(en.as_str(), "Option" | "Result")
+                                    ) =>
                             {
                                 Some(ea[0].clone())
                             }
