@@ -1551,6 +1551,7 @@ where
             node_provenance: Default::default(),
             target_cfg: expanded.target_cfg,
             target_filtered_files: expanded.target_filtered_files,
+            embedded_assets: expanded.embedded_assets,
         },
         vtables,
         dyn_interfaces: ctx.dyn_interfaces,

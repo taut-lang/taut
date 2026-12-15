@@ -517,8 +517,41 @@ pub fn build_formal_coverage_report(
                     });
                 }
             }
-            Item::Record(r) if !r.where_clauses.is_empty() => {
-                record_with_where.insert(r.name.clone());
+            Item::Record(r) => {
+                if !r.where_clauses.is_empty() {
+                    record_with_where.insert(r.name.clone());
+                }
+                let file = source_file_path(program, r.span.file_id);
+                if (opts.include_std || !is_std_file(program, r.span.file_id))
+                    && (opts.include_test_files || !is_test_file_path(&file))
+                {
+                    for a in &r.attrs {
+                        if a.name == "verify.model_check" {
+                            let neg = is_model_check_negative_control(a);
+                            if neg {
+                                tb_summary.model_check_negative_controls += 1;
+                            } else {
+                                tb_summary.model_check_safety += 1;
+                            }
+                            trust_sites.insert(TrustBoundarySite {
+                                kind: if neg {
+                                    "model_check_negative_control".into()
+                                } else {
+                                    "model_check_safety".into()
+                                },
+                                file: file.clone(),
+                                line: r.span.line,
+                                col: r.span.col,
+                                symbol: r.name.clone(),
+                                detail: format!(
+                                    "`@verify.model_check` ({}) on record `{}`",
+                                    if neg { "negative_control" } else { "safety" },
+                                    r.name
+                                ),
+                            });
+                        }
+                    }
+                }
             }
             _ => {}
         }

@@ -293,6 +293,91 @@ impl CheckerCtx {
                     &mut smt_premises,
                 );
             }
+            if matches!(&cdecl.value.kind, ExprKind::ByteStr(_)) {
+                bind_bytestr_let_facts(
+                    &eff_cname,
+                    &cdecl.value,
+                    &mut env,
+                    &mut smt_int_vars,
+                    &mut smt_premises,
+                );
+            }
+            if let ExprKind::Call { callee, args } = &cdecl.value.kind
+                && let ExprKind::Field { target, field } = &callee.kind
+                && matches!(&target.kind, ExprKind::Ident(tn) if tn == "EmbedDir")
+                && field == "from"
+                && args.len() == 1
+                && let ExprKind::Int(dir_id) = args[0].value.kind
+            {
+                env.set_int(&eff_cname, AbsInt::exact(dir_id as i128));
+                smt_int_vars.insert(eff_cname.clone());
+                smt_premises.push((
+                    Self::make_bind_eq(
+                        eff_cname.clone(),
+                        Expr {
+                            kind: ExprKind::Int(dir_id),
+                            span: cdecl.span,
+                            id: Default::default(),
+                        },
+                        cdecl.span,
+                    ),
+                    BTreeMap::new(),
+                ));
+                // Also seed exact directory entry count into `eff_cname.len` and `__len__eff_cname`
+                // from `EmbedDir.len`'s piecewise `ensures self.raw() == dir_id => result == cnt`
+                // so `ASSETS.len()`, `ASSETS.name_at(i)`, and `ASSETS.data_at(i)` discharge in L0Fast.
+                if let Some(methods) = self
+                    .defs
+                    .impl_methods
+                    .get(&("EmbedDir".to_string(), "len".to_string()))
+                {
+                    let mut exact_len: Option<i64> = None;
+                    'find_cnt: for (_, m) in methods {
+                        for ens in &m.ensures {
+                            if let ExprKind::Binary {
+                                op: BinOp::Implies,
+                                left,
+                                right,
+                            } = &ens.kind
+                                && let ExprKind::Binary {
+                                    op: BinOp::Eq,
+                                    right: id_rhs,
+                                    ..
+                                } = &left.kind
+                                && let ExprKind::Int(k) = id_rhs.kind
+                                && k == dir_id
+                                && let ExprKind::Binary {
+                                    op: BinOp::Eq,
+                                    right: cnt_rhs,
+                                    ..
+                                } = &right.kind
+                                && let ExprKind::Int(cnt) = cnt_rhs.kind
+                            {
+                                exact_len = Some(cnt);
+                                break 'find_cnt;
+                            }
+                        }
+                    }
+                    if let Some(cnt) = exact_len {
+                        for key in [format!("{}.len", eff_cname), format!("__len__{}", eff_cname)] {
+                            env.set_int(key.clone(), AbsInt::exact(cnt as i128));
+                            smt_int_vars.insert(key.clone());
+                            smt_premises.push((
+                                Self::make_bind_eq(
+                                    key,
+                                    Expr {
+                                        kind: ExprKind::Int(cnt),
+                                        span: cdecl.span,
+                                        id: Default::default(),
+                                    },
+                                    cdecl.span,
+                                ),
+                                BTreeMap::new(),
+                            ));
+                        }
+                    }
+                }
+            }
         }
 
         let mut f_canon = f.clone();

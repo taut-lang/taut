@@ -143,6 +143,32 @@ impl LspServer {
         if out.is_empty() { None } else { Some(out) }
     }
 
+    fn residual_trap_hover_at(
+        an: &AnalyzedDoc,
+        rep: &taut_verify::CheckReport,
+        cursor_off: usize,
+    ) -> Option<String> {
+        let prog = an.full_program.as_ref().or(an.raw_program.as_ref())?;
+        let active_is_multi = prog.source_files.len() > 1
+            && prog.source_files.first().is_some_and(|s| !s.starts_with('<'));
+        let trap_rep = taut_verify::collect_residual_traps(prog, rep, false);
+        let best = trap_rep
+            .residual_traps
+            .iter()
+            .filter(|tr| {
+                let fid_ok = tr.file_id == an.active_file_id || (tr.file_id == 0 && !active_is_multi);
+                fid_ok && cursor_off >= tr.span_start && cursor_off <= tr.span_end
+            })
+            .min_by_key(|tr| tr.span_end.saturating_sub(tr.span_start))?;
+        Some(format!(
+            "**⚠ Residual Runtime Trap (`{}`)**\n\n`{}` in `{}`: {}",
+            best.kind.label(),
+            best.op,
+            best.function,
+            best.reason
+        ))
+    }
+
     pub(super) fn handle_hover(&self, params: &Value) -> Value {
         let Some((uri, line, ch)) = extract_text_doc_pos(params) else {
             return Value::Null;
@@ -233,7 +259,7 @@ impl LspServer {
                 if let Some(idx_op) = rep.semantic.hir.lookup_index_op_at(fid, cursor_off)
                     .or_else(|| rep.semantic.hir.lookup_index_op_at(0, cursor_off))
                 {
-                    let detail = match &idx_op.kind {
+                    let mut detail = match &idx_op.kind {
                         taut_syntax::IndexTargetKind::UserImpl {
                             receiver_ty,
                             method_name,
@@ -254,7 +280,14 @@ impl LspServer {
                             idx_op.output_ty.display_name(),
                         ),
                     };
+                    if let Some(trap_note) = Self::residual_trap_hover_at(an, rep, cursor_off) {
+                        detail.push_str("\n\n");
+                        detail.push_str(&trap_note);
+                    }
                     return json!({ "contents": { "kind": "markdown", "value": detail } });
+                }
+                if let Some(trap_note) = Self::residual_trap_hover_at(an, rep, cursor_off) {
+                    return json!({ "contents": { "kind": "markdown", "value": trap_note } });
                 }
             }
             return Value::Null;

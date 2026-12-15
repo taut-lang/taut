@@ -453,6 +453,9 @@ pub(super) fn program_full_hash_parallel(prog: &Program) -> String {
     if !prog.target_filtered_files.is_empty() {
         let _ = write!(w, "|tgt:{}", prog.target_cfg.fingerprint());
     }
+    if !prog.embedded_assets.is_empty() {
+        let _ = write!(w, "|embeds:{:?}", prog.embedded_assets);
+    }
     w.finish_hex()
 }
 

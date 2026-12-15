@@ -31,6 +31,7 @@ impl<'a> Parser<'a> {
             node_provenance: BTreeMap::new(),
             target_cfg: crate::active_target_cfg(),
             target_filtered_files: Default::default(),
+            embedded_assets: Vec::new(),
         })
     }
 
@@ -718,9 +719,29 @@ impl<'a> Parser<'a> {
         let start = self.expect(TokenKind::Const)?.span;
         let (name, _) = self.parse_decl_name(false)?;
         let ty = self.parse_type_expr()?;
-        self.expect(TokenKind::Eq)?;
-        let value = self.parse_expr()?;
-        let end = value.span;
+        let has_embed = attrs.iter().any(|a| a.name == "embed");
+        let (value, end) = if has_embed {
+            if self.peek().kind == TokenKind::Eq {
+                return Err(ParseError {
+                    message: "`@embed` const declarations cannot have an explicit `= ...` initializer; remove `= ...` so the embedded asset supplies the value".into(),
+                    span: self.peek().span,
+                });
+            }
+            let ty_sp = ty.span();
+            (
+                Expr {
+                    kind: ExprKind::Ident("__taut_unresolved_embed".into()),
+                    span: ty_sp,
+                    id: Default::default(),
+                },
+                ty_sp,
+            )
+        } else {
+            self.expect(TokenKind::Eq)?;
+            let value = self.parse_expr()?;
+            let end = value.span;
+            (value, end)
+        };
         Ok(ConstDecl {
             attrs,
             is_pub,
@@ -735,6 +756,12 @@ impl<'a> Parser<'a> {
 
     pub(super) fn parse_static_var(&mut self, attrs: Vec<Attr>, is_pub: bool) -> Result<ConstDecl, ParseError> {
         let start = self.expect(TokenKind::Var)?.span;
+        if attrs.iter().any(|a| a.name == "embed") {
+            return Err(ParseError {
+                message: "`@embed` is only supported on immutable `const` declarations (not mutable `var`)".into(),
+                span: start,
+            });
+        }
         let is_global = attrs.iter().any(|a| a.name == "static_global");
         let is_tls = attrs.iter().any(|a| a.name == "thread_local");
         if !is_global && !is_tls {

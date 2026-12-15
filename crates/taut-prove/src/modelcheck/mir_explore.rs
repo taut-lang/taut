@@ -209,11 +209,16 @@ fn parse_leads_to_list(expr: &Expr) -> Result<Vec<(String, String)>, (Span, Stri
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn parse_model_check_attr(
     attr: &Attr,
     default_machine: Option<String>,
     default_case: String,
     fn_ret_names: &BTreeMap<String, String>,
+    fn_meta: &BTreeMap<String, (bool, usize, Span)>,
+    fn_second_param_ty: &BTreeMap<String, String>,
+    unit_enums: &BTreeMap<String, Vec<String>>,
+    auto_events_out: &mut BTreeMap<String, (String, Vec<String>, Span)>,
 ) -> Result<ExecutableModelSpec, (Span, String)> {
     let mut machine = default_machine;
     let mut case_name = default_case;
@@ -355,30 +360,93 @@ pub(super) fn parse_model_check_attr(
         }
     }
 
-    let init_name = init_fn.ok_or_else(|| {
-        (
-            attr.span,
-            "`@verify.model_check` requires `init = <pure_fn>`".into(),
-        )
-    })?;
-    let events_name = events_fn.ok_or_else(|| {
-        (
-            attr.span,
-            "`@verify.model_check` requires `events = <pure_fn>`".into(),
-        )
-    })?;
     let machine_name = machine
-        .or_else(|| fn_ret_names.get(&init_name).cloned())
+        .or_else(|| init_fn.as_deref().and_then(|n| fn_ret_names.get(n).cloned()))
         .ok_or_else(|| {
             (
                 attr.span,
-                format!(
-                    "`@verify.model_check` could not infer state-machine type from `init = {}`; pass `machine = TypeName`",
-                    init_name
-                ),
+                "`@verify.model_check` requires `init = <pure_fn>` or attachment to a `record`/`impl` (or `machine = TypeName`)"
+                    .into(),
             )
         })?;
     let resolved_step = step_fn.unwrap_or_else(|| format!("{}.step", machine_name));
+    let init_name = if let Some(explicit) = init_fn {
+        explicit
+    } else {
+        // Lightweight auto-discovery for `@verify.model_check` on `record` / `impl`:
+        // try `Type.init`, `Type.initial`, `Type.new`, or free `init()` returning `Type`.
+        let candidates = [
+            format!("{}.init", machine_name),
+            format!("{}.initial", machine_name),
+            format!("{}.new", machine_name),
+            "init".to_string(),
+        ];
+        candidates
+            .into_iter()
+            .find(|c| {
+                fn_meta
+                    .get(c)
+                    .is_some_and(|&(is_pure, arity, _)| is_pure && arity == 0)
+                    && (c != "init"
+                        || fn_ret_names
+                            .get(c)
+                            .is_some_and(|rt| rt == &machine_name))
+            })
+            .ok_or_else(|| {
+                (
+                    attr.span,
+                    format!(
+                        "`@verify.model_check` on `{}` requires `init = <pure_fn>` or a 0-arg `pure fn init() {}` method",
+                        machine_name, machine_name
+                    ),
+                )
+            })?
+    };
+    let events_name = if let Some(explicit) = events_fn {
+        explicit
+    } else {
+        // Lightweight auto-discovery: try `Type.events`, free `events`, OR auto-synthesize
+        // all variants when `step(self, ev EnumTy)` takes a unit `enum` event parameter!
+        let m_events = format!("{}.events", machine_name);
+        if fn_meta
+            .get(&m_events)
+            .is_some_and(|&(is_pure, arity, _)| is_pure && (arity == 0 || arity == 1))
+        {
+            m_events
+        } else if fn_meta
+            .get("events")
+            .is_some_and(|&(is_pure, arity, _)| is_pure && (arity == 0 || arity == 1))
+        {
+            "events".to_string()
+        } else if let Some(ev_ty) = fn_second_param_ty.get(&resolved_step)
+            && let Some(variants) = unit_enums.get(ev_ty)
+            && !variants.is_empty()
+        {
+            let synth_name = format!("__mc_auto_events_{}", machine_name);
+            auto_events_out
+                .entry(synth_name.clone())
+                .or_insert_with(|| (ev_ty.clone(), variants.clone(), attr.span));
+            synth_name
+        } else {
+            return Err((
+                attr.span,
+                format!(
+                    "`@verify.model_check` on `{}` requires `events = <pure_fn>`, a `{}.events()` method, or a unit `enum` event parameter on `{}`",
+                    machine_name, machine_name, resolved_step
+                ),
+            ));
+        }
+    };
+    if invariants.is_empty() {
+        let m_inv = format!("{}.invariant", machine_name);
+        if fn_meta
+            .get(&m_inv)
+            .is_some_and(|&(is_pure, arity, _)| is_pure && arity == 1)
+            && fn_ret_names.get(&m_inv).is_some_and(|rt| rt == "Bool")
+        {
+            invariants.push(m_inv);
+        }
+    }
     if fault_action.is_some() && baseline.is_none() {
         return Err((
             attr.span,
@@ -413,8 +481,71 @@ pub(super) fn parse_model_check_attr(
     })
 }
 
-fn synthesize_record_where_helpers(program: &Program, target_records: &BTreeSet<String>) -> (Program, BTreeMap<String, Vec<(String, String, Span)>>) {
+fn synthesize_record_where_helpers(
+    program: &Program,
+    target_records: &BTreeSet<String>,
+    auto_events: &BTreeMap<String, (String, Vec<String>, Span)>,
+) -> (Program, BTreeMap<String, Vec<(String, String, Span)>>) {
     let mut cloned = program.clone();
+    for (helper_name, (enum_name, variants, sp)) in auto_events {
+        let elems: Vec<Expr> = variants
+            .iter()
+            .map(|v| Expr {
+                kind: ExprKind::Field {
+                    target: Box::new(Expr {
+                        kind: ExprKind::Ident(enum_name.clone()),
+                        span: *sp,
+                        id: Default::default(),
+                    }),
+                    field: v.clone(),
+                },
+                span: *sp,
+                id: Default::default(),
+            })
+            .collect();
+        let fdecl = FnDecl {
+            attrs: Vec::new(),
+            is_pub: false,
+            is_pub_pkg: false,
+            is_pure: true,
+            is_async: false,
+            is_comptime: false,
+            is_test: false,
+            is_ghost: false,
+            is_unsafe: false,
+            name: helper_name.clone(),
+            type_params: Vec::new(),
+            type_param_bounds: BTreeMap::new(),
+            type_param_where: BTreeMap::new(),
+            params: Vec::new(),
+            ret_ty: Some(TypeExpr::Named {
+                name: "List".into(),
+                version: None,
+                args: vec![TypeExpr::Named {
+                    name: enum_name.clone(),
+                    version: None,
+                    args: Vec::new(),
+                    span: *sp,
+                }],
+                span: *sp,
+            }),
+            effects: Vec::new(),
+            requires: Vec::new(),
+            ensures: Vec::new(),
+            decreases: Vec::new(),
+            body: Block {
+                stmts: Vec::new(),
+                tail: Some(Box::new(Expr {
+                    kind: ExprKind::List(elems),
+                    span: *sp,
+                    id: Default::default(),
+                })),
+                span: *sp,
+            },
+            span: *sp,
+        };
+        cloned.items.push(Item::Fn(fdecl));
+    }
     let mut where_fns: BTreeMap<String, Vec<(String, String, Span)>> = BTreeMap::new();
     for item in &program.items {
         if let Item::Record(r) = item {
@@ -508,11 +639,16 @@ fn synthesize_record_where_helpers(program: &Program, target_records: &BTreeSet<
 pub(super) fn check_executable_state_machines(program: &Program) -> Vec<ModelCheckCaseResult> {
     let mut fn_ret_names: BTreeMap<String, String> = BTreeMap::new();
     let mut fn_meta: BTreeMap<String, (bool, usize, Span)> = BTreeMap::new();
+    let mut fn_second_param_ty: BTreeMap<String, String> = BTreeMap::new();
     let mut known_enum_variants: BTreeSet<String> = BTreeSet::new();
+    let mut unit_enums: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for item in &program.items {
         match item {
             Item::Fn(f) => {
                 fn_meta.insert(f.name.clone(), (f.is_pure, f.params.len(), f.span));
+                if let Some(p1) = f.params.get(1) {
+                    fn_second_param_ty.insert(f.name.clone(), p1.ty.display_name());
+                }
                 if let Some(rt) = &f.ret_ty {
                     fn_ret_names.insert(f.name.clone(), rt.display_name());
                 }
@@ -522,6 +658,9 @@ pub(super) fn check_executable_state_machines(program: &Program) -> Vec<ModelChe
                 for m in &imp.methods {
                     let qname = format!("{}.{}", tname, m.name);
                     fn_meta.insert(qname.clone(), (m.is_pure, m.params.len(), m.span));
+                    if let Some(p1) = m.params.get(1) {
+                        fn_second_param_ty.insert(qname.clone(), p1.ty.display_name());
+                    }
                     if let Some(rt) = &m.ret_ty {
                         let rdisp = if rt.display_name() == "Self" {
                             tname.clone()
@@ -537,14 +676,51 @@ pub(super) fn check_executable_state_machines(program: &Program) -> Vec<ModelChe
                     known_enum_variants.insert(v.name.clone());
                     known_enum_variants.insert(format!("{}.{}", en.name, v.name));
                 }
+                if en.type_params.is_empty()
+                    && !en.variants.is_empty()
+                    && en.variants.iter().all(|v| v.fields.is_empty())
+                {
+                    unit_enums.insert(
+                        en.name.clone(),
+                        en.variants.iter().map(|v| v.name.clone()).collect(),
+                    );
+                }
             }
             _ => {}
         }
     }
 
+    let mut auto_events: BTreeMap<String, (String, Vec<String>, Span)> = BTreeMap::new();
     let mut specs: Vec<Result<ExecutableModelSpec, (String, String, Span, String)>> = Vec::new();
     for item in &program.items {
         match item {
+            Item::Record(rec) => {
+                let tname = rec.name.clone();
+                let mut idx = 0usize;
+                for attr in &rec.attrs {
+                    if attr.name == "verify.model_check" {
+                        let def_case = if idx == 0 {
+                            "state_machine_safety".to_string()
+                        } else {
+                            format!("state_machine_safety_{}", idx)
+                        };
+                        idx += 1;
+                        match parse_model_check_attr(
+                            attr,
+                            Some(tname.clone()),
+                            def_case.clone(),
+                            &fn_ret_names,
+                            &fn_meta,
+                            &fn_second_param_ty,
+                            &unit_enums,
+                            &mut auto_events,
+                        ) {
+                            Ok(s) => specs.push(Ok(s)),
+                            Err((sp, msg)) => specs.push(Err((tname.clone(), def_case, sp, msg))),
+                        }
+                    }
+                }
+            }
             Item::Impl(imp) => {
                 let tname = imp.target_ty.display_name();
                 let mut idx = 0usize;
@@ -556,7 +732,16 @@ pub(super) fn check_executable_state_machines(program: &Program) -> Vec<ModelChe
                             format!("state_machine_safety_{}", idx)
                         };
                         idx += 1;
-                        match parse_model_check_attr(attr, Some(tname.clone()), def_case.clone(), &fn_ret_names) {
+                        match parse_model_check_attr(
+                            attr,
+                            Some(tname.clone()),
+                            def_case.clone(),
+                            &fn_ret_names,
+                            &fn_meta,
+                            &fn_second_param_ty,
+                            &unit_enums,
+                            &mut auto_events,
+                        ) {
                             Ok(s) => specs.push(Ok(s)),
                             Err((sp, msg)) => specs.push(Err((tname.clone(), def_case, sp, msg))),
                         }
@@ -573,7 +758,16 @@ pub(super) fn check_executable_state_machines(program: &Program) -> Vec<ModelChe
                             format!("{}_{}", f.name, idx)
                         };
                         idx += 1;
-                        match parse_model_check_attr(attr, None, def_case.clone(), &fn_ret_names) {
+                        match parse_model_check_attr(
+                            attr,
+                            None,
+                            def_case.clone(),
+                            &fn_ret_names,
+                            &fn_meta,
+                            &fn_second_param_ty,
+                            &unit_enums,
+                            &mut auto_events,
+                        ) {
                             Ok(s) => specs.push(Ok(s)),
                             Err((sp, msg)) => specs.push(Err((f.name.clone(), def_case, sp, msg))),
                         }
@@ -588,13 +782,18 @@ pub(super) fn check_executable_state_machines(program: &Program) -> Vec<ModelChe
         return Vec::new();
     }
 
+    for (synth_name, (_, _, sp)) in &auto_events {
+        fn_meta.insert(synth_name.clone(), (true, 0, *sp));
+    }
+
     let mut target_records = BTreeSet::new();
     for sp in &specs {
         if let Ok(s) = sp {
             target_records.insert(s.machine_name.clone());
         }
     }
-    let (synth_prog, record_where_fns) = synthesize_record_where_helpers(program, &target_records);
+    let (synth_prog, record_where_fns) =
+        synthesize_record_where_helpers(program, &target_records, &auto_events);
     let mir = taut_mir::lower_program_to_mir(&synth_prog);
 
     // Two-pass evaluation preserving original declaration order:

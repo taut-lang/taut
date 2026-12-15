@@ -357,6 +357,7 @@ pub(super) fn compute_stack_promoted_and_immortal_slots(
     slot_ownership: &mut BTreeMap<String, SlotOwnership>,
     val_ownership: &mut BTreeMap<MirVal, ValOwnership>,
     exit_drop_slots: &mut Vec<String>,
+    is_sret_fn: bool,
 ) -> BTreeSet<MirVal> {
         // 3b. Identify non-escaping scalar-only `AllocTuple`, `AllocEnum`, and POD `AllocRecord`
         //     values outside loops for stack-pinned `alloca [5 + N x i64]` (`rc = -2`, zero
@@ -483,7 +484,9 @@ pub(super) fn compute_stack_promoted_and_immortal_slots(
                     _ => {}
                 }
             }
-            if let MirTerminator::Return(Some(rv)) = &bb.term {
+            if !is_sret_fn
+                && let MirTerminator::Return(Some(rv)) = &bb.term
+            {
                 escaped_vals.insert(*rv);
             }
         }
@@ -526,6 +529,36 @@ pub(super) fn compute_stack_promoted_and_immortal_slots(
             .collect();
         for &v in &stack_promoted_vals {
             val_ownership.insert(v, ValOwnership::Immortal);
+        }
+        // Propagate `ValOwnership::Immortal` across SSA block parameters (`phi`s) whose EVERY
+        // incoming edge argument is `ValOwnership::Immortal` (e.g. `match`/`if` returning
+        // stack-promoted POD `Span`s in an `sret` function — zero `taut_rc_alloc` / `taut_rc_free_obj`!).
+        let mut phi_incoming: BTreeMap<MirVal, Vec<MirVal>> = BTreeMap::new();
+        for &bi in reachable {
+            for (tgt, args) in taut_mir::verify::terminator_edges(&mfn.blocks[bi].term) {
+                if let Some(&tidx) = id_to_bb.get(&tgt.0) {
+                    for (bp, arg) in mfn.blocks[tidx].params.iter().zip(args.iter()) {
+                        phi_incoming.entry(bp.val).or_default().push(*arg);
+                    }
+                }
+            }
+        }
+        for _ in 0..8 {
+            let mut ch = false;
+            for (phi_v, srcs) in &phi_incoming {
+                if val_ownership.get(phi_v) != Some(&ValOwnership::Immortal)
+                    && !srcs.is_empty()
+                    && srcs
+                        .iter()
+                        .all(|s| val_ownership.get(s) == Some(&ValOwnership::Immortal))
+                {
+                    val_ownership.insert(*phi_v, ValOwnership::Immortal);
+                    ch = true;
+                }
+            }
+            if !ch {
+                break;
+            }
         }
 
         // Downgrade any non-escaped local `OwnedRc` slot whose EVERY `StoreLocal` source is

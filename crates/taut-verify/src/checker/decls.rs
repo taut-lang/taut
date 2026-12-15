@@ -771,6 +771,28 @@ impl CheckerCtx {
         if c.is_mutable_static() {
             self.check_mutable_static_decl(c);
         }
+        if matches!(&c.value.kind, ExprKind::Ident(s) if s == "__taut_unresolved_embed") {
+            let embed_span = c
+                .attrs
+                .iter()
+                .find(|a| a.name == "embed")
+                .map(|a| a.span)
+                .unwrap_or(c.span);
+            self.acc.diagnostics.push(Diagnostic {
+                code: "E0872".into(),
+                message: format!(
+                    "`@embed` on const `{}` requires package-loader resolution from a file-backed `.taut` source",
+                    c.name
+                ),
+                span: embed_span,
+                notes: vec![
+                    "load the program through `taut_pkg::load_program_with_imports` (or `taut check` / `taut run` / `taut build`) so sandboxed `@embed` assets are resolved".into(),
+                ],
+                counterexample: BTreeMap::new(),
+            });
+            self.fn_state.cur_file_id = prev_fid;
+            return;
+        }
         self.check_distinct_const_value(&c.value);
         self.check_const_field_visibility(&c.value);
         let vt = BTreeMap::new();

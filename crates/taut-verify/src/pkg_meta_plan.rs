@@ -784,6 +784,28 @@ fn compute_pkg_source_digest(
             _ => {}
         }
     }
+    // Always hash sandboxed `@embed` asset digests owned by this package so editing any embedded
+    // binary/asset invalidates `.tautmeta` even when `.taut` source files are untouched!
+    if !prog.embedded_assets.is_empty() {
+        let fid_set: BTreeSet<u32> = fids.iter().copied().collect();
+        let mut pkg_embeds: Vec<(&str, &str, &str)> = prog
+            .embedded_assets
+            .iter()
+            .filter(|(fid, _, _)| fid_set.contains(fid))
+            .map(|(fid, rel, sha)| {
+                let fk = fid_keys
+                    .get(*fid as usize)
+                    .map(|s| s.as_str())
+                    .unwrap_or("<inline>");
+                (fk, rel.as_str(), sha.as_str())
+            })
+            .collect();
+        pkg_embeds.sort();
+        pkg_embeds.dedup();
+        for (fk, rel, sha) in pkg_embeds {
+            let _ = writeln!(w, "embed:{}:{}:{}", fk, rel, sha);
+        }
+    }
     w.finish_hex()
 }
 

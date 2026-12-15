@@ -197,6 +197,33 @@ impl LspServer {
                     }
                 }
             }
+
+            // 3. Opt-in residual runtime-trap inlay hints (`taut.inlayHints.residualTraps = true`)
+            if self.config.inlay_residual_traps {
+                let trap_rep = taut_verify::collect_residual_traps(full_prog, rep, false);
+                for tr in &trap_rep.residual_traps {
+                    if !span_in_active_file(tr.file_id) {
+                        continue;
+                    }
+                    let (l, end_col) = offset_to_line_col(&doc.text, tr.span_end);
+                    if !in_range(l) {
+                        continue;
+                    }
+                    hints.push(json!({
+                        "position": { "line": l, "character": end_col },
+                        "label": format!(" ⚠ {}", tr.kind.label()),
+                        "kind": 2,
+                        "paddingLeft": true,
+                        "tooltip": format!(
+                            "Residual runtime {} check on `{}` in `{}`: {}",
+                            tr.kind.label(),
+                            tr.op,
+                            tr.function,
+                            tr.reason
+                        )
+                    }));
+                }
+            }
         }
         json!(hints)
     }

@@ -73,6 +73,7 @@ pub(super) struct LspConfig {
     pub(super) inlay_types: bool,
     pub(super) inlay_parameters: bool,
     pub(super) inlay_proof_badges: bool,
+    pub(super) inlay_residual_traps: bool,
     pub(super) code_lens_enabled: bool,
     pub(super) code_lens_proof_summary: bool,
 }
@@ -83,6 +84,7 @@ impl Default for LspConfig {
             inlay_types: true,
             inlay_parameters: true,
             inlay_proof_badges: true,
+            inlay_residual_traps: false,
             code_lens_enabled: true,
             code_lens_proof_summary: true,
         }
@@ -101,6 +103,9 @@ impl LspConfig {
             }
             if let Some(b) = ih.get("proofBadges").and_then(|x| x.as_bool()) {
                 self.inlay_proof_badges = b;
+            }
+            if let Some(b) = ih.get("residualTraps").and_then(|x| x.as_bool()) {
+                self.inlay_residual_traps = b;
             }
         }
         if let Some(cl) = root.get("codeLens") {

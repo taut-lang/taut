@@ -898,6 +898,42 @@ impl LowerCtx {
                                 };
                             }
                             TypeExpr::Named { name, args: rargs, .. } => {
+                                if matches!(name.as_str(), "Span" | "MutSpan")
+                                    && args.is_empty()
+                                    && matches!(field.as_str(), "len" | "is_empty")
+                                {
+                                    let len_expr = if let ExprKind::RecordLit { fields, .. } = &lowered_target.kind
+                                        && let Some((_, lv)) = fields.iter().find(|(k, _)| k == "len")
+                                    {
+                                        lv.clone()
+                                    } else {
+                                        Expr {
+                                            kind: ExprKind::Field {
+                                                target: Box::new(lowered_target),
+                                                field: "len".into(),
+                                            },
+                                            span: sp,
+                                            id: expr_id,
+                                        }
+                                    };
+                                    return if field == "len" {
+                                        len_expr
+                                    } else {
+                                        Expr {
+                                            kind: ExprKind::Binary {
+                                                op: BinOp::Eq,
+                                                left: Box::new(len_expr),
+                                                right: Box::new(Expr {
+                                                    kind: ExprKind::Int(0),
+                                                    span: sp,
+                                                    id: Default::default(),
+                                                }),
+                                            },
+                                            span: sp,
+                                            id: expr_id,
+                                        }
+                                    };
+                                }
                                 if field == "raw" && args.is_empty() {
                                     if let Some(bl) = self.bitfields.get(name).cloned() {
                                         return Expr {

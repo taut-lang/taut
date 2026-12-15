@@ -73,6 +73,10 @@ pub struct Program {
     /// File IDs whose source contained any `@cfg(...)` or `@target(...)` conditional attribute (`DEF-54`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub target_filtered_files: BTreeSet<u32>,
+    /// Deterministic manifest of sandboxed `@embed(...)` static `.rodata` assets:
+    /// sorted `(declaring_file_id, relative_posix_path, content_sha256_hex)`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub embedded_assets: Vec<(u32, String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -650,6 +654,16 @@ pub enum TypeExpr {
 }
 
 impl TypeExpr {
+    pub fn span(&self) -> Span {
+        match self {
+            TypeExpr::Named { span, .. }
+            | TypeExpr::Dyn { span, .. }
+            | TypeExpr::Tuple(_, span)
+            | TypeExpr::Fn { span, .. }
+            | TypeExpr::Array { span, .. } => *span,
+        }
+    }
+
     /// Constructs a keyword-named type argument (e.g. `DType = Float16` in `Matrix[4, 8, DType = Float16]`).
     pub fn named_arg(key: String, value: TypeExpr, span: Span) -> Self {
         TypeExpr::Named {
