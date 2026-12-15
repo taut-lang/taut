@@ -69,6 +69,76 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
             return Ok(());
         }
 
+        // 2b. Builtin container / Text / Bytes method fallbacks (DEF-150)
+        let recv_kind = self.types.val_kinds.get(&receiver).cloned();
+        if args.is_empty()
+            && method == "len"
+            && matches!(
+                recv_kind,
+                Some(
+                    MirValKind::Text
+                        | MirValKind::Bytes
+                        | MirValKind::List { .. }
+                        | MirValKind::FixedArray(_)
+                )
+            )
+        {
+            return self.emit_call(bid, ii, dst, "len", &[receiver]);
+        }
+        if args.is_empty()
+            && method == "is_empty"
+            && matches!(
+                recv_kind,
+                Some(
+                    MirValKind::Text
+                        | MirValKind::Bytes
+                        | MirValKind::List { .. }
+                        | MirValKind::FixedArray(_)
+                )
+            )
+        {
+            if let Some(MirValKind::FixedArray(meta)) = recv_kind {
+                let v = if meta.len == 0 { 1 } else { 0 };
+                self.code
+                    .push_str(&format!("  %mv_{} = add i64 {}, 0\n", dst.0, v));
+                return Ok(());
+            }
+            let ar = self.val_reg(receiver);
+            let is_bytes_slice = self
+                .types
+                .val_type_strs
+                .get(&receiver)
+                .is_some_and(|n| n == "BytesSlice");
+            let sym = if is_bytes_slice {
+                "@taut_slice_len"
+            } else {
+                "@__tn_rc_len"
+            };
+            let lt = self.fresh_tmp();
+            let c = self.fresh_tmp();
+            self.code.push_str(&format!(
+                "  {} = call i64 {}(i64 {})\n  {} = icmp eq i64 {}, 0\n  %mv_{} = zext i1 {} to i64\n",
+                lt, sym, ar, c, lt, dst.0, c
+            ));
+            return Ok(());
+        }
+        if matches!(recv_kind, Some(MirValKind::Text)) {
+            if method == "byte_at" && args.len() == 1 {
+                return self.emit_call(bid, ii, dst, "byte_at", &[receiver, args[0]]);
+            }
+            if method == "to_bytes" && args.is_empty() {
+                return self.emit_call(bid, ii, dst, "text_to_bytes", &[receiver]);
+            }
+        }
+        if matches!(recv_kind, Some(MirValKind::Bytes)) {
+            if method == "get" && args.len() == 1 {
+                return self.emit_call(bid, ii, dst, "bytes_get", &[receiver, args[0]]);
+            }
+            if method == "to_text" && args.is_empty() {
+                return self.emit_call(bid, ii, dst, "bytes_to_text", &[receiver]);
+            }
+        }
+
         // 3. Fallback: resolve mangled inherent method `__m__<Type>__<method>` if present in `fn_metas`
         let recv_type_name = match self.types.val_kinds.get(&receiver) {
             Some(MirValKind::Record { name, .. }) | Some(MirValKind::Enum { name }) => {

@@ -61,6 +61,18 @@ pub struct MirPerceusEnv {
     pub may_mutate_or_escape_locals: BTreeSet<String>,
     /// Locals that are definitely initialized as unique local lists (handled by dedicated fast path).
     pub unique_local_lists: BTreeSet<String>,
+    /// Incoming `Jump` args guaranteed to be marked shared (`hdr = 2`) on their edge by the backend,
+    /// allowing mixed fresh+aliased non-loop record `BlockParam`s to keep unique ownership on fresh arms.
+    pub edge_shared_record_args: BTreeSet<MirVal>,
+    /// Non-`inout` value parameter names whose callers transfer `+1` Perceus ownership (non-RO
+    /// `CowContainer` params of direct-only functions, or mutated borrowed record params after entry
+    /// `rec_rc_inc`), allowing callees to move or drop them.
+    pub owned_value_params: BTreeSet<String>,
+    /// When `true`, `MirOwnKind::OwnedRecord` slots use true Perceus RC (`StoreLocal` emits
+    /// `rec_rc_inc` for borrowed params/extracts/copies, and `Return` emits `rec_rc_inc` for
+    /// borrowed values before exit drops), so borrowed stores and returned sub-extracts never
+    /// disqualify `OwnedRecord` locals from overwrite/exit drops.
+    pub rec_rc_mode: bool,
 }
 
 /// Canonical Perceus ownership & reclamation plan for a single `MirFunction`.
@@ -207,7 +219,9 @@ fn compute_unowned_borrowed_vals(f: &MirFunction, env: &MirPerceusEnv) -> BTreeS
     let mut unowned: BTreeSet<MirVal> = BTreeSet::new();
     let mut unowned_locals: BTreeSet<String> = BTreeSet::new();
     for &p in &non_inout_params {
-        unowned_locals.insert(p.to_string());
+        if !env.owned_value_params.contains(p) {
+            unowned_locals.insert(p.to_string());
+        }
     }
     for u in &env.unique_local_lists {
         unowned_locals.insert(u.clone());
@@ -265,7 +279,10 @@ fn compute_unowned_borrowed_vals(f: &MirFunction, env: &MirPerceusEnv) -> BTreeS
                 MirTerminator::Jump { target, args } => {
                     if let Some(tbb) = f.blocks.iter().find(|b| b.id == *target) {
                         for (a, bp) in args.iter().zip(tbb.params.iter()) {
-                            if unowned.contains(a) && unowned.insert(bp.val) {
+                            if unowned.contains(a)
+                                && !env.edge_shared_record_args.contains(a)
+                                && unowned.insert(bp.val)
+                            {
                                 changed = true;
                             }
                         }
@@ -281,7 +298,10 @@ fn compute_unowned_borrowed_vals(f: &MirFunction, env: &MirPerceusEnv) -> BTreeS
                     for (tgt, a_list) in [(*then_bb, then_args), (*else_bb, else_args)] {
                         if let Some(tbb) = f.blocks.iter().find(|b| b.id == tgt) {
                             for (a, bp) in a_list.iter().zip(tbb.params.iter()) {
-                                if unowned.contains(a) && unowned.insert(bp.val) {
+                                if unowned.contains(a)
+                                    && !env.edge_shared_record_args.contains(a)
+                                    && unowned.insert(bp.val)
+                                {
                                     changed = true;
                                 }
                             }
@@ -315,9 +335,19 @@ pub fn compute_mir_perceus_plan(f: &MirFunction, env: &MirPerceusEnv) -> MirPerc
 
     let mut addr_taken_locals: BTreeSet<String> = BTreeSet::new();
     let mut block_param_vals: BTreeSet<MirVal> = BTreeSet::new();
+    let mut const_text_vals: BTreeSet<MirVal> = BTreeSet::new();
+    let mut non_const_text_stores: BTreeSet<String> = BTreeSet::new();
     let mut store_counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut has_non_entry_store: BTreeSet<String> = BTreeSet::new();
     let mut unsafe_store_locals: BTreeSet<String> = BTreeSet::new();
+
+    for bb in &f.blocks {
+        for inst in &bb.insts {
+            if let MirInst::ConstText { dst, .. } = inst {
+                const_text_vals.insert(*dst);
+            }
+        }
+    }
 
     let unowned_borrowed = compute_unowned_borrowed_vals(f, env);
 
@@ -340,7 +370,12 @@ pub fn compute_mir_perceus_plan(f: &MirFunction, env: &MirPerceusEnv) -> MirPerc
                         provably_owned.insert(*dst);
                     }
                 }
-                MirInst::EnumFieldLoad { dst, .. } => {
+                MirInst::BinOp { dst, op, .. } if op == "Concat" => {
+                    if !unowned_borrowed.contains(dst) && !env.borrowed_extracts.contains(dst) {
+                        provably_owned.insert(*dst);
+                    }
+                }
+                MirInst::EnumFieldLoad { dst, .. } | MirInst::TupleLoad { dst, .. } => {
                     if !unowned_borrowed.contains(dst) && !env.borrowed_extracts.contains(dst) {
                         provably_owned.insert(*dst);
                     }
@@ -351,7 +386,8 @@ pub fn compute_mir_perceus_plan(f: &MirFunction, env: &MirPerceusEnv) -> MirPerc
                         && !env.borrowed_extracts.contains(dst)
                         && env.local_own_kind.contains_key(name)
                         && !env.excluded_locals.contains(name)
-                        && !param_names.contains(name.as_str())
+                        && (!param_names.contains(name.as_str())
+                            || env.owned_value_params.contains(name))
                     {
                         provably_owned.insert(*dst);
                     }
@@ -397,7 +433,9 @@ pub fn compute_mir_perceus_plan(f: &MirFunction, env: &MirPerceusEnv) -> MirPerc
             {
                 continue;
             }
-            if inc.iter().all(|a| provably_owned.contains(a)) {
+            if inc.iter().all(|a| {
+                provably_owned.contains(a) || env.edge_shared_record_args.contains(a)
+            }) {
                 safe_owned_block_params.insert(bpv);
                 provably_owned.insert(bpv);
                 bp_changed = true;
@@ -416,13 +454,22 @@ pub fn compute_mir_perceus_plan(f: &MirFunction, env: &MirPerceusEnv) -> MirPerc
                 }
                 MirInst::StoreLocal { name, val } => {
                     *store_counts.entry(name.clone()).or_insert(0) += 1;
+                    if !const_text_vals.contains(val) {
+                        non_const_text_stores.insert(name.clone());
+                    }
                     if bb.id != entry_bid {
                         has_non_entry_store.insert(name.clone());
                     }
-                    if unowned_borrowed.contains(val)
-                        || (block_param_vals.contains(val)
-                            && !env.borrowed_extracts.contains(val)
-                            && !safe_owned_block_params.contains(val))
+                    let rec_rc_slot = env.rec_rc_mode
+                        && matches!(
+                            env.local_own_kind.get(name),
+                            Some(MirOwnKind::OwnedRecord(_))
+                        );
+                    if !rec_rc_slot
+                        && (unowned_borrowed.contains(val)
+                            || (block_param_vals.contains(val)
+                                && !env.borrowed_extracts.contains(val)
+                                && !safe_owned_block_params.contains(val)))
                     {
                         unsafe_store_locals.insert(name.clone());
                     }
@@ -571,30 +618,59 @@ pub fn compute_mir_perceus_plan(f: &MirFunction, env: &MirPerceusEnv) -> MirPerc
             continue;
         }
         let is_inout = inout_names.contains(name.as_str());
-        if !is_inout && param_names.contains(name.as_str()) {
+        let is_owned_param = !is_inout && env.owned_value_params.contains(name);
+        if !is_inout && !is_owned_param && param_names.contains(name.as_str()) {
             continue;
         }
         let sc = store_counts.get(name).copied().unwrap_or(0);
-        if sc == 0 {
+        if sc == 0 && !is_owned_param {
             continue;
         }
-        let is_reassigned_or_loop = is_inout || sc >= 2 || has_non_entry_store.contains(name);
+        let is_reassigned_or_loop = is_inout
+            || sc >= 2
+            || has_non_entry_store.contains(name)
+            || (is_owned_param && sc >= 1);
 
         match kind {
             MirOwnKind::CowContainer => {
-                if !is_reassigned_or_loop {
+                if is_owned_param {
+                    if is_reassigned_or_loop {
+                        plan.overwrite_drop_locals
+                            .insert(name.clone(), kind.clone());
+                    }
+                    if !env.entry_block_targeted
+                        && (env.rec_rc_mode || !return_sub_extract_locals.contains(name))
+                    {
+                        plan.exit_drop_locals.insert(name.clone(), kind.clone());
+                    }
                     continue;
                 }
-                if !env.fn_has_mutation && !env.may_mutate_or_escape_locals.contains(name) {
-                    continue;
-                }
-                plan.overwrite_drop_locals
-                    .insert(name.clone(), kind.clone());
-                if !is_inout
-                    && !env.entry_block_targeted
-                    && !return_sub_extract_locals.contains(name)
-                {
-                    plan.exit_drop_locals.insert(name.clone(), kind.clone());
+                if env.rec_rc_mode {
+                    if !is_reassigned_or_loop && !non_const_text_stores.contains(name) {
+                        continue;
+                    }
+                    if is_reassigned_or_loop {
+                        plan.overwrite_drop_locals
+                            .insert(name.clone(), kind.clone());
+                    }
+                    if !is_inout && !env.entry_block_targeted {
+                        plan.exit_drop_locals.insert(name.clone(), kind.clone());
+                    }
+                } else {
+                    if !is_reassigned_or_loop {
+                        continue;
+                    }
+                    if !env.fn_has_mutation && !env.may_mutate_or_escape_locals.contains(name) {
+                        continue;
+                    }
+                    plan.overwrite_drop_locals
+                        .insert(name.clone(), kind.clone());
+                    if !is_inout
+                        && !env.entry_block_targeted
+                        && !return_sub_extract_locals.contains(name)
+                    {
+                        plan.exit_drop_locals.insert(name.clone(), kind.clone());
+                    }
                 }
             }
             MirOwnKind::OwnedRecord(_) => {
@@ -606,7 +682,7 @@ pub fn compute_mir_perceus_plan(f: &MirFunction, env: &MirPerceusEnv) -> MirPerc
                 }
                 if !is_inout
                     && !env.entry_block_targeted
-                    && !return_sub_extract_locals.contains(name)
+                    && (env.rec_rc_mode || !return_sub_extract_locals.contains(name))
                 {
                     plan.exit_drop_locals.insert(name.clone(), kind.clone());
                 }
@@ -640,13 +716,9 @@ pub fn compute_mir_perceus_plan(f: &MirFunction, env: &MirPerceusEnv) -> MirPerc
     }
 
     let mut non_ro: BTreeSet<MirVal> = BTreeSet::new();
-    let mut used_any: BTreeSet<MirVal> = BTreeSet::new();
     let mut note = |v: MirVal, ro: bool| {
-        if cand_loads.contains(&v) {
-            used_any.insert(v);
-            if !ro {
-                non_ro.insert(v);
-            }
+        if cand_loads.contains(&v) && !ro {
+            non_ro.insert(v);
         }
     };
 
@@ -701,7 +773,10 @@ pub fn compute_mir_perceus_plan(f: &MirFunction, env: &MirPerceusEnv) -> MirPerc
     }
 
     for v in cand_loads {
-        if used_any.contains(&v) && !non_ro.contains(&v) {
+        // Zero-use `LoadLocal`s (e.g. `discard call_with_inout_writeback(...)`) do NOT transfer
+        // ownership to any consumer; keep them out of `dead_move_zero_sites` so the slot's own
+        // exit/overwrite drop reclaims the value instead of leaking it!
+        if !non_ro.contains(&v) {
             plan.readonly_borrow_loads.insert(v);
         } else {
             plan.dead_move_zero_sites.insert(v);
@@ -755,7 +830,7 @@ pub fn audit_mir_perceus_plan(
 
     // Invariant 1
     for name in plan.exit_drop_locals.keys() {
-        if param_names.contains(name.as_str()) {
+        if param_names.contains(name.as_str()) && !env.owned_value_params.contains(name) {
             errs.push(format!(
                 "perceus audit `{}`: exit_drop_local `{}` is a parameter",
                 f.name, name
@@ -771,7 +846,10 @@ pub fn audit_mir_perceus_plan(
 
     // Invariant 2
     for name in plan.overwrite_drop_locals.keys() {
-        if param_names.contains(name.as_str()) && !inout_names.contains(name.as_str()) {
+        if param_names.contains(name.as_str())
+            && !inout_names.contains(name.as_str())
+            && !env.owned_value_params.contains(name)
+        {
             errs.push(format!(
                 "perceus audit `{}`: overwrite_drop_local `{}` is a non-inout parameter",
                 f.name, name
@@ -810,6 +888,11 @@ pub fn audit_mir_perceus_plan(
             if let MirInst::StoreLocal { name, val } = inst
                 && managed.contains(name)
                 && unowned_borrowed.contains(val)
+                && !(env.rec_rc_mode
+                    && matches!(
+                        env.local_own_kind.get(name),
+                        Some(MirOwnKind::OwnedRecord(_))
+                    ))
             {
                 errs.push(format!(
                     "perceus audit `{}`: StoreLocal `{}` stores unowned borrowed param value %{}",
@@ -823,6 +906,11 @@ pub fn audit_mir_perceus_plan(
             && plan.exit_drop_locals.contains_key(ln)
             && !plan.dead_move_zero_sites.contains(rv)
             && !env.live_local_copies.contains(rv)
+            && !(env.rec_rc_mode
+                && matches!(
+                    plan.exit_drop_locals.get(ln),
+                    Some(MirOwnKind::OwnedRecord(_))
+                ))
         {
             errs.push(format!(
                 "perceus audit `{}`: Return(%{}) returns exit_drop_local `{}` without dead-move zeroing or copy",

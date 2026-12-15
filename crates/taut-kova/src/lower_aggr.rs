@@ -6,18 +6,15 @@ use std::fmt::Write as _;
 use taut_mir::{BasicBlock, MirFunction, MirInst, MirVal};
 
 use super::analysis::MvsCowInfo;
+use super::drop_ir::RecordDropGraph;
 use super::flat_enum::{PackedPodLayout, emit_packed_pod_field_load, packed_pod_for_rec};
 use super::lower::KirEmitOptions;
+use super::rec_rc::{RecRcPlan, emit_drop_rec_or_enum_reg, is_rc_rec_or_enum_ty};
 use super::reclaim::FreeableEnumPlan;
+use super::record_cow::emit_rec_rc_inc;
 use super::ssa_opt::{InlinePodPlan, is_unboxed_scalar_rec};
 use super::types::*;
-use super::validate::{
-    emit_cow_rc_inc, emit_drop_exclusive_rec_cows, emit_ensure_unique_record,
-    emit_mark_list_records_shared_if_needed, emit_mark_record_shared, emit_mark_record_slot_owned,
-    is_cow_rc_ty,
-    emit_mark_record_slot_owned_field, emit_promote_record_slot_to_local,
-    record_cow_mask_from_meta,
-};
+use super::validate::{emit_cow_rc_inc, emit_ensure_unique_record, is_cow_rc_ty};
 
 pub(crate) struct AggregateEmitCtx<'a> {
     pub f: &'a MirFunction,
@@ -44,10 +41,14 @@ pub(crate) struct AggregateEmitCtx<'a> {
     pub borrowed_flat_loads: &'a BTreeSet<MirVal>,
     pub borrowed_flat_field_targets: &'a BTreeSet<MirVal>,
     pub packed_pod_layouts: &'a BTreeMap<String, PackedPodLayout>,
-    pub freeable_tuple_loads: &'a BTreeSet<(taut_mir::BlockId, usize)>,
+    pub freeable_tuple_loads: &'a BTreeMap<(taut_mir::BlockId, usize), BTreeSet<usize>>,
     pub dead_return_enum_allocs: &'a BTreeSet<MirVal>,
     pub field_store_reclaim_sites: &'a BTreeSet<MirVal>,
     pub freeable_enum_plan: &'a FreeableEnumPlan,
+    pub record_drop_graph: &'a RecordDropGraph,
+    pub rec_rc: &'a RecRcPlan,
+    pub enum_descs: &'a BTreeMap<String, super::rc_cleanup::EnumDropDescriptor>,
+    pub needed_rec_drop_helpers: &'a mut BTreeSet<String>,
     pub enum_tag_blob_cache: &'a mut BTreeMap<i64, String>,
     pub data_blobs: &'a mut Vec<(String, Vec<u8>)>,
     pub extern_decls: &'a mut BTreeMap<String, String>,
@@ -65,6 +66,20 @@ pub(crate) fn emit_aggregate_inst(
         MirInst::AllocTuple { dst, elems } => {
             let from_slot = ctx.agg_slots.contains_key(dst);
             let sname = if let Some(slot) = ctx.agg_slots.get(dst) {
+                if ctx.uses_taut_rt {
+                    // Reset pre-header stack flag on slot reuse (-2 = stack agg_slot).
+                    let rm8 = (ctx.next_tmp)("tm8");
+                    let rhp = (ctx.next_tmp)("thp");
+                    let rc1 = (ctx.next_tmp)("tc1");
+                    let _ = writeln!(ctx.body_out, "    {} = const.i64 -8", rm8);
+                    let _ = writeln!(
+                        ctx.body_out,
+                        "    {} = ptr_add.ptr<as0> {}, {}",
+                        rhp, slot, rm8
+                    );
+                    let _ = writeln!(ctx.body_out, "    {} = const.i64 -2", rc1);
+                    let _ = writeln!(ctx.body_out, "    store {}, {}, align 8", rhp, rc1);
+                }
                 slot.clone()
             } else {
                 ctx.extern_decls.insert(
@@ -87,9 +102,9 @@ pub(crate) fn emit_aggregate_inst(
                 let ety = ctx.val_tys.get(ev).copied().unwrap_or(KirScalar::I64);
                 if ctx.uses_taut_rt && ety == KirScalar::Ptr {
                     let etn = ctx.val_ty_names.get(ev).map(String::as_str);
-                    if ctx.val_live_local_copy.contains(ev)
-                        || ctx.mvs_cow.val_borrowed_extract.contains(ev)
-                    {
+                    let is_aliased = ctx.val_live_local_copy.contains(ev)
+                        || ctx.mvs_cow.val_borrowed_extract.contains(ev);
+                    if is_aliased {
                         emit_cow_rc_inc(
                             ctx.body_out,
                             ctx.extern_decls,
@@ -101,8 +116,9 @@ pub(crate) fn emit_aggregate_inst(
                     }
                     if !ctx.borrowed_flat_loads.contains(ev)
                         && !ctx.inline_pod_plan.inline_alloc_fields.contains_key(ev)
+                        && !ctx.rec_rc.is_owned_move(ev)
                     {
-                        emit_mark_record_shared(
+                        emit_rec_rc_inc(
                             ctx.body_out,
                             ctx.extern_decls,
                             &reg_name(*ev),
@@ -165,7 +181,79 @@ pub(crate) fn emit_aggregate_inst(
                 ptr,
                 dty.align()
             );
-            if ctx.uses_taut_rt && ctx.freeable_tuple_loads.contains(&(ctx.bb.id, ctx.ii)) {
+            if ctx.uses_taut_rt
+                && let Some(moved_slots) = ctx.freeable_tuple_loads.get(&(ctx.bb.id, ctx.ii))
+                && !ctx.agg_slots.contains_key(target)
+            {
+                // Drop any droppable tuple slot that was NOT moved out (e.g. wildcard `_` in
+                // `let (hname, _) = as_named_ref(...)` or multi-loaded slots) before freeing shell.
+                if let Some(ttn) = ctx.val_ty_names.get(target).map(|s| s.trim()) {
+                    let norm_ttn = super::drop_ir::normalize_drop_ty_name(ttn);
+                    let tkey = format!("__tuple__{}", norm_ttn);
+                    if let Some(tdesc) = ctx.record_drop_graph.descriptors.get(&tkey) {
+                        for &slot in &tdesc.cow_slots {
+                            if moved_slots.contains(&slot) {
+                                continue;
+                            }
+                            let so = (ctx.next_tmp)("tdo");
+                            let sp = (ctx.next_tmp)("tdp");
+                            let sv = (ctx.next_tmp)("tdv");
+                            ctx.extern_decls.insert(
+                                "kova_taut_rc_dec".to_string(),
+                                "extern fn @kova_taut_rc_dec(ptr<as0>) -> () cc(c)".to_string(),
+                            );
+                            let _ = writeln!(ctx.body_out, "    {} = const.i64 {}", so, slot * 8);
+                            let _ = writeln!(ctx.body_out, "    {} = ptr_add.ptr<as0> {}, {}", sp, treg, so);
+                            let _ = writeln!(ctx.body_out, "    {} = load.ptr<as0> {}, align 8", sv, sp);
+                            let _ = writeln!(ctx.body_out, "    call.void @kova_taut_rc_dec({})", sv);
+                        }
+                        for (slot, ek) in &tdesc.list_rec_slots {
+                            if moved_slots.contains(slot) {
+                                continue;
+                            }
+                            let so = (ctx.next_tmp)("tlo");
+                            let sp = (ctx.next_tmp)("tlp");
+                            let sv = (ctx.next_tmp)("tlv");
+                            ctx.needed_rec_drop_helpers
+                                .insert(RecordDropGraph::list_drop_root_key(ek));
+                            let lh = RecordDropGraph::list_drop_helper_name(ek);
+                            let _ = writeln!(ctx.body_out, "    {} = const.i64 {}", so, slot * 8);
+                            let _ = writeln!(ctx.body_out, "    {} = ptr_add.ptr<as0> {}, {}", sp, treg, so);
+                            let _ = writeln!(ctx.body_out, "    {} = load.ptr<as0> {}, align 8", sv, sp);
+                            let _ = writeln!(ctx.body_out, "    call.void @{}({})", lh, sv);
+                        }
+                        for (slot, rkey) in &tdesc.nested_rec_slots {
+                            if moved_slots.contains(slot) {
+                                continue;
+                            }
+                            if let Some(sub) = ctx.record_drop_graph.descriptors.get(rkey) {
+                                let so = (ctx.next_tmp)("tro");
+                                let sp = (ctx.next_tmp)("trp");
+                                let sv = (ctx.next_tmp)("trv");
+                                ctx.needed_rec_drop_helpers.insert(rkey.clone());
+                                let _ = writeln!(ctx.body_out, "    {} = const.i64 {}", so, slot * 8);
+                                let _ = writeln!(ctx.body_out, "    {} = ptr_add.ptr<as0> {}, {}", sp, treg, so);
+                                let _ = writeln!(ctx.body_out, "    {} = load.ptr<as0> {}, align 8", sv, sp);
+                                let _ = writeln!(ctx.body_out, "    call.void @{}({})", sub.helper_name, sv);
+                            }
+                        }
+                        for (slot, ekey) in &tdesc.enum_slots {
+                            if moved_slots.contains(slot) {
+                                continue;
+                            }
+                            if let Some(edesc) = ctx.enum_descs.get(ekey) {
+                                let so = (ctx.next_tmp)("teo");
+                                let sp = (ctx.next_tmp)("tep");
+                                let sv = (ctx.next_tmp)("tev");
+                                ctx.needed_rec_drop_helpers.insert(ekey.clone());
+                                let _ = writeln!(ctx.body_out, "    {} = const.i64 {}", so, slot * 8);
+                                let _ = writeln!(ctx.body_out, "    {} = ptr_add.ptr<as0> {}, {}", sp, treg, so);
+                                let _ = writeln!(ctx.body_out, "    {} = load.ptr<as0> {}, align 8", sv, sp);
+                                let _ = writeln!(ctx.body_out, "    call.void @{}({})", edesc.helper_name, sv);
+                            }
+                        }
+                    }
+                }
                 ctx.extern_decls.insert(
                     "kova_taut_free_words".to_string(),
                     "extern fn @kova_taut_free_words(ptr<as0>) -> () cc(c)".to_string(),
@@ -201,7 +289,7 @@ pub(crate) fn emit_aggregate_inst(
                 let from_slot = ctx.agg_slots.contains_key(dst);
                 let sname = if let Some(slot) = ctx.agg_slots.get(dst) {
                     if ctx.uses_taut_rt {
-                        // Reset pre-header uniqueness flag on slot reuse (5 = unique | stack_slot).
+                        // Reset pre-header stack flag on slot reuse (-2 = stack agg_slot).
                         let rm8 = (ctx.next_tmp)("rm8");
                         let rhp = (ctx.next_tmp)("rhp");
                         let rc1 = (ctx.next_tmp)("rc1");
@@ -211,7 +299,7 @@ pub(crate) fn emit_aggregate_inst(
                             "    {} = ptr_add.ptr<as0> {}, {}",
                             rhp, slot, rm8
                         );
-                        let _ = writeln!(ctx.body_out, "    {} = const.i64 5", rc1);
+                        let _ = writeln!(ctx.body_out, "    {} = const.i64 -2", rc1);
                         let _ = writeln!(ctx.body_out, "    store {}, {}, align 8", rhp, rc1);
                     }
                     slot.clone()
@@ -252,31 +340,21 @@ pub(crate) fn emit_aggregate_inst(
                         }
                         if !ctx.borrowed_flat_loads.contains(fv)
                             && !ctx.inline_pod_plan.inline_alloc_fields.contains_key(fv)
+                            && !ctx.rec_rc.is_owned_move(fv)
                         {
-                            if is_aliased {
-                                emit_mark_record_shared(
-                                    ctx.body_out,
-                                    ctx.extern_decls,
-                                    &reg_name(*fv),
-                                    ftn,
-                                    ctx.layouts,
-                                    ctx.unboxed_scalar_records,
-                                    ctx.uses_taut_rt,
-                                );
-                            } else {
-                                emit_mark_record_slot_owned(
-                                    ctx.body_out,
-                                    ctx.extern_decls,
-                                    &mut |p| (ctx.next_tmp)(p),
-                                    &reg_name(*fv),
-                                    ftn,
-                                    ctx.layouts,
-                                    ctx.unboxed_scalar_records,
-                                    ctx.flat_pod_enabled,
-                                    ctx.opts.meta.as_ref(),
-                                    ctx.uses_taut_rt,
-                                );
-                            }
+                            let field_tn = ctx
+                                .layouts
+                                .field_type_name(Some(record), fname);
+                            let eff_ftn = ftn.or(field_tn.as_deref());
+                            emit_rec_rc_inc(
+                                ctx.body_out,
+                                ctx.extern_decls,
+                                &reg_name(*fv),
+                                eff_ftn,
+                                ctx.layouts,
+                                ctx.unboxed_scalar_records,
+                                ctx.uses_taut_rt,
+                            );
                         }
                     }
                     let _ = writeln!(ctx.body_out, "    {} = const.i64 {}", off, slot * 8);
@@ -406,32 +484,8 @@ pub(crate) fn emit_aggregate_inst(
                         let moz = (ctx.next_tmp)("moz");
                         let _ = writeln!(ctx.body_out, "    {} = const.i64 0", moz);
                         let _ = writeln!(ctx.body_out, "    store {}, {}, align 8", ptr, moz);
-                        if is_rec {
-                            ctx.extern_decls.insert(
-                                "kova_taut_promote_rec_to_local".to_string(),
-                                "extern fn @kova_taut_promote_rec_to_local(ptr<as0>) -> () cc(c)"
-                                    .to_string(),
-                            );
-                            let _ = writeln!(
-                                ctx.body_out,
-                                "    call.void @kova_taut_promote_rec_to_local({})",
-                                reg_name(*dst)
-                            );
-                        }
                         let _ = writeln!(ctx.body_out, "    jmp {}()", d_lbl);
                         let _ = writeln!(ctx.body_out, "{}():", s_lbl);
-                        if !ancs.is_empty() {
-                            ctx.extern_decls.insert(
-                                "kova_taut_mark_rec_shared_if_slot_owned".to_string(),
-                                "extern fn @kova_taut_mark_rec_shared_if_slot_owned(ptr<as0>) -> () cc(c)"
-                                    .to_string(),
-                            );
-                            let _ = writeln!(
-                                ctx.body_out,
-                                "    call.void @kova_taut_mark_rec_shared_if_slot_owned({})",
-                                treg
-                            );
-                        }
                         if is_cow {
                             emit_cow_rc_inc(
                                 ctx.body_out,
@@ -441,8 +495,13 @@ pub(crate) fn emit_aggregate_inst(
                                 ctx.flat_pod_enabled,
                                 ctx.opts.meta.as_ref(),
                             );
-                        } else if is_rec {
-                            emit_mark_record_shared(
+                        } else if is_rec
+                            || ctx.layouts.is_known_heap_record_or_enum(
+                                field_tn.as_deref(),
+                                ctx.unboxed_scalar_records,
+                            )
+                        {
+                            emit_rec_rc_inc(
                                 ctx.body_out,
                                 ctx.extern_decls,
                                 &reg_name(*dst),
@@ -477,6 +536,23 @@ pub(crate) fn emit_aggregate_inst(
                             ptr,
                             dty.align()
                         );
+                        if ctx.uses_taut_rt
+                            && dty == KirScalar::Ptr
+                            && ctx.mvs_cow.promoted_cow_field_loads.contains(dst)
+                        {
+                            let field_tn = ctx
+                                .layouts
+                                .field_type_name(rec_tn, field)
+                                .or_else(|| ctx.val_ty_names.get(dst).cloned());
+                            emit_cow_rc_inc(
+                                ctx.body_out,
+                                ctx.extern_decls,
+                                &reg_name(*dst),
+                                field_tn.as_deref(),
+                                ctx.flat_pod_enabled,
+                                ctx.opts.meta.as_ref(),
+                            );
+                        }
                     }
                     ctx.emitted_tys.insert(*dst, dty);
                 }
@@ -512,15 +588,47 @@ pub(crate) fn emit_aggregate_inst(
                     ctx.emitted_tys.get(target).copied().unwrap_or(KirScalar::Ptr),
                     KirScalar::Ptr,
                 );
-                let orig_treg = treg.clone();
-                let is_unique_in_place = ctx.local_alloc_recs.contains(target)
-                    || ctx
-                        .val_local_origin
-                        .get(target)
-                        .is_some_and(|ln| ctx.unique_local_records.contains(ln));
+                let _orig_treg = treg.clone();
+                let is_suppressed_fs = ctx
+                    .rec_rc
+                    .suppressed_field_store_sites
+                    .contains(&(ctx.bb.id, ctx.ii));
+                let is_unique_in_place = !is_suppressed_fs
+                    && (ctx.local_alloc_recs.contains(target)
+                        || ((!ctx.uses_taut_rt
+                            || ctx.rec_rc.is_owned_move(target)
+                            || ctx
+                                .rec_rc
+                                .inplace_unmanaged_field_stores
+                                .contains(&(ctx.bb.id, ctx.ii)))
+                            && ctx
+                                .val_local_origin
+                                .get(target)
+                                .is_some_and(|ln| ctx.unique_local_records.contains(ln))));
                 let base_reg = if is_unique_in_place {
                     treg
                 } else {
+                    if ctx.uses_taut_rt
+                        && (is_suppressed_fs
+                            || (!ctx.rec_rc.is_owned_move(target)
+                                && !ctx
+                                    .rec_rc
+                                    .inplace_unmanaged_field_stores
+                                    .contains(&(ctx.bb.id, ctx.ii))))
+                    {
+                        // Borrowed / still-live / suppressed-reclaim target: acquire `+1` so
+                        // `ensure_unique_record` clones instead of mutating live/unreclaimed
+                        // parent in-place, then consumes that `+1` via `rec_rc_dec_shared`.
+                        emit_rec_rc_inc(
+                            ctx.body_out,
+                            ctx.extern_decls,
+                            &treg,
+                            rec_tn,
+                            ctx.layouts,
+                            ctx.unboxed_scalar_records,
+                            ctx.uses_taut_rt,
+                        );
+                    }
                     let (nwords, field_tys) = ctx
                         .layouts
                         .record_layout_for_clone(rec_tn, Some(field))
@@ -530,11 +638,7 @@ pub(crate) fn emit_aggregate_inst(
                                 field, ctx.f.name, rec_tn
                             )
                         })?;
-                    let rel_tb = !ctx.val_live_local_copy.contains(target)
-                        && ctx
-                            .val_local_origin
-                            .get(target)
-                            .is_some_and(|ln| ctx.tracked_borrow_locals.contains(ln));
+                    let _ = ctx.tracked_borrow_locals;
                     emit_ensure_unique_record(
                         ctx.body_out,
                         ctx.extern_decls,
@@ -546,7 +650,7 @@ pub(crate) fn emit_aggregate_inst(
                         &field_tys,
                         Some(slot),
                         None,
-                        rel_tb,
+                        false,
                         ctx.layouts,
                         ctx.unboxed_scalar_records,
                         ctx.flat_pod_enabled,
@@ -562,98 +666,89 @@ pub(crate) fn emit_aggregate_inst(
                     "    {} = ptr_add.ptr<as0> {}, {}",
                     ptr, base_reg, off
                 );
+                let field_tn_owned = ctx
+                    .layouts
+                    .field_type_name(rec_tn, field)
+                    .or_else(|| ctx.val_ty_names.get(val).cloned());
+                let field_tn = field_tn_owned.as_deref();
+                let is_rmw = ctx
+                    .val_local_origin
+                    .get(val)
+                    .is_some_and(|s| s.starts_with("__mir_rmw_"));
                 if ctx.uses_taut_rt && vty == KirScalar::Ptr {
-                    let vtn = ctx.val_ty_names.get(val).map(String::as_str);
-                    let is_rmw = ctx
-                        .val_local_origin
-                        .get(val)
-                        .is_some_and(|s| s.starts_with("__mir_rmw_"));
-                    let is_aliased = !is_rmw
+                    let is_aliased_cow = !is_rmw
                         && (ctx.val_live_local_copy.contains(val)
                             || ctx.mvs_cow.val_borrowed_extract.contains(val));
-                    if is_aliased {
+                    if is_aliased_cow {
                         emit_cow_rc_inc(
                             ctx.body_out,
                             ctx.extern_decls,
                             &reg_name(*val),
-                            vtn,
+                            field_tn,
                             ctx.flat_pod_enabled,
                             ctx.opts.meta.as_ref(),
                         );
                     }
                     if !ctx.borrowed_flat_loads.contains(val)
                         && !ctx.inline_pod_plan.inline_alloc_fields.contains_key(val)
+                        && !is_rmw
+                        && !ctx.rec_rc.is_owned_move(val)
                     {
-                        if is_aliased || is_rmw {
-                            emit_mark_record_shared(
-                                ctx.body_out,
-                                ctx.extern_decls,
-                                &reg_name(*val),
-                                vtn,
-                                ctx.layouts,
-                                ctx.unboxed_scalar_records,
-                                ctx.uses_taut_rt,
-                            );
-                        } else {
-                            emit_mark_record_slot_owned_field(
-                                ctx.body_out,
-                                ctx.extern_decls,
-                                &mut |p| (ctx.next_tmp)(p),
-                                &orig_treg,
-                                &base_reg,
-                                &ptr,
-                                &reg_name(*val),
-                                vtn,
-                                ctx.layouts,
-                                ctx.unboxed_scalar_records,
-                                ctx.flat_pod_enabled,
-                                ctx.opts.meta.as_ref(),
-                                ctx.uses_taut_rt,
-                            );
-                        }
-                    }
-                }
-                if ctx.uses_taut_rt && ctx.field_store_reclaim_sites.contains(dst) {
-                    ctx.extern_decls.insert(
-                        "kova_taut_rc_dec_if_rec_unique".to_string(),
-                        "extern fn @kova_taut_rc_dec_if_rec_unique(ptr<as0>, ptr<as0>, ptr<as0>) -> () cc(c)".to_string(),
-                    );
-                    let oldf = (ctx.next_tmp)("oldf");
-                    let _ = writeln!(ctx.body_out, "    {} = load.ptr<as0> {}, align 8", oldf, ptr);
-                    let _ = writeln!(
-                        ctx.body_out,
-                        "    call.void @kova_taut_rc_dec_if_rec_unique({}, {}, {})",
-                        orig_treg,
-                        oldf,
-                        reg_name(*val)
-                    );
-                } else if ctx.uses_taut_rt
-                    && vty == KirScalar::Ptr
-                    && ctx
-                        .mvs_cow
-                        .safe_cow_overwrite_sites
-                        .contains(&(ctx.bb.id, ctx.ii))
-                {
-                    let field_tn = ctx
-                        .layouts
-                        .field_type_name(rec_tn, field)
-                        .or_else(|| ctx.val_ty_names.get(val).cloned());
-                    if let Some(mask) = record_cow_mask_from_meta(
-                        field_tn.as_deref(),
-                        ctx.flat_pod_enabled,
-                        ctx.opts.meta.as_ref(),
-                    ) {
-                        emit_drop_exclusive_rec_cows(
+                        emit_rec_rc_inc(
                             ctx.body_out,
                             ctx.extern_decls,
-                            &mut |p| (ctx.next_tmp)(p),
-                            Some(&orig_treg),
-                            &ptr,
                             &reg_name(*val),
-                            mask,
+                            field_tn,
+                            ctx.layouts,
+                            ctx.unboxed_scalar_records,
+                            ctx.uses_taut_rt,
                         );
                     }
                 }
+                // Drop old owned field on in-place update (`calloc`-zeroed on CoW clone -> NULL no-op!).
+                // For COW containers (`List`/`Bytes`/`Text`), skip `__mir_rmw_*` writebacks because
+                // the RMW op (`push`/`pop`/`StoreIndex`) already consumed/reused the old buffer.
+                // For heap records & boxed enums (`kind = 2`), always drop `oldf` (NULL no-op when
+                // `kova_move_out_loads` zeroed the slot or CoW cloned; frees old record otherwise!).
+                let old_drop_kind = if ctx.uses_taut_rt && vty == KirScalar::Ptr {
+                    if !is_rmw
+                        && ctx.field_store_reclaim_sites.contains(dst)
+                        && is_cow_rc_ty(field_tn, ctx.flat_pod_enabled, ctx.opts.meta.as_ref())
+                    {
+                        if let Some(_ek) =
+                            ctx.record_drop_graph.list_elem_rec_key(field_tn, ctx.flat_pod_enabled)
+                        {
+                            Some(1usize) // List[Rec/Enum]
+                        } else if ctx
+                            .record_drop_graph
+                            .chan_elem_drop_key(field_tn, ctx.flat_pod_enabled)
+                            .is_some()
+                        {
+                            Some(3usize) // Channel[Managed]
+                        } else {
+                            Some(0usize) // CowContainer
+                        }
+                    } else if is_rc_rec_or_enum_ty(
+                        field_tn,
+                        ctx.layouts,
+                        ctx.unboxed_scalar_records,
+                        ctx.flat_pod_enabled,
+                        ctx.opts.meta.as_ref(),
+                    ) {
+                        Some(2usize) // HeapRecord / BoxedEnum
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                let oldf_opt = if old_drop_kind.is_some() {
+                    let oldf = (ctx.next_tmp)("oldf");
+                    let _ = writeln!(ctx.body_out, "    {} = load.ptr<as0> {}, align 8", oldf, ptr);
+                    Some(oldf)
+                } else {
+                    None
+                };
                 let _ = writeln!(
                     ctx.body_out,
                     "    store {}, {}, align {}",
@@ -661,6 +756,59 @@ pub(crate) fn emit_aggregate_inst(
                     reg_name(*val),
                     vty.align()
                 );
+                if let (Some(kind), Some(oldf)) = (old_drop_kind, oldf_opt) {
+                    match kind {
+                        0 => {
+                            ctx.extern_decls.insert(
+                                "kova_taut_rc_dec".to_string(),
+                                "extern fn @kova_taut_rc_dec(ptr<as0>) -> () cc(c)".to_string(),
+                            );
+                            let _ = writeln!(ctx.body_out, "    call.void @kova_taut_rc_dec({})", oldf);
+                        }
+                        1 => {
+                            if let Some(ek) = ctx
+                                .record_drop_graph
+                                .list_elem_rec_key(field_tn, ctx.flat_pod_enabled)
+                            {
+                                ctx.needed_rec_drop_helpers
+                                    .insert(RecordDropGraph::list_drop_root_key(&ek));
+                                let lhelper = RecordDropGraph::list_drop_helper_name(&ek);
+                                let _ = writeln!(
+                                    ctx.body_out,
+                                    "    call.void @{}({})",
+                                    lhelper, oldf
+                                );
+                            }
+                        }
+                        3 => {
+                            if let Some(ck) = ctx
+                                .record_drop_graph
+                                .chan_elem_drop_key(field_tn, ctx.flat_pod_enabled)
+                            {
+                                ctx.needed_rec_drop_helpers
+                                    .insert(RecordDropGraph::chan_drop_root_key(&ck));
+                                let chelper = RecordDropGraph::chan_drop_helper_name(&ck);
+                                let _ = writeln!(
+                                    ctx.body_out,
+                                    "    call.void @{}({})",
+                                    chelper, oldf
+                                );
+                            }
+                        }
+                        _ => {
+                            emit_drop_rec_or_enum_reg(
+                                ctx.body_out,
+                                ctx.needed_rec_drop_helpers,
+                                ctx.record_drop_graph,
+                                ctx.layouts,
+                                ctx.unboxed_scalar_records,
+                                &oldf,
+                                field_tn,
+                                false,
+                            );
+                        }
+                    }
+                }
                 let _ = writeln!(
                     ctx.body_out,
                     "    {} = freeze.ptr<as0> {}",
@@ -714,6 +862,20 @@ pub(crate) fn emit_aggregate_inst(
             } else {
                 let from_slot = ctx.agg_slots.contains_key(dst);
                 let sname = if let Some(slot) = ctx.agg_slots.get(dst) {
+                    if ctx.uses_taut_rt {
+                        // Reset pre-header stack flag on slot reuse (-2 = stack agg_slot).
+                        let rm8 = (ctx.next_tmp)("em8");
+                        let rhp = (ctx.next_tmp)("ehp");
+                        let rc5 = (ctx.next_tmp)("ec5");
+                        let _ = writeln!(ctx.body_out, "    {} = const.i64 -8", rm8);
+                        let _ = writeln!(
+                            ctx.body_out,
+                            "    {} = ptr_add.ptr<as0> {}, {}",
+                            rhp, slot, rm8
+                        );
+                        let _ = writeln!(ctx.body_out, "    {} = const.i64 -2", rc5);
+                        let _ = writeln!(ctx.body_out, "    store {}, {}, align 8", rhp, rc5);
+                    }
                     slot.clone()
                 } else {
                     ctx.extern_decls.insert(
@@ -750,43 +912,20 @@ pub(crate) fn emit_aggregate_inst(
                                 ctx.flat_pod_enabled,
                                 ctx.opts.meta.as_ref(),
                             );
-                        } else {
-                            emit_mark_list_records_shared_if_needed(
+                        }
+                        if !ctx.borrowed_flat_loads.contains(ev)
+                            && !ctx.inline_pod_plan.inline_alloc_fields.contains_key(ev)
+                            && !ctx.rec_rc.is_owned_move(ev)
+                        {
+                            emit_rec_rc_inc(
                                 ctx.body_out,
                                 ctx.extern_decls,
                                 &reg_name(*ev),
                                 etn,
-                                ctx.flat_pod_enabled,
-                                ctx.opts.meta.as_ref(),
+                                ctx.layouts,
+                                ctx.unboxed_scalar_records,
+                                ctx.uses_taut_rt,
                             );
-                        }
-                        if !ctx.borrowed_flat_loads.contains(ev)
-                            && !ctx.inline_pod_plan.inline_alloc_fields.contains_key(ev)
-                        {
-                            if is_aliased {
-                                emit_mark_record_shared(
-                                    ctx.body_out,
-                                    ctx.extern_decls,
-                                    &reg_name(*ev),
-                                    etn,
-                                    ctx.layouts,
-                                    ctx.unboxed_scalar_records,
-                                    ctx.uses_taut_rt,
-                                );
-                            } else {
-                                emit_mark_record_slot_owned(
-                                    ctx.body_out,
-                                    ctx.extern_decls,
-                                    &mut |p| (ctx.next_tmp)(p),
-                                    &reg_name(*ev),
-                                    etn,
-                                    ctx.layouts,
-                                    ctx.unboxed_scalar_records,
-                                    ctx.flat_pod_enabled,
-                                    ctx.opts.meta.as_ref(),
-                                    ctx.uses_taut_rt,
-                                );
-                            }
                         }
                     }
                     let _ = writeln!(ctx.body_out, "    {} = const.i64 {}", off, (ei + 1) * 8);
@@ -851,17 +990,22 @@ pub(crate) fn emit_aggregate_inst(
                 want
             );
             if ctx.uses_taut_rt
-                && !ctx.agg_slots.contains_key(target)
                 && ctx
                     .freeable_enum_plan
                     .after_tag_eq
                     .contains(&(ctx.bb.id, ctx.ii))
             {
-                ctx.extern_decls.insert(
-                    "kova_taut_free_words".to_string(),
-                    "extern fn @kova_taut_free_words(ptr<as0>) -> () cc(c)".to_string(),
+                super::rec_rc::emit_drop_enum_reg(
+                    ctx.body_out,
+                    ctx.next_tmp,
+                    ctx.used_bcast,
+                    ctx.extern_decls,
+                    ctx.needed_rec_drop_helpers,
+                    ctx.enum_descs,
+                    &treg,
+                    ctx.val_ty_names.get(target).map(String::as_str),
+                    ctx.agg_slots.contains_key(target),
                 );
-                let _ = writeln!(ctx.body_out, "    call.void @kova_taut_free_words({})", treg);
             }
             ctx.emitted_tys.insert(*dst, KirScalar::I1);
         }
@@ -902,34 +1046,32 @@ pub(crate) fn emit_aggregate_inst(
                 dty.align()
             );
             if ctx.uses_taut_rt
-                && dty == KirScalar::Ptr
-                && ctx.mvs_cow.moving_enum_unwraps.contains(dst)
-            {
-                let dtn = ctx.val_ty_names.get(dst).map(String::as_str);
-                emit_promote_record_slot_to_local(
-                    ctx.body_out,
-                    ctx.extern_decls,
-                    &reg_name(*dst),
-                    dtn,
-                    ctx.layouts,
-                    ctx.unboxed_scalar_records,
-                    ctx.flat_pod_enabled,
-                    ctx.opts.meta.as_ref(),
-                    ctx.uses_taut_rt,
-                );
-            }
-            if ctx.uses_taut_rt
-                && !ctx.agg_slots.contains_key(target)
                 && ctx
                     .freeable_enum_plan
                     .after_field_load
                     .contains(&(ctx.bb.id, ctx.ii))
             {
-                ctx.extern_decls.insert(
-                    "kova_taut_free_words".to_string(),
-                    "extern fn @kova_taut_free_words(ptr<as0>) -> () cc(c)".to_string(),
-                );
-                let _ = writeln!(ctx.body_out, "    call.void @kova_taut_free_words({})", treg);
+                if ctx.mvs_cow.moving_enum_unwraps.contains(dst) {
+                    if !ctx.agg_slots.contains_key(target) {
+                        ctx.extern_decls.insert(
+                            "kova_taut_free_words".to_string(),
+                            "extern fn @kova_taut_free_words(ptr<as0>) -> () cc(c)".to_string(),
+                        );
+                        let _ = writeln!(ctx.body_out, "    call.void @kova_taut_free_words({})", treg);
+                    }
+                } else {
+                    super::rec_rc::emit_drop_enum_reg(
+                        ctx.body_out,
+                        ctx.next_tmp,
+                        ctx.used_bcast,
+                        ctx.extern_decls,
+                        ctx.needed_rec_drop_helpers,
+                        ctx.enum_descs,
+                        &treg,
+                        ctx.val_ty_names.get(target).map(String::as_str),
+                        ctx.agg_slots.contains_key(target),
+                    );
+                }
             }
             ctx.emitted_tys.insert(*dst, dty);
         }

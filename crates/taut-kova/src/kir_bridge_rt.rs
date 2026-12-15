@@ -184,6 +184,29 @@ pub(crate) fn emit_one_rt_bridge_helper(
                  }\n",
             );
         }
+        "kova_taut_list_new_rc" => {
+            decl(
+                extern_decls,
+                "taut_rc_alloc",
+                "extern fn @taut_rc_alloc(i64, i64) -> (i64) cc(c)",
+            );
+            out.push_str(
+                "\nfn @kova_taut_list_new_rc(i64) -> (ptr<as0>) cc(c) {\n\
+                 entry(i64 %_cap):\n\
+                     %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
+                     %c4 = const.i64 4\n\
+                     %z = const.i64 0\n\
+                     %h = call.i64 @taut_rc_alloc(%c4, %z)\n\
+                     store %b, %h, align 8\n\
+                     %p = load.ptr<as0> %b, align 8\n\
+                     %c32 = const.i64 32\n\
+                     %mp = ptr_add.ptr<as0> %p, %c32\n\
+                     %m1 = const.i64 -1\n\
+                     store %mp, %m1, align 8\n\
+                     ret %p\n\
+                 }\n",
+            );
+        }
         "kova_taut_ensure_unique" => {
             decl(
                 extern_decls,
@@ -924,6 +947,54 @@ pub(crate) fn emit_one_rt_bridge_helper(
                  }\n",
             );
         }
+        "kova_taut_list_filled_ptr_rc" => {
+            decl(
+                extern_decls,
+                "taut_list_filled",
+                "extern fn @taut_list_filled(i64, i64, i64) -> (i64) cc(c)",
+            );
+            out.push_str(
+                "\nfn @kova_taut_list_filled_ptr_rc(i64, ptr<as0>) -> (ptr<as0>) cc(c) {\n\
+                 entry(i64 %len, ptr<as0> %val):\n\
+                     %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
+                     store %b, %val, align 8\n\
+                     %vi = load.i64 %b, align 8\n\
+                     %c1 = const.i64 1\n\
+                     %h = call.i64 @taut_list_filled(%len, %vi, %c1)\n\
+                     store %b, %h, align 8\n\
+                     %p = load.ptr<as0> %b, align 8\n\
+                     ret %p\n\
+                 }\n",
+            );
+        }
+        "kova_taut_rc_inc_n" => {
+            decl(
+                extern_decls,
+                "taut_rc_inc",
+                "extern fn @taut_rc_inc(i64) -> (i64) cc(c)",
+            );
+            out.push_str(
+                "\nfn @kova_taut_rc_inc_n(ptr<as0>, i64) -> () cc(c) {\n\
+                 entry(ptr<as0> %p, i64 %n):\n\
+                     %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
+                     store %b, %p, align 8\n\
+                     %pi = load.i64 %b, align 8\n\
+                     %z = const.i64 0\n\
+                     %c1 = const.i64 1\n\
+                     %nn = icmp.ne.i1 %pi, %z\n\
+                     br %nn, loop(%z), done()\n\
+                 loop(i64 %i):\n\
+                     %lt = icmp.slt.i1 %i, %n\n\
+                     br %lt, body(), done()\n\
+                 body():\n\
+                     %_ = call.i64 @taut_rc_inc(%pi)\n\
+                     %ni = add.nsw.i64 %i, %c1\n\
+                     jmp loop(%ni)\n\
+                 done():\n\
+                     ret\n\
+                 }\n",
+            );
+        }
         "kova_taut_push_i64" => {
             decl(
                 extern_decls,
@@ -1143,6 +1214,11 @@ pub(crate) fn emit_one_rt_bridge_helper(
                 "taut_rc_ensure_unique",
                 "extern fn @taut_rc_ensure_unique(i64) -> (i64) cc(c)",
             );
+            decl(
+                extern_decls,
+                "taut_rc_set_field",
+                "extern fn @taut_rc_set_field(i64, i64, i64) -> () cc(c)",
+            );
             out.push_str(
                 "\nfn @kova_taut_index_set_i64(ptr<as0>, i64, i64) -> (ptr<as0>) cc(c) {\n\
                  entry(ptr<as0> %p, i64 %idx, i64 %val):\n\
@@ -1178,12 +1254,7 @@ pub(crate) fn emit_one_rt_bridge_helper(
                  do_trap():\n\
                      trap 2\n\
                  do_st():\n\
-                     %c40 = const.i64 40\n\
-                     %data = ptr_add.ptr<as0> %up, %c40\n\
-                     %c3 = const.i64 3\n\
-                     %off = shl.i64 %idx, %c3\n\
-                     %ep = ptr_add.ptr<as0> %data, %off\n\
-                     store %ep, %val, align 8\n\
+                     call.void @taut_rc_set_field(%u, %idx, %val)\n\
                      ret %up\n\
                  }\n",
             );

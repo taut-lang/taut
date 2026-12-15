@@ -1,150 +1,17 @@
-//! Read-Only Local Alias Detection & Tracked-Borrow Early Release (Wave 9).
+//! Read-Only Local Alias Detection (Wave 9).
 //!
-//! Keeps Perceus/MVS record headers unpoisoned (`hdr = 1` / `hdr = 3`) across:
-//! 1. Single-block read-only local aliases `y = LoadLocal(x)` (e.g. compiler argument-spill
-//!    temporaries created before evaluating later `inout` arguments for `param_is_non_escaping_ro`
-//!    calls), and
-//! 2. Exact SSA+slot backward liveness early release of `tracked_borrow_locals` immediately
-//!    after their last live use (or at entry to a dead successor block), restoring `hdr: 10 -> 3`
-//!    before subsequent container element mutations execute.
+//! Identifies single-block read-only local aliases `y = LoadLocal(x)` (e.g. compiler argument-spill
+//! temporaries created before evaluating later `inout` arguments for `param_is_non_escaping_ro`
+//! calls) so they avoid unnecessary COW `rc_inc`/`rc_dec` churn while `x` stays untouched.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 use taut_mir::{BasicBlock, BlockId, MirFunction, MirInst, MirTerminator, MirVal};
 
-use super::analysis::flat_pod_list_words_if_enabled;
-use super::drop_ir::{ExitDropLiveness, RecordDropGraph, emit_drop_managed_slot};
-use super::prep::KovaProgramMeta;
-use super::ssa_opt::{BlockChainPlan, ChainStep};
+use super::rc_cleanup::{FreshCowTempPlan, is_fresh_cow_method};
+use super::reclaim::{builtin_arg_is_non_escaping_ro, builtin_method_arg_is_non_escaping_ro};
 use super::ssa_promote::{inst_dst, visit_inst_uses, visit_term_uses};
 use super::types::*;
-
-/// Computes `(direct_slot_extract_vals, tracked_borrow_locals)` for heap records borrowed from
-/// boxed container slots or parent record fields (excluding `List[FlatPod]` independent/stack
-/// loads which never hold `hdr == 3` slot-owned records).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn compute_tracked_borrow_locals(
-    f: &MirFunction,
-    sigs: &BTreeMap<String, FnSig>,
-    val_ty_names: &BTreeMap<MirVal, String>,
-    local_ty_names: &BTreeMap<String, String>,
-    val_local_origin: &BTreeMap<MirVal, String>,
-    mvs_cow: &crate::validate::MvsCowInfo,
-    flat_pod_enabled: &BTreeSet<String>,
-    flat_pod_boxed_loads: &BTreeSet<MirVal>,
-    borrowed_flat_loads: &BTreeSet<MirVal>,
-    record_drop_graph: &RecordDropGraph,
-    exit_drops: &BTreeMap<String, taut_mir::perceus::MirOwnKind>,
-    exit_drop_liveness: &ExitDropLiveness,
-    meta: Option<&KovaProgramMeta>,
-) -> (BTreeSet<MirVal>, BTreeSet<String>) {
-    let direct_slot_extract_vals: BTreeSet<MirVal> = f
-        .blocks
-        .iter()
-        .flat_map(|bb| bb.insts.iter())
-        .filter_map(|inst| match inst {
-            MirInst::FieldLoad { dst, .. }
-                if !mvs_cow.kova_move_out_loads.contains_key(dst) =>
-            {
-                Some(*dst)
-            }
-            MirInst::LoadIndex { dst, target, .. }
-                if !mvs_cow.kova_move_out_loads.contains_key(dst)
-                    && !flat_pod_boxed_loads.contains(dst)
-                    && !borrowed_flat_loads.contains(dst)
-                    && flat_pod_list_words_if_enabled(
-                        val_ty_names.get(target).map(String::as_str),
-                        flat_pod_enabled,
-                        meta,
-                    )
-                    .is_none() =>
-            {
-                Some(*dst)
-            }
-            _ => None,
-        })
-        .collect();
-    let tracked_borrow_locals: BTreeSet<String> = exit_drops
-        .iter()
-        .filter_map(|(ln, k)| {
-            let is_rec = match k {
-                taut_mir::perceus::MirOwnKind::OwnedRecord(rn)
-                    if rn != super::drop_ir::FLAT_SHELL_DROP_KEY =>
-                {
-                    true
-                }
-                taut_mir::perceus::MirOwnKind::OwnedRecord(_) => record_drop_graph
-                    .is_flat_shell_record(local_ty_names.get(ln).map(String::as_str)),
-                _ => false,
-            };
-            if !is_rec {
-                return None;
-            }
-            let has_non_move_out_slot_store = f.blocks.iter().any(|bb| {
-                bb.insts.iter().any(|inst| {
-                    matches!(inst, MirInst::StoreLocal { name, val }
-                        if name == ln && direct_slot_extract_vals.contains(val))
-                })
-            });
-            if !has_non_move_out_slot_store {
-                return None;
-            }
-            let has_live_exit = f.blocks.iter().any(|bb| {
-                matches!(bb.term, MirTerminator::Return(_)) && exit_drop_liveness.is_live_at(bb.id, ln)
-            });
-            let has_live_overwrite = f.blocks.iter().any(|bb| {
-                bb.insts.iter().enumerate().any(|(ii, inst)| {
-                    matches!(inst, MirInst::StoreLocal { name, .. } if name == ln)
-                        && exit_drop_liveness.overwrite_may_be_live(bb.id, ii)
-                })
-            });
-            let has_rec_mut = f.blocks.iter().any(|bb| {
-                bb.insts.iter().any(|inst| match inst {
-                    MirInst::MethodCall {
-                        dst,
-                        receiver,
-                        method,
-                        args,
-                        inout_slot,
-                        inout_field,
-                        ..
-                    } => {
-                        let mut hit = inout_slot.as_deref() == Some(ln.as_str())
-                            || inout_field.as_ref().is_some_and(|(s, _)| s == ln);
-                        if !hit {
-                            for_each_method_extra_inout_local(
-                                f,
-                                *dst,
-                                *receiver,
-                                method,
-                                args,
-                                sigs,
-                                val_ty_names,
-                                val_local_origin,
-                                |_, s| {
-                                    if s == ln.as_str() {
-                                        hit = true;
-                                    }
-                                },
-                            );
-                        }
-                        hit
-                    }
-                    MirInst::Call { dst, .. } => f
-                        .call_inout_writebacks
-                        .get(dst)
-                        .is_some_and(|ps| ps.iter().any(|(_, s)| s == ln)),
-                    MirInst::FieldStore { target, .. } => {
-                        val_local_origin.get(target).map(String::as_str) == Some(ln.as_str())
-                    }
-                    _ => false,
-                })
-            });
-            (has_live_exit || has_live_overwrite || has_rec_mut).then(|| ln.clone())
-        })
-        .collect();
-    (direct_slot_extract_vals, tracked_borrow_locals)
-}
+use super::validate::is_non_escaping_readonly_sig;
 
 /// Identifies single-block read-only local aliases `y = LoadLocal(x)` where:
 /// - `y` has a single `StoreLocal(y, v)` in `def_bb` storing `v = LoadLocal(x)` (`x != y`,
@@ -352,464 +219,1613 @@ pub(crate) fn compute_ro_local_aliases(
     res
 }
 
-/// Early-release points for `tracked_borrow_locals`: releases and zeroes a tracked-borrow
-/// local slot immediately after its last live use (or at entry to a dead successor block) so
-/// the borrowed slot record restores `hdr = 3` before subsequent container mutations run.
-#[derive(Default)]
-pub(crate) struct TrackedBorrowReleasePlan {
-    pub(crate) after_inst: BTreeMap<(BlockId, usize), Vec<String>>,
-    pub(crate) at_block_entry: BTreeMap<BlockId, Vec<String>>,
+/// Shared borrowing-instruction classification used by `validate.rs::compute_live_local_copies`,
+/// `rec_rc.rs::compute_rec_rc_plan`, and `rc_cleanup.rs::compute_fresh_cow_temp_plan` so borrowed
+/// projections, raw data pointers (`bytes_ptr`/`list_data_ptr`/`text_cstr_ptr`/`__kova_*`),
+/// pointer arithmetic (`__ptr_add`/`wrapping_add`/`Add`/`Sub`), and integer-address casts never
+/// lose their owning parent allocation.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum BorrowInstKind {
+    /// Pointer-producing projection (`FieldLoad`/`TupleLoad`/`EnumFieldLoad`/`LoadIndex`).
+    /// Only borrows heap storage when `dst` is `KirScalar::Ptr`.
+    PtrProjection { dst: MirVal, parent: MirVal },
+    /// Raw interior/data pointer extraction (`bytes_ptr`, `list_data_ptr`, `text_cstr_ptr`,
+    /// `ptr_of`, `mut_ptr_of`, `as_ptr`, `as_cstr_ptr`, etc.). Preserves parent provenance even
+    /// when `dst` is lowered to `i64`.
+    RawPtrDerive { dst: MirVal, parent: MirVal },
+    /// Pointer arithmetic or pointer/integer cast (`__ptr_add`, `ptr_add`, `ptr_offset`,
+    /// `wrapping_add`, `wrapping_sub`, `CastInt`, `BinOp(Add|Sub|BitAnd|BitOr)`). Preserves
+    /// parent provenance whenever a source operand is already `raw_ptr_derived` (or when `dst`
+    /// itself is `KirScalar::Ptr` for pointer casts/offsets).
+    PtrArithOrCast {
+        dst: MirVal,
+        srcs: [Option<MirVal>; 2],
+        is_explicit_ptr_op: bool,
+    },
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn compute_tracked_borrow_early_releases(
-    f: &MirFunction,
-    chain_plan: &BlockChainPlan,
-    sigs: &BTreeMap<String, FnSig>,
-    val_tys: &BTreeMap<MirVal, KirScalar>,
-    val_ty_names: &BTreeMap<MirVal, String>,
-    val_local_origin: &BTreeMap<MirVal, String>,
-    tracked_borrow_locals: &BTreeSet<String>,
-    exit_drops: &BTreeMap<String, taut_mir::perceus::MirOwnKind>,
-    exit_drop_liveness: &ExitDropLiveness,
-    dead_move_zero_sites: &BTreeSet<MirVal>,
-    mvs_cow: &crate::validate::MvsCowInfo,
-    escaping_locals: &BTreeSet<String>,
-    inout_param_map: &BTreeMap<String, usize>,
-    slot_regs: &BTreeMap<String, (String, KirScalar)>,
-    uses_taut_rt: bool,
-) -> TrackedBorrowReleasePlan {
-    let mut plan = TrackedBorrowReleasePlan::default();
-    if !uses_taut_rt || tracked_borrow_locals.is_empty() || !mvs_cow.fn_has_mutation {
-        return plan;
-    }
-    let mut block_step_ids: BTreeSet<BlockId> = BTreeSet::new();
-    for ch in &chain_plan.chains {
-        for step in &ch.steps {
-            if let ChainStep::Block(bid) = step {
-                block_step_ids.insert(*bid);
+/// Classify a single MIR instruction for borrowed pointer / provenance propagation.
+pub(crate) fn classify_borrow_inst(inst: &MirInst) -> Option<BorrowInstKind> {
+    match inst {
+        MirInst::FieldLoad { dst, target, .. }
+        | MirInst::TupleLoad { dst, target, .. }
+        | MirInst::EnumFieldLoad { dst, target, .. }
+        | MirInst::LoadIndex { dst, target, .. } => Some(BorrowInstKind::PtrProjection {
+            dst: *dst,
+            parent: *target,
+        }),
+        MirInst::Call {
+            dst, callee, args, ..
+        } => match callee.as_str() {
+            "bytes_ptr"
+            | "__kova_bytes_data_ptr"
+            | "kova_taut_bytes_data_ptr"
+            | "list_data_ptr"
+            | "__kova_list_data_ptr"
+            | "kova_taut_list_data_ptr"
+            | "text_cstr_ptr"
+            | "__kova_text_cstr_ptr"
+            | "kova_taut_text_cstr_ptr"
+            | "ptr_of"
+            | "mut_ptr_of"
+            | "raw_ptr_of"
+            | "addr_of"
+            | "__raw_ptr_of"
+            | "Ptr.of"
+            | "MutPtr.of"
+            | "as_ptr"
+            | "as_mut_ptr"
+            | "as_cstr_ptr"
+            | "raw_addr"
+            | "ptr_cast"
+                if !args.is_empty() =>
+            {
+                Some(BorrowInstKind::RawPtrDerive {
+                    dst: *dst,
+                    parent: args[0],
+                })
             }
+            "__ptr_add" | "ptr_add" | "__mir_ptr_add" | "ptr_offset" if !args.is_empty() => {
+                Some(BorrowInstKind::PtrArithOrCast {
+                    dst: *dst,
+                    srcs: [Some(args[0]), args.get(1).copied()],
+                    is_explicit_ptr_op: true,
+                })
+            }
+            "__mir_to_int" | "__mir_to_uint" if !args.is_empty() => {
+                Some(BorrowInstKind::PtrArithOrCast {
+                    dst: *dst,
+                    srcs: [Some(args[0]), None],
+                    is_explicit_ptr_op: false,
+                })
+            }
+            "wrapping_add" | "wrapping_sub" if args.len() >= 2 => {
+                Some(BorrowInstKind::PtrArithOrCast {
+                    dst: *dst,
+                    srcs: [Some(args[0]), Some(args[1])],
+                    is_explicit_ptr_op: false,
+                })
+            }
+            c if !args.is_empty()
+                && (c.ends_with("__as_ptr")
+                    || c.ends_with("__as_mut_ptr")
+                    || c.ends_with("__as_cstr_ptr")
+                    || c.ends_with("__data_ptr")
+                    || c.ends_with("__raw_addr")) =>
+            {
+                Some(BorrowInstKind::RawPtrDerive {
+                    dst: *dst,
+                    parent: args[0],
+                })
+            }
+            c if args.len() >= 2
+                && (c.ends_with("__wrapping_add")
+                    || c.ends_with("__wrapping_sub")
+                    || c.ends_with("__offset")) =>
+            {
+                Some(BorrowInstKind::PtrArithOrCast {
+                    dst: *dst,
+                    srcs: [Some(args[0]), Some(args[1])],
+                    is_explicit_ptr_op: c.ends_with("__offset"),
+                })
+            }
+            _ => None,
+        },
+        MirInst::MethodCall {
+            dst,
+            receiver,
+            method,
+            args,
+            ..
+        } => match method.as_str() {
+            "as_ptr"
+            | "as_mut_ptr"
+            | "as_cstr_ptr"
+            | "ptr"
+            | "mut_ptr"
+            | "raw_addr"
+            | "addr"
+            | "cast" => Some(BorrowInstKind::RawPtrDerive {
+                dst: *dst,
+                parent: *receiver,
+            }),
+            "offset" | "add" | "sub" => Some(BorrowInstKind::PtrArithOrCast {
+                dst: *dst,
+                srcs: [Some(*receiver), args.first().copied()],
+                is_explicit_ptr_op: true,
+            }),
+            "wrapping_add" | "wrapping_sub" => Some(BorrowInstKind::PtrArithOrCast {
+                dst: *dst,
+                srcs: [Some(*receiver), args.first().copied()],
+                is_explicit_ptr_op: false,
+            }),
+            _ => None,
+        },
+        MirInst::CastInt { dst, operand, .. } => Some(BorrowInstKind::PtrArithOrCast {
+            dst: *dst,
+            srcs: [Some(*operand), None],
+            is_explicit_ptr_op: false,
+        }),
+        MirInst::BinOp {
+            dst, op, lhs, rhs, ..
+        } if matches!(op.as_str(), "Add" | "Sub" | "BitAnd" | "BitOr") => {
+            Some(BorrowInstKind::PtrArithOrCast {
+                dst: *dst,
+                srcs: [Some(*lhs), Some(*rhs)],
+                is_explicit_ptr_op: false,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// If `inst` is a `Call` or `MethodCall` to a function/method whose `raw_ptr_return_param_mask`
+/// indicates it may return a raw interior/data pointer derived from one or more arguments, returns
+/// `Some((dst, parent_arg_vals))`. Shared across `reclaim.rs`, `validate.rs`, `borrow_release.rs`,
+/// and `rec_rc.rs`.
+pub(crate) fn raw_ptr_return_parents(
+    inst: &MirInst,
+    sigs: &BTreeMap<String, FnSig>,
+    val_ty_names: &BTreeMap<MirVal, String>,
+) -> Option<(MirVal, Vec<MirVal>)> {
+    match inst {
+        MirInst::Call {
+            dst, callee, args, ..
+        } => {
+            let csig = sigs.get(callee)?;
+            if csig.raw_ptr_return_param_mask == 0 {
+                return None;
+            }
+            let ps: Vec<MirVal> = args
+                .iter()
+                .enumerate()
+                .filter(|(ai, _)| csig.param_returns_raw_ptr(*ai))
+                .map(|(_, &a)| a)
+                .collect();
+            (!ps.is_empty()).then_some((*dst, ps))
+        }
+        MirInst::MethodCall {
+            dst,
+            receiver,
+            method,
+            args,
+            ..
+        } => {
+            let msig = resolve_method_sig(
+                sigs,
+                val_ty_names.get(receiver).map(String::as_str),
+                method,
+            )?;
+            if msig.raw_ptr_return_param_mask == 0 {
+                return None;
+            }
+            let mut ps = Vec::new();
+            if msig.param_returns_raw_ptr(0) {
+                ps.push(*receiver);
+            }
+            for (ai, &a) in args.iter().enumerate() {
+                if msig.param_returns_raw_ptr(1 + ai) {
+                    ps.push(a);
+                }
+            }
+            (!ps.is_empty()).then_some((*dst, ps))
+        }
+        _ => None,
+    }
+}
+
+/// True iff `inst` stores raw-pointer value `u` into raw memory (`MemStore.val`, `ptr_write`,
+/// `volatile_write`, `__kova_ptr_write_*`, or `Ptr.write`), escaping the derived address.
+pub(crate) fn inst_stores_raw_ptr(inst: &MirInst, u: MirVal) -> bool {
+    match inst {
+        MirInst::MemStore { val, .. } => *val == u,
+        MirInst::Call { callee, args, .. } => {
+            args.get(1) == Some(&u)
+                && (callee.starts_with("__kova_ptr_write_")
+                    || callee.starts_with("__kova_volatile_write_")
+                    || matches!(callee.as_str(), "ptr_write" | "volatile_write"))
+        }
+        MirInst::MethodCall { method, args, .. } => {
+            args.first() == Some(&u) && matches!(method.as_str(), "write" | "volatile_write")
+        }
+        _ => false,
+    }
+}
+
+/// True iff `inst` is a pure read-only dereference/null-check of raw-pointer argument `u`
+/// (`ptr_read`/`volatile_read`/`ptr_is_null` or method `read`/`volatile_read`/`is_null`).
+pub(crate) fn inst_is_readonly_raw_ptr_use(inst: &MirInst, u: MirVal) -> bool {
+    match inst {
+        MirInst::Call { callee, args, .. } => {
+            args.first() == Some(&u)
+                && args.len() == 1
+                && (callee.starts_with("__kova_ptr_read_")
+                    || callee.starts_with("__kova_volatile_read_")
+                    || matches!(
+                        callee.as_str(),
+                        "ptr_read" | "volatile_read" | "ptr_is_null"
+                    ))
+        }
+        MirInst::MethodCall {
+            receiver,
+            method,
+            args,
+            ..
+        } => {
+            *receiver == u
+                && args.is_empty()
+                && matches!(method.as_str(), "read" | "volatile_read" | "is_null")
+        }
+        _ => false,
+    }
+}
+
+/// True iff parameter `pi` of `sig` can carry a raw pointer or integer address representation
+/// (`Ptr[T]`, `MutPtr[T]`, `CStr`, or 64-bit integer address types like `Int`/`USize`).
+pub(crate) fn is_raw_ptr_param_ty(sig: &FnSig, pi: usize) -> bool {
+    let ptn = sig.param_ty_names.get(pi).map(String::as_str).unwrap_or("");
+    let pbase = strip_type_generics(ptn);
+    matches!(pbase.as_str(), "Ptr" | "MutPtr" | "CStr")
+        || (sig.params.get(pi) == Some(&KirScalar::I64)
+            && matches!(
+                pbase.as_str(),
+                "Int" | "Int64" | "UInt64" | "USize" | "ISize" | "CSize"
+            ))
+}
+
+/// True iff `inst` passes `u` to a resolved user function/method parameter whose `FnSig` marks
+/// that parameter as raw-pointer-escaping or impure raw-pointer-returning (`param_unsafe_raw_ptr`).
+pub(crate) fn call_arg_escapes_raw_ptr(
+    inst: &MirInst,
+    u: MirVal,
+    sigs: &BTreeMap<String, FnSig>,
+    val_ty_names: &BTreeMap<MirVal, String>,
+) -> bool {
+    match inst {
+        MirInst::Call { callee, args, .. } => sigs.get(callee).is_some_and(|csig| {
+            args.iter()
+                .enumerate()
+                .any(|(ai, &a)| a == u && csig.param_unsafe_raw_ptr(ai))
+        }),
+        MirInst::MethodCall {
+            receiver,
+            method,
+            args,
+            ..
+        } => resolve_method_sig(
+            sigs,
+            val_ty_names.get(receiver).map(String::as_str),
+            method,
+        )
+        .is_some_and(|msig| {
+            (*receiver == u && msig.param_unsafe_raw_ptr(0))
+                || args
+                    .iter()
+                    .enumerate()
+                    .any(|(ai, &a)| a == u && msig.param_unsafe_raw_ptr(1 + ai))
+        }),
+        _ => false,
+    }
+}
+
+/// True iff `inst` passes raw-pointer-derived value `u` to a call/method argument that may escape
+/// the raw pointer. Resolved `FnSig` escape/RO masks ALWAYS take precedence over name-based
+/// heuristics (preventing user wrappers named `*_as_ptr`/`raw_addr`/`get` from bypassing escapes).
+pub(crate) fn raw_ptr_escapes_in_call(
+    inst: &MirInst,
+    u: MirVal,
+    sigs: &BTreeMap<String, FnSig>,
+    val_ty_names: &BTreeMap<MirVal, String>,
+) -> bool {
+    match inst {
+        MirInst::Call { callee, args, .. } => {
+            if let Some(csig) = sigs.get(callee) {
+                return args.iter().enumerate().any(|(ai, &a)| {
+                    if a != u {
+                        return false;
+                    }
+                    let safe = !csig.inout_indices.contains(&ai)
+                        && !csig.param_unsafe_raw_ptr(ai)
+                        && (csig.param_is_non_escaping_ro(ai)
+                            || csig.param_pure_returns_raw_ptr(ai));
+                    !safe
+                });
+            }
+            if inst_is_readonly_raw_ptr_use(inst, u)
+                || matches!(
+                    classify_borrow_inst(inst),
+                    Some(BorrowInstKind::PtrArithOrCast { .. } | BorrowInstKind::RawPtrDerive { .. })
+                )
+            {
+                return false;
+            }
+            args.iter()
+                .enumerate()
+                .any(|(ai, &a)| a == u && !builtin_arg_is_non_escaping_ro(callee, ai))
+        }
+        MirInst::MethodCall {
+            receiver,
+            method,
+            args,
+            inout_slot,
+            inout_field,
+            ..
+        } => {
+            if let Some(s) = resolve_method_sig(
+                sigs,
+                val_ty_names.get(receiver).map(String::as_str),
+                method,
+            ) {
+                if *receiver == u {
+                    let recv_safe = inout_slot.is_none()
+                        && inout_field.is_none()
+                        && !s.inout_indices.contains(&0)
+                        && !s.param_unsafe_raw_ptr(0)
+                        && (s.param_is_non_escaping_ro(0)
+                            || s.param_pure_returns_raw_ptr(0));
+                    if !recv_safe {
+                        return true;
+                    }
+                }
+                return args.iter().enumerate().any(|(ai, &a)| {
+                    if a != u {
+                        return false;
+                    }
+                    let pidx = 1 + ai;
+                    let safe = !s.inout_indices.contains(&pidx)
+                        && !s.param_unsafe_raw_ptr(pidx)
+                        && (s.param_is_non_escaping_ro(pidx)
+                            || s.param_pure_returns_raw_ptr(pidx));
+                    !safe
+                });
+            }
+            if inst_is_readonly_raw_ptr_use(inst, u)
+                || is_readonly_method_name(method)
+                || matches!(
+                    classify_borrow_inst(inst),
+                    Some(BorrowInstKind::PtrArithOrCast { .. } | BorrowInstKind::RawPtrDerive { .. })
+                )
+            {
+                return false;
+            }
+            if *receiver == u
+                && !(inout_slot.is_none()
+                    && inout_field.is_none()
+                    && builtin_method_arg_is_non_escaping_ro(method, 0))
+            {
+                return true;
+            }
+            args.iter()
+                .enumerate()
+                .any(|(ai, &a)| a == u && !builtin_method_arg_is_non_escaping_ro(method, 1 + ai))
+        }
+        _ => false,
+    }
+}
+
+/// Shared raw-pointer taint propagation step for `reclaim.rs::compute_params_non_escaping_ro` and
+/// `closure_capture_is_ro`. Returns:
+/// - `Some((true, false))` if `inst` was handled as a non-mutating raw-ptr derive/arith/cast/RO
+///   use or pure raw-ptr-returning call (propagating taint into `tainted_vals` & `tainted_raw_ptrs`),
+/// - `Some((false, raw_escaped))` if `inst` mutated/escaped a tainted value (`raw_escaped = true`
+///   when a raw pointer itself escaped into raw memory or a raw-ptr-escaping callee),
+/// - `None` if caller should fall through to its standard instruction handling.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn step_raw_ptr_taint_inst(
+    f: &MirFunction,
+    inst: &MirInst,
+    sigs: &BTreeMap<String, FnSig>,
+    val_ty_names: &BTreeMap<MirVal, String>,
+    shell_only: bool,
+    tainted_locals: &BTreeSet<String>,
+    tainted_raw_ptr_locals: &BTreeSet<String>,
+    tainted_vals: &mut BTreeSet<MirVal>,
+    tainted_raw_ptrs: &mut BTreeSet<MirVal>,
+    tchanged: &mut bool,
+) -> Option<(bool, bool)> {
+    if let MirInst::MethodCall {
+        dst,
+        inout_slot,
+        inout_field,
+        ..
+    } = inst
+        && (inout_slot.as_ref().is_some_and(|s| tainted_locals.contains(s))
+            || inout_field
+                .as_ref()
+                .is_some_and(|(s, _)| tainted_locals.contains(s))
+            || f.call_inout_writebacks
+                .get(dst)
+                .is_some_and(|ps| ps.iter().any(|(_, s)| tainted_locals.contains(s))))
+    {
+        let raw_esc = inout_slot
+            .as_ref()
+            .is_some_and(|s| tainted_raw_ptr_locals.contains(s))
+            || inout_field
+                .as_ref()
+                .is_some_and(|(s, _)| tainted_raw_ptr_locals.contains(s))
+            || f.call_inout_writebacks
+                .get(dst)
+                .is_some_and(|ps| ps.iter().any(|(_, s)| tainted_raw_ptr_locals.contains(s)));
+        return Some((false, raw_esc));
+    }
+    if let MirInst::Call { dst, .. } = inst
+        && f.call_inout_writebacks
+            .get(dst)
+            .is_some_and(|ps| ps.iter().any(|(_, s)| tainted_locals.contains(s)))
+    {
+        let raw_esc = f
+            .call_inout_writebacks
+            .get(dst)
+            .is_some_and(|ps| ps.iter().any(|(_, s)| tainted_raw_ptr_locals.contains(s)));
+        return Some((false, raw_esc));
+    }
+    if let Some(bk) = classify_borrow_inst(inst) {
+        match bk {
+            BorrowInstKind::RawPtrDerive { dst, parent } => {
+                let is_user_fn = match inst {
+                    MirInst::Call { callee, args, .. } => {
+                        sigs.contains_key(callee) || args.len() != 1
+                    }
+                    MirInst::MethodCall {
+                        receiver,
+                        method,
+                        args,
+                        ..
+                    } => {
+                        resolve_method_sig(
+                            sigs,
+                            val_ty_names.get(receiver).map(String::as_str),
+                            method,
+                        )
+                        .is_some()
+                            || !args.is_empty()
+                    }
+                    _ => true,
+                };
+                if !is_user_fn && tainted_vals.contains(&parent) {
+                    if tainted_raw_ptrs.insert(dst) {
+                        *tchanged = true;
+                    }
+                    if tainted_vals.insert(dst) {
+                        *tchanged = true;
+                    }
+                    return Some((true, false));
+                }
+            }
+            BorrowInstKind::PtrArithOrCast {
+                dst,
+                srcs,
+                is_explicit_ptr_op,
+            } => {
+                let hit = srcs.into_iter().flatten().any(|s| {
+                    tainted_raw_ptrs.contains(&s)
+                        || (is_explicit_ptr_op && tainted_vals.contains(&s))
+                });
+                if hit {
+                    if tainted_raw_ptrs.insert(dst) {
+                        *tchanged = true;
+                    }
+                    if tainted_vals.insert(dst) {
+                        *tchanged = true;
+                    }
+                    return Some((true, false));
+                }
+            }
+            BorrowInstKind::PtrProjection { .. } => {}
         }
     }
-    let n_blks = f.blocks.len();
-    let mut bid_to_pos: BTreeMap<BlockId, usize> = BTreeMap::new();
-    for (bi, bb) in f.blocks.iter().enumerate() {
-        bid_to_pos.insert(bb.id, bi);
-    }
-    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n_blks];
-    for (bi, bb) in f.blocks.iter().enumerate() {
-        match &bb.term {
-            MirTerminator::Jump { target, .. } => {
-                if let Some(&ti) = bid_to_pos.get(target) {
-                    preds[ti].push(bi);
+    match inst {
+        MirInst::Call {
+            dst, callee, args, ..
+        } => {
+            if args.len() == 1
+                && tainted_raw_ptrs.contains(&args[0])
+                && inst_is_readonly_raw_ptr_use(inst, args[0])
+            {
+                return Some((true, false));
+            }
+            if let Some(csig) = sigs.get(callee) {
+                let tainted_idxs: Vec<usize> = args
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, a)| tainted_vals.contains(a))
+                    .map(|(ai, _)| ai)
+                    .collect();
+                let returns_raw = csig.raw_ptr_return_param_mask != 0
+                    && tainted_idxs.iter().any(|&ai| csig.param_returns_raw_ptr(ai));
+                let escapes_raw = csig.raw_ptr_escape_param_mask != 0
+                    && tainted_idxs.iter().any(|&ai| csig.param_escapes_raw_ptr(ai));
+                if returns_raw || escapes_raw {
+                    if returns_raw {
+                        if tainted_raw_ptrs.insert(*dst) {
+                            *tchanged = true;
+                        }
+                        if tainted_vals.insert(*dst) {
+                            *tchanged = true;
+                        }
+                    }
+                    let all_pure = !escapes_raw
+                        && tainted_idxs.iter().all(|&ai| {
+                            let ro = if shell_only {
+                                csig.param_is_shell_non_escaping_ro(ai)
+                            } else {
+                                csig.param_is_non_escaping_ro(ai)
+                            };
+                            !csig.param_unsafe_raw_ptr(ai)
+                                && (ro || csig.param_pure_returns_raw_ptr(ai))
+                        });
+                    let any_raw_arg =
+                        escapes_raw || tainted_idxs.iter().any(|&ai| tainted_raw_ptrs.contains(&args[ai]));
+                    return Some((all_pure, !all_pure && any_raw_arg));
                 }
             }
-            MirTerminator::Branch {
-                then_bb, else_bb, ..
-            } => {
-                if let Some(&ti) = bid_to_pos.get(then_bb) {
-                    preds[ti].push(bi);
+        }
+        MirInst::MethodCall {
+            dst,
+            receiver,
+            method,
+            args,
+            ..
+        } => {
+            if args.is_empty()
+                && tainted_raw_ptrs.contains(receiver)
+                && inst_is_readonly_raw_ptr_use(inst, *receiver)
+            {
+                return Some((true, false));
+            }
+            if let Some(msig) = resolve_method_sig(
+                sigs,
+                val_ty_names.get(receiver).map(String::as_str),
+                method,
+            ) {
+                let recv_t = tainted_vals.contains(receiver);
+                let arg_ts: Vec<usize> = args
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, a)| tainted_vals.contains(a))
+                    .map(|(ai, _)| ai)
+                    .collect();
+                let returns_raw = msig.raw_ptr_return_param_mask != 0
+                    && ((recv_t && msig.param_returns_raw_ptr(0))
+                        || arg_ts.iter().any(|&ai| msig.param_returns_raw_ptr(1 + ai)));
+                let escapes_raw = msig.raw_ptr_escape_param_mask != 0
+                    && ((recv_t && msig.param_escapes_raw_ptr(0))
+                        || arg_ts.iter().any(|&ai| msig.param_escapes_raw_ptr(1 + ai)));
+                if returns_raw || escapes_raw {
+                    if returns_raw {
+                        if tainted_raw_ptrs.insert(*dst) {
+                            *tchanged = true;
+                        }
+                        if tainted_vals.insert(*dst) {
+                            *tchanged = true;
+                        }
+                    }
+                    let recv_ok = !recv_t
+                        || (!msig.param_unsafe_raw_ptr(0)
+                            && ((if shell_only {
+                                msig.param_is_shell_non_escaping_ro(0)
+                            } else {
+                                msig.param_is_non_escaping_ro(0)
+                            }) || msig.param_pure_returns_raw_ptr(0)));
+                    let args_ok = arg_ts.iter().all(|&ai| {
+                        let pidx = 1 + ai;
+                        let ro = if shell_only {
+                            msig.param_is_shell_non_escaping_ro(pidx)
+                        } else {
+                            msig.param_is_non_escaping_ro(pidx)
+                        };
+                        !msig.param_unsafe_raw_ptr(pidx)
+                            && (ro || msig.param_pure_returns_raw_ptr(pidx))
+                    });
+                    let all_pure = !escapes_raw && recv_ok && args_ok;
+                    let any_raw_arg = escapes_raw
+                        || (recv_t && tainted_raw_ptrs.contains(receiver))
+                        || arg_ts.iter().any(|&ai| tainted_raw_ptrs.contains(&args[ai]));
+                    return Some((all_pure, !all_pure && any_raw_arg));
                 }
-                if let Some(&ti) = bid_to_pos.get(else_bb) {
-                    preds[ti].push(bi);
-                }
+            }
+        }
+        _ => {}
+    }
+    None
+}
+
+/// CFG-reachable block IDs from `f.blocks[0]`, stopping before unreachable post-trap terminators.
+pub(crate) fn compute_reachable_block_ids(f: &MirFunction) -> BTreeSet<BlockId> {
+    let mut reach = BTreeSet::new();
+    let Some(entry) = f.blocks.first() else {
+        return reach;
+    };
+    let by_id: BTreeMap<BlockId, &BasicBlock> = f.blocks.iter().map(|b| (b.id, b)).collect();
+    let mut stack = vec![entry.id];
+    while let Some(bid) = stack.pop() {
+        if !reach.insert(bid) {
+            continue;
+        }
+        let Some(bb) = by_id.get(&bid) else {
+            continue;
+        };
+        if block_always_traps(bb) {
+            continue;
+        }
+        match &bb.term {
+            MirTerminator::Jump { target, .. } => stack.push(*target),
+            MirTerminator::Branch { then_bb, else_bb, .. } => {
+                stack.push(*then_bb);
+                stack.push(*else_bb);
             }
             _ => {}
         }
     }
+    reach
+}
 
-    let inst_reads_local = |inst: &MirInst, lname: &str| -> bool {
+/// True if `bb` unconditionally traps before reaching `bb.term`.
+pub(crate) fn block_always_traps(bb: &BasicBlock) -> bool {
+    let mut const_false: BTreeSet<MirVal> = BTreeSet::new();
+    for inst in &bb.insts {
         match inst {
-            MirInst::LoadLocal { name, .. } => name == lname,
-            MirInst::StoreIndex { target, .. } => target == lname,
-            MirInst::Call { dst, .. } => f
-                .call_inout_writebacks
-                .get(dst)
-                .is_some_and(|ps| ps.iter().any(|(_, s)| s == lname)),
-            MirInst::MethodCall {
-                dst,
-                receiver,
-                method,
-                args,
-                inout_slot,
-                inout_field,
+            MirInst::ConstBool { dst, val: false } => {
+                const_false.insert(*dst);
+            }
+            MirInst::Trap { .. } => return true,
+            MirInst::Unsupported { reason, .. }
+                if reason == "non-exhaustive match fallthrough" =>
+            {
+                return true;
+            }
+            MirInst::Call { callee, args, .. }
+                if callee == "__mir_assert"
+                    && args.len() == 1
+                    && const_false.contains(&args[0]) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Compute exact dominator sets `doms[b]` for all blocks in `reachable`.
+pub(crate) fn compute_exact_dominators(
+    f: &MirFunction,
+    reachable: &BTreeSet<BlockId>,
+) -> BTreeMap<BlockId, BTreeSet<BlockId>> {
+    let mut doms: BTreeMap<BlockId, BTreeSet<BlockId>> = BTreeMap::new();
+    let Some(entry_bb) = f.blocks.first().map(|b| b.id) else {
+        return doms;
+    };
+    let mut raw_preds: BTreeMap<BlockId, Vec<BlockId>> = BTreeMap::new();
+    for bb in &f.blocks {
+        if !reachable.contains(&bb.id) {
+            continue;
+        }
+        match &bb.term {
+            MirTerminator::Jump { target, .. } => {
+                raw_preds.entry(*target).or_default().push(bb.id);
+            }
+            MirTerminator::Branch {
+                then_bb, else_bb, ..
+            } => {
+                raw_preds.entry(*then_bb).or_default().push(bb.id);
+                raw_preds.entry(*else_bb).or_default().push(bb.id);
+            }
+            _ => {}
+        }
+    }
+    for &b in reachable {
+        if b == entry_bb {
+            let mut s = BTreeSet::new();
+            s.insert(entry_bb);
+            doms.insert(b, s);
+        } else {
+            doms.insert(b, reachable.clone());
+        }
+    }
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &b in reachable {
+            if b == entry_bb {
+                continue;
+            }
+            let Some(ps) = raw_preds.get(&b) else {
+                continue;
+            };
+            let mut new_dom: Option<BTreeSet<BlockId>> = None;
+            for p in ps {
+                if let Some(pd) = doms.get(p) {
+                    new_dom = Some(match new_dom {
+                        None => pd.clone(),
+                        Some(cur) => cur.intersection(pd).copied().collect(),
+                    });
+                }
+            }
+            if let Some(mut nd) = new_dom {
+                nd.insert(b);
+                if doms.get(&b) != Some(&nd) {
+                    doms.insert(b, nd);
+                    changed = true;
+                }
+            }
+        }
+    }
+    doms
+}
+
+/// Exact CFG dataflow + transitive borrowed-child/raw-ptr provenance planner for fresh SSA COW
+/// temporaries (`FreshCowTempPlan`), supporting:
+/// - Item 2 / Item 8: `LoadIndex` (including pointer-valued elements like `make_text_list()[0]`)
+///   and raw-pointer derivations (`as_ptr`/`bytes_ptr`/`list_data_ptr`/pointer arithmetic/casts)
+///   keep their owning fresh COW parent alive through every transitive dependent use, then release
+///   the parent cleanly after the final use (or right after `Return`/`Jump`/`Branch` `rc_inc`!).
+/// - Item 7: Exact forward MUST-unconsumed + backward MAY-reach-use across arbitrary multi-pred
+///   joins, partial-consume diamonds, loops, and early-exit `?` paths, emitting sole-pred
+///   `on_branch_entry`, `after_inst`, `before_term_cow_drops`, or edge-specific
+///   `jump_edge_cow_drops`/`branch_edge_cow_drops`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn plan_fresh_cow_drops(
+    f: &MirFunction,
+    sigs: &BTreeMap<String, FnSig>,
+    val_ty_names: &BTreeMap<MirVal, String>,
+    cow_def_site: &BTreeMap<MirVal, (BlockId, Option<usize>)>,
+    escaping_locals: &BTreeSet<String>,
+    plan: &mut FreshCowTempPlan,
+) {
+    if cow_def_site.is_empty() {
+        return;
+    }
+
+    // 1. Propagate borrowed-child & raw-pointer provenance across projections, pointer arithmetic,
+    //    casts, raw-pointer local aliases, and non-promoted `BlockParam`s.
+    let mut borrowed_parents: BTreeMap<MirVal, BTreeSet<MirVal>> = BTreeMap::new();
+    let mut raw_ptr_derived: BTreeSet<MirVal> = BTreeSet::new();
+    let mut local_raw_ptr_parents: BTreeMap<String, BTreeSet<MirVal>> = BTreeMap::new();
+    let bb_by_id: BTreeMap<BlockId, &BasicBlock> = f.blocks.iter().map(|b| (b.id, b)).collect();
+    for bb in &f.blocks {
+        for inst in &bb.insts {
+            match classify_borrow_inst(inst) {
+                Some(BorrowInstKind::PtrProjection { dst, parent }) => {
+                    if !cow_def_site.contains_key(&dst) {
+                        borrowed_parents.entry(dst).or_default().insert(parent);
+                    }
+                }
+                Some(BorrowInstKind::RawPtrDerive { dst, parent }) => {
+                    raw_ptr_derived.insert(dst);
+                    borrowed_parents.entry(dst).or_default().insert(parent);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut prov_changed = true;
+    while prov_changed {
+        prov_changed = false;
+        for bb in &f.blocks {
+            for inst in &bb.insts {
+                if let Some((dst, ps)) = raw_ptr_return_parents(inst, sigs, val_ty_names) {
+                    for p in ps {
+                        if raw_ptr_derived.contains(&p)
+                            || cow_def_site.contains_key(&p)
+                            || borrowed_parents.contains_key(&p)
+                        {
+                            if raw_ptr_derived.insert(dst) {
+                                prov_changed = true;
+                            }
+                            if borrowed_parents.entry(dst).or_default().insert(p) {
+                                prov_changed = true;
+                            }
+                        }
+                    }
+                }
+                match inst {
+                    MirInst::StoreLocal { name, val } => {
+                        if raw_ptr_derived.contains(val) {
+                            let ent = local_raw_ptr_parents.entry(name.clone()).or_default();
+                            if ent.insert(*val) {
+                                prov_changed = true;
+                            }
+                        }
+                    }
+                    MirInst::LoadLocal { dst, name, .. } => {
+                        if let Some(ps) = local_raw_ptr_parents.get(name) {
+                            if raw_ptr_derived.insert(*dst) {
+                                prov_changed = true;
+                            }
+                            let ent = borrowed_parents.entry(*dst).or_default();
+                            for &p in ps {
+                                if ent.insert(p) {
+                                    prov_changed = true;
+                                }
+                            }
+                        }
+                    }
+                    _ => {
+                        if let Some(BorrowInstKind::PtrArithOrCast {
+                            dst,
+                            srcs,
+                            is_explicit_ptr_op,
+                        }) = classify_borrow_inst(inst)
+                        {
+                            for s in srcs.into_iter().flatten() {
+                                let is_raw = raw_ptr_derived.contains(&s);
+                                let is_tracked = is_raw
+                                    || (is_explicit_ptr_op
+                                        && (cow_def_site.contains_key(&s)
+                                            || borrowed_parents.contains_key(&s)));
+                                if is_tracked {
+                                    if raw_ptr_derived.insert(dst) {
+                                        prov_changed = true;
+                                    }
+                                    if borrowed_parents.entry(dst).or_default().insert(s) {
+                                        prov_changed = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let mut prop_edge = |target: BlockId, args: &[MirVal]| {
+                let Some(tbb) = bb_by_id.get(&target) else {
+                    return;
+                };
+                for (k, &a) in args.iter().enumerate() {
+                    let Some(bp) = tbb.params.get(k) else {
+                        continue;
+                    };
+                    if bp.val == a || cow_def_site.contains_key(&bp.val) {
+                        continue;
+                    }
+                    if raw_ptr_derived.contains(&a) {
+                        if raw_ptr_derived.insert(bp.val) {
+                            prov_changed = true;
+                        }
+                        if borrowed_parents.entry(bp.val).or_default().insert(a) {
+                            prov_changed = true;
+                        }
+                    } else if borrowed_parents.contains_key(&a)
+                        && borrowed_parents.entry(bp.val).or_default().insert(a)
+                    {
+                        prov_changed = true;
+                    }
+                }
+            };
+            match &bb.term {
+                MirTerminator::Jump { target, args } => prop_edge(*target, args),
+                MirTerminator::Branch {
+                    then_bb,
+                    then_args,
+                    else_bb,
+                    else_args,
+                    ..
+                } => {
+                    prop_edge(*then_bb, then_args);
+                    prop_edge(*else_bb, else_args);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let collect_cow_ancestors = |start: MirVal| -> Vec<MirVal> {
+        let mut out = Vec::new();
+        let Some(first_ps) = borrowed_parents.get(&start) else {
+            return out;
+        };
+        let mut seen: BTreeSet<MirVal> = BTreeSet::new();
+        seen.insert(start);
+        let mut stk: Vec<MirVal> = first_ps.iter().copied().collect();
+        while let Some(cur) = stk.pop() {
+            if !seen.insert(cur) {
+                continue;
+            }
+            if cow_def_site.contains_key(&cur) {
+                out.push(cur);
+            }
+            if let Some(ps) = borrowed_parents.get(&cur) {
+                for &p in ps {
+                    if !seen.contains(&p) {
+                        stk.push(p);
+                    }
+                }
+            }
+        }
+        out
+    };
+
+    // 2. Collect direct & transitive borrowed uses per fresh COW value.
+    struct CowUseAcc<'a> {
+        cow_def_site: &'a BTreeMap<MirVal, (BlockId, Option<usize>)>,
+        all_use_blocks: BTreeMap<MirVal, BTreeSet<BlockId>>,
+        inst_non_ro_ubs: BTreeMap<MirVal, BTreeSet<BlockId>>,
+        edge_consumed: BTreeMap<MirVal, BTreeSet<(BlockId, u8)>>,
+        last_use_in_bb: BTreeMap<(MirVal, BlockId), usize>,
+        term_ro_use_blocks: BTreeMap<MirVal, BTreeSet<BlockId>>,
+        used_any: BTreeSet<MirVal>,
+    }
+    impl CowUseAcc<'_> {
+        fn note_inst(&mut self, v: MirVal, bid: BlockId, ii: usize, ro: bool) {
+            if !self.cow_def_site.contains_key(&v) {
+                return;
+            }
+            self.used_any.insert(v);
+            self.all_use_blocks.entry(v).or_default().insert(bid);
+            if ro {
+                self.last_use_in_bb.insert((v, bid), ii);
+            } else {
+                self.inst_non_ro_ubs.entry(v).or_default().insert(bid);
+            }
+        }
+        fn note_term_ro(&mut self, v: MirVal, bid: BlockId) {
+            if !self.cow_def_site.contains_key(&v) {
+                return;
+            }
+            self.used_any.insert(v);
+            self.all_use_blocks.entry(v).or_default().insert(bid);
+            self.term_ro_use_blocks.entry(v).or_default().insert(bid);
+        }
+        fn note_edge_cons(&mut self, v: MirVal, bid: BlockId, ekind: u8) {
+            if !self.cow_def_site.contains_key(&v) {
+                return;
+            }
+            self.used_any.insert(v);
+            self.all_use_blocks.entry(v).or_default().insert(bid);
+            self.edge_consumed.entry(v).or_default().insert((bid, ekind));
+        }
+    }
+    let mut acc = CowUseAcc {
+        cow_def_site,
+        all_use_blocks: BTreeMap::new(),
+        inst_non_ro_ubs: BTreeMap::new(),
+        edge_consumed: BTreeMap::new(),
+        last_use_in_bb: BTreeMap::new(),
+        term_ro_use_blocks: BTreeMap::new(),
+        used_any: BTreeSet::new(),
+    };
+
+    for bb in &f.blocks {
+        for (ii, inst) in bb.insts.iter().enumerate() {
+            match inst {
+                MirInst::BinOp { op, lhs, rhs, .. } => {
+                    let ro = matches!(
+                        op.as_str(),
+                        "Concat" | "Eq" | "Ne" | "Lt" | "Le" | "Gt" | "Ge"
+                    );
+                    acc.note_inst(*lhs, bb.id, ii, ro);
+                    acc.note_inst(*rhs, bb.id, ii, ro);
+                }
+                MirInst::LoadIndex { target, index, .. } => {
+                    // Item 8: pointer-valued indexing on a fresh list is RO; derived child
+                    // provenance keeps `target` alive until the child's final dependent use.
+                    acc.note_inst(*target, bb.id, ii, true);
+                    acc.note_inst(*index, bb.id, ii, true);
+                }
+                MirInst::Call {
+                    dst, callee, args, ..
+                } => {
+                    let wb_idxs: BTreeSet<usize> = f
+                        .call_inout_writebacks
+                        .get(dst)
+                        .map(|ps| ps.iter().map(|(i, _)| *i).collect())
+                        .unwrap_or_default();
+                    let raw_ptr_parent = match classify_borrow_inst(inst) {
+                        Some(BorrowInstKind::RawPtrDerive { parent, .. }) => Some(parent),
+                        _ => None,
+                    };
+                    let csig_opt = sigs.get(callee);
+                    let list_filled_val = matches!(callee.as_str(), "list_filled" | "List.filled");
+                    for (ai, a) in args.iter().enumerate() {
+                        let ro = !wb_idxs.contains(&ai)
+                            && !csig_opt.is_some_and(|csig| csig.param_unsafe_raw_ptr(ai))
+                            && ((csig_opt.is_none() && raw_ptr_parent == Some(*a))
+                                || (list_filled_val && ai == 1)
+                                || (csig_opt.is_none() && builtin_arg_is_non_escaping_ro(callee, ai))
+                                || csig_opt.is_some_and(|csig| {
+                                    !csig.inout_indices.contains(&ai)
+                                        && (csig.uses_borrowed_cow_params
+                                            || is_non_escaping_readonly_sig(csig)
+                                            || csig.param_is_non_escaping_ro(ai)
+                                            || csig.param_pure_returns_raw_ptr(ai))
+                                }));
+                        acc.note_inst(*a, bb.id, ii, ro);
+                    }
+                }
+                MirInst::MethodCall {
+                    dst,
+                    receiver,
+                    method,
+                    args,
+                    inout_slot,
+                    inout_field,
+                    ..
+                } => {
+                    let wb_idxs: BTreeSet<usize> = f
+                        .call_inout_writebacks
+                        .get(dst)
+                        .map(|ps| ps.iter().map(|(i, _)| *i).collect())
+                        .unwrap_or_default();
+                    let raw_ptr_parent = match classify_borrow_inst(inst) {
+                        Some(BorrowInstKind::RawPtrDerive { parent, .. }) => Some(parent),
+                        _ => None,
+                    };
+                    let msig = resolve_method_sig(
+                        sigs,
+                        val_ty_names.get(receiver).map(String::as_str),
+                        method,
+                    );
+                    let recv_ro = inout_slot.is_none()
+                        && inout_field.is_none()
+                        && !wb_idxs.contains(&0)
+                        && !msig.is_some_and(|s| s.param_unsafe_raw_ptr(0))
+                        && ((msig.is_none() && raw_ptr_parent == Some(*receiver))
+                            || is_readonly_method_name(method)
+                            || is_fresh_cow_method(method)
+                            || (msig.is_none() && builtin_method_arg_is_non_escaping_ro(method, 0))
+                            || msig.is_some_and(|s| {
+                                !s.inout_indices.contains(&0)
+                                    && (s.uses_borrowed_cow_params
+                                        || is_non_escaping_readonly_sig(s)
+                                        || s.param_is_non_escaping_ro(0)
+                                        || s.param_pure_returns_raw_ptr(0))
+                            }));
+                    acc.note_inst(*receiver, bb.id, ii, recv_ro);
+                    for (ai, a) in args.iter().enumerate() {
+                        let arg_ro_builtin =
+                            msig.is_none() && builtin_method_arg_is_non_escaping_ro(method, 1 + ai);
+                        let aro = !wb_idxs.contains(&(1 + ai))
+                            && !msig.is_some_and(|s| s.param_unsafe_raw_ptr(1 + ai))
+                            && (is_readonly_method_name(method)
+                                || arg_ro_builtin
+                                || msig.is_some_and(|s| {
+                                    !s.inout_indices.contains(&(1 + ai))
+                                        && (s.uses_borrowed_cow_params
+                                            || is_non_escaping_readonly_sig(s)
+                                            || s.param_is_non_escaping_ro(1 + ai)
+                                            || s.param_pure_returns_raw_ptr(1 + ai))
+                                }));
+                        acc.note_inst(*a, bb.id, ii, aro);
+                    }
+                }
+                _ => {
+                    visit_inst_uses(inst, |v| acc.note_inst(v, bb.id, ii, false));
+                }
+            }
+            // Transitive borrowed-descendant & raw-pointer uses keep fresh COW ancestors alive.
+            let raw_ptr_escapes_here = matches!(
+                inst,
+                MirInst::AllocRecord { .. }
+                    | MirInst::AllocEnum { .. }
+                    | MirInst::AllocList { .. }
+                    | MirInst::AllocTuple { .. }
+                    | MirInst::FieldStore { .. }
+                    | MirInst::StoreIndex { .. }
+            ) || matches!(
+                inst,
+                MirInst::StoreLocal { name, .. } if escaping_locals.contains(name)
+            );
+            visit_inst_uses(inst, |u| {
+                let ancs = collect_cow_ancestors(u);
+                if ancs.is_empty() {
+                    return;
+                }
+                let ro = !(raw_ptr_derived.contains(&u)
+                    && (raw_ptr_escapes_here
+                        || inst_stores_raw_ptr(inst, u)
+                        || raw_ptr_escapes_in_call(inst, u, sigs, val_ty_names)));
+                for anc in ancs {
+                    acc.note_inst(anc, bb.id, ii, ro);
+                }
+            });
+        }
+
+        match &bb.term {
+            MirTerminator::Return(Some(rv)) => {
+                acc.note_inst(*rv, bb.id, 0, false);
+                let is_raw = raw_ptr_derived.contains(rv);
+                for anc in collect_cow_ancestors(*rv) {
+                    if is_raw {
+                        acc.note_inst(anc, bb.id, 0, false);
+                    } else {
+                        acc.note_term_ro(anc, bb.id);
+                    }
+                }
+            }
+            MirTerminator::Jump { args, .. } => {
+                for &a in args {
+                    acc.note_edge_cons(a, bb.id, 0);
+                    for anc in collect_cow_ancestors(a) {
+                        acc.note_term_ro(anc, bb.id);
+                    }
+                }
+            }
+            MirTerminator::Branch {
+                cond,
+                then_args,
+                else_args,
                 ..
             } => {
-                let mut hit = inout_slot.as_deref() == Some(lname)
-                    || inout_field.as_ref().is_some_and(|(s, _)| s == lname)
-                    || f.call_inout_writebacks
-                        .get(dst)
-                        .is_some_and(|ps| ps.iter().any(|(_, s)| s == lname));
-                if !hit {
-                    for_each_method_extra_inout_local(
-                        f,
-                        *dst,
-                        *receiver,
-                        method,
-                        args,
-                        sigs,
-                        val_ty_names,
-                        val_local_origin,
-                        |_, s| {
-                            if s == lname {
-                                hit = true;
-                            }
-                        },
-                    );
+                acc.note_term_ro(*cond, bb.id);
+                for anc in collect_cow_ancestors(*cond) {
+                    acc.note_term_ro(anc, bb.id);
                 }
-                hit
+                for (ekind, args) in [(1u8, then_args.as_slice()), (2u8, else_args.as_slice())] {
+                    for &a in args {
+                        acc.note_edge_cons(a, bb.id, ekind);
+                        for anc in collect_cow_ancestors(a) {
+                            acc.note_term_ro(anc, bb.id);
+                        }
+                    }
+                }
             }
-            _ => false,
+            MirTerminator::Return(None) | MirTerminator::Unreachable => {}
+        }
+    }
+    let CowUseAcc {
+        all_use_blocks,
+        inst_non_ro_ubs,
+        edge_consumed,
+        last_use_in_bb,
+        term_ro_use_blocks,
+        used_any,
+        ..
+    } = acc;
+
+    // 3. `0`-use discarded fresh COW values -> drop immediately after def (or block entry).
+    for (&v, &(dbid, dii_opt)) in cow_def_site {
+        if !used_any.contains(&v) {
+            if let Some(dii) = dii_opt {
+                plan.after_def_discard.insert((dbid, dii), v);
+            } else {
+                let entry = plan.on_branch_entry.entry(dbid).or_default();
+                if !entry.contains(&v) {
+                    entry.push(v);
+                }
+            }
+        }
+    }
+
+    // 4. Build reachable CFG, trapping set, predecessor counts, and exact dominators.
+    let reachable = compute_reachable_block_ids(f);
+    let trapping: BTreeSet<BlockId> = f
+        .blocks
+        .iter()
+        .filter(|b| block_always_traps(b))
+        .map(|b| b.id)
+        .collect();
+    let mut pred_count: BTreeMap<BlockId, usize> = BTreeMap::new();
+    let mut succ_edges: BTreeMap<BlockId, Vec<(u8, BlockId)>> = BTreeMap::new();
+    let mut pred_edges: BTreeMap<BlockId, Vec<(BlockId, u8)>> = BTreeMap::new();
+    for bb in &f.blocks {
+        if !reachable.contains(&bb.id) {
+            continue;
+        }
+        let edges: Vec<(u8, BlockId)> = match &bb.term {
+            MirTerminator::Jump { target, .. } => vec![(0, *target)],
+            MirTerminator::Branch {
+                then_bb, else_bb, ..
+            } => vec![(1, *then_bb), (2, *else_bb)],
+            _ => Vec::new(),
+        };
+        for &(ek, s) in &edges {
+            *pred_count.entry(s).or_insert(0) += 1;
+            if !trapping.contains(&bb.id) {
+                pred_edges.entry(s).or_default().push((bb.id, ek));
+            }
+        }
+        succ_edges.insert(bb.id, edges);
+    }
+
+    let doms = compute_exact_dominators(f, &reachable);
+    if doms.is_empty() {
+        return;
+    }
+
+    // 5. Unified forward MUST-unconsumed + backward MAY-reach-use across joins for every used temp.
+    let push_edge_drop = |plan: &mut FreshCowTempPlan,
+                          pred_bb: BlockId,
+                          ekind: u8,
+                          target_bb: BlockId,
+                          v: MirVal| {
+        if trapping.contains(&target_bb) {
+            return;
+        }
+        if pred_count.get(&target_bb) == Some(&1) {
+            let entry = plan.on_branch_entry.entry(target_bb).or_default();
+            if !entry.contains(&v) {
+                entry.push(v);
+            }
+        } else {
+            match ekind {
+                0 => {
+                    let entry = plan.jump_edge_cow_drops.entry(pred_bb).or_default();
+                    if !entry.contains(&v) {
+                        entry.push(v);
+                    }
+                }
+                1 => {
+                    let entry = plan.branch_edge_cow_drops.entry(pred_bb).or_default();
+                    if !entry.0.contains(&v) {
+                        entry.0.push(v);
+                    }
+                }
+                _ => {
+                    let entry = plan.branch_edge_cow_drops.entry(pred_bb).or_default();
+                    if !entry.1.contains(&v) {
+                        entry.1.push(v);
+                    }
+                }
+            }
         }
     };
 
-    for ln in tracked_borrow_locals {
-        if !exit_drops.contains_key(ln)
-            || !slot_regs.contains_key(ln)
-            || escaping_locals.contains(ln)
-            || inout_param_map.contains_key(ln)
-        {
+    for (&v, &(def_bb, def_ii_opt)) in cow_def_site {
+        if !used_any.contains(&v) || !reachable.contains(&def_bb) || trapping.contains(&def_bb) {
             continue;
         }
-        let mut aliased_locals: BTreeSet<String> = BTreeSet::new();
-        aliased_locals.insert(ln.clone());
-        let mut tracked_vals: BTreeSet<MirVal> = BTreeSet::new();
-        let mut ch = true;
-        while ch {
-            ch = false;
-            for bb in &f.blocks {
-                for inst in &bb.insts {
-                    match inst {
-                        MirInst::LoadLocal { dst, name, .. } => {
-                            if aliased_locals.contains(name) && tracked_vals.insert(*dst) {
-                                ch = true;
-                            }
-                        }
-                        MirInst::FieldLoad { dst, target, .. }
-                        | MirInst::TupleLoad { dst, target, .. }
-                        | MirInst::EnumFieldLoad { dst, target, .. }
-                        | MirInst::LoadIndex { dst, target, .. } => {
-                            if tracked_vals.contains(target)
-                                && val_tys.get(dst).copied() == Some(KirScalar::Ptr)
-                                && tracked_vals.insert(*dst)
-                            {
-                                ch = true;
-                            }
-                        }
-                        MirInst::FieldStore { dst, target, .. } => {
-                            if tracked_vals.contains(target) && tracked_vals.insert(*dst) {
-                                ch = true;
-                            }
-                        }
-                        MirInst::Call {
-                            dst, callee, args, ..
-                        } => {
-                            if !sigs.contains_key(callee)
-                                && val_tys.get(dst).copied() == Some(KirScalar::Ptr)
-                                && args.iter().any(|a| tracked_vals.contains(a))
-                                && tracked_vals.insert(*dst)
-                            {
-                                ch = true;
-                            }
-                        }
-                        MirInst::MethodCall {
-                            dst,
-                            receiver,
-                            method,
-                            args,
-                            ..
-                        } => {
-                            if val_tys.get(dst).copied() == Some(KirScalar::Ptr)
-                                && (tracked_vals.contains(receiver)
-                                    || args.iter().any(|a| tracked_vals.contains(a)))
-                                && resolve_method_sig(
-                                    sigs,
-                                    val_ty_names.get(receiver).map(String::as_str),
-                                    method,
-                                )
-                                .is_none()
-                                && tracked_vals.insert(*dst)
-                            {
-                                ch = true;
-                            }
-                        }
-                        MirInst::CastInt { dst, operand, .. } => {
-                            if tracked_vals.contains(operand)
-                                && val_tys.get(dst).copied() == Some(KirScalar::Ptr)
-                                && tracked_vals.insert(*dst)
-                            {
-                                ch = true;
-                            }
-                        }
-                        MirInst::StoreLocal { name, val } => {
-                            if name != ln
-                                && tracked_vals.contains(val)
-                                && (mvs_cow.param_borrowed_ro_locals.contains(name)
-                                    || mvs_cow.dead_ro_rec_locals.contains(name)
-                                    || tracked_borrow_locals.contains(name))
-                                && aliased_locals.insert(name.clone())
-                            {
-                                ch = true;
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                let mut prop_edge = |target: BlockId, args: &[MirVal]| {
-                    if let Some(&ti) = bid_to_pos.get(&target) {
-                        for (a, bp) in args.iter().zip(&f.blocks[ti].params) {
-                            if tracked_vals.contains(a) && tracked_vals.insert(bp.val) {
-                                ch = true;
-                            }
-                        }
-                    }
+        let Some(all_ubs) = all_use_blocks.get(&v) else {
+            continue;
+        };
+        let dom_region: BTreeSet<BlockId> = reachable
+            .iter()
+            .copied()
+            .filter(|b| !trapping.contains(b) && doms.get(b).is_some_and(|d| d.contains(&def_bb)))
+            .collect();
+        let inst_cons = inst_non_ro_ubs.get(&v);
+        let edge_cons = edge_consumed.get(&v);
+        let is_inst_cons = |b: BlockId| inst_cons.is_some_and(|s| s.contains(&b));
+        let is_edge_cons = |p: BlockId, ek: u8| edge_cons.is_some_and(|s| s.contains(&(p, ek)));
+
+        // Non-dominating raw-pointer / borrowed-descendant join reclamation: when a branch-local
+        // fresh COW temp's uses extend past `dom_region(def_bb)` into a join (and `v` is never
+        // consumed/escaped), back `v` with a zero-initialized entry carrier slot `%cow_own_<v>`
+        // and drop+zero it at the exact post-join deadness frontier (`live=0`, zero UAF!).
+        let has_non_dom_use = all_ubs
+            .iter()
+            .any(|ub| !dom_region.contains(ub) && !trapping.contains(ub));
+        if has_non_dom_use && inst_cons.is_none() && edge_cons.is_none() {
+            let strict_doms_of_def: BTreeSet<BlockId> = doms
+                .get(&def_bb)
+                .map(|d| d.iter().copied().filter(|&x| x != def_bb).collect())
+                .unwrap_or_default();
+            let val_has_anc_v =
+                |x: MirVal| x == v || collect_cow_ancestors(x).contains(&v);
+            let back_edge_carries = f.blocks.iter().any(|bb| {
+                let check = |tgt: BlockId, args: &[MirVal]| {
+                    strict_doms_of_def.contains(&tgt) && args.iter().any(|&a| val_has_anc_v(a))
                 };
                 match &bb.term {
-                    MirTerminator::Jump { target, args } => prop_edge(*target, args),
+                    MirTerminator::Jump { target, args } => check(*target, args),
                     MirTerminator::Branch {
                         then_bb,
                         then_args,
                         else_bb,
                         else_args,
                         ..
-                    } => {
-                        prop_edge(*then_bb, then_args);
-                        prop_edge(*else_bb, else_args);
-                    }
-                    _ => {}
-                }
-            }
-        }
-        // Fail closed if any block touching `ln`, `aliased_locals`, or `tracked_vals` was
-        // absorbed out of `ChainStep::Block` (e.g., into a `SelectDiamond`).
-        let mut touches_non_block = false;
-        for bb in &f.blocks {
-            if block_step_ids.contains(&bb.id) {
-                continue;
-            }
-            let mut hit = bb.params.iter().any(|p| tracked_vals.contains(&p.val));
-            if !hit {
-                visit_term_uses(&bb.term, |u| {
-                    if tracked_vals.contains(&u) {
-                        hit = true;
-                    }
-                });
-            }
-            if !hit {
-                for inst in &bb.insts {
-                    if inst_dst(inst).is_some_and(|d| tracked_vals.contains(&d)) {
-                        hit = true;
-                        break;
-                    }
-                    if let MirInst::StoreLocal { name, .. } = inst
-                        && aliased_locals.contains(name)
-                    {
-                        hit = true;
-                        break;
-                    }
-                    if aliased_locals.iter().any(|an| inst_reads_local(inst, an)) {
-                        hit = true;
-                        break;
-                    }
-                    visit_inst_uses(inst, |u| {
-                        if tracked_vals.contains(&u) {
-                            hit = true;
-                        }
-                    });
-                    if hit {
-                        break;
-                    }
-                }
-            }
-            if hit {
-                touches_non_block = true;
-                break;
-            }
-        }
-        if touches_non_block {
-            continue;
-        }
-
-        let mut local_bit: BTreeMap<&str, usize> = BTreeMap::new();
-        for an in &aliased_locals {
-            let idx = local_bit.len();
-            local_bit.insert(an.as_str(), idx);
-        }
-        let mut val_bit: BTreeMap<MirVal, usize> = BTreeMap::new();
-        for &v in &tracked_vals {
-            let idx = local_bit.len() + val_bit.len();
-            val_bit.insert(v, idx);
-        }
-        let n_bits = local_bit.len() + val_bit.len();
-        let words = (n_bits + 63) / 64;
-        let set_b = |bs: &mut [u64], idx: usize| bs[idx >> 6] |= 1u64 << (idx & 63);
-        let clr_b = |bs: &mut [u64], idx: usize| bs[idx >> 6] &= !(1u64 << (idx & 63));
-        let tst_b = |bs: &[u64], idx: usize| (bs[idx >> 6] & (1u64 << (idx & 63))) != 0;
-        let any_b = |bs: &[u64]| bs.iter().any(|&w| w != 0);
-
-        let step_inst_bwd = |cur: &mut [u64], inst: &MirInst| {
-            if let Some(d) = inst_dst(inst)
-                && let Some(&vb) = val_bit.get(&d)
-            {
-                clr_b(cur, vb);
-            }
-            if let MirInst::StoreLocal { name, .. } = inst
-                && let Some(&lb) = local_bit.get(name.as_str())
-            {
-                clr_b(cur, lb);
-            }
-            visit_inst_uses(inst, |u| {
-                if let Some(&vb) = val_bit.get(&u) {
-                    set_b(cur, vb);
+                    } => check(*then_bb, then_args) || check(*else_bb, else_args),
+                    _ => false,
                 }
             });
-            for (&an, &lb) in &local_bit {
-                if inst_reads_local(inst, an) {
-                    set_b(cur, lb);
-                }
-            }
-        };
-
-        let mut live_in_before: Vec<Vec<u64>> = vec![vec![0u64; words]; n_blks];
-        let mut live_in_after: Vec<Vec<u64>> = vec![vec![0u64; words]; n_blks];
-        let mut live_out: Vec<Vec<u64>> = vec![vec![0u64; words]; n_blks];
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for bi in (0..n_blks).rev() {
-                let bb = &f.blocks[bi];
-                let mut cur = vec![0u64; words];
-                let merge_succ = |cur: &mut [u64], target: BlockId, args: &[MirVal]| {
-                    if let Some(&ti) = bid_to_pos.get(&target) {
-                        for w in 0..words {
-                            cur[w] |= live_in_after[ti][w];
+            if !back_edge_carries {
+                let mut carrier_region: BTreeSet<BlockId> = BTreeSet::new();
+                let mut bfs = vec![def_bb];
+                while let Some(cur) = bfs.pop() {
+                    if !reachable.contains(&cur)
+                        || trapping.contains(&cur)
+                        || !carrier_region.insert(cur)
+                    {
+                        continue;
+                    }
+                    for &(_, s) in succ_edges.get(&cur).map(Vec::as_slice).unwrap_or(&[]) {
+                        if !strict_doms_of_def.contains(&s) && !carrier_region.contains(&s) {
+                            bfs.push(s);
                         }
-                        for (a, bp) in args.iter().zip(&f.blocks[ti].params) {
-                            if let Some(&pb) = val_bit.get(&bp.val)
-                                && tst_b(&live_in_before[ti], pb)
-                                && let Some(&ab) = val_bit.get(a)
+                    }
+                }
+                let back_targets: BTreeSet<BlockId> = carrier_region
+                    .iter()
+                    .flat_map(|b| succ_edges.get(b).map(Vec::as_slice).unwrap_or(&[]))
+                    .map(|&(_, s)| s)
+                    .filter(|s| strict_doms_of_def.contains(s))
+                    .collect();
+                // Reject if any local holding a descendant of `v` is live-in at a loop back-edge
+                // target `h` (meaning the derived raw pointer could survive into a later iteration
+                // without being overwritten first!).
+                let local_carries_back = if back_targets.is_empty() {
+                    false
+                } else {
+                    local_raw_ptr_parents
+                        .iter()
+                        .filter(|(_, lps)| lps.iter().any(|&lp| val_has_anc_v(lp)))
+                        .any(|(lname, _)| {
+                            let mut ue_use: BTreeSet<BlockId> = BTreeSet::new();
+                            let mut killed: BTreeSet<BlockId> = BTreeSet::new();
+                            for bb in &f.blocks {
+                                if !reachable.contains(&bb.id) {
+                                    continue;
+                                }
+                                let mut defined = false;
+                                for inst in &bb.insts {
+                                    match inst {
+                                        MirInst::LoadLocal { name, .. }
+                                            if name == lname && !defined =>
+                                        {
+                                            ue_use.insert(bb.id);
+                                        }
+                                        MirInst::StoreLocal { name, .. } if name == lname => {
+                                            defined = true;
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                if defined {
+                                    killed.insert(bb.id);
+                                }
+                            }
+                            let mut live_in: BTreeSet<BlockId> = ue_use.clone();
+                            let mut lchg = true;
+                            while lchg {
+                                lchg = false;
+                                for &b in &reachable {
+                                    if live_in.contains(&b) || killed.contains(&b) {
+                                        continue;
+                                    }
+                                    let any_s = succ_edges
+                                        .get(&b)
+                                        .map(Vec::as_slice)
+                                        .unwrap_or(&[])
+                                        .iter()
+                                        .any(|&(_, s)| live_in.contains(&s));
+                                    if any_s {
+                                        live_in.insert(b);
+                                        lchg = true;
+                                    }
+                                }
+                            }
+                            back_targets.iter().any(|h| live_in.contains(h))
+                        })
+                };
+                // Reject live cycles returning to `def_bb` inside `carrier_region`.
+                let mut def_in_cycle = local_carries_back;
+                let mut cyc_seen: BTreeSet<BlockId> = BTreeSet::new();
+                let mut cyc_stk: Vec<BlockId> = succ_edges
+                    .get(&def_bb)
+                    .map(|es| {
+                        es.iter()
+                            .map(|&(_, s)| s)
+                            .filter(|s| carrier_region.contains(s))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                while let Some(cur) = cyc_stk.pop() {
+                    if cur == def_bb {
+                        def_in_cycle = true;
+                        break;
+                    }
+                    if !cyc_seen.insert(cur) {
+                        continue;
+                    }
+                    for &(_, s) in succ_edges.get(&cur).map(Vec::as_slice).unwrap_or(&[]) {
+                        if carrier_region.contains(&s) && !cyc_seen.contains(&s) {
+                            cyc_stk.push(s);
+                        }
+                    }
+                }
+                let trap_succs: BTreeSet<BlockId> = carrier_region
+                    .iter()
+                    .flat_map(|b| succ_edges.get(b).map(Vec::as_slice).unwrap_or(&[]))
+                    .map(|&(_, s)| s)
+                    .filter(|s| trapping.contains(s))
+                    .collect();
+                let all_uses_covered = all_ubs
+                    .iter()
+                    .all(|ub| carrier_region.contains(ub) || trap_succs.contains(ub));
+                if !def_in_cycle && all_uses_covered {
+                    let mut c_in: BTreeMap<BlockId, bool> = carrier_region
+                        .iter()
+                        .chain(trap_succs.iter())
+                        .map(|&b| (b, all_ubs.contains(&b)))
+                        .collect();
+                    let mut c_out: BTreeMap<BlockId, bool> = carrier_region
+                        .iter()
+                        .chain(trap_succs.iter())
+                        .map(|&b| (b, false))
+                        .collect();
+                    let mut c_changed = true;
+                    while c_changed {
+                        c_changed = false;
+                        for &b in &carrier_region {
+                            let edges = succ_edges.get(&b).map(Vec::as_slice).unwrap_or(&[]);
+                            let rout = edges.iter().any(|&(_, s)| {
+                                s != def_bb
+                                    && !strict_doms_of_def.contains(&s)
+                                    && c_in.get(&s).copied().unwrap_or(false)
+                            });
+                            let rin = all_ubs.contains(&b) || rout;
+                            if c_out.get(&b).copied() != Some(rout)
+                                || c_in.get(&b).copied() != Some(rin)
                             {
-                                set_b(cur, ab);
+                                c_out.insert(b, rout);
+                                c_in.insert(b, rin);
+                                c_changed = true;
                             }
                         }
                     }
-                };
-                match &bb.term {
-                    MirTerminator::Return(Some(rv)) => {
-                        if let Some(&vb) = val_bit.get(rv) {
-                            set_b(&mut cur, vb);
+                    plan.carrier_slots.insert(v);
+                    if let Some(dii) = def_ii_opt {
+                        plan.carrier_store_after_inst.insert((def_bb, dii), v);
+                    } else {
+                        let ent = plan.carrier_store_on_entry.entry(def_bb).or_default();
+                        if !ent.contains(&v) {
+                            ent.push(v);
                         }
                     }
-                    MirTerminator::Jump { target, args } => merge_succ(&mut cur, *target, args),
-                    MirTerminator::Branch {
-                        cond,
-                        then_bb,
-                        then_args,
-                        else_bb,
-                        else_args,
-                    } => {
-                        if let Some(&vb) = val_bit.get(cond) {
-                            set_b(&mut cur, vb);
+                    let term_ro = term_ro_use_blocks.get(&v);
+                    for &b in &carrier_region {
+                        if b != def_bb && !c_in.get(&b).copied().unwrap_or(false) {
+                            continue;
                         }
-                        merge_succ(&mut cur, *then_bb, then_args);
-                        merge_succ(&mut cur, *else_bb, else_args);
+                        let edges = succ_edges.get(&b).map(Vec::as_slice).unwrap_or(&[]);
+                        let rout = c_out.get(&b).copied().unwrap_or(false);
+                        if !rout {
+                            if term_ro.is_some_and(|s| s.contains(&b)) {
+                                let entry = plan.before_term_cow_drops.entry(b).or_default();
+                                if !entry.contains(&v) {
+                                    entry.push(v);
+                                }
+                            } else if let Some(&last_ii) = last_use_in_bb.get(&(v, b)) {
+                                let entry = plan.after_inst.entry((b, last_ii)).or_default();
+                                if !entry.contains(&v) {
+                                    entry.push(v);
+                                }
+                            } else {
+                                let entry = plan.before_term_cow_drops.entry(b).or_default();
+                                if !entry.contains(&v) {
+                                    entry.push(v);
+                                }
+                            }
+                        } else {
+                            for &(ek, s) in edges {
+                                let s_live = s != def_bb
+                                    && !strict_doms_of_def.contains(&s)
+                                    && c_in.get(&s).copied().unwrap_or(false);
+                                if !s_live {
+                                    push_edge_drop(plan, b, ek, s, v);
+                                }
+                            }
+                        }
                     }
-                    _ => {}
-                }
-                if cur != live_out[bi] {
-                    live_out[bi] = cur.clone();
-                    changed = true;
-                }
-                for inst in bb.insts.iter().rev() {
-                    step_inst_bwd(&mut cur, inst);
-                }
-                if cur != live_in_before[bi] {
-                    live_in_before[bi] = cur.clone();
-                    changed = true;
-                }
-                for bp in &bb.params {
-                    if let Some(&pb) = val_bit.get(&bp.val) {
-                        clr_b(&mut cur, pb);
-                    }
-                }
-                if cur != live_in_after[bi] {
-                    live_in_after[bi] = cur;
-                    changed = true;
+                    continue;
                 }
             }
         }
 
-        for (bi, bb) in f.blocks.iter().enumerate() {
-            if !block_step_ids.contains(&bb.id) {
+        // Greatest fixpoint: MUST-unconsumed inside `dom_region`.
+        let mut uncons_in: BTreeMap<BlockId, bool> =
+            dom_region.iter().map(|&b| (b, true)).collect();
+        let mut uncons_out: BTreeMap<BlockId, bool> = dom_region
+            .iter()
+            .map(|&b| (b, !is_inst_cons(b)))
+            .collect();
+        let mut u_changed = true;
+        while u_changed {
+            u_changed = false;
+            for &b in &dom_region {
+                if b == def_bb {
+                    continue;
+                }
+                let ps = pred_edges.get(&b).map(Vec::as_slice).unwrap_or(&[]);
+                let nin = !ps.is_empty()
+                    && ps.iter().all(|&(p, ek)| {
+                        dom_region.contains(&p)
+                            && uncons_out.get(&p).copied().unwrap_or(false)
+                            && !is_edge_cons(p, ek)
+                    });
+                let nout = nin && !is_inst_cons(b);
+                if uncons_in.get(&b).copied() != Some(nin)
+                    || uncons_out.get(&b).copied() != Some(nout)
+                {
+                    uncons_in.insert(b, nin);
+                    uncons_out.insert(b, nout);
+                    u_changed = true;
+                }
+            }
+        }
+
+        // Least fixpoint: MAY-reach-any-use over ALL reachable blocks (never crossing back to
+        // `def_bb`, and never propagating past trapping blocks while preserving pre-trap uses
+        // inside them and uses across non-dominating joins!).
+        let mut can_reach_in: BTreeMap<BlockId, bool> = reachable
+            .iter()
+            .map(|&b| (b, all_ubs.contains(&b)))
+            .collect();
+        let mut can_reach_out: BTreeMap<BlockId, bool> =
+            reachable.iter().map(|&b| (b, false)).collect();
+        let mut r_changed = true;
+        while r_changed {
+            r_changed = false;
+            for &b in &reachable {
+                let rout = if trapping.contains(&b) {
+                    false
+                } else {
+                    let edges = succ_edges.get(&b).map(Vec::as_slice).unwrap_or(&[]);
+                    edges.iter().any(|&(_, s)| {
+                        s != def_bb && can_reach_in.get(&s).copied().unwrap_or(false)
+                    })
+                };
+                let rin = all_ubs.contains(&b) || rout;
+                if can_reach_out.get(&b).copied() != Some(rout)
+                    || can_reach_in.get(&b).copied() != Some(rin)
+                {
+                    can_reach_out.insert(b, rout);
+                    can_reach_in.insert(b, rin);
+                    r_changed = true;
+                }
+            }
+        }
+
+        // Emit drops at the exact deadness frontier where `uncons_out[b]` holds.
+        let term_ro = term_ro_use_blocks.get(&v);
+        for &b in &dom_region {
+            if !uncons_out.get(&b).copied().unwrap_or(false) {
                 continue;
             }
-            if bi > 0
-                && !any_b(&live_in_before[bi])
-                && preds[bi].iter().any(|&pi| {
-                    any_b(&live_out[pi]) && exit_drop_liveness.is_live_at(f.blocks[pi].id, ln)
-                })
-            {
-                plan.at_block_entry.entry(bb.id).or_default().push(ln.clone());
+            if b != def_bb && !can_reach_in.get(&b).copied().unwrap_or(false) {
+                continue;
             }
-            let mut cur = live_out[bi].clone();
-            for (ii, inst) in bb.insts.iter().enumerate().rev() {
-                let alive_after = any_b(&cur);
-                step_inst_bwd(&mut cur, inst);
-                let alive_before = any_b(&cur);
-                if !alive_after && alive_before {
-                    let already_zeroed = matches!(
-                        inst,
-                        MirInst::LoadLocal { dst, name, .. }
-                            if name == ln && dead_move_zero_sites.contains(dst)
-                    );
-                    if !already_zeroed {
-                        plan.after_inst
-                            .entry((bb.id, ii))
-                            .or_default()
-                            .push(ln.clone());
+            let edges = succ_edges.get(&b).map(Vec::as_slice).unwrap_or(&[]);
+            let any_edge_cons = edges.iter().any(|&(ek, _)| is_edge_cons(b, ek));
+            let rout = can_reach_out.get(&b).copied().unwrap_or(false);
+            if !rout && !any_edge_cons {
+                if term_ro.is_some_and(|s| s.contains(&b)) {
+                    let entry = plan.before_term_cow_drops.entry(b).or_default();
+                    if !entry.contains(&v) {
+                        entry.push(v);
+                    }
+                } else if let Some(&last_ii) = last_use_in_bb.get(&(v, b)) {
+                    let entry = plan.after_inst.entry((b, last_ii)).or_default();
+                    if !entry.contains(&v) {
+                        entry.push(v);
+                    }
+                } else {
+                    let entry = plan.before_term_cow_drops.entry(b).or_default();
+                    if !entry.contains(&v) {
+                        entry.push(v);
+                    }
+                }
+            } else {
+                for &(ek, s) in edges {
+                    if is_edge_cons(b, ek) {
+                        continue;
+                    }
+                    let s_live = s != def_bb
+                        && can_reach_in.get(&s).copied().unwrap_or(false);
+                    if !s_live {
+                        push_edge_drop(plan, b, ek, s, v);
                     }
                 }
             }
-        }
-    }
-    plan
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn emit_early_release_tracked_borrows(
-    body_out: &mut String,
-    next_tmp: &mut dyn FnMut(&str) -> String,
-    used_bcast: &mut bool,
-    extern_decls: &mut BTreeMap<String, String>,
-    needed_rec_drop_helpers: &mut BTreeSet<String>,
-    record_drop_graph: &RecordDropGraph,
-    slot_regs: &BTreeMap<String, (String, KirScalar)>,
-    local_ty_names: &BTreeMap<String, String>,
-    flat_pod_enabled: &BTreeSet<String>,
-    exit_drops: &BTreeMap<String, taut_mir::perceus::MirOwnKind>,
-    locals: &[String],
-) {
-    for ln in locals {
-        if let (Some(drop_kind), Some((sreg, _))) = (exit_drops.get(ln), slot_regs.get(ln)) {
-            emit_drop_managed_slot(
-                body_out,
-                next_tmp,
-                used_bcast,
-                extern_decls,
-                needed_rec_drop_helpers,
-                record_drop_graph,
-                sreg,
-                local_ty_names.get(ln).map(String::as_str),
-                flat_pod_enabled,
-                drop_kind,
-                None,
-            );
-            let zr = next_tmp("tbrz");
-            let _ = writeln!(
-                body_out,
-                "    {} = const.i64 0\n    store {}, {}, align 8",
-                zr, sreg, zr
-            );
         }
     }
 }
