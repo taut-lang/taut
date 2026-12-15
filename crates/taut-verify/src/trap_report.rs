@@ -187,6 +187,37 @@ fn type_contains_param(ty: &TypeExpr, tparams: &BTreeSet<String>) -> bool {
     }
 }
 
+fn is_unknown_any(ty: &TypeExpr) -> bool {
+    matches!(ty, TypeExpr::Named { name, args, .. } if name == "Any" && args.is_empty())
+}
+
+fn merge_inferred_ty(a: Option<TypeExpr>, b: Option<TypeExpr>) -> Option<TypeExpr> {
+    match (a, b) {
+        (None, x) | (x, None) => x,
+        (Some(ta), Some(tb)) => {
+            if is_unknown_any(&ta) {
+                return Some(tb);
+            }
+            if is_unknown_any(&tb) {
+                return Some(ta);
+            }
+            match (ta, tb) {
+                (TypeExpr::Tuple(ea, spa), TypeExpr::Tuple(eb, _)) if ea.len() == eb.len() => {
+                    let merged = ea
+                        .into_iter()
+                        .zip(eb)
+                        .map(|(x, y)| {
+                            merge_inferred_ty(Some(x), Some(y)).unwrap_or_else(|| named_ty("Any"))
+                        })
+                        .collect();
+                    Some(TypeExpr::Tuple(merged, spa))
+                }
+                (ta, _) => Some(ta),
+            }
+        }
+    }
+}
+
 fn named_ty(name: &str) -> TypeExpr {
     TypeExpr::Named {
         name: name.to_string(),
@@ -557,6 +588,16 @@ impl<'a> TrapScanCtx<'a> {
                     .collect();
                 Some(TypeExpr::Tuple(tys, expr.span))
             }
+            ExprKind::Try(inner) => {
+                let it = self.infer_expr_ty(inner, locals, subst)?;
+                if let TypeExpr::Named { name, args, .. } = self.resolve_base_ty(&it)
+                    && matches!(name.as_str(), "Result" | "Option")
+                    && !args.is_empty()
+                {
+                    return Some(args[0].clone());
+                }
+                None
+            }
             ExprKind::Block(b) | ExprKind::Wrapping(b) | ExprKind::Unsafe(b) => {
                 b.tail.as_deref().and_then(|t| self.infer_expr_ty(t, locals, subst))
             }
@@ -564,18 +605,31 @@ impl<'a> TrapScanCtx<'a> {
                 then_block,
                 else_branch,
                 ..
-            } => then_block
-                .tail
-                .as_deref()
-                .and_then(|t| self.infer_expr_ty(t, locals, subst))
-                .or_else(|| {
-                    else_branch
-                        .as_deref()
-                        .and_then(|e| self.infer_expr_ty(e, locals, subst))
-                }),
-            ExprKind::Match { arms, .. } => arms
-                .iter()
-                .find_map(|a| self.infer_expr_ty(&a.body, locals, subst)),
+            } => {
+                let then_ty = then_block
+                    .tail
+                    .as_deref()
+                    .and_then(|t| self.infer_expr_ty(t, locals, subst));
+                let else_ty = else_branch
+                    .as_deref()
+                    .and_then(|e| self.infer_expr_ty(e, locals, subst));
+                merge_inferred_ty(then_ty, else_ty)
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                let scrut_ty = self.infer_expr_ty(scrutinee, locals, subst);
+                let mut acc: Option<TypeExpr> = None;
+                for a in arms {
+                    let mut arm_locals = locals.clone();
+                    if let Some(ref st) = scrut_ty {
+                        for pat in &a.patterns {
+                            self.bind_pattern_types(pat, st, &mut arm_locals);
+                        }
+                    }
+                    let arm_ty = self.infer_expr_ty(&a.body, &arm_locals, subst);
+                    acc = merge_inferred_ty(acc, arm_ty);
+                }
+                acc
+            }
             _ => None,
         }
     }

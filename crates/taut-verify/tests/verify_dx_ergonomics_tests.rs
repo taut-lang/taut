@@ -1713,4 +1713,48 @@ fn ma_harness() Int {
         "R5 P1 #1: explicit `machine = MAState` plain alias must normalize to `MAMachine` and pass; diags: {:?}",
         rep_ma.diagnostics
     );
+
+    // 5. R6 P1: Branch merge of partial-`Any` tuples in `if`/`match` + `?` (`Try`) unwrapping:
+    //    - `if cond { (r?, 0) } else { (x, 0) }` preserves `a: Int` and reports `-a` IntOverflow!
+    //    - `if cond { (f(x), 0) } else { (x, 0) }` merges `(Any, Int)` + `(Int, Int)` -> `(Int, Int)`!
+    let src_branch_merge = r#"
+fn branch_tuple_try(cond Bool, r Result[Int, Int], x Int) Result[Int, Int] {
+    let (a, b) = if cond { (r?, 0) } else { (x, 0) }
+    discard b
+    Ok(-a)
+}
+
+fn branch_tuple_any_merge(cond Bool, x Int) Int {
+    let f = |n Int| n
+    let (a, b) = if cond { (f(x), 0) } else { (x, 0) }
+    discard b
+    -a
+}
+"#;
+    let prog_bm = parse_and_expand(src_branch_merge);
+    let rep_bm = check_program_with_config(
+        &prog_bm,
+        CheckConfig {
+            strict_overflow: true,
+            bypass_fn_cache: true,
+            ..CheckConfig::default()
+        },
+    );
+    let trap_bm = collect_residual_traps(&prog_bm, &rep_bm, false);
+    assert!(
+        trap_bm
+            .residual_traps
+            .iter()
+            .any(|s| s.function == "branch_tuple_try" && s.kind == TrapKind::IntOverflow),
+        "R6 P1: `let (a, b) = if cond {{ (r?, 0) }} else {{ (x, 0) }}; -a` must report IntOverflow, got: {:?}",
+        trap_bm.residual_traps
+    );
+    assert!(
+        trap_bm
+            .residual_traps
+            .iter()
+            .any(|s| s.function == "branch_tuple_any_merge" && s.kind == TrapKind::IntOverflow),
+        "R6 P1: merging `(Any, Int)` + `(Int, Int)` in `if` must preserve `a: Int` and report IntOverflow, got: {:?}",
+        trap_bm.residual_traps
+    );
 }
