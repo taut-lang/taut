@@ -19,17 +19,33 @@ pub(crate) fn is_cow_rc_ty(
 ) -> bool {
     is_known_list_ty_name(tn_opt)
         || flat_pod_list_words_if_enabled(tn_opt, flat_pod_enabled, meta).is_some()
-        || tn_opt.is_some_and(|t| matches!(strip_type_generics(t).as_str(), "Bytes" | "Array" | "Text"))
+        || tn_opt.is_some_and(|t| {
+            matches!(
+                strip_type_generics(t).as_str(),
+                "Bytes"
+                    | "Array"
+                    | "Text"
+                    | "Mutex"
+                    | "Channel"
+                    | "AtomicInt"
+                    | "Weak"
+                    | "RwLock"
+                    | "CondVar"
+                    | "Arena"
+                    | "BytesSlice"
+                    | "StringBuf"
+            )
+        })
 }
 
 pub(crate) use super::containers::{
-    emit_drop_exclusive_rec_cows, emit_mark_list_records_shared_if_needed,
-    emit_mark_record_slot_owned, emit_mark_record_slot_owned_field,
-    emit_promote_record_slot_to_local, record_cow_mask_from_meta,
+    emit_drop_exclusive_rec_cows, emit_mark_list_extend_shared_if_needed,
+    emit_mark_list_records_shared_if_needed, emit_mark_list_records_shared_if_rc_shared,
 };
 
-/// Emit `call.void @kova_taut_rc_inc(vreg)` if `vreg` holds a COW container (`List`/`Bytes`),
-/// and mark any COW-bearing heap records inside a `List[Rec]` as shared (`ptr[-8] = 2`).
+/// Emit `call.void @kova_taut_rc_inc(vreg)` if `vreg` holds a COW container (`List`/`Bytes`/`Text`).
+/// Note: `List[BoxedRec]` elements remain `hdr = 3` across read-only shares (`@__kova_drop_list_*`
+/// drops them once at `rc == 1`) and are marked shared lazily iff a CoW-cloning mutation sees `rc != 1`.
 pub(crate) fn emit_cow_rc_inc(
     body_out: &mut String,
     extern_decls: &mut BTreeMap<String, String>,
@@ -44,20 +60,12 @@ pub(crate) fn emit_cow_rc_inc(
             "extern fn @kova_taut_rc_inc(ptr<as0>) -> () cc(c)".to_string(),
         );
         let _ = writeln!(body_out, "    call.void @kova_taut_rc_inc({})", vreg);
-        emit_mark_list_records_shared_if_needed(
-            body_out,
-            extern_decls,
-            vreg,
-            tn_opt,
-            flat_pod_enabled,
-            meta,
-        );
     }
 }
 
-/// Mark a heap record pointer's 1-word pre-header (`ptr[-8]`) as shared (`2`), so any subsequent
-/// non-unique mutation clones ONCE (`O(1)` amortized) while read-only accesses pay 0 allocations.
-pub(crate) fn emit_mark_record_shared(
+/// Increment a heap record or boxed enum's Perceus reference count (`ptr[-8] += 1` iff `> 0`),
+/// ignoring static `.rodata` (`0`), immortal (`-4`), and stack `agg_slots` (`-2`) headers.
+pub(crate) fn emit_rec_rc_inc(
     body_out: &mut String,
     extern_decls: &mut BTreeMap<String, String>,
     vreg: &str,
@@ -66,14 +74,14 @@ pub(crate) fn emit_mark_record_shared(
     unboxed_scalar_records: &BTreeSet<String>,
     uses_taut_rt: bool,
 ) {
-    if !uses_taut_rt || !layouts.is_known_heap_record(tn_opt, unboxed_scalar_records) {
+    if !uses_taut_rt || !layouts.is_known_heap_record_or_enum(tn_opt, unboxed_scalar_records) {
         return;
     }
     extern_decls.insert(
-        "kova_taut_mark_rec_shared".to_string(),
-        "extern fn @kova_taut_mark_rec_shared(ptr<as0>) -> () cc(c)".to_string(),
+        "kova_taut_rec_rc_inc".to_string(),
+        "extern fn @kova_taut_rec_rc_inc(ptr<as0>) -> () cc(c)".to_string(),
     );
-    let _ = writeln!(body_out, "    call.void @kova_taut_mark_rec_shared({})", vreg);
+    let _ = writeln!(body_out, "    call.void @kova_taut_rec_rc_inc({})", vreg);
 }
 
 /// Emit a fresh heap clone of a record (`@kova_taut_alloc_words(nwords)` with header `[-8] == 1`),
@@ -122,8 +130,9 @@ pub(crate) fn emit_clone_record(
             .map(|s| s.as_str())
             .filter(|s| !s.is_empty());
         let is_cow = uses_taut_rt && is_cow_rc_ty(fty_opt, flat_pod_enabled, meta);
-        let is_nested_rec =
-            uses_taut_rt && !is_cow && layouts.is_known_heap_record(fty_opt, unboxed_scalar_records);
+        let is_nested_rec = uses_taut_rt
+            && !is_cow
+            && layouts.is_known_heap_record_or_enum(fty_opt, unboxed_scalar_records);
         if is_cow {
             let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", cval, sptr);
             emit_cow_rc_inc(
@@ -137,7 +146,7 @@ pub(crate) fn emit_clone_record(
             let _ = writeln!(body_out, "    store {}, {}, align 8", dptr, cval);
         } else if is_nested_rec {
             let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", cval, sptr);
-            emit_mark_record_shared(
+            emit_rec_rc_inc(
                 body_out,
                 extern_decls,
                 &cval,
@@ -188,17 +197,19 @@ pub(crate) fn emit_ensure_unique_record(
     let hp = next_tmp("rhp");
     let rc = next_tmp("rrc");
     let c1 = next_tmp("rc1");
-    let rbit = next_tmp("rbit");
-    let c0 = next_tmp("rc0");
+    let cm2 = next_tmp("rcm2");
+    let n1 = next_tmp("rn1");
+    let nm2 = next_tmp("rnm2");
     let shared = next_tmp("rsh");
     let uniq = next_tmp("runiq");
     let _ = writeln!(body_out, "    {} = const.i64 -8", m8);
     let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", hp, src_ptr, m8);
     let _ = writeln!(body_out, "    {} = load.i64 {}, align 8", rc, hp);
     let _ = writeln!(body_out, "    {} = const.i64 1", c1);
-    let _ = writeln!(body_out, "    {} = and.i64 {}, {}", rbit, rc, c1);
-    let _ = writeln!(body_out, "    {} = const.i64 0", c0);
-    let _ = writeln!(body_out, "    {} = icmp.eq.i1 {}, {}", shared, rbit, c0);
+    let _ = writeln!(body_out, "    {} = icmp.ne.i1 {}, {}", n1, rc, c1);
+    let _ = writeln!(body_out, "    {} = const.i64 -2", cm2);
+    let _ = writeln!(body_out, "    {} = icmp.ne.i1 {}, {}", nm2, rc, cm2);
+    let _ = writeln!(body_out, "    {} = and.i1 {}, {}", shared, n1, nm2);
     let _ = writeln!(
         body_out,
         "    br.cold {}, {}(), {}({})",
@@ -222,12 +233,17 @@ pub(crate) fn emit_ensure_unique_record(
     if let Some(sreg) = update_slot {
         let _ = writeln!(body_out, "    store {}, {}, align 8", sreg, cloned);
     }
-    if release_borrow_on_clone && uses_taut_rt {
+    if uses_taut_rt {
+        let _ = release_borrow_on_clone;
         extern_decls.insert(
-            "kova_taut_release_rec_borrow".to_string(),
-            "extern fn @kova_taut_release_rec_borrow(ptr<as0>) -> () cc(c)".to_string(),
+            "kova_taut_rec_rc_dec_shared".to_string(),
+            "extern fn @kova_taut_rec_rc_dec_shared(ptr<as0>) -> () cc(c)".to_string(),
         );
-        let _ = writeln!(body_out, "    call.void @kova_taut_release_rec_borrow({})", src_ptr);
+        let _ = writeln!(
+            body_out,
+            "    call.void @kova_taut_rec_rc_dec_shared({})",
+            src_ptr
+        );
     }
     let _ = writeln!(body_out, "    jmp {}({})", done_lbl, cloned);
     let _ = writeln!(body_out, "{}(ptr<as0> {}):", done_lbl, uniq);
@@ -524,21 +540,19 @@ pub(crate) fn compute_unique_local_records(
                     disq_val(operand, &mut disqualified);
                 }
                 MirInst::Call { dst, callee, args, .. } => {
-                    let wb_map: BTreeMap<usize, String> = f
-                        .call_inout_writebacks
-                        .get(dst)
-                        .map(|ps| ps.iter().cloned().collect())
-                        .unwrap_or_default();
+                    // Any `inout` writeback callee can reassign the slot to an aliased/shared
+                    // record (e.g. `fn replace(inout dst R, src R) { dst = src }`), so never
+                    // preserve static uniqueness across an `inout` call!
+                    if let Some(ps) = f.call_inout_writebacks.get(dst) {
+                        for (_, sn) in ps {
+                            disqualified.insert(sn.clone());
+                        }
+                    }
                     let is_ro_non_esc = sigs
                         .get(callee)
                         .is_some_and(is_non_escaping_readonly_sig);
-                    let inout_indices = sigs.get(callee).map(|s| &s.inout_indices);
-                    for (ai, a) in args.iter().enumerate() {
-                        let is_inout_slot = inout_indices.is_some_and(|s| s.contains(&ai))
-                            && wb_map.get(&ai).is_some_and(|sn| {
-                                val_local_origin.get(a).is_some_and(|ln| ln == sn)
-                            });
-                        if !is_inout_slot && !is_ro_non_esc {
+                    if !is_ro_non_esc {
+                        for a in args {
                             disq_val(a, &mut disqualified);
                         }
                     }
@@ -551,32 +565,21 @@ pub(crate) fn compute_unique_local_records(
                     inout_slot,
                     ..
                 } => {
-                    let wb_map: BTreeMap<usize, String> = f
-                        .call_inout_writebacks
-                        .get(dst)
-                        .map(|ps| ps.iter().cloned().collect())
-                        .unwrap_or_default();
+                    if let Some(sn) = inout_slot {
+                        disqualified.insert(sn.clone());
+                    }
+                    if let Some(ps) = f.call_inout_writebacks.get(dst) {
+                        for (_, sn) in ps {
+                            disqualified.insert(sn.clone());
+                        }
+                    }
                     let recv_tn = val_ty_names.get(receiver).map(String::as_str);
                     let msig = resolve_method_sig(sigs, recv_tn, method);
                     let is_ro_non_esc = msig.is_some_and(is_non_escaping_readonly_sig);
-                    let recv_is_inout_slot = msig.is_some_and(|s| s.inout_indices.contains(&0))
-                        && inout_slot.as_ref().is_some_and(|sn| {
-                            val_local_origin.get(receiver).is_some_and(|ln| ln == sn)
-                        });
-                    if !recv_is_inout_slot && !is_ro_non_esc {
-                        disq_val(receiver, &mut disqualified);
-                    }
                     if !is_ro_non_esc {
-                        for (ai, a) in args.iter().enumerate() {
-                            let pidx = 1 + ai;
-                            let arg_is_inout_slot = msig
-                                .is_some_and(|s| s.inout_indices.contains(&pidx))
-                                && wb_map.get(&pidx).is_some_and(|sn| {
-                                    val_local_origin.get(a).is_some_and(|ln| ln == sn)
-                                });
-                            if !arg_is_inout_slot {
-                                disq_val(a, &mut disqualified);
-                            }
+                        disq_val(receiver, &mut disqualified);
+                        for a in args {
+                            disq_val(a, &mut disqualified);
                         }
                     }
                 }
@@ -992,9 +995,7 @@ pub(crate) fn apply_kova_move_out_loads(
                 if name.starts_with("__io_val_") || name.starts_with("__rmw_val_"))
         })
     });
-    if !has_rmw_tmp {
-        return;
-    }
+    if has_rmw_tmp {
     let val_uses = count_mir_val_uses(f);
 
     #[derive(Clone)]
@@ -1398,6 +1399,35 @@ pub(crate) fn apply_kova_move_out_loads(
             }
         }
     }
+    }
+
+    // Any `__mir_rmw_*` slot whose every `StoreLocal` value is already handled by
+    // `kova_move_out_loads` already emits its own uniqueness-gated `mo_uniq` (zero parent slot)
+    // / `mo_sh` (`kova_taut_rc_inc`) guard on the load. Record it in `rmw_move_out_slots` so
+    // `emit_rmw_parent_cow_guard` does NOT emit a second `rc_inc` (permanent +1 Perceus leak!).
+    if !mvs_cow.kova_move_out_loads.is_empty() {
+        let mut rmw_all_move_out: BTreeMap<String, bool> = BTreeMap::new();
+        for bb in &f.blocks {
+            for inst in &bb.insts {
+                if let MirInst::StoreLocal { name, val } = inst
+                    && name.starts_with("__mir_rmw_")
+                {
+                    let is_mo = mvs_cow.kova_move_out_loads.contains_key(val);
+                    rmw_all_move_out
+                        .entry(name.clone())
+                        .and_modify(|ok| *ok = *ok && is_mo)
+                        .or_insert(is_mo);
+                }
+            }
+        }
+        for (slot, all_mo) in rmw_all_move_out {
+            if all_mo {
+                mvs_cow.rmw_move_out_slots.insert(slot.clone());
+                mvs_cow.rmw_list_ancestors.remove(&slot);
+                mvs_cow.rmw_list_parent_val.remove(&slot);
+            }
+        }
+    }
 }
 
 /// Emits a combined `i1` uniqueness predicate across `ancestors` (`(hdr & 1) != 0` for Kova heap
@@ -1420,16 +1450,18 @@ pub(crate) fn emit_ancestors_unique_i1(
             let hp = next_tmp("ahp");
             let h = next_tmp("ah");
             let c1 = next_tmp("ac1");
-            let b = next_tmp("ab");
-            let z = next_tmp("az");
+            let cm2 = next_tmp("acm2");
+            let u1 = next_tmp("au1");
+            let u2 = next_tmp("au2");
             let u = next_tmp("au");
             let _ = writeln!(body_out, "    {} = const.i64 -8", m8);
             let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", hp, reg_name(*a), m8);
             let _ = writeln!(body_out, "    {} = load.i64 {}, align 8", h, hp);
             let _ = writeln!(body_out, "    {} = const.i64 1", c1);
-            let _ = writeln!(body_out, "    {} = and.i64 {}, {}", b, h, c1);
-            let _ = writeln!(body_out, "    {} = const.i64 0", z);
-            let _ = writeln!(body_out, "    {} = icmp.ne.i1 {}, {}", u, b, z);
+            let _ = writeln!(body_out, "    {} = icmp.eq.i1 {}, {}", u1, h, c1);
+            let _ = writeln!(body_out, "    {} = const.i64 -2", cm2);
+            let _ = writeln!(body_out, "    {} = icmp.eq.i1 {}, {}", u2, h, cm2);
+            let _ = writeln!(body_out, "    {} = or.i1 {}, {}", u, u1, u2);
             u
         } else {
             extern_decls.insert(
@@ -1486,21 +1518,18 @@ pub(crate) fn emit_rmw_parent_cow_guard(
 ) {
     if !uses_taut_rt
         || !target_slot.starts_with("__mir_rmw_")
+        || mvs_cow.rmw_move_out_slots.contains(target_slot)
         || !is_cow_rc_ty(target_tn, flat_pod_enabled, meta)
     {
         return;
     }
-    let is_lrec =
-        super::containers::list_elem_is_boxed_heap_record(target_tn, flat_pod_enabled, meta);
     if let Some(ancs) = mvs_cow.rmw_list_ancestors.get(target_slot)
         && !ancs.is_empty()
     {
         if ancs.len() == 1 {
-            let rcfn = if is_lrec {
-                "kova_taut_rc_inc_and_share_list_if_rec_shared"
-            } else {
-                "kova_taut_rc_inc_if_rec_shared"
-            };
+            // Note: `StoreIndex`/`push`/`pop`/`clear` lazily increments `List[Rec]`/`List[Enum]`
+            // element refcounts iff `list.rc != 1`, so only bump the outer list refcount here.
+            let rcfn = "kova_taut_rc_inc_if_rec_shared";
             extern_decls.insert(
                 rcfn.to_string(),
                 format!("extern fn @{}(ptr<as0>, ptr<as0>) -> () cc(c)", rcfn),
@@ -1521,16 +1550,18 @@ pub(crate) fn emit_rmw_parent_cow_guard(
                 let hp = next_tmp("rhp");
                 let h = next_tmp("rh");
                 let c1 = next_tmp("rc1");
-                let b = next_tmp("rbit");
-                let z = next_tmp("rz");
+                let cm2 = next_tmp("rcm2");
+                let n1 = next_tmp("rn1");
+                let nm2 = next_tmp("rnm2");
                 let sh = next_tmp("rsh");
                 let _ = writeln!(body_out, "    {} = const.i64 -8", m8);
                 let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", hp, reg_name(*a), m8);
                 let _ = writeln!(body_out, "    {} = load.i64 {}, align 8", h, hp);
                 let _ = writeln!(body_out, "    {} = const.i64 1", c1);
-                let _ = writeln!(body_out, "    {} = and.i64 {}, {}", b, h, c1);
-                let _ = writeln!(body_out, "    {} = const.i64 0", z);
-                let _ = writeln!(body_out, "    {} = icmp.eq.i1 {}, {}", sh, b, z);
+                let _ = writeln!(body_out, "    {} = icmp.ne.i1 {}, {}", n1, h, c1);
+                let _ = writeln!(body_out, "    {} = const.i64 -2", cm2);
+                let _ = writeln!(body_out, "    {} = icmp.ne.i1 {}, {}", nm2, h, cm2);
+                let _ = writeln!(body_out, "    {} = and.i1 {}, {}", sh, n1, nm2);
                 any_sh = Some(match any_sh {
                     None => sh,
                     Some(prev) => {
@@ -1543,7 +1574,7 @@ pub(crate) fn emit_rmw_parent_cow_guard(
             let flag_i64 = next_tmp("rshf");
             let lr_i64 = next_tmp("rshlr");
             let _ = writeln!(body_out, "    {} = zext.i64 {}", flag_i64, any_sh.unwrap());
-            let _ = writeln!(body_out, "    {} = const.i64 {}", lr_i64, if is_lrec { 1 } else { 0 });
+            let _ = writeln!(body_out, "    {} = const.i64 0", lr_i64);
             extern_decls.insert(
                 "kova_taut_rc_inc_if_any_rec_shared".to_string(),
                 "extern fn @kova_taut_rc_inc_if_any_rec_shared(i64, ptr<as0>, i64) -> () cc(c)"
@@ -1726,6 +1757,8 @@ pub(crate) fn compute_unused_owned_block_params(
             let tn = val_ty_names.get(&p.val).map(String::as_str);
             let drop_key = if let Some(ek) = record_drop_graph.list_elem_rec_key(tn, flat_pod_enabled) {
                 Some(super::drop_ir::RecordDropGraph::list_drop_root_key(&ek))
+            } else if let Some(ck) = record_drop_graph.chan_elem_drop_key(tn, flat_pod_enabled) {
+                Some(super::drop_ir::RecordDropGraph::chan_drop_root_key(&ck))
             } else if let Some(desc) = record_drop_graph.descriptor_for(tn) {
                 Some(desc.canonical_name.clone())
             } else if record_drop_graph.is_flat_shell_record(tn) {
@@ -1741,3 +1774,8 @@ pub(crate) fn compute_unused_owned_block_params(
     res
 }
 
+
+pub(crate) use super::field_borrow_promote::{
+    field_store_cow_reclaim_suppressed, promote_conflicting_cow_field_loads,
+    prune_unreclaimed_cow_field_store_moves,
+};

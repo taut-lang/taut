@@ -1330,16 +1330,17 @@ pub fn main() Int {
         String::from_utf8_lossy(&emit.stderr)
     );
     let kir = fs::read_to_string(&kir_path).expect("read rec_mvs.kir");
-    if let Some(fn_start) = kir.find("fn @taut_fn_hot_unique_loop(") {
-        let rest = &kir[fn_start..];
-        let fn_end = rest.find("\n}\n").unwrap_or(rest.len());
-        let fn_body = &rest[..fn_end];
-        assert!(
-            !fn_body.contains("@kova_taut_alloc_words"),
-            "hot_unique_loop MUST mutate uniquely-owned record in-place with ZERO heap allocations:\n{}",
-            fn_body
-        );
-    }
+    let fn_start = kir
+        .find("fn @taut_fn_hot_unique_loop(")
+        .expect("hot_unique_loop MUST be present in rec_mvs KIR");
+    let rest = &kir[fn_start..];
+    let fn_end = rest.find("\n}\n").unwrap_or(rest.len());
+    let fn_body = &rest[..fn_end];
+    assert!(
+        !fn_body.contains("@kova_taut_alloc_words"),
+        "hot_unique_loop MUST mutate uniquely-owned record in-place with ZERO heap allocations:\n{}",
+        fn_body
+    );
 
     // 2. Run on LLVM AOT (expected 1 + 10 + 100 + 1000 + 50 + 10000 + 100000 = 111161, live_objects=0)
     let aot = Command::new(taut_bin())
@@ -1750,15 +1751,31 @@ pub fn main() Int {
         String::from_utf8_lossy(&emit.stderr)
     );
     let kir = fs::read_to_string(&kir_path).expect("read swap_cow.kir");
+    let es_start = kir
+        .find("fn @taut_fn_exec_swap(")
+        .expect("exec_swap in swap_cow KIR");
+    let es_rest = &kir[es_start..];
+    let es_end = es_rest.find("\n}\n").unwrap_or(es_rest.len());
+    let es_body = &es_rest[..es_end];
     assert!(
-        kir.contains("@kova_taut_drop_parent_rec_cows"),
-        "expected @kova_taut_drop_parent_rec_cows in exec_swap KIR:\n{}",
-        kir
+        es_body.contains("call.void @__kova_drop_rec_LinearMem("),
+        "expected Perceus @__kova_drop_rec_LinearMem drop in exec_swap KIR:\n{}",
+        es_body
     );
     assert!(
-        kir.contains("@kova_taut_rc_dec_if_rec_unique"),
-        "expected @kova_taut_rc_dec_if_rec_unique in exec_swap KIR:\n{}",
-        kir
+        es_body.contains("call.void @kova_taut_rc_dec(%oldf_"),
+        "expected Perceus FieldStore overwrite reclaim in exec_swap KIR:\n{}",
+        es_body
+    );
+    assert!(
+        es_body.contains("call.void @__kova_drop_rec_GcHeap("),
+        "expected Perceus @__kova_drop_rec_GcHeap drop in exec_swap KIR:\n{}",
+        es_body
+    );
+    assert!(
+        !kir.contains("@kova_taut_drop_parent_rec_cows")
+            && !kir.contains("@kova_taut_rc_dec_if_rec_unique"),
+        "swap_cow KIR must not emit retired pre-Perceus poison helpers"
     );
 
     // 2. Run on LLVM AOT and verify exact result + live_objects=0

@@ -824,7 +824,7 @@ fn is_pure_diamond_arm(
     bb: &BasicBlock,
     val_tys: &BTreeMap<MirVal, KirScalar>,
     local_tys: &BTreeMap<String, KirScalar>,
-    local_ty_names: &BTreeMap<String, String>,
+    _local_ty_names: &BTreeMap<String, String>,
     escaping_locals: &BTreeSet<String>,
     inout_param_map: &BTreeMap<String, usize>,
     checked_overflow: bool,
@@ -860,15 +860,12 @@ fn is_pure_diamond_arm(
                 if escaping_locals.contains(name) || inout_param_map.contains_key(name) {
                     return false;
                 }
-                // Keep MVS CoW RC-increment paths strictly untouched by diamond speculation.
+                // Keep all Perceus / MVS RC-managed pointer locals (List, Bytes, Text, Record,
+                // Enum, Map, Set, Channel, Tuple, opaque handles) strictly untouched by diamond
+                // speculation: raw `select.ptr<as0>` skips both retain and old-slot drop.
                 let lty = local_tys.get(name).copied().unwrap_or(KirScalar::I64);
                 if uses_taut_rt && lty == KirScalar::Ptr {
-                    let tn = local_ty_names.get(name).map(String::as_str);
-                    if is_known_list_ty_name(tn)
-                        || tn.is_some_and(|t| strip_type_generics(t) == "Bytes")
-                    {
-                        return false;
-                    }
+                    return false;
                 }
             }
             MirInst::UnaryOp { dst, op, operand, .. } => {

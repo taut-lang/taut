@@ -211,6 +211,68 @@ impl LowerCtx {
         }
     }
 
+    fn resolve_generic_enum_variant_mangled(
+        &mut self,
+        pat_or_variant: &str,
+        base: &TypeExpr,
+    ) -> Option<String> {
+        let short = pat_or_variant.rsplit('.').next().unwrap_or(pat_or_variant);
+        let qual = pat_or_variant.rsplit_once('.').map(|(q, _)| q);
+        if let TypeExpr::Named { name: sn, args: sa, .. } = base {
+            let sn_short = sn.rsplit('.').next().unwrap_or(sn.as_str());
+            let ge_key = if self.generic_enums.contains_key(sn) {
+                Some(sn.clone())
+            } else if self.generic_enums.contains_key(sn_short) {
+                Some(sn_short.to_string())
+            } else {
+                None
+            };
+            if let Some(ge) = ge_key
+                && !sa.is_empty()
+                && self
+                    .generic_enums
+                    .get(&ge)
+                    .is_some_and(|e| e.variants.iter().any(|v| v.name == short))
+                && qual.is_none_or(|q| {
+                    let qs = q.rsplit('.').next().unwrap_or(q);
+                    q == ge || qs == ge || q == sn || qs == sn_short
+                })
+            {
+                let mono = self.ensure_enum_monomorphized(&ge, sa);
+                return Some(format!("{}__{}", mono, short));
+            }
+            if self.enums.contains_key(sn) {
+                let mangled = format!("{}__{}", sn, short);
+                if self.enum_variants.contains_key(&mangled)
+                    && qual.is_none_or(|q| {
+                        let qs = q.rsplit('.').next().unwrap_or(q);
+                        sn == q
+                            || sn.starts_with(&format!("{}__", q))
+                            || sn.starts_with(&format!("{}__", qs))
+                    })
+                {
+                    return Some(mangled);
+                }
+            }
+        }
+        if let Some((ename, _)) = self
+            .enum_variants
+            .get(pat_or_variant)
+            .or_else(|| self.enum_variants.get(short))
+            .cloned()
+            && self.generic_enums.contains_key(&ename)
+            && let TypeExpr::Named { name: sn, args: sa, .. } = base
+        {
+            if sn == &ename && !sa.is_empty() {
+                let mono = self.ensure_enum_monomorphized(&ename, sa);
+                return Some(format!("{}__{}", mono, short));
+            } else if self.enums.contains_key(sn) && sn.starts_with(&format!("{}__", ename)) {
+                return Some(format!("{}__{}", sn, short));
+            }
+        }
+        None
+    }
+
     pub(super) fn rewrite_pattern_generic_enums(&mut self, pat: &mut Pattern, scrutinee_ty: &TypeExpr) {
         let base = self.resolve_alias(scrutinee_ty);
         match pat {
@@ -262,43 +324,16 @@ impl LowerCtx {
                 self.rewrite_pattern_generic_enums(pat, scrutinee_ty);
             }
             Pattern::Variant { name, .. } => {
-                let short = name.rsplit('.').next().unwrap_or(name).to_string();
-                if let Some((ename, _)) = self.enum_variants.get(&short).cloned() {
-                    if self.generic_enums.contains_key(&ename) {
-                        if let TypeExpr::Named { name: sn, args: sa, .. } = &base {
-                            let mono = if sn == &ename && !sa.is_empty() {
-                                self.ensure_enum_monomorphized(&ename, sa)
-                            } else if self.enums.contains_key(sn) && sn.starts_with(&format!("{}__", ename)) {
-                                sn.clone()
-                            } else {
-                                return;
-                            };
-                            *name = format!("{}__{}", mono, short);
-                        }
-                    }
+                if let Some(mangled) = self.resolve_generic_enum_variant_mangled(name, &base) {
+                    *name = mangled;
                 }
             }
             Pattern::VariantMulti { name, patterns, .. } => {
-                let short = name.rsplit('.').next().unwrap_or(name).to_string();
                 let mut child_tys = self.resolve_variant_payload_tys(&base, name);
-                if let Some((ename, _)) = self.enum_variants.get(&short).cloned() {
-                    if self.generic_enums.contains_key(&ename) {
-                        if let TypeExpr::Named { name: sn, args: sa, .. } = &base {
-                            let mono_opt = if sn == &ename && !sa.is_empty() {
-                                Some(self.ensure_enum_monomorphized(&ename, sa))
-                            } else if self.enums.contains_key(sn) && sn.starts_with(&format!("{}__", ename)) {
-                                Some(sn.clone())
-                            } else {
-                                None
-                            };
-                            if let Some(mono) = mono_opt {
-                                let mangled_v = format!("{}__{}", mono, short);
-                                *name = mangled_v.clone();
-                                if let Some((_, ptys)) = self.enum_variants.get(&mangled_v) {
-                                    child_tys = ptys.clone();
-                                }
-                            }
-                        }
+                if let Some(mangled_v) = self.resolve_generic_enum_variant_mangled(name, &base) {
+                    *name = mangled_v.clone();
+                    if let Some((_, ptys)) = self.enum_variants.get(&mangled_v) {
+                        child_tys = ptys.clone();
                     }
                 }
                 for (i, sp) in patterns.iter_mut().enumerate() {
@@ -435,19 +470,10 @@ impl LowerCtx {
                 self.rewrite_expr_generic_records(inner, var_types, None);
             }
             ExprKind::Ident(s) => {
-                if let Some((ename, _)) = self.enum_variants.get(s.as_str()).cloned() {
-                    if self.generic_enums.contains_key(&ename) {
-                        if let Some(exp) = expected_ty {
-                            let eb = self.resolve_alias(exp);
-                            if let TypeExpr::Named { name: en, args: ea, .. } = &eb {
-                                if en == &ename && !ea.is_empty() {
-                                    let mono = self.ensure_enum_monomorphized(&ename, ea);
-                                    *s = format!("{}__{}", mono, s);
-                                } else if self.enums.contains_key(en) && en.starts_with(&format!("{}__", ename)) {
-                                    *s = format!("{}__{}", en, s);
-                                }
-                            }
-                        }
+                if let Some(exp) = expected_ty {
+                    let eb = self.resolve_alias(exp);
+                    if let Some(mangled) = self.resolve_generic_enum_variant_mangled(s, &eb) {
+                        *s = mangled;
                     }
                 }
             }
@@ -489,16 +515,37 @@ impl LowerCtx {
             ExprKind::Call { callee, args } => {
                 // Check if this is a generic enum constructor call (`Leaf(1)` or `Tree.Node(l, v, r)`)!
                 let gen_enum_hit: Option<(String, String)> = match &callee.kind {
-                    ExprKind::Ident(vname) => self
-                        .enum_variants
-                        .get(vname.as_str())
-                        .and_then(|(en, _)| {
-                            if self.generic_enums.contains_key(en) {
-                                Some((en.clone(), vname.clone()))
+                    ExprKind::Ident(vname) => {
+                        let exp_hit = expected_ty.and_then(|exp| {
+                            if let TypeExpr::Named { name: en, .. } = self.resolve_alias(exp) {
+                                let es = en.rsplit('.').next().unwrap_or(en.as_str());
+                                let ge_key = if self.generic_enums.contains_key(&en) {
+                                    Some(en)
+                                } else if self.generic_enums.contains_key(es) {
+                                    Some(es.to_string())
+                                } else {
+                                    None
+                                }?;
+                                self.generic_enums
+                                    .get(&ge_key)
+                                    .is_some_and(|e| e.variants.iter().any(|v| v.name == *vname))
+                                    .then_some((ge_key, vname.clone()))
                             } else {
                                 None
                             }
-                        }),
+                        });
+                        exp_hit.or_else(|| {
+                            self.enum_variants
+                                .get(vname.as_str())
+                                .and_then(|(en, _)| {
+                                    if self.generic_enums.contains_key(en) {
+                                        Some((en.clone(), vname.clone()))
+                                    } else {
+                                        None
+                                    }
+                                })
+                        })
+                    }
                     ExprKind::Field { target, field } => {
                         if let ExprKind::Ident(en) = &target.kind {
                             if self.generic_enums.contains_key(en)

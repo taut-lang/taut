@@ -927,29 +927,33 @@ impl LowerCtx {
 
     pub(super) fn resolve_variant_payload_tys(&self, scrutinee_base: &TypeExpr, variant_name: &str) -> Vec<TypeExpr> {
         let short = variant_name.rsplit('.').next().unwrap_or(variant_name);
-        if short == "Some" {
-            if let TypeExpr::Named { name: tn, args, .. } = scrutinee_base {
-                if tn == "Option" && !args.is_empty() {
-                    return vec![args[0].clone()];
-                }
+        if let TypeExpr::Named { name: tn, args, .. } = scrutinee_base {
+            if short == "Some" && tn == "Option" {
+                return if !args.is_empty() { vec![args[0].clone()] } else { vec![named_ty("Any")] };
             }
-            return vec![named_ty("Any")];
-        }
-        if short == "Ok" {
-            if let TypeExpr::Named { name: tn, args, .. } = scrutinee_base {
-                if tn == "Result" && !args.is_empty() {
-                    return vec![args[0].clone()];
-                }
+            if short == "Ok" && tn == "Result" {
+                return if !args.is_empty() { vec![args[0].clone()] } else { vec![named_ty("Any")] };
             }
-            return vec![named_ty("Any")];
-        }
-        if short == "Err" {
-            if let TypeExpr::Named { name: tn, args, .. } = scrutinee_base {
-                if tn == "Result" && args.len() >= 2 {
-                    return vec![args[1].clone()];
-                }
+            if short == "Err" && tn == "Result" {
+                return if args.len() >= 2 { vec![args[1].clone()] } else { vec![named_ty("Any")] };
             }
-            return vec![named_ty("Any")];
+            let tn_short = tn.rsplit('.').next().unwrap_or(tn.as_str());
+            if let Some((ename, ptys)) = self
+                .enum_variants
+                .get(&format!("{}.{}", tn, short))
+                .or_else(|| self.enum_variants.get(&format!("{}.{}", tn_short, short)))
+            {
+                if let Some(ge) = self.generic_enums.get(ename) {
+                    if !args.is_empty() {
+                        let mut subst = BTreeMap::new();
+                        for (tp, ta) in ge.type_params.iter().zip(args.iter()) {
+                            subst.insert(tp.clone(), ta.clone());
+                        }
+                        return ptys.iter().map(|t| subst_type(t, &subst)).collect();
+                    }
+                }
+                return ptys.clone();
+            }
         }
         if let Some((ename, ptys)) = self
             .enum_variants
@@ -968,6 +972,9 @@ impl LowerCtx {
                 }
             }
             return ptys.clone();
+        }
+        if matches!(short, "Some" | "Ok" | "Err") {
+            return vec![named_ty("Any")];
         }
         Vec::new()
     }

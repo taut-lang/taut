@@ -14,8 +14,10 @@ use super::flat_enum::{
 };
 use super::ssa_opt::*;
 use super::microkernel::MicrokernelSet;
+use super::rec_rc::RecRcPlan;
+use super::record_cow::emit_rec_rc_inc;
 use super::types::*;
-use super::validate::{MvsCowInfo, emit_mark_record_shared, is_cow_rc_ty};
+use super::validate::{MvsCowInfo, is_cow_rc_ty};
 
 pub(crate) struct ContainerEmitCtx<'a> {
     pub(crate) f: &'a MirFunction,
@@ -30,7 +32,6 @@ pub(crate) struct ContainerEmitCtx<'a> {
     pub(crate) emitted_tys: &'a mut BTreeMap<MirVal, KirScalar>,
     pub(crate) val_live_local_copy: &'a BTreeSet<MirVal>,
     pub(crate) mvs_cow: &'a MvsCowInfo,
-    pub(crate) rmw_cell_locals: &'a BTreeSet<String>,
     pub(crate) len_mutated_locals: &'a BTreeSet<String>,
     pub(crate) non_invariant_ptr_vals: &'a BTreeSet<MirVal>,
     pub(crate) unique_local_lists: &'a BTreeSet<String>,
@@ -40,6 +41,7 @@ pub(crate) struct ContainerEmitCtx<'a> {
     pub(crate) flat_enums: &'a mut FlatEnumRegistry,
     pub(crate) packed_pod_layouts: &'a BTreeMap<String, PackedPodLayout>,
     pub(crate) record_drop_graph: &'a RecordDropGraph,
+    pub(crate) rec_rc: &'a RecRcPlan,
     pub(crate) needed_rec_drop_helpers: &'a mut BTreeSet<String>,
     pub(crate) inline_pod_plan: &'a InlinePodPlan,
     pub(crate) stack_arrays: &'a StackArrayPlan,
@@ -48,7 +50,6 @@ pub(crate) struct ContainerEmitCtx<'a> {
     pub(crate) flat_load_slots: &'a BTreeMap<MirVal, (String, usize)>,
     pub(crate) fresh_temp_recs: &'a BTreeSet<MirVal>,
     pub(crate) fresh_temp_enums: &'a BTreeSet<MirVal>,
-    pub(crate) dead_move_zero_sites: &'a BTreeSet<MirVal>,
     pub(crate) pinned_inout_handles: &'a BTreeMap<String, String>,
     pub(crate) val_local_origin: &'a BTreeMap<MirVal, String>,
     pub(crate) slot_regs: &'a BTreeMap<String, (String, KirScalar)>,
@@ -168,16 +169,6 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                         if uses_taut_rt && ctx.fresh_temp_recs.contains(ev) {
                             extern_decls.insert("kova_taut_free_words".to_string(), "extern fn @kova_taut_free_words(ptr<as0>) -> () cc(c)".to_string());
                             let _ = writeln!(body_out, "    call.void @kova_taut_free_words({})", evp);
-                        } else if uses_taut_rt && ctx.dead_move_zero_sites.contains(ev) {
-                            needed_rec_drop_helpers.insert(super::drop_ir::FLAT_SHELL_DROP_KEY.to_string());
-                            *used_bcast = true;
-                            let z = next_tmp("fpz");
-                            let np = next_tmp("fpnp");
-                            let _ = writeln!(
-                                body_out,
-                                "    {} = const.i64 0\n    store %bcast, {}, align 8\n    {} = load.ptr<as0> %bcast, align 8\n    call.void @__kova_drop_flat_shell({}, {}, {})",
-                                z, z, np, evp, np, z
-                            );
                         }
                         cur = nxt;
                     }
@@ -223,14 +214,28 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                 }
                 let _ = writeln!(body_out, "    {} = freeze.ptr<as0> {}", reg_name(*dst), cur);
             } else {
+                let use_rc_list = uses_taut_rt
+                    && super::rc_cleanup::list_elem_is_taut_obj_cow_rc(
+                        dst_tn,
+                        &flat_pod_enabled,
+                        ctx.record_drop_graph,
+                        layouts,
+                        ctx.unboxed_scalar_records,
+                        opts.meta.as_ref(),
+                    );
+                let list_new_sym = if use_rc_list {
+                    "kova_taut_list_new_rc"
+                } else {
+                    "kova_taut_list_new"
+                };
                 extern_decls.insert(
-                    "kova_taut_list_new".to_string(),
-                    "extern fn @kova_taut_list_new(i64) -> (ptr<as0>) cc(c)".to_string(),
+                    list_new_sym.to_string(),
+                    format!("extern fn @{}(i64) -> (ptr<as0>) cc(c)", list_new_sym),
                 );
                 let cap_r = next_tmp("lcap");
                 let mut cur = next_tmp("lst");
                 let _ = writeln!(body_out, "    {} = const.i64 {}", cap_r, elems.len().max(4));
-                let _ = writeln!(body_out, "    {} = call.ptr<as0> @kova_taut_list_new({})", cur, cap_r);
+                let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({})", cur, list_new_sym, cap_r);
                 for ev in elems {
                     let ety = val_tys.get(ev).copied().unwrap_or(KirScalar::I64);
                     let nxt = next_tmp("lst");
@@ -241,17 +246,12 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                                 let is_aliased = val_live_local_copy.contains(ev) || mvs_cow.val_borrowed_extract.contains(ev);
                                 if is_aliased {
                                     emit_cow_rc_inc(body_out, extern_decls, &reg_name(*ev), etn, &flat_pod_enabled, opts.meta.as_ref());
-                                } else {
-                                    emit_mark_list_records_shared_if_needed(body_out, extern_decls, &reg_name(*ev), etn, &flat_pod_enabled, opts.meta.as_ref());
                                 }
                                 if !borrowed_flat_loads.contains(ev)
                                     && !inline_pod_plan.inline_alloc_fields.contains_key(ev)
+                                    && !ctx.rec_rc.is_owned_move(ev)
                                 {
-                                    if is_aliased {
-                                        emit_mark_record_shared(body_out, extern_decls, &reg_name(*ev), etn, layouts, ctx.unboxed_scalar_records, uses_taut_rt);
-                                    } else {
-                                        emit_mark_record_slot_owned(body_out, extern_decls, &mut next_tmp, &reg_name(*ev), etn, layouts, ctx.unboxed_scalar_records, &flat_pod_enabled, opts.meta.as_ref(), uses_taut_rt);
-                                    }
+                                    emit_rec_rc_inc(body_out, extern_decls, &reg_name(*ev), etn, layouts, ctx.unboxed_scalar_records, uses_taut_rt);
                                 }
                             }
                             let mk = microkernels.require("__kova_mk_list_push_ptr");
@@ -490,13 +490,14 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                     let elem_is_cow =
                         is_cow_rc_ty(elem_tn.as_deref(), flat_pod_enabled, opts.meta.as_ref());
                     let elem_is_rec = if elem_is_cow {
-                        list_elem_is_boxed_heap_record(
-                            elem_tn.as_deref(),
-                            flat_pod_enabled,
-                            opts.meta.as_ref(),
-                        )
+                        ctx.record_drop_graph
+                            .list_elem_rec_key(elem_tn.as_deref(), flat_pod_enabled)
+                            .is_some_and(|ek| {
+                                !ek.starts_with(super::drop_ir::LIST_DROP_KEY_PREFIX)
+                                    && !ek.starts_with(super::drop_ir::CHAN_DROP_KEY_PREFIX)
+                            })
                     } else {
-                        layouts.is_known_heap_record(elem_tn.as_deref(), ctx.unboxed_scalar_records)
+                        layouts.is_known_heap_record_or_enum(elem_tn.as_deref(), ctx.unboxed_scalar_records)
                     };
                     let ec = next_tmp("ecow");
                     let er = next_tmp("erec");
@@ -724,37 +725,13 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                 let is_aliased = !is_rmw && (val_live_local_copy.contains(val) || mvs_cow.val_borrowed_extract.contains(val));
                 if is_aliased {
                     emit_cow_rc_inc(body_out, extern_decls, &reg_name(*val), vtn, &flat_pod_enabled, opts.meta.as_ref());
-                } else if !is_rmw {
-                    emit_mark_list_records_shared_if_needed(body_out, extern_decls, &reg_name(*val), vtn, &flat_pod_enabled, opts.meta.as_ref());
                 }
                 if !borrowed_flat_loads.contains(val)
                     && !inline_pod_plan.inline_alloc_fields.contains_key(val)
+                    && !is_rmw
+                    && !ctx.rec_rc.is_owned_move(val)
                 {
-                    if is_aliased || is_rmw {
-                        emit_mark_record_shared(body_out, extern_decls, &reg_name(*val), vtn, layouts, ctx.unboxed_scalar_records, uses_taut_rt);
-                    } else if val_local_origin.get(val).is_some_and(|s| ctx.rmw_cell_locals.contains(s))
-                        && layouts.is_known_heap_record(vtn, ctx.unboxed_scalar_records)
-                    {
-                        extern_decls.insert(
-                            "kova_taut_mark_rec_slot_owned_rmw".to_string(),
-                            "extern fn @kova_taut_mark_rec_slot_owned_rmw(ptr<as0>) -> () cc(c)".to_string(),
-                        );
-                        let _ = writeln!(body_out, "    call.void @kova_taut_mark_rec_slot_owned_rmw({})", reg_name(*val));
-                    } else if is_known_list_ty_name(target_tn)
-                        && layouts.is_known_heap_record(vtn, ctx.unboxed_scalar_records)
-                    {
-                        extern_decls.insert(
-                            "kova_taut_mark_rec_slot_owned_list".to_string(),
-                            "extern fn @kova_taut_mark_rec_slot_owned_list(ptr<as0>, i64, ptr<as0>) -> () cc(c)".to_string(),
-                        );
-                        let _ = writeln!(
-                            body_out,
-                            "    call.void @kova_taut_mark_rec_slot_owned_list({}, {}, {})",
-                            cur_p, ireg, reg_name(*val)
-                        );
-                    } else {
-                        emit_mark_record_slot_owned(body_out, extern_decls, &mut next_tmp, &reg_name(*val), vtn, layouts, ctx.unboxed_scalar_records, &flat_pod_enabled, opts.meta.as_ref(), uses_taut_rt);
-                    }
+                    emit_rec_rc_inc(body_out, extern_decls, &reg_name(*val), vtn, layouts, ctx.unboxed_scalar_records, uses_taut_rt);
                 }
             }
             if let Some(nwords) = flat_pod_list_words_if_enabled(
@@ -851,16 +828,6 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                         if uses_taut_rt && ctx.fresh_temp_recs.contains(val) {
                             extern_decls.insert("kova_taut_free_words".to_string(), "extern fn @kova_taut_free_words(ptr<as0>) -> () cc(c)".to_string());
                             let _ = writeln!(body_out, "    call.void @kova_taut_free_words({})", vreg);
-                        } else if uses_taut_rt && ctx.dead_move_zero_sites.contains(val) {
-                            needed_rec_drop_helpers.insert(super::drop_ir::FLAT_SHELL_DROP_KEY.to_string());
-                            *used_bcast = true;
-                            let z = next_tmp("fpz");
-                            let np = next_tmp("fpnp");
-                            let _ = writeln!(
-                                body_out,
-                                "    {} = const.i64 0\n    store %bcast, {}, align 8\n    {} = load.ptr<as0> %bcast, align 8\n    call.void @__kova_drop_flat_shell({}, {}, {})",
-                                z, z, np, vreg, np, z
-                            );
                         }
                     }
                 } else {
@@ -936,16 +903,6 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                     if uses_taut_rt && ctx.fresh_temp_recs.contains(val) {
                         extern_decls.insert("kova_taut_free_words".to_string(), "extern fn @kova_taut_free_words(ptr<as0>) -> () cc(c)".to_string());
                         let _ = writeln!(body_out, "    call.void @kova_taut_free_words({})", vreg);
-                    } else if uses_taut_rt && ctx.dead_move_zero_sites.contains(val) {
-                        needed_rec_drop_helpers.insert(super::drop_ir::FLAT_SHELL_DROP_KEY.to_string());
-                        *used_bcast = true;
-                        let z = next_tmp("fpz");
-                        let np = next_tmp("fpnp");
-                        let _ = writeln!(
-                            body_out,
-                            "    {} = const.i64 0\n    store %bcast, {}, align 8\n    {} = load.ptr<as0> %bcast, align 8\n    call.void @__kova_drop_flat_shell({}, {}, {})",
-                            z, z, np, vreg, np, z
-                        );
                     }
                 }
             } else if let Some(fe_kind) = flat_enums.lookup_list_elem(target_tn).cloned() {
@@ -986,48 +943,56 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                     is_unique_owned,
                 );
             } else if uses_taut_rt && is_known_list_ty_name(target_tn) {
-                let mut drop_rec_helper: Option<String> = None;
-                let drop_rec_cow = if vty == KirScalar::Ptr
-                    && mvs_cow.safe_cow_overwrite_sites.contains(&(bb.id, ctx.ii))
+                let elem_drop_helper: Option<String> = if vty == KirScalar::Ptr
+                    && let Some(ek) =
+                        record_drop_graph.list_elem_rec_key(target_tn, flat_pod_enabled)
+                    && let Some((helper, work_key)) =
+                        record_drop_graph.elem_drop_helper_and_work_key(&ek)
                 {
-                    let parent_guard = if target.starts_with("__mir_rmw_") {
-                        mvs_cow
-                            .rmw_list_ancestors
-                            .get(target)
-                            .filter(|ancs| ancs.len() == 1)
-                            .map(|ancs| Some(reg_name(ancs[0])))
-                    } else {
-                        Some(None)
-                    };
-                    if matches!(parent_guard, Some(None))
-                        && let Some(ek) = record_drop_graph.list_elem_rec_key(target_tn, flat_pod_enabled)
-                    {
-                        if let Some(dk) = record_drop_graph.elem_drop_descriptor_key(&ek)
-                            && let Some(desc) = record_drop_graph.descriptors.get(dk)
-                        {
-                            needed_rec_drop_helpers.insert(dk.to_string());
-                            drop_rec_helper = Some(desc.helper_name.clone());
-                        }
-                    }
-                    if drop_rec_helper.is_some() {
-                        None
-                    } else {
-                        parent_guard.and_then(|pg| {
-                            list_elem_cow_rec_mask_from_meta(
-                                target_tn,
-                                &flat_pod_enabled,
-                                opts.meta.as_ref(),
-                            )
-                            .map(|m| (pg, m))
-                        })
-                    }
+                    needed_rec_drop_helpers.insert(work_key);
+                    Some(helper)
                 } else {
                     None
                 };
+                let drop_rec_helper: Option<String> =
+                    if mvs_cow.safe_cow_overwrite_sites.contains(&(bb.id, ctx.ii)) {
+                        elem_drop_helper.clone()
+                    } else {
+                        None
+                    };
+                let slow_cow_drop_rec_helper: Option<String> = if !is_unique_owned {
+                    elem_drop_helper
+                } else {
+                    None
+                };
+                let drop_rec_cow: Option<(Option<String>, u64)> = None;
+                let drop_old_cow = vty == KirScalar::Ptr
+                    && drop_rec_helper.is_none()
+                    && drop_rec_cow.is_none()
+                    && mvs_cow.safe_cow_overwrite_sites.contains(&(bb.id, ctx.ii))
+                    && super::rc_cleanup::list_elem_is_taut_obj_cow_rc(
+                        target_tn,
+                        &flat_pod_enabled,
+                        ctx.record_drop_graph,
+                        layouts,
+                        ctx.unboxed_scalar_records,
+                        opts.meta.as_ref(),
+                    );
+                if !is_unique_owned {
+                    emit_mark_list_records_shared_if_rc_shared(
+                        body_out,
+                        extern_decls,
+                        &cur_p,
+                        target_tn,
+                        &flat_pod_enabled,
+                        ctx.record_drop_graph,
+                    );
+                }
                 emit_std_list_store_index(
                     body_out,
                     extern_decls,
                     &mut next_tmp,
+                    used_bcast,
                     microkernels,
                     split_counter,
                     bb.id.0,
@@ -1041,6 +1006,8 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                     is_unique_owned,
                     drop_rec_cow,
                     drop_rec_helper,
+                    slow_cow_drop_rec_helper,
+                    drop_old_cow,
                 );
             } else {
                 let upd_p = next_tmp("updp");
@@ -1847,9 +1814,7 @@ pub(crate) fn emit_promoted_push_in_loop(
 
 pub(crate) use super::stack_arrays::{
     StackArrayPlan, compute_stack_arrays, emit_drop_exclusive_rec_cows,
-    emit_mark_list_records_shared_if_needed, emit_mark_record_slot_owned,
-    emit_mark_record_slot_owned_field, emit_promote_record_slot_to_local, emit_stack_array_copy,
-    emit_stack_array_init_alloc, emit_stack_array_init_fill, emit_stack_array_load,
-    emit_stack_array_store, list_elem_cow_rec_mask_from_meta, list_elem_is_boxed_heap_record,
-    record_cow_mask_from_meta,
+    emit_mark_list_extend_shared_if_needed, emit_mark_list_records_shared_if_needed,
+    emit_mark_list_records_shared_if_rc_shared, emit_stack_array_copy, emit_stack_array_init_alloc,
+    emit_stack_array_init_fill, emit_stack_array_load, emit_stack_array_store,
 };

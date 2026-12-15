@@ -567,10 +567,10 @@ pub(crate) fn infer_func_types(
                             if let Some(ptn) = val_ty_names.get(&args[0]).cloned() {
                                 merge_ty_name(&mut val_ty_names, *dst, &ptn);
                             }
-                        } else if callee == "chan_recv" && !args.is_empty() {
+                        } else if matches!(callee.as_str(), "chan_recv" | "chan_try_recv") && !args.is_empty() {
                             if let Some(tn) = val_ty_names.get(&args[0]).cloned() {
                                 if let Some(inner) = extract_generic_arg(&tn, "Channel", 0) {
-                                    merge_ty_name(&mut val_ty_names, *dst, &inner);
+                                    merge_ty_name(&mut val_ty_names, *dst, &format!("Option[{}]", inner));
                                 }
                             }
                         }
@@ -729,10 +729,23 @@ pub(crate) fn infer_func_types(
                                 | "__cell_new"
                         ) {
                             val_tys.insert(*dst, KirScalar::Ptr);
-                            if matches!(callee.as_str(), "Bytes.new" | "Bytes.filled" | "bytes_new" | "text_to_bytes") {
+                            if matches!(
+                                callee.as_str(),
+                                "Bytes.new"
+                                    | "Bytes.filled"
+                                    | "bytes_new"
+                                    | "bytes_filled"
+                                    | "__m__Bytes__new"
+                                    | "__m__Bytes__with_capacity"
+                                    | "__m__Bytes__filled"
+                                    | "__m__Bytes__zeroed"
+                                    | "text_to_bytes"
+                            ) {
                                 merge_ty_name(&mut val_ty_names, *dst, "Bytes");
                             } else if matches!(callee.as_str(), "bytes_to_text" | "Text.from_int" | "Text.from_float" | "Text.from_byte" | "Text.from_cstr" | "int_to_text" | "float_to_text" | "f32_to_text" | "float_fmt_fixed" | "byte_to_text" | "int_fmt_radix") {
                                 merge_ty_name(&mut val_ty_names, *dst, "Text");
+                            } else if matches!(callee.as_str(), "bytes_ptr" | "__kova_bytes_data_ptr" | "text_cstr_ptr" | "__kova_text_cstr_ptr") {
+                                merge_ty_name(&mut val_ty_names, *dst, "Ptr[UInt8]");
                             }
                         } else if matches!(
                             callee.as_str(),
@@ -826,6 +839,12 @@ pub(crate) fn infer_func_types(
                             val_tys.insert(*dst, kt);
                             if spec.returns_text {
                                 merge_ty_name(&mut val_ty_names, *dst, "Text");
+                            } else if spec.returns_rc
+                                && !spec.ret_ty.is_empty()
+                                && spec.ret_ty != "Any"
+                                && !spec.ret_ty.contains("Any")
+                            {
+                                merge_ty_name(&mut val_ty_names, *dst, spec.ret_ty);
                             }
                         } else {
                             val_tys.insert(*dst, mir_ty_to_kir_scalar(*ty));

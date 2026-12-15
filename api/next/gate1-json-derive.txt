@@ -1,0 +1,3 @@
+# Gate 1 PR-C (#321): Wire-protocol compatibility attributes (`@serde.rename_all`, `@serde.untagged_str`)
+pkg std.encoding.serde, attr rename_all(rule Text) #321
+pkg std.encoding.serde, attr untagged_str() #321

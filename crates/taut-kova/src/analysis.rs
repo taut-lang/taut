@@ -483,7 +483,10 @@ fn is_guaranteed_kir_readonly_call(callee: &str, sigs: &BTreeMap<String, FnSig>)
     ) || taut_mir::parse_rodata_load_callee(callee).is_some()
         || sigs
             .get(callee)
-            .is_some_and(|s| s.is_pure_readonly && !matches!(s.ret, KirRet::Void))
+            .is_some_and(|s| {
+                s.is_pure_readonly
+                    && !matches!(s.ret, KirRet::Void | KirRet::Scalar(KirScalar::Ptr))
+            })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]

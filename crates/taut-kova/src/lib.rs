@@ -14,6 +14,7 @@ pub mod driver_bridge;
 pub mod drop_ir;
 pub mod fastbin;
 pub mod ffi_bridge;
+pub mod field_borrow_promote;
 pub mod flat_enum;
 pub mod kbc;
 pub mod kir_bridge;
@@ -25,6 +26,8 @@ pub mod lower_ops;
 pub mod microkernel;
 pub use taut_lower::kova_prep as prep;
 pub mod proof_opts;
+pub mod rc_cleanup;
+pub mod rec_rc;
 pub mod reclaim;
 pub mod record_cow;
 pub mod rt_compile;
@@ -1116,10 +1119,11 @@ pub fn main() Int {
         )
         .expect("emit kir");
 
-        // 1. Nested FieldStore (`inst.heap.headers = []`) must use slot-preserving mark helper
+        // 1. Nested FieldStore (`inst.heap.headers = []`) uses Perceus drop on old field (no raw `ptr[-8]=2` poison)
         assert!(
-            kir.kir_text.contains("@kova_taut_mark_rec_slot_owned_field("),
-            "expected @kova_taut_mark_rec_slot_owned_field for nested FieldStore"
+            kir.kir_text.contains("@__kova_drop_rec_Heap(")
+                || kir.kir_text.contains("@__kova_drop_list_"),
+            "expected Perceus drop helper for nested FieldStore"
         );
         // 2. 10-field POD record in a record field uses flat unboxed 10-word microkernel
         assert!(
@@ -1134,8 +1138,8 @@ pub fn main() Int {
             .unwrap_or(kir.kir_text.len());
         let sm_body = &kir.kir_text[sm_start..sm_end];
         assert!(
-            sm_body.contains("@kova_taut_borrow_slot_rec("),
-            "expected tracked borrow @kova_taut_borrow_slot_rec in step_mem:\n{sm_body}"
+            sm_body.contains("@kova_taut_rec_rc_inc(") && sm_body.contains("@__kova_drop_rec_MemBuf("),
+            "expected Perceus rec RC inc/drop in step_mem:\n{sm_body}"
         );
         assert!(
             !sm_body.contains("const.i64 2\n    store %rhp"),
@@ -1210,12 +1214,8 @@ pub fn main() Int {
             .unwrap_or(kir.kir_text.len());
         let rd_body = &kir.kir_text[rd_start..rd_end];
         assert!(
-            rd_body.contains("@kova_taut_free_words("),
-            "expected discarded fresh Result from `?`-using callee to reclaim enum shell:\n{rd_body}"
-        );
-        assert!(
-            rd_body.contains("@__kova_drop_rec_") || rd_body.contains("@kova_taut_rc_dec("),
-            "expected discarded fresh Result payload COW fields to be dropped:\n{rd_body}"
+            rd_body.contains("@__kova_drop_enum_Result_Payload__Text_("),
+            "expected discarded fresh Result from `?`-using callee to drop enum + payload via recursive Perceus helper:\n{rd_body}"
         );
 
         let _kbc = encode_kir_text_to_kbc(&kir.kir_text).expect("encode kbc");
@@ -1385,8 +1385,10 @@ pub fn main() Int {
             .unwrap_or(kir.kir_text.len());
         let so_body = &kir.kir_text[so_start..so_end];
         assert!(
-            so_body.contains("@kova_taut_rc_inc_and_share_list_if_rec_shared("),
-            "sync_out must guard __mir_rmw_* List[Rec] StoreIndex with @kova_taut_rc_inc_and_share_list_if_rec_shared:\n{so_body}"
+            (so_body.contains("@kova_taut_rc_inc_if_rec_shared(")
+                || (so_body.contains("mo_sh_") && so_body.contains("@kova_taut_rc_inc(")))
+                && so_body.contains("@kova_taut_mark_list_records_shared_if_shared("),
+            "sync_out must guard __mir_rmw_* List[Rec] StoreIndex with shared-parent RC bump + lazy element share:\n{so_body}"
         );
 
         let _kbc = encode_kir_text_to_kbc(&kir.kir_text).expect("encode kbc");
@@ -2022,8 +2024,8 @@ pub fn main() Int {
         )
         .expect("emit user_enum_loop KIR");
         assert!(
-            kir.kir_text.contains("@__kova_drop_flat_shell("),
-            "expected automatic enum shell reclamation in tight parse loop:\n{}",
+            kir.kir_text.contains("@__kova_drop_enum_ParseTok("),
+            "expected automatic recursive enum reclamation in tight parse loop:\n{}",
             kir.kir_text
         );
         if is_kova_available() {

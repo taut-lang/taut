@@ -44,6 +44,14 @@ void kova_taut_libc_free(void* p) {
     free(p);
 }
 
+int64_t kova_taut_rt_total_allocs(void) {
+    return taut_total_allocs();
+}
+
+int64_t kova_taut_rt_live_objects(void) {
+    return taut_total_live();
+}
+
 // Channel receive bridges unpacking `TautObj` Option into Kova's raw-word Option layout.
 static void* kova_taut_unwrap_taut_option(int64_t raw_opt) {
     int64_t* box = (int64_t*)kova_taut_alloc_words(2);
@@ -67,6 +75,39 @@ void* kova_taut_chan_recv(int64_t ch_ptr) {
 
 void* kova_taut_chan_try_recv(int64_t ch_ptr) {
     return kova_taut_unwrap_taut_option(taut_chan_try_recv(ch_ptr));
+}
+
+// Atomically decrement a `TautObj` RC unless the caller exclusively holds the final reference
+// (`rc32 <= 1`). Returns 1 iff caller exclusively owns the final ref (with acquire fence so
+// caller can safely drain custom elements before calling `taut_rc_dec`); returns 0 otherwise.
+int64_t kova_taut_rc_dec_unless_last(void* p) {
+    if (!p) return 0;
+    TautObj* obj = (TautObj*)p;
+    int64_t r = TAUT_ATOMIC_LOAD64(&obj->rc);
+    for (;;) {
+        if (r <= 0) return 0;
+        if (((uint32_t)r) <= 1u) {
+#ifndef _MSC_VER
+            __atomic_thread_fence(__ATOMIC_ACQUIRE);
+#endif
+            return 1;
+        }
+        int64_t next = r - 1;
+        if (TAUT_ATOMIC_CAS64_REL(&obj->rc, &r, next)) return 0;
+    }
+}
+
+// Pop one unread raw message payload from a channel during last-ref teardown without allocating
+// a Kova Option wrapper. Returns 1 and writes `*out_val` if an item was popped, or 0 if empty.
+int64_t kova_taut_chan_drain_next(void* ch_ptr, int64_t* out_val) {
+    if (!ch_ptr) return 0;
+    int64_t raw_opt = taut_chan_try_recv((int64_t)(uintptr_t)ch_ptr);
+    if (raw_opt == 0) return 0;
+    TautObj* o = (TautObj*)(uintptr_t)raw_opt;
+    int has = (o->tag == 3);
+    if (has && out_val) *out_val = o->fields[0];
+    taut_rc_dec(raw_opt);
+    return has ? 1 : 0;
 }
 
 // Variable-width flat POD/enum memcpy helpers
@@ -325,6 +366,8 @@ fn build_c_test_harness(test_syms: &[String]) -> String {
     }
     s.push_str(
         "extern void taut_rt_set_args(int, char**);\n\
+         extern int64_t kova_taut_rt_total_allocs(void);\n\
+         extern int64_t kova_taut_rt_live_objects(void);\n\
          int main(int argc, char** argv) {\n\
          \x20   taut_rt_set_args(argc, argv);\n\
          \x20   int from_idx = 0;\n\
@@ -333,10 +376,15 @@ fn build_c_test_harness(test_syms: &[String]) -> String {
     for (i, sym) in test_syms.iter().enumerate() {
         s.push_str(&format!(
             "    if (from_idx <= {i}) {{\n\
+             \x20       int64_t live0 = kova_taut_rt_live_objects();\n\
+             \x20       int64_t alloc0 = kova_taut_rt_total_allocs();\n\
              \x20       int64_t t0 = kova_now_us();\n\
              \x20       {sym}();\n\
              \x20       int64_t dt = kova_now_us() - t0;\n\
-             \x20       printf(\"@@TAUT_TEST_OK {i} %lld 0 0\\n\", (long long)dt);\n\
+             \x20       if (dt < 0) dt = 0;\n\
+             \x20       int64_t alloc_delta = kova_taut_rt_total_allocs() - alloc0;\n\
+             \x20       int64_t live_delta = kova_taut_rt_live_objects() - live0;\n\
+             \x20       printf(\"@@TAUT_TEST_OK {i} %lld %lld %lld\\n\", (long long)dt, (long long)alloc_delta, (long long)live_delta);\n\
              \x20       fflush(stdout);\n\
              \x20   }}\n"
         ));
@@ -723,7 +771,7 @@ pub(crate) fn ensure_kova_taut_rt_bridge_objs() -> Result<(Vec<PathBuf>, bool), 
     let cov_c = taut_rt_src::COV_C_SRC;
 
     let mut bh = Sha256::new();
-    bh.update(b"kova_taut_perceus_bridge_v15\0");
+    bh.update(b"kova_taut_perceus_bridge_v18\0");
     bh.update(if use_pure_taut { b"pure\0" } else { b"legc\0" });
     bh.update(base_rt.as_bytes());
     bh.update(sys_core.as_bytes());
@@ -735,7 +783,7 @@ pub(crate) fn ensure_kova_taut_rt_bridge_objs() -> Result<(Vec<PathBuf>, bool), 
     bh.update(KOVA_TAUT_RT_BRIDGE_EXT_C.as_bytes());
     let bdig = bh.finalize();
     let btag: String = bdig[..8].iter().map(|b| format!("{:02x}", b)).collect();
-    let cache_obj = env::temp_dir().join(format!("kova_taut_perceus_bridge_v15_{}.o", btag));
+    let cache_obj = env::temp_dir().join(format!("kova_taut_perceus_bridge_v18_{}.o", btag));
     if !cache_obj.is_file() {
         let tmp_c = unique_temp_path("kova_rt_bridge", "c");
         let tmp_o = unique_temp_path("kova_rt_bridge", "o");

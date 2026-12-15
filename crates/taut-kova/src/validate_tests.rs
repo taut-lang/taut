@@ -113,9 +113,10 @@ fn validator_rejects_missing_rc_inc_after_block_param_merge() {
     val_local_origin.insert(MirVal(0), "envs".to_string());
     let val_field_origin = BTreeMap::new();
     let escaping = BTreeSet::new();
-    let live_copies = compute_live_local_copies(&f, &escaping);
+    let live_copies = compute_live_local_copies(&f, &escaping, None, None, None, None);
     let empty_fe = crate::flat_enum::FlatEnumRegistry::default();
     let empty_fp = BTreeSet::new();
+    let empty_layouts = LayoutTables::default();
     let mvs_cow = compute_mvs_cow_info(
         &f,
         &sigs,
@@ -126,8 +127,11 @@ fn validator_rejects_missing_rc_inc_after_block_param_merge() {
         &live_copies,
         &BTreeSet::new(),
         &BTreeSet::new(),
+        BTreeSet::new(),
         &empty_fp,
         &empty_fe,
+        &empty_layouts,
+        &empty_fp,
         None,
     );
     assert!(
@@ -610,7 +614,7 @@ fn validator_enforces_nested_field_store_non_poisoning() {
         )
     };
 
-    // Positive: non-aliased child record uses `@kova_taut_mark_rec_slot_owned_field`
+    // Positive: Perceus RC nested FieldStore stores child record and drops old field cleanly.
     let good_kir = "fn @test_nested_fs(ptr<as0>) -> (ptr<as0>) cc(c) {\n\
         entry(ptr<as0> %m0):\n\
             %cnw = const.i64 2\n\
@@ -618,53 +622,12 @@ fn validator_enforces_nested_field_store_non_poisoning() {
             %foff = const.i64 0\n\
             %fptr = ptr_add.ptr<as0> %m0, %foff\n\
             %oldf = load.ptr<as0> %fptr, align 8\n\
-            call.void @kova_taut_mark_rec_slot_owned_field(%m0, %m0, %oldf, %m1)\n\
             store %fptr, %m1, align 8\n\
+            call.void @__kova_drop_rec_Inner(%oldf)\n\
             %m2 = freeze.ptr<as0> %m0\n\
             ret %m2\n\
         }\n";
-    run(good_kir).expect("nested FieldStore using mark_rec_slot_owned_field must pass");
-
-    // Negative 1: nested FieldStore poisons non-aliased child with raw `ptr[-8] = 2`
-    let bad_raw_poison = "fn @test_nested_fs(ptr<as0>) -> (ptr<as0>) cc(c) {\n\
-        entry(ptr<as0> %m0):\n\
-            %cnw = const.i64 2\n\
-            %m1 = call.ptr<as0> @kova_taut_alloc_words(%cnw)\n\
-            %rm8 = const.i64 -8\n\
-            %rhp = ptr_add.ptr<as0> %m1, %rm8\n\
-            %rc2 = const.i64 2\n\
-            store %rhp, %rc2, align 8\n\
-            %foff = const.i64 0\n\
-            %fptr = ptr_add.ptr<as0> %m0, %foff\n\
-            store %fptr, %m1, align 8\n\
-            %m2 = freeze.ptr<as0> %m0\n\
-            ret %m2\n\
-        }\n";
-    let err1 = run(bad_raw_poison).expect_err("raw ptr[-8]=2 poisoning on nested FieldStore MUST fail closed");
-    assert!(
-        err1.contains("Nested FieldStore validation failed") && err1.contains("poisoned to raw `2`"),
-        "unexpected err1: {}",
-        err1
-    );
-
-    // Negative 2: nested FieldStore calls unconditional `@kova_taut_mark_rec_slot_owned` instead of `_field`
-    let bad_uncond = "fn @test_nested_fs(ptr<as0>) -> (ptr<as0>) cc(c) {\n\
-        entry(ptr<as0> %m0):\n\
-            %cnw = const.i64 2\n\
-            %m1 = call.ptr<as0> @kova_taut_alloc_words(%cnw)\n\
-            call.void @kova_taut_mark_rec_slot_owned(%m1)\n\
-            %foff = const.i64 0\n\
-            %fptr = ptr_add.ptr<as0> %m0, %foff\n\
-            store %fptr, %m1, align 8\n\
-            %m2 = freeze.ptr<as0> %m0\n\
-            ret %m2\n\
-        }\n";
-    let err2 = run(bad_uncond).expect_err("unconditional mark_rec_slot_owned on nested FieldStore MUST fail closed");
-    assert!(
-        err2.contains("Nested FieldStore validation failed") && err2.contains("unconditional `@kova_taut_mark_rec_slot_owned`"),
-        "unexpected err2: {}",
-        err2
-    );
+    run(good_kir).expect("Perceus RC nested FieldStore must pass validation");
 }
 
 #[test]
@@ -759,6 +722,7 @@ fn validator_enforces_rmw_store_index_shared_parent_cow_guard() {
     let empty_v = BTreeSet::new();
     let empty_m = BTreeMap::new();
     let empty_fe = crate::flat_enum::FlatEnumRegistry::default();
+    let empty_layouts = LayoutTables::default();
     let mvs_cow = compute_mvs_cow_info(
         &f,
         &sigs,
@@ -769,8 +733,11 @@ fn validator_enforces_rmw_store_index_shared_parent_cow_guard() {
         &empty_v,
         &empty_s,
         &BTreeSet::new(),
+        BTreeSet::new(),
         &empty_s,
         &empty_fe,
+        &empty_layouts,
+        &empty_s,
         None,
     );
     let run = |kir: &str| {
@@ -1523,4 +1490,614 @@ pub fn main() Int {
             "DEF-143: `{fn_name}` passes a local stack_slot to an `inout` call/method and MUST NOT emit `tailcall`:\n{body}"
         );
     }
+}
+
+#[test]
+fn codex_r2_fresh_cow_plan_preserves_pre_trap_uses_and_memstore_and_non_dom_raw_ptr_joins() {
+    use crate::borrow_release::plan_fresh_cow_drops;
+    use crate::rc_cleanup::FreshCowTempPlan;
+
+    // 1. Item 3 (P1): Trapping block reads fresh COW temp BEFORE `Trap`; predecessor MUST NOT drop
+    //    it before branching, while the non-trapping dead sibling DOES get `on_branch_entry` drop.
+    let f_trap = test_mir_fn(
+        "trap_pre_use",
+        vec![("cond".to_string(), "Bool".to_string())],
+        vec![
+            BasicBlock {
+                id: BlockId(0),
+                label: "bb0".to_string(),
+                params: vec![],
+                insts: vec![
+                    MirInst::Call {
+                        dst: MirVal(1),
+                        callee: "Bytes.new".to_string(),
+                        args: vec![],
+                        ty: MirType::Any,
+                    },
+                    MirInst::LoadLocal {
+                        dst: MirVal(2),
+                        name: "cond".to_string(),
+                        ty: MirType::Bool,
+                        is_last_use_move: false,
+                        node_id: taut_syntax::NodeId(0),
+                    },
+                ],
+                term: MirTerminator::Branch {
+                    cond: MirVal(2),
+                    then_bb: BlockId(1),
+                    then_args: vec![],
+                    else_bb: BlockId(2),
+                    else_args: vec![],
+                },
+            },
+            BasicBlock {
+                id: BlockId(1),
+                label: "bb_trap".to_string(),
+                params: vec![],
+                insts: vec![
+                    MirInst::Call {
+                        dst: MirVal(3),
+                        callee: "bytes_len".to_string(),
+                        args: vec![MirVal(1)],
+                        ty: MirType::Int,
+                    },
+                    MirInst::Trap {
+                        reason: "boom".to_string(),
+                    },
+                ],
+                term: MirTerminator::Unreachable,
+            },
+            BasicBlock {
+                id: BlockId(2),
+                label: "bb_ok".to_string(),
+                params: vec![],
+                insts: vec![MirInst::ConstInt {
+                    dst: MirVal(4),
+                    val: 0,
+                }],
+                term: MirTerminator::Return(Some(MirVal(4))),
+            },
+        ],
+    );
+    let mut cow_defs = BTreeMap::new();
+    cow_defs.insert(MirVal(1), (BlockId(0), Some(0)));
+    let mut plan = FreshCowTempPlan::default();
+    plan_fresh_cow_drops(
+        &f_trap,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &cow_defs,
+        &BTreeSet::new(),
+        &mut plan,
+    );
+    assert!(
+        plan.after_inst.is_empty() && plan.before_term_cow_drops.is_empty(),
+        "bb0 MUST NOT drop MirVal(1) before bb_trap's pre-trap use: {:?}",
+        plan
+    );
+    assert!(
+        !plan.on_branch_entry.contains_key(&BlockId(1)),
+        "trapping block bb1 must not drop MirVal(1) on entry before reading it: {:?}",
+        plan
+    );
+    assert_eq!(
+        plan.on_branch_entry.get(&BlockId(2)),
+        Some(&vec![MirVal(1)]),
+        "non-trapping dead sibling bb2 MUST drop MirVal(1) on entry: {:?}",
+        plan
+    );
+
+    // 2. Item 4 (P1): `MemStore { ptr, val }` storing a `bytes_ptr(v)` raw pointer MUST treat
+    //    `v` as escaping (no premature drop right after `MemStore`).
+    let f_mem = test_mir_fn(
+        "memstore_raw_ptr",
+        vec![("slot".to_string(), "MutPtr[Int]".to_string())],
+        vec![BasicBlock {
+            id: BlockId(0),
+            label: "bb0".to_string(),
+            params: vec![],
+            insts: vec![
+                MirInst::Call {
+                    dst: MirVal(10),
+                    callee: "Bytes.new".to_string(),
+                    args: vec![],
+                    ty: MirType::Any,
+                },
+                MirInst::Call {
+                    dst: MirVal(11),
+                    callee: "bytes_ptr".to_string(),
+                    args: vec![MirVal(10)],
+                    ty: MirType::Any,
+                },
+                MirInst::LoadLocal {
+                    dst: MirVal(12),
+                    name: "slot".to_string(),
+                    ty: MirType::Any,
+                    is_last_use_move: false,
+                    node_id: taut_syntax::NodeId(0),
+                },
+                MirInst::MemStore {
+                    ptr: MirVal(12),
+                    val: MirVal(11),
+                    width_bytes: 8,
+                    volatile: false,
+                    is_float: false,
+                },
+                MirInst::ConstInt {
+                    dst: MirVal(13),
+                    val: 0,
+                },
+            ],
+            term: MirTerminator::Return(Some(MirVal(13))),
+        }],
+    );
+    let mut cow_defs_mem = BTreeMap::new();
+    cow_defs_mem.insert(MirVal(10), (BlockId(0), Some(0)));
+    let mut plan_mem = FreshCowTempPlan::default();
+    plan_fresh_cow_drops(
+        &f_mem,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &cow_defs_mem,
+        &BTreeSet::new(),
+        &mut plan_mem,
+    );
+    assert!(
+        plan_mem.after_inst.is_empty() && plan_mem.before_term_cow_drops.is_empty(),
+        "MemStore of derived raw ptr MUST suppress premature drop of owner MirVal(10): {:?}",
+        plan_mem
+    );
+
+    // 3. Item 2 (P1): Branch-local `Bytes.new()` -> `bytes_ptr` flowing into non-dominated join
+    //    `BlockParam` MUST NOT be dropped before the jump to the join!
+    let f_join = test_mir_fn(
+        "non_dom_raw_ptr_join",
+        vec![
+            ("cond".to_string(), "Bool".to_string()),
+            ("other".to_string(), "Bytes".to_string()),
+        ],
+        vec![
+            BasicBlock {
+                id: BlockId(0),
+                label: "bb0".to_string(),
+                params: vec![],
+                insts: vec![MirInst::LoadLocal {
+                    dst: MirVal(20),
+                    name: "cond".to_string(),
+                    ty: MirType::Bool,
+                    is_last_use_move: false,
+                    node_id: taut_syntax::NodeId(0),
+                }],
+                term: MirTerminator::Branch {
+                    cond: MirVal(20),
+                    then_bb: BlockId(1),
+                    then_args: vec![],
+                    else_bb: BlockId(2),
+                    else_args: vec![],
+                },
+            },
+            BasicBlock {
+                id: BlockId(1),
+                label: "bb_then".to_string(),
+                params: vec![],
+                insts: vec![
+                    MirInst::Call {
+                        dst: MirVal(21),
+                        callee: "Bytes.new".to_string(),
+                        args: vec![],
+                        ty: MirType::Any,
+                    },
+                    MirInst::Call {
+                        dst: MirVal(22),
+                        callee: "bytes_ptr".to_string(),
+                        args: vec![MirVal(21)],
+                        ty: MirType::Any,
+                    },
+                ],
+                term: MirTerminator::Jump {
+                    target: BlockId(3),
+                    args: vec![MirVal(22)],
+                },
+            },
+            BasicBlock {
+                id: BlockId(2),
+                label: "bb_else".to_string(),
+                params: vec![],
+                insts: vec![
+                    MirInst::LoadLocal {
+                        dst: MirVal(23),
+                        name: "other".to_string(),
+                        ty: MirType::Any,
+                        is_last_use_move: false,
+                        node_id: taut_syntax::NodeId(0),
+                    },
+                    MirInst::Call {
+                        dst: MirVal(24),
+                        callee: "bytes_ptr".to_string(),
+                        args: vec![MirVal(23)],
+                        ty: MirType::Any,
+                    },
+                ],
+                term: MirTerminator::Jump {
+                    target: BlockId(3),
+                    args: vec![MirVal(24)],
+                },
+            },
+            BasicBlock {
+                id: BlockId(3),
+                label: "bb_join".to_string(),
+                params: vec![BlockParam {
+                    val: MirVal(25),
+                    ty: MirType::Any,
+                }],
+                insts: vec![MirInst::MemLoad {
+                    dst: MirVal(26),
+                    ptr: MirVal(25),
+                    width_bytes: 1,
+                    signed: false,
+                    volatile: false,
+                    is_float: false,
+                    is_bool: false,
+                }],
+                term: MirTerminator::Return(Some(MirVal(26))),
+            },
+        ],
+    );
+    let mut cow_defs_j = BTreeMap::new();
+    cow_defs_j.insert(MirVal(21), (BlockId(1), Some(0)));
+    let mut plan_j = FreshCowTempPlan::default();
+    plan_fresh_cow_drops(
+        &f_join,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &cow_defs_j,
+        &BTreeSet::new(),
+        &mut plan_j,
+    );
+    assert!(
+        plan_j.carrier_slots.contains(&MirVal(21)),
+        "branch-local raw-ptr temp MirVal(21) crossing join MUST use carrier slot: {:?}",
+        plan_j
+    );
+    assert_eq!(
+        plan_j.carrier_store_after_inst.get(&(BlockId(1), 0)),
+        Some(&MirVal(21)),
+        "bb_then MUST store MirVal(21) into carrier slot right after def: {:?}",
+        plan_j
+    );
+    assert!(
+        !plan_j.after_inst.contains_key(&(BlockId(1), 0))
+            && !plan_j.after_inst.contains_key(&(BlockId(1), 1))
+            && plan_j.before_term_cow_drops.is_empty()
+            && plan_j.jump_edge_cow_drops.is_empty(),
+        "bb_then MUST NOT prematurely drop MirVal(21) before bb_join reads bp MirVal(25): {:?}",
+        plan_j
+    );
+    assert_eq!(
+        plan_j.after_inst.get(&(BlockId(3), 0)),
+        Some(&vec![MirVal(21)]),
+        "bb_join MUST drop & zero carrier slot MirVal(21) right after MemLoad: {:?}",
+        plan_j
+    );
+
+    // 4. Codex R3 #1 & #2: Raw-pointer forwarding wrappers (`id_ptr`) propagate provenance & stay
+    //    pure without setting `uses_borrowed_cow_params`, while escaping wrappers (`store_and_ret`)
+    //    set `raw_ptr_escape_param_mask`, clear `pure_raw_ptr_return_mask`, and suppress premature
+    //    drop in callers.
+    let f_id = test_mir_fn(
+        "id_ptr",
+        vec![("p".to_string(), "Ptr[UInt8]".to_string())],
+        vec![BasicBlock {
+            id: BlockId(0),
+            label: "bb0".to_string(),
+            params: vec![],
+            insts: vec![MirInst::LoadLocal {
+                dst: MirVal(1),
+                name: "p".to_string(),
+                ty: MirType::Any,
+                is_last_use_move: false,
+                node_id: taut_syntax::NodeId(0),
+            }],
+            term: MirTerminator::Return(Some(MirVal(1))),
+        }],
+    );
+    let f_esc = test_mir_fn(
+        "store_and_ret",
+        vec![
+            ("b".to_string(), "Bytes".to_string()),
+            ("slot".to_string(), "MutPtr[Int]".to_string()),
+        ],
+        vec![BasicBlock {
+            id: BlockId(0),
+            label: "bb0".to_string(),
+            params: vec![],
+            insts: vec![
+                MirInst::LoadLocal {
+                    dst: MirVal(1),
+                    name: "b".to_string(),
+                    ty: MirType::Any,
+                    is_last_use_move: false,
+                    node_id: taut_syntax::NodeId(0),
+                },
+                MirInst::Call {
+                    dst: MirVal(2),
+                    callee: "bytes_ptr".to_string(),
+                    args: vec![MirVal(1)],
+                    ty: MirType::Any,
+                },
+                MirInst::LoadLocal {
+                    dst: MirVal(3),
+                    name: "slot".to_string(),
+                    ty: MirType::Any,
+                    is_last_use_move: false,
+                    node_id: taut_syntax::NodeId(0),
+                },
+                MirInst::MemStore {
+                    ptr: MirVal(3),
+                    val: MirVal(2),
+                    width_bytes: 8,
+                    volatile: false,
+                    is_float: false,
+                },
+            ],
+            term: MirTerminator::Return(Some(MirVal(2))),
+        }],
+    );
+    let mut sigs = BTreeMap::new();
+    sigs.insert(
+        "id_ptr".to_string(),
+        FnSig {
+            kir_name: "id_ptr".to_string(),
+            params: vec![KirScalar::Ptr],
+            param_ty_names: vec!["Ptr[UInt8]".to_string()],
+            inout_indices: BTreeSet::new(),
+            ret: KirRet::Scalar(KirScalar::Ptr),
+            ret_ty_name: "Ptr[UInt8]".to_string(),
+            is_pure_readonly: false,
+            non_escaping_ro_param_mask: 0,
+            shell_non_escaping_ro_mask: 0,
+            uses_borrowed_cow_params: false,
+            raw_ptr_return_param_mask: 0,
+            pure_raw_ptr_return_mask: 0,
+            raw_ptr_escape_param_mask: 0,
+        },
+    );
+    sigs.insert(
+        "store_and_ret".to_string(),
+        FnSig {
+            kir_name: "store_and_ret".to_string(),
+            params: vec![KirScalar::Ptr, KirScalar::Ptr],
+            param_ty_names: vec!["Bytes".to_string(), "MutPtr[Int]".to_string()],
+            inout_indices: BTreeSet::new(),
+            ret: KirRet::Scalar(KirScalar::Ptr),
+            ret_ty_name: "Ptr[UInt8]".to_string(),
+            is_pure_readonly: false,
+            non_escaping_ro_param_mask: 0,
+            shell_non_escaping_ro_mask: 0,
+            uses_borrowed_cow_params: false,
+            raw_ptr_return_param_mask: 0,
+            pure_raw_ptr_return_mask: 0,
+            raw_ptr_escape_param_mask: 0,
+        },
+    );
+    let inf_id = (
+        BTreeMap::from([(MirVal(1), KirScalar::Ptr)]),
+        BTreeMap::from([("p".to_string(), KirScalar::Ptr)]),
+        BTreeMap::from([(MirVal(1), "Ptr[UInt8]".to_string())]),
+        BTreeMap::from([("p".to_string(), "Ptr[UInt8]".to_string())]),
+    );
+    let inf_esc = (
+        BTreeMap::from([
+            (MirVal(1), KirScalar::Ptr),
+            (MirVal(2), KirScalar::Ptr),
+            (MirVal(3), KirScalar::Ptr),
+        ]),
+        BTreeMap::from([
+            ("b".to_string(), KirScalar::Ptr),
+            ("slot".to_string(), KirScalar::Ptr),
+        ]),
+        BTreeMap::from([
+            (MirVal(1), "Bytes".to_string()),
+            (MirVal(2), "Ptr[UInt8]".to_string()),
+            (MirVal(3), "MutPtr[Int]".to_string()),
+        ]),
+        BTreeMap::from([
+            ("b".to_string(), "Bytes".to_string()),
+            ("slot".to_string(), "MutPtr[Int]".to_string()),
+        ]),
+    );
+    crate::reclaim::compute_params_non_escaping_ro(
+        &[&f_id, &f_esc],
+        &[inf_id, inf_esc],
+        &mut sigs,
+        &BTreeSet::new(),
+        &crate::flat_enum::FlatEnumRegistry::default(),
+        None,
+    );
+    let sid = &sigs["id_ptr"];
+    assert_eq!(sid.raw_ptr_return_param_mask, 1, "id_ptr must track raw_ptr_return: {:?}", sid);
+    assert_eq!(sid.pure_raw_ptr_return_mask, 1, "id_ptr must be pure raw_ptr_return: {:?}", sid);
+    assert_eq!(sid.raw_ptr_escape_param_mask, 0, "id_ptr must not escape: {:?}", sid);
+    assert!(!sid.uses_borrowed_cow_params, "id_ptr must not flip uses_borrowed_cow_params");
+    let sesc = &sigs["store_and_ret"];
+    assert_eq!(sesc.raw_ptr_return_param_mask, 1, "store_and_ret returns raw ptr: {:?}", sesc);
+    assert_eq!(sesc.pure_raw_ptr_return_mask, 0, "store_and_ret MUST NOT be pure: {:?}", sesc);
+    assert_eq!(sesc.raw_ptr_escape_param_mask, 1, "store_and_ret MUST mark raw_ptr_escape: {:?}", sesc);
+    assert!(!sesc.uses_borrowed_cow_params, "store_and_ret MUST NOT enable uses_borrowed_cow_params");
+
+    // Caller calling `read(id_ptr(bytes_ptr(Bytes.new())))` MUST keep Bytes alive until after MemLoad.
+    let f_call_id = test_mir_fn(
+        "caller_id",
+        vec![],
+        vec![BasicBlock {
+            id: BlockId(0),
+            label: "bb0".to_string(),
+            params: vec![],
+            insts: vec![
+                MirInst::Call {
+                    dst: MirVal(30),
+                    callee: "Bytes.new".to_string(),
+                    args: vec![],
+                    ty: MirType::Any,
+                },
+                MirInst::Call {
+                    dst: MirVal(31),
+                    callee: "bytes_ptr".to_string(),
+                    args: vec![MirVal(30)],
+                    ty: MirType::Any,
+                },
+                MirInst::Call {
+                    dst: MirVal(32),
+                    callee: "id_ptr".to_string(),
+                    args: vec![MirVal(31)],
+                    ty: MirType::Any,
+                },
+                MirInst::MemLoad {
+                    dst: MirVal(33),
+                    ptr: MirVal(32),
+                    width_bytes: 1,
+                    signed: false,
+                    volatile: false,
+                    is_float: false,
+                    is_bool: false,
+                },
+            ],
+            term: MirTerminator::Return(Some(MirVal(33))),
+        }],
+    );
+    let mut cow_id = BTreeMap::new();
+    cow_id.insert(MirVal(30), (BlockId(0), Some(0)));
+    let mut plan_id = FreshCowTempPlan::default();
+    plan_fresh_cow_drops(&f_call_id, &sigs, &BTreeMap::new(), &cow_id, &BTreeSet::new(), &mut plan_id);
+    assert_eq!(
+        plan_id.after_inst.get(&(BlockId(0), 3)),
+        Some(&vec![MirVal(30)]),
+        "caller_id MUST drop Bytes.new() AFTER MemLoad (ii=3), not after id_ptr (ii=2): {:?}",
+        plan_id
+    );
+
+    // Caller calling `store_and_ret(Bytes.new(), slot)` MUST suppress premature drop even if
+    // `uses_borrowed_cow_params` is forced true on the callee.
+    let mut sigs_borrowed = sigs.clone();
+    sigs_borrowed.get_mut("store_and_ret").unwrap().uses_borrowed_cow_params = true;
+    let f_call_esc = test_mir_fn(
+        "caller_esc",
+        vec![("slot".to_string(), "MutPtr[Int]".to_string())],
+        vec![BasicBlock {
+            id: BlockId(0),
+            label: "bb0".to_string(),
+            params: vec![],
+            insts: vec![
+                MirInst::Call {
+                    dst: MirVal(40),
+                    callee: "Bytes.new".to_string(),
+                    args: vec![],
+                    ty: MirType::Any,
+                },
+                MirInst::LoadLocal {
+                    dst: MirVal(41),
+                    name: "slot".to_string(),
+                    ty: MirType::Any,
+                    is_last_use_move: false,
+                    node_id: taut_syntax::NodeId(0),
+                },
+                MirInst::Call {
+                    dst: MirVal(42),
+                    callee: "store_and_ret".to_string(),
+                    args: vec![MirVal(40), MirVal(41)],
+                    ty: MirType::Any,
+                },
+                MirInst::MemLoad {
+                    dst: MirVal(43),
+                    ptr: MirVal(42),
+                    width_bytes: 1,
+                    signed: false,
+                    volatile: false,
+                    is_float: false,
+                    is_bool: false,
+                },
+            ],
+            term: MirTerminator::Return(Some(MirVal(43))),
+        }],
+    );
+    let mut cow_esc = BTreeMap::new();
+    cow_esc.insert(MirVal(40), (BlockId(0), Some(0)));
+    let mut plan_esc = FreshCowTempPlan::default();
+    plan_fresh_cow_drops(&f_call_esc, &sigs_borrowed, &BTreeMap::new(), &cow_esc, &BTreeSet::new(), &mut plan_esc);
+    assert!(
+        plan_esc.after_inst.is_empty() && plan_esc.before_term_cow_drops.is_empty(),
+        "escaping raw-ptr wrapper MUST suppress premature drop even with uses_borrowed_cow_params: {:?}",
+        plan_esc
+    );
+
+    // 5. Codex R4 #1: Resolved FnSig escape mask MUST take precedence over name-based `__as_ptr`
+    //    classification in both `raw_ptr_escapes_in_call` and `plan_fresh_cow_drops`!
+    let mut sigs_named = sigs.clone();
+    let mut leak_as_ptr_sig = sigs["store_and_ret"].clone();
+    leak_as_ptr_sig.kir_name = "leak__as_ptr".to_string();
+    sigs_named.insert("leak__as_ptr".to_string(), leak_as_ptr_sig);
+    let f_call_named = test_mir_fn(
+        "caller_named_as_ptr",
+        vec![("slot".to_string(), "MutPtr[Int]".to_string())],
+        vec![BasicBlock {
+            id: BlockId(0),
+            label: "bb0".to_string(),
+            params: vec![],
+            insts: vec![
+                MirInst::Call {
+                    dst: MirVal(50),
+                    callee: "Bytes.new".to_string(),
+                    args: vec![],
+                    ty: MirType::Any,
+                },
+                MirInst::Call {
+                    dst: MirVal(51),
+                    callee: "bytes_ptr".to_string(),
+                    args: vec![MirVal(50)],
+                    ty: MirType::Any,
+                },
+                MirInst::LoadLocal {
+                    dst: MirVal(52),
+                    name: "slot".to_string(),
+                    ty: MirType::Any,
+                    is_last_use_move: false,
+                    node_id: taut_syntax::NodeId(0),
+                },
+                MirInst::Call {
+                    dst: MirVal(53),
+                    callee: "leak__as_ptr".to_string(),
+                    args: vec![MirVal(51), MirVal(52)],
+                    ty: MirType::Any,
+                },
+                MirInst::MemLoad {
+                    dst: MirVal(54),
+                    ptr: MirVal(53),
+                    width_bytes: 1,
+                    signed: false,
+                    volatile: false,
+                    is_float: false,
+                    is_bool: false,
+                },
+            ],
+            term: MirTerminator::Return(Some(MirVal(54))),
+        }],
+    );
+    assert!(
+        crate::borrow_release::raw_ptr_escapes_in_call(
+            &f_call_named.blocks[0].insts[3],
+            MirVal(51),
+            &sigs_named,
+            &BTreeMap::new(),
+        ),
+        "resolved escape mask on `leak__as_ptr` MUST override name-based `__as_ptr` classification"
+    );
+    let mut cow_named = BTreeMap::new();
+    cow_named.insert(MirVal(50), (BlockId(0), Some(0)));
+    let mut plan_named = FreshCowTempPlan::default();
+    plan_fresh_cow_drops(&f_call_named, &sigs_named, &BTreeMap::new(), &cow_named, &BTreeSet::new(), &mut plan_named);
+    assert!(
+        plan_named.after_inst.is_empty() && plan_named.before_term_cow_drops.is_empty(),
+        "escaping `leak__as_ptr` MUST suppress premature drop of MirVal(50): {:?}",
+        plan_named
+    );
 }

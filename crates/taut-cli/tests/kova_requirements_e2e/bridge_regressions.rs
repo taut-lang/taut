@@ -414,8 +414,18 @@ pub fn main() Int {
         .expect("emit kir swap_loop");
     assert!(e3.status.success(), "emit kir swap_loop failed:\n{}", String::from_utf8_lossy(&e3.stderr));
     let k3 = fs::read_to_string(&kir3).expect("read p3.kir");
-    assert!(k3.contains("@kova_taut_rc_dec_if_rec_unique"), "expected FieldStore reclaim in swap_loop KIR");
-    assert!(k3.contains("@kova_taut_rc_dec("), "expected StoreLocal overwrite reclaim in swap_loop KIR");
+    assert!(
+        k3.contains("call.void @kova_taut_rc_dec(%oldf_"),
+        "expected Perceus FieldStore overwrite reclaim in swap_loop KIR"
+    );
+    assert!(
+        k3.contains("call.void @kova_taut_rc_dec(%olds_"),
+        "expected StoreLocal overwrite reclaim in swap_loop KIR"
+    );
+    assert!(
+        !k3.contains("@kova_taut_rc_dec_if_rec_unique"),
+        "swap_loop KIR must not emit retired pre-Perceus rc_dec_if_rec_unique helper"
+    );
 
     // Parity across LLVM AOT and Kova native binaries (if kova installed)
     for (tag, src_p, expected) in [("nan_ne", &p1, "11111111"), ("pkg2", &p2, "70000"), ("swap_loop", &p3, "32")] {

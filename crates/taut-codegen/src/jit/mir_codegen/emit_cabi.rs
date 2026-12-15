@@ -229,6 +229,61 @@ impl<'a, 'b, 'e> MirJitEmitter<'a, 'b, 'e> {
             });
         }
 
+        // 2b. Builtin container / Text / Bytes method fallbacks (DEF-150)
+        let recv_kind = self.types.val_kinds.get(&receiver).cloned();
+        if args.is_empty()
+            && method == "len"
+            && matches!(
+                recv_kind,
+                Some(
+                    MirValKind::Text
+                        | MirValKind::Bytes
+                        | MirValKind::List { .. }
+                        | MirValKind::FixedArray(_)
+                )
+            )
+        {
+            let (v, _) = self.emit_call(bid, ii, dst, "len", &[receiver])?;
+            return Ok(v);
+        }
+        if args.is_empty()
+            && method == "is_empty"
+            && matches!(
+                recv_kind,
+                Some(
+                    MirValKind::Text
+                        | MirValKind::Bytes
+                        | MirValKind::List { .. }
+                        | MirValKind::FixedArray(_)
+                )
+            )
+        {
+            let (len_v, _) = self.emit_call(bid, ii, dst, "len", &[receiver])?;
+            let zero = self.builder.ins().iconst(types::I64, 0);
+            let b = self.builder.ins().icmp(IntCC::Equal, len_v, zero);
+            return Ok(self.builder.ins().uextend(types::I64, b));
+        }
+        if matches!(recv_kind, Some(MirValKind::Text)) {
+            if method == "byte_at" && args.len() == 1 {
+                let (v, _) = self.emit_call(bid, ii, dst, "byte_at", &[receiver, args[0]])?;
+                return Ok(v);
+            }
+            if method == "to_bytes" && args.is_empty() {
+                let (v, _) = self.emit_call(bid, ii, dst, "text_to_bytes", &[receiver])?;
+                return Ok(v);
+            }
+        }
+        if matches!(recv_kind, Some(MirValKind::Bytes)) {
+            if method == "get" && args.len() == 1 {
+                let (v, _) = self.emit_call(bid, ii, dst, "bytes_get", &[receiver, args[0]])?;
+                return Ok(v);
+            }
+            if method == "to_text" && args.is_empty() {
+                let (v, _) = self.emit_call(bid, ii, dst, "bytes_to_text", &[receiver])?;
+                return Ok(v);
+            }
+        }
+
         // 3. Fallback: mangled inherent method `__m__<Type>__<method>`
         let recv_type_name = match self.types.val_kinds.get(&receiver) {
             Some(MirValKind::Record { name, .. }) | Some(MirValKind::Enum { name }) => {
