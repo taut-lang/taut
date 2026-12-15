@@ -328,7 +328,9 @@ fn codex_r6_multi_field_store_chain_swap_and_suppressed_reclaim_guards() {
     );
 
     // (B) Second FieldStore (%4) suppressed from `field_store_reclaim_sites` -> rejected from
-    //     BOTH Step 5b AND `dead_move_zero_sites` pruning!
+    //     Step 5b, pruned from `dead_move_zero_sites`, AND intermediate `%3` MUST NOT be consumed
+    //     in `owned_single_move_vals` (must be dropped via `post_inst_drops` right after inst 4
+    //     so `%3`'s copied `b` reference never leaks — Codex R7 #1!).
     let mut reclaim_first_only = BTreeSet::new();
     reclaim_first_only.insert(MirVal(3));
     let plan_suppressed = compute_rec_rc_plan(
@@ -341,6 +343,18 @@ fn codex_r6_multi_field_store_chain_swap_and_suppressed_reclaim_guards() {
         plan_suppressed.inplace_unmanaged_field_stores.is_empty(),
         "suppressed COW reclaim on 2nd chained FieldStore MUST disable Step 5b"
     );
+    assert!(
+        !plan_suppressed.owned_single_move_vals.contains(&MirVal(3)),
+        "intermediate FieldStore %3 feeding suppressed 2nd FieldStore MUST NOT be single-move consumed"
+    );
+    assert!(
+        plan_suppressed
+            .after_inst
+            .get(&(BlockId(0), 4))
+            .is_some_and(|ds| ds.contains(&MirVal(3))),
+        "intermediate FieldStore %3 MUST be dropped after suppressed 2nd FieldStore inst 4: {:?}",
+        plan_suppressed.after_inst
+    );
     let mut dmz = BTreeSet::new();
     dmz.insert(MirVal(0));
     let mut val_local_origin = BTreeMap::new();
@@ -352,6 +366,24 @@ fn codex_r6_multi_field_store_chain_swap_and_suppressed_reclaim_guards() {
     assert!(
         !dmz.contains(&MirVal(0)),
         "suppressed COW reclaim on 2nd chained FieldStore MUST prune dead_move_zero_sites"
+    );
+
+    // (B2) Unmanaged `inout` record param with suppressed COW FieldStore MUST also reject Step 5b
+    //      fail-closed (Codex R7 #2!).
+    let mut f_inout = f_chain.clone();
+    f_inout.params = vec![("r".to_string(), "Pair".to_string())];
+    f_inout.param_types = vec![MirType::Any];
+    f_inout.inout_params = vec![0];
+    let empty_perceus = MirPerceusPlan::default();
+    let plan_inout_suppressed = compute_rec_rc_plan(
+        &f_inout, &sigs, &val_tys, &val_ty_names, &local_ty_names, &empty_perceus, &mvs_cow,
+        &freeable_enum, &empty_set, &reclaim_first_only, &empty_set, &empty_set, &empty_set,
+        &empty_set, &empty_inline, &empty_agg, &empty_set, &drop_graph, &layouts, &empty_strs,
+        &empty_strs, &flat_enums, None, true,
+    );
+    assert!(
+        plan_inout_suppressed.inplace_unmanaged_field_stores.is_empty(),
+        "unmanaged inout record param with suppressed COW FieldStore MUST disable Step 5b"
     );
 
     // (C) Direct MIR 2-step FieldStore swap (`%11 = r.b; %12 = r.a; %13 = FieldStore(%10, a, %11);

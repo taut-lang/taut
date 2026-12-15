@@ -1452,6 +1452,98 @@ fn test_codex_r6_2_suppressed_cow_field_reclaim_branch_and_loop_live_zero() {
     assert r6_suppressed_reclaim_branch(false) == "tag_1:?|tag_2"
     assert r6_suppressed_reclaim_loop(3) == "tag_1:!|loop_2"
 }
+
+// 41. Codex R7 #2: Unmanaged `inout` record param overwriting a COW field while another
+//     same-type record's COW field (or the `inout` param's own COW field!) is borrowed live!
+fn r7_rewrite_inout(inout r R6Rec, other R6Rec) Text {
+    r6_join(other.tag, {
+        r.tag = r.spare
+        "!"
+    })
+}
+
+fn r7_rewrite_inout_same(inout r R6Rec) Text {
+    r6_join(r.tag, {
+        r.tag = r.spare
+        "!"
+    })
+}
+
+fn r7_rewrite_tag_inout(inout r R6Rec) {
+    r.tag = r.spare
+}
+
+@test
+fn test_codex_r7_2_inout_param_cow_field_overwrite_live_zero() {
+    let other = r6_make(1)
+    var r1 = r6_make(2)
+    let out1 = r7_rewrite_inout(r1, other)
+    assert out1 == "tag_1:!" && r1.tag == "spare_2"
+
+    var r2 = r6_make(3)
+    let out2 = r7_rewrite_inout_same(r2)
+    assert out2 == "tag_3:!" && r2.tag == "spare_3"
+
+    var r3 = r6_make(4)
+    let out3 = r6_join(r3.tag, {
+        r7_rewrite_tag_inout(r3)
+        "!"
+    })
+    assert out3 == "tag_4:!" && r3.tag == "spare_4"
+}
+
+// 42. Codex R7 #3: Same-parent live COW borrow (`r.tag` live across `r.tag = r.spare` or full
+//     parent replacement `r = r6_make(99)`), both on unique `rc == 1` and shared `rc == 2` `r`!
+fn r7_same_parent_borrow(share Bool, c Bool) Text {
+    var r = r6_make(5)
+    var snap = r6_make(0)
+    if share {
+        snap = r
+    }
+    let out = r6_join(r.tag, if c {
+        r.tag = r.spare
+        "!"
+    } else {
+        "?"
+    })
+    out ++ "|" ++ r.tag ++ "|" ++ snap.tag
+}
+
+fn r7_same_parent_full_overwrite() Text {
+    var r = r6_make(6)
+    let out = r6_join(r.tag, {
+        r = r6_make(99)
+        "!"
+    })
+    out ++ "|" ++ r.tag
+}
+
+record R7Outer {
+    inner R6Rec
+}
+
+fn r7_nested_parent_overwrite() Text {
+    var o = R7Outer { inner = r6_make(8) }
+    let out1 = r6_join(o.inner.tag, {
+        o.inner = r6_make(88)
+        "!"
+    })
+    let out2 = r6_join(o.inner.tag, {
+        o = R7Outer { inner = r6_make(99) }
+        "!"
+    })
+    out1 ++ "|" ++ out2 ++ "|" ++ o.inner.tag
+}
+
+@test
+fn test_codex_r7_3_same_parent_live_cow_borrow_no_uaf_live_zero() {
+    assert r7_same_parent_borrow(false, true) == "tag_5:!|spare_5|tag_0"
+    assert r7_same_parent_borrow(false, false) == "tag_5:?|tag_5|tag_0"
+    assert r7_same_parent_borrow(true, true) == "tag_5:!|spare_5|tag_5"
+    assert r7_same_parent_borrow(true, false) == "tag_5:?|tag_5|tag_5"
+    assert r7_same_parent_full_overwrite() == "tag_6:!|tag_99"
+    assert r7_nested_parent_overwrite() == "tag_8:!|tag_88:!|tag_99"
+}
 "#;
     fs::write(&src_path, src).expect("write DEF-149 matrix source");
 
@@ -1482,8 +1574,8 @@ fn test_codex_r6_2_suppressed_cow_field_reclaim_branch_and_loop_live_zero() {
             "DEF-149 Kova matrix ({opt}) expected `{opt_tag}` in stdout:\nstdout={stdout}\nstderr={stderr}"
         );
         assert!(
-            stdout.contains("test result: ok. 40 passed; 0 failed"),
-            "DEF-149 Kova matrix ({opt}) expected 40 passed:\nstdout={stdout}\nstderr={stderr}"
+            stdout.contains("test result: ok. 42 passed; 0 failed"),
+            "DEF-149 Kova matrix ({opt}) expected 42 passed:\nstdout={stdout}\nstderr={stderr}"
         );
         assert!(
             !stdout.contains("LEAK") && !stderr.contains("LEAK"),
@@ -1492,8 +1584,8 @@ fn test_codex_r6_2_suppressed_cow_field_reclaim_branch_and_loop_live_zero() {
         // Every individual test line must report `live=0`
         let live0_count = stdout.matches("live=0").count();
         assert!(
-            live0_count >= 40,
-            "DEF-149 Kova matrix ({opt}) expected >=40 `live=0` lines, got {live0_count}:\nstdout={stdout}\nstderr={stderr}"
+            live0_count >= 42,
+            "DEF-149 Kova matrix ({opt}) expected >=42 `live=0` lines, got {live0_count}:\nstdout={stdout}\nstderr={stderr}"
         );
         // Verify `test_r5_managed_local_field_store_inplace_cow_and_swap_live_zero` performs
         // zero per-iteration CoW clones across 850 loop iterations (`allocs` must stay tiny!).

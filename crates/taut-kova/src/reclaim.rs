@@ -1845,6 +1845,7 @@ pub(crate) fn compute_field_store_reclaim_sites(
             for inst in &bb.insts {
                 if let MirInst::FieldLoad { dst, target, field: fl_f, .. } = inst
                     && fl_f == field
+                    && val_borrowed_extract.contains(dst)
                     && non_rc_store_used.contains(dst)
                 {
                     let fl_rec_base = val_ty_names.get(target).map(|s| strip_type_generics(s));

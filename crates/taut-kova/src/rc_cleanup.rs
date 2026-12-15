@@ -783,6 +783,10 @@ pub(crate) fn promote_mixed_cow_block_params(
                 )
             {
                 owned_vals.insert(*dst);
+            } else if let MirInst::FieldLoad { dst, .. } = inst
+                && mvs_cow.promoted_cow_field_loads.contains(dst)
+            {
+                owned_vals.insert(*dst);
             }
         }
         visit_term_uses(&bb.term, |v| {
@@ -1057,6 +1061,12 @@ pub(crate) fn compute_fresh_cow_temp_plan(
                     cow_def_site.insert(*dst, (bb.id, Some(ii)));
                     continue;
                 }
+            }
+            if let MirInst::FieldLoad { dst, .. } = inst
+                && mvs_cow.promoted_cow_field_loads.contains(dst)
+            {
+                cow_def_site.insert(*dst, (bb.id, Some(ii)));
+                continue;
             }
         }
     }

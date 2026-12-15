@@ -47,6 +47,10 @@ pub(crate) struct MvsCowInfo {
     pub(crate) moving_enum_unwraps: BTreeSet<MirVal>,
     /// `TupleLoad` `dst` values performing a moving single-slot unpack out of a dying fresh tuple.
     pub(crate) moving_tuple_unwraps: BTreeSet<MirVal>,
+    /// Borrowed COW `FieldLoad` values promoted to owned `+1` temps (retained at `FieldLoad`,
+    /// removed from `val_borrowed_extract`, released via `FreshCowTempPlan`) because they stay
+    /// live across a conflicting non-RMW `FieldStore` or parent-local mutation/overwrite.
+    pub(crate) promoted_cow_field_loads: BTreeSet<MirVal>,
     /// `__mir_rmw_*` temp list slots whose sole `StoreLocal` comes from `FieldLoad(parent, _)`
     /// in the same block, mapped to that `parent` record `MirVal` (guarded by `parent[-8] == 1`).
     pub(crate) rmw_list_parent_val: BTreeMap<String, MirVal>,

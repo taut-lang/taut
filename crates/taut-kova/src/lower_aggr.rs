@@ -536,6 +536,23 @@ pub(crate) fn emit_aggregate_inst(
                             ptr,
                             dty.align()
                         );
+                        if ctx.uses_taut_rt
+                            && dty == KirScalar::Ptr
+                            && ctx.mvs_cow.promoted_cow_field_loads.contains(dst)
+                        {
+                            let field_tn = ctx
+                                .layouts
+                                .field_type_name(rec_tn, field)
+                                .or_else(|| ctx.val_ty_names.get(dst).cloned());
+                            emit_cow_rc_inc(
+                                ctx.body_out,
+                                ctx.extern_decls,
+                                &reg_name(*dst),
+                                field_tn.as_deref(),
+                                ctx.flat_pod_enabled,
+                                ctx.opts.meta.as_ref(),
+                            );
+                        }
                     }
                     ctx.emitted_tys.insert(*dst, dty);
                 }

@@ -711,6 +711,32 @@ pub(crate) fn compute_rec_rc_plan(
         }
     };
 
+    let mut load_local_origin: BTreeMap<MirVal, String> = BTreeMap::new();
+    let mut load_local_pos: BTreeMap<MirVal, (BlockId, usize)> = BTreeMap::new();
+    let mut loads_by_local: BTreeMap<String, Vec<(MirVal, BlockId, usize)>> = BTreeMap::new();
+    let mut val_all_use_sites: BTreeMap<MirVal, Vec<(BlockId, Option<usize>)>> = BTreeMap::new();
+    for bb in &f.blocks {
+        if !reachable.contains(&bb.id) {
+            continue;
+        }
+        for (ii, inst) in bb.insts.iter().enumerate() {
+            if let MirInst::LoadLocal { dst, name, .. } = inst {
+                load_local_origin.insert(*dst, name.clone());
+                load_local_pos.insert(*dst, (bb.id, ii));
+                loads_by_local
+                    .entry(name.clone())
+                    .or_default()
+                    .push((*dst, bb.id, ii));
+            }
+            visit_inst_uses(inst, |v| {
+                val_all_use_sites.entry(v).or_default().push((bb.id, Some(ii)));
+            });
+        }
+        visit_term_uses(&bb.term, |v| {
+            val_all_use_sites.entry(v).or_default().push((bb.id, None));
+        });
+    }
+
     for bb in &f.blocks {
         if !reachable.contains(&bb.id) {
             continue;
@@ -764,8 +790,23 @@ pub(crate) fn compute_rec_rc_plan(
                         }
                     }
                 }
-                MirInst::FieldStore { target, val, .. } => {
-                    note_sink(*target, bb.id, Some(ii));
+                MirInst::FieldStore { dst, target, field, val } => {
+                    if !super::record_cow::field_store_cow_reclaim_suppressed(
+                        *dst,
+                        val_ty_names.get(target).map(String::as_str),
+                        field,
+                        *val,
+                        &load_local_origin,
+                        mvs_cow,
+                        val_tys,
+                        val_ty_names,
+                        field_store_reclaim_sites,
+                        layouts,
+                        flat_pod_enabled,
+                        meta,
+                    ) {
+                        note_sink(*target, bb.id, Some(ii));
+                    }
                     note_sink(*val, bb.id, Some(ii));
                 }
                 MirInst::StoreIndex { target, val, .. } => {
@@ -974,31 +1015,6 @@ pub(crate) fn compute_rec_rc_plan(
     // 5b. Identify straight-line in-place `FieldStore` self-update chains on managed record locals,
     // unmanaged `inout` params, or `__mir_rmw_*` record slots
     // (`%0 = LoadLocal r; ...; %k = FieldStore(%0, ...); StoreLocal(r, %k)`).
-    let mut load_local_origin: BTreeMap<MirVal, String> = BTreeMap::new();
-    let mut load_local_pos: BTreeMap<MirVal, (BlockId, usize)> = BTreeMap::new();
-    let mut loads_by_local: BTreeMap<String, Vec<(MirVal, BlockId, usize)>> = BTreeMap::new();
-    let mut val_all_use_sites: BTreeMap<MirVal, Vec<(BlockId, Option<usize>)>> = BTreeMap::new();
-    for bb in &f.blocks {
-        if !reachable.contains(&bb.id) {
-            continue;
-        }
-        for (ii, inst) in bb.insts.iter().enumerate() {
-            if let MirInst::LoadLocal { dst, name, .. } = inst {
-                load_local_origin.insert(*dst, name.clone());
-                load_local_pos.insert(*dst, (bb.id, ii));
-                loads_by_local
-                    .entry(name.clone())
-                    .or_default()
-                    .push((*dst, bb.id, ii));
-            }
-            visit_inst_uses(inst, |v| {
-                val_all_use_sites.entry(v).or_default().push((bb.id, Some(ii)));
-            });
-        }
-        visit_term_uses(&bb.term, |v| {
-            val_all_use_sites.entry(v).or_default().push((bb.id, None));
-        });
-    }
     // Track borrowed pointer projections / raw-pointer extractions transitively derived from any
     // `LoadLocal(ln)` (including non-promoted `BlockParam`s and raw-pointer local aliases) so
     // in-place self-updates never drop an old field while a borrowed descendant stays live
@@ -1075,7 +1091,8 @@ pub(crate) fn compute_rec_rc_plan(
                 }
                 match super::borrow_release::classify_borrow_inst(inst) {
                     Some(super::borrow_release::BorrowInstKind::PtrProjection { dst, parent })
-                        if val_tys.get(&dst) == Some(&KirScalar::Ptr) =>
+                        if val_tys.get(&dst) == Some(&KirScalar::Ptr)
+                            && !mvs_cow.promoted_cow_field_loads.contains(&dst) =>
                     {
                         if let Some((lns, _, _)) = derived_from_local.get(&parent).cloned()
                             && insert_derived(&mut derived_from_local, dst, &lns, bb.id, Some(ii))
@@ -1314,28 +1331,27 @@ pub(crate) fn compute_rec_rc_plan(
                 continue;
             }
             // Conservatively skip self-referential field stores (`r.next = r`), and require
-            // affirmative old-field reclamation eligibility for managed COW field overwrites
-            // (so suppressed `field_store_reclaim_sites` never leaks an overwritten COW field).
+            // affirmative old-field reclamation eligibility for ALL non-RMW COW field overwrites
+            // (both managed locals AND unmanaged `inout` record params!).
             if val == target
                 || load_local_origin.get(val).map(String::as_str) == Some(lname.as_str())
-                || (is_managed_rec
-                    && super::record_cow::field_store_cow_reclaim_suppressed(
-                        *dst,
-                        local_ty_names
-                            .get(lname)
-                            .or_else(|| val_ty_names.get(target))
-                            .map(String::as_str),
-                        field,
-                        *val,
-                        &load_local_origin,
-                        mvs_cow,
-                        val_tys,
-                        val_ty_names,
-                        field_store_reclaim_sites,
-                        layouts,
-                        flat_pod_enabled,
-                        meta,
-                    ))
+                || super::record_cow::field_store_cow_reclaim_suppressed(
+                    *dst,
+                    local_ty_names
+                        .get(lname)
+                        .or_else(|| val_ty_names.get(target))
+                        .map(String::as_str),
+                    field,
+                    *val,
+                    &load_local_origin,
+                    mvs_cow,
+                    val_tys,
+                    val_ty_names,
+                    field_store_reclaim_sites,
+                    layouts,
+                    flat_pod_enabled,
+                    meta,
+                )
             {
                 continue;
             }
@@ -1370,28 +1386,28 @@ pub(crate) fn compute_rec_rc_plan(
                         if nval == target
                             || load_local_origin.get(nval).map(String::as_str)
                                 == Some(lname.as_str())
+                            || super::record_cow::field_store_cow_reclaim_suppressed(
+                                *ndst,
+                                local_ty_names
+                                    .get(lname)
+                                    .or_else(|| val_ty_names.get(ntarget))
+                                    .map(String::as_str),
+                                nfield,
+                                *nval,
+                                &load_local_origin,
+                                mvs_cow,
+                                val_tys,
+                                val_ty_names,
+                                field_store_reclaim_sites,
+                                layouts,
+                                flat_pod_enabled,
+                                meta,
+                            )
                             || (is_managed_rec
                                 && (!plan.owned_single_move_vals.contains(&cur)
                                     || val_all_use_sites
                                         .get(&cur)
-                                        .is_none_or(|us| us.len() != 1)
-                                    || super::record_cow::field_store_cow_reclaim_suppressed(
-                                        *ndst,
-                                        local_ty_names
-                                            .get(lname)
-                                            .or_else(|| val_ty_names.get(ntarget))
-                                            .map(String::as_str),
-                                        nfield,
-                                        *nval,
-                                        &load_local_origin,
-                                        mvs_cow,
-                                        val_tys,
-                                        val_ty_names,
-                                        field_store_reclaim_sites,
-                                        layouts,
-                                        flat_pod_enabled,
-                                        meta,
-                                    )))
+                                        .is_none_or(|us| us.len() != 1)))
                         {
                             ok = false;
                             break;

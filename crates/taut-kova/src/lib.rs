@@ -14,6 +14,7 @@ pub mod driver_bridge;
 pub mod drop_ir;
 pub mod fastbin;
 pub mod ffi_bridge;
+pub mod field_borrow_promote;
 pub mod flat_enum;
 pub mod kbc;
 pub mod kir_bridge;

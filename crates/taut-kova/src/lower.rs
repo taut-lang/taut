@@ -594,6 +594,11 @@ pub fn emit_kir_from_mir(
         } else {
             BTreeSet::new()
         };
+        super::record_cow::promote_conflicting_cow_field_loads(
+            f, &layouts, &sigs, &val_tys, &val_ty_names, &local_ty_names, &val_local_origin,
+            &val_live_local_copy, &borrowed_flat_loads, &escaping_locals, &inout_param_map,
+            &mut mvs_cow, &flat_pod_enabled, opts.meta.as_ref(), uses_taut_rt,
+        );
         let pre_stack_arr_init_set: BTreeSet<MirVal> =
             stack_arrays.init_allocs.keys().copied().collect();
         let pre_promoted_cow_bparams = super::rc_cleanup::promote_mixed_cow_block_params(
