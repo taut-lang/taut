@@ -1235,23 +1235,88 @@ comptime fn _json_validate_enum_tag_key(info TypeInfo, tag_key Text) {
     }
 }
 
-comptime fn _json_is_map_head(head Text) Bool {
-    head == "Map" || head.ends_with(".Map") || head.ends_with("__Map")
+comptime fn _json_has_explicit_trait_impl(tname Text, trait_name Text) Bool {
+    let impls = all_impls()
+    let dot_suffix = "." ++ trait_name
+    let dunder_suffix = "__" ++ trait_name
+    for i in 0..len(impls) {
+        let imp = impls[i]
+        if imp.target_ty == tname
+            && (imp.interface == trait_name || imp.interface.ends_with(dot_suffix) || imp.interface.ends_with(dunder_suffix)) {
+            return true
+        }
+    }
+    false
 }
 
-comptime fn _json_ty_mentions_owner(ty Text, owner Text, depth Int) Bool {
-    if depth > 16 {
+comptime fn _json_is_unsupported_map(head Text, arg_count Int, trait_name Text) Bool {
+    if arg_count != 2 {
         return false
+    }
+    if !(head == "Map" || head.ends_with(".Map") || head.ends_with("__Map")) {
+        return false
+    }
+    if trait_name == "JsonSchema" {
+        return !_json_has_explicit_schema_impl(head)
+    }
+    !_json_has_explicit_trait_impl(head, trait_name)
+}
+
+comptime fn _json_list_contains_str(xs List[Text], needle Text) Bool {
+    for i in 0..len(xs) {
+        if xs[i] == needle {
+            return true
+        }
+    }
+    false
+}
+
+comptime fn _json_schema_reaches_owner(ty Text, owner Text, visited List[Text], depth Int) Bool {
+    if depth > 16 {
+        compile_error("`JsonSchema` derivation recursion depth limit (16) exceeded while checking `" ++ owner ++ "` via `" ++ ty ++ "`; implement `JsonSchema` manually using `$defs`/`$ref`")
+        return true
     }
     let al = type_alias_info(ty)
     let base = if al.exists { al.base_ty } else { ty }
     let parts = type_generic_parts(base)
-    if parts.head == owner || ty == owner {
+    let head = parts.head
+    if head == owner || ty == owner {
         return true
     }
     for i in 0..len(parts.args) {
-        if _json_ty_mentions_owner(parts.args[i], owner, depth + 1) {
+        if _json_schema_reaches_owner(parts.args[i], owner, visited, depth + 1) {
             return true
+        }
+    }
+    if _json_is_int_ty(head) || _json_is_float_ty(head) || head == "Bool" || head == "Text" || head == "JsonValue"
+        || head == "Option" || head == "List" {
+        return false
+    }
+    if _json_list_contains_str(visited, head) {
+        return false
+    }
+    if _json_has_explicit_schema_impl(head) {
+        return false
+    }
+    let ti = type_info_of(head)
+    let next_visited = push(visited, head)
+    if ti.kind == "Record" {
+        for fi in 0..len(ti.fields) {
+            let rf = ti.fields[fi]
+            if !has_attr(rf, "serde.skip") {
+                if _json_schema_reaches_owner(rf.ty, owner, next_visited, depth + 1) {
+                    return true
+                }
+            }
+        }
+    } else if ti.kind == "Enum" {
+        for vi in 0..len(ti.variant_infos) {
+            let rv = ti.variant_infos[vi]
+            for pi in 0..rv.payload_count {
+                if _json_schema_reaches_owner(rv.payload_types[pi], owner, next_visited, depth + 1) {
+                    return true
+                }
+            }
         }
     }
     false
@@ -1274,8 +1339,8 @@ comptime fn _json_encode_expr(val_src Text, ty Text, depth Int) Text {
     let base = _json_resolve_base(ty)
     let parts = type_generic_parts(base)
     let head = parts.head
-    if _json_is_map_head(head) {
-        compile_error("`@derive(ToJson)` does not support `" ++ ty ++ "` (`Map[...]`); use `JsonValue` or a typed record/entry list instead")
+    if _json_is_unsupported_map(head, len(parts.args), "ToJson") {
+        compile_error("`@derive(ToJson)` does not support `" ++ ty ++ "` (`Map[K, V]`); use `JsonValue` or a typed record/entry list instead")
         return "JNull"
     }
     if _json_is_int_ty(head) {
@@ -1328,8 +1393,8 @@ comptime fn _json_decode_expr(jval_src Text, ty Text, label Text, depth Int, che
     let base = if al.exists { al.base_ty } else { ty }
     let parts = type_generic_parts(base)
     let head = parts.head
-    if _json_is_map_head(head) {
-        compile_error("`@derive(FromJson)` does not support `" ++ ty ++ "` (`Map[...]`); use `JsonValue` or a typed record/entry list instead")
+    if _json_is_unsupported_map(head, len(parts.args), "FromJson") {
+        compile_error("`@derive(FromJson)` does not support `" ++ ty ++ "` (`Map[K, V]`); use `JsonValue` or a typed record/entry list instead")
         return "JNull"
     }
     let ds = text.from_int(depth)
@@ -1461,8 +1526,8 @@ comptime fn _json_schema_expr_ext(
     let base = if al.exists { al.base_ty } else { ty }
     let parts = type_generic_parts(base)
     let head = parts.head
-    if _json_is_map_head(head) {
-        compile_error("`@derive(JsonSchema)` does not support `" ++ ty ++ "` (`Map[...]`); use `JsonValue` or a typed record/entry list instead")
+    if _json_is_unsupported_map(head, len(parts.args), "JsonSchema") {
+        compile_error("`@derive(JsonSchema)` does not support `" ++ ty ++ "` (`Map[K, V]`); use `JsonValue` or a typed record/entry list instead")
         return "JsonValue.object()"
     }
     if head == "Option" && len(parts.args) == 1 {
@@ -1715,7 +1780,7 @@ pub comptime fn derive_from_json_impl(info TypeInfo) Text {
                 }
                 discard buf_push_str(h, f"        let {local_name} = match {lookup} {{\n            Some({jv_bind}) => {inner_dec}\n            None => {none_arm}\n        }}\n")
             }
-            if !has_attr(f, "serde.skip") && f_al.exists && len(f.alias_refinement) > 0 {
+            if f_al.exists && len(f.alias_refinement) > 0 {
                 let pred = subst_ident_src(f.alias_refinement, "self", local_name)
                 let re = _json_err_expr(f"field `{key}` violates refinement `{f.ty}`")
                 discard buf_push_str(h, f"        if !({pred}) {{\n            return {re}\n        }}\n")
@@ -1838,7 +1903,7 @@ pub comptime fn derive_json_schema_impl(info TypeInfo) Text {
         for i in 0..len(info.fields) {
             let f = info.fields[i]
             if !has_attr(f, "serde.skip") {
-                if _json_ty_mentions_owner(f.ty, info.name, 0) {
+                if _json_schema_reaches_owner(f.ty, info.name, [], 0) {
                     compile_error("cannot derive `JsonSchema` for recursive record `" ++ info.name ++ "` (field `" ++ f.name ++ "` references `" ++ info.name ++ "` via `" ++ f.ty ++ "`); implement `JsonSchema` manually using `$defs`/`$ref`")
                 }
                 let key = _json_field_wire_name(f, rename_all)
@@ -1894,7 +1959,7 @@ pub comptime fn derive_json_schema_impl(info TypeInfo) Text {
             discard buf_push_str(h, f"        {{\n            var __tprop = JsonValue.object()\n            __tprop = __tprop.set(\"const\", JStr({qv}))\n            var __vprops = JsonValue.object()\n            __vprops = __vprops.set({qtag}, __tprop)\n            var __vreq = JsonValue.array()\n            __vreq = __vreq.push(JStr({qtag}))\n")
             if v.payload_count == 1 {
                 let pty = v.payload_types[0]
-                if _json_ty_mentions_owner(pty, info.name, 0) {
+                if _json_schema_reaches_owner(pty, info.name, [], 0) {
                     compile_error("cannot derive `JsonSchema` for recursive enum `" ++ info.name ++ "` (variant `" ++ v.name ++ "` references `" ++ info.name ++ "` via `" ++ pty ++ "`); implement `JsonSchema` manually using `$defs`/`$ref`")
                 }
                 let ps = _json_schema_expr(pty, "", "", (vi + 1) * 100 + 1)
@@ -1903,7 +1968,7 @@ pub comptime fn derive_json_schema_impl(info TypeInfo) Text {
                 discard buf_push_str(h, "            var __pitems = JsonValue.array()\n")
                 for pi in 0..v.payload_count {
                     let pty = v.payload_types[pi]
-                    if _json_ty_mentions_owner(pty, info.name, 0) {
+                    if _json_schema_reaches_owner(pty, info.name, [], 0) {
                         compile_error("cannot derive `JsonSchema` for recursive enum `" ++ info.name ++ "` (variant `" ++ v.name ++ "` references `" ++ info.name ++ "` via `" ++ pty ++ "`); implement `JsonSchema` manually using `$defs`/`$ref`")
                     }
                     let ps = _json_schema_expr(pty, "", "", (vi + 1) * 100 + pi * 10 + 1)

@@ -68,8 +68,32 @@ pub record DualPathRecord {
     pub is_admin      Bool = false
     @serde.skip
     pub secret_note   Option[Text]
+    @serde.skip
+    pub min_retries   MinTen = 10
     @serde.skip_if_none
     pub opt_label     Option[Text] = None
+}
+
+@serde.tag("kind")
+@serde.rename_all("snake_case")
+@derive(Eq, ToJson, FromJson, Serialize, Deserialize, JsonSchema)
+pub enum DualMultiEvent {
+    Noop
+    PingCode(UInt8)
+    TransferPair(Int, Text)
+    AuditTuple(UInt8, Option[Text], List[Int])
+}
+
+@derive(Eq, ToJson, FromJson, JsonSchema)
+pub record Map {
+    pub width  Int
+    pub height Int
+}
+
+@derive(Eq, ToJson, FromJson, JsonSchema)
+pub record LevelScene {
+    pub title Text
+    pub board Map
 }
 
 @ffi.repr(UInt8)
@@ -815,6 +839,7 @@ fn test_json_streaming_serde_parity_skip_and_empty_rename() {
         status = DualPathStatus.RunningNow,
         is_admin = false,
         secret_note = None,
+        min_retries = 10,
         opt_label = Some("tag"),
     }
     let dom_wire = encode(rec)
@@ -831,14 +856,14 @@ fn test_json_streaming_serde_parity_skip_and_empty_rename() {
         Err(_) => false
     }
 
-    // 2. `@serde.skip` fields MUST NOT be overwritten by untrusted incoming JSON
-    let tampered = "{\"jobId\":99,\"explicit_name\":\"alpha\",\"\":7,\"status\":\"running_now\",\"isAdmin\":true,\"is_admin\":true,\"secretNote\":\"leaked\",\"optLabel\":\"tag\"}"
+    // 2. `@serde.skip` fields MUST NOT be overwritten by untrusted incoming JSON (and refined default stays valid)
+    let tampered = "{\"jobId\":99,\"explicit_name\":\"alpha\",\"\":7,\"status\":\"running_now\",\"isAdmin\":true,\"is_admin\":true,\"secretNote\":\"leaked\",\"minRetries\":1,\"optLabel\":\"tag\"}"
     assert match decode[DualPathRecord](tampered) {
-        Ok(v) => !v.is_admin && v.secret_note.is_none() && v.empty_key == 7
+        Ok(v) => !v.is_admin && v.secret_note.is_none() && v.min_retries == 10 && v.empty_key == 7
         Err(_) => false
     }
     assert match from_json_string[DualPathRecord](tampered) {
-        Ok(v) => !v.is_admin && v.secret_note.is_none() && v.empty_key == 7
+        Ok(v) => !v.is_admin && v.secret_note.is_none() && v.min_retries == 10 && v.empty_key == 7
         Err(_) => false
     }
 
@@ -852,6 +877,81 @@ fn test_json_streaming_serde_parity_skip_and_empty_rename() {
     assert d_props.get("isAdmin").is_none()
     assert d_props.get("is_admin").is_none()
     assert d_props.get("secretNote").is_none()
+    assert d_props.get("minRetries").is_none()
+
+    // 4. Multi-payload enum + checked narrow `UInt8` streaming vs DOM parity
+    let e0 = DualMultiEvent.Noop
+    assert encode(e0) == to_json_string(e0)
+    assert to_json_string(e0) == "{\"kind\":\"noop\"}"
+    assert match from_json_string[DualMultiEvent]("{\"kind\":\"noop\"}") {
+        Ok(v) => v == e0
+        Err(_) => false
+    }
+
+    let e1 = DualMultiEvent.PingCode(42 as UInt8)
+    assert encode(e1) == to_json_string(e1)
+    assert to_json_string(e1) == "{\"kind\":\"ping_code\",\"value\":42}"
+    assert match from_json_string[DualMultiEvent]("{\"kind\":\"ping_code\",\"value\":42}") {
+        Ok(v) => v == e1
+        Err(_) => false
+    }
+
+    let e2 = DualMultiEvent.TransferPair(500, "usd")
+    assert encode(e2) == to_json_string(e2)
+    assert to_json_string(e2) == "{\"kind\":\"transfer_pair\",\"values\":[500,\"usd\"]}"
+    assert match from_json_string[DualMultiEvent]("{\"kind\":\"transfer_pair\",\"values\":[500,\"usd\"]}") {
+        Ok(v) => v == e2
+        Err(_) => false
+    }
+
+    let e3 = DualMultiEvent.AuditTuple(7 as UInt8, None, [1, 2, 3])
+    assert encode(e3) == to_json_string(e3)
+    assert to_json_string(e3) == "{\"kind\":\"audit_tuple\",\"values\":[7,null,[1,2,3]]}"
+    assert match from_json_string[DualMultiEvent]("{\"kind\":\"audit_tuple\",\"values\":[7,null,[1,2,3]]}") {
+        Ok(v) => v == e3
+        Err(_) => false
+    }
+
+    // Streaming checked narrow integer (`UInt8`) rejects out-of-range values (matches DOM `as?`)
+    assert match from_json_string[DualMultiEvent]("{\"kind\":\"ping_code\",\"value\":300}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert match from_json_string[DualMultiEvent]("{\"kind\":\"ping_code\",\"value\":-1}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert match from_json_string[DualMultiEvent]("{\"kind\":\"audit_tuple\",\"values\":[256,null,[]]}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    // Streaming multi-payload rejects wrong arity and mismatched `"value"`/`"values"` keys
+    assert match from_json_string[DualMultiEvent]("{\"kind\":\"transfer_pair\",\"values\":[500]}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert match from_json_string[DualMultiEvent]("{\"kind\":\"transfer_pair\",\"values\":[500,\"usd\",99]}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert match from_json_string[DualMultiEvent]("{\"kind\":\"transfer_pair\",\"value\":500}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+
+    // 5. User-defined non-generic `record Map` is NOT falsely rejected as `Map[K, V]`
+    let scene = LevelScene {
+        title = "dungeon",
+        board = Map { width = 16, height = 12 },
+    }
+    let scene_js = encode(scene)
+    assert scene_js == "{\"title\":\"dungeon\",\"board\":{\"width\":16,\"height\":12}}"
+    assert match decode[LevelScene](scene_js) {
+        Ok(v) => v == scene
+        Err(_) => false
+    }
+    let scene_sch = LevelScene.json_schema().stringify()
+    assert scene_sch.contains("\"board\":{\"type\":\"object\"")
 }
 
 @test
