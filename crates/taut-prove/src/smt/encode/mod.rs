@@ -218,20 +218,179 @@ fn is_smt_int_base_name(name: &str) -> bool {
     )
 }
 
+fn type_expr_mentions_any(ty: &TypeExpr, names: &BTreeSet<&str>) -> bool {
+    match ty {
+        TypeExpr::Named { name, args, .. } => {
+            (args.is_empty() && names.contains(name.as_str()))
+                || args.iter().any(|a| type_expr_mentions_any(a, names))
+        }
+        TypeExpr::Dyn { args, .. } | TypeExpr::Tuple(args, _) => {
+            args.iter().any(|a| type_expr_mentions_any(a, names))
+        }
+        TypeExpr::Fn { params, ret, .. } => {
+            params.iter().any(|p| type_expr_mentions_any(p, names))
+                || ret.as_deref().is_some_and(|r| type_expr_mentions_any(r, names))
+        }
+        TypeExpr::Array { elem, .. } => type_expr_mentions_any(elem, names),
+    }
+}
+
+fn stmt_contains_inner_binder(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Let { .. } | Stmt::LetTuple { .. } | Stmt::For { .. } | Stmt::While { .. } => true,
+        Stmt::Assert { cond, proof, .. } => {
+            expr_contains_inner_binder(cond)
+                || proof.as_ref().is_some_and(block_contains_inner_binder)
+        }
+        Stmt::Expr { expr, .. } | Stmt::Return { value: Some(expr), .. } => {
+            expr_contains_inner_binder(expr)
+        }
+        Stmt::Assign { target, value, .. } => {
+            expr_contains_inner_binder(target) || expr_contains_inner_binder(value)
+        }
+        Stmt::Phase { body, .. } | Stmt::Defer { body, .. } | Stmt::Ghost { body, .. } => {
+            block_contains_inner_binder(body)
+        }
+        _ => false,
+    }
+}
+
+fn block_contains_inner_binder(blk: &Block) -> bool {
+    blk.stmts.iter().any(stmt_contains_inner_binder)
+        || blk.tail.as_deref().is_some_and(expr_contains_inner_binder)
+}
+
+fn expr_contains_inner_binder(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Quantifier { .. } | ExprKind::Lambda { .. } | ExprKind::Match { .. } => true,
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
+            block_contains_inner_binder(b)
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            expr_contains_inner_binder(cond)
+                || block_contains_inner_binder(then_block)
+                || else_branch
+                    .as_deref()
+                    .is_some_and(expr_contains_inner_binder)
+        }
+        ExprKind::Binary { left, right, .. } | ExprKind::Range { start: left, end: right } => {
+            expr_contains_inner_binder(left) || expr_contains_inner_binder(right)
+        }
+        ExprKind::Unary { expr: i, .. }
+        | ExprKind::Cast { expr: i, .. }
+        | ExprKind::TryCast { expr: i, .. }
+        | ExprKind::Old(i)
+        | ExprKind::Try(i)
+        | ExprKind::Await(i)
+        | ExprKind::Field { target: i, .. }
+        | ExprKind::TupleIndex { target: i, .. }
+        | ExprKind::GenericInst { expr: i, .. } => expr_contains_inner_binder(i),
+        ExprKind::Index { target, index } => {
+            expr_contains_inner_binder(target) || expr_contains_inner_binder(index)
+        }
+        ExprKind::Call { callee, args } => {
+            expr_contains_inner_binder(callee)
+                || args.iter().any(|a| expr_contains_inner_binder(&a.value))
+        }
+        ExprKind::List(es) | ExprKind::Tuple(es) => es.iter().any(expr_contains_inner_binder),
+        ExprKind::RecordLit { fields, .. } => {
+            fields.iter().any(|(_, e)| expr_contains_inner_binder(e))
+        }
+        _ => false,
+    }
+}
+
 /// Unwraps up to 16 generic or non-generic `type_aliases` hops, instantiating generic type
-/// arguments and collecting every encountered `where` refinement predicate along the chain.
-/// Fails closed (`Err`) on cycles or alias chains exceeding 16 hops so domain bounds and
-/// refinement predicates can NEVER be silently dropped.
+/// arguments and collecting every encountered `(alias_name, where_predicate)` along the chain.
+/// Fails closed (`Err`) on cycles, alias chains exceeding 16 hops, incomplete generic arguments,
+/// or capture-prone generic alias predicates containing inner binders.
 pub(in crate::smt) fn unwrap_smt_type_aliases(
     ty: &TypeExpr,
     type_aliases: &BTreeMap<String, TypeAliasDecl>,
-) -> Result<(TypeExpr, Vec<Expr>), String> {
+) -> Result<(TypeExpr, Vec<(String, Expr)>), String> {
     let mut cur = ty.clone();
     let mut predicates = Vec::new();
     for _ in 0..16 {
         if let TypeExpr::Named { name, args, .. } = &cur
             && let Some(alias) = type_aliases.get(name)
         {
+            if alias.type_params.is_empty() && !args.is_empty() {
+                return Err(format!(
+                    "unexpected generic arguments for non-generic type alias `{}` in SMT",
+                    name
+                ));
+            }
+            if !alias.type_params.is_empty() {
+                if alias.variadic_param.is_some() && alias.predicate.is_some() {
+                    return Err(format!(
+                        "variadic refined type alias `{}` unsupported in SMT",
+                        name
+                    ));
+                }
+                if alias.variadic_param.is_none() && args.len() > alias.type_params.len() {
+                    return Err(format!(
+                        "too many generic arguments for type alias `{}` in SMT",
+                        name
+                    ));
+                }
+                let (bindings, _) = taut_syntax::resolve_type_args(
+                    &alias.type_params,
+                    &alias.type_param_defaults,
+                    alias.variadic_param.as_deref(),
+                    args,
+                );
+                let tp_set: BTreeSet<&str> = alias.type_params.iter().map(String::as_str).collect();
+                for tp in &alias.type_params {
+                    if alias.variadic_param.as_deref() == Some(tp.as_str()) {
+                        continue;
+                    }
+                    let Some(bound_ty) = bindings.get(tp) else {
+                        return Err(format!(
+                            "incomplete generic arguments for type alias `{}` (missing `{}`) in SMT",
+                            name, tp
+                        ));
+                    };
+                    // Reject uninstantiated default type expressions referencing another parameter.
+                    if alias.type_param_defaults.get(tp) == Some(bound_ty)
+                        && !args.iter().any(|a| a == bound_ty)
+                        && type_expr_mentions_any(bound_ty, &tp_set)
+                    {
+                        return Err(format!(
+                            "unresolved dependent default for `{}` on type alias `{}` in SMT",
+                            tp, name
+                        ));
+                    }
+                }
+                if let Some(raw_pred) = &alias.predicate {
+                    if expr_contains_inner_binder(raw_pred) {
+                        return Err(format!(
+                            "generic type alias `{}` refinement predicate with inner binders unsupported in SMT",
+                            name
+                        ));
+                    }
+                    let mut raw_idents = BTreeSet::new();
+                    collect_smt_idents_expr(raw_pred, &mut raw_idents);
+                    for tp in &alias.type_params {
+                        if raw_idents.contains(tp) {
+                            let valid_const_arg = matches!(
+                                bindings.get(tp),
+                                Some(TypeExpr::Named { name: arg_n, args: arg_a, .. })
+                                    if arg_a.is_empty() && !arg_n.is_empty()
+                            );
+                            if !valid_const_arg {
+                                return Err(format!(
+                                    "non-scalar generic argument for `{}` in refinement predicate of `{}`",
+                                    tp, name
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
             if alias.predicate.is_some() {
                 let Some(pred) = taut_syntax::instantiate_alias_predicate(alias, args) else {
                     return Err(format!(
@@ -239,7 +398,7 @@ pub(in crate::smt) fn unwrap_smt_type_aliases(
                         name
                     ));
                 };
-                predicates.push(pred);
+                predicates.push((name.clone(), pred));
             }
             cur = taut_syntax::instantiate_alias_base(alias, args);
             continue;

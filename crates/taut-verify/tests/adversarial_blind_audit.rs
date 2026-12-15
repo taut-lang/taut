@@ -2036,4 +2036,106 @@ pub fn bad_deep17_alias() Unit {
         "R24 P1-1: 17-deep alias chain exceeding 16-hop limit MUST fail closed: {:?}",
         deep17_alias_fail_closed.diagnostics
     );
+
+    // 10. Codex R25 P1-1: Incomplete generic alias args (`Limit` omitting `N`) MUST fail closed
+    //     rather than binding `N` to an unrelated outer local `N`!
+    let incomplete_gen_alias = check_program(
+        &parse(
+            r#"
+pub type Limit[N] = Int where self <= N
+
+pub fn bad_incomplete_gen(N Int) Unit
+    requires N == 50
+{
+    assert { forall x Limit { x <= 50 } }
+}
+"#,
+        )
+        .expect("parse incomplete_gen_alias"),
+    );
+    assert!(
+        !incomplete_gen_alias.ok,
+        "R25 P1-1: incomplete generic alias `Limit` omitting `N` MUST fail closed: {:?}",
+        incomplete_gen_alias.diagnostics
+    );
+
+    // 11. Codex R25 P1-2: Generic alias predicate with inner binder (`At[i]` capturing `i`)
+    //     MUST fail closed rather than capturing outer `i`!
+    let gen_pred_capture = check_program(
+        &parse(
+            r#"
+pub type At[N] = Int where forall i in 0..1 { self == N }
+
+pub fn bad_gen_pred_capture(i Int) Unit
+    requires i == 99
+{
+    assert { exists x At[i] { x == 0 } }
+}
+"#,
+        )
+        .expect("parse gen_pred_capture"),
+    );
+    assert!(
+        !gen_pred_capture.ok,
+        "R25 P1-2: generic alias `At[i]` whose `where` predicate has inner binder `i` MUST fail closed: {:?}",
+        gen_pred_capture.diagnostics
+    );
+
+    // 12. Codex R25 P1-3: Restricted payload domains `Option[Small]` and `GhostSeq[Small]`
+    //     MUST fail closed rather than admitting out-of-domain payloads like `Some(101)`!
+    let option_small_bad = check_program(
+        &parse(
+            r#"
+pub type Small = UInt8 where self <= 100
+
+pub fn bad_option_small() Unit {
+    assert { exists x Option[Small] { x == Some(101) } }
+}
+"#,
+        )
+        .expect("parse option_small_bad"),
+    );
+    assert!(
+        !option_small_bad.ok,
+        "R25 P1-3: `exists x Option[Small] {{ x == Some(101) }}` MUST fail closed: {:?}",
+        option_small_bad.diagnostics
+    );
+
+    let ghost_seq_small_bad = check_program(
+        &parse(
+            r#"
+pub type Small = UInt8 where self <= 100
+
+pub fn bad_ghost_seq_small() Unit {
+    assert { exists s GhostSeq[Small] { len(s) >= 0 } }
+}
+"#,
+        )
+        .expect("parse ghost_seq_small_bad"),
+    );
+    assert!(
+        !ghost_seq_small_bad.ok,
+        "R25 P1-3: `exists s GhostSeq[Small]` with restricted payload MUST fail closed: {:?}",
+        ghost_seq_small_bad.diagnostics
+    );
+
+    // 13. Codex R25 P1-4: Recursive refinement predicate `type RecA = Int where exists y RecA { y == self }`
+    //     MUST fail closed with a clean diagnostic (ZERO stack overflow)!
+    let recursive_alias_pred = check_program(
+        &parse(
+            r#"
+pub type RecA = Int where exists y RecA { y == self }
+
+pub fn bad_recursive_alias_pred() Unit {
+    assert { exists x RecA { x == 0 } }
+}
+"#,
+        )
+        .expect("parse recursive_alias_pred"),
+    );
+    assert!(
+        !recursive_alias_pred.ok,
+        "R25 P1-4: recursive alias refinement predicate `RecA` MUST fail closed cleanly without stack overflow: {:?}",
+        recursive_alias_pred.diagnostics
+    );
 }

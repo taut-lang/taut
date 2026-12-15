@@ -942,14 +942,41 @@ struct ResolvedQuantifierDomain {
     int_bounds: Option<(i128, i128)>,
     int_sk: Option<taut_syntax::ScalarKind>,
     elem_sk: Option<taut_syntax::ScalarKind>,
-    alias_predicates: Vec<Expr>,
+    alias_predicates: Vec<(String, Expr)>,
+}
+
+std::thread_local! {
+    static ACTIVE_ALIAS_PRED_NAMES: std::cell::RefCell<BTreeSet<String>> =
+        const { std::cell::RefCell::new(BTreeSet::new()) };
+}
+
+fn verify_unrestricted_container_payload(
+    owner: &str,
+    payload_ty: &TypeExpr,
+    type_aliases: &BTreeMap<String, TypeAliasDecl>,
+) -> Result<(), String> {
+    let (inner_ty, inner_preds) = unwrap_smt_type_aliases(payload_ty, type_aliases)?;
+    if !inner_preds.is_empty() {
+        return Err(format!(
+            "refined payload type `{:?}` inside `{}` quantifier binder unsupported in SMT",
+            payload_ty, owner
+        ));
+    }
+    match &inner_ty {
+        TypeExpr::Named { name, args, .. } if args.is_empty() && name == "Int" => Ok(()),
+        _ => Err(format!(
+            "restricted payload type `{:?}` inside `{}` quantifier binder unsupported in SMT",
+            payload_ty, owner
+        )),
+    }
 }
 
 /// Resolves a typed quantifier binder's domain through up to 16 generic or non-generic alias hops,
-/// collecting ALL encountered `where` refinement predicates and enforcing exact finite bounds for
-/// fixed-width integer types (`Int8`..`Int64`, `UInt8`..`UInt64`, `Byte`, `ISize`, `USize`, `Char`)
-/// while preserving `Int` as unbounded mathematical integers (Z) per D-08.
-/// Fails closed (`Err`) on alias cycles, depth exhaustion (> 16 hops), or unresolved/non-concrete
+/// collecting ALL encountered `(alias_name, where_predicate)` entries and enforcing exact finite
+/// bounds for fixed-width integer types (`Int8`..`Int64`, `UInt8`..`UInt64`, `Byte`, `ISize`,
+/// `USize`, `Char`) while preserving `Int` as unbounded mathematical integers (Z) per D-08.
+/// Fails closed (`Err`) on alias cycles, depth exhaustion (> 16 hops), recursive refinement
+/// predicates, restricted `Option`/`Result`/`Ghost*` payload types, or unresolved/non-concrete
 /// integer-sorted types (e.g. unresolved generic type parameters `T` or unknown aliases).
 fn resolve_quantifier_binder_domain(
     ty: &TypeExpr,
@@ -957,8 +984,40 @@ fn resolve_quantifier_binder_domain(
     type_aliases: &BTreeMap<String, TypeAliasDecl>,
 ) -> Result<ResolvedQuantifierDomain, String> {
     let (base_ty, alias_predicates) = unwrap_smt_type_aliases(ty, type_aliases)?;
+    if !alias_predicates.is_empty() {
+        ACTIVE_ALIAS_PRED_NAMES.with(|cell| -> Result<(), String> {
+            let active = cell.borrow();
+            if active.len() >= 4 {
+                return Err(format!(
+                    "nested type alias refinement predicates exceed maximum depth in quantifier binder `{:?}`",
+                    ty
+                ));
+            }
+            for (aname, _) in &alias_predicates {
+                if active.contains(aname) {
+                    return Err(format!(
+                        "recursive refinement predicate on type alias `{}` in quantifier binder unsupported in SMT",
+                        aname
+                    ));
+                }
+            }
+            Ok(())
+        })?;
+    }
     let elem_sk = resolve_smt_elem_scalar_kind(&base_ty, type_aliases);
     if qsort != SmtSort::Int {
+        // Fail closed if `Option[T]`, `Result[T, E]`, or parameterized `Ghost*[...]` carries a
+        // fixed-width or refined payload type (e.g. `Option[Small]`, `Option[UInt8]`, `GhostSeq[Small]`).
+        if let TypeExpr::Named { name, args, .. } = &base_ty
+            && matches!(
+                name.as_str(),
+                "Option" | "Result" | "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset"
+            )
+        {
+            for arg in args {
+                verify_unrestricted_container_payload(name, arg, type_aliases)?;
+            }
+        }
         return Ok(ResolvedQuantifierDomain {
             int_bounds: None,
             int_sk: None,
@@ -1016,12 +1075,12 @@ fn format_smt_conj(terms: &[String]) -> String {
     }
 }
 
-fn pred_mentions_binder_ident(preds: &[Expr], raw_var: &str, raw_v_s: &str) -> bool {
+fn pred_mentions_binder_ident(preds: &[(String, Expr)], raw_var: &str, raw_v_s: &str) -> bool {
     if preds.is_empty() {
         return false;
     }
     let mut idents = BTreeSet::new();
-    for p in preds {
+    for (_, p) in preds {
         collect_smt_idents_expr(p, &mut idents);
     }
     idents.remove("self");
@@ -1049,9 +1108,31 @@ fn encode_alias_domain_guards(
     if !domain.alias_predicates.is_empty() {
         let mut pred_subst = pre_binder_subst.clone();
         pred_subst.insert("self".to_string(), v_s.to_string());
+        let added_names: Vec<String> = ACTIVE_ALIAS_PRED_NAMES.with(|cell| {
+            let mut active = cell.borrow_mut();
+            let mut added = Vec::new();
+            for (aname, _) in &domain.alias_predicates {
+                if active.insert(aname.clone()) {
+                    added.push(aname.clone());
+                }
+            }
+            added
+        });
+        struct ActiveAliasReset(Vec<String>);
+        impl Drop for ActiveAliasReset {
+            fn drop(&mut self) {
+                ACTIVE_ALIAS_PRED_NAMES.with(|cell| {
+                    let mut active = cell.borrow_mut();
+                    for name in &self.0 {
+                        active.remove(name);
+                    }
+                });
+            }
+        }
+        let _active_guard = ActiveAliasReset(added_names);
         with_active_int_var_kinds(inner_int_kinds, || {
             with_active_elem_int_kinds(inner_elem_kinds, || -> Result<(), String> {
-                for pred in &domain.alias_predicates {
+                for (_, pred) in &domain.alias_predicates {
                     let pred_s = encode_expr_with_float_env_and_aliases(
                         pred,
                         &pred_subst,
@@ -1143,7 +1224,7 @@ pub(super) fn encode_quantifier_with_auto_triggers(
                 collect_smt_idents_expr(t, &mut used);
             }
             if let Some(d) = &domain {
-                for p in &d.alias_predicates {
+                for (_, p) in &d.alias_predicates {
                     collect_smt_idents_expr(p, &mut used);
                 }
             }
@@ -1369,7 +1450,7 @@ pub(super) fn encode_quantifier_with_auto_triggers(
             used.extend(bound_smt_set.iter().cloned());
             collect_smt_idents_expr(cur_body, &mut used);
             if let Some(d) = &domain {
-                for p in &d.alias_predicates {
+                for (_, p) in &d.alias_predicates {
                     collect_smt_idents_expr(p, &mut used);
                 }
             }
