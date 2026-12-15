@@ -680,7 +680,7 @@ fn collect_runtime_calls_block(
             Stmt::Let { value, .. } => {
                 collect_runtime_calls_expr(value, known_fns, known_methods, out_edges);
             }
-            Stmt::LetTuple { value, .. } => {
+            Stmt::LetTuple { value, .. } | Stmt::LetRecord { value, .. } => {
                 collect_runtime_calls_expr(value, known_fns, known_methods, out_edges);
             }
             Stmt::Assign { target, value, .. } => {

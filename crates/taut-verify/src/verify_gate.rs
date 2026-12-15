@@ -212,7 +212,13 @@ pub(crate) struct ProgramRegistry {
     pub(crate) enums: BTreeMap<String, Vec<String>>,
     enum_variants: BTreeSet<String>,
     /// Canonical fn name -> required canonical gate fn names + attribute span.
-    required_gates: BTreeMap<String, Vec<(String, Span)>>,
+    pub(crate) required_gates: BTreeMap<String, Vec<(String, Span)>>,
+    /// Trait (`Item::Interface`) supertrait names (canonical & short stem).
+    pub(crate) trait_supertraits: BTreeMap<String, Vec<String>>,
+    /// `(trait_name, method_name)` -> required canonical gate fn names + attribute span.
+    pub(crate) trait_method_gates: BTreeMap<(String, String), Vec<(String, Span)>>,
+    /// Concrete type name -> implemented trait names (`impl Trait for Type`).
+    pub(crate) type_impl_traits: BTreeMap<String, Vec<String>>,
     /// `(pkg_id, short_linear_record_name)` -> `@verify.gate` function names that construct `T { ... }`.
     pub(crate) gate_minted_linear_types: BTreeMap<(u32, String), BTreeSet<String>>,
     /// Unauthenticated non-`@verify.gate` minting helper canon fn -> `(linear_ty, mint_span)`.
@@ -231,6 +237,9 @@ impl ProgramRegistry {
             enums: BTreeMap::new(),
             enum_variants: BTreeSet::new(),
             required_gates: BTreeMap::new(),
+            trait_supertraits: BTreeMap::new(),
+            trait_method_gates: BTreeMap::new(),
+            type_impl_traits: BTreeMap::new(),
             gate_minted_linear_types: BTreeMap::new(),
             unauth_mint_helpers: BTreeMap::new(),
         };
@@ -309,8 +318,16 @@ impl ProgramRegistry {
             }
         }
 
-        // Second pass: resolve and validate `@verify.requires_gate(...)` declarations.
+        // Second pass: resolve and validate `@verify.requires_gate(...)` declarations
+        // on functions, `impl` methods, and `trait` (`Item::Interface`) methods.
         let mut referenced_gates: BTreeSet<String> = BTreeSet::new();
+        crate::verify_gate_trait::validate_gate_only_raw_decls(program, diags);
+        crate::verify_gate_trait::register_trait_method_gates(
+            program,
+            &mut reg,
+            &mut referenced_gates,
+            diags,
+        );
         for item in &program.items {
             match item {
                 Item::Fn(f) => {
@@ -336,6 +353,7 @@ impl ProgramRegistry {
                 _ => {}
             }
         }
+        crate::verify_gate_trait::check_trait_impl_gate_liskov(program, &mut reg, diags);
 
         // Fail closed on standalone `@verify.gate` declarations that return an unchecked type
         // (e.g. `Int`, custom `enum`, `Unit`, non-`@linear` record) without explicit polarity
@@ -359,6 +377,10 @@ impl ProgramRegistry {
         collect_unauth_mint_helpers(program, hir, &mut reg);
 
         reg
+    }
+
+    pub(crate) fn resolve_alias_chain_pub(&self, ty: &TypeExpr) -> TypeExpr {
+        self.resolve_alias_chain(ty)
     }
 
     fn resolve_alias_chain(&self, ty: &TypeExpr) -> TypeExpr {
@@ -770,16 +792,16 @@ impl ProgramRegistry {
         None
     }
 
-    fn collect_requires_gate(
-        &mut self,
-        f: &FnDecl,
-        canon: &str,
+    pub(crate) fn collect_requires_gate_attrs(
+        &self,
+        attrs: &[Attr],
+        owner_display: &str,
         pkg_id: u32,
         referenced_gates: &mut BTreeSet<String>,
         diags: &mut Vec<Diagnostic>,
-    ) {
+    ) -> Vec<(String, Span)> {
         let mut reqs: Vec<(String, Span)> = Vec::new();
-        for a in &f.attrs {
+        for a in attrs {
             if a.name != "verify.requires_gate" {
                 continue;
             }
@@ -788,7 +810,7 @@ impl ProgramRegistry {
                     code: "E0763".into(),
                     message: format!(
                         "`@verify.requires_gate` on `{}` requires at least one `@verify.gate` function name",
-                        pretty_fn_name(canon)
+                        owner_display
                     ),
                     span: a.span,
                     notes: vec!["example: `@verify.requires_gate(check_auth)`".into()],
@@ -804,8 +826,7 @@ impl ProgramRegistry {
                         code: "E0763".into(),
                         message: format!(
                             "unknown `@verify.requires_gate` argument `{}` on `{}`",
-                            k,
-                            pretty_fn_name(canon)
+                            k, owner_display
                         ),
                         span: a.span,
                         notes: vec![
@@ -820,7 +841,7 @@ impl ProgramRegistry {
                         code: "E0763".into(),
                         message: format!(
                             "`@verify.requires_gate` argument on `{}` must be a function name",
-                            pretty_fn_name(canon)
+                            owner_display
                         ),
                         span: arg.value.span,
                         notes: vec!["example: `@verify.requires_gate(halt_allowed)`".into()],
@@ -834,9 +855,7 @@ impl ProgramRegistry {
                             code: "E0763".into(),
                             message: format!(
                                 "`@verify.requires_gate({})` on `{}` references unknown function `{}`",
-                                raw_gate,
-                                pretty_fn_name(canon),
-                                raw_gate
+                                raw_gate, owner_display, raw_gate
                             ),
                             span: arg.value.span,
                             notes: vec![format!(
@@ -854,7 +873,7 @@ impl ProgramRegistry {
                                 message: format!(
                                     "`@verify.requires_gate({})` on `{}` references `{}`, which is not annotated with `@verify.gate`",
                                     raw_gate,
-                                    pretty_fn_name(canon),
+                                    owner_display,
                                     pretty_fn_name(&resolved)
                                 ),
                                 span: arg.value.span,
@@ -874,7 +893,7 @@ impl ProgramRegistry {
                                     &resolved,
                                     ret_desc,
                                     arg.value.span,
-                                    Some(canon),
+                                    Some(owner_display),
                                 ));
                             }
                             if !reqs.iter().any(|(g, _)| g == &resolved) {
@@ -885,6 +904,25 @@ impl ProgramRegistry {
                 }
             }
         }
+        reqs
+    }
+
+    fn collect_requires_gate(
+        &mut self,
+        f: &FnDecl,
+        canon: &str,
+        pkg_id: u32,
+        referenced_gates: &mut BTreeSet<String>,
+        diags: &mut Vec<Diagnostic>,
+    ) {
+        let owner_disp = pretty_fn_name(canon);
+        let reqs = self.collect_requires_gate_attrs(
+            &f.attrs,
+            &owner_disp,
+            pkg_id,
+            referenced_gates,
+            diags,
+        );
         if !reqs.is_empty() {
             if self.fns.get(canon).is_some_and(|m| m.is_entrypoint) {
                 for (g, gspan) in &reqs {
@@ -892,14 +930,14 @@ impl ProgramRegistry {
                         code: "E0763".into(),
                         message: format!(
                             "entrypoint `{}` cannot defer `@verify.requires_gate({})` to external callers",
-                            pretty_fn_name(canon),
+                            owner_disp,
                             pretty_fn_name(g)
                         ),
                         span: *gspan,
                         notes: vec![format!(
                             "call `@verify.gate` function `{}` directly inside `{}` before invoking any gated sink",
                             pretty_fn_name(g),
-                            pretty_fn_name(canon)
+                            owner_disp
                         )],
                         counterexample: BTreeMap::new(),
                     });
@@ -1066,6 +1104,8 @@ struct GateDominanceChecker<'a> {
     hir: &'a VerifiedHir,
     caller_pkg: u32,
     fn_display: String,
+    type_param_bounds: BTreeMap<String, Vec<String>>,
+    param_tys: BTreeMap<String, TypeExpr>,
     break_stack: Vec<Vec<GateFlowState>>,
     diags: &'a mut Vec<Diagnostic>,
     proofs: &'a mut Vec<ProofRecord>,
@@ -1077,10 +1117,11 @@ impl<'a> GateDominanceChecker<'a> {
         hir: &'a VerifiedHir,
         f: &FnDecl,
         canon: &str,
+        extra_bounds: Option<&BTreeMap<String, Vec<String>>>,
         diags: &'a mut Vec<Diagnostic>,
         proofs: &'a mut Vec<ProofRecord>,
     ) {
-        if reg.required_gates.is_empty() {
+        if reg.required_gates.is_empty() && !crate::verify_gate_trait::has_any_trait_gates(reg) {
             return;
         }
         let Some(meta) = reg.fns.get(canon) else {
@@ -1097,17 +1138,71 @@ impl<'a> GateDominanceChecker<'a> {
                 init_gates.insert(g.clone());
             }
         }
+        let mut type_param_bounds = extra_bounds.cloned().unwrap_or_default();
+        for (k, v) in &f.type_param_bounds {
+            type_param_bounds.entry(k.clone()).or_default().extend(v.iter().cloned());
+        }
+        let mut param_tys = BTreeMap::new();
+        for p in &f.params {
+            param_tys.insert(p.name.clone(), p.ty.clone());
+        }
         let mut checker = Self {
             reg,
             hir,
             caller_pkg: meta.pkg_id,
             fn_display: pretty_fn_name(canon),
+            type_param_bounds,
+            param_tys,
             break_stack: Vec::new(),
             diags,
             proofs,
         };
         let mut state = GateFlowState::entry(init_gates);
         checker.analyze_block(&f.body, &mut state);
+    }
+
+    fn check_trait_default_body(
+        reg: &'a ProgramRegistry,
+        hir: &'a VerifiedHir,
+        iface: &InterfaceDecl,
+        m: &InterfaceMethodDecl,
+        body: &Block,
+        pkg_id: u32,
+        diags: &'a mut Vec<Diagnostic>,
+        proofs: &'a mut Vec<ProofRecord>,
+    ) {
+        if reg.required_gates.is_empty() && !crate::verify_gate_trait::has_any_trait_gates(reg) {
+            return;
+        }
+        let mut init_gates = BTreeSet::new();
+        if let Some((_, reqs)) =
+            crate::verify_gate_trait::lookup_trait_method_gates(reg, &[iface.name.clone()], &m.name)
+        {
+            for (g, _) in reqs {
+                init_gates.insert(g);
+            }
+        }
+        let mut type_param_bounds = iface.type_param_bounds.clone();
+        for (k, v) in &m.type_param_bounds {
+            type_param_bounds.entry(k.clone()).or_default().extend(v.iter().cloned());
+        }
+        let mut param_tys = BTreeMap::new();
+        for p in &m.params {
+            param_tys.insert(p.name.clone(), p.ty.clone());
+        }
+        let mut checker = Self {
+            reg,
+            hir,
+            caller_pkg: pkg_id,
+            fn_display: format!("{}.{}", short_type_stem(&iface.name), m.name),
+            type_param_bounds,
+            param_tys,
+            break_stack: Vec::new(),
+            diags,
+            proofs,
+        };
+        let mut state = GateFlowState::entry(init_gates);
+        checker.analyze_block(body, &mut state);
     }
 
     fn collect_mutated_vars_in_block(blk: &Block, out: &mut BTreeSet<String>) {
@@ -1119,7 +1214,9 @@ impl<'a> GateDominanceChecker<'a> {
                     }
                     Self::collect_mutated_vars_in_expr(value, out);
                 }
-                Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
+                Stmt::Let { value, .. }
+                | Stmt::LetTuple { value, .. }
+                | Stmt::LetRecord { value, .. } => {
                     Self::collect_mutated_vars_in_expr(value, out);
                 }
                 Stmt::While { cond, body, .. } => {
@@ -1524,6 +1621,14 @@ impl<'a> GateDominanceChecker<'a> {
                     state.invalidate_var(n);
                 }
             }
+            Stmt::LetRecord { fields, value, .. } => {
+                self.analyze_expr(value, state, false);
+                for (_, bname, _) in fields {
+                    if bname != "_" {
+                        state.invalidate_var(bname);
+                    }
+                }
+            }
             Stmt::Assign { target, value, .. } => {
                 self.analyze_expr(value, state, false);
                 if let ExprKind::Ident(v) = &target.kind {
@@ -1850,6 +1955,49 @@ impl<'a> GateDominanceChecker<'a> {
                     {
                         state.dominated.insert(canon);
                     }
+                } else if let Some((sink_disp, trait_reqs)) =
+                    crate::verify_gate_trait::resolve_trait_call_gates(
+                        self.reg,
+                        self.hir,
+                        expr,
+                        callee,
+                        &self.type_param_bounds,
+                        &self.param_tys,
+                    )
+                {
+                    for (gate_canon, _) in &trait_reqs {
+                        if state.dominated.contains(gate_canon) {
+                            self.proofs.push(ProofRecord {
+                                obligation: format!(
+                                    "gated trait sink `{}` dominated by `@verify.gate` `{}` in `{}`",
+                                    sink_disp,
+                                    pretty_fn_name(gate_canon),
+                                    self.fn_display
+                                ),
+                                tier: ProofTier::L0Fast,
+                                span: expr.span,
+                            });
+                        } else {
+                            self.diags.push(Diagnostic {
+                                code: "E0763".into(),
+                                message: format!(
+                                    "call to gated trait sink `{}` in `{}` is not dominated by `@verify.gate` function `{}` on all paths",
+                                    sink_disp,
+                                    self.fn_display,
+                                    pretty_fn_name(gate_canon)
+                                ),
+                                span: expr.span,
+                                notes: vec![format!(
+                                    "guard every path reaching `{}` with a verified positive outcome of `{}` (or annotate `{}` with `@verify.requires_gate({})` if callers must enforce the gate)",
+                                    sink_disp,
+                                    pretty_fn_name(gate_canon),
+                                    self.fn_display,
+                                    pretty_fn_name(gate_canon)
+                                )],
+                                counterexample: BTreeMap::new(),
+                            });
+                        }
+                    }
                 }
             }
             ExprKind::Try(inner) => {
@@ -2030,6 +2178,7 @@ pub fn check_d72_linear_and_gates(program: &Program, hir: &VerifiedHir) -> D72Au
                     hir,
                     f,
                     &f.name,
+                    None,
                     &mut report.diagnostics,
                     &mut report.proofs,
                 );
@@ -2044,9 +2193,31 @@ pub fn check_d72_linear_and_gates(program: &Program, hir: &VerifiedHir) -> D72Au
                         hir,
                         m,
                         &canon,
+                        Some(&imp.type_param_bounds),
                         &mut report.diagnostics,
                         &mut report.proofs,
                     );
+                }
+            }
+            Item::Interface(iface) if !is_std_file(program, iface.span.file_id) => {
+                let pkg_id = program
+                    .file_packages
+                    .get(iface.span.file_id as usize)
+                    .copied()
+                    .unwrap_or(0);
+                for m in &iface.methods {
+                    if let Some(body) = &m.default_body {
+                        GateDominanceChecker::check_trait_default_body(
+                            &reg,
+                            hir,
+                            iface,
+                            m,
+                            body,
+                            pkg_id,
+                            &mut report.diagnostics,
+                            &mut report.proofs,
+                        );
+                    }
                 }
             }
             _ => {}

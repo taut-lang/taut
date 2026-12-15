@@ -33,6 +33,7 @@ pub enum DesugarOrigin {
     RecordUpdate,
     CompoundAssign,
     LetTuple,
+    LetRecord,
     ForLoop,
     TryOp,
     Bitfield,
@@ -434,7 +435,9 @@ impl NodeIdAssigner {
 
     fn visit_stmt(&mut self, stmt: &mut Stmt) {
         match stmt {
-            Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => self.visit_expr(value),
+            Stmt::Let { value, .. }
+            | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. } => self.visit_expr(value),
             Stmt::Assign {
                 id,
                 target,
@@ -890,7 +893,9 @@ impl NodeIdCollector {
 
     fn visit_stmt(&mut self, stmt: &Stmt) {
         match stmt {
-            Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => self.visit_expr(value),
+            Stmt::Let { value, .. }
+            | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. } => self.visit_expr(value),
             Stmt::Assign {
                 id,
                 target,

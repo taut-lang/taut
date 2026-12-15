@@ -1329,6 +1329,11 @@ impl<'a> FnLowerer<'a> {
                         }
                     }
                 }
+                Stmt::LetRecord { ty, fields, value, span, .. } => {
+                    if !self.lower_let_record_stmt(ty, fields, value, *span) {
+                        break;
+                    }
+                }
                 Stmt::Assign { id: stmt_id, target, op, value, span: assign_span } => {
                     self.cur_span = *assign_span;
                     match &target.kind {

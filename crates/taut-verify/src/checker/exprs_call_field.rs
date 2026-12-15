@@ -295,7 +295,9 @@ impl CheckerCtx {
                         {
                             self.check_bitfield_raw_arity(args, expr.span);
                             *lambdas_checked = true;
-                        } else if field == "raw" && self.distinct_type_info(&recv_ty).is_some() {
+                        } else if field == "raw"
+                            && let Some((ta, _)) = self.distinct_type_info(&recv_ty)
+                        {
                             if !args.is_empty() {
                                 self.acc.diagnostics.push(Diagnostic {
                                     code: "E0202".into(),
@@ -307,8 +309,11 @@ impl CheckerCtx {
                                     notes: vec![],
                                     counterexample: BTreeMap::new(),
                                 });
-                            } else if expr.id.is_valid() {
-                                self.acc.hir.distinct_raw_nodes.insert(expr.id);
+                            } else {
+                                self.check_distinct_raw_gate_policy(&ta, &recv_ty, cur_fn, expr.span);
+                                if expr.id.is_valid() {
+                                    self.acc.hir.distinct_raw_nodes.insert(expr.id);
+                                }
                             }
                             *lambdas_checked = true;
                         } else if let Some(res) = self.resolve_method_overload(&recv_ty, field, &[], args, var_types, expr.span) {
@@ -339,6 +344,28 @@ impl CheckerCtx {
                                         active_mutate,
                                         expr.span,
                                     );
+                                    if field == "tag"
+                                        && args.is_empty()
+                                        && matches!(self.resolve_base_type(&recv_ty), TypeExpr::Named { ref name, .. } if self.defs.enums.get(name).is_some_and(|e| taut_syntax::layout::explicit_int_repr_attr(&e.attrs).is_some() && e.variants.iter().all(|v| v.fields.is_empty())))
+                                    {
+                                        if let Some(sym) = self
+                                            .fn_state
+                                            .cur_call_ret_syms
+                                            .get(&(expr.span.start, expr.span.end))
+                                            .cloned()
+                                        {
+                                            if let Some(src_path) = expr_simple_path(target) {
+                                                env.diffs.insert((sym.clone(), src_path.clone()), 0);
+                                                env.diffs.insert((src_path.clone(), sym.clone()), 0);
+                                                env.add_linear_var_eq(&sym, &src_path);
+                                            }
+                                            smt_int_vars.insert(sym.clone());
+                                            smt_premises.push((
+                                                Self::make_bind_eq(sym, expr.clone(), expr.span),
+                                                BTreeMap::new(),
+                                            ));
+                                        }
+                                    }
                                 }
                                 Err(diag) => self.acc.diagnostics.push(diag),
                             }
@@ -448,7 +475,9 @@ impl CheckerCtx {
                     {
                         self.check_bitfield_raw_arity(args, expr.span);
                         *lambdas_checked = true;
-                    } else if field == "raw" && self.distinct_type_info(&recv_ty).is_some() {
+                    } else if field == "raw"
+                        && let Some((ta, _)) = self.distinct_type_info(&recv_ty)
+                    {
                         if !args.is_empty() {
                             self.acc.diagnostics.push(Diagnostic {
                                 code: "E0202".into(),
@@ -460,8 +489,11 @@ impl CheckerCtx {
                                 notes: vec![],
                                 counterexample: BTreeMap::new(),
                             });
-                        } else if expr.id.is_valid() {
-                            self.acc.hir.distinct_raw_nodes.insert(expr.id);
+                        } else {
+                            self.check_distinct_raw_gate_policy(&ta, &recv_ty, cur_fn, expr.span);
+                            if expr.id.is_valid() {
+                                self.acc.hir.distinct_raw_nodes.insert(expr.id);
+                            }
                         }
                         *lambdas_checked = true;
                     } else if let Some(res) = self.resolve_method_overload(&recv_ty, field, &[], args, var_types, expr.span) {
@@ -492,6 +524,28 @@ impl CheckerCtx {
                                     active_mutate,
                                     expr.span,
                                 );
+                                if field == "tag"
+                                    && args.is_empty()
+                                    && matches!(self.resolve_base_type(&recv_ty), TypeExpr::Named { ref name, .. } if self.defs.enums.get(name).is_some_and(|e| taut_syntax::layout::explicit_int_repr_attr(&e.attrs).is_some() && e.variants.iter().all(|v| v.fields.is_empty())))
+                                {
+                                    if let Some(sym) = self
+                                        .fn_state
+                                        .cur_call_ret_syms
+                                        .get(&(expr.span.start, expr.span.end))
+                                        .cloned()
+                                    {
+                                        if let Some(src_path) = expr_simple_path(target) {
+                                            env.diffs.insert((sym.clone(), src_path.clone()), 0);
+                                            env.diffs.insert((src_path.clone(), sym.clone()), 0);
+                                            env.add_linear_var_eq(&sym, &src_path);
+                                        }
+                                        smt_int_vars.insert(sym.clone());
+                                        smt_premises.push((
+                                            Self::make_bind_eq(sym, expr.clone(), expr.span),
+                                            BTreeMap::new(),
+                                        ));
+                                    }
+                                }
                             }
                             Err(diag) => self.acc.diagnostics.push(diag),
                         }
@@ -937,6 +991,28 @@ impl CheckerCtx {
                                         active_mutate,
                                         expr.span,
                                     );
+                                    if field == "tag"
+                                        && args.is_empty()
+                                        && matches!(self.resolve_base_type(&recv_ty), TypeExpr::Named { ref name, .. } if self.defs.enums.get(name).is_some_and(|e| taut_syntax::layout::explicit_int_repr_attr(&e.attrs).is_some() && e.variants.iter().all(|v| v.fields.is_empty())))
+                                    {
+                                        if let Some(sym) = self
+                                            .fn_state
+                                            .cur_call_ret_syms
+                                            .get(&(expr.span.start, expr.span.end))
+                                            .cloned()
+                                        {
+                                            if let Some(src_path) = expr_simple_path(target) {
+                                                env.diffs.insert((sym.clone(), src_path.clone()), 0);
+                                                env.diffs.insert((src_path.clone(), sym.clone()), 0);
+                                                env.add_linear_var_eq(&sym, &src_path);
+                                            }
+                                            smt_int_vars.insert(sym.clone());
+                                            smt_premises.push((
+                                                Self::make_bind_eq(sym, expr.clone(), expr.span),
+                                                BTreeMap::new(),
+                                            ));
+                                        }
+                                    }
                                 }
                                 Err(diag) => self.acc.diagnostics.push(diag),
                             }

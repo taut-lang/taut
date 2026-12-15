@@ -63,6 +63,7 @@ pub fn audit_stmt_ide_coverage(stmt: &Stmt) -> IdeCoverage {
     match stmt {
         Stmt::Let { .. }
         | Stmt::LetTuple { .. }
+        | Stmt::LetRecord { .. }
         | Stmt::Assign { .. }
         | Stmt::Return { .. }
         | Stmt::Assert { .. }
@@ -252,7 +253,9 @@ fn collect_block_spans(blk: &Block, off: usize, out: &mut Vec<(usize, usize)>) {
     push_if_contains(blk.span, off, out);
     for stmt in &blk.stmts {
         match stmt {
-            Stmt::Let { value, span, .. } | Stmt::LetTuple { value, span, .. } => {
+            Stmt::Let { value, span, .. }
+            | Stmt::LetTuple { value, span, .. }
+            | Stmt::LetRecord { value, span, .. } => {
                 let end = value.span.end.max(span.end);
                 if span.start <= off && off <= end {
                     out.push((span.start, end));
@@ -433,6 +436,7 @@ pub fn find_record_lit_field_owner(prog: &Program, cursor_off: usize, word: &str
             match stmt {
                 Stmt::Let { value, .. }
                 | Stmt::LetTuple { value, .. }
+                | Stmt::LetRecord { value, .. }
                 | Stmt::Expr { expr: value, .. } => visit_expr(value, off, word, best),
                 Stmt::Assign { target, value, .. } => {
                     visit_expr(target, off, word, best);
@@ -693,6 +697,16 @@ pub fn resolve_local_binding_span(prog: &Program, cursor_off: usize, name: &str)
                         *found = Some(*span);
                     }
                 }
+                Stmt::LetRecord { fields, value, .. } => {
+                    if value.span.start <= off && off <= value.span.end {
+                        scan_expr(value, off, name, found);
+                    }
+                    for (_, bname, fsp) in fields {
+                        if bname == name && fsp.start <= off {
+                            *found = Some(*fsp);
+                        }
+                    }
+                }
                 Stmt::For { binding, body, span, .. }
                     if body.span.start <= off && off <= body.span.end =>
                 {
@@ -929,6 +943,9 @@ pub fn walk_block_for_inlay_hints<V: InlayHintVisitor>(
             Stmt::LetTuple { names, ty, value, span, .. } => {
                 walk_expr_for_inlay_hints(value, locals, visitor);
                 visitor.on_let_tuple(names, ty.as_ref(), value, *span, locals);
+            }
+            Stmt::LetRecord { value, .. } => {
+                walk_expr_for_inlay_hints(value, locals, visitor);
             }
             Stmt::Expr { expr, .. } => walk_expr_for_inlay_hints(expr, locals, visitor),
             Stmt::Return { value: Some(v), .. } => walk_expr_for_inlay_hints(v, locals, visitor),

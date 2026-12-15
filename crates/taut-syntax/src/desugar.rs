@@ -131,6 +131,7 @@ fn check_stmt_closed(stmt: &Stmt, ctx: &str) -> Result<(), String> {
     match stmt {
         Stmt::Let { value, .. }
         | Stmt::LetTuple { value, .. }
+        | Stmt::LetRecord { value, .. }
         | Stmt::Expr { expr: value, .. } => check_expr_closed(value, ctx),
         Stmt::Assign { target, value, .. } => {
             check_expr_closed(target, ctx)?;

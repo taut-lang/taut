@@ -96,6 +96,7 @@ pub(crate) fn compute_program_fn_modifies(
                 }
                 Stmt::Let { value, .. }
                 | Stmt::LetTuple { value, .. }
+                | Stmt::LetRecord { value, .. }
                 | Stmt::Expr { expr: value, .. }
                 | Stmt::Return { value: Some(value), .. } => {
                     collect_calls_in_expr_mod(value, inout_params, direct, inout_calls);

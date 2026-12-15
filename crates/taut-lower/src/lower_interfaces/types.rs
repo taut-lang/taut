@@ -916,6 +916,24 @@ impl LowerCtx {
                         }
                     }
                 }
+                Stmt::LetRecord { ty, fields, value, .. } => {
+                    for (fname, bname, fspan) in fields {
+                        if bname != "_" {
+                            let fexpr = Expr {
+                                kind: ExprKind::Field {
+                                    target: Box::new(value.clone()),
+                                    field: fname.clone(),
+                                },
+                                span: *fspan,
+                                id: Default::default(),
+                            };
+                            let mut tmp_vars = var_types.clone();
+                            tmp_vars.insert("__rec_tmp".into(), ty.clone());
+                            let fty = self.infer_expr_ty(&fexpr, &tmp_vars);
+                            var_types.insert(bname.clone(), fty);
+                        }
+                    }
+                }
                 _ => {}
             }
         }

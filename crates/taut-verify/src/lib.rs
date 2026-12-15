@@ -25,6 +25,7 @@ pub mod rss_profile;
 pub mod trap_report;
 pub mod verify_gate;
 pub(crate) mod verify_gate_linear;
+pub(crate) mod verify_gate_trait;
 
 pub use taut_prove::{
     dep_kernel, ghost, l0, lean4, mir_verify, modelcheck, proof_kernel, sep_logic, smt,

@@ -560,7 +560,7 @@ impl CheckerCtx {
             }
             ExprKind::Call { callee, args } => {
                 if let ExprKind::Field { target, field } = &callee.kind {
-                    if field == "raw" && args.is_empty() && self.expr_smt_encodable(target) {
+                    if (field == "raw" || field == "tag") && args.is_empty() && self.expr_smt_encodable(target) {
                         return true;
                     }
                     if field == "from_raw"

@@ -265,6 +265,9 @@ pub(super) struct FnCheckState {
     /// Unproved narrowing/sign-changing `as` integer casts encountered in the current function
     /// (reported as `E0622` when `@verify.checkfree` is active).
     pub(super) cur_unproved_narrow_casts: Vec<(NodeId, Span, String)>,
+    /// Checker-resolved RHS `TypeExpr` for `Stmt::LetRecord` (keyed by valid `value.id`), so
+    /// `mir_linear` inspects concrete instantiated generic args (e.g. `Box[Token]`).
+    pub(super) cur_let_record_rhs_tys: HashMap<NodeId, TypeExpr>,
 }
 
 impl FnCheckState {
@@ -301,6 +304,7 @@ impl FnCheckState {
         self.expr_abs_ints.clear();
         self.cur_distinct_raw_origins.clear();
         self.cur_unproved_narrow_casts.clear();
+        self.cur_let_record_rhs_tys.clear();
     }
 }
 

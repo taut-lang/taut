@@ -106,6 +106,22 @@ impl<'a> KernelCheckState<'a> {
                         }
                     }
                 }
+                Stmt::LetRecord { fields, value, span, .. } => {
+                    self.unsupported_shader_value(*span, "record destructuring is unsupported in @gpu.kernel");
+                    let (rhs_varies, _) = self.check_expr(value, in_divergent);
+                    let eff_div_after =
+                        eff_div || self.divergent_return || self.divergent_loop_exit;
+                    let varies = eff_div_after || rhs_varies;
+                    for (_, bname, _) in fields {
+                        if bname != "_" {
+                            let id = self.alloc_var_id();
+                            self.env.insert(bname.clone(), id);
+                            if varies {
+                                self.wg_varying.insert(id);
+                            }
+                        }
+                    }
+                }
                 Stmt::Assign { target, op, value, span , .. } => {
                     if let ExprKind::Ident(lhs) = &target.kind {
                         let prev_id = self.env.get(lhs).copied();

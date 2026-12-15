@@ -439,7 +439,7 @@ impl L0Env {
                     if matches!(field.as_str(), "len" | "byte_len" | "size") && args.is_empty() {
                         return Some(ScalarKind::I64);
                     }
-                    if field == "raw" && args.is_empty() {
+                    if (field == "raw" || field == "tag") && args.is_empty() {
                         return self.expr_int_scalar_kind(target, self_var);
                     }
                 }
@@ -2094,7 +2094,7 @@ pub fn expr_var_name(expr: &Expr, self_var: Option<&str>) -> Option<String> {
         }
         ExprKind::Call { callee, args } if args.is_empty() => {
             if let ExprKind::Field { target, field } = &callee.kind {
-                if field == "raw" {
+                if field == "raw" || field == "tag" {
                     return expr_var_name(target, self_var);
                 }
                 if matches!(field.as_str(), "len" | "byte_len") {

@@ -427,6 +427,21 @@ fn subst_block_types(blk: &Block, subst: &BTreeMap<String, TypeExpr>) -> Block {
                     is_mut: *is_mut,
                     span: *span,
                 },
+                Stmt::LetRecord {
+                    ty,
+                    fields,
+                    has_rest,
+                    value,
+                    is_mut,
+                    span,
+                } => Stmt::LetRecord {
+                    ty: subst_type(ty, subst),
+                    fields: fields.clone(),
+                    has_rest: *has_rest,
+                    value: subst_expr_types(value, subst),
+                    is_mut: *is_mut,
+                    span: *span,
+                },
                 Stmt::For {
                     label,
                     binding,
@@ -1720,6 +1735,10 @@ fn erase_distinct_in_block(blk: &mut Block, aliases: &BTreeMap<String, TypeAlias
                 }
                 erase_distinct_in_expr(value, aliases);
             }
+            Stmt::LetRecord { ty, value, .. } => {
+                *ty = erase_distinct_ty(ty, aliases, 0);
+                erase_distinct_in_expr(value, aliases);
+            }
             Stmt::Expr { expr: value, .. }
             | Stmt::Assert { cond: value, .. } => erase_distinct_in_expr(value, aliases),
             Stmt::Assign { target, value, .. } => {
@@ -1920,6 +1939,7 @@ fn find_lingering_distinct_raw_calls_in_items(
             match stmt {
                 Stmt::Let { value, .. }
                 | Stmt::LetTuple { value, .. }
+                | Stmt::LetRecord { value, .. }
                 | Stmt::Expr { expr: value, .. }
                 | Stmt::Assert { cond: value, .. } => {
                     walk_expr(value, owner, distinct_raw_nodes, check_unverified, out);
@@ -1987,7 +2007,8 @@ fn block_contains_bytestr(b: &Block) -> bool {
         Stmt::Let { value, .. }
         | Stmt::Expr { expr: value, .. }
         | Stmt::Assign { value, .. }
-        | Stmt::LetTuple { value, .. } => expr_contains_bytestr(value),
+        | Stmt::LetTuple { value, .. }
+        | Stmt::LetRecord { value, .. } => expr_contains_bytestr(value),
         Stmt::Return { value: Some(v), .. } => expr_contains_bytestr(v),
         Stmt::While { cond, body, .. } => {
             expr_contains_bytestr(cond) || block_contains_bytestr(body)

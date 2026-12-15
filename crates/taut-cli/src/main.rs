@@ -197,6 +197,7 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
                --json                      Emit full verification report as JSON\n  \
                --format <text|json|sarif>  Select diagnostic output format\n  \
                --emit-proofs <dir>         Export SMT-LIB2 + minimal-TCB kernel proof bundle\n  \
+               --emit-artifacts <dir>      Write `comptime_emit_artifact` outputs safely to `<dir>`\n  \
                --export-lean4 <dir>        Export Lean 4 theorem obligations\n  \
                --emit-repro-test <file>    Emit counterexample regression test on failure\n  \
                --receipt-out <file>        Emit SHA-256-sealed Verification Receipt (spec cone hash & assumptions)\n  \
@@ -231,6 +232,7 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
                --validate-lowering         Run MIR -> LLVM IR QF_BV translation validation before clang\n  \
                --emit-llvm <file.ll>       Save emitted LLVM IR\n  \
                --emit-kir <file.kir>       Save emitted Kova KIR v0.1 IR\n  \
+               --emit-artifacts <dir>      Write `comptime_emit_artifact` outputs safely to `<dir>`\n  \
                --emit-header <file.h>      Emit C99 header for `@ffi.export` symbols\n  \
                --export <lang|all>         Generate polyglot bindings (python,node,swift,java,kotlin,cpp,rust,zig,go)\n  \
                --export-dir <dir>          Output directory for `--export`\n  \
@@ -358,7 +360,7 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
         "modelcheck" => Some(
             "taut modelcheck — Run L2-b protocol safety/liveness checker & TLA+/Quint exporter\n\n\
              USAGE:\n  \
-               taut modelcheck [file.taut] [--backend rust|tla|quint] [--export-tla <dir>] [--export-quint <dir>] [--replay <trace.jsonl>] [--json]",
+               taut modelcheck [file.taut|pkg_dir]... [--workspace] [--backend rust|tla|quint] [--export-tla <dir>] [--export-quint <dir>] [--replay <trace.jsonl>] [--json]",
         ),
         "evolve" => Some(
             "taut evolve — Verify schema evolution compatibility & generate Expand-Contract SQL\n\n\
@@ -459,7 +461,7 @@ USAGE:
   taut build-wasm <app.taut> [-o <out.wasm>]       Compile declarative .taut view/pacing to binary WebAssembly store
   taut evolve check <v1.taut> <v2.taut> [--lock <file>] [--emit-migration <sql>] [--json]
                                                   Verify schema evolution compatibility, ledger & Expand-Contract SQL
-  taut modelcheck [file.taut] [--export-tla <dir>] [--export-quint <dir>] [--backend rust|tla|quint] [--replay <trace.jsonl>] [--json]
+  taut modelcheck [file.taut|pkg_dir]... [--workspace] [--export-tla <dir>] [--export-quint <dir>] [--backend rust|tla|quint] [--replay <trace.jsonl>] [--json]
                                                   Run L2-b protocol safety/liveness model checker, TLA+/Quint export & trace replay
   taut api <dump|check> [--api-dir <dir>] [--std-dir <dir>] [--out <file>] [--require-next] [--json]
                                                   Dump & verify frozen `std/` API + Liskov formal contracts against `api/`

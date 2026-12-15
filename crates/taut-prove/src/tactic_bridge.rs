@@ -806,6 +806,7 @@ fn collect_tactic_blocks_in_stmt<'a>(
         }
         Stmt::Let { value, .. }
         | Stmt::LetTuple { value, .. }
+        | Stmt::LetRecord { value, .. }
         | Stmt::Expr { expr: value, .. } => {
             collect_tactic_blocks_in_expr(value, out);
         }

@@ -786,6 +786,17 @@ pub fn classify_stmt(stmt: &Stmt) -> CapabilityRow {
             C::na("structural binding"),
             Some(("pub pure fn s_lettup(a Int, b Int) Int requires a >= 0 && a <= 100 && b >= 0 && b <= 100 ensures result == a + b { let (x, y) = (a, b)\n x + y }\n", "s_lettup")),
         ),
+        Stmt::LetRecord { .. } => CapabilityRow::new(
+            "Stmt", "LetRecord",
+            C::full(),
+            C::full(),
+            C::full(),
+            C::full(), C::full(), C::full(),
+            C::full(),
+            C::full(),
+            C::na("structural binding"),
+            Some(("pub record CmpPair { pub a Int, pub b Int }\npub pure fn s_letrec(p CmpPair) Int requires p.a >= 0 && p.a <= 100 && p.b >= 0 && p.b <= 100 ensures result == p.a + p.b { let CmpPair { a, b } = p\n a + b }\n", "s_letrec")),
+        ),
         Stmt::Assign { .. } => CapabilityRow::new(
             "Stmt", "Assign",
             C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(),
@@ -885,6 +896,7 @@ pub(crate) fn all_stmt_samples() -> Vec<Stmt> {
     vec![
         Stmt::Let { name: "x".into(), ty: None, value: dummy_expr(), is_mut: false, span: sp },
         Stmt::LetTuple { names: vec!["a".into()], ty: None, value: dummy_expr(), is_mut: false, span: sp },
+        Stmt::LetRecord { ty: TypeExpr::Named { name: "Rec".into(), args: vec![], version: None, span: sp }, fields: vec![("a".into(), "a".into(), sp)], has_rest: false, value: dummy_expr(), is_mut: false, span: sp },
         Stmt::Assign { id: Default::default(), target: dummy_expr(), op: AssignOp::Set, value: dummy_expr(), span: sp },
         Stmt::Return { value: None, span: sp },
         Stmt::Assert { cond: dummy_expr(), proof: None, span: sp },

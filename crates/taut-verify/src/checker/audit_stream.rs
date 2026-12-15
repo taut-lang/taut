@@ -397,6 +397,11 @@ fn block_mentions_linear(
             Stmt::LetTuple { value, .. } | Stmt::Expr { expr: value, .. } => {
                 expr_mentions_linear(value, self_is_linear, linear_names)
             }
+            Stmt::LetRecord { ty, value, .. } => {
+                type_expr_mentions_any(ty, linear_names)
+                    || (self_is_linear && type_expr_mentions_name(ty, "Self"))
+                    || expr_mentions_linear(value, self_is_linear, linear_names)
+            }
             Stmt::Assign { target, value, .. } => {
                 expr_mentions_linear(target, self_is_linear, linear_names)
                     || expr_mentions_linear(value, self_is_linear, linear_names)
@@ -543,6 +548,7 @@ fn block_has_any_loop(blk: &Block) -> bool {
             | Stmt::Ghost { body, .. } => block_has_any_loop(body),
             Stmt::Let { value, .. }
             | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. }
             | Stmt::Expr { expr: value, .. } => expr_has_any_loop(value),
             Stmt::Assign { target, value, .. } => {
                 expr_has_any_loop(target) || expr_has_any_loop(value)
@@ -586,6 +592,7 @@ fn collect_block_idents(blk: &Block, out: &mut BTreeSet<String>) {
         match s {
             Stmt::Let { value, .. }
             | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. }
             | Stmt::Expr { expr: value, .. } => collect_expr_idents(value, out),
             Stmt::Assign { target, value, .. } => {
                 collect_expr_idents(target, out);
@@ -910,7 +917,9 @@ pub(super) fn collect_needed_node_spans(
         }
         fn visit_stmt(&mut self, stmt: &Stmt) {
             match stmt {
-                Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => self.visit_expr(value),
+                Stmt::Let { value, .. }
+                | Stmt::LetTuple { value, .. }
+                | Stmt::LetRecord { value, .. } => self.visit_expr(value),
                 Stmt::Assign {
                     id,
                     target,

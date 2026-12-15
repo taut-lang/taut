@@ -1242,7 +1242,10 @@ pub(super) fn expr_contains_return(expr: &Expr) -> bool {
 pub(super) fn block_contains_return(blk: &Block) -> bool {
     blk.stmts.iter().any(|s| match s {
         Stmt::Return { .. } => true,
-        Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } | Stmt::Assign { value, .. } => {
+        Stmt::Let { value, .. }
+        | Stmt::LetTuple { value, .. }
+        | Stmt::LetRecord { value, .. }
+        | Stmt::Assign { value, .. } => {
             expr_contains_return(value)
         }
         Stmt::Expr { expr, .. } => expr_contains_return(expr),
@@ -1258,8 +1261,25 @@ pub(super) fn block_contains_return(blk: &Block) -> bool {
 pub(super) fn find_mutably_captured_vars_in_block(blk: &Block) -> BTreeSet<String> {
     let mut local_muts = BTreeSet::new();
     for s in &blk.stmts {
-        if let Stmt::Let { name, is_mut: true, .. } = s {
-            local_muts.insert(name.clone());
+        match s {
+            Stmt::Let { name, is_mut: true, .. } => {
+                local_muts.insert(name.clone());
+            }
+            Stmt::LetTuple { names, is_mut: true, .. } => {
+                for n in names {
+                    if n != "_" {
+                        local_muts.insert(n.clone());
+                    }
+                }
+            }
+            Stmt::LetRecord { fields, is_mut: true, .. } => {
+                for (_, bname, _) in fields {
+                    if bname != "_" {
+                        local_muts.insert(bname.clone());
+                    }
+                }
+            }
+            _ => {}
         }
     }
     if local_muts.is_empty() {
@@ -1279,7 +1299,9 @@ pub(super) fn find_mutably_captured_vars_in_block(blk: &Block) -> BTreeSet<Strin
 pub(super) fn collect_lambda_free_vars_block(blk: &Block, out: &mut BTreeSet<String>) {
     for s in &blk.stmts {
         match s {
-            Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
+            Stmt::Let { value, .. }
+            | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. } => {
                 collect_lambda_free_vars_expr(value, out);
             }
             Stmt::Assign { target, value, .. } => {
@@ -1368,6 +1390,12 @@ pub(super) fn collect_lambda_free_vars_expr(expr: &Expr, out: &mut BTreeSet<Stri
                 collect_lambda_free_vars_expr(v, out);
             }
         }
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            collect_lambda_free_vars_expr(base, out);
+            for (_, v) in fields {
+                collect_lambda_free_vars_expr(v, out);
+            }
+        }
         ExprKind::List(es) | ExprKind::Tuple(es) => {
             for e in es {
                 collect_lambda_free_vars_expr(e, out);
@@ -1392,6 +1420,14 @@ pub(super) fn collect_free_vars_block(blk: &Block, bound: &BTreeSet<String>, fre
                 for n in names {
                     if n != "_" {
                         local_bound.insert(n.clone());
+                    }
+                }
+            }
+            Stmt::LetRecord { fields, value, .. } => {
+                collect_free_vars_expr(value, &local_bound, free);
+                for (_, bname, _) in fields {
+                    if bname != "_" {
+                        local_bound.insert(bname.clone());
                     }
                 }
             }
@@ -1478,6 +1514,12 @@ pub(super) fn collect_free_vars_expr(expr: &Expr, bound: &BTreeSet<String>, free
             }
         }
         ExprKind::RecordLit { fields, .. } => {
+            for (_, v) in fields {
+                collect_free_vars_expr(v, bound, free);
+            }
+        }
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            collect_free_vars_expr(base, bound, free);
             for (_, v) in fields {
                 collect_free_vars_expr(v, bound, free);
             }

@@ -453,6 +453,13 @@ impl<'a> TrapScanCtx<'a> {
                     set_local_or_shadow(locals, n, ety);
                 }
             }
+            Stmt::LetRecord { fields, .. } => {
+                for (_, bname, _) in fields {
+                    if bname != "_" {
+                        set_local_or_shadow(locals, bname, None);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -942,7 +949,9 @@ impl<'a> TrapScanCtx<'a> {
     ) {
         for s in &blk.stmts {
             match s {
-                Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
+                Stmt::Let { value, .. }
+                | Stmt::LetTuple { value, .. }
+                | Stmt::LetRecord { value, .. } => {
                     self.scan_expr(value, inst, fn_disp, locals, subst, in_wrapping);
                     self.update_locals_for_binding_stmt(s, locals, subst);
                 }

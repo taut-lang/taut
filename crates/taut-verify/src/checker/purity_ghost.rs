@@ -190,7 +190,9 @@ fn stmt_is_pure(
     pure_method_names: &BTreeSet<String>,
 ) -> bool {
     match stmt {
-        Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => expr_is_pure(
+        Stmt::Let { value, .. }
+        | Stmt::LetTuple { value, .. }
+        | Stmt::LetRecord { value, .. } => expr_is_pure(
             value,
             candidates,
             all_fns,

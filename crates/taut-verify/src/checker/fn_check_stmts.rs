@@ -353,27 +353,55 @@ impl CheckerCtx {
                     let value_mentions_name = val_refs.contains(name);
 
                     // Snapshot record-literal / record-update / copied-record field facts BEFORE clearing shadowed `name.*`.
-                    let pre_reclit_fields: Option<Vec<(String, TypeExpr, AbsInt, Option<(f64, f64)>, bool, Option<ScalarKind>, Option<(String, AbsInt, Vec<(String, String)>)>, Expr)>> =
+                    // Soundness guard (R3 #8): skip field equalities/snapshots when the field or any
+                    // sibling field may mutate a referenced mutable local (e.g. `Pair { a = x, b = bump(x) }`).
+                    let pre_reclit_fields: Option<Vec<(String, TypeExpr, AbsInt, Option<(f64, f64)>, bool, Option<ScalarKind>, Option<(String, AbsInt, Vec<(String, String)>)>, Expr, bool)>> =
                         if let Some((rname, fields)) = self.unwrap_record_lit_or_update(value, var_types) {
                             let rec_decl = self.defs.records.get(&rname).cloned();
                             let mut snap = Vec::with_capacity(fields.len());
-                            for (fname, fexpr) in &fields {
+                            for (fidx, (fname, fexpr)) in fields.iter().enumerate() {
                                 let fty = rec_decl
                                     .as_ref()
                                     .and_then(|r| r.fields.iter().find(|f| f.name == *fname))
                                     .map(|f| f.ty.clone())
                                     .unwrap_or_else(|| self.infer_expr_type(fexpr, var_types));
                                 let fsk = self.float_scalar_of_ty(&fty);
-                                let fabs = self.eval_checked_expr_abs_int(fexpr, env);
-                                let fiv = env.eval_abs_float_with_prec(fexpr, None, fsk);
-                                let ffin = env.eval_is_finite_with_prec(fexpr, None, fsk);
-                                let fp_info = expr_simple_path(fexpr).map(|fp| {
-                                    let src_lk = format!("__len__{}", fp.replace('.', "__"));
-                                    let labs = env.get_int(&src_lk);
-                                    let prods = env.product_lbs.get(&src_lk).cloned().unwrap_or_default();
-                                    (fp, labs, prods)
-                                });
-                                snap.push((fname.clone(), fty, fabs, fiv, ffin, fsk, fp_info, fexpr.clone()));
+                                let field_has_mut = self.expr_may_have_mutation(fexpr, var_types);
+                                let earlier_mutates = fields[..fidx]
+                                    .iter()
+                                    .any(|(_, e)| self.expr_may_have_mutation(e, var_types));
+                                let later_mutates = fields[fidx + 1..]
+                                    .iter()
+                                    .any(|(_, e)| self.expr_may_have_mutation(e, var_types));
+                                let mentions_mut = expr_mentions_any_ident(fexpr, mutable_vars);
+                                let stale_pre_snap = field_has_mut || (earlier_mutates && mentions_mut);
+                                let safe_for_eq = !field_has_mut && !((earlier_mutates || later_mutates) && mentions_mut);
+                                let fabs = if stale_pre_snap {
+                                    AbsInt::unbounded()
+                                } else {
+                                    self.eval_checked_expr_abs_int(fexpr, env)
+                                };
+                                let fiv = if stale_pre_snap {
+                                    None
+                                } else {
+                                    env.eval_abs_float_with_prec(fexpr, None, fsk)
+                                };
+                                let ffin = if stale_pre_snap {
+                                    false
+                                } else {
+                                    env.eval_is_finite_with_prec(fexpr, None, fsk)
+                                };
+                                let fp_info = if safe_for_eq {
+                                    expr_simple_path(fexpr).map(|fp| {
+                                        let src_lk = format!("__len__{}", fp.replace('.', "__"));
+                                        let labs = env.get_int(&src_lk);
+                                        let prods = env.product_lbs.get(&src_lk).cloned().unwrap_or_default();
+                                        (fp, labs, prods)
+                                    })
+                                } else {
+                                    None
+                                };
+                                snap.push((fname.clone(), fty, fabs, fiv, ffin, fsk, fp_info, fexpr.clone(), safe_for_eq));
                             }
                             Some(snap)
                         } else {
@@ -480,7 +508,7 @@ impl CheckerCtx {
                     bind_bytestr_let_facts(name, value, env, smt_int_vars, smt_premises);
                     self.bind_distinct_let_facts(name, value, &effective_ty, env, smt_int_vars, smt_premises);
                     if let Some(fields_snap) = pre_reclit_fields {
-                        for (fname, fty, fabs, fiv, ffin, fsk, fp_info, fexpr) in fields_snap {
+                        for (fname, fty, fabs, fiv, ffin, fsk, fp_info, fexpr, safe_for_eq) in fields_snap {
                             let fkey = format!("{}.{}", name, fname);
                             env.set_int(fkey.clone(), fabs);
                             if let Some(fsort) = self.float_sort_of_ty(&fty) {
@@ -564,7 +592,7 @@ impl CheckerCtx {
                                      id: Default::default() },
                                     BTreeMap::new(),
                                 ));
-                                if elems.len() <= 16 {
+                                if allow_smt_bind_eq && safe_for_eq && elems.len() <= 16 {
                                     for (ei, ee) in elems.iter().enumerate() {
                                         let ety = self.infer_expr_type(ee, var_types);
                                         if self.is_int_ty(&ety) && self.expr_smt_encodable(ee) {
@@ -608,6 +636,7 @@ impl CheckerCtx {
                                 }
                             }
                             if allow_smt_bind_eq
+                                && safe_for_eq
                                 && (self.is_int_ty(&fty)
                                     || self.is_float_ty(&fty)
                                     || self.is_bool_ty(&fty)
@@ -1357,6 +1386,280 @@ impl CheckerCtx {
                         }
                     }
                 }
+                Stmt::LetRecord {
+                    ty,
+                    fields,
+                    has_rest: _,
+                    value,
+                    is_mut,
+                    span,
+                } => {
+                    self.check_expr(
+                        value,
+                        cur_fn,
+                        env,
+                        smt_int_vars,
+                        smt_premises,
+                        var_types,
+                        mutable_vars,
+                        active_mutate,
+                        saw_return,
+                    );
+                    self.check_unsealed_record_escape(
+                        value,
+                        active_mutate,
+                        var_types,
+                        env,
+                        smt_int_vars,
+                        smt_premises,
+                        "record destructuring",
+                        value.span,
+                    );
+                    self.check_dyn_type_valid(ty, *span);
+                    self.check_type_bounds(ty, *span);
+                    let inferred = self.infer_expr_type_expected(value, Some(ty), var_types);
+                    let resolved_pat = self.resolve_base_type(ty);
+                    let resolved_inf = self.resolve_base_type(&inferred);
+                    if value.id.is_valid() {
+                        self.fn_state
+                            .cur_let_record_rhs_tys
+                            .insert(value.id, resolved_inf.clone());
+                    }
+                    // Allow omitting generic type args on the LHS pattern (`let Pair { a, b } = p`)
+                    // when `value`'s inferred type is an instantiation of the same record.
+                    let (rec_name, rec_args) = match (&resolved_pat, &resolved_inf) {
+                        (
+                            TypeExpr::Named { name: pn, args: pa, .. },
+                            TypeExpr::Named { name: inf_n, args: inf_a, .. },
+                        ) if pa.is_empty()
+                            && !inf_a.is_empty()
+                            && (pn == inf_n
+                                || pn.rsplit('.').next() == inf_n.rsplit('.').next()) =>
+                        {
+                            (pn.clone(), inf_a.clone())
+                        }
+                        (TypeExpr::Named { name: pn, args: pa, .. }, _) => (pn.clone(), pa.clone()),
+                        _ => (resolved_pat.display_name(), Vec::new()),
+                    };
+                    let effective_pat_ty = TypeExpr::Named {
+                        name: rec_name.clone(),
+                        args: rec_args.clone(),
+                        version: None,
+                        span: *span,
+                    };
+                    if !self.types_compatible(&effective_pat_ty, &inferred) {
+                        self.acc.diagnostics.push(Diagnostic {
+                            code: "E0205".into(),
+                            message: format!(
+                                "type mismatch in record destructuring: expected `{}`, found `{}`",
+                                effective_pat_ty.display_name(),
+                                inferred.display_name()
+                            ),
+                            span: *span,
+                            notes: vec![],
+                            counterexample: BTreeMap::new(),
+                        });
+                    }
+                    let rec_opt = self.defs.records.get(&rec_name).cloned().or_else(|| {
+                        let short = rec_name.rsplit('.').next().unwrap_or(&rec_name);
+                        self.defs.records.get(short).cloned()
+                    });
+                    if let Some(rec) = rec_opt {
+                        let mut tp_subst: BTreeMap<String, TypeExpr> = BTreeMap::new();
+                        for (tp, arg) in rec.type_params.iter().zip(rec_args.iter()) {
+                            tp_subst.insert(tp.clone(), arg.clone());
+                        }
+                        // D-63 encapsulation guard on `@linear` records: outside the defining package,
+                        // destructuring a `@linear` record that contains ANY package-private field is
+                        // forbidden (even if omitted via `..`), preventing capability token drops.
+                        let is_lin_rec =
+                            rec.is_linear || self.defs.linear_records.contains(&rec.name);
+                        if is_lin_rec
+                            && !self.same_package(self.fn_state.cur_file_id, rec.span.file_id)
+                        {
+                            for fdecl in &rec.fields {
+                                if !fdecl.is_pub
+                                    && !fields.iter().any(|(fnm, _, _)| fnm == &fdecl.name)
+                                {
+                                    self.check_record_field_visible(&rec, fdecl, *span);
+                                }
+                            }
+                        }
+                        let mut seen_fields: BTreeSet<&str> = BTreeSet::new();
+                        let src_ident = match &value.kind {
+                            ExprKind::Ident(s) => Some(s.clone()),
+                            _ => None,
+                        };
+                        let all_bound_names: BTreeSet<String> = fields
+                            .iter()
+                            .filter(|(_, b, _)| b != "_")
+                            .map(|(_, b, _)| b.clone())
+                            .collect();
+                        // Soundness guard: only propagate record-literal field equalities/intervals
+                        // when neither the field expression itself nor any subsequent field in the
+                        // literal can mutate locals (`inout`/calls/blocks) or be shadowed by bindings.
+                        let rec_lit_fields: Option<BTreeMap<String, Expr>> =
+                            if let ExprKind::RecordLit { fields: lfs, .. } = &value.kind {
+                                let mut safe_map = BTreeMap::new();
+                                for (idx, (fnm, fe)) in lfs.iter().enumerate() {
+                                    let fe_pure = !self.expr_may_have_mutation(fe, var_types);
+                                    let later_mutates = lfs[idx + 1..]
+                                        .iter()
+                                        .any(|(_, later)| self.expr_may_have_mutation(later, var_types));
+                                    let mentions_mut =
+                                        expr_mentions_any_ident(fe, mutable_vars);
+                                    let mentions_bound =
+                                        expr_mentions_any_ident(fe, &all_bound_names);
+                                    if fe_pure
+                                        && !mentions_bound
+                                        && !(later_mutates && mentions_mut)
+                                    {
+                                        safe_map.insert(fnm.clone(), fe.clone());
+                                    }
+                                }
+                                Some(safe_map)
+                            } else {
+                                None
+                            };
+                        for (fname, bname, fspan) in fields {
+                            if !seen_fields.insert(fname.as_str()) {
+                                self.acc.diagnostics.push(Diagnostic {
+                                    code: "E0204".into(),
+                                    message: format!(
+                                        "duplicate field `{}` in record destructuring of `{}`",
+                                        fname, rec.name
+                                    ),
+                                    span: *fspan,
+                                    notes: vec![],
+                                    counterexample: BTreeMap::new(),
+                                });
+                                continue;
+                            }
+                            let Some(fdecl) = rec.fields.iter().find(|f| f.name == *fname) else {
+                                self.acc.diagnostics.push(Diagnostic {
+                                    code: "E0204".into(),
+                                    message: format!(
+                                        "record `{}` has no field `{}`",
+                                        rec.name, fname
+                                    ),
+                                    span: *fspan,
+                                    notes: vec![],
+                                    counterexample: BTreeMap::new(),
+                                });
+                                continue;
+                            };
+                            // D-63: Enforce package-private visibility on every destructured field.
+                            self.check_record_field_visible(&rec, fdecl, *fspan);
+                            if bname == "_" {
+                                continue;
+                            }
+                            if self.fn_state.in_ghost {
+                                self.fn_state.cur_ghost_local_vars.insert(bname.clone());
+                            }
+                            let fty = if tp_subst.is_empty() {
+                                fdecl.ty.clone()
+                            } else {
+                                subst_type_expr(&fdecl.ty, &tp_subst)
+                            };
+                            if let Some(clean_name) = unshadow_semantic_name(bname) {
+                                self.push_semantic_binding_def(blk_span, clean_name.clone(), *fspan);
+                                if let Some(disp) = semantic_display_type(&fty) {
+                                    block_scope_vars.insert(clean_name, disp);
+                                }
+                            }
+                            var_types.insert(bname.clone(), fty.clone());
+                            if *is_mut {
+                                mutable_vars.insert(bname.clone());
+                            } else {
+                                mutable_vars.remove(bname);
+                            }
+                            self.assume_type_facts(bname, &fty, env, smt_int_vars, smt_premises);
+                            if let Some(ref fpred) = fdecl.predicate {
+                                let mut sub_map = BTreeMap::new();
+                                sub_map.insert(
+                                    "self".to_string(),
+                                    Expr {
+                                        kind: ExprKind::Ident(bname.clone()),
+                                        span: *fspan,
+                                        id: Default::default(),
+                                    },
+                                );
+                                let p_sub = substitute_expr_idents_with_non_callable(
+                                    fpred,
+                                    &sub_map,
+                                    &BTreeSet::new(),
+                                );
+                                env.assume_expr(&p_sub, None);
+                                if self.expr_smt_encodable(&p_sub) {
+                                    smt_premises.push((p_sub, BTreeMap::new()));
+                                }
+                            }
+                            if let Some(ref lit_map) = rec_lit_fields
+                                && let Some(fe) = lit_map.get(fname)
+                            {
+                                let fabs = self.eval_checked_expr_abs_int(fe, env);
+                                let cur = env.get_int(bname);
+                                env.set_int(bname.clone(), cur.refine_interval(fabs.interval));
+                                if !premise_mentions_target(fe, &BTreeMap::new(), bname)
+                                    && (self.is_int_ty(&fty)
+                                        || self.is_float_ty(&fty)
+                                        || self.is_bool_ty(&fty))
+                                    && self.expr_smt_encodable(fe)
+                                {
+                                    let eq_e = Self::make_bind_eq(bname.clone(), fe.clone(), *fspan);
+                                    env.assume_expr(&eq_e, None);
+                                    smt_premises.push((eq_e, BTreeMap::new()));
+                                }
+                            } else if let Some(ref src) = src_ident
+                                && src != bname
+                            {
+                                let field_key = format!("{}.{}", src, fname);
+                                let fabs = env.get_int(&field_key);
+                                let cur = env.get_int(bname);
+                                env.set_int(bname.clone(), cur.refine_interval(fabs.interval));
+                                if let Some((lo, hi)) = env.floats.get(&field_key).copied() {
+                                    env.set_float(bname.clone(), lo, hi);
+                                }
+                                if env.finite_floats.contains(&field_key) {
+                                    env.finite_floats.insert(bname.clone());
+                                }
+                                env.diffs.insert((bname.clone(), field_key.clone()), 0);
+                                env.diffs.insert((field_key.clone(), bname.clone()), 0);
+                                if self.is_int_ty(&fty)
+                                    || self.is_float_ty(&fty)
+                                    || self.is_bool_ty(&fty)
+                                {
+                                    let fe = Expr {
+                                        kind: ExprKind::Field {
+                                            target: Box::new(Expr {
+                                                kind: ExprKind::Ident(src.clone()),
+                                                span: *fspan,
+                                                id: Default::default(),
+                                            }),
+                                            field: fname.clone(),
+                                        },
+                                        span: *fspan,
+                                        id: Default::default(),
+                                    };
+                                    let eq_e = Self::make_bind_eq(bname.clone(), fe, *fspan);
+                                    env.assume_expr(&eq_e, None);
+                                    smt_premises.push((eq_e, BTreeMap::new()));
+                                }
+                            }
+                        }
+                    } else {
+                        self.acc.diagnostics.push(Diagnostic {
+                            code: "E0205".into(),
+                            message: format!(
+                                "cannot destructure unknown record type `{}`",
+                                effective_pat_ty.display_name()
+                            ),
+                            span: *span,
+                            notes: vec![],
+                            counterexample: BTreeMap::new(),
+                        });
+                    }
+                }
                 Stmt::For {
                     label,
                     binding,
@@ -1507,4 +1810,311 @@ impl CheckerCtx {
             }
     }
 
+    /// Conservatively returns `true` if `expr` may mutate any local variable or perform impure
+    /// side effects (failing closed for unknown / `inout` / impure calls, blocks, or control flow),
+    /// while recognizing statically pure calls (pure fns with no `inout` params, ghost collection
+    /// constructors/methods, enum/bitfield/distinct constructors, and synthesized `.raw()`/`.tag()`).
+    fn expr_may_have_mutation(&self, expr: &Expr, var_types: &BTreeMap<String, TypeExpr>) -> bool {
+        match &expr.kind {
+            ExprKind::Call { callee, args } => {
+                if args
+                    .iter()
+                    .any(|a| self.expr_may_have_mutation(&a.value, var_types))
+                {
+                    return true;
+                }
+                match &callee.kind {
+                    ExprKind::Ident(fname) => {
+                        if var_types.contains_key(fname) {
+                            return true;
+                        }
+                        if self.smt.adt_registry.lookup_variant(fname).is_some()
+                            || matches!(
+                                fname.as_str(),
+                                "len"
+                                    | "abs"
+                                    | "min"
+                                    | "max"
+                                    | "bytes_len"
+                                    | "bytes_get"
+                                    | "bytes_read_u16_le"
+                                    | "bytes_read_u16_be"
+                                    | "bytes_read_u32_le"
+                                    | "bytes_read_u32_be"
+                                    | "bytes_read_u64_le"
+                                    | "bytes_read_u64_be"
+                            )
+                        {
+                            return false;
+                        }
+                        if let Some(ovs) = self.defs.fn_overloads.get(fname) {
+                            return !(!ovs.is_empty()
+                                && ovs.iter().all(|f| {
+                                    (f.is_pure || self.defs.inferred_pure_fns.contains(&f.name))
+                                        && f.params.iter().all(|p| !p.is_inout)
+                                }));
+                        }
+                        if let Some(f) = self.defs.all_fns.get(fname) {
+                            return !((f.is_pure || self.defs.inferred_pure_fns.contains(&f.name))
+                                && f.params.iter().all(|p| !p.is_inout));
+                        }
+                        if let Some(f) = self.defs.pure_fns.get(fname) {
+                            return !f.params.iter().all(|p| !p.is_inout);
+                        }
+                        true
+                    }
+                    ExprKind::Field { target, field } => {
+                        if self.expr_may_have_mutation(target, var_types) {
+                            return true;
+                        }
+                        let is_gv_ctor = field == "empty"
+                            && args.is_empty()
+                            && match &target.kind {
+                                ExprKind::Ident(n) => matches!(
+                                    n.as_str(),
+                                    "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset"
+                                ),
+                                ExprKind::GenericInst { expr, .. } => matches!(
+                                    &expr.kind,
+                                    ExprKind::Ident(n)
+                                        if matches!(
+                                            n.as_str(),
+                                            "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset"
+                                        )
+                                ),
+                                _ => false,
+                            };
+                        if is_gv_ctor {
+                            return false;
+                        }
+                        if let ExprKind::Ident(ename) = &target.kind
+                            && !var_types.contains_key(ename)
+                            && self.smt.adt_registry.lookup_qualified(ename, field).is_some()
+                        {
+                            return false;
+                        }
+                        if field == "from_raw"
+                            && args.len() == 1
+                            && matches!(&target.kind, ExprKind::Ident(tn) if !var_types.contains_key(tn) && self.defs.bitfields.contains_key(tn))
+                        {
+                            return false;
+                        }
+                        if matches!(field.as_str(), "from" | "new")
+                            && args.len() == 1
+                            && self
+                                .resolve_distinct_ctor_target(target, field, var_types)
+                                .is_some()
+                        {
+                            return false;
+                        }
+                        let target_ty = self.infer_expr_type(target, var_types);
+                        if self.ghost_view_sort_of_ty(&target_ty).is_some()
+                            && matches!(
+                                (field.as_str(), args.len()),
+                                ("len" | "is_empty", 0)
+                                    | (
+                                        "push"
+                                            | "get"
+                                            | "concat"
+                                            | "remove"
+                                            | "contains"
+                                            | "union"
+                                            | "intersect"
+                                            | "subset"
+                                            | "count",
+                                        1
+                                    )
+                                    | ("set" | "slice", 2)
+                                    | ("insert", 1 | 2)
+                            )
+                        {
+                            return false;
+                        }
+                        if args.is_empty() && field == "raw" {
+                            if let TypeExpr::Named { name, .. } = &target_ty
+                                && self
+                                    .defs
+                                    .type_aliases
+                                    .get(name)
+                                    .is_some_and(|ta| ta.is_distinct)
+                                && !self
+                                    .defs
+                                    .inherent_methods
+                                    .contains_key(&(name.clone(), "raw".to_string()))
+                                && !self
+                                    .defs
+                                    .impl_methods
+                                    .contains_key(&(name.clone(), "raw".to_string()))
+                            {
+                                return false;
+                            }
+                        }
+                        if args.is_empty() && field == "tag" {
+                            if let TypeExpr::Named { name, .. } = self.resolve_base_type(&target_ty)
+                                && self.defs.enums.get(&name).is_some_and(|ed| {
+                                    ed.variants.iter().all(|v| v.fields.is_empty())
+                                })
+                                && !self
+                                    .defs
+                                    .inherent_methods
+                                    .contains_key(&(name.clone(), "tag".to_string()))
+                                && !self
+                                    .defs
+                                    .impl_methods
+                                    .contains_key(&(name.clone(), "tag".to_string()))
+                            {
+                                return false;
+                            }
+                        }
+                        if matches!(field.as_str(), "len" | "byte_len" | "is_empty")
+                            && args.is_empty()
+                            && matches!(
+                                self.resolve_base_type(&target_ty),
+                                TypeExpr::Named { name, .. }
+                                    if matches!(
+                                        name.as_str(),
+                                        "List" | "Bytes" | "Text" | "Map" | "Set" | "Slice" | "Array"
+                                    )
+                            )
+                        {
+                            return false;
+                        }
+                        let recv_type_name = match self.resolve_base_type(&target_ty) {
+                            TypeExpr::Named { name, .. } => Some(name),
+                            _ => match &target.kind {
+                                ExprKind::Ident(n) if !var_types.contains_key(n) => Some(n.clone()),
+                                _ => None,
+                            },
+                        };
+                        if let Some(tname) = recv_type_name
+                            && !self
+                                .defs
+                                .impl_methods
+                                .contains_key(&(tname.clone(), field.clone()))
+                            && let Some(ms) = self
+                                .defs
+                                .inherent_methods
+                                .get(&(tname.clone(), field.clone()))
+                            && !ms.is_empty()
+                            && ms.iter().all(|m| {
+                                let key = format!("{}::{}", tname, m.name);
+                                (m.is_pure || self.defs.inferred_pure_fns.contains(&key))
+                                    && m.params.iter().all(|p| !p.is_inout)
+                            })
+                        {
+                            return false;
+                        }
+                        true
+                    }
+                    _ => true,
+                }
+            }
+            ExprKind::Block(_)
+            | ExprKind::Unsafe(_)
+            | ExprKind::Wrapping(_)
+            | ExprKind::Await(_)
+            | ExprKind::Try(_)
+            | ExprKind::Match { .. } => true,
+            ExprKind::If {
+                cond,
+                then_block,
+                else_branch,
+            } => {
+                self.expr_may_have_mutation(cond, var_types)
+                    || !then_block.stmts.is_empty()
+                    || then_block
+                        .tail
+                        .as_deref()
+                        .is_some_and(|e| self.expr_may_have_mutation(e, var_types))
+                    || else_branch
+                        .as_deref()
+                        .is_some_and(|e| self.expr_may_have_mutation(e, var_types))
+            }
+            ExprKind::Binary { left, right, .. } => {
+                self.expr_may_have_mutation(left, var_types)
+                    || self.expr_may_have_mutation(right, var_types)
+            }
+            ExprKind::Unary { expr: e, .. }
+            | ExprKind::Cast { expr: e, .. }
+            | ExprKind::TryCast { expr: e, .. }
+            | ExprKind::Field { target: e, .. }
+            | ExprKind::TupleIndex { target: e, .. }
+            | ExprKind::GenericInst { expr: e, .. }
+            | ExprKind::ArrayRepeat { value: e, .. } => self.expr_may_have_mutation(e, var_types),
+            ExprKind::Index { target, index } => {
+                self.expr_may_have_mutation(target, var_types)
+                    || self.expr_may_have_mutation(index, var_types)
+            }
+            ExprKind::Range { start, end } => {
+                self.expr_may_have_mutation(start, var_types)
+                    || self.expr_may_have_mutation(end, var_types)
+            }
+            ExprKind::Tuple(es) | ExprKind::List(es) => {
+                es.iter().any(|e| self.expr_may_have_mutation(e, var_types))
+            }
+            ExprKind::RecordLit { fields, .. } => fields
+                .iter()
+                .any(|(_, e)| self.expr_may_have_mutation(e, var_types)),
+            ExprKind::RecordUpdate { base, fields, .. } => {
+                self.expr_may_have_mutation(base, var_types)
+                    || fields
+                        .iter()
+                        .any(|(_, e)| self.expr_may_have_mutation(e, var_types))
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Returns `true` if `expr` references any identifier in `names`.
+fn expr_mentions_any_ident(expr: &Expr, names: &BTreeSet<String>) -> bool {
+    if names.is_empty() {
+        return false;
+    }
+    match &expr.kind {
+        ExprKind::Ident(s) => names.contains(s),
+        ExprKind::Binary { left, right, .. } => {
+            expr_mentions_any_ident(left, names) || expr_mentions_any_ident(right, names)
+        }
+        ExprKind::Unary { expr: e, .. }
+        | ExprKind::Cast { expr: e, .. }
+        | ExprKind::TryCast { expr: e, .. }
+        | ExprKind::Field { target: e, .. }
+        | ExprKind::TupleIndex { target: e, .. }
+        | ExprKind::GenericInst { expr: e, .. }
+        | ExprKind::Try(e)
+        | ExprKind::Await(e)
+        | ExprKind::Old(e)
+        | ExprKind::ArrayRepeat { value: e, .. } => expr_mentions_any_ident(e, names),
+        ExprKind::Index { target, index } => {
+            expr_mentions_any_ident(target, names) || expr_mentions_any_ident(index, names)
+        }
+        ExprKind::Range { start, end } => {
+            expr_mentions_any_ident(start, names) || expr_mentions_any_ident(end, names)
+        }
+        ExprKind::Call { callee, args } => {
+            expr_mentions_any_ident(callee, names)
+                || args.iter().any(|a| expr_mentions_any_ident(&a.value, names))
+        }
+        ExprKind::Tuple(es) | ExprKind::List(es) => {
+            es.iter().any(|e| expr_mentions_any_ident(e, names))
+        }
+        ExprKind::RecordLit { fields, .. } => {
+            fields.iter().any(|(_, e)| expr_mentions_any_ident(e, names))
+        }
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            expr_mentions_any_ident(base, names)
+                || fields.iter().any(|(_, e)| expr_mentions_any_ident(e, names))
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            expr_mentions_any_ident(cond, names)
+                || then_block.tail.as_deref().is_some_and(|t| expr_mentions_any_ident(t, names))
+                || else_branch.as_deref().is_some_and(|e| expr_mentions_any_ident(e, names))
+        }
+        _ => false,
+    }
 }

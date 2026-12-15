@@ -332,6 +332,7 @@ pub(super) fn unknown_case_ext(
 mod builtins;
 mod distributed;
 mod dpor;
+mod ghost_pred;
 mod liveness;
 mod mir_explore;
 mod tla_quint;

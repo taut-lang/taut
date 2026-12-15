@@ -281,7 +281,9 @@ pub fn expr_references_ghost_field(
         self_record: Option<&str>,
     ) -> bool {
         b.stmts.iter().any(|s| match s {
-            Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
+            Stmt::Let { value, .. }
+            | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. } => {
                 expr_references_ghost_field(value, ghost_fields, self_record)
             }
             Stmt::Assign { target, value, .. } => {

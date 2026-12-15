@@ -1,0 +1,21 @@
+# Gate 1 PR-B2: Primitive & container ToJson/FromJson/JsonSchema impls powering generic Record derives
+pkg std.encoding.json, impl FromJson for Bool #gate1-pr-b2
+pkg std.encoding.json, impl FromJson for Float #gate1-pr-b2
+pkg std.encoding.json, impl FromJson for Int #gate1-pr-b2
+pkg std.encoding.json, impl FromJson for JsonValue #gate1-pr-b2
+pkg std.encoding.json, impl FromJson for List[T] #gate1-pr-b2
+pkg std.encoding.json, impl FromJson for Option[T] #gate1-pr-b2
+pkg std.encoding.json, impl FromJson for Text #gate1-pr-b2
+pkg std.encoding.json, impl JsonSchema for Bool #gate1-pr-b2
+pkg std.encoding.json, impl JsonSchema for Float #gate1-pr-b2
+pkg std.encoding.json, impl JsonSchema for Int #gate1-pr-b2
+pkg std.encoding.json, impl JsonSchema for JsonValue #gate1-pr-b2
+pkg std.encoding.json, impl JsonSchema for List[T] #gate1-pr-b2
+pkg std.encoding.json, impl JsonSchema for Option[T] #gate1-pr-b2
+pkg std.encoding.json, impl JsonSchema for Text #gate1-pr-b2
+pkg std.encoding.json, impl ToJson for Bool #gate1-pr-b2
+pkg std.encoding.json, impl ToJson for Float #gate1-pr-b2
+pkg std.encoding.json, impl ToJson for Int #gate1-pr-b2
+pkg std.encoding.json, impl ToJson for List[T] #gate1-pr-b2
+pkg std.encoding.json, impl ToJson for Option[T] #gate1-pr-b2
+pkg std.encoding.json, impl ToJson for Text #gate1-pr-b2

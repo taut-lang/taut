@@ -161,12 +161,20 @@ pub(in crate::smt) fn encode_expr_with_mode(
             if let Some(rep) = subst.get(s) {
                 Ok(subst_val_to_smt(rep))
             } else {
-                if let Some(reg) = super::adt::active_adt_registry() {
-                    if let Some(vi) = reg.lookup_variant(s) {
-                        if vi.field_sorts.is_empty() {
-                            return Ok(vi.ctor_sym.clone());
-                        }
-                    }
+                // Soundness guard (#7): bound/declared variables (ADT params, int/bool/float vars)
+                // shadow unqualified unit enum variant names (e.g. `fn f(A E)` must encode `A` as
+                // variable `A`, NEVER as constant constructor `E__A`!).
+                let is_bound_var = super::adt::is_active_bound_var(s)
+                    || super::adt::active_adt_var(s).is_some()
+                    || float_vars.contains_key(s)
+                    || is_active_bool_var(s)
+                    || active_int_var_kind(s).is_some();
+                if !is_bound_var
+                    && let Some(reg) = super::adt::active_adt_registry()
+                    && let Some(vi) = reg.lookup_variant(s)
+                    && vi.field_sorts.is_empty()
+                {
+                    return Ok(vi.ctor_sym.clone());
                 }
                 Ok(smt_ident(s))
             }
@@ -821,6 +829,50 @@ pub(in crate::smt) fn encode_expr_with_mode(
                         type_aliases,
                         default_fp,
                     );
+                }
+                if field == "tag" && args.is_empty() {
+                    if let Some(reg) = super::adt::active_adt_registry() {
+                        let fmt_disc = |d: i64| -> String {
+                            if d < 0 {
+                                format!("(- {})", (d as i128).unsigned_abs())
+                            } else {
+                                d.to_string()
+                            }
+                        };
+                        if let ExprKind::Field { target: et, field: vf } = &target.kind
+                            && let ExprKind::Ident(en) = &et.kind
+                            && let Some(d) = reg.discriminant_of_variant(en, vf)
+                        {
+                            return Ok(fmt_disc(d));
+                        }
+                        if let ExprKind::Ident(vname) = &target.kind
+                            && !subst.contains_key(vname)
+                            && !super::adt::is_active_bound_var(vname)
+                            && super::adt::active_adt_var(vname).is_none()
+                            && !float_vars.contains_key(vname)
+                            && !is_active_bool_var(vname)
+                            && active_int_var_kind(vname).is_none()
+                            && let Some((_, d)) = reg.discriminant_of_short(vname)
+                        {
+                            return Ok(fmt_disc(d));
+                        }
+                        if let Some(ename) = reg.resolve_expr_adt_enum(target, subst)
+                            && let Some(decl) = reg.enums.get(&ename)
+                            && let Some(encoded_target) = encode_expr_with_float_env_and_aliases(
+                                target,
+                                subst,
+                                float_vars,
+                                float_fns,
+                                fn_param_sorts,
+                                type_aliases,
+                                default_fp,
+                            )
+                            .ok()
+                            && let Some(tag_smt) = decl.encode_tag_smt(&encoded_target)
+                        {
+                            return Ok(tag_smt);
+                        }
+                    }
                 }
                 if (field == "from" || field == "new") && args.len() == 1 {
                     let distinct_name = match &target.kind {
@@ -1899,7 +1951,38 @@ pub(in crate::smt) fn infer_smt_int_scalar_kind(
             let (path, _) = resolve_smt_field_path(expr, subst)?;
             active_int_var_kind(&path)
         }
-        ExprKind::Index { .. } | ExprKind::Call { .. } => {
+        ExprKind::Index { .. } => infer_smt_index_elem_scalar_kind(expr, subst),
+        ExprKind::Call { callee, args } => {
+            if let ExprKind::Field { target, field } = &callee.kind {
+                if field == "raw" && args.is_empty() {
+                    return infer_smt_int_scalar_kind(target, subst, type_aliases);
+                }
+                if field == "tag" && args.is_empty() {
+                    if let Some(reg) = super::adt::active_adt_registry()
+                        && let Some(ename) = reg.resolve_expr_adt_enum(target, subst)
+                        && let Some(decl) = reg.enums.get(&ename)
+                        && let Some(sk) = decl.repr_scalar.filter(|s| s.is_int())
+                    {
+                        return Some(sk);
+                    }
+                }
+                if (field == "from" || field == "new") && args.len() == 1 {
+                    let distinct_name = match &target.kind {
+                        ExprKind::Ident(n) => Some(n.as_str()),
+                        ExprKind::GenericInst { expr: inner, .. } => match &inner.kind {
+                            ExprKind::Ident(n) => Some(n.as_str()),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if let Some(ta) = distinct_name.and_then(|n| type_aliases.get(n))
+                        && ta.is_distinct
+                    {
+                        return resolve_smt_scalar_kind(&ta.base, type_aliases)
+                            .filter(|s| s.is_int());
+                    }
+                }
+            }
             infer_smt_index_elem_scalar_kind(expr, subst)
         }
         ExprKind::Unary {
@@ -1934,7 +2017,7 @@ pub(in crate::smt) fn infer_smt_int_scalar_kind(
         } if !then_block
             .stmts
             .iter()
-            .any(|s| matches!(s, Stmt::Let { .. } | Stmt::LetTuple { .. })) =>
+            .any(|s| matches!(s, Stmt::Let { .. } | Stmt::LetTuple { .. } | Stmt::LetRecord { .. })) =>
         {
             let tk = then_block
                 .tail
@@ -1947,7 +2030,7 @@ pub(in crate::smt) fn infer_smt_int_scalar_kind(
             if !b
                 .stmts
                 .iter()
-                .any(|s| matches!(s, Stmt::Let { .. } | Stmt::LetTuple { .. })) =>
+                .any(|s| matches!(s, Stmt::Let { .. } | Stmt::LetTuple { .. } | Stmt::LetRecord { .. })) =>
         {
             b.tail
                 .as_deref()

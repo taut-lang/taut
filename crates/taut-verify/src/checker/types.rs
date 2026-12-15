@@ -526,7 +526,7 @@ impl CheckerCtx {
         let has_bindings = blk
             .stmts
             .iter()
-            .any(|s| matches!(s, Stmt::Let { .. } | Stmt::LetTuple { .. }));
+            .any(|s| matches!(s, Stmt::Let { .. } | Stmt::LetTuple { .. } | Stmt::LetRecord { .. }));
         if !has_bindings {
             return self.infer_expr_type_expected(t, expected, var_types);
         }
@@ -552,6 +552,40 @@ impl CheckerCtx {
                             if n != "_" {
                                 let et = elems.get(i).cloned().unwrap_or_else(|| named_ty("Any"));
                                 local.insert(n.clone(), et);
+                            }
+                        }
+                    }
+                }
+                Stmt::LetRecord { ty, fields, value, .. } => {
+                    let inferred = self.infer_expr_type(value, &local);
+                    let resolved_pat = self.resolve_base_type(ty);
+                    let resolved_inf = self.resolve_base_type(&inferred);
+                    let (rname, rargs) = match (&resolved_pat, &resolved_inf) {
+                        (TypeExpr::Named { name: pn, args: pa, .. }, TypeExpr::Named { args: ia, .. })
+                            if pa.is_empty() && !ia.is_empty() =>
+                        {
+                            (pn.clone(), ia.clone())
+                        }
+                        (TypeExpr::Named { name: pn, args: pa, .. }, _) => (pn.clone(), pa.clone()),
+                        _ => (resolved_pat.display_name(), Vec::new()),
+                    };
+                    if let Some(rec) = self.defs.records.get(&rname).or_else(|| {
+                        self.defs.records.get(rname.rsplit('.').next().unwrap_or(&rname))
+                    }) {
+                        let mut tp_subst: BTreeMap<String, TypeExpr> = BTreeMap::new();
+                        for (tp, arg) in rec.type_params.iter().zip(rargs.iter()) {
+                            tp_subst.insert(tp.clone(), arg.clone());
+                        }
+                        for (fname, bname, _) in fields {
+                            if bname != "_"
+                                && let Some(fd) = rec.fields.iter().find(|f| f.name == *fname)
+                            {
+                                let fty = if tp_subst.is_empty() {
+                                    fd.ty.clone()
+                                } else {
+                                    subst_type_expr(&fd.ty, &tp_subst)
+                                };
+                                local.insert(bname.clone(), fty);
                             }
                         }
                     }

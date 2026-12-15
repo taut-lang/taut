@@ -496,6 +496,10 @@ fn walk_block(b: &Block, ctx: &mut WalkCtx<'_>) {
                 }
                 walk_expr(value, ctx);
             }
+            Stmt::LetRecord { ty, value, .. } => {
+                walk_type(ty, ctx);
+                walk_expr(value, ctx);
+            }
             Stmt::Assign { target, value, .. } => {
                 walk_expr(target, ctx);
                 walk_expr(value, ctx);
