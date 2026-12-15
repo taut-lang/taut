@@ -257,6 +257,12 @@ pub(crate) fn classify_borrow_inst(inst: &MirInst) -> Option<BorrowInstKind> {
         MirInst::Call {
             dst, callee, args, ..
         } => match callee.as_str() {
+            "__closure_get" | "__cell_get" | "cell_get" if !args.is_empty() => {
+                Some(BorrowInstKind::PtrProjection {
+                    dst: *dst,
+                    parent: args[0],
+                })
+            }
             "bytes_ptr"
             | "__kova_bytes_data_ptr"
             | "kova_taut_bytes_data_ptr"
@@ -1216,6 +1222,9 @@ pub(crate) fn plan_fresh_cow_drops(
             self.edge_consumed.entry(v).or_default().insert((bid, ekind));
         }
     }
+    let dead_bparams = taut_mir::perceus::compute_dead_block_params(f);
+    let blk_by_id_dead: BTreeMap<BlockId, &taut_mir::BasicBlock> =
+        f.blocks.iter().map(|b| (b.id, b)).collect();
     let mut acc = CowUseAcc {
         cow_def_site,
         all_use_blocks: BTreeMap::new(),
@@ -1282,16 +1291,14 @@ pub(crate) fn plan_fresh_cow_drops(
                             });
                     for (ai, a) in args.iter().enumerate() {
                         let any_indirect_raw_ptr_at_ai = opaque_closure_args_non_raw
-                            && ai >= 1
                             && sigs.values().any(|s| {
                                 s.uses_borrowed_cow_params
                                     && s.params.len() == args.len()
                                     && (s.param_returns_raw_ptr(ai) || s.param_escapes_raw_ptr(ai))
                             });
                         let closure_arg_ro = callee == "__call_closure"
-                            && (ai == 0
-                                || known_closure_sig
-                                    .is_some_and(|csig| !csig.param_unsafe_raw_ptr(ai))
+                            && (known_closure_sig
+                                .is_some_and(|csig| !csig.param_unsafe_raw_ptr(ai))
                                 || (opaque_closure_args_non_raw && !any_indirect_raw_ptr_at_ai));
                         let ro = !wb_idxs.contains(&ai)
                             && !csig_opt.is_some_and(|csig| csig.param_unsafe_raw_ptr(ai))
@@ -1299,7 +1306,9 @@ pub(crate) fn plan_fresh_cow_drops(
                                 || closure_arg_ro
                                 || (matches!(callee.as_str(), "__cell_set" | "cell_set") && ai == 0)
                                 || (list_filled_val && ai == 1)
-                                || (csig_opt.is_none() && builtin_arg_is_non_escaping_ro(callee, ai))
+                                || (csig_opt.is_none()
+                                    && callee != "__call_closure"
+                                    && builtin_arg_is_non_escaping_ro(callee, ai))
                                 || csig_opt.is_some_and(|csig| {
                                     !csig.inout_indices.contains(&ai)
                                         && (csig.uses_borrowed_cow_params
@@ -1410,9 +1419,17 @@ pub(crate) fn plan_fresh_cow_drops(
                     }
                 }
             }
-            MirTerminator::Jump { args, .. } => {
-                for &a in args {
-                    acc.note_edge_cons(a, bb.id, 0);
+            MirTerminator::Jump { target, args } => {
+                let tparams = blk_by_id_dead
+                    .get(target)
+                    .map(|t| t.params.as_slice())
+                    .unwrap_or(&[]);
+                for (i, &a) in args.iter().enumerate() {
+                    if tparams.get(i).is_some_and(|bp| dead_bparams.contains(&bp.val)) {
+                        acc.note_term_ro(a, bb.id);
+                    } else {
+                        acc.note_edge_cons(a, bb.id, 0);
+                    }
                     for anc in collect_cow_ancestors(a) {
                         acc.note_term_ro(anc, bb.id);
                     }
@@ -1420,7 +1437,9 @@ pub(crate) fn plan_fresh_cow_drops(
             }
             MirTerminator::Branch {
                 cond,
+                then_bb,
                 then_args,
+                else_bb,
                 else_args,
                 ..
             } => {
@@ -1428,9 +1447,20 @@ pub(crate) fn plan_fresh_cow_drops(
                 for anc in collect_cow_ancestors(*cond) {
                     acc.note_term_ro(anc, bb.id);
                 }
-                for (ekind, args) in [(1u8, then_args.as_slice()), (2u8, else_args.as_slice())] {
-                    for &a in args {
-                        acc.note_edge_cons(a, bb.id, ekind);
+                for (ekind, tgt, args) in [
+                    (1u8, *then_bb, then_args.as_slice()),
+                    (2u8, *else_bb, else_args.as_slice()),
+                ] {
+                    let tparams = blk_by_id_dead
+                        .get(&tgt)
+                        .map(|t| t.params.as_slice())
+                        .unwrap_or(&[]);
+                    for (i, &a) in args.iter().enumerate() {
+                        if tparams.get(i).is_some_and(|bp| dead_bparams.contains(&bp.val)) {
+                            acc.note_term_ro(a, bb.id);
+                        } else {
+                            acc.note_edge_cons(a, bb.id, ekind);
+                        }
                         for anc in collect_cow_ancestors(a) {
                             acc.note_term_ro(anc, bb.id);
                         }

@@ -785,6 +785,7 @@ pub(crate) fn emit_make_closure(
     let mut clo_rc_mask: u64 = 0;
     let mut custom_slot_helpers: Vec<(usize, String)> = Vec::new();
     let mut cap_actions: Vec<CapturedDropAction> = Vec::with_capacity(caps.len());
+    let mut cell_custom_roots: Vec<Option<String>> = Vec::with_capacity(caps.len());
     for (ki, cap) in caps.iter().enumerate() {
         let slot = ki + 1;
         let cty = emitted_tys.get(cap).copied().unwrap_or(KirScalar::I64);
@@ -797,6 +798,21 @@ pub(crate) fn emit_make_closure(
             meta,
             uses_taut_rt,
         );
+        let cell_inner_root = ctn
+            .and_then(|t| extract_generic_arg(t, "Cell", 0))
+            .and_then(|inner_tn| {
+                match classify_captured_drop_action(
+                    KirScalar::Ptr,
+                    Some(&inner_tn),
+                    record_drop_graph,
+                    flat_pod_enabled,
+                    meta,
+                    uses_taut_rt,
+                ) {
+                    CapturedDropAction::CustomHelper(root_key, _, _) => Some(root_key),
+                    _ => None,
+                }
+            });
         match &action {
             CapturedDropAction::None => {}
             CapturedDropAction::StandardTautObj => {
@@ -812,10 +828,12 @@ pub(crate) fn emit_make_closure(
             }
         }
         cap_actions.push(action);
+        cell_custom_roots.push(cell_inner_root);
     }
+    let has_custom_cell_cap = cell_custom_roots.iter().any(Option::is_some);
     let mt_share_custom_caps = uses_taut_rt
         && custom_taut_drops.module_uses_concurrency
-        && !custom_slot_helpers.is_empty()
+        && (!custom_slot_helpers.is_empty() || has_custom_cell_cap)
         && closure_val_may_cross_thread(f, dst, meta);
 
     extern_decls.insert(
@@ -915,9 +933,10 @@ pub(crate) fn emit_make_closure(
             cty,
             KirScalar::I64,
         );
-        // R3 P1-2: Promote captures NOT covered by `clo_rc_mask` (`slot >= 63` `StandardTautObj`,
-        // `Channel[Managed]`, `List[BoxedRec]`, boxed `Record`/`Tuple`/`Enum`) to thread-safe RC /
-        // immortal freeze BEFORE publishing into a closure that may cross threads!
+        // R3/R4 P1-2: Promote captures NOT covered by `clo_rc_mask` (`slot >= 63` `StandardTautObj`,
+        // `Channel[Managed]`, `List[BoxedRec]`, boxed `Record`/`Tuple`/`Enum`, and `Cell[CustomHelper]`
+        // payloads whose `cell->rc_mask == 0`) to thread-safe RC / immortal freeze BEFORE publishing
+        // into a closure that may cross threads!
         if mt_share_custom_caps {
             let slot = ki + 1;
             match &cap_actions[ki] {
@@ -942,6 +961,45 @@ pub(crate) fn emit_make_closure(
                     }
                 }
                 _ => {}
+            }
+            if let Some(inner_root) = &cell_custom_roots[ki] {
+                let cap_ptr = coerce_reg(
+                    body_out,
+                    &mut |p| next_tmp(p),
+                    used_bcast,
+                    reg_name(*cap),
+                    cty,
+                    KirScalar::Ptr,
+                );
+                let c40 = next_tmp("cc40");
+                let cfp = next_tmp("ccfp");
+                let cfv = next_tmp("ccfv");
+                let _ = writeln!(body_out, "    {} = const.i64 40", c40);
+                let _ = writeln!(
+                    body_out,
+                    "    {} = ptr_add.ptr<as0> {}, {}",
+                    cfp, cap_ptr, c40
+                );
+                let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", cfv, cfp);
+                if inner_root.starts_with(CHAN_DROP_KEY_PREFIX) {
+                    let cfv_i64 = coerce_reg(
+                        body_out,
+                        &mut |p| next_tmp(p),
+                        used_bcast,
+                        cfv,
+                        KirScalar::Ptr,
+                        KirScalar::I64,
+                    );
+                    extern_decls.insert(
+                        "taut_rc_mark_shared".to_string(),
+                        "extern fn @taut_rc_mark_shared(i64) -> () cc(c)".to_string(),
+                    );
+                    let _ = writeln!(body_out, "    call.void @taut_rc_mark_shared({})", cfv_i64);
+                } else {
+                    needed_rec_freeze_helpers.insert(inner_root.clone());
+                    let fh = RecordDropGraph::freeze_helper_name_for_key(inner_root);
+                    let _ = writeln!(body_out, "    call.void @{}({})", fh, cfv);
+                }
             }
         }
         let _ = writeln!(body_out, "    {} = const.i64 {}", ci_r, ki + 1);
@@ -1111,6 +1169,8 @@ pub(crate) fn emit_cell_set(
     extern_decls: &mut BTreeMap<String, String>,
     emitted_tys: &mut BTreeMap<MirVal, KirScalar>,
     needed_rec_drop_helpers: &mut BTreeSet<String>,
+    needed_rec_freeze_helpers: &mut BTreeSet<String>,
+    module_uses_concurrency: bool,
     record_drop_graph: &RecordDropGraph,
     rec_rc: &RecRcPlan,
     layouts: &LayoutTables,
@@ -1194,7 +1254,28 @@ pub(crate) fn emit_cell_set(
         KirScalar::I64,
     );
     if let CapturedDropAction::CustomHelper(root_key, helper_name, _) = action {
-        needed_rec_drop_helpers.insert(root_key);
+        needed_rec_drop_helpers.insert(root_key.clone());
+        if uses_taut_rt && module_uses_concurrency {
+            if root_key.starts_with(CHAN_DROP_KEY_PREFIX) {
+                extern_decls.insert(
+                    "taut_rc_mark_shared".to_string(),
+                    "extern fn @taut_rc_mark_shared(i64) -> () cc(c)".to_string(),
+                );
+                let _ = writeln!(body_out, "    call.void @taut_rc_mark_shared({})", stored);
+            } else {
+                let nv_ptr = coerce_reg(
+                    body_out,
+                    &mut |p| next_tmp(p),
+                    used_bcast,
+                    reg_name(new_val),
+                    vty,
+                    KirScalar::Ptr,
+                );
+                needed_rec_freeze_helpers.insert(root_key.clone());
+                let fh = RecordDropGraph::freeze_helper_name_for_key(&root_key);
+                let _ = writeln!(body_out, "    call.void @{}({})", fh, nv_ptr);
+            }
+        }
         let c40 = next_tmp("c40");
         let fp = next_tmp("cfp");
         let oldp = next_tmp("cold");

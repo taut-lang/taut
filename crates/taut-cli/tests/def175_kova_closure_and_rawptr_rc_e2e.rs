@@ -320,6 +320,29 @@ fn clear_and_len_safe(s Text, inout xs List[Text]) Int {{
     len(s)
 }}
 
+fn make_list_res(n Int) Result[List[Int], Text] {{
+    var out List[Int] = [n, n + 1]
+    Ok(out)
+}}
+
+fn make_bool_res() Result[Bool, Text] {{
+    Ok(true)
+}}
+
+fn run_heterogeneous_discard_match(n Int) Result[Int, Text] {{
+    var acc = 0
+    var i = 0
+    while i < n {{
+        match i % 3 {{
+            0 => {{ acc += 1 }}
+            1 => {{ make_list_res(i)? }}
+            _ => {{ make_bool_res()? }}
+        }}
+        i += 1
+    }}
+    Ok(acc)
+}}
+
 fn apply_len(f fn(Int) Text, x Int) Int {{
     len(f(x))
 }}
@@ -355,6 +378,14 @@ fn test_def175_r2_fn_param_returns_text_and_bytes_live_zero() {{
     let fb = "fallback"
     let sl = clear_and_len_safe(if true {{ xs[0] }} else {{ fb }}, xs)
     assert(sl == 9 && len(xs) == 0)
+
+    // R4 dead-BlockParam fix (Gantry 11/22 leak): discarded `match` with heterogeneous arm types
+    // (`Unit`, `Result[List[Int], Text]?`, `Result[Bool, Text]?`) MUST NOT zero managed local slots
+    // into a dead `i64` merge BlockParam (`live=0`!).
+    match run_heterogeneous_discard_match(9) {{
+        Ok(cnt) => {{ assert(cnt == 3) }}
+        Err(_) => {{ assert(false) }}
+    }}
 }}
 
 @test
@@ -365,6 +396,13 @@ fn test_def175_r3_known_closure_raw_ptr_live_zero() {{
     let p = get_p(Bytes.filled(8, 77u8))
     discard churn_live_heap()
     assert(unsafe {{ p.read() as Int }} == 77)
+
+    // R4 P0: Fresh inline closure returning captured `b.as_ptr()` (`ai == 0`) MUST stay alive
+    // across heap churn AND drop cleanly right after `p2.read()` (`live=0`!).
+    let b_cap = Bytes.filled(8, 78u8)
+    let p2 = (|| {{ b_cap.as_ptr() }})()
+    discard churn_live_heap()
+    assert(unsafe {{ p2.read() as Int }} == 78)
 }}
 
 @test
@@ -423,6 +461,18 @@ fn test_def175_r2_closure_and_cell_custom_drops_live_zero() {{
     assert(h1.join() > 60)
     assert(h2.join() > 50)
     assert(len(mt_xs) == 2 && mt_rec.val == 30)
+
+    // R4 P1: Multi-threaded `sync.thread_start` capturing mutable `var` boxed in `Cell[List[Item]]`
+    // (freezes inner `List[Item]` payload at `+40` so worker threads never race on non-atomic Rec-RC!).
+    var mt_var_xs List[Item] = [
+        Item {{ name = "mv0_" ++ acc.to_s(), val = 41 }},
+        Item {{ name = "mv1_" ++ acc.to_s(), val = 42 }},
+    ]
+    let hv1 = sync.thread_start(|| {{ len(mt_var_xs) + len(mt_var_xs[0].name) + mt_var_xs[1].val }})
+    let hv2 = sync.thread_start(|| {{ len(mt_var_xs) + len(mt_var_xs[1].name) + mt_var_xs[0].val }})
+    assert(hv1.join() > 44 && hv2.join() > 43)
+    mt_var_xs = [Item {{ name = "mv2_" ++ acc.to_s(), val = 43 }}]
+    assert(len(mt_var_xs) == 1)
 }}
 
 @test
@@ -605,6 +655,18 @@ fn with_bytes_slice(b Bytes, f fn(Ptr[UInt8], Int) Ptr[UInt8]) Ptr[UInt8] {
     f(b.as_ptr(), b.len())
 }
 
+fn make_ptr_fn() fn() Ptr[UInt8] {
+    let b = Bytes.filled(8, 81u8)
+    let f fn() Ptr[UInt8] = || { b.as_ptr() }
+    f
+}
+
+fn make_int_addr_fn() fn() Int {
+    let b = Bytes.filled(8, 82u8)
+    let f fn() Int = || { b.as_ptr() as Int }
+    f
+}
+
 pub fn main() Int {
     // P0-1: opaque `fn(...)` returning `Ptr`, `Option[Ptr]`, `PtrWrap`, or stashing into `MutPtr`
     let f1 fn(Bytes) Ptr[UInt8] = |b Bytes| { b.as_ptr() }
@@ -667,6 +729,20 @@ pub fn main() Int {
     discard churn_heap()
     assert(unsafe { p_clr.read() as Int } == 79)
     assert(len(bs_list) == 0)
+
+    // R4 P0: Fresh closure `ai == 0` returning raw ptr (or ptr-as-Int) from captured env!
+    let p_env = (make_ptr_fn())()
+    discard churn_heap()
+    assert(unsafe { p_env.read() as Int } == 81)
+
+    let p_env_int = (make_int_addr_fn())()
+    discard churn_heap()
+    assert(unsafe { (p_env_int as Ptr[UInt8]).read() as Int } == 82)
+
+    let b_inl = Bytes.filled(8, 83u8)
+    let p_inl = (|| { b_inl.as_ptr() })()
+    discard churn_heap()
+    assert(unsafe { p_inl.read() as Int } == 83)
 
     // P0-3: user-defined `with_bytes_slice` outside `std/ffi/ffi.taut` returning `Ptr[UInt8]`
     let p_u = with_bytes_slice(Bytes.filled(8, 42u8), |ptr, _n| { ptr })

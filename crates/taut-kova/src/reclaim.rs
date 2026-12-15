@@ -881,6 +881,19 @@ pub(crate) fn compute_params_non_escaping_ro(
                                     if tainted_idxs.is_empty() {
                                         continue;
                                     }
+                                    if matches!(
+                                        callee.as_str(),
+                                        "__closure_get" | "__cell_get" | "cell_get"
+                                    ) && tainted_idxs == [0]
+                                    {
+                                        if !shell_only
+                                            && is_ptr_like(*dst)
+                                            && tainted_vals.insert(*dst)
+                                        {
+                                            tchanged = true;
+                                        }
+                                        continue;
+                                    }
                                     if let Some(csig) = sigs.get(callee) {
                                         let all_ro = tainted_idxs.iter().all(|&ai| {
                                             if shell_only {

@@ -1217,6 +1217,15 @@ pub fn spawn_custom(n Int) Int {
     }
     thread_spawn(f)
 }
+
+pub fn spawn_var_cell_list(n Int) Int {
+    var xs List[Item] = [Item { name = "v_" ++ int_to_text(n), val = n }]
+    let f = || {
+        if n < 0 { xs = [] }
+        len(xs) + len(xs[0].name)
+    }
+    thread_spawn(f)
+}
 "#;
     let mt_prog = taut_syntax::parse(mt_src).expect("parse R3 P1-2 test");
     let mt_rep = taut_verify::check_program(&mt_prog);
@@ -1243,5 +1252,16 @@ pub fn spawn_custom(n Int) Int {
             && mt_body.contains("call.void @__kova_freeze_rec_Item(")
             && mt_body.contains("call.void @__kova_freeze_enum_"),
         "R3 P1-2: cross-thread closure capturing List[Item]/Item/Option[Text] must freeze custom captures:\n{mt_body}"
+    );
+    let cell_start = mt_kir
+        .kir_text
+        .find("fn @taut_fn_spawn_var_cell_list(")
+        .expect("missing spawn_var_cell_list");
+    let cell_rest = &mt_kir.kir_text[cell_start..];
+    let cell_body = &cell_rest[..cell_rest.find("\n}\n").unwrap_or(cell_rest.len())];
+    assert!(
+        cell_body.contains("kova_taut_cell_alloc_tagged")
+            && cell_body.contains("call.void @__kova_freeze_list_Item("),
+        "R4 P1: cross-thread closure capturing var `Cell[List[Item]]` must freeze payload at +40:\n{cell_body}"
     );
 }

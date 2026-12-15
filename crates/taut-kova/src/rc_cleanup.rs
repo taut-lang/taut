@@ -886,6 +886,7 @@ pub(crate) fn promote_mixed_cow_block_params(
         .iter()
         .flat_map(|b| b.params.iter().map(|p| p.val))
         .collect();
+    let dead_bparams = taut_mir::perceus::compute_dead_block_params(f);
     let doms = super::borrow_release::compute_exact_dominators(f, &reachable);
     let (val_def_bb, proj_parent, local_store_bbs) = build_branch_borrowed_info(f);
     let mut changed = true;
@@ -896,7 +897,10 @@ pub(crate) fn promote_mixed_cow_block_params(
                 continue;
             }
             for (k, bp) in bb.params.iter().enumerate() {
-                if owned_vals.contains(&bp.val) || immortal_vals.contains(&bp.val) {
+                if dead_bparams.contains(&bp.val)
+                    || owned_vals.contains(&bp.val)
+                    || immortal_vals.contains(&bp.val)
+                {
                     continue;
                 }
                 if val_tys.get(&bp.val) != Some(&KirScalar::Ptr)
@@ -1173,6 +1177,7 @@ pub(crate) fn compute_fresh_cow_temp_plan(
         .iter()
         .flat_map(|b| b.params.iter().map(|p| p.val))
         .collect();
+    let dead_bparams = taut_mir::perceus::compute_dead_block_params(f);
     let doms = super::borrow_release::compute_exact_dominators(f, &reachable);
     let (val_def_bb, proj_parent, local_store_bbs) = build_branch_borrowed_info(f);
     // 3-phase stratified fixpoint (independent of `f.blocks` order):
@@ -1189,7 +1194,10 @@ pub(crate) fn compute_fresh_cow_temp_plan(
                     continue;
                 }
                 for (k, bp) in bb.params.iter().enumerate() {
-                    if cow_def_site.contains_key(&bp.val) || immortal_vals.contains(&bp.val) {
+                    if dead_bparams.contains(&bp.val)
+                        || cow_def_site.contains_key(&bp.val)
+                        || immortal_vals.contains(&bp.val)
+                    {
                         continue;
                     }
                     if val_tys.get(&bp.val) != Some(&KirScalar::Ptr)

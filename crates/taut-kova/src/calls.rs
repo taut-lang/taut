@@ -973,7 +973,9 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                         } else if callee == "__cell_set" && args.len() == 2 {
                             super::closure_rc::emit_cell_set(
                                 body_out, &mut next_tmp, &mut used_bcast, extern_decls, emitted_tys,
-                                ctx.needed_rec_drop_helpers, ctx.record_drop_graph, ctx.rec_rc,
+                                ctx.needed_rec_drop_helpers, ctx.needed_rec_freeze_helpers,
+                                ctx.custom_taut_drops.module_uses_concurrency,
+                                ctx.record_drop_graph, ctx.rec_rc,
                                 layouts, val_ty_names, val_live_local_copy, mvs_cow,
                                 unboxed_scalar_records, flat_pod_enabled, opts.meta.as_ref(),
                                 uses_taut_rt, *dst, args[0], args[1],

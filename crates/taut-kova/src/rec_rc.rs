@@ -417,6 +417,7 @@ pub(crate) fn compute_rec_rc_plan(
             .collect()
     };
 
+    let dead_bparams = taut_mir::perceus::compute_dead_block_params(f);
     for bb in &f.blocks {
         if !reachable.contains(&bb.id) || bb.params.is_empty() {
             continue;
@@ -432,7 +433,8 @@ pub(crate) fn compute_rec_rc_plan(
             continue;
         }
         for (k, bp) in bb.params.iter().enumerate() {
-            if is_rc_rec_enum_val(bp.val)
+            if !dead_bparams.contains(&bp.val)
+                && is_rc_rec_enum_val(bp.val)
                 && incoming_bp
                     .get(&(bb.id, k))
                     .is_some_and(|v| !v.is_empty())
