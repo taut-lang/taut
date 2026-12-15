@@ -734,12 +734,38 @@ pure fn json_parse_number_cursor(src Text, n Int, inout pos Int, inout err_pos I
         return JNull
     }
     var acc = 0
+    var overflow = false
     var nb = -1
     while i < n {
         let b = byte_at(src, i)
         if b >= b'0' && b <= b'9' {
-            wrapping {
-                acc = acc * 10 + (b - 48)
+            if !overflow {
+                let d = b - 48
+                if neg {
+                    if acc < -922337203685477580 || acc > 0 {
+                        overflow = true
+                    } else if acc == -922337203685477580 {
+                        if d > 8 {
+                            overflow = true
+                        } else {
+                            acc = -9223372036854775800 - d
+                        }
+                    } else {
+                        acc = acc * 10 - d
+                    }
+                } else {
+                    if acc > 922337203685477580 || acc < 0 {
+                        overflow = true
+                    } else if acc == 922337203685477580 {
+                        if d > 7 {
+                            overflow = true
+                        } else {
+                            acc = 9223372036854775800 + d
+                        }
+                    } else {
+                        acc = acc * 10 + d
+                    }
+                }
             }
             i += 1
         } else {
@@ -748,8 +774,13 @@ pure fn json_parse_number_cursor(src Text, n Int, inout pos Int, inout err_pos I
         }
     }
     if nb != 46 && nb != 101 && nb != 69 {
+        if overflow {
+            err_pos = start
+            err_msg = "JSON integer overflow"
+            return JNull
+        }
         pos = i
-        return if neg { JInt(wrapping_sub(0, acc)) } else { JInt(acc) }
+        return JInt(acc)
     }
     var is_float = false
     if i < n && nb == 46 {
@@ -790,8 +821,13 @@ pure fn json_parse_number_cursor(src Text, n Int, inout pos Int, inout err_pos I
         pos = i
         return JFloat(f)
     }
+    if overflow {
+        err_pos = start
+        err_msg = "JSON integer overflow"
+        return JNull
+    }
     pos = i
-    if neg { JInt(wrapping_sub(0, acc)) } else { JInt(acc) }
+    JInt(acc)
 }
 
 pure fn json_parse_array_cursor(src Text, n Int, inout pos Int, inout err_pos Int, inout err_msg Text) JsonValue {
@@ -1129,6 +1165,14 @@ comptime fn _json_check_untagged_str(info TypeInfo) Bool {
         compile_error("`@serde.untagged_str` requires a unit-only enum, not `" ++ info.name ++ "`")
         return false
     }
+    if has_attr(info, "serde.tag") {
+        compile_error("cannot combine `@serde.tag` and `@serde.untagged_str` on enum `" ++ info.name ++ "`")
+        return false
+    }
+    if len(info.variant_infos) == 0 {
+        compile_error("`@serde.untagged_str` requires at least one variant on enum `" ++ info.name ++ "`")
+        return false
+    }
     for vi in 0..len(info.variant_infos) {
         let v = info.variant_infos[vi]
         if v.payload_count > 0 {
@@ -1138,10 +1182,102 @@ comptime fn _json_check_untagged_str(info TypeInfo) Bool {
     true
 }
 
+comptime fn _json_field_wire_name(f FieldInfo, rename_all Text) Text {
+    if has_attr(f, "serde.rename") {
+        return attr_arg(f, "serde.rename")
+    }
+    _json_apply_rename_all(f.name, rename_all)
+}
+
+comptime fn _json_validate_record_wire_names(info TypeInfo, rename_all Text) {
+    var seen_keys List[Text] = []
+    var seen_fields List[Text] = []
+    for i in 0..len(info.fields) {
+        let f = info.fields[i]
+        if !has_attr(f, "serde.skip") {
+            let key = _json_field_wire_name(f, rename_all)
+            for j in 0..len(seen_keys) {
+                if seen_keys[j] == key {
+                    compile_error("duplicate JSON wire key `" ++ key ++ "` in record `" ++ info.name ++ "` (fields `" ++ seen_fields[j] ++ "` and `" ++ f.name ++ "`)")
+                }
+            }
+            seen_keys = push(seen_keys, key)
+            seen_fields = push(seen_fields, f.name)
+        }
+    }
+}
+
+comptime fn _json_validate_enum_wire_names(info TypeInfo, rename_all Text) {
+    var seen_keys List[Text] = []
+    var seen_variants List[Text] = []
+    for i in 0..len(info.variant_infos) {
+        let v = info.variant_infos[i]
+        let key = _json_apply_rename_all(v.name, rename_all)
+        for j in 0..len(seen_keys) {
+            if seen_keys[j] == key {
+                compile_error("duplicate JSON wire variant name `" ++ key ++ "` in enum `" ++ info.name ++ "` (variants `" ++ seen_variants[j] ++ "` and `" ++ v.name ++ "`)")
+            }
+        }
+        seen_keys = push(seen_keys, key)
+        seen_variants = push(seen_variants, v.name)
+    }
+}
+
+comptime fn _json_validate_enum_tag_key(info TypeInfo, tag_key Text) {
+    for vi in 0..len(info.variant_infos) {
+        let v = info.variant_infos[vi]
+        if v.payload_count == 1 && tag_key == "value" {
+            compile_error("`@serde.tag(\"value\")` on enum `" ++ info.name ++ "` collides with single-payload key `\"value\"` of variant `" ++ v.name ++ "`")
+        }
+        if v.payload_count > 1 && tag_key == "values" {
+            compile_error("`@serde.tag(\"values\")` on enum `" ++ info.name ++ "` collides with multi-payload key `\"values\"` of variant `" ++ v.name ++ "`")
+        }
+    }
+}
+
+comptime fn _json_is_map_head(head Text) Bool {
+    head == "Map" || head.ends_with(".Map") || head.ends_with("__Map")
+}
+
+comptime fn _json_ty_mentions_owner(ty Text, owner Text, depth Int) Bool {
+    if depth > 16 {
+        return false
+    }
+    let al = type_alias_info(ty)
+    let base = if al.exists { al.base_ty } else { ty }
+    let parts = type_generic_parts(base)
+    if parts.head == owner || ty == owner {
+        return true
+    }
+    for i in 0..len(parts.args) {
+        if _json_ty_mentions_owner(parts.args[i], owner, depth + 1) {
+            return true
+        }
+    }
+    false
+}
+
+comptime fn _json_validate_common_attrs(info TypeInfo) {
+    discard _json_get_rename_all(info)
+    discard _json_check_untagged_str(info)
+    if info.kind == "Record" && has_attr(info, "serde.tag") {
+        compile_error("`@serde.tag` is only valid on enums, not record `" ++ info.name ++ "`")
+    }
+    if len(info.type_params) > 0 {
+        if has_attr(info, "serde.rename_all") || has_attr(info, "serde.untagged_str") || has_attr(info, "serde.tag") {
+            compile_error("`std.encoding.json` `@derive` does not support generic type `" ++ info.name ++ "` with `@serde.*` attributes")
+        }
+    }
+}
+
 comptime fn _json_encode_expr(val_src Text, ty Text, depth Int) Text {
     let base = _json_resolve_base(ty)
     let parts = type_generic_parts(base)
     let head = parts.head
+    if _json_is_map_head(head) {
+        compile_error("`@derive(ToJson)` does not support `" ++ ty ++ "` (`Map[...]`); use `JsonValue` or a typed record/entry list instead")
+        return "JNull"
+    }
     if _json_is_int_ty(head) {
         if head == "Int" {
             return "JInt(" ++ val_src ++ ")"
@@ -1192,6 +1328,10 @@ comptime fn _json_decode_expr(jval_src Text, ty Text, label Text, depth Int, che
     let base = if al.exists { al.base_ty } else { ty }
     let parts = type_generic_parts(base)
     let head = parts.head
+    if _json_is_map_head(head) {
+        compile_error("`@derive(FromJson)` does not support `" ++ ty ++ "` (`Map[...]`); use `JsonValue` or a typed record/entry list instead")
+        return "JNull"
+    }
     let ds = text.from_int(depth)
     var raw_expr = ""
     if _json_is_int_ty(head) {
@@ -1257,9 +1397,18 @@ comptime fn _json_has_explicit_schema_impl(tname Text) Bool {
     let impls = all_impls()
     for i in 0..len(impls) {
         let imp = impls[i]
-        if imp.target_ty == tname
-            && (imp.interface == "JsonSchema" || imp.interface.ends_with(".JsonSchema") || imp.interface.ends_with("__JsonSchema")) {
-            return true
+        if imp.target_ty == tname {
+            if imp.interface == "JsonSchema" || imp.interface.ends_with(".JsonSchema")
+                || imp.interface.ends_with("__JsonSchema") {
+                return true
+            }
+            if len(imp.interface) == 0 {
+                for mi in 0..len(imp.methods) {
+                    if imp.methods[mi].name == "json_schema" {
+                        return true
+                    }
+                }
+            }
         }
     }
     false
@@ -1279,6 +1428,27 @@ comptime fn _json_find_record_field_alias(tname Text) List[Text] {
     []
 }
 
+comptime fn _json_narrow_int_min(head Text) (Bool, Int) {
+    if head == "Int8" { return (true, -128) }
+    if head == "Int16" { return (true, -32768) }
+    if head == "Int32" { return (true, -2147483648) }
+    if head == "UInt8" || head == "Byte" || head == "UInt16" || head == "UInt32" || head == "UInt64"
+        || head == "USize" {
+        return (true, 0)
+    }
+    (false, 0)
+}
+
+comptime fn _json_narrow_int_max(head Text) (Bool, Int) {
+    if head == "Int8" { return (true, 127) }
+    if head == "Int16" { return (true, 32767) }
+    if head == "Int32" { return (true, 2147483647) }
+    if head == "UInt8" || head == "Byte" { return (true, 255) }
+    if head == "UInt16" { return (true, 65535) }
+    if head == "UInt32" { return (true, 4294967295) }
+    (false, 0)
+}
+
 comptime fn _json_schema_expr_ext(
     ty Text,
     doc Text,
@@ -1291,36 +1461,62 @@ comptime fn _json_schema_expr_ext(
     let base = if al.exists { al.base_ty } else { ty }
     let parts = type_generic_parts(base)
     let head = parts.head
+    if _json_is_map_head(head) {
+        compile_error("`@derive(JsonSchema)` does not support `" ++ ty ++ "` (`Map[...]`); use `JsonValue` or a typed record/entry list instead")
+        return "JsonValue.object()"
+    }
     if head == "Option" && len(parts.args) == 1 {
-        return _json_schema_expr_ext(parts.args[0], doc, field_pred, "", "", depth)
+        let inner_sch = _json_schema_expr_ext(parts.args[0], "", field_pred, "", "", depth + 1)
+        let v = "__sch_" ++ text.from_int(depth)
+        var obody = "var " ++ v ++ "_null = JsonValue.object()\n" ++
+        v ++ "_null = " ++ v ++ "_null.set(\"type\", JStr(\"null\"))\n" ++
+        "var " ++ v ++ "_any = JsonValue.array()\n" ++
+        v ++ "_any = " ++ v ++ "_any.push(" ++ inner_sch ++ ")\n" ++
+        v ++ "_any = " ++ v ++ "_any.push(" ++ v ++ "_null)\n" ++
+        "var " ++ v ++ " = JsonValue.object()\n" ++
+        v ++ " = " ++ v ++ ".set(\"anyOf\", " ++ v ++ "_any)\n"
+        if len(doc) > 0 {
+            obody = obody ++ v ++ " = " ++ v ++ ".set(\"description\", JStr(" ++ _json_quote_str(doc) ++ "))\n"
+        }
+        return "{\n" ++ obody ++ v ++ "\n}"
     }
     let v = "__sch_" ++ text.from_int(depth)
     var body = ""
     if _json_is_int_ty(head) {
         body = "var " ++ v ++ " = JsonValue.object()\n" ++
         v ++ " = " ++ v ++ ".set(\"type\", JStr(\"integer\"))\n"
-        var has_min = al.has_min
-        var min_val = al.min_val
-        var has_max = al.has_max
-        var max_val = al.max_val
+        let (m_has_min, m_min_val) = _json_narrow_int_min(head)
+        let (m_has_max, m_max_val) = _json_narrow_int_max(head)
+        var has_min = m_has_min
+        var min_val = m_min_val
+        var has_max = m_has_max
+        var max_val = m_max_val
+        if al.has_min && (!has_min || al.min_val > min_val) {
+            has_min = true
+            min_val = al.min_val
+        }
+        if al.has_max && (!has_max || al.max_val < max_val) {
+            has_max = true
+            max_val = al.max_val
+        }
         if len(alias_ref_hint) > 0 {
             let ab = extract_const_bounds(alias_ref_hint)
-            if ab.has_min {
+            if ab.has_min && (!has_min || ab.min_val > min_val) {
                 has_min = true
                 min_val = ab.min_val
             }
-            if ab.has_max {
+            if ab.has_max && (!has_max || ab.max_val < max_val) {
                 has_max = true
                 max_val = ab.max_val
             }
         }
         if len(field_pred) > 0 {
             let fb = extract_const_bounds(field_pred)
-            if fb.has_min {
+            if fb.has_min && (!has_min || fb.min_val > min_val) {
                 has_min = true
                 min_val = fb.min_val
             }
-            if fb.has_max {
+            if fb.has_max && (!has_max || fb.max_val < max_val) {
                 has_max = true
                 max_val = fb.max_val
             }
@@ -1385,27 +1581,27 @@ comptime fn _json_schema_expr(ty Text, doc Text, field_pred Text, depth Int) Tex
 
 @derive_impl(ToJson, Json)
 pub comptime fn derive_to_json_impl(info TypeInfo) Text {
+    _json_validate_common_attrs(info)
     if len(info.type_params) > 0 {
         return ""
     }
     if info.kind == "Record" {
-        discard _json_check_untagged_str(info)
         let rename_all = _json_get_rename_all(info)
+        _json_validate_record_wire_names(info, rename_all)
         let h = buf_new()
         discard buf_push_str(h, f"impl ToJson for {info.name} {{\n    pub pure fn to_json(self) JsonValue {{\n        var __obj = JsonValue.object()\n")
         for i in 0..len(info.fields) {
             let f = info.fields[i]
             if !has_attr(f, "serde.skip") {
-                let ren = attr_arg(f, "serde.rename")
-                let key = if len(ren) > 0 { ren } else { _json_apply_rename_all(f.name, rename_all) }
+                let key = _json_field_wire_name(f, rename_all)
                 let qk = _json_quote_str(key)
                 let parts = type_generic_parts(_json_resolve_base(f.ty))
                 if has_attr(f, "serde.skip_if_none") && parts.head == "Option" && len(parts.args) == 1 {
                     let bind = f"__v_{i}"
-                    let enc = _json_encode_expr(bind, parts.args[0], i + 1)
+                    let enc = _json_encode_expr(bind, parts.args[0], (i + 1) * 10)
                     discard buf_push_str(h, f"        match self.{f.name} {{\n            Some({bind}) => {{ __obj = __obj.set({qk}, {enc}) }}\n            None => {{}}\n        }}\n")
                 } else {
-                    let enc = _json_encode_expr(f"self.{f.name}", f.ty, i + 1)
+                    let enc = _json_encode_expr(f"self.{f.name}", f.ty, (i + 1) * 10)
                     discard buf_push_str(h, f"        __obj = __obj.set({qk}, {enc})\n")
                 }
             }
@@ -1414,28 +1610,31 @@ pub comptime fn derive_to_json_impl(info TypeInfo) Text {
         return buf_finish(h)
     }
     if info.kind == "Enum" {
+        if len(info.variant_infos) == 0 {
+            compile_error("cannot derive `ToJson` for empty enum `" ++ info.name ++ "` (must have at least one variant)")
+            return ""
+        }
         let untagged = _json_check_untagged_str(info)
         let rename_all = _json_get_rename_all(info)
+        _json_validate_enum_wire_names(info, rename_all)
         let h = buf_new()
         discard buf_push_str(h, f"impl ToJson for {info.name} {{\n    pub pure fn to_json(self) JsonValue {{\n        match self {{\n")
         if untagged {
             for vi in 0..len(info.variant_infos) {
                 let v = info.variant_infos[vi]
-                let vren = attr_arg(v, "serde.rename")
-                let vwire = if len(vren) > 0 { vren } else { _json_apply_rename_all(v.name, rename_all) }
+                let vwire = _json_apply_rename_all(v.name, rename_all)
                 let qv = _json_quote_str(vwire)
                 discard buf_push_str(h, f"            {info.name}.{v.name} => JStr({qv})\n")
             }
             discard buf_push_str(h, "        }\n    }\n}\n")
             return buf_finish(h)
         }
-        let tag_arg = attr_arg(info, "serde.tag")
-        let tag_key = if len(tag_arg) > 0 { tag_arg } else { "type" }
+        let tag_key = if has_attr(info, "serde.tag") { attr_arg(info, "serde.tag") } else { "type" }
+        _json_validate_enum_tag_key(info, tag_key)
         let qtag = _json_quote_str(tag_key)
         for vi in 0..len(info.variant_infos) {
             let v = info.variant_infos[vi]
-            let vren = attr_arg(v, "serde.rename")
-            let vwire = if len(vren) > 0 { vren } else { _json_apply_rename_all(v.name, rename_all) }
+            let vwire = _json_apply_rename_all(v.name, rename_all)
             let qv = _json_quote_str(vwire)
             if v.payload_count == 0 {
                 discard buf_push_str(h, f"            {info.name}.{v.name} => {{\n                var __o = JsonValue.object()\n                __o = __o.set({qtag}, JStr({qv}))\n                __o\n            }}\n")
@@ -1467,12 +1666,13 @@ pub comptime fn derive_to_json_impl(info TypeInfo) Text {
 
 @derive_impl(FromJson)
 pub comptime fn derive_from_json_impl(info TypeInfo) Text {
+    _json_validate_common_attrs(info)
     if len(info.type_params) > 0 {
         return ""
     }
     if info.kind == "Record" {
-        discard _json_check_untagged_str(info)
         let rename_all = _json_get_rename_all(info)
+        _json_validate_record_wire_names(info, rename_all)
         let h = buf_new()
         let obj_err = _json_err_expr(f"expected JSON object for `{info.name}`")
         discard buf_push_str(h, f"impl FromJson for {info.name} {{\n    pub pure fn from_json(v JsonValue) Result[{info.name}, JsonError] {{\n        match v {{\n            JObj(_) => {{}}\n            _ => {{ return {obj_err} }}\n        }}\n")
@@ -1487,15 +1687,22 @@ pub comptime fn derive_from_json_impl(info TypeInfo) Text {
         for i in 0..len(info.fields) {
             let f = info.fields[i]
             let local_name = f"__f_{f.name}"
-            let ren = attr_arg(f, "serde.rename")
-            let key = if len(ren) > 0 { ren } else { _json_apply_rename_all(f.name, rename_all) }
+            let key = _json_field_wire_name(f, rename_all)
             let label = f"{info.name}.{key}"
             let f_al = type_alias_info(f.ty)
             let base = if f_al.exists { f_al.base_ty } else { f.ty }
             let parts = type_generic_parts(base)
             let jv_bind = f"__jf_{i}"
             let lookup = f"v.get({_json_quote_str(key)})"
-            if parts.head == "Option" && len(parts.args) == 1 {
+            if has_attr(f, "serde.skip") {
+                if f.has_default {
+                    discard buf_push_str(h, f"        let {local_name} = {f.default_src}\n")
+                } else if parts.head == "Option" && len(parts.args) == 1 {
+                    discard buf_push_str(h, f"        let {local_name} {f.ty} = None\n")
+                } else {
+                    compile_error("`@serde.skip` field `" ++ f.name ++ "` in record `" ++ info.name ++ "` requires a default value or `Option[T]` type for `FromJson`")
+                }
+            } else if parts.head == "Option" && len(parts.args) == 1 {
                 let inner_dec = _json_decode_expr(jv_bind, parts.args[0], label, i * 10 + 1, true)
                 discard buf_push_str(h, f"        let {local_name} = match {lookup} {{\n            None => None\n            Some({jv_bind}) => match {jv_bind} {{\n                JNull => None\n                _ => Some({inner_dec})\n            }}\n        }}\n")
             } else {
@@ -1508,7 +1715,7 @@ pub comptime fn derive_from_json_impl(info TypeInfo) Text {
                 }
                 discard buf_push_str(h, f"        let {local_name} = match {lookup} {{\n            Some({jv_bind}) => {inner_dec}\n            None => {none_arm}\n        }}\n")
             }
-            if f_al.exists && len(f.alias_refinement) > 0 {
+            if !has_attr(f, "serde.skip") && f_al.exists && len(f.alias_refinement) > 0 {
                 let pred = subst_ident_src(f.alias_refinement, "self", local_name)
                 let re = _json_err_expr(f"field `{key}` violates refinement `{f.ty}`")
                 discard buf_push_str(h, f"        if !({pred}) {{\n            return {re}\n        }}\n")
@@ -1536,16 +1743,20 @@ pub comptime fn derive_from_json_impl(info TypeInfo) Text {
         return buf_finish(h)
     }
     if info.kind == "Enum" {
+        if len(info.variant_infos) == 0 {
+            compile_error("cannot derive `FromJson` for empty enum `" ++ info.name ++ "` (must have at least one variant)")
+            return ""
+        }
         let untagged = _json_check_untagged_str(info)
         let rename_all = _json_get_rename_all(info)
+        _json_validate_enum_wire_names(info, rename_all)
         let h = buf_new()
         if untagged {
             let str_err = _json_err_expr(f"expected JSON string for enum `{info.name}`")
             discard buf_push_str(h, f"impl FromJson for {info.name} {{\n    pub pure fn from_json(v JsonValue) Result[{info.name}, JsonError] {{\n        let __s = match v.as_str() {{\n            Some(__t) => __t\n            None => {{ return {str_err} }}\n        }}\n")
             for vi in 0..len(info.variant_infos) {
                 let v = info.variant_infos[vi]
-                let vren = attr_arg(v, "serde.rename")
-                let vwire = if len(vren) > 0 { vren } else { _json_apply_rename_all(v.name, rename_all) }
+                let vwire = _json_apply_rename_all(v.name, rename_all)
                 let qv = _json_quote_str(vwire)
                 discard buf_push_str(h, f"        if __s == {qv} {{\n            return Ok({info.name}.{v.name})\n        }}\n")
             }
@@ -1553,15 +1764,14 @@ pub comptime fn derive_from_json_impl(info TypeInfo) Text {
             discard buf_push_str(h, f"        {unk}\n    }}\n}}\n")
             return buf_finish(h)
         }
-        let tag_arg = attr_arg(info, "serde.tag")
-        let tag_key = if len(tag_arg) > 0 { tag_arg } else { "type" }
+        let tag_key = if has_attr(info, "serde.tag") { attr_arg(info, "serde.tag") } else { "type" }
+        _json_validate_enum_tag_key(info, tag_key)
         let qtag = _json_quote_str(tag_key)
         let mtag_err = _json_err_expr(f"missing tag field `{tag_key}` for enum `{info.name}`")
         discard buf_push_str(h, f"impl FromJson for {info.name} {{\n    pub pure fn from_json(v JsonValue) Result[{info.name}, JsonError] {{\n        let __tag = match v.get_str({qtag}) {{\n            Some(__t) => __t\n            None => {{ return {mtag_err} }}\n        }}\n")
         for vi in 0..len(info.variant_infos) {
             let v = info.variant_infos[vi]
-            let vren = attr_arg(v, "serde.rename")
-            let vwire = if len(vren) > 0 { vren } else { _json_apply_rename_all(v.name, rename_all) }
+            let vwire = _json_apply_rename_all(v.name, rename_all)
             let qv = _json_quote_str(vwire)
             if v.payload_count == 0 {
                 discard buf_push_str(h, f"        if __tag == {qv} {{\n            return Ok({info.name}.{v.name})\n        }}\n")
@@ -1616,22 +1826,32 @@ pub comptime fn derive_from_json_impl(info TypeInfo) Text {
 
 @derive_impl(JsonSchema)
 pub comptime fn derive_json_schema_impl(info TypeInfo) Text {
+    _json_validate_common_attrs(info)
     if len(info.type_params) > 0 {
         return ""
     }
     if info.kind == "Record" {
-        discard _json_check_untagged_str(info)
         let rename_all = _json_get_rename_all(info)
+        _json_validate_record_wire_names(info, rename_all)
         let h = buf_new()
         discard buf_push_str(h, f"impl JsonSchema for {info.name} {{\n    pub pure fn json_schema() JsonValue {{\n        var __props = JsonValue.object()\n        var __req = JsonValue.array()\n")
         for i in 0..len(info.fields) {
             let f = info.fields[i]
             if !has_attr(f, "serde.skip") {
-                let ren = attr_arg(f, "serde.rename")
-                let key = if len(ren) > 0 { ren } else { _json_apply_rename_all(f.name, rename_all) }
+                if _json_ty_mentions_owner(f.ty, info.name, 0) {
+                    compile_error("cannot derive `JsonSchema` for recursive record `" ++ info.name ++ "` (field `" ++ f.name ++ "` references `" ++ info.name ++ "` via `" ++ f.ty ++ "`); implement `JsonSchema` manually using `$defs`/`$ref`")
+                }
+                let key = _json_field_wire_name(f, rename_all)
                 let qk = _json_quote_str(key)
                 let doc = attr_arg(f, "doc")
-                let fsch = _json_schema_expr_ext(f.ty, doc, f.field_refinement, f.base_ty, f.alias_refinement, i + 1)
+                let fsch = _json_schema_expr_ext(
+                    f.ty,
+                    doc,
+                    f.field_refinement,
+                    f.base_ty,
+                    f.alias_refinement,
+                    (i + 1) * 10
+                )
                 discard buf_push_str(h, f"        __props = __props.set({qk}, {fsch})\n")
                 let parts = type_generic_parts(_json_resolve_base(f.ty))
                 let is_opt = parts.head == "Option" && len(parts.args) == 1
@@ -1644,38 +1864,49 @@ pub comptime fn derive_json_schema_impl(info TypeInfo) Text {
         return buf_finish(h)
     }
     if info.kind == "Enum" {
+        if len(info.variant_infos) == 0 {
+            compile_error("cannot derive `JsonSchema` for empty enum `" ++ info.name ++ "` (must have at least one variant)")
+            return ""
+        }
         let untagged = _json_check_untagged_str(info)
         let rename_all = _json_get_rename_all(info)
+        _json_validate_enum_wire_names(info, rename_all)
         let h = buf_new()
         if untagged {
             discard buf_push_str(h, f"impl JsonSchema for {info.name} {{\n    pub pure fn json_schema() JsonValue {{\n        var __enum_vals = JsonValue.array()\n")
             for vi in 0..len(info.variant_infos) {
                 let v = info.variant_infos[vi]
-                let vren = attr_arg(v, "serde.rename")
-                let vwire = if len(vren) > 0 { vren } else { _json_apply_rename_all(v.name, rename_all) }
+                let vwire = _json_apply_rename_all(v.name, rename_all)
                 let qv = _json_quote_str(vwire)
                 discard buf_push_str(h, f"        __enum_vals = __enum_vals.push(JStr({qv}))\n")
             }
             discard buf_push_str(h, "        var __out = JsonValue.object()\n        __out = __out.set(\"type\", JStr(\"string\"))\n        __out = __out.set(\"enum\", __enum_vals)\n        __out\n    }\n}\n")
             return buf_finish(h)
         }
-        let tag_arg = attr_arg(info, "serde.tag")
-        let tag_key = if len(tag_arg) > 0 { tag_arg } else { "type" }
+        let tag_key = if has_attr(info, "serde.tag") { attr_arg(info, "serde.tag") } else { "type" }
+        _json_validate_enum_tag_key(info, tag_key)
         let qtag = _json_quote_str(tag_key)
         discard buf_push_str(h, f"impl JsonSchema for {info.name} {{\n    pub pure fn json_schema() JsonValue {{\n        var __one_of = JsonValue.array()\n")
         for vi in 0..len(info.variant_infos) {
             let v = info.variant_infos[vi]
-            let vren = attr_arg(v, "serde.rename")
-            let vwire = if len(vren) > 0 { vren } else { _json_apply_rename_all(v.name, rename_all) }
+            let vwire = _json_apply_rename_all(v.name, rename_all)
             let qv = _json_quote_str(vwire)
             discard buf_push_str(h, f"        {{\n            var __tprop = JsonValue.object()\n            __tprop = __tprop.set(\"const\", JStr({qv}))\n            var __vprops = JsonValue.object()\n            __vprops = __vprops.set({qtag}, __tprop)\n            var __vreq = JsonValue.array()\n            __vreq = __vreq.push(JStr({qtag}))\n")
             if v.payload_count == 1 {
-                let ps = _json_schema_expr(v.payload_types[0], "", "", (vi + 1) * 100 + 1)
+                let pty = v.payload_types[0]
+                if _json_ty_mentions_owner(pty, info.name, 0) {
+                    compile_error("cannot derive `JsonSchema` for recursive enum `" ++ info.name ++ "` (variant `" ++ v.name ++ "` references `" ++ info.name ++ "` via `" ++ pty ++ "`); implement `JsonSchema` manually using `$defs`/`$ref`")
+                }
+                let ps = _json_schema_expr(pty, "", "", (vi + 1) * 100 + 1)
                 discard buf_push_str(h, f"            __vprops = __vprops.set(\"value\", {ps})\n            __vreq = __vreq.push(JStr(\"value\"))\n")
             } else if v.payload_count > 1 {
                 discard buf_push_str(h, "            var __pitems = JsonValue.array()\n")
                 for pi in 0..v.payload_count {
-                    let ps = _json_schema_expr(v.payload_types[pi], "", "", (vi + 1) * 100 + pi * 10 + 1)
+                    let pty = v.payload_types[pi]
+                    if _json_ty_mentions_owner(pty, info.name, 0) {
+                        compile_error("cannot derive `JsonSchema` for recursive enum `" ++ info.name ++ "` (variant `" ++ v.name ++ "` references `" ++ info.name ++ "` via `" ++ pty ++ "`); implement `JsonSchema` manually using `$defs`/`$ref`")
+                    }
+                    let ps = _json_schema_expr(pty, "", "", (vi + 1) * 100 + pi * 10 + 1)
                     discard buf_push_str(h, f"            __pitems = __pitems.push({ps})\n")
                 }
                 discard buf_push_str(h, f"            var __valsch = JsonValue.object()\n            __valsch = __valsch.set(\"type\", JStr(\"array\"))\n            __valsch = __valsch.set(\"minItems\", JInt({v.payload_count}))\n            __valsch = __valsch.set(\"maxItems\", JInt({v.payload_count}))\n            __valsch = __valsch.set(\"prefixItems\", __pitems)\n            __vprops = __vprops.set(\"values\", __valsch)\n            __vreq = __vreq.push(JStr(\"values\"))\n")

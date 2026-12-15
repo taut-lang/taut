@@ -21,6 +21,57 @@ pub type UntrustedPayload = Text
 @derive(Eq, Json)
 pub type EnumOnlyScore = Int where 1 <= self && self <= 100
 
+@distinct
+@derive(Eq, Json)
+pub type CustomInherentTag = Text
+
+impl CustomInherentTag {
+    pub pure fn json_schema() JsonValue {
+        var o = JsonValue.object()
+        o = o.set("type", JStr("string"))
+        o = o.set("format", JStr("custom-tag"))
+        o
+    }
+}
+
+pub type MinTen = Int where self >= 10
+pub type MaxFifty = Int where self <= 50
+
+@derive(Eq, ToJson, FromJson, JsonSchema)
+pub record BoundedNumericRecord {
+    pub small_i8   Int8
+    pub small_u16  UInt16
+    pub capped_u8  UInt8 where self <= 100
+    pub floor_kept MinTen where self >= 0
+    pub ceil_kept  MaxFifty where self <= 100
+    pub custom_tag CustomInherentTag
+}
+
+@serde.untagged_str
+@serde.rename_all("snake_case")
+@derive(Eq, ToJson, FromJson, Serialize, Deserialize, JsonSchema)
+pub enum DualPathStatus {
+    RunningNow
+    FinishedClean
+}
+
+@serde.rename_all("camelCase")
+@derive(Eq, ToJson, FromJson, Serialize, Deserialize, JsonSchema)
+pub record DualPathRecord {
+    pub job_id        Int
+    @serde.rename("explicit_name")
+    pub internal_name Text
+    @serde.rename("")
+    pub empty_key     Int
+    pub status        DualPathStatus
+    @serde.skip
+    pub is_admin      Bool = false
+    @serde.skip
+    pub secret_note   Option[Text]
+    @serde.skip_if_none
+    pub opt_label     Option[Text] = None
+}
+
 @ffi.repr(UInt8)
 @serde.untagged_str
 @serde.rename_all("snake_case")
@@ -635,4 +686,227 @@ fn test_json_derive_distinct_and_ffi_repr_compatibility() {
         None => JNull
     }
     assert ws_sch.get_str("type").unwrap_or("") == "string"
+}
+
+@test
+fn test_json_derive_option_nullable_anyof_and_bounds_schema() {
+    // 1. `Option[T]` in multi-payload enum emits OpenAPI 3.1 / Draft 2020-12 nullable `anyOf`
+    let task_sch = TaskOutcome.json_schema()
+    let one_of = match task_sch.get("oneOf") {
+        Some(JArr(xs)) => xs
+        _ => []
+    }
+    assert len(one_of) == 4
+    let audited_vals = match one_of[3].get("properties") {
+        Some(p) => match p.get("values") {
+            Some(vs) => vs
+            None => JNull
+        }
+        None => JNull
+    }
+    let audited_items = match audited_vals.get("prefixItems") {
+        Some(JArr(xs)) => xs
+        _ => []
+    }
+    assert len(audited_items) == 3
+    let opt_str_any = match audited_items[1].get("anyOf") {
+        Some(JArr(xs)) => xs
+        _ => []
+    }
+    assert len(opt_str_any) == 2
+    assert opt_str_any[0].get_str("type").unwrap_or("") == "string"
+    assert opt_str_any[1].get_str("type").unwrap_or("") == "null"
+
+    // 2. `Option[MicroUSD]` and `UInt8` on `PaymentEnvelope`
+    let env_props = match PaymentEnvelope.json_schema().get("properties") {
+        Some(p) => p
+        None => JNull
+    }
+    let bonus_any = match env_props.get("bonusUsd") {
+        Some(bs) => match bs.get("anyOf") {
+            Some(JArr(xs)) => xs
+            _ => []
+        }
+        None => []
+    }
+    assert len(bonus_any) == 2
+    assert bonus_any[0].get_str("type").unwrap_or("") == "integer"
+    assert bonus_any[0].get_int("minimum").unwrap_or(-1) == 0
+    assert bonus_any[0].get_int("maximum").unwrap_or(-1) == 1000000
+    assert bonus_any[1].get_str("type").unwrap_or("") == "null"
+
+    let prio_sch = match env_props.get("priority") {
+        Some(s) => s
+        None => JNull
+    }
+    assert prio_sch.get_str("type").unwrap_or("") == "integer"
+    assert prio_sch.get_int("minimum").unwrap_or(-1) == 0
+    assert prio_sch.get_int("maximum").unwrap_or(-1) == 255
+
+    // 3. Machine-width narrow bounds + strict intersection of alias/field bounds + inherent `json_schema()`
+    let b_props = match BoundedNumericRecord.json_schema().get("properties") {
+        Some(p) => p
+        None => JNull
+    }
+    let i8_sch = match b_props.get("small_i8") {
+        Some(s) => s
+        None => JNull
+    }
+    assert i8_sch.get_int("minimum").unwrap_or(0) == -128
+    assert i8_sch.get_int("maximum").unwrap_or(0) == 127
+
+    let u16_sch = match b_props.get("small_u16") {
+        Some(s) => s
+        None => JNull
+    }
+    assert u16_sch.get_int("minimum").unwrap_or(-1) == 0
+    assert u16_sch.get_int("maximum").unwrap_or(-1) == 65535
+
+    let cap_u8 = match b_props.get("capped_u8") {
+        Some(s) => s
+        None => JNull
+    }
+    assert cap_u8.get_int("minimum").unwrap_or(-1) == 0
+    assert cap_u8.get_int("maximum").unwrap_or(-1) == 100
+
+    let floor_sch = match b_props.get("floor_kept") {
+        Some(s) => s
+        None => JNull
+    }
+    assert floor_sch.get_int("minimum").unwrap_or(-1) == 10
+
+    let ceil_sch = match b_props.get("ceil_kept") {
+        Some(s) => s
+        None => JNull
+    }
+    assert ceil_sch.get_int("maximum").unwrap_or(-1) == 50
+
+    let cust_sch = match b_props.get("custom_tag") {
+        Some(s) => s
+        None => JNull
+    }
+    assert cust_sch.get_str("format").unwrap_or("") == "custom-tag"
+}
+
+@test
+fn test_json_streaming_serde_parity_skip_and_empty_rename() {
+    // 1. Exact wire parity between `json.encode` (DOM) and `json.to_json_string` (streaming serde)
+    assert encode(DualPathStatus.RunningNow) == "\"running_now\""
+    assert to_json_string(DualPathStatus.RunningNow) == "\"running_now\""
+    assert encode(DualPathStatus.FinishedClean) == "\"finished_clean\""
+    assert to_json_string(DualPathStatus.FinishedClean) == "\"finished_clean\""
+    assert match from_json_string[DualPathStatus]("\"finished_clean\"") {
+        Ok(v) => v == DualPathStatus.FinishedClean
+        Err(_) => false
+    }
+    assert match from_json_string[DualPathStatus]("\"FinishedClean\"") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert match from_json_string[DualPathStatus]("42") {
+        Err(_) => true
+        Ok(_) => false
+    }
+
+    let rec = DualPathRecord {
+        job_id = 99,
+        internal_name = "alpha",
+        empty_key = 7,
+        status = DualPathStatus.RunningNow,
+        is_admin = false,
+        secret_note = None,
+        opt_label = Some("tag"),
+    }
+    let dom_wire = encode(rec)
+    let stream_wire = to_json_string(rec)
+    assert dom_wire == stream_wire
+    assert dom_wire == "{\"jobId\":99,\"explicit_name\":\"alpha\",\"\":7,\"status\":\"running_now\",\"optLabel\":\"tag\"}"
+
+    assert match decode[DualPathRecord](dom_wire) {
+        Ok(v) => v == rec
+        Err(_) => false
+    }
+    assert match from_json_string[DualPathRecord](stream_wire) {
+        Ok(v) => v == rec
+        Err(_) => false
+    }
+
+    // 2. `@serde.skip` fields MUST NOT be overwritten by untrusted incoming JSON
+    let tampered = "{\"jobId\":99,\"explicit_name\":\"alpha\",\"\":7,\"status\":\"running_now\",\"isAdmin\":true,\"is_admin\":true,\"secretNote\":\"leaked\",\"optLabel\":\"tag\"}"
+    assert match decode[DualPathRecord](tampered) {
+        Ok(v) => !v.is_admin && v.secret_note.is_none() && v.empty_key == 7
+        Err(_) => false
+    }
+    assert match from_json_string[DualPathRecord](tampered) {
+        Ok(v) => !v.is_admin && v.secret_note.is_none() && v.empty_key == 7
+        Err(_) => false
+    }
+
+    // 3. `JsonSchema` honors `@serde.rename("")` and omits `@serde.skip` fields
+    let d_sch = DualPathRecord.json_schema()
+    let d_props = match d_sch.get("properties") {
+        Some(p) => p
+        None => JNull
+    }
+    assert d_props.get("").is_some()
+    assert d_props.get("isAdmin").is_none()
+    assert d_props.get("is_admin").is_none()
+    assert d_props.get("secretNote").is_none()
+}
+
+@test
+fn test_json_number_parse_checked_overflow_and_int_min() {
+    let int_min = -9223372036854775807 - 1
+
+    // Exact signed 64-bit boundaries (`Int.MAX`, `Int.MIN`, `-0`) succeed
+    assert match JsonValue.parse("9223372036854775807") {
+        Ok(JInt(n)) => n == 9223372036854775807
+        _ => false
+    }
+    assert match JsonValue.parse("-9223372036854775808") {
+        Ok(JInt(n)) => n == int_min
+        _ => false
+    }
+    assert match JsonValue.parse("-0") {
+        Ok(JInt(n)) => n == 0
+        _ => false
+    }
+
+    // Overflowing integers fail closed with positioned `JsonError` (never wrap!)
+    assert match JsonValue.parse("9223372036854775808") {
+        Err(e) => e.pos == 0
+        Ok(_) => false
+    }
+    assert match JsonValue.parse("-9223372036854775809") {
+        Err(e) => e.pos == 0
+        Ok(_) => false
+    }
+    assert match JsonValue.parse("   18446744073709551617") {
+        Err(e) => e.pos == 3
+        Ok(_) => false
+    }
+    // Wrapped literal `18446744073709551617` MUST NOT wrap to `1` and bypass `UInt8` decode!
+    let huge_u8 = "{\"attemptSeq\":1,\"budgetUsd\":100,\"rawBody\":\"x\",\"wireStatus\":\"ready\",\"reprCode\":{\"type\":\"OkCode\"},\"priority\":18446744073709551617,\"outcome\":{\"type\":\"Queued\"}}"
+    assert match decode[PaymentEnvelope](huge_u8) {
+        Err(_) => true
+        Ok(_) => false
+    }
+
+    // Streaming `JsonDeserializer.expect_int` matches `JsonValue.parse`
+    var d_min = JsonDeserializer.new(" -9223372036854775808")
+    assert match d_min.expect_int() {
+        Ok(n) => n == int_min
+        Err(_) => false
+    }
+    var d_ovf = JsonDeserializer.new("  18446744073709551617")
+    assert match d_ovf.expect_int() {
+        Err(e) => e.pos == 2
+        Ok(_) => false
+    }
+
+    // Large integer prefix followed by `.` or `e` still parses as valid IEEE-754 float
+    assert match JsonValue.parse("100000000000000000000.5") {
+        Ok(JFloat(f)) => f > 1.0e19
+        _ => false
+    }
 }
