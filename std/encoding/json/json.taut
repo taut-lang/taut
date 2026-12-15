@@ -1839,7 +1839,10 @@ pub comptime fn derive_from_json_impl(info TypeInfo) Text {
             let vwire = _json_apply_rename_all(v.name, rename_all)
             let qv = _json_quote_str(vwire)
             if v.payload_count == 0 {
-                discard buf_push_str(h, f"        if __tag == {qv} {{\n            return Ok({info.name}.{v.name})\n        }}\n")
+                let uperr = _json_err_expr(f"unexpected payload for unit variant `{info.name}.{v.name}`")
+                let chk_val = if tag_key != "value" { "v.get(\"value\").is_some()" } else { "false" }
+                let chk_vals = if tag_key != "values" { "v.get(\"values\").is_some()" } else { "false" }
+                discard buf_push_str(h, f"        if __tag == {qv} {{\n            if {chk_val} || {chk_vals} {{\n                return {uperr}\n            }}\n            return Ok({info.name}.{v.name})\n        }}\n")
             } else if v.payload_count == 1 {
                 let jv = f"__ev_{vi}"
                 let pv = f"__pv_{vi}"
@@ -2110,11 +2113,13 @@ impl serde.Serializer for JsonSerializer {
 }
 
 pub record JsonDeserializer {
-    src            Text
-    n              Int
-    pos            Int
-    first_stack    List[Bool]
-    variant_resume List[Int]
+    src                  Text
+    n                    Int
+    pos                  Int
+    first_stack          List[Bool]
+    variant_resume       List[Int]
+    variant_payload_end  List[Int]
+    variant_values_state List[Int]
 }
 
 impl JsonDeserializer {
@@ -2125,6 +2130,8 @@ impl JsonDeserializer {
             pos = 0,
             first_stack = [],
             variant_resume = [],
+            variant_payload_end = [],
+            variant_values_state = [],
         }
     }
 
@@ -2146,6 +2153,40 @@ impl JsonDeserializer {
         top
     }
 
+    pure fn pop_payload_end(inout self) Int {
+        let d = len(self.variant_payload_end)
+        if d == 0 { return -1 }
+        let top = self.variant_payload_end[d - 1]
+        discard self.variant_payload_end.pop()
+        top
+    }
+
+    pure fn cur_values_state(self) Int {
+        let d = len(self.variant_values_state)
+        if d == 0 { return 0 }
+        self.variant_values_state[d - 1]
+    }
+
+    pure fn is_values_blocked(self) Bool {
+        let st = self.cur_values_state()
+        st == 1 || st == 2 || st == 3
+    }
+
+    pure fn set_values_state(inout self, st Int) {
+        let d = len(self.variant_values_state)
+        if d > 0 {
+            self.variant_values_state[d - 1] = st
+        }
+    }
+
+    pure fn pop_values_state(inout self) Int {
+        let d = len(self.variant_values_state)
+        if d == 0 { return 0 }
+        let top = self.variant_values_state[d - 1]
+        discard self.variant_values_state.pop()
+        top
+    }
+
     pure fn check_eof(inout self) Result[Bool, serde.SerdeError] {
         self.skip_ws()
         if self.pos < self.n {
@@ -2157,6 +2198,9 @@ impl JsonDeserializer {
 
 impl serde.Deserializer for JsonDeserializer {
     pub pure fn is_next_null(inout self) Bool {
+        if self.is_values_blocked() {
+            return false
+        }
         self.skip_ws()
         if self.pos >= 0 && self.n >= 4 && self.pos <= self.n - 4 &&
         byte_at(self.src, self.pos) == b'n' &&
@@ -2171,6 +2215,9 @@ impl serde.Deserializer for JsonDeserializer {
     }
 
     pub pure fn expect_bool(inout self) Result[Bool, serde.SerdeError] {
+        if self.is_values_blocked() {
+            return Err(serde.serde_err(self.pos, "expected single `value` payload, found `values`"))
+        }
         self.skip_ws()
         if self.pos >= 0 && self.n >= 4 && self.pos <= self.n - 4 &&
         byte_at(self.src, self.pos) == b't' &&
@@ -2195,6 +2242,9 @@ impl serde.Deserializer for JsonDeserializer {
     }
 
     pub pure fn expect_int(inout self) Result[Int, serde.SerdeError] {
+        if self.is_values_blocked() {
+            return Err(serde.serde_err(self.pos, "expected single `value` payload, found `values`"))
+        }
         self.skip_ws()
         var ep = -1
         var em = ""
@@ -2209,6 +2259,9 @@ impl serde.Deserializer for JsonDeserializer {
     }
 
     pub pure fn expect_float(inout self) Result[Float, serde.SerdeError] {
+        if self.is_values_blocked() {
+            return Err(serde.serde_err(self.pos, "expected single `value` payload, found `values`"))
+        }
         self.skip_ws()
         var ep = -1
         var em = ""
@@ -2224,6 +2277,9 @@ impl serde.Deserializer for JsonDeserializer {
     }
 
     pub pure fn expect_text(inout self) Result[Text, serde.SerdeError] {
+        if self.is_values_blocked() {
+            return Err(serde.serde_err(self.pos, "expected single `value` payload, found `values`"))
+        }
         self.skip_ws()
         var ep = -1
         var em = ""
@@ -2235,6 +2291,9 @@ impl serde.Deserializer for JsonDeserializer {
     }
 
     pub pure fn expect_bytes(inout self) Result[Bytes, serde.SerdeError] {
+        if self.is_values_blocked() {
+            return Err(serde.serde_err(self.pos, "expected single `value` payload, found `values`"))
+        }
         discard self.begin_seq()?
         var out = bytes_new(16)
         while self.next_seq_elem()? {
@@ -2248,6 +2307,14 @@ impl serde.Deserializer for JsonDeserializer {
     }
 
     pub pure fn begin_record(inout self) Result[Int, serde.SerdeError] {
+        let vst = self.cur_values_state()
+        if vst == 1 {
+            self.set_values_state(2)
+            return Ok(1)
+        }
+        if vst == 2 || vst == 3 {
+            return Err(serde.serde_err(self.pos, "expected single `value` payload, found `values`"))
+        }
         self.skip_ws()
         if self.pos >= self.n || byte_at(self.src, self.pos) != b'{' {
             return Err(serde.serde_err(self.pos, "expected JSON object '{'"))
@@ -2258,6 +2325,14 @@ impl serde.Deserializer for JsonDeserializer {
     }
 
     pub pure fn next_field(inout self) Result[Option[Text], serde.SerdeError] {
+        let vst = self.cur_values_state()
+        if vst == 2 {
+            self.set_values_state(3)
+            return Ok(Some("__taut_variant_values__"))
+        }
+        if vst == 1 || vst == 3 {
+            return Err(serde.serde_err(self.pos, "expected single `value` payload, found `values`"))
+        }
         self.skip_ws()
         if self.pos >= self.n {
             return Err(serde.serde_err(self.pos, "unterminated JSON object"))
@@ -2294,6 +2369,9 @@ impl serde.Deserializer for JsonDeserializer {
     }
 
     pub pure fn skip_value(inout self) Result[Bool, serde.SerdeError] {
+        if self.is_values_blocked() {
+            return Err(serde.serde_err(self.pos, "expected single `value` payload, found `values`"))
+        }
         self.skip_ws()
         if self.pos >= self.n {
             return Err(serde.serde_err(self.pos, "unexpected EOF skipping JSON value"))
@@ -2351,6 +2429,12 @@ impl serde.Deserializer for JsonDeserializer {
     }
 
     pub pure fn begin_seq(inout self) Result[Int, serde.SerdeError] {
+        let vst = self.cur_values_state()
+        if vst == 3 {
+            self.set_values_state(4)
+        } else if vst == 1 || vst == 2 {
+            return Err(serde.serde_err(self.pos, "expected single `value` payload, found `values`"))
+        }
         self.skip_ws()
         if self.pos >= self.n || byte_at(self.src, self.pos) != b'[' {
             return Err(serde.serde_err(self.pos, "expected JSON array '['"))
@@ -2361,6 +2445,9 @@ impl serde.Deserializer for JsonDeserializer {
     }
 
     pub pure fn next_seq_elem(inout self) Result[Bool, serde.SerdeError] {
+        if self.is_values_blocked() {
+            return Err(serde.serde_err(self.pos, "expected single `value` payload, found `values`"))
+        }
         self.skip_ws()
         if self.pos >= self.n {
             return Err(serde.serde_err(self.pos, "unterminated JSON array"))
@@ -2385,6 +2472,9 @@ impl serde.Deserializer for JsonDeserializer {
     }
 
     pub pure fn begin_variant(inout self, tag_key Text) Result[(Text, Bool), serde.SerdeError] {
+        if self.is_values_blocked() {
+            return Err(serde.serde_err(self.pos, "expected single `value` payload, found `values`"))
+        }
         self.skip_ws()
         if self.pos >= self.n || byte_at(self.src, self.pos) != b'{' {
             return Err(serde.serde_err(self.pos, "expected JSON object for enum"))
@@ -2397,6 +2487,8 @@ impl serde.Deserializer for JsonDeserializer {
         var tag = ""
         var has_tag = false
         var payload_pos = -1
+        var payload_end = -1
+        var is_values = false
         var first = true
         var closed = false
         while self.pos < self.n {
@@ -2439,11 +2531,16 @@ impl serde.Deserializer for JsonDeserializer {
                 if payload_pos >= 0 {
                     return Err(serde.serde_err(self.pos, "duplicate payload field in JSON enum"))
                 }
-                if k == "values" && (self.pos >= self.n || byte_at(self.src, self.pos) != b'[') {
-                    return Err(serde.serde_err(self.pos, "expected array `values` for enum payload"))
+                if k == "values" {
+                    if self.pos >= self.n || byte_at(self.src, self.pos) != b'[' {
+                        return Err(serde.serde_err(self.pos, "expected array `values` for enum payload"))
+                    }
+                    is_values = true
                 }
                 payload_pos = self.pos
                 discard self.skip_value()?
+                self.skip_ws()
+                payload_end = self.pos
             } else {
                 discard self.skip_value()?
             }
@@ -2456,17 +2553,35 @@ impl serde.Deserializer for JsonDeserializer {
         }
         if payload_pos < 0 {
             self.variant_resume = push(self.variant_resume, -1)
+            self.variant_payload_end = push(self.variant_payload_end, -1)
+            self.variant_values_state = push(self.variant_values_state, 0)
             return Ok((tag, false))
         }
         self.variant_resume = push(self.variant_resume, self.pos)
+        self.variant_payload_end = push(self.variant_payload_end, payload_end)
+        self.variant_values_state = push(self.variant_values_state, if is_values { 1 } else { 0 })
         self.pos = payload_pos
         Ok((tag, true))
     }
 
     pub pure fn end_variant(inout self, has_payload Bool) Result[Bool, serde.SerdeError] {
         let resume = self.pop_resume()
+        let payload_end = self.pop_payload_end()
+        let vst = self.pop_values_state()
         if !has_payload {
+            if vst != 0 {
+                return Err(serde.serde_err(self.pos, "unexpected `values` payload for unit variant"))
+            }
             return Ok(true)
+        }
+        if vst != 0 && vst != 4 {
+            return Err(serde.serde_err(self.pos, "unconsumed `values` payload in JSON enum"))
+        }
+        if payload_end >= 0 {
+            self.skip_ws()
+            if self.pos != payload_end {
+                return Err(serde.serde_err(self.pos, "trailing tokens in JSON enum payload"))
+            }
         }
         if resume >= 0 {
             self.pos = resume

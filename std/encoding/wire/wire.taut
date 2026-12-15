@@ -146,14 +146,24 @@ impl serde.Serializer for WireSerializer {
 }
 
 pub record WireDeserializer {
-    raw       Bytes
-    pos       Int
-    rem_stack List[Int]
+    raw                  Bytes
+    pos                  Int
+    rem_stack            List[Int]
+    variant_resume       List[Int]
+    variant_payload_end  List[Int]
+    variant_values_state List[Int]
 }
 
 impl WireDeserializer {
     pub pure fn new(raw Bytes) WireDeserializer {
-        WireDeserializer { raw, pos = 0, rem_stack = [] }
+        WireDeserializer {
+            raw,
+            pos = 0,
+            rem_stack = [],
+            variant_resume = [],
+            variant_payload_end = [],
+            variant_values_state = [],
+        }
     }
 
     pure fn read_u8(inout self) Result[Int, serde.SerdeError] {
@@ -203,10 +213,55 @@ impl WireDeserializer {
             discard self.rem_stack.pop()
         }
     }
+
+    pure fn pop_resume(inout self) Int {
+        let d = len(self.variant_resume)
+        if d == 0 { return -1 }
+        let top = self.variant_resume[d - 1]
+        discard self.variant_resume.pop()
+        top
+    }
+
+    pure fn pop_payload_end(inout self) Int {
+        let d = len(self.variant_payload_end)
+        if d == 0 { return -1 }
+        let top = self.variant_payload_end[d - 1]
+        discard self.variant_payload_end.pop()
+        top
+    }
+
+    pure fn cur_values_state(self) Int {
+        let d = len(self.variant_values_state)
+        if d == 0 { return 0 }
+        self.variant_values_state[d - 1]
+    }
+
+    pure fn is_values_blocked(self) Bool {
+        let st = self.cur_values_state()
+        st == 1 || st == 2 || st == 3
+    }
+
+    pure fn set_values_state(inout self, st Int) {
+        let d = len(self.variant_values_state)
+        if d > 0 {
+            self.variant_values_state[d - 1] = st
+        }
+    }
+
+    pure fn pop_values_state(inout self) Int {
+        let d = len(self.variant_values_state)
+        if d == 0 { return 0 }
+        let top = self.variant_values_state[d - 1]
+        discard self.variant_values_state.pop()
+        top
+    }
 }
 
 impl serde.Deserializer for WireDeserializer {
     pub pure fn is_next_null(inout self) Bool {
+        if self.is_values_blocked() {
+            return false
+        }
         if self.pos < self.raw.len() && (bytes_get(self.raw, self.pos) as Int) == WIRE_TAG_NULL {
             self.pos += 1
             return true
@@ -215,6 +270,9 @@ impl serde.Deserializer for WireDeserializer {
     }
 
     pub pure fn expect_bool(inout self) Result[Bool, serde.SerdeError] {
+        if self.is_values_blocked() {
+            return Err(serde.serde_err(self.pos, "expected single `value` payload, found `values`"))
+        }
         let tag = self.read_u8()?
         if tag != WIRE_TAG_BOOL {
             return Err(serde.serde_err(self.pos, "expected wire bool"))
@@ -224,6 +282,9 @@ impl serde.Deserializer for WireDeserializer {
     }
 
     pub pure fn expect_int(inout self) Result[Int, serde.SerdeError] {
+        if self.is_values_blocked() {
+            return Err(serde.serde_err(self.pos, "expected single `value` payload, found `values`"))
+        }
         let tag = self.read_u8()?
         if tag != WIRE_TAG_INT {
             return Err(serde.serde_err(self.pos, "expected wire int"))
@@ -232,6 +293,9 @@ impl serde.Deserializer for WireDeserializer {
     }
 
     pub pure fn expect_float(inout self) Result[Float, serde.SerdeError] {
+        if self.is_values_blocked() {
+            return Err(serde.serde_err(self.pos, "expected single `value` payload, found `values`"))
+        }
         let tag = self.read_u8()?
         if tag == WIRE_TAG_FLOAT {
             let bits = self.read_i64()?
@@ -245,6 +309,9 @@ impl serde.Deserializer for WireDeserializer {
     }
 
     pub pure fn expect_text(inout self) Result[Text, serde.SerdeError] {
+        if self.is_values_blocked() {
+            return Err(serde.serde_err(self.pos, "expected single `value` payload, found `values`"))
+        }
         let tag = self.read_u8()?
         if tag != WIRE_TAG_TEXT {
             return Err(serde.serde_err(self.pos, "expected wire text"))
@@ -253,6 +320,9 @@ impl serde.Deserializer for WireDeserializer {
     }
 
     pub pure fn expect_bytes(inout self) Result[Bytes, serde.SerdeError] {
+        if self.is_values_blocked() {
+            return Err(serde.serde_err(self.pos, "expected single `value` payload, found `values`"))
+        }
         let tag = self.read_u8()?
         if tag != WIRE_TAG_BYTES {
             return Err(serde.serde_err(self.pos, "expected wire bytes"))
@@ -271,6 +341,14 @@ impl serde.Deserializer for WireDeserializer {
     }
 
     pub pure fn begin_record(inout self) Result[Int, serde.SerdeError] {
+        let vst = self.cur_values_state()
+        if vst == 1 {
+            self.set_values_state(2)
+            return Ok(1)
+        }
+        if vst == 2 || vst == 3 {
+            return Err(serde.serde_err(self.pos, "expected single `value` payload, found `values`"))
+        }
         let tag = self.read_u8()?
         if tag != WIRE_TAG_RECORD {
             return Err(serde.serde_err(self.pos, "expected wire record"))
@@ -281,6 +359,14 @@ impl serde.Deserializer for WireDeserializer {
     }
 
     pub pure fn next_field(inout self) Result[Option[Text], serde.SerdeError] {
+        let vst = self.cur_values_state()
+        if vst == 2 {
+            self.set_values_state(3)
+            return Ok(Some("__taut_variant_values__"))
+        }
+        if vst == 1 || vst == 3 {
+            return Err(serde.serde_err(self.pos, "expected single `value` payload, found `values`"))
+        }
         let d = len(self.rem_stack)
         if d == 0 {
             return Ok(None)
@@ -295,6 +381,9 @@ impl serde.Deserializer for WireDeserializer {
     }
 
     pub pure fn skip_value(inout self) Result[Bool, serde.SerdeError] {
+        if self.is_values_blocked() {
+            return Err(serde.serde_err(self.pos, "expected single `value` payload, found `values`"))
+        }
         let tag = self.read_u8()?
         if tag == WIRE_TAG_NULL {
             return Ok(true)
@@ -343,6 +432,12 @@ impl serde.Deserializer for WireDeserializer {
     }
 
     pub pure fn begin_seq(inout self) Result[Int, serde.SerdeError] {
+        let vst = self.cur_values_state()
+        if vst == 3 {
+            self.set_values_state(4)
+        } else if vst == 1 || vst == 2 {
+            return Err(serde.serde_err(self.pos, "expected single `value` payload, found `values`"))
+        }
         let tag = self.read_u8()?
         if tag != WIRE_TAG_SEQ {
             return Err(serde.serde_err(self.pos, "expected wire seq"))
@@ -353,6 +448,9 @@ impl serde.Deserializer for WireDeserializer {
     }
 
     pub pure fn next_seq_elem(inout self) Result[Bool, serde.SerdeError] {
+        if self.is_values_blocked() {
+            return Err(serde.serde_err(self.pos, "expected single `value` payload, found `values`"))
+        }
         let d = len(self.rem_stack)
         if d == 0 {
             return Ok(false)
@@ -367,35 +465,103 @@ impl serde.Deserializer for WireDeserializer {
     }
 
     pub pure fn begin_variant(inout self, tag_key Text) Result[(Text, Bool), serde.SerdeError] {
+        if self.is_values_blocked() {
+            return Err(serde.serde_err(self.pos, "expected single `value` payload, found `values`"))
+        }
         let tag = self.read_u8()?
         if tag == WIRE_TAG_VARIANT {
             let vname = self.read_str_raw()?
             let hp = self.read_u8()?
-            return Ok((vname, hp != 0))
+            if hp != 0 {
+                let pstart = self.pos
+                discard self.skip_value()?
+                let pend = self.pos
+                self.variant_resume = push(self.variant_resume, pend)
+                self.variant_payload_end = push(self.variant_payload_end, pend)
+                self.variant_values_state = push(self.variant_values_state, 0)
+                self.pos = pstart
+                return Ok((vname, true))
+            }
+            self.variant_resume = push(self.variant_resume, -1)
+            self.variant_payload_end = push(self.variant_payload_end, -1)
+            self.variant_values_state = push(self.variant_values_state, 0)
+            return Ok((vname, false))
         }
         if tag == WIRE_TAG_RECORD {
             let cnt = self.read_u32()?
-            if cnt < 1 || cnt > 2 {
-                return Err(serde.serde_err(self.pos, "expected 1 or 2 fields in wire enum record"))
+            if cnt < 1 {
+                return Err(serde.serde_err(self.pos, "missing tag field in wire enum record"))
             }
-            let k1 = self.read_str_raw()?
-            if k1 != tag_key {
+            var vname = ""
+            var has_tag = false
+            var payload_start = -1
+            var payload_end = -1
+            var is_values = false
+            var fi = 0
+            while fi < cnt {
+                let fk = self.read_str_raw()?
+                if fk == tag_key {
+                    if has_tag {
+                        return Err(serde.serde_err(self.pos, "duplicate tag field in wire enum"))
+                    }
+                    vname = self.expect_text()?
+                    has_tag = true
+                } else if fk == "value" || fk == "values" {
+                    if payload_start >= 0 {
+                        return Err(serde.serde_err(self.pos, "duplicate payload field in wire enum"))
+                    }
+                    if fk == "values" {
+                        let rlen = bytes_len(self.raw)
+                        if self.pos < 0 || self.pos >= rlen || (bytes_get(self.raw, self.pos) as Int) != WIRE_TAG_SEQ {
+                            return Err(serde.serde_err(self.pos, "expected wire seq for `values` enum payload"))
+                        }
+                        is_values = true
+                    }
+                    payload_start = self.pos
+                    discard self.skip_value()?
+                    payload_end = self.pos
+                } else {
+                    discard self.skip_value()?
+                }
+                fi += 1
+            }
+            if !has_tag {
                 return Err(serde.serde_err(self.pos, "missing tag field in wire enum"))
             }
-            let vname = self.expect_text()?
-            if cnt == 1 {
+            if payload_start < 0 {
+                self.variant_resume = push(self.variant_resume, -1)
+                self.variant_payload_end = push(self.variant_payload_end, -1)
+                self.variant_values_state = push(self.variant_values_state, 0)
                 return Ok((vname, false))
             }
-            let k2 = self.read_str_raw()?
-            if k2 != "value" && k2 != "values" {
-                return Err(serde.serde_err(self.pos, "expected `value` or `values` in wire enum"))
-            }
+            self.variant_resume = push(self.variant_resume, self.pos)
+            self.variant_payload_end = push(self.variant_payload_end, payload_end)
+            self.variant_values_state = push(self.variant_values_state, if is_values { 1 } else { 0 })
+            self.pos = payload_start
             return Ok((vname, true))
         }
         Err(serde.serde_err(self.pos, "expected wire variant"))
     }
 
     pub pure fn end_variant(inout self, has_payload Bool) Result[Bool, serde.SerdeError] {
+        let resume = self.pop_resume()
+        let payload_end = self.pop_payload_end()
+        let vst = self.pop_values_state()
+        if !has_payload {
+            if vst != 0 {
+                return Err(serde.serde_err(self.pos, "unexpected `values` payload for unit variant"))
+            }
+            return Ok(true)
+        }
+        if vst != 0 && vst != 4 {
+            return Err(serde.serde_err(self.pos, "unconsumed `values` payload in wire enum"))
+        }
+        if payload_end >= 0 && self.pos != payload_end {
+            return Err(serde.serde_err(self.pos, "trailing bytes in wire enum payload"))
+        }
+        if resume >= 0 {
+            self.pos = resume
+        }
         Ok(true)
     }
 }

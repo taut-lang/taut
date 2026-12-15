@@ -3,6 +3,7 @@
 // and `@derive(ToJson, FromJson, JsonSchema)` completeness.
 
 import std.encoding.serde
+import std.encoding.wire
 import std.ffi
 
 @distinct
@@ -84,12 +85,18 @@ pub enum DualMultiEvent {
     AuditTuple(UInt8, Option[Text], List[Int])
 }
 
+@derive(Eq, ToJson, FromJson, Serialize, Deserialize, JsonSchema)
+pub record EmptyDefaultRec {
+    pub x Int = 1
+}
+
 @serde.tag("kind")
 @serde.rename_all("snake_case")
 @derive(Eq, ToJson, FromJson, Serialize, Deserialize, JsonSchema)
 pub enum RefinedStreamEnum {
     SingleOpt(Option[MinTen])
     SingleList(List[MinTen])
+    SingleRec(EmptyDefaultRec)
     PairRefined(Option[MinTen], List[MinTen])
     WrapEvent(DualMultiEvent, MinTen)
 }
@@ -1195,6 +1202,139 @@ fn test_json_streaming_payload_before_tag_and_container_refinements() {
     }
     let bad_list_opt = "{\"optMin\":10,\"listMin\":[10],\"optListMin\":null,\"listOptMin\":[10,null,8],\"nestedEvent\":{\"kind\":\"noop\"}}"
     assert match from_json_string[RefinedStreamRecord](bad_list_opt) {
+        Err(_) => true
+        Ok(_) => false
+    }
+
+    // 5. Trailing junk after enum payload MUST be rejected (while trailing whitespace succeeds)
+    assert match from_json_string[DualMultiEvent]("{\"kind\":\"ping_code\",\"value\":42   }") {
+        Ok(v) => v == p_ping
+        Err(_) => false
+    }
+    assert match from_json_string[DualMultiEvent]("{\"kind\":\"ping_code\",\"value\":42junk}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert match from_json_string[RefinedStreamEnum]("{\"kind\":\"single_opt\",\"value\":nulljunk}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+
+    // 6. Strict `"value"` vs `"values"` key separation & rejection of unexpected payloads on unit variants
+    assert match decode[DualMultiEvent]("{\"kind\":\"transfer_pair\",\"value\":[500,\"usd\"]}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert match from_json_string[DualMultiEvent]("{\"kind\":\"transfer_pair\",\"value\":[500,\"usd\"]}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert match from_json_string[DualMultiEvent]("{\"kind\":\"transfer_pair\",\"value\":{\"a\":1}}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert match from_json_string[DualMultiEvent]("{\"kind\":\"transfer_pair\",\"value\":{\"__taut_variant_values__\":[500,\"usd\"]}}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert match from_json_string[DualMultiEvent]("{\"kind\":\"ping_code\",\"values\":[42]}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert match from_json_string[RefinedStreamEnum]("{\"kind\":\"single_list\",\"values\":[10,20]}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert match from_json_string[RefinedStreamEnum]("{\"kind\":\"single_opt\",\"values\":[10]}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert match from_json_string[RefinedStreamEnum]("{\"kind\":\"single_rec\",\"values\":[1,2]}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert match decode[DualMultiEvent]("{\"kind\":\"noop\",\"value\":1}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert match from_json_string[DualMultiEvent]("{\"kind\":\"noop\",\"value\":1}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert match decode[DualMultiEvent]("{\"kind\":\"noop\",\"values\":[1,2]}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert match from_json_string[DualMultiEvent]("{\"kind\":\"noop\",\"values\":[1,2]}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+
+    // 7. Wire binary & TOML multi-payload parity, payload-before-tag, and `"value"`/`"values"` enforcement
+    assert match wire.wire_decode[DualMultiEvent](wire.wire_encode(p_pair)) {
+        Ok(v) => v == p_pair
+        Err(_) => false
+    }
+    // Hand-craft a Wire binary enum record with payload (`"values"`) BEFORE tag (`"kind"`)
+    var ws_pbt = wire.WireSerializer.new()
+    ws_pbt.begin_record("DualMultiEvent", 2)
+    ws_pbt.record_field("values")
+    ws_pbt.begin_seq(2)
+    ws_pbt.seq_elem()
+    ws_pbt.emit_int(500)
+    ws_pbt.seq_elem()
+    ws_pbt.emit_text("usd")
+    ws_pbt.end_seq()
+    ws_pbt.record_field("kind")
+    ws_pbt.emit_text("transfer_pair")
+    ws_pbt.end_record()
+    assert match wire.wire_decode[DualMultiEvent](ws_pbt.finish()) {
+        Ok(v) => v == p_pair
+        Err(_) => false
+    }
+    // Wire binary `"value"` seq for multi-payload variant MUST be rejected
+    var ws_bad_k = wire.WireSerializer.new()
+    ws_bad_k.begin_record("DualMultiEvent", 2)
+    ws_bad_k.record_field("kind")
+    ws_bad_k.emit_text("transfer_pair")
+    ws_bad_k.record_field("value")
+    ws_bad_k.begin_seq(2)
+    ws_bad_k.seq_elem()
+    ws_bad_k.emit_int(500)
+    ws_bad_k.seq_elem()
+    ws_bad_k.emit_text("usd")
+    ws_bad_k.end_seq()
+    ws_bad_k.end_record()
+    assert match wire.wire_decode[DualMultiEvent](ws_bad_k.finish()) {
+        Err(_) => true
+        Ok(_) => false
+    }
+    // Wire binary `"values"` seq for 1-payload list variant MUST be rejected
+    var ws_bad_v = wire.WireSerializer.new()
+    ws_bad_v.begin_record("RefinedStreamEnum", 2)
+    ws_bad_v.record_field("kind")
+    ws_bad_v.emit_text("single_list")
+    ws_bad_v.record_field("values")
+    ws_bad_v.begin_seq(2)
+    ws_bad_v.seq_elem()
+    ws_bad_v.emit_int(10)
+    ws_bad_v.seq_elem()
+    ws_bad_v.emit_int(20)
+    ws_bad_v.end_seq()
+    ws_bad_v.end_record()
+    assert match wire.wire_decode[RefinedStreamEnum](ws_bad_v.finish()) {
+        Err(_) => true
+        Ok(_) => false
+    }
+    // Wire binary unit variant with unexpected payload MUST be rejected
+    var ws_bad_u = wire.WireSerializer.new()
+    ws_bad_u.begin_record("DualMultiEvent", 2)
+    ws_bad_u.record_field("kind")
+    ws_bad_u.emit_text("noop")
+    ws_bad_u.record_field("value")
+    ws_bad_u.emit_int(1)
+    ws_bad_u.end_record()
+    assert match wire.wire_decode[DualMultiEvent](ws_bad_u.finish()) {
         Err(_) => true
         Ok(_) => false
     }

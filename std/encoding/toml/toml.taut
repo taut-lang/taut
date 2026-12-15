@@ -683,10 +683,12 @@ pub record TomlFrame {
 }
 
 pub record TomlDeserializer {
-    frames   List[TomlFrame]
-    cur_doc  TomlDoc
-    cur_key  Text
-    cur_raw  Option[Text]
+    frames               List[TomlFrame]
+    cur_doc              TomlDoc
+    cur_key              Text
+    cur_raw              Option[Text]
+    variant_frame_depths List[Int]
+    variant_values_state List[Int]
 }
 
 impl TomlDeserializer {
@@ -696,6 +698,8 @@ impl TomlDeserializer {
             cur_doc = doc,
             cur_key = "",
             cur_raw = None,
+            variant_frame_depths = [],
+            variant_values_state = [],
         }
     }
 
@@ -714,6 +718,40 @@ impl TomlDeserializer {
             discard self.frames.pop()
         }
     }
+
+    pure fn pop_variant_depth(inout self) Int {
+        let d = len(self.variant_frame_depths)
+        if d == 0 { return -1 }
+        let top = self.variant_frame_depths[d - 1]
+        discard self.variant_frame_depths.pop()
+        top
+    }
+
+    pure fn cur_values_state(self) Int {
+        let d = len(self.variant_values_state)
+        if d == 0 { return 0 }
+        self.variant_values_state[d - 1]
+    }
+
+    pure fn is_values_blocked(self) Bool {
+        let st = self.cur_values_state()
+        st == 1 || st == 2 || st == 3
+    }
+
+    pure fn set_values_state(inout self, st Int) {
+        let d = len(self.variant_values_state)
+        if d > 0 {
+            self.variant_values_state[d - 1] = st
+        }
+    }
+
+    pure fn pop_values_state(inout self) Int {
+        let d = len(self.variant_values_state)
+        if d == 0 { return 0 }
+        let top = self.variant_values_state[d - 1]
+        discard self.variant_values_state.pop()
+        top
+    }
 }
 
 impl serde.Deserializer for TomlDeserializer {
@@ -722,6 +760,9 @@ impl serde.Deserializer for TomlDeserializer {
     }
 
     pub pure fn expect_bool(inout self) Result[Bool, serde.SerdeError] {
+        if self.is_values_blocked() {
+            return Err(serde.serde_err(0, "expected single `value` payload, found `values`"))
+        }
         let s = self.active_raw()?
         if s == "true" { return Ok(true) }
         if s == "false" { return Ok(false) }
@@ -729,6 +770,9 @@ impl serde.Deserializer for TomlDeserializer {
     }
 
     pub pure fn expect_int(inout self) Result[Int, serde.SerdeError] {
+        if self.is_values_blocked() {
+            return Err(serde.serde_err(0, "expected single `value` payload, found `values`"))
+        }
         let s = self.active_raw()?
         match toml_strip_underscores(s).parse_int() {
             Ok(v) => Ok(v)
@@ -737,6 +781,9 @@ impl serde.Deserializer for TomlDeserializer {
     }
 
     pub pure fn expect_float(inout self) Result[Float, serde.SerdeError] {
+        if self.is_values_blocked() {
+            return Err(serde.serde_err(0, "expected single `value` payload, found `values`"))
+        }
         let s = self.active_raw()?
         match toml_strip_underscores(s).parse_float() {
             Ok(v) => Ok(v)
@@ -745,6 +792,9 @@ impl serde.Deserializer for TomlDeserializer {
     }
 
     pub pure fn expect_text(inout self) Result[Text, serde.SerdeError] {
+        if self.is_values_blocked() {
+            return Err(serde.serde_err(0, "expected single `value` payload, found `values`"))
+        }
         let s = self.active_raw()?
         match toml_decode_string_token(s) {
             Ok(v) => Ok(v)
@@ -753,6 +803,9 @@ impl serde.Deserializer for TomlDeserializer {
     }
 
     pub pure fn expect_bytes(inout self) Result[Bytes, serde.SerdeError] {
+        if self.is_values_blocked() {
+            return Err(serde.serde_err(0, "expected single `value` payload, found `values`"))
+        }
         discard self.begin_seq()?
         var out = bytes_new(16)
         while self.next_seq_elem()? {
@@ -766,6 +819,14 @@ impl serde.Deserializer for TomlDeserializer {
     }
 
     pub pure fn begin_record(inout self) Result[Int, serde.SerdeError] {
+        let vst = self.cur_values_state()
+        if vst == 1 {
+            self.set_values_state(2)
+            return Ok(1)
+        }
+        if vst == 2 || vst == 3 {
+            return Err(serde.serde_err(0, "expected single `value` payload, found `values`"))
+        }
         match self.cur_raw {
             Some(raw) => {
                 let s = raw.trim()
@@ -806,6 +867,14 @@ impl serde.Deserializer for TomlDeserializer {
     }
 
     pub pure fn next_field(inout self) Result[Option[Text], serde.SerdeError] {
+        let vst = self.cur_values_state()
+        if vst == 2 {
+            self.set_values_state(3)
+            return Ok(Some("__taut_variant_values__"))
+        }
+        if vst == 1 || vst == 3 {
+            return Err(serde.serde_err(0, "expected single `value` payload, found `values`"))
+        }
         let d = len(self.frames)
         if d == 0 { return Ok(None) }
         let fr = self.frames[d - 1]
@@ -828,10 +897,19 @@ impl serde.Deserializer for TomlDeserializer {
     }
 
     pub pure fn skip_value(inout self) Result[Bool, serde.SerdeError] {
+        if self.is_values_blocked() {
+            return Err(serde.serde_err(0, "expected single `value` payload, found `values`"))
+        }
         Ok(true)
     }
 
     pub pure fn begin_seq(inout self) Result[Int, serde.SerdeError] {
+        let vst = self.cur_values_state()
+        if vst == 3 {
+            self.set_values_state(4)
+        } else if vst == 1 || vst == 2 {
+            return Err(serde.serde_err(0, "expected single `value` payload, found `values`"))
+        }
         let s = self.active_raw()?
         let n = len(s)
         if n < 2 || byte_at(s, 0) != b'[' || byte_at(s, n - 1) != b']' {
@@ -850,6 +928,9 @@ impl serde.Deserializer for TomlDeserializer {
     }
 
     pub pure fn next_seq_elem(inout self) Result[Bool, serde.SerdeError] {
+        if self.is_values_blocked() {
+            return Err(serde.serde_err(0, "expected single `value` payload, found `values`"))
+        }
         let d = len(self.frames)
         if d == 0 { return Ok(false) }
         let fr = self.frames[d - 1]
@@ -865,6 +946,9 @@ impl serde.Deserializer for TomlDeserializer {
     }
 
     pub pure fn begin_variant(inout self, tag_key Text) Result[(Text, Bool), serde.SerdeError] {
+        if self.is_values_blocked() {
+            return Err(serde.serde_err(0, "expected single `value` payload, found `values`"))
+        }
         discard self.begin_record()?
         let d = len(self.frames)
         let fr = self.frames[d - 1]
@@ -874,9 +958,10 @@ impl serde.Deserializer for TomlDeserializer {
             Err(e) => { return Err(serde.serde_err(0, e)) }
         }
         let vpath = toml_join_key(fr.prefix, "value")
-        let has_val = fr.doc.has_key(vpath) || len(toml_immediate_children(fr.doc, vpath)) > 0
+        let has_val = tag_key != "value" && (fr.doc.has_key(vpath) || len(toml_immediate_children(fr.doc, vpath)) > 0)
         let vspath = toml_join_key(fr.prefix, "values")
-        let has_vals = fr.doc.has_key(vspath) || len(toml_immediate_children(fr.doc, vspath)) > 0
+        let has_vals = tag_key != "values"
+            && (fr.doc.has_key(vspath) || len(toml_immediate_children(fr.doc, vspath)) > 0)
         if has_val && has_vals {
             return Err(serde.serde_err(0, "duplicate payload field in TOML enum"))
         }
@@ -884,18 +969,35 @@ impl serde.Deserializer for TomlDeserializer {
             self.cur_doc = fr.doc
             self.cur_key = vpath
             self.cur_raw = None
+            self.variant_frame_depths = push(self.variant_frame_depths, d)
+            self.variant_values_state = push(self.variant_values_state, 0)
             return Ok((tag, true))
         }
         if has_vals {
             self.cur_doc = fr.doc
             self.cur_key = vspath
             self.cur_raw = None
+            self.variant_frame_depths = push(self.variant_frame_depths, d)
+            self.variant_values_state = push(self.variant_values_state, 1)
             return Ok((tag, true))
         }
+        self.variant_frame_depths = push(self.variant_frame_depths, d)
+        self.variant_values_state = push(self.variant_values_state, 0)
         Ok((tag, false))
     }
 
     pub pure fn end_variant(inout self, has_payload Bool) Result[Bool, serde.SerdeError] {
+        let expected_depth = self.pop_variant_depth()
+        let vst = self.pop_values_state()
+        if !has_payload && vst != 0 {
+            return Err(serde.serde_err(0, "unexpected `values` payload for unit variant"))
+        }
+        if has_payload && vst != 0 && vst != 4 {
+            return Err(serde.serde_err(0, "unconsumed `values` payload in TOML enum"))
+        }
+        if expected_depth >= 0 && len(self.frames) != expected_depth {
+            return Err(serde.serde_err(0, "unclosed container in TOML enum payload"))
+        }
         self.pop_frame()
         let nd = len(self.frames)
         if nd > 0 {
