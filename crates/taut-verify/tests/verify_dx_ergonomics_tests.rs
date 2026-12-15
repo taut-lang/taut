@@ -1635,12 +1635,18 @@ record AliasMachine2Host {
         "R4 P1 #3: `@distinct` alias MUST NOT satisfy non-distinct machine signature check!"
     );
 
-    // 3. P1 #5: `ExprKind::Tuple` scrutinee `match (x, y) { (a, b) => a / b }` MUST infer tuple
-    //    element types and report residual `DivByZero`!
+    // 3. P1 #5: `ExprKind::Tuple` scrutinee `match (x, y) { (a, b) => a / b }` AND partial-inference
+    //    tuple `match (x, y, [1]) { (a, b, _) => a / b }` MUST infer `(a, b)` as `Int` and report DivByZero!
     let src_tuple = r#"
 fn div_tuple(x Int, y Int) Int {
     match (x, y) {
         (a, b) => a / b,
+    }
+}
+
+fn div_tuple_with_list(x Int, y Int) Int {
+    match (x, y, [1]) {
+        (a, b, _) => a / b,
     }
 }
 "#;
@@ -1661,5 +1667,50 @@ fn div_tuple(x Int, y Int) Int {
             .any(|s| s.function == "div_tuple" && s.kind == TrapKind::DivByZero),
         "R4 P1 #5: `match (x, y) {{ (a, b) => a / b }}` MUST report residual DivByZero, got: {:?}",
         trap_t.residual_traps
+    );
+    assert!(
+        trap_t
+            .residual_traps
+            .iter()
+            .any(|s| s.function == "div_tuple_with_list" && s.kind == TrapKind::DivByZero),
+        "R5 P1 #2: `match (x, y, [1]) {{ (a, b, _) => a / b }}` MUST report residual DivByZero, got: {:?}",
+        trap_t.residual_traps
+    );
+
+    // 4. R5 P1 #1: Explicit `machine = Alias` (plain type alias) normalizes to `Machine` and verifies cleanly!
+    let src_machine_alias = r#"
+import std.verify
+
+enum MAEv {
+    Stay
+}
+
+record MAMachine {
+    x Int
+    where x >= 0 && x <= 1
+}
+
+type MAState = MAMachine
+
+impl MAMachine {
+    pub pure fn step(self, ev MAEv) Result[MAMachine, Int] {
+        match ev { MAEv.Stay => Ok(self) }
+    }
+}
+
+pure fn ma_make() MAState {
+    MAMachine { x = 0 }
+}
+
+@verify.model_check(machine = MAState, init = ma_make)
+fn ma_harness() Int {
+    0
+}
+"#;
+    let rep_ma = check_program(&parse_and_expand(src_machine_alias));
+    assert!(
+        rep_ma.ok,
+        "R5 P1 #1: explicit `machine = MAState` plain alias must normalize to `MAMachine` and pass; diags: {:?}",
+        rep_ma.diagnostics
     );
 }

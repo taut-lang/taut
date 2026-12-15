@@ -220,6 +220,7 @@ pub(super) fn parse_model_check_attr(
     fn_first_param_ty: &BTreeMap<String, String>,
     fn_second_param_ty: &BTreeMap<String, String>,
     unit_enums: &BTreeMap<String, Vec<String>>,
+    plain_aliases: &BTreeMap<String, TypeExpr>,
     auto_events_out: &mut BTreeMap<String, (String, Vec<String>, Span)>,
 ) -> Result<ExecutableModelSpec, (Span, String)> {
     let mut machine = default_machine;
@@ -364,15 +365,14 @@ pub(super) fn parse_model_check_attr(
         }
     }
 
-    let machine_name = machine
+    let raw_machine = machine
         .or_else(|| init_fn.as_deref().and_then(|n| fn_ret_names.get(n).cloned()))
-        .ok_or_else(|| {
-            (
-                attr.span,
-                "`@verify.model_check` requires `init = <pure_fn>` or attachment to a `record`/`impl` (or `machine = TypeName`)"
-                    .into(),
-            )
-        })?;
+        .ok_or_else(|| (attr.span, "`@verify.model_check` requires `init = <pure_fn>` or attachment to a `record`/`impl` (or `machine = TypeName`)".into()))?;
+    let machine_name = if let Some(target) = plain_aliases.get(&raw_machine) {
+        resolve_mc_ty_display(target, plain_aliases, None, 0)
+    } else {
+        raw_machine
+    };
     if let Some(rec_name) = attached_record
         && machine_name != rec_name
     {
@@ -829,6 +829,7 @@ pub(super) fn check_executable_state_machines(program: &Program) -> Vec<ModelChe
                             &fn_first_param_ty,
                             &fn_second_param_ty,
                             &unit_enums,
+                            &plain_aliases,
                             &mut auto_events,
                         ) {
                             Ok(s) => specs.push(Ok(s)),
@@ -858,6 +859,7 @@ pub(super) fn check_executable_state_machines(program: &Program) -> Vec<ModelChe
                             &fn_first_param_ty,
                             &fn_second_param_ty,
                             &unit_enums,
+                            &plain_aliases,
                             &mut auto_events,
                         ) {
                             Ok(s) => specs.push(Ok(s)),
@@ -886,6 +888,7 @@ pub(super) fn check_executable_state_machines(program: &Program) -> Vec<ModelChe
                             &fn_first_param_ty,
                             &fn_second_param_ty,
                             &unit_enums,
+                            &plain_aliases,
                             &mut auto_events,
                         ) {
                             Ok(s) => specs.push(Ok(s)),
