@@ -464,6 +464,24 @@ ghost pure fn ghost_inv_b(s CounterB) Bool {
     assert_eq!(ws_json["ok"], true);
     assert_eq!(ws_json["cases"].as_array().unwrap().len(), 2);
 
+    // 2b. Zero-arg `--export-quint <dir>` in a `taut.toml` workspace without `impl StateMachine`
+    // must still export the built-in core protocol specs (`FencedExecution.qnt`, etc.).
+    let qnt_dir = tmp.join("quint_out");
+    let ws_qnt = Command::new(taut_bin())
+        .current_dir(&tmp)
+        .args(["modelcheck", "--export-quint", qnt_dir.to_str().unwrap()])
+        .output()
+        .expect("run zero-arg workspace taut modelcheck --export-quint");
+    assert!(
+        ws_qnt.status.success(),
+        "zero-arg workspace --export-quint failed:\n{}",
+        combined_out(&ws_qnt)
+    );
+    assert!(
+        qnt_dir.join("FencedExecution.qnt").is_file(),
+        "zero-arg `taut modelcheck --export-quint` must still export FencedExecution.qnt"
+    );
+
     // 3. Verify `ghost pure fn` invariants/witnesses are 0-byte erased in emitted LLVM IR
     let ll_out = tmp.join("pkg_a.ll");
     let bin_out = tmp.join("pkg_a_bin");

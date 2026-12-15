@@ -922,6 +922,34 @@ pub(crate) fn cmd_evolve(args: &[String]) -> ExitCode {
     }
 }
 
+fn dir_has_model_check_attr(root: &Path) -> bool {
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            let name = entry.file_name();
+            let n = name.to_string_lossy();
+            if p.is_dir() {
+                if !matches!(n.as_ref(), ".git" | "target" | ".taut-cache" | "node_modules") {
+                    stack.push(p);
+                }
+            } else if n.ends_with(".taut") && !n.ends_with("_test.taut") {
+                if let Ok(src) = fs::read_to_string(&p)
+                    && (src.contains("@verify.model_check")
+                        || src.contains("model_check(")
+                        || src.contains("impl StateMachine"))
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 pub(crate) fn cmd_modelcheck(args: &[String]) -> ExitCode {
     let as_json = args.iter().any(|a| a == "--json");
     let no_cache = args.iter().any(|a| a == "--no-cache");
@@ -996,6 +1024,7 @@ pub(crate) fn cmd_modelcheck(args: &[String]) -> ExitCode {
     // Resolve multi-file & `taut.toml` workspace/package auto-discovery (matching `D-20` `taut check`).
     let mut targets: Vec<String> = Vec::new();
     let mut target_label = String::new();
+    let mut auto_discovered = false;
     if workspace_mode {
         let start = Path::new(file_args.first().map(|s| s.as_str()).unwrap_or("."));
         let members = match taut_pkg::resolve_workspace_member_dirs(start) {
@@ -1048,17 +1077,29 @@ pub(crate) fn cmd_modelcheck(args: &[String]) -> ExitCode {
             .is_some_and(|ws| {
                 fs::canonicalize(&ws.root_dir).ok() == fs::canonicalize(Path::new(".")).ok()
             });
+        let mut discovered: Vec<String> = Vec::new();
         if is_ws_root {
             if let Ok(members) = taut_pkg::resolve_workspace_member_dirs(Path::new(".")) {
                 for m in members {
-                    targets.push(m.to_string_lossy().to_string());
+                    if dir_has_model_check_attr(&m) {
+                        discovered.push(m.to_string_lossy().to_string());
+                    }
                 }
-                target_label = format!("workspace ({} package(s))", targets.len());
             }
+        } else if dir_has_model_check_attr(Path::new(".")) {
+            discovered.push(".".to_string());
         }
-        if targets.is_empty() {
-            targets.push(".".to_string());
-            target_label = ".".to_string();
+        // Only switch from the built-in core protocol suite (`FencedExecution.qnt`, etc.) to
+        // auto-discovered workspace/package targets when at least one local `.taut` source
+        // declares `@verify.model_check(...)`.
+        if !discovered.is_empty() {
+            target_label = if is_ws_root {
+                format!("workspace ({} package(s))", discovered.len())
+            } else {
+                ".".to_string()
+            };
+            targets = discovered;
+            auto_discovered = true;
         }
     }
 
@@ -1066,6 +1107,8 @@ pub(crate) fn cmd_modelcheck(args: &[String]) -> ExitCode {
         let mut all_cases = Vec::new();
         let mut all_ok = true;
         let mut all_exported = Vec::new();
+        let mut tla_exported_count = 0usize;
+        let mut quint_exported_count = 0usize;
         let mut all_cache_hit = true;
         for path in &targets {
             let prog = match load_and_parse(path) {
@@ -1085,7 +1128,10 @@ pub(crate) fn cmd_modelcheck(args: &[String]) -> ExitCode {
             all_cases.append(&mut rep.cases);
             if let Some(dir) = export_dir {
                 match export_program_tla_specs(&prog, Path::new(dir)) {
-                    Ok(files) => all_exported.extend(files),
+                    Ok(files) => {
+                        tla_exported_count += files.len();
+                        all_exported.extend(files);
+                    }
                     Err(e) => {
                         eprintln!("failed to export TLA+ specs for `{}`: {}", path, e);
                         return ExitCode::from(1);
@@ -1094,7 +1140,10 @@ pub(crate) fn cmd_modelcheck(args: &[String]) -> ExitCode {
             }
             if let Some(qdir) = export_quint_dir {
                 match export_program_quint_specs(&prog, Path::new(qdir)) {
-                    Ok(files) => all_exported.extend(files),
+                    Ok(files) => {
+                        quint_exported_count += files.len();
+                        all_exported.extend(files);
+                    }
                     Err(e) => {
                         eprintln!("failed to export Quint specs for `{}`: {}", path, e);
                         return ExitCode::from(1);
@@ -1103,6 +1152,40 @@ pub(crate) fn cmd_modelcheck(args: &[String]) -> ExitCode {
             } else if backend == "quint" {
                 let tmp_q = std::env::temp_dir().join("taut_quint_specs");
                 if let Ok(files) = export_program_quint_specs(&prog, &tmp_q) {
+                    quint_exported_count += files.len();
+                    all_exported.extend(files);
+                }
+            }
+        }
+        // When invoked with no explicit file args / `--workspace` inside a repo whose `taut.toml`
+        // auto-discovered `@verify.model_check` packages that don't declare `impl StateMachine`
+        // specs (e.g. running `taut modelcheck --export-quint <dir>` at the `taut` repo root),
+        // preserve the built-in core protocol export (`FencedExecution.qnt`, etc.).
+        if auto_discovered {
+            if let Some(dir) = export_dir
+                && tla_exported_count == 0
+            {
+                match export_tla_specs(Path::new(dir)) {
+                    Ok(files) => all_exported.extend(files),
+                    Err(e) => {
+                        eprintln!("failed to export built-in TLA+ specs: {}", e);
+                        return ExitCode::from(1);
+                    }
+                }
+            }
+            if let Some(qdir) = export_quint_dir
+                && quint_exported_count == 0
+            {
+                match export_quint_specs(Path::new(qdir)) {
+                    Ok(files) => all_exported.extend(files),
+                    Err(e) => {
+                        eprintln!("failed to export built-in Quint specs: {}", e);
+                        return ExitCode::from(1);
+                    }
+                }
+            } else if backend == "quint" && quint_exported_count == 0 {
+                let tmp_q = std::env::temp_dir().join("taut_quint_specs");
+                if let Ok(files) = export_quint_specs(&tmp_q) {
                     all_exported.extend(files);
                 }
             }
