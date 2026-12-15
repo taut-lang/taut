@@ -1781,21 +1781,34 @@ fn sv39_check(ppn UInt64, w Bool, x Bool) UInt64 {
             "P0-04 R5 #1: bounded quantifier `forall i in 0u64..1u64 {{ (~i) >= 0 }}` MUST use signed Int binder (~0 == -1)!"
         );
 
-        // 6. P0-04 Round-5 (Item 1b): Fresh-renamed quantifier binder preserves outer raw-name kind!
-        //    When `subst = {"y": "x"}` where outer `x: UInt64` and inner `forall x Int`, inner `x`
-        //    is fresh-renamed to `__tn_q_0: I64` while `y` -> outer `x: U64` keeps unsigned kind!
-        let p_ren = parse("fn r(y UInt64) Bool { forall x Int { (~y) >= 0 && (x | 0) >= 0 } }")
-            .unwrap();
-        let Item::Fn(fren) = &p_ren.items[0] else { unreachable!() };
-        let mut q_ren = SmtQuery::new(BTreeMap::new());
-        q_ren.declare_int("x");
-        q_ren.set_int_var_kind("x", taut_syntax::ScalarKind::U64);
+        // 6. P0-04 Round-5/6 (Item 1b): Fresh-renamed quantifier binder preserves outer raw-name
+        //    kind AND keeps inner binder signed (isolated into two separate assertions so neither
+        //    conjunct can mask the other!).
+        //    6a. Outer `y -> x: UInt64` keeps unsigned kind (`~y = u64::MAX - x >= 0`) -> MUST PROVE!
+        let p_ren_outer = parse("fn r1(y UInt64) Bool { forall x Int { (~y) >= 0 } }").unwrap();
+        let Item::Fn(fren_outer) = &p_ren_outer.items[0] else { unreachable!() };
+        let mut q_ren_outer = SmtQuery::new(BTreeMap::new());
+        q_ren_outer.declare_int("x");
+        q_ren_outer.set_int_var_kind("x", taut_syntax::ScalarKind::U64);
+        q_ren_outer.premises.push("(>= x 0)".into());
+        q_ren_outer.premises.push(format!("(<= x {})", u64::MAX));
         let mut ren_subst = BTreeMap::new();
         ren_subst.insert("y".to_string(), "x".to_string());
-        q_ren.set_goal_expr(fren.body.tail.as_deref().unwrap(), &ren_subst).unwrap();
+        q_ren_outer.set_goal_expr(fren_outer.body.tail.as_deref().unwrap(), &ren_subst).unwrap();
         assert!(
-            !matches!(q_ren.solve_rendered(), SmtOutcome::Proved),
-            "P0-04 R5 #1b: fresh-renamed `forall x Int` MUST NOT inherit outer `x: UInt64`!"
+            matches!(q_ren_outer.solve_rendered(), SmtOutcome::Proved),
+            "P0-04 R6 #1a: fresh-renamed `forall x Int` MUST preserve outer `x: UInt64` for `y -> x`!"
+        );
+        //    6b. Inner fresh-renamed `x: Int` MUST stay signed (`~x >= 0` is false at x = 0) -> MUST NOT PROVE!
+        let p_ren_inner = parse("fn r2(y UInt64) Bool { forall x Int { (~x) >= 0 } }").unwrap();
+        let Item::Fn(fren_inner) = &p_ren_inner.items[0] else { unreachable!() };
+        let mut q_ren_inner = SmtQuery::new(BTreeMap::new());
+        q_ren_inner.declare_int("x");
+        q_ren_inner.set_int_var_kind("x", taut_syntax::ScalarKind::U64);
+        q_ren_inner.set_goal_expr(fren_inner.body.tail.as_deref().unwrap(), &ren_subst).unwrap();
+        assert!(
+            !matches!(q_ren_inner.solve_rendered(), SmtOutcome::Proved),
+            "P0-04 R6 #1b: fresh-renamed `forall x Int` MUST NOT inherit outer `x: UInt64`!"
         );
 
         // 7. P0-04 Round-5 (Item 2): Bounded quantifier range endpoint capture:
@@ -1811,6 +1824,45 @@ fn sv39_check(ppn UInt64, w Bool, x Bool) UInt64 {
         assert!(
             !matches!(q_cap.solve_rendered(), SmtOutcome::Proved),
             "P0-04 R5 #2: `forall i in 0..i {{ false }}` with `i > 0` MUST alpha-rename bound `i` and NEVER prove vacuously!"
+        );
+
+        // 8. Round-6 Item 2: SMT keyword-mangled substitution capture (`y -> select`)!
+        //    Both `forall select Int { y == select }` and `{ let select = 0; y == select }` MUST
+        //    detect capture after canonical SMT identifier encoding (`__tn_kw_select`)!
+        let p_kw_q = parse("fn kwq(y Int) Bool { forall select Int { y == select } }").unwrap();
+        let Item::Fn(fkwq) = &p_kw_q.items[0] else { unreachable!() };
+        let mut q_kw_q = SmtQuery::new(BTreeMap::new());
+        q_kw_q.declare_int("select");
+        let mut kw_subst = BTreeMap::new();
+        kw_subst.insert("y".to_string(), "select".to_string());
+        q_kw_q.set_goal_expr(fkwq.body.tail.as_deref().unwrap(), &kw_subst).unwrap();
+        assert!(
+            !matches!(q_kw_q.solve_rendered(), SmtOutcome::Proved),
+            "R6 #2a: `forall select Int {{ y == select }}` with `y -> select` MUST alpha-rename and NEVER become a tautology!"
+        );
+        let p_kw_l = parse("fn kwl(y Int) Bool { let select = 0\n y == select }").unwrap();
+        let Item::Fn(fkwl) = &p_kw_l.items[0] else { unreachable!() };
+        let mut q_kw_l = SmtQuery::new(BTreeMap::new());
+        q_kw_l.declare_int("select");
+        let blk_expr = Expr::new(ExprKind::Block(fkwl.body.clone()), Span::default());
+        q_kw_l.set_goal_expr(&blk_expr, &kw_subst).unwrap();
+        assert!(
+            !matches!(q_kw_l.solve_rendered(), SmtOutcome::Proved),
+            "R6 #2b: `let select = 0; y == select` with `y -> select` MUST alpha-rename and NEVER become a tautology!"
+        );
+
+        // 9. Round-6 Item 3: Branch-local shadowing inside `if` then-block MUST NOT inherit outer
+        //    signed `x: Int` kind for `~(if ... { let x = 0 as UInt8; x } else { 0 as UInt8 })`!
+        let p_if_shad = parse(
+            "fn ish() Bool { forall x Int { (~(if x == 0 { let x = 0 as UInt8\n x } else { 0 as UInt8 })) < 0 } }",
+        )
+        .unwrap();
+        let Item::Fn(fish) = &p_if_shad.items[0] else { unreachable!() };
+        let mut q_if_shad = SmtQuery::new(BTreeMap::new());
+        let set_res = q_if_shad.set_goal_expr(fish.body.tail.as_deref().unwrap(), &BTreeMap::new());
+        assert!(
+            set_res.is_err() || !matches!(q_if_shad.solve_rendered(), SmtOutcome::Proved),
+            "R6 #3: `if` branch shadowing `x: Int` with `let x = 0 as UInt8` MUST NOT prove `~(...) < 0`!"
         );
     }
 }

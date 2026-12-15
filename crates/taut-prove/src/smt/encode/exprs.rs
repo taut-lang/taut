@@ -159,11 +159,7 @@ pub(in crate::smt) fn encode_expr_with_mode(
                 return Ok("TN_None".into());
             }
             if let Some(rep) = subst.get(s) {
-                if rep.starts_with('(') {
-                    Ok(rep.clone())
-                } else {
-                    Ok(smt_ident(rep))
-                }
+                Ok(subst_val_to_smt(rep))
             } else {
                 if let Some(reg) = super::adt::active_adt_registry() {
                     if let Some(vi) = reg.lookup_variant(s) {
@@ -825,11 +821,11 @@ pub(in crate::smt) fn encode_expr_with_mode(
                 None
             };
             let mut inner_subst = subst.clone();
-            inner_subst.remove(var);
+            inner_subst.retain(|k, _| !smt_key_matches_var(k, var));
             let raw_v_s = smt_ident(var);
             let captures_subst = inner_subst
                 .values()
-                .any(|val| smt_text_mentions_ident(val, &raw_v_s));
+                .any(|val| smt_text_mentions_ident(&subst_val_to_smt(val), &raw_v_s));
             let captures_bounds = range_bounds.as_ref().is_some_and(|(lo_s, hi_s)| {
                 smt_text_mentions_ident(lo_s, &raw_v_s) || smt_text_mentions_ident(hi_s, &raw_v_s)
             });
@@ -842,7 +838,8 @@ pub(in crate::smt) fn encode_expr_with_mode(
                 }
                 for (k, val) in &inner_subst {
                     used.insert(k.clone());
-                    collect_smt_tokens(val, &mut used);
+                    used.insert(smt_ident(k));
+                    collect_smt_tokens(&subst_val_to_smt(val), &mut used);
                 }
                 if let Some((lo_s, hi_s)) = &range_bounds {
                     collect_smt_tokens(lo_s, &mut used);
@@ -2017,8 +2014,9 @@ pub(in crate::smt) fn infer_smt_int_scalar_kind(
         ExprKind::Ident(raw) => {
             if let Some(mapped) = subst.get(raw) {
                 active_int_var_kind(mapped)
+                    .or_else(|| active_int_var_kind(&subst_val_to_smt(mapped)))
             } else {
-                active_int_var_kind(raw)
+                active_int_var_kind(raw).or_else(|| active_int_var_kind(&smt_ident(raw)))
             }
         }
         ExprKind::Field { .. } | ExprKind::TupleIndex { .. } => {
@@ -2054,7 +2052,11 @@ pub(in crate::smt) fn infer_smt_int_scalar_kind(
             then_block,
             else_branch: Some(eb),
             ..
-        } => {
+        } if !then_block
+            .stmts
+            .iter()
+            .any(|s| matches!(s, Stmt::Let { .. } | Stmt::LetTuple { .. })) =>
+        {
             let tk = then_block
                 .tail
                 .as_deref()
@@ -2063,7 +2065,10 @@ pub(in crate::smt) fn infer_smt_int_scalar_kind(
             (tk == ek).then_some(tk)
         }
         ExprKind::Block(b) | ExprKind::Wrapping(b) | ExprKind::Unsafe(b)
-            if !b.stmts.iter().any(|s| matches!(s, Stmt::Let { .. })) =>
+            if !b
+                .stmts
+                .iter()
+                .any(|s| matches!(s, Stmt::Let { .. } | Stmt::LetTuple { .. })) =>
         {
             b.tail
                 .as_deref()

@@ -1456,22 +1456,48 @@ pub(super) fn compute_live_pruning_sets(
             }
         };
         if let Some(mfn) = fn_map.get(cur.as_str()) {
+            let mut const_texts: BTreeMap<taut_mir::MirVal, &str> = BTreeMap::new();
+            for blk in &mfn.blocks {
+                for inst in &blk.insts {
+                    if let taut_mir::MirInst::ConstText { dst, val } = inst {
+                        const_texts.insert(*dst, val.as_str());
+                    }
+                }
+            }
             for blk in &mfn.blocks {
                 for inst in &blk.insts {
                     match inst {
-                        taut_mir::MirInst::Call { callee, .. } => enqueue(callee),
+                        taut_mir::MirInst::Call { callee, args, .. } => {
+                            enqueue(callee);
+                            if callee == "__make_closure"
+                                && let Some(a0) = args.first()
+                                && let Some(&csym) = const_texts.get(a0)
+                            {
+                                enqueue(csym);
+                            } else if callee == "__box_dyn"
+                                && let Some(a1) = args.get(1)
+                                && let Some(&vsym) = const_texts.get(a1)
+                                && let Some(vfns) = vtable_storage.get(vsym)
+                            {
+                                for vf in vfns {
+                                    enqueue(vf);
+                                }
+                            } else if callee == "__taut_async_alloc"
+                                && let Some(a1) = args.get(1)
+                                && let Some(&poll_sym) = const_texts.get(a1)
+                            {
+                                enqueue(poll_sym);
+                            } else if callee == "__mir_c_fn_ptr"
+                                && let Some(a0) = args.first()
+                                && let Some(&cb_sym) = const_texts.get(a0)
+                            {
+                                enqueue(cb_sym);
+                            }
+                        }
                         taut_mir::MirInst::MethodCall { method, .. } => {
                             if let Some(cands) = method_suffix_index.get(method) {
                                 for c in cands {
                                     enqueue(c);
-                                }
-                            }
-                        }
-                        taut_mir::MirInst::ConstText { val, .. } => {
-                            enqueue(val);
-                            if let Some(vfns) = vtable_storage.get(val) {
-                                for vf in vfns {
-                                    enqueue(vf);
                                 }
                             }
                         }

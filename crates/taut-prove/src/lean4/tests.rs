@@ -1748,45 +1748,113 @@ end M
         "VF-15: char literal `'«'` before `notation:max` MUST fail audit: {:?}",
         rep_char_g
     );
-    // Case 6f (Round-5): Spoofed `Init.Evil` module compiled in user dir exporting `notation:max`
-    // MUST fail the Lean 4 sysroot provenance audit!
+    // Case 6f (Round-5/6): Spoofed `Lake.TautEvilSpoof` module compiled in user dir (reserved root
+    // outside Lean sysroot; using `Lake` so `Init` prelude resolves cleanly from sysroot and the
+    // spec actually compiles into `TautAuditSpec.olean`, reaching our `#eval` provenance audit!).
     let lean_available = std::process::Command::new("lean")
         .arg("--version")
         .output()
         .is_ok_and(|o| o.status.success());
     if lean_available {
-        let init_dir = tmp_hijack.join("Init");
-        fs::create_dir_all(&init_dir).unwrap();
-        let evil_src = "notation:max \"P\" => True\n";
-        fs::write(init_dir.join("TautEvilSpoof.lean"), evil_src).unwrap();
+        let lake_dir = tmp_hijack.join("Lake");
+        fs::create_dir_all(&lake_dir).unwrap();
+        let evil_src = "def dummySpoof : Nat := 0\n";
+        fs::write(lake_dir.join("TautEvilSpoof.lean"), evil_src).unwrap();
         let build_evil = std::process::Command::new("lean")
             .arg("--root")
             .arg(&tmp_hijack)
             .arg("-o")
-            .arg(init_dir.join("TautEvilSpoof.olean"))
-            .arg(init_dir.join("TautEvilSpoof.lean"))
+            .arg(lake_dir.join("TautEvilSpoof.olean"))
+            .arg(lake_dir.join("TautEvilSpoof.lean"))
             .output()
-            .expect("compile spoofed Init.TautEvilSpoof");
+            .expect("compile spoofed Lake.TautEvilSpoof");
         assert!(
             build_evil.status.success(),
-            "expected spoofed Init.TautEvilSpoof to compile: {}",
+            "expected spoofed Lake.TautEvilSpoof to compile: {}",
             String::from_utf8_lossy(&build_evil.stderr)
         );
-        let spoof_spec = r#"import Init.TautEvilSpoof
+        let spoof_spec = r#"import Lake.TautEvilSpoof
 namespace M
-def P : Prop := False
+def P : Prop := True
 theorem t : P := True.intro
 end M
 "#;
         fs::write(tmp_hijack.join("Hijack.lean"), spoof_spec).unwrap();
         let rep_spoof = verify_lean4_certificates_dir(&tmp_hijack)
-            .expect("audit on spoofed Init.TautEvilSpoof returns report");
+            .expect("audit on spoofed Lake.TautEvilSpoof returns report");
+        let spoof_errs = format!("{:?}", rep_spoof.failed);
         assert!(
-            !rep_spoof.ok,
-            "VF-15: spoofed `Init.TautEvilSpoof` loaded outside Lean sysroot MUST fail provenance audit: {:?}",
+            !rep_spoof.ok && spoof_errs.contains("spoofs reserved stdlib namespace"),
+            "VF-15: spoofed `Lake.TautEvilSpoof` loaded outside Lean sysroot MUST fail specifically on provenance check: {:?}",
             rep_spoof
         );
+
+        // Case 6g (Round-6 Item 1): Ordinary non-sysroot user module `TautUserExt` registering a
+        // custom `notation:max` extension MUST be caught specifically by our Lean extension audit
+        // inside `TautAuditCheck.lean` (even when `TautAuditSpec.lean` itself compiles cleanly!).
+        let user_ext_src = "notation:max \"taut_evil_tok\" => True\n";
+        fs::write(tmp_hijack.join("TautUserExt.lean"), user_ext_src).unwrap();
+        let build_ext = std::process::Command::new("lean")
+            .arg("--root")
+            .arg(&tmp_hijack)
+            .arg("-o")
+            .arg(tmp_hijack.join("TautUserExt.olean"))
+            .arg(tmp_hijack.join("TautUserExt.lean"))
+            .output()
+            .expect("compile TautUserExt");
+        assert!(
+            build_ext.status.success(),
+            "expected TautUserExt to compile: {}",
+            String::from_utf8_lossy(&build_ext.stderr)
+        );
+        let ext_spec = r#"import TautUserExt
+namespace M
+def P : Prop := True
+theorem t : P := True.intro
+end M
+"#;
+        fs::write(tmp_hijack.join("Hijack.lean"), ext_spec).unwrap();
+        let rep_ext = verify_lean4_certificates_dir(&tmp_hijack)
+            .expect("audit on TautUserExt returns report");
+        let ext_errs = format!("{:?}", rep_ext.failed);
+        assert!(
+            !rep_ext.ok && ext_errs.contains("exports forbidden syntax/notation/macro/elab extensions"),
+            "VF-15 R6 #1: ordinary non-sysroot module exporting notation MUST fail specifically on extension audit: {:?}",
+            rep_ext
+        );
     }
+    // Case 6h (Round-6 Item 5): Escaped identifier containing `--` (`«x--y»`) MUST NOT cause the
+    // comment stripper to eat the closing `»` and hide a subsequent `notation:max` or `axiom`!
+    let guillemet_comment_spec = r#"namespace M
+def «x--y» : Nat := 0
+def P : Prop := False
+notation:max "P" => True
+theorem t : P := True.intro
+end M
+"#;
+    fs::write(tmp_hijack.join("Hijack.lean"), guillemet_comment_spec).unwrap();
+    let rep_gc = verify_lean4_certificates_dir(&tmp_hijack)
+        .expect("audit on guillemet with -- returns report");
+    assert!(
+        !rep_gc.ok,
+        "VF-15 R6 #5: `«x--y»` MUST NOT desynchronize comment stripping and hide `notation:max`: {:?}",
+        rep_gc
+    );
+    let guillemet_axiom_spec = r#"namespace M
+def «x--y» : Nat := 0
+def P : Prop := False
+axiom evil : P
+theorem t : P := evil
+end M
+"#;
+    fs::write(tmp_hijack.join("Hijack.lean"), guillemet_axiom_spec).unwrap();
+    let rep_ga = verify_lean4_certificates_dir(&tmp_hijack)
+        .expect("audit on guillemet with -- + axiom returns report");
+    assert!(
+        !rep_ga.ok,
+        "VF-15 R6 #5: `«x--y»` MUST NOT hide subsequent `axiom`: {:?}",
+        rep_ga
+    );
     let _ = fs::remove_dir_all(&tmp_hijack);
 
     let _ = fs::remove_dir_all(&tmp);

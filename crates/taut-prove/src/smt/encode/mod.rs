@@ -82,6 +82,17 @@ pub fn smt_ident(name: &str) -> String {
     flat
 }
 
+/// Normalizes a substitution value to its canonical SMT token form (`smt_ident` for bare names,
+/// verbatim for compound S-expressions `(...)`), matching `ExprKind::Ident` encoding so capture
+/// detection and freshness checks never desynchronize on reserved SMT keywords like `select`!
+pub(in crate::smt) fn subst_val_to_smt(val: &str) -> String {
+    if val.starts_with('(') {
+        val.to_string()
+    } else {
+        smt_ident(val)
+    }
+}
+
 pub(in crate::smt) fn order_pure_fns(fns: &BTreeMap<String, FnDecl>) -> Vec<FnDecl> {
     let mut visited = std::collections::BTreeSet::new();
     let mut out = Vec::new();

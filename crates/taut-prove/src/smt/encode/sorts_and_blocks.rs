@@ -237,13 +237,14 @@ pub(in crate::smt) fn encode_stmts(
             let name_smt = smt_ident(name);
             let captures_subst = next_subst
                 .values()
-                .any(|val| smt_text_mentions_ident(val, &name_smt));
+                .any(|val| smt_text_mentions_ident(&subst_val_to_smt(val), &name_smt));
             let binder = if captures_subst {
                 let mut used = BTreeSet::new();
                 collect_smt_idents_stmts(rest, tail, &mut used);
                 for (k, val) in &next_subst {
                     used.insert(k.clone());
-                    collect_smt_tokens(val, &mut used);
+                    used.insert(smt_ident(k));
+                    collect_smt_tokens(&subst_val_to_smt(val), &mut used);
                 }
                 let fresh = fresh_smt_binder("__tn_let", &used);
                 next_subst.insert(name.clone(), fresh.clone());

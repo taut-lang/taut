@@ -2229,8 +2229,14 @@ pub fn exploit_block_capture(n Int) Int
         "P0-08 R5 #3: substituting `x -> n` into `exists n Int {{ let y = n; y != x }}` MUST rename `let y = n` and NEVER derive `false`: {:?}",
         r_block_cap.diagnostics
     );
+
+    // --- P0-08 Round-6 (#4): Match pattern binders MUST alpha-rename under `x -> n` ---
+    let r_pat_cap = check_fresh(
+        "pub fn pat_id(x Int) Int ensures { let y = match 0 { n => x }\n y == x } { 0 }\npub fn exploit_pat(n Int) Int requires n == 1 ensures false { discard pat_id(n)\n 0 }\n",
+    );
+    assert!(
+        !r_pat_cap.ok && r_pat_cap.diagnostics.iter().any(|d| d.code == "E0430" || d.code == "E0602" || d.message.contains("ensures")),
+        "P0-08 R6 #4: substituting `x -> n` into `match 0 {{ n => x }}` MUST alpha-rename pattern binder `n`: {:?}",
+        r_pat_cap.diagnostics
+    );
 }
-
-
-
-

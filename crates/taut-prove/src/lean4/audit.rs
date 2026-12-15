@@ -148,6 +148,18 @@ pub(super) fn strip_lean_comments_ex(src: &str, blank_strings: bool) -> String {
                 out.push_str(&src[i..char_end]);
             }
             i = char_end;
+        } else if src[i..].starts_with('«') {
+            // Preserve guillemet-escaped identifiers (`«x--y»`, `«x/-y»`) verbatim so `--` or `/-`
+            // inside an escaped identifier NEVER starts a comment and discards the closing `»`!
+            let start = i;
+            i += '«'.len_utf8();
+            while i < n && !src[i..].starts_with('»') {
+                i += src[i..].chars().next().map_or(1, char::len_utf8);
+            }
+            if i < n && src[i..].starts_with('»') {
+                i += '»'.len_utf8();
+            }
+            out.push_str(&src[start..i]);
         } else if i + 1 < n && bytes[i] == b'/' && bytes[i + 1] == b'-' {
             block_depth = 1;
             out.push_str("  ");
@@ -681,30 +693,31 @@ pub(super) fn verify_lean4_certificates_dir_inner(
         // 1. Any non-sysroot module spoofing a reserved root (`Init`/`Std`/`Lean`/`Lake`), AND
         // 2. Any non-sysroot module (including `TautAuditSpec` and transitive user imports) that
         //    registers ANY parser, notation, macro, term-elaborator, or command-elaborator entry!
-        check_lean.push_str(
-            "open Lean in\n\
-#eval show MetaM Unit from do\n\
-  let env ← getEnv\n\
-  let sysroot ← Lean.findSysroot (← IO.appPath).toString\n\
-  let sysLibReal ← IO.FS.realPath (sysroot / \"lib\" / \"lean\")\n\
-  let sysComps := sysLibReal.components\n\
-  for h : idx in [:env.header.moduleNames.size] do\n\
-    let m := env.header.moduleNames[idx]\n\
-    let oleanPath ← Lean.findOLean m\n\
-    let oleanReal ← IO.FS.realPath oleanPath\n\
-    let modComps := oleanReal.components\n\
-    let inSysroot := sysComps.length <= modComps.length && modComps.take sysComps.length == sysComps\n\
-    if !inSysroot then\n\
-      let root := m.getRoot\n\
-      if root == `Init || root == `Std || root == `Lean || root == `Lake then\n\
-        throwError s!\"module `{m}` spoofs reserved stdlib namespace from untrusted path `{oleanReal}`\"\n\
-      let pEnt := Parser.parserExtension.ext.getModuleEntries env idx\n\
-      let mEnt := Elab.macroAttribute.ext.ext.getModuleEntries env idx\n\
-      let tEnt := Elab.Term.termElabAttribute.ext.ext.getModuleEntries env idx\n\
-      let cEnt := Elab.Command.commandElabAttribute.ext.ext.getModuleEntries env idx\n\
-      if !pEnt.isEmpty || !mEnt.isEmpty || !tEnt.isEmpty || !cEnt.isEmpty then\n\
-        throwError s!\"module `{m}` exports forbidden syntax/notation/macro/elab extensions\"\n",
-        );
+        // IMPORTANT: Use a raw multiline string so Lean 4 layout indentation is preserved verbatim
+        // (Rust's `\`-newline continuation strips leading whitespace and would collapse blocks!).
+        check_lean.push_str(r#"open Lean in
+#eval show MetaM Unit from do
+  let env ← getEnv
+  let sysroot ← Lean.findSysroot (← IO.appPath).toString
+  let sysLibReal ← IO.FS.realPath (sysroot / "lib" / "lean")
+  let sysComps := sysLibReal.components
+  for h : idx in [:env.header.moduleNames.size] do
+    let m := env.header.moduleNames[idx]
+    let oleanPath ← Lean.findOLean m
+    let oleanReal ← IO.FS.realPath oleanPath
+    let modComps := oleanReal.components
+    let inSysroot := sysComps.length <= modComps.length && modComps.take sysComps.length == sysComps
+    if !inSysroot then
+      let root := m.getRoot
+      if root == `Init || root == `Std || root == `Lean || root == `Lake then
+        throwError s!"module `{m}` spoofs reserved stdlib namespace from untrusted path `{oleanReal}`"
+      let pEnt := Parser.parserExtension.ext.getModuleEntries env idx
+      let mEnt := Elab.macroAttribute.ext.ext.getModuleEntries env idx
+      let tEnt := Elab.Term.termElabAttribute.ext.ext.getModuleEntries env idx
+      let cEnt := Elab.Command.commandElabAttribute.ext.ext.getModuleEntries env idx
+      if !pEnt.isEmpty || !mEnt.isEmpty || !tEnt.isEmpty || !cEnt.isEmpty then
+        throwError s!"module `{m}` exports forbidden syntax/notation/macro/elab extensions"
+"#);
         if !expected_kernel_checks.is_empty() {
             check_lean.push_str("namespace __TautLean4KernelAudit\n");
             check_lean.push_str("set_option linter.unusedVariables false\n");

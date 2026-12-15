@@ -263,37 +263,21 @@ pub(super) const MAX_TV_BLOCK_VISITS: usize = 32;
 pub(super) const MAX_TV_DEPTH: usize = 160;
 pub(super) const MAX_TV_SYM_BRANCHES: usize = 64;
 
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
-pub(super) fn eval_mir_block(
+fn eval_mir_block_insts(
     f: &MirFunction,
     mir_ctx: &TvMirCtx<'_>,
-    mut bb_idx: u32,
-    mut locals: BTreeMap<String, BvExpr>,
-    mut vals: BTreeMap<MirVal, BvExpr>,
+    bb: &BasicBlock,
+    locals: &mut BTreeMap<String, BvExpr>,
+    vals: &mut BTreeMap<MirVal, BvExpr>,
     records: &mut BTreeMap<i64, BTreeMap<String, BvExpr>>,
     enums: &mut BTreeMap<i64, (String, Vec<BvExpr>)>,
     next_rec_id: &mut i64,
-    visits: &BTreeMap<u32, usize>,
-    mut depth: usize,
     call_depth: usize,
-    sym_branches: &mut usize,
-) -> Result<(BvExpr, BvExpr), String> {
+    cur_trap: &mut BvExpr,
+) -> Result<bool, String> {
     let checked_overflow = mir_ctx.checked_overflow;
-    let mut cur_trap = BvExpr::Const(0);
-    let mut next_vis = visits.clone();
-    loop {
-    let cur_visits = next_vis.get(&bb_idx).copied().unwrap_or(0);
-    if depth > MAX_TV_DEPTH || cur_visits >= MAX_TV_BLOCK_VISITS {
-        return Err("unbounded loop or cyclic CFG outside bounded TV subset".into());
-    }
-    let bb: &BasicBlock = f
-        .blocks
-        .iter()
-        .find(|b| b.id.0 == bb_idx)
-        .ok_or_else(|| format!("missing MIR block bb{}", bb_idx))?;
-
-    next_vis.insert(bb_idx, cur_visits + 1);
-
     for inst in &bb.insts {
         match inst {
             MirInst::ConstInt { dst, val } => {
@@ -330,7 +314,7 @@ pub(super) fn eval_mir_block(
                 let is_fp = ty.is_float_like()
                     || f.val_types.get(operand).copied().is_some_and(MirType::is_float_like);
                 if let Some(t) = compute_mir_unary_trap(f, *dst, op.as_str(), &v, is_fp, checked_overflow) {
-                    cur_trap = bv_or_bool(cur_trap, t);
+                    *cur_trap = bv_or_bool(std::mem::replace(cur_trap, BvExpr::Const(0)), t);
                 }
                 let res = match op.as_str() {
                     "-" | "Neg" if is_fp => BvExpr::FpNeg(Box::new(v)),
@@ -372,7 +356,7 @@ pub(super) fn eval_mir_block(
                     *proved_no_overflow,
                     *proved_nonzero_div,
                 ) {
-                    cur_trap = bv_or_bool(cur_trap, t);
+                    *cur_trap = bv_or_bool(std::mem::replace(cur_trap, BvExpr::Const(0)), t);
                 }
                 let res = if is_fp {
                     match op.as_str() {
@@ -694,6 +678,27 @@ pub(super) fn eval_mir_block(
                         continue;
                     }
                 }
+                if matches!(callee.as_str(), "wrapping_add" | "wrapping_sub" | "wrapping_mul")
+                    && args.len() == 2
+                {
+                    let a = vals
+                        .get(&args[0])
+                        .cloned()
+                        .ok_or_else(|| format!("missing MIR {} lhs arg", callee))?
+                        .simplify();
+                    let b = vals
+                        .get(&args[1])
+                        .cloned()
+                        .ok_or_else(|| format!("missing MIR {} rhs arg", callee))?
+                        .simplify();
+                    let op = match callee.as_str() {
+                        "wrapping_add" => "bvadd",
+                        "wrapping_sub" => "bvsub",
+                        _ => "bvmul",
+                    };
+                    vals.insert(*dst, BvExpr::Bin(op, Box::new(a), Box::new(b)).simplify());
+                    continue;
+                }
                 if callee == "__mir_assert" {
                     if let Some(cond_val) = args.first() {
                         let cv = vals
@@ -701,8 +706,8 @@ pub(super) fn eval_mir_block(
                             .cloned()
                             .ok_or_else(|| format!("missing MIR __mir_assert arg {:?}", cond_val))?
                             .simplify();
-                        cur_trap = bv_or_bool(
-                            cur_trap,
+                        *cur_trap = bv_or_bool(
+                            std::mem::replace(cur_trap, BvExpr::Const(0)),
                             BvExpr::Cmp("eq", Box::new(cv), Box::new(BvExpr::Const(0))),
                         );
                     }
@@ -753,7 +758,7 @@ pub(super) fn eval_mir_block(
                     next_rec_id,
                     call_depth + 1,
                 )?;
-                cur_trap = bv_or_bool(cur_trap, callee_trap);
+                *cur_trap = bv_or_bool(std::mem::replace(cur_trap, BvExpr::Const(0)), callee_trap);
                 vals.insert(*dst, res.simplify());
             }
             MirInst::MethodCall {
@@ -827,7 +832,7 @@ pub(super) fn eval_mir_block(
                         next_rec_id,
                         call_depth + 1,
                     )?;
-                    cur_trap = bv_or_bool(cur_trap, callee_trap);
+                    *cur_trap = bv_or_bool(std::mem::replace(cur_trap, BvExpr::Const(0)), callee_trap);
                     vals.insert(*dst, res.simplify());
                     continue;
                 }
@@ -837,11 +842,57 @@ pub(super) fn eval_mir_block(
                 ));
             }
             MirInst::Trap { .. } => {
-                return Ok((BvExpr::Const(0), BvExpr::Const(1)));
+                return Ok(true);
             }
             MirInst::RcMove { .. } | MirInst::DropLocal { .. } => {}
             other => return Err(format!("MIR inst outside scalar TV subset: {:?}", other)),
         }
+    }
+    Ok(false)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn eval_mir_block(
+    f: &MirFunction,
+    mir_ctx: &TvMirCtx<'_>,
+    mut bb_idx: u32,
+    mut locals: BTreeMap<String, BvExpr>,
+    mut vals: BTreeMap<MirVal, BvExpr>,
+    records: &mut BTreeMap<i64, BTreeMap<String, BvExpr>>,
+    enums: &mut BTreeMap<i64, (String, Vec<BvExpr>)>,
+    next_rec_id: &mut i64,
+    visits: &BTreeMap<u32, usize>,
+    mut depth: usize,
+    call_depth: usize,
+    sym_branches: &mut usize,
+) -> Result<(BvExpr, BvExpr), String> {
+    let mut cur_trap = BvExpr::Const(0);
+    let mut next_vis = visits.clone();
+    loop {
+    let cur_visits = next_vis.get(&bb_idx).copied().unwrap_or(0);
+    if depth > MAX_TV_DEPTH || cur_visits >= MAX_TV_BLOCK_VISITS {
+        return Err("unbounded loop or cyclic CFG outside bounded TV subset".into());
+    }
+    let bb: &BasicBlock = f
+        .blocks
+        .iter()
+        .find(|b| b.id.0 == bb_idx)
+        .ok_or_else(|| format!("missing MIR block bb{}", bb_idx))?;
+
+    next_vis.insert(bb_idx, cur_visits + 1);
+    if eval_mir_block_insts(
+        f,
+        mir_ctx,
+        bb,
+        &mut locals,
+        &mut vals,
+        records,
+        enums,
+        next_rec_id,
+        call_depth,
+        &mut cur_trap,
+    )? {
+        return Ok((BvExpr::Const(0), BvExpr::Const(1)));
     }
 
     match &bb.term {

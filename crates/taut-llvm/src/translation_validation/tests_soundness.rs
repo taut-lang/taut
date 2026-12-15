@@ -1516,3 +1516,472 @@ entry:
         rep_unnamed_read
     );
 }
+
+#[test]
+fn tv_round6_blocks_all_nine_codex_part_b_items() {
+    // 1. Item #6: Conditional callee heap writes MUST merge via `Ite` (never `or_insert` dropping
+    //    conditional mutations so callers falsely observe the pre-call value `0`!).
+    let cond_zero_prog = taut_syntax::parse("pub fn cond_mut(c Int) Int { 0 }\n").unwrap();
+    let cond_real_prog =
+        taut_syntax::parse("pub fn cond_mut(c Int) Int { if c != 0 { 1 } else { 0 } }\n").unwrap();
+    let cond_mut_ir = r#"
+define internal i64 @taut_fn_maybe_mut(i64 %arg_0, i64 %arg_1) {
+entry:
+  %nz = icmp ne i64 %arg_1, 0
+  br i1 %nz, label %do_mut, label %done
+do_mut:
+  call void @__tn_slot_set_prim(i64 %arg_0, i64 0, i64 1)
+  br label %done
+done:
+  ret i64 0
+}
+define i64 @taut_fn_cond_mut(i64 %arg_0) {
+entry:
+  %h = call i64 @taut_rc_alloc(i64 0, i64 1)
+  call void @__tn_slot_set_prim(i64 %h, i64 0, i64 0)
+  %ign = call i64 @taut_fn_maybe_mut(i64 %h, i64 %arg_0)
+  %v = call i64 @__tn_slot_get(i64 %h, i64 0)
+  ret i64 %v
+}
+"#;
+    let rep_cm_zero =
+        validate_program_lowering_with_opts(&cond_zero_prog, cond_mut_ir, true).unwrap();
+    assert!(
+        !rep_cm_zero.ok && rep_cm_zero.failed == 1,
+        "R6 Part B #6: conditional callee heap write MUST NOT be certified equivalent to constant 0: {:?}",
+        rep_cm_zero
+    );
+    let rep_cm_real =
+        validate_program_lowering_with_opts(&cond_real_prog, cond_mut_ir, true).unwrap();
+    assert!(
+        rep_cm_real.ok && rep_cm_real.proved == 1,
+        "R6 Part B #6 positive: conditional callee heap write MUST prove equivalent to `if c != 0 {{ 1 }} else {{ 0 }}`: {:?}",
+        rep_cm_real
+    );
+
+    // 2. Item #7: Branch-local aggregate allocations inside a loop cutpoint MUST use disjoint
+    //    monotonic `agg_id`s so merging sibling break-exits NEVER overwrites branch 2's fields
+    //    with branch 1's fields!
+    let loop_agg_src = r#"
+pub fn loop_agg_branch(n Int, c Int) Int {
+    var i = 0
+    while i < n {
+        if c == 0 {
+            break
+        }
+        break
+    }
+    0
+}
+"#;
+    let loop_agg_prog = taut_syntax::parse(loop_agg_src).unwrap();
+    let loop_agg_ir = r#"
+define i64 @taut_fn_loop_agg_branch(i64 %arg_0, i64 %arg_1) {
+entry:
+  %v_n_0 = alloca i64
+  %v_c_1 = alloca i64
+  %v_i_2 = alloca i64
+  %agg_slot = alloca { i64, i1 }
+  store i64 %arg_0, ptr %v_n_0
+  store i64 %arg_1, ptr %v_c_1
+  store i64 0, ptr %v_i_2
+  %z0 = insertvalue { i64, i1 } undef, i64 0, 0
+  %z1 = insertvalue { i64, i1 } %z0, i1 false, 1
+  store { i64, i1 } %z1, ptr %agg_slot
+  br label %hdr
+hdr:
+  %iv = load i64, ptr %v_i_2
+  %nv = load i64, ptr %v_n_0
+  %cmp = icmp slt i64 %iv, %nv
+  br i1 %cmp, label %body, label %exit
+body:
+  %cv = load i64, ptr %v_c_1
+  %cz = icmp ne i64 %cv, 0
+  br i1 %cz, label %b_then, label %b_else
+b_then:
+  %a0 = insertvalue { i64, i1 } undef, i64 0, 0
+  %a1 = insertvalue { i64, i1 } %a0, i1 false, 1
+  store { i64, i1 } %a1, ptr %agg_slot
+  br label %exit
+b_else:
+  %b0 = insertvalue { i64, i1 } undef, i64 7, 0
+  %b1 = insertvalue { i64, i1 } %b0, i1 false, 1
+  store { i64, i1 } %b1, ptr %agg_slot
+  br label %exit
+exit:
+  %ld = load { i64, i1 }, ptr %agg_slot
+  %fv = extractvalue { i64, i1 } %ld, 0
+  ret i64 %fv
+}
+"#;
+    let rep_loop_agg =
+        validate_program_lowering_with_opts(&loop_agg_prog, loop_agg_ir, false).unwrap();
+    assert!(
+        !rep_loop_agg.ok && rep_loop_agg.failed == 1,
+        "R6 Part B #7a: branch-cloned aggregate IDs in loop cutpoint MUST fail closed and reject mismatch: {:?}",
+        rep_loop_agg
+    );
+    //    7b. Direct check on `llvm_eval` symbolic branch merge: sibling branches allocating fresh
+    //    aggregates and returning a merged value (or writing to an aggregate slot and loading in a
+    //    shared merge block) MUST allocate disjoint `agg_id`s and preserve branch 2's field = 7!
+    let agg_branch_zero_prog = taut_syntax::parse("pub fn agg_br(c Int) Int { 0 }\n").unwrap();
+    let agg_branch_real_prog =
+        taut_syntax::parse("pub fn agg_br(c Int) Int { if c != 0 { 0 } else { 7 } }\n").unwrap();
+    let agg_branch_ir = r#"
+define i64 @taut_fn_agg_br(i64 %arg_0) {
+entry:
+  %slot = alloca { i64, i1 }
+  %cz = icmp ne i64 %arg_0, 0
+  br i1 %cz, label %b_then, label %b_else
+b_then:
+  %a0 = insertvalue { i64, i1 } undef, i64 0, 0
+  %a1 = insertvalue { i64, i1 } %a0, i1 false, 1
+  store { i64, i1 } %a1, ptr %slot
+  br label %merge
+b_else:
+  %b0 = insertvalue { i64, i1 } undef, i64 7, 0
+  %b1 = insertvalue { i64, i1 } %b0, i1 false, 1
+  store { i64, i1 } %b1, ptr %slot
+  br label %merge
+merge:
+  %ld = load { i64, i1 }, ptr %slot
+  %fv = extractvalue { i64, i1 } %ld, 0
+  ret i64 %fv
+}
+"#;
+    let rep_ab_zero =
+        validate_program_lowering_with_opts(&agg_branch_zero_prog, agg_branch_ir, true).unwrap();
+    assert!(
+        !rep_ab_zero.ok && rep_ab_zero.failed == 1,
+        "R6 Part B #7b: sibling branch aggregate allocs MUST NOT collide onto branch 1's 0: {:?}",
+        rep_ab_zero
+    );
+    let rep_ab_real =
+        validate_program_lowering_with_opts(&agg_branch_real_prog, agg_branch_ir, true).unwrap();
+    assert!(
+        rep_ab_real.ok && rep_ab_real.proved == 1,
+        "R6 Part B #7c: sibling branch aggregate allocs MUST prove exact `if c != 0 {{ 0 }} else {{ 7 }}`: {:?}",
+        rep_ab_real
+    );
+    //    7d. Direct check on `loop_cutpoint::merge_opt_llvm_mem` / `eval_llvm_segment_block`:
+    //    evaluating `body` -> `exit` directly verifies `break_mem` holds TWO distinct `agg_id`s!
+    let parsed_la = super::llvm_eval::parse_all_llvm_fns(loop_agg_ir);
+    let la_fn = &parsed_la["taut_fn_loop_agg_branch"];
+    let mut la_regs = BTreeMap::new();
+    la_regs.insert("%arg_0".to_string(), BvExpr::Param(0));
+    la_regs.insert("%arg_1".to_string(), BvExpr::Param(1));
+    let mut la_mem = Box::new(super::llvm_eval::LlvmMemState::new_with_globals(
+        std::sync::Arc::clone(&la_fn.const_objs),
+        std::sync::Arc::clone(&la_fn.unnamed_addr_globals),
+    ));
+    la_mem.ptr_map.insert("%v_c_1".into(), ("%v_c_1".into(), 0));
+    la_mem.slots.insert("%v_c_1".into(), BvExpr::Param(1));
+    la_mem.ptr_map.insert("%agg_slot".into(), ("%agg_slot".into(), 0));
+    let mut la_assumes = Vec::new();
+    let seg_out = super::loop_cutpoint::eval_llvm_segment_block_for_test(
+        &parsed_la,
+        &la_fn.blocks,
+        "body",
+        Some("hdr"),
+        Some("exit"),
+        la_regs,
+        la_mem,
+        &mut la_assumes,
+    )
+    .expect("eval_llvm_segment_block on body");
+    let bm = seg_out.break_mem.expect("expected merged break_mem");
+    let slot_h = bm
+        .agg_slot_handles
+        .get("%agg_slot")
+        .expect("expected merged %agg_slot handle");
+    let extracted = super::llvm_eval::eval_llvm_sym_handle(slot_h, &|aid| {
+        bm.agg_fields.get(&(aid, 0)).cloned()
+    })
+    .expect("expected both branch agg_ids present in bm.agg_fields");
+    assert_ne!(
+        extracted,
+        BvExpr::Const(0),
+        "R6 Part B #7d: merged cutpoint break_mem MUST NOT collapse branch 2's field=7 into Const(0), got {:?}",
+        extracted
+    );
+
+    // 3. Item #8: Aggregate store/load mixing implicit alignment (`ptr %slot`) and explicit
+    //    alignment (`ptr %slot, align 8`) MUST map to the exact same slot key!
+    let f42_prog = taut_syntax::parse("pub fn ret_42() Int { 42 }\n").unwrap();
+    let agg_align_ir = r#"
+define i64 @taut_fn_ret_42() {
+entry:
+  %slot = alloca { i64, i1 }
+  %ok0 = insertvalue { i64, i1 } undef, i64 42, 0
+  %ok1 = insertvalue { i64, i1 } %ok0, i1 false, 1
+  store { i64, i1 } %ok1, ptr %slot
+  %bad0 = insertvalue { i64, i1 } undef, i64 poison, 0
+  %bad1 = insertvalue { i64, i1 } %bad0, i1 false, 1
+  store { i64, i1 } %bad1, ptr %slot, align 8
+  %ld = load { i64, i1 }, ptr %slot
+  %v = extractvalue { i64, i1 } %ld, 0
+  ret i64 %v
+}
+"#;
+    let rep_agg_align =
+        validate_program_lowering_with_opts(&f42_prog, agg_align_ir, true).unwrap();
+    assert!(
+        !rep_agg_align.ok && rep_agg_align.failed == 1,
+        "R6 Part B #8: `store ... ptr %slot, align 8` poison overwrite MUST clobber `ptr %slot` and fail closed: {:?}",
+        rep_agg_align
+    );
+
+    // 4. Item #9: `ptrtoint ptr poison/undef to i64` MUST fail closed in BOTH `llvm_eval` & `loop_cutpoint`!
+    let one_prog = taut_syntax::parse("pub fn ret_one() Int { 1 }\n").unwrap();
+    for bad_ptr in ["poison", "undef"] {
+        let p2i_bad_ir = format!(
+            r#"
+define i64 @taut_fn_ret_one() {{
+entry:
+  %p = ptrtoint ptr {bad_ptr} to i64
+  %eq = icmp eq i64 %p, %p
+  %r = zext i1 %eq to i64
+  ret i64 %r
+}}
+"#
+        );
+        let rep_p2i =
+            validate_program_lowering_with_opts(&one_prog, &p2i_bad_ir, true).unwrap();
+        assert!(
+            !rep_p2i.ok && rep_p2i.failed == 1,
+            "R6 Part B #9a: `ptrtoint ptr {}` in llvm_eval MUST fail closed: {:?}",
+            bad_ptr,
+            rep_p2i
+        );
+    }
+    let loop_p2i_src = r#"
+pub fn loop_p2i(n Int) Int {
+    var i = 0
+    while i < n {
+        i = i + 1
+    }
+    i
+}
+"#;
+    let loop_p2i_prog = taut_syntax::parse(loop_p2i_src).unwrap();
+    let loop_p2i_ir = r#"
+define i64 @taut_fn_loop_p2i(i64 %arg_0) {
+entry:
+  %v_n_0 = alloca i64
+  %v_i_1 = alloca i64
+  store i64 %arg_0, ptr %v_n_0
+  store i64 0, ptr %v_i_1
+  br label %hdr
+hdr:
+  %iv = load i64, ptr %v_i_1
+  %nv = load i64, ptr %v_n_0
+  %cmp = icmp slt i64 %iv, %nv
+  br i1 %cmp, label %body, label %exit
+body:
+  %dead_p = ptrtoint ptr poison to i64
+  %inext = add i64 %iv, 1
+  store i64 %inext, ptr %v_i_1
+  br label %hdr
+exit:
+  %res = load i64, ptr %v_i_1
+  ret i64 %res
+}
+"#;
+    let rep_loop_p2i =
+        validate_program_lowering_with_opts(&loop_p2i_prog, loop_p2i_ir, false).unwrap();
+    assert!(
+        !rep_loop_p2i.ok && rep_loop_p2i.failed == 1,
+        "R6 Part B #9b: `ptrtoint ptr poison` inside loop_cutpoint MUST fail closed: {:?}",
+        rep_loop_p2i
+    );
+
+    // 5. Item #10: Indirect call through quoted local pointer `%"@llvm.sadd.with.overflow.i64"`
+    //    MUST NOT spoof the overflow intrinsic!
+    let add1_prog = taut_syntax::parse("pub fn add_one(x Int) Int { x + 1 }\n").unwrap();
+    let spoof_intrinsic_ir = r#"
+define i64 @taut_fn_add_one(i64 %arg_0) {
+entry:
+  %"@llvm.sadd.with.overflow.i64" = inttoptr i64 %arg_0 to ptr
+  %t = call { i64, i1 } %"@llvm.sadd.with.overflow.i64"(i64 %arg_0, i64 1)
+  %v = extractvalue { i64, i1 } %t, 0
+  %ov = extractvalue { i64, i1 } %t, 1
+  br i1 %ov, label %trap, label %ok
+trap:
+  call void @taut_rt_overflow_trap()
+  unreachable
+ok:
+  ret i64 %v
+}
+"#;
+    let rep_spoof =
+        validate_program_lowering_with_opts(&add1_prog, spoof_intrinsic_ir, true).unwrap();
+    assert!(
+        !rep_spoof.ok && rep_spoof.failed == 1,
+        "R6 Part B #10: indirect call through `%%\"@llvm.sadd.with.overflow.i64\"` MUST NOT match overflow intrinsic: {:?}",
+        rep_spoof
+    );
+
+    // 6. Item #11: Post-Opt TV replacing an unbounded loop (where bounded MIR & Pre-Opt both
+    //    hit the loop visit budget) with a bogus encodable `ret i64 99` MUST fail closed!
+    let sum_loop_src = r#"
+pub fn sum_to(n Int) Int {
+    var acc = 0
+    var i = 0
+    while i < n {
+        acc = wrapping_add(acc, i)
+        i = i + 1
+    }
+    acc
+}
+"#;
+    let sum_loop_prog = taut_syntax::parse(sum_loop_src).unwrap();
+    let pre_sum_ir = crate::llvm_aot::emit_llvm_ir_with_options(&sum_loop_prog, true).unwrap();
+    let bogus_post_sum_ir = r#"
+define i64 @taut_fn_sum_to(i64 %arg_0) {
+entry:
+  ret i64 99
+}
+"#;
+    let rep_post_bogus = validate_post_opt_ir_with_opts(
+        &sum_loop_prog,
+        &pre_sum_ir,
+        bogus_post_sum_ir,
+        "O2",
+        "synthetic-buggy-opt",
+        true,
+    )
+    .unwrap();
+    assert!(
+        !rep_post_bogus.ok && rep_post_bogus.failed == 1,
+        "R6 Part B #11: bogus Post-Opt `ret i64 99` replacing unbounded loop MUST fail closed, not skip: {:?}",
+        rep_post_bogus
+    );
+
+    // 7. Item #12: Zero-length object capacity (header word 3) MUST be modeled as `1` (matching
+    //    `ir_module.rs:1306` and `taut_perceus_core.c:916`), NOT `0`!
+    let zero_prog = taut_syntax::parse("pub fn ret_zero() Int { 0 }\n").unwrap();
+    let unit_enum_cap_zero_ir = r#"
+@.unit_enum.0 = private constant { i64, i64, i64, i64, i64, i64 } { i64 -1, i64 0, i64 0, i64 1, i64 0, i64 0 }, align 8
+define i64 @taut_fn_ret_zero() {
+entry:
+  %cp = getelementptr i64, ptr @.unit_enum.0, i64 3
+  %cap = load i64, ptr %cp
+  ret i64 %cap
+}
+"#;
+    let rep_ue_zero =
+        validate_program_lowering_with_opts(&zero_prog, unit_enum_cap_zero_ir, true).unwrap();
+    assert!(
+        !rep_ue_zero.ok && rep_ue_zero.failed == 1,
+        "R6 Part B #12a: `@.unit_enum.0` word 3 (`cap`) is 1, MUST reject equivalence with 0: {:?}",
+        rep_ue_zero
+    );
+    let unit_enum_cap_one_ir = unit_enum_cap_zero_ir.replace("@taut_fn_ret_zero", "@taut_fn_ret_one");
+    let rep_ue_one =
+        validate_program_lowering_with_opts(&one_prog, &unit_enum_cap_one_ir, true).unwrap();
+    assert!(
+        rep_ue_one.ok && rep_ue_one.proved == 1,
+        "R6 Part B #12b: `@.unit_enum.0` word 3 (`cap`) MUST prove equal to 1: {:?}",
+        rep_ue_one
+    );
+    let rc_alloc0_cap_zero_ir = r#"
+define i64 @taut_fn_ret_zero() {
+entry:
+  %h = call i64 @taut_rc_alloc(i64 4, i64 0)
+  %p = inttoptr i64 %h to ptr
+  %cp = getelementptr i64, ptr %p, i64 3
+  %cap = load i64, ptr %cp
+  ret i64 %cap
+}
+"#;
+    let rep_alloc0_zero =
+        validate_program_lowering_with_opts(&zero_prog, rc_alloc0_cap_zero_ir, true).unwrap();
+    assert!(
+        !rep_alloc0_zero.ok && rep_alloc0_zero.failed == 1,
+        "R6 Part B #12c: `taut_rc_alloc(4, 0)` word 3 (`cap`) is 1, MUST reject equivalence with 0: {:?}",
+        rep_alloc0_zero
+    );
+    let rc_alloc0_cap_one_ir = rc_alloc0_cap_zero_ir.replace("@taut_fn_ret_zero", "@taut_fn_ret_one");
+    let rep_alloc0_one =
+        validate_program_lowering_with_opts(&one_prog, &rc_alloc0_cap_one_ir, true).unwrap();
+    assert!(
+        rep_alloc0_one.ok && rep_alloc0_one.proved == 1,
+        "R6 Part B #12d: `taut_rc_alloc(4, 0)` word 3 (`cap`) MUST prove equal to 1: {:?}",
+        rep_alloc0_one
+    );
+
+    // 8. Item #13: Quoted globals containing spaces MUST NOT truncate at whitespace, AND derived
+    //    GEP addresses outside the 64 KiB synthetic window MUST retain `unnamed_addr` provenance!
+    let quoted_space_ir = r#"
+@"foo bar" = private constant i64 1, align 8
+@"foo baz" = private constant i64 2, align 8
+define i64 @taut_fn_ret_one() {
+entry:
+  %a = ptrtoint ptr @"foo bar" to i64
+  %b = ptrtoint ptr @"foo baz" to i64
+  %eq = icmp eq i64 %a, %b
+  %r = zext i1 %eq to i64
+  ret i64 %r
+}
+"#;
+    let rep_qspace_one =
+        validate_program_lowering_with_opts(&one_prog, quoted_space_ir, true).unwrap();
+    assert!(
+        !rep_qspace_one.ok && rep_qspace_one.failed == 1,
+        "R6 Part B #13a: distinct quoted globals `@\"foo bar\"` and `@\"foo baz\"` MUST NOT conflate: {:?}",
+        rep_qspace_one
+    );
+    let quoted_space_zero_ir = quoted_space_ir.replace("@taut_fn_ret_one", "@taut_fn_ret_zero");
+    let rep_qspace_zero =
+        validate_program_lowering_with_opts(&zero_prog, &quoted_space_zero_ir, true).unwrap();
+    assert!(
+        rep_qspace_zero.ok && rep_qspace_zero.proved == 1,
+        "R6 Part B #13b: distinct quoted globals `@\"foo bar\"` vs `@\"foo baz\"` MUST prove unequal (0): {:?}",
+        rep_qspace_zero
+    );
+    let far_gep_unnamed_ir = r#"
+@"my unnamed" = private unnamed_addr constant [16 x i64] zeroinitializer, align 8
+@"other g" = private constant i64 0, align 8
+define i64 @taut_fn_ret_zero() {
+entry:
+  %p = getelementptr i8, ptr @"my unnamed", i64 131072
+  %a = ptrtoint ptr %p to i64
+  %b = ptrtoint ptr @"other g" to i64
+  %eq = icmp eq i64 %a, %b
+  %r = zext i1 %eq to i64
+  ret i64 %r
+}
+"#;
+    let rep_far_gep =
+        validate_program_lowering_with_opts(&zero_prog, far_gep_unnamed_ir, true).unwrap();
+    assert!(
+        !rep_far_gep.ok && rep_far_gep.failed == 1,
+        "R6 Part B #13c: derived GEP (+128 KiB > 64 KiB) from quoted `unnamed_addr` global MUST retain taint and fail closed: {:?}",
+        rep_far_gep
+    );
+
+    // 9. Item #14: A harmless string literal matching a dead private function's name MUST NOT
+    //    mark that legitimately pruned function as reachable and fail validation!
+    let dead_str_src = r#"
+fn dead_helper() Int { 42 }
+pub fn main() Int {
+    let tag = "dead_helper"
+    if len(tag) >= 0 { 7 } else { 0 }
+}
+"#;
+    let dead_str_prog = taut_syntax::parse(dead_str_src).unwrap();
+    // Only `@taut_fn_main` is emitted; `@taut_fn_dead_helper` was legitimately dead-pruned!
+    let pruned_main_only_ir = r#"
+define i64 @taut_fn_main() {
+entry:
+  ret i64 7
+}
+"#;
+    let rep_dead_str =
+        validate_program_lowering_with_opts(&dead_str_prog, pruned_main_only_ir, true).unwrap();
+    assert!(
+        rep_dead_str.ok && rep_dead_str.failed == 0,
+        "R6 Part B #14: harmless string literal \"dead_helper\" MUST NOT cause legitimately pruned `dead_helper` to fail TV: {:?}",
+        rep_dead_str
+    );
+}

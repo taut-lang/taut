@@ -420,8 +420,8 @@ pub fn validate_post_opt_ir_with_hints(
                         }
                         loop_status
                     } else if encode_mir_fn(mfn, &mir_ctx).is_ok() || pre_res.is_ok() {
-                        // Fail closed: function was eligible in MIR and/or Pre-Opt LLVM IR, so
-                        // failing to validate the surviving Post-Opt definition MUST NOT skip!
+                        // Fail closed: function was eligible in bounded MIR and/or Pre-Opt LLVM IR,
+                        // so failing to validate the surviving Post-Opt definition MUST NOT skip!
                         TvStatus::Mismatch {
                             counterexample: format!(
                                 "eligible survivor `{}` failed post-{} LLVM IR TV: {}",
@@ -517,9 +517,31 @@ pub fn validate_post_opt_ir_with_hints(
                     TvStatus::Mismatch { counterexample: ce }
                 } else if proved_any {
                     TvStatus::ProvedEquivalent
+                } else if let Some(cf_status) =
+                    super::loop_cutpoint_mir::try_validate_closed_form_loop_equivalence(
+                        mfn,
+                        &mir_ctx,
+                        &post_bv,
+                        &post_trap,
+                        &post_assume_checks,
+                        fn_reqs,
+                    )?
+                {
+                    if matches!(cf_status, TvStatus::ProvedEquivalent) {
+                        proved_mir_vs_post_opt += 1;
+                    }
+                    cf_status
                 } else {
-                    TvStatus::SkippedUnsupported {
-                        reason: skip_reasons.join("; "),
+                    // Fail closed: Post-Opt LLVM IR encoded cleanly into the bounded TV subset
+                    // (e.g. a bogus `ret i64 99` replacement for an unbounded loop or effectful fn),
+                    // yet equivalence could NOT be proved against either MIR or Pre-Opt IR!
+                    TvStatus::Mismatch {
+                        counterexample: format!(
+                            "post-{} LLVM IR for `{}` encoded in bounded TV subset, but equivalence could not be proved against MIR or Pre-Opt IR ({})",
+                            opt_level,
+                            mfn.name,
+                            skip_reasons.join("; ")
+                        ),
                     }
                 }
             }
