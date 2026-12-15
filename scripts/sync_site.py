@@ -184,8 +184,8 @@ ATTR_DOMAIN_META: dict[str, tuple[str, str, str]] = {
     ),
     "std/encoding/serde/serde.taut": (
         "import std.encoding.serde",
-        "<code>enum</code> / field",
-        "Wire-name overrides (<code>@serde.rename</code>), field skipping (<code>@serde.skip</code>, <code>@serde.skip_if_none</code>), and enum tag keys (<code>@serde.tag</code>) for derived serialization",
+        "<code>record</code> / <code>enum</code> / field",
+        "Wire-name overrides (<code>@serde.rename</code>, <code>@serde.rename_all</code>), field skipping (<code>@serde.skip</code>, <code>@serde.skip_if_none</code>), and enum tagging (<code>@serde.tag</code>, <code>@serde.untagged_str</code>) for derived serialization",
     ),
     "std/lock/lock.taut": (
         "import std.lock",

@@ -31,6 +31,15 @@ pub enum Shape {
     Labeled(Endpoint)
 }
 
+@serde.tag("kind")
+@serde.rename_all("snake_case")
+@derive(Eq, Serialize, Deserialize)
+pub enum TriMultiEvent {
+    Idle
+    SingleList(List[Port])
+    TransferPair(Port, Text)
+}
+
 @derive(Eq, Serialize, Deserialize)
 pub record ServiceConfig {
     @serde.rename("service_name")
@@ -243,6 +252,32 @@ fn test_serde_bytes_and_unit_enum_across_codecs() {
         Ok(v) => { assert(v == Shape.Empty) }
         Err(_) => { assert(false) }
     }
+
+    // Multi-payload enum round-trip & `"value"`/`"values"`/unit rejection across JSON, Wire, and TOML
+    let mp = TriMultiEvent.TransferPair(8080, "https")
+    assert(json.from_json_string[TriMultiEvent](json.to_json_string(mp)) == Ok(mp))
+    assert(wire.wire_decode[TriMultiEvent](wire.wire_encode(mp)) == Ok(mp))
+    assert(toml.from_toml_string[TriMultiEvent](toml.to_toml_string(mp)) == Ok(mp))
+    assert(match toml.from_toml_string[TriMultiEvent]("kind = \"transfer_pair\"\nvalue = [8080, \"https\"]\n") {
+            Err(_) => true
+            Ok(_) => false
+    })
+    assert(match toml.from_toml_string[TriMultiEvent]("kind = \"transfer_pair\"\n[value]\n__taut_variant_values__ = [8080, \"https\"]\n") {
+            Err(_) => true
+            Ok(_) => false
+    })
+    assert(match toml.from_toml_string[TriMultiEvent]("kind = \"single_list\"\nvalues = [80, 443]\n") {
+            Err(_) => true
+            Ok(_) => false
+    })
+    assert(match toml.from_toml_string[TriMultiEvent]("kind = \"idle\"\nvalue = 1\n") {
+            Err(_) => true
+            Ok(_) => false
+    })
+    assert(match toml.from_toml_string[TriMultiEvent]("kind = \"single_list\"\nvalue = [80, 70000]\n") {
+            Err(_) => true
+            Ok(_) => false
+    })
 }
 
 pub fn main() Int {
