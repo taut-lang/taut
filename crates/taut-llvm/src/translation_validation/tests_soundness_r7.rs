@@ -1779,15 +1779,24 @@ entry:
 define i64 @taut_fn_ret_zero() {
 entry:
   %v = add nsw <2 x i64> <i64 9223372036854775807, i64 0>, <i64 1, i64 0>
-  %e = extractelement <2 x i64> %v, i64 1
+  %e = extractelement <2 x i64> %v, i64 0
   ret i64 %e
 }
 "#;
     let rep_1c = validate_program_lowering_with_opts(&zero_prog, add_nsw_poison_ir, true).unwrap();
     assert!(
         !rep_1c.ok && rep_1c.proved == 0 && rep_1c.failed == 1,
-        "R16 P1-1: `add nsw` overflowing lane MUST fail closed: {:?}",
+        "R16 P1-1: extracting overflowing `add nsw` lane 0 MUST fail closed: {:?}",
         rep_1c
+    );
+    // Unused poison lane 0 when extracting defined lane 1 IS valid per LLVM poison semantics (R17 P2-1)!
+    let add_nsw_unused_poison_ir = add_nsw_poison_ir.replace("i64 0\n  ret", "i64 1\n  ret");
+    let rep_1c_unused =
+        validate_program_lowering_with_opts(&zero_prog, &add_nsw_unused_poison_ir, true).unwrap();
+    assert!(
+        rep_1c_unused.ok && rep_1c_unused.proved == 1,
+        "R17 P2-1: extracting non-overflowing lane 1 when unused lane 0 overflows `add nsw` MUST prove: {:?}",
+        rep_1c_unused
     );
 
     // Positive control: genuinely exact `sdiv exact` (4 / 2 == 2, 6 / 2 == 3) proves cleanly!

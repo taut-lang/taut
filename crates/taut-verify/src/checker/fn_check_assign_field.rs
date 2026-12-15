@@ -616,25 +616,18 @@ impl CheckerCtx {
                                                         counterexample: BTreeMap::new(),
                                                     });
                                                 }
-                                                if let Some(pred) = &bfd.predicate {
-                                                    let bsym = self.fresh_internal_name(&format!("__bf_{}", bfd.name));
-                                                    let mut local_env = env.clone();
-                                                    local_env.remove_var_and_fields(&bsym);
-                                                    local_env.set_int(bsym.clone(), babs);
-                                                    if let L0Result::Disproved(reason) =
-                                                        local_env.check_predicate(pred, Some(&bsym))
-                                                    {
-                                                        self.acc.diagnostics.push(Diagnostic {
-                                                            code: "E0412".into(),
-                                                            message: format!(
-                                                                "refinement constraint not satisfied assigning to bitfield `{}.{}`",
-                                                                bf.name, field
-                                                            ),
-                                                            span: *span,
-                                                            notes: vec![reason],
-                                                            counterexample: BTreeMap::new(),
-                                                        });
-                                                    }
+                                                if bfd.predicate.is_some() {
+                                                    self.verify_bitfield_field_predicate(
+                                                        &bf,
+                                                        bfd,
+                                                        value,
+                                                        babs,
+                                                        env,
+                                                        smt_int_vars,
+                                                        smt_premises,
+                                                        var_types,
+                                                        *span,
+                                                    );
                                                 }
                                             }
                                         } else {

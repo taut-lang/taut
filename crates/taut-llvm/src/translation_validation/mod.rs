@@ -817,6 +817,8 @@ mod tests;
 mod tests_soundness;
 #[cfg(test)]
 mod tests_soundness_r7;
+#[cfg(test)]
+mod tests_soundness_r18;
 
 pub use post_opt::{
     PostOptTvReport, optimize_llvm_ir, validate_post_opt_ir, validate_post_opt_ir_with_hints,
@@ -1509,7 +1511,7 @@ pub(super) fn sanitize_llvm_fn_sym(name: &str) -> String {
 ///   `taut-lower` / `llvm_aot`), NEVER falling back to a colliding free function `taut_fn_Type_method`!
 /// - Free functions map to `taut_fn_<sanitized>`.
 fn resolve_llvm_fn_sym(mir_name: &str) -> String {
-    if let Some((ty, method)) = mir_name.split_once('.') {
+    if let Some((ty, method)) = mir_name.rsplit_once('.') {
         return sanitize_llvm_fn_sym(&format!("__m__{}__{}", ty.replace('.', "__"), method));
     }
     sanitize_llvm_fn_sym(mir_name)

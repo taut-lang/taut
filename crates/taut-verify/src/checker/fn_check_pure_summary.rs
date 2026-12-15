@@ -461,8 +461,20 @@ impl CheckerCtx {
         let ret_sym = if smt_int_vars.contains("result")
             || env.int_kinds.contains_key("result")
             || env.ints.contains_key("result")
+            || self.fn_state.cur_int_var_kinds.contains_key("result")
         {
-            "__pure_summary_result".to_string()
+            let mut k = 0usize;
+            loop {
+                let cand_sym = format!("__pure_summary_result_{}", k);
+                if !smt_int_vars.contains(&cand_sym)
+                    && !env.int_kinds.contains_key(&cand_sym)
+                    && !env.ints.contains_key(&cand_sym)
+                    && !self.fn_state.cur_int_var_kinds.contains_key(&cand_sym)
+                {
+                    break cand_sym;
+                }
+                k += 1;
+            }
         } else {
             "result".to_string()
         };

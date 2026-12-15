@@ -518,3 +518,115 @@ fn caller_cb(g fn(Int) Int) PosBox {
         "R12 P0-2: record-refinement Call path with callable `g: fn(Int) Int` MUST NOT conflate `g` with free `n` (must fail closed)"
     );
 }
+
+#[test]
+fn r17_direct_unrenamed_checker_blocks_shadowed_for_range_and_adt_match() {
+    // Directly invoke `CheckerCtx::check_block` WITHOUT `alpha_rename_body_with_init` using an
+    // unconstrained `y: Int` in `assert { y == 0 }` (which L0 leaves `Unknown` -> sent to Z3!)
+    // so ANY contradictory `x < x` in `body_premises` or cyclic `x == Nat.Succ(x)` in `arm_premises`
+    // would make Z3 return `unsat` and falsely accept! Both MUST emit `E0434` (Z3 counterexample)!
+    let prog = taut_syntax::parse(
+        r#"
+pub enum Nat {
+    Zero
+    Succ(Nat)
+}
+pub fn bad_for_direct(x Int, y Int) Int {
+    for x in 0..x {
+        assert { y == 0 }
+    }
+    0
+}
+pub fn bad_adt_direct(x Nat, y Int) Int {
+    match x {
+        Nat.Succ(x) => {
+            assert { y == 0 }
+            0
+        }
+        Nat.Zero => 0
+    }
+}
+"#,
+    )
+    .expect("parse direct shadow test");
+
+    let Item::Fn(f_for) = &prog.items[1] else {
+        unreachable!()
+    };
+    let Item::Fn(f_adt) = &prog.items[2] else {
+        unreachable!()
+    };
+
+    // 1. Direct unrenamed `for x in 0..x { assert { y == 0 } }`
+    let mut ctx_for = CheckerCtx::new(&prog);
+    let mut env_for = crate::l0::L0Env::default();
+    env_for.int_kinds.insert("x".into(), taut_syntax::ScalarKind::I64);
+    env_for.int_kinds.insert("y".into(), taut_syntax::ScalarKind::I64);
+    let mut smt_for = BTreeSet::new();
+    smt_for.insert("x".into());
+    smt_for.insert("y".into());
+    let mut prems_for = Vec::new();
+    let mut vt_for = BTreeMap::new();
+    for p in &f_for.params {
+        vt_for.insert(p.name.clone(), p.ty.clone());
+    }
+    let mut mut_for = BTreeSet::new();
+    let mut act_for = None;
+    let mut saw_ret = false;
+    ctx_for.check_block(
+        &f_for.body,
+        f_for,
+        &mut env_for,
+        &mut smt_for,
+        &mut prems_for,
+        &mut vt_for,
+        &mut mut_for,
+        &mut act_for,
+        &mut saw_ret,
+    );
+    assert!(
+        ctx_for
+            .acc
+            .diagnostics
+            .iter()
+            .any(|d| matches!(d.code.as_str(), "E0412" | "E0413" | "E0434")),
+        "R17 direct unrenamed `for x in 0..x {{ assert {{ y == 0 }} }}` MUST reject via Z3 (no `x < x` vacuity), got: {:?}",
+        ctx_for.acc.diagnostics
+    );
+
+    // 2. Direct unrenamed `match x { Nat.Succ(x) => { assert { y == 0 }; 0 }, Nat.Zero => 0 }`
+    let mut ctx_adt = CheckerCtx::new(&prog);
+    ctx_adt.fn_state.cur_adt_vars.insert("x".into(), "Nat".into());
+    let mut env_adt = crate::l0::L0Env::default();
+    env_adt.int_kinds.insert("y".into(), taut_syntax::ScalarKind::I64);
+    let mut smt_adt = BTreeSet::new();
+    smt_adt.insert("y".into());
+    let mut prems_adt = Vec::new();
+    let mut vt_adt = BTreeMap::new();
+    for p in &f_adt.params {
+        vt_adt.insert(p.name.clone(), p.ty.clone());
+    }
+    let mut mut_adt = BTreeSet::new();
+    let mut act_adt = None;
+    let mut saw_ret2 = false;
+    ctx_adt.check_block(
+        &f_adt.body,
+        f_adt,
+        &mut env_adt,
+        &mut smt_adt,
+        &mut prems_adt,
+        &mut vt_adt,
+        &mut mut_adt,
+        &mut act_adt,
+        &mut saw_ret2,
+    );
+    assert!(
+        ctx_adt
+            .acc
+            .diagnostics
+            .iter()
+            .any(|d| matches!(d.code.as_str(), "E0412" | "E0413" | "E0434")),
+        "R17 direct unrenamed `match x {{ Nat.Succ(x) => assert {{ y == 0 }} }}` MUST reject via Z3 (no cyclic `x == Succ(x)` vacuity), got: {:?}",
+        ctx_adt.acc.diagnostics
+    );
+}

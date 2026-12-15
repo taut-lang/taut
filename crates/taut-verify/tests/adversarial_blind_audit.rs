@@ -716,3 +716,178 @@ pub pure fn bad_sat() Int ensures 10000000000000 * 10000000000000 * 100000000000
         );
     }
 }
+
+#[test]
+fn r17_p0_bitfield_capture_fail_open_f32_record_and_pure_summary_regressions() {
+    // 1. P0-1a: Bitfield construction predicate referencing bare field name `x > 0` MUST NOT
+    //    capture outer `let x = 1` when initializing `Flags { x = 0 }`!
+    let bf_ctor = check_program(
+        &parse(
+            r#"
+import std.ffi
+@ffi.repr(UInt64)
+pub record Flags {
+    x UInt64 : 4 where x > 0
+}
+pub fn bad_bf_ctor() Flags {
+    let x = 1
+    Flags { x = 0 }
+}
+"#,
+        )
+        .expect("parse bf_ctor"),
+    );
+    assert!(
+        !bf_ctor.ok
+            && bf_ctor
+                .diagnostics
+                .iter()
+                .any(|d| matches!(d.code.as_str(), "E0412" | "E0413")),
+        "R17 P0-1a: bitfield ctor `Flags {{ x = 0 }}` with `where x > 0` and outer `let x = 1` MUST fail closed: {:?}",
+        bf_ctor.diagnostics
+    );
+
+    // 2. P0-1b: Bitfield field assignment `f.x = 0` with `where x > 0` and outer `let x = 1` MUST fail closed!
+    let bf_assign_cap = check_program(
+        &parse(
+            r#"
+import std.ffi
+@ffi.repr(UInt64)
+pub record Flags {
+    x UInt64 : 4 where x > 0
+}
+pub fn bad_bf_assign_capture() Flags {
+    let x = 1
+    var f = Flags { x = 2 }
+    f.x = 0
+    f
+}
+"#,
+        )
+        .expect("parse bf_assign_cap"),
+    );
+    assert!(
+        !bf_assign_cap.ok
+            && bf_assign_cap
+                .diagnostics
+                .iter()
+                .any(|d| matches!(d.code.as_str(), "E0412" | "E0413")),
+        "R17 P0-1b: bitfield assign `f.x = 0` with `where x > 0` and outer `let x = 1` MUST fail closed: {:?}",
+        bf_assign_cap.diagnostics
+    );
+
+    // 3. P0-2: Bitfield assignment with unconstrained `Unknown` value (`f.x = v`) MUST fail closed
+    //    (NEVER silently accept `L0Result::Unknown`!), while constrained `v >= 1 && v <= 15` passes!
+    let bf_assign_unk = check_program(
+        &parse(
+            r#"
+import std.ffi
+@ffi.repr(UInt64)
+pub record Flags {
+    x Int : 4 where self > 0
+}
+pub fn bad_bf_assign_unknown(v Int) Flags {
+    var f = Flags { x = 1 }
+    f.x = v
+    f
+}
+"#,
+        )
+        .expect("parse bf_assign_unk"),
+    );
+    assert!(
+        !bf_assign_unk.ok
+            && bf_assign_unk
+                .diagnostics
+                .iter()
+                .any(|d| matches!(d.code.as_str(), "E0412" | "E0413")),
+        "R17 P0-2: bitfield assign `f.x = v` for unconstrained `v: Int` MUST fail closed: {:?}",
+        bf_assign_unk.diagnostics
+    );
+    let bf_assign_ok = check_program(
+        &parse(
+            r#"
+import std.ffi
+@ffi.repr(UInt64)
+pub record Flags {
+    x Int : 4 where self > 0
+}
+pub fn ok_bf_assign(v Int) Flags requires v >= 1 && v <= 15 {
+    var f = Flags { x = 1 }
+    f.x = v
+    f
+}
+"#,
+        )
+        .expect("parse bf_assign_ok"),
+    );
+    assert!(
+        bf_assign_ok.ok && bf_assign_ok.diagnostics.is_empty(),
+        "R17 P0-2 positive control (`v >= 1 && v <= 15`) must pass: {:?}",
+        bf_assign_ok.diagnostics
+    );
+
+    // 4. P0-3: Record `Float32 where is_finite(self)` initialized with `1e20 * 1e20` (finite in
+    //    Float64, overflows to +inf in Float32!) MUST fail closed, while `1.0 * 2.0` passes!
+    let f32_rec_bad = check_program(
+        &parse(
+            r#"
+pub record R32 {
+    x Float32 where is_finite(self)
+}
+pub fn bad_f32_record() R32 {
+    R32 { x = 1e20 * 1e20 }
+}
+"#,
+        )
+        .expect("parse f32_rec_bad"),
+    );
+    assert!(
+        !f32_rec_bad.ok
+            && f32_rec_bad
+                .diagnostics
+                .iter()
+                .any(|d| matches!(d.code.as_str(), "E0412" | "E0413")),
+        "R17 P0-3: `R32 {{ x = 1e20 * 1e20 }}` overflows Float32 and MUST fail closed: {:?}",
+        f32_rec_bad.diagnostics
+    );
+    let f32_rec_ok = check_program(
+        &parse(
+            r#"
+pub record R32 {
+    x Float32 where is_finite(self)
+}
+pub fn ok_f32_record() R32 {
+    R32 { x = 1.0 * 2.0 }
+}
+"#,
+        )
+        .expect("parse f32_rec_ok"),
+    );
+    assert!(
+        f32_rec_ok.ok && f32_rec_ok.diagnostics.is_empty(),
+        "R17 P0-3 positive control `R32 {{ x = 1.0 * 2.0 }}` must pass: {:?}",
+        f32_rec_ok.diagnostics
+    );
+
+    // 5. Pure-summary return-name collision: helper with parameter `result UInt8` returning
+    //    unconstrained `y Int` MUST NOT infer `ensures result >= 0`!
+    let pure_sum_bad = check_program(
+        &parse(
+            r#"
+pub pure fn tricky_summary(result UInt8, y Int) Int {
+    y
+}
+pub fn caller(r UInt8, y Int) Int ensures result >= 0 {
+    tricky_summary(r, y)
+}
+"#,
+        )
+        .expect("parse pure_sum_bad"),
+    );
+    assert!(
+        !pure_sum_bad.ok,
+        "R17 pure summary with `result UInt8` param returning `y Int` MUST NOT prove `result >= 0`: {:?}",
+        pure_sum_bad.diagnostics
+    );
+}

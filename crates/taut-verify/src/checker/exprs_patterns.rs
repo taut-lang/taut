@@ -1073,7 +1073,7 @@ impl CheckerCtx {
             }
         }
         for bfd in &bf.fields {
-            if let Some(pred) = &bfd.predicate {
+            if bfd.predicate.is_some() {
                 let val_expr = provided_map
                     .get(bfd.name.as_str())
                     .copied()
@@ -1081,126 +1081,176 @@ impl CheckerCtx {
                 let zero_fallback = Expr {
                     kind: ExprKind::Int(0),
                     span,
-                 id: Default::default() };
+                    id: Default::default(),
+                };
                 let eff = val_expr.unwrap_or(&zero_fallback);
-                let bsym = self.fresh_internal_name(&format!("__bf_{}", bfd.name));
-                let mut local_env = env.clone();
-                local_env.remove_var_and_fields(&bsym);
-                local_env.set_int(bsym.clone(), env.eval_abs_int(eff, None));
-                match local_env.check_predicate(pred, Some(&bsym)) {
-                    L0Result::Proved => {
-                        let ob = format!("bitfield `{}` field `{}` refinement", bf.name, bfd.name);
-                        if let Some((label, rule)) = self.try_audit_l0_predicate_kernel(
-                            pred,
-                            Some(&bsym),
-                            &local_env,
-                            smt_premises,
-                            &ob,
-                        ) {
-                            self.record_farkas_audit(label, rule);
-                        }
-                        self.acc.proofs.push(ProofRecord {
-                            obligation: ob,
-                            tier: ProofTier::L0Fast,
-                            span: eff.span,
-                        });
-                    }
-                    L0Result::Disproved(reason) => {
-                        self.acc.diagnostics.push(Diagnostic {
-                            code: "E0412".into(),
-                            message: format!(
-                                "refinement constraint not satisfied for bitfield field `{}` of `{}`",
-                                bfd.name, bf.name
-                            ),
-                            span: eff.span,
-                            notes: vec![reason],
-                            counterexample: BTreeMap::new(),
-                        });
-                    }
-                    L0Result::Unknown => {
-                        let mut local_vars = smt_int_vars.clone();
-                        local_vars.insert(bsym.clone());
-                        let mut local_premises = smt_premises.to_vec();
-                        local_premises.push((
-                            Expr {
-                                kind: ExprKind::Binary {
-                                    op: BinOp::Eq,
-                                    left: Box::new(Expr {
-                                        kind: ExprKind::Ident(bsym.clone()),
-                                        span: eff.span,
-                                     id: Default::default() }),
-                                    right: Box::new(eff.clone()),
-                                },
-                                span: eff.span,
-                             id: Default::default() },
-                            BTreeMap::new(),
-                        ));
-                        let mut q = self.new_smt_query();
-                        self.declare_query_vars(&mut q, &local_vars);
-                        for (p, sm) in &local_premises {
-                            let _ = q.add_premise_expr(p, sm);
-                        }
-                        let mut subst = BTreeMap::new();
-                        subst.insert("self".into(), bsym);
-                        if let Err(e) = q.set_goal_expr(pred, &subst) {
-                            self.acc.diagnostics.push(Diagnostic {
-                                code: "E0413".into(),
-                                message: format!(
-                                    "cannot statically prove refinement for bitfield `{}.{}` (Fail-Closed)",
+                let babs = env.eval_abs_int(eff, None);
+                self.verify_bitfield_field_predicate(
+                    bf,
+                    bfd,
+                    eff,
+                    babs,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    var_types,
+                    eff.span,
+                );
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn verify_bitfield_field_predicate(
+        &mut self,
+        bf: &BitfieldDecl,
+        bfd: &BitfieldFieldDecl,
+        eff: &Expr,
+        babs: AbsInt,
+        env: &L0Env,
+        smt_int_vars: &BTreeSet<String>,
+        smt_premises: &[(Expr, BTreeMap<String, String>)],
+        var_types: &BTreeMap<String, TypeExpr>,
+        diag_span: Span,
+    ) {
+        let Some(pred) = &bfd.predicate else {
+            return;
+        };
+        let bsym = self.fresh_internal_name(&format!("__bf_{}", bfd.name));
+        let expected_fty = bfd.ty.clone().unwrap_or_else(|| bf.backing_ty.clone());
+        let field_sk = self
+            .repr_scalar_kind_of_ty(&expected_fty)
+            .filter(|sk| sk.is_int());
+
+        // Capture-avoidingly rewrite BOTH `self` and bare field name `bfd.name` -> fresh `bsym`
+        // so bitfield predicates NEVER capture a same-named outer variable in L0, Farkas, or SMT!
+        let mut bf_subst = BTreeMap::new();
+        let bsym_expr = Expr {
+            kind: ExprKind::Ident(bsym.clone()),
+            span: eff.span,
+            id: Default::default(),
+        };
+        bf_subst.insert("self".to_string(), bsym_expr.clone());
+        bf_subst.insert(bfd.name.clone(), bsym_expr);
+        let mut bf_nc = BTreeSet::new();
+        bf_nc.insert("self".to_string());
+        bf_nc.insert(bfd.name.clone());
+        let mut repl_nc = non_callable_idents_from_type_map(var_types);
+        repl_nc.insert(bsym.clone());
+        let pred_hygienic =
+            substitute_expr_idents_with_non_callable_env(pred, &bf_subst, &bf_nc, &repl_nc);
+
+        let mut local_env = env.clone();
+        local_env.remove_var_and_fields(&bsym);
+        local_env.set_int(bsym.clone(), babs);
+        if let Some(sk) = field_sk {
+            local_env.int_kinds.insert(bsym.clone(), sk);
+        }
+
+        match local_env.check_predicate(&pred_hygienic, Some(&bsym)) {
+            L0Result::Proved => {
+                let ob = format!("bitfield `{}` field `{}` refinement", bf.name, bfd.name);
+                if let Some((label, rule)) = self.try_audit_l0_predicate_kernel(
+                    &pred_hygienic,
+                    Some(&bsym),
+                    &local_env,
+                    smt_premises,
+                    &ob,
+                ) {
+                    self.record_farkas_audit(label, rule);
+                }
+                self.acc.proofs.push(ProofRecord {
+                    obligation: ob,
+                    tier: ProofTier::L0Fast,
+                    span: diag_span,
+                });
+            }
+            L0Result::Disproved(reason) => {
+                self.acc.diagnostics.push(Diagnostic {
+                    code: "E0412".into(),
+                    message: format!(
+                        "refinement constraint not satisfied for bitfield field `{}` of `{}`",
+                        bfd.name, bf.name
+                    ),
+                    span: diag_span,
+                    notes: vec![reason],
+                    counterexample: BTreeMap::new(),
+                });
+            }
+            L0Result::Unknown => {
+                let mut local_vars = smt_int_vars.clone();
+                local_vars.insert(bsym.clone());
+                let resolved_eff = self.replace_call_ret_syms(eff);
+                let mut local_premises = smt_premises.to_vec();
+                local_premises.push((
+                    Self::make_bind_eq(bsym.clone(), resolved_eff, eff.span),
+                    BTreeMap::new(),
+                ));
+                let mut q = self.new_smt_query();
+                self.declare_query_vars(&mut q, &local_vars);
+                if let Some(sk) = field_sk {
+                    q.set_int_var_kind(bsym.clone(), sk);
+                }
+                for (p, sm) in &local_premises {
+                    let _ = q.add_premise_expr(p, sm);
+                }
+                if let Err(e) = q.set_goal_expr(&pred_hygienic, &BTreeMap::new()) {
+                    self.acc.diagnostics.push(Diagnostic {
+                        code: "E0413".into(),
+                        message: format!(
+                            "cannot statically prove refinement for bitfield `{}.{}` (Fail-Closed)",
+                            bf.name, bfd.name
+                        ),
+                        span: diag_span,
+                        notes: vec![e],
+                        counterexample: BTreeMap::new(),
+                    });
+                } else if let Some(ce) = q.try_probe_counterexample() {
+                    self.acc.diagnostics.push(Diagnostic {
+                        code: "E0412".into(),
+                        message: format!(
+                            "refinement constraint not satisfied for bitfield field `{}` of `{}`",
+                            bfd.name, bf.name
+                        ),
+                        span: diag_span,
+                        notes: vec!["concrete counterexample found by L0 verifier".into()],
+                        counterexample: ce,
+                    });
+                } else {
+                    match q.solve() {
+                        SmtOutcome::Proved => {
+                            self.acc.proofs.push(ProofRecord {
+                                obligation: format!(
+                                    "bitfield `{}` field `{}` refinement (SMT)",
                                     bf.name, bfd.name
                                 ),
-                                span: eff.span,
-                                notes: vec![e],
-                                counterexample: BTreeMap::new(),
+                                tier: ProofTier::L1Smt,
+                                span: diag_span,
                             });
-                        } else if let Some(ce) = q.try_probe_counterexample() {
+                        }
+                        SmtOutcome::Counterexample(ce) => {
                             self.acc.diagnostics.push(Diagnostic {
                                 code: "E0412".into(),
                                 message: format!(
                                     "refinement constraint not satisfied for bitfield field `{}` of `{}`",
                                     bfd.name, bf.name
                                 ),
-                                span: eff.span,
-                                notes: vec!["concrete counterexample found by L0 verifier".into()],
+                                span: diag_span,
+                                notes: vec!["counterexample found by L1 SMT (Z3)".into()],
                                 counterexample: ce,
                             });
-                        } else {
-                            match q.solve() {
-                                SmtOutcome::Proved => {
-                                    self.acc.proofs.push(ProofRecord {
-                                        obligation: format!(
-                                            "bitfield `{}` field `{}` refinement (SMT)",
-                                            bf.name, bfd.name
-                                        ),
-                                        tier: ProofTier::L1Smt,
-                                        span: eff.span,
-                                    });
-                                }
-                                SmtOutcome::Counterexample(ce) => {
-                                    self.acc.diagnostics.push(Diagnostic {
-                                        code: "E0412".into(),
-                                        message: format!(
-                                            "refinement constraint not satisfied for bitfield field `{}` of `{}`",
-                                            bfd.name, bf.name
-                                        ),
-                                        span: eff.span,
-                                        notes: vec!["counterexample found by L1 SMT (Z3)".into()],
-                                        counterexample: ce,
-                                    });
-                                }
-                                SmtOutcome::Unknown(msg) => {
-                                    self.acc.diagnostics.push(Diagnostic {
-                                        code: "E0413".into(),
-                                        message: format!(
-                                            "could not prove refinement for bitfield field `{}` of `{}`",
-                                            bfd.name, bf.name
-                                        ),
-                                        span: eff.span,
-                                        notes: vec![msg],
-                                        counterexample: BTreeMap::new(),
-                                    });
-                                }
-                            }
+                        }
+                        SmtOutcome::Unknown(msg) => {
+                            self.acc.diagnostics.push(Diagnostic {
+                                code: "E0413".into(),
+                                message: format!(
+                                    "could not prove refinement for bitfield field `{}` of `{}`",
+                                    bfd.name, bf.name
+                                ),
+                                span: diag_span,
+                                notes: vec![msg],
+                                counterexample: BTreeMap::new(),
+                            });
                         }
                     }
                 }
@@ -1300,10 +1350,10 @@ impl CheckerCtx {
                     local_int_kinds.insert(fsym.clone(), sk);
                 } else if sk.is_float() {
                     local_env.float_precisions.insert(fsym.clone(), sk);
-                    if let Some((lo, hi)) = env.eval_abs_float(val_expr, None) {
+                    if let Some((lo, hi)) = env.eval_abs_float_with_prec(val_expr, None, Some(sk)) {
                         local_env.floats.insert(fsym.clone(), (lo, hi));
                     }
-                    if env.eval_is_finite(val_expr, None) {
+                    if env.eval_is_finite_with_prec(val_expr, None, Some(sk)) {
                         local_env.finite_floats.insert(fsym.clone());
                     }
                 }

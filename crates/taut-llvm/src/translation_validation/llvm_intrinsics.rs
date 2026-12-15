@@ -1,11 +1,10 @@
 use super::llvm_eval::{
-    RET_FLAG_PTRTOINT, RET_FLAG_UNNAMED_ADDR, check_unnamed_addr_cast,
-    has_balanced_parens_outside_quotes, record_llvm_cast_flag_definedness,
+    check_unnamed_addr_cast, has_balanced_parens_outside_quotes, record_llvm_cast_flag_definedness,
 };
 use super::llvm_ir_parse::{
-    LlvmMemState, TvLlvmFn, canon_llvm_local_sym, eval_llvm_ptrtoint, find_llvm_at_outside_quotes,
-    find_matching_paren, parse_llvm_operand, scan_llvm_at_symbol, scan_llvm_quoted_end,
-    scan_llvm_token, split_top_level_commas,
+    LlvmMemState, RET_FLAG_PTRTOINT_ORIG, RET_FLAG_UNNAMED_ADDR, TvLlvmFn, canon_llvm_local_sym,
+    find_llvm_at_outside_quotes, find_matching_paren, parse_llvm_operand, scan_llvm_at_symbol,
+    scan_llvm_quoted_end, scan_llvm_token, split_top_level_commas,
 };
 use super::*;
 
@@ -492,9 +491,8 @@ fn parse_llvm_call_args_and_sym(
                 && pt.as_bytes()[p_idx - 1].is_ascii_whitespace()
                 && !pt[..p_idx].contains('"')
                 && let Some(inner) = pt[p_idx + "ptrtoint (".len()..].strip_suffix(')')
-                && let Some((v, tainted)) = eval_llvm_ptrtoint(inner, mem)?
+                && let Some((v, flags)) = eval_llvm_ptrtoint(inner, mem)?
             {
-                let flags = (if tainted { RET_FLAG_UNNAMED_ADDR } else { 0 }) | RET_FLAG_PTRTOINT;
                 args.push(v);
                 arg_taints.push(flags);
                 continue;
@@ -508,18 +506,204 @@ fn parse_llvm_call_args_and_sym(
             let val_tok = last_tok
                 .ok_or_else(|| format!("malformed call arg `{}`", pt))?;
             let v = parse_llvm_operand(val_tok, regs)?.simplify();
-            let flags = (if mem.is_operand_unnamed_addr(val_tok, &v) {
-                RET_FLAG_UNNAMED_ADDR
-            } else {
-                0
-            }) | (if mem.is_operand_ptrtoint(val_tok, &v) {
-                RET_FLAG_PTRTOINT
-            } else {
-                0
-            });
+            let flags = mem.operand_taints(val_tok, &v);
             args.push(v);
             arg_taints.push(flags);
         }
     }
     Ok(Some((sym, args, arg_taints, is_indirect)))
+}
+
+/// Evaluates an LLVM `getelementptr [inbounds] [nusw] [nuw] <ty>, ptr <base>, ...` into
+/// `(base, word_offset)`, preserving quoted global names with spaces and rejecting `poison`/`undef`!
+pub(super) fn eval_llvm_gep(
+    rhs: &str,
+    mem: &LlvmMemState,
+    regs: &BTreeMap<String, BvExpr>,
+) -> Result<(String, i64), String> {
+    let mut rest = rhs
+        .strip_prefix("getelementptr")
+        .ok_or_else(|| format!("not a gep: `{}`", rhs))?
+        .trim();
+    loop {
+        let next = rest
+            .strip_prefix("inbounds")
+            .or_else(|| rest.strip_prefix("nusw"))
+            .or_else(|| rest.strip_prefix("nuw"))
+            .filter(|r| r.starts_with(char::is_whitespace));
+        if let Some(r) = next {
+            rest = r.trim_start();
+        } else {
+            break;
+        }
+    }
+    let parts = split_top_level_commas(rest);
+    if parts.len() < 3 {
+        return Err(format!("malformed gep: `{}`", rhs));
+    }
+    let elem_ty = parts[0];
+    let (_, after_ptr_ty) =
+        scan_llvm_token(parts[1]).ok_or_else(|| format!("malformed gep base: `{}`", rhs))?;
+    let (base_tok, _) =
+        scan_llvm_token(after_ptr_ty).ok_or_else(|| format!("malformed gep base: `{}`", rhs))?;
+    if base_tok == "poison" || base_tok == "undef" {
+        return Err(format!(
+            "{}reachable LLVM `getelementptr ... ptr {}` (fail closed)",
+            TV_HARD_FAIL_PREFIX, base_tok
+        ));
+    }
+    let (base, base_off) = mem.resolve_ptr(base_tok);
+    let idx_const = |part: &str| -> Result<i64, String> {
+        let (_, after_ty) =
+            scan_llvm_token(part).ok_or_else(|| format!("malformed gep idx: `{}`", part))?;
+        let (tok, _) =
+            scan_llvm_token(after_ty).ok_or_else(|| format!("malformed gep idx: `{}`", part))?;
+        match parse_llvm_operand(tok, regs)?.simplify() {
+            BvExpr::Const(k) => Ok(k),
+            _ => Err(format!("non-constant gep index `{}`", part)),
+        }
+    };
+    if elem_ty.starts_with("{ [5 x i64], [") && elem_ty.ends_with("x i64] }") && parts.len() >= 4 {
+        let i0 = idx_const(parts[2])?;
+        let i1 = idx_const(parts[3])?;
+        if i0 != 0 {
+            return Err(format!("non-zero outer struct gep index {}", i0));
+        }
+        let field_word_base = match i1 {
+            0 => 0i64,
+            1 => 5i64,
+            _ => return Err(format!("unsupported stack-array struct field index {}", i1)),
+        };
+        let i2 = if parts.len() >= 5 { idx_const(parts[4])? } else { 0 };
+        Ok((base, base_off + field_word_base + i2))
+    } else if elem_ty.starts_with('[') && elem_ty.contains("x i64]") && parts.len() >= 4 {
+        let i0 = idx_const(parts[2])?;
+        let i1 = idx_const(parts[3])?;
+        if i0 != 0 {
+            return Err(format!("non-zero outer array gep index {}", i0));
+        }
+        Ok((base, base_off + i1))
+    } else if elem_ty == "i64" && parts.len() == 3 {
+        let k = idx_const(parts[2])?;
+        Ok((base, base_off + k))
+    } else if elem_ty == "i8" && parts.len() == 3 {
+        let bytes = idx_const(parts[2])?;
+        if bytes % 8 != 0 {
+            return Err(format!("unaligned i8 gep offset {}", bytes));
+        }
+        Ok((base, base_off + bytes / 8))
+    } else {
+        Err(format!("unsupported gep type `{}` in `{}`", elem_ty, rhs))
+    }
+}
+
+/// Evaluates `ptrtoint <src_ty> <ptr_tok> to <dst_ty>` (given `rest` after `"ptrtoint "`),
+/// returning `(bv_val, provenance_flags)`. Recognizes resolved `null` pointers BEFORE allocating
+/// synthetic handles, rejects `poison`/`undef`, and preserves `unnamed_addr` + `PTRTOINT_ORIG`.
+pub(super) fn eval_llvm_ptrtoint(
+    rest: &str,
+    mem: &mut LlvmMemState,
+) -> Result<Option<(BvExpr, u8)>, String> {
+    let Some((src_ty, after_ty)) = scan_llvm_token(rest) else {
+        return Ok(None);
+    };
+    if src_ty != "ptr" {
+        return Ok(None);
+    }
+    let Some((ptr_tok, after_ptr)) = scan_llvm_token(after_ty) else {
+        return Ok(None);
+    };
+    let Some(after_to) = after_ptr.trim_start().strip_prefix("to ") else {
+        return Ok(None);
+    };
+    let Some((dst_ty, dst_rem)) = scan_llvm_token(after_to) else {
+        return Ok(None);
+    };
+    let dst_rem_t = dst_rem.trim();
+    if dst_ty != "i64" || (!dst_rem_t.is_empty() && !dst_rem_t.starts_with(',')) {
+        return Ok(None);
+    }
+    if ptr_tok == "poison" || ptr_tok == "undef" {
+        return Err(format!(
+            "{}reachable LLVM `ptrtoint ptr {}` cannot be materialized as a concrete handle (fail closed)",
+            TV_HARD_FAIL_PREFIX, ptr_tok
+        ));
+    }
+    if ptr_tok == "null" {
+        return Ok(Some((BvExpr::Const(0), 0)));
+    }
+    if let Some((hid, is_unnamed)) = mem.materialize_global_ptr_ex(ptr_tok) {
+        mem.ptrtoint_addrs.insert(hid);
+        let flags = RET_FLAG_PTRTOINT_ORIG | (if is_unnamed { RET_FLAG_UNNAMED_ADDR } else { 0 });
+        return Ok(Some((BvExpr::Const(hid), flags)));
+    }
+    let loc = mem.resolve_ptr(ptr_tok);
+    if loc.0 == "poison" || loc.0 == "undef" {
+        return Err(format!(
+            "{}reachable LLVM `ptrtoint` of `{}` pointer (fail closed)",
+            TV_HARD_FAIL_PREFIX, loc.0
+        ));
+    }
+    if loc.0 == "null" {
+        if loc.1 == 0 {
+            return Ok(Some((BvExpr::Const(0), 0)));
+        }
+        return Err(format!(
+            "{}reachable LLVM `ptrtoint` of non-zero offset from null pointer (fail closed)",
+            TV_HARD_FAIL_PREFIX
+        ));
+    }
+    if let Some((base_hid, is_unnamed)) = mem.materialize_global_ptr_ex(&loc.0) {
+        let byte_off = loc.1.checked_mul(8);
+        if !is_unnamed
+            && loc.1 != 0
+            && !byte_off.is_some_and(|b| (0..0x1_0000_0000i64).contains(&b))
+        {
+            return Err(format!(
+                "{}out-of-window derived global GEP offset ({} words) on `{}` cannot be safely materialized (fail closed)",
+                TV_HARD_FAIL_PREFIX, loc.1, loc.0
+            ));
+        }
+        let addr = base_hid.wrapping_add(loc.1.wrapping_mul(8));
+        mem.ptrtoint_addrs.insert(addr);
+        let flags = RET_FLAG_PTRTOINT_ORIG | (if is_unnamed { RET_FLAG_UNNAMED_ADDR } else { 0 });
+        return Ok(Some((BvExpr::Const(addr), flags)));
+    }
+    let hid = mem
+        .ptr_handles
+        .iter()
+        .find_map(|(&id, l)| (*l == loc).then_some(id))
+        .unwrap_or_else(|| mem.alloc_handle(loc));
+    mem.ptrtoint_addrs.insert(hid);
+    Ok(Some((BvExpr::Const(hid), RET_FLAG_PTRTOINT_ORIG)))
+}
+
+/// Evaluates an LLVM scalar value expression — either an inline `ptrtoint (ptr ... to i64)`
+/// constant expression or a single register/literal token — returning `(bv_val, provenance_flags)`.
+pub(super) fn eval_llvm_value_expr(
+    raw: &str,
+    regs: &BTreeMap<String, BvExpr>,
+    mem: &mut LlvmMemState,
+) -> Result<(BvExpr, u8), String> {
+    let mut trimmed = raw.trim();
+    while let Some(after) = trimmed.strip_prefix("noundef ") {
+        trimmed = after.trim_start();
+    }
+    if let Some(after_p) = trimmed.strip_prefix("ptrtoint")
+        && let Some(inner) = after_p
+            .trim_start()
+            .strip_prefix('(')
+            .and_then(|s| s.strip_suffix(')'))
+        && let Some((v, flags)) = eval_llvm_ptrtoint(inner, mem)?
+    {
+        return Ok((v, flags));
+    }
+    let (val_tok, trailing) =
+        scan_llvm_token(trimmed).ok_or_else(|| format!("malformed LLVM value `{}`", trimmed))?;
+    if !trailing.trim().is_empty() {
+        return Err(format!("unresolved LLVM operand `{}`", trimmed));
+    }
+    let v = parse_llvm_operand(val_tok, regs)?;
+    let flags = mem.operand_taints(val_tok, &v);
+    Ok((v, flags))
 }

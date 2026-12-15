@@ -1,11 +1,12 @@
 use super::llvm_eval::{
-    LlvmMemState, RET_FLAG_PTRTOINT, RET_FLAG_UNNAMED_ADDR, TvLlvmFn, canon_llvm_local_sym,
+    LlvmMemState, RET_FLAG_PTRTOINT_ANY, RET_FLAG_UNNAMED_ADDR, TvLlvmFn, canon_llvm_local_sym,
     check_ptrtoint_icmp, check_unnamed_addr_binop, check_unnamed_addr_cast,
-    check_unnamed_addr_icmp, eval_llvm_agg_load, eval_llvm_agg_store, eval_llvm_block_with_assumes,
-    eval_llvm_extractvalue, eval_llvm_gep, eval_llvm_insertvalue, eval_llvm_ptrtoint, eval_llvm_select, eval_llvm_slot_set_stmt,
+    check_unnamed_addr_icmp, downgrade_taint_to_derived, eval_llvm_agg_load, eval_llvm_agg_store,
+    eval_llvm_block_with_assumes, eval_llvm_extractvalue, eval_llvm_gep, eval_llvm_insertvalue,
+    eval_llvm_inttoptr_checked, eval_llvm_ptrtoint, eval_llvm_select, eval_llvm_slot_set_stmt,
     eval_llvm_value_expr, extract_llvm_ptr_operand, is_llvm_overflow_trap_block,
-    is_llvm_preempt_poll_rhs, parse_llvm_bv64_bits, parse_llvm_direct_call, parse_llvm_operand,
-    record_llvm_cast_flag_definedness, record_llvm_div_rem_definedness,
+    is_llvm_preempt_poll_rhs, join_taints, parse_llvm_bv64_bits, parse_llvm_direct_call,
+    parse_llvm_operand, record_llvm_cast_flag_definedness, record_llvm_div_rem_definedness,
     record_llvm_icmp_samesign_definedness, scan_llvm_token, split_llvm_assignment,
     split_top_level_commas, strip_llvm_metadata, try_eval_llvm_intrinsic,
     try_eval_llvm_overflow_op_with_flag, try_match_canonical_preempt_poll,
@@ -230,14 +231,12 @@ fn eval_llvm_segment_block(
         }
         if line.starts_with("ret ") {
             let rest = line.strip_prefix("ret ").unwrap().trim();
-            let (r, ret_unnamed, ret_p2i) = if rest == "void" {
-                (BvExpr::Const(0), false, false)
+            let (r, ret_flags) = if rest == "void" {
+                (BvExpr::Const(0), 0u8)
             } else if let Some((_, after_ty)) = scan_llvm_token(rest)
                 && !after_ty.trim().is_empty()
             {
-                let (rv, unt) = eval_llvm_value_expr(after_ty, &regs, &mut mem)?;
-                let p2i = mem.is_operand_ptrtoint(after_ty.trim(), &rv);
-                (rv, unt, p2i)
+                eval_llvm_value_expr(after_ty, &regs, &mut mem)?
             } else {
                 return Err(format!("malformed ret `{}`", line));
             };
@@ -245,13 +244,13 @@ fn eval_llvm_segment_block(
                 return Err("early ret in LLVM cutpoint segment".into());
             }
             let r_simp = r.simplify();
-            if ret_unnamed || mem.expr_mentions_unnamed_addr(&r_simp) {
+            if (ret_flags & RET_FLAG_UNNAMED_ADDR) != 0 || mem.expr_mentions_unnamed_addr(&r_simp) {
                 return Err(format!(
                     "{}returning raw address of `unnamed_addr` global is unspecified in LLVM (fail closed)",
                     TV_HARD_FAIL_PREFIX
                 ));
             }
-            if ret_p2i || mem.expr_mentions_ptrtoint_addr(&r_simp) {
+            if (ret_flags & RET_FLAG_PTRTOINT_ANY) != 0 {
                 return Err(format!(
                     "{}returning synthetic `ptrtoint` handle/address escapes abstract address domain (fail closed)",
                     TV_HARD_FAIL_PREFIX
@@ -298,9 +297,16 @@ fn eval_llvm_segment_block(
                 return Err(format!("malformed br i1 `{}`", line));
             }
             let cond_bv = parse_llvm_operand(parts[0], &regs)?.simplify();
-            if mem.is_operand_unnamed_addr(parts[0], &cond_bv) {
+            let c_flags = mem.operand_taints(parts[0], &cond_bv);
+            if (c_flags & RET_FLAG_UNNAMED_ADDR) != 0 {
                 return Err(format!(
                     "{}branching (`br i1`) on `unnamed_addr` global address `{}` is unspecified in LLVM (fail closed)",
+                    TV_HARD_FAIL_PREFIX, parts[0]
+                ));
+            }
+            if (c_flags & RET_FLAG_PTRTOINT_ANY) != 0 {
+                return Err(format!(
+                    "{}address-dependent `br i1` condition on synthetic `ptrtoint` value `{}` is non-portable (fail closed)",
                     TV_HARD_FAIL_PREFIX, parts[0]
                 ));
             }
@@ -458,9 +464,7 @@ fn eval_llvm_segment_block(
                 let (_, after_ty) =
                     scan_llvm_token(parts[0]).ok_or_else(|| format!("malformed store val: `{}`", line))?;
                 let ptr_tok = extract_llvm_ptr_operand(parts[1], line)?;
-                let (v, tainted) = eval_llvm_value_expr(after_ty, &regs, &mut mem)?;
-                let val_flags = (if tainted { RET_FLAG_UNNAMED_ADDR } else { 0 })
-                    | (if mem.is_operand_ptrtoint(after_ty.trim(), &v) { RET_FLAG_PTRTOINT } else { 0 });
+                let (v, val_flags) = eval_llvm_value_expr(after_ty, &regs, &mut mem)?;
                 let (base, off) = mem.resolve_ptr(ptr_tok);
                 mem.write_scalar_slot(&base, off, v.simplify(), val_flags);
                 continue;
@@ -470,12 +474,12 @@ fn eval_llvm_segment_block(
             let dst = canon_llvm_local_sym(lhs);
             let rhs = rhs.trim();
             if let Some(ov_res) = try_eval_llvm_overflow_op_with_flag(rhs, &regs, &ov_flags, &mem) {
-                let (val, flag_opt, val_tainted) = ov_res?;
+                let (val, flag_opt, val_flags) = ov_res?;
                 if let Some(fv) = flag_opt {
                     let aid = mem.alloc_agg_id();
                     mem.agg_fields.insert((aid, 0), val.clone());
-                    if val_tainted {
-                        mem.unnamed_addr_agg_fields.insert((aid, 0));
+                    if val_flags != 0 {
+                        mem.agg_field_taints.insert((aid, 0), val_flags);
                     }
                     mem.agg_fields.insert((aid, 1), fv.clone());
                     mem.agg_handles.insert(dst.clone(), BvExpr::Const(aid));
@@ -484,15 +488,14 @@ fn eval_llvm_segment_block(
                     ov_flags.remove(&dst);
                     mem.agg_handles.remove(&dst);
                 }
-                mem.set_reg_unnamed_addr(&dst, val_tainted);
+                mem.set_reg_taint(&dst, val_flags);
                 regs.insert(dst, val);
                 continue;
             }
-            let prev_dst_tainted = mem.unnamed_addr_regs.contains(&dst);
-            let prev_dst_p2i = mem.ptrtoint_regs.contains(&dst);
+            let prev_dst_flags = mem.get_reg_taint(&dst);
             ov_flags.remove(&dst);
             mem.agg_handles.remove(&dst);
-            mem.set_reg_taints(&dst, false, false);
+            mem.set_reg_taint(&dst, 0);
             if rhs.starts_with("alloca ") {
                 mem.ptr_map.insert(dst.clone(), (dst.clone(), 0));
                 mem.slots.entry(dst).or_insert(BvExpr::Const(0));
@@ -504,8 +507,8 @@ fn eval_llvm_segment_block(
                 continue;
             }
             if let Some(rest) = rhs.strip_prefix("ptrtoint ") {
-                if let Some((v, tainted)) = eval_llvm_ptrtoint(rest, &mut mem)? {
-                    mem.set_reg_taints(&dst, tainted, true);
+                if let Some((v, flags)) = eval_llvm_ptrtoint(rest, &mut mem)? {
+                    mem.set_reg_taint(&dst, flags);
                     regs.insert(dst, v);
                     continue;
                 }
@@ -513,13 +516,9 @@ fn eval_llvm_segment_block(
             if let Some(rest) = rhs.strip_prefix("inttoptr ") {
                 let toks: Vec<&str> = rest.split_whitespace().collect();
                 if toks.len() >= 4 {
-                    if let BvExpr::Const(hid) = parse_llvm_operand(toks[1], &regs)?.simplify()
-                        && let Some(loc) = mem.resolve_handle_backing(hid)
-                    {
-                        mem.ptr_map.insert(dst, loc);
-                        continue;
-                    }
-                    return Err(format!("unresolved inttoptr handle in cutpoint `{}`", line));
+                    let loc = eval_llvm_inttoptr_checked(toks[1], &regs, &mem, line)?;
+                    mem.ptr_map.insert(dst, loc);
+                    continue;
                 }
             }
             if let Some((sym, cargs, arg_taints)) = parse_llvm_direct_call(rhs, &regs, &mut mem)? {
@@ -573,12 +572,11 @@ fn eval_llvm_segment_block(
                             for idx_i in 0..ll {
                                 if let Some(v) = mem.enum_slots.get(&(*old_hid, idx_i)).cloned() {
                                     let sk = LlvmMemState::slot_key(&base, 5 + idx_i);
+                                    let tf = mem.get_enum_slot_taint((*old_hid, idx_i));
                                     mem.slots.insert(sk.clone(), v.clone());
                                     mem.enum_slots.insert((new_hid, idx_i), v);
-                                    if mem.unnamed_addr_enum_slots.contains(&(*old_hid, idx_i)) {
-                                        mem.unnamed_addr_slots.insert(sk);
-                                        mem.unnamed_addr_enum_slots.insert((new_hid, idx_i));
-                                    }
+                                    mem.set_slot_taint(sk, tf);
+                                    mem.set_enum_slot_taint((new_hid, idx_i), tf);
                                 }
                             }
                         }
@@ -604,25 +602,19 @@ fn eval_llvm_segment_block(
                             for idx_i in 0..ll {
                                 if let Some(v) = mem.enum_slots.get(&(*old_hid, idx_i)).cloned() {
                                     let sk = LlvmMemState::slot_key(&base, 5 + idx_i);
+                                    let tf = mem.get_enum_slot_taint((*old_hid, idx_i));
                                     mem.slots.insert(sk.clone(), v.clone());
                                     mem.enum_slots.insert((new_hid, idx_i), v);
-                                    if mem.unnamed_addr_enum_slots.contains(&(*old_hid, idx_i)) {
-                                        mem.unnamed_addr_slots.insert(sk);
-                                        mem.unnamed_addr_enum_slots.insert((new_hid, idx_i));
-                                    }
+                                    mem.set_slot_taint(sk, tf);
+                                    mem.set_enum_slot_taint((new_hid, idx_i), tf);
                                 }
                             }
                             let new_sk = LlvmMemState::slot_key(&base, 5 + ll);
                             mem.slots.insert(new_sk.clone(), cargs[1].clone());
                             mem.enum_slots.insert((new_hid, ll), cargs[1].clone());
                             let f1 = arg_taints.get(1).copied().unwrap_or(0);
-                            if (f1 & RET_FLAG_UNNAMED_ADDR) != 0 {
-                                mem.unnamed_addr_slots.insert(new_sk.clone());
-                                mem.unnamed_addr_enum_slots.insert((new_hid, ll));
-                            }
-                            if (f1 & RET_FLAG_PTRTOINT) != 0 {
-                                mem.ptrtoint_slots.insert(new_sk);
-                            }
+                            mem.set_slot_taint(new_sk, f1);
+                            mem.set_enum_slot_taint((new_hid, ll), f1);
                             mem.list_lens.insert(new_hid, ll + 1);
                             regs.insert(dst, BvExpr::Const(new_hid));
                             continue;
@@ -637,23 +629,26 @@ fn eval_llvm_segment_block(
                     if let BvExpr::Const(hid) = &cargs[0] {
                         if let BvExpr::Const(sidx) = &cargs[1] {
                             if let Some(v) = mem.enum_slots.get(&(*hid, *sidx)).cloned() {
-                                let tainted = mem.unnamed_addr_enum_slots.contains(&(*hid, *sidx))
-                                    || mem.expr_mentions_unnamed_addr(&v);
-                                mem.set_reg_unnamed_addr(&dst, tainted);
+                                let mut tf = mem.get_enum_slot_taint((*hid, *sidx));
+                                if let Some((b, o)) = mem.resolve_handle_backing(*hid) {
+                                    tf |= mem.get_slot_taint(&LlvmMemState::slot_key(&b, o + 5 + *sidx));
+                                }
+                                if mem.expr_mentions_unnamed_addr(&v) {
+                                    tf |= RET_FLAG_UNNAMED_ADDR;
+                                }
+                                mem.set_reg_taint(&dst, tf);
                                 regs.insert(dst, v);
                                 continue;
                             }
                         } else if let Some(&ll) = mem.list_lens.get(hid) {
                             if ll > 0 {
                                 if let Some(mut acc) = mem.enum_slots.get(&(*hid, ll - 1)).cloned() {
-                                    let mut any_tainted =
-                                        mem.unnamed_addr_enum_slots.contains(&(*hid, ll - 1));
+                                    let mut acc_t = mem.get_enum_slot_taint((*hid, ll - 1));
                                     let mut ok_all = true;
                                     for idx_i in (0..ll - 1).rev() {
                                         if let Some(sv) = mem.enum_slots.get(&(*hid, idx_i)).cloned() {
-                                            if mem.unnamed_addr_enum_slots.contains(&(*hid, idx_i)) {
-                                                any_tainted = true;
-                                            }
+                                            let st = mem.get_enum_slot_taint((*hid, idx_i));
+                                            acc_t = join_taints(st, &sv, acc_t, &acc);
                                             let cond = BvExpr::Cmp(
                                                 "eq",
                                                 Box::new(cargs[1].clone()),
@@ -671,9 +666,10 @@ fn eval_llvm_segment_block(
                                         }
                                     }
                                     if ok_all {
-                                        let tainted =
-                                            any_tainted || mem.expr_mentions_unnamed_addr(&acc);
-                                        mem.set_reg_unnamed_addr(&dst, tainted);
+                                        if mem.expr_mentions_unnamed_addr(&acc) {
+                                            acc_t |= RET_FLAG_UNNAMED_ADDR;
+                                        }
+                                        mem.set_reg_taint(&dst, acc_t);
                                         regs.insert(dst, acc);
                                         continue;
                                     }
@@ -693,9 +689,14 @@ fn eval_llvm_segment_block(
                 if sym == "__tn_slot_get" && cargs.len() == 2 {
                     if let (BvExpr::Const(hid), BvExpr::Const(sidx)) = (&cargs[0], &cargs[1]) {
                         if let Some(v) = mem.enum_slots.get(&(*hid, *sidx)).cloned() {
-                            let tainted = mem.unnamed_addr_enum_slots.contains(&(*hid, *sidx))
-                                || mem.expr_mentions_unnamed_addr(&v);
-                            mem.set_reg_unnamed_addr(&dst, tainted);
+                            let mut tf = mem.get_enum_slot_taint((*hid, *sidx));
+                            if let Some((b, o)) = mem.resolve_handle_backing(*hid) {
+                                tf |= mem.get_slot_taint(&LlvmMemState::slot_key(&b, o + 5 + *sidx));
+                            }
+                            if mem.expr_mentions_unnamed_addr(&v) {
+                                tf |= RET_FLAG_UNNAMED_ADDR;
+                            }
+                            mem.set_reg_taint(&dst, tf);
                             regs.insert(dst, v);
                             continue;
                         }
@@ -727,9 +728,11 @@ fn eval_llvm_segment_block(
                         if let Some((base, off)) = mem.ptr_handles.get(hid).cloned() {
                             let sk = LlvmMemState::slot_key(&base, off + 5 + *fidx);
                             if let Some(v) = mem.slots.get(&sk).cloned() {
-                                let tainted = mem.unnamed_addr_slots.contains(&sk)
-                                    || mem.expr_mentions_unnamed_addr(&v);
-                                mem.set_reg_unnamed_addr(&dst, tainted);
+                                let mut tf = mem.get_slot_taint(&sk);
+                                if mem.expr_mentions_unnamed_addr(&v) {
+                                    tf |= RET_FLAG_UNNAMED_ADDR;
+                                }
+                                mem.set_reg_taint(&dst, tf);
                                 regs.insert(dst, v);
                                 continue;
                             }
@@ -758,9 +761,8 @@ fn eval_llvm_segment_block(
                             TV_HARD_FAIL_PREFIX, sym
                         ));
                     }
-                    let p2i = arg_taints.iter().any(|&f| (f & RET_FLAG_PTRTOINT) != 0)
-                        || cargs.iter().any(|a| mem.expr_mentions_ptrtoint_addr(a));
-                    mem.set_reg_ptrtoint(&dst, p2i);
+                    let any_f = arg_taints.iter().copied().fold(0u8, |acc, f| acc | f);
+                    mem.set_reg_taint(&dst, downgrade_taint_to_derived(any_f));
                     regs.insert(dst, iv);
                     continue;
                 }
@@ -769,8 +771,7 @@ fn eval_llvm_segment_block(
                         let mut cregs = BTreeMap::new();
                         let mut cmem = mem.clone();
                         cmem.ptr_map.clear();
-                        cmem.unnamed_addr_regs.clear();
-                        cmem.ptrtoint_regs.clear();
+                        cmem.reg_taints.clear();
                         cmem.wide65_regs.clear();
                         cmem.invalidated_scalar_bases.clear();
                         cmem.invalidated_agg_bases.clear();
@@ -782,12 +783,7 @@ fn eval_llvm_segment_block(
                             .zip(cargs.into_iter())
                             .zip(arg_taints.iter())
                         {
-                            if (flags & RET_FLAG_PTRTOINT) != 0 || mem.expr_mentions_ptrtoint_addr(&av) {
-                                cmem.ptrtoint_regs.insert(p.clone());
-                            }
-                            if (flags & RET_FLAG_UNNAMED_ADDR) != 0 {
-                                cmem.unnamed_addr_regs.insert(p.clone());
-                            }
+                            cmem.set_reg_taint(p, flags);
                             cregs.insert(p.clone(), av);
                         }
                         let mut sb = 0usize;
@@ -814,11 +810,7 @@ fn eval_llvm_segment_block(
                             mem.agg_handles.insert(dst.clone(), res.simplify());
                             regs.remove(&dst);
                         } else {
-                            mem.set_reg_taints(
-                                &dst,
-                                (callee_ret_flags & RET_FLAG_UNNAMED_ADDR) != 0,
-                                (callee_ret_flags & RET_FLAG_PTRTOINT) != 0,
-                            );
+                            mem.set_reg_taint(&dst, callee_ret_flags);
                             regs.insert(dst, res.simplify());
                         }
                         continue;
@@ -866,11 +858,11 @@ fn eval_llvm_segment_block(
                         let _ = mem.materialize_global_ptr_ex(&base);
                     }
                     if let Some(v) = mem.slots.get(&key).cloned() {
-                        let tainted = mem.unnamed_addr_slots.contains(&key)
-                            || mem.expr_mentions_unnamed_addr(&v);
-                        let p2i = mem.ptrtoint_slots.contains(&key)
-                            || mem.expr_mentions_ptrtoint_addr(&v);
-                        mem.set_reg_taints(&dst, tainted, p2i);
+                        let mut tf = mem.get_slot_taint(&key);
+                        if mem.expr_mentions_unnamed_addr(&v) {
+                            tf |= RET_FLAG_UNNAMED_ADDR;
+                        }
+                        mem.set_reg_taint(&dst, tf);
                         regs.insert(dst, v);
                         continue;
                     }
@@ -907,7 +899,7 @@ fn eval_llvm_segment_block(
                 if ti + 3 < toks.len() {
                     let v = parse_llvm_operand(toks[ti + 1], &regs)?;
                     check_unnamed_addr_cast(toks[ti + 1], &v, &mem)?;
-                    let cast_p2i = mem.is_operand_ptrtoint(toks[ti + 1], &v);
+                    let cast_flags = downgrade_taint_to_derived(mem.operand_taints(toks[ti + 1], &v));
                     let src_ty = toks[ti];
                     let dst_ty = toks[ti + 3];
                     let src_bits = parse_llvm_bv64_bits(src_ty)?;
@@ -947,7 +939,7 @@ fn eval_llvm_segment_block(
                             BvExpr::CastInt { expr: Box::new(v), bits: src_bits, signed: false }
                         }
                     };
-                    mem.set_reg_ptrtoint(&dst, cast_p2i);
+                    mem.set_reg_taint(&dst, cast_flags);
                     regs.insert(dst, res.simplify());
                     continue;
                 }
@@ -962,11 +954,12 @@ fn eval_llvm_segment_block(
                     )
                 {
                     let v = parse_llvm_operand(toks[1], &regs)?;
-                    let tainted = (canon_llvm_local_sym(toks[1]) == dst && prev_dst_tainted)
-                        || mem.is_operand_unnamed_addr(toks[1], &v);
-                    let p2i = (canon_llvm_local_sym(toks[1]) == dst && prev_dst_p2i)
-                        || mem.is_operand_ptrtoint(toks[1], &v);
-                    mem.set_reg_taints(&dst, tainted, p2i);
+                    let raw_f = if canon_llvm_local_sym(toks[1]) == dst {
+                        prev_dst_flags
+                    } else {
+                        0
+                    } | mem.operand_taints(toks[1], &v);
+                    mem.set_reg_taint(&dst, downgrade_taint_to_derived(raw_f));
                     regs.insert(dst, v);
                     continue;
                 }
@@ -1126,8 +1119,10 @@ fn eval_llvm_segment_block(
                             &raw_b,
                             &mem,
                         )?;
-                        let res_p2i = mem.is_operand_ptrtoint(toks[ti + 1], &raw_a)
-                            || mem.is_operand_ptrtoint(toks[ti + 2], &raw_b);
+                        let res_flags = downgrade_taint_to_derived(
+                            mem.operand_taints(toks[ti + 1], &raw_a)
+                                | mem.operand_taints(toks[ti + 2], &raw_b),
+                        ) | (if res_tainted { RET_FLAG_UNNAMED_ADDR } else { 0 });
                         let (a, b) = if bits < 64 {
                             let signed_in = matches!(sop, "bvashr" | "bvsdiv" | "bvsrem");
                             (
@@ -1144,7 +1139,7 @@ fn eval_llvm_segment_block(
                         } else {
                             out.simplify()
                         };
-                        mem.set_reg_taints(&dst, res_tainted, res_p2i);
+                        mem.set_reg_taint(&dst, res_flags);
                         regs.insert(dst, normed);
                         continue;
                     }

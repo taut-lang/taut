@@ -1337,11 +1337,26 @@ impl CheckerCtx {
                         smt_int_vars.insert(fvar.clone());
                     }
                     if let Some(fpred) = &field.predicate {
-                        env.assume_expr(fpred, Some(&fvar));
-                        let mut s = BTreeMap::new();
-                        s.insert("self".into(), fvar.clone());
-                        s.insert(field.name.clone(), fvar.clone());
-                        smt_premises.push((fpred.clone(), s));
+                        let mut bf_sm = BTreeMap::new();
+                        let fv_expr = Expr {
+                            kind: ExprKind::Ident(fvar.clone()),
+                            span: fpred.span,
+                            id: Default::default(),
+                        };
+                        bf_sm.insert("self".into(), fv_expr.clone());
+                        bf_sm.insert(field.name.clone(), fv_expr);
+                        let mut bf_nc = BTreeSet::new();
+                        bf_nc.insert("self".into());
+                        bf_nc.insert(field.name.clone());
+                        bf_nc.insert(fvar.clone());
+                        let fpred_hygienic = substitute_expr_idents_with_non_callable_env(
+                            fpred,
+                            &bf_sm,
+                            &bf_nc,
+                            &bf_nc,
+                        );
+                        env.assume_expr(&fpred_hygienic, Some(&fvar));
+                        smt_premises.push((fpred_hygienic, BTreeMap::new()));
                     }
                 }
             }
