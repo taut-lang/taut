@@ -1074,17 +1074,30 @@ impl CheckerCtx {
         }
         for bfd in &bf.fields {
             if bfd.predicate.is_some() {
+                let expected_fty = bfd
+                    .ty
+                    .clone()
+                    .unwrap_or_else(|| bf.backing_ty.clone());
+                let is_bool = self.is_bool_ty(&expected_fty);
                 let val_expr = provided_map
                     .get(bfd.name.as_str())
                     .copied()
                     .or(bfd.default.as_ref());
-                let zero_fallback = Expr {
-                    kind: ExprKind::Int(0),
+                let default_fallback = Expr {
+                    kind: if is_bool {
+                        ExprKind::Bool(false)
+                    } else {
+                        ExprKind::Int(0)
+                    },
                     span,
                     id: Default::default(),
                 };
-                let eff = val_expr.unwrap_or(&zero_fallback);
-                let babs = env.eval_abs_int(eff, None);
+                let eff = val_expr.unwrap_or(&default_fallback);
+                let babs = if is_bool {
+                    AbsInt::unbounded()
+                } else {
+                    env.eval_abs_int(eff, None)
+                };
                 self.verify_bitfield_field_predicate(
                     bf,
                     bfd,
@@ -1118,9 +1131,13 @@ impl CheckerCtx {
         };
         let bsym = self.fresh_internal_name(&format!("__bf_{}", bfd.name));
         let expected_fty = bfd.ty.clone().unwrap_or_else(|| bf.backing_ty.clone());
-        let field_sk = self
-            .repr_scalar_kind_of_ty(&expected_fty)
-            .filter(|sk| sk.is_int());
+        let is_bool = self.is_bool_ty(&expected_fty);
+        let field_sk = if is_bool {
+            None
+        } else {
+            self.repr_scalar_kind_of_ty(&expected_fty)
+                .filter(|sk| sk.is_int())
+        };
 
         // Capture-avoidingly rewrite BOTH `self` and bare field name `bfd.name` -> fresh `bsym`
         // so bitfield predicates NEVER capture a same-named outer variable in L0, Farkas, or SMT!
@@ -1142,21 +1159,29 @@ impl CheckerCtx {
 
         let mut local_env = env.clone();
         local_env.remove_var_and_fields(&bsym);
-        local_env.set_int(bsym.clone(), babs);
-        if let Some(sk) = field_sk {
-            local_env.int_kinds.insert(bsym.clone(), sk);
+        if is_bool {
+            if let Some(bv) = env.eval_const_bool(eff, None) {
+                local_env.bools.insert(bsym.clone(), bv);
+            }
+        } else {
+            local_env.set_int(bsym.clone(), babs);
+            if let Some(sk) = field_sk {
+                local_env.int_kinds.insert(bsym.clone(), sk);
+            }
         }
 
         match local_env.check_predicate(&pred_hygienic, Some(&bsym)) {
             L0Result::Proved => {
                 let ob = format!("bitfield `{}` field `{}` refinement", bf.name, bfd.name);
-                if let Some((label, rule)) = self.try_audit_l0_predicate_kernel(
-                    &pred_hygienic,
-                    Some(&bsym),
-                    &local_env,
-                    smt_premises,
-                    &ob,
-                ) {
+                if !is_bool
+                    && let Some((label, rule)) = self.try_audit_l0_predicate_kernel(
+                        &pred_hygienic,
+                        Some(&bsym),
+                        &local_env,
+                        smt_premises,
+                        &ob,
+                    )
+                {
                     self.record_farkas_audit(label, rule);
                 }
                 self.acc.proofs.push(ProofRecord {
@@ -1179,7 +1204,9 @@ impl CheckerCtx {
             }
             L0Result::Unknown => {
                 let mut local_vars = smt_int_vars.clone();
-                local_vars.insert(bsym.clone());
+                if !is_bool {
+                    local_vars.insert(bsym.clone());
+                }
                 let resolved_eff = self.replace_call_ret_syms(eff);
                 let mut local_premises = smt_premises.to_vec();
                 local_premises.push((
@@ -1188,7 +1215,9 @@ impl CheckerCtx {
                 ));
                 let mut q = self.new_smt_query();
                 self.declare_query_vars(&mut q, &local_vars);
-                if let Some(sk) = field_sk {
+                if is_bool {
+                    q.declare_bool(bsym.clone());
+                } else if let Some(sk) = field_sk {
                     q.set_int_var_kind(bsym.clone(), sk);
                 }
                 for (p, sm) in &local_premises {

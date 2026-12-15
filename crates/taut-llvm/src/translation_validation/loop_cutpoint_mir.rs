@@ -778,6 +778,7 @@ fn subst_bv_param(expr: &BvExpr, target_idx: usize, rep: &BvExpr) -> BvExpr {
         BvExpr::Param(i) if *i == target_idx => rep.clone(),
         BvExpr::Param(i) => BvExpr::Param(*i),
         BvExpr::Const(k) => BvExpr::Const(*k),
+        BvExpr::SymAddr(s) => BvExpr::SymAddr(s.clone()),
         BvExpr::Neg(a) => BvExpr::Neg(Box::new(subst_bv_param(a, target_idx, rep))),
         BvExpr::BitNot(a) => BvExpr::BitNot(Box::new(subst_bv_param(a, target_idx, rep))),
         BvExpr::BoolNot(a) => BvExpr::BoolNot(Box::new(subst_bv_param(a, target_idx, rep))),

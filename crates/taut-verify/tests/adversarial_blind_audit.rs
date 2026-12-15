@@ -891,3 +891,299 @@ pub fn caller(r UInt8, y Int) Int ensures result >= 0 {
         pure_sum_bad.diagnostics
     );
 }
+
+#[test]
+fn r18_p0_bitfield_compound_bool_nested_and_stale_fact_invalidation() {
+    // 1. P0-1: Compound bitfield assignment (`f.x -= 1`) MUST verify `new_val_expr` (`f.x - 1`),
+    //    NOT the RHS (`1`)!
+    let bf_compound_bad = check_program(
+        &parse(
+            r#"
+import std.ffi
+
+@ffi.repr(UInt64)
+pub record Flags {
+    x UInt64 : 4 where self > 0
+}
+
+pub fn compound_underflow() UInt64 {
+    var f = Flags { x = 1 }
+    f.x -= 1
+    f.x
+}
+"#,
+        )
+        .expect("parse bf_compound_bad"),
+    );
+    assert!(
+        !bf_compound_bad.ok
+            && bf_compound_bad
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "E0412" || d.code == "E0413"),
+        "R18 P0-1: compound bitfield assign `f.x -= 1` from `x = 1` MUST fail `where self > 0`: {:?}",
+        bf_compound_bad.diagnostics
+    );
+
+    let bf_compound_ok = check_program(
+        &parse(
+            r#"
+import std.ffi
+
+@ffi.repr(UInt64)
+pub record Flags {
+    x UInt64 : 4 where self > 0
+}
+
+pub fn compound_ok() UInt64 {
+    var f = Flags { x = 2 }
+    f.x -= 1
+    assert { f.x == 1 }
+    f.x
+}
+"#,
+        )
+        .expect("parse bf_compound_ok"),
+    );
+    assert!(
+        bf_compound_ok.ok && bf_compound_ok.diagnostics.is_empty(),
+        "R18 P0-1 positive control `f.x = 2; f.x -= 1; assert {{ f.x == 1 }}` must pass: {:?}",
+        bf_compound_ok.diagnostics
+    );
+
+    // 2. P0-2a: Direct Boolean bitfield assignments MUST run fail-closed predicate verification!
+    let bf_bool_false_bad = check_program(
+        &parse(
+            r#"
+import std.ffi
+
+@ffi.repr(UInt64)
+pub record BoolFlags {
+    flag Bool : 1 where self == true
+}
+
+pub fn set_false() Bool {
+    var f = BoolFlags { flag = true }
+    f.flag = false
+    f.flag
+}
+"#,
+        )
+        .expect("parse bf_bool_false_bad"),
+    );
+    assert!(
+        !bf_bool_false_bad.ok
+            && bf_bool_false_bad
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "E0412" || d.code == "E0413"),
+        "R18 P0-2a: direct Bool bitfield assign `f.flag = false` MUST fail `where self == true`: {:?}",
+        bf_bool_false_bad.diagnostics
+    );
+
+    let bf_bool_unknown_bad = check_program(
+        &parse(
+            r#"
+import std.ffi
+
+@ffi.repr(UInt64)
+pub record BoolFlags {
+    flag Bool : 1 where self == true
+}
+
+pub fn set_unknown(b Bool) Bool {
+    var f = BoolFlags { flag = true }
+    f.flag = b
+    f.flag
+}
+"#,
+        )
+        .expect("parse bf_bool_unknown_bad"),
+    );
+    assert!(
+        !bf_bool_unknown_bad.ok
+            && bf_bool_unknown_bad
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "E0412" || d.code == "E0413"),
+        "R18 P0-2a: direct Bool bitfield assign `f.flag = b` (unconstrained) MUST fail closed: {:?}",
+        bf_bool_unknown_bad.diagnostics
+    );
+
+    // 3. P0-2b: Nested bitfield assignment (`outer.flags.x = 0` & compound) MUST verify predicate!
+    let bf_nested_bad = check_program(
+        &parse(
+            r#"
+import std.ffi
+
+@ffi.repr(UInt64)
+pub record Flags {
+    x UInt64 : 4 where self > 0
+}
+
+pub record Outer {
+    flags Flags,
+}
+
+pub fn nested_zero() UInt64 {
+    var o = Outer { flags = Flags { x = 1 } }
+    o.flags.x = 0
+    o.flags.x
+}
+"#,
+        )
+        .expect("parse bf_nested_bad"),
+    );
+    assert!(
+        !bf_nested_bad.ok
+            && bf_nested_bad
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "E0412" || d.code == "E0413"),
+        "R18 P0-2b: nested bitfield assign `o.flags.x = 0` MUST fail `where self > 0`: {:?}",
+        bf_nested_bad.diagnostics
+    );
+
+    let bf_nested_ok = check_program(
+        &parse(
+            r#"
+import std.ffi
+
+@ffi.repr(UInt64)
+pub record Flags {
+    x UInt64 : 4 where self > 0
+}
+
+pub record Outer {
+    flags Flags,
+}
+
+pub fn nested_valid() UInt64 {
+    var o = Outer { flags = Flags { x = 1 } }
+    o.flags.x = 2
+    o.flags.x
+}
+"#,
+        )
+        .expect("parse bf_nested_ok"),
+    );
+    assert!(
+        bf_nested_ok.ok && bf_nested_ok.diagnostics.is_empty(),
+        "R18 P0-2b positive control `o.flags.x = 2` must pass: {:?}",
+        bf_nested_ok.diagnostics
+    );
+
+    // 4. P0-3: Successful bitfield assignments MUST invalidate stale L0 & SMT facts (both field
+    //    `f.x` AND packed `f.raw()`, plus nested `o.flags.x` and Bool fields), while preserving
+    //    untouched sibling fields (`f.y`)!
+    let bf_stale_field_bad = check_program(
+        &parse(
+            r#"
+import std.ffi
+
+@ffi.repr(UInt64)
+pub record Flags {
+    x UInt64 : 4 where self > 0,
+    y UInt64 : 4,
+}
+
+pub fn stale_field() UInt64 {
+    var f = Flags { x = 1, y = 3 }
+    f.x = 2
+    assert { f.x == 1 }
+    f.x
+}
+"#,
+        )
+        .expect("parse bf_stale_field_bad"),
+    );
+    assert!(
+        !bf_stale_field_bad.ok,
+        "R18 P0-3a: `f.x = 2; assert {{ f.x == 1 }}` MUST NOT prove via stale L0/SMT facts: {:?}",
+        bf_stale_field_bad.diagnostics
+    );
+
+    let bf_stale_raw_bad = check_program(
+        &parse(
+            r#"
+import std.ffi
+
+@ffi.repr(UInt64)
+pub record Flags {
+    x UInt64 : 4 where self > 0,
+    y UInt64 : 4,
+}
+
+pub fn stale_raw() UInt64 {
+    var f = Flags { x = 1, y = 3 }
+    f.x = 2
+    assert { f.raw() == 49 }
+    f.raw()
+}
+"#,
+        )
+        .expect("parse bf_stale_raw_bad"),
+    );
+    assert!(
+        !bf_stale_raw_bad.ok,
+        "R18 P0-3b: `f.x = 2; assert {{ f.raw() == 49 }}` MUST NOT prove via stale packed `f` equality: {:?}",
+        bf_stale_raw_bad.diagnostics
+    );
+
+    let bf_stale_nested_bad = check_program(
+        &parse(
+            r#"
+import std.ffi
+
+@ffi.repr(UInt64)
+pub record Flags {
+    x UInt64 : 4 where self > 0,
+}
+
+pub record Outer {
+    flags Flags,
+}
+
+pub fn stale_nested() UInt64 {
+    var o = Outer { flags = Flags { x = 1 } }
+    o.flags.x = 2
+    assert { o.flags.x == 1 }
+    o.flags.x
+}
+"#,
+        )
+        .expect("parse bf_stale_nested_bad"),
+    );
+    assert!(
+        !bf_stale_nested_bad.ok,
+        "R18 P0-3c: `o.flags.x = 2; assert {{ o.flags.x == 1 }}` MUST NOT prove via stale facts: {:?}",
+        bf_stale_nested_bad.diagnostics
+    );
+
+    let bf_updated_and_sibling_ok = check_program(
+        &parse(
+            r#"
+import std.ffi
+
+@ffi.repr(UInt64)
+pub record Flags {
+    x UInt64 : 4 where self > 0,
+    y UInt64 : 4,
+}
+
+pub fn updated_and_sibling() UInt64 {
+    var f = Flags { x = 1, y = 3 }
+    f.x = 2
+    assert { f.x == 2 && f.y == 3 }
+    f.x + f.y
+}
+"#,
+        )
+        .expect("parse bf_updated_and_sibling_ok"),
+    );
+    assert!(
+        bf_updated_and_sibling_ok.ok && bf_updated_and_sibling_ok.diagnostics.is_empty(),
+        "R18 P0-3d positive control `f.x = 2; assert {{ f.x == 2 && f.y == 3 }}` must pass: {:?}",
+        bf_updated_and_sibling_ok.diagnostics
+    );
+}

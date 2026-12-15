@@ -268,6 +268,12 @@ pub(super) fn collect_expr_var_refs(
             }
         }
         ExprKind::Field { target, field } => {
+            if let Some(full) = expr_simple_path(expr) {
+                if let Some((root, rest)) = full.split_once('.') {
+                    let base = subst.get(root).map(|s| s.as_str()).unwrap_or(root);
+                    insert_var_and_root(&format!("{}.{}", base, rest), out);
+                }
+            }
             if let ExprKind::Ident(b) = &target.kind {
                 let base = subst.get(b).map(|s| s.as_str()).unwrap_or(b.as_str());
                 insert_var_and_root(&format!("{}.{}", base, field), out);

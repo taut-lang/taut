@@ -630,3 +630,72 @@ pub fn bad_adt_direct(x Nat, y Int) Int {
         ctx_adt.acc.diagnostics
     );
 }
+
+#[test]
+fn r18_pure_summary_allocator_avoids_occupied_return_symbol_candidates() {
+    // Directly exercises `CheckerCtx::verify_candidate_ensures_silent` when BOTH `"result"` and
+    // `"__pure_summary_result_0"` are already occupied with narrower `UInt8` scalar kinds in `env`
+    // and `smt_int_vars`, ensuring fresh `"__pure_summary_result_1"` is allocated instead and does
+    // NOT unsoundly prove `result >= 0` for an unconstrained `Int` tail!
+    let prog = taut_syntax::parse(
+        r#"
+pure fn id_int(x Int) Int { x }
+"#,
+    )
+    .unwrap();
+    let Item::Fn(fdecl) = &prog.items[0] else { unreachable!() };
+    let tail_expr = fdecl.body.tail.as_deref().unwrap();
+
+    let mut ctx = CheckerCtx::new(&prog);
+    ctx.fn_state
+        .cur_int_var_kinds
+        .insert("result".into(), taut_syntax::ScalarKind::U8);
+    ctx.fn_state
+        .cur_int_var_kinds
+        .insert("__pure_summary_result_0".into(), taut_syntax::ScalarKind::U8);
+    ctx.fn_state
+        .cur_int_var_kinds
+        .insert("x".into(), taut_syntax::ScalarKind::I64);
+
+    let mut env = crate::l0::L0Env::default();
+    env.int_kinds.insert("result".into(), taut_syntax::ScalarKind::U8);
+    env.int_kinds
+        .insert("__pure_summary_result_0".into(), taut_syntax::ScalarKind::U8);
+    env.int_kinds.insert("x".into(), taut_syntax::ScalarKind::I64);
+
+    let mut smt_vars = BTreeSet::new();
+    smt_vars.insert("result".into());
+    smt_vars.insert("__pure_summary_result_0".into());
+    smt_vars.insert("x".into());
+    let smt_premises = Vec::new();
+
+    let false_cand = taut_syntax::parse("fn c(result Int) Bool { result >= 0 }").unwrap();
+    let Item::Fn(fc) = &false_cand.items[0] else { unreachable!() };
+    let cand_ge0 = fc.body.tail.as_deref().unwrap();
+    assert!(
+        !ctx.verify_candidate_ensures_silent(
+            fdecl,
+            cand_ge0,
+            tail_expr,
+            &env,
+            &smt_vars,
+            &smt_premises,
+        ),
+        "R18 pure summary allocator MUST skip occupied `result`/`__pure_summary_result_0` (UInt8) and reject `result >= 0` for `x: Int`"
+    );
+
+    let true_cand = taut_syntax::parse("fn c(result Int, x Int) Bool { result == x }").unwrap();
+    let Item::Fn(tc) = &true_cand.items[0] else { unreachable!() };
+    let cand_eq_x = tc.body.tail.as_deref().unwrap();
+    assert!(
+        ctx.verify_candidate_ensures_silent(
+            fdecl,
+            cand_eq_x,
+            tail_expr,
+            &env,
+            &smt_vars,
+            &smt_premises,
+        ),
+        "R18 pure summary allocator MUST still prove valid `result == x` using fresh `__pure_summary_result_1`"
+    );
+}

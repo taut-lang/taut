@@ -3,15 +3,14 @@ use super::llvm_eval::{
     record_llvm_div_rem_definedness,
 };
 use super::llvm_intrinsics::{
-    eval_llvm_value_expr, norm_width, parse_llvm_bv64_bits, parse_llvm_int_bits,
-    validate_llvm_struct_fields_bv64,
+    eval_llvm_sym_handle, eval_llvm_sym_handle_with_taint, eval_llvm_value_expr, norm_width,
+    parse_llvm_bv64_bits, parse_llvm_int_bits, validate_llvm_struct_fields_bv64,
 };
 use super::llvm_ir_parse::{
     LlvmMemState, RET_FLAG_PTRTOINT_ANY, RET_FLAG_UNNAMED_ADDR, canon_llvm_local_sym,
-    downgrade_taint_to_derived, eval_llvm_sym_handle, eval_llvm_sym_handle_with_taint,
-    find_llvm_at_outside_quotes, find_matching_paren, join_taints, parse_llvm_operand,
-    parse_llvm_struct_type, scan_llvm_at_symbol, scan_llvm_quoted_end, scan_llvm_token,
-    split_top_level_commas,
+    downgrade_taint_to_derived, find_llvm_at_outside_quotes, find_matching_paren, join_taints,
+    parse_llvm_operand, parse_llvm_struct_type, scan_llvm_at_symbol, scan_llvm_quoted_end,
+    scan_llvm_token, split_top_level_commas,
 };
 use super::*;
 
@@ -980,10 +979,18 @@ pub(super) fn try_eval_llvm_vec_inst(
                 let a = if bits < 64 { norm_width(la.clone(), bits, signed_inputs) } else { la.clone() };
                 let b = if bits < 64 { norm_width(rb.clone(), bits, signed_inputs) } else { rb.clone() };
                 if is_div {
-                    // Division by 0, INT_MIN / -1, or dividing by poison is IMMEDIATE UB (eager!).
+                    // Division by 0, INT_MIN / -1, dividing by poison, or signed division of a
+                    // conditionally poisoned dividend by -1 is IMMEDIATE UB (eager!).
                     record_llvm_div_rem_definedness(smt_op, bits, &a, &b, path_cond, emitted_assume_checks);
                     if *rb_def != BvExpr::Const(1) {
                         push_obl(rb_def.clone(), emitted_assume_checks);
+                    }
+                    if signed_inputs && *la_def != BvExpr::Const(1) {
+                        let not_neg1_or_def = bv_or_bool(
+                            BvExpr::Cmp("ne", Box::new(b.clone()), Box::new(BvExpr::Const(-1))),
+                            la_def.clone(),
+                        );
+                        push_obl(not_neg1_or_def, emitted_assume_checks);
                     }
                 }
                 // Carry poison-producing flags (`nsw`/`nuw`/`exact`/`disjoint`/shift>=bits) LAZILY
@@ -1073,9 +1080,36 @@ pub(super) fn try_eval_llvm_vec_inst(
                 let out_f = downgrade_taint_to_derived(la_f | rb_f);
                 out.push(Some((res, out_f, lane_def)));
             }
-            (None, _) | (_, None) if is_div => {
+            (None, Some((rb, rb_f, rb_def))) if is_div => {
+                // Constant-poison dividend: divisor checks (`b != 0`, `rb_def`, and for signed
+                // `sdiv`/`srem` `b != -1` because poison can represent `INT_MIN`) are eager
+                // immediate UB; otherwise the poisoned dividend propagates lazily as `None`.
+                if (rb_f & RET_FLAG_UNNAMED_ADDR) != 0 {
+                    check_unnamed_addr_cast("", rb, mem)?;
+                    return Err(format!(
+                        "{}vector `{}` on `unnamed_addr` global address is unspecified in LLVM (fail closed)",
+                        TV_HARD_FAIL_PREFIX, op_tok
+                    ));
+                }
+                let b = if bits < 64 { norm_width(rb.clone(), bits, signed_inputs) } else { rb.clone() };
+                push_obl(
+                    BvExpr::Cmp("ne", Box::new(b.clone()), Box::new(BvExpr::Const(0))),
+                    emitted_assume_checks,
+                );
+                if *rb_def != BvExpr::Const(1) {
+                    push_obl(rb_def.clone(), emitted_assume_checks);
+                }
+                if signed_inputs {
+                    push_obl(
+                        BvExpr::Cmp("ne", Box::new(b), Box::new(BvExpr::Const(-1))),
+                        emitted_assume_checks,
+                    );
+                }
+                out.push(None);
+            }
+            (_, None) if is_div => {
                 return Err(format!(
-                    "{}vector `{}` involves poison/undef lane {} (potential immediate UB, fail closed)",
+                    "{}vector `{}` divides by poison/undef lane {} (immediate UB, fail closed)",
                     TV_HARD_FAIL_PREFIX, op_tok, k
                 ));
             }

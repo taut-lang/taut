@@ -84,6 +84,17 @@ impl Bv65Expr {
         }
     }
 
+    pub(super) fn collect_sym_addrs(&self, out: &mut std::collections::BTreeSet<String>) {
+        match self {
+            Bv65Expr::Const(_) => {}
+            Bv65Expr::Zext64(e) | Bv65Expr::Sext64(e) => e.collect_sym_addrs(out),
+            Bv65Expr::Bin(_, a, b) => {
+                a.collect_sym_addrs(out);
+                b.collect_sym_addrs(out);
+            }
+        }
+    }
+
     pub(super) fn simplify(self) -> Self {
         match self {
             Bv65Expr::Const(v) => Bv65Expr::Const(v & BV65_MASK),
@@ -144,6 +155,10 @@ impl Bv65Expr {
 pub(super) enum BvExpr {
     Param(usize),
     Const(i64),
+    /// Uninterpreted symbolic runtime address produced by `ptrtoint` (`(_ BitVec 64)`).
+    /// Never constant-folds to any synthetic bit pattern in arithmetic, shifts, overflow
+    /// intrinsics, floating-point casts, GEP indices, or container structural arguments!
+    SymAddr(String),
     Neg(Box<BvExpr>),
     BitNot(Box<BvExpr>),
     BoolNot(Box<BvExpr>),
@@ -190,7 +205,38 @@ impl BvExpr {
             | BvExpr::MulOverflow { lhs: a, rhs: b, .. } => a.uses_fp() || b.uses_fp(),
             BvExpr::Ite(c, t, e) => c.uses_fp() || t.uses_fp() || e.uses_fp(),
             BvExpr::Trunc65To64(w) | BvExpr::Bit64Of65(w) => w.uses_fp(),
-            BvExpr::Param(_) | BvExpr::Const(_) => false,
+            BvExpr::Param(_) | BvExpr::Const(_) | BvExpr::SymAddr(_) => false,
+        }
+    }
+
+    pub(super) fn collect_sym_addrs(&self, out: &mut std::collections::BTreeSet<String>) {
+        match self {
+            BvExpr::SymAddr(s) => {
+                out.insert(s.clone());
+            }
+            BvExpr::Param(_) | BvExpr::Const(_) => {}
+            BvExpr::Neg(a)
+            | BvExpr::BitNot(a)
+            | BvExpr::BoolNot(a)
+            | BvExpr::CastInt { expr: a, .. }
+            | BvExpr::FpNeg(a)
+            | BvExpr::SignedRangeOverflow { expr: a, .. } => a.collect_sym_addrs(out),
+            BvExpr::Bin(_, a, b)
+            | BvExpr::Cmp(_, a, b)
+            | BvExpr::FpBin(_, a, b)
+            | BvExpr::FpCmp(_, a, b)
+            | BvExpr::AddOverflow { lhs: a, rhs: b, .. }
+            | BvExpr::SubOverflow { lhs: a, rhs: b, .. }
+            | BvExpr::MulOverflow { lhs: a, rhs: b, .. } => {
+                a.collect_sym_addrs(out);
+                b.collect_sym_addrs(out);
+            }
+            BvExpr::Ite(c, t, e) => {
+                c.collect_sym_addrs(out);
+                t.collect_sym_addrs(out);
+                e.collect_sym_addrs(out);
+            }
+            BvExpr::Trunc65To64(w) | BvExpr::Bit64Of65(w) => w.collect_sym_addrs(out),
         }
     }
     /// Returns `true` iff this expression is guaranteed to evaluate to strictly `0` or `1` (64-bit).
@@ -238,10 +284,10 @@ impl BvExpr {
                     return BvExpr::Neg(b);
                 }
                 if op == "bvor" {
-                    if matches!(a.as_ref(), BvExpr::Const(0)) {
+                    if matches!(a.as_ref(), BvExpr::Const(0)) && !matches!(b.as_ref(), BvExpr::SymAddr(_)) {
                         return *b;
                     }
-                    if matches!(b.as_ref(), BvExpr::Const(0)) {
+                    if matches!(b.as_ref(), BvExpr::Const(0)) && !matches!(a.as_ref(), BvExpr::SymAddr(_)) {
                         return *a;
                     }
                 }
@@ -453,10 +499,10 @@ impl BvExpr {
                     return BvExpr::Neg(Box::new(rb));
                 }
                 if op == "bvor" {
-                    if matches!(la, BvExpr::Const(0)) {
+                    if matches!(la, BvExpr::Const(0)) && !matches!(rb, BvExpr::SymAddr(_)) {
                         return rb;
                     }
-                    if matches!(rb, BvExpr::Const(0)) {
+                    if matches!(rb, BvExpr::Const(0)) && !matches!(la, BvExpr::SymAddr(_)) {
                         return la;
                     }
                 }
@@ -601,6 +647,7 @@ impl BvExpr {
         match self {
             BvExpr::Param(i) => format!("arg_{}", i),
             BvExpr::Const(v) => format!("#x{:016x}", *v as u64),
+            BvExpr::SymAddr(s) => s.clone(),
             BvExpr::Neg(e) => format!("(bvneg {})", e.to_smt()),
             BvExpr::BitNot(e) => format!("(bvnot {})", e.to_smt()),
             BvExpr::BoolNot(e) => format!(
@@ -798,6 +845,46 @@ pub(super) fn bv_and_bool(a: BvExpr, b: BvExpr) -> BvExpr {
         (BvExpr::Const(_), _) => b,
         (_, BvExpr::Const(_)) => a,
         _ => BvExpr::Ite(Box::new(a), Box::new(b), Box::new(BvExpr::Const(0))),
+    }
+}
+
+/// Declares symbolic `ptrtoint` address variables (`(_ BitVec 64)`) and emits strictly sound
+/// LLVM LangRef axioms: every non-null object address is `!= 0`, distinct non-`unnamed_addr`
+/// global base addresses (`__tv_p2i_g0_*`) are pairwise distinct, and distinct word offsets
+/// within the SAME non-`unnamed_addr` global are pairwise distinct (`unnamed_addr` globals and
+/// cross-global interior/one-past-the-end offsets receive ONLY `!= 0`).
+pub(super) fn emit_sym_addr_decls_and_axioms(
+    addrs: &std::collections::BTreeSet<String>,
+    smt: &mut String,
+) {
+    if addrs.is_empty() {
+        return;
+    }
+    let mut g0_bases: Vec<&str> = Vec::new();
+    let mut by_global: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for s in addrs {
+        smt.push_str(&format!("(declare-const {} (_ BitVec 64))\n", s));
+        // Only offset-0 object/global addresses are unconditionally non-null; non-zero
+        // offsets without `inbounds` could wrap modulo 2^64 to 0 per LLVM LangRef.
+        if s.starts_with("__tv_p2i_g0_") || s.ends_with("_p0") {
+            smt.push_str(&format!("(assert (not (= {} #x0000000000000000)))\n", s));
+        }
+        if let Some(hex) = s.strip_prefix("__tv_p2i_g0_") {
+            g0_bases.push(s.as_str());
+            by_global.entry(hex).or_default().push(s.as_str());
+        } else if let Some(rest) = s.strip_prefix("__tv_p2i_go_")
+            && let Some((hex, _)) = rest.split_once('_')
+        {
+            by_global.entry(hex).or_default().push(s.as_str());
+        }
+    }
+    if g0_bases.len() >= 2 {
+        smt.push_str(&format!("(assert (distinct {}))\n", g0_bases.join(" ")));
+    }
+    for group in by_global.values() {
+        if group.len() >= 2 {
+            smt.push_str(&format!("(assert (distinct {}))\n", group.join(" ")));
+        }
     }
 }
 
@@ -1260,13 +1347,14 @@ impl SmtDagEmitter {
         match e {
             BvExpr::Param(i) => return format!("arg_{}", i),
             BvExpr::Const(v) => return format!("#x{:016x}", *v as u64),
+            BvExpr::SymAddr(s) => return s.clone(),
             _ => {}
         }
         if let Some(name) = self.memo.get(e) {
             return name.clone();
         }
         let body = match e {
-            BvExpr::Param(_) | BvExpr::Const(_) => unreachable!(),
+            BvExpr::Param(_) | BvExpr::Const(_) | BvExpr::SymAddr(_) => unreachable!(),
             BvExpr::Neg(a) => format!("(bvneg {})", self.emit(a)),
             BvExpr::BitNot(a) => format!("(bvnot {})", self.emit(a)),
             BvExpr::BoolNot(_)
@@ -1403,6 +1491,18 @@ pub(super) fn check_bv64_equivalence_full(
             _ => {}
         }
     }
+    let mut sym_addrs = std::collections::BTreeSet::new();
+    mir_expr.collect_sym_addrs(&mut sym_addrs);
+    mir_trap.collect_sym_addrs(&mut sym_addrs);
+    llvm_expr.collect_sym_addrs(&mut sym_addrs);
+    llvm_trap.collect_sym_addrs(&mut sym_addrs);
+    for r in fn_requires {
+        r.collect_sym_addrs(&mut sym_addrs);
+    }
+    for c in emitted_assume_checks {
+        c.collect_sym_addrs(&mut sym_addrs);
+    }
+    emit_sym_addr_decls_and_axioms(&sym_addrs, &mut smt);
     let mut dag = SmtDagEmitter::new();
     let req_syms: Vec<String> = fn_requires.iter().map(|r| dag.emit_bool(r)).collect();
     let mir_trap_sym = dag.emit_bool(mir_trap);

@@ -378,3 +378,363 @@ join:
         rep_b2_6_bad
     );
 }
+
+#[test]
+fn tv_round19_blocks_all_codex_r18_part_b1_and_b2_findings() {
+    let one_prog = taut_syntax::parse("pub pure fn ret_one() Int { 1 }\n").unwrap();
+    let zero_prog = taut_syntax::parse("pub pure fn ret_zero() Int { 0 }\n").unwrap();
+    let id_prog = taut_syntax::parse("pub pure fn id_x(x Int) Int { x }\n").unwrap();
+    let six_prog = taut_syntax::parse("pub pure fn ret_six() Int { 6 }\n").unwrap();
+
+    // -------------------------------------------------------------------------
+    // Part B1 P1: Conditional poison dividend (`or disjoint %x, 1`) divided by `-1` in `sdiv`
+    //             is IMMEDIATE UB even when the lane is unused (`divisor != -1 || la_def`)!
+    // -------------------------------------------------------------------------
+    let cond_poison_sdiv_neg1_ir = r#"
+define i64 @taut_fn_id_x(i64 %arg_0) {
+entry:
+  %v0 = insertelement <2 x i64> poison, i64 %arg_0, i64 0
+  %v1 = insertelement <2 x i64> %v0, i64 %arg_0, i64 1
+  %disj = or disjoint <2 x i64> %v1, <i64 1, i64 0>
+  %q = sdiv <2 x i64> %disj, <i64 -1, i64 1>
+  %e = extractelement <2 x i64> %q, i64 1
+  ret i64 %e
+}
+"#;
+    let rep_b1_p1_bad =
+        validate_program_lowering_with_opts(&id_prog, cond_poison_sdiv_neg1_ir, true).unwrap();
+    assert!(
+        !rep_b1_p1_bad.ok && rep_b1_p1_bad.proved == 0 && rep_b1_p1_bad.failed == 1,
+        "R18 B1 P1: unused `sdiv` with conditional poison dividend (`or disjoint %x, 1`) and divisor `-1` MUST fail closed: {:?}",
+        rep_b1_p1_bad
+    );
+    // Positive control: dividing the exact same conditional poison lane by `2` (never `-1` or `0`)
+    // and extracting ONLY defined lane 1 is well-defined per LLVM poison semantics!
+    let cond_poison_sdiv_pos_ir = cond_poison_sdiv_neg1_ir.replace("<i64 -1, i64 1>", "<i64 2, i64 1>");
+    let rep_b1_p1_ok =
+        validate_program_lowering_with_opts(&id_prog, &cond_poison_sdiv_pos_ir, true).unwrap();
+    assert!(
+        rep_b1_p1_ok.ok && rep_b1_p1_ok.proved == 1,
+        "R18 B1 P1 positive control (`sdiv` conditional poison dividend by `2`, unused lane 0) must prove: {:?}",
+        rep_b1_p1_ok
+    );
+
+    // -------------------------------------------------------------------------
+    // Part B1 P2: Constant-poison dividend (`add nsw INT_MAX, 1`) in `udiv` by `1` propagates
+    //             lazily as poison (no false rejection when unused), while `sdiv` by `-1` or
+    //             extracting the poisoned lane MUST fail closed!
+    // -------------------------------------------------------------------------
+    let const_poison_udiv_ok_ir = r#"
+define i64 @taut_fn_ret_six() {
+entry:
+  %ov = add nsw <2 x i64> <i64 9223372036854775807, i64 10>, <i64 1, i64 2>
+  %q = udiv <2 x i64> %ov, <i64 1, i64 2>
+  %e = extractelement <2 x i64> %q, i64 1
+  ret i64 %e
+}
+"#;
+    let rep_b1_p2_ok =
+        validate_program_lowering_with_opts(&six_prog, const_poison_udiv_ok_ir, true).unwrap();
+    assert!(
+        rep_b1_p2_ok.ok && rep_b1_p2_ok.proved == 1,
+        "R18 B1 P2: unused constant-poison dividend in `udiv` by `1` MUST propagate lazily and prove: {:?}",
+        rep_b1_p2_ok
+    );
+    let const_poison_sdiv_neg1_bad_ir = const_poison_udiv_ok_ir
+        .replace("udiv <2 x i64> %ov, <i64 1, i64 2>", "sdiv <2 x i64> %ov, <i64 -1, i64 2>");
+    let rep_b1_p2_bad1 =
+        validate_program_lowering_with_opts(&six_prog, &const_poison_sdiv_neg1_bad_ir, true).unwrap();
+    assert!(
+        !rep_b1_p2_bad1.ok && rep_b1_p2_bad1.failed == 1,
+        "R18 B1 P2: constant-poison dividend in `sdiv` by `-1` MUST fail closed (immediate UB): {:?}",
+        rep_b1_p2_bad1
+    );
+    let const_poison_udiv_extract_bad_ir =
+        const_poison_udiv_ok_ir.replace("extractelement <2 x i64> %q, i64 1", "extractelement <2 x i64> %q, i64 0");
+    let rep_b1_p2_bad2 =
+        validate_program_lowering_with_opts(&six_prog, &const_poison_udiv_extract_bad_ir, true).unwrap();
+    assert!(
+        !rep_b1_p2_bad2.ok && rep_b1_p2_bad2.failed == 1,
+        "R18 B1 P2: extracting poisoned lane 0 after `udiv` MUST fail closed: {:?}",
+        rep_b1_p2_bad2
+    );
+
+    // -------------------------------------------------------------------------
+    // Part B2 P1-1: Raw frozen integer matching interior offset of `@A` (or `$heap_` alloc)
+    //               MUST fail closed in `inttoptr` (never forge interior pointers)!
+    // -------------------------------------------------------------------------
+    let p1_1_global_interior_ir = r#"
+@A = global [2 x i64] zeroinitializer
+
+define i64 @taut_fn_ret_one() {
+entry:
+  %a = ptrtoint ptr @A to i64
+  %raw = freeze i64 -6917529027641081848
+  %p = inttoptr i64 %raw to ptr
+  %q = getelementptr i64, ptr @A, i64 1
+  %eq = icmp eq ptr %p, %q
+  %r = zext i1 %eq to i64
+  ret i64 %r
+}
+"#;
+    let rep_p1_1a =
+        validate_program_lowering_with_opts(&one_prog, p1_1_global_interior_ir, true).unwrap();
+    assert!(
+        !rep_p1_1a.ok && rep_p1_1a.proved == 0 && rep_p1_1a.failed == 1,
+        "R18 B2 P1-1a: raw frozen integer forging interior pointer of `@A` MUST fail closed: {:?}",
+        rep_p1_1a
+    );
+    let p1_1_heap_interior_ir = r#"
+define i64 @taut_fn_ret_zero() {
+entry:
+  %h = call i64 @taut_rc_alloc(i64 1, i64 2)
+  %raw = freeze i64 -6917529027641081848
+  %p = inttoptr i64 %raw to ptr
+  %v = load i64, ptr %p, align 8
+  ret i64 %v
+}
+"#;
+    let rep_p1_1b =
+        validate_program_lowering_with_opts(&zero_prog, p1_1_heap_interior_ir, true).unwrap();
+    assert!(
+        !rep_p1_1b.ok && rep_p1_1b.proved == 0 && rep_p1_1b.failed == 1,
+        "R18 B2 P1-1b: raw frozen integer forging interior pointer of `taut_rc_alloc` MUST fail closed: {:?}",
+        rep_p1_1b
+    );
+
+    // -------------------------------------------------------------------------
+    // Part B2 P1-2: Address-derived GEP index (`lshr (ptrtoint @A), 63`) MUST fail closed
+    //               and NEVER constant-fold to `1`!
+    // -------------------------------------------------------------------------
+    let p1_2_gep_idx_ir = r#"
+@A = global i64 0
+@B = global [2 x i64] zeroinitializer
+
+define i64 @taut_fn_ret_zero() {
+entry:
+  %a = ptrtoint ptr @A to i64
+  %i = lshr i64 %a, 63
+  %p = getelementptr i64, ptr @B, i64 %i
+  %x = ptrtoint ptr %p to i64
+  %b = ptrtoint ptr @B to i64
+  %eq = icmp eq i64 %x, %b
+  %r = zext i1 %eq to i64
+  ret i64 %r
+}
+"#;
+    let rep_p1_2 =
+        validate_program_lowering_with_opts(&zero_prog, p1_2_gep_idx_ir, true).unwrap();
+    assert!(
+        !rep_p1_2.ok && rep_p1_2.proved == 0 && rep_p1_2.failed == 1,
+        "R18 B2 P1-2: GEP index `lshr (ptrtoint @A), 63` MUST fail closed: {:?}",
+        rep_p1_2
+    );
+
+    // -------------------------------------------------------------------------
+    // Part B2 P1-3: Container metadata/indexing (`__tn_list_filled` len & `__tn_list_get` idx)
+    //               derived from `ptrtoint` MUST fail closed!
+    // -------------------------------------------------------------------------
+    let p1_3_list_filled_ir = r#"
+@A = global i64 0
+
+define i64 @taut_fn_ret_one() {
+entry:
+  %a = ptrtoint ptr @A to i64
+  %n = lshr i64 %a, 63
+  %l = call i64 @__tn_list_filled(i64 %n, i64 0)
+  %r = call i64 @__tn_rc_len(i64 %l)
+  ret i64 %r
+}
+"#;
+    let rep_p1_3a =
+        validate_program_lowering_with_opts(&one_prog, p1_3_list_filled_ir, true).unwrap();
+    assert!(
+        !rep_p1_3a.ok && rep_p1_3a.proved == 0 && rep_p1_3a.failed == 1,
+        "R18 B2 P1-3a: `__tn_list_filled` with `ptrtoint`-derived len MUST fail closed: {:?}",
+        rep_p1_3a
+    );
+    let p1_3_list_get_idx_ir = r#"
+@A = global i64 0
+
+define i64 @taut_fn_ret_zero() {
+entry:
+  %a = ptrtoint ptr @A to i64
+  %idx = lshr i64 %a, 63
+  %l = call i64 @__tn_list_filled(i64 2, i64 0)
+  %r = call i64 @__tn_list_get(i64 %l, i64 %idx)
+  ret i64 %r
+}
+"#;
+    let rep_p1_3b =
+        validate_program_lowering_with_opts(&zero_prog, p1_3_list_get_idx_ir, true).unwrap();
+    assert!(
+        !rep_p1_3b.ok && rep_p1_3b.proved == 0 && rep_p1_3b.failed == 1,
+        "R18 B2 P1-3b: `__tn_list_get` with `ptrtoint`-derived index MUST fail closed: {:?}",
+        rep_p1_3b
+    );
+
+    // -------------------------------------------------------------------------
+    // Part B2 P1-4: Overflow flag (field 1) of `uadd.with.overflow` on `ptrtoint` MUST carry
+    //               `DERIVED` provenance and NEVER fold to `true`!
+    // -------------------------------------------------------------------------
+    let p1_4_ov_flag_ir = r#"
+@A = global i64 0
+
+define i64 @taut_fn_ret_one() {
+entry:
+  %a = ptrtoint ptr @A to i64
+  %t = call { i64, i1 } @llvm.uadd.with.overflow.i64(i64 %a, i64 -9223372036854775808)
+  %c = extractvalue { i64, i1 } %t, 1
+  br i1 %c, label %yes, label %no
+yes:
+  ret i64 1
+no:
+  ret i64 0
+}
+"#;
+    let rep_p1_4 =
+        validate_program_lowering_with_opts(&one_prog, p1_4_ov_flag_ir, true).unwrap();
+    assert!(
+        !rep_p1_4.ok && rep_p1_4.proved == 0 && rep_p1_4.failed == 1,
+        "R18 B2 P1-4: `uadd.with.overflow` flag field 1 on `ptrtoint @A` MUST fail closed: {:?}",
+        rep_p1_4
+    );
+
+    // -------------------------------------------------------------------------
+    // Part B2 P1-5 & P1-6: Loop cutpoint `fcmp` on bitcast `ptrtoint` AND loop-carried
+    //                      address-derived slot mutation MUST BOTH fail closed!
+    // -------------------------------------------------------------------------
+    let loop_prog = taut_syntax::parse(
+        r#"
+pub pure fn count_up(n Int) Int {
+    var i = 0
+    while i < n {
+        i = i + 1
+    }
+    i
+}
+"#,
+    )
+    .unwrap();
+    let p1_5_loop_clean_ir = r#"
+define i64 @taut_fn_count_up(i64 %arg_0) {
+entry:
+  %v_n_0 = alloca i64, align 8
+  %v_i_1 = alloca i64, align 8
+  store i64 %arg_0, ptr %v_n_0, align 8
+  store i64 0, ptr %v_i_1, align 8
+  br label %hdr
+hdr:
+  %iv = load i64, ptr %v_i_1, align 8
+  %nv = load i64, ptr %v_n_0, align 8
+  %cmp = icmp slt i64 %iv, %nv
+  br i1 %cmp, label %body, label %exit
+body:
+  %iv_b = load i64, ptr %v_i_1, align 8
+  %nxt = add i64 %iv_b, 1
+  store i64 %nxt, ptr %v_i_1, align 8
+  br label %hdr
+exit:
+  %out = load i64, ptr %v_i_1, align 8
+  ret i64 %out
+}
+"#;
+    let rep_loop_clean =
+        validate_program_lowering_with_opts(&loop_prog, p1_5_loop_clean_ir, false).unwrap();
+    assert!(
+        rep_loop_clean.ok && rep_loop_clean.proved == 1,
+        "R18 B2 loop cutpoint baseline must prove before fault injection: {:?}",
+        rep_loop_clean
+    );
+
+    let p1_5_loop_fcmp_ir = r#"
+@A = global i64 0
+
+define i64 @taut_fn_count_up(i64 %arg_0) {
+entry:
+  %v_n_0 = alloca i64, align 8
+  %v_i_1 = alloca i64, align 8
+  store i64 %arg_0, ptr %v_n_0, align 8
+  store i64 0, ptr %v_i_1, align 8
+  br label %hdr
+hdr:
+  %iv = load i64, ptr %v_i_1, align 8
+  %nv = load i64, ptr %v_n_0, align 8
+  %cmp = icmp slt i64 %iv, %nv
+  br i1 %cmp, label %body, label %exit
+body:
+  %iv_b = load i64, ptr %v_i_1, align 8
+  %a = ptrtoint ptr @A to i64
+  %f = bitcast i64 %a to double
+  %fc = fcmp olt double %f, 0.0
+  br i1 %fc, label %yes, label %no
+yes:
+  %nxt = add i64 %iv_b, 1
+  store i64 %nxt, ptr %v_i_1, align 8
+  br label %hdr
+no:
+  store i64 999, ptr %v_i_1, align 8
+  br label %hdr
+exit:
+  %out = load i64, ptr %v_i_1, align 8
+  ret i64 %out
+}
+"#;
+    let rep_p1_5 =
+        validate_program_lowering_with_opts(&loop_prog, p1_5_loop_fcmp_ir, false).unwrap();
+    assert!(
+        !rep_p1_5.ok
+            && rep_p1_5.proved == 0
+            && rep_p1_5.failed == 1
+            && matches!(
+                &rep_p1_5.functions[0].status,
+                TvStatus::Mismatch { counterexample }
+                    if counterexample.contains("floating-point comparison on bitcast")
+            ),
+        "R18 B2 P1-5: loop cutpoint `fcmp` on bitcast `ptrtoint @A` MUST fail closed specifically on fcmp guard: {:?}",
+        rep_p1_5
+    );
+
+    let p1_6_loop_carried_taint_ir = r#"
+@A = global i64 0
+
+define i64 @taut_fn_count_up(i64 %arg_0) {
+entry:
+  %v_n_0 = alloca i64, align 8
+  %v_i_1 = alloca i64, align 8
+  store i64 %arg_0, ptr %v_n_0, align 8
+  store i64 0, ptr %v_i_1, align 8
+  br label %hdr
+hdr:
+  %iv = load i64, ptr %v_i_1, align 8
+  %nv = load i64, ptr %v_n_0, align 8
+  %cmp = icmp slt i64 %iv, %nv
+  br i1 %cmp, label %body, label %exit
+body:
+  %iv_b = load i64, ptr %v_i_1, align 8
+  %a = ptrtoint ptr @A to i64
+  %bit = lshr i64 %a, 63
+  %nxt = add i64 %iv_b, %bit
+  store i64 %nxt, ptr %v_i_1, align 8
+  br label %hdr
+exit:
+  %out = load i64, ptr %v_i_1, align 8
+  ret i64 %out
+}
+"#;
+    let rep_p1_6 =
+        validate_program_lowering_with_opts(&loop_prog, p1_6_loop_carried_taint_ir, false).unwrap();
+    assert!(
+        !rep_p1_6.ok
+            && rep_p1_6.proved == 0
+            && rep_p1_6.failed == 1
+            && matches!(
+                &rep_p1_6.functions[0].status,
+                TvStatus::Mismatch { counterexample }
+                    if counterexample.contains("address-tainted slot")
+                        || counterexample.contains("SymAddr")
+            ),
+        "R18 B2 P1-6: loop induction storing `ptrtoint`-derived `%bit = lshr %a, 63` MUST fail closed: {:?}",
+        rep_p1_6
+    );
+}

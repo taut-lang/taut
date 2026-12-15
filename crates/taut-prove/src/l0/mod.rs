@@ -1262,6 +1262,39 @@ impl L0Env {
         self.invalidate_bytes_for_var(name);
     }
 
+    /// Removes L0 value facts keyed ONLY by exact `name` (leaving dotted sibling fields `name.*`
+    /// intact while still preserving static scalar type annotations). Used when mutating a packed
+    /// bitfield field `f.x = v` invalidates packed `f` without discarding sibling `f.y`.
+    pub fn widen_exact_var(&mut self, name: &str) {
+        self.ints.remove(name);
+        self.bools.remove(name);
+        self.floats.remove(name);
+        self.finite_floats.remove(name);
+        self.nonzero_floats.remove(name);
+        self.bit_masks.remove(name);
+        self.bit_pack_bindings
+            .retain(|k, spec| k != name && !spec.mentions_var(name));
+        self.bit_expr_aliases
+            .retain(|k, e| k != name && !Self::expr_mentions_var_matching(e, name));
+        self.diffs.retain(|(a, b), _| a != name && b != name);
+        self.diff_aliases
+            .retain(|k, (a, b, _)| k != name && a != name && b != name);
+        self.eliminate_linear_exact_var(name);
+        self.product_lbs.retain(|k, pairs| {
+            if k == name {
+                return false;
+            }
+            pairs.retain(|(a, b)| a != name && b != name);
+            !pairs.is_empty()
+        });
+        self.elem_ints.remove(name);
+        self.bytestr_lits.remove(name);
+        self.fn_var_ret_tys.remove(name);
+        self.proved_calls
+            .retain(|c| !proved_call_mentions_var(c, name));
+        self.invalidate_bytes_for_var(name);
+    }
+
     /// Removes ALL L0 facts keyed by `name` (including static `int_kinds` / `float_precisions`)
     /// as well as any dotted record field (`name.*`) or symbolic length (`__len__<name>*`).
     /// Must be called whenever a variable is shadowed (`let p = other`) or a fresh temp is reset.

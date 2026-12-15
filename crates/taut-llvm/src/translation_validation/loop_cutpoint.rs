@@ -1,15 +1,16 @@
 use super::llvm_eval::{
     LlvmMemState, RET_FLAG_PTRTOINT_ANY, RET_FLAG_UNNAMED_ADDR, TvLlvmFn, canon_llvm_local_sym,
     check_ptrtoint_icmp, check_unnamed_addr_binop, check_unnamed_addr_cast,
-    check_unnamed_addr_icmp, downgrade_taint_to_derived, eval_llvm_agg_load, eval_llvm_agg_store,
+    check_unnamed_addr_icmp, compute_binop_taints, downgrade_taint_to_derived, eval_llvm_agg_load, eval_llvm_agg_store,
     eval_llvm_block_with_assumes, eval_llvm_extractvalue, eval_llvm_gep, eval_llvm_insertvalue,
     eval_llvm_inttoptr_checked, eval_llvm_ptrtoint, eval_llvm_select, eval_llvm_slot_set_stmt,
-    eval_llvm_value_expr, extract_llvm_ptr_operand, is_llvm_overflow_trap_block,
-    is_llvm_preempt_poll_rhs, join_taints, parse_llvm_bv64_bits, parse_llvm_direct_call,
-    parse_llvm_operand, record_llvm_cast_flag_definedness, record_llvm_div_rem_definedness,
-    record_llvm_icmp_samesign_definedness, scan_llvm_token, split_llvm_assignment,
-    split_top_level_commas, strip_llvm_metadata, try_eval_llvm_intrinsic,
-    try_eval_llvm_overflow_op_with_flag, try_match_canonical_preempt_poll,
+    eval_llvm_value_expr, eval_portable_sym_addr_icmp, extract_llvm_ptr_operand,
+    is_llvm_overflow_trap_block, is_llvm_preempt_poll_rhs, parse_llvm_bv64_bits,
+    parse_llvm_direct_call, parse_llvm_operand, record_llvm_cast_flag_definedness,
+    record_llvm_div_rem_definedness, record_llvm_icmp_samesign_definedness, scan_llvm_token,
+    split_llvm_assignment, split_top_level_commas, strip_llvm_metadata, try_eval_llvm_intrinsic,
+    try_eval_llvm_overflow_op_with_flag, try_eval_llvm_runtime_call,
+    try_match_canonical_preempt_poll,
 };
 use super::mir_eval::TvMirCtx;
 use super::*;
@@ -96,7 +97,7 @@ fn eval_llvm_segment_block(
     stop_label: Option<&str>,
     break_label: Option<&str>,
     mut regs: BTreeMap<String, BvExpr>,
-    mut ov_flags: BTreeMap<String, BvExpr>,
+    mut ov_flags: BTreeMap<String, (BvExpr, u8)>,
     mut mem: Box<LlvmMemState>,
     mut path_cond: BvExpr,
     assume_checks: &mut Vec<BvExpr>,
@@ -478,12 +479,13 @@ fn eval_llvm_segment_block(
                 if let Some(fv) = flag_opt {
                     let aid = mem.alloc_agg_id();
                     mem.agg_fields.insert((aid, 0), val.clone());
+                    mem.agg_fields.insert((aid, 1), fv.clone());
                     if val_flags != 0 {
                         mem.agg_field_taints.insert((aid, 0), val_flags);
+                        mem.agg_field_taints.insert((aid, 1), val_flags);
                     }
-                    mem.agg_fields.insert((aid, 1), fv.clone());
                     mem.agg_handles.insert(dst.clone(), BvExpr::Const(aid));
-                    ov_flags.insert(dst.clone(), fv);
+                    ov_flags.insert(dst.clone(), (fv, val_flags));
                 } else {
                     ov_flags.remove(&dst);
                     mem.agg_handles.remove(&dst);
@@ -522,232 +524,15 @@ fn eval_llvm_segment_block(
                 }
             }
             if let Some((sym, cargs, arg_taints)) = parse_llvm_direct_call(rhs, &regs, &mut mem)? {
-                if sym == "taut_rc_alloc" && cargs.len() >= 2 {
-                    if let (BvExpr::Const(tag), BvExpr::Const(nfields)) = (&cargs[0], &cargs[1]) {
-                        let lu = (*nfields).max(0);
-                        let cap = lu.max(1);
-                        let (base, hid) = mem.alloc_synthetic_heap_base("enum");
-                        mem.enum_tags.insert(hid, *tag);
-                        mem.list_lens.insert(hid, lu);
-                        mem.slots.insert(LlvmMemState::slot_key(&base, 0), BvExpr::Const(1));
-                        mem.slots.insert(LlvmMemState::slot_key(&base, 1), BvExpr::Const(*tag));
-                        mem.slots.insert(LlvmMemState::slot_key(&base, 2), BvExpr::Const(lu));
-                        mem.slots.insert(LlvmMemState::slot_key(&base, 3), BvExpr::Const(cap));
-                        mem.slots.insert(LlvmMemState::slot_key(&base, 4), BvExpr::Const(0));
-                        for fi in 0..cap.min(64) {
-                            mem.slots.insert(LlvmMemState::slot_key(&base, 5 + fi), BvExpr::Const(0));
-                            mem.enum_slots.insert((hid, fi), BvExpr::Const(0));
-                        }
-                        regs.insert(dst, BvExpr::Const(hid));
-                        continue;
-                    }
-                }
-                if matches!(sym.as_str(), "__tn_rc_ensure_unique" | "taut_rc_ensure_unique")
-                    && cargs.len() == 1
-                {
-                    if let BvExpr::Const(old_hid) = &cargs[0] {
-                        let (base, new_hid) = mem.alloc_synthetic_heap_base("cow");
-                        let tg_val = mem.enum_tags.get(old_hid).copied().unwrap_or(0);
-                        let ll_val = mem.list_lens.get(old_hid).copied().unwrap_or(0);
-                        let old_cap = mem
-                            .ptr_handles
-                            .get(old_hid)
-                            .and_then(|(ob, oo)| mem.slots.get(&LlvmMemState::slot_key(ob, oo + 3)))
-                            .and_then(|v| match v {
-                                BvExpr::Const(c) => Some(*c),
-                                _ => None,
-                            })
-                            .unwrap_or_else(|| ll_val.max(1))
-                            .max(1);
-                        mem.slots.insert(LlvmMemState::slot_key(&base, 0), BvExpr::Const(1));
-                        mem.slots.insert(LlvmMemState::slot_key(&base, 1), BvExpr::Const(tg_val));
-                        mem.slots.insert(LlvmMemState::slot_key(&base, 2), BvExpr::Const(ll_val));
-                        mem.slots.insert(LlvmMemState::slot_key(&base, 3), BvExpr::Const(old_cap));
-                        mem.slots.insert(LlvmMemState::slot_key(&base, 4), BvExpr::Const(0));
-                        if let Some(&tg) = mem.enum_tags.get(old_hid) {
-                            mem.enum_tags.insert(new_hid, tg);
-                        }
-                        if let Some(&ll) = mem.list_lens.get(old_hid) {
-                            mem.list_lens.insert(new_hid, ll);
-                            for idx_i in 0..ll {
-                                if let Some(v) = mem.enum_slots.get(&(*old_hid, idx_i)).cloned() {
-                                    let sk = LlvmMemState::slot_key(&base, 5 + idx_i);
-                                    let tf = mem.get_enum_slot_taint((*old_hid, idx_i));
-                                    mem.slots.insert(sk.clone(), v.clone());
-                                    mem.enum_slots.insert((new_hid, idx_i), v);
-                                    mem.set_slot_taint(sk, tf);
-                                    mem.set_enum_slot_taint((new_hid, idx_i), tf);
-                                }
-                            }
-                        }
-                        regs.insert(dst, BvExpr::Const(new_hid));
-                        continue;
-                    }
-                }
-                if sym == "__tn_rc_len" && cargs.len() == 1 {
-                    if let BvExpr::Const(hid) = &cargs[0] {
-                        if let Some(&ll) = mem.list_lens.get(hid) {
-                            regs.insert(dst, BvExpr::Const(ll));
-                            continue;
-                        }
-                    }
-                }
-                if sym == "__tn_list_push" && cargs.len() == 2 {
-                    if let BvExpr::Const(old_hid) = &cargs[0] {
-                        if let Some(&ll) = mem.list_lens.get(old_hid) {
-                            let (base, new_hid) = mem.alloc_synthetic_heap_base("listpush");
-                            if let Some(&tg) = mem.enum_tags.get(old_hid) {
-                                mem.enum_tags.insert(new_hid, tg);
-                            }
-                            for idx_i in 0..ll {
-                                if let Some(v) = mem.enum_slots.get(&(*old_hid, idx_i)).cloned() {
-                                    let sk = LlvmMemState::slot_key(&base, 5 + idx_i);
-                                    let tf = mem.get_enum_slot_taint((*old_hid, idx_i));
-                                    mem.slots.insert(sk.clone(), v.clone());
-                                    mem.enum_slots.insert((new_hid, idx_i), v);
-                                    mem.set_slot_taint(sk, tf);
-                                    mem.set_enum_slot_taint((new_hid, idx_i), tf);
-                                }
-                            }
-                            let new_sk = LlvmMemState::slot_key(&base, 5 + ll);
-                            mem.slots.insert(new_sk.clone(), cargs[1].clone());
-                            mem.enum_slots.insert((new_hid, ll), cargs[1].clone());
-                            let f1 = arg_taints.get(1).copied().unwrap_or(0);
-                            mem.set_slot_taint(new_sk, f1);
-                            mem.set_enum_slot_taint((new_hid, ll), f1);
-                            mem.list_lens.insert(new_hid, ll + 1);
-                            regs.insert(dst, BvExpr::Const(new_hid));
-                            continue;
-                        }
-                    }
-                }
-                if matches!(
-                    sym.as_str(),
-                    "__tn_list_get" | "__tn_list_get_unchecked" | "__tn_list_get_nonnull"
-                ) && cargs.len() == 2
-                {
-                    if let BvExpr::Const(hid) = &cargs[0] {
-                        if let BvExpr::Const(sidx) = &cargs[1] {
-                            if let Some(v) = mem.enum_slots.get(&(*hid, *sidx)).cloned() {
-                                let mut tf = mem.get_enum_slot_taint((*hid, *sidx));
-                                if let Some((b, o)) = mem.resolve_handle_backing(*hid) {
-                                    tf |= mem.get_slot_taint(&LlvmMemState::slot_key(&b, o + 5 + *sidx));
-                                }
-                                if mem.expr_mentions_unnamed_addr(&v) {
-                                    tf |= RET_FLAG_UNNAMED_ADDR;
-                                }
-                                mem.set_reg_taint(&dst, tf);
-                                regs.insert(dst, v);
-                                continue;
-                            }
-                        } else if let Some(&ll) = mem.list_lens.get(hid) {
-                            if ll > 0 {
-                                if let Some(mut acc) = mem.enum_slots.get(&(*hid, ll - 1)).cloned() {
-                                    let mut acc_t = mem.get_enum_slot_taint((*hid, ll - 1));
-                                    let mut ok_all = true;
-                                    for idx_i in (0..ll - 1).rev() {
-                                        if let Some(sv) = mem.enum_slots.get(&(*hid, idx_i)).cloned() {
-                                            let st = mem.get_enum_slot_taint((*hid, idx_i));
-                                            acc_t = join_taints(st, &sv, acc_t, &acc);
-                                            let cond = BvExpr::Cmp(
-                                                "eq",
-                                                Box::new(cargs[1].clone()),
-                                                Box::new(BvExpr::Const(idx_i)),
-                                            );
-                                            acc = BvExpr::Ite(
-                                                Box::new(cond),
-                                                Box::new(sv),
-                                                Box::new(acc),
-                                            )
-                                            .simplify();
-                                        } else {
-                                            ok_all = false;
-                                            break;
-                                        }
-                                    }
-                                    if ok_all {
-                                        if mem.expr_mentions_unnamed_addr(&acc) {
-                                            acc_t |= RET_FLAG_UNNAMED_ADDR;
-                                        }
-                                        mem.set_reg_taint(&dst, acc_t);
-                                        regs.insert(dst, acc);
-                                        continue;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                if sym == "__tn_rc_tag" && cargs.len() == 1 {
-                    if let BvExpr::Const(hid) = &cargs[0] {
-                        if let Some(&tag) = mem.enum_tags.get(hid) {
-                            regs.insert(dst, BvExpr::Const(tag));
-                            continue;
-                        }
-                    }
-                }
-                if sym == "__tn_slot_get" && cargs.len() == 2 {
-                    if let (BvExpr::Const(hid), BvExpr::Const(sidx)) = (&cargs[0], &cargs[1]) {
-                        if let Some(v) = mem.enum_slots.get(&(*hid, *sidx)).cloned() {
-                            let mut tf = mem.get_enum_slot_taint((*hid, *sidx));
-                            if let Some((b, o)) = mem.resolve_handle_backing(*hid) {
-                                tf |= mem.get_slot_taint(&LlvmMemState::slot_key(&b, o + 5 + *sidx));
-                            }
-                            if mem.expr_mentions_unnamed_addr(&v) {
-                                tf |= RET_FLAG_UNNAMED_ADDR;
-                            }
-                            mem.set_reg_taint(&dst, tf);
-                            regs.insert(dst, v);
-                            continue;
-                        }
-                    }
-                }
-                if sym == "__tn_record_new" {
-                    let (base, hid) = mem.alloc_synthetic_heap_base("heaprec");
-                    let cap = cargs
-                        .first()
-                        .and_then(|v| match v {
-                            BvExpr::Const(n) => Some((*n).max(1)),
-                            _ => None,
-                        })
-                        .unwrap_or(1);
-                    mem.slots.insert(LlvmMemState::slot_key(&base, 0), BvExpr::Const(1));
-                    mem.slots.insert(LlvmMemState::slot_key(&base, 1), BvExpr::Const(0));
-                    mem.slots.insert(LlvmMemState::slot_key(&base, 2), BvExpr::Const(0));
-                    mem.slots.insert(LlvmMemState::slot_key(&base, 3), BvExpr::Const(cap));
-                    mem.slots.insert(LlvmMemState::slot_key(&base, 4), BvExpr::Const(0));
-                    for fi in 0..cap.min(64) {
-                        mem.slots.insert(LlvmMemState::slot_key(&base, 5 + fi), BvExpr::Const(0));
-                        mem.enum_slots.insert((hid, fi), BvExpr::Const(0));
-                    }
-                    regs.insert(dst, BvExpr::Const(hid));
+                if try_eval_llvm_runtime_call(
+                    &sym,
+                    &cargs,
+                    &arg_taints,
+                    &dst,
+                    &mut regs,
+                    &mut mem,
+                )? {
                     continue;
-                }
-                if sym == "__tn_record_get" && cargs.len() == 2 {
-                    if let (BvExpr::Const(hid), BvExpr::Const(fidx)) = (&cargs[0], &cargs[1]) {
-                        if let Some((base, off)) = mem.ptr_handles.get(hid).cloned() {
-                            let sk = LlvmMemState::slot_key(&base, off + 5 + *fidx);
-                            if let Some(v) = mem.slots.get(&sk).cloned() {
-                                let mut tf = mem.get_slot_taint(&sk);
-                                if mem.expr_mentions_unnamed_addr(&v) {
-                                    tf |= RET_FLAG_UNNAMED_ADDR;
-                                }
-                                mem.set_reg_taint(&dst, tf);
-                                regs.insert(dst, v);
-                                continue;
-                            }
-                        }
-                    }
-                }
-                if sym == "__tn_record_set" && cargs.len() == 3 {
-                    if let (BvExpr::Const(hid), BvExpr::Const(fidx)) = (&cargs[0], &cargs[1]) {
-                        if let Some((base, off)) = mem.ptr_handles.get(hid).cloned() {
-                            let vt = arg_taints.get(2).copied().unwrap_or(0);
-                            mem.write_scalar_slot(&base, off + 5 + *fidx, cargs[2].clone(), vt);
-                            regs.insert(dst, BvExpr::Const(0));
-                            continue;
-                        }
-                    }
                 }
                 if let Some(iv_res) =
                     try_eval_llvm_intrinsic(&sym, &cargs, &path_cond, assume_checks)
@@ -971,6 +756,8 @@ fn eval_llvm_segment_block(
                     if ty_pos + 1 < toks.len() {
                         let v = parse_llvm_operand(toks[ty_pos + 1], &regs)?;
                         check_unnamed_addr_cast(toks[ty_pos + 1], &v, &mem)?;
+                        let tf = mem.operand_taints(toks[ty_pos + 1], &v);
+                        mem.set_reg_taint(&dst, downgrade_taint_to_derived(tf));
                         regs.insert(dst, BvExpr::FpNeg(Box::new(v)));
                         continue;
                     }
@@ -986,6 +773,14 @@ fn eval_llvm_segment_block(
                         let b = parse_llvm_operand(toks[ty_pos + 2], &regs)?;
                         check_unnamed_addr_cast(toks[ty_pos + 1], &a, &mem)?;
                         check_unnamed_addr_cast(toks[ty_pos + 2], &b, &mem)?;
+                        let pf = mem.operand_taints(toks[ty_pos + 1], &a)
+                            | mem.operand_taints(toks[ty_pos + 2], &b);
+                        if (pf & RET_FLAG_PTRTOINT_ANY) != 0 {
+                            return Err(format!(
+                                "{}floating-point comparison on bitcast `ptrtoint` address is non-portable (fail closed)",
+                                TV_HARD_FAIL_PREFIX
+                            ));
+                        }
                         let smt_pred = match pred {
                             "oeq" => "oeq",
                             "une" => "une",
@@ -1043,6 +838,10 @@ fn eval_llvm_segment_block(
                     } else {
                         (raw_a, raw_b)
                     };
+                    if let Some(folded) = eval_portable_sym_addr_icmp(pred, &a, &b, &mem) {
+                        regs.insert(dst, folded);
+                        continue;
+                    }
                     let smt_pred = match pred {
                         "eq" => "eq",
                         "ne" => "ne",
@@ -1081,6 +880,9 @@ fn eval_llvm_segment_block(
                             let b = parse_llvm_operand(toks[ty_pos + 2], &regs)?;
                             check_unnamed_addr_cast(toks[ty_pos + 1], &a, &mem)?;
                             check_unnamed_addr_cast(toks[ty_pos + 2], &b, &mem)?;
+                            let tf = mem.operand_taints(toks[ty_pos + 1], &a)
+                                | mem.operand_taints(toks[ty_pos + 2], &b);
+                            mem.set_reg_taint(&dst, downgrade_taint_to_derived(tf));
                             regs.insert(dst, BvExpr::FpBin(fop, Box::new(a), Box::new(b)).simplify());
                             continue;
                         }
@@ -1119,10 +921,18 @@ fn eval_llvm_segment_block(
                             &raw_b,
                             &mem,
                         )?;
-                        let res_flags = downgrade_taint_to_derived(
-                            mem.operand_taints(toks[ti + 1], &raw_a)
-                                | mem.operand_taints(toks[ti + 2], &raw_b),
-                        ) | (if res_tainted { RET_FLAG_UNNAMED_ADDR } else { 0 });
+                        let res_flags = compute_binop_taints(
+                            sop,
+                            bits,
+                            toks[ti + 1],
+                            &raw_a,
+                            toks[ti + 2],
+                            &raw_b,
+                            res_tainted,
+                            &mem,
+                        );
+                        let ta_raw = mem.operand_taints(toks[ti + 1], &raw_a);
+                        let tb_raw = mem.operand_taints(toks[ti + 2], &raw_b);
                         let (a, b) = if bits < 64 {
                             let signed_in = matches!(sop, "bvashr" | "bvsdiv" | "bvsrem");
                             (
@@ -1133,12 +943,19 @@ fn eval_llvm_segment_block(
                             (raw_a, raw_b)
                         };
                         record_llvm_div_rem_definedness(sop, bits, &a, &b, &path_cond, assume_checks);
-                        let out = BvExpr::Bin(sop, Box::new(a), Box::new(b));
-                        let normed = if bits < 64 {
-                            BvExpr::CastInt { expr: Box::new(out), bits, signed: false }.simplify()
-                        } else {
-                            out.simplify()
-                        };
+                        let normed =
+                            if sop == "bvadd" && bits == 64 && b == BvExpr::Const(0) && tb_raw == 0 {
+                                a
+                            } else if sop == "bvadd" && bits == 64 && a == BvExpr::Const(0) && ta_raw == 0 {
+                                b
+                            } else {
+                                let out = BvExpr::Bin(sop, Box::new(a), Box::new(b));
+                                if bits < 64 {
+                                    BvExpr::CastInt { expr: Box::new(out), bits, signed: false }.simplify()
+                                } else {
+                                    out.simplify()
+                                }
+                            };
                         mem.set_reg_taint(&dst, res_flags);
                         regs.insert(dst, normed);
                         continue;
@@ -1399,10 +1216,27 @@ pub(super) fn try_validate_unbounded_loop_cutpoint(
     // Preserve hoisted entry-block allocas (e.g. inner loop variables initialized inside the outer body).
     let mut sym_llvm_mem = llvm_pre_mem.clone();
     let tracked_allocas: BTreeSet<String> = var_to_alloca.values().cloned().collect();
+    for vname in &var_names {
+        let ak = &var_to_alloca[vname];
+        let pre_t = llvm_pre_mem.get_slot_taint(ak)
+            | llvm_pre_mem
+                .slots
+                .get(ak)
+                .map_or(0, |e| llvm_pre_mem.expr_intrinsic_taint(e));
+        if (pre_t & (RET_FLAG_PTRTOINT_ANY | RET_FLAG_UNNAMED_ADDR)) != 0 {
+            return Ok(Some(TvStatus::Mismatch {
+                counterexample: format!(
+                    "{}LLVM loop-carried slot `{}` enters loop with address-tainted provenance (fail closed)",
+                    TV_HARD_FAIL_PREFIX, ak
+                ),
+            }));
+        }
+    }
     for (k, vname) in var_names.iter().enumerate() {
         let sym = BvExpr::Param(num_params + k);
         sym_mir_state.insert(vname.clone(), sym.clone());
         sym_llvm_mem.slots.insert(var_to_alloca[vname].clone(), sym);
+        sym_llvm_mem.slot_taints.remove(&var_to_alloca[vname]);
     }
 
     // 5. Evaluate MIR Header Guard, 1-Step Body, and Exit from arbitrary symbolic state `s`.
@@ -1626,6 +1460,49 @@ pub(super) fn try_validate_unbounded_loop_cutpoint(
                     ));
                 }
             }
+            // P1-6: Reject any loop-carried or mutated slot carrying address-dependent provenance!
+            for (k, &t) in &m.slot_taints {
+                let expr_t = m.slots.get(k).map_or(0, |e| m.expr_intrinsic_taint(e));
+                let eff_t = t | expr_t;
+                if (eff_t & (RET_FLAG_PTRTOINT_ANY | RET_FLAG_UNNAMED_ADDR)) != 0
+                    && (tracked_allocas.contains(k)
+                        || symbolized_extra_slots.contains(k)
+                        || sym_llvm_mem.get_slot_taint(k) != eff_t
+                        || m.slots.get(k) != sym_llvm_mem.slots.get(k))
+                {
+                    return Err(format!(
+                        "{}LLVM cutpoint loop carries/mutates address-tainted slot `{}` (fail closed)",
+                        TV_HARD_FAIL_PREFIX, k
+                    ));
+                }
+            }
+            for (k, v) in &m.slots {
+                let expr_t = m.expr_intrinsic_taint(v);
+                if (expr_t & (RET_FLAG_PTRTOINT_ANY | RET_FLAG_UNNAMED_ADDR)) != 0
+                    && (tracked_allocas.contains(k)
+                        || symbolized_extra_slots.contains(k)
+                        || sym_llvm_mem.slots.get(k) != Some(v))
+                {
+                    return Err(format!(
+                        "{}LLVM cutpoint loop stores address-dependent `SymAddr` into slot `{}` (fail closed)",
+                        TV_HARD_FAIL_PREFIX, k
+                    ));
+                }
+            }
+            for (&ek, &t) in &m.enum_slot_taints {
+                let expr_t = m.enum_slots.get(&ek).map_or(0, |e| m.expr_intrinsic_taint(e));
+                let eff_t = t | expr_t;
+                if (eff_t & (RET_FLAG_PTRTOINT_ANY | RET_FLAG_UNNAMED_ADDR)) != 0
+                    && (symbolized_extra_enum_slots.contains(&ek)
+                        || sym_llvm_mem.get_enum_slot_taint(ek) != eff_t
+                        || m.enum_slots.get(&ek) != sym_llvm_mem.enum_slots.get(&ek))
+                {
+                    return Err(format!(
+                        "{}LLVM cutpoint loop carries/mutates address-tainted heap slot {:?} (fail closed)",
+                        TV_HARD_FAIL_PREFIX, ek
+                    ));
+                }
+            }
             Ok(())
         };
         if let Err(reason) = check_meta_unchanged(&llvm_hdr_mem)
@@ -1661,15 +1538,16 @@ pub(super) fn try_validate_unbounded_loop_cutpoint(
                 continue;
             }
             let orig = sym_llvm_mem.slots.get(&k);
-            let changed_hdr = llvm_hdr_mem.slots.get(&k) != orig;
+            let orig_t = sym_llvm_mem.get_slot_taint(&k);
+            let changed_hdr = llvm_hdr_mem.slots.get(&k) != orig || llvm_hdr_mem.get_slot_taint(&k) != orig_t;
             let changed_step = llvm_step
                 .loop_mem
                 .as_ref()
-                .is_some_and(|m| m.slots.get(&k) != orig);
+                .is_some_and(|m| m.slots.get(&k) != orig || m.get_slot_taint(&k) != orig_t);
             let changed_brk = llvm_step
                 .break_mem
                 .as_ref()
-                .is_some_and(|m| m.slots.get(&k) != orig);
+                .is_some_and(|m| m.slots.get(&k) != orig || m.get_slot_taint(&k) != orig_t);
             if changed_hdr || changed_step || changed_brk {
                 newly_mutated.push(k);
             }
@@ -1690,15 +1568,17 @@ pub(super) fn try_validate_unbounded_loop_cutpoint(
                 continue;
             }
             let orig = sym_llvm_mem.enum_slots.get(&k);
-            let changed_hdr = llvm_hdr_mem.enum_slots.get(&k) != orig;
+            let orig_t = sym_llvm_mem.get_enum_slot_taint(k);
+            let changed_hdr =
+                llvm_hdr_mem.enum_slots.get(&k) != orig || llvm_hdr_mem.get_enum_slot_taint(k) != orig_t;
             let changed_step = llvm_step
                 .loop_mem
                 .as_ref()
-                .is_some_and(|m| m.enum_slots.get(&k) != orig);
+                .is_some_and(|m| m.enum_slots.get(&k) != orig || m.get_enum_slot_taint(k) != orig_t);
             let changed_brk = llvm_step
                 .break_mem
                 .as_ref()
-                .is_some_and(|m| m.enum_slots.get(&k) != orig);
+                .is_some_and(|m| m.enum_slots.get(&k) != orig || m.get_enum_slot_taint(k) != orig_t);
             if changed_hdr || changed_step || changed_brk {
                 newly_mutated_enum.push(k);
             }
@@ -1922,6 +1802,70 @@ pub(super) fn try_validate_unbounded_loop_cutpoint(
             _ => {}
         }
     }
+    let mut sym_addrs = BTreeSet::new();
+    for e in [
+        &mir_cond,
+        &llvm_cond,
+        &mir_step.did_break,
+        &llvm_step.did_break,
+        &mir_exit,
+        &llvm_exit,
+        &mir_pre_trap,
+        &llvm_pre_trap,
+        &mir_hdr_trap,
+        &llvm_hdr_trap,
+        &mir_step.trap,
+        &llvm_step.trap,
+        &mir_exit_trap,
+        &llvm_exit_trap,
+    ] {
+        e.collect_sym_addrs(&mut sym_addrs);
+    }
+    for e in llvm_pre_assumes
+        .iter()
+        .chain(llvm_hdr_assumes.iter())
+        .chain(llvm_step_assumes.iter())
+        .chain(llvm_exit_assumes.iter())
+        .chain(fn_requires.iter())
+    {
+        e.collect_sym_addrs(&mut sym_addrs);
+    }
+    if let Some((r, t)) = &mir_brk_exit_opt {
+        r.collect_sym_addrs(&mut sym_addrs);
+        t.collect_sym_addrs(&mut sym_addrs);
+    }
+    if let Some((r, t, a)) = &llvm_brk_exit_opt {
+        r.collect_sym_addrs(&mut sym_addrs);
+        t.collect_sym_addrs(&mut sym_addrs);
+        for e in a {
+            e.collect_sym_addrs(&mut sym_addrs);
+        }
+    }
+    for vname in &var_names {
+        mir_pre[vname].collect_sym_addrs(&mut sym_addrs);
+        llvm_pre_mem.slots[&var_to_alloca[vname]].collect_sym_addrs(&mut sym_addrs);
+        if let Some(m) = &mir_step.loop_locals
+            && let Some(e) = m.get(vname)
+        {
+            e.collect_sym_addrs(&mut sym_addrs);
+        }
+        if let Some(m) = &llvm_step.loop_mem
+            && let Some(e) = m.slots.get(&var_to_alloca[vname])
+        {
+            e.collect_sym_addrs(&mut sym_addrs);
+        }
+        if let Some(m) = &mir_step.break_locals
+            && let Some(e) = m.get(vname)
+        {
+            e.collect_sym_addrs(&mut sym_addrs);
+        }
+        if let Some(m) = &llvm_step.break_mem
+            && let Some(e) = m.slots.get(&var_to_alloca[vname])
+        {
+            e.collect_sym_addrs(&mut sym_addrs);
+        }
+    }
+    emit_sym_addr_decls_and_axioms(&sym_addrs, &mut smt);
     for req in fn_requires {
         smt.push_str(&format!(
             "(assert (not (= {} #x0000000000000000)))\n",

@@ -1641,9 +1641,9 @@ entry:
             "out-of-bounds lane index 4",
         ),
         (
-            "vector sdiv poison lane",
-            "  %v0 = insertelement <2 x i64> poison, i64 10, i64 0\n  %q = sdiv <2 x i64> %v0, <i64 2, i64 2>\n  ret i64 0",
-            "poison/undef lane 1",
+            "vector sdiv poison divisor lane",
+            "  %v0 = insertelement <2 x i64> poison, i64 10, i64 0\n  %q = sdiv <2 x i64> <i64 10, i64 10>, %v0\n  ret i64 0",
+            "divides by poison/undef lane 1",
         ),
     ] {
         let ir = format!("define i64 @taut_fn_ret_zero() {{\nentry:\n{}\n}}\n", body);

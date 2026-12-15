@@ -573,75 +573,20 @@ impl CheckerCtx {
                                             }
                                         }
                                     } else if let Some(bf) = self.defs.bitfields.get(&rec_name).cloned() {
-                                        if let Some(bfd) = bf.fields.iter().find(|f| f.name == *field) {
-                                            let expected_fty = bfd
-                                                .ty
-                                                .clone()
-                                                .unwrap_or_else(|| bf.backing_ty.clone());
-                                            let actual_ty = self.infer_expr_type_expected(
-                                                value,
-                                                Some(&expected_fty),
-                                                var_types,
-                                            );
-                                            if !self.types_compatible(&expected_fty, &actual_ty) {
-                                                self.acc.diagnostics.push(Diagnostic {
-                                                    code: "E0205".into(),
-                                                    message: format!(
-                                                        "type mismatch assigning to bitfield `{}.{}`: expected `{}`, found `{}`",
-                                                        bf.name,
-                                                        field,
-                                                        expected_fty.display_name(),
-                                                        actual_ty.display_name()
-                                                    ),
-                                                    span: *span,
-                                                    notes: vec![],
-                                                    counterexample: BTreeMap::new(),
-                                                });
-                                            } else if !self.is_bool_ty(&expected_fty) {
-                                                let max_v = if bfd.bits >= 64 {
-                                                    u64::MAX as i128
-                                                } else {
-                                                    ((1u64 << bfd.bits) - 1) as i128
-                                                };
-                                                let babs = self.eval_checked_expr_abs_int(value, env);
-                                                if babs.interval.max < 0 || babs.interval.min > max_v {
-                                                    self.acc.diagnostics.push(Diagnostic {
-                                                        code: "E0410".into(),
-                                                        message: format!(
-                                                            "bitfield `{}.{}` ({}-bit) value out of range 0..={}",
-                                                            bf.name, field, bfd.bits, max_v
-                                                        ),
-                                                        span: *span,
-                                                        notes: vec![],
-                                                        counterexample: BTreeMap::new(),
-                                                    });
-                                                }
-                                                if bfd.predicate.is_some() {
-                                                    self.verify_bitfield_field_predicate(
-                                                        &bf,
-                                                        bfd,
-                                                        value,
-                                                        babs,
-                                                        env,
-                                                        smt_int_vars,
-                                                        smt_premises,
-                                                        var_types,
-                                                        *span,
-                                                    );
-                                                }
-                                            }
-                                        } else {
-                                            self.acc.diagnostics.push(Diagnostic {
-                                                code: "E0206".into(),
-                                                message: format!(
-                                                    "unknown field `{}` on bitfield `{}`",
-                                                    field, bf.name
-                                                ),
-                                                span: *span,
-                                                notes: vec![],
-                                                counterexample: BTreeMap::new(),
-                                            });
-                                        }
+                                        self.check_and_update_bitfield_field_assign(
+                                            &bf,
+                                            Some(var.as_str()),
+                                            target,
+                                            obj,
+                                            field,
+                                            op,
+                                            value,
+                                            *span,
+                                            env,
+                                            smt_int_vars,
+                                            smt_premises,
+                                            var_types,
+                                        );
                                     } else if let Some(u) = self.defs.unions.get(&rec_name).cloned() {
                                         if let Some(uf) = u.fields.iter().find(|f| f.name == *field) {
                                             let rhs_ty = self.infer_expr_type_expected(value, Some(&uf.ty), var_types);
@@ -753,15 +698,20 @@ impl CheckerCtx {
                                         });
                                     }
                                 } else if let Some(bf) = self.defs.bitfields.get(&rec_name).cloned() {
-                                    if !bf.fields.iter().any(|f| f.name == *field) {
-                                        self.acc.diagnostics.push(Diagnostic {
-                                            code: "E0206".into(),
-                                            message: format!("unknown field `{}` on bitfield `{}`", field, bf.name),
-                                            span: *span,
-                                            notes: vec![],
-                                            counterexample: BTreeMap::new(),
-                                        });
-                                    }
+                                    self.check_and_update_bitfield_field_assign(
+                                        &bf,
+                                        None,
+                                        target,
+                                        obj,
+                                        field,
+                                        op,
+                                        value,
+                                        *span,
+                                        env,
+                                        smt_int_vars,
+                                        smt_premises,
+                                        var_types,
+                                    );
                                 } else if let Some(u) = self.defs.unions.get(&rec_name).cloned() {
                                     if !u.fields.iter().any(|f| f.name == *field) {
                                         self.acc.diagnostics.push(Diagnostic {
@@ -786,5 +736,282 @@ impl CheckerCtx {
                                     });
                                 }
                             }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_and_update_bitfield_field_assign(
+        &mut self,
+        bf: &BitfieldDecl,
+        direct_var: Option<&str>,
+        target: &Expr,
+        obj: &Expr,
+        field: &str,
+        op: &AssignOp,
+        value: &Expr,
+        span: Span,
+        env: &mut L0Env,
+        smt_int_vars: &mut BTreeSet<String>,
+        smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
+        var_types: &BTreeMap<String, TypeExpr>,
+    ) {
+        let Some(bfd) = bf.fields.iter().find(|f| f.name == *field) else {
+            self.acc.diagnostics.push(Diagnostic {
+                code: "E0206".into(),
+                message: format!("unknown field `{}` on bitfield `{}`", field, bf.name),
+                span,
+                notes: vec![],
+                counterexample: BTreeMap::new(),
+            });
+            return;
+        };
+        let expected_fty = bfd.ty.clone().unwrap_or_else(|| bf.backing_ty.clone());
+        let is_bool = self.is_bool_ty(&expected_fty);
+        let type_ok = if is_bool && assign_op_to_binop(*op).is_some() {
+            self.acc.diagnostics.push(Diagnostic {
+                code: "E0205".into(),
+                message: format!(
+                    "compound assignment is not supported on `Bool` bitfield field `{}.{}`",
+                    bf.name, field
+                ),
+                span,
+                notes: vec![],
+                counterexample: BTreeMap::new(),
+            });
+            false
+        } else if matches!(op, AssignOp::ShlSet | AssignOp::ShrSet) {
+            let rhs_base = self.resolve_base_type(&self.infer_expr_type(value, var_types));
+            if rhs_base.display_name() != "Any" && !self.is_int_ty(&rhs_base) {
+                self.acc.diagnostics.push(Diagnostic {
+                    code: "E0205".into(),
+                    message: format!(
+                        "shift count for bitfield `{}.{}` expects an integer, found `{}`",
+                        bf.name,
+                        field,
+                        rhs_base.display_name()
+                    ),
+                    span,
+                    notes: vec![],
+                    counterexample: BTreeMap::new(),
+                });
+                false
+            } else {
+                true
+            }
+        } else {
+            let actual_ty = self.infer_expr_type_expected(value, Some(&expected_fty), var_types);
+            if !self.types_compatible(&expected_fty, &actual_ty) {
+                self.acc.diagnostics.push(Diagnostic {
+                    code: "E0205".into(),
+                    message: format!(
+                        "type mismatch assigning to bitfield `{}.{}`: expected `{}`, found `{}`",
+                        bf.name,
+                        field,
+                        expected_fty.display_name(),
+                        actual_ty.display_name()
+                    ),
+                    span,
+                    notes: vec![],
+                    counterexample: BTreeMap::new(),
+                });
+                false
+            } else {
+                true
+            }
+        };
+
+        let new_val_expr = match assign_op_to_binop(*op) {
+            None => value.clone(),
+            Some(bop) => Expr {
+                kind: ExprKind::Binary {
+                    op: bop,
+                    left: Box::new(target.clone()),
+                    right: Box::new(value.clone()),
+                },
+                span,
+                id: Default::default(),
+            },
+        };
+        let max_v = if bfd.bits >= 64 {
+            u64::MAX as i128
+        } else {
+            ((1u64 << bfd.bits) - 1) as i128
+        };
+        let babs = if is_bool {
+            AbsInt::unbounded()
+        } else {
+            self.eval_checked_expr_abs_int(&new_val_expr, env)
+        };
+        let new_bool = if is_bool {
+            env.eval_const_bool(&new_val_expr, None)
+        } else {
+            None
+        };
+
+        if type_ok {
+            if !is_bool && (babs.interval.max < 0 || babs.interval.min > max_v) {
+                self.acc.diagnostics.push(Diagnostic {
+                    code: "E0410".into(),
+                    message: format!(
+                        "bitfield `{}.{}` ({}-bit) value out of range 0..={}",
+                        bf.name, field, bfd.bits, max_v
+                    ),
+                    span,
+                    notes: vec![],
+                    counterexample: BTreeMap::new(),
+                });
+            }
+            if bfd.predicate.is_some() {
+                self.verify_bitfield_field_predicate(
+                    bf,
+                    bfd,
+                    &new_val_expr,
+                    babs,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    var_types,
+                    span,
+                );
+            }
+        }
+
+        // Invalidate/SSA-version stale L0 facts & SMT premises for BOTH the mutated field
+        // AND the packed bitfield value (including nested containers like `outer.flags.x`).
+        if let Some(var) = direct_var {
+            let fkey = format!("{}.{}", var, field);
+            env.widen_var_and_fields(&fkey);
+            env.widen_exact_var(var);
+            if is_bool {
+                if let Some(b) = new_bool {
+                    env.bools.insert(fkey.clone(), b);
+                }
+            } else {
+                let post_abs = if babs.interval.min >= 0 && babs.interval.max <= max_v {
+                    babs
+                } else {
+                    AbsInt::top().refine_interval(Interval { min: 0, max: max_v })
+                };
+                env.set_int(fkey.clone(), post_abs);
+            }
+
+            let prev_var = self.fresh_internal_name(&format!("__ssa_{}", var));
+            smt_int_vars.insert(prev_var.clone());
+            self.propagate_int_var_kind(&prev_var, var, Some(&bf.backing_ty));
+            for sf in &bf.fields {
+                let cur_sf = format!("{}.{}", var, sf.name);
+                let prev_sf = format!("{}.{}", prev_var, sf.name);
+                let sf_ty = sf.ty.clone().unwrap_or_else(|| bf.backing_ty.clone());
+                if self.is_bool_ty(&sf_ty) {
+                    self.fn_state.cur_bool_vars.insert(prev_sf);
+                    self.fn_state.cur_bool_vars.insert(cur_sf);
+                } else {
+                    smt_int_vars.insert(prev_sf.clone());
+                    smt_int_vars.insert(cur_sf.clone());
+                    self.propagate_int_var_kind(&prev_sf, &cur_sf, Some(&sf_ty));
+                    self.propagate_int_var_kind(&cur_sf, &cur_sf, Some(&sf_ty));
+                }
+            }
+            let mut rhs_renamed = self.replace_call_ret_syms(&new_val_expr);
+            rename_ident_in_expr(&mut rhs_renamed, var, &prev_var);
+            rename_ident_in_premises(smt_premises, var, &prev_var);
+            for sf in &bf.fields {
+                if sf.name != field {
+                    let cur_sf = format!("{}.{}", var, sf.name);
+                    let prev_sf = format!("{}.{}", prev_var, sf.name);
+                    smt_premises.push((
+                        Self::make_bind_eq(
+                            cur_sf,
+                            Expr {
+                                kind: ExprKind::Ident(prev_sf),
+                                span,
+                                id: Default::default(),
+                            },
+                            span,
+                        ),
+                        BTreeMap::new(),
+                    ));
+                }
+            }
+            if is_bool {
+                if self.expr_smt_encodable(&rhs_renamed) {
+                    smt_premises.push((Self::make_bind_eq(fkey, rhs_renamed, span), BTreeMap::new()));
+                }
+            } else {
+                if babs.interval.min >= 0
+                    && babs.interval.max <= max_v
+                    && self.expr_smt_encodable(&rhs_renamed)
+                {
+                    smt_premises.push((
+                        Self::make_bind_eq(fkey.clone(), rhs_renamed, span),
+                        BTreeMap::new(),
+                    ));
+                }
+                smt_premises.push((
+                    Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::Ge,
+                            left: Box::new(Expr {
+                                kind: ExprKind::Ident(fkey.clone()),
+                                span,
+                                id: Default::default(),
+                            }),
+                            right: Box::new(Expr {
+                                kind: ExprKind::Int(0),
+                                span,
+                                id: Default::default(),
+                            }),
+                        },
+                        span,
+                        id: Default::default(),
+                    },
+                    BTreeMap::new(),
+                ));
+                if max_v <= i64::MAX as i128 {
+                    smt_premises.push((
+                        Expr {
+                            kind: ExprKind::Binary {
+                                op: BinOp::Le,
+                                left: Box::new(Expr {
+                                    kind: ExprKind::Ident(fkey),
+                                    span,
+                                    id: Default::default(),
+                                }),
+                                right: Box::new(Expr {
+                                    kind: ExprKind::Int(max_v as i64),
+                                    span,
+                                    id: Default::default(),
+                                }),
+                            },
+                            span,
+                            id: Default::default(),
+                        },
+                        BTreeMap::new(),
+                    ));
+                }
+            }
+        } else {
+            if let Some(opath) = expr_simple_path(obj) {
+                env.widen_var_and_fields(&opath);
+                smt_premises.retain(|(p, s)| !premise_mentions_target(p, s, &opath));
+                let mut cur = opath.as_str();
+                while let Some((anc, _)) = cur.rsplit_once('.') {
+                    env.widen_exact_var(anc);
+                    cur = anc;
+                }
+            } else if let Some(root) = expr_root_ident(obj) {
+                env.widen_var_and_fields(root);
+                smt_premises.retain(|(p, s)| !premise_mentions_target(p, s, root));
+            }
+            if let Some(root) = expr_root_ident(obj)
+                && let Some(rty) = var_types.get(root).cloned()
+            {
+                let rname = type_head_name(&self.resolve_base_type(&rty));
+                if let Some(rec) = self.defs.records.get(&rname).cloned()
+                    && self.record_has_field_or_where_invariant(&rec)
+                {
+                    self.mark_record_unsealed(root, &rec, span, smt_premises);
+                }
+            }
+        }
     }
 }

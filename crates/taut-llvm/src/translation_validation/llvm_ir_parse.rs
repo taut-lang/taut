@@ -1037,19 +1037,22 @@ pub(super) fn parse_all_llvm_fns(ir: &str) -> BTreeMap<String, TvLlvmFn> {
     out
 }
 
-/// Explicit 3-bit scalar/address provenance flags propagated across SSA registers, stack/global
+/// Explicit 4-bit scalar/address provenance flags propagated across SSA registers, stack/global
 /// slots, heap `enum_slots`, aggregates/vectors, calls, merges, and returns:
 /// - `RET_FLAG_UNNAMED_ADDR` (1): derived from an `unnamed_addr` / `local_unnamed_addr` global
 /// - `RET_FLAG_PTRTOINT_ORIG` (2): unmodified `ptrtoint` handle (direct copy / phi / portable null-select)
 /// - `RET_FLAG_PTRTOINT_DERIVED` (4): arithmetic/cast/intrinsic/non-null-mixed derived `ptrtoint` integer
+/// - `RET_FLAG_HEAP_HANDLE` (8): authenticated `$heap_` handle allocated by `taut_rc_alloc`/etc.
 pub(super) const RET_FLAG_UNNAMED_ADDR: u8 = 1;
 pub(super) const RET_FLAG_PTRTOINT_ORIG: u8 = 2;
 pub(super) const RET_FLAG_PTRTOINT_DERIVED: u8 = 4;
 pub(super) const RET_FLAG_PTRTOINT_ANY: u8 = RET_FLAG_PTRTOINT_ORIG | RET_FLAG_PTRTOINT_DERIVED;
+pub(super) const RET_FLAG_HEAP_HANDLE: u8 = 8;
 
 /// Joins two provenance bitmasks across a conditional branch (`Ite(cond, v1, v2)`).
 /// Preserves `ORIG` ONLY when both sides are unmodified `ORIG` handles (or one is `ORIG` and the
-/// other is pure literal `0`), downgrading any mix with a non-zero integer or `DERIVED` to `DERIVED`!
+/// other is pure literal `0` or an authenticated `$heap_` handle), downgrading any mix with a
+/// non-zero integer or `DERIVED` to `DERIVED`!
 pub(super) fn join_taints(t1: u8, v1: &BvExpr, t2: u8, v2: &BvExpr) -> u8 {
     let unnamed = (t1 | t2) & RET_FLAG_UNNAMED_ADDR;
     if ((t1 | t2) & RET_FLAG_PTRTOINT_DERIVED) != 0 {
@@ -1057,12 +1060,23 @@ pub(super) fn join_taints(t1: u8, v1: &BvExpr, t2: u8, v2: &BvExpr) -> u8 {
     }
     let o1 = (t1 & RET_FLAG_PTRTOINT_ORIG) != 0;
     let o2 = (t2 & RET_FLAG_PTRTOINT_ORIG) != 0;
+    let h1 = (t1 & RET_FLAG_HEAP_HANDLE) != 0;
+    let h2 = (t2 & RET_FLAG_HEAP_HANDLE) != 0;
     if !o1 && !o2 {
-        return unnamed;
+        let heap = if (h1 && h2)
+            || (h1 && (t2 & !RET_FLAG_HEAP_HANDLE) == 0 && *v2 == BvExpr::Const(0))
+            || (h2 && (t1 & !RET_FLAG_HEAP_HANDLE) == 0 && *v1 == BvExpr::Const(0))
+        {
+            RET_FLAG_HEAP_HANDLE
+        } else {
+            0
+        };
+        return unnamed | heap;
     }
-    if (o1 && o2)
-        || (o1 && t2 == 0 && *v2 == BvExpr::Const(0))
-        || (o2 && t1 == 0 && *v1 == BvExpr::Const(0))
+    if (o1 && (o2 || h2))
+        || (o2 && h1)
+        || (o1 && (t2 & !RET_FLAG_HEAP_HANDLE) == 0 && *v2 == BvExpr::Const(0))
+        || (o2 && (t1 & !RET_FLAG_HEAP_HANDLE) == 0 && *v1 == BvExpr::Const(0))
     {
         unnamed | RET_FLAG_PTRTOINT_ORIG
     } else {
@@ -1070,8 +1084,9 @@ pub(super) fn join_taints(t1: u8, v1: &BvExpr, t2: u8, v2: &BvExpr) -> u8 {
     }
 }
 
-/// Downgrades any `PTRTOINT_ORIG` provenance bit to `PTRTOINT_DERIVED` across arithmetic, casts,
-/// bitcasts, or intrinsics so modified integers can NEVER masquerade as unmodified handles!
+/// Downgrades any `PTRTOINT_ORIG` provenance bit to `PTRTOINT_DERIVED` (and clears `HEAP_HANDLE`)
+/// across arithmetic, casts, bitcasts, or intrinsics so modified integers can NEVER masquerade as
+/// unmodified handles!
 pub(super) fn downgrade_taint_to_derived(t: u8) -> u8 {
     let unnamed = t & RET_FLAG_UNNAMED_ADDR;
     if (t & RET_FLAG_PTRTOINT_ANY) != 0 {
@@ -1102,9 +1117,14 @@ pub(super) struct LlvmMemState {
     /// Synthetic base handle IDs allocated for `unnamed_addr` / `local_unnamed_addr` globals whose
     /// pointer address identity is unspecified per LLVM LangRef.
     pub(super) unnamed_addr_handles: BTreeSet<i64>,
-    /// Synthetic non-null addresses materialized by `ptrtoint` (used ONLY to block unauthenticated
-    /// `inttoptr` forgery — NEVER trusted alone to prove unmodified handle provenance!).
-    pub(super) ptrtoint_addrs: BTreeSet<i64>,
+    /// Metadata for uninterpreted symbolic `ptrtoint` addresses (`SymAddr(sym)` ->
+    /// `(backing_hid, base, word_off, is_unnamed)`). `ptrtoint` NEVER yields a concrete magic
+    /// `Const(hid)`, eliminating synthetic address constant-folding and forgery at the root!
+    pub(super) sym_addr_info: BTreeMap<String, (i64, String, i64, bool)>,
+    /// Handle IDs allocated EXCLUSIVELY by `$heap_` object allocators (`taut_rc_alloc`,
+    /// `taut_list_filled`, `__tn_list_push`, `__tn_rc_ensure_unique`, `__tn_record_new`).
+    /// Completely disjoint from global `ptrtoint` handles!
+    pub(super) synthetic_heap_hids: BTreeSet<i64>,
     /// Explicit 3-bit provenance (`UNNAMED_ADDR | PTRTOINT_ORIG | PTRTOINT_DERIVED`) per SSA reg.
     pub(super) reg_taints: BTreeMap<String, u8>,
     /// Explicit 3-bit provenance per scalar memory slot (`mem.slots` key).
@@ -1158,7 +1178,8 @@ impl LlvmMemState {
             unnamed_addr_globals: std::sync::Arc::clone(&f.unnamed_addr_globals),
             const_obj_handles: BTreeMap::new(),
             unnamed_addr_handles: BTreeSet::new(),
-            ptrtoint_addrs: BTreeSet::new(),
+            sym_addr_info: BTreeMap::new(),
+            synthetic_heap_hids: BTreeSet::new(),
             reg_taints: BTreeMap::new(),
             slot_taints: BTreeMap::new(),
             enum_slot_taints: BTreeMap::new(),
@@ -1204,19 +1225,69 @@ impl LlvmMemState {
         let base = format!("$heap_{}_{}", prefix, self.next_ptr_id.unsigned_abs());
         let hid = self.alloc_handle((base.clone(), 0));
         self.synthetic_heap_bases.insert(base.clone());
+        self.synthetic_heap_hids.insert(hid);
         (base, hid)
     }
 
-    /// Resolves either an exact handle ID OR an aligned derived handle offset (within the 64 KiB
-    /// handle window) to its backing `(base, word_offset)` — shared consistently by `inttoptr` and
-    /// `eval_llvm_slot_set_stmt`!
-    pub(super) fn resolve_handle_backing(&self, hid: i64) -> Option<(String, i64)> {
-        if let Some(loc) = self.ptr_handles.get(&hid) {
-            return Some(loc.clone());
+    /// Creates a deterministic SMT-LIB-safe `BvExpr::SymAddr` variable name for `ptrtoint` of
+    /// `(base, off)` and records its backing handle metadata in `sym_addr_info`.
+    pub(super) fn make_sym_addr(&mut self, base: &str, off: i64, is_unnamed: bool, hid: i64) -> String {
+        let mut hex = String::with_capacity(base.len() * 2);
+        for &b in base.as_bytes() {
+            hex.push_str(&format!("{:02x}", b));
         }
-        if let Some((&base_id, (base, off))) = self.ptr_handles.range(..=hid).next_back() {
+        let off_tag = if off >= 0 {
+            format!("p{}", off)
+        } else {
+            format!("m{}", off.unsigned_abs())
+        };
+        let sym = if base.starts_with('@') {
+            if is_unnamed {
+                format!("__tv_p2i_u_{}_{}", hex, off_tag)
+            } else if off == 0 {
+                format!("__tv_p2i_g0_{}", hex)
+            } else {
+                format!("__tv_p2i_go_{}_{}", hex, off_tag)
+            }
+        } else {
+            format!("__tv_p2i_l_{}_{}", hex, off_tag)
+        };
+        self.sym_addr_info
+            .insert(sym.clone(), (hid, base.to_string(), off, is_unnamed));
+        sym
+    }
+
+    /// Resolves an authenticated object handle expression (`BvExpr::SymAddr` from `ptrtoint`,
+    /// `BvExpr::Const(hid)` in `synthetic_heap_hids`, or `Const(0)` null) to its backing `hid`.
+    /// Rejects arbitrary raw integers fail-closed!
+    pub(super) fn resolve_expr_handle(&self, expr: &BvExpr) -> Option<i64> {
+        match expr {
+            BvExpr::Const(0) => Some(0),
+            BvExpr::Const(hid) if self.synthetic_heap_hids.contains(hid) => Some(*hid),
+            BvExpr::SymAddr(s) => self.sym_addr_info.get(s).map(|(hid, _, _, _)| *hid),
+            _ => None,
+        }
+    }
+
+    /// Resolves a backing `(base, word_offset)` ONLY for an exact `synthetic_heap_hids` entry
+    /// (or exact handle ID in `ptr_handles` when called by an already-authenticated slot op).
+    /// NEVER resolves unauthenticated interior offsets of `ptrtoint` global addresses!
+    pub(super) fn resolve_handle_backing(&self, hid: i64) -> Option<(String, i64)> {
+        self.ptr_handles.get(&hid).cloned()
+    }
+
+    /// Resolves an authenticated `$heap_` handle (or aligned interior offset within 64 KiB of a
+    /// `$heap_` handle in `synthetic_heap_hids`) — NEVER matches global `ptrtoint` addresses!
+    pub(super) fn resolve_synthetic_heap_backing(&self, hid: i64) -> Option<(String, i64)> {
+        if self.synthetic_heap_hids.contains(&hid) {
+            return self.ptr_handles.get(&hid).cloned();
+        }
+        if let Some(&base_id) = self.synthetic_heap_hids.range(..=hid).next_back() {
             let delta = hid.wrapping_sub(base_id);
-            if (0..0x1_0000).contains(&delta) && delta % 8 == 0 {
+            if (0..0x1_0000).contains(&delta)
+                && delta % 8 == 0
+                && let Some((base, off)) = self.ptr_handles.get(&base_id)
+            {
                 return Some((base.clone(), *off + delta / 8));
             }
         }
@@ -1413,13 +1484,99 @@ impl LlvmMemState {
         }
     }
 
-    /// Returns explicit 3-bit provenance for operand `(tok, expr)`: reads `reg_taints[tok]` and
-    /// ORs in `UNNAMED_ADDR` if `expr` references any `unnamed_addr` handle. NEVER promotes
-    /// numeric handle matches in `ptrtoint_addrs` to `PTRTOINT_ORIG`!
+    /// Computes intrinsic `UNNAMED_ADDR | PTRTOINT_ORIG | PTRTOINT_DERIVED` provenance directly
+    /// from any `BvExpr::SymAddr` nodes inside `expr` so NO instruction can silently drop address
+    /// taint! Portable `eq`/`ne` comparisons on valid `ORIG`/`0` non-`unnamed_addr` operands yield `0`.
+    pub(super) fn expr_intrinsic_taint(&self, expr: &BvExpr) -> u8 {
+        match expr {
+            BvExpr::SymAddr(s) => {
+                let mut f = RET_FLAG_PTRTOINT_ORIG;
+                if self.sym_addr_info.get(s).is_some_and(|x| x.3)
+                    || s.starts_with("__tv_p2i_u_")
+                {
+                    f |= RET_FLAG_UNNAMED_ADDR;
+                }
+                f
+            }
+            BvExpr::Const(k) if self.synthetic_heap_hids.contains(k) => RET_FLAG_HEAP_HANDLE,
+            BvExpr::Const(_) | BvExpr::Param(_) => 0,
+            BvExpr::BoolNot(a) => {
+                let t = self.expr_intrinsic_taint(a);
+                if (t & (RET_FLAG_PTRTOINT_ANY | RET_FLAG_UNNAMED_ADDR)) == 0 {
+                    0
+                } else {
+                    downgrade_taint_to_derived(t)
+                }
+            }
+            BvExpr::Cmp(pred, a, b) => {
+                let ta = self.expr_intrinsic_taint(a);
+                let tb = self.expr_intrinsic_taint(b);
+                if matches!(*pred, "eq" | "ne")
+                    && ((ta | tb) & (RET_FLAG_UNNAMED_ADDR | RET_FLAG_PTRTOINT_DERIVED)) == 0
+                {
+                    let a_any = (ta & RET_FLAG_PTRTOINT_ANY) != 0;
+                    let b_any = (tb & RET_FLAG_PTRTOINT_ANY) != 0;
+                    if !a_any && !b_any {
+                        return 0;
+                    }
+                    let a_ok = (ta & RET_FLAG_PTRTOINT_ORIG) != 0;
+                    let b_ok = (tb & RET_FLAG_PTRTOINT_ORIG) != 0;
+                    let a_zero = !a_any && *a.as_ref() == BvExpr::Const(0);
+                    let b_zero = !b_any && *b.as_ref() == BvExpr::Const(0);
+                    if (a_ok && b_ok) || (a_ok && b_zero) || (b_ok && a_zero) {
+                        return 0;
+                    }
+                }
+                downgrade_taint_to_derived(ta | tb)
+            }
+            BvExpr::Ite(c, t, e) => {
+                let tc = self.expr_intrinsic_taint(c);
+                let tt = self.expr_intrinsic_taint(t);
+                let te = self.expr_intrinsic_taint(e);
+                if (tc & (RET_FLAG_PTRTOINT_ANY | RET_FLAG_UNNAMED_ADDR)) != 0 {
+                    downgrade_taint_to_derived(tc | tt | te)
+                } else {
+                    join_taints(tt, t, te, e)
+                }
+            }
+            BvExpr::Neg(a)
+            | BvExpr::BitNot(a)
+            | BvExpr::FpNeg(a)
+            | BvExpr::CastInt { expr: a, .. }
+            | BvExpr::SignedRangeOverflow { expr: a, .. } => {
+                downgrade_taint_to_derived(self.expr_intrinsic_taint(a))
+            }
+            BvExpr::Bin(_, a, b)
+            | BvExpr::FpBin(_, a, b)
+            | BvExpr::FpCmp(_, a, b)
+            | BvExpr::AddOverflow { lhs: a, rhs: b, .. }
+            | BvExpr::SubOverflow { lhs: a, rhs: b, .. }
+            | BvExpr::MulOverflow { lhs: a, rhs: b, .. } => {
+                downgrade_taint_to_derived(self.expr_intrinsic_taint(a) | self.expr_intrinsic_taint(b))
+            }
+            BvExpr::Trunc65To64(w) | BvExpr::Bit64Of65(w) => {
+                downgrade_taint_to_derived(self.bv65_intrinsic_taint(w))
+            }
+        }
+    }
+
+    fn bv65_intrinsic_taint(&self, w: &Bv65Expr) -> u8 {
+        match w {
+            Bv65Expr::Const(_) => 0,
+            Bv65Expr::Zext64(e) | Bv65Expr::Sext64(e) => self.expr_intrinsic_taint(e),
+            Bv65Expr::Bin(_, a, b) => self.bv65_intrinsic_taint(a) | self.bv65_intrinsic_taint(b),
+        }
+    }
+
+    /// Returns explicit provenance for operand `(tok, expr)`: combines `reg_taints[tok]` with
+    /// intrinsic `SymAddr` provenance inside `expr`. Whenever `DERIVED` is present, clears `ORIG`.
     pub(super) fn operand_taints(&self, tok: &str, expr: &BvExpr) -> u8 {
-        let mut f = self.get_reg_taint(tok);
+        let mut f = self.get_reg_taint(tok) | self.expr_intrinsic_taint(expr);
         if self.expr_mentions_unnamed_addr(expr) {
             f |= RET_FLAG_UNNAMED_ADDR;
+        }
+        if (f & RET_FLAG_PTRTOINT_DERIVED) != 0 {
+            f &= !RET_FLAG_PTRTOINT_ORIG;
         }
         f
     }
@@ -1428,64 +1585,10 @@ impl LlvmMemState {
         (self.operand_taints(tok, expr) & RET_FLAG_UNNAMED_ADDR) != 0
     }
 
-    /// Returns `true` iff `k` falls within the 64 KiB synthetic address window of any
-    /// `unnamed_addr` / `local_unnamed_addr` global handle.
-    pub(super) fn is_unnamed_addr_const(&self, k: i64) -> bool {
-        if self.unnamed_addr_handles.is_empty() {
-            return false;
-        }
-        if let Some(&base_hid) = self.unnamed_addr_handles.range(..=k).next_back() {
-            let delta = k.wrapping_sub(base_hid);
-            return (0..0x1_0000).contains(&delta);
-        }
-        false
-    }
-
-    fn expr_mentions_const_pred<F: Fn(i64) -> bool>(expr: &BvExpr, pred: &F) -> bool {
-        match expr {
-            BvExpr::Const(k) => pred(*k),
-            BvExpr::Param(_) => false,
-            BvExpr::Neg(a)
-            | BvExpr::BitNot(a)
-            | BvExpr::BoolNot(a)
-            | BvExpr::FpNeg(a)
-            | BvExpr::CastInt { expr: a, .. }
-            | BvExpr::SignedRangeOverflow { expr: a, .. } => Self::expr_mentions_const_pred(a, pred),
-            BvExpr::Bin(_, a, b)
-            | BvExpr::Cmp(_, a, b)
-            | BvExpr::FpBin(_, a, b)
-            | BvExpr::FpCmp(_, a, b)
-            | BvExpr::AddOverflow { lhs: a, rhs: b, .. }
-            | BvExpr::SubOverflow { lhs: a, rhs: b, .. }
-            | BvExpr::MulOverflow { lhs: a, rhs: b, .. } => {
-                Self::expr_mentions_const_pred(a, pred) || Self::expr_mentions_const_pred(b, pred)
-            }
-            BvExpr::Ite(c, t, e) => {
-                Self::expr_mentions_const_pred(c, pred)
-                    || Self::expr_mentions_const_pred(t, pred)
-                    || Self::expr_mentions_const_pred(e, pred)
-            }
-            BvExpr::Trunc65To64(w) | BvExpr::Bit64Of65(w) => Self::bv65_mentions_const_pred(w, pred),
-        }
-    }
-
-    fn bv65_mentions_const_pred<F: Fn(i64) -> bool>(w: &Bv65Expr, pred: &F) -> bool {
-        match w {
-            Bv65Expr::Const(_) => false,
-            Bv65Expr::Zext64(e) | Bv65Expr::Sext64(e) => Self::expr_mentions_const_pred(e, pred),
-            Bv65Expr::Bin(_, a, b) => {
-                Self::bv65_mentions_const_pred(a, pred) || Self::bv65_mentions_const_pred(b, pred)
-            }
-        }
-    }
-
-    /// Returns `true` iff `expr` mentions any synthetic handle belonging to an `unnamed_addr` or
-    /// `local_unnamed_addr` global (recursing through `Ite` / compound ops).
+    /// Returns `true` iff `expr` mentions any `unnamed_addr` / `local_unnamed_addr` global
+    /// (via `SymAddr` or synthetic handle ID).
     pub(super) fn expr_mentions_unnamed_addr(&self, expr: &BvExpr) -> bool {
-        if self.unnamed_addr_handles.is_empty() {
-            return false;
-        }
-        Self::expr_mentions_const_pred(expr, &|k| self.is_unnamed_addr_const(k))
+        (self.expr_intrinsic_taint(expr) & RET_FLAG_UNNAMED_ADDR) != 0
     }
 
     pub(super) fn alloc_agg_id(&mut self) -> i64 {
@@ -1578,6 +1681,9 @@ impl LlvmMemState {
                 }
             }
         }
+        for (k, v) in &other.sym_addr_info {
+            self.sym_addr_info.entry(k.clone()).or_insert_with(|| v.clone());
+        }
     }
 
     /// Conditionally joins two branch output memories (`mem_t` when `cond != 0`, `mem_e` when
@@ -1616,8 +1722,11 @@ impl LlvmMemState {
         for &hid in &mem_e.unnamed_addr_handles {
             merged.unnamed_addr_handles.insert(hid);
         }
-        for &a in &mem_e.ptrtoint_addrs {
-            merged.ptrtoint_addrs.insert(a);
+        for (k, v) in &mem_e.sym_addr_info {
+            merged.sym_addr_info.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+        for &hid in &mem_e.synthetic_heap_hids {
+            merged.synthetic_heap_hids.insert(hid);
         }
         for b in &mem_e.invalidated_scalar_bases {
             merged.invalidated_scalar_bases.insert(b.clone());
@@ -1960,8 +2069,11 @@ impl LlvmMemState {
         for &hid in &other.unnamed_addr_handles {
             self.unnamed_addr_handles.insert(hid);
         }
-        for &a in &other.ptrtoint_addrs {
-            self.ptrtoint_addrs.insert(a);
+        for (k, v) in &other.sym_addr_info {
+            self.sym_addr_info.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+        for &hid in &other.synthetic_heap_hids {
+            self.synthetic_heap_hids.insert(hid);
         }
         for b in &other.synthetic_heap_bases {
             self.synthetic_heap_bases.insert(b.clone());
@@ -2028,40 +2140,6 @@ impl LlvmMemState {
                 self.agg_slot_handles.insert(k.clone(), v.clone());
             }
         }
-    }
-}
-
-pub(super) fn eval_llvm_sym_handle_with_taint<F>(
-    expr: &BvExpr,
-    f: &F,
-) -> Option<(BvExpr, u8)>
-where
-    F: Fn(i64) -> Option<(BvExpr, u8)>,
-{
-    match expr {
-        BvExpr::Const(hid) => f(*hid),
-        BvExpr::Ite(cond, t, e) => {
-            let (tv, tt) = eval_llvm_sym_handle_with_taint(t, f)?;
-            let (ev, te) = eval_llvm_sym_handle_with_taint(e, f)?;
-            let jt = join_taints(tt, &tv, te, &ev);
-            Some((BvExpr::Ite(cond.clone(), Box::new(tv), Box::new(ev)).simplify(), jt))
-        }
-        _ => None,
-    }
-}
-
-pub(super) fn eval_llvm_sym_handle<F>(expr: &BvExpr, f: &F) -> Option<BvExpr>
-where
-    F: Fn(i64) -> Option<BvExpr>,
-{
-    match expr {
-        BvExpr::Const(hid) => f(*hid),
-        BvExpr::Ite(cond, t, e) => {
-            let tv = eval_llvm_sym_handle(t, f)?;
-            let ev = eval_llvm_sym_handle(e, f)?;
-            Some(BvExpr::Ite(cond.clone(), Box::new(tv), Box::new(ev)).simplify())
-        }
-        _ => None,
     }
 }
 
