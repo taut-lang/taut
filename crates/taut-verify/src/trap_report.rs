@@ -212,6 +212,49 @@ fn merge_inferred_ty(a: Option<TypeExpr>, b: Option<TypeExpr>) -> Option<TypeExp
                         .collect();
                     Some(TypeExpr::Tuple(merged, spa))
                 }
+                (
+                    TypeExpr::Named {
+                        name: na,
+                        version: va,
+                        args: aa,
+                        span: spa,
+                    },
+                    TypeExpr::Named {
+                        name: nb, args: ab, ..
+                    },
+                ) if na == nb && aa.len() == ab.len() => {
+                    let merged = aa
+                        .into_iter()
+                        .zip(ab)
+                        .map(|(x, y)| {
+                            merge_inferred_ty(Some(x), Some(y)).unwrap_or_else(|| named_ty("Any"))
+                        })
+                        .collect();
+                    Some(TypeExpr::Named {
+                        name: na,
+                        version: va,
+                        args: merged,
+                        span: spa,
+                    })
+                }
+                (
+                    TypeExpr::Array {
+                        elem: ea,
+                        len: la,
+                        span: spa,
+                    },
+                    TypeExpr::Array {
+                        elem: eb, len: lb, ..
+                    },
+                ) if la == lb => {
+                    let merged =
+                        merge_inferred_ty(Some(*ea), Some(*eb)).unwrap_or_else(|| named_ty("Any"));
+                    Some(TypeExpr::Array {
+                        elem: Box::new(merged),
+                        len: la,
+                        span: spa,
+                    })
+                }
                 (ta, _) => Some(ta),
             }
         }
@@ -542,6 +585,39 @@ impl<'a> TrapScanCtx<'a> {
                     }
                     if matches!(fname.as_str(), "int_to_float" | "sqrt" | "sin" | "cos" | "exp" | "ln") {
                         return Some(named_ty("Float"));
+                    }
+                    if fname == "Some" && args.len() == 1 {
+                        let inner = self
+                            .infer_expr_ty(&args[0].value, locals, subst)
+                            .unwrap_or_else(|| named_ty("Any"));
+                        return Some(TypeExpr::Named {
+                            name: "Option".into(),
+                            version: None,
+                            args: vec![inner],
+                            span: expr.span,
+                        });
+                    }
+                    if fname == "Ok" && args.len() == 1 {
+                        let inner = self
+                            .infer_expr_ty(&args[0].value, locals, subst)
+                            .unwrap_or_else(|| named_ty("Any"));
+                        return Some(TypeExpr::Named {
+                            name: "Result".into(),
+                            version: None,
+                            args: vec![inner, named_ty("Any")],
+                            span: expr.span,
+                        });
+                    }
+                    if fname == "Err" && args.len() == 1 {
+                        let inner = self
+                            .infer_expr_ty(&args[0].value, locals, subst)
+                            .unwrap_or_else(|| named_ty("Any"));
+                        return Some(TypeExpr::Named {
+                            name: "Result".into(),
+                            version: None,
+                            args: vec![named_ty("Any"), inner],
+                            span: expr.span,
+                        });
                     }
                     if matches!(fname.as_str(), "len" | "bytes_len") {
                         return Some(named_ty("Int"));

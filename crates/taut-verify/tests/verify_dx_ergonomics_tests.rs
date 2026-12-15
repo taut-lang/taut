@@ -1730,6 +1730,15 @@ fn branch_tuple_any_merge(cond Bool, x Int) Int {
     discard b
     -a
 }
+
+fn branch_option_tuple_any_merge(cond Bool, x Int) Int {
+    let f = |n Int| n
+    let opt = if cond { Some((f(x), 0)) } else { Some((x, 0)) }
+    match opt {
+        Some((a, _)) => -a,
+        None => 0,
+    }
+}
 "#;
     let prog_bm = parse_and_expand(src_branch_merge);
     let rep_bm = check_program_with_config(
@@ -1755,6 +1764,14 @@ fn branch_tuple_any_merge(cond Bool, x Int) Int {
             .iter()
             .any(|s| s.function == "branch_tuple_any_merge" && s.kind == TrapKind::IntOverflow),
         "R6 P1: merging `(Any, Int)` + `(Int, Int)` in `if` must preserve `a: Int` and report IntOverflow, got: {:?}",
+        trap_bm.residual_traps
+    );
+    assert!(
+        trap_bm
+            .residual_traps
+            .iter()
+            .any(|s| s.function == "branch_option_tuple_any_merge" && s.kind == TrapKind::IntOverflow),
+        "R7 polish: merging `Option[(Any, Int)]` + `Option[(Int, Int)]` must preserve `a: Int` and report IntOverflow, got: {:?}",
         trap_bm.residual_traps
     );
 }
