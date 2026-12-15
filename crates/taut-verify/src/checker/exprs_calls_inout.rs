@@ -490,7 +490,7 @@ impl CheckerCtx {
         env: &mut L0Env,
         smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
     ) {
-        env.remove_var_and_fields(prefix);
+        env.widen_var_and_fields(prefix);
         let prev = self.fresh_internal_name(&format!("__ssa_{}", prefix.replace('.', "_")));
         rename_ident_in_premises(smt_premises, prefix, &prev);
     }

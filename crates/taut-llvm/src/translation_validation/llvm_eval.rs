@@ -4,7 +4,7 @@ pub(super) use super::llvm_agg::*;
 pub(super) use super::llvm_intrinsics::*;
 pub(super) use super::llvm_ir_parse::*;
 
-fn has_balanced_parens_outside_quotes(s: &str) -> bool {
+pub(super) fn has_balanced_parens_outside_quotes(s: &str) -> bool {
     let bytes = s.as_bytes();
     let mut depth = 0isize;
     let mut i = 0usize;
@@ -47,16 +47,91 @@ pub(super) fn parse_llvm_direct_call(
     } else {
         return Ok(None);
     };
-    let Some(at_pos) = find_llvm_at_outside_quotes(after_call) else {
-        return Ok(None);
+    let direct_callee = find_llvm_at_outside_quotes(after_call).and_then(|at_pos| {
+        if !has_balanced_parens_outside_quotes(&after_call[..at_pos]) {
+            return None;
+        }
+        let (end_pos, sym) = scan_llvm_at_symbol(after_call, at_pos)?;
+        let rest = &after_call[end_pos..];
+        rest.trim_start().starts_with('(').then_some((sym, rest))
+    });
+    let (sym, rest) = if let Some((sym, rest)) = direct_callee {
+        (sym, rest)
+    } else {
+        // Support indirect closure/fn-pointer calls (`call i64 %fp(i64 %env, ...)`) ONLY when
+        // `%fp` resolves deterministically through `mem.ptr_map` (`ptrtoint @taut_fn_*` ->
+        // `inttoptr`) to a known direct function symbol at offset 0. Arbitrary/unknown function
+        // pointers still return `Ok(None)` and fail closed!
+        let ab = after_call.as_bytes();
+        let n = ab.len();
+        let mut i = 0usize;
+        let mut depth = 0usize;
+        let mut bdepth = 0usize;
+        let mut cdepth = 0usize;
+        let mut found_reg: Option<(String, usize)> = None;
+        while i < n {
+            if depth == 0 && bdepth == 0 && cdepth == 0 && matches!(ab[i], b'[' | b'#') {
+                if found_reg.is_some() {
+                    break;
+                }
+            }
+            if depth == 0 && bdepth == 0 && cdepth == 0 && ab[i] == b'%' {
+                let end = if i + 1 < n && ab[i + 1] == b'"' {
+                    scan_llvm_quoted_end(ab, i + 1)
+                } else {
+                    let mut j = i + 1;
+                    while j < n
+                        && (ab[j].is_ascii_alphanumeric()
+                            || matches!(ab[j], b'_' | b'.' | b'-' | b'$'))
+                    {
+                        j += 1;
+                    }
+                    j
+                };
+                let mut next_idx = end;
+                while next_idx < n && ab[next_idx].is_ascii_whitespace() {
+                    next_idx += 1;
+                }
+                if next_idx < n && ab[next_idx] == b'(' {
+                    found_reg = Some((canon_llvm_local_sym(&after_call[i..end]), end));
+                    if let Some(rp) = find_matching_paren(after_call, next_idx) {
+                        i = rp + 1;
+                        continue;
+                    }
+                    break;
+                }
+                i = end.max(i + 1);
+                continue;
+            }
+            if ab[i] == b'"' {
+                i = scan_llvm_quoted_end(ab, i);
+                continue;
+            }
+            match ab[i] {
+                b'(' => depth += 1,
+                b')' => depth = depth.saturating_sub(1),
+                b'[' => bdepth += 1,
+                b']' => bdepth = bdepth.saturating_sub(1),
+                b'{' => cdepth += 1,
+                b'}' => cdepth = cdepth.saturating_sub(1),
+                _ => {}
+            }
+            i += 1;
+        }
+        let Some((reg_sym, end_pos)) = found_reg else {
+            return Ok(None);
+        };
+        let Some((base, 0)) = mem.ptr_map.get(&reg_sym) else {
+            return Ok(None);
+        };
+        let Some(fn_sym) = base.strip_prefix('@') else {
+            return Ok(None);
+        };
+        if fn_sym.starts_with("llvm.") {
+            return Ok(None);
+        }
+        (fn_sym.to_string(), &after_call[end_pos..])
     };
-    if !has_balanced_parens_outside_quotes(&after_call[..at_pos]) {
-        return Ok(None);
-    }
-    let Some((end_pos, sym)) = scan_llvm_at_symbol(after_call, at_pos) else {
-        return Ok(None);
-    };
-    let rest = &after_call[end_pos..];
     if !rest.trim_start().starts_with('(') {
         return Ok(None);
     }
@@ -76,6 +151,9 @@ pub(super) fn parse_llvm_direct_call(
                 continue;
             }
             if let Some(p_idx) = pt.find("ptrtoint (")
+                && p_idx > 0
+                && pt.as_bytes()[p_idx - 1].is_ascii_whitespace()
+                && !pt[..p_idx].contains('"')
                 && let Some(inner) = pt[p_idx + "ptrtoint (".len()..].strip_suffix(')')
                 && let Some((v, tainted)) = eval_llvm_ptrtoint(inner, mem)?
             {
@@ -564,6 +642,15 @@ fn eval_llvm_leading_phis(
                         } else {
                             found_val = entry_aggs.get(&vt_canon).cloned();
                         }
+                    } else if let Some(after_p) = vt.strip_prefix("ptrtoint")
+                        && let Some(inner) = after_p
+                            .trim_start()
+                            .strip_prefix('(')
+                            .and_then(|s| s.strip_suffix(')'))
+                        && let Some((pv, ptainted)) = eval_llvm_ptrtoint(inner, mem)?
+                    {
+                        found_tainted = ptainted || mem.expr_mentions_unnamed_addr(&pv);
+                        found_val = Some(pv);
                     } else {
                         let pv = parse_llvm_operand(vt, &entry_regs)?;
                         found_tainted = entry_unnamed.contains(&vt_canon)
@@ -621,11 +708,9 @@ fn eval_llvm_store_stmt(
     if parts.len() >= 2 {
         let (_, after_ty) =
             scan_llvm_token(parts[0]).ok_or_else(|| format!("malformed store val: `{}`", line))?;
-        let (val_tok, _) =
-            scan_llvm_token(after_ty).ok_or_else(|| format!("malformed store val: `{}`", line))?;
         let ptr_tok = extract_llvm_ptr_operand(parts[1], line)?;
-        let v = parse_llvm_operand(val_tok, regs)?.simplify_shallow();
-        let tainted = mem.is_operand_unnamed_addr(val_tok, &v);
+        let (v, tainted) = eval_llvm_value_expr(after_ty, regs, mem)?;
+        let v = v.simplify_shallow();
         let (base, off) = mem.resolve_ptr(ptr_tok);
         mem.write_scalar_slot(&base, off, v, tainted);
         return Ok(true);
@@ -949,20 +1034,21 @@ pub(super) fn eval_llvm_block_with_assumes(
             return Ok((BvExpr::Const(0), cur_trap, mem, false));
         }
         if let Some(rest) = line.strip_prefix("ret ") {
-            let toks: Vec<&str> = rest.split_whitespace().collect();
-            if toks.first() == Some(&"void") {
+            let trimmed_r = rest.trim();
+            if trimmed_r == "void" {
                 return Ok((BvExpr::Const(0), cur_trap, mem, false));
             }
-            if toks.len() >= 2 {
-                let val_tok = toks.last().copied().unwrap_or(toks[1]);
-                if rest.trim_start().starts_with('{')
-                    && let Some(agg_h) = mem.agg_handles.get(&canon_llvm_local_sym(val_tok)).cloned()
-                {
+            if trimmed_r.starts_with('{') {
+                let val_tok = trimmed_r.split_whitespace().last().unwrap_or("");
+                if let Some(agg_h) = mem.agg_handles.get(&canon_llvm_local_sym(val_tok)).cloned() {
                     return Ok((agg_h, cur_trap, mem, false));
                 }
-                let rv = parse_llvm_operand(val_tok, &regs)?.simplify();
-                let ret_tainted = mem.is_operand_unnamed_addr(val_tok, &rv);
-                return Ok((rv, cur_trap, mem, ret_tainted));
+            }
+            if let Some((_, after_ty)) = scan_llvm_token(trimmed_r)
+                && !after_ty.trim().is_empty()
+            {
+                let (rv, ret_tainted) = eval_llvm_value_expr(after_ty, &regs, &mut mem)?;
+                return Ok((rv.simplify(), cur_trap, mem, ret_tainted));
             }
             return Err(format!("malformed LLVM ret: `{}`", line));
         }
@@ -1218,6 +1304,9 @@ fn eval_llvm_assign_stmt(
     mem.wide65_regs.remove(&dst);
     mem.set_reg_unnamed_addr(&dst, false);
     if try_eval_llvm_i65_inst(rhs, &dst, regs, mem, path_cond, emitted_assume_checks)? {
+        return Ok(());
+    }
+    if try_eval_llvm_vec_inst(rhs, &dst, regs, mem, path_cond, emitted_assume_checks)? {
         return Ok(());
     }
     if rhs.starts_with("alloca ") {

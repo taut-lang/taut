@@ -2,7 +2,8 @@ use super::llvm_eval::{
     LlvmMemState, TvLlvmFn, canon_llvm_local_sym, check_unnamed_addr_binop,
     check_unnamed_addr_cast, check_unnamed_addr_icmp, eval_llvm_agg_load, eval_llvm_agg_store,
     eval_llvm_block_with_assumes, eval_llvm_extractvalue, eval_llvm_gep, eval_llvm_insertvalue,
-    eval_llvm_ptrtoint, eval_llvm_select, eval_llvm_slot_set_stmt, extract_llvm_ptr_operand,
+    eval_llvm_ptrtoint, eval_llvm_select, eval_llvm_slot_set_stmt, eval_llvm_value_expr,
+    extract_llvm_ptr_operand,
     is_llvm_overflow_trap_block, is_llvm_preempt_poll_rhs, parse_llvm_bv64_bits,
     parse_llvm_direct_call, parse_llvm_operand, record_llvm_cast_flag_definedness,
     record_llvm_div_rem_definedness, record_llvm_icmp_samesign_definedness, scan_llvm_token,
@@ -450,11 +451,9 @@ fn eval_llvm_segment_block(
             if parts.len() >= 2 {
                 let (_, after_ty) =
                     scan_llvm_token(parts[0]).ok_or_else(|| format!("malformed store val: `{}`", line))?;
-                let (val_tok, _) =
-                    scan_llvm_token(after_ty).ok_or_else(|| format!("malformed store val: `{}`", line))?;
                 let ptr_tok = extract_llvm_ptr_operand(parts[1], line)?;
-                let v = parse_llvm_operand(val_tok, &regs)?.simplify();
-                let tainted = mem.is_operand_unnamed_addr(val_tok, &v);
+                let (v, tainted) = eval_llvm_value_expr(after_ty, &regs, &mut mem)?;
+                let v = v.simplify();
                 let (base, off) = mem.resolve_ptr(ptr_tok);
                 mem.write_scalar_slot(&base, off, v, tainted);
                 continue;

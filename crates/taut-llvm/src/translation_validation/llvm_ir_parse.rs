@@ -1911,8 +1911,8 @@ pub(super) fn split_top_level_commas(s: &str) -> Vec<&str> {
             continue;
         }
         match bytes[i] {
-            b'{' | b'[' | b'(' => depth += 1,
-            b'}' | b']' | b')' => depth = (depth - 1).max(0),
+            b'{' | b'[' | b'(' | b'<' => depth += 1,
+            b'}' | b']' | b')' | b'>' => depth = (depth - 1).max(0),
             b',' if depth == 0 => {
                 out.push(s[start..i].trim());
                 start = i + 1;
@@ -2053,13 +2053,23 @@ pub(super) fn eval_llvm_ptrtoint(
     rest: &str,
     mem: &mut LlvmMemState,
 ) -> Result<Option<(BvExpr, bool)>, String> {
-    let Some((_src_ty, after_ty)) = scan_llvm_token(rest) else {
+    let Some((src_ty, after_ty)) = scan_llvm_token(rest) else {
         return Ok(None);
     };
+    if src_ty != "ptr" {
+        return Ok(None);
+    }
     let Some((ptr_tok, after_ptr)) = scan_llvm_token(after_ty) else {
         return Ok(None);
     };
-    if !after_ptr.trim_start().starts_with("to ") {
+    let Some(after_to) = after_ptr.trim_start().strip_prefix("to ") else {
+        return Ok(None);
+    };
+    let Some((dst_ty, dst_rem)) = scan_llvm_token(after_to) else {
+        return Ok(None);
+    };
+    let dst_rem_t = dst_rem.trim();
+    if dst_ty != "i64" || (!dst_rem_t.is_empty() && !dst_rem_t.starts_with(',')) {
         return Ok(None);
     }
     if ptr_tok == "poison" || ptr_tok == "undef" {
@@ -2097,4 +2107,31 @@ pub(super) fn eval_llvm_ptrtoint(
     }
     let hid = mem.alloc_handle(loc);
     Ok(Some((BvExpr::Const(hid), false)))
+}
+
+/// Evaluates an LLVM scalar value expression — either an inline `ptrtoint (ptr ... to i64)`
+/// constant expression or a single register/literal token — returning `(bv_val, is_unnamed_addr)`.
+pub(super) fn eval_llvm_value_expr(
+    raw: &str,
+    regs: &BTreeMap<String, BvExpr>,
+    mem: &mut LlvmMemState,
+) -> Result<(BvExpr, bool), String> {
+    let trimmed = raw.trim();
+    if let Some(after_p) = trimmed.strip_prefix("ptrtoint")
+        && let Some(inner) = after_p
+            .trim_start()
+            .strip_prefix('(')
+            .and_then(|s| s.strip_suffix(')'))
+        && let Some((v, tainted)) = eval_llvm_ptrtoint(inner, mem)?
+    {
+        return Ok((v, tainted));
+    }
+    let (val_tok, trailing) =
+        scan_llvm_token(trimmed).ok_or_else(|| format!("malformed LLVM value `{}`", trimmed))?;
+    if !trailing.trim().is_empty() {
+        return Err(format!("unresolved LLVM operand `{}`", trimmed));
+    }
+    let v = parse_llvm_operand(val_tok, regs)?;
+    let tainted = mem.is_operand_unnamed_addr(val_tok, &v);
+    Ok((v, tainted))
 }

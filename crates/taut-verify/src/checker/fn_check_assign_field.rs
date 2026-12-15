@@ -361,7 +361,7 @@ impl CheckerCtx {
                                         };
                                         next_lin_env.apply_linear_assign(&fkey, &new_val_expr, None);
                                         // Wipe stale L0 facts for `fkey` (`p.v`, `__len__p__v`, `__arr__p__v`) BEFORE storing post-assignment facts!
-                                        env.remove_var_and_fields(&fkey);
+                                        env.widen_var_and_fields(&fkey);
                                         env.linear_eqs = next_lin_env.linear_eqs;
                                         if let Some(sk) = f_sk {
                                             env.float_precisions.insert(fkey.clone(), sk);

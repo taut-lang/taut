@@ -1566,3 +1566,172 @@ entry:
         rep_10
     );
 }
+
+#[test]
+fn tv_ci_fixes_vector_ops_inline_ptrtoint_and_clamp_and_mix_fast_discharge() {
+    // 1. Positive: fixed-width vector `insertelement` + `and` (both LLVM 19+ `splat` and LLVM 18
+    //    `<i64 c, ...>` literal) + `@llvm.vector.reduce.add.v4i64` proves bit-exact equivalence!
+    let sum4_src = r#"
+pub pure fn sum4(a Int, b Int, c Int, d Int) Int {
+    wrapping {
+        (a & 255) + (b & 255) + (c & 255) + (d & 255)
+    }
+}
+"#;
+    let sum4_prog = taut_syntax::parse(sum4_src).unwrap();
+    for rhs_mask in ["splat (i64 255)", "<i64 255, i64 255, i64 255, i64 255>"] {
+        let vec_ir = format!(
+            r#"
+define i64 @taut_fn_sum4(i64 %a, i64 %b, i64 %c, i64 %d) {{
+entry:
+  %v0 = insertelement <4 x i64> poison, i64 %a, i64 0
+  %v1 = insertelement <4 x i64> %v0, i64 %b, i64 1
+  %v2 = insertelement <4 x i64> %v1, i64 %c, i64 2
+  %v3 = insertelement <4 x i64> %v2, i64 %d, i64 3
+  %m = and <4 x i64> %v3, {rhs_mask}
+  %s = call i64 @llvm.vector.reduce.add.v4i64(<4 x i64> %m)
+  ret i64 %s
+}}
+"#
+        );
+        let rep = validate_program_lowering_with_opts(&sum4_prog, &vec_ir, false).unwrap();
+        assert!(
+            rep.ok && rep.proved == 1 && rep.failed == 0,
+            "vector TV ({}) MUST prove equivalent: {:?}",
+            rhs_mask,
+            rep
+        );
+    }
+
+    // 2. Negative: `vector.reduce.add.v4i64` reading an uninitialized `poison` lane MUST fail closed!
+    let poison_reduce_ir = r#"
+define i64 @taut_fn_sum4(i64 %a, i64 %b, i64 %c, i64 %d) {
+entry:
+  %v0 = insertelement <4 x i64> poison, i64 %a, i64 0
+  %v1 = insertelement <4 x i64> %v0, i64 %b, i64 1
+  %v2 = insertelement <4 x i64> %v1, i64 %c, i64 2
+  %s = call i64 @llvm.vector.reduce.add.v4i64(<4 x i64> %v2)
+  ret i64 %s
+}
+"#;
+    let rep_pr = validate_program_lowering_with_opts(&sum4_prog, poison_reduce_ir, false).unwrap();
+    assert!(
+        !rep_pr.ok
+            && rep_pr.failed == 1
+            && matches!(
+                &rep_pr.functions[0].status,
+                TvStatus::Mismatch { counterexample } if counterexample.contains("poison/undef lane 3")
+            ),
+        "vector reduction reading poison lane MUST fail closed: {:?}",
+        rep_pr
+    );
+
+    // 3. Negative: `extractelement` reading a `poison` lane, out-of-bounds `insertelement`,
+    //    and vector `sdiv` touching a `poison` lane MUST ALL fail closed!
+    let zero_prog = taut_syntax::parse("pub pure fn ret_zero() Int { 0 }\n").unwrap();
+    for (label, body, expected) in [
+        (
+            "extractelement poison lane",
+            "  %v0 = insertelement <4 x i64> poison, i64 0, i64 0\n  %e = extractelement <4 x i64> %v0, i64 2\n  ret i64 %e",
+            "poison/undef lane 2",
+        ),
+        (
+            "oob insertelement",
+            "  %v0 = insertelement <4 x i64> zeroinitializer, i64 0, i64 4\n  ret i64 0",
+            "out-of-bounds lane index 4",
+        ),
+        (
+            "vector sdiv poison lane",
+            "  %v0 = insertelement <2 x i64> poison, i64 10, i64 0\n  %q = sdiv <2 x i64> %v0, <i64 2, i64 2>\n  ret i64 0",
+            "poison/undef lane 1",
+        ),
+    ] {
+        let ir = format!("define i64 @taut_fn_ret_zero() {{\nentry:\n{}\n}}\n", body);
+        let rep = validate_program_lowering_with_opts(&zero_prog, &ir, true).unwrap();
+        assert!(
+            !rep.ok
+                && rep.failed == 1
+                && matches!(
+                    &rep.functions[0].status,
+                    TvStatus::Mismatch { counterexample } if counterexample.contains(expected)
+                ),
+            "{} MUST fail closed with `{}`: {:?}",
+            label,
+            expected,
+            rep
+        );
+    }
+
+    // 4. Negative: inline `store i64 ptrtoint (ptr poison to i64)` and `store i64 ptrtoint (ptr @gu to i64)`
+    //    (`unnamed_addr`) MUST both fail closed!
+    let inline_poison_ir = r#"
+define i64 @taut_fn_ret_zero() {
+entry:
+  %p = alloca i64
+  store i64 ptrtoint (ptr poison to i64), ptr %p
+  ret i64 0
+}
+"#;
+    let rep_ip = validate_program_lowering_with_opts(&zero_prog, inline_poison_ir, true).unwrap();
+    assert!(
+        !rep_ip.ok
+            && rep_ip.failed == 1
+            && matches!(
+                &rep_ip.functions[0].status,
+                TvStatus::Mismatch { counterexample } if counterexample.contains("ptrtoint ptr poison")
+            ),
+        "inline `store i64 ptrtoint (ptr poison to i64)` MUST fail closed: {:?}",
+        rep_ip
+    );
+
+    let inline_unnamed_ir = r#"
+@gu = private unnamed_addr constant i64 0
+define i64 @taut_fn_ret_zero() {
+entry:
+  %p = alloca i64
+  store i64 ptrtoint (ptr @gu to i64), ptr %p
+  %v = load i64, ptr %p
+  ret i64 %v
+}
+"#;
+    let rep_iu = validate_program_lowering_with_opts(&zero_prog, inline_unnamed_ir, true).unwrap();
+    assert!(
+        !rep_iu.ok
+            && rep_iu.failed == 1
+            && matches!(
+                &rep_iu.functions[0].status,
+                TvStatus::Mismatch { counterexample } if counterexample.contains("unnamed_addr")
+            ),
+        "inline `store i64 ptrtoint (ptr @gu to i64)` MUST preserve `unnamed_addr` taint: {:?}",
+        rep_iu
+    );
+
+    // 5. Performance regression: `clamp_and_mix` valid pre-opt TV must discharge cleanly and fast
+    //    (was timing out at 30s on Linux CI Z3 prior to bool/negation canonicalization).
+    let clamp_src = r#"
+pub pure fn clamp_and_mix(a Int, b Int) Int {
+    var x = (a + b) * 3 - (a ^ b)
+    if x < 0 {
+        x = -x + 1
+    } else {
+        x = x + 7
+    }
+    x
+}
+"#;
+    let clamp_prog = taut_syntax::parse(clamp_src).unwrap();
+    let clamp_ir = crate::llvm_aot::emit_llvm_ir_with_options(&clamp_prog, false).unwrap();
+    let t0 = std::time::Instant::now();
+    let rep_c = validate_program_lowering(&clamp_prog, &clamp_ir).unwrap();
+    let elapsed = t0.elapsed();
+    assert!(
+        rep_c.ok && rep_c.proved == 1 && rep_c.failed == 0,
+        "clamp_and_mix pre-opt TV must prove equivalent: {:?}",
+        rep_c
+    );
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "clamp_and_mix pre-opt TV regressed in latency: {:?}",
+        elapsed
+    );
+}

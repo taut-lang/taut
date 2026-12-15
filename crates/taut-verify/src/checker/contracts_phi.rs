@@ -41,7 +41,7 @@ impl CheckerCtx {
         var_types: &BTreeMap<String, TypeExpr>,
     ) {
         for mv in mutated {
-            env.remove_var_and_fields(mv);
+            env.widen_var_and_fields(mv);
             smt_premises.retain(|(p, s)| !premise_mentions_target(p, s, mv));
             self.assume_target_type_facts(mv, var_types, env, smt_int_vars, smt_premises);
         }
@@ -486,7 +486,7 @@ impl CheckerCtx {
             }
 
             // 2. Wipe pre-branch L0 facts for `mv` (and `mv.*`, `__len__*`, `__arr__*`).
-            env.remove_var_and_fields(mv);
+            env.widen_var_and_fields(mv);
 
             // 3. Emit sound SSA phi-node for scalar targets (including multi-var `if`/`else if`/nested `if`),
             //    or invalidate pre-branch SMT premises for non-scalar targets.

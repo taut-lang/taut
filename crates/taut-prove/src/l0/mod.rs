@@ -1192,25 +1192,30 @@ impl L0Env {
     }
 
     pub fn get_int(&self, name: &str) -> AbsInt {
-        if let Some(v) = self.ints.get(name) {
-            return *v;
-        }
-        if name.starts_with("__len__") {
-            return AbsInt {
+        let mut out = if let Some(v) = self.ints.get(name) {
+            *v
+        } else if name.starts_with("__len__") {
+            AbsInt {
                 interval: Interval {
                     min: 0,
                     max: i64::MAX as i128,
                 },
                 cong: Congruence::TOP,
                 non_zero: false,
-            };
-        }
+            }
+        } else {
+            AbsInt::unbounded()
+        };
+        // Sound by static type safety: a variable/field with known integer `ScalarKind` `sk`
+        // ALWAYS holds a value within `[sk.min_i128(), sk.max_i128()]`, even if a preceding
+        // expression (`List[Int]` index, loop/inout widening, etc.) stored `AbsInt::unbounded()`.
+        // Variables NOT in `int_kinds` (unknown scalar width) remain strictly `AbsInt::unbounded()`.
         if let Some(&sk) = self.int_kinds.get(name)
             && let (Some(lo), Some(hi)) = (sk.min_i128(), sk.max_i128())
         {
-            return AbsInt::from_interval(Interval { min: lo, max: hi });
+            out = out.refine_interval(Interval { min: lo, max: hi });
         }
-        AbsInt::unbounded()
+        out
     }
 
     pub fn set_float(&mut self, name: impl Into<String>, lo: f64, hi: f64) {
@@ -1221,17 +1226,16 @@ impl L0Env {
         }
     }
 
-    /// Removes ALL L0 facts keyed by `name` as well as any dotted record field (`name.*`)
-    /// or symbolic length (`__len__<name>`, `__len__<name>__*`) derived from `name`.
-    /// Must be called whenever a variable is shadowed (`let p = other`) or widened.
-    pub fn remove_var_and_fields(&mut self, name: &str) {
+    /// Clears ALL dynamic value/relational L0 facts keyed by `name` (and dotted fields `name.*` /
+    /// `__len__<name>*`) while preserving static scalar type annotations (`int_kinds` and
+    /// `float_precisions`). Use for in-place mutation / widening (reassignment, loops, `inout`
+    /// calls) where the variable's value changes but its static scalar type cannot change.
+    pub fn widen_var_and_fields(&mut self, name: &str) {
         self.ints.retain(|k, _| !key_matches_var(k, name));
         self.bools.retain(|k, _| !key_matches_var(k, name));
         self.floats.retain(|k, _| !key_matches_var(k, name));
         self.finite_floats.retain(|k| !key_matches_var(k, name));
         self.nonzero_floats.retain(|k| !key_matches_var(k, name));
-        self.float_precisions.retain(|k, _| !key_matches_var(k, name));
-        self.int_kinds.retain(|k, _| !key_matches_var(k, name));
         self.bit_masks.retain(|k, _| !key_matches_var(k, name));
         self.bit_pack_bindings
             .retain(|k, spec| !key_matches_var(k, name) && !spec.mentions_var(name));
@@ -1256,6 +1260,15 @@ impl L0Env {
         self.proved_calls
             .retain(|c| !proved_call_mentions_var(c, name));
         self.invalidate_bytes_for_var(name);
+    }
+
+    /// Removes ALL L0 facts keyed by `name` (including static `int_kinds` / `float_precisions`)
+    /// as well as any dotted record field (`name.*`) or symbolic length (`__len__<name>*`).
+    /// Must be called whenever a variable is shadowed (`let p = other`) or a fresh temp is reset.
+    pub fn remove_var_and_fields(&mut self, name: &str) {
+        self.widen_var_and_fields(name);
+        self.float_precisions.retain(|k, _| !key_matches_var(k, name));
+        self.int_kinds.retain(|k, _| !key_matches_var(k, name));
     }
 
     /// Transfers all L0 facts keyed by `old_sym` (including `old_sym.*`, `__len__<old_sym>*`,

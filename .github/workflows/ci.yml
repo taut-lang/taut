@@ -318,7 +318,7 @@ jobs:
           ./target/release/taut test packages/taut-math-proofs
           ./target/release/taut doctest docs/formal-verification-best-practices.md
           ./target/release/taut check --export-lean4 "$RUNNER_TEMP/taut_lean4_ci" examples/refinements/percent.taut
-          ./target/release/taut build benchmarks/taut/01_fib.taut --validate-lowering -o "$RUNNER_TEMP/taut_tv_ci"
+          ./target/release/taut build examples/refinements/percent.taut --validate-lowering -o "$RUNNER_TEMP/taut_tv_ci"
           rm -f "$RUNNER_TEMP/taut_tv_ci"
       - name: Verify tests/stdlib/stdlib_collections_test.taut & std/testing/stdlib_phase1_test.taut (Cranelift JIT + LLVM AOT, zero leaks)
         run: |
@@ -778,7 +778,7 @@ jobs:
           ./target/release/taut test packages/taut-math-proofs
           ./target/release/taut doctest docs/formal-verification-best-practices.md
           ./target/release/taut check --export-lean4 "$RUNNER_TEMP/taut_lean4_ci" examples/refinements/percent.taut
-          ./target/release/taut build benchmarks/taut/01_fib.taut --validate-lowering -o "$RUNNER_TEMP/taut_tv_ci"
+          ./target/release/taut build examples/refinements/percent.taut --validate-lowering -o "$RUNNER_TEMP/taut_tv_ci"
           rm -f "$RUNNER_TEMP/taut_tv_ci"
 
           jit_out=$(./target/release/taut run tests/stdlib/stdlib_collections_test.taut)
@@ -1053,10 +1053,16 @@ jobs:
           & $taut targets
           & $taut check benchmarks/taut/01_fib.taut
           & $taut run benchmarks/taut/01_fib.taut
-          & $taut build benchmarks/taut/01_fib.taut --opt O2 --validate-lowering -o "$env:RUNNER_TEMP\fib_win.exe"
+          & $taut build benchmarks/taut/01_fib.taut --opt O2 -o "$env:RUNNER_TEMP\fib_win.exe"
           $fibOut = & "$env:RUNNER_TEMP\fib_win.exe"
           Write-Host $fibOut
           if (-not ($fibOut -match "main\(\) => 0")) { throw "unexpected fib_win.exe output: $fibOut" }
+          & $taut build examples/refinements/percent.taut --opt O2 --validate-lowering -o "$env:RUNNER_TEMP\percent_win.exe"
+          $pctOut = & "$env:RUNNER_TEMP\percent_win.exe"
+          Write-Host $pctOut
+          if (-not ($pctOut -match "58") -or -not ($pctOut -match "main\(\) => 0")) {
+            throw "unexpected percent_win.exe output: $pctOut"
+          }
           & $taut build tests/stdlib/stdlib_collections_test.taut --opt O2 -o "$env:RUNNER_TEMP\coll_win.exe"
           $collOut = & "$env:RUNNER_TEMP\coll_win.exe"
           Write-Host $collOut

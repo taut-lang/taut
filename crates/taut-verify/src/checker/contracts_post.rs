@@ -179,7 +179,7 @@ impl CheckerCtx {
                 || self.is_bool_ty(pty)
                 || self.ghost_view_sort_of_ty(pty).is_some();
             if is_scalar {
-                env.remove_var_and_fields(v);
+                env.widen_var_and_fields(v);
                 let prev = self.fresh_internal_name(&format!("__ssa_{}", v.replace('.', "_")));
                 if let Some(fsort) = self.float_sort_of_ty(pty) {
                     self.fn_state.cur_float_sorts.insert(prev.clone(), fsort);
@@ -201,10 +201,10 @@ impl CheckerCtx {
                 let mut preserved_frame_eqs: Vec<(String, String)> = Vec::new();
                 if let Some(ref mod_fs) = precise_mod_fields {
                     for mf in mod_fs {
-                        env.remove_var_and_fields(&format!("{}.{}", v, mf));
+                        env.widen_var_and_fields(&format!("{}.{}", v, mf));
                     }
                 } else {
-                    env.remove_var_and_fields(v);
+                    env.widen_var_and_fields(v);
                 }
                 if let TypeExpr::Named { name: rname, .. } = self.resolve_base_type(pty) {
                     if let Some(rec) = self.defs.records.get(&rname).cloned() {

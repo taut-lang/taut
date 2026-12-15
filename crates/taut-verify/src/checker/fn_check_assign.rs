@@ -417,7 +417,7 @@ impl CheckerCtx {
                                 .filter(|pack| !pack.mentions_var(vname));
                             // Wipe stale L0 facts for `vname` (and `vname.*`) BEFORE writing post-assignment facts!
                             // Without this, `var x = 1.0; x = y` leaves `x` in `finite_floats` and `floats`!
-                            env.remove_var_and_fields(vname);
+                            env.widen_var_and_fields(vname);
                             env.linear_eqs = next_lin_env.linear_eqs;
                             if let Some(sk) = v_fsk {
                                 env.float_precisions.insert(vname.clone(), sk);

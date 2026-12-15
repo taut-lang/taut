@@ -685,12 +685,13 @@ impl L0Env {
                     }
                     BinOp::Shl => {
                         let sk_opt = self.expr_int_scalar_kind(left, self_var);
-                        if let Some(k) = r.interval.is_exact()
-                            && let Some(sk) = sk_opt
+                        if let Some(sk) = sk_opt
                             && sk.is_int()
                         {
                             let bits = (sk.byte_size() * 8) as i128;
-                            if (0..bits).contains(&k) {
+                            if let Some(k) = r.interval.is_exact()
+                                && (0..bits).contains(&k)
+                            {
                                 // Exact singleton operand: wrap/truncate identically to MIR (`truncate_to_int_width`)!
                                 if let Some(lv) = l.interval.is_exact()
                                     && let (Some(ty_min), Some(ty_max)) = (sk.min_i128(), sk.max_i128())
@@ -700,23 +701,32 @@ impl L0Env {
                                     let raw = (lv as i64).wrapping_shl(k as u32);
                                     return AbsInt::exact(Self::truncate_i64_to_scalar(raw, sk));
                                 }
-                                // Range operand: safe only when no bits wrap past `sk`'s maximum!
-                                if let Some(ty_max) = sk.max_i128()
-                                    && l.interval.min >= 0
-                                    && k < 63
+                            }
+                            // Bounded non-negative shift range (`0 <= k_lo <= k_hi < min(bits, 63)`):
+                            // monotonic and wrap-free iff `l.min >= 0` and `l.max * 2^k_hi <= ty_max`!
+                            if !r.interval.is_unbounded_min()
+                                && !r.interval.is_unbounded_max()
+                                && r.interval.min >= 0
+                                && r.interval.min <= r.interval.max
+                                && r.interval.max < bits
+                                && r.interval.max < 63
+                                && l.interval.min >= 0
+                                && l.interval.min <= l.interval.max
+                                && !l.interval.is_unbounded_max()
+                                && let Some(ty_max) = sk.max_i128()
+                            {
+                                let f_lo = 1i128 << (r.interval.min as u32);
+                                let f_hi = 1i128 << (r.interval.max as u32);
+                                if let (Some(lo), Some(hi)) = (
+                                    l.interval.min.checked_mul(f_lo),
+                                    l.interval.max.checked_mul(f_hi),
+                                ) && hi <= ty_max
                                 {
-                                    let factor = 1i128 << (k as u32);
-                                    if let (Some(lo), Some(hi)) = (
-                                        l.interval.min.checked_mul(factor),
-                                        l.interval.max.checked_mul(factor),
-                                    ) && hi <= ty_max
-                                    {
-                                        return AbsInt {
-                                            interval: Interval { min: lo, max: hi },
-                                            cong: Congruence::TOP,
-                                            non_zero: lo > 0,
-                                        };
-                                    }
+                                    return AbsInt {
+                                        interval: Interval { min: lo, max: hi },
+                                        cong: Congruence::TOP,
+                                        non_zero: lo > 0,
+                                    };
                                 }
                             }
                         }

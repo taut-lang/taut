@@ -1003,3 +1003,76 @@ fn codex_soundness_p0_01_p0_02_p2_01_l0_and_proof_kernel_regressions() {
     assert_eq!(bundle.auxiliary_l0_witnesses, 1);
     assert_eq!(bundle.count, 2);
 }
+
+#[test]
+fn l0_widen_preserves_scalar_kind_and_bounded_range_shl_is_sound() {
+    use taut_prove::l0::{AbsInt, Interval, L0Env};
+    // 1. `widen_var_and_fields` preserves static `int_kinds` while clearing dynamic facts;
+    //    `remove_var_and_fields` clears `int_kinds` so unknown-width stays genuinely unbounded.
+    let mut env = L0Env::default();
+    env.int_kinds.insert("a".into(), taut_syntax::ScalarKind::I64);
+    env.set_int("a", AbsInt::exact(42));
+    env.int_kinds.insert("u".into(), taut_syntax::ScalarKind::U64);
+    env.set_int("u", AbsInt::exact(7));
+
+    env.widen_var_and_fields("a");
+    let a_widened = env.get_int("a").interval;
+    assert_eq!(a_widened.min, i64::MIN as i128);
+    assert_eq!(a_widened.max, i64::MAX as i128);
+
+    env.widen_var_and_fields("u");
+    let u_widened = env.get_int("u").interval;
+    assert_eq!(u_widened.min, 0);
+    assert_eq!(u_widened.max, u64::MAX as i128);
+
+    // Storing `AbsInt::unbounded()` into a known-kind var still respects its static type domain.
+    env.set_int("a", AbsInt::unbounded());
+    assert_eq!(env.get_int("a").interval.min, i64::MIN as i128);
+    assert_eq!(env.get_int("a").interval.max, i64::MAX as i128);
+
+    // `remove_var_and_fields` (shadowing) removes `int_kinds` so unknown-width stays unbounded.
+    env.remove_var_and_fields("u");
+    assert!(env.get_int("u").interval.is_unbounded_min());
+    assert!(env.get_int("u").interval.is_unbounded_max());
+
+    // 2. Bounded wrap-free range `BinOp::Shl`: `1 << count` for `count in [1, 24]` -> `[2, 16777216]`.
+    let parse_tail = |src: &str| {
+        let p = parse(src).expect("parse");
+        let taut_syntax::Item::Fn(f) = &p.items[0] else {
+            panic!("expected fn");
+        };
+        f.body.tail.clone().expect("tail")
+    };
+    let shl_expr = parse_tail("pub pure fn f(count Int) Int { 1 << count }\n");
+    let mut senv = L0Env::default();
+    senv.int_kinds.insert("count".into(), taut_syntax::ScalarKind::I64);
+    senv.set_int("count", AbsInt::from_interval(Interval { min: 1, max: 24 }));
+    let iv_ok = senv.eval_abs_int(&shl_expr, None).interval;
+    assert_eq!(iv_ok, Interval { min: 2, max: 16_777_216 });
+
+    // Negative controls: negative shift bound, signed bit-63 overflow, and narrow Int8 wrap MUST NOT
+    // produce a false wrap-free interval — they fall back to the full scalar type range!
+    senv.set_int("count", AbsInt::from_interval(Interval { min: -1, max: 24 }));
+    assert_eq!(
+        senv.eval_abs_int(&shl_expr, None).interval,
+        Interval { min: i64::MIN as i128, max: i64::MAX as i128 }
+    );
+
+    senv.set_int("count", AbsInt::from_interval(Interval { min: 1, max: 63 }));
+    assert_eq!(
+        senv.eval_abs_int(&shl_expr, None).interval,
+        Interval { min: i64::MIN as i128, max: i64::MAX as i128 }
+    );
+
+    let narrow_shl = parse_tail("pub pure fn g(x Int8, k Int) Int8 { x << k }\n");
+    let mut nenv = L0Env::default();
+    nenv.int_kinds.insert("x".into(), taut_syntax::ScalarKind::I8);
+    nenv.set_int("x", AbsInt::exact(64));
+    nenv.int_kinds.insert("k".into(), taut_syntax::ScalarKind::I64);
+    nenv.set_int("k", AbsInt::from_interval(Interval { min: 0, max: 1 }));
+    assert_eq!(
+        nenv.eval_abs_int(&narrow_shl, None).interval,
+        Interval { min: -128, max: 127 },
+        "narrow Int8 `(64 as Int8) << [0, 1]` wraps to -128 and MUST fall back to full Int8 [-128, 127]"
+    );
+}
