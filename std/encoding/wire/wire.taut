@@ -368,12 +368,31 @@ impl serde.Deserializer for WireDeserializer {
 
     pub pure fn begin_variant(inout self, tag_key Text) Result[(Text, Bool), serde.SerdeError] {
         let tag = self.read_u8()?
-        if tag != WIRE_TAG_VARIANT {
-            return Err(serde.serde_err(self.pos, "expected wire variant"))
+        if tag == WIRE_TAG_VARIANT {
+            let vname = self.read_str_raw()?
+            let hp = self.read_u8()?
+            return Ok((vname, hp != 0))
         }
-        let vname = self.read_str_raw()?
-        let hp = self.read_u8()?
-        Ok((vname, hp != 0))
+        if tag == WIRE_TAG_RECORD {
+            let cnt = self.read_u32()?
+            if cnt < 1 || cnt > 2 {
+                return Err(serde.serde_err(self.pos, "expected 1 or 2 fields in wire enum record"))
+            }
+            let k1 = self.read_str_raw()?
+            if k1 != tag_key {
+                return Err(serde.serde_err(self.pos, "missing tag field in wire enum"))
+            }
+            let vname = self.expect_text()?
+            if cnt == 1 {
+                return Ok((vname, false))
+            }
+            let k2 = self.read_str_raw()?
+            if k2 != "value" && k2 != "values" {
+                return Err(serde.serde_err(self.pos, "expected `value` or `values` in wire enum"))
+            }
+            return Ok((vname, true))
+        }
+        Err(serde.serde_err(self.pos, "expected wire variant"))
     }
 
     pub pure fn end_variant(inout self, has_payload Bool) Result[Bool, serde.SerdeError] {

@@ -277,6 +277,76 @@ impl Deserialize for {ty} {{
             if al.exists { al.base_ty } else { ty }
         }
 
+        comptime fn _serde_needs_refinement_check(ty Text, depth Int) Bool {
+            if depth > 16 {
+                return false
+            }
+            let al = type_alias_info(ty)
+            if al.exists && len(al.refinement) > 0 {
+                return true
+            }
+            let base = if al.exists { al.base_ty } else { ty }
+            let parts = type_generic_parts(base)
+            if (parts.head == "Option" || parts.head == "List") && len(parts.args) == 1 {
+                return _serde_needs_refinement_check(parts.args[0], depth + 1)
+            }
+            false
+        }
+
+        comptime fn _serde_deser_checked_expr(ty Text, label Text, uid Int, depth Int, check_outer_alias Bool) Text {
+            let al = type_alias_info(ty)
+            let base = if al.exists { al.base_ty } else { ty }
+            let parts = type_generic_parts(base)
+            let ds = text.from_int(uid)
+            var raw = ""
+            if depth <= 16 && parts.head == "Option" && len(parts.args) == 1 {
+                if _serde_needs_refinement_check(parts.args[0], 0) {
+                    let inner_expr = _serde_deser_checked_expr(parts.args[0], label, uid + 1, depth + 1, true)
+                    raw = "{\n" ++
+                    f"    var __oout_{ds} {base} = None\n" ++
+                    "    if !d.is_next_null() {\n" ++
+                    f"        __oout_{ds} = Some({inner_expr})\n" ++
+                    "    }\n" ++
+                    f"    __oout_{ds}\n" ++
+                    "}"
+                } else {
+                    let ib = _serde_resolve_base(parts.args[0])
+                    raw = f"Option[{ib}].deserialize(d)?"
+                }
+            } else if depth <= 16 && parts.head == "List" && len(parts.args) == 1 {
+                if _serde_needs_refinement_check(parts.args[0], 0) {
+                    let inner_expr = _serde_deser_checked_expr(parts.args[0], label, uid + 1, depth + 1, true)
+                    raw = "{\n" ++
+                    "    discard d.begin_seq()?\n" ++
+                    f"    var __lout_{ds} {base} = []\n" ++
+                    "    while d.next_seq_elem()? {\n" ++
+                    f"        let __lel_{ds} = {inner_expr}\n" ++
+                    f"        __lout_{ds} = push(__lout_{ds}, __lel_{ds})\n" ++
+                    "    }\n" ++
+                    f"    __lout_{ds}\n" ++
+                    "}"
+                } else {
+                    let ib = _serde_resolve_base(parts.args[0])
+                    raw = f"List[{ib}].deserialize(d)?"
+                }
+            } else {
+                raw = f"{base}.deserialize(d)?"
+            }
+            if check_outer_alias && al.exists && len(al.refinement) > 0 {
+                let rv = f"__srv_{ds}"
+                let pred = subst_ident_src(al.refinement, "self", rv)
+                let rmsg = _serde_quote_str(f"`{label}` violates refinement `{ty}`")
+                return "{\n" ++
+                f"    let {rv} = {raw}\n" ++
+                f"    if !({pred}) {{\n" ++
+                f"        return Err(SerdeError {{ pos = 0, message = {rmsg} }})\n" ++
+                "    }\n" ++
+                f"    {rv}\n" ++
+                "}"
+            }
+            raw
+        }
+
         comptime fn _serde_is_upper(b Int) Bool {
             b >= 65 && b <= 90
         }
@@ -712,8 +782,12 @@ impl Deserialize for {ty} {{
                         let base = _serde_resolve_base(f.ty)
                         let parts = type_generic_parts(base)
                         if parts.head == "Option" && len(parts.args) == 1 {
-                            let inner_base = _serde_resolve_base(parts.args[0])
-                            discard buf_push_str(h, f"        var __f_{f.name} Option[{inner_base}] = None\n")
+                            let inner_slot = if _serde_needs_refinement_check(parts.args[0], 0) {
+                                parts.args[0]
+                            } else {
+                                _serde_resolve_base(parts.args[0])
+                            }
+                            discard buf_push_str(h, f"        var __f_{f.name} Option[{inner_slot}] = None\n")
                         } else {
                             discard buf_push_str(h, f"        var __f_{f.name} Option[{base}] = None\n")
                         }
@@ -735,10 +809,17 @@ impl Deserialize for {ty} {{
                         first_branch = false
                         discard buf_push_str(h, f"            {kw} __key == {qk} {{\n")
                         if parts.head == "Option" && len(parts.args) == 1 {
-                            let inner_base = _serde_resolve_base(parts.args[0])
-                            discard buf_push_str(h, f"                __f_{f.name} = Option[{inner_base}].deserialize(d)?\n")
+                            let opt_expr = _serde_deser_checked_expr(
+                                f.ty,
+                                f"{info.name}.{key}",
+                                (i + 1) * 100,
+                                0,
+                                false
+                            )
+                            discard buf_push_str(h, f"                __f_{f.name} = {opt_expr}\n")
                         } else {
-                            discard buf_push_str(h, f"                __f_{f.name} = Some({base}.deserialize(d)?)\n")
+                            let f_expr = _serde_deser_checked_expr(f.ty, f"{info.name}.{key}", (i + 1) * 100, 0, false)
+                            discard buf_push_str(h, f"                __f_{f.name} = Some({f_expr})\n")
                         }
                     }
                 }
@@ -847,200 +928,83 @@ impl Deserialize for {ty} {{
                 let tag_key = if has_attr(info, "serde.tag") { attr_arg(info, "serde.tag") } else { "type" }
                 _serde_validate_enum_tag_key(info, tag_key)
                 let qtag = _serde_quote_str(tag_key)
-                var has_multi = false
-                for vi in 0..len(info.variant_infos) {
-                    if info.variant_infos[vi].payload_count > 1 {
-                        has_multi = true
-                    }
-                }
-                if !has_multi {
-                    discard buf_push_str(h, f"{hdr} {{\n")
-                    discard buf_push_str(h, f"    pub pure fn deserialize[D Deserializer](inout d D) Result[{sty}, SerdeError] {{\n")
-                    discard buf_push_str(h, f"        let (__tag, __has_payload) = d.begin_variant({qtag})?\n")
-                    for vi in 0..len(info.variant_infos) {
-                        let v = info.variant_infos[vi]
-                        let qv = _serde_quote_str(_serde_apply_rename_all(v.name, rename_all))
-                        if v.payload_count == 0 {
-                            discard buf_push_str(h, f"        if __tag == {qv} {{\n")
-                            discard buf_push_str(h, "            if __has_payload {\n")
-                            discard buf_push_str(h, "                discard d.skip_value()?\n")
-                            discard buf_push_str(h, "            }\n")
-                            discard buf_push_str(h, "            discard d.end_variant(__has_payload)?\n")
-                            discard buf_push_str(h, f"            return Ok({info.name}.{v.name})\n")
-                            discard buf_push_str(h, "        }\n")
-                        } else {
-                            let pty_orig = v.payload_types[0]
-                            let pal = type_alias_info(pty_orig)
-                            let pbase = if pal.exists { pal.base_ty } else { pty_orig }
-                            let pparts = type_generic_parts(pbase)
-                            let deser_ty = if (pparts.head == "Option" || pparts.head == "List")
-                            && len(pparts.args) == 1 {
-                                let ib = _serde_resolve_base(pparts.args[0])
-                                f"{pparts.head}[{ib}]"
-                            } else {
-                                pbase
-                            }
-                            let miss_msg = _serde_quote_str(f"missing payload for variant `{info.name}.{v.name}`")
-                            discard buf_push_str(h, f"        if __tag == {qv} {{\n")
-                            discard buf_push_str(h, "            if !__has_payload {\n")
-                            discard buf_push_str(h, f"                return Err(SerdeError {{ pos = 0, message = {miss_msg} }})\n")
-                            discard buf_push_str(h, "            }\n")
-                            discard buf_push_str(h, f"            let __pv_{vi} = {deser_ty}.deserialize(d)?\n")
-                            if pal.exists && len(pal.refinement) > 0 {
-                                let pred = subst_ident_src(pal.refinement, "self", f"__pv_{vi}")
-                                let rmsg = _serde_quote_str(f"payload `{info.name}.{v.name}` violates refinement `{pty_orig}`")
-                                discard buf_push_str(h, f"            if !({pred}) {{\n                return Err(SerdeError {{ pos = 0, message = {rmsg} }})\n            }}\n")
-                            }
-                            discard buf_push_str(h, "            discard d.end_variant(true)?\n")
-                            discard buf_push_str(h, f"            return Ok({info.name}.{v.name}(__pv_{vi}))\n")
-                            discard buf_push_str(h, "        }\n")
-                        }
-                    }
-                    let unk_msg = _serde_quote_str(f"unknown enum tag for `{info.name}`")
-                    discard buf_push_str(h, f"        Err(SerdeError {{ pos = 0, message = {unk_msg} }})\n")
-                    discard buf_push_str(h, "    }\n")
-                    discard buf_push_str(h, "}\n")
-                    return buf_finish(h)
-                }
-                let tag_order_val_msg = _serde_quote_str(f"tag field `{tag_key}` must precede `value` in streaming enum `{info.name}`")
-                let tag_order_vals_msg = _serde_quote_str(f"tag field `{tag_key}` must precede `values` in streaming enum `{info.name}`")
-                let dup_payload_msg = _serde_quote_str(f"duplicate payload field for enum `{info.name}`")
-                let unexp_val_msg = _serde_quote_str(f"unexpected `value` field for enum `{info.name}`")
-                let unexp_vals_msg = _serde_quote_str(f"unexpected `values` field for enum `{info.name}`")
-                let mtag_msg = _serde_quote_str(f"missing tag field `{tag_key}` for enum `{info.name}`")
-                let unk_msg = _serde_quote_str(f"unknown enum tag for `{info.name}`")
                 discard buf_push_str(h, f"{hdr} {{\n")
                 discard buf_push_str(h, f"    pub pure fn deserialize[D Deserializer](inout d D) Result[{sty}, SerdeError] {{\n")
-                discard buf_push_str(h, "        discard d.begin_record()?\n")
-                discard buf_push_str(h, "        var __tag Option[Text] = None\n")
-                discard buf_push_str(h, f"        var __res Option[{sty}] = None\n")
-                discard buf_push_str(h, "        while let Some(__key) = d.next_field()? {\n")
-                discard buf_push_str(h, f"            if __key == {qtag} {{\n")
-                discard buf_push_str(h, "                __tag = Some(d.expect_text()?)\n")
-                discard buf_push_str(h, "            } else if __key == \"value\" {\n")
-                discard buf_push_str(h, "                if __res.is_some() {\n")
-                discard buf_push_str(h, f"                    return Err(SerdeError {{ pos = 0, message = {dup_payload_msg} }})\n")
-                discard buf_push_str(h, "                }\n")
-                discard buf_push_str(h, "                match __tag {\n")
-                discard buf_push_str(h, f"                    None => {{ return Err(SerdeError {{ pos = 0, message = {tag_order_val_msg} }}) }}\n")
-                discard buf_push_str(h, "                    Some(__tv) => {\n")
-                var first_single = true
+                discard buf_push_str(h, f"        let (__tag, __has_payload) = d.begin_variant({qtag})?\n")
                 for vi in 0..len(info.variant_infos) {
                     let v = info.variant_infos[vi]
-                    if v.payload_count == 1 {
-                        let qv = _serde_quote_str(_serde_apply_rename_all(v.name, rename_all))
+                    let qv = _serde_quote_str(_serde_apply_rename_all(v.name, rename_all))
+                    if v.payload_count == 0 {
+                        discard buf_push_str(h, f"        if __tag == {qv} {{\n")
+                        discard buf_push_str(h, "            if __has_payload {\n")
+                        discard buf_push_str(h, "                discard d.skip_value()?\n")
+                        discard buf_push_str(h, "            }\n")
+                        discard buf_push_str(h, "            discard d.end_variant(__has_payload)?\n")
+                        discard buf_push_str(h, f"            return Ok({info.name}.{v.name})\n")
+                        discard buf_push_str(h, "        }\n")
+                    } else if v.payload_count == 1 {
                         let pty_orig = v.payload_types[0]
                         let pal = type_alias_info(pty_orig)
-                        let pbase = if pal.exists { pal.base_ty } else { pty_orig }
-                        let pparts = type_generic_parts(pbase)
-                        let deser_ty = if (pparts.head == "Option" || pparts.head == "List") && len(pparts.args) == 1 {
-                            let ib = _serde_resolve_base(pparts.args[0])
-                            f"{pparts.head}[{ib}]"
-                        } else {
-                            pbase
-                        }
-                        let kw = if first_single { "if" } else { "} else if" }
-                        first_single = false
-                        discard buf_push_str(h, f"                        {kw} __tv == {qv} {{\n")
-                        discard buf_push_str(h, f"                            let __pv_{vi} = {deser_ty}.deserialize(d)?\n")
+                        let plabel = f"{info.name}.{v.name}"
+                        let dexpr = _serde_deser_checked_expr(pty_orig, plabel, (vi + 1) * 1000 + 1, 0, false)
+                        let miss_msg = _serde_quote_str(f"missing payload for variant `{info.name}.{v.name}`")
+                        discard buf_push_str(h, f"        if __tag == {qv} {{\n")
+                        discard buf_push_str(h, "            if !__has_payload {\n")
+                        discard buf_push_str(h, f"                return Err(SerdeError {{ pos = 0, message = {miss_msg} }})\n")
+                        discard buf_push_str(h, "            }\n")
+                        discard buf_push_str(h, f"            let __pv_{vi} = {dexpr}\n")
                         if pal.exists && len(pal.refinement) > 0 {
                             let pred = subst_ident_src(pal.refinement, "self", f"__pv_{vi}")
-                            let rmsg = _serde_quote_str(f"payload `{info.name}.{v.name}` violates refinement `{pty_orig}`")
-                            discard buf_push_str(h, f"                            if !({pred}) {{\n                                return Err(SerdeError {{ pos = 0, message = {rmsg} }})\n                            }}\n")
+                            let rmsg = _serde_quote_str(f"payload `{plabel}` violates refinement `{pty_orig}`")
+                            discard buf_push_str(h, f"            if !({pred}) {{\n                return Err(SerdeError {{ pos = 0, message = {rmsg} }})\n            }}\n")
                         }
-                        discard buf_push_str(h, f"                            __res = Some({info.name}.{v.name}(__pv_{vi}))\n")
-                    }
-                }
-                if !first_single {
-                    discard buf_push_str(h, "                        } else {\n")
-                    discard buf_push_str(h, f"                            return Err(SerdeError {{ pos = 0, message = {unexp_val_msg} }})\n")
-                    discard buf_push_str(h, "                        }\n")
-                } else {
-                    discard buf_push_str(h, f"                        return Err(SerdeError {{ pos = 0, message = {unexp_val_msg} }})\n")
-                }
-                discard buf_push_str(h, "                    }\n")
-                discard buf_push_str(h, "                }\n")
-                discard buf_push_str(h, "            } else if __key == \"values\" {\n")
-                discard buf_push_str(h, "                if __res.is_some() {\n")
-                discard buf_push_str(h, f"                    return Err(SerdeError {{ pos = 0, message = {dup_payload_msg} }})\n")
-                discard buf_push_str(h, "                }\n")
-                discard buf_push_str(h, "                match __tag {\n")
-                discard buf_push_str(h, f"                    None => {{ return Err(SerdeError {{ pos = 0, message = {tag_order_vals_msg} }}) }}\n")
-                discard buf_push_str(h, "                    Some(__tv) => {\n")
-                var first_multi = true
-                for vi in 0..len(info.variant_infos) {
-                    let v = info.variant_infos[vi]
-                    if v.payload_count > 1 {
-                        let qv = _serde_quote_str(_serde_apply_rename_all(v.name, rename_all))
+                        discard buf_push_str(h, "            discard d.end_variant(true)?\n")
+                        discard buf_push_str(h, f"            return Ok({info.name}.{v.name}(__pv_{vi}))\n")
+                        discard buf_push_str(h, "        }\n")
+                    } else {
+                        let miss_msg = _serde_quote_str(f"missing `values` for variant `{info.name}.{v.name}`")
                         let wle_msg = _serde_quote_str(f"expected {v.payload_count} elements in `values` for variant `{info.name}.{v.name}`")
-                        let kw = if first_multi { "if" } else { "} else if" }
-                        first_multi = false
-                        discard buf_push_str(h, f"                        {kw} __tv == {qv} {{\n")
-                        discard buf_push_str(h, "                            discard d.begin_seq()?\n")
+                        discard buf_push_str(h, f"        if __tag == {qv} {{\n")
+                        discard buf_push_str(h, "            if !__has_payload {\n")
+                        discard buf_push_str(h, f"                return Err(SerdeError {{ pos = 0, message = {miss_msg} }})\n")
+                        discard buf_push_str(h, "            }\n")
+                        discard buf_push_str(h, "            discard d.begin_seq()?\n")
                         let args_buf = buf_new()
                         for pi in 0..v.payload_count {
                             let pv = f"__pv_{vi}_{pi}"
                             let pty_orig = v.payload_types[pi]
                             let pal = type_alias_info(pty_orig)
-                            let pbase = if pal.exists { pal.base_ty } else { pty_orig }
-                            let pparts = type_generic_parts(pbase)
-                            let deser_ty = if (pparts.head == "Option" || pparts.head == "List")
-                            && len(pparts.args) == 1 {
-                                let ib = _serde_resolve_base(pparts.args[0])
-                                f"{pparts.head}[{ib}]"
-                            } else {
-                                pbase
-                            }
-                            discard buf_push_str(h, "                            if !d.next_seq_elem()? {\n")
-                            discard buf_push_str(h, f"                                return Err(SerdeError {{ pos = 0, message = {wle_msg} }})\n")
-                            discard buf_push_str(h, "                            }\n")
-                            discard buf_push_str(h, f"                            let {pv} = {deser_ty}.deserialize(d)?\n")
+                            let plabel = f"{info.name}.{v.name}[{pi}]"
+                            let dexpr = _serde_deser_checked_expr(
+                                pty_orig,
+                                plabel,
+                                (vi + 1) * 1000 + (pi + 1) * 32,
+                                0,
+                                false
+                            )
+                            discard buf_push_str(h, "            if !d.next_seq_elem()? {\n")
+                            discard buf_push_str(h, f"                return Err(SerdeError {{ pos = 0, message = {wle_msg} }})\n")
+                            discard buf_push_str(h, "            }\n")
+                            discard buf_push_str(h, f"            let {pv} = {dexpr}\n")
                             if pal.exists && len(pal.refinement) > 0 {
                                 let pred = subst_ident_src(pal.refinement, "self", pv)
-                                let rmsg = _serde_quote_str(f"payload `{info.name}.{v.name}[{pi}]` violates refinement `{pty_orig}`")
-                                discard buf_push_str(h, f"                            if !({pred}) {{\n                                return Err(SerdeError {{ pos = 0, message = {rmsg} }})\n                            }}\n")
+                                let rmsg = _serde_quote_str(f"payload `{plabel}` violates refinement `{pty_orig}`")
+                                discard buf_push_str(h, f"            if !({pred}) {{\n                return Err(SerdeError {{ pos = 0, message = {rmsg} }})\n            }}\n")
                             }
                             if pi > 0 { discard buf_push_str(args_buf, ", ") }
                             discard buf_push_str(args_buf, pv)
                         }
                         let args_src = buf_finish(args_buf)
-                        discard buf_push_str(h, "                            if d.next_seq_elem()? {\n")
-                        discard buf_push_str(h, f"                                return Err(SerdeError {{ pos = 0, message = {wle_msg} }})\n")
-                        discard buf_push_str(h, "                            }\n")
-                        discard buf_push_str(h, f"                            __res = Some({info.name}.{v.name}({args_src}))\n")
+                        discard buf_push_str(h, "            if d.next_seq_elem()? {\n")
+                        discard buf_push_str(h, f"                return Err(SerdeError {{ pos = 0, message = {wle_msg} }})\n")
+                        discard buf_push_str(h, "            }\n")
+                        discard buf_push_str(h, "            discard d.end_variant(true)?\n")
+                        discard buf_push_str(h, f"            return Ok({info.name}.{v.name}({args_src}))\n")
+                        discard buf_push_str(h, "        }\n")
                     }
                 }
-                discard buf_push_str(h, "                        } else {\n")
-                discard buf_push_str(h, f"                            return Err(SerdeError {{ pos = 0, message = {unexp_vals_msg} }})\n")
-                discard buf_push_str(h, "                        }\n")
-                discard buf_push_str(h, "                    }\n")
-                discard buf_push_str(h, "                }\n")
-                discard buf_push_str(h, "            } else {\n")
-                discard buf_push_str(h, "                discard d.skip_value()?\n")
-                discard buf_push_str(h, "            }\n")
-                discard buf_push_str(h, "        }\n")
-                discard buf_push_str(h, "        match __res {\n")
-                discard buf_push_str(h, "            Some(__out) => Ok(__out)\n")
-                discard buf_push_str(h, "            None => match __tag {\n")
-                discard buf_push_str(h, f"                None => Err(SerdeError {{ pos = 0, message = {mtag_msg} }})\n")
-                discard buf_push_str(h, "                Some(__tv) => {\n")
-                for vi in 0..len(info.variant_infos) {
-                    let v = info.variant_infos[vi]
-                    let qv = _serde_quote_str(_serde_apply_rename_all(v.name, rename_all))
-                    if v.payload_count == 0 {
-                        discard buf_push_str(h, f"                    if __tv == {qv} {{\n                        return Ok({info.name}.{v.name})\n                    }}\n")
-                    } else if v.payload_count == 1 {
-                        let mve_msg = _serde_quote_str(f"missing `value` for variant `{info.name}.{v.name}`")
-                        discard buf_push_str(h, f"                    if __tv == {qv} {{\n                        return Err(SerdeError {{ pos = 0, message = {mve_msg} }})\n                    }}\n")
-                    } else {
-                        let mvs_msg = _serde_quote_str(f"missing `values` for variant `{info.name}.{v.name}`")
-                        discard buf_push_str(h, f"                    if __tv == {qv} {{\n                        return Err(SerdeError {{ pos = 0, message = {mvs_msg} }})\n                    }}\n")
-                    }
-                }
-                discard buf_push_str(h, f"                    Err(SerdeError {{ pos = 0, message = {unk_msg} }})\n")
-                discard buf_push_str(h, "                }\n")
-                discard buf_push_str(h, "            }\n")
-                discard buf_push_str(h, "        }\n")
+                let unk_msg = _serde_quote_str(f"unknown enum tag for `{info.name}`")
+                discard buf_push_str(h, f"        Err(SerdeError {{ pos = 0, message = {unk_msg} }})\n")
                 discard buf_push_str(h, "    }\n")
                 discard buf_push_str(h, "}\n")
                 return buf_finish(h)

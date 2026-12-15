@@ -84,6 +84,26 @@ pub enum DualMultiEvent {
     AuditTuple(UInt8, Option[Text], List[Int])
 }
 
+@serde.tag("kind")
+@serde.rename_all("snake_case")
+@derive(Eq, ToJson, FromJson, Serialize, Deserialize, JsonSchema)
+pub enum RefinedStreamEnum {
+    SingleOpt(Option[MinTen])
+    SingleList(List[MinTen])
+    PairRefined(Option[MinTen], List[MinTen])
+    WrapEvent(DualMultiEvent, MinTen)
+}
+
+@serde.rename_all("camelCase")
+@derive(Eq, ToJson, FromJson, Serialize, Deserialize, JsonSchema)
+pub record RefinedStreamRecord {
+    pub opt_min      Option[MinTen] = None
+    pub list_min     List[MinTen]
+    pub opt_list_min Option[List[MinTen]] = None
+    pub list_opt_min List[Option[MinTen]]
+    pub nested_event DualMultiEvent
+}
+
 @derive(Eq, ToJson, FromJson, JsonSchema)
 pub record Map {
     pub width  Int
@@ -1008,5 +1028,174 @@ fn test_json_number_parse_checked_overflow_and_int_min() {
     assert match JsonValue.parse("100000000000000000000.5") {
         Ok(JFloat(f)) => f > 1.0e19
         _ => false
+    }
+}
+
+@test
+fn test_json_streaming_payload_before_tag_and_container_refinements() {
+    // 1. Payload-before-tag key ordering in streaming `from_json_string` (multi-payload + 1-payload + extra keys)
+    let p_pair = DualMultiEvent.TransferPair(500, "usd")
+    assert match from_json_string[DualMultiEvent]("{\"values\":[500,\"usd\"],\"kind\":\"transfer_pair\"}") {
+        Ok(v) => v == p_pair
+        Err(_) => false
+    }
+    assert match from_json_string[DualMultiEvent]("{\"extra\":{\"k\":1},\"values\":[500,\"usd\"],\"flag\":true,\"kind\":\"transfer_pair\"}") {
+        Ok(v) => v == p_pair
+        Err(_) => false
+    }
+    let p_ping = DualMultiEvent.PingCode(42 as UInt8)
+    assert match from_json_string[DualMultiEvent]("{\"value\":42,\"kind\":\"ping_code\"}") {
+        Ok(v) => v == p_ping
+        Err(_) => false
+    }
+    let p_audit = DualMultiEvent.AuditTuple(7 as UInt8, None, [1, 2, 3])
+    assert match from_json_string[DualMultiEvent]("{\"values\":[7,null,[1,2,3]],\"kind\":\"audit_tuple\"}") {
+        Ok(v) => v == p_audit
+        Err(_) => false
+    }
+    // Nested payload-before-tag multi-payload enums + list of payload-before-tag enums
+    let nested = RefinedStreamEnum.WrapEvent(p_pair, 25)
+    assert encode(nested) == to_json_string(nested)
+    assert match from_json_string[RefinedStreamEnum]("{\"values\":[{\"values\":[500,\"usd\"],\"kind\":\"transfer_pair\"},25],\"kind\":\"wrap_event\"}") {
+        Ok(v) => v == nested
+        Err(_) => false
+    }
+    assert match from_json_string[List[DualMultiEvent]]("[{\"values\":[500,\"usd\"],\"kind\":\"transfer_pair\"},{\"value\":42,\"kind\":\"ping_code\"},{\"kind\":\"noop\"}]") {
+        Ok(xs) => len(xs) == 3 && xs[0] == p_pair && xs[1] == p_ping && xs[2] == DualMultiEvent.Noop
+        Err(_) => false
+    }
+
+    // 2. Malformed streaming enum objects fail closed cleanly
+    assert match from_json_string[DualMultiEvent]("{\"kind\":\"noop\",\"kind\":\"noop\"}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert match from_json_string[DualMultiEvent]("{\"kind\":\"transfer_pair\",\"value\":1,\"values\":[500,\"usd\"]}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert match from_json_string[DualMultiEvent]("{\"kind\":\"transfer_pair\",\"values\":\"not_arr\"}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert match from_json_string[DualMultiEvent]("{\"kind\":\"noop\"") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert match from_json_string[DualMultiEvent]("{}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+
+    // 3. `Option[MinTen]` & `List[MinTen]` payload element refinement checks in streaming + DOM
+    let r_opt_some = RefinedStreamEnum.SingleOpt(Some(12))
+    assert encode(r_opt_some) == to_json_string(r_opt_some)
+    assert match from_json_string[RefinedStreamEnum](to_json_string(r_opt_some)) {
+        Ok(v) => v == r_opt_some
+        Err(_) => false
+    }
+    let r_opt_none = RefinedStreamEnum.SingleOpt(None)
+    assert encode(r_opt_none) == to_json_string(r_opt_none)
+    assert match from_json_string[RefinedStreamEnum]("{\"value\":null,\"kind\":\"single_opt\"}") {
+        Ok(v) => v == r_opt_none
+        Err(_) => false
+    }
+    let r_list = RefinedStreamEnum.SingleList([10, 20, 30])
+    assert encode(r_list) == to_json_string(r_list)
+    assert match from_json_string[RefinedStreamEnum]("{\"value\":[10,20,30],\"kind\":\"single_list\"}") {
+        Ok(v) => v == r_list
+        Err(_) => false
+    }
+    let r_pair = RefinedStreamEnum.PairRefined(Some(15), [10, 99])
+    assert encode(r_pair) == to_json_string(r_pair)
+    assert match from_json_string[RefinedStreamEnum]("{\"values\":[15,[10,99]],\"kind\":\"pair_refined\"}") {
+        Ok(v) => v == r_pair
+        Err(_) => false
+    }
+
+    // Invalid elements in `Option[MinTen]` / `List[MinTen]` enum payloads MUST fail in both DOM and streaming!
+    assert match decode[RefinedStreamEnum]("{\"kind\":\"single_opt\",\"value\":5}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert match from_json_string[RefinedStreamEnum]("{\"kind\":\"single_opt\",\"value\":5}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert match from_json_string[RefinedStreamEnum]("{\"value\":5,\"kind\":\"single_opt\"}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert match decode[RefinedStreamEnum]("{\"kind\":\"single_list\",\"value\":[10,9,20]}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert match from_json_string[RefinedStreamEnum]("{\"kind\":\"single_list\",\"value\":[10,9,20]}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert match from_json_string[RefinedStreamEnum]("{\"value\":[10,9,20],\"kind\":\"single_list\"}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert match decode[RefinedStreamEnum]("{\"kind\":\"pair_refined\",\"values\":[5,[10]]}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert match from_json_string[RefinedStreamEnum]("{\"kind\":\"pair_refined\",\"values\":[5,[10]]}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert match from_json_string[RefinedStreamEnum]("{\"values\":[null,[10,3]],\"kind\":\"pair_refined\"}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert match from_json_string[RefinedStreamEnum]("{\"values\":[{\"kind\":\"noop\"},5],\"kind\":\"wrap_event\"}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+
+    // 4. Nested container refinements (`Option[List[MinTen]]`, `List[Option[MinTen]]`) in record streaming + DOM
+    let rrec = RefinedStreamRecord {
+        opt_min = Some(11),
+        list_min = [10, 25],
+        opt_list_min = Some([10, 12]),
+        list_opt_min = [Some(10), None, Some(40)],
+        nested_event = p_pair,
+    }
+    assert encode(rrec) == to_json_string(rrec)
+    assert match decode[RefinedStreamRecord](encode(rrec)) {
+        Ok(v) => v == rrec
+        Err(_) => false
+    }
+    assert match from_json_string[RefinedStreamRecord](to_json_string(rrec)) {
+        Ok(v) => v == rrec
+        Err(_) => false
+    }
+    // Payload-before-tag nested inside record + invalid container elements rejected in streaming & DOM
+    let rec_pbt = "{\"optMin\":11,\"listMin\":[10,25],\"optListMin\":[10,12],\"listOptMin\":[10,null,40],\"nestedEvent\":{\"values\":[500,\"usd\"],\"kind\":\"transfer_pair\"}}"
+    assert match from_json_string[RefinedStreamRecord](rec_pbt) {
+        Ok(v) => v == rrec
+        Err(_) => false
+    }
+    let bad_opt = "{\"optMin\":5,\"listMin\":[10],\"optListMin\":null,\"listOptMin\":[],\"nestedEvent\":{\"kind\":\"noop\"}}"
+    assert match from_json_string[RefinedStreamRecord](bad_opt) {
+        Err(_) => true
+        Ok(_) => false
+    }
+    let bad_list = "{\"optMin\":10,\"listMin\":[10,4],\"optListMin\":null,\"listOptMin\":[],\"nestedEvent\":{\"kind\":\"noop\"}}"
+    assert match from_json_string[RefinedStreamRecord](bad_list) {
+        Err(_) => true
+        Ok(_) => false
+    }
+    let bad_opt_list = "{\"optMin\":10,\"listMin\":[10],\"optListMin\":[10,2],\"listOptMin\":[],\"nestedEvent\":{\"kind\":\"noop\"}}"
+    assert match from_json_string[RefinedStreamRecord](bad_opt_list) {
+        Err(_) => true
+        Ok(_) => false
+    }
+    let bad_list_opt = "{\"optMin\":10,\"listMin\":[10],\"optListMin\":null,\"listOptMin\":[10,null,8],\"nestedEvent\":{\"kind\":\"noop\"}}"
+    assert match from_json_string[RefinedStreamRecord](bad_list_opt) {
+        Err(_) => true
+        Ok(_) => false
     }
 }

@@ -875,12 +875,24 @@ impl serde.Deserializer for TomlDeserializer {
         }
         let vpath = toml_join_key(fr.prefix, "value")
         let has_val = fr.doc.has_key(vpath) || len(toml_immediate_children(fr.doc, vpath)) > 0
+        let vspath = toml_join_key(fr.prefix, "values")
+        let has_vals = fr.doc.has_key(vspath) || len(toml_immediate_children(fr.doc, vspath)) > 0
+        if has_val && has_vals {
+            return Err(serde.serde_err(0, "duplicate payload field in TOML enum"))
+        }
         if has_val {
             self.cur_doc = fr.doc
             self.cur_key = vpath
             self.cur_raw = None
+            return Ok((tag, true))
         }
-        Ok((tag, has_val))
+        if has_vals {
+            self.cur_doc = fr.doc
+            self.cur_key = vspath
+            self.cur_raw = None
+            return Ok((tag, true))
+        }
+        Ok((tag, false))
     }
 
     pub pure fn end_variant(inout self, has_payload Bool) Result[Bool, serde.SerdeError] {

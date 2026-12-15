@@ -1435,7 +1435,7 @@ comptime fn _json_decode_expr(jval_src Text, ty Text, label Text, depth Int, che
         let dec_elem = _json_decode_expr(items_v ++ "[" ++ idx_v ++ "]", parts.args[0], label, depth + 1, true)
         raw_expr = "match " ++ jval_src ++ " {\n" ++
         "    JArr(" ++ items_v ++ ") => {\n" ++
-        "        var " ++ out_v ++ " " ++ ty ++ " = []\n" ++
+        "        var " ++ out_v ++ " " ++ base ++ " = []\n" ++
         "        var " ++ idx_v ++ " = 0\n" ++
         "        while " ++ idx_v ++ " < len(" ++ items_v ++ ") {\n" ++
         "            " ++ out_v ++ " = push(" ++ out_v ++ ", " ++ dec_elem ++ ")\n" ++
@@ -2391,76 +2391,76 @@ impl serde.Deserializer for JsonDeserializer {
         }
         self.pos += 1
         self.skip_ws()
-        var ep = -1
-        var em = ""
-        let k1 = json_parse_string_cursor(self.src, self.n, self.pos, ep, em)
-        if ep >= 0 { return Err(serde.serde_err(ep, em)) }
-        self.skip_ws()
-        if self.pos >= self.n || byte_at(self.src, self.pos) != b':' {
-            return Err(serde.serde_err(self.pos, "expected ':' in JSON enum object"))
+        if self.pos < self.n && byte_at(self.src, self.pos) == b'}' {
+            return Err(serde.serde_err(self.pos, "missing tag field in JSON enum"))
         }
-        self.pos += 1
-        self.skip_ws()
-        if k1 == tag_key {
-            let tag = json_parse_string_cursor(self.src, self.n, self.pos, ep, em)
-            if ep >= 0 { return Err(serde.serde_err(ep, em)) }
-            self.skip_ws()
-            if self.pos < self.n && byte_at(self.src, self.pos) == b'}' {
+        var tag = ""
+        var has_tag = false
+        var payload_pos = -1
+        var first = true
+        var closed = false
+        while self.pos < self.n {
+            if !first {
+                self.skip_ws()
+                if self.pos >= self.n {
+                    return Err(serde.serde_err(self.pos, "unterminated JSON enum object"))
+                }
+                let sep = byte_at(self.src, self.pos)
+                if sep == b'}' {
+                    self.pos += 1
+                    closed = true
+                    break
+                }
+                if sep != b',' {
+                    return Err(serde.serde_err(self.pos, "expected ',' or '}' in JSON enum object"))
+                }
                 self.pos += 1
-                self.variant_resume = push(self.variant_resume, -1)
-                return Ok((tag, false))
             }
-            if self.pos >= self.n || byte_at(self.src, self.pos) != b',' {
-                return Err(serde.serde_err(self.pos, "expected ',' or '}' in JSON enum object"))
-            }
-            self.pos += 1
+            first = false
             self.skip_ws()
-            let k2 = json_parse_string_cursor(self.src, self.n, self.pos, ep, em)
+            var ep = -1
+            var em = ""
+            let k = json_parse_string_cursor(self.src, self.n, self.pos, ep, em)
             if ep >= 0 { return Err(serde.serde_err(ep, em)) }
-            if k2 != "value" {
-                return Err(serde.serde_err(self.pos, "expected `value` field for enum payload"))
-            }
             self.skip_ws()
             if self.pos >= self.n || byte_at(self.src, self.pos) != b':' {
-                return Err(serde.serde_err(self.pos, "expected ':' after `value` in JSON enum"))
+                return Err(serde.serde_err(self.pos, "expected ':' in JSON enum object"))
             }
             self.pos += 1
             self.skip_ws()
+            if k == tag_key {
+                if has_tag {
+                    return Err(serde.serde_err(self.pos, "duplicate tag field in JSON enum"))
+                }
+                tag = json_parse_string_cursor(self.src, self.n, self.pos, ep, em)
+                if ep >= 0 { return Err(serde.serde_err(ep, em)) }
+                has_tag = true
+            } else if k == "value" || k == "values" {
+                if payload_pos >= 0 {
+                    return Err(serde.serde_err(self.pos, "duplicate payload field in JSON enum"))
+                }
+                if k == "values" && (self.pos >= self.n || byte_at(self.src, self.pos) != b'[') {
+                    return Err(serde.serde_err(self.pos, "expected array `values` for enum payload"))
+                }
+                payload_pos = self.pos
+                discard self.skip_value()?
+            } else {
+                discard self.skip_value()?
+            }
+        }
+        if !closed {
+            return Err(serde.serde_err(self.pos, "unterminated JSON enum object"))
+        }
+        if !has_tag {
+            return Err(serde.serde_err(self.pos, "missing tag field in JSON enum"))
+        }
+        if payload_pos < 0 {
             self.variant_resume = push(self.variant_resume, -1)
-            return Ok((tag, true))
+            return Ok((tag, false))
         }
-        if k1 == "value" {
-            let val_pos = self.pos
-            discard self.skip_value()?
-            self.skip_ws()
-            if self.pos >= self.n || byte_at(self.src, self.pos) != b',' {
-                return Err(serde.serde_err(self.pos, "expected ',' before enum tag"))
-            }
-            self.pos += 1
-            self.skip_ws()
-            let k2 = json_parse_string_cursor(self.src, self.n, self.pos, ep, em)
-            if ep >= 0 { return Err(serde.serde_err(ep, em)) }
-            if k2 != tag_key {
-                return Err(serde.serde_err(self.pos, "missing tag field in JSON enum"))
-            }
-            self.skip_ws()
-            if self.pos >= self.n || byte_at(self.src, self.pos) != b':' {
-                return Err(serde.serde_err(self.pos, "expected ':' after enum tag key"))
-            }
-            self.pos += 1
-            self.skip_ws()
-            let tag = json_parse_string_cursor(self.src, self.n, self.pos, ep, em)
-            if ep >= 0 { return Err(serde.serde_err(ep, em)) }
-            self.skip_ws()
-            if self.pos >= self.n || byte_at(self.src, self.pos) != b'}' {
-                return Err(serde.serde_err(self.pos, "expected '}' closing JSON enum"))
-            }
-            self.pos += 1
-            self.variant_resume = push(self.variant_resume, self.pos)
-            self.pos = val_pos
-            return Ok((tag, true))
-        }
-        Err(serde.serde_err(self.pos, "missing tag field in JSON enum"))
+        self.variant_resume = push(self.variant_resume, self.pos)
+        self.pos = payload_pos
+        Ok((tag, true))
     }
 
     pub pure fn end_variant(inout self, has_payload Bool) Result[Bool, serde.SerdeError] {
