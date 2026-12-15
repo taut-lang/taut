@@ -697,6 +697,7 @@ pub(super) fn compute_slot_move_outs_and_frontier_drops(
             loads_by_slot.entry(sname.clone()).or_default().push(v);
         }
 
+        let single_trap_pred = super::opt_passes::compute_single_trap_preds(mfn, reachable);
         let mut slot_move_outs: BTreeMap<(ConsumeSite, MirVal), String> = BTreeMap::new();
         let mut moved_slots_at_inst: BTreeSet<(u32, usize, String)> = BTreeSet::new();
         for &bi in reachable {
@@ -780,36 +781,71 @@ pub(super) fn compute_slot_move_outs_and_frontier_drops(
                     if same_inst_uses != 1 || v_used_later || child_live_at_or_after {
                         continue;
                     }
-                    // Verify `slot_name` was NOT overwritten, dropped, or inout-mutated between `arg_v`'s LoadLocal and `ii`.
+                    // Verify `slot_name` was NOT overwritten, dropped, or inout-mutated between `arg_v`'s LoadLocal and `ii`
+                    // (including across pure single-predecessor trap-guard chains, e.g. `xs = push(xs, i as Int32)`).
                     let Some(&(def_bb, Some(def_ii))) = val_def_pos.get(&arg_v) else {
                         continue;
                     };
-                    if def_bb != bid || def_ii >= ii {
+                    let is_local_owned_here = matches!(s_own, SlotOwnership::OwnedRc { .. });
+                    let is_slot_clobber = |mid: &MirInst| -> bool {
+                        match mid {
+                            MirInst::StoreLocal { name: sn, .. }
+                            | MirInst::DropLocal { name: sn }
+                            | MirInst::StoreIndex { target: sn, .. } => sn == slot_name,
+                            MirInst::Call { dst, .. } => {
+                                !is_local_owned_here
+                                    || mfn
+                                        .call_inout_writebacks
+                                        .get(dst)
+                                        .is_some_and(|wbs| wbs.iter().any(|(_, s)| s == slot_name))
+                            }
+                            MirInst::MethodCall {
+                                dst,
+                                inout_slot,
+                                inout_field,
+                                ..
+                            } => {
+                                !is_local_owned_here
+                                    || inout_slot.as_deref() == Some(slot_name.as_str())
+                                    || inout_field.as_ref().is_some_and(|(s, _)| s == slot_name)
+                                    || mfn
+                                        .call_inout_writebacks
+                                        .get(dst)
+                                        .is_some_and(|wbs| wbs.iter().any(|(_, s)| s == slot_name))
+                            }
+                            _ => false,
+                        }
+                    };
+                    let mut slot_clobbered = false;
+                    if def_bb == bid {
+                        if def_ii >= ii {
+                            continue;
+                        }
+                        slot_clobbered = bb.insts[def_ii + 1..ii].iter().any(is_slot_clobber);
+                    } else if let Some(chain) =
+                        super::opt_passes::single_trap_chain(&single_trap_pred, def_bb, bid)
+                    {
+                        'clobber: for (ci, &cbid) in chain.iter().enumerate() {
+                            let Some(&cbi) = id_to_bb.get(&cbid) else {
+                                slot_clobbered = true;
+                                break;
+                            };
+                            let cbb = &mfn.blocks[cbi];
+                            let start_k = if ci == 0 { def_ii + 1 } else { 0 };
+                            let end_k = if ci + 1 == chain.len() {
+                                ii
+                            } else {
+                                cbb.insts.len()
+                            };
+                            if cbb.insts[start_k..end_k].iter().any(is_slot_clobber) {
+                                slot_clobbered = true;
+                                break 'clobber;
+                            }
+                        }
+                    } else {
                         continue;
                     }
-                    if bb.insts[def_ii + 1..ii].iter().any(|mid| match mid {
-                        MirInst::StoreLocal { name: sn, .. }
-                        | MirInst::DropLocal { name: sn }
-                        | MirInst::StoreIndex { target: sn, .. } => sn == slot_name,
-                        MirInst::Call { dst, .. } => mfn
-                            .call_inout_writebacks
-                            .get(dst)
-                            .is_some_and(|wbs| wbs.iter().any(|(_, s)| s == slot_name)),
-                        MirInst::MethodCall {
-                            dst,
-                            inout_slot,
-                            inout_field,
-                            ..
-                        } => {
-                            inout_slot.as_deref() == Some(slot_name.as_str())
-                                || inout_field.as_ref().is_some_and(|(s, _)| s == slot_name)
-                                || mfn
-                                    .call_inout_writebacks
-                                    .get(dst)
-                                    .is_some_and(|wbs| wbs.iter().any(|(_, s)| s == slot_name))
-                        }
-                        _ => false,
-                    }) {
+                    if slot_clobbered {
                         continue;
                     }
                     if moved_slots_at_inst.contains(&(bid, ii, slot_name.clone())) {

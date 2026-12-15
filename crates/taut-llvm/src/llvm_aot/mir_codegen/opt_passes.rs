@@ -816,6 +816,98 @@ fn inst_mentions_local(inst: &MirInst, lname: &str) -> bool {
     }
 }
 
+/// Precomputes single-predecessor pure trap-guard edges (`bb_id -> pred_bb_id`), where `pred_bb_id`
+/// is the sole CFG predecessor of `bb_id`, `bb_id` is not the entry block and has no block params,
+/// and `pred_bb_id` ends in a `Branch` whose other arm is a pure `MirInst::Trap` / `Unreachable`
+/// abort block. Every non-aborting execution leaving `pred_bb_id` executes `bb_id` exactly once.
+pub(super) fn compute_single_trap_preds(
+    mfn: &MirFunction,
+    reachable: &[usize],
+) -> BTreeMap<u32, u32> {
+    let mut single_trap_pred: BTreeMap<u32, u32> = BTreeMap::new();
+    let Some(entry_blk) = mfn.blocks.first() else {
+        return single_trap_pred;
+    };
+    let entry_id = entry_blk.id.0;
+    let id_to_bi: BTreeMap<u32, usize> = mfn
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.id.0, i))
+        .collect();
+    let mut preds: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    for &bi in reachable {
+        let from_id = mfn.blocks[bi].id.0;
+        for (tgt, _) in taut_mir::verify::terminator_edges(&mfn.blocks[bi].term) {
+            preds.entry(tgt.0).or_default().push(from_id);
+        }
+    }
+    let is_pure_trap_blk = |bid: u32| -> bool {
+        id_to_bi.get(&bid).copied().is_some_and(|idx| {
+            let b = &mfn.blocks[idx];
+            b.insts.first().is_some_and(|i| matches!(i, MirInst::Trap { .. }))
+                || (b.insts.is_empty() && matches!(b.term, MirTerminator::Unreachable))
+        })
+    };
+    for (&tid, ps) in &preds {
+        if tid == entry_id || ps.len() != 1 {
+            continue;
+        }
+        let pbid = ps[0];
+        if pbid == tid {
+            continue;
+        }
+        let (Some(&tbi), Some(&pbi)) = (id_to_bi.get(&tid), id_to_bi.get(&pbid)) else {
+            continue;
+        };
+        if !mfn.blocks[tbi].params.is_empty() {
+            continue;
+        }
+        if let MirTerminator::Branch {
+            then_bb, else_bb, ..
+        } = &mfn.blocks[pbi].term
+        {
+            let other_id = if then_bb.0 == tid {
+                Some(else_bb.0)
+            } else if else_bb.0 == tid {
+                Some(then_bb.0)
+            } else {
+                None
+            };
+            if let Some(oid) = other_id
+                && is_pure_trap_blk(oid)
+            {
+                single_trap_pred.insert(tid, pbid);
+            }
+        }
+    }
+    single_trap_pred
+}
+
+/// If `use_bid` is reached from `def_bid` strictly along `single_trap_pred` edges (1..=8 hops),
+/// returns the ordered block-ID chain `[def_bid, ..., use_bid]`.
+pub(super) fn single_trap_chain(
+    single_trap_pred: &BTreeMap<u32, u32>,
+    def_bid: u32,
+    use_bid: u32,
+) -> Option<Vec<u32>> {
+    if def_bid == use_bid {
+        return None;
+    }
+    let mut chain = vec![use_bid];
+    let mut cur = use_bid;
+    for _ in 0..8 {
+        let &pbid = single_trap_pred.get(&cur)?;
+        chain.push(pbid);
+        if pbid == def_bid {
+            chain.reverse();
+            return Some(chain);
+        }
+        cur = pbid;
+    }
+    None
+}
+
 /// Identifies RC `FieldLoad` / `LoadIndex` leaves eligible for zero-CoW `@taut_rc_take_slot`:
 /// merges explicit `mfn.inout_move_out_loads` with lowered `__io_val_*`/`__rmw_val_*` RMW
 /// temporaries while strictly enforcing the Zero-Hole-Observation Invariant.
@@ -929,6 +1021,14 @@ fn find_rmw_move_out_loads(
         i_wb_root: usize,
         i_wb: usize,
     }
+
+    let id_to_bi: BTreeMap<u32, usize> = mfn
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.id.0, i))
+        .collect();
+    let single_trap_pred = compute_single_trap_preds(mfn, reachable);
 
     for &bi in reachable {
         let bb = &mfn.blocks[bi];
@@ -1305,6 +1405,9 @@ fn find_rmw_move_out_loads(
         // Pass C: Direct consuming field update (`root.f = push(root.f, v)` / `list_pop_shrink(root.f)`):
         // move `root.f` out via `@taut_rc_take_slot` iff ZERO instructions between `FieldLoad` and
         // `FieldStore` can observe or mutate `root` (preserves arg eval order & zero-hole invariant!).
+        // Also spans single-predecessor pure trap-guard chains (e.g. checked narrowing casts inside
+        // `self.back = push(self.back, target as Int32)`) because taking the trap arm aborts immediately
+        // without observing the field hole.
         if has_consuming_call {
             for (i_call, inst) in bb.insts.iter().enumerate() {
                 let MirInst::Call {
@@ -1323,24 +1426,53 @@ fn find_rmw_move_out_loads(
                 if out.contains_key(&leaf_val) || val_uses.get(&leaf_val).map_or(0, Vec::len) != 1 {
                     continue;
                 }
-                let Some(&i_load) = def_idx.get(&leaf_val) else {
-                    continue;
-                };
-                if i_load >= i_call || !leaf_supported(&bb.insts[i_load]) {
-                    continue;
+                // Locate `leaf_val = FieldLoad(target, field)` either in `bb` before `i_call`
+                // or in a dominating single-predecessor pure trap-guard ancestor block.
+                let mut load_loc: Option<(usize, usize, Vec<usize>)> = None;
+                if let Some(&i_load) = def_idx.get(&leaf_val)
+                    && i_load < i_call
+                    && leaf_supported(&bb.insts[i_load])
+                {
+                    load_loc = Some((bi, i_load, vec![bi]));
+                } else {
+                    let mut chain = vec![bi];
+                    let mut cur_id = bb.id.0;
+                    for _ in 0..8 {
+                        let Some(&pbid) = single_trap_pred.get(&cur_id) else {
+                            break;
+                        };
+                        let Some(&pbi) = id_to_bi.get(&pbid) else {
+                            break;
+                        };
+                        chain.push(pbi);
+                        if let Some((i_load, linst)) = mfn.blocks[pbi]
+                            .insts
+                            .iter()
+                            .enumerate()
+                            .find(|(_, li)| matches!(li, MirInst::FieldLoad { dst, .. } if *dst == leaf_val))
+                        {
+                            if leaf_supported(linst) {
+                                chain.reverse();
+                                load_loc = Some((pbi, i_load, chain));
+                            }
+                            break;
+                        }
+                        cur_id = pbid;
+                    }
                 }
-                let MirInst::FieldLoad { target, field, .. } = &bb.insts[i_load] else {
+                let Some((load_bi, i_load, chain)) = load_loc else {
                     continue;
                 };
-                let Some(&i_root) = def_idx.get(target) else {
+                let MirInst::FieldLoad { target, field, .. } = &mfn.blocks[load_bi].insts[i_load] else {
                     continue;
                 };
-                if i_root >= i_load {
-                    continue;
-                }
-                let MirInst::LoadLocal {
-                    name: root_local, ..
-                } = &bb.insts[i_root]
+                let Some(root_local) = mfn.blocks[load_bi].insts[..i_load]
+                    .iter()
+                    .rev()
+                    .find_map(|ri| match ri {
+                        MirInst::LoadLocal { dst, name, .. } if dst == target => Some(name),
+                        _ => None,
+                    })
                 else {
                     continue;
                 };
@@ -1368,19 +1500,14 @@ fn find_rmw_move_out_loads(
                 let Some((i_wb_root, i_wb)) = found_wb else {
                     continue;
                 };
-                // Zero-Hole-Observation safety: no instruction in `(i_load + 1..i_wb)` (except the
-                // writeback's own `LoadLocal(root_local)` at `i_wb_root` and `i_call` itself) may
-                // observe, alias, or mutate `root_local` (or reuse `target` loaded at `i_root`)!
-                let mut safe = true;
-                for k in (i_load + 1)..i_wb {
-                    if k == i_wb_root || k == i_call {
-                        continue;
+                // Zero-Hole-Observation safety: no instruction strictly between `(load_bi, i_load)`
+                // and `(bi, i_wb)` (except the writeback's own `LoadLocal(root_local)` at `i_wb_root`
+                // and `i_call` itself) may observe, alias, or mutate `root_local` (or reuse `target`)!
+                let check_intervening = |cand_inst: &MirInst| -> bool {
+                    if taut_mir::verify::inst_uses(cand_inst).contains(target) {
+                        return false;
                     }
-                    if taut_mir::verify::inst_uses(&bb.insts[k]).contains(target) {
-                        safe = false;
-                        break;
-                    }
-                    match &bb.insts[k] {
+                    match cand_inst {
                         MirInst::LoadLocal { name, .. }
                         | MirInst::StoreLocal { name, .. }
                         | MirInst::AddrOfLocal { name, .. }
@@ -1388,15 +1515,50 @@ fn find_rmw_move_out_loads(
                         | MirInst::StoreIndex { target: name, .. }
                             if name == root_local =>
                         {
-                            safe = false;
-                            break;
+                            false
                         }
                         MirInst::Call { .. } | MirInst::MethodCall { .. } => {
                             // Reject any intervening call (e.g. `push(b.xs, replace_buf(b))`!).
+                            false
+                        }
+                        _ => true,
+                    }
+                };
+                let mut safe = true;
+                if chain.len() == 1 {
+                    for k in (i_load + 1)..i_wb {
+                        if k == i_wb_root || k == i_call {
+                            continue;
+                        }
+                        if !check_intervening(&bb.insts[k]) {
                             safe = false;
                             break;
                         }
-                        _ => {}
+                    }
+                } else {
+                    'chain_check: for (ci_pos, &cbi) in chain.iter().enumerate() {
+                        let cbb = &mfn.blocks[cbi];
+                        let start_k = if ci_pos == 0 { i_load + 1 } else { 0 };
+                        let end_k = if ci_pos + 1 == chain.len() {
+                            i_wb
+                        } else {
+                            cbb.insts.len()
+                        };
+                        for k in start_k..end_k {
+                            if cbi == bi && (k == i_wb_root || k == i_call) {
+                                continue;
+                            }
+                            if !check_intervening(&cbb.insts[k]) {
+                                safe = false;
+                                break 'chain_check;
+                            }
+                        }
+                        if ci_pos + 1 < chain.len()
+                            && matches!(&cbb.term, MirTerminator::Branch { cond, .. } if cond == target)
+                        {
+                            safe = false;
+                            break 'chain_check;
+                        }
                     }
                 }
                 if safe

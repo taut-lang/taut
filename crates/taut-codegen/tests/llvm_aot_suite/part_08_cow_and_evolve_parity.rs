@@ -1079,3 +1079,135 @@ pub pure fn compute() Int {
         );
     }
 }
+
+#[test]
+fn llvm_aot_checked_narrowing_cast_in_push_preserves_zero_cow_and_traps_oob() {
+    // Regression test for PR-B1 (`11_int_hashmap` `cow_clones=199991` bug):
+    // Default D-08 checked narrowing casts (`v as Int32`) split MIR basic blocks with a pure
+    // trap-guard branch right between loading `self.xs` / `xs` and calling consuming `push`.
+    // Both Pass C (`@taut_rc_take_slot` + cross-block `FreshOwned` move) and local `slot_move_outs`
+    // MUST bridge single-predecessor pure trap-guard chains so `cow_clones == 0` & `live_objects == 0`,
+    // while out-of-range casts STILL trap at runtime!
+    let src = r#"
+pub record Buf32 {
+    xs List[Int32]
+}
+
+impl Buf32 {
+    pub fn push_checked(inout self, v Int) {
+        self.xs = push(self.xs, v as Int32)
+    }
+}
+
+pub fn push_local_checked(n Int, base Int) Int {
+    var xs List[Int32] = []
+    var i = 0
+    while i < n {
+        let v = base + i
+        xs = push(xs, v as Int32)
+        i += 1
+    }
+    var sum = 0
+    var k = 0
+    while k < len(xs) {
+        sum += xs[k] as Int
+        k += 1
+    }
+    sum
+}
+
+pub fn run_field_checked(n Int, base Int) Int {
+    var b = Buf32 { xs = [] }
+    var i = 0
+    while i < n {
+        b.push_checked(base + i)
+        i += 1
+    }
+    var sum = 0
+    var k = 0
+    while k < len(b.xs) {
+        sum += b.xs[k] as Int
+        k += 1
+    }
+    sum
+}
+
+pub fn main() Int {
+    run_field_checked(1000, 1) + push_local_checked(1000, 1)
+}
+"#;
+    let prog = parse(src).expect("parse checked cast zero-cow test");
+    let rep = taut_verify::check_program(&prog);
+    assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+
+    let pid = std::process::id();
+    let bin = std::env::temp_dir().join(format!("taut_cast_push_zero_cow_{}", pid));
+    let ir_path = std::env::temp_dir().join(format!("taut_cast_push_zero_cow_{}.ll", pid));
+    let mut opts = BuildOptions {
+        opt_level: "O3".into(),
+        emit_ll_path: Some(ir_path.clone()),
+        ..Default::default()
+    };
+    opts.apply_verified_mir(&rep.mir);
+    let (_art, run) =
+        compile_and_run_for_test(&prog, &bin, &opts).expect("LLVM AOT compile/run zero-cow");
+    let ir = fs::read_to_string(&ir_path).expect("read LLVM IR");
+    let _ = fs::remove_file(&ir_path);
+    let out = String::from_utf8_lossy(&run.stdout);
+    // sum(1..=1000) = 500500, x2 = 1001000
+    assert!(
+        run.status.success()
+            && out.contains("main() => 1001000")
+            && out.contains("cow_clones=0")
+            && out.contains("live_objects=0"),
+        "expected exact sum=1001000 with cow_clones=0 and live_objects=0:\nstdout={}\nstderr={}",
+        out,
+        String::from_utf8_lossy(&run.stderr)
+    );
+    // Confirm the checked narrowing cast WAS actually emitted (not folded away) in `push_checked`,
+    // proving the trap-guard bridging pass actively bridged the split block!
+    assert!(
+        ir.contains("@taut_rt_overflow_trap") && ir.contains("@taut_rc_take_slot"),
+        "expected both runtime cast trap and zero-COW @taut_rc_take_slot in LLVM IR"
+    );
+
+    // Negative control: out-of-range value passed into `push_checked` MUST still trap!
+    let trap_src = r#"
+pub record Buf32 {
+    xs List[Int32]
+}
+
+impl Buf32 {
+    pub fn push_checked(inout self, v Int) {
+        self.xs = push(self.xs, v as Int32)
+    }
+}
+
+pub fn trigger(big Int) Int {
+    var b = Buf32 { xs = [] }
+    b.push_checked(big)
+    len(b.xs)
+}
+
+pub fn main() Int {
+    trigger(3000000000)
+}
+"#;
+    let trap_prog = parse(trap_src).expect("parse checked cast trap test");
+    let trap_rep = taut_verify::check_program(&trap_prog);
+    assert!(trap_rep.ok, "trap test verify failed: {:?}", trap_rep.diagnostics);
+    let trap_bin = std::env::temp_dir().join(format!("taut_cast_push_oob_trap_{}", pid));
+    let mut trap_opts = BuildOptions {
+        opt_level: "O3".into(),
+        ..Default::default()
+    };
+    trap_opts.apply_verified_mir(&trap_rep.mir);
+    let (_tart, trap_run) =
+        compile_and_run_for_test(&trap_prog, &trap_bin, &trap_opts).expect("compile trap test");
+    assert!(
+        !trap_run.status.success(),
+        "out-of-range `3000000000 as Int32` inside `self.xs = push(self.xs, v as Int32)` MUST trap!\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&trap_run.stdout),
+        String::from_utf8_lossy(&trap_run.stderr)
+    );
+}
