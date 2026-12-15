@@ -8,6 +8,7 @@ pub mod analysis_emit;
 pub mod borrow_release;
 pub mod calls;
 pub mod calls_method;
+pub mod closure_rc;
 pub mod containers;
 pub mod driver;
 pub mod driver_bridge;

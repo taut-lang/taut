@@ -14,15 +14,179 @@ use taut_mir::{MirFunction, MirInst, MirVal};
 
 use super::types::{FnSig, resolve_method_sig};
 
-/// Returns `true` iff `sym` is a compiler/runtime primitive whose ABI guarantees it never
-/// captures or retains a caller `stack_slot` pointer past the call's return:
-///   - `kova_taut_*`: C/KIR runtime helpers (copy/hash/compare/RC primitives).
-///   - `__kova_mk_flat_pod_push*` / `__kova_mk_flat_pod_set*`: compiler-generated flat-POD
-///     read-copy microkernels that copy words out of a scratch stack buffer into the list buffer.
-fn is_non_capturing_rt_sym(sym: &str) -> bool {
-    sym.starts_with("kova_taut_")
-        || sym.starts_with("__kova_mk_flat_pod_push")
-        || sym.starts_with("__kova_mk_flat_pod_set")
+/// Returns `true` iff `sym` is a compiler-generated 1-arg `-> ()` Perceus destructor helper
+/// emitted by `drop_ir.rs` / `rc_cleanup.rs` (`DEF-149` / `DEF-174`).
+///
+/// Every helper in this set only reads the `ptr[-8]` RC header (`-2` = non-escaping stack
+/// `agg_slots` frame buffer), drops child fields synchronously without freeing the stack slot,
+/// and returns `()` without capturing or retaining `%p` past return.
+///
+/// Pointer-returning helpers such as `@__kova_drop_pop_list_*` are intentionally EXCLUDED.
+fn is_non_capturing_void_drop_sym(sym: &str) -> bool {
+    sym == "__kova_drop_flat_shell"
+        || sym.starts_with("__kova_drop_rec_")
+        || sym.starts_with("__kova_drop_tuple_")
+        || sym.starts_with("__kova_drop_enum_")
+        || sym.starts_with("__kova_drop_list_")
+        || sym.starts_with("__kova_drop_chan_")
+}
+
+/// Returns `true` iff `sym` is a compiler-generated flat-POD read-copy microkernel or cold
+/// trampoline whose final pointer argument is a scratch stack buffer (`%pkbuf` / `agg_slot` /
+/// `flat_load_slot`) copied by value into the heap list buffer without capturing the pointer.
+///
+/// Value-word variants (`__kova_mk_flat_pod_push_vals*`, `__kova_mk_flat_pod_push_slow*`) are
+/// intentionally EXCLUDED because their trailing `i64` arguments are copied verbatim as field
+/// values (which could capture a bitcast stack pointer into heap memory).
+fn is_non_capturing_flat_pod_src_sym(sym: &str) -> bool {
+    sym == "__kova_cold_flat_pod_push"
+        || sym == "__kova_cold_flat_pod_set"
+        || sym.starts_with("__kova_mk_flat_pod_set_")
+        || sym.strip_prefix("__kova_mk_flat_pod_push_").is_some_and(|rest| {
+            let digits = rest.strip_prefix("uniq_").unwrap_or(rest);
+            !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+        })
+}
+
+/// Returns `true` iff passing a `stack_slot`-derived register at argument position `arg_idx`
+/// (out of `arg_count` arguments) to a `kova_taut_*` runtime helper is provably non-capturing
+/// (`DEF-139` / `DEF-174` P1-4 & P1-5).
+///
+/// Explicitly EXCLUDES every capturing/storing/pointer-returning helper (`kova_taut_push_ptr`,
+/// `kova_taut_index_set_*`, `kova_taut_list_filled_*`, `kova_taut_closure_set`,
+/// `kova_taut_cell_alloc*`, `kova_taut_cell_set_val`, `kova_taut_box_dyn`,
+/// `kova_taut_ptr_write_*`, `kova_taut_c_call_ptr_pair_*`, `kova_taut_ensure_unique`, etc.)
+/// and fails closed on any unknown `kova_taut_*` symbol.
+fn is_non_capturing_kova_taut_call_arg(
+    sym: &str,
+    arg_idx: usize,
+    arg_count: usize,
+    arg_points_to_tainted_slot: bool,
+) -> bool {
+    if matches!(
+        sym,
+        "kova_taut_rc_inc"
+            | "kova_taut_rc_inc_n"
+            | "kova_taut_rc_dec"
+            | "kova_taut_rc_dec_unless_last"
+            | "kova_taut_rc_dec_if_rec_unique"
+            | "kova_taut_rc_inc_if_rec_shared"
+            | "kova_taut_rc_inc_if_any_rec_shared"
+            | "kova_taut_rc_is_unique"
+            | "kova_taut_rc_is_immortal"
+            | "kova_taut_rc_freeze_immortal"
+            | "kova_taut_rec_rc_inc"
+            | "kova_taut_rec_rc_dec_shared"
+            | "kova_taut_rec_is_immortal"
+            | "kova_taut_free_words"
+            | "kova_taut_libc_free"
+            | "kova_taut_mark_rec_shared"
+            | "kova_taut_mark_rec_shared_if_container_shared"
+            | "kova_taut_mark_rec_shared_if_slot_owned"
+            | "kova_taut_mark_rec_slot_owned"
+            | "kova_taut_mark_rec_slot_owned_field"
+            | "kova_taut_mark_rec_slot_owned_list"
+            | "kova_taut_mark_rec_slot_owned_rmw"
+            | "kova_taut_promote_rec_to_local"
+            | "kova_taut_borrow_slot_rec"
+            | "kova_taut_release_rec_borrow"
+            | "kova_taut_drop_parent_rec_cows"
+            | "kova_taut_drop_exclusive_rec_cows"
+            | "kova_taut_mark_list_cows_shared"
+            | "kova_taut_mark_list_cows_shared_if_shared"
+            | "kova_taut_mark_list_records_shared"
+            | "kova_taut_mark_list_records_shared_if_shared"
+            | "kova_taut_rc_inc_and_share_list_if_rec_shared"
+            | "kova_taut_len"
+            | "kova_taut_ptr_eq"
+            | "kova_taut_ptr_cmp"
+            | "kova_taut_text_cmp"
+            | "kova_taut_print_text"
+            | "kova_taut_println_text"
+            | "kova_taut_eprint_text"
+            | "kova_taut_eprintln_text"
+            | "kova_taut_panic"
+            | "kova_taut_parse_float"
+            | "kova_taut_parse_f32"
+            | "kova_taut_bytes_read_u16_le"
+            | "kova_taut_bytes_read_u32_le"
+            | "kova_taut_bytes_read_u64_le"
+    ) {
+        return true;
+    }
+    if arg_points_to_tainted_slot {
+        return false;
+    }
+    if matches!(sym, "kova_taut_flat_pod_push" | "kova_taut_flat_pod_set") {
+        return arg_count >= 3 && arg_idx + 1 == arg_count;
+    }
+    if sym == "kova_taut_flat_enum_push" {
+        return arg_count == 5 && arg_idx == 2;
+    }
+    if sym == "kova_taut_flat_enum_set" {
+        return arg_count == 6 && arg_idx == 3;
+    }
+    if sym == "kova_taut_flat_enum_load" {
+        return arg_count == 4 && arg_idx == 0;
+    }
+    if matches!(
+        sym,
+        "kova_taut_text_new"
+            | "kova_taut_text_from_cstr"
+            | "kova_taut_text_to_bytes"
+            | "kova_taut_bytes_to_text"
+            | "kova_taut_ptr_read_u8"
+            | "kova_taut_ptr_read_i8"
+            | "kova_taut_ptr_read_u16"
+            | "kova_taut_ptr_read_i16"
+            | "kova_taut_ptr_read_u32"
+            | "kova_taut_ptr_read_i32"
+            | "kova_taut_ptr_read_i64"
+            | "kova_taut_ptr_read_f32"
+            | "kova_taut_ptr_read_f64"
+            | "kova_taut_volatile_read_u8"
+            | "kova_taut_volatile_read_i8"
+            | "kova_taut_volatile_read_u16"
+            | "kova_taut_volatile_read_i16"
+            | "kova_taut_volatile_read_u32"
+            | "kova_taut_volatile_read_i32"
+            | "kova_taut_volatile_read_i64"
+            | "kova_taut_volatile_read_f32"
+            | "kova_taut_volatile_read_f64"
+    ) {
+        return arg_idx == 0;
+    }
+    false
+}
+
+/// Returns `true` iff passing a `stack_slot`-derived register at argument position `arg_idx`
+/// (out of `arg_count` arguments) to `sym` may escape, capture, or return that stack address:
+///   - Explicit non-capturing `kova_taut_*` runtime helpers (`is_non_capturing_kova_taut_call_arg`).
+///   - 1-arg `call.void @__kova_drop_{flat_shell,rec_*,tuple_*,enum_*,list_*,chan_*}`:
+///     Perceus destructors dropping children of stack `agg_slots` (`ptr[-8] == -2`) synchronously.
+///   - Final `src` pointer arg of flat-POD read-copy microkernels & cold trampolines, ONLY when
+///     the source slot is NOT tainted with any `stack_slot` pointer (`!arg_points_to_tainted_slot`).
+fn call_arg_may_escape_stack_slot(
+    sym: &str,
+    is_void_call: bool,
+    arg_idx: usize,
+    arg_count: usize,
+    arg_points_to_tainted_slot: bool,
+) -> bool {
+    if is_non_capturing_kova_taut_call_arg(sym, arg_idx, arg_count, arg_points_to_tainted_slot) {
+        return false;
+    }
+    if is_void_call && arg_count == 1 && is_non_capturing_void_drop_sym(sym) {
+        return false;
+    }
+    if !arg_points_to_tainted_slot
+        && is_non_capturing_flat_pod_src_sym(sym)
+        && arg_count >= 2
+        && arg_idx + 1 == arg_count
+    {
+        return false;
+    }
+    true
 }
 
 /// Conservative pre-lowering predicate (`DEF-139` / `DEF-143`): returns `true` whenever a
@@ -107,6 +271,7 @@ pub(crate) fn validate_module_no_stack_slot_tailcall(kir_text: &str) -> Result<(
         let mut direct_slots: BTreeSet<&'a str> = BTreeSet::new();
         let mut stack_regs: BTreeSet<&'a str> = BTreeSet::new();
         let mut tainted_slots: BTreeSet<&'a str> = BTreeSet::new();
+        let mut tainted_slot_regs: BTreeSet<&'a str> = BTreeSet::new();
         for &l in lines {
             if l.ends_with(':') {
                 if let Some((lbl, rest)) = l.split_once('(')
@@ -139,6 +304,7 @@ pub(crate) fn validate_module_no_stack_slot_tailcall(kir_text: &str) -> Result<(
                         if stack_regs.contains(val) {
                             if direct_slots.contains(dst) {
                                 if tainted_slots.insert(dst) {
+                                    tainted_slot_regs.insert(dst);
                                     changed = true;
                                 }
                             } else if !escaped {
@@ -156,19 +322,38 @@ pub(crate) fn validate_module_no_stack_slot_tailcall(kir_text: &str) -> Result<(
                             .split(|c: char| c.is_whitespace() || c == ',')
                             .find(|t| t.starts_with('%'))
                             .unwrap_or("");
-                        if tainted_slots.contains(ptr) && stack_regs.insert(dst) {
-                            changed = true;
+                        if tainted_slots.contains(ptr) || tainted_slot_regs.contains(ptr) {
+                            if stack_regs.insert(dst) {
+                                changed = true;
+                            }
+                            if tainted_slot_regs.insert(dst) {
+                                changed = true;
+                            }
                         }
                     } else if op.starts_with("call.") {
                         if let Some((_, after)) = rhs.split_once('@')
                             && let Some((sym, rest)) = after.split_once('(')
-                            && !is_non_capturing_rt_sym(sym)
                             && let Some((args_s, _)) = rest.split_once(')')
-                            && args_s.split(',').any(|a| stack_regs.contains(a.trim()))
-                            && !escaped
                         {
-                            escaped = true;
-                            changed = true;
+                            let args: Vec<&str> = args_s
+                                .split(',')
+                                .map(str::trim)
+                                .filter(|a| !a.is_empty())
+                                .collect();
+                            if args.iter().enumerate().any(|(idx, a)| {
+                                stack_regs.contains(a)
+                                    && call_arg_may_escape_stack_slot(
+                                        sym,
+                                        false,
+                                        idx,
+                                        args.len(),
+                                        tainted_slot_regs.contains(a),
+                                    )
+                            }) && !escaped
+                            {
+                                escaped = true;
+                                changed = true;
+                            }
                         }
                     } else if op.starts_with("call_indirect.") {
                         if let Some((_, rest)) = rhs.split_once('(')
@@ -186,23 +371,51 @@ pub(crate) fn validate_module_no_stack_slot_tailcall(kir_text: &str) -> Result<(
                         && !op.starts_with("icmp.")
                         && !op.starts_with("fcmp.")
                     {
-                        let has_tainted_op = rhs
-                            .split(|c: char| c.is_whitespace() || matches!(c, ',' | '(' | ')'))
-                            .any(|t| t.starts_with('%') && stack_regs.contains(t));
-                        if has_tainted_op && stack_regs.insert(dst) {
+                        let mut has_stack_op = false;
+                        let mut has_tainted_slot_op = false;
+                        for t in rhs.split(|c: char| c.is_whitespace() || matches!(c, ',' | '(' | ')')) {
+                            if t.starts_with('%') {
+                                if stack_regs.contains(t) {
+                                    has_stack_op = true;
+                                }
+                                if tainted_slot_regs.contains(t) {
+                                    has_tainted_slot_op = true;
+                                }
+                            }
+                        }
+                        if has_stack_op && stack_regs.insert(dst) {
+                            changed = true;
+                        }
+                        if has_tainted_slot_op && tainted_slot_regs.insert(dst) {
                             changed = true;
                         }
                     }
                 } else if l.starts_with("call.") {
+                    let op = l.split_whitespace().next().unwrap_or("");
+                    let is_void_call = op == "call.void" || op.ends_with(".void");
                     if let Some((_, after)) = l.split_once('@')
                         && let Some((sym, rest)) = after.split_once('(')
-                        && !is_non_capturing_rt_sym(sym)
                         && let Some((args_s, _)) = rest.split_once(')')
-                        && args_s.split(',').any(|a| stack_regs.contains(a.trim()))
-                        && !escaped
                     {
-                        escaped = true;
-                        changed = true;
+                        let args: Vec<&str> = args_s
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|a| !a.is_empty())
+                            .collect();
+                        if args.iter().enumerate().any(|(idx, a)| {
+                            stack_regs.contains(a)
+                                && call_arg_may_escape_stack_slot(
+                                    sym,
+                                    is_void_call,
+                                    idx,
+                                    args.len(),
+                                    tainted_slot_regs.contains(a),
+                                )
+                        }) && !escaped
+                        {
+                            escaped = true;
+                            changed = true;
+                        }
                     }
                 } else if l.starts_with("call_indirect.") {
                     if let Some((_, rest)) = l.split_once('(')
@@ -227,6 +440,9 @@ pub(crate) fn validate_module_no_stack_slot_tailcall(kir_text: &str) -> Result<(
                             if let Some(params) = block_params.get(lbl) {
                                 for (p, a) in params.iter().zip(args_s.split(',').map(str::trim)) {
                                     if stack_regs.contains(a) && stack_regs.insert(p) {
+                                        changed = true;
+                                    }
+                                    if tainted_slot_regs.contains(a) && tainted_slot_regs.insert(p) {
                                         changed = true;
                                     }
                                 }
@@ -490,4 +706,374 @@ pub(crate) fn validate_module_extern_call_sigs(kir_text: &str) -> Result<(), Str
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_module_no_stack_slot_tailcall;
+
+    #[test]
+    fn def174_validator_allows_void_perceus_drop_on_stack_agg_slot_and_rejects_unsound_escapes() {
+        // 1. Positive (exact Pivot `@taut_fn_call_m3_stdlib_fn` pattern): non-escaping stack
+        //    `agg_slot` tuple (`ptr[-8] == -2`) dropped via 1-arg `call.void @__kova_drop_tuple_*`,
+        //    alongside an unrelated branch that emits `tailcall`.
+        let ok_tuple_drop_and_tc = "\
+fn @taut_fn_call_m3_stdlib_fn(i64, ptr<as0>) -> (ptr<as0>) cc(c) {
+entry(i64 %sid, ptr<as0> %args):
+    %aggraw_365 = stack_slot.noescape.ptr<as0> 24, align 8
+    %agg1_365 = const.i64 -2
+    store %aggraw_365, %agg1_365, align 8
+    %agg8_365 = const.i64 8
+    %m365 = ptr_add.ptr<as0> %aggraw_365, %agg8_365
+    %c940 = const.i64 940
+    %ge = icmp.sge.i1 %sid, %c940
+    br %ge, bb1(), bb2()
+bb1():
+    tailcall @taut_fn_call_m3_data_stdlib_fn(%sid, %args)
+bb2():
+    call.void @__kova_drop_tuple__Option_Int___Option_Int__(%m365)
+    ret %args
+}
+";
+        validate_module_no_stack_slot_tailcall(ok_tuple_drop_and_tc)
+            .expect("DEF-174: 1-arg void Perceus tuple drop on stack agg_slot MUST allow tailcall");
+
+        // 2. Positive: all 1-arg void Perceus destructor families + flat-POD cold trampolines
+        //    (final read-copy src ptr arg only).
+        let ok_all_void_drops_and_cold_pod = "\
+fn @ok_drops_and_pod(i64, ptr<as0>) -> (ptr<as0>) cc(c) {
+entry(i64 %k, ptr<as0> %xs):
+    %r0 = stack_slot.noescape.ptr<as0> 24, align 8
+    %c8 = const.i64 8
+    %p0 = ptr_add.ptr<as0> %r0, %c8
+    %pk = stack_slot.noescape.ptr<as0> 16, align 8
+    %z = const.i64 0
+    %eb = const.i64 16
+    %go = icmp.eq.i1 %k, %z
+    br %go, do_tc(), do_work()
+do_tc():
+    tailcall @finish(%xs)
+do_work():
+    call.void @__kova_drop_flat_shell(%p0)
+    call.void @__kova_drop_rec_Box(%p0)
+    call.void @__kova_drop_enum_Option_Text_(%p0)
+    call.void @__kova_drop_list_Box(%p0)
+    call.void @__kova_drop_chan_Box(%p0)
+    %xs1 = call.ptr<as0> @__kova_cold_flat_pod_push(%xs, %eb, %pk)
+    %xs2 = call.ptr<as0> @__kova_cold_flat_pod_set(%xs1, %z, %eb, %pk)
+    ret %xs2
+}
+";
+        validate_module_no_stack_slot_tailcall(ok_all_void_drops_and_cold_pod)
+            .expect("DEF-174: 1-arg void Perceus drops and flat-POD cold src args MUST allow tailcall");
+
+        // 3. Negative soundness control: stack `agg_slot` dropped via `@__kova_drop_tuple_*` AND
+        //    ALSO passed directly to `tailcall` MUST STILL BE REJECTED!
+        let bad_drop_then_tc_slot = "\
+fn @bad_drop_then_tc(ptr<as0>) -> (ptr<as0>) cc(c) {
+entry(ptr<as0> %x):
+    %aggraw_1 = stack_slot.noescape.ptr<as0> 24, align 8
+    %c8 = const.i64 8
+    %m1 = ptr_add.ptr<as0> %aggraw_1, %c8
+    call.void @__kova_drop_tuple__Option_Int___Option_Int__(%m1)
+    tailcall @consume(%m1)
+}
+";
+        let e_tc_arg = validate_module_no_stack_slot_tailcall(bad_drop_then_tc_slot)
+            .expect_err("DEF-139: passing stack agg_slot to tailcall MUST remain rejected");
+        assert!(e_tc_arg.contains("DEF-139"), "unexpected error: {e_tc_arg}");
+
+        // 4. Negative soundness control: pointer-returning `@__kova_drop_pop_list_*` or forged
+        //    value-returning `@__kova_drop_rec_*` MUST STILL BE REJECTED!
+        let bad_pop_drop_ret = "\
+fn @bad_pop_drop_ret(ptr<as0>) -> (ptr<as0>) cc(c) {
+entry(ptr<as0> %x):
+    %s = stack_slot.ptr<as0> 16, align 8
+    %r = call.ptr<as0> @__kova_drop_pop_list_Box(%s)
+    tailcall @consume(%x)
+}
+";
+        let e_pop = validate_module_no_stack_slot_tailcall(bad_pop_drop_ret)
+            .expect_err("DEF-139: pointer-returning __kova_drop_pop_list_* MUST remain rejected");
+        assert!(e_pop.contains("DEF-139"), "unexpected error: {e_pop}");
+
+        let bad_nonvoid_drop = "\
+fn @bad_nonvoid_drop(ptr<as0>) -> (ptr<as0>) cc(c) {
+entry(ptr<as0> %x):
+    %s = stack_slot.ptr<as0> 16, align 8
+    %r = call.ptr<as0> @__kova_drop_rec_Box(%s)
+    tailcall @consume(%x)
+}
+";
+        let e_nv = validate_module_no_stack_slot_tailcall(bad_nonvoid_drop)
+            .expect_err("DEF-139: value-returning __kova_drop_rec_* MUST remain rejected");
+        assert!(e_nv.contains("DEF-139"), "unexpected error: {e_nv}");
+
+        // 5. Negative soundness control: user helper or multi-arg `__kova_drop_*` MUST remain
+        //    rejected!
+        let bad_user_drop = "\
+fn @bad_user_drop(ptr<as0>) -> (ptr<as0>) cc(c) {
+entry(ptr<as0> %x):
+    %s = stack_slot.ptr<as0> 24, align 8
+    call.void @taut_fn_user_drop(%s)
+    tailcall @consume(%x)
+}
+";
+        let e_usr = validate_module_no_stack_slot_tailcall(bad_user_drop)
+            .expect_err("DEF-139: user helper taking stack_slot + tailcall MUST remain rejected");
+        assert!(e_usr.contains("DEF-139"), "unexpected error: {e_usr}");
+
+        let bad_multiarg_drop = "\
+fn @bad_multiarg_drop(ptr<as0>) -> (ptr<as0>) cc(c) {
+entry(ptr<as0> %x):
+    %s = stack_slot.ptr<as0> 24, align 8
+    call.void @__kova_drop_rec_Box(%s, %x)
+    tailcall @consume(%x)
+}
+";
+        let e_ma = validate_module_no_stack_slot_tailcall(bad_multiarg_drop)
+            .expect_err("DEF-139: multi-arg __kova_drop_rec_* MUST remain rejected");
+        assert!(e_ma.contains("DEF-139"), "unexpected error: {e_ma}");
+
+        // 6. Negative soundness control: flat-POD value-word push (`_vals_`) copying a bitcast
+        //    stack pointer into heap, OR stack slot passed as arg 0 (list handle) MUST remain
+        //    rejected!
+        let bad_pod_vals = "\
+fn @bad_pod_vals(ptr<as0>) -> (ptr<as0>) cc(c) {
+entry(ptr<as0> %xs):
+    %s = stack_slot.ptr<as0> 8, align 8
+    %b = stack_slot.ptr<as0> 8, align 8
+    store %b, %s, align 8
+    %si = load.i64 %b, align 8
+    %z = const.i64 0
+    %xs2 = call.ptr<as0> @__kova_mk_flat_pod_push_vals_2(%xs, %si, %z)
+    tailcall @finish(%xs2)
+}
+";
+        let e_vals = validate_module_no_stack_slot_tailcall(bad_pod_vals)
+            .expect_err("DEF-139: __kova_mk_flat_pod_push_vals_* capturing stack ptr MUST remain rejected");
+        assert!(e_vals.contains("DEF-139"), "unexpected error: {e_vals}");
+
+        let bad_pod_arg0 = "\
+fn @bad_pod_arg0(ptr<as0>) -> (ptr<as0>) cc(c) {
+entry(ptr<as0> %src):
+    %s = stack_slot.ptr<as0> 64, align 8
+    %xs2 = call.ptr<as0> @__kova_mk_flat_pod_push_uniq_2(%s, %src)
+    tailcall @finish(%xs2)
+}
+";
+        let e_a0 = validate_module_no_stack_slot_tailcall(bad_pod_arg0)
+            .expect_err("DEF-139: stack_slot passed as arg 0 list handle MUST remain rejected");
+        assert!(e_a0.contains("DEF-139"), "unexpected error: {e_a0}");
+
+        // 7. End-to-end MIR -> KIR emission regression reproducing exact Pivot `call_m3_stdlib_fn`:
+        //    early tail-position call + stack-allocated `(Option[Int], Option[Int])` match tuple.
+        let src = r#"
+fn fallback_dispatch(sid Int, xs List[Int]) Result[Int, Text] {
+    Ok(sid + len(xs))
+}
+
+fn next_opt(x Int) Option[Int] {
+    if x > 0 { Some(x * 2) } else { None }
+}
+
+pub fn dispatch_with_tuple_match(sid Int, xs List[Int]) Result[Int, Text] {
+    if sid >= 940 {
+        return fallback_dispatch(sid, xs)
+    }
+    var acc = 0
+    var i = 0
+    while i < len(xs) {
+        let k_opt = next_opt(xs[i])
+        let v_opt = next_opt(xs[i] + 1)
+        match (k_opt, v_opt) {
+            (Some(kv), Some(vv)) => { acc = acc + kv + vv }
+            _ => {}
+        }
+        i += 1
+    }
+    Ok(acc)
+}
+
+pub fn main() Int {
+    let xs List[Int] = [1, 0, 3]
+    let a = match dispatch_with_tuple_match(950, xs) {
+        Ok(v) => v
+        Err(_) => -1
+    }
+    let b = match dispatch_with_tuple_match(10, xs) {
+        Ok(v) => v
+        Err(_) => -1
+    }
+    a + b
+}
+"#;
+        let prog = taut_syntax::parse(src).expect("parse DEF-174 lowering test");
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "DEF-174 verify failed: {:?}", rep.diagnostics);
+        let (mir, meta) =
+            crate::prepare_ssa_mir_and_meta_for_kova(&prog, &rep, None).expect("prep DEF-174 MIR");
+        let kir = crate::emit_kir_from_mir(
+            &mir,
+            &crate::KirEmitOptions {
+                module_name: "def174_tuple_drop_and_tailcall".into(),
+                meta: Some(meta),
+                ..crate::KirEmitOptions::default()
+            },
+        )
+        .expect("DEF-174 KIR emit + fail-closed DEF-139 validator MUST pass");
+
+        let marker = "fn @taut_fn_dispatch_with_tuple_match(";
+        let start = kir
+            .kir_text
+            .find(marker)
+            .unwrap_or_else(|| panic!("expected `{marker}` in KIR:\n{}", kir.kir_text));
+        let rest = &kir.kir_text[start..];
+        let end = rest.find("\n}\n").unwrap_or(rest.len());
+        let body = &rest[..end];
+        assert!(
+            body.contains("tailcall @taut_fn_fallback_dispatch("),
+            "DEF-174: expected preserved tailcall in `dispatch_with_tuple_match`:\n{body}"
+        );
+        assert!(
+            body.contains("call.void @__kova_drop_tuple_"),
+            "DEF-174: expected Perceus tuple drop helper call on stack agg_slot:\n{body}"
+        );
+    }
+
+    #[test]
+    fn def174_r2_validator_rejects_tainted_flat_pod_src_and_capturing_kova_taut_helpers() {
+        // P1-4: A `stack_slot` that has another `stack_slot` pointer stored into it (`tainted_slots`)
+        // MUST NOT be exempted as a flat-POD read-copy `src` (neither directly nor via `ptr_add`).
+        let bad_tainted_cold = "\
+fn @bad_tainted_cold(ptr<as0>) -> (ptr<as0>) cc(c) {
+entry(ptr<as0> %xs):
+    %inner = stack_slot.ptr<as0> 8, align 8
+    %pkbuf = stack_slot.ptr<as0> 16, align 8
+    store %pkbuf, %inner, align 8
+    %w = const.i64 16
+    %xs2 = call.ptr<as0> @__kova_cold_flat_pod_push(%xs, %w, %pkbuf)
+    tailcall @finish(%xs2)
+}
+";
+        assert!(
+            validate_module_no_stack_slot_tailcall(bad_tainted_cold)
+                .expect_err("P1-4: tainted stack_slot in __kova_cold_flat_pod_push MUST be rejected")
+                .contains("DEF-139")
+        );
+
+        let bad_tainted_derived = "\
+fn @bad_tainted_derived(ptr<as0>) -> (ptr<as0>) cc(c) {
+entry(ptr<as0> %xs):
+    %inner = stack_slot.ptr<as0> 8, align 8
+    %pkbuf = stack_slot.ptr<as0> 16, align 8
+    store %pkbuf, %inner, align 8
+    %z = const.i64 0
+    %alias = ptr_add.ptr<as0> %pkbuf, %z
+    %xs2 = call.ptr<as0> @__kova_mk_flat_pod_push_2(%xs, %alias)
+    tailcall @finish(%xs2)
+}
+";
+        assert!(
+            validate_module_no_stack_slot_tailcall(bad_tainted_derived)
+                .expect_err("P1-4: ptr_add alias of tainted stack_slot MUST be rejected")
+                .contains("DEF-139")
+        );
+
+        let bad_tainted_rt_pod = "\
+fn @bad_tainted_rt_pod(ptr<as0>) -> (ptr<as0>) cc(c) {
+entry(ptr<as0> %xs):
+    %inner = stack_slot.ptr<as0> 8, align 8
+    %pkbuf = stack_slot.ptr<as0> 16, align 8
+    store %pkbuf, %inner, align 8
+    %w = const.i64 16
+    %xs2 = call.ptr<as0> @kova_taut_flat_pod_push(%xs, %w, %pkbuf)
+    tailcall @finish(%xs2)
+}
+";
+        assert!(
+            validate_module_no_stack_slot_tailcall(bad_tainted_rt_pod)
+                .expect_err("P1-4: tainted stack_slot in kova_taut_flat_pod_push MUST be rejected")
+                .contains("DEF-139")
+        );
+
+        // Positive P1-4: untainted scratch slot with scalar value stored into it is safe.
+        let ok_untainted_pod = "\
+fn @ok_untainted_pod(ptr<as0>, i64) -> (ptr<as0>) cc(c) {
+entry(ptr<as0> %xs, i64 %v):
+    %pkbuf = stack_slot.noescape.ptr<as0> 16, align 8
+    store %pkbuf, %v, align 8
+    %w = const.i64 16
+    %xs2 = call.ptr<as0> @kova_taut_flat_pod_push(%xs, %w, %pkbuf)
+    tailcall @finish(%xs2)
+}
+";
+        validate_module_no_stack_slot_tailcall(ok_untainted_pod)
+            .expect("P1-4 positive: untainted stack_slot in kova_taut_flat_pod_push must pass");
+
+        // P1-5: Capturing/storing/unknown `kova_taut_*` helpers MUST be rejected!
+        for (label, call_line) in [
+            ("push_ptr", "%r = call.ptr<as0> @kova_taut_push_ptr(%xs, %s)"),
+            ("index_set_ptr", "%r = call.ptr<as0> @kova_taut_index_set_ptr(%xs, %z, %s)"),
+            ("closure_set", "call.void @kova_taut_closure_set(%xs, %z, %s)"),
+            ("cell_set_val", "call.void @kova_taut_cell_set_val(%xs, %s)"),
+            ("cell_alloc", "%r = call.ptr<as0> @kova_taut_cell_alloc(%z, %s)"),
+            ("box_dyn", "%r = call.ptr<as0> @kova_taut_box_dyn(%s, %z, %z)"),
+            ("ptr_write", "call.void @kova_taut_ptr_write_i64(%xs, %s)"),
+            ("ensure_unique", "%r = call.ptr<as0> @kova_taut_ensure_unique(%s)"),
+            ("unknown_kova_taut", "%r = call.ptr<as0> @kova_taut_future_capture(%s)"),
+            ("prefix_spoof_mark_list", "call.void @kova_taut_mark_list_records_shared_capture(%s)"),
+            ("prefix_spoof_rc_share", "call.void @kova_taut_rc_inc_and_share_list_if_rec_shared_capture(%xs, %s)"),
+            ("prefix_spoof_ptr_read", "%r = call.i64 @kova_taut_ptr_read_capture(%s)"),
+            ("prefix_spoof_vol_read", "%r = call.i64 @kova_taut_volatile_read_capture(%s)"),
+        ] {
+            let kir = format!(
+                "fn @bad_{label}(ptr<as0>) -> (i64) cc(c) {{\n\
+                 entry(ptr<as0> %xs):\n\
+                     %s = stack_slot.ptr<as0> 16, align 8\n\
+                     %z = const.i64 0\n\
+                     {call_line}\n\
+                     tailcall @finish(%z)\n\
+                 }}\n"
+            );
+            let err = validate_module_no_stack_slot_tailcall(&kir).expect_err(&format!(
+                "P1-5: capturing kova_taut helper `{label}` MUST be rejected with DEF-139"
+            ));
+            assert!(err.contains("DEF-139"), "unexpected error for `{label}`: {err}");
+        }
+
+        // R3 P1 (tainted load alias): `store %buf, %inner` -> zero-offset `ptr_add` alias -> `load`
+        // MUST propagate `stack_regs` through `tainted_slot_regs` and reject `tailcall`!
+        let bad_load_via_alias = "\
+fn @bad_load_via_alias() -> (ptr<as0>) cc(c) {
+entry():
+    %inner = stack_slot.ptr<as0> 8, align 8
+    %buf = stack_slot.ptr<as0> 8, align 8
+    store %buf, %inner, align 8
+    %z = const.i64 0
+    %alias = ptr_add.ptr<as0> %buf, %z
+    %loaded = load.ptr<as0> %alias, align 8
+    tailcall @finish(%loaded)
+}
+";
+        assert!(
+            validate_module_no_stack_slot_tailcall(bad_load_via_alias)
+                .expect_err("R3: load from ptr_add alias of tainted stack_slot MUST be rejected")
+                .contains("DEF-139")
+        );
+
+        // Positive P1-5: genuinely non-capturing RC/query helpers stay allowed.
+        let ok_rc_and_len = "\
+fn @ok_rc_and_len(i64) -> (i64) cc(c) {
+entry(i64 %n):
+    %s = stack_slot.noescape.ptr<as0> 24, align 8
+    call.void @kova_taut_rec_rc_inc(%s)
+    %l = call.i64 @kova_taut_len(%s)
+    %r = add.i64 %n, %l
+    tailcall @finish(%r)
+}
+";
+        validate_module_no_stack_slot_tailcall(ok_rc_and_len)
+            .expect("P1-5 positive: non-capturing kova_taut_{rec_rc_inc,len} must remain allowed");
+    }
 }

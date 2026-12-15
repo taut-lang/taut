@@ -58,6 +58,33 @@ pub struct KovaProgramMeta {
     pub fn_entry_param_ranges: BTreeMap<String, Vec<(usize, i64, i64)>>,
     /// Verified entry parameter `!= 0` preconditions (`param_idx`) from `FnDecl.requires` / `where` aliases.
     pub fn_entry_param_nonzero: BTreeMap<String, Vec<usize>>,
+    /// Verified `std/ffi/ffi.taut` lexical-scoped slice view functions (`D-19` / `E0808`),
+    /// where `taut-verify` statically guarantees callbacks cannot escape the raw slice pointer.
+    pub std_ffi_scoped_view_fns: BTreeSet<String>,
+}
+
+fn is_std_ffi_source_file(prog: &Program, file_id: u32) -> bool {
+    prog.source_files
+        .get(file_id as usize)
+        .is_some_and(|p| p.ends_with("std/ffi/ffi.taut") || p.ends_with("std\\ffi\\ffi.taut"))
+}
+
+fn is_std_ffi_scoped_view_base_name(name: &str) -> bool {
+    let base = name.split("__mono__").next().unwrap_or(name);
+    let base = base.rsplit("__").next().unwrap_or(base);
+    matches!(
+        base,
+        "with_bytes_slice"
+            | "with_text_cstr"
+            | "with_list_i32_slice"
+            | "with_list_u32_slice"
+            | "with_list_f32_slice"
+            | "with_list_i64_slice"
+            | "with_list_u64_slice"
+            | "with_list_f64_slice"
+            | "with_list_int_slice"
+            | "with_list_raw_slice"
+    )
 }
 
 pub fn type_expr_base_name(ty: &TypeExpr) -> String {
@@ -79,7 +106,13 @@ pub fn type_expr_base_name(ty: &TypeExpr) -> String {
                 format!("Tuple[{}]", inner.join(", "))
             }
         }
-        TypeExpr::Fn { .. } => "Fn".to_string(),
+        TypeExpr::Fn { params, ret, .. } => {
+            let ps: Vec<String> = params.iter().map(type_expr_base_name).collect();
+            match ret {
+                Some(r) => format!("fn({}) {}", ps.join(", "), type_expr_base_name(r)),
+                None => format!("fn({})", ps.join(", ")),
+            }
+        }
         TypeExpr::Array { elem, .. } => format!("List[{}]", type_expr_base_name(elem)),
     }
 }
@@ -247,6 +280,11 @@ pub fn extract_program_meta(prog: &Program, target_os: &str) -> KovaProgramMeta 
                 }
                 if f.is_pure && f.params.iter().all(|p| !p.is_inout) {
                     meta.pure_fns.insert(f.name.clone());
+                }
+                if is_std_ffi_scoped_view_base_name(&f.name)
+                    && is_std_ffi_source_file(prog, f.span.file_id)
+                {
+                    meta.std_ffi_scoped_view_fns.insert(f.name.clone());
                 }
                 if let Some(export_sym) = taut_syntax::layout::extract_export_name(&f.attrs, &f.name) {
                     meta.ffi_exports.insert(f.name.clone(), export_sym);
@@ -827,6 +865,7 @@ struct KovaAstPrep {
     fn_ret_tys: BTreeMap<String, String>,
     cur_var_tys: BTreeMap<String, String>,
     generated_parsers: BTreeSet<String>,
+    user_non_std_ffi_fns: BTreeSet<String>,
 }
 
 fn subst_ident_in_expr(expr: &Expr, from: &str, to: &str) -> Expr {
@@ -872,6 +911,7 @@ impl KovaAstPrep {
         alias_preds: BTreeMap<String, Expr>,
         type_aliases: BTreeMap<String, String>,
         fn_ret_tys: BTreeMap<String, String>,
+        user_non_std_ffi_fns: BTreeSet<String>,
     ) -> Self {
         Self {
             counter: 0,
@@ -883,6 +923,7 @@ impl KovaAstPrep {
             fn_ret_tys,
             cur_var_tys: BTreeMap::new(),
             generated_parsers: BTreeSet::new(),
+            user_non_std_ffi_fns,
         }
     }
 
@@ -1231,8 +1272,12 @@ impl KovaAstPrep {
         }
 
         // 2. Intercept H10 scoped FFI views BEFORE lifting their lambda argument!
+        //    Skip if the callee resolves to a user-defined function outside `std/ffi/ffi.taut`
+        //    (`DEF-175` P0-3: never hijack user functions named `with_bytes_slice` etc.).
         if let ExprKind::Call { callee, args } = &mut expr.kind {
-            if args.len() == 2 {
+            if args.len() == 2
+                && !matches!(&callee.kind, ExprKind::Ident(s) if self.user_non_std_ffi_fns.contains(s))
+            {
                 let slice_spec = match Self::callee_base_name(callee) {
                     Some("with_bytes_slice") => Some(("__kova_bytes_data_ptr", "Ptr[UInt8]")),
                     Some("with_text_cstr") => Some(("__kova_text_cstr_ptr", "Ptr[UInt8]")),
@@ -1751,6 +1796,7 @@ pub fn preprocess_program_for_kova(
     let mut alias_preds = BTreeMap::new();
     let mut type_aliases = BTreeMap::new();
     let mut fn_ret_tys = BTreeMap::new();
+    let mut user_non_std_ffi_fns = BTreeSet::new();
     for item in &prog.items {
         match item {
             Item::Record(r) => {
@@ -1769,6 +1815,9 @@ pub fn preprocess_program_for_kova(
                 if let Some(rt) = &f.ret_ty {
                     fn_ret_tys.insert(f.name.clone(), type_expr_base_name(rt));
                 }
+                if !is_std_ffi_source_file(prog, f.span.file_id) {
+                    user_non_std_ffi_fns.insert(f.name.clone());
+                }
             }
             Item::ExternFn(ef) => {
                 if let Some(rt) = &ef.ret_ty {
@@ -1778,7 +1827,14 @@ pub fn preprocess_program_for_kova(
             _ => {}
         }
     }
-    let mut prep = KovaAstPrep::new(vtable_ids, records, alias_preds, type_aliases, fn_ret_tys);
+    let mut prep = KovaAstPrep::new(
+        vtable_ids,
+        records,
+        alias_preds,
+        type_aliases,
+        fn_ret_tys,
+        user_non_std_ffi_fns,
+    );
     for item in &mut prog.items {
         if let Item::Fn(f) = item {
             prep.cur_var_tys.clear();

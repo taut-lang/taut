@@ -257,6 +257,12 @@ pub(crate) fn classify_borrow_inst(inst: &MirInst) -> Option<BorrowInstKind> {
         MirInst::Call {
             dst, callee, args, ..
         } => match callee.as_str() {
+            "__closure_get" | "__cell_get" | "cell_get" if !args.is_empty() => {
+                Some(BorrowInstKind::PtrProjection {
+                    dst: *dst,
+                    parent: args[0],
+                })
+            }
             "bytes_ptr"
             | "__kova_bytes_data_ptr"
             | "kova_taut_bytes_data_ptr"
@@ -379,6 +385,24 @@ pub(crate) fn classify_borrow_inst(inst: &MirInst) -> Option<BorrowInstKind> {
     }
 }
 
+/// Resolve the callee `FnSig` for a `MirInst::Call`, including statically known
+/// `__call_closure(clo, a1, ...)` calls whose `args[0]` has nominal type `Closure[csym]`.
+/// Because closure functions take `(env, a1, ...)`, `args[ai]` maps 1:1 to `csig` param `ai`.
+fn resolve_call_or_closure_sig<'a>(
+    callee: &str,
+    args: &[MirVal],
+    sigs: &'a BTreeMap<String, FnSig>,
+    val_ty_names: &BTreeMap<MirVal, String>,
+) -> Option<&'a FnSig> {
+    if callee == "__call_closure" {
+        let clo = args.first()?;
+        let tn = val_ty_names.get(clo)?;
+        let csym = super::types::extract_generic_arg(tn, "Closure", 0)?;
+        return sigs.get(&csym);
+    }
+    sigs.get(callee)
+}
+
 /// If `inst` is a `Call` or `MethodCall` to a function/method whose `raw_ptr_return_param_mask`
 /// indicates it may return a raw interior/data pointer derived from one or more arguments, returns
 /// `Some((dst, parent_arg_vals))`. Shared across `reclaim.rs`, `validate.rs`, `borrow_release.rs`,
@@ -392,7 +416,7 @@ pub(crate) fn raw_ptr_return_parents(
         MirInst::Call {
             dst, callee, args, ..
         } => {
-            let csig = sigs.get(callee)?;
+            let csig = resolve_call_or_closure_sig(callee, args, sigs, val_ty_names)?;
             if csig.raw_ptr_return_param_mask == 0 {
                 return None;
             }
@@ -502,11 +526,13 @@ pub(crate) fn call_arg_escapes_raw_ptr(
     val_ty_names: &BTreeMap<MirVal, String>,
 ) -> bool {
     match inst {
-        MirInst::Call { callee, args, .. } => sigs.get(callee).is_some_and(|csig| {
-            args.iter()
-                .enumerate()
-                .any(|(ai, &a)| a == u && csig.param_unsafe_raw_ptr(ai))
-        }),
+        MirInst::Call { callee, args, .. } => {
+            resolve_call_or_closure_sig(callee, args, sigs, val_ty_names).is_some_and(|csig| {
+                args.iter()
+                    .enumerate()
+                    .any(|(ai, &a)| a == u && csig.param_unsafe_raw_ptr(ai))
+            })
+        }
         MirInst::MethodCall {
             receiver,
             method,
@@ -539,7 +565,7 @@ pub(crate) fn raw_ptr_escapes_in_call(
 ) -> bool {
     match inst {
         MirInst::Call { callee, args, .. } => {
-            if let Some(csig) = sigs.get(callee) {
+            if let Some(csig) = resolve_call_or_closure_sig(callee, args, sigs, val_ty_names) {
                 return args.iter().enumerate().any(|(ai, &a)| {
                     if a != u {
                         return false;
@@ -744,7 +770,7 @@ pub(crate) fn step_raw_ptr_taint_inst(
             {
                 return Some((true, false));
             }
-            if let Some(csig) = sigs.get(callee) {
+            if let Some(csig) = resolve_call_or_closure_sig(callee, args, sigs, val_ty_names) {
                 let tainted_idxs: Vec<usize> = args
                     .iter()
                     .enumerate()
@@ -991,6 +1017,7 @@ pub(crate) fn plan_fresh_cow_drops(
     val_ty_names: &BTreeMap<MirVal, String>,
     cow_def_site: &BTreeMap<MirVal, (BlockId, Option<usize>)>,
     escaping_locals: &BTreeSet<String>,
+    meta: Option<&super::prep::KovaProgramMeta>,
     plan: &mut FreshCowTempPlan,
 ) {
     if cow_def_site.is_empty() {
@@ -1195,6 +1222,9 @@ pub(crate) fn plan_fresh_cow_drops(
             self.edge_consumed.entry(v).or_default().insert((bid, ekind));
         }
     }
+    let dead_bparams = taut_mir::perceus::compute_dead_block_params(f);
+    let blk_by_id_dead: BTreeMap<BlockId, &taut_mir::BasicBlock> =
+        f.blocks.iter().map(|b| (b.id, b)).collect();
     let mut acc = CowUseAcc {
         cow_def_site,
         all_use_blocks: BTreeMap::new(),
@@ -1236,12 +1266,49 @@ pub(crate) fn plan_fresh_cow_drops(
                     };
                     let csig_opt = sigs.get(callee);
                     let list_filled_val = matches!(callee.as_str(), "list_filled" | "List.filled");
+                    let known_closure_sig = if callee == "__call_closure" {
+                        resolve_call_or_closure_sig(callee, args, sigs, val_ty_names)
+                    } else {
+                        None
+                    };
+                    let opaque_closure_args_non_raw = callee == "__call_closure"
+                        && known_closure_sig.is_none()
+                        && val_ty_names
+                            .get(dst)
+                            .is_some_and(|rt| !super::types::ty_may_contain_raw_ptr(rt, meta))
+                        && val_ty_names
+                            .get(&args[0])
+                            .and_then(|tn| super::types::extract_fn_sig_ty_names(tn))
+                            .is_some_and(|(ptys, ret_tn)| {
+                                !super::types::ty_may_contain_raw_ptr(&ret_tn, meta)
+                                    && ptys.len() == args.len().saturating_sub(1)
+                                    && ptys.iter().zip(args[1..].iter()).all(|(pt, av)| {
+                                        !super::types::ty_may_contain_raw_ptr(pt, meta)
+                                            && val_ty_names.get(av).is_none_or(|at| {
+                                                !super::types::ty_may_contain_raw_ptr(at, meta)
+                                            })
+                                    })
+                            });
                     for (ai, a) in args.iter().enumerate() {
+                        let any_indirect_raw_ptr_at_ai = opaque_closure_args_non_raw
+                            && sigs.values().any(|s| {
+                                s.uses_borrowed_cow_params
+                                    && s.params.len() == args.len()
+                                    && (s.param_returns_raw_ptr(ai) || s.param_escapes_raw_ptr(ai))
+                            });
+                        let closure_arg_ro = callee == "__call_closure"
+                            && (known_closure_sig
+                                .is_some_and(|csig| !csig.param_unsafe_raw_ptr(ai))
+                                || (opaque_closure_args_non_raw && !any_indirect_raw_ptr_at_ai));
                         let ro = !wb_idxs.contains(&ai)
                             && !csig_opt.is_some_and(|csig| csig.param_unsafe_raw_ptr(ai))
                             && ((csig_opt.is_none() && raw_ptr_parent == Some(*a))
+                                || closure_arg_ro
+                                || (matches!(callee.as_str(), "__cell_set" | "cell_set") && ai == 0)
                                 || (list_filled_val && ai == 1)
-                                || (csig_opt.is_none() && builtin_arg_is_non_escaping_ro(callee, ai))
+                                || (csig_opt.is_none()
+                                    && callee != "__call_closure"
+                                    && builtin_arg_is_non_escaping_ro(callee, ai))
                                 || csig_opt.is_some_and(|csig| {
                                     !csig.inout_indices.contains(&ai)
                                         && (csig.uses_borrowed_cow_params
@@ -1352,9 +1419,17 @@ pub(crate) fn plan_fresh_cow_drops(
                     }
                 }
             }
-            MirTerminator::Jump { args, .. } => {
-                for &a in args {
-                    acc.note_edge_cons(a, bb.id, 0);
+            MirTerminator::Jump { target, args } => {
+                let tparams = blk_by_id_dead
+                    .get(target)
+                    .map(|t| t.params.as_slice())
+                    .unwrap_or(&[]);
+                for (i, &a) in args.iter().enumerate() {
+                    if tparams.get(i).is_some_and(|bp| dead_bparams.contains(&bp.val)) {
+                        acc.note_term_ro(a, bb.id);
+                    } else {
+                        acc.note_edge_cons(a, bb.id, 0);
+                    }
                     for anc in collect_cow_ancestors(a) {
                         acc.note_term_ro(anc, bb.id);
                     }
@@ -1362,7 +1437,9 @@ pub(crate) fn plan_fresh_cow_drops(
             }
             MirTerminator::Branch {
                 cond,
+                then_bb,
                 then_args,
+                else_bb,
                 else_args,
                 ..
             } => {
@@ -1370,9 +1447,20 @@ pub(crate) fn plan_fresh_cow_drops(
                 for anc in collect_cow_ancestors(*cond) {
                     acc.note_term_ro(anc, bb.id);
                 }
-                for (ekind, args) in [(1u8, then_args.as_slice()), (2u8, else_args.as_slice())] {
-                    for &a in args {
-                        acc.note_edge_cons(a, bb.id, ekind);
+                for (ekind, tgt, args) in [
+                    (1u8, *then_bb, then_args.as_slice()),
+                    (2u8, *else_bb, else_args.as_slice()),
+                ] {
+                    let tparams = blk_by_id_dead
+                        .get(&tgt)
+                        .map(|t| t.params.as_slice())
+                        .unwrap_or(&[]);
+                    for (i, &a) in args.iter().enumerate() {
+                        if tparams.get(i).is_some_and(|bp| dead_bparams.contains(&bp.val)) {
+                            acc.note_term_ro(a, bb.id);
+                        } else {
+                            acc.note_edge_cons(a, bb.id, ekind);
+                        }
                         for anc in collect_cow_ancestors(a) {
                             acc.note_term_ro(anc, bb.id);
                         }

@@ -20,21 +20,23 @@ pub(crate) fn is_cow_rc_ty(
     is_known_list_ty_name(tn_opt)
         || flat_pod_list_words_if_enabled(tn_opt, flat_pod_enabled, meta).is_some()
         || tn_opt.is_some_and(|t| {
-            matches!(
-                strip_type_generics(t).as_str(),
-                "Bytes"
-                    | "Array"
-                    | "Text"
-                    | "Mutex"
-                    | "Channel"
-                    | "AtomicInt"
-                    | "Weak"
-                    | "RwLock"
-                    | "CondVar"
-                    | "Arena"
-                    | "BytesSlice"
-                    | "StringBuf"
-            )
+            is_closure_ty_name(t)
+                || matches!(
+                    strip_type_generics(t).as_str(),
+                    "Bytes"
+                        | "Array"
+                        | "Text"
+                        | "Mutex"
+                        | "Channel"
+                        | "AtomicInt"
+                        | "Weak"
+                        | "RwLock"
+                        | "CondVar"
+                        | "Arena"
+                        | "BytesSlice"
+                        | "StringBuf"
+                        | "Cell"
+                )
         })
 }
 

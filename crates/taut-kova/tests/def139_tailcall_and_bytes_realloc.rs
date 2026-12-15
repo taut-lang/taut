@@ -77,6 +77,7 @@ fn compile_and_run_kova_opt(src: &str, name: &str, opt_level: &str) -> String {
         .unwrap_or_else(|e| panic!("Kova compile `{name}` ({opt_level}) failed: {e}"));
 
     let out = Command::new(&out_path)
+        .env("TAUT_CHECK_LEAKS", "1")
         .output()
         .unwrap_or_else(|e| panic!("failed to run `{}`: {e}", out_path.display()));
     let _ = std::fs::remove_file(&out_path);
@@ -320,6 +321,122 @@ pub fn main() Int {
         assert!(
             stdout.contains("main() => 524"),
             "DEF-139 E2E ({opt}) expected `main() => 524`, got:\n{stdout}"
+        );
+    }
+}
+
+#[test]
+fn def174_tailcall_with_stack_tuple_option_drop_and_flat_pod_cow_e2e_o0_and_o2() {
+    if !is_kova_available() {
+        return;
+    }
+
+    // Reproduces the exact Pivot `call_m3_stdlib_fn` / `call_m9_net_typing_fn` pattern (`DEF-174`):
+    //   - Early tail-position return calling a sibling dispatcher (`tailcall`).
+    //   - Loop matching a non-escaping stack `agg_slot` tuple `(Option[Int], Option[Int])` dropped
+    //     via 1-arg `call.void @__kova_drop_tuple__Option_Int___Option_Int__(%m*)` (`ptr[-8] == -2`).
+    //   - Also exercises packed flat-POD CoW `StoreIndex` (`@__kova_cold_flat_pod_set` receiving
+    //     a scratch `%pkbuf` stack slot) in a function with a `tailcall` branch.
+    // Must pass `DEF-139` KIR validation, return exact arithmetic results, and exit with `live=0`
+    // under `TAUT_CHECK_LEAKS=1` at both `-O0` and `-O2`.
+    let src = r#"
+record SmallPod {
+    a Int32
+    b Int32
+}
+
+fn call_m3_data_stdlib_fn(sid Int, args List[Int], kw_names List[Text], kw_vals List[Int]) Result[Int, Text] {
+    var acc = sid
+    var i = 0
+    while i < len(args) {
+        acc += args[i]
+        i += 1
+    }
+    var k = 0
+    while k < len(kw_names) && k < len(kw_vals) {
+        acc += kw_names[k].len() + kw_vals[k]
+        k += 1
+    }
+    Ok(acc)
+}
+
+fn next_opt(v Int) Option[Int] {
+    if v > 0 { Some(v * 3) } else { None }
+}
+
+fn call_m3_stdlib_fn(sid Int, args List[Int], kw_names List[Text], kw_vals List[Int]) Result[Int, Text] {
+    if sid >= 940 {
+        return call_m3_data_stdlib_fn(sid, args, kw_names, kw_vals)
+    }
+    var acc = 0
+    var i = 0
+    while i < len(args) {
+        let k_opt = next_opt(args[i])
+        let v_opt = next_opt(args[i] - 1)
+        match (k_opt, v_opt) {
+            (Some(kv), Some(vv)) => {
+                acc = acc + kv + vv
+            }
+            _ => {}
+        }
+        i += 1
+    }
+    Ok(acc)
+}
+
+fn finish_pod(n Int) Int {
+    n * 10
+}
+
+fn pod_cow_set_with_tailcall(flag Bool, xs_in List[SmallPod], idx Int) Int {
+    if flag {
+        return finish_pod(idx)
+    }
+    var xs = xs_in
+    let p = SmallPod { a = (idx + 1) as Int32, b = (idx + 2) as Int32 }
+    if idx >= 0 && idx < len(xs) {
+        xs[idx] = p
+        return (xs[idx].a as Int) + (xs[idx].b as Int)
+    }
+    0
+}
+
+pub fn main() Int {
+    let args List[Int] = [0, 1, 2, 5]
+    let kwn List[Text] = ["alpha", "beta"]
+    let kwv List[Int] = [7, 8]
+    // Tailcall branch (`sid = 950`): 950 + (0+1+2+5) + (5+7) + (4+8) = 982
+    let r1 = match call_m3_stdlib_fn(950, args, kwn, kwv) {
+        Ok(v) => v
+        Err(_) => -1000
+    }
+    // Non-tailcall branch (`sid = 905`):
+    //   i=0: (None, None) -> 0
+    //   i=1: (Some(3), None) -> 0
+    //   i=2: (Some(6), Some(3)) -> +9
+    //   i=3: (Some(15), Some(12)) -> +27
+    //   total = 36
+    let r2 = match call_m3_stdlib_fn(905, args, kwn, kwv) {
+        Ok(v) => v
+        Err(_) => -1000
+    }
+    var pods List[SmallPod] = [SmallPod { a = 1i32, b = 2i32 }, SmallPod { a = 3i32, b = 4i32 }]
+    let pods_alias = pods
+    // Tailcall branch: 1 * 10 = 10
+    let p1 = pod_cow_set_with_tailcall(true, pods_alias, 1)
+    // Shared CoW flat-POD StoreIndex branch (`__kova_cold_flat_pod_set`): (1+1)+(1+2) = 5
+    let p2 = pod_cow_set_with_tailcall(false, pods_alias, 1)
+    let p3 = (pods[1].a as Int) + (pods[1].b as Int) // original untouched = 7
+    // Expected: 982 + 36 + 10 + 5 + 7 = 1040
+    r1 + r2 + p1 + p2 + p3
+}
+"#;
+
+    for opt in ["O0", "O2"] {
+        let stdout = compile_and_run_kova_opt(src, "def174_stack_tuple_drop_and_pod_tailcall", opt);
+        assert!(
+            stdout.contains("main() => 1040"),
+            "DEF-174 E2E ({opt}) expected `main() => 1040`, got:\n{stdout}"
         );
     }
 }

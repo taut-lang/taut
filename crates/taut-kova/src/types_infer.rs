@@ -526,15 +526,23 @@ pub(crate) fn infer_func_types(
                                 merge_ty_name(&mut val_ty_names, *dst, &format!("Closure[{}]", csym));
                             }
                         } else if callee == "__call_closure" && !args.is_empty() {
-                            if let Some(tn) = val_ty_names.get(&args[0]).cloned()
-                                && let Some(csym) = extract_generic_arg(&tn, "Closure", 0)
-                                && let Some(sig) = sigs.get(&csym)
-                            {
-                                if let KirRet::Scalar(rs) = sig.ret {
-                                    val_tys.insert(*dst, rs);
-                                }
-                                if !sig.ret_ty_name.is_empty() {
-                                    merge_ty_name(&mut val_ty_names, *dst, &sig.ret_ty_name);
+                            if let Some(tn) = val_ty_names.get(&args[0]).cloned() {
+                                if let Some(csym) = extract_generic_arg(&tn, "Closure", 0)
+                                    && let Some(sig) = sigs.get(&csym)
+                                {
+                                    if let KirRet::Scalar(rs) = sig.ret {
+                                        val_tys.insert(*dst, rs);
+                                    }
+                                    if !sig.ret_ty_name.is_empty() {
+                                        merge_ty_name(&mut val_ty_names, *dst, &sig.ret_ty_name);
+                                    } else if sig.ret == KirRet::Void {
+                                        merge_ty_name(&mut val_ty_names, *dst, "Unit");
+                                    }
+                                } else if let Some((_, ret_tn)) = extract_fn_sig_ty_names(&tn) {
+                                    merge_ty_name(&mut val_ty_names, *dst, &ret_tn);
+                                    if !matches!(ret_tn.as_str(), "Unit" | "Any" | "Unknown") {
+                                        val_tys.insert(*dst, layouts.scalar_for_type_name(&ret_tn));
+                                    }
                                 }
                             }
                         } else if callee == "__cell_new" && !args.is_empty() {
@@ -549,14 +557,32 @@ pub(crate) fn infer_func_types(
                                 };
                                 merge_ty_name(&mut val_ty_names, *dst, ct);
                             }
+                            if let Some(ctn) = val_ty_names.get(dst).cloned()
+                                && let Some(inner) = extract_generic_arg(&ctn, "Cell", 0)
+                                && inner != "Any"
+                            {
+                                merge_ty_name(&mut val_ty_names, args[0], &inner);
+                            }
                         } else if matches!(callee.as_str(), "cell_get" | "__cell_get") && !args.is_empty() {
                             if let Some(tn) = val_ty_names.get(&args[0]).cloned() {
                                 if let Some(inner) = extract_generic_arg(&tn, "Cell", 0) {
                                     merge_ty_name(&mut val_ty_names, *dst, &inner);
                                     if inner != "Any" {
-                                        val_tys.insert(*dst, ty_name_to_kir_scalar(&inner));
+                                        val_tys.insert(*dst, layouts.scalar_for_type_name(&inner));
                                     }
                                 }
+                            }
+                        } else if matches!(callee.as_str(), "cell_set" | "__cell_set") && args.len() == 2 {
+                            if let Some(vtn) = val_ty_names.get(&args[1]).cloned()
+                                && ty_specificity(&vtn) >= 2
+                            {
+                                merge_ty_name(&mut val_ty_names, args[0], &format!("Cell[{}]", vtn));
+                            }
+                            if let Some(ctn) = val_ty_names.get(&args[0]).cloned()
+                                && let Some(inner) = extract_generic_arg(&ctn, "Cell", 0)
+                                && inner != "Any"
+                            {
+                                merge_ty_name(&mut val_ty_names, args[1], &inner);
                             }
                         } else if matches!(callee.as_str(), "ptr_of" | "mut_ptr_of") && args.len() == 1 {
                             if let Some(etn) = val_ty_names.get(&args[0]).cloned() {
