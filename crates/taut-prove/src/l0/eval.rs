@@ -118,6 +118,9 @@ impl L0Env {
             for (p, s) in fdecl.params.iter().zip(slots.iter()) {
                 if !p.is_inout && p.name != "result" && p.name != "self" {
                     summary_env.set_int(p.name.clone(), self.eval_abs_int(&s.arg.value, self_var));
+                    if let Some(sk) = self.resolve_base_scalar(&p.ty).filter(|sk| sk.is_int()) {
+                        summary_env.int_kinds.insert(p.name.clone(), sk);
+                    }
                 }
             }
         }
@@ -127,6 +130,7 @@ impl L0Env {
                 && let (Some(lo), Some(hi)) = (sk.min_i128(), sk.max_i128())
             {
                 summary_env.set_int("result", AbsInt::from_interval(Interval { min: lo, max: hi }));
+                summary_env.int_kinds.insert("result".into(), sk);
             }
             if let TypeExpr::Named { name: rty, args: rargs, .. } = rt
                 && let Some(alias) = self.type_aliases.get(rty)
@@ -139,7 +143,8 @@ impl L0Env {
             summary_env.assume_expr(ens, Some("result"));
         }
         let mut out = summary_env.get_int("result");
-        if fdecl.body.stmts.is_empty()
+        if !self.is_fn_body_opaque(fdecl)
+            && fdecl.body.stmts.is_empty()
             && let Some(body_expr) = &fdecl.body.tail
             && Self::is_bitwise_mask_expr(body_expr)
             && let Ok(slots) = resolve_call_args(&fdecl.params, args, Span::default())
@@ -324,10 +329,7 @@ impl L0Env {
             } => {
                 let a = self.eval_abs_int(inner, self_var);
                 AbsInt {
-                    interval: Interval {
-                        min: a.interval.max.saturating_neg(),
-                        max: a.interval.min.saturating_neg(),
-                    },
+                    interval: a.interval.neg(),
                     cong: Congruence::exact(-1).mul(a.cong),
                     non_zero: a.non_zero,
                 }
@@ -336,13 +338,32 @@ impl L0Env {
                 op: UnOp::BitNot,
                 expr: inner,
             } => {
+                let Some(sk) = self.expr_int_scalar_kind(inner, self_var) else {
+                    // Fail closed: never assume signed 64-bit semantics when operand scalar width is unknown!
+                    return AbsInt::top();
+                };
                 let a = self.eval_abs_int(inner, self_var);
-                let lo = a.interval.max.saturating_neg().saturating_sub(1);
-                let hi = a.interval.min.saturating_neg().saturating_sub(1);
-                AbsInt {
-                    interval: Interval { min: lo, max: hi },
-                    cong: Congruence::exact(-1).sub(a.cong),
-                    non_zero: hi < 0 || lo > 0,
+                if sk.is_unsigned() {
+                    let max_u = sk.max_i128().unwrap_or(u64::MAX as i128);
+                    if a.interval.min >= 0 && a.interval.max <= max_u {
+                        let iv = Interval::exact(max_u).sub(a.interval);
+                        let cg = Congruence::exact(max_u).sub(a.cong);
+                        AbsInt {
+                            interval: iv,
+                            cong: cg,
+                            non_zero: iv.min > 0 || iv.max < 0,
+                        }
+                    } else {
+                        AbsInt::from_interval(Interval { min: 0, max: max_u })
+                    }
+                } else {
+                    let iv = Interval::exact(-1).sub(a.interval);
+                    let cg = Congruence::exact(-1).sub(a.cong);
+                    AbsInt {
+                        interval: iv,
+                        cong: cg,
+                        non_zero: iv.min > 0 || iv.max < 0,
+                    }
                 }
             }
             ExprKind::Binary { op, left, right } => {
@@ -408,50 +429,52 @@ impl L0Env {
                         }
                     }
                     BinOp::Div => {
-                        if r.interval.min == r.interval.max && r.interval.min != 0 {
-                            let d = r.interval.min;
-                            if !(d == -1 && l.interval.min == i128::MIN) {
-                                let q1 = l.interval.min / d;
-                                let q2 = l.interval.max / d;
-                                let lo = q1.min(q2);
-                                let hi = q1.max(q2);
-                                return AbsInt {
-                                    interval: Interval { min: lo, max: hi },
-                                    cong: if l.interval.min == l.interval.max {
-                                        Congruence::exact(q1)
-                                    } else {
-                                        Congruence::TOP
-                                    },
-                                    non_zero: lo > 0 || hi < 0,
-                                };
-                            }
+                        if let Some(d) = r.interval.is_exact()
+                            && d != 0
+                        {
+                            let iv = l.interval.div_const(d);
+                            return AbsInt {
+                                interval: iv,
+                                cong: match iv.is_exact() {
+                                    Some(q) => Congruence::exact(q),
+                                    None => Congruence::TOP,
+                                },
+                                non_zero: iv.min > 0 || iv.max < 0,
+                            };
                         }
                         AbsInt::top()
                     }
                     BinOp::Mod => {
-                        if r.interval.min == r.interval.max && r.interval.min > 0 {
-                            let m = r.interval.min;
+                        if let Some(m) = r.interval.is_exact()
+                            && m > 0
+                        {
                             if l.cong.modulus == 0 {
                                 return AbsInt::exact(l.cong.rem % m);
                             }
                             if l.cong.modulus % m == 0 {
                                 let rem = l.cong.rem.rem_euclid(m);
+                                if rem == 0 {
+                                    return AbsInt::exact(0);
+                                }
                                 if l.interval.min >= 0 {
                                     return AbsInt::exact(rem);
                                 }
+                                if l.interval.max <= 0 {
+                                    return AbsInt::exact(rem - m);
+                                }
                                 return AbsInt {
                                     interval: Interval {
-                                        min: -(m - 1),
-                                        max: m - 1,
+                                        min: rem - m,
+                                        max: rem,
                                     },
                                     cong: Congruence::new(m, rem),
-                                    non_zero: rem != 0,
+                                    non_zero: true,
                                 };
                             }
                             return AbsInt {
                                 interval: Interval {
                                     min: if l.interval.min >= 0 { 0 } else { -(m - 1) },
-                                    max: m - 1,
+                                    max: if l.interval.max <= 0 { 0 } else { m - 1 },
                                 },
                                 cong: Congruence::TOP,
                                 non_zero: false,
@@ -851,12 +874,7 @@ impl L0Env {
     }
 
     pub fn eval_const_int(&self, expr: &Expr, self_var: Option<&str>) -> Option<i128> {
-        let abs = self.eval_abs_int(expr, self_var);
-        if abs.interval.min == abs.interval.max {
-            Some(abs.interval.min)
-        } else {
-            None
-        }
+        self.eval_abs_int(expr, self_var).interval.is_exact()
     }
 
     pub fn eval_const_bool(&self, expr: &Expr, self_var: Option<&str>) -> Option<bool> {
@@ -993,7 +1011,7 @@ impl L0Env {
         args: &[CallArg],
         self_var: Option<&str>,
     ) -> Option<(String, Expr)> {
-        let fdecl = self.resolve_pure_fn(fname, args, self_var)?;
+        let fdecl = self.resolve_visible_pure_fn(fname, args, self_var)?;
         if self.rec_cycle_fns.contains(&fdecl.name) || !fdecl.body.stmts.is_empty() {
             return None;
         }
@@ -1152,7 +1170,7 @@ impl L0Env {
                 self.eval_const_int(right, self_var),
             ) {
                 let lhs_abs = self.eval_abs_int(mod_lhs, self_var);
-                if let Some(is_eq) = lhs_abs.cong.implies_mod_eq(m, r) {
+                if let Some(is_eq) = lhs_abs.implies_trunc_rem_eq(m, r) {
                     return match op {
                         BinOp::Eq => {
                             if is_eq {
@@ -1243,15 +1261,21 @@ impl L0Env {
             ) {
                 // Relational lower bound: `b >= lo` and `b - a <= d` ==> `a + ca >= lo - d + ca`
                 if matches!(op, BinOp::Ge | BinOp::Gt) {
-                    let target = if op == BinOp::Gt { c.saturating_add(1) } else { c };
-                    for (b, b_abs) in &self.ints {
-                        if b == &a || b_abs.interval.min <= (i64::MIN as i128) / 2 {
-                            continue;
-                        }
-                        if let Some((d, _)) = self.diff_path_upper_bound(b, &a, 3) {
-                            if let Some(lb) = b_abs.interval.min.checked_sub(d).and_then(|v| v.checked_add(ca)) {
-                                if lb >= target {
-                                    return L0Result::Proved;
+                    let target_opt = if op == BinOp::Gt {
+                        c.checked_add(1).filter(|&v| v < i128::MAX)
+                    } else {
+                        Some(c)
+                    };
+                    if let Some(target) = target_opt {
+                        for (b, b_abs) in &self.ints {
+                            if b == &a || b_abs.interval.min <= (i64::MIN as i128) / 2 {
+                                continue;
+                            }
+                            if let Some((d, _)) = self.diff_path_upper_bound(b, &a, 3) {
+                                if let Some(lb) = b_abs.interval.min.checked_sub(d).and_then(|v| v.checked_add(ca)) {
+                                    if lb >= target {
+                                        return L0Result::Proved;
+                                    }
                                 }
                             }
                         }
@@ -1463,36 +1487,36 @@ impl L0Env {
 
         match op {
             BinOp::Lt => {
-                if li.max < ri.min {
+                if !li.is_unbounded_max() && !ri.is_unbounded_min() && li.max < ri.min {
                     L0Result::Proved
-                } else if li.min >= ri.max {
+                } else if !li.is_unbounded_min() && !ri.is_unbounded_max() && li.min >= ri.max {
                     L0Result::Disproved(format!("`{} < {}` is false", li.min, ri.max))
                 } else {
                     L0Result::Unknown
                 }
             }
             BinOp::Le => {
-                if li.max <= ri.min {
+                if !li.is_unbounded_max() && !ri.is_unbounded_min() && li.max <= ri.min {
                     L0Result::Proved
-                } else if li.min > ri.max {
+                } else if !li.is_unbounded_min() && !ri.is_unbounded_max() && li.min > ri.max {
                     L0Result::Disproved(format!("`{} <= {}` is false", li.min, ri.max))
                 } else {
                     L0Result::Unknown
                 }
             }
             BinOp::Gt => {
-                if li.min > ri.max {
+                if !li.is_unbounded_min() && !ri.is_unbounded_max() && li.min > ri.max {
                     L0Result::Proved
-                } else if li.max <= ri.min {
+                } else if !li.is_unbounded_max() && !ri.is_unbounded_min() && li.max <= ri.min {
                     L0Result::Disproved(format!("`{} > {}` is false", li.max, ri.min))
                 } else {
                     L0Result::Unknown
                 }
             }
             BinOp::Ge => {
-                if li.min >= ri.max {
+                if !li.is_unbounded_min() && !ri.is_unbounded_max() && li.min >= ri.max {
                     L0Result::Proved
-                } else if li.max < ri.min {
+                } else if !li.is_unbounded_max() && !ri.is_unbounded_min() && li.max < ri.min {
                     L0Result::Disproved(format!("`{} >= {}` is false", li.max, ri.min))
                 } else {
                     L0Result::Unknown
@@ -1518,9 +1542,13 @@ impl L0Env {
                         return L0Result::Proved;
                     }
                 }
-                if li.min == li.max && ri.min == ri.max && li.min == ri.min {
+                if let (Some(lv), Some(rv)) = (li.is_exact(), ri.is_exact())
+                    && lv == rv
+                {
                     L0Result::Proved
-                } else if li.max < ri.min || ri.max < li.min {
+                } else if (!li.is_unbounded_max() && !ri.is_unbounded_min() && li.max < ri.min)
+                    || (!ri.is_unbounded_max() && !li.is_unbounded_min() && ri.max < li.min)
+                {
                     L0Result::Disproved(format!(
                         "disjoint intervals `[{}..={}] == [{}..={}]`",
                         li.min, li.max, ri.min, ri.max
@@ -1530,14 +1558,16 @@ impl L0Env {
                 }
             }
             BinOp::Ne => {
-                if (ri.min == 0 && ri.max == 0 && l.non_zero)
-                    || (li.min == 0 && li.max == 0 && r.non_zero)
-                    || li.max < ri.min
-                    || ri.max < li.min
+                if (ri.is_exact() == Some(0) && l.non_zero)
+                    || (li.is_exact() == Some(0) && r.non_zero)
+                    || (!li.is_unbounded_max() && !ri.is_unbounded_min() && li.max < ri.min)
+                    || (!ri.is_unbounded_max() && !li.is_unbounded_min() && ri.max < li.min)
                 {
                     L0Result::Proved
-                } else if li.min == li.max && ri.min == ri.max && li.min == ri.min {
-                    L0Result::Disproved(format!("`{} != {}` is false", li.min, ri.min))
+                } else if let (Some(lv), Some(rv)) = (li.is_exact(), ri.is_exact())
+                    && lv == rv
+                {
+                    L0Result::Disproved(format!("`{} != {}` is false", lv, rv))
                 } else {
                     L0Result::Unknown
                 }

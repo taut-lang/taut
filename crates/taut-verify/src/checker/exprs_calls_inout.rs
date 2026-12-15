@@ -47,6 +47,7 @@ impl CheckerCtx {
         let prev_float_sorts = self.fn_state.cur_float_sorts.clone();
         let prev_adt_vars = self.fn_state.cur_adt_vars.clone();
         let prev_uint64_vars = self.fn_state.cur_uint64_vars.clone();
+        let prev_int_var_kinds = self.fn_state.cur_int_var_kinds.clone();
         let prev_unsealed = std::mem::take(&mut self.fn_state.cur_unsealed_records);
         // DEF-88: Assume type facts (including `@distinct` & refinement `where` invariants) for
         // captured outer bindings not shadowed by lambda parameters.
@@ -195,6 +196,7 @@ impl CheckerCtx {
         self.fn_state.cur_float_sorts = prev_float_sorts;
         self.fn_state.cur_adt_vars = prev_adt_vars;
         self.fn_state.cur_uint64_vars = prev_uint64_vars;
+        self.fn_state.cur_int_var_kinds = prev_int_var_kinds;
         self.fn_state.cur_unsealed_records = prev_unsealed;
     }
 

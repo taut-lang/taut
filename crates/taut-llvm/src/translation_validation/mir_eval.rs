@@ -59,7 +59,7 @@ pub(super) fn encode_mir_fn_with_state(
     enums: &mut BTreeMap<i64, (String, Vec<BvExpr>)>,
     next_rec_id: &mut i64,
     call_depth: usize,
-) -> Result<BvExpr, String> {
+) -> Result<(BvExpr, BvExpr), String> {
     if call_depth > MAX_TV_CALL_DEPTH {
         return Err("scalar helper call recursion depth exceeded".into());
     }
@@ -111,7 +111,7 @@ pub(super) fn encode_mir_fn_with_args(
     mir_ctx: &TvMirCtx<'_>,
     arg_exprs: &[BvExpr],
     call_depth: usize,
-) -> Result<BvExpr, String> {
+) -> Result<(BvExpr, BvExpr), String> {
     let mut records: BTreeMap<i64, BTreeMap<String, BvExpr>> = BTreeMap::new();
     let mut enums: BTreeMap<i64, (String, Vec<BvExpr>)> = BTreeMap::new();
     let mut next_rec_id: i64 = -0x7000_0000_0000_0001i64;
@@ -126,9 +126,136 @@ pub(super) fn encode_mir_fn_with_args(
     )
 }
 
-pub(super) fn encode_mir_fn(f: &MirFunction, mir_ctx: &TvMirCtx<'_>) -> Result<BvExpr, String> {
+pub(super) fn encode_mir_fn(
+    f: &MirFunction,
+    mir_ctx: &TvMirCtx<'_>,
+) -> Result<(BvExpr, BvExpr), String> {
     let args: Vec<BvExpr> = (0..f.params.len()).map(BvExpr::Param).collect();
     encode_mir_fn_with_args(f, mir_ctx, &args, 0)
+}
+
+#[inline(never)]
+fn compute_mir_unary_trap(
+    f: &MirFunction,
+    dst: MirVal,
+    op: &str,
+    v: &BvExpr,
+    is_fp: bool,
+    checked_overflow: bool,
+) -> Option<BvExpr> {
+    if !is_fp
+        && matches!(op, "-" | "Neg")
+        && checked_overflow
+        && !f.proved_no_overflow_vals.contains(&dst)
+    {
+        let min_v = match f.val_int_widths.get(&dst).copied() {
+            Some((bits @ (8 | 16 | 32), true)) => -(1i64 << (bits - 1)),
+            _ => i64::MIN,
+        };
+        return Some(BvExpr::Cmp("eq", Box::new(v.clone()), Box::new(BvExpr::Const(min_v))).simplify_shallow());
+    }
+    None
+}
+
+#[inline(never)]
+fn compute_mir_binop_trap(
+    f: &MirFunction,
+    dst: MirVal,
+    op: &str,
+    l: &BvExpr,
+    r: &BvExpr,
+    is_fp: bool,
+    checked_overflow: bool,
+    proved_no_overflow: bool,
+    proved_nonzero_div: bool,
+) -> Option<BvExpr> {
+    if is_fp || !checked_overflow {
+        return None;
+    }
+    let width = f.val_int_widths.get(&dst).copied();
+    match op {
+        "+" | "Add" if !proved_no_overflow => {
+            let (bits, signed) = width.unwrap_or((64, true));
+            Some(
+                BvExpr::AddOverflow {
+                    lhs: Box::new(l.clone()),
+                    rhs: Box::new(r.clone()),
+                    bits,
+                    signed,
+                }
+                .simplify_shallow(),
+            )
+        }
+        "-" | "Sub" if !proved_no_overflow => {
+            let (bits, signed) = width.unwrap_or((64, true));
+            Some(
+                BvExpr::SubOverflow {
+                    lhs: Box::new(l.clone()),
+                    rhs: Box::new(r.clone()),
+                    bits,
+                    signed,
+                }
+                .simplify_shallow(),
+            )
+        }
+        "*" | "Mul" if !proved_no_overflow => {
+            let trap_c = match width {
+                Some((64, false)) => BvExpr::MulOverflow {
+                    lhs: Box::new(l.clone()),
+                    rhs: Box::new(r.clone()),
+                    signed: false,
+                },
+                Some((bits @ (8 | 16 | 32), true)) => {
+                    let raw = BvExpr::Bin("bvmul", Box::new(l.clone()), Box::new(r.clone())).simplify_shallow();
+                    BvExpr::SignedRangeOverflow {
+                        expr: Box::new(raw),
+                        bits,
+                    }
+                }
+                Some((bits @ (8 | 16 | 32), false)) => {
+                    let hi = ((1u64 << bits) - 1) as i64;
+                    let raw = BvExpr::Bin("bvmul", Box::new(l.clone()), Box::new(r.clone())).simplify_shallow();
+                    BvExpr::Cmp("bvugt", Box::new(raw), Box::new(BvExpr::Const(hi)))
+                }
+                _ => BvExpr::MulOverflow {
+                    lhs: Box::new(l.clone()),
+                    rhs: Box::new(r.clone()),
+                    signed: true,
+                },
+            };
+            Some(trap_c.simplify_shallow())
+        }
+        "/" | "Div" | "%" | "Mod" => {
+            let is_unsigned = width.is_some_and(|(_, signed)| !signed);
+            let mut acc = BvExpr::Const(0);
+            if !proved_nonzero_div {
+                let zc = BvExpr::Cmp("eq", Box::new(r.clone()), Box::new(BvExpr::Const(0))).simplify_shallow();
+                acc = bv_or_bool(acc, zc);
+            }
+            if !proved_no_overflow && !is_unsigned {
+                let min_val = match width {
+                    Some((bits @ (8 | 16 | 32), true)) => -(1i64 << (bits - 1)),
+                    _ => i64::MIN,
+                };
+                let is_min = BvExpr::Cmp("eq", Box::new(l.clone()), Box::new(BvExpr::Const(min_val))).simplify_shallow();
+                let is_m1 = BvExpr::Cmp("eq", Box::new(r.clone()), Box::new(BvExpr::Const(-1))).simplify_shallow();
+                acc = bv_or_bool(acc, bv_and_bool(is_min, is_m1));
+            }
+            (acc != BvExpr::Const(0)).then_some(acc)
+        }
+        "UDiv" | "UMod" => {
+            if !proved_nonzero_div {
+                Some(BvExpr::Cmp("eq", Box::new(r.clone()), Box::new(BvExpr::Const(0))).simplify_shallow())
+            } else {
+                None
+            }
+        }
+        "<<" | "Shl" | ">>" | "Shr" | "UShr" if !proved_no_overflow => {
+            let shift_bits = width.map(|(b, _)| b as i64).unwrap_or(64);
+            Some(BvExpr::Cmp("bvuge", Box::new(r.clone()), Box::new(BvExpr::Const(shift_bits))).simplify_shallow())
+        }
+        _ => None,
+    }
 }
 
 pub(super) const MAX_TV_BLOCK_VISITS: usize = 32;
@@ -149,7 +276,9 @@ pub(super) fn eval_mir_block(
     mut depth: usize,
     call_depth: usize,
     sym_branches: &mut usize,
-) -> Result<BvExpr, String> {
+) -> Result<(BvExpr, BvExpr), String> {
+    let checked_overflow = std::env::var("TAUT_UNCHECKED_OVERFLOW").as_deref() != Ok("1");
+    let mut cur_trap = BvExpr::Const(0);
     let mut next_vis = visits.clone();
     loop {
     let cur_visits = next_vis.get(&bb_idx).copied().unwrap_or(0);
@@ -199,6 +328,9 @@ pub(super) fn eval_mir_block(
                     .ok_or_else(|| format!("missing MIR operand {:?}", operand))?;
                 let is_fp = ty.is_float_like()
                     || f.val_types.get(operand).copied().is_some_and(MirType::is_float_like);
+                if let Some(t) = compute_mir_unary_trap(f, *dst, op.as_str(), &v, is_fp, checked_overflow) {
+                    cur_trap = bv_or_bool(cur_trap, t);
+                }
                 let res = match op.as_str() {
                     "-" | "Neg" if is_fp => BvExpr::FpNeg(Box::new(v)),
                     "-" | "Neg" => BvExpr::Neg(Box::new(v)),
@@ -206,9 +338,17 @@ pub(super) fn eval_mir_block(
                     "~" | "BitNot" => BvExpr::BitNot(Box::new(v)),
                     other => return Err(format!("unsupported MIR unary op `{}`", other)),
                 };
-                vals.insert(*dst, res);
+                vals.insert(*dst, res.simplify_shallow());
             }
-            MirInst::BinOp { dst, op, lhs, rhs, ty, .. } => {
+            MirInst::BinOp {
+                dst,
+                op,
+                lhs,
+                rhs,
+                ty,
+                proved_no_overflow,
+                proved_nonzero_div,
+            } => {
                 let l = vals
                     .get(lhs)
                     .cloned()
@@ -220,6 +360,19 @@ pub(super) fn eval_mir_block(
                 let is_fp = ty.is_float_like()
                     || f.val_types.get(lhs).copied().is_some_and(MirType::is_float_like)
                     || f.val_types.get(rhs).copied().is_some_and(MirType::is_float_like);
+                if let Some(t) = compute_mir_binop_trap(
+                    f,
+                    *dst,
+                    op.as_str(),
+                    &l,
+                    &r,
+                    is_fp,
+                    checked_overflow,
+                    *proved_no_overflow,
+                    *proved_nonzero_div,
+                ) {
+                    cur_trap = bv_or_bool(cur_trap, t);
+                }
                 let res = if is_fp {
                     match op.as_str() {
                         "+" | "Add" => BvExpr::FpBin("fp.add", Box::new(l), Box::new(r)),
@@ -272,7 +425,7 @@ pub(super) fn eval_mir_block(
                         other => return Err(format!("unsupported MIR binop `{}`", other)),
                     }
                 };
-                vals.insert(*dst, res);
+                vals.insert(*dst, res.simplify_shallow());
             }
             MirInst::CastInt { dst, operand, bits, signed } => {
                 let v = vals
@@ -541,6 +694,17 @@ pub(super) fn eval_mir_block(
                     }
                 }
                 if callee == "__mir_assert" {
+                    if let Some(cond_val) = args.first() {
+                        let cv = vals
+                            .get(cond_val)
+                            .cloned()
+                            .ok_or_else(|| format!("missing MIR __mir_assert arg {:?}", cond_val))?
+                            .simplify();
+                        cur_trap = bv_or_bool(
+                            cur_trap,
+                            BvExpr::Cmp("eq", Box::new(cv), Box::new(BvExpr::Const(0))),
+                        );
+                    }
                     vals.insert(*dst, BvExpr::Const(0));
                     continue;
                 }
@@ -579,7 +743,7 @@ pub(super) fn eval_mir_block(
                         .simplify();
                     eval_args.push(av);
                 }
-                let res = encode_mir_fn_with_state(
+                let (res, callee_trap) = encode_mir_fn_with_state(
                     callee_fn,
                     mir_ctx,
                     &eval_args,
@@ -588,6 +752,7 @@ pub(super) fn eval_mir_block(
                     next_rec_id,
                     call_depth + 1,
                 )?;
+                cur_trap = bv_or_bool(cur_trap, callee_trap);
                 vals.insert(*dst, res.simplify());
             }
             MirInst::MethodCall {
@@ -652,7 +817,7 @@ pub(super) fn eval_mir_block(
                             .simplify();
                         eval_args.push(av);
                     }
-                    let res = encode_mir_fn_with_state(
+                    let (res, callee_trap) = encode_mir_fn_with_state(
                         callee_fn,
                         mir_ctx,
                         &eval_args,
@@ -661,6 +826,7 @@ pub(super) fn eval_mir_block(
                         next_rec_id,
                         call_depth + 1,
                     )?;
+                    cur_trap = bv_or_bool(cur_trap, callee_trap);
                     vals.insert(*dst, res.simplify());
                     continue;
                 }
@@ -669,17 +835,23 @@ pub(super) fn eval_mir_block(
                     method
                 ));
             }
+            MirInst::Trap { .. } => {
+                return Ok((BvExpr::Const(0), BvExpr::Const(1)));
+            }
             MirInst::RcMove { .. } | MirInst::DropLocal { .. } => {}
             other => return Err(format!("MIR inst outside scalar TV subset: {:?}", other)),
         }
     }
 
     match &bb.term {
-        MirTerminator::Return(Some(v)) => return vals
-            .get(v)
-            .cloned()
-            .ok_or_else(|| format!("missing MIR return val {:?}", v)),
-        MirTerminator::Return(None) => return Ok(BvExpr::Const(0)),
+        MirTerminator::Return(Some(v)) => {
+            let rv = vals
+                .get(v)
+                .cloned()
+                .ok_or_else(|| format!("missing MIR return val {:?}", v))?;
+            return Ok((rv, cur_trap));
+        }
+        MirTerminator::Return(None) => return Ok((BvExpr::Const(0), cur_trap)),
         MirTerminator::Jump { target, args } => {
             if let Some(tbb) = f.blocks.iter().find(|b| b.id == *target) {
                 let bound: Vec<(MirVal, BvExpr)> = tbb
@@ -749,9 +921,11 @@ pub(super) fn eval_mir_block(
                     }
                 }
             }
-            let tv = eval_mir_block(f, mir_ctx, then_bb.0, locals.clone(), t_vals, records, enums, next_rec_id, &next_vis, depth + 1, call_depth, sym_branches)?;
-            let ev = eval_mir_block(f, mir_ctx, else_bb.0, locals, e_vals, records, enums, next_rec_id, &next_vis, depth + 1, call_depth, sym_branches)?;
-            return Ok(BvExpr::Ite(Box::new(c), Box::new(tv), Box::new(ev)));
+            let (tv, tt) = eval_mir_block(f, mir_ctx, then_bb.0, locals.clone(), t_vals, records, enums, next_rec_id, &next_vis, depth + 1, call_depth, sym_branches)?;
+            let (ev, et) = eval_mir_block(f, mir_ctx, else_bb.0, locals, e_vals, records, enums, next_rec_id, &next_vis, depth + 1, call_depth, sym_branches)?;
+            let ret = BvExpr::Ite(Box::new(c.clone()), Box::new(tv), Box::new(ev));
+            let branch_trap = BvExpr::Ite(Box::new(c), Box::new(tt), Box::new(et));
+            return Ok((ret, bv_or_bool(cur_trap, branch_trap)));
         }
         MirTerminator::Unreachable => return Err("unreachable MIR terminator".into()),
     }

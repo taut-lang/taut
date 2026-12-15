@@ -1369,3 +1369,108 @@ pub fn main() Int {
         );
     }
 }
+
+#[test]
+fn tv_p0_07_and_p2_04_rejects_spurious_or_missing_llvm_traps_and_tracks_linkage() {
+    // 1. P0-07 Negative 1 (Spurious LLVM trap):
+    //    MIR `identity(x) = x` never traps, whereas synthetic LLVM IR traps on `x == 0`
+    //    and returns `x` otherwise. TV MUST fail closed with `TvStatus::Mismatch`
+    //    (counterexample `arg_0 = 0`, `mir_trap = false`, `llvm_trap = true`)!
+    let src_id = r#"
+pub pure fn identity(x Int) Int {
+    x
+}
+"#;
+    let prog_id = taut_syntax::parse(src_id).expect("parse identity");
+    let spurious_trap_ir = r#"
+define internal i64 @taut_fn_identity(i64 %arg_0) {
+entry:
+  %is_z = icmp eq i64 %arg_0, 0
+  br i1 %is_z, label %trap, label %ok
+trap:
+  call void @taut_rt_overflow_trap(i64 1)
+  unreachable
+ok:
+  ret i64 %arg_0
+}
+"#;
+    let rep_spurious =
+        validate_program_lowering(&prog_id, spurious_trap_ir).expect("run TV on spurious trap");
+    assert!(
+        !rep_spurious.ok && rep_spurious.failed == 1,
+        "P0-07: spurious LLVM trap on `x == 0` MUST fail TV as Mismatch, got: {:?}",
+        rep_spurious
+    );
+    let id_res = rep_spurious
+        .functions
+        .iter()
+        .find(|f| f.fn_name == "identity")
+        .expect("identity result");
+    match &id_res.status {
+        TvStatus::Mismatch { counterexample } => {
+            assert!(
+                counterexample.contains("mir_trap false")
+                    && counterexample.contains("llvm_trap true")
+                    && counterexample.contains("arg_0 #x0000000000000000"),
+                "expected counterexample with mir_trap=false, llvm_trap=true, arg_0=0, got: {}",
+                counterexample
+            );
+        }
+        other => panic!("P0-07: expected Mismatch for spurious trap, got {:?}", other),
+    }
+
+    // 2. P0-07 Negative 2 (Dropped required trap):
+    //    MIR `checked_add(a, b) = a + b` traps on signed i64 overflow, whereas synthetic LLVM IR
+    //    omits the overflow check (`add i64 %arg_0, %arg_1; ret`). TV MUST reject as Mismatch!
+    let src_add = r#"
+pub pure fn checked_add(a Int, b Int) Int {
+    a + b
+}
+"#;
+    let prog_add = taut_syntax::parse(src_add).expect("parse checked_add");
+    let dropped_trap_ir = r#"
+define internal i64 @taut_fn_checked_add(i64 %arg_0, i64 %arg_1) {
+entry:
+  %sum = add i64 %arg_0, %arg_1
+  ret i64 %sum
+}
+"#;
+    let rep_dropped =
+        validate_program_lowering(&prog_add, dropped_trap_ir).expect("run TV on dropped trap");
+    assert!(
+        !rep_dropped.ok && rep_dropped.failed == 1,
+        "P0-07: dropped overflow trap in LLVM IR MUST fail TV as Mismatch, got: {:?}",
+        rep_dropped
+    );
+    let add_res = rep_dropped
+        .functions
+        .iter()
+        .find(|f| f.fn_name == "checked_add")
+        .expect("checked_add result");
+    match &add_res.status {
+        TvStatus::Mismatch { counterexample } => {
+            assert!(
+                counterexample.contains("mir_trap true")
+                    && counterexample.contains("llvm_trap false"),
+                "expected counterexample with mir_trap=true, llvm_trap=false, got: {}",
+                counterexample
+            );
+        }
+        other => panic!("P0-07: expected Mismatch for dropped trap, got {:?}", other),
+    }
+
+    // 3. P2-04: Verify `TvLlvmFn.is_external_linkage` is captured during initial single-pass parse!
+    let linkage_ir = r#"
+define internal i64 @taut_fn_priv_fn(i64 %arg_0) {
+entry:
+  ret i64 %arg_0
+}
+define i64 @taut_fn_pub_fn(i64 %arg_0) {
+entry:
+  ret i64 %arg_0
+}
+"#;
+    let parsed = parse_all_llvm_fns(linkage_ir);
+    assert!(!parsed["taut_fn_priv_fn"].is_external_linkage);
+    assert!(parsed["taut_fn_pub_fn"].is_external_linkage);
+}

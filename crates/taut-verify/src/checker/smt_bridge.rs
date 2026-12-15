@@ -233,7 +233,9 @@ impl CheckerCtx {
                 continue;
             }
             q.declare_int(v.clone());
-            if self.fn_state.cur_uint64_vars.contains(v) {
+            if let Some(&sk) = self.fn_state.cur_int_var_kinds.get(v) {
+                q.set_int_var_kind(v.clone(), sk);
+            } else if self.fn_state.cur_uint64_vars.contains(v) {
                 q.mark_uint64_var(v.clone());
             }
         }

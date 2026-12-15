@@ -14,6 +14,7 @@ impl SmtQuery {
             adt_vars: BTreeMap::new(),
             vars: BTreeMap::new(),
             uint64_vars: BTreeSet::new(),
+            int_var_kinds: BTreeMap::new(),
             const_ints: Arc::new(BTreeMap::new()),
             bitfields: Arc::new(BTreeMap::new()),
             premises: Vec::new(),
@@ -89,7 +90,17 @@ impl SmtQuery {
     }
 
     pub fn mark_uint64_var(&mut self, name: impl Into<String>) {
-        self.uint64_vars.insert(name.into());
+        let k = name.into();
+        self.int_var_kinds.insert(k.clone(), taut_syntax::ScalarKind::U64);
+        self.uint64_vars.insert(k);
+    }
+
+    pub fn set_int_var_kind(&mut self, name: impl Into<String>, kind: taut_syntax::ScalarKind) {
+        let k = name.into();
+        if kind == taut_syntax::ScalarKind::U64 {
+            self.uint64_vars.insert(k.clone());
+        }
+        self.int_var_kinds.insert(k, kind);
     }
 
     pub fn declare_adt(&mut self, name: impl Into<String>, enum_name: impl Into<String>) {
@@ -1012,15 +1023,17 @@ impl SmtQuery {
             .collect();
         with_active_adt_registry(&self.adt_registry, || {
             with_active_bool_vars(&bool_vars, || {
-                encode_expr_with_float_env_and_aliases(
-                    expr,
-                    eff_subst,
-                    &fvars,
-                    &ffns,
-                    &fparams,
-                    &self.type_aliases,
-                    eff_default,
-                )
+                with_active_int_var_kinds(&self.int_var_kinds, || {
+                    encode_expr_with_float_env_and_aliases(
+                        expr,
+                        eff_subst,
+                        &fvars,
+                        &ffns,
+                        &fparams,
+                        &self.type_aliases,
+                        eff_default,
+                    )
+                })
             })
         })
     }
@@ -1077,15 +1090,17 @@ impl SmtQuery {
             .collect();
         with_active_adt_registry(&self.adt_registry, || {
             with_active_bool_vars(&bool_vars, || {
-                encode_block_with_float_env_and_aliases(
-                    blk,
-                    eff_subst,
-                    &fvars,
-                    &ffns,
-                    &fparams,
-                    &self.type_aliases,
-                    eff_default,
-                )
+                with_active_int_var_kinds(&self.int_var_kinds, || {
+                    encode_block_with_float_env_and_aliases(
+                        blk,
+                        eff_subst,
+                        &fvars,
+                        &ffns,
+                        &fparams,
+                        &self.type_aliases,
+                        eff_default,
+                    )
+                })
             })
         })
     }
@@ -1780,24 +1795,18 @@ impl SmtQuery {
                         }
                         continue;
                     }
+                    let fn_int_kinds = collect_fn_param_int_kinds(&f, &self.type_aliases);
                     if !is_rec {
-                        if let Ok(def) = encode_pure_fn_with_aliases(
-                            &f,
-                            &float_fns,
-                            &fn_param_sorts,
-                            &self.type_aliases,
-                        ) {
+                        if let Ok(def) = with_active_int_var_kinds(&fn_int_kinds, || {
+                            encode_pure_fn_with_aliases(&f, &float_fns, &fn_param_sorts, &self.type_aliases)
+                        }) {
                             out.push_str(&def);
                             out.push('\n');
                             emitted.insert(f.name.clone());
                         }
-                    } else if let Ok(defs) = encode_recursive_pure_fn_with_aliases(
-                        &f,
-                        4,
-                        &float_fns,
-                        &fn_param_sorts,
-                        &self.type_aliases,
-                    ) {
+                    } else if let Ok(defs) = with_active_int_var_kinds(&fn_int_kinds, || {
+                        encode_recursive_pure_fn_with_aliases(&f, 4, &float_fns, &fn_param_sorts, &self.type_aliases)
+                    }) {
                         out.push_str(&defs);
                         out.push('\n');
                         emitted.insert(f.name.clone());

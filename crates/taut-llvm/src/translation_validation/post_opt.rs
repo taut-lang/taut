@@ -247,7 +247,7 @@ pub fn validate_post_opt_ir(
 
         // Only trust verified source `FnDecl.requires` if the function had internal/private/hidden
         // linkage in `pre_opt_ir` (never for externally exported `--lib` or `@ffi.export` symbols!).
-        let fn_reqs: &[BvExpr] = if llvm_fn_has_external_linkage(pre_opt_ir, &llvm_sym) {
+        let fn_reqs: &[BvExpr] = if pre_llvm_fns.get(&llvm_sym).is_some_and(|f| f.is_external_linkage) {
             &[]
         } else {
             fn_requires_map
@@ -276,20 +276,21 @@ pub fn validate_post_opt_ir(
                     }
                 }
             }
-            Ok((post_bv, post_no_trap_assumes, post_assume_checks)) => {
+            Ok((post_bv, post_trap, post_assume_checks)) => {
                 let mut mismatch: Option<String> = None;
                 let mut proved_any = false;
                 let mut skip_reasons = Vec::new();
 
-                // 1. Direct MIR <-> Post-Optimization LLVM IR check (plus @llvm.assume soundness!)
+                // 1. Direct MIR <-> Post-Optimization LLVM IR check (traps + return values + @llvm.assume!)
                 match encode_mir_fn(mfn, &mir_ctx) {
-                    Ok(mir_bv) => {
+                    Ok((mir_bv, mir_trap)) => {
                         match check_bv64_equivalence_full(
                             &mfn.params,
                             &mir_bv,
+                            &mir_trap,
                             &post_bv,
+                            &post_trap,
                             fn_reqs,
-                            &post_no_trap_assumes,
                             &post_assume_checks,
                         )? {
                             TvStatus::ProvedEquivalent => {
@@ -310,13 +311,14 @@ pub fn validate_post_opt_ir(
                 // 2. Pre-Optimization LLVM IR <-> Post-Optimization LLVM IR check
                 if mismatch.is_none() {
                     match encode_llvm_fn_full(&pre_llvm_fns, &llvm_sym) {
-                        Ok((pre_bv, pre_no_trap_assumes, _pre_assume_checks)) => {
+                        Ok((pre_bv, pre_trap, _pre_assume_checks)) => {
                             match check_bv64_equivalence_full(
                                 &mfn.params,
                                 &pre_bv,
+                                &pre_trap,
                                 &post_bv,
+                                &post_trap,
                                 fn_reqs,
-                                &pre_no_trap_assumes,
                                 &post_assume_checks,
                             )? {
                                 TvStatus::ProvedEquivalent => {

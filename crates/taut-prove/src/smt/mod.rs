@@ -176,6 +176,9 @@ pub fn verify_proof_certificates_dir(
     {
         return crate::dep_kernel::verify_dep_kernel_bundle_dir(dir);
     }
+    if solver == "lean4-kernel" {
+        return crate::lean4::verify_lean4_certificates_dir_with_opts(dir, true);
+    }
     if solver == "lean4"
         || (solver == "auto"
             && dir.join("lean4_manifest.json").is_file()
@@ -207,6 +210,9 @@ pub fn verify_proof_certificates_dir(
             && !dir.join("proof_manifest.json").is_file())
     {
         return crate::dep_kernel::verify_dep_kernel_bundle_dir(dir);
+    }
+    if solver == "lean4-kernel" {
+        return crate::lean4::verify_lean4_certificates_dir_with_opts(dir, true);
     }
     if solver == "lean4"
         || (solver == "auto"
@@ -653,6 +659,9 @@ pub struct SmtQuery {
     pub vars: BTreeMap<String, SmtSort>,
     /// Variables with unsigned 64-bit (`UInt64`/`USize`) semantics for exact `QF_BV` encoding.
     pub uint64_vars: BTreeSet<String>,
+    /// Exact integer scalar width & signedness (`I8..I64`, `U8..U64`) for variables, ensuring
+    /// narrow unsigned bitwise complement (`~(x : UInt8)`) masks to the operand's bit width.
+    pub int_var_kinds: BTreeMap<String, taut_syntax::ScalarKind>,
     /// Compile-time integer constants visible in pure expressions (`const NAME = ...`).
     pub const_ints: Arc<BTreeMap<String, i64>>,
     /// Register-packed C-style `: N` bitfield layouts visible in `QF_BV` bit-packing queries.
@@ -726,6 +735,33 @@ impl SmtSort {
     }
 }
 
+
+pub(super) fn collect_fn_param_int_kinds(
+    f: &FnDecl,
+    type_aliases: &BTreeMap<String, TypeAliasDecl>,
+) -> BTreeMap<String, taut_syntax::ScalarKind> {
+    let mut out = BTreeMap::new();
+    for p in &f.params {
+        let mut cur = &p.ty;
+        for _ in 0..8 {
+            if let TypeExpr::Named { name, args, .. } = cur {
+                if args.is_empty()
+                    && let Some(sk) = taut_syntax::ScalarKind::from_name(name)
+                    && sk.is_int()
+                {
+                    out.insert(p.name.clone(), sk);
+                    break;
+                }
+                if let Some(alias) = type_aliases.get(name) {
+                    cur = &alias.base;
+                    continue;
+                }
+            }
+            break;
+        }
+    }
+    out
+}
 
 mod adt;
 mod bv;

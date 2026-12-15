@@ -621,13 +621,93 @@ fn expr_is_pure(
 
 /// Returns `true` when `body` consists solely of tactic proof blocks (`proof { ... }` / `by { ... }`)
 /// with zero runtime statements and no tail expression.
-pub(super) fn body_is_pure_tactic_proof(body: &Block) -> bool {
+pub(crate) fn body_is_pure_tactic_proof(body: &Block) -> bool {
     body.tail.is_none()
         && !body.stmts.is_empty()
         && body
             .stmts
             .iter()
             .all(|s| matches!(s, Stmt::Ghost { proof_steps: Some(_), .. }))
+}
+
+/// Returns `true` when `body` contains ANY Layer-3 tactic proof block (`proof { ... }` / `by { ... }`)
+/// anywhere inside its statements or nested sub-blocks (used to enforce `E0750` `import std.proof`
+/// gating without misclassifying an ordinary runtime function as an erased proof function).
+pub(crate) fn block_contains_tactic_proof(body: &Block) -> bool {
+    fn expr_has_tactic_proof(expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Block(b)
+            | ExprKind::Unsafe(b)
+            | ExprKind::Wrapping(b)
+            | ExprKind::Comptime(b) => block_contains_tactic_proof(b),
+            ExprKind::If {
+                cond,
+                then_block,
+                else_branch,
+            }
+            | ExprKind::ComptimeIf {
+                cond,
+                then_block,
+                else_branch,
+            } => {
+                expr_has_tactic_proof(cond)
+                    || block_contains_tactic_proof(then_block)
+                    || else_branch
+                        .as_deref()
+                        .is_some_and(expr_has_tactic_proof)
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                expr_has_tactic_proof(scrutinee)
+                    || arms.iter().any(|a| expr_has_tactic_proof(&a.body))
+            }
+            ExprKind::Lambda { body, .. } => expr_has_tactic_proof(body),
+            _ => false,
+        }
+    }
+
+    for st in &body.stmts {
+        match st {
+            Stmt::Ghost {
+                proof_steps: Some(_),
+                ..
+            } => return true,
+            Stmt::Ghost { body: b, .. }
+            | Stmt::Phase { body: b, .. }
+            | Stmt::Defer { body: b, .. }
+            | Stmt::While { body: b, .. }
+            | Stmt::For { body: b, .. } => {
+                if block_contains_tactic_proof(b) {
+                    return true;
+                }
+            }
+            Stmt::Assert { proof: Some(p), .. } => {
+                if block_contains_tactic_proof(p) {
+                    return true;
+                }
+            }
+            Stmt::Let { value, .. }
+            | Stmt::LetTuple { value, .. }
+            | Stmt::Assign { value, .. }
+            | Stmt::Expr { expr: value, .. } => {
+                if expr_has_tactic_proof(value) {
+                    return true;
+                }
+            }
+            Stmt::Return { value: Some(v), .. } => {
+                if expr_has_tactic_proof(v) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    body.tail.as_deref().is_some_and(expr_has_tactic_proof)
+}
+
+/// Returns `true` iff `f` is a Layer-3 proof function whose entire definition is erased to 0 bytes
+/// at runtime (`proof fn` attribute or a body composed strictly of tactic proof blocks).
+pub(crate) fn is_erased_layer3_proof_fn(f: &FnDecl) -> bool {
+    f.attrs.iter().any(|a| a.name == "proof.fn") || body_is_pure_tactic_proof(&f.body)
 }
 
 /// Automatically infers functions that are ghost-only (0-byte erased at runtime, `E0703` if called

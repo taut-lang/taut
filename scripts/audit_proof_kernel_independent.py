@@ -449,8 +449,14 @@ def verify_rule(step: Dict[str, Any], cert_dir: Path) -> str:
         r1 = parse_int_exact(step["r1"], "r1")
         r2 = parse_int_exact(step["r2"], "r2")
         ro = parse_int_exact(step["r_out"], "r_out")
-        if (r1 + r2) % m != ro % m:
-            raise ValueError("congruence_add mismatch")
+        if ro <= -m or ro >= m:
+            raise ValueError(f"congruence_add remainder {ro} out of canonical truncating range (-{m}, {m})")
+        s = r1 + r2
+        trunc_rem = abs(s) % m
+        if s < 0 and trunc_rem != 0:
+            trunc_rem = -trunc_rem
+        if trunc_rem != ro:
+            raise ValueError(f"congruence_add truncating remainder mismatch: ({r1} + {r2}) % {m} = {trunc_rem} != {ro}")
     elif rule == "linear_combination":
         coeffs = [parse_int_exact(x, "coeff") for x in step["coeffs"]]
         vals = [parse_int_exact(x, "val") for x in step["lhs_vals"]]
@@ -1052,10 +1058,11 @@ def audit_bundle_dir(cert_dir: Path) -> Dict[str, int]:
         raise ValueError("certificate count mismatch")
     if "certified_l0_obligations" in bundle and "smt_obligations" in bundle:
         cert_l0 = parse_int_exact(bundle["certified_l0_obligations"], "certified_l0_obligations")
+        aux_l0 = parse_int_exact(bundle.get("auxiliary_l0_witnesses", 0), "auxiliary_l0_witnesses")
         smt_n = parse_int_exact(bundle["smt_obligations"], "smt_obligations")
-        if cert_l0 + smt_n != len(certs):
+        if cert_l0 + aux_l0 + smt_n != len(certs):
             raise ValueError(
-                f"honest accounting mismatch: certified_l0({cert_l0}) + smt({smt_n}) != count({len(certs)})"
+                f"honest accounting mismatch: certified_l0({cert_l0}) + auxiliary_l0({aux_l0}) + smt({smt_n}) != count({len(certs)})"
             )
     if "total_l0_obligations" in bundle and "uncertified_l0_obligations" in bundle and "certified_l0_obligations" in bundle:
         tot_l0 = parse_int_exact(bundle["total_l0_obligations"], "total_l0_obligations")

@@ -38,7 +38,8 @@ pub use taut_prove::lean4::{
     find_workspace_root_for_file, has_verify_lean_attr, module_ident_for_program_file,
     parse_verify_lean_attr, program_has_verify_lean, resolve_lean_proof_path,
     scaffold_external_proof_file, sync_workspace_taut_spec_lean, verify_fn_with_lean4_bridge,
-    verify_lean4_certificates_dir, write_file_if_changed, write_lean4_export_dir,
+    verify_lean4_certificates_dir, verify_lean4_certificates_dir_with_opts, write_file_if_changed,
+    write_lean4_export_dir,
 };
 pub use taut_prove::modelcheck::{
     DistributedRoleSpec, DporConfig, DporReport, DporStep, MixedVersionReport, NetworkFaultModel,

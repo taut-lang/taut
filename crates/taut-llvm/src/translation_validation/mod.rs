@@ -82,24 +82,191 @@ pub(super) enum BvExpr {
     FpBin(&'static str, Box<BvExpr>, Box<BvExpr>),
     /// IEEE-754 binary64 comparison lifted to 64-bit `0`/`1` (`oeq`, `une`, `olt`, `ole`, `ogt`, `oge`)
     FpCmp(&'static str, Box<BvExpr>, Box<BvExpr>),
+    /// Exact signed or unsigned addition overflow predicate lifted to 64-bit `0`/`1`.
+    AddOverflow { lhs: Box<BvExpr>, rhs: Box<BvExpr>, bits: u8, signed: bool },
+    /// Exact signed or unsigned subtraction overflow predicate lifted to 64-bit `0`/`1`.
+    SubOverflow { lhs: Box<BvExpr>, rhs: Box<BvExpr>, bits: u8, signed: bool },
     /// Exact 64-bit signed or unsigned multiplication overflow predicate lifted to 64-bit `0`/`1`.
     MulOverflow { lhs: Box<BvExpr>, rhs: Box<BvExpr>, signed: bool },
+    /// Narrow signed range check: `expr < -(1<<(bits-1)) || expr > (1<<(bits-1))-1` lifted to `0`/`1`.
+    SignedRangeOverflow { expr: Box<BvExpr>, bits: u8 },
 }
 
 impl BvExpr {
     pub(super) fn uses_fp(&self) -> bool {
         match self {
             BvExpr::FpNeg(_) | BvExpr::FpBin(_, _, _) | BvExpr::FpCmp(_, _, _) => true,
-            BvExpr::Neg(a) | BvExpr::BitNot(a) | BvExpr::BoolNot(a) | BvExpr::CastInt { expr: a, .. } => {
-                a.uses_fp()
-            }
+            BvExpr::Neg(a)
+            | BvExpr::BitNot(a)
+            | BvExpr::BoolNot(a)
+            | BvExpr::CastInt { expr: a, .. }
+            | BvExpr::SignedRangeOverflow { expr: a, .. } => a.uses_fp(),
             BvExpr::Bin(_, a, b)
             | BvExpr::Cmp(_, a, b)
+            | BvExpr::AddOverflow { lhs: a, rhs: b, .. }
+            | BvExpr::SubOverflow { lhs: a, rhs: b, .. }
             | BvExpr::MulOverflow { lhs: a, rhs: b, .. } => a.uses_fp() || b.uses_fp(),
             BvExpr::Ite(c, t, e) => c.uses_fp() || t.uses_fp() || e.uses_fp(),
             BvExpr::Param(_) | BvExpr::Const(_) => false,
         }
     }
+    /// Non-recursive single-level constant folding (O(1) stack, never re-walks already-built children).
+    pub(super) fn simplify_shallow(self) -> Self {
+        match self {
+            BvExpr::Neg(a) => match *a {
+                BvExpr::Const(v) => BvExpr::Const(v.wrapping_neg()),
+                other => BvExpr::Neg(Box::new(other)),
+            },
+            BvExpr::BitNot(a) => match *a {
+                BvExpr::Const(v) => BvExpr::Const(!v),
+                other => BvExpr::BitNot(Box::new(other)),
+            },
+            BvExpr::BoolNot(a) => match *a {
+                BvExpr::Const(v) => BvExpr::Const(if v == 0 { 1 } else { 0 }),
+                other => BvExpr::BoolNot(Box::new(other)),
+            },
+            BvExpr::Bin(op, a, b) => {
+                if let (BvExpr::Const(x), BvExpr::Const(y)) = (a.as_ref(), b.as_ref()) {
+                    if let Some(res) = Self::fold_bin_const(op, *x, *y) {
+                        return BvExpr::Const(res);
+                    }
+                }
+                BvExpr::Bin(op, a, b)
+            }
+            BvExpr::Cmp(pred, a, b) => {
+                if let (BvExpr::Const(x), BvExpr::Const(y)) = (a.as_ref(), b.as_ref()) {
+                    if let Some(bval) = Self::fold_cmp_const(pred, *x, *y) {
+                        return BvExpr::Const(if bval { 1 } else { 0 });
+                    }
+                }
+                BvExpr::Cmp(pred, a, b)
+            }
+            BvExpr::AddOverflow { lhs, rhs, bits, signed } => {
+                if let (BvExpr::Const(x), BvExpr::Const(y)) = (lhs.as_ref(), rhs.as_ref()) {
+                    return BvExpr::Const(Self::fold_add_ov_const(*x, *y, bits, signed));
+                }
+                BvExpr::AddOverflow { lhs, rhs, bits, signed }
+            }
+            BvExpr::SubOverflow { lhs, rhs, bits, signed } => {
+                if let (BvExpr::Const(x), BvExpr::Const(y)) = (lhs.as_ref(), rhs.as_ref()) {
+                    return BvExpr::Const(Self::fold_sub_ov_const(*x, *y, bits, signed));
+                }
+                BvExpr::SubOverflow { lhs, rhs, bits, signed }
+            }
+            BvExpr::SignedRangeOverflow { expr, bits } => {
+                if let BvExpr::Const(v) = expr.as_ref() {
+                    let lo = -(1i64 << (bits - 1));
+                    let hi = (1i64 << (bits - 1)) - 1;
+                    return BvExpr::Const(if *v < lo || *v > hi { 1 } else { 0 });
+                }
+                BvExpr::SignedRangeOverflow { expr, bits }
+            }
+            BvExpr::MulOverflow { lhs, rhs, signed } => {
+                if let (BvExpr::Const(x), BvExpr::Const(y)) = (lhs.as_ref(), rhs.as_ref()) {
+                    let ov = if signed {
+                        x.checked_mul(*y).is_none()
+                    } else {
+                        (*x as u64).checked_mul(*y as u64).is_none()
+                    };
+                    return BvExpr::Const(if ov { 1 } else { 0 });
+                }
+                BvExpr::MulOverflow { lhs, rhs, signed }
+            }
+            other => other,
+        }
+    }
+
+    #[inline(never)]
+    fn fold_cast_const(v: i64, bits: u8, signed: bool) -> i64 {
+        if bits == 0 || bits >= 64 {
+            v
+        } else {
+            let mask = (1u64 << bits) - 1;
+            let low = (v as u64) & mask;
+            if signed {
+                let sign_bit = 1u64 << (bits - 1);
+                if (low & sign_bit) != 0 {
+                    (low | !mask) as i64
+                } else {
+                    low as i64
+                }
+            } else {
+                low as i64
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn fold_bin_const(op: &str, x: i64, y: i64) -> Option<i64> {
+        match op {
+            "bvadd" => Some(x.wrapping_add(y)),
+            "bvsub" => Some(x.wrapping_sub(y)),
+            "bvmul" => Some(x.wrapping_mul(y)),
+            "bvsdiv" if y != 0 && !(x == i64::MIN && y == -1) => Some(x.wrapping_div(y)),
+            "bvsrem" if y != 0 && !(x == i64::MIN && y == -1) => Some(x.wrapping_rem(y)),
+            "bvand" => Some(x & y),
+            "bvor" => Some(x | y),
+            "bvxor" => Some(x ^ y),
+            "bvshl" => Some(x.wrapping_shl((y as u64 & 63) as u32)),
+            "bvashr" => Some(x.wrapping_shr((y as u64 & 63) as u32)),
+            "bvlshr" => Some(((x as u64).wrapping_shr((y as u64 & 63) as u32)) as i64),
+            _ => None,
+        }
+    }
+
+    #[inline(never)]
+    fn fold_cmp_const(pred: &str, x: i64, y: i64) -> Option<bool> {
+        match pred {
+            "eq" => Some(x == y),
+            "ne" => Some(x != y),
+            "bvslt" => Some(x < y),
+            "bvsle" => Some(x <= y),
+            "bvsgt" => Some(x > y),
+            "bvsge" => Some(x >= y),
+            "bvult" => Some((x as u64) < (y as u64)),
+            "bvule" => Some((x as u64) <= (y as u64)),
+            "bvugt" => Some((x as u64) > (y as u64)),
+            "bvuge" => Some((x as u64) >= (y as u64)),
+            _ => None,
+        }
+    }
+
+    #[inline(never)]
+    fn fold_add_ov_const(x: i64, y: i64, bits: u8, signed: bool) -> i64 {
+        let ov = if bits >= 64 {
+            if signed {
+                x.checked_add(y).is_none()
+            } else {
+                (x as u64).checked_add(y as u64).is_none()
+            }
+        } else if signed {
+            let lo = -(1i128 << (bits - 1));
+            let hi = (1i128 << (bits - 1)) - 1;
+            let s = (x as i128) + (y as i128);
+            s < lo || s > hi
+        } else {
+            let hi = (1u128 << bits) - 1;
+            let s = (x as u64 as u128) + (y as u64 as u128);
+            s > hi
+        };
+        if ov { 1 } else { 0 }
+    }
+
+    #[inline(never)]
+    fn fold_sub_ov_const(x: i64, y: i64, bits: u8, signed: bool) -> i64 {
+        let ov = if !signed {
+            (x as u64) < (y as u64)
+        } else if bits >= 64 {
+            x.checked_sub(y).is_none()
+        } else {
+            let lo = -(1i128 << (bits - 1));
+            let hi = (1i128 << (bits - 1)) - 1;
+            let s = (x as i128) - (y as i128);
+            s < lo || s > hi
+        };
+        if ov { 1 } else { 0 }
+    }
+
     /// Constant-folds concrete 64-bit two's-complement bitvector subexpressions so bounded
     /// `while` loops (`var i = 0; while i < 8 { ...; i += 1 }`) evaluate their exact trip count
     /// symbolically without branch explosion while keeping symbolic data (`Param`) fully universal.
@@ -118,25 +285,7 @@ impl BvExpr {
                 other => BvExpr::BoolNot(Box::new(other)),
             },
             BvExpr::CastInt { expr, bits, signed } => match expr.simplify() {
-                BvExpr::Const(v) => {
-                    if bits == 0 || bits >= 64 {
-                        BvExpr::Const(v)
-                    } else {
-                        let mask = (1u64 << bits) - 1;
-                        let low = (v as u64) & mask;
-                        if signed {
-                            let sign_bit = 1u64 << (bits - 1);
-                            let res = if (low & sign_bit) != 0 {
-                                (low | !mask) as i64
-                            } else {
-                                low as i64
-                            };
-                            BvExpr::Const(res)
-                        } else {
-                            BvExpr::Const(low as i64)
-                        }
-                    }
-                }
+                BvExpr::Const(v) => BvExpr::Const(Self::fold_cast_const(v, bits, signed)),
                 other => BvExpr::CastInt {
                     expr: Box::new(other),
                     bits,
@@ -147,21 +296,7 @@ impl BvExpr {
                 let la = a.simplify();
                 let rb = b.simplify();
                 if let (BvExpr::Const(x), BvExpr::Const(y)) = (&la, &rb) {
-                    let folded = match op {
-                        "bvadd" => Some(x.wrapping_add(*y)),
-                        "bvsub" => Some(x.wrapping_sub(*y)),
-                        "bvmul" => Some(x.wrapping_mul(*y)),
-                        "bvsdiv" if *y != 0 && !(*x == i64::MIN && *y == -1) => Some(x.wrapping_div(*y)),
-                        "bvsrem" if *y != 0 && !(*x == i64::MIN && *y == -1) => Some(x.wrapping_rem(*y)),
-                        "bvand" => Some(x & y),
-                        "bvor" => Some(x | y),
-                        "bvxor" => Some(x ^ y),
-                        "bvshl" => Some(x.wrapping_shl((*y as u64 & 63) as u32)),
-                        "bvashr" => Some(x.wrapping_shr((*y as u64 & 63) as u32)),
-                        "bvlshr" => Some(((*x as u64).wrapping_shr((*y as u64 & 63) as u32)) as i64),
-                        _ => None,
-                    };
-                    if let Some(res) = folded {
+                    if let Some(res) = Self::fold_bin_const(op, *x, *y) {
                         return BvExpr::Const(res);
                     }
                 }
@@ -171,20 +306,9 @@ impl BvExpr {
                 let la = a.simplify();
                 let rb = b.simplify();
                 if let (BvExpr::Const(x), BvExpr::Const(y)) = (&la, &rb) {
-                    let bval = match pred {
-                        "eq" => x == y,
-                        "ne" => x != y,
-                        "bvslt" => x < y,
-                        "bvsle" => x <= y,
-                        "bvsgt" => x > y,
-                        "bvsge" => x >= y,
-                        "bvult" => (*x as u64) < (*y as u64),
-                        "bvule" => (*x as u64) <= (*y as u64),
-                        "bvugt" => (*x as u64) > (*y as u64),
-                        "bvuge" => (*x as u64) >= (*y as u64),
-                        _ => return BvExpr::Cmp(pred, Box::new(la), Box::new(rb)),
-                    };
-                    return BvExpr::Const(if bval { 1 } else { 0 });
+                    if let Some(bval) = Self::fold_cmp_const(pred, *x, *y) {
+                        return BvExpr::Const(if bval { 1 } else { 0 });
+                    }
                 }
                 BvExpr::Cmp(pred, Box::new(la), Box::new(rb))
             }
@@ -206,6 +330,44 @@ impl BvExpr {
                     }
                 }
             },
+            BvExpr::AddOverflow { lhs, rhs, bits, signed } => {
+                let la = lhs.simplify();
+                let rb = rhs.simplify();
+                if let (BvExpr::Const(x), BvExpr::Const(y)) = (&la, &rb) {
+                    return BvExpr::Const(Self::fold_add_ov_const(*x, *y, bits, signed));
+                }
+                BvExpr::AddOverflow {
+                    lhs: Box::new(la),
+                    rhs: Box::new(rb),
+                    bits,
+                    signed,
+                }
+            }
+            BvExpr::SubOverflow { lhs, rhs, bits, signed } => {
+                let la = lhs.simplify();
+                let rb = rhs.simplify();
+                if let (BvExpr::Const(x), BvExpr::Const(y)) = (&la, &rb) {
+                    return BvExpr::Const(Self::fold_sub_ov_const(*x, *y, bits, signed));
+                }
+                BvExpr::SubOverflow {
+                    lhs: Box::new(la),
+                    rhs: Box::new(rb),
+                    bits,
+                    signed,
+                }
+            }
+            BvExpr::SignedRangeOverflow { expr, bits } => {
+                let ea = expr.simplify();
+                if let BvExpr::Const(v) = ea {
+                    let lo = -(1i64 << (bits - 1));
+                    let hi = (1i64 << (bits - 1)) - 1;
+                    return BvExpr::Const(if v < lo || v > hi { 1 } else { 0 });
+                }
+                BvExpr::SignedRangeOverflow {
+                    expr: Box::new(ea),
+                    bits,
+                }
+            }
             BvExpr::MulOverflow { lhs, rhs, signed } => {
                 let la = lhs.simplify();
                 let rb = rhs.simplify();
@@ -305,6 +467,59 @@ impl BvExpr {
                 };
                 format!("(ite {} #x0000000000000001 #x0000000000000000)", cond)
             }
+            BvExpr::AddOverflow { lhs, rhs, bits, signed } => {
+                let a = lhs.to_smt();
+                let b = rhs.to_smt();
+                if *bits >= 64 {
+                    if *signed {
+                        format!(
+                            "(let ((__al {a}) (__ar {b})) (let ((__as (bvadd __al __ar))) (ite (bvslt (bvand (bvxor __al __as) (bvxor __ar __as)) #x0000000000000000) #x0000000000000001 #x0000000000000000)))"
+                        )
+                    } else {
+                        format!(
+                            "(let ((__al {a}) (__ar {b})) (ite (bvult (bvadd __al __ar) __al) #x0000000000000001 #x0000000000000000))"
+                        )
+                    }
+                } else if *signed {
+                    let lo = (-(1i64 << (bits - 1))) as u64;
+                    let hi = ((1i64 << (bits - 1)) - 1) as u64;
+                    format!(
+                        "(let ((__as (bvadd {a} {b}))) (ite (or (bvslt __as #x{lo:016x}) (bvsgt __as #x{hi:016x})) #x0000000000000001 #x0000000000000000))"
+                    )
+                } else {
+                    let hi = (1u64 << bits) - 1;
+                    format!(
+                        "(ite (bvugt (bvadd {a} {b}) #x{hi:016x}) #x0000000000000001 #x0000000000000000)"
+                    )
+                }
+            }
+            BvExpr::SubOverflow { lhs, rhs, bits, signed } => {
+                let a = lhs.to_smt();
+                let b = rhs.to_smt();
+                if !*signed {
+                    format!(
+                        "(ite (bvult {a} {b}) #x0000000000000001 #x0000000000000000)"
+                    )
+                } else if *bits >= 64 {
+                    format!(
+                        "(let ((__sl {a}) (__sr {b})) (let ((__sd (bvsub __sl __sr))) (ite (bvslt (bvand (bvxor __sl __sr) (bvxor __sl __sd)) #x0000000000000000) #x0000000000000001 #x0000000000000000)))"
+                    )
+                } else {
+                    let lo = (-(1i64 << (bits - 1))) as u64;
+                    let hi = ((1i64 << (bits - 1)) - 1) as u64;
+                    format!(
+                        "(let ((__sd (bvsub {a} {b}))) (ite (or (bvslt __sd #x{lo:016x}) (bvsgt __sd #x{hi:016x})) #x0000000000000001 #x0000000000000000))"
+                    )
+                }
+            }
+            BvExpr::SignedRangeOverflow { expr, bits } => {
+                let e = expr.to_smt();
+                let lo = (-(1i64 << (bits - 1))) as u64;
+                let hi = ((1i64 << (bits - 1)) - 1) as u64;
+                format!(
+                    "(let ((__sr {e})) (ite (or (bvslt __sr #x{lo:016x}) (bvsgt __sr #x{hi:016x})) #x0000000000000001 #x0000000000000000))"
+                )
+            }
             BvExpr::MulOverflow { lhs, rhs, signed } => {
                 // Exact constant-factor overflow bounds: avoids a 128x128-bit bitblasted
                 // multiplier circuit in Z3 `QF_BV` (100x speedup on `x * const`, eliminates
@@ -357,6 +572,24 @@ impl BvExpr {
     }
 }
 
+
+pub(super) fn bv_or_bool(a: BvExpr, b: BvExpr) -> BvExpr {
+    match (&a, &b) {
+        (BvExpr::Const(0), _) => b,
+        (_, BvExpr::Const(0)) => a,
+        (BvExpr::Const(_), _) | (_, BvExpr::Const(_)) => BvExpr::Const(1),
+        _ => BvExpr::Ite(Box::new(a), Box::new(BvExpr::Const(1)), Box::new(b)),
+    }
+}
+
+pub(super) fn bv_and_bool(a: BvExpr, b: BvExpr) -> BvExpr {
+    match (&a, &b) {
+        (BvExpr::Const(0), _) | (_, BvExpr::Const(0)) => BvExpr::Const(0),
+        (BvExpr::Const(_), _) => b,
+        (_, BvExpr::Const(_)) => a,
+        _ => BvExpr::Ite(Box::new(a), Box::new(b), Box::new(BvExpr::Const(0))),
+    }
+}
 
 mod llvm_eval;
 mod loop_cutpoint;
@@ -584,23 +817,8 @@ pub(super) fn extract_fn_requires_map(program: &Program) -> BTreeMap<String, Vec
     out
 }
 
-/// Returns true iff `llvm_ir` defines `@<llvm_sym>` with non-internal/non-private external linkage
-/// (e.g. `--lib` exported `pub fn`), in which case external callers are NOT constrained by `requires`.
-pub(super) fn llvm_fn_has_external_linkage(llvm_ir: &str, llvm_sym: &str) -> bool {
-    let needle = format!("@{}(", llvm_sym);
-    for raw in llvm_ir.lines() {
-        let t = raw.trim_start();
-        if t.starts_with("define ") && t.contains(&needle) {
-            return !t.starts_with("define internal ")
-                && !t.starts_with("define private ")
-                && !t.starts_with("define hidden ");
-        }
-    }
-    false
-}
-
 // =================================================================================================
-// 4. SMT-LIB2 `QF_BV` Equivalence Solver (`∀ args : BV64. mir_ret == llvm_ret`)
+// 4. SMT-LIB2 `QF_BV` Equivalence Solver (`∀ args : BV64. (mir_trap <=> llvm_trap) ∧ (!mir_trap => mir_ret == llvm_ret)`)
 // =================================================================================================
 
 #[allow(dead_code)]
@@ -620,29 +838,23 @@ pub(super) fn check_bv64_equivalence_for_params(
     mir_expr: &BvExpr,
     llvm_expr: &BvExpr,
 ) -> Result<TvStatus, String> {
-    check_bv64_equivalence_full(params, mir_expr, llvm_expr, &[], &[], &[])
+    let no_trap = BvExpr::Const(0);
+    check_bv64_equivalence_full(params, mir_expr, &no_trap, llvm_expr, &no_trap, &[], &[])
 }
 
-#[allow(dead_code)]
-pub(super) fn check_bv64_equivalence_with_assumes(
-    params: &[(String, String)],
-    mir_expr: &BvExpr,
-    llvm_expr: &BvExpr,
-    no_trap_assumes: &[BvExpr],
-) -> Result<TvStatus, String> {
-    check_bv64_equivalence_full(params, mir_expr, llvm_expr, &[], no_trap_assumes, &[])
-}
-
-/// Proves bit-exact `QF_BV` equivalence AND `@llvm.assume` soundness under verified source
-/// preconditions `fn_requires` + non-trapping path guards `no_trap_assumes`:
+/// Proves bit-exact `QF_BV` semantic equivalence (BOTH trap equivalence AND return-value
+/// equivalence on non-trapping inputs) AND `@llvm.assume` soundness under verified source
+/// preconditions `fn_requires`:
 ///
 /// 1. **Non-vacuity gate**: when `fn_requires` is non-empty, confirms `D(params) && fn_requires`
 ///    is satisfiable (`sat`) before checking equivalence — an unsatisfiable `requires` NEVER
 ///    produces a vacuous `ProvedEquivalent`!
-/// 2. **Joint proof obligation**: proves that for EVERY input satisfying
-///    `D(params) && fn_requires && no_trap_assumes`:
-///    - `mir_ret == llvm_ret`, AND
-///    - EVERY emitted `@llvm.assume(i1 cond)` in `emitted_assume_checks` holds (`cond != 0`).
+/// 2. **Joint proof obligation**: proves that for EVERY input satisfying `D(params) && fn_requires`:
+///    - `mir_trap <=> llvm_trap` unconditionally (LLVM may neither introduce spurious traps nor
+///      silently drop required MIR traps), AND
+///    - `(!mir_trap) => (mir_ret == llvm_ret)`, AND
+///    - EVERY emitted `@llvm.assume(i1 cond)` in `emitted_assume_checks` holds on reachable
+///      non-trapping paths (`cond != 0`).
 struct SmtDagEmitter {
     memo: std::collections::HashMap<BvExpr, String>,
     defs: String,
@@ -728,6 +940,57 @@ impl SmtDagEmitter {
                 };
                 format!("(ite {} #x0000000000000001 #x0000000000000000)", cond)
             }
+            BvExpr::AddOverflow { lhs, rhs, bits, signed } => {
+                let sa = self.emit(lhs);
+                let sb = self.emit(rhs);
+                if *bits >= 64 {
+                    if *signed {
+                        format!(
+                            "(let ((__as (bvadd {sa} {sb}))) (ite (bvslt (bvand (bvxor {sa} __as) (bvxor {sb} __as)) #x0000000000000000) #x0000000000000001 #x0000000000000000))"
+                        )
+                    } else {
+                        format!(
+                            "(ite (bvult (bvadd {sa} {sb}) {sa}) #x0000000000000001 #x0000000000000000)"
+                        )
+                    }
+                } else if *signed {
+                    let lo = (-(1i64 << (bits - 1))) as u64;
+                    let hi = ((1i64 << (bits - 1)) - 1) as u64;
+                    format!(
+                        "(let ((__as (bvadd {sa} {sb}))) (ite (or (bvslt __as #x{lo:016x}) (bvsgt __as #x{hi:016x})) #x0000000000000001 #x0000000000000000))"
+                    )
+                } else {
+                    let hi = (1u64 << bits) - 1;
+                    format!(
+                        "(ite (bvugt (bvadd {sa} {sb}) #x{hi:016x}) #x0000000000000001 #x0000000000000000)"
+                    )
+                }
+            }
+            BvExpr::SubOverflow { lhs, rhs, bits, signed } => {
+                let sa = self.emit(lhs);
+                let sb = self.emit(rhs);
+                if !*signed {
+                    format!("(ite (bvult {sa} {sb}) #x0000000000000001 #x0000000000000000)")
+                } else if *bits >= 64 {
+                    format!(
+                        "(let ((__sd (bvsub {sa} {sb}))) (ite (bvslt (bvand (bvxor {sa} {sb}) (bvxor {sa} __sd)) #x0000000000000000) #x0000000000000001 #x0000000000000000))"
+                    )
+                } else {
+                    let lo = (-(1i64 << (bits - 1))) as u64;
+                    let hi = ((1i64 << (bits - 1)) - 1) as u64;
+                    format!(
+                        "(let ((__sd (bvsub {sa} {sb}))) (ite (or (bvslt __sd #x{lo:016x}) (bvsgt __sd #x{hi:016x})) #x0000000000000001 #x0000000000000000))"
+                    )
+                }
+            }
+            BvExpr::SignedRangeOverflow { expr, bits } => {
+                let se = self.emit(expr);
+                let lo = (-(1i64 << (bits - 1))) as u64;
+                let hi = ((1i64 << (bits - 1)) - 1) as u64;
+                format!(
+                    "(ite (or (bvslt {se} #x{lo:016x}) (bvsgt {se} #x{hi:016x})) #x0000000000000001 #x0000000000000000)"
+                )
+            }
             BvExpr::MulOverflow { lhs, rhs, signed } => {
                 let const_factor = match (lhs.as_ref(), rhs.as_ref()) {
                     (BvExpr::Const(c), other) | (other, BvExpr::Const(c)) => Some((*c, other)),
@@ -786,20 +1049,26 @@ impl SmtDagEmitter {
 pub(super) fn check_bv64_equivalence_full(
     params: &[(String, String)],
     mir_expr: &BvExpr,
+    mir_trap: &BvExpr,
     llvm_expr: &BvExpr,
+    llvm_trap: &BvExpr,
     fn_requires: &[BvExpr],
-    no_trap_assumes: &[BvExpr],
     emitted_assume_checks: &[BvExpr],
 ) -> Result<TvStatus, String> {
-    if mir_expr == llvm_expr && emitted_assume_checks.is_empty() && fn_requires.is_empty() {
+    if mir_expr == llvm_expr
+        && mir_trap == llvm_trap
+        && emitted_assume_checks.is_empty()
+        && fn_requires.is_empty()
+    {
         return Ok(TvStatus::ProvedEquivalent);
     }
     let num_params = params.len();
     let mut smt = String::with_capacity(1024);
     if mir_expr.uses_fp()
+        || mir_trap.uses_fp()
         || llvm_expr.uses_fp()
+        || llvm_trap.uses_fp()
         || fn_requires.iter().any(|a| a.uses_fp())
-        || no_trap_assumes.iter().any(|a| a.uses_fp())
         || emitted_assume_checks.iter().any(|a| a.uses_fp())
     {
         smt.push_str("(set-logic QF_FPBV)\n");
@@ -842,7 +1111,8 @@ pub(super) fn check_bv64_equivalence_full(
     }
     let mut dag = SmtDagEmitter::new();
     let req_syms: Vec<String> = fn_requires.iter().map(|r| dag.emit(r)).collect();
-    let assume_syms: Vec<String> = no_trap_assumes.iter().map(|a| dag.emit(a)).collect();
+    let mir_trap_sym = dag.emit(mir_trap);
+    let llvm_trap_sym = dag.emit(llvm_trap);
     let mir_sym = dag.emit(mir_expr);
     let llvm_sym = dag.emit(llvm_expr);
     let chk_syms: Vec<String> = emitted_assume_checks.iter().map(|c| dag.emit(c)).collect();
@@ -855,22 +1125,24 @@ pub(super) fn check_bv64_equivalence_full(
         // Verify source preconditions are satisfiable within the parameter type domains!
         smt.push_str("(push 1)\n(check-sat)\n(pop 1)\n");
     }
-    for a in &assume_syms {
-        smt.push_str(&format!("(assert (not (= {} #x0000000000000000)))\n", a));
-    }
+    smt.push_str(&format!(
+        "(define-fun mir_trap () Bool (not (= {} #x0000000000000000)))\n",
+        mir_trap_sym
+    ));
+    smt.push_str(&format!(
+        "(define-fun llvm_trap () Bool (not (= {} #x0000000000000000)))\n",
+        llvm_trap_sym
+    ));
     smt.push_str(&format!("(define-fun mir_ret () (_ BitVec 64) {})\n", mir_sym));
     smt.push_str(&format!("(define-fun llvm_ret () (_ BitVec 64) {})\n", llvm_sym));
-    if chk_syms.is_empty() {
-        smt.push_str("(assert (not (= mir_ret llvm_ret)))\n");
-    } else {
-        let mut disj = Vec::with_capacity(1 + chk_syms.len());
-        disj.push("(not (= mir_ret llvm_ret))".to_string());
-        for c in &chk_syms {
-            disj.push(format!("(= {} #x0000000000000000)", c));
-        }
-        smt.push_str(&format!("(assert (or {}))\n", disj.join(" ")));
+    let mut disj = Vec::with_capacity(2 + chk_syms.len());
+    disj.push("(not (= mir_trap llvm_trap))".to_string());
+    disj.push("(and (not mir_trap) (not (= mir_ret llvm_ret)))".to_string());
+    for c in &chk_syms {
+        disj.push(format!("(= {} #x0000000000000000)", c));
     }
-    smt.push_str("(check-sat)\n(get-value (mir_ret llvm_ret");
+    smt.push_str(&format!("(assert (or {}))\n", disj.join(" ")));
+    smt.push_str("(check-sat)\n(get-value (mir_trap llvm_trap mir_ret llvm_ret");
     for i in 0..num_params {
         smt.push_str(&format!(" arg_{}", i));
     }
@@ -971,7 +1243,7 @@ pub fn validate_program_lowering(
             continue;
         }
         let llvm_sym = sanitize_llvm_fn_sym(&mfn.name);
-        let fn_reqs: &[BvExpr] = if llvm_fn_has_external_linkage(llvm_ir, &llvm_sym) {
+        let fn_reqs: &[BvExpr] = if llvm_fns.get(&llvm_sym).is_some_and(|f| f.is_external_linkage) {
             &[]
         } else {
             fn_requires_map
@@ -994,7 +1266,7 @@ pub fn validate_program_lowering(
                     TvStatus::SkippedUnsupported { reason }
                 }
             }
-            Ok(mir_bv) => match encode_llvm_fn_full(&llvm_fns, &llvm_sym) {
+            Ok((mir_bv, mir_trap)) => match encode_llvm_fn_full(&llvm_fns, &llvm_sym) {
                 Err(reason) => {
                     if let Some(loop_status) = try_validate_unbounded_loop_cutpoint(
                         mfn,
@@ -1008,13 +1280,14 @@ pub fn validate_program_lowering(
                         TvStatus::SkippedUnsupported { reason }
                     }
                 }
-                Ok((llvm_bv, no_trap_assumes, emitted_assume_checks)) => {
+                Ok((llvm_bv, llvm_trap, emitted_assume_checks)) => {
                     check_bv64_equivalence_full(
                         &mfn.params,
                         &mir_bv,
+                        &mir_trap,
                         &llvm_bv,
+                        &llvm_trap,
                         fn_reqs,
-                        &no_trap_assumes,
                         &emitted_assume_checks,
                     )?
                 }

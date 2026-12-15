@@ -1524,4 +1524,72 @@ pub pure fn parse_bv_hint(code Int) Option[BvOpTag]
     let _ = fs::remove_dir_all(&tmp);
 }
 
+#[test]
+fn vf15_lean4_auditor_fails_closed_when_kernel_required_or_launch_errors() {
+    let src = r#"
+pub pure fn inc_pos(x Int) Int
+    requires x >= 0
+    ensures result > x
+{
+    x + 1
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse");
+    let tmp = std::env::temp_dir().join(format!(
+        "taut_lean4_vf15_fail_closed_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    let _manifest = write_lean4_export_dir(&tmp, &prog, "Vf15Spec").expect("export");
+
+    let missing_bin = tmp.join("does_not_exist_lean_bin");
+
+    // 1. When `require_kernel == true`, a missing `lean` binary MUST fail closed (`Err`)!
+    let req_res = super::export::verify_lean4_certificates_dir_inner(
+        &tmp,
+        true,
+        missing_bin.as_os_str(),
+    );
+    assert!(
+        req_res.is_err(),
+        "VF-15: `require_kernel = true` with missing `lean` binary MUST fail closed, got {:?}",
+        req_res
+    );
+
+    // 2. When `require_kernel == false` and `lean` is genuinely NotFound, static audit reports
+    //    explicitly `solver == "lean4-static-auditor"` (never `"lean4-kernel"`).
+    let static_rep = super::export::verify_lean4_certificates_dir_inner(
+        &tmp,
+        false,
+        missing_bin.as_os_str(),
+    )
+    .expect("missing lean binary with require_kernel=false falls back to static auditor");
+    assert!(static_rep.ok);
+    assert_eq!(static_rep.solver, "lean4-static-auditor");
+
+    // 3. When the configured `lean` binary exists but CANNOT execute (e.g. non-executable file ->
+    //    PermissionDenied / non-NotFound error), EVEN `require_kernel == false` MUST fail closed!
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let non_exec = tmp.join("broken_lean");
+        fs::write(&non_exec, b"not executable").unwrap();
+        let mut perms = fs::metadata(&non_exec).unwrap().permissions();
+        perms.set_mode(0o644);
+        fs::set_permissions(&non_exec, perms).unwrap();
+        let err_res = super::export::verify_lean4_certificates_dir_inner(
+            &tmp,
+            false,
+            non_exec.as_os_str(),
+        );
+        assert!(
+            err_res.is_err(),
+            "VF-15: non-NotFound Lean kernel launch error MUST fail closed even with require_kernel=false, got {:?}",
+            err_res
+        );
+    }
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
 

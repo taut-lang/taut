@@ -743,3 +743,120 @@ pub fn check_anchor() {}
     assert_eq!(c_depth.verdict, ModelCheckVerdict::Unknown);
     assert_eq!(c_depth.max_depth_reached, 1);
 }
+
+#[test]
+fn codex_soundness_p0_01_p0_02_p2_01_l0_and_proof_kernel_regressions() {
+    use taut_prove::l0::{AbsInt, Interval, L0Env, L0Result};
+    use taut_prove::proof_kernel::build_kernel_proof_bundle_with_witnesses;
+    use taut_prove::{ProofRecord, ProofTier};
+    use taut_syntax::Span;
+
+    // --- P0-01: Remainder congruence vs exact truncating `%` equality ---
+    assert_eq!(AbsInt::top().implies_trunc_rem_eq(1, 1), Some(false));
+    assert_eq!(AbsInt::top().implies_trunc_rem_eq(1, 0), Some(true));
+    assert_eq!(AbsInt::exact(-1).implies_trunc_rem_eq(2, 1), Some(false));
+    assert_eq!(AbsInt::exact(-1).implies_trunc_rem_eq(2, -1), Some(true));
+    // Non-constant odd integer without non-negativity bound MUST NOT prove `x % 2 == 1`.
+    let odd_any_sign = AbsInt::top().refine_cong(taut_prove::l0::Congruence::new(2, 1));
+    assert_eq!(odd_any_sign.implies_trunc_rem_eq(2, 1), None);
+    let odd_nonneg = odd_any_sign.refine_interval(Interval { min: 0, max: i64::MAX as i128 });
+    assert_eq!(odd_nonneg.implies_trunc_rem_eq(2, 1), Some(true));
+
+    // Proof kernel CongruenceAdd MUST reject out-of-range and wrong-sign remainders!
+    assert!(
+        verify_kernel_rule(
+            &KernelRule::CongruenceAdd {
+                modulus: 1,
+                r1: 0,
+                r2: 0,
+                r_out: 1,
+            },
+            None,
+        )
+        .is_err(),
+        "CongruenceAdd(mod 1, r_out = 1) must be rejected!"
+    );
+    assert!(
+        verify_kernel_rule(
+            &KernelRule::CongruenceAdd {
+                modulus: 2,
+                r1: -1,
+                r2: 0,
+                r_out: 1,
+            },
+            None,
+        )
+        .is_err(),
+        "CongruenceAdd(mod 2, -1 + 0 != 1 under truncating %) must be rejected!"
+    );
+    assert!(
+        verify_kernel_rule(
+            &KernelRule::CongruenceAdd {
+                modulus: 2,
+                r1: -1,
+                r2: 0,
+                r_out: -1,
+            },
+            None,
+        )
+        .is_ok(),
+        "CongruenceAdd(mod 2, -1 + 0 == -1) must succeed"
+    );
+
+    // --- P0-02: No saturating i128 false exact equalities on huge products ---
+    let n_val: i128 = 10_000_000_000_000;
+    let n_iv = Interval::exact(n_val);
+    let n_cube = n_iv.mul(n_iv).mul(n_iv);
+    assert!(
+        n_cube.is_unbounded_max() && n_cube.is_exact().is_none(),
+        "10^39 > i128::MAX MUST widen to unbounded (+∞), never saturate to a finite exact endpoint: {:?}",
+        n_cube
+    );
+    let prog_cube = parse(
+        "pub pure fn check(n Int) Bool { n * n * n == n * n * n * 2 }\n",
+    )
+    .expect("parse cube");
+    let taut_syntax::Item::Fn(f_cube) = &prog_cube.items[0] else {
+        panic!("expected fn");
+    };
+    let eq_expr = f_cube.body.tail.as_ref().expect("tail expr");
+    let mut env = L0Env::default();
+    env.ints.insert("n".to_string(), AbsInt::exact(n_val));
+    assert_ne!(
+        env.check_predicate(eq_expr, None),
+        L0Result::Proved,
+        "P0-02: L0Env MUST NOT prove `n*n*n == n*n*n*2` via saturated i128::MAX!"
+    );
+
+    // --- P2-01: Primary 1:1 obligation accounting vs duplicate auxiliary witnesses ---
+    let proofs = vec![
+        ProofRecord {
+            obligation: "ob_A".into(),
+            tier: ProofTier::L0Fast,
+            span: Span::default(),
+        },
+        ProofRecord {
+            obligation: "ob_B".into(),
+            tier: ProofTier::L0Fast,
+            span: Span::default(),
+        },
+    ];
+    let witness_rule = KernelRule::EqualSubst {
+        lhs: "x".into(),
+        rhs: "x".into(),
+        template: "x".into(),
+        substituted: "x".into(),
+    };
+    let witnesses = vec![
+        ("ob_A".to_string(), witness_rule.clone()),
+        ("ob_A".to_string(), witness_rule),
+    ];
+    let bundle = build_kernel_proof_bundle_with_witnesses(&proofs, &[], &witnesses);
+    assert_eq!(bundle.total_l0_obligations, 2);
+    assert_eq!(bundle.primary_l0_matched, 1);
+    assert_eq!(bundle.primary_l0_unmatched, 1);
+    assert_eq!(bundle.certified_l0_obligations, 1);
+    assert_eq!(bundle.uncertified_l0_obligations, 1);
+    assert_eq!(bundle.auxiliary_l0_witnesses, 1);
+    assert_eq!(bundle.count, 2);
+}

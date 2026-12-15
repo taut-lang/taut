@@ -600,6 +600,21 @@ pub fn check_proof_fn_tactic_block(
         trace: Vec::new(),
         error: Some(msg),
     };
+    let is_pure_proof_fn = f.attrs.iter().any(|a| a.name == "proof.fn")
+        || (f.body.tail.is_none()
+            && !f.body.stmts.is_empty()
+            && f.body
+                .stmts
+                .iter()
+                .all(|s| matches!(s, Stmt::Ghost { proof_steps: Some(_), .. })));
+    if !is_pure_proof_fn {
+        // Inline `proof { ... }` tactic statement inside an ordinary runtime function:
+        // evaluate the tactic block independently without conflating the enclosing runtime
+        // function's return type / `ensures` (which remain verified by normal `fn_check`),
+        // and never register the runtime function as a Layer-3 kernel theorem.
+        return run_proof_script(env, &f.name, &Term::c("True"), steps);
+    }
+
     // 1. Construct theorem goal type: `Π (p1 : T1) ... (pk : Tk), req1 -> ... -> goal`
     let mut bvars: Vec<String> = Vec::new();
     let mut param_tys: Vec<(String, Term)> = Vec::new();
@@ -689,8 +704,93 @@ pub fn check_proof_fn_tactic_block(
     res
 }
 
-/// Checks ALL `@proof.inductive` enums and `proof fn`s in a `Program` (in declaration order so
-/// later inductives and theorems can cite earlier ones!), returning every item's `ProofScriptResult`.
+fn collect_tactic_blocks_in_block<'a>(
+    block: &'a Block,
+    out: &mut Vec<(Span, &'a [ProofTacticStep])>,
+) {
+    for st in &block.stmts {
+        collect_tactic_blocks_in_stmt(st, out);
+    }
+    if let Some(tail) = &block.tail {
+        collect_tactic_blocks_in_expr(tail, out);
+    }
+}
+
+fn collect_tactic_blocks_in_stmt<'a>(
+    st: &'a Stmt,
+    out: &mut Vec<(Span, &'a [ProofTacticStep])>,
+) {
+    match st {
+        Stmt::Ghost {
+            proof_steps: Some(steps),
+            span,
+            ..
+        } => {
+            out.push((*span, steps.as_slice()));
+        }
+        Stmt::Ghost { body, .. }
+        | Stmt::Phase { body, .. }
+        | Stmt::Defer { body, .. }
+        | Stmt::While { body, .. }
+        | Stmt::For { body, .. } => {
+            collect_tactic_blocks_in_block(body, out);
+        }
+        Stmt::Assert { proof: Some(p), .. } => {
+            collect_tactic_blocks_in_block(p, out);
+        }
+        Stmt::Let { value, .. }
+        | Stmt::LetTuple { value, .. }
+        | Stmt::Assign { value, .. }
+        | Stmt::Expr { expr: value, .. } => {
+            collect_tactic_blocks_in_expr(value, out);
+        }
+        Stmt::Return { value: Some(v), .. } => {
+            collect_tactic_blocks_in_expr(v, out);
+        }
+        _ => {}
+    }
+}
+
+fn collect_tactic_blocks_in_expr<'a>(
+    expr: &'a Expr,
+    out: &mut Vec<(Span, &'a [ProofTacticStep])>,
+) {
+    match &expr.kind {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
+            collect_tactic_blocks_in_block(b, out);
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        }
+        | ExprKind::ComptimeIf {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            collect_tactic_blocks_in_expr(cond, out);
+            collect_tactic_blocks_in_block(then_block, out);
+            if let Some(eb) = else_branch {
+                collect_tactic_blocks_in_expr(eb, out);
+            }
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            collect_tactic_blocks_in_expr(scrutinee, out);
+            for arm in arms {
+                collect_tactic_blocks_in_expr(&arm.body, out);
+            }
+        }
+        ExprKind::Lambda { body, .. } => {
+            collect_tactic_blocks_in_expr(body, out);
+        }
+        _ => {}
+    }
+}
+
+/// Checks ALL `@proof.inductive` enums and `proof fn`s (plus inline `proof { ... }` blocks)
+/// in a `Program` (in declaration order so later inductives and theorems can cite earlier ones!),
+/// returning every item's `ProofScriptResult`.
 pub fn evaluate_program_proof_scripts(program: &Program) -> Vec<(String, Span, ProofScriptResult)> {
     let mut env = build_default_proof_kernel_env();
     let mut out = Vec::new();
@@ -703,16 +803,11 @@ pub fn evaluate_program_proof_scripts(program: &Program) -> Vec<(String, Span, P
                 }
             }
             Item::Fn(f) => {
-                for st in &f.body.stmts {
-                    if let Stmt::Ghost {
-                        proof_steps: Some(steps),
-                        span,
-                        ..
-                    } = st
-                    {
-                        let res = check_proof_fn_tactic_block(&mut env, f, steps);
-                        out.push((f.name.clone(), *span, res));
-                    }
+                let mut blocks = Vec::new();
+                collect_tactic_blocks_in_block(&f.body, &mut blocks);
+                for (span, steps) in blocks {
+                    let res = check_proof_fn_tactic_block(&mut env, f, steps);
+                    out.push((f.name.clone(), span, res));
                 }
             }
             _ => {}

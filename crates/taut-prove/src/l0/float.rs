@@ -689,6 +689,7 @@ impl L0Env {
             pure_fns: self.pure_fns.clone(),
             pure_fn_overloads: self.pure_fn_overloads.clone(),
             type_aliases: self.type_aliases.clone(),
+            revealed_fns: self.revealed_fns.clone(),
             ..Default::default()
         };
         if let Some(sk) = ret_sk {
@@ -757,7 +758,8 @@ impl L0Env {
             || iv.is_some_and(|(lo, hi)| lo.is_finite() && hi.is_finite());
 
         // 3. Bounded non-recursive L0 body unfolding for pure Float64/Float32 bodies
-        if depth < 2
+        if !self.is_fn_body_opaque(fdecl)
+            && depth < 2
             && args.len() == fdecl.params.len()
             && ret_sk.is_some()
             && (!is_fin || iv.is_none())

@@ -35,18 +35,18 @@ pub(super) fn run_layer3_verification(
     // Strictly isolated behind `import std.proof` (or inside `std/proof/*.taut` itself) so Layer 0–1
     // code incurs zero complexity or syntax pollution.
     let mut layer3_proof_spans: Vec<(String, Span)> = Vec::new();
+    let mut erased_layer3_fns: BTreeSet<String> = BTreeSet::new();
     let mut layer3_inductive_spans: Vec<(String, Span)> = Vec::new();
     for item in &program.items {
         match item {
             Item::Fn(f) => {
-                let has_proof_attr = f.attrs.iter().any(|a| a.name == "proof.fn");
-                let has_proof_block = f
-                    .body
-                    .stmts
-                    .iter()
-                    .any(|s| matches!(s, Stmt::Ghost { proof_steps: Some(_), .. }));
-                if has_proof_attr || has_proof_block {
+                let is_erased_proof = super::purity_ghost::is_erased_layer3_proof_fn(f);
+                let has_proof_block = super::purity_ghost::block_contains_tactic_proof(&f.body);
+                if is_erased_proof || has_proof_block {
                     layer3_proof_spans.push((f.name.clone(), f.span));
+                }
+                if is_erased_proof {
+                    erased_layer3_fns.insert(f.name.clone());
                 }
             }
             Item::Enum(ed) => {
@@ -108,8 +108,11 @@ pub(super) fn run_layer3_verification(
         return out;
     }
 
-    // Record every Layer-3 proof function for guaranteed 0-byte runtime erasure.
-    for (fname, _) in &layer3_proof_spans {
+    // Record ONLY pure Layer-3 proof functions (`proof fn` or pure tactic-only bodies) for
+    // guaranteed 0-byte runtime erasure. Ordinary runtime functions that embed an inline
+    // `proof { ... }` statement MUST NOT be erased — only the individual `Stmt::Ghost` block
+    // inside them is erased during Pass-5 lowering.
+    for fname in &erased_layer3_fns {
         out.erased_spec_fns.insert(fname.clone());
     }
 
@@ -173,7 +176,7 @@ pub(super) fn run_layer3_verification(
         }
     }
     for (fn_name, all_ok) in fn_block_status {
-        if all_ok {
+        if all_ok && erased_layer3_fns.contains(&fn_name) {
             out.verified_proof_fns.insert(fn_name);
         }
     }

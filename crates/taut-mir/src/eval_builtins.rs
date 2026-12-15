@@ -1958,6 +1958,35 @@ pub(crate) fn eval_binop_with_width(
     eval_binop(op, lhs, rhs)
 }
 
+/// Evaluates binary32 (`Float32`) arithmetic and comparisons with exact IEEE-754 `f32` rounding,
+/// matching Cranelift / LLVM / Kova `f32` hardware semantics (e.g. `(16777216.0 + 1.0) - 16777216.0 == 0.0`).
+pub(crate) fn eval_f32_binop(op: &str, lhs: MirValue, rhs: MirValue) -> Result<MirValue, String> {
+    match (op, lhs, rhs) {
+        ("Add", MirValue::Float(a), MirValue::Float(b)) => {
+            Ok(MirValue::Float(((a as f32) + (b as f32)) as f64))
+        }
+        ("Sub", MirValue::Float(a), MirValue::Float(b)) => {
+            Ok(MirValue::Float(((a as f32) - (b as f32)) as f64))
+        }
+        ("Mul", MirValue::Float(a), MirValue::Float(b)) => {
+            Ok(MirValue::Float(((a as f32) * (b as f32)) as f64))
+        }
+        ("Div", MirValue::Float(a), MirValue::Float(b)) => {
+            Ok(MirValue::Float(((a as f32) / (b as f32)) as f64))
+        }
+        ("Lt", MirValue::Float(a), MirValue::Float(b)) => Ok(MirValue::Bool((a as f32) < (b as f32))),
+        ("Le", MirValue::Float(a), MirValue::Float(b)) => Ok(MirValue::Bool((a as f32) <= (b as f32))),
+        ("Gt", MirValue::Float(a), MirValue::Float(b)) => Ok(MirValue::Bool((a as f32) > (b as f32))),
+        ("Ge", MirValue::Float(a), MirValue::Float(b)) => Ok(MirValue::Bool((a as f32) >= (b as f32))),
+        ("Eq", MirValue::Float(a), MirValue::Float(b)) => Ok(MirValue::Bool((a as f32) == (b as f32))),
+        ("Ne", MirValue::Float(a), MirValue::Float(b)) => Ok(MirValue::Bool((a as f32) != (b as f32))),
+        (other, l, r) => Err(format!(
+            "unsupported MIR Float32 binop `{}` on ({:?}, {:?})",
+            other, l, r
+        )),
+    }
+}
+
 pub(crate) fn eval_binop(op: &str, lhs: MirValue, rhs: MirValue) -> Result<MirValue, String> {
     match (op, lhs, rhs) {
         ("Add", MirValue::Int(a), MirValue::Int(b)) => a

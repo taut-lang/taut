@@ -359,7 +359,16 @@ pub(in crate::smt) fn encode_expr_with_mode(
                     let inner_b = coerce_smt_term_to_bool(expr, inner);
                     Ok(format!("(not {})", inner_b))
                 }
-                UnOp::BitNot => Ok(format!("(- (- 1) {})", inner)),
+                UnOp::BitNot => {
+                    match infer_smt_int_scalar_kind(expr, subst, type_aliases) {
+                        Some(sk) if sk.is_unsigned() => {
+                            let max_u = sk.max_i128().unwrap_or(u64::MAX as i128);
+                            Ok(format!("(- {} {})", max_u, inner))
+                        }
+                        Some(_) => Ok(format!("(- (- 1) {})", inner)),
+                        None => Err("bitwise complement `~` on unknown integer width unsupported in Int theory".into()),
+                    }
+                }
             }
         }
         ExprKind::Binary { op, left, right } => {
@@ -1833,6 +1842,110 @@ pub(in crate::smt) fn encode_match_arms(
         acc = format!("(ite {} {} {})", cond, body, acc);
     }
     Ok(acc)
+}
+
+std::thread_local! {
+    static ACTIVE_SMT_INT_KINDS: std::cell::RefCell<Option<*const BTreeMap<String, taut_syntax::ScalarKind>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub(in crate::smt) fn with_active_int_var_kinds<R>(
+    int_kinds: &BTreeMap<String, taut_syntax::ScalarKind>,
+    f: impl FnOnce() -> R,
+) -> R {
+    let ptr: *const BTreeMap<String, taut_syntax::ScalarKind> = int_kinds;
+    ACTIVE_SMT_INT_KINDS.with(|cell| {
+        let prev = cell.replace(Some(ptr));
+        struct Reset<'a>(
+            &'a std::cell::RefCell<Option<*const BTreeMap<String, taut_syntax::ScalarKind>>>,
+            Option<*const BTreeMap<String, taut_syntax::ScalarKind>>,
+        );
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.0.replace(self.1);
+            }
+        }
+        let _guard = Reset(cell, prev);
+        f()
+    })
+}
+
+fn active_int_var_kind(name: &str) -> Option<taut_syntax::ScalarKind> {
+    ACTIVE_SMT_INT_KINDS.with(|cell| {
+        cell.borrow().and_then(|ptr| {
+            // SAFETY: `with_active_int_var_kinds` restores the previous pointer via RAII guard before returning.
+            let map = unsafe { &*ptr };
+            map.get(name).copied()
+        })
+    })
+}
+
+fn resolve_smt_scalar_kind(
+    ty: &TypeExpr,
+    type_aliases: &BTreeMap<String, TypeAliasDecl>,
+) -> Option<taut_syntax::ScalarKind> {
+    let mut cur = ty;
+    for _ in 0..8 {
+        if let TypeExpr::Named { name, args, .. } = cur {
+            if args.is_empty() {
+                if let Some(sk) = taut_syntax::ScalarKind::from_name(name) {
+                    return Some(sk);
+                }
+            }
+            if let Some(alias) = type_aliases.get(name) {
+                cur = &alias.base;
+                continue;
+            }
+        }
+        break;
+    }
+    None
+}
+
+fn infer_smt_int_scalar_kind(
+    expr: &Expr,
+    subst: &BTreeMap<String, String>,
+    type_aliases: &BTreeMap<String, TypeAliasDecl>,
+) -> Option<taut_syntax::ScalarKind> {
+    use taut_syntax::ScalarKind;
+    match &expr.kind {
+        ExprKind::Int(_) | ExprKind::UnitValue { .. } => Some(ScalarKind::I64),
+        ExprKind::Cast { ty, .. } => resolve_smt_scalar_kind(ty, type_aliases).filter(|sk| sk.is_int()),
+        ExprKind::Ident(raw) => {
+            let mapped = subst.get(raw).map(String::as_str).unwrap_or(raw.as_str());
+            active_int_var_kind(mapped).or_else(|| active_int_var_kind(raw))
+        }
+        ExprKind::Field { .. } | ExprKind::TupleIndex { .. } => {
+            let (path, _) = resolve_smt_field_path(expr, subst)?;
+            active_int_var_kind(&path)
+        }
+        ExprKind::Unary {
+            op: UnOp::Neg | UnOp::BitNot,
+            expr: inner,
+        } => infer_smt_int_scalar_kind(inner, subst, type_aliases),
+        ExprKind::Binary { op, left, right } => match op {
+            BinOp::Shl | BinOp::Shr => infer_smt_int_scalar_kind(left, subst, type_aliases),
+            BinOp::Add
+            | BinOp::Sub
+            | BinOp::Mul
+            | BinOp::Div
+            | BinOp::Mod
+            | BinOp::BitAnd
+            | BinOp::BitOr
+            | BinOp::BitXor => {
+                let lk = infer_smt_int_scalar_kind(left, subst, type_aliases);
+                let rk = infer_smt_int_scalar_kind(right, subst, type_aliases);
+                match (lk, rk) {
+                    (Some(a), Some(b)) if a == b => Some(a),
+                    (Some(a), Some(ScalarKind::I64)) if matches!(right.kind, ExprKind::Int(_)) => Some(a),
+                    (Some(ScalarKind::I64), Some(b)) if matches!(left.kind, ExprKind::Int(_)) => Some(b),
+                    _ => None,
+                }
+            }
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 std::thread_local! {

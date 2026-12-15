@@ -409,3 +409,131 @@ fn dep_kernel_rejects_non_positive_non_terminating_and_unsound_elim() {
     })
     .expect("indexed Vec family must typecheck cleanly");
 }
+
+#[test]
+fn dep_kernel_p0_03_rejects_prop_large_elim_with_non_injective_index_terms() {
+    let mut env = KernelEnv::new();
+    env.add_std_prelude().expect("prelude");
+    let nat = Term::c("Nat");
+
+    // 1. Adversarial (P0-03): `P : Nat -> Prop` with `mk : (n : Nat) -> P ((λ _ : Nat, 0) n)`.
+    //    Syntactically `((λ _ : Nat, 0) n)` contains `n`, but WHNF reduces it to `Nat.zero`,
+    //    so `n` is NOT recoverable from the index! Allowing large elimination into `Type`
+    //    would extract `0` vs `1` from two proofs of `P 0` and destroy proof irrelevance!
+    let const_zero_lam = Term::lam("_", nat.clone(), nat_zero());
+    env.add_inductive(InductiveDecl {
+        name: "BadBetaProp".into(),
+        level_params: vec![],
+        num_params: 0,
+        ty: Term::arrow(nat.clone(), Term::prop()),
+        ctors: vec![CtorDecl {
+            name: "BadBetaProp.mk".into(),
+            ty: Term::pi(
+                "n",
+                nat.clone(),
+                Term::app(
+                    Term::c("BadBetaProp"),
+                    Term::app(const_zero_lam, Term::bvar(0)),
+                ),
+            ),
+        }],
+    })
+    .expect("inductive BadBetaProp declaration itself is well-typed in Prop");
+
+    match env.entries.get("BadBetaProp.rec") {
+        Some(EnvEntry::Recursor(r)) => {
+            assert!(
+                r.elim_level_param.is_none(),
+                "BadBetaProp MUST NOT permit large elimination into Type!"
+            );
+            assert!(
+                r.level_params.is_empty(),
+                "non-subsingleton Prop recursor must not bind a motive universe parameter"
+            );
+        }
+        other => panic!("expected BadBetaProp.rec recursor, got {:?}", other),
+    }
+    let bad_elim_to_type = Term::c_levels("BadBetaProp.rec", vec![Level::one()]);
+    assert!(
+        env.infer_type(&LocalCtx::default(), &bad_elim_to_type).is_err(),
+        "eliminating BadBetaProp into Type 0 MUST be rejected"
+    );
+
+    // 2. Adversarial: opaque function parameter `g : Nat -> Nat` in return index `g n`
+    //    is NOT guaranteed injective (`g` could be constant `λ _, 0`), so MUST NOT large-eliminate!
+    env.add_inductive(InductiveDecl {
+        name: "BadAppProp".into(),
+        level_params: vec![],
+        num_params: 1,
+        ty: Term::pi(
+            "g",
+            Term::arrow(nat.clone(), nat.clone()),
+            Term::arrow(nat.clone(), Term::prop()),
+        ),
+        ctors: vec![CtorDecl {
+            name: "BadAppProp.mk".into(),
+            ty: Term::pi(
+                "g",
+                Term::arrow(nat.clone(), nat.clone()),
+                Term::pi(
+                    "n",
+                    nat.clone(),
+                    Term::apps(
+                        Term::c("BadAppProp"),
+                        [Term::bvar(1), Term::app(Term::bvar(1), Term::bvar(0))],
+                    ),
+                ),
+            ),
+        }],
+    })
+    .expect("BadAppProp declaration itself is well-typed in Prop");
+
+    match env.entries.get("BadAppProp.rec") {
+        Some(EnvEntry::Recursor(r)) => {
+            assert!(
+                r.elim_level_param.is_none(),
+                "BadAppProp with opaque index `g n` MUST NOT permit large elimination!"
+            );
+        }
+        other => panic!("expected BadAppProp.rec recursor, got {:?}", other),
+    }
+
+    // 3. Positive control: genuine injective constructor index `GoodSuccProp.mk : (n : Nat) -> GoodSuccProp (Nat.succ n)`
+    //    (and standard `Eq` / `Acc`) MUST still permit large elimination into `Type`!
+    env.add_inductive(InductiveDecl {
+        name: "GoodSuccProp".into(),
+        level_params: vec![],
+        num_params: 0,
+        ty: Term::arrow(nat.clone(), Term::prop()),
+        ctors: vec![CtorDecl {
+            name: "GoodSuccProp.mk".into(),
+            ty: Term::pi(
+                "n",
+                nat.clone(),
+                Term::app(Term::c("GoodSuccProp"), nat_succ(Term::bvar(0))),
+            ),
+        }],
+    })
+    .expect("GoodSuccProp must typecheck");
+
+    match env.entries.get("GoodSuccProp.rec") {
+        Some(EnvEntry::Recursor(r)) => {
+            assert!(
+                r.elim_level_param.is_some(),
+                "GoodSuccProp with injective constructor index `Nat.succ n` should permit large elimination"
+            );
+        }
+        other => panic!("expected GoodSuccProp.rec recursor, got {:?}", other),
+    }
+    let ok_elim = Term::c_levels("GoodSuccProp.rec", vec![Level::one()]);
+    assert!(
+        env.infer_type(&LocalCtx::default(), &ok_elim).is_ok(),
+        "GoodSuccProp.rec.{{1}} into Type 0 must typecheck"
+    );
+    match env.entries.get("Eq.rec") {
+        Some(EnvEntry::Recursor(r)) => {
+            assert!(r.elim_level_param.is_some(), "Eq must retain large elim")
+        }
+        other => panic!("expected Eq.rec, got {:?}", other),
+    }
+}

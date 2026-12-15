@@ -8,13 +8,12 @@ impl CheckerCtx {
         if f.is_evolution_lens_fn() {
             return;
         }
-        // Layer-3 `proof fn` / `proof { ... }` blocks are verified by the zero-dep De Bruijn LCF
+        // Layer-3 `proof fn` / pure tactic-body functions are verified by the zero-dep De Bruijn LCF
         // kernel pass in `check_program_with_options` (gated behind `import std.proof`).
+        // Ordinary runtime functions that merely embed an inline `proof { ... }` statement MUST NOT
+        // skip normal verification or be erased!
         let is_layer3_proof_fn = f.attrs.iter().any(|a| a.name == "proof.fn")
-            || f.body
-                .stmts
-                .iter()
-                .any(|s| matches!(s, Stmt::Ghost { proof_steps: Some(_), .. }));
+            || purity_ghost::body_is_pure_tactic_proof(&f.body);
         if is_layer3_proof_fn {
             return;
         }
@@ -29,6 +28,7 @@ impl CheckerCtx {
         let prev_floats = std::mem::take(&mut self.fn_state.cur_float_sorts);
         let prev_bools = std::mem::take(&mut self.fn_state.cur_bool_vars);
         let prev_uint64s = std::mem::take(&mut self.fn_state.cur_uint64_vars);
+        let prev_int_kinds = std::mem::take(&mut self.fn_state.cur_int_var_kinds);
         let prev_shadowed_consts = std::mem::take(&mut self.fn_state.cur_shadowed_consts);
         let prev_used_idents = std::mem::take(&mut self.fn_state.cur_used_idents);
         let prev_call_ret_syms = std::mem::take(&mut self.fn_state.cur_call_ret_syms);
@@ -237,6 +237,13 @@ impl CheckerCtx {
             }
             if let Some(n) = iv {
                 env.set_int(&eff_cname, AbsInt::exact(n as i128));
+                if let TypeExpr::Named { name: tname, .. } = self.resolve_repr_type(&cdecl.ty)
+                    && let Some(sk) = ScalarKind::from_name(&tname)
+                    && sk.is_int()
+                {
+                    env.int_kinds.insert(eff_cname.clone(), sk);
+                    self.fn_state.cur_int_var_kinds.insert(eff_cname.clone(), sk);
+                }
                 smt_int_vars.insert(eff_cname.clone());
                 smt_premises.push((
                     Self::make_bind_eq(
@@ -1348,6 +1355,7 @@ impl CheckerCtx {
         self.fn_state.cur_float_sorts = prev_floats;
         self.fn_state.cur_bool_vars = prev_bools;
         self.fn_state.cur_uint64_vars = prev_uint64s;
+        self.fn_state.cur_int_var_kinds = prev_int_kinds;
         self.fn_state.cur_shadowed_consts = prev_shadowed_consts;
         self.fn_state.cur_used_idents = prev_used_idents;
         self.fn_state.cur_call_ret_syms = prev_call_ret_syms;

@@ -474,7 +474,7 @@ fn eval_mir_until(
                 for a in args {
                     eval_args.push(vals.get(a).cloned().ok_or("missing MIR call arg")?.simplify());
                 }
-                let res = encode_mir_fn_with_args(callee_fn, mir_ctx, &eval_args, 1)?;
+                let (res, _trap) = encode_mir_fn_with_args(callee_fn, mir_ctx, &eval_args, 1)?;
                 vals.insert(*dst, res.simplify());
             }
             MirInst::RcMove { .. } | MirInst::DropLocal { .. } => {}

@@ -227,6 +227,7 @@ pub(super) struct FnCheckState {
     pub(super) cur_float_sorts: BTreeMap<String, crate::smt::SmtSort>,
     pub(super) cur_bool_vars: BTreeSet<String>,
     pub(super) cur_uint64_vars: BTreeSet<String>,
+    pub(super) cur_int_var_kinds: BTreeMap<String, ScalarKind>,
     pub(super) cur_shadowed_consts: BTreeSet<String>,
     pub(super) cur_used_idents: BTreeSet<String>,
     pub(super) cur_call_ret_syms: BTreeMap<(usize, usize), String>,
@@ -262,6 +263,7 @@ impl FnCheckState {
         self.cur_float_sorts = BTreeMap::new();
         self.cur_bool_vars = BTreeSet::new();
         self.cur_uint64_vars = BTreeSet::new();
+        self.cur_int_var_kinds = BTreeMap::new();
         self.in_wrapping = false;
         self.cur_shadowed_consts = BTreeSet::new();
         self.cur_used_idents = BTreeSet::new();

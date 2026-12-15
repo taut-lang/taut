@@ -1450,12 +1450,24 @@ impl KernelEnv {
                 }
             }
             let ret_indices: Vec<Term> = rargs[decl.num_params..].iter().map(|t| (*t).clone()).collect();
-            // Subsingleton elimination check for `Prop`: every non-Prop field must occur in `ret_indices`
+            // Subsingleton elimination check for `Prop` (sound Lean/Coq criterion):
+            // Every non-Prop constructor field `fv` MUST be uniquely recoverable from a
+            // WHNF-normalized return index via direct variable equality or nested non-Prop
+            // inductive constructor applications (never buried under lambdas/defs/axioms/Prop terms).
             if sort_level.is_zero() && decl.ctors.len() == 1 {
                 for (fv, _, fdom, _) in &fields {
                     let fsort = self.infer_sort(&cctx, fdom)?;
-                    if !fsort.is_zero() && !ret_indices.iter().any(|ix| ix.contains_fvar(*fv)) {
-                        all_ctor_args_subsingleton_ok = false;
+                    if !fsort.is_zero() {
+                        let mut recoverable = false;
+                        for ix in &ret_indices {
+                            if self.is_fvar_recoverable_from_index(&cctx, ix, *fv, 0)? {
+                                recoverable = true;
+                                break;
+                            }
+                        }
+                        if !recoverable {
+                            all_ctor_args_subsingleton_ok = false;
+                        }
                     }
                 }
             }
@@ -1517,6 +1529,63 @@ impl KernelEnv {
             .insert(rec_info.name.clone(), EnvEntry::Recursor(rec_info));
         self.decl_history.push(KernelDecl::Inductive(decl));
         Ok(())
+    }
+
+    /// Sound subsingleton index-recovery check for `Prop` large elimination:
+    /// Returns `Ok(true)` ONLY if `target_fv` is directly exposed by WHNF-normalizing `index`
+    /// as `Term::FVar(target_fv)` or nested inside non-Prop field arguments of a data-universe
+    /// (`!sort_level.is_zero()`) inductive constructor application. Rejects lambdas, definitions,
+    /// recursors, opaque function variables, and `Prop`-typed subterms conservatively.
+    fn is_fvar_recoverable_from_index(
+        &self,
+        ctx: &LocalCtx,
+        index: &Term,
+        target_fv: u64,
+        depth: usize,
+    ) -> Result<bool, KernelError> {
+        if depth > 16 {
+            return Ok(false);
+        }
+        let w = self.whnf(ctx, index)?;
+        match &w {
+            Term::FVar(id) => Ok(*id == target_fv),
+            Term::App(_, _) => {
+                let (head, args) = w.split_app();
+                let Term::Const(cname, _) = head else {
+                    return Ok(false);
+                };
+                let Some(EnvEntry::Ctor {
+                    ind_name,
+                    num_params,
+                    ..
+                }) = self.entries.get(cname)
+                else {
+                    return Ok(false);
+                };
+                let Some(EnvEntry::Inductive { sort_level, .. }) = self.entries.get(ind_name)
+                else {
+                    return Ok(false);
+                };
+                // Constructors of `Prop` inductives are proof-irrelevant and NOT injective.
+                if sort_level.is_zero() {
+                    return Ok(false);
+                }
+                if args.len() <= *num_params {
+                    return Ok(false);
+                }
+                for arg in &args[*num_params..] {
+                    let arg_ty = self.infer_type(ctx, arg)?;
+                    if self.infer_sort(ctx, &arg_ty)?.is_zero() {
+                        continue;
+                    }
+                    if self.is_fvar_recoverable_from_index(ctx, arg, target_fv, depth + 1)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            _ => Ok(false),
+        }
     }
 
     /// Strict positivity check: `ind_name` MUST NOT occur in any negative (left of arrow) position

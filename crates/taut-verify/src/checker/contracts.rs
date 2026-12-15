@@ -174,6 +174,13 @@ impl CheckerCtx {
                     L0Result::Unknown => {}
                 }
             }
+            if let Some(rt) = &f.ret_ty
+                && let TypeExpr::Named { name: rname, .. } = self.resolve_repr_type(rt)
+                && let Some(sk) = ScalarKind::from_name(&rname)
+                && sk.is_int()
+            {
+                check_env.int_kinds.insert(ret_sym.clone(), sk);
+            }
             if let Some(sk) = f
                 .ret_ty
                 .as_ref()
@@ -426,12 +433,13 @@ impl CheckerCtx {
             }
         } else {
             q.declare_int(ret_sym.clone());
-            if f.ret_ty
+            if let Some(sk) = f
+                .ret_ty
                 .as_ref()
                 .and_then(|rt| self.scalar_kind_of_ty(rt))
-                == Some(ScalarKind::U64)
+                .filter(|sk| sk.is_int())
             {
-                q.mark_uint64_var(ret_sym.clone());
+                q.set_int_var_kind(ret_sym.clone(), sk);
             }
         }
         let mut dropped_call_contract_premise = false;
@@ -1030,6 +1038,9 @@ impl CheckerCtx {
             }
             if let Some(sk) = ScalarKind::from_name(name) {
                 if sk.is_int() {
+                    if var_name != "_" {
+                        env.int_kinds.insert(var_name.to_string(), sk);
+                    }
                     smt_int_vars.insert(var_name.to_string());
                     if let (Some(lo), Some(hi)) = (sk.min_i128(), sk.max_i128()) {
                         if sk != ScalarKind::I64 {

@@ -633,24 +633,23 @@ impl CheckerCtx {
     ) -> Option<taut_prove::proof_kernel::KernelRule> {
         use taut_prove::proof_kernel::{FarkasLinearLe, KernelRule, verify_kernel_rule};
 
-        // 1. Modular congruence (`a % m == r`)
+        // 1. Modular congruence (`a % m == r`) — strictly sound truncating remainder semantics
         if op == BinOp::Eq {
             if let ExprKind::Binary { op: BinOp::Mod, left: a, right: m_expr } = &left.kind {
                 if let (Some(m), Some(r)) = (env.eval_const_int(m_expr, self_var), env.eval_const_int(right, self_var)) {
                     if m > 0 {
                         let a_abs = env.eval_abs_int(a, self_var);
-                        if a_abs.cong.modulus > 0 && a_abs.cong.modulus % m == 0 {
-                            let rem = a_abs.cong.rem.rem_euclid(m);
-                            if rem == r.rem_euclid(m) {
-                                let rule = KernelRule::CongruenceAdd {
-                                    modulus: m as i64,
-                                    r1: rem as i64,
-                                    r2: 0,
-                                    r_out: r as i64,
-                                };
-                                if verify_kernel_rule(&rule, None).is_ok() {
-                                    return Some(rule);
-                                }
+                        if a_abs.implies_trunc_rem_eq(m, r) == Some(true)
+                            && let (Ok(m64), Ok(r64)) = (i64::try_from(m), i64::try_from(r))
+                        {
+                            let rule = KernelRule::CongruenceAdd {
+                                modulus: m64,
+                                r1: r64,
+                                r2: 0,
+                                r_out: r64,
+                            };
+                            if verify_kernel_rule(&rule, None).is_ok() {
+                                return Some(rule);
                             }
                         }
                     }

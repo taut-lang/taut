@@ -1822,7 +1822,33 @@ pub(super) fn contains_unsound_lean_token(src: &str) -> Option<&'static str> {
 }
 
 /// Fail-closed auditor for exported Lean 4 proof directories (`taut verify-proofs <dir> --solver lean4`).
+///
+/// Runs static integrity/soundness checks (manifest SHA-256, theorem-statement match, forbidden
+/// unsound tokens) and invokes the Lean 4 kernel (`lean`) when available. Any non-`NotFound`
+/// kernel launch error (permission denied, exec format, I/O error) fails closed immediately; pass
+/// `require_kernel = true` (via `verify_lean4_certificates_dir_with_opts` or `--require-lean-kernel`
+/// / `--solver lean4-kernel`) to fail closed even when `lean` is absent from `PATH`.
 pub fn verify_lean4_certificates_dir(dir: &Path) -> Result<ProofAuditReport, String> {
+    verify_lean4_certificates_dir_with_opts(dir, false)
+}
+
+/// Fail-closed Lean 4 certificate auditor with explicit `require_kernel` control.
+/// When `require_kernel == true`, missing or unlaunchable `lean` binary ALWAYS returns `Err`
+/// instead of falling back to `lean4-static-auditor`.
+pub fn verify_lean4_certificates_dir_with_opts(
+    dir: &Path,
+    require_kernel: bool,
+) -> Result<ProofAuditReport, String> {
+    let lean_bin = std::env::var_os("TAUT_LEAN_BIN")
+        .unwrap_or_else(|| std::ffi::OsString::from("lean"));
+    verify_lean4_certificates_dir_inner(dir, require_kernel, &lean_bin)
+}
+
+pub(super) fn verify_lean4_certificates_dir_inner(
+    dir: &Path,
+    require_kernel: bool,
+    lean_bin: &std::ffi::OsStr,
+) -> Result<ProofAuditReport, String> {
     let manifest_path = dir.join("lean4_manifest.json");
     let raw = fs::read_to_string(&manifest_path)
         .map_err(|e| format!("failed to read `{}`: {}", manifest_path.display(), e))?;
@@ -1916,6 +1942,12 @@ pub fn verify_lean4_certificates_dir(dir: &Path) -> Result<ProofAuditReport, Str
             }
             verified += 1;
         }
+        if require_kernel {
+            return Err(
+                "`--require-lean-kernel` requires Lean 4 kernel execution of the `.lean` spec, not static `lean4_certs.json` audit alone"
+                    .to_string(),
+            );
+        }
         return Ok(ProofAuditReport {
             solver: "lean4-cert-auditor".to_string(),
             total,
@@ -1958,21 +1990,45 @@ pub fn verify_lean4_certificates_dir(dir: &Path) -> Result<ProofAuditReport, Str
     #[cfg(not(target_arch = "wasm32"))]
     let mut solver_name = "lean4-static-auditor".to_string();
     #[cfg(target_arch = "wasm32")]
-    let solver_name = "lean4-static-auditor".to_string();
+    let solver_name = {
+        if require_kernel {
+            return Err(
+                "Lean 4 kernel verification (`--require-lean-kernel`) is unavailable on wasm32"
+                    .to_string(),
+            );
+        }
+        "lean4-static-auditor".to_string()
+    };
 
     #[cfg(not(target_arch = "wasm32"))]
-    if failed.is_empty() && total > 0
-        && let Ok(out) = std::process::Command::new("lean").arg(&spec_path).output()
-    {
-        solver_name = "lean4-kernel".to_string();
-        if !out.status.success() {
-            verified = 0;
-            failed.push(format!(
-                "lean4 kernel rejected `{}`:\nstdout:\n{}\nstderr:\n{}",
-                manifest.spec_file,
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            ));
+    if failed.is_empty() && total > 0 {
+        match std::process::Command::new(lean_bin).arg(&spec_path).output() {
+            Ok(out) => {
+                solver_name = "lean4-kernel".to_string();
+                if !out.status.success() {
+                    verified = 0;
+                    failed.push(format!(
+                        "lean4 kernel rejected `{}`:\nstdout:\n{}\nstderr:\n{}",
+                        manifest.spec_file,
+                        String::from_utf8_lossy(&out.stdout),
+                        String::from_utf8_lossy(&out.stderr)
+                    ));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !require_kernel => {
+                // `lean` is absent from PATH and caller did not require kernel replay;
+                // explicitly label as `lean4-static-auditor` (never `lean4-kernel`).
+            }
+            Err(e) => {
+                // Fail closed on any non-NotFound kernel launch error (permission denied,
+                // exec format error, broken shim, I/O error) OR whenever `require_kernel` is set.
+                return Err(format!(
+                    "failed to launch Lean 4 kernel (`{}`) for `{}`: {}",
+                    lean_bin.to_string_lossy(),
+                    manifest.spec_file,
+                    e
+                ));
+            }
         }
     }
 

@@ -443,37 +443,44 @@ impl IncrementalDb {
     /// Memoized `parse(file)` query keyed by content hash (Salsa-style early cutoff).
     pub fn parse_file(&self, path: &str) -> Result<Program, String> {
         let (hash, src) = {
-            let inner = self.inner.lock().unwrap();
+            let mut inner = self.inner.lock().unwrap();
             let h = inner
                 .file_hashes
                 .get(path)
                 .cloned()
                 .ok_or_else(|| format!("file `{}` not registered in IncrementalDb", path))?;
-            let s = inner.file_sources.get(path).cloned().unwrap_or_default();
             if let Some(cached) = inner.parsed_cache.get(&h).cloned() {
-                drop(inner);
-                self.inner.lock().unwrap().stats.parse_hits += 1;
+                inner.stats.parse_hits += 1;
                 return Ok(cached);
             }
+            let s = inner.file_sources.get(path).cloned().unwrap_or_default();
             (h, s)
         };
-        let prog = parse(&src).map_err(|e| e.to_string())?;
+        self.parse_snapshot(path, hash, &src)
+    }
+
+    fn parse_snapshot(&self, path: &str, hash: String, src: &str) -> Result<Program, String> {
+        let prog = parse(src).map_err(|e| e.to_string())?;
         let new_sig = program_signature_hash(&prog);
         let mut inner = self.inner.lock().unwrap();
         inner.stats.parse_misses += 1;
-        if let Some(prev_sig) = inner.file_sig_hashes.get(path) {
-            if prev_sig == &new_sig {
-                inner.stats.early_cutoffs += 1;
+        if inner.file_hashes.get(path).map(|h| h.as_str()) == Some(hash.as_str()) {
+            if let Some(prev_sig) = inner.file_sig_hashes.get(path) {
+                if prev_sig == &new_sig {
+                    inner.stats.early_cutoffs += 1;
+                }
             }
+            inner.file_sig_hashes.insert(path.to_string(), new_sig);
         }
-        inner.file_sig_hashes.insert(path.to_string(), new_sig);
         inner.parsed_cache.insert(hash, prog.clone());
         Ok(prog)
     }
 
     /// Memoized `check_program(file)` query keyed by content hash.
+    /// Captures `(source_hash, parsed_or_source)` atomically under one snapshot lock so a
+    /// concurrent `set_file` update can never cause revision B's report to be cached under hash A.
     pub fn check_file(&self, path: &str) -> Result<CheckReport, String> {
-        let hash = {
+        let (hash, cached_prog, src) = {
             let mut inner = self.inner.lock().unwrap();
             let h = inner
                 .file_hashes
@@ -484,9 +491,18 @@ impl IncrementalDb {
                 inner.stats.check_hits += 1;
                 return Ok(cached);
             }
-            h
+            if let Some(prog) = inner.parsed_cache.get(&h).cloned() {
+                inner.stats.parse_hits += 1;
+                (h, Some(prog), None)
+            } else {
+                let s = inner.file_sources.get(path).cloned().unwrap_or_default();
+                (h, None, Some(s))
+            }
         };
-        let prog = self.parse_file(path)?;
+        let prog = match cached_prog {
+            Some(p) => p,
+            None => self.parse_snapshot(path, hash.clone(), src.as_deref().unwrap_or(""))?,
+        };
         let report = self.check_program_incremental(path, &prog);
         let mut inner = self.inner.lock().unwrap();
         inner.check_cache.insert(hash, report.clone());
@@ -551,13 +567,13 @@ impl IncrementalDb {
 /// Cache format/semantics version for `.taut-cache/verify_<ver>/<hash>.json`.
 /// Bump whenever verifier semantics or proof attribution change so previously cached PASS
 /// reports from older verifier versions are explicitly invalidated and never reused.
-pub const VERIFY_CACHE_VERSION: &str = "v59";
+pub const VERIFY_CACHE_VERSION: &str = "v60";
 /// Cache format/semantics version for compact CLI summary sidecar `.taut-cache/verify_cli_summary_<ver>/<hash>.json`.
 pub const CLI_SUMMARY_CACHE_VERSION: &str = "v1";
 /// Cache format/semantics version for `.taut-cache/mc_<ver>/<hash>.json`.
 pub const MODELCHECK_CACHE_VERSION: &str = "v1";
 /// Cache format/semantics version for `.taut-cache/fn_<ver>/<hash>.json` (per-function transitive dep-graph early-cutoff cache).
-pub const FN_VERIFY_CACHE_VERSION: &str = "v49";
+pub const FN_VERIFY_CACHE_VERSION: &str = "v50";
 pub(crate) const MAX_SHARDED_CACHE_ENTRIES: usize = 512;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const MAX_FN_SHARDED_CACHE_ENTRIES: usize = 8192;

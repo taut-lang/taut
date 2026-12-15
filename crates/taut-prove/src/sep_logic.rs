@@ -339,6 +339,9 @@ impl Pcm for AuthNat {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GhostCellRes {
+    /// Fresh allocation identity assigned at `ghost_cell_new` and preserved across splits/joins.
+    /// Prevents unsoundly joining fractional halves belonging to distinct allocations.
+    pub alloc_id: u64,
     pub frac: Frac,
     pub value: Option<i64>,
 }
@@ -351,7 +354,9 @@ pub enum ProphecyState {
 
 #[derive(Debug, Clone, Default)]
 pub struct SepLogicState {
-    /// Named `GhostCell` ownership slices `loc -> (Frac, abstract value)`.
+    /// Monotonic fresh allocation identity counter for `GhostCell` resources.
+    pub next_alloc_id: u64,
+    /// Named `GhostCell` ownership slices `loc -> (alloc_id, Frac, abstract value)`.
     pub cells: BTreeMap<String, GhostCellRes>,
     /// Named `AuthNat` resources `name -> AuthNat`.
     pub auth_res: BTreeMap<String, AuthNat>,
@@ -370,9 +375,12 @@ impl SepLogicState {
         if self.cells.contains_key(&name) {
             return Err(format!("ghost cell `{}` already owned in current linear frame", name));
         }
+        self.next_alloc_id = self.next_alloc_id.saturating_add(1);
+        let alloc_id = self.next_alloc_id;
         self.cells.insert(
             name,
             GhostCellRes {
+                alloc_id,
                 frac: Frac::full(),
                 value: init,
             },
@@ -392,6 +400,7 @@ impl SepLogicState {
         self.cells.insert(
             half_a,
             GhostCellRes {
+                alloc_id: cell.alloc_id,
                 frac: fa,
                 value: cell.value,
             },
@@ -399,6 +408,7 @@ impl SepLogicState {
         self.cells.insert(
             half_b,
             GhostCellRes {
+                alloc_id: cell.alloc_id,
                 frac: fb,
                 value: cell.value,
             },
@@ -416,6 +426,12 @@ impl SepLogicState {
             .cells
             .remove(b)
             .ok_or_else(|| format!("cannot join unknown ghost cell `{}`", b))?;
+        if ca.alloc_id != cb.alloc_id {
+            return Err(format!(
+                "ghost cell identity mismatch joining `{}` (alloc #{}) and `{}` (alloc #{}): cannot combine fractions from independent allocations",
+                a, ca.alloc_id, b, cb.alloc_id
+            ));
+        }
         let comb = ca.frac.op(&cb.frac);
         if !comb.valid() {
             return Err(format!(
@@ -432,6 +448,7 @@ impl SepLogicState {
         self.cells.insert(
             merged,
             GhostCellRes {
+                alloc_id: ca.alloc_id,
                 frac: comb,
                 value: ca.value.or(cb.value),
             },
@@ -738,61 +755,375 @@ fn check_sep_call(
     }
 }
 
-fn walk_sep_block(blk: &Block, state: &mut SepLogicState, diags: &mut Vec<Diagnostic>) {
+fn check_sep_fn_exit_obligations(
+    fn_name: &str,
+    exit_span: Span,
+    state: &SepLogicState,
+    diags: &mut Vec<Diagnostic>,
+) {
+    // Fail closed on any unclosed atomic invariant at function exit (`E0756`)!
+    for inv in &state.open_invariants {
+        diags.push(Diagnostic {
+            code: "E0756".into(),
+            message: format!(
+                "atomic invariant `{}` opened in `{}` was never closed before exit",
+                inv, fn_name
+            ),
+            span: exit_span,
+            notes: vec!["call `close_inv(...)` to restore the invariant mask".into()],
+            counterexample: BTreeMap::new(),
+        });
+    }
+
+    // Fail closed on any unresolved linear prophecy variable at function exit (`E0758`)!
+    for (pname, (pst, pspan)) in &state.prophecies {
+        if matches!(pst, ProphecyState::Unresolved) {
+            diags.push(Diagnostic {
+                code: "E0758".into(),
+                message: format!(
+                    "linear prophecy variable `{}` in `{}` was never resolved",
+                    pname, fn_name
+                ),
+                span: *pspan,
+                notes: vec![
+                    "linear prophecies must be resolved exactly once via `resolve_prophecy(...)`"
+                        .into(),
+                ],
+                counterexample: BTreeMap::new(),
+            });
+        }
+    }
+}
+
+/// Joins separation-logic resource states across `branches` (reachable exits of `if`/`else` or
+/// `match`), enforcing compatible atomic invariant masks, linear prophecy resolution, and
+/// fractional `GhostCell` ownership across all reachable paths.
+fn join_sep_branch_states(
+    base_steps: usize,
+    branches: &[SepLogicState],
+    span: Span,
+    diags: &mut Vec<Diagnostic>,
+) -> SepLogicState {
+    debug_assert!(!branches.is_empty());
+    if branches.len() == 1 {
+        return branches[0].clone();
+    }
+    let first = &branches[0];
+    let mut joined = SepLogicState {
+        next_alloc_id: branches.iter().map(|b| b.next_alloc_id).max().unwrap_or(0),
+        verified_steps: base_steps
+            + branches
+                .iter()
+                .map(|b| b.verified_steps.saturating_sub(base_steps))
+                .sum::<usize>(),
+        ..Default::default()
+    };
+
+    // 1. Atomic invariant masks MUST match across all reachable exits (`E0756`).
+    let mut all_invs: BTreeSet<String> = BTreeSet::new();
+    for b in branches {
+        all_invs.extend(b.open_invariants.iter().cloned());
+    }
+    for inv in &all_invs {
+        let open_in_all = branches.iter().all(|b| b.open_invariants.contains(inv));
+        if !open_in_all {
+            diags.push(Diagnostic {
+                code: "E0756".into(),
+                message: format!(
+                    "atomic invariant mask mismatch across branches: `{}` is open on only some paths",
+                    inv
+                ),
+                span,
+                notes: vec![
+                    "every branch must exit with the same set of open atomic invariants".into(),
+                ],
+                counterexample: BTreeMap::new(),
+            });
+        }
+        // Conservatively retain any open invariant so downstream checks and exit audit stay fail-closed.
+        joined.open_invariants.insert(inv.clone());
+    }
+
+    // 2. Linear prophecies MUST have consistent resolution state across all reachable exits (`E0758`).
+    let mut all_prophecies: BTreeSet<String> = BTreeSet::new();
+    for b in branches {
+        all_prophecies.extend(b.prophecies.keys().cloned());
+    }
+    for pname in all_prophecies {
+        let present_in_all = branches.iter().all(|b| b.prophecies.contains_key(&pname));
+        if present_in_all {
+            let pspan = first.prophecies[&pname].1;
+            let all_resolved = branches
+                .iter()
+                .all(|b| matches!(b.prophecies[&pname].0, ProphecyState::Resolved(_)));
+            let all_unresolved = branches
+                .iter()
+                .all(|b| matches!(b.prophecies[&pname].0, ProphecyState::Unresolved));
+            if all_resolved {
+                let first_val = match first.prophecies[&pname].0 {
+                    ProphecyState::Resolved(v) => v,
+                    ProphecyState::Unresolved => None,
+                };
+                let same_val = branches.iter().all(|b| {
+                    matches!(b.prophecies[&pname].0, ProphecyState::Resolved(v) if v == first_val)
+                });
+                joined.prophecies.insert(
+                    pname,
+                    (
+                        ProphecyState::Resolved(if same_val { first_val } else { None }),
+                        pspan,
+                    ),
+                );
+            } else if all_unresolved {
+                joined
+                    .prophecies
+                    .insert(pname, (ProphecyState::Unresolved, pspan));
+            } else {
+                diags.push(Diagnostic {
+                    code: "E0758".into(),
+                    message: format!(
+                        "linear prophecy `{}` is resolved on only some branches",
+                        pname
+                    ),
+                    span,
+                    notes: vec![
+                        "linear prophecies must be resolved consistently across all reachable paths"
+                            .into(),
+                    ],
+                    counterexample: BTreeMap::new(),
+                });
+                joined
+                    .prophecies
+                    .insert(pname, (ProphecyState::Unresolved, pspan));
+            }
+        } else {
+            // Prophecy allocated inside only a subset of branches: fail closed if left unresolved.
+            for b in branches {
+                if let Some((ProphecyState::Unresolved, pspan)) = b.prophecies.get(&pname) {
+                    diags.push(Diagnostic {
+                        code: "E0758".into(),
+                        message: format!(
+                            "linear prophecy `{}` allocated inside a branch was never resolved",
+                            pname
+                        ),
+                        span: *pspan,
+                        notes: vec![
+                            "resolve branch-local prophecies before exiting the branch".into(),
+                        ],
+                        counterexample: BTreeMap::new(),
+                    });
+                    break;
+                }
+            }
+        }
+    }
+
+    // 3. `GhostCell` ownership: keep only cells present in ALL reachable branches with matching
+    //    `alloc_id` and compatible fractional permission.
+    for (cname, c0) in &first.cells {
+        if !branches.iter().all(|b| b.cells.contains_key(cname)) {
+            continue;
+        }
+        let same_alloc = branches
+            .iter()
+            .all(|b| b.cells[cname].alloc_id == c0.alloc_id);
+        let same_frac = branches.iter().all(|b| b.cells[cname].frac == c0.frac);
+        if !same_alloc || !same_frac {
+            diags.push(Diagnostic {
+                code: "E0754".into(),
+                message: format!(
+                    "incompatible `GhostCell` ownership for `{}` across branches",
+                    cname
+                ),
+                span,
+                notes: vec![
+                    "all reachable branches must exit with identical cell identity and fractional permission"
+                        .into(),
+                ],
+                counterexample: BTreeMap::new(),
+            });
+            continue;
+        }
+        let same_val = branches.iter().all(|b| b.cells[cname].value == c0.value);
+        joined.cells.insert(
+            cname.clone(),
+            GhostCellRes {
+                alloc_id: c0.alloc_id,
+                frac: c0.frac,
+                value: if same_val { c0.value } else { None },
+            },
+        );
+    }
+
+    // 4. `AuthNat` & `Agree` PCM resources present across all branches.
+    for (aname, a0) in &first.auth_res {
+        if branches.iter().all(|b| b.auth_res.get(aname) == Some(a0)) {
+            joined.auth_res.insert(aname.clone(), *a0);
+        }
+    }
+    for (gname, g0) in &first.agree_res {
+        if branches.iter().all(|b| b.agree_res.contains_key(gname)) {
+            let mut combined = g0.clone();
+            let mut conflict = false;
+            for b in &branches[1..] {
+                combined = combined.op(&b.agree_res[gname]);
+                if !combined.valid() {
+                    conflict = true;
+                    break;
+                }
+            }
+            if conflict {
+                diags.push(Diagnostic {
+                    code: "E0754".into(),
+                    message: format!("Agree PCM conflict on `{}` across branches", gname),
+                    span,
+                    notes: vec!["Agree resources must hold identical immutable values".into()],
+                    counterexample: BTreeMap::new(),
+                });
+            } else {
+                joined.agree_res.insert(gname.clone(), combined);
+            }
+        }
+    }
+
+    joined
+}
+
+fn walk_sep_block(
+    blk: &Block,
+    fn_name: &str,
+    state: &mut SepLogicState,
+    diags: &mut Vec<Diagnostic>,
+) -> bool {
     for st in &blk.stmts {
         match st {
             Stmt::Ghost {
                 body,
                 proof_steps: None,
                 ..
-            } => walk_sep_block(body, state, diags),
+            } => {
+                if !walk_sep_block(body, fn_name, state, diags) {
+                    return false;
+                }
+            }
             Stmt::Let { name, value, span, .. } => {
                 if let ExprKind::Call { callee, args } = &value.kind {
                     if let Some(cn) = extract_callee_name(callee) {
                         check_sep_call(&cn, args, Some(name), *span, state, diags);
                     }
+                } else if !walk_sep_expr(value, *span, fn_name, state, diags) {
+                    return false;
                 }
             }
             Stmt::Expr { expr, span, .. } => {
-                walk_sep_expr(expr, *span, state, diags);
+                if !walk_sep_expr(expr, *span, fn_name, state, diags) {
+                    return false;
+                }
             }
-            Stmt::While { body, .. }
-            | Stmt::For { body, .. }
-           
-            | Stmt::Defer { body, .. } => walk_sep_block(body, state, diags),
+            Stmt::Return { value, span } => {
+                if let Some(e) = value {
+                    let _ = walk_sep_expr(e, *span, fn_name, state, diags);
+                }
+                check_sep_fn_exit_obligations(fn_name, *span, state, diags);
+                return false;
+            }
+            Stmt::Break { .. } | Stmt::Continue { .. } => {
+                return false;
+            }
+            Stmt::While { body, span, .. } | Stmt::For { body, span, .. } => {
+                let base_steps = state.verified_steps;
+                let mut body_st = state.clone();
+                let body_reaches = walk_sep_block(body, fn_name, &mut body_st, diags);
+                if body_reaches {
+                    *state = join_sep_branch_states(base_steps, &[state.clone(), body_st], *span, diags);
+                } else {
+                    state.verified_steps = state.verified_steps.max(body_st.verified_steps);
+                    state.next_alloc_id = state.next_alloc_id.max(body_st.next_alloc_id);
+                }
+            }
+            Stmt::Defer { body, .. } | Stmt::Phase { body, .. } => {
+                if !walk_sep_block(body, fn_name, state, diags) {
+                    return false;
+                }
+            }
             _ => {}
         }
     }
     if let Some(t) = &blk.tail {
-        walk_sep_expr(t, t.span, state, diags);
+        walk_sep_expr(t, t.span, fn_name, state, diags)
+    } else {
+        true
     }
 }
 
-fn walk_sep_expr(expr: &Expr, span: Span, state: &mut SepLogicState, diags: &mut Vec<Diagnostic>) {
+fn walk_sep_expr(
+    expr: &Expr,
+    span: Span,
+    fn_name: &str,
+    state: &mut SepLogicState,
+    diags: &mut Vec<Diagnostic>,
+) -> bool {
     match &expr.kind {
         ExprKind::Call { callee, args } => {
             if let Some(cn) = extract_callee_name(callee) {
+                if cn == "panic" || cn == "unreachable" {
+                    return false;
+                }
                 check_sep_call(&cn, args, None, span, state, diags);
             }
+            true
         }
         ExprKind::If {
             then_block,
             else_branch,
             ..
         } => {
+            let base_steps = state.verified_steps;
             let mut then_st = state.clone();
-            walk_sep_block(then_block, &mut then_st, diags);
+            let then_reaches = walk_sep_block(then_block, fn_name, &mut then_st, diags);
             let mut else_st = state.clone();
-            if let Some(eb) = else_branch {
-                walk_sep_expr(eb, eb.span, &mut else_st, diags);
+            let else_reaches = if let Some(eb) = else_branch {
+                walk_sep_expr(eb, eb.span, fn_name, &mut else_st, diags)
+            } else {
+                true
+            };
+            let mut reachable = Vec::new();
+            if then_reaches {
+                reachable.push(then_st);
             }
-            // Merge verified counts; keep any open-invariant or prophecy state conservatively
-            state.verified_steps = then_st.verified_steps.max(else_st.verified_steps);
+            if else_reaches {
+                reachable.push(else_st);
+            }
+            if reachable.is_empty() {
+                false
+            } else {
+                *state = join_sep_branch_states(base_steps, &reachable, span, diags);
+                true
+            }
+        }
+        ExprKind::Match { arms, .. } => {
+            if arms.is_empty() {
+                return true;
+            }
+            let base_steps = state.verified_steps;
+            let mut reachable = Vec::new();
+            for arm in arms {
+                let mut arm_st = state.clone();
+                if walk_sep_expr(&arm.body, arm.body.span, fn_name, &mut arm_st, diags) {
+                    reachable.push(arm_st);
+                }
+            }
+            if reachable.is_empty() {
+                false
+            } else {
+                *state = join_sep_branch_states(base_steps, &reachable, span, diags);
+                true
+            }
         }
         ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
-            walk_sep_block(b, state, diags);
+            walk_sep_block(b, fn_name, state, diags)
         }
-        _ => {}
+        _ => true,
     }
 }
 
@@ -814,43 +1145,14 @@ pub fn check_program_sep_logic(program: &Program) -> (Vec<Diagnostic>, Vec<Proof
     let mut proofs = Vec::new();
     for item in &program.items {
         let Item::Fn(f) = item else { continue };
+        let diag_before = diags.len();
         let mut state = SepLogicState::default();
-        walk_sep_block(&f.body, &mut state, &mut diags);
-
-        // Fail closed on any unclosed atomic invariant at function exit (`E0756`)!
-        for inv in &state.open_invariants {
-            diags.push(Diagnostic {
-                code: "E0756".into(),
-                message: format!(
-                    "atomic invariant `{}` opened in `{}` was never closed before exit",
-                    inv, f.name
-                ),
-                span: f.span,
-                notes: vec!["call `close_inv(...)` to restore the invariant mask".into()],
-                counterexample: BTreeMap::new(),
-            });
+        let reaches_end = walk_sep_block(&f.body, &f.name, &mut state, &mut diags);
+        if reaches_end {
+            check_sep_fn_exit_obligations(&f.name, f.span, &state, &mut diags);
         }
 
-        // Fail closed on any unresolved linear prophecy variable at function exit (`E0758`)!
-        for (pname, (pst, pspan)) in &state.prophecies {
-            if matches!(pst, ProphecyState::Unresolved) {
-                diags.push(Diagnostic {
-                    code: "E0758".into(),
-                    message: format!(
-                        "linear prophecy variable `{}` in `{}` was never resolved",
-                        pname, f.name
-                    ),
-                    span: *pspan,
-                    notes: vec![
-                        "linear prophecies must be resolved exactly once via `resolve_prophecy(...)`"
-                            .into(),
-                    ],
-                    counterexample: BTreeMap::new(),
-                });
-            }
-        }
-
-        if state.verified_steps > 0 && diags.is_empty() {
+        if state.verified_steps > 0 && diags.len() == diag_before {
             proofs.push(ProofRecord {
                 obligation: format!(
                     "Iris separation-logic PCM/invariant/prophecy verified ({} step(s)) in `{}`",
@@ -1000,5 +1302,116 @@ pub fn bad_double_resolve() Int {
         let (d4, _) = check_program_sep_logic(&taut_syntax::parse(bad_proph).unwrap());
         assert!(d4.iter().any(|d| d.code == "E0757"), "double resolve must fail E0757: {:?}", d4);
         assert!(d4.iter().any(|d| d.code == "E0754"), "Frag > Auth must fail E0754: {:?}", d4);
+    }
+
+    #[test]
+    fn sep_logic_p1_03_branch_resource_join_and_p1_04_cell_alloc_identity() {
+        // P1-03 Negative 1: Opening an atomic invariant in only one branch without closing MUST fail E0756!
+        let bad_branch_inv = r#"
+pub fn bad_branch_open_inv(flag Bool) Int {
+    ghost {
+        if flag {
+            open_inv("shared_inv")
+        } else {
+            let dummy = 0
+            discard dummy
+        }
+    }
+    0
+}
+"#;
+        let (diags_inv, _) = check_program_sep_logic(&taut_syntax::parse(bad_branch_inv).unwrap());
+        assert!(
+            diags_inv.iter().any(|d| d.code == "E0756"),
+            "P1-03: opening invariant in one branch without closing MUST fail E0756: {:?}",
+            diags_inv
+        );
+
+        // P1-03 Positive: Resolving a prophecy in BOTH branches succeeds cleanly!
+        let ok_branch_proph = r#"
+pub fn ok_both_branches_resolve(flag Bool) Int {
+    ghost {
+        let p = new_prophecy()
+        if flag {
+            resolve_prophecy(p, 1)
+        } else {
+            resolve_prophecy(p, 2)
+        }
+    }
+    0
+}
+"#;
+        let (diags_ok, _) = check_program_sep_logic(&taut_syntax::parse(ok_branch_proph).unwrap());
+        assert!(
+            diags_ok.is_empty(),
+            "P1-03: resolving prophecy in both branches MUST succeed: {:?}",
+            diags_ok
+        );
+
+        // P1-03 Negative 2: Resolving a prophecy in both branches AND resolving again after `if` MUST fail E0757!
+        let bad_double_after_if = r#"
+pub fn bad_double_after_branch(flag Bool) Int {
+    ghost {
+        let p = new_prophecy()
+        if flag {
+            resolve_prophecy(p, 1)
+        } else {
+            resolve_prophecy(p, 2)
+        }
+        resolve_prophecy(p, 3)
+    }
+    0
+}
+"#;
+        let (diags_dbl, _) =
+            check_program_sep_logic(&taut_syntax::parse(bad_double_after_if).unwrap());
+        assert!(
+            diags_dbl.iter().any(|d| d.code == "E0757"),
+            "P1-03: resolving prophecy again after both branches resolved MUST fail E0757: {:?}",
+            diags_dbl
+        );
+
+        // P1-03 Negative 3: Resolving a prophecy in ONLY ONE branch MUST fail E0758!
+        let bad_one_branch_proph = r#"
+pub fn bad_one_branch_resolve(flag Bool) Int {
+    ghost {
+        let p = new_prophecy()
+        if flag {
+            resolve_prophecy(p, 1)
+        }
+    }
+    0
+}
+"#;
+        let (diags_one, _) =
+            check_program_sep_logic(&taut_syntax::parse(bad_one_branch_proph).unwrap());
+        assert!(
+            diags_one.iter().any(|d| d.code == "E0758"),
+            "P1-03: resolving prophecy in only one branch MUST fail E0758: {:?}",
+            diags_one
+        );
+
+        // P1-04 Negative: Splitting two independent cells initialized to 0 and joining one half
+        // from each MUST fail with E0754 (distinct allocation identity `alloc_id`)!
+        let bad_cross_join = r#"
+pub fn bad_cross_cell_join() Int {
+    ghost {
+        let c1 = ghost_cell_new(0)
+        let c2 = ghost_cell_new(0)
+        ghost_cell_split(c1, a1, a2)
+        ghost_cell_split(c2, b1, b2)
+        ghost_cell_join(a1, b1, forged_full)
+        ghost_cell_write(forged_full, 99)
+    }
+    0
+}
+"#;
+        let (diags_cell, _) =
+            check_program_sep_logic(&taut_syntax::parse(bad_cross_join).unwrap());
+        assert!(
+            diags_cell.iter().any(|d| d.code == "E0754"),
+            "P1-04: joining halves from two independent GhostCells MUST fail E0754: {:?}",
+            diags_cell
+        );
     }
 }

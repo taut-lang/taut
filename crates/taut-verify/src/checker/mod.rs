@@ -38,7 +38,7 @@ mod lean_bridge;
 mod modifies;
 mod overload;
 mod parallel_driver;
-mod purity_ghost;
+pub(crate) mod purity_ghost;
 mod runtime_primitives;
 mod smt_bridge;
 mod state;

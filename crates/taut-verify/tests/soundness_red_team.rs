@@ -1534,6 +1534,247 @@ pub fn valid_containers(k Int where self > 0) Int {
     );
 }
 
+#[test]
+fn codex_soundness_p0_01_02_04_08_and_p1_02_regressions() {
+    // --- P0-01: Remainder congruence vs exact truncating `%` equality ---
+    assert_rejected(
+        "p0_01_rem_mod_1_eq_1",
+        r#"
+pub pure fn identity(x Int) Int
+    ensures x % 1 == 1
+{
+    x
+}
+"#,
+    );
+    assert_rejected(
+        "p0_01_neg_dividend_rem_positive_rhs",
+        r#"
+pub pure fn neg_rem_bad(x Int) Int
+    requires x == -1
+    ensures x % 2 == 1
+{
+    x
+}
+"#,
+    );
+    assert_rejected(
+        "p0_01_odd_any_sign_not_eq_1",
+        r#"
+pub pure fn odd_signed_bad(x Int) Int
+    requires x % 2 != 0
+    ensures x % 2 == 1
+{
+    x
+}
+"#,
+    );
+    let r_rem_ok = check_fresh(
+        r#"
+pub pure fn identity_zero(x Int) Int
+    ensures x % 1 == 0
+{
+    x
+}
+pub pure fn neg_rem_ok(x Int) Int
+    requires x == -1
+    ensures x % 2 == -1
+{
+    x
+}
+"#,
+    );
+    assert!(
+        r_rem_ok.ok,
+        "valid truncating remainder contracts must pass: {:?}",
+        r_rem_ok.diagnostics
+    );
+
+    // --- P0-02: No saturating i128 false exact equality ---
+    assert_rejected(
+        "p0_02_huge_product_saturation_equality",
+        r#"
+pub pure fn huge_cube_bad(n Int) Bool
+    requires n == 10000000000000
+    ensures result == true
+{
+    n * n * n == n * n * n * 2
+}
+"#,
+    );
+
+    // --- P0-04: Narrow unsigned bitwise complement (`~(0 as UInt8)` == 255, NOT -1) ---
+    assert_rejected(
+        "p0_04_u8_bitnot_const_negative",
+        r#"
+pub pure fn bad_bitnot_u8() Int
+    ensures result < 0
+{
+    (~(0 as UInt8)) as Int
+}
+"#,
+    );
+    assert_rejected(
+        "p0_04_u8_bitnot_param_negative",
+        r#"
+pub pure fn bad_bitnot_u8_param(x UInt8) Int
+    ensures result < 0
+{
+    (~x) as Int
+}
+"#,
+    );
+    let r_bitnot_ok = check_fresh(
+        r#"
+pub pure fn ok_bitnot_u8() Int
+    ensures result == 255
+{
+    (~(0 as UInt8)) as Int
+}
+pub pure fn ok_bitnot_u8_range(x UInt8) Int
+    ensures result >= 0 && result <= 255
+{
+    (~x) as Int
+}
+"#,
+    );
+    assert!(
+        r_bitnot_ok.ok,
+        "narrow unsigned bitwise complement positive controls must pass: {:?}",
+        r_bitnot_ok.diagnostics
+    );
+
+    // --- P0-08: Inline `proof { trivial }` in a normal runtime function MUST NOT erase it ---
+    let r_p08_ok = check_fresh(
+        r#"
+import std.proof
+
+pub proof fn pure_thm() {
+    proof { trivial }
+}
+
+pub fn emit() {
+    proof { trivial }
+    print("observable")
+}
+"#,
+    );
+    assert!(
+        r_p08_ok.ok,
+        "P0-08: runtime fn with inline `proof {{ trivial }}` must verify cleanly: {:?}",
+        r_p08_ok.diagnostics
+    );
+    let ghost_plan = r_p08_ok
+        .verified_hir()
+        .and_then(|h| h.ghost_plan.as_ref())
+        .expect("ghost_plan present");
+    assert!(
+        ghost_plan.erased_spec_fns.contains("pure_thm"),
+        "pure `proof fn` MUST remain in erased_spec_fns"
+    );
+    assert!(
+        !ghost_plan.erased_spec_fns.contains("emit"),
+        "P0-08: runtime function `emit` with inline `proof {{ trivial }}` MUST NOT be in erased_spec_fns!"
+    );
+
+    // P0-08 Negative 1: inline `proof { trivial }` without `import std.proof` MUST still fail E0750!
+    let r_p08_no_imp = check_fresh(
+        r#"
+pub fn emit_no_import() {
+    proof { trivial }
+    print("observable")
+}
+"#,
+    );
+    assert!(
+        !r_p08_no_imp.ok && r_p08_no_imp.diagnostics.iter().any(|d| d.code == "E0750"),
+        "P0-08: inline `proof {{ ... }}` without `import std.proof` MUST emit E0750: {:?}",
+        r_p08_no_imp.diagnostics
+    );
+
+    // P0-08 Negative 2: invalid tactic inside runtime fn MUST still fail E0751!
+    let r_p08_bad_tac = check_fresh(
+        r#"
+import std.proof
+pub fn emit_bad_tactic() {
+    proof { intro bogus }
+    print("observable")
+}
+"#,
+    );
+    assert!(
+        !r_p08_bad_tac.ok && r_p08_bad_tac.diagnostics.iter().any(|d| d.code == "E0751"),
+        "P0-08: invalid inline tactic MUST emit E0751: {:?}",
+        r_p08_bad_tac.diagnostics
+    );
+
+    // P0-08 Negative 3: runtime body bug after `proof { trivial }` MUST NOT be skipped!
+    assert_rejected(
+        "p0_08_runtime_body_still_verified",
+        r#"
+import std.proof
+pub fn bad_after_proof(x Int) Int
+    ensures result > 100
+{
+    proof { trivial }
+    x
+}
+"#,
+    );
+
+    // --- P1-02: `@verify.opaque` pure Bool helper MUST NOT be unfolded by L0 unless revealed ---
+    let r_opaque_unrevealed = check_fresh(
+        r#"
+import std.verify
+
+@verify.opaque
+pub pure fn is_nonneg(x Int) Bool {
+    x >= 0
+}
+
+pub pure fn bad_uses_opaque(x Int)
+    requires x >= 0
+    ensures is_nonneg(x)
+{
+}
+"#,
+    );
+    assert!(
+        !r_opaque_unrevealed.ok
+            && r_opaque_unrevealed.diagnostics.iter().all(|d| d.code != "E0216")
+            && r_opaque_unrevealed
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains("ensures")),
+        "P1-02: unrevealed `@verify.opaque` pure Bool helper MUST fail ensures verification (not be unfolded by L0): {:?}",
+        r_opaque_unrevealed.diagnostics
+    );
+    let r_opaque_revealed = check_fresh(
+        r#"
+import std.verify
+
+@verify.opaque
+pub pure fn is_nonneg(x Int) Bool {
+    x >= 0
+}
+
+pub pure fn ok_reveals_opaque(x Int)
+    requires x >= 0
+    ensures is_nonneg(x)
+{
+    assert is_nonneg(x) by {
+        reveal(is_nonneg)
+    }
+}
+"#,
+    );
+    assert!(
+        r_opaque_revealed.ok,
+        "P1-02: revealing `@verify.opaque` helper in scoped `assert ... by {{ reveal(...) }}` must succeed: {:?}",
+        r_opaque_revealed.diagnostics
+    );
+}
+
 
 
 

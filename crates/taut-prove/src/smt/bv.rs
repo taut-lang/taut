@@ -24,25 +24,50 @@ use taut_syntax::layout::BitfieldLayout;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BvSort {
-    Bv64Signed,
-    Bv64Unsigned,
+    BvInt { bits: u8, signed: bool },
     Bool,
 }
 
 impl BvSort {
+    const I64: BvSort = BvSort::BvInt { bits: 64, signed: true };
+    const U64: BvSort = BvSort::BvInt { bits: 64, signed: false };
+
+    fn from_scalar_kind(sk: taut_syntax::ScalarKind) -> Option<Self> {
+        use taut_syntax::ScalarKind;
+        match sk {
+            ScalarKind::I8 => Some(BvSort::BvInt { bits: 8, signed: true }),
+            ScalarKind::U8 => Some(BvSort::BvInt { bits: 8, signed: false }),
+            ScalarKind::I16 => Some(BvSort::BvInt { bits: 16, signed: true }),
+            ScalarKind::U16 => Some(BvSort::BvInt { bits: 16, signed: false }),
+            ScalarKind::I32 => Some(BvSort::BvInt { bits: 32, signed: true }),
+            ScalarKind::U32 => Some(BvSort::BvInt { bits: 32, signed: false }),
+            ScalarKind::I64 => Some(BvSort::I64),
+            ScalarKind::U64 => Some(BvSort::U64),
+            _ => None,
+        }
+    }
+
     fn as_str(self) -> &'static str {
         match self {
-            BvSort::Bv64Signed | BvSort::Bv64Unsigned => "(_ BitVec 64)",
+            BvSort::BvInt { .. } => "(_ BitVec 64)",
             BvSort::Bool => "Bool",
         }
     }
 
     fn is_bv(self) -> bool {
-        matches!(self, BvSort::Bv64Signed | BvSort::Bv64Unsigned)
+        matches!(self, BvSort::BvInt { .. })
+    }
+
+    /// True ONLY for 64-bit unsigned (`UInt64`/`USize`), whose sign bit (bit 63) is magnitude.
+    /// Sub-64-bit unsigned types (`UInt8`/`UInt16`/`UInt32`) fit strictly inside `[0, i64::MAX]`
+    /// and interoperate with signed comparisons while preserving their exact narrow width for
+    /// width-sensitive operations like `~` (`BitNot`).
+    fn is_unsigned_64(self) -> bool {
+        matches!(self, BvSort::BvInt { bits: 64, signed: false })
     }
 
     fn is_unsigned(self) -> bool {
-        matches!(self, BvSort::Bv64Unsigned)
+        matches!(self, BvSort::BvInt { signed: false, .. })
     }
 }
 
@@ -114,10 +139,19 @@ impl<'a> BvEncoder<'a> {
     }
 
     fn bitfield_sort(bfl: &BitfieldLayout) -> BvSort {
-        if bfl.backing == ScalarKind::U64 {
-            BvSort::Bv64Unsigned
+        BvSort::from_scalar_kind(bfl.backing).unwrap_or(BvSort::I64)
+    }
+
+    fn var_int_bv_sort(&self, name: &str) -> BvSort {
+        if let Some(&sk) = self.q.int_var_kinds.get(name)
+            && let Some(bs) = BvSort::from_scalar_kind(sk)
+        {
+            return bs;
+        }
+        if self.q.uint64_vars.contains(name) {
+            BvSort::U64
         } else {
-            BvSort::Bv64Signed
+            BvSort::I64
         }
     }
 
@@ -143,11 +177,14 @@ impl<'a> BvEncoder<'a> {
         };
         match name.as_str() {
             "Bool" => Ok(BvSort::Bool),
-            "UInt64" | "USize" | "U64" => Ok(BvSort::Bv64Unsigned),
-            "Int" | "Int64" | "Int32" | "Int16" | "Int8" | "ISize" | "UInt32" | "UInt16"
-            | "UInt8" | "Byte" | "I64" | "I32" | "I16" | "I8" | "U32" | "U16" | "U8" => {
-                Ok(BvSort::Bv64Signed)
-            }
+            "UInt64" | "USize" | "U64" => Ok(BvSort::U64),
+            "Int" | "Int64" | "ISize" | "I64" => Ok(BvSort::I64),
+            "UInt32" | "U32" => Ok(BvSort::BvInt { bits: 32, signed: false }),
+            "UInt16" | "U16" => Ok(BvSort::BvInt { bits: 16, signed: false }),
+            "UInt8" | "Byte" | "U8" => Ok(BvSort::BvInt { bits: 8, signed: false }),
+            "Int32" | "I32" => Ok(BvSort::BvInt { bits: 32, signed: true }),
+            "Int16" | "I16" => Ok(BvSort::BvInt { bits: 16, signed: true }),
+            "Int8" | "I8" => Ok(BvSort::BvInt { bits: 8, signed: true }),
             _ => Err(format!("type `{}` unsupported in exact QF_BV", name)),
         }
     }
@@ -240,12 +277,22 @@ impl<'a> BvEncoder<'a> {
         if l_sort == r_sort {
             return Ok(l_sort);
         }
-        // A non-negative integer literal (e.g. `0`, `0xFFFF`, `16`) adapts cleanly to `Bv64Unsigned`.
-        if l_sort == BvSort::Bv64Unsigned && Self::is_nonneg_int_lit(right) {
-            return Ok(BvSort::Bv64Unsigned);
+        // A non-negative integer literal (e.g. `0`, `0xFFFF`, `16`) adapts cleanly to `U64`.
+        if l_sort.is_unsigned_64() && Self::is_nonneg_int_lit(right) {
+            return Ok(BvSort::U64);
         }
-        if r_sort == BvSort::Bv64Unsigned && Self::is_nonneg_int_lit(left) {
-            return Ok(BvSort::Bv64Unsigned);
+        if r_sort.is_unsigned_64() && Self::is_nonneg_int_lit(left) {
+            return Ok(BvSort::U64);
+        }
+        if !l_sort.is_unsigned_64() && !r_sort.is_unsigned_64() {
+            // Preserve narrow type when combined with an untyped integer literal.
+            if matches!(right.kind, ExprKind::Int(_)) {
+                return Ok(l_sort);
+            }
+            if matches!(left.kind, ExprKind::Int(_)) {
+                return Ok(r_sort);
+            }
+            return Ok(BvSort::I64);
         }
         Err("ambiguous mixed signed/unsigned 64-bit operands in QF_BV".into())
     }
@@ -366,7 +413,7 @@ impl<'a> BvEncoder<'a> {
             let (fs, fsort) = self.encode_expr(fexpr, subst, locals)?;
             let as_bv = match fsort {
                 BvSort::Bool => format!("(ite {} {} {})", fs, Self::fmt_bv64(1), Self::fmt_bv64(0)),
-                BvSort::Bv64Signed | BvSort::Bv64Unsigned => fs,
+                BvSort::BvInt { .. } => fs,
             };
             let masked = if fl.bit_width < 64 {
                 format!("(bvand {} {})", as_bv, Self::fmt_bv64_u64(fl.mask))
@@ -397,13 +444,13 @@ impl<'a> BvEncoder<'a> {
         locals: &BTreeMap<String, BvSort>,
     ) -> Result<(String, BvSort), String> {
         if Self::is_u64_max_expr(expr) {
-            return Ok((Self::fmt_bv64_u64(u64::MAX), BvSort::Bv64Unsigned));
+            return Ok((Self::fmt_bv64_u64(u64::MAX), BvSort::U64));
         }
         match &expr.kind {
-            ExprKind::Int(n) => Ok((Self::fmt_bv64(*n), BvSort::Bv64Signed)),
+            ExprKind::Int(n) => Ok((Self::fmt_bv64(*n), BvSort::I64)),
             ExprKind::UnitValue { value, unit } => Ok((
                 Self::fmt_bv64(taut_syntax::unit_value_scaled(*value, unit)),
-                BvSort::Bv64Signed,
+                BvSort::I64,
             )),
             ExprKind::Bool(b) => Ok((if *b { "true" } else { "false" }.into(), BvSort::Bool)),
             ExprKind::Ident(raw) => {
@@ -413,13 +460,7 @@ impl<'a> BvEncoder<'a> {
                 }
                 if let Some(sort) = self.q.vars.get(mapped).copied() {
                     let bsort = match sort {
-                        SmtSort::Int => {
-                            if self.q.uint64_vars.contains(mapped) {
-                                BvSort::Bv64Unsigned
-                            } else {
-                                BvSort::Bv64Signed
-                            }
-                        }
+                        SmtSort::Int => self.var_int_bv_sort(mapped),
                         SmtSort::Bool => BvSort::Bool,
                         other => return Err(format!("non-BV sort {:?} for `{}`", other, mapped)),
                     };
@@ -427,7 +468,7 @@ impl<'a> BvEncoder<'a> {
                     return Ok((smt_ident(mapped), bsort));
                 }
                 if let Some(&cval) = self.q.const_ints.get(mapped) {
-                    return Ok((Self::fmt_bv64(cval), BvSort::Bv64Signed));
+                    return Ok((Self::fmt_bv64(cval), BvSort::I64));
                 }
                 Err(format!("undeclared var `{}` in QF_BV", mapped))
             }
@@ -440,13 +481,7 @@ impl<'a> BvEncoder<'a> {
                     }
                     if let Some(sort) = self.q.vars.get(&flat_key).copied() {
                         let bsort = match sort {
-                            SmtSort::Int => {
-                                if self.q.uint64_vars.contains(&flat_key) {
-                                    BvSort::Bv64Unsigned
-                                } else {
-                                    BvSort::Bv64Signed
-                                }
-                            }
+                            SmtSort::Int => self.var_int_bv_sort(&flat_key),
                             SmtSort::Bool => BvSort::Bool,
                             other => {
                                 return Err(format!("non-BV sort {:?} for `{}`", other, flat_key));
@@ -508,12 +543,14 @@ impl<'a> BvEncoder<'a> {
                     t_sort
                 } else if t_sort.is_bv() && e_sort.is_bv() {
                     let t_tail = then_block.tail.as_deref();
-                    if t_sort == BvSort::Bv64Unsigned && Self::is_nonneg_int_lit(eb) {
-                        BvSort::Bv64Unsigned
-                    } else if e_sort == BvSort::Bv64Unsigned
+                    if t_sort.is_unsigned_64() && Self::is_nonneg_int_lit(eb) {
+                        BvSort::U64
+                    } else if e_sort.is_unsigned_64()
                         && t_tail.is_some_and(Self::is_nonneg_int_lit)
                     {
-                        BvSort::Bv64Unsigned
+                        BvSort::U64
+                    } else if !t_sort.is_unsigned_64() && !e_sort.is_unsigned_64() {
+                        BvSort::I64
                     } else {
                         return Err("mismatched if branch signedness in QF_BV".into());
                     }
@@ -576,26 +613,46 @@ impl<'a> BvEncoder<'a> {
                 }
                 UnOp::BitNot => {
                     let (s, sort) = self.encode_expr(inner, subst, locals)?;
-                    if !sort.is_bv() {
-                        return Err("bitnot on non-BV in QF_BV".into());
+                    match sort {
+                        BvSort::BvInt { bits, signed } => {
+                            if !signed && bits < 64 {
+                                let mask = (1u64 << bits) - 1;
+                                Ok((
+                                    format!("(bvand (bvnot {}) {})", s, Self::fmt_bv64_u64(mask)),
+                                    sort,
+                                ))
+                            } else if signed && bits < 64 {
+                                Ok((
+                                    format!(
+                                        "((_ sign_extend {}) ((_ extract {} 0) (bvnot {})))",
+                                        64 - bits,
+                                        bits - 1,
+                                        s
+                                    ),
+                                    sort,
+                                ))
+                            } else {
+                                Ok((format!("(bvnot {})", s), sort))
+                            }
+                        }
+                        BvSort::Bool => Err("bitnot on non-BV in QF_BV".into()),
                     }
-                    Ok((format!("(bvnot {})", s), sort))
                 }
                 UnOp::Neg => {
                     if let ExprKind::Int(n) = inner.kind
                         && n != i64::MIN
                     {
-                        return Ok((Self::fmt_bv64(-n), BvSort::Bv64Signed));
+                        return Ok((Self::fmt_bv64(-n), BvSort::I64));
                     }
                     let (s, sort) = self.encode_expr(inner, subst, locals)?;
-                    if sort != BvSort::Bv64Signed {
+                    if !sort.is_bv() || sort.is_unsigned() {
                         return Err("unary negation on non-signed-BV in QF_BV".into());
                     }
                     if !self.in_wrapping {
                         self.checked_no_ovf
                             .push(format!("(not (= {} #x8000000000000000))", s));
                     }
-                    Ok((format!("(bvneg {})", s), BvSort::Bv64Signed))
+                    Ok((format!("(bvneg {})", s), sort))
                 }
             },
             ExprKind::Cast { expr: inner, ty } => {
@@ -606,41 +663,41 @@ impl<'a> BvEncoder<'a> {
                 if tname == "Bool" {
                     return match i_sort {
                         BvSort::Bool => Ok((is, BvSort::Bool)),
-                        BvSort::Bv64Signed | BvSort::Bv64Unsigned => {
+                        BvSort::BvInt { .. } => {
                             Ok((format!("(not (= {} {}))", is, Self::fmt_bv64(0)), BvSort::Bool))
                         }
                     };
                 }
                 let as_bv = match i_sort {
-                    BvSort::Bv64Signed | BvSort::Bv64Unsigned => is,
+                    BvSort::BvInt { .. } => is,
                     BvSort::Bool => format!("(ite {} {} {})", is, Self::fmt_bv64(1), Self::fmt_bv64(0)),
                 };
                 match tname.as_str() {
-                    "Int" | "Int64" | "ISize" | "I64" => Ok((as_bv, BvSort::Bv64Signed)),
-                    "UInt64" | "USize" | "U64" => Ok((as_bv, BvSort::Bv64Unsigned)),
+                    "Int" | "Int64" | "ISize" | "I64" => Ok((as_bv, BvSort::I64)),
+                    "UInt64" | "USize" | "U64" => Ok((as_bv, BvSort::U64)),
                     "UInt32" | "U32" => Ok((
                         format!("(bvand {} #x00000000ffffffff)", as_bv),
-                        BvSort::Bv64Signed,
+                        BvSort::BvInt { bits: 32, signed: false },
                     )),
                     "UInt16" | "U16" => Ok((
                         format!("(bvand {} #x000000000000ffff)", as_bv),
-                        BvSort::Bv64Signed,
+                        BvSort::BvInt { bits: 16, signed: false },
                     )),
                     "UInt8" | "Byte" | "U8" => Ok((
                         format!("(bvand {} #x00000000000000ff)", as_bv),
-                        BvSort::Bv64Signed,
+                        BvSort::BvInt { bits: 8, signed: false },
                     )),
                     "Int32" | "I32" => Ok((
                         format!("((_ sign_extend 32) ((_ extract 31 0) {}))", as_bv),
-                        BvSort::Bv64Signed,
+                        BvSort::BvInt { bits: 32, signed: true },
                     )),
                     "Int16" | "I16" => Ok((
                         format!("((_ sign_extend 48) ((_ extract 15 0) {}))", as_bv),
-                        BvSort::Bv64Signed,
+                        BvSort::BvInt { bits: 16, signed: true },
                     )),
                     "Int8" | "I8" => Ok((
                         format!("((_ sign_extend 56) ((_ extract 7 0) {}))", as_bv),
-                        BvSort::Bv64Signed,
+                        BvSort::BvInt { bits: 8, signed: true },
                     )),
                     other => Err(format!("cast to `{}` unsupported in QF_BV", other)),
                 }
@@ -698,10 +755,16 @@ impl<'a> BvEncoder<'a> {
                         if !l_sort.is_bv() || !r_sort.is_bv() {
                             return Err("bitwise op on non-BV".into());
                         }
-                        let out_sort = if l_sort.is_unsigned() || r_sort.is_unsigned() {
-                            BvSort::Bv64Unsigned
+                        let out_sort = if l_sort == r_sort {
+                            l_sort
+                        } else if l_sort.is_unsigned_64() || r_sort.is_unsigned_64() {
+                            BvSort::U64
+                        } else if matches!(right.kind, ExprKind::Int(_)) {
+                            l_sort
+                        } else if matches!(left.kind, ExprKind::Int(_)) {
+                            r_sort
                         } else {
-                            BvSort::Bv64Signed
+                            BvSort::I64
                         };
                         let sym = match op {
                             BinOp::BitAnd => "bvand",
@@ -713,7 +776,7 @@ impl<'a> BvEncoder<'a> {
                     }
                     BinOp::Add | BinOp::Sub | BinOp::Mul => {
                         let out_sort = Self::unify_bv_pair_sort(left, l_sort, right, r_sort)?;
-                        self.push_checked_arith_no_ovf(*op, &ls, &rs, out_sort.is_unsigned());
+                        self.push_checked_arith_no_ovf(*op, &ls, &rs, out_sort.is_unsigned_64());
                         let sym = match op {
                             BinOp::Add => "bvadd",
                             BinOp::Sub => "bvsub",
@@ -750,7 +813,7 @@ impl<'a> BvEncoder<'a> {
                     }
                     BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                         let cmp_sort = Self::unify_bv_pair_sort(left, l_sort, right, r_sort)?;
-                        let sym = match (op, cmp_sort.is_unsigned()) {
+                        let sym = match (op, cmp_sort.is_unsigned_64()) {
                             (BinOp::Lt, false) => "bvslt",
                             (BinOp::Le, false) => "bvsle",
                             (BinOp::Gt, false) => "bvsgt",
@@ -859,9 +922,13 @@ impl<'a> BvEncoder<'a> {
                 for (p, s) in f.params.iter().zip(slots.iter()) {
                     let p_sort = self.ty_to_bv_sort(&p.ty)?;
                     let (a_s, a_sort) = self.encode_expr(&s.arg.value, subst, locals)?;
-                    if a_sort != p_sort
-                        && !(p_sort == BvSort::Bv64Unsigned && Self::is_nonneg_int_lit(&s.arg.value))
-                    {
+                    let compatible = a_sort == p_sort
+                        || (a_sort.is_bv()
+                            && p_sort.is_bv()
+                            && (a_sort.is_unsigned_64() == p_sort.is_unsigned_64()
+                                || (p_sort.is_unsigned_64()
+                                    && Self::is_nonneg_int_lit(&s.arg.value))));
+                    if !compatible {
                         return Err(format!("arg sort mismatch calling `{}` in QF_BV", fname));
                     }
                     enc_args.push(a_s);
@@ -1192,13 +1259,7 @@ pub(super) fn try_solve_exact_qfbv(q: &SmtQuery) -> Option<SmtOutcome> {
     }
     for (lhs, rhs, s) in &q.raw_bindings {
         let lhs_sort = match q.vars.get(lhs).copied() {
-            Some(SmtSort::Int) => {
-                if q.uint64_vars.contains(lhs) {
-                    BvSort::Bv64Unsigned
-                } else {
-                    BvSort::Bv64Signed
-                }
-            }
+            Some(SmtSort::Int) => enc.var_int_bv_sort(lhs),
             Some(SmtSort::Bool) => BvSort::Bool,
             _ => {
                 all_premises_encoded = false;
@@ -1302,7 +1363,7 @@ pub(super) fn try_solve_exact_qfbv(q: &SmtQuery) -> Option<SmtOutcome> {
         model_vars.insert(
             vname.clone(),
             match bsort {
-                BvSort::Bv64Signed | BvSort::Bv64Unsigned => SmtSort::Int,
+                BvSort::BvInt { .. } => SmtSort::Int,
                 BvSort::Bool => SmtSort::Bool,
             },
         );

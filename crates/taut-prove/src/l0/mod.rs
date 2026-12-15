@@ -1,6 +1,7 @@
 mod bitpack;
 mod bytes;
 mod ctfe;
+mod domain;
 mod eval;
 mod float;
 mod rref;
@@ -11,285 +12,13 @@ pub use bytes::{
     parse_bytes_read_op_name, parse_bytes_write_call, parse_bytes_write_op_name,
 };
 pub use ctfe::CtfeVal;
+pub use domain::{AbsInt, Congruence, Interval};
 pub use float::AffineFloat;
 use float::FloatPrec;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use taut_syntax::*;
-
-/// Closed integer interval [min, max] in mathematical integers (i128 to avoid overflow during analysis).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Interval {
-    pub min: i128,
-    pub max: i128,
-}
-
-impl Interval {
-    pub const FULL_I64: Interval = Interval {
-        min: i64::MIN as i128,
-        max: i64::MAX as i128,
-    };
-
-    pub fn exact(v: i128) -> Self {
-        Self { min: v, max: v }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.min > self.max
-    }
-
-    pub fn intersect(self, other: Interval) -> Interval {
-        Interval {
-            min: self.min.max(other.min),
-            max: self.max.min(other.max),
-        }
-    }
-
-    pub fn join(self, other: Interval) -> Interval {
-        Interval {
-            min: self.min.min(other.min),
-            max: self.max.max(other.max),
-        }
-    }
-
-    pub fn fits_i64(&self) -> bool {
-        self.min >= i64::MIN as i128 && self.max <= i64::MAX as i128
-    }
-
-    pub fn add(self, other: Interval) -> Interval {
-        Interval {
-            min: self.min.saturating_add(other.min),
-            max: self.max.saturating_add(other.max),
-        }
-    }
-
-    pub fn sub(self, other: Interval) -> Interval {
-        Interval {
-            min: self.min.saturating_sub(other.max),
-            max: self.max.saturating_sub(other.min),
-        }
-    }
-
-    pub fn mul(self, other: Interval) -> Interval {
-        let products = [
-            self.min.saturating_mul(other.min),
-            self.min.saturating_mul(other.max),
-            self.max.saturating_mul(other.min),
-            self.max.saturating_mul(other.max),
-        ];
-        Interval {
-            min: *products.iter().min().unwrap(),
-            max: *products.iter().max().unwrap(),
-        }
-    }
-}
-
-/// Congruence domain: `x ≡ rem (mod modulus)`. `modulus == 1` means TOP (unknown).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Congruence {
-    pub modulus: i128,
-    pub rem: i128,
-}
-
-impl Congruence {
-    pub const TOP: Congruence = Congruence { modulus: 1, rem: 0 };
-
-    pub fn new(modulus: i128, rem: i128) -> Self {
-        let m = modulus.abs().max(1);
-        let r = rem.rem_euclid(m);
-        Self { modulus: m, rem: r }
-    }
-
-    pub fn exact(v: i128) -> Self {
-        Self {
-            modulus: 0, // 0 denotes exact constant `rem`
-            rem: v,
-        }
-    }
-
-    pub fn gcd(mut a: i128, mut b: i128) -> i128 {
-        a = a.abs();
-        b = b.abs();
-        while b != 0 {
-            let t = a % b;
-            a = b;
-            b = t;
-        }
-        a
-    }
-
-    pub fn add(self, other: Congruence) -> Congruence {
-        if self.modulus == 0 && other.modulus == 0 {
-            return Congruence::exact(self.rem.saturating_add(other.rem));
-        }
-        let m = Self::gcd(self.modulus, other.modulus);
-        if m == 0 {
-            Congruence::TOP
-        } else {
-            Congruence::new(m, self.rem + other.rem)
-        }
-    }
-
-    pub fn sub(self, other: Congruence) -> Congruence {
-        if self.modulus == 0 && other.modulus == 0 {
-            return Congruence::exact(self.rem.saturating_sub(other.rem));
-        }
-        let m = Self::gcd(self.modulus, other.modulus);
-        if m == 0 {
-            Congruence::TOP
-        } else {
-            Congruence::new(m, self.rem - other.rem)
-        }
-    }
-
-    pub fn mul(self, other: Congruence) -> Congruence {
-        if self.modulus == 0 && other.modulus == 0 {
-            return Congruence::exact(self.rem.saturating_mul(other.rem));
-        }
-        if self.modulus == 0 {
-            let c = self.rem;
-            return Congruence::new((c.abs() * other.modulus).max(1), c * other.rem);
-        }
-        if other.modulus == 0 {
-            let c = other.rem;
-            return Congruence::new((c.abs() * self.modulus).max(1), c * self.rem);
-        }
-        let g = Self::gcd(
-            Self::gcd(self.modulus * other.modulus, self.modulus * other.rem),
-            other.modulus * self.rem,
-        );
-        if g == 0 {
-            Congruence::TOP
-        } else {
-            Congruence::new(g, self.rem * other.rem)
-        }
-    }
-
-    pub fn implies_mod_eq(self, m: i128, r: i128) -> Option<bool> {
-        if m <= 0 {
-            return None;
-        }
-        let target = r.rem_euclid(m);
-        if self.modulus == 0 {
-            return Some(self.rem.rem_euclid(m) == target);
-        }
-        if self.modulus % m == 0 {
-            Some(self.rem.rem_euclid(m) == target)
-        } else {
-            None
-        }
-    }
-
-    pub fn meet(self, other: Congruence) -> Congruence {
-        if self.modulus == 0 {
-            return self;
-        }
-        if other.modulus == 0 {
-            return other;
-        }
-        if self.modulus >= other.modulus {
-            self
-        } else {
-            other
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AbsInt {
-    pub interval: Interval,
-    pub cong: Congruence,
-    pub non_zero: bool,
-}
-
-impl AbsInt {
-    pub fn top() -> Self {
-        Self {
-            interval: Interval::FULL_I64,
-            cong: Congruence::TOP,
-            non_zero: false,
-        }
-    }
-
-    pub fn exact(v: i128) -> Self {
-        Self {
-            interval: Interval::exact(v),
-            cong: Congruence::exact(v),
-            non_zero: v != 0,
-        }
-    }
-
-    /// Construct an abstract integer directly from an exact `Interval` without clamping to
-    /// `Interval::FULL_I64` (essential for `UInt64`, whose domain `[0, u64::MAX]` exceeds `i64::MAX`).
-    pub fn from_interval(iv: Interval) -> Self {
-        Self {
-            interval: iv,
-            cong: if iv.min == iv.max {
-                Congruence::exact(iv.min)
-            } else {
-                Congruence::TOP
-            },
-            non_zero: iv.min > 0 || iv.max < 0,
-        }
-    }
-
-    /// Meet two abstract integers while never letting an unknown `Interval::FULL_I64` fallback
-    /// (`AbsInt::top()`) unsoundly clamp a wider `UInt64` interval (`max > i64::MAX`) down to `i64::MAX`.
-    pub fn meet_preserving_wide(self, other: Self) -> Self {
-        let interval = if other.interval == Interval::FULL_I64 && self.interval.max > i64::MAX as i128 {
-            self.interval
-        } else if self.interval == Interval::FULL_I64 && other.interval.max > i64::MAX as i128 {
-            other.interval
-        } else {
-            self.interval.intersect(other.interval)
-        };
-        Self {
-            interval,
-            cong: self.cong.meet(other.cong),
-            non_zero: self.non_zero || other.non_zero || interval.min > 0 || interval.max < 0,
-        }
-    }
-
-    pub fn refine_interval(mut self, iv: Interval) -> Self {
-        self.interval = self.interval.intersect(iv);
-        if self.interval.min > 0 || self.interval.max < 0 {
-            self.non_zero = true;
-        }
-        if self.interval.min == self.interval.max {
-            self.cong = Congruence::exact(self.interval.min);
-        }
-        self
-    }
-
-    pub fn refine_cong(mut self, c: Congruence) -> Self {
-        self.cong = self.cong.meet(c);
-        if c.modulus > 1 && c.rem != 0 {
-            self.non_zero = true;
-        }
-        self
-    }
-
-    pub fn join(self, other: Self) -> Self {
-        let interval = self.interval.join(other.interval);
-        let cong = if self.cong == other.cong {
-            self.cong
-        } else {
-            Congruence::TOP
-        };
-        let non_zero = (self.non_zero && other.non_zero)
-            || interval.min > 0
-            || interval.max < 0;
-        Self {
-            interval,
-            cong,
-            non_zero,
-        }
-    }
-}
-
-/// Internal floating-point precision tag for strictly sound L0 float interval arithmetic
-/// and NaN-aware comparison reasoning across `Float64`, `Float32`, `Float16`, and `BFloat16`.
 
 pub fn key_matches_var(key: &str, name: &str) -> bool {
     if key == name {
@@ -427,6 +156,10 @@ pub struct L0Env {
     pub nonzero_floats: BTreeSet<String>,
     /// Known scalar float precision (`F64` / `F32` / `F16` / `BF16`) of variables and record fields.
     pub float_precisions: BTreeMap<String, ScalarKind>,
+    /// Known integer scalar width & signedness (`I8..I64`, `U8..U64`) of variables and record fields.
+    /// Used by width-sensitive operators such as bitwise complement (`~`) so narrow unsigned values
+    /// (`~(0 as UInt8) == 255`) are never unsoundly modeled as signed 64-bit (`-1`).
+    pub int_kinds: BTreeMap<String, ScalarKind>,
     /// Known-bits `(must_ones, possible_ones)` abstract domain for non-negative 64-bit integers
     /// (`actual & !possible_ones == 0` and `actual & must_ones == must_ones`), enabling zero-annotation
     /// L0 proofs of disjoint bitfield ORs (`(lhs & rhs) == 0`) and exact narrow-width `UInt32` fits.
@@ -593,13 +326,34 @@ impl L0Env {
         self.pure_fns.get(fname)
     }
 
+    /// Centralized `@verify.opaque` body-visibility gate for ALL L0 body-inspecting paths
+    /// (predicate unfolding, bitmask body inference, float body summaries, and CTFE).
+    /// Returns `true` iff `f` is marked `@verify.opaque` and has NOT been revealed in this scope.
+    pub fn is_fn_body_opaque_key(&self, lookup_key: &str, f: &FnDecl) -> bool {
+        let has_opaque = f.attrs.iter().any(|a| {
+            let n = a.name.as_str();
+            n == "verify.opaque" || n == "opaque" || n.ends_with(".opaque")
+        });
+        has_opaque && !self.revealed_fns.contains(&f.name) && !self.revealed_fns.contains(lookup_key)
+    }
+
+    pub fn is_fn_body_opaque(&self, f: &FnDecl) -> bool {
+        self.is_fn_body_opaque_key(&f.name, f)
+    }
+
+    /// Resolves a pure function ONLY when its body is visible in the current scope (not hidden by
+    /// an unrevealed `@verify.opaque` attribute). Use this for any L0 pass that inspects `f.body`.
+    pub fn resolve_visible_pure_fn<'a>(
+        &'a self,
+        fname: &str,
+        args: &[CallArg],
+        self_var: Option<&str>,
+    ) -> Option<&'a FnDecl> {
+        self.resolve_pure_fn(fname, args, self_var)
+            .filter(|f| !self.is_fn_body_opaque_key(fname, f))
+    }
+
     fn resolve_pure_fn_ctfe<'a>(&'a self, name: &str, vals: &[CtfeVal]) -> Option<&'a FnDecl> {
-        let is_opaque_hidden = |f: &FnDecl| {
-            f.attrs.iter().any(|a| {
-                let n = a.name.as_str();
-                n == "verify.opaque" || n == "opaque" || n.ends_with(".opaque")
-            }) && !self.revealed_fns.contains(&f.name)
-        };
         if let Some(cands) = self.pure_fn_overloads.get(name) {
             let mut matched: Option<&FnDecl> = None;
             for f in cands {
@@ -618,9 +372,85 @@ impl L0Env {
                     matched = Some(f);
                 }
             }
-            return matched.filter(|f| !is_opaque_hidden(f));
+            return matched.filter(|f| !self.is_fn_body_opaque_key(name, f));
         }
-        self.pure_fns.get(name).filter(|f| !is_opaque_hidden(f))
+        self.pure_fns
+            .get(name)
+            .filter(|f| !self.is_fn_body_opaque_key(name, f))
+    }
+
+    /// Resolves the known integer `ScalarKind` (width & signedness) of `expr` for width-sensitive
+    /// bitwise operators (`~`). Returns `None` (fail closed) whenever the width/signedness cannot
+    /// be determined unambiguously.
+    pub fn expr_int_scalar_kind(&self, expr: &Expr, self_var: Option<&str>) -> Option<ScalarKind> {
+        match &expr.kind {
+            ExprKind::Int(_) | ExprKind::UnitValue { .. } => Some(ScalarKind::I64),
+            ExprKind::Cast { ty, .. } => self.resolve_base_scalar(ty).filter(|sk| sk.is_int()),
+            ExprKind::Ident(s) => {
+                let key = resolve_self(s, self_var);
+                self.int_kinds.get(&key).copied()
+            }
+            ExprKind::Field { .. } | ExprKind::TupleIndex { .. } | ExprKind::Old(_) => {
+                expr_var_name(expr, self_var).and_then(|k| self.int_kinds.get(&k).copied())
+            }
+            ExprKind::Unary {
+                op: UnOp::Neg | UnOp::BitNot,
+                expr: inner,
+            } => self.expr_int_scalar_kind(inner, self_var),
+            ExprKind::Binary { op, left, right } => match op {
+                BinOp::Shl | BinOp::Shr => self.expr_int_scalar_kind(left, self_var),
+                BinOp::Add
+                | BinOp::Sub
+                | BinOp::Mul
+                | BinOp::Div
+                | BinOp::Mod
+                | BinOp::BitAnd
+                | BinOp::BitOr
+                | BinOp::BitXor => {
+                    let lk = self.expr_int_scalar_kind(left, self_var);
+                    let rk = self.expr_int_scalar_kind(right, self_var);
+                    match (lk, rk) {
+                        (Some(a), Some(b)) if a == b => Some(a),
+                        (Some(a), Some(ScalarKind::I64)) if matches!(right.kind, ExprKind::Int(_)) => {
+                            Some(a)
+                        }
+                        (Some(ScalarKind::I64), Some(b)) if matches!(left.kind, ExprKind::Int(_)) => {
+                            Some(b)
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            },
+            ExprKind::Call { callee, args } => {
+                if let ExprKind::Ident(fname) = &callee.kind {
+                    if matches!(fname.as_str(), "len" | "bytes_len") {
+                        return Some(ScalarKind::I64);
+                    }
+                    if let Some(fdecl) = self.resolve_pure_fn(fname, args, self_var) {
+                        return fdecl
+                            .ret_ty
+                            .as_ref()
+                            .and_then(|rt| self.resolve_base_scalar(rt))
+                            .filter(|sk| sk.is_int());
+                    }
+                }
+                if let ExprKind::Field { target, field } = &callee.kind {
+                    if matches!(field.as_str(), "len" | "byte_len" | "size") && args.is_empty() {
+                        return Some(ScalarKind::I64);
+                    }
+                    if field == "raw" && args.is_empty() {
+                        return self.expr_int_scalar_kind(target, self_var);
+                    }
+                }
+                None
+            }
+            ExprKind::Block(b) | ExprKind::Wrapping(b) if b.stmts.is_empty() => b
+                .tail
+                .as_deref()
+                .and_then(|t| self.expr_int_scalar_kind(t, self_var)),
+            _ => None,
+        }
     }
 
     pub fn set_int(&mut self, name: impl Into<String>, val: AbsInt) {
@@ -886,7 +716,7 @@ impl L0Env {
             }
             ExprKind::Call { callee, args } if depth < 4 => {
                 if let ExprKind::Ident(fname) = &callee.kind {
-                    if let Some(fdecl) = self.resolve_pure_fn(fname, args, self_var) {
+                    if let Some(fdecl) = self.resolve_visible_pure_fn(fname, args, self_var) {
                         if !self.rec_cycle_fns.contains(&fdecl.name)
                             && fdecl.body.stmts.is_empty()
                             && let Some(body_expr) = &fdecl.body.tail
@@ -1345,6 +1175,7 @@ impl L0Env {
         self.finite_floats.retain(|k| !key_matches_var(k, name));
         self.nonzero_floats.retain(|k| !key_matches_var(k, name));
         self.float_precisions.retain(|k, _| !key_matches_var(k, name));
+        self.int_kinds.retain(|k, _| !key_matches_var(k, name));
         self.bit_masks.retain(|k, _| !key_matches_var(k, name));
         self.bit_pack_bindings
             .retain(|k, spec| !key_matches_var(k, name) && !spec.mentions_var(name));
@@ -1461,6 +1292,15 @@ impl L0Env {
         for (ok, nk, sk) in prec_moves {
             self.float_precisions.remove(&ok);
             self.float_precisions.entry(nk).or_insert(sk);
+        }
+        let int_kind_moves: Vec<(String, String, ScalarKind)> = self
+            .int_kinds
+            .iter()
+            .filter_map(|(k, &sk)| rename_key_var(k, old_sym, new_sym).map(|nk| (k.clone(), nk, sk)))
+            .collect();
+        for (ok, nk, sk) in int_kind_moves {
+            self.int_kinds.remove(&ok);
+            self.int_kinds.entry(nk).or_insert(sk);
         }
         let mask_moves: Vec<(String, String, (u64, u64))> = self
             .bit_masks
@@ -1800,8 +1640,21 @@ impl L0Env {
                 self.eval_const_int(right, self_var),
             ) {
                 if op == BinOp::Eq && m > 0 {
-                    let cur = self.get_int(&var);
-                    self.set_int(var, cur.refine_cong(Congruence::new(m, r)));
+                    if r > -m && r < m {
+                        let mut cur = self.get_int(&var).refine_cong(Congruence::new(m, r));
+                        if r > 0 {
+                            cur = cur.refine_interval(Interval {
+                                min: r,
+                                max: cur.interval.max,
+                            });
+                        } else if r < 0 {
+                            cur = cur.refine_interval(Interval {
+                                min: cur.interval.min,
+                                max: r,
+                            });
+                        }
+                        self.set_int(var, cur);
+                    }
                     return;
                 }
                 if op == BinOp::Ne && m == 2 && r == 0 {
@@ -1811,7 +1664,9 @@ impl L0Env {
                 }
                 if op == BinOp::Ne && m == 2 && r == 1 {
                     let cur = self.get_int(&var);
-                    self.set_int(var, cur.refine_cong(Congruence::new(2, 0)));
+                    if cur.interval.min >= 0 {
+                        self.set_int(var, cur.refine_cong(Congruence::new(2, 0)));
+                    }
                     return;
                 }
             }
@@ -1824,9 +1679,17 @@ impl L0Env {
         ) {
             let mut cur = self.get_int(&var);
             match op {
-                BinOp::Gt => cur = cur.refine_interval(Interval { min: c.saturating_add(1), max: cur.interval.max }),
+                BinOp::Gt => {
+                    if let Some(c1) = c.checked_add(1).filter(|&v| v < i128::MAX) {
+                        cur = cur.refine_interval(Interval { min: c1, max: cur.interval.max });
+                    }
+                }
                 BinOp::Ge => cur = cur.refine_interval(Interval { min: c, max: cur.interval.max }),
-                BinOp::Lt => cur = cur.refine_interval(Interval { min: cur.interval.min, max: c.saturating_sub(1) }),
+                BinOp::Lt => {
+                    if let Some(c1) = c.checked_sub(1).filter(|&v| v > i128::MIN) {
+                        cur = cur.refine_interval(Interval { min: cur.interval.min, max: c1 });
+                    }
+                }
                 BinOp::Le => cur = cur.refine_interval(Interval { min: cur.interval.min, max: c }),
                 BinOp::Eq => cur = cur.refine_interval(Interval::exact(c)),
                 BinOp::Ne => {
@@ -1834,15 +1697,19 @@ impl L0Env {
                         cur.non_zero = true;
                     }
                     if cur.interval.min == c && c < cur.interval.max {
-                        cur = cur.refine_interval(Interval {
-                            min: c + 1,
-                            max: cur.interval.max,
-                        });
+                        if let Some(c1) = c.checked_add(1).filter(|&v| v < i128::MAX) {
+                            cur = cur.refine_interval(Interval {
+                                min: c1,
+                                max: cur.interval.max,
+                            });
+                        }
                     } else if cur.interval.max == c && c > cur.interval.min {
-                        cur = cur.refine_interval(Interval {
-                            min: cur.interval.min,
-                            max: c - 1,
-                        });
+                        if let Some(c1) = c.checked_sub(1).filter(|&v| v > i128::MIN) {
+                            cur = cur.refine_interval(Interval {
+                                min: cur.interval.min,
+                                max: c1,
+                            });
+                        }
                     }
                 }
                 _ => {}
@@ -1967,13 +1834,14 @@ impl L0Env {
                             }
                             let lo_min = self.get_int(&lo).interval.min;
                             let hi_max = self.get_int(&hi).interval.max;
+                            let max_bound = if d_lo_hi <= -1 && hi_max != i128::MAX {
+                                hi_max.checked_sub(1).filter(|&v| v > i128::MIN).unwrap_or(hi_max)
+                            } else {
+                                hi_max
+                            };
                             let cur = self.get_int(&var).refine_interval(Interval {
                                 min: lo_min,
-                                max: if d_lo_hi <= -1 {
-                                    hi_max.saturating_sub(1)
-                                } else {
-                                    hi_max
-                                },
+                                max: max_bound,
                             });
                             self.set_int(var, cur);
                         }
@@ -2022,9 +1890,21 @@ impl L0Env {
             let mut cur = self.get_int(&var);
             match op {
                 BinOp::Le => cur = cur.refine_interval(Interval { min: cur.interval.min, max: ri.max }),
-                BinOp::Lt => cur = cur.refine_interval(Interval { min: cur.interval.min, max: ri.max.saturating_sub(1) }),
+                BinOp::Lt => {
+                    if !ri.is_unbounded_max()
+                        && let Some(hi1) = ri.max.checked_sub(1).filter(|&v| v > i128::MIN)
+                    {
+                        cur = cur.refine_interval(Interval { min: cur.interval.min, max: hi1 });
+                    }
+                }
                 BinOp::Ge => cur = cur.refine_interval(Interval { min: ri.min, max: cur.interval.max }),
-                BinOp::Gt => cur = cur.refine_interval(Interval { min: ri.min.saturating_add(1), max: cur.interval.max }),
+                BinOp::Gt => {
+                    if !ri.is_unbounded_min()
+                        && let Some(lo1) = ri.min.checked_add(1).filter(|&v| v < i128::MAX)
+                    {
+                        cur = cur.refine_interval(Interval { min: lo1, max: cur.interval.max });
+                    }
+                }
                 BinOp::Eq => cur = cur.refine_interval(ri),
                 _ => {}
             }
@@ -2035,9 +1915,21 @@ impl L0Env {
             let mut cur = self.get_int(&var);
             match op {
                 BinOp::Ge => cur = cur.refine_interval(Interval { min: cur.interval.min, max: li.max }),
-                BinOp::Gt => cur = cur.refine_interval(Interval { min: cur.interval.min, max: li.max.saturating_sub(1) }),
+                BinOp::Gt => {
+                    if !li.is_unbounded_max()
+                        && let Some(hi1) = li.max.checked_sub(1).filter(|&v| v > i128::MIN)
+                    {
+                        cur = cur.refine_interval(Interval { min: cur.interval.min, max: hi1 });
+                    }
+                }
                 BinOp::Le => cur = cur.refine_interval(Interval { min: li.min, max: cur.interval.max }),
-                BinOp::Lt => cur = cur.refine_interval(Interval { min: li.min.saturating_add(1), max: cur.interval.max }),
+                BinOp::Lt => {
+                    if !li.is_unbounded_min()
+                        && let Some(lo1) = li.min.checked_add(1).filter(|&v| v < i128::MAX)
+                    {
+                        cur = cur.refine_interval(Interval { min: lo1, max: cur.interval.max });
+                    }
+                }
                 BinOp::Eq => cur = cur.refine_interval(li),
                 _ => {}
             }

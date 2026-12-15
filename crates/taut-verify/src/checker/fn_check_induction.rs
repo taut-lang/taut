@@ -1168,6 +1168,12 @@ impl CheckerCtx {
                     if var_name != "_" {
                         smt_int_vars.insert(var_name.to_string());
                     }
+                    if var_name != "_" {
+                        env.int_kinds.insert(var_name.to_string(), sk);
+                        self.fn_state
+                            .cur_int_var_kinds
+                            .insert(var_name.to_string(), sk);
+                    }
                     if let (Some(lo), Some(hi)) = (sk.min_i128(), sk.max_i128()) {
                         if sk != ScalarKind::I64 {
                             env.set_int(

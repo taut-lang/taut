@@ -1304,7 +1304,22 @@ pub(super) fn eval_const_int(
             let v = eval_const_int(inner, consts, layout)?;
             match op {
                 UnOp::Neg => Some(v.wrapping_neg()),
-                UnOp::BitNot => Some(!v),
+                UnOp::BitNot => {
+                    if let ExprKind::Cast { ty: TypeExpr::Named { name, .. }, .. } = &inner.kind
+                        && let Some(sk) = ScalarKind::from_name(name)
+                    {
+                        return Some(match sk {
+                            ScalarKind::U8 => ((!v) as u8) as i64,
+                            ScalarKind::U16 => ((!v) as u16) as i64,
+                            ScalarKind::U32 => ((!v) as u32) as i64,
+                            ScalarKind::I8 => ((!v) as i8) as i64,
+                            ScalarKind::I16 => ((!v) as i16) as i64,
+                            ScalarKind::I32 => ((!v) as i32) as i64,
+                            _ => !v,
+                        });
+                    }
+                    Some(!v)
+                }
                 UnOp::Not => None,
             }
         }

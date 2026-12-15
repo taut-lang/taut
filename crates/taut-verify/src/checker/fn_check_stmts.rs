@@ -722,6 +722,14 @@ impl CheckerCtx {
                          id: Default::default() };
                         env.assume_expr(&bind_eq, None);
                     }
+                    if name != "_"
+                        && let Some(sk) = self
+                            .scalar_kind_of_ty(&effective_ty)
+                            .filter(|sk| sk.is_int())
+                    {
+                        env.int_kinds.insert(name.clone(), sk);
+                        self.fn_state.cur_int_var_kinds.insert(name.clone(), sk);
+                    }
                     if let Some(fsort) = self.float_sort_of_ty(&effective_ty) {
                         self.fn_state.cur_float_sorts.insert(name.clone(), fsort);
                         if let Some(sk) = target_fscalar {
@@ -1355,28 +1363,30 @@ impl CheckerCtx {
                         self.check_unused_must_use_expr(&dtail, &cur_fn.name, &d_types, dtail.span);
                     }
                 }
-                Stmt::Ghost { body, .. } => {
-                    // Ghost verification block: prove assertions & invoke lemmas, propagate proved
-                    // facts back into the enclosing verification environment, zero runtime footprint!
-                    let prev_ghost = self.fn_state.in_ghost;
-                    let prev_ghost_locals = self.fn_state.cur_ghost_local_vars.clone();
-                    self.fn_state.in_ghost = true;
-                    let mut g_types = var_types.clone();
-                    let mut g_mut = mutable_vars.clone();
-                    let mut g_sr = false;
-                    let _ = self.check_block(
-                        body,
-                        cur_fn,
-                        env,
-                        smt_int_vars,
-                        smt_premises,
-                        &mut g_types,
-                        &mut g_mut,
-                        active_mutate,
-                        &mut g_sr,
-                    );
-                    self.fn_state.in_ghost = prev_ghost;
-                    self.fn_state.cur_ghost_local_vars = prev_ghost_locals;
+                Stmt::Ghost { body, proof_steps, .. } => {
+                    if proof_steps.is_none() {
+                        // Ghost verification block: prove assertions & invoke lemmas, propagate proved
+                        // facts back into the enclosing verification environment, zero runtime footprint!
+                        let prev_ghost = self.fn_state.in_ghost;
+                        let prev_ghost_locals = self.fn_state.cur_ghost_local_vars.clone();
+                        self.fn_state.in_ghost = true;
+                        let mut g_types = var_types.clone();
+                        let mut g_mut = mutable_vars.clone();
+                        let mut g_sr = false;
+                        let _ = self.check_block(
+                            body,
+                            cur_fn,
+                            env,
+                            smt_int_vars,
+                            smt_premises,
+                            &mut g_types,
+                            &mut g_mut,
+                            active_mutate,
+                            &mut g_sr,
+                        );
+                        self.fn_state.in_ghost = prev_ghost;
+                        self.fn_state.cur_ghost_local_vars = prev_ghost_locals;
+                    }
                 }
                 Stmt::Break { label, value, span } => {
                     let target = if let Some(lbl) = label {
