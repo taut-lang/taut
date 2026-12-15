@@ -27,31 +27,6 @@ fn has_balanced_parens_outside_quotes(s: &str) -> bool {
     depth == 0
 }
 
-fn eval_llvm_sym_handle_partial<F>(expr: &BvExpr, f: &F) -> Option<BvExpr>
-where
-    F: Fn(i64) -> Option<BvExpr>,
-{
-    match expr {
-        BvExpr::Const(hid) => f(*hid),
-        BvExpr::Ite(cond, t, e) => match (
-            eval_llvm_sym_handle_partial(t, f),
-            eval_llvm_sym_handle_partial(e, f),
-        ) {
-            (Some(tv), Some(ev)) => {
-                Some(BvExpr::Ite(cond.clone(), Box::new(tv), Box::new(ev)).simplify())
-            }
-            (Some(tv), None) => {
-                Some(BvExpr::Ite(cond.clone(), Box::new(tv), Box::new(BvExpr::Const(0))).simplify())
-            }
-            (None, Some(ev)) => {
-                Some(BvExpr::Ite(cond.clone(), Box::new(BvExpr::Const(0)), Box::new(ev)).simplify())
-            }
-            (None, None) => None,
-        },
-        _ => None,
-    }
-}
-
 /// Parses an LLVM direct call `call [tail/fastcc/...] <ret_ty> @<sym>(<ty> <arg>, ...)` returning
 /// `(decoded_sym, arg_bv_exprs, arg_unnamed_addr_taints)`. Rejects indirect calls through quoted
 /// local pointers (`%"@..."`) cleanly!
@@ -669,22 +644,22 @@ pub(super) fn eval_llvm_slot_set_stmt(
             let val_tainted = arg_taints.get(2).copied().unwrap_or(false);
             if let BvExpr::Const(hid) = &cargs[0] {
                 if let BvExpr::Const(sidx) = &cargs[1] {
-                    if let Some((base, off)) = mem.ptr_handles.get(hid).cloned() {
-                        mem.write_scalar_slot(&base, off + 5 + *sidx, cargs[2].clone(), val_tainted);
-                    } else {
-                        mem.enum_slots.insert((*hid, *sidx), cargs[2].clone());
-                        if val_tainted {
-                            mem.unnamed_addr_enum_slots.insert((*hid, *sidx));
-                        } else {
-                            mem.unnamed_addr_enum_slots.remove(&(*hid, *sidx));
-                        }
-                    }
+                    let (base, off) = mem.resolve_handle_backing(*hid).ok_or_else(|| {
+                        format!(
+                            "{}unresolved handle backing in slot setter `{}` (fail closed)",
+                            TV_HARD_FAIL_PREFIX, line
+                        )
+                    })?;
+                    mem.write_scalar_slot(&base, off + 5 + *sidx, cargs[2].clone(), val_tainted);
                     return Ok(true);
                 } else if let Some(&llen) = mem.list_lens.get(hid) {
-                    let backing = mem.ptr_handles.get(hid).cloned();
-                    if let Some((ref base, _)) = backing {
-                        mem.invalidate_agg_slots_for_base(base);
-                    }
+                    let (base, off) = mem.resolve_handle_backing(*hid).ok_or_else(|| {
+                        format!(
+                            "{}unresolved handle backing in symbolic slot setter `{}` (fail closed)",
+                            TV_HARD_FAIL_PREFIX, line
+                        )
+                    })?;
+                    mem.invalidate_agg_slots_for_base(&base);
                     for idx_i in 0..llen {
                         if let Some(old_v) = mem.enum_slots.get(&(*hid, idx_i)).cloned() {
                             let old_tainted = mem.unnamed_addr_enum_slots.contains(&(*hid, idx_i));
@@ -700,16 +675,9 @@ pub(super) fn eval_llvm_slot_set_stmt(
                             )
                             .simplify_shallow();
                             let new_tainted = old_tainted || val_tainted;
-                            if let Some((ref base, off)) = backing {
-                                mem.write_scalar_slot(base, off + 5 + idx_i, nv, new_tainted);
-                            } else {
-                                mem.enum_slots.insert((*hid, idx_i), nv);
-                                if new_tainted {
-                                    mem.unnamed_addr_enum_slots.insert((*hid, idx_i));
-                                }
-                            }
-                        } else if let Some((ref base, off)) = backing {
-                            let sk = LlvmMemState::slot_key(base, off + 5 + idx_i);
+                            mem.write_scalar_slot(&base, off + 5 + idx_i, nv, new_tainted);
+                        } else {
+                            let sk = LlvmMemState::slot_key(&base, off + 5 + idx_i);
                             mem.slots.remove(&sk);
                             mem.unnamed_addr_slots.remove(&sk);
                         }
@@ -1272,18 +1240,11 @@ fn eval_llvm_assign_stmt(
     if let Some(rest) = rhs.strip_prefix("inttoptr ") {
         let toks: Vec<&str> = rest.split_whitespace().collect();
         if toks.len() >= 4 {
-            if let BvExpr::Const(hid) = parse_llvm_operand(toks[1], regs)?.simplify() {
-                if let Some(loc) = mem.ptr_handles.get(&hid).cloned() {
-                    mem.ptr_map.insert(dst, loc);
-                    return Ok(());
-                }
-                if let Some((&base_id, (base, off))) = mem.ptr_handles.range(..=hid).next_back() {
-                    let delta = hid.wrapping_sub(base_id);
-                    if (0..0x1_0000).contains(&delta) && delta % 8 == 0 {
-                        mem.ptr_map.insert(dst, (base.clone(), *off + delta / 8));
-                        return Ok(());
-                    }
-                }
+            if let BvExpr::Const(hid) = parse_llvm_operand(toks[1], regs)?.simplify()
+                && let Some(loc) = mem.resolve_handle_backing(hid)
+            {
+                mem.ptr_map.insert(dst, loc);
+                return Ok(());
             }
             return Err(format!("unresolved inttoptr handle in `{}`", line));
         }
@@ -1558,11 +1519,13 @@ fn eval_llvm_assign_stmt(
             if let BvExpr::Const(sidx) = &cargs[1] {
                 let sidx = *sidx;
                 let h_simp = cargs[0].clone().simplify();
-                if let Some(val_expr) = eval_llvm_sym_handle_partial(&h_simp, &|hid| {
+                // Fail closed on ANY unresolved reachable arm of a symbolic handle (NEVER
+                // fabricate `Const(0)` for an unknown/65th field!).
+                if let Some(val_expr) = eval_llvm_sym_handle(&h_simp, &|hid| {
                     if let Some(v) = mem.enum_slots.get(&(hid, sidx)).cloned() {
                         return Some(v);
                     }
-                    if let Some((base, off)) = mem.ptr_handles.get(&hid).cloned() {
+                    if let Some((base, off)) = mem.resolve_handle_backing(hid) {
                         if let Some(v) = mem
                             .slots
                             .get(&LlvmMemState::slot_key(&base, off + 5 + sidx))
@@ -1575,9 +1538,9 @@ fn eval_llvm_assign_stmt(
                 }) {
                     let tainted = sym_handle_any(&h_simp, &|hid| {
                         mem.unnamed_addr_enum_slots.contains(&(hid, sidx))
-                            || mem.ptr_handles.get(&hid).is_some_and(|(base, off)| {
+                            || mem.resolve_handle_backing(hid).is_some_and(|(base, off)| {
                                 mem.unnamed_addr_slots
-                                    .contains(&LlvmMemState::slot_key(base, off + 5 + sidx))
+                                    .contains(&LlvmMemState::slot_key(&base, off + 5 + sidx))
                             })
                     }) || mem.expr_mentions_unnamed_addr(&val_expr);
                     mem.set_reg_unnamed_addr(&dst, tainted);

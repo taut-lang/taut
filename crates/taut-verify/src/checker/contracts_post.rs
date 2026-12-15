@@ -523,13 +523,14 @@ impl CheckerCtx {
                     span,
                  id: Default::default() },
             );
+            let fdecl_nc = non_callable_idents_from_fn_decl(fdecl);
             for ens in &fdecl.ensures {
                 let norm_ens = if is_layer3_proof_fn {
                     Self::normalize_peano_expr_for_l1(ens)
                 } else {
                     ens.clone()
                 };
-                let mut inst = substitute_expr_idents(&norm_ens, &ens_map);
+                let mut inst = substitute_expr_idents_with_non_callable(&norm_ens, &ens_map, &fdecl_nc);
                 if !inout_prev_map.is_empty() {
                     rewrite_old_to_prev_in_expr(&mut inst, &inout_prev_map);
                 }

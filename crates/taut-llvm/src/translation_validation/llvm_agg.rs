@@ -295,21 +295,43 @@ pub(super) fn eval_llvm_select(
 }
 
 /// Extracts the pointer operand token from `ptr %slot[, align 8]` cleanly without retaining
-/// trailing commas or splitting quoted `%"..."` / `@"..."` names.
+/// trailing commas or splitting quoted `%"..."` / `@"..."` names, and strictly rejects compound
+/// pointer constant expressions (`ptr getelementptr (...)`, `ptr inttoptr (...)`, `ptr null`)
+/// fail-closed so memory updates/invalidations can NEVER target a fictitious base!
 pub(super) fn extract_llvm_ptr_operand<'a>(ptr_part: &'a str, line: &str) -> Result<&'a str, String> {
     let head = split_top_level_commas(ptr_part)
         .into_iter()
         .next()
         .unwrap_or("")
         .trim();
-    let (_, after_ty) =
+    let (ty_tok, after_ty) =
         scan_llvm_token(head).ok_or_else(|| format!("malformed ptr operand in `{}`", line))?;
-    let (ptr_tok, _) =
+    if ty_tok != "ptr" {
+        return Err(format!(
+            "{}expected `ptr` operand in `{}` (fail closed)",
+            TV_HARD_FAIL_PREFIX, line
+        ));
+    }
+    let (ptr_tok, trailing) =
         scan_llvm_token(after_ty).ok_or_else(|| format!("malformed ptr operand in `{}`", line))?;
+    if !trailing.trim().is_empty() {
+        return Err(format!(
+            "{}unsupported compound pointer expression `{}` in `{}` (fail closed)",
+            TV_HARD_FAIL_PREFIX,
+            after_ty.trim(),
+            line
+        ));
+    }
     if ptr_tok == "poison" || ptr_tok == "undef" {
         return Err(format!(
             "{}reachable LLVM memory access through `ptr {}` (fail closed)",
             TV_HARD_FAIL_PREFIX, ptr_tok
+        ));
+    }
+    if !(ptr_tok.starts_with('%') || ptr_tok.starts_with('@')) {
+        return Err(format!(
+            "{}unsupported non-register/global pointer operand `{}` in `{}` (fail closed)",
+            TV_HARD_FAIL_PREFIX, ptr_tok, line
         ));
     }
     Ok(ptr_tok)

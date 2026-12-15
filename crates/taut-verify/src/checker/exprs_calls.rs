@@ -566,7 +566,9 @@ impl CheckerCtx {
             } else {
                 req.clone()
             };
-            let instantiated = substitute_expr_idents(&norm_req, &req_arg_map);
+            let mdecl_nc = non_callable_idents_from_params(&mdecl.params);
+            let instantiated =
+                substitute_expr_idents_with_non_callable(&norm_req, &req_arg_map, &mdecl_nc);
             self.check_predicate_obligation(
                 &instantiated,
                 None,
@@ -1009,7 +1011,9 @@ impl CheckerCtx {
             } else {
                 req.clone()
             };
-            let instantiated = substitute_expr_idents(&norm_req, &req_arg_map);
+            let fdecl_nc = non_callable_idents_from_params(&fdecl.params);
+            let instantiated =
+                substitute_expr_idents_with_non_callable(&norm_req, &req_arg_map, &fdecl_nc);
             self.check_predicate_obligation(
                 &instantiated,
                 None,

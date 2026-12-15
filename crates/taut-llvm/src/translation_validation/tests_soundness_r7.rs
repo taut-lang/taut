@@ -1334,3 +1334,235 @@ exit:
         rep_13
     );
 }
+
+#[test]
+fn tv_round10_blocks_all_seven_codex_part_b_items() {
+    let zero_prog = taut_syntax::parse("pub fn ret_zero() Int { 0 }\n").unwrap();
+    let cond_one_prog = taut_syntax::parse("pub fn cond_one(c Int) Int { 1 }\n").unwrap();
+    let cond_seven_prog = taut_syntax::parse("pub fn cond_seven(c Int) Int { 7 }\n").unwrap();
+    let cond_zero_prog = taut_syntax::parse("pub fn cond_zero(c Int) Int { 0 }\n").unwrap();
+
+    // -------------------------------------------------------------------------
+    // #4: Disjoint `$heap_` namespace: a module global with the EXACT old synthetic
+    //     name `@enum_6917529027641081856` MUST NOT collide with `taut_rc_alloc`!
+    // -------------------------------------------------------------------------
+    let exact_collision_ir = r#"
+@enum_6917529027641081856 = internal global i64 0
+
+define internal i64 @taut_fn_helper_exact_col(i64 %c) {
+entry:
+  %h = call i64 @taut_rc_alloc(i64 0, i64 1)
+  %nz = icmp ne i64 %c, 0
+  br i1 %nz, label %then, label %else
+then:
+  store i64 1, ptr @enum_6917529027641081856, align 8
+  ret i64 %h
+else:
+  ret i64 %h
+}
+
+define i64 @taut_fn_cond_one(i64 %c) {
+entry:
+  %u = call i64 @taut_fn_helper_exact_col(i64 %c)
+  %v = load i64, ptr @enum_6917529027641081856, align 8
+  ret i64 %v
+}
+"#;
+    let rep_4 =
+        validate_program_lowering_with_opts(&cond_one_prog, exact_collision_ir, true).unwrap();
+    assert!(
+        !rep_4.ok && rep_4.failed == 1,
+        "R10 #4: exact-name module global `@enum_6917529027641081856` MUST NOT collide with synthetic heap: {:?}",
+        rep_4
+    );
+
+    // -------------------------------------------------------------------------
+    // #5: Enum-slot fallback in `merge_branch_memories` MUST transfer `unnamed_addr_slots`
+    //     taint into `unnamed_addr_enum_slots`!
+    // -------------------------------------------------------------------------
+    let enum_fallback_taint_ir = r#"
+@gu = private unnamed_addr constant [8 x i64] zeroinitializer
+@g_u = internal global [8 x i64] zeroinitializer
+
+define internal i64 @taut_fn_helper_u_taint(i64 %c) {
+entry:
+  %nz = icmp ne i64 %c, 0
+  br i1 %nz, label %then, label %else
+then:
+  %ht = ptrtoint ptr @g_u to i64
+  call void @__tn_slot_set_prim(i64 %ht, i64 0, i64 0)
+  ret i64 %ht
+else:
+  %addr = ptrtoint ptr @gu to i64
+  %q = getelementptr i64, ptr @g_u, i64 5
+  store i64 %addr, ptr %q, align 8
+  %he = ptrtoint ptr @g_u to i64
+  ret i64 %he
+}
+
+define i64 @taut_fn_cond_zero(i64 %c) {
+entry:
+  %h = call i64 @taut_fn_helper_u_taint(i64 %c)
+  %v = call i64 @__tn_slot_get(i64 %h, i64 0)
+  %lt = icmp slt i64 %v, 0
+  %r = select i1 %lt, i64 0, i64 1
+  ret i64 %r
+}
+"#;
+    let rep_5 =
+        validate_program_lowering_with_opts(&cond_zero_prog, enum_fallback_taint_ir, true).unwrap();
+    assert!(
+        !rep_5.ok
+            && rep_5.failed == 1
+            && matches!(
+                &rep_5.functions[0].status,
+                TvStatus::Mismatch { counterexample } if counterexample.contains("unnamed_addr")
+            ),
+        "R10 #5: enum-slot scalar fallback MUST propagate `unnamed_addr` taint: {:?}",
+        rep_5
+    );
+
+    // -------------------------------------------------------------------------
+    // #6: `sync_sibling_alloc_state_from` MUST NOT leak a mutable global's `enum_tags`
+    //     written on the `then` branch into the untouched `else` branch!
+    // -------------------------------------------------------------------------
+    let sibling_tag_leak_ir = r#"
+@g_hdr = internal global [8 x i64] zeroinitializer
+
+define internal i64 @taut_fn_helper_sib_tag(i64 %c) {
+entry:
+  %nz = icmp ne i64 %c, 0
+  br i1 %nz, label %then, label %else
+then:
+  %ht = ptrtoint ptr @g_hdr to i64
+  %p = inttoptr i64 %ht to ptr
+  %q = getelementptr i64, ptr %p, i64 1
+  store i64 7, ptr %q, align 8
+  ret i64 %ht
+else:
+  ret i64 0
+}
+
+define i64 @taut_fn_cond_seven(i64 %c) {
+entry:
+  %u = call i64 @taut_fn_helper_sib_tag(i64 %c)
+  %h = ptrtoint ptr @g_hdr to i64
+  %t = call i64 @__tn_rc_tag(i64 %h)
+  ret i64 %t
+}
+"#;
+    let rep_6 =
+        validate_program_lowering_with_opts(&cond_seven_prog, sibling_tag_leak_ir, true).unwrap();
+    assert!(
+        !rep_6.ok && rep_6.failed == 1,
+        "R10 #6: sibling sync MUST NOT leak mutable global tag 7 into untouched branch: {:?}",
+        rep_6
+    );
+
+    // -------------------------------------------------------------------------
+    // #7: Compound pointer expression `store { i64 } %v, ptr getelementptr (...)`
+    //     MUST fail closed (NEVER extract `"getelementptr"` as a bogus base!).
+    // -------------------------------------------------------------------------
+    let compound_ptr_ir = r#"
+@g_cmp = internal global [2 x i64] zeroinitializer
+
+define i64 @taut_fn_ret_zero() {
+entry:
+  %a0 = insertvalue { i64, i64 } zeroinitializer, i64 0, 1
+  store { i64, i64 } %a0, ptr @g_cmp, align 8
+  %b0 = insertvalue { i64 } zeroinitializer, i64 99, 0
+  store { i64 } %b0, ptr getelementptr (i64, ptr @g_cmp, i64 1), align 8
+  %a1 = load { i64, i64 }, ptr @g_cmp, align 8
+  %v = extractvalue { i64, i64 } %a1, 1
+  ret i64 %v
+}
+"#;
+    let rep_7 = validate_program_lowering_with_opts(&zero_prog, compound_ptr_ir, true).unwrap();
+    assert!(
+        !rep_7.ok
+            && rep_7.failed == 1
+            && matches!(
+                &rep_7.functions[0].status,
+                TvStatus::Mismatch { counterexample } if counterexample.contains("compound pointer expression")
+            ),
+        "R10 #7: compound `ptr getelementptr (...)` MUST fail closed: {:?}",
+        rep_7
+    );
+
+    // -------------------------------------------------------------------------
+    // #9: Derived aligned handle (`%h + 8`) passed to `__tn_slot_set_prim` MUST
+    //     resolve its backing and invalidate overlapping aggregates; unresolved
+    //     handle `12345` MUST fail closed!
+    // -------------------------------------------------------------------------
+    let derived_slot_set_ir = r#"
+@g_drv = internal global [8 x i64] zeroinitializer
+
+define i64 @taut_fn_ret_zero() {
+entry:
+  %a0 = insertvalue { i64, i64 } zeroinitializer, i64 0, 0
+  store { i64, i64 } %a0, ptr @g_drv, align 8
+  %h = ptrtoint ptr @g_drv to i64
+  %h_off = add i64 %h, 8
+  call void @__tn_slot_set_prim(i64 %h_off, i64 0, i64 99)
+  %a1 = load { i64, i64 }, ptr @g_drv, align 8
+  %v = extractvalue { i64, i64 } %a1, 0
+  ret i64 %v
+}
+"#;
+    let rep_9a =
+        validate_program_lowering_with_opts(&zero_prog, derived_slot_set_ir, true).unwrap();
+    assert!(
+        !rep_9a.ok
+            && rep_9a.failed == 1
+            && matches!(
+                &rep_9a.functions[0].status,
+                TvStatus::Mismatch { counterexample } if counterexample.contains("scalar-clobbered")
+            ),
+        "R10 #9a: derived aligned handle in `__tn_slot_set_prim` MUST invalidate overlapping aggregate: {:?}",
+        rep_9a
+    );
+    let bogus_handle_slot_set_ir = r#"
+define i64 @taut_fn_ret_zero() {
+entry:
+  call void @__tn_slot_set_prim(i64 12345, i64 0, i64 99)
+  ret i64 0
+}
+"#;
+    let rep_9b =
+        validate_program_lowering_with_opts(&zero_prog, bogus_handle_slot_set_ir, true).unwrap();
+    assert!(
+        !rep_9b.ok
+            && rep_9b.failed == 1
+            && matches!(
+                &rep_9b.functions[0].status,
+                TvStatus::Mismatch { counterexample } if counterexample.contains("unresolved handle backing")
+            ),
+        "R10 #9b: unresolved constant handle in `__tn_slot_set_prim` MUST fail closed: {:?}",
+        rep_9b
+    );
+
+    // -------------------------------------------------------------------------
+    // #10: Symbolic choice between a 65-field object (field 64 uninitialized in TV's
+    //      64-field init cap) and an object with field 64 set MUST fail closed
+    //      on `__tn_slot_get(%sel, 64)` — NEVER fabricate `Const(0)`!
+    // -------------------------------------------------------------------------
+    let field65_partial_ir = r#"
+define i64 @taut_fn_cond_zero(i64 %c) {
+entry:
+  %h65 = call i64 @taut_rc_alloc(i64 0, i64 65)
+  %h2 = call i64 @taut_rc_alloc(i64 0, i64 65)
+  call void @__tn_slot_set_prim(i64 %h2, i64 64, i64 0)
+  %nz = icmp ne i64 %c, 0
+  %sel = select i1 %nz, i64 %h65, i64 %h2
+  %v = call i64 @__tn_slot_get(i64 %sel, i64 64)
+  ret i64 %v
+}
+"#;
+    let rep_10 =
+        validate_program_lowering_with_opts(&cond_zero_prog, field65_partial_ir, true).unwrap();
+    assert!(
+        !rep_10.ok && rep_10.failed == 1,
+        "R10 #10: missing 65th field on reachable arm of symbolic handle MUST fail closed (NEVER fabricate 0): {:?}",
+        rep_10
+    );
+}

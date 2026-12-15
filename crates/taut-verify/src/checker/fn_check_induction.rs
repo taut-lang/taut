@@ -256,6 +256,7 @@ impl CheckerCtx {
         );
         // Inline immutable block-local `let` aliases into `tail_p` so the exported conclusion
         // contains only outer-scope variables.
+        let vt_nc = non_callable_idents_from_type_map(&p_types);
         let mut local_subst: BTreeMap<String, Expr> = BTreeMap::new();
         let mut mutated_locals: BTreeSet<String> = BTreeSet::new();
         for s in &blk.stmts {
@@ -269,12 +270,13 @@ impl CheckerCtx {
                 if *is_mut {
                     mutated_locals.insert(name.clone());
                 } else {
-                    let inlined_val = substitute_expr_idents(value, &local_subst);
+                    let inlined_val =
+                        substitute_expr_idents_with_non_callable(value, &local_subst, &vt_nc);
                     local_subst.insert(name.clone(), inlined_val);
                 }
             }
         }
-        let exported = substitute_expr_idents(tail_p, &local_subst);
+        let exported = substitute_expr_idents_with_non_callable(tail_p, &local_subst, &vt_nc);
         let mut exp_refs = BTreeSet::new();
         collect_expr_var_refs(&exported, &BTreeMap::new(), &mut exp_refs);
         let safe_to_export = exp_refs
@@ -1023,7 +1025,8 @@ impl CheckerCtx {
                     },
                 );
             }
-            let ih_expr = substitute_expr_idents(ens, &ih_map);
+            let f_nc = non_callable_idents_from_fn_decl(f);
+            let ih_expr = substitute_expr_idents_with_non_callable(ens, &ih_map, &f_nc);
             let mut q_step = self.new_smt_query().with_uninterpreted_rec_fns(wf_rec_fns.clone());
             self.declare_query_vars(&mut q_step, smt_int_vars);
             if f.ret_ty.is_some() {

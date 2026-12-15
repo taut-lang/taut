@@ -864,8 +864,9 @@ impl CheckerCtx {
                                 for (p, ra) in fdecl.params.iter().zip(resolved.iter()) {
                                     map.insert(p.name.clone(), ra.arg.value.clone());
                                 }
+                                let fdecl_nc = non_callable_idents_from_fn_decl(&fdecl);
                                 for ens in &fdecl.ensures {
-                                    let inst = substitute_expr_idents(ens, &map);
+                                    let inst = substitute_expr_idents_with_non_callable(ens, &map, &fdecl_nc);
                                     call_env.assume_expr(&inst, None);
                                     extra_smt_premises.push((inst, BTreeMap::new()));
                                 }

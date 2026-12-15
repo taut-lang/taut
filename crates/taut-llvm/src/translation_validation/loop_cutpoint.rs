@@ -506,11 +506,11 @@ fn eval_llvm_segment_block(
             if let Some(rest) = rhs.strip_prefix("inttoptr ") {
                 let toks: Vec<&str> = rest.split_whitespace().collect();
                 if toks.len() >= 4 {
-                    if let BvExpr::Const(hid) = parse_llvm_operand(toks[1], &regs)?.simplify() {
-                        if let Some(loc) = mem.ptr_handles.get(&hid).cloned() {
-                            mem.ptr_map.insert(dst, loc);
-                            continue;
-                        }
+                    if let BvExpr::Const(hid) = parse_llvm_operand(toks[1], &regs)?.simplify()
+                        && let Some(loc) = mem.resolve_handle_backing(hid)
+                    {
+                        mem.ptr_map.insert(dst, loc);
+                        continue;
                     }
                     return Err(format!("unresolved inttoptr handle in cutpoint `{}`", line));
                 }

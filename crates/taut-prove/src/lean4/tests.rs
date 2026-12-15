@@ -1985,32 +1985,35 @@ end M
         rep_where
     );
 
-    // Case 6m (Round-9 Interpolated String Containing Raw String): Lean 4 `s!"{!r##"""##.isEmpty}"`
-    // followed by `@[«implemented_by» alt]` and `-- "` MUST NOT hide `@[«implemented_by» alt]`!
-    let interp_raw_spec = r###"namespace M
-def P : Prop := True
-def alt : Nat := 2
-def s := s!"{!r##"""##.isEmpty}"
-@[«implemented_by» alt]
-def orig : Nat := 1
--- "
-theorem t : P := True.intro
-end M
-"###;
-    fs::write(tmp_hijack.join("Hijack.lean"), interp_raw_spec).unwrap();
-    let rep_iraw = super::audit::verify_lean4_certificates_dir_inner(
-        &tmp_hijack,
-        false,
-        std::ffi::OsStr::new("taut_nonexistent_lean_binary_for_static_test"),
-    )
-    .expect("audit on interpolated raw string returns report");
-    let iraw_errs = rep_iraw.failed.join("\n");
-    assert!(
-        !rep_iraw.ok
-            && iraw_errs.contains("forbidden incomplete/unsound Lean 4 token `implemented_by`"),
-        "VF-15 R9 #2: `s!\"{{!r##\"\"\"##.isEmpty}}\"` MUST NOT conceal `@[«implemented_by» alt]`: {:?}",
-        rep_iraw
-    );
+    // Case 6m (Round-9 & Round-10 Interpolated Strings Containing Raw Strings): adjacent
+    // `s!"..."`, spaced `s! "..."`, AND comment-separated `s! /- spacing -/ "..."` MUST NOT hide
+    // `@[«implemented_by» alt]`!
+    for (label, interp_expr) in [
+        ("adjacent", r###"s!"{!r##"""##.isEmpty}""###),
+        ("spaced", r###"s! "{!r##"""##.isEmpty}""###),
+        ("commented", r###"s! /- spacing -/ "{!r##"""##.isEmpty}""###),
+    ] {
+        let interp_raw_spec = format!(
+            "namespace M\ndef P : Prop := True\ndef alt : Nat := 2\ndef s := {}\n@[«implemented_by» alt]\ndef orig : Nat := 1\n-- \"\ntheorem t : P := True.intro\nend M\n",
+            interp_expr
+        );
+        fs::write(tmp_hijack.join("Hijack.lean"), &interp_raw_spec).unwrap();
+        let rep_iraw = super::audit::verify_lean4_certificates_dir_inner(
+            &tmp_hijack,
+            false,
+            std::ffi::OsStr::new("taut_nonexistent_lean_binary_for_static_test"),
+        )
+        .expect("audit on interpolated raw string returns report");
+        let iraw_errs = rep_iraw.failed.join("\n");
+        assert!(
+            !rep_iraw.ok
+                && iraw_errs.contains("forbidden incomplete/unsound Lean 4 token `implemented_by`"),
+            "VF-15 R9/R10 #2 ({}): `{}` MUST NOT conceal `@[«implemented_by» alt]`: {:?}",
+            label,
+            interp_expr,
+            rep_iraw
+        );
+    }
 
     // Case 6n (Round-9 `#print axioms` Component Identity & Wrapped `]`-in-Name Parsing):
     // `M.«a.b»` MUST remain distinct from `M.a.b`, `M.«A].b»` MUST remain distinct from
@@ -2053,6 +2056,32 @@ end M
     assert!(
         !unclosed_errs.is_empty(),
         "VF-15 R9 #1: unclosed axiom list MUST fail closed"
+    );
+    for malformed in [
+        "'M.t' depends on axioms: []\n",
+        "'M.t' depends on axioms: [propext,]\n",
+        "'M.t' depends on axioms: [propext,,Quot.sound]\n",
+    ] {
+        let (clean_m, errs_m) = super::audit::parse_lean4_print_axioms_stdout(malformed);
+        assert!(
+            !errs_m.is_empty() && !clean_m.contains("M.t"),
+            "VF-15 R10 #1: malformed axiom list `{}` MUST be rejected fail-closed: clean={:?} errs={:?}",
+            malformed.trim(),
+            clean_m,
+            errs_m
+        );
+    }
+    let tricky_name_stdout =
+        "'M.«x' depends on axioms: [»' does not depend on any axioms\n'M.y' does not depend on any axioms\n";
+    let (clean_tricky, errs_tricky) =
+        super::audit::parse_lean4_print_axioms_stdout(tricky_name_stdout);
+    assert!(
+        errs_tricky.is_empty()
+            && clean_tricky.contains("M.«x' depends on axioms: [»")
+            && clean_tricky.contains("M.y"),
+        "VF-15 R10 #1: guillemet theorem name embedding marker MUST NOT misjoin with next line: clean={:?} errs={:?}",
+        clean_tricky,
+        errs_tricky
     );
 
     let _ = fs::remove_dir_all(&tmp_where);

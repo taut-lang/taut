@@ -289,6 +289,7 @@ pub(super) fn group_phase1_pure_fns_into_waves<'a>(
 fn inline_simple_pure_tail(f: &FnDecl) -> Option<Expr> {
     let tail = f.body.tail.as_ref()?;
     let param_names: BTreeSet<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
+    let param_nc = non_callable_idents_from_fn_decl(f);
     let mut env_map: BTreeMap<String, Expr> = BTreeMap::new();
     for stmt in &f.body.stmts {
         match stmt {
@@ -304,7 +305,7 @@ fn inline_simple_pure_tail(f: &FnDecl) -> Option<Expr> {
                 let inlined_val = if env_map.is_empty() {
                     value.clone()
                 } else {
-                    substitute_expr_idents(value, &env_map)
+                    substitute_expr_idents_with_non_callable(value, &env_map, &param_nc)
                 };
                 env_map.insert(name.clone(), inlined_val);
             }
@@ -314,7 +315,7 @@ fn inline_simple_pure_tail(f: &FnDecl) -> Option<Expr> {
     if env_map.is_empty() {
         Some((**tail).clone())
     } else {
-        Some(substitute_expr_idents(tail, &env_map))
+        Some(substitute_expr_idents_with_non_callable(tail, &env_map, &param_nc))
     }
 }
 

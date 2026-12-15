@@ -707,7 +707,11 @@ pub(super) fn expr_mentions_call_ret_sym(expr: &Expr) -> bool {
     }
 }
 
-pub(super) use super::helpers_idents::substitute_expr_idents;
+pub(super) use super::helpers_idents::{
+    non_callable_idents_from_fn_decl, non_callable_idents_from_params,
+    non_callable_idents_from_type_map, substitute_expr_idents,
+    substitute_expr_idents_with_non_callable,
+};
 
 pub(super) fn substitute_field_idents(expr: &Expr, fields: &[FieldDecl], prefix: &str) -> Expr {
     let field_set: BTreeSet<&str> = fields.iter().map(|f| f.name.as_str()).collect();

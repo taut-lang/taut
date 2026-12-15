@@ -1,0 +1,296 @@
+use super::*;
+
+#[test]
+fn substitute_alpha_renames_match_pattern_phase_and_for_invariants() {
+    // 1. Match pattern capture: substituting `x -> n` into `{ let y = match 0 { n => x }; y }`
+    //    MUST alpha-rename pattern binder `n` to `__alpha_n_0` so `x` becomes free `n`, NOT 0!
+    let p = taut_syntax::parse("fn t(x Int) Int { let y = match 0 { n => x }\n y }").unwrap();
+    let Item::Fn(f) = &p.items[0] else { unreachable!() };
+    let blk_expr = Expr::new(ExprKind::Block(f.body.clone()), Span::default());
+    let mut map = BTreeMap::new();
+    map.insert("x".into(), Expr::new(ExprKind::Ident("n".into()), Span::default()));
+    let sub = substitute_expr_idents(&blk_expr, &map);
+    let ExprKind::Block(sb) = &sub.kind else { unreachable!() };
+    let Stmt::Let { value, .. } = &sb.stmts[0] else { unreachable!() };
+    let ExprKind::Match { arms, .. } = &value.kind else { unreachable!() };
+    assert!(
+        matches!(&arms[0].patterns[0], Pattern::Ident(b, _) if b != "n" && b.starts_with("__alpha_n_")),
+        "R6 #4: match pattern binder `n` MUST be alpha-renamed under `x -> n`, got: {:?}",
+        arms[0].patterns[0]
+    );
+    assert!(
+        matches!(&arms[0].body.kind, ExprKind::Ident(s) if s == "n"),
+        "R6 #4: substituted body `x` MUST refer to free caller `n`, got: {:?}",
+        arms[0].body.kind
+    );
+
+    // 2. `Stmt::Phase` target substitution: `x -> y` MUST rename `Phase.target` too!
+    let phase_blk = Block {
+        stmts: vec![Stmt::Phase {
+            target: "x".into(),
+            body: Block { stmts: vec![], tail: None, span: Span::default() },
+            span: Span::default(),
+        }],
+        tail: None,
+        span: Span::default(),
+    };
+    let mut pmap = BTreeMap::new();
+    pmap.insert("x".into(), Expr::new(ExprKind::Ident("y".into()), Span::default()));
+    let sub_phase = substitute_block_idents(&phase_blk, &pmap);
+    assert!(
+        matches!(&sub_phase.stmts[0], Stmt::Phase { target, .. } if target == "y"),
+        "R6 #4: `Stmt::Phase` target MUST substitute `x -> y`, got: {:?}",
+        sub_phase.stmts[0]
+    );
+
+    // 3. `Stmt::For` freshness MUST avoid identifiers already present in `invariants`/`decreases`!
+    let for_blk = Block {
+        stmts: vec![Stmt::For {
+            label: None,
+            binding: ForBinding::Ident("n".into()),
+            iter: Expr::new(ExprKind::Int(0), Span::default()),
+            step: None,
+            invariants: vec![Expr::new(ExprKind::Ident("__alpha_n_0".into()), Span::default())],
+            decreases: Some(Box::new(Expr::new(ExprKind::Ident("x".into()), Span::default()))),
+            body: Block { stmts: vec![], tail: None, span: Span::default() },
+            span: Span::default(),
+        }],
+        tail: None,
+        span: Span::default(),
+    };
+    let sub_for = substitute_block_idents(&for_blk, &map);
+    let Stmt::For { binding, decreases, .. } = &sub_for.stmts[0] else { unreachable!() };
+    assert!(
+        matches!(binding, ForBinding::Ident(b) if b != "n" && b != "__alpha_n_0"),
+        "R6 #4: `Stmt::For` alpha-renaming MUST avoid `__alpha_n_0` in invariants, got: {:?}",
+        binding
+    );
+    assert!(
+        matches!(decreases.as_deref().map(|e| &e.kind), Some(ExprKind::Ident(s)) if s == "n"),
+        "R6 #4: `Stmt::For` decreases `x` MUST substitute to free `n`, got: {:?}",
+        decreases
+    );
+
+    // 4. Round-7 P0-2: Alpha-renaming a callable lambda param / pattern / local binder MUST
+    //    also rename direct identifier callees (`|n fn(Int) Int| n(x)` with `x -> n` MUST
+    //    produce `|__alpha_n_0 fn(Int) Int| __alpha_n_0(n)`!), while leaving free functions
+    //    unchanged by ordinary parameter substitutions.
+    let p_lam = taut_syntax::parse(
+        "fn f(x Int) fn(fn(Int) Int) Int { |n fn(Int) Int| n(x) }",
+    )
+    .unwrap();
+    let Item::Fn(flam) = &p_lam.items[0] else { unreachable!() };
+    let lam_expr = flam.body.tail.as_deref().unwrap();
+    let sub_lam = substitute_expr_idents(lam_expr, &map);
+    let ExprKind::Lambda { params, body, .. } = &sub_lam.kind else { unreachable!() };
+    let renamed_param = &params[0].name;
+    assert!(
+        renamed_param != "n" && renamed_param.starts_with("__alpha_n_"),
+        "R7 P0-2: lambda param `n` MUST be alpha-renamed under `x -> n`, got: {:?}",
+        params
+    );
+    let ExprKind::Call { callee, args } = &body.kind else { unreachable!() };
+    assert!(
+        matches!(&callee.kind, ExprKind::Ident(c) if c == renamed_param),
+        "R7 P0-2: callable lambda binder callee `n(...)` MUST be renamed to `{}`, got: {:?}",
+        renamed_param,
+        callee.kind
+    );
+    assert!(
+        matches!(&args[0].value.kind, ExprKind::Ident(a) if a == "n"),
+        "R7 P0-2: call arg `x` MUST substitute to free `n`, got: {:?}",
+        args[0].value.kind
+    );
+
+    // 5. Round-7 P0-2: Callable local `let n = g; n(x)` with `x -> n` MUST rename `n(x)` to
+    //    `__alpha_n_0(n)` while leaving un-bound free function call `free_fn(x)` intact!
+    let p_loc = taut_syntax::parse(
+        "fn f(x Int, g fn(Int) Int) Int { let n = g\n n(x) + free_fn(x) }",
+    )
+    .unwrap();
+    let Item::Fn(floc) = &p_loc.items[0] else { unreachable!() };
+    let loc_blk = substitute_block_idents(&floc.body, &map);
+    let Stmt::Let { name: loc_n, .. } = &loc_blk.stmts[0] else { unreachable!() };
+    assert!(
+        loc_n != "n" && loc_n.starts_with("__alpha_n_"),
+        "R7 P0-2: local `let n` MUST be alpha-renamed under `x -> n`, got: {}",
+        loc_n
+    );
+    let ExprKind::Binary { left, right, .. } = &loc_blk.tail.as_deref().unwrap().kind else {
+        unreachable!()
+    };
+    assert!(
+        matches!(&left.kind, ExprKind::Call { callee, args } if matches!(&callee.kind, ExprKind::Ident(c) if c == loc_n) && matches!(&args[0].value.kind, ExprKind::Ident(a) if a == "n")),
+        "R7 P0-2: callable local `n(x)` MUST become `{}(n)`, got: {:?}",
+        loc_n,
+        left.kind
+    );
+    assert!(
+        matches!(&right.kind, ExprKind::Call { callee, args } if matches!(&callee.kind, ExprKind::Ident(c) if c == "free_fn") && matches!(&args[0].value.kind, ExprKind::Ident(a) if a == "n")),
+        "R7 P0-2: free function `free_fn(x)` MUST remain `free_fn(n)`, got: {:?}",
+        right.kind
+    );
+
+    // 6. Round-7 P0-2: Callable match pattern binder `match g { n => n(x) }` under `x -> n`!
+    let p_pat = taut_syntax::parse(
+        "fn f(x Int, g fn(Int) Int) Int { match g { n => n(x) } }",
+    )
+    .unwrap();
+    let Item::Fn(fpat) = &p_pat.items[0] else { unreachable!() };
+    let sub_pat = substitute_expr_idents(fpat.body.tail.as_deref().unwrap(), &map);
+    let ExprKind::Match { arms, .. } = &sub_pat.kind else { unreachable!() };
+    let Pattern::Ident(pat_n, _) = &arms[0].patterns[0] else { unreachable!() };
+    assert!(
+        pat_n != "n" && pat_n.starts_with("__alpha_n_"),
+        "R7 P0-2: callable pattern binder `n` MUST be alpha-renamed, got: {}",
+        pat_n
+    );
+    assert!(
+        matches!(&arms[0].body.kind, ExprKind::Call { callee, args } if matches!(&callee.kind, ExprKind::Ident(c) if c == pat_n) && matches!(&args[0].value.kind, ExprKind::Ident(a) if a == "n")),
+        "R7 P0-2: callable pattern `n(x)` MUST become `{}(n)`, got: {:?}",
+        pat_n,
+        arms[0].body.kind
+    );
+
+    // 7. Round-8 P0-2: Non-callable local `let n = 0; n(x) + n` and generic free call
+    //    `let n = g; n[Int](x)` MUST NOT rewrite the free function callee `n`!
+    let p_free_same = taut_syntax::parse(
+        "fn f(x Int) Int { let n = 0\n n(x) + n }",
+    )
+    .unwrap();
+    let Item::Fn(ffree) = &p_free_same.items[0] else { unreachable!() };
+    let free_blk = substitute_block_idents(&ffree.body, &map);
+    let Stmt::Let { name: free_loc_n, .. } = &free_blk.stmts[0] else { unreachable!() };
+    assert!(
+        free_loc_n != "n" && free_loc_n.starts_with("__alpha_n_"),
+        "R8 P0-2: non-callable `let n = 0` MUST still alpha-rename its binder, got: {}",
+        free_loc_n
+    );
+    let ExprKind::Binary { left: f_lhs, right: f_rhs, .. } = &free_blk.tail.as_deref().unwrap().kind else {
+        unreachable!()
+    };
+    assert!(
+        matches!(&f_lhs.kind, ExprKind::Call { callee, args } if matches!(&callee.kind, ExprKind::Ident(c) if c == "n") && matches!(&args[0].value.kind, ExprKind::Ident(a) if a == "n")),
+        "R8 P0-2: same-name free function call `n(x)` after non-callable `let n = 0` MUST stay `n(n)`, got: {:?}",
+        f_lhs.kind
+    );
+    assert!(
+        matches!(&f_rhs.kind, ExprKind::Ident(v) if v == free_loc_n),
+        "R8 P0-2: value use of `n` after `let n = 0` MUST still rename to `{}`, got: {:?}",
+        free_loc_n,
+        f_rhs.kind
+    );
+
+    let p_gen = taut_syntax::parse(
+        "fn f(x Int, g fn(Int) Int) Int { let n = g\n n[Int](x) }",
+    )
+    .unwrap();
+    let Item::Fn(fgen) = &p_gen.items[0] else { unreachable!() };
+    let gen_blk = substitute_block_idents(&fgen.body, &map);
+    let ExprKind::Call { callee: gen_callee, args: gen_args } = &gen_blk.tail.as_deref().unwrap().kind else {
+        unreachable!()
+    };
+    assert!(
+        matches!(&gen_callee.kind, ExprKind::GenericInst { expr, .. } if matches!(&expr.kind, ExprKind::Ident(c) if c == "n")),
+        "R8 P0-2: generic free call `n[Int](x)` MUST NEVER rename callee `n`, got: {:?}",
+        gen_callee.kind
+    );
+    assert!(
+        matches!(&gen_args[0].value.kind, ExprKind::Ident(a) if a == "n"),
+        "R8 P0-2: generic call arg `x` MUST substitute to `n`, got: {:?}",
+        gen_args[0].value.kind
+    );
+
+    // 8. Round-9 P0-3: Tuple-pattern callable binder `match (g, 0) { (n, _) => n(x) }` MUST
+    //    keep `n` callable (`__alpha_n_0(n)`), AND `let n = 0usize; n(x) + n` MUST keep free `n(n)`!
+    let p_tup = taut_syntax::parse(
+        "fn f(x Int, g fn(Int) Int) Int { match (g, 0) { (n, _) => n(x) } }",
+    )
+    .unwrap();
+    let Item::Fn(ftup) = &p_tup.items[0] else { unreachable!() };
+    let tup_nc = non_callable_idents_from_fn_decl(ftup);
+    let tup_blk = substitute_block_idents_with_non_callable(&ftup.body, &map, &tup_nc);
+    let ExprKind::Match { arms: tarms, .. } = &tup_blk.tail.as_deref().unwrap().kind else {
+        unreachable!()
+    };
+    let Pattern::Tuple(tpats, _) = &tarms[0].patterns[0] else { unreachable!() };
+    let Pattern::Ident(tup_n, _) = &tpats[0] else { unreachable!() };
+    assert!(
+        tup_n != "n" && tup_n.starts_with("__alpha_n_"),
+        "R9 P0-3: tuple pattern binder `n` MUST alpha-rename, got: {}",
+        tup_n
+    );
+    assert!(
+        matches!(&tarms[0].body.kind, ExprKind::Call { callee, args }
+            if matches!(&callee.kind, ExprKind::Ident(c) if c == tup_n)
+            && matches!(&args[0].value.kind, ExprKind::Ident(a) if a == "n")),
+        "R9 P0-3: callable tuple pattern binder `n(x)` MUST become `{}(n)`, got: {:?}",
+        tup_n,
+        tarms[0].body.kind
+    );
+    let p_usz = taut_syntax::parse("fn f(x Int) Int { let n = 0usize\n n(x) }").unwrap();
+    let Item::Fn(fusz) = &p_usz.items[0] else { unreachable!() };
+    let usz_blk = substitute_block_idents(&fusz.body, &map);
+    assert!(
+        matches!(&usz_blk.tail.as_deref().unwrap().kind, ExprKind::Call { callee, args }
+            if matches!(&callee.kind, ExprKind::Ident(c) if c == "n")
+            && matches!(&args[0].value.kind, ExprKind::Ident(a) if a == "n")),
+        "R9 P0-3: `let n = 0usize; n(x)` MUST preserve free callee `n(n)`, got: {:?}",
+        usz_blk.tail
+    );
+
+    // 9. Round-10 P0-3: Scalar-typed tuple element `fn f(x Int, g Int) { match (g, 0) { (n, _) => n(x) + n } }`
+    //    MUST alpha-rename value `n` to `__alpha_n_0` while preserving free-function call `n(n)`!
+    let p_scalar_tup = taut_syntax::parse(
+        "fn f(x Int, g Int) Int { match (g, 0) { (n, _) => n(x) + n } }",
+    )
+    .unwrap();
+    let Item::Fn(fstup) = &p_scalar_tup.items[0] else { unreachable!() };
+    let stup_nc = non_callable_idents_from_fn_decl(fstup);
+    let stup_blk = substitute_block_idents_with_non_callable(&fstup.body, &map, &stup_nc);
+    let ExprKind::Match { arms: starms, .. } = &stup_blk.tail.as_deref().unwrap().kind else {
+        unreachable!()
+    };
+    let Pattern::Tuple(stp, _) = &starms[0].patterns[0] else { unreachable!() };
+    let Pattern::Ident(st_n, _) = &stp[0] else { unreachable!() };
+    assert!(
+        st_n != "n" && st_n.starts_with("__alpha_n_"),
+        "R10 P0-3: scalar tuple pattern binder `n` MUST alpha-rename, got: {}",
+        st_n
+    );
+    let ExprKind::Binary { left: st_call, right: st_val, .. } = &starms[0].body.kind else {
+        unreachable!()
+    };
+    assert!(
+        matches!(&st_call.kind, ExprKind::Call { callee, args }
+            if matches!(&callee.kind, ExprKind::Ident(c) if c == "n")
+            && matches!(&args[0].value.kind, ExprKind::Ident(a) if a == "n")),
+        "R10 P0-3: scalar tuple element `g: Int` MUST preserve free-function callee `n(n)`, got: {:?}",
+        st_call.kind
+    );
+    assert!(
+        matches!(&st_val.kind, ExprKind::Ident(v) if v == st_n),
+        "R10 P0-3: value reference `n` MUST still rename to `{}`, got: {:?}",
+        st_n,
+        st_val.kind
+    );
+
+    // 10. Round-10 P0-3: Local scalar `let g = 0; match (g, 0) { (n, _) => n(x) }` also tracks
+    //     non-callability internally across statements without external type info!
+    let p_loc_scalar = taut_syntax::parse(
+        "fn f(x Int) Int { let g = 0\n match (g, 0) { (n, _) => n(x) } }",
+    )
+    .unwrap();
+    let Item::Fn(fls) = &p_loc_scalar.items[0] else { unreachable!() };
+    let ls_blk = substitute_block_idents(&fls.body, &map);
+    let ExprKind::Match { arms: ls_arms, .. } = &ls_blk.tail.as_deref().unwrap().kind else {
+        unreachable!()
+    };
+    assert!(
+        matches!(&ls_arms[0].body.kind, ExprKind::Call { callee, args }
+            if matches!(&callee.kind, ExprKind::Ident(c) if c == "n")
+            && matches!(&args[0].value.kind, ExprKind::Ident(a) if a == "n")),
+        "R10 P0-3: local scalar `let g = 0; match (g, 0)` MUST preserve free callee `n(n)`, got: {:?}",
+        ls_arms[0].body.kind
+    );
+}

@@ -87,6 +87,7 @@ impl CheckerCtx {
         if result_collides {
             ens_subst.insert("result".to_string(), ret_sym.clone());
         }
+        let ens_nc = non_callable_idents_from_type_map(var_types);
         let ens_for_l0 = if result_collides {
             let mut emap = BTreeMap::new();
             emap.insert(
@@ -96,7 +97,7 @@ impl CheckerCtx {
                     span: ens.span,
                  id: Default::default() },
             );
-            substitute_expr_idents(ens, &emap)
+            substitute_expr_idents_with_non_callable(ens, &emap, &ens_nc)
         } else {
             ens.clone()
         };
@@ -336,7 +337,7 @@ impl CheckerCtx {
         {
             let mut sm = BTreeMap::new();
             sm.insert(ret_sym.clone(), te.clone());
-            substitute_expr_idents(&ens_for_l0, &sm)
+            substitute_expr_idents_with_non_callable(&ens_for_l0, &sm, &ens_nc)
         } else {
             ens_for_l0.clone()
         };

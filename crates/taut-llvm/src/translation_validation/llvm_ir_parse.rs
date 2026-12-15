@@ -1084,14 +1084,34 @@ impl LlvmMemState {
         key == base || Self::slot_key_base(key) == base
     }
 
-    /// Allocates a fresh synthetic heap object base and records its explicit allocation provenance
-    /// in `synthetic_heap_bases` so module globals named e.g. `@enum_counter` are NEVER confused
-    /// with freshly allocated heap storage!
+    pub(super) fn is_nonlocal_base(s: &str) -> bool {
+        s.starts_with('@') || s.starts_with("$heap_")
+    }
+
+    /// Allocates a fresh synthetic heap object base in a `$heap_` namespace completely disjoint
+    /// from every valid LLVM module global (`@...`) and local (`%...`), and records explicit
+    /// provenance in `synthetic_heap_bases`.
     pub(super) fn alloc_synthetic_heap_base(&mut self, prefix: &str) -> (String, i64) {
-        let base = format!("@{}_{}", prefix, self.next_ptr_id.unsigned_abs());
+        let base = format!("$heap_{}_{}", prefix, self.next_ptr_id.unsigned_abs());
         let hid = self.alloc_handle((base.clone(), 0));
         self.synthetic_heap_bases.insert(base.clone());
         (base, hid)
+    }
+
+    /// Resolves either an exact handle ID OR an aligned derived handle offset (within the 64 KiB
+    /// handle window) to its backing `(base, word_offset)` — shared consistently by `inttoptr` and
+    /// `eval_llvm_slot_set_stmt`!
+    pub(super) fn resolve_handle_backing(&self, hid: i64) -> Option<(String, i64)> {
+        if let Some(loc) = self.ptr_handles.get(&hid) {
+            return Some(loc.clone());
+        }
+        if let Some((&base_id, (base, off))) = self.ptr_handles.range(..=hid).next_back() {
+            let delta = hid.wrapping_sub(base_id);
+            if (0..0x1_0000).contains(&delta) && delta % 8 == 0 {
+                return Some((base.clone(), *off + delta / 8));
+            }
+        }
+        None
     }
 
     /// Invalidates all tracked aggregate handles backed by `base` whenever a scalar `store` writes
@@ -1099,7 +1119,7 @@ impl LlvmMemState {
     pub(super) fn invalidate_agg_slots_for_base(&mut self, base: &str) {
         self.agg_slot_handles
             .retain(|k, _| !Self::slot_key_matches_base(k, base));
-        if base.starts_with('@') {
+        if Self::is_nonlocal_base(base) {
             self.invalidated_agg_bases.insert(base.to_string());
         }
     }
@@ -1129,7 +1149,7 @@ impl LlvmMemState {
                 self.invalidated_list_lens.insert(hid);
             }
         }
-        if base.starts_with('@') {
+        if Self::is_nonlocal_base(base) {
             self.invalidated_scalar_bases.insert(base.to_string());
         }
     }
@@ -1370,17 +1390,14 @@ impl LlvmMemState {
                 if other.unnamed_addr_handles.contains(&hid) {
                     self.unnamed_addr_handles.insert(hid);
                 }
-                if let Some(&tg) = other.enum_tags.get(&hid) {
-                    self.enum_tags.entry(hid).or_insert(tg);
-                }
-                if let Some(&ll) = other.list_lens.get(&hid) {
-                    self.list_lens.entry(hid).or_insert(ll);
-                }
-                // Copy initial immutable `.rodata` global slots for newly interned globals.
-                if let Some((_, len, cap, elems)) = self.const_objs.get(sym).cloned() {
-                    let tg = other.enum_tags.get(&hid).copied().unwrap_or(taut_rt_src::abi::TAG_LIST);
+                // Copy ONLY immutable `.rodata` global initializers (`const_objs` / `unit_enums`)
+                // for newly interned globals — NEVER copy mutable global `enum_tags`/`list_lens`
+                // written on a sibling branch!
+                if let Some((tag, len, cap, elems)) = self.const_objs.get(sym).cloned() {
+                    self.enum_tags.entry(hid).or_insert(tag);
+                    self.list_lens.entry(hid).or_insert(len);
                     self.slots.entry(Self::slot_key(sym, 0)).or_insert(BvExpr::Const(-1));
-                    self.slots.entry(Self::slot_key(sym, 1)).or_insert(BvExpr::Const(tg));
+                    self.slots.entry(Self::slot_key(sym, 1)).or_insert(BvExpr::Const(tag));
                     self.slots.entry(Self::slot_key(sym, 2)).or_insert(BvExpr::Const(len));
                     self.slots.entry(Self::slot_key(sym, 3)).or_insert(BvExpr::Const(cap));
                     self.slots.entry(Self::slot_key(sym, 4)).or_insert(BvExpr::Const(0));
@@ -1392,6 +1409,8 @@ impl LlvmMemState {
                             .or_insert(BvExpr::Const(v));
                     }
                 } else if let Some(words) = self.unit_enums.get(sym).copied() {
+                    self.enum_tags.entry(hid).or_insert(words[1]);
+                    self.list_lens.entry(hid).or_insert(words[2]);
                     for (i, w) in words.into_iter().enumerate() {
                         self.slots
                             .entry(Self::slot_key(sym, i as i64))
@@ -1541,14 +1560,14 @@ impl LlvmMemState {
         let mut all_slot_keys: BTreeSet<String> = mem_t
             .slots
             .keys()
-            .filter(|k| include_local_slots || k.starts_with('@'))
+            .filter(|k| include_local_slots || Self::is_nonlocal_base(k))
             .cloned()
             .collect();
         all_slot_keys.extend(
             mem_e
                 .slots
                 .keys()
-                .filter(|k| include_local_slots || k.starts_with('@'))
+                .filter(|k| include_local_slots || Self::is_nonlocal_base(k))
                 .cloned(),
         );
         for k in all_slot_keys {
@@ -1576,7 +1595,7 @@ impl LlvmMemState {
                         // `k`: NEVER copy `vt` unconditionally across the merge!
                         merged.slots.remove(&k);
                         merged.unnamed_addr_slots.remove(&k);
-                        if base.starts_with('@') {
+                        if Self::is_nonlocal_base(base) {
                             merged.invalidated_scalar_bases.insert(base.to_string());
                         }
                     } else {
@@ -1590,7 +1609,7 @@ impl LlvmMemState {
                     if is_preexisting_global || mem_t.has_base_known(base) {
                         merged.slots.remove(&k);
                         merged.unnamed_addr_slots.remove(&k);
-                        if base.starts_with('@') {
+                        if Self::is_nonlocal_base(base) {
                             merged.invalidated_scalar_bases.insert(base.to_string());
                         }
                     } else {
@@ -1623,6 +1642,10 @@ impl LlvmMemState {
                     if let Some((base, off)) = mem_e.ptr_handles.get(&hid)
                         && let Some(ve) = mem_e.slots.get(&Self::slot_key(base, off + 5 + sidx))
                     {
+                        let sk = Self::slot_key(base, off + 5 + sidx);
+                        if mem_e.unnamed_addr_slots.contains(&sk) {
+                            merged.unnamed_addr_enum_slots.insert(k);
+                        }
                         if vt == ve {
                             merged.enum_slots.insert(k, vt.clone());
                         } else {
@@ -1645,7 +1668,7 @@ impl LlvmMemState {
                         merged.unnamed_addr_enum_slots.remove(&k);
                         if let Some((base, _)) =
                             mem_t.ptr_handles.get(&hid).or_else(|| mem_e.ptr_handles.get(&hid))
-                            && base.starts_with('@')
+                            && Self::is_nonlocal_base(base)
                         {
                             merged.invalidated_scalar_bases.insert(base.clone());
                         }
@@ -1655,6 +1678,10 @@ impl LlvmMemState {
                     if let Some((base, off)) = mem_t.ptr_handles.get(&hid)
                         && let Some(vt) = mem_t.slots.get(&Self::slot_key(base, off + 5 + sidx))
                     {
+                        let sk = Self::slot_key(base, off + 5 + sidx);
+                        if mem_t.unnamed_addr_slots.contains(&sk) {
+                            merged.unnamed_addr_enum_slots.insert(k);
+                        }
                         if vt == ve {
                             merged.enum_slots.insert(k, vt.clone());
                         } else {
@@ -1675,7 +1702,7 @@ impl LlvmMemState {
                         merged.unnamed_addr_enum_slots.remove(&k);
                         if let Some((base, _)) =
                             mem_e.ptr_handles.get(&hid).or_else(|| mem_t.ptr_handles.get(&hid))
-                            && base.starts_with('@')
+                            && Self::is_nonlocal_base(base)
                         {
                             merged.invalidated_scalar_bases.insert(base.clone());
                         }
@@ -1687,14 +1714,14 @@ impl LlvmMemState {
         let mut all_agg_keys: BTreeSet<String> = mem_t
             .agg_slot_handles
             .keys()
-            .filter(|k| include_local_slots || k.starts_with('@'))
+            .filter(|k| include_local_slots || Self::is_nonlocal_base(k))
             .cloned()
             .collect();
         all_agg_keys.extend(
             mem_e
                 .agg_slot_handles
                 .keys()
-                .filter(|k| include_local_slots || k.starts_with('@'))
+                .filter(|k| include_local_slots || Self::is_nonlocal_base(k))
                 .cloned(),
         );
         for k in all_agg_keys {
@@ -1773,12 +1800,12 @@ impl LlvmMemState {
         }
         // Propagate callee scalar/aggregate/tag/len invalidations and dropped global/heap slots FIRST!
         for base in &other.invalidated_scalar_bases {
-            if base.starts_with('@') {
+            if Self::is_nonlocal_base(base) {
                 self.invalidate_scalar_slots_for_base(base);
             }
         }
         for base in &other.invalidated_agg_bases {
-            if base.starts_with('@') {
+            if Self::is_nonlocal_base(base) {
                 self.invalidate_agg_slots_for_base(base);
             }
         }
@@ -1791,11 +1818,11 @@ impl LlvmMemState {
             self.invalidated_list_lens.insert(hid);
         }
         self.slots
-            .retain(|k, _| !k.starts_with('@') || other.slots.contains_key(k));
+            .retain(|k, _| !Self::is_nonlocal_base(k) || other.slots.contains_key(k));
         self.unnamed_addr_slots
-            .retain(|k| !k.starts_with('@') || other.slots.contains_key(k));
+            .retain(|k| !Self::is_nonlocal_base(k) || other.slots.contains_key(k));
         self.agg_slot_handles
-            .retain(|k, _| !k.starts_with('@') || other.agg_slot_handles.contains_key(k));
+            .retain(|k, _| !Self::is_nonlocal_base(k) || other.agg_slot_handles.contains_key(k));
         self.enum_slots.retain(|k, _| {
             !other.ptr_handles.contains_key(&k.0) || other.enum_slots.contains_key(k)
         });
@@ -1827,7 +1854,7 @@ impl LlvmMemState {
             }
         }
         for (k, v) in &other.slots {
-            if k.starts_with('@') {
+            if Self::is_nonlocal_base(k) {
                 self.slots.insert(k.clone(), v.clone());
                 if other.unnamed_addr_slots.contains(k) {
                     self.unnamed_addr_slots.insert(k.clone());
@@ -1837,7 +1864,7 @@ impl LlvmMemState {
             }
         }
         for (k, v) in &other.agg_slot_handles {
-            if k.starts_with('@') {
+            if Self::is_nonlocal_base(k) {
                 self.agg_slot_handles.insert(k.clone(), v.clone());
             }
         }
