@@ -2011,42 +2011,14 @@ fn subst_const_idents_in_expr(expr: &Expr, map: &BTreeMap<String, Expr>) -> Expr
             else_branch,
         } => ExprKind::If {
             cond: Box::new(subst_const_idents_in_expr(cond, map)),
-            then_block: Block {
-                stmts: then_block.stmts.clone(),
-                tail: then_block
-                    .tail
-                    .as_ref()
-                    .map(|t| Box::new(subst_const_idents_in_expr(t, map))),
-                span: then_block.span,
-            },
+            then_block: subst_const_idents_in_block(then_block, map),
             else_branch: else_branch
                 .as_ref()
                 .map(|eb| Box::new(subst_const_idents_in_expr(eb, map))),
         },
-        ExprKind::Block(b) => ExprKind::Block(Block {
-            stmts: b.stmts.clone(),
-            tail: b
-                .tail
-                .as_ref()
-                .map(|t| Box::new(subst_const_idents_in_expr(t, map))),
-            span: b.span,
-        }),
-        ExprKind::Wrapping(b) => ExprKind::Wrapping(Block {
-            stmts: b.stmts.clone(),
-            tail: b
-                .tail
-                .as_ref()
-                .map(|t| Box::new(subst_const_idents_in_expr(t, map))),
-            span: b.span,
-        }),
-        ExprKind::Unsafe(b) => ExprKind::Unsafe(Block {
-            stmts: b.stmts.clone(),
-            tail: b
-                .tail
-                .as_ref()
-                .map(|t| Box::new(subst_const_idents_in_expr(t, map))),
-            span: b.span,
-        }),
+        ExprKind::Block(b) => ExprKind::Block(subst_const_idents_in_block(b, map)),
+        ExprKind::Wrapping(b) => ExprKind::Wrapping(subst_const_idents_in_block(b, map)),
+        ExprKind::Unsafe(b) => ExprKind::Unsafe(subst_const_idents_in_block(b, map)),
         ExprKind::Quantifier {
             is_forall,
             var,
@@ -2077,6 +2049,98 @@ fn subst_const_idents_in_expr(expr: &Expr, map: &BTreeMap<String, Expr>) -> Expr
         kind,
         span: expr.span,
         id: Default::default(),
+    }
+}
+
+fn subst_const_idents_in_block(b: &Block, map: &BTreeMap<String, Expr>) -> Block {
+    let mut inner = map.clone();
+    let mut stmts = Vec::with_capacity(b.stmts.len());
+    for s in &b.stmts {
+        let ns = match s {
+            Stmt::Let { name, ty, value, is_mut, span } => {
+                let nv = subst_const_idents_in_expr(value, &inner);
+                inner.remove(name);
+                Stmt::Let { name: name.clone(), ty: ty.clone(), value: nv, is_mut: *is_mut, span: *span }
+            }
+            Stmt::LetTuple { names, ty, value, is_mut, span } => {
+                let nv = subst_const_idents_in_expr(value, &inner);
+                for n in names {
+                    inner.remove(n);
+                }
+                Stmt::LetTuple { names: names.clone(), ty: ty.clone(), value: nv, is_mut: *is_mut, span: *span }
+            }
+            Stmt::Assign { id, target, op, value, span } => Stmt::Assign {
+                id: *id,
+                target: subst_const_idents_in_expr(target, &inner),
+                op: *op,
+                value: subst_const_idents_in_expr(value, &inner),
+                span: *span,
+            },
+            Stmt::Return { value, span } => Stmt::Return {
+                value: value.as_ref().map(|e| subst_const_idents_in_expr(e, &inner)),
+                span: *span,
+            },
+            Stmt::Assert { cond, proof, span } => Stmt::Assert {
+                cond: subst_const_idents_in_expr(cond, &inner),
+                proof: proof.as_ref().map(|p| subst_const_idents_in_block(p, &inner)),
+                span: *span,
+            },
+            Stmt::Phase { target, body, span } => Stmt::Phase {
+                target: target.clone(),
+                body: subst_const_idents_in_block(body, &inner),
+                span: *span,
+            },
+            Stmt::While { label, cond, invariants, decreases, body, span } => Stmt::While {
+                label: label.clone(),
+                cond: subst_const_idents_in_expr(cond, &inner),
+                invariants: invariants.iter().map(|e| subst_const_idents_in_expr(e, &inner)).collect(),
+                decreases: decreases.as_ref().map(|e| Box::new(subst_const_idents_in_expr(e, &inner))),
+                body: subst_const_idents_in_block(body, &inner),
+                span: *span,
+            },
+            Stmt::For { label, binding, iter, step, invariants, decreases, body, span } => {
+                let niter = subst_const_idents_in_expr(iter, &inner);
+                let nstep = step.as_ref().map(|e| Box::new(subst_const_idents_in_expr(e, &inner)));
+                let mut f_inner = inner.clone();
+                match binding {
+                    ForBinding::Ident(v) => { f_inner.remove(v); }
+                    ForBinding::Tuple(vs) => { for v in vs { f_inner.remove(v); } }
+                }
+                Stmt::For {
+                    label: label.clone(),
+                    binding: binding.clone(),
+                    iter: niter,
+                    step: nstep,
+                    invariants: invariants.iter().map(|e| subst_const_idents_in_expr(e, &f_inner)).collect(),
+                    decreases: decreases.as_ref().map(|e| Box::new(subst_const_idents_in_expr(e, &f_inner))),
+                    body: subst_const_idents_in_block(body, &f_inner),
+                    span: *span,
+                }
+            }
+            Stmt::Break { label, value, span } => Stmt::Break {
+                label: label.clone(),
+                value: value.as_ref().map(|e| Box::new(subst_const_idents_in_expr(e, &inner))),
+                span: *span,
+            },
+            Stmt::Continue { label, span } => Stmt::Continue { label: label.clone(), span: *span },
+            Stmt::Defer { body, span } => Stmt::Defer { body: subst_const_idents_in_block(body, &inner), span: *span },
+            Stmt::Ghost { body, proof_steps, span } => Stmt::Ghost {
+                body: subst_const_idents_in_block(body, &inner),
+                proof_steps: proof_steps.clone(),
+                span: *span,
+            },
+            Stmt::Expr { expr, is_discard, span } => Stmt::Expr {
+                expr: subst_const_idents_in_expr(expr, &inner),
+                is_discard: *is_discard,
+                span: *span,
+            },
+        };
+        stmts.push(ns);
+    }
+    Block {
+        stmts,
+        tail: b.tail.as_ref().map(|t| Box::new(subst_const_idents_in_expr(t, &inner))),
+        span: b.span,
     }
 }
 

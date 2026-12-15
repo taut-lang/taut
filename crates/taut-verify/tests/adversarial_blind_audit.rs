@@ -2215,4 +2215,30 @@ pub fn bad_bare_ghost_seq() Unit {
         "R26 P1-3: bare `exists s GhostSeq` without type argument MUST fail closed: {:?}",
         bare_ghost_seq.diagnostics
     );
+
+    // 17. Codex R27 P1-1 & P1-2: `Cast`/`TryCast`/`GenericInst` retaining generic `T` in predicate
+    //     AND generic arg referencing `self` (`At[N = self]`) MUST fail closed!
+    let cast_param_pred = check_program(
+        &parse(
+            "pub type CastT[T] = Int where self == ((16777217 as T) as Int)\npub fn bad_cast_t() Unit { assert { exists x CastT[Float32] { x == 16777217 } } }\n",
+        )
+        .expect("parse cast_param_pred"),
+    );
+    assert!(
+        !cast_param_pred.ok,
+        "R27 P1-1: `CastT[Float32]` with residual `as T` in predicate MUST fail closed: {:?}",
+        cast_param_pred.diagnostics
+    );
+
+    let self_arg_capture = check_program(
+        &parse(
+            "pub type At[N] = Int where self == N\npub fn bad_self_arg() Unit { assert { forall self Int { exists x At[N = self] { x == 2 } } } }\n",
+        )
+        .expect("parse self_arg_capture"),
+    );
+    assert!(
+        !self_arg_capture.ok,
+        "R27 P1-2: `At[N = self]` capturing refinement binder `self` MUST fail closed: {:?}",
+        self_arg_capture.diagnostics
+    );
 }

@@ -1143,4 +1143,59 @@ pub type Port = Int where self >= 1 && self <= 65535
         });
         assert!(has_try_from, "D-64a: expected auto-synthesized `Port::try_from` in expanded AST");
     }
+
+    #[test]
+    fn instantiate_alias_predicate_respects_local_block_let_shadowing() {
+        let prog = parse(
+            r#"
+pub type ShadowLet[N] = Int where self == (if true {
+    let N = 2
+    N
+} else {
+    N
+})
+"#,
+        )
+        .expect("parse ShadowLet");
+        let Item::TypeAlias(ta) = &prog.items[0] else {
+            panic!("expected TypeAlias");
+        };
+        let arg_1 = TypeExpr::Named {
+            name: "1".into(),
+            version: None,
+            args: vec![],
+            span: ta.span,
+        };
+        let inst = instantiate_alias_predicate(ta, &[arg_1]).expect("instantiated predicate");
+        let ExprKind::Binary { right, .. } = &inst.kind else {
+            panic!("expected Binary eq, got {:?}", inst.kind);
+        };
+        let ExprKind::If {
+            then_block,
+            else_branch,
+            ..
+        } = &right.kind
+        else {
+            panic!("expected If, got {:?}", right.kind);
+        };
+        // Inside `then_block`, `let N = 2` shadows `N`, so tail MUST stay `Ident("N")` (NOT `Int(1)`)!
+        assert!(
+            matches!(
+                then_block.tail.as_deref().map(|e| &e.kind),
+                Some(ExprKind::Ident(s)) if s == "N"
+            ),
+            "shadowed `N` inside `then_block` MUST remain `Ident(N)`, got {:?}",
+            then_block.tail
+        );
+        // Inside `else_branch`, `N` is unshadowed and MUST be substituted to `Int(1)`!
+        let else_tail = match else_branch.as_deref().map(|e| &e.kind) {
+            Some(ExprKind::Block(b)) => b.tail.as_deref().map(|e| &e.kind),
+            other => other,
+        };
+        assert!(
+            matches!(else_tail, Some(ExprKind::Int(1))),
+            "unshadowed `N` in `else_branch` MUST substitute to `1`, got {:?}",
+            else_branch
+        );
+    }
 }

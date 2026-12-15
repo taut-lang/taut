@@ -221,7 +221,7 @@ fn is_smt_int_base_name(name: &str) -> bool {
 fn type_expr_mentions_any(ty: &TypeExpr, names: &BTreeSet<&str>) -> bool {
     match ty {
         TypeExpr::Named { name, args, .. } => {
-            (args.is_empty() && names.contains(name.as_str()))
+            names.contains(name.as_str())
                 || args.iter().any(|a| type_expr_mentions_any(a, names))
         }
         TypeExpr::Dyn { args, .. } | TypeExpr::Tuple(args, _) => {
@@ -322,14 +322,20 @@ fn expr_has_no_residual_params(expr: &Expr, replaced_tps: &BTreeSet<&str>) -> bo
                 && expr_has_no_residual_params(right, replaced_tps)
         }
         ExprKind::Unary { expr: i, .. }
-        | ExprKind::Cast { expr: i, .. }
-        | ExprKind::TryCast { expr: i, .. }
         | ExprKind::Old(i)
         | ExprKind::Try(i)
         | ExprKind::Await(i)
         | ExprKind::Field { target: i, .. }
-        | ExprKind::TupleIndex { target: i, .. }
-        | ExprKind::GenericInst { expr: i, .. } => expr_has_no_residual_params(i, replaced_tps),
+        | ExprKind::TupleIndex { target: i, .. } => expr_has_no_residual_params(i, replaced_tps),
+        ExprKind::Cast { expr: i, ty } | ExprKind::TryCast { expr: i, ty } => {
+            !type_expr_mentions_any(ty, replaced_tps) && expr_has_no_residual_params(i, replaced_tps)
+        }
+        ExprKind::GenericInst { expr: i, type_args } => {
+            type_args
+                .iter()
+                .all(|ta| !type_expr_mentions_any(ta, replaced_tps))
+                && expr_has_no_residual_params(i, replaced_tps)
+        }
         ExprKind::Index { target, index } => {
             expr_has_no_residual_params(target, replaced_tps)
                 && expr_has_no_residual_params(index, replaced_tps)
@@ -343,9 +349,12 @@ fn expr_has_no_residual_params(expr: &Expr, replaced_tps: &BTreeSet<&str>) -> bo
         ExprKind::List(es) | ExprKind::Tuple(es) => es
             .iter()
             .all(|e| expr_has_no_residual_params(e, replaced_tps)),
-        ExprKind::RecordLit { fields, .. } => fields
-            .iter()
-            .all(|(_, e)| expr_has_no_residual_params(e, replaced_tps)),
+        ExprKind::RecordLit { name, fields, .. } => {
+            !replaced_tps.contains(name.as_str())
+                && fields
+                    .iter()
+                    .all(|(_, e)| expr_has_no_residual_params(e, replaced_tps))
+        }
         ExprKind::If {
             cond,
             then_block,
@@ -473,6 +482,15 @@ pub(in crate::smt) fn unwrap_smt_type_aliases(
                     }
                 }
                 if let Some(raw_pred) = &alias.predicate {
+                    let self_set: BTreeSet<&str> = ["self"].into_iter().collect();
+                    for bound_ty in bindings.values() {
+                        if type_expr_mentions_any(bound_ty, &self_set) {
+                            return Err(format!(
+                                "generic argument referencing `self` in refined type alias `{}` unsupported in SMT",
+                                name
+                            ));
+                        }
+                    }
                     if expr_contains_inner_binder(raw_pred) {
                         return Err(format!(
                             "generic type alias `{}` refinement predicate with inner binders unsupported in SMT",
