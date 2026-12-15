@@ -2010,6 +2010,7 @@ end M
         ),
         ("a_bang_s_bang", "def a!s! (x : String) := x\n", r###"a!s! "{""###),
         ("double_bang", "def s!! (x : String) := x\n", r###"s!! "{""###),
+        ("range_raw_triple_dot", "", r###""a"...r"\""###),
     ] {
         let plain_str_spec = format!(
             "namespace M\ndef P : Prop := True\ndef alt : Nat := 2\n{}def s := {}\n@[«implemented_by» alt]\ndef orig : Nat := 1\n-- \"\ntheorem t : P := True.intro\nend M\n",
@@ -2021,15 +2022,22 @@ end M
             false,
             std::ffi::OsStr::new("taut_nonexistent_lean_binary_for_static_test"),
         )
-        .expect("audit on bang/unicode/dotted string returns report");
+        .expect("audit on bang/unicode/dotted/range-raw string returns report");
         let errs = rep_plain.failed.join("\n");
         assert!(
             !rep_plain.ok
                 && errs.contains("forbidden incomplete/unsound Lean 4 token `implemented_by`"),
-            "VF-15 R9..R13 ({}): `{}` MUST NOT conceal `@[«implemented_by» alt]`: {:?}",
+            "VF-15 R9..R15 ({}): `{}` MUST NOT conceal `@[«implemented_by» alt]`: {:?}",
             label,
             expr,
             rep_plain
+        );
+        assert_eq!(
+            super::audit::contains_unsound_lean_token(&plain_str_spec),
+            Some("implemented_by"),
+            "VF-15 R15 ({}): cert audit MUST also catch `implemented_by` after `{}`",
+            label,
+            expr
         );
     }
     // Disallowed `interpolatedStr` macros, Codex R12's exact mixed polyglot, and `import Lean`:
@@ -2090,6 +2098,16 @@ end M
             "s!",
         ),
         (
+            "two_dot_lit_s_bang",
+            "namespace M\ndef P : Prop := True\ndef r := 0..s!\"{(sorry : Nat)}\"\ntheorem t : P := True.intro\nend M\n",
+            "s!",
+        ),
+        (
+            "prelude_import_lean",
+            "prelude import Lean\nnamespace M\ndef P : Prop := True\ntheorem t : P := True.intro\nend M\n",
+            "import Lean",
+        ),
+        (
             "same_line_import_lean",
             "import Init import Lean\nnamespace M\ndef P : Prop := True\ntheorem t : P := True.intro\nend M\n",
             "import Lean",
@@ -2119,27 +2137,19 @@ end M
         );
         assert!(
             !rep_dis.ok && dis_errs.contains(&want),
-            "VF-15 R13/R14 ({}): spec audit MUST reject with `{}`: {:?}",
+            "VF-15 R13..R15 ({}): spec audit MUST reject with `{}`: {:?}",
             label,
             want,
             rep_dis
         );
-        // Also verify the `lean4_certs.json` (`contains_unsound_lean_token`) path rejects identically!
         assert_eq!(
             super::audit::contains_unsound_lean_token(lean_body),
             Some(expected_tok),
-            "VF-15 R14 ({}): cert audit (`contains_unsound_lean_token`) MUST reject `{}`",
+            "VF-15 R14/R15 ({}): cert audit (`contains_unsound_lean_token`) MUST reject `{}`",
             label,
             expected_tok
         );
     }
-    // Also verify `...r"\"` range-operator raw string does NOT hide `@[«implemented_by» alt]`:
-    let range_raw = "namespace M\ndef P : Prop := True\ndef alt : Nat := 2\ndef s := \"a\"...r\"\\\"\n@[«implemented_by» alt]\ndef orig : Nat := 1\n-- \"\ntheorem t : P := True.intro\nend M\n";
-    assert_eq!(
-        super::audit::contains_unsound_lean_token(range_raw),
-        Some("implemented_by"),
-        "VF-15 R14: `\"a\"...r\"\\\"` MUST scan as raw string and expose `implemented_by`"
-    );
     // Positive controls: benign plain string `"{1 + 2}"` AND benign `℘s! "{"` (no forbidden
     // constructs) MUST pass BOTH static and live Lean 4 kernel audit with 0 false positives!
     fs::write(
