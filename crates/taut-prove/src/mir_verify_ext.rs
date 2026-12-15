@@ -1237,7 +1237,10 @@ pub(crate) fn verify_single_fn_via_mir_ext(
                         return MirVerifyOutcome::Unsupported("cast of non-int".into());
                     };
                     let cast_smt = match (*bits, *signed) {
-                        (64, true) => iv.to_string(),
+                        (64, true) => format!(
+                            "(let ((__cm (mod {} 18446744073709551616))) (ite (>= __cm 9223372036854775808) (- __cm 18446744073709551616) __cm))",
+                            iv
+                        ),
                         (64, false) => format!("(mod {} 18446744073709551616)", iv),
                         (32, false) => format!("(mod {} 4294967296)", iv),
                         (16, false) => format!("(mod {} 65536)", iv),
@@ -1829,5 +1832,52 @@ pub pure fn unsafe_width(b UnboundedBox) Float
         let (_nan_diags, nan_sum) = run_mir_hybrid_pass(&nan_prog);
         assert_eq!(nan_sum.mir_proved, 0, "extended MIR must NOT falsely prove unbounded Float arithmetic");
         let _ = MirVerifyOutcome::Proved;
+    }
+
+    #[test]
+    fn r3_ext_mir_cast_u64_to_i64_wraps_signed_and_refutes_checkfree_neg_min() {
+        use super::*;
+        let mut prog = parse(
+            r#"
+import std.verify
+
+@verify.checkfree
+pub pure fn bad_ext_u64_wrap_neg(x Int) Int
+    ensures true
+{
+    let u = wrapping { x as UInt64 }
+    let y = wrapping { u as Int }
+    -y
+}
+"#,
+        )
+        .unwrap();
+        taut_syntax::expand_program(&mut prog).unwrap();
+        let mir = taut_mir::lower_program_to_mir(&prog);
+        let fdecl = prog
+            .items
+            .iter()
+            .find_map(|it| match it {
+                Item::Fn(f) if f.name == "bad_ext_u64_wrap_neg" => Some(f),
+                _ => None,
+            })
+            .expect("bad_ext_u64_wrap_neg decl");
+        let mf = mir
+            .functions
+            .iter()
+            .find(|f| f.name == "bad_ext_u64_wrap_neg")
+            .expect("bad_ext_u64_wrap_neg mir");
+        let ctx = ExtMirCtx {
+            decl_map: &BTreeMap::new(),
+            type_aliases: &BTreeMap::new(),
+            global_consts: &BTreeMap::new(),
+            records: &BTreeMap::new(),
+        };
+        let outcome = verify_single_fn_via_mir_ext(fdecl, mf, &ctx);
+        assert!(
+            matches!(outcome, MirVerifyOutcome::Refuted { .. }),
+            "mir_verify_ext MUST wrap u64->i64 signed and refute `-y` at i64::MIN, got: {:?}",
+            outcome
+        );
     }
 }

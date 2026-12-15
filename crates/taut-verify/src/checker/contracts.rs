@@ -922,14 +922,14 @@ impl CheckerCtx {
         let mut combined: Option<Expr> = None;
         let mut cur = ty.clone();
         for _ in 0..16 {
-            let TypeExpr::Named { name, args, .. } = cur else {
+            let TypeExpr::Named { ref name, ref args, .. } = cur else {
                 break;
             };
-            let Some(alias) = self.defs.type_aliases.get(&name) else {
+            let Some(alias) = self.defs.type_aliases.get(name) else {
                 break;
             };
             if alias.predicate.is_some() {
-                let p = instantiate_alias_predicate(alias, &args).unwrap_or_else(|| Expr {
+                let p = instantiate_alias_predicate(alias, args).unwrap_or_else(|| Expr {
                     kind: ExprKind::Bool(false),
                     span: alias.span,
                     id: Default::default(),
@@ -947,7 +947,30 @@ impl CheckerCtx {
                      id: Default::default() },
                 });
             }
-            cur = instantiate_alias_base(alias, &args);
+            cur = instantiate_alias_base(alias, args);
+        }
+        // Fail closed if an alias chain exceeds the 16-hop resolution bound so inherited
+        // predicates can never be silently dropped.
+        if let TypeExpr::Named { ref name, span, .. } = cur
+            && self.defs.type_aliases.contains_key(name)
+        {
+            let fail_closed = Expr {
+                kind: ExprKind::Bool(false),
+                span,
+                id: Default::default(),
+            };
+            combined = Some(match combined {
+                None => fail_closed,
+                Some(acc) => Expr {
+                    kind: ExprKind::Binary {
+                        op: BinOp::And,
+                        left: Box::new(acc),
+                        right: Box::new(fail_closed),
+                    },
+                    span,
+                    id: Default::default(),
+                },
+            });
         }
         combined
     }

@@ -315,6 +315,14 @@ pub pure fn try_alias_pos(x Int) Int {
     }
 }
 
+pub pure fn u64_tuple_try_int(u UInt64) Int {
+    let pair = (u, 0)
+    match pair.0 as? Int {
+        Ok(v) => v
+        Err(_) => 70
+    }
+}
+
 pub pure fn chained_try_u64(x Int) Result[UInt64, Text] {
     let v = (x as? Int)?
     v as? UInt64
@@ -333,14 +341,15 @@ pub fn main() Int {
         Err(_) => -1
     }
     let e = try_alias_pos(-5) + try_alias_pos(7)
-    print(a + b + c + d + e)
+    let f = u64_tuple_try_int(umax)
+    print(a + b + c + d + e + f)
     0
 }
 "#,
     )
     .unwrap();
 
-    // Expected: 100 + 200 + 300 + 42 + (50 + 7) = 699
+    // Expected: 100 + 200 + 300 + 42 + (50 + 7) + 70 = 769
     for backend in ["mir", "jit", "aot"] {
         let out = run_taut(
             &dir,
@@ -350,8 +359,8 @@ pub fn main() Int {
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            out.status.success() && stdout.lines().any(|l| l.trim() == "699"),
-            "r2_try_cast_ok failed on --backend {} (expected 699):\nstdout:\n{}\nstderr:\n{}",
+            out.status.success() && stdout.lines().any(|l| l.trim() == "769"),
+            "r2_try_cast_ok failed on --backend {} (expected 769):\nstdout:\n{}\nstderr:\n{}",
             backend,
             stdout,
             stderr

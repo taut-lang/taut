@@ -1231,6 +1231,10 @@ impl CheckerCtx {
                 let infer_linear_ty = |e: &Expr, lmap: &BTreeMap<String, String>| -> Option<String> {
                     match &e.kind {
                         ExprKind::RecordLit { name, .. } => Some(name.clone()),
+                        ExprKind::RecordUpdate { base, .. } => {
+                            let t = self.infer_expr_type(base, &var_types);
+                            type_expr_to_linear_name(&t, &self.defs.linear_records)
+                        }
                         ExprKind::Ident(v) => lmap.get(v).cloned().or_else(|| {
                             var_types
                                 .get(v)

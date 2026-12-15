@@ -1249,14 +1249,27 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                         let Some(av) = val_syms.get(&args[0]) else {
                             return MirVerifyOutcome::Unsupported("missing __mir_to_int arg".into());
                         };
+                        let (dst_bits, dst_signed) = ty.int_spec().unwrap_or((64, true));
                         match av {
-                            M5Sym::Int { term, .. } => {
+                            M5Sym::Int { term, bits, signed } => {
+                                let conv_term = if *bits == 64 && !*signed && dst_signed {
+                                    b.bind_fresh(
+                                        "u64_to_i64",
+                                        "Int",
+                                        format!(
+                                            "(ite (>= {} 9223372036854775808) (- {} 18446744073709551616) {})",
+                                            term, term, term
+                                        ),
+                                    )
+                                } else {
+                                    term.clone()
+                                };
                                 val_syms.insert(
                                     *dst,
                                     M5Sym::Int {
-                                        term: term.clone(),
-                                        bits: 64,
-                                        signed: true,
+                                        term: conv_term,
+                                        bits: dst_bits,
+                                        signed: dst_signed,
                                     },
                                 );
                             }
@@ -1265,8 +1278,8 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                                     *dst,
                                     M5Sym::Int {
                                         term: format!("(ite {} 1 0)", t),
-                                        bits: 64,
-                                        signed: true,
+                                        bits: dst_bits,
+                                        signed: dst_signed,
                                     },
                                 );
                             }

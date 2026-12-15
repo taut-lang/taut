@@ -1002,8 +1002,14 @@ impl<'a> FnLowerer<'a> {
 
     /// Pure side-effect-free lookup of a place expression's AST type (for peeking `fn_inout_params`
     /// on method calls BEFORE emitting Step 1 instructions).
-    fn peek_expr_ast_type(&self, expr: &Expr) -> Option<TypeExpr> {
+    pub(crate) fn peek_expr_ast_type(&self, expr: &Expr) -> Option<TypeExpr> {
         match &expr.kind {
+            ExprKind::Int(_) => Some(TypeExpr::Named {
+                name: "Int".into(),
+                version: None,
+                args: Vec::new(),
+                span: expr.span,
+            }),
             ExprKind::Ident(n) => {
                 let slot = self.resolve_slot(n);
                 self.local_ast_types.get(&slot).cloned().or_else(|| {
@@ -1022,6 +1028,28 @@ impl<'a> FnLowerer<'a> {
                     .get(&(rn, field.clone()))
                     .cloned()
             }
+            ExprKind::TupleIndex { target, index } => {
+                let pt = self.peek_expr_ast_type(target)?;
+                match self.resolve_alias_ast(&pt) {
+                    TypeExpr::Tuple(ts, _) => ts.get(*index).cloned(),
+                    _ => None,
+                }
+            }
+            ExprKind::Tuple(elems) => {
+                let ts: Vec<TypeExpr> = elems
+                    .iter()
+                    .map(|e| {
+                        self.peek_expr_ast_type(e).unwrap_or_else(|| TypeExpr::Named {
+                            name: "Any".into(),
+                            version: None,
+                            args: Vec::new(),
+                            span: e.span,
+                        })
+                    })
+                    .collect();
+                Some(TypeExpr::Tuple(ts, expr.span))
+            }
+            ExprKind::Cast { ty, .. } => Some(ty.clone()),
             ExprKind::Index { target, .. } => {
                 let pt = self.peek_expr_ast_type(target)?;
                 self.resolve_seq_elem_ast(&pt)

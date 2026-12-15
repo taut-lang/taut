@@ -1219,3 +1219,241 @@ pub async fn mir_unbound_ssa_temp_await() Int {
         cfg_diags13
     );
 }
+
+#[test]
+fn r3_final_7_soundness_p1_regressions() {
+    // R3-1: >16-hop alias chain MUST fail closed instead of silently dropping inherited predicates.
+    let mut deep_src = String::from("pub type A0 = Int where self > 0\n");
+    for i in 1..=18 {
+        deep_src.push_str(&format!("pub type A{} = A{}\n", i, i - 1));
+    }
+    deep_src.push_str("pub fn deep_bypass(x Int) A18 { x as A18 }\n");
+    let rep_deep = check_program(&parse_expanded(&deep_src));
+    assert!(
+        !rep_deep.ok,
+        "R3-1: >16-hop alias chain MUST fail closed on `x as A18`, got ok=true"
+    );
+
+    // R3-2: `(u, 0).0 as? Int` preserves UInt64 element AST type across AllocTuple/TupleLoad
+    // and returns `Err` for `u64::MAX` (never silently Ok(-1)!).
+    let tup_src = r#"
+pub pure fn u64_tuple_try_int(u UInt64) Int {
+    let pair = (u, 0)
+    match pair.0 as? Int {
+        Ok(v) => v
+        Err(_) => -555
+    }
+}
+"#;
+    let (_, mir_tup) = lower_verified_mir(tup_src);
+    assert_eq!(
+        eval_mir_fn(&mir_tup, "u64_tuple_try_int", &[MirValue::Int(-1)]).unwrap(),
+        MirValue::Int(-555),
+        "R3-2: `(u64::MAX, 0).0 as? Int` must return Err"
+    );
+    assert_eq!(
+        eval_mir_fn(&mir_tup, "u64_tuple_try_int", &[MirValue::Int(19)]).unwrap(),
+        MirValue::Int(19)
+    );
+
+    // R3-3: `wrapping { u as Int }` signed-wrap in M5 & extended MIR verifier:
+    // at `u = 2^63`, `x = i64::MIN`, so checked `-x` MUST be Refuted under `@verify.checkfree`!
+    let wrap_neg_src = r#"
+import std.verify
+
+@verify.checkfree
+pub pure fn bad_wrap_u64_neg(u UInt64) Int
+    ensures true
+{
+    let x = wrapping { u as Int }
+    -x
+}
+
+@verify.checkfree
+pub pure fn bad_ext_u64_wrap_neg(x Int) Int
+    ensures true
+{
+    let u = wrapping { x as UInt64 }
+    let y = wrapping { u as Int }
+    -y
+}
+
+@verify.checkfree
+pub pure fn bad_u64_list_to_int_neg(xs List[UInt64]) Int
+    requires len(xs) > 0
+{
+    let x = wrapping { xs[0] as Int }
+    -x
+}
+"#;
+    let prog_wn = parse_expanded(wrap_neg_src);
+    let m5_wn = taut_prove::mir_verify::verify_program_via_mir_m5(&prog_wn);
+    for fname in ["bad_wrap_u64_neg", "bad_ext_u64_wrap_neg", "bad_u64_list_to_int_neg"] {
+        let out = m5_wn
+            .results
+            .iter()
+            .find(|r| r.fn_name == fname)
+            .unwrap_or_else(|| panic!("missing M5 result for {}", fname));
+        assert!(
+            matches!(out.outcome, taut_prove::mir_verify::MirVerifyOutcome::Refuted { .. }),
+            "R3-3: M5 MUST refute `@verify.checkfree` `-wrapping{{u as Int}}` in `{}`, got: {:?}",
+            fname,
+            out.outcome
+        );
+    }
+    let (hyb_diags, _) = taut_prove::mir_verify::run_mir_hybrid_pass(&prog_wn);
+    assert!(
+        hyb_diags
+            .iter()
+            .any(|d| d.message.contains("bad_ext_u64_wrap_neg")),
+        "R3-3: MIR hybrid pass MUST emit refutation diagnostic for bad_ext_u64_wrap_neg, got: {:?}",
+        hyb_diags
+    );
+
+    // R3-4, R3-5, R3-6, R3-7: Linear `while`/`break`, `MaybeLive` on `LoadLocal`, `RecordUpdate`,
+    // `MethodCall` factory `touches_linear`, and exact-token `TxId` vs `Tx` matching.
+    let lin_prelude = r#"
+import std.verify
+
+@linear pub record Tx { id Int }
+impl Tx {
+    pub fn commit(self) Int { self.id }
+}
+
+pub record TxId { raw Int }
+pub record PlainRec { a Int, b Int }
+
+pub record Factory { tag Int }
+impl Factory {
+    @verify.gate
+    pub fn make(self) Tx {
+        Tx { id = self.tag }
+    }
+}
+
+pub async fn remote_step() Int { 1 }
+"#;
+
+    // R3-4 positive: `while true { discard tok.commit(); break }; await remote_step()` -> 0 diags!
+    // R3-7 positive: non-linear `TxId` across `await` -> 0 diags!
+    let r3_ok = format!(
+        "{}\n{}",
+        lin_prelude,
+        r#"
+pub async fn ok_while_true_consume_break_then_await(tok Tx) Int {
+    while true {
+        discard tok.commit()
+        break
+    }
+    await remote_step()
+}
+
+pub async fn ok_nonlinear_txid_across_await(id TxId) Int {
+    let v = await remote_step()
+    id.raw + v
+}
+"#
+    );
+    let prog_r3_ok = parse_expanded(&r3_ok);
+    let rep_r3_ok = check_program(&prog_r3_ok);
+    assert!(
+        rep_r3_ok.ok && rep_r3_ok.diagnostics.is_empty(),
+        "R3-4 & R3-7 positive controls MUST pass with 0 diagnostics, got: {:?}",
+        rep_r3_ok.diagnostics
+    );
+    let spec_r3_ok = taut_mir::CfgAuditSpec::from_program(&prog_r3_ok);
+    let mir_r3_ok = taut_mir::lower_program_to_mir_for_audit(&prog_r3_ok);
+    let cfg_r3_ok = taut_mir::audit_program_cfg(&mir_r3_ok, &spec_r3_ok);
+    assert!(
+        cfg_r3_ok.is_empty(),
+        "R3-7: direct MIR cfg_audit must NOT treat `TxId` as linear `Tx`, got: {:?}",
+        cfg_r3_ok
+    );
+
+    // R3-4 negative: `while flag { discard tok.commit(); break }; tok.commit()` -> E0821!
+    let r3_4_bad = format!(
+        "{}\n{}",
+        lin_prelude,
+        r#"
+pub fn bad_while_flag_break_double_consume(tok Tx, flag Bool) Int {
+    while flag {
+        discard tok.commit()
+        break
+    }
+    tok.commit()
+}
+"#
+    );
+    let prog_r3_4_bad = parse_expanded(&r3_4_bad);
+    let rep_r3_4_bad = check_program(&prog_r3_4_bad);
+    assert!(
+        !rep_r3_4_bad.ok && rep_r3_4_bad.diagnostics.iter().any(|d| d.code == "E0821"),
+        "R3-4: `while flag {{ consume(t); break }}; consume(t)` MUST emit E0821, got: {:?}",
+        rep_r3_4_bad.diagnostics
+    );
+    let spec_r3_4 = taut_mir::CfgAuditSpec::from_program(&prog_r3_4_bad);
+    let mir_r3_4 = taut_mir::lower_program_to_mir_for_audit(&prog_r3_4_bad);
+    let cfg_r3_4 = taut_mir::audit_program_cfg(&mir_r3_4, &spec_r3_4);
+    assert!(
+        cfg_r3_4
+            .iter()
+            .any(|d| d.code == "E0821" && d.fn_name == "bad_while_flag_break_double_consume"),
+        "R3-4: MIR cfg_audit must reject MaybeLive on LoadLocal with E0821, got: {:?}",
+        cfg_r3_4
+    );
+
+    // R3-5 negative: `RecordUpdate` with `await` holding linear base or live linear binding -> E0862!
+    for (label, body) in [
+        (
+            "record_update_linear_base_field_await",
+            r#"
+pub async fn bad_rec_update_lin_base(tok Tx) Int {
+    let t2 = Tx { ..tok, id = await remote_step() }
+    t2.commit()
+}
+"#,
+        ),
+        (
+            "record_update_plain_base_with_live_linear",
+            r#"
+pub async fn bad_rec_update_plain_with_live(tok Tx, p PlainRec) Int {
+    let p2 = PlainRec { ..p, a = await remote_step() }
+    tok.commit() + p2.a
+}
+"#,
+        ),
+    ] {
+        let src = format!("{}\n{}", lin_prelude, body);
+        let rep = check_program(&parse_expanded(&src));
+        assert!(
+            !rep.ok && rep.diagnostics.iter().any(|d| d.code == "E0862"),
+            "R3-5 case `{}` MUST emit E0862, got: {:?}",
+            label,
+            rep.diagnostics
+        );
+    }
+
+    // R3-6 negative: `MethodCall` linear factory (`fac.make()`) caught in direct MIR `cfg_audit`!
+    let r3_6_bad = format!(
+        "{}\n{}",
+        lin_prelude,
+        r#"
+pub async fn bad_method_factory_await(fac Factory) Int {
+    let t = fac.make()
+    let v = await remote_step()
+    t.commit() + v
+}
+"#
+    );
+    let prog_r3_6 = parse_expanded(&r3_6_bad);
+    let spec_r3_6 = taut_mir::CfgAuditSpec::from_program(&prog_r3_6);
+    let mir_r3_6 = taut_mir::lower_program_to_mir_for_audit(&prog_r3_6);
+    let cfg_r3_6 = taut_mir::audit_program_cfg(&mir_r3_6, &spec_r3_6);
+    assert!(
+        cfg_r3_6
+            .iter()
+            .any(|d| d.code == "E0862" && d.fn_name == "bad_method_factory_await"),
+        "R3-6: MIR cfg_audit must emit E0862 for MethodCall linear factory across await, got: {:?}",
+        cfg_r3_6
+    );
+}

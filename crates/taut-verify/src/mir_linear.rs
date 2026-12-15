@@ -245,7 +245,7 @@ pub fn verify_linear_tokens(
         infer_ty_name,
         is_param_borrowing,
     };
-    let mut active_defers: Vec<(&Block, usize)> = Vec::new();
+    let mut flow = LinearFlow::default();
     let mut returned = false;
     check_linear_block(
         &f.body,
@@ -253,7 +253,7 @@ pub fn verify_linear_tokens(
         &mut var_ty_names,
         &mut live,
         &mut consumed,
-        &mut active_defers,
+        &mut flow,
         &mut returned,
         0,
         &mut diags,
@@ -511,56 +511,15 @@ fn bind_linear_pattern(
     }
 }
 
-fn block_has_top_level_break(blk: &Block) -> bool {
-    for s in &blk.stmts {
-        let found = match s {
-            Stmt::Break { .. } => true,
-            Stmt::While { .. } | Stmt::For { .. } => false,
-            Stmt::Phase { body, .. } | Stmt::Defer { body, .. } | Stmt::Ghost { body, .. } => {
-                block_has_top_level_break(body)
-            }
-            Stmt::Expr { expr, .. } => expr_has_top_level_break(expr),
-            Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
-                expr_has_top_level_break(value)
-            }
-            Stmt::Assign { target, value, .. } => {
-                expr_has_top_level_break(target) || expr_has_top_level_break(value)
-            }
-            Stmt::Return { value: Some(e), .. } => expr_has_top_level_break(e),
-            _ => false,
-        };
-        if found {
-            return true;
-        }
-    }
-    blk.tail.as_deref().is_some_and(expr_has_top_level_break)
-}
+type LinearStateMap = BTreeMap<String, (String, Span)>;
 
-fn expr_has_top_level_break(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            expr_has_top_level_break(cond)
-                || block_has_top_level_break(then_block)
-                || else_branch
-                    .as_deref()
-                    .is_some_and(expr_has_top_level_break)
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            expr_has_top_level_break(scrutinee)
-                || arms.iter().any(|a| {
-                    a.guard.as_ref().is_some_and(expr_has_top_level_break)
-                        || expr_has_top_level_break(&a.body)
-                })
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
-            block_has_top_level_break(b)
-        }
-        _ => false,
-    }
+#[derive(Default)]
+struct LinearFlow<'a> {
+    defers: Vec<(&'a Block, usize)>,
+    /// Stack of active loops: each frame collects `(live, consumed)` snapshots at every `break`
+    /// targeting that loop so post-loop state models `while true { ...; break }` and
+    /// `while flag { ...; break }` accurately.
+    loop_breaks: Vec<Vec<(LinearStateMap, LinearStateMap)>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -568,12 +527,12 @@ fn run_deferred_blocks(
     defers: &[&Block],
     ctx: &LinearCtx<'_>,
     var_ty_names: &mut BTreeMap<String, String>,
-    live: &mut BTreeMap<String, (String, Span)>,
-    consumed: &mut BTreeMap<String, (String, Span)>,
+    live: &mut LinearStateMap,
+    consumed: &mut LinearStateMap,
     diags: &mut Vec<Diagnostic>,
 ) {
     for d_blk in defers.iter().rev() {
-        let mut nested_defers: Vec<(&Block, usize)> = Vec::new();
+        let mut nested_flow = LinearFlow::default();
         let mut r_sub = false;
         check_linear_block(
             d_blk,
@@ -581,7 +540,7 @@ fn run_deferred_blocks(
             var_ty_names,
             live,
             consumed,
-            &mut nested_defers,
+            &mut nested_flow,
             &mut r_sub,
             0,
             diags,
@@ -594,15 +553,15 @@ fn check_linear_block<'a>(
     blk: &'a Block,
     ctx: &LinearCtx<'_>,
     var_ty_names: &mut BTreeMap<String, String>,
-    live: &mut BTreeMap<String, (String, Span)>,
-    consumed: &mut BTreeMap<String, (String, Span)>,
-    active_defers: &mut Vec<(&'a Block, usize)>,
+    live: &mut LinearStateMap,
+    consumed: &mut LinearStateMap,
+    active_defers: &mut LinearFlow<'a>,
     returned: &mut bool,
     loop_depth: usize,
     diags: &mut Vec<Diagnostic>,
 ) {
     let mut block_locals: Vec<String> = Vec::new();
-    let defer_base = active_defers.len();
+    let defer_base = active_defers.defers.len();
     for s in &blk.stmts {
         match s {
             Stmt::Let { name, ty, value, span, .. } => {
@@ -749,7 +708,8 @@ fn check_linear_block<'a>(
                     );
                 }
                 // Run all active enclosing `defer` blocks in LIFO order before return leak check.
-                let defers_to_run: Vec<&Block> = active_defers.iter().map(|(b, _)| *b).collect();
+                let defers_to_run: Vec<&Block> =
+                    active_defers.defers.iter().map(|(b, _)| *b).collect();
                 run_deferred_blocks(&defers_to_run, ctx, var_ty_names, live, consumed, diags);
                 for (v, (ty, sp)) in live.iter() {
                     if ctx.e0821_exempt_params.contains(v) {
@@ -768,10 +728,11 @@ fn check_linear_block<'a>(
                 }
                 live.clear();
                 *returned = true;
-                active_defers.truncate(defer_base);
+                active_defers.defers.truncate(defer_base);
                 return;
             }
             Stmt::Break { span, .. } | Stmt::Continue { span, .. } if loop_depth > 0 => {
+                let is_break = matches!(s, Stmt::Break { .. });
                 if let Stmt::Break { value: Some(v), .. } = s {
                     consume_linear_expr(
                         v,
@@ -786,6 +747,7 @@ fn check_linear_block<'a>(
                     );
                 }
                 let loop_defers: Vec<&Block> = active_defers
+                    .defers
                     .iter()
                     .filter(|(_, d)| *d == loop_depth)
                     .map(|(b, _)| *b)
@@ -805,8 +767,17 @@ fn check_linear_block<'a>(
                         });
                     }
                 }
+                if is_break
+                    && let Some(brk_exits) = active_defers.loop_breaks.last_mut()
+                {
+                    let mut brk_live = live.clone();
+                    for local in &block_locals {
+                        brk_live.remove(local);
+                    }
+                    brk_exits.push((brk_live, consumed.clone()));
+                }
                 *returned = true;
-                active_defers.truncate(defer_base);
+                active_defers.defers.truncate(defer_base);
                 return;
             }
             Stmt::Expr { expr, is_discard, span } => {
@@ -823,7 +794,7 @@ fn check_linear_block<'a>(
                 );
                 if expr_ret {
                     *returned = true;
-                    active_defers.truncate(defer_base);
+                    active_defers.defers.truncate(defer_base);
                     return;
                 }
                 if let Some(tname) = (ctx.infer_ty_name)(expr, var_ty_names) {
@@ -879,6 +850,7 @@ fn check_linear_block<'a>(
                 let pre_loop_live_map = live.clone();
                 let pre_loop_consumed = consumed.clone();
                 let mut r_sub = false;
+                active_defers.loop_breaks.push(Vec::new());
                 check_linear_block(
                     body,
                     ctx,
@@ -890,6 +862,7 @@ fn check_linear_block<'a>(
                     loop_depth + 1,
                     diags,
                 );
+                let break_exits = active_defers.loop_breaks.pop().unwrap_or_default();
                 if !r_sub {
                     for (k, (ty, sp)) in &pre_loop_live_map {
                         if !live.contains_key(k) && !ctx.e0821_exempt_params.contains(k) {
@@ -908,24 +881,40 @@ fn check_linear_block<'a>(
                         }
                     }
                 }
-                // Zero-iteration (and `break`) paths can reach code after the loop with all
-                // pre-loop linear resources still live unless this is an unbreakable `while true`.
-                let is_infinite_while_true =
-                    matches!(cond.kind, ExprKind::Bool(true)) && !block_has_top_level_break(body);
-                if !is_infinite_while_true {
+                // Post-loop paths:
+                // - Zero-iteration / condition-false exit is reachable iff `cond` is NOT literal `true`.
+                // - Every `break` inside the loop contributes its exact `(live, consumed)` snapshot.
+                // Joining both `live` and `consumed` across exit paths preserves `MaybeLive`:
+                //   * `while true { t.commit(); break }; await tick()` -> `live = {}`, `consumed = {t}` (no false E0862; double-consume caught!)
+                //   * `while flag { t.commit(); break }; t.commit()` -> `live = {t}`, `consumed = {t}` (catches BOTH E0821 double-consume AND E0862!)
+                let can_skip_loop = !matches!(cond.kind, ExprKind::Bool(true));
+                let mut post_paths: Vec<(LinearStateMap, LinearStateMap)> = Vec::new();
+                if can_skip_loop {
+                    post_paths.push((pre_loop_live_map.clone(), pre_loop_consumed.clone()));
+                    if !r_sub {
+                        post_paths.push((live.clone(), consumed.clone()));
+                    }
+                }
+                post_paths.extend(break_exits);
+                if post_paths.is_empty() {
                     if r_sub {
-                        *live = pre_loop_live_map;
-                        *consumed = pre_loop_consumed;
-                    } else {
-                        for (k, v) in pre_loop_live_map {
-                            live.entry(k.clone()).or_insert(v);
-                            consumed.remove(&k);
+                        *returned = true;
+                        active_defers.defers.truncate(defer_base);
+                        return;
+                    }
+                } else {
+                    let mut next_live = LinearStateMap::new();
+                    let mut next_cons = LinearStateMap::new();
+                    for (pl, pc) in post_paths {
+                        for (k, v) in pl {
+                            next_live.entry(k).or_insert(v);
+                        }
+                        for (k, v) in pc {
+                            next_cons.entry(k).or_insert(v);
                         }
                     }
-                } else if r_sub {
-                    *returned = true;
-                    active_defers.truncate(defer_base);
-                    return;
+                    *live = next_live;
+                    *consumed = next_cons;
                 }
             }
             Stmt::For { iter, body, .. } => {
@@ -943,6 +932,7 @@ fn check_linear_block<'a>(
                 let pre_loop_live_map = live.clone();
                 let pre_loop_consumed = consumed.clone();
                 let mut r_sub = false;
+                active_defers.loop_breaks.push(Vec::new());
                 check_linear_block(
                     body,
                     ctx,
@@ -954,6 +944,7 @@ fn check_linear_block<'a>(
                     loop_depth + 1,
                     diags,
                 );
+                let break_exits = active_defers.loop_breaks.pop().unwrap_or_default();
                 if !r_sub {
                     for (k, (ty, sp)) in &pre_loop_live_map {
                         if !live.contains_key(k) && !ctx.e0821_exempt_params.contains(k) {
@@ -972,22 +963,30 @@ fn check_linear_block<'a>(
                         }
                     }
                 }
-                // A `for` loop can execute 0 times (empty collection/range), leaving pre-loop
-                // resources live after the loop.
-                if r_sub {
-                    *live = pre_loop_live_map;
-                    *consumed = pre_loop_consumed;
-                } else {
-                    for (k, v) in pre_loop_live_map {
-                        live.entry(k.clone()).or_insert(v);
-                        consumed.remove(&k);
+                // A `for` loop can execute 0 times (empty collection/range) or exit via `break`.
+                let mut post_paths: Vec<(LinearStateMap, LinearStateMap)> =
+                    vec![(pre_loop_live_map, pre_loop_consumed)];
+                if !r_sub {
+                    post_paths.push((live.clone(), consumed.clone()));
+                }
+                post_paths.extend(break_exits);
+                let mut next_live = LinearStateMap::new();
+                let mut next_cons = LinearStateMap::new();
+                for (pl, pc) in post_paths {
+                    for (k, v) in pl {
+                        next_live.entry(k).or_insert(v);
+                    }
+                    for (k, v) in pc {
+                        next_cons.entry(k).or_insert(v);
                     }
                 }
+                *live = next_live;
+                *consumed = next_cons;
             }
             Stmt::Defer { body, .. } => {
                 // Deferred cleanup executes at scope exit / early return, NOT at registration time:
                 // keep all linear resources live across any subsequent `await` in this scope!
-                active_defers.push((body, loop_depth));
+                active_defers.defers.push((body, loop_depth));
             }
             Stmt::Phase { body, .. } | Stmt::Ghost { body, .. } => {
                 let mut r_sub = false;
@@ -1004,7 +1003,7 @@ fn check_linear_block<'a>(
                 );
                 if r_sub {
                     *returned = true;
-                    active_defers.truncate(defer_base);
+                    active_defers.defers.truncate(defer_base);
                     return;
                 }
             }
@@ -1025,12 +1024,13 @@ fn check_linear_block<'a>(
         );
         if tail_ret {
             *returned = true;
-            active_defers.truncate(defer_base);
+            active_defers.defers.truncate(defer_base);
             return;
         }
     }
     // Execute `defer` blocks registered in THIS block in LIFO order on normal scope exit.
     let scope_defers: Vec<&Block> = active_defers
+        .defers
         .drain(defer_base..)
         .map(|(b, _)| b)
         .collect();
@@ -1075,6 +1075,8 @@ fn expr_contains_await(expr: &Expr) -> Option<Span> {
         ExprKind::RecordLit { fields, .. } => {
             fields.iter().find_map(|(_, v)| expr_contains_await(v))
         }
+        ExprKind::RecordUpdate { base, fields, .. } => expr_contains_await(base)
+            .or_else(|| fields.iter().find_map(|(_, v)| expr_contains_await(v))),
         ExprKind::List(es) | ExprKind::Tuple(es) => es.iter().find_map(expr_contains_await),
         ExprKind::If {
             cond,
@@ -1190,9 +1192,9 @@ fn consume_linear_expr<'a>(
     expr: &'a Expr,
     ctx: &LinearCtx<'_>,
     var_ty_names: &mut BTreeMap<String, String>,
-    live: &mut BTreeMap<String, (String, Span)>,
-    consumed: &mut BTreeMap<String, (String, Span)>,
-    active_defers: &mut Vec<(&'a Block, usize)>,
+    live: &mut LinearStateMap,
+    consumed: &mut LinearStateMap,
+    active_defers: &mut LinearFlow<'a>,
     in_move_pos: bool,
     loop_depth: usize,
     diags: &mut Vec<Diagnostic>,
@@ -1788,7 +1790,8 @@ fn consume_linear_expr<'a>(
             let mut try_cons = consumed.clone();
             let mut try_tys = var_ty_names.clone();
             let mut scratch_diags = Vec::new();
-            let defers_to_run: Vec<&Block> = active_defers.iter().map(|(b, _)| *b).collect();
+            let defers_to_run: Vec<&Block> =
+                active_defers.defers.iter().map(|(b, _)| *b).collect();
             run_deferred_blocks(
                 &defers_to_run,
                 ctx,
@@ -1886,6 +1889,76 @@ fn consume_linear_expr<'a>(
                 loop_depth,
                 diags,
             );
+            false
+        }
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            let mut pending_linear_temps: Vec<(String, Span)> = Vec::new();
+            let base_ty = (ctx.infer_ty_name)(base, var_ty_names);
+            let base_is_lin = base_ty
+                .as_deref()
+                .is_some_and(|t| is_linear_ty_name(t, ctx.linear_records));
+            let live_before_base = live.clone();
+            consume_linear_expr(
+                base,
+                ctx,
+                var_ty_names,
+                live,
+                consumed,
+                active_defers,
+                base_is_lin,
+                loop_depth,
+                diags,
+            );
+            record_pending_linear_temp(
+                base,
+                !base_is_lin,
+                &live_before_base,
+                live,
+                var_ty_names,
+                ctx,
+                &mut pending_linear_temps,
+            );
+            for (_, v) in fields {
+                if !pending_linear_temps.is_empty()
+                    && let Some(aw_sp) = expr_contains_await(v)
+                {
+                    for (desc, _) in &pending_linear_temps {
+                        diags.push(Diagnostic {
+                            code: "E0862".into(),
+                            message: format!(
+                                "linear resource `{}` cannot be held live across `await` in `{}`",
+                                desc, ctx.fn_name
+                            ),
+                            span: aw_sp,
+                            notes: vec![
+                                "suspending at `await` inside a record update would hold earlier `@linear` values across a suspension point; evaluate `await` first".into(),
+                            ],
+                            counterexample: BTreeMap::new(),
+                        });
+                    }
+                }
+                let live_before = live.clone();
+                consume_linear_expr(
+                    v,
+                    ctx,
+                    var_ty_names,
+                    live,
+                    consumed,
+                    active_defers,
+                    true,
+                    loop_depth,
+                    diags,
+                );
+                record_pending_linear_temp(
+                    v,
+                    false,
+                    &live_before,
+                    live,
+                    var_ty_names,
+                    ctx,
+                    &mut pending_linear_temps,
+                );
+            }
             false
         }
         _ => false,

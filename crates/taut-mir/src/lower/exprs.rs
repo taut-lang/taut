@@ -662,13 +662,24 @@ impl<'a> FnLowerer<'a> {
                     avs.push(self.lower_expr(e, None)?);
                 }
                 let d = self.fresh_val(MirType::Any);
-                if let Some(first_et) = avs.first().and_then(|v| self.val_ast_types.get(v).cloned()) {
+                let first_et = avs.first().and_then(|v| {
+                    self.val_ast_types.get(v).cloned().or_else(|| {
+                        let vt = self.val_ty(*v);
+                        (vt != MirType::Any).then(|| TypeExpr::Named {
+                            name: vt.display_str().into(),
+                            version: None,
+                            args: Vec::new(),
+                            span: expr.span,
+                        })
+                    })
+                });
+                if let Some(et) = first_et {
                     self.val_ast_types.insert(
                         d,
                         TypeExpr::Named {
                             name: "List".into(),
                             version: None,
-                            args: vec![first_et],
+                            args: vec![et],
                             span: expr.span,
                         },
                     );
@@ -681,17 +692,22 @@ impl<'a> FnLowerer<'a> {
             }
             ExprKind::Tuple(elems) => {
                 let mut avs = Vec::with_capacity(elems.len());
+                let mut elem_ats = Vec::with_capacity(elems.len());
                 for e in elems {
-                    avs.push(self.lower_expr(e, None)?);
+                    let v = self.lower_expr(e, None)?;
+                    let at = self.val_ast_types.get(&v).cloned().unwrap_or_else(|| {
+                        TypeExpr::Named {
+                            name: self.val_ty(v).display_str().into(),
+                            version: None,
+                            args: Vec::new(),
+                            span: e.span,
+                        }
+                    });
+                    elem_ats.push(at);
+                    avs.push(v);
                 }
                 let d = self.fresh_val(MirType::Any);
-                let elem_ats: Option<Vec<TypeExpr>> = avs
-                    .iter()
-                    .map(|v| self.val_ast_types.get(v).cloned())
-                    .collect();
-                if let Some(ts) = elem_ats {
-                    self.val_ast_types.insert(d, TypeExpr::Tuple(ts, expr.span));
-                }
+                self.val_ast_types.insert(d, TypeExpr::Tuple(elem_ats, expr.span));
                 self.emit(MirInst::AllocTuple {
                     dst: d,
                     elems: avs,
@@ -1314,14 +1330,24 @@ proved_nonzero_div: false,
                     let (check_val, src_ty) = if orig_src_ty.is_int_like() {
                         (raw, orig_src_ty)
                     } else {
-                        // Fail-closed for `MirType::Any` (e.g. generic or `?`-unwrapped payload):
-                        // convert to scalar integer and range-check before constructing `Ok(...)`!
-                        let ast_int_ty = self
+                        // Fail-closed for `MirType::Any`: recover scalar integer type from
+                        // `val_ast_types` or AST peek; if signedness is genuinely unknown, do NOT
+                        // assume signed `Int` already fits `Int` (could hide `UInt64 >= 2^63`).
+                        let ast_int_ty_opt = self
                             .val_ast_types
                             .get(&raw)
-                            .map(|at| resolve_mir_type(at, self.aliases))
-                            .filter(|mt| mt.is_int_like())
-                            .unwrap_or(MirType::Int);
+                            .cloned()
+                            .or_else(|| self.peek_expr_ast_type(inner))
+                            .map(|at| resolve_mir_type(&at, self.aliases))
+                            .filter(|mt| mt.is_int_like());
+                        let Some(ast_int_ty) = ast_int_ty_opt else {
+                            let d = self.fresh_val(MirType::Any);
+                            self.emit(MirInst::Unsupported {
+                                dst: d,
+                                reason: "ambiguous `Any` source type for integer `as?` cast".into(),
+                            });
+                            return Some(d);
+                        };
                         let tmp = self.fresh_val(ast_int_ty);
                         self.emit(MirInst::Call {
                             dst: tmp,

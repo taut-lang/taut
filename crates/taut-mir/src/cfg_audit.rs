@@ -222,16 +222,10 @@ impl CfgAuditSpec {
     }
 
     fn is_linear_type_str(&self, ty_str: &str) -> bool {
-        let base = ty_str.split('[').next().unwrap_or(ty_str).trim();
-        if self.linear_records.contains(base) || self.linear_enums.contains(base) {
-            return true;
-        }
-        for lin in self.linear_records.iter().chain(self.linear_enums.iter()) {
-            if ty_str.contains(lin.as_str()) {
-                return true;
-            }
-        }
-        false
+        ty_str
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .filter(|tok| !tok.is_empty())
+            .any(|tok| self.linear_records.contains(tok) || self.linear_enums.contains(tok))
     }
 }
 
@@ -556,6 +550,23 @@ fn audit_linear_cfg(
                 MirInst::AllocRecord { record, .. } => spec.linear_records.contains(record),
                 MirInst::AllocEnum { enum_name, .. } => spec.linear_enums.contains(enum_name),
                 MirInst::Call { callee, .. } => spec.linear_ret_fns.contains(callee),
+                MirInst::MethodCall {
+                    receiver, method, ..
+                } => {
+                    let recv_ty = mf
+                        .val_type_names
+                        .get(receiver)
+                        .map(|s| s.split('[').next().unwrap_or(s).trim());
+                    recv_ty.is_some_and(|rt| {
+                        spec.linear_ret_fns.contains(&format!("{}.{}", rt, method))
+                            || spec.linear_ret_fns.contains(&format!("{}__{}", rt, method))
+                            || spec.linear_ret_fns.contains(&format!("{}::{}", rt, method))
+                    }) || spec.linear_ret_fns.iter().any(|k| {
+                        k.ends_with(&format!(".{}", method))
+                            || k.ends_with(&format!("__{}", method))
+                            || k.ends_with(&format!("::{}", method))
+                    })
+                }
                 _ => false,
             })
         });
@@ -583,6 +594,7 @@ fn audit_linear_cfg(
     // SSA values are uniquely defined once per function: record whether each linear SSA value
     // came from a tracked local slot (`Some(slot)`) or is an unbound linear temporary (`None`).
     let mut val_linear_src: BTreeMap<MirVal, Option<String>> = BTreeMap::new();
+    let mut const_true_vals: BTreeSet<MirVal> = BTreeSet::new();
     let mut const_false_vals: BTreeSet<MirVal> = BTreeSet::new();
     let mut enum_tag_eq_info: BTreeMap<MirVal, (MirVal, String)> = BTreeMap::new();
 
@@ -605,6 +617,9 @@ fn audit_linear_cfg(
                 .copied()
                 .unwrap_or_default();
             match inst {
+                MirInst::ConstBool { dst, val: true } => {
+                    const_true_vals.insert(*dst);
+                }
                 MirInst::ConstBool { dst, val: false } => {
                     const_false_vals.insert(*dst);
                 }
@@ -703,7 +718,7 @@ fn audit_linear_cfg(
                 }
                 MirInst::LoadLocal { dst, name, .. } => {
                     if let Some(&st) = slots.get(name) {
-                        if st == LinearSlotState::Consumed
+                        if matches!(st, LinearSlotState::Consumed | LinearSlotState::MaybeLive(_))
                             && !has_non_await_unsupported
                             && !e0821_exempt_params.contains(name)
                         {
@@ -992,7 +1007,28 @@ fn audit_linear_cfg(
                     } else {
                         None
                     };
+                let skip_branch_target: Option<BlockId> =
+                    if let MirTerminator::Branch {
+                        cond,
+                        then_bb,
+                        else_bb,
+                        ..
+                    } = &bb.term
+                    {
+                        if const_true_vals.contains(cond) {
+                            Some(*else_bb)
+                        } else if const_false_vals.contains(cond) {
+                            Some(*then_bb)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
                 for (tgt, edge_args) in terminator_edges(&bb.term) {
+                    if skip_branch_target == Some(tgt) {
+                        continue;
+                    }
                     if let Some(&tidx) = idx_by_id.get(&tgt) {
                         let mut out_slots = slots.clone();
                         let mut out_temps = live_temps.clone();
