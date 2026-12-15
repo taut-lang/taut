@@ -1145,6 +1145,8 @@ pub(crate) fn call_arg_aliases_call_inout(
             && let Some(ln) = root_local_origin(*av, val_local_origin, val_field_origin)
         {
             inout_locals.push(ln);
+        } else if fail_closed_untraced {
+            return true;
         }
     }
     match root_local_origin(a, val_local_origin, val_field_origin) {
@@ -1154,7 +1156,7 @@ pub(crate) fn call_arg_aliases_call_inout(
 }
 
 /// True iff argument `a` (receiver or explicit arg) may alias an `inout` parameter of a
-/// `MethodCall` (`DEF-175` P0-2).
+/// `MethodCall` (`DEF-175` P0-2 / R3 P0-3).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn method_arg_aliases_call_inout(
     msig: &super::types::FnSig,
@@ -1179,6 +1181,8 @@ pub(crate) fn method_arg_aliases_call_inout(
             inout_locals.push(sn);
         } else if let Some(ln) = root_local_origin(receiver, val_local_origin, val_field_origin) {
             inout_locals.push(ln);
+        } else if fail_closed_untraced {
+            return true;
         }
     }
     for &ii_idx in &msig.inout_indices {
@@ -1191,6 +1195,8 @@ pub(crate) fn method_arg_aliases_call_inout(
             && let Some(ln) = root_local_origin(*av, val_local_origin, val_field_origin)
         {
             inout_locals.push(ln);
+        } else if fail_closed_untraced {
+            return true;
         }
     }
     match root_local_origin(a, val_local_origin, val_field_origin) {

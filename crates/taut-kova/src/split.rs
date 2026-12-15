@@ -427,6 +427,8 @@ fn parse_monolithic_kir<'a>(
             let kind = if name.starts_with("__kova_mk_")
                 || name.starts_with("__kova_cold_")
                 || name.starts_with("kova_taut_")
+                || name.starts_with("__kova_drop_clo_")
+                || name.starts_with("__kova_drop_cell_")
             {
                 FnKind::Microkernel
             } else if name.starts_with("__kova_drop_") || name.starts_with("__kova_freeze_") {
@@ -1544,6 +1546,136 @@ fn @taut_main() -> (i64) cc(c) {
                 && !u_main.kir_text.contains("___kova_static_addr_"),
             "pkg_main must call static accessor as extern (never cloned!):\n{}",
             u_main.kir_text
+        );
+        for u in &units {
+            crate::encode_kir_text_to_kbc(&u.kir_text)
+                .unwrap_or_else(|e| panic!("unit `{}` failed KBC encode: {}\n{}", u.bucket, e, u.kir_text));
+        }
+    }
+
+    #[test]
+    fn split_kir_localizes_custom_closure_and_cell_drops_zero_external_sym_addr() {
+        let kir = "\
+module \"clo_cell_split\"
+extern fn @taut_rc_register_drop(i64, i64, i64) -> () cc(c)
+extern fn @taut_rc_alloc(i64, i64) -> (i64) cc(c)
+
+fn @taut_fn_pkg1_make() -> (ptr<as0>) cc(c) {
+entry():
+    %tag = const.i64 50000
+    %nw = const.i64 2
+    %fp = sym_addr.ptr<as0> @__kova_drop_clo_0
+    %b = stack_slot.noescape.ptr<as0> 8, align 8
+    store %b, %fp, align 8
+    %fpi = load.i64 %b, align 8
+    %r = call.ptr<as0> @kova_taut_closure_alloc_tagged(%tag, %nw, %fpi)
+    ret %r
+}
+
+fn @taut_main() -> (ptr<as0>) cc(c) {
+entry():
+    %tag = const.i64 50001
+    %fp = sym_addr.ptr<as0> @__kova_drop_cell_1
+    %b = stack_slot.noescape.ptr<as0> 8, align 8
+    store %b, %fp, align 8
+    %fpi = load.i64 %b, align 8
+    %z = const.i64 0
+    %r = call.ptr<as0> @kova_taut_cell_alloc_tagged(%tag, %fpi, %z)
+    ret %r
+}
+
+fn @kova_taut_closure_alloc_tagged(i64, i64, i64) -> (ptr<as0>) cc(c) {
+entry(i64 %tag, i64 %nw, i64 %df):
+    %b = stack_slot.noescape.ptr<as0> 8, align 8
+    %z = const.i64 0
+    call.void @taut_rc_register_drop(%tag, %df, %z)
+    %h = call.i64 @taut_rc_alloc(%tag, %nw)
+    store %b, %h, align 8
+    %p = load.ptr<as0> %b, align 8
+    ret %p
+}
+
+fn @kova_taut_cell_alloc_tagged(i64, i64, i64) -> (ptr<as0>) cc(c) {
+entry(i64 %tag, i64 %df, i64 %init):
+    %b = stack_slot.noescape.ptr<as0> 8, align 8
+    %z = const.i64 0
+    call.void @taut_rc_register_drop(%tag, %df, %z)
+    %c1 = const.i64 1
+    %h = call.i64 @taut_rc_alloc(%tag, %c1)
+    store %b, %h, align 8
+    %p = load.ptr<as0> %b, align 8
+    ret %p
+}
+
+fn @__kova_drop_clo_0(i64) -> (i64) cc(c) {
+entry(i64 %raw):
+    %b = stack_slot.noescape.ptr<as0> 8, align 8
+    store %b, %raw, align 8
+    %p = load.ptr<as0> %b, align 8
+    call.void @__kova_drop_list_Item(%p)
+    %z = const.i64 0
+    ret %z
+}
+
+fn @__kova_drop_cell_1(i64) -> (i64) cc(c) {
+entry(i64 %raw):
+    %b = stack_slot.noescape.ptr<as0> 8, align 8
+    store %b, %raw, align 8
+    %p = load.ptr<as0> %b, align 8
+    call.void @__kova_drop_list_Item(%p)
+    %z = const.i64 0
+    ret %z
+}
+
+fn @__kova_drop_list_Item(ptr<as0>) -> () cc(c) {
+entry(ptr<as0> %p):
+    ret
+}
+";
+        let mut fn_to_pkg = BTreeMap::new();
+        fn_to_pkg.insert("taut_fn_pkg1_make".to_string(), 1);
+        fn_to_pkg.insert("taut_main".to_string(), 2);
+        let mut buckets = BTreeMap::new();
+        buckets.insert(1, "pkg_a".to_string());
+        buckets.insert(2, "pkg_b".to_string());
+
+        let units = split_kir_by_package(kir, "clo_cell_split", &fn_to_pkg, &buckets, 0)
+            .expect("split with custom closure/cell drops");
+        assert_eq!(units.len(), 3, "expected pkg_a + pkg_b + shared drop unit");
+
+        let ua = units.iter().find(|u| u.bucket == "pkg_a").unwrap();
+        let ub = units.iter().find(|u| u.bucket == "pkg_b").unwrap();
+        let ud = units
+            .iter()
+            .find(|u| u.bucket == "clo_cell_split_drop_helpers")
+            .unwrap();
+
+        // Both pkg_a and pkg_b MUST define unit-local `@__kova_drop_{clo,cell}_*_<tag>` so
+        // `sym_addr` NEVER targets an external symbol on AArch64 Mach-O/ELF!
+        let local_clo = format!("__kova_drop_clo_0_{}", ua.unit_tag);
+        assert!(
+            ua.kir_text.contains(&format!("fn @{local_clo}("))
+                && ua.kir_text.contains(&format!("sym_addr.ptr<as0> @{local_clo}"))
+                && !ua.kir_text.contains("extern fn @__kova_drop_clo_0")
+                && ua.kir_text.contains("extern fn @__kova_drop_list_Item("),
+            "pkg_a must localize __kova_drop_clo_0 with zero external sym_addr:\n{}",
+            ua.kir_text
+        );
+        let local_cell = format!("__kova_drop_cell_1_{}", ub.unit_tag);
+        assert!(
+            ub.kir_text.contains(&format!("fn @{local_cell}("))
+                && ub.kir_text.contains(&format!("sym_addr.ptr<as0> @{local_cell}"))
+                && !ub.kir_text.contains("extern fn @__kova_drop_cell_1")
+                && ub.kir_text.contains("extern fn @__kova_drop_list_Item("),
+            "pkg_b must localize __kova_drop_cell_1 with zero external sym_addr:\n{}",
+            ub.kir_text
+        );
+        assert!(
+            ud.kir_text.contains("fn @__kova_drop_list_Item(")
+                && !ud.kir_text.contains("fn @__kova_drop_clo_")
+                && !ud.kir_text.contains("fn @__kova_drop_cell_"),
+            "shared drop unit must own only __kova_drop_list_Item:\n{}",
+            ud.kir_text
         );
         for u in &units {
             crate::encode_kir_text_to_kbc(&u.kir_text)

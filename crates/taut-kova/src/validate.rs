@@ -978,10 +978,15 @@ pub(crate) fn compute_mvs_cow_info(
                         info.fn_has_mutation = true;
                     }
                     if !is_ro_non_esc {
+                        let wb_map: BTreeMap<usize, String> = f
+                            .call_inout_writebacks
+                            .get(dst)
+                            .map(|ps| ps.iter().cloned().collect())
+                            .unwrap_or_default();
                         for (ai, a) in args.iter().enumerate() {
                             let arg_ro = csig.is_some_and(|s| {
                                 super::reclaim::call_arg_is_non_escaping_ro(
-                                    s, ai, *a, args, val_local_origin, val_field_origin,
+                                    s, ai, *a, args, Some(&wb_map), val_local_origin, val_field_origin,
                                 )
                             }) || super::reclaim::builtin_arg_is_non_escaping_ro(callee, ai);
                             if !arg_ro {

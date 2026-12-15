@@ -1105,3 +1105,143 @@ pub fn caller_placeholder() Int {
         "P0-2: MUST NOT emit post-call `@kova_taut_rc_dec` between `get_ptr_and_replace(owner, owner)` and pointer dereference:\n{cp_body}"
     );
 }
+
+#[test]
+fn def175_r3_safe_load_index_inout_alias_and_mt_closure_share_unit_gates() {
+    // 1. R3 P0-3: Untraced `LoadIndex` (`xs[0]`, `val_borrowed_extract`) passed alongside `inout xs`
+    //    to BOTH 100% safe `clear_and_len(s, inout xs)` (MUST rc_inc before AND rc_dec after for
+    //    zero UAF + live=0!) and raw-ptr-returning `get_ptr_and_clear(b, inout bs)` (MUST rc_inc
+    //    before and MUST NOT rc_dec before pointer dereference!).
+    let src = r#"
+pub fn clear_and_len(s Text, inout xs List[Text]) Int {
+    xs = []
+    len(s)
+}
+
+pub fn get_ptr_and_clear(b Bytes, inout bs List[Bytes]) Ptr[UInt8] {
+    bs = []
+    bytes_ptr(b)
+}
+
+pub fn test_safe_and_raw(n Int) Int {
+    var xs List[Text] = ["hello_" ++ int_to_text(n)]
+    var other_xs List[Text] = ["world_" ++ int_to_text(n)]
+    let a = clear_and_len(other_xs[0], xs)
+    var bs List[Bytes] = [bytes_filled(8, 77)]
+    var other_bs List[Bytes] = [bytes_filled(8, 88)]
+    let p = get_ptr_and_clear(other_bs[0], bs)
+    a + (unsafe { ptr_read(p) as Int })
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse R3 P0-3 test");
+    let rep = taut_verify::check_program(&prog);
+    assert!(rep.ok, "R3 P0-3 verify failed: {:?}", rep.diagnostics);
+    let (mut mir, meta) =
+        crate::prepare_ssa_mir_and_meta_for_kova(&prog, &rep, None).expect("prep R3 P0-3 MIR");
+    // Rewrite `other_xs` -> `xs` and `other_bs` -> `bs` at MIR level so `xs[0]` / `bs[0]` directly
+    // alias `inout xs` / `inout bs` as untraced `LoadIndex` extracts!
+    for f in &mut mir.functions {
+        if f.name == "test_safe_and_raw" {
+            for bb in &mut f.blocks {
+                for inst in &mut bb.insts {
+                    if let taut_mir::MirInst::LoadLocal { name, .. } = inst {
+                        if name == "other_xs" {
+                            *name = "xs".to_string();
+                        } else if name == "other_bs" {
+                            *name = "bs".to_string();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let kir = crate::emit_kir_from_mir(
+        &mir,
+        &crate::KirEmitOptions {
+            module_name: "r3_p03_load_index_inout".into(),
+            meta: Some(meta),
+            ..crate::KirEmitOptions::default()
+        },
+    )
+    .expect("R3 P0-3 KIR emit");
+    let start = kir
+        .kir_text
+        .find("fn @taut_fn_test_safe_and_raw(")
+        .expect("missing test_safe_and_raw");
+    let rest = &kir.kir_text[start..];
+    let body = &rest[..rest.find("\n}\n").unwrap_or(rest.len())];
+    let cl_pos = body
+        .find("@taut_fn_clear_and_len(")
+        .expect("missing clear_and_len call");
+    let gpc_pos = body
+        .find("@taut_fn_get_ptr_and_clear(")
+        .expect("missing get_ptr_and_clear call");
+    let read_pos = body[gpc_pos..]
+        .find("load.i8")
+        .or_else(|| body[gpc_pos..].find("@kova_taut_ptr_read_u8("))
+        .map(|off| gpc_pos + off)
+        .expect("missing pointer load after get_ptr_and_clear");
+    assert!(
+        body[..cl_pos].contains("call.void @kova_taut_rc_inc("),
+        "R3 P0-3: safe `clear_and_len(xs[0], xs)` MUST emit `@kova_taut_rc_inc` on untraced `xs[0]` before call:\n{body}"
+    );
+    assert!(
+        body[cl_pos..gpc_pos].contains("call.void @kova_taut_rc_dec("),
+        "R3 P0-3: safe `clear_and_len(xs[0], xs)` MUST release anti-aliasing `+1` after call for live=0:\n{body}"
+    );
+    assert!(
+        body[cl_pos..gpc_pos].contains("call.void @kova_taut_rc_inc("),
+        "R3 P0-3: `get_ptr_and_clear(bs[0], bs)` MUST emit `@kova_taut_rc_inc` on untraced `bs[0]` before call:\n{body}"
+    );
+    assert!(
+        !body[gpc_pos..read_pos].contains("call.void @kova_taut_rc_dec("),
+        "R3 P0-3: `get_ptr_and_clear(bs[0], bs)` MUST NOT drop `bs[0]` before pointer dereference:\n{body}"
+    );
+
+    // 2. R3 P1-2: Cross-thread closure capturing `List[Item]` + `Item` + `Option[Text]` emits
+    //    freeze helpers (`__kova_freeze_list_Item`, `__kova_freeze_rec_Item`, `__kova_freeze_enum_0`)
+    //    before publishing into a thread-spawned closure.
+    let mt_src = r#"
+record Item {
+    name Text
+    val Int
+}
+
+pub fn spawn_custom(n Int) Int {
+    let xs List[Item] = [Item { name = "x_" ++ int_to_text(n), val = n }]
+    let rec = Item { name = "r_" ++ int_to_text(n), val = n + 1 }
+    let opt Option[Text] = Some("o_" ++ int_to_text(n))
+    let f = || {
+        let ol = match opt { Some(s) => len(s), None => 0 }
+        len(xs) + rec.val + ol
+    }
+    thread_spawn(f)
+}
+"#;
+    let mt_prog = taut_syntax::parse(mt_src).expect("parse R3 P1-2 test");
+    let mt_rep = taut_verify::check_program(&mt_prog);
+    assert!(mt_rep.ok, "R3 P1-2 verify failed: {:?}", mt_rep.diagnostics);
+    let (mt_mir, mt_meta) =
+        crate::prepare_ssa_mir_and_meta_for_kova(&mt_prog, &mt_rep, None).expect("prep R3 P1-2 MIR");
+    let mt_kir = crate::emit_kir_from_mir(
+        &mt_mir,
+        &crate::KirEmitOptions {
+            module_name: "r3_p12_mt_closure_share".into(),
+            meta: Some(mt_meta),
+            ..crate::KirEmitOptions::default()
+        },
+    )
+    .expect("R3 P1-2 KIR emit");
+    let mt_start = mt_kir
+        .kir_text
+        .find("fn @taut_fn_spawn_custom(")
+        .expect("missing spawn_custom");
+    let mt_rest = &mt_kir.kir_text[mt_start..];
+    let mt_body = &mt_rest[..mt_rest.find("\n}\n").unwrap_or(mt_rest.len())];
+    assert!(
+        mt_body.contains("call.void @__kova_freeze_list_Item(")
+            && mt_body.contains("call.void @__kova_freeze_rec_Item(")
+            && mt_body.contains("call.void @__kova_freeze_enum_"),
+        "R3 P1-2: cross-thread closure capturing List[Item]/Item/Option[Text] must freeze custom captures:\n{mt_body}"
+    );
+}

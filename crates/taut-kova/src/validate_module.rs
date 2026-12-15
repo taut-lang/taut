@@ -94,6 +94,9 @@ fn is_non_capturing_kova_taut_call_arg(
             | "kova_taut_drop_exclusive_rec_cows"
             | "kova_taut_mark_list_cows_shared"
             | "kova_taut_mark_list_cows_shared_if_shared"
+            | "kova_taut_mark_list_records_shared"
+            | "kova_taut_mark_list_records_shared_if_shared"
+            | "kova_taut_rc_inc_and_share_list_if_rec_shared"
             | "kova_taut_len"
             | "kova_taut_ptr_eq"
             | "kova_taut_ptr_cmp"
@@ -108,9 +111,7 @@ fn is_non_capturing_kova_taut_call_arg(
             | "kova_taut_bytes_read_u16_le"
             | "kova_taut_bytes_read_u32_le"
             | "kova_taut_bytes_read_u64_le"
-    ) || sym.starts_with("kova_taut_mark_list_records_shared")
-        || sym.starts_with("kova_taut_rc_inc_and_share_list_if_rec_shared")
-    {
+    ) {
         return true;
     }
     if arg_points_to_tainted_slot {
@@ -134,9 +135,25 @@ fn is_non_capturing_kova_taut_call_arg(
             | "kova_taut_text_from_cstr"
             | "kova_taut_text_to_bytes"
             | "kova_taut_bytes_to_text"
-    ) || sym.starts_with("kova_taut_ptr_read_")
-        || sym.starts_with("kova_taut_volatile_read_")
-    {
+            | "kova_taut_ptr_read_u8"
+            | "kova_taut_ptr_read_i8"
+            | "kova_taut_ptr_read_u16"
+            | "kova_taut_ptr_read_i16"
+            | "kova_taut_ptr_read_u32"
+            | "kova_taut_ptr_read_i32"
+            | "kova_taut_ptr_read_i64"
+            | "kova_taut_ptr_read_f32"
+            | "kova_taut_ptr_read_f64"
+            | "kova_taut_volatile_read_u8"
+            | "kova_taut_volatile_read_i8"
+            | "kova_taut_volatile_read_u16"
+            | "kova_taut_volatile_read_i16"
+            | "kova_taut_volatile_read_u32"
+            | "kova_taut_volatile_read_i32"
+            | "kova_taut_volatile_read_i64"
+            | "kova_taut_volatile_read_f32"
+            | "kova_taut_volatile_read_f64"
+    ) {
         return arg_idx == 0;
     }
     false
@@ -305,7 +322,7 @@ pub(crate) fn validate_module_no_stack_slot_tailcall(kir_text: &str) -> Result<(
                             .split(|c: char| c.is_whitespace() || c == ',')
                             .find(|t| t.starts_with('%'))
                             .unwrap_or("");
-                        if tainted_slots.contains(ptr) {
+                        if tainted_slots.contains(ptr) || tainted_slot_regs.contains(ptr) {
                             if stack_regs.insert(dst) {
                                 changed = true;
                             }
@@ -1005,6 +1022,10 @@ entry(ptr<as0> %xs, i64 %v):
             ("ptr_write", "call.void @kova_taut_ptr_write_i64(%xs, %s)"),
             ("ensure_unique", "%r = call.ptr<as0> @kova_taut_ensure_unique(%s)"),
             ("unknown_kova_taut", "%r = call.ptr<as0> @kova_taut_future_capture(%s)"),
+            ("prefix_spoof_mark_list", "call.void @kova_taut_mark_list_records_shared_capture(%s)"),
+            ("prefix_spoof_rc_share", "call.void @kova_taut_rc_inc_and_share_list_if_rec_shared_capture(%xs, %s)"),
+            ("prefix_spoof_ptr_read", "%r = call.i64 @kova_taut_ptr_read_capture(%s)"),
+            ("prefix_spoof_vol_read", "%r = call.i64 @kova_taut_volatile_read_capture(%s)"),
         ] {
             let kir = format!(
                 "fn @bad_{label}(ptr<as0>) -> (i64) cc(c) {{\n\
@@ -1020,6 +1041,26 @@ entry(ptr<as0> %xs, i64 %v):
             ));
             assert!(err.contains("DEF-139"), "unexpected error for `{label}`: {err}");
         }
+
+        // R3 P1 (tainted load alias): `store %buf, %inner` -> zero-offset `ptr_add` alias -> `load`
+        // MUST propagate `stack_regs` through `tainted_slot_regs` and reject `tailcall`!
+        let bad_load_via_alias = "\
+fn @bad_load_via_alias() -> (ptr<as0>) cc(c) {
+entry():
+    %inner = stack_slot.ptr<as0> 8, align 8
+    %buf = stack_slot.ptr<as0> 8, align 8
+    store %buf, %inner, align 8
+    %z = const.i64 0
+    %alias = ptr_add.ptr<as0> %buf, %z
+    %loaded = load.ptr<as0> %alias, align 8
+    tailcall @finish(%loaded)
+}
+";
+        assert!(
+            validate_module_no_stack_slot_tailcall(bad_load_via_alias)
+                .expect_err("R3: load from ptr_add alias of tainted stack_slot MUST be rejected")
+                .contains("DEF-139")
+        );
 
         // Positive P1-5: genuinely non-capturing RC/query helpers stay allowed.
         let ok_rc_and_len = "\

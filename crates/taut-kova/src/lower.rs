@@ -246,7 +246,7 @@ pub fn emit_kir_from_mir(
     let record_drop_graph = record_drop_graph;
     let (mut needed_rec_drop_helpers, mut needed_rec_freeze_helpers) =
         (BTreeSet::<String>::new(), BTreeSet::<String>::new());
-    let mut custom_taut_drops = super::closure_rc::CustomTautObjDropRegistry::default();
+    let mut custom_taut_drops = super::closure_rc::CustomTautObjDropRegistry::new(&funcs);
     let mut extern_decls: BTreeMap<String, String> = BTreeMap::new();
     let mut microkernels = MicrokernelSet::default();
     let mut data_blobs: Vec<(String, Vec<u8>)> = Vec::new();

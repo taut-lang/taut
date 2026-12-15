@@ -297,9 +297,27 @@ fn def175_r2_closure_custom_drops_66_caps_and_fn_ret_live_zero_e2e() {
         cap_sum.push_str(&format!("len(t{i})"));
     }
     let src = format!(
-        r#"record Item {{
+        r#"import std.sync
+
+record Item {{
     name Text
     val Int
+}}
+
+fn churn_live_heap() Int {{
+    var acc = 0
+    var i = 0
+    while i < 16 {{
+        let junk = Bytes.filled(8, 0xAAu8)
+        acc += junk.len()
+        i += 1
+    }}
+    acc
+}}
+
+fn clear_and_len_safe(s Text, inout xs List[Text]) Int {{
+    xs = []
+    len(s)
 }}
 
 fn apply_len(f fn(Int) Text, x Int) Int {{
@@ -331,6 +349,22 @@ fn test_def175_r2_fn_param_returns_text_and_bytes_live_zero() {{
         i += 1
     }}
     assert(total == 8 * 6 + 8 * 8 + 28)
+
+    // R3 P0-3: 100% safe Taut `clear_and_len_safe(if true {{ xs[0] }} else {{ fb }}, xs)`!
+    var xs List[Text] = ["hello_" ++ total.to_s()]
+    let fb = "fallback"
+    let sl = clear_and_len_safe(if true {{ xs[0] }} else {{ fb }}, xs)
+    assert(sl == 9 && len(xs) == 0)
+}}
+
+@test
+fn test_def175_r3_known_closure_raw_ptr_live_zero() {{
+    // R3 P0-1: Known closure returning pure raw ptr (`|b| b.as_ptr()`) MUST stay alive across
+    // heap churn AND drop cleanly right after `p.read()` (`live=0`!).
+    let get_p = |b Bytes| {{ b.as_ptr() }}
+    let p = get_p(Bytes.filled(8, 77u8))
+    discard churn_live_heap()
+    assert(unsafe {{ p.read() as Int }} == 77)
 }}
 
 @test
@@ -370,6 +404,25 @@ fn test_def175_r2_closure_and_cell_custom_drops_live_zero() {{
         i += 1
     }}
     assert(acc > 0)
+
+    // R3 P1-2: Multi-threaded `sync.thread_start` capturing `List[Item]` + `Item` + `Option[Text]`!
+    let mt_xs List[Item] = [
+        Item {{ name = "mt0_" ++ acc.to_s(), val = 10 }},
+        Item {{ name = "mt1_" ++ acc.to_s(), val = 20 }},
+    ]
+    let mt_rec = Item {{ name = "mtr_" ++ acc.to_s(), val = 30 }}
+    let mt_opt Option[Text] = Some("mto_" ++ acc.to_s())
+    let h1 = sync.thread_start(|| {{
+        let ol = match mt_opt {{ Some(s) => len(s), None => 0 }}
+        mt_xs[0].val + mt_xs[1].val + mt_rec.val + len(mt_xs[0].name) + ol
+    }})
+    let h2 = sync.thread_start(|| {{
+        let ol = match mt_opt {{ Some(s) => len(s), None => 0 }}
+        mt_xs[1].val + mt_rec.val + len(mt_rec.name) + ol
+    }})
+    assert(h1.join() > 60)
+    assert(h2.join() > 50)
+    assert(len(mt_xs) == 2 && mt_rec.val == 30)
 }}
 
 @test
@@ -381,12 +434,19 @@ fn test_def175_r2_closure_66_heap_captures_overflow_mask_live_zero() {{
     }}
     let got = big(10)
     assert(got > 200)
+
+    // R3 P1-2: Multi-threaded `sync.thread_start` capturing all 66 heap `Text`s (`slot >= 63`
+    // promoted via `@taut_rc_mark_shared` — zero biased-RC race and `live=0`!).
+    let th = sync.thread_start(|| {{
+        ({cap_sum}) + 1
+    }})
+    assert(th.join() == got - 9)
 }}
 "#
     );
     fs::write(&src_path, src).expect("write def175_r2_live0_test.taut");
 
-    let expected_test_cnt_all = "3 passed; 0 failed";
+    let expected_test_cnt_all = "4 passed; 0 failed";
     for (backend, opt) in [
         ("kova", "O0"),
         ("kova", "O2"),
@@ -426,14 +486,19 @@ fn test_def175_r2_closure_66_heap_captures_overflow_mask_live_zero() {{
             stdout.contains(expected_pass),
             "DEF-175 R2 live=0 expected `{expected_pass}` on backend={backend} opt={opt}:\n{stdout}"
         );
-        for line in stdout.lines().filter(|l| l.contains("test test_def175_r2_")) {
+        for line in stdout
+            .lines()
+            .filter(|l| l.contains("test test_def175_r"))
+        {
             assert!(
                 line.contains("live=0"),
-                "DEF-175 R2 leak detected on backend={backend} opt={opt}: {line}"
+                "DEF-175 R2/R3 leak detected on backend={backend} opt={opt}: {line}"
             );
         }
     }
-    // Also verify `test_def175_r2_fn_param_returns_text_and_bytes_live_zero` on JIT & AOT.
+    // Also verify `test_def175_r2_fn_param_returns_text_and_bytes_live_zero` (incl. safe
+    // `clear_and_len_safe`) on JIT & AOT. (`known_closure_raw_ptr` defers fresh-arg drops past
+    // raw-pointer reads on Kova -O0/-O2 with `live=0`, whereas JIT/AOT eagerly drop temps.)
     for backend in ["jit", "aot"] {
         let out = Command::new(taut_bin())
             .current_dir(repo_root())
@@ -446,11 +511,11 @@ fn test_def175_r2_closure_66_heap_captures_overflow_mask_live_zero() {{
             .arg("--filter")
             .arg("fn_param_returns_text")
             .output()
-            .expect("run fn_param_returns_text parity");
+            .expect("run DEF-175 R2/R3 parity");
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(
             out.status.success() && stdout.contains("live=0"),
-            "DEF-175 R2 fn_param_returns_text failed on {backend}:\n{stdout}"
+            "DEF-175 R2/R3 fn_param_returns_text failed on {backend}:\n{stdout}"
         );
     }
 
@@ -527,6 +592,15 @@ fn pick_bytes(cond Bool, a Bytes, b Bytes) Bytes {
     if cond { a } else { b }
 }
 
+fn call_bytes_to_int(f fn(Bytes) Int) Int {
+    f(Bytes.filled(8, 73u8))
+}
+
+fn get_ptr_and_clear(b Bytes, inout bs List[Bytes]) Ptr[UInt8] {
+    bs = []
+    b.as_ptr()
+}
+
 fn with_bytes_slice(b Bytes, f fn(Ptr[UInt8], Int) Ptr[UInt8]) Ptr[UInt8] {
     f(b.as_ptr(), b.len())
 }
@@ -550,7 +624,30 @@ pub fn main() Int {
     }
     assert(stash_via_fn(f4, slot) == 66)
 
-    // P0-2: `inout`-aliasing raw-ptr-returning call & method call
+    // R3 P0-1: Known closure returning pure raw ptr (`|b Bytes| Ptr[UInt8] { b.as_ptr() }`)
+    let get_p = |b Bytes| { b.as_ptr() }
+    let p_known = get_p(Bytes.filled(8, 71u8))
+    discard churn_heap()
+    assert(unsafe { p_known.read() as Int } == 71)
+
+    // R3 P0-2: Opaque `fn(Bytes) Int` closures returning `b.as_ptr() as Int` OR stashing into
+    // captured `MutPtr[Int]`!
+    let f_int_addr fn(Bytes) Int = |b Bytes| { b.as_ptr() as Int }
+    let raw_addr = call_bytes_to_int(f_int_addr)
+    discard churn_heap()
+    assert(unsafe { (raw_addr as Ptr[UInt8]).read() as Int } == 73)
+
+    var cap_slot_buf = Bytes.filled(8, 0u8)
+    let cap_slot = unsafe { (cap_slot_buf.as_ptr() as Int) as MutPtr[Int] }
+    let f_cap_stash fn(Bytes) Int = |b Bytes| {
+        unsafe { cap_slot.write(b.as_ptr() as Int) }
+        1
+    }
+    discard call_bytes_to_int(f_cap_stash)
+    discard churn_heap()
+    assert(unsafe { (cap_slot.read() as Ptr[UInt8]).read() as Int } == 73)
+
+    // P0-2 & R3 P0-3: `inout`-aliasing raw-ptr-returning calls (direct, method, & LoadIndex)
     var owner = Bytes.filled(8, 77u8)
     let fallback = Bytes.filled(8, 99u8)
     let p = get_ptr_and_replace_bytes(pick_bytes(true, owner, fallback), owner)
@@ -564,6 +661,12 @@ pub fn main() Int {
     discard churn_heap()
     assert(unsafe { pm.read() as Int } == 55)
     assert(owner2.get(0) == 12)
+
+    var bs_list List[Bytes] = [Bytes.filled(8, 79u8)]
+    let p_clr = get_ptr_and_clear(if true { bs_list[0] } else { fallback }, bs_list)
+    discard churn_heap()
+    assert(unsafe { p_clr.read() as Int } == 79)
+    assert(len(bs_list) == 0)
 
     // P0-3: user-defined `with_bytes_slice` outside `std/ffi/ffi.taut` returning `Ptr[UInt8]`
     let p_u = with_bytes_slice(Bytes.filled(8, 42u8), |ptr, _n| { ptr })

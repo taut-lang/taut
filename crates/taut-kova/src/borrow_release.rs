@@ -379,6 +379,24 @@ pub(crate) fn classify_borrow_inst(inst: &MirInst) -> Option<BorrowInstKind> {
     }
 }
 
+/// Resolve the callee `FnSig` for a `MirInst::Call`, including statically known
+/// `__call_closure(clo, a1, ...)` calls whose `args[0]` has nominal type `Closure[csym]`.
+/// Because closure functions take `(env, a1, ...)`, `args[ai]` maps 1:1 to `csig` param `ai`.
+fn resolve_call_or_closure_sig<'a>(
+    callee: &str,
+    args: &[MirVal],
+    sigs: &'a BTreeMap<String, FnSig>,
+    val_ty_names: &BTreeMap<MirVal, String>,
+) -> Option<&'a FnSig> {
+    if callee == "__call_closure" {
+        let clo = args.first()?;
+        let tn = val_ty_names.get(clo)?;
+        let csym = super::types::extract_generic_arg(tn, "Closure", 0)?;
+        return sigs.get(&csym);
+    }
+    sigs.get(callee)
+}
+
 /// If `inst` is a `Call` or `MethodCall` to a function/method whose `raw_ptr_return_param_mask`
 /// indicates it may return a raw interior/data pointer derived from one or more arguments, returns
 /// `Some((dst, parent_arg_vals))`. Shared across `reclaim.rs`, `validate.rs`, `borrow_release.rs`,
@@ -392,7 +410,7 @@ pub(crate) fn raw_ptr_return_parents(
         MirInst::Call {
             dst, callee, args, ..
         } => {
-            let csig = sigs.get(callee)?;
+            let csig = resolve_call_or_closure_sig(callee, args, sigs, val_ty_names)?;
             if csig.raw_ptr_return_param_mask == 0 {
                 return None;
             }
@@ -502,11 +520,13 @@ pub(crate) fn call_arg_escapes_raw_ptr(
     val_ty_names: &BTreeMap<MirVal, String>,
 ) -> bool {
     match inst {
-        MirInst::Call { callee, args, .. } => sigs.get(callee).is_some_and(|csig| {
-            args.iter()
-                .enumerate()
-                .any(|(ai, &a)| a == u && csig.param_unsafe_raw_ptr(ai))
-        }),
+        MirInst::Call { callee, args, .. } => {
+            resolve_call_or_closure_sig(callee, args, sigs, val_ty_names).is_some_and(|csig| {
+                args.iter()
+                    .enumerate()
+                    .any(|(ai, &a)| a == u && csig.param_unsafe_raw_ptr(ai))
+            })
+        }
         MirInst::MethodCall {
             receiver,
             method,
@@ -539,7 +559,7 @@ pub(crate) fn raw_ptr_escapes_in_call(
 ) -> bool {
     match inst {
         MirInst::Call { callee, args, .. } => {
-            if let Some(csig) = sigs.get(callee) {
+            if let Some(csig) = resolve_call_or_closure_sig(callee, args, sigs, val_ty_names) {
                 return args.iter().enumerate().any(|(ai, &a)| {
                     if a != u {
                         return false;
@@ -744,7 +764,7 @@ pub(crate) fn step_raw_ptr_taint_inst(
             {
                 return Some((true, false));
             }
-            if let Some(csig) = sigs.get(callee) {
+            if let Some(csig) = resolve_call_or_closure_sig(callee, args, sigs, val_ty_names) {
                 let tainted_idxs: Vec<usize> = args
                     .iter()
                     .enumerate()
@@ -1237,11 +1257,8 @@ pub(crate) fn plan_fresh_cow_drops(
                     };
                     let csig_opt = sigs.get(callee);
                     let list_filled_val = matches!(callee.as_str(), "list_filled" | "List.filled");
-                    let known_closure_sig = if callee == "__call_closure" && !args.is_empty() {
-                        val_ty_names
-                            .get(&args[0])
-                            .and_then(|tn| super::types::extract_generic_arg(tn, "Closure", 0))
-                            .and_then(|csym| sigs.get(&csym))
+                    let known_closure_sig = if callee == "__call_closure" {
+                        resolve_call_or_closure_sig(callee, args, sigs, val_ty_names)
                     } else {
                         None
                     };
@@ -1264,11 +1281,18 @@ pub(crate) fn plan_fresh_cow_drops(
                                     })
                             });
                     for (ai, a) in args.iter().enumerate() {
+                        let any_indirect_raw_ptr_at_ai = opaque_closure_args_non_raw
+                            && ai >= 1
+                            && sigs.values().any(|s| {
+                                s.uses_borrowed_cow_params
+                                    && s.params.len() == args.len()
+                                    && (s.param_returns_raw_ptr(ai) || s.param_escapes_raw_ptr(ai))
+                            });
                         let closure_arg_ro = callee == "__call_closure"
                             && (ai == 0
                                 || known_closure_sig
                                     .is_some_and(|csig| !csig.param_unsafe_raw_ptr(ai))
-                                || opaque_closure_args_non_raw);
+                                || (opaque_closure_args_non_raw && !any_indirect_raw_ptr_at_ai));
                         let ro = !wb_idxs.contains(&ai)
                             && !csig_opt.is_some_and(|csig| csig.param_unsafe_raw_ptr(ai))
                             && ((csig_opt.is_none() && raw_ptr_parent == Some(*a))

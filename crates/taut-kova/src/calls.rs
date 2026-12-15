@@ -898,10 +898,10 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                 .map(|s| s.kir_name.clone())
                                 .unwrap_or_else(|| kir_fn_symbol_name(csym, opts.rename_main_for_c_entry, opts.meta.as_ref()));
                             super::closure_rc::emit_make_closure(
-                                body_out, &mut next_tmp, &mut used_bcast, extern_decls, emitted_tys,
-                                ctx.needed_rec_drop_helpers, ctx.custom_taut_drops,
-                                ctx.record_drop_graph, ctx.rec_rc, layouts, val_ty_names,
-                                val_live_local_copy, mvs_cow, unboxed_scalar_records,
+                                f, body_out, &mut next_tmp, &mut used_bcast, extern_decls, emitted_tys,
+                                ctx.needed_rec_drop_helpers, ctx.needed_rec_freeze_helpers,
+                                ctx.custom_taut_drops, ctx.record_drop_graph, ctx.rec_rc, layouts,
+                                val_ty_names, val_live_local_copy, mvs_cow, unboxed_scalar_records,
                                 flat_pod_enabled, opts.meta.as_ref(), uses_taut_rt,
                                 *dst, &kir_sym, &args[2..],
                             );
@@ -1381,10 +1381,14 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                         have,
                                         want,
                                     );
-                                    let arg_non_esc_ro = (csig.uses_borrowed_cow_params && !csig.param_unsafe_raw_ptr(ai))
-                                        || super::reclaim::call_arg_is_non_escaping_ro(
-                                            csig, ai, *a, args, val_local_origin, val_field_origin,
-                                        );
+                                    let arg_aliases_inout = super::field_borrow_promote::call_arg_aliases_call_inout(
+                                        csig, *a, args, Some(&wb_map), val_local_origin, val_field_origin, true,
+                                    );
+                                    let arg_non_esc_ro = !arg_aliases_inout
+                                        && ((csig.uses_borrowed_cow_params && !csig.param_unsafe_raw_ptr(ai))
+                                            || super::reclaim::call_arg_is_non_escaping_ro(
+                                                csig, ai, *a, args, Some(&wb_map), val_local_origin, val_field_origin,
+                                            ));
                                     if uses_taut_rt
                                         && !arg_non_esc_ro
                                         && want == KirScalar::Ptr
@@ -1402,16 +1406,12 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                         );
                                         // Callee does not own `ai` (`!callee_owns_cow_param`) and will
                                         // never drop it; release our anti-aliasing `+1` after call,
-                                        // EXCEPT when `param_unsafe_raw_ptr(ai)` AND `a` aliases an
-                                        // `inout` param (callee may overwrite the `inout` owner while
-                                        // returning/escaping a raw pointer into `a`, `DEF-175` P0-2).
+                                        // EXCEPT when `param_returns_raw_ptr || param_escapes_raw_ptr`
+                                        // AND `a` may alias an `inout` param (`DEF-175` P0-2 / R3 P0-3).
                                         if !csig.callee_owns_cow_param(ai)
                                             && super::validate::is_cow_rc_ty(atn, flat_pod_enabled, opts.meta.as_ref())
                                             && (!(csig.param_returns_raw_ptr(ai) || csig.param_escapes_raw_ptr(ai))
-                                                || !super::field_borrow_promote::call_arg_aliases_call_inout(
-                                                    csig, *a, args, Some(&wb_map), val_local_origin,
-                                                    val_field_origin, true,
-                                                ))
+                                                || !arg_aliases_inout)
                                         {
                                             post_call_alias_cow_drops.push(*a);
                                         }

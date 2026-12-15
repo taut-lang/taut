@@ -14,8 +14,7 @@ use super::flat_enum::{
 use super::record_cow::emit_rec_rc_inc;
 use super::types::*;
 use super::validate::{
-    emit_cow_rc_inc, emit_ensure_unique_record,
-    emit_mark_list_records_shared_if_rc_shared, is_non_escaping_readonly_sig,
+    emit_cow_rc_inc, emit_ensure_unique_record, emit_mark_list_records_shared_if_rc_shared,
 };
 
 pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Result<(), String> {
@@ -987,11 +986,19 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                 }
                             } else {
                                 let rco = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, rreg.clone(), emitted_tys.get(receiver).copied().unwrap_or(KirScalar::Ptr), msig.params.first().copied().unwrap_or(KirScalar::Ptr));
+                                let io_f0 = inout_field.as_ref().map(|(s, f)| (s.as_str(), f.as_str()));
+                                let recv_aliases_inout = super::field_borrow_promote::method_arg_aliases_call_inout(
+                                    msig, *receiver, *receiver, args, inout_slot.as_deref(), io_f0,
+                                    &wb_map, val_local_origin, val_field_origin, true,
+                                );
+                                let recv_non_esc_ro = !recv_aliases_inout
+                                    && ((msig.uses_borrowed_cow_params && !msig.param_unsafe_raw_ptr(0))
+                                        || super::reclaim::method_arg_is_non_escaping_ro(
+                                            msig, 0, *receiver, *receiver, args, inout_slot.as_deref(), io_f0,
+                                            &wb_map, val_local_origin, val_field_origin,
+                                        ));
                                 if uses_taut_rt
-                                    && !(msig.uses_borrowed_cow_params && !msig.param_unsafe_raw_ptr(0))
-                                    && !is_non_escaping_readonly_sig(msig)
-                                    && !msig.param_is_non_escaping_ro(0)
-                                    && !msig.param_pure_returns_raw_ptr(0)
+                                    && !recv_non_esc_ro
                                     && msig.params.first().copied() == Some(KirScalar::Ptr)
                                     && (val_live_local_copy.contains(receiver)
                                         || mvs_cow.val_borrowed_extract.contains(receiver))
@@ -1000,11 +1007,7 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                     if !msig.callee_owns_cow_param(0)
                                         && super::validate::is_cow_rc_ty(recv_tn, flat_pod_enabled, opts.meta.as_ref())
                                         && (!(msig.param_returns_raw_ptr(0) || msig.param_escapes_raw_ptr(0))
-                                            || !super::field_borrow_promote::method_arg_aliases_call_inout(
-                                                msig, *receiver, *receiver, args, inout_slot.as_deref(),
-                                                inout_field.as_ref().map(|(s, f)| (s.as_str(), f.as_str())),
-                                                &wb_map, val_local_origin, val_field_origin, true,
-                                            ))
+                                            || !recv_aliases_inout)
                                     {
                                         post_call_alias_cow_drops.push(*receiver);
                                     }
@@ -1161,10 +1164,16 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                 let have = emitted_tys.get(a).copied().unwrap_or(KirScalar::I64);
                                 let want = msig.params.get(pidx).copied().unwrap_or(have);
                                 let aco = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(*a), have, want);
-                                let arg_non_esc_ro = (msig.uses_borrowed_cow_params && !msig.param_unsafe_raw_ptr(pidx))
-                                    || super::reclaim::method_arg_is_non_escaping_ro(
-                                        msig, pidx, *a, *receiver, args, inout_slot.as_deref(), io_f, &wb_map, val_local_origin, val_field_origin,
-                                    );
+                                let arg_aliases_inout = super::field_borrow_promote::method_arg_aliases_call_inout(
+                                    msig, *a, *receiver, args, inout_slot.as_deref(), io_f,
+                                    &wb_map, val_local_origin, val_field_origin, true,
+                                );
+                                let arg_non_esc_ro = !arg_aliases_inout
+                                    && ((msig.uses_borrowed_cow_params && !msig.param_unsafe_raw_ptr(pidx))
+                                        || super::reclaim::method_arg_is_non_escaping_ro(
+                                            msig, pidx, *a, *receiver, args, inout_slot.as_deref(), io_f,
+                                            &wb_map, val_local_origin, val_field_origin,
+                                        ));
                                 if uses_taut_rt
                                     && !arg_non_esc_ro
                                     && want == KirScalar::Ptr
@@ -1183,10 +1192,7 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                     if !msig.callee_owns_cow_param(pidx)
                                         && super::validate::is_cow_rc_ty(atn, flat_pod_enabled, opts.meta.as_ref())
                                         && (!(msig.param_returns_raw_ptr(pidx) || msig.param_escapes_raw_ptr(pidx))
-                                            || !super::field_borrow_promote::method_arg_aliases_call_inout(
-                                                msig, *a, *receiver, args, inout_slot.as_deref(), io_f,
-                                                &wb_map, val_local_origin, val_field_origin, true,
-                                            ))
+                                            || !arg_aliases_inout)
                                     {
                                         post_call_alias_cow_drops.push(*a);
                                     }

@@ -1116,6 +1116,7 @@ pub(crate) fn call_arg_is_non_escaping_ro(
     param_idx: usize,
     a: MirVal,
     args: &[MirVal],
+    wb_map: Option<&BTreeMap<usize, String>>,
     val_local_origin: &BTreeMap<MirVal, String>,
     val_field_origin: &BTreeMap<MirVal, (MirVal, String)>,
 ) -> bool {
@@ -1132,10 +1133,10 @@ pub(crate) fn call_arg_is_non_escaping_ro(
         csig,
         a,
         args,
-        None,
+        wb_map,
         val_local_origin,
         val_field_origin,
-        false,
+        true,
     )
 }
 
@@ -1173,7 +1174,7 @@ pub(crate) fn method_arg_is_non_escaping_ro(
         wb_map,
         val_local_origin,
         val_field_origin,
-        false,
+        true,
     )
 }
 
