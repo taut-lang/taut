@@ -315,14 +315,7 @@ pub fn validate_post_opt_ir_with_hints(
         if mfn.name.starts_with("__") {
             continue;
         }
-        let llvm_sym = {
-            let s = resolve_llvm_fn_sym(&mfn.name, &pre_llvm_fns);
-            if pre_llvm_fns.contains_key(&s) || post_llvm_fns.contains_key(&s) {
-                s
-            } else {
-                resolve_llvm_fn_sym(&mfn.name, &post_llvm_fns)
-            }
-        };
+        let llvm_sym = resolve_llvm_fn_sym(&mfn.name);
         let pre_exists = pre_llvm_fns.contains_key(&llvm_sym);
         let pre_local = pre_llvm_fns
             .get(&llvm_sym)

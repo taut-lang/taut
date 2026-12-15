@@ -275,24 +275,28 @@ pub(super) fn eval_llvm_select(
         }
         let t_tok = parts[1].split_whitespace().last().unwrap_or("");
         let e_tok = parts[2].split_whitespace().last().unwrap_or("");
-        let (chosen, tainted) = if let BvExpr::Const(cv) = c {
+        let (chosen, tainted, p2i) = if let BvExpr::Const(cv) = c {
             if cv != 0 {
                 let tv = parse_llvm_operand(t_tok, regs)?.simplify();
                 let tt = mem.is_operand_unnamed_addr(t_tok, &tv);
-                (tv, tt)
+                let tp = mem.is_operand_ptrtoint(t_tok, &tv);
+                (tv, tt, tp)
             } else {
                 let ev = parse_llvm_operand(e_tok, regs)?.simplify();
                 let et = mem.is_operand_unnamed_addr(e_tok, &ev);
-                (ev, et)
+                let ep = mem.is_operand_ptrtoint(e_tok, &ev);
+                (ev, et, ep)
             }
         } else {
             let t = parse_llvm_operand(t_tok, regs)?;
             let e = parse_llvm_operand(e_tok, regs)?;
             let tainted = mem.is_operand_unnamed_addr(t_tok, &t)
                 || mem.is_operand_unnamed_addr(e_tok, &e);
-            (BvExpr::Ite(Box::new(c), Box::new(t), Box::new(e)).simplify(), tainted)
+            let p2i = mem.is_operand_ptrtoint(t_tok, &t) || mem.is_operand_ptrtoint(e_tok, &e);
+            (BvExpr::Ite(Box::new(c), Box::new(t), Box::new(e)).simplify(), tainted, p2i)
         };
         mem.set_reg_unnamed_addr(dst, tainted);
+        mem.set_reg_ptrtoint(dst, p2i);
         regs.insert(dst.to_string(), chosen);
         return Ok(true);
     }
@@ -808,6 +812,10 @@ pub(super) fn try_eval_llvm_vec_inst(
         "lshr" => "bvlshr",
         _ => return Ok(false),
     };
+    let mut has_nsw = false;
+    let mut has_nuw = false;
+    let mut has_exact = false;
+    let mut has_disjoint = false;
     loop {
         let trimmed = rem.trim_start();
         if trimmed.starts_with('<') {
@@ -817,15 +825,57 @@ pub(super) fn try_eval_llvm_vec_inst(
         let Some((flag, next)) = scan_llvm_token(trimmed) else {
             return Ok(false);
         };
-        if matches!(flag, "nsw" | "nuw" | "exact" | "disjoint") {
-            rem = next;
-        } else {
-            return Ok(false);
+        match flag {
+            "nsw" => {
+                has_nsw = true;
+                rem = next;
+            }
+            "nuw" => {
+                has_nuw = true;
+                rem = next;
+            }
+            "exact" => {
+                has_exact = true;
+                rem = next;
+            }
+            "disjoint" => {
+                has_disjoint = true;
+                rem = next;
+            }
+            _ => return Ok(false),
         }
     }
     let Some((lanes, bits, after_vty)) = parse_llvm_vec_type(rem)? else {
         return Ok(false);
     };
+    if has_nsw
+        && !(matches!(op_tok, "add" | "sub") || (op_tok == "mul" && bits == 64))
+    {
+        return Err(format!(
+            "{}unsupported poison-generating `nsw` flag on vector `{}` i{} (fail closed)",
+            TV_HARD_FAIL_PREFIX, op_tok, bits
+        ));
+    }
+    if has_nuw
+        && !(matches!(op_tok, "add" | "sub") || (op_tok == "mul" && bits == 64))
+    {
+        return Err(format!(
+            "{}unsupported poison-generating `nuw` flag on vector `{}` i{} (fail closed)",
+            TV_HARD_FAIL_PREFIX, op_tok, bits
+        ));
+    }
+    if has_exact && !matches!(op_tok, "sdiv" | "udiv" | "lshr" | "ashr") {
+        return Err(format!(
+            "{}unsupported poison-generating `exact` flag on vector `{}` (fail closed)",
+            TV_HARD_FAIL_PREFIX, op_tok
+        ));
+    }
+    if has_disjoint && op_tok != "or" {
+        return Err(format!(
+            "{}unsupported poison-generating `disjoint` flag on vector `{}` (fail closed)",
+            TV_HARD_FAIL_PREFIX, op_tok
+        ));
+    }
     let parts = split_top_level_commas(after_vty);
     if parts.len() != 2 {
         return Err(format!("{}malformed vector binary op `{}`", TV_HARD_FAIL_PREFIX, rhs));
@@ -835,6 +885,17 @@ pub(super) fn try_eval_llvm_vec_inst(
     let is_div = matches!(smt_op, "bvsdiv" | "bvsrem" | "bvudiv" | "bvurem");
     let is_shift = matches!(smt_op, "bvshl" | "bvashr" | "bvlshr");
     let signed_inputs = matches!(smt_op, "bvashr" | "bvsdiv" | "bvsrem");
+    let push_obl = |cond_ok: BvExpr, checks: &mut Vec<BvExpr>| {
+        let obl = BvExpr::Ite(
+            Box::new(path_cond.clone()),
+            Box::new(cond_ok),
+            Box::new(BvExpr::Const(1)),
+        )
+        .simplify();
+        if obl != BvExpr::Const(1) && !checks.contains(&obl) {
+            checks.push(obl);
+        }
+    };
     let mut out = Vec::with_capacity(lanes);
     for k in 0..lanes {
         match (&lhs_lanes[k], &rhs_lanes[k]) {
@@ -865,17 +926,72 @@ pub(super) fn try_eval_llvm_vec_inst(
                             continue;
                         }
                     } else {
-                        let in_bounds = BvExpr::Cmp("bvult", Box::new(b_u), Box::new(BvExpr::Const(bits as i64)));
-                        let obl = BvExpr::Ite(
-                            Box::new(path_cond.clone()),
-                            Box::new(in_bounds),
-                            Box::new(BvExpr::Const(1)),
-                        )
-                        .simplify();
-                        if obl != BvExpr::Const(1) && !emitted_assume_checks.contains(&obl) {
-                            emitted_assume_checks.push(obl);
-                        }
+                        push_obl(
+                            BvExpr::Cmp("bvult", Box::new(b_u.clone()), Box::new(BvExpr::Const(bits as i64))),
+                            emitted_assume_checks,
+                        );
                     }
+                    if has_exact {
+                        let shifted = norm_width(
+                            BvExpr::Bin(smt_op, Box::new(a.clone()), Box::new(b_u.clone())),
+                            bits,
+                            signed_inputs,
+                        );
+                        let back = norm_width(
+                            BvExpr::Bin("bvshl", Box::new(shifted), Box::new(b_u)),
+                            bits,
+                            signed_inputs,
+                        );
+                        push_obl(
+                            BvExpr::Cmp("eq", Box::new(back), Box::new(a.clone())),
+                            emitted_assume_checks,
+                        );
+                    }
+                }
+                if has_nsw {
+                    let a_s = norm_width(la.clone(), bits, true);
+                    let b_s = norm_width(rb.clone(), bits, true);
+                    let ov = match op_tok {
+                        "add" => BvExpr::AddOverflow { lhs: Box::new(a_s), rhs: Box::new(b_s), bits, signed: true },
+                        "sub" => BvExpr::SubOverflow { lhs: Box::new(a_s), rhs: Box::new(b_s), bits, signed: true },
+                        "mul" => BvExpr::MulOverflow { lhs: Box::new(a_s), rhs: Box::new(b_s), signed: true },
+                        _ => unreachable!(),
+                    };
+                    push_obl(BvExpr::BoolNot(Box::new(ov)), emitted_assume_checks);
+                }
+                if has_nuw {
+                    let a_u = norm_width(la.clone(), bits, false);
+                    let b_u = norm_width(rb.clone(), bits, false);
+                    let ov = match op_tok {
+                        "add" => BvExpr::AddOverflow { lhs: Box::new(a_u), rhs: Box::new(b_u), bits, signed: false },
+                        "sub" => BvExpr::SubOverflow { lhs: Box::new(a_u), rhs: Box::new(b_u), bits, signed: false },
+                        "mul" => BvExpr::MulOverflow { lhs: Box::new(a_u), rhs: Box::new(b_u), signed: false },
+                        _ => unreachable!(),
+                    };
+                    push_obl(BvExpr::BoolNot(Box::new(ov)), emitted_assume_checks);
+                }
+                if has_disjoint {
+                    let a_u = norm_width(la.clone(), bits, false);
+                    let b_u = norm_width(rb.clone(), bits, false);
+                    push_obl(
+                        BvExpr::Cmp(
+                            "eq",
+                            Box::new(BvExpr::Bin("bvand", Box::new(a_u), Box::new(b_u))),
+                            Box::new(BvExpr::Const(0)),
+                        ),
+                        emitted_assume_checks,
+                    );
+                }
+                if has_exact && !is_shift {
+                    let rem_op = if op_tok == "sdiv" { "bvsrem" } else { "bvurem" };
+                    push_obl(
+                        BvExpr::Cmp(
+                            "eq",
+                            Box::new(BvExpr::Bin(rem_op, Box::new(a.clone()), Box::new(b.clone()))),
+                            Box::new(BvExpr::Const(0)),
+                        ),
+                        emitted_assume_checks,
+                    );
                 }
                 let res = norm_width(BvExpr::Bin(smt_op, Box::new(a), Box::new(b)), bits, false);
                 out.push(Some((res, false)));

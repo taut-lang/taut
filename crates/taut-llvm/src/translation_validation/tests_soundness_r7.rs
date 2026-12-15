@@ -1735,3 +1735,297 @@ pub pure fn clamp_and_mix(a Int, b Int) Int {
         elapsed
     );
 }
+
+#[test]
+fn tv_round16_blocks_all_five_codex_part_b_items() {
+    let zero_prog = taut_syntax::parse("pub pure fn ret_zero() Int { 0 }\n").unwrap();
+    let one_prog = taut_syntax::parse("pub pure fn ret_one() Int { 1 }\n").unwrap();
+
+    // -------------------------------------------------------------------------
+    // P1-1: Vector ops MUST enforce `nsw`/`nuw`/`exact`/`disjoint` per-lane definedness
+    //       (e.g. `sdiv exact` of `3 / 2` produces poison -> MUST fail closed!).
+    // -------------------------------------------------------------------------
+    let sdiv_exact_poison_ir = r#"
+define i64 @taut_fn_ret_one() {
+entry:
+  %v = sdiv exact <2 x i64> <i64 3, i64 4>, <i64 2, i64 2>
+  %e = extractelement <2 x i64> %v, i64 0
+  ret i64 %e
+}
+"#;
+    let rep_1a = validate_program_lowering_with_opts(&one_prog, sdiv_exact_poison_ir, true).unwrap();
+    assert!(
+        !rep_1a.ok && rep_1a.proved == 0 && rep_1a.failed == 1,
+        "R16 P1-1: `sdiv exact` of 3 / 2 produces poison and MUST fail closed: {:?}",
+        rep_1a
+    );
+
+    let or_disjoint_poison_ir = r#"
+define i64 @taut_fn_ret_one() {
+entry:
+  %v = or disjoint <2 x i64> <i64 1, i64 2>, <i64 1, i64 0>
+  %e = extractelement <2 x i64> %v, i64 0
+  ret i64 %e
+}
+"#;
+    let rep_1b = validate_program_lowering_with_opts(&one_prog, or_disjoint_poison_ir, true).unwrap();
+    assert!(
+        !rep_1b.ok && rep_1b.proved == 0 && rep_1b.failed == 1,
+        "R16 P1-1: `or disjoint` on overlapping bits MUST fail closed: {:?}",
+        rep_1b
+    );
+
+    let add_nsw_poison_ir = r#"
+define i64 @taut_fn_ret_zero() {
+entry:
+  %v = add nsw <2 x i64> <i64 9223372036854775807, i64 0>, <i64 1, i64 0>
+  %e = extractelement <2 x i64> %v, i64 1
+  ret i64 %e
+}
+"#;
+    let rep_1c = validate_program_lowering_with_opts(&zero_prog, add_nsw_poison_ir, true).unwrap();
+    assert!(
+        !rep_1c.ok && rep_1c.proved == 0 && rep_1c.failed == 1,
+        "R16 P1-1: `add nsw` overflowing lane MUST fail closed: {:?}",
+        rep_1c
+    );
+
+    // Positive control: genuinely exact `sdiv exact` (4 / 2 == 2, 6 / 2 == 3) proves cleanly!
+    let five_prog = taut_syntax::parse("pub pure fn ret_five() Int { 5 }\n").unwrap();
+    let sdiv_exact_ok_ir = r#"
+define i64 @taut_fn_ret_five() {
+entry:
+  %v = sdiv exact <2 x i64> <i64 4, i64 6>, <i64 2, i64 2>
+  %s = call i64 @llvm.vector.reduce.add.v2i64(<2 x i64> %v)
+  ret i64 %s
+}
+"#;
+    let rep_1ok = validate_program_lowering_with_opts(&five_prog, sdiv_exact_ok_ir, true).unwrap();
+    assert!(
+        rep_1ok.ok && rep_1ok.proved == 1,
+        "R16 P1-1 positive control (`sdiv exact` 4/2 + 6/2 == 5) must prove: {:?}",
+        rep_1ok
+    );
+
+    // -------------------------------------------------------------------------
+    // P1-2: Indirect call through data global `@taut_rc_inc = global i64 0` MUST NOT
+    //       resolve to the runtime identity handler — MUST require verified fn in `llvm_fns`!
+    // -------------------------------------------------------------------------
+    let data_global_call_ir = r#"
+@taut_rc_inc = global i64 0
+define i64 @taut_fn_ret_zero() {
+entry:
+  %p = ptrtoint ptr @taut_rc_inc to i64
+  %fp = inttoptr i64 %p to ptr
+  %r = call i64 %fp(i64 0)
+  ret i64 %r
+}
+"#;
+    let rep_2 = validate_program_lowering_with_opts(&zero_prog, data_global_call_ir, true).unwrap();
+    assert!(
+        !rep_2.ok && rep_2.proved == 0 && rep_2.failed == 1,
+        "R16 P1-2: indirect call via data global `@taut_rc_inc` MUST fail closed: {:?}",
+        rep_2
+    );
+
+    // -------------------------------------------------------------------------
+    // P1-3: Escaping synthetic `ptrtoint` addresses (`ret i64 ptrtoint (ptr @A to i64)` vs `@B`,
+    //       XOR-obfuscated `ptrtoint`, arithmetic-to-zero `add %p, 4096`, and callee-smuggled `ptrtoint`)
+    //       MUST fail closed, NEVER falsely certify Pre == Post or fold synthetic handle values!
+    // -------------------------------------------------------------------------
+    let pre_a_ir = r#"
+@A = global i64 1
+define i64 @taut_fn_ret_zero() {
+entry:
+  ret i64 ptrtoint (ptr @A to i64)
+}
+"#;
+    let post_b_ir = r#"
+@B = global i64 2
+define i64 @taut_fn_ret_zero() {
+entry:
+  ret i64 ptrtoint (ptr @B to i64)
+}
+"#;
+    let rep_3a = validate_post_opt_ir(&zero_prog, pre_a_ir, post_b_ir, "O2", "test").unwrap();
+    assert!(
+        !rep_3a.ok && rep_3a.failed >= 1 && rep_3a.proved_pre_vs_post_opt == 0,
+        "R16 P1-3: `ret ptrtoint @A` vs `ret ptrtoint @B` MUST fail closed: {:?}",
+        rep_3a
+    );
+
+    let pre_xor_ir = r#"
+@A = global i64 1
+define i64 @taut_fn_ret_zero() {
+entry:
+  %p = ptrtoint ptr @A to i64
+  %x = xor i64 %p, 123
+  ret i64 %x
+}
+"#;
+    let post_xor_ir = r#"
+@B = global i64 2
+define i64 @taut_fn_ret_zero() {
+entry:
+  %p = ptrtoint ptr @B to i64
+  %x = xor i64 %p, 123
+  ret i64 %x
+}
+"#;
+    let rep_3b = validate_post_opt_ir(&zero_prog, pre_xor_ir, post_xor_ir, "O2", "test").unwrap();
+    assert!(
+        !rep_3b.ok && rep_3b.failed >= 1 && rep_3b.proved_pre_vs_post_opt == 0,
+        "R16 P1-3: `ret (ptrtoint @A ^ 123)` vs `@B` MUST fail closed: {:?}",
+        rep_3b
+    );
+
+    let p2i_arith_cmp_ir = r#"
+@A = global i64 1
+define i64 @taut_fn_ret_one() {
+entry:
+  %p = ptrtoint ptr @A to i64
+  %y = add i64 %p, 4096
+  %c = icmp eq i64 %y, 0
+  %r = zext i1 %c to i64
+  ret i64 %r
+}
+"#;
+    let rep_3c = validate_program_lowering_with_opts(&one_prog, p2i_arith_cmp_ir, true).unwrap();
+    assert!(
+        !rep_3c.ok && rep_3c.proved == 0 && rep_3c.failed == 1,
+        "R16 P1-3: `icmp eq (add (ptrtoint @A), 4096), 0` MUST fail closed (never fold synthetic -4096): {:?}",
+        rep_3c
+    );
+
+    let p2i_callee_smuggle_ir = r#"
+@A = global i64 1
+define internal i64 @taut_fn_id_p2i(i64 %x) {
+entry:
+  ret i64 %x
+}
+define i64 @taut_fn_ret_zero() {
+entry:
+  %p = ptrtoint ptr @A to i64
+  %y = add i64 %p, 4096
+  %r = call i64 @taut_fn_id_p2i(i64 %y)
+  ret i64 %r
+}
+"#;
+    let rep_3d =
+        validate_program_lowering_with_opts(&zero_prog, p2i_callee_smuggle_ir, true).unwrap();
+    assert!(
+        !rep_3d.ok && rep_3d.proved == 0 && rep_3d.failed == 1,
+        "R16 P1-3: callee-smuggled `add (ptrtoint @A), 4096` MUST stay tainted and fail closed at `ret`: {:?}",
+        rep_3d
+    );
+
+    // -------------------------------------------------------------------------
+    // P1-4: Inherent method `Foo.bar` MUST resolve authoritatively to `@taut_fn___m__Foo__bar`,
+    //       NEVER falling back to unrelated free function `@taut_fn_Foo_bar`!
+    // -------------------------------------------------------------------------
+    let method_collide_src = r#"
+pub record Foo { v Int }
+impl Foo {
+    pub pure fn bar(x Int) Int { x + 1 }
+}
+pub pure fn Foo_bar(x Int) Int { x + 1 }
+"#;
+    let method_collide_prog = taut_syntax::parse(method_collide_src).unwrap();
+    // Case 4a: IR defines ONLY `@taut_fn_Foo_bar` (omitting `@taut_fn___m__Foo__bar`!):
+    let missing_method_ir = r#"
+define i64 @taut_fn_Foo_bar(i64 %x) {
+entry:
+  %r = add i64 %x, 1
+  ret i64 %r
+}
+"#;
+    let rep_4a =
+        validate_program_lowering_with_opts(&method_collide_prog, missing_method_ir, false).unwrap();
+    assert!(
+        !rep_4a.ok && rep_4a.failed >= 1,
+        "R16 P1-4a: missing `@taut_fn___m__Foo__bar` MUST NOT silently validate against `@taut_fn_Foo_bar`: {:?}",
+        rep_4a
+    );
+    // Case 4b: IR defines BOTH `@taut_fn_Foo_bar` (correct `x + 1`) AND buggy `@taut_fn___m__Foo__bar` (`x + 99`):
+    let wrong_method_ir = r#"
+define i64 @taut_fn_Foo_bar(i64 %x) {
+entry:
+  %r = add i64 %x, 1
+  ret i64 %r
+}
+define i64 @taut_fn___m__Foo__bar(i64 %x) {
+entry:
+  %r = add i64 %x, 99
+  ret i64 %r
+}
+"#;
+    let rep_4b =
+        validate_program_lowering_with_opts(&method_collide_prog, wrong_method_ir, false).unwrap();
+    assert!(
+        !rep_4b.ok
+            && rep_4b.failed == 1
+            && rep_4b
+                .functions
+                .iter()
+                .any(|f| f.fn_name == "Foo.bar" && matches!(f.status, TvStatus::Mismatch { .. })),
+        "R16 P1-4b: `Foo.bar` MUST bind authoritatively to `@taut_fn___m__Foo__bar` and catch its `x + 99` bug: {:?}",
+        rep_4b
+    );
+
+    // -------------------------------------------------------------------------
+    // P1-5: `BvExpr::simplify` oversized shift constant folding MUST match SMT-LIB2 BV64
+    //       semantics (`bvshl(1, 64) == 0`, NEVER `1` via `& 63`!).
+    // -------------------------------------------------------------------------
+    assert_eq!(
+        BvExpr::Bin("bvshl", Box::new(BvExpr::Const(1)), Box::new(BvExpr::Const(64))).simplify(),
+        BvExpr::Const(0),
+        "R16 P1-5: bvshl(1, 64) MUST fold to 0 per SMT-LIB2 BV64"
+    );
+    assert_eq!(
+        BvExpr::Bin("bvlshr", Box::new(BvExpr::Const(-1)), Box::new(BvExpr::Const(64))).simplify(),
+        BvExpr::Const(0),
+        "R16 P1-5: bvlshr(-1, 64) MUST fold to 0 per SMT-LIB2 BV64"
+    );
+    assert_eq!(
+        BvExpr::Bin("bvashr", Box::new(BvExpr::Const(-5)), Box::new(BvExpr::Const(64))).simplify(),
+        BvExpr::Const(-1),
+        "R16 P1-5: bvashr(-5, 64) MUST fold to -1 per SMT-LIB2 BV64"
+    );
+    assert_eq!(
+        BvExpr::Bin("bvashr", Box::new(BvExpr::Const(5)), Box::new(BvExpr::Const(64))).simplify(),
+        BvExpr::Const(0),
+        "R16 P1-5: bvashr(5, 64) MUST fold to 0 per SMT-LIB2 BV64"
+    );
+}
+
+#[test]
+fn tv_bvexpr_simplify_shifts_match_z3_exact_bv64_semantics() {
+    // Formal Z3 self-check on the TV simplifier itself: across ALL 3 BV64 shift operations,
+    // 7 representative operands, and 6 boundary shift widths (0, 1, 63, 64, 65, -1 -> 126 total cases),
+    // `BvExpr::simplify()` MUST match Z3's exact SMT-LIB2 `QF_BV` shift semantics bit-for-bit!
+    let operands: [i64; 7] = [0, 1, -1, 5, -5, i64::MIN, i64::MAX];
+    let shift_amounts: [i64; 6] = [0, 1, 63, 64, 65, -1];
+    for op in ["bvshl", "bvlshr", "bvashr"] {
+        let mut conj = BvExpr::Const(1);
+        for &a in &operands {
+            for &b in &shift_amounts {
+                let raw = BvExpr::Bin(op, Box::new(BvExpr::Const(a)), Box::new(BvExpr::Const(b)));
+                let folded = raw.clone().simplify();
+                assert!(
+                    matches!(folded, BvExpr::Const(_)),
+                    "constant `{op}({a}, {b})` should fold to Const, got {:?}",
+                    folded
+                );
+                let eq = BvExpr::Cmp("eq", Box::new(raw), Box::new(folded));
+                conj = BvExpr::Bin("bvand", Box::new(conj), Box::new(eq));
+            }
+        }
+        let status = check_bv64_equivalence(0, &conj, &BvExpr::Const(1))
+            .expect("Z3 shift simplifier self-check failed to run");
+        assert!(
+            matches!(status, TvStatus::ProvedEquivalent),
+            "TV simplifier `{op}` disagreed with Z3 exact BV64 semantics on boundary shifts: {:?}",
+            status
+        );
+    }
+}

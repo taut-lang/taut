@@ -1083,14 +1083,16 @@ impl CheckerCtx {
                     span,
                  id: Default::default() };
                 let eff = val_expr.unwrap_or(&zero_fallback);
+                let bsym = self.fresh_internal_name(&format!("__bf_{}", bfd.name));
                 let mut local_env = env.clone();
-                local_env.set_int(bfd.name.clone(), local_env.eval_abs_int(eff, None));
-                match local_env.check_predicate(pred, Some(&bfd.name)) {
+                local_env.remove_var_and_fields(&bsym);
+                local_env.set_int(bsym.clone(), env.eval_abs_int(eff, None));
+                match local_env.check_predicate(pred, Some(&bsym)) {
                     L0Result::Proved => {
                         let ob = format!("bitfield `{}` field `{}` refinement", bf.name, bfd.name);
                         if let Some((label, rule)) = self.try_audit_l0_predicate_kernel(
                             pred,
-                            Some(&bfd.name),
+                            Some(&bsym),
                             &local_env,
                             smt_premises,
                             &ob,
@@ -1117,14 +1119,14 @@ impl CheckerCtx {
                     }
                     L0Result::Unknown => {
                         let mut local_vars = smt_int_vars.clone();
-                        local_vars.insert(bfd.name.clone());
+                        local_vars.insert(bsym.clone());
                         let mut local_premises = smt_premises.to_vec();
                         local_premises.push((
                             Expr {
                                 kind: ExprKind::Binary {
                                     op: BinOp::Eq,
                                     left: Box::new(Expr {
-                                        kind: ExprKind::Ident(bfd.name.clone()),
+                                        kind: ExprKind::Ident(bsym.clone()),
                                         span: eff.span,
                                      id: Default::default() }),
                                     right: Box::new(eff.clone()),
@@ -1139,7 +1141,7 @@ impl CheckerCtx {
                             let _ = q.add_premise_expr(p, sm);
                         }
                         let mut subst = BTreeMap::new();
-                        subst.insert("self".into(), bfd.name.clone());
+                        subst.insert("self".into(), bsym);
                         if let Err(e) = q.set_goal_expr(pred, &subst) {
                             self.acc.diagnostics.push(Diagnostic {
                                 code: "E0413".into(),
@@ -1219,6 +1221,7 @@ impl CheckerCtx {
     ) {
         let mut local_env = env.clone();
         let mut local_vars = smt_int_vars.clone();
+        let mut local_int_kinds: BTreeMap<String, ScalarKind> = BTreeMap::new();
         let mut local_bool_vars: BTreeSet<String> = BTreeSet::new();
         let mut local_float_sorts: BTreeMap<String, crate::smt::SmtSort> = BTreeMap::new();
         let mut local_adt_vars: BTreeMap<String, String> = BTreeMap::new();
@@ -1236,20 +1239,83 @@ impl CheckerCtx {
             }
         }
 
+        // Allocate fresh hygienic symbols `__rf_<field>_<k>` for every record field so field
+        // refinements & `where` invariants NEVER inherit stale outer `int_kinds`, `float_precisions`,
+        // `smt_premises`, or `cur_int_var_kinds` from a same-named outer variable (e.g. `make(x UInt8, y Int) R { R { x = y } }`)
+        // and sequential field evaluations (`R { x = y, y = x }`) always read caller's unmodified `env`!
+        let mut field_syms: BTreeMap<String, String> = BTreeMap::new();
+        let mut field_subst: BTreeMap<String, Expr> = BTreeMap::new();
+        let mut field_nc: BTreeSet<String> = BTreeSet::new();
+        for f in &rec.fields {
+            let fsym = self.fresh_internal_name(&format!("__rf_{}", f.name));
+            local_env.remove_var_and_fields(&fsym);
+            field_subst.insert(
+                f.name.clone(),
+                Expr {
+                    kind: ExprKind::Ident(fsym.clone()),
+                    span,
+                    id: Default::default(),
+                },
+            );
+            if !matches!(self.resolve_base_type(&f.ty), TypeExpr::Fn { .. }) {
+                field_nc.insert(f.name.clone());
+            }
+            field_syms.insert(f.name.clone(), fsym);
+        }
+        let outer_nc = non_callable_idents_from_type_map(var_types);
+        let mut repl_nc = outer_nc;
+        for (fname, fsym) in &field_syms {
+            if field_nc.contains(fname) {
+                repl_nc.insert(fsym.clone());
+            }
+        }
+
+        // First validate every field initializer against its declared type in the caller's UNMODIFIED scope.
         for f in &rec.fields {
             let Some(val_expr) = field_exprs.get(&f.name) else {
                 continue;
             };
-            let abs = local_env.eval_abs_int(val_expr, None);
-            local_env.set_int(f.name.clone(), abs);
+            self.check_expr_satisfies_type(
+                val_expr,
+                &f.ty,
+                env,
+                smt_int_vars,
+                smt_premises,
+                var_types,
+                &format!("field `{}` of `{}`", f.name, rec.name),
+                val_expr.span,
+            );
+        }
+
+        for f in &rec.fields {
+            let Some(val_expr) = field_exprs.get(&f.name) else {
+                continue;
+            };
+            let fsym = field_syms[&f.name].clone();
+            let abs = env.eval_abs_int(val_expr, None);
+            local_env.set_int(fsym.clone(), abs);
+            if let Some(sk) = self.repr_scalar_kind_of_ty(&f.ty) {
+                if sk.is_int() {
+                    local_env.int_kinds.insert(fsym.clone(), sk);
+                    local_int_kinds.insert(fsym.clone(), sk);
+                } else if sk.is_float() {
+                    local_env.float_precisions.insert(fsym.clone(), sk);
+                    if let Some((lo, hi)) = env.eval_abs_float(val_expr, None) {
+                        local_env.floats.insert(fsym.clone(), (lo, hi));
+                    }
+                    if env.eval_is_finite(val_expr, None) {
+                        local_env.finite_floats.insert(fsym.clone());
+                    }
+                }
+            }
             if let ExprKind::Ident(vname) = &val_expr.kind {
-                let extra: Vec<String> = local_env
+                let extra: Vec<String> = env
                     .proved_calls
                     .iter()
                     .filter_map(|c| {
                         let pat = format!("({})", vname);
                         if c.ends_with(&pat) {
-                            Some(format!("{}({})", &c[..c.len() - pat.len()], f.name))
+                            Some(format!("{}({})", &c[..c.len() - pat.len()], fsym))
                         } else {
                             None
                         }
@@ -1262,25 +1328,25 @@ impl CheckerCtx {
             let resolved_val_expr = self.replace_call_ret_syms(val_expr);
             let repr_fty = self.resolve_repr_type(&f.ty);
             let is_smt_scalar_field = if self.is_bool_ty(&repr_fty) {
-                local_vars.remove(&f.name);
-                local_bool_vars.insert(f.name.clone());
+                local_vars.remove(&fsym);
+                local_bool_vars.insert(fsym.clone());
                 if let ExprKind::Bool(b) = &val_expr.kind {
-                    local_env.bools.insert(f.name.clone(), *b);
+                    local_env.bools.insert(fsym.clone(), *b);
                 }
                 true
             } else if let Some(fsort) = self.float_sort_of_ty(&repr_fty) {
-                local_vars.remove(&f.name);
-                local_float_sorts.insert(f.name.clone(), fsort);
+                local_vars.remove(&fsym);
+                local_float_sorts.insert(fsym.clone(), fsort);
                 true
             } else if let TypeExpr::Named { name: ename, args, .. } = &repr_fty
                 && args.is_empty()
                 && self.smt.adt_registry.enums.contains_key(ename)
             {
-                local_vars.remove(&f.name);
-                local_adt_vars.insert(f.name.clone(), ename.clone());
+                local_vars.remove(&fsym);
+                local_adt_vars.insert(fsym.clone(), ename.clone());
                 true
             } else if self.is_repr_int_ty(&f.ty) {
-                local_vars.insert(f.name.clone());
+                local_vars.insert(fsym.clone());
                 true
             } else {
                 false
@@ -1290,16 +1356,16 @@ impl CheckerCtx {
                 // for IEEE-754 floats, `BinOp::Eq` lowers to `fp.eq`, which is false on `NaN` and
                 // would unsoundly exclude `NaN` from record invariants like `where lo <= hi`!
                 local_premises.push((
-                    Self::make_bind_eq(f.name.clone(), resolved_val_expr.clone(), val_expr.span),
+                    Self::make_bind_eq(fsym.clone(), resolved_val_expr.clone(), val_expr.span),
                     BTreeMap::new(),
                 ));
             }
-            // DEF-94: Propagate `@distinct` field `where` invariants & scalar bounds onto `f.name`
+            // DEF-94: Propagate `@distinct` field `where` invariants & scalar bounds onto `fsym`
             // so record `where` clauses calling `field.raw()` have `field` declared & constrained.
             if self.distinct_type_info(&f.ty).is_some() {
                 let mut tmp_reals = BTreeSet::new();
                 self.assume_type_facts_readonly(
-                    &f.name,
+                    &fsym,
                     &f.ty,
                     &mut local_env,
                     &mut local_vars,
@@ -1308,7 +1374,7 @@ impl CheckerCtx {
                 );
             }
             if self.is_repr_int_ty(&f.ty) {
-                local_env.apply_linear_assign(&f.name, &resolved_val_expr, None);
+                local_env.apply_linear_assign(&fsym, &resolved_val_expr, None);
             }
             // Propagate list/text/array length equality (`len(field) == len(val_var)`) for record invariants
             if matches!(
@@ -1331,44 +1397,42 @@ impl CheckerCtx {
                  id: Default::default() };
                 if let Some(src_var) = expr_simple_path(val_expr) {
                     let src_len = format!("len({})", src_var);
-                    let dst_len = format!("len({})", f.name);
-                    if src_len != dst_len {
-                        local_env.set_int(dst_len.clone(), local_env.get_int(&src_len));
-                        local_env.diffs.insert((dst_len.clone(), src_len.clone()), 0);
-                        local_env.diffs.insert((src_len.clone(), dst_len.clone()), 0);
-                        let src_lk = format!("__len__{}", src_var.replace('.', "__"));
-                        let dst_lk = format!("__len__{}", f.name);
-                        local_env.set_int(dst_lk.clone(), local_env.get_int(&src_lk));
-                        local_env.diffs.insert((dst_lk.clone(), src_lk.clone()), 0);
-                        local_env.diffs.insert((src_lk.clone(), dst_lk.clone()), 0);
-                        local_vars.insert(src_lk);
-                        local_vars.insert(dst_lk);
-                        local_premises.push((
-                            Expr {
-                                kind: ExprKind::Binary {
-                                    op: BinOp::Eq,
-                                    left: Box::new(mk_len(Expr {
-                                        kind: ExprKind::Ident(f.name.clone()),
-                                        span: val_expr.span,
-                                     id: Default::default() })),
-                                    right: Box::new(mk_len(val_expr.clone())),
-                                },
-                                span: val_expr.span,
-                             id: Default::default() },
-                            BTreeMap::new(),
-                        ));
-                    }
-                } else if let ExprKind::ArrayRepeat { len, .. } = &val_expr.kind {
-                    let n = *len as i64;
-                    local_env.set_int(format!("len({})", f.name), AbsInt::exact(n as i128));
-                    local_env.set_int(format!("__len__{}", f.name), AbsInt::exact(n as i128));
-                    local_vars.insert(format!("__len__{}", f.name));
+                    let dst_len = format!("len({})", fsym);
+                    local_env.set_int(dst_len.clone(), env.get_int(&src_len));
+                    local_env.diffs.insert((dst_len.clone(), src_len.clone()), 0);
+                    local_env.diffs.insert((src_len.clone(), dst_len.clone()), 0);
+                    let src_lk = format!("__len__{}", src_var.replace('.', "__"));
+                    let dst_lk = format!("__len__{}", fsym);
+                    local_env.set_int(dst_lk.clone(), env.get_int(&src_lk));
+                    local_env.diffs.insert((dst_lk.clone(), src_lk.clone()), 0);
+                    local_env.diffs.insert((src_lk.clone(), dst_lk.clone()), 0);
+                    local_vars.insert(src_lk);
+                    local_vars.insert(dst_lk);
                     local_premises.push((
                         Expr {
                             kind: ExprKind::Binary {
                                 op: BinOp::Eq,
                                 left: Box::new(mk_len(Expr {
-                                    kind: ExprKind::Ident(f.name.clone()),
+                                    kind: ExprKind::Ident(fsym.clone()),
+                                    span: val_expr.span,
+                                 id: Default::default() })),
+                                right: Box::new(mk_len(val_expr.clone())),
+                            },
+                            span: val_expr.span,
+                         id: Default::default() },
+                        BTreeMap::new(),
+                    ));
+                } else if let ExprKind::ArrayRepeat { len, .. } = &val_expr.kind {
+                    let n = *len as i64;
+                    local_env.set_int(format!("len({})", fsym), AbsInt::exact(n as i128));
+                    local_env.set_int(format!("__len__{}", fsym), AbsInt::exact(n as i128));
+                    local_vars.insert(format!("__len__{}", fsym));
+                    local_premises.push((
+                        Expr {
+                            kind: ExprKind::Binary {
+                                op: BinOp::Eq,
+                                left: Box::new(mk_len(Expr {
+                                    kind: ExprKind::Ident(fsym.clone()),
                                     span: val_expr.span,
                                     id: Default::default(),
                                 })),
@@ -1381,15 +1445,15 @@ impl CheckerCtx {
                     ));
                 } else if let ExprKind::List(elems) = &val_expr.kind {
                     let n = elems.len() as i64;
-                    local_env.set_int(format!("len({})", f.name), AbsInt::exact(n as i128));
-                    local_env.set_int(format!("__len__{}", f.name), AbsInt::exact(n as i128));
-                    local_vars.insert(format!("__len__{}", f.name));
+                    local_env.set_int(format!("len({})", fsym), AbsInt::exact(n as i128));
+                    local_env.set_int(format!("__len__{}", fsym), AbsInt::exact(n as i128));
+                    local_vars.insert(format!("__len__{}", fsym));
                     local_premises.push((
                         Expr {
                             kind: ExprKind::Binary {
                                 op: BinOp::Eq,
                                 left: Box::new(mk_len(Expr {
-                                    kind: ExprKind::Ident(f.name.clone()),
+                                    kind: ExprKind::Ident(fsym.clone()),
                                     span: val_expr.span,
                                  id: Default::default() })),
                                 right: Box::new(Expr { kind: ExprKind::Int(n), span: val_expr.span , id: Default::default() }),
@@ -1404,11 +1468,11 @@ impl CheckerCtx {
                         && self.expr_smt_encodable(&args[0].value)
                     {
                             let n_expr = &args[0].value;
-                            let n_abs = local_env.eval_abs_int(n_expr, None);
+                            let n_abs = env.eval_abs_int(n_expr, None);
                             let fl_min = n_abs.interval.min.max(0);
                             let fl_max = n_abs.interval.max.max(0);
                             local_env.set_int(
-                                format!("__len__{}", f.name),
+                                format!("__len__{}", fsym),
                                 AbsInt::top().refine_interval(Interval { min: fl_min, max: fl_max }),
                             );
                             let rhs_len = if n_abs.interval.min >= 0 {
@@ -1439,7 +1503,7 @@ impl CheckerCtx {
                                     kind: ExprKind::Binary {
                                         op: BinOp::Eq,
                                         left: Box::new(mk_len(Expr {
-                                            kind: ExprKind::Ident(f.name.clone()),
+                                            kind: ExprKind::Ident(fsym.clone()),
                                             span: val_expr.span,
                                          id: Default::default() })),
                                         right: Box::new(rhs_len),
@@ -1462,8 +1526,16 @@ impl CheckerCtx {
                     if let Some(spfx) = src_pfx {
                         for sf in &sub_rec.fields {
                             let src_k = format!("{}.{}", spfx, sf.name);
-                            let dst_k = format!("{}.{}", f.name, sf.name);
-                            local_env.set_int(dst_k.clone(), local_env.get_int(&src_k));
+                            let dst_k = format!("{}.{}", fsym, sf.name);
+                            local_env.set_int(dst_k.clone(), env.get_int(&src_k));
+                            if let Some(sk) = self.repr_scalar_kind_of_ty(&sf.ty) {
+                                if sk.is_int() {
+                                    local_env.int_kinds.insert(dst_k.clone(), sk);
+                                    local_int_kinds.insert(dst_k.clone(), sk);
+                                } else if sk.is_float() {
+                                    local_env.float_precisions.insert(dst_k.clone(), sk);
+                                }
+                            }
                             if self.is_repr_int_ty(&sf.ty) {
                                 local_env.diffs.insert((dst_k.clone(), src_k.clone()), 0);
                                 local_env.diffs.insert((src_k.clone(), dst_k.clone()), 0);
@@ -1491,24 +1563,19 @@ impl CheckerCtx {
                 }
             }
 
-            self.check_expr_satisfies_type(
-                val_expr,
-                &f.ty,
-                &local_env,
-                &local_vars,
-                &local_premises,
-                var_types,
-                &format!("field `{}` of `{}`", f.name, rec.name),
-                val_expr.span,
-            );
-
             if let Some(pred) = &f.predicate {
-                match local_env.check_predicate(pred, Some(&f.name)) {
+                let pred_hygienic = substitute_expr_idents_with_non_callable_env(
+                    pred,
+                    &field_subst,
+                    &field_nc,
+                    &repl_nc,
+                );
+                match local_env.check_predicate(&pred_hygienic, Some(&fsym)) {
                     L0Result::Proved => {
                         let ob = format!("record `{}` field `{}` refinement", rec.name, f.name);
                         if let Some((label, rule)) = self.try_audit_l0_predicate_kernel(
-                            pred,
-                            Some(&f.name),
+                            &pred_hygienic,
+                            Some(&fsym),
                             &local_env,
                             &local_premises,
                             &ob,
@@ -1539,6 +1606,9 @@ impl CheckerCtx {
                     L0Result::Unknown => {
                         let mut q = self.new_smt_query();
                         self.declare_query_vars(&mut q, &local_vars);
+                        for (ik_v, &sk) in &local_int_kinds {
+                            q.set_int_var_kind(ik_v.clone(), sk);
+                        }
                         for bv in &local_bool_vars {
                             q.declare_bool(bv.clone());
                         }
@@ -1555,8 +1625,8 @@ impl CheckerCtx {
                             let _ = q.add_premise_expr(p, s);
                         }
                         let mut subst = BTreeMap::new();
-                        subst.insert("self".into(), f.name.clone());
-                        if let Err(e) = q.set_goal_expr(pred, &subst) {
+                        subst.insert("self".into(), fsym.clone());
+                        if let Err(e) = q.set_goal_expr(&pred_hygienic, &subst) {
                             self.acc.diagnostics.push(Diagnostic {
                                 code: "E0413".into(),
                                 message: format!(
@@ -1630,7 +1700,13 @@ impl CheckerCtx {
         }
 
         for wc in &rec.where_clauses {
-            let rewritten = substitute_self_fields(wc);
+            let rewritten_self = substitute_self_fields(wc);
+            let rewritten = substitute_expr_idents_with_non_callable_env(
+                &rewritten_self,
+                &field_subst,
+                &field_nc,
+                &repl_nc,
+            );
             match local_env.check_predicate(&rewritten, None) {
                 L0Result::Proved => {
                     let ob = format!("record `{}` invariant", rec.name);
@@ -1661,6 +1737,9 @@ impl CheckerCtx {
                 L0Result::Unknown => {
                     let mut q = self.new_smt_query();
                     self.declare_query_vars(&mut q, &local_vars);
+                    for (ik_v, &sk) in &local_int_kinds {
+                        q.set_int_var_kind(ik_v.clone(), sk);
+                    }
                     for bv in &local_bool_vars {
                         q.declare_bool(bv.clone());
                     }

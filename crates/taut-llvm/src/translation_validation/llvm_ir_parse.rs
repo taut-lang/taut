@@ -1009,6 +1009,12 @@ pub(super) struct LlvmMemState {
     pub(super) unnamed_addr_enum_slots: BTreeSet<(i64, i64)>,
     /// Aggregate fields `(agg_id, field_idx)` currently holding values with `unnamed_addr` provenance.
     pub(super) unnamed_addr_agg_fields: BTreeSet<(i64, i64)>,
+    /// Synthetic non-null addresses materialized by `ptrtoint` (must NOT escape top-level `ret`).
+    pub(super) ptrtoint_addrs: BTreeSet<i64>,
+    /// SSA registers carrying values derived from a synthetic `ptrtoint` address.
+    pub(super) ptrtoint_regs: BTreeSet<String>,
+    /// Memory slots (`mem.slots` keys) carrying values derived from a synthetic `ptrtoint` address.
+    pub(super) ptrtoint_slots: BTreeSet<String>,
     /// Separate SSA aggregate handle table (disjoint from scalar `regs` / `enum_slots` so no
     /// 64-bit scalar arithmetic result can ever collide with an `insertvalue` aggregate handle!).
     pub(super) agg_handles: BTreeMap<String, BvExpr>,
@@ -1055,6 +1061,9 @@ impl LlvmMemState {
             unnamed_addr_slots: BTreeSet::new(),
             unnamed_addr_enum_slots: BTreeSet::new(),
             unnamed_addr_agg_fields: BTreeSet::new(),
+            ptrtoint_addrs: BTreeSet::new(),
+            ptrtoint_regs: BTreeSet::new(),
+            ptrtoint_slots: BTreeSet::new(),
             agg_handles: BTreeMap::new(),
             agg_slot_handles: BTreeMap::new(),
             agg_fields: BTreeMap::new(),
@@ -1157,14 +1166,22 @@ impl LlvmMemState {
     /// Performs a coherent scalar `store` to `(base, off)`: invalidates overlapping aggregate slots,
     /// updates `slots`, AND keeps heap `enum_slots`/`enum_tags`/`list_lens` coherent when storing
     /// directly through an `inttoptr`+`gep` pointer into a heap object!
-    pub(super) fn write_scalar_slot(&mut self, base: &str, off: i64, v: BvExpr, tainted: bool) {
+    pub(super) fn write_scalar_slot(&mut self, base: &str, off: i64, v: BvExpr, taint_flags: u8) {
+        let tainted = (taint_flags & super::llvm_eval::RET_FLAG_UNNAMED_ADDR) != 0;
+        let p2i = (taint_flags & super::llvm_eval::RET_FLAG_PTRTOINT) != 0
+            || self.expr_mentions_ptrtoint_addr(&v);
         let key = Self::slot_key(base, off);
         self.invalidate_agg_slots_for_base(base);
         self.slots.insert(key.clone(), v.clone());
         if tainted {
-            self.unnamed_addr_slots.insert(key);
+            self.unnamed_addr_slots.insert(key.clone());
         } else {
             self.unnamed_addr_slots.remove(&key);
+        }
+        if p2i {
+            self.ptrtoint_slots.insert(key);
+        } else {
+            self.ptrtoint_slots.remove(&key);
         }
         let matching_handles: Vec<(i64, i64)> = self
             .ptr_handles
@@ -1289,21 +1306,49 @@ impl LlvmMemState {
         false
     }
 
-    /// Returns `true` iff `expr` mentions any synthetic handle belonging to an `unnamed_addr` or
-    /// `local_unnamed_addr` global (recursing through `Ite` / compound ops).
-    pub(super) fn expr_mentions_unnamed_addr(&self, expr: &BvExpr) -> bool {
-        if self.unnamed_addr_handles.is_empty() {
+    pub(super) fn set_reg_ptrtoint(&mut self, dst: &str, derived: bool) {
+        let canon = canon_llvm_local_sym(dst);
+        if derived {
+            self.ptrtoint_regs.insert(canon);
+        } else {
+            self.ptrtoint_regs.remove(&canon);
+        }
+    }
+
+    pub(super) fn set_reg_taints(&mut self, dst: &str, unnamed: bool, p2i: bool) {
+        self.set_reg_unnamed_addr(dst, unnamed);
+        self.set_reg_ptrtoint(dst, p2i);
+    }
+
+    pub(super) fn is_operand_ptrtoint(&self, tok: &str, expr: &BvExpr) -> bool {
+        let canon = canon_llvm_local_sym(tok);
+        self.ptrtoint_regs.contains(&canon) || self.expr_mentions_ptrtoint_addr(expr)
+    }
+
+    pub(super) fn expr_mentions_ptrtoint_addr(&self, expr: &BvExpr) -> bool {
+        if self.ptrtoint_addrs.is_empty() {
             return false;
         }
+        Self::expr_mentions_const_pred(expr, &|k| {
+            self.ptrtoint_addrs.contains(&k)
+                || self
+                    .ptrtoint_addrs
+                    .range(..=k)
+                    .next_back()
+                    .is_some_and(|&b| (0..0x1_0000).contains(&k.wrapping_sub(b)))
+        })
+    }
+
+    fn expr_mentions_const_pred<F: Fn(i64) -> bool>(expr: &BvExpr, pred: &F) -> bool {
         match expr {
-            BvExpr::Const(k) => self.is_unnamed_addr_const(*k),
+            BvExpr::Const(k) => pred(*k),
             BvExpr::Param(_) => false,
             BvExpr::Neg(a)
             | BvExpr::BitNot(a)
             | BvExpr::BoolNot(a)
             | BvExpr::FpNeg(a)
             | BvExpr::CastInt { expr: a, .. }
-            | BvExpr::SignedRangeOverflow { expr: a, .. } => self.expr_mentions_unnamed_addr(a),
+            | BvExpr::SignedRangeOverflow { expr: a, .. } => Self::expr_mentions_const_pred(a, pred),
             BvExpr::Bin(_, a, b)
             | BvExpr::Cmp(_, a, b)
             | BvExpr::FpBin(_, a, b)
@@ -1311,25 +1356,34 @@ impl LlvmMemState {
             | BvExpr::AddOverflow { lhs: a, rhs: b, .. }
             | BvExpr::SubOverflow { lhs: a, rhs: b, .. }
             | BvExpr::MulOverflow { lhs: a, rhs: b, .. } => {
-                self.expr_mentions_unnamed_addr(a) || self.expr_mentions_unnamed_addr(b)
+                Self::expr_mentions_const_pred(a, pred) || Self::expr_mentions_const_pred(b, pred)
             }
             BvExpr::Ite(c, t, e) => {
-                self.expr_mentions_unnamed_addr(c)
-                    || self.expr_mentions_unnamed_addr(t)
-                    || self.expr_mentions_unnamed_addr(e)
+                Self::expr_mentions_const_pred(c, pred)
+                    || Self::expr_mentions_const_pred(t, pred)
+                    || Self::expr_mentions_const_pred(e, pred)
             }
-            BvExpr::Trunc65To64(w) | BvExpr::Bit64Of65(w) => self.bv65_mentions_unnamed_addr(w),
+            BvExpr::Trunc65To64(w) | BvExpr::Bit64Of65(w) => Self::bv65_mentions_const_pred(w, pred),
         }
     }
 
-    pub(super) fn bv65_mentions_unnamed_addr(&self, w: &Bv65Expr) -> bool {
+    fn bv65_mentions_const_pred<F: Fn(i64) -> bool>(w: &Bv65Expr, pred: &F) -> bool {
         match w {
             Bv65Expr::Const(_) => false,
-            Bv65Expr::Zext64(e) | Bv65Expr::Sext64(e) => self.expr_mentions_unnamed_addr(e),
+            Bv65Expr::Zext64(e) | Bv65Expr::Sext64(e) => Self::expr_mentions_const_pred(e, pred),
             Bv65Expr::Bin(_, a, b) => {
-                self.bv65_mentions_unnamed_addr(a) || self.bv65_mentions_unnamed_addr(b)
+                Self::bv65_mentions_const_pred(a, pred) || Self::bv65_mentions_const_pred(b, pred)
             }
         }
+    }
+
+    /// Returns `true` iff `expr` mentions any synthetic handle belonging to an `unnamed_addr` or
+    /// `local_unnamed_addr` global (recursing through `Ite` / compound ops).
+    pub(super) fn expr_mentions_unnamed_addr(&self, expr: &BvExpr) -> bool {
+        if self.unnamed_addr_handles.is_empty() {
+            return false;
+        }
+        Self::expr_mentions_const_pred(expr, &|k| self.is_unnamed_addr_const(k))
     }
 
     pub(super) fn alloc_agg_id(&mut self) -> i64 {
@@ -1462,6 +1516,12 @@ impl LlvmMemState {
         }
         for &k in &mem_e.unnamed_addr_agg_fields {
             merged.unnamed_addr_agg_fields.insert(k);
+        }
+        for &a in &mem_e.ptrtoint_addrs {
+            merged.ptrtoint_addrs.insert(a);
+        }
+        for s in &mem_e.ptrtoint_slots {
+            merged.ptrtoint_slots.insert(s.clone());
         }
         for b in &mem_e.invalidated_scalar_bases {
             merged.invalidated_scalar_bases.insert(b.clone());
@@ -1795,6 +1855,14 @@ impl LlvmMemState {
         for &k in &other.unnamed_addr_agg_fields {
             self.unnamed_addr_agg_fields.insert(k);
         }
+        for &a in &other.ptrtoint_addrs {
+            self.ptrtoint_addrs.insert(a);
+        }
+        for s in &other.ptrtoint_slots {
+            if Self::is_nonlocal_base(s) {
+                self.ptrtoint_slots.insert(s.clone());
+            }
+        }
         for b in &other.synthetic_heap_bases {
             self.synthetic_heap_bases.insert(b.clone());
         }
@@ -1860,6 +1928,11 @@ impl LlvmMemState {
                     self.unnamed_addr_slots.insert(k.clone());
                 } else {
                     self.unnamed_addr_slots.remove(k);
+                }
+                if other.ptrtoint_slots.contains(k) {
+                    self.ptrtoint_slots.insert(k.clone());
+                } else {
+                    self.ptrtoint_slots.remove(k);
                 }
             }
         }
@@ -2082,6 +2155,7 @@ pub(super) fn eval_llvm_ptrtoint(
         return Ok(Some((BvExpr::Const(0), false)));
     }
     if let Some((hid, is_unnamed)) = mem.materialize_global_ptr_ex(ptr_tok) {
+        mem.ptrtoint_addrs.insert(hid);
         return Ok(Some((BvExpr::Const(hid), is_unnamed)));
     }
     let loc = mem.resolve_ptr(ptr_tok);
@@ -2103,9 +2177,11 @@ pub(super) fn eval_llvm_ptrtoint(
             ));
         }
         let addr = base_hid.wrapping_add(loc.1.wrapping_mul(8));
+        mem.ptrtoint_addrs.insert(addr);
         return Ok(Some((BvExpr::Const(addr), is_unnamed)));
     }
     let hid = mem.alloc_handle(loc);
+    mem.ptrtoint_addrs.insert(hid);
     Ok(Some((BvExpr::Const(hid), false)))
 }
 

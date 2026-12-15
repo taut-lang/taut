@@ -617,10 +617,12 @@ impl CheckerCtx {
                                                     });
                                                 }
                                                 if let Some(pred) = &bfd.predicate {
+                                                    let bsym = self.fresh_internal_name(&format!("__bf_{}", bfd.name));
                                                     let mut local_env = env.clone();
-                                                    local_env.set_int(bfd.name.clone(), babs);
+                                                    local_env.remove_var_and_fields(&bsym);
+                                                    local_env.set_int(bsym.clone(), babs);
                                                     if let L0Result::Disproved(reason) =
-                                                        local_env.check_predicate(pred, Some(&bfd.name))
+                                                        local_env.check_predicate(pred, Some(&bsym))
                                                     {
                                                         self.acc.diagnostics.push(Diagnostic {
                                                             code: "E0412".into(),

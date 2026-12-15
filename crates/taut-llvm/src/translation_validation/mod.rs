@@ -339,9 +339,26 @@ impl BvExpr {
             "bvand" => Some(x & y),
             "bvor" => Some(x | y),
             "bvxor" => Some(x ^ y),
-            "bvshl" => Some(x.wrapping_shl((y as u64 & 63) as u32)),
-            "bvashr" => Some(x.wrapping_shr((y as u64 & 63) as u32)),
-            "bvlshr" => Some(((x as u64).wrapping_shr((y as u64 & 63) as u32)) as i64),
+            "bvshl" => {
+                let s = y as u64;
+                Some(if s >= 64 { 0 } else { x.wrapping_shl(s as u32) })
+            }
+            "bvashr" => {
+                let s = y as u64;
+                Some(if s >= 64 {
+                    if x < 0 { -1 } else { 0 }
+                } else {
+                    x.wrapping_shr(s as u32)
+                })
+            }
+            "bvlshr" => {
+                let s = y as u64;
+                Some(if s >= 64 {
+                    0
+                } else {
+                    ((x as u64).wrapping_shr(s as u32)) as i64
+                })
+            }
             _ => None,
         }
     }
@@ -1487,23 +1504,15 @@ pub(super) fn sanitize_llvm_fn_sym(name: &str) -> String {
     s
 }
 
-/// Resolves a MIR function name to its emitted LLVM IR symbol: matches `taut_fn_<sanitized>`
-/// directly, or inherent method mangling `taut_fn___m__<Type>__<method>` for `<Type>.<method>`.
-fn resolve_llvm_fn_sym(
-    mir_name: &str,
-    llvm_fns: &BTreeMap<String, llvm_ir_parse::TvLlvmFn>,
-) -> String {
-    let direct = sanitize_llvm_fn_sym(mir_name);
-    if llvm_fns.contains_key(&direct) {
-        return direct;
-    }
+/// Resolves a MIR function name to its authoritative emitted LLVM IR symbol:
+/// - Inherent methods `<Type>.<method>` ALWAYS map to `taut_fn___m__<Type>__<method>` (matching
+///   `taut-lower` / `llvm_aot`), NEVER falling back to a colliding free function `taut_fn_Type_method`!
+/// - Free functions map to `taut_fn_<sanitized>`.
+fn resolve_llvm_fn_sym(mir_name: &str) -> String {
     if let Some((ty, method)) = mir_name.split_once('.') {
-        let mangled = sanitize_llvm_fn_sym(&format!("__m__{}__{}", ty, method));
-        if llvm_fns.contains_key(&mangled) {
-            return mangled;
-        }
+        return sanitize_llvm_fn_sym(&format!("__m__{}__{}", ty.replace('.', "__"), method));
     }
-    direct
+    sanitize_llvm_fn_sym(mir_name)
 }
 
 // =================================================================================================
@@ -1840,7 +1849,7 @@ pub fn validate_program_lowering_with_hints(
         if mfn.name.starts_with("__") {
             continue;
         }
-        let llvm_sym = resolve_llvm_fn_sym(&mfn.name, &llvm_fns);
+        let llvm_sym = resolve_llvm_fn_sym(&mfn.name);
         if !llvm_fns.contains_key(&llvm_sym) {
             // ONLY allow skipping a missing LLVM symbol when the program has explicit entry roots
             // (`main` / `@ffi.export`), this function is provably unreachable from all roots, AND

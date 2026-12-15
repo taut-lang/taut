@@ -418,3 +418,301 @@ pub pure fn cache_isolation_probe(a Int, b Int) Int
         "RED-TEAM HYBRID ESCAPE: hybrid strict-overflow MUST reject unconstrained `a + b`!"
     );
 }
+
+#[test]
+fn r16_p0_record_field_and_shadowed_binders_never_inherit_outer_scalar_kinds() {
+    // 1. Exact Codex R16 P0: outer `x: UInt8` MUST NOT leak `[0, 255]` into record field `x: Int`!
+    let r1 = check_program(
+        &parse(
+            r#"
+pub record R { x Int where self >= 0 }
+pub pure fn make(x UInt8, y Int) R { R { x = y } }
+"#,
+        )
+        .expect("parse r1"),
+    );
+    assert!(
+        !r1.ok
+            && r1
+                .diagnostics
+                .iter()
+                .any(|d| matches!(d.code.as_str(), "E0411" | "E0412" | "E0413")),
+        "R16 P0: `make(x UInt8, y Int) R {{ R {{ x = y }} }}` MUST fail closed, got {:?}",
+        r1.diagnostics
+    );
+
+    // 2. Record-wide `where x >= 0` MUST NOT inherit outer `x: UInt8` either!
+    let r2 = check_program(
+        &parse(
+            r#"
+pub record R2 {
+    x Int
+    y Int
+    where x >= 0
+}
+pub pure fn make2(x UInt8, y Int) R2 { R2 { x = y, y = 0 } }
+"#,
+        )
+        .expect("parse r2"),
+    );
+    assert!(
+        !r2.ok
+            && r2
+                .diagnostics
+                .iter()
+                .any(|d| matches!(d.code.as_str(), "E0414" | "E0415")),
+        "R16 P0: record-wide `where x >= 0` MUST fail closed on `x = y`, got {:?}",
+        r2.diagnostics
+    );
+
+    // 3. Record literal field swap `Pair { x = y, y = x }` MUST evaluate both RHS in caller's env!
+    let r3 = check_program(
+        &parse(
+            r#"
+pub record Pair {
+    x Int
+    y Int
+    where x == y
+}
+pub pure fn swap(x Int, y Int) Pair { Pair { x = y, y = x } }
+"#,
+        )
+        .expect("parse r3"),
+    );
+    assert!(
+        !r3.ok
+            && r3
+                .diagnostics
+                .iter()
+                .any(|d| matches!(d.code.as_str(), "E0414" | "E0415")),
+        "R16 P0: `Pair {{ x = y, y = x }}` MUST NOT falsely prove `x == y`, got {:?}",
+        r3.diagnostics
+    );
+
+    // 4. Shadowed `for x in -5..5` MUST NOT inherit outer `x: UInt8` (`>= 0`)!
+    let r4 = check_program(
+        &parse(
+            r#"
+pub type NonNeg = Int where self >= 0
+pub fn bad_for_shadow(x UInt8) Int {
+    var acc = 0
+    for x in -5..5 {
+        let nn NonNeg = x
+        acc += nn
+    }
+    acc
+}
+"#,
+        )
+        .expect("parse r4"),
+    );
+    assert!(
+        !r4.ok,
+        "R16 P0: `for x in -5..5` shadowing outer `x: UInt8` MUST reject `let nn NonNeg = x`, got {:?}",
+        r4.diagnostics
+    );
+
+    // 5. Positive control: `R { x = (x as Int) + 1 }` genuinely uses outer `x: UInt8` in RHS and passes!
+    let r5 = check_program(
+        &parse(
+            r#"
+pub record R { x Int where self >= 0 }
+pub pure fn make_ok(x UInt8) R { R { x = (x as Int) + 1 } }
+"#,
+        )
+        .expect("parse r5"),
+    );
+    assert!(
+        r5.ok && r5.diagnostics.is_empty(),
+        "R16 positive control `R {{ x = (x as Int) + 1 }}` should pass, got {:?}",
+        r5.diagnostics
+    );
+
+    // 6. Shadowed `for x in 0..x` MUST snapshot outer `x` so it NEVER emits contradictory `x < x`!
+    let r6 = check_program(
+        &parse(
+            r#"
+pub fn bad_for_shadow_bound(x Int) Int {
+    for x in 0..x {
+        assert { false }
+    }
+    0
+}
+"#,
+        )
+        .expect("parse r6"),
+    );
+    assert!(
+        !r6.ok,
+        "R16 P0: `for x in 0..x {{ assert {{ false }} }}` MUST fail closed, got {:?}",
+        r6.diagnostics
+    );
+
+    // 7. Shadowed ADT match binder `match x { Nat.Succ(x) => ... }` MUST NOT emit cyclic `x == Succ(x)`!
+    let r7 = check_program(
+        &parse(
+            r#"
+pub enum Nat {
+    Zero
+    Succ(Nat)
+}
+pub fn bad_adt_shadow(x Nat) Int {
+    match x {
+        Nat.Succ(x) => {
+            assert { false }
+            0
+        }
+        Nat.Zero => 0
+    }
+}
+"#,
+        )
+        .expect("parse r7"),
+    );
+    assert!(
+        !r7.ok,
+        "R16 P0: `match x {{ Nat.Succ(x) => assert {{ false }} }}` MUST fail closed, got {:?}",
+        r7.diagnostics
+    );
+}
+
+#[test]
+fn l0_vs_z3_soundness_crosscheck_never_disagrees_on_adversarial_table() {
+    use std::collections::BTreeMap;
+    use taut_prove::l0::{AbsInt, L0Env, L0Result};
+    use taut_prove::smt::{SmtOutcome, SmtQuery};
+    use taut_syntax::{Expr, Item, ScalarKind};
+
+    // Helper: parse a single boolean expression by wrapping it in a dummy `ensures <expr>`.
+    let parse_expr = |expr_src: &str| -> Expr {
+        let src = format!(
+            "pub pure fn __probe(x Int, y Int, n Int, __rf_x Int) Int ensures {} {{ 0 }}\n",
+            expr_src
+        );
+        let prog = parse(&src).unwrap_or_else(|e| panic!("parse `{}`: {}", expr_src, e));
+        match &prog.items[0] {
+            Item::Fn(f) => f.ensures[0].clone(),
+            _ => unreachable!(),
+        }
+    };
+
+    struct CrossCase {
+        name: &'static str,
+        /// `(var_name, scalar_kind, optional_exact_const)`
+        vars: Vec<(&'static str, ScalarKind, Option<i128>)>,
+        /// Optional premise expressions assumed in BOTH L0 and Z3.
+        premises: Vec<&'static str>,
+        /// Invalid goal expression that MUST yield Z3 `Counterexample` (`Sat`) and NEVER L0 `Proved`.
+        goal: &'static str,
+        /// Full Taut program exercising the same obligation end-to-end (MUST be rejected!).
+        e2e_src: &'static str,
+    }
+
+    let table = vec![
+        CrossCase {
+            name: "record_field_shadow_narrow_scalar",
+            vars: vec![
+                ("x", ScalarKind::U8, None),
+                ("y", ScalarKind::I64, None),
+                ("__rf_x", ScalarKind::I64, None),
+            ],
+            premises: vec!["__rf_x == y"],
+            goal: "__rf_x >= 0",
+            e2e_src: r#"
+pub record R { x Int where self >= 0 }
+pub pure fn make(x UInt8, y Int) R { R { x = y } }
+"#,
+        },
+        CrossCase {
+            name: "narrow_unsigned_bitnot",
+            vars: vec![("x", ScalarKind::U8, Some(0))],
+            premises: vec!["x == 0"],
+            goal: "((~x) as Int) < 0",
+            e2e_src: r#"
+pub pure fn bad_not() Int ensures ((~(0 as UInt8)) as Int) < 0 { 0 }
+"#,
+        },
+        CrossCase {
+            name: "negative_truncated_rem",
+            vars: vec![("x", ScalarKind::I64, Some(-1))],
+            premises: vec!["x == -1"],
+            goal: "x % 2 == 1",
+            e2e_src: r#"
+pub pure fn bad_neg_rem(x Int) Int requires x == -1 ensures x % 2 == 1 { x }
+"#,
+        },
+        CrossCase {
+            name: "out_of_range_mod_eq",
+            vars: vec![("x", ScalarKind::I64, None)],
+            premises: vec![],
+            goal: "x % 1 == 1",
+            e2e_src: r#"
+pub pure fn bad_mod_one(x Int) Int ensures x % 1 == 1 { x }
+"#,
+        },
+        CrossCase {
+            name: "i128_mul_overflow_saturation",
+            vars: vec![("n", ScalarKind::I64, Some(10_000_000_000_000))],
+            premises: vec!["n == 10000000000000"],
+            goal: "n * n * n == n * n * n * 2",
+            e2e_src: r#"
+pub pure fn bad_sat() Int ensures 10000000000000 * 10000000000000 * 10000000000000 == 10000000000000 * 10000000000000 * 10000000000000 * 2 { 0 }
+"#,
+        },
+    ];
+
+    for case in &table {
+        let mut l0 = L0Env::default();
+        let mut q = SmtQuery::new(BTreeMap::new());
+        for &(v, sk, exact) in &case.vars {
+            l0.int_kinds.insert(v.to_string(), sk);
+            if let Some(c) = exact {
+                l0.set_int(v.to_string(), AbsInt::exact(c));
+            } else {
+                l0.set_int(v.to_string(), AbsInt::unbounded());
+            }
+            q.declare_int(v);
+            q.set_int_var_kind(v, sk);
+        }
+        let empty_subst = BTreeMap::new();
+        for p_src in &case.premises {
+            let p_expr = parse_expr(p_src);
+            l0.assume_expr(&p_expr, None);
+            q.add_premise_expr(&p_expr, &empty_subst)
+                .unwrap_or_else(|e| panic!("case `{}` premise `{}` failed: {}", case.name, p_src, e));
+        }
+        let goal_expr = parse_expr(case.goal);
+        q.set_goal_expr(&goal_expr, &empty_subst)
+            .unwrap_or_else(|e| panic!("case `{}` goal `{}` failed: {}", case.name, case.goal, e));
+
+        // 1. Z3 MUST witness a real counterexample (Sat), confirming the obligation is invalid!
+        let smt_out = q.solve();
+        assert!(
+            matches!(smt_out, SmtOutcome::Counterexample(_)),
+            "L0-vs-Z3 cross-check `{}`: Z3 expected Counterexample (Sat) for invalid goal `{}`, got {:?}",
+            case.name,
+            case.goal,
+            smt_out
+        );
+
+        // 2. L0 MUST NEVER disagree by claiming `Proved` on a Z3-refuted obligation!
+        let l0_out = l0.check_predicate(&goal_expr, None);
+        assert!(
+            !matches!(l0_out, L0Result::Proved),
+            "SOUNDNESS BUG in L0-vs-Z3 cross-check `{}`: L0 claimed Proved on Z3-refuted `{}`!",
+            case.name,
+            case.goal
+        );
+
+        // 3. Full end-to-end verifier MUST reject fail-closed!
+        let prog = parse(case.e2e_src)
+            .unwrap_or_else(|e| panic!("case `{}` e2e parse failed: {}", case.name, e));
+        let rep = check_program(&prog);
+        assert!(
+            !rep.ok && !rep.diagnostics.is_empty(),
+            "L0-vs-Z3 cross-check `{}`: end-to-end verifier MUST reject invalid program, got {:?}",
+            case.name,
+            rep.diagnostics
+        );
+    }
+}

@@ -458,12 +458,43 @@ impl CheckerCtx {
         smt_int_vars: &BTreeSet<String>,
         smt_premises: &[(Expr, BTreeMap<String, String>)],
     ) -> bool {
-        let ret_sym = "result".to_string();
+        let ret_sym = if smt_int_vars.contains("result")
+            || env.int_kinds.contains_key("result")
+            || env.ints.contains_key("result")
+        {
+            "__pure_summary_result".to_string()
+        } else {
+            "result".to_string()
+        };
         let mut check_env = env.clone();
+        check_env.remove_var_and_fields(&ret_sym);
         let abs = eval_abs_int_branch_sensitive(env, tail_expr);
         check_env.ints.insert(ret_sym.clone(), abs);
+        if let Some(rt) = &f_canon.ret_ty
+            && let Some(sk) = self.repr_scalar_kind_of_ty(rt)
+            && sk.is_int()
+        {
+            check_env.int_kinds.insert(ret_sym.clone(), sk);
+        }
+        let cand_check = if ret_sym != "result" {
+            let mut sm = BTreeMap::new();
+            sm.insert(
+                "result".to_string(),
+                Expr {
+                    kind: ExprKind::Ident(ret_sym.clone()),
+                    span: cand.span,
+                    id: Default::default(),
+                },
+            );
+            let mut nc = BTreeSet::new();
+            nc.insert("result".to_string());
+            nc.insert(ret_sym.clone());
+            substitute_expr_idents_with_non_callable_env(cand, &sm, &nc, &nc)
+        } else {
+            cand.clone()
+        };
         if matches!(
-            check_env.check_predicate(cand, Some(&ret_sym)),
+            check_env.check_predicate(&cand_check, Some(&ret_sym)),
             L0Result::Proved
         ) {
             return true;
@@ -473,6 +504,12 @@ impl CheckerCtx {
         q.rlimit = 60_000;
         self.declare_query_vars(&mut q, smt_int_vars);
         q.declare_int(ret_sym.clone());
+        if let Some(rt) = &f_canon.ret_ty
+            && let Some(sk) = self.repr_scalar_kind_of_ty(rt)
+            && sk.is_int()
+        {
+            q.set_int_var_kind(ret_sym.clone(), sk);
+        }
         for (p, s) in smt_premises {
             let _ = q.add_premise_expr(p, s);
         }
@@ -487,7 +524,11 @@ impl CheckerCtx {
                 return false;
             }
         }
-        if q.set_goal_expr(cand, &BTreeMap::new()).is_err() {
+        let mut goal_subst = BTreeMap::new();
+        if ret_sym != "result" {
+            goal_subst.insert("result".to_string(), ret_sym.clone());
+        }
+        if q.set_goal_expr(cand, &goal_subst).is_err() {
             return false;
         }
         matches!(q.solve(), SmtOutcome::Proved)

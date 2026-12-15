@@ -502,6 +502,14 @@ impl CheckerCtx {
             let mut arm_scope_vars = BTreeMap::new();
             for bname in &bound_names {
                 if let Some(bty) = arm_vars.get(bname).cloned() {
+                    arm_env.remove_var_and_fields(bname);
+                    if var_types.contains_key(bname) || fall_smt_vars.contains(bname) {
+                        let outer_alias = self.fresh_internal_name(&format!("__match_outer_{}", bname));
+                        rename_ident_in_premises(&mut arm_premises, bname, &outer_alias);
+                        if arm_smt_vars.remove(bname) {
+                            arm_smt_vars.insert(outer_alias);
+                        }
+                    }
                     if let Some(clean) = unshadow_semantic_name(bname) {
                         self.push_semantic_binding_def(arm_scope_span, clean.clone(), arm.span);
                         if let Some(disp) = semantic_display_type(&bty) {
@@ -605,8 +613,13 @@ impl CheckerCtx {
                         }
                     }
                 }
-                // Record pattern field narrowing (`Pair { tag = 7, val }` -> `p.tag == 7` & `val == p.val`)
-                if arm.patterns.len() == 1
+                // Record pattern field narrowing (`Pair { tag = 7, val }` -> `p.tag == 7` & `val == p.val`).
+                // Skip if a pattern binder shadows the scrutinee root so we never emit `p == p.p`.
+                let scrutinee_shadowed = bound_names
+                    .iter()
+                    .any(|bn| premise_mentions_target(scrutinee, &BTreeMap::new(), bn));
+                if !scrutinee_shadowed
+                    && arm.patterns.len() == 1
                     && matches!(&arm.patterns[0], Pattern::Record { .. })
                 {
                     self.assume_record_pattern_field_facts(
@@ -622,13 +635,18 @@ impl CheckerCtx {
             }
             let prev_adt_vars = self.fn_state.cur_adt_vars.clone();
             let prev_adt_subterms = self.fn_state.cur_adt_subterms.clone();
-            self.assume_adt_match_arm_facts(
-                scrutinee,
-                &st,
-                arm,
-                &mut arm_smt_vars,
-                &mut arm_premises,
-            );
+            let adt_scrutinee_shadowed = bound_names
+                .iter()
+                .any(|bn| premise_mentions_target(scrutinee, &BTreeMap::new(), bn));
+            if !adt_scrutinee_shadowed {
+                self.assume_adt_match_arm_facts(
+                    scrutinee,
+                    &st,
+                    arm,
+                    &mut arm_smt_vars,
+                    &mut arm_premises,
+                );
+            }
             if let Some(g) = &arm.guard {
                 let mut guard_muts = BTreeSet::new();
                 self.collect_mutated_targets_in_expr(g, &arm_vars, &mut guard_muts);

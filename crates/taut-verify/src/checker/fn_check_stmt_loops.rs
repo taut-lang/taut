@@ -374,9 +374,19 @@ impl CheckerCtx {
                     }
                     let mut mutated = BTreeSet::new();
                     self.collect_mutated_targets_in_block(body, &mut_scan_types, &mut mutated);
-                    // Snapshot pre-loop range endpoints if `body` mutates any variable mentioned
-                    // in `start` or `end` (so `i < end` never conflates entry bound with mutated `end`).
-                    let range_bounds_snap: Option<(Expr, Expr, AbsInt, AbsInt)> =
+                    let for_bound_names: Vec<&str> = match binding {
+                        ForBinding::Ident(v) if v != "_" => vec![v.as_str()],
+                        ForBinding::Tuple(ns) => ns
+                            .iter()
+                            .filter(|n| n.as_str() != "_")
+                            .map(String::as_str)
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+                    // Snapshot pre-loop range endpoints if `body` mutates OR the `for` binder
+                    // shadows any variable mentioned in `start` or `end` (so `for x in 0..x` never
+                    // emits contradictory `x < x`!).
+                    let range_bounds_snap: Option<(Expr, Expr, AbsInt, AbsInt, bool)> =
                         if step_is_positive {
                         if let ExprKind::Range { start, end } = &iter.kind {
                             let start_abs = env.eval_abs_int(start, None);
@@ -387,19 +397,25 @@ impl CheckerCtx {
                             let end_mutated = mutated
                                 .iter()
                                 .any(|mv| premise_mentions_target(end, &BTreeMap::new(), mv));
-                            let eff_start = if start_mutated {
+                            let start_shadowed = for_bound_names
+                                .iter()
+                                .any(|bn| premise_mentions_target(start, &BTreeMap::new(), bn));
+                            let end_shadowed = for_bound_names
+                                .iter()
+                                .any(|bn| premise_mentions_target(end, &BTreeMap::new(), bn));
+                            let eff_start = if start_mutated || start_shadowed {
                                 let lo_sym = self.fresh_internal_name("__for_lo");
                                 Expr { kind: ExprKind::Ident(lo_sym), span: start.span , id: Default::default() }
                             } else {
                                 (**start).clone()
                             };
-                            let eff_end = if end_mutated {
+                            let eff_end = if end_mutated || end_shadowed {
                                 let hi_sym = self.fresh_internal_name("__for_hi");
                                 Expr { kind: ExprKind::Ident(hi_sym), span: end.span , id: Default::default() }
                             } else {
                                 (**end).clone()
                             };
-                            Some((eff_start, eff_end, start_abs, end_abs))
+                            Some((eff_start, eff_end, start_abs, end_abs, end_shadowed))
                         } else {
                             None
                         }
@@ -408,7 +424,7 @@ impl CheckerCtx {
                         };
                     // Snapshot unit-step `for _ in 0..n` push-length postconditions BEFORE widening!
                     let for_push_posts: Vec<Expr> = if step.is_none()
-                        && let Some((_, ref eff_end, ref start_abs, _)) = range_bounds_snap
+                        && let Some((_, ref eff_end, ref start_abs, _, _)) = range_bounds_snap
                         && start_abs.interval.min == 0
                         && start_abs.interval.max == 0
                         && !matches!(&eff_end.kind, ExprKind::Ident(s) if s.starts_with("__for_hi_"))
@@ -436,6 +452,18 @@ impl CheckerCtx {
                     }
                     let mut body_types = var_types.clone();
                     let mut body_mut = mutable_vars.clone();
+                    // Clear stale outer scalar kinds & rename any shadowed outer variable in `body_premises`
+                    // before binding fresh `for` loop variable(s) into `body_env`.
+                    for bn in &for_bound_names {
+                        body_env.remove_var_and_fields(bn);
+                        if var_types.contains_key(*bn) || smt_int_vars.contains(*bn) {
+                            let outer_alias = self.fresh_internal_name(&format!("__for_outer_{}", bn));
+                            rename_ident_in_premises(&mut body_premises, bn, &outer_alias);
+                            if body_vars.remove(*bn) {
+                                body_vars.insert(outer_alias);
+                            }
+                        }
+                    }
 
                     match &iter_ty {
                         TypeExpr::Named { name, .. } if name == "Range" => match binding {
@@ -444,7 +472,8 @@ impl CheckerCtx {
                                     body_types.insert(v.clone(), named_ty("Int"));
                                     body_mut.remove(v);
                                     body_vars.insert(v.clone());
-                                    if let Some((eff_start, eff_end, start_abs, end_abs)) =
+                                    body_env.int_kinds.insert(v.clone(), ScalarKind::I64);
+                                    if let Some((eff_start, eff_end, start_abs, end_abs, end_shadowed)) =
                                         range_bounds_snap
                                     {
                                         if let ExprKind::Ident(ref s) = eff_start.kind {
@@ -457,7 +486,8 @@ impl CheckerCtx {
                                             if s.starts_with("__for_hi_") {
                                                 body_env.set_int(s.clone(), end_abs);
                                                 body_vars.insert(s.clone());
-                                                if let ExprKind::Range { end: raw_end, .. } = &iter.kind
+                                                if !end_shadowed
+                                                    && let ExprKind::Range { end: raw_end, .. } = &iter.kind
                                                     && let Some(le) = self.non_shrinking_for_len_upper_bound_expr(raw_end, &eff_end, body, var_types, *span)
                                                 {
                                                     body_env.assume_expr(&le, None);
