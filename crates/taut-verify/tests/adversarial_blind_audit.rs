@@ -2138,4 +2138,81 @@ pub fn bad_recursive_alias_pred() Unit {
         "R25 P1-4: recursive alias refinement predicate `RecA` MUST fail closed cleanly without stack overflow: {:?}",
         recursive_alias_pred.diagnostics
     );
+
+    // 14. Codex R26 P1-1: Undeclared / `"self"` / duplicate named generic args (`At[1, self = 1]`,
+    //     `At[1, N = 2]`) MUST fail closed instead of rewriting `self` or silently shadowing!
+    let named_self_arg = check_program(
+        &parse(
+            r#"
+pub type At[N] = Int where self == N
+
+pub fn bad_named_self_arg() Unit {
+    assert { exists x At[1, self = 1] { x == 2 } }
+}
+"#,
+        )
+        .expect("parse named_self_arg"),
+    );
+    assert!(
+        !named_self_arg.ok,
+        "R26 P1-1: `At[1, self = 1]` MUST fail closed (undeclared/`self` named arg): {:?}",
+        named_self_arg.diagnostics
+    );
+
+    // 15. Codex R26 P1-2: Generic alias `where` predicate with `If` (`self == (if true { N } else { 0 })`)
+    //     MUST substitute `N -> 1` cleanly (proving `x == 1` and rejecting `x == 2` / outer `N`)!
+    let at_if_bad = check_program(
+        &parse(
+            r#"
+pub type AtIf[N] = Int where self == (if true { N } else { 0 })
+
+pub fn bad_at_if(N Int) Unit
+    requires N == 2
+{
+    assert { exists x AtIf[1] { x == 2 } }
+}
+"#,
+        )
+        .expect("parse at_if_bad"),
+    );
+    assert!(
+        !at_if_bad.ok,
+        "R26 P1-2: `exists x AtIf[1] {{ x == 2 }}` MUST substitute `N -> 1` inside `if` and fail closed: {:?}",
+        at_if_bad.diagnostics
+    );
+
+    let at_if_ok = check_program(
+        &parse(
+            r#"
+pub type AtIf[N] = Int where self == (if true { N } else { 0 })
+
+pub fn ok_at_if() Unit {
+    assert { forall x AtIf[1] { x == 1 } }
+}
+"#,
+        )
+        .expect("parse at_if_ok"),
+    );
+    assert!(
+        at_if_ok.ok,
+        "R26 P1-2: `forall x AtIf[1] {{ x == 1 }}` MUST verify cleanly: {:?}",
+        at_if_ok.diagnostics
+    );
+
+    // 16. Codex R26 P1-3: Bare `GhostSeq` without type argument MUST fail closed in quantifiers!
+    let bare_ghost_seq = check_program(
+        &parse(
+            r#"
+pub fn bad_bare_ghost_seq() Unit {
+    assert { exists s GhostSeq { len(s) >= 0 } }
+}
+"#,
+        )
+        .expect("parse bare_ghost_seq"),
+    );
+    assert!(
+        !bare_ghost_seq.ok,
+        "R26 P1-3: bare `exists s GhostSeq` without type argument MUST fail closed: {:?}",
+        bare_ghost_seq.diagnostics
+    );
 }

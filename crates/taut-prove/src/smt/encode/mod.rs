@@ -304,10 +304,78 @@ fn expr_contains_inner_binder(expr: &Expr) -> bool {
     }
 }
 
+fn expr_has_no_residual_params(expr: &Expr, replaced_tps: &BTreeSet<&str>) -> bool {
+    if replaced_tps.is_empty() {
+        return true;
+    }
+    match &expr.kind {
+        ExprKind::Ident(s) => !replaced_tps.contains(s.as_str()),
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Str(_)
+        | ExprKind::CStr(_)
+        | ExprKind::ByteStr(_)
+        | ExprKind::UnitValue { .. } => true,
+        ExprKind::Binary { left, right, .. } | ExprKind::Range { start: left, end: right } => {
+            expr_has_no_residual_params(left, replaced_tps)
+                && expr_has_no_residual_params(right, replaced_tps)
+        }
+        ExprKind::Unary { expr: i, .. }
+        | ExprKind::Cast { expr: i, .. }
+        | ExprKind::TryCast { expr: i, .. }
+        | ExprKind::Old(i)
+        | ExprKind::Try(i)
+        | ExprKind::Await(i)
+        | ExprKind::Field { target: i, .. }
+        | ExprKind::TupleIndex { target: i, .. }
+        | ExprKind::GenericInst { expr: i, .. } => expr_has_no_residual_params(i, replaced_tps),
+        ExprKind::Index { target, index } => {
+            expr_has_no_residual_params(target, replaced_tps)
+                && expr_has_no_residual_params(index, replaced_tps)
+        }
+        ExprKind::Call { callee, args } => {
+            expr_has_no_residual_params(callee, replaced_tps)
+                && args
+                    .iter()
+                    .all(|a| expr_has_no_residual_params(&a.value, replaced_tps))
+        }
+        ExprKind::List(es) | ExprKind::Tuple(es) => es
+            .iter()
+            .all(|e| expr_has_no_residual_params(e, replaced_tps)),
+        ExprKind::RecordLit { fields, .. } => fields
+            .iter()
+            .all(|(_, e)| expr_has_no_residual_params(e, replaced_tps)),
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            then_block.stmts.is_empty()
+                && expr_has_no_residual_params(cond, replaced_tps)
+                && then_block
+                    .tail
+                    .as_deref()
+                    .is_none_or(|t| expr_has_no_residual_params(t, replaced_tps))
+                && else_branch
+                    .as_deref()
+                    .is_none_or(|eb| expr_has_no_residual_params(eb, replaced_tps))
+        }
+        ExprKind::Block(b) | ExprKind::Wrapping(b) | ExprKind::Unsafe(b) => {
+            b.stmts.is_empty()
+                && b.tail
+                    .as_deref()
+                    .is_none_or(|t| expr_has_no_residual_params(t, replaced_tps))
+        }
+        // Fail closed on any unhandled / binder-bearing / statement-bearing expression shape!
+        _ => false,
+    }
+}
+
 /// Unwraps up to 16 generic or non-generic `type_aliases` hops, instantiating generic type
 /// arguments and collecting every encountered `(alias_name, where_predicate)` along the chain.
-/// Fails closed (`Err`) on cycles, alias chains exceeding 16 hops, incomplete generic arguments,
-/// or capture-prone generic alias predicates containing inner binders.
+/// Fails closed (`Err`) on cycles, alias chains exceeding 16 hops, incomplete/duplicate/undeclared
+/// generic arguments, residual unsubstituted type parameters, or capture-prone generic predicates.
 pub(in crate::smt) fn unwrap_smt_type_aliases(
     ty: &TypeExpr,
     type_aliases: &BTreeMap<String, TypeAliasDecl>,
@@ -324,7 +392,14 @@ pub(in crate::smt) fn unwrap_smt_type_aliases(
                     name
                 ));
             }
+            let mut replaced_tps: BTreeSet<&str> = BTreeSet::new();
             if !alias.type_params.is_empty() {
+                if alias.type_params.iter().any(|tp| tp == "self") {
+                    return Err(format!(
+                        "type alias `{}` cannot declare generic parameter named `self` in SMT",
+                        name
+                    ));
+                }
                 if alias.variadic_param.is_some() && alias.predicate.is_some() {
                     return Err(format!(
                         "variadic refined type alias `{}` unsupported in SMT",
@@ -337,13 +412,38 @@ pub(in crate::smt) fn unwrap_smt_type_aliases(
                         name
                     ));
                 }
+                let tp_set: BTreeSet<&str> = alias.type_params.iter().map(String::as_str).collect();
+                let mut seen_named_args: BTreeSet<&str> = BTreeSet::new();
+                let mut positional_count = 0usize;
+                for arg in args {
+                    if let Some((k, _)) = arg.as_named_arg() {
+                        if k == "self" || !tp_set.contains(k) || !seen_named_args.insert(k) {
+                            return Err(format!(
+                                "invalid or duplicate named generic argument `{}` for type alias `{}` in SMT",
+                                k, name
+                            ));
+                        }
+                    } else {
+                        positional_count += 1;
+                    }
+                }
+                for (idx, tp) in alias.type_params.iter().enumerate() {
+                    if alias.variadic_param.as_deref() == Some(tp.as_str()) {
+                        break;
+                    }
+                    if idx < positional_count && seen_named_args.contains(tp.as_str()) {
+                        return Err(format!(
+                            "duplicate positional and named generic argument `{}` for type alias `{}` in SMT",
+                            tp, name
+                        ));
+                    }
+                }
                 let (bindings, _) = taut_syntax::resolve_type_args(
                     &alias.type_params,
                     &alias.type_param_defaults,
                     alias.variadic_param.as_deref(),
                     args,
                 );
-                let tp_set: BTreeSet<&str> = alias.type_params.iter().map(String::as_str).collect();
                 for tp in &alias.type_params {
                     if alias.variadic_param.as_deref() == Some(tp.as_str()) {
                         continue;
@@ -363,6 +463,13 @@ pub(in crate::smt) fn unwrap_smt_type_aliases(
                             "unresolved dependent default for `{}` on type alias `{}` in SMT",
                             tp, name
                         ));
+                    }
+                    let is_identity = matches!(
+                        bound_ty,
+                        TypeExpr::Named { name: bn, args: ba, .. } if ba.is_empty() && bn == tp
+                    );
+                    if !is_identity {
+                        replaced_tps.insert(tp.as_str());
                     }
                 }
                 if let Some(raw_pred) = &alias.predicate {
@@ -398,6 +505,12 @@ pub(in crate::smt) fn unwrap_smt_type_aliases(
                         name
                     ));
                 };
+                if !expr_has_no_residual_params(&pred, &replaced_tps) {
+                    return Err(format!(
+                        "unsubstituted generic parameter in refinement predicate on type alias `{}`",
+                        name
+                    ));
+                }
                 predicates.push((name.clone(), pred));
             }
             cur = taut_syntax::instantiate_alias_base(alias, args);
@@ -448,6 +561,34 @@ pub fn type_to_smt_sort_enum_with_aliases(
         }
         return Err(format!("unsupported SMT sort {:?}", ty));
     }
+    if matches!(name.as_str(), "GhostSeq" | "GhostSet" | "GhostMultiset") && args.len() == 1 {
+        let (inner, _) = unwrap_smt_type_aliases(&args[0], type_aliases)?;
+        if matches!(
+            &inner,
+            TypeExpr::Named { name, args, .. } if args.is_empty() && is_smt_int_base_name(name)
+        ) {
+            return Ok(match name.as_str() {
+                "GhostSeq" => SmtSort::IntSeq,
+                "GhostSet" => SmtSort::IntSet,
+                _ => SmtSort::IntMultiset,
+            });
+        }
+        return Err(format!("unsupported SMT sort {:?}", ty));
+    }
+    if name == "GhostMap" && args.len() == 2 {
+        let (k_ty, _) = unwrap_smt_type_aliases(&args[0], type_aliases)?;
+        let (v_ty, _) = unwrap_smt_type_aliases(&args[1], type_aliases)?;
+        if matches!(
+            &k_ty,
+            TypeExpr::Named { name, args, .. } if args.is_empty() && is_smt_int_base_name(name)
+        ) && matches!(
+            &v_ty,
+            TypeExpr::Named { name, args, .. } if args.is_empty() && is_smt_int_base_name(name)
+        ) {
+            return Ok(SmtSort::IntArray);
+        }
+        return Err(format!("unsupported SMT sort {:?}", ty));
+    }
     if !args.is_empty() {
         return Err(format!("unsupported SMT sort {:?}", ty));
     }
@@ -455,10 +596,9 @@ pub fn type_to_smt_sort_enum_with_aliases(
         "Bool" => Ok(SmtSort::Bool),
         "Float" | "Float64" => Ok(SmtSort::Float64),
         "Float32" => Ok(SmtSort::Float32),
-        "GhostSeq" => Ok(SmtSort::IntSeq),
-        "GhostMap" => Ok(SmtSort::IntArray),
-        "GhostSet" => Ok(SmtSort::IntSet),
-        "GhostMultiset" => Ok(SmtSort::IntMultiset),
+        "Option" | "Result" | "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset" => {
+            Err(format!("container type `{}` missing required type arguments in SMT", name))
+        }
         "Float16" | "BFloat16" | "Text" | "String" | "Any" => {
             Err(format!("unsupported SMT sort `{}`", name))
         }

@@ -1006,16 +1006,26 @@ fn resolve_quantifier_binder_domain(
     }
     let elem_sk = resolve_smt_elem_scalar_kind(&base_ty, type_aliases);
     if qsort != SmtSort::Int {
-        // Fail closed if `Option[T]`, `Result[T, E]`, or parameterized `Ghost*[...]` carries a
-        // fixed-width or refined payload type (e.g. `Option[Small]`, `Option[UInt8]`, `GhostSeq[Small]`).
-        if let TypeExpr::Named { name, args, .. } = &base_ty
-            && matches!(
-                name.as_str(),
-                "Option" | "Result" | "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset"
-            )
-        {
-            for arg in args {
-                verify_unrestricted_container_payload(name, arg, type_aliases)?;
+        // Fail closed if `Option[T]`, `Result[T, E]`, or `Ghost*[...]` has wrong arity or carries
+        // a fixed-width/refined payload type (e.g. bare `GhostSeq`, `Option[Small]`, `GhostSeq[Small]`).
+        if let TypeExpr::Named { name, args, .. } = &base_ty {
+            let expected_arity = match name.as_str() {
+                "Option" | "GhostSeq" | "GhostSet" | "GhostMultiset" => Some(1),
+                "Result" | "GhostMap" => Some(2),
+                _ => None,
+            };
+            if let Some(exp) = expected_arity {
+                if args.len() != exp {
+                    return Err(format!(
+                        "container quantifier binder `{}` requires {} type argument(s), found {}",
+                        name,
+                        exp,
+                        args.len()
+                    ));
+                }
+                for arg in args {
+                    verify_unrestricted_container_payload(name, arg, type_aliases)?;
+                }
             }
         }
         return Ok(ResolvedQuantifierDomain {
@@ -1663,4 +1673,71 @@ pub(super) fn encode_quantifier_with_auto_triggers(
         binder_decls.join(" "),
         final_body
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use taut_syntax::{Item, parse};
+
+    fn parse_aliases_and_goal(src: &str) -> (BTreeMap<String, TypeAliasDecl>, Expr) {
+        let prog = parse(src).expect("parse triggers test");
+        let mut aliases = BTreeMap::new();
+        let mut goal = None;
+        for item in prog.items {
+            match item {
+                Item::TypeAlias(ta) => {
+                    aliases.insert(ta.name.clone(), ta);
+                }
+                Item::Fn(f) => {
+                    goal = f.body.tail.map(|b| *b);
+                }
+                _ => {}
+            }
+        }
+        (aliases, goal.expect("goal expr"))
+    }
+
+    #[test]
+    fn r26_quantifier_alias_named_args_if_subst_and_container_arity_fail_closed() {
+        // 1. Named arg `self = 1` or duplicate positional/named `N` MUST fail closed in SMT encoding!
+        for bad_src in [
+            "type At[N] = Int where self == N\nfn g() Bool { exists x At[1, self = 1] { x == 2 } }",
+            "type At[N] = Int where self == N\nfn g() Bool { exists x At[1, N = 2] { x == 2 } }",
+            "type At[N] = Int where self == N\nfn g() Bool { exists x At[N = 1, N = 2] { x == 2 } }",
+            "type At[N] = Int where self == N\nfn g() Bool { exists x At[1, Bogus = 2] { x == 2 } }",
+            "fn g() Bool { exists s GhostSeq { true } }",
+            "fn g() Bool { exists m GhostMap[Int] { true } }",
+            "type Small = UInt8 where self <= 100\nfn g() Bool { exists x Option[Small] { true } }",
+        ] {
+            let (aliases, goal) = parse_aliases_and_goal(bad_src);
+            let mut q = SmtQuery::new(BTreeMap::new()).with_type_aliases(aliases);
+            assert!(
+                q.set_goal_expr(&goal, &BTreeMap::new()).is_err(),
+                "expected fail-closed Err for:\n{}",
+                bad_src
+            );
+        }
+
+        // 2. `type AtIf[N] = Int where self == (if true { N } else { 0 })` substitutes `N -> 1` cleanly!
+        let (aliases, bad_goal) = parse_aliases_and_goal(
+            "type AtIf[N] = Int where self == (if true { N } else { 0 })\nfn g(N Int) Bool { exists x AtIf[1] { x == 2 } }",
+        );
+        let mut q_bad = SmtQuery::new(BTreeMap::new()).with_type_aliases(aliases.clone());
+        q_bad.declare_int("N");
+        q_bad.set_int_var_kind("N", taut_syntax::ScalarKind::I64);
+        q_bad.premises.push("(= N 2)".into());
+        q_bad.set_goal_expr(&bad_goal, &BTreeMap::new()).unwrap();
+        assert!(
+            !matches!(q_bad.solve(), SmtOutcome::Proved),
+            "AtIf[1] must substitute N -> 1 inside `if` and NEVER prove x == 2 via outer N = 2!"
+        );
+
+        let (_, ok_goal) = parse_aliases_and_goal(
+            "type AtIf[N] = Int where self == (if true { N } else { 0 })\nfn g() Bool { forall x AtIf[1] { x == 1 } }",
+        );
+        let mut q_ok = SmtQuery::new(BTreeMap::new()).with_type_aliases(aliases);
+        q_ok.set_goal_expr(&ok_goal, &BTreeMap::new()).unwrap();
+        assert_eq!(q_ok.solve(), SmtOutcome::Proved);
+    }
 }

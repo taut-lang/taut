@@ -1968,6 +1968,85 @@ fn subst_const_idents_in_expr(expr: &Expr, map: &BTreeMap<String, Expr>) -> Expr
             expr: Box::new(subst_const_idents_in_expr(e, map)),
             ty: ty.clone(),
         },
+        ExprKind::TryCast { expr: e, ty } => ExprKind::TryCast {
+            expr: Box::new(subst_const_idents_in_expr(e, map)),
+            ty: ty.clone(),
+        },
+        ExprKind::Old(e) => ExprKind::Old(Box::new(subst_const_idents_in_expr(e, map))),
+        ExprKind::Try(e) => ExprKind::Try(Box::new(subst_const_idents_in_expr(e, map))),
+        ExprKind::Await(e) => ExprKind::Await(Box::new(subst_const_idents_in_expr(e, map))),
+        ExprKind::TupleIndex { target, index } => ExprKind::TupleIndex {
+            target: Box::new(subst_const_idents_in_expr(target, map)),
+            index: *index,
+        },
+        ExprKind::GenericInst { expr: e, type_args } => ExprKind::GenericInst {
+            expr: Box::new(subst_const_idents_in_expr(e, map)),
+            type_args: type_args.clone(),
+        },
+        ExprKind::Range { start, end } => ExprKind::Range {
+            start: Box::new(subst_const_idents_in_expr(start, map)),
+            end: Box::new(subst_const_idents_in_expr(end, map)),
+        },
+        ExprKind::List(es) => ExprKind::List(
+            es.iter().map(|e| subst_const_idents_in_expr(e, map)).collect(),
+        ),
+        ExprKind::Tuple(es) => ExprKind::Tuple(
+            es.iter().map(|e| subst_const_idents_in_expr(e, map)).collect(),
+        ),
+        ExprKind::RecordLit {
+            name,
+            version,
+            fields,
+        } => ExprKind::RecordLit {
+            name: name.clone(),
+            version: version.clone(),
+            fields: fields
+                .iter()
+                .map(|(k, v)| (k.clone(), subst_const_idents_in_expr(v, map)))
+                .collect(),
+        },
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => ExprKind::If {
+            cond: Box::new(subst_const_idents_in_expr(cond, map)),
+            then_block: Block {
+                stmts: then_block.stmts.clone(),
+                tail: then_block
+                    .tail
+                    .as_ref()
+                    .map(|t| Box::new(subst_const_idents_in_expr(t, map))),
+                span: then_block.span,
+            },
+            else_branch: else_branch
+                .as_ref()
+                .map(|eb| Box::new(subst_const_idents_in_expr(eb, map))),
+        },
+        ExprKind::Block(b) => ExprKind::Block(Block {
+            stmts: b.stmts.clone(),
+            tail: b
+                .tail
+                .as_ref()
+                .map(|t| Box::new(subst_const_idents_in_expr(t, map))),
+            span: b.span,
+        }),
+        ExprKind::Wrapping(b) => ExprKind::Wrapping(Block {
+            stmts: b.stmts.clone(),
+            tail: b
+                .tail
+                .as_ref()
+                .map(|t| Box::new(subst_const_idents_in_expr(t, map))),
+            span: b.span,
+        }),
+        ExprKind::Unsafe(b) => ExprKind::Unsafe(Block {
+            stmts: b.stmts.clone(),
+            tail: b
+                .tail
+                .as_ref()
+                .map(|t| Box::new(subst_const_idents_in_expr(t, map))),
+            span: b.span,
+        }),
         ExprKind::Quantifier {
             is_forall,
             var,
