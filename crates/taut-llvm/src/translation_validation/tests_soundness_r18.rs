@@ -1223,3 +1223,192 @@ entry:
         rep_derived_heap
     );
 }
+
+#[test]
+fn r21_part_b2_addrspace_heap_eq_narrow_gep_push_cap_neg_len_and_backing_slot_regressions() {
+    let one_prog = taut_syntax::parse("pub pure fn ret_one() Int { 1 }").expect("parse");
+    let zero_prog = taut_syntax::parse("pub pure fn ret_zero() Int { 0 }").expect("parse");
+    let zero1_prog = taut_syntax::parse("pub pure fn ret_zero1(x Int) Int { 0 }").expect("parse");
+    let ret42_prog = taut_syntax::parse("pub pure fn ret_42() Int { 42 }").expect("parse");
+
+    // 3. Function `addrspace (1)` (with whitespace before `(`) MUST NOT enter `nonnull_globals`!
+    let addrspace_fn_ir = r#"
+define i64 @helper_as1() addrspace (1) {
+entry:
+  ret i64 0
+}
+
+define i64 @taut_fn_ret_one() {
+entry:
+  %a = ptrtoint ptr @helper_as1 to i64
+  %nz = icmp ne i64 %a, 0
+  %r = zext i1 %nz to i64
+  ret i64 %r
+}
+"#;
+    let rep_as1 = validate_program_lowering_with_opts(&one_prog, addrspace_fn_ir, true).unwrap();
+    assert!(
+        !rep_as1.ok && rep_as1.failed == 1,
+        "R20 B2a #3: function with `addrspace (1)` MUST NOT prove `!= 0`: {:?}",
+        rep_as1
+    );
+
+    // 4. `check_bv64_equivalence_full` MUST fail closed on `BvExpr::HeapHandle` BEFORE the
+    //    structural-equality fast-path shortcut!
+    let hh = BvExpr::HeapHandle(-0x6000_0000_0000_0000);
+    let eq_status = check_bv64_equivalence_full(
+        &[],
+        &hh,
+        &BvExpr::Const(0),
+        &hh,
+        &BvExpr::Const(0),
+        &[],
+        &[],
+    )
+    .expect("check_bv64_equivalence_full");
+    assert!(
+        matches!(eq_status, TvStatus::Mismatch { ref counterexample } if counterexample.contains("HeapHandle")),
+        "R20 B2a #4: `check_bv64_equivalence_full` MUST reject identical `HeapHandle` fail-closed: {:?}",
+        eq_status
+    );
+
+    // 5a. Narrow GEP index sign-extension: `gep i64, ptr %p1, i8 255` MUST sign-extend `255` to `-1`,
+    //     aliasing `%b` (`1 + (-1) == 0`, NOT `1 + 255 == 256`)!
+    let narrow_gep_sext_ir = r#"
+define i64 @taut_fn_ret_42() {
+entry:
+  %b = alloca [2 x i64], align 8
+  store i64 42, ptr %b, align 8
+  %p1 = getelementptr i64, ptr %b, i64 1
+  %p0 = getelementptr i64, ptr %p1, i8 255
+  %v = load i64, ptr %p0, align 8
+  ret i64 %v
+}
+"#;
+    let rep_narrow_gep =
+        validate_program_lowering_with_opts(&ret42_prog, narrow_gep_sext_ir, true).unwrap();
+    assert!(
+        rep_narrow_gep.ok && rep_narrow_gep.proved == 1,
+        "R20 B2a #5a: `gep i64, ptr %p1, i8 255` must sign-extend to `-1` and read 42: {:?}",
+        rep_narrow_gep
+    );
+
+    // 5b. Unsupported GEP index integer width (`i128`) MUST fail closed!
+    let bad_gep_width_ir = r#"
+define i64 @taut_fn_ret_zero() {
+entry:
+  %b = alloca i64, align 8
+  store i64 0, ptr %b, align 8
+  %p = getelementptr i64, ptr %b, i128 1
+  %v = load i64, ptr %b, align 8
+  ret i64 %v
+}
+"#;
+    let rep_bad_gep_w =
+        validate_program_lowering_with_opts(&zero_prog, bad_gep_width_ir, true).unwrap();
+    assert!(
+        !rep_bad_gep_w.ok && rep_bad_gep_w.failed == 1,
+        "R20 B2a #5b: unsupported GEP index width `i128` MUST fail closed: {:?}",
+        rep_bad_gep_w
+    );
+
+    // 6. `__tn_list_push` with symbolic header capacity MUST fail closed (never fabricate `ll.max(1)`)!
+    let push_sym_cap_ir = r#"
+define i64 @taut_fn_ret_zero1(i64 %arg_0) {
+entry:
+  %l = call i64 @taut_rc_alloc(i64 3, i64 1)
+  %cp_i = add nuw i64 %l, 24
+  %cp = inttoptr i64 %cp_i to ptr
+  store i64 %arg_0, ptr %cp, align 8
+  %l2 = call i64 @__tn_list_push(i64 %l, i64 99)
+  ret i64 0
+}
+"#;
+    let rep_push_cap =
+        validate_program_lowering_with_opts(&zero1_prog, push_sym_cap_ir, true).unwrap();
+    assert!(
+        !rep_push_cap.ok && rep_push_cap.failed == 1,
+        "R20 B2a #6: `__tn_list_push` with symbolic capacity MUST fail closed: {:?}",
+        rep_push_cap
+    );
+
+    // 7. `__tn_list_get` / `__tn_list_get_nonnull` with negative header length `-1` MUST fail closed
+    //    (in LLVM `inline_helpers.ll`, `icmp ult i64 0, -1` is TRUE, NOT out-of-bounds `0`!)!
+    let neg_len_get_ir = r#"
+define i64 @taut_fn_ret_zero() {
+entry:
+  %l = call i64 @taut_rc_alloc(i64 3, i64 1)
+  %lp_i = add nuw i64 %l, 16
+  %lp = inttoptr i64 %lp_i to ptr
+  store i64 -1, ptr %lp, align 8
+  %d0 = add nuw i64 %l, 40
+  %p0 = inttoptr i64 %d0 to ptr
+  store i64 77, ptr %p0, align 8
+  %v = call i64 @__tn_list_get(i64 %l, i64 0)
+  ret i64 %v
+}
+"#;
+    let rep_neg_len =
+        validate_program_lowering_with_opts(&zero_prog, neg_len_get_ir, true).unwrap();
+    assert!(
+        !rep_neg_len.ok && rep_neg_len.failed == 1,
+        "R20 B2a #7: `__tn_list_get` with negative length `-1` MUST fail closed (not return 0): {:?}",
+        rep_neg_len
+    );
+
+    // 8. B2b: Cutpoint loop symbolizing a mutated `enum_slots` entry whose backing `mem.slots` key
+    //    carries `SymAddr` taint MUST fail closed!
+    let loop_prog = taut_syntax::parse(
+        r#"
+pub pure fn count_up(n Int) Int {
+    var i = 0
+    while i < n {
+        i += 1
+    }
+    i
+}
+"#,
+    )
+    .expect("parse");
+    let loop_backing_slot_taint_ir = r#"
+@A = global i64 0
+
+define i64 @taut_fn_count_up(i64 %arg_0) {
+entry:
+  %v_n_0 = alloca i64, align 8
+  %v_i_1 = alloca i64, align 8
+  store i64 %arg_0, ptr %v_n_0, align 8
+  store i64 0, ptr %v_i_1, align 8
+  %h = call i64 @taut_rc_alloc(i64 1, i64 2)
+  %d0 = add nuw i64 %h, 40
+  %p0 = inttoptr i64 %d0 to ptr
+  %a0 = ptrtoint ptr @A to i64
+  store i64 %a0, ptr %p0, align 8
+  br label %hdr
+hdr:
+  %iv = load i64, ptr %v_i_1, align 8
+  %nv = load i64, ptr %v_n_0, align 8
+  %cmp = icmp slt i64 %iv, %nv
+  br i1 %cmp, label %body, label %exit
+body:
+  %iv_b = load i64, ptr %v_i_1, align 8
+  %loaded = load i64, ptr %p0, align 8
+  %nz = icmp ne i64 %loaded, 0
+  %inc = zext i1 %nz to i64
+  store i64 0, ptr %p0, align 8
+  %nxt = add i64 %iv_b, %inc
+  store i64 %nxt, ptr %v_i_1, align 8
+  br label %hdr
+exit:
+  %out = load i64, ptr %v_i_1, align 8
+  ret i64 %out
+}
+"#;
+    let rep_backing_taint =
+        validate_program_lowering_with_opts(&loop_prog, loop_backing_slot_taint_ir, false).unwrap();
+    assert!(
+        !rep_backing_taint.ok && rep_backing_taint.failed == 1,
+        "R20 B2b #8: cutpoint loop symbolizing heap backing slot carrying `SymAddr` MUST fail closed: {:?}",
+        rep_backing_taint
+    );
+}

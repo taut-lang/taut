@@ -1474,6 +1474,7 @@ impl CheckerCtx {
         &mut self,
         rec: &RecordDecl,
         provided: &[(String, Expr)],
+        bf_width_failed: &BTreeSet<String>,
         env: &L0Env,
         smt_int_vars: &BTreeSet<String>,
         smt_premises: &[(Expr, BTreeMap<String, String>)],
@@ -1531,8 +1532,12 @@ impl CheckerCtx {
             }
         }
 
-        // First validate every field initializer against its declared type in the caller's UNMODIFIED scope.
+        // First validate every field initializer against its declared type in the caller's UNMODIFIED scope
+        // (skipping bitfield fields that already failed width-fit `E0410` so untruncated values never certify refinements).
         for f in &rec.fields {
+            if bf_width_failed.contains(&f.name) {
+                continue;
+            }
             let Some(val_expr) = field_exprs.get(&f.name) else {
                 continue;
             };
@@ -1553,7 +1558,20 @@ impl CheckerCtx {
                 continue;
             };
             let fsym = field_syms[&f.name].clone();
-            let abs = env.eval_abs_int(val_expr, None);
+            let width_failed = bf_width_failed.contains(&f.name);
+            let abs = if width_failed
+                && let Some(bw) = f.bit_width
+                && !self.is_bool_ty(&f.ty)
+            {
+                let max_v: i128 = if bw >= 64 {
+                    u64::MAX as i128
+                } else {
+                    ((1u64 << bw) - 1) as i128
+                };
+                AbsInt::top().refine_interval(Interval { min: 0, max: max_v })
+            } else {
+                env.eval_abs_int(val_expr, None)
+            };
             local_env.set_int(fsym.clone(), abs);
             if let Some(sk) = self.repr_scalar_kind_of_ty(&f.ty) {
                 if sk.is_int() {
@@ -1612,7 +1630,7 @@ impl CheckerCtx {
             } else {
                 false
             };
-            if is_smt_scalar_field {
+            if is_smt_scalar_field && !width_failed {
                 // Use SMT structural binding (`__smt_bind_eq` -> `(= field val)`), NEVER `BinOp::Eq`:
                 // for IEEE-754 floats, `BinOp::Eq` lowers to `fp.eq`, which is false on `NaN` and
                 // would unsoundly exclude `NaN` from record invariants like `where lo <= hi`!
@@ -1634,7 +1652,7 @@ impl CheckerCtx {
                     &mut local_premises,
                 );
             }
-            if self.is_repr_int_ty(&f.ty) {
+            if self.is_repr_int_ty(&f.ty) && !width_failed {
                 local_env.apply_linear_assign(&fsym, &resolved_val_expr, None);
             }
             // Propagate list/text/array length equality (`len(field) == len(val_var)`) for record invariants
@@ -1824,7 +1842,9 @@ impl CheckerCtx {
                 }
             }
 
-            if let Some(pred) = &f.predicate {
+            if !width_failed
+                && let Some(pred) = &f.predicate
+            {
                 let pred_hygienic = substitute_expr_idents_with_non_callable_env(
                     pred,
                     &field_subst,
@@ -1960,6 +1980,9 @@ impl CheckerCtx {
             }
         }
 
+        if !bf_width_failed.is_empty() {
+            return;
+        }
         for wc in &rec.where_clauses {
             let rewritten_self = substitute_self_fields(wc);
             let rewritten = substitute_expr_idents_with_non_callable_env(

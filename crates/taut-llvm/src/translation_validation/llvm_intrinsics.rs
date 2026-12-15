@@ -202,6 +202,39 @@ pub(super) fn parse_llvm_global_decl_header(t: &str) -> Option<GlobalDeclHeader<
     None
 }
 
+/// Returns `true` iff an LLVM `define` header mentions an unquoted `addrspace` qualifier
+/// followed by optional whitespace and `(` (e.g. `addrspace(1)` or `addrspace (1)`),
+/// so non-default address space functions never receive a default `!= 0` non-null axiom.
+pub(super) fn llvm_header_has_addrspace(t: &str) -> bool {
+    let bytes = t.as_bytes();
+    let n = bytes.len();
+    let mut i = 0usize;
+    while i < n {
+        if bytes[i] == b'"' {
+            i = scan_llvm_quoted_end(bytes, i);
+            continue;
+        }
+        if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+            let start = i;
+            while i < n && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            if &t[start..i] == "addrspace" {
+                let mut j = i;
+                while j < n && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < n && bytes[j] == b'(' {
+                    return true;
+                }
+            }
+            continue;
+        }
+        i += 1;
+    }
+    false
+}
+
 /// Maximum safe word-offset magnitude (`|off| < 2^50`) ensuring byte displacement `8 * (o1 - o2)`
 /// can NEVER wrap modulo `2^64` (`|8 * (o1 - o2)| < 2^54 < 2^64`).
 pub(super) const MAX_SAFE_WORD_OFF: i64 = 1i64 << 50;
@@ -782,8 +815,20 @@ pub(super) fn eval_llvm_gep(
     }
     let (base, base_off) = mem.resolve_ptr(base_tok);
     let idx_const = |part: &str| -> Result<i64, String> {
-        let (_, after_ty) =
+        let (ty_tok, after_ty) =
             scan_llvm_token(part).ok_or_else(|| format!("malformed gep idx: `{}`", part))?;
+        let idx_bits: u8 = match ty_tok {
+            "i8" => 8,
+            "i16" => 16,
+            "i32" => 32,
+            "i64" => 64,
+            _ => {
+                return Err(format!(
+                    "{}unsupported GEP index integer width `{}` in `{}` (fail closed)",
+                    TV_HARD_FAIL_PREFIX, ty_tok, part
+                ));
+            }
+        };
         let (tok, _) =
             scan_llvm_token(after_ty).ok_or_else(|| format!("malformed gep idx: `{}`", part))?;
         let raw = parse_llvm_operand(tok, regs)?;
@@ -795,7 +840,15 @@ pub(super) fn eval_llvm_gep(
             ));
         }
         match raw.simplify() {
-            BvExpr::Const(k) => Ok(k),
+            BvExpr::Const(k) => {
+                let sext = match idx_bits {
+                    8 => (k as i8) as i64,
+                    16 => (k as i16) as i64,
+                    32 => (k as i32) as i64,
+                    _ => k,
+                };
+                Ok(sext)
+            }
             _ => Err(format!("non-constant gep index `{}`", part)),
         }
     };
@@ -1509,14 +1562,28 @@ pub(super) fn try_eval_llvm_runtime_call(
             if let Some(ll) = ll_opt
                 && (0..=64).contains(&ll)
             {
-                let old_cap = old_loc
+                let old_cap_expr = old_loc
                     .as_ref()
                     .and_then(|(ob, oo)| mem.slots.get(&LlvmMemState::slot_key(ob, oo + 3)))
-                    .and_then(|v| match v.clone().simplify() {
-                        BvExpr::Const(c) => Some(c),
-                        _ => None,
-                    })
-                    .unwrap_or_else(|| ll.max(1));
+                    .cloned()
+                    .ok_or_else(|| {
+                        format!(
+                            "{}`{}` cannot push onto object with missing header capacity (fail closed)",
+                            TV_HARD_FAIL_PREFIX, sym
+                        )
+                    })?;
+                let BvExpr::Const(old_cap) = old_cap_expr.simplify() else {
+                    return Err(format!(
+                        "{}`{}` cannot push onto object with symbolic header capacity (fail closed)",
+                        TV_HARD_FAIL_PREFIX, sym
+                    ));
+                };
+                if old_cap < 0 {
+                    return Err(format!(
+                        "{}`{}` negative header capacity {} (fail closed)",
+                        TV_HARD_FAIL_PREFIX, sym, old_cap
+                    ));
+                }
                 let new_cap = if ll < old_cap {
                     old_cap
                 } else {
@@ -1645,6 +1712,12 @@ pub(super) fn try_eval_llvm_runtime_call(
                     TV_HARD_FAIL_PREFIX, sym
                 ));
             };
+            if ll < 0 {
+                return Err(format!(
+                    "{}`{}` on object with negative header length {} (unsigned `ult` wraparound, fail closed)",
+                    TV_HARD_FAIL_PREFIX, sym, ll
+                ));
+            }
             let read_elem = |mem: &LlvmMemState, sidx: i64| -> Option<(BvExpr, u8)> {
                 if let Some(v) = mem.enum_slots.get(&(hid, sidx)).cloned() {
                     let mut tf = mem.get_enum_slot_taint((hid, sidx));
@@ -1662,7 +1735,7 @@ pub(super) fn try_eval_llvm_runtime_call(
                 None
             };
             if let BvExpr::Const(sidx) = &cargs[1] {
-                if *sidx < 0 || *sidx >= ll {
+                if (*sidx as u64) >= (ll as u64) {
                     if is_unchecked {
                         return Err(format!(
                             "{}out-of-bounds `{}` index {} (len={}) is LLVM UB (fail closed)",
@@ -1684,8 +1757,8 @@ pub(super) fn try_eval_llvm_runtime_call(
             } else {
                 if is_unchecked {
                     // Exact `inline_helpers.ll` semantics: `getelementptr inbounds` + `load`
-                    // without bounds check requires `0 <= idx < ll` (`bvult(idx, ll)`)!
-                    let in_bounds = if ll <= 0 {
+                    // without bounds check requires `bvult(idx, ll)`!
+                    let in_bounds = if ll == 0 {
                         BvExpr::Const(0)
                     } else {
                         BvExpr::Cmp(
@@ -1706,7 +1779,7 @@ pub(super) fn try_eval_llvm_runtime_call(
                         emitted_assume_checks.push(obligation);
                     }
                 }
-                if ll <= 0 {
+                if ll == 0 {
                     mem.set_reg_taint(dst, 0);
                     regs.insert(dst.to_string(), BvExpr::Const(0));
                     return Ok(true);

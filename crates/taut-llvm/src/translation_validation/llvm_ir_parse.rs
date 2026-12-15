@@ -817,7 +817,7 @@ pub(super) fn parse_all_llvm_fns(ir: &str) -> BTreeMap<String, TvLlvmFn> {
                 in_any_fn = true;
                 if let Some((sym, lp, rp)) = parse_llvm_define_header(t) {
                     let fn_at = format!("@{}", sym);
-                    if !t.contains("addrspace(") {
+                    if !super::llvm_intrinsics::llvm_header_has_addrspace(t) {
                         nonnull_globals_map.insert(fn_at.clone());
                     }
                     if t[rp + 1..].contains("unnamed_addr") {

@@ -1483,3 +1483,142 @@ pub fn bool_updated_ok() Bool {
         bf_bool_updated_ok.diagnostics
     );
 }
+
+#[test]
+fn r21_part_a_record_decl_bitfield_defaults_and_nested_writes() {
+    // 1a. RecordDecl (`@ffi.repr(C)`) bitfield with out-of-range default `= 16` and `where self > 0`
+    //     MUST fail `E0410` on default initialization AND must NOT certify a `ProofRecord` for `ver`!
+    let rec_bf_bad_default = check_program(
+        &parse(
+            r#"
+import std.ffi
+
+@ffi.repr(C)
+pub record Pkt {
+    ver UInt8 : 4 where self > 0 = 16,
+    len UInt16,
+}
+
+pub fn make_default() Pkt {
+    Pkt { len = 10 }
+}
+"#,
+        )
+        .expect("parse rec_bf_bad_default"),
+    );
+    assert!(
+        !rec_bf_bad_default.ok
+            && rec_bf_bad_default.diagnostics.iter().any(|d| d.code == "E0410")
+            && !rec_bf_bad_default
+                .proofs
+                .iter()
+                .any(|p| p.obligation.contains("field `ver` refinement")),
+        "R20 Part A P1-1a: RecordDecl bitfield default `= 16` MUST fail E0410 without certifying `where`: diags={:?} proofs={:?}",
+        rec_bf_bad_default.diagnostics,
+        rec_bf_bad_default.proofs
+    );
+
+    // 1b. RecordDecl (`@ffi.repr(C)`) bitfield literal with `[15, 16]` MUST fail `E0410`
+    //     AND must NOT certify `field ver refinement` or `record Pkt invariant`!
+    let rec_bf_trunc_lit = check_program(
+        &parse(
+            r#"
+import std.ffi
+
+@ffi.repr(C)
+pub record Pkt {
+    ver UInt8 : 4 where self > 0 = 1,
+    len UInt16,
+} where self.ver > 0
+
+pub fn make_trunc(b Bool) Pkt {
+    let v UInt8 = if b { 15 } else { 16 }
+    Pkt { ver = v, len = 10 }
+}
+"#,
+        )
+        .expect("parse rec_bf_trunc_lit"),
+    );
+    assert!(
+        !rec_bf_trunc_lit.ok
+            && rec_bf_trunc_lit.diagnostics.iter().any(|d| d.code == "E0410")
+            && !rec_bf_trunc_lit.proofs.iter().any(|p| {
+                p.obligation.contains("field `ver` refinement")
+                    || p.obligation.contains("record `Pkt` invariant")
+            }),
+        "R20 Part A P1-1b: RecordDecl bitfield `[15, 16]` MUST fail E0410 without certifying `where`: diags={:?} proofs={:?}",
+        rec_bf_trunc_lit.diagnostics,
+        rec_bf_trunc_lit.proofs
+    );
+
+    // 2a. Nested write to `@ffi.repr(C)` RecordDecl bitfield: `o.pkt.ver /= 0` MUST fail `E0430`!
+    let rec_bf_nested_div0 = check_program(
+        &parse(
+            r#"
+import std.ffi
+
+@ffi.repr(C)
+pub record Pkt {
+    ver UInt8 : 4 where self > 0 = 1,
+    len UInt16,
+}
+
+pub record Outer {
+    pkt Pkt,
+}
+
+pub fn nested_div0() UInt8 {
+    var o = Outer { pkt = Pkt { ver = 4, len = 10 } }
+    o.pkt.ver /= 0
+    o.pkt.ver
+}
+"#,
+        )
+        .expect("parse rec_bf_nested_div0"),
+    );
+    assert!(
+        !rec_bf_nested_div0.ok && rec_bf_nested_div0.diagnostics.iter().any(|d| d.code == "E0430"),
+        "R20 Part A P1-2a: nested RecordDecl bitfield `o.pkt.ver /= 0` MUST fail E0430: {:?}",
+        rec_bf_nested_div0.diagnostics
+    );
+
+    // 2b. Nested write to `@ffi.repr(C)` RecordDecl bitfield `o.pkt.ver = 2` MUST invalidate
+    //     whole-ancestor SMT premise `valid(o)`!
+    let rec_bf_nested_anc = check_program(
+        &parse(
+            r#"
+import std.ffi
+
+@ffi.repr(C)
+pub record Pkt {
+    ver UInt8 : 4 where self > 0 = 1,
+    len UInt16,
+}
+
+pub record Outer {
+    pkt Pkt,
+}
+
+@verify.opaque
+pub pure fn valid(o Outer) Bool {
+    o.pkt.ver == 1
+}
+
+pub fn nested_anc_stale(o0 Outer) UInt8
+    requires valid(o0)
+{
+    var o = o0
+    o.pkt.ver = 2
+    assert { valid(o) }
+    o.pkt.ver
+}
+"#,
+        )
+        .expect("parse rec_bf_nested_anc"),
+    );
+    assert!(
+        !rec_bf_nested_anc.ok,
+        "R20 Part A P1-2b: nested RecordDecl bitfield `o.pkt.ver = 2` MUST invalidate ancestor `valid(o)`: {:?}",
+        rec_bf_nested_anc.diagnostics
+    );
+}

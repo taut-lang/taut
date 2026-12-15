@@ -176,10 +176,11 @@ impl CheckerCtx {
                                                 counterexample: BTreeMap::new(),
                                             });
                                         }
+                                        let mut bf_width_ok = true;
                                         if let Some(bw) = fdecl.bit_width {
                                             if !self.is_bool_ty(&fdecl.ty) {
                                                 let babs = self.eval_checked_expr_abs_int(&new_val_expr, env);
-                                                let _ = self.prove_bitfield_width_fit(
+                                                bf_width_ok = self.prove_bitfield_width_fit(
                                                     &rec.name,
                                                     field,
                                                     bw,
@@ -283,14 +284,30 @@ impl CheckerCtx {
                                             linear_eqs: env.linear_eqs.clone(),
                                             ..Default::default()
                                         };
-                                        next_lin_env.apply_linear_assign(&fkey, &new_val_expr, None);
+                                        if bf_width_ok {
+                                            next_lin_env.apply_linear_assign(&fkey, &new_val_expr, None);
+                                        } else {
+                                            next_lin_env.widen_var_and_fields(&fkey);
+                                        }
                                         // Wipe stale L0 facts for `fkey` (`p.v`, `__len__p__v`, `__arr__p__v`) BEFORE storing post-assignment facts!
                                         env.widen_var_and_fields(&fkey);
                                         env.linear_eqs = next_lin_env.linear_eqs;
                                         if let Some(sk) = f_sk {
                                             env.float_precisions.insert(fkey.clone(), sk);
                                         }
-                                        env.set_int(fkey.clone(), new_abs);
+                                        let post_abs = if bf_width_ok {
+                                            new_abs
+                                        } else if let Some(bw) = fdecl.bit_width {
+                                            let max_v: i128 = if bw >= 64 {
+                                                u64::MAX as i128
+                                            } else {
+                                                ((1u64 << bw) - 1) as i128
+                                            };
+                                            AbsInt::top().refine_interval(Interval { min: 0, max: max_v })
+                                        } else {
+                                            new_abs
+                                        };
+                                        env.set_int(fkey.clone(), post_abs);
                                         if new_is_finite {
                                             env.finite_floats.insert(fkey.clone());
                                         }
@@ -324,10 +341,12 @@ impl CheckerCtx {
                                             let mut rhs_renamed = new_val_expr.clone();
                                             rename_ident_in_expr(&mut rhs_renamed, &fkey, &prev_fkey);
                                             rename_ident_in_premises(smt_premises, &fkey, &prev_fkey);
-                                            smt_premises.push((
-                                                Self::make_bind_eq(fkey, rhs_renamed, *span),
-                                                BTreeMap::new(),
-                                            ));
+                                            if bf_width_ok {
+                                                smt_premises.push((
+                                                    Self::make_bind_eq(fkey, rhs_renamed, *span),
+                                                    BTreeMap::new(),
+                                                ));
+                                            }
                                         } else {
                                             match field_list_op {
                                                 FieldListLenOp::PushSame => {
@@ -599,7 +618,7 @@ impl CheckerCtx {
                                             }
                                         }
                                         let rhs_ty = self.infer_expr_type_expected(value, Some(&fty), var_types);
-                                        if !self.types_compatible(&fty, &rhs_ty) {
+                                        let nested_type_ok = if !self.types_compatible(&fty, &rhs_ty) {
                                             self.acc.diagnostics.push(Diagnostic {
                                                 code: "E0205".into(),
                                                 message: format!(
@@ -613,22 +632,41 @@ impl CheckerCtx {
                                                 notes: vec![],
                                                 counterexample: BTreeMap::new(),
                                             });
-                                        } else if let Some(bw) = fdecl.bit_width {
-                                            if !self.is_bool_ty(&fty) {
-                                                let new_val_expr = match assign_op_to_binop(*op) {
-                                                    None => value.clone(),
-                                                    Some(bop) => Expr {
-                                                        kind: ExprKind::Binary {
-                                                            op: bop,
-                                                            left: Box::new(target.clone()),
-                                                            right: Box::new(value.clone()),
-                                                        },
-                                                        span: *span,
-                                                        id: Default::default(),
-                                                    },
-                                                };
+                                            false
+                                        } else {
+                                            true
+                                        };
+                                        let new_val_expr = match assign_op_to_binop(*op) {
+                                            None => value.clone(),
+                                            Some(bop) => Expr {
+                                                kind: ExprKind::Binary {
+                                                    op: bop,
+                                                    left: Box::new(target.clone()),
+                                                    right: Box::new(value.clone()),
+                                                },
+                                                span: *span,
+                                                id: Default::default(),
+                                            },
+                                        };
+                                        if nested_type_ok {
+                                            self.check_compound_field_assign_arith_safety(
+                                                *stmt_id,
+                                                op,
+                                                target,
+                                                value,
+                                                &fty,
+                                                cur_fn,
+                                                env,
+                                                smt_int_vars,
+                                                smt_premises,
+                                                *span,
+                                            );
+                                            let mut width_ok = true;
+                                            if let Some(bw) = fdecl.bit_width
+                                                && !self.is_bool_ty(&fty)
+                                            {
                                                 let babs = self.eval_checked_expr_abs_int(&new_val_expr, env);
-                                                let _ = self.prove_bitfield_width_fit(
+                                                width_ok = self.prove_bitfield_width_fit(
                                                     &rec.name,
                                                     field,
                                                     bw,
@@ -640,6 +678,63 @@ impl CheckerCtx {
                                                     smt_premises,
                                                     *span,
                                                 );
+                                            }
+                                            if width_ok && fdecl.predicate.is_some() {
+                                                let synthetic_bf = BitfieldDecl {
+                                                    name: rec.name.clone(),
+                                                    backing_ty: fty.clone(),
+                                                    fields: vec![BitfieldFieldDecl {
+                                                        name: fdecl.name.clone(),
+                                                        ty: Some(fty.clone()),
+                                                        bits: fdecl.bit_width.unwrap_or(64),
+                                                        default: fdecl.default.clone(),
+                                                        predicate: fdecl.predicate.clone(),
+                                                        span: fdecl.span,
+                                                    }],
+                                                    is_pub: rec.is_pub,
+                                                    is_pub_pkg: rec.is_pub_pkg,
+                                                    attrs: vec![],
+                                                    span: rec.span,
+                                                };
+                                                let babs = if self.is_bool_ty(&fty) {
+                                                    AbsInt::unbounded()
+                                                } else {
+                                                    self.eval_checked_expr_abs_int(&new_val_expr, env)
+                                                };
+                                                self.verify_bitfield_field_predicate(
+                                                    &synthetic_bf,
+                                                    &synthetic_bf.fields[0],
+                                                    &new_val_expr,
+                                                    babs,
+                                                    env,
+                                                    smt_int_vars,
+                                                    smt_premises,
+                                                    var_types,
+                                                    *span,
+                                                );
+                                            }
+                                        }
+                                        if let Some(opath) = expr_simple_path(obj) {
+                                            env.widen_var_and_fields(&opath);
+                                            smt_premises.retain(|(p, s)| !premise_mentions_target(p, s, &opath));
+                                            let mut cur = opath.as_str();
+                                            while let Some((anc, _)) = cur.rsplit_once('.') {
+                                                env.widen_exact_var(anc);
+                                                smt_premises.retain(|(p, s)| !premise_mentions_target(p, s, anc));
+                                                cur = anc;
+                                            }
+                                        } else if let Some(root) = expr_root_ident(obj) {
+                                            env.widen_var_and_fields(root);
+                                            smt_premises.retain(|(p, s)| !premise_mentions_target(p, s, root));
+                                        }
+                                        if let Some(root) = expr_root_ident(obj)
+                                            && let Some(rty) = var_types.get(root).cloned()
+                                        {
+                                            let rname = type_head_name(&self.resolve_base_type(&rty));
+                                            if let Some(root_rec) = self.defs.records.get(&rname).cloned()
+                                                && self.record_has_field_or_where_invariant(&root_rec)
+                                            {
+                                                self.mark_record_unsealed(root, &root_rec, *span, smt_premises);
                                             }
                                         }
                                     } else {

@@ -1188,6 +1188,7 @@ impl CheckerCtx {
             // Check unknown & missing required fields + field type compatibility!
             let provided_names: BTreeSet<&str> =
                 fields.iter().map(|(n, _)| n.as_str()).collect();
+            let mut bf_width_failed: BTreeSet<String> = BTreeSet::new();
             for (fname, fval) in fields {
                 if let Some(fdecl) = rec.fields.iter().find(|f| f.name == *fname) {
                     self.check_record_field_visible(&rec, fdecl, fval.span);
@@ -1212,10 +1213,13 @@ impl CheckerCtx {
                             notes: vec![],
                             counterexample: BTreeMap::new(),
                         });
+                        if fdecl.bit_width.is_some() {
+                            bf_width_failed.insert(fname.clone());
+                        }
                     } else if let Some(bw) = fdecl.bit_width {
                         if !self.is_bool_ty(&expected_fty) {
                             let abs = self.eval_checked_expr_abs_int(fval, env);
-                            let _ = self.prove_bitfield_width_fit(
+                            let wok = self.prove_bitfield_width_fit(
                                 &rec.name,
                                 fname,
                                 bw,
@@ -1227,6 +1231,9 @@ impl CheckerCtx {
                                 smt_premises,
                                 fval.span,
                             );
+                            if !wok {
+                                bf_width_failed.insert(fname.clone());
+                            }
                         }
                     }
                 } else {
@@ -1241,7 +1248,34 @@ impl CheckerCtx {
             }
             for fdecl in &rec.fields {
                 if !provided_names.contains(fdecl.name.as_str()) {
-                    if fdecl.default.is_none() {
+                    if let Some(def_expr) = &fdecl.default {
+                        self.check_record_field_visible(&rec, fdecl, span);
+                        if let Some(bw) = fdecl.bit_width
+                            && !self.is_bool_ty(&fdecl.ty)
+                        {
+                            let expected_fty = if rsubst.is_empty() {
+                                fdecl.ty.clone()
+                            } else {
+                                subst_type_expr(&fdecl.ty, &rsubst)
+                            };
+                            let abs = self.eval_checked_expr_abs_int(def_expr, env);
+                            let wok = self.prove_bitfield_width_fit(
+                                &rec.name,
+                                &fdecl.name,
+                                bw,
+                                &expected_fty,
+                                def_expr,
+                                abs,
+                                env,
+                                smt_int_vars,
+                                smt_premises,
+                                def_expr.span,
+                            );
+                            if !wok {
+                                bf_width_failed.insert(fdecl.name.clone());
+                            }
+                        }
+                    } else {
                         self.acc.diagnostics.push(Diagnostic {
                             code: "E0204".into(),
                             message: format!(
@@ -1252,14 +1286,13 @@ impl CheckerCtx {
                             notes: vec![],
                             counterexample: BTreeMap::new(),
                         });
-                    } else {
-                        self.check_record_field_visible(&rec, fdecl, span);
                     }
                 }
             }
             self.check_record_construction(
                 &rec,
                 fields,
+                &bf_width_failed,
                 env,
                 smt_int_vars,
                 smt_premises,

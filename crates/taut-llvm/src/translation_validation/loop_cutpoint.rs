@@ -1626,6 +1626,19 @@ pub(super) fn try_validate_unbounded_loop_cutpoint(
             if let Some((base, off)) = sym_llvm_mem.ptr_handles.get(&hid).cloned() {
                 let sk = LlvmMemState::slot_key(&base, off + 5 + sidx);
                 if !tracked_allocas.contains(&sk) {
+                    let sk_t = sym_llvm_mem.get_slot_taint(&sk)
+                        | sym_llvm_mem
+                            .slots
+                            .get(&sk)
+                            .map_or(0, |e| sym_llvm_mem.expr_intrinsic_taint(e));
+                    if (sk_t & (RET_FLAG_PTRTOINT_ANY | RET_FLAG_UNNAMED_ADDR)) != 0 {
+                        return Ok(Some(TvStatus::Mismatch {
+                            counterexample: format!(
+                                "{}LLVM cutpoint loop cannot symbolize address-tainted backing slot `{}` (fail closed)",
+                                TV_HARD_FAIL_PREFIX, sk
+                            ),
+                        }));
+                    }
                     symbolized_extra_slots.insert(sk.clone());
                     sym_llvm_mem.slots.insert(sk, sym);
                 }

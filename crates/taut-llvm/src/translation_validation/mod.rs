@@ -1499,6 +1499,20 @@ pub(super) fn check_bv64_equivalence_full(
     let mir_trap = &mir_trap_s;
     let llvm_expr = &llvm_expr_s;
     let llvm_trap = &llvm_trap_s;
+    if mir_expr.contains_heap_handle()
+        || mir_trap.contains_heap_handle()
+        || llvm_expr.contains_heap_handle()
+        || llvm_trap.contains_heap_handle()
+        || fn_requires.iter().any(|a| a.contains_heap_handle())
+        || emitted_assume_checks.iter().any(|a| a.contains_heap_handle())
+    {
+        return Ok(TvStatus::Mismatch {
+            counterexample: format!(
+                "{}escaped synthetic `HeapHandle` reached BV64 equivalence boundary (fail closed)",
+                TV_HARD_FAIL_PREFIX
+            ),
+        });
+    }
     if mir_expr == llvm_expr
         && mir_trap == llvm_trap
         && emitted_assume_checks.is_empty()
