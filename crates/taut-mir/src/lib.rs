@@ -1067,6 +1067,21 @@ fn lower_program_core(
             _ => {}
         }
     }
+    // Transitive closure: if `type AliasPos = Pos` and `Pos` is refined, `AliasPos` is also refined.
+    let mut changed_ref = true;
+    while changed_ref {
+        changed_ref = false;
+        for (name, base) in &aliases {
+            if !refined_aliases.contains(name)
+                && let TypeExpr::Named { name: bname, args, .. } = base
+                && args.is_empty()
+                && refined_aliases.contains(bname)
+            {
+                refined_aliases.insert(name.clone());
+                changed_ref = true;
+            }
+        }
+    }
     let mut known_records: BTreeSet<String> = BTreeSet::new();
     let mut c_value_records: BTreeSet<String> = BTreeSet::new();
     let mut record_field_types: BTreeMap<(String, String), MirType> = BTreeMap::new();

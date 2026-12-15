@@ -36,7 +36,20 @@ fn expr_is_pure_for_const_if_fold(
         ExprKind::Field { target, .. } | ExprKind::TupleIndex { target, .. } => {
             expr_is_pure_for_const_if_fold(ctx, target, var_types)
         }
-        ExprKind::Unary { expr: inner, .. } => {
+        ExprKind::Unary { op, expr: inner } => {
+            if matches!(op, UnOp::Neg) {
+                let inner_ty = ctx.resolve_base_type(&ctx.infer_expr_type(inner, var_types));
+                let is_float = ctx
+                    .scalar_kind_of_ty(&inner_ty)
+                    .is_some_and(|k| k.is_float());
+                let proved_safe = ctx
+                    .acc
+                    .proved_no_overflow
+                    .contains_for(expr.id, ctx.fn_state.cur_proof_inst.as_deref());
+                if !is_float && !proved_safe {
+                    return false;
+                }
+            }
             expr_is_pure_for_const_if_fold(ctx, inner, var_types)
         }
         ExprKind::Binary { op, left, right } => {
@@ -345,6 +358,12 @@ impl CheckerCtx {
         } else {
             "always `false`"
         };
+        let can_fold = expr_id.is_valid() && expr_is_pure_for_const_if_fold(self, cond, var_types);
+        let note = if can_fold {
+            "the dead branch will be elided at codegen; remove the redundant check or silence with `@allow(redundant_check)`"
+        } else {
+            "remove the redundant check or silence with `@allow(redundant_check)`"
+        };
         self.acc.warnings.push(Diagnostic {
             code: "W0451".into(),
             message: format!(
@@ -352,13 +371,11 @@ impl CheckerCtx {
                 cur_fn.name, outcome, src_desc
             ),
             span: cond.span,
-            notes: vec![
-                "the dead branch will be elided at codegen; remove the redundant check or silence with `@allow(redundant_check)`".into(),
-            ],
+            notes: vec![note.into()],
             counterexample: BTreeMap::new(),
         });
 
-        if expr_id.is_valid() && expr_is_pure_for_const_if_fold(self, cond, var_types) {
+        if can_fold {
             self.acc.hir.const_if_conds.insert(expr_id, always_val);
         }
     }

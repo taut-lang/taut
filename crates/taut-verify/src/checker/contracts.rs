@@ -1154,9 +1154,44 @@ impl CheckerCtx {
         env: &L0Env,
         smt_int_vars: &BTreeSet<String>,
         smt_premises: &[(Expr, BTreeMap<String, String>)],
+        var_types: &BTreeMap<String, TypeExpr>,
     ) -> CastVerdict {
         let mut dst_pred = self.resolve_alias_predicate(dst_ty);
         let has_explicit_refinement = dst_pred.is_some();
+        let inner_base_ty = self.resolve_base_type(&self.infer_expr_type(inner, var_types));
+        let inner_is_u64 = self.scalar_kind_of_ty(&inner_base_ty) == Some(ScalarKind::U64)
+            || matches!(
+                &inner.kind,
+                ExprKind::Ident(vn)
+                    if self.fn_state.cur_int_var_kinds.get(vn) == Some(&ScalarKind::U64)
+                        || self.fn_state.cur_uint64_vars.contains(vn)
+            );
+        // Compute range-corrected L0 abstract integer interval ONCE and preserve it for BOTH
+        // range predicate synthesis AND `__cast_v` predicate checking (never lose `[0, u64::MAX]`
+        // for any `UInt64` identifier or compound expression!).
+        let mut corrected_abs = env.eval_abs_int(inner, None);
+        if inner_is_u64 {
+            if corrected_abs.interval == Interval::FULL_I64
+                || corrected_abs.interval == Interval::TOP
+            {
+                corrected_abs = AbsInt::from_interval(Interval {
+                    min: 0,
+                    max: u64::MAX as i128,
+                });
+            } else if corrected_abs.interval.min < 0 {
+                if corrected_abs.interval.min == corrected_abs.interval.max
+                    && let Ok(raw_i64) = i64::try_from(corrected_abs.interval.min)
+                {
+                    let u = raw_i64 as u64 as i128;
+                    corrected_abs = AbsInt::from_interval(Interval { min: u, max: u });
+                } else {
+                    corrected_abs = AbsInt::from_interval(Interval {
+                        min: 0,
+                        max: u64::MAX as i128,
+                    });
+                }
+            }
+        }
         // Primitive narrow/unsigned integer target types (e.g. `as? UInt8`, `as? Int16`, `as? UInt64`,
         // or `@distinct` aliases over them) carry implicit numeric bounds `[dlo, dhi]` that MUST be
         // proved before eliding runtime checks!
@@ -1166,18 +1201,7 @@ impl CheckerCtx {
                 if let Some(dsk) = ScalarKind::from_name(name).filter(|k| k.is_int()) {
                     let dlo = dsk.min_i128().unwrap();
                     let dhi = dsk.max_i128().unwrap();
-                    let mut abs = env.eval_abs_int(inner, None);
-                    // Guard untracked `UInt64` fallback `[i64::MIN, i64::MAX]` so `u64 as? Int`
-                    // never falsely discharges `u64 <= i64::MAX`!
-                    if let ExprKind::Ident(vn) = &inner.kind
-                        && self.fn_state.cur_int_var_kinds.get(vn) == Some(&ScalarKind::U64)
-                        && (abs.interval == Interval::FULL_I64 || abs.interval == Interval::TOP)
-                    {
-                        abs = AbsInt::from_interval(Interval {
-                            min: 0,
-                            max: u64::MAX as i128,
-                        });
-                    }
+                    let abs = corrected_abs;
                     if abs.interval.max < dlo || abs.interval.min > dhi {
                         if has_explicit_refinement {
                             return CastVerdict::Disjoint(format!(
@@ -1248,8 +1272,7 @@ impl CheckerCtx {
             return CastVerdict::Infallible;
         };
         let mut check_env = env.clone();
-        let abs = env.eval_abs_int(inner, None);
-        check_env.set_int("__cast_v", abs);
+        check_env.set_int("__cast_v", corrected_abs);
         let dst_fsk = self.float_scalar_of_ty(dst_ty);
         if let Some(sk) = dst_fsk {
             check_env.float_precisions.insert("__cast_v".into(), sk);
@@ -1287,6 +1310,9 @@ impl CheckerCtx {
             q.declare_bool("__cast_v");
         } else {
             q.declare_int("__cast_v");
+            if inner_is_u64 {
+                q.mark_uint64_var("__cast_v");
+            }
         }
         for (p, s) in smt_premises {
             let _ = q.add_premise_expr(p, s);

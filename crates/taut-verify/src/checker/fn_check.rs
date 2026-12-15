@@ -1263,8 +1263,19 @@ impl CheckerCtx {
                             if has_lin {
                                 Some(format!("Tuple[{}]", slots.join(",")))
                             } else {
-                                None
+                                Some("Tuple[_]".to_string())
                             }
+                        }
+                        ExprKind::List(elems) => {
+                            for el in elems {
+                                let t = self.infer_expr_type(el, &var_types);
+                                if let Some(ln) = type_expr_to_linear_name(&t, &self.defs.linear_records)
+                                    .filter(|s| is_linear_ty_name(s, &self.defs.linear_records))
+                                {
+                                    return Some(format!("List[{}]", ln));
+                                }
+                            }
+                            Some("List[_]".to_string())
                         }
                         ExprKind::Match { .. } | ExprKind::If { .. } | ExprKind::Block(_) => {
                             let t = self.infer_expr_type(e, &var_types);
@@ -1293,9 +1304,10 @@ impl CheckerCtx {
                                         }
                                     }
                                     self.defs.all_fns.get(fnm).and_then(|fd| {
-                                        fd.ret_ty
-                                            .as_ref()
-                                            .and_then(|rt| type_expr_to_linear_name(rt, &self.defs.linear_records))
+                                        match fd.ret_ty.as_ref() {
+                                            Some(rt) => type_expr_to_linear_name(rt, &self.defs.linear_records),
+                                            None => Some("Unit".to_string()),
+                                        }
                                     })
                                 }
                                 ExprKind::Field { target, field } => {
@@ -1342,9 +1354,10 @@ impl CheckerCtx {
                                             .or_else(|| self.defs.all_fns.get(&format!("{}::{}", rty, field)).cloned())
                                             .or_else(|| self.defs.all_fns.get(&format!("{}.{}", rty, field)).cloned())
                                             .and_then(|fd| {
-                                                fd.ret_ty.as_ref().and_then(|rt| {
-                                                    type_expr_to_linear_name(rt, &self.defs.linear_records)
-                                                })
+                                                match fd.ret_ty.as_ref() {
+                                                    Some(rt) => type_expr_to_linear_name(rt, &self.defs.linear_records),
+                                                    None => Some("Unit".to_string()),
+                                                }
                                             })
                                     })
                                 }

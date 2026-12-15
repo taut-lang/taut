@@ -1289,21 +1289,59 @@ proved_nonzero_div: false,
                 // Lower `x as? T` to `Result[T, Text]`: narrowing/sign-changing integer targets
                 // emit an exact range check branching to `Ok(casted)` vs `Err(msg)`; widening /
                 // lossless casts emit `Ok(casted)` directly with zero `MirInst::Unsupported`.
+                // Always attach `Result[ty, Text]` AST metadata so downstream `?` unwraps to the
+                // exact target type instead of degrading to `MirType::Any`.
+                let result_ast_ty = TypeExpr::Named {
+                    name: "Result".into(),
+                    version: None,
+                    args: vec![
+                        ty.clone(),
+                        TypeExpr::Named {
+                            name: "Text".into(),
+                            version: None,
+                            args: Vec::new(),
+                            span: expr.span,
+                        },
+                    ],
+                    span: expr.span,
+                };
                 let raw = self.lower_expr(inner, None)?;
-                let src_ty = self.val_ty(raw);
-                if src_ty.is_int_like()
-                    && let Some((bits, signed)) =
-                        resolve_int_cast_spec(ty, self.aliases, self.refined_aliases)
+                let orig_src_ty = self.val_ty(raw);
+                if let Some((bits, signed)) =
+                    resolve_int_cast_spec(ty, self.aliases, self.refined_aliases)
+                    && (orig_src_ty.is_int_like() || orig_src_ty == MirType::Any)
                 {
+                    let (check_val, src_ty) = if orig_src_ty.is_int_like() {
+                        (raw, orig_src_ty)
+                    } else {
+                        // Fail-closed for `MirType::Any` (e.g. generic or `?`-unwrapped payload):
+                        // convert to scalar integer and range-check before constructing `Ok(...)`!
+                        let ast_int_ty = self
+                            .val_ast_types
+                            .get(&raw)
+                            .map(|at| resolve_mir_type(at, self.aliases))
+                            .filter(|mt| mt.is_int_like())
+                            .unwrap_or(MirType::Int);
+                        let tmp = self.fresh_val(ast_int_ty);
+                        self.emit(MirInst::Call {
+                            dst: tmp,
+                            callee: "__mir_to_int".into(),
+                            args: vec![raw],
+                            ty: ast_int_ty,
+                        });
+                        (tmp, ast_int_ty)
+                    };
                     let (src_bits, src_signed) = src_ty.int_spec().unwrap_or((64, true));
                     let (slo, shi) = super::exprs_calls::int_spec_bounds(src_bits, src_signed);
                     let (dlo, dhi) = super::exprs_calls::int_spec_bounds(bits, signed);
                     if slo < dlo || shi > dhi {
-                        let in_range = self.emit_int_range_check_cond(raw, src_ty, slo, shi, dlo, dhi);
+                        let in_range =
+                            self.emit_int_range_check_cond(check_val, src_ty, slo, shi, dlo, dhi);
                         let ok_bb = self.new_block("trycast_ok");
                         let err_bb = self.new_block("trycast_err");
                         let join_bb = self.new_block("trycast_join");
                         let join_param = self.fresh_val(MirType::Any);
+                        self.val_ast_types.insert(join_param, result_ast_ty.clone());
                         self.blocks[join_bb.0 as usize].params.push(crate::BlockParam {
                             val: join_param,
                             ty: MirType::Any,
@@ -1317,13 +1355,15 @@ proved_nonzero_div: false,
                         });
                         self.switch_to(ok_bb);
                         let casted = self.fresh_val(MirType::from_int_spec(bits, signed));
+                        self.val_ast_types.insert(casted, ty.clone());
                         self.emit(MirInst::CastInt {
                             dst: casted,
-                            operand: raw,
+                            operand: check_val,
                             bits,
                             signed,
                         });
                         let ok_val = self.fresh_val(MirType::Any);
+                        self.val_ast_types.insert(ok_val, result_ast_ty.clone());
                         self.emit(MirInst::AllocEnum {
                             dst: ok_val,
                             enum_name: "Result".into(),
@@ -1341,6 +1381,7 @@ proved_nonzero_div: false,
                             val: format!("try-cast out of range for {}", ty.display_name()),
                         });
                         let err_val = self.fresh_val(MirType::Any);
+                        self.val_ast_types.insert(err_val, result_ast_ty);
                         self.emit(MirInst::AllocEnum {
                             dst: err_val,
                             enum_name: "Result".into(),
@@ -1355,13 +1396,15 @@ proved_nonzero_div: false,
                         return Some(join_param);
                     }
                     let casted = self.fresh_val(MirType::from_int_spec(bits, signed));
+                    self.val_ast_types.insert(casted, ty.clone());
                     self.emit(MirInst::CastInt {
                         dst: casted,
-                        operand: raw,
+                        operand: check_val,
                         bits,
                         signed,
                     });
                     let ok_val = self.fresh_val(MirType::Any);
+                    self.val_ast_types.insert(ok_val, result_ast_ty);
                     self.emit(MirInst::AllocEnum {
                         dst: ok_val,
                         enum_name: "Result".into(),
@@ -1371,6 +1414,7 @@ proved_nonzero_div: false,
                     return Some(ok_val);
                 }
                 let ok_val = self.fresh_val(MirType::Any);
+                self.val_ast_types.insert(ok_val, result_ast_ty);
                 self.emit(MirInst::AllocEnum {
                     dst: ok_val,
                     enum_name: "Result".into(),

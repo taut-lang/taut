@@ -1,7 +1,67 @@
 use super::*;
 
 impl LowerCtx {
+    /// Wraps a compiler-synthesized `Cast` in `ExprKind::Wrapping` while strictly evaluating
+    /// any non-trivial user operand `val` into a fresh `let` temp OUTSIDE the wrapping scope,
+    /// so user-written checked arithmetic/casts inside `val` are never masked by `in_wrapping`.
+    pub(super) fn wrap_synth_cast(&mut self, val: Expr, dst_ty: TypeExpr, sp: Span) -> Expr {
+        if matches!(val.kind, ExprKind::Int(_) | ExprKind::Ident(_)) {
+            return Expr {
+                kind: ExprKind::Wrapping(Block {
+                    stmts: Vec::new(),
+                    tail: Some(Box::new(Expr {
+                        kind: ExprKind::Cast {
+                            expr: Box::new(val),
+                            ty: dst_ty,
+                        },
+                        span: sp,
+                        id: Default::default(),
+                    })),
+                    span: sp,
+                }),
+                span: sp,
+                id: Default::default(),
+            };
+        }
+        let tmp = format!("__wcast_{}", self.fresh_id());
+        Expr {
+            kind: ExprKind::Block(Block {
+                stmts: vec![Stmt::Let {
+                    name: tmp.clone(),
+                    ty: None,
+                    value: val,
+                    is_mut: false,
+                    span: sp,
+                }],
+                tail: Some(Box::new(Expr {
+                    kind: ExprKind::Wrapping(Block {
+                        stmts: Vec::new(),
+                        tail: Some(Box::new(Expr {
+                            kind: ExprKind::Cast {
+                                expr: Box::new(Expr {
+                                    kind: ExprKind::Ident(tmp),
+                                    span: sp,
+                                    id: Default::default(),
+                                }),
+                                ty: dst_ty,
+                            },
+                            span: sp,
+                            id: Default::default(),
+                        })),
+                        span: sp,
+                    }),
+                    span: sp,
+                    id: Default::default(),
+                })),
+                span: sp,
+            }),
+            span: sp,
+            id: Default::default(),
+        }
+    }
+
     pub(super) fn bool_or_int_to_backing(
+        &mut self,
         lv: Expr,
         is_bool: bool,
         bty: &TypeExpr,
@@ -39,26 +99,12 @@ impl LowerCtx {
                 span: sp,
              id: Default::default() }
         } else {
-            Expr {
-                kind: ExprKind::Wrapping(Block {
-                    stmts: Vec::new(),
-                    tail: Some(Box::new(Expr {
-                        kind: ExprKind::Cast {
-                            expr: Box::new(lv),
-                            ty: bty.clone(),
-                        },
-                        span: sp,
-                        id: Default::default(),
-                    })),
-                    span: sp,
-                }),
-                span: sp,
-                id: Default::default(),
-            }
+            self.wrap_synth_cast(lv, bty.clone(), sp)
         }
     }
 
     pub(super) fn extract_bitfield_value(
+        &mut self,
         word_expr: Expr,
         bit_offset: u32,
         mask: u64,
@@ -82,30 +128,20 @@ impl LowerCtx {
                 span: sp,
              id: Default::default() }
         };
+        let mask_cast = self.wrap_synth_cast(
+            Expr {
+                kind: ExprKind::Int(mask as i64),
+                span: sp,
+                id: Default::default(),
+            },
+            word_ty.clone(),
+            sp,
+        );
         let extracted = Expr {
             kind: ExprKind::Binary {
                 op: BinOp::BitAnd,
                 left: Box::new(shifted),
-                right: Box::new(Expr {
-                    kind: ExprKind::Wrapping(Block {
-                        stmts: Vec::new(),
-                        tail: Some(Box::new(Expr {
-                            kind: ExprKind::Cast {
-                                expr: Box::new(Expr {
-                                    kind: ExprKind::Int(mask as i64),
-                                    span: sp,
-                                    id: Default::default(),
-                                }),
-                                ty: word_ty.clone(),
-                            },
-                            span: sp,
-                            id: Default::default(),
-                        })),
-                        span: sp,
-                    }),
-                    span: sp,
-                    id: Default::default(),
-                }),
+                right: Box::new(mask_cast),
             },
             span: sp,
             id: Default::default(),
@@ -130,22 +166,7 @@ impl LowerCtx {
              id: Default::default() }
         } else if let Some(fty) = field_ty {
             if fty.display_name() != word_ty.display_name() {
-                Expr {
-                    kind: ExprKind::Wrapping(Block {
-                        stmts: Vec::new(),
-                        tail: Some(Box::new(Expr {
-                            kind: ExprKind::Cast {
-                                expr: Box::new(extracted),
-                                ty: fty.clone(),
-                            },
-                            span: sp,
-                            id: Default::default(),
-                        })),
-                        span: sp,
-                    }),
-                    span: sp,
-                    id: Default::default(),
-                }
+                self.wrap_synth_cast(extracted, fty.clone(), sp)
             } else {
                 extracted
             }
@@ -193,7 +214,7 @@ impl LowerCtx {
                 };
                 let exp_ty = bfd.and_then(|f| f.ty.as_ref()).unwrap_or(&bty);
                 let lv = self.lower_expr(fval, var_types, ret_ty, Some(exp_ty));
-                let as_b = Self::bool_or_int_to_backing(lv, fl.is_bool, &bty, sp);
+                let as_b = self.bool_or_int_to_backing(lv, fl.is_bool, &bty, sp);
                 let masked = Expr {
                     kind: ExprKind::Binary {
                         op: BinOp::BitAnd,
@@ -290,7 +311,7 @@ impl LowerCtx {
                                 let lv =
                                     self.lower_expr(fval, var_types, ret_ty, Some(&slot.field_ty));
                                 let as_w =
-                                    Self::bool_or_int_to_backing(lv, slot.is_bool, &wty, sp);
+                                    self.bool_or_int_to_backing(lv, slot.is_bool, &wty, sp);
                                 let masked = Expr {
                                     kind: ExprKind::Binary {
                                         op: BinOp::BitAnd,
@@ -440,22 +461,7 @@ impl LowerCtx {
                     let cast_v = if self.resolve_alias(&src_ty).display_name()
                         != self.resolve_alias(ty).display_name()
                     {
-                        Expr {
-                            kind: ExprKind::Wrapping(Block {
-                                stmts: vec![],
-                                tail: Some(Box::new(Expr {
-                                    kind: ExprKind::Cast {
-                                        expr: Box::new(lv),
-                                        ty: ty.clone(),
-                                    },
-                                    span: sp,
-                                    id: Default::default(),
-                                })),
-                                span: sp,
-                            }),
-                            span: sp,
-                            id: Default::default(),
-                        }
+                        self.wrap_synth_cast(lv, ty.clone(), sp)
                     } else {
                         lv
                     };
@@ -637,7 +643,7 @@ impl LowerCtx {
                                 .get(bname)
                                 .and_then(|d| d.fields.iter().find(|f| f.name == *field))
                                 .and_then(|f| f.ty.clone());
-                            return Self::extract_bitfield_value(
+                            return self.extract_bitfield_value(
                                 lt,
                                 fl.bit_offset,
                                 fl.mask,
@@ -658,7 +664,7 @@ impl LowerCtx {
                                 },
                                 span: sp,
                              id: Default::default() };
-                            return Self::extract_bitfield_value(
+                            return self.extract_bitfield_value(
                                 word_expr,
                                 slot.bit_offset,
                                 slot.mask,

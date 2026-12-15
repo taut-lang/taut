@@ -98,6 +98,12 @@ pub fn is_linear_ty_name(tname: &str, linear_records: &BTreeSet<String>) -> bool
             .into_iter()
             .any(|p| is_linear_ty_name(p, linear_records));
     }
+    if let Some(inner) = tname
+        .strip_prefix("List[")
+        .and_then(|s| s.strip_suffix(']'))
+    {
+        return is_linear_ty_name(inner, linear_records);
+    }
     false
 }
 
@@ -179,10 +185,23 @@ pub fn unwrap_try_linear_ty(tname: &str, linear_records: &BTreeSet<String>) -> O
     None
 }
 
+struct LinearCtx<'a> {
+    fn_name: &'a str,
+    linear_records: &'a BTreeSet<String>,
+    linear_enum_payloads: &'a BTreeMap<(String, String), Vec<Option<String>>>,
+    all_variants_linear_enums: &'a BTreeSet<String>,
+    /// Owned `@mem.consume` parameters and owning-method `self` are exempted from `E0821`
+    /// drop/use diagnostics, but MUST stay in `live` so holding them across `await` emits `E0862`.
+    e0821_exempt_params: &'a BTreeSet<String>,
+    infer_ty_name: &'a dyn Fn(&Expr, &BTreeMap<String, String>) -> Option<String>,
+    is_param_borrowing: &'a dyn Fn(&Expr, usize, &BTreeMap<String, String>) -> bool,
+}
+
 /// Linear / Must-Use Typestate Verification (`linear record`, transitive linear enums/tuples/Result/Option):
 /// every binding of a linear type (or wrapper carrying a linear payload such as `TxStep.Fail(FailedTx, DbErr)`)
 /// must be consumed exactly once before scope exit, early `return`, `?` propagation, or loop `break`/`continue`.
-/// Emits `E0821` on dropped unconsumed tokens or use-after-consume.
+/// Emits `E0821` on dropped unconsumed tokens or use-after-consume, and `E0862` on any live linear
+/// resource held across `await`.
 #[allow(clippy::too_many_arguments)]
 pub fn verify_linear_tokens(
     f: &FnDecl,
@@ -199,6 +218,7 @@ pub fn verify_linear_tokens(
     let mut live: BTreeMap<String, (String, Span)> = BTreeMap::new();
     let mut consumed: BTreeMap<String, (String, Span)> = BTreeMap::new();
     let mut var_ty_names: BTreeMap<String, String> = BTreeMap::new();
+    let mut e0821_exempt_params: BTreeSet<String> = BTreeSet::new();
     let is_consumer_fn = f.attrs.iter().any(|a| a.name == "mem.consume");
     let is_borrow_fn = f.attrs.iter().any(|a| a.name == "mem.borrow");
     for p in &f.params {
@@ -209,33 +229,40 @@ pub fn verify_linear_tokens(
         let is_own_method = !tn.is_empty()
             && (f.name.starts_with(&format!("{}.", tn))
                 || f.name.starts_with(&format!("{}::", tn)));
-        if !p.is_inout
-            && !is_borrow_fn
-            && is_linear_ty_name(&tn, linear_records)
-            && !is_consumer_fn
-            && !is_own_method
-        {
+        if !p.is_inout && !is_borrow_fn && is_linear_ty_name(&tn, linear_records) {
             live.insert(p.name.clone(), (tn, p.span));
+            if is_consumer_fn || is_own_method {
+                e0821_exempt_params.insert(p.name.clone());
+            }
         }
     }
-    let mut returned = false;
-    check_linear_block(
-        &f.body,
-        &f.name,
+    let ctx = LinearCtx {
+        fn_name: &f.name,
         linear_records,
         linear_enum_payloads,
         all_variants_linear_enums,
+        e0821_exempt_params: &e0821_exempt_params,
         infer_ty_name,
         is_param_borrowing,
+    };
+    let mut active_defers: Vec<(&Block, usize)> = Vec::new();
+    let mut returned = false;
+    check_linear_block(
+        &f.body,
+        &ctx,
         &mut var_ty_names,
         &mut live,
         &mut consumed,
+        &mut active_defers,
         &mut returned,
-        false,
+        0,
         &mut diags,
     );
     if !returned {
         for (v, (ty, sp)) in &live {
+            if e0821_exempt_params.contains(v) {
+                continue;
+            }
             diags.push(Diagnostic {
                 code: "E0821".into(),
                 message: format!(
@@ -484,53 +511,125 @@ fn bind_linear_pattern(
     }
 }
 
+fn block_has_top_level_break(blk: &Block) -> bool {
+    for s in &blk.stmts {
+        let found = match s {
+            Stmt::Break { .. } => true,
+            Stmt::While { .. } | Stmt::For { .. } => false,
+            Stmt::Phase { body, .. } | Stmt::Defer { body, .. } | Stmt::Ghost { body, .. } => {
+                block_has_top_level_break(body)
+            }
+            Stmt::Expr { expr, .. } => expr_has_top_level_break(expr),
+            Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
+                expr_has_top_level_break(value)
+            }
+            Stmt::Assign { target, value, .. } => {
+                expr_has_top_level_break(target) || expr_has_top_level_break(value)
+            }
+            Stmt::Return { value: Some(e), .. } => expr_has_top_level_break(e),
+            _ => false,
+        };
+        if found {
+            return true;
+        }
+    }
+    blk.tail.as_deref().is_some_and(expr_has_top_level_break)
+}
+
+fn expr_has_top_level_break(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            expr_has_top_level_break(cond)
+                || block_has_top_level_break(then_block)
+                || else_branch
+                    .as_deref()
+                    .is_some_and(expr_has_top_level_break)
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            expr_has_top_level_break(scrutinee)
+                || arms.iter().any(|a| {
+                    a.guard.as_ref().is_some_and(expr_has_top_level_break)
+                        || expr_has_top_level_break(&a.body)
+                })
+        }
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
+            block_has_top_level_break(b)
+        }
+        _ => false,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
-fn check_linear_block(
-    blk: &Block,
-    fn_name: &str,
-    linear_records: &BTreeSet<String>,
-    linear_enum_payloads: &BTreeMap<(String, String), Vec<Option<String>>>,
-    all_variants_linear_enums: &BTreeSet<String>,
-    infer_ty_name: &dyn Fn(&Expr, &BTreeMap<String, String>) -> Option<String>,
-    is_param_borrowing: &dyn Fn(&Expr, usize, &BTreeMap<String, String>) -> bool,
+fn run_deferred_blocks(
+    defers: &[&Block],
+    ctx: &LinearCtx<'_>,
     var_ty_names: &mut BTreeMap<String, String>,
     live: &mut BTreeMap<String, (String, Span)>,
     consumed: &mut BTreeMap<String, (String, Span)>,
+    diags: &mut Vec<Diagnostic>,
+) {
+    for d_blk in defers.iter().rev() {
+        let mut nested_defers: Vec<(&Block, usize)> = Vec::new();
+        let mut r_sub = false;
+        check_linear_block(
+            d_blk,
+            ctx,
+            var_ty_names,
+            live,
+            consumed,
+            &mut nested_defers,
+            &mut r_sub,
+            0,
+            diags,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_linear_block<'a>(
+    blk: &'a Block,
+    ctx: &LinearCtx<'_>,
+    var_ty_names: &mut BTreeMap<String, String>,
+    live: &mut BTreeMap<String, (String, Span)>,
+    consumed: &mut BTreeMap<String, (String, Span)>,
+    active_defers: &mut Vec<(&'a Block, usize)>,
     returned: &mut bool,
-    in_loop_body: bool,
+    loop_depth: usize,
     diags: &mut Vec<Diagnostic>,
 ) {
     let mut block_locals: Vec<String> = Vec::new();
+    let defer_base = active_defers.len();
     for s in &blk.stmts {
         match s {
             Stmt::Let { name, ty, value, span, .. } => {
                 consume_linear_expr(
                     value,
-                    fn_name,
-                    linear_records,
-                    linear_enum_payloads,
-                    all_variants_linear_enums,
-                    infer_ty_name,
-                    is_param_borrowing,
+                    ctx,
                     var_ty_names,
                     live,
                     consumed,
+                    active_defers,
                     true,
+                    loop_depth,
                     diags,
                 );
                 let tn = ty
                     .as_ref()
-                    .and_then(|t| type_expr_to_linear_name(t, linear_records))
-                    .or_else(|| infer_ty_name(value, var_ty_names));
+                    .and_then(|t| type_expr_to_linear_name(t, ctx.linear_records))
+                    .or_else(|| (ctx.infer_ty_name)(value, var_ty_names));
                 if let Some(tname) = tn {
                     var_ty_names.insert(name.clone(), tname.clone());
-                    if is_linear_ty_name(&tname, linear_records) {
+                    if is_linear_ty_name(&tname, ctx.linear_records) {
                         if name == "_" {
                             diags.push(Diagnostic {
                                 code: "E0821".into(),
                                 message: format!(
                                     "cannot discard linear value of type `{}` with `_` in `{}`",
-                                    tname, fn_name
+                                    tname, ctx.fn_name
                                 ),
                                 span: *span,
                                 notes: vec!["bind and explicitly consume or return the linear resource".into()],
@@ -547,22 +646,19 @@ fn check_linear_block(
             Stmt::LetTuple { names, ty, value, span, .. } => {
                 consume_linear_expr(
                     value,
-                    fn_name,
-                    linear_records,
-                    linear_enum_payloads,
-                    all_variants_linear_enums,
-                    infer_ty_name,
-                    is_param_borrowing,
+                    ctx,
                     var_ty_names,
                     live,
                     consumed,
+                    active_defers,
                     true,
+                    loop_depth,
                     diags,
                 );
                 let tn = ty
                     .as_ref()
-                    .and_then(|t| type_expr_to_linear_name(t, linear_records))
-                    .or_else(|| infer_ty_name(value, var_ty_names));
+                    .and_then(|t| type_expr_to_linear_name(t, ctx.linear_records))
+                    .or_else(|| (ctx.infer_ty_name)(value, var_ty_names));
                 if let Some(tname) = tn {
                     if let Some(inner) = tname
                         .strip_prefix("Tuple[")
@@ -571,13 +667,13 @@ fn check_linear_block(
                         let slots = split_top_level_commas(inner);
                         for (idx, nm) in names.iter().enumerate() {
                             if let Some(slot_ty) = slots.get(idx) {
-                                if is_linear_ty_name(slot_ty, linear_records) {
+                                if is_linear_ty_name(slot_ty, ctx.linear_records) {
                                     if nm == "_" {
                                         diags.push(Diagnostic {
                                             code: "E0821".into(),
                                             message: format!(
                                                 "cannot discard linear tuple element `{}` with `_` in `{}`",
-                                                slot_ty, fn_name
+                                                slot_ty, ctx.fn_name
                                             ),
                                             span: *span,
                                             notes: vec!["bind and explicitly consume the linear resource".into()],
@@ -598,25 +694,24 @@ fn check_linear_block(
             Stmt::Assign { target, value, .. } => {
                 consume_linear_expr(
                     value,
-                    fn_name,
-                    linear_records,
-                    linear_enum_payloads,
-                    all_variants_linear_enums,
-                    infer_ty_name,
-                    is_param_borrowing,
+                    ctx,
                     var_ty_names,
                     live,
                     consumed,
+                    active_defers,
                     true,
+                    loop_depth,
                     diags,
                 );
                 if let ExprKind::Ident(n) = &target.kind {
-                    if let Some((ty, sp)) = live.get(n) {
+                    if let Some((ty, sp)) = live.get(n)
+                        && !ctx.e0821_exempt_params.contains(n)
+                    {
                         diags.push(Diagnostic {
                             code: "E0821".into(),
                             message: format!(
                                 "cannot overwrite unconsumed linear resource `{}` of type `{}` in `{}`",
-                                n, ty, fn_name
+                                n, ty, ctx.fn_name
                             ),
                             span: *sp,
                             notes: vec!["consume the previous linear handle before reassigning".into()],
@@ -628,16 +723,13 @@ fn check_linear_block(
                     // is a use-after-consume (`E0821`), while mutating a field on a live linear handle keeps it live!
                     consume_linear_expr(
                         target,
-                        fn_name,
-                        linear_records,
-                        linear_enum_payloads,
-                        all_variants_linear_enums,
-                        infer_ty_name,
-                        is_param_borrowing,
+                        ctx,
                         var_ty_names,
                         live,
                         consumed,
+                        active_defers,
                         false,
+                        loop_depth,
                         diags,
                     );
                 }
@@ -646,25 +738,28 @@ fn check_linear_block(
                 if let Some(v) = value {
                     consume_linear_expr(
                         v,
-                        fn_name,
-                        linear_records,
-                        linear_enum_payloads,
-                        all_variants_linear_enums,
-                        infer_ty_name,
-                        is_param_borrowing,
+                        ctx,
                         var_ty_names,
                         live,
                         consumed,
+                        active_defers,
                         true,
+                        loop_depth,
                         diags,
                     );
                 }
+                // Run all active enclosing `defer` blocks in LIFO order before return leak check.
+                let defers_to_run: Vec<&Block> = active_defers.iter().map(|(b, _)| *b).collect();
+                run_deferred_blocks(&defers_to_run, ctx, var_ty_names, live, consumed, diags);
                 for (v, (ty, sp)) in live.iter() {
+                    if ctx.e0821_exempt_params.contains(v) {
+                        continue;
+                    }
                     diags.push(Diagnostic {
                         code: "E0821".into(),
                         message: format!(
                             "early return in `{}` drops unconsumed linear resource `{}` of type `{}`",
-                            fn_name, v, ty
+                            ctx.fn_name, v, ty
                         ),
                         span: *sp,
                         notes: vec!["consume or return all linear handles on every return path".into()],
@@ -673,32 +768,36 @@ fn check_linear_block(
                 }
                 live.clear();
                 *returned = true;
+                active_defers.truncate(defer_base);
                 return;
             }
-            Stmt::Break { span, .. } | Stmt::Continue { span, .. } if in_loop_body => {
+            Stmt::Break { span, .. } | Stmt::Continue { span, .. } if loop_depth > 0 => {
                 if let Stmt::Break { value: Some(v), .. } = s {
                     consume_linear_expr(
                         v,
-                        fn_name,
-                        linear_records,
-                        linear_enum_payloads,
-                        all_variants_linear_enums,
-                        infer_ty_name,
-                        is_param_borrowing,
+                        ctx,
                         var_ty_names,
                         live,
                         consumed,
+                        active_defers,
                         true,
+                        loop_depth,
                         diags,
                     );
                 }
+                let loop_defers: Vec<&Block> = active_defers
+                    .iter()
+                    .filter(|(_, d)| *d == loop_depth)
+                    .map(|(b, _)| *b)
+                    .collect();
+                run_deferred_blocks(&loop_defers, ctx, var_ty_names, live, consumed, diags);
                 for local in &block_locals {
                     if let Some((ty, _)) = live.get(local) {
                         diags.push(Diagnostic {
                             code: "E0821".into(),
                             message: format!(
                                 "loop jump (`break`/`continue`) in `{}` drops unconsumed linear resource `{}` of type `{}`",
-                                fn_name, local, ty
+                                ctx.fn_name, local, ty
                             ),
                             span: *span,
                             notes: vec!["consume the linear resource before `break` or `continue`".into()],
@@ -707,34 +806,37 @@ fn check_linear_block(
                     }
                 }
                 *returned = true;
+                active_defers.truncate(defer_base);
                 return;
             }
             Stmt::Expr { expr, is_discard, span } => {
-                consume_linear_expr(
+                let expr_ret = consume_linear_expr(
                     expr,
-                    fn_name,
-                    linear_records,
-                    linear_enum_payloads,
-                    all_variants_linear_enums,
-                    infer_ty_name,
-                    is_param_borrowing,
+                    ctx,
                     var_ty_names,
                     live,
                     consumed,
+                    active_defers,
                     false,
+                    loop_depth,
                     diags,
                 );
-                if let Some(tname) = infer_ty_name(expr, var_ty_names) {
-                    if is_linear_ty_name(&tname, linear_records) {
+                if expr_ret {
+                    *returned = true;
+                    active_defers.truncate(defer_base);
+                    return;
+                }
+                if let Some(tname) = (ctx.infer_ty_name)(expr, var_ty_names) {
+                    if is_linear_ty_name(&tname, ctx.linear_records) {
                         let message = if *is_discard {
                             format!(
                                 "cannot discard linear resource of type `{}` with `discard` in `{}`",
-                                tname, fn_name
+                                tname, ctx.fn_name
                             )
                         } else {
                             format!(
                                 "unused linear resource value of type `{}` in `{}`",
-                                tname, fn_name
+                                tname, ctx.fn_name
                             )
                         };
                         diags.push(Diagnostic {
@@ -751,16 +853,13 @@ fn check_linear_block(
                 if proof.is_none() {
                     consume_linear_expr(
                         cond,
-                        fn_name,
-                        linear_records,
-                        linear_enum_payloads,
-                        all_variants_linear_enums,
-                        infer_ty_name,
-                        is_param_borrowing,
+                        ctx,
                         var_ty_names,
                         live,
                         consumed,
+                        active_defers,
                         false,
+                        loop_depth,
                         diags,
                     );
                 }
@@ -768,48 +867,39 @@ fn check_linear_block(
             Stmt::While { cond, body, .. } => {
                 consume_linear_expr(
                     cond,
-                    fn_name,
-                    linear_records,
-                    linear_enum_payloads,
-                    all_variants_linear_enums,
-                    infer_ty_name,
-                    is_param_borrowing,
+                    ctx,
                     var_ty_names,
                     live,
                     consumed,
+                    active_defers,
                     false,
+                    loop_depth,
                     diags,
                 );
-                let pre_loop_live: Vec<(String, String, Span)> = live
-                    .iter()
-                    .map(|(k, (ty, sp))| (k.clone(), ty.clone(), *sp))
-                    .collect();
+                let pre_loop_live_map = live.clone();
+                let pre_loop_consumed = consumed.clone();
                 let mut r_sub = false;
                 check_linear_block(
                     body,
-                    fn_name,
-                    linear_records,
-                    linear_enum_payloads,
-                    all_variants_linear_enums,
-                    infer_ty_name,
-                    is_param_borrowing,
+                    ctx,
                     var_ty_names,
                     live,
                     consumed,
+                    active_defers,
                     &mut r_sub,
-                    true,
+                    loop_depth + 1,
                     diags,
                 );
                 if !r_sub {
-                    for (k, ty, sp) in pre_loop_live {
-                        if !live.contains_key(&k) {
+                    for (k, (ty, sp)) in &pre_loop_live_map {
+                        if !live.contains_key(k) && !ctx.e0821_exempt_params.contains(k) {
                             diags.push(Diagnostic {
                                 code: "E0821".into(),
                                 message: format!(
                                     "linear resource `{}` of type `{}` cannot be consumed inside a `while` loop in `{}`",
-                                    k, ty, fn_name
+                                    k, ty, ctx.fn_name
                                 ),
-                                span: sp,
+                                span: *sp,
                                 notes: vec![
                                     "loop bodies may execute 0 or multiple times; borrow via `inout self` inside the loop and consume after the loop".into(),
                                 ],
@@ -817,53 +907,63 @@ fn check_linear_block(
                             });
                         }
                     }
+                }
+                // Zero-iteration (and `break`) paths can reach code after the loop with all
+                // pre-loop linear resources still live unless this is an unbreakable `while true`.
+                let is_infinite_while_true =
+                    matches!(cond.kind, ExprKind::Bool(true)) && !block_has_top_level_break(body);
+                if !is_infinite_while_true {
+                    if r_sub {
+                        *live = pre_loop_live_map;
+                        *consumed = pre_loop_consumed;
+                    } else {
+                        for (k, v) in pre_loop_live_map {
+                            live.entry(k.clone()).or_insert(v);
+                            consumed.remove(&k);
+                        }
+                    }
+                } else if r_sub {
+                    *returned = true;
+                    active_defers.truncate(defer_base);
+                    return;
                 }
             }
             Stmt::For { iter, body, .. } => {
                 consume_linear_expr(
                     iter,
-                    fn_name,
-                    linear_records,
-                    linear_enum_payloads,
-                    all_variants_linear_enums,
-                    infer_ty_name,
-                    is_param_borrowing,
+                    ctx,
                     var_ty_names,
                     live,
                     consumed,
+                    active_defers,
                     false,
+                    loop_depth,
                     diags,
                 );
-                let pre_loop_live: Vec<(String, String, Span)> = live
-                    .iter()
-                    .map(|(k, (ty, sp))| (k.clone(), ty.clone(), *sp))
-                    .collect();
+                let pre_loop_live_map = live.clone();
+                let pre_loop_consumed = consumed.clone();
                 let mut r_sub = false;
                 check_linear_block(
                     body,
-                    fn_name,
-                    linear_records,
-                    linear_enum_payloads,
-                    all_variants_linear_enums,
-                    infer_ty_name,
-                    is_param_borrowing,
+                    ctx,
                     var_ty_names,
                     live,
                     consumed,
+                    active_defers,
                     &mut r_sub,
-                    true,
+                    loop_depth + 1,
                     diags,
                 );
                 if !r_sub {
-                    for (k, ty, sp) in pre_loop_live {
-                        if !live.contains_key(&k) {
+                    for (k, (ty, sp)) in &pre_loop_live_map {
+                        if !live.contains_key(k) && !ctx.e0821_exempt_params.contains(k) {
                             diags.push(Diagnostic {
                                 code: "E0821".into(),
                                 message: format!(
                                     "linear resource `{}` of type `{}` cannot be consumed inside a `for` loop in `{}`",
-                                    k, ty, fn_name
+                                    k, ty, ctx.fn_name
                                 ),
-                                span: sp,
+                                span: *sp,
                                 notes: vec![
                                     "loop bodies may execute 0 or multiple times; borrow via `inout self` inside the loop and consume after the loop".into(),
                                 ],
@@ -872,53 +972,76 @@ fn check_linear_block(
                         }
                     }
                 }
+                // A `for` loop can execute 0 times (empty collection/range), leaving pre-loop
+                // resources live after the loop.
+                if r_sub {
+                    *live = pre_loop_live_map;
+                    *consumed = pre_loop_consumed;
+                } else {
+                    for (k, v) in pre_loop_live_map {
+                        live.entry(k.clone()).or_insert(v);
+                        consumed.remove(&k);
+                    }
+                }
             }
-            Stmt::Phase { body, .. }
-            | Stmt::Defer { body, .. }
-            | Stmt::Ghost { body, .. } => {
+            Stmt::Defer { body, .. } => {
+                // Deferred cleanup executes at scope exit / early return, NOT at registration time:
+                // keep all linear resources live across any subsequent `await` in this scope!
+                active_defers.push((body, loop_depth));
+            }
+            Stmt::Phase { body, .. } | Stmt::Ghost { body, .. } => {
                 let mut r_sub = false;
                 check_linear_block(
                     body,
-                    fn_name,
-                    linear_records,
-                    linear_enum_payloads,
-                    all_variants_linear_enums,
-                    infer_ty_name,
-                    is_param_borrowing,
+                    ctx,
                     var_ty_names,
                     live,
                     consumed,
+                    active_defers,
                     &mut r_sub,
-                    in_loop_body,
+                    loop_depth,
                     diags,
                 );
+                if r_sub {
+                    *returned = true;
+                    active_defers.truncate(defer_base);
+                    return;
+                }
             }
             _ => {}
         }
     }
     if let Some(t) = &blk.tail {
-        consume_linear_expr(
+        let tail_ret = consume_linear_expr(
             t,
-            fn_name,
-            linear_records,
-            linear_enum_payloads,
-            all_variants_linear_enums,
-            infer_ty_name,
-            is_param_borrowing,
+            ctx,
             var_ty_names,
             live,
             consumed,
+            active_defers,
             true,
+            loop_depth,
             diags,
         );
+        if tail_ret {
+            *returned = true;
+            active_defers.truncate(defer_base);
+            return;
+        }
     }
+    // Execute `defer` blocks registered in THIS block in LIFO order on normal scope exit.
+    let scope_defers: Vec<&Block> = active_defers
+        .drain(defer_base..)
+        .map(|(b, _)| b)
+        .collect();
+    run_deferred_blocks(&scope_defers, ctx, var_ty_names, live, consumed, diags);
     for local in block_locals {
         if let Some((ty, sp)) = live.remove(&local) {
             diags.push(Diagnostic {
                 code: "E0821".into(),
                 message: format!(
                     "linear resource `{}` of type `{}` in `{}` is dropped without being consumed",
-                    local, ty, fn_name
+                    local, ty, ctx.fn_name
                 ),
                 span: sp,
                 notes: vec![format!(
@@ -999,88 +1122,142 @@ fn block_contains_await(blk: &Block) -> Option<Span> {
     blk.tail.as_deref().and_then(expr_contains_await)
 }
 
+/// Records whether a sibling argument/receiver/field/element `sub` leaves a live linear
+/// value pending in the call/literal frame while subsequent siblings are evaluated.
 #[allow(clippy::too_many_arguments)]
-fn consume_linear_expr(
-    expr: &Expr,
-    fn_name: &str,
-    linear_records: &BTreeSet<String>,
-    linear_enum_payloads: &BTreeMap<(String, String), Vec<Option<String>>>,
-    all_variants_linear_enums: &BTreeSet<String>,
-    infer_ty_name: &dyn Fn(&Expr, &BTreeMap<String, String>) -> Option<String>,
-    is_param_borrowing: &dyn Fn(&Expr, usize, &BTreeMap<String, String>) -> bool,
+fn record_pending_linear_temp(
+    sub: &Expr,
+    borrows: bool,
+    live_before: &BTreeMap<String, (String, Span)>,
+    live_after: &BTreeMap<String, (String, Span)>,
+    var_ty_names: &BTreeMap<String, String>,
+    ctx: &LinearCtx<'_>,
+    pending_linear_temps: &mut Vec<(String, Span)>,
+) {
+    let sub_ty = (ctx.infer_ty_name)(sub, var_ty_names);
+    if let Some(ref tn) = sub_ty {
+        // If `sub` evaluated to a non-linear type (e.g. `consume(t) -> Int` in
+        // `combine(consume(t), await tick())`), any consumed resource is already gone!
+        if !is_linear_ty_name(tn, ctx.linear_records) {
+            return;
+        }
+        // Even when the callee parameter/receiver *borrows*, a fresh linear temporary
+        // (e.g. `mint()` in `borrow(mint(), await tick())` or `mint().peek(await tick())`)
+        // has no named entry in `live_after` and remains live across sibling evaluation!
+        if borrows {
+            if let ExprKind::Ident(id) = &sub.kind
+                && live_after.contains_key(id)
+            {
+                return;
+            }
+            pending_linear_temps.push((tn.clone(), sub.span));
+            return;
+        }
+        let before_len = pending_linear_temps.len();
+        for (k, (ty, sp)) in live_before {
+            if !live_after.contains_key(k) {
+                pending_linear_temps.push((format!("{} ({})", k, ty), *sp));
+            }
+        }
+        if pending_linear_temps.len() == before_len {
+            pending_linear_temps.push((tn.clone(), sub.span));
+        }
+        return;
+    }
+    if !borrows
+        && matches!(
+            &sub.kind,
+            ExprKind::Ident(_)
+                | ExprKind::Tuple(_)
+                | ExprKind::RecordLit { .. }
+                | ExprKind::List(_)
+                | ExprKind::If { .. }
+                | ExprKind::Match { .. }
+                | ExprKind::Block(_)
+        )
+    {
+        for (k, (ty, sp)) in live_before {
+            if !live_after.contains_key(k) {
+                pending_linear_temps.push((format!("{} ({})", k, ty), *sp));
+            }
+        }
+    }
+}
+
+/// Returns `true` iff every control-flow path through `expr` definitely returns/exits.
+#[allow(clippy::too_many_arguments)]
+fn consume_linear_expr<'a>(
+    expr: &'a Expr,
+    ctx: &LinearCtx<'_>,
     var_ty_names: &mut BTreeMap<String, String>,
     live: &mut BTreeMap<String, (String, Span)>,
     consumed: &mut BTreeMap<String, (String, Span)>,
+    active_defers: &mut Vec<(&'a Block, usize)>,
     in_move_pos: bool,
+    loop_depth: usize,
     diags: &mut Vec<Diagnostic>,
-) {
+) -> bool {
     match &expr.kind {
         ExprKind::Ident(s) => {
             if let Some((ty, _)) = consumed.get(s) {
-                diags.push(Diagnostic {
-                    code: "E0821".into(),
-                    message: format!(
-                        "use-after-consume of linear resource `{}` of type `{}` in `{}`",
-                        s, ty, fn_name
-                    ),
-                    span: expr.span,
-                    notes: vec!["a linear resource can be consumed at most once".into()],
-                    counterexample: BTreeMap::new(),
-                });
+                if !ctx.e0821_exempt_params.contains(s) {
+                    diags.push(Diagnostic {
+                        code: "E0821".into(),
+                        message: format!(
+                            "use-after-consume of linear resource `{}` of type `{}` in `{}`",
+                            s, ty, ctx.fn_name
+                        ),
+                        span: expr.span,
+                        notes: vec!["a linear resource can be consumed at most once".into()],
+                        counterexample: BTreeMap::new(),
+                    });
+                }
             } else if in_move_pos {
                 if let Some((ty, sp)) = live.remove(s) {
                     consumed.insert(s.clone(), (ty, sp));
                 }
             }
+            false
         }
         ExprKind::Field { target, .. } | ExprKind::TupleIndex { target, .. } => {
             consume_linear_expr(
                 target,
-                fn_name,
-                linear_records,
-                linear_enum_payloads,
-                all_variants_linear_enums,
-                infer_ty_name,
-                is_param_borrowing,
+                ctx,
                 var_ty_names,
                 live,
                 consumed,
+                active_defers,
                 false,
+                loop_depth,
                 diags,
             );
+            false
         }
         ExprKind::Call { callee, args } => {
             let mut pending_linear_temps: Vec<(String, Span)> = Vec::new();
             if let ExprKind::Field { target, .. } = &callee.kind {
-                let recv_borrows = is_param_borrowing(expr, 0, var_ty_names);
+                let recv_borrows = (ctx.is_param_borrowing)(expr, 0, var_ty_names);
                 let live_before = live.clone();
                 consume_linear_expr(
                     target,
-                    fn_name,
-                    linear_records,
-                    linear_enum_payloads,
-                    all_variants_linear_enums,
-                    infer_ty_name,
-                    is_param_borrowing,
+                    ctx,
                     var_ty_names,
                     live,
                     consumed,
+                    active_defers,
                     !recv_borrows,
+                    loop_depth,
                     diags,
                 );
-                if !recv_borrows {
-                    for (k, (ty, sp)) in &live_before {
-                        if !live.contains_key(k) {
-                            pending_linear_temps.push((format!("{} ({})", k, ty), *sp));
-                        }
-                    }
-                    if pending_linear_temps.is_empty()
-                        && let Some(tn) = infer_ty_name(target, var_ty_names)
-                        && is_linear_ty_name(&tn, linear_records)
-                    {
-                        pending_linear_temps.push((tn, target.span));
-                    }
-                }
+                record_pending_linear_temp(
+                    target,
+                    recv_borrows,
+                    &live_before,
+                    live,
+                    var_ty_names,
+                    ctx,
+                    &mut pending_linear_temps,
+                );
                 for (i, a) in args.iter().enumerate() {
                     if !pending_linear_temps.is_empty()
                         && let Some(aw_sp) = expr_contains_await(&a.value)
@@ -1090,7 +1267,7 @@ fn consume_linear_expr(
                                 code: "E0862".into(),
                                 message: format!(
                                     "linear resource `{}` cannot be held live across `await` in `{}`",
-                                    desc, fn_name
+                                    desc, ctx.fn_name
                                 ),
                                 span: aw_sp,
                                 notes: vec![
@@ -1100,50 +1277,39 @@ fn consume_linear_expr(
                             });
                         }
                     }
-                    let arg_borrows = is_param_borrowing(expr, i + 1, var_ty_names);
+                    let arg_borrows = (ctx.is_param_borrowing)(expr, i + 1, var_ty_names);
                     let live_before_a = live.clone();
                     consume_linear_expr(
                         &a.value,
-                        fn_name,
-                        linear_records,
-                        linear_enum_payloads,
-                        all_variants_linear_enums,
-                        infer_ty_name,
-                        is_param_borrowing,
+                        ctx,
                         var_ty_names,
                         live,
                         consumed,
+                        active_defers,
                         !arg_borrows,
+                        loop_depth,
                         diags,
                     );
-                    if !arg_borrows {
-                        let before_len = pending_linear_temps.len();
-                        for (k, (ty, sp)) in &live_before_a {
-                            if !live.contains_key(k) {
-                                pending_linear_temps.push((format!("{} ({})", k, ty), *sp));
-                            }
-                        }
-                        if pending_linear_temps.len() == before_len
-                            && let Some(tn) = infer_ty_name(&a.value, var_ty_names)
-                            && is_linear_ty_name(&tn, linear_records)
-                        {
-                            pending_linear_temps.push((tn, a.value.span));
-                        }
-                    }
+                    record_pending_linear_temp(
+                        &a.value,
+                        arg_borrows,
+                        &live_before_a,
+                        live,
+                        var_ty_names,
+                        ctx,
+                        &mut pending_linear_temps,
+                    );
                 }
             } else {
                 consume_linear_expr(
                     callee,
-                    fn_name,
-                    linear_records,
-                    linear_enum_payloads,
-                    all_variants_linear_enums,
-                    infer_ty_name,
-                    is_param_borrowing,
+                    ctx,
                     var_ty_names,
                     live,
                     consumed,
+                    active_defers,
                     false,
+                    loop_depth,
                     diags,
                 );
                 for (i, a) in args.iter().enumerate() {
@@ -1155,7 +1321,7 @@ fn consume_linear_expr(
                                 code: "E0862".into(),
                                 message: format!(
                                     "linear resource `{}` cannot be held live across `await` in `{}`",
-                                    desc, fn_name
+                                    desc, ctx.fn_name
                                 ),
                                 span: aw_sp,
                                 notes: vec![
@@ -1165,38 +1331,31 @@ fn consume_linear_expr(
                             });
                         }
                     }
-                    let arg_borrows = is_param_borrowing(expr, i, var_ty_names);
+                    let arg_borrows = (ctx.is_param_borrowing)(expr, i, var_ty_names);
                     let live_before_a = live.clone();
                     consume_linear_expr(
                         &a.value,
-                        fn_name,
-                        linear_records,
-                        linear_enum_payloads,
-                        all_variants_linear_enums,
-                        infer_ty_name,
-                        is_param_borrowing,
+                        ctx,
                         var_ty_names,
                         live,
                         consumed,
+                        active_defers,
                         !arg_borrows,
+                        loop_depth,
                         diags,
                     );
-                    if !arg_borrows {
-                        let before_len = pending_linear_temps.len();
-                        for (k, (ty, sp)) in &live_before_a {
-                            if !live.contains_key(k) {
-                                pending_linear_temps.push((format!("{} ({})", k, ty), *sp));
-                            }
-                        }
-                        if pending_linear_temps.len() == before_len
-                            && let Some(tn) = infer_ty_name(&a.value, var_ty_names)
-                            && is_linear_ty_name(&tn, linear_records)
-                        {
-                            pending_linear_temps.push((tn, a.value.span));
-                        }
-                    }
+                    record_pending_linear_temp(
+                        &a.value,
+                        arg_borrows,
+                        &live_before_a,
+                        live,
+                        var_ty_names,
+                        ctx,
+                        &mut pending_linear_temps,
+                    );
                 }
             }
+            false
         }
         ExprKind::RecordLit { fields, .. } => {
             let mut pending_linear_temps: Vec<(String, Span)> = Vec::new();
@@ -1209,7 +1368,7 @@ fn consume_linear_expr(
                             code: "E0862".into(),
                             message: format!(
                                 "linear resource `{}` cannot be held live across `await` in `{}`",
-                                desc, fn_name
+                                desc, ctx.fn_name
                             ),
                             span: aw_sp,
                             notes: vec![
@@ -1222,31 +1381,26 @@ fn consume_linear_expr(
                 let live_before = live.clone();
                 consume_linear_expr(
                     v,
-                    fn_name,
-                    linear_records,
-                    linear_enum_payloads,
-                    all_variants_linear_enums,
-                    infer_ty_name,
-                    is_param_borrowing,
+                    ctx,
                     var_ty_names,
                     live,
                     consumed,
+                    active_defers,
                     true,
+                    loop_depth,
                     diags,
                 );
-                let before_len = pending_linear_temps.len();
-                for (k, (ty, sp)) in &live_before {
-                    if !live.contains_key(k) {
-                        pending_linear_temps.push((format!("{} ({})", k, ty), *sp));
-                    }
-                }
-                if pending_linear_temps.len() == before_len
-                    && let Some(tn) = infer_ty_name(v, var_ty_names)
-                    && is_linear_ty_name(&tn, linear_records)
-                {
-                    pending_linear_temps.push((tn, v.span));
-                }
+                record_pending_linear_temp(
+                    v,
+                    false,
+                    &live_before,
+                    live,
+                    var_ty_names,
+                    ctx,
+                    &mut pending_linear_temps,
+                );
             }
+            false
         }
         ExprKind::List(es) | ExprKind::Tuple(es) => {
             let mut pending_linear_temps: Vec<(String, Span)> = Vec::new();
@@ -1259,7 +1413,7 @@ fn consume_linear_expr(
                             code: "E0862".into(),
                             message: format!(
                                 "linear resource `{}` cannot be held live across `await` in `{}`",
-                                desc, fn_name
+                                desc, ctx.fn_name
                             ),
                             span: aw_sp,
                             notes: vec![
@@ -1272,51 +1426,62 @@ fn consume_linear_expr(
                 let live_before = live.clone();
                 consume_linear_expr(
                     e,
-                    fn_name,
-                    linear_records,
-                    linear_enum_payloads,
-                    all_variants_linear_enums,
-                    infer_ty_name,
-                    is_param_borrowing,
+                    ctx,
                     var_ty_names,
                     live,
                     consumed,
+                    active_defers,
                     true,
+                    loop_depth,
                     diags,
                 );
-                let before_len = pending_linear_temps.len();
-                for (k, (ty, sp)) in &live_before {
-                    if !live.contains_key(k) {
-                        pending_linear_temps.push((format!("{} ({})", k, ty), *sp));
-                    }
-                }
-                if pending_linear_temps.len() == before_len
-                    && let Some(tn) = infer_ty_name(e, var_ty_names)
-                    && is_linear_ty_name(&tn, linear_records)
-                {
-                    pending_linear_temps.push((tn, e.span));
-                }
+                record_pending_linear_temp(
+                    e,
+                    false,
+                    &live_before,
+                    live,
+                    var_ty_names,
+                    ctx,
+                    &mut pending_linear_temps,
+                );
             }
+            false
         }
         ExprKind::Match { scrutinee, arms } => {
-            let scrut_ty = infer_ty_name(scrutinee, var_ty_names);
+            let scrut_ty = (ctx.infer_ty_name)(scrutinee, var_ty_names);
             let scrut_is_linear = scrut_ty
                 .as_deref()
-                .is_some_and(|t| is_linear_ty_name(t, linear_records));
+                .is_some_and(|t| is_linear_ty_name(t, ctx.linear_records));
+            let pre_scrut_live = live.clone();
             consume_linear_expr(
                 scrutinee,
-                fn_name,
-                linear_records,
-                linear_enum_payloads,
-                all_variants_linear_enums,
-                infer_ty_name,
-                is_param_borrowing,
+                ctx,
                 var_ty_names,
                 live,
                 consumed,
+                active_defers,
                 scrut_is_linear,
+                loop_depth,
                 diags,
             );
+            // Track the linear scrutinee while arm guards evaluate so non-binding/wildcard
+            // guards like `_ if await ready()` still see the scrutinee as live across `await`.
+            let mut moved_scrut_entries: Vec<(String, (String, Span))> = Vec::new();
+            if scrut_is_linear {
+                for (k, v) in &pre_scrut_live {
+                    if !live.contains_key(k) {
+                        moved_scrut_entries.push((k.clone(), v.clone()));
+                    }
+                }
+                if moved_scrut_entries.is_empty()
+                    && let Some(ref sty) = scrut_ty
+                {
+                    moved_scrut_entries.push((
+                        "<match scrutinee>".to_string(),
+                        (sty.clone(), scrutinee.span),
+                    ));
+                }
+            }
             let pre_live = live.clone();
             let mut merged_live: BTreeMap<String, (String, Span)> = BTreeMap::new();
             let mut all_cons: Vec<BTreeMap<String, (String, Span)>> = Vec::new();
@@ -1331,10 +1496,10 @@ fn consume_linear_expr(
                         bind_linear_pattern(
                             pat,
                             sty,
-                            fn_name,
-                            linear_records,
-                            linear_enum_payloads,
-                            all_variants_linear_enums,
+                            ctx.fn_name,
+                            ctx.linear_records,
+                            ctx.linear_enum_payloads,
+                            ctx.all_variants_linear_enums,
                             &mut arm_tys,
                             &mut arm_live,
                             &mut arm_cons,
@@ -1346,27 +1511,29 @@ fn consume_linear_expr(
                 if let Some(guard) = &arm.guard {
                     let mut guard_live = arm_live.clone();
                     let mut guard_cons = arm_cons.clone();
+                    if scrut_is_linear && arm_locals.is_empty() {
+                        for (sk, sv) in &moved_scrut_entries {
+                            guard_live.entry(sk.clone()).or_insert_with(|| sv.clone());
+                        }
+                    }
                     consume_linear_expr(
                         guard,
-                        fn_name,
-                        linear_records,
-                        linear_enum_payloads,
-                        all_variants_linear_enums,
-                        infer_ty_name,
-                        is_param_borrowing,
+                        ctx,
                         &mut arm_tys,
                         &mut guard_live,
                         &mut guard_cons,
+                        active_defers,
                         false,
+                        loop_depth,
                         diags,
                     );
                     for (k, (ty, sp)) in arm_live.iter() {
-                        if !guard_live.contains_key(k) {
+                        if !guard_live.contains_key(k) && !ctx.e0821_exempt_params.contains(k) {
                             diags.push(Diagnostic {
                                 code: "E0821".into(),
                                 message: format!(
                                     "linear resource `{}` of type `{}` cannot be consumed inside a `match` guard in `{}`",
-                                    k, ty, fn_name
+                                    k, ty, ctx.fn_name
                                 ),
                                 span: *sp,
                                 notes: vec!["a failed match guard falls through to subsequent arms; consume linear resources inside arm bodies instead".into()],
@@ -1379,32 +1546,25 @@ fn consume_linear_expr(
                 if let ExprKind::Block(ablk) = &arm.body.kind {
                     check_linear_block(
                         ablk,
-                        fn_name,
-                        linear_records,
-                        linear_enum_payloads,
-                        all_variants_linear_enums,
-                        infer_ty_name,
-                        is_param_borrowing,
+                        ctx,
                         &mut arm_tys,
                         &mut arm_live,
                         &mut arm_cons,
+                        active_defers,
                         &mut arm_ret,
-                        false,
+                        loop_depth,
                         diags,
                     );
                 } else {
-                    consume_linear_expr(
+                    arm_ret = consume_linear_expr(
                         &arm.body,
-                        fn_name,
-                        linear_records,
-                        linear_enum_payloads,
-                        all_variants_linear_enums,
-                        infer_ty_name,
-                        is_param_borrowing,
+                        ctx,
                         &mut arm_tys,
                         &mut arm_live,
                         &mut arm_cons,
+                        active_defers,
                         in_move_pos,
+                        loop_depth,
                         diags,
                     );
                 }
@@ -1415,7 +1575,7 @@ fn consume_linear_expr(
                                 code: "E0821".into(),
                                 message: format!(
                                     "linear resource `{}` of type `{}` bound in `match` arm of `{}` is dropped without being consumed",
-                                    local, ty, fn_name
+                                    local, ty, ctx.fn_name
                                 ),
                                 span: sp,
                                 notes: vec![format!("consume or return `{}` inside the `match` arm", local)],
@@ -1437,21 +1597,21 @@ fn consume_linear_expr(
                     }
                 }
                 *live = merged_live;
+                false
+            } else {
+                !arms.is_empty()
             }
         }
         ExprKind::If { cond, then_block, else_branch } => {
             consume_linear_expr(
                 cond,
-                fn_name,
-                linear_records,
-                linear_enum_payloads,
-                all_variants_linear_enums,
-                infer_ty_name,
-                is_param_borrowing,
+                ctx,
                 var_ty_names,
                 live,
                 consumed,
+                active_defers,
                 false,
+                loop_depth,
                 diags,
             );
             let mut live_t = live.clone();
@@ -1459,17 +1619,13 @@ fn consume_linear_expr(
             let mut ret_t = false;
             check_linear_block(
                 then_block,
-                fn_name,
-                linear_records,
-                linear_enum_payloads,
-                all_variants_linear_enums,
-                infer_ty_name,
-                is_param_borrowing,
+                ctx,
                 &mut var_ty_names.clone(),
                 &mut live_t,
                 &mut cons_t,
+                active_defers,
                 &mut ret_t,
-                false,
+                loop_depth,
                 diags,
             );
             if let Some(eb) = else_branch {
@@ -1479,34 +1635,31 @@ fn consume_linear_expr(
                 if let ExprKind::Block(eblk) = &eb.kind {
                     check_linear_block(
                         eblk,
-                        fn_name,
-                        linear_records,
-                        linear_enum_payloads,
-                        all_variants_linear_enums,
-                        infer_ty_name,
-                        is_param_borrowing,
+                        ctx,
                         &mut var_ty_names.clone(),
                         &mut live_e,
                         &mut cons_e,
+                        active_defers,
                         &mut ret_e,
-                        false,
+                        loop_depth,
                         diags,
                     );
                 } else {
-                    consume_linear_expr(
+                    ret_e = consume_linear_expr(
                         eb,
-                        fn_name,
-                        linear_records,
-                        linear_enum_payloads,
-                        all_variants_linear_enums,
-                        infer_ty_name,
-                        is_param_borrowing,
+                        ctx,
                         &mut var_ty_names.clone(),
                         &mut live_e,
                         &mut cons_e,
+                        active_defers,
                         in_move_pos,
+                        loop_depth,
                         diags,
                     );
+                }
+                if ret_t && ret_e {
+                    live.clear();
+                    return true;
                 }
                 let mut merged_live = BTreeMap::new();
                 if !ret_t {
@@ -1526,54 +1679,52 @@ fn consume_linear_expr(
                     }
                 }
                 *live = merged_live;
-            } else if !ret_t {
-                for (k, (ty, sp)) in live.iter() {
-                    if !live_t.contains_key(k) {
-                        diags.push(Diagnostic {
-                            code: "E0821".into(),
-                            message: format!(
-                                "linear resource `{}` of type `{}` is consumed inside `if` branch without `else` in `{}`",
-                                k, ty, fn_name
-                            ),
-                            span: *sp,
-                            notes: vec!["consume the resource on both `if` and `else` branches or return inside the `if` branch".into()],
-                            counterexample: BTreeMap::new(),
-                        });
+                false
+            } else {
+                if !ret_t {
+                    for (k, (ty, sp)) in live.iter() {
+                        if !live_t.contains_key(k) && !ctx.e0821_exempt_params.contains(k) {
+                            diags.push(Diagnostic {
+                                code: "E0821".into(),
+                                message: format!(
+                                    "linear resource `{}` of type `{}` is consumed inside `if` branch without `else` in `{}`",
+                                    k, ty, ctx.fn_name
+                                ),
+                                span: *sp,
+                                notes: vec!["consume the resource on both `if` and `else` branches or return inside the `if` branch".into()],
+                                counterexample: BTreeMap::new(),
+                            });
+                        }
                     }
                 }
+                false
             }
         }
         ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
             let mut r = false;
             check_linear_block(
                 b,
-                fn_name,
-                linear_records,
-                linear_enum_payloads,
-                all_variants_linear_enums,
-                infer_ty_name,
-                is_param_borrowing,
+                ctx,
                 var_ty_names,
                 live,
                 consumed,
+                active_defers,
                 &mut r,
-                false,
+                loop_depth,
                 diags,
             );
+            r
         }
         ExprKind::Binary { op, left, right } => {
             consume_linear_expr(
                 left,
-                fn_name,
-                linear_records,
-                linear_enum_payloads,
-                all_variants_linear_enums,
-                infer_ty_name,
-                is_param_borrowing,
+                ctx,
                 var_ty_names,
                 live,
                 consumed,
+                active_defers,
                 false,
+                loop_depth,
                 diags,
             );
             if matches!(op, BinOp::And | BinOp::Or | BinOp::Implies) {
@@ -1581,25 +1732,22 @@ fn consume_linear_expr(
                 let mut cons_r = consumed.clone();
                 consume_linear_expr(
                     right,
-                    fn_name,
-                    linear_records,
-                    linear_enum_payloads,
-                    all_variants_linear_enums,
-                    infer_ty_name,
-                    is_param_borrowing,
+                    ctx,
                     var_ty_names,
                     &mut live_r,
                     &mut cons_r,
+                    active_defers,
                     false,
+                    loop_depth,
                     diags,
                 );
                 for (k, (ty, sp)) in live.iter() {
-                    if !live_r.contains_key(k) {
+                    if !live_r.contains_key(k) && !ctx.e0821_exempt_params.contains(k) {
                         diags.push(Diagnostic {
                             code: "E0821".into(),
                             message: format!(
                                 "linear resource `{}` of type `{}` is conditionally consumed in short-circuit right-hand side in `{}`",
-                                k, ty, fn_name
+                                k, ty, ctx.fn_name
                             ),
                             span: *sp,
                             notes: vec!["short-circuit `&&`/`||`/`=>` may skip the right-hand side; consume linear resources unconditionally or in both `if`/`else` branches".into()],
@@ -1610,72 +1758,84 @@ fn consume_linear_expr(
             } else {
                 consume_linear_expr(
                     right,
-                    fn_name,
-                    linear_records,
-                    linear_enum_payloads,
-                    all_variants_linear_enums,
-                    infer_ty_name,
-                    is_param_borrowing,
+                    ctx,
                     var_ty_names,
                     live,
                     consumed,
+                    active_defers,
                     false,
+                    loop_depth,
                     diags,
                 );
             }
+            false
         }
         ExprKind::Try(e) => {
             consume_linear_expr(
                 e,
-                fn_name,
-                linear_records,
-                linear_enum_payloads,
-                all_variants_linear_enums,
-                infer_ty_name,
-                is_param_borrowing,
+                ctx,
                 var_ty_names,
                 live,
                 consumed,
+                active_defers,
                 in_move_pos,
+                loop_depth,
                 diags,
             );
-            // Early-return propagation `?` while holding an ALREADY-live linear resource would drop it on the Err path!
-            for (v, (ty, _)) in live.iter() {
+            // Early-return propagation `?` runs enclosing `defer` blocks on the error path;
+            // any linear resource still live after defers would be dropped!
+            let mut try_live = live.clone();
+            let mut try_cons = consumed.clone();
+            let mut try_tys = var_ty_names.clone();
+            let mut scratch_diags = Vec::new();
+            let defers_to_run: Vec<&Block> = active_defers.iter().map(|(b, _)| *b).collect();
+            run_deferred_blocks(
+                &defers_to_run,
+                ctx,
+                &mut try_tys,
+                &mut try_live,
+                &mut try_cons,
+                &mut scratch_diags,
+            );
+            for (v, (ty, _)) in try_live.iter() {
+                if ctx.e0821_exempt_params.contains(v) {
+                    continue;
+                }
                 diags.push(Diagnostic {
                     code: "E0821".into(),
                     message: format!(
                         "`?` early return in `{}` would drop unconsumed linear resource `{}` of type `{}`",
-                        fn_name, v, ty
+                        ctx.fn_name, v, ty
                     ),
                     span: expr.span,
                     notes: vec!["handle the error explicitly (consuming/rolling back the linear resource) instead of using `?` while it is live".into()],
                     counterexample: BTreeMap::new(),
                 });
             }
+            false
         }
         ExprKind::Await(e) => {
             consume_linear_expr(
                 e,
-                fn_name,
-                linear_records,
-                linear_enum_payloads,
-                all_variants_linear_enums,
-                infer_ty_name,
-                is_param_borrowing,
+                ctx,
                 var_ty_names,
                 live,
                 consumed,
+                active_defers,
                 false,
+                loop_depth,
                 diags,
             );
             // VF-08 / DEF-156 (`E0862`): Any `@linear` resource live across an `await`
-            // suspension point risks silent drop/leak if the stackless coroutine frame is cancelled.
+            // suspension point (including owned `@mem.consume` params, owning-method `self`,
+            // defer-scheduled locals, and match scrutinees during guards) risks silent drop/leak
+            // if the stackless coroutine frame is cancelled.
             for (v, (ty, _)) in live.iter() {
                 diags.push(Diagnostic {
                     code: "E0862".into(),
                     message: format!(
                         "linear resource `{}` of type `{}` cannot be held live across `await` in `{}`",
-                        v, ty, fn_name
+                        v, ty, ctx.fn_name
                     ),
                     span: expr.span,
                     notes: vec![
@@ -1684,6 +1844,7 @@ fn consume_linear_expr(
                     counterexample: BTreeMap::new(),
                 });
             }
+            false
         }
         ExprKind::Unary { expr: e, .. }
         | ExprKind::Cast { expr: e, .. }
@@ -1692,49 +1853,41 @@ fn consume_linear_expr(
         | ExprKind::GenericInst { expr: e, .. } => {
             consume_linear_expr(
                 e,
-                fn_name,
-                linear_records,
-                linear_enum_payloads,
-                all_variants_linear_enums,
-                infer_ty_name,
-                is_param_borrowing,
+                ctx,
                 var_ty_names,
                 live,
                 consumed,
+                active_defers,
                 in_move_pos,
+                loop_depth,
                 diags,
-            );
+            )
         }
         ExprKind::Index { target: a, index: b } | ExprKind::Range { start: a, end: b } => {
             consume_linear_expr(
                 a,
-                fn_name,
-                linear_records,
-                linear_enum_payloads,
-                all_variants_linear_enums,
-                infer_ty_name,
-                is_param_borrowing,
+                ctx,
                 var_ty_names,
                 live,
                 consumed,
+                active_defers,
                 false,
+                loop_depth,
                 diags,
             );
             consume_linear_expr(
                 b,
-                fn_name,
-                linear_records,
-                linear_enum_payloads,
-                all_variants_linear_enums,
-                infer_ty_name,
-                is_param_borrowing,
+                ctx,
                 var_ty_names,
                 live,
                 consumed,
+                active_defers,
                 false,
+                loop_depth,
                 diags,
             );
+            false
         }
-        _ => {}
+        _ => false,
     }
 }

@@ -484,19 +484,7 @@ impl LowerCtx {
                     "Int8" | "Int16" | "Int32" | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte"
                 ) =>
             {
-                let iv = Expr {
-                    kind: ExprKind::Wrapping(Block {
-                        stmts: Vec::new(),
-                        tail: Some(Box::new(Expr {
-                            kind: ExprKind::Cast { expr: Box::new(val), ty: named_ty("Int") },
-                            span: sp,
-                            id: Default::default(),
-                        })),
-                        span: sp,
-                    }),
-                    span: sp,
-                    id: Default::default(),
-                };
+                let iv = self.wrap_synth_cast(val, named_ty("Int"), sp);
                 Some(mask_expr(fnv_mix(Expr { kind: ExprKind::Int(2166136261), span: sp , id: Default::default() }, iv)))
             }
             TypeExpr::Named { name, .. } if name == "Bool" => Some(Expr {
@@ -811,19 +799,8 @@ impl LowerCtx {
                     "Int8" | "Int16" | "Int32" | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte"
                 ) =>
             {
-                Some(mk_call("int_to_text", vec![Expr {
-                    kind: ExprKind::Wrapping(Block {
-                        stmts: Vec::new(),
-                        tail: Some(Box::new(Expr {
-                            kind: ExprKind::Cast { expr: Box::new(val), ty: named_ty("Int") },
-                            span: sp,
-                            id: Default::default(),
-                        })),
-                        span: sp,
-                    }),
-                    span: sp,
-                    id: Default::default(),
-                }]))
+                let iv = self.wrap_synth_cast(val, named_ty("Int"), sp);
+                Some(mk_call("int_to_text", vec![iv]))
             }
             TypeExpr::Named { name, .. } if matches!(name.as_str(), "Float" | "Float64") => {
                 Some(mk_call("float_to_text", vec![val]))

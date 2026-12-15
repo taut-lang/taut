@@ -59,6 +59,11 @@ pub struct CfgAuditSpec {
     pub borrow_fns: BTreeSet<String>,
     /// Functions/methods annotated `@mem.consume` (explicit linear consumers).
     pub consume_fns: BTreeSet<String>,
+    /// Functions/methods whose return type directly or transitively carries a linear type.
+    pub linear_ret_fns: BTreeSet<String>,
+    /// `(enum_name, variant_name)` pairs for linear enums whose variant payload does NOT
+    /// contain any linear field (e.g. unit/empty variants like `TxWrap.Empty`, `Option.None`).
+    pub non_linear_enum_variants: BTreeSet<(String, String)>,
 }
 
 impl CfgAuditSpec {
@@ -162,6 +167,54 @@ impl CfgAuditSpec {
                         spec.linear_enums.insert(e.name.clone());
                         changed = true;
                     }
+                }
+            }
+        }
+        // Record non-linear variants of linear enums so matching e.g. `TxWrap.Empty` or `Option.None`
+        // consumes the scrutinee slot cleanly on the matching branch without requiring `EnumFieldLoad`.
+        for item in &program.items {
+            if let taut_syntax::Item::Enum(e) = item
+                && spec.linear_enums.contains(&e.name)
+            {
+                for v in &e.variants {
+                    let has_lin = v.fields.iter().any(|f| {
+                        type_mentions_any(&f.ty, &spec.linear_records, &spec.linear_enums)
+                    });
+                    if !has_lin {
+                        spec.non_linear_enum_variants
+                            .insert((e.name.clone(), v.name.clone()));
+                    }
+                }
+            }
+        }
+        // Record functions and methods returning a linear record/enum (or wrapper carrying one)
+        // so MIR CFG audit tracks factory-produced linear locals and unbound SSA temporaries.
+        if !spec.linear_records.is_empty() || !spec.linear_enums.is_empty() {
+            for item in &program.items {
+                match item {
+                    taut_syntax::Item::Fn(f) => {
+                        if f.ret_ty.as_ref().is_some_and(|rt| {
+                            type_mentions_any(rt, &spec.linear_records, &spec.linear_enums)
+                        }) {
+                            spec.linear_ret_fns.insert(f.name.clone());
+                        }
+                    }
+                    taut_syntax::Item::Impl(imp) => {
+                        let tname = imp.target_ty.display_name();
+                        let base_tname = tname.split('[').next().unwrap_or(&tname).trim();
+                        for m in &imp.methods {
+                            if m.ret_ty.as_ref().is_some_and(|rt| {
+                                type_mentions_any(rt, &spec.linear_records, &spec.linear_enums)
+                            }) {
+                                spec.linear_ret_fns.insert(format!("{}.{}", tname, m.name));
+                                spec.linear_ret_fns
+                                    .insert(format!("{}__{}", base_tname, m.name));
+                                spec.linear_ret_fns
+                                    .insert(format!("{}::{}", base_tname, m.name));
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -453,19 +506,29 @@ fn audit_linear_cfg(
     if mf.blocks.is_empty() {
         return;
     }
-    // Bail out conservatively on functions with non-`await` `MirInst::Unsupported` (incomplete CFG).
-    if mf.blocks.iter().any(|bb| {
+    // Note whether the function contains any non-`await` `MirInst::Unsupported` (incomplete CFG).
+    // Do NOT bail out of the whole audit: suppress only `E0821` leak/use-after-consume checks
+    // while still running `E0862` suspension safety on every reachable `await` point!
+    let has_non_await_unsupported = mf.blocks.iter().any(|bb| {
         bb.insts.iter().any(|i| {
             matches!(i, MirInst::Unsupported { reason, .. } if reason != "`await` suspension point")
         })
-    }) {
-        return;
-    }
+    });
 
     let inout_set: BTreeSet<usize> = mf.inout_params.iter().copied().collect();
+    let inout_param_names: BTreeSet<String> = mf
+        .params
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, (pname, _))| inout_set.contains(&idx).then_some(pname.clone()))
+        .collect();
     let is_consume_fn = spec.consume_fns.contains(&mf.name);
     let is_borrow_fn = spec.borrow_fns.contains(&mf.name);
     let mut entry_state: BTreeMap<String, LinearSlotState> = BTreeMap::new();
+    // Owned `@mem.consume` params and owning-method `self` are exempted from `E0821` drop
+    // diagnostics, but MUST remain tracked in `entry_state` so awaiting before consuming them
+    // still triggers `E0862`.
+    let mut e0821_exempt_params: BTreeSet<String> = BTreeSet::new();
     for (idx, (pname, pty)) in mf.params.iter().enumerate() {
         let base_pty = pty.split('[').next().unwrap_or(pty).trim();
         let is_own_method = pname == "self"
@@ -474,21 +537,25 @@ fn audit_linear_cfg(
                 || mf.name.starts_with(&format!("{}__", base_pty))
                 || mf.name.starts_with(&format!("{}::", base_pty)));
         if !inout_set.contains(&idx)
-            && !is_consume_fn
             && !is_borrow_fn
-            && !is_own_method
             && spec.is_linear_type_str(pty)
         {
             entry_state.insert(pname.clone(), LinearSlotState::Live(Span::default()));
+            if is_consume_fn || is_own_method {
+                e0821_exempt_params.insert(pname.clone());
+            }
         }
     }
 
-    // Track whether this function even touches any linear type at all (fast O(1) skip for non-linear fns).
+    // Track whether this function touches any linear type at all (fast O(1) skip for non-linear fns).
     let touches_linear = !entry_state.is_empty()
+        || mf.local_type_names.values().any(|t| spec.is_linear_type_str(t))
+        || mf.val_type_names.values().any(|t| spec.is_linear_type_str(t))
         || mf.blocks.iter().any(|bb| {
             bb.insts.iter().any(|inst| match inst {
                 MirInst::AllocRecord { record, .. } => spec.linear_records.contains(record),
                 MirInst::AllocEnum { enum_name, .. } => spec.linear_enums.contains(enum_name),
+                MirInst::Call { callee, .. } => spec.linear_ret_fns.contains(callee),
                 _ => false,
             })
         });
@@ -504,13 +571,20 @@ fn audit_linear_cfg(
         .collect();
     let n = mf.blocks.len();
     let mut block_in: Vec<Option<BTreeMap<String, LinearSlotState>>> = vec![None; n];
+    let mut block_in_temps: Vec<Option<BTreeMap<MirVal, Span>>> = vec![None; n];
     block_in[0] = Some(entry_state);
+    block_in_temps[0] = Some(BTreeMap::new());
 
     // Fixed-point forward dataflow over CFG basic blocks.
     let mut worklist = std::collections::VecDeque::new();
     worklist.push_back(0usize);
     let mut iter_budget = n.saturating_mul(16).max(32);
     let mut reported: BTreeSet<(String, usize, String)> = BTreeSet::new();
+    // SSA values are uniquely defined once per function: record whether each linear SSA value
+    // came from a tracked local slot (`Some(slot)`) or is an unbound linear temporary (`None`).
+    let mut val_linear_src: BTreeMap<MirVal, Option<String>> = BTreeMap::new();
+    let mut const_false_vals: BTreeSet<MirVal> = BTreeSet::new();
+    let mut enum_tag_eq_info: BTreeMap<MirVal, (MirVal, String)> = BTreeMap::new();
 
     while let Some(bi) = worklist.pop_front() {
         if iter_budget == 0 {
@@ -520,9 +594,9 @@ fn audit_linear_cfg(
         let Some(mut slots) = block_in[bi].clone() else {
             continue;
         };
+        let mut live_temps = block_in_temps[bi].clone().unwrap_or_default();
         let bb = &mf.blocks[bi];
-        // Map SSA value -> originating linear slot (if loaded from a tracked linear local) or newly allocated linear resource.
-        let mut val_linear_src: BTreeMap<MirVal, Option<String>> = BTreeMap::new();
+        let mut block_aborted = false;
 
         for (inst_idx, inst) in bb.insts.iter().enumerate() {
             let sp = mf
@@ -531,8 +605,42 @@ fn audit_linear_cfg(
                 .copied()
                 .unwrap_or_default();
             match inst {
-                MirInst::AllocRecord { dst, record, .. } if spec.linear_records.contains(record) => {
-                    val_linear_src.insert(*dst, None);
+                MirInst::ConstBool { dst, val: false } => {
+                    const_false_vals.insert(*dst);
+                }
+                MirInst::Trap { .. } => {
+                    block_aborted = true;
+                    break;
+                }
+                MirInst::EnumTagEq {
+                    dst,
+                    target,
+                    variant,
+                } => {
+                    enum_tag_eq_info.insert(*dst, (*target, variant.clone()));
+                }
+                MirInst::AllocRecord {
+                    dst,
+                    record,
+                    fields,
+                    ..
+                } => {
+                    let mut carries_lin = spec.linear_records.contains(record);
+                    for (_, fv) in fields {
+                        if live_temps.remove(fv).is_some() {
+                            carries_lin = true;
+                        }
+                        if let Some(src_opt) = val_linear_src.get(fv).cloned() {
+                            carries_lin = true;
+                            if let Some(src_slot) = src_opt {
+                                slots.insert(src_slot, LinearSlotState::Consumed);
+                            }
+                        }
+                    }
+                    if carries_lin {
+                        val_linear_src.insert(*dst, None);
+                        live_temps.insert(*dst, sp);
+                    }
                 }
                 MirInst::AllocEnum {
                     dst,
@@ -540,31 +648,65 @@ fn audit_linear_cfg(
                     fields,
                     ..
                 } => {
-                    let carries_lin = spec.linear_enums.contains(enum_name)
-                        || fields.iter().any(|fv| val_linear_src.contains_key(fv));
+                    let mut carries_lin = spec.linear_enums.contains(enum_name);
                     for fv in fields {
-                        if let Some(Some(src_slot)) = val_linear_src.get(fv).cloned() {
-                            slots.insert(src_slot, LinearSlotState::Consumed);
+                        if live_temps.remove(fv).is_some() {
+                            carries_lin = true;
+                        }
+                        if let Some(src_opt) = val_linear_src.get(fv).cloned() {
+                            carries_lin = true;
+                            if let Some(src_slot) = src_opt {
+                                slots.insert(src_slot, LinearSlotState::Consumed);
+                            }
                         }
                     }
                     if carries_lin {
                         val_linear_src.insert(*dst, None);
+                        live_temps.insert(*dst, sp);
                     }
                 }
-                MirInst::AllocTuple { dst, elems } => {
-                    let carries_lin = elems.iter().any(|ev| val_linear_src.contains_key(ev));
+                MirInst::AllocTuple { dst, elems } | MirInst::AllocList { dst, elems } => {
+                    let mut carries_lin = false;
                     for ev in elems {
-                        if let Some(Some(src_slot)) = val_linear_src.get(ev).cloned() {
-                            slots.insert(src_slot, LinearSlotState::Consumed);
+                        if live_temps.remove(ev).is_some() {
+                            carries_lin = true;
+                        }
+                        if let Some(src_opt) = val_linear_src.get(ev).cloned() {
+                            carries_lin = true;
+                            if let Some(src_slot) = src_opt {
+                                slots.insert(src_slot, LinearSlotState::Consumed);
+                            }
                         }
                     }
                     if carries_lin {
                         val_linear_src.insert(*dst, None);
+                        live_temps.insert(*dst, sp);
+                    }
+                }
+                MirInst::StoreIndex { val, .. } => {
+                    live_temps.remove(val);
+                    if let Some(Some(src_slot)) = val_linear_src.get(val).cloned() {
+                        slots.insert(src_slot, LinearSlotState::Consumed);
+                    }
+                }
+                MirInst::FieldStore { dst, target, val, .. } => {
+                    live_temps.remove(val);
+                    if let Some(Some(src_slot)) = val_linear_src.get(val).cloned() {
+                        slots.insert(src_slot, LinearSlotState::Consumed);
+                    }
+                    if let Some(src_opt) = val_linear_src.get(target).cloned() {
+                        val_linear_src.insert(*dst, src_opt);
+                    }
+                    if let Some(tsp) = live_temps.remove(target) {
+                        live_temps.insert(*dst, tsp);
                     }
                 }
                 MirInst::LoadLocal { dst, name, .. } => {
                     if let Some(&st) = slots.get(name) {
-                        if st == LinearSlotState::Consumed {
+                        if st == LinearSlotState::Consumed
+                            && !has_non_await_unsupported
+                            && !e0821_exempt_params.contains(name)
+                        {
                             let key = (name.clone(), sp.start, "use-after-consume".into());
                             if reported.insert(key) {
                                 diags.push(CfgAuditDiagnostic {
@@ -585,8 +727,12 @@ fn audit_linear_cfg(
                     }
                 }
                 MirInst::StoreLocal { name, val } => {
+                    let was_live_temp = live_temps.remove(val).is_some();
                     if let Some(prev_st) = slots.get(name).copied() {
-                        if let Some(prev_sp) = prev_st.live_span() {
+                        if let Some(prev_sp) = prev_st.live_span()
+                            && !has_non_await_unsupported
+                            && !e0821_exempt_params.contains(name)
+                        {
                             // Overwriting an unconsumed linear slot leaks the previous resource unless moving itself.
                             let moving_self =
                                 val_linear_src.get(val).and_then(|o| o.as_deref()) == Some(name.as_str());
@@ -609,19 +755,46 @@ fn audit_linear_cfg(
                             }
                         }
                     }
-                    if let Some(src_opt) = val_linear_src.get(val).cloned() {
-                        if let Some(src_slot) = src_opt {
-                            if src_slot != *name {
-                                slots.insert(src_slot, LinearSlotState::Consumed);
-                            }
+                    let val_is_linear = was_live_temp
+                        || val_linear_src.contains_key(val)
+                        || mf
+                            .val_type_names
+                            .get(val)
+                            .is_some_and(|t| spec.is_linear_type_str(t))
+                        || mf
+                            .local_type_names
+                            .get(name)
+                            .is_some_and(|t| spec.is_linear_type_str(t));
+                    if let Some(Some(src_slot)) = val_linear_src.get(val).cloned() {
+                        if src_slot != *name {
+                            slots.insert(src_slot, LinearSlotState::Consumed);
                         }
+                    }
+                    // `inout` parameters are borrowed from the caller and written back on exit,
+                    // so field-mutation writebacks (`StoreLocal("self", updated_self)`) must NOT
+                    // turn an `inout` parameter into an owned callee slot!
+                    if val_is_linear && !inout_param_names.contains(name) {
                         slots.insert(name.clone(), LinearSlotState::Live(sp));
                     }
                 }
-                MirInst::Call { callee, args, .. } => {
+                MirInst::Call {
+                    dst,
+                    callee,
+                    args,
+                    ..
+                } => {
+                    // Unconditional abort (`__mir_assert(false)` emitted for unreachable
+                    // exhaustive-match fallthrough traps): code after this never executes.
+                    if callee == "__mir_assert"
+                        && args.first().is_some_and(|a| const_false_vals.contains(a))
+                    {
+                        block_aborted = true;
+                        break;
+                    }
                     let is_borrow = spec.borrow_fns.contains(callee);
                     let io_params = spec.fn_inout_params.get(callee);
                     for (ai, av) in args.iter().enumerate() {
+                        live_temps.remove(av);
                         if is_borrow || io_params.is_some_and(|s| s.contains(&ai)) {
                             continue;
                         }
@@ -629,8 +802,18 @@ fn audit_linear_cfg(
                             slots.insert(src_slot, LinearSlotState::Consumed);
                         }
                     }
+                    let ret_is_lin = spec.linear_ret_fns.contains(callee)
+                        || mf
+                            .val_type_names
+                            .get(dst)
+                            .is_some_and(|t| spec.is_linear_type_str(t));
+                    if ret_is_lin {
+                        val_linear_src.insert(*dst, None);
+                        live_temps.insert(*dst, sp);
+                    }
                 }
                 MirInst::MethodCall {
+                    dst,
                     receiver,
                     method,
                     args,
@@ -638,6 +821,7 @@ fn audit_linear_cfg(
                     inout_field,
                     ..
                 } => {
+                    live_temps.remove(receiver);
                     if inout_slot.is_none()
                         && inout_field.is_none()
                         && !spec.non_consuming_methods.contains(method)
@@ -647,6 +831,7 @@ fn audit_linear_cfg(
                         }
                     }
                     for (ai, av) in args.iter().enumerate() {
+                        live_temps.remove(av);
                         // Param index for explicit args on a method with `self` is `ai + 1`.
                         let arg_is_inout = spec.fn_inout_params.iter().any(|(k, idxs)| {
                             (k.ends_with(&format!(".{}", method))
@@ -661,15 +846,43 @@ fn audit_linear_cfg(
                             slots.insert(src_slot, LinearSlotState::Consumed);
                         }
                     }
+                    let recv_ty = mf
+                        .val_type_names
+                        .get(receiver)
+                        .map(|s| s.split('[').next().unwrap_or(s).trim());
+                    let ret_is_lin = mf
+                        .val_type_names
+                        .get(dst)
+                        .is_some_and(|t| spec.is_linear_type_str(t))
+                        || recv_ty.is_some_and(|rt| {
+                            spec.linear_ret_fns.contains(&format!("{}.{}", rt, method))
+                                || spec.linear_ret_fns.contains(&format!("{}__{}", rt, method))
+                                || spec.linear_ret_fns.contains(&format!("{}::{}", rt, method))
+                        });
+                    if ret_is_lin {
+                        val_linear_src.insert(*dst, None);
+                        live_temps.insert(*dst, sp);
+                    }
                 }
-                MirInst::EnumFieldLoad { target, .. } | MirInst::TupleLoad { target, .. } => {
+                MirInst::EnumFieldLoad { dst, target, .. }
+                | MirInst::TupleLoad { dst, target, .. } => {
+                    live_temps.remove(target);
                     if let Some(Some(src_slot)) = val_linear_src.get(target).cloned() {
                         slots.insert(src_slot, LinearSlotState::Consumed);
                     }
+                    if mf
+                        .val_type_names
+                        .get(dst)
+                        .is_some_and(|t| spec.is_linear_type_str(t))
+                    {
+                        val_linear_src.insert(*dst, None);
+                        live_temps.insert(*dst, sp);
+                    }
                 }
                 MirInst::Unsupported { reason, .. } if reason == "`await` suspension point" => {
-                    // VF-08 / DEF-156 (`E0862`): Ban live `@linear` resources across `await`
-                    // suspension points (stackless coroutine frame cancellation would silently drop them).
+                    // VF-08 / DEF-156 (`E0862`): Ban live `@linear` resources (both named locals
+                    // including owned `@mem.consume`/`self` params AND unbound SSA temporaries)
+                    // across `await` suspension points.
                     for (sname, st) in &slots {
                         if st.live_span().is_some() {
                             let key = (sname.clone(), sp.start, "linear-across-await".into());
@@ -689,55 +902,141 @@ fn audit_linear_cfg(
                             }
                         }
                     }
+                    for (tmp_val, _tsp) in &live_temps {
+                        let tname = mf
+                            .val_type_names
+                            .get(tmp_val)
+                            .cloned()
+                            .unwrap_or_else(|| format!("%v{}", tmp_val.0));
+                        let key = (format!("%v{}", tmp_val.0), sp.start, "linear-across-await".into());
+                        if reported.insert(key) {
+                            diags.push(CfgAuditDiagnostic {
+                                fn_name: mf.name.clone(),
+                                code: "E0862".into(),
+                                message: format!(
+                                    "linear temporary `{}` cannot be held live across `await` in `{}`",
+                                    tname, mf.name
+                                ),
+                                span: sp,
+                                notes: vec![
+                                    "suspending at `await` may cancel the coroutine frame and silently drop live `@linear` temporaries; evaluate `await` before producing `@linear` values".into(),
+                                ],
+                            });
+                        }
+                    }
                 }
                 _ => {}
             }
         }
 
+        if block_aborted {
+            continue;
+        }
+
         match &bb.term {
             MirTerminator::Return(ret_opt) => {
                 if let Some(rv) = ret_opt {
+                    live_temps.remove(rv);
                     if let Some(Some(src_slot)) = val_linear_src.get(rv).cloned() {
                         slots.insert(src_slot, LinearSlotState::Consumed);
                     }
                 }
-                let term_sp = mf.term_spans.get(&bb.id).copied().unwrap_or_default();
-                for (sname, st) in &slots {
-                    if let Some(live_sp) = st.live_span() {
-                        let key = (sname.clone(), term_sp.start, "return-leak".into());
-                        if reported.insert(key) {
-                            let qualifier = match st {
-                                LinearSlotState::MaybeLive(_) => "may escape unconsumed on some branch",
-                                _ => "dropped without being consumed",
-                            };
-                            diags.push(CfgAuditDiagnostic {
-                                fn_name: mf.name.clone(),
-                                code: "E0821".into(),
-                                message: format!(
-                                    "linear resource `{}` {} before return from `{}`",
-                                    sname, qualifier, mf.name
-                                ),
-                                span: if live_sp.line > 0 { live_sp } else { term_sp },
-                                notes: vec![
-                                    "MIR CFG linear audit: every linear resource must be consumed on all exit paths".into(),
-                                ],
-                            });
+                if !has_non_await_unsupported {
+                    let term_sp = mf.term_spans.get(&bb.id).copied().unwrap_or_default();
+                    for (sname, st) in &slots {
+                        if e0821_exempt_params.contains(sname) {
+                            continue;
+                        }
+                        if let Some(live_sp) = st.live_span() {
+                            let key = (sname.clone(), term_sp.start, "return-leak".into());
+                            if reported.insert(key) {
+                                let qualifier = match st {
+                                    LinearSlotState::MaybeLive(_) => {
+                                        "may escape unconsumed on some branch"
+                                    }
+                                    _ => "dropped without being consumed",
+                                };
+                                diags.push(CfgAuditDiagnostic {
+                                    fn_name: mf.name.clone(),
+                                    code: "E0821".into(),
+                                    message: format!(
+                                        "linear resource `{}` {} before return from `{}`",
+                                        sname, qualifier, mf.name
+                                    ),
+                                    span: if live_sp.line > 0 { live_sp } else { term_sp },
+                                    notes: vec![
+                                        "MIR CFG linear audit: every linear resource must be consumed on all exit paths".into(),
+                                    ],
+                                });
+                            }
                         }
                     }
                 }
             }
             MirTerminator::Unreachable => {}
             MirTerminator::Jump { .. } | MirTerminator::Branch { .. } => {
-                for (tgt, _) in terminator_edges(&bb.term) {
+                let branch_then_nonlin_target: Option<(BlockId, MirVal)> =
+                    if let MirTerminator::Branch { cond, then_bb, .. } = &bb.term
+                        && let Some((target_val, variant)) = enum_tag_eq_info.get(cond)
+                    {
+                        let tgt_ty = mf
+                            .val_type_names
+                            .get(target_val)
+                            .map(|s| s.split('[').next().unwrap_or(s).trim());
+                        let is_nonlin_var = variant == "None"
+                            || tgt_ty.is_some_and(|en| {
+                                spec.non_linear_enum_variants
+                                    .contains(&(en.to_string(), variant.clone()))
+                            });
+                        is_nonlin_var.then_some((*then_bb, *target_val))
+                    } else {
+                        None
+                    };
+                for (tgt, edge_args) in terminator_edges(&bb.term) {
                     if let Some(&tidx) = idx_by_id.get(&tgt) {
-                        let changed = match &mut block_in[tidx] {
+                        let mut out_slots = slots.clone();
+                        let mut out_temps = live_temps.clone();
+                        if let Some((then_bb, target_val)) = branch_then_nonlin_target
+                            && tgt == then_bb
+                        {
+                            out_temps.remove(&target_val);
+                            if let Some(Some(src_slot)) = val_linear_src.get(&target_val).cloned() {
+                                out_slots.insert(src_slot, LinearSlotState::Consumed);
+                            }
+                        }
+                        let target_params = &mf.blocks[tidx].params;
+                        for (pi, arg_val) in edge_args.iter().enumerate() {
+                            let arg_temp_sp = out_temps.remove(arg_val);
+                            let mut moved_linear = arg_temp_sp.is_some();
+                            if let Some(Some(src_slot)) = val_linear_src.get(arg_val).cloned() {
+                                if out_slots
+                                    .get(&src_slot)
+                                    .is_some_and(|st| st.live_span().is_some())
+                                {
+                                    out_slots.insert(src_slot, LinearSlotState::Consumed);
+                                    moved_linear = true;
+                                }
+                            }
+                            if let Some(param) = target_params.get(pi) {
+                                let param_is_lin = moved_linear
+                                    || mf
+                                        .val_type_names
+                                        .get(&param.val)
+                                        .is_some_and(|t| spec.is_linear_type_str(t));
+                                if param_is_lin {
+                                    val_linear_src.insert(param.val, None);
+                                    out_temps.insert(param.val, arg_temp_sp.unwrap_or_default());
+                                }
+                            }
+                        }
+                        let mut changed = match &mut block_in[tidx] {
                             None => {
-                                block_in[tidx] = Some(slots.clone());
+                                block_in[tidx] = Some(out_slots);
                                 true
                             }
                             Some(existing) => {
                                 let mut diff = false;
-                                for (k, &st) in &slots {
+                                for (k, &st) in &out_slots {
                                     let next = match existing.get(k).copied() {
                                         Some(prev) => prev.join(st),
                                         None => st,
@@ -750,6 +1049,20 @@ fn audit_linear_cfg(
                                 diff
                             }
                         };
+                        match &mut block_in_temps[tidx] {
+                            None => {
+                                block_in_temps[tidx] = Some(out_temps);
+                                changed = true;
+                            }
+                            Some(existing_temps) => {
+                                for (tv, tsp) in out_temps {
+                                    if !existing_temps.contains_key(&tv) {
+                                        existing_temps.insert(tv, tsp);
+                                        changed = true;
+                                    }
+                                }
+                            }
+                        }
                         if changed {
                             worklist.push_back(tidx);
                         }

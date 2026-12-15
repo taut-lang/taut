@@ -144,6 +144,31 @@ impl<'a> FnLowerer<'a> {
                                     },
                                 );
                             }
+                        } else if s == "Ok" && fvs.len() == 1 {
+                            let ok_ast = self
+                                .val_ast_types
+                                .get(&fvs[0])
+                                .cloned()
+                                .or_else(|| Self::mir_scalar_to_ast(self.val_ty(fvs[0])));
+                            if let Some(oty) = ok_ast {
+                                self.val_ast_types.insert(
+                                    d,
+                                    TypeExpr::Named {
+                                        name: "Result".into(),
+                                        version: None,
+                                        args: vec![
+                                            oty,
+                                            TypeExpr::Named {
+                                                name: "Any".into(),
+                                                version: None,
+                                                args: Vec::new(),
+                                                span: expr.span,
+                                            },
+                                        ],
+                                        span: expr.span,
+                                    },
+                                );
+                            }
                         } else {
                             self.val_ast_types.insert(
                                 d,
@@ -1309,7 +1334,10 @@ impl<'a> FnLowerer<'a> {
                         && !signed
                         && matches!(
                             inner.kind,
-                            ExprKind::Int(n) if n < 0 && (n != i64::MIN || inner.span.end == ty.span().start)
+                            ExprKind::Int(n)
+                                if n < 0
+                                    && inner.span.start < inner.span.end
+                                    && inner.span.end == ty.span().start
                         );
                     let is_proved_infallible = is_u64_high_lit
                         || self

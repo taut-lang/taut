@@ -1163,9 +1163,10 @@ impl CheckerCtx {
                     });
                 } else if let TypeExpr::Named { name: dst_name, .. } = ty {
                     self.check_type_bounds(ty, expr.span);
-                    // If target is a refined type alias (e.g. `Range2to6` or `NonNegative[Int]`), `x as T` MUST be proved statically!
-                    if self.defs.type_aliases.get(dst_name).and_then(|a| a.predicate.as_ref()).is_some() {
-                        match self.eval_refinement_cast(inner, ty, env, smt_int_vars, smt_premises) {
+                    // If target is a refined type alias (including aliases inheriting a refinement
+                    // predicate from an ancestor alias!), `x as T` MUST be proved statically!
+                    if self.resolve_alias_predicate(ty).is_some() {
+                        match self.eval_refinement_cast(inner, ty, env, smt_int_vars, smt_premises, var_types) {
                             CastVerdict::Infallible => {
                                 let ty_dep = self.type_depends_on_active_tparam(&src_ty)
                                     || self.type_depends_on_active_tparam(ty);
@@ -1230,19 +1231,33 @@ impl CheckerCtx {
                             if dst_sk == ScalarKind::U64
                                 && let ExprKind::Int(n) = inner.kind
                                 && n < 0
-                                && (n != i64::MIN || inner.span.end == ty.span().start)
+                                && inner.span.start < inner.span.end
+                                && inner.span.end == ty.span().start
                             {
                                 let u = n as u64 as i128;
                                 abs = AbsInt::from_interval(Interval { min: u, max: u });
                             }
-                            if src_sk == ScalarKind::U64
-                                && (abs.interval == Interval::FULL_I64
-                                    || abs.interval == Interval::TOP)
-                            {
-                                abs = AbsInt::from_interval(Interval {
-                                    min: 0,
-                                    max: u64::MAX as i128,
-                                });
+                            if src_sk == ScalarKind::U64 {
+                                if abs.interval == Interval::FULL_I64
+                                    || abs.interval == Interval::TOP
+                                {
+                                    abs = AbsInt::from_interval(Interval {
+                                        min: 0,
+                                        max: u64::MAX as i128,
+                                    });
+                                } else if abs.interval.min < 0 {
+                                    if abs.interval.min == abs.interval.max
+                                        && let Ok(raw_i64) = i64::try_from(abs.interval.min)
+                                    {
+                                        let u = raw_i64 as u64 as i128;
+                                        abs = AbsInt::from_interval(Interval { min: u, max: u });
+                                    } else {
+                                        abs = AbsInt::from_interval(Interval {
+                                            min: 0,
+                                            max: u64::MAX as i128,
+                                        });
+                                    }
+                                }
                             }
                             if abs.interval.min >= lo && abs.interval.max <= hi {
                                 self.record_infallible_cast(expr.id, ty_dep);
@@ -1313,7 +1328,7 @@ impl CheckerCtx {
                     active_mutate,
                     saw_return,
                 );
-                match self.eval_refinement_cast(inner, ty, env, smt_int_vars, smt_premises) {
+                match self.eval_refinement_cast(inner, ty, env, smt_int_vars, smt_premises, var_types) {
                     CastVerdict::Infallible => {
                         let inner_ty = self.infer_expr_type(inner, var_types);
                         let ty_dep = self.type_depends_on_active_tparam(&inner_ty)

@@ -280,3 +280,156 @@ pub fn suppressed(p Port) Int {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn gate1_r2_soundness_three_way_runtime_parity_e2e() {
+    let dir = unique_tmp("r2_soundness_parity");
+    let cache = dir.join("cache");
+
+    // 1. Findings #1 & #5: `u64::MAX as? Int`, compound `UInt64` expr `as? Int`, and
+    // chained `(((-1) as? Int)?) as? UInt64` MUST return `Err(...)` identically across MIR, JIT, AOT.
+    let ok_file = dir.join("r2_try_cast_ok.taut");
+    fs::write(
+        &ok_file,
+        r#"pub pure fn u64_param_try_int(u UInt64) Int {
+    match u as? Int {
+        Ok(v) => v
+        Err(_) => 100
+    }
+}
+
+pub pure fn u64_expr_try_int(u UInt64) Int {
+    match wrapping { u + (0 as UInt64) } as? Int {
+        Ok(v) => v
+        Err(_) => 200
+    }
+}
+
+pub type Pos = Int where self > 0
+pub type AliasPos = Pos
+
+pub pure fn try_alias_pos(x Int) Int {
+    match x as? AliasPos {
+        Ok(v) => v
+        Err(_) => 50
+    }
+}
+
+pub pure fn chained_try_u64(x Int) Result[UInt64, Text] {
+    let v = (x as? Int)?
+    v as? UInt64
+}
+
+pub fn main() Int {
+    let umax = wrapping { (-1) as UInt64 }
+    let a = u64_param_try_int(umax)
+    let b = u64_expr_try_int(umax)
+    let c = match chained_try_u64(-1) {
+        Ok(_) => -1
+        Err(_) => 300
+    }
+    let d = match chained_try_u64(42) {
+        Ok(u) => wrapping { u as Int }
+        Err(_) => -1
+    }
+    let e = try_alias_pos(-5) + try_alias_pos(7)
+    print(a + b + c + d + e)
+    0
+}
+"#,
+    )
+    .unwrap();
+
+    // Expected: 100 + 200 + 300 + 42 + (50 + 7) = 699
+    for backend in ["mir", "jit", "aot"] {
+        let out = run_taut(
+            &dir,
+            &cache,
+            &["run", "--backend", backend, ok_file.to_str().unwrap()],
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success() && stdout.lines().any(|l| l.trim() == "699"),
+            "r2_try_cast_ok failed on --backend {} (expected 699):\nstdout:\n{}\nstderr:\n{}",
+            backend,
+            stdout,
+            stderr
+        );
+    }
+
+    // 2. Findings #2, #4, #15: User checked casts inside synthesized Wrapping (`(x as UInt8) as? Int`,
+    // bitfield setter `fl.fin = (x as UInt8)`), folded `const NEG = -1; NEG as UInt64`, and
+    // `if (-x == 0) || p.raw() >= 0` at `x = i64::MIN` MUST ALL trap across MIR, JIT, AND AOT!
+    let trap_cases: &[(&str, &str)] = &[
+        (
+            "finding2_trycast_inner_user_cast_traps",
+            r#"pub fn main() Int {
+    let x = 300
+    match (x as UInt8) as? Int {
+        Ok(v) => v
+        Err(_) => 0
+    }
+}
+"#,
+        ),
+        (
+            "finding2_bitfield_rhs_user_cast_traps",
+            r#"bitfield Flags : UInt8 {
+    fin : 1,
+    rsv : 7,
+}
+pub fn main() Int {
+    let x = 300
+    var fl = Flags { fin = 0, rsv = 0 }
+    fl.fin = x as UInt8
+    fl.fin as Int
+}
+"#,
+        ),
+        (
+            "finding4_const_neg_u64_traps",
+            r#"const NEG Int = -1
+pub fn main() Int {
+    let u = NEG as UInt64
+    wrapping { u as Int }
+}
+"#,
+        ),
+        (
+            "finding15_w0451_neg_min_not_folded_traps",
+            r#"@distinct pub type Port = Int where self >= 0 && self <= 65535
+pub pure fn check_neg_or_port(x Int, p Port) Int {
+    if (-x == 0) || p.raw() >= 0 { 1 } else { 0 }
+}
+pub fn main() Int {
+    let p = Port.from(80)
+    let xmin = wrapping { (-9223372036854775807) - 1 }
+    check_neg_or_port(xmin, p)
+}
+"#,
+        ),
+    ];
+
+    for (name, src) in trap_cases {
+        let fpath = dir.join(format!("{}.taut", name));
+        fs::write(&fpath, src).unwrap();
+        for backend in ["mir", "jit", "aot"] {
+            let out = run_taut(
+                &dir,
+                &cache,
+                &["run", "--backend", backend, fpath.to_str().unwrap()],
+            );
+            assert!(
+                !out.status.success(),
+                "R2 trap case `{}` MUST trap (non-zero exit) on --backend {}, but exited 0!\nstdout:\n{}\nstderr:\n{}",
+                name,
+                backend,
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

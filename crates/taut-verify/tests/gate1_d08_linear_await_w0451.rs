@@ -730,3 +730,492 @@ fn test_fn_exempt() Unit {
     );
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+// =========================================================================
+// 4. R2 Soundness & Precision Regression Tests (All 15 Codex R1 Findings)
+// =========================================================================
+
+#[test]
+fn r2_slice1_slice2_slice4_d08_and_w0451_soundness_regressions() {
+    // Finding #1 [P0]: Unconstrained `u UInt64` and compound `UInt64` expressions in `as? Int`
+    // MUST NEVER be proved infallible and MUST return `Err(...)` at runtime when `u > i64::MAX`.
+    let f1_src = r#"
+pub pure fn u64_param_try_int(u UInt64) Int {
+    match u as? Int {
+        Ok(v) => v
+        Err(_) => -999
+    }
+}
+
+pub pure fn u64_expr_try_int(u UInt64) Int {
+    match wrapping { u + (0 as UInt64) } as? Int {
+        Ok(v) => v
+        Err(_) => -888
+    }
+}
+"#;
+    let (rep1, mir1) = lower_verified_mir(f1_src);
+    assert!(
+        rep1.mir.infallible_casts.is_empty(),
+        "Finding #1 [P0]: unconstrained UInt64 `as? Int` MUST NOT be marked infallible, got: {:?}",
+        rep1.mir.infallible_casts
+    );
+    assert_eq!(
+        eval_mir_fn(&mir1, "u64_param_try_int", &[MirValue::Int(-1)]).unwrap(),
+        MirValue::Int(-999),
+        "Finding #1 [P0]: u64::MAX `as? Int` must return Err"
+    );
+    assert_eq!(
+        eval_mir_fn(&mir1, "u64_expr_try_int", &[MirValue::Int(-1)]).unwrap(),
+        MirValue::Int(-888),
+        "Finding #1 [P0]: compound u64::MAX `as? Int` must return Err"
+    );
+    assert_eq!(
+        eval_mir_fn(&mir1, "u64_param_try_int", &[MirValue::Int(42)]).unwrap(),
+        MirValue::Int(42)
+    );
+
+    // Finding #3 [P1]: Inherited refinement predicates (`type AliasPos = Pos` where `Pos` is refined)
+    // MUST NOT be bypassed by `as`.
+    let f3_bad = r#"
+pub type Pos = Int where self > 0
+pub type AliasPos = Pos
+
+pub fn bypass_inherited_refinement(x Int) AliasPos {
+    x as AliasPos
+}
+"#;
+    let rep3_bad = check_program(&parse_expanded(f3_bad));
+    assert!(
+        !rep3_bad.ok,
+        "Finding #3 [P1]: `x as AliasPos` must NOT bypass inherited refinement predicate of `Pos`"
+    );
+
+    let f3_ok = r#"
+pub type Pos = Int where self > 0
+pub type AliasPos = Pos
+
+pub pure fn checked_inherited_try_cast(x Int) Int {
+    match x as? AliasPos {
+        Ok(v) => v
+        Err(_) => -1
+    }
+}
+"#;
+    let rep3_ok = check_program(&parse_expanded(f3_ok));
+    assert!(rep3_ok.ok, "got: {:?}", rep3_ok.diagnostics);
+    assert!(
+        rep3_ok.mir.infallible_casts.is_empty(),
+        "Finding #3 [P1]: `x as? AliasPos` with inherited predicate MUST NOT be marked infallible: {:?}",
+        rep3_ok.mir.infallible_casts
+    );
+
+    // Finding #4 [P1]: Folded/bare signed `-1` cast to `UInt64` MUST NOT be mistaken for a
+    // high `u64`-suffixed literal: must fail `@verify.checkfree` and trap at runtime.
+    let f4_cf_bad = r#"
+import std.verify
+const NEG Int = -1
+@verify.checkfree
+pub pure fn bad_const_neg_u64() UInt64 {
+    NEG as UInt64
+}
+"#;
+    let rep4_cf = check_program(&parse_expanded(f4_cf_bad));
+    assert!(
+        !rep4_cf.ok && rep4_cf.diagnostics.iter().any(|d| d.code == "E0622"),
+        "Finding #4 [P1]: `NEG as UInt64` must fail @verify.checkfree with E0622, got: {:?}",
+        rep4_cf.diagnostics
+    );
+
+    let f4_rt = r#"
+const NEG Int = -1
+pub pure fn trap_const_neg_u64() Int {
+    let u = NEG as UInt64
+    wrapping { u as Int }
+}
+pub pure fn trap_comptime_neg_u64() Int {
+    let u = (comptime { -1 }) as UInt64
+    wrapping { u as Int }
+}
+pub pure fn ok_suffixed_u64_lit() Int {
+    let u UInt64 = 18446744073709551614u64
+    if u > (0 as UInt64) { 1 } else { 0 }
+}
+"#;
+    let (_, mir4) = lower_verified_mir(f4_rt);
+    assert!(
+        eval_mir_fn(&mir4, "trap_const_neg_u64", &[]).is_err(),
+        "Finding #4 [P1]: `NEG as UInt64` must trap at runtime"
+    );
+    assert!(
+        eval_mir_fn(&mir4, "trap_comptime_neg_u64", &[]).is_err(),
+        "Finding #4 [P1]: `(comptime {{ -1 }}) as UInt64` must trap at runtime"
+    );
+    assert_eq!(
+        eval_mir_fn(&mir4, "ok_suffixed_u64_lit", &[]).unwrap(),
+        MirValue::Int(1)
+    );
+
+    // Finding #5 [P1]: Chained `((x as? Int)?) as? UInt64` MUST return `Err(...)` for `x = -1`
+    // (NOT `Ok(-1)` via `MirType::Any` fallback!).
+    let f5_src = r#"
+pub pure fn chained_try_u64(x Int) Result[UInt64, Text] {
+    let v = (x as? Int)?
+    v as? UInt64
+}
+
+pub pure fn run_chained(x Int) Int {
+    match chained_try_u64(x) {
+        Ok(u) => wrapping { u as Int }
+        Err(_) => -777
+    }
+}
+"#;
+    let (_, mir5) = lower_verified_mir(f5_src);
+    assert_eq!(
+        eval_mir_fn(&mir5, "run_chained", &[MirValue::Int(-1)]).unwrap(),
+        MirValue::Int(-777),
+        "Finding #5 [P1]: `(((-1) as? Int)?) as? UInt64` must return Err, NOT Ok(-1)!"
+    );
+    assert_eq!(
+        eval_mir_fn(&mir5, "run_chained", &[MirValue::Int(42)]).unwrap(),
+        MirValue::Int(42)
+    );
+
+    // Finding #6 [P1]: M5 MIR verifier MUST refute checked unary integer negation `-x`
+    // at `i64::MIN` under `@verify.checkfree`, and prove it when guarded `x > i64::MIN`.
+    let f6_src = r#"
+import std.verify
+
+@verify.checkfree
+pub pure fn bad_neg(x Int) Int {
+    -x
+}
+
+@verify.checkfree
+pub pure fn good_neg(x Int) Int
+    requires x > -9223372036854775807
+{
+    -x
+}
+"#;
+    let prog6 = parse_expanded(f6_src);
+    let m5_rep = taut_prove::mir_verify::verify_program_via_mir_m5(&prog6);
+    let bad_outcome = m5_rep
+        .results
+        .iter()
+        .find(|r| r.fn_name == "bad_neg")
+        .expect("M5 result for bad_neg");
+    assert!(
+        matches!(
+            bad_outcome.outcome,
+            taut_prove::mir_verify::MirVerifyOutcome::Refuted { .. }
+        ),
+        "Finding #6 [P1]: M5 MUST refute `@verify.checkfree` `-x` at i64::MIN, got: {:?}",
+        bad_outcome.outcome
+    );
+    let good_outcome = m5_rep
+        .results
+        .iter()
+        .find(|r| r.fn_name == "good_neg")
+        .expect("M5 result for good_neg");
+    assert!(
+        matches!(
+            good_outcome.outcome,
+            taut_prove::mir_verify::MirVerifyOutcome::Proved { .. }
+        ),
+        "Finding #6 [P1]: M5 must prove guarded `-x`, got: {:?}",
+        good_outcome.outcome
+    );
+
+    // Finding #15 [P1]: `(-x == 0) || p.raw() >= 0` MUST NOT be folded by W0451 `const_if_conds`
+    // because `-x` can trap at `x == i64::MIN` before `p.raw() >= 0` is evaluated.
+    let f15_src = r#"
+@distinct pub type Port = Int where self >= 0 && self <= 65535
+
+pub pure fn neg_trap_or_port(x Int, p Port) Int {
+    if (-x == 0) || p.raw() >= 0 {
+        1
+    } else {
+        0
+    }
+}
+"#;
+    let (rep15, mir15) = lower_verified_mir(f15_src);
+    assert!(
+        rep15.mir.hir.const_if_conds.is_empty(),
+        "Finding #15 [P1]: `(-x == 0) || p.raw() >= 0` MUST NOT fold away overflowing `-x`: {:?}",
+        rep15.mir.hir.const_if_conds
+    );
+    let err15 = eval_mir_fn(
+        &mir15,
+        "neg_trap_or_port",
+        &[MirValue::Int(i64::MIN), MirValue::Int(80)],
+    )
+    .expect_err("Finding #15 [P1]: `neg_trap_or_port(i64::MIN, 80)` must trap on `-x` overflow");
+    assert!(
+        err15.contains("overflow"),
+        "expected overflow trap, got: {}",
+        err15
+    );
+}
+
+#[test]
+fn r2_slice3_e0862_soundness_and_positive_regressions() {
+    let prelude = r#"
+import std.mem
+import std.verify
+
+@linear pub record Tx { id Int }
+
+impl Tx {
+    pub fn commit(self) Int { self.id }
+
+    @mem.borrow
+    pub fn peek_with(self, extra Int) Int { self.id + extra }
+}
+
+pub record NumPair { a Int, b Int }
+
+@verify.gate
+pub fn mint_tx(id Int) Tx {
+    Tx { id = id }
+}
+
+@mem.consume
+pub fn consume_tx(t Tx) Int {
+    t.id
+}
+
+@mem.borrow
+pub fn borrow_pair(t Tx, extra Int) Int {
+    t.id + extra
+}
+
+pub fn pair_consume(t Tx, extra Int) Int {
+    t.commit() + extra
+}
+
+pub fn combine_ints(a Int, b Int) Int {
+    a + b
+}
+
+pub async fn remote_step() Int {
+    42
+}
+
+pub async fn ready() Bool {
+    true
+}
+"#;
+
+    // Negative controls covering Findings #7, #8, #9, #10, #11: EVERY one MUST emit `E0862`!
+    let bad_cases: &[(&str, &str)] = &[
+        (
+            "finding_7_defer_consume_then_await",
+            r#"
+pub async fn bad_defer_await(tok Tx) Int {
+    defer { discard tok.commit() }
+    await remote_step()
+}
+"#,
+        ),
+        (
+            "finding_8_mem_consume_param_across_await",
+            r#"
+@mem.consume
+pub async fn bad_consume_await(t Tx) Int {
+    let v = await remote_step()
+    t.id + v
+}
+"#,
+        ),
+        (
+            "finding_8_owning_method_self_across_await",
+            r#"
+impl Tx {
+    pub async fn bad_self_await(self) Int {
+        let v = await remote_step()
+        self.id + v
+    }
+}
+"#,
+        ),
+        (
+            "finding_9_while_zero_iter_return_then_await",
+            r#"
+pub async fn bad_while_zero_iter(tok Tx, cond Bool) Int {
+    while cond {
+        return tok.commit()
+    }
+    let v = await remote_step()
+    tok.commit() + v
+}
+"#,
+        ),
+        (
+            "finding_9_for_zero_iter_return_then_await",
+            r#"
+pub async fn bad_for_zero_iter(tok Tx, n Int) Int {
+    for i in 0..n {
+        return tok.commit() + i
+    }
+    let v = await remote_step()
+    tok.commit() + v
+}
+"#,
+        ),
+        (
+            "finding_10_wildcard_match_guard_await",
+            r#"
+pub async fn bad_match_guard(opt Option[Tx]) Int {
+    match opt {
+        _ if await ready() => 0
+        Some(t) => t.commit()
+        None => 0
+    }
+}
+"#,
+        ),
+        (
+            "finding_11_borrow_fresh_temp_sibling_await",
+            r#"
+pub async fn bad_borrow_temp_arg() Int {
+    borrow_pair(mint_tx(1), await remote_step())
+}
+"#,
+        ),
+        (
+            "finding_11_borrow_method_fresh_temp_recv_await",
+            r#"
+pub async fn bad_borrow_temp_recv() Int {
+    mint_tx(1).peek_with(await remote_step())
+}
+"#,
+        ),
+    ];
+
+    for (label, body) in bad_cases {
+        let src = format!("{}\n{}", prelude, body);
+        let rep = check_program(&parse_expanded(&src));
+        assert!(
+            !rep.ok && rep.diagnostics.iter().any(|d| d.code == "E0862"),
+            "case `{}` MUST fail closed with E0862, got: {:?}",
+            label,
+            rep.diagnostics
+        );
+    }
+
+    // Finding #14 [P1] + valid #7/#8/#9 positive controls: MUST pass with 0 diagnostics!
+    let ok_cases = format!(
+        "{}\n{}",
+        prelude,
+        r#"
+pub fn ok_defer_without_await(tok Tx) Int {
+    defer { discard tok.commit() }
+    42
+}
+
+pub fn ok_while_zero_iter_without_await(tok Tx, cond Bool) Int {
+    while cond {
+        return tok.commit()
+    }
+    tok.commit()
+}
+
+impl Tx {
+    pub async fn ok_self_consume_before_await(self) Int {
+        let id = self.commit()
+        let v = await remote_step()
+        id + v
+    }
+}
+
+pub async fn ok_combine_consumed_method_and_await(tok Tx) Int {
+    combine_ints(tok.commit(), await remote_step())
+}
+
+pub async fn ok_combine_consumed_fn_and_await(tok Tx) Int {
+    combine_ints(consume_tx(tok), await remote_step())
+}
+
+pub async fn ok_tuple_consumed_and_await(tok Tx) (Int, Int) {
+    (tok.commit(), await remote_step())
+}
+
+pub async fn ok_list_consumed_and_await(tok Tx) List[Int] {
+    [tok.commit(), await remote_step()]
+}
+
+pub async fn ok_record_consumed_and_await(tok Tx) NumPair {
+    NumPair { a = tok.commit(), b = await remote_step() }
+}
+"#
+    );
+    let rep_ok = check_program(&parse_expanded(&ok_cases));
+    assert!(
+        rep_ok.ok && rep_ok.diagnostics.is_empty(),
+        "Finding #14 & valid positive controls MUST pass with 0 diagnostics, got: {:?}",
+        rep_ok.diagnostics
+    );
+
+    // Finding #12 [P1]: Direct MIR `audit_program_cfg` MUST catch factory-produced locals AND
+    // unbound linear SSA temporaries held across `await`!
+    let f12_src = format!(
+        "{}\n{}",
+        prelude,
+        r#"
+pub async fn mir_factory_local_await() Int {
+    let t = mint_tx(7)
+    let v = await remote_step()
+    t.commit() + v
+}
+
+pub async fn mir_unbound_ssa_temp_await() Int {
+    pair_consume(mint_tx(9), await remote_step())
+}
+"#
+    );
+    let prog12 = parse_expanded(&f12_src);
+    let spec12 = taut_mir::CfgAuditSpec::from_program(&prog12);
+    let mir12 = taut_mir::lower_program_to_mir_for_audit(&prog12);
+    let cfg_diags12 = taut_mir::audit_program_cfg(&mir12, &spec12);
+    assert!(
+        cfg_diags12
+            .iter()
+            .any(|d| d.code == "E0862" && d.fn_name == "mir_factory_local_await"),
+        "Finding #12 [P1]: MIR cfg_audit must emit E0862 for factory-produced linear local across await, got: {:?}",
+        cfg_diags12
+    );
+    assert!(
+        cfg_diags12
+            .iter()
+            .any(|d| d.code == "E0862" && d.fn_name == "mir_unbound_ssa_temp_await"),
+        "Finding #12 [P1]: MIR cfg_audit must emit E0862 for unbound linear SSA temp across await, got: {:?}",
+        cfg_diags12
+    );
+
+    // Finding #13 [P1]: An unrelated `MirInst::Unsupported` in the same function MUST NOT
+    // disable `E0862` suspension auditing at `await`!
+    let mut mir13 = mir12.clone();
+    let mf13 = mir13
+        .functions
+        .iter_mut()
+        .find(|f| f.name == "mir_factory_local_await")
+        .expect("mir_factory_local_await");
+    mf13.blocks[0].insts.insert(
+        0,
+        MirInst::Unsupported {
+            dst: taut_mir::MirVal(999_999),
+            reason: "synthetic unrelated unsupported op".into(),
+        },
+    );
+    let cfg_diags13 = taut_mir::audit_program_cfg(&mir13, &spec12);
+    assert!(
+        cfg_diags13
+            .iter()
+            .any(|d| d.code == "E0862" && d.fn_name == "mir_factory_local_await"),
+        "Finding #13 [P1]: unrelated MirInst::Unsupported must NOT disable E0862 at await, got: {:?}",
+        cfg_diags13
+    );
+}

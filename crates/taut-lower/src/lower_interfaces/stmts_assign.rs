@@ -173,7 +173,7 @@ impl LowerCtx {
                 return false;
             };
         let lv = self.lower_expr(value, var_types, ret_ty, Some(&exp_ty));
-        let as_w = Self::bool_or_int_to_backing(lv, is_bool, &word_ty, span);
+        let as_w = self.bool_or_int_to_backing(lv, is_bool, &word_ty, span);
         let clear_mask = !(mask << bit_offset) as i64;
         let wrap_cast = |val_expr: Expr, dst_ty: TypeExpr| Expr {
             kind: ExprKind::Wrapping(Block {

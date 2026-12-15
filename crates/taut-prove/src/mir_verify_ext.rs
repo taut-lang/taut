@@ -1171,13 +1171,29 @@ pub(crate) fn verify_single_fn_via_mir_ext(
                     };
                     locals.insert(name.clone(), s);
                 }
-                MirInst::UnaryOp { dst, op, operand, .. } => {
+                MirInst::UnaryOp { dst, op, operand, ty } => {
                     let Some(ov) = val_syms.get(operand).cloned() else {
                         return MirVerifyOutcome::Unsupported("unary operand missing".into());
                     };
                     let res = match (op.as_str(), ov) {
                         ("Not", ExtSym::Bool(b)) => ExtSym::Bool(format!("(not {})", b)),
-                        ("Neg", ExtSym::Int(i)) => ExtSym::Int(format!("(- {})", i)),
+                        ("Neg", ExtSym::Int(i)) => {
+                            let (bits, signed) = ty.int_spec().unwrap_or((64, true));
+                            let safe_neg = if !signed {
+                                format!("(= {} 0)", i)
+                            } else {
+                                let min_abs: i128 = 1i128 << (bits.saturating_sub(1));
+                                format!("(not (= {} (- {})))", i, min_abs)
+                            };
+                            if fdecl.attrs.iter().any(|a| a.name == "verify.checkfree") {
+                                obligations.push((
+                                    "checked unary integer negation overflow check".into(),
+                                    path_cond.clone(),
+                                    safe_neg,
+                                ));
+                            }
+                            ExtSym::Int(format!("(- {})", i))
+                        }
                         ("Neg", ExtSym::Float(f)) => ExtSym::Float(format!("(- {})", f)),
                         _ => return MirVerifyOutcome::Unsupported(format!("unary op `{}`", op)),
                     };
