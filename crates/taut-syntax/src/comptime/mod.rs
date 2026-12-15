@@ -903,13 +903,16 @@ impl ComptimeContext {
             let Some(alias) = self.aliases.get(name) else {
                 return Some((cur, preds));
             };
+            if alias.is_distinct {
+                return Some((cur, preds));
+            }
             if alias.predicate.is_some() {
                 let p = crate::instantiate_alias_predicate(alias, args)?;
                 preds.push(p);
             }
             cur = crate::instantiate_alias_base(alias, args);
         }
-        if matches!(&cur, TypeExpr::Named { name, .. } if self.aliases.contains_key(name)) {
+        if matches!(&cur, TypeExpr::Named { name, .. } if self.aliases.get(name).is_some_and(|a| !a.is_distinct)) {
             None
         } else {
             Some((cur, preds))

@@ -1395,5 +1395,65 @@ pub fn check_sub() (Bool, Bool, Bool, Bool) {
             })
             .collect();
         assert_eq!(bools, vec![false, true, true, false]);
+
+        // Distinct nominal types MUST NOT be unwrapped by `is_subtype`!
+        let mut prog_distinct = parse(
+            r#"
+pub type Id[T] = T
+@distinct pub type UserId = Int
+@distinct pub type OrderId = Int
+pub type PosUserId = UserId where self > 0
+
+pub fn check_distinct() (Bool, Bool, Bool, Bool, Bool) {
+    let a = comptime { is_subtype[UserId, Id[OrderId]]() }
+    let b = comptime { is_subtype[UserId, Id[UserId]]() }
+    let c = comptime { is_subtype[UserId, Int]() }
+    let d = comptime { is_subtype[PosUserId, UserId]() }
+    let e = comptime { is_subtype[UserId, PosUserId]() }
+    (a, b, c, d, e)
+}
+"#,
+        )
+        .expect("parse distinct is_subtype test");
+        expand_comptime_and_macros(&mut prog_distinct).expect("expand distinct comptime");
+        let Item::Fn(fd) = prog_distinct
+            .items
+            .iter()
+            .find(|it| matches!(it, Item::Fn(f) if f.name == "check_distinct"))
+            .unwrap()
+        else {
+            unreachable!();
+        };
+        let dbools: Vec<bool> = fd
+            .body
+            .stmts
+            .iter()
+            .map(|s| match s {
+                Stmt::Let { value: Expr { kind: ExprKind::Bool(b), .. }, .. } => *b,
+                other => panic!("expected folded Bool let, got {:?}", other),
+            })
+            .collect();
+        assert_eq!(dbools, vec![false, true, false, true, false]);
+    }
+
+    #[test]
+    fn instantiate_alias_predicate_preserves_versioned_type_args() {
+        let p = parse("pub type A[T] = T where valid[T](self)").expect("parse A[T]");
+        let Item::TypeAlias(ta) = &p.items[0] else { panic!() };
+        let order_v1 = TypeExpr::Named {
+            name: "Order".into(),
+            version: Some("v1".into()),
+            args: vec![],
+            span: ta.span,
+        };
+        let inst = instantiate_alias_predicate(ta, &[order_v1.clone()])
+            .expect("versioned TypeExpr arg must substitute cleanly into GenericInst.type_args");
+        let ExprKind::Call { callee, .. } = &inst.kind else {
+            panic!("expected Call, got {:?}", inst.kind);
+        };
+        let ExprKind::GenericInst { type_args, .. } = &callee.kind else {
+            panic!("expected GenericInst callee, got {:?}", callee.kind);
+        };
+        assert_eq!(type_args, &[order_v1]);
     }
 }

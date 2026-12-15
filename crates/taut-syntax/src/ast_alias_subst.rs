@@ -22,8 +22,8 @@ pub fn instantiate_alias_base(ta: &TypeAliasDecl, raw_args: &[TypeExpr]) -> Type
 }
 
 fn type_arg_to_const_expr(arg: &TypeExpr) -> Option<Expr> {
-    if let TypeExpr::Named { name, args: inner, span, .. } = arg {
-        if inner.is_empty() {
+    if let TypeExpr::Named { name, version, args: inner, span } = arg {
+        if version.is_none() && inner.is_empty() {
             if let Ok(iv) = name.parse::<i64>() {
                 return Some(Expr { kind: ExprKind::Int(iv), span: *span, id: Default::default() });
             } else if let Ok(fv) = name.parse::<f64>() {
@@ -52,11 +52,18 @@ pub fn instantiate_alias_predicate(ta: &TypeAliasDecl, args: &[TypeExpr]) -> Opt
         args,
     );
     let mut const_map: BTreeMap<String, Expr> = BTreeMap::new();
+    let mut type_map: BTreeMap<String, TypeExpr> = BTreeMap::new();
     for (tp, arg) in &bindings {
+        let is_identity = matches!(
+            arg,
+            TypeExpr::Named { name, version: None, args: inner, .. } if inner.is_empty() && name == tp
+        );
+        if is_identity {
+            continue;
+        }
+        type_map.insert(tp.clone(), arg.clone());
         if let Some(ce) = type_arg_to_const_expr(arg) {
-            if !matches!(&ce.kind, ExprKind::Ident(s) if s == tp) {
-                const_map.insert(tp.clone(), ce);
-            }
+            const_map.insert(tp.clone(), ce);
         }
     }
     let mut out = pred.clone();
@@ -67,10 +74,10 @@ pub fn instantiate_alias_predicate(ta: &TypeAliasDecl, args: &[TypeExpr]) -> Opt
             .collect();
         out = subst_variadic_pack_in_expr(&out, vp, &pack_exprs);
     }
-    if const_map.is_empty() {
+    if const_map.is_empty() && type_map.is_empty() {
         Some(out)
     } else {
-        subst_const_idents_in_expr(&out, &const_map)
+        subst_const_idents_in_expr(&out, &const_map, &type_map)
     }
 }
 
@@ -228,12 +235,20 @@ struct AlphaCtx {
 }
 
 impl AlphaCtx {
-    fn new(root: &Expr, map: &BTreeMap<String, Expr>) -> Self {
+    fn new(
+        root: &Expr,
+        map: &BTreeMap<String, Expr>,
+        type_map: &BTreeMap<String, TypeExpr>,
+    ) -> Self {
         let mut used_idents = BTreeSet::new();
         collect_all_idents_expr(root, &mut used_idents);
         for (k, v) in map {
             used_idents.insert(k.clone());
             collect_all_idents_expr(v, &mut used_idents);
+        }
+        for (k, t) in type_map {
+            used_idents.insert(k.clone());
+            collect_all_idents_type_expr(t, &mut used_idents);
         }
         Self { used_idents, counter: 0 }
     }
@@ -252,6 +267,9 @@ impl AlphaCtx {
 #[derive(Clone)]
 struct SubstState {
     map: BTreeMap<String, Expr>,
+    /// Full resolved generic `TypeExpr` bindings (preserving `@version` qualifiers and compound
+    /// types like `Order@v1` or `Option[Int]` in `TypeExpr` positions).
+    type_map: BTreeMap<String, TypeExpr>,
     /// Active alpha-renamings of local binders (`old_name -> fresh_name`), used to:
     /// 1. fail closed (`None`) if an alpha-renamed binder appears directly in `Call.callee` or
     ///    `GenericInst.expr` position (avoiding untyped local-callable vs free-function guessing),
@@ -261,8 +279,8 @@ struct SubstState {
 }
 
 impl SubstState {
-    fn new(map: &BTreeMap<String, Expr>) -> Self {
-        Self { map: map.clone(), alpha_renames: BTreeMap::new() }
+    fn new(map: &BTreeMap<String, Expr>, type_map: &BTreeMap<String, TypeExpr>) -> Self {
+        Self { map: map.clone(), type_map: type_map.clone(), alpha_renames: BTreeMap::new() }
     }
 
     fn rhs_free_idents(&self) -> BTreeSet<String> {
@@ -270,6 +288,9 @@ impl SubstState {
         let bound = BTreeSet::new();
         for v in self.map.values() {
             collect_free_idents_expr(v, &bound, &mut out);
+        }
+        for ty in self.type_map.values() {
+            collect_all_idents_type_expr(ty, &mut out);
         }
         out
     }
@@ -279,6 +300,7 @@ impl SubstState {
             return "_".to_string();
         }
         self.map.remove(name);
+        self.type_map.remove(name);
         self.alpha_renames.remove(name);
         let rhs_free = self.rhs_free_idents();
         if rhs_free.contains(name) {
@@ -298,6 +320,7 @@ impl SubstState {
         for name in names {
             if name != "_" {
                 self.map.remove(name.as_str());
+                self.type_map.remove(name.as_str());
                 self.alpha_renames.remove(name.as_str());
             }
         }
@@ -330,6 +353,7 @@ impl SubstState {
         for name in names {
             if name != "_" {
                 self.map.remove(name.as_str());
+                self.type_map.remove(name.as_str());
                 self.alpha_renames.remove(name.as_str());
             }
         }
@@ -353,21 +377,31 @@ impl SubstState {
     }
 }
 
-fn subst_type_expr_const(ty: &TypeExpr, map: &BTreeMap<String, Expr>) -> Option<TypeExpr> {
-    if map.is_empty() {
+fn subst_type_expr_const(
+    ty: &TypeExpr,
+    map: &BTreeMap<String, Expr>,
+    type_map: &BTreeMap<String, TypeExpr>,
+) -> Option<TypeExpr> {
+    if map.is_empty() && type_map.is_empty() {
         return Some(ty.clone());
     }
     if let Some((key, val)) = ty.as_named_arg() {
         return Some(TypeExpr::named_arg(
             key.to_string(),
-            subst_type_expr_const(val, map)?,
+            subst_type_expr_const(val, map, type_map)?,
             ty.span(),
         ));
     }
     match ty {
         TypeExpr::Named { name, version, args, span } => {
+            if let Some(bound_ty) = type_map.get(name) {
+                if !args.is_empty() || version.is_some() {
+                    return None;
+                }
+                return Some(bound_ty.clone());
+            }
             if let Some(rep) = map.get(name) {
-                if !args.is_empty() {
+                if !args.is_empty() || version.is_some() {
                     return None;
                 }
                 let new_name = match &rep.kind {
@@ -383,14 +417,14 @@ fn subst_type_expr_const(ty: &TypeExpr, map: &BTreeMap<String, Expr>) -> Option<
                 };
                 return Some(TypeExpr::Named {
                     name: new_name,
-                    version: version.clone(),
+                    version: None,
                     args: Vec::new(),
                     span: *span,
                 });
             }
             let mut new_args = Vec::with_capacity(args.len());
             for a in args {
-                new_args.push(subst_type_expr_const(a, map)?);
+                new_args.push(subst_type_expr_const(a, map, type_map)?);
             }
             Some(TypeExpr::Named {
                 name: name.clone(),
@@ -400,12 +434,12 @@ fn subst_type_expr_const(ty: &TypeExpr, map: &BTreeMap<String, Expr>) -> Option<
             })
         }
         TypeExpr::Dyn { interface, args, span } => {
-            if map.contains_key(interface) {
+            if map.contains_key(interface) || type_map.contains_key(interface) {
                 return None;
             }
             let mut new_args = Vec::with_capacity(args.len());
             for a in args {
-                new_args.push(subst_type_expr_const(a, map)?);
+                new_args.push(subst_type_expr_const(a, map, type_map)?);
             }
             Some(TypeExpr::Dyn {
                 interface: interface.clone(),
@@ -416,17 +450,17 @@ fn subst_type_expr_const(ty: &TypeExpr, map: &BTreeMap<String, Expr>) -> Option<
         TypeExpr::Tuple(ts, span) => {
             let mut out = Vec::with_capacity(ts.len());
             for t in ts {
-                out.push(subst_type_expr_const(t, map)?);
+                out.push(subst_type_expr_const(t, map, type_map)?);
             }
             Some(TypeExpr::Tuple(out, *span))
         }
         TypeExpr::Fn { params, ret, effects, span } => {
             let mut new_params = Vec::with_capacity(params.len());
             for p in params {
-                new_params.push(subst_type_expr_const(p, map)?);
+                new_params.push(subst_type_expr_const(p, map, type_map)?);
             }
             let new_ret = match ret {
-                Some(r) => Some(Box::new(subst_type_expr_const(r, map)?)),
+                Some(r) => Some(Box::new(subst_type_expr_const(r, map, type_map)?)),
                 None => None,
             };
             Some(TypeExpr::Fn {
@@ -437,7 +471,7 @@ fn subst_type_expr_const(ty: &TypeExpr, map: &BTreeMap<String, Expr>) -> Option<
             })
         }
         TypeExpr::Array { elem, len, span } => Some(TypeExpr::Array {
-            elem: Box::new(subst_type_expr_const(elem, map)?),
+            elem: Box::new(subst_type_expr_const(elem, map, type_map)?),
             len: *len,
             span: *span,
         }),
@@ -1090,23 +1124,30 @@ fn rewrite_pattern_with_renames_and_consts(
 /// `match` pattern binders, `comptime for`) whose name would otherwise capture a free identifier
 /// introduced by `map`, keeping dependent `TypeExpr` occurrences in sync and failing closed
 /// (`None`) if an alpha-renamed local binder appears directly in callee/generic-inst position.
-fn subst_const_idents_in_expr(expr: &Expr, map: &BTreeMap<String, Expr>) -> Option<Expr> {
-    if map.is_empty() {
+fn subst_const_idents_in_expr(
+    expr: &Expr,
+    map: &BTreeMap<String, Expr>,
+    type_map: &BTreeMap<String, TypeExpr>,
+) -> Option<Expr> {
+    if map.is_empty() && type_map.is_empty() {
         return Some(expr.clone());
     }
-    let mut ctx = AlphaCtx::new(expr, map);
-    let state = SubstState::new(map);
+    let mut ctx = AlphaCtx::new(expr, map, type_map);
+    let state = SubstState::new(map, type_map);
     subst_expr(expr, &state, &mut ctx)
 }
 
 fn subst_expr(expr: &Expr, state: &SubstState, ctx: &mut AlphaCtx) -> Option<Expr> {
-    if state.map.is_empty() {
+    if state.map.is_empty() && state.type_map.is_empty() {
         return Some(expr.clone());
     }
     let kind = match &expr.kind {
         ExprKind::Ident(s) => {
             if let Some(rep) = state.map.get(s) {
                 return Some(rep.clone());
+            }
+            if state.type_map.contains_key(s) {
+                return None;
             }
             expr.kind.clone()
         }
@@ -1142,7 +1183,7 @@ fn subst_expr(expr: &Expr, state: &SubstState, ctx: &mut AlphaCtx) -> Option<Exp
             }
             let mut new_type_args = Vec::with_capacity(type_args.len());
             for ta in type_args {
-                new_type_args.push(subst_type_expr_const(ta, &state.map)?);
+                new_type_args.push(subst_type_expr_const(ta, &state.map, &state.type_map)?);
             }
             ExprKind::GenericInst {
                 expr: Box::new(subst_expr(e, state, ctx)?),
@@ -1159,11 +1200,11 @@ fn subst_expr(expr: &Expr, state: &SubstState, ctx: &mut AlphaCtx) -> Option<Exp
         },
         ExprKind::Cast { expr: e, ty } => ExprKind::Cast {
             expr: Box::new(subst_expr(e, state, ctx)?),
-            ty: subst_type_expr_const(ty, &state.map)?,
+            ty: subst_type_expr_const(ty, &state.map, &state.type_map)?,
         },
         ExprKind::TryCast { expr: e, ty } => ExprKind::TryCast {
             expr: Box::new(subst_expr(e, state, ctx)?),
-            ty: subst_type_expr_const(ty, &state.map)?,
+            ty: subst_type_expr_const(ty, &state.map, &state.type_map)?,
         },
         ExprKind::Old(e) => ExprKind::Old(Box::new(subst_expr(e, state, ctx)?)),
         ExprKind::Try(e) => ExprKind::Try(Box::new(subst_expr(e, state, ctx)?)),
@@ -1258,13 +1299,13 @@ fn subst_expr(expr: &Expr, state: &SubstState, ctx: &mut AlphaCtx) -> Option<Exp
             let mut new_params = Vec::with_capacity(params.len());
             for (p, name) in params.iter().zip(new_names) {
                 let nty = match &p.ty {
-                    Some(t) => Some(subst_type_expr_const(t, &state.map)?),
+                    Some(t) => Some(subst_type_expr_const(t, &state.map, &state.type_map)?),
                     None => None,
                 };
                 new_params.push(LambdaParam { name, ty: nty, span: p.span });
             }
             let new_ret_ty = match ret_ty {
-                Some(t) => Some(subst_type_expr_const(t, &state.map)?),
+                Some(t) => Some(subst_type_expr_const(t, &state.map, &state.type_map)?),
                 None => None,
             };
             ExprKind::Lambda {
@@ -1277,7 +1318,7 @@ fn subst_expr(expr: &Expr, state: &SubstState, ctx: &mut AlphaCtx) -> Option<Exp
             let nlo = subst_expr(lo, state, ctx)?;
             let nhi = subst_expr(hi, state, ctx)?;
             let new_var_ty = match var_ty.as_deref() {
-                Some(t) => Some(Box::new(subst_type_expr_const(t, &state.map)?)),
+                Some(t) => Some(Box::new(subst_type_expr_const(t, &state.map, &state.type_map)?)),
                 None => None,
             };
             let mut q_state = state.clone();
@@ -1344,7 +1385,7 @@ fn subst_block(b: &Block, state: &SubstState, ctx: &mut AlphaCtx) -> Option<Bloc
         let ns = match s {
             Stmt::Let { name, ty, value, is_mut, span } => {
                 let nty = match ty {
-                    Some(t) => Some(subst_type_expr_const(t, &inner.map)?),
+                    Some(t) => Some(subst_type_expr_const(t, &inner.map, &inner.type_map)?),
                     None => None,
                 };
                 let nv = subst_expr(value, &inner, ctx)?;
@@ -1353,7 +1394,7 @@ fn subst_block(b: &Block, state: &SubstState, ctx: &mut AlphaCtx) -> Option<Bloc
             }
             Stmt::LetTuple { names, ty, value, is_mut, span } => {
                 let nty = match ty {
-                    Some(t) => Some(subst_type_expr_const(t, &inner.map)?),
+                    Some(t) => Some(subst_type_expr_const(t, &inner.map, &inner.type_map)?),
                     None => None,
                 };
                 let nv = subst_expr(value, &inner, ctx)?;
