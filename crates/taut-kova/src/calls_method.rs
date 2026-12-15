@@ -838,6 +838,7 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                 .map(|pairs| pairs.iter().cloned().collect())
                                 .unwrap_or_default();
                             let mut updated_field_parents: BTreeMap<String, String> = BTreeMap::new();
+                            let mut post_call_alias_cow_drops: Vec<taut_mir::MirVal> = Vec::new();
                             if msig.inout_indices.contains(&0) {
                                 let recv_slot_opt = inout_slot.as_deref().or_else(|| {
                                     if inout_field.is_none() && !val_field_origin.contains_key(receiver) {
@@ -996,11 +997,15 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                         || mvs_cow.val_borrowed_extract.contains(receiver))
                                 {
                                     emit_cow_rc_inc(&mut body_out, &mut extern_decls, &rco, recv_tn, flat_pod_enabled, opts.meta.as_ref());
+                                    if !msig.callee_owns_cow_param(0)
+                                        && super::validate::is_cow_rc_ty(recv_tn, flat_pod_enabled, opts.meta.as_ref())
+                                    {
+                                        post_call_alias_cow_drops.push(*receiver);
+                                    }
                                 }
                                 call_args.push(rco);
                             }
                             let io_f = inout_field.as_ref().map(|(s, f)| (s.as_str(), f.as_str()));
-                            let mut post_call_alias_cow_drops: Vec<taut_mir::MirVal> = Vec::new();
                             for (ai, a) in args.iter().enumerate() {
                                 let pidx = 1 + ai;
                                 if msig.inout_indices.contains(&pidx) {
@@ -1169,7 +1174,7 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                         flat_pod_enabled,
                                         opts.meta.as_ref(),
                                     );
-                                    if msig.param_is_non_escaping_ro(pidx)
+                                    if !msig.callee_owns_cow_param(pidx)
                                         && super::validate::is_cow_rc_ty(atn, flat_pod_enabled, opts.meta.as_ref())
                                     {
                                         post_call_alias_cow_drops.push(*a);

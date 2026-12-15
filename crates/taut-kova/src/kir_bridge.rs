@@ -126,6 +126,8 @@ pub(crate) const ALL_KIR_BRIDGE_HELPERS: &[&str] = &[
     "kova_taut_closure_alloc",
     "kova_taut_closure_set",
     "kova_taut_closure_get",
+    "kova_taut_cell_alloc",
+    "kova_taut_cell_set_val",
     "kova_taut_chan_bounded",
     "kova_taut_chan_new",
     "kova_taut_list_new",

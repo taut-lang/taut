@@ -126,6 +126,13 @@ pub(crate) fn builtin_arg_is_non_escaping_ro(callee: &str, arg_idx: usize) -> bo
         | "taut_weak_new"
         | "taut_weak_upgrade"
         | "taut_weak_is_alive"
+        | "__call_closure"
+        | "__cell_get"
+        | "cell_get"
+        | "thread_spawn"
+        | "taut_thread_spawn"
+        | "blocking_spawn"
+        | "taut_blocking_spawn_closure"
         | "__mir_format_str" => arg_idx == 0,
         _ => false,
     }
@@ -914,6 +921,21 @@ pub(crate) fn compute_params_non_escaping_ro(
                                         .iter()
                                         .all(|&ai| builtin_arg_is_non_escaping_ro(callee, ai))
                                     {
+                                    } else if let Some((_, eret)) =
+                                        meta.and_then(|m| m.extern_fns.get(callee))
+                                    {
+                                        mutated_or_escaped = true;
+                                        if eret.as_deref().is_some_and(|r| {
+                                            matches!(strip_type_generics(r).as_str(), "Ptr" | "MutPtr" | "CStr")
+                                        }) && tainted_idxs.iter().any(|&ai| tainted_raw_ptrs.contains(&args[ai])) {
+                                            tchanged |= tainted_raw_ptrs.insert(*dst) | tainted_vals.insert(*dst);
+                                        }
+                                        if shell_only { break 'scan; }
+                                    } else if !shell_only
+                                        && callee == "__call_closure"
+                                        && is_std_ffi_scoped_view_fn(&f.name)
+                                    {
+                                        mutated_or_escaped = true;
                                     } else {
                                         mutated_or_escaped = true;
                                         raw_ptr_escaped_non_ret |= tainted_idxs.iter().any(|&ai| tainted_raw_ptrs.contains(&args[ai]));

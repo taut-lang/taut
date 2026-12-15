@@ -1236,10 +1236,16 @@ pub(crate) fn plan_fresh_cow_drops(
                     };
                     let csig_opt = sigs.get(callee);
                     let list_filled_val = matches!(callee.as_str(), "list_filled" | "List.filled");
+                    let closure_call_non_raw = callee == "__call_closure"
+                        && !val_ty_names.get(dst).is_some_and(|t| {
+                            matches!(strip_type_generics(t).as_str(), "Ptr" | "MutPtr" | "CStr")
+                        });
                     for (ai, a) in args.iter().enumerate() {
                         let ro = !wb_idxs.contains(&ai)
                             && !csig_opt.is_some_and(|csig| csig.param_unsafe_raw_ptr(ai))
                             && ((csig_opt.is_none() && raw_ptr_parent == Some(*a))
+                                || closure_call_non_raw
+                                || (matches!(callee.as_str(), "__cell_set" | "cell_set") && ai == 0)
                                 || (list_filled_val && ai == 1)
                                 || (csig_opt.is_none() && builtin_arg_is_non_escaping_ro(callee, ai))
                                 || csig_opt.is_some_and(|csig| {

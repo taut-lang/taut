@@ -116,7 +116,8 @@ pub(crate) fn compute_live_local_copies(
                 || is_non_escaping_readonly_sig(sig)
                 || sig.inout_indices.contains(pi)
                 || sig.param_is_non_escaping_ro(*pi)
-                || sig.param_pure_returns_raw_ptr(*pi)
+                || sig.param_returns_raw_ptr(*pi)
+                || sig.param_escapes_raw_ptr(*pi)
         })
         .map(|(_, (nm, _))| nm.as_str())
         .collect();

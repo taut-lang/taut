@@ -451,6 +451,48 @@ impl FnSig {
         self.param_escapes_raw_ptr(idx)
             || (self.param_returns_raw_ptr(idx) && !self.param_pure_returns_raw_ptr(idx))
     }
+
+    /// Single source of truth for whether the callee takes ownership of (and drops on
+    /// overwrite/exit) non-`inout` `CowContainer` parameter `idx`. Must agree strictly
+    /// between callee (`drop_ir.rs` / `validate.rs` / `rc_cleanup.rs`) and callers
+    /// (`drop_ir.rs` / `calls.rs` / `calls_method.rs` / `lower.rs`).
+    #[inline]
+    pub(crate) fn callee_owns_cow_param(&self, idx: usize) -> bool {
+        !self.uses_borrowed_cow_params
+            && !super::validate::is_non_escaping_readonly_sig(self)
+            && !self.inout_indices.contains(&idx)
+            && self.params.get(idx) == Some(&KirScalar::Ptr)
+            && !self.param_is_non_escaping_ro(idx)
+            && !self.param_returns_raw_ptr(idx)
+            && !self.param_escapes_raw_ptr(idx)
+    }
+}
+
+/// True iff `tn` denotes a Perceus-refcounted Taut closure (`TautObj*` with `TAG_CLOSURE = 11`).
+#[inline]
+pub(crate) fn is_closure_ty_name(tn: &str) -> bool {
+    tn.starts_with("fn(") || tn.starts_with("Closure[")
+}
+
+/// True iff `name` is one of `std/ffi/ffi.taut`'s lexical-scoped zero-copy slice view helpers
+/// (`D-19` / `E0808`), where the verifier statically forbids escaping the raw slice pointer
+/// from the callback `f`.
+pub(crate) fn is_std_ffi_scoped_view_fn(name: &str) -> bool {
+    let base = name.split("__mono__").next().unwrap_or(name);
+    let base = base.rsplit("__").next().unwrap_or(base);
+    matches!(
+        base,
+        "with_bytes_slice"
+            | "with_text_cstr"
+            | "with_list_i32_slice"
+            | "with_list_u32_slice"
+            | "with_list_f32_slice"
+            | "with_list_i64_slice"
+            | "with_list_u64_slice"
+            | "with_list_f64_slice"
+            | "with_list_int_slice"
+            | "with_list_raw_slice"
+    )
 }
 
 /// Returns `Some(word_count)` if `ty_name` is `List[PodRec]` where `PodRec` is an all-scalar

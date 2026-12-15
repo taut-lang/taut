@@ -1360,6 +1360,10 @@ pub fn emit_kir_from_mir(
                                     && sigs.get(callee).is_some_and(|csig| {
                                         csig.inout_indices.is_empty()
                                             && csig.ret == sig.ret
+                                            && args.iter().enumerate().all(|(ai, _)| {
+                                                !(csig.params.get(ai) == Some(&KirScalar::Ptr)
+                                                    && csig.param_unsafe_raw_ptr(ai))
+                                            })
                                             && is_kir_tailcall_chain(bb, idx, *dst, sig.ret, &blk_by_id)
                                     })
                             } else {

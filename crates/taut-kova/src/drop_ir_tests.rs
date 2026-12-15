@@ -700,3 +700,118 @@ fn codex_r6_multi_field_store_chain_swap_and_suppressed_reclaim_guards() {
         hop_mvs_cow.promoted_cow_field_loads
     );
 }
+
+#[test]
+fn def175_closure_rc_mask_and_callee_owns_cow_param_symmetry() {
+    use crate::types::{FnSig, KirRet, KirScalar};
+    use std::collections::BTreeSet;
+
+    // 1. `FnSig::callee_owns_cow_param` must fail closed on RO, borrowed, inout, non-Ptr,
+    //    raw-ptr-returning, and raw-ptr-escaping parameters (single source of truth across
+    //    `drop_ir.rs`, `calls.rs`, `calls_method.rs`, `rc_cleanup.rs`, and `validate.rs`).
+    let mut sig = FnSig {
+        kir_name: "taut_fn_helper".to_string(),
+        params: vec![KirScalar::Ptr, KirScalar::I64],
+        ret: KirRet::Scalar(KirScalar::I64),
+        inout_indices: BTreeSet::new(),
+        param_ty_names: vec!["Bytes".to_string(), "Int".to_string()],
+        ret_ty_name: "Int".to_string(),
+        is_pure_readonly: false,
+        non_escaping_ro_param_mask: 0,
+        shell_non_escaping_ro_mask: 0,
+        uses_borrowed_cow_params: false,
+        raw_ptr_return_param_mask: 0,
+        pure_raw_ptr_return_mask: 0,
+        raw_ptr_escape_param_mask: 0,
+    };
+    assert!(sig.callee_owns_cow_param(0), "owned Ptr param must be callee-owned");
+    assert!(!sig.callee_owns_cow_param(1), "scalar I64 param is never callee-owned COW");
+
+    let mut s_esc = sig.clone();
+    s_esc.raw_ptr_escape_param_mask = 1;
+    assert!(!s_esc.callee_owns_cow_param(0), "raw-ptr-escaping param must be caller-owned");
+
+    let mut s_ret = sig.clone();
+    s_ret.raw_ptr_return_param_mask = 1;
+    assert!(!s_ret.callee_owns_cow_param(0), "raw-ptr-returning param must be caller-owned");
+
+    let mut s_ro = sig.clone();
+    s_ro.non_escaping_ro_param_mask = 1;
+    assert!(!s_ro.callee_owns_cow_param(0), "RO param must be caller-owned");
+
+    sig.uses_borrowed_cow_params = true;
+    assert!(!sig.callee_owns_cow_param(0), "borrowed-param convention must be caller-owned");
+
+    // 2. MIR -> KIR emission: closure capturing scalar + `Bytes` + `Text` must populate
+    //    `clo->rc_mask` (offset +32) with ONLY the `TautObj*` capture bits, AND must drop
+    //    the temporary `TAG_CLOSURE` handle (`@kova_taut_rc_dec`) after `with_bytes_slice`.
+    let src = r#"
+record Pair {
+    a Int
+    b Int
+}
+
+extern "C" fn strlen(s Ptr[UInt8]) Int
+
+fn with_bytes_slice[R](buf Bytes, f fn(Ptr[UInt8], Int) R) R {
+    f(bytes_ptr(buf), len(buf))
+}
+
+fn c_text_len(s Text) Int {
+    unsafe { strlen(text_cstr_ptr(s)) }
+}
+
+pub fn exercise_closure_and_extern(n Int) Int {
+    var b = bytes_new(8)
+    b = bytes_push(b, 7)
+    let tag = "t_" ++ int_to_text(n)
+    let p = Pair { a = n, b = 3 }
+    let r1 = with_bytes_slice(b, |ptr, nlen| {
+        discard ptr
+        nlen + len(tag) + p.a + p.b
+    })
+    let r2 = c_text_len("v_" ++ int_to_text(n))
+    r1 + r2
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse DEF-175 test");
+    let rep = taut_verify::check_program(&prog);
+    assert!(rep.ok, "DEF-175 verify failed: {:?}", rep.diagnostics);
+    let (mir, meta) =
+        crate::prepare_ssa_mir_and_meta_for_kova(&prog, &rep, None).expect("prep DEF-175 MIR");
+    let kir = crate::emit_kir_from_mir(
+        &mir,
+        &crate::KirEmitOptions {
+            module_name: "def175_closure_and_extern".into(),
+            meta: Some(meta),
+            ..crate::KirEmitOptions::default()
+        },
+    )
+    .expect("DEF-175 KIR emit");
+
+    let ex_start = kir
+        .kir_text
+        .find("fn @taut_fn_exercise_closure_and_extern(")
+        .expect("expected exercise_closure_and_extern in KIR");
+    let ex_rest = &kir.kir_text[ex_start..];
+    let ex_end = ex_rest.find("\n}\n").unwrap_or(ex_rest.len());
+    let ex_body = &ex_rest[..ex_end];
+    assert!(
+        ex_body.contains("call.ptr<as0> @kova_taut_closure_alloc(")
+            && ex_body.contains("const.i64 32")
+            && ex_body.contains("call.void @kova_taut_rc_dec("),
+        "DEF-175: closure must write rc_mask (+32) and be dropped via @kova_taut_rc_dec:\n{ex_body}"
+    );
+
+    let cl_start = kir
+        .kir_text
+        .find("fn @taut_fn_c_text_len(")
+        .expect("expected c_text_len in KIR");
+    let cl_rest = &kir.kir_text[cl_start..];
+    let cl_end = cl_rest.find("\n}\n").unwrap_or(cl_rest.len());
+    let cl_body = &cl_rest[..cl_end];
+    assert!(
+        cl_body.contains("call.void @kova_taut_rc_dec("),
+        "DEF-175: extern \"C\" wrapper `c_text_len` must own and drop its `Text` param after C call:\n{cl_body}"
+    );
+}
