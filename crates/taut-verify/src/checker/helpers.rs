@@ -746,11 +746,157 @@ pub(super) fn substitute_expr_idents(expr: &Expr, map: &BTreeMap<String, Expr>) 
             hi,
             body,
         } => {
+            fn collect_idents_in_expr(e: &Expr, out: &mut BTreeSet<String>) {
+                match &e.kind {
+                    ExprKind::Ident(s) => {
+                        out.insert(s.clone());
+                    }
+                    ExprKind::Field { target, .. }
+                    | ExprKind::TupleIndex { target, .. }
+                    | ExprKind::Unary { expr: target, .. }
+                    | ExprKind::Old(target)
+                    | ExprKind::Cast { expr: target, .. }
+                    | ExprKind::Try(target)
+                    | ExprKind::Await(target) => collect_idents_in_expr(target, out),
+                    ExprKind::Binary { left, right, .. }
+                    | ExprKind::Index {
+                        target: left,
+                        index: right,
+                    } => {
+                        collect_idents_in_expr(left, out);
+                        collect_idents_in_expr(right, out);
+                    }
+                    ExprKind::Call { callee, args } => {
+                        collect_idents_in_expr(callee, out);
+                        for a in args {
+                            collect_idents_in_expr(&a.value, out);
+                        }
+                    }
+                    ExprKind::GenericInst { expr: inner, .. } => collect_idents_in_expr(inner, out),
+                    ExprKind::Quantifier {
+                        var: qv,
+                        triggers: trs,
+                        lo: qlo,
+                        hi: qhi,
+                        body: qb,
+                        ..
+                    } => {
+                        out.insert(qv.clone());
+                        collect_idents_in_expr(qlo, out);
+                        collect_idents_in_expr(qhi, out);
+                        for t in trs {
+                            collect_idents_in_expr(t, out);
+                        }
+                        collect_idents_in_expr(qb, out);
+                    }
+                    ExprKind::If {
+                        cond,
+                        then_block,
+                        else_branch,
+                    } => {
+                        collect_idents_in_expr(cond, out);
+                        collect_idents_in_block(then_block, out);
+                        if let Some(eb) = else_branch {
+                            collect_idents_in_expr(eb, out);
+                        }
+                    }
+                    ExprKind::Block(b) | ExprKind::Wrapping(b) | ExprKind::Unsafe(b) => {
+                        collect_idents_in_block(b, out);
+                    }
+                    ExprKind::List(es) | ExprKind::Tuple(es) => {
+                        for item in es {
+                            collect_idents_in_expr(item, out);
+                        }
+                    }
+                    ExprKind::RecordLit { fields, .. } => {
+                        for (_, fv) in fields {
+                            collect_idents_in_expr(fv, out);
+                        }
+                    }
+                    ExprKind::RecordUpdate { base, fields, .. } => {
+                        collect_idents_in_expr(base, out);
+                        for (_, fv) in fields {
+                            collect_idents_in_expr(fv, out);
+                        }
+                    }
+                    ExprKind::Match { scrutinee, arms } => {
+                        collect_idents_in_expr(scrutinee, out);
+                        for arm in arms {
+                            if let Some(g) = &arm.guard {
+                                collect_idents_in_expr(g, out);
+                            }
+                            collect_idents_in_expr(&arm.body, out);
+                        }
+                    }
+                    ExprKind::Lambda { params, body, .. } => {
+                        for p in params {
+                            out.insert(p.name.clone());
+                        }
+                        collect_idents_in_expr(body, out);
+                    }
+                    _ => {}
+                }
+            }
+            fn collect_idents_in_block(b: &Block, out: &mut BTreeSet<String>) {
+                for st in &b.stmts {
+                    match st {
+                        Stmt::Let { name, value, .. } => {
+                            out.insert(name.clone());
+                            collect_idents_in_expr(value, out);
+                        }
+                        Stmt::Assign { target, value, .. } => {
+                            collect_idents_in_expr(target, out);
+                            collect_idents_in_expr(value, out);
+                        }
+                        Stmt::Expr { expr, .. }
+                        | Stmt::Assert { cond: expr, .. } => collect_idents_in_expr(expr, out),
+                        Stmt::Return { value: Some(e), .. } => collect_idents_in_expr(e, out),
+                        _ => {}
+                    }
+                }
+                if let Some(t) = &b.tail {
+                    collect_idents_in_expr(t, out);
+                }
+            }
             let mut inner_map = map.clone();
             inner_map.remove(var);
+            // Capture-avoiding substitution: if `var` occurs in any replacement expression in
+            // `inner_map`, alpha-rename `var` to a fresh binder disjoint from every identifier in
+            // `body`, `triggers`, and `inner_map` values so free caller arguments are never captured!
+            let mut repl_idents = BTreeSet::new();
+            for val in inner_map.values() {
+                collect_idents_in_expr(val, &mut repl_idents);
+            }
+            let new_var = if repl_idents.contains(var) {
+                let mut avoid = repl_idents;
+                avoid.insert(var.clone());
+                collect_idents_in_expr(body, &mut avoid);
+                for t in triggers {
+                    collect_idents_in_expr(t, &mut avoid);
+                }
+                let mut k = 0usize;
+                let fresh = loop {
+                    let cand = format!("__alpha_{}_{}", var, k);
+                    if !avoid.contains(&cand) {
+                        break cand;
+                    }
+                    k += 1;
+                };
+                inner_map.insert(
+                    var.clone(),
+                    Expr {
+                        kind: ExprKind::Ident(fresh.clone()),
+                        span: expr.span,
+                        id: Default::default(),
+                    },
+                );
+                fresh
+            } else {
+                var.clone()
+            };
             ExprKind::Quantifier {
                 is_forall: *is_forall,
-                var: var.clone(),
+                var: new_var,
                 var_ty: var_ty.clone(),
                 triggers: triggers
                     .iter()

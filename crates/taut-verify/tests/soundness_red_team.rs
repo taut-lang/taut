@@ -2113,6 +2113,96 @@ pub fn use_empty_overload() Int
         "P0-08: caller of unverified empty `proof fn f()` MUST NOT inherit `ensures false`: {:?}",
         r_overload_alias_bad.diagnostics
     );
+
+    // --- P0-04 Round-4: Quantifier binder MUST NOT inherit outer `UInt64` scalar kind ---
+    let r_quant_shadow_bad = check_fresh(
+        r#"
+pub fn bad_quant_shadow(x UInt64) Int
+    ensures forall x Int { (x | 0) >= 0 }
+{
+    0
+}
+"#,
+    );
+    assert!(
+        !r_quant_shadow_bad.ok,
+        "P0-04: `forall x Int {{ (x | 0) >= 0 }}` with outer `x UInt64` MUST be rejected (x = -1 refutes): {:?}",
+        r_quant_shadow_bad.diagnostics
+    );
+
+    // --- P0-08 Round-4: Peano `requires !(forall n UInt64 { n >= 0 })` MUST be guarded at call site ---
+    let r_peano_req_bad = check_fresh(
+        r#"
+import std.proof
+
+pub proof fn absurd_from_peano_req()
+    requires !(forall n UInt64 { n >= 0 })
+    ensures false
+{
+    proof {
+        intro h
+        apply h
+        intro n
+        use n
+        refl
+    }
+}
+
+pub fn exploit_peano_req() Int
+    ensures false
+{
+    ghost {
+        absurd_from_peano_req()
+    }
+    0
+}
+"#,
+    );
+    assert!(
+        !r_peano_req_bad.ok
+            && r_peano_req_bad.diagnostics.iter().any(|d| d.code == "E0440"),
+        "P0-08: calling Peano theorem with `requires !(forall n UInt64 {{ n >= 0 }})` MUST fail E0440 when normalized with `n >= 0`: {:?}",
+        r_peano_req_bad.diagnostics
+    );
+
+    // --- P0-08 Round-4: Capture-avoiding substitution MUST NOT capture caller arg `n` under `exists n` ---
+    let r_capture_bad = check_fresh(
+        r#"
+import std.proof
+
+pub proof fn has_succ(x UInt64)
+    ensures exists n UInt64 { n == succ(x) }
+{
+    proof {
+        intro x
+        use succ(x)
+        refl
+    }
+}
+
+pub fn exploit_capture(n UInt64) Int
+    ensures false
+{
+    ghost {
+        has_succ(n)
+    }
+    0
+}
+"#,
+    );
+    assert!(
+        !r_capture_bad.ok
+            && !r_capture_bad
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "E0751" || d.code == "E0752")
+            && r_capture_bad
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "E0430" || d.code == "E0602" || d.message.contains("ensures")),
+        "P0-08: instantiating `exists n UInt64 {{ n == succ(x) }}` with arg `n` MUST verify theorem, alpha-rename binder, and NEVER derive `false`: {:?}",
+        r_capture_bad.diagnostics
+    );
 }
 
 

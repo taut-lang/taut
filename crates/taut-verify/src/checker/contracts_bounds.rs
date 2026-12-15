@@ -348,11 +348,25 @@ impl CheckerCtx {
                 } else {
                     norm_body
                 };
+                let norm_ty = match var_ty.as_deref() {
+                    Some(TypeExpr::Named {
+                        name,
+                        args,
+                        version,
+                        span: tsp,
+                    }) if args.is_empty() && name == "Nat" => Some(Box::new(TypeExpr::Named {
+                        name: "Int".into(),
+                        args: vec![],
+                        version: version.clone(),
+                        span: *tsp,
+                    })),
+                    other => other.cloned().map(Box::new),
+                };
                 Expr {
                     kind: ExprKind::Quantifier {
                         is_forall: *is_forall,
                         var: var.clone(),
-                        var_ty: var_ty.clone(),
+                        var_ty: norm_ty,
                         lo: Box::new(Self::normalize_peano_expr_for_l1(lo)),
                         hi: Box::new(Self::normalize_peano_expr_for_l1(hi)),
                         triggers: triggers
@@ -365,7 +379,95 @@ impl CheckerCtx {
                     id: expr.id,
                 }
             }
+            ExprKind::If {
+                cond,
+                then_block,
+                else_branch,
+            } => Expr {
+                kind: ExprKind::If {
+                    cond: Box::new(Self::normalize_peano_expr_for_l1(cond)),
+                    then_block: Block {
+                        stmts: then_block.stmts.clone(),
+                        tail: then_block
+                            .tail
+                            .as_deref()
+                            .map(|t| Box::new(Self::normalize_peano_expr_for_l1(t))),
+                        span: then_block.span,
+                    },
+                    else_branch: else_branch
+                        .as_deref()
+                        .map(|e| Box::new(Self::normalize_peano_expr_for_l1(e))),
+                },
+                span: sp,
+                id: expr.id,
+            },
+            ExprKind::Block(b) => Expr {
+                kind: ExprKind::Block(Block {
+                    stmts: b.stmts.clone(),
+                    tail: b
+                        .tail
+                        .as_deref()
+                        .map(|t| Box::new(Self::normalize_peano_expr_for_l1(t))),
+                    span: b.span,
+                }),
+                span: sp,
+                id: expr.id,
+            },
             _ => expr.clone(),
+        }
+    }
+
+    /// Returns `true` if `expr` contains any bounded `lo..hi` or signed-integer quantifier whose
+    /// Peano `Nat` domain in Layer-3 does not match unrestricted L1 `Int`.
+    pub(super) fn has_unsafe_peano_quantifier(e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Quantifier { var_ty, body, .. } => {
+                let bad = match var_ty.as_deref() {
+                    None => true,
+                    Some(TypeExpr::Named { name, args, .. })
+                        if args.is_empty()
+                            && matches!(
+                                name.as_str(),
+                                "Int" | "Int64" | "Int32" | "Int16" | "Int8" | "ISize"
+                            ) =>
+                    {
+                        true
+                    }
+                    _ => false,
+                };
+                bad || Self::has_unsafe_peano_quantifier(body)
+            }
+            ExprKind::Binary { left, right, .. } => {
+                Self::has_unsafe_peano_quantifier(left) || Self::has_unsafe_peano_quantifier(right)
+            }
+            ExprKind::Unary { expr, .. }
+            | ExprKind::Old(expr)
+            | ExprKind::Cast { expr, .. } => Self::has_unsafe_peano_quantifier(expr),
+            ExprKind::Call { callee, args } => {
+                Self::has_unsafe_peano_quantifier(callee)
+                    || args
+                        .iter()
+                        .any(|a| Self::has_unsafe_peano_quantifier(&a.value))
+            }
+            ExprKind::If {
+                cond,
+                then_block,
+                else_branch,
+            } => {
+                Self::has_unsafe_peano_quantifier(cond)
+                    || then_block
+                        .tail
+                        .as_deref()
+                        .is_some_and(Self::has_unsafe_peano_quantifier)
+                    || else_branch
+                        .as_deref()
+                        .is_some_and(Self::has_unsafe_peano_quantifier)
+            }
+            ExprKind::Block(b) => b
+                .tail
+                .as_deref()
+                .is_some_and(Self::has_unsafe_peano_quantifier),
+            _ => false,
         }
     }
 

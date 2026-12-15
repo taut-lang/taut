@@ -94,39 +94,119 @@ pub(super) fn strip_lean_comments(src: &str) -> String {
     strip_lean_comments_ex(src, false)
 }
 
-/// Rejects command-position Lean 4 syntax/notation/macro/metaprogramming commands that could
-/// redefine identifiers or hijack the elaborator inside an audited proof specification.
+/// Rejects Lean 4 syntax/notation/macro/metaprogramming commands (including precedence-qualified
+/// forms like `notation:max`, `infixl:65`, `syntax:lead`, `prefix:arg`, `macro:arg`, `elab:arg`,
+/// `@[...]`-attributed commands, `local`/`scoped`/`global`-prefixed commands, and `... in <cmd>`
+/// scoped commands) that could redefine identifiers or hijack elaboration.
 fn contains_forbidden_lean_syntax_command(stripped_no_strings: &str) -> Option<&'static str> {
-    const CMD_PREFIXES: &[&str] = &["local", "scoped", "private", "protected", "noncomputable"];
-    const FORBIDDEN_CMDS: &[&str] = &[
+    const CMD_PREFIXES: &[&str] = &[
+        "local",
+        "scoped",
+        "global",
+        "private",
+        "protected",
+        "noncomputable",
+        "unsafe",
+        "partial",
+        "meta",
+    ];
+    // Unambiguous Lean 4 syntax/metaprogramming commands: forbidden anywhere outside
+    // guillemet-escaped identifiers (`«...»`) and field projections (`.name`).
+    const ALWAYS_FORBIDDEN: &[&str] = &[
         "notation",
-        "macro",
         "macro_rules",
-        "syntax",
-        "elab",
         "elab_rules",
-        "infix",
         "infixl",
         "infixr",
-        "prefix",
-        "postfix",
         "declare_syntax_cat",
+        "builtin_syntax",
+        "builtin_notation",
+        "builtin_macro",
+        "builtin_elab",
         "initialize",
         "builtin_initialize",
+        "run_cmd",
+        "run_meta",
     ];
-    for raw_line in stripped_no_strings.lines() {
-        let mut toks = raw_line.split_whitespace();
-        let mut first = toks.next();
-        while let Some(t) = first
-            && CMD_PREFIXES.contains(&t)
-        {
-            first = toks.next();
+    // Context-sensitive Lean 4 syntax commands: forbidden at command position (line start after
+    // optional `@[...]` / modifiers, after `;` or `in`, or with a precedence suffix like `syntax:lead`).
+    const CMD_POS_FORBIDDEN: &[&str] = &["macro", "syntax", "elab", "infix", "prefix", "postfix"];
+
+    let bytes = stripped_no_strings.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut at_cmd_pos = true;
+    while i < len {
+        // Skip guillemet-escaped Lean identifiers `«...»` (e.g. `«macro»`, `«syntax»`).
+        if stripped_no_strings[i..].starts_with('«') {
+            i += '«'.len_utf8();
+            while i < len && !stripped_no_strings[i..].starts_with('»') {
+                i += stripped_no_strings[i..].chars().next().map_or(1, char::len_utf8);
+            }
+            if i < len && stripped_no_strings[i..].starts_with('»') {
+                i += '»'.len_utf8();
+            }
+            at_cmd_pos = false;
+            continue;
         }
-        if let Some(cmd) = first
-            && let Some(&bad) = FORBIDDEN_CMDS.iter().find(|&&f| f == cmd)
-        {
-            return Some(bad);
+        let b = bytes[i];
+        if b == b'\n' || b == b';' {
+            at_cmd_pos = true;
+            i += 1;
+            continue;
         }
+        if b.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        // Skip `@[...]` attribute blocks at command position without clearing `at_cmd_pos`.
+        if at_cmd_pos && b == b'@' && i + 1 < len && bytes[i + 1] == b'[' {
+            i += 2;
+            let mut depth = 1usize;
+            while i < len && depth > 0 {
+                match bytes[i] {
+                    b'[' => depth += 1,
+                    b']' => depth -= 1,
+                    _ => {}
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let preceded_by_dot = i > 0 && bytes[i - 1] == b'.';
+            let start = i;
+            while i < len
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'\'')
+            {
+                i += 1;
+            }
+            let ident = &stripped_no_strings[start..i];
+            let has_prec_suffix = i < len && bytes[i] == b':';
+            if !preceded_by_dot {
+                if let Some(&bad) = ALWAYS_FORBIDDEN.iter().find(|&&f| f == ident) {
+                    return Some(bad);
+                }
+                if (at_cmd_pos || has_prec_suffix)
+                    && let Some(&bad) = CMD_POS_FORBIDDEN.iter().find(|&&f| f == ident)
+                {
+                    return Some(bad);
+                }
+            }
+            if !preceded_by_dot && at_cmd_pos && CMD_PREFIXES.contains(&ident) {
+                // Modifiers (`local`, `scoped`, `global`, ...) preserve command position!
+                continue;
+            }
+            if !preceded_by_dot && ident == "in" {
+                // `open M in notation:max ...` / `set_option ... in syntax ...` starts a command!
+                at_cmd_pos = true;
+                continue;
+            }
+            at_cmd_pos = false;
+            continue;
+        }
+        at_cmd_pos = false;
+        i += stripped_no_strings[i..].chars().next().map_or(1, char::len_utf8);
     }
     None
 }
@@ -509,8 +589,26 @@ pub(super) fn verify_lean4_certificates_dir_inner(
             )
         })?;
 
-        let mut check_lean = String::with_capacity(512 + expected_kernel_checks.len() * 128);
-        check_lean.push_str("import TautAuditSpec\n");
+        let mut check_lean = String::with_capacity(1024 + expected_kernel_checks.len() * 128);
+        check_lean.push_str("import TautAuditSpec\nimport Lean\n");
+        // Kernel-level environment audit: verify that NEITHER `TautAuditSpec` NOR any user
+        // imported module (outside `Init`/`Std`/`Lean`/`Lake`) registered any parser, notation,
+        // macro, term-elaborator, or command-elaborator extension before elaborating expected props!
+        check_lean.push_str(
+            "open Lean in\n\
+#eval show MetaM Unit from do\n\
+  let env ← getEnv\n\
+  for h : idx in [:env.header.moduleNames.size] do\n\
+    let m := env.header.moduleNames[idx]\n\
+    let root := m.getRoot\n\
+    if root != `Init && root != `Std && root != `Lean && root != `Lake then\n\
+      let pEnt := Parser.parserExtension.ext.getModuleEntries env idx\n\
+      let mEnt := Elab.macroAttribute.ext.ext.getModuleEntries env idx\n\
+      let tEnt := Elab.Term.termElabAttribute.ext.ext.getModuleEntries env idx\n\
+      let cEnt := Elab.Command.commandElabAttribute.ext.ext.getModuleEntries env idx\n\
+      if !pEnt.isEmpty || !mEnt.isEmpty || !tEnt.isEmpty || !cEnt.isEmpty then\n\
+        throwError s!\"module `{m}` exports forbidden syntax/notation/macro/elab extensions\"\n",
+        );
         if !expected_kernel_checks.is_empty() {
             check_lean.push_str("namespace __TautLean4KernelAudit\n");
             check_lean.push_str("set_option linter.unusedVariables false\n");

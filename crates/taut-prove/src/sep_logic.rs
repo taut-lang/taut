@@ -1045,10 +1045,9 @@ fn walk_sep_block(
             } => {}
             Stmt::Let { name, value, span, .. } => {
                 if let ExprKind::Call { callee, args } = &value.kind {
-                    if !matches!(
-                        &callee.kind,
-                        ExprKind::Ident(_) | ExprKind::Field { .. }
-                    ) && !walk_sep_expr(
+                    // Traverse the full callee expression (including `ExprKind::Field` method
+                    // receivers like `({ open_inv("k"); xs }).len()`!).
+                    if !walk_sep_expr(
                         callee,
                         callee.span,
                         fn_name,
@@ -1248,6 +1247,41 @@ fn walk_sep_expr(
         | ExprKind::QuoteMatchArms(_)
         | ExprKind::QuoteItems(_)
         | ExprKind::Quantifier { .. } => true,
+        ExprKind::Binary { op, left, right }
+            if matches!(op, BinOp::And | BinOp::Or | BinOp::Implies) =>
+        {
+            // Short-circuit boolean operators evaluate `left`, then either short-circuit
+            // without running `right` or evaluate `right`: fork and join both paths!
+            if !walk_sep_expr(
+                left,
+                left.span,
+                fn_name,
+                state,
+                alloc_gen,
+                loop_exits.as_deref_mut(),
+                diags,
+            ) {
+                return false;
+            }
+            let base_steps = state.verified_steps;
+            let short_st = state.clone();
+            let mut rhs_st = state.clone();
+            let rhs_reaches = walk_sep_expr(
+                right,
+                right.span,
+                fn_name,
+                &mut rhs_st,
+                alloc_gen,
+                loop_exits,
+                diags,
+            );
+            let mut reachable = vec![short_st];
+            if rhs_reaches {
+                reachable.push(rhs_st);
+            }
+            *state = join_sep_branch_states(base_steps, &reachable, span, diags);
+            true
+        }
         ExprKind::Binary { left, right, .. }
         | ExprKind::Index { target: left, index: right }
         | ExprKind::Range { start: left, end: right } => {
@@ -1298,10 +1332,8 @@ fn walk_sep_expr(
                 && walk_sep_block(body, fn_name, state, alloc_gen, loop_exits, diags)
         }
         ExprKind::Call { callee, args } => {
-            if !matches!(
-                &callee.kind,
-                ExprKind::Ident(_) | ExprKind::Field { .. }
-            ) && !walk_sep_expr(
+            // Traverse the full callee expression (including `ExprKind::Field` method receivers!).
+            if !walk_sep_expr(
                 callee,
                 callee.span,
                 fn_name,
@@ -1821,6 +1853,43 @@ pub fn bad_nested_proph_break(cond Bool) Int {
             diags_nested_p.iter().any(|d| d.code == "E0758"),
             "P1-03: new_prophecy nested inside compound binary expression before `break` MUST fail E0758: {:?}",
             diags_nested_p
+        );
+
+        // P1-03 Round-4 Negative (a): open_inv inside a method-call receiver (`({ open_inv("k"); xs }).len()`)
+        // MUST be traversed in both Stmt::Let and expression-statement positions!
+        let bad_method_receiver = r#"
+pub fn bad_method_receiver(xs List[Int]) Int {
+    ghost {
+        let z = ({ open_inv("k"); xs }).len()
+    }
+    0
+}
+"#;
+        let (diags_recv, _) =
+            check_program_sep_logic(&taut_syntax::parse(bad_method_receiver).unwrap());
+        assert!(
+            diags_recv.iter().any(|d| d.code == "E0756"),
+            "P1-03: open_inv inside method-call receiver MUST fail E0756: {:?}",
+            diags_recv
+        );
+
+        // P1-03 Round-4 Negative (b): short-circuit `&&` / `||` MUST fork & join so `flag && { close_inv("k"); true }`
+        // fails because the `flag == false` path leaves invariant `"k"` open!
+        let bad_short_circuit = r#"
+pub fn bad_short_circuit_close(flag Bool) Int {
+    ghost {
+        open_inv("k")
+        let b = flag && { close_inv("k"); true }
+    }
+    0
+}
+"#;
+        let (diags_sc, _) =
+            check_program_sep_logic(&taut_syntax::parse(bad_short_circuit).unwrap());
+        assert!(
+            diags_sc.iter().any(|d| d.code == "E0756"),
+            "P1-03: conditional close_inv on RHS of short-circuit `&&` MUST fail E0756: {:?}",
+            diags_sc
         );
     }
 }

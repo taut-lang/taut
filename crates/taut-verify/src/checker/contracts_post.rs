@@ -305,53 +305,27 @@ impl CheckerCtx {
                 false
             } else {
                 let diag_before = self.acc.diagnostics.len();
-                // Defense-in-depth: refuse bridging any Layer-3 postcondition containing
-                // bounded `lo..hi` or signed-`Int` quantifiers whose Peano `Nat` domain cannot
-                // match unrestricted signed L1 `Int`.
-                fn has_unsafe_peano_quantifier(e: &Expr) -> bool {
-                    match &e.kind {
-                        ExprKind::Quantifier { var_ty, body, .. } => {
-                            let bad = match var_ty.as_deref() {
-                                None => true,
-                                Some(TypeExpr::Named { name, args, .. })
-                                    if args.is_empty()
-                                        && matches!(
-                                            name.as_str(),
-                                            "Int" | "Int64" | "Int32" | "Int16" | "Int8" | "ISize"
-                                        ) =>
-                                {
-                                    true
-                                }
-                                _ => false,
-                            };
-                            bad || has_unsafe_peano_quantifier(body)
-                        }
-                        ExprKind::Binary { left, right, .. } => {
-                            has_unsafe_peano_quantifier(left) || has_unsafe_peano_quantifier(right)
-                        }
-                        ExprKind::Unary { expr, .. } => has_unsafe_peano_quantifier(expr),
-                        ExprKind::If {
-                            cond,
-                            then_block,
-                            else_branch,
-                        } => {
-                            has_unsafe_peano_quantifier(cond)
-                                || then_block
-                                    .tail
-                                    .as_deref()
-                                    .is_some_and(has_unsafe_peano_quantifier)
-                                || else_branch
-                                    .as_deref()
-                                    .is_some_and(has_unsafe_peano_quantifier)
-                        }
-                        ExprKind::Block(b) => {
-                            b.tail.as_deref().is_some_and(has_unsafe_peano_quantifier)
-                        }
-                        _ => false,
+                // Defense-in-depth: refuse bridging any Layer-3 contract (`requires` or `ensures`)
+                // containing bounded `lo..hi` or signed-`Int` quantifiers whose Peano `Nat` domain
+                // cannot match unrestricted signed L1 `Int`.
+                for req in &fdecl.requires {
+                    if Self::has_unsafe_peano_quantifier(req) {
+                        self.acc.diagnostics.push(Diagnostic {
+                            code: "E0752".into(),
+                            message: format!(
+                                "cannot bridge Layer-3 Peano theorem `{}` containing signed/bounded quantifier in `requires`",
+                                label
+                            ),
+                            span,
+                            notes: vec![
+                                "quantify over `Nat` or `UInt64` in Layer-3 `requires` so Peano and L1 domains match".into(),
+                            ],
+                            counterexample: BTreeMap::new(),
+                        });
                     }
                 }
                 for ens in &fdecl.ensures {
-                    if has_unsafe_peano_quantifier(ens) {
+                    if Self::has_unsafe_peano_quantifier(ens) {
                         self.acc.diagnostics.push(Diagnostic {
                             code: "E0752".into(),
                             message: format!(

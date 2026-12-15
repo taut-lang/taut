@@ -461,7 +461,7 @@ fn compile_with_options_impl(
                 opts.checked_overflow,
                 &tv_hints,
             )?;
-            if !tv.ok || (tv.proved == 0 && tv.skipped > 0) {
+            if !tv.ok || tv.proved == 0 {
                 let mut details = String::new();
                 for f in &tv.functions {
                     match &f.status {
@@ -498,8 +498,7 @@ fn compile_with_options_impl(
                     )?;
                 if !post_tv.ok
                     || (post_tv.proved_mir_vs_post_opt == 0
-                        && post_tv.proved_pre_vs_post_opt == 0
-                        && post_tv.skipped > 0)
+                        && post_tv.proved_pre_vs_post_opt == 0)
                 {
                     let mut details = String::new();
                     for f in &post_tv.functions {

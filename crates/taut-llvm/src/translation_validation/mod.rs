@@ -389,8 +389,10 @@ impl BvExpr {
             BvExpr::FpBin(op, a, b) => {
                 let sa = a.simplify();
                 let sb = b.simplify();
-                // Exact IEEE-754 binary64 RNE identity (mechanically proved unsat in QF_FPBV
-                // across all 2^64 bit patterns including ±0.0, subnormals, overflow, ±inf, NaN):
+                // IEEE-754 binary64 RNE value identity under the SMT `QF_FP` abstraction
+                // (mechanically proved `unsat` in Z3 `QF_FPBV` for all 2^64 inputs including
+                // ±0.0, subnormals, overflow to ±inf, ±inf, and canonical SMT `NaN`; quiet-NaN
+                // payload bits are non-deterministic per LLVM LangRef and abstracted by `QF_FP`):
                 // `fp.mul RNE x 2.0 == fp.add RNE x x`. Canonicalizing avoids bit-blasting a
                 // 53x53 multiplier against LLVM `-O2` InstCombine's `fmul x, 2.0 -> fadd x, x`.
                 const F64_TWO_BITS: i64 = 0x4000_0000_0000_0000u64 as i64;
@@ -609,6 +611,7 @@ pub(super) fn bv_and_bool(a: BvExpr, b: BvExpr) -> BvExpr {
 }
 
 mod llvm_eval;
+mod llvm_ir_parse;
 mod loop_cutpoint;
 mod loop_cutpoint_mir;
 mod mir_eval;
@@ -617,6 +620,8 @@ mod rc_audit;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_soundness;
 
 pub use post_opt::{
     PostOptTvReport, optimize_llvm_ir, validate_post_opt_ir, validate_post_opt_ir_with_hints,
@@ -1278,6 +1283,59 @@ pub fn validate_program_lowering_with_opts(
     )
 }
 
+/// Computes `(has_roots, reachable_fn_names)` over the MIR call graph starting from `main`
+/// and `@ffi.export` roots, plus the set of decoded `@taut_fn_*` symbols referenced anywhere
+/// in `llvm_ir`, so TV distinguishes provably dead pruned functions from missing live/eligible ones.
+pub(super) fn compute_live_pruning_sets(
+    program: &Program,
+    mir_prog: &MirProgram,
+    llvm_ir: &str,
+) -> (bool, std::collections::BTreeSet<String>, std::collections::BTreeSet<String>) {
+    use std::collections::{BTreeMap, BTreeSet, VecDeque};
+    let mut roots: BTreeSet<String> = BTreeSet::new();
+    for item in &program.items {
+        if let taut_syntax::Item::Fn(f) = item {
+            if f.name == "main" || f.attrs.iter().any(|a| a.name == "ffi.export") {
+                roots.insert(f.name.clone());
+            }
+        }
+    }
+    let has_roots = !roots.is_empty();
+    let fn_map: BTreeMap<&str, &taut_mir::MirFunction> = mir_prog
+        .functions
+        .iter()
+        .map(|f| (f.name.as_str(), f))
+        .collect();
+    let mut reachable: BTreeSet<String> = roots.clone();
+    let mut q: VecDeque<String> = roots.into_iter().collect();
+    while let Some(cur) = q.pop_front() {
+        if let Some(mfn) = fn_map.get(cur.as_str()) {
+            for blk in &mfn.blocks {
+                for inst in &blk.insts {
+                    let target = match inst {
+                        taut_mir::MirInst::Call { callee, .. } => Some(callee.as_str()),
+                        taut_mir::MirInst::MethodCall { method, .. } => Some(method.as_str()),
+                        _ => None,
+                    };
+                    if let Some(t) = target
+                        && fn_map.contains_key(t)
+                        && reachable.insert(t.to_string())
+                    {
+                        q.push_back(t.to_string());
+                    }
+                }
+            }
+        }
+    }
+    let mut ir_refs = BTreeSet::new();
+    for raw in llvm_ir.lines() {
+        for (_, _, sym) in llvm_eval::collect_taut_fn_refs(raw) {
+            ir_refs.insert(sym);
+        }
+    }
+    (has_roots, reachable, ir_refs)
+}
+
 /// Validates MIR -> LLVM IR lowering equivalence with explicit `checked_overflow` and the
 /// verified `MirProofHints` consumed by codegen (`opts.proved_no_overflow`, etc.).
 pub fn validate_program_lowering_with_hints(
@@ -1296,6 +1354,7 @@ pub fn validate_program_lowering_with_hints(
         checked_overflow,
     };
     let llvm_fns = parse_all_llvm_fns(llvm_ir);
+    let (has_roots, reachable_fns, ir_refs) = compute_live_pruning_sets(program, &mir_prog, llvm_ir);
     let fn_requires_map = extract_fn_requires_map(program);
     let mut results = Vec::new();
     let mut proved = 0usize;
@@ -1308,14 +1367,32 @@ pub fn validate_program_lowering_with_hints(
         }
         let llvm_sym = sanitize_llvm_fn_sym(&mfn.name);
         if !llvm_fns.contains_key(&llvm_sym) {
-            skipped += 1;
-            results.push(TvFnResult {
-                fn_name: mfn.name.clone(),
-                llvm_symbol: llvm_sym,
-                status: TvStatus::SkippedUnsupported {
-                    reason: "function symbol pruned before IR emission".into(),
-                },
-            });
+            // ONLY allow skipping a missing LLVM symbol when the program has explicit entry roots
+            // (`main` / `@ffi.export`), this function is provably unreachable from all roots, AND
+            // it is never referenced in `llvm_ir`. Missing a live/root/referenced symbol fails closed!
+            if has_roots && !reachable_fns.contains(&mfn.name) && !ir_refs.contains(&llvm_sym) {
+                skipped += 1;
+                results.push(TvFnResult {
+                    fn_name: mfn.name.clone(),
+                    llvm_symbol: llvm_sym,
+                    status: TvStatus::SkippedUnsupported {
+                        reason: "provably unreachable dead function pruned before IR emission"
+                            .into(),
+                    },
+                });
+            } else {
+                failed += 1;
+                results.push(TvFnResult {
+                    fn_name: mfn.name.clone(),
+                    llvm_symbol: llvm_sym.clone(),
+                    status: TvStatus::Mismatch {
+                        counterexample: format!(
+                            "eligible/live function `{}` (`@{}`) missing from LLVM IR",
+                            mfn.name, llvm_sym
+                        ),
+                    },
+                });
+            }
             continue;
         }
         // Require positively established local linkage (`internal` or `private` — NEVER `hidden`

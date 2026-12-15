@@ -831,15 +831,35 @@ pub(in crate::smt) fn encode_expr_with_mode(
                 inner_sorts.remove(var);
                 inner_sorts.remove(&v_s);
             }
-            let body_s = encode_expr_with_float_env_and_aliases(
-                body,
-                &inner_subst,
-                &inner_sorts,
-                float_fns,
-                fn_param_sorts,
-                type_aliases,
-                default_fp,
-            )?;
+            // Scope integer scalar kinds strictly across the quantifier binder so outer bindings
+            // (e.g. outer `x UInt64`) can NEVER leak into `forall x Int { ... }` body or triggers!
+            let binder_int_sk = if let Some(t) = var_ty.as_deref() {
+                resolve_smt_scalar_kind(t, type_aliases).filter(|sk| sk.is_int())
+            } else {
+                let lk = infer_smt_int_scalar_kind(lo, subst, type_aliases);
+                let hk = infer_smt_int_scalar_kind(hi, subst, type_aliases);
+                match (lk, hk) {
+                    (Some(a), Some(b)) if a == b => Some(a),
+                    _ => None,
+                }
+            };
+            let mut inner_int_kinds = clone_active_int_var_kinds();
+            inner_int_kinds.retain(|k, _| !smt_key_matches_var(k, var) && k != &v_s);
+            if let Some(sk) = binder_int_sk {
+                inner_int_kinds.insert(var.clone(), sk);
+                inner_int_kinds.insert(v_s.clone(), sk);
+            }
+            let body_s = with_active_int_var_kinds(&inner_int_kinds, || {
+                encode_expr_with_float_env_and_aliases(
+                    body,
+                    &inner_subst,
+                    &inner_sorts,
+                    float_fns,
+                    fn_param_sorts,
+                    type_aliases,
+                    default_fp,
+                )
+            })?;
             let guarded_body = if var_ty.is_some() {
                 body_s
             } else {
@@ -870,18 +890,21 @@ pub(in crate::smt) fn encode_expr_with_mode(
             let final_body = if triggers.is_empty() {
                 guarded_body
             } else {
-                let mut enc_trigs = Vec::with_capacity(triggers.len());
-                for t in triggers {
-                    enc_trigs.push(encode_expr_with_float_env_and_aliases(
-                        t,
-                        &inner_subst,
-                        &inner_sorts,
-                        float_fns,
-                        fn_param_sorts,
-                        type_aliases,
-                        default_fp,
-                    )?);
-                }
+                let enc_trigs = with_active_int_var_kinds(&inner_int_kinds, || {
+                    let mut out = Vec::with_capacity(triggers.len());
+                    for t in triggers {
+                        out.push(encode_expr_with_float_env_and_aliases(
+                            t,
+                            &inner_subst,
+                            &inner_sorts,
+                            float_fns,
+                            fn_param_sorts,
+                            type_aliases,
+                            default_fp,
+                        )?);
+                    }
+                    Ok::<Vec<String>, String>(out)
+                })?;
                 format!("(! {} :pattern ({}))", guarded_body, enc_trigs.join(" "))
             };
             let qkw = if *is_forall { "forall" } else { "exists" };
@@ -1963,8 +1986,11 @@ pub(in crate::smt) fn infer_smt_int_scalar_kind(
         ExprKind::Int(_) | ExprKind::UnitValue { .. } => Some(ScalarKind::I64),
         ExprKind::Cast { ty, .. } => resolve_smt_scalar_kind(ty, type_aliases).filter(|sk| sk.is_int()),
         ExprKind::Ident(raw) => {
-            let mapped = subst.get(raw).map(String::as_str).unwrap_or(raw.as_str());
-            active_int_var_kind(mapped).or_else(|| active_int_var_kind(raw))
+            if let Some(mapped) = subst.get(raw) {
+                active_int_var_kind(mapped)
+            } else {
+                active_int_var_kind(raw)
+            }
         }
         ExprKind::Field { .. } | ExprKind::TupleIndex { .. } => {
             let (path, _) = resolve_smt_field_path(expr, subst)?;
@@ -2007,10 +2033,13 @@ pub(in crate::smt) fn infer_smt_int_scalar_kind(
             let ek = infer_smt_int_scalar_kind(eb, subst, type_aliases)?;
             (tk == ek).then_some(tk)
         }
-        ExprKind::Block(b) | ExprKind::Wrapping(b) | ExprKind::Unsafe(b) => b
-            .tail
-            .as_deref()
-            .and_then(|e| infer_smt_int_scalar_kind(e, subst, type_aliases)),
+        ExprKind::Block(b) | ExprKind::Wrapping(b) | ExprKind::Unsafe(b)
+            if !b.stmts.iter().any(|s| matches!(s, Stmt::Let { .. })) =>
+        {
+            b.tail
+                .as_deref()
+                .and_then(|e| infer_smt_int_scalar_kind(e, subst, type_aliases))
+        }
         _ => None,
     }
 }

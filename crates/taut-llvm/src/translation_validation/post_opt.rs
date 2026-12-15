@@ -349,6 +349,12 @@ pub fn validate_post_opt_ir_with_hints(
                     TvStatus::Mismatch {
                         counterexample: post_reason,
                     }
+                } else if let Err(pre_r) = encode_llvm_fn_full(&pre_llvm_fns, &llvm_sym)
+                    && is_hard_tv_error(&pre_r)
+                {
+                    TvStatus::Mismatch {
+                        counterexample: format!("Pre-Opt hard error: {}", pre_r),
+                    }
                 } else if let Some(loop_status) = try_validate_unbounded_loop_cutpoint(
                     mfn,
                     &mir_ctx,
@@ -402,7 +408,13 @@ pub fn validate_post_opt_ir_with_hints(
                 // 2. Pre-Optimization LLVM IR <-> Post-Optimization LLVM IR check
                 if mismatch.is_none() {
                     match encode_llvm_fn_full(&pre_llvm_fns, &llvm_sym) {
-                        Ok((pre_bv, pre_trap, _pre_assume_checks)) => {
+                        Ok((pre_bv, pre_trap, pre_assume_checks)) => {
+                            let mut combined_assumes = pre_assume_checks;
+                            for c in &post_assume_checks {
+                                if !combined_assumes.contains(c) {
+                                    combined_assumes.push(c.clone());
+                                }
+                            }
                             match check_bv64_equivalence_full(
                                 &mfn.params,
                                 &pre_bv,
@@ -410,7 +422,7 @@ pub fn validate_post_opt_ir_with_hints(
                                 &post_bv,
                                 &post_trap,
                                 fn_reqs,
-                                &post_assume_checks,
+                                &combined_assumes,
                             )
                             .map_err(|e| format!("post-opt Pre vs {} TV `{}`: {}", opt_level, mfn.name, e))? {
                                 TvStatus::ProvedEquivalent => {
@@ -427,6 +439,9 @@ pub fn validate_post_opt_ir_with_hints(
                                     skip_reasons.push(reason);
                                 }
                             }
+                        }
+                        Err(r) if is_hard_tv_error(&r) => {
+                            mismatch = Some(format!("Pre-Opt hard error: {}", r));
                         }
                         Err(r) => skip_reasons.push(format!("Pre-Opt: {}", r)),
                     }

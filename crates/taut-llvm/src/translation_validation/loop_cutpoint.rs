@@ -1,7 +1,8 @@
 use super::llvm_eval::{
     LlvmMemState, TvLlvmFn, eval_llvm_block_with_assumes, eval_llvm_gep,
     is_llvm_overflow_trap_block, parse_llvm_direct_call, parse_llvm_operand,
-    record_llvm_div_rem_definedness, try_eval_llvm_overflow_op_with_flag,
+    record_llvm_cast_flag_definedness, record_llvm_div_rem_definedness,
+    try_eval_llvm_overflow_op_with_flag,
 };
 use super::mir_eval::TvMirCtx;
 use super::*;
@@ -487,11 +488,15 @@ fn eval_llvm_segment_block(
             ) {
                 let (val, flag_opt) = ov_res?;
                 if let Some(fv) = flag_opt {
+                    let aid = mem.alloc_agg_id();
+                    mem.agg_fields.insert((aid, 0), val.clone());
+                    mem.agg_fields.insert((aid, 1), fv.clone());
+                    mem.agg_handles.insert(dst.clone(), BvExpr::Const(aid));
                     ov_flags.insert(dst.clone(), fv);
                 } else {
                     ov_flags.remove(&dst);
+                    mem.agg_handles.remove(&dst);
                 }
-                mem.agg_handles.remove(&dst);
                 regs.insert(dst, val);
                 continue;
             }
@@ -516,8 +521,7 @@ fn eval_llvm_segment_block(
                     }
                     if let Some(tag_str) = toks[1].strip_prefix("@.unit_enum.") {
                         if let Ok(tag) = tag_str.parse::<i64>() {
-                            let hid = mem.alloc_handle((toks[1].to_string(), 0));
-                            mem.enum_tags.insert(hid, tag);
+                            let hid = mem.materialize_unit_enum(toks[1], tag);
                             regs.insert(dst, BvExpr::Const(hid));
                             continue;
                         }
@@ -726,27 +730,57 @@ fn eval_llvm_segment_block(
             if let Some(rest) = rhs.strip_prefix("zext ").or_else(|| rhs.strip_prefix("sext ")).or_else(|| rhs.strip_prefix("trunc ")) {
                 let toks: Vec<&str> = rest.split_whitespace().collect();
                 let mut ti = 0usize;
+                let mut has_nuw = false;
+                let mut has_nsw = false;
+                let mut has_nneg = false;
                 while ti < toks.len() && matches!(toks[ti], "nneg" | "nuw" | "nsw") {
+                    match toks[ti] {
+                        "nuw" => has_nuw = true,
+                        "nsw" => has_nsw = true,
+                        "nneg" => has_nneg = true,
+                        _ => {}
+                    }
                     ti += 1;
                 }
                 if ti + 3 < toks.len() {
                     let v = parse_llvm_operand(toks[ti + 1], &regs)?;
                     let src_ty = toks[ti];
                     let dst_ty = toks[ti + 3];
+                    let src_bits = src_ty.strip_prefix('i').and_then(|s| s.parse::<u8>().ok()).unwrap_or(64);
+                    let dst_bits = dst_ty.strip_prefix('i').and_then(|s| s.parse::<u8>().ok()).unwrap_or(64);
                     let res = if rhs.starts_with("trunc ") {
+                        record_llvm_cast_flag_definedness(
+                            true,
+                            has_nuw,
+                            has_nsw,
+                            false,
+                            src_bits,
+                            dst_bits,
+                            &v,
+                            &path_cond,
+                            assume_checks,
+                        );
                         // Exact low-bit extraction matching LLVM & `llvm_eval.rs`:
                         // `trunc i64 2 to i1` MUST yield `2 & 1 == 0`, NOT `2 != 0`!
-                        let bits = dst_ty.strip_prefix('i').and_then(|s| s.parse::<u8>().ok()).unwrap_or(64);
-                        BvExpr::CastInt { expr: Box::new(v), bits, signed: false }
+                        BvExpr::CastInt { expr: Box::new(v), bits: dst_bits, signed: false }
                     } else if rhs.starts_with("sext ") {
-                        let bits = src_ty.strip_prefix('i').and_then(|s| s.parse::<u8>().ok()).unwrap_or(64);
-                        BvExpr::CastInt { expr: Box::new(v), bits, signed: true }
+                        BvExpr::CastInt { expr: Box::new(v), bits: src_bits, signed: true }
                     } else {
-                        let bits = src_ty.strip_prefix('i').and_then(|s| s.parse::<u8>().ok()).unwrap_or(64);
-                        if bits == 1 {
+                        record_llvm_cast_flag_definedness(
+                            false,
+                            false,
+                            false,
+                            has_nneg,
+                            src_bits,
+                            dst_bits,
+                            &v,
+                            &path_cond,
+                            assume_checks,
+                        );
+                        if src_bits == 1 {
                             BvExpr::Cmp("ne", Box::new(v), Box::new(BvExpr::Const(0)))
                         } else {
-                            BvExpr::CastInt { expr: Box::new(v), bits, signed: false }
+                            BvExpr::CastInt { expr: Box::new(v), bits: src_bits, signed: false }
                         }
                     };
                     regs.insert(dst, res.simplify());
@@ -802,10 +836,38 @@ fn eval_llvm_segment_block(
             }
             if let Some(rest) = rhs.strip_prefix("icmp ") {
                 let toks: Vec<&str> = rest.split_whitespace().collect();
-                if toks.len() >= 4 {
-                    let a = parse_llvm_operand(toks[2], &regs)?;
-                    let b = parse_llvm_operand(toks[3], &regs)?;
-                    let smt_pred = match toks[0] {
+                let mut ti = 0usize;
+                while ti < toks.len() && toks[ti] == "samesign" {
+                    ti += 1;
+                }
+                if ti + 3 < toks.len() {
+                    let pred = toks[ti];
+                    let bits = toks[ti + 1]
+                        .strip_prefix('i')
+                        .and_then(|s| s.parse::<u8>().ok())
+                        .unwrap_or(64);
+                    let raw_a = parse_llvm_operand(toks[ti + 2], &regs)?;
+                    let raw_b = parse_llvm_operand(toks[ti + 3], &regs)?;
+                    let is_signed_pred = matches!(pred, "slt" | "sle" | "sgt" | "sge");
+                    let (a, b) = if bits < 64 {
+                        (
+                            BvExpr::CastInt {
+                                expr: Box::new(raw_a),
+                                bits,
+                                signed: is_signed_pred,
+                            }
+                            .simplify(),
+                            BvExpr::CastInt {
+                                expr: Box::new(raw_b),
+                                bits,
+                                signed: is_signed_pred,
+                            }
+                            .simplify(),
+                        )
+                    } else {
+                        (raw_a, raw_b)
+                    };
+                    let smt_pred = match pred {
                         "eq" => "eq",
                         "ne" => "ne",
                         "slt" => "bvslt",
@@ -1119,12 +1181,14 @@ pub(super) fn try_validate_unbounded_loop_cutpoint(
     ) {
         Ok(seg) => seg,
         Err(reason) => {
-            if is_hard_tv_error(&reason) {
-                return Ok(Some(TvStatus::Mismatch {
-                    counterexample: format!("LLVM cutpoint pre-loop hard error: {}", reason),
-                }));
-            }
-            return Ok(None);
+            // MIR already succeeded for the pre-header segment, so an unsupported instruction or
+            // hard error in the matched LLVM pre-header MUST fail closed as `Mismatch`!
+            return Ok(Some(TvStatus::Mismatch {
+                counterexample: format!(
+                    "LLVM cutpoint pre-loop failed on MIR-eligible loop: {}",
+                    reason
+                ),
+            }));
         }
     }) else {
         return Ok(None);
@@ -1320,30 +1384,45 @@ pub(super) fn try_validate_unbounded_loop_cutpoint(
         }
     };
 
-    // Detect any extra LLVM slot outside `var_to_alloca` mutated by header or loop step;
-    // symbolize all such slots as unconstrained loop-carried `BvExpr::Param`s and re-evaluate!
-    let mut mutated_extra_slots: Vec<String> = Vec::new();
-    for k in llvm_pre_mem.slots.keys() {
-        if tracked_allocas.contains(k) {
-            continue;
+    // Fixed-point discovery of ALL extra LLVM slots outside `var_to_alloca` mutated directly
+    // OR transitively across iterations (e.g. `x = y = 0; loop { y = x; x = 1; }` discovers `x`
+    // on pass 1, re-evaluates with symbolic `x`, then discovers `y` on pass 2!).
+    let mut symbolized_extra_slots: BTreeSet<String> = BTreeSet::new();
+    let max_fp_iters = llvm_pre_mem.slots.len() + 64;
+    for _ in 0..max_fp_iters {
+        let mut candidate_keys: BTreeSet<String> = llvm_pre_mem.slots.keys().cloned().collect();
+        candidate_keys.extend(llvm_hdr_mem.slots.keys().cloned());
+        if let Some(m) = &llvm_step.loop_mem {
+            candidate_keys.extend(m.slots.keys().cloned());
         }
-        let orig = sym_llvm_mem.slots.get(k);
-        let changed_hdr = llvm_hdr_mem.slots.get(k) != orig;
-        let changed_step = llvm_step
-            .loop_mem
-            .as_ref()
-            .is_some_and(|m| m.slots.get(k) != orig);
-        let changed_brk = llvm_step
-            .break_mem
-            .as_ref()
-            .is_some_and(|m| m.slots.get(k) != orig);
-        if changed_hdr || changed_step || changed_brk {
-            mutated_extra_slots.push(k.clone());
+        if let Some(m) = &llvm_step.break_mem {
+            candidate_keys.extend(m.slots.keys().cloned());
         }
-    }
-    if !mutated_extra_slots.is_empty() {
-        for k in &mutated_extra_slots {
-            sym_llvm_mem.slots.insert(k.clone(), BvExpr::Param(total_syms));
+        let mut newly_mutated: Vec<String> = Vec::new();
+        for k in candidate_keys {
+            if tracked_allocas.contains(&k) || symbolized_extra_slots.contains(&k) {
+                continue;
+            }
+            let orig = sym_llvm_mem.slots.get(&k);
+            let changed_hdr = llvm_hdr_mem.slots.get(&k) != orig;
+            let changed_step = llvm_step
+                .loop_mem
+                .as_ref()
+                .is_some_and(|m| m.slots.get(&k) != orig);
+            let changed_brk = llvm_step
+                .break_mem
+                .as_ref()
+                .is_some_and(|m| m.slots.get(&k) != orig);
+            if changed_hdr || changed_step || changed_brk {
+                newly_mutated.push(k);
+            }
+        }
+        if newly_mutated.is_empty() {
+            break;
+        }
+        for k in newly_mutated {
+            symbolized_extra_slots.insert(k.clone());
+            sym_llvm_mem.slots.insert(k, BvExpr::Param(total_syms));
             total_syms += 1;
         }
         match eval_llvm_cutpoint_segments(&sym_llvm_mem) {
@@ -1802,8 +1881,16 @@ pub(super) fn try_validate_unbounded_loop_cutpoint(
         let mut lines = stdout.lines();
         if check_non_vacuous {
             let pre_sat = lines.next().unwrap_or("").trim();
-            if pre_sat != "sat" {
+            if pre_sat == "unsat" {
                 return Ok(None);
+            }
+            if pre_sat != "sat" {
+                return Ok(Some(TvStatus::Mismatch {
+                    counterexample: format!(
+                        "Z3 loop cutpoint precondition satisfiability check was inconclusive (`{}`)",
+                        pre_sat
+                    ),
+                }));
             }
         }
         let first_line = lines.next().unwrap_or("").trim();
@@ -1815,7 +1902,12 @@ pub(super) fn try_validate_unbounded_loop_cutpoint(
                     counterexample: model.trim().to_string(),
                 }))
             }
-            _ => Ok(None),
+            other => Ok(Some(TvStatus::Mismatch {
+                counterexample: format!(
+                    "Z3 loop cutpoint equivalence check was inconclusive (`{}`)",
+                    other
+                ),
+            })),
         }
     }
     #[cfg(target_arch = "wasm32")]

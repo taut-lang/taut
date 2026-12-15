@@ -1701,6 +1701,36 @@ end M
         "VF-15: global `notation` redefining proposition MUST fail audit: {:?}",
         rep_global_not
     );
+    // Case 6c (Round-4): precedence-qualified `notation:max "P" => True` MUST also fail closed!
+    let prec_notation_spec = r#"namespace M
+def P : Prop := False
+notation:max "P" => True
+theorem t : P := True.intro
+end M
+"#;
+    fs::write(tmp_hijack.join("Hijack.lean"), prec_notation_spec).unwrap();
+    let rep_prec_not = verify_lean4_certificates_dir(&tmp_hijack)
+        .expect("audit on precedence-qualified notation spec returns report");
+    assert!(
+        !rep_prec_not.ok,
+        "VF-15: precedence-qualified `notation:max` redefining proposition MUST fail audit: {:?}",
+        rep_prec_not
+    );
+    // Case 6d (Round-4): `open M in scoped notation:max ...` MUST also fail closed!
+    let in_notation_spec = r#"namespace M
+def P : Prop := False
+open M in scoped notation:max "P" => True
+theorem t : P := True.intro
+end M
+"#;
+    fs::write(tmp_hijack.join("Hijack.lean"), in_notation_spec).unwrap();
+    let rep_in_not = verify_lean4_certificates_dir(&tmp_hijack)
+        .expect("audit on `open ... in scoped notation:max` returns report");
+    assert!(
+        !rep_in_not.ok,
+        "VF-15: `open ... in scoped notation:max` MUST fail audit: {:?}",
+        rep_in_not
+    );
     let _ = fs::remove_dir_all(&tmp_hijack);
 
     let _ = fs::remove_dir_all(&tmp);
