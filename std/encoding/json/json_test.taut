@@ -1,5 +1,157 @@
 // Unit tests for `std.encoding.json` boundary conditions, SIMD scanning,
-// UTF-16 surrogate pair unescaping, literal cursors, and streaming deserializer.
+// UTF-16 surrogate pair unescaping, literal cursors, streaming deserializer,
+// and `@derive(ToJson, FromJson, JsonSchema)` completeness.
+
+import std.encoding.serde
+import std.ffi
+
+@distinct
+@derive(Eq, Json)
+pub type AttemptSeq = Int where self >= 1
+
+@distinct
+@derive(Eq, Json)
+pub type MicroUSD = Int where 0 <= self && self <= 1000000
+
+@distinct
+@derive(Eq, Json)
+pub type UntrustedPayload = Text
+
+@distinct
+@derive(Eq, Json)
+pub type EnumOnlyScore = Int where 1 <= self && self <= 100
+
+@ffi.repr(UInt8)
+@serde.untagged_str
+@serde.rename_all("snake_case")
+@derive(Eq, ToJson, FromJson, JsonSchema)
+pub enum WireStatus {
+    Ready      = 0
+    InProgress = 1
+    FailedHard = 2
+}
+
+@ffi.repr(UInt8)
+@derive(Eq, ToJson, FromJson, JsonSchema)
+pub enum TaggedReprCode {
+    OkCode    = 0
+    RetryCode = 1
+}
+
+@derive(Eq, ToJson, FromJson, JsonSchema)
+pub enum TaskOutcome {
+    Queued
+    Started(AttemptSeq)
+    CompletedOk(AttemptSeq, MicroUSD)
+    Audited(AttemptSeq, Option[UntrustedPayload], List[Int])
+}
+
+@serde.tag("kind")
+@serde.rename_all("snake_case")
+@derive(Eq, ToJson, FromJson, JsonSchema)
+pub enum DispatchEvent {
+    Queued
+    HTTPServer(Int)
+    BatchResult(AttemptSeq, MicroUSD, WireStatus)
+}
+
+@derive(Eq, ToJson, FromJson, JsonSchema)
+pub enum StandaloneDistinctEnum {
+    Scored(EnumOnlyScore, Int)
+}
+
+@serde.untagged_str
+@derive(Eq, ToJson, FromJson, JsonSchema)
+pub enum PlainMode {
+    Fast
+    Safe
+}
+
+@serde.untagged_str
+@serde.rename_all("kebab-case")
+@derive(Eq, ToJson, FromJson, JsonSchema)
+pub enum KebabPhase {
+    PreFlight
+    InProgress
+    PostCheck
+}
+
+@serde.untagged_str
+@serde.rename_all("SCREAMING_SNAKE_CASE")
+@derive(Eq, ToJson, FromJson, JsonSchema)
+pub enum ScreamingLevel {
+    LowRisk
+    HighAlert
+}
+
+@serde.untagged_str
+@serde.rename_all("camelCase")
+@derive(Eq, ToJson, FromJson, JsonSchema)
+pub enum CamelAction {
+    StartJob
+    CancelJob
+}
+
+@serde.untagged_str
+@serde.rename_all("PascalCase")
+@derive(Eq, ToJson, FromJson, JsonSchema)
+pub enum PascalKind {
+    raw_input
+    parsed_tree
+}
+
+@serde.rename_all("camelCase")
+@derive(Eq, ToJson, FromJson, JsonSchema)
+pub record CamelRecord {
+    pub user_id         Int
+    pub max_retry_count Int
+    @serde.rename("explicit_key")
+    pub custom_field    Text
+    @serde.skip_if_none
+    pub optional_note   Option[Text] = None
+}
+
+@serde.rename_all("snake_case")
+@derive(Eq, ToJson, FromJson, JsonSchema)
+pub record SnakeRecord {
+    pub FirstName Text
+    pub HTTPPort  Int
+}
+
+@serde.rename_all("SCREAMING_SNAKE_CASE")
+@derive(Eq, ToJson, FromJson, JsonSchema)
+pub record ScreamingRecord {
+    pub api_key     Text
+    pub retry_limit Int
+}
+
+@serde.rename_all("kebab-case")
+@derive(Eq, ToJson, FromJson, JsonSchema)
+pub record KebabRecord {
+    pub content_type Text
+    pub max_age      Int
+}
+
+@serde.rename_all("PascalCase")
+@derive(Eq, ToJson, FromJson, JsonSchema)
+pub record PascalRecord {
+    pub order_id    Int
+    pub total_cents Int
+}
+
+@serde.rename_all("camelCase")
+@derive(Eq, ToJson, FromJson, JsonSchema)
+pub record PaymentEnvelope {
+    pub attempt_seq AttemptSeq
+    pub budget_usd  MicroUSD
+    pub raw_body    UntrustedPayload
+    pub wire_status WireStatus
+    pub repr_code   TaggedReprCode
+    pub priority    UInt8
+    pub outcome     TaskOutcome
+    @serde.skip_if_none
+    pub bonus_usd   Option[MicroUSD] = None
+}
 
 @test
 fn test_json_unescape_escapes_and_surrogates() {
@@ -109,4 +261,378 @@ fn test_json_escape_roundtrip_and_deserializer() {
         Ok(ok) => ok
         Err(_) => false
     }
+}
+
+@test
+fn test_json_derive_multi_payload_enum_roundtrip_and_errors() {
+    let seq1 = AttemptSeq.from(1)
+    let seq3 = AttemptSeq.from(3)
+    let fee = MicroUSD.from(250000)
+    let note = UntrustedPayload.from("verified")
+
+    // Unit variant wire format stays 100% backward-compatible: `{"type":"Queued"}`
+    let v0 = TaskOutcome.Queued
+    let s0 = encode(v0)
+    assert s0 == "{\"type\":\"Queued\"}"
+    assert match decode[TaskOutcome](s0) {
+        Ok(d) => d == v0
+        Err(_) => false
+    }
+
+    // Single-payload variant wire format stays 100% backward-compatible: `{"type":"Started","value":1}`
+    let v1 = TaskOutcome.Started(seq1)
+    let s1 = encode(v1)
+    assert s1 == "{\"type\":\"Started\",\"value\":1}"
+    assert match decode[TaskOutcome](s1) {
+        Ok(d) => d == v1
+        Err(_) => false
+    }
+
+    // Multi-payload 2-arg variant (`DEF-157`): `{"type":"CompletedOk","values":[3,250000]}`
+    let v2 = TaskOutcome.CompletedOk(seq3, fee)
+    let s2 = encode(v2)
+    assert s2 == "{\"type\":\"CompletedOk\",\"values\":[3,250000]}"
+    assert match decode[TaskOutcome](s2) {
+        Ok(d) => d == v2
+        Err(_) => false
+    }
+
+    // Multi-payload 3-arg variant with `Option[T]` (`Some` and `None`) and `List[Int]`
+    let v3a = TaskOutcome.Audited(seq1, Some(note), [10, 20])
+    let s3a = encode(v3a)
+    assert s3a == "{\"type\":\"Audited\",\"values\":[1,\"verified\",[10,20]]}"
+    assert match decode[TaskOutcome](s3a) {
+        Ok(d) => d == v3a
+        Err(_) => false
+    }
+
+    let v3b = TaskOutcome.Audited(seq3, None, [])
+    let s3b = encode(v3b)
+    assert s3b == "{\"type\":\"Audited\",\"values\":[3,null,[]]}"
+    assert match decode[TaskOutcome](s3b) {
+        Ok(d) => d == v3b
+        Err(_) => false
+    }
+
+    // Custom `@serde.tag("kind")` + `@serde.rename_all("snake_case")` + shared variant name `Queued`
+    let ev_q = DispatchEvent.Queued
+    assert encode(ev_q) == "{\"kind\":\"queued\"}"
+    assert match decode[DispatchEvent]("{\"kind\":\"queued\"}") {
+        Ok(d) => d == ev_q
+        Err(_) => false
+    }
+    let ev_h = DispatchEvent.HTTPServer(8080)
+    assert encode(ev_h) == "{\"kind\":\"http_server\",\"value\":8080}"
+    assert match decode[DispatchEvent]("{\"kind\":\"http_server\",\"value\":8080}") {
+        Ok(d) => d == ev_h
+        Err(_) => false
+    }
+    let ev_b = DispatchEvent.BatchResult(seq3, fee, WireStatus.InProgress)
+    assert encode(ev_b) == "{\"kind\":\"batch_result\",\"values\":[3,250000,\"in_progress\"]}"
+    assert match decode[DispatchEvent]("{\"kind\":\"batch_result\",\"values\":[3,250000,\"in_progress\"]}") {
+        Ok(d) => d == ev_b
+        Err(_) => false
+    }
+
+    // Error cases: missing `values`, non-array `values`, wrong length, refinement violations
+    assert match decode[TaskOutcome]("{\"type\":\"CompletedOk\"}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert match decode[TaskOutcome]("{\"type\":\"CompletedOk\",\"values\":42}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert match decode[TaskOutcome]("{\"type\":\"CompletedOk\",\"values\":[3]}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert match decode[TaskOutcome]("{\"type\":\"CompletedOk\",\"values\":[3,100,999]}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    // `@distinct ... where` refinement rejection inside multi-payload enum decode
+    assert match decode[TaskOutcome]("{\"type\":\"CompletedOk\",\"values\":[0,100]}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert match decode[TaskOutcome]("{\"type\":\"CompletedOk\",\"values\":[1,1000001]}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert match decode[TaskOutcome]("{\"type\":\"CompletedOk\",\"values\":[1,-1]}") {
+        Err(_) => true
+        Ok(_) => false
+    }
+}
+
+@test
+fn test_json_derive_enum_schema_tagged_and_untagged() {
+    // 1. Tagged enum `JsonSchema` (`oneOf` with unit, 1-payload, and multi-payload variants)
+    let sch = TaskOutcome.json_schema()
+    let one_of = match sch.get("oneOf") {
+        Some(JArr(xs)) => xs
+        _ => []
+    }
+    assert len(one_of) == 4
+
+    // Variant 0: unit `Queued`
+    let v0 = one_of[0]
+    assert v0.get_str("type").unwrap_or("") == "object"
+    assert match v0.get_bool("additionalProperties") {
+        Some(b) => !b
+        None => false
+    }
+    let v0_const = match v0.get("properties") {
+        Some(p) => match p.get("type") {
+            Some(tp) => tp.get_str("const").unwrap_or("")
+            None => ""
+        }
+        None => ""
+    }
+    assert v0_const == "Queued"
+    let v0_req = match v0.get("required") {
+        Some(JArr(r)) => len(r)
+        _ => -1
+    }
+    assert v0_req == 1
+
+    // Variant 1: 1-payload `Started(AttemptSeq)`
+    let v1 = one_of[1]
+    let v1_val_ty = match v1.get("properties") {
+        Some(p) => match p.get("value") {
+            Some(vp) => vp.get_str("type").unwrap_or("")
+            None => ""
+        }
+        None => ""
+    }
+    assert v1_val_ty == "integer"
+    let v1_req = match v1.get("required") {
+        Some(JArr(r)) => len(r)
+        _ => -1
+    }
+    assert v1_req == 2
+
+    // Variant 2: multi-payload `CompletedOk(AttemptSeq, MicroUSD)`
+    let v2 = one_of[2]
+    let v2_vals = match v2.get("properties") {
+        Some(p) => match p.get("values") {
+            Some(vs) => vs
+            None => JNull
+        }
+        None => JNull
+    }
+    assert v2_vals.get_str("type").unwrap_or("") == "array"
+    assert v2_vals.get_int("minItems").unwrap_or(-1) == 2
+    assert v2_vals.get_int("maxItems").unwrap_or(-1) == 2
+    let pitems = match v2_vals.get("prefixItems") {
+        Some(JArr(xs)) => xs
+        _ => []
+    }
+    assert len(pitems) == 2
+    assert pitems[0].get_str("type").unwrap_or("") == "integer"
+    assert pitems[0].get_int("minimum").unwrap_or(-1) == 1
+    assert pitems[1].get_str("type").unwrap_or("") == "integer"
+    assert pitems[1].get_int("minimum").unwrap_or(-1) == 0
+    assert pitems[1].get_int("maximum").unwrap_or(-1) == 1000000
+
+    // Custom `@serde.tag("kind")` + `@serde.rename_all("snake_case")` schema
+    let ev_sch = DispatchEvent.json_schema().stringify()
+    assert ev_sch.contains("\"kind\":{\"const\":\"http_server\"}")
+    assert ev_sch.contains("\"kind\":{\"const\":\"batch_result\"}")
+    assert ev_sch.contains("\"minItems\":3")
+    assert ev_sch.contains("\"additionalProperties\":false")
+
+    // Standalone enum-only `@distinct ... where` type still compiles cleanly in `JsonSchema`
+    let sd_sch = StandaloneDistinctEnum.json_schema().stringify()
+    assert sd_sch.contains("\"const\":\"Scored\"")
+    assert sd_sch.contains("\"minItems\":2")
+
+    // 2. `@serde.untagged_str` enum `JsonSchema` -> `{"type":"string","enum":[...]}`
+    let ws_sch = WireStatus.json_schema()
+    assert ws_sch.get_str("type").unwrap_or("") == "string"
+    let ws_vals = match ws_sch.get("enum") {
+        Some(JArr(xs)) => xs
+        _ => []
+    }
+    assert len(ws_vals) == 3
+    assert ws_vals[0].as_str().unwrap_or("") == "ready"
+    assert ws_vals[1].as_str().unwrap_or("") == "in_progress"
+    assert ws_vals[2].as_str().unwrap_or("") == "failed_hard"
+}
+
+@test
+fn test_json_derive_rename_all_and_untagged_str() {
+    // 1. Record `@serde.rename_all("camelCase")` + field-level `@serde.rename` override
+    let cr = CamelRecord {
+        user_id = 42,
+        max_retry_count = 5,
+        custom_field = "hello",
+        optional_note = None,
+    }
+    let cr_js = encode(cr)
+    assert cr_js == "{\"userId\":42,\"maxRetryCount\":5,\"explicit_key\":\"hello\"}"
+    assert match decode[CamelRecord](cr_js) {
+        Ok(d) => d == cr
+        Err(_) => false
+    }
+    let cr_sch = CamelRecord.json_schema().stringify()
+    assert cr_sch.contains("\"userId\"")
+    assert cr_sch.contains("\"maxRetryCount\"")
+    assert cr_sch.contains("\"explicit_key\"")
+    assert !cr_sch.contains("\"customField\"")
+
+    // 2. Record `@serde.rename_all("snake_case")`
+    let sr = SnakeRecord { FirstName = "Ada", HTTPPort = 443 }
+    let sr_js = encode(sr)
+    assert sr_js == "{\"first_name\":\"Ada\",\"http_port\":443}"
+    assert match decode[SnakeRecord](sr_js) {
+        Ok(d) => d == sr
+        Err(_) => false
+    }
+
+    // 3. Record `@serde.rename_all("SCREAMING_SNAKE_CASE")`
+    let scr = ScreamingRecord { api_key = "k1", retry_limit = 7 }
+    let scr_js = encode(scr)
+    assert scr_js == "{\"API_KEY\":\"k1\",\"RETRY_LIMIT\":7}"
+    assert match decode[ScreamingRecord](scr_js) {
+        Ok(d) => d == scr
+        Err(_) => false
+    }
+
+    // 4. Record `@serde.rename_all("kebab-case")`
+    let kr = KebabRecord { content_type = "application/json", max_age = 3600 }
+    let kr_js = encode(kr)
+    assert kr_js == "{\"content-type\":\"application/json\",\"max-age\":3600}"
+    assert match decode[KebabRecord](kr_js) {
+        Ok(d) => d == kr
+        Err(_) => false
+    }
+
+    // 5. Record `@serde.rename_all("PascalCase")`
+    let pr = PascalRecord { order_id = 9, total_cents = 1999 }
+    let pr_js = encode(pr)
+    assert pr_js == "{\"OrderId\":9,\"TotalCents\":1999}"
+    assert match decode[PascalRecord](pr_js) {
+        Ok(d) => d == pr
+        Err(_) => false
+    }
+
+    // 6. `@serde.untagged_str` standalone + all 5 `@serde.rename_all` conventions on enums
+    assert encode(PlainMode.Fast) == "\"Fast\""
+    assert match decode[PlainMode]("\"Safe\"") {
+        Ok(d) => d == PlainMode.Safe
+        Err(_) => false
+    }
+    assert match decode[PlainMode]("\"Unknown\"") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert match decode[PlainMode]("123") {
+        Err(_) => true
+        Ok(_) => false
+    }
+
+    assert encode(WireStatus.InProgress) == "\"in_progress\""
+    assert match decode[WireStatus]("\"failed_hard\"") {
+        Ok(d) => d == WireStatus.FailedHard
+        Err(_) => false
+    }
+    assert match decode[WireStatus]("\"InProgress\"") {
+        Err(_) => true
+        Ok(_) => false
+    }
+
+    assert encode(KebabPhase.PreFlight) == "\"pre-flight\""
+    assert match decode[KebabPhase]("\"post-check\"") {
+        Ok(d) => d == KebabPhase.PostCheck
+        Err(_) => false
+    }
+
+    assert encode(ScreamingLevel.HighAlert) == "\"HIGH_ALERT\""
+    assert match decode[ScreamingLevel]("\"LOW_RISK\"") {
+        Ok(d) => d == ScreamingLevel.LowRisk
+        Err(_) => false
+    }
+
+    assert encode(CamelAction.StartJob) == "\"startJob\""
+    assert match decode[CamelAction]("\"cancelJob\"") {
+        Ok(d) => d == CamelAction.CancelJob
+        Err(_) => false
+    }
+
+    assert encode(PascalKind.parsed_tree) == "\"ParsedTree\""
+    assert match decode[PascalKind]("\"RawInput\"") {
+        Ok(d) => d == PascalKind.raw_input
+        Err(_) => false
+    }
+}
+
+@test
+fn test_json_derive_distinct_and_ffi_repr_compatibility() {
+    let env = PaymentEnvelope {
+        attempt_seq = AttemptSeq.from(2),
+        budget_usd = MicroUSD.from(500000),
+        raw_body = UntrustedPayload.from("payload-xyz"),
+        wire_status = WireStatus.Ready,
+        repr_code = TaggedReprCode.RetryCode,
+        priority = 7 as UInt8,
+        outcome = TaskOutcome.CompletedOk(AttemptSeq.from(2), MicroUSD.from(125000)),
+        bonus_usd = Some(MicroUSD.from(1000)),
+    }
+    let js = encode(env)
+    assert js.contains("\"attemptSeq\":2")
+    assert js.contains("\"budgetUsd\":500000")
+    assert js.contains("\"rawBody\":\"payload-xyz\"")
+    assert js.contains("\"wireStatus\":\"ready\"")
+    assert js.contains("\"reprCode\":{\"type\":\"RetryCode\"}")
+    assert js.contains("\"priority\":7")
+    assert js.contains("\"bonusUsd\":1000")
+
+    assert match decode[PaymentEnvelope](js) {
+        Ok(d) => d == env
+        Err(_) => false
+    }
+
+    // Invalid `@distinct ... where` values inside record fields are rejected on decode
+    let bad_budget = "{\"attemptSeq\":2,\"budgetUsd\":2000000,\"rawBody\":\"x\",\"wireStatus\":\"ready\",\"reprCode\":{\"type\":\"OkCode\"},\"priority\":1,\"outcome\":{\"type\":\"Queued\"}}"
+    assert match decode[PaymentEnvelope](bad_budget) {
+        Err(_) => true
+        Ok(_) => false
+    }
+    let bad_attempt = "{\"attemptSeq\":0,\"budgetUsd\":100,\"rawBody\":\"x\",\"wireStatus\":\"ready\",\"reprCode\":{\"type\":\"OkCode\"},\"priority\":1,\"outcome\":{\"type\":\"Queued\"}}"
+    assert match decode[PaymentEnvelope](bad_attempt) {
+        Err(_) => true
+        Ok(_) => false
+    }
+    // Narrow integer (`UInt8`) out-of-range value rejected cleanly
+    let bad_u8 = "{\"attemptSeq\":1,\"budgetUsd\":100,\"rawBody\":\"x\",\"wireStatus\":\"ready\",\"reprCode\":{\"type\":\"OkCode\"},\"priority\":300,\"outcome\":{\"type\":\"Queued\"}}"
+    assert match decode[PaymentEnvelope](bad_u8) {
+        Err(_) => true
+        Ok(_) => false
+    }
+
+    // Record `JsonSchema` extracts exact `@distinct ... where` bounds and `@ffi.repr` enum schemas
+    let sch = PaymentEnvelope.json_schema()
+    let props = match sch.get("properties") {
+        Some(p) => p
+        None => JNull
+    }
+    let bud_sch = match props.get("budgetUsd") {
+        Some(s) => s
+        None => JNull
+    }
+    assert bud_sch.get_str("type").unwrap_or("") == "integer"
+    assert bud_sch.get_int("minimum").unwrap_or(-1) == 0
+    assert bud_sch.get_int("maximum").unwrap_or(-1) == 1000000
+    let body_sch = match props.get("rawBody") {
+        Some(s) => s
+        None => JNull
+    }
+    assert body_sch.get_str("type").unwrap_or("") == "string"
+    let ws_sch = match props.get("wireStatus") {
+        Some(s) => s
+        None => JNull
+    }
+    assert ws_sch.get_str("type").unwrap_or("") == "string"
 }

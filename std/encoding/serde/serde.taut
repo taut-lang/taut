@@ -9,10 +9,13 @@
 //   - Any custom format implementing `Serializer` / `Deserializer`!
 //
 // Field & type attributes honored at compile time via `TypeInfo` / `FieldInfo` reflection:
-//   - `@serde.rename("wire_name")` — override field key name on the wire
-//   - `@serde.skip`                — omit field from serialization and populate default on deserialize
-//   - `@serde.skip_if_none`        — omit `Option[T]` field when `None`
-//   - `@serde.tag("kind")`         — override enum discriminant tag key (default `"type"`)
+//   - `@serde.rename("wire_name")`      — override field key name on the wire
+//   - `@serde.rename_all("camelCase")`  — rename all record fields / enum variants
+//                                         ("camelCase" | "snake_case" | "SCREAMING_SNAKE_CASE" | "kebab-case" | "PascalCase")
+//   - `@serde.skip`                     — omit field from serialization and populate default on deserialize
+//   - `@serde.skip_if_none`             — omit `Option[T]` field when `None`
+//   - `@serde.tag("kind")`              — override enum discriminant tag key (default `"type"`)
+//   - `@serde.untagged_str`             — serialize unit-only enum variants as bare JSON strings
 //   - Field defaults (`x Int = 42`), refinement aliases (`Positive`), field invariants,
 //     and record `where` clauses are checked automatically on deserialize!
 
@@ -23,6 +26,9 @@ import std.text
 @builtin_attr("serde.rename")
 pub attr rename(name Text)
 
+@builtin_attr("serde.rename_all")
+pub attr rename_all(rule Text)
+
 @builtin_attr("serde.skip")
 pub attr skip()
 
@@ -31,6 +37,9 @@ pub attr skip_if_none()
 
 @builtin_attr("serde.tag")
 pub attr tag(key Text)
+
+@builtin_attr("serde.untagged_str")
+pub attr untagged_str()
 
 /// Error returned by any `Deserializer` or derived `Deserialize` implementation.
 @derive(Eq, Display)

@@ -1,0 +1,3 @@
+# Gate 1 PR-C: Wire-protocol compatibility attributes (`@serde.rename_all`, `@serde.untagged_str`)
+pkg std.encoding.serde, attr rename_all(rule Text) #gate1-json-derive
+pkg std.encoding.serde, attr untagged_str() #gate1-json-derive
