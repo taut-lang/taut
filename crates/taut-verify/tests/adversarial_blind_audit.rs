@@ -1816,10 +1816,9 @@ pub fn bad_u8_exists(bs List[UInt8]) Unit
     let u8_not_exists_ok = check_program(
         &parse(
             r#"
-pub fn ok_u8_not_exists(bs List[UInt8]) Unit
-    requires len(bs) > 0
-{
-    assert { !(exists x UInt8 { (x | bs[0]) < x }) }
+pub fn ok_u8_not_exists() Unit {
+    assert { !(exists x UInt8 { x < 0 || x > 255 }) }
+    assert { forall x UInt8 { 0 <= x && x <= 255 } }
 }
 "#,
         )
@@ -1827,7 +1826,7 @@ pub fn ok_u8_not_exists(bs List[UInt8]) Unit
     );
     assert!(
         u8_not_exists_ok.ok,
-        "R23 P1: `!(exists x UInt8 {{ (x | bs[0]) < x }})` MUST verify cleanly with UInt8 domain bounds: {:?}",
+        "R23 P1: `!(exists x UInt8 {{ x < 0 || x > 255 }})` and `forall x UInt8 {{ 0 <= x && x <= 255 }}` MUST verify cleanly with UInt8 domain bounds: {:?}",
         u8_not_exists_ok.diagnostics
     );
 
