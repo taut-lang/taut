@@ -17,10 +17,10 @@ Instead of line-by-line manual review of complex implementations or proof bodies
 ## End-to-End Turnkey Vericoding Audit Pipeline
 ```sh
 # 1. Capture baseline receipt before AI/PR edits
-taut check main.taut --strict-overflow --mir-verify --receipt-out before.receipt.json
+taut check main.taut --mir-verify --receipt-out before.receipt.json
 
 # 2. Re-check after edits, emit offline certificates & Lean 4 export
-taut check main.taut --strict-overflow --mir-verify \
+taut check main.taut --mir-verify \
   --receipt-out after.receipt.json \
   --emit-proofs proofs_out/ \
   --export-lean4 lean_out/

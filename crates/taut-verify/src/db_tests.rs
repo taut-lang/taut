@@ -697,8 +697,10 @@ pub fn prog_b(x Int) Int {
     }
 
     #[test]
-    fn strict_overflow_mode_isolates_per_fn_cache_fail_closed() {
-        let src = r#"
+    fn checkfree_overflow_isolates_per_fn_cache_fail_closed() {
+        let src_default = r#"
+import std.verify
+
 pub pure fn midpoint_ov(lo Int, hi Int) Int
     requires 0 <= lo && lo <= hi
     ensures result >= lo && result <= hi
@@ -706,22 +708,26 @@ pub pure fn midpoint_ov(lo Int, hi Int) Int
     (lo + hi) / 2
 }
 "#;
-        let prog = taut_syntax::parse(src).expect("parse midpoint_ov");
-        let rep_default = check_program(&prog);
+        let prog_default = taut_syntax::parse(src_default).expect("parse midpoint_ov");
+        let rep_default = check_program(&prog_default);
         assert!(rep_default.ok, "default mode allows runtime checked trap");
-        // Now verify with `--strict-overflow`: MUST NOT hit the non-strict cache entry!
-        let rep_strict = crate::check_program_strict_overflow(&prog);
+        // Adding `@verify.checkfree` MUST NOT reuse the non-checkfree per-fn cache entry!
+        let src_cf = src_default.replace("pub pure fn", "@verify.checkfree\npub pure fn");
+        let prog_cf = taut_syntax::parse(&src_cf).expect("parse midpoint_ov checkfree");
+        let rep_cf = check_program(&prog_cf);
         assert!(
-            !rep_strict.ok
-                && rep_strict.diagnostics.iter().any(|d| d.code == "E0412"),
-            "strict-overflow check MUST NOT reuse non-strict per-fn cache entry, got: {:?}",
-            rep_strict.diagnostics
+            !rep_cf.ok
+                && rep_cf.diagnostics.iter().any(|d| d.code == "E0622"),
+            "@verify.checkfree check MUST fail closed with E0622 on unproved overflow, got: {:?}",
+            rep_cf.diagnostics
         );
     }
 
     #[test]
-    fn strict_overflow_record_field_bounds_and_len_upper_bound() {
+    fn checkfree_record_field_bounds_and_len_upper_bound() {
         let src_ok = r#"
+import std.verify
+
 pub record Window[T] {
     owner List[T]
     start Int
@@ -730,6 +736,7 @@ pub record Window[T] {
 }
 
 impl[T] Window[T] {
+    @verify.checkfree
     pub pure fn get(self, idx Int) T
         requires idx >= 0 && idx < self.count
     {
@@ -738,7 +745,7 @@ impl[T] Window[T] {
 }
 "#;
         let prog_ok = taut_syntax::parse(src_ok).expect("parse Window");
-        let rep_ok = crate::check_program_strict_overflow(&prog_ok);
+        let rep_ok = check_program(&prog_ok);
         assert!(
             rep_ok.ok,
             "record-field invariant + len() <= i64::MAX must prove `self.start + idx` overflow-free, got: {:?}",
@@ -746,21 +753,24 @@ impl[T] Window[T] {
         );
 
         let src_bad = r#"
+import std.verify
+
+@verify.checkfree
 pub pure fn len_plus_one(xs List[Int]) Int {
     len(xs) + 1
 }
 "#;
         let prog_bad = taut_syntax::parse(src_bad).expect("parse len_plus_one");
-        let rep_bad = crate::check_program_strict_overflow(&prog_bad);
+        let rep_bad = check_program(&prog_bad);
         assert!(
-            !rep_bad.ok && rep_bad.diagnostics.iter().any(|d| d.code == "E0412"),
-            "len(xs) + 1 MUST still fail closed with E0412 under strict-overflow, got: {:?}",
+            !rep_bad.ok && rep_bad.diagnostics.iter().any(|d| d.code == "E0622"),
+            "len(xs) + 1 MUST fail closed with E0622 under @verify.checkfree, got: {:?}",
             rep_bad.diagnostics
         );
     }
 
     #[test]
-    fn virtual_std_math_bigint_single_file_verifies_strict_overflow() {
+    fn virtual_std_math_bigint_single_file_verifies_cleanly() {
         let src = r#"
 import std.math.bigint
 
@@ -773,10 +783,10 @@ pub pure fn demo(a Int, b Int) Text {
 }
 "#;
         let prog = taut_syntax::parse(src).expect("parse virtual std.math.bigint");
-        let rep = crate::check_program_strict_overflow(&prog);
+        let rep = check_program(&prog);
         assert!(
             rep.ok,
-            "virtual_std std.math.bigint + Rem (%) must verify cleanly under strict-overflow, got: {:?}",
+            "virtual_std std.math.bigint + Rem (%) must verify cleanly, got: {:?}",
             rep.diagnostics
         );
     }
@@ -1123,7 +1133,7 @@ pub pure fn scale2(x Int) Int
         taut_syntax::expand_program(&mut prog).expect("expand multi-wave program");
 
         // 1. CLI mode (`collect_semantic = false`, `retain_fn_mem_cache = false`)
-        let cli_rep = crate::check_program_for_cli(&prog, false);
+        let cli_rep = crate::check_program_for_cli(&prog);
         assert!(cli_rep.ok, "cli check failed: {:?}", cli_rep.diagnostics);
         assert!(
             cli_rep.semantic.local_types.is_empty()
@@ -1403,16 +1413,16 @@ pub fn pick_id[T](x T) T { x }
         // 1. CLI mode (`collect_semantic == false`) MUST share the exact key across `app1` and `app2`!
         let env_app1 = compute_fn_env_index(&p_app1, &BTreeMap::new());
         let env_app2 = compute_fn_env_index(&p_app2, &BTreeMap::new());
-        let cli_k1 = compute_fn_item_key_with_opts(&env_app1, find_use_sib(&p_app1), &p_app1, false, false);
-        let cli_k2 = compute_fn_item_key_with_opts(&env_app2, find_use_sib(&p_app2), &p_app2, false, false);
+        let cli_k1 = compute_fn_item_key_with_opts(&env_app1, find_use_sib(&p_app1), &p_app1, false);
+        let cli_k2 = compute_fn_item_key_with_opts(&env_app2, find_use_sib(&p_app2), &p_app2, false);
         assert_eq!(
             cli_k1, cli_k2,
             "collect_semantic=false must share per-fn keys across distinct entrypoints"
         );
 
         // 2. LSP mode (`collect_semantic == true`) MUST isolate keys when `file_id` tables differ!
-        let sem_k1 = compute_fn_item_key_with_opts(&env_app1, find_use_sib(&p_app1), &p_app1, false, true);
-        let sem_k2 = compute_fn_item_key_with_opts(&env_app2, find_use_sib(&p_app2), &p_app2, false, true);
+        let sem_k1 = compute_fn_item_key_with_opts(&env_app1, find_use_sib(&p_app1), &p_app1, true);
+        let sem_k2 = compute_fn_item_key_with_opts(&env_app2, find_use_sib(&p_app2), &p_app2, true);
         assert_ne!(
             sem_k1, sem_k2,
             "DEF-55: collect_semantic=true must NOT reuse cached semantic keys across different file_id tables"

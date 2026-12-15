@@ -110,6 +110,16 @@ fn emit_llvm_ir_units_inner(
         proved_safe_indices: proved_safe_indices.clone(),
         proved_no_overflow: proved_no_overflow.clone(),
         proved_nonzero_divs: proved_nonzero_divs.clone(),
+        infallible_casts: effective_mir
+            .map(|m| m.infallible_casts.clone())
+            .unwrap_or_default(),
+        wrapping_arith_nodes: effective_mir
+            .map(|m| m.hir.wrapping_arith_nodes.clone())
+            .unwrap_or_default(),
+        const_if_conds: effective_mir
+            .map(|m| m.hir.const_if_conds.clone())
+            .unwrap_or_default(),
+        unchecked_overflow: !checked_overflow,
         stack_promotable_vars: stack_promotable_vars.clone(),
         arena_verified_fns: BTreeSet::new(),
         fip_verified_fns: BTreeSet::new(),

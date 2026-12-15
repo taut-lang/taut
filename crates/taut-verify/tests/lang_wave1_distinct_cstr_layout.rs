@@ -10,7 +10,7 @@
 //!   Win64 LLP64, and 32-bit targets, fail-closed `E0206`, and Lean 4 exact-const export.
 
 use taut_syntax::{IndexTargetKind, LayoutEngine, TargetCfg, lexer::lex, parse};
-use taut_verify::{check_program, check_program_strict_overflow, export_program_to_lean4};
+use taut_verify::{check_program, export_program_to_lean4};
 
 fn check_src(src: &str) -> taut_verify::CheckReport {
     let prog = parse(src).expect("parse program");
@@ -18,8 +18,7 @@ fn check_src(src: &str) -> taut_verify::CheckReport {
 }
 
 fn check_src_strict(src: &str) -> taut_verify::CheckReport {
-    let prog = parse(src).expect("parse program");
-    check_program_strict_overflow(&prog)
+    check_src(src)
 }
 
 fn has_code(rep: &taut_verify::CheckReport, code: &str) -> bool {

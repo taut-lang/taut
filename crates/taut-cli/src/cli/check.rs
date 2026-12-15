@@ -1,6 +1,6 @@
 use super::common::{
-    disk_cache_enabled, emit_sarif_report, format_rich_diagnostic, load_and_parse,
-    modelcheck_program_cached,
+    disk_cache_enabled, emit_sarif_report, format_rich_diagnostic, format_rich_warning,
+    load_and_parse, modelcheck_program_cached,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -36,10 +36,6 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
     let include_tests = args.iter().any(|a| a == "--tests");
     let mir_verify_mode = args.iter().any(|a| a == "--mir-verify")
         || std::env::var("TAUT_MIR_VERIFY").as_deref() == Ok("1");
-    let cli_strict_overflow = args.iter().any(|a| a == "--strict-overflow");
-    let env_strict_overflow = std::env::var("TAUT_STRICT_OVERFLOW").ok();
-    let mut strict_overflow_mode = cli_strict_overflow
-        || env_strict_overflow.as_deref() == Some("1");
     let strict_wired_mode = args.iter().any(|a| a == "--strict-wired")
         || std::env::var("TAUT_STRICT_WIRED").as_deref() == Ok("1");
     let no_meta_cache = args.iter().any(|a| a == "--no-meta-cache")
@@ -113,7 +109,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
                 fail_on_unproved_unsafe = true;
                 i += 1;
             }
-            "--json" | "--profile-proofs" | "--profile-compile" | "--report-traps" | "--verbose-std" | "--print-dep-graph" | "--workspace" | "--tests" | "--mir-verify" | "--strict-overflow" | "--strict-wired" | "--no-meta-cache" => i += 1,
+            "--json" | "--profile-proofs" | "--profile-compile" | "--report-traps" | "--verbose-std" | "--print-dep-graph" | "--workspace" | "--tests" | "--mir-verify" | "--strict-wired" | "--no-meta-cache" => i += 1,
             s if !s.starts_with('-') => {
                 files.push(s);
                 i += 1;
@@ -198,14 +194,6 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     };
 
-    if !cli_strict_overflow && env_strict_overflow.is_none() {
-        if let Ok(Some(m)) = taut_pkg::find_enclosing_manifest_unchecked(Path::new(file)) {
-            if let Some(v) = m.compat_bool("strict_overflow") {
-                strict_overflow_mode = v;
-            }
-        }
-    }
-
     let t_total = std::time::Instant::now();
     taut_verify::rss_profile::checkpoint("cli:start");
     let t_load = std::time::Instant::now();
@@ -259,7 +247,6 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
     };
 
     let use_disk_cache = !mir_verify_mode
-        && !strict_overflow_mode
         && !strict_wired_mode
         && emit_proofs.is_none()
         && emit_repro_test.is_none()
@@ -279,30 +266,22 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
     let t_start = std::time::Instant::now();
     let mut mir_summary: Option<taut_verify::HybridVerifySummary> = None;
     let (report, disk_cache_hit) = if mir_verify_mode {
-        let (rep, msum) =
-            taut_verify::verify_program_hybrid_with_options(&prog, strict_overflow_mode);
+        let (rep, msum) = taut_verify::verify_program_hybrid(&prog);
         mir_summary = Some(msum);
         (rep, false)
     } else if use_meta_cache && summary_only {
-        let rep = taut_verify::check_program_cli_with_meta(
-            &prog,
-            strict_overflow_mode,
-            true,
-            true,
-        );
+        let rep = taut_verify::check_program_cli_with_meta(&prog, true, true);
         let all_hit = rep.meta_stats.all_packages_hit;
         (rep, all_hit)
     } else if strict_wired_mode {
-        let mut cfg = taut_verify::CheckConfig::for_cli(strict_overflow_mode);
+        let mut cfg = taut_verify::CheckConfig::for_cli();
         cfg.strict_wired = true;
         (taut_verify::check_program_with_config(&prog, cfg), false)
-    } else if strict_overflow_mode {
-        (check_program_for_cli(&prog, true), false)
     } else if use_disk_cache {
         let vdir = taut_syntax::cache::verify_cache_dir();
         taut_verify::check_program_cached_on_disk_with_opts(&prog, &vdir, summary_only)
     } else {
-        (check_program_for_cli(&prog, false), false)
+        (check_program_for_cli(&prog), false)
     };
     let (fn_hits_after, fn_misses_after) = taut_verify::db::fn_cache_stats();
     let fn_cache_hits_delta = fn_hits_after.saturating_sub(fn_hits_before);
@@ -364,7 +343,6 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
                 compiler_version: env!("CARGO_PKG_VERSION").to_string(),
                 disk_cache_hit,
                 mir_verify_enabled: mir_verify_mode,
-                strict_overflow_enabled: strict_overflow_mode,
                 include_std: verbose_std,
                 taint_reasons: Vec::new(),
             },
@@ -529,6 +507,11 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         String::new()
     };
 
+    let is_std_fid = |fid: u32| -> bool {
+        prog.source_files
+            .get(fid as usize)
+            .is_some_and(|p| taut_verify::canonical_std_rel_path(p).is_some())
+    };
     if report.ok {
         let lean_suffix = if lean4_count > 0 {
             format!(", {} Lean4", lean4_count)
@@ -564,11 +547,6 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
                 }
             }
         }
-        let is_std_fid = |fid: u32| -> bool {
-            prog.source_files
-                .get(fid as usize)
-                .is_some_and(|p| taut_verify::canonical_std_rel_path(p).is_some())
-        };
         if profile_proofs {
             println!("=== Proof Profile (Top Functions by Verification Load) ===");
             println!(
@@ -652,6 +630,12 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         for d in &report.diagnostics {
             eprint!("{}", format_rich_diagnostic(file, &prog, d));
         }
+    }
+    for w in &report.warnings {
+        if !show_std_proofs && is_std_fid(w.span.file_id) {
+            continue;
+        }
+        eprint!("{}", format_rich_warning(file, &prog, w));
     }
 
     if let Some(ref tr) = trap_report_opt {

@@ -1,7 +1,10 @@
     use super::*;
     use crate::checker::check_program_cli_with_meta;
 
+    static CACHE_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     struct CacheEnvGuard {
+        _lock: std::sync::MutexGuard<'static, ()>,
         prev_cache_dir: Option<std::ffi::OsString>,
         prev_no_cache: Option<std::ffi::OsString>,
         prev_no_disk: Option<std::ffi::OsString>,
@@ -10,7 +13,9 @@
 
     impl CacheEnvGuard {
         fn enable_isolated(cache_dir: &Path) -> Self {
+            let lock = CACHE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let g = Self {
+                _lock: lock,
                 prev_cache_dir: std::env::var_os("TAUT_CACHE_DIR"),
                 prev_no_cache: std::env::var_os("TAUT_NO_CACHE"),
                 prev_no_disk: std::env::var_os("TAUT_NO_DISK_CACHE"),
@@ -117,7 +122,7 @@ pub fn main() Int {
 
         // 1. Cold check: 0/3 hits.
         let p1 = taut_pkg::load_program_with_imports(&app_dir.join("main.taut")).unwrap();
-        let r1 = check_program_cli_with_meta(&p1, false, true, true);
+        let r1 = check_program_cli_with_meta(&p1, true, true);
         assert!(r1.ok, "cold check failed: {:?}", r1.diagnostics);
         assert_eq!(r1.meta_stats.user_pkg_hits, 0);
         assert_eq!(r1.meta_stats.user_pkg_total, 3);
@@ -125,7 +130,7 @@ pub fn main() Int {
 
         // 2. Warm check: 3/3 hits, exact same proof count.
         let p2 = taut_pkg::load_program_with_imports(&app_dir.join("main.taut")).unwrap();
-        let r2 = check_program_cli_with_meta(&p2, false, true, true);
+        let r2 = check_program_cli_with_meta(&p2, true, true);
         assert!(r2.ok);
         assert_eq!(r2.meta_stats.user_pkg_hits, 3);
         assert_eq!(r2.meta_stats.user_pkg_total, 3);
@@ -138,7 +143,7 @@ pub fn main() Int {
         let base_v2 = base_v1.replace("x + 1", "x + 2");
         std::fs::write(base_dir.join("lib.taut"), &base_v2).unwrap();
         let p3 = taut_pkg::load_program_with_imports(&app_dir.join("main.taut")).unwrap();
-        let r3 = check_program_cli_with_meta(&p3, false, true, true);
+        let r3 = check_program_cli_with_meta(&p3, true, true);
         assert!(r3.ok, "private edit failed: {:?}", r3.diagnostics);
         assert_eq!(r3.meta_stats.user_pkg_hits, 2);
         assert_eq!(r3.meta_stats.user_pkg_total, 3);
@@ -147,21 +152,21 @@ pub fn main() Int {
         let base_bug = base_v1.replace("x + 1", "x - 10");
         std::fs::write(base_dir.join("lib.taut"), &base_bug).unwrap();
         let p4 = taut_pkg::load_program_with_imports(&app_dir.join("main.taut")).unwrap();
-        let r4 = check_program_cli_with_meta(&p4, false, true, true);
+        let r4 = check_program_cli_with_meta(&p4, true, true);
         assert!(!r4.ok, "broken private body in base MUST fail closed");
 
         // 5. Public `ensures` edit in `base`: invalidates `mid` + `app` (0/3 hits) & fails closed!
         let base_weak = base_v1.replace("ensures result >= 1\n{\n    priv_add(x)", "ensures result >= -20\n{\n    priv_add(x)");
         std::fs::write(base_dir.join("lib.taut"), &base_weak).unwrap();
         let p5 = taut_pkg::load_program_with_imports(&app_dir.join("main.taut")).unwrap();
-        let r5 = check_program_cli_with_meta(&p5, false, true, true);
+        let r5 = check_program_cli_with_meta(&p5, true, true);
         assert!(!r5.ok, "weakened public ensures in base MUST invalidate mid+app");
         assert_eq!(r5.meta_stats.user_pkg_hits, 0);
 
         // 6. Restore valid `base`, warm up, tamper 1 byte in `mid` `.tautmeta` -> tampered_count == 1!
         std::fs::write(base_dir.join("lib.taut"), base_v1).unwrap();
         let p6 = taut_pkg::load_program_with_imports(&app_dir.join("main.taut")).unwrap();
-        assert!(check_program_cli_with_meta(&p6, false, true, true).ok);
+        assert!(check_program_cli_with_meta(&p6, true, true).ok);
         let meta_dir = cache.join(format!("pkg_meta_v{}", PKG_META_FORMAT_VERSION));
         let mid_meta = std::fs::read_dir(&meta_dir)
             .unwrap()
@@ -179,7 +184,7 @@ pub fn main() Int {
         std::fs::write(&mid_meta, &raw).unwrap();
 
         let p7 = taut_pkg::load_program_with_imports(&app_dir.join("main.taut")).unwrap();
-        let r7 = check_program_cli_with_meta(&p7, false, true, true);
+        let r7 = check_program_cli_with_meta(&p7, true, true);
         assert!(r7.ok);
         assert_eq!(r7.meta_stats.tampered_count, 1);
         assert_eq!(r7.meta_stats.user_pkg_hits, 2);
@@ -299,14 +304,14 @@ pub fn main() Int {
 
         // 1. Cold check: 0/2 hits
         let p1 = taut_pkg::load_program_with_imports(&b_dir.join("main.taut")).unwrap();
-        let r1 = check_program_cli_with_meta(&p1, false, true, true);
+        let r1 = check_program_cli_with_meta(&p1, true, true);
         assert!(r1.ok, "cold check failed: {:?}", r1.diagnostics);
         assert_eq!(r1.meta_stats.user_pkg_hits, 0);
         assert_eq!(r1.meta_stats.user_pkg_total, 2);
 
         // 2. Warm check: 2/2 hits
         let p2 = taut_pkg::load_program_with_imports(&b_dir.join("main.taut")).unwrap();
-        let r2 = check_program_cli_with_meta(&p2, false, true, true);
+        let r2 = check_program_cli_with_meta(&p2, true, true);
         assert!(r2.ok);
         assert_eq!(r2.meta_stats.user_pkg_hits, 2);
 
@@ -315,7 +320,7 @@ pub fn main() Int {
         let a_priv_edit = a_v1.replace("slot * 16", "16 * slot");
         std::fs::write(a_dir.join("lib.taut"), &a_priv_edit).unwrap();
         let p3 = taut_pkg::load_program_with_imports(&b_dir.join("main.taut")).unwrap();
-        let r3 = check_program_cli_with_meta(&p3, false, true, true);
+        let r3 = check_program_cli_with_meta(&p3, true, true);
         assert!(r3.ok, "private helper edit failed: {:?}", r3.diagnostics);
         assert_eq!(
             r3.meta_stats.user_pkg_hits, 1,
@@ -329,7 +334,7 @@ pub fn main() Int {
         assert_ne!(a_pure_dep, a_priv_edit, "priv_scale replacement must match");
         std::fs::write(a_dir.join("lib.taut"), &a_pure_dep).unwrap();
         let p4 = taut_pkg::load_program_with_imports(&b_dir.join("main.taut")).unwrap();
-        let r4 = check_program_cli_with_meta(&p4, false, true, true);
+        let r4 = check_program_cli_with_meta(&p4, true, true);
         assert_eq!(
             r4.meta_stats.user_pkg_hits, 0,
             "editing priv_scale MUST invalidate consumer_b! stats={:?}",
@@ -343,13 +348,13 @@ pub fn main() Int {
         // Restore valid state & re-warm
         std::fs::write(a_dir.join("lib.taut"), a_v1).unwrap();
         let pw1 = taut_pkg::load_program_with_imports(&b_dir.join("main.taut")).unwrap();
-        assert!(check_program_cli_with_meta(&pw1, false, true, true).ok);
+        assert!(check_program_cli_with_meta(&pw1, true, true).ok);
 
         // 5. Fail-closed: edit `pub fn gen_tag[T]` body -> MUST invalidate `consumer_b` (0/2 hits)!
         let a_gen_edit = a_v1.replace("x + 1", "x + 2");
         std::fs::write(a_dir.join("lib.taut"), &a_gen_edit).unwrap();
         let p5 = taut_pkg::load_program_with_imports(&b_dir.join("main.taut")).unwrap();
-        let r5 = check_program_cli_with_meta(&p5, false, true, true);
+        let r5 = check_program_cli_with_meta(&p5, true, true);
         assert!(r5.ok, "valid generic body edit failed: {:?}", r5.diagnostics);
         assert_eq!(
             r5.meta_stats.user_pkg_hits, 0,
@@ -359,14 +364,14 @@ pub fn main() Int {
         // Restore valid state & re-warm
         std::fs::write(a_dir.join("lib.taut"), a_v1).unwrap();
         let pw2 = taut_pkg::load_program_with_imports(&b_dir.join("main.taut")).unwrap();
-        assert!(check_program_cli_with_meta(&pw2, false, true, true).ok);
+        assert!(check_program_cli_with_meta(&pw2, true, true).ok);
 
         // 6. Fail-closed: edit loop-based unannotated `pub pure fn count_up` (`acc += 1` -> `acc -= 1`)
         //    so Phase-1 no longer proves `result >= 0` -> MUST invalidate `consumer_b` (0/2 hits) and fail closed!
         let a_p1_edit = a_v1.replace("acc += 1", "acc -= 1");
         std::fs::write(a_dir.join("lib.taut"), &a_p1_edit).unwrap();
         let p6 = taut_pkg::load_program_with_imports(&b_dir.join("main.taut")).unwrap();
-        let r6 = check_program_cli_with_meta(&p6, false, true, true);
+        let r6 = check_program_cli_with_meta(&p6, true, true);
         assert_eq!(r6.meta_stats.user_pkg_hits, 0);
         assert!(
             !r6.ok,
@@ -454,7 +459,7 @@ pub fn main() Int
             !p_mac.target_filtered_files.is_empty(),
             "plat.taut must be marked in target_filtered_files"
         );
-        let r_mac = check_program_cli_with_meta(&p_mac, false, true, true);
+        let r_mac = check_program_cli_with_meta(&p_mac, true, true);
         assert!(r_mac.ok, "macos-arm64 check must pass: {:?}", r_mac.diagnostics);
         assert_eq!(r_mac.meta_stats.user_pkg_hits, 0);
         assert_eq!(r_mac.meta_stats.user_pkg_total, 3);
@@ -466,7 +471,7 @@ pub fn main() Int
             "linux-x86_64",
         )));
         let p_lin = taut_pkg::load_program_with_imports(&app_dir.join("main.taut")).unwrap();
-        let r_lin = check_program_cli_with_meta(&p_lin, false, true, true);
+        let r_lin = check_program_cli_with_meta(&p_lin, true, true);
         assert!(
             !r_lin.ok,
             "DEF-54: buggy @target(os=\"linux\") body MUST fail closed, never false-HIT macOS .tautmeta!"
@@ -482,7 +487,7 @@ pub fn main() Int
         let plat_fixed = plat_buggy.replace("\n    0\n", "\n    2\n");
         std::fs::write(plat_dir.join("plat.taut"), &plat_fixed).unwrap();
         let p_lin_ok = taut_pkg::load_program_with_imports(&app_dir.join("main.taut")).unwrap();
-        let r_lin_ok = check_program_cli_with_meta(&p_lin_ok, false, true, true);
+        let r_lin_ok = check_program_cli_with_meta(&p_lin_ok, true, true);
         assert!(r_lin_ok.ok, "fixed linux check failed: {:?}", r_lin_ok.diagnostics);
 
         // Warm macOS again (source changed so macOS refreshes once), then verify both targets
@@ -491,13 +496,13 @@ pub fn main() Int
             "macos-arm64",
         )));
         let p_mac2 = taut_pkg::load_program_with_imports(&app_dir.join("main.taut")).unwrap();
-        let r_mac2 = check_program_cli_with_meta(&p_mac2, false, true, true);
+        let r_mac2 = check_program_cli_with_meta(&p_mac2, true, true);
         assert!(r_mac2.ok);
         taut_syntax::set_active_target_cfg(Some(taut_syntax::TargetCfg::from_target_str(
             "linux-x86_64",
         )));
         let p_lin2 = taut_pkg::load_program_with_imports(&app_dir.join("main.taut")).unwrap();
-        let r_lin2 = check_program_cli_with_meta(&p_lin2, false, true, true);
+        let r_lin2 = check_program_cli_with_meta(&p_lin2, true, true);
         assert!(r_lin2.ok);
         assert_eq!(
             r_lin2.meta_stats.user_pkg_hits, 3,
@@ -591,13 +596,13 @@ pub fn c_entry_b(x Int) Int {
 
         // 1. Cold check Entry A: warms `.tautmeta` + `fn_cache` for `core` and `emit/arm32`.
         let pa = taut_pkg::load_program_with_imports(&entry_a_dir.join("main.taut")).unwrap();
-        let ra = check_program_cli_with_meta(&pa, false, true, true);
+        let ra = check_program_cli_with_meta(&pa, true, true);
         assert!(ra.ok, "entry A failed: {:?}", ra.diagnostics);
         assert_eq!(ra.meta_stats.user_pkg_hits, 0);
 
         // 2. Immediately check Entry B: BOTH shared packages (`core` + `emit/arm32`) MUST HIT `.tautmeta`!
         let pb = taut_pkg::load_program_with_imports(&entry_b_dir.join("lib.taut")).unwrap();
-        let rb = check_program_cli_with_meta(&pb, false, true, true);
+        let rb = check_program_cli_with_meta(&pb, true, true);
         assert!(rb.ok, "entry B failed: {:?}", rb.diagnostics);
         assert_eq!(
             rb.meta_stats.user_pkg_hits, 2,
@@ -608,7 +613,7 @@ pub fn c_entry_b(x Int) Int {
 
         // 3. Also verify per-function `fn_cache` hits across entrypoints when `.tautmeta` is bypassed!
         crate::db::reset_fn_cache_stats();
-        let rb_no_meta = check_program_cli_with_meta(&pb, false, false, true);
+        let rb_no_meta = check_program_cli_with_meta(&pb, false, true);
         assert!(rb_no_meta.ok);
         let (fn_hits, _fn_misses) = crate::db::fn_cache_stats();
         assert!(

@@ -174,6 +174,29 @@ impl CheckerCtx {
                             .cloned()
                     };
                     self.check_unqualified_variant_ambiguity(value, ty.as_ref(), var_types);
+                    // Track immutable `let r = p.raw()` bindings from refined `@distinct` types for `W0451`.
+                    if !*is_mut {
+                        if let ExprKind::Call { callee, args } = &value.kind
+                            && args.is_empty()
+                            && let ExprKind::Field { target, field } = &callee.kind
+                            && field == "raw"
+                        {
+                            let recv_ty = self.infer_expr_type(target, var_types);
+                            if self.distinct_type_info(&recv_ty).is_some()
+                                && self.resolve_alias_predicate(&recv_ty).is_some()
+                            {
+                                self.fn_state
+                                    .cur_distinct_raw_origins
+                                    .insert(name.clone(), recv_ty);
+                            } else {
+                                self.fn_state.cur_distinct_raw_origins.remove(name);
+                            }
+                        } else {
+                            self.fn_state.cur_distinct_raw_origins.remove(name);
+                        }
+                    } else {
+                        self.fn_state.cur_distinct_raw_origins.remove(name);
+                    }
                     let inferred = self.infer_expr_type_expected(value, ty.as_ref(), var_types);
                     let effective_ty = if let Some(t) = ty {
                         self.check_dyn_type_valid(t, *span);

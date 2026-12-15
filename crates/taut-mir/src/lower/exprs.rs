@@ -324,6 +324,18 @@ impl<'a> FnLowerer<'a> {
                 Some(d)
             }
             ExprKind::Unary { op, expr: inner } => {
+                if self.in_wrapping
+                    && matches!(op, UnOp::Neg)
+                    && let ExprKind::Int(v) = inner.kind
+                {
+                    let d = self.fresh_val(MirType::Int);
+                    self.val_lines.insert(d, expr.span.line as u32);
+                    self.emit(MirInst::ConstInt {
+                        dst: d,
+                        val: v.wrapping_neg(),
+                    });
+                    return Some(d);
+                }
                 let ov = self.lower_expr(inner, None)?;
                 let ty = match op {
                     UnOp::Not => MirType::Bool,
@@ -724,6 +736,19 @@ impl<'a> FnLowerer<'a> {
                 self.lower_call_expr(expr, callee, args, bind_name)
             }
             ExprKind::If { cond, then_block, else_branch } => {
+                // W0451 zero-cost dead-branch folding: when `taut-verify` proved a pure
+                // `if cond` is unconditionally true/false from `@distinct` / `type ... where`
+                // invariants, elide the runtime branch completely!
+                if let Some(&const_val) = self.hints.const_if_conds.get(&expr.id) {
+                    if const_val {
+                        return self.lower_block(then_block);
+                    } else {
+                        return match else_branch {
+                            Some(eb) => self.lower_expr(eb, bind_name),
+                            None => Some(self.emit_unit()),
+                        };
+                    }
+                }
                 let cv = self.lower_expr(cond, None)?;
                 let then_bb = self.new_block("if_then");
                 let else_bb = self.new_block("if_else");
@@ -1259,57 +1284,22 @@ proved_nonzero_div: false,
                 });
                 Some(d)
             }
-            ExprKind::Cast { expr: inner, ty } => self.lower_cast_expr(inner, ty),
+            ExprKind::Cast { expr: inner, ty } => self.lower_cast_expr(expr.id, inner, ty),
             ExprKind::TryCast { expr: inner, ty } => {
-                // Lower `x as? T` to `Result[T, Text]`: narrow integer targets emit an exact
-                // range check branching to `Ok(casted)` vs `Err(0)`; widening / same-width
-                // casts emit `Ok(casted)` directly with zero `MirInst::Unsupported`.
+                // Lower `x as? T` to `Result[T, Text]`: narrowing/sign-changing integer targets
+                // emit an exact range check branching to `Ok(casted)` vs `Err(msg)`; widening /
+                // lossless casts emit `Ok(casted)` directly with zero `MirInst::Unsupported`.
                 let raw = self.lower_expr(inner, None)?;
                 let src_ty = self.val_ty(raw);
                 if src_ty.is_int_like()
                     && let Some((bits, signed)) =
                         resolve_int_cast_spec(ty, self.aliases, self.refined_aliases)
                 {
-                    if bits < 64 {
-                        let (lo, hi): (i64, i64) = if signed {
-                            (-(1i64 << (bits - 1)), (1i64 << (bits - 1)) - 1)
-                        } else {
-                            (0, ((1u64 << bits) - 1) as i64)
-                        };
-                        let lo_v = self.fresh_val(MirType::Int);
-                        self.emit(MirInst::ConstInt { dst: lo_v, val: lo });
-                        let hi_v = self.fresh_val(MirType::Int);
-                        self.emit(MirInst::ConstInt { dst: hi_v, val: hi });
-                        let ge_lo = self.fresh_val(MirType::Bool);
-                        self.emit(MirInst::BinOp {
-                            dst: ge_lo,
-                            op: "Ge".into(),
-                            lhs: raw,
-                            rhs: lo_v,
-                            ty: MirType::Bool,
-                            proved_no_overflow: true,
-proved_nonzero_div: false,
-                        });
-                        let le_hi = self.fresh_val(MirType::Bool);
-                        self.emit(MirInst::BinOp {
-                            dst: le_hi,
-                            op: "Le".into(),
-                            lhs: raw,
-                            rhs: hi_v,
-                            ty: MirType::Bool,
-                            proved_no_overflow: true,
-proved_nonzero_div: false,
-                        });
-                        let in_range = self.fresh_val(MirType::Bool);
-                        self.emit(MirInst::BinOp {
-                            dst: in_range,
-                            op: "And".into(),
-                            lhs: ge_lo,
-                            rhs: le_hi,
-                            ty: MirType::Bool,
-                            proved_no_overflow: true,
-proved_nonzero_div: false,
-                        });
+                    let (src_bits, src_signed) = src_ty.int_spec().unwrap_or((64, true));
+                    let (slo, shi) = super::exprs_calls::int_spec_bounds(src_bits, src_signed);
+                    let (dlo, dhi) = super::exprs_calls::int_spec_bounds(bits, signed);
+                    if slo < dlo || shi > dhi {
+                        let in_range = self.emit_int_range_check_cond(raw, src_ty, slo, shi, dlo, dhi);
                         let ok_bb = self.new_block("trycast_ok");
                         let err_bb = self.new_block("trycast_err");
                         let join_bb = self.new_block("trycast_join");
@@ -1390,13 +1380,21 @@ proved_nonzero_div: false,
                 Some(ok_val)
             }
             ExprKind::GenericInst { expr: inner, .. } => self.lower_expr(inner, bind_name),
-            ExprKind::Await(inner)
-            | ExprKind::Old(inner) => {
+            ExprKind::Await(inner) => {
                 let _ = self.lower_expr(inner, None)?;
                 let d = self.fresh_val(MirType::Any);
                 self.emit(MirInst::Unsupported {
                     dst: d,
-                    reason: "`await`/`old` not modeled in MIR Milestone 1".into(),
+                    reason: "`await` suspension point".into(),
+                });
+                Some(d)
+            }
+            ExprKind::Old(inner) => {
+                let _ = self.lower_expr(inner, None)?;
+                let d = self.fresh_val(MirType::Any);
+                self.emit(MirInst::Unsupported {
+                    dst: d,
+                    reason: "`old` not modeled in MIR Milestone 1".into(),
                 });
                 Some(d)
             }

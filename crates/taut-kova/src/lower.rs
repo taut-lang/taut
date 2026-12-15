@@ -1123,6 +1123,7 @@ pub fn emit_kir_from_mir(
             opts.meta.as_ref(),
             uses_taut_rt,
         );
+        super::record_cow::prune_non_inplace_field_rmw(f, &rec_rc, &local_alloc_recs, &val_local_origin, &unique_local_records, &mut mvs_cow, uses_taut_rt);
         let unused_owned_block_params = super::record_cow::compute_unused_owned_block_params(
             f,
             &val_tys,

@@ -97,6 +97,10 @@ impl VerifiedMir {
             arena_verified_fns: self.arena_verified_fns.clone(),
             fip_verified_fns: self.fip_verified_fns.clone(),
             text_cmp_nodes: self.hir.text_cmp_nodes.clone(),
+            infallible_casts: self.infallible_casts.clone(),
+            wrapping_arith_nodes: self.hir.wrapping_arith_nodes.clone(),
+            const_if_conds: self.hir.const_if_conds.clone(),
+            unchecked_overflow: false,
         }
     }
 
@@ -1098,16 +1102,18 @@ fn check_arena_escape_expr(expr: &Expr, fn_name: &str, diags: &mut Vec<Diagnosti
 
 /// Verifies that a `@verify.checkfree` function has ZERO unproved runtime checks:
 /// - Every `xs[i]` index read/write must be in `proved_safe_indices`
-/// - Every integer `+`, `-`, `*` must be in `proved_no_overflow`
-/// - Every integer `/`, `%` must be in `proved_nonzero_divs`
-/// - Every `x as? T` fallible cast must be in `infallible_casts`
+/// - Every integer `+`, `-`, `*`, compound `+=`/`-=`/`*=`, unary `-`, and shift `<<`/`>>` (outside `wrapping { ... }`) must be in `proved_no_overflow`
+/// - Every integer `/`, `%`, `/=` must be in BOTH `proved_nonzero_divs` and `proved_no_overflow` (`MIN / -1`)
+/// - Every narrowing/sign-changing integer `as` cast (outside `wrapping { ... }`) and every `as?` cast must be in `infallible_casts`
 /// Emits `E0622` for any operation requiring a runtime safety check.
+#[allow(clippy::too_many_arguments)]
 pub fn verify_checkfree_function(
     f: &FnDecl,
     proved_safe_indices: &ProofSet,
     proved_no_overflow: &ProofSet,
     proved_nonzero_divs: &ProofSet,
     infallible_casts: &ProofSet,
+    unproved_narrow_casts: &[(NodeId, Span, String)],
     is_float_expr: &dyn Fn(&Expr) -> bool,
 ) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
@@ -1122,6 +1128,22 @@ pub fn verify_checkfree_function(
         false,
         &mut diags,
     );
+    for (cid, sp, dst_name) in unproved_narrow_casts {
+        if !infallible_casts.contains_for(*cid, Some(&f.name)) {
+            diags.push(Diagnostic {
+                code: "E0622".into(),
+                message: format!(
+                    "`@verify.checkfree` contract violated in `{}`: narrowing/sign-changing cast `as {}` is not statically proved in-range",
+                    f.name, dst_name
+                ),
+                span: *sp,
+                notes: vec![
+                    "bound or mask the source expression (e.g. `(v & 0xFF) as UInt8`), use `as?` for fallible conversion, or wrap in `wrapping { ... }` for explicit bit truncation".into(),
+                ],
+                counterexample: BTreeMap::new(),
+            });
+        }
+    }
     diags
 }
 
@@ -1142,16 +1164,68 @@ fn check_checkfree_block(
             Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
                 check_checkfree_expr(value, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
             }
-            Stmt::Assign { id, target, op, value, .. } => {
+            Stmt::Assign { id, target, op, value, span } => {
                 check_checkfree_expr(target, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
                 check_checkfree_expr(value, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
+                let flt = is_float(target) || is_float(value);
                 if !in_wrapping
+                    && !flt
                     && matches!(op, AssignOp::AddSet | AssignOp::SubSet | AssignOp::MulSet)
-                    && !is_float(target)
-                    && !is_float(value)
                     && !no_ovf.contains_for(*id, Some(fn_name))
                 {
-                    // Compound assignment overflow proof is attributed directly to `Stmt::Assign.id`.
+                    diags.push(Diagnostic {
+                        code: "E0622".into(),
+                        message: format!(
+                            "`@verify.checkfree` contract violated in `{}`: compound assignment `{:?}` is not statically proved overflow-free",
+                            fn_name, op
+                        ),
+                        span: *span,
+                        notes: vec![
+                            "constrain operand ranges with `where` / `requires` / `invariant` or wrap in `wrapping { ... }`".into(),
+                        ],
+                        counterexample: BTreeMap::new(),
+                    });
+                }
+                if !flt && matches!(op, AssignOp::DivSet) {
+                    if !nz_div.contains_for(*id, Some(fn_name)) {
+                        diags.push(Diagnostic {
+                            code: "E0622".into(),
+                            message: format!(
+                                "`@verify.checkfree` contract violated in `{}`: divisor in `/=` is not statically proved non-zero",
+                                fn_name
+                            ),
+                            span: *span,
+                            notes: vec!["constrain divisor with `where self != 0`".into()],
+                            counterexample: BTreeMap::new(),
+                        });
+                    }
+                    if !no_ovf.contains_for(*id, Some(fn_name)) {
+                        diags.push(Diagnostic {
+                            code: "E0622".into(),
+                            message: format!(
+                                "`@verify.checkfree` contract violated in `{}`: signed `/=` is not statically proved free of `MIN / -1` overflow",
+                                fn_name
+                            ),
+                            span: *span,
+                            notes: vec!["constrain dividend `> MIN` or divisor `!= -1`".into()],
+                            counterexample: BTreeMap::new(),
+                        });
+                    }
+                }
+                if !flt
+                    && matches!(op, AssignOp::ShlSet | AssignOp::ShrSet)
+                    && !no_ovf.contains_for(*id, Some(fn_name))
+                {
+                    diags.push(Diagnostic {
+                        code: "E0622".into(),
+                        message: format!(
+                            "`@verify.checkfree` contract violated in `{}`: compound shift `{:?}` count is not statically proved within bit width",
+                            fn_name, op
+                        ),
+                        span: *span,
+                        notes: vec!["constrain shift count to `0 <= shift < bit_width`".into()],
+                        counterexample: BTreeMap::new(),
+                    });
                 }
             }
             Stmt::Return { value: Some(e), .. } | Stmt::Expr { expr: e, .. } | Stmt::Assert { cond: e, proof: None, .. } => {
@@ -1224,15 +1298,41 @@ fn check_checkfree_expr(
                     counterexample: BTreeMap::new(),
                 });
             }
-            if !flt && matches!(op, BinOp::Div | BinOp::Mod) && !nz_div.contains_for(expr.id, Some(fn_name)) {
+            if !flt && matches!(op, BinOp::Div | BinOp::Mod) {
+                if !nz_div.contains_for(expr.id, Some(fn_name)) {
+                    diags.push(Diagnostic {
+                        code: "E0622".into(),
+                        message: format!(
+                            "`@verify.checkfree` contract violated in `{}`: divisor is not statically proved non-zero",
+                            fn_name
+                        ),
+                        span: expr.span,
+                        notes: vec!["constrain divisor with `where self != 0`".into()],
+                        counterexample: BTreeMap::new(),
+                    });
+                }
+                if !no_ovf.contains_for(expr.id, Some(fn_name)) {
+                    diags.push(Diagnostic {
+                        code: "E0622".into(),
+                        message: format!(
+                            "`@verify.checkfree` contract violated in `{}`: signed `{:?}` is not statically proved free of `MIN / -1` overflow",
+                            fn_name, op
+                        ),
+                        span: expr.span,
+                        notes: vec!["constrain dividend `> MIN` or divisor `> 0` / `!= -1`".into()],
+                        counterexample: BTreeMap::new(),
+                    });
+                }
+            }
+            if !flt && matches!(op, BinOp::Shl | BinOp::Shr) && !no_ovf.contains_for(expr.id, Some(fn_name)) {
                 diags.push(Diagnostic {
                     code: "E0622".into(),
                     message: format!(
-                        "`@verify.checkfree` contract violated in `{}`: divisor is not statically proved non-zero",
-                        fn_name
+                        "`@verify.checkfree` contract violated in `{}`: shift `{:?}` count is not statically proved within bit width",
+                        fn_name, op
                     ),
                     span: expr.span,
-                    notes: vec!["constrain divisor with `where self != 0`".into()],
+                    notes: vec!["constrain shift count with `0 <= shift < bit_width`".into()],
                     counterexample: BTreeMap::new(),
                 });
             }
@@ -1254,8 +1354,26 @@ fn check_checkfree_expr(
             }
             check_checkfree_expr(inner, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
         }
-        ExprKind::Unary { expr: e, .. }
-        | ExprKind::Field { target: e, .. }
+        ExprKind::Unary { op, expr: e } => {
+            if *op == UnOp::Neg
+                && !in_wrapping
+                && !is_float(e)
+                && !no_ovf.contains_for(expr.id, Some(fn_name))
+            {
+                diags.push(Diagnostic {
+                    code: "E0622".into(),
+                    message: format!(
+                        "`@verify.checkfree` contract violated in `{}`: unary integer negation `-x` is not statically proved overflow-free",
+                        fn_name
+                    ),
+                    span: expr.span,
+                    notes: vec!["constrain operand `> MIN` (or `== 0` for unsigned) or wrap in `wrapping { ... }`".into()],
+                    counterexample: BTreeMap::new(),
+                });
+            }
+            check_checkfree_expr(e, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
+        }
+        ExprKind::Field { target: e, .. }
         | ExprKind::TupleIndex { target: e, .. }
         | ExprKind::Try(e)
         | ExprKind::Await(e)

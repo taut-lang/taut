@@ -931,6 +931,74 @@ fn check_linear_block(
     }
 }
 
+fn expr_contains_await(expr: &Expr) -> Option<Span> {
+    match &expr.kind {
+        ExprKind::Await(_) => Some(expr.span),
+        ExprKind::Unary { expr: e, .. }
+        | ExprKind::Try(e)
+        | ExprKind::Cast { expr: e, .. }
+        | ExprKind::TryCast { expr: e, .. }
+        | ExprKind::Field { target: e, .. }
+        | ExprKind::TupleIndex { target: e, .. }
+        | ExprKind::ArrayRepeat { value: e, .. }
+        | ExprKind::GenericInst { expr: e, .. } => expr_contains_await(e),
+        ExprKind::Binary { left, right, .. }
+        | ExprKind::Index { target: left, index: right }
+        | ExprKind::Range { start: left, end: right } => {
+            expr_contains_await(left).or_else(|| expr_contains_await(right))
+        }
+        ExprKind::Call { callee, args } => expr_contains_await(callee)
+            .or_else(|| args.iter().find_map(|a| expr_contains_await(&a.value))),
+        ExprKind::RecordLit { fields, .. } => {
+            fields.iter().find_map(|(_, v)| expr_contains_await(v))
+        }
+        ExprKind::List(es) | ExprKind::Tuple(es) => es.iter().find_map(expr_contains_await),
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => expr_contains_await(cond)
+            .or_else(|| block_contains_await(then_block))
+            .or_else(|| else_branch.as_deref().and_then(expr_contains_await)),
+        ExprKind::Match { scrutinee, arms } => expr_contains_await(scrutinee).or_else(|| {
+            arms.iter().find_map(|a| {
+                a.guard
+                    .as_ref()
+                    .and_then(expr_contains_await)
+                    .or_else(|| expr_contains_await(&a.body))
+            })
+        }),
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => block_contains_await(b),
+        _ => None,
+    }
+}
+
+fn block_contains_await(blk: &Block) -> Option<Span> {
+    for s in &blk.stmts {
+        let hit = match s {
+            Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => expr_contains_await(value),
+            Stmt::Assign { target, value, .. } => {
+                expr_contains_await(target).or_else(|| expr_contains_await(value))
+            }
+            Stmt::Return { value: Some(e), .. }
+            | Stmt::Expr { expr: e, .. }
+            | Stmt::Assert { cond: e, proof: None, .. } => expr_contains_await(e),
+            Stmt::While { cond, body, .. } => {
+                expr_contains_await(cond).or_else(|| block_contains_await(body))
+            }
+            Stmt::For { iter, body, .. } => {
+                expr_contains_await(iter).or_else(|| block_contains_await(body))
+            }
+            Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => block_contains_await(body),
+            _ => None,
+        };
+        if hit.is_some() {
+            return hit;
+        }
+    }
+    blk.tail.as_deref().and_then(expr_contains_await)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn consume_linear_expr(
     expr: &Expr,
@@ -982,8 +1050,10 @@ fn consume_linear_expr(
             );
         }
         ExprKind::Call { callee, args } => {
+            let mut pending_linear_temps: Vec<(String, Span)> = Vec::new();
             if let ExprKind::Field { target, .. } = &callee.kind {
                 let recv_borrows = is_param_borrowing(expr, 0, var_ty_names);
+                let live_before = live.clone();
                 consume_linear_expr(
                     target,
                     fn_name,
@@ -998,8 +1068,40 @@ fn consume_linear_expr(
                     !recv_borrows,
                     diags,
                 );
+                if !recv_borrows {
+                    for (k, (ty, sp)) in &live_before {
+                        if !live.contains_key(k) {
+                            pending_linear_temps.push((format!("{} ({})", k, ty), *sp));
+                        }
+                    }
+                    if pending_linear_temps.is_empty()
+                        && let Some(tn) = infer_ty_name(target, var_ty_names)
+                        && is_linear_ty_name(&tn, linear_records)
+                    {
+                        pending_linear_temps.push((tn, target.span));
+                    }
+                }
                 for (i, a) in args.iter().enumerate() {
+                    if !pending_linear_temps.is_empty()
+                        && let Some(aw_sp) = expr_contains_await(&a.value)
+                    {
+                        for (desc, _) in &pending_linear_temps {
+                            diags.push(Diagnostic {
+                                code: "E0862".into(),
+                                message: format!(
+                                    "linear resource `{}` cannot be held live across `await` in `{}`",
+                                    desc, fn_name
+                                ),
+                                span: aw_sp,
+                                notes: vec![
+                                    "suspending at `await` in a subsequent argument may cancel the coroutine frame and silently drop earlier evaluated `@linear` temporaries; evaluate `await` before creating or passing `@linear` resources".into(),
+                                ],
+                                counterexample: BTreeMap::new(),
+                            });
+                        }
+                    }
                     let arg_borrows = is_param_borrowing(expr, i + 1, var_ty_names);
+                    let live_before_a = live.clone();
                     consume_linear_expr(
                         &a.value,
                         fn_name,
@@ -1014,6 +1116,20 @@ fn consume_linear_expr(
                         !arg_borrows,
                         diags,
                     );
+                    if !arg_borrows {
+                        let before_len = pending_linear_temps.len();
+                        for (k, (ty, sp)) in &live_before_a {
+                            if !live.contains_key(k) {
+                                pending_linear_temps.push((format!("{} ({})", k, ty), *sp));
+                            }
+                        }
+                        if pending_linear_temps.len() == before_len
+                            && let Some(tn) = infer_ty_name(&a.value, var_ty_names)
+                            && is_linear_ty_name(&tn, linear_records)
+                        {
+                            pending_linear_temps.push((tn, a.value.span));
+                        }
+                    }
                 }
             } else {
                 consume_linear_expr(
@@ -1031,7 +1147,26 @@ fn consume_linear_expr(
                     diags,
                 );
                 for (i, a) in args.iter().enumerate() {
+                    if !pending_linear_temps.is_empty()
+                        && let Some(aw_sp) = expr_contains_await(&a.value)
+                    {
+                        for (desc, _) in &pending_linear_temps {
+                            diags.push(Diagnostic {
+                                code: "E0862".into(),
+                                message: format!(
+                                    "linear resource `{}` cannot be held live across `await` in `{}`",
+                                    desc, fn_name
+                                ),
+                                span: aw_sp,
+                                notes: vec![
+                                    "suspending at `await` in a subsequent argument may cancel the coroutine frame and silently drop earlier evaluated `@linear` temporaries; evaluate `await` before creating or passing `@linear` resources".into(),
+                                ],
+                                counterexample: BTreeMap::new(),
+                            });
+                        }
+                    }
                     let arg_borrows = is_param_borrowing(expr, i, var_ty_names);
+                    let live_before_a = live.clone();
                     consume_linear_expr(
                         &a.value,
                         fn_name,
@@ -1046,11 +1181,45 @@ fn consume_linear_expr(
                         !arg_borrows,
                         diags,
                     );
+                    if !arg_borrows {
+                        let before_len = pending_linear_temps.len();
+                        for (k, (ty, sp)) in &live_before_a {
+                            if !live.contains_key(k) {
+                                pending_linear_temps.push((format!("{} ({})", k, ty), *sp));
+                            }
+                        }
+                        if pending_linear_temps.len() == before_len
+                            && let Some(tn) = infer_ty_name(&a.value, var_ty_names)
+                            && is_linear_ty_name(&tn, linear_records)
+                        {
+                            pending_linear_temps.push((tn, a.value.span));
+                        }
+                    }
                 }
             }
         }
         ExprKind::RecordLit { fields, .. } => {
+            let mut pending_linear_temps: Vec<(String, Span)> = Vec::new();
             for (_, v) in fields {
+                if !pending_linear_temps.is_empty()
+                    && let Some(aw_sp) = expr_contains_await(v)
+                {
+                    for (desc, _) in &pending_linear_temps {
+                        diags.push(Diagnostic {
+                            code: "E0862".into(),
+                            message: format!(
+                                "linear resource `{}` cannot be held live across `await` in `{}`",
+                                desc, fn_name
+                            ),
+                            span: aw_sp,
+                            notes: vec![
+                                "suspending at `await` inside a record literal would hold earlier `@linear` field values across a suspension point; evaluate `await` first".into(),
+                            ],
+                            counterexample: BTreeMap::new(),
+                        });
+                    }
+                }
+                let live_before = live.clone();
                 consume_linear_expr(
                     v,
                     fn_name,
@@ -1065,10 +1234,42 @@ fn consume_linear_expr(
                     true,
                     diags,
                 );
+                let before_len = pending_linear_temps.len();
+                for (k, (ty, sp)) in &live_before {
+                    if !live.contains_key(k) {
+                        pending_linear_temps.push((format!("{} ({})", k, ty), *sp));
+                    }
+                }
+                if pending_linear_temps.len() == before_len
+                    && let Some(tn) = infer_ty_name(v, var_ty_names)
+                    && is_linear_ty_name(&tn, linear_records)
+                {
+                    pending_linear_temps.push((tn, v.span));
+                }
             }
         }
         ExprKind::List(es) | ExprKind::Tuple(es) => {
+            let mut pending_linear_temps: Vec<(String, Span)> = Vec::new();
             for e in es {
+                if !pending_linear_temps.is_empty()
+                    && let Some(aw_sp) = expr_contains_await(e)
+                {
+                    for (desc, _) in &pending_linear_temps {
+                        diags.push(Diagnostic {
+                            code: "E0862".into(),
+                            message: format!(
+                                "linear resource `{}` cannot be held live across `await` in `{}`",
+                                desc, fn_name
+                            ),
+                            span: aw_sp,
+                            notes: vec![
+                                "suspending at `await` inside a tuple/list literal would hold earlier `@linear` elements across a suspension point; evaluate `await` first".into(),
+                            ],
+                            counterexample: BTreeMap::new(),
+                        });
+                    }
+                }
+                let live_before = live.clone();
                 consume_linear_expr(
                     e,
                     fn_name,
@@ -1083,6 +1284,18 @@ fn consume_linear_expr(
                     true,
                     diags,
                 );
+                let before_len = pending_linear_temps.len();
+                for (k, (ty, sp)) in &live_before {
+                    if !live.contains_key(k) {
+                        pending_linear_temps.push((format!("{} ({})", k, ty), *sp));
+                    }
+                }
+                if pending_linear_temps.len() == before_len
+                    && let Some(tn) = infer_ty_name(e, var_ty_names)
+                    && is_linear_ty_name(&tn, linear_records)
+                {
+                    pending_linear_temps.push((tn, e.span));
+                }
             }
         }
         ExprKind::Match { scrutinee, arms } => {
@@ -1440,10 +1653,43 @@ fn consume_linear_expr(
                 });
             }
         }
+        ExprKind::Await(e) => {
+            consume_linear_expr(
+                e,
+                fn_name,
+                linear_records,
+                linear_enum_payloads,
+                all_variants_linear_enums,
+                infer_ty_name,
+                is_param_borrowing,
+                var_ty_names,
+                live,
+                consumed,
+                false,
+                diags,
+            );
+            // VF-08 / DEF-156 (`E0862`): Any `@linear` resource live across an `await`
+            // suspension point risks silent drop/leak if the stackless coroutine frame is cancelled.
+            for (v, (ty, _)) in live.iter() {
+                diags.push(Diagnostic {
+                    code: "E0862".into(),
+                    message: format!(
+                        "linear resource `{}` of type `{}` cannot be held live across `await` in `{}`",
+                        v, ty, fn_name
+                    ),
+                    span: expr.span,
+                    notes: vec![
+                        "suspending at `await` may cancel the coroutine frame and silently drop live `@linear` resources; consume, commit, or rollback the resource before `await`".into(),
+                    ],
+                    counterexample: BTreeMap::new(),
+                });
+            }
+        }
         ExprKind::Unary { expr: e, .. }
-        | ExprKind::Await(e)
         | ExprKind::Cast { expr: e, .. }
-        | ExprKind::TryCast { expr: e, .. } => {
+        | ExprKind::TryCast { expr: e, .. }
+        | ExprKind::ArrayRepeat { value: e, .. }
+        | ExprKind::GenericInst { expr: e, .. } => {
             consume_linear_expr(
                 e,
                 fn_name,
@@ -1456,6 +1702,36 @@ fn consume_linear_expr(
                 live,
                 consumed,
                 in_move_pos,
+                diags,
+            );
+        }
+        ExprKind::Index { target: a, index: b } | ExprKind::Range { start: a, end: b } => {
+            consume_linear_expr(
+                a,
+                fn_name,
+                linear_records,
+                linear_enum_payloads,
+                all_variants_linear_enums,
+                infer_ty_name,
+                is_param_borrowing,
+                var_ty_names,
+                live,
+                consumed,
+                false,
+                diags,
+            );
+            consume_linear_expr(
+                b,
+                fn_name,
+                linear_records,
+                linear_enum_payloads,
+                all_variants_linear_enums,
+                infer_ty_name,
+                is_param_borrowing,
+                var_ty_names,
+                live,
+                consumed,
+                false,
                 diags,
             );
         }

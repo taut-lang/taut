@@ -21,7 +21,7 @@
 //!   `pub` type/const/invariant, private type embedded in a `pub` type, or trait `impl` changes
 //!   `public_interface_digest(A)`, invalidating EVERY downstream dependent fail-closed.
 
-use crate::checker::{CheckReport, ProofRecord, SemanticIndex, VerificationSummary};
+use crate::checker::{CheckReport, Diagnostic, ProofRecord, SemanticIndex, VerificationSummary};
 use crate::db::{
     FN_VERIFY_CACHE_VERSION, Sha256FmtWriter, VERIFY_CACHE_VERSION, canonical_std_rel_path,
     collect_refs_block, collect_refs_expr, collect_refs_fn_sig, collect_refs_type,
@@ -83,6 +83,7 @@ pub fn meta_cache_disabled() -> bool {
 #[derive(Default)]
 pub(crate) struct PkgProofAcc {
     pub proofs: Vec<ProofRecord>,
+    pub warnings: Vec<Diagnostic>,
     pub bounds_checks_elided: usize,
     pub overflow_free_ops: usize,
     pub nonzero_divs_proved: usize,
@@ -103,10 +104,9 @@ pub(crate) struct PkgUnit {
 
 pub(crate) struct PkgMetaPlan {
     pub cache_dir: PathBuf,
-    pub strict_overflow: bool,
     pub topo_order: Vec<u32>,
     pub units: BTreeMap<u32, PkgUnit>,
-    pub cached_hits: BTreeMap<u32, (PackageMetaSummary, Vec<ProofRecord>)>,
+    pub cached_hits: BTreeMap<u32, (PackageMetaSummary, Vec<ProofRecord>, Vec<Diagnostic>)>,
     pub skipped_pkg_ids: BTreeSet<u32>,
     pub stats: PkgMetaCheckStats,
 }
@@ -960,8 +960,8 @@ fn topo_order_all_packages(
 }
 
 /// Builds the per-package `.tautmeta` separate-verification plan in topological order.
-/// Probes `.taut-cache/pkg_meta_v2/<pkg_key>.tautmeta` fail-closed for every package.
-pub(crate) fn build_pkg_meta_plan(prog: &Program, strict_overflow: bool) -> PkgMetaPlan {
+/// Probes `.taut-cache/pkg_meta_v3/<pkg_key>.tautmeta` fail-closed for every package.
+pub(crate) fn build_pkg_meta_plan(prog: &Program) -> PkgMetaPlan {
     let cache_dir = pkg_meta_cache_dir();
     let has_real_files = prog
         .source_files
@@ -1127,10 +1127,9 @@ pub(crate) fn build_pkg_meta_plan(prog: &Program, strict_overflow: bool) -> PkgM
         pkg_keys.insert(
             pid,
             format!(
-                "{}__{}_sov{}",
+                "{}__{}",
                 sanitize_pkg_cache_name(name),
                 &ident_hex[..16],
-                if strict_overflow { 1 } else { 0 }
             ),
         );
     }
@@ -1248,7 +1247,7 @@ pub(crate) fn build_pkg_meta_plan(prog: &Program, strict_overflow: bool) -> PkgM
     let mut pub_digests: BTreeMap<u32, String> = BTreeMap::new();
     let mut transitive_deps: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
     let mut units: BTreeMap<u32, PkgUnit> = BTreeMap::new();
-    let mut cached_hits: BTreeMap<u32, (PackageMetaSummary, Vec<ProofRecord>)> = BTreeMap::new();
+    let mut cached_hits: BTreeMap<u32, (PackageMetaSummary, Vec<ProofRecord>, Vec<Diagnostic>)> = BTreeMap::new();
     let mut skipped_pkg_ids: BTreeSet<u32> = BTreeSet::new();
     let mut stats = PkgMetaCheckStats {
         enabled: true,
@@ -1305,12 +1304,13 @@ pub(crate) fn build_pkg_meta_plan(prog: &Program, strict_overflow: bool) -> PkgM
                     && meta.package_name == name
                     && meta.source_digest == source_digest
                     && meta.upstream_iface_digests == upstream_iface_digests
-                    && meta.proof_summary.strict_overflow == strict_overflow
                     && meta.has_global_checks == has_global_checks
                     && !meta.public_interface_digest.is_empty();
                 if valid
                     && let Some(reanchored_proofs) =
                         meta.proof_summary.reanchor_proof_records_with_map(&live_fid_by_key)
+                    && let Some(reanchored_warnings) =
+                        meta.proof_summary.reanchor_warnings_with_map(&live_fid_by_key)
                 {
                     if is_std {
                         stats.std_pkg_hits += 1;
@@ -1320,7 +1320,7 @@ pub(crate) fn build_pkg_meta_plan(prog: &Program, strict_overflow: bool) -> PkgM
                     stats.skipped_items += item_count;
                     skipped_pkg_ids.insert(pid);
                     hit_pub_digest = Some(meta.public_interface_digest.clone());
-                    cached_hits.insert(pid, (meta, reanchored_proofs));
+                    cached_hits.insert(pid, (meta, reanchored_proofs, reanchored_warnings));
                 }
             }
             Ok(None) => {}
@@ -1360,7 +1360,6 @@ pub(crate) fn build_pkg_meta_plan(prog: &Program, strict_overflow: bool) -> PkgM
 
     PkgMetaPlan {
         cache_dir,
-        strict_overflow,
         topo_order,
         units,
         cached_hits,
@@ -1391,11 +1390,12 @@ impl PkgMetaPlan {
             }
         };
         let mut proofs: Vec<ProofRecord> = Vec::new();
+        let mut warnings: Vec<Diagnostic> = Vec::new();
         let mut fn_summaries: BTreeMap<String, MirFnSummary> = BTreeMap::new();
         let mut summary = VerificationSummary::default();
 
         for &pid in &self.topo_order {
-            if let Some((meta, reanchored)) = self.cached_hits.remove(&pid) {
+            if let Some((meta, reanchored, reanchored_warnings)) = self.cached_hits.remove(&pid) {
                 let ps = &meta.proof_summary;
                 summary.l0_fast_proofs += ps.l0_count;
                 summary.l1_smt_proofs += ps.l1_count + ps.lean4_count;
@@ -1406,6 +1406,7 @@ impl PkgMetaPlan {
                 summary.contract_proofs += ps.contract_proofs;
                 summary.farkas_kernel_audited += ps.farkas_kernel_audited;
                 proofs.extend(reanchored);
+                warnings.extend(reanchored_warnings);
                 fn_summaries.extend(meta.pub_fn_summaries);
             }
         }
@@ -1424,6 +1425,7 @@ impl PkgMetaPlan {
             ok: true,
             proofs,
             diagnostics: Vec::new(),
+            warnings,
             manifest,
             proved_safe_indices: Default::default(),
             infallible_casts: Default::default(),
@@ -1458,7 +1460,7 @@ impl PkgMetaPlan {
             let proof_summary = PkgProofSummary::from_proof_records(
                 prog,
                 &acc.proofs,
-                self.strict_overflow,
+                &acc.warnings,
                 acc.bounds_checks_elided,
                 acc.overflow_free_ops,
                 acc.nonzero_divs_proved,

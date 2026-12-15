@@ -869,6 +869,13 @@ impl<'a, 'b, 'e> MirJitEmitter<'a, 'b, 'e> {
                 self.val_map.insert(*dst, res);
             }
             MirInst::Trap { reason } => {
+                if reason.contains("overflow") {
+                    self.emit_trap_unwind(
+                        self.env.rt.overflow_trap,
+                        self.f.span.line.max(1) as i64,
+                    );
+                    return Ok(true);
+                }
                 let msg = self.env.intern_immortal_text_obj(reason);
                 let mv = self.builder.ins().iconst(types::I64, msg);
                 let file_s = self.env.source_file_for_span(self.f.span);

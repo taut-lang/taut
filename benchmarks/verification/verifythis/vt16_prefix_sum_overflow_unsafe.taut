@@ -2,6 +2,9 @@
 // Provenance: Clean-room Taut single-fault mutant of VerifyThis prefix-sum overflow bug.
 // License: MIT
 
+import std.verify
+
+@verify.checkfree
 pub pure fn prefix_sum_unbounded_unsafe(xs List[Int]) Int
     requires len(xs) >= 1 && len(xs) <= 10000
 {

@@ -146,7 +146,6 @@ fn unchecked_ops(xs List[Int], i Int, a Int, b Int) Int {
             "check",
             src_path.to_str().unwrap(),
             "--report-traps",
-            "--strict-overflow",
         ])
         .output()
         .expect("run taut check --report-traps");
@@ -176,7 +175,6 @@ fn unchecked_ops(xs List[Int], i Int, a Int, b Int) Int {
             "check",
             src_path.to_str().unwrap(),
             "--report-traps",
-            "--strict-overflow",
             "--json",
         ])
         .output()
@@ -292,7 +290,7 @@ fn main() Int {
 
     // 1. Formal verification check (strict overflow too!)
     let chk = Command::new(taut_bin())
-        .args(["check", main_path.to_str().unwrap(), "--strict-overflow"])
+        .args(["check", main_path.to_str().unwrap()])
         .output()
         .expect("taut check @embed");
     assert!(

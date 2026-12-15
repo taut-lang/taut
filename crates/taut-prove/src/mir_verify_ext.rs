@@ -1140,6 +1140,7 @@ pub(crate) fn verify_single_fn_via_mir_ext(
         }
 
         // Execute block instructions
+        let mut block_trapped = false;
         for inst in &bb.insts {
             match inst {
                 MirInst::ConstInt { dst, val } => {
@@ -1564,6 +1565,13 @@ pub(crate) fn verify_single_fn_via_mir_ext(
                     }
                 }
                 MirInst::RcMove { .. } | MirInst::DropLocal { .. } => {}
+                MirInst::Trap { reason } if reason.starts_with("integer overflow:") => {
+                    if fdecl.attrs.iter().any(|a| a.name == "verify.checkfree") {
+                        obligations.push((reason.clone(), path_cond.clone(), "false".into()));
+                    }
+                    block_trapped = true;
+                    break;
+                }
                 MirInst::Trap { reason } => {
                     return MirVerifyOutcome::Unsupported(reason.clone());
                 }
@@ -1577,6 +1585,10 @@ pub(crate) fn verify_single_fn_via_mir_ext(
                     ));
                 }
             }
+        }
+
+        if block_trapped {
+            continue;
         }
 
         // Dispatch terminator

@@ -1775,6 +1775,48 @@ pub(crate) fn compute_unused_owned_block_params(
 }
 
 
+/// If a `FieldStore` storing an RMW call result (`push`/`bytes_set`/etc.) will emit
+/// `@kova_taut_rec_rc_inc(target)` (forcing a parent record CoW clone and dropping the old
+/// parent shell + all its fields), the RMW call MUST NOT skip `rc_inc` on the extracted
+/// field (otherwise the old parent's drop frees the in-place-reused field buffer — UAF!).
+pub(crate) fn prune_non_inplace_field_rmw(
+    f: &MirFunction,
+    rec_rc: &super::rec_rc::RecRcPlan,
+    local_alloc_recs: &BTreeSet<MirVal>,
+    val_local_origin: &BTreeMap<MirVal, String>,
+    unique_local_records: &BTreeSet<String>,
+    mvs_cow: &mut super::validate::MvsCowInfo,
+    uses_taut_rt: bool,
+) {
+    if !uses_taut_rt
+        || (mvs_cow.field_rmw_call_dsts.is_empty() && mvs_cow.field_rmw_guarded_parent.is_empty())
+    {
+        return;
+    }
+    for bb in &f.blocks {
+        for (ii, inst) in bb.insts.iter().enumerate() {
+            if let MirInst::FieldStore { target, val, .. } = inst {
+                let is_suppressed_fs = rec_rc.suppressed_field_store_sites.contains(&(bb.id, ii));
+                let is_unique_in_place = !is_suppressed_fs
+                    && (local_alloc_recs.contains(target)
+                        || ((rec_rc.is_owned_move(target)
+                            || rec_rc.inplace_unmanaged_field_stores.contains(&(bb.id, ii)))
+                            && val_local_origin
+                                .get(target)
+                                .is_some_and(|ln| unique_local_records.contains(ln))));
+                let fs_will_inc_target = !is_unique_in_place
+                    && (is_suppressed_fs
+                        || (!rec_rc.is_owned_move(target)
+                            && !rec_rc.inplace_unmanaged_field_stores.contains(&(bb.id, ii))));
+                if fs_will_inc_target {
+                    mvs_cow.field_rmw_call_dsts.remove(val);
+                    mvs_cow.field_rmw_guarded_parent.remove(val);
+                }
+            }
+        }
+    }
+}
+
 pub(crate) use super::field_borrow_promote::{
     field_store_cow_reclaim_suppressed, promote_conflicting_cow_field_loads,
     prune_unreclaimed_cow_field_store_moves,

@@ -175,40 +175,54 @@ impl LowerCtx {
         let lv = self.lower_expr(value, var_types, ret_ty, Some(&exp_ty));
         let as_w = Self::bool_or_int_to_backing(lv, is_bool, &word_ty, span);
         let clear_mask = !(mask << bit_offset) as i64;
+        let wrap_cast = |val_expr: Expr, dst_ty: TypeExpr| Expr {
+            kind: ExprKind::Wrapping(Block {
+                stmts: Vec::new(),
+                tail: Some(Box::new(Expr {
+                    kind: ExprKind::Cast {
+                        expr: Box::new(val_expr),
+                        ty: dst_ty,
+                    },
+                    span,
+                    id: Default::default(),
+                })),
+                span,
+            }),
+            span,
+            id: Default::default(),
+        };
         let cleared = Expr {
             kind: ExprKind::Binary {
                 op: BinOp::BitAnd,
                 left: Box::new(target_expr.clone()),
-                right: Box::new(Expr {
-                    kind: ExprKind::Cast {
-                        expr: Box::new(Expr {
-                            kind: ExprKind::Int(clear_mask),
-                            span,
-                         id: Default::default() }),
-                        ty: word_ty.clone(),
+                right: Box::new(wrap_cast(
+                    Expr {
+                        kind: ExprKind::Int(clear_mask),
+                        span,
+                        id: Default::default(),
                     },
-                    span,
-                 id: Default::default() }),
+                    word_ty.clone(),
+                )),
             },
             span,
-         id: Default::default() };
+            id: Default::default(),
+        };
         let masked_v = Expr {
             kind: ExprKind::Binary {
                 op: BinOp::BitAnd,
                 left: Box::new(as_w),
-                right: Box::new(Expr {
-                    kind: ExprKind::Cast {
-                        expr: Box::new(Expr {
-                            kind: ExprKind::Int(mask as i64),
-                            span,
-                         id: Default::default() }),
-                        ty: word_ty,
+                right: Box::new(wrap_cast(
+                    Expr {
+                        kind: ExprKind::Int(mask as i64),
+                        span,
+                        id: Default::default(),
                     },
-                    span,
-                 id: Default::default() }),
+                    word_ty,
+                )),
             },
             span,
-         id: Default::default() };
+            id: Default::default(),
+        };
         let shifted_v = if bit_offset == 0 {
             masked_v
         } else {

@@ -636,14 +636,13 @@ pub(crate) fn compute_fn_env_index(
 
 #[cfg(test)]
 pub(crate) fn compute_fn_item_key(env: &FnEnvIndex, item: &Item, prog: &Program) -> String {
-    compute_fn_item_key_with_opts(env, item, prog, false, true)
+    compute_fn_item_key_with_opts(env, item, prog, true)
 }
 
 pub(crate) fn compute_fn_item_key_with_opts(
     env: &FnEnvIndex,
     item: &Item,
     prog: &Program,
-    strict_overflow: bool,
     collect_semantic: bool,
 ) -> String {
     let item_fid = item_file_id(item);
@@ -693,8 +692,8 @@ pub(crate) fn compute_fn_item_key_with_opts(
             let mut w = Sha256FmtWriter::new();
             let _ = writeln!(
                 w,
-                "std_item:{}:{}:strict_ov={}:sem={}",
-                FN_VERIFY_CACHE_VERSION, std_rel, strict_overflow, collect_semantic
+                "std_item:{}:{}:sem={}",
+                FN_VERIFY_CACHE_VERSION, std_rel, collect_semantic
             );
             let _ = writeln!(w, "cfg:{:?}", prog.build_config);
             let std_target_sensitive = env.target_sensitive_pkgs.iter().any(|pid| {
@@ -813,10 +812,9 @@ pub(crate) fn compute_fn_item_key_with_opts(
         let visible_pkgs = crate::pkg_digest::collect_visible_pkgs(own_pkg, &env.user_pkg_deps);
         let _ = writeln!(
             w,
-            "item_pkg:{}:{}:strict_ov={}:sem={}:test={}",
+            "item_pkg:{}:{}:sem={}:test={}",
             FN_VERIFY_CACHE_VERSION,
             env.user_global_hash,
-            strict_overflow,
             collect_semantic,
             item_is_test
         );
@@ -862,8 +860,8 @@ pub(crate) fn compute_fn_item_key_with_opts(
     } else {
         let _ = writeln!(
             w,
-            "item:{}:{}:strict_ov={}:sem={}",
-            FN_VERIFY_CACHE_VERSION, env.base_env_hash, strict_overflow, collect_semantic
+            "item:{}:{}:sem={}",
+            FN_VERIFY_CACHE_VERSION, env.base_env_hash, collect_semantic
         );
         if !prog.target_filtered_files.is_empty() {
             let _ = writeln!(w, "target_cfg:{}", prog.target_cfg.fingerprint());

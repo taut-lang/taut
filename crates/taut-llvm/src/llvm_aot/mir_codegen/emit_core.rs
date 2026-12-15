@@ -868,11 +868,16 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
                         dst.0, gname
                     ));
                 }
-                MirInst::Trap { .. } => {
+                MirInst::Trap { reason } => {
                     let line = self.f.span.line;
+                    let trap_sym = if reason.contains("overflow") {
+                        "@taut_rt_overflow_trap"
+                    } else {
+                        "@taut_rt_assert_fail"
+                    };
                     self.code.push_str(&format!(
-                        "  call void @taut_rt_assert_fail(i64 {})\n  unreachable\n",
-                        line
+                        "  call void {}(i64 {})\n  unreachable\n",
+                        trap_sym, line
                     ));
                     return Ok(());
                 }

@@ -6,7 +6,7 @@
 //!   `trust_boundaries`, non-conflation across heterogeneous layers)
 
 use taut_syntax::parse;
-use taut_verify::{check_program, check_program_strict_overflow};
+use taut_verify::check_program;
 
 fn check_src(src: &str) -> taut_verify::CheckReport {
     let mut prog = parse(src).expect("parse fixture");
@@ -15,9 +15,7 @@ fn check_src(src: &str) -> taut_verify::CheckReport {
 }
 
 fn check_src_strict(src: &str) -> taut_verify::CheckReport {
-    let mut prog = parse(src).expect("parse fixture");
-    taut_syntax::comptime::expand_comptime_and_macros(&mut prog).expect("expand comptime");
-    check_program_strict_overflow(&prog)
+    check_src(src)
 }
 
 #[test]

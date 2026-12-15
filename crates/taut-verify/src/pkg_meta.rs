@@ -8,10 +8,10 @@
 //!
 //! Separate-verification `taut check` walks the topological package DAG, validates each
 //! package's `.tautmeta` fail-closed (SHA-256 + `source_digest` + upstream public interface
-//! digests + `strict_overflow`), and completely skips Phase-1/Phase-2/MIR-CFG re-verification
+//! digests), and completely skips Phase-1/Phase-2/MIR-CFG re-verification
 //! for untouched or private-upstream-edit-isolated packages.
 
-use crate::checker::{CheckReport, ProofRecord, ProofTier};
+use crate::checker::{CheckReport, Diagnostic, ProofRecord, ProofTier};
 use crate::db::{Sha256FmtWriter, canonical_std_rel_path, write_span_agnostic_debug};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -25,8 +25,8 @@ use taut_syntax::layout::{
     has_codegen_used_attr, has_packed_attr, has_thread_local_type_attr, is_c_layout_attrs,
 };
 
-pub const PKG_META_FORMAT_VERSION: u32 = 2;
-pub const PKG_META_MAGIC: &[u8; 10] = b"TAUTMETA\x00\x02";
+pub const PKG_META_FORMAT_VERSION: u32 = 3;
+pub const PKG_META_MAGIC: &[u8; 10] = b"TAUTMETA\x00\x03";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExportedFieldMeta {
@@ -153,10 +153,24 @@ pub struct CachedPkgProofEntry {
     pub obligation: String,
 }
 
+/// Compact file-path-relative warning record stored inside `.tautmeta` so cached checks
+/// still surface suppressible warnings (e.g. `W0451`) with accurate `span.file_id`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CachedPkgWarningEntry {
+    pub file_idx: u16,
+    pub start: usize,
+    pub end: usize,
+    pub line: usize,
+    pub col: usize,
+    pub code: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+}
+
 /// Verified per-package proof summary & compact proof entries for `.tautmeta` short-circuiting.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PkgProofSummary {
-    pub strict_overflow: bool,
     pub l0_count: usize,
     pub l1_count: usize,
     pub lean4_count: usize,
@@ -166,11 +180,13 @@ pub struct PkgProofSummary {
     pub infallible_casts: usize,
     pub contract_proofs: usize,
     pub farkas_kernel_audited: usize,
-    /// Canonical file keys referenced by `proofs[i].file_idx`.
+    /// Canonical file keys referenced by `proofs[i].file_idx` and `warnings[i].file_idx`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub file_table: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub proofs: Vec<CachedPkgProofEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<CachedPkgWarningEntry>,
 }
 
 pub(crate) fn canonical_meta_file_key(path: &str) -> String {
@@ -187,7 +203,7 @@ impl PkgProofSummary {
     pub fn from_proof_records(
         prog: &Program,
         proofs: &[ProofRecord],
-        strict_overflow: bool,
+        warnings: &[Diagnostic],
         bounds_checks_elided: usize,
         overflow_free_ops: usize,
         nonzero_divs_proved: usize,
@@ -196,6 +212,21 @@ impl PkgProofSummary {
     ) -> Self {
         let mut file_table: Vec<String> = Vec::new();
         let mut key_to_idx: BTreeMap<String, u16> = BTreeMap::new();
+        let mut intern_fid = |fid: u32| -> u16 {
+            let fkey = prog
+                .source_files
+                .get(fid as usize)
+                .map(|s| canonical_meta_file_key(s))
+                .unwrap_or_else(|| "<inline>".to_string());
+            if let Some(&idx) = key_to_idx.get(&fkey) {
+                idx
+            } else {
+                let idx = file_table.len().min(u16::MAX as usize) as u16;
+                file_table.push(fkey.clone());
+                key_to_idx.insert(fkey, idx);
+                idx
+            }
+        };
         let mut entries: Vec<CachedPkgProofEntry> = Vec::with_capacity(proofs.len());
         let mut l0_count = 0usize;
         let mut l1_count = 0usize;
@@ -220,19 +251,7 @@ impl PkgProofSummary {
             {
                 contract_proofs += 1;
             }
-            let fkey = prog
-                .source_files
-                .get(p.span.file_id as usize)
-                .map(|s| canonical_meta_file_key(s))
-                .unwrap_or_else(|| "<inline>".to_string());
-            let fidx = if let Some(&idx) = key_to_idx.get(&fkey) {
-                idx
-            } else {
-                let idx = file_table.len().min(u16::MAX as usize) as u16;
-                file_table.push(fkey.clone());
-                key_to_idx.insert(fkey, idx);
-                idx
-            };
+            let fidx = intern_fid(p.span.file_id);
             entries.push(CachedPkgProofEntry {
                 file_idx: fidx,
                 start: p.span.start,
@@ -244,8 +263,22 @@ impl PkgProofSummary {
             });
         }
 
+        let mut warning_entries: Vec<CachedPkgWarningEntry> = Vec::with_capacity(warnings.len());
+        for w in warnings {
+            let fidx = intern_fid(w.span.file_id);
+            warning_entries.push(CachedPkgWarningEntry {
+                file_idx: fidx,
+                start: w.span.start,
+                end: w.span.end,
+                line: w.span.line,
+                col: w.span.col,
+                code: w.code.clone(),
+                message: w.message.clone(),
+                notes: w.notes.clone(),
+            });
+        }
+
         Self {
-            strict_overflow,
             l0_count,
             l1_count,
             lean4_count,
@@ -257,6 +290,7 @@ impl PkgProofSummary {
             farkas_kernel_audited,
             file_table,
             proofs: entries,
+            warnings: warning_entries,
         }
     }
 
@@ -296,6 +330,42 @@ impl PkgProofSummary {
                     line: e.line,
                     col: e.col,
                 },
+            });
+        }
+        Some(out)
+    }
+
+    pub(crate) fn reanchor_warnings_with_map(
+        &self,
+        live_by_key: &BTreeMap<String, u32>,
+    ) -> Option<Vec<Diagnostic>> {
+        if self.warnings.is_empty() {
+            return Some(Vec::new());
+        }
+        let mut idx_to_fid: Vec<u32> = Vec::with_capacity(self.file_table.len());
+        for fkey in &self.file_table {
+            if fkey == "<inline>" {
+                idx_to_fid.push(0);
+            } else {
+                let &live_fid = live_by_key.get(fkey)?;
+                idx_to_fid.push(live_fid);
+            }
+        }
+        let mut out = Vec::with_capacity(self.warnings.len());
+        for e in &self.warnings {
+            let fid = *idx_to_fid.get(e.file_idx as usize)?;
+            out.push(Diagnostic {
+                code: e.code.clone(),
+                message: e.message.clone(),
+                span: Span {
+                    file_id: fid,
+                    start: e.start,
+                    end: e.end,
+                    line: e.line,
+                    col: e.col,
+                },
+                notes: e.notes.clone(),
+                counterexample: BTreeMap::new(),
             });
         }
         Some(out)
@@ -437,7 +507,7 @@ pub fn build_pkg_meta(
         Some(rep) => PkgProofSummary::from_proof_records(
             prog,
             &rep.proofs,
-            false,
+            &rep.warnings,
             rep.summary.bounds_checks_elided,
             rep.summary.overflow_free_ops,
             rep.summary.nonzero_divs_proved,

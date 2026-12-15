@@ -168,29 +168,22 @@ impl CheckerCtx {
             self.record_proved_no_overflow(node_id, ty_dep);
             return;
         }
-        if self.smt.strict_overflow {
-            if self.smt_proves_int_bounds(right, 0, bits - 1, env, smt_int_vars, smt_premises, false) {
+        let is_checkfree = cur_fn.attrs.iter().any(|a| a.name == "verify.checkfree");
+        if is_checkfree {
+            if self.smt_proves_int_bounds(
+                right,
+                0,
+                bits - 1,
+                env,
+                smt_int_vars,
+                smt_premises,
+                false,
+            ) {
                 self.record_proved_no_overflow(node_id, ty_dep);
                 self.acc.proofs.push(ProofRecord {
                     obligation: format!("shift count in 0..{} for `{}`", bits, binop_sym(op)),
                     tier: ProofTier::L1Smt,
                     span,
-                });
-            } else {
-                self.acc.diagnostics.push(Diagnostic {
-                    code: "E0412".into(),
-                    message: format!(
-                        "potential out-of-range shift count in `{}` for {}-bit integer (not proved `0 <= shift < {}`)",
-                        binop_sym(op),
-                        bits,
-                        bits
-                    ),
-                    span,
-                    notes: vec![format!(
-                        "refine shift amount with `where self >= 0 && self < {}` or guard before shifting",
-                        bits
-                    )],
-                    counterexample: BTreeMap::new(),
                 });
             }
         }
@@ -240,7 +233,8 @@ impl CheckerCtx {
             self.record_proved_no_overflow(node_id, ty_dep);
             return;
         }
-        if self.smt.strict_overflow {
+        let is_checkfree = cur_fn.attrs.iter().any(|a| a.name == "verify.checkfree");
+        if is_checkfree {
             let mut q = self.new_smt_query();
             self.declare_query_vars(&mut q, smt_int_vars);
             self.push_l0_int_bounds(&mut q, env, smt_int_vars);
@@ -263,20 +257,6 @@ impl CheckerCtx {
                     obligation: "signed division/modulo != MIN / -1".into(),
                     tier: ProofTier::L1Smt,
                     span,
-                });
-            } else {
-                self.acc.diagnostics.push(Diagnostic {
-                    code: "E0412".into(),
-                    message: format!(
-                        "potential signed {}-bit division/modulo overflow (`lhs == {} && rhs == -1` not excluded)",
-                        bits, ty_min
-                    ),
-                    span,
-                    notes: vec![format!(
-                        "constrain dividend `> {}` or divisor `> 0` / `!= -1`",
-                        ty_min
-                    )],
-                    counterexample: BTreeMap::new(),
                 });
             }
         }
@@ -321,24 +301,14 @@ impl CheckerCtx {
                 self.record_proved_no_overflow(node_id, ty_dep);
                 return;
             }
-            if self.smt.strict_overflow {
+            let is_checkfree = cur_fn.attrs.iter().any(|a| a.name == "verify.checkfree");
+            if is_checkfree {
                 if self.smt_proves_int_bounds(inner, 0, 0, env, smt_int_vars, smt_premises, false) {
                     self.record_proved_no_overflow(node_id, ty_dep);
                     self.acc.proofs.push(ProofRecord {
                         obligation: format!("unsigned {}-bit negation operand == 0", bits),
                         tier: ProofTier::L1Smt,
                         span,
-                    });
-                } else {
-                    self.acc.diagnostics.push(Diagnostic {
-                        code: "E0412".into(),
-                        message: format!(
-                            "potential unsigned {}-bit negation overflow (operand not proved `== 0`)",
-                            bits
-                        ),
-                        span,
-                        notes: vec!["cast to a signed integer before negation".into()],
-                        counterexample: BTreeMap::new(),
                     });
                 }
             }
@@ -358,24 +328,22 @@ impl CheckerCtx {
             self.record_proved_no_overflow(node_id, ty_dep);
             return;
         }
-        if self.smt.strict_overflow {
-            if self.smt_proves_int_bounds(inner, ty_min + 1, ty_max, env, smt_int_vars, smt_premises, false) {
+        let is_checkfree = cur_fn.attrs.iter().any(|a| a.name == "verify.checkfree");
+        if is_checkfree {
+            if self.smt_proves_int_bounds(
+                inner,
+                ty_min + 1,
+                ty_max,
+                env,
+                smt_int_vars,
+                smt_premises,
+                false,
+            ) {
                 self.record_proved_no_overflow(node_id, ty_dep);
                 self.acc.proofs.push(ProofRecord {
                     obligation: format!("signed negation != {}", ty_min),
                     tier: ProofTier::L1Smt,
                     span,
-                });
-            } else {
-                self.acc.diagnostics.push(Diagnostic {
-                    code: "E0412".into(),
-                    message: format!(
-                        "potential signed {}-bit negation overflow (operand not proved `> {}`)",
-                        bits, ty_min
-                    ),
-                    span,
-                    notes: vec![format!("refine operand with `where self > {}`", ty_min)],
-                    counterexample: BTreeMap::new(),
                 });
             }
         }
@@ -430,31 +398,24 @@ impl CheckerCtx {
             });
             return;
         }
-        if !self.smt.strict_overflow {
+        let is_checkfree = cur_fn.attrs.iter().any(|a| a.name == "verify.checkfree");
+        if !is_checkfree {
             return;
         }
-        if self.smt_proves_int_bounds(&synth, ty_min, ty_max, env, smt_int_vars, smt_premises, false) {
+        if self.smt_proves_int_bounds(
+            &synth,
+            ty_min,
+            ty_max,
+            env,
+            smt_int_vars,
+            smt_premises,
+            false,
+        ) {
             self.record_proved_no_overflow(node_id, ty_dep);
             self.acc.proofs.push(ProofRecord {
                 obligation: format!("overflow-free `{}` within {}-bit bounds", binop_sym(op), bits),
                 tier: ProofTier::L1Smt,
                 span,
-            });
-        } else {
-            self.acc.diagnostics.push(Diagnostic {
-                code: "E0412".into(),
-                message: format!(
-                    "potential {}-bit integer overflow in `{}` (not proved within `{}..={}`)",
-                    bits,
-                    binop_sym(op),
-                    ty_min,
-                    ty_max
-                ),
-                span,
-                notes: vec![
-                    "tighten refinement bounds (e.g. `where self >= ... && self <= ...`) or use `wrapping_add`/`wrapping_sub`/`wrapping_mul` for explicit modular arithmetic".into(),
-                ],
-                counterexample: BTreeMap::new(),
             });
         }
     }

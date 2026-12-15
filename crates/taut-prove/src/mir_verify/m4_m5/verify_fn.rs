@@ -556,13 +556,21 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                         if *src_bits == 64 && !*src_signed {
                             term.clone()
                         } else {
-                            format!("(mod {} 18446744073709551616)", term)
+                            b.bind_fresh(
+                                "cast_u64",
+                                "Int",
+                                format!("(mod {} 18446744073709551616)", term),
+                            )
                         }
                     } else if *bits == 64 && *signed {
                         if *src_bits == 64 && !*src_signed {
-                            format!(
-                                "(ite (>= {} 9223372036854775808) (- {} 18446744073709551616) {})",
-                                term, term, term
+                            b.bind_fresh(
+                                "cast_i64",
+                                "Int",
+                                format!(
+                                    "(ite (>= {} 9223372036854775808) (- {} 18446744073709551616) {})",
+                                    term, term, term
+                                ),
                             )
                         } else {
                             term.clone()
@@ -1724,6 +1732,15 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                         "exhaustive match check (fallthrough unreachable)".into(),
                         implies_cond(&rc, "false"),
                     ));
+                    block_dead = true;
+                    break;
+                }
+                MirInst::Trap { reason }
+                    if reason.starts_with("integer overflow:") =>
+                {
+                    if decl.attrs.iter().any(|a| a.name == "verify.checkfree") {
+                        obligations.push((reason.clone(), implies_cond(&rc, "false")));
+                    }
                     block_dead = true;
                     break;
                 }

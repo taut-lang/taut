@@ -1156,20 +1156,37 @@ impl CheckerCtx {
         smt_premises: &[(Expr, BTreeMap<String, String>)],
     ) -> CastVerdict {
         let mut dst_pred = self.resolve_alias_predicate(dst_ty);
-        // Primitive narrow integer target types (e.g. `as? UInt8`, `as? Int16`, `as? UInt64`)
-        // carry implicit numeric bounds `[dlo, dhi]` that MUST be proved before eliding checks!
-        let dst_base_resolved = self.resolve_base_type(dst_ty);
+        let has_explicit_refinement = dst_pred.is_some();
+        // Primitive narrow/unsigned integer target types (e.g. `as? UInt8`, `as? Int16`, `as? UInt64`,
+        // or `@distinct` aliases over them) carry implicit numeric bounds `[dlo, dhi]` that MUST be
+        // proved before eliding runtime checks!
+        let dst_base_resolved = self.resolve_repr_type(dst_ty);
         if let TypeExpr::Named { name, args, .. } = &dst_base_resolved {
             if args.is_empty() {
                 if let Some(dsk) = ScalarKind::from_name(name).filter(|k| k.is_int()) {
                     let dlo = dsk.min_i128().unwrap();
                     let dhi = dsk.max_i128().unwrap();
-                    let abs = env.eval_abs_int(inner, None);
+                    let mut abs = env.eval_abs_int(inner, None);
+                    // Guard untracked `UInt64` fallback `[i64::MIN, i64::MAX]` so `u64 as? Int`
+                    // never falsely discharges `u64 <= i64::MAX`!
+                    if let ExprKind::Ident(vn) = &inner.kind
+                        && self.fn_state.cur_int_var_kinds.get(vn) == Some(&ScalarKind::U64)
+                        && (abs.interval == Interval::FULL_I64 || abs.interval == Interval::TOP)
+                    {
+                        abs = AbsInt::from_interval(Interval {
+                            min: 0,
+                            max: u64::MAX as i128,
+                        });
+                    }
                     if abs.interval.max < dlo || abs.interval.min > dhi {
-                        return CastVerdict::Disjoint(format!(
-                            "value interval [{}, {}] is disjoint from `{}` range [{}, {}]",
-                            abs.interval.min, abs.interval.max, name, dlo, dhi
-                        ));
+                        if has_explicit_refinement {
+                            return CastVerdict::Disjoint(format!(
+                                "value interval [{}, {}] is disjoint from `{}` range [{}, {}]",
+                                abs.interval.min, abs.interval.max, name, dlo, dhi
+                            ));
+                        }
+                        // Plain fixed-width integer `300 as? UInt8` / `(-1) as? UInt64` returns `Err(...)` at runtime.
+                        return CastVerdict::Fallible;
                     }
                     if abs.interval.min < dlo || abs.interval.max > dhi {
                         let sp = inner.span;
@@ -1248,7 +1265,12 @@ impl CheckerCtx {
         }
         match check_env.check_predicate(&pred, Some("__cast_v")) {
             L0Result::Proved => return CastVerdict::Infallible,
-            L0Result::Disproved(reason) => return CastVerdict::Disjoint(reason),
+            L0Result::Disproved(reason) => {
+                if has_explicit_refinement {
+                    return CastVerdict::Disjoint(reason);
+                }
+                return CastVerdict::Fallible;
+            }
             L0Result::Unknown => {}
         }
         if !self.expr_smt_encodable(inner) {
@@ -1287,7 +1309,7 @@ impl CheckerCtx {
             },
             span: inner.span,
          id: Default::default() };
-        if q.set_goal_expr(&neg_pred, &subst).is_ok() && q.solve() == SmtOutcome::Proved {
+        if has_explicit_refinement && q.set_goal_expr(&neg_pred, &subst).is_ok() && q.solve() == SmtOutcome::Proved {
             return CastVerdict::Disjoint(format!(
                 "Z3 proved value can never satisfy `{}` under current constraints",
                 dst_ty.display_name()

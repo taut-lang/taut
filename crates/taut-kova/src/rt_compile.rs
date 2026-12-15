@@ -287,7 +287,6 @@ fn compile_unit_kir_inner(
         .map_err(|e| format!("failed AST expansion for {}: {}", unit.tag(), e))?;
 
     let vcfg = taut_verify::CheckConfig {
-        strict_overflow: false,
         use_meta_cache: false,
         ..taut_verify::CheckConfig::default()
     };

@@ -68,10 +68,25 @@ pub(crate) fn extract_span_snippet(src: &str, span: taut_syntax::Span) -> Option
 }
 
 pub(crate) fn format_rich_diagnostic(file: &str, prog: &taut_syntax::Program, d: &taut_verify::Diagnostic) -> String {
-    format_rich_diagnostic_with_src(file, prog, d, None)
+    format_rich_diag_inner("error", file, prog, d, None)
 }
 
+pub(crate) fn format_rich_warning(file: &str, prog: &taut_syntax::Program, d: &taut_verify::Diagnostic) -> String {
+    format_rich_diag_inner("warning", file, prog, d, None)
+}
+
+#[allow(dead_code)]
 pub(crate) fn format_rich_diagnostic_with_src(
+    file: &str,
+    prog: &taut_syntax::Program,
+    d: &taut_verify::Diagnostic,
+    src_override: Option<&str>,
+) -> String {
+    format_rich_diag_inner("error", file, prog, d, src_override)
+}
+
+fn format_rich_diag_inner(
+    severity: &str,
     file: &str,
     prog: &taut_syntax::Program,
     d: &taut_verify::Diagnostic,
@@ -84,8 +99,8 @@ pub(crate) fn format_rich_diagnostic_with_src(
         .map(|s| s.as_str())
         .unwrap_or(file);
     out.push_str(&format!(
-        "error[{}]: {}\n  --> {}:{}:{}\n",
-        d.code, d.message, diag_file, d.span.line, d.span.col
+        "{}[{}]: {}\n  --> {}:{}:{}\n",
+        severity, d.code, d.message, diag_file, d.span.line, d.span.col
     ));
     let owned_src;
     let src_opt: Option<&str> = if let Some(s) = src_override {
@@ -136,40 +151,42 @@ pub(crate) fn format_rich_diagnostic_with_src(
 }
 
 pub(crate) fn emit_sarif_report(file: &str, prog: &taut_syntax::Program, report: &taut_verify::CheckReport) -> String {
-    let results: Vec<serde_json::Value> = report
+    let to_sarif = |d: &taut_verify::Diagnostic, level: &str| {
+        let diag_file = prog
+            .source_files
+            .get(d.span.file_id as usize)
+            .map(|s| s.as_str())
+            .unwrap_or(file);
+        let mut msg = d.message.clone();
+        if !d.counterexample.is_empty() {
+            let pairs: Vec<String> = d
+                .counterexample
+                .iter()
+                .map(|(k, v)| format!("{}={}", k, v))
+                .collect();
+            msg.push_str(&format!(" (counterexample: {})", pairs.join(", ")));
+        }
+        serde_json::json!({
+            "ruleId": d.code,
+            "level": level,
+            "message": { "text": msg },
+            "locations": [{
+                "physicalLocation": {
+                    "artifactLocation": { "uri": diag_file },
+                    "region": {
+                        "startLine": d.span.line.max(1),
+                        "startColumn": d.span.col.max(1)
+                    }
+                }
+            }]
+        })
+    };
+    let mut results: Vec<serde_json::Value> = report
         .diagnostics
         .iter()
-        .map(|d| {
-            let diag_file = prog
-                .source_files
-                .get(d.span.file_id as usize)
-                .map(|s| s.as_str())
-                .unwrap_or(file);
-            let mut msg = d.message.clone();
-            if !d.counterexample.is_empty() {
-                let pairs: Vec<String> = d
-                    .counterexample
-                    .iter()
-                    .map(|(k, v)| format!("{}={}", k, v))
-                    .collect();
-                msg.push_str(&format!(" (counterexample: {})", pairs.join(", ")));
-            }
-            serde_json::json!({
-                "ruleId": d.code,
-                "level": "error",
-                "message": { "text": msg },
-                "locations": [{
-                    "physicalLocation": {
-                        "artifactLocation": { "uri": diag_file },
-                        "region": {
-                            "startLine": d.span.line.max(1),
-                            "startColumn": d.span.col.max(1)
-                        }
-                    }
-                }]
-            })
-        })
+        .map(|d| to_sarif(d, "error"))
         .collect();
+    results.extend(report.warnings.iter().map(|w| to_sarif(w, "warning")));
     let doc = serde_json::json!({
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
         "version": "2.1.0",

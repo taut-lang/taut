@@ -453,12 +453,12 @@ fn audit_linear_cfg(
     if mf.blocks.is_empty() {
         return;
     }
-    // Bail out conservatively on functions with `MirInst::Unsupported` (incomplete CFG).
-    if mf
-        .blocks
-        .iter()
-        .any(|bb| bb.insts.iter().any(|i| matches!(i, MirInst::Unsupported { .. })))
-    {
+    // Bail out conservatively on functions with non-`await` `MirInst::Unsupported` (incomplete CFG).
+    if mf.blocks.iter().any(|bb| {
+        bb.insts.iter().any(|i| {
+            matches!(i, MirInst::Unsupported { reason, .. } if reason != "`await` suspension point")
+        })
+    }) {
         return;
     }
 
@@ -665,6 +665,29 @@ fn audit_linear_cfg(
                 MirInst::EnumFieldLoad { target, .. } | MirInst::TupleLoad { target, .. } => {
                     if let Some(Some(src_slot)) = val_linear_src.get(target).cloned() {
                         slots.insert(src_slot, LinearSlotState::Consumed);
+                    }
+                }
+                MirInst::Unsupported { reason, .. } if reason == "`await` suspension point" => {
+                    // VF-08 / DEF-156 (`E0862`): Ban live `@linear` resources across `await`
+                    // suspension points (stackless coroutine frame cancellation would silently drop them).
+                    for (sname, st) in &slots {
+                        if st.live_span().is_some() {
+                            let key = (sname.clone(), sp.start, "linear-across-await".into());
+                            if reported.insert(key) {
+                                diags.push(CfgAuditDiagnostic {
+                                    fn_name: mf.name.clone(),
+                                    code: "E0862".into(),
+                                    message: format!(
+                                        "linear resource `{}` cannot be held live across `await` in `{}`",
+                                        sname, mf.name
+                                    ),
+                                    span: sp,
+                                    notes: vec![
+                                        "suspending at `await` may cancel the coroutine frame and silently drop live `@linear` resources; consume, commit, or rollback the resource before `await`".into(),
+                                    ],
+                                });
+                            }
+                        }
                     }
                 }
                 _ => {}
@@ -971,7 +994,7 @@ pub fn escape_unsealed(inout p Pair) Int {
     fn mir_native_u64_div_mod_shr_cmp_and_pure_local_closure_eval() {
         let src = r#"
 pub pure fn test_u64_high_bit() Int {
-    let hi UInt64 = (-1) as UInt64
+    let hi UInt64 = wrapping { (-1) as UInt64 }
     let half UInt64 = hi / (2 as UInt64)
     let rem UInt64 = hi % (10 as UInt64)
     let shifted UInt64 = hi >> (63 as UInt64)

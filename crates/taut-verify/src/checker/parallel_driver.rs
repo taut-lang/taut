@@ -102,7 +102,6 @@ impl CheckerCtx {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 let env_idx = env_index.unwrap();
-                let strict_ov = self.smt.strict_overflow;
                 let collect_sem = self.smt.collect_semantic;
                 let retain_mem = self.smt.retain_fn_mem_cache;
                 let n_threads = std::thread::available_parallelism()
@@ -124,7 +123,7 @@ impl CheckerCtx {
                             }
                             let item = items[idx];
                             let key = crate::db::compute_fn_item_key_with_opts(
-                                env_idx, item, program, strict_ov, collect_sem,
+                                env_idx, item, program, collect_sem,
                             );
                             let hit = crate::db::load_fn_delta_cached_for_item_with_opts(
                                 &key, item, program, retain_mem,
@@ -150,7 +149,6 @@ impl CheckerCtx {
                         env_idx,
                         item,
                         program,
-                        self.smt.strict_overflow,
                         self.smt.collect_semantic,
                     );
                     if let Some(hit) = crate::db::load_fn_delta_cached_for_item_with_opts(
@@ -184,6 +182,7 @@ impl CheckerCtx {
                         let pid = program.file_packages.get(fid).copied().unwrap_or(0);
                         let acc = ctx.acc.per_pkg_acc.entry(pid).or_default();
                         acc.proofs.extend(delta.proofs.iter().cloned());
+                        acc.warnings.extend(delta.warnings.iter().cloned());
                         acc.bounds_checks_elided += delta.proved_safe_indices.len();
                         acc.overflow_free_ops += delta.proved_no_overflow.len();
                         acc.nonzero_divs_proved += delta.proved_nonzero_divs.len();
@@ -500,6 +499,7 @@ impl CheckerCtx {
         } else {
             for (_, _, item) in misses {
                 let p_before = self.acc.proofs.len();
+                let w_before = self.acc.warnings.len();
                 let b_before = self.acc.proved_safe_indices.len();
                 let o_before = self.acc.proved_no_overflow.len();
                 let d_before = self.acc.proved_nonzero_divs.len();
@@ -515,6 +515,7 @@ impl CheckerCtx {
                     let pid = program.file_packages.get(fid).copied().unwrap_or(0);
                     let acc = self.acc.per_pkg_acc.entry(pid).or_default();
                     acc.proofs.extend(self.acc.proofs[p_before..].iter().cloned());
+                    acc.warnings.extend(self.acc.warnings[w_before..].iter().cloned());
                     acc.bounds_checks_elided += self.acc.proved_safe_indices.len().saturating_sub(b_before);
                     acc.overflow_free_ops += self.acc.proved_no_overflow.len().saturating_sub(o_before);
                     acc.nonzero_divs_proved += self.acc.proved_nonzero_divs.len().saturating_sub(d_before);

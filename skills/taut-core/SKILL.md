@@ -22,7 +22,7 @@ Use this guide when writing or reviewing Taut (`0.6+`) programs, stdlib packages
 - **OOP vs Procedural API norm**: Stateful types use `impl Type` (`Type.new(...)`, `val.method(...)`); stateless algorithms (`math.*`, `algo.*`, `crypto.*`) stay free functions.
 
 ## Daily Workflow
-- `taut check <file|pkg> [--tests] [--strict-overflow] [--mir-verify] [--receipt-out receipt.json]` — Fail-Closed L0+L1 verification (plus M5 SSA MIR verification & SHA-256 verification receipts).
+- `taut check <file|pkg> [--tests] [--mir-verify] [--receipt-out receipt.json]` — Fail-Closed L0+L1 verification (plus M5 SSA MIR verification & SHA-256 verification receipts).
 - `taut test [file|pkg] [--backend auto|jit|aot|mir|kova]` — Run `@test` functions with per-test `live=0` Perceus leak checks (`@ffi.c_src` auto-routes to AOT under default `auto`).
 - `taut build <file|pkg> [--backend llvm|kova] [--opt O0|O2|O3] [--emit-kir <path>] [--validate-lowering]` — Compile native executables/objects/libraries (both LLVM and Kova backends link the shared verified 211+ Pure-Taut runtime).
 - `taut fmt <path> [--check]` — Canonical formatter (wraps >120-col chains, match arms, and param/arg lists).

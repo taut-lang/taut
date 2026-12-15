@@ -284,18 +284,18 @@ pub pure fn mix_casts(v Int, pad Int) Int
     ensures result >= -2147483648
 {
     discard pad
-    let u8v = (v as UInt8) as Int
-    let i8v = (v as Int8) as Int
-    let u16v = (v as UInt16) as Int
-    let i16v = (v as Int16) as Int
+    let u8v = (wrapping { v as UInt8 }) as Int
+    let i8v = (wrapping { v as Int8 }) as Int
+    let u16v = (wrapping { v as UInt16 }) as Int
+    let i16v = (wrapping { v as Int16 }) as Int
     u8v + i8v * 3 + u16v * 5 + i16v * 7
 }
 
 pub pure fn narrow_u8_wrap_arith(a Int, b Int) Int
     ensures result >= 0 && result <= 255
 {
-    let x = a as UInt8
-    let y = b as UInt8
+    let x = wrapping { a as UInt8 }
+    let y = wrapping { b as UInt8 }
     let z = x + y
     z as Int
 }
@@ -304,7 +304,7 @@ pub pure fn narrow_i8_neg_wrap(a Int, pad Int) Int
     ensures result >= -128 && result <= 127
 {
     discard pad
-    let x = a as Int8
+    let x = wrapping { a as Int8 }
     let nx = -x
     nx as Int
 }
@@ -1406,7 +1406,7 @@ fn evolve_round10_jit_aot_verifier_parity_for_u64_cmp_opt_res_match_inherent_eq_
             "compound_lhs_u64_gt_zero",
             r#"
 pub pure fn compute() Int {
-    let a = (-1) as UInt64
+    let a = wrapping { (-1) as UInt64 }
     let b = (0 + 0) + a
     if b > 0 { 7 } else { 0 }
 }
@@ -1418,7 +1418,7 @@ pub pure fn compute() Int {
             "single_lhs_u64_gt_zero_control",
             r#"
 pub pure fn compute() Int {
-    let a = (-1) as UInt64
+    let a = wrapping { (-1) as UInt64 }
     let b = 0 + a
     if b > 0 { 7 } else { 0 }
 }

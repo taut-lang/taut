@@ -26,12 +26,21 @@ impl LowerCtx {
                                         != self.resolve_alias(dst_ty).display_name()
                                     {
                                         return Expr {
-                                            kind: ExprKind::Cast {
-                                                expr: Box::new(lv),
-                                                ty: dst_ty.clone(),
-                                            },
+                                            kind: ExprKind::Wrapping(Block {
+                                                stmts: Vec::new(),
+                                                tail: Some(Box::new(Expr {
+                                                    kind: ExprKind::Cast {
+                                                        expr: Box::new(lv),
+                                                        ty: dst_ty.clone(),
+                                                    },
+                                                    span: sp,
+                                                    id: Default::default(),
+                                                })),
+                                                span: sp,
+                                            }),
                                             span: sp,
-                                         id: Default::default() };
+                                            id: Default::default(),
+                                        };
                                     }
                                     return lv;
                                 }
@@ -507,12 +516,21 @@ impl LowerCtx {
                                         s if ScalarKind::from_name(s).is_some_and(|k| k.is_int()) => (
                                             if is_last { "__print_int" } else { "__print_int_part" },
                                             Expr {
-                                                kind: ExprKind::Cast {
-                                                    expr: Box::new(lowered_arg),
-                                                    ty: named_ty("Int"),
-                                                },
+                                                kind: ExprKind::Wrapping(Block {
+                                                    stmts: Vec::new(),
+                                                    tail: Some(Box::new(Expr {
+                                                        kind: ExprKind::Cast {
+                                                            expr: Box::new(lowered_arg),
+                                                            ty: named_ty("Int"),
+                                                        },
+                                                        span: sp,
+                                                        id: Default::default(),
+                                                    })),
+                                                    span: sp,
+                                                }),
                                                 span: sp,
-                                             id: Default::default() },
+                                                id: Default::default(),
+                                            },
                                         ),
                                         _ => (if is_last { "__print_int" } else { "__print_int_part" }, lowered_arg),
                                     },

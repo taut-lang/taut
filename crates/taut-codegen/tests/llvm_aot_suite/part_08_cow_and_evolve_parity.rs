@@ -644,7 +644,7 @@ fn evolve_round11_jit_aot_verifier_parity_for_if_sign_nested_match_two_ifaces_an
             "if_false_u64_then_i64_else",
             r#"
 pub pure fn compute() Int {
-    let a = (-1) as UInt64
+    let a = wrapping { (-1) as UInt64 }
     let b = (0 + 0) + a
     if (if false { a } else { b }) > 0 { 7 } else { 0 }
 }
@@ -656,7 +656,7 @@ pub pure fn compute() Int {
             "if_false_i64_then_u64_else",
             r#"
 pub pure fn compute() Int {
-    let a = (-1) as UInt64
+    let a = wrapping { (-1) as UInt64 }
     let b = (0 + 0) + a
     if (if false { b } else { a }) > 0 { 7 } else { 0 }
 }
@@ -758,9 +758,9 @@ pub pure fn compute() Int { let t (Int8, Int) = (1 as Int8, 2); take_tup(t) }
             "explicit_cast_b_as_u64_eq_a",
             r#"
 pub pure fn compute() Int {
-    let a = (-1) as UInt64
+    let a = wrapping { (-1) as UInt64 }
     let b = (0 + 0) + a
-    if (b as UInt64) == a { 7 } else { 0 }
+    if (wrapping { b as UInt64 }) == a { 7 } else { 0 }
 }
 "#,
             7,

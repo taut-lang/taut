@@ -408,8 +408,8 @@ pub pure fn scale2(x Int) Int
 }
 
 #[test]
-fn wave8c_strict_overflow_isolation_and_no_cache_hermeticity() {
-    let tmp = unique_tmp("strict_ov");
+fn wave8c_checkfree_isolation_and_no_cache_hermeticity() {
+    let tmp = unique_tmp("checkfree_ov");
     let cache = tmp.join("cache");
     let src = r#"
 pub fn unchecked_sum(a Int, b Int) Int {
@@ -419,7 +419,7 @@ pub fn unchecked_sum(a Int, b Int) Int {
     let f = tmp.join("ov.taut");
     fs::write(&f, src).unwrap();
 
-    // 1. Default mode PASS -> caches non-strict `.tautmeta`.
+    // 1. Default mode PASS -> caches `.tautmeta`.
     let c1 = run_taut_cached(&tmp, &cache, &["check", "ov.taut"]);
     let s1 = String::from_utf8_lossy(&c1.stdout);
     assert!(
@@ -437,14 +437,20 @@ pub fn unchecked_sum(a Int, b Int) Int {
         s2
     );
 
-    // 3. `--strict-overflow` MUST NOT reuse non-strict `.tautmeta` and MUST FAIL CLOSED!
-    let c3 = run_taut_cached(&tmp, &cache, &["check", "ov.taut", "--strict-overflow"]);
+    // 3. Adding `@verify.checkfree` MUST invalidate `.tautmeta` and FAIL CLOSED with E0622!
+    fs::write(
+        &f,
+        "import std.verify\n@verify.checkfree\npub fn unchecked_sum(a Int, b Int) Int {\n    a + b\n}\n",
+    )
+    .unwrap();
+    let c3 = run_taut_cached(&tmp, &cache, &["check", "ov.taut"]);
     assert!(
-        !c3.status.success(),
-        "--strict-overflow must isolate .tautmeta and fail closed on unbounded a + b!\nstdout:\n{}\nstderr:\n{}",
+        !c3.status.success() && String::from_utf8_lossy(&c3.stderr).contains("E0622"),
+        "@verify.checkfree must invalidate .tautmeta and fail closed with E0622 on unbounded a + b!\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&c3.stdout),
         String::from_utf8_lossy(&c3.stderr)
     );
+    fs::write(&f, src).unwrap();
 
     // 4. `TAUT_NO_CACHE=1 TAUT_NO_DISK_CACHE=1` bypasses `.tautmeta` completely.
     let c4 = Command::new(taut_bin())

@@ -40,12 +40,21 @@ impl LowerCtx {
              id: Default::default() }
         } else {
             Expr {
-                kind: ExprKind::Cast {
-                    expr: Box::new(lv),
-                    ty: bty.clone(),
-                },
+                kind: ExprKind::Wrapping(Block {
+                    stmts: Vec::new(),
+                    tail: Some(Box::new(Expr {
+                        kind: ExprKind::Cast {
+                            expr: Box::new(lv),
+                            ty: bty.clone(),
+                        },
+                        span: sp,
+                        id: Default::default(),
+                    })),
+                    span: sp,
+                }),
                 span: sp,
-             id: Default::default() }
+                id: Default::default(),
+            }
         }
     }
 
@@ -78,18 +87,29 @@ impl LowerCtx {
                 op: BinOp::BitAnd,
                 left: Box::new(shifted),
                 right: Box::new(Expr {
-                    kind: ExprKind::Cast {
-                        expr: Box::new(Expr {
-                            kind: ExprKind::Int(mask as i64),
+                    kind: ExprKind::Wrapping(Block {
+                        stmts: Vec::new(),
+                        tail: Some(Box::new(Expr {
+                            kind: ExprKind::Cast {
+                                expr: Box::new(Expr {
+                                    kind: ExprKind::Int(mask as i64),
+                                    span: sp,
+                                    id: Default::default(),
+                                }),
+                                ty: word_ty.clone(),
+                            },
                             span: sp,
-                         id: Default::default() }),
-                        ty: word_ty.clone(),
-                    },
+                            id: Default::default(),
+                        })),
+                        span: sp,
+                    }),
                     span: sp,
-                 id: Default::default() }),
+                    id: Default::default(),
+                }),
             },
             span: sp,
-         id: Default::default() };
+            id: Default::default(),
+        };
         if is_bool {
             Expr {
                 kind: ExprKind::Binary {
@@ -111,12 +131,21 @@ impl LowerCtx {
         } else if let Some(fty) = field_ty {
             if fty.display_name() != word_ty.display_name() {
                 Expr {
-                    kind: ExprKind::Cast {
-                        expr: Box::new(extracted),
-                        ty: fty.clone(),
-                    },
+                    kind: ExprKind::Wrapping(Block {
+                        stmts: Vec::new(),
+                        tail: Some(Box::new(Expr {
+                            kind: ExprKind::Cast {
+                                expr: Box::new(extracted),
+                                ty: fty.clone(),
+                            },
+                            span: sp,
+                            id: Default::default(),
+                        })),
+                        span: sp,
+                    }),
                     span: sp,
-                 id: Default::default() }
+                    id: Default::default(),
+                }
             } else {
                 extracted
             }
@@ -170,18 +199,29 @@ impl LowerCtx {
                         op: BinOp::BitAnd,
                         left: Box::new(as_b),
                         right: Box::new(Expr {
-                            kind: ExprKind::Cast {
-                                expr: Box::new(Expr {
-                                    kind: ExprKind::Int(fl.mask as i64),
+                            kind: ExprKind::Wrapping(Block {
+                                stmts: Vec::new(),
+                                tail: Some(Box::new(Expr {
+                                    kind: ExprKind::Cast {
+                                        expr: Box::new(Expr {
+                                            kind: ExprKind::Int(fl.mask as i64),
+                                            span: sp,
+                                            id: Default::default(),
+                                        }),
+                                        ty: bty.clone(),
+                                    },
                                     span: sp,
-                                 id: Default::default() }),
-                                ty: bty.clone(),
-                            },
+                                    id: Default::default(),
+                                })),
+                                span: sp,
+                            }),
                             span: sp,
-                         id: Default::default() }),
+                            id: Default::default(),
+                        }),
                     },
                     span: sp,
-                 id: Default::default() };
+                    id: Default::default(),
+                };
                 let shifted = if fl.bit_offset == 0 {
                     masked
                 } else {
@@ -256,18 +296,29 @@ impl LowerCtx {
                                         op: BinOp::BitAnd,
                                         left: Box::new(as_w),
                                         right: Box::new(Expr {
-                                            kind: ExprKind::Cast {
-                                                expr: Box::new(Expr {
-                                                    kind: ExprKind::Int(slot.mask as i64),
+                                            kind: ExprKind::Wrapping(Block {
+                                                stmts: Vec::new(),
+                                                tail: Some(Box::new(Expr {
+                                                    kind: ExprKind::Cast {
+                                                        expr: Box::new(Expr {
+                                                            kind: ExprKind::Int(slot.mask as i64),
+                                                            span: sp,
+                                                            id: Default::default(),
+                                                        }),
+                                                        ty: wty.clone(),
+                                                    },
                                                     span: sp,
-                                                 id: Default::default() }),
-                                                ty: wty.clone(),
-                                            },
+                                                    id: Default::default(),
+                                                })),
+                                                span: sp,
+                                            }),
                                             span: sp,
-                                         id: Default::default() }),
+                                            id: Default::default(),
+                                        }),
                                     },
                                     span: sp,
-                                 id: Default::default() };
+                                    id: Default::default(),
+                                };
                                 let shifted = if slot.bit_offset == 0 {
                                     masked
                                 } else {
@@ -376,7 +427,7 @@ impl LowerCtx {
                 ExprKind::Block(self.lower_block(b, &mut lv, expected_ty))
             }
             ExprKind::Wrapping(b) => {
-                ExprKind::Block(self.lower_wrapping_block(b, var_types, expected_ty))
+                ExprKind::Wrapping(self.lower_wrapping_block(b, var_types, expected_ty))
             }
             ExprKind::Cast { expr: inner, ty } => ExprKind::Cast {
                 expr: Box::new(self.lower_expr(inner, var_types, ret_ty, None)),
@@ -390,12 +441,21 @@ impl LowerCtx {
                         != self.resolve_alias(ty).display_name()
                     {
                         Expr {
-                            kind: ExprKind::Cast {
-                                expr: Box::new(lv),
-                                ty: ty.clone(),
-                            },
+                            kind: ExprKind::Wrapping(Block {
+                                stmts: vec![],
+                                tail: Some(Box::new(Expr {
+                                    kind: ExprKind::Cast {
+                                        expr: Box::new(lv),
+                                        ty: ty.clone(),
+                                    },
+                                    span: sp,
+                                    id: Default::default(),
+                                })),
+                                span: sp,
+                            }),
                             span: sp,
-                         id: Default::default() }
+                            id: Default::default(),
+                        }
                     } else {
                         lv
                     };

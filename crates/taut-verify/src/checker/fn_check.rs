@@ -1202,6 +1202,7 @@ impl CheckerCtx {
                     &self.acc.proved_no_overflow,
                     &self.acc.proved_nonzero_divs,
                     &self.acc.infallible_casts,
+                    &self.fn_state.cur_unproved_narrow_casts,
                     &is_flt_expr,
                 );
                 if cf_diags.is_empty() {

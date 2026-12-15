@@ -379,7 +379,6 @@ fn risky_fn(xs List[Int], i Int, a Int, b Int) Int {
 "#;
     let prog = parse_and_expand(src);
     let cfg = CheckConfig {
-        strict_overflow: true,
         bypass_fn_cache: true,
         ..CheckConfig::default()
     };
@@ -1170,7 +1169,6 @@ fn builtin_and_custom_assign(inout xs List[Int], inout buf CustomBuf, i Int) {
 "#;
     let prog = parse_and_expand(src);
     let cfg = CheckConfig {
-        strict_overflow: true,
         bypass_fn_cache: true,
         ..CheckConfig::default()
     };
@@ -1492,7 +1490,6 @@ fn entry(a Int, xs List[Int], i Int) Int {
     let rep = check_program_with_config(
         &prog,
         CheckConfig {
-            strict_overflow: true,
             bypass_fn_cache: true,
             ..CheckConfig::default()
         },
@@ -1654,7 +1651,6 @@ fn div_tuple_with_list(x Int, y Int) Int {
     let rep_t = check_program_with_config(
         &prog_t,
         CheckConfig {
-            strict_overflow: true,
             bypass_fn_cache: true,
             ..CheckConfig::default()
         },
@@ -1744,7 +1740,6 @@ fn branch_option_tuple_any_merge(cond Bool, x Int) Int {
     let rep_bm = check_program_with_config(
         &prog_bm,
         CheckConfig {
-            strict_overflow: true,
             bypass_fn_cache: true,
             ..CheckConfig::default()
         },

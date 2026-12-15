@@ -219,7 +219,7 @@ fn test_map_missing_hash() {
 
     // Step 1: Production-mode check strips inline `@test` -> PASSES and writes `.tautmeta`.
     let norm_prog = taut_pkg::load_program_with_imports(&main_file).expect("load normal");
-    let norm_rep = check_program_cli_with_meta(&norm_prog, false, true, true);
+    let norm_rep = check_program_cli_with_meta(&norm_prog, true, true);
     assert!(
         norm_rep.ok,
         "normal mode without @test should pass: {:?}",
@@ -229,7 +229,7 @@ fn test_map_missing_hash() {
     // Step 2: Immediately run Test-mode check (WARM cache!) — MUST NOT reuse normal-mode
     // `.tautmeta` and MUST fail closed with E0505 on `Map[BadKey, Int]` inside `@test`!
     let test_prog = taut_pkg::load_program_for_test(&main_file).expect("load test");
-    let test_rep = check_program_cli_with_meta(&test_prog, false, true, true);
+    let test_rep = check_program_cli_with_meta(&test_prog, true, true);
     assert!(
         !test_rep.ok,
         "DEF-100: LoadMode::Test MUST NOT be poisoned by LoadMode::Normal .tautmeta! meta={:?}",
@@ -245,13 +245,13 @@ fn test_map_missing_hash() {
     let fixed_src = bad_key_src.replace("@distinct", "@distinct @derive(Eq, Hash)");
     std::fs::write(&main_file, &fixed_src).unwrap();
     let ok_test_prog = taut_pkg::load_program_for_test(&main_file).expect("load fixed test");
-    let ok_rep1 = check_program_cli_with_meta(&ok_test_prog, false, true, true);
+    let ok_rep1 = check_program_cli_with_meta(&ok_test_prog, true, true);
     assert!(
         ok_rep1.ok,
         "fixed @derive(Eq, Hash) @test should pass: {:?}",
         ok_rep1.diagnostics
     );
-    let ok_rep2 = check_program_cli_with_meta(&ok_test_prog, false, true, true);
+    let ok_rep2 = check_program_cli_with_meta(&ok_test_prog, true, true);
     assert!(ok_rep2.ok);
     assert!(
         ok_rep2.meta_stats.user_pkg_hits >= 1,
