@@ -102,6 +102,30 @@ pub(super) fn erase_ghost_records_in_block(
                 );
                 new_stmts.push(s);
             }
+            Stmt::LetRecord { ty, fields, value, .. } => {
+                if is_ghost_ty(ty) {
+                    for (_, bname, _) in fields {
+                        if bname != "_" {
+                            erased_locals.insert(bname.clone());
+                        }
+                    }
+                    continue;
+                }
+                for (_, bname, _) in fields {
+                    erased_locals.remove(bname);
+                }
+                erase_ghost_records_in_expr(
+                    value,
+                    ghost_records,
+                    fn_ghost_param_idxs,
+                    fn_ghost_ret_names,
+                    fn_is_pure_no_inout,
+                    erased_ghost_fns,
+                    erased_locals,
+                    is_ghost_ty,
+                );
+                new_stmts.push(s);
+            }
             Stmt::Assign { target, value, .. } => {
                 if let ExprKind::Ident(v) = &target.kind {
                     if erased_locals.contains(v) {

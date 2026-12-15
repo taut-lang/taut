@@ -72,6 +72,7 @@ fn collect_block_linear_lits(blk: &Block, reg: &ProgramRegistry, out: &mut Vec<(
         match stmt {
             Stmt::Let { value, .. }
             | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. }
             | Stmt::Expr { expr: value, .. }
             | Stmt::Assert { cond: value, .. } => collect_expr_linear_lits(value, reg, out),
             Stmt::Assign { target, value, .. } => {
@@ -252,6 +253,7 @@ fn block_calls_any_gate(
         let hit = match stmt {
             Stmt::Let { value, .. }
             | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. }
             | Stmt::Expr { expr: value, .. }
             | Stmt::Assert { cond: value, .. } => expr_calls_any_gate(value, reg, hir, caller_pkg),
             Stmt::Assign { target, value, .. } => {
@@ -834,6 +836,17 @@ impl<'a> LinearTheatreChecker<'a> {
                 } else if let Some(info) = self.minted_info_of_expr(value) {
                     for n in names {
                         self.minted.insert(n.clone(), info.clone());
+                    }
+                }
+            }
+            Stmt::LetRecord { fields, value, span, .. } => {
+                self.walk_expr(value, false);
+                // Destructuring a locally minted `@linear` record counts as local consumption
+                // for D-72 anti-mint-and-consume (`E0823`) enforcement!
+                self.record_consume(value, *span);
+                for (_, bname, _) in fields {
+                    if bname != "_" {
+                        self.minted.remove(bname);
                     }
                 }
             }

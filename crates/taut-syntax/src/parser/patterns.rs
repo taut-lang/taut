@@ -453,7 +453,7 @@ impl<'a> Parser<'a> {
          id: Default::default() })
     }
 
-    pub(super) fn desugar_fstring(&self, tpl: &str, span: Span) -> Result<Expr, ParseError> {
+    pub(super) fn desugar_fstring(&mut self, tpl: &str, span: Span) -> Result<Expr, ParseError> {
         let mut parts: Vec<Expr> = Vec::new();
         let bytes = tpl.as_bytes();
         let mut i = 0usize;
@@ -536,6 +536,7 @@ impl<'a> Parser<'a> {
                     paren_depth: 0,
                     recursion_depth: self.recursion_depth + 1,
                     quote_items_depth: 0,
+                    synth_counter: self.synth_counter,
                     recover: false,
                     errors: Vec::new(),
                 };
@@ -543,6 +544,7 @@ impl<'a> Parser<'a> {
                     message: format!("invalid expression in f-string: {}", e.message),
                     span,
                 })?;
+                self.synth_counter = sub_parser.synth_counter;
                 sub_parser.skip_newlines();
                 if sub_parser.peek().kind != TokenKind::Eof {
                     return Err(ParseError {

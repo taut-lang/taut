@@ -457,6 +457,7 @@ fn program_has_const_range(program: &Program) -> bool {
         b.stmts.iter().any(|s| match s {
             Stmt::Let { value, .. }
             | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. }
             | Stmt::Assign { value, .. }
             | Stmt::Expr { expr: value, .. } => expr_has(value),
             Stmt::Return { value, .. } => value.as_ref().is_some_and(expr_has),
@@ -575,6 +576,7 @@ fn resolve_const_pats_in_block(
         match stmt {
             Stmt::Let { value, .. }
             | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. }
             | Stmt::Expr { expr: value, .. } => {
                 resolve_const_pats_in_expr(value, consts, enum_variants)?;
             }
@@ -1036,7 +1038,9 @@ fn item_needs_comptime_expand(item: &Item) -> bool {
 fn block_needs_comptime_expand(blk: &Block) -> bool {
     for s in &blk.stmts {
         let hit = match s {
-            Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
+            Stmt::Let { value, .. }
+            | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. } => {
                 expr_needs_comptime_expand(value)
             }
             Stmt::Assign { target, value, .. } => {
@@ -1250,6 +1254,17 @@ pub(super) fn expand_block(
                 if let Some(TypeExpr::Tuple(ts, _)) = ty {
                     for (n, t) in names.iter().zip(ts.iter()) {
                         var_types.insert(n.clone(), t.clone());
+                    }
+                }
+                new_stmts.push(s);
+            }
+            Stmt::LetRecord { ty, fields, value, .. } => {
+                expand_expr(ctx, value, type_params, var_types, depth)?;
+                if let TypeExpr::Named { name, .. } = ty && let Some(rec) = ctx.records.get(name) {
+                    for (fname, bname, _) in fields {
+                        if bname != "_" && let Some(fd) = rec.fields.iter().find(|f| f.name == *fname) {
+                            var_types.insert(bname.clone(), fd.ty.clone());
+                        }
                     }
                 }
                 new_stmts.push(s);
@@ -2071,6 +2086,14 @@ fn reanchor_stmt_spans(stmt: &mut Stmt, span: Span) {
         }
         Stmt::LetTuple { value, span: sp, .. } => {
             *sp = span;
+            reanchor_expr_spans(value, span);
+        }
+        Stmt::LetRecord { ty, fields, value, span: sp, .. } => {
+            *sp = span;
+            reanchor_type_spans(ty, span);
+            for (_, _, fsp) in fields {
+                *fsp = span;
+            }
             reanchor_expr_spans(value, span);
         }
         Stmt::Assign { target, value, span: sp, .. } => {

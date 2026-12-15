@@ -31,7 +31,7 @@ impl CheckerCtx {
                         self.check_expr_effects(value, in_async, in_pure, no_heap, fn_name, inside_block_on);
                     }
                 }
-                Stmt::LetTuple { value, .. } => {
+                Stmt::LetTuple { value, .. } | Stmt::LetRecord { value, .. } => {
                     self.check_expr_effects(value, in_async, in_pure, no_heap, fn_name, inside_block_on);
                 }
                 Stmt::Assign { target, value, span, .. } => {

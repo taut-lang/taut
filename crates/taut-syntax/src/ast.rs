@@ -812,6 +812,19 @@ pub enum Stmt {
         is_mut: bool,
         span: Span,
     },
+    /// First-class record destructuring (`let Rec { a, b = alias, .. } = expr`).
+    /// Preserves all field bindings (including `_`) and `has_rest` so `D-63` visibility (`E0235`)
+    /// and `@linear` exact-once field unpacking (`E0821`) are verified without synthetic temp names.
+    LetRecord {
+        ty: TypeExpr,
+        /// `(field_name, bind_name, field_span)` — retains `bind_name == "_"` for linear & visibility checks.
+        fields: Vec<(String, String, Span)>,
+        #[serde(default)]
+        has_rest: bool,
+        value: Expr,
+        is_mut: bool,
+        span: Span,
+    },
     Assign {
         #[serde(default)]
         id: NodeId,

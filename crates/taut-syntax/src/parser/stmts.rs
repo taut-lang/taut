@@ -259,6 +259,7 @@ impl<'a> Parser<'a> {
         // Unambiguously a record destructuring pattern: `let [mod.]Record[T] { f1, f2 = alias, .. } = expr`
         self.bump(); // `{`
         let mut bindings: Vec<(String, String, Span)> = Vec::new();
+        let mut has_rest = false;
         loop {
             self.skip_newlines();
             if self.peek().kind == TokenKind::RBrace {
@@ -266,6 +267,7 @@ impl<'a> Parser<'a> {
                 break;
             }
             if self.peek().kind == TokenKind::DotDot {
+                has_rest = true;
                 self.bump();
                 self.skip_newlines();
                 let _ = self.eat(&TokenKind::Comma);
@@ -301,41 +303,20 @@ impl<'a> Parser<'a> {
             return Ok(false);
         }
         let full_span = start.merge(value.span);
-        let rec_tmp = format!("__rec_destr_{}", start.start);
         let rec_ty = TypeExpr::Named {
             name: type_name,
             args: type_args,
             version: None,
             span: start.merge(type_end),
         };
-        out.push(Stmt::Let {
-            name: rec_tmp.clone(),
-            ty: Some(rec_ty),
+        out.push(Stmt::LetRecord {
+            ty: rec_ty,
+            fields: bindings,
+            has_rest,
             value,
-            is_mut: false,
+            is_mut,
             span: full_span,
         });
-        for (fname, bname, bspan) in bindings {
-            if bname == "_" {
-                continue;
-            }
-            out.push(Stmt::Let {
-                name: bname,
-                ty: None,
-                value: Expr {
-                    kind: ExprKind::Field {
-                        target: Box::new(Expr {
-                            kind: ExprKind::Ident(rec_tmp.clone()),
-                            span: bspan,
-                         id: Default::default() }),
-                        field: fname,
-                    },
-                    span: bspan,
-                 id: Default::default() },
-                is_mut,
-                span: bspan,
-            });
-        }
         Ok(true)
     }
 
@@ -1100,18 +1081,23 @@ impl<'a> Parser<'a> {
         };
         if let Some((target, raw_idx_name, raw_val_name)) = indexed_target {
             let idx_name = if raw_idx_name == "_" {
-                format!("__enum_i_{}", start.start)
+                self.fresh_synth_ident("__enum_i")
             } else {
                 raw_idx_name.to_string()
             };
             let val_name = raw_val_name.to_string();
             let tspan = target.span;
             let is_pure = Self::is_pure_place_expr(target);
+            let enum_src_name = if is_pure {
+                String::new()
+            } else {
+                self.fresh_synth_ident("__enum_src")
+            };
             let src_expr = if is_pure {
                 target.clone()
             } else {
                 Expr {
-                    kind: ExprKind::Ident(format!("__enum_src_{}", start.start)),
+                    kind: ExprKind::Ident(enum_src_name.clone()),
                     span: tspan,
                     id: Default::default(),
                 }
@@ -1182,7 +1168,7 @@ impl<'a> Parser<'a> {
                         kind: ExprKind::Block(Block {
                             stmts: vec![
                                 Stmt::Let {
-                                    name: format!("__enum_src_{}", start.start),
+                                    name: enum_src_name,
                                     ty: None,
                                     value: target_owned,
                                     is_mut: false,

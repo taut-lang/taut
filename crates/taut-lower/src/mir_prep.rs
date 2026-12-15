@@ -139,6 +139,7 @@ impl<'a> MirPrepRewriter<'a> {
         match stmt {
             Stmt::Let { value, .. }
             | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. }
             | Stmt::Expr { expr: value, .. } => self.rewrite_expr(value),
             Stmt::Assign { target, value, .. } => {
                 self.rewrite_expr(target);

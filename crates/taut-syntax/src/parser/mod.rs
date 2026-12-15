@@ -33,6 +33,7 @@ pub fn parse_with_file_id(src: &str, file_id: u32) -> Result<Program, ParseError
         paren_depth: 0,
         recursion_depth: 0,
         quote_items_depth: 0,
+        synth_counter: 0,
         recover: false,
         errors: Vec::new(),
     };
@@ -78,6 +79,7 @@ pub fn parse_with_recovery(src: &str, file_id: u32) -> (Program, Vec<ParseError>
         paren_depth: 0,
         recursion_depth: 0,
         quote_items_depth: 0,
+        synth_counter: 0,
         recover: true,
         errors: Vec::new(),
     };
@@ -122,6 +124,7 @@ pub fn parse_expr_str(src: &str, file_id: u32) -> Result<Expr, ParseError> {
         paren_depth: 0,
         recursion_depth: 0,
         quote_items_depth: 0,
+        synth_counter: 0,
         recover: false,
         errors: Vec::new(),
     };
@@ -139,6 +142,7 @@ pub fn parse_type_str(src: &str, file_id: u32) -> Result<TypeExpr, ParseError> {
         paren_depth: 0,
         recursion_depth: 0,
         quote_items_depth: 0,
+        synth_counter: 0,
         recover: false,
         errors: Vec::new(),
     };
@@ -157,6 +161,7 @@ pub fn parse_match_arms_str(src: &str, file_id: u32) -> Result<Vec<MatchArm>, Pa
         paren_depth: 0,
         recursion_depth: 0,
         quote_items_depth: 0,
+        synth_counter: 0,
         recover: false,
         errors: Vec::new(),
     };
@@ -187,11 +192,19 @@ struct Parser<'a> {
     paren_depth: usize,
     recursion_depth: usize,
     quote_items_depth: usize,
+    synth_counter: u32,
     recover: bool,
     errors: Vec<ParseError>,
 }
 
 impl<'a> Parser<'a> {
+    /// Generates a deterministic, span-independent synthetic local identifier (zero `span.start` keys).
+    #[inline]
+    pub(super) fn fresh_synth_ident(&mut self, prefix: &str) -> String {
+        let id = self.synth_counter;
+        self.synth_counter = self.synth_counter.wrapping_add(1);
+        format!("{}_{}", prefix, id)
+    }
     #[inline]
     pub(super) fn enter_parse_depth(&mut self) -> Result<(), ParseError> {
         if self.recursion_depth >= MAX_PARSE_DEPTH {

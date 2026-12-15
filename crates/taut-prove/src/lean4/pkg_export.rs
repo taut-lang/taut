@@ -290,6 +290,10 @@ fn collect_block_type_refs(blk: &Block, out: &mut BTreeSet<String>) {
             Stmt::LetTuple { value, .. }
             | Stmt::Expr { expr: value, .. }
             | Stmt::Assert { cond: value, .. } => collect_expr_type_refs(value, out),
+            Stmt::LetRecord { ty, value, .. } => {
+                collect_type_named_refs(ty, out);
+                collect_expr_type_refs(value, out);
+            }
             Stmt::Assign { value, .. } => collect_expr_type_refs(value, out),
             Stmt::Return { value: Some(v), .. } => collect_expr_type_refs(v, out),
             Stmt::While {
@@ -505,6 +509,7 @@ pub(super) fn collect_package_export_fns(
                         let e_opt = match st {
                             Stmt::Let { value, .. }
                             | Stmt::LetTuple { value, .. }
+                            | Stmt::LetRecord { value, .. }
                             | Stmt::Assign { value, .. }
                             | Stmt::Expr { expr: value, .. } => Some(value),
                             Stmt::Return { value, .. } => value.as_ref(),
@@ -947,7 +952,7 @@ pub(super) fn resolve_expr_type_name(
         }
         ExprKind::Call { callee, args } => {
             if let ExprKind::Field { target, field } = &callee.kind {
-                if args.is_empty() && field == "raw" {
+                if args.is_empty() && (field == "raw" || field == "tag") {
                     return resolve_expr_type_name(
                         target,
                         local_types,
@@ -999,6 +1004,39 @@ pub(super) fn resolve_expr_type_name(
                 .get(&(recv_ty, field.clone()))
                 .cloned()
         }
+        ExprKind::Unary { expr: inner, .. } => {
+            resolve_expr_type_name(inner, local_types, record_field_types, repr_tag_fns)
+        }
+        ExprKind::Binary { op, left, right }
+            if matches!(
+                op,
+                BinOp::Add
+                    | BinOp::Sub
+                    | BinOp::Mul
+                    | BinOp::Div
+                    | BinOp::Mod
+                    | BinOp::BitAnd
+                    | BinOp::BitOr
+                    | BinOp::BitXor
+                    | BinOp::Shl
+                    | BinOp::Shr
+            ) =>
+        {
+            let lt = resolve_expr_type_name(left, local_types, record_field_types, repr_tag_fns);
+            let rt = resolve_expr_type_name(right, local_types, record_field_types, repr_tag_fns);
+            match (lt, rt) {
+                (Some(l), Some(r)) => {
+                    if super::is_unsigned_scalar_name(&l) || l != "Int" {
+                        Some(l)
+                    } else {
+                        Some(r)
+                    }
+                }
+                (Some(l), None) => Some(l),
+                (None, Some(r)) => Some(r),
+                (None, None) => None,
+            }
+        }
         ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => b
             .tail
             .as_deref()
@@ -1037,7 +1075,36 @@ fn collect_block_local_types(
                 if let Some(t) = resolved {
                     locals.insert(name.clone(), t);
                 }
+                locals.remove(&format!("__elem__{}", name));
+                if let Some(t_expr) = ty.as_ref() {
+                    insert_container_elem_type(locals, name, t_expr, true);
+                }
                 collect_expr_local_types(value, locals, record_field_types, repr_tag_fns);
+            }
+            Stmt::LetRecord {
+                ty, fields, value, ..
+            } => {
+                let rec_ty = short_named_type(ty).or_else(|| {
+                    resolve_expr_type_name(value, locals, record_field_types, repr_tag_fns)
+                });
+                if let Some(rn) = rec_ty {
+                    for (fname, bname, _) in fields {
+                        if bname != "_"
+                            && let Some(ft) = record_field_types.get(&(rn.clone(), fname.clone()))
+                        {
+                            locals.insert(bname.clone(), ft.clone());
+                        }
+                    }
+                }
+                collect_expr_local_types(value, locals, record_field_types, repr_tag_fns);
+            }
+            Stmt::While { cond, body, .. } => {
+                collect_expr_local_types(cond, locals, record_field_types, repr_tag_fns);
+                collect_block_local_types(body, locals, record_field_types, repr_tag_fns);
+            }
+            Stmt::For { iter, body, .. } => {
+                collect_expr_local_types(iter, locals, record_field_types, repr_tag_fns);
+                collect_block_local_types(body, locals, record_field_types, repr_tag_fns);
             }
             Stmt::Expr { expr, .. } | Stmt::Return { value: Some(expr), .. } => {
                 collect_expr_local_types(expr, locals, record_field_types, repr_tag_fns);
@@ -1122,6 +1189,20 @@ pub(super) fn is_unsigned_type_name(name: &str, layout: Option<&LayoutEngine>) -
                     let ks = strip_pkg_mangle_prefix(k.rsplit('.').next().unwrap_or(k.as_str()));
                     (ks == short).then_some(v)
                 })
+            })
+            .or_else(|| {
+                le.generic_aliases
+                    .get(&cur)
+                    .or_else(|| le.generic_aliases.get(&short))
+                    .or_else(|| {
+                        le.generic_aliases.iter().find_map(|(k, v)| {
+                            let ks = strip_pkg_mangle_prefix(
+                                k.rsplit('.').next().unwrap_or(k.as_str()),
+                            );
+                            (ks == short).then_some(v)
+                        })
+                    })
+                    .map(|(_, base)| base)
             });
         if let Some(TypeExpr::Named { name: base, .. }) = next {
             cur = base.clone();
@@ -1173,8 +1254,15 @@ pub(super) fn expr_is_unsigned_int(expr: &Expr, ctx: &super::LeanRenderCtx<'_>) 
         }
         ExprKind::Call { callee, args } => {
             if let ExprKind::Field { target, field } = &callee.kind {
-                if args.is_empty() && field == "raw" {
-                    return expr_is_unsigned_int(target, ctx);
+                if args.is_empty() && (field == "raw" || field == "tag") {
+                    return expr_is_unsigned_int(target, ctx)
+                        || resolve_expr_type_name(
+                            target,
+                            ctx.local_types,
+                            ctx.record_field_types,
+                            ctx.repr_tag_fns,
+                        )
+                        .is_some_and(|t| is_unsigned_type_name(&t, ctx.layout));
                 }
                 if args.len() == 1 && matches!(field.as_str(), "from" | "new" | "from_raw") {
                     let tname = match &target.kind {
@@ -1222,6 +1310,17 @@ pub(super) fn expr_is_unsigned_int(expr: &Expr, ctx: &super::LeanRenderCtx<'_>) 
                 || else_branch
                     .as_deref()
                     .is_some_and(|e| expr_is_unsigned_int(e, ctx))
+        }
+        ExprKind::Index { target, .. } => {
+            if let ExprKind::Ident(v) = &target.kind {
+                if let Some(et) = ctx.local_types.get(&format!("__elem__{}", v)) {
+                    return is_unsigned_type_name(et, ctx.layout);
+                }
+                if ctx.local_types.get(v).is_some_and(|t| t == "Bytes") {
+                    return true;
+                }
+            }
+            false
         }
         ExprKind::Match { arms, .. } => arms.iter().any(|a| expr_is_unsigned_int(&a.body, ctx)),
         _ => false,
@@ -1376,6 +1475,34 @@ pub(super) fn qualify_lean_enum_variant(
     None
 }
 
+fn insert_container_elem_type(
+    locals: &mut BTreeMap<String, String>,
+    key: &str,
+    ty: &TypeExpr,
+    overwrite: bool,
+) {
+    let elem_ty = match ty {
+        TypeExpr::Named { name, args, .. }
+            if (name == "List" || name == "Slice" || name == "GhostSeq") && args.len() == 1 =>
+        {
+            short_named_type(&args[0])
+        }
+        TypeExpr::Named { name, args, .. } if name == "Bytes" && args.is_empty() => {
+            Some("UInt8".to_string())
+        }
+        TypeExpr::Array { elem, .. } => short_named_type(elem),
+        _ => None,
+    };
+    if let Some(et) = elem_ty {
+        let ek = format!("__elem__{}", key);
+        if overwrite {
+            locals.insert(ek, et);
+        } else {
+            locals.entry(ek).or_insert(et);
+        }
+    }
+}
+
 pub(super) fn build_fn_local_types(
     f: &FnDecl,
     record_field_types: &BTreeMap<(String, String), String>,
@@ -1386,8 +1513,36 @@ pub(super) fn build_fn_local_types(
         if let Some(t) = short_named_type(&p.ty) {
             locals.insert(p.name.clone(), t);
         }
+        insert_container_elem_type(&mut locals, &p.name, &p.ty, true);
     }
     collect_block_local_types(&f.body, &mut locals, record_field_types, repr_tag_fns);
+    if !locals.contains_key("result")
+        && let Some(rt) = &f.ret_ty
+    {
+        if let Some(t) = short_named_type(rt) {
+            locals.insert("result".to_string(), t);
+        }
+        insert_container_elem_type(&mut locals, "result", rt, false);
+    }
+    locals
+}
+
+/// Builds the local-type map for rendering `ensures` postconditions, unconditionally
+/// binding `"result"` (and `"__elem__result"` for container return types) to the function's
+/// declared return type.
+pub(super) fn build_fn_post_local_types(
+    f: &FnDecl,
+    record_field_types: &BTreeMap<(String, String), String>,
+    repr_tag_fns: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut locals = build_fn_local_types(f, record_field_types, repr_tag_fns);
+    locals.remove("__elem__result");
+    if let Some(rt) = &f.ret_ty {
+        if let Some(t) = short_named_type(rt) {
+            locals.insert("result".to_string(), t);
+        }
+        insert_container_elem_type(&mut locals, "result", rt, true);
+    }
     locals
 }
 
@@ -1456,6 +1611,7 @@ pub(super) fn block_uses_bitwise(b: &Block) -> bool {
     b.stmts.iter().any(|st| match st {
         Stmt::Let { value, .. }
         | Stmt::LetTuple { value, .. }
+        | Stmt::LetRecord { value, .. }
         | Stmt::Assign { value, .. }
         | Stmt::Expr { expr: value, .. }
         | Stmt::Assert { cond: value, .. } => expr_uses_bitwise(value),
@@ -1551,6 +1707,7 @@ pub(super) fn block_uses_bytes_codec(b: &Block) -> bool {
     b.stmts.iter().any(|st| match st {
         Stmt::Let { value, .. }
         | Stmt::LetTuple { value, .. }
+        | Stmt::LetRecord { value, .. }
         | Stmt::Assign { value, .. }
         | Stmt::Expr { expr: value, .. }
         | Stmt::Assert { cond: value, .. } => expr_uses_bytes_codec(value),

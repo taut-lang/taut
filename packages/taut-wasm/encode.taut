@@ -13,19 +13,24 @@ import std.ffi
 // =========================================================================
 
 @derive(Eq, Ord, Hash, Display)
-@distinct pub type WasmTypeIdx = Int where self >= 0
+@distinct
+pub type WasmTypeIdx = Int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-@distinct pub type WasmFuncIdx = Int where self >= 0
+@distinct
+pub type WasmFuncIdx = Int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-@distinct pub type WasmLocalIdx = Int where self >= 0
+@distinct
+pub type WasmLocalIdx = Int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-@distinct pub type WasmGlobalIdx = Int where self >= 0
+@distinct
+pub type WasmGlobalIdx = Int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-@distinct pub type WasmMemOffset = Int where self >= 0
+@distinct
+pub type WasmMemOffset = Int where self >= 0
 
 // =========================================================================
 // 2. `@ffi.repr(UInt8)` Wasm 1.0 MVP Binary Tags & Opcodes

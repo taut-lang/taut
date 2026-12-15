@@ -207,6 +207,34 @@ impl CheckerCtx {
                         span: *span,
                     }
                 }
+                Stmt::LetRecord {
+                    ty,
+                    fields,
+                    has_rest,
+                    value,
+                    is_mut,
+                    span,
+                } => {
+                    let new_val = self.alpha_rename_expr(value, &local_map, old_map, used_names);
+                    let new_fields = fields
+                        .iter()
+                        .map(|(f, b, fsp)| {
+                            (
+                                f.clone(),
+                                self.alpha_bind_name(b, &mut local_map, used_names),
+                                *fsp,
+                            )
+                        })
+                        .collect();
+                    Stmt::LetRecord {
+                        ty: ty.clone(),
+                        fields: new_fields,
+                        has_rest: *has_rest,
+                        value: new_val,
+                        is_mut: *is_mut,
+                        span: *span,
+                    }
+                }
                 Stmt::Assign {
                     id,
                     target,

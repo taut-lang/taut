@@ -872,6 +872,19 @@ fn rewrite_repr_enum_block(
                     saved_var_enums.push((n.clone(), prev));
                 }
             }
+            Stmt::LetRecord { fields, value, .. } => {
+                rewrite_repr_enum_expr(value, ctx, shadowed, var_enums);
+                for (_, bname, _) in fields {
+                    if bname == "_" {
+                        continue;
+                    }
+                    if shadowed.insert(bname.clone()) {
+                        added.push(bname.clone());
+                    }
+                    let prev = var_enums.remove(bname.as_str());
+                    saved_var_enums.push((bname.clone(), prev));
+                }
+            }
             Stmt::Assign { target, value, .. } => {
                 rewrite_repr_enum_expr(target, ctx, shadowed, var_enums);
                 rewrite_repr_enum_expr(value, ctx, shadowed, var_enums);

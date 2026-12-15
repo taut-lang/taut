@@ -1,3 +1,4 @@
-# D-72: Security-gate & CFG dominance verification attributes (`@verify.gate`, `@verify.requires_gate`)
+# D-72: Security-gate & CFG dominance verification attributes (`@verify.gate`, `@verify.requires_gate`, `@verify.gate_only_raw`)
 pkg std.verify, attr gate(...args Any) #D-72
 pkg std.verify, attr requires_gate(...args Any) #D-72
+pkg std.verify, attr gate_only_raw() #D-72

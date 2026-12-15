@@ -249,6 +249,14 @@ pub(super) fn subst_block_self(blk: &Block, subst: &BTreeMap<String, TypeExpr>) 
                 is_mut: *is_mut,
                 span: *span,
             },
+            Stmt::LetRecord { ty, fields, has_rest, value, is_mut, span } => Stmt::LetRecord {
+                ty: subst_type_expr(ty, subst),
+                fields: fields.clone(),
+                has_rest: *has_rest,
+                value: subst_expr_self(value, subst),
+                is_mut: *is_mut,
+                span: *span,
+            },
             Stmt::Assign { id, target, op, value, span } => Stmt::Assign {
                 id: *id,
                 target: subst_expr_self(target, subst),
