@@ -662,6 +662,11 @@ pub struct SmtQuery {
     /// Exact integer scalar width & signedness (`I8..I64`, `U8..U64`) for variables, ensuring
     /// narrow unsigned bitwise complement (`~(x : UInt8)`) masks to the operand's bit width.
     pub int_var_kinds: BTreeMap<String, taut_syntax::ScalarKind>,
+    /// Exact integer element scalar width & signedness for indexed containers (`List[T]`,
+    /// `Array[T; N]`, `Bytes`, `BytesSlice`, `Span[T]`, `MutSpan[T]`) and their SSA array symbols,
+    /// kept separate from scalar `int_var_kinds`/`uint64_vars` so container indexing (`arr[i] & 63`)
+    /// uses exact element width without ever affecting scalar declarations.
+    pub elem_int_kinds: BTreeMap<String, taut_syntax::ScalarKind>,
     /// Compile-time integer constants visible in pure expressions (`const NAME = ...`).
     pub const_ints: Arc<BTreeMap<String, i64>>,
     /// Exact integer scalar width & signedness for compile-time integer constants.
@@ -766,6 +771,10 @@ pub(super) fn collect_fn_param_int_kinds(
 }
 
 impl SmtQuery {
+    pub fn set_elem_int_kind(&mut self, name: impl Into<String>, kind: taut_syntax::ScalarKind) {
+        self.elem_int_kinds.insert(name.into(), kind);
+    }
+
     pub(super) fn effective_int_kinds(
         &self,
     ) -> std::borrow::Cow<'_, BTreeMap<String, taut_syntax::ScalarKind>> {

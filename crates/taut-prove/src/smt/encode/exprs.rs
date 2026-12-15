@@ -893,16 +893,28 @@ pub(in crate::smt) fn encode_expr_with_mode(
                     inner_int_kinds.insert(v_s.clone(), sk);
                 }
             }
+            let binder_elem_sk = var_ty
+                .as_deref()
+                .and_then(|t| resolve_smt_elem_scalar_kind(t, type_aliases));
+            let mut inner_elem_kinds = clone_active_elem_int_kinds();
+            if is_fresh_renamed {
+                inner_elem_kinds.retain(|k, _| !smt_key_matches_var(k, &v_s));
+                if let Some(esk) = binder_elem_sk {
+                    inner_elem_kinds.insert(v_s.clone(), esk);
+                }
+            } else {
+                inner_elem_kinds.retain(|k, _| !smt_key_matches_var_or_ident(k, var, &v_s));
+                if let Some(esk) = binder_elem_sk {
+                    inner_elem_kinds.insert(var.clone(), esk);
+                    inner_elem_kinds.insert(v_s.clone(), esk);
+                }
+            }
             let body_s = with_active_int_var_kinds(&inner_int_kinds, || {
-                encode_expr_with_float_env_and_aliases(
-                    body,
-                    &inner_subst,
-                    &inner_sorts,
-                    float_fns,
-                    fn_param_sorts,
-                    type_aliases,
-                    default_fp,
-                )
+                with_active_elem_int_kinds(&inner_elem_kinds, || {
+                    encode_expr_with_float_env_and_aliases(
+                        body, &inner_subst, &inner_sorts, float_fns, fn_param_sorts, type_aliases, default_fp,
+                    )
+                })
             })?;
             let guarded_body = if let Some((lo_s, hi_s)) = range_bounds {
                 if *is_forall {
@@ -917,19 +929,15 @@ pub(in crate::smt) fn encode_expr_with_mode(
                 guarded_body
             } else {
                 let enc_trigs = with_active_int_var_kinds(&inner_int_kinds, || {
-                    let mut out = Vec::with_capacity(triggers.len());
-                    for t in triggers {
-                        out.push(encode_expr_with_float_env_and_aliases(
-                            t,
-                            &inner_subst,
-                            &inner_sorts,
-                            float_fns,
-                            fn_param_sorts,
-                            type_aliases,
-                            default_fp,
-                        )?);
-                    }
-                    Ok::<Vec<String>, String>(out)
+                    with_active_elem_int_kinds(&inner_elem_kinds, || {
+                        let mut out = Vec::with_capacity(triggers.len());
+                        for t in triggers {
+                            out.push(encode_expr_with_float_env_and_aliases(
+                                t, &inner_subst, &inner_sorts, float_fns, fn_param_sorts, type_aliases, default_fp,
+                            )?);
+                        }
+                        Ok::<Vec<String>, String>(out)
+                    })
                 })?;
                 format!("(! {} :pattern ({}))", guarded_body, enc_trigs.join(" "))
             };
@@ -2034,6 +2042,9 @@ pub(in crate::smt) fn infer_smt_int_scalar_kind(
         ExprKind::Field { .. } | ExprKind::TupleIndex { .. } => {
             let (path, _) = resolve_smt_field_path(expr, subst)?;
             active_int_var_kind(&path)
+        }
+        ExprKind::Index { .. } | ExprKind::Call { .. } => {
+            infer_smt_index_elem_scalar_kind(expr, subst)
         }
         ExprKind::Unary {
             op: UnOp::Neg | UnOp::BitNot,

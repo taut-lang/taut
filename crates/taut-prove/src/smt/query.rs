@@ -15,6 +15,7 @@ impl SmtQuery {
             vars: BTreeMap::new(),
             uint64_vars: BTreeSet::new(),
             int_var_kinds: BTreeMap::new(),
+            elem_int_kinds: BTreeMap::new(),
             const_ints: Arc::new(BTreeMap::new()),
             const_int_kinds: Arc::new(BTreeMap::new()),
             bitfields: Arc::new(BTreeMap::new()),
@@ -137,20 +138,20 @@ impl SmtQuery {
         let fps = self.fn_param_sorts();
         let empty_subst = BTreeMap::new();
         let mut enc_args = Vec::with_capacity(arg_exprs.len());
+        let eff_int_kinds = self.effective_int_kinds();
         let eq_premise = with_active_adt_registry(&self.adt_registry, || -> Result<String, String> {
-            for a in arg_exprs {
-                let ca = self.canonicalize_expr_calls_with_subst(a, &empty_subst);
-                let s = encode_expr_with_float_env_and_aliases(
-                    &ca,
-                    &empty_subst,
-                    &fvars,
-                    &ffns,
-                    &fps,
-                    &self.type_aliases,
-                    None,
-                )?;
-                enc_args.push(s);
-            }
+            with_active_int_var_kinds(&eff_int_kinds, || {
+                with_active_elem_int_kinds(&self.elem_int_kinds, || -> Result<(), String> {
+                    for a in arg_exprs {
+                        let ca = self.canonicalize_expr_calls_with_subst(a, &empty_subst);
+                        let s = encode_expr_with_float_env_and_aliases(
+                            &ca, &empty_subst, &fvars, &ffns, &fps, &self.type_aliases, None,
+                        )?;
+                        enc_args.push(s);
+                    }
+                    Ok(())
+                })
+            })?;
             let mut param_vars = BTreeMap::new();
             for p in &f.params {
                 if let Ok(s_enum) = type_to_smt_sort_enum_with_aliases(&p.ty, &self.type_aliases) {
@@ -167,15 +168,20 @@ impl SmtQuery {
                 .filter(|s| s.is_fp())
                 .or_else(|| param_vars.values().copied().find(|s| s.is_fp()))
                 .or(Some(SmtSort::Float64));
-            let body_smt = encode_block_with_float_env_and_aliases(
-                &f.body,
-                &empty_subst,
-                &param_vars,
-                &ffns,
-                &fps,
-                &self.type_aliases,
-                default_fp,
-            )?;
+            let mut fn_int_kinds = (*self.const_int_kinds).clone();
+            fn_int_kinds.extend(collect_fn_param_int_kinds(&f, &self.type_aliases));
+            let fn_elem_kinds: BTreeMap<String, taut_syntax::ScalarKind> = f
+                .params
+                .iter()
+                .filter_map(|p| resolve_smt_elem_scalar_kind(&p.ty, &self.type_aliases).map(|k| (p.name.clone(), k)))
+                .collect();
+            let body_smt = with_active_int_var_kinds(&fn_int_kinds, || {
+                with_active_elem_int_kinds(&fn_elem_kinds, || {
+                    encode_block_with_float_env_and_aliases(
+                        &f.body, &empty_subst, &param_vars, &ffns, &fps, &self.type_aliases, default_fp,
+                    )
+                })
+            })?;
             let lhs = if enc_args.is_empty() {
                 smt_ident(&f.name)
             } else {
@@ -1034,15 +1040,11 @@ impl SmtQuery {
         with_active_adt_registry(&self.adt_registry, || {
             with_active_bool_vars(&bool_vars, || {
                 with_active_int_var_kinds(&eff_int_kinds, || {
-                    encode_expr_with_float_env_and_aliases(
-                        expr,
-                        eff_subst,
-                        &fvars,
-                        &ffns,
-                        &fparams,
-                        &self.type_aliases,
-                        eff_default,
-                    )
+                    with_active_elem_int_kinds(&self.elem_int_kinds, || {
+                        encode_expr_with_float_env_and_aliases(
+                            expr, eff_subst, &fvars, &ffns, &fparams, &self.type_aliases, eff_default,
+                        )
+                    })
                 })
             })
         })
@@ -1102,15 +1104,11 @@ impl SmtQuery {
         with_active_adt_registry(&self.adt_registry, || {
             with_active_bool_vars(&bool_vars, || {
                 with_active_int_var_kinds(&eff_int_kinds, || {
-                    encode_block_with_float_env_and_aliases(
-                        blk,
-                        eff_subst,
-                        &fvars,
-                        &ffns,
-                        &fparams,
-                        &self.type_aliases,
-                        eff_default,
-                    )
+                    with_active_elem_int_kinds(&self.elem_int_kinds, || {
+                        encode_block_with_float_env_and_aliases(
+                            blk, eff_subst, &fvars, &ffns, &fparams, &self.type_aliases, eff_default,
+                        )
+                    })
                 })
             })
         })

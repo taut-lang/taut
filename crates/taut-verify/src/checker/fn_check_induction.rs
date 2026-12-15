@@ -1099,6 +1099,11 @@ impl CheckerCtx {
         }
         if let TypeExpr::Array { elem, len, span } = ty {
             if var_name != "_" {
+                if let Some(esk) = self.repr_scalar_kind_of_ty(elem).filter(|sk| sk.is_int()) {
+                    self.fn_state
+                        .cur_elem_int_kinds
+                        .insert(var_name.to_string(), esk);
+                }
                 let lk = format!("__len__{}", var_name.replace('.', "__"));
                 let n = *len as i64;
                 env.set_int(lk.clone(), AbsInt::exact(n as i128));
@@ -1170,9 +1175,33 @@ impl CheckerCtx {
                 return;
             }
             if name == "List" && args.len() == 1 {
+                if var_name != "_"
+                    && let Some(esk) = self.repr_scalar_kind_of_ty(&args[0]).filter(|sk| sk.is_int())
+                {
+                    self.fn_state
+                        .cur_elem_int_kinds
+                        .insert(var_name.to_string(), esk);
+                }
                 if let Some(eabs) = self.compute_elem_abs_int(&args[0], env) {
                     env.elem_ints.insert(var_name.to_string(), eabs);
                     Self::push_elem_bounds_quantifier(var_name, eabs, *span, smt_premises);
+                }
+                return;
+            }
+            if matches!(name.as_str(), "Span" | "MutSpan") && args.len() == 1 {
+                if var_name != "_"
+                    && let Some(esk) = self.repr_scalar_kind_of_ty(&args[0]).filter(|sk| sk.is_int())
+                {
+                    self.fn_state
+                        .cur_elem_int_kinds
+                        .insert(var_name.to_string(), esk);
+                }
+            }
+            if matches!(name.as_str(), "Bytes" | "BytesSlice") && args.is_empty() {
+                if var_name != "_" {
+                    self.fn_state
+                        .cur_elem_int_kinds
+                        .insert(var_name.to_string(), ScalarKind::U8);
                 }
                 return;
             }

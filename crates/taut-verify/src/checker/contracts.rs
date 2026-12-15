@@ -421,6 +421,8 @@ impl CheckerCtx {
                     {
                         q.set_int_var_kind(rf_smt, sk);
                     }
+                } else if let Some(esk) = self.container_elem_scalar_kind(&fld.ty) {
+                    q.set_elem_int_kind(format!("{}.{}", ret_sym, fld.name), esk);
                 }
             }
             for v in &ret_rec_smt_vars {
@@ -474,6 +476,8 @@ impl CheckerCtx {
                     .filter(|sk| sk.is_int())
                 {
                     q.set_int_var_kind(ret_sym.clone(), sk);
+                } else if let Some(esk) = self.container_elem_scalar_kind(rt) {
+                    q.set_elem_int_kind(ret_sym.clone(), esk);
                 }
             }
         }
@@ -1701,6 +1705,18 @@ impl CheckerCtx {
             if self.fn_state.cur_uint64_vars.remove(&ok) {
                 self.fn_state.cur_uint64_vars.insert(nk);
             }
+        }
+        let elem_moves: Vec<(String, String, ScalarKind)> = self
+            .fn_state
+            .cur_elem_int_kinds
+            .iter()
+            .filter_map(|(k, &esk)| {
+                crate::l0::rename_key_var(k, call_ret, target).map(|nk| (k.clone(), nk, esk))
+            })
+            .collect();
+        for (ok, nk, esk) in elem_moves {
+            self.fn_state.cur_elem_int_kinds.remove(&ok);
+            self.fn_state.cur_elem_int_kinds.entry(nk).or_insert(esk);
         }
         let float_moves: Vec<(String, String, crate::smt::SmtSort)> = self
             .fn_state.cur_float_sorts

@@ -252,6 +252,7 @@ impl CheckerCtx {
                                 let ak = format!("__arr__{}", flat);
                                 let prev_lk = self.fresh_internal_name(&format!("__ssa_{}", lk));
                                 let prev_ak = self.fresh_internal_name(&format!("__arr__ssa_{}", flat));
+                                self.copy_elem_int_kind(&prev_ak, &fk);
                                 smt_int_vars.insert(lk.clone());
                                 smt_int_vars.insert(prev_lk.clone());
                                 rename_ident_in_premises(smt_premises, &ak, &prev_ak);
@@ -850,12 +851,19 @@ impl CheckerCtx {
             .collect();
         let old_bytes_writes = env.bytes_writes.get(&flat).cloned();
         let old_bytes_base = env.bytes_base.get(&flat).cloned();
+        let elem_kind = self
+            .fn_state
+            .cur_elem_int_kinds
+            .get(&lpath)
+            .copied()
+            .or_else(|| self.container_elem_scalar_kind(&recv_ty));
         Some(OopSeqMutSnap {
             flat,
             old_len: env.get_int(&lk),
             old_len_diffs,
             old_bytes_writes,
             old_bytes_base,
+            elem_kind,
             kind,
             saved_premises,
         })
@@ -879,12 +887,16 @@ impl CheckerCtx {
             old_len_diffs,
             old_bytes_writes,
             old_bytes_base,
+            elem_kind,
             kind,
             mut saved_premises,
         } = snap;
         let lk = format!("__len__{}", flat);
         let ak = format!("__arr__{}", flat);
         let prev_ak = self.fresh_internal_name(&format!("__arr__ssa_{}", flat));
+        if let Some(esk) = elem_kind {
+            self.fn_state.cur_elem_int_kinds.insert(prev_ak.clone(), esk);
+        }
 
         match kind {
             OopSeqMutKind::ListPush(push_val) => {
@@ -1140,6 +1152,7 @@ pub(super) struct OopSeqMutSnap {
     old_len_diffs: Vec<((String, String), i128)>,
     old_bytes_writes: Option<Vec<taut_prove::l0::BytesWriteEntry>>,
     old_bytes_base: Option<String>,
+    elem_kind: Option<ScalarKind>,
     kind: OopSeqMutKind,
     saved_premises: Vec<(Expr, BTreeMap<String, String>)>,
 }

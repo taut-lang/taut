@@ -98,6 +98,7 @@ impl CheckerCtx {
         let mut then_vars = var_types.clone();
         let mut then_mut = mutable_vars.clone();
         let entry_unsealed = self.fn_state.cur_unsealed_records.clone();
+        let pre_if_kinds = self.snapshot_lexical_kind_maps();
         let mut m = active_mutate.clone();
         self.check_block(
             then_block,
@@ -121,6 +122,7 @@ impl CheckerCtx {
             );
         }
         let then_unsealed = std::mem::replace(&mut self.fn_state.cur_unsealed_records, entry_unsealed.clone());
+        self.restore_lexical_kind_maps(pre_if_kinds.clone(), false);
         let then_new_call_rets: BTreeSet<String> = self
             .fn_state.cur_call_ret_syms
             .values()
@@ -180,6 +182,7 @@ impl CheckerCtx {
                 .cloned()
                 .collect();
             else_state = Some((else_env, else_smt_vars, else_premises, else_new_call_rets));
+            self.restore_lexical_kind_maps(pre_if_kinds, false);
         }
         self.fn_state.cur_unsealed_records = match (then_diverges, else_diverges) {
             (false, true) => then_unsealed,
@@ -500,16 +503,24 @@ impl CheckerCtx {
                 .map(|g| g.span.merge(arm.body.span))
                 .unwrap_or(arm.body.span);
             let mut arm_scope_vars = BTreeMap::new();
+            let pre_arm_kinds = self.snapshot_lexical_kind_maps();
             for bname in &bound_names {
                 if let Some(bty) = arm_vars.get(bname).cloned() {
                     arm_env.remove_var_and_fields(bname);
                     if var_types.contains_key(bname) || fall_smt_vars.contains(bname) {
                         let outer_alias = self.fresh_internal_name(&format!("__match_outer_{}", bname));
+                        if let Some(&sk) = self.fn_state.cur_int_var_kinds.get(bname) {
+                            self.fn_state.cur_int_var_kinds.insert(outer_alias.clone(), sk);
+                        }
+                        if let Some(&esk) = self.fn_state.cur_elem_int_kinds.get(bname) {
+                            self.fn_state.cur_elem_int_kinds.insert(outer_alias.clone(), esk);
+                        }
                         rename_ident_in_premises(&mut arm_premises, bname, &outer_alias);
                         if arm_smt_vars.remove(bname) {
                             arm_smt_vars.insert(outer_alias);
                         }
                     }
+                    self.clear_var_and_field_kinds(bname);
                     if let Some(clean) = unshadow_semantic_name(bname) {
                         self.push_semantic_binding_def(arm_scope_span, clean.clone(), arm.span);
                         if let Some(disp) = semantic_display_type(&bty) {
@@ -727,6 +738,7 @@ impl CheckerCtx {
             }
             self.fn_state.cur_adt_vars = prev_adt_vars;
             self.fn_state.cur_adt_subterms = prev_adt_subterms;
+            self.restore_lexical_kind_maps(pre_arm_kinds, false);
             if !arm_diverges {
                 if let Some((pre_env, pre_vars, pre_prems)) = pre_body_snap {
                     surviving_outer_states.push((pre_env, pre_vars, pre_prems, bound_names));

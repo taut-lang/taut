@@ -29,6 +29,7 @@ impl CheckerCtx {
         let prev_bools = std::mem::take(&mut self.fn_state.cur_bool_vars);
         let prev_uint64s = std::mem::take(&mut self.fn_state.cur_uint64_vars);
         let prev_int_kinds = std::mem::take(&mut self.fn_state.cur_int_var_kinds);
+        let prev_elem_int_kinds = std::mem::take(&mut self.fn_state.cur_elem_int_kinds);
         let prev_shadowed_consts = std::mem::take(&mut self.fn_state.cur_shadowed_consts);
         let prev_used_idents = std::mem::take(&mut self.fn_state.cur_used_idents);
         let prev_call_ret_syms = std::mem::take(&mut self.fn_state.cur_call_ret_syms);
@@ -477,6 +478,9 @@ impl CheckerCtx {
             if p.is_inout {
                 let old_k = format!("old__{}", p.name);
                 self.fn_state.cur_used_idents.insert(old_k.clone());
+                if let Some(esk) = self.container_elem_scalar_kind(&p.ty) {
+                    self.fn_state.cur_elem_int_kinds.insert(old_k.clone(), esk);
+                }
                 if self.is_repr_int_ty(&p.ty) {
                     let cur_abs = env.get_int(&p.name);
                     env.set_int(old_k.clone(), cur_abs);
@@ -536,6 +540,9 @@ impl CheckerCtx {
                             let fk = format!("{}.{}", p.name, fld.name);
                             let ok = format!("old__{}__{}", p.name, fld.name);
                             self.fn_state.cur_used_idents.insert(ok.clone());
+                            if let Some(esk) = self.container_elem_scalar_kind(&fld.ty) {
+                                self.fn_state.cur_elem_int_kinds.insert(ok.clone(), esk);
+                            }
                             if self.is_int_type_name(&fld.ty.display_name()) {
                                 let cur_abs = env.get_int(&fk);
                                 env.set_int(ok.clone(), cur_abs);
@@ -1366,6 +1373,7 @@ impl CheckerCtx {
         self.fn_state.cur_bool_vars = prev_bools;
         self.fn_state.cur_uint64_vars = prev_uint64s;
         self.fn_state.cur_int_var_kinds = prev_int_kinds;
+        self.fn_state.cur_elem_int_kinds = prev_elem_int_kinds;
         self.fn_state.cur_shadowed_consts = prev_shadowed_consts;
         self.fn_state.cur_used_idents = prev_used_idents;
         self.fn_state.cur_call_ret_syms = prev_call_ret_syms;

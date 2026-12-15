@@ -546,6 +546,7 @@ pub(in crate::smt) fn encode_pure_fn_with_aliases(
     let mut params_str = String::new();
     let mut float_vars = BTreeMap::new();
     let mut fn_int_kinds = clone_active_int_var_kinds();
+    let mut fn_elem_kinds = BTreeMap::new();
     for p in &f.params {
         let s_enum = type_to_smt_sort_enum_with_aliases(&p.ty, type_aliases)?;
         if s_enum.is_float_like() || s_enum.is_ghost_view() {
@@ -555,7 +556,11 @@ pub(in crate::smt) fn encode_pure_fn_with_aliases(
         fn_int_kinds.retain(|k, _| !smt_key_matches_var_or_ident(k, &p.name, &p_smt));
         if let Some(sk) = resolve_smt_scalar_kind(&p.ty, type_aliases).filter(|sk| sk.is_int()) {
             fn_int_kinds.insert(p.name.clone(), sk);
-            fn_int_kinds.insert(p_smt, sk);
+            fn_int_kinds.insert(p_smt.clone(), sk);
+        }
+        if let Some(esk) = resolve_smt_elem_scalar_kind(&p.ty, type_aliases) {
+            fn_elem_kinds.insert(p.name.clone(), esk);
+            fn_elem_kinds.insert(p_smt, esk);
         }
         params_str.push_str(&format!("({} {}) ", smt_ident(&p.name), s_enum.as_str()));
     }
@@ -570,15 +575,17 @@ pub(in crate::smt) fn encode_pure_fn_with_aliases(
     };
     let subst = BTreeMap::new();
     let body = with_active_int_var_kinds(&fn_int_kinds, || {
-        encode_block_with_float_env_and_aliases(
-            &f.body,
-            &subst,
-            &float_vars,
-            float_fns,
-            fn_param_sorts,
-            type_aliases,
-            default_fp,
-        )
+        with_active_elem_int_kinds(&fn_elem_kinds, || {
+            encode_block_with_float_env_and_aliases(
+                &f.body,
+                &subst,
+                &float_vars,
+                float_fns,
+                fn_param_sorts,
+                type_aliases,
+                default_fp,
+            )
+        })
     })?;
     Ok(format!(
         "(define-fun {} ({}) {} {})",
@@ -609,6 +616,7 @@ pub(in crate::smt) fn encode_recursive_pure_fn_with_aliases(
     let mut param_names = Vec::new();
     let mut float_vars = BTreeMap::new();
     let mut fn_int_kinds = clone_active_int_var_kinds();
+    let mut fn_elem_kinds = BTreeMap::new();
     for p in &f.params {
         let s_enum = type_to_smt_sort_enum_with_aliases(&p.ty, type_aliases)?;
         if s_enum.is_float_like() || s_enum.is_ghost_view() {
@@ -618,7 +626,11 @@ pub(in crate::smt) fn encode_recursive_pure_fn_with_aliases(
         fn_int_kinds.retain(|k, _| !smt_key_matches_var_or_ident(k, &p.name, &p_smt));
         if let Some(sk) = resolve_smt_scalar_kind(&p.ty, type_aliases).filter(|sk| sk.is_int()) {
             fn_int_kinds.insert(p.name.clone(), sk);
-            fn_int_kinds.insert(p_smt, sk);
+            fn_int_kinds.insert(p_smt.clone(), sk);
+        }
+        if let Some(esk) = resolve_smt_elem_scalar_kind(&p.ty, type_aliases) {
+            fn_elem_kinds.insert(p.name.clone(), esk);
+            fn_elem_kinds.insert(p_smt, esk);
         }
         param_sorts.push(s_enum.as_str().to_string());
         param_decls.push(format!("({} {})", smt_ident(&p.name), s_enum.as_str()));
@@ -645,15 +657,17 @@ pub(in crate::smt) fn encode_recursive_pure_fn_with_aliases(
         let mut subst = BTreeMap::new();
         subst.insert(format!("__fn__{}", f.name), format!("{}__{}", fname, k - 1));
         let body = with_active_int_var_kinds(&fn_int_kinds, || {
-            encode_block_with_float_env_and_aliases(
-                &f.body,
-                &subst,
-                &float_vars,
-                float_fns,
-                fn_param_sorts,
-                type_aliases,
-                default_fp,
-            )
+            with_active_elem_int_kinds(&fn_elem_kinds, || {
+                encode_block_with_float_env_and_aliases(
+                    &f.body,
+                    &subst,
+                    &float_vars,
+                    float_fns,
+                    fn_param_sorts,
+                    type_aliases,
+                    default_fp,
+                )
+            })
         })?;
         out.push_str(&format!(
             "(define-fun {}__{} ({}) {} {})\n",
@@ -796,6 +810,146 @@ pub(in crate::smt) fn smt_key_matches_var(key: &str, name: &str) -> bool {
 
 pub(in crate::smt) fn smt_key_matches_var_or_ident(key: &str, raw: &str, smt: &str) -> bool {
     smt_key_matches_var(key, raw) || (smt != raw && smt_key_matches_var(key, smt))
+}
+
+std::thread_local! {
+    static ACTIVE_SMT_ELEM_INT_KINDS: std::cell::RefCell<
+        Option<*const BTreeMap<String, taut_syntax::ScalarKind>>,
+    > = const { std::cell::RefCell::new(None) };
+}
+
+pub(in crate::smt) fn with_active_elem_int_kinds<R>(
+    kinds: &BTreeMap<String, taut_syntax::ScalarKind>,
+    f: impl FnOnce() -> R,
+) -> R {
+    let ptr: *const BTreeMap<String, taut_syntax::ScalarKind> = kinds;
+    ACTIVE_SMT_ELEM_INT_KINDS.with(|cell| {
+        let prev = cell.replace(Some(ptr));
+        struct Reset<'a>(
+            &'a std::cell::RefCell<Option<*const BTreeMap<String, taut_syntax::ScalarKind>>>,
+            Option<*const BTreeMap<String, taut_syntax::ScalarKind>>,
+        );
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.0.replace(self.1);
+            }
+        }
+        let _guard = Reset(cell, prev);
+        f()
+    })
+}
+
+pub(in crate::smt) fn clone_active_elem_int_kinds() -> BTreeMap<String, taut_syntax::ScalarKind> {
+    ACTIVE_SMT_ELEM_INT_KINDS.with(|cell| {
+        cell.borrow()
+            .map(|ptr| {
+                // SAFETY: `with_active_elem_int_kinds` restores the previous pointer via RAII guard before returning.
+                unsafe { (&*ptr).clone() }
+            })
+            .unwrap_or_default()
+    })
+}
+
+pub(in crate::smt) fn active_elem_int_kind(name: &str) -> Option<taut_syntax::ScalarKind> {
+    ACTIVE_SMT_ELEM_INT_KINDS.with(|cell| {
+        cell.borrow().and_then(|ptr| {
+            // SAFETY: `with_active_elem_int_kinds` restores the previous pointer via RAII guard before returning.
+            let map = unsafe { &*ptr };
+            map.get(name).copied()
+        })
+    })
+}
+
+pub(in crate::smt) fn resolve_smt_elem_scalar_kind(
+    ty: &TypeExpr,
+    type_aliases: &BTreeMap<String, TypeAliasDecl>,
+) -> Option<taut_syntax::ScalarKind> {
+    let mut cur = ty;
+    for _ in 0..8 {
+        match cur {
+            TypeExpr::Array { elem, .. } => {
+                return resolve_smt_scalar_kind(elem, type_aliases).filter(|sk| sk.is_int());
+            }
+            TypeExpr::Named { name, args, .. } => {
+                if matches!(name.as_str(), "List" | "Span" | "MutSpan") && args.len() == 1 {
+                    return resolve_smt_scalar_kind(&args[0], type_aliases)
+                        .filter(|sk| sk.is_int());
+                }
+                if matches!(name.as_str(), "Bytes" | "BytesSlice") && args.is_empty() {
+                    return Some(taut_syntax::ScalarKind::U8);
+                }
+                if let Some(alias) = type_aliases.get(name) {
+                    cur = &alias.base;
+                    continue;
+                }
+                return None;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+pub(in crate::smt) fn infer_smt_container_elem_kind(
+    target: &Expr,
+    subst: &BTreeMap<String, String>,
+) -> Option<taut_syntax::ScalarKind> {
+    match &target.kind {
+        ExprKind::Ident(v) if v.starts_with("__arr__") => {
+            let arr_res = subst.get(v).map(|s| s.as_str()).unwrap_or(v.as_str());
+            active_elem_int_kind(arr_res)
+                .or_else(|| active_elem_int_kind(&subst_val_to_smt(arr_res)))
+        }
+        ExprKind::Ident(v) => {
+            let v_res = subst.get(v).map(|s| s.as_str()).unwrap_or(v.as_str());
+            let ak = format!("__arr__{}", v_res.replace('.', "__"));
+            if let Some(mapped_ak) = subst.get(&ak) {
+                active_elem_int_kind(mapped_ak)
+                    .or_else(|| active_elem_int_kind(&subst_val_to_smt(mapped_ak)))
+            } else {
+                active_elem_int_kind(v_res)
+                    .or_else(|| active_elem_int_kind(&subst_val_to_smt(v_res)))
+            }
+        }
+        ExprKind::Field { .. } | ExprKind::TupleIndex { .. } => {
+            let (path, _) = resolve_smt_field_path(target, subst)?;
+            let ak = format!("__arr__{}", path.replace('.', "__"));
+            if let Some(mapped_ak) = subst.get(&ak) {
+                active_elem_int_kind(mapped_ak)
+                    .or_else(|| active_elem_int_kind(&subst_val_to_smt(mapped_ak)))
+            } else {
+                active_elem_int_kind(&path)
+            }
+        }
+        _ => None,
+    }
+}
+
+pub(in crate::smt) fn infer_smt_index_elem_scalar_kind(
+    expr: &Expr,
+    subst: &BTreeMap<String, String>,
+) -> Option<taut_syntax::ScalarKind> {
+    match &expr.kind {
+        ExprKind::Index { target, index } if !matches!(&index.kind, ExprKind::Range { .. }) => {
+            infer_smt_container_elem_kind(target, subst)
+        }
+        ExprKind::Call { callee, args }
+            if matches!(&callee.kind, ExprKind::Ident(f) if f == "__smt_list_get")
+                && args.len() == 3 =>
+        {
+            if let ExprKind::Ident(arr_ident) = &args[0].value.kind {
+                let arr_res = subst
+                    .get(arr_ident)
+                    .map(|s| s.as_str())
+                    .unwrap_or(arr_ident.as_str());
+                active_elem_int_kind(arr_res)
+                    .or_else(|| active_elem_int_kind(&subst_val_to_smt(arr_res)))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
 }
 
 /// Runtime-exact bounds-guarded list read: returns `(select arr idx)` when `0 <= idx < len`, else `0`.

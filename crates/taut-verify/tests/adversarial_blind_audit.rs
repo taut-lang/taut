@@ -1661,3 +1661,134 @@ pub fn sibling_capture() UInt64 {
         rec_bf_sibling_capture.diagnostics
     );
 }
+
+#[test]
+fn container_elem_scalar_kind_precision_and_shadowing_soundness() {
+    // 1. Positive control: exact Random-AST loop pattern using `arr[i] & 63` on `List[Int]`
+    //    must prove the inductive step cleanly without dropping `acc`'s SSA binding!
+    let rand_ast_loop = check_program(
+        &parse(
+            r#"
+pub fn eval_rand_loop(a Int, b Int) Int
+    requires -1000 <= a && a <= 1000
+    requires -1000 <= b && b <= 1000
+    ensures -576 <= result && result <= 576
+{
+    var arr = List.filled(9, 17)
+    var acc = 0
+    var i = 0
+    while i < 9
+        invariant 0 <= i && i <= 9
+        invariant len(arr) == 9
+        invariant -64 * i <= acc && acc <= 64 * i
+        decreases 9 - i
+    {
+        let step_v = (((b % 13) - ((a & 15) >> 3))) & 127
+        arr[i] = step_v
+        acc = acc + (arr[i] & 63) - 16
+        i += 1
+    }
+    acc
+}
+"#,
+        )
+        .expect("parse rand_ast_loop"),
+    );
+    assert!(
+        rand_ast_loop.ok,
+        "List[Int] index `arr[i] & 63` loop invariant must verify cleanly: {:?}",
+        rand_ast_loop.diagnostics
+    );
+
+    // 2. Negative soundness control: `List[UInt8]` element complement `(~bs[i])` is unsigned
+    //    (`255 - bs[i] >= 0`), NEVER signed `(-1 - bs[i] < 0)`!
+    let u8_list_bitnot = check_program(
+        &parse(
+            r#"
+pub fn bad_u8_elem_bitnot(bs List[UInt8], i Int) Bool
+    requires 0 <= i && i < len(bs)
+    ensures result
+{
+    (~bs[i]) < 0
+}
+"#,
+        )
+        .expect("parse u8_list_bitnot"),
+    );
+    assert!(
+        !u8_list_bitnot.ok,
+        "List[UInt8] `(~bs[i]) < 0` MUST fail verification (unsigned complement is in 0..=255): {:?}",
+        u8_list_bitnot.diagnostics
+    );
+
+    // 3. Negative soundness control: shadowing `let bs = List.filled(10, 0)` inside an `if` branch
+    //    MUST NOT overwrite outer `bs: List[UInt8]` element kind after the `if` exits!
+    let if_branch_shadow_elem = check_program(
+        &parse(
+            r#"
+pub fn bad_if_branch_shadow_elem(cond Bool, bs List[UInt8], i Int) Bool
+    requires 0 <= i && i < len(bs)
+    ensures result
+{
+    if cond {
+        let bs = List.filled(10, 0)
+        assert { len(bs) == 10 }
+    }
+    (~bs[i]) < 0
+}
+"#,
+        )
+        .expect("parse if_branch_shadow_elem"),
+    );
+    assert!(
+        !if_branch_shadow_elem.ok,
+        "Inner `if` branch shadowing `bs` as `List[Int]` MUST NOT leak into outer `bs: List[UInt8]`: {:?}",
+        if_branch_shadow_elem.diagnostics
+    );
+
+    // 4. Negative soundness control: shadowing `let x: Int = 0` inside an `if` branch
+    //    MUST NOT overwrite outer `x: UInt8` scalar kind after the `if` exits!
+    let if_branch_shadow_scalar = check_program(
+        &parse(
+            r#"
+pub fn bad_if_branch_shadow_scalar(cond Bool, x UInt8) Bool
+    ensures result
+{
+    if cond {
+        let x Int = 0
+        assert { x == 0 }
+    }
+    (~x) < 0
+}
+"#,
+        )
+        .expect("parse if_branch_shadow_scalar"),
+    );
+    assert!(
+        !if_branch_shadow_scalar.ok,
+        "Inner `if` branch shadowing `x` as `Int` MUST NOT leak into outer `x: UInt8`: {:?}",
+        if_branch_shadow_scalar.diagnostics
+    );
+
+    // 5. Negative soundness control: sequential `let` shadowing `List[Int]` -> `List[UInt8]`
+    //    MUST wipe stale `I64` element kind so `(~arr[0]) < 0` fails!
+    let seq_shadow_elem = check_program(
+        &parse(
+            r#"
+pub fn bad_seq_shadow_elem() Bool
+    ensures result
+{
+    let arr = List.filled(4, 0)
+    let arr List[UInt8] = List.filled(4, 0)
+    (~arr[0]) < 0
+}
+"#,
+        )
+        .expect("parse seq_shadow_elem"),
+    );
+    assert!(
+        !seq_shadow_elem.ok,
+        "Sequential `let` shadowing `List[Int]` -> `List[UInt8]` MUST wipe stale I64 elem kind: {:?}",
+        seq_shadow_elem.diagnostics
+    );
+}

@@ -477,6 +477,7 @@ impl CheckerCtx {
                                 // so `xs = push(xs, v)` NEVER leaves a stale constant array at `xs[prev_l]`!
                                 let ak = format!("__arr__{}", vname);
                                 let prev_ak = self.fresh_internal_name(&format!("__arr__ssa_{}", vname));
+                                self.copy_elem_int_kind(&prev_ak, vname);
                                 rename_ident_in_premises(smt_premises, &ak, &prev_ak);
                                 let push_val_ty = self.infer_expr_type(&args[1].value, var_types);
                                 if self.is_int_ty(&push_val_ty) && self.expr_smt_encodable(&args[1].value) {
@@ -920,6 +921,7 @@ impl CheckerCtx {
                                     let ak = format!("__arr__{}", lpath_flat);
                                     let lk = format!("__len__{}", lpath_flat);
                                     let prev_ak = self.fresh_internal_name(&format!("__arr__ssa_{}", lpath_flat));
+                                    self.copy_elem_int_kind(&prev_ak, &lpath);
                                     rename_ident_in_premises(smt_premises, &ak, &prev_ak);
                                     let store_val_ty = self.infer_expr_type(value, var_types);
                                     if matches!(op, AssignOp::DivSet) && self.is_int_ty(&store_val_ty) {

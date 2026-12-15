@@ -1484,6 +1484,7 @@ impl CheckerCtx {
         let mut local_env = env.clone();
         let mut local_vars = smt_int_vars.clone();
         let mut local_int_kinds: BTreeMap<String, ScalarKind> = BTreeMap::new();
+        let mut local_elem_kinds: BTreeMap<String, ScalarKind> = BTreeMap::new();
         let mut local_bool_vars: BTreeSet<String> = BTreeSet::new();
         let mut local_float_sorts: BTreeMap<String, crate::smt::SmtSort> = BTreeMap::new();
         let mut local_adt_vars: BTreeMap<String, String> = BTreeMap::new();
@@ -1586,6 +1587,9 @@ impl CheckerCtx {
                         local_env.finite_floats.insert(fsym.clone());
                     }
                 }
+            }
+            if let Some(esk) = self.container_elem_scalar_kind(&f.ty) {
+                local_elem_kinds.insert(fsym.clone(), esk);
             }
             if let ExprKind::Ident(vname) = &val_expr.kind {
                 let extra: Vec<String> = env
@@ -1890,6 +1894,9 @@ impl CheckerCtx {
                         for (ik_v, &sk) in &local_int_kinds {
                             q.set_int_var_kind(ik_v.clone(), sk);
                         }
+                        for (ek_v, &esk) in &local_elem_kinds {
+                            q.set_elem_int_kind(ek_v.clone(), esk);
+                        }
                         for bv in &local_bool_vars {
                             q.declare_bool(bv.clone());
                         }
@@ -2023,6 +2030,9 @@ impl CheckerCtx {
                     self.declare_query_vars(&mut q, &local_vars);
                     for (ik_v, &sk) in &local_int_kinds {
                         q.set_int_var_kind(ik_v.clone(), sk);
+                    }
+                    for (ek_v, &esk) in &local_elem_kinds {
+                        q.set_elem_int_kind(ek_v.clone(), esk);
                     }
                     for bv in &local_bool_vars {
                         q.declare_bool(bv.clone());

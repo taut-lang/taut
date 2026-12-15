@@ -397,12 +397,14 @@ impl CheckerCtx {
                     if was_shadowed {
                         env.remove_var_and_fields(name);
                         let prev_int_kind = self.fn_state.cur_int_var_kinds.remove(name);
+                        self.fn_state.cur_elem_int_kinds.remove(name);
                         self.fn_state.cur_uint64_vars.remove(name);
                         self.fn_state.cur_float_sorts.remove(name);
                         self.fn_state.cur_bool_vars.remove(name);
                         smt_int_vars.remove(name);
                         let dot_pfx = format!("{}.", name);
                         self.fn_state.cur_int_var_kinds.retain(|k, _| !k.starts_with(&dot_pfx));
+                        self.fn_state.cur_elem_int_kinds.retain(|k, _| !k.starts_with(&dot_pfx));
                         self.fn_state.cur_uint64_vars.retain(|k| !k.starts_with(&dot_pfx));
                         self.fn_state.cur_float_sorts.retain(|k, _| !k.starts_with(&dot_pfx));
                         self.fn_state.cur_bool_vars.retain(|k| !k.starts_with(&dot_pfx));
@@ -439,6 +441,8 @@ impl CheckerCtx {
                                 allow_smt_bind_eq = false;
                             }
                         }
+                    } else if name != "_" {
+                        self.clear_var_and_field_kinds(name);
                     }
 
                     var_types.insert(name.clone(), effective_ty.clone());
@@ -618,6 +622,9 @@ impl CheckerCtx {
                                 self.fn_state.cur_bool_vars.insert(tkey.clone());
                             } else if self.is_int_ty(&ety) {
                                 smt_int_vars.insert(tkey.clone());
+                            }
+                            if let Some(esk) = self.container_elem_scalar_kind(&ety) {
+                                self.fn_state.cur_elem_int_kinds.insert(tkey.clone(), esk);
                             }
                             if let Some(ep) = expr_simple_path(eexpr) {
                                 if !was_shadowed || (!ep.starts_with(&format!("{}.", name)) && ep != *name) {

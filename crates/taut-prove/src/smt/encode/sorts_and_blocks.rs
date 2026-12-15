@@ -209,6 +209,10 @@ pub(in crate::smt) fn encode_stmts(
                 .and_then(|t| resolve_smt_scalar_kind(t, type_aliases))
                 .filter(|sk| sk.is_int())
                 .or_else(|| infer_smt_int_scalar_kind(value, subst, type_aliases));
+            let let_elem_sk = ty
+                .as_ref()
+                .and_then(|t| resolve_smt_elem_scalar_kind(t, type_aliases))
+                .or_else(|| infer_smt_container_elem_kind(value, subst));
             let v = encode_expr_with_mode(
                 value,
                 subst,
@@ -284,18 +288,33 @@ pub(in crate::smt) fn encode_stmts(
                     next_int_kinds.insert(binder.clone(), sk);
                 }
             }
+            let mut next_elem_kinds = clone_active_elem_int_kinds();
+            if captures_subst {
+                next_elem_kinds.retain(|k, _| !smt_key_matches_var(k, &binder));
+                if let Some(esk) = let_elem_sk {
+                    next_elem_kinds.insert(binder.clone(), esk);
+                }
+            } else {
+                next_elem_kinds.retain(|k, _| !smt_key_matches_var_or_ident(k, name, &binder));
+                if let Some(esk) = let_elem_sk {
+                    next_elem_kinds.insert(name.clone(), esk);
+                    next_elem_kinds.insert(binder.clone(), esk);
+                }
+            }
             let body = with_active_int_var_kinds(&next_int_kinds, || {
-                encode_stmts(
-                    rest,
-                    tail,
-                    &next_subst,
-                    &next_floats,
-                    float_fns,
-                    fn_param_sorts,
-                    type_aliases,
-                    default_fp,
-                    mode,
-                )
+                with_active_elem_int_kinds(&next_elem_kinds, || {
+                    encode_stmts(
+                        rest,
+                        tail,
+                        &next_subst,
+                        &next_floats,
+                        float_fns,
+                        fn_param_sorts,
+                        type_aliases,
+                        default_fp,
+                        mode,
+                    )
+                })
             })?;
             Ok(format!("(let (({} {})) {})", binder, v, body))
         }

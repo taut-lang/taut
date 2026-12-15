@@ -175,6 +175,72 @@ impl CheckerCtx {
         }
     }
 
+    pub(super) fn container_elem_scalar_kind(&self, ty: &TypeExpr) -> Option<ScalarKind> {
+        match self.resolve_base_type(ty) {
+            TypeExpr::Array { elem, .. } => self.repr_scalar_kind_of_ty(&elem).filter(|sk| sk.is_int()),
+            TypeExpr::Named { name, args, .. } => {
+                if matches!(name.as_str(), "List" | "Span" | "MutSpan") && args.len() == 1 {
+                    self.repr_scalar_kind_of_ty(&args[0]).filter(|sk| sk.is_int())
+                } else if matches!(name.as_str(), "Bytes" | "BytesSlice") && args.is_empty() {
+                    Some(ScalarKind::U8)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn copy_elem_int_kind(&mut self, dst: &str, src: &str) {
+        if let Some(&esk) = self.fn_state.cur_elem_int_kinds.get(src) {
+            self.fn_state.cur_elem_int_kinds.insert(dst.to_string(), esk);
+        }
+    }
+
+    pub(super) fn clear_var_and_field_kinds(&mut self, name: &str) {
+        let dot_pfx = format!("{}.", name);
+        self.fn_state.cur_int_var_kinds.remove(name);
+        self.fn_state
+            .cur_int_var_kinds
+            .retain(|k, _| !k.starts_with(&dot_pfx));
+        self.fn_state.cur_elem_int_kinds.remove(name);
+        self.fn_state
+            .cur_elem_int_kinds
+            .retain(|k, _| !k.starts_with(&dot_pfx));
+    }
+
+    pub(super) fn snapshot_lexical_kind_maps(
+        &self,
+    ) -> (BTreeMap<String, ScalarKind>, BTreeMap<String, ScalarKind>) {
+        (
+            self.fn_state.cur_int_var_kinds.clone(),
+            self.fn_state.cur_elem_int_kinds.clone(),
+        )
+    }
+
+    pub(super) fn restore_lexical_kind_maps(
+        &mut self,
+        saved: (BTreeMap<String, ScalarKind>, BTreeMap<String, ScalarKind>),
+        preserve_non_shadowed_user_keys: bool,
+    ) {
+        let (saved_int, saved_elem) = saved;
+        let merge_back = |cur: &BTreeMap<String, ScalarKind>,
+                          mut base: BTreeMap<String, ScalarKind>| {
+            for (k, &v) in cur {
+                if !base.contains_key(k)
+                    && (preserve_non_shadowed_user_keys
+                        || k.starts_with("__")
+                        || k.starts_with("old__"))
+                {
+                    base.insert(k.clone(), v);
+                }
+            }
+            base
+        };
+        self.fn_state.cur_int_var_kinds = merge_back(&self.fn_state.cur_int_var_kinds, saved_int);
+        self.fn_state.cur_elem_int_kinds = merge_back(&self.fn_state.cur_elem_int_kinds, saved_elem);
+    }
+
     pub(super) fn is_repr_int_ty(&self, ty: &TypeExpr) -> bool {
         self.repr_scalar_kind_of_ty(ty).is_some_and(|k| k.is_int())
     }
@@ -258,6 +324,11 @@ impl CheckerCtx {
                 q.set_int_var_kind(v.clone(), sk);
             } else if self.fn_state.cur_uint64_vars.contains(v) {
                 q.mark_uint64_var(v.clone());
+            }
+        }
+        for (ev, &esk) in &self.fn_state.cur_elem_int_kinds {
+            if ev != "_" {
+                q.set_elem_int_kind(ev.clone(), esk);
             }
         }
         for (fv, &sort) in &self.fn_state.cur_float_sorts {

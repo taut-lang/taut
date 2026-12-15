@@ -92,6 +92,7 @@ impl CheckerCtx {
                     let mut body_premises = smt_premises.clone();
                     let mut body_types = var_types.clone();
                     let mut body_mut = mutable_vars.clone();
+                    let pre_while_kinds = self.snapshot_lexical_kind_maps();
                     // 2b. Loop Header Invariants: by induction (proved in Step 1 base case and Step 5 inductive step),
                     // every `invariant` and sound `auto_invariant` holds BEFORE evaluating the loop condition `cond`.
                     for inv in invariants.iter().chain(auto_invariants.iter()) {
@@ -242,6 +243,7 @@ impl CheckerCtx {
                             );
                         }
                     }
+                    self.restore_lexical_kind_maps(pre_while_kinds, false);
 
                     // 6. Post-Loop Exit Propagation: assume all proved `invariants` & `auto_invariants`, plus `!cond` if no `break`!
                     for inv in invariants.iter().chain(auto_invariants.iter()) {
@@ -452,17 +454,25 @@ impl CheckerCtx {
                     }
                     let mut body_types = var_types.clone();
                     let mut body_mut = mutable_vars.clone();
+                    let pre_for_kinds = self.snapshot_lexical_kind_maps();
                     // Clear stale outer scalar kinds & rename any shadowed outer variable in `body_premises`
                     // before binding fresh `for` loop variable(s) into `body_env`.
                     for bn in &for_bound_names {
                         body_env.remove_var_and_fields(bn);
                         if var_types.contains_key(*bn) || smt_int_vars.contains(*bn) {
                             let outer_alias = self.fresh_internal_name(&format!("__for_outer_{}", bn));
+                            if let Some(&sk) = self.fn_state.cur_int_var_kinds.get(*bn) {
+                                self.fn_state.cur_int_var_kinds.insert(outer_alias.clone(), sk);
+                            }
+                            if let Some(&esk) = self.fn_state.cur_elem_int_kinds.get(*bn) {
+                                self.fn_state.cur_elem_int_kinds.insert(outer_alias.clone(), esk);
+                            }
                             rename_ident_in_premises(&mut body_premises, bn, &outer_alias);
                             if body_vars.remove(*bn) {
                                 body_vars.insert(outer_alias);
                             }
                         }
+                        self.clear_var_and_field_kinds(bn);
                     }
 
                     match &iter_ty {
@@ -473,6 +483,7 @@ impl CheckerCtx {
                                     body_mut.remove(v);
                                     body_vars.insert(v.clone());
                                     body_env.int_kinds.insert(v.clone(), ScalarKind::I64);
+                                    self.fn_state.cur_int_var_kinds.insert(v.clone(), ScalarKind::I64);
                                     if let Some((eff_start, eff_end, start_abs, end_abs, end_shadowed)) =
                                         range_bounds_snap
                                     {
@@ -865,6 +876,7 @@ impl CheckerCtx {
                             smt_premises,
                         );
                     }
+                    self.restore_lexical_kind_maps(pre_for_kinds, false);
                     for post in for_push_posts.iter().chain(for_mono_len_invs.iter()) {
                         env.assume_expr(post, None);
                         smt_premises.push((post.clone(), BTreeMap::new()));
