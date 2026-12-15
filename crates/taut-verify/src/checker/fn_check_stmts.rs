@@ -343,13 +343,13 @@ impl CheckerCtx {
                                     .map(|f| f.ty.clone())
                                     .unwrap_or_else(|| self.infer_expr_type(fexpr, var_types));
                                 let fsk = self.float_scalar_of_ty(&fty);
-                                let field_has_mut = expr_may_have_mutation(fexpr);
+                                let field_has_mut = self.expr_may_have_mutation(fexpr, var_types);
                                 let earlier_mutates = fields[..fidx]
                                     .iter()
-                                    .any(|(_, e)| expr_may_have_mutation(e));
+                                    .any(|(_, e)| self.expr_may_have_mutation(e, var_types));
                                 let later_mutates = fields[fidx + 1..]
                                     .iter()
-                                    .any(|(_, e)| expr_may_have_mutation(e));
+                                    .any(|(_, e)| self.expr_may_have_mutation(e, var_types));
                                 let mentions_mut = expr_mentions_any_ident(fexpr, mutable_vars);
                                 let stale_pre_snap = field_has_mut || (earlier_mutates && mentions_mut);
                                 let safe_for_eq = !field_has_mut && !((earlier_mutates || later_mutates) && mentions_mut);
@@ -1479,10 +1479,10 @@ impl CheckerCtx {
                             if let ExprKind::RecordLit { fields: lfs, .. } = &value.kind {
                                 let mut safe_map = BTreeMap::new();
                                 for (idx, (fnm, fe)) in lfs.iter().enumerate() {
-                                    let fe_pure = !expr_may_have_mutation(fe);
+                                    let fe_pure = !self.expr_may_have_mutation(fe, var_types);
                                     let later_mutates = lfs[idx + 1..]
                                         .iter()
-                                        .any(|(_, later)| expr_may_have_mutation(later));
+                                        .any(|(_, later)| self.expr_may_have_mutation(later, var_types));
                                     let mentions_mut =
                                         expr_mentions_any_ident(fe, mutable_vars);
                                     let mentions_bound =
@@ -1787,53 +1787,259 @@ impl CheckerCtx {
             }
     }
 
-}
-
-/// Conservatively returns `true` if `expr` may mutate any local variable (e.g. via
-/// calls that may take `inout`, assignments, blocks, or control flow containing them).
-fn expr_may_have_mutation(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::Call { .. }
-        | ExprKind::Block(_)
-        | ExprKind::Unsafe(_)
-        | ExprKind::Wrapping(_)
-        | ExprKind::Await(_)
-        | ExprKind::Try(_)
-        | ExprKind::Match { .. } => true,
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            expr_may_have_mutation(cond)
-                || !then_block.stmts.is_empty()
-                || then_block.tail.as_deref().is_some_and(expr_may_have_mutation)
-                || else_branch.as_deref().is_some_and(expr_may_have_mutation)
+    /// Conservatively returns `true` if `expr` may mutate any local variable or perform impure
+    /// side effects (failing closed for unknown / `inout` / impure calls, blocks, or control flow),
+    /// while recognizing statically pure calls (pure fns with no `inout` params, ghost collection
+    /// constructors/methods, enum/bitfield/distinct constructors, and synthesized `.raw()`/`.tag()`).
+    fn expr_may_have_mutation(&self, expr: &Expr, var_types: &BTreeMap<String, TypeExpr>) -> bool {
+        match &expr.kind {
+            ExprKind::Call { callee, args } => {
+                if args
+                    .iter()
+                    .any(|a| self.expr_may_have_mutation(&a.value, var_types))
+                {
+                    return true;
+                }
+                match &callee.kind {
+                    ExprKind::Ident(fname) => {
+                        if var_types.contains_key(fname) {
+                            return true;
+                        }
+                        if self.smt.adt_registry.lookup_variant(fname).is_some()
+                            || matches!(
+                                fname.as_str(),
+                                "len"
+                                    | "abs"
+                                    | "min"
+                                    | "max"
+                                    | "bytes_len"
+                                    | "bytes_get"
+                                    | "bytes_read_u16_le"
+                                    | "bytes_read_u16_be"
+                                    | "bytes_read_u32_le"
+                                    | "bytes_read_u32_be"
+                                    | "bytes_read_u64_le"
+                                    | "bytes_read_u64_be"
+                            )
+                        {
+                            return false;
+                        }
+                        if let Some(ovs) = self.defs.fn_overloads.get(fname) {
+                            return !(!ovs.is_empty()
+                                && ovs.iter().all(|f| {
+                                    (f.is_pure || self.defs.inferred_pure_fns.contains(&f.name))
+                                        && f.params.iter().all(|p| !p.is_inout)
+                                }));
+                        }
+                        if let Some(f) = self.defs.all_fns.get(fname) {
+                            return !((f.is_pure || self.defs.inferred_pure_fns.contains(&f.name))
+                                && f.params.iter().all(|p| !p.is_inout));
+                        }
+                        if let Some(f) = self.defs.pure_fns.get(fname) {
+                            return !f.params.iter().all(|p| !p.is_inout);
+                        }
+                        true
+                    }
+                    ExprKind::Field { target, field } => {
+                        if self.expr_may_have_mutation(target, var_types) {
+                            return true;
+                        }
+                        let is_gv_ctor = field == "empty"
+                            && args.is_empty()
+                            && match &target.kind {
+                                ExprKind::Ident(n) => matches!(
+                                    n.as_str(),
+                                    "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset"
+                                ),
+                                ExprKind::GenericInst { expr, .. } => matches!(
+                                    &expr.kind,
+                                    ExprKind::Ident(n)
+                                        if matches!(
+                                            n.as_str(),
+                                            "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset"
+                                        )
+                                ),
+                                _ => false,
+                            };
+                        if is_gv_ctor {
+                            return false;
+                        }
+                        if let ExprKind::Ident(ename) = &target.kind
+                            && !var_types.contains_key(ename)
+                            && self.smt.adt_registry.lookup_qualified(ename, field).is_some()
+                        {
+                            return false;
+                        }
+                        if field == "from_raw"
+                            && args.len() == 1
+                            && matches!(&target.kind, ExprKind::Ident(tn) if !var_types.contains_key(tn) && self.defs.bitfields.contains_key(tn))
+                        {
+                            return false;
+                        }
+                        if matches!(field.as_str(), "from" | "new")
+                            && args.len() == 1
+                            && self
+                                .resolve_distinct_ctor_target(target, field, var_types)
+                                .is_some()
+                        {
+                            return false;
+                        }
+                        let target_ty = self.infer_expr_type(target, var_types);
+                        if self.ghost_view_sort_of_ty(&target_ty).is_some()
+                            && matches!(
+                                (field.as_str(), args.len()),
+                                ("len" | "is_empty", 0)
+                                    | (
+                                        "push"
+                                            | "get"
+                                            | "concat"
+                                            | "remove"
+                                            | "contains"
+                                            | "union"
+                                            | "intersect"
+                                            | "subset"
+                                            | "count",
+                                        1
+                                    )
+                                    | ("set" | "slice", 2)
+                                    | ("insert", 1 | 2)
+                            )
+                        {
+                            return false;
+                        }
+                        if args.is_empty() && field == "raw" {
+                            if let TypeExpr::Named { name, .. } = &target_ty
+                                && self
+                                    .defs
+                                    .type_aliases
+                                    .get(name)
+                                    .is_some_and(|ta| ta.is_distinct)
+                                && !self
+                                    .defs
+                                    .inherent_methods
+                                    .contains_key(&(name.clone(), "raw".to_string()))
+                                && !self
+                                    .defs
+                                    .impl_methods
+                                    .contains_key(&(name.clone(), "raw".to_string()))
+                            {
+                                return false;
+                            }
+                        }
+                        if args.is_empty() && field == "tag" {
+                            if let TypeExpr::Named { name, .. } = self.resolve_base_type(&target_ty)
+                                && self.defs.enums.get(&name).is_some_and(|ed| {
+                                    ed.variants.iter().all(|v| v.fields.is_empty())
+                                })
+                                && !self
+                                    .defs
+                                    .inherent_methods
+                                    .contains_key(&(name.clone(), "tag".to_string()))
+                                && !self
+                                    .defs
+                                    .impl_methods
+                                    .contains_key(&(name.clone(), "tag".to_string()))
+                            {
+                                return false;
+                            }
+                        }
+                        if matches!(field.as_str(), "len" | "byte_len" | "is_empty")
+                            && args.is_empty()
+                            && matches!(
+                                self.resolve_base_type(&target_ty),
+                                TypeExpr::Named { name, .. }
+                                    if matches!(
+                                        name.as_str(),
+                                        "List" | "Bytes" | "Text" | "Map" | "Set" | "Slice" | "Array"
+                                    )
+                            )
+                        {
+                            return false;
+                        }
+                        let recv_type_name = match self.resolve_base_type(&target_ty) {
+                            TypeExpr::Named { name, .. } => Some(name),
+                            _ => match &target.kind {
+                                ExprKind::Ident(n) if !var_types.contains_key(n) => Some(n.clone()),
+                                _ => None,
+                            },
+                        };
+                        if let Some(tname) = recv_type_name
+                            && !self
+                                .defs
+                                .impl_methods
+                                .contains_key(&(tname.clone(), field.clone()))
+                            && let Some(ms) = self
+                                .defs
+                                .inherent_methods
+                                .get(&(tname.clone(), field.clone()))
+                            && !ms.is_empty()
+                            && ms.iter().all(|m| {
+                                let key = format!("{}::{}", tname, m.name);
+                                (m.is_pure || self.defs.inferred_pure_fns.contains(&key))
+                                    && m.params.iter().all(|p| !p.is_inout)
+                            })
+                        {
+                            return false;
+                        }
+                        true
+                    }
+                    _ => true,
+                }
+            }
+            ExprKind::Block(_)
+            | ExprKind::Unsafe(_)
+            | ExprKind::Wrapping(_)
+            | ExprKind::Await(_)
+            | ExprKind::Try(_)
+            | ExprKind::Match { .. } => true,
+            ExprKind::If {
+                cond,
+                then_block,
+                else_branch,
+            } => {
+                self.expr_may_have_mutation(cond, var_types)
+                    || !then_block.stmts.is_empty()
+                    || then_block
+                        .tail
+                        .as_deref()
+                        .is_some_and(|e| self.expr_may_have_mutation(e, var_types))
+                    || else_branch
+                        .as_deref()
+                        .is_some_and(|e| self.expr_may_have_mutation(e, var_types))
+            }
+            ExprKind::Binary { left, right, .. } => {
+                self.expr_may_have_mutation(left, var_types)
+                    || self.expr_may_have_mutation(right, var_types)
+            }
+            ExprKind::Unary { expr: e, .. }
+            | ExprKind::Cast { expr: e, .. }
+            | ExprKind::TryCast { expr: e, .. }
+            | ExprKind::Field { target: e, .. }
+            | ExprKind::TupleIndex { target: e, .. }
+            | ExprKind::GenericInst { expr: e, .. }
+            | ExprKind::ArrayRepeat { value: e, .. } => self.expr_may_have_mutation(e, var_types),
+            ExprKind::Index { target, index } => {
+                self.expr_may_have_mutation(target, var_types)
+                    || self.expr_may_have_mutation(index, var_types)
+            }
+            ExprKind::Range { start, end } => {
+                self.expr_may_have_mutation(start, var_types)
+                    || self.expr_may_have_mutation(end, var_types)
+            }
+            ExprKind::Tuple(es) | ExprKind::List(es) => {
+                es.iter().any(|e| self.expr_may_have_mutation(e, var_types))
+            }
+            ExprKind::RecordLit { fields, .. } => fields
+                .iter()
+                .any(|(_, e)| self.expr_may_have_mutation(e, var_types)),
+            ExprKind::RecordUpdate { base, fields, .. } => {
+                self.expr_may_have_mutation(base, var_types)
+                    || fields
+                        .iter()
+                        .any(|(_, e)| self.expr_may_have_mutation(e, var_types))
+            }
+            _ => false,
         }
-        ExprKind::Binary { left, right, .. } => {
-            expr_may_have_mutation(left) || expr_may_have_mutation(right)
-        }
-        ExprKind::Unary { expr: e, .. }
-        | ExprKind::Cast { expr: e, .. }
-        | ExprKind::TryCast { expr: e, .. }
-        | ExprKind::Field { target: e, .. }
-        | ExprKind::TupleIndex { target: e, .. }
-        | ExprKind::GenericInst { expr: e, .. }
-        | ExprKind::ArrayRepeat { value: e, .. } => expr_may_have_mutation(e),
-        ExprKind::Index { target, index } => {
-            expr_may_have_mutation(target) || expr_may_have_mutation(index)
-        }
-        ExprKind::Range { start, end } => {
-            expr_may_have_mutation(start) || expr_may_have_mutation(end)
-        }
-        ExprKind::Tuple(es) | ExprKind::List(es) => es.iter().any(expr_may_have_mutation),
-        ExprKind::RecordLit { fields, .. } => {
-            fields.iter().any(|(_, e)| expr_may_have_mutation(e))
-        }
-        ExprKind::RecordUpdate { base, fields, .. } => {
-            expr_may_have_mutation(base) || fields.iter().any(|(_, e)| expr_may_have_mutation(e))
-        }
-        _ => false,
     }
 }
 
