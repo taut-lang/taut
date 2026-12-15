@@ -531,6 +531,8 @@ fn eval_llvm_segment_block(
                     &dst,
                     &mut regs,
                     &mut mem,
+                    &path_cond,
+                    assume_checks,
                 )? {
                     continue;
                 }
@@ -1503,6 +1505,18 @@ pub(super) fn try_validate_unbounded_loop_cutpoint(
                     ));
                 }
             }
+            for (&ek, v) in &m.enum_slots {
+                let expr_t = m.expr_intrinsic_taint(v);
+                if (expr_t & (RET_FLAG_PTRTOINT_ANY | RET_FLAG_UNNAMED_ADDR)) != 0
+                    && (symbolized_extra_enum_slots.contains(&ek)
+                        || sym_llvm_mem.enum_slots.get(&ek) != Some(v))
+                {
+                    return Err(format!(
+                        "{}LLVM cutpoint loop stores address-dependent `SymAddr` into heap slot {:?} (fail closed)",
+                        TV_HARD_FAIL_PREFIX, ek
+                    ));
+                }
+            }
             Ok(())
         };
         if let Err(reason) = check_meta_unchanged(&llvm_hdr_mem)
@@ -1589,8 +1603,22 @@ pub(super) fn try_validate_unbounded_loop_cutpoint(
             break;
         }
         // Symbolize heap `enum_slots` first and keep any backed `mem.slots` key unified with the
-        // exact same symbolic parameter!
+        // exact same symbolic parameter! Fail closed if any pre-symbolized slot carries `SymAddr`
+        // or `unnamed_addr` provenance so symbolization can NEVER erase address taint!
         for (hid, sidx) in newly_mutated_enum {
+            let pre_t = sym_llvm_mem.get_enum_slot_taint((hid, sidx))
+                | sym_llvm_mem
+                    .enum_slots
+                    .get(&(hid, sidx))
+                    .map_or(0, |e| sym_llvm_mem.expr_intrinsic_taint(e));
+            if (pre_t & (RET_FLAG_PTRTOINT_ANY | RET_FLAG_UNNAMED_ADDR)) != 0 {
+                return Ok(Some(TvStatus::Mismatch {
+                    counterexample: format!(
+                        "{}LLVM cutpoint loop cannot symbolize address-tainted heap slot ({}, {}) (fail closed)",
+                        TV_HARD_FAIL_PREFIX, hid, sidx
+                    ),
+                }));
+            }
             symbolized_extra_enum_slots.insert((hid, sidx));
             let sym = BvExpr::Param(total_syms);
             total_syms += 1;
@@ -1606,6 +1634,19 @@ pub(super) fn try_validate_unbounded_loop_cutpoint(
         for k in newly_mutated {
             if symbolized_extra_slots.contains(&k) {
                 continue;
+            }
+            let pre_t = sym_llvm_mem.get_slot_taint(&k)
+                | sym_llvm_mem
+                    .slots
+                    .get(&k)
+                    .map_or(0, |e| sym_llvm_mem.expr_intrinsic_taint(e));
+            if (pre_t & (RET_FLAG_PTRTOINT_ANY | RET_FLAG_UNNAMED_ADDR)) != 0 {
+                return Ok(Some(TvStatus::Mismatch {
+                    counterexample: format!(
+                        "{}LLVM cutpoint loop cannot symbolize address-tainted slot `{}` (fail closed)",
+                        TV_HARD_FAIL_PREFIX, k
+                    ),
+                }));
             }
             symbolized_extra_slots.insert(k.clone());
             sym_llvm_mem.slots.insert(k, BvExpr::Param(total_syms));

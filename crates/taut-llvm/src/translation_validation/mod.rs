@@ -84,6 +84,14 @@ impl Bv65Expr {
         }
     }
 
+    pub(super) fn contains_heap_handle(&self) -> bool {
+        match self {
+            Bv65Expr::Const(_) => false,
+            Bv65Expr::Zext64(e) | Bv65Expr::Sext64(e) => e.contains_heap_handle(),
+            Bv65Expr::Bin(_, a, b) => a.contains_heap_handle() || b.contains_heap_handle(),
+        }
+    }
+
     pub(super) fn collect_sym_addrs(&self, out: &mut std::collections::BTreeSet<String>) {
         match self {
             Bv65Expr::Const(_) => {}
@@ -159,6 +167,10 @@ pub(super) enum BvExpr {
     /// Never constant-folds to any synthetic bit pattern in arithmetic, shifts, overflow
     /// intrinsics, floating-point casts, GEP indices, or container structural arguments!
     SymAddr(String),
+    /// Authenticated synthetic heap allocation handle produced EXCLUSIVELY by `$heap_` allocators
+    /// (`taut_rc_alloc`, `taut_list_filled`, `__tn_list_push`, `__tn_rc_ensure_unique`, etc.).
+    /// Completely disjoint from `Const(i64)` so NO raw integer literal can ever forge a heap handle!
+    HeapHandle(i64),
     Neg(Box<BvExpr>),
     BitNot(Box<BvExpr>),
     BoolNot(Box<BvExpr>),
@@ -205,7 +217,33 @@ impl BvExpr {
             | BvExpr::MulOverflow { lhs: a, rhs: b, .. } => a.uses_fp() || b.uses_fp(),
             BvExpr::Ite(c, t, e) => c.uses_fp() || t.uses_fp() || e.uses_fp(),
             BvExpr::Trunc65To64(w) | BvExpr::Bit64Of65(w) => w.uses_fp(),
+            BvExpr::Param(_) | BvExpr::Const(_) | BvExpr::SymAddr(_) | BvExpr::HeapHandle(_) => false,
+        }
+    }
+
+    pub(super) fn contains_heap_handle(&self) -> bool {
+        match self {
+            BvExpr::HeapHandle(_) => true,
             BvExpr::Param(_) | BvExpr::Const(_) | BvExpr::SymAddr(_) => false,
+            BvExpr::Neg(a)
+            | BvExpr::BitNot(a)
+            | BvExpr::BoolNot(a)
+            | BvExpr::CastInt { expr: a, .. }
+            | BvExpr::FpNeg(a)
+            | BvExpr::SignedRangeOverflow { expr: a, .. } => a.contains_heap_handle(),
+            BvExpr::Bin(_, a, b)
+            | BvExpr::Cmp(_, a, b)
+            | BvExpr::FpBin(_, a, b)
+            | BvExpr::FpCmp(_, a, b)
+            | BvExpr::AddOverflow { lhs: a, rhs: b, .. }
+            | BvExpr::SubOverflow { lhs: a, rhs: b, .. }
+            | BvExpr::MulOverflow { lhs: a, rhs: b, .. } => {
+                a.contains_heap_handle() || b.contains_heap_handle()
+            }
+            BvExpr::Ite(c, t, e) => {
+                c.contains_heap_handle() || t.contains_heap_handle() || e.contains_heap_handle()
+            }
+            BvExpr::Trunc65To64(w) | BvExpr::Bit64Of65(w) => w.contains_heap_handle(),
         }
     }
 
@@ -213,6 +251,9 @@ impl BvExpr {
         match self {
             BvExpr::SymAddr(s) => {
                 out.insert(s.clone());
+            }
+            BvExpr::HeapHandle(hid) => {
+                out.insert(format!("__tv_heap_{}", hid.unsigned_abs()));
             }
             BvExpr::Param(_) | BvExpr::Const(_) => {}
             BvExpr::Neg(a)
@@ -284,10 +325,14 @@ impl BvExpr {
                     return BvExpr::Neg(b);
                 }
                 if op == "bvor" {
-                    if matches!(a.as_ref(), BvExpr::Const(0)) && !matches!(b.as_ref(), BvExpr::SymAddr(_)) {
+                    if matches!(a.as_ref(), BvExpr::Const(0))
+                        && !matches!(b.as_ref(), BvExpr::SymAddr(_) | BvExpr::HeapHandle(_))
+                    {
                         return *b;
                     }
-                    if matches!(b.as_ref(), BvExpr::Const(0)) && !matches!(a.as_ref(), BvExpr::SymAddr(_)) {
+                    if matches!(b.as_ref(), BvExpr::Const(0))
+                        && !matches!(a.as_ref(), BvExpr::SymAddr(_) | BvExpr::HeapHandle(_))
+                    {
                         return *a;
                     }
                 }
@@ -499,10 +544,14 @@ impl BvExpr {
                     return BvExpr::Neg(Box::new(rb));
                 }
                 if op == "bvor" {
-                    if matches!(la, BvExpr::Const(0)) && !matches!(rb, BvExpr::SymAddr(_)) {
+                    if matches!(la, BvExpr::Const(0))
+                        && !matches!(rb, BvExpr::SymAddr(_) | BvExpr::HeapHandle(_))
+                    {
                         return rb;
                     }
-                    if matches!(rb, BvExpr::Const(0)) && !matches!(la, BvExpr::SymAddr(_)) {
+                    if matches!(rb, BvExpr::Const(0))
+                        && !matches!(la, BvExpr::SymAddr(_) | BvExpr::HeapHandle(_))
+                    {
                         return la;
                     }
                 }
@@ -648,6 +697,7 @@ impl BvExpr {
             BvExpr::Param(i) => format!("arg_{}", i),
             BvExpr::Const(v) => format!("#x{:016x}", *v as u64),
             BvExpr::SymAddr(s) => s.clone(),
+            BvExpr::HeapHandle(hid) => format!("__tv_heap_{}", hid.unsigned_abs()),
             BvExpr::Neg(e) => format!("(bvneg {})", e.to_smt()),
             BvExpr::BitNot(e) => format!("(bvnot {})", e.to_smt()),
             BvExpr::BoolNot(e) => format!(
@@ -848,11 +898,14 @@ pub(super) fn bv_and_bool(a: BvExpr, b: BvExpr) -> BvExpr {
     }
 }
 
-/// Declares symbolic `ptrtoint` address variables (`(_ BitVec 64)`) and emits strictly sound
-/// LLVM LangRef axioms: every non-null object address is `!= 0`, distinct non-`unnamed_addr`
-/// global base addresses (`__tv_p2i_g0_*`) are pairwise distinct, and distinct word offsets
-/// within the SAME non-`unnamed_addr` global are pairwise distinct (`unnamed_addr` globals and
-/// cross-global interior/one-past-the-end offsets receive ONLY `!= 0`).
+/// Declares symbolic `ptrtoint` / `$heap_` address variables (`(_ BitVec 64)`) and emits strictly
+/// sound LLVM LangRef axioms:
+/// - Non-null (`!= 0`) ONLY for positively non-null offset-0 bases (`__tv_p2i_g0_*`,
+///   `__tv_p2i_nn_*_p0`, `__tv_p2i_u_nn_*_p0`, `__tv_p2i_l_*_p0`, `__tv_heap_*`) — NEVER for
+///   `extern_weak`, `alias`, `ifunc`, undeclared globals (`__tv_p2i_any_*`), or non-zero offsets!
+/// - Pairwise `distinct` ONLY across positively defined, non-`unnamed_addr`, non-weak, non-alias,
+///   non-zero-sized global base addresses (`__tv_p2i_g0_*`) and safe non-wrapping word offsets
+///   within the SAME non-`unnamed_addr` base!
 pub(super) fn emit_sym_addr_decls_and_axioms(
     addrs: &std::collections::BTreeSet<String>,
     smt: &mut String,
@@ -861,27 +914,35 @@ pub(super) fn emit_sym_addr_decls_and_axioms(
         return;
     }
     let mut g0_bases: Vec<&str> = Vec::new();
-    let mut by_global: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut by_base: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for s in addrs {
         smt.push_str(&format!("(declare-const {} (_ BitVec 64))\n", s));
-        // Only offset-0 object/global addresses are unconditionally non-null; non-zero
-        // offsets without `inbounds` could wrap modulo 2^64 to 0 per LLVM LangRef.
-        if s.starts_with("__tv_p2i_g0_") || s.ends_with("_p0") {
+        if s.starts_with("__tv_p2i_g0_")
+            || s.starts_with("__tv_heap_")
+            || (s.ends_with("_p0")
+                && (s.starts_with("__tv_p2i_nn_")
+                    || s.starts_with("__tv_p2i_u_nn_")
+                    || s.starts_with("__tv_p2i_l_")))
+        {
             smt.push_str(&format!("(assert (not (= {} #x0000000000000000)))\n", s));
         }
         if let Some(hex) = s.strip_prefix("__tv_p2i_g0_") {
             g0_bases.push(s.as_str());
-            by_global.entry(hex).or_default().push(s.as_str());
-        } else if let Some(rest) = s.strip_prefix("__tv_p2i_go_")
+            by_base.entry(hex).or_default().push(s.as_str());
+        } else if let Some(rest) = s
+            .strip_prefix("__tv_p2i_go_")
+            .or_else(|| s.strip_prefix("__tv_p2i_nn_"))
+            .or_else(|| s.strip_prefix("__tv_p2i_any_"))
+            .or_else(|| s.strip_prefix("__tv_p2i_l_"))
             && let Some((hex, _)) = rest.split_once('_')
         {
-            by_global.entry(hex).or_default().push(s.as_str());
+            by_base.entry(hex).or_default().push(s.as_str());
         }
     }
     if g0_bases.len() >= 2 {
         smt.push_str(&format!("(assert (distinct {}))\n", g0_bases.join(" ")));
     }
-    for group in by_global.values() {
+    for group in by_base.values() {
         if group.len() >= 2 {
             smt.push_str(&format!("(assert (distinct {}))\n", group.join(" ")));
         }
@@ -1348,13 +1409,14 @@ impl SmtDagEmitter {
             BvExpr::Param(i) => return format!("arg_{}", i),
             BvExpr::Const(v) => return format!("#x{:016x}", *v as u64),
             BvExpr::SymAddr(s) => return s.clone(),
+            BvExpr::HeapHandle(hid) => return format!("__tv_heap_{}", hid.unsigned_abs()),
             _ => {}
         }
         if let Some(name) = self.memo.get(e) {
             return name.clone();
         }
         let body = match e {
-            BvExpr::Param(_) | BvExpr::Const(_) | BvExpr::SymAddr(_) => unreachable!(),
+            BvExpr::Param(_) | BvExpr::Const(_) | BvExpr::SymAddr(_) | BvExpr::HeapHandle(_) => unreachable!(),
             BvExpr::Neg(a) => format!("(bvneg {})", self.emit(a)),
             BvExpr::BitNot(a) => format!("(bvnot {})", self.emit(a)),
             BvExpr::BoolNot(_)

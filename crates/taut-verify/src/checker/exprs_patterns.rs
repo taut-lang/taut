@@ -1016,6 +1016,7 @@ impl CheckerCtx {
         span: Span,
     ) {
         let mut provided_map: BTreeMap<&str, &Expr> = BTreeMap::new();
+        let mut width_ok_map: BTreeMap<&str, bool> = BTreeMap::new();
         for (fname, fval) in fields {
             provided_map.insert(fname.as_str(), fval);
             if let Some(bfd) = bf.fields.iter().find(|f| f.name == *fname) {
@@ -1039,25 +1040,24 @@ impl CheckerCtx {
                         notes: vec![],
                         counterexample: BTreeMap::new(),
                     });
+                    width_ok_map.insert(fname.as_str(), false);
                 } else if !self.is_bool_ty(&expected_fty) {
-                    let max_v = if bfd.bits >= 64 {
-                        u64::MAX as i128
-                    } else {
-                        ((1u64 << bfd.bits) - 1) as i128
-                    };
-                    let abs = env.eval_abs_int(fval, None);
-                    if abs.interval.max < 0 || abs.interval.min > max_v {
-                        self.acc.diagnostics.push(Diagnostic {
-                            code: "E0410".into(),
-                            message: format!(
-                                "bitfield `{}.{}` ({}-bit) value out of range 0..={}",
-                                bf.name, fname, bfd.bits, max_v
-                            ),
-                            span: fval.span,
-                            notes: vec![],
-                            counterexample: BTreeMap::new(),
-                        });
-                    }
+                    let abs = self.eval_checked_expr_abs_int(fval, env);
+                    let wok = self.prove_bitfield_width_fit(
+                        &bf.name,
+                        fname,
+                        bfd.bits,
+                        &expected_fty,
+                        fval,
+                        abs,
+                        env,
+                        smt_int_vars,
+                        smt_premises,
+                        fval.span,
+                    );
+                    width_ok_map.insert(fname.as_str(), wok);
+                } else {
+                    width_ok_map.insert(fname.as_str(), true);
                 }
             } else {
                 self.acc.diagnostics.push(Diagnostic {
@@ -1073,31 +1073,49 @@ impl CheckerCtx {
             }
         }
         for bfd in &bf.fields {
-            if bfd.predicate.is_some() {
-                let expected_fty = bfd
-                    .ty
-                    .clone()
-                    .unwrap_or_else(|| bf.backing_ty.clone());
-                let is_bool = self.is_bool_ty(&expected_fty);
-                let val_expr = provided_map
-                    .get(bfd.name.as_str())
-                    .copied()
-                    .or(bfd.default.as_ref());
-                let default_fallback = Expr {
-                    kind: if is_bool {
-                        ExprKind::Bool(false)
-                    } else {
-                        ExprKind::Int(0)
-                    },
-                    span,
-                    id: Default::default(),
-                };
-                let eff = val_expr.unwrap_or(&default_fallback);
-                let babs = if is_bool {
-                    AbsInt::unbounded()
+            let expected_fty = bfd
+                .ty
+                .clone()
+                .unwrap_or_else(|| bf.backing_ty.clone());
+            let is_bool = self.is_bool_ty(&expected_fty);
+            let val_expr = provided_map
+                .get(bfd.name.as_str())
+                .copied()
+                .or(bfd.default.as_ref());
+            let default_fallback = Expr {
+                kind: if is_bool {
+                    ExprKind::Bool(false)
                 } else {
-                    env.eval_abs_int(eff, None)
-                };
+                    ExprKind::Int(0)
+                },
+                span,
+                id: Default::default(),
+            };
+            let eff = val_expr.unwrap_or(&default_fallback);
+            let babs = if is_bool {
+                AbsInt::unbounded()
+            } else {
+                self.eval_checked_expr_abs_int(eff, env)
+            };
+            let width_ok = if let Some(&ok) = width_ok_map.get(bfd.name.as_str()) {
+                ok
+            } else if is_bool {
+                true
+            } else {
+                self.prove_bitfield_width_fit(
+                    &bf.name,
+                    &bfd.name,
+                    bfd.bits,
+                    &expected_fty,
+                    eff,
+                    babs,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    eff.span,
+                )
+            };
+            if bfd.predicate.is_some() && width_ok {
                 self.verify_bitfield_field_predicate(
                     bf,
                     bfd,
@@ -1109,6 +1127,170 @@ impl CheckerCtx {
                     var_types,
                     eff.span,
                 );
+            }
+        }
+    }
+
+    /// Fail-closed bitfield width-fit check (`0 <= eff <= (1 << bits) - 1`).
+    /// Must succeed BEFORE any `where` predicate is verified against the untruncated expression
+    /// so partially out-of-range values (e.g. `[15, 16]` on a 4-bit field where `16 & 15 == 0`)
+    /// can NEVER certify a refinement via untruncated arithmetic!
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn prove_bitfield_width_fit(
+        &mut self,
+        owner_name: &str,
+        field_name: &str,
+        bits: u32,
+        expected_fty: &TypeExpr,
+        eff: &Expr,
+        babs: AbsInt,
+        _env: &L0Env,
+        smt_int_vars: &BTreeSet<String>,
+        smt_premises: &[(Expr, BTreeMap<String, String>)],
+        diag_span: Span,
+    ) -> bool {
+        let max_v: i128 = if bits >= 64 {
+            u64::MAX as i128
+        } else {
+            ((1u64 << bits) - 1) as i128
+        };
+        if babs.interval.min >= 0 && babs.interval.max <= max_v {
+            return true;
+        }
+        if babs.interval.max < 0 || babs.interval.min > max_v {
+            self.acc.diagnostics.push(Diagnostic {
+                code: "E0410".into(),
+                message: format!(
+                    "bitfield `{}.{}` ({}-bit) value out of range 0..={}",
+                    owner_name, field_name, bits, max_v
+                ),
+                span: diag_span,
+                notes: vec![],
+                counterexample: BTreeMap::new(),
+            });
+            return false;
+        }
+        // Uncertain L0 interval (e.g. `[15, 16]` or symbolic): verify exact fit in SMT fail-closed!
+        let bsym = self.fresh_internal_name(&format!("__bfw_{}", field_name));
+        let field_sk = self
+            .repr_scalar_kind_of_ty(expected_fty)
+            .filter(|sk| sk.is_int());
+        let mut local_vars = smt_int_vars.clone();
+        local_vars.insert(bsym.clone());
+        let resolved_eff = self.replace_call_ret_syms(eff);
+        let mut local_premises = smt_premises.to_vec();
+        local_premises.push((
+            Self::make_bind_eq(bsym.clone(), resolved_eff, eff.span),
+            BTreeMap::new(),
+        ));
+        let mut q = self.new_smt_query();
+        self.declare_query_vars(&mut q, &local_vars);
+        if let Some(sk) = field_sk {
+            q.set_int_var_kind(bsym.clone(), sk);
+        }
+        for (p, sm) in &local_premises {
+            let _ = q.add_premise_expr(p, sm);
+        }
+        let ge_zero = Expr {
+            kind: ExprKind::Binary {
+                op: BinOp::Ge,
+                left: Box::new(Expr {
+                    kind: ExprKind::Ident(bsym.clone()),
+                    span: diag_span,
+                    id: Default::default(),
+                }),
+                right: Box::new(Expr {
+                    kind: ExprKind::Int(0),
+                    span: diag_span,
+                    id: Default::default(),
+                }),
+            },
+            span: diag_span,
+            id: Default::default(),
+        };
+        let goal = if bits < 64 {
+            let le_max = Expr {
+                kind: ExprKind::Binary {
+                    op: BinOp::Le,
+                    left: Box::new(Expr {
+                        kind: ExprKind::Ident(bsym),
+                        span: diag_span,
+                        id: Default::default(),
+                    }),
+                    right: Box::new(Expr {
+                        kind: ExprKind::Int(max_v as i64),
+                        span: diag_span,
+                        id: Default::default(),
+                    }),
+                },
+                span: diag_span,
+                id: Default::default(),
+            };
+            Expr {
+                kind: ExprKind::Binary {
+                    op: BinOp::And,
+                    left: Box::new(ge_zero),
+                    right: Box::new(le_max),
+                },
+                span: diag_span,
+                id: Default::default(),
+            }
+        } else {
+            ge_zero
+        };
+        if let Err(e) = q.set_goal_expr(&goal, &BTreeMap::new()) {
+            self.acc.diagnostics.push(Diagnostic {
+                code: "E0410".into(),
+                message: format!(
+                    "bitfield `{}.{}` ({}-bit) value not proved in range 0..={}",
+                    owner_name, field_name, bits, max_v
+                ),
+                span: diag_span,
+                notes: vec![e],
+                counterexample: BTreeMap::new(),
+            });
+            return false;
+        }
+        if let Some(ce) = q.try_probe_counterexample() {
+            self.acc.diagnostics.push(Diagnostic {
+                code: "E0410".into(),
+                message: format!(
+                    "bitfield `{}.{}` ({}-bit) value out of range 0..={}",
+                    owner_name, field_name, bits, max_v
+                ),
+                span: diag_span,
+                notes: vec!["concrete counterexample violates bitfield width".into()],
+                counterexample: ce,
+            });
+            return false;
+        }
+        match q.solve() {
+            SmtOutcome::Proved => true,
+            SmtOutcome::Counterexample(ce) => {
+                self.acc.diagnostics.push(Diagnostic {
+                    code: "E0410".into(),
+                    message: format!(
+                        "bitfield `{}.{}` ({}-bit) value out of range 0..={}",
+                        owner_name, field_name, bits, max_v
+                    ),
+                    span: diag_span,
+                    notes: vec!["value may overflow bitfield width and truncate".into()],
+                    counterexample: ce,
+                });
+                false
+            }
+            SmtOutcome::Unknown(reason) => {
+                self.acc.diagnostics.push(Diagnostic {
+                    code: "E0410".into(),
+                    message: format!(
+                        "bitfield `{}.{}` ({}-bit) value not proved in range 0..={}",
+                        owner_name, field_name, bits, max_v
+                    ),
+                    span: diag_span,
+                    notes: vec![reason],
+                    counterexample: BTreeMap::new(),
+                });
+                false
             }
         }
     }

@@ -1214,24 +1214,19 @@ impl CheckerCtx {
                         });
                     } else if let Some(bw) = fdecl.bit_width {
                         if !self.is_bool_ty(&expected_fty) {
-                            let max_v = if bw >= 64 {
-                                u64::MAX as i128
-                            } else {
-                                ((1u64 << bw) - 1) as i128
-                            };
                             let abs = self.eval_checked_expr_abs_int(fval, env);
-                            if abs.interval.max < 0 || abs.interval.min > max_v {
-                                self.acc.diagnostics.push(Diagnostic {
-                                    code: "E0410".into(),
-                                    message: format!(
-                                        "bitfield `{}.{}` ({}-bit) value out of range 0..={}",
-                                        rec.name, fname, bw, max_v
-                                    ),
-                                    span: fval.span,
-                                    notes: vec![],
-                                    counterexample: BTreeMap::new(),
-                                });
-                            }
+                            let _ = self.prove_bitfield_width_fit(
+                                &rec.name,
+                                fname,
+                                bw,
+                                &expected_fty,
+                                fval,
+                                abs,
+                                env,
+                                smt_int_vars,
+                                smt_premises,
+                                fval.span,
+                            );
                         }
                     }
                 } else {

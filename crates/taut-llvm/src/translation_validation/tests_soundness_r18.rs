@@ -738,3 +738,488 @@ exit:
         rep_p1_6
     );
 }
+
+#[test]
+fn r20_part_b2_alias_weak_heap_handle_gep_cow_list_and_loop_regressions() {
+    let zero_prog = taut_syntax::parse("pub pure fn ret_zero() Int { 0 }").expect("parse");
+    let one_prog = taut_syntax::parse("pub pure fn ret_one() Int { 1 }").expect("parse");
+    let ret99_prog = taut_syntax::parse("pub pure fn ret_99() Int { 99 }").expect("parse");
+    let id_prog = taut_syntax::parse("pub pure fn id(x Int) Int { x }").expect("parse");
+    let zero1_prog = taut_syntax::parse("pub pure fn ret_zero1(x Int) Int { 0 }").expect("parse");
+
+    // 1. P0-1a: LLVM `alias` (`@a = internal alias i64, ptr @g`) MUST NOT be asserted distinct from `@g`!
+    let alias_p2i_ir = r#"
+@g = internal global i64 0
+@a = internal alias i64, ptr @g
+
+define i64 @taut_fn_ret_zero() {
+entry:
+  %x = ptrtoint ptr @a to i64
+  %y = ptrtoint ptr @g to i64
+  %eq = icmp eq i64 %x, %y
+  %r = zext i1 %eq to i64
+  ret i64 %r
+}
+"#;
+    let rep_alias_p2i =
+        validate_program_lowering_with_opts(&zero_prog, alias_p2i_ir, true).unwrap();
+    assert!(
+        !rep_alias_p2i.ok && rep_alias_p2i.failed == 1,
+        "R19 B2a P0-1a: `ptrtoint @alias == ptrtoint @target` MUST NOT prove false: {:?}",
+        rep_alias_p2i
+    );
+
+    let alias_ptr_ir = r#"
+@g = internal global i64 0
+@a = internal alias i64, ptr @g
+
+define i64 @taut_fn_ret_zero() {
+entry:
+  %eq = icmp eq ptr @a, @g
+  %r = zext i1 %eq to i64
+  ret i64 %r
+}
+"#;
+    let rep_alias_ptr =
+        validate_program_lowering_with_opts(&zero_prog, alias_ptr_ir, true).unwrap();
+    assert!(
+        !rep_alias_ptr.ok && rep_alias_ptr.failed == 1,
+        "R19 B2a P0-1a: `icmp eq ptr @alias, @target` MUST NOT prove false: {:?}",
+        rep_alias_ptr
+    );
+
+    // 2. P0-1b: LLVM `extern_weak` (`@w = extern_weak global i64`) MAY be null (`0`)!
+    let weak_p2i_ir = r#"
+@w = extern_weak global i64
+
+define i64 @taut_fn_ret_one() {
+entry:
+  %x = ptrtoint ptr @w to i64
+  %ne = icmp ne i64 %x, 0
+  %r = zext i1 %ne to i64
+  ret i64 %r
+}
+"#;
+    let rep_weak_p2i = validate_program_lowering_with_opts(&one_prog, weak_p2i_ir, true).unwrap();
+    assert!(
+        !rep_weak_p2i.ok && rep_weak_p2i.failed == 1,
+        "R19 B2a P0-1b: `ptrtoint @extern_weak != 0` MUST NOT prove true: {:?}",
+        rep_weak_p2i
+    );
+
+    let weak_ptr_ir = r#"
+@w = extern_weak global i64
+
+define i64 @taut_fn_ret_one() {
+entry:
+  %ne = icmp ne ptr @w, null
+  %r = zext i1 %ne to i64
+  ret i64 %r
+}
+"#;
+    let rep_weak_ptr = validate_program_lowering_with_opts(&one_prog, weak_ptr_ir, true).unwrap();
+    assert!(
+        !rep_weak_ptr.ok && rep_weak_ptr.failed == 1,
+        "R19 B2a P0-1b: `icmp ne ptr @extern_weak, null` MUST NOT prove true: {:?}",
+        rep_weak_ptr
+    );
+
+    // 3. P0-1c: Zero-sized globals (`{}`) MAY share an address and MUST NOT get `distinct`!
+    let zst_ir = r#"
+@z1 = internal global {} zeroinitializer
+@z2 = internal global {} zeroinitializer
+
+define i64 @taut_fn_ret_zero() {
+entry:
+  %x = ptrtoint ptr @z1 to i64
+  %y = ptrtoint ptr @z2 to i64
+  %eq = icmp eq i64 %x, %y
+  %r = zext i1 %eq to i64
+  ret i64 %r
+}
+"#;
+    let rep_zst = validate_program_lowering_with_opts(&zero_prog, zst_ir, true).unwrap();
+    assert!(
+        !rep_zst.ok && rep_zst.failed == 1,
+        "R19 B2a P0-1c: zero-sized globals `@z1`, `@z2` MUST NOT prove distinct: {:?}",
+        rep_zst
+    );
+
+    // 4. P0-2: Raw integer literal equal to `next_ptr_id` (`-6917529027641081856` = -0x6000_0000_0000_0000)
+    //    or `+8` (`-6917529027641081848`) MUST NEVER forge a `$heap_` handle in `inttoptr` or `__tn_rc_tag`!
+    let forge_inttoptr_ir = r#"
+define i64 @taut_fn_ret_99() {
+entry:
+  %h = call i64 @taut_rc_alloc(i64 99, i64 2)
+  %fake = add i64 0, -6917529027641081848
+  %p = inttoptr i64 %fake to ptr
+  %v = load i64, ptr %p, align 8
+  ret i64 %v
+}
+"#;
+    let rep_forge_p =
+        validate_program_lowering_with_opts(&ret99_prog, forge_inttoptr_ir, true).unwrap();
+    assert!(
+        !rep_forge_p.ok && rep_forge_p.failed == 1,
+        "R19 B2a P0-2a: raw integer `-6917529027641081848` MUST NOT forge `$heap_` in `inttoptr`: {:?}",
+        rep_forge_p
+    );
+
+    let forge_tag_ir = r#"
+define i64 @taut_fn_ret_99() {
+entry:
+  %h = call i64 @taut_rc_alloc(i64 99, i64 2)
+  %fake = add i64 0, -6917529027641081856
+  %t = call i64 @__tn_rc_tag(i64 %fake)
+  ret i64 %t
+}
+"#;
+    let rep_forge_t = validate_program_lowering_with_opts(&ret99_prog, forge_tag_ir, true).unwrap();
+    assert!(
+        !rep_forge_t.ok && rep_forge_t.proved == 0,
+        "R19 B2a P0-2b: raw integer `-6917529027641081856` MUST NOT forge `$heap_` in `__tn_rc_tag`: {:?}",
+        rep_forge_t
+    );
+
+    let authentic_heap_ir = r#"
+define i64 @taut_fn_ret_99() {
+entry:
+  %h = call i64 @taut_rc_alloc(i64 7, i64 2)
+  %d = add nuw i64 %h, 40
+  %p = inttoptr i64 %d to ptr
+  store i64 99, ptr %p, align 8
+  %v = call i64 @__tn_slot_get(i64 %h, i64 0)
+  ret i64 %v
+}
+"#;
+    let rep_auth_heap =
+        validate_program_lowering_with_opts(&ret99_prog, authentic_heap_ir, true).unwrap();
+    assert!(
+        rep_auth_heap.ok && rep_auth_heap.proved == 1,
+        "R19 B2a P0-2c positive control: authentic `HeapHandle + 40` -> `inttoptr` -> `__tn_slot_get` must prove: {:?}",
+        rep_auth_heap
+    );
+
+    // 5. P0-3: Huge GEP word offset `2^61` (`2305843009213693952`, wrapping `8 * 2^61 == 0 mod 2^64`)
+    //    MUST fail closed (NEVER fold `%b == %p` to false)!
+    let wrap_gep_ir = r#"
+define i64 @taut_fn_ret_zero() {
+entry:
+  %b = alloca i64, align 8
+  %p = getelementptr i64, ptr %b, i64 2305843009213693952
+  %a = ptrtoint ptr %b to i64
+  %c = ptrtoint ptr %p to i64
+  %eq = icmp eq i64 %a, %c
+  %r = zext i1 %eq to i64
+  ret i64 %r
+}
+"#;
+    let rep_wrap_gep = validate_program_lowering_with_opts(&zero_prog, wrap_gep_ir, true).unwrap();
+    assert!(
+        !rep_wrap_gep.ok && rep_wrap_gep.failed == 1,
+        "R19 B2a P0-3: wrapping GEP offset `2^61` MUST fail closed: {:?}",
+        rep_wrap_gep
+    );
+
+    // 6. P0-4: Nested array GEP `[2 x [2 x i64]]` with 3 indices MUST fail closed (NEVER discard `i64 1`)!
+    let nested_gep_ir = r#"
+define i64 @taut_fn_ret_zero() {
+entry:
+  %b = alloca [2 x [2 x i64]], align 8
+  store i64 0, ptr %b, align 8
+  %p = getelementptr [2 x [2 x i64]], ptr %b, i64 0, i64 0, i64 1
+  store i64 7, ptr %p, align 8
+  %v = load i64, ptr %b, align 8
+  ret i64 %v
+}
+"#;
+    let rep_nested_gep =
+        validate_program_lowering_with_opts(&zero_prog, nested_gep_ir, true).unwrap();
+    assert!(
+        !rep_nested_gep.ok && rep_nested_gep.failed == 1,
+        "R19 B2a P0-4: nested `[2 x [2 x i64]]` 3-index GEP MUST fail closed: {:?}",
+        rep_nested_gep
+    );
+
+    // 7. P1-1: `__tn_rc_ensure_unique` MUST preserve symbolic header tag (never fabricate `0`)
+    //    and MUST fail closed when header length is symbolic!
+    let cow_sym_tag_ir = r#"
+define i64 @taut_fn_ret_zero1(i64 %arg_0) {
+entry:
+  %h = call i64 @taut_rc_alloc(i64 7, i64 2)
+  %tp_i = add nuw i64 %h, 8
+  %tp = inttoptr i64 %tp_i to ptr
+  store i64 %arg_0, ptr %tp, align 8
+  %h2 = call i64 @__tn_rc_ensure_unique(i64 %h)
+  %t = call i64 @__tn_rc_tag(i64 %h2)
+  ret i64 %t
+}
+"#;
+    let rep_cow_bad =
+        validate_program_lowering_with_opts(&zero1_prog, cow_sym_tag_ir, true).unwrap();
+    assert!(
+        !rep_cow_bad.ok && rep_cow_bad.failed == 1,
+        "R19 B2a P1-1a: `__tn_rc_ensure_unique` with symbolic tag MUST NOT fabricate 0: {:?}",
+        rep_cow_bad
+    );
+    let cow_sym_tag_id_ir = cow_sym_tag_ir.replace("@taut_fn_ret_zero1", "@taut_fn_id");
+    let rep_cow_id =
+        validate_program_lowering_with_opts(&id_prog, &cow_sym_tag_id_ir, true).unwrap();
+    assert!(
+        rep_cow_id.ok && rep_cow_id.proved == 1,
+        "R19 B2a P1-1b positive control: `__tn_rc_ensure_unique` must preserve symbolic tag `arg_0`: {:?}",
+        rep_cow_id
+    );
+
+    let cow_sym_len_ir = r#"
+define i64 @taut_fn_ret_zero1(i64 %arg_0) {
+entry:
+  %h = call i64 @taut_rc_alloc(i64 7, i64 2)
+  %lp_i = add nuw i64 %h, 16
+  %lp = inttoptr i64 %lp_i to ptr
+  store i64 %arg_0, ptr %lp, align 8
+  %h2 = call i64 @__tn_rc_ensure_unique(i64 %h)
+  ret i64 0
+}
+"#;
+    let rep_cow_len =
+        validate_program_lowering_with_opts(&zero1_prog, cow_sym_len_ir, true).unwrap();
+    assert!(
+        !rep_cow_len.ok && rep_cow_len.failed == 1,
+        "R19 B2a P1-1c: `__tn_rc_ensure_unique` with symbolic length MUST fail closed: {:?}",
+        rep_cow_len
+    );
+
+    // 8. P1-2: Symbolic list indexing MUST NOT silently return `elems[len - 1]` for OOB indices!
+    let sel_no_oob_prog = taut_syntax::parse(
+        "pub pure fn sel(i Int) Int { if i == 0 { 10 } else { 20 } }",
+    )
+    .expect("parse");
+    let sel_with_oob_prog = taut_syntax::parse(
+        "pub pure fn sel(i Int) Int { if i == 0 { 10 } else if i == 1 { 20 } else { 0 } }",
+    )
+    .expect("parse");
+    let sel_req_prog = taut_syntax::parse(
+        "fn sel(i Int) Int requires i >= 0 && i < 2 { if i == 0 { 10 } else { 20 } }",
+    )
+    .expect("parse");
+
+    let list_get_unchecked_ir = r#"
+define i64 @taut_fn_sel(i64 %arg_0) {
+entry:
+  %l = call i64 @taut_rc_alloc(i64 3, i64 2)
+  %d0 = add nuw i64 %l, 40
+  %p0 = inttoptr i64 %d0 to ptr
+  store i64 10, ptr %p0, align 8
+  %d1 = add nuw i64 %l, 48
+  %p1 = inttoptr i64 %d1 to ptr
+  store i64 20, ptr %p1, align 8
+  %v = call i64 @__tn_list_get_unchecked(i64 %l, i64 %arg_0)
+  ret i64 %v
+}
+"#;
+    let rep_unck_oob =
+        validate_program_lowering_with_opts(&sel_no_oob_prog, list_get_unchecked_ir, true).unwrap();
+    assert!(
+        !rep_unck_oob.ok && rep_unck_oob.failed == 1,
+        "R19 B2a P1-2a: unconstrained `__tn_list_get_unchecked` MUST fail bounds check: {:?}",
+        rep_unck_oob
+    );
+    let list_get_unchecked_internal_ir =
+        list_get_unchecked_ir.replace("define i64 @taut_fn_sel", "define internal i64 @taut_fn_sel");
+    let rep_unck_ok =
+        validate_program_lowering_with_opts(&sel_req_prog, &list_get_unchecked_internal_ir, true)
+            .unwrap();
+    assert!(
+        rep_unck_ok.ok && rep_unck_ok.proved == 1,
+        "R19 B2a P1-2b positive control: internal `requires 0 <= i < 2` `__tn_list_get_unchecked` must prove: {:?}",
+        rep_unck_ok
+    );
+
+    let list_get_checked_ir = list_get_unchecked_ir.replace("@__tn_list_get_unchecked", "@__tn_list_get");
+    let rep_chk_mismatch =
+        validate_program_lowering_with_opts(&sel_no_oob_prog, &list_get_checked_ir, true).unwrap();
+    assert!(
+        !rep_chk_mismatch.ok && rep_chk_mismatch.failed == 1,
+        "R19 B2a P1-2c: `__tn_list_get` returns 0 on OOB (`!= 20`) and MUST fail mismatch: {:?}",
+        rep_chk_mismatch
+    );
+    let rep_chk_ok =
+        validate_program_lowering_with_opts(&sel_with_oob_prog, &list_get_checked_ir, true)
+            .unwrap();
+    assert!(
+        rep_chk_ok.ok && rep_chk_ok.proved == 1,
+        "R19 B2a P1-2d positive control: `__tn_list_get` returning 0 on OOB matches `0` fallback: {:?}",
+        rep_chk_ok
+    );
+
+    // 9. B2b P1: Heap `enum_slots` carrying `SymAddr` inside a cutpoint loop MUST fail closed!
+    let loop_prog = taut_syntax::parse(
+        r#"
+pub pure fn count_up(n Int) Int {
+    var i = 0
+    while i < n {
+        i += 1
+    }
+    i
+}
+"#,
+    )
+    .expect("parse");
+    let loop_enum_symaddr_ir = r#"
+@A = global i64 0
+
+define i64 @taut_fn_count_up(i64 %arg_0) {
+entry:
+  %v_n_0 = alloca i64, align 8
+  %v_i_1 = alloca i64, align 8
+  store i64 %arg_0, ptr %v_n_0, align 8
+  store i64 0, ptr %v_i_1, align 8
+  %h = call i64 @taut_rc_alloc(i64 1, i64 2)
+  %d0 = add nuw i64 %h, 40
+  %p0 = inttoptr i64 %d0 to ptr
+  %a0 = ptrtoint ptr @A to i64
+  store i64 %a0, ptr %p0, align 8
+  br label %hdr
+hdr:
+  %iv = load i64, ptr %v_i_1, align 8
+  %nv = load i64, ptr %v_n_0, align 8
+  %cmp = icmp slt i64 %iv, %nv
+  br i1 %cmp, label %body, label %exit
+body:
+  %iv_b = load i64, ptr %v_i_1, align 8
+  %prev = call i64 @__tn_slot_get(i64 %h, i64 0)
+  %nz = icmp ne i64 %prev, 0
+  %inc = zext i1 %nz to i64
+  store i64 0, ptr %p0, align 8
+  %nxt = add i64 %iv_b, %inc
+  store i64 %nxt, ptr %v_i_1, align 8
+  br label %hdr
+exit:
+  %out = load i64, ptr %v_i_1, align 8
+  ret i64 %out
+}
+"#;
+    let rep_enum_sym =
+        validate_program_lowering_with_opts(&loop_prog, loop_enum_symaddr_ir, false).unwrap();
+    assert!(
+        !rep_enum_sym.ok && rep_enum_sym.failed == 1,
+        "R19 B2b P1: cutpoint loop carrying/symbolizing `SymAddr` in heap `enum_slots` MUST fail closed: {:?}",
+        rep_enum_sym
+    );
+
+    // 10. B2b P2: Closed-form loop induction MUST declare & axiomatize `SymAddr` appearing in
+    //     `post_assume_checks` / `post_bv` (defined `@g != 0` proves; `extern_weak @w != 0` fails closed)!
+    let sum_prog = taut_syntax::parse(
+        r#"
+pub pure fn sum_to(n Int) Int {
+    var i = 0
+    var s = 0
+    while i < n {
+        s = s + 1
+        i = i + 1
+    }
+    s
+}
+"#,
+    )
+    .expect("parse");
+    let pre_sum_ir = crate::llvm_aot::emit_llvm_ir_with_options(&sum_prog, false).expect("emit pre");
+    let closed_form_defined_g_ir = r#"
+@g = internal global i64 0
+
+define i64 @taut_fn_sum_to(i64 %arg_0) {
+entry:
+  %a = ptrtoint ptr @g to i64
+  %nz = icmp ne i64 %a, 0
+  call void @llvm.assume(i1 %nz)
+  %pos = icmp sgt i64 %arg_0, 0
+  %r = select i1 %pos, i64 %arg_0, i64 0
+  ret i64 %r
+}
+"#;
+    let rep_cf_ok = validate_post_opt_ir_with_opts(
+        &sum_prog,
+        &pre_sum_ir,
+        closed_form_defined_g_ir,
+        "O2",
+        "test",
+        false,
+    )
+    .unwrap();
+    assert!(
+        rep_cf_ok.ok && rep_cf_ok.proved_mir_vs_post_opt == 1,
+        "R19 B2b P2a positive control: closed-form loop with `assume(@g != 0)` must declare SymAddr and prove: {:?}",
+        rep_cf_ok
+    );
+
+    let closed_form_weak_w_ir = r#"
+@w = extern_weak global i64
+
+define i64 @taut_fn_sum_to(i64 %arg_0) {
+entry:
+  %a = ptrtoint ptr @w to i64
+  %nz = icmp ne i64 %a, 0
+  call void @llvm.assume(i1 %nz)
+  %pos = icmp sgt i64 %arg_0, 0
+  %r = select i1 %pos, i64 %arg_0, i64 0
+  ret i64 %r
+}
+"#;
+    let rep_cf_weak = validate_post_opt_ir_with_opts(
+        &sum_prog,
+        &pre_sum_ir,
+        closed_form_weak_w_ir,
+        "O2",
+        "test",
+        false,
+    )
+    .unwrap();
+    assert!(
+        !rep_cf_weak.ok && rep_cf_weak.failed == 1,
+        "R19 B2b P2b negative control: closed-form loop with `assume(@extern_weak != 0)` MUST fail closed: {:?}",
+        rep_cf_weak
+    );
+
+    // 11. Self-audit hardening: independently encoded returning `HeapHandle` (`taut_rc_alloc(1, 2)`
+    //     vs `taut_rc_alloc(999, 4)`) MUST NOT prove equivalent in pre-vs-post TV, and returning
+    //     derived heap handle arithmetic (`lshr %h, 63`) MUST fail closed!
+    let pre_heap_ir = r#"
+define i64 @taut_fn_ret_zero() {
+entry:
+  %h = call i64 @taut_rc_alloc(i64 1, i64 2)
+  ret i64 %h
+}
+"#;
+    let post_heap_ir = r#"
+define i64 @taut_fn_ret_zero() {
+entry:
+  %h = call i64 @taut_rc_alloc(i64 999, i64 4)
+  ret i64 %h
+}
+"#;
+    let rep_heap_escape =
+        validate_post_opt_ir_with_opts(&zero_prog, pre_heap_ir, post_heap_ir, "O2", "test", false)
+            .unwrap();
+    assert!(
+        rep_heap_escape.proved_mir_vs_post_opt == 0 && rep_heap_escape.proved_pre_vs_post_opt == 0,
+        "R20 self-audit: independently encoded escaping `HeapHandle` MUST NEVER prove pre==post: {:?}",
+        rep_heap_escape
+    );
+
+    let derived_heap_ret_ir = r#"
+define i64 @taut_fn_ret_one() {
+entry:
+  %h = call i64 @taut_rc_alloc(i64 1, i64 2)
+  %b = lshr i64 %h, 63
+  ret i64 %b
+}
+"#;
+    let rep_derived_heap =
+        validate_program_lowering_with_opts(&one_prog, derived_heap_ret_ir, true).unwrap();
+    assert!(
+        !rep_derived_heap.ok && rep_derived_heap.failed == 1,
+        "R20 self-audit: derived heap handle `lshr %h, 63` MUST fail closed: {:?}",
+        rep_derived_heap
+    );
+}

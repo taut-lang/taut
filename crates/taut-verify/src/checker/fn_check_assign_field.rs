@@ -178,109 +178,33 @@ impl CheckerCtx {
                                         }
                                         if let Some(bw) = fdecl.bit_width {
                                             if !self.is_bool_ty(&fdecl.ty) {
-                                                let max_v = if bw >= 64 {
-                                                    u64::MAX as i128
-                                                } else {
-                                                    ((1u64 << bw) - 1) as i128
-                                                };
                                                 let babs = self.eval_checked_expr_abs_int(&new_val_expr, env);
-                                                if babs.interval.max < 0 || babs.interval.min > max_v {
-                                                    self.acc.diagnostics.push(Diagnostic {
-                                                        code: "E0410".into(),
-                                                        message: format!(
-                                                            "bitfield `{}.{}` ({}-bit) value out of range 0..={}",
-                                                            rec.name, field, bw, max_v
-                                                        ),
-                                                        span: *span,
-                                                        notes: vec![],
-                                                        counterexample: BTreeMap::new(),
-                                                    });
-                                                }
+                                                let _ = self.prove_bitfield_width_fit(
+                                                    &rec.name,
+                                                    field,
+                                                    bw,
+                                                    &eff_fty,
+                                                    &new_val_expr,
+                                                    babs,
+                                                    env,
+                                                    smt_int_vars,
+                                                    smt_premises,
+                                                    *span,
+                                                );
                                             }
                                         }
-                                        if let Some(bop) = assign_op_to_binop(*op) {
-                                            let f_is_float = self.is_float_ty(&eff_fty);
-                                            if !f_is_float {
-                                                let target_sk = self.scalar_kind_of_ty(&eff_fty);
-                                                let ty_dep = self.type_depends_on_active_tparam(&eff_fty);
-                                                if matches!(bop, BinOp::Add | BinOp::Sub | BinOp::Mul) {
-                                                    if self.fn_state.in_wrapping {
-                                                        if stmt_id.is_valid() {
-                                                            self.acc.hir.wrapping_arith_nodes.insert(*stmt_id);
-                                                        }
-                                                    } else if crate::mir::prove_binop_no_overflow(bop, target, value, target_sk, env) {
-                                                        self.record_proved_no_overflow(*stmt_id, ty_dep);
-                                                        if let Some(rule) = self.try_audit_overflow_farkas(
-                                                            bop,
-                                                            target,
-                                                            value,
-                                                            target_sk,
-                                                            env,
-                                                        ) {
-                                                            self.record_farkas_audit(
-                                                                format!("overflow-free field `{:?}` (nsw)", bop),
-                                                                rule,
-                                                            );
-                                                        }
-                                                    } else {
-                                                        self.check_strict_binop_overflow(
-                                                            *stmt_id,
-                                                            bop,
-                                                            target,
-                                                            value,
-                                                            target_sk,
-                                                            ty_dep,
-                                                            cur_fn,
-                                                            env,
-                                                            smt_int_vars,
-                                                            smt_premises,
-                                                            *span,
-                                                        );
-                                                    }
-                                                } else if matches!(bop, BinOp::Div | BinOp::Mod) {
-                                                    let denom = env.eval_abs_int(value, None);
-                                                    if !denom.non_zero {
-                                                        self.acc.diagnostics.push(Diagnostic {
-                                                            code: "E0430".into(),
-                                                            message: "potential division by zero in `/=`: denominator is not proved NonZero".into(),
-                                                            span: *span,
-                                                            notes: vec!["guard denominator with `if denom != 0`".into()],
-                                                            counterexample: BTreeMap::new(),
-                                                        });
-                                                    } else {
-                                                        self.record_proved_nonzero_div(*stmt_id, ty_dep);
-                                                        if let Some(rule) = self.try_audit_nonzero_div_farkas(value, env) {
-                                                            self.record_farkas_audit("field `/=` denominator != 0", rule);
-                                                        }
-                                                    }
-                                                    self.check_signed_div_overflow_safety(
-                                                        *stmt_id,
-                                                        target,
-                                                        value,
-                                                        target_sk,
-                                                        ty_dep,
-                                                        cur_fn,
-                                                        env,
-                                                        smt_int_vars,
-                                                        smt_premises,
-                                                        *span,
-                                                    );
-                                                } else if matches!(bop, BinOp::Shl | BinOp::Shr) {
-                                                    self.check_shift_count_safety(
-                                                        *stmt_id,
-                                                        bop,
-                                                        value,
-                                                        target_sk,
-                                                        ty_dep,
-                                                        cur_fn,
-                                                        env,
-                                                        smt_int_vars,
-                                                        smt_premises,
-                                                        *span,
-                                                    );
-                                                }
-                                            }
-                                        }
+                                        self.check_compound_field_assign_arith_safety(
+                                            *stmt_id,
+                                            op,
+                                            target,
+                                            value,
+                                            &eff_fty,
+                                            cur_fn,
+                                            env,
+                                            smt_int_vars,
+                                            smt_premises,
+                                            *span,
+                                        );
                                         let f_sk = field_decl.and_then(|f| self.float_scalar_of_ty(&f.ty));
                                         let dst_lk = format!("__len__{}__{}", var, field);
                                         let old_field_len = env.get_int(&dst_lk);
@@ -576,6 +500,8 @@ impl CheckerCtx {
                                         self.check_and_update_bitfield_field_assign(
                                             &bf,
                                             Some(var.as_str()),
+                                            *stmt_id,
+                                            cur_fn,
                                             target,
                                             obj,
                                             field,
@@ -687,6 +613,34 @@ impl CheckerCtx {
                                                 notes: vec![],
                                                 counterexample: BTreeMap::new(),
                                             });
+                                        } else if let Some(bw) = fdecl.bit_width {
+                                            if !self.is_bool_ty(&fty) {
+                                                let new_val_expr = match assign_op_to_binop(*op) {
+                                                    None => value.clone(),
+                                                    Some(bop) => Expr {
+                                                        kind: ExprKind::Binary {
+                                                            op: bop,
+                                                            left: Box::new(target.clone()),
+                                                            right: Box::new(value.clone()),
+                                                        },
+                                                        span: *span,
+                                                        id: Default::default(),
+                                                    },
+                                                };
+                                                let babs = self.eval_checked_expr_abs_int(&new_val_expr, env);
+                                                let _ = self.prove_bitfield_width_fit(
+                                                    &rec.name,
+                                                    field,
+                                                    bw,
+                                                    &fty,
+                                                    &new_val_expr,
+                                                    babs,
+                                                    env,
+                                                    smt_int_vars,
+                                                    smt_premises,
+                                                    *span,
+                                                );
+                                            }
                                         }
                                     } else {
                                         self.acc.diagnostics.push(Diagnostic {
@@ -701,6 +655,8 @@ impl CheckerCtx {
                                     self.check_and_update_bitfield_field_assign(
                                         &bf,
                                         None,
+                                        *stmt_id,
+                                        cur_fn,
                                         target,
                                         obj,
                                         field,
@@ -739,10 +695,112 @@ impl CheckerCtx {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn check_compound_field_assign_arith_safety(
+        &mut self,
+        stmt_id: NodeId,
+        op: &AssignOp,
+        target: &Expr,
+        value: &Expr,
+        eff_fty: &TypeExpr,
+        cur_fn: &FnDecl,
+        env: &L0Env,
+        smt_int_vars: &BTreeSet<String>,
+        smt_premises: &[(Expr, BTreeMap<String, String>)],
+        span: Span,
+    ) {
+        let Some(bop) = assign_op_to_binop(*op) else {
+            return;
+        };
+        if self.is_float_ty(eff_fty) {
+            return;
+        }
+        let target_sk = self.scalar_kind_of_ty(eff_fty);
+        let ty_dep = self.type_depends_on_active_tparam(eff_fty);
+        if matches!(bop, BinOp::Add | BinOp::Sub | BinOp::Mul) {
+            if self.fn_state.in_wrapping {
+                if stmt_id.is_valid() {
+                    self.acc.hir.wrapping_arith_nodes.insert(stmt_id);
+                }
+            } else if crate::mir::prove_binop_no_overflow(bop, target, value, target_sk, env) {
+                self.record_proved_no_overflow(stmt_id, ty_dep);
+                if let Some(rule) = self.try_audit_overflow_farkas(
+                    bop,
+                    target,
+                    value,
+                    target_sk,
+                    env,
+                ) {
+                    self.record_farkas_audit(
+                        format!("overflow-free field `{:?}` (nsw)", bop),
+                        rule,
+                    );
+                }
+            } else {
+                self.check_strict_binop_overflow(
+                    stmt_id,
+                    bop,
+                    target,
+                    value,
+                    target_sk,
+                    ty_dep,
+                    cur_fn,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    span,
+                );
+            }
+        } else if matches!(bop, BinOp::Div | BinOp::Mod) {
+            let denom = env.eval_abs_int(value, None);
+            if !denom.non_zero {
+                self.acc.diagnostics.push(Diagnostic {
+                    code: "E0430".into(),
+                    message: "potential division by zero in `/=`: denominator is not proved NonZero".into(),
+                    span,
+                    notes: vec!["guard denominator with `if denom != 0`".into()],
+                    counterexample: BTreeMap::new(),
+                });
+            } else {
+                self.record_proved_nonzero_div(stmt_id, ty_dep);
+                if let Some(rule) = self.try_audit_nonzero_div_farkas(value, env) {
+                    self.record_farkas_audit("field `/=` denominator != 0", rule);
+                }
+            }
+            self.check_signed_div_overflow_safety(
+                stmt_id,
+                target,
+                value,
+                target_sk,
+                ty_dep,
+                cur_fn,
+                env,
+                smt_int_vars,
+                smt_premises,
+                span,
+            );
+        } else if matches!(bop, BinOp::Shl | BinOp::Shr) {
+            self.check_shift_count_safety(
+                stmt_id,
+                bop,
+                value,
+                target_sk,
+                ty_dep,
+                cur_fn,
+                env,
+                smt_int_vars,
+                smt_premises,
+                span,
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn check_and_update_bitfield_field_assign(
         &mut self,
         bf: &BitfieldDecl,
         direct_var: Option<&str>,
+        stmt_id: NodeId,
+        cur_fn: &FnDecl,
         target: &Expr,
         obj: &Expr,
         field: &str,
@@ -847,20 +905,39 @@ impl CheckerCtx {
             None
         };
 
+        let mut width_ok = false;
         if type_ok {
-            if !is_bool && (babs.interval.max < 0 || babs.interval.min > max_v) {
-                self.acc.diagnostics.push(Diagnostic {
-                    code: "E0410".into(),
-                    message: format!(
-                        "bitfield `{}.{}` ({}-bit) value out of range 0..={}",
-                        bf.name, field, bfd.bits, max_v
-                    ),
+            if !is_bool {
+                self.check_compound_field_assign_arith_safety(
+                    stmt_id,
+                    op,
+                    target,
+                    value,
+                    &expected_fty,
+                    cur_fn,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
                     span,
-                    notes: vec![],
-                    counterexample: BTreeMap::new(),
-                });
+                );
             }
-            if bfd.predicate.is_some() {
+            width_ok = if is_bool {
+                true
+            } else {
+                self.prove_bitfield_width_fit(
+                    &bf.name,
+                    field,
+                    bfd.bits,
+                    &expected_fty,
+                    &new_val_expr,
+                    babs,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    span,
+                )
+            };
+            if bfd.predicate.is_some() && width_ok {
                 self.verify_bitfield_field_predicate(
                     bf,
                     bfd,
@@ -886,8 +963,8 @@ impl CheckerCtx {
                     env.bools.insert(fkey.clone(), b);
                 }
             } else {
-                let post_abs = if babs.interval.min >= 0 && babs.interval.max <= max_v {
-                    babs
+                let post_abs = if width_ok {
+                    babs.refine_interval(Interval { min: 0, max: max_v })
                 } else {
                     AbsInt::top().refine_interval(Interval { min: 0, max: max_v })
                 };
@@ -937,10 +1014,7 @@ impl CheckerCtx {
                     smt_premises.push((Self::make_bind_eq(fkey, rhs_renamed, span), BTreeMap::new()));
                 }
             } else {
-                if babs.interval.min >= 0
-                    && babs.interval.max <= max_v
-                    && self.expr_smt_encodable(&rhs_renamed)
-                {
+                if width_ok && self.expr_smt_encodable(&rhs_renamed) {
                     smt_premises.push((
                         Self::make_bind_eq(fkey.clone(), rhs_renamed, span),
                         BTreeMap::new(),
@@ -996,6 +1070,7 @@ impl CheckerCtx {
                 let mut cur = opath.as_str();
                 while let Some((anc, _)) = cur.rsplit_once('.') {
                     env.widen_exact_var(anc);
+                    smt_premises.retain(|(p, s)| !premise_mentions_target(p, s, anc));
                     cur = anc;
                 }
             } else if let Some(root) = expr_root_ident(obj) {

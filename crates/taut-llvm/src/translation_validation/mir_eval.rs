@@ -594,8 +594,15 @@ fn eval_mir_block_insts(
                         .cloned()
                         .ok_or_else(|| format!("out-of-bounds LoadIndex {}", k))?
                 } else {
-                    let mut acc = elems[elems.len() - 1].clone();
-                    for idx_i in (0..elems.len() - 1).rev() {
+                    let in_b = BvExpr::Cmp(
+                        "bvult",
+                        Box::new(iv.clone()),
+                        Box::new(BvExpr::Const(elems.len() as i64)),
+                    );
+                    let oob = BvExpr::BoolNot(Box::new(in_b)).simplify();
+                    *cur_trap = bv_or_bool(cur_trap.clone(), oob);
+                    let mut acc = BvExpr::Const(0);
+                    for idx_i in (0..elems.len()).rev() {
                         let cond = BvExpr::Cmp("eq", Box::new(iv.clone()), Box::new(BvExpr::Const(idx_i as i64)));
                         acc = BvExpr::Ite(Box::new(cond), Box::new(elems[idx_i].clone()), Box::new(acc)).simplify();
                     }
@@ -633,6 +640,13 @@ fn eval_mir_block_insts(
                     }
                     elems[ku] = nv;
                 } else {
+                    let in_b = BvExpr::Cmp(
+                        "bvult",
+                        Box::new(iv.clone()),
+                        Box::new(BvExpr::Const(elems.len() as i64)),
+                    );
+                    let oob = BvExpr::BoolNot(Box::new(in_b)).simplify();
+                    *cur_trap = bv_or_bool(cur_trap.clone(), oob);
                     for (idx_i, slot) in elems.iter_mut().enumerate() {
                         let cond = BvExpr::Cmp("eq", Box::new(iv.clone()), Box::new(BvExpr::Const(idx_i as i64)));
                         *slot = BvExpr::Ite(Box::new(cond), Box::new(nv.clone()), Box::new(slot.clone())).simplify();

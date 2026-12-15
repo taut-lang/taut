@@ -800,9 +800,35 @@ pub fn bad_bf_assign_unknown(v Int) Flags {
             && bf_assign_unk
                 .diagnostics
                 .iter()
-                .any(|d| matches!(d.code.as_str(), "E0412" | "E0413")),
+                .any(|d| matches!(d.code.as_str(), "E0410" | "E0412" | "E0413")),
         "R17 P0-2: bitfield assign `f.x = v` for unconstrained `v: Int` MUST fail closed: {:?}",
         bf_assign_unk.diagnostics
+    );
+    let bf_assign_inrange_unk = check_program(
+        &parse(
+            r#"
+import std.ffi
+@ffi.repr(UInt64)
+pub record Flags {
+    x Int : 4 where self > 0
+}
+pub fn bad_bf_assign_inrange(v Int) Flags requires v >= 0 && v <= 15 {
+    var f = Flags { x = 1 }
+    f.x = v
+    f
+}
+"#,
+        )
+        .expect("parse bf_assign_inrange_unk"),
+    );
+    assert!(
+        !bf_assign_inrange_unk.ok
+            && bf_assign_inrange_unk
+                .diagnostics
+                .iter()
+                .any(|d| matches!(d.code.as_str(), "E0412" | "E0413")),
+        "R17 P0-2b: bitfield assign `f.x = v` (`0 <= v <= 15`) MUST fail `where self > 0` with E0412/E0413: {:?}",
+        bf_assign_inrange_unk.diagnostics
     );
     let bf_assign_ok = check_program(
         &parse(
@@ -1185,5 +1211,275 @@ pub fn updated_and_sibling() UInt64 {
         bf_updated_and_sibling_ok.ok && bf_updated_and_sibling_ok.diagnostics.is_empty(),
         "R18 P0-3d positive control `f.x = 2; assert {{ f.x == 2 && f.y == 3 }}` must pass: {:?}",
         bf_updated_and_sibling_ok.diagnostics
+    );
+}
+
+#[test]
+fn r20_part_a_bitfield_width_ancestor_and_compound_safety() {
+    // 1. P0-1a: Partially out-of-range `[15, 16]` assigned to 4-bit `where self > 0` field
+    //    MUST fail closed with `E0410` (16 & 15 == 0 violates `self > 0`!).
+    let bf_trunc_assign = check_program(
+        &parse(
+            r#"
+import std.ffi
+
+@ffi.repr(UInt64)
+pub record Flags {
+    x UInt64 : 4 where self > 0,
+}
+
+pub fn trunc_assign(b Bool) UInt64 {
+    var f = Flags { x = 1 }
+    let v UInt64 = if b { 15 } else { 16 }
+    f.x = v
+    f.x
+}
+"#,
+        )
+        .expect("parse bf_trunc_assign"),
+    );
+    assert!(
+        !bf_trunc_assign.ok && bf_trunc_assign.diagnostics.iter().any(|d| d.code == "E0410"),
+        "R19 P0-1a: `[15, 16]` on 4-bit `where self > 0` assignment MUST fail with E0410: {:?}",
+        bf_trunc_assign.diagnostics
+    );
+
+    // 1b. P0-1b: Same `[15, 16]` truncation bypass on bitfield literal construction MUST fail E0410!
+    let bf_trunc_lit = check_program(
+        &parse(
+            r#"
+import std.ffi
+
+@ffi.repr(UInt64)
+pub record Flags {
+    x UInt64 : 4 where self > 0,
+}
+
+pub fn trunc_lit(b Bool) UInt64 {
+    let v UInt64 = if b { 15 } else { 16 }
+    let f = Flags { x = v }
+    f.x
+}
+"#,
+        )
+        .expect("parse bf_trunc_lit"),
+    );
+    assert!(
+        !bf_trunc_lit.ok && bf_trunc_lit.diagnostics.iter().any(|d| d.code == "E0410"),
+        "R19 P0-1b: `[15, 16]` on 4-bit `where self > 0` literal MUST fail with E0410: {:?}",
+        bf_trunc_lit.diagnostics
+    );
+
+    // 1c. P0-1c: Symbolic expression proved in `1..=15` by SMT (`y + 1` where `0 <= y <= 14`) MUST pass!
+    let bf_trunc_smt_ok = check_program(
+        &parse(
+            r#"
+import std.ffi
+
+@ffi.repr(UInt64)
+pub record Flags {
+    x UInt64 : 4 where self > 0,
+}
+
+pub fn trunc_smt_ok(y UInt64) UInt64
+    requires y <= 14
+{
+    var f = Flags { x = 1 }
+    f.x = y + 1
+    f.x
+}
+"#,
+        )
+        .expect("parse bf_trunc_smt_ok"),
+    );
+    assert!(
+        bf_trunc_smt_ok.ok && bf_trunc_smt_ok.diagnostics.is_empty(),
+        "R19 P0-1c positive control (`y <= 14`, `f.x = y + 1`) must pass: {:?}",
+        bf_trunc_smt_ok.diagnostics
+    );
+
+    // 2. P0-2: Nested bitfield write `o.flags.x = 2` MUST invalidate whole-ancestor SMT premises
+    //    like `valid(o)` (not merely `o.flags` and its descendants)!
+    let bf_ancestor_stale = check_program(
+        &parse(
+            r#"
+import std.ffi
+
+@ffi.repr(UInt64)
+pub record Flags {
+    x UInt64 : 4 where self > 0,
+}
+
+pub record Outer {
+    flags Flags,
+}
+
+@verify.opaque
+pub pure fn valid(o Outer) Bool {
+    o.flags.x == 1
+}
+
+pub fn ancestor_stale(o0 Outer) UInt64
+    requires valid(o0)
+{
+    var o = o0
+    o.flags.x = 2
+    assert { valid(o) }
+    o.flags.x
+}
+"#,
+        )
+        .expect("parse bf_ancestor_stale"),
+    );
+    assert!(
+        !bf_ancestor_stale.ok,
+        "R19 P0-2: nested `o.flags.x = 2` MUST invalidate ancestor SMT premise `valid(o)`: {:?}",
+        bf_ancestor_stale.diagnostics
+    );
+
+    // 3. P0-3a: Bitfield compound division by zero `f.x /= 0` MUST fail with E0430!
+    let bf_div_zero = check_program(
+        &parse(
+            r#"
+import std.ffi
+
+@ffi.repr(UInt64)
+pub record Flags {
+    x UInt64 : 4 where self > 0,
+}
+
+pub fn div_zero() UInt64 {
+    var f = Flags { x = 4 }
+    f.x /= 0
+    f.x
+}
+"#,
+        )
+        .expect("parse bf_div_zero"),
+    );
+    assert!(
+        !bf_div_zero.ok && bf_div_zero.diagnostics.iter().any(|d| d.code == "E0430"),
+        "R19 P0-3a: bitfield compound `f.x /= 0` MUST fail with E0430: {:?}",
+        bf_div_zero.diagnostics
+    );
+
+    // 3b. P0-3b: Bitfield compound shift with out-of-width shift count `f.x <<= 64` MUST fail!
+    let bf_shift_oob = check_program(
+        &parse(
+            r#"
+import std.ffi
+
+@ffi.repr(UInt64)
+pub record Flags {
+    x UInt64 : 4,
+}
+
+pub fn shift_oob() UInt64 {
+    var f = Flags { x = 1 }
+    f.x <<= 64
+    f.x
+}
+"#,
+        )
+        .expect("parse bf_shift_oob"),
+    );
+    assert!(
+        !bf_shift_oob.ok
+            && bf_shift_oob
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "E0431" || d.code == "E0412"),
+        "R19 P0-3b: bitfield compound `f.x <<= 64` MUST fail shift count safety: {:?}",
+        bf_shift_oob.diagnostics
+    );
+
+    // 3c. Nested compound bitfield assignment `o.flags.x -= 1` violating `where self > 0` MUST fail!
+    let bf_nested_compound_bad = check_program(
+        &parse(
+            r#"
+import std.ffi
+
+@ffi.repr(UInt64)
+pub record Flags {
+    x UInt64 : 4 where self > 0,
+}
+
+pub record Outer {
+    flags Flags,
+}
+
+pub fn nested_compound_bad() UInt64 {
+    var o = Outer { flags = Flags { x = 1 } }
+    o.flags.x -= 1
+    o.flags.x
+}
+"#,
+        )
+        .expect("parse bf_nested_compound_bad"),
+    );
+    assert!(
+        !bf_nested_compound_bad.ok
+            && bf_nested_compound_bad
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "E0412" || d.code == "E0413"),
+        "R19 P0-3c: nested compound `o.flags.x -= 1` MUST fail `where self > 0`: {:?}",
+        bf_nested_compound_bad.diagnostics
+    );
+
+    // 3d. Successful Boolean bitfield mutation MUST invalidate stale `f.flag == true` fact
+    //     and establish `!f.flag`!
+    let bf_bool_stale_bad = check_program(
+        &parse(
+            r#"
+import std.ffi
+
+@ffi.repr(UInt64)
+pub record Flags {
+    flag Bool : 1,
+    x    UInt64 : 4,
+}
+
+pub fn bool_stale_bad() Bool {
+    var f = Flags { flag = true, x = 3 }
+    f.flag = false
+    assert { f.flag }
+    f.flag
+}
+"#,
+        )
+        .expect("parse bf_bool_stale_bad"),
+    );
+    assert!(
+        !bf_bool_stale_bad.ok,
+        "R19 P0-3d: `f.flag = false; assert {{ f.flag }}` MUST NOT prove via stale Bool fact: {:?}",
+        bf_bool_stale_bad.diagnostics
+    );
+
+    let bf_bool_updated_ok = check_program(
+        &parse(
+            r#"
+import std.ffi
+
+@ffi.repr(UInt64)
+pub record Flags {
+    flag Bool : 1,
+    x    UInt64 : 4,
+}
+
+pub fn bool_updated_ok() Bool {
+    var f = Flags { flag = true, x = 3 }
+    f.flag = false
+    assert { !f.flag && f.x == 3 }
+    f.flag
+}
+"#,
+        )
+        .expect("parse bf_bool_updated_ok"),
+    );
+    assert!(
+        bf_bool_updated_ok.ok && bf_bool_updated_ok.diagnostics.is_empty(),
+        "R19 P0-3d positive control `f.flag = false; assert {{ !f.flag && f.x == 3 }}` must pass: {:?}",
+        bf_bool_updated_ok.diagnostics
     );
 }

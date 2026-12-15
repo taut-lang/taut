@@ -1,3 +1,4 @@
+use super::llvm_intrinsics::parse_llvm_global_decl_header;
 use super::*;
 use std::collections::BTreeSet;
 
@@ -72,6 +73,12 @@ pub(super) struct TvLlvmFn {
     /// Module-level globals declared with `unnamed_addr` or `local_unnamed_addr` (`@sym`), whose
     /// pointer address identity is unspecified per LLVM LangRef (may be merged or duplicated).
     pub(super) unnamed_addr_globals: std::sync::Arc<BTreeSet<String>>,
+    /// Positively non-null module-level globals/functions (`global`/`constant` without `extern_weak`
+    /// or non-zero `addrspace`, plus `define`d functions) — NEVER `alias`, `ifunc`, `extern_weak`, or undeclared!
+    pub(super) nonnull_globals: std::sync::Arc<BTreeSet<String>>,
+    /// Positively defined, non-weak, non-interposable, non-`unnamed_addr`, non-TLS, non-zero-sized
+    /// module-level globals (`global`/`constant`) guaranteed pairwise distinct per LLVM LangRef!
+    pub(super) distinct_defined_globals: std::sync::Arc<BTreeSet<String>>,
 }
 
 fn decode_llvm_c_bytes(s: &str) -> Option<Vec<u8>> {
@@ -95,83 +102,9 @@ fn decode_llvm_c_bytes(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Grammar-aware LLVM module-level global declaration header parser.
-/// Scans ONLY valid unquoted prefix specifiers before `constant` / `global` / `alias` / `ifunc`,
-/// skipping balanced `(...)` arguments (e.g. `thread_local(localexec)`, `addrspace(1)`).
-/// Returns `(canon_sym, is_constant, is_unnamed_addr, after_storage_class)`.
-/// NEVER misparses `constant` inside a quoted `section "constant ..."` attribute, and NEVER stops
-/// scanning `unnamed_addr` early at `thread_local(localexec)`!
-fn parse_llvm_global_decl_header(t: &str) -> Option<(String, bool, bool, &str)> {
-    let (end, _) = scan_llvm_at_symbol(t, 0)?;
-    let sym = canon_llvm_global_sym(&t[..end])?;
-    let rhs = t[end..].trim_start().strip_prefix('=')?;
-    let bytes = rhs.as_bytes();
-    let mut i = 0usize;
-    let mut is_unnamed_addr = false;
-    while i < bytes.len() {
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            return None;
-        }
-        if !bytes[i].is_ascii_alphabetic() && bytes[i] != b'_' {
-            return None;
-        }
-        let start = i;
-        while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-            i += 1;
-        }
-        let tok = &rhs[start..i];
-        match tok {
-            "unnamed_addr" | "local_unnamed_addr" => {
-                is_unnamed_addr = true;
-            }
-            "constant" => {
-                return Some((sym, true, is_unnamed_addr, rhs[i..].trim_start()));
-            }
-            "global" | "alias" | "ifunc" => {
-                return Some((sym, false, is_unnamed_addr, rhs[i..].trim_start()));
-            }
-            "thread_local" | "addrspace" => {
-                // Skip optional balanced `(...)` qualifier even with intervening whitespace
-                // (e.g. `thread_local(localexec)` OR `thread_local (localexec)`).
-                let mut j = i;
-                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                    j += 1;
-                }
-                if j < bytes.len() && bytes[j] == b'(' {
-                    let close = find_matching_paren(rhs, j)?;
-                    i = close + 1;
-                }
-            }
-            "private"
-            | "internal"
-            | "available_externally"
-            | "linkonce"
-            | "weak"
-            | "common"
-            | "appending"
-            | "extern_weak"
-            | "linkonce_odr"
-            | "weak_odr"
-            | "external"
-            | "dso_local"
-            | "dso_preemptable"
-            | "default"
-            | "hidden"
-            | "protected"
-            | "dllimport"
-            | "dllexport"
-            | "externally_initialized" => {}
-            _ => return None,
-        }
-    }
-    None
-}
-
 fn parse_llvm_const_obj_global(t: &str) -> Option<(String, (i64, i64, i64, Vec<i64>))> {
-    let (sym, is_constant, _, after_const) = parse_llvm_global_decl_header(t)?;
+    let hdr = parse_llvm_global_decl_header(t)?;
+    let (sym, is_constant, after_const) = (hdr.sym, hdr.is_constant, hdr.after_storage);
     if !is_constant || !sym.starts_with("@.cobj.") {
         return None;
     }
@@ -220,7 +153,8 @@ fn parse_llvm_const_obj_global(t: &str) -> Option<(String, (i64, i64, i64, Vec<i
 /// `[6 x i64] [ ... ]` or `zeroinitializer`) global initializer. NEVER fabricates unit-enum fields
 /// or capacity from the symbol name, and strictly requires unquoted `constant` storage class!
 fn parse_llvm_unit_enum_global(t: &str) -> Option<(String, [i64; 6])> {
-    let (sym, is_constant, _, after_const) = parse_llvm_global_decl_header(t)?;
+    let hdr = parse_llvm_global_decl_header(t)?;
+    let (sym, is_constant, after_const) = (hdr.sym, hdr.is_constant, hdr.after_storage);
     if !is_constant || !sym.starts_with("@.unit_enum.") {
         return None;
     }
@@ -489,12 +423,7 @@ pub(super) fn try_match_canonical_preempt_poll(
     Some(cont_lbl.to_string())
 }
 
-/// Returns `Some("@sym")` iff `t` declares a module-level global/alias with `unnamed_addr` or
-/// `local_unnamed_addr` (including declarations with `thread_local(localexec)` / `addrspace(N)`).
-fn parse_llvm_global_unnamed_addr(t: &str) -> Option<String> {
-    let (sym, _, is_unnamed, _) = parse_llvm_global_decl_header(t)?;
-    if is_unnamed { Some(sym) } else { None }
-}
+/// Removed standalone unnamed-addr helper — classified directly via `parse_llvm_global_decl_header`.
 
 /// Advances past an LLVM double-quoted literal or quoted identifier starting at `open_quote`
 /// (`bytes[open_quote] == b'"'`), honoring `\\` and `\XX` hex escapes.
@@ -867,9 +796,11 @@ pub(super) fn parse_all_llvm_fns(ir: &str) -> BTreeMap<String, TvLlvmFn> {
     let mut const_objs_map: BTreeMap<String, (i64, i64, i64, Vec<i64>)> = BTreeMap::new();
     let mut unit_enums_map: BTreeMap<String, [i64; 6]> = BTreeMap::new();
     let mut unnamed_addr_map: BTreeSet<String> = BTreeSet::new();
+    let mut nonnull_globals_map: BTreeSet<String> = BTreeSet::new();
+    let mut distinct_defined_globals_map: BTreeSet<String> = BTreeSet::new();
     let empty_const_objs = std::sync::Arc::new(BTreeMap::new());
     let empty_unit_enums = std::sync::Arc::new(BTreeMap::new());
-    let empty_unnamed_addr = std::sync::Arc::new(BTreeSet::new());
+    let empty_set = std::sync::Arc::new(BTreeSet::new());
     let mut in_any_fn = false;
     let mut cur_sym: Option<String> = None;
     let mut cur_params: Vec<String> = Vec::new();
@@ -885,6 +816,13 @@ pub(super) fn parse_all_llvm_fns(ir: &str) -> BTreeMap<String, TvLlvmFn> {
             if t.starts_with("define ") && t.ends_with('{') {
                 in_any_fn = true;
                 if let Some((sym, lp, rp)) = parse_llvm_define_header(t) {
+                    let fn_at = format!("@{}", sym);
+                    if !t.contains("addrspace(") {
+                        nonnull_globals_map.insert(fn_at.clone());
+                    }
+                    if t[rp + 1..].contains("unnamed_addr") {
+                        unnamed_addr_map.insert(fn_at);
+                    }
                     // Any `@taut_fn_*` referenced in trailing header clauses (`prefix`/`prologue`/`personality`)
                     // is address-taken/escaped!
                     for (_, _, ref_sym) in collect_taut_fn_refs(&t[rp + 1..]) {
@@ -944,8 +882,16 @@ pub(super) fn parse_all_llvm_fns(ir: &str) -> BTreeMap<String, TvLlvmFn> {
                 if let Some((usym, uwords)) = parse_llvm_unit_enum_global(t) {
                     unit_enums_map.insert(usym, uwords);
                 }
-                if let Some(usym) = parse_llvm_global_unnamed_addr(t) {
-                    unnamed_addr_map.insert(usym);
+                if let Some(hdr) = parse_llvm_global_decl_header(t) {
+                    if hdr.is_unnamed_addr {
+                        unnamed_addr_map.insert(hdr.sym.clone());
+                    }
+                    if hdr.is_nonnull_def {
+                        nonnull_globals_map.insert(hdr.sym.clone());
+                    }
+                    if hdr.is_distinct_defined {
+                        distinct_defined_globals_map.insert(hdr.sym);
+                    }
                 }
             }
             continue;
@@ -977,7 +923,9 @@ pub(super) fn parse_all_llvm_fns(ir: &str) -> BTreeMap<String, TvLlvmFn> {
                             is_local_linkage: cur_is_local,
                             const_objs: std::sync::Arc::clone(&empty_const_objs),
                             unit_enums: std::sync::Arc::clone(&empty_unit_enums),
-                            unnamed_addr_globals: std::sync::Arc::clone(&empty_unnamed_addr),
+                            unnamed_addr_globals: std::sync::Arc::clone(&empty_set),
+                            nonnull_globals: std::sync::Arc::clone(&empty_set),
+                            distinct_defined_globals: std::sync::Arc::clone(&empty_set),
                         },
                     );
                 }
@@ -1032,6 +980,18 @@ pub(super) fn parse_all_llvm_fns(ir: &str) -> BTreeMap<String, TvLlvmFn> {
         let shared = std::sync::Arc::new(unnamed_addr_map);
         for f in out.values_mut() {
             f.unnamed_addr_globals = std::sync::Arc::clone(&shared);
+        }
+    }
+    if !nonnull_globals_map.is_empty() {
+        let shared = std::sync::Arc::new(nonnull_globals_map);
+        for f in out.values_mut() {
+            f.nonnull_globals = std::sync::Arc::clone(&shared);
+        }
+    }
+    if !distinct_defined_globals_map.is_empty() {
+        let shared = std::sync::Arc::new(distinct_defined_globals_map);
+        for f in out.values_mut() {
+            f.distinct_defined_globals = std::sync::Arc::clone(&shared);
         }
     }
     out
@@ -1110,6 +1070,10 @@ pub(super) struct LlvmMemState {
     pub(super) unit_enums: std::sync::Arc<BTreeMap<String, [i64; 6]>>,
     /// Shared module-level set of `unnamed_addr` / `local_unnamed_addr` global symbols (`@sym`).
     pub(super) unnamed_addr_globals: std::sync::Arc<BTreeSet<String>>,
+    /// Positively non-null module-level globals/functions (`@sym`).
+    pub(super) nonnull_globals: std::sync::Arc<BTreeSet<String>>,
+    /// Positively defined, non-weak, non-alias, non-`unnamed_addr`, non-zero-sized globals (`@sym`).
+    pub(super) distinct_defined_globals: std::sync::Arc<BTreeSet<String>>,
     /// Symbol-interned addresses for immutable globals (`@sym` -> `hid`) separated from payload
     /// decoding so EVERY global (including unsupported `.cobj.*` layouts) gets a single consistent
     /// handle across caller/callee!
@@ -1176,6 +1140,8 @@ impl LlvmMemState {
             const_objs: std::sync::Arc::clone(&f.const_objs),
             unit_enums: std::sync::Arc::clone(&f.unit_enums),
             unnamed_addr_globals: std::sync::Arc::clone(&f.unnamed_addr_globals),
+            nonnull_globals: std::sync::Arc::clone(&f.nonnull_globals),
+            distinct_defined_globals: std::sync::Arc::clone(&f.distinct_defined_globals),
             const_obj_handles: BTreeMap::new(),
             unnamed_addr_handles: BTreeSet::new(),
             sym_addr_info: BTreeMap::new(),
@@ -1243,11 +1209,21 @@ impl LlvmMemState {
         };
         let sym = if base.starts_with('@') {
             if is_unnamed {
-                format!("__tv_p2i_u_{}_{}", hex, off_tag)
-            } else if off == 0 {
-                format!("__tv_p2i_g0_{}", hex)
+                if self.nonnull_globals.contains(base) {
+                    format!("__tv_p2i_u_nn_{}_{}", hex, off_tag)
+                } else {
+                    format!("__tv_p2i_u_any_{}_{}", hex, off_tag)
+                }
+            } else if self.distinct_defined_globals.contains(base) {
+                if off == 0 {
+                    format!("__tv_p2i_g0_{}", hex)
+                } else {
+                    format!("__tv_p2i_go_{}_{}", hex, off_tag)
+                }
+            } else if self.nonnull_globals.contains(base) {
+                format!("__tv_p2i_nn_{}_{}", hex, off_tag)
             } else {
-                format!("__tv_p2i_go_{}_{}", hex, off_tag)
+                format!("__tv_p2i_any_{}_{}", hex, off_tag)
             }
         } else {
             format!("__tv_p2i_l_{}_{}", hex, off_tag)
@@ -1258,40 +1234,20 @@ impl LlvmMemState {
     }
 
     /// Resolves an authenticated object handle expression (`BvExpr::SymAddr` from `ptrtoint`,
-    /// `BvExpr::Const(hid)` in `synthetic_heap_hids`, or `Const(0)` null) to its backing `hid`.
-    /// Rejects arbitrary raw integers fail-closed!
+    /// `BvExpr::HeapHandle(hid)` from `$heap_` allocators, or `Const(0)` null) to its backing `hid`.
+    /// Rejects ALL non-zero raw `BvExpr::Const(k)` integers fail-closed!
     pub(super) fn resolve_expr_handle(&self, expr: &BvExpr) -> Option<i64> {
         match expr {
             BvExpr::Const(0) => Some(0),
-            BvExpr::Const(hid) if self.synthetic_heap_hids.contains(hid) => Some(*hid),
+            BvExpr::HeapHandle(hid) if self.synthetic_heap_hids.contains(hid) => Some(*hid),
             BvExpr::SymAddr(s) => self.sym_addr_info.get(s).map(|(hid, _, _, _)| *hid),
             _ => None,
         }
     }
 
-    /// Resolves a backing `(base, word_offset)` ONLY for an exact `synthetic_heap_hids` entry
-    /// (or exact handle ID in `ptr_handles` when called by an already-authenticated slot op).
-    /// NEVER resolves unauthenticated interior offsets of `ptrtoint` global addresses!
+    /// Resolves a backing `(base, word_offset)` for an already-authenticated handle ID.
     pub(super) fn resolve_handle_backing(&self, hid: i64) -> Option<(String, i64)> {
         self.ptr_handles.get(&hid).cloned()
-    }
-
-    /// Resolves an authenticated `$heap_` handle (or aligned interior offset within 64 KiB of a
-    /// `$heap_` handle in `synthetic_heap_hids`) — NEVER matches global `ptrtoint` addresses!
-    pub(super) fn resolve_synthetic_heap_backing(&self, hid: i64) -> Option<(String, i64)> {
-        if self.synthetic_heap_hids.contains(&hid) {
-            return self.ptr_handles.get(&hid).cloned();
-        }
-        if let Some(&base_id) = self.synthetic_heap_hids.range(..=hid).next_back() {
-            let delta = hid.wrapping_sub(base_id);
-            if (0..0x1_0000).contains(&delta)
-                && delta % 8 == 0
-                && let Some((base, off)) = self.ptr_handles.get(&base_id)
-            {
-                return Some((base.clone(), *off + delta / 8));
-            }
-        }
-        None
     }
 
     /// Invalidates all tracked aggregate handles backed by `base` whenever a scalar `store` writes
@@ -1498,7 +1454,7 @@ impl LlvmMemState {
                 }
                 f
             }
-            BvExpr::Const(k) if self.synthetic_heap_hids.contains(k) => RET_FLAG_HEAP_HANDLE,
+            BvExpr::HeapHandle(_) => RET_FLAG_HEAP_HANDLE,
             BvExpr::Const(_) | BvExpr::Param(_) => 0,
             BvExpr::BoolNot(a) => {
                 let t = self.expr_intrinsic_taint(a);

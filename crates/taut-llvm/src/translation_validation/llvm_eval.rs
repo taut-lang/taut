@@ -202,10 +202,11 @@ pub(super) fn check_unnamed_addr_icmp(
     let a_s = a.clone().simplify();
     let b_s = b.clone().simplify();
     // Allow deterministic null checks (`eq`/`ne` against `0`) ONLY for an exact un-offset
-    // base global handle (never a derived GEP/add address whose wrapping/nullness is unspecified).
+    // positively non-null base global handle (never a derived GEP/add address or `extern_weak`).
     let is_exact_base = |expr: &BvExpr| {
-        matches!(expr, BvExpr::SymAddr(s) if mem.sym_addr_info.get(s).is_some_and(|(_, _, off, u)| *u && *off == 0))
-            || matches!(expr, BvExpr::Const(k) if mem.unnamed_addr_handles.contains(k))
+        matches!(expr, BvExpr::SymAddr(s) if mem.sym_addr_info.get(s).is_some_and(|(_, b, off, u)| {
+            *u && *off == 0 && mem.nonnull_globals.contains(b)
+        }))
     };
     if matches!(pred, "eq" | "ne")
         && ((a_s == BvExpr::Const(0) && !a_u && is_exact_base(&b_s))
@@ -1161,12 +1162,43 @@ fn eval_llvm_ptr_icmp(
                     TV_HARD_FAIL_PREFIX
                 ));
             }
-            if ba == bb || (oa == 0 && ob == 0) {
-                let is_eq = ba == bb && oa == ob;
-                let res = if pred == "eq" { is_eq } else { !is_eq };
-                regs.insert(dst.to_string(), BvExpr::Const(if res { 1 } else { 0 }));
+            if ba == bb {
+                if oa == ob {
+                    regs.insert(dst.to_string(), BvExpr::Const(if pred == "eq" { 1 } else { 0 }));
+                    return Ok(true);
+                }
+                if oa.abs() < super::llvm_intrinsics::MAX_SAFE_WORD_OFF
+                    && ob.abs() < super::llvm_intrinsics::MAX_SAFE_WORD_OFF
+                    && oa.checked_sub(ob).and_then(|d| d.checked_mul(8)).is_some()
+                {
+                    regs.insert(dst.to_string(), BvExpr::Const(if pred == "eq" { 0 } else { 1 }));
+                    return Ok(true);
+                }
+                return Err(format!(
+                    "{}wrapping same-base pointer offset comparison in `icmp {} ptr` (fail closed)",
+                    TV_HARD_FAIL_PREFIX, pred
+                ));
+            }
+            if a_is_null && ob == 0 && (!bb.starts_with('@') || mem.nonnull_globals.contains(&bb)) {
+                regs.insert(dst.to_string(), BvExpr::Const(if pred == "eq" { 0 } else { 1 }));
                 return Ok(true);
             }
+            if b_is_null && oa == 0 && (!ba.starts_with('@') || mem.nonnull_globals.contains(&ba)) {
+                regs.insert(dst.to_string(), BvExpr::Const(if pred == "eq" { 0 } else { 1 }));
+                return Ok(true);
+            }
+            if oa == 0
+                && ob == 0
+                && mem.distinct_defined_globals.contains(&ba)
+                && mem.distinct_defined_globals.contains(&bb)
+            {
+                regs.insert(dst.to_string(), BvExpr::Const(if pred == "eq" { 0 } else { 1 }));
+                return Ok(true);
+            }
+            return Err(format!(
+                "{}non-portable pointer comparison `icmp {} ptr {}, {}` (alias/weak/non-distinct, fail closed)",
+                TV_HARD_FAIL_PREFIX, pred, ba, bb
+            ));
         }
     }
     Ok(false)
@@ -1254,7 +1286,16 @@ fn eval_llvm_assign_stmt(
         parse_llvm_call_with_fns(rhs, regs, mem, llvm_fns)?
     {
         if !is_indirect {
-        if try_eval_llvm_runtime_call(&sym, &cargs, &arg_taints, &dst, regs, mem)? {
+        if try_eval_llvm_runtime_call(
+            &sym,
+            &cargs,
+            &arg_taints,
+            &dst,
+            regs,
+            mem,
+            path_cond,
+            emitted_assume_checks,
+        )? {
             return Ok(());
         }
         if let Some(iv_res) =
@@ -1839,6 +1880,15 @@ pub(super) fn encode_llvm_fn_full(
     if (ret_flags & RET_FLAG_PTRTOINT_ANY) != 0 {
         return Err(format!(
             "{}returning synthetic `ptrtoint` handle/address escapes abstract address domain (fail closed)",
+            TV_HARD_FAIL_PREFIX
+        ));
+    }
+    if matches!(expr, BvExpr::HeapHandle(_)) && (ret_flags & RET_FLAG_HEAP_HANDLE) != 0 {
+        return Err("returning heap object handle outside scalar BV64 TV subset".into());
+    }
+    if expr.contains_heap_handle() {
+        return Err(format!(
+            "{}returning derived/escaped synthetic heap handle escapes abstract address domain (fail closed)",
             TV_HARD_FAIL_PREFIX
         ));
     }

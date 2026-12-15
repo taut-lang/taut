@@ -779,6 +779,7 @@ fn subst_bv_param(expr: &BvExpr, target_idx: usize, rep: &BvExpr) -> BvExpr {
         BvExpr::Param(i) => BvExpr::Param(*i),
         BvExpr::Const(k) => BvExpr::Const(*k),
         BvExpr::SymAddr(s) => BvExpr::SymAddr(s.clone()),
+        BvExpr::HeapHandle(h) => BvExpr::HeapHandle(*h),
         BvExpr::Neg(a) => BvExpr::Neg(Box::new(subst_bv_param(a, target_idx, rep))),
         BvExpr::BitNot(a) => BvExpr::BitNot(Box::new(subst_bv_param(a, target_idx, rep))),
         BvExpr::BoolNot(a) => BvExpr::BoolNot(Box::new(subst_bv_param(a, target_idx, rep))),
@@ -1030,11 +1031,18 @@ pub(super) fn try_validate_closed_form_loop_equivalence(
             continue;
         };
 
+        let init_acc = mir_pre.get(acc_var).cloned().unwrap_or(BvExpr::Const(0));
+        let mir_zero_trip_trap = bv_or_bool(
+            mir_pre_trap.clone(),
+            bv_or_bool(mir_init_hdr_trap.clone(), mir_init_exit_trap.clone()),
+        );
         let uses_fp = post_bv.uses_fp()
             || post_trap.uses_fp()
             || mir_init_exit.uses_fp()
             || next_acc.uses_fp()
-            || exit_ret.uses_fp();
+            || exit_ret.uses_fp()
+            || post_assume_checks.iter().any(|c| c.uses_fp())
+            || fn_requires.iter().any(|r| r.uses_fp());
         let mut smt = String::new();
         smt.push_str(if uses_fp { "(set-logic QF_FPBV)\n" } else { "(set-logic QF_BV)\n" });
         smt.push_str("(declare-const arg_0 (_ BitVec 64))\n");
@@ -1049,6 +1057,40 @@ pub(super) fn try_validate_closed_form_loop_equivalence(
             "Bool" => smt.push_str("(assert (or (= arg_0 #x0000000000000000) (= arg_0 #x0000000000000001)))\n"),
             _ => {}
         }
+        let mut sym_addrs = std::collections::BTreeSet::new();
+        for e in [
+            post_bv,
+            post_trap,
+            &mir_pre_trap,
+            &mir_init_hdr_trap,
+            &mir_init_exit_trap,
+            &mir_init_cond,
+            &mir_init_exit,
+            &mir_zero_trip_trap,
+            &init_acc,
+            &f_zero,
+            &f_n,
+            &f_k_plus_1,
+            &k_plus_1,
+            &step_cond,
+            &step_hdr_trap,
+            &step_out.trap,
+            &next_i,
+            &next_acc,
+            &exit_cond,
+            &exit_hdr_trap,
+            &exit_trap,
+            &exit_ret,
+        ] {
+            e.collect_sym_addrs(&mut sym_addrs);
+        }
+        for req in fn_requires {
+            req.collect_sym_addrs(&mut sym_addrs);
+        }
+        for chk in post_assume_checks {
+            chk.collect_sym_addrs(&mut sym_addrs);
+        }
+        emit_sym_addr_decls_and_axioms(&sym_addrs, &mut smt);
         for req in fn_requires {
             smt.push_str(&format!(
                 "(assert (not (= {} #x0000000000000000)))\n",
@@ -1069,10 +1111,6 @@ pub(super) fn try_validate_closed_form_loop_equivalence(
             disjs.push(zr(chk));
         }
 
-        let mir_zero_trip_trap = bv_or_bool(
-            mir_pre_trap.clone(),
-            bv_or_bool(mir_init_hdr_trap.clone(), mir_init_exit_trap.clone()),
-        );
         let zero_trip_guard = format!(
             "(or {} {} {})",
             nz(&mir_pre_trap),
@@ -1099,7 +1137,6 @@ pub(super) fn try_validate_closed_form_loop_equivalence(
             zr(&mir_init_hdr_trap),
             nz(&mir_init_cond)
         );
-        let init_acc = mir_pre.get(acc_var).cloned().unwrap_or(BvExpr::Const(0));
         disjs.push(format!(
             "(and {} (not (bvslt #x0000000000000000 arg_0)))",
             enter_guard
