@@ -120,7 +120,8 @@ fn scan_lean_raw_string_open(src: &str, start: usize) -> Option<(usize, usize)> 
     }
     if start > 0
         && let Some(prev_ch) = src[..start].chars().next_back()
-        && (is_lean_id_part(prev_ch) || prev_ch == '.')
+        && (is_lean_id_part(prev_ch)
+            || (prev_ch == '.' && !(start >= 2 && bytes[start - 2] == b'.')))
     {
         return None;
     }
@@ -333,10 +334,20 @@ pub(super) fn strip_lean_comments_ex(src: &str, blank_strings: bool) -> String {
                 let ch_len = src[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
                 i += ch_len;
             }
+        } else if bytes[i] == b'.' {
+            // Multi-dot range operators (`..`, `...`) are separate tokens (so `"a"...r"..."` opens
+            // a raw string), whereas a single dot (`foo.r`, `«Foo».r`) continues a dotted name.
+            let mut dot_end = i + 1;
+            while dot_end < n && bytes[dot_end] == b'.' {
+                dot_end += 1;
+            }
+            out.push_str(&src[i..dot_end]);
+            in_ident = dot_end - i == 1;
+            i = dot_end;
         } else {
             let ch = src[i..].chars().next().unwrap_or('\0');
             let ch_len = ch.len_utf8();
-            if is_lean_id_part(ch) || ch == '.' {
+            if is_lean_id_part(ch) {
                 in_ident = true;
             } else if matches!(ch, '!' | '?') {
                 // Leading `!` keeps `in_ident == false` (so `!r"..."` opens a raw string), while
@@ -380,15 +391,12 @@ fn contains_forbidden_lean_interpolator_or_meta_import(
         "reportDbgIssue!",
         "reportEMatchIssue!",
     ];
-    const IMPORT_MODIFIERS: &[&str] = &["public", "meta", "private", "protected"];
-
     let bytes = stripped_no_strings.as_bytes();
     let n = bytes.len();
     let mut i = 0usize;
-    let mut at_cmd_pos = true;
     let mut cur_ident = String::new();
 
-    let flush_ident = |ident: &mut String, at_cmd: &mut bool, rest: &str| -> Option<&'static str> {
+    let flush_ident = |ident: &mut String, rest: &str| -> Option<&'static str> {
         if ident.is_empty() {
             return None;
         }
@@ -403,9 +411,10 @@ fn contains_forbidden_lean_interpolator_or_meta_import(
                 "trace_goal["
             });
         }
-        if *at_cmd && tok == "import" {
-            // Parse `[all|public|meta]* <mod>` after `import` (including multiline `import\n Lean`),
-            // stripping guillemets (`import «Lean»`, `import «Lean».Meta`, `import all Lean`).
+        if tok == "import" {
+            // `import` is a reserved Lean 4 keyword outside `«...»` and `.import`; match it
+            // everywhere (including consecutive same-line `import Init import Lean`, `prelude
+            // import Lean`, `import Init public import Lean.Meta`, and multiline `import\n «Lean»`).
             let mut rem = rest.trim_start();
             loop {
                 let first_end = rem
@@ -425,11 +434,6 @@ fn contains_forbidden_lean_interpolator_or_meta_import(
                 }
                 break;
             }
-            *at_cmd = false;
-        } else if *at_cmd && IMPORT_MODIFIERS.contains(&tok) {
-            // Modifiers like `public` / `meta` before `import` preserve command position.
-        } else {
-            *at_cmd = false;
         }
         ident.clear();
         None
@@ -437,17 +441,14 @@ fn contains_forbidden_lean_interpolator_or_meta_import(
 
     while i < n {
         if let Some(char_end) = scan_lean_char_literal(stripped_no_strings, i) {
-            if let Some(bad) = flush_ident(&mut cur_ident, &mut at_cmd_pos, &stripped_no_strings[i..])
-            {
+            if let Some(bad) = flush_ident(&mut cur_ident, &stripped_no_strings[i..]) {
                 return Some(bad);
             }
-            at_cmd_pos = false;
             i = char_end;
             continue;
         }
         if stripped_no_strings[i..].starts_with('«') {
-            if let Some(bad) = flush_ident(&mut cur_ident, &mut at_cmd_pos, &stripped_no_strings[i..])
-            {
+            if let Some(bad) = flush_ident(&mut cur_ident, &stripped_no_strings[i..]) {
                 return Some(bad);
             }
             i += '«'.len_utf8();
@@ -460,29 +461,37 @@ fn contains_forbidden_lean_interpolator_or_meta_import(
             if i < n && stripped_no_strings[i..].starts_with('»') {
                 i += '»'.len_utf8();
             }
-            at_cmd_pos = false;
+            continue;
+        }
+        if bytes[i] == b'.' {
+            let mut dot_end = i + 1;
+            while dot_end < n && bytes[dot_end] == b'.' {
+                dot_end += 1;
+            }
+            if dot_end - i >= 2 {
+                // Multi-dot range operators (`..`, `...`) break tokens so `"a"...s!"..."` and
+                // `0..s!"..."` tokenize `s!` as a standalone forbidden interpolator!
+                if let Some(bad) = flush_ident(&mut cur_ident, &stripped_no_strings[i..]) {
+                    return Some(bad);
+                }
+            } else {
+                cur_ident.push('.');
+            }
+            i = dot_end;
             continue;
         }
         let ch = stripped_no_strings[i..].chars().next().unwrap_or('\0');
         let ch_len = ch.len_utf8();
-        if is_lean_id_part(ch) || ch == '.' {
+        if is_lean_id_part(ch) {
             cur_ident.push(ch);
         } else if matches!(ch, '!' | '?') && !cur_ident.is_empty() {
             cur_ident.push(ch);
-        } else {
-            if let Some(bad) = flush_ident(&mut cur_ident, &mut at_cmd_pos, &stripped_no_strings[i..])
-            {
-                return Some(bad);
-            }
-            if ch == '\n' || ch == ';' {
-                at_cmd_pos = true;
-            } else if !ch.is_ascii_whitespace() {
-                at_cmd_pos = false;
-            }
+        } else if let Some(bad) = flush_ident(&mut cur_ident, &stripped_no_strings[i..]) {
+            return Some(bad);
         }
         i += ch_len;
     }
-    flush_ident(&mut cur_ident, &mut at_cmd_pos, "")
+    flush_ident(&mut cur_ident, "")
 }
 
 /// Rejects Lean 4 syntax/notation/macro/metaprogramming commands (including precedence-qualified

@@ -2085,6 +2085,21 @@ end M
             "import Lean",
         ),
         (
+            "range_dots_s_bang",
+            "namespace M\ndef P : Prop := True\ndef r := \"a\"...s!\"{(sorry : Nat)}\"\ntheorem t : P := True.intro\nend M\n",
+            "s!",
+        ),
+        (
+            "same_line_import_lean",
+            "import Init import Lean\nnamespace M\ndef P : Prop := True\ntheorem t : P := True.intro\nend M\n",
+            "import Lean",
+        ),
+        (
+            "same_line_public_import_lean",
+            "import Init public import Lean.Meta\nnamespace M\ndef P : Prop := True\ntheorem t : P := True.intro\nend M\n",
+            "import Lean",
+        ),
+        (
             "import_guillemet_lean",
             "import\n  «Lean»\nnamespace M\ndef P : Prop := True\ntheorem t : P := True.intro\nend M\n",
             "import Lean",
@@ -2104,12 +2119,27 @@ end M
         );
         assert!(
             !rep_dis.ok && dis_errs.contains(&want),
-            "VF-15 R13 ({}): MUST reject with `{}`: {:?}",
+            "VF-15 R13/R14 ({}): spec audit MUST reject with `{}`: {:?}",
             label,
             want,
             rep_dis
         );
+        // Also verify the `lean4_certs.json` (`contains_unsound_lean_token`) path rejects identically!
+        assert_eq!(
+            super::audit::contains_unsound_lean_token(lean_body),
+            Some(expected_tok),
+            "VF-15 R14 ({}): cert audit (`contains_unsound_lean_token`) MUST reject `{}`",
+            label,
+            expected_tok
+        );
     }
+    // Also verify `...r"\"` range-operator raw string does NOT hide `@[«implemented_by» alt]`:
+    let range_raw = "namespace M\ndef P : Prop := True\ndef alt : Nat := 2\ndef s := \"a\"...r\"\\\"\n@[«implemented_by» alt]\ndef orig : Nat := 1\n-- \"\ntheorem t : P := True.intro\nend M\n";
+    assert_eq!(
+        super::audit::contains_unsound_lean_token(range_raw),
+        Some("implemented_by"),
+        "VF-15 R14: `\"a\"...r\"\\\"` MUST scan as raw string and expose `implemented_by`"
+    );
     // Positive controls: benign plain string `"{1 + 2}"` AND benign `℘s! "{"` (no forbidden
     // constructs) MUST pass BOTH static and live Lean 4 kernel audit with 0 false positives!
     fs::write(
