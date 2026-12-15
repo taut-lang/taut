@@ -270,6 +270,23 @@ fn named_ty(name: &str) -> TypeExpr {
     }
 }
 
+fn set_local_or_shadow(
+    locals: &mut BTreeMap<String, TypeExpr>,
+    name: &str,
+    ty: Option<TypeExpr>,
+) {
+    if name == "_" {
+        return;
+    }
+    // Insert `Any` when the binding's type is unknown so inner shadowing hides both outer locals
+    // and module-level `const` bindings of the same name.
+    let val = match ty {
+        Some(t) if !is_unknown_any(&t) => t,
+        _ => named_ty("Any"),
+    };
+    locals.insert(name.to_string(), val);
+}
+
 struct TrapScanCtx<'a> {
     program: &'a Program,
     report: &'a CheckReport,
@@ -349,50 +366,50 @@ impl<'a> TrapScanCtx<'a> {
     fn bind_pattern_types(
         &self,
         pat: &Pattern,
-        scrut_ty: &TypeExpr,
+        scrut_ty: Option<&TypeExpr>,
         locals: &mut BTreeMap<String, TypeExpr>,
     ) {
-        let base = self.resolve_base_ty(scrut_ty);
+        let base = scrut_ty.map(|t| self.resolve_base_ty(t));
         match pat {
             Pattern::Ident(name, _) => {
-                if name != "_" {
-                    locals.insert(name.clone(), scrut_ty.clone());
-                }
+                set_local_or_shadow(locals, name, scrut_ty.cloned());
             }
-            Pattern::Bind { name, pat: inner, .. } => {
-                if name != "_" {
-                    locals.insert(name.clone(), scrut_ty.clone());
-                }
+            Pattern::Bind {
+                name, pat: inner, ..
+            } => {
+                set_local_or_shadow(locals, name, scrut_ty.cloned());
                 self.bind_pattern_types(inner, scrut_ty, locals);
             }
             Pattern::Tuple(ps, _) => {
-                if let TypeExpr::Tuple(ts, _) = &base {
-                    for (p, t) in ps.iter().zip(ts.iter()) {
-                        self.bind_pattern_types(p, t, locals);
-                    }
+                let elem_tys = match &base {
+                    Some(TypeExpr::Tuple(ts, _)) => ts.as_slice(),
+                    _ => &[],
+                };
+                for (idx, p) in ps.iter().enumerate() {
+                    self.bind_pattern_types(p, elem_tys.get(idx), locals);
                 }
             }
             Pattern::Record { fields, .. } => {
                 for (fname, fpat) in fields {
-                    if let Some(fty) = self.lookup_field_ty(&base, fname) {
-                        self.bind_pattern_types(fpat, &fty, locals);
-                    }
+                    let fty = base.as_ref().and_then(|b| self.lookup_field_ty(b, fname));
+                    self.bind_pattern_types(fpat, fty.as_ref(), locals);
                 }
             }
             Pattern::Variant { name, binding, .. } => {
-                if let Some(bname) = binding
-                    && bname != "_"
-                {
-                    let payload_tys = self.resolve_variant_payload_tys(&base, name);
-                    if let Some(pt) = payload_tys.into_iter().next() {
-                        locals.insert(bname.clone(), pt);
-                    }
+                if let Some(bname) = binding {
+                    let pt = base.as_ref().and_then(|b| {
+                        self.resolve_variant_payload_tys(b, name).into_iter().next()
+                    });
+                    set_local_or_shadow(locals, bname, pt);
                 }
             }
             Pattern::VariantMulti { name, patterns, .. } => {
-                let payload_tys = self.resolve_variant_payload_tys(&base, name);
-                for (p, pt) in patterns.iter().zip(payload_tys.iter()) {
-                    self.bind_pattern_types(p, pt, locals);
+                let payload_tys = base
+                    .as_ref()
+                    .map(|b| self.resolve_variant_payload_tys(b, name))
+                    .unwrap_or_default();
+                for (idx, p) in patterns.iter().enumerate() {
+                    self.bind_pattern_types(p, payload_tys.get(idx), locals);
                 }
             }
             Pattern::Wildcard(_)
@@ -402,6 +419,57 @@ impl<'a> TrapScanCtx<'a> {
             | Pattern::Range { .. }
             | Pattern::ConstRange { .. } => {}
         }
+    }
+
+    fn update_locals_for_binding_stmt(
+        &self,
+        s: &Stmt,
+        locals: &mut BTreeMap<String, TypeExpr>,
+        subst: &BTreeMap<String, TypeExpr>,
+    ) {
+        match s {
+            Stmt::Let {
+                name, ty, value, ..
+            } => {
+                let lty = ty
+                    .as_ref()
+                    .map(|t| subst_type_expr(t, subst))
+                    .or_else(|| self.infer_expr_ty(value, locals, subst));
+                set_local_or_shadow(locals, name, lty);
+            }
+            Stmt::LetTuple {
+                names, ty, value, ..
+            } => {
+                let vty = ty
+                    .as_ref()
+                    .map(|t| subst_type_expr(t, subst))
+                    .or_else(|| self.infer_expr_ty(value, locals, subst));
+                let elems = vty.and_then(|t| match self.resolve_base_ty(&t) {
+                    TypeExpr::Tuple(es, _) => Some(es),
+                    _ => None,
+                });
+                for (idx, n) in names.iter().enumerate() {
+                    let ety = elems.as_ref().and_then(|es| es.get(idx).cloned());
+                    set_local_or_shadow(locals, n, ety);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn infer_block_ty(
+        &self,
+        b: &Block,
+        locals: &BTreeMap<String, TypeExpr>,
+        subst: &BTreeMap<String, TypeExpr>,
+    ) -> Option<TypeExpr> {
+        let mut inner = locals.clone();
+        for s in &b.stmts {
+            self.update_locals_for_binding_stmt(s, &mut inner, subst);
+        }
+        b.tail
+            .as_deref()
+            .and_then(|t| self.infer_expr_ty(t, &inner, subst))
     }
 
     fn resolve_variant_payload_tys(&self, scrut_base: &TypeExpr, pat_name: &str) -> Vec<TypeExpr> {
@@ -517,10 +585,11 @@ impl<'a> TrapScanCtx<'a> {
                 args: vec![named_ty("UInt8")],
                 span: expr.span,
             }),
-            ExprKind::Ident(n) => locals
-                .get(n)
-                .cloned()
-                .or_else(|| self.consts.get(n).map(|t| subst_type_expr(t, subst))),
+            ExprKind::Ident(n) => match locals.get(n) {
+                Some(ty) if is_unknown_any(ty) => None,
+                Some(ty) => Some(ty.clone()),
+                None => self.consts.get(n).map(|t| subst_type_expr(t, subst)),
+            },
             ExprKind::Cast { ty, .. } | ExprKind::TryCast { ty, .. } => {
                 Some(subst_type_expr(ty, subst))
             }
@@ -580,6 +649,12 @@ impl<'a> TrapScanCtx<'a> {
             },
             ExprKind::Call { callee, args } => match &callee.kind {
                 ExprKind::Ident(fname) => {
+                    if let Some(lty) = locals.get(fname) {
+                        if let TypeExpr::Fn { ret, .. } = self.resolve_base_ty(lty) {
+                            return ret.map(|r| *r);
+                        }
+                        return None;
+                    }
                     if let Some(rt) = self.fn_ret_tys.get(fname) {
                         return Some(subst_type_expr(rt, subst));
                     }
@@ -675,17 +750,14 @@ impl<'a> TrapScanCtx<'a> {
                 None
             }
             ExprKind::Block(b) | ExprKind::Wrapping(b) | ExprKind::Unsafe(b) => {
-                b.tail.as_deref().and_then(|t| self.infer_expr_ty(t, locals, subst))
+                self.infer_block_ty(b, locals, subst)
             }
             ExprKind::If {
                 then_block,
                 else_branch,
                 ..
             } => {
-                let then_ty = then_block
-                    .tail
-                    .as_deref()
-                    .and_then(|t| self.infer_expr_ty(t, locals, subst));
+                let then_ty = self.infer_block_ty(then_block, locals, subst);
                 let else_ty = else_branch
                     .as_deref()
                     .and_then(|e| self.infer_expr_ty(e, locals, subst));
@@ -696,10 +768,8 @@ impl<'a> TrapScanCtx<'a> {
                 let mut acc: Option<TypeExpr> = None;
                 for a in arms {
                     let mut arm_locals = locals.clone();
-                    if let Some(ref st) = scrut_ty {
-                        for pat in &a.patterns {
-                            self.bind_pattern_types(pat, st, &mut arm_locals);
-                        }
+                    for pat in &a.patterns {
+                        self.bind_pattern_types(pat, scrut_ty.as_ref(), &mut arm_locals);
                     }
                     let arm_ty = self.infer_expr_ty(&a.body, &arm_locals, subst);
                     acc = merge_inferred_ty(acc, arm_ty);
@@ -872,27 +942,9 @@ impl<'a> TrapScanCtx<'a> {
     ) {
         for s in &blk.stmts {
             match s {
-                Stmt::Let {
-                    name, ty, value, ..
-                } => {
+                Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
                     self.scan_expr(value, inst, fn_disp, locals, subst, in_wrapping);
-                    if let Some(lty) = ty
-                        .as_ref()
-                        .map(|t| subst_type_expr(t, subst))
-                        .or_else(|| self.infer_expr_ty(value, locals, subst))
-                    {
-                        locals.insert(name.clone(), lty);
-                    }
-                }
-                Stmt::LetTuple { names, value, .. } => {
-                    self.scan_expr(value, inst, fn_disp, locals, subst, in_wrapping);
-                    if let Some(vty) = self.infer_expr_ty(value, locals, subst)
-                        && let TypeExpr::Tuple(elems, _) = self.resolve_base_ty(&vty)
-                    {
-                        for (n, ety) in names.iter().zip(elems.into_iter()) {
-                            locals.insert(n.clone(), ety);
-                        }
-                    }
+                    self.update_locals_for_binding_stmt(s, locals, subst);
                 }
                 Stmt::Assign {
                     id,
@@ -1034,17 +1086,16 @@ impl<'a> TrapScanCtx<'a> {
                     };
                     match binding {
                         ForBinding::Ident(v) => {
-                            if let Some(et) = elem_ty {
-                                inner.insert(v.clone(), et);
-                            }
+                            set_local_or_shadow(&mut inner, v, elem_ty);
                         }
                         ForBinding::Tuple(vs) => {
-                            if let Some(et) = elem_ty
-                                && let TypeExpr::Tuple(elems, _) = self.resolve_base_ty(&et)
-                            {
-                                for (v, ty) in vs.iter().zip(elems.into_iter()) {
-                                    inner.insert(v.clone(), ty);
-                                }
+                            let elems = elem_ty.and_then(|et| match self.resolve_base_ty(&et) {
+                                TypeExpr::Tuple(es, _) => Some(es),
+                                _ => None,
+                            });
+                            for (idx, v) in vs.iter().enumerate() {
+                                let ty = elems.as_ref().and_then(|es| es.get(idx).cloned());
+                                set_local_or_shadow(&mut inner, v, ty);
                             }
                         }
                     }
@@ -1288,10 +1339,8 @@ impl<'a> TrapScanCtx<'a> {
                 let scrut_ty = self.infer_expr_ty(scrutinee, locals, subst);
                 for a in arms {
                     let mut arm_locals = locals.clone();
-                    if let Some(ref st) = scrut_ty {
-                        for pat in &a.patterns {
-                            self.bind_pattern_types(pat, st, &mut arm_locals);
-                        }
+                    for pat in &a.patterns {
+                        self.bind_pattern_types(pat, scrut_ty.as_ref(), &mut arm_locals);
                     }
                     if let Some(g) = &a.guard {
                         self.scan_expr(g, inst, fn_disp, &arm_locals, subst, in_wrapping);
@@ -1310,9 +1359,11 @@ impl<'a> TrapScanCtx<'a> {
             ExprKind::Lambda { params, body, .. } => {
                 let mut inner = locals.clone();
                 for p in params {
-                    if let Some(pty) = &p.ty {
-                        inner.insert(p.name.clone(), subst_type_expr(pty, subst));
-                    }
+                    set_local_or_shadow(
+                        &mut inner,
+                        &p.name,
+                        p.ty.as_ref().map(|pty| subst_type_expr(pty, subst)),
+                    );
                 }
                 self.scan_expr(body, inst, fn_disp, &inner, subst, in_wrapping);
             }

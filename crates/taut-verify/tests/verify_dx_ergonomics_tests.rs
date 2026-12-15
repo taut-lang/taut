@@ -1775,3 +1775,116 @@ fn branch_option_tuple_any_merge(cond Bool, x Int) Int {
         trap_bm.residual_traps
     );
 }
+
+#[test]
+fn r8_trap_report_block_let_shadowing_preserves_inner_type() {
+    let src = r#"
+const SH_X Float = 1.0
+
+fn if_let_shadow_outer_float(flag Bool, x Float, n Int, other Option[Int], divisor Int) Int {
+    discard x
+    let opt = if flag {
+        let x = n
+        Some(x)
+    } else {
+        other
+    }
+    match opt {
+        Some(v) => (-v) / divisor,
+        None => 0,
+    }
+}
+
+fn if_let_unknown_rhs_shadow_outer_float(flag Bool, x Float, n Int, other Option[Int], divisor Int) Int {
+    discard x
+    let f = |k Int| k
+    let opt = if flag {
+        let x = f(n)
+        Some(x)
+    } else {
+        other
+    }
+    match opt {
+        Some(v) => (-v) / divisor,
+        None => 0,
+    }
+}
+
+fn if_let_unknown_rhs_shadow_module_const(flag Bool, n Int, other Option[Int], divisor Int) Int {
+    let f = |k Int| k
+    let opt = if flag {
+        let SH_X = f(n)
+        Some(SH_X)
+    } else {
+        other
+    }
+    match opt {
+        Some(v) => (-v) / divisor,
+        None => 0,
+    }
+}
+
+fn block_tuple_shadow_outer_float(flag Bool, x Float, n Int, other Option[Int], divisor Int) Int {
+    discard x
+    let opt = if flag {
+        let (x, y) = (n, 0)
+        discard y
+        Some(x)
+    } else {
+        other
+    }
+    match opt {
+        Some(v) => (-v) / divisor,
+        None => 0,
+    }
+}
+
+fn plain_block_let_shadow_outer_float(x Float, n Int, divisor Int) Int {
+    discard x
+    let opt = {
+        let x = n
+        Some(x)
+    }
+    match opt {
+        Some(v) => (-v) / divisor,
+        None => 0,
+    }
+}
+"#;
+    let prog = parse_and_expand(src);
+    let rep = check_program_with_config(
+        &prog,
+        CheckConfig {
+            bypass_fn_cache: true,
+            ..CheckConfig::default()
+        },
+    );
+    assert!(
+        rep.diagnostics.iter().all(|d| d.code == "E0430") && rep.diagnostics.len() == 5,
+        "R8 block-shadowing fixture must typecheck with zero type errors (only the 5 unproved E0430 div-by-zero checks); diags: {:?}",
+        rep.diagnostics
+    );
+    let trap = collect_residual_traps(&prog, &rep, false);
+    for fname in [
+        "if_let_shadow_outer_float",
+        "if_let_unknown_rhs_shadow_outer_float",
+        "if_let_unknown_rhs_shadow_module_const",
+        "block_tuple_shadow_outer_float",
+        "plain_block_let_shadow_outer_float",
+    ] {
+        assert!(
+            trap.residual_traps
+                .iter()
+                .any(|s| s.function == fname && s.kind == TrapKind::DivByZero),
+            "R8: `{fname}` must respect inner `let` shadowing and report residual DivByZero, got: {:?}",
+            trap.residual_traps
+        );
+        assert!(
+            trap.residual_traps
+                .iter()
+                .any(|s| s.function == fname && s.kind == TrapKind::IntOverflow),
+            "R8: `{fname}` must infer `v: Int` (not outer `Float` or `Any`) and report residual IntOverflow on `-v`, got: {:?}",
+            trap.residual_traps
+        );
+    }
+}
