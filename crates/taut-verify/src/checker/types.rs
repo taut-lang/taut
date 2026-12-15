@@ -1102,6 +1102,7 @@ impl CheckerCtx {
                             | "wrapping_mul"
                             | "saturating_add"
                             | "saturating_sub"
+                            | "saturating_mul"
                     ) && !args.is_empty()
                     {
                         return self.infer_expr_type(&args[0].value, var_types);

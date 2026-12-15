@@ -404,6 +404,20 @@ pub(crate) fn emit_scalar_or_mem_inst(
                         .int_spec()
                         .or_else(|| ctx.f.val_types.get(dst).and_then(|t| t.int_spec()))
                         .or_else(|| ctx.f.val_int_widths.get(dst).copied());
+                    let shift_bits = narrow.map(|(b, _)| b as i64).unwrap_or(64);
+                    let need_shift_check = ctx.opts.checked_overflow
+                        && !*proved_no_overflow
+                        && !ctx.f.proved_no_overflow_vals.contains(dst);
+                    if need_shift_check {
+                        *ctx.ovf_ops += 1;
+                        let lim = (ctx.next_tmp)("shlim");
+                        let bad = (ctx.next_tmp)("shov");
+                        let _ = writeln!(ctx.body_out, "    {} = const.i64 {}", lim, shift_bits);
+                        let _ = writeln!(ctx.body_out, "    {} = icmp.uge.i1 {}, {}", bad, rc, lim);
+                        emit_ovf_trap_guard(ctx.body_out, ctx.split_counter, &bad);
+                    } else if ctx.opts.checked_overflow {
+                        *ctx.nsw_ops += 1;
+                    }
                     match (op.as_str(), narrow) {
                         ("Shl", Some((bits @ (8 | 16 | 32), signed))) => {
                             let raw = (ctx.next_tmp)("shn");
@@ -413,7 +427,8 @@ pub(crate) fn emit_scalar_or_mem_inst(
                             let _ = writeln!(ctx.body_out, "    {} = trunc.i{} {}", tr, bits, raw);
                             let _ = writeln!(ctx.body_out, "    {} = {}.i64 {}", dreg, ext, tr);
                         }
-                        ("UShr", Some((bits @ (8 | 16 | 32), _))) => {
+                        ("UShr", Some((bits @ (8 | 16 | 32), _)))
+                        | ("Shr", Some((bits @ (8 | 16 | 32), false))) => {
                             let tr = (ctx.next_tmp)("tr");
                             let zx = (ctx.next_tmp)("zx");
                             let _ = writeln!(ctx.body_out, "    {} = trunc.i{} {}", tr, bits, lc);
@@ -807,6 +822,217 @@ fn emit_ovf_trap_guard(body_out: &mut String, split_counter: &mut usize, ov_reg:
     let _ = writeln!(body_out, "  {}:", trap_lbl);
     let _ = writeln!(body_out, "    trap 1");
     let _ = writeln!(body_out, "  {}:", ok_lbl);
+}
+
+/// Emit exact width- and signedness-preserving saturating integer arithmetic
+/// (`saturating_add` / `saturating_sub` / `saturating_mul`) across all 8 integer widths
+/// (`Int8`, `UInt8`, `Int16`, `UInt16`, `Int32`, `UInt32`, `Int64`/`Int`, `UInt64`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_saturating_int_op(
+    f: &MirFunction,
+    body_out: &mut String,
+    next_tmp: &mut dyn FnMut(&str) -> String,
+    used_bcast: &mut bool,
+    extern_decls: &mut BTreeMap<String, String>,
+    emitted_tys: &mut BTreeMap<MirVal, KirScalar>,
+    dst: MirVal,
+    op: &str,
+    lhs: MirVal,
+    rhs: MirVal,
+) {
+    let lt = emitted_tys.get(&lhs).copied().unwrap_or(KirScalar::I64);
+    let rt = emitted_tys.get(&rhs).copied().unwrap_or(KirScalar::I64);
+    let lc = coerce_reg(body_out, next_tmp, used_bcast, reg_name(lhs), lt, KirScalar::I64);
+    let rc = coerce_reg(body_out, next_tmp, used_bcast, reg_name(rhs), rt, KirScalar::I64);
+    let (bits, signed) = f
+        .val_types
+        .get(&dst)
+        .and_then(|t| t.int_spec())
+        .or_else(|| f.val_int_widths.get(&dst).copied())
+        .or_else(|| f.val_types.get(&lhs).and_then(|t| t.int_spec()))
+        .or_else(|| f.val_int_widths.get(&lhs).copied())
+        .unwrap_or((64, true));
+    let dreg = reg_name(dst);
+    if matches!(bits, 8 | 16 | 32) {
+        let kir_op = match op {
+            "saturating_add" => "add",
+            "saturating_sub" => "sub",
+            _ => "mul",
+        };
+        let raw = next_tmp("satraw");
+        let _ = writeln!(body_out, "    {} = {}.wrap.i64 {}, {}", raw, kir_op, lc, rc);
+        if signed {
+            let lo = next_tmp("satlo");
+            let hi = next_tmp("sathi");
+            let is_lo = next_tmp("satislo");
+            let c1 = next_tmp("satc1");
+            let is_hi = next_tmp("satishi");
+            let _ = writeln!(body_out, "    {} = const.i64 {}", lo, -(1i64 << (bits - 1)));
+            let _ = writeln!(body_out, "    {} = const.i64 {}", hi, (1i64 << (bits - 1)) - 1);
+            let _ = writeln!(body_out, "    {} = icmp.slt.i1 {}, {}", is_lo, raw, lo);
+            let _ = writeln!(body_out, "    {} = select.i64 {}, {}, {}", c1, is_lo, lo, raw);
+            let _ = writeln!(body_out, "    {} = icmp.sgt.i1 {}, {}", is_hi, c1, hi);
+            let _ = writeln!(body_out, "    {} = select.i64 {}, {}, {}", dreg, is_hi, hi, c1);
+        } else if op == "saturating_sub" {
+            let z = next_tmp("satz");
+            let under = next_tmp("satund");
+            let _ = writeln!(body_out, "    {} = const.i64 0", z);
+            let _ = writeln!(body_out, "    {} = icmp.ult.i1 {}, {}", under, lc, rc);
+            let _ = writeln!(body_out, "    {} = select.i64 {}, {}, {}", dreg, under, z, raw);
+        } else {
+            let hi = next_tmp("satuhi");
+            let over = next_tmp("satov");
+            let max_v = ((1u64 << bits) - 1) as i64;
+            let _ = writeln!(body_out, "    {} = const.i64 {}", hi, max_v);
+            let _ = writeln!(body_out, "    {} = icmp.ugt.i1 {}, {}", over, raw, hi);
+            let _ = writeln!(body_out, "    {} = select.i64 {}, {}, {}", dreg, over, hi, raw);
+        }
+    } else {
+        let sym = match (op, signed) {
+            ("saturating_add", true) => "kova_taut_saturating_add_i64",
+            ("saturating_add", false) => "kova_taut_saturating_add_u64",
+            ("saturating_sub", true) => "kova_taut_saturating_sub_i64",
+            ("saturating_sub", false) => "kova_taut_saturating_sub_u64",
+            ("saturating_mul", true) => "kova_taut_saturating_mul_i64",
+            _ => "kova_taut_saturating_mul_u64",
+        };
+        extern_decls.insert(
+            sym.to_string(),
+            format!("extern fn @{}(i64, i64) -> (i64) cc(c)", sym),
+        );
+        let _ = writeln!(body_out, "    {} = call.i64 @{}({}, {})", dreg, sym, lc, rc);
+    }
+    emitted_tys.insert(dst, KirScalar::I64);
+}
+
+/// Emit `bswap16` / `bswap32` / `bswap64` directly in KIR (zero `@taut_bswap*` runtime self-call!).
+/// Uses hardware `intrin.bswap.{i16,i32,i64}` on native targets and portable bitwise KIR on Wasm32.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_bitop_bswap(
+    body_out: &mut String,
+    next_tmp: &mut dyn FnMut(&str) -> String,
+    used_bcast: &mut bool,
+    emitted_tys: &mut BTreeMap<MirVal, KirScalar>,
+    dst: MirVal,
+    src: MirVal,
+    bits: u8,
+    target_is_wasm32: bool,
+) {
+    let x = coerce_reg(
+        body_out,
+        next_tmp,
+        used_bcast,
+        reg_name(src),
+        emitted_tys.get(&src).copied().unwrap_or(KirScalar::I64),
+        KirScalar::I64,
+    );
+    let dreg = reg_name(dst);
+    if !target_is_wasm32 {
+        match bits {
+            16 => {
+                let t = next_tmp("bs16t");
+                let b = next_tmp("bs16b");
+                let _ = writeln!(body_out, "    {} = trunc.i16 {}", t, x);
+                let _ = writeln!(body_out, "    {} = intrin.bswap.i16 {}", b, t);
+                let _ = writeln!(body_out, "    {} = zext.i64 {}", dreg, b);
+            }
+            32 => {
+                let t = next_tmp("bs32t");
+                let b = next_tmp("bs32b");
+                let _ = writeln!(body_out, "    {} = trunc.i32 {}", t, x);
+                let _ = writeln!(body_out, "    {} = intrin.bswap.i32 {}", b, t);
+                let _ = writeln!(body_out, "    {} = zext.i64 {}", dreg, b);
+            }
+            _ => {
+                let _ = writeln!(body_out, "    {} = intrin.bswap.i64 {}", dreg, x);
+            }
+        }
+    } else {
+        let c8 = next_tmp("bs8");
+        let _ = writeln!(body_out, "    {} = const.i64 8", c8);
+        match bits {
+            16 => {
+                let mff = next_tmp("bsff");
+                let lo = next_tmp("bslo");
+                let sh = next_tmp("bssh");
+                let hi = next_tmp("bshi");
+                let hm = next_tmp("bshm");
+                let _ = writeln!(body_out, "    {} = const.i64 255", mff);
+                let _ = writeln!(body_out, "    {} = and.i64 {}, {}", lo, x, mff);
+                let _ = writeln!(body_out, "    {} = shl.i64 {}, {}", sh, lo, c8);
+                let _ = writeln!(body_out, "    {} = lshr.i64 {}, {}", hi, x, c8);
+                let _ = writeln!(body_out, "    {} = and.i64 {}, {}", hm, hi, mff);
+                let _ = writeln!(body_out, "    {} = or.i64 {}, {}", dreg, sh, hm);
+            }
+            32 => {
+                let c16 = next_tmp("bs16");
+                let m32 = next_tmp("bsm32");
+                let m1 = next_tmp("bsm1");
+                let m2 = next_tmp("bsm2");
+                let x32 = next_tmp("bsx32");
+                let a1 = next_tmp("bsa1");
+                let s1 = next_tmp("bss1");
+                let r1 = next_tmp("bsr1");
+                let b1 = next_tmp("bsb1");
+                let t1 = next_tmp("bst1");
+                let a2 = next_tmp("bsa2");
+                let s2 = next_tmp("bss2");
+                let r2 = next_tmp("bsr2");
+                let b2 = next_tmp("bsb2");
+                let _ = writeln!(body_out, "    {} = const.i64 16", c16);
+                let _ = writeln!(body_out, "    {} = const.i64 4294967295", m32);
+                let _ = writeln!(body_out, "    {} = const.i64 16711935", m1);
+                let _ = writeln!(body_out, "    {} = const.i64 65535", m2);
+                let _ = writeln!(body_out, "    {} = and.i64 {}, {}", x32, x, m32);
+                let _ = writeln!(body_out, "    {} = and.i64 {}, {}", a1, x32, m1);
+                let _ = writeln!(body_out, "    {} = shl.i64 {}, {}", s1, a1, c8);
+                let _ = writeln!(body_out, "    {} = lshr.i64 {}, {}", r1, x32, c8);
+                let _ = writeln!(body_out, "    {} = and.i64 {}, {}", b1, r1, m1);
+                let _ = writeln!(body_out, "    {} = or.i64 {}, {}", t1, s1, b1);
+                let _ = writeln!(body_out, "    {} = and.i64 {}, {}", a2, t1, m2);
+                let _ = writeln!(body_out, "    {} = shl.i64 {}, {}", s2, a2, c16);
+                let _ = writeln!(body_out, "    {} = lshr.i64 {}, {}", r2, t1, c16);
+                let _ = writeln!(body_out, "    {} = and.i64 {}, {}", b2, r2, m2);
+                let _ = writeln!(body_out, "    {} = or.i64 {}, {}", dreg, s2, b2);
+            }
+            _ => {
+                let c16 = next_tmp("bs16");
+                let c32 = next_tmp("bs32");
+                let m1 = next_tmp("bsm1");
+                let m2 = next_tmp("bsm2");
+                let a1 = next_tmp("bsa1");
+                let s1 = next_tmp("bss1");
+                let r1 = next_tmp("bsr1");
+                let b1 = next_tmp("bsb1");
+                let t1 = next_tmp("bst1");
+                let a2 = next_tmp("bsa2");
+                let s2 = next_tmp("bss2");
+                let r2 = next_tmp("bsr2");
+                let b2 = next_tmp("bsb2");
+                let t2 = next_tmp("bst2");
+                let s3 = next_tmp("bss3");
+                let r3 = next_tmp("bsr3");
+                let _ = writeln!(body_out, "    {} = const.i64 16", c16);
+                let _ = writeln!(body_out, "    {} = const.i64 32", c32);
+                let _ = writeln!(body_out, "    {} = const.i64 71777214294589695", m1);
+                let _ = writeln!(body_out, "    {} = const.i64 281470681808895", m2);
+                let _ = writeln!(body_out, "    {} = and.i64 {}, {}", a1, x, m1);
+                let _ = writeln!(body_out, "    {} = shl.i64 {}, {}", s1, a1, c8);
+                let _ = writeln!(body_out, "    {} = lshr.i64 {}, {}", r1, x, c8);
+                let _ = writeln!(body_out, "    {} = and.i64 {}, {}", b1, r1, m1);
+                let _ = writeln!(body_out, "    {} = or.i64 {}, {}", t1, s1, b1);
+                let _ = writeln!(body_out, "    {} = and.i64 {}, {}", a2, t1, m2);
+                let _ = writeln!(body_out, "    {} = shl.i64 {}, {}", s2, a2, c16);
+                let _ = writeln!(body_out, "    {} = lshr.i64 {}, {}", r2, t1, c16);
+                let _ = writeln!(body_out, "    {} = and.i64 {}, {}", b2, r2, m2);
+                let _ = writeln!(body_out, "    {} = or.i64 {}, {}", t2, s2, b2);
+                let _ = writeln!(body_out, "    {} = shl.i64 {}, {}", s3, t2, c32);
+                let _ = writeln!(body_out, "    {} = lshr.i64 {}, {}", r3, t2, c32);
+                let _ = writeln!(body_out, "    {} = or.i64 {}, {}", dreg, s3, r3);
+            }
+        }
+    }
+    emitted_tys.insert(dst, KirScalar::I64);
 }
 
 /// Canonical KIR data symbol and 2-instruction address accessor symbol for a `@static_global` /

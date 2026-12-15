@@ -479,7 +479,8 @@ impl CheckerCtx {
                         vec![mk_param("self", self_ty, false), mk_param("k", named_ty("AnyInt"), false)],
                         Some(named_ty("UInt64")),
                     )),
-                    "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "saturating_add" | "saturating_sub" => {
+                    "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "saturating_add"
+                    | "saturating_sub" | "saturating_mul" => {
                         Some(mk_nh_fn(
                             method_name,
                             vec![mk_param("self", self_ty.clone(), false), mk_param("rhs", named_ty("AnyInt"), false)],

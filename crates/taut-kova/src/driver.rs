@@ -6,8 +6,8 @@ pub(crate) use super::driver_bridge::{
     build_c_entry_stub, ensure_kova_taut_http_bridge_obj, ensure_kova_taut_rt_bridge_objs,
 };
 use super::ffi_bridge::{
-    can_use_kbc_mem_in_process, check_static_libkova_abi, find_libkova_path,
-    try_build_exe_from_file_in_process, try_compile_file_ex_in_process,
+    can_use_kbc_mem_in_process, check_static_libkova_abi, explicit_kova_lib_override,
+    find_libkova_path, try_build_exe_from_file_in_process, try_compile_file_ex_in_process,
     try_compile_kbc_mem_in_process, try_jit_eval_0_in_process,
 };
 use super::kbc::encode_kir_text_to_kbc;
@@ -390,6 +390,19 @@ pub(crate) fn kova_opt_flag(opt_level: &str) -> Option<&'static str> {
 }
 
 pub(crate) fn kova_bin_fingerprint(kova_bin: Option<&Path>) -> String {
+    if env::var("KOVA_NO_FFI").ok().as_deref() != Some("1")
+        && let Some(Ok(p)) = explicit_kova_lib_override()
+        && let Ok(m) = fs::metadata(&p)
+    {
+        let len = m.len();
+        let mt = m
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        return format!("kova_lib:{}:{}:{}", p.display(), len, mt);
+    }
     if let Some(p) = kova_bin {
         if let Ok(m) = fs::metadata(p) {
             let len = m.len();
@@ -556,7 +569,9 @@ pub(crate) fn invoke_kova_compile_wire(
     match in_process_res {
         Some(Ok(_written_bytes)) => Ok(()),
         Some(Err(ffi_err)) => {
-            if let Some(bin) = kova_bin {
+            if explicit_kova_lib_override().is_some() {
+                Err(ffi_err)
+            } else if let Some(bin) = kova_bin {
                 run_cli(bin, Some(&ffi_err))
             } else {
                 Err(ffi_err)
@@ -680,6 +695,7 @@ pub fn compile_owned_mir_with_kova(
         max_tailcall_args: super::types::max_tailcall_args_for_kova_target(target.kova_name),
         debug: opts.debug_info,
         target_is_x86_64: target.kova_name.starts_with("x86_64"),
+        target_is_wasm32: target.kova_name == "wasm32",
         no_runtime: opts.no_runtime,
         lib_export_mode: !matches!(opts.output_kind, KovaOutputKind::Executable),
     };
@@ -1470,6 +1486,7 @@ pub fn run_mir_with_kova_with_meta_and_args(
             max_tailcall_args: host_max_tc,
             debug: false,
             target_is_x86_64: cfg!(target_arch = "x86_64"),
+            target_is_wasm32: false,
             no_runtime: false,
             lib_export_mode: false,
         },
@@ -1632,9 +1649,13 @@ pub(crate) fn compile_split_kir_units_to_objs(
             }
         }
     }
+    let has_explicit_kova_lib = env::var("KOVA_NO_FFI").ok().as_deref() != Some("1")
+        && explicit_kova_lib_override().is_some();
     let has_static_libkova = env::var("KOVA_NO_FFI").ok().as_deref() != Some("1")
+        && !has_explicit_kova_lib
         && check_static_libkova_abi().is_some_and(|r| r.is_ok());
-    let has_inproc_libkova = has_static_libkova || find_libkova_path(kova_bin).is_some();
+    let has_inproc_libkova =
+        has_explicit_kova_lib || has_static_libkova || find_libkova_path(kova_bin).is_some();
     let force_subproc = env::var("TAUT_KOVA_SUBPROC").ok().as_deref() == Some("1");
     let use_isolated_subproc = force_subproc || (!has_inproc_libkova && kova_bin.is_some());
     let use_inproc_kbc_mem = !use_isolated_subproc

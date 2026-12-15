@@ -73,7 +73,7 @@ pub fn std_intrinsic_replacement_hint(name: &str) -> &'static str {
         | "math_pow" | "math_fma" => "use `x.sqrt()`, `x.exp()`, `x.ln()`, `x.sin()`, `x.cos()`, `x.tanh()`, `x.pow(y)`, or `x.fma(b, c)` instead",
         "clz" | "ctz" | "popcnt" | "bswap16" | "bswap32" | "bswap64" | "rotl64" | "rotr64"
         | "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "saturating_add"
-        | "saturating_sub" => "use the scalar OOP method (`x.clz()`, `x.ctz()`, `x.popcnt()`, `x.bswap()`, `x.rotl(k)`, `x.wrapping_add(y)`, etc.) instead",
+        | "saturating_sub" | "saturating_mul" => "use the scalar OOP method (`x.clz()`, `x.ctz()`, `x.popcnt()`, `x.bswap()`, `x.rotl(k)`, `x.wrapping_add(y)`, etc.) instead",
         "text_to_bytes" => "use `s.to_bytes()` or `Bytes.from_text(s)` instead",
         "text_cstr_ptr" => "use `s.as_cstr_ptr()` instead",
         "cstr_to_text" => "use `Text.from_cstr(ptr)` instead",

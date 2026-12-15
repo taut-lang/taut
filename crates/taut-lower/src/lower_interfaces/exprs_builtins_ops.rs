@@ -1133,11 +1133,29 @@ impl LowerCtx {
                 "Int" | "Int64" | "Int32" | "Int16" | "Int8" | "ISize"
                 | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "USize" | "Byte",
                 "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "saturating_add"
-                | "saturating_sub",
+                | "saturating_sub" | "saturating_mul",
                 1,
             ) => {
                 let lr = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&named_ty(tname)));
-                Some(mk_call(field, vec![lowered_target, lr]))
+                let lowered_ty = self.infer_expr_ty(&lowered_target, var_types).display_name();
+                let typed_target = if matches!(
+                    tname,
+                    "UInt64" | "USize" | "UInt32" | "Int32" | "UInt16" | "Int16" | "UInt8"
+                    | "Int8" | "Byte"
+                ) && lowered_ty != tname
+                {
+                    Expr {
+                        kind: ExprKind::Cast {
+                            expr: Box::new(lowered_target),
+                            ty: named_ty(tname),
+                        },
+                        span: sp,
+                        id: Default::default(),
+                    }
+                } else {
+                    lowered_target
+                };
+                Some(mk_call(field, vec![typed_target, lr]))
             }
             ("Float" | "Float64", "to_text", 0) => Some(mk_call("float_to_text", vec![lowered_target])),
             ("Float" | "Float64", "to_bits", 0) => Some(mk_call("f64_to_bits", vec![lowered_target])),

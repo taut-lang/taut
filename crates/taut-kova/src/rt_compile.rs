@@ -92,7 +92,7 @@ fn host_taut_target_str() -> &'static str {
 
 fn unit_obj_cache_digest(unit: KovaPureRtUnit, kova_target: &str, kova_fp: &str) -> String {
     let mut h = Sha256::new();
-    h.update(b"kova-pure-rt-v8-def149-perceus-live0-r4\0");
+    h.update(b"kova-pure-rt-v9-def173-bitops-intrin\0");
     h.update(env!("CARGO_PKG_VERSION").as_bytes());
     h.update(b"\0");
     h.update(unit.tag().as_bytes());
@@ -324,6 +324,7 @@ fn compile_unit_kir_inner(
         max_tailcall_args: max_tailcall_args_for_kova_target(kova_target_name),
         debug: false,
         target_is_x86_64: kova_target_name.contains("x86_64"),
+        target_is_wasm32: kova_target_name == "wasm32",
         no_runtime: true,
         lib_export_mode: true,
     };
@@ -694,6 +695,33 @@ mod tests {
         ] {
             let kir = compile_pure_rt_unit_to_kir(unit)
                 .unwrap_or_else(|e| panic!("Kova KIR compile failed for {}: {e}", unit.tag()));
+            crate::validate_module::validate_module_no_unconditional_self_call(&kir)
+                .unwrap_or_else(|e| panic!("DEF-173 self-call check failed for {}: {e}", unit.tag()));
+            if unit == KovaPureRtUnit::CoreAbi {
+                for (sym, expected_intrin) in [
+                    ("taut_rotl64", "intrin.rotl.i64"),
+                    ("taut_rotr64", "intrin.rotr.i64"),
+                    ("taut_bswap16", "intrin.bswap.i16"),
+                    ("taut_bswap32", "intrin.bswap.i32"),
+                    ("taut_bswap64", "intrin.bswap.i64"),
+                ] {
+                    let needle = format!("fn @{}(", sym);
+                    let start = kir
+                        .find(&needle)
+                        .unwrap_or_else(|| panic!("missing `{needle}` in CoreAbi KIR"));
+                    let body = &kir[start..];
+                    let end = body.find("\n}\n").unwrap_or(body.len());
+                    let fn_kir = &body[..end];
+                    let has_body_self_call = fn_kir
+                        .lines()
+                        .skip(1)
+                        .any(|l| l.contains(&format!(" @{sym}(")));
+                    assert!(
+                        fn_kir.contains(expected_intrin) && !has_body_self_call,
+                        "DEF-173: CoreAbi `{sym}` must emit `{expected_intrin}` without self-call:\n{fn_kir}"
+                    );
+                }
+            }
             let kbc = crate::kbc::encode_kir_text_to_kbc(&kir)
                 .unwrap_or_else(|e| panic!("KBC encode failed for {}: {e}", unit.tag()));
             assert!(

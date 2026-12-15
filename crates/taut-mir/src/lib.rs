@@ -843,6 +843,7 @@ pub fn check_mir_exec_eligibility_for_entries<S: AsRef<str>>(
                                     | "Float32.parse_lossy"
                                     | "Float.from_bits"
                                     | "Float32.from_bits"
+                                    | "saturating_mul"
                                     | "taut_cov_hit"
                             )
                         {

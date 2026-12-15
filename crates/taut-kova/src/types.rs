@@ -31,6 +31,8 @@ pub struct KirEmitOptions {
     pub debug: bool,
     /// True when targeting variable-width x86_64 (fails closed on fixed-width `intrin.asm_word`).
     pub target_is_x86_64: bool,
+    /// True when targeting Wasm32 (uses portable bitwise bswap where Wasm lacks `intrin.bswap`).
+    pub target_is_wasm32: bool,
     /// Omit hosted C runtime guard hooks (`--no-runtime`, e.g. freestanding kernels).
     pub no_runtime: bool,
     /// True when emitting external-linkage library artifacts (`--lib static/shared/obj`),
@@ -49,6 +51,7 @@ impl Default for KirEmitOptions {
             max_tailcall_args: 8,
             debug: false,
             target_is_x86_64: false,
+            target_is_wasm32: false,
             no_runtime: false,
             lib_export_mode: false,
         }
@@ -1533,12 +1536,18 @@ pub(crate) fn is_readonly_builtin_name(callee: &str) -> bool {
                 | "ctz"
                 | "clz"
                 | "popcnt"
+                | "bswap16"
+                | "bswap32"
+                | "bswap64"
+                | "rotl64"
+                | "rotr64"
                 | "__mir_assert"
                 | "wrapping_add"
                 | "wrapping_sub"
                 | "wrapping_mul"
                 | "saturating_add"
                 | "saturating_sub"
+                | "saturating_mul"
                 | "__mir_to_float"
                 | "int_to_float"
                 | "int_to_f32"
