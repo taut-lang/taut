@@ -394,11 +394,7 @@ impl Resolver {
         if f.is_evolution_lens_fn() {
             return;
         }
-        let is_layer3_proof_fn = f.attrs.iter().any(|a| a.name == "proof.fn")
-            || f.body
-                .stmts
-                .iter()
-                .any(|s| matches!(s, Stmt::Ghost { proof_steps: Some(_), .. }));
+        let is_layer3_proof_fn = crate::checker::purity_ghost::is_erased_layer3_proof_fn(f);
         if is_layer3_proof_fn {
             return;
         }

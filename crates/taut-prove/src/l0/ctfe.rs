@@ -11,10 +11,14 @@ impl L0Env {
             return None;
         }
         let mut locals = BTreeMap::new();
+        let mut local_kinds = BTreeMap::new();
         for (p, v) in f.params.iter().zip(args.iter()) {
             locals.insert(p.name.clone(), v.clone());
+            if let Some(sk) = self.resolve_base_scalar(&p.ty).filter(|sk| sk.is_int()) {
+                local_kinds.insert(p.name.clone(), sk);
+            }
         }
-        match self.ctfe_block(&f.body, &mut locals, budget - 1)? {
+        match self.ctfe_block(&f.body, &mut locals, &mut local_kinds, budget - 1)? {
             CtfeFlow::Value(v) | CtfeFlow::Return(v) => Some(v),
         }
     }
@@ -23,27 +27,36 @@ impl L0Env {
         &self,
         block: &Block,
         locals: &mut BTreeMap<String, CtfeVal>,
+        local_kinds: &mut BTreeMap<String, ScalarKind>,
         budget: usize,
     ) -> Option<CtfeFlow> {
         if budget == 0 {
             return None;
         }
         let mut block_locals = locals.clone();
+        let mut block_kinds = local_kinds.clone();
         for stmt in &block.stmts {
             match stmt {
-                Stmt::Let { name, value, .. } => {
-                    match self.ctfe_expr(value, &mut block_locals, budget - 1)? {
+                Stmt::Let { name, ty, value, .. } => {
+                    match self.ctfe_expr(value, &mut block_locals, &mut block_kinds, budget - 1)? {
                         CtfeFlow::Return(rv) => return Some(CtfeFlow::Return(rv)),
                         CtfeFlow::Value(v) => {
                             if name != "_" {
                                 block_locals.insert(name.clone(), v);
+                                if let Some(t) = ty
+                                    && let Some(sk) = self.resolve_base_scalar(t).filter(|sk| sk.is_int())
+                                {
+                                    block_kinds.insert(name.clone(), sk);
+                                } else {
+                                    block_kinds.remove(name);
+                                }
                             }
                         }
                     }
                 }
                 Stmt::Return { value, .. } => {
                     return match value {
-                        Some(e) => match self.ctfe_expr(e, &mut block_locals, budget - 1)? {
+                        Some(e) => match self.ctfe_expr(e, &mut block_locals, &mut block_kinds, budget - 1)? {
                             CtfeFlow::Value(rv) | CtfeFlow::Return(rv) => {
                                 Some(CtfeFlow::Return(rv))
                             }
@@ -55,8 +68,20 @@ impl L0Env {
             }
         }
         match &block.tail {
-            Some(e) => self.ctfe_expr(e, &mut block_locals, budget - 1),
+            Some(e) => self.ctfe_expr(e, &mut block_locals, &mut block_kinds, budget - 1),
             None => Some(CtfeFlow::Value(CtfeVal::Unit)),
+        }
+    }
+
+    fn ctfe_expr_int_kind(&self, expr: &Expr, local_kinds: &BTreeMap<String, ScalarKind>) -> Option<ScalarKind> {
+        match &expr.kind {
+            ExprKind::Int(_) => Some(ScalarKind::I64),
+            ExprKind::Ident(s) => local_kinds.get(s).copied(),
+            ExprKind::Cast { ty, .. } => self.resolve_base_scalar(ty).filter(|sk| sk.is_int()),
+            ExprKind::Unary { op: UnOp::Neg | UnOp::BitNot, expr: inner } => {
+                self.ctfe_expr_int_kind(inner, local_kinds)
+            }
+            _ => None,
         }
     }
 
@@ -64,6 +89,7 @@ impl L0Env {
         &self,
         expr: &Expr,
         locals: &mut BTreeMap<String, CtfeVal>,
+        local_kinds: &mut BTreeMap<String, ScalarKind>,
         budget: usize,
     ) -> Option<CtfeFlow> {
         if budget == 0 {
@@ -74,20 +100,31 @@ impl L0Env {
             ExprKind::Bool(b) => Some(CtfeFlow::Value(CtfeVal::Bool(*b))),
             ExprKind::Ident(s) => locals.get(s).cloned().map(CtfeFlow::Value),
             ExprKind::Unary { op, expr } => {
-                let inner = match self.ctfe_expr(expr, locals, budget - 1)? {
+                let inner = match self.ctfe_expr(expr, locals, local_kinds, budget - 1)? {
                     CtfeFlow::Return(rv) => return Some(CtfeFlow::Return(rv)),
                     CtfeFlow::Value(v) => v,
                 };
                 let res = match (op, inner) {
                     (UnOp::Neg, CtfeVal::Int(n)) => CtfeVal::Int(n.checked_neg()?),
                     (UnOp::Not, CtfeVal::Bool(b)) => CtfeVal::Bool(!b),
-                    (UnOp::BitNot, CtfeVal::Int(n)) => CtfeVal::Int(!n),
+                    (UnOp::BitNot, CtfeVal::Int(n)) => {
+                        let sk = self.ctfe_expr_int_kind(expr, local_kinds)?;
+                        if sk.is_unsigned() {
+                            let max_u = sk.max_i128()?;
+                            if n < 0 || n > max_u {
+                                return None;
+                            }
+                            CtfeVal::Int(max_u - n)
+                        } else {
+                            CtfeVal::Int(!n)
+                        }
+                    }
                     _ => return None,
                 };
                 Some(CtfeFlow::Value(res))
             }
             ExprKind::Binary { op, left, right } => {
-                let l = match self.ctfe_expr(left, locals, budget - 1)? {
+                let l = match self.ctfe_expr(left, locals, local_kinds, budget - 1)? {
                     CtfeFlow::Return(rv) => return Some(CtfeFlow::Return(rv)),
                     CtfeFlow::Value(v) => v,
                 };
@@ -104,7 +141,7 @@ impl L0Env {
                     }
                     _ => {}
                 }
-                let r = match self.ctfe_expr(right, locals, budget - 1)? {
+                let r = match self.ctfe_expr(right, locals, local_kinds, budget - 1)? {
                     CtfeFlow::Return(rv) => return Some(CtfeFlow::Return(rv)),
                     CtfeFlow::Value(v) => v,
                 };
@@ -144,21 +181,21 @@ impl L0Env {
                 then_block,
                 else_branch,
             } => {
-                let cv = match self.ctfe_expr(cond, locals, budget - 1)? {
+                let cv = match self.ctfe_expr(cond, locals, local_kinds, budget - 1)? {
                     CtfeFlow::Return(rv) => return Some(CtfeFlow::Return(rv)),
                     CtfeFlow::Value(v) => v,
                 };
                 match cv {
-                    CtfeVal::Bool(true) => self.ctfe_block(then_block, locals, budget - 1),
+                    CtfeVal::Bool(true) => self.ctfe_block(then_block, locals, local_kinds, budget - 1),
                     CtfeVal::Bool(false) => match else_branch {
-                        Some(e) => self.ctfe_expr(e, locals, budget - 1),
+                        Some(e) => self.ctfe_expr(e, locals, local_kinds, budget - 1),
                         None => Some(CtfeFlow::Value(CtfeVal::Unit)),
                     },
                     _ => None,
                 }
             }
             ExprKind::Match { scrutinee, arms } => {
-                let sv = match self.ctfe_expr(scrutinee, locals, budget - 1)? {
+                let sv = match self.ctfe_expr(scrutinee, locals, local_kinds, budget - 1)? {
                     CtfeFlow::Return(rv) => return Some(CtfeFlow::Return(rv)),
                     CtfeFlow::Value(v) => v,
                 };
@@ -211,11 +248,13 @@ impl L0Env {
                     match arm_outcome {
                         PatOutcome::Yes(bind) => {
                             let mut arm_locals = locals.clone();
+                            let mut arm_kinds = local_kinds.clone();
                             if let Some((bname, bval)) = bind {
-                                arm_locals.insert(bname, bval);
+                                arm_locals.insert(bname.clone(), bval);
+                                arm_kinds.remove(&bname);
                             }
                             if let Some(guard) = &arm.guard {
-                                match self.ctfe_expr(guard, &mut arm_locals, budget - 1) {
+                                match self.ctfe_expr(guard, &mut arm_locals, &mut arm_kinds, budget - 1) {
                                     Some(CtfeFlow::Return(rv)) => {
                                         return Some(CtfeFlow::Return(rv));
                                     }
@@ -224,7 +263,7 @@ impl L0Env {
                                     _ => return None,
                                 }
                             }
-                            return self.ctfe_expr(&arm.body, &mut arm_locals, budget - 1);
+                            return self.ctfe_expr(&arm.body, &mut arm_locals, &mut arm_kinds, budget - 1);
                         }
                         // Fail-Closed: NEVER fall through past an arm whose pattern match is unknown!
                         PatOutcome::Unknown => return None,
@@ -233,16 +272,19 @@ impl L0Env {
                 }
                 None
             }
-            ExprKind::Block(blk) => self.ctfe_block(blk, locals, budget - 1),
+            ExprKind::Block(blk) => self.ctfe_block(blk, locals, local_kinds, budget - 1),
             ExprKind::Call { callee, args } => {
                 if let Some(arg0) = self.distinct_ctor_arg(expr) {
-                    return self.ctfe_expr(arg0, locals, budget - 1);
+                    return self.ctfe_expr(arg0, locals, local_kinds, budget - 1);
                 }
                 if let ExprKind::Field { target, field } = &callee.kind {
                     if field == "raw" && args.is_empty() {
-                        return self.ctfe_expr(target, locals, budget - 1);
+                        return self.ctfe_expr(target, locals, local_kinds, budget - 1);
                     }
                     if let Some((assoc_key, fdecl)) = self.resolve_assoc_pure_fn(target, field) {
+                        if self.is_fn_body_opaque_key(&assoc_key, fdecl) {
+                            return None;
+                        }
                         let resolved_args: Vec<CallArg> =
                             match resolve_call_args(&fdecl.params, args, expr.span) {
                                 Ok(res) => res.into_iter().map(|r| r.arg).collect(),
@@ -250,7 +292,7 @@ impl L0Env {
                             };
                         let mut vals = Vec::new();
                         for a in &resolved_args {
-                            match self.ctfe_expr(&a.value, locals, budget - 1)? {
+                            match self.ctfe_expr(&a.value, locals, local_kinds, budget - 1)? {
                                 CtfeFlow::Return(rv) => return Some(CtfeFlow::Return(rv)),
                                 CtfeFlow::Value(v) => vals.push(v),
                             }
@@ -264,12 +306,12 @@ impl L0Env {
                     if matches!(&inner.kind, ExprKind::Ident(n) if n == "refine_cast")
                         && args.len() == 1
                     {
-                        return self.ctfe_expr(&args[0].value, locals, budget - 1);
+                        return self.ctfe_expr(&args[0].value, locals, local_kinds, budget - 1);
                     }
                 }
                 if let ExprKind::Ident(fname) = &callee.kind {
                     let resolved_args: Vec<CallArg> =
-                        if let Some(fdecl) = self.resolve_pure_fn(fname, args, None) {
+                        if let Some(fdecl) = self.resolve_visible_pure_fn(fname, args, None) {
                             match resolve_call_args(&fdecl.params, args, expr.span) {
                                 Ok(res) => res.into_iter().map(|r| r.arg).collect(),
                                 Err(_) => return None,
@@ -279,7 +321,7 @@ impl L0Env {
                         };
                     let mut vals = Vec::new();
                     for a in &resolved_args {
-                        match self.ctfe_expr(&a.value, locals, budget - 1)? {
+                        match self.ctfe_expr(&a.value, locals, local_kinds, budget - 1)? {
                             CtfeFlow::Return(rv) => return Some(CtfeFlow::Return(rv)),
                             CtfeFlow::Value(v) => vals.push(v),
                         }

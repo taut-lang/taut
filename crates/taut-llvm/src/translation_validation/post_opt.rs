@@ -78,35 +78,73 @@ fn find_executable_in_path(names: &[&str], extra_paths: &[&str]) -> Option<PathB
     None
 }
 
-/// Promotes `define internal ... @taut_fn_` / `define hidden ... @taut_fn_` to external
-/// linkage ONLY inside the scratch IR copy sent to LLVM's optimizer for validation so
-/// LLVM optimizes every function body instead of dead-stripping uncalled helpers.
-fn promote_taut_fns_for_opt_validation(llvm_ir: &str) -> String {
-    let mut out = String::with_capacity(llvm_ir.len());
+/// Keeps `define internal` / `define private` `@taut_fn_*` functions alive across LLVM's
+/// middle-end optimizer (`GlobalDCE`) using `@llvm.used` WITHOUT ever promoting their linkage
+/// to external — preserving exact local linkage in BOTH pre-opt and post-opt IR!
+fn preserve_internal_taut_fns_for_opt_validation(llvm_ir: &str) -> String {
+    let mut local_syms: Vec<String> = Vec::new();
+    for line in llvm_ir.lines() {
+        let t = line.trim_start();
+        if (t.starts_with("define internal ") || t.starts_with("define private "))
+            && let Some(at_pos) = t
+                .find("@taut_fn_")
+                .or_else(|| t.find("@taut_fn."))
+                .or_else(|| t.find("@\"taut_fn"))
+            && let Some(lp_rel) = t[at_pos..].find('(')
+        {
+            let sym_tok = t[at_pos..at_pos + lp_rel].trim().to_string();
+            if !sym_tok.is_empty() && !local_syms.contains(&sym_tok) {
+                local_syms.push(sym_tok);
+            }
+        }
+    }
+    if local_syms.is_empty() {
+        return llvm_ir.to_string();
+    }
+    // If `@llvm.used` already exists, merge `local_syms` into it; otherwise append a new `@llvm.used`.
+    let mut merged_existing = false;
+    let mut out = String::with_capacity(llvm_ir.len() + local_syms.len() * 32 + 96);
     for line in llvm_ir.lines() {
         let trimmed = line.trim_start();
-        if trimmed.starts_with("define ") && trimmed.contains("@taut_fn_") {
-            if let Some(rest) = trimmed.strip_prefix("define internal ") {
-                out.push_str("define ");
-                out.push_str(rest);
-                out.push('\n');
-                continue;
+        if !merged_existing
+            && trimmed.starts_with("@llvm.used = appending global [")
+            && let Some(lb) = trimmed.find("] [")
+            && let Some(rb) = trimmed[lb + 3..].find(']')
+        {
+            let existing_inner = trimmed[lb + 3..lb + 3 + rb].trim();
+            let mut entries: Vec<String> = if existing_inner.is_empty() {
+                Vec::new()
+            } else {
+                existing_inner
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            };
+            for sym in &local_syms {
+                let entry = format!("ptr {}", sym);
+                if !entries.contains(&entry) {
+                    entries.push(entry);
+                }
             }
-            if let Some(rest) = trimmed.strip_prefix("define hidden ") {
-                out.push_str("define ");
-                out.push_str(rest);
-                out.push('\n');
-                continue;
-            }
-            if let Some(rest) = trimmed.strip_prefix("define private ") {
-                out.push_str("define ");
-                out.push_str(rest);
-                out.push('\n');
-                continue;
-            }
+            out.push_str(&format!(
+                "@llvm.used = appending global [{} x ptr] [{}], section \"llvm.metadata\"\n",
+                entries.len(),
+                entries.join(", ")
+            ));
+            merged_existing = true;
+            continue;
         }
         out.push_str(line);
         out.push('\n');
+    }
+    if !merged_existing {
+        let entries: Vec<String> = local_syms.iter().map(|s| format!("ptr {}", s)).collect();
+        out.push_str(&format!(
+            "\n@llvm.used = appending global [{} x ptr] [{}], section \"llvm.metadata\"\n",
+            entries.len(),
+            entries.join(", ")
+        ));
     }
     out
 }
@@ -123,12 +161,12 @@ pub fn optimize_llvm_ir(llvm_ir: &str, opt_level: &str) -> Result<(String, Strin
     #[cfg(not(target_arch = "wasm32"))]
     {
         let lvl = normalize_opt_level(opt_level);
-        let promoted = promote_taut_fns_for_opt_validation(llvm_ir);
+        let kept_ir = preserve_internal_taut_fns_for_opt_validation(llvm_ir);
         let pid = std::process::id();
         let seq = TV_OPT_TMP_SEQ.fetch_add(1, Ordering::SeqCst);
         let tmp_in = std::env::temp_dir().join(format!("taut_tv_in_{}_{}.ll", pid, seq));
         let tmp_out = std::env::temp_dir().join(format!("taut_tv_out_{}_{}.ll", pid, seq));
-        fs::write(&tmp_in, &promoted).map_err(|e| format!("failed to write temp IR: {}", e))?;
+        fs::write(&tmp_in, &kept_ir).map_err(|e| format!("failed to write temp IR: {}", e))?;
 
         let opt_bin = find_executable_in_path(
             &["opt", "opt-22", "opt-21", "opt-20", "opt-19", "opt-18"],
@@ -201,8 +239,7 @@ pub fn optimize_llvm_ir(llvm_ir: &str, opt_level: &str) -> Result<(String, Strin
 }
 
 /// Validates semantic `QF_BV` equivalence between `program` (`taut-mir`), `pre_opt_ir`,
-/// and an already-optimized `post_opt_ir` string. Used both by `validate_program_post_opt_lowering`
-/// and by fault-injection tests that tamper with optimized LLVM IR.
+/// and an already-optimized `post_opt_ir` string using `BuildOptions::default().checked_overflow`.
 pub fn validate_post_opt_ir(
     program: &Program,
     pre_opt_ir: &str,
@@ -210,16 +247,62 @@ pub fn validate_post_opt_ir(
     opt_level: &str,
     optimizer_tool: &str,
 ) -> Result<PostOptTvReport, String> {
-    let mir_prog: MirProgram = taut_mir::lower_program_to_mir(program);
+    validate_post_opt_ir_with_opts(
+        program,
+        pre_opt_ir,
+        post_opt_ir,
+        opt_level,
+        optimizer_tool,
+        crate::llvm_aot::BuildOptions::default().checked_overflow,
+    )
+}
+
+/// Validates semantic `QF_BV` equivalence between `program` (`taut-mir`), `pre_opt_ir`,
+/// and `post_opt_ir` with explicit `checked_overflow` matching the compiler build options.
+pub fn validate_post_opt_ir_with_opts(
+    program: &Program,
+    pre_opt_ir: &str,
+    post_opt_ir: &str,
+    opt_level: &str,
+    optimizer_tool: &str,
+    checked_overflow: bool,
+) -> Result<PostOptTvReport, String> {
+    validate_post_opt_ir_with_hints(
+        program,
+        pre_opt_ir,
+        post_opt_ir,
+        opt_level,
+        optimizer_tool,
+        checked_overflow,
+        &taut_mir::MirProofHints::default(),
+    )
+}
+
+/// Validates semantic `QF_BV` equivalence between `program` (`taut-mir`), `pre_opt_ir`,
+/// and `post_opt_ir` with explicit `checked_overflow` and verified `MirProofHints`.
+pub fn validate_post_opt_ir_with_hints(
+    program: &Program,
+    pre_opt_ir: &str,
+    post_opt_ir: &str,
+    opt_level: &str,
+    optimizer_tool: &str,
+    checked_overflow: bool,
+    hints: &taut_mir::MirProofHints,
+) -> Result<PostOptTvReport, String> {
+    let mir_prog: MirProgram = taut_mir::lower_program_to_mir_with_hints(program, hints);
     let mir_ctx = TvMirCtx {
         fns: mir_prog
             .functions
             .iter()
             .map(|f| (f.name.clone(), f))
             .collect(),
+        checked_overflow,
     };
     let pre_llvm_fns = parse_all_llvm_fns(pre_opt_ir);
     let post_llvm_fns = parse_all_llvm_fns(post_opt_ir);
+    let (has_roots, reachable_fns, pre_ir_refs) =
+        compute_live_pruning_sets(program, &mir_prog, pre_opt_ir);
+    let post_ir_refs = collect_ir_taut_fn_refs(post_opt_ir);
     let fn_requires_map = extract_fn_requires_map(program);
 
     let mut results = Vec::new();
@@ -232,66 +315,147 @@ pub fn validate_post_opt_ir(
         if mfn.name.starts_with("__") {
             continue;
         }
-        let llvm_sym = sanitize_llvm_fn_sym(&mfn.name);
+        let llvm_sym = resolve_llvm_fn_sym(&mfn.name);
+        let pre_exists = pre_llvm_fns.contains_key(&llvm_sym);
+        let pre_local = pre_llvm_fns
+            .get(&llvm_sym)
+            .is_some_and(|f| f.is_local_linkage);
         if !post_llvm_fns.contains_key(&llvm_sym) {
-            skipped += 1;
-            results.push(TvFnResult {
-                fn_name: mfn.name.clone(),
-                llvm_symbol: llvm_sym,
-                status: TvStatus::SkippedUnsupported {
-                    reason: "function symbol eliminated or inlined by optimizer".into(),
-                },
-            });
+            // Never ignore a hard TV error in pre-opt even if the optimizer later eliminated it.
+            if pre_exists
+                && let Err(pre_r) = encode_llvm_fn_full(&pre_llvm_fns, &llvm_sym)
+                && is_hard_tv_error(&pre_r)
+            {
+                failed += 1;
+                results.push(TvFnResult {
+                    fn_name: mfn.name.clone(),
+                    llvm_symbol: llvm_sym,
+                    status: TvStatus::Mismatch {
+                        counterexample: format!("Pre-Opt hard error: {}", pre_r),
+                    },
+                });
+                continue;
+            }
+            // ONLY allow skipping a missing post-opt definition when elimination is positively
+            // justified:
+            //   1. Provably dead/unreachable before IR emission (`!pre_exists && !reachable && unreferenced`), OR
+            //   2. Strictly local non-escaping (`internal`/`private`, zero aliases/address-takes) in
+            //      `pre_opt_ir` AND zero remaining references in `post_opt_ir` (inlined / DCE'd).
+            // Missing an external/live/still-referenced function MUST fail closed as `Mismatch`!
+            let justified_dead_prune = !pre_exists
+                && has_roots
+                && !reachable_fns.contains(&mfn.name)
+                && !pre_ir_refs.contains(&llvm_sym)
+                && !post_ir_refs.contains(&llvm_sym);
+            let justified_opt_inline =
+                pre_exists && pre_local && !post_ir_refs.contains(&llvm_sym);
+            if justified_dead_prune || justified_opt_inline {
+                skipped += 1;
+                results.push(TvFnResult {
+                    fn_name: mfn.name.clone(),
+                    llvm_symbol: llvm_sym,
+                    status: TvStatus::SkippedUnsupported {
+                        reason: if justified_dead_prune {
+                            "provably unreachable dead function pruned before IR emission".into()
+                        } else {
+                            "local non-escaping function inlined or dead-eliminated by optimizer"
+                                .into()
+                        },
+                    },
+                });
+            } else {
+                failed += 1;
+                results.push(TvFnResult {
+                    fn_name: mfn.name.clone(),
+                    llvm_symbol: llvm_sym.clone(),
+                    status: TvStatus::Mismatch {
+                        counterexample: format!(
+                            "live/non-local function `{}` (`@{}`) missing from post-{} LLVM IR without justified elimination",
+                            mfn.name, llvm_sym, opt_level
+                        ),
+                    },
+                });
+            }
             continue;
         }
 
-        // Only trust verified source `FnDecl.requires` if the function had internal/private/hidden
-        // linkage in `pre_opt_ir` (never for externally exported `--lib` or `@ffi.export` symbols!).
-        let fn_reqs: &[BvExpr] = if llvm_fn_has_external_linkage(pre_opt_ir, &llvm_sym) {
-            &[]
-        } else {
+        // Require positively established local linkage (`internal` or `private` — NEVER `hidden`
+        // or external!) in BOTH pre-opt and post-opt modules before trusting caller `FnDecl.requires`.
+        let post_local = post_llvm_fns
+            .get(&llvm_sym)
+            .is_some_and(|f| f.is_local_linkage);
+        let fn_reqs: &[BvExpr] = if pre_local && post_local {
             fn_requires_map
                 .get(&mfn.name)
                 .map(Vec::as_slice)
                 .unwrap_or(&[])
+        } else {
+            &[]
         };
 
         let post_res = encode_llvm_fn_full(&post_llvm_fns, &llvm_sym);
         let status = match post_res {
             Err(post_reason) => {
-                if let Some(loop_status) = try_validate_unbounded_loop_cutpoint(
-                    mfn,
-                    &mir_ctx,
-                    &post_llvm_fns,
-                    &llvm_sym,
-                    fn_reqs,
-                )? {
-                    if matches!(loop_status, TvStatus::ProvedEquivalent) {
-                        proved_mir_vs_post_opt += 1;
+                if is_hard_tv_error(&post_reason) {
+                    TvStatus::Mismatch {
+                        counterexample: post_reason,
                     }
-                    loop_status
                 } else {
-                    TvStatus::SkippedUnsupported {
-                        reason: format!("post-opt IR outside bounded TV subset: {}", post_reason),
+                    let pre_res = encode_llvm_fn_full(&pre_llvm_fns, &llvm_sym);
+                    if let Err(ref pre_r) = pre_res
+                        && is_hard_tv_error(pre_r)
+                    {
+                        TvStatus::Mismatch {
+                            counterexample: format!("Pre-Opt hard error: {}", pre_r),
+                        }
+                    } else if let Some(loop_status) = try_validate_unbounded_loop_cutpoint(
+                        mfn,
+                        &mir_ctx,
+                        &post_llvm_fns,
+                        &llvm_sym,
+                        fn_reqs,
+                    )? {
+                        if matches!(loop_status, TvStatus::ProvedEquivalent) {
+                            proved_mir_vs_post_opt += 1;
+                        }
+                        loop_status
+                    } else if encode_mir_fn(mfn, &mir_ctx).is_ok() || pre_res.is_ok() {
+                        // Fail closed: function was eligible in bounded MIR and/or Pre-Opt LLVM IR,
+                        // so failing to validate the surviving Post-Opt definition MUST NOT skip!
+                        TvStatus::Mismatch {
+                            counterexample: format!(
+                                "eligible survivor `{}` failed post-{} LLVM IR TV: {}",
+                                mfn.name, opt_level, post_reason
+                            ),
+                        }
+                    } else {
+                        TvStatus::SkippedUnsupported {
+                            reason: format!(
+                                "post-opt IR outside bounded TV subset: {}",
+                                post_reason
+                            ),
+                        }
                     }
                 }
             }
-            Ok((post_bv, post_no_trap_assumes, post_assume_checks)) => {
+            Ok((post_bv, post_trap, post_assume_checks)) => {
                 let mut mismatch: Option<String> = None;
                 let mut proved_any = false;
                 let mut skip_reasons = Vec::new();
 
-                // 1. Direct MIR <-> Post-Optimization LLVM IR check (plus @llvm.assume soundness!)
+                // 1. Direct MIR <-> Post-Optimization LLVM IR check (traps + return values + @llvm.assume!)
                 match encode_mir_fn(mfn, &mir_ctx) {
-                    Ok(mir_bv) => {
+                    Ok((mir_bv, mir_trap)) => {
                         match check_bv64_equivalence_full(
                             &mfn.params,
                             &mir_bv,
+                            &mir_trap,
                             &post_bv,
+                            &post_trap,
                             fn_reqs,
-                            &post_no_trap_assumes,
                             &post_assume_checks,
-                        )? {
+                        )
+                        .map_err(|e| format!("post-opt MIR vs {} TV `{}`: {}", opt_level, mfn.name, e))? {
                             TvStatus::ProvedEquivalent => {
                                 proved_mir_vs_post_opt += 1;
                                 proved_any = true;
@@ -310,15 +474,23 @@ pub fn validate_post_opt_ir(
                 // 2. Pre-Optimization LLVM IR <-> Post-Optimization LLVM IR check
                 if mismatch.is_none() {
                     match encode_llvm_fn_full(&pre_llvm_fns, &llvm_sym) {
-                        Ok((pre_bv, pre_no_trap_assumes, _pre_assume_checks)) => {
+                        Ok((pre_bv, pre_trap, pre_assume_checks)) => {
+                            let mut combined_assumes = pre_assume_checks;
+                            for c in &post_assume_checks {
+                                if !combined_assumes.contains(c) {
+                                    combined_assumes.push(c.clone());
+                                }
+                            }
                             match check_bv64_equivalence_full(
                                 &mfn.params,
                                 &pre_bv,
+                                &pre_trap,
                                 &post_bv,
+                                &post_trap,
                                 fn_reqs,
-                                &pre_no_trap_assumes,
-                                &post_assume_checks,
-                            )? {
+                                &combined_assumes,
+                            )
+                            .map_err(|e| format!("post-opt Pre vs {} TV `{}`: {}", opt_level, mfn.name, e))? {
                                 TvStatus::ProvedEquivalent => {
                                     proved_pre_vs_post_opt += 1;
                                     proved_any = true;
@@ -334,6 +506,9 @@ pub fn validate_post_opt_ir(
                                 }
                             }
                         }
+                        Err(r) if is_hard_tv_error(&r) => {
+                            mismatch = Some(format!("Pre-Opt hard error: {}", r));
+                        }
                         Err(r) => skip_reasons.push(format!("Pre-Opt: {}", r)),
                     }
                 }
@@ -342,9 +517,31 @@ pub fn validate_post_opt_ir(
                     TvStatus::Mismatch { counterexample: ce }
                 } else if proved_any {
                     TvStatus::ProvedEquivalent
+                } else if let Some(cf_status) =
+                    super::loop_cutpoint_mir::try_validate_closed_form_loop_equivalence(
+                        mfn,
+                        &mir_ctx,
+                        &post_bv,
+                        &post_trap,
+                        &post_assume_checks,
+                        fn_reqs,
+                    )?
+                {
+                    if matches!(cf_status, TvStatus::ProvedEquivalent) {
+                        proved_mir_vs_post_opt += 1;
+                    }
+                    cf_status
                 } else {
-                    TvStatus::SkippedUnsupported {
-                        reason: skip_reasons.join("; "),
+                    // Fail closed: Post-Opt LLVM IR encoded cleanly into the bounded TV subset
+                    // (e.g. a bogus `ret i64 99` replacement for an unbounded loop or effectful fn),
+                    // yet equivalence could NOT be proved against either MIR or Pre-Opt IR!
+                    TvStatus::Mismatch {
+                        counterexample: format!(
+                            "post-{} LLVM IR for `{}` encoded in bounded TV subset, but equivalence could not be proved against MIR or Pre-Opt IR ({})",
+                            opt_level,
+                            mfn.name,
+                            skip_reasons.join("; ")
+                        ),
                     }
                 }
             }
@@ -386,6 +583,48 @@ pub fn validate_program_post_opt_lowering(
     pre_opt_ir: &str,
     opt_level: &str,
 ) -> Result<PostOptTvReport, String> {
+    validate_program_post_opt_lowering_with_opts(
+        program,
+        pre_opt_ir,
+        opt_level,
+        crate::llvm_aot::BuildOptions::default().checked_overflow,
+    )
+}
+
+/// Runs LLVM's middle-end optimizer and validates Post-Optimization IR equivalence with
+/// explicit `checked_overflow` matching the compiler's `BuildOptions`.
+pub fn validate_program_post_opt_lowering_with_opts(
+    program: &Program,
+    pre_opt_ir: &str,
+    opt_level: &str,
+    checked_overflow: bool,
+) -> Result<PostOptTvReport, String> {
+    validate_program_post_opt_lowering_with_hints(
+        program,
+        pre_opt_ir,
+        opt_level,
+        checked_overflow,
+        &taut_mir::MirProofHints::default(),
+    )
+}
+
+/// Runs LLVM's middle-end optimizer and validates Post-Optimization IR equivalence with
+/// explicit `checked_overflow` and verified `MirProofHints` matching codegen.
+pub fn validate_program_post_opt_lowering_with_hints(
+    program: &Program,
+    pre_opt_ir: &str,
+    opt_level: &str,
+    checked_overflow: bool,
+    hints: &taut_mir::MirProofHints,
+) -> Result<PostOptTvReport, String> {
     let (post_opt_ir, tool) = optimize_llvm_ir(pre_opt_ir, opt_level)?;
-    validate_post_opt_ir(program, pre_opt_ir, &post_opt_ir, opt_level, &tool)
+    validate_post_opt_ir_with_hints(
+        program,
+        pre_opt_ir,
+        &post_opt_ir,
+        opt_level,
+        &tool,
+        checked_overflow,
+        hints,
+    )
 }

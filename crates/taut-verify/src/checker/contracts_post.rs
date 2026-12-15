@@ -17,8 +17,11 @@ impl CheckerCtx {
         env: &mut L0Env,
         smt_int_vars: &mut BTreeSet<String>,
         smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
+        caller_var_types: &BTreeMap<String, TypeExpr>,
         span: Span,
     ) {
+        let caller_nc = non_callable_idents_from_type_map(caller_var_types);
+        let fdecl_param_nc = non_callable_idents_from_params(&fdecl.params);
         // Explicit recursive `decreases` verification BEFORE widening `inout` targets so
         // pre-call argument values remain intact in `env` / `smt_premises`.
         let is_rec_call = self.is_in_same_rec_cycle(fdecl);
@@ -38,7 +41,12 @@ impl CheckerCtx {
                 let diag_before = self.acc.diagnostics.len();
                 let mut call_measures = Vec::with_capacity(cmeasures.len());
                 for m in &cmeasures {
-                    let cm = substitute_expr_idents(m, param_arg_map);
+                    let cm = substitute_expr_idents_with_non_callable_env(
+                        m,
+                        param_arg_map,
+                        &fdecl_param_nc,
+                        &caller_nc,
+                    );
                     let ge0 = Expr {
                         kind: ExprKind::Binary {
                             op: BinOp::Ge,
@@ -171,7 +179,7 @@ impl CheckerCtx {
                 || self.is_bool_ty(pty)
                 || self.ghost_view_sort_of_ty(pty).is_some();
             if is_scalar {
-                env.remove_var_and_fields(v);
+                env.widen_var_and_fields(v);
                 let prev = self.fresh_internal_name(&format!("__ssa_{}", v.replace('.', "_")));
                 if let Some(fsort) = self.float_sort_of_ty(pty) {
                     self.fn_state.cur_float_sorts.insert(prev.clone(), fsort);
@@ -182,6 +190,7 @@ impl CheckerCtx {
                     self.fn_state.cur_ghost_view_sorts.insert(v.clone(), gvs);
                 } else {
                     smt_int_vars.insert(prev.clone());
+                    self.propagate_int_var_kind(&prev, v, Some(pty));
                 }
                 rename_ident_in_premises(smt_premises, v, &prev);
                 inout_prev_map.insert(v.clone(), prev);
@@ -192,10 +201,10 @@ impl CheckerCtx {
                 let mut preserved_frame_eqs: Vec<(String, String)> = Vec::new();
                 if let Some(ref mod_fs) = precise_mod_fields {
                     for mf in mod_fs {
-                        env.remove_var_and_fields(&format!("{}.{}", v, mf));
+                        env.widen_var_and_fields(&format!("{}.{}", v, mf));
                     }
                 } else {
-                    env.remove_var_and_fields(v);
+                    env.widen_var_and_fields(v);
                 }
                 if let TypeExpr::Named { name: rname, .. } = self.resolve_base_type(pty) {
                     if let Some(rec) = self.defs.records.get(&rname).cloned() {
@@ -221,6 +230,7 @@ impl CheckerCtx {
                                     self.fn_state.cur_ghost_view_sorts.insert(fk.clone(), gvs);
                                 } else {
                                     smt_int_vars.insert(prev_fk.clone());
+                                    self.propagate_int_var_kind(&prev_fk, &fk, Some(&fld.ty));
                                 }
                                 rename_ident_in_premises(smt_premises, &fk, &prev_fk);
                                 let is_unmodified = precise_mod_fields
@@ -242,6 +252,7 @@ impl CheckerCtx {
                                 let ak = format!("__arr__{}", flat);
                                 let prev_lk = self.fresh_internal_name(&format!("__ssa_{}", lk));
                                 let prev_ak = self.fresh_internal_name(&format!("__arr__ssa_{}", flat));
+                                self.copy_elem_int_kind(&prev_ak, &fk);
                                 smt_int_vars.insert(lk.clone());
                                 smt_int_vars.insert(prev_lk.clone());
                                 rename_ident_in_premises(smt_premises, &ak, &prev_ak);
@@ -295,12 +306,49 @@ impl CheckerCtx {
         // 2. Peano Nat domain gate: Layer-3 `proof fn` encodes `Int`/`Int64` parameters as Peano
         //    `Nat` (`>= 0`), so every signed-integer argument at the call site MUST be proved `>= 0`
         //    (`E0752`) before the theorem's postcondition is instantiated!
-        let is_layer3_proof_fn = fdecl.attrs.iter().any(|a| a.name == "proof.fn");
+        let f_decl_key = (fdecl.span.file_id, fdecl.span.start, fdecl.span.end);
+        let is_layer3_proof_fn = super::purity_ghost::is_erased_layer3_proof_fn(fdecl)
+            || self.defs.erased_layer3_proof_spans.contains(&f_decl_key);
         let layer3_bridge_ok = if is_layer3_proof_fn {
-            if !self.defs.verified_layer3_proof_fns.contains(&fdecl.name) {
+            if !self.defs.verified_layer3_proof_spans.contains(&f_decl_key) {
                 false
             } else {
                 let diag_before = self.acc.diagnostics.len();
+                // Defense-in-depth: refuse bridging any Layer-3 contract (`requires` or `ensures`)
+                // containing bounded `lo..hi` or signed-`Int` quantifiers whose Peano `Nat` domain
+                // cannot match unrestricted signed L1 `Int`.
+                for req in &fdecl.requires {
+                    if Self::has_unsafe_peano_quantifier(req) {
+                        self.acc.diagnostics.push(Diagnostic {
+                            code: "E0752".into(),
+                            message: format!(
+                                "cannot bridge Layer-3 Peano theorem `{}` containing signed/bounded quantifier in `requires`",
+                                label
+                            ),
+                            span,
+                            notes: vec![
+                                "quantify over `Nat` or `UInt64` in Layer-3 `requires` so Peano and L1 domains match".into(),
+                            ],
+                            counterexample: BTreeMap::new(),
+                        });
+                    }
+                }
+                for ens in &fdecl.ensures {
+                    if Self::has_unsafe_peano_quantifier(ens) {
+                        self.acc.diagnostics.push(Diagnostic {
+                            code: "E0752".into(),
+                            message: format!(
+                                "cannot bridge Layer-3 Peano theorem `{}` containing signed/bounded quantifier into L1",
+                                label
+                            ),
+                            span,
+                            notes: vec![
+                                "quantify over `Nat` or `UInt64` in Layer-3 `ensures` so Peano and L1 domains match".into(),
+                            ],
+                            counterexample: BTreeMap::new(),
+                        });
+                    }
+                }
                 for p in &fdecl.params {
                     let base = self.resolve_base_type(&p.ty);
                     let is_signed_int = matches!(
@@ -353,7 +401,7 @@ impl CheckerCtx {
         // Prevents partial-correctness `while x >= 0 invariant x >= 0 { x = 0 }` from leaking
         // `ensures false` into an erased proof block and falsifying runtime `ensures`!
         let non_total_in_ghost = self.fn_state.in_ghost
-            && !fdecl.attrs.iter().any(|a| a.name == "proof.fn")
+            && !is_layer3_proof_fn
             && (self.defs.non_total_fns.contains(&fdecl.name)
                 || block_has_unguarded_loop(&fdecl.body));
         if non_total_in_ghost {
@@ -484,13 +532,19 @@ impl CheckerCtx {
                     span,
                  id: Default::default() },
             );
+            let fdecl_nc = non_callable_idents_from_fn_decl(fdecl);
             for ens in &fdecl.ensures {
                 let norm_ens = if is_layer3_proof_fn {
                     Self::normalize_peano_expr_for_l1(ens)
                 } else {
                     ens.clone()
                 };
-                let mut inst = substitute_expr_idents(&norm_ens, &ens_map);
+                let mut inst = substitute_expr_idents_with_non_callable_env(
+                    &norm_ens,
+                    &ens_map,
+                    &fdecl_nc,
+                    &caller_nc,
+                );
                 if !inout_prev_map.is_empty() {
                     rewrite_old_to_prev_in_expr(&mut inst, &inout_prev_map);
                 }
@@ -797,12 +851,19 @@ impl CheckerCtx {
             .collect();
         let old_bytes_writes = env.bytes_writes.get(&flat).cloned();
         let old_bytes_base = env.bytes_base.get(&flat).cloned();
+        let elem_kind = self
+            .fn_state
+            .cur_elem_int_kinds
+            .get(&lpath)
+            .copied()
+            .or_else(|| self.container_elem_scalar_kind(&recv_ty));
         Some(OopSeqMutSnap {
             flat,
             old_len: env.get_int(&lk),
             old_len_diffs,
             old_bytes_writes,
             old_bytes_base,
+            elem_kind,
             kind,
             saved_premises,
         })
@@ -826,12 +887,16 @@ impl CheckerCtx {
             old_len_diffs,
             old_bytes_writes,
             old_bytes_base,
+            elem_kind,
             kind,
             mut saved_premises,
         } = snap;
         let lk = format!("__len__{}", flat);
         let ak = format!("__arr__{}", flat);
         let prev_ak = self.fresh_internal_name(&format!("__arr__ssa_{}", flat));
+        if let Some(esk) = elem_kind {
+            self.fn_state.cur_elem_int_kinds.insert(prev_ak.clone(), esk);
+        }
 
         match kind {
             OopSeqMutKind::ListPush(push_val) => {
@@ -1087,6 +1152,7 @@ pub(super) struct OopSeqMutSnap {
     old_len_diffs: Vec<((String, String), i128)>,
     old_bytes_writes: Option<Vec<taut_prove::l0::BytesWriteEntry>>,
     old_bytes_base: Option<String>,
+    elem_kind: Option<ScalarKind>,
     kind: OopSeqMutKind,
     saved_premises: Vec<(Expr, BTreeMap<String, String>)>,
 }

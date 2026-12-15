@@ -28,7 +28,7 @@ pub(super) fn llvm_opt_unboxed_symbol(fname: &str) -> String {
 /// C callbacks). Follows direct `Call`, `MethodCall` (mangled + `dyn` vtable methods),
 /// `__make_closure` symbols, `__box_dyn` vtables, `__taut_async_alloc` poll fns, and
 /// `__mir_c_fn_ptr` callback targets with ZERO AST traversal!
-pub(in super::super) fn compute_reachable_mir_fns(
+pub(crate) fn compute_reachable_mir_fns(
     mir: &MirProgram,
     vtable_by_sym: &BTreeMap<&str, &[String]>,
     roots: BTreeSet<String>,

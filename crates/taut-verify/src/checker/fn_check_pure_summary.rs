@@ -286,14 +286,16 @@ pub(super) fn group_phase1_pure_fns_into_waves<'a>(
     (waves, cyclic_seq)
 }
 
-fn inline_simple_pure_tail(f: &FnDecl) -> Option<Expr> {
+pub(super) fn inline_simple_pure_tail(f: &FnDecl) -> Option<Expr> {
     let tail = f.body.tail.as_ref()?;
     let param_names: BTreeSet<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
+    let mut param_nc = non_callable_idents_from_fn_decl(f);
     let mut env_map: BTreeMap<String, Expr> = BTreeMap::new();
     for stmt in &f.body.stmts {
         match stmt {
             Stmt::Let {
                 name,
+                ty,
                 is_mut: false,
                 value,
                 ..
@@ -304,8 +306,16 @@ fn inline_simple_pure_tail(f: &FnDecl) -> Option<Expr> {
                 let inlined_val = if env_map.is_empty() {
                     value.clone()
                 } else {
-                    substitute_expr_idents(value, &env_map)
+                    substitute_expr_idents_with_non_callable(value, &env_map, &param_nc)
                 };
+                if ty
+                    .as_ref()
+                    .is_some_and(type_expr_is_definitely_non_callable)
+                    || expr_is_definitely_non_callable_in_scope(value, &param_nc)
+                    || expr_is_definitely_non_callable_in_scope(&inlined_val, &param_nc)
+                {
+                    param_nc.insert(name.clone());
+                }
                 env_map.insert(name.clone(), inlined_val);
             }
             _ => return None,
@@ -314,7 +324,7 @@ fn inline_simple_pure_tail(f: &FnDecl) -> Option<Expr> {
     if env_map.is_empty() {
         Some((**tail).clone())
     } else {
-        Some(substitute_expr_idents(tail, &env_map))
+        Some(substitute_expr_idents_with_non_callable(tail, &env_map, &param_nc))
     }
 }
 
@@ -448,12 +458,55 @@ impl CheckerCtx {
         smt_int_vars: &BTreeSet<String>,
         smt_premises: &[(Expr, BTreeMap<String, String>)],
     ) -> bool {
-        let ret_sym = "result".to_string();
+        let ret_sym = if smt_int_vars.contains("result")
+            || env.int_kinds.contains_key("result")
+            || env.ints.contains_key("result")
+            || self.fn_state.cur_int_var_kinds.contains_key("result")
+        {
+            let mut k = 0usize;
+            loop {
+                let cand_sym = format!("__pure_summary_result_{}", k);
+                if !smt_int_vars.contains(&cand_sym)
+                    && !env.int_kinds.contains_key(&cand_sym)
+                    && !env.ints.contains_key(&cand_sym)
+                    && !self.fn_state.cur_int_var_kinds.contains_key(&cand_sym)
+                {
+                    break cand_sym;
+                }
+                k += 1;
+            }
+        } else {
+            "result".to_string()
+        };
         let mut check_env = env.clone();
+        check_env.remove_var_and_fields(&ret_sym);
         let abs = eval_abs_int_branch_sensitive(env, tail_expr);
         check_env.ints.insert(ret_sym.clone(), abs);
+        if let Some(rt) = &f_canon.ret_ty
+            && let Some(sk) = self.repr_scalar_kind_of_ty(rt)
+            && sk.is_int()
+        {
+            check_env.int_kinds.insert(ret_sym.clone(), sk);
+        }
+        let cand_check = if ret_sym != "result" {
+            let mut sm = BTreeMap::new();
+            sm.insert(
+                "result".to_string(),
+                Expr {
+                    kind: ExprKind::Ident(ret_sym.clone()),
+                    span: cand.span,
+                    id: Default::default(),
+                },
+            );
+            let mut nc = BTreeSet::new();
+            nc.insert("result".to_string());
+            nc.insert(ret_sym.clone());
+            substitute_expr_idents_with_non_callable_env(cand, &sm, &nc, &nc)
+        } else {
+            cand.clone()
+        };
         if matches!(
-            check_env.check_predicate(cand, Some(&ret_sym)),
+            check_env.check_predicate(&cand_check, Some(&ret_sym)),
             L0Result::Proved
         ) {
             return true;
@@ -463,6 +516,12 @@ impl CheckerCtx {
         q.rlimit = 60_000;
         self.declare_query_vars(&mut q, smt_int_vars);
         q.declare_int(ret_sym.clone());
+        if let Some(rt) = &f_canon.ret_ty
+            && let Some(sk) = self.repr_scalar_kind_of_ty(rt)
+            && sk.is_int()
+        {
+            q.set_int_var_kind(ret_sym.clone(), sk);
+        }
         for (p, s) in smt_premises {
             let _ = q.add_premise_expr(p, s);
         }
@@ -477,7 +536,11 @@ impl CheckerCtx {
                 return false;
             }
         }
-        if q.set_goal_expr(cand, &BTreeMap::new()).is_err() {
+        let mut goal_subst = BTreeMap::new();
+        if ret_sym != "result" {
+            goal_subst.insert("result".to_string(), ret_sym.clone());
+        }
+        if q.set_goal_expr(cand, &goal_subst).is_err() {
             return false;
         }
         matches!(q.solve(), SmtOutcome::Proved)

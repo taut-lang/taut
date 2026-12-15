@@ -22,7 +22,7 @@
 //!      before a backend emits a single drop instruction.
 
 use crate::{BlockId, MirFunction, MirInst, MirTerminator, MirVal};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Classification of a managed heap value for Perceus ownership & reclamation.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -206,7 +206,11 @@ fn visit_term_uses_perceus(term: &MirTerminator, mut f: impl FnMut(MirVal)) {
 
 /// Computes the set of SSA values that are unowned borrows directly from non-`inout` parameters or
 /// `unique_local_lists` (and values flowing through `BlockParam`s without an owning `rc_inc`).
-fn compute_unowned_borrowed_vals(f: &MirFunction, env: &MirPerceusEnv) -> BTreeSet<MirVal> {
+fn compute_unowned_borrowed_vals(
+    f: &MirFunction,
+    env: &MirPerceusEnv,
+    block_idx: &HashMap<u32, usize>,
+) -> BTreeSet<MirVal> {
     let inout_set: BTreeSet<usize> = f.inout_params.iter().copied().collect();
     let non_inout_params: BTreeSet<&str> = f
         .params
@@ -277,7 +281,8 @@ fn compute_unowned_borrowed_vals(f: &MirFunction, env: &MirPerceusEnv) -> BTreeS
             }
             match &bb.term {
                 MirTerminator::Jump { target, args } => {
-                    if let Some(tbb) = f.blocks.iter().find(|b| b.id == *target) {
+                    if let Some(&bi) = block_idx.get(&target.0) {
+                        let tbb = &f.blocks[bi];
                         for (a, bp) in args.iter().zip(tbb.params.iter()) {
                             if unowned.contains(a)
                                 && !env.edge_shared_record_args.contains(a)
@@ -296,7 +301,8 @@ fn compute_unowned_borrowed_vals(f: &MirFunction, env: &MirPerceusEnv) -> BTreeS
                     ..
                 } => {
                     for (tgt, a_list) in [(*then_bb, then_args), (*else_bb, else_args)] {
-                        if let Some(tbb) = f.blocks.iter().find(|b| b.id == tgt) {
+                        if let Some(&bi) = block_idx.get(&tgt.0) {
+                            let tbb = &f.blocks[bi];
                             for (a, bp) in a_list.iter().zip(tbb.params.iter()) {
                                 if unowned.contains(a)
                                     && !env.edge_shared_record_args.contains(a)
@@ -349,7 +355,13 @@ pub fn compute_mir_perceus_plan(f: &MirFunction, env: &MirPerceusEnv) -> MirPerc
         }
     }
 
-    let unowned_borrowed = compute_unowned_borrowed_vals(f, env);
+    let block_idx: HashMap<u32, usize> = f
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.id.0, i))
+        .collect();
+    let unowned_borrowed = compute_unowned_borrowed_vals(f, env, &block_idx);
 
     // Compute `safe_owned_block_params`: `BlockParam`s whose EVERY incoming edge passes a fresh
     // allocation / call result / moving enum unwrap OR a dead-move `LoadLocal` from a managed
@@ -397,7 +409,8 @@ pub fn compute_mir_perceus_plan(f: &MirFunction, env: &MirPerceusEnv) -> MirPerc
         }
         match &bb.term {
             MirTerminator::Jump { target, args } => {
-                if let Some(tbb) = f.blocks.iter().find(|b| b.id == *target) {
+                if let Some(&bi) = block_idx.get(&target.0) {
+                    let tbb = &f.blocks[bi];
                     for (a, bp) in args.iter().zip(tbb.params.iter()) {
                         bp_incoming.entry(bp.val).or_default().push(*a);
                     }
@@ -411,7 +424,8 @@ pub fn compute_mir_perceus_plan(f: &MirFunction, env: &MirPerceusEnv) -> MirPerc
                 ..
             } => {
                 for (tgt, a_list) in [(*then_bb, then_args), (*else_bb, else_args)] {
-                    if let Some(tbb) = f.blocks.iter().find(|b| b.id == tgt) {
+                    if let Some(&bi) = block_idx.get(&tgt.0) {
+                        let tbb = &f.blocks[bi];
                         for (a, bp) in a_list.iter().zip(tbb.params.iter()) {
                             bp_incoming.entry(bp.val).or_default().push(*a);
                         }
@@ -560,7 +574,8 @@ pub fn compute_mir_perceus_plan(f: &MirFunction, env: &MirPerceusEnv) -> MirPerc
                 }
                 match &bb.term {
                     MirTerminator::Jump { target, args } => {
-                        if let Some(tbb) = f.blocks.iter().find(|b| b.id == *target) {
+                        if let Some(&bi) = block_idx.get(&target.0) {
+                            let tbb = &f.blocks[bi];
                             for (a, bp) in args.iter().zip(tbb.params.iter()) {
                                 if let Some(prev) = extracted_from_locals.get(a).cloned() {
                                     let entry = extracted_from_locals.entry(bp.val).or_default();
@@ -581,7 +596,8 @@ pub fn compute_mir_perceus_plan(f: &MirFunction, env: &MirPerceusEnv) -> MirPerc
                         ..
                     } => {
                         for (tgt, a_list) in [(*then_bb, then_args), (*else_bb, else_args)] {
-                            if let Some(tbb) = f.blocks.iter().find(|b| b.id == tgt) {
+                            if let Some(&bi) = block_idx.get(&tgt.0) {
+                                let tbb = &f.blocks[bi];
                                 for (a, bp) in a_list.iter().zip(tbb.params.iter()) {
                                     if let Some(prev) = extracted_from_locals.get(a).cloned() {
                                         let entry =
@@ -882,7 +898,13 @@ pub fn audit_mir_perceus_plan(
     }
 
     // Invariant 4
-    let unowned_borrowed = compute_unowned_borrowed_vals(f, env);
+    let block_idx: HashMap<u32, usize> = f
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.id.0, i))
+        .collect();
+    let unowned_borrowed = compute_unowned_borrowed_vals(f, env, &block_idx);
     for bb in &f.blocks {
         for inst in &bb.insts {
             if let MirInst::StoreLocal { name, val } = inst
@@ -1053,5 +1075,60 @@ fn copy_param(p Outer) Int {
             !plan2.exit_drop_locals.contains_key("x"),
             "must NOT drop `x` when `x` holds an unowned borrowed non-inout param `p`!"
         );
+    }
+
+    #[test]
+    fn perceus_p1_09_indexed_cfg_handles_large_block_chain_linearly() {
+        use crate::{BasicBlock, BlockId, MirInst, MirTerminator, MirVal};
+
+        let prog = taut_syntax::parse("fn chain_cfg() Int { 0 }\n").expect("parse");
+        let mut mir = lower_program_to_mir(&prog);
+        let f = mir
+            .functions
+            .iter_mut()
+            .find(|f| f.name == "chain_cfg")
+            .expect("chain_cfg");
+
+        let n_blocks: u32 = 600;
+        let mut blocks = Vec::with_capacity(n_blocks as usize);
+        for i in 0..n_blocks {
+            let mut insts = Vec::new();
+            if i == 0 {
+                insts.push(MirInst::AllocList {
+                    dst: MirVal(1),
+                    elems: vec![],
+                });
+                insts.push(MirInst::StoreLocal {
+                    name: "xs".into(),
+                    val: MirVal(1),
+                });
+            }
+            let term = if i + 1 < n_blocks {
+                MirTerminator::Jump {
+                    target: BlockId(i + 1),
+                    args: vec![],
+                }
+            } else {
+                insts.push(MirInst::ConstInt {
+                    dst: MirVal(2),
+                    val: 0,
+                });
+                MirTerminator::Return(Some(MirVal(2)))
+            };
+            blocks.push(BasicBlock {
+                id: BlockId(i),
+                label: format!("bb{}", i),
+                params: vec![],
+                insts,
+                term,
+            });
+        }
+        f.blocks = blocks;
+
+        let mut env = MirPerceusEnv::default();
+        env.local_own_kind
+            .insert("xs".into(), MirOwnKind::CowContainer);
+        let plan = compute_mir_perceus_plan(f, &env);
+        audit_mir_perceus_plan(f, &env, &plan).expect("audit large chain CFG");
     }
 }

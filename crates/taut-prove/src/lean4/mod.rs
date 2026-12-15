@@ -14,6 +14,7 @@
 //! - Zero external crate dependencies (100% `wasm32-unknown-unknown` compatible; invokes local
 //!   `lean` binary on native targets if installed and requested).
 
+mod audit;
 pub mod bridge;
 mod export;
 mod loops;
@@ -1940,10 +1941,12 @@ fn render_kernel_level(l: &Level) -> String {
 
 fn is_layer3_proof_fn(f: &FnDecl) -> bool {
     f.attrs.iter().any(|a| a.name == "proof.fn")
-        || f.body
-            .stmts
-            .iter()
-            .any(|s| matches!(s, Stmt::Ghost { proof_steps: Some(_), .. }))
+        || (f.body.tail.is_none()
+            && !f.body.stmts.is_empty()
+            && f.body
+                .stmts
+                .iter()
+                .all(|s| matches!(s, Stmt::Ghost { proof_steps: Some(_), .. })))
 }
 
 fn expr_uses_old_recursive(expr: &Expr) -> bool {
@@ -2213,7 +2216,10 @@ pub use bridge::{
 /// together with a deterministic SHA-256 obligation manifest.
 #[cfg(test)]
 use export::contains_unsound_lean_token;
-pub use export::{export_program_to_lean4, verify_lean4_certificates_dir, write_lean4_export_dir};
+pub use export::{
+    export_program_to_lean4, verify_lean4_certificates_dir,
+    verify_lean4_certificates_dir_with_opts, write_lean4_export_dir,
+};
 
 #[cfg(test)]
 mod tests;

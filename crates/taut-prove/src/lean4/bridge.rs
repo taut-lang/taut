@@ -368,83 +368,10 @@ pub fn lean_version_tag() -> String {
     }
 }
 
-/// Strips Lean 4 line comments (`-- ...`) and nested block comments (`/- ... -/`), preserving
-/// newlines and string literal interiors replaced by spaces so comment/string text never causes
-/// false-positive token matches while code tokens remain intact.
+/// Strips Lean 4 line comments (`-- ...`), nested block comments (`/- ... -/`), string literals,
+/// raw string literals (`r#*"..."#*`), and char literals, preserving newlines and guillemets.
 pub fn strip_lean_comments_and_strings(src: &str) -> String {
-    let bytes = src.as_bytes();
-    let n = bytes.len();
-    let mut out = String::with_capacity(n);
-    let mut i = 0usize;
-    let mut block_depth = 0usize;
-    let mut in_str = false;
-    while i < n {
-        if in_str {
-            if bytes[i] == b'\\' && i + 1 < n {
-                out.push(' ');
-                out.push(' ');
-                i += 2;
-                continue;
-            }
-            if bytes[i] == b'"' {
-                in_str = false;
-                out.push(' ');
-                i += 1;
-                continue;
-            }
-            if bytes[i] == b'\n' {
-                out.push('\n');
-            } else {
-                out.push(' ');
-            }
-            i += 1;
-            continue;
-        }
-        if block_depth > 0 {
-            if i + 1 < n && bytes[i] == b'/' && bytes[i + 1] == b'-' {
-                block_depth += 1;
-                out.push_str("  ");
-                i += 2;
-                continue;
-            }
-            if i + 1 < n && bytes[i] == b'-' && bytes[i + 1] == b'/' {
-                block_depth -= 1;
-                out.push_str("  ");
-                i += 2;
-                continue;
-            }
-            if bytes[i] == b'\n' {
-                out.push('\n');
-            } else {
-                out.push(' ');
-            }
-            i += 1;
-            continue;
-        }
-        if i + 1 < n && bytes[i] == b'-' && bytes[i + 1] == b'-' {
-            while i < n && bytes[i] != b'\n' {
-                i += 1;
-            }
-            continue;
-        }
-        if i + 1 < n && bytes[i] == b'/' && bytes[i + 1] == b'-' {
-            block_depth = 1;
-            out.push_str("  ");
-            i += 2;
-            continue;
-        }
-        if bytes[i] == b'"' {
-            in_str = true;
-            out.push(' ');
-            i += 1;
-            continue;
-        }
-        // Copy UTF-8 character safely
-        let ch = src[i..].chars().next().unwrap();
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    out
+    super::audit::strip_lean_comments_ex(src, true)
 }
 
 /// Fail-closed static scanner rejecting incomplete or unsound Lean 4 constructs in user proofs.

@@ -1457,3 +1457,56 @@ pub fn pick_id[T](x T) T { x }
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn incremental_db_p1_05_concurrent_set_file_never_poisons_check_cache() {
+        let rev_ok = r#"
+pub pure fn f(x Int) Int
+    requires x >= 0
+    ensures result >= 0
+{
+    x + 1
+}
+"#;
+        let rev_bad = r#"
+pub pure fn f(x Int) Int
+    requires x >= 0
+    ensures result < 0
+{
+    x + 1
+}
+"#;
+        let db = IncrementalDb::new();
+        db.set_file("race.taut", rev_ok);
+
+        let writer_db = db.clone();
+        let writer = std::thread::spawn(move || {
+            for i in 0..40 {
+                let src = if i % 2 == 0 { rev_bad } else { rev_ok };
+                writer_db.set_file("race.taut", src);
+                std::thread::yield_now();
+            }
+        });
+
+        for _ in 0..40 {
+            let _ = db.check_file("race.taut").expect("check_file during race");
+        }
+        writer.join().expect("writer thread");
+
+        // After settling on `rev_ok`, `check_file` MUST return `ok == true` (never poisoned by `rev_bad`).
+        db.set_file("race.taut", rev_ok);
+        let r_ok = db.check_file("race.taut").expect("settled ok");
+        assert!(
+            r_ok.ok,
+            "P1-05: rev_ok cache entry was poisoned by concurrent rev_bad: {:?}",
+            r_ok.diagnostics
+        );
+
+        // After settling on `rev_bad`, `check_file` MUST return `ok == false` (never poisoned by `rev_ok`).
+        db.set_file("race.taut", rev_bad);
+        let r_bad = db.check_file("race.taut").expect("settled bad");
+        assert!(
+            !r_bad.ok,
+            "P1-05: rev_bad cache entry was poisoned by concurrent rev_ok!"
+        );
+    }

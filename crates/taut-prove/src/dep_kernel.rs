@@ -1407,10 +1407,22 @@ impl KernelEnv {
                 ccur = ccod.instantiate(&Term::FVar(fv));
             }
 
+            let expected_ind_levels: Vec<Level> = decl
+                .level_params
+                .iter()
+                .map(|p| Level::Param(p.clone()))
+                .collect();
             let mut fields: Vec<(u64, String, Term, bool)> = Vec::new();
             while let Term::Pi(fnm, fdom, fcod) = self.whnf(&cctx, &ccur)? {
-                // 1. Strict Positivity Check on every field type!
-                if let Err(e) = self.check_strict_positivity(&cctx, &decl.name, &fdom) {
+                // 1. Strict Positivity + Universe-Param/Uniform-Param Check on every field type!
+                if let Err(e) = self.check_strict_positivity(
+                    &cctx,
+                    &decl.name,
+                    &expected_ind_levels,
+                    &cparam_fvs,
+                    num_indices,
+                    &fdom,
+                ) {
                     self.entries.remove(&decl.name);
                     return Err(e);
                 }
@@ -1429,15 +1441,25 @@ impl KernelEnv {
                 ccur = fcod.instantiate(&Term::FVar(fv));
             }
 
-            // Verify constructor return type is `I params... indices...`
+            // Verify constructor return type is `I.{u1,...} params... indices...`
+            // with exact formal universe parameters (preventing e.g. `mk.{u} : ... -> T.{0}`!).
             let ret_w = self.whnf(&cctx, &ccur)?;
             let (rhead, rargs) = ret_w.split_app();
-            let ok_head = matches!(rhead, Term::Const(rn, _) if rn == &decl.name);
+            let ok_head = matches!(
+                rhead,
+                Term::Const(rn, rlevels)
+                    if rn == &decl.name
+                        && rlevels.len() == expected_ind_levels.len()
+                        && rlevels
+                            .iter()
+                            .zip(expected_ind_levels.iter())
+                            .all(|(a, b)| a.normalize() == *b)
+            );
             if !ok_head || rargs.len() != decl.num_params + num_indices {
                 self.entries.remove(&decl.name);
                 return Err(KernelError(format!(
-                    "constructor `{}` does not return `{}` applied to {} params + {} indices",
-                    ctor.name, decl.name, decl.num_params, num_indices
+                    "constructor `{}` does not return `{}` with exact universe params {:?} applied to {} params + {} indices",
+                    ctor.name, decl.name, decl.level_params, decl.num_params, num_indices
                 )));
             }
             for (p_i, &cfv) in cparam_fvs.iter().enumerate() {
@@ -1450,12 +1472,25 @@ impl KernelEnv {
                 }
             }
             let ret_indices: Vec<Term> = rargs[decl.num_params..].iter().map(|t| (*t).clone()).collect();
-            // Subsingleton elimination check for `Prop`: every non-Prop field must occur in `ret_indices`
-            if sort_level.is_zero() && decl.ctors.len() == 1 {
+            // Subsingleton elimination check for `Prop` (and any universe-polymorphic inductive
+            // whose sort could specialize to `Prop`, i.e. `!sort_level.is_definitely_nonzero()`):
+            // Every constructor field not provably in `Prop` MUST be uniquely recoverable from a
+            // WHNF-normalized return index via direct variable equality or nested constructor
+            // applications whose instantiated sort is definitely non-zero.
+            if !sort_level.is_definitely_nonzero() && decl.ctors.len() == 1 {
                 for (fv, _, fdom, _) in &fields {
                     let fsort = self.infer_sort(&cctx, fdom)?;
-                    if !fsort.is_zero() && !ret_indices.iter().any(|ix| ix.contains_fvar(*fv)) {
-                        all_ctor_args_subsingleton_ok = false;
+                    if !fsort.is_zero() {
+                        let mut recoverable = false;
+                        for ix in &ret_indices {
+                            if self.is_fvar_recoverable_from_index(&cctx, ix, *fv, 0)? {
+                                recoverable = true;
+                                break;
+                            }
+                        }
+                        if !recoverable {
+                            all_ctor_args_subsingleton_ok = false;
+                        }
                     }
                 }
             }
@@ -1478,8 +1513,9 @@ impl KernelEnv {
             parsed_ctors.push((ctor.name.clone(), remapped_fields, remapped_indices));
         }
 
-        let is_subsingleton_prop = sort_level.is_zero() && all_ctor_args_subsingleton_ok;
-        let can_large_elim = !sort_level.is_zero() || is_subsingleton_prop;
+        let is_subsingleton_prop =
+            !sort_level.is_definitely_nonzero() && all_ctor_args_subsingleton_ok;
+        let can_large_elim = sort_level.is_definitely_nonzero() || is_subsingleton_prop;
 
         // Update inductive entry with final `is_subsingleton_prop` flag
         if let Some(EnvEntry::Inductive {
@@ -1519,12 +1555,80 @@ impl KernelEnv {
         Ok(())
     }
 
+    /// Sound subsingleton index-recovery check for `Prop` large elimination:
+    /// Returns `Ok(true)` ONLY if `target_fv` is directly exposed by WHNF-normalizing `index`
+    /// as `Term::FVar(target_fv)` or nested inside non-Prop field arguments of a data-universe
+    /// (`!sort_level.is_zero()`) inductive constructor application. Rejects lambdas, definitions,
+    /// recursors, opaque function variables, and `Prop`-typed subterms conservatively.
+    fn is_fvar_recoverable_from_index(
+        &self,
+        ctx: &LocalCtx,
+        index: &Term,
+        target_fv: u64,
+        depth: usize,
+    ) -> Result<bool, KernelError> {
+        if depth > 16 {
+            return Ok(false);
+        }
+        let w = self.whnf(ctx, index)?;
+        match &w {
+            Term::FVar(id) => Ok(*id == target_fv),
+            Term::App(_, _) => {
+                let (head, args) = w.split_app();
+                let Term::Const(cname, clevels) = head else {
+                    return Ok(false);
+                };
+                let Some(EnvEntry::Ctor {
+                    ind_name,
+                    num_params,
+                    ..
+                }) = self.entries.get(cname)
+                else {
+                    return Ok(false);
+                };
+                let Some(EnvEntry::Inductive {
+                    level_params,
+                    sort_level,
+                    ..
+                }) = self.entries.get(ind_name)
+                else {
+                    return Ok(false);
+                };
+                // Instantiate constructor universe parameters before checking injectivity:
+                // constructors whose instantiated inductive could specialize to `Prop` are NOT injective.
+                let inst_sort = sort_level.subst_params(level_params, clevels);
+                if !inst_sort.is_definitely_nonzero() {
+                    return Ok(false);
+                }
+                if args.len() <= *num_params {
+                    return Ok(false);
+                }
+                for arg in &args[*num_params..] {
+                    let arg_ty = self.infer_type(ctx, arg)?;
+                    if !self.infer_sort(ctx, &arg_ty)?.is_definitely_nonzero() {
+                        continue;
+                    }
+                    if self.is_fvar_recoverable_from_index(ctx, arg, target_fv, depth + 1)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            _ => Ok(false),
+        }
+    }
+
     /// Strict positivity check: `ind_name` MUST NOT occur in any negative (left of arrow) position
     /// or inside any argument to another constant/variable in a constructor field type.
+    /// Every positive recursive occurrence must also use the exact formal universe parameters and
+    /// uniform parameter arguments of the inductive declaration.
     fn check_strict_positivity(
         &self,
         ctx: &LocalCtx,
         ind_name: &str,
+        expected_ind_levels: &[Level],
+        cparam_fvs: &[u64],
+        num_indices: usize,
         field_ty: &Term,
     ) -> Result<(), KernelError> {
         let w = self.whnf(ctx, field_ty)?;
@@ -1540,11 +1644,47 @@ impl KernelEnv {
                 let mut ctx2 = ctx.clone();
                 let fv = ctx2.push(n.clone(), (**dom).clone(), None);
                 let cod_f = cod.instantiate(&Term::FVar(fv));
-                self.check_strict_positivity(&ctx2, ind_name, &cod_f)
+                self.check_strict_positivity(
+                    &ctx2,
+                    ind_name,
+                    expected_ind_levels,
+                    cparam_fvs,
+                    num_indices,
+                    &cod_f,
+                )
             }
             _ => {
                 let (head, args) = w.split_app();
-                if matches!(head, Term::Const(n, _) if n == ind_name) {
+                if let Term::Const(n, rlevels) = head
+                    && n == ind_name
+                {
+                    if rlevels.len() != expected_ind_levels.len()
+                        || !rlevels
+                            .iter()
+                            .zip(expected_ind_levels.iter())
+                            .all(|(a, b)| a.normalize() == *b)
+                    {
+                        return Err(KernelError(format!(
+                            "universe mismatch in recursive occurrence of `{}`: expected {:?}, got {:?}",
+                            ind_name, expected_ind_levels, rlevels
+                        )));
+                    }
+                    if args.len() != cparam_fvs.len() + num_indices {
+                        return Err(KernelError(format!(
+                            "recursive occurrence of `{}` has {} args, expected {}",
+                            ind_name,
+                            args.len(),
+                            cparam_fvs.len() + num_indices
+                        )));
+                    }
+                    for (p_i, &cfv) in cparam_fvs.iter().enumerate() {
+                        if !self.is_def_eq(ctx, args[p_i], &Term::FVar(cfv))? {
+                            return Err(KernelError(format!(
+                                "recursive occurrence of `{}` does not preserve uniform parameter {}",
+                                ind_name, p_i
+                            )));
+                        }
+                    }
                     // Self-occurrence in strictly positive head position: indices must not mention `ind_name`
                     for a in args {
                         if a.contains_const(ind_name) {

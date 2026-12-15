@@ -1269,9 +1269,9 @@ fn pillar1d_honest_kernel_certification_zero_placeholders() {
         "expected genuine kernel-verified L0 witnesses on std/math/math.taut"
     );
     assert_eq!(
-        bundle.certified_l0_obligations + bundle.smt_obligations,
+        bundle.certified_l0_obligations + bundle.auxiliary_l0_witnesses + bundle.smt_obligations,
         bundle.count,
-        "bundle.count MUST equal real certified_l0 + smt_obligations (zero dummy certs!)"
+        "bundle.count MUST equal real certified_l0 + auxiliary_l0_witnesses + smt_obligations (zero dummy certs!)"
     );
     assert_eq!(
         bundle.uncertified_l0_obligations,

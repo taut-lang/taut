@@ -159,11 +159,7 @@ pub(in crate::smt) fn encode_expr_with_mode(
                 return Ok("TN_None".into());
             }
             if let Some(rep) = subst.get(s) {
-                if rep.starts_with('(') {
-                    Ok(rep.clone())
-                } else {
-                    Ok(smt_ident(rep))
-                }
+                Ok(subst_val_to_smt(rep))
             } else {
                 if let Some(reg) = super::adt::active_adt_registry() {
                     if let Some(vi) = reg.lookup_variant(s) {
@@ -359,7 +355,16 @@ pub(in crate::smt) fn encode_expr_with_mode(
                     let inner_b = coerce_smt_term_to_bool(expr, inner);
                     Ok(format!("(not {})", inner_b))
                 }
-                UnOp::BitNot => Ok(format!("(- (- 1) {})", inner)),
+                UnOp::BitNot => {
+                    match infer_smt_int_scalar_kind(expr, subst, type_aliases) {
+                        Some(sk) if sk.is_unsigned() => {
+                            let max_u = sk.max_i128().unwrap_or(u64::MAX as i128);
+                            Ok(format!("(- {} {})", max_u, inner))
+                        }
+                        Some(_) => Ok(format!("(- (- 1) {})", inner)),
+                        None => Err("bitwise complement `~` on unknown integer width unsupported in Int theory".into()),
+                    }
+                }
             }
         }
         ExprKind::Binary { op, left, right } => {
@@ -455,79 +460,119 @@ pub(in crate::smt) fn encode_expr_with_mode(
                 };
             }
             match op {
-                BinOp::BitAnd => {
-                    // Pure-LIA exact encoding for constant power-of-two masks `x & (2^k - 1)`:
-                    // For all signed/unsigned two's-complement integers `x` and `m = 2^k - 1`
-                    // (plain `k in 1..=63`, or unsigned-cast `UInt{8,16,32,64}` up to `k = 64`),
-                    // `x & m` is mathematically identical to Euclidean `(mod x 2^k)` in SMT-LIB LIA!
-                    if let Some(modulus) = extract_smt_pow2_bitand_modulus(right) {
-                        if modulus == 0 {
-                            return Ok("0".into());
+                BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
+                    let Some(sk) = infer_smt_int_scalar_kind(expr, subst, type_aliases) else {
+                        return Err(format!(
+                            "bitwise {:?} on unknown integer width unsupported in Int theory",
+                            op
+                        ));
+                    };
+                    let bits = sk.bit_width();
+                    let modulus: u128 = 1u128 << bits;
+                    let half: u128 = 1u128 << (bits - 1);
+                    if *op == BinOp::BitAnd {
+                        // Pure-LIA exact encoding for constant power-of-two masks `x & (2^k - 1)`:
+                        // Valid iff `2^k` clears the sign bit (signed: `2^k <= 2^(bits-1)`) or fits
+                        // within `2^bits` (unsigned: `2^k <= 2^bits`).
+                        let max_mod: u128 = if sk.is_unsigned() { modulus } else { half };
+                        if let Some(m) = extract_smt_pow2_bitand_modulus(right) {
+                            if m == 0 {
+                                return Ok("0".into());
+                            }
+                            if m <= max_mod {
+                                return Ok(format!("(mod {} {})", l, m));
+                            }
                         }
-                        return Ok(format!("(mod {} {})", l, modulus));
-                    }
-                    if let Some(modulus) = extract_smt_pow2_bitand_modulus(left) {
-                        if modulus == 0 {
-                            return Ok("0".into());
+                        if let Some(m) = extract_smt_pow2_bitand_modulus(left) {
+                            if m == 0 {
+                                return Ok("0".into());
+                            }
+                            if m <= max_mod {
+                                return Ok(format!("(mod {} {})", r, m));
+                            }
                         }
-                        return Ok(format!("(mod {} {})", r, modulus));
+                    }
+                    let bv_op = match op {
+                        BinOp::BitAnd => "bvand",
+                        BinOp::BitOr => "bvor",
+                        BinOp::BitXor => "bvxor",
+                        _ => unreachable!(),
+                    };
+                    let raw = format!(
+                        "(bv2nat ({} ((_ int2bv {}) {}) ((_ int2bv {}) {})))",
+                        bv_op, bits, l, bits, r
+                    );
+                    if sk.is_unsigned() {
+                        return Ok(raw);
                     }
                     return Ok(format!(
-                        "(bv2nat (bvand ((_ int2bv 64) {}) ((_ int2bv 64) {})))",
-                        l, r
-                    ));
-                }
-                BinOp::BitOr => {
-                    return Ok(format!(
-                        "(bv2nat (bvor ((_ int2bv 64) {}) ((_ int2bv 64) {})))",
-                        l, r
-                    ));
-                }
-                BinOp::BitXor => {
-                    return Ok(format!(
-                        "(bv2nat (bvxor ((_ int2bv 64) {}) ((_ int2bv 64) {})))",
-                        l, r
+                        "(let ((__bv {})) (ite (>= __bv {}) (- __bv {}) __bv))",
+                        raw, half, modulus
                     ));
                 }
                 BinOp::Shl => {
-                    // Exact pure-LIA two's-complement 64-bit signed left shift for constant `k in 0..=62`:
-                    // wraps modulo 2^64 and sign-interprets bit 63 (`>= 2^63 => - 2^64`), matching
-                    // MIR/JIT/LLVM `i64` semantics for both positive shifts and sign-extension `(x << s) >> s`!
+                    let Some(sk) = infer_smt_int_scalar_kind(left, subst, type_aliases) else {
+                        return Err("left shift `<<` on unknown integer width unsupported in Int theory".into());
+                    };
+                    let bits = sk.bit_width();
+                    let modulus: u128 = 1u128 << bits;
+                    let half: u128 = 1u128 << (bits - 1);
+                    let wrap_signed = |raw: String| -> String {
+                        if sk.is_unsigned() {
+                            raw
+                        } else {
+                            format!(
+                                "(let ((__sh {})) (ite (>= __sh {}) (- __sh {}) __sh))",
+                                raw, half, modulus
+                            )
+                        }
+                    };
+                    // Exact pure-LIA two's-complement `bits`-bit left shift for constant `k in 0..bits` (`k <= 62`):
                     if let ExprKind::Int(k) = right.kind {
-                        if (0..=62).contains(&k) {
-                            let mult = 1i128 << k;
+                        if k >= 0 && k < bits as i64 && k <= 62 {
                             let raw = if k == 0 {
-                                format!("(mod {} 18446744073709551616)", l)
+                                format!("(mod {} {})", l, modulus)
                             } else {
-                                format!("(mod (* {} {}) 18446744073709551616)", l, mult)
+                                let mult = 1u128 << (k as u32);
+                                format!("(mod (* {} {}) {})", l, mult, modulus)
                             };
-                            return Ok(format!(
-                                "(let ((__sh {})) (ite (>= __sh 9223372036854775808) (- __sh 18446744073709551616) __sh))",
-                                raw
-                            ));
+                            return Ok(wrap_signed(raw));
                         }
                     }
-                    return Ok(format!(
-                        "(let ((__sh (bv2nat (bvshl ((_ int2bv 64) {}) ((_ int2bv 64) {}))))) (ite (>= __sh 9223372036854775808) (- __sh 18446744073709551616) __sh))",
-                        l, r
-                    ));
+                    let raw = format!(
+                        "(bv2nat (bvshl ((_ int2bv {}) {}) ((_ int2bv {}) {})))",
+                        bits, l, bits, r
+                    );
+                    return Ok(wrap_signed(raw));
                 }
                 BinOp::Shr => {
-                    // Pure-LIA exact encoding for constant arithmetic right shift `x >> k` (0 <= k <= 62):
-                    // Two's-complement arithmetic shift right by `k` is exact floor division by `2^k`,
-                    // which equals SMT-LIB Euclidean `(div x 2^k)` for all signed `i64` (and unsigned >= 0)!
+                    let Some(sk) = infer_smt_int_scalar_kind(left, subst, type_aliases) else {
+                        return Err("right shift `>>` on unknown integer width unsupported in Int theory".into());
+                    };
+                    let bits = sk.bit_width();
+                    let modulus: u128 = 1u128 << bits;
+                    let half: u128 = 1u128 << (bits - 1);
+                    // Pure-LIA exact encoding for constant right shift `x >> k` (`0 <= k < bits`, `k <= 62`):
+                    // Arithmetic right shift for signed values and logical right shift for non-negative
+                    // unsigned values both equal SMT-LIB Euclidean `(div x 2^k)`!
                     if let ExprKind::Int(k) = right.kind {
                         if k == 0 {
                             return Ok(l);
                         }
-                        if (1..=62).contains(&k) {
-                            let d = 1i128 << k;
+                        if k >= 1 && k < bits as i64 && k <= 62 {
+                            let d = 1u128 << (k as u32);
                             return Ok(format!("(div {} {})", l, d));
                         }
                     }
+                    if sk.is_unsigned() {
+                        return Ok(format!(
+                            "(bv2nat (bvlshr ((_ int2bv {}) {}) ((_ int2bv {}) {})))",
+                            bits, l, bits, r
+                        ));
+                    }
                     return Ok(format!(
-                        "(let ((__sr (bv2nat (bvashr ((_ int2bv 64) {}) ((_ int2bv 64) {}))))) (ite (>= __sr 9223372036854775808) (- __sr 18446744073709551616) __sr))",
-                        l, r
+                        "(let ((__sr (bv2nat (bvashr ((_ int2bv {}) {}) ((_ int2bv {}) {}))))) (ite (>= __sr {}) (- __sr {}) __sr))",
+                        bits, l, bits, r, half, modulus
                     ));
                 }
                 _ => {}
@@ -1492,36 +1537,41 @@ pub(in crate::smt) fn encode_match_arms(
     if last.patterns.len() == 1 {
         match &last.patterns[0] {
             Pattern::Ident(v, _) if v != "_" && v != "None" => {
+                let vs = smt_ident(v);
                 last_subst.insert(v.clone(), scrutinee.to_string());
-                last_floats.retain(|k, _| !smt_key_matches_var(k, v));
+                last_floats.retain(|k, _| !smt_key_matches_var_or_ident(k, v, &vs));
                 if let Some(&fs) = float_vars.get(scrutinee) {
                     last_floats.insert(v.clone(), fs);
                 }
             }
             Pattern::Variant { name, binding: Some(b), .. } if name == "Some" => {
                 if b != "_" {
+                    let bs = smt_ident(b);
                     last_subst.insert(b.clone(), format!("(tn_some_val {})", scrutinee));
-                    last_floats.retain(|k, _| !smt_key_matches_var(k, b));
+                    last_floats.retain(|k, _| !smt_key_matches_var_or_ident(k, b, &bs));
                 }
             }
             Pattern::Variant { name, binding: Some(b), .. } if name == "Ok" => {
                 if b != "_" {
+                    let bs = smt_ident(b);
                     last_subst.insert(b.clone(), format!("(tn_ok_val {})", scrutinee));
-                    last_floats.retain(|k, _| !smt_key_matches_var(k, b));
+                    last_floats.retain(|k, _| !smt_key_matches_var_or_ident(k, b, &bs));
                 }
             }
             Pattern::Variant { name, binding: Some(b), .. } if name == "Err" => {
                 if b != "_" {
+                    let bs = smt_ident(b);
                     last_subst.insert(b.clone(), format!("(tn_err_val {})", scrutinee));
-                    last_floats.retain(|k, _| !smt_key_matches_var(k, b));
+                    last_floats.retain(|k, _| !smt_key_matches_var_or_ident(k, b, &bs));
                 }
             }
             Pattern::Variant { name, binding: Some(b), .. } => {
                 if let Some(reg) = super::adt::active_adt_registry() {
                     if let Some(vi) = reg.lookup_variant(name) {
                         if vi.field_selectors.len() == 1 && b != "_" {
+                            let bs = smt_ident(b);
                             last_subst.insert(b.clone(), format!("({} {})", vi.field_selectors[0], scrutinee));
-                            last_floats.retain(|k, _| !smt_key_matches_var(k, b));
+                            last_floats.retain(|k, _| !smt_key_matches_var_or_ident(k, b, &bs));
                         }
                     }
                 }
@@ -1533,8 +1583,9 @@ pub(in crate::smt) fn encode_match_arms(
                             for (sel, sp) in vi.field_selectors.iter().zip(patterns.iter()) {
                                 if let Pattern::Ident(b, _) = sp {
                                     if b != "_" {
+                                        let bs = smt_ident(b);
                                         last_subst.insert(b.clone(), format!("({} {})", sel, scrutinee));
-                                        last_floats.retain(|k, _| !smt_key_matches_var(k, b));
+                                        last_floats.retain(|k, _| !smt_key_matches_var_or_ident(k, b, &bs));
                                     }
                                 }
                             }
@@ -1619,9 +1670,10 @@ pub(in crate::smt) fn encode_match_arms(
                     conds.push(format!("((_ is {}) {})", ctor, scrutinee));
                 }
                 Pattern::Ident(v, _) if arm.patterns.len() == 1 => {
+                    let vs = smt_ident(v);
                     conds.push("true".into());
                     arm_subst.insert(v.clone(), scrutinee.to_string());
-                    arm_floats.retain(|k, _| !smt_key_matches_var(k, v));
+                    arm_floats.retain(|k, _| !smt_key_matches_var_or_ident(k, v, &vs));
                     if let Some(&fs) = float_vars.get(scrutinee) {
                         arm_floats.insert(v.clone(), fs);
                     }
@@ -1633,8 +1685,9 @@ pub(in crate::smt) fn encode_match_arms(
                     conds.push(format!("((_ is TN_Some) {})", scrutinee));
                     if let Some(b) = binding {
                         if b != "_" {
+                            let bs = smt_ident(b);
                             arm_subst.insert(b.clone(), format!("(tn_some_val {})", scrutinee));
-                            arm_floats.retain(|k, _| !smt_key_matches_var(k, b));
+                            arm_floats.retain(|k, _| !smt_key_matches_var_or_ident(k, b, &bs));
                         }
                     }
                 }
@@ -1642,8 +1695,9 @@ pub(in crate::smt) fn encode_match_arms(
                     conds.push(format!("((_ is TN_Ok) {})", scrutinee));
                     if let Some(b) = binding {
                         if b != "_" {
+                            let bs = smt_ident(b);
                             arm_subst.insert(b.clone(), format!("(tn_ok_val {})", scrutinee));
-                            arm_floats.retain(|k, _| !smt_key_matches_var(k, b));
+                            arm_floats.retain(|k, _| !smt_key_matches_var_or_ident(k, b, &bs));
                         }
                     }
                 }
@@ -1651,8 +1705,9 @@ pub(in crate::smt) fn encode_match_arms(
                     conds.push(format!("((_ is TN_Err) {})", scrutinee));
                     if let Some(b) = binding {
                         if b != "_" {
+                            let bs = smt_ident(b);
                             arm_subst.insert(b.clone(), format!("(tn_err_val {})", scrutinee));
-                            arm_floats.retain(|k, _| !smt_key_matches_var(k, b));
+                            arm_floats.retain(|k, _| !smt_key_matches_var_or_ident(k, b, &bs));
                         }
                     }
                 }
@@ -1669,8 +1724,9 @@ pub(in crate::smt) fn encode_match_arms(
                             return Err(format!("ADT variant `{}` arity mismatch in SMT match", name));
                         }
                         if b != "_" {
+                            let bs = smt_ident(b);
                             arm_subst.insert(b.clone(), format!("({} {})", vi.field_selectors[0], scrutinee));
-                            arm_floats.retain(|k, _| !smt_key_matches_var(k, b));
+                            arm_floats.retain(|k, _| !smt_key_matches_var_or_ident(k, b, &bs));
                         }
                     }
                 }
@@ -1697,8 +1753,9 @@ pub(in crate::smt) fn encode_match_arms(
                                         continue;
                                     }
                                 }
+                                let bs = smt_ident(b);
                                 arm_subst.insert(b.clone(), sel_expr);
-                                arm_floats.retain(|k, _| !smt_key_matches_var(k, b));
+                                arm_floats.retain(|k, _| !smt_key_matches_var_or_ident(k, b, &bs));
                             }
                             Pattern::Int(n, _) => {
                                 let lit = if *n < 0 { format!("(- {})", -(*n as i128)) } else { n.to_string() };
@@ -1759,6 +1816,145 @@ pub(in crate::smt) fn encode_match_arms(
         acc = format!("(ite {} {} {})", cond, body, acc);
     }
     Ok(acc)
+}
+
+std::thread_local! {
+    static ACTIVE_SMT_INT_KINDS: std::cell::RefCell<Option<*const BTreeMap<String, taut_syntax::ScalarKind>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub(in crate::smt) fn with_active_int_var_kinds<R>(
+    int_kinds: &BTreeMap<String, taut_syntax::ScalarKind>,
+    f: impl FnOnce() -> R,
+) -> R {
+    let ptr: *const BTreeMap<String, taut_syntax::ScalarKind> = int_kinds;
+    ACTIVE_SMT_INT_KINDS.with(|cell| {
+        let prev = cell.replace(Some(ptr));
+        struct Reset<'a>(
+            &'a std::cell::RefCell<Option<*const BTreeMap<String, taut_syntax::ScalarKind>>>,
+            Option<*const BTreeMap<String, taut_syntax::ScalarKind>>,
+        );
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.0.replace(self.1);
+            }
+        }
+        let _guard = Reset(cell, prev);
+        f()
+    })
+}
+
+pub(in crate::smt) fn clone_active_int_var_kinds() -> BTreeMap<String, taut_syntax::ScalarKind> {
+    ACTIVE_SMT_INT_KINDS.with(|cell| {
+        cell.borrow()
+            .map(|ptr| {
+                // SAFETY: `with_active_int_var_kinds` restores the previous pointer via RAII guard before returning.
+                unsafe { (&*ptr).clone() }
+            })
+            .unwrap_or_default()
+    })
+}
+
+fn active_int_var_kind(name: &str) -> Option<taut_syntax::ScalarKind> {
+    ACTIVE_SMT_INT_KINDS.with(|cell| {
+        cell.borrow().and_then(|ptr| {
+            // SAFETY: `with_active_int_var_kinds` restores the previous pointer via RAII guard before returning.
+            let map = unsafe { &*ptr };
+            map.get(name).copied()
+        })
+    })
+}
+
+pub(in crate::smt) fn resolve_smt_scalar_kind(
+    ty: &TypeExpr,
+    type_aliases: &BTreeMap<String, TypeAliasDecl>,
+) -> Option<taut_syntax::ScalarKind> {
+    let (base_ty, _) = unwrap_smt_type_aliases(ty, type_aliases).ok()?;
+    if let TypeExpr::Named { name, args, .. } = &base_ty
+        && args.is_empty()
+    {
+        return taut_syntax::ScalarKind::from_name(name);
+    }
+    None
+}
+
+pub(in crate::smt) fn infer_smt_int_scalar_kind(
+    expr: &Expr,
+    subst: &BTreeMap<String, String>,
+    type_aliases: &BTreeMap<String, TypeAliasDecl>,
+) -> Option<taut_syntax::ScalarKind> {
+    use taut_syntax::ScalarKind;
+    match &expr.kind {
+        ExprKind::Int(_) | ExprKind::UnitValue { .. } => Some(ScalarKind::I64),
+        ExprKind::Cast { ty, .. } => resolve_smt_scalar_kind(ty, type_aliases).filter(|sk| sk.is_int()),
+        ExprKind::Ident(raw) => {
+            if let Some(mapped) = subst.get(raw) {
+                active_int_var_kind(mapped)
+                    .or_else(|| active_int_var_kind(&subst_val_to_smt(mapped)))
+            } else {
+                active_int_var_kind(raw).or_else(|| active_int_var_kind(&smt_ident(raw)))
+            }
+        }
+        ExprKind::Field { .. } | ExprKind::TupleIndex { .. } => {
+            let (path, _) = resolve_smt_field_path(expr, subst)?;
+            active_int_var_kind(&path)
+        }
+        ExprKind::Index { .. } | ExprKind::Call { .. } => {
+            infer_smt_index_elem_scalar_kind(expr, subst)
+        }
+        ExprKind::Unary {
+            op: UnOp::Neg | UnOp::BitNot,
+            expr: inner,
+        } => infer_smt_int_scalar_kind(inner, subst, type_aliases),
+        ExprKind::Binary { op, left, right } => match op {
+            BinOp::Shl | BinOp::Shr => infer_smt_int_scalar_kind(left, subst, type_aliases),
+            BinOp::Add
+            | BinOp::Sub
+            | BinOp::Mul
+            | BinOp::Div
+            | BinOp::Mod
+            | BinOp::BitAnd
+            | BinOp::BitOr
+            | BinOp::BitXor => {
+                let lk = infer_smt_int_scalar_kind(left, subst, type_aliases);
+                let rk = infer_smt_int_scalar_kind(right, subst, type_aliases);
+                match (lk, rk) {
+                    (Some(a), Some(b)) if a == b => Some(a),
+                    (Some(a), Some(ScalarKind::I64)) if matches!(right.kind, ExprKind::Int(_)) => Some(a),
+                    (Some(ScalarKind::I64), Some(b)) if matches!(left.kind, ExprKind::Int(_)) => Some(b),
+                    _ => None,
+                }
+            }
+            _ => None,
+        },
+        ExprKind::If {
+            then_block,
+            else_branch: Some(eb),
+            ..
+        } if !then_block
+            .stmts
+            .iter()
+            .any(|s| matches!(s, Stmt::Let { .. } | Stmt::LetTuple { .. })) =>
+        {
+            let tk = then_block
+                .tail
+                .as_deref()
+                .and_then(|e| infer_smt_int_scalar_kind(e, subst, type_aliases))?;
+            let ek = infer_smt_int_scalar_kind(eb, subst, type_aliases)?;
+            (tk == ek).then_some(tk)
+        }
+        ExprKind::Block(b) | ExprKind::Wrapping(b) | ExprKind::Unsafe(b)
+            if !b
+                .stmts
+                .iter()
+                .any(|s| matches!(s, Stmt::Let { .. } | Stmt::LetTuple { .. })) =>
+        {
+            b.tail
+                .as_deref()
+                .and_then(|e| infer_smt_int_scalar_kind(e, subst, type_aliases))
+        }
+        _ => None,
+    }
 }
 
 std::thread_local! {

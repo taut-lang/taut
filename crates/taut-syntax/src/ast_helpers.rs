@@ -2013,3 +2013,166 @@ pub fn synthesize_lens_law_theorems(
     let _ = rec2;
     Some(out)
 }
+
+/// Collects all named type and `dyn` interface identifiers referenced inside `ty`.
+pub fn collect_type_expr_names(ty: &TypeExpr, out: &mut std::collections::BTreeSet<String>) {
+    match ty {
+        TypeExpr::Named { name, args, .. } => {
+            out.insert(name.clone());
+            args.iter().for_each(|a| collect_type_expr_names(a, out));
+        }
+        TypeExpr::Dyn { interface, args, .. } => {
+            out.insert(interface.clone());
+            args.iter().for_each(|a| collect_type_expr_names(a, out));
+        }
+        TypeExpr::Tuple(ts, _) => ts.iter().for_each(|t| collect_type_expr_names(t, out)),
+        TypeExpr::Array { elem, .. } => collect_type_expr_names(elem, out),
+        TypeExpr::Fn { params, ret, .. } => {
+            params.iter().for_each(|p| collect_type_expr_names(p, out));
+            if let Some(r) = ret {
+                collect_type_expr_names(r, out);
+            }
+        }
+    }
+}
+
+/// Collects all identifier, field/method name, and type/interface references inside `blk`.
+pub fn collect_block_symbol_refs(
+    blk: &Block,
+    idents: &mut std::collections::BTreeSet<String>,
+    fields: &mut std::collections::BTreeSet<String>,
+    ty_names: &mut std::collections::BTreeSet<String>,
+) {
+    for stmt in &blk.stmts {
+        match stmt {
+            Stmt::Let { ty, value, .. } | Stmt::LetTuple { ty, value, .. } => {
+                if let Some(t) = ty {
+                    collect_type_expr_names(t, ty_names);
+                }
+                collect_expr_symbol_refs(value, idents, fields, ty_names);
+            }
+            Stmt::Assign { target, value, .. } => {
+                collect_expr_symbol_refs(target, idents, fields, ty_names);
+                collect_expr_symbol_refs(value, idents, fields, ty_names);
+            }
+            Stmt::Return { value: Some(v), .. } => {
+                collect_expr_symbol_refs(v, idents, fields, ty_names);
+            }
+            Stmt::Break { value: Some(v), .. } => {
+                collect_expr_symbol_refs(v, idents, fields, ty_names);
+            }
+            Stmt::Assert { cond: e, .. } | Stmt::Expr { expr: e, .. } => {
+                collect_expr_symbol_refs(e, idents, fields, ty_names);
+            }
+            Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
+                collect_block_symbol_refs(body, idents, fields, ty_names);
+            }
+            Stmt::While { cond, body, .. } => {
+                collect_expr_symbol_refs(cond, idents, fields, ty_names);
+                collect_block_symbol_refs(body, idents, fields, ty_names);
+            }
+            Stmt::For { iter, step, body, .. } => {
+                collect_expr_symbol_refs(iter, idents, fields, ty_names);
+                if let Some(s) = step {
+                    collect_expr_symbol_refs(s, idents, fields, ty_names);
+                }
+                collect_block_symbol_refs(body, idents, fields, ty_names);
+            }
+            Stmt::Return { value: None, .. }
+            | Stmt::Break { value: None, .. }
+            | Stmt::Continue { .. }
+            | Stmt::Ghost { .. } => {}
+        }
+    }
+    if let Some(tail) = &blk.tail {
+        collect_expr_symbol_refs(tail, idents, fields, ty_names);
+    }
+}
+
+/// Exhaustively collects all identifier, field/method name, and type/interface references in `expr`.
+pub fn collect_expr_symbol_refs(
+    expr: &Expr,
+    idents: &mut std::collections::BTreeSet<String>,
+    fields: &mut std::collections::BTreeSet<String>,
+    ty_names: &mut std::collections::BTreeSet<String>,
+) {
+    match &expr.kind {
+        ExprKind::Ident(s) => { idents.insert(s.clone()); }
+        ExprKind::Call { callee, args } => {
+            collect_expr_symbol_refs(callee, idents, fields, ty_names);
+            args.iter().for_each(|a| collect_expr_symbol_refs(&a.value, idents, fields, ty_names));
+        }
+        ExprKind::Field { target, field } => {
+            collect_expr_symbol_refs(target, idents, fields, ty_names);
+            fields.insert(field.clone());
+        }
+        ExprKind::Lambda { params, ret_ty, body } => {
+            for p in params {
+                if let Some(t) = &p.ty { collect_type_expr_names(t, ty_names); }
+            }
+            if let Some(r) = ret_ty { collect_type_expr_names(r, ty_names); }
+            collect_expr_symbol_refs(body, idents, fields, ty_names);
+        }
+        ExprKind::RecordLit { name, fields: rfields, .. } => {
+            ty_names.insert(name.clone());
+            rfields.iter().for_each(|(_, v)| collect_expr_symbol_refs(v, idents, fields, ty_names));
+        }
+        ExprKind::RecordUpdate { name, base, fields: rfields, .. } => {
+            ty_names.insert(name.clone());
+            collect_expr_symbol_refs(base, idents, fields, ty_names);
+            rfields.iter().for_each(|(_, v)| collect_expr_symbol_refs(v, idents, fields, ty_names));
+        }
+        ExprKind::Cast { expr: e, ty } | ExprKind::TryCast { expr: e, ty } => {
+            collect_type_expr_names(ty, ty_names);
+            collect_expr_symbol_refs(e, idents, fields, ty_names);
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            collect_expr_symbol_refs(scrutinee, idents, fields, ty_names);
+            for arm in arms {
+                if let Some(g) = &arm.guard { collect_expr_symbol_refs(g, idents, fields, ty_names); }
+                collect_expr_symbol_refs(&arm.body, idents, fields, ty_names);
+            }
+        }
+        ExprKind::ComptimeFor { iter, body, .. } => {
+            collect_expr_symbol_refs(iter, idents, fields, ty_names);
+            collect_block_symbol_refs(body, idents, fields, ty_names);
+        }
+        ExprKind::QuoteExpr(b)
+        | ExprKind::Block(b)
+        | ExprKind::Unsafe(b)
+        | ExprKind::Wrapping(b)
+        | ExprKind::Comptime(b) => collect_block_symbol_refs(b, idents, fields, ty_names),
+        ExprKind::Quantifier { var_ty, triggers, lo, hi, body, .. } => {
+            if let Some(t) = var_ty { collect_type_expr_names(t, ty_names); }
+            triggers.iter().for_each(|tr| collect_expr_symbol_refs(tr, idents, fields, ty_names));
+            collect_expr_symbol_refs(lo, idents, fields, ty_names);
+            collect_expr_symbol_refs(hi, idents, fields, ty_names);
+            collect_expr_symbol_refs(body, idents, fields, ty_names);
+        }
+        ExprKind::Unary { expr: e, .. }
+        | ExprKind::ArrayRepeat { value: e, .. }
+        | ExprKind::Await(e)
+        | ExprKind::TupleIndex { target: e, .. }
+        | ExprKind::Try(e)
+        | ExprKind::GenericInst { expr: e, .. }
+        | ExprKind::Old(e) => collect_expr_symbol_refs(e, idents, fields, ty_names),
+        ExprKind::Binary { left, right, .. }
+        | ExprKind::Index { target: left, index: right }
+        | ExprKind::Range { start: left, end: right } => {
+            collect_expr_symbol_refs(left, idents, fields, ty_names);
+            collect_expr_symbol_refs(right, idents, fields, ty_names);
+        }
+        ExprKind::List(es) | ExprKind::Tuple(es) | ExprKind::MacroCall { args: es, .. } => {
+            es.iter().for_each(|e| collect_expr_symbol_refs(e, idents, fields, ty_names));
+        }
+        ExprKind::If { cond, then_block, else_branch }
+        | ExprKind::ComptimeIf { cond, then_block, else_branch } => {
+            collect_expr_symbol_refs(cond, idents, fields, ty_names);
+            collect_block_symbol_refs(then_block, idents, fields, ty_names);
+            if let Some(eb) = else_branch { collect_expr_symbol_refs(eb, idents, fields, ty_names); }
+        }
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_)
+        | ExprKind::CStr(_) | ExprKind::ByteStr(_) | ExprKind::UnitValue { .. }
+        | ExprKind::QuoteItems(_) | ExprKind::QuoteMatchArms(_) => {}
+    }
+}

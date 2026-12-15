@@ -26,7 +26,7 @@ pub(super) mod emit_core;
 pub(super) mod emit_flat;
 pub(super) mod emit_insts;
 pub(super) mod emit_simd;
-pub(super) mod opt_abi;
+pub(crate) mod opt_abi;
 pub(super) mod opt_passes;
 pub(super) mod opt_proofs;
 pub(super) mod rc;

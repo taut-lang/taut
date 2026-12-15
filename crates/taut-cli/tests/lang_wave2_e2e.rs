@@ -756,7 +756,9 @@ pub fn sum_squares_no_heap() Int {
 }
 
 @mem.no_heap
-pub pure fn pack_meta(k UInt64, g UInt64, m Bool) UInt64 {
+pub pure fn pack_meta(k UInt64, g UInt64, m Bool) UInt64
+    requires k <= 65535 && g <= 255
+{
     let h = ObMeta { kind = k, gc = g, is_marked = m }
     h.raw()
 }

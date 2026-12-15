@@ -79,6 +79,7 @@ impl CheckerCtx {
         let mut method_lowered_syms: BTreeMap<(String, String, (u32, usize, usize)), String> =
             BTreeMap::new();
         let mut async_fns = BTreeSet::new();
+        let mut erased_layer3_proof_spans: BTreeSet<(u32, usize, usize)> = BTreeSet::new();
         let mut init_diagnostics: Vec<Diagnostic> = Vec::new();
         async_fns.insert("yield_val".into());
 
@@ -142,8 +143,25 @@ impl CheckerCtx {
                 Item::Interface(iface) => {
                     interfaces.insert(iface.name.clone(), iface.clone());
                 }
-                Item::Impl(_) => {}
+                Item::Impl(imp) => {
+                    for m in &imp.methods {
+                        if purity_ghost::is_erased_layer3_proof_fn(m) {
+                            erased_layer3_proof_spans.insert((
+                                m.span.file_id,
+                                m.span.start,
+                                m.span.end,
+                            ));
+                        }
+                    }
+                }
                 Item::Fn(f) => {
+                    if purity_ghost::is_erased_layer3_proof_fn(f) {
+                        erased_layer3_proof_spans.insert((
+                            f.span.file_id,
+                            f.span.start,
+                            f.span.end,
+                        ));
+                    }
                     if f.is_pure {
                         if let Some(first) = pure_fns.get(&f.name) {
                             let ov = pure_fn_overloads
@@ -873,6 +891,19 @@ impl CheckerCtx {
             .iter()
             .filter_map(|(k, (_, iv, _))| iv.map(|v| (k.clone(), v)))
             .collect();
+        let smt_const_int_kinds: BTreeMap<String, ScalarKind> = consts
+            .iter()
+            .filter_map(|(k, (cdecl, iv, _))| {
+                (*iv)?;
+                if let TypeExpr::Named { name, .. } = layout.resolve_alias(&cdecl.ty) {
+                    ScalarKind::from_name(&name)
+                        .filter(|sk| sk.is_int())
+                        .map(|sk| (k.clone(), sk))
+                } else {
+                    None
+                }
+            })
+            .collect();
         let smt_bitfields: BTreeMap<String, taut_syntax::layout::BitfieldLayout> = bitfields
             .keys()
             .filter_map(|name| layout.bitfield_layout(name).map(|bfl| (name.clone(), bfl)))
@@ -915,7 +946,8 @@ impl CheckerCtx {
                 method_lowered_syms: Arc::new(method_lowered_syms),
                 inferred_pure_fns: Arc::new(inferred_pure_fns),
                 inferred_ghost_fns: Arc::new(inferred_ghost_fns),
-                verified_layer3_proof_fns: Arc::new(BTreeSet::new()),
+                verified_layer3_proof_spans: Arc::new(BTreeSet::new()),
+                erased_layer3_proof_spans: Arc::new(erased_layer3_proof_spans),
                 fn_modifies: Arc::new(compute_program_fn_modifies(program)),
                 async_fns: Arc::new(async_fns),
                 file_packages: Arc::new(program.file_packages.clone()),
@@ -937,6 +969,7 @@ impl CheckerCtx {
                 smt_float_fns: Arc::new(known_float_fns),
                 smt_fn_param_sorts: Arc::new(known_fn_param_sorts),
                 smt_const_ints: Arc::new(smt_const_ints),
+                smt_const_int_kinds: Arc::new(smt_const_int_kinds),
                 smt_bitfields: Arc::new(smt_bitfields),
                 adt_registry,
                 strict_overflow: false,

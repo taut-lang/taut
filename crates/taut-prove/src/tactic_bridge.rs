@@ -559,10 +559,30 @@ fn taut_expr_to_kernel_term_typed(
             body,
             ..
         } => {
-            let vty = match var_ty.as_deref() {
-                Some(t) => taut_ty_to_kernel_term(t, bvars)?,
-                None => Term::c("Nat"),
+            // Bounded range quantifiers (`var_ty.is_none()`, `forall i in lo..hi`) carry explicit
+            // integer bounds `lo`/`hi` that cannot be silently dropped into unbounded Peano `Nat`.
+            let Some(ty_expr) = var_ty.as_deref() else {
+                return Err(format!(
+                    "bounded range quantifier `{}` (`lo..hi`) is unsupported in Layer-3 De Bruijn proofs (fail-closed)",
+                    var
+                ));
             };
+            // Signed integer binders (`Int`, `Int64`, ...) range over negative numbers in L0/L1,
+            // whereas the Layer-3 Peano kernel models arithmetic over `Nat` (`>= 0`). Reject signed
+            // quantified binders so a Peano proof can never claim `forall n Int { n >= 0 }`!
+            if let TypeExpr::Named { name, args, .. } = ty_expr
+                && args.is_empty()
+                && matches!(
+                    name.as_str(),
+                    "Int" | "Int64" | "Int32" | "Int16" | "Int8" | "ISize"
+                )
+            {
+                return Err(format!(
+                    "Layer-3 quantifier binder `{}` has signed integer type `{}`; use `Nat` or unsigned `UInt64` so Peano domain matches L1",
+                    var, name
+                ));
+            }
+            let vty = taut_ty_to_kernel_term(ty_expr, bvars)?;
             let mut nb = bvars.to_vec();
             nb.push(var.clone());
             let b = taut_expr_to_kernel_term_typed(body, &nb, var_eq_types)?;
@@ -600,6 +620,21 @@ pub fn check_proof_fn_tactic_block(
         trace: Vec::new(),
         error: Some(msg),
     };
+    let is_pure_proof_fn = f.attrs.iter().any(|a| a.name == "proof.fn")
+        || (f.body.tail.is_none()
+            && !f.body.stmts.is_empty()
+            && f.body
+                .stmts
+                .iter()
+                .all(|s| matches!(s, Stmt::Ghost { proof_steps: Some(_), .. })));
+    if !is_pure_proof_fn {
+        // Inline `proof { ... }` tactic statement inside an ordinary runtime function:
+        // evaluate the tactic block independently without conflating the enclosing runtime
+        // function's return type / `ensures` (which remain verified by normal `fn_check`),
+        // and never register the runtime function as a Layer-3 kernel theorem.
+        return run_proof_script(env, &f.name, &Term::c("True"), steps);
+    }
+
     // 1. Construct theorem goal type: `Π (p1 : T1) ... (pk : Tk), req1 -> ... -> goal`
     let mut bvars: Vec<String> = Vec::new();
     let mut param_tys: Vec<(String, Term)> = Vec::new();
@@ -689,9 +724,252 @@ pub fn check_proof_fn_tactic_block(
     res
 }
 
-/// Checks ALL `@proof.inductive` enums and `proof fn`s in a `Program` (in declaration order so
-/// later inductives and theorems can cite earlier ones!), returning every item's `ProofScriptResult`.
-pub fn evaluate_program_proof_scripts(program: &Program) -> Vec<(String, Span, ProofScriptResult)> {
+/// Exhaustively collects EVERY Layer-3 tactic proof block (`proof { ... }` / `by { ... }`)
+/// reachable anywhere inside `block` (statements, call arguments, nested blocks, match arms &
+/// guards, lambdas, loop conditions/invariants/decreases, record literals/updates, tuples, etc.).
+/// Shared as the single source of truth between discovery (`E0750`) and tactic checking (`E0751`).
+pub fn collect_tactic_blocks_in_block<'a>(
+    block: &'a Block,
+    out: &mut Vec<(Span, &'a [ProofTacticStep])>,
+) {
+    for st in &block.stmts {
+        collect_tactic_blocks_in_stmt(st, out);
+    }
+    if let Some(tail) = &block.tail {
+        collect_tactic_blocks_in_expr(tail, out);
+    }
+}
+
+fn collect_tactic_blocks_in_stmt<'a>(
+    st: &'a Stmt,
+    out: &mut Vec<(Span, &'a [ProofTacticStep])>,
+) {
+    match st {
+        Stmt::Ghost {
+            proof_steps: Some(steps),
+            span,
+            body,
+        } => {
+            out.push((*span, steps.as_slice()));
+            collect_tactic_blocks_in_block(body, out);
+        }
+        Stmt::Ghost {
+            proof_steps: None,
+            body,
+            ..
+        }
+        | Stmt::Phase { body, .. }
+        | Stmt::Defer { body, .. } => {
+            collect_tactic_blocks_in_block(body, out);
+        }
+        Stmt::While {
+            cond,
+            invariants,
+            decreases,
+            body,
+            ..
+        } => {
+            collect_tactic_blocks_in_expr(cond, out);
+            for inv in invariants {
+                collect_tactic_blocks_in_expr(inv, out);
+            }
+            if let Some(dec) = decreases {
+                collect_tactic_blocks_in_expr(dec, out);
+            }
+            collect_tactic_blocks_in_block(body, out);
+        }
+        Stmt::For {
+            iter,
+            step,
+            invariants,
+            decreases,
+            body,
+            ..
+        } => {
+            collect_tactic_blocks_in_expr(iter, out);
+            if let Some(s) = step {
+                collect_tactic_blocks_in_expr(s, out);
+            }
+            for inv in invariants {
+                collect_tactic_blocks_in_expr(inv, out);
+            }
+            if let Some(dec) = decreases {
+                collect_tactic_blocks_in_expr(dec, out);
+            }
+            collect_tactic_blocks_in_block(body, out);
+        }
+        Stmt::Assert { cond, proof, .. } => {
+            collect_tactic_blocks_in_expr(cond, out);
+            if let Some(p) = proof {
+                collect_tactic_blocks_in_block(p, out);
+            }
+        }
+        Stmt::Let { value, .. }
+        | Stmt::LetTuple { value, .. }
+        | Stmt::Expr { expr: value, .. } => {
+            collect_tactic_blocks_in_expr(value, out);
+        }
+        Stmt::Assign { target, value, .. } => {
+            collect_tactic_blocks_in_expr(target, out);
+            collect_tactic_blocks_in_expr(value, out);
+        }
+        Stmt::Return { value, .. } => {
+            if let Some(v) = value {
+                collect_tactic_blocks_in_expr(v, out);
+            }
+        }
+        Stmt::Break { value, .. } => {
+            if let Some(v) = value {
+                collect_tactic_blocks_in_expr(v, out);
+            }
+        }
+        Stmt::Continue { .. } => {}
+    }
+}
+
+fn collect_tactic_blocks_in_expr<'a>(
+    expr: &'a Expr,
+    out: &mut Vec<(Span, &'a [ProofTacticStep])>,
+) {
+    match &expr.kind {
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Str(_)
+        | ExprKind::CStr(_)
+        | ExprKind::ByteStr(_)
+        | ExprKind::Ident(_)
+        | ExprKind::UnitValue { .. } => {}
+        ExprKind::Binary { left, right, .. } => {
+            collect_tactic_blocks_in_expr(left, out);
+            collect_tactic_blocks_in_expr(right, out);
+        }
+        ExprKind::Unary { expr: inner, .. }
+        | ExprKind::GenericInst { expr: inner, .. }
+        | ExprKind::Field { target: inner, .. }
+        | ExprKind::TupleIndex { target: inner, .. }
+        | ExprKind::Try(inner)
+        | ExprKind::ArrayRepeat { value: inner, .. }
+        | ExprKind::Cast { expr: inner, .. }
+        | ExprKind::TryCast { expr: inner, .. }
+        | ExprKind::Await(inner)
+        | ExprKind::Old(inner) => {
+            collect_tactic_blocks_in_expr(inner, out);
+        }
+        ExprKind::Index { target, index } => {
+            collect_tactic_blocks_in_expr(target, out);
+            collect_tactic_blocks_in_expr(index, out);
+        }
+        ExprKind::Range { start, end } => {
+            collect_tactic_blocks_in_expr(start, out);
+            collect_tactic_blocks_in_expr(end, out);
+        }
+        ExprKind::Call { callee, args } => {
+            collect_tactic_blocks_in_expr(callee, out);
+            for a in args {
+                collect_tactic_blocks_in_expr(&a.value, out);
+            }
+        }
+        ExprKind::MacroCall { args, .. } | ExprKind::Tuple(args) | ExprKind::List(args) => {
+            for a in args {
+                collect_tactic_blocks_in_expr(a, out);
+            }
+        }
+        ExprKind::RecordLit { fields, .. } => {
+            for (_, v) in fields {
+                collect_tactic_blocks_in_expr(v, out);
+            }
+        }
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            collect_tactic_blocks_in_expr(base, out);
+            for (_, v) in fields {
+                collect_tactic_blocks_in_expr(v, out);
+            }
+        }
+        ExprKind::Block(b)
+        | ExprKind::Unsafe(b)
+        | ExprKind::Wrapping(b)
+        | ExprKind::Comptime(b)
+        | ExprKind::QuoteExpr(b) => {
+            collect_tactic_blocks_in_block(b, out);
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        }
+        | ExprKind::ComptimeIf {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            collect_tactic_blocks_in_expr(cond, out);
+            collect_tactic_blocks_in_block(then_block, out);
+            if let Some(eb) = else_branch {
+                collect_tactic_blocks_in_expr(eb, out);
+            }
+        }
+        ExprKind::ComptimeFor { iter, body, .. } => {
+            collect_tactic_blocks_in_expr(iter, out);
+            collect_tactic_blocks_in_block(body, out);
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            collect_tactic_blocks_in_expr(scrutinee, out);
+            for arm in arms {
+                if let Some(g) = &arm.guard {
+                    collect_tactic_blocks_in_expr(g, out);
+                }
+                collect_tactic_blocks_in_expr(&arm.body, out);
+            }
+        }
+        ExprKind::QuoteMatchArms(arms) => {
+            for arm in arms {
+                if let Some(g) = &arm.guard {
+                    collect_tactic_blocks_in_expr(g, out);
+                }
+                collect_tactic_blocks_in_expr(&arm.body, out);
+            }
+        }
+        ExprKind::QuoteItems(items) => {
+            for it in items {
+                match it {
+                    Item::Fn(f) => collect_tactic_blocks_in_block(&f.body, out),
+                    Item::Impl(imp) => {
+                        for m in &imp.methods {
+                            collect_tactic_blocks_in_block(&m.body, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        ExprKind::Lambda { body, .. } => {
+            collect_tactic_blocks_in_expr(body, out);
+        }
+        ExprKind::Quantifier {
+            triggers,
+            lo,
+            hi,
+            body,
+            ..
+        } => {
+            for tr in triggers {
+                collect_tactic_blocks_in_expr(tr, out);
+            }
+            collect_tactic_blocks_in_expr(lo, out);
+            collect_tactic_blocks_in_expr(hi, out);
+            collect_tactic_blocks_in_expr(body, out);
+        }
+    }
+}
+
+/// Checks ALL `@proof.inductive` enums and `proof fn`s (plus inline `proof { ... }` blocks)
+/// in a `Program` (in declaration order so later inductives and theorems can cite earlier ones!),
+/// returning `(item_name, decl_span, block_span, ProofScriptResult)` so overloaded declarations
+/// with the same name never alias verification status.
+pub fn evaluate_program_proof_scripts_with_decl_spans(
+    program: &Program,
+) -> Vec<(String, Span, Span, ProofScriptResult)> {
     let mut env = build_default_proof_kernel_env();
     let mut out = Vec::new();
     for item in &program.items {
@@ -699,19 +977,29 @@ pub fn evaluate_program_proof_scripts(program: &Program) -> Vec<(String, Span, P
             Item::Enum(ed) => {
                 if let Some(attr) = ed.attrs.iter().find(|a| a.name == "proof.inductive") {
                     let res = register_proof_inductive_enum(&mut env, ed, attr);
-                    out.push((ed.name.clone(), ed.span, res));
+                    out.push((ed.name.clone(), ed.span, ed.span, res));
                 }
             }
             Item::Fn(f) => {
-                for st in &f.body.stmts {
-                    if let Stmt::Ghost {
-                        proof_steps: Some(steps),
-                        span,
-                        ..
-                    } = st
-                    {
-                        let res = check_proof_fn_tactic_block(&mut env, f, steps);
-                        out.push((f.name.clone(), *span, res));
+                let mut blocks = Vec::new();
+                collect_tactic_blocks_in_block(&f.body, &mut blocks);
+                for (span, steps) in blocks {
+                    let res = check_proof_fn_tactic_block(&mut env, f, steps);
+                    out.push((f.name.clone(), f.span, span, res));
+                }
+            }
+            Item::Impl(imp) => {
+                for m in &imp.methods {
+                    let mut blocks = Vec::new();
+                    collect_tactic_blocks_in_block(&m.body, &mut blocks);
+                    for (span, steps) in blocks {
+                        let res = check_proof_fn_tactic_block(&mut env, m, steps);
+                        out.push((
+                            format!("{}.{}", imp.target_ty.display_name(), m.name),
+                            m.span,
+                            span,
+                            res,
+                        ));
                     }
                 }
             }
@@ -719,6 +1007,14 @@ pub fn evaluate_program_proof_scripts(program: &Program) -> Vec<(String, Span, P
         }
     }
     out
+}
+
+/// Convenience wrapper returning `(item_name, block_span, ProofScriptResult)`.
+pub fn evaluate_program_proof_scripts(program: &Program) -> Vec<(String, Span, ProofScriptResult)> {
+    evaluate_program_proof_scripts_with_decl_spans(program)
+        .into_iter()
+        .map(|(name, _decl_sp, blk_sp, res)| (name, blk_sp, res))
+        .collect()
 }
 
 #[cfg(test)]

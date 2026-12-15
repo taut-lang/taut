@@ -88,6 +88,7 @@ pub struct ProofAuditReport {
 }
 
 pub(super) const Z3_SIMPLIFIED_CHECK: &str = "(check-sat-using (then simplify solve-eqs smt))";
+pub(super) const Z3_SNF_CHECK: &str = "(check-sat-using (then simplify nnf snf smt))";
 
 /// Effective Z3 `:smt.random_seed` (defaults to `42` for deterministic builds; overridable
 /// via `TAUT_SMT_SEED=<u64>` for Mariposa verification stability perturbation audits, `D-28`).
@@ -109,6 +110,13 @@ pub(crate) fn simplified_z3_check(script: &str) -> Option<String> {
         .trim_end()
         .strip_suffix("(check-sat)")
         .map(|prefix| format!("{prefix}{Z3_SIMPLIFIED_CHECK}\n"))
+}
+
+pub(crate) fn snf_z3_check(script: &str) -> Option<String> {
+    script
+        .trim_end()
+        .strip_suffix("(check-sat)")
+        .map(|prefix| format!("{prefix}{Z3_SNF_CHECK}\n"))
 }
 
 // Only remove standalone Z3 tuning commands with an unsigned integer value.
@@ -176,6 +184,9 @@ pub fn verify_proof_certificates_dir(
     {
         return crate::dep_kernel::verify_dep_kernel_bundle_dir(dir);
     }
+    if solver == "lean4-kernel" {
+        return crate::lean4::verify_lean4_certificates_dir_with_opts(dir, true);
+    }
     if solver == "lean4"
         || (solver == "auto"
             && dir.join("lean4_manifest.json").is_file()
@@ -207,6 +218,9 @@ pub fn verify_proof_certificates_dir(
             && !dir.join("proof_manifest.json").is_file())
     {
         return crate::dep_kernel::verify_dep_kernel_bundle_dir(dir);
+    }
+    if solver == "lean4-kernel" {
+        return crate::lean4::verify_lean4_certificates_dir_with_opts(dir, true);
     }
     if solver == "lean4"
         || (solver == "auto"
@@ -659,8 +673,18 @@ pub struct SmtQuery {
     pub vars: BTreeMap<String, SmtSort>,
     /// Variables with unsigned 64-bit (`UInt64`/`USize`) semantics for exact `QF_BV` encoding.
     pub uint64_vars: BTreeSet<String>,
+    /// Exact integer scalar width & signedness (`I8..I64`, `U8..U64`) for variables, ensuring
+    /// narrow unsigned bitwise complement (`~(x : UInt8)`) masks to the operand's bit width.
+    pub int_var_kinds: BTreeMap<String, taut_syntax::ScalarKind>,
+    /// Exact integer element scalar width & signedness for indexed containers (`List[T]`,
+    /// `Array[T; N]`, `Bytes`, `BytesSlice`, `Span[T]`, `MutSpan[T]`) and their SSA array symbols,
+    /// kept separate from scalar `int_var_kinds`/`uint64_vars` so container indexing (`arr[i] & 63`)
+    /// uses exact element width without ever affecting scalar declarations.
+    pub elem_int_kinds: BTreeMap<String, taut_syntax::ScalarKind>,
     /// Compile-time integer constants visible in pure expressions (`const NAME = ...`).
     pub const_ints: Arc<BTreeMap<String, i64>>,
+    /// Exact integer scalar width & signedness for compile-time integer constants.
+    pub const_int_kinds: Arc<BTreeMap<String, taut_syntax::ScalarKind>>,
     /// Register-packed C-style `: N` bitfield layouts visible in `QF_BV` bit-packing queries.
     pub bitfields: Arc<BTreeMap<String, taut_syntax::layout::BitfieldLayout>>,
     pub premises: Vec<String>,
@@ -732,6 +756,171 @@ impl SmtSort {
     }
 }
 
+
+pub(super) fn collect_fn_param_int_kinds(
+    f: &FnDecl,
+    type_aliases: &BTreeMap<String, TypeAliasDecl>,
+) -> BTreeMap<String, taut_syntax::ScalarKind> {
+    let mut out = BTreeMap::new();
+    for p in &f.params {
+        let mut cur = &p.ty;
+        for _ in 0..8 {
+            if let TypeExpr::Named { name, args, .. } = cur {
+                if args.is_empty()
+                    && let Some(sk) = taut_syntax::ScalarKind::from_name(name)
+                    && sk.is_int()
+                {
+                    out.insert(p.name.clone(), sk);
+                    break;
+                }
+                if let Some(alias) = type_aliases.get(name) {
+                    cur = &alias.base;
+                    continue;
+                }
+            }
+            break;
+        }
+    }
+    out
+}
+
+impl SmtQuery {
+    pub fn new(pure_fns: impl Into<Arc<BTreeMap<String, FnDecl>>>) -> Self {
+        Self {
+            pure_fns: pure_fns.into(),
+            pure_fn_overloads: Arc::new(BTreeMap::new()),
+            type_aliases: Arc::new(BTreeMap::new()),
+            precomputed_float_fns: None,
+            precomputed_fn_param_sorts: None,
+            revealed_fns: BTreeSet::new(),
+            auto_opaque_fns: BTreeSet::new(),
+            no_auto_opaque_fns: BTreeSet::new(),
+            uninterpreted_rec_fns: BTreeSet::new(),
+            adt_registry: Arc::new(SmtAdtRegistry::default()),
+            adt_vars: BTreeMap::new(),
+            vars: BTreeMap::new(),
+            uint64_vars: BTreeSet::new(),
+            int_var_kinds: BTreeMap::new(),
+            elem_int_kinds: BTreeMap::new(),
+            const_ints: Arc::new(BTreeMap::new()),
+            const_int_kinds: Arc::new(BTreeMap::new()),
+            bitfields: Arc::new(BTreeMap::new()),
+            premises: Vec::new(),
+            goal: "true".into(),
+            raw_premises: Vec::new(),
+            raw_bindings: Vec::new(),
+            raw_goal: None,
+            rlimit: 500_000,
+            speculative: false,
+            allow_concrete_probe: true,
+            dropped_premise: false,
+        }
+    }
+
+    /// Runs the 100%-sound, zero-Z3 concrete counterexample probe over pure Int/Bool queries.
+    /// Returns `None` whenever any premise was dropped or outside the pure Int/Bool fragment.
+    pub fn try_probe_counterexample(&self) -> Option<BTreeMap<String, String>> {
+        probe::try_probe_smt_counterexample(self)
+    }
+
+    pub fn with_type_aliases(
+        mut self,
+        type_aliases: impl Into<Arc<BTreeMap<String, TypeAliasDecl>>>,
+    ) -> Self {
+        self.type_aliases = type_aliases.into();
+        self
+    }
+
+    pub fn with_pure_fn_overloads(
+        mut self,
+        pure_fn_overloads: impl Into<Arc<BTreeMap<String, Vec<String>>>>,
+    ) -> Self {
+        self.pure_fn_overloads = pure_fn_overloads.into();
+        self
+    }
+
+    pub fn with_precomputed_sorts(
+        mut self,
+        float_fns: Arc<BTreeMap<String, SmtSort>>,
+        fn_param_sorts: Arc<BTreeMap<String, Vec<SmtSort>>>,
+    ) -> Self {
+        self.precomputed_float_fns = Some(float_fns);
+        self.precomputed_fn_param_sorts = Some(fn_param_sorts);
+        self
+    }
+
+    pub fn with_revealed_fns(mut self, revealed: BTreeSet<String>) -> Self {
+        self.revealed_fns = revealed;
+        self
+    }
+
+    pub fn with_uninterpreted_rec_fns(mut self, rec_fns: BTreeSet<String>) -> Self {
+        self.uninterpreted_rec_fns = rec_fns;
+        self
+    }
+
+    pub fn with_adt_registry(mut self, adt_registry: Arc<SmtAdtRegistry>) -> Self {
+        self.adt_registry = adt_registry;
+        self
+    }
+
+    pub fn with_const_ints(mut self, const_ints: impl Into<Arc<BTreeMap<String, i64>>>) -> Self {
+        self.const_ints = const_ints.into();
+        self
+    }
+
+    pub fn with_const_int_kinds(
+        mut self,
+        const_int_kinds: impl Into<Arc<BTreeMap<String, taut_syntax::ScalarKind>>>,
+    ) -> Self {
+        self.const_int_kinds = const_int_kinds.into();
+        self
+    }
+
+    pub fn with_bitfields(
+        mut self,
+        bitfields: impl Into<Arc<BTreeMap<String, taut_syntax::layout::BitfieldLayout>>>,
+    ) -> Self {
+        self.bitfields = bitfields.into();
+        self
+    }
+
+    pub fn mark_uint64_var(&mut self, name: impl Into<String>) {
+        let k = name.into();
+        self.int_var_kinds.insert(k.clone(), taut_syntax::ScalarKind::U64);
+        self.uint64_vars.insert(k);
+    }
+
+    pub fn set_int_var_kind(&mut self, name: impl Into<String>, kind: taut_syntax::ScalarKind) {
+        let k = name.into();
+        if kind == taut_syntax::ScalarKind::U64 {
+            self.uint64_vars.insert(k.clone());
+        }
+        self.int_var_kinds.insert(k, kind);
+    }
+
+    pub fn declare_adt(&mut self, name: impl Into<String>, enum_name: impl Into<String>) {
+        self.adt_vars.insert(name.into(), enum_name.into());
+    }
+
+    pub fn set_elem_int_kind(&mut self, name: impl Into<String>, kind: taut_syntax::ScalarKind) {
+        self.elem_int_kinds.insert(name.into(), kind);
+    }
+
+    pub(super) fn effective_int_kinds(
+        &self,
+    ) -> std::borrow::Cow<'_, BTreeMap<String, taut_syntax::ScalarKind>> {
+        if self.const_int_kinds.is_empty() {
+            std::borrow::Cow::Borrowed(&self.int_var_kinds)
+        } else {
+            let mut merged = (*self.const_int_kinds).clone();
+            for (k, &v) in &self.int_var_kinds {
+                merged.insert(k.clone(), v);
+            }
+            std::borrow::Cow::Owned(merged)
+        }
+    }
+}
 
 mod adt;
 mod auto_opaque;

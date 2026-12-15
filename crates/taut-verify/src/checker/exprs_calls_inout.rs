@@ -47,6 +47,8 @@ impl CheckerCtx {
         let prev_float_sorts = self.fn_state.cur_float_sorts.clone();
         let prev_adt_vars = self.fn_state.cur_adt_vars.clone();
         let prev_uint64_vars = self.fn_state.cur_uint64_vars.clone();
+        let prev_int_var_kinds = self.fn_state.cur_int_var_kinds.clone();
+        let prev_elem_int_kinds = self.fn_state.cur_elem_int_kinds.clone();
         let prev_unsealed = std::mem::take(&mut self.fn_state.cur_unsealed_records);
         // DEF-88: Assume type facts (including `@distinct` & refinement `where` invariants) for
         // captured outer bindings not shadowed by lambda parameters.
@@ -172,6 +174,7 @@ impl CheckerCtx {
                 &lam_env,
                 &lam_smt_vars,
                 &lam_premises,
+                &lam_vars,
                 "higher-order lambda return",
                 body.span,
             );
@@ -195,6 +198,8 @@ impl CheckerCtx {
         self.fn_state.cur_float_sorts = prev_float_sorts;
         self.fn_state.cur_adt_vars = prev_adt_vars;
         self.fn_state.cur_uint64_vars = prev_uint64_vars;
+        self.fn_state.cur_int_var_kinds = prev_int_var_kinds;
+        self.fn_state.cur_elem_int_kinds = prev_elem_int_kinds;
         self.fn_state.cur_unsealed_records = prev_unsealed;
     }
 
@@ -487,7 +492,7 @@ impl CheckerCtx {
         env: &mut L0Env,
         smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
     ) {
-        env.remove_var_and_fields(prefix);
+        env.widen_var_and_fields(prefix);
         let prev = self.fresh_internal_name(&format!("__ssa_{}", prefix.replace('.', "_")));
         rename_ident_in_premises(smt_premises, prefix, &prev);
     }
@@ -595,6 +600,7 @@ impl CheckerCtx {
         env: &L0Env,
         smt_int_vars: &BTreeSet<String>,
         smt_premises: &[(Expr, BTreeMap<String, String>)],
+        var_types: &BTreeMap<String, TypeExpr>,
         label: &str,
         span: Span,
     ) {
@@ -606,6 +612,7 @@ impl CheckerCtx {
                 env,
                 smt_int_vars,
                 smt_premises,
+                var_types,
                 &ctx_label,
                 span,
             );

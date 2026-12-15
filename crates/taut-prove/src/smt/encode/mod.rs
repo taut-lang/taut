@@ -82,6 +82,17 @@ pub fn smt_ident(name: &str) -> String {
     flat
 }
 
+/// Normalizes a substitution value to its canonical SMT token form (`smt_ident` for bare names,
+/// verbatim for compound S-expressions `(...)`), matching `ExprKind::Ident` encoding so capture
+/// detection and freshness checks never desynchronize on reserved SMT keywords like `select`!
+pub(in crate::smt) fn subst_val_to_smt(val: &str) -> String {
+    if val.starts_with('(') {
+        val.to_string()
+    } else {
+        smt_ident(val)
+    }
+}
+
 pub(in crate::smt) fn order_pure_fns(fns: &BTreeMap<String, FnDecl>) -> Vec<FnDecl> {
     let mut visited = std::collections::BTreeSet::new();
     let mut out = Vec::new();
@@ -207,51 +218,524 @@ fn is_smt_int_base_name(name: &str) -> bool {
     )
 }
 
+fn name_mentions_any(name: &str, names: &BTreeSet<&str>) -> bool {
+    names.contains(name)
+        || name
+            .split(['.', ':'])
+            .any(|seg| !seg.is_empty() && names.contains(seg))
+}
+
+fn type_expr_mentions_any(ty: &TypeExpr, names: &BTreeSet<&str>) -> bool {
+    if let Some((_, val)) = ty.as_named_arg() {
+        return type_expr_mentions_any(val, names);
+    }
+    match ty {
+        TypeExpr::Named { name, args, .. } => {
+            name_mentions_any(name, names)
+                || args.iter().any(|a| type_expr_mentions_any(a, names))
+        }
+        TypeExpr::Dyn { interface, args, .. } => {
+            name_mentions_any(interface, names)
+                || args.iter().any(|a| type_expr_mentions_any(a, names))
+        }
+        TypeExpr::Tuple(args, _) => args.iter().any(|a| type_expr_mentions_any(a, names)),
+        TypeExpr::Fn { params, ret, .. } => {
+            params.iter().any(|p| type_expr_mentions_any(p, names))
+                || ret.as_deref().is_some_and(|r| type_expr_mentions_any(r, names))
+        }
+        TypeExpr::Array { elem, .. } => type_expr_mentions_any(elem, names),
+    }
+}
+
+fn type_expr_has_dotted_mention(ty: &TypeExpr, names: &BTreeSet<&str>) -> bool {
+    if let Some((_, val)) = ty.as_named_arg() {
+        return type_expr_has_dotted_mention(val, names);
+    }
+    match ty {
+        TypeExpr::Named { name, args, .. } => {
+            ((name.contains('.') || name.contains(':')) && name_mentions_any(name, names))
+                || args.iter().any(|a| type_expr_has_dotted_mention(a, names))
+        }
+        TypeExpr::Dyn { interface, args, .. } => {
+            ((interface.contains('.') || interface.contains(':'))
+                && name_mentions_any(interface, names))
+                || args.iter().any(|a| type_expr_has_dotted_mention(a, names))
+        }
+        TypeExpr::Tuple(args, _) => args.iter().any(|a| type_expr_has_dotted_mention(a, names)),
+        TypeExpr::Fn { params, ret, .. } => {
+            params.iter().any(|p| type_expr_has_dotted_mention(p, names))
+                || ret
+                    .as_deref()
+                    .is_some_and(|r| type_expr_has_dotted_mention(r, names))
+        }
+        TypeExpr::Array { elem, .. } => type_expr_has_dotted_mention(elem, names),
+    }
+}
+
+fn type_expr_has_dotted_name(ty: &TypeExpr) -> bool {
+    if let Some((_, val)) = ty.as_named_arg() {
+        return type_expr_has_dotted_name(val);
+    }
+    match ty {
+        TypeExpr::Named { name, args, .. } => {
+            name.contains('.') || name.contains(':') || args.iter().any(type_expr_has_dotted_name)
+        }
+        TypeExpr::Dyn { interface, args, .. } => {
+            interface.contains('.')
+                || interface.contains(':')
+                || args.iter().any(type_expr_has_dotted_name)
+        }
+        TypeExpr::Tuple(args, _) => args.iter().any(type_expr_has_dotted_name),
+        TypeExpr::Fn { params, ret, .. } => {
+            params.iter().any(type_expr_has_dotted_name)
+                || ret.as_deref().is_some_and(type_expr_has_dotted_name)
+        }
+        TypeExpr::Array { elem, .. } => type_expr_has_dotted_name(elem),
+    }
+}
+
+fn stmt_contains_inner_binder(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Let { .. } | Stmt::LetTuple { .. } | Stmt::For { .. } | Stmt::While { .. } => true,
+        Stmt::Assert { cond, proof, .. } => {
+            expr_contains_inner_binder(cond)
+                || proof.as_ref().is_some_and(block_contains_inner_binder)
+        }
+        Stmt::Expr { expr, .. } | Stmt::Return { value: Some(expr), .. } => {
+            expr_contains_inner_binder(expr)
+        }
+        Stmt::Assign { target, value, .. } => {
+            expr_contains_inner_binder(target) || expr_contains_inner_binder(value)
+        }
+        Stmt::Phase { body, .. } | Stmt::Defer { body, .. } | Stmt::Ghost { body, .. } => {
+            block_contains_inner_binder(body)
+        }
+        _ => false,
+    }
+}
+
+fn block_contains_inner_binder(blk: &Block) -> bool {
+    blk.stmts.iter().any(stmt_contains_inner_binder)
+        || blk.tail.as_deref().is_some_and(expr_contains_inner_binder)
+}
+
+fn expr_contains_inner_binder(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Quantifier { .. }
+        | ExprKind::Lambda { .. }
+        | ExprKind::Match { .. }
+        | ExprKind::ComptimeFor { .. }
+        | ExprKind::QuoteExpr(_)
+        | ExprKind::QuoteItems(_)
+        | ExprKind::QuoteMatchArms(_) => true,
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
+            block_contains_inner_binder(b)
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        }
+        | ExprKind::ComptimeIf {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            expr_contains_inner_binder(cond)
+                || block_contains_inner_binder(then_block)
+                || else_branch
+                    .as_deref()
+                    .is_some_and(expr_contains_inner_binder)
+        }
+        ExprKind::Binary { left, right, .. } | ExprKind::Range { start: left, end: right } => {
+            expr_contains_inner_binder(left) || expr_contains_inner_binder(right)
+        }
+        ExprKind::Unary { expr: i, .. }
+        | ExprKind::Cast { expr: i, .. }
+        | ExprKind::TryCast { expr: i, .. }
+        | ExprKind::Old(i)
+        | ExprKind::Try(i)
+        | ExprKind::Await(i)
+        | ExprKind::Field { target: i, .. }
+        | ExprKind::TupleIndex { target: i, .. }
+        | ExprKind::GenericInst { expr: i, .. }
+        | ExprKind::ArrayRepeat { value: i, .. } => expr_contains_inner_binder(i),
+        ExprKind::Index { target, index } => {
+            expr_contains_inner_binder(target) || expr_contains_inner_binder(index)
+        }
+        ExprKind::Call { callee, args } => {
+            expr_contains_inner_binder(callee)
+                || args.iter().any(|a| expr_contains_inner_binder(&a.value))
+        }
+        ExprKind::List(es) | ExprKind::Tuple(es) | ExprKind::MacroCall { args: es, .. } => {
+            es.iter().any(expr_contains_inner_binder)
+        }
+        ExprKind::RecordLit { fields, .. } => {
+            fields.iter().any(|(_, e)| expr_contains_inner_binder(e))
+        }
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            expr_contains_inner_binder(base)
+                || fields.iter().any(|(_, e)| expr_contains_inner_binder(e))
+        }
+        _ => false,
+    }
+}
+
+fn expr_has_no_residual_params(
+    expr: &Expr,
+    replaced_tps: &BTreeSet<&str>,
+    all_tps: &BTreeSet<&str>,
+) -> bool {
+    if replaced_tps.is_empty() && all_tps.is_empty() {
+        return true;
+    }
+    match &expr.kind {
+        ExprKind::Ident(s) => !name_mentions_any(s, replaced_tps),
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Str(_)
+        | ExprKind::CStr(_)
+        | ExprKind::ByteStr(_)
+        | ExprKind::UnitValue { .. } => true,
+        ExprKind::Binary { left, right, .. } | ExprKind::Range { start: left, end: right } => {
+            expr_has_no_residual_params(left, replaced_tps, all_tps)
+                && expr_has_no_residual_params(right, replaced_tps, all_tps)
+        }
+        ExprKind::Unary { expr: i, .. }
+        | ExprKind::Old(i)
+        | ExprKind::Try(i)
+        | ExprKind::Await(i)
+        | ExprKind::Field { target: i, .. }
+        | ExprKind::TupleIndex { target: i, .. } => {
+            expr_has_no_residual_params(i, replaced_tps, all_tps)
+        }
+        ExprKind::Cast { expr: i, ty } | ExprKind::TryCast { expr: i, ty } => {
+            !type_expr_mentions_any(ty, all_tps)
+                && expr_has_no_residual_params(i, replaced_tps, all_tps)
+        }
+        ExprKind::GenericInst { expr: i, type_args } => {
+            type_args
+                .iter()
+                .all(|ta| !type_expr_mentions_any(ta, all_tps))
+                && expr_has_no_residual_params(i, replaced_tps, all_tps)
+        }
+        ExprKind::Index { target, index } => {
+            expr_has_no_residual_params(target, replaced_tps, all_tps)
+                && expr_has_no_residual_params(index, replaced_tps, all_tps)
+        }
+        ExprKind::Call { callee, args } => {
+            expr_has_no_residual_params(callee, replaced_tps, all_tps)
+                && args
+                    .iter()
+                    .all(|a| expr_has_no_residual_params(&a.value, replaced_tps, all_tps))
+        }
+        ExprKind::List(es) | ExprKind::Tuple(es) => es
+            .iter()
+            .all(|e| expr_has_no_residual_params(e, replaced_tps, all_tps)),
+        ExprKind::RecordLit { name, fields, .. } => {
+            !name_mentions_any(name, all_tps)
+                && fields
+                    .iter()
+                    .all(|(_, e)| expr_has_no_residual_params(e, replaced_tps, all_tps))
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            then_block.stmts.is_empty()
+                && expr_has_no_residual_params(cond, replaced_tps, all_tps)
+                && then_block
+                    .tail
+                    .as_deref()
+                    .is_none_or(|t| expr_has_no_residual_params(t, replaced_tps, all_tps))
+                && else_branch
+                    .as_deref()
+                    .is_none_or(|eb| expr_has_no_residual_params(eb, replaced_tps, all_tps))
+        }
+        ExprKind::Block(b) | ExprKind::Wrapping(b) | ExprKind::Unsafe(b) => {
+            b.stmts.is_empty()
+                && b.tail
+                    .as_deref()
+                    .is_none_or(|t| expr_has_no_residual_params(t, replaced_tps, all_tps))
+        }
+        // Fail closed on any unhandled / binder-bearing / statement-bearing expression shape!
+        _ => false,
+    }
+}
+
+/// Unwraps up to 16 generic or non-generic `type_aliases` hops, instantiating generic type
+/// arguments and collecting every encountered `(alias_name, where_predicate)` along the chain.
+/// Fails closed (`Err`) on cycles, alias chains exceeding 16 hops, incomplete/duplicate/undeclared
+/// generic arguments, residual unsubstituted type parameters, or capture-prone generic predicates.
+pub(in crate::smt) fn unwrap_smt_type_aliases(
+    ty: &TypeExpr,
+    type_aliases: &BTreeMap<String, TypeAliasDecl>,
+) -> Result<(TypeExpr, Vec<(String, Expr)>), String> {
+    let mut cur = ty.clone();
+    let mut predicates = Vec::new();
+    let mut accum_all_tps: BTreeSet<String> = BTreeSet::new();
+    let mut accum_replaced_tps: BTreeSet<String> = BTreeSet::new();
+    for _ in 0..16 {
+        if let TypeExpr::Named { name, args, .. } = &cur
+            && let Some(alias) = type_aliases.get(name)
+        {
+            if alias.type_params.is_empty() && !args.is_empty() {
+                return Err(format!(
+                    "unexpected generic arguments for non-generic type alias `{}` in SMT",
+                    name
+                ));
+            }
+            let tp_set: BTreeSet<&str> = alias.type_params.iter().map(String::as_str).collect();
+            for tp in &alias.type_params {
+                accum_all_tps.insert(tp.clone());
+            }
+            if !alias.type_params.is_empty() {
+                if alias.type_params.iter().any(|tp| tp == "self") {
+                    return Err(format!(
+                        "type alias `{}` cannot declare generic parameter named `self` in SMT",
+                        name
+                    ));
+                }
+                if alias.variadic_param.is_some() {
+                    return Err(format!(
+                        "variadic type alias `{}` unsupported in SMT",
+                        name
+                    ));
+                }
+                if alias.variadic_param.is_none() && args.len() > alias.type_params.len() {
+                    return Err(format!(
+                        "too many generic arguments for type alias `{}` in SMT",
+                        name
+                    ));
+                }
+                let mut seen_named_args: BTreeSet<&str> = BTreeSet::new();
+                let mut positional_count = 0usize;
+                for arg in args {
+                    if let Some((k, _)) = arg.as_named_arg() {
+                        if k == "self" || !tp_set.contains(k) || !seen_named_args.insert(k) {
+                            return Err(format!(
+                                "invalid or duplicate named generic argument `{}` for type alias `{}` in SMT",
+                                k, name
+                            ));
+                        }
+                    } else {
+                        positional_count += 1;
+                    }
+                }
+                for (idx, tp) in alias.type_params.iter().enumerate() {
+                    if alias.variadic_param.as_deref() == Some(tp.as_str()) {
+                        break;
+                    }
+                    if idx < positional_count && seen_named_args.contains(tp.as_str()) {
+                        return Err(format!(
+                            "duplicate positional and named generic argument `{}` for type alias `{}` in SMT",
+                            tp, name
+                        ));
+                    }
+                }
+                let (bindings, _) = taut_syntax::resolve_type_args(
+                    &alias.type_params,
+                    &alias.type_param_defaults,
+                    alias.variadic_param.as_deref(),
+                    args,
+                );
+                for tp in &alias.type_params {
+                    if alias.variadic_param.as_deref() == Some(tp.as_str()) {
+                        continue;
+                    }
+                    let Some(bound_ty) = bindings.get(tp) else {
+                        return Err(format!(
+                            "incomplete generic arguments for type alias `{}` (missing `{}`) in SMT",
+                            name, tp
+                        ));
+                    };
+                    // Reject uninstantiated default type expressions referencing another parameter.
+                    if alias.type_param_defaults.get(tp) == Some(bound_ty)
+                        && !args.iter().any(|a| a == bound_ty)
+                        && type_expr_mentions_any(bound_ty, &tp_set)
+                    {
+                        return Err(format!(
+                            "unresolved dependent default for `{}` on type alias `{}` in SMT",
+                            tp, name
+                        ));
+                    }
+                    let is_identity = matches!(
+                        bound_ty,
+                        TypeExpr::Named { name: bn, args: ba, .. } if ba.is_empty() && bn == tp
+                    );
+                    if !is_identity {
+                        accum_replaced_tps.insert(tp.clone());
+                    }
+                }
+                if let Some(raw_pred) = &alias.predicate {
+                    let self_set: BTreeSet<&str> = ["self"].into_iter().collect();
+                    for bound_ty in bindings.values() {
+                        if type_expr_mentions_any(bound_ty, &self_set) {
+                            return Err(format!(
+                                "generic argument referencing `self` in refined type alias `{}` unsupported in SMT",
+                                name
+                            ));
+                        }
+                        if type_expr_has_dotted_name(bound_ty) {
+                            return Err(format!(
+                                "dotted/projected generic argument `{:?}` in refined type alias `{}` unsupported in SMT",
+                                bound_ty, name
+                            ));
+                        }
+                    }
+                    if expr_contains_inner_binder(raw_pred) {
+                        return Err(format!(
+                            "generic type alias `{}` refinement predicate with inner binders unsupported in SMT",
+                            name
+                        ));
+                    }
+                    let mut raw_idents = BTreeSet::new();
+                    collect_smt_idents_expr(raw_pred, &mut raw_idents);
+                    for tp in &alias.type_params {
+                        if raw_idents.contains(tp) {
+                            let valid_const_arg = matches!(
+                                bindings.get(tp),
+                                Some(TypeExpr::Named { name: arg_n, args: arg_a, .. })
+                                    if arg_a.is_empty() && !arg_n.is_empty()
+                            );
+                            if !valid_const_arg {
+                                return Err(format!(
+                                    "non-scalar generic argument for `{}` in refinement predicate of `{}`",
+                                    tp, name
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            let all_tps_refs: BTreeSet<&str> = accum_all_tps.iter().map(String::as_str).collect();
+            let replaced_tps_refs: BTreeSet<&str> =
+                accum_replaced_tps.iter().map(String::as_str).collect();
+            if let Some(raw_pred) = &alias.predicate {
+                let empty_tps: BTreeSet<&str> = BTreeSet::new();
+                if !all_tps_refs.is_empty()
+                    && !expr_has_no_residual_params(raw_pred, &empty_tps, &all_tps_refs)
+                {
+                    return Err(format!(
+                        "type-parameterized cast/generic-inst/record or unsupported shape in refinement predicate on type alias `{}`",
+                        name
+                    ));
+                }
+                let Some(pred) = taut_syntax::instantiate_alias_predicate(alias, args) else {
+                    return Err(format!(
+                        "failed to instantiate refinement predicate on type alias `{}`",
+                        name
+                    ));
+                };
+                if !expr_has_no_residual_params(&pred, &replaced_tps_refs, &all_tps_refs) {
+                    return Err(format!(
+                        "unsubstituted generic parameter in refinement predicate on type alias `{}`",
+                        name
+                    ));
+                }
+                predicates.push((name.clone(), pred));
+            }
+            let next_cur = taut_syntax::instantiate_alias_base(alias, args);
+            if (!replaced_tps_refs.is_empty()
+                && type_expr_mentions_any(&next_cur, &replaced_tps_refs))
+                || (!all_tps_refs.is_empty()
+                    && type_expr_has_dotted_mention(&next_cur, &all_tps_refs))
+            {
+                return Err(format!(
+                    "unsubstituted or projected generic parameter in base type of alias `{}` in SMT",
+                    name
+                ));
+            }
+            cur = next_cur;
+            continue;
+        }
+        return Ok((cur, predicates));
+    }
+    if let TypeExpr::Named { name, .. } = &cur
+        && type_aliases.contains_key(name)
+    {
+        return Err(format!(
+            "type alias chain starting at `{:?}` exceeds 16-hop SMT resolution limit",
+            ty
+        ));
+    }
+    Ok((cur, predicates))
+}
+
 pub fn type_to_smt_sort_enum_with_aliases(
     ty: &TypeExpr,
     type_aliases: &BTreeMap<String, TypeAliasDecl>,
 ) -> Result<SmtSort, String> {
-    let mut cur = ty;
-    for _ in 0..16 {
-        if let TypeExpr::Named { name, args, .. } = cur {
-            if let Some(alias) = type_aliases.get(name) {
-                cur = &alias.base;
-                continue;
-            }
-            if name == "Option" && args.len() == 1 {
-                if resolve_alias_base_name(&args[0], type_aliases)
-                    .is_some_and(is_smt_int_base_name)
-                {
-                    return Ok(SmtSort::OptionInt);
-                }
-                return Err(format!("unsupported SMT sort {:?}", ty));
-            }
-            if name == "Result" && args.len() == 2 {
-                if resolve_alias_base_name(&args[0], type_aliases)
-                    .is_some_and(is_smt_int_base_name)
-                    && resolve_alias_base_name(&args[1], type_aliases)
-                        .is_some_and(is_smt_int_base_name)
-                {
-                    return Ok(SmtSort::ResultInt);
-                }
-                return Err(format!("unsupported SMT sort {:?}", ty));
-            }
-        }
-        break;
-    }
-    let Some(base_name) = resolve_alias_base_name(ty, type_aliases) else {
+    let (base_ty, _) = unwrap_smt_type_aliases(ty, type_aliases)?;
+    let TypeExpr::Named { name, args, .. } = &base_ty else {
         return Err(format!("unsupported SMT sort {:?}", ty));
     };
-    match base_name {
+    if name == "Option" && args.len() == 1 {
+        let (inner, _) = unwrap_smt_type_aliases(&args[0], type_aliases)?;
+        if matches!(
+            &inner,
+            TypeExpr::Named { name, args, .. } if args.is_empty() && is_smt_int_base_name(name)
+        ) {
+            return Ok(SmtSort::OptionInt);
+        }
+        return Err(format!("unsupported SMT sort {:?}", ty));
+    }
+    if name == "Result" && args.len() == 2 {
+        let (ok_ty, _) = unwrap_smt_type_aliases(&args[0], type_aliases)?;
+        let (err_ty, _) = unwrap_smt_type_aliases(&args[1], type_aliases)?;
+        if matches!(
+            &ok_ty,
+            TypeExpr::Named { name, args, .. } if args.is_empty() && is_smt_int_base_name(name)
+        ) && matches!(
+            &err_ty,
+            TypeExpr::Named { name, args, .. } if args.is_empty() && is_smt_int_base_name(name)
+        ) {
+            return Ok(SmtSort::ResultInt);
+        }
+        return Err(format!("unsupported SMT sort {:?}", ty));
+    }
+    if matches!(name.as_str(), "GhostSeq" | "GhostSet" | "GhostMultiset") && args.len() == 1 {
+        let (inner, _) = unwrap_smt_type_aliases(&args[0], type_aliases)?;
+        if matches!(
+            &inner,
+            TypeExpr::Named { name, args, .. } if args.is_empty() && is_smt_int_base_name(name)
+        ) {
+            return Ok(match name.as_str() {
+                "GhostSeq" => SmtSort::IntSeq,
+                "GhostSet" => SmtSort::IntSet,
+                _ => SmtSort::IntMultiset,
+            });
+        }
+        return Err(format!("unsupported SMT sort {:?}", ty));
+    }
+    if name == "GhostMap" && args.len() == 2 {
+        let (k_ty, _) = unwrap_smt_type_aliases(&args[0], type_aliases)?;
+        let (v_ty, _) = unwrap_smt_type_aliases(&args[1], type_aliases)?;
+        if matches!(
+            &k_ty,
+            TypeExpr::Named { name, args, .. } if args.is_empty() && is_smt_int_base_name(name)
+        ) && matches!(
+            &v_ty,
+            TypeExpr::Named { name, args, .. } if args.is_empty() && is_smt_int_base_name(name)
+        ) {
+            return Ok(SmtSort::IntArray);
+        }
+        return Err(format!("unsupported SMT sort {:?}", ty));
+    }
+    if !args.is_empty() {
+        return Err(format!("unsupported SMT sort {:?}", ty));
+    }
+    match name.as_str() {
         "Bool" => Ok(SmtSort::Bool),
         "Float" | "Float64" => Ok(SmtSort::Float64),
         "Float32" => Ok(SmtSort::Float32),
-        "GhostSeq" => Ok(SmtSort::IntSeq),
-        "GhostMap" => Ok(SmtSort::IntArray),
-        "GhostSet" => Ok(SmtSort::IntSet),
-        "GhostMultiset" => Ok(SmtSort::IntMultiset),
+        "Option" | "Result" | "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset" => {
+            Err(format!("container type `{}` missing required type arguments in SMT", name))
+        }
         "Float16" | "BFloat16" | "Text" | "String" | "Any" => {
-            Err(format!("unsupported SMT sort `{}`", base_name))
+            Err(format!("unsupported SMT sort `{}`", name))
         }
         _ => Ok(SmtSort::Int),
     }
@@ -534,10 +1018,22 @@ pub(in crate::smt) fn encode_pure_fn_with_aliases(
     let ret_sort = ret_sort_enum.as_str();
     let mut params_str = String::new();
     let mut float_vars = BTreeMap::new();
+    let mut fn_int_kinds = clone_active_int_var_kinds();
+    let mut fn_elem_kinds = BTreeMap::new();
     for p in &f.params {
         let s_enum = type_to_smt_sort_enum_with_aliases(&p.ty, type_aliases)?;
         if s_enum.is_float_like() || s_enum.is_ghost_view() {
             float_vars.insert(p.name.clone(), s_enum);
+        }
+        let p_smt = smt_ident(&p.name);
+        fn_int_kinds.retain(|k, _| !smt_key_matches_var_or_ident(k, &p.name, &p_smt));
+        if let Some(sk) = resolve_smt_scalar_kind(&p.ty, type_aliases).filter(|sk| sk.is_int()) {
+            fn_int_kinds.insert(p.name.clone(), sk);
+            fn_int_kinds.insert(p_smt.clone(), sk);
+        }
+        if let Some(esk) = resolve_smt_elem_scalar_kind(&p.ty, type_aliases) {
+            fn_elem_kinds.insert(p.name.clone(), esk);
+            fn_elem_kinds.insert(p_smt, esk);
         }
         params_str.push_str(&format!("({} {}) ", smt_ident(&p.name), s_enum.as_str()));
     }
@@ -551,15 +1047,19 @@ pub(in crate::smt) fn encode_pure_fn_with_aliases(
             .or(Some(SmtSort::Float64))
     };
     let subst = BTreeMap::new();
-    let body = encode_block_with_float_env_and_aliases(
-        &f.body,
-        &subst,
-        &float_vars,
-        float_fns,
-        fn_param_sorts,
-        type_aliases,
-        default_fp,
-    )?;
+    let body = with_active_int_var_kinds(&fn_int_kinds, || {
+        with_active_elem_int_kinds(&fn_elem_kinds, || {
+            encode_block_with_float_env_and_aliases(
+                &f.body,
+                &subst,
+                &float_vars,
+                float_fns,
+                fn_param_sorts,
+                type_aliases,
+                default_fp,
+            )
+        })
+    })?;
     Ok(format!(
         "(define-fun {} ({}) {} {})",
         smt_ident(&f.name),
@@ -588,10 +1088,22 @@ pub(in crate::smt) fn encode_recursive_pure_fn_with_aliases(
     let mut param_decls = Vec::new();
     let mut param_names = Vec::new();
     let mut float_vars = BTreeMap::new();
+    let mut fn_int_kinds = clone_active_int_var_kinds();
+    let mut fn_elem_kinds = BTreeMap::new();
     for p in &f.params {
         let s_enum = type_to_smt_sort_enum_with_aliases(&p.ty, type_aliases)?;
         if s_enum.is_float_like() || s_enum.is_ghost_view() {
             float_vars.insert(p.name.clone(), s_enum);
+        }
+        let p_smt = smt_ident(&p.name);
+        fn_int_kinds.retain(|k, _| !smt_key_matches_var_or_ident(k, &p.name, &p_smt));
+        if let Some(sk) = resolve_smt_scalar_kind(&p.ty, type_aliases).filter(|sk| sk.is_int()) {
+            fn_int_kinds.insert(p.name.clone(), sk);
+            fn_int_kinds.insert(p_smt.clone(), sk);
+        }
+        if let Some(esk) = resolve_smt_elem_scalar_kind(&p.ty, type_aliases) {
+            fn_elem_kinds.insert(p.name.clone(), esk);
+            fn_elem_kinds.insert(p_smt, esk);
         }
         param_sorts.push(s_enum.as_str().to_string());
         param_decls.push(format!("({} {})", smt_ident(&p.name), s_enum.as_str()));
@@ -617,15 +1129,19 @@ pub(in crate::smt) fn encode_recursive_pure_fn_with_aliases(
     for k in 1..=fuel {
         let mut subst = BTreeMap::new();
         subst.insert(format!("__fn__{}", f.name), format!("{}__{}", fname, k - 1));
-        let body = encode_block_with_float_env_and_aliases(
-            &f.body,
-            &subst,
-            &float_vars,
-            float_fns,
-            fn_param_sorts,
-            type_aliases,
-            default_fp,
-        )?;
+        let body = with_active_int_var_kinds(&fn_int_kinds, || {
+            with_active_elem_int_kinds(&fn_elem_kinds, || {
+                encode_block_with_float_env_and_aliases(
+                    &f.body,
+                    &subst,
+                    &float_vars,
+                    float_fns,
+                    fn_param_sorts,
+                    type_aliases,
+                    default_fp,
+                )
+            })
+        })?;
         out.push_str(&format!(
             "(define-fun {}__{} ({}) {} {})\n",
             fname,
@@ -763,6 +1279,142 @@ pub(in crate::smt) fn smt_key_matches_var(key: &str, name: &str) -> bool {
         || key
             .strip_prefix(name)
             .is_some_and(|rest| rest.starts_with('.'))
+}
+
+pub(in crate::smt) fn smt_key_matches_var_or_ident(key: &str, raw: &str, smt: &str) -> bool {
+    smt_key_matches_var(key, raw) || (smt != raw && smt_key_matches_var(key, smt))
+}
+
+std::thread_local! {
+    static ACTIVE_SMT_ELEM_INT_KINDS: std::cell::RefCell<
+        Option<*const BTreeMap<String, taut_syntax::ScalarKind>>,
+    > = const { std::cell::RefCell::new(None) };
+}
+
+pub(in crate::smt) fn with_active_elem_int_kinds<R>(
+    kinds: &BTreeMap<String, taut_syntax::ScalarKind>,
+    f: impl FnOnce() -> R,
+) -> R {
+    let ptr: *const BTreeMap<String, taut_syntax::ScalarKind> = kinds;
+    ACTIVE_SMT_ELEM_INT_KINDS.with(|cell| {
+        let prev = cell.replace(Some(ptr));
+        struct Reset<'a>(
+            &'a std::cell::RefCell<Option<*const BTreeMap<String, taut_syntax::ScalarKind>>>,
+            Option<*const BTreeMap<String, taut_syntax::ScalarKind>>,
+        );
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.0.replace(self.1);
+            }
+        }
+        let _guard = Reset(cell, prev);
+        f()
+    })
+}
+
+pub(in crate::smt) fn clone_active_elem_int_kinds() -> BTreeMap<String, taut_syntax::ScalarKind> {
+    ACTIVE_SMT_ELEM_INT_KINDS.with(|cell| {
+        cell.borrow()
+            .map(|ptr| {
+                // SAFETY: `with_active_elem_int_kinds` restores the previous pointer via RAII guard before returning.
+                unsafe { (&*ptr).clone() }
+            })
+            .unwrap_or_default()
+    })
+}
+
+pub(in crate::smt) fn active_elem_int_kind(name: &str) -> Option<taut_syntax::ScalarKind> {
+    ACTIVE_SMT_ELEM_INT_KINDS.with(|cell| {
+        cell.borrow().and_then(|ptr| {
+            // SAFETY: `with_active_elem_int_kinds` restores the previous pointer via RAII guard before returning.
+            let map = unsafe { &*ptr };
+            map.get(name).copied()
+        })
+    })
+}
+
+pub(in crate::smt) fn resolve_smt_elem_scalar_kind(
+    ty: &TypeExpr,
+    type_aliases: &BTreeMap<String, TypeAliasDecl>,
+) -> Option<taut_syntax::ScalarKind> {
+    let (base_ty, _) = unwrap_smt_type_aliases(ty, type_aliases).ok()?;
+    match &base_ty {
+        TypeExpr::Array { elem, .. } => {
+            resolve_smt_scalar_kind(elem, type_aliases).filter(|sk| sk.is_int())
+        }
+        TypeExpr::Named { name, args, .. } => {
+            if matches!(name.as_str(), "List" | "Span" | "MutSpan") && args.len() == 1 {
+                return resolve_smt_scalar_kind(&args[0], type_aliases).filter(|sk| sk.is_int());
+            }
+            if matches!(name.as_str(), "Bytes" | "BytesSlice") && args.is_empty() {
+                return Some(taut_syntax::ScalarKind::U8);
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+pub(in crate::smt) fn infer_smt_container_elem_kind(
+    target: &Expr,
+    subst: &BTreeMap<String, String>,
+) -> Option<taut_syntax::ScalarKind> {
+    match &target.kind {
+        ExprKind::Ident(v) if v.starts_with("__arr__") => {
+            let arr_res = subst.get(v).map(|s| s.as_str()).unwrap_or(v.as_str());
+            active_elem_int_kind(arr_res)
+                .or_else(|| active_elem_int_kind(&subst_val_to_smt(arr_res)))
+        }
+        ExprKind::Ident(v) => {
+            let v_res = subst.get(v).map(|s| s.as_str()).unwrap_or(v.as_str());
+            let ak = format!("__arr__{}", v_res.replace('.', "__"));
+            if let Some(mapped_ak) = subst.get(&ak) {
+                active_elem_int_kind(mapped_ak)
+                    .or_else(|| active_elem_int_kind(&subst_val_to_smt(mapped_ak)))
+            } else {
+                active_elem_int_kind(v_res)
+                    .or_else(|| active_elem_int_kind(&subst_val_to_smt(v_res)))
+            }
+        }
+        ExprKind::Field { .. } | ExprKind::TupleIndex { .. } => {
+            let (path, _) = resolve_smt_field_path(target, subst)?;
+            let ak = format!("__arr__{}", path.replace('.', "__"));
+            if let Some(mapped_ak) = subst.get(&ak) {
+                active_elem_int_kind(mapped_ak)
+                    .or_else(|| active_elem_int_kind(&subst_val_to_smt(mapped_ak)))
+            } else {
+                active_elem_int_kind(&path)
+            }
+        }
+        _ => None,
+    }
+}
+
+pub(in crate::smt) fn infer_smt_index_elem_scalar_kind(
+    expr: &Expr,
+    subst: &BTreeMap<String, String>,
+) -> Option<taut_syntax::ScalarKind> {
+    match &expr.kind {
+        ExprKind::Index { target, index } if !matches!(&index.kind, ExprKind::Range { .. }) => {
+            infer_smt_container_elem_kind(target, subst)
+        }
+        ExprKind::Call { callee, args }
+            if matches!(&callee.kind, ExprKind::Ident(f) if f == "__smt_list_get")
+                && args.len() == 3 =>
+        {
+            if let ExprKind::Ident(arr_ident) = &args[0].value.kind {
+                let arr_res = subst
+                    .get(arr_ident)
+                    .map(|s| s.as_str())
+                    .unwrap_or(arr_ident.as_str());
+                active_elem_int_kind(arr_res)
+                    .or_else(|| active_elem_int_kind(&subst_val_to_smt(arr_res)))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
 }
 
 /// Runtime-exact bounds-guarded list read: returns `(select arr idx)` when `0 <= idx < len`, else `0`.

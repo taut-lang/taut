@@ -4,7 +4,11 @@ impl CheckerCtx {
     /// Unwraps a record literal, `RecordUpdate`, or record-update desugared block
     /// `{ let tmp = base; Rec { f = tmp.f, ... } }` back into `(record_name, substituted_fields)`
     /// so L0 & SMT `ensures` / `let` / `assign` checks see all `result.field == base.field` equalities.
-    pub(super) fn unwrap_record_lit_or_update(&self, te: &Expr) -> Option<(String, Vec<(String, Expr)>)> {
+    pub(super) fn unwrap_record_lit_or_update(
+        &self,
+        te: &Expr,
+        var_types: &BTreeMap<String, TypeExpr>,
+    ) -> Option<(String, Vec<(String, Expr)>)> {
         match &te.kind {
             ExprKind::RecordLit { name, fields, .. } => {
                 let mut out = fields.clone();
@@ -44,7 +48,13 @@ impl CheckerCtx {
             }
             ExprKind::Block(blk) if blk.stmts.len() == 1 => {
                 if let (
-                    Stmt::Let { name: tmp, value: base, is_mut: false, .. },
+                    Stmt::Let {
+                        name: tmp,
+                        ty: tmp_ty,
+                        value: base,
+                        is_mut: false,
+                        ..
+                    },
                     Some(tail),
                 ) = (&blk.stmts[0], blk.tail.as_deref())
                 {
@@ -52,9 +62,23 @@ impl CheckerCtx {
                         if let ExprKind::RecordLit { name: rname, fields, .. } = &tail.kind {
                             let mut smap = BTreeMap::new();
                             smap.insert(tmp.clone(), base.clone());
+                            let mut nc = non_callable_idents_from_type_map(var_types);
+                            if self.defs.records.contains_key(rname)
+                                || tmp_ty
+                                    .as_ref()
+                                    .is_some_and(type_expr_is_definitely_non_callable)
+                                || expr_is_definitely_non_callable_in_scope(base, &nc)
+                            {
+                                nc.insert(tmp.clone());
+                            }
                             let sub_fields = fields
                                 .iter()
-                                .map(|(fnm, fexpr)| (fnm.clone(), substitute_expr_idents(fexpr, &smap)))
+                                .map(|(fnm, fexpr)| {
+                                    (
+                                        fnm.clone(),
+                                        substitute_expr_idents_with_non_callable(fexpr, &smap, &nc),
+                                    )
+                                })
                                 .collect();
                             return Some((rname.clone(), sub_fields));
                         }
@@ -87,6 +111,7 @@ impl CheckerCtx {
         if result_collides {
             ens_subst.insert("result".to_string(), ret_sym.clone());
         }
+        let ens_nc = non_callable_idents_from_type_map(var_types);
         let ens_for_l0 = if result_collides {
             let mut emap = BTreeMap::new();
             emap.insert(
@@ -96,7 +121,7 @@ impl CheckerCtx {
                     span: ens.span,
                  id: Default::default() },
             );
-            substitute_expr_idents(ens, &emap)
+            substitute_expr_idents_with_non_callable(ens, &emap, &ens_nc)
         } else {
             ens.clone()
         };
@@ -174,6 +199,13 @@ impl CheckerCtx {
                     L0Result::Unknown => {}
                 }
             }
+            if let Some(rt) = &f.ret_ty
+                && let TypeExpr::Named { name: rname, .. } = self.resolve_repr_type(rt)
+                && let Some(sk) = ScalarKind::from_name(&rname)
+                && sk.is_int()
+            {
+                check_env.int_kinds.insert(ret_sym.clone(), sk);
+            }
             if let Some(sk) = f
                 .ret_ty
                 .as_ref()
@@ -188,7 +220,7 @@ impl CheckerCtx {
                     check_env.floats.insert(ret_sym.clone(), (lo, hi));
                 }
             }
-            if let Some((_, fields)) = self.unwrap_record_lit_or_update(te) {
+            if let Some((_, fields)) = self.unwrap_record_lit_or_update(te, var_types) {
                 for (fname, fexpr) in &fields {
                     let rf = format!("{}.{}", ret_sym, fname);
                     check_env.set_int(rf.clone(), self.eval_checked_expr_abs_int(fexpr, env));
@@ -329,7 +361,7 @@ impl CheckerCtx {
         {
             let mut sm = BTreeMap::new();
             sm.insert(ret_sym.clone(), te.clone());
-            substitute_expr_idents(&ens_for_l0, &sm)
+            substitute_expr_idents_with_non_callable(&ens_for_l0, &sm, &ens_nc)
         } else {
             ens_for_l0.clone()
         };
@@ -383,7 +415,14 @@ impl CheckerCtx {
                 } else if self.is_bool_ty(&repr_fty) {
                     q.declare_bool(rf_smt);
                 } else if self.is_repr_int_ty(&fld.ty) {
-                    q.declare_int(rf_smt);
+                    q.declare_int(rf_smt.clone());
+                    if let TypeExpr::Named { name: tname, .. } = self.resolve_repr_type(&fld.ty)
+                        && let Some(sk) = ScalarKind::from_name(&tname).filter(|sk| sk.is_int())
+                    {
+                        q.set_int_var_kind(rf_smt, sk);
+                    }
+                } else if let Some(esk) = self.container_elem_scalar_kind(&fld.ty) {
+                    q.set_elem_int_kind(format!("{}.{}", ret_sym, fld.name), esk);
                 }
             }
             for v in &ret_rec_smt_vars {
@@ -426,12 +465,20 @@ impl CheckerCtx {
             }
         } else {
             q.declare_int(ret_sym.clone());
-            if f.ret_ty
-                .as_ref()
-                .and_then(|rt| self.scalar_kind_of_ty(rt))
-                == Some(ScalarKind::U64)
-            {
-                q.mark_uint64_var(ret_sym.clone());
+            if let Some(rt) = f.ret_ty.as_ref() {
+                if let Some(sk) = self
+                    .scalar_kind_of_ty(rt)
+                    .or_else(|| match self.resolve_repr_type(rt) {
+                        TypeExpr::Named { ref name, .. } => ScalarKind::from_name(name)
+                            .or_else(|| self.smt.smt_bitfields.get(name).map(|bfl| bfl.backing)),
+                        _ => None,
+                    })
+                    .filter(|sk| sk.is_int())
+                {
+                    q.set_int_var_kind(ret_sym.clone(), sk);
+                } else if let Some(esk) = self.container_elem_scalar_kind(rt) {
+                    q.set_elem_int_kind(ret_sym.clone(), esk);
+                }
             }
         }
         let mut dropped_call_contract_premise = false;
@@ -444,7 +491,7 @@ impl CheckerCtx {
             }
         }
         if let Some(te) = tail_expr {
-            if let Some((rname, fields)) = self.unwrap_record_lit_or_update(te) {
+            if let Some((rname, fields)) = self.unwrap_record_lit_or_update(te, var_types) {
                 let rec_decl = self.defs.records.get(&rname).cloned();
                 for (fname, fexpr) in &fields {
                     let rf_smt = format!("{}__{}", ret_sym, fname);
@@ -881,7 +928,12 @@ impl CheckerCtx {
             let Some(alias) = self.defs.type_aliases.get(&name) else {
                 break;
             };
-            if let Some(p) = instantiate_alias_predicate(alias, &args) {
+            if alias.predicate.is_some() {
+                let p = instantiate_alias_predicate(alias, &args).unwrap_or_else(|| Expr {
+                    kind: ExprKind::Bool(false),
+                    span: alias.span,
+                    id: Default::default(),
+                });
                 let p_span = p.span;
                 combined = Some(match combined {
                     None => p,
@@ -1030,6 +1082,9 @@ impl CheckerCtx {
             }
             if let Some(sk) = ScalarKind::from_name(name) {
                 if sk.is_int() {
+                    if var_name != "_" {
+                        env.int_kinds.insert(var_name.to_string(), sk);
+                    }
                     smt_int_vars.insert(var_name.to_string());
                     if let (Some(lo), Some(hi)) = (sk.min_i128(), sk.max_i128()) {
                         if sk != ScalarKind::I64 {
@@ -1648,7 +1703,25 @@ impl CheckerCtx {
             .collect();
         for (ok, nk) in int_moves {
             smt_int_vars.remove(&ok);
-            smt_int_vars.insert(nk);
+            smt_int_vars.insert(nk.clone());
+            if let Some(sk) = self.fn_state.cur_int_var_kinds.remove(&ok) {
+                self.fn_state.cur_int_var_kinds.entry(nk.clone()).or_insert(sk);
+            }
+            if self.fn_state.cur_uint64_vars.remove(&ok) {
+                self.fn_state.cur_uint64_vars.insert(nk);
+            }
+        }
+        let elem_moves: Vec<(String, String, ScalarKind)> = self
+            .fn_state
+            .cur_elem_int_kinds
+            .iter()
+            .filter_map(|(k, &esk)| {
+                crate::l0::rename_key_var(k, call_ret, target).map(|nk| (k.clone(), nk, esk))
+            })
+            .collect();
+        for (ok, nk, esk) in elem_moves {
+            self.fn_state.cur_elem_int_kinds.remove(&ok);
+            self.fn_state.cur_elem_int_kinds.entry(nk).or_insert(esk);
         }
         let float_moves: Vec<(String, String, crate::smt::SmtSort)> = self
             .fn_state.cur_float_sorts

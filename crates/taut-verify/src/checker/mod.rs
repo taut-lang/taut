@@ -38,7 +38,7 @@ mod lean_bridge;
 mod modifies;
 mod overload;
 mod parallel_driver;
-mod purity_ghost;
+pub(crate) mod purity_ghost;
 mod runtime_primitives;
 mod smt_bridge;
 mod state;
@@ -589,7 +589,7 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
     for (ob, rule) in l3_out.kernel_witnesses {
         ctx.record_farkas_audit(ob, rule);
     }
-    ctx.defs.verified_layer3_proof_fns = Arc::new(l3_out.verified_proof_fns);
+    ctx.defs.verified_layer3_proof_spans = Arc::new(l3_out.verified_proof_fn_spans);
 
     ctx.check_all_with_options(program, cfg.force_serial, cfg.bypass_fn_cache);
     crate::rss_profile::checkpoint("verify:after_check_all");

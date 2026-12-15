@@ -12,8 +12,8 @@
 | **`Wrong True` (Soundness Escapes, -32 each)** | **0** | **MUST == 0** |
 | **`Wrong False` (False Rejections, -16 each)** | **0** | 0 |
 | **`Correct True` / `Correct False`** | **103** / **47** | 100% |
-| **`L0Fast` Deterministic Offload Rate** | **71.7%** (1534 L0 vs 605 L1-Z3) | Deterministic fast path |
-| **Dual-Kernel Proof Audit (Rust + Python)** | **103/103 PASS** (2518 certs) | 100% independent replay |
+| **`L0Fast` Deterministic Offload Rate** | **72.0%** (1546 L0 vs 602 L1-Z3) | Deterministic fast path |
+| **Dual-Kernel Proof Audit (Rust + Python)** | **103/103 PASS** (2528 certs) | 100% independent replay |
 | **MIR Reference Execution Parity (`main()`)** | **103/103 PASS** | 100% runtime oracle match |
 | **Median Proof-to-Code Annotation Ratio (`SAFE`)** | **0.48:1** (mean 0.47:1) | Low-overhead ergonomics |
 
@@ -22,12 +22,12 @@
 | Track | Tasks (`SAFE`/`UNSAFE`) | SV-COMP Score | `Wrong True` | `L0Fast` % | Mean Spec:Code |
 |---|---:|---:|---:|---:|---:|
 | `verifythis` | 16 (12/4) | 28 / 28 | 0 | 68.5% | 0.62:1 |
-| `svcomp` | 16 (8/8) | 24 / 24 | 0 | 77.1% | 0.64:1 |
+| `svcomp` | 16 (8/8) | 24 / 24 | 0 | 77.8% | 0.64:1 |
 | `systems` | 10 (6/4) | 16 / 16 | 0 | 83.1% | 0.47:1 |
 | `advanced` | 18 (12/6) | 30 / 30 | 0 | 85.2% | 0.51:1 |
-| `standards` | 32 (21/11) | 53 / 53 | 0 | 75.3% | 0.44:1 |
-| `verifythis_archive` | 38 (32/6) | 70 / 70 | 0 | 65.7% | 0.47:1 |
-| `svcomp_heap_wmm` | 20 (12/8) | 32 / 32 | 0 | 65.4% | 0.18:1 |
+| `standards` | 32 (21/11) | 53 / 53 | 0 | 75.6% | 0.44:1 |
+| `verifythis_archive` | 38 (32/6) | 70 / 70 | 0 | 65.8% | 0.47:1 |
+| `svcomp_heap_wmm` | 20 (12/8) | 32 / 32 | 0 | 66.7% | 0.18:1 |
 
 ## Per-Task Matrix
 
@@ -63,8 +63,8 @@
 | `sv12` | `svcomp` | BitVectors | `UNSAFE` | `CORRECT_FALSE` | +1 | 1 / 0 | 1.00:1 | - | - |
 | `sv13` | `svcomp` | Recursive | `SAFE` | `CORRECT_TRUE` | +2 | 9 / 4 | 0.67:1 | PASS | PASS |
 | `sv14` | `svcomp` | Recursive | `UNSAFE` | `CORRECT_FALSE` | +1 | 3 / 1 | 0.60:1 | - | - |
-| `sv15` | `svcomp` | BitVectors-Shift | `SAFE` | `CORRECT_TRUE` | +2 | 3 / 0 | 0.33:1 | PASS | PASS |
-| `sv16` | `svcomp` | BitVectors-Shift | `UNSAFE` | `CORRECT_FALSE` | +1 | 0 / 0 | 0.50:1 | - | - |
+| `sv15` | `svcomp` | BitVectors-Shift | `SAFE` | `CORRECT_TRUE` | +2 | 5 / 0 | 0.33:1 | PASS | PASS |
+| `sv16` | `svcomp` | BitVectors-Shift | `UNSAFE` | `CORRECT_FALSE` | +1 | 1 / 0 | 0.50:1 | - | - |
 | `sys01` | `systems` | Slice-Bounds | `SAFE` | `CORRECT_TRUE` | +2 | 11 / 6 | 1.00:1 | PASS | PASS |
 | `sys02` | `systems` | Linear-Typestate | `SAFE` | `CORRECT_TRUE` | +2 | 6 / 2 | 0.35:1 | PASS | PASS |
 | `sys03` | `systems` | Linear-Typestate | `UNSAFE` | `CORRECT_FALSE` | +1 | 0 / 0 | 0.00:1 | - | - |
@@ -119,7 +119,7 @@
 | `std24` | `standards` | Crypto-CT | `SAFE` | `CORRECT_TRUE` | +2 | 16 / 2 | 2.00:1 | PASS | PASS |
 | `std25` | `standards` | Consensus-Raft | `SAFE` | `CORRECT_TRUE` | +2 | 14 / 1 | 0.01:1 | PASS | PASS |
 | `std26` | `standards` | Consensus-Raft | `UNSAFE` | `CORRECT_FALSE` | +1 | 7 / 0 | 0.01:1 | - | - |
-| `std27` | `standards` | Crypto-RFC8439 | `SAFE` | `CORRECT_TRUE` | +2 | 83 / 0 | 0.20:1 | PASS | PASS |
+| `std27` | `standards` | Crypto-RFC8439 | `SAFE` | `CORRECT_TRUE` | +2 | 90 / 0 | 0.20:1 | PASS | PASS |
 | `std28` | `standards` | Weak-Memory-TSO | `UNSAFE` | `CORRECT_FALSE` | +1 | 3 / 12 | 0.01:1 | - | - |
 | `std29` | `standards` | Weak-Memory-TSO | `SAFE` | `CORRECT_TRUE` | +2 | 4 / 15 | 0.01:1 | PASS | PASS |
 | `std30` | `standards` | Weak-Memory-ARMv8 | `UNSAFE` | `CORRECT_FALSE` | +1 | 3 / 6 | 0.01:1 | - | - |
@@ -136,7 +136,7 @@
 | `vta09` | `verifythis_archive` | VT-2017 | `SAFE` | `CORRECT_TRUE` | +2 | 53 / 5 | 0.63:1 | PASS | PASS |
 | `vta10` | `verifythis_archive` | VT-2017 | `SAFE` | `CORRECT_TRUE` | +2 | 20 / 5 | 0.48:1 | PASS | PASS |
 | `vta11` | `verifythis_archive` | VT-2017 | `SAFE` | `CORRECT_TRUE` | +2 | 20 / 3 | 0.57:1 | PASS | PASS |
-| `vta12` | `verifythis_archive` | VT-2018 | `SAFE` | `CORRECT_TRUE` | +2 | 79 / 77 | 0.67:1 | PASS | PASS |
+| `vta12` | `verifythis_archive` | VT-2018 | `SAFE` | `CORRECT_TRUE` | +2 | 78 / 78 | 0.67:1 | PASS | PASS |
 | `vta13` | `verifythis_archive` | VT-2018 | `SAFE` | `CORRECT_TRUE` | +2 | 14 / 2 | 0.46:1 | PASS | PASS |
 | `vta14` | `verifythis_archive` | VT-2018 | `SAFE` | `CORRECT_TRUE` | +2 | 3 / 11 | 0.02:1 | PASS | PASS |
 | `vta15` | `verifythis_archive` | VT-2019 | `SAFE` | `CORRECT_TRUE` | +2 | 20 / 6 | 0.58:1 | PASS | PASS |
@@ -150,7 +150,7 @@
 | `vta23` | `verifythis_archive` | VT-2022 | `SAFE` | `CORRECT_TRUE` | +2 | 15 / 5 | 0.67:1 | PASS | PASS |
 | `vta24` | `verifythis_archive` | VT-2022 | `SAFE` | `CORRECT_TRUE` | +2 | 11 / 1 | 0.02:1 | PASS | PASS |
 | `vta25` | `verifythis_archive` | VT-2023 | `SAFE` | `CORRECT_TRUE` | +2 | 8 / 6 | 0.88:1 | PASS | PASS |
-| `vta26` | `verifythis_archive` | VT-2023 | `SAFE` | `CORRECT_TRUE` | +2 | 8 / 4 | 0.60:1 | PASS | PASS |
+| `vta26` | `verifythis_archive` | VT-2023 | `SAFE` | `CORRECT_TRUE` | +2 | 10 / 2 | 0.60:1 | PASS | PASS |
 | `vta27` | `verifythis_archive` | VT-2023 | `SAFE` | `CORRECT_TRUE` | +2 | 9 / 1 | 0.02:1 | PASS | PASS |
 | `vta28` | `verifythis_archive` | VT-2024 | `SAFE` | `CORRECT_TRUE` | +2 | 3 / 6 | 0.50:1 | PASS | PASS |
 | `vta29` | `verifythis_archive` | VT-2024 | `SAFE` | `CORRECT_TRUE` | +2 | 14 / 10 | 0.53:1 | PASS | PASS |
@@ -182,4 +182,4 @@
 | `hw17` | `svcomp_heap_wmm` | WMM-TSO | `SAFE` | `CORRECT_TRUE` | +2 | 13 / 1 | 0.02:1 | PASS | PASS |
 | `hw18` | `svcomp_heap_wmm` | WMM-TSO | `UNSAFE` | `CORRECT_FALSE` | +1 | 9 / 0 | 0.02:1 | - | - |
 | `hw19` | `svcomp_heap_wmm` | WMM-Lock | `SAFE` | `CORRECT_TRUE` | +2 | 11 / 1 | 0.02:1 | PASS | PASS |
-| `hw20` | `svcomp_heap_wmm` | WMM-Lock | `SAFE` | `CORRECT_TRUE` | +2 | 3 / 7 | 0.02:1 | PASS | PASS |
+| `hw20` | `svcomp_heap_wmm` | WMM-Lock | `SAFE` | `CORRECT_TRUE` | +2 | 5 / 5 | 0.02:1 | PASS | PASS |
