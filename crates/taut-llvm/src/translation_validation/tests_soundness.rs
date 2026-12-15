@@ -1015,12 +1015,12 @@ while_exit:
         rep_pre_hard
     );
 
-    // 7. Symbol-interned `@.cobj.*` address identity: materializing `@.cobj.u0.0` twice MUST yield
-    //    the exact same synthetic address (`%a == %b` -> 1, matching MIR returning 1, NEVER 0!).
+    // 7. Symbol-interned `@.cobj.*` address identity (non-`unnamed_addr`): materializing
+    //    `@.cobj.u0.0` twice MUST yield the exact same synthetic address (`%a == %b` -> 1).
     let one_src = "pub fn same_addr() Int { 1 }\n";
     let one_prog = taut_syntax::parse(one_src).expect("parse same_addr");
     let intern_cobj_ir = r#"
-@.cobj.u0.0 = private unnamed_addr constant { i64, i64, i64, i64, i64, [8 x i8] } { i64 -1, i64 4, i64 1, i64 1, i64 0, [8 x i8] c"\0A\00\00\00\00\00\00\00" }, align 8
+@.cobj.u0.0 = private constant { i64, i64, i64, i64, i64, [8 x i8] } { i64 -1, i64 4, i64 1, i64 1, i64 0, [8 x i8] c"\0A\00\00\00\00\00\00\00" }, align 8
 define i64 @taut_fn_same_addr() {
 entry:
   %p1 = ptrtoint ptr @.cobj.u0.0 to i64
@@ -1034,7 +1034,485 @@ entry:
         .expect("TV interned cobj addr");
     assert!(
         rep_intern.ok && rep_intern.proved == 1,
-        "R4 Part B #12: materializing `@.cobj.u0.0` twice MUST return the same interned address: {:?}",
+        "R4 Part B #12: materializing non-unnamed_addr `@.cobj.u0.0` twice MUST return the same interned address: {:?}",
         rep_intern
+    );
+}
+
+#[test]
+fn tv_round5_blocks_all_seven_codex_part_b_edge_cases() {
+    // 1 (R5 #6): Loop mutating heap `enum_slots` transitively via `__tn_slot_set_prim`
+    //    while its handle stays constant (`h[0]=0; h[1]=0; loop { h[1]=h[0]; h[0]=1 } return h[1]`)
+    //    MUST be discovered by fixed-point discovery and fail `Mismatch` against MIR returning 0!
+    let zero_loop_src = r#"
+pub fn ret_zero_loop(n Int) Int
+    requires n >= 0
+{
+    var i = 0
+    while i < n
+        invariant i >= 0
+    {
+        i = i + 1
+    }
+    0
+}
+"#;
+    let zero_loop_prog = taut_syntax::parse(zero_loop_src).expect("parse ret_zero_loop");
+    let heap_slot_loop_ir = r#"
+define i64 @taut_fn_ret_zero_loop(i64 %arg_0) {
+entry:
+  %v_n_0 = alloca i64, align 8
+  %v_i_0 = alloca i64, align 8
+  %h_slot = alloca i64, align 8
+  store i64 %arg_0, ptr %v_n_0, align 8
+  store i64 0, ptr %v_i_0, align 8
+  %h = call i64 @taut_rc_alloc(i64 0, i64 2)
+  call void @__tn_slot_set_prim(i64 %h, i64 0, i64 0)
+  call void @__tn_slot_set_prim(i64 %h, i64 1, i64 0)
+  store i64 %h, ptr %h_slot, align 8
+  br label %while_hdr
+while_hdr:
+  %n_cur = load i64, ptr %v_n_0, align 8
+  %i_cur = load i64, ptr %v_i_0, align 8
+  %cond = icmp slt i64 %i_cur, %n_cur
+  br i1 %cond, label %while_body, label %while_exit
+while_body:
+  %hb = load i64, ptr %h_slot, align 8
+  %s0 = call i64 @__tn_slot_get(i64 %hb, i64 0)
+  call void @__tn_slot_set_prim(i64 %hb, i64 1, i64 %s0)
+  call void @__tn_slot_set_prim(i64 %hb, i64 0, i64 1)
+  %i_b = load i64, ptr %v_i_0, align 8
+  %ov = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %i_b, i64 1)
+  %i_next = extractvalue { i64, i1 } %ov, 0
+  %ov_f = extractvalue { i64, i1 } %ov, 1
+  br i1 %ov_f, label %trap, label %cont
+trap:
+  call void @taut_rt_overflow_trap(i64 1)
+  unreachable
+cont:
+  store i64 %i_next, ptr %v_i_0, align 8
+  br label %while_hdr
+while_exit:
+  %he = load i64, ptr %h_slot, align 8
+  %out = call i64 @__tn_slot_get(i64 %he, i64 1)
+  ret i64 %out
+}
+"#;
+    let rep_heap_loop =
+        validate_program_lowering_with_opts(&zero_loop_prog, heap_slot_loop_ir, true)
+            .expect("TV heap enum_slots loop");
+    assert!(
+        !rep_heap_loop.ok && rep_heap_loop.failed == 1,
+        "R5 Part B #6: loop mutating heap `enum_slots` via `__tn_slot_set_prim` MUST fail Mismatch: {:?}",
+        rep_heap_loop
+    );
+
+    // 2 (R5 #7): `zext nneg i1 true to i64` produces poison per LLVM LangRef (signed `i1 true` is -1)
+    //    and MUST fail `Mismatch` in BOTH `llvm_eval` and `loop_cutpoint`!
+    let one_src = "pub fn ret_one(x Int) Int { 1 }\n";
+    let one_prog = taut_syntax::parse(one_src).expect("parse ret_one");
+    let zext_nneg_i1_ir = r#"
+define i64 @taut_fn_ret_one(i64 %arg_0) {
+entry:
+  %v = zext nneg i1 true to i64
+  ret i64 %v
+}
+"#;
+    let rep_zext_nneg = validate_program_lowering_with_opts(&one_prog, zext_nneg_i1_ir, true)
+        .expect("TV zext nneg i1 true");
+    assert!(
+        !rep_zext_nneg.ok && rep_zext_nneg.failed == 1,
+        "R5 Part B #7: `zext nneg i1 true to i64` produces poison and MUST fail Mismatch: {:?}",
+        rep_zext_nneg
+    );
+
+    // 3 (R5 #8): `icmp samesign slt i8 -1, 0` produces poison and MUST fail `Mismatch` in BOTH
+    //    `llvm_eval` and `loop_cutpoint`; valid `icmp samesign` under `x >= 0` still proves!
+    let samesign_ir = r#"
+define i64 @taut_fn_ret_one(i64 %arg_0) {
+entry:
+  %c = icmp samesign slt i8 -1, 0
+  %r = zext i1 %c to i64
+  ret i64 %r
+}
+"#;
+    let rep_samesign = validate_program_lowering_with_opts(&one_prog, samesign_ir, true)
+        .expect("TV icmp samesign poison");
+    assert!(
+        !rep_samesign.ok && rep_samesign.failed == 1,
+        "R5 Part B #8a: `icmp samesign slt i8 -1, 0` produces poison and MUST fail Mismatch: {:?}",
+        rep_samesign
+    );
+    let samesign_loop_ir = r#"
+define i64 @taut_fn_ret_zero_loop(i64 %arg_0) {
+entry:
+  %v_n_0 = alloca i64, align 8
+  %v_i_0 = alloca i64, align 8
+  store i64 %arg_0, ptr %v_n_0, align 8
+  store i64 0, ptr %v_i_0, align 8
+  br label %while_hdr
+while_hdr:
+  %n_cur = load i64, ptr %v_n_0, align 8
+  %i_cur = load i64, ptr %v_i_0, align 8
+  %cond = icmp slt i64 %i_cur, %n_cur
+  br i1 %cond, label %while_body, label %while_exit
+while_body:
+  %bad_cmp = icmp samesign slt i8 -1, 0
+  %i_b = load i64, ptr %v_i_0, align 8
+  %ov = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %i_b, i64 1)
+  %i_next = extractvalue { i64, i1 } %ov, 0
+  %ov_f = extractvalue { i64, i1 } %ov, 1
+  br i1 %ov_f, label %trap, label %cont
+trap:
+  call void @taut_rt_overflow_trap(i64 1)
+  unreachable
+cont:
+  store i64 %i_next, ptr %v_i_0, align 8
+  br label %while_hdr
+while_exit:
+  ret i64 0
+}
+"#;
+    let rep_samesign_loop =
+        validate_program_lowering_with_opts(&zero_loop_prog, samesign_loop_ir, true)
+            .expect("TV cutpoint icmp samesign poison");
+    assert!(
+        !rep_samesign_loop.ok && rep_samesign_loop.failed == 1,
+        "R5 Part B #8b: cutpoint `icmp samesign slt i8 -1, 0` MUST fail Mismatch: {:?}",
+        rep_samesign_loop
+    );
+
+    // 4 (R5 #9): `insertvalue {i64,i1} %t, i1 poison, 1` MUST NOT materialize `false` (0)!
+    //    Extracting field 1 MUST fail closed (`Mismatch`) in BOTH `llvm_eval` AND `loop_cutpoint`!
+    let id_src = "pub fn id(x Int) Int { x }\n";
+    let id_prog = taut_syntax::parse(id_src).expect("parse id");
+    let insert_poison_ir = r#"
+define i64 @taut_fn_id(i64 %arg_0) {
+entry:
+  %t = call {i64,i1} @llvm.sadd.with.overflow.i64(i64 5764607523034234880, i64 5764607523034234880)
+  %p = insertvalue {i64,i1} %t, i1 poison, 1
+  %ov = extractvalue {i64,i1} %p, 1
+  br i1 %ov, label %trap, label %ok
+trap:
+  call void @taut_rt_overflow_trap(i64 1)
+  unreachable
+ok:
+  ret i64 %arg_0
+}
+"#;
+    let rep_ins_poison = validate_program_lowering_with_opts(&id_prog, insert_poison_ir, true)
+        .expect("TV insertvalue poison");
+    assert!(
+        !rep_ins_poison.ok && rep_ins_poison.failed == 1,
+        "R5 Part B #9a: `insertvalue {{i64,i1}} %t, i1 poison, 1` MUST fail closed on extractvalue: {:?}",
+        rep_ins_poison
+    );
+    let cutpoint_poison_agg_ir = r#"
+define i64 @taut_fn_ret_zero_loop(i64 %arg_0) {
+entry:
+  %v_n_0 = alloca i64, align 8
+  %v_i_0 = alloca i64, align 8
+  store i64 %arg_0, ptr %v_n_0, align 8
+  store i64 0, ptr %v_i_0, align 8
+  br label %while_hdr
+while_hdr:
+  %n_cur = load i64, ptr %v_n_0, align 8
+  %i_cur = load i64, ptr %v_i_0, align 8
+  %cond = icmp slt i64 %i_cur, %n_cur
+  br i1 %cond, label %while_body, label %while_exit
+while_body:
+  %i_b = load i64, ptr %v_i_0, align 8
+  %ov = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %i_b, i64 1)
+  %p = insertvalue { i64, i1 } %ov, i1 poison, 1
+  %i_next = extractvalue { i64, i1 } %p, 0
+  %ov_f = extractvalue { i64, i1 } %p, 1
+  br i1 %ov_f, label %trap, label %cont
+trap:
+  call void @taut_rt_overflow_trap(i64 1)
+  unreachable
+cont:
+  store i64 %i_next, ptr %v_i_0, align 8
+  br label %while_hdr
+while_exit:
+  ret i64 0
+}
+"#;
+    let rep_cp_poison =
+        validate_program_lowering_with_opts(&zero_loop_prog, cutpoint_poison_agg_ir, true)
+            .expect("TV cutpoint insertvalue poison");
+    assert!(
+        !rep_cp_poison.ok && rep_cp_poison.failed == 1,
+        "R5 Part B #9b: cutpoint `insertvalue` poison field MUST fail closed: {:?}",
+        rep_cp_poison
+    );
+
+    // 5 (R5 #10): Quoted local `%"@"` before `@"taut_fn_need\5Fpos"` MUST NOT eat the global ref;
+    //    local-linkage trust for `@taut_fn_need_pos` MUST be revoked -> `Mismatch`!
+    let req_src = r#"
+fn need_pos(x Int) Int
+    requires x > 0
+{
+    x
+}
+"#;
+    let req_prog = taut_syntax::parse(req_src).expect("parse need_pos");
+    let quoted_local_escape_ir = r#"
+define i64 @leak_addr() {
+entry:
+  %"@" = ptrtoint ptr @"taut_fn_need\5Fpos" to i64
+  ret i64 %"@"
+}
+define internal i64 @taut_fn_need_pos(i64 %arg_0) {
+entry:
+  %c = icmp sgt i64 %arg_0, 0
+  call void @llvm.assume(i1 %c)
+  ret i64 %arg_0
+}
+"#;
+    let rep_quoted_local =
+        validate_program_lowering_with_opts(&req_prog, quoted_local_escape_ir, true)
+            .expect("TV quoted local escape");
+    assert!(
+        !rep_quoted_local.ok && rep_quoted_local.failed == 1,
+        "R5 Part B #10: `%%\"@\" = ptrtoint ptr @\"taut_fn_need\\5Fpos\"` MUST revoke local linkage and fail Mismatch: {:?}",
+        rep_quoted_local
+    );
+
+    // 6 (R5 #11): Reachability roots (`@codegen.used`, callbacks/closures) + Post-opt fail-closed!
+    //    6a. `@codegen.used` missing from LLVM IR MUST fail `Mismatch` (not dead-pruned!).
+    let used_root_src = r#"
+@codegen.used
+pub fn keep_me(x Int) Int { x + 1 }
+pub fn main() Int { 0 }
+"#;
+    let used_root_prog = taut_syntax::parse(used_root_src).expect("parse codegen.used");
+    let only_main_zero_ir = "define i64 @taut_fn_main() {\nentry:\n  ret i64 0\n}\n";
+    let rep_used = validate_program_lowering_with_opts(&used_root_prog, only_main_zero_ir, true)
+        .expect("TV codegen.used missing");
+    assert!(
+        !rep_used.ok && rep_used.failed == 1,
+        "R5 Part B #11a: missing `@codegen.used` root MUST fail closed (`Mismatch`), got: {:?}",
+        rep_used
+    );
+    //    6b. Callback/closure target missing from LLVM IR MUST fail `Mismatch`.
+    let cb_src = r#"
+fn my_cb(x Int) Int { x + 1 }
+pub fn main() Int {
+    let f = |v Int| my_cb(v)
+    f(41)
+}
+"#;
+    let cb_prog = taut_syntax::parse(cb_src).expect("parse closure callback");
+    let rep_cb = validate_program_lowering_with_opts(&cb_prog, only_main_zero_ir, true)
+        .expect("TV closure callback missing");
+    assert!(
+        !rep_cb.ok && rep_cb.failed >= 1,
+        "R5 Part B #11b: missing closure-referenced `my_cb` MUST fail closed (`Mismatch`), got: {:?}",
+        rep_cb
+    );
+    //    6c. Post-opt TV: missing non-local live function MUST fail `Mismatch` (not skipped!).
+    let pre_id_ir = "define i64 @taut_fn_id(i64 %arg_0) {\nentry:\n  ret i64 %arg_0\n}\n";
+    let rep_post_missing = validate_post_opt_ir_with_opts(
+        &id_prog,
+        pre_id_ir,
+        "",
+        "O2",
+        "synthetic",
+        true,
+    )
+    .expect("post-opt TV missing non-local");
+    assert!(
+        !rep_post_missing.ok && rep_post_missing.failed == 1,
+        "R5 Part B #11c: missing non-local function in post-opt IR MUST fail closed (`Mismatch`), got: {:?}",
+        rep_post_missing
+    );
+    //    6d. Post-opt TV: eligible surviving function with unsupported post-opt IR MUST fail `Mismatch`!
+    let corrupt_post_id_ir = r#"
+define i64 @taut_fn_id(i64 %arg_0) {
+entry:
+  %x = call i64 @evil_corrupted_call(i64 %arg_0)
+  ret i64 %x
+}
+"#;
+    let rep_post_corrupt = validate_post_opt_ir_with_opts(
+        &id_prog,
+        pre_id_ir,
+        corrupt_post_id_ir,
+        "O2",
+        "synthetic",
+        true,
+    )
+    .expect("post-opt TV corrupt eligible survivor");
+    assert!(
+        !rep_post_corrupt.ok && rep_post_corrupt.failed == 1,
+        "R5 Part B #11d: eligible survivor failing post-opt TV encoding MUST fail closed (`Mismatch`), got: {:?}",
+        rep_post_corrupt
+    );
+    //    6e. Post-opt TV positive sanity: strictly `internal` non-escaping helper inlined into `main`
+    //        and eliminated in `post_opt_ir` IS justified elimination!
+    let inline_src = r#"
+fn add1(x Int) Int { x + 1 }
+pub fn main() Int { add1(41) }
+"#;
+    let inline_prog = taut_syntax::parse(inline_src).expect("parse inline helper");
+    let pre_inline_ir = r#"
+define internal i64 @taut_fn_add1(i64 %arg_0) {
+entry:
+  %ov = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %arg_0, i64 1)
+  %r = extractvalue { i64, i1 } %ov, 0
+  %f = extractvalue { i64, i1 } %ov, 1
+  br i1 %f, label %trap, label %ok
+trap:
+  call void @taut_rt_overflow_trap(i64 1)
+  unreachable
+ok:
+  ret i64 %r
+}
+define i64 @taut_fn_main() {
+entry:
+  %r = call i64 @taut_fn_add1(i64 41)
+  ret i64 %r
+}
+"#;
+    let post_inline_ir = "define i64 @taut_fn_main() {\nentry:\n  ret i64 42\n}\n";
+    let rep_post_inline = validate_post_opt_ir_with_opts(
+        &inline_prog,
+        pre_inline_ir,
+        post_inline_ir,
+        "O2",
+        "synthetic",
+        true,
+    )
+    .expect("post-opt TV justified internal inlining");
+    assert!(
+        rep_post_inline.ok && rep_post_inline.proved_mir_vs_post_opt == 1,
+        "R5 Part B #11e: justified inlining of `internal` helper MUST pass post-opt TV: {:?}",
+        rep_post_inline
+    );
+
+    // 7 (R5 #12): Unsupported `.cobj.*` interning + cutpoint callee handle preservation +
+    //    `unnamed_addr` address-identity rejection!
+    //    7a. Non-`unnamed_addr` `@.cobj.u0.99` (unsupported layout `tag = 99`) materialized in caller
+    //        AND in cutpoint callee MUST yield the exact same deterministic interned handle (`1`).
+    let loop_same_addr_src = r#"
+pub fn loop_same_addr(n Int) Int
+    requires n >= 0
+{
+    var i = 0
+    while i < n
+        invariant i >= 0
+    {
+        i = i + 1
+    }
+    1
+}
+"#;
+    let loop_same_addr_prog = taut_syntax::parse(loop_same_addr_src).expect("parse loop_same_addr");
+    let cutpoint_intern_ir = r#"
+@.cobj.u0.99 = private constant { i64, i64, i64, i64 } { i64 -1, i64 99, i64 0, i64 0 }, align 8
+define internal i64 @taut_fn_get_cobj_addr() {
+entry:
+  %p = ptrtoint ptr @.cobj.u0.99 to i64
+  ret i64 %p
+}
+define i64 @taut_fn_loop_same_addr(i64 %arg_0) {
+entry:
+  %v_n_0 = alloca i64, align 8
+  %v_i_0 = alloca i64, align 8
+  %p_slot = alloca i64, align 8
+  store i64 %arg_0, ptr %v_n_0, align 8
+  store i64 0, ptr %v_i_0, align 8
+  %p1 = ptrtoint ptr @.cobj.u0.99 to i64
+  store i64 %p1, ptr %p_slot, align 8
+  br label %while_hdr
+while_hdr:
+  %n_cur = load i64, ptr %v_n_0, align 8
+  %i_cur = load i64, ptr %v_i_0, align 8
+  %cond = icmp slt i64 %i_cur, %n_cur
+  br i1 %cond, label %while_body, label %while_exit
+while_body:
+  %i_b = load i64, ptr %v_i_0, align 8
+  %ov = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %i_b, i64 1)
+  %i_next = extractvalue { i64, i1 } %ov, 0
+  %ov_f = extractvalue { i64, i1 } %ov, 1
+  br i1 %ov_f, label %trap, label %cont
+trap:
+  call void @taut_rt_overflow_trap(i64 1)
+  unreachable
+cont:
+  store i64 %i_next, ptr %v_i_0, align 8
+  br label %while_hdr
+while_exit:
+  %a1 = load i64, ptr %p_slot, align 8
+  %a2 = call i64 @taut_fn_get_cobj_addr()
+  %eq = icmp eq i64 %a1, %a2
+  %res = zext i1 %eq to i64
+  ret i64 %res
+}
+"#;
+    let rep_cp_intern =
+        validate_program_lowering_with_opts(&loop_same_addr_prog, cutpoint_intern_ir, true)
+            .expect("TV cutpoint callee interned cobj");
+    assert!(
+        rep_cp_intern.ok && rep_cp_intern.proved == 1,
+        "R5 Part B #12a: unsupported `.cobj.*` layout MUST preserve identical interned handle across cutpoint callee: {:?}",
+        rep_cp_intern
+    );
+    //    7b. `unnamed_addr` constant address comparison (`icmp eq` AND `sub`) MUST fail closed!
+    let unnamed_cmp_ir = r#"
+@.cobj.u0.1 = private unnamed_addr constant { i64, i64, i64, i64, i64, [8 x i8] } { i64 -1, i64 4, i64 1, i64 1, i64 0, [8 x i8] c"\0A\00\00\00\00\00\00\00" }, align 8
+define i64 @taut_fn_ret_one(i64 %arg_0) {
+entry:
+  %p1 = ptrtoint ptr @.cobj.u0.1 to i64
+  %p2 = ptrtoint ptr @.cobj.u0.1 to i64
+  %eq = icmp eq i64 %p1, %p2
+  %res = zext i1 %eq to i64
+  ret i64 %res
+}
+"#;
+    let rep_unnamed_cmp = validate_program_lowering_with_opts(&one_prog, unnamed_cmp_ir, true)
+        .expect("TV unnamed_addr icmp");
+    assert!(
+        !rep_unnamed_cmp.ok && rep_unnamed_cmp.failed == 1,
+        "R5 Part B #12b: `icmp eq` on `unnamed_addr` global MUST fail closed (LLVM may duplicate it): {:?}",
+        rep_unnamed_cmp
+    );
+    let unnamed_sub_ir = r#"
+@.cobj.u0.1 = private unnamed_addr constant { i64, i64, i64, i64, i64, [8 x i8] } { i64 -1, i64 4, i64 1, i64 1, i64 0, [8 x i8] c"\0A\00\00\00\00\00\00\00" }, align 8
+define i64 @taut_fn_ret_one(i64 %arg_0) {
+entry:
+  %p1 = ptrtoint ptr @.cobj.u0.1 to i64
+  %p2 = ptrtoint ptr @.cobj.u0.1 to i64
+  %diff = sub i64 %p1, %p2
+  %eq = icmp eq i64 %diff, 0
+  %res = zext i1 %eq to i64
+  ret i64 %res
+}
+"#;
+    let rep_unnamed_sub = validate_program_lowering_with_opts(&one_prog, unnamed_sub_ir, true)
+        .expect("TV unnamed_addr sub");
+    assert!(
+        !rep_unnamed_sub.ok && rep_unnamed_sub.failed == 1,
+        "R5 Part B #12c: `sub` on `unnamed_addr` global MUST fail closed: {:?}",
+        rep_unnamed_sub
+    );
+    //    7c. Positive sanity: content read (`__tn_list_get`) on `unnamed_addr` `.cobj.*` still proves!
+    let ten_src = "pub fn read_ten() Int { 10 }\n";
+    let ten_prog = taut_syntax::parse(ten_src).expect("parse read_ten");
+    let unnamed_read_ir = r#"
+@.cobj.u0.2 = private unnamed_addr constant { i64, i64, i64, i64, i64, [8 x i8] } { i64 -1, i64 4, i64 1, i64 1, i64 0, [8 x i8] c"\0A\00\00\00\00\00\00\00" }, align 8
+define i64 @taut_fn_read_ten() {
+entry:
+  %p = ptrtoint ptr @.cobj.u0.2 to i64
+  %v = call i64 @__tn_list_get(i64 %p, i64 0)
+  ret i64 %v
+}
+"#;
+    let rep_unnamed_read = validate_program_lowering_with_opts(&ten_prog, unnamed_read_ir, true)
+        .expect("TV unnamed_addr content read");
+    assert!(
+        rep_unnamed_read.ok && rep_unnamed_read.proved == 1,
+        "R5 Part B #12d: content read on `unnamed_addr` constant list MUST still prove: {:?}",
+        rep_unnamed_read
     );
 }

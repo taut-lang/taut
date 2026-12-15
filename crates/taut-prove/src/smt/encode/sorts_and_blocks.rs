@@ -234,8 +234,6 @@ pub(in crate::smt) fn encode_stmts(
             }
             let mut next_subst = subst.clone();
             next_subst.retain(|k, _| !smt_key_matches_var(k, name));
-            let mut next_floats = float_vars.clone();
-            next_floats.retain(|k, _| !smt_key_matches_var(k, name));
             let name_smt = smt_ident(name);
             let captures_subst = next_subst
                 .values()
@@ -253,6 +251,12 @@ pub(in crate::smt) fn encode_stmts(
             } else {
                 name_smt
             };
+            let mut next_floats = float_vars.clone();
+            if captures_subst {
+                next_floats.remove(&binder);
+            } else {
+                next_floats.retain(|k, _| !smt_key_matches_var(k, name));
+            }
             if let Some(fs) = expr_float_sort_with_aliases(
                 value,
                 subst,
@@ -261,14 +265,23 @@ pub(in crate::smt) fn encode_stmts(
                 type_aliases,
                 default_fp,
             ) {
-                next_floats.insert(name.clone(), fs);
+                if !captures_subst {
+                    next_floats.insert(name.clone(), fs);
+                }
                 next_floats.insert(binder.clone(), fs);
             }
             let mut next_int_kinds = clone_active_int_var_kinds();
-            next_int_kinds.retain(|k, _| !smt_key_matches_var(k, name));
-            if let Some(sk) = let_int_sk {
-                next_int_kinds.insert(name.clone(), sk);
-                next_int_kinds.insert(binder.clone(), sk);
+            if captures_subst {
+                next_int_kinds.remove(&binder);
+                if let Some(sk) = let_int_sk {
+                    next_int_kinds.insert(binder.clone(), sk);
+                }
+            } else {
+                next_int_kinds.retain(|k, _| !smt_key_matches_var(k, name));
+                if let Some(sk) = let_int_sk {
+                    next_int_kinds.insert(name.clone(), sk);
+                    next_int_kinds.insert(binder.clone(), sk);
+                }
             }
             let body = with_active_int_var_kinds(&next_int_kinds, || {
                 encode_stmts(

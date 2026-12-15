@@ -2203,6 +2203,32 @@ pub fn exploit_capture(n UInt64) Int
         "P0-08: instantiating `exists n UInt64 {{ n == succ(x) }}` with arg `n` MUST verify theorem, alpha-rename binder, and NEVER derive `false`: {:?}",
         r_capture_bad.diagnostics
     );
+
+    // --- P0-08 Round-5 (#3): Capture-avoiding substitution MUST recursively rename inside block `Stmt::Let` ---
+    let r_block_cap = check_fresh(
+        r#"
+pub fn has_other(x Int) Int
+    ensures exists n Int { let y = n; y != x }
+{
+    0
+}
+pub fn exploit_block_capture(n Int) Int
+    ensures false
+{
+    discard has_other(n)
+    0
+}
+"#,
+    );
+    assert!(
+        !r_block_cap.ok
+            && r_block_cap
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "E0430" || d.code == "E0602" || d.message.contains("ensures")),
+        "P0-08 R5 #3: substituting `x -> n` into `exists n Int {{ let y = n; y != x }}` MUST rename `let y = n` and NEVER derive `false`: {:?}",
+        r_block_cap.diagnostics
+    );
 }
 
 

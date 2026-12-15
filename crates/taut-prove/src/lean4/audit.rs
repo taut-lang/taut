@@ -6,10 +6,79 @@
 
 use super::*;
 
+/// Recognizes a Lean 4 character literal starting at `start` (`src.as_bytes()[start] == b'\''`),
+/// returning the byte index immediately past the closing `'`, or `None` if this `'` is an
+/// identifier prime (e.g. `x'`) or not a valid char literal.
+fn scan_lean_char_literal(src: &str, start: usize) -> Option<usize> {
+    let bytes = src.as_bytes();
+    if start >= bytes.len() || bytes[start] != b'\'' {
+        return None;
+    }
+    if start > 0 {
+        let prev = bytes[start - 1];
+        if prev.is_ascii_alphanumeric() || prev == b'_' || prev == b'\'' {
+            return None;
+        }
+    }
+    let mut i = start + 1;
+    if i >= bytes.len() || bytes[i] == b'\'' || bytes[i] == b'\n' {
+        return None;
+    }
+    if bytes[i] == b'\\' {
+        i += 1;
+        if i >= bytes.len() || bytes[i] == b'\n' {
+            return None;
+        }
+        match bytes[i] {
+            b'x' => {
+                i += 1;
+                if i + 2 <= bytes.len()
+                    && bytes[i].is_ascii_hexdigit()
+                    && bytes[i + 1].is_ascii_hexdigit()
+                {
+                    i += 2;
+                } else {
+                    return None;
+                }
+            }
+            b'u' => {
+                i += 1;
+                if i < bytes.len() && bytes[i] == b'{' {
+                    i += 1;
+                    let hex_start = i;
+                    while i < bytes.len() && bytes[i].is_ascii_hexdigit() {
+                        i += 1;
+                    }
+                    if i == hex_start || i >= bytes.len() || bytes[i] != b'}' {
+                        return None;
+                    }
+                    i += 1;
+                } else if i + 4 <= bytes.len()
+                    && bytes[i..i + 4].iter().all(u8::is_ascii_hexdigit)
+                {
+                    i += 4;
+                } else {
+                    return None;
+                }
+            }
+            _ => {
+                i += src[i..].chars().next().map_or(1, char::len_utf8);
+            }
+        }
+    } else {
+        i += src[i..].chars().next().map_or(1, char::len_utf8);
+    }
+    if i < bytes.len() && bytes[i] == b'\'' {
+        Some(i + 1)
+    } else {
+        None
+    }
+}
+
 /// Strips Lean 4 line comments (`-- ...`) and arbitrarily nested block comments
-/// (`/- ... /- ... -/ ... -/`) while optionally blanking string literal interiors (`"..."`)
-/// so decoy string literals (`def decoy := "theorem t : P"`) can NEVER satisfy static
-/// declaration discovery or namespace checks.
+/// (`/- ... /- ... -/ ... -/`) while optionally blanking string & char literal interiors
+/// (`"..."`, `'c'`) so decoy literals (`def decoy := "theorem t : P"`, `'«'`) can NEVER
+/// confuse static declaration discovery or syntax-command scanning.
 pub(super) fn strip_lean_comments_ex(src: &str, blank_strings: bool) -> String {
     let bytes = src.as_bytes();
     let n = bytes.len();
@@ -72,6 +141,13 @@ pub(super) fn strip_lean_comments_ex(src: &str, blank_strings: bool) -> String {
             in_string = true;
             out.push('"');
             i += 1;
+        } else if let Some(char_end) = scan_lean_char_literal(src, i) {
+            if blank_strings {
+                out.push_str("' '");
+            } else {
+                out.push_str(&src[i..char_end]);
+            }
+            i = char_end;
         } else if i + 1 < n && bytes[i] == b'/' && bytes[i + 1] == b'-' {
             block_depth = 1;
             out.push_str("  ");
@@ -137,6 +213,13 @@ fn contains_forbidden_lean_syntax_command(stripped_no_strings: &str) -> Option<&
     let mut i = 0usize;
     let mut at_cmd_pos = true;
     while i < len {
+        // Tokenize Lean char literals (`'«'`, `'\''`, etc.) BEFORE guillemet `«...»` handling so
+        // a valid char literal like `'«'` can NEVER swallow subsequent commands as an identifier!
+        if let Some(char_end) = scan_lean_char_literal(stripped_no_strings, i) {
+            at_cmd_pos = false;
+            i = char_end;
+            continue;
+        }
         // Skip guillemet-escaped Lean identifiers `«...»` (e.g. `«macro»`, `«syntax»`).
         if stripped_no_strings[i..].starts_with('«') {
             i += '«'.len_utf8();
@@ -591,17 +674,30 @@ pub(super) fn verify_lean4_certificates_dir_inner(
 
         let mut check_lean = String::with_capacity(1024 + expected_kernel_checks.len() * 128);
         check_lean.push_str("import TautAuditSpec\nimport Lean\n");
-        // Kernel-level environment audit: verify that NEITHER `TautAuditSpec` NOR any user
-        // imported module (outside `Init`/`Std`/`Lean`/`Lake`) registered any parser, notation,
-        // macro, term-elaborator, or command-elaborator extension before elaborating expected props!
+        // Kernel-level environment & sysroot-provenance audit:
+        // Verify every imported module's physical `.olean` provenance via `Lean.findSysroot` +
+        // `Lean.findOLean` + `IO.FS.realPath` (NEVER trusting module-name prefixes like `Init.*`
+        // or `Std.*` from user search paths!). Reject:
+        // 1. Any non-sysroot module spoofing a reserved root (`Init`/`Std`/`Lean`/`Lake`), AND
+        // 2. Any non-sysroot module (including `TautAuditSpec` and transitive user imports) that
+        //    registers ANY parser, notation, macro, term-elaborator, or command-elaborator entry!
         check_lean.push_str(
             "open Lean in\n\
 #eval show MetaM Unit from do\n\
   let env ← getEnv\n\
+  let sysroot ← Lean.findSysroot (← IO.appPath).toString\n\
+  let sysLibReal ← IO.FS.realPath (sysroot / \"lib\" / \"lean\")\n\
+  let sysComps := sysLibReal.components\n\
   for h : idx in [:env.header.moduleNames.size] do\n\
     let m := env.header.moduleNames[idx]\n\
-    let root := m.getRoot\n\
-    if root != `Init && root != `Std && root != `Lean && root != `Lake then\n\
+    let oleanPath ← Lean.findOLean m\n\
+    let oleanReal ← IO.FS.realPath oleanPath\n\
+    let modComps := oleanReal.components\n\
+    let inSysroot := sysComps.length <= modComps.length && modComps.take sysComps.length == sysComps\n\
+    if !inSysroot then\n\
+      let root := m.getRoot\n\
+      if root == `Init || root == `Std || root == `Lean || root == `Lake then\n\
+        throwError s!\"module `{m}` spoofs reserved stdlib namespace from untrusted path `{oleanReal}`\"\n\
       let pEnt := Parser.parserExtension.ext.getModuleEntries env idx\n\
       let mEnt := Elab.macroAttribute.ext.ext.getModuleEntries env idx\n\
       let tEnt := Elab.Term.termElabAttribute.ext.ext.getModuleEntries env idx\n\

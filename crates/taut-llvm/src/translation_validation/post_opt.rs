@@ -300,6 +300,9 @@ pub fn validate_post_opt_ir_with_hints(
     };
     let pre_llvm_fns = parse_all_llvm_fns(pre_opt_ir);
     let post_llvm_fns = parse_all_llvm_fns(post_opt_ir);
+    let (has_roots, reachable_fns, pre_ir_refs) =
+        compute_live_pruning_sets(program, &mir_prog, pre_opt_ir);
+    let post_ir_refs = collect_ir_taut_fn_refs(post_opt_ir);
     let fn_requires_map = extract_fn_requires_map(program);
 
     let mut results = Vec::new();
@@ -313,23 +316,71 @@ pub fn validate_post_opt_ir_with_hints(
             continue;
         }
         let llvm_sym = sanitize_llvm_fn_sym(&mfn.name);
+        let pre_exists = pre_llvm_fns.contains_key(&llvm_sym);
+        let pre_local = pre_llvm_fns
+            .get(&llvm_sym)
+            .is_some_and(|f| f.is_local_linkage);
         if !post_llvm_fns.contains_key(&llvm_sym) {
-            skipped += 1;
-            results.push(TvFnResult {
-                fn_name: mfn.name.clone(),
-                llvm_symbol: llvm_sym,
-                status: TvStatus::SkippedUnsupported {
-                    reason: "function symbol eliminated or inlined by optimizer".into(),
-                },
-            });
+            // Never ignore a hard TV error in pre-opt even if the optimizer later eliminated it.
+            if pre_exists
+                && let Err(pre_r) = encode_llvm_fn_full(&pre_llvm_fns, &llvm_sym)
+                && is_hard_tv_error(&pre_r)
+            {
+                failed += 1;
+                results.push(TvFnResult {
+                    fn_name: mfn.name.clone(),
+                    llvm_symbol: llvm_sym,
+                    status: TvStatus::Mismatch {
+                        counterexample: format!("Pre-Opt hard error: {}", pre_r),
+                    },
+                });
+                continue;
+            }
+            // ONLY allow skipping a missing post-opt definition when elimination is positively
+            // justified:
+            //   1. Provably dead/unreachable before IR emission (`!pre_exists && !reachable && unreferenced`), OR
+            //   2. Strictly local non-escaping (`internal`/`private`, zero aliases/address-takes) in
+            //      `pre_opt_ir` AND zero remaining references in `post_opt_ir` (inlined / DCE'd).
+            // Missing an external/live/still-referenced function MUST fail closed as `Mismatch`!
+            let justified_dead_prune = !pre_exists
+                && has_roots
+                && !reachable_fns.contains(&mfn.name)
+                && !pre_ir_refs.contains(&llvm_sym)
+                && !post_ir_refs.contains(&llvm_sym);
+            let justified_opt_inline =
+                pre_exists && pre_local && !post_ir_refs.contains(&llvm_sym);
+            if justified_dead_prune || justified_opt_inline {
+                skipped += 1;
+                results.push(TvFnResult {
+                    fn_name: mfn.name.clone(),
+                    llvm_symbol: llvm_sym,
+                    status: TvStatus::SkippedUnsupported {
+                        reason: if justified_dead_prune {
+                            "provably unreachable dead function pruned before IR emission".into()
+                        } else {
+                            "local non-escaping function inlined or dead-eliminated by optimizer"
+                                .into()
+                        },
+                    },
+                });
+            } else {
+                failed += 1;
+                results.push(TvFnResult {
+                    fn_name: mfn.name.clone(),
+                    llvm_symbol: llvm_sym.clone(),
+                    status: TvStatus::Mismatch {
+                        counterexample: format!(
+                            "live/non-local function `{}` (`@{}`) missing from post-{} LLVM IR without justified elimination",
+                            mfn.name, llvm_sym, opt_level
+                        ),
+                    },
+                });
+            }
             continue;
         }
 
         // Require positively established local linkage (`internal` or `private` — NEVER `hidden`
         // or external!) in BOTH pre-opt and post-opt modules before trusting caller `FnDecl.requires`.
-        let pre_local = pre_llvm_fns
-            .get(&llvm_sym)
-            .is_some_and(|f| f.is_local_linkage);
         let post_local = post_llvm_fns
             .get(&llvm_sym)
             .is_some_and(|f| f.is_local_linkage);
@@ -349,26 +400,41 @@ pub fn validate_post_opt_ir_with_hints(
                     TvStatus::Mismatch {
                         counterexample: post_reason,
                     }
-                } else if let Err(pre_r) = encode_llvm_fn_full(&pre_llvm_fns, &llvm_sym)
-                    && is_hard_tv_error(&pre_r)
-                {
-                    TvStatus::Mismatch {
-                        counterexample: format!("Pre-Opt hard error: {}", pre_r),
-                    }
-                } else if let Some(loop_status) = try_validate_unbounded_loop_cutpoint(
-                    mfn,
-                    &mir_ctx,
-                    &post_llvm_fns,
-                    &llvm_sym,
-                    fn_reqs,
-                )? {
-                    if matches!(loop_status, TvStatus::ProvedEquivalent) {
-                        proved_mir_vs_post_opt += 1;
-                    }
-                    loop_status
                 } else {
-                    TvStatus::SkippedUnsupported {
-                        reason: format!("post-opt IR outside bounded TV subset: {}", post_reason),
+                    let pre_res = encode_llvm_fn_full(&pre_llvm_fns, &llvm_sym);
+                    if let Err(ref pre_r) = pre_res
+                        && is_hard_tv_error(pre_r)
+                    {
+                        TvStatus::Mismatch {
+                            counterexample: format!("Pre-Opt hard error: {}", pre_r),
+                        }
+                    } else if let Some(loop_status) = try_validate_unbounded_loop_cutpoint(
+                        mfn,
+                        &mir_ctx,
+                        &post_llvm_fns,
+                        &llvm_sym,
+                        fn_reqs,
+                    )? {
+                        if matches!(loop_status, TvStatus::ProvedEquivalent) {
+                            proved_mir_vs_post_opt += 1;
+                        }
+                        loop_status
+                    } else if encode_mir_fn(mfn, &mir_ctx).is_ok() || pre_res.is_ok() {
+                        // Fail closed: function was eligible in MIR and/or Pre-Opt LLVM IR, so
+                        // failing to validate the surviving Post-Opt definition MUST NOT skip!
+                        TvStatus::Mismatch {
+                            counterexample: format!(
+                                "eligible survivor `{}` failed post-{} LLVM IR TV: {}",
+                                mfn.name, opt_level, post_reason
+                            ),
+                        }
+                    } else {
+                        TvStatus::SkippedUnsupported {
+                            reason: format!(
+                                "post-opt IR outside bounded TV subset: {}",
+                                post_reason
+                            ),
+                        }
                     }
                 }
             }

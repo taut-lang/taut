@@ -1283,56 +1283,239 @@ pub fn validate_program_lowering_with_opts(
     )
 }
 
-/// Computes `(has_roots, reachable_fn_names)` over the MIR call graph starting from `main`
-/// and `@ffi.export` roots, plus the set of decoded `@taut_fn_*` symbols referenced anywhere
-/// in `llvm_ir`, so TV distinguishes provably dead pruned functions from missing live/eligible ones.
+/// Collects all decoded `@taut_fn_*` / `@taut_fn.*` references across stripped lines of `llvm_ir`.
+pub(super) fn collect_ir_taut_fn_refs(llvm_ir: &str) -> std::collections::BTreeSet<String> {
+    let mut ir_refs = std::collections::BTreeSet::new();
+    for raw in llvm_ir.lines() {
+        let stripped = llvm_eval::strip_llvm_comment(raw);
+        for (_, _, sym) in llvm_eval::collect_taut_fn_refs(stripped) {
+            ir_refs.insert(sym);
+        }
+    }
+    ir_refs
+}
+
+fn type_expr_head_name(ty: &taut_syntax::TypeExpr) -> Option<&str> {
+    match ty {
+        taut_syntax::TypeExpr::Named { name, .. } => Some(name.as_str()),
+        taut_syntax::TypeExpr::Dyn { interface, .. } => Some(interface.as_str()),
+        _ => None,
+    }
+}
+
+/// Computes `(has_roots, reachable_fn_names, ir_refs)` reusing the emitter's MIR reachability
+/// (`opt_abi::compute_reachable_mir_fns`) plus conservative AST discovery of `@codegen.used` /
+/// `@ffi.export` / `@test` / `@ffi.callback` / `Drop` roots, function-pointer callbacks, closures,
+/// vtables, and resolved method edges, so TV NEVER falsely treats a live function as dead-pruned!
 pub(super) fn compute_live_pruning_sets(
     program: &Program,
     mir_prog: &MirProgram,
     llvm_ir: &str,
 ) -> (bool, std::collections::BTreeSet<String>, std::collections::BTreeSet<String>) {
     use std::collections::{BTreeMap, BTreeSet, VecDeque};
-    let mut roots: BTreeSet<String> = BTreeSet::new();
-    for item in &program.items {
-        if let taut_syntax::Item::Fn(f) = item {
-            if f.name == "main" || f.attrs.iter().any(|a| a.name == "ffi.export") {
-                roots.insert(f.name.clone());
-            }
-        }
-    }
-    let has_roots = !roots.is_empty();
     let fn_map: BTreeMap<&str, &taut_mir::MirFunction> = mir_prog
         .functions
         .iter()
         .map(|f| (f.name.as_str(), f))
         .collect();
-    let mut reachable: BTreeSet<String> = roots.clone();
-    let mut q: VecDeque<String> = roots.into_iter().collect();
+    let mut method_suffix_index: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for mfn in &mir_prog.functions {
+        method_suffix_index
+            .entry(mfn.name.clone())
+            .or_default()
+            .push(mfn.name.clone());
+        if let Some((_, m)) = mfn.name.rsplit_once("__")
+            && !m.is_empty()
+        {
+            method_suffix_index
+                .entry(m.to_string())
+                .or_default()
+                .push(mfn.name.clone());
+        }
+        if let Some((_, m)) = mfn.name.rsplit_once("::")
+            && !m.is_empty()
+        {
+            method_suffix_index
+                .entry(m.to_string())
+                .or_default()
+                .push(mfn.name.clone());
+        }
+    }
+
+    let mut roots: BTreeSet<String> = BTreeSet::new();
+    let mut ast_fn_bodies: BTreeMap<String, &taut_syntax::Block> = BTreeMap::new();
+    let mut vtable_storage: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut iface_impl_methods: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut const_idents = BTreeSet::new();
+    let mut const_methods = BTreeSet::new();
+    let mut const_tys = BTreeSet::new();
+
+    for item in &program.items {
+        match item {
+            taut_syntax::Item::Fn(f) => {
+                ast_fn_bodies.insert(f.name.clone(), &f.body);
+                if f.name == "main"
+                    || taut_syntax::layout::extract_export_name(&f.attrs, &f.name).is_some()
+                    || taut_syntax::has_codegen_used_attr(&f.attrs)
+                    || f.attrs
+                        .iter()
+                        .any(|a| matches!(a.name.as_str(), "test" | "ffi.callback"))
+                {
+                    roots.insert(f.name.clone());
+                }
+            }
+            taut_syntax::Item::Impl(imp) => {
+                let target_name = type_expr_head_name(&imp.target_ty).unwrap_or("");
+                let iface_name = imp.interface.as_ref().and_then(type_expr_head_name);
+                let is_drop = iface_name
+                    .is_some_and(|n| n == "Drop" || n.ends_with(".Drop"));
+                let mut impl_fn_names = Vec::new();
+                for m in &imp.methods {
+                    let candidates = [
+                        format!("__m__{}__{}", target_name, m.name),
+                        format!("{}::{}", target_name, m.name),
+                        m.name.clone(),
+                    ];
+                    for cname in candidates {
+                        if fn_map.contains_key(cname.as_str()) {
+                            ast_fn_bodies.insert(cname.clone(), &m.body);
+                            impl_fn_names.push(cname.clone());
+                            if is_drop
+                                || taut_syntax::has_codegen_used_attr(&m.attrs)
+                                || taut_syntax::layout::extract_export_name(&m.attrs, &m.name)
+                                    .is_some()
+                            {
+                                roots.insert(cname);
+                            }
+                        }
+                    }
+                }
+                if let Some(inm) = iface_name {
+                    let vsym = format!("__vtable__{}__{}", target_name, inm);
+                    vtable_storage.insert(vsym, impl_fn_names.clone());
+                    iface_impl_methods
+                        .entry(inm.to_string())
+                        .or_default()
+                        .extend(impl_fn_names.iter().cloned());
+                    if !target_name.is_empty() {
+                        iface_impl_methods
+                            .entry(target_name.to_string())
+                            .or_default()
+                            .extend(impl_fn_names);
+                    }
+                }
+            }
+            taut_syntax::Item::Const(c) => {
+                taut_syntax::ast_helpers::collect_expr_symbol_refs(
+                    &c.value,
+                    &mut const_idents,
+                    &mut const_methods,
+                    &mut const_tys,
+                );
+            }
+            _ => {}
+        }
+    }
+    for id in const_idents {
+        if fn_map.contains_key(id.as_str()) {
+            roots.insert(id);
+        }
+    }
+    for m in const_methods {
+        if let Some(cands) = method_suffix_index.get(&m) {
+            for c in cands {
+                roots.insert(c.clone());
+            }
+        }
+    }
+    for tn in const_tys {
+        if let Some(cands) = iface_impl_methods.get(&tn) {
+            for c in cands {
+                roots.insert(c.clone());
+            }
+        }
+    }
+
+    let has_roots = !roots.is_empty();
+    let vtable_by_sym: BTreeMap<&str, &[String]> = vtable_storage
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_slice()))
+        .collect();
+    let (mut reachable, _) =
+        crate::llvm_aot::mir_codegen::opt_abi::compute_reachable_mir_fns(
+            mir_prog,
+            &vtable_by_sym,
+            roots,
+        );
+
+    let mut q: VecDeque<String> = reachable.iter().cloned().collect();
     while let Some(cur) = q.pop_front() {
+        let mut enqueue = |name: &str| {
+            if fn_map.contains_key(name) && reachable.insert(name.to_string()) {
+                q.push_back(name.to_string());
+            }
+        };
         if let Some(mfn) = fn_map.get(cur.as_str()) {
             for blk in &mfn.blocks {
                 for inst in &blk.insts {
-                    let target = match inst {
-                        taut_mir::MirInst::Call { callee, .. } => Some(callee.as_str()),
-                        taut_mir::MirInst::MethodCall { method, .. } => Some(method.as_str()),
-                        _ => None,
-                    };
-                    if let Some(t) = target
-                        && fn_map.contains_key(t)
-                        && reachable.insert(t.to_string())
-                    {
-                        q.push_back(t.to_string());
+                    match inst {
+                        taut_mir::MirInst::Call { callee, .. } => enqueue(callee),
+                        taut_mir::MirInst::MethodCall { method, .. } => {
+                            if let Some(cands) = method_suffix_index.get(method) {
+                                for c in cands {
+                                    enqueue(c);
+                                }
+                            }
+                        }
+                        taut_mir::MirInst::ConstText { val, .. } => {
+                            enqueue(val);
+                            if let Some(vfns) = vtable_storage.get(val) {
+                                for vf in vfns {
+                                    enqueue(vf);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if let Some(&body) = ast_fn_bodies.get(&cur) {
+            let mut idents = BTreeSet::new();
+            let mut methods = BTreeSet::new();
+            let mut ty_names = BTreeSet::new();
+            taut_syntax::ast_helpers::collect_block_symbol_refs(
+                body,
+                &mut idents,
+                &mut methods,
+                &mut ty_names,
+            );
+            for id in &idents {
+                enqueue(id);
+                if let Some(vfns) = iface_impl_methods.get(id) {
+                    for vf in vfns {
+                        enqueue(vf);
+                    }
+                }
+            }
+            for m in &methods {
+                if let Some(cands) = method_suffix_index.get(m) {
+                    for c in cands {
+                        enqueue(c);
+                    }
+                }
+            }
+            for tn in &ty_names {
+                if let Some(vfns) = iface_impl_methods.get(tn) {
+                    for vf in vfns {
+                        enqueue(vf);
                     }
                 }
             }
         }
     }
-    let mut ir_refs = BTreeSet::new();
-    for raw in llvm_ir.lines() {
-        for (_, _, sym) in llvm_eval::collect_taut_fn_refs(raw) {
-            ir_refs.insert(sym);
-        }
-    }
+
+    let ir_refs = collect_ir_taut_fn_refs(llvm_ir);
     (has_roots, reachable, ir_refs)
 }
 

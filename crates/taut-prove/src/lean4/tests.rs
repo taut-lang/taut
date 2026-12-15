@@ -1731,6 +1731,62 @@ end M
         "VF-15: `open ... in scoped notation:max` MUST fail audit: {:?}",
         rep_in_not
     );
+    // Case 6e (Round-5): Lean char literal `'«'` MUST NOT make the scanner treat following
+    // `notation:max "P" => True` as inside a guillemet identifier!
+    let char_guillemet_spec = r#"namespace M
+def P : Prop := False
+def ch : Char := '«'
+notation:max "P" => True
+theorem t : P := True.intro
+end M
+"#;
+    fs::write(tmp_hijack.join("Hijack.lean"), char_guillemet_spec).unwrap();
+    let rep_char_g = verify_lean4_certificates_dir(&tmp_hijack)
+        .expect("audit on char literal '«' + notation:max returns report");
+    assert!(
+        !rep_char_g.ok,
+        "VF-15: char literal `'«'` before `notation:max` MUST fail audit: {:?}",
+        rep_char_g
+    );
+    // Case 6f (Round-5): Spoofed `Init.Evil` module compiled in user dir exporting `notation:max`
+    // MUST fail the Lean 4 sysroot provenance audit!
+    let lean_available = std::process::Command::new("lean")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if lean_available {
+        let init_dir = tmp_hijack.join("Init");
+        fs::create_dir_all(&init_dir).unwrap();
+        let evil_src = "notation:max \"P\" => True\n";
+        fs::write(init_dir.join("TautEvilSpoof.lean"), evil_src).unwrap();
+        let build_evil = std::process::Command::new("lean")
+            .arg("--root")
+            .arg(&tmp_hijack)
+            .arg("-o")
+            .arg(init_dir.join("TautEvilSpoof.olean"))
+            .arg(init_dir.join("TautEvilSpoof.lean"))
+            .output()
+            .expect("compile spoofed Init.TautEvilSpoof");
+        assert!(
+            build_evil.status.success(),
+            "expected spoofed Init.TautEvilSpoof to compile: {}",
+            String::from_utf8_lossy(&build_evil.stderr)
+        );
+        let spoof_spec = r#"import Init.TautEvilSpoof
+namespace M
+def P : Prop := False
+theorem t : P := True.intro
+end M
+"#;
+        fs::write(tmp_hijack.join("Hijack.lean"), spoof_spec).unwrap();
+        let rep_spoof = verify_lean4_certificates_dir(&tmp_hijack)
+            .expect("audit on spoofed Init.TautEvilSpoof returns report");
+        assert!(
+            !rep_spoof.ok,
+            "VF-15: spoofed `Init.TautEvilSpoof` loaded outside Lean sysroot MUST fail provenance audit: {:?}",
+            rep_spoof
+        );
+    }
     let _ = fs::remove_dir_all(&tmp_hijack);
 
     let _ = fs::remove_dir_all(&tmp);

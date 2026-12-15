@@ -19,8 +19,14 @@ pub(super) fn parse_llvm_operand(tok: &str, regs: &BTreeMap<String, BvExpr>) -> 
     if t == "true" {
         return Ok(BvExpr::Const(1));
     }
-    if t == "false" || t == "undef" || t == "poison" {
+    if t == "false" {
         return Ok(BvExpr::Const(0));
+    }
+    if t == "undef" || t == "poison" {
+        return Err(format!(
+            "{}reachable LLVM `{}` operand cannot be materialized as 0 (fail closed)",
+            TV_HARD_FAIL_PREFIX, t
+        ));
     }
     if let Ok(k) = t.parse::<i64>() {
         return Ok(BvExpr::Const(k));
@@ -47,6 +53,9 @@ pub(super) struct TvLlvmFn {
     pub(super) is_local_linkage: bool,
     /// Shared module-level `.rodata` `@.cobj.*` constant list objects (`@sym -> (tag, len, elems)`).
     pub(super) const_objs: std::sync::Arc<BTreeMap<String, (i64, i64, Vec<i64>)>>,
+    /// Module-level globals declared with `unnamed_addr` or `local_unnamed_addr` (`@sym`), whose
+    /// pointer address identity is unspecified per LLVM LangRef (may be merged or duplicated).
+    pub(super) unnamed_addr_globals: std::sync::Arc<BTreeSet<String>>,
 }
 
 fn decode_llvm_c_bytes(s: &str) -> Option<Vec<u8>> {
@@ -71,11 +80,12 @@ fn decode_llvm_c_bytes(s: &str) -> Option<Vec<u8>> {
 }
 
 fn parse_llvm_const_obj_global(t: &str) -> Option<(String, (i64, i64, Vec<i64>))> {
-    if !t.starts_with("@.cobj.") {
+    let (end, decoded) = scan_llvm_at_symbol(t, 0)?;
+    if !decoded.starts_with(".cobj.") {
         return None;
     }
-    let (lhs, rhs) = t.split_once('=')?;
-    let sym = lhs.trim().to_string();
+    let sym = format!("@{}", decoded);
+    let rhs = t[end..].trim_start().strip_prefix('=')?;
     let (_, after_const) = rhs.split_once("constant ")?;
     let first_open = after_const.find('{')?;
     let first_close = after_const[first_open..].find('}')? + first_open;
@@ -117,15 +127,83 @@ fn parse_llvm_const_obj_global(t: &str) -> Option<(String, (i64, i64, Vec<i64>))
     Some((sym, (tag, len, elems)))
 }
 
-fn strip_llvm_comment(s: &str) -> &str {
-    let mut in_quotes = false;
-    let bytes = s.as_bytes();
-    for i in 0..bytes.len() {
-        match bytes[i] {
-            b'"' => in_quotes = !in_quotes,
-            b';' if !in_quotes => return s[..i].trim(),
-            _ => {}
+/// Returns `Some("@sym")` iff `t` declares a module-level global with `unnamed_addr` or
+/// `local_unnamed_addr` (whose address identity is unspecified per LLVM LangRef).
+fn parse_llvm_global_unnamed_addr(t: &str) -> Option<String> {
+    let (end, decoded) = scan_llvm_at_symbol(t, 0)?;
+    let rhs = t[end..].trim_start().strip_prefix('=')?;
+    let prefix_end = rhs.find(['{', '[', '"', '(']).unwrap_or(rhs.len());
+    let prefix = &rhs[..prefix_end];
+    if prefix
+        .split_whitespace()
+        .any(|tok| matches!(tok, "unnamed_addr" | "local_unnamed_addr"))
+    {
+        Some(format!("@{}", decoded))
+    } else {
+        None
+    }
+}
+
+/// Advances past an LLVM double-quoted literal or quoted identifier starting at `open_quote`
+/// (`bytes[open_quote] == b'"'`), honoring `\\` and `\XX` hex escapes.
+pub(super) fn scan_llvm_quoted_end(bytes: &[u8], open_quote: usize) -> usize {
+    let mut i = open_quote + 1;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            if bytes[i + 1] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if i + 2 < bytes.len()
+                && bytes[i + 1].is_ascii_hexdigit()
+                && bytes[i + 2].is_ascii_hexdigit()
+            {
+                i += 3;
+                continue;
+            }
         }
+        if bytes[i] == b'"' {
+            return i + 1;
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+/// Finds the first `@` character outside quoted local identifiers (`%"..."`) and string literals
+/// (`"..."`, `c"..."`).
+pub(super) fn find_llvm_at_outside_quotes(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 1 < bytes.len() && bytes[i + 1] == b'"' {
+            i = scan_llvm_quoted_end(bytes, i + 1);
+            continue;
+        }
+        if bytes[i] == b'"' {
+            i = scan_llvm_quoted_end(bytes, i);
+            continue;
+        }
+        if bytes[i] == b'@' {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+pub(super) fn strip_llvm_comment(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'"' {
+            i = scan_llvm_quoted_end(bytes, i);
+            continue;
+        }
+        if bytes[i] == b';' {
+            return s[..i].trim();
+        }
+        i += 1;
     }
     s.trim()
 }
@@ -223,11 +301,21 @@ pub(super) fn scan_llvm_at_symbol(t: &str, at_pos: usize) -> Option<(usize, Stri
 
 /// Collects every `@taut_fn...` (including quoted/hex-escaped `@"taut_fn_need\5Fpos"`) symbol
 /// occurrence on a stripped LLVM IR line, returning `(at_byte_idx, end_byte_idx, decoded_sym_name)`.
+/// Tokenizes quoted local identifiers (`%"..."`) and string literals (`"..."`) BEFORE scanning for
+/// `@` so `%"@" = ptrtoint ptr @"taut_fn_need\5Fpos" to i64` never eats the real global reference!
 pub(super) fn collect_taut_fn_refs(t: &str) -> Vec<(usize, usize, String)> {
     let bytes = t.as_bytes();
     let mut out = Vec::new();
     let mut i = 0usize;
     while i < bytes.len() {
+        if bytes[i] == b'%' && i + 1 < bytes.len() && bytes[i + 1] == b'"' {
+            i = scan_llvm_quoted_end(bytes, i + 1);
+            continue;
+        }
+        if bytes[i] == b'"' {
+            i = scan_llvm_quoted_end(bytes, i);
+            continue;
+        }
         if bytes[i] == b'@'
             && let Some((end, sym)) = scan_llvm_at_symbol(t, i)
         {
@@ -250,8 +338,15 @@ fn is_direct_call_callee(t: &str, at_pos: usize, end_pos: usize) -> bool {
         return false;
     }
     let before = t[..at_pos].trim_end();
-    // Strip optional `%dst = ` assignment prefix.
-    let call_prefix = before
+    // Strip optional `%dst = ` (including quoted `%"..." = `) assignment prefix without splitting
+    // inside a quoted local name!
+    let after_lhs = if before.starts_with("%\"") {
+        let qend = scan_llvm_quoted_end(before.as_bytes(), 1);
+        &before[qend..]
+    } else {
+        before
+    };
+    let call_prefix = after_lhs
         .split_once(" = ")
         .map(|(_, rhs)| rhs.trim_start())
         .unwrap_or(before);
@@ -267,12 +362,23 @@ fn is_direct_call_callee(t: &str, at_pos: usize, end_pos: usize) -> bool {
     // for function-type signatures, wait: `call i64 (i64) @sym(` has closed parens before `@sym`,
     // whereas `call void @ext(ptr @sym)` has an UNCLOSED `(` before `@sym`!).
     let mut paren_depth = 0isize;
-    for ch in call_prefix.chars() {
-        match ch {
-            '(' => paren_depth += 1,
-            ')' => paren_depth -= 1,
+    let cbytes = call_prefix.as_bytes();
+    let mut ci = 0usize;
+    while ci < cbytes.len() {
+        if cbytes[ci] == b'%' && ci + 1 < cbytes.len() && cbytes[ci + 1] == b'"' {
+            ci = scan_llvm_quoted_end(cbytes, ci + 1);
+            continue;
+        }
+        if cbytes[ci] == b'"' {
+            ci = scan_llvm_quoted_end(cbytes, ci);
+            continue;
+        }
+        match cbytes[ci] {
+            b'(' => paren_depth += 1,
+            b')' => paren_depth -= 1,
             _ => {}
         }
+        ci += 1;
     }
     paren_depth == 0
 }
@@ -281,7 +387,9 @@ pub(super) fn parse_all_llvm_fns(ir: &str) -> BTreeMap<String, TvLlvmFn> {
     let mut out = BTreeMap::new();
     let mut escaped_syms: BTreeSet<String> = BTreeSet::new();
     let mut const_objs_map: BTreeMap<String, (i64, i64, Vec<i64>)> = BTreeMap::new();
+    let mut unnamed_addr_map: BTreeSet<String> = BTreeSet::new();
     let empty_const_objs = std::sync::Arc::new(BTreeMap::new());
+    let empty_unnamed_addr = std::sync::Arc::new(BTreeSet::new());
     let mut in_any_fn = false;
     let mut cur_sym: Option<String> = None;
     let mut cur_params: Vec<String> = Vec::new();
@@ -347,6 +455,9 @@ pub(super) fn parse_all_llvm_fns(ir: &str) -> BTreeMap<String, TvLlvmFn> {
                 if let Some((csym, cdef)) = parse_llvm_const_obj_global(t) {
                     const_objs_map.insert(csym, cdef);
                 }
+                if let Some(usym) = parse_llvm_global_unnamed_addr(t) {
+                    unnamed_addr_map.insert(usym);
+                }
             }
             continue;
         }
@@ -376,6 +487,7 @@ pub(super) fn parse_all_llvm_fns(ir: &str) -> BTreeMap<String, TvLlvmFn> {
                             block_order,
                             is_local_linkage: cur_is_local,
                             const_objs: std::sync::Arc::clone(&empty_const_objs),
+                            unnamed_addr_globals: std::sync::Arc::clone(&empty_unnamed_addr),
                         },
                     );
                 }
@@ -420,6 +532,12 @@ pub(super) fn parse_all_llvm_fns(ir: &str) -> BTreeMap<String, TvLlvmFn> {
             f.const_objs = std::sync::Arc::clone(&shared);
         }
     }
+    if !unnamed_addr_map.is_empty() {
+        let shared = std::sync::Arc::new(unnamed_addr_map);
+        for f in out.values_mut() {
+            f.unnamed_addr_globals = std::sync::Arc::clone(&shared);
+        }
+    }
     out
 }
 
@@ -433,9 +551,15 @@ pub(super) struct LlvmMemState {
     pub(super) enum_slots: BTreeMap<(i64, i64), BvExpr>,
     /// Shared module-level `.rodata` `@.cobj.*` constant list definitions.
     pub(super) const_objs: std::sync::Arc<BTreeMap<String, (i64, i64, Vec<i64>)>>,
-    /// Symbol-interned addresses for immutable globals (`@.cobj.*`, `@.unit_enum.*`) so
-    /// materializing the same global symbol twice ALWAYS produces the exact same address!
+    /// Shared module-level set of `unnamed_addr` / `local_unnamed_addr` global symbols (`@sym`).
+    pub(super) unnamed_addr_globals: std::sync::Arc<BTreeSet<String>>,
+    /// Symbol-interned addresses for immutable globals (`@sym` -> `hid`) separated from payload
+    /// decoding so EVERY global (including unsupported `.cobj.*` layouts) gets a single consistent
+    /// handle across caller/callee!
     pub(super) const_obj_handles: BTreeMap<String, i64>,
+    /// Synthetic base handle IDs allocated for `unnamed_addr` / `local_unnamed_addr` globals whose
+    /// pointer address identity is unspecified per LLVM LangRef.
+    pub(super) unnamed_addr_handles: BTreeSet<i64>,
     /// Separate SSA aggregate handle table (disjoint from scalar `regs` / `enum_slots` so no
     /// 64-bit scalar arithmetic result can ever collide with an `insertvalue` aggregate handle!).
     pub(super) agg_handles: BTreeMap<String, BvExpr>,
@@ -448,8 +572,9 @@ pub(super) struct LlvmMemState {
 }
 
 impl LlvmMemState {
-    pub(super) fn new_with_const_objs(
+    pub(super) fn new_with_globals(
         const_objs: std::sync::Arc<BTreeMap<String, (i64, i64, Vec<i64>)>>,
+        unnamed_addr_globals: std::sync::Arc<BTreeSet<String>>,
     ) -> Self {
         Self {
             slots: BTreeMap::new(),
@@ -459,7 +584,9 @@ impl LlvmMemState {
             list_lens: BTreeMap::new(),
             enum_slots: BTreeMap::new(),
             const_objs,
+            unnamed_addr_globals,
             const_obj_handles: BTreeMap::new(),
+            unnamed_addr_handles: BTreeSet::new(),
             agg_handles: BTreeMap::new(),
             agg_slot_handles: BTreeMap::new(),
             agg_fields: BTreeMap::new(),
@@ -468,32 +595,97 @@ impl LlvmMemState {
         }
     }
 
-    pub(super) fn materialize_const_obj(&mut self, sym: &str) -> Option<i64> {
-        if let Some(&existing_hid) = self.const_obj_handles.get(sym) {
+    /// Interns ANY module-level global symbol (`@sym`, including `@.cobj.*` with unsupported
+    /// layouts, `@.unit_enum.*`, `@.str.*`, or user globals) to a single deterministic synthetic
+    /// handle per symbol name, decorating decoded list/unit-enum payloads when available and
+    /// tracking `unnamed_addr` / `local_unnamed_addr` globals whose pointer identity is unspecified!
+    pub(super) fn materialize_global_ptr(&mut self, tok: &str) -> Option<i64> {
+        if !tok.starts_with('@') {
+            return None;
+        }
+        let sym = if let Some((_, decoded)) = scan_llvm_at_symbol(tok, 0) {
+            format!("@{}", decoded)
+        } else {
+            tok.to_string()
+        };
+        if let Some(&existing_hid) = self.const_obj_handles.get(&sym) {
             return Some(existing_hid);
         }
-        let (tag, len, elems) = self.const_objs.get(sym)?.clone();
-        let hid = self.alloc_handle((sym.to_string(), 0));
-        self.const_obj_handles.insert(sym.to_string(), hid);
-        self.enum_tags.insert(hid, tag);
-        self.list_lens.insert(hid, len);
-        for (i, v) in elems.into_iter().enumerate() {
-            let idx = i as i64;
-            self.enum_slots.insert((hid, idx), BvExpr::Const(v));
-            self.slots
-                .insert(Self::slot_key(sym, 5 + idx), BvExpr::Const(v));
+        let hid = self.alloc_handle((sym.clone(), 0));
+        self.const_obj_handles.insert(sym.clone(), hid);
+        if self.unnamed_addr_globals.contains(&sym) {
+            self.unnamed_addr_handles.insert(hid);
+        }
+        if let Some((tag, len, elems)) = self.const_objs.get(&sym).cloned() {
+            self.enum_tags.insert(hid, tag);
+            self.list_lens.insert(hid, len);
+            self.slots.insert(Self::slot_key(&sym, 0), BvExpr::Const(-1));
+            self.slots.insert(Self::slot_key(&sym, 1), BvExpr::Const(tag));
+            self.slots.insert(Self::slot_key(&sym, 2), BvExpr::Const(len));
+            self.slots.insert(Self::slot_key(&sym, 3), BvExpr::Const(len));
+            self.slots.insert(Self::slot_key(&sym, 4), BvExpr::Const(0));
+            for (i, v) in elems.into_iter().enumerate() {
+                let idx = i as i64;
+                self.enum_slots.insert((hid, idx), BvExpr::Const(v));
+                self.slots
+                    .insert(Self::slot_key(&sym, 5 + idx), BvExpr::Const(v));
+            }
+        } else if let Some(tag_str) = sym.strip_prefix("@.unit_enum.")
+            && let Ok(tag) = tag_str.parse::<i64>()
+        {
+            self.enum_tags.insert(hid, tag);
+            self.slots.insert(Self::slot_key(&sym, 0), BvExpr::Const(-1));
+            self.slots.insert(Self::slot_key(&sym, 1), BvExpr::Const(tag));
+            self.slots.insert(Self::slot_key(&sym, 2), BvExpr::Const(0));
+            self.slots.insert(Self::slot_key(&sym, 3), BvExpr::Const(0));
+            self.slots.insert(Self::slot_key(&sym, 4), BvExpr::Const(0));
         }
         Some(hid)
     }
 
-    pub(super) fn materialize_unit_enum(&mut self, sym: &str, tag: i64) -> i64 {
-        if let Some(&existing_hid) = self.const_obj_handles.get(sym) {
-            return existing_hid;
+    /// Returns `true` iff `k` falls within the 64 KiB synthetic address window of any
+    /// `unnamed_addr` / `local_unnamed_addr` global handle.
+    pub(super) fn is_unnamed_addr_const(&self, k: i64) -> bool {
+        if self.unnamed_addr_handles.is_empty() {
+            return false;
         }
-        let hid = self.alloc_handle((sym.to_string(), 0));
-        self.const_obj_handles.insert(sym.to_string(), hid);
-        self.enum_tags.insert(hid, tag);
-        hid
+        if let Some(&base_hid) = self.unnamed_addr_handles.range(..=k).next_back() {
+            let delta = k.wrapping_sub(base_hid);
+            return (0..0x1_0000).contains(&delta);
+        }
+        false
+    }
+
+    /// Returns `true` iff `expr` mentions any synthetic handle belonging to an `unnamed_addr` or
+    /// `local_unnamed_addr` global (recursing through `Ite` / compound ops).
+    pub(super) fn expr_mentions_unnamed_addr(&self, expr: &BvExpr) -> bool {
+        if self.unnamed_addr_handles.is_empty() {
+            return false;
+        }
+        match expr {
+            BvExpr::Const(k) => self.is_unnamed_addr_const(*k),
+            BvExpr::Param(_) => false,
+            BvExpr::Neg(a)
+            | BvExpr::BitNot(a)
+            | BvExpr::BoolNot(a)
+            | BvExpr::FpNeg(a)
+            | BvExpr::CastInt { expr: a, .. }
+            | BvExpr::SignedRangeOverflow { expr: a, .. } => self.expr_mentions_unnamed_addr(a),
+            BvExpr::Bin(_, a, b)
+            | BvExpr::Cmp(_, a, b)
+            | BvExpr::FpBin(_, a, b)
+            | BvExpr::FpCmp(_, a, b)
+            | BvExpr::AddOverflow { lhs: a, rhs: b, .. }
+            | BvExpr::SubOverflow { lhs: a, rhs: b, .. }
+            | BvExpr::MulOverflow { lhs: a, rhs: b, .. } => {
+                self.expr_mentions_unnamed_addr(a) || self.expr_mentions_unnamed_addr(b)
+            }
+            BvExpr::Ite(c, t, e) => {
+                self.expr_mentions_unnamed_addr(c)
+                    || self.expr_mentions_unnamed_addr(t)
+                    || self.expr_mentions_unnamed_addr(e)
+            }
+        }
     }
 
     pub(super) fn alloc_agg_id(&mut self) -> i64 {
@@ -563,9 +755,33 @@ impl LlvmMemState {
         for (k, v) in &other.const_obj_handles {
             self.const_obj_handles.entry(k.clone()).or_insert(*v);
         }
+        for &hid in &other.unnamed_addr_handles {
+            self.unnamed_addr_handles.insert(hid);
+        }
         for (k, v) in &other.slots {
             if k.starts_with('@') {
                 self.slots.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+        }
+    }
+
+    /// Applies heap side effects from a direct callee's output memory back into the caller,
+    /// OVERWRITING mutated heap fields (`enum_slots`, `enum_tags`, `list_lens`, `@`-prefixed
+    /// heap slots) while preserving caller-local `%alloca` slots and `ptr_map`.
+    pub(super) fn apply_callee_heap_from(&mut self, other: &LlvmMemState) {
+        self.merge_heap_from(other);
+        for (&k, &v) in &other.enum_tags {
+            self.enum_tags.insert(k, v);
+        }
+        for (&k, &v) in &other.list_lens {
+            self.list_lens.insert(k, v);
+        }
+        for (&k, v) in &other.enum_slots {
+            self.enum_slots.insert(k, v.clone());
+        }
+        for (k, v) in &other.slots {
+            if k.starts_with('@') {
+                self.slots.insert(k.clone(), v.clone());
             }
         }
     }

@@ -799,70 +799,9 @@ pub(in crate::smt) fn encode_expr_with_mode(
             hi,
             body,
         } => {
-            let mut inner_subst = subst.clone();
-            inner_subst.remove(var);
-            let raw_v_s = smt_ident(var);
-            let v_s = if inner_subst
-                .values()
-                .any(|val| smt_text_mentions_ident(val, &raw_v_s))
-            {
-                let mut used = BTreeSet::new();
-                collect_smt_idents_expr(body, &mut used);
-                for (k, val) in &inner_subst {
-                    used.insert(k.clone());
-                    collect_smt_tokens(val, &mut used);
-                }
-                let fresh = fresh_smt_binder("__tn_q", &used);
-                inner_subst.insert(var.clone(), fresh.clone());
-                fresh
-            } else {
-                raw_v_s
-            };
-            let qsort = var_ty
-                .as_deref()
-                .map(|t| type_to_smt_sort_enum_with_aliases(t, type_aliases))
-                .transpose()?
-                .unwrap_or(SmtSort::Int);
-            let mut inner_sorts = float_vars.clone();
-            if qsort.is_float_like() || qsort.is_ghost_view() {
-                inner_sorts.insert(var.clone(), qsort);
-                inner_sorts.insert(v_s.clone(), qsort);
-            } else {
-                inner_sorts.remove(var);
-                inner_sorts.remove(&v_s);
-            }
-            // Scope integer scalar kinds strictly across the quantifier binder so outer bindings
-            // (e.g. outer `x UInt64`) can NEVER leak into `forall x Int { ... }` body or triggers!
-            let binder_int_sk = if let Some(t) = var_ty.as_deref() {
-                resolve_smt_scalar_kind(t, type_aliases).filter(|sk| sk.is_int())
-            } else {
-                let lk = infer_smt_int_scalar_kind(lo, subst, type_aliases);
-                let hk = infer_smt_int_scalar_kind(hi, subst, type_aliases);
-                match (lk, hk) {
-                    (Some(a), Some(b)) if a == b => Some(a),
-                    _ => None,
-                }
-            };
-            let mut inner_int_kinds = clone_active_int_var_kinds();
-            inner_int_kinds.retain(|k, _| !smt_key_matches_var(k, var) && k != &v_s);
-            if let Some(sk) = binder_int_sk {
-                inner_int_kinds.insert(var.clone(), sk);
-                inner_int_kinds.insert(v_s.clone(), sk);
-            }
-            let body_s = with_active_int_var_kinds(&inner_int_kinds, || {
-                encode_expr_with_float_env_and_aliases(
-                    body,
-                    &inner_subst,
-                    &inner_sorts,
-                    float_fns,
-                    fn_param_sorts,
-                    type_aliases,
-                    default_fp,
-                )
-            })?;
-            let guarded_body = if var_ty.is_some() {
-                body_s
-            } else {
+            // Encode range endpoints first in the OUTER scope so endpoint capture (e.g.
+            // `forall i in 0..i { false }`) is detected BEFORE choosing the SMT binder name!
+            let range_bounds = if var_ty.is_none() {
                 let lo_s = encode_expr_with_float_env_and_aliases(
                     lo,
                     subst,
@@ -881,11 +820,101 @@ pub(in crate::smt) fn encode_expr_with_mode(
                     type_aliases,
                     default_fp,
                 )?;
+                Some((lo_s, hi_s))
+            } else {
+                None
+            };
+            let mut inner_subst = subst.clone();
+            inner_subst.remove(var);
+            let raw_v_s = smt_ident(var);
+            let captures_subst = inner_subst
+                .values()
+                .any(|val| smt_text_mentions_ident(val, &raw_v_s));
+            let captures_bounds = range_bounds.as_ref().is_some_and(|(lo_s, hi_s)| {
+                smt_text_mentions_ident(lo_s, &raw_v_s) || smt_text_mentions_ident(hi_s, &raw_v_s)
+            });
+            let is_fresh_renamed = captures_subst || captures_bounds;
+            let v_s = if is_fresh_renamed {
+                let mut used = BTreeSet::new();
+                collect_smt_idents_expr(body, &mut used);
+                for t in triggers {
+                    collect_smt_idents_expr(t, &mut used);
+                }
+                for (k, val) in &inner_subst {
+                    used.insert(k.clone());
+                    collect_smt_tokens(val, &mut used);
+                }
+                if let Some((lo_s, hi_s)) = &range_bounds {
+                    collect_smt_tokens(lo_s, &mut used);
+                    collect_smt_tokens(hi_s, &mut used);
+                }
+                let fresh = fresh_smt_binder("__tn_q", &used);
+                inner_subst.insert(var.clone(), fresh.clone());
+                fresh
+            } else {
+                raw_v_s
+            };
+            let qsort = var_ty
+                .as_deref()
+                .map(|t| type_to_smt_sort_enum_with_aliases(t, type_aliases))
+                .transpose()?
+                .unwrap_or(SmtSort::Int);
+            let mut inner_sorts = float_vars.clone();
+            if is_fresh_renamed {
+                inner_sorts.remove(&v_s);
+                if qsort.is_float_like() || qsort.is_ghost_view() {
+                    inner_sorts.insert(v_s.clone(), qsort);
+                }
+            } else if qsort.is_float_like() || qsort.is_ghost_view() {
+                inner_sorts.insert(var.clone(), qsort);
+                inner_sorts.insert(v_s.clone(), qsort);
+            } else {
+                inner_sorts.remove(var);
+                inner_sorts.remove(&v_s);
+            }
+            // Scope integer scalar kinds strictly across the quantifier binder:
+            // - Bounded quantifiers (`forall i in lo..hi`) ALWAYS have checker type `Int` (`I64`),
+            //   never inferred from unsigned `lo`/`hi` endpoints!
+            // - When `v_s` is fresh-renamed, preserve outer `var` in `inner_int_kinds` so outer
+            //   substitutions mapping another name -> `var` keep the outer kind, while bound `var`
+            //   maps via `inner_subst` to `v_s` and receives `binder_int_sk`!
+            let binder_int_sk = if let Some(t) = var_ty.as_deref() {
+                resolve_smt_scalar_kind(t, type_aliases).filter(|sk| sk.is_int())
+            } else {
+                Some(taut_syntax::ScalarKind::I64)
+            };
+            let mut inner_int_kinds = clone_active_int_var_kinds();
+            if is_fresh_renamed {
+                inner_int_kinds.remove(&v_s);
+                if let Some(sk) = binder_int_sk {
+                    inner_int_kinds.insert(v_s.clone(), sk);
+                }
+            } else {
+                inner_int_kinds.retain(|k, _| !smt_key_matches_var(k, var) && k != &v_s);
+                if let Some(sk) = binder_int_sk {
+                    inner_int_kinds.insert(var.clone(), sk);
+                    inner_int_kinds.insert(v_s.clone(), sk);
+                }
+            }
+            let body_s = with_active_int_var_kinds(&inner_int_kinds, || {
+                encode_expr_with_float_env_and_aliases(
+                    body,
+                    &inner_subst,
+                    &inner_sorts,
+                    float_fns,
+                    fn_param_sorts,
+                    type_aliases,
+                    default_fp,
+                )
+            })?;
+            let guarded_body = if let Some((lo_s, hi_s)) = range_bounds {
                 if *is_forall {
                     format!("(=> (and (<= {} {}) (< {} {})) {})", lo_s, v_s, v_s, hi_s, body_s)
                 } else {
                     format!("(and (<= {} {}) (< {} {}) {})", lo_s, v_s, v_s, hi_s, body_s)
                 }
+            } else {
+                body_s
             };
             let final_body = if triggers.is_empty() {
                 guarded_body

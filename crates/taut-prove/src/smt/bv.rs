@@ -1765,7 +1765,52 @@ fn sv39_check(ppn UInt64, w Bool, x Bool) UInt64 {
         );
         assert!(
             matches!(try_solve_exact_qfbv(&q_or_i64), Some(SmtOutcome::Counterexample(_))),
-            "P0-04: `(x | 0) >= 0` for signed `Int` MUST be refuted in QF_BV!"
+            "P0-04: `(x | 0) >= 0` for signed `Int` MUST NOT be proved in QF_BV!"
+        );
+
+        // 5. P0-04 Round-5 (Item 1): Bounded quantifier `forall i in lo..hi` ALWAYS has checker
+        //    binder type `Int` (`I64`), NEVER unsigned `UInt64` inferred from `lo`/`hi` endpoints!
+        //    So `forall i in (0 as UInt64)..(1 as UInt64) { (~i) >= 0 }` MUST NOT prove true (`~0 == -1`)!
+        let p_bq = parse("fn bq() Bool { forall i in (0 as UInt64)..(1 as UInt64) { (~i) >= 0 } }")
+            .unwrap();
+        let Item::Fn(fbq) = &p_bq.items[0] else { unreachable!() };
+        let mut q_bq = SmtQuery::new(BTreeMap::new());
+        q_bq.set_goal_expr(fbq.body.tail.as_deref().unwrap(), &BTreeMap::new()).unwrap();
+        assert!(
+            !matches!(q_bq.solve_rendered(), SmtOutcome::Proved),
+            "P0-04 R5 #1: bounded quantifier `forall i in 0u64..1u64 {{ (~i) >= 0 }}` MUST use signed Int binder (~0 == -1)!"
+        );
+
+        // 6. P0-04 Round-5 (Item 1b): Fresh-renamed quantifier binder preserves outer raw-name kind!
+        //    When `subst = {"y": "x"}` where outer `x: UInt64` and inner `forall x Int`, inner `x`
+        //    is fresh-renamed to `__tn_q_0: I64` while `y` -> outer `x: U64` keeps unsigned kind!
+        let p_ren = parse("fn r(y UInt64) Bool { forall x Int { (~y) >= 0 && (x | 0) >= 0 } }")
+            .unwrap();
+        let Item::Fn(fren) = &p_ren.items[0] else { unreachable!() };
+        let mut q_ren = SmtQuery::new(BTreeMap::new());
+        q_ren.declare_int("x");
+        q_ren.set_int_var_kind("x", taut_syntax::ScalarKind::U64);
+        let mut ren_subst = BTreeMap::new();
+        ren_subst.insert("y".to_string(), "x".to_string());
+        q_ren.set_goal_expr(fren.body.tail.as_deref().unwrap(), &ren_subst).unwrap();
+        assert!(
+            !matches!(q_ren.solve_rendered(), SmtOutcome::Proved),
+            "P0-04 R5 #1b: fresh-renamed `forall x Int` MUST NOT inherit outer `x: UInt64`!"
+        );
+
+        // 7. P0-04 Round-5 (Item 2): Bounded quantifier range endpoint capture:
+        //    With `i > 0`, `forall i in 0..i { false }` MUST alpha-rename bound `i` and NEVER
+        //    become vacuously true via `i < i`!
+        let p_cap = parse("fn cap(i Int) Bool { forall i in 0..i { false } }").unwrap();
+        let Item::Fn(fcap) = &p_cap.items[0] else { unreachable!() };
+        let mut q_cap = SmtQuery::new(BTreeMap::new());
+        q_cap.declare_int("i");
+        q_cap.set_int_var_kind("i", taut_syntax::ScalarKind::I64);
+        q_cap.premises.push("(> i 0)".into());
+        q_cap.set_goal_expr(fcap.body.tail.as_deref().unwrap(), &BTreeMap::new()).unwrap();
+        assert!(
+            !matches!(q_cap.solve_rendered(), SmtOutcome::Proved),
+            "P0-04 R5 #2: `forall i in 0..i {{ false }}` with `i > 0` MUST alpha-rename bound `i` and NEVER prove vacuously!"
         );
     }
 }
