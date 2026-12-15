@@ -1,13 +1,13 @@
 use super::llvm_eval::{
-    LlvmMemState, TvLlvmFn, check_unnamed_addr_binop, check_unnamed_addr_cast,
-    check_unnamed_addr_icmp, eval_llvm_agg_load, eval_llvm_agg_store,
+    LlvmMemState, TvLlvmFn, canon_llvm_local_sym, check_unnamed_addr_binop,
+    check_unnamed_addr_cast, check_unnamed_addr_icmp, eval_llvm_agg_load, eval_llvm_agg_store,
     eval_llvm_block_with_assumes, eval_llvm_extractvalue, eval_llvm_gep, eval_llvm_insertvalue,
     eval_llvm_ptrtoint, eval_llvm_select, extract_llvm_ptr_operand, is_llvm_overflow_trap_block,
     is_llvm_preempt_poll_rhs, parse_llvm_bv64_bits, parse_llvm_direct_call, parse_llvm_operand,
     record_llvm_cast_flag_definedness, record_llvm_div_rem_definedness,
     record_llvm_icmp_samesign_definedness, scan_llvm_token, split_llvm_assignment,
     split_top_level_commas, strip_llvm_metadata, try_eval_llvm_intrinsic,
-    try_eval_llvm_overflow_op_with_flag,
+    try_eval_llvm_overflow_op_with_flag, try_match_canonical_preempt_poll,
 };
 use super::mir_eval::TvMirCtx;
 use super::*;
@@ -130,7 +130,10 @@ fn eval_llvm_segment_block(
     let lines = blocks
         .get(label)
         .ok_or_else(|| format!("missing LLVM block `%{}`", label))?;
-    for raw_line in lines {
+    let mut idx = 0usize;
+    while idx < lines.len() {
+        let raw_line = &lines[idx];
+        idx += 1;
         let line = strip_llvm_metadata(raw_line);
         let line_no_tail = line
             .strip_prefix("tail ")
@@ -496,19 +499,12 @@ fn eval_llvm_segment_block(
                 let v = parse_llvm_operand(val_tok, &regs)?.simplify();
                 let tainted = mem.is_operand_unnamed_addr(val_tok, &v);
                 let (base, off) = mem.resolve_ptr(ptr_tok);
-                let key = LlvmMemState::slot_key(&base, off);
-                mem.invalidate_agg_slots_for_base(&base);
-                mem.slots.insert(key.clone(), v);
-                if tainted {
-                    mem.unnamed_addr_slots.insert(key);
-                } else {
-                    mem.unnamed_addr_slots.remove(&key);
-                }
+                mem.write_scalar_slot(&base, off, v, tainted);
                 continue;
             }
         }
         if let Some((lhs, rhs)) = split_llvm_assignment(line) {
-            let dst = lhs.trim().to_string();
+            let dst = canon_llvm_local_sym(lhs);
             let rhs = rhs.trim();
             if let Some(ov_res) = try_eval_llvm_overflow_op_with_flag(rhs, &regs, &ov_flags, &mem) {
                 let (val, flag_opt, val_tainted) = ov_res?;
@@ -779,19 +775,16 @@ fn eval_llvm_segment_block(
                 if sym == "__tn_record_set" && cargs.len() == 3 {
                     if let (BvExpr::Const(hid), BvExpr::Const(fidx)) = (&cargs[0], &cargs[1]) {
                         if let Some((base, off)) = mem.ptr_handles.get(hid).cloned() {
-                            let sk = LlvmMemState::slot_key(&base, off + 5 + *fidx);
-                            mem.slots.insert(sk.clone(), cargs[2].clone());
-                            if arg_taints.get(2).copied().unwrap_or(false) {
-                                mem.unnamed_addr_slots.insert(sk);
-                            } else {
-                                mem.unnamed_addr_slots.remove(&sk);
-                            }
+                            let vt = arg_taints.get(2).copied().unwrap_or(false);
+                            mem.write_scalar_slot(&base, off + 5 + *fidx, cargs[2].clone(), vt);
                             regs.insert(dst, BvExpr::Const(0));
                             continue;
                         }
                     }
                 }
-                if let Some(iv_res) = try_eval_llvm_intrinsic(&sym, &cargs) {
+                if let Some(iv_res) =
+                    try_eval_llvm_intrinsic(&sym, &cargs, &path_cond, assume_checks)
+                {
                     let iv = iv_res?;
                     if arg_taints.iter().any(|&t| t)
                         || cargs.iter().any(|a| mem.expr_mentions_unnamed_addr(a))
@@ -811,6 +804,8 @@ fn eval_llvm_segment_block(
                         cmem.ptr_map.clear();
                         cmem.unnamed_addr_regs.clear();
                         cmem.wide65_regs.clear();
+                        cmem.invalidated_scalar_bases.clear();
+                        cmem.invalidated_agg_bases.clear();
                         for ((p, av), &tainted) in callee_fn
                             .params
                             .iter()
@@ -855,8 +850,17 @@ fn eval_llvm_segment_block(
                 return Err(format!("unsupported LLVM call `@{}` in cutpoint", sym));
             }
             if is_llvm_preempt_poll_rhs(rhs) {
-                regs.insert(dst, BvExpr::Const(0));
-                continue;
+                if let Some(cont_lbl) =
+                    try_match_canonical_preempt_poll(blocks, label, lines, idx, &dst)
+                {
+                    cur_label = cont_lbl;
+                    depth += 1;
+                    continue 'cfg;
+                }
+                return Err(format!(
+                    "{}non-safepoint load from mutable global `@taut_preempt_flag` cannot be folded to 0 (fail closed)",
+                    TV_HARD_FAIL_PREFIX
+                ));
             }
             if let Some(rest) = rhs.strip_prefix("insertvalue ") {
                 if eval_llvm_insertvalue(rest, &dst, &mut regs, &mut mem)? {
@@ -877,7 +881,11 @@ fn eval_llvm_segment_block(
                     let ptr_tok = extract_llvm_ptr_operand(parts[1], line)?;
                     let (base, off) = mem.resolve_ptr(ptr_tok);
                     let key = LlvmMemState::slot_key(&base, off);
-                    if base.starts_with('@') && !mem.slots.contains_key(&key) {
+                    if base.starts_with('@')
+                        && !mem.slots.contains_key(&key)
+                        && !mem.has_agg_slot_for_base(&base)
+                        && !mem.invalidated_scalar_bases.contains(&base)
+                    {
                         let _ = mem.materialize_global_ptr_ex(&base);
                     }
                     if let Some(v) = mem.slots.get(&key).cloned() {
@@ -890,6 +898,12 @@ fn eval_llvm_segment_block(
                     if mem.has_agg_slot_for_base(&base) {
                         return Err(format!(
                             "{}scalar load from aggregate-clobbered slot `{}`",
+                            TV_HARD_FAIL_PREFIX, ptr_tok
+                        ));
+                    }
+                    if mem.invalidated_scalar_bases.contains(&base) {
+                        return Err(format!(
+                            "{}scalar load from invalidated slot `{}`",
                             TV_HARD_FAIL_PREFIX, ptr_tok
                         ));
                     }
@@ -967,7 +981,7 @@ fn eval_llvm_segment_block(
                     )
                 {
                     let v = parse_llvm_operand(toks[1], &regs)?;
-                    let tainted = (toks[1].trim_end_matches(',') == dst && prev_dst_tainted)
+                    let tainted = (canon_llvm_local_sym(toks[1]) == dst && prev_dst_tainted)
                         || mem.is_operand_unnamed_addr(toks[1], &v);
                     mem.set_reg_unnamed_addr(&dst, tainted);
                     regs.insert(dst, v);

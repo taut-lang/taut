@@ -1895,6 +1895,14 @@ end M
             "normal-string-with-r-quote",
             "namespace M\ndef P : Prop := True\ndef s := \"hello r\"\naxiom hidden : False\n-- \"\ntheorem t : P := True.intro\nend M\n",
         ),
+        (
+            "bang-r-raw-string",
+            "namespace M\ndef P : Prop := False\ndef s := !r\"\\\".isEmpty\naxiom hidden : False\n-- \"\ntheorem t : P := hidden\nend M\n",
+        ),
+        (
+            "bang-r##-raw-string",
+            "namespace M\ndef P : Prop := False\ndef s := !r##\"\\\"##.isEmpty\naxiom hidden : False\n-- \"##\ntheorem t : P := hidden\nend M\n",
+        ),
     ] {
         fs::write(tmp_hijack.join("Hijack.lean"), raw_spec).unwrap();
         let rep_raw = super::audit::verify_lean4_certificates_dir_inner(
@@ -1906,11 +1914,77 @@ end M
         let raw_errs = rep_raw.failed.join("\n");
         assert!(
             !rep_raw.ok && raw_errs.contains("forbidden incomplete/unsound Lean 4 token `axiom`"),
-            "VF-15 R7 raw string ({}): `axiom hidden : False` after raw string MUST be rejected: {:?}",
+            "VF-15 R7/R8 raw string ({}): `axiom hidden : False` after raw string MUST be rejected: {:?}",
             label,
             rep_raw
         );
     }
+
+    // Case 6k (Round-8 Guillemet Attribute Bypass): `@[«implemented_by» alt]` is semantically
+    // active in Lean 4 and MUST be rejected fail-closed by D-12 forbidden-token scanning!
+    let guillemet_impl_by_spec = r#"namespace M
+def P : Prop := True
+def alt : Nat := 2
+@[«implemented_by» alt]
+def orig : Nat := 1
+theorem t : P := True.intro
+end M
+"#;
+    fs::write(tmp_hijack.join("Hijack.lean"), guillemet_impl_by_spec).unwrap();
+    let rep_gib = super::audit::verify_lean4_certificates_dir_inner(
+        &tmp_hijack,
+        false,
+        std::ffi::OsStr::new("taut_nonexistent_lean_binary_for_static_test"),
+    )
+    .expect("audit on @[«implemented_by» alt] returns report");
+    let gib_errs = rep_gib.failed.join("\n");
+    assert!(
+        !rep_gib.ok
+            && gib_errs.contains("forbidden incomplete/unsound Lean 4 token `implemented_by`"),
+        "VF-15 R8 #2: `@[«implemented_by» alt]` MUST be rejected fail-closed: {:?}",
+        rep_gib
+    );
+
+    // Case 6l (Round-8 Legitimate `«where»` Theorem): Lean 4 prints `M.«where»` as `M.where` in
+    // `#print axioms`, so a legitimate guillemet-escaped keyword theorem MUST pass live audit!
+    let where_stmt = "theorem «where» : True";
+    let where_manifest = Lean4Manifest {
+        format: LEAN4_BRIDGE_FORMAT.to_string(),
+        module_name: "M".to_string(),
+        spec_file: "WhereOk.lean".to_string(),
+        obligations: vec![Lean4ObligationEntry {
+            obligation_id: "where_thm".to_string(),
+            fn_name: "where".to_string(),
+            kind: "ensures".to_string(),
+            lean_theorem_name: "«where»".to_string(),
+            lean_statement: where_stmt.to_string(),
+            statement_sha256: sha256_hex(where_stmt),
+        }],
+    };
+    let tmp_where = std::env::temp_dir().join(format!(
+        "taut_lean4_where_ok_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp_where);
+    fs::create_dir_all(&tmp_where).unwrap();
+    fs::write(
+        tmp_where.join("lean4_manifest.json"),
+        serde_json::to_string_pretty(&where_manifest).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        tmp_where.join("WhereOk.lean"),
+        "namespace M\ntheorem «where» : True := True.intro\nend M\n",
+    )
+    .unwrap();
+    let rep_where = verify_lean4_certificates_dir(&tmp_where)
+        .expect("audit on legitimate `theorem «where»` returns report");
+    assert!(
+        rep_where.ok && rep_where.verified == 1,
+        "VF-15 R8 #5: legitimate `theorem «where» : True` MUST pass static + live Lean kernel audit: {:?}",
+        rep_where
+    );
+    let _ = fs::remove_dir_all(&tmp_where);
     let _ = fs::remove_dir_all(&tmp_hijack);
 
     let _ = fs::remove_dir_all(&tmp);

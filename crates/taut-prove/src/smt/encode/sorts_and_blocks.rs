@@ -623,8 +623,9 @@ pub(in crate::smt) fn block_float_sort(
                     ieee_fp_mode,
                     literal_fp,
                 );
-                cur_subst.retain(|k, _| !smt_key_matches_var(k, name));
-                cur_floats.retain(|k, _| !smt_key_matches_var(k, name));
+                let binder = smt_ident(name);
+                cur_subst.retain(|k, _| !smt_key_matches_var_or_ident(k, name, &binder));
+                cur_floats.retain(|k, _| !smt_key_matches_var_or_ident(k, name, &binder));
                 if let Some(s) = fs {
                     cur_floats.insert(name.clone(), s);
                 }

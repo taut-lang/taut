@@ -1169,8 +1169,67 @@ fn pick_fresh_alpha(var: &str, avoid: &mut BTreeSet<String>) -> String {
     }
 }
 
+fn type_expr_is_definitely_non_callable(ty: &TypeExpr) -> bool {
+    match ty {
+        TypeExpr::Named { name, .. } => matches!(
+            name.as_str(),
+            "Int"
+                | "Int8"
+                | "Int16"
+                | "Int32"
+                | "Int64"
+                | "UInt8"
+                | "UInt16"
+                | "UInt32"
+                | "UInt64"
+                | "Byte"
+                | "CInt"
+                | "CUInt"
+                | "Float"
+                | "Float16"
+                | "BFloat16"
+                | "Float32"
+                | "Float64"
+                | "Bool"
+                | "Char"
+                | "Text"
+                | "Unit"
+                | "List"
+                | "Option"
+                | "Result"
+                | "Map"
+                | "Set"
+                | "Bytes"
+                | "Range"
+        ),
+        TypeExpr::Tuple(_, _) | TypeExpr::Array { .. } => true,
+        _ => false,
+    }
+}
+
+fn expr_is_definitely_non_callable(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Str(_)
+        | ExprKind::CStr(_)
+        | ExprKind::ByteStr(_)
+        | ExprKind::List(_)
+        | ExprKind::Tuple(_)
+        | ExprKind::ArrayRepeat { .. }
+        | ExprKind::Binary { .. }
+        | ExprKind::Unary { .. }
+        | ExprKind::Range { .. }
+        | ExprKind::Quantifier { .. } => true,
+        ExprKind::Cast { ty, .. } => type_expr_is_definitely_non_callable(ty),
+        _ => false,
+    }
+}
+
 fn bind_capture_avoiding_batch(
     names: &[String],
+    callable_flags: &[bool],
     span: Span,
     rest_stmts: &[Stmt],
     rest_tail: Option<&Expr>,
@@ -1203,7 +1262,7 @@ fn bind_capture_avoiding_batch(
         collect_idents_in_expr(e, &mut avoid);
     }
     let mut out = Vec::with_capacity(names.len());
-    for n in names {
+    for (idx, n) in names.iter().enumerate() {
         if n != "_" && repl_idents.contains(n) {
             let fresh = pick_fresh_alpha(n, &mut avoid);
             cur_map.insert(
@@ -1214,7 +1273,9 @@ fn bind_capture_avoiding_batch(
                     id: Default::default(),
                 },
             );
-            binder_renames.insert(n.clone(), fresh.clone());
+            if callable_flags.get(idx).copied().unwrap_or(false) {
+                binder_renames.insert(n.clone(), fresh.clone());
+            }
             out.push(fresh);
         } else {
             out.push(n.clone());
@@ -1326,8 +1387,14 @@ fn substitute_block_idents_inner(
                 span,
             } => {
                 let new_val = substitute_expr_idents_inner(value, &cur_map, &cur_renames);
+                let is_callable = if let Some(t) = ty {
+                    !type_expr_is_definitely_non_callable(t)
+                } else {
+                    !expr_is_definitely_non_callable(value)
+                };
                 let new_name = bind_capture_avoiding_batch(
                     std::slice::from_ref(name),
+                    &[is_callable],
                     *span,
                     rest_stmts,
                     rest_tail,
@@ -1353,8 +1420,15 @@ fn substitute_block_idents_inner(
                 span,
             } => {
                 let new_val = substitute_expr_idents_inner(value, &cur_map, &cur_renames);
+                let callable_flags: Vec<bool> = match &value.kind {
+                    ExprKind::Tuple(elems) => (0..names.len())
+                        .map(|i| elems.get(i).is_none_or(|e| !expr_is_definitely_non_callable(e)))
+                        .collect(),
+                    _ => vec![true; names.len()],
+                };
                 let new_names = bind_capture_avoiding_batch(
                     names,
+                    &callable_flags,
                     *span,
                     rest_stmts,
                     rest_tail,
@@ -1450,10 +1524,12 @@ fn substitute_block_idents_inner(
                 if let Some(d) = decreases.as_deref() {
                     extra_exprs.push(d);
                 }
+                let iter_is_range = matches!(iter.kind, ExprKind::Range { .. });
                 let new_binding = match binding {
                     ForBinding::Ident(v) => ForBinding::Ident(
                         bind_capture_avoiding_batch(
                             std::slice::from_ref(v),
+                            &[!iter_is_range],
                             *span,
                             &body.stmts,
                             body.tail.as_deref(),
@@ -1466,6 +1542,7 @@ fn substitute_block_idents_inner(
                     ),
                     ForBinding::Tuple(vs) => ForBinding::Tuple(bind_capture_avoiding_batch(
                         vs,
+                        &vec![!iter_is_range; vs.len()],
                         *span,
                         &body.stmts,
                         body.tail.as_deref(),
@@ -1596,6 +1673,7 @@ fn substitute_expr_idents_inner(
             extra.push(body.as_ref());
             let new_var = bind_capture_avoiding_batch(
                 std::slice::from_ref(var),
+                &[false],
                 expr.span,
                 &[],
                 None,
@@ -1626,8 +1704,13 @@ fn substitute_expr_idents_inner(
             let mut lam_map = map.clone();
             let mut lam_renames = binder_renames.clone();
             let pnames: Vec<String> = params.iter().map(|p| p.name.clone()).collect();
+            let pcallable: Vec<bool> = params
+                .iter()
+                .map(|p| p.ty.as_ref().is_none_or(|t| !type_expr_is_definitely_non_callable(t)))
+                .collect();
             let new_names = bind_capture_avoiding_batch(
                 &pnames,
+                &pcallable,
                 expr.span,
                 &[],
                 Some(body.as_ref()),
@@ -1651,10 +1734,10 @@ fn substitute_expr_idents_inner(
             }
         }
         ExprKind::Call { callee, args } => {
-            // DEF-87 + R7 P0-2: Preserve direct free-function `Ident` callees against ordinary
-            // parameter substitutions, while ALWAYS applying lexical alpha-renames (`binder_renames`)
-            // so callable lambda/pattern/local binders (`|n fn(Int) Int| n(x)`) stay bound to their
-            // alpha-renamed parameter!
+            // DEF-87 + R7/R8 P0-2: Preserve direct free-function `Ident` callees and ALL
+            // `GenericInst` callees (`n[Int](x)` always resolves to a generic free function!)
+            // against ordinary parameter substitutions and non-callable local binders (`let n = 0`),
+            // while applying `binder_renames` ONLY for genuinely callable lexical binders!
             let new_callee = match &callee.kind {
                 ExprKind::Ident(cname) => {
                     if let Some(renamed) = binder_renames.get(cname) {
@@ -1671,24 +1754,7 @@ fn substitute_expr_idents_inner(
                     expr: inner,
                     type_args,
                 } => match &inner.kind {
-                    ExprKind::Ident(cname) => {
-                        if let Some(renamed) = binder_renames.get(cname) {
-                            Box::new(Expr {
-                                kind: ExprKind::GenericInst {
-                                    expr: Box::new(Expr {
-                                        kind: ExprKind::Ident(renamed.clone()),
-                                        span: inner.span,
-                                        id: Default::default(),
-                                    }),
-                                    type_args: type_args.clone(),
-                                },
-                                span: callee.span,
-                                id: Default::default(),
-                            })
-                        } else {
-                            callee.clone()
-                        }
-                    }
+                    ExprKind::Ident(_) => callee.clone(),
                     _ => Box::new(Expr {
                         kind: ExprKind::GenericInst {
                             expr: Box::new(substitute_expr_idents_inner(inner, map, binder_renames)),
@@ -1737,8 +1803,10 @@ fn substitute_expr_idents_inner(
                     if let Some(g) = &arm.guard {
                         extra.push(g);
                     }
+                    let pat_callable = vec![!expr_is_definitely_non_callable(scrutinee); pat_binders.len()];
                     let new_binders = bind_capture_avoiding_batch(
                         &pat_binders,
+                        &pat_callable,
                         arm.span,
                         &[],
                         None,
@@ -1805,6 +1873,7 @@ fn substitute_expr_idents_inner(
             let mut loop_renames = binder_renames.clone();
             let new_binding = bind_capture_avoiding_batch(
                 std::slice::from_ref(binding),
+                &[false],
                 expr.span,
                 &body.stmts,
                 body.tail.as_deref(),
@@ -1827,9 +1896,12 @@ fn substitute_expr_idents_inner(
         ExprKind::GenericInst {
             expr: inner,
             type_args,
-        } => ExprKind::GenericInst {
-            expr: Box::new(substitute_expr_idents_inner(inner, map, binder_renames)),
-            type_args: type_args.clone(),
+        } => match &inner.kind {
+            ExprKind::Ident(_) => expr.kind.clone(),
+            _ => ExprKind::GenericInst {
+                expr: Box::new(substitute_expr_idents_inner(inner, map, binder_renames)),
+                type_args: type_args.clone(),
+            },
         },
         ExprKind::MacroCall { name, args } => ExprKind::MacroCall {
             name: name.clone(),
@@ -2055,6 +2127,55 @@ mod subst_capture_tests {
             "R7 P0-2: callable pattern `n(x)` MUST become `{}(n)`, got: {:?}",
             pat_n,
             arms[0].body.kind
+        );
+
+        // 7. Round-8 P0-2: Non-callable local `let n = 0; n(x) + n` and generic free call
+        //    `let n = g; n[Int](x)` MUST NOT rewrite the free function callee `n`!
+        let p_free_same = taut_syntax::parse(
+            "fn f(x Int) Int { let n = 0\n n(x) + n }",
+        )
+        .unwrap();
+        let Item::Fn(ffree) = &p_free_same.items[0] else { unreachable!() };
+        let free_blk = substitute_block_idents(&ffree.body, &map);
+        let Stmt::Let { name: free_loc_n, .. } = &free_blk.stmts[0] else { unreachable!() };
+        assert!(
+            free_loc_n != "n" && free_loc_n.starts_with("__alpha_n_"),
+            "R8 P0-2: non-callable `let n = 0` MUST still alpha-rename its binder, got: {}",
+            free_loc_n
+        );
+        let ExprKind::Binary { left: f_lhs, right: f_rhs, .. } = &free_blk.tail.as_deref().unwrap().kind else {
+            unreachable!()
+        };
+        assert!(
+            matches!(&f_lhs.kind, ExprKind::Call { callee, args } if matches!(&callee.kind, ExprKind::Ident(c) if c == "n") && matches!(&args[0].value.kind, ExprKind::Ident(a) if a == "n")),
+            "R8 P0-2: same-name free function call `n(x)` after non-callable `let n = 0` MUST stay `n(n)`, got: {:?}",
+            f_lhs.kind
+        );
+        assert!(
+            matches!(&f_rhs.kind, ExprKind::Ident(v) if v == free_loc_n),
+            "R8 P0-2: value use of `n` after `let n = 0` MUST still rename to `{}`, got: {:?}",
+            free_loc_n,
+            f_rhs.kind
+        );
+
+        let p_gen = taut_syntax::parse(
+            "fn f(x Int, g fn(Int) Int) Int { let n = g\n n[Int](x) }",
+        )
+        .unwrap();
+        let Item::Fn(fgen) = &p_gen.items[0] else { unreachable!() };
+        let gen_blk = substitute_block_idents(&fgen.body, &map);
+        let ExprKind::Call { callee: gen_callee, args: gen_args } = &gen_blk.tail.as_deref().unwrap().kind else {
+            unreachable!()
+        };
+        assert!(
+            matches!(&gen_callee.kind, ExprKind::GenericInst { expr, .. } if matches!(&expr.kind, ExprKind::Ident(c) if c == "n")),
+            "R8 P0-2: generic free call `n[Int](x)` MUST NEVER rename callee `n`, got: {:?}",
+            gen_callee.kind
+        );
+        assert!(
+            matches!(&gen_args[0].value.kind, ExprKind::Ident(a) if a == "n"),
+            "R8 P0-2: generic call arg `x` MUST substitute to `n`, got: {:?}",
+            gen_args[0].value.kind
         );
     }
 }

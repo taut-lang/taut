@@ -86,8 +86,7 @@ fn scan_lean_raw_string_open(src: &str, start: usize) -> Option<(usize, usize)> 
     }
     if start > 0
         && let Some(prev_ch) = src[..start].chars().next_back()
-        && (prev_ch.is_alphanumeric()
-            || matches!(prev_ch, '_' | '\'' | '?' | '!' | '»'))
+        && (prev_ch.is_alphanumeric() || matches!(prev_ch, '_' | '\'' | '»'))
     {
         return None;
     }
@@ -533,9 +532,13 @@ pub(super) fn contains_unsound_lean_token(src: &str) -> Option<&'static str> {
         "unsafe",
         "implemented_by",
         "extern",
+        "csimp",
         "native_decide",
     ];
-    let stripped = blank_guillemet_interiors(&strip_lean_comments_ex(src, true));
+    // Strip comments and blank string/raw-string/char literals, while intentionally KEEPING
+    // guillemet-escaped identifiers (`«implemented_by»`, `«extern»`, etc.) visible so attributes
+    // like `@[«implemented_by» alt]` can NEVER bypass D-12 forbidden-token checks!
+    let stripped = strip_lean_comments_ex(src, true);
     for line in stripped.lines() {
         let mut word = String::new();
         for ch in line.chars() {
@@ -923,6 +926,9 @@ pub(super) fn verify_lean4_certificates_dir_inner(
                             normalized_lines.push(trimmed.to_string());
                         }
                     }
+                    // Normalize guillemets (`M.«where»` -> `M.where`) because Lean 4 strips
+                    // guillemets when pretty-printing qualified theorem names in `#print axioms`.
+                    let norm_lean_name = |s: &str| s.replace(['«', '»'], "");
                     for trimmed in &normalized_lines {
                         if let Some(rest) = trimmed.strip_prefix('\'')
                             && let Some(end_q) = rest.find('\'')
@@ -930,7 +936,7 @@ pub(super) fn verify_lean4_certificates_dir_inner(
                             let thm = &rest[..end_q];
                             let tail = rest[end_q + 1..].trim();
                             if tail == "does not depend on any axioms" {
-                                clean_thms.insert(thm.to_string());
+                                clean_thms.insert(norm_lean_name(thm));
                             } else if let Some(ax_body) = tail
                                 .strip_prefix("depends on axioms: [")
                                 .and_then(|s| s.strip_suffix(']'))
@@ -941,7 +947,7 @@ pub(super) fn verify_lean4_certificates_dir_inner(
                                     .filter(|a| !a.is_empty() && !ALLOWED_AXIOMS.contains(a))
                                     .collect();
                                 if bad_axioms.is_empty() {
-                                    clean_thms.insert(thm.to_string());
+                                    clean_thms.insert(norm_lean_name(thm));
                                 } else {
                                     failed.push(format!(
                                         "lean4 kernel axiom audit rejected `{}`: forbidden axiom(s) [{}]",
@@ -953,7 +959,7 @@ pub(super) fn verify_lean4_certificates_dir_inner(
                         }
                     }
                     for (obl_id, thm_ref, _) in &expected_kernel_checks {
-                        if !clean_thms.contains(thm_ref) {
+                        if !clean_thms.contains(&norm_lean_name(thm_ref)) {
                             failed.push(format!(
                                 "{}: lean4 kernel `#print axioms` did not certify `{}`",
                                 obl_id, thm_ref

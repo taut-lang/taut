@@ -707,6 +707,7 @@ pub(super) fn bv_and_bool(a: BvExpr, b: BvExpr) -> BvExpr {
 }
 
 mod llvm_eval;
+mod llvm_intrinsics;
 mod llvm_ir_parse;
 mod loop_cutpoint;
 mod loop_cutpoint_mir;

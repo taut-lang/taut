@@ -222,20 +222,27 @@ exit:
     // -------------------------------------------------------------------------
     // 4. Item #10: Quoted assignment destination embedding ` = call ... @llvm.sadd...`
     //    MUST split outside quotes so indirect `call i64 %fp()` is NEVER spoofed!
+    //    (Uses `ptr %fp` param — NO `inttoptr i64 0` — so the quoted LHS spoof is
+    //    the SOLE thing being tested!)
     // -------------------------------------------------------------------------
+    let zero_fp_prog = taut_syntax::parse("pub fn ret_zero_fp(fp Int) Int { 0 }\n").unwrap();
     let quoted_lhs_spoof_ir = r#"
-define i64 @taut_fn_ret_zero() {
+define i64 @taut_fn_ret_zero_fp(ptr %fp) {
 entry:
-  %fp = inttoptr i64 0 to ptr
   %"x = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 0, i64 0)" = call i64 %fp()
   ret i64 0
 }
 "#;
     let rep_qlhs =
-        validate_program_lowering_with_opts(&zero_prog, quoted_lhs_spoof_ir, true).unwrap();
+        validate_program_lowering_with_opts(&zero_fp_prog, quoted_lhs_spoof_ir, true).unwrap();
     assert!(
-        !rep_qlhs.ok && rep_qlhs.failed == 1,
-        "R7 Part B #10: quoted LHS embedding `= call ... @llvm.sadd.with.overflow.i64` MUST fail closed: {:?}",
+        !rep_qlhs.ok
+            && rep_qlhs.failed == 1
+            && matches!(
+                &rep_qlhs.functions[0].status,
+                TvStatus::Mismatch { counterexample } if counterexample.contains("call i64 %fp()")
+            ),
+        "R7 Part B #10: quoted LHS embedding `= call ... @llvm.sadd.with.overflow.i64` MUST reject `call i64 %fp()`: {:?}",
         rep_qlhs
     );
 
@@ -629,5 +636,383 @@ entry:
         !rep_i65_sh.ok && rep_i65_sh.failed == 1,
         "R7 Part B i65: `lshr i65 ..., 65` MUST fail closed on shift-width poison: {:?}",
         rep_i65_sh
+    );
+}
+
+#[test]
+fn tv_round8_blocks_all_seven_codex_part_b_items() {
+    let zero_prog = taut_syntax::parse("pub fn ret_zero() Int { 0 }\n").unwrap();
+    let one_prog = taut_syntax::parse("pub fn ret_one() Int { 1 }\n").unwrap();
+    let seven_prog = taut_syntax::parse("pub fn ret_seven() Int { 7 }\n").unwrap();
+    let fortytwo_prog = taut_syntax::parse("pub fn ret_42() Int { 42 }\n").unwrap();
+    let cond_one_prog = taut_syntax::parse("pub fn cond_one(c Int) Int { 1 }\n").unwrap();
+    let min_i64_prog =
+        taut_syntax::parse("pub fn ret_min() Int { -9223372036854775807 - 1 }\n").unwrap();
+
+    // -------------------------------------------------------------------------
+    // #6a: Scalar `store` through `inttoptr` + `getelementptr` into payload word 5
+    //      of a `taut_rc_alloc` object MUST update `enum_slots` so `__tn_slot_get`
+    //      observes `7` (NEVER stale `0`!).
+    // -------------------------------------------------------------------------
+    let gep_store_slot_get_ir = r#"
+define i64 @taut_fn_ret_zero() {
+entry:
+  %h = call i64 @taut_rc_alloc(i64 0, i64 1)
+  %p = inttoptr i64 %h to ptr
+  %q = getelementptr i64, ptr %p, i64 5
+  store i64 7, ptr %q, align 8
+  %v = call i64 @__tn_slot_get(i64 %h, i64 0)
+  ret i64 %v
+}
+"#;
+    let rep_6a_bad =
+        validate_program_lowering_with_opts(&zero_prog, gep_store_slot_get_ir, true).unwrap();
+    assert!(
+        !rep_6a_bad.ok && rep_6a_bad.failed == 1,
+        "R8 #6a: GEP scalar store into payload word 5 MUST NOT read stale 0: {:?}",
+        rep_6a_bad
+    );
+    let gep_store_slot_get_ok_ir =
+        gep_store_slot_get_ir.replace("@taut_fn_ret_zero", "@taut_fn_ret_seven");
+    let rep_6a_ok =
+        validate_program_lowering_with_opts(&seven_prog, &gep_store_slot_get_ok_ir, true).unwrap();
+    assert!(
+        rep_6a_ok.ok && rep_6a_ok.proved == 1,
+        "R8 #6a: GEP scalar store into payload word 5 MUST prove equal to 7: {:?}",
+        rep_6a_ok
+    );
+
+    // -------------------------------------------------------------------------
+    // #6b: One-sided conditional write to mutable global `@g` in a callee (untouched
+    //      on the else arm) MUST NOT be copied unconditionally across branch merge!
+    // -------------------------------------------------------------------------
+    let onesided_global_ir = r#"
+@g = internal global i64 0
+
+define internal i64 @taut_fn_helper_6b(i64 %c) {
+entry:
+  %nz = icmp ne i64 %c, 0
+  br i1 %nz, label %then, label %else
+then:
+  store i64 1, ptr @g, align 8
+  ret i64 0
+else:
+  ret i64 0
+}
+
+define i64 @taut_fn_cond_one(i64 %c) {
+entry:
+  %u = call i64 @taut_fn_helper_6b(i64 %c)
+  %v = load i64, ptr @g, align 8
+  ret i64 %v
+}
+"#;
+    let rep_6b =
+        validate_program_lowering_with_opts(&cond_one_prog, onesided_global_ir, true).unwrap();
+    assert!(
+        !rep_6b.ok
+            && rep_6b.failed == 1
+            && matches!(
+                &rep_6b.functions[0].status,
+                TvStatus::Mismatch { counterexample } if counterexample.contains("invalidated slot")
+            ),
+        "R8 #6b: one-sided callee write to mutable global `@g` MUST NOT prove equal to 1: {:?}",
+        rep_6b
+    );
+
+    // -------------------------------------------------------------------------
+    // #8a: Quoted local alias `%"slot"` on a scalar `store` MUST invalidate `%slot`'s
+    //      aggregate slot so a subsequent aggregate `load` fails closed!
+    // -------------------------------------------------------------------------
+    let quoted_slot_alias_ir = r#"
+define i64 @taut_fn_ret_42() {
+entry:
+  %slot = alloca { i64, i1 }, align 8
+  %a0 = insertvalue { i64, i1 } zeroinitializer, i64 42, 0
+  store { i64, i1 } %a0, ptr %slot, align 8
+  store i64 7, ptr %"slot", align 8
+  %a1 = load { i64, i1 }, ptr %slot, align 8
+  %v = extractvalue { i64, i1 } %a1, 0
+  ret i64 %v
+}
+"#;
+    let rep_8a =
+        validate_program_lowering_with_opts(&fortytwo_prog, quoted_slot_alias_ir, true).unwrap();
+    assert!(
+        !rep_8a.ok
+            && rep_8a.failed == 1
+            && matches!(
+                &rep_8a.functions[0].status,
+                TvStatus::Mismatch { counterexample } if counterexample.contains("scalar-clobbered")
+            ),
+        "R8 #8a: scalar store through quoted alias `%\"slot\"` MUST invalidate aggregate `%slot`: {:?}",
+        rep_8a
+    );
+
+    // -------------------------------------------------------------------------
+    // #8b: Interprocedural aggregate store into global `@g_agg` inside a callee MUST
+    //      invalidate the caller's prior scalar slot at `@g_agg`!
+    // -------------------------------------------------------------------------
+    let callee_agg_clobber_ir = r#"
+@g_agg = internal global { i64, i1 } zeroinitializer
+
+define internal i64 @taut_fn_clobber_g() {
+entry:
+  %a0 = insertvalue { i64, i1 } zeroinitializer, i64 42, 0
+  store { i64, i1 } %a0, ptr @g_agg, align 8
+  ret i64 0
+}
+
+define i64 @taut_fn_ret_seven() {
+entry:
+  store i64 7, ptr @g_agg, align 8
+  %u = call i64 @taut_fn_clobber_g()
+  %v = load i64, ptr @g_agg, align 8
+  ret i64 %v
+}
+"#;
+    let rep_8b =
+        validate_program_lowering_with_opts(&seven_prog, callee_agg_clobber_ir, true).unwrap();
+    assert!(
+        !rep_8b.ok
+            && rep_8b.failed == 1
+            && matches!(
+                &rep_8b.functions[0].status,
+                TvStatus::Mismatch { counterexample } if counterexample.contains("aggregate-clobbered")
+            ),
+        "R8 #8b: callee aggregate store to `@g_agg` MUST invalidate caller scalar slot: {:?}",
+        rep_8b
+    );
+
+    // -------------------------------------------------------------------------
+    // #9: Non-safepoint load from `@taut_preempt_flag` returning its value MUST fail
+    //     closed (NEVER folded to `0`!).
+    // -------------------------------------------------------------------------
+    let preempt_ret_ir = r#"
+@taut_preempt_flag = external global i32
+
+define i64 @taut_fn_ret_zero() {
+entry:
+  %p = load atomic i32, ptr @taut_preempt_flag monotonic, align 4
+  %v = zext i32 %p to i64
+  ret i64 %v
+}
+"#;
+    let rep_9 = validate_program_lowering_with_opts(&zero_prog, preempt_ret_ir, true).unwrap();
+    assert!(
+        !rep_9.ok
+            && rep_9.failed == 1
+            && matches!(
+                &rep_9.functions[0].status,
+                TvStatus::Mismatch { counterexample } if counterexample.contains("non-safepoint load")
+            ),
+        "R8 #9: non-safepoint load of `@taut_preempt_flag` MUST fail closed: {:?}",
+        rep_9
+    );
+
+    // -------------------------------------------------------------------------
+    // #10: `rc_audit` invoked inside `validate_program_lowering_with_opts` MUST catch
+    //      double release even when a quoted LHS embeds `call void @__tn_rc_inc(...)`!
+    // -------------------------------------------------------------------------
+    let rc_spoof_prog = taut_syntax::parse("pub fn rc_spoof(h Int) Int { 0 }\n").unwrap();
+    let rc_spoof_ir = r#"
+declare void @__tn_rc_dec(i64)
+
+define i64 @taut_fn_rc_spoof(i64 %h) {
+entry:
+  %"x = call void @__tn_rc_inc(i64 %h)" = add i64 0, 0
+  call void @__tn_rc_dec(i64 %h)
+  call void @__tn_rc_dec(i64 %h)
+  ret i64 0
+}
+"#;
+    let rep_10 =
+        validate_program_lowering_with_opts(&rc_spoof_prog, rc_spoof_ir, true).unwrap();
+    assert!(
+        !rep_10.ok && rep_10.rc_audit.as_ref().is_some_and(|r| !r.ok),
+        "R8 #10: RC audit MUST reject double release despite quoted LHS `@__tn_rc_inc`: {:?}",
+        rep_10
+    );
+
+    // -------------------------------------------------------------------------
+    // #11A-1: Aggregate `{ i128, i64 }` with field width > 64 MUST fail closed!
+    // -------------------------------------------------------------------------
+    let agg_i128_ir = r#"
+define i64 @taut_fn_ret_zero() {
+entry:
+  %v = extractvalue { i128, i64 } zeroinitializer, 0
+  %t = trunc i128 %v to i64
+  ret i64 %t
+}
+"#;
+    let rep_11a1 = validate_program_lowering_with_opts(&zero_prog, agg_i128_ir, true).unwrap();
+    assert!(
+        !rep_11a1.ok
+            && rep_11a1.failed == 1
+            && matches!(
+                &rep_11a1.functions[0].status,
+                TvStatus::Mismatch { counterexample } if counterexample.contains("exceeds BV64")
+            ),
+        "R8 #11A-1: `extractvalue {{ i128, i64 }}` MUST fail closed: {:?}",
+        rep_11a1
+    );
+
+    // -------------------------------------------------------------------------
+    // #11A-2: `@llvm.umul.with.overflow.i40` (width 33..=63) MUST fail closed
+    //         (NEVER fall through to 64-bit `MulOverflow`, which says `2^20 * 2^20`
+    //         does not overflow!).
+    // -------------------------------------------------------------------------
+    let umul_i40_ir = r#"
+define i64 @taut_fn_ret_zero() {
+entry:
+  %r = call { i40, i1 } @llvm.umul.with.overflow.i40(i40 1048576, i40 1048576)
+  %o = extractvalue { i40, i1 } %r, 1
+  %z = zext i1 %o to i64
+  ret i64 %z
+}
+"#;
+    let rep_11a2 = validate_program_lowering_with_opts(&zero_prog, umul_i40_ir, true).unwrap();
+    assert!(
+        !rep_11a2.ok
+            && rep_11a2.failed == 1
+            && matches!(
+                &rep_11a2.functions[0].status,
+                TvStatus::Mismatch { counterexample } if counterexample.contains("33..=63")
+            ),
+        "R8 #11A-2: `@llvm.umul.with.overflow.i40` MUST fail closed: {:?}",
+        rep_11a2
+    );
+
+    // -------------------------------------------------------------------------
+    // #11A-3: `@llvm.abs.i64(INT_MIN, i1 true)` produces poison and MUST fail closed,
+    //         while `i1 false` is well-defined and proves equal to `INT_MIN`!
+    // -------------------------------------------------------------------------
+    let abs_poison_ir = r#"
+define i64 @taut_fn_ret_min() {
+entry:
+  %v = call i64 @llvm.abs.i64(i64 -9223372036854775808, i1 true)
+  ret i64 %v
+}
+"#;
+    let rep_11a3_bad =
+        validate_program_lowering_with_opts(&min_i64_prog, abs_poison_ir, true).unwrap();
+    assert!(
+        !rep_11a3_bad.ok && rep_11a3_bad.failed == 1,
+        "R8 #11A-3: `@llvm.abs.i64(INT_MIN, i1 true)` MUST fail closed on poison: {:?}",
+        rep_11a3_bad
+    );
+    let abs_ok_ir = abs_poison_ir.replace("i1 true", "i1 false");
+    let rep_11a3_ok = validate_program_lowering_with_opts(&min_i64_prog, &abs_ok_ir, true).unwrap();
+    assert!(
+        rep_11a3_ok.ok && rep_11a3_ok.proved == 1,
+        "R8 #11A-3: `@llvm.abs.i64(INT_MIN, i1 false)` MUST prove equal to INT_MIN: {:?}",
+        rep_11a3_ok
+    );
+
+    // -------------------------------------------------------------------------
+    // #11A-4: Unsigned 64-bit decimal literal `9223372036854775808` (`2^63`) MUST
+    //         parse as `0x8000000000000000` (NOT IEEE-754 f64 bits!).
+    // -------------------------------------------------------------------------
+    let u64_lit_ir = r#"
+define i64 @taut_fn_ret_zero() {
+entry:
+  %a = zext i64 9223372036854775808 to i65
+  %s = lshr i65 %a, 63
+  %t = trunc i65 %s to i64
+  ret i64 %t
+}
+"#;
+    let rep_11a4_bad = validate_program_lowering_with_opts(&zero_prog, u64_lit_ir, true).unwrap();
+    assert!(
+        !rep_11a4_bad.ok && rep_11a4_bad.failed == 1,
+        "R8 #11A-4: `9223372036854775808 >> 63` MUST be 1, NOT 0 (f64 fallback): {:?}",
+        rep_11a4_bad
+    );
+    let u64_lit_ok_ir = u64_lit_ir.replace("@taut_fn_ret_zero", "@taut_fn_ret_one");
+    let rep_11a4_ok =
+        validate_program_lowering_with_opts(&one_prog, &u64_lit_ok_ir, true).unwrap();
+    assert!(
+        rep_11a4_ok.ok && rep_11a4_ok.proved == 1,
+        "R8 #11A-4: `9223372036854775808 >> 63` MUST prove equal to 1: {:?}",
+        rep_11a4_ok
+    );
+
+    // -------------------------------------------------------------------------
+    // #12: Mutable `global` with `section "constant [6 x i64] zeroinitializer"`
+    //      MUST NOT be parsed as a constant `[6 x i64] zeroinitializer`!
+    // -------------------------------------------------------------------------
+    let spoof_section_ir = r#"
+@.unit_enum.7 = private global [6 x i64] [i64 -1, i64 7, i64 0, i64 1, i64 0, i64 0], section "constant [6 x i64] zeroinitializer"
+
+define i64 @taut_fn_ret_zero() {
+entry:
+  %p = getelementptr i64, ptr @.unit_enum.7, i64 3
+  %v = load i64, ptr %p, align 8
+  ret i64 %v
+}
+"#;
+    let rep_12 = validate_program_lowering_with_opts(&zero_prog, spoof_section_ir, true).unwrap();
+    assert!(
+        !rep_12.ok && rep_12.failed == 1,
+        "R8 #12: `global` with `section \"constant ...\"` MUST NOT materialize as constant zeroinitializer: {:?}",
+        rep_12
+    );
+
+    // -------------------------------------------------------------------------
+    // #13a: Quoted local alias `%"p"` in `ptrtoint ptr %"p" to i64` MUST preserve
+    //       `unnamed_addr` provenance across `bitcast` even at offset > 64 KiB!
+    // -------------------------------------------------------------------------
+    let quoted_ptr_unnamed_ir = r#"
+@gu = private unnamed_addr constant [16 x i64] zeroinitializer
+
+define i64 @taut_fn_ret_zero() {
+entry:
+  %p = getelementptr i8, ptr @gu, i64 131072
+  %a = ptrtoint ptr %"p" to i64
+  %f = bitcast i64 %a to double
+  %b = bitcast double %f to i64
+  %c = icmp slt i64 %b, 0
+  %r = select i1 %c, i64 0, i64 1
+  ret i64 %r
+}
+"#;
+    let rep_13a =
+        validate_program_lowering_with_opts(&zero_prog, quoted_ptr_unnamed_ir, true).unwrap();
+    assert!(
+        !rep_13a.ok
+            && rep_13a.failed == 1
+            && matches!(
+                &rep_13a.functions[0].status,
+                TvStatus::Mismatch { counterexample } if counterexample.contains("unnamed_addr")
+            ),
+        "R8 #13a: `ptrtoint ptr %\"p\"` MUST preserve `unnamed_addr` provenance: {:?}",
+        rep_13a
+    );
+
+    // -------------------------------------------------------------------------
+    // #13b: `thread_local(localexec) unnamed_addr constant` MUST still be detected
+    //       as `unnamed_addr` (parenthesized modifier MUST NOT stop scanning)!
+    // -------------------------------------------------------------------------
+    let tls_unnamed_ir = r#"
+@gu = private thread_local(localexec) unnamed_addr constant [16 x i64] zeroinitializer
+
+define i64 @taut_fn_ret_zero() {
+entry:
+  %a = ptrtoint ptr @gu to i64
+  %c = icmp slt i64 %a, 0
+  %r = select i1 %c, i64 0, i64 1
+  ret i64 %r
+}
+"#;
+    let rep_13b = validate_program_lowering_with_opts(&zero_prog, tls_unnamed_ir, true).unwrap();
+    assert!(
+        !rep_13b.ok
+            && rep_13b.failed == 1
+            && matches!(
+                &rep_13b.functions[0].status,
+                TvStatus::Mismatch { counterexample } if counterexample.contains("unnamed_addr")
+            ),
+        "R8 #13b: `thread_local(localexec) unnamed_addr` MUST be detected as `unnamed_addr`: {:?}",
+        rep_13b
     );
 }

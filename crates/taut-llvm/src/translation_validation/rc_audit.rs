@@ -1,26 +1,98 @@
-use super::llvm_eval::parse_all_llvm_fns;
+use super::llvm_eval::{
+    canon_llvm_local_sym, find_llvm_at_outside_quotes, find_matching_paren, parse_all_llvm_fns,
+    scan_llvm_at_symbol, scan_llvm_token, split_llvm_assignment, split_top_level_commas,
+    strip_llvm_metadata,
+};
 use super::*;
 
 // =================================================================================================
 // 4C. Inter-Block CFG Perceus RC Balance & Use-After-Release Audit on Emitted LLVM IR
 // =================================================================================================
 
-fn extract_rc_arg_from_line(line: &str, needle: &str) -> Option<String> {
-    let after = line.split(needle).nth(1)?;
-    let inner = after.split(')').next()?.trim();
-    let reg = inner.split_whitespace().last()?;
+fn strip_llvm_call_prefix(rhs: &str) -> Option<&str> {
+    let t = rhs.trim();
+    t.strip_prefix("tail call ")
+        .or_else(|| t.strip_prefix("musttail call "))
+        .or_else(|| t.strip_prefix("notail call "))
+        .or_else(|| t.strip_prefix("call "))
+}
+
+fn extract_rc_arg_from_line(line: &str, expected_sym: &str) -> Option<String> {
+    let clean = strip_llvm_metadata(line);
+    let rhs = split_llvm_assignment(clean)
+        .map(|(_, r)| r)
+        .unwrap_or(clean);
+    let after_call = strip_llvm_call_prefix(rhs)?;
+    let at_pos = find_llvm_at_outside_quotes(after_call)?;
+    // Ensure `@sym` is in direct callee position, NOT inside a prior argument list `call void %fp(ptr @__tn_rc_inc)`.
+    let mut pdepth = 0isize;
+    for b in after_call[..at_pos].bytes() {
+        if b == b'(' {
+            pdepth += 1;
+        } else if b == b')' {
+            pdepth -= 1;
+        }
+    }
+    if pdepth != 0 {
+        return None;
+    }
+    let (end_pos, sym) = scan_llvm_at_symbol(after_call, at_pos)?;
+    if sym != expected_sym {
+        return None;
+    }
+    let rest = after_call[end_pos..].trim_start();
+    if !rest.starts_with('(') {
+        return None;
+    }
+    let rp = find_matching_paren(rest, 0)?;
+    let arg_str = rest[1..rp].trim();
+    let first_arg = split_top_level_commas(arg_str).into_iter().next()?;
+    let mut rem = first_arg.trim();
+    let mut last_tok = None;
+    while let Some((tok, next)) = scan_llvm_token(rem) {
+        last_tok = Some(tok);
+        rem = next;
+    }
+    let reg = last_tok?;
     if reg.starts_with('%') {
-        Some(reg.to_string())
+        Some(canon_llvm_local_sym(reg))
     } else {
         None
     }
+}
+
+fn extract_call_arg_local_regs(rhs: &str) -> Vec<String> {
+    let Some(after_call) = strip_llvm_call_prefix(rhs) else {
+        return Vec::new();
+    };
+    let Some(lp) = after_call.find('(') else {
+        return Vec::new();
+    };
+    let Some(rp) = find_matching_paren(after_call, lp) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for part in split_top_level_commas(&after_call[lp + 1..rp]) {
+        let mut rem = part.trim();
+        let mut last_tok = None;
+        while let Some((tok, next)) = scan_llvm_token(rem) {
+            last_tok = Some(tok);
+            rem = next;
+        }
+        if let Some(tok) = last_tok
+            && tok.starts_with('%')
+        {
+            out.push(canon_llvm_local_sym(tok));
+        }
+    }
+    out
 }
 
 fn extract_llvm_block_succs(lines: &[String]) -> Vec<String> {
     let mut succs = Vec::new();
     let mut idx = 0usize;
     while idx < lines.len() {
-        let t = lines[idx].split(", !").next().unwrap_or(&lines[idx]).trim();
+        let t = strip_llvm_metadata(&lines[idx]);
         idx += 1;
         if let Some(rest) = t.strip_prefix("br label %") {
             let lbl = rest.split(|c: char| c.is_whitespace() || c == ',').next().unwrap_or("");
@@ -92,10 +164,10 @@ pub fn audit_llvm_ir_rc_balance(llvm_ir: &str) -> RcBalanceReport {
                       out_viols: &mut Vec<RcBalanceViolation>|
      -> RcCfgState {
         for raw in lines {
-            let line = raw.trim();
-            // 1. Check `rc_inc` / `rc_dec`
-            if let Some(reg) = extract_rc_arg_from_line(line, "@__tn_rc_inc(")
-                .or_else(|| extract_rc_arg_from_line(line, "@taut_rc_inc("))
+            let line = strip_llvm_metadata(raw);
+            // 1. Check `rc_inc` / `rc_dec` (quote-aware; NEVER spoofed by quoted LHS names!)
+            if let Some(reg) = extract_rc_arg_from_line(line, "__tn_rc_inc")
+                .or_else(|| extract_rc_arg_from_line(line, "taut_rc_inc"))
             {
                 if record_violations {
                     *rc_ops += 1;
@@ -121,11 +193,19 @@ pub fn audit_llvm_ir_rc_balance(llvm_ir: &str) -> RcBalanceReport {
                     }
                 }
                 st.may_released.remove(&reg);
-                *st.min_retained.entry(reg).or_insert(0) += 1;
+                *st.min_retained.entry(reg.clone()).or_insert(0) += 1;
+                if let Some((lhs, _)) = split_llvm_assignment(line) {
+                    let dst = canon_llvm_local_sym(lhs);
+                    if dst != reg {
+                        st.known_scalar.remove(&dst);
+                        st.may_released.remove(&dst);
+                        st.min_retained.remove(&dst);
+                    }
+                }
                 continue;
             }
-            if let Some(reg) = extract_rc_arg_from_line(line, "@__tn_rc_dec(")
-                .or_else(|| extract_rc_arg_from_line(line, "@taut_rc_dec("))
+            if let Some(reg) = extract_rc_arg_from_line(line, "__tn_rc_dec")
+                .or_else(|| extract_rc_arg_from_line(line, "taut_rc_dec"))
             {
                 if record_violations {
                     *rc_ops += 1;
@@ -162,18 +242,20 @@ pub fn audit_llvm_ir_rc_balance(llvm_ir: &str) -> RcBalanceReport {
                 continue;
             }
 
+            let rhs_only = split_llvm_assignment(line)
+                .map(|(_, r)| r)
+                .unwrap_or(line);
+
             // 2. Check use-after-release in any other runtime/helper call before clearing redefined LHS.
-            if record_violations && !st.may_released.is_empty() && line.contains("call ") {
-                for rel_reg in &st.may_released {
-                    let pat1 = format!("i64 {})", rel_reg);
-                    let pat2 = format!("i64 {},", rel_reg);
-                    if line.contains(&pat1) || line.contains(&pat2) {
+            if record_violations && !st.may_released.is_empty() && strip_llvm_call_prefix(rhs_only).is_some() {
+                for arg_reg in extract_call_arg_local_regs(rhs_only) {
+                    if st.may_released.contains(&arg_reg) {
                         out_viols.push(RcBalanceViolation {
                             fn_name: fname.to_string(),
                             block: lbl.to_string(),
                             reason: format!(
                                 "use-after-release of `{}` (intra- or cross-block) after `@__tn_rc_dec` in `{}`",
-                                rel_reg, line
+                                arg_reg, line
                             ),
                         });
                     }
@@ -182,28 +264,31 @@ pub fn audit_llvm_ir_rc_balance(llvm_ir: &str) -> RcBalanceReport {
 
             // 2b. Track proven-scalar propagation through stack `store` / `load` slots.
             if let Some(rest) = line.strip_prefix("store i64 ") {
-                let mut parts = rest.split(',');
-                let val_tok = parts.next().unwrap_or("").trim();
-                let ptr_part = parts.next().unwrap_or("").trim();
-                if let Some(slot) = ptr_part.strip_prefix("ptr ").map(|s| s.trim()) {
-                    if st.known_scalar.contains(val_tok) {
-                        st.scalar_slots.insert(slot.to_string());
+                let parts = split_top_level_commas(rest);
+                if parts.len() >= 2
+                    && let Some((val_tok, _)) = scan_llvm_token(parts[0])
+                    && let Some(ptr_rest) = parts[1].trim().strip_prefix("ptr ")
+                    && let Some((slot_tok, _)) = scan_llvm_token(ptr_rest)
+                {
+                    let val_canon = canon_llvm_local_sym(val_tok);
+                    let slot_canon = canon_llvm_local_sym(slot_tok);
+                    if st.known_scalar.contains(&val_canon) {
+                        st.scalar_slots.insert(slot_canon);
                     } else {
-                        st.scalar_slots.remove(slot);
+                        st.scalar_slots.remove(&slot_canon);
                     }
                 }
             }
 
             // 3. SSA redefinition `%dst = ...` creates a fresh value (e.g. inside a loop body).
-            if let Some((lhs, rhs)) = line.split_once(" = ") {
-                let dst = lhs.trim();
+            if let Some((lhs, rhs)) = split_llvm_assignment(line) {
+                let dst = canon_llvm_local_sym(lhs);
                 if dst.starts_with('%') {
                     let r = rhs.trim();
                     let loaded_from_scalar_slot = r
                         .strip_prefix("load i64, ptr ")
-                        .and_then(|s| s.split(',').next())
-                        .map(|s| s.trim())
-                        .is_some_and(|slot| st.scalar_slots.contains(slot));
+                        .and_then(|s| scan_llvm_token(s).map(|(tok, _)| canon_llvm_local_sym(tok)))
+                        .is_some_and(|slot| st.scalar_slots.contains(&slot));
                     let is_proven_scalar = loaded_from_scalar_slot
                         || r.starts_with("sext i32 ")
                         || r.starts_with("sext i16 ")
@@ -216,12 +301,12 @@ pub fn audit_llvm_ir_rc_balance(llvm_ir: &str) -> RcBalanceReport {
                         || r.starts_with("fptosi ")
                         || r.starts_with("fptoui ");
                     if is_proven_scalar {
-                        st.known_scalar.insert(dst.to_string());
+                        st.known_scalar.insert(dst.clone());
                     } else {
-                        st.known_scalar.remove(dst);
+                        st.known_scalar.remove(&dst);
                     }
-                    st.may_released.remove(dst);
-                    st.min_retained.remove(dst);
+                    st.may_released.remove(&dst);
+                    st.min_retained.remove(&dst);
                 }
             }
         }
@@ -384,6 +469,33 @@ entry:
 "#;
         let ok_rep = audit_llvm_ir_rc_balance(clean_ir);
         assert!(ok_rep.ok, "expected clean scalar extern IR to pass, got: {:?}", ok_rep);
+    }
+
+    #[test]
+    fn rc_audit_rejects_quoted_lhs_rc_inc_spoof_and_quoted_double_release() {
+        // Codex R7 Part B #10: a quoted SSA destination containing `call void @__tn_rc_inc(i64 %h)`
+        // MUST NEVER fabricate retain credit to hide a double release!
+        let spoof_ir = r#"
+declare void @__tn_rc_dec(i64)
+
+define internal i64 @taut_fn_double_rel_spoof(i64 %h) {
+entry:
+  %"x = call void @__tn_rc_inc(i64 %h)" = add i64 0, 0
+  call void @__tn_rc_dec(i64 %h)
+  call void @__tn_rc_dec(i64 %"h")
+  ret i64 0
+}
+"#;
+        let rep = audit_llvm_ir_rc_balance(spoof_ir);
+        assert!(
+            !rep.ok
+                && rep
+                    .violations
+                    .iter()
+                    .any(|v| v.reason.contains("double Perceus release")),
+            "R8 #10: quoted LHS `@__tn_rc_inc` spoof MUST NOT hide double release: {:?}",
+            rep
+        );
     }
 }
 

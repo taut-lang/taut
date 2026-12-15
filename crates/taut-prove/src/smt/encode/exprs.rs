@@ -1664,36 +1664,41 @@ pub(in crate::smt) fn encode_match_arms(
     if last.patterns.len() == 1 {
         match &last.patterns[0] {
             Pattern::Ident(v, _) if v != "_" && v != "None" => {
+                let vs = smt_ident(v);
                 last_subst.insert(v.clone(), scrutinee.to_string());
-                last_floats.retain(|k, _| !smt_key_matches_var(k, v));
+                last_floats.retain(|k, _| !smt_key_matches_var_or_ident(k, v, &vs));
                 if let Some(&fs) = float_vars.get(scrutinee) {
                     last_floats.insert(v.clone(), fs);
                 }
             }
             Pattern::Variant { name, binding: Some(b), .. } if name == "Some" => {
                 if b != "_" {
+                    let bs = smt_ident(b);
                     last_subst.insert(b.clone(), format!("(tn_some_val {})", scrutinee));
-                    last_floats.retain(|k, _| !smt_key_matches_var(k, b));
+                    last_floats.retain(|k, _| !smt_key_matches_var_or_ident(k, b, &bs));
                 }
             }
             Pattern::Variant { name, binding: Some(b), .. } if name == "Ok" => {
                 if b != "_" {
+                    let bs = smt_ident(b);
                     last_subst.insert(b.clone(), format!("(tn_ok_val {})", scrutinee));
-                    last_floats.retain(|k, _| !smt_key_matches_var(k, b));
+                    last_floats.retain(|k, _| !smt_key_matches_var_or_ident(k, b, &bs));
                 }
             }
             Pattern::Variant { name, binding: Some(b), .. } if name == "Err" => {
                 if b != "_" {
+                    let bs = smt_ident(b);
                     last_subst.insert(b.clone(), format!("(tn_err_val {})", scrutinee));
-                    last_floats.retain(|k, _| !smt_key_matches_var(k, b));
+                    last_floats.retain(|k, _| !smt_key_matches_var_or_ident(k, b, &bs));
                 }
             }
             Pattern::Variant { name, binding: Some(b), .. } => {
                 if let Some(reg) = super::adt::active_adt_registry() {
                     if let Some(vi) = reg.lookup_variant(name) {
                         if vi.field_selectors.len() == 1 && b != "_" {
+                            let bs = smt_ident(b);
                             last_subst.insert(b.clone(), format!("({} {})", vi.field_selectors[0], scrutinee));
-                            last_floats.retain(|k, _| !smt_key_matches_var(k, b));
+                            last_floats.retain(|k, _| !smt_key_matches_var_or_ident(k, b, &bs));
                         }
                     }
                 }
@@ -1705,8 +1710,9 @@ pub(in crate::smt) fn encode_match_arms(
                             for (sel, sp) in vi.field_selectors.iter().zip(patterns.iter()) {
                                 if let Pattern::Ident(b, _) = sp {
                                     if b != "_" {
+                                        let bs = smt_ident(b);
                                         last_subst.insert(b.clone(), format!("({} {})", sel, scrutinee));
-                                        last_floats.retain(|k, _| !smt_key_matches_var(k, b));
+                                        last_floats.retain(|k, _| !smt_key_matches_var_or_ident(k, b, &bs));
                                     }
                                 }
                             }
@@ -1791,9 +1797,10 @@ pub(in crate::smt) fn encode_match_arms(
                     conds.push(format!("((_ is {}) {})", ctor, scrutinee));
                 }
                 Pattern::Ident(v, _) if arm.patterns.len() == 1 => {
+                    let vs = smt_ident(v);
                     conds.push("true".into());
                     arm_subst.insert(v.clone(), scrutinee.to_string());
-                    arm_floats.retain(|k, _| !smt_key_matches_var(k, v));
+                    arm_floats.retain(|k, _| !smt_key_matches_var_or_ident(k, v, &vs));
                     if let Some(&fs) = float_vars.get(scrutinee) {
                         arm_floats.insert(v.clone(), fs);
                     }
@@ -1805,8 +1812,9 @@ pub(in crate::smt) fn encode_match_arms(
                     conds.push(format!("((_ is TN_Some) {})", scrutinee));
                     if let Some(b) = binding {
                         if b != "_" {
+                            let bs = smt_ident(b);
                             arm_subst.insert(b.clone(), format!("(tn_some_val {})", scrutinee));
-                            arm_floats.retain(|k, _| !smt_key_matches_var(k, b));
+                            arm_floats.retain(|k, _| !smt_key_matches_var_or_ident(k, b, &bs));
                         }
                     }
                 }
@@ -1814,8 +1822,9 @@ pub(in crate::smt) fn encode_match_arms(
                     conds.push(format!("((_ is TN_Ok) {})", scrutinee));
                     if let Some(b) = binding {
                         if b != "_" {
+                            let bs = smt_ident(b);
                             arm_subst.insert(b.clone(), format!("(tn_ok_val {})", scrutinee));
-                            arm_floats.retain(|k, _| !smt_key_matches_var(k, b));
+                            arm_floats.retain(|k, _| !smt_key_matches_var_or_ident(k, b, &bs));
                         }
                     }
                 }
@@ -1823,8 +1832,9 @@ pub(in crate::smt) fn encode_match_arms(
                     conds.push(format!("((_ is TN_Err) {})", scrutinee));
                     if let Some(b) = binding {
                         if b != "_" {
+                            let bs = smt_ident(b);
                             arm_subst.insert(b.clone(), format!("(tn_err_val {})", scrutinee));
-                            arm_floats.retain(|k, _| !smt_key_matches_var(k, b));
+                            arm_floats.retain(|k, _| !smt_key_matches_var_or_ident(k, b, &bs));
                         }
                     }
                 }
@@ -1841,8 +1851,9 @@ pub(in crate::smt) fn encode_match_arms(
                             return Err(format!("ADT variant `{}` arity mismatch in SMT match", name));
                         }
                         if b != "_" {
+                            let bs = smt_ident(b);
                             arm_subst.insert(b.clone(), format!("({} {})", vi.field_selectors[0], scrutinee));
-                            arm_floats.retain(|k, _| !smt_key_matches_var(k, b));
+                            arm_floats.retain(|k, _| !smt_key_matches_var_or_ident(k, b, &bs));
                         }
                     }
                 }
@@ -1869,8 +1880,9 @@ pub(in crate::smt) fn encode_match_arms(
                                         continue;
                                     }
                                 }
+                                let bs = smt_ident(b);
                                 arm_subst.insert(b.clone(), sel_expr);
-                                arm_floats.retain(|k, _| !smt_key_matches_var(k, b));
+                                arm_floats.retain(|k, _| !smt_key_matches_var_or_ident(k, b, &bs));
                             }
                             Pattern::Int(n, _) => {
                                 let lit = if *n < 0 { format!("(- {})", -(*n as i128)) } else { n.to_string() };
