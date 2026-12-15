@@ -640,3 +640,563 @@ pub fn main() Int { 0 }
         art
     );
 }
+
+// =========================================================================
+// R2 Soundness & Correctness Regression Suite (Findings #1–#5, #7–#14, #16)
+// =========================================================================
+
+#[test]
+fn r2_slice1_linear_destructuring_and_literal_eval_order_soundness() {
+    // Finding #1: generic destructuring dropping linear field via `_` or `..` MUST fail E0821
+    let f1_discard = r#"
+@linear
+pub record Tok {
+    pub id Int
+}
+pub record Box[T] {
+    pub value T
+}
+pub fn drop_box(b Box[Tok]) Int {
+    let Box { value = _ } = b
+    0
+}
+"#;
+    let rep = check_src(f1_discard);
+    assert!(
+        !rep.ok && has_code(&rep, "E0821"),
+        "Finding #1: `let Box {{ value = _ }} = b` on Box[Tok] must fail E0821, got:\n{:#?}",
+        rep.diagnostics
+    );
+
+    let f1_rest = r#"
+@linear
+pub record Tok {
+    pub id Int
+}
+pub record Box[T] {
+    pub value T
+    pub tag Int
+}
+pub fn rest_box(b Box[Tok]) Int {
+    let Box { tag, .. } = b
+    tag
+}
+"#;
+    let rep_rest = check_src(f1_rest);
+    assert!(
+        !rep_rest.ok && has_code(&rep_rest, "E0821"),
+        "Finding #1: `let Box {{ tag, .. }} = b` on Box[Tok] must fail E0821, got:\n{:#?}",
+        rep_rest.diagnostics
+    );
+
+    let f1_ok = r#"
+@linear
+pub record Tok {
+    pub id Int
+}
+pub record Box[T] {
+    pub value T
+}
+pub fn ok_box(b Box[Tok]) Int {
+    let Box { value } = b
+    let Tok { id } = value
+    id
+}
+"#;
+    let rep_ok = check_src(f1_ok);
+    assert!(
+        rep_ok.ok,
+        "Finding #1 positive: valid generic Box[Tok] destructuring must pass, got:\n{:#?}",
+        rep_ok.diagnostics
+    );
+
+    // Finding #2: nested projected destructuring permits double consumption -> MUST fail E0821
+    let f2_nested = r#"
+@linear
+pub record Tok {
+    pub id Int
+}
+@linear
+pub record Inner {
+    pub tok Tok
+}
+@linear
+pub record Outer {
+    pub inner Inner
+}
+pub fn consume_tok(t Tok) Int {
+    let Tok { id } = t
+    id
+}
+pub fn consume_outer(o Outer) Int {
+    let Outer { inner } = o
+    let Inner { tok } = inner
+    consume_tok(tok)
+}
+pub fn bad_nested(o Outer) Int {
+    let Inner { tok } = o.inner
+    consume_tok(tok) + consume_outer(o)
+}
+"#;
+    let rep2 = check_src(f2_nested);
+    assert!(
+        !rep2.ok && has_code(&rep2, "E0821"),
+        "Finding #2: nested destructuring `o.inner` must fail E0821, got:\n{:#?}",
+        rep2.diagnostics
+    );
+
+    // Finding #3: borrowed `inout` or `@mem.borrow` linear record destructuring -> MUST fail E0821
+    let f3_inout = r#"
+@linear
+pub record Tok {
+    pub id Int
+}
+@linear
+pub record Holder {
+    pub tok Tok
+}
+pub fn steal_inout(inout h Holder) Int {
+    let Holder { tok } = h
+    let Tok { id } = tok
+    id
+}
+"#;
+    let rep3a = check_src(f3_inout);
+    assert!(
+        !rep3a.ok && has_code(&rep3a, "E0821"),
+        "Finding #3: destructuring `inout` linear record must fail E0821, got:\n{:#?}",
+        rep3a.diagnostics
+    );
+
+    let f3_borrow = r#"
+import std.mem
+
+@linear
+pub record Tok {
+    pub id Int
+}
+@linear
+pub record Holder {
+    pub tok Tok
+}
+@mem.borrow
+pub fn steal_borrow(h Holder) Int {
+    let Holder { tok } = h
+    let Tok { id } = tok
+    id
+}
+"#;
+    let rep3b = check_src(f3_borrow);
+    assert!(
+        !rep3b.ok && has_code(&rep3b, "E0821"),
+        "Finding #3: destructuring `@mem.borrow` linear record must fail E0821, got:\n{:#?}",
+        rep3b.diagnostics
+    );
+
+    // Finding #4: MaybeLive branch join destructuring -> MUST fail E0821
+    let f4_maybe = r#"
+@linear
+pub record Tok {
+    pub id Int
+}
+pub fn consume_tok(t Tok) Int {
+    let Tok { id } = t
+    id
+}
+pub fn bad_branch_reuse(flag Bool, t Tok) Int {
+    if flag {
+        discard consume_tok(t)
+    }
+    let Tok { id } = t
+    id
+}
+"#;
+    let rep4 = check_src(f4_maybe);
+    assert!(
+        !rep4.ok && has_code(&rep4, "E0821"),
+        "Finding #4: destructuring MaybeLive linear record must fail E0821, got:\n{:#?}",
+        rep4.diagnostics
+    );
+
+    // Finding #5: Record literal later field mutating `x` via `inout` MUST NOT prove `a == x`
+    let f5_bad = r#"
+pub record Pair {
+    pub a Int
+    pub b Int
+}
+pub fn bump(inout x Int) Int {
+    x = x + 10
+    1
+}
+pub fn bad_literal_proof() Bool
+    ensures result == true
+{
+    var x = 1
+    let Pair { a, b } = Pair { a = x, b = bump(x) }
+    a == x
+}
+"#;
+    let rep5 = check_src(f5_bad);
+    assert!(
+        !rep5.ok,
+        "Finding #5: record literal field mutated by later `inout` call MUST NOT verify `a == x`, got ok!"
+    );
+}
+
+#[test]
+fn r2_slice2_tag_shadowing_and_lean4_postcondition_result_uint64() {
+    // Finding #7: parameter sharing an enum variant name must NOT prove false `.tag()` constant
+    let f7_bad_enum_param = r#"
+import std.ffi
+
+@ffi.repr(UInt8)
+pub enum Flag {
+    A = 3,
+    B = 9,
+}
+
+pub pure fn bad_tag_shadow(A Flag) Bool
+    ensures result == true
+{
+    A.tag() == 3
+}
+"#;
+    let rep7a = check_src(f7_bad_enum_param);
+    assert!(
+        !rep7a.ok,
+        "Finding #7: param `A Flag` must NOT falsely verify `A.tag() == 3`!"
+    );
+
+    let f7_bad_int_param = r#"
+import std.ffi
+
+@ffi.repr(UInt8)
+pub enum Flag {
+    A = 3,
+    B = 9,
+}
+
+pub pure fn bad_int_shadow(A Int) Bool
+    ensures result == true
+{
+    A == 3
+}
+"#;
+    let rep7b = check_src(f7_bad_int_param);
+    assert!(
+        !rep7b.ok,
+        "Finding #7: plain Int param `A` sharing enum variant name must NOT verify false equality!"
+    );
+
+    // Finding #8: shadowed match-arm binding must NOT inherit outer enum's discriminant
+    let f8_bad_shadow = r#"
+import std.ffi
+
+@ffi.repr(UInt8)
+pub enum Outer {
+    Only = 7,
+}
+
+@ffi.repr(UInt8)
+pub enum Inner {
+    X = 1,
+    Y = 2,
+}
+
+pub enum Wrap {
+    Boxed(Inner),
+}
+
+pub pure fn bad_match_shadow(e Outer, w Wrap) Bool
+    ensures result == true
+{
+    match w {
+        Wrap.Boxed(e) => e.tag() == 7
+    }
+}
+"#;
+    let rep8 = check_src(f8_bad_shadow);
+    assert!(
+        !rep8.ok,
+        "Finding #8: shadowed match binding `e Inner` must NOT inherit outer `e Outer` discriminant 7!"
+    );
+
+    let f8_ok = r#"
+import std.ffi
+
+@ffi.repr(UInt8)
+pub enum Outer {
+    Only = 7,
+}
+
+@ffi.repr(UInt8)
+pub enum Inner {
+    X = 1,
+    Y = 2,
+}
+
+pub enum Wrap {
+    Boxed(Inner),
+}
+
+pub pure fn good_match_shadow(e Outer, w Wrap) Bool
+    ensures result == true
+{
+    match w {
+        Wrap.Boxed(e) => e.tag() >= 1 && e.tag() <= 2
+    }
+}
+"#;
+    let rep8_ok = check_src(f8_ok);
+    assert!(
+        rep8_ok.ok,
+        "Finding #8 positive: shadowed match binding `e Inner` must verify `1 <= e.tag() <= 2`, got:\n{:#?}",
+        rep8_ok.diagnostics
+    );
+
+    // Finding #9: Lean 4 postconditions must include `"result"` in `local_types` so `result.raw() >> 63` emits `tautUshr`
+    let f9_src = r#"
+@distinct
+pub type VirtAddr = UInt64
+
+pub pure fn identity_addr(x VirtAddr) VirtAddr
+    ensures (result.raw() >> 63) <= 1
+{
+    x
+}
+"#;
+    let mut prog9 = parse(f9_src).expect("parse f9");
+    taut_syntax::expand_program(&mut prog9).expect("expand f9");
+    let lean9 = export_program_to_lean4(&prog9, "F9ResultUshrSpec");
+    assert!(
+        lean9.lean_source.contains("tautUshr") && !lean9.lean_source.contains("tautAshr"),
+        "Finding #9: Lean 4 postcondition `(result.raw() >> 63)` must emit `tautUshr`, never `tautAshr`:\n{}",
+        lean9.lean_source
+    );
+}
+
+#[test]
+fn r2_slice3_ghost_modelcheck_and_ghost_let_record_soundness() {
+    // Finding #10: Left shift i128 overflow must fail closed (never wrap to 0)
+    let f10_src = r#"
+import std.verify
+pub record S10 { pub v Int }
+pub enum E10 { Step }
+pub pure fn init10() S10 { S10 { v = 1 } }
+pub pure fn evs10() List[E10] { [E10.Step] }
+@verify.model_check(name = "f10_shl_ovf", init = init10, events = evs10, step = step10, invariants = [inv10], max_states = 4)
+pub pure fn step10(s S10, e E10) Result[S10, Text] { Err("done") }
+ghost pure fn inv10(s S10) Bool {
+    let big = (1 << 62) * (1 << 62)
+    (big << 4) == 0
+}
+"#;
+    let mut p10 = parse(f10_src).expect("parse f10");
+    taut_syntax::expand_program(&mut p10).expect("expand f10");
+    let mc10 = check_program_protocols(&p10);
+    assert!(
+        !mc10.ok,
+        "Finding #10: `(2^124 << 4)` must fail closed on i128 shift overflow instead of wrapping to 0: {:#?}",
+        mc10
+    );
+
+    // Finding #11: Huge index `2^64` must NOT truncate to `0` on `xs[idx]` or `xs.get(idx)`
+    let f11_bad = r#"
+import std.verify
+pub record S11 { pub xs List[Int] }
+pub enum E11 { Step }
+pub pure fn init11() S11 { S11 { xs = [42] } }
+pub pure fn evs11() List[E11] { [E11.Step] }
+@verify.model_check(name = "f11_idx_trunc", init = init11, events = evs11, step = step11, invariants = [inv11], max_states = 4)
+pub pure fn step11(s S11, e E11) Result[S11, Text] { Err("done") }
+ghost pure fn inv11(s S11) Bool {
+    let huge = (1 << 32) * (1 << 32)
+    s.xs[huge] == 42
+}
+"#;
+    let mut p11 = parse(f11_bad).expect("parse f11");
+    taut_syntax::expand_program(&mut p11).expect("expand f11");
+    let mc11 = check_program_protocols(&p11);
+    assert!(
+        !mc11.ok,
+        "Finding #11: `s.xs[2^64]` must fail closed instead of truncating to index 0: {:#?}",
+        mc11
+    );
+
+    let f11_get_ok = r#"
+import std.verify
+pub record S11b { pub xs List[Int] }
+pub enum E11b { Step }
+pub pure fn init11b() S11b { S11b { xs = [42] } }
+pub pure fn evs11b() List[E11b] { [E11b.Step] }
+@verify.model_check(name = "f11_get_none", init = init11b, events = evs11b, step = step11b, invariants = [inv11b], max_states = 4)
+pub pure fn step11b(s S11b, e E11b) Result[S11b, Text] { Err("done") }
+ghost pure fn inv11b(s S11b) Bool {
+    let huge = (1 << 32) * (1 << 32)
+    s.xs.get(huge).is_none()
+}
+"#;
+    let mut p11b = parse(f11_get_ok).expect("parse f11b");
+    taut_syntax::expand_program(&mut p11b).expect("expand f11b");
+    let mc11b = check_program_protocols(&p11b);
+    assert!(
+        mc11b.ok,
+        "Finding #11 positive: `s.xs.get(2^64)` must return None: {:#?}",
+        mc11b
+    );
+
+    // Finding #12: Nested `UInt64` inside `List[UInt64]`, `Option[UInt64]`, and `(UInt64, UInt32)` stays unsigned
+    let f12_src = r#"
+import std.verify
+pub record S12 {
+    pub nums List[UInt64]
+    pub opt Option[UInt64]
+    pub pair (UInt64, UInt32)
+}
+pub enum E12 { Step }
+pub pure fn init12() S12 {
+    let big UInt64 = (-1) as UInt64
+    let mid UInt32 = (-1) as UInt32
+    S12 { nums = [big], opt = Some(big), pair = (big, mid) }
+}
+pub pure fn evs12() List[E12] { [E12.Step] }
+@verify.model_check(name = "f12_nested_u64", init = init12, events = evs12, step = step12, invariants = [inv12], max_states = 4)
+pub pure fn step12(s S12, e E12) Result[S12, Text] { Err("done") }
+ghost pure fn inv12(s S12) Bool {
+    let u64_max = ((1 << 32) * (1 << 32)) - 1
+    let u32_max = (1 << 32) - 1
+    s.nums[0] == u64_max && s.opt.unwrap() == u64_max && s.pair.0 == u64_max && s.pair.1 == u32_max
+}
+"#;
+    let mut p12 = parse(f12_src).expect("parse f12");
+    taut_syntax::expand_program(&mut p12).expect("expand f12");
+    let mc12 = check_program_protocols(&p12);
+    assert!(
+        mc12.ok,
+        "Finding #12: nested UInt64/UInt32 in containers must preserve exact unsigned values: {:#?}",
+        mc12
+    );
+
+    // Finding #13: IEEE-754 floating-point comparisons (`-1.0 < 0.0`, `NaN == NaN` is false)
+    let f13_ok = r#"
+import std.verify
+pub record S13 { pub x Float }
+pub enum E13 { Step }
+pub pure fn init13() S13 { S13 { x = -1.0 } }
+pub pure fn evs13() List[E13] { [E13.Step] }
+@verify.model_check(name = "f13_fp_cmp", init = init13, events = evs13, step = step13, invariants = [inv13], max_states = 4)
+pub pure fn step13(s S13, e E13) Result[S13, Text] { Err("done") }
+ghost pure fn inv13(s S13) Bool {
+    (s.x < 0.0) && !(s.x > 0.0) && (-2.5 < s.x)
+}
+"#;
+    let mut p13 = parse(f13_ok).expect("parse f13");
+    taut_syntax::expand_program(&mut p13).expect("expand f13");
+    let mc13 = check_program_protocols(&p13);
+    assert!(
+        mc13.ok,
+        "Finding #13: signed IEEE-754 float ordering must hold (`-1.0 < 0.0`): {:#?}",
+        mc13
+    );
+
+    let f13_nan = r#"
+import std.verify
+pub record S13n { pub x Float }
+pub enum E13n { Step }
+pub pure fn init13n() S13n { S13n { x = 0.0 } }
+pub pure fn evs13n() List[E13n] { [E13n.Step] }
+@verify.model_check(name = "f13_nan_eq", init = init13n, events = evs13n, step = step13n, invariants = [inv13n], max_states = 4)
+pub pure fn step13n(s S13n, e E13n) Result[S13n, Text] { Err("done") }
+ghost pure fn inv13n(s S13n) Bool {
+    let nan = s.x / 0.0
+    nan == nan
+}
+"#;
+    let mut p13n = parse(f13_nan).expect("parse f13n");
+    taut_syntax::expand_program(&mut p13n).expect("expand f13n");
+    let mc13n = check_program_protocols(&p13n);
+    assert!(
+        !mc13n.ok,
+        "Finding #13: `NaN == NaN` must evaluate to false under IEEE-754: {:#?}",
+        mc13n
+    );
+
+    // Finding #14: mutations inside `if`/`match`/block propagate out AND early `return` is not swallowed
+    let f14_mut_ok = r#"
+import std.verify
+pub record S14 { pub v Int }
+pub enum E14 { Step }
+pub pure fn init14() S14 { S14 { v = 1 } }
+pub pure fn evs14() List[E14] { [E14.Step] }
+@verify.model_check(name = "f14_scope_mut", init = init14, events = evs14, step = step14, invariants = [inv14], max_states = 4)
+pub pure fn step14(s S14, e E14) Result[S14, Text] { Err("done") }
+ghost pure fn inv14(s S14) Bool {
+    var acc = 0
+    if s.v > 0 {
+        acc = 7
+        let acc = 99
+    }
+    match s.v {
+        _ => {
+            acc += 3
+        }
+    }
+    acc == 10
+}
+"#;
+    let mut p14 = parse(f14_mut_ok).expect("parse f14");
+    taut_syntax::expand_program(&mut p14).expect("expand f14");
+    let mc14 = check_program_protocols(&p14);
+    assert!(
+        mc14.ok,
+        "Finding #14: mutations to outer locals inside if/match must persist while inner shadows vanish: {:#?}",
+        mc14
+    );
+
+    let f14_ret_bad = r#"
+import std.verify
+pub record S14r { pub v Int }
+pub enum E14r { Step }
+pub pure fn init14r() S14r { S14r { v = 1 } }
+pub pure fn evs14r() List[E14r] { [E14r.Step] }
+@verify.model_check(name = "f14_early_ret", init = init14r, events = evs14r, step = step14r, invariants = [inv14r], max_states = 4)
+pub pure fn step14r(s S14r, e E14r) Result[S14r, Text] { Err("done") }
+ghost pure fn inv14r(s S14r) Bool {
+    {
+        if s.v > 0 {
+            return false
+        }
+    }
+    true
+}
+"#;
+    let mut p14r = parse(f14_ret_bad).expect("parse f14r");
+    taut_syntax::expand_program(&mut p14r).expect("expand f14r");
+    let mc14r = check_program_protocols(&p14r);
+    assert!(
+        !mc14r.ok,
+        "Finding #14: early `return false` inside block/if MUST NOT be swallowed: {:#?}",
+        mc14r
+    );
+
+    // Finding #16: `Stmt::LetRecord` in `ghost.rs` must record binding types so nested ghost field read fails E0703
+    let f16_bad = r#"
+pub record InnerGhost {
+    pub public_v Int
+    ghost secret_v Int
+}
+pub record OuterHolder {
+    pub inner InnerGhost
+}
+pub fn leak_via_destr(o OuterHolder) Int {
+    let OuterHolder { inner } = o
+    inner.secret_v
+}
+"#;
+    let rep16 = check_src(f16_bad);
+    assert!(
+        !rep16.ok && has_code(&rep16, "E0703"),
+        "Finding #16: reading ghost field on `Stmt::LetRecord`-destructured binding must fail E0703, got:\n{:#?}",
+        rep16.diagnostics
+    );
+}

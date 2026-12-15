@@ -470,13 +470,19 @@ pub(super) fn try_emit_loop_invariant_theorems(
         let mut exit_reads: Vec<(String, Expr)> = Vec::new();
         collect_array_reads(&ret_tail, &mut exit_reads);
 
+        let post_locals =
+            super::build_fn_post_local_types(f, render_ctx.record_field_types, render_ctx.repr_tag_fns);
+        let post_render_ctx = LeanRenderCtx {
+            local_types: &post_locals,
+            ..*render_ctx
+        };
         for (eidx, ens) in f.ensures.iter().enumerate() {
             let mut rm = BTreeMap::new();
             rm.insert("result".into(), ret_tail.clone());
             let ens_subst = simplify_tuple_projs(subst_env_in_expr(ens, &rm));
             let obl_id = format!("{}::ensures_{}", fn_key, eidx);
             let thm_name = format!("taut_obl_{}_ensures_{}", fn_raw, eidx);
-            let raw_goal = render_lean_expr_with_ctx(ens, true, render_ctx);
+            let raw_goal = render_lean_expr_with_ctx(ens, true, &post_render_ctx);
             let goal = format!(
                 "(let result := {}; {})",
                 render_lean_expr_with_ctx(&ret_tail, false, render_ctx),

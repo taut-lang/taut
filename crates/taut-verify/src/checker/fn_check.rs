@@ -1404,6 +1404,8 @@ impl CheckerCtx {
                     f,
                     &self.defs.linear_records,
                     &self.defs.records,
+                    &var_types,
+                    &self.fn_state.cur_let_record_rhs_tys,
                     &self.defs.linear_enum_payloads,
                     &self.defs.all_variants_linear_enums,
                     &infer_linear_ty,

@@ -44,6 +44,8 @@ struct GhostAnalyzer<'a> {
     ghost_only_field_names: BTreeSet<String>,
     /// Record name -> field name -> field type.
     record_field_tys: BTreeMap<String, BTreeMap<String, TypeExpr>>,
+    /// Record name -> generic type param names (for substituting `Stmt::LetRecord` field types).
+    record_type_params: BTreeMap<String, Vec<String>>,
     /// Type alias name -> underlying type.
     aliases: BTreeMap<String, TypeExpr>,
     /// Top-level function metadata.
@@ -64,6 +66,7 @@ impl<'a> GhostAnalyzer<'a> {
         let mut non_ghost_field_names: BTreeSet<String> = BTreeSet::new();
         let mut all_ghost_field_names: BTreeSet<String> = BTreeSet::new();
         let mut record_field_tys: BTreeMap<String, BTreeMap<String, TypeExpr>> = BTreeMap::new();
+        let mut record_type_params: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut aliases: BTreeMap<String, TypeExpr> = BTreeMap::new();
         let mut fns: BTreeMap<String, &'a FnDecl> = BTreeMap::new();
         let mut method_meta: BTreeMap<(String, String), (Option<TypeExpr>, bool)> = BTreeMap::new();
@@ -109,6 +112,9 @@ impl<'a> GhostAnalyzer<'a> {
                         }
                     }
                     record_field_tys.insert(r.name.clone(), ftys);
+                    if !r.type_params.is_empty() {
+                        record_type_params.insert(r.name.clone(), r.type_params.clone());
+                    }
                 }
                 Item::Union(u) => {
                     for f in &u.fields {
@@ -152,6 +158,7 @@ impl<'a> GhostAnalyzer<'a> {
             ghost_records,
             ghost_only_field_names,
             record_field_tys,
+            record_type_params,
             aliases,
             fns,
             method_meta,
@@ -916,19 +923,58 @@ impl<'a> GhostAnalyzer<'a> {
                     let vinfo =
                         self.check_expr(value, fn_name, var_tys, tainted, pc_ghost, in_ghost_sink, false);
                     block_side_effect |= vinfo.side_effect;
-                    let rec_name = match self.resolve_alias(ty) {
-                        TypeExpr::Named { name, .. } => Some(name),
-                        _ => None,
+                    let resolved_pat_ty = self.resolve_alias(ty);
+                    let inferred_val_ty = self.infer_ty(value, var_tys).map(|t| self.resolve_alias(&t));
+                    let (rec_name, rec_args) = match (&resolved_pat_ty, &inferred_val_ty) {
+                        (
+                            TypeExpr::Named { name, args, .. },
+                            Some(TypeExpr::Named { args: vargs, .. }),
+                        ) if args.is_empty() && !vargs.is_empty() => {
+                            (Some(name.clone()), vargs.clone())
+                        }
+                        (TypeExpr::Named { name, args, .. }, _) => {
+                            (Some(name.clone()), args.clone())
+                        }
+                        (_, Some(TypeExpr::Named { name, args, .. })) => {
+                            (Some(name.clone()), args.clone())
+                        }
+                        _ => (None, Vec::new()),
                     };
+                    let tp_map: BTreeMap<String, TypeExpr> = rec_name
+                        .as_deref()
+                        .and_then(|rn| self.record_type_params.get(rn))
+                        .map(|tps| {
+                            tps.iter()
+                                .cloned()
+                                .zip(rec_args.iter().cloned())
+                                .collect()
+                        })
+                        .unwrap_or_default();
                     for (fname, bname, _) in fields {
                         if bname == "_" {
                             continue;
                         }
-                        let field_ghost = rec_name.as_deref().is_some_and(|rn| {
+                        let mut field_ghost = rec_name.as_deref().is_some_and(|rn| {
                             self.ghost_fields
                                 .get(rn)
                                 .is_some_and(|fs| fs.contains(fname))
                         });
+                        if let Some(rn) = rec_name.as_deref()
+                            && let Some(raw_fty) = self
+                                .record_field_tys
+                                .get(rn)
+                                .and_then(|fs| fs.get(fname))
+                        {
+                            let fty = if tp_map.is_empty() {
+                                raw_fty.clone()
+                            } else {
+                                subst_type_params_in_ty(raw_fty, &tp_map)
+                            };
+                            if self.is_ghost_type(&fty) {
+                                field_ghost = true;
+                            }
+                            var_tys.insert(bname.clone(), fty);
+                        }
                         if pc_ghost || in_ghost_sink || vinfo.ghost || field_ghost {
                             if vinfo.side_effect {
                                 self.emit_e0703(
@@ -2102,6 +2148,42 @@ fn collect_called_fn_names_expr(expr: &Expr, out: &mut BTreeSet<String>) {
             collect_called_fn_names_expr(body, out);
         }
         _ => {}
+    }
+}
+
+fn subst_type_params_in_ty(ty: &TypeExpr, subst: &BTreeMap<String, TypeExpr>) -> TypeExpr {
+    match ty {
+        TypeExpr::Named { name, version, args, span } => {
+            if args.is_empty() && let Some(rep) = subst.get(name) {
+                return rep.clone();
+            }
+            TypeExpr::Named {
+                name: name.clone(),
+                version: version.clone(),
+                args: args.iter().map(|a| subst_type_params_in_ty(a, subst)).collect(),
+                span: *span,
+            }
+        }
+        TypeExpr::Dyn { interface, args, span } => TypeExpr::Dyn {
+            interface: interface.clone(),
+            args: args.iter().map(|a| subst_type_params_in_ty(a, subst)).collect(),
+            span: *span,
+        },
+        TypeExpr::Tuple(elems, span) => TypeExpr::Tuple(
+            elems.iter().map(|e| subst_type_params_in_ty(e, subst)).collect(),
+            *span,
+        ),
+        TypeExpr::Fn { params, ret, effects, span } => TypeExpr::Fn {
+            params: params.iter().map(|p| subst_type_params_in_ty(p, subst)).collect(),
+            ret: ret.as_ref().map(|r| Box::new(subst_type_params_in_ty(r, subst))),
+            effects: effects.clone(),
+            span: *span,
+        },
+        TypeExpr::Array { elem, len, span } => TypeExpr::Array {
+            elem: Box::new(subst_type_params_in_ty(elem, subst)),
+            len: *len,
+            span: *span,
+        },
     }
 }
 

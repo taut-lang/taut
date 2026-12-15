@@ -743,6 +743,11 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
             continue;
         }
 
+        let fn_post_local_types = build_fn_post_local_types(f, &record_field_types, &repr_tag_fns);
+        let post_render_ctx = LeanRenderCtx {
+            local_types: &fn_post_local_types,
+            ..render_ctx
+        };
         let mut fn_verified_ensures: Vec<(String, &Expr)> = Vec::new();
         for (eidx, ens) in f.ensures.iter().enumerate() {
             if !emitted_def && expr_mentions_ident(ens, "result") && !is_lemma {
@@ -824,7 +829,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                     render_lean_expr_with_ctx(req, true, &render_ctx)
                 ));
             }
-            let raw_goal = render_lean_expr_with_ctx(ens, true, &render_ctx);
+            let raw_goal = render_lean_expr_with_ctx(ens, true, &post_render_ctx);
             let goal = if emitted_def {
                 format!("(let result := {}; {})", result_expr, raw_goal)
             } else {
@@ -848,7 +853,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                 &scalar_int_consts,
                 &repr_tag_fns,
                 &pure_callees,
-                &render_ctx,
+                &post_render_ctx,
             )
             .unwrap_or_else(|| "by\n  sorry".to_string());
             if !proof_body.contains("sorry") {
@@ -1684,6 +1689,8 @@ pub(super) fn export_verify_lean_bridge_spec(
 
         if emitted_def && !has_unsafe_or_extern_dep && !f.ensures.is_empty() {
             let fn_local_types = build_fn_local_types(f, &record_field_types, &repr_tag_fns);
+            let fn_post_local_types =
+                build_fn_post_local_types(f, &record_field_types, &repr_tag_fns);
             let ret_enum_hint =
                 extract_ret_enum_hint(f.ret_ty.as_ref(), &bridge_enum_variant_sets);
             let bridge_render_ctx = LeanRenderCtx {
@@ -1696,6 +1703,10 @@ pub(super) fn export_verify_lean_bridge_spec(
                 lifted_method_fns: &lifted_method_fns,
                 enum_variant_sets: &bridge_enum_variant_sets,
                 ret_enum_hint: ret_enum_hint.as_deref(),
+            };
+            let bridge_post_render_ctx = LeanRenderCtx {
+                local_types: &fn_post_local_types,
+                ..bridge_render_ctx
             };
             let mut forall_binders: Vec<String> = f
                 .type_params
@@ -1746,7 +1757,7 @@ pub(super) fn export_verify_lean_bridge_spec(
 
             for (eidx, ens) in f.ensures.iter().enumerate() {
                 let cname = format!("{}_ensures_{}", raw_stem, eidx);
-                let raw_goal = render_lean_expr_with_ctx(ens, true, &bridge_render_ctx);
+                let raw_goal = render_lean_expr_with_ctx(ens, true, &bridge_post_render_ctx);
                 let body_prop = format!("(let result := {}; {})", result_expr, raw_goal);
                 let mut full_prop = body_prop;
                 for pre in preconds.iter().rev() {

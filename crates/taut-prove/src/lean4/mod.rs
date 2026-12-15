@@ -134,6 +134,7 @@ pub(super) struct CallDepCtx<'a> {
 
 use pkg_export::{
     block_uses_bitwise, block_uses_bytes_codec, build_enum_variant_sets, build_fn_local_types,
+    build_fn_post_local_types,
     build_lifted_method_fn_map, build_record_field_type_map, build_repr_tag_fn_map,
     expr_is_unsigned_int, expr_uses_bitwise, expr_uses_bytes_codec, extract_ret_enum_hint,
     is_supported_lean_builtin_method, is_unsigned_scalar_name, qualify_lean_enum_variant,

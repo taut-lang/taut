@@ -1472,6 +1472,28 @@ pub(super) fn build_fn_local_types(
         }
     }
     collect_block_local_types(&f.body, &mut locals, record_field_types, repr_tag_fns);
+    if let Some(rt) = &f.ret_ty
+        && let Some(t) = short_named_type(rt)
+    {
+        locals.entry("result".to_string()).or_insert(t);
+    }
+    locals
+}
+
+/// Builds the local-type map for rendering `ensures` postconditions, unconditionally
+/// binding `"result"` to the function's declared return type (even if the body had a
+/// local variable named `result` of another type).
+pub(super) fn build_fn_post_local_types(
+    f: &FnDecl,
+    record_field_types: &BTreeMap<(String, String), String>,
+    repr_tag_fns: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut locals = build_fn_local_types(f, record_field_types, repr_tag_fns);
+    if let Some(rt) = &f.ret_ty
+        && let Some(t) = short_named_type(rt)
+    {
+        locals.insert("result".to_string(), t);
+    }
     locals
 }
 

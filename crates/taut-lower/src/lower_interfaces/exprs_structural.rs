@@ -1260,8 +1260,25 @@ pub(super) fn block_contains_return(blk: &Block) -> bool {
 pub(super) fn find_mutably_captured_vars_in_block(blk: &Block) -> BTreeSet<String> {
     let mut local_muts = BTreeSet::new();
     for s in &blk.stmts {
-        if let Stmt::Let { name, is_mut: true, .. } = s {
-            local_muts.insert(name.clone());
+        match s {
+            Stmt::Let { name, is_mut: true, .. } => {
+                local_muts.insert(name.clone());
+            }
+            Stmt::LetTuple { names, is_mut: true, .. } => {
+                for n in names {
+                    if n != "_" {
+                        local_muts.insert(n.clone());
+                    }
+                }
+            }
+            Stmt::LetRecord { fields, is_mut: true, .. } => {
+                for (_, bname, _) in fields {
+                    if bname != "_" {
+                        local_muts.insert(bname.clone());
+                    }
+                }
+            }
+            _ => {}
         }
     }
     if local_muts.is_empty() {

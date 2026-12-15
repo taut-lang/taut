@@ -489,3 +489,289 @@ ghost pure fn ghost_inv_b(s CounterB) Bool {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn r2_f6_mutable_captured_let_record_shares_cell_across_closures() {
+    let tmp = unique_tmp("r2_f6_cell");
+    let src = tmp.join("cell_destr.taut");
+    fs::write(
+        &src,
+        r#"
+pub record Pair {
+    pub a Int
+    pub b Int
+}
+
+pub fn main() Int {
+    let r = Pair { a = 10, b = 20 }
+    var Pair { a, b } = r
+    let inc = |d Int| {
+        a = a + d
+        b = b + 1
+    }
+    inc(5)
+    inc(5)
+    a + b
+}
+"#,
+    )
+    .unwrap();
+
+    for backend in ["jit", "aot"] {
+        let out = Command::new(taut_bin())
+            .args(["run", "--backend", backend, src.to_str().unwrap()])
+            .output()
+            .expect("run mutable captured LetRecord");
+        assert!(
+            out.status.success() && String::from_utf8_lossy(&out.stdout).contains("42"),
+            "Finding #6: mutably captured `var Pair {{ a, b }}` must share cell across closure calls (expected 42 on `--backend {}`):\n{}",
+            backend,
+            combined_out(&out)
+        );
+    }
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn r2_f17_cross_pkg_same_name_trait_gates_isolated() {
+    let tmp = unique_tmp("r2_f17_traits");
+    let pkg_a = tmp.join("pkg_a");
+    let pkg_b = tmp.join("pkg_b");
+    let app_ok = tmp.join("app_ok");
+    let app_liskov = tmp.join("app_liskov");
+    let app_gated = tmp.join("app_gated");
+    for d in [&pkg_a, &pkg_b, &app_ok, &app_liskov, &app_gated] {
+        fs::create_dir_all(d).unwrap();
+    }
+
+    fs::write(pkg_a.join("taut.toml"), "[package]\nname = \"pkg_a\"\nversion = \"0.1.0\"\n").unwrap();
+    fs::write(
+        pkg_a.join("pkg_a.taut"),
+        r#"
+import std.verify
+
+@verify.gate
+pub pure fn gate_a(tok Int) Bool {
+    tok > 0
+}
+
+pub trait Store {
+    @verify.requires_gate(gate_a)
+    fn write(self) Int
+}
+"#,
+    )
+    .unwrap();
+
+    fs::write(pkg_b.join("taut.toml"), "[package]\nname = \"pkg_b\"\nversion = \"0.1.0\"\n").unwrap();
+    fs::write(
+        pkg_b.join("pkg_b.taut"),
+        r#"
+pub trait Store {
+    fn write(self) Int
+}
+"#,
+    )
+    .unwrap();
+
+    let deps = format!(
+        "[dependencies]\npkg_a = {{ path = \"{}\" }}\npkg_b = {{ path = \"{}\" }}\n",
+        pkg_a.display(),
+        pkg_b.display()
+    );
+
+    // 1. Calling ungated `pkg_b.Store.write` WITHOUT `gate_a` MUST PASS (no cross-pkg short-name leakage!)
+    fs::write(
+        app_ok.join("taut.toml"),
+        format!("[package]\nname = \"app_ok\"\nversion = \"0.1.0\"\n\n{}", deps),
+    )
+    .unwrap();
+    fs::write(
+        app_ok.join("main.taut"),
+        r#"
+import pkg_a
+import pkg_b
+
+pub record MemStore {
+    pub v Int
+}
+
+impl pkg_b.Store for MemStore {
+    pub fn write(self) Int {
+        self.v
+    }
+}
+
+pub fn use_b(s dyn pkg_b.Store) Int {
+    s.write()
+}
+
+pub fn main() Int {
+    let m = MemStore { v = 7 }
+    use_b(m)
+}
+"#,
+    )
+    .unwrap();
+    let ok_out = Command::new(taut_bin())
+        .args(["check", app_ok.to_str().unwrap()])
+        .output()
+        .expect("check app_ok");
+    assert!(
+        ok_out.status.success(),
+        "Finding #17: ungated `pkg_b.Store` must NOT inherit `pkg_a.Store`'s gate:\n{}",
+        combined_out(&ok_out)
+    );
+
+    // 2. Strengthening `impl pkg_b.Store` with `gate_a` MUST FAIL with E0504 (must NOT borrow `pkg_a.Store`!)
+    fs::write(
+        app_liskov.join("taut.toml"),
+        format!("[package]\nname = \"app_liskov\"\nversion = \"0.1.0\"\n\n{}", deps),
+    )
+    .unwrap();
+    fs::write(
+        app_liskov.join("main.taut"),
+        r#"
+import std.verify
+import pkg_a
+import pkg_b
+
+pub record StrictMemStore {
+    pub v Int
+}
+
+impl pkg_b.Store for StrictMemStore {
+    @verify.requires_gate(pkg_a.gate_a)
+    pub fn write(self) Int {
+        self.v
+    }
+}
+
+pub fn main() Int { 0 }
+"#,
+    )
+    .unwrap();
+    let liskov_out = Command::new(taut_bin())
+        .args(["check", app_liskov.to_str().unwrap()])
+        .output()
+        .expect("check app_liskov");
+    let liskov_txt = combined_out(&liskov_out);
+    assert!(
+        !liskov_out.status.success() && liskov_txt.contains("E0504"),
+        "Finding #17: `impl pkg_b.Store` strengthening with `pkg_a.gate_a` MUST fail E0504:\n{}",
+        liskov_txt
+    );
+
+    // 3. Unguarded call to gated `pkg_a.Store.write` MUST STILL FAIL with E0763!
+    fs::write(
+        app_gated.join("taut.toml"),
+        format!("[package]\nname = \"app_gated\"\nversion = \"0.1.0\"\n\n{}", deps),
+    )
+    .unwrap();
+    fs::write(
+        app_gated.join("main.taut"),
+        r#"
+import pkg_a
+import pkg_b
+
+pub fn bypass_a(s dyn pkg_a.Store) Int {
+    s.write()
+}
+
+pub fn main() Int { 0 }
+"#,
+    )
+    .unwrap();
+    let gated_out = Command::new(taut_bin())
+        .args(["check", app_gated.to_str().unwrap()])
+        .output()
+        .expect("check app_gated");
+    let gated_txt = combined_out(&gated_out);
+    assert!(
+        !gated_out.status.success() && gated_txt.contains("E0763"),
+        "Finding #17: unguarded `dyn pkg_a.Store.write` MUST fail E0763:\n{}",
+        gated_txt
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn r2_f18_and_f19_workspace_artifact_collision_and_modelcheck_extra_args() {
+    let tmp = unique_tmp("r2_f18_f19");
+    let pkg_a = tmp.join("pkg_a");
+    let pkg_b = tmp.join("pkg_b");
+    fs::create_dir_all(&pkg_a).unwrap();
+    fs::create_dir_all(&pkg_b).unwrap();
+
+    fs::write(tmp.join("taut.toml"), "[workspace]\nmembers = [\"pkg_a\", \"pkg_b\"]\n").unwrap();
+    fs::write(pkg_a.join("taut.toml"), "[package]\nname = \"pkg_a\"\nversion = \"0.1.0\"\n").unwrap();
+    fs::write(pkg_b.join("taut.toml"), "[package]\nname = \"pkg_b\"\nversion = \"0.1.0\"\n").unwrap();
+
+    fs::write(
+        pkg_a.join("pkg_a.taut"),
+        r#"
+@comptime.check
+comptime fn emit_a() {
+    comptime_emit_artifact("shared/manifest.txt", "from_a")
+}
+pub fn main() Int { 0 }
+"#,
+    )
+    .unwrap();
+    fs::write(
+        pkg_b.join("pkg_b.taut"),
+        r#"
+@comptime.check
+comptime fn emit_b() {
+    comptime_emit_artifact("shared/manifest.txt", "from_b")
+}
+pub fn main() Int { 0 }
+"#,
+    )
+    .unwrap();
+
+    // Finding #18: Workspace `--emit-artifacts` MUST fail closed on colliding artifact path
+    let out_dir = tmp.join("ws_arts");
+    let ws_chk = Command::new(taut_bin())
+        .args([
+            "check",
+            "--workspace",
+            tmp.to_str().unwrap(),
+            "--emit-artifacts",
+            out_dir.to_str().unwrap(),
+        ])
+        .output()
+        .expect("workspace check --emit-artifacts");
+    let ws_txt = combined_out(&ws_chk);
+    assert!(
+        !ws_chk.status.success() && ws_txt.contains("collision"),
+        "Finding #18: colliding workspace `--emit-artifacts` must fail closed with collision error:\n{}",
+        ws_txt
+    );
+    assert_eq!(
+        fs::read_to_string(out_dir.join("shared/manifest.txt")).unwrap(),
+        "from_a",
+        "Finding #18: colliding target MUST NOT overwrite first target's emitted artifact"
+    );
+
+    // Finding #19: `taut modelcheck --workspace` MUST reject extra positional args instead of silently ignoring them
+    let mc_extra = Command::new(taut_bin())
+        .args([
+            "modelcheck",
+            "--workspace",
+            tmp.to_str().unwrap(),
+            pkg_b.to_str().unwrap(),
+        ])
+        .output()
+        .expect("modelcheck --workspace with extra positional arg");
+    let mc_txt = combined_out(&mc_extra);
+    assert!(
+        !mc_extra.status.success() && mc_txt.contains("at most one workspace"),
+        "Finding #19: `taut modelcheck --workspace` with >1 positional arg must fail closed:\n{}",
+        mc_txt
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}

@@ -110,12 +110,26 @@ fn emit_invalid_target_diag(diags: &mut Vec<Diagnostic>, kind: &str, name: &str,
 
 /// Registers `Item::Interface` (`trait`) supertraits and `@verify.requires_gate(...)`
 /// declarations on trait method signatures.
+///
+/// Preserves canonical package-qualified trait identity: short-stem aliases are ONLY
+/// registered when globally unambiguous across the program, and every declared trait
+/// method stores an explicit canonical entry (including empty `Vec::new()` when ungated)
+/// so an ungated `pkg_b.Store.write` can NEVER fall back to `pkg_a.Store.write`.
 pub(crate) fn register_trait_method_gates(
     program: &Program,
     reg: &mut ProgramRegistry,
     referenced_gates: &mut BTreeSet<String>,
     diags: &mut Vec<Diagnostic>,
 ) {
+    let mut short_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for item in &program.items {
+        if let Item::Interface(iface) = item {
+            *short_counts
+                .entry(short_type_stem(&iface.name).to_string())
+                .or_insert(0) += 1;
+        }
+    }
+
     for item in &program.items {
         let Item::Interface(iface) = item else {
             continue;
@@ -126,17 +140,17 @@ pub(crate) fn register_trait_method_gates(
             .copied()
             .unwrap_or(0);
         let iface_short = short_type_stem(&iface.name).to_string();
+        let short_is_unique = short_counts.get(&iface_short).copied() == Some(1);
         let supers: Vec<String> = iface
             .supertraits
             .iter()
             .map(impl_target_name)
             .collect();
-        if !supers.is_empty() {
-            reg.trait_supertraits
-                .insert(iface.name.clone(), supers.clone());
-            reg.trait_supertraits
-                .entry(iface_short.clone())
-                .or_insert(supers);
+        // Always record canonical entry (even if empty) so canonical lookups never fall back.
+        reg.trait_supertraits
+            .insert(iface.name.clone(), supers.clone());
+        if short_is_unique && iface_short != iface.name {
+            reg.trait_supertraits.insert(iface_short.clone(), supers);
         }
         for m in &iface.methods {
             let owner_disp = format!("{}.{}", iface_short, m.name);
@@ -147,15 +161,21 @@ pub(crate) fn register_trait_method_gates(
                 referenced_gates,
                 diags,
             );
-            if !reqs.is_empty() {
+            // Always record canonical `(iface.name, m.name)` (even when ungated/empty) so
+            // `pkg_b.Store.write` is explicitly distinguished from `pkg_a.Store.write`.
+            reg.trait_method_gates
+                .insert((iface.name.clone(), m.name.clone()), reqs.clone());
+            if short_is_unique && iface_short != iface.name {
                 reg.trait_method_gates
-                    .insert((iface.name.clone(), m.name.clone()), reqs.clone());
-                reg.trait_method_gates
-                    .entry((iface_short.clone(), m.name.clone()))
-                    .or_insert(reqs);
+                    .insert((iface_short.clone(), m.name.clone()), reqs);
             }
         }
     }
+}
+
+/// Returns `true` when at least one trait method in the program declares a gate requirement.
+pub(crate) fn has_any_trait_gates(reg: &ProgramRegistry) -> bool {
+    reg.trait_method_gates.values().any(|v| !v.is_empty())
 }
 
 /// Expands a list of trait names transitively across `trait_supertraits`.
@@ -235,6 +255,18 @@ pub(crate) fn check_trait_impl_gate_liskov(
     reg: &mut ProgramRegistry,
     diags: &mut Vec<Diagnostic>,
 ) {
+    let mut type_short_counts: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for item in &program.items {
+        if let Item::Impl(imp) = item
+            && imp.interface.is_some()
+        {
+            let tn = impl_target_name(&imp.target_ty);
+            type_short_counts
+                .entry(short_type_stem(&tn).to_string())
+                .or_default()
+                .insert(tn);
+        }
+    }
     for item in &program.items {
         let Item::Impl(imp) = item else {
             continue;
@@ -251,7 +283,11 @@ pub(crate) fn check_trait_impl_gate_liskov(
             .entry(target_name.clone())
             .or_default()
             .push(iface_name.clone());
-        if target_short != target_name {
+        if target_short != target_name
+            && type_short_counts
+                .get(&target_short)
+                .is_some_and(|s| s.len() == 1)
+        {
             reg.type_impl_traits
                 .entry(target_short.clone())
                 .or_default()
@@ -322,7 +358,7 @@ pub(crate) fn resolve_trait_call_gates(
     type_param_bounds: &BTreeMap<String, Vec<String>>,
     param_tys: &BTreeMap<String, TypeExpr>,
 ) -> Option<(String, Vec<(String, Span)>)> {
-    if reg.trait_method_gates.is_empty() {
+    if !has_any_trait_gates(reg) {
         return None;
     }
 

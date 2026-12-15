@@ -161,12 +161,20 @@ pub(in crate::smt) fn encode_expr_with_mode(
             if let Some(rep) = subst.get(s) {
                 Ok(subst_val_to_smt(rep))
             } else {
-                if let Some(reg) = super::adt::active_adt_registry() {
-                    if let Some(vi) = reg.lookup_variant(s) {
-                        if vi.field_sorts.is_empty() {
-                            return Ok(vi.ctor_sym.clone());
-                        }
-                    }
+                // Soundness guard (#7): bound/declared variables (ADT params, int/bool/float vars)
+                // shadow unqualified unit enum variant names (e.g. `fn f(A E)` must encode `A` as
+                // variable `A`, NEVER as constant constructor `E__A`!).
+                let is_bound_var = super::adt::is_active_bound_var(s)
+                    || super::adt::active_adt_var(s).is_some()
+                    || float_vars.contains_key(s)
+                    || is_active_bool_var(s)
+                    || active_int_var_kind(s).is_some();
+                if !is_bound_var
+                    && let Some(reg) = super::adt::active_adt_registry()
+                    && let Some(vi) = reg.lookup_variant(s)
+                    && vi.field_sorts.is_empty()
+                {
+                    return Ok(vi.ctor_sym.clone());
                 }
                 Ok(smt_ident(s))
             }
@@ -839,7 +847,11 @@ pub(in crate::smt) fn encode_expr_with_mode(
                         }
                         if let ExprKind::Ident(vname) = &target.kind
                             && !subst.contains_key(vname)
+                            && !super::adt::is_active_bound_var(vname)
                             && super::adt::active_adt_var(vname).is_none()
+                            && !float_vars.contains_key(vname)
+                            && !is_active_bool_var(vname)
+                            && active_int_var_kind(vname).is_none()
                             && let Some((_, d)) = reg.discriminant_of_short(vname)
                         {
                             return Ok(fmt_disc(d));

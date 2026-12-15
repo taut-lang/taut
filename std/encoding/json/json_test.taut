@@ -1428,3 +1428,55 @@ fn test_json_derive_generic_record_schema_and_roundtrip() {
         Err(_) => false
     }
 }
+
+@derive(ToJson, FromJson)
+record GenericSkipOptBox[T] {
+    @serde.skip_if_none
+    payload Option[T] = None
+}
+
+@test
+fn test_json_derive_generic_skip_if_none_option_json_value_preserves_some_jnull() {
+    // Missing key -> None
+    let box_none GenericSkipOptBox[JsonValue] = GenericSkipOptBox { payload = None }
+    let wire_none = encode(box_none)
+    assert wire_none == "{}"
+    assert match decode[GenericSkipOptBox[JsonValue]](wire_none) {
+        Ok(v) => match v.payload {
+            None => true
+            Some(_) => false
+        }
+        Err(_) => false
+    }
+
+    // Present key with explicit `null` -> Some(JNull) preserved!
+    let box_jnull GenericSkipOptBox[JsonValue] = GenericSkipOptBox { payload = Some(JNull) }
+    let wire_jnull = encode(box_jnull)
+    assert wire_jnull == "{\"payload\":null}"
+    assert match decode[GenericSkipOptBox[JsonValue]](wire_jnull) {
+        Ok(v) => match v.payload {
+            Some(JNull) => true
+            _ => false
+        }
+        Err(_) => false
+    }
+
+    // Ordinary `Option[Int]` STILL decodes `"payload": null` -> `None`!
+    assert match decode[GenericSkipOptBox[Int]]("{\"payload\":null}") {
+        Ok(v) => match v.payload {
+            None => true
+            Some(_) => false
+        }
+        Err(_) => false
+    }
+
+    // Direct `Option[T].from_json(JNull)` parity
+    assert match Option[JsonValue].from_json(JNull) {
+        Ok(Some(JNull)) => true
+        _ => false
+    }
+    assert match Option[Int].from_json(JNull) {
+        Ok(None) => true
+        _ => false
+    }
+}

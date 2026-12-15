@@ -257,6 +257,9 @@ pub(super) struct FnCheckState {
     /// Sound post-check L0 integer intervals for checked compound expressions (`if`/`match`/`block`),
     /// keyed strictly by valid `NodeId` (`NodeId::DUMMY` is never stored or queried; wrapping contexts clear).
     pub(super) expr_abs_ints: HashMap<NodeId, AbsInt>,
+    /// Checker-resolved RHS `TypeExpr` for `Stmt::LetRecord` (keyed by valid `value.id`), so
+    /// `mir_linear` inspects concrete instantiated generic args (e.g. `Box[Token]`).
+    pub(super) cur_let_record_rhs_tys: HashMap<NodeId, TypeExpr>,
 }
 
 impl FnCheckState {
@@ -291,6 +294,7 @@ impl FnCheckState {
         self.cur_closure_mutated_vars = BTreeSet::new();
         self.cur_inferred_ensures = Vec::new();
         self.expr_abs_ints.clear();
+        self.cur_let_record_rhs_tys.clear();
     }
 }
 

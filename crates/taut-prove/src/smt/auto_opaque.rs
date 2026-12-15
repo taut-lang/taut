@@ -565,9 +565,11 @@ impl SmtQuery {
             ens_adt_vars.insert(call_term.clone(), ename);
         }
 
+        let param_bound_vars: BTreeSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
         let mut all_reqs_ok = true;
         with_active_adt_registry(&self.adt_registry, || {
             with_active_adt_vars(&param_adt_vars, || {
+                with_active_bound_vars(&param_bound_vars, || {
                 with_active_bool_vars(&param_bool_vars, || {
                 with_active_int_var_kinds(&fn_int_kinds, || {
                     with_active_elem_int_kinds(&fn_elem_kinds, || {
@@ -634,6 +636,7 @@ impl SmtQuery {
                 });
             });
             });
+            });
         });
         if !all_reqs_ok {
             return Vec::new();
@@ -641,10 +644,13 @@ impl SmtQuery {
 
         let mut ens_subst = BTreeMap::new();
         ens_subst.insert("result".to_string(), call_term.clone());
+        let mut ens_bound_vars = param_bound_vars;
+        ens_bound_vars.insert("result".to_string());
         let mut axioms = Vec::new();
 
         with_active_adt_registry(&self.adt_registry, || {
             with_active_adt_vars(&ens_adt_vars, || {
+                with_active_bound_vars(&ens_bound_vars, || {
                 with_active_bool_vars(&param_bool_vars, || {
                 with_active_int_var_kinds(&ens_int_kinds, || {
                     with_active_elem_int_kinds(&fn_elem_kinds, || {
@@ -690,6 +696,7 @@ impl SmtQuery {
                         }
                     });
                 });
+            });
             });
             });
         });

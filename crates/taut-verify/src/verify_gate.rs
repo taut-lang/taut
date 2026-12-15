@@ -1121,7 +1121,7 @@ impl<'a> GateDominanceChecker<'a> {
         diags: &'a mut Vec<Diagnostic>,
         proofs: &'a mut Vec<ProofRecord>,
     ) {
-        if reg.required_gates.is_empty() && reg.trait_method_gates.is_empty() {
+        if reg.required_gates.is_empty() && !crate::verify_gate_trait::has_any_trait_gates(reg) {
             return;
         }
         let Some(meta) = reg.fns.get(canon) else {
@@ -1171,7 +1171,7 @@ impl<'a> GateDominanceChecker<'a> {
         diags: &'a mut Vec<Diagnostic>,
         proofs: &'a mut Vec<ProofRecord>,
     ) {
-        if reg.required_gates.is_empty() && reg.trait_method_gates.is_empty() {
+        if reg.required_gates.is_empty() && !crate::verify_gate_trait::has_any_trait_gates(reg) {
             return;
         }
         let mut init_gates = BTreeSet::new();

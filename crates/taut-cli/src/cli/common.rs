@@ -266,17 +266,54 @@ pub(crate) fn emit_comptime_artifacts_to_dir(
     artifacts: &std::collections::BTreeMap<String, String>,
     out_dir: &Path,
 ) -> Result<usize, String> {
+    let mut seen = std::collections::BTreeMap::new();
+    emit_comptime_artifacts_to_dir_checked(artifacts, out_dir, "<target>", &mut seen)
+}
+
+/// Multi-target variant of `emit_comptime_artifacts_to_dir` that tracks emitted canonical
+/// relative paths across targets in `seen` (`rel_path -> first_target`) and fails closed
+/// on any cross-target artifact path collision instead of silently overwriting outputs.
+pub(crate) fn emit_comptime_artifacts_to_dir_checked(
+    artifacts: &std::collections::BTreeMap<String, String>,
+    out_dir: &Path,
+    source_label: &str,
+    seen: &mut std::collections::BTreeMap<String, String>,
+) -> Result<usize, String> {
     use std::collections::BTreeSet;
     use std::path::PathBuf;
 
-    // 1. Validate every artifact key syntactically and detect file/dir collisions upfront.
+    // 1. Validate every artifact key syntactically and detect file/dir & cross-target collisions upfront.
     let mut parsed: Vec<(String, Vec<String>, &str)> = Vec::with_capacity(artifacts.len());
     let mut dir_prefixes: BTreeSet<Vec<String>> = BTreeSet::new();
     let mut file_keys: BTreeSet<Vec<String>> = BTreeSet::new();
     for (name, content) in artifacts {
         let segs = validate_comptime_artifact_rel_path(name)?;
+        let canon_rel = segs.join("/");
+        if let Some(prev_target) = seen.get(&canon_rel) {
+            return Err(format!(
+                "`--emit-artifacts` collision: artifact `{}` emitted by both `{}` and `{}` (refusing to silently overwrite)",
+                canon_rel, prev_target, source_label
+            ));
+        }
         for depth in 1..segs.len() {
+            let prefix = segs[..depth].join("/");
+            if let Some(prev_target) = seen.get(&prefix) {
+                return Err(format!(
+                    "`--emit-artifacts` conflict: `{}` emitted as file by `{}` collides with parent directory of `{}` from `{}`",
+                    prefix, prev_target, canon_rel, source_label
+                ));
+            }
             dir_prefixes.insert(segs[..depth].to_vec());
+        }
+        let child_prefix = format!("{}/", canon_rel);
+        if let Some((existing_child, prev_target)) = seen
+            .iter()
+            .find(|(k, _)| k.starts_with(&child_prefix))
+        {
+            return Err(format!(
+                "`--emit-artifacts` conflict: `{}` emitted as file by `{}` collides with existing child `{}` from `{}`",
+                canon_rel, source_label, existing_child, prev_target
+            ));
         }
         file_keys.insert(segs.clone());
         parsed.push((name.clone(), segs, content.as_str()));
@@ -428,6 +465,7 @@ pub(crate) fn emit_comptime_artifacts_to_dir(
                 e
             )
         })?;
+        seen.insert(segs.join("/"), source_label.to_string());
     }
 
     Ok(parsed.len())

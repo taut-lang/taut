@@ -429,7 +429,10 @@ impl[T ToJson] ToJson for Option[T] {
 impl[T FromJson] FromJson for Option[T] {
     pub pure fn from_json(v JsonValue) Result[Option[T], JsonError] {
         match v {
-            JNull => Ok(None)
+            JNull => match T.from_json(JNull) {
+                Ok(x) => Ok(Some(x))
+                Err(_) => Ok(None)
+            }
             _ => match T.from_json(v) {
                 Ok(x) => Ok(Some(x))
                 Err(e) => Err(e)
@@ -1612,8 +1615,18 @@ comptime fn _json_decode_expr(jval_src Text, ty Text, label Text, depth Int, che
         raw_expr = jval_src
     } else if head == "Option" && len(parts.args) == 1 {
         let ov = "__opt_j_" ++ ds
-        let inner_dec = _json_decode_expr(ov, parts.args[0], label, depth + 1, true)
-        raw_expr = "{\n    let " ++ ov ++ " = " ++ jval_src ++ "\n    match " ++ ov ++ " {\n        JNull => None\n        _ => Some(" ++ inner_dec ++ ")\n    }\n}"
+        let inner_ty = parts.args[0]
+        let inner_base = _json_resolve_base(inner_ty)
+        let inner_head = type_generic_parts(inner_base).head
+        let inner_dec = _json_decode_expr(ov, inner_ty, label, depth + 1, true)
+        if inner_head == "JsonValue" {
+            raw_expr = "{\n    let " ++ ov ++ " = " ++ jval_src ++ "\n    Some(" ++ inner_dec ++ ")\n}"
+        } else if _json_is_int_ty(inner_head) || _json_is_float_ty(inner_head) || inner_head == "Bool"
+            || inner_head == "Text" || inner_head == "List" || inner_head == "Option" {
+            raw_expr = "{\n    let " ++ ov ++ " = " ++ jval_src ++ "\n    match " ++ ov ++ " {\n        JNull => None\n        _ => Some(" ++ inner_dec ++ ")\n    }\n}"
+        } else {
+            raw_expr = "{\n    let " ++ ov ++ " = " ++ jval_src ++ "\n    match " ++ ov ++ " {\n        JNull => match " ++ inner_base ++ ".from_json(JNull) { Ok(__nj_" ++ ds ++ ") => Some(__nj_" ++ ds ++ ") Err(_) => None }\n        _ => Some(" ++ inner_dec ++ ")\n    }\n}"
+        }
     } else if head == "List" && len(parts.args) == 1 {
         let items_v = "__jitems_" ++ ds
         let out_v = "__lout_" ++ ds
@@ -1954,8 +1967,18 @@ pub comptime fn derive_from_json_impl(info TypeInfo) Text {
                     compile_error("`@serde.skip` field `" ++ f.name ++ "` in record `" ++ info.name ++ "` requires a default value or `Option[T]` type for `FromJson`")
                 }
             } else if parts.head == "Option" && len(parts.args) == 1 {
-                let inner_dec = _json_decode_expr(jv_bind, parts.args[0], label, i * 10 + 1, true)
-                discard buf_push_str(h, f"        let {local_name} = match {lookup} {{\n            None => None\n            Some({jv_bind}) => match {jv_bind} {{\n                JNull => None\n                _ => Some({inner_dec})\n            }}\n        }}\n")
+                let inner_ty = parts.args[0]
+                let inner_base = _json_resolve_base(inner_ty)
+                let inner_head = type_generic_parts(inner_base).head
+                let inner_dec = _json_decode_expr(jv_bind, inner_ty, label, i * 10 + 1, true)
+                if inner_head == "JsonValue" {
+                    discard buf_push_str(h, f"        let {local_name} = match {lookup} {{\n            None => None\n            Some({jv_bind}) => Some({inner_dec})\n        }}\n")
+                } else if _json_is_int_ty(inner_head) || _json_is_float_ty(inner_head) || inner_head == "Bool"
+                    || inner_head == "Text" || inner_head == "List" || inner_head == "Option" {
+                    discard buf_push_str(h, f"        let {local_name} = match {lookup} {{\n            None => None\n            Some({jv_bind}) => match {jv_bind} {{\n                JNull => None\n                _ => Some({inner_dec})\n            }}\n        }}\n")
+                } else {
+                    discard buf_push_str(h, f"        let {local_name} = match {lookup} {{\n            None => None\n            Some({jv_bind}) => match {jv_bind} {{\n                JNull => match {inner_base}.from_json(JNull) {{ Ok(__nj_{i}) => Some(__nj_{i}) Err(_) => None }}\n                _ => Some({inner_dec})\n            }}\n        }}\n")
+                }
             } else {
                 let inner_dec = _json_decode_expr(jv_bind, f.ty, label, i * 10 + 1, false)
                 let none_arm = if f.has_default {

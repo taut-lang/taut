@@ -6,32 +6,81 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use taut_syntax::*;
 
+struct ActiveLinearCtx {
+    records: Arc<BTreeMap<String, RecordDecl>>,
+    var_full_types: BTreeMap<String, TypeExpr>,
+    let_record_rhs_tys: std::collections::HashMap<NodeId, TypeExpr>,
+    borrowed_vars: BTreeSet<String>,
+    is_borrow_fn: bool,
+}
+
 thread_local! {
-    static CURRENT_LINEAR_RECORDS: RefCell<Option<Arc<BTreeMap<String, RecordDecl>>>> =
+    static CURRENT_LINEAR_CTX: RefCell<Option<ActiveLinearCtx>> =
         const { RefCell::new(None) };
 }
 
-struct LinearRecordsGuard(Option<Arc<BTreeMap<String, RecordDecl>>>);
+struct LinearCtxGuard(Option<ActiveLinearCtx>);
 
-impl Drop for LinearRecordsGuard {
+impl Drop for LinearCtxGuard {
     fn drop(&mut self) {
-        CURRENT_LINEAR_RECORDS.with(|cell| {
+        CURRENT_LINEAR_CTX.with(|cell| {
             *cell.borrow_mut() = self.0.take();
         });
     }
 }
 
 fn lookup_active_record(rec_name: &str) -> Option<RecordDecl> {
-    CURRENT_LINEAR_RECORDS.with(|cell| {
+    CURRENT_LINEAR_CTX.with(|cell| {
         let borrow = cell.borrow();
-        let map = borrow.as_ref()?;
-        map.get(rec_name)
+        let ctx = borrow.as_ref()?;
+        ctx.records
+            .get(rec_name)
             .or_else(|| {
                 let short = rec_name.rsplit('.').next().unwrap_or(rec_name);
-                map.get(short)
+                ctx.records.get(short)
             })
             .cloned()
     })
+}
+
+fn lookup_let_record_rhs_ty(value: &Expr) -> Option<TypeExpr> {
+    CURRENT_LINEAR_CTX.with(|cell| {
+        let borrow = cell.borrow();
+        let ctx = borrow.as_ref()?;
+        if value.id.is_valid()
+            && let Some(t) = ctx.let_record_rhs_tys.get(&value.id)
+        {
+            return Some(t.clone());
+        }
+        if let ExprKind::Ident(s) = &value.kind
+            && let Some(t) = ctx.var_full_types.get(s)
+        {
+            return Some(t.clone());
+        }
+        None
+    })
+}
+
+fn is_borrowed_linear_source(expr: &Expr) -> Option<String> {
+    CURRENT_LINEAR_CTX.with(|cell| {
+        let borrow = cell.borrow();
+        let ctx = borrow.as_ref()?;
+        let root = extract_access_path(expr)?.into_iter().next()?;
+        if ctx.borrowed_vars.contains(&root) {
+            return Some(root);
+        }
+        if ctx.is_borrow_fn && ctx.var_full_types.contains_key(&root) {
+            return Some(root);
+        }
+        None
+    })
+}
+
+fn is_projected_expr(expr: &Expr) -> bool {
+    matches!(
+        &expr.kind,
+        ExprKind::Field { .. } | ExprKind::TupleIndex { .. } | ExprKind::Index { .. }
+    )
 }
 
 /// Extracts a structural memory access path (`r.a.b` -> `["r", "a", "b"]`, `xs[i]` -> `["xs", "*"]`)
@@ -128,6 +177,18 @@ pub fn is_linear_ty_name(tname: &str, linear_records: &BTreeSet<String>) -> bool
             .into_iter()
             .any(|p| is_linear_ty_name(p, linear_records));
     }
+    if let Some(lb) = tname.find('[')
+        && tname.ends_with(']')
+    {
+        let base = tname[..lb].trim();
+        let inner = &tname[lb + 1..tname.len() - 1];
+        if linear_records.contains(base) {
+            return true;
+        }
+        return split_top_level_commas(inner)
+            .into_iter()
+            .any(|p| is_linear_ty_name(p.trim(), linear_records));
+    }
     false
 }
 
@@ -172,7 +233,11 @@ fn unwrap_linear_slots_for_variant(
             return vec![None];
         }
     }
-    if let Some(slots) = linear_enum_payloads.get(&(scrut_ty.to_string(), short.to_string())) {
+    let scrut_base = scrut_ty.split('[').next().unwrap_or(scrut_ty);
+    if let Some(slots) = linear_enum_payloads
+        .get(&(scrut_ty.to_string(), short.to_string()))
+        .or_else(|| linear_enum_payloads.get(&(scrut_base.to_string(), short.to_string())))
+    {
         return slots.clone();
     }
     if let Some((epfx, _)) = variant_name.rsplit_once('.') {
@@ -218,6 +283,8 @@ pub fn verify_linear_tokens(
     f: &FnDecl,
     linear_records: &BTreeSet<String>,
     records: &Arc<BTreeMap<String, RecordDecl>>,
+    fn_var_types: &BTreeMap<String, TypeExpr>,
+    let_record_rhs_tys: &std::collections::HashMap<NodeId, TypeExpr>,
     linear_enum_payloads: &BTreeMap<(String, String), Vec<Option<String>>>,
     all_variants_linear_enums: &BTreeSet<String>,
     infer_ty_name: &dyn Fn(&Expr, &BTreeMap<String, String>) -> Option<String>,
@@ -226,24 +293,37 @@ pub fn verify_linear_tokens(
     if linear_records.is_empty() {
         return Vec::new();
     }
-    let _records_guard = CURRENT_LINEAR_RECORDS.with(|cell| {
-        let prev = cell.borrow_mut().replace(Arc::clone(records));
-        LinearRecordsGuard(prev)
+    let is_consumer_fn = f.attrs.iter().any(|a| a.name == "mem.consume");
+    let is_borrow_fn = f.attrs.iter().any(|a| a.name == "mem.borrow");
+    let mut borrowed_vars = BTreeSet::new();
+    for p in &f.params {
+        if p.is_inout || is_borrow_fn {
+            borrowed_vars.insert(p.name.clone());
+        }
+    }
+    let _ctx_guard = CURRENT_LINEAR_CTX.with(|cell| {
+        let prev = cell.borrow_mut().replace(ActiveLinearCtx {
+            records: Arc::clone(records),
+            var_full_types: fn_var_types.clone(),
+            let_record_rhs_tys: let_record_rhs_tys.clone(),
+            borrowed_vars,
+            is_borrow_fn,
+        });
+        LinearCtxGuard(prev)
     });
     let mut diags = Vec::new();
     let mut live: BTreeMap<String, (String, Span)> = BTreeMap::new();
     let mut consumed: BTreeMap<String, (String, Span)> = BTreeMap::new();
     let mut var_ty_names: BTreeMap<String, String> = BTreeMap::new();
-    let is_consumer_fn = f.attrs.iter().any(|a| a.name == "mem.consume");
-    let is_borrow_fn = f.attrs.iter().any(|a| a.name == "mem.borrow");
     for p in &f.params {
         let tn = type_expr_to_linear_name(&p.ty, linear_records).unwrap_or_default();
         if !tn.is_empty() {
             var_ty_names.insert(p.name.clone(), tn.clone());
         }
-        let is_own_method = !tn.is_empty()
-            && (f.name.starts_with(&format!("{}.", tn))
-                || f.name.starts_with(&format!("{}::", tn)));
+        let tn_base = tn.split('[').next().unwrap_or(&tn);
+        let is_own_method = !tn_base.is_empty()
+            && (f.name.starts_with(&format!("{}.", tn_base))
+                || f.name.starts_with(&format!("{}::", tn_base)));
         if !p.is_inout
             && !is_borrow_fn
             && is_linear_ty_name(&tn, linear_records)
@@ -296,7 +376,17 @@ pub fn type_expr_to_linear_name(
     match ty {
         TypeExpr::Named { name, args, .. } => {
             if linear_records.contains(name) {
-                return Some(name.clone());
+                if args.is_empty() {
+                    return Some(name.clone());
+                }
+                let formatted: Vec<String> = args
+                    .iter()
+                    .map(|a| {
+                        type_expr_to_linear_name(a, linear_records)
+                            .unwrap_or_else(|| a.display_name())
+                    })
+                    .collect();
+                return Some(format!("{}[{}]", name, formatted.join(",")));
             }
             if name == "Result" && !args.is_empty() {
                 let ok_lin = args
@@ -320,6 +410,23 @@ pub fn type_expr_to_linear_name(
                     .filter(|s| is_linear_ty_name(s, linear_records))
                 {
                     return Some(format!("Option[{}]", inner));
+                }
+            }
+            if !args.is_empty() {
+                let mut any_lin = false;
+                let mut formatted = Vec::with_capacity(args.len());
+                for a in args {
+                    if let Some(s) = type_expr_to_linear_name(a, linear_records)
+                        .filter(|s| is_linear_ty_name(s, linear_records))
+                    {
+                        any_lin = true;
+                        formatted.push(s);
+                    } else {
+                        formatted.push(a.display_name());
+                    }
+                }
+                if any_lin {
+                    return Some(format!("{}[{}]", name, formatted.join(",")));
                 }
             }
             Some(name.clone())
@@ -496,12 +603,14 @@ fn bind_linear_pattern(
         Pattern::Wildcard(span) if expected_is_lin => {
             // Direct linear record, tuple carrying linear slot, or enum where EVERY variant is linear
             // cannot be safely wildcard-discarded without dropping a linear payload.
-            let is_always_linear = (linear_records.contains(expected_ty)
+            let exp_base = expected_ty.split('[').next().unwrap_or(expected_ty);
+            let is_always_linear = (linear_records.contains(exp_base)
                 && (!linear_enum_payloads
                     .keys()
-                    .any(|(en, _)| en == expected_ty)
-                    || all_variants_linear_enums.contains(expected_ty)))
-                || expected_ty.starts_with("Tuple[");
+                    .any(|(en, _)| en == exp_base)
+                    || all_variants_linear_enums.contains(exp_base)))
+                || expected_ty.starts_with("Tuple[")
+                || lookup_active_record(exp_base).is_some();
             if is_always_linear {
                 diags.push(Diagnostic {
                     code: "E0821".into(),
@@ -665,7 +774,88 @@ fn check_linear_block(
                 span,
                 ..
             } => {
-                // Consume the outer `@linear` container (and flag use-after-consume if already consumed).
+                // Resolve record name AND concrete generic type arguments (falling back to the
+                // checker-resolved RHS type when pattern omits `[T, ...]`, e.g. `let Box { value = _ } = b`).
+                let rhs_resolved_ty = lookup_let_record_rhs_ty(value);
+                let (rec_name_opt, rec_args): (Option<String>, Vec<TypeExpr>) = match (ty, &rhs_resolved_ty) {
+                    (
+                        TypeExpr::Named { name, args, .. },
+                        Some(TypeExpr::Named { args: rhs_args, .. }),
+                    ) if args.is_empty() && !rhs_args.is_empty() => {
+                        (Some(name.clone()), rhs_args.clone())
+                    }
+                    (TypeExpr::Named { name, args, .. }, _) => (Some(name.clone()), args.clone()),
+                    (_, Some(TypeExpr::Named { name, args, .. })) => {
+                        (Some(name.clone()), args.clone())
+                    }
+                    _ => (None, Vec::new()),
+                };
+                let rec_opt = rec_name_opt.as_deref().and_then(lookup_active_record);
+                let mut tp_subst: BTreeMap<String, TypeExpr> = BTreeMap::new();
+                if let Some(ref rec) = rec_opt {
+                    for (tp, arg) in rec.type_params.iter().zip(rec_args.iter()) {
+                        tp_subst.insert(tp.clone(), arg.clone());
+                    }
+                }
+                let rec_carries_linear = rec_opt.as_ref().is_some_and(|rec| {
+                    rec.is_linear
+                        || linear_records.contains(&rec.name)
+                        || rec.fields.iter().any(|fdecl| {
+                            let fty = if tp_subst.is_empty() {
+                                fdecl.ty.clone()
+                            } else {
+                                subst_linear_type_expr(&fdecl.ty, &tp_subst)
+                            };
+                            type_expr_to_linear_name(&fty, linear_records)
+                                .is_some_and(|s| is_linear_ty_name(&s, linear_records))
+                        })
+                }) || rhs_resolved_ty.as_ref().is_some_and(|rt| {
+                    type_expr_to_linear_name(rt, linear_records)
+                        .is_some_and(|s| is_linear_ty_name(&s, linear_records))
+                });
+
+                // Soundness guard #2: forbid destructuring a linear-bearing record out of a
+                // projected field/tuple/index (`let Inner { token } = outer.inner`), which would
+                // leave the enclosing container partially moved and allow double consumption!
+                if rec_carries_linear && is_projected_expr(value) {
+                    diags.push(Diagnostic {
+                        code: "E0821".into(),
+                        message: format!(
+                            "cannot destructure linear record `{}` out of a projected field or index in `{}`",
+                            rec_name_opt.as_deref().unwrap_or("<record>"),
+                            fn_name
+                        ),
+                        span: *span,
+                        notes: vec![
+                            "moving linear fields out of a nested projection would leave the enclosing value partially moved; destructure the enclosing record first".into(),
+                        ],
+                        counterexample: BTreeMap::new(),
+                    });
+                }
+
+                // Soundness guard #3: forbid destructuring a linear-bearing record out of a
+                // borrowed (`inout` or `@mem.borrow`) parameter — cannot move owned linear values
+                // out of a borrow!
+                if rec_carries_linear
+                    && let Some(borrow_root) = is_borrowed_linear_source(value)
+                {
+                    diags.push(Diagnostic {
+                        code: "E0821".into(),
+                        message: format!(
+                            "cannot destructure linear record `{}` from borrowed/`inout` binding `{}` in `{}`",
+                            rec_name_opt.as_deref().unwrap_or("<record>"),
+                            borrow_root,
+                            fn_name
+                        ),
+                        span: *span,
+                        notes: vec![
+                            "moving owned linear fields out of an `inout` or `@mem.borrow` parameter would duplicate ownership with the caller".into(),
+                        ],
+                        counterexample: BTreeMap::new(),
+                    });
+                }
+
+                // Consume the outer `@linear` container (and flag use-after-consume / MaybeLive reuse).
                 consume_linear_expr(
                     value,
                     fn_name,
@@ -680,16 +870,7 @@ fn check_linear_block(
                     true,
                     diags,
                 );
-                let (rec_name_opt, rec_args): (Option<String>, Vec<TypeExpr>) = match ty {
-                    TypeExpr::Named { name, args, .. } => (Some(name.clone()), args.clone()),
-                    _ => (None, Vec::new()),
-                };
-                let rec_opt = rec_name_opt.as_deref().and_then(lookup_active_record);
                 if let Some(rec) = rec_opt {
-                    let mut tp_subst: BTreeMap<String, TypeExpr> = BTreeMap::new();
-                    for (tp, arg) in rec.type_params.iter().zip(rec_args.iter()) {
-                        tp_subst.insert(tp.clone(), arg.clone());
-                    }
                     let mut bound_by_field: BTreeMap<&str, Vec<(&str, Span)>> = BTreeMap::new();
                     for (fname, bname, fspan) in fields {
                         bound_by_field
@@ -1382,9 +1563,10 @@ fn consume_linear_expr(
                 }
             }
             if any_non_returning {
+                let pre_live_keys: BTreeSet<String> = live.keys().cloned().collect();
                 for cmap in all_cons {
                     for (k, v) in cmap {
-                        if !merged_live.contains_key(&k) {
+                        if !merged_live.contains_key(&k) || pre_live_keys.contains(&k) {
                             consumed.insert(k, v);
                         }
                     }
@@ -1461,6 +1643,7 @@ fn consume_linear_expr(
                         diags,
                     );
                 }
+                let pre_live_keys: BTreeSet<String> = live.keys().cloned().collect();
                 let mut merged_live = BTreeMap::new();
                 if !ret_t {
                     merged_live.extend(live_t);
@@ -1469,12 +1652,15 @@ fn consume_linear_expr(
                     merged_live.extend(live_e);
                 }
                 for (k, v) in cons_t {
-                    if !merged_live.contains_key(&k) {
+                    // Soundness guard #4: if `k` was live before `if/else` and consumed on one
+                    // branch while remaining live on the other (`MaybeLive`), retain `k` in BOTH
+                    // `live` and `consumed` so both drop-at-exit and reuse/destructure emit E0821!
+                    if !merged_live.contains_key(&k) || pre_live_keys.contains(&k) {
                         consumed.insert(k, v);
                     }
                 }
                 for (k, v) in cons_e {
-                    if !merged_live.contains_key(&k) {
+                    if !merged_live.contains_key(&k) || pre_live_keys.contains(&k) {
                         consumed.insert(k, v);
                     }
                 }

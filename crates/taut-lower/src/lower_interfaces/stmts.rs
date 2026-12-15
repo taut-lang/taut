@@ -331,14 +331,51 @@ impl LowerCtx {
                             id: Default::default(),
                         };
                         let fty = self.infer_expr_ty(&fexpr, var_types);
-                        var_types.insert(bname.clone(), fty.clone());
-                        stmts.push(Stmt::Let {
-                            name: bname.clone(),
-                            ty: Some(fty),
-                            value: fexpr,
-                            is_mut: *is_mut,
-                            span: *fspan,
-                        });
+                        if *is_mut && mut_cap_here.contains(bname) {
+                            let is_rc = if self.type_is_rc(&fty) { 1i64 } else { 0i64 };
+                            let cell_ty = generic_ty("Cell", vec![fty.clone()]);
+                            let cell_val = Expr {
+                                kind: ExprKind::Call {
+                                    callee: Box::new(Expr {
+                                        kind: ExprKind::Ident("__cell_new".into()),
+                                        span: *fspan,
+                                        id: Default::default(),
+                                    }),
+                                    args: vec![
+                                        CallArg { name: None, value: fexpr },
+                                        CallArg {
+                                            name: None,
+                                            value: Expr {
+                                                kind: ExprKind::Int(is_rc),
+                                                span: *fspan,
+                                                id: Default::default(),
+                                            },
+                                        },
+                                    ],
+                                },
+                                span: *fspan,
+                                id: Default::default(),
+                            };
+                            var_types.insert(bname.clone(), cell_ty.clone());
+                            self.boxed_cells.insert(bname.clone(), fty);
+                            stmts.push(Stmt::Let {
+                                name: bname.clone(),
+                                ty: Some(cell_ty),
+                                value: cell_val,
+                                is_mut: false,
+                                span: *fspan,
+                            });
+                        } else {
+                            self.boxed_cells.remove(bname);
+                            var_types.insert(bname.clone(), fty.clone());
+                            stmts.push(Stmt::Let {
+                                name: bname.clone(),
+                                ty: Some(fty),
+                                value: fexpr,
+                                is_mut: *is_mut,
+                                span: *fspan,
+                            });
+                        }
                     }
                 }
                 Stmt::For {

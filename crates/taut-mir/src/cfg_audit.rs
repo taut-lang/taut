@@ -61,6 +61,8 @@ pub struct CfgAuditSpec {
     pub consume_fns: BTreeSet<String>,
     /// Per-record set of field names whose type transitively carries a linear resource.
     pub record_linear_fields: BTreeMap<String, BTreeSet<String>>,
+    /// Per-record `(type_params, [(field_name, field_type_display)])` for concrete generic instantiation lookup.
+    pub record_fields: BTreeMap<String, (Vec<String>, Vec<(String, String)>)>,
 }
 
 impl CfgAuditSpec {
@@ -184,6 +186,15 @@ impl CfgAuditSpec {
         }
         for item in &program.items {
             if let taut_syntax::Item::Record(r) = item {
+                let short = r.name.rsplit('.').next().unwrap_or(&r.name).to_string();
+                let fdefs: Vec<(String, String)> = r
+                    .fields
+                    .iter()
+                    .map(|f| (f.name.clone(), f.ty.display_name()))
+                    .collect();
+                let entry = (r.type_params.clone(), fdefs);
+                spec.record_fields.insert(r.name.clone(), entry.clone());
+                spec.record_fields.entry(short.clone()).or_insert(entry);
                 let lin_fields: BTreeSet<String> = r
                     .fields
                     .iter()
@@ -191,13 +202,50 @@ impl CfgAuditSpec {
                     .map(|f| f.name.clone())
                     .collect();
                 if !lin_fields.is_empty() {
-                    let short = r.name.rsplit('.').next().unwrap_or(&r.name).to_string();
                     spec.record_linear_fields.insert(r.name.clone(), lin_fields.clone());
                     spec.record_linear_fields.entry(short).or_insert(lin_fields);
                 }
             }
         }
         spec
+    }
+
+    fn concrete_record_linear_fields(&self, ty_str: &str) -> Option<BTreeSet<String>> {
+        let trimmed = ty_str.trim();
+        let (base, concrete_args) = if let Some(lb) = trimmed.find('[')
+            && trimmed.ends_with(']')
+        {
+            let b = trimmed[..lb].trim();
+            let inner = &trimmed[lb + 1..trimmed.len() - 1];
+            (b, split_balanced_type_args(inner))
+        } else {
+            (trimmed, Vec::new())
+        };
+        let short = base.rsplit('.').next().unwrap_or(base);
+        let (tparams, fdefs) = self
+            .record_fields
+            .get(base)
+            .or_else(|| self.record_fields.get(short))?;
+        if !tparams.is_empty() && concrete_args.len() < tparams.len() {
+            // Uninstantiated generic args: fail closed so we never drop an unknown linear field!
+            return None;
+        }
+        let mut subst: BTreeMap<&str, &str> = BTreeMap::new();
+        for (tp, arg) in tparams.iter().zip(concrete_args.iter()) {
+            subst.insert(tp.as_str(), arg.as_str());
+        }
+        let mut out = BTreeSet::new();
+        for (fname, fty) in fdefs {
+            let inst_fty = if subst.is_empty() {
+                fty.clone()
+            } else {
+                subst_type_str_idents(fty, &subst)
+            };
+            if self.is_linear_type_str(&inst_fty) {
+                out.insert(fname.clone());
+            }
+        }
+        Some(out)
     }
 
     fn is_linear_type_str(&self, ty_str: &str) -> bool {
@@ -239,6 +287,56 @@ fn type_mentions_any(
             args.iter().any(|a| type_mentions_any(a, records, enums))
         }
     }
+}
+
+fn split_balanced_type_args(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (i, ch) in s.char_indices() {
+        match ch {
+            '[' | '(' => depth += 1,
+            ']' | ')' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                let part = s[start..i].trim();
+                if !part.is_empty() {
+                    out.push(part.to_string());
+                }
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = s[start..].trim();
+    if !tail.is_empty() {
+        out.push(tail.to_string());
+    }
+    out
+}
+
+fn subst_type_str_idents(ty_str: &str, subst: &BTreeMap<&str, &str>) -> String {
+    let mut out = String::with_capacity(ty_str.len());
+    let bytes = ty_str.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let ident = &ty_str[start..i];
+            if let Some(rep) = subst.get(ident) {
+                out.push_str(rep);
+            } else {
+                out.push_str(ident);
+            }
+        } else {
+            let ch = ty_str[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
 }
 
 fn collect_mutate_windows_block(blk: &taut_syntax::Block, out: &mut Vec<(String, usize, usize)>) {
@@ -499,8 +597,12 @@ fn audit_linear_cfg(
     let inout_set: BTreeSet<usize> = mf.inout_params.iter().copied().collect();
     let is_consume_fn = spec.consume_fns.contains(&mf.name);
     let is_borrow_fn = spec.borrow_fns.contains(&mf.name);
+    let mut borrowed_params: BTreeSet<String> = BTreeSet::new();
     let mut entry_state: BTreeMap<String, LinearSlotState> = BTreeMap::new();
     for (idx, (pname, pty)) in mf.params.iter().enumerate() {
+        if inout_set.contains(&idx) || is_borrow_fn {
+            borrowed_params.insert(pname.clone());
+        }
         let base_pty = pty.split('[').next().unwrap_or(pty).trim();
         let is_own_method = pname == "self"
             && !base_pty.is_empty()
@@ -614,15 +716,40 @@ fn audit_linear_cfg(
                     }
                 }
                 MirInst::LoadLocal { dst, name, .. } => {
+                    if mf.val_origins.get(dst) == Some(&taut_syntax::DesugarOrigin::LetRecord)
+                        && borrowed_params.contains(name)
+                    {
+                        let ty_str = mf
+                            .val_type_names
+                            .get(dst)
+                            .or_else(|| mf.local_type_names.get(name));
+                        if ty_str.is_some_and(|t| spec.is_linear_type_str(t)) {
+                            let key = (name.clone(), sp.start, "borrow-destructure".into());
+                            if reported.insert(key) {
+                                diags.push(CfgAuditDiagnostic {
+                                    fn_name: mf.name.clone(),
+                                    code: "E0821".into(),
+                                    message: format!(
+                                        "cannot destructure linear resource from borrowed/`inout` parameter `{}` in `{}`",
+                                        name, mf.name
+                                    ),
+                                    span: sp,
+                                    notes: vec![
+                                        "MIR CFG linear audit: cannot move owned linear fields out of a borrow".into(),
+                                    ],
+                                });
+                            }
+                        }
+                    }
                     if let Some(&st) = slots.get(name) {
-                        if st == LinearSlotState::Consumed {
+                        if matches!(st, LinearSlotState::Consumed | LinearSlotState::MaybeLive(_)) {
                             let key = (name.clone(), sp.start, "use-after-consume".into());
                             if reported.insert(key) {
                                 diags.push(CfgAuditDiagnostic {
                                     fn_name: mf.name.clone(),
                                     code: "E0821".into(),
                                     message: format!(
-                                        "linear resource `{}` used after already being consumed in `{}`",
+                                        "linear resource `{}` used after already being consumed on a path in `{}`",
                                         name, mf.name
                                     ),
                                     span: sp,
@@ -634,24 +761,23 @@ fn audit_linear_cfg(
                         }
                         val_linear_src.insert(*dst, Some(name.clone()));
                         // First-class `@linear record` destructuring (`Stmt::LetRecord`):
-                        // consume the outer linear container iff ALL of its `@linear` fields are moved out.
-                        if mf.val_origins.get(dst) == Some(&taut_syntax::DesugarOrigin::LetRecord) {
-                            let rec_base = mf
+                        // consume the outer linear container iff it was unconditionally Live AND
+                        // ALL concrete instantiated `@linear` fields were moved out (fail-closed on unknown metadata!).
+                        if mf.val_origins.get(dst) == Some(&taut_syntax::DesugarOrigin::LetRecord)
+                            && matches!(st, LinearSlotState::Live(_))
+                        {
+                            let ty_str = mf
                                 .val_type_names
                                 .get(dst)
-                                .or_else(|| mf.local_type_names.get(name))
-                                .map(|s| s.split('[').next().unwrap_or(s).trim());
-                            let req_lin = rec_base.and_then(|rn| {
-                                let short = rn.rsplit('.').next().unwrap_or(rn);
-                                spec.record_linear_fields
-                                    .get(rn)
-                                    .or_else(|| spec.record_linear_fields.get(short))
-                            });
-                            let all_lin_extracted = req_lin.map_or(true, |req| {
-                                destr_loaded_fields
-                                    .get(dst)
-                                    .is_some_and(|loaded| req.is_subset(loaded))
-                            });
+                                .or_else(|| mf.local_type_names.get(name));
+                            let all_lin_extracted = ty_str
+                                .and_then(|ts| spec.concrete_record_linear_fields(ts))
+                                .is_some_and(|req| {
+                                    req.is_empty()
+                                        || destr_loaded_fields
+                                            .get(dst)
+                                            .is_some_and(|loaded| req.is_subset(loaded))
+                                });
                             if all_lin_extracted {
                                 slots.insert(name.clone(), LinearSlotState::Consumed);
                             }
@@ -742,27 +868,70 @@ fn audit_linear_cfg(
                     field,
                     ..
                 } => {
+                    // Soundness guard #2: destructuring a linear record out of a projected field
+                    // (`let Inner { tok } = outer.inner`) leaves `outer` partially moved!
+                    if mf.val_origins.get(dst) == Some(&taut_syntax::DesugarOrigin::LetRecord)
+                        && (val_linear_src.contains_key(target)
+                            || mf
+                                .val_type_names
+                                .get(dst)
+                                .is_some_and(|t| spec.is_linear_type_str(t)))
+                    {
+                        let key = (field.clone(), sp.start, "projected-destructure".into());
+                        if reported.insert(key) {
+                            diags.push(CfgAuditDiagnostic {
+                                fn_name: mf.name.clone(),
+                                code: "E0821".into(),
+                                message: format!(
+                                    "cannot destructure linear record out of projected field `{}` in `{}`",
+                                    field, mf.name
+                                ),
+                                span: sp,
+                                notes: vec![
+                                    "MIR CFG linear audit: destructure the enclosing record before unpacking nested linear fields".into(),
+                                ],
+                            });
+                        }
+                    }
                     if mf.val_origins.get(target) == Some(&taut_syntax::DesugarOrigin::LetRecord) {
-                        let rec_base = mf
+                        let is_lin_field = mf
                             .val_type_names
                             .get(target)
-                            .map(|s| s.split('[').next().unwrap_or(s).trim());
-                        let is_lin_field = rec_base.is_some_and(|record| {
-                            let short_rec = record.rsplit('.').next().unwrap_or(record);
-                            spec.record_linear_fields
-                                .get(record)
-                                .or_else(|| spec.record_linear_fields.get(short_rec))
-                                .is_some_and(|fs| fs.contains(field))
-                        }) || mf
-                            .val_type_names
-                            .get(dst)
-                            .is_some_and(|t| spec.is_linear_type_str(t));
+                            .and_then(|ts| spec.concrete_record_linear_fields(ts))
+                            .is_some_and(|fs| fs.contains(field))
+                            || mf
+                                .val_type_names
+                                .get(dst)
+                                .is_some_and(|t| spec.is_linear_type_str(t));
                         if is_lin_field {
                             val_linear_src.insert(*dst, None);
                         }
                     }
                 }
-                MirInst::EnumFieldLoad { target, .. } | MirInst::TupleLoad { target, .. } => {
+                MirInst::EnumFieldLoad { dst, target, .. } | MirInst::TupleLoad { dst, target, .. } => {
+                    if mf.val_origins.get(dst) == Some(&taut_syntax::DesugarOrigin::LetRecord)
+                        && (val_linear_src.contains_key(target)
+                            || mf
+                                .val_type_names
+                                .get(dst)
+                                .is_some_and(|t| spec.is_linear_type_str(t)))
+                    {
+                        let key = ("<proj>".to_string(), sp.start, "projected-destructure".into());
+                        if reported.insert(key) {
+                            diags.push(CfgAuditDiagnostic {
+                                fn_name: mf.name.clone(),
+                                code: "E0821".into(),
+                                message: format!(
+                                    "cannot destructure linear record out of a projected tuple/enum element in `{}`",
+                                    mf.name
+                                ),
+                                span: sp,
+                                notes: vec![
+                                    "MIR CFG linear audit: destructure the enclosing container first".into(),
+                                ],
+                            });
+                        }
+                    }
                     if let Some(Some(src_slot)) = val_linear_src.get(target).cloned() {
                         slots.insert(src_slot, LinearSlotState::Consumed);
                     }
@@ -1107,6 +1276,113 @@ pub pure fn test_pure_closure(x Int) Int {
         assert_eq!(
             eval_mir_fn(&mir, "test_pure_closure", &[MirValue::Int(5)]).unwrap(),
             MirValue::Int(25)
+        );
+    }
+
+    #[test]
+    fn mir_cfg_linear_destructuring_r2_soundness_hardening() {
+        // Finding #1: Generic record destructuring silently dropping linear field MUST fail E0821
+        let f1_bad = r#"
+@linear
+pub record Tok {
+    pub id Int
+}
+pub record Box[T] {
+    pub value T
+}
+pub fn drop_generic(b Box[Tok]) Int {
+    let Box { value = _ } = b
+    0
+}
+"#;
+        let d1 = run_audit(f1_bad);
+        assert!(
+            d1.iter().any(|d| d.code == "E0821" && d.fn_name == "drop_generic"),
+            "Finding #1: generic destructuring dropping linear field must fail closed with E0821, got {:?}",
+            d1
+        );
+
+        // Finding #2: Nested projected destructuring `let Inner { tok } = outer.inner` MUST fail E0821
+        let f2_bad = r#"
+@linear
+pub record Tok {
+    pub id Int
+}
+@linear
+pub record Inner {
+    pub tok Tok
+}
+@linear
+pub record Outer {
+    pub inner Inner
+}
+pub fn consume_tok(t Tok) Int {
+    let Tok { id } = t
+    id
+}
+pub fn consume_outer(o Outer) Int {
+    let Outer { inner } = o
+    let Inner { tok } = inner
+    consume_tok(tok)
+}
+pub fn double_consume_nested(o Outer) Int {
+    let Inner { tok } = o.inner
+    consume_tok(tok) + consume_outer(o)
+}
+"#;
+        let d2 = run_audit(f2_bad);
+        assert!(
+            d2.iter().any(|d| d.code == "E0821" && d.fn_name == "double_consume_nested"),
+            "Finding #2: nested projected destructuring must fail closed with E0821, got {:?}",
+            d2
+        );
+
+        // Finding #3: Destructuring borrowed `inout` linear record MUST fail E0821
+        let f3_bad = r#"
+@linear
+pub record Tok {
+    pub id Int
+}
+@linear
+pub record Holder {
+    pub tok Tok
+}
+pub fn steal_inout(inout h Holder) Int {
+    let Holder { tok } = h
+    let Tok { id } = tok
+    id
+}
+"#;
+        let d3 = run_audit(f3_bad);
+        assert!(
+            d3.iter().any(|d| d.code == "E0821" && d.fn_name == "steal_inout"),
+            "Finding #3: destructuring inout borrowed linear record must fail with E0821, got {:?}",
+            d3
+        );
+
+        // Finding #4: Destructuring MaybeLive linear record after partial branch consume MUST fail E0821
+        let f4_bad = r#"
+@linear
+pub record Tok {
+    pub id Int
+}
+pub fn consume_tok(t Tok) Int {
+    let Tok { id } = t
+    id
+}
+pub fn maybe_live_destr(flag Bool, t Tok) Int {
+    if flag {
+        discard consume_tok(t)
+    }
+    let Tok { id } = t
+    id
+}
+"#;
+        let d4 = run_audit(f4_bad);
+        assert!(
+            d4.iter().any(|d| d.code == "E0821" && d.fn_name == "maybe_live_destr"),
+            "Finding #4: destructuring MaybeLive linear record must fail with E0821, got {:?}",
+            d4
         );
     }
 }

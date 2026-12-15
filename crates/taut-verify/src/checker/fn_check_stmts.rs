@@ -1368,6 +1368,11 @@ impl CheckerCtx {
                     let inferred = self.infer_expr_type_expected(value, Some(ty), var_types);
                     let resolved_pat = self.resolve_base_type(ty);
                     let resolved_inf = self.resolve_base_type(&inferred);
+                    if value.id.is_valid() {
+                        self.fn_state
+                            .cur_let_record_rhs_tys
+                            .insert(value.id, resolved_inf.clone());
+                    }
                     // Allow omitting generic type args on the LHS pattern (`let Pair { a, b } = p`)
                     // when `value`'s inferred type is an instantiation of the same record.
                     let (rec_name, rec_args) = match (&resolved_pat, &resolved_inf) {
@@ -1433,9 +1438,34 @@ impl CheckerCtx {
                             ExprKind::Ident(s) => Some(s.clone()),
                             _ => None,
                         };
+                        let all_bound_names: BTreeSet<String> = fields
+                            .iter()
+                            .filter(|(_, b, _)| b != "_")
+                            .map(|(_, b, _)| b.clone())
+                            .collect();
+                        // Soundness guard: only propagate record-literal field equalities/intervals
+                        // when neither the field expression itself nor any subsequent field in the
+                        // literal can mutate locals (`inout`/calls/blocks) or be shadowed by bindings.
                         let rec_lit_fields: Option<BTreeMap<String, Expr>> =
                             if let ExprKind::RecordLit { fields: lfs, .. } = &value.kind {
-                                Some(lfs.iter().cloned().collect())
+                                let mut safe_map = BTreeMap::new();
+                                for (idx, (fnm, fe)) in lfs.iter().enumerate() {
+                                    let fe_pure = !expr_may_have_mutation(fe);
+                                    let later_mutates = lfs[idx + 1..]
+                                        .iter()
+                                        .any(|(_, later)| expr_may_have_mutation(later));
+                                    let mentions_mut =
+                                        expr_mentions_any_ident(fe, mutable_vars);
+                                    let mentions_bound =
+                                        expr_mentions_any_ident(fe, &all_bound_names);
+                                    if fe_pure
+                                        && !mentions_bound
+                                        && !(later_mutates && mentions_mut)
+                                    {
+                                        safe_map.insert(fnm.clone(), fe.clone());
+                                    }
+                                }
+                                Some(safe_map)
                             } else {
                                 None
                             };
@@ -1728,4 +1758,105 @@ impl CheckerCtx {
             }
     }
 
+}
+
+/// Conservatively returns `true` if `expr` may mutate any local variable (e.g. via
+/// calls that may take `inout`, assignments, blocks, or control flow containing them).
+fn expr_may_have_mutation(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Call { .. }
+        | ExprKind::Block(_)
+        | ExprKind::Unsafe(_)
+        | ExprKind::Wrapping(_)
+        | ExprKind::Await(_)
+        | ExprKind::Try(_)
+        | ExprKind::Match { .. } => true,
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            expr_may_have_mutation(cond)
+                || !then_block.stmts.is_empty()
+                || then_block.tail.as_deref().is_some_and(expr_may_have_mutation)
+                || else_branch.as_deref().is_some_and(expr_may_have_mutation)
+        }
+        ExprKind::Binary { left, right, .. } => {
+            expr_may_have_mutation(left) || expr_may_have_mutation(right)
+        }
+        ExprKind::Unary { expr: e, .. }
+        | ExprKind::Cast { expr: e, .. }
+        | ExprKind::TryCast { expr: e, .. }
+        | ExprKind::Field { target: e, .. }
+        | ExprKind::TupleIndex { target: e, .. }
+        | ExprKind::GenericInst { expr: e, .. }
+        | ExprKind::ArrayRepeat { value: e, .. } => expr_may_have_mutation(e),
+        ExprKind::Index { target, index } => {
+            expr_may_have_mutation(target) || expr_may_have_mutation(index)
+        }
+        ExprKind::Range { start, end } => {
+            expr_may_have_mutation(start) || expr_may_have_mutation(end)
+        }
+        ExprKind::Tuple(es) | ExprKind::List(es) => es.iter().any(expr_may_have_mutation),
+        ExprKind::RecordLit { fields, .. } => {
+            fields.iter().any(|(_, e)| expr_may_have_mutation(e))
+        }
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            expr_may_have_mutation(base) || fields.iter().any(|(_, e)| expr_may_have_mutation(e))
+        }
+        _ => false,
+    }
+}
+
+/// Returns `true` if `expr` references any identifier in `names`.
+fn expr_mentions_any_ident(expr: &Expr, names: &BTreeSet<String>) -> bool {
+    if names.is_empty() {
+        return false;
+    }
+    match &expr.kind {
+        ExprKind::Ident(s) => names.contains(s),
+        ExprKind::Binary { left, right, .. } => {
+            expr_mentions_any_ident(left, names) || expr_mentions_any_ident(right, names)
+        }
+        ExprKind::Unary { expr: e, .. }
+        | ExprKind::Cast { expr: e, .. }
+        | ExprKind::TryCast { expr: e, .. }
+        | ExprKind::Field { target: e, .. }
+        | ExprKind::TupleIndex { target: e, .. }
+        | ExprKind::GenericInst { expr: e, .. }
+        | ExprKind::Try(e)
+        | ExprKind::Await(e)
+        | ExprKind::Old(e)
+        | ExprKind::ArrayRepeat { value: e, .. } => expr_mentions_any_ident(e, names),
+        ExprKind::Index { target, index } => {
+            expr_mentions_any_ident(target, names) || expr_mentions_any_ident(index, names)
+        }
+        ExprKind::Range { start, end } => {
+            expr_mentions_any_ident(start, names) || expr_mentions_any_ident(end, names)
+        }
+        ExprKind::Call { callee, args } => {
+            expr_mentions_any_ident(callee, names)
+                || args.iter().any(|a| expr_mentions_any_ident(&a.value, names))
+        }
+        ExprKind::Tuple(es) | ExprKind::List(es) => {
+            es.iter().any(|e| expr_mentions_any_ident(e, names))
+        }
+        ExprKind::RecordLit { fields, .. } => {
+            fields.iter().any(|(_, e)| expr_mentions_any_ident(e, names))
+        }
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            expr_mentions_any_ident(base, names)
+                || fields.iter().any(|(_, e)| expr_mentions_any_ident(e, names))
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            expr_mentions_any_ident(cond, names)
+                || then_block.tail.as_deref().is_some_and(|t| expr_mentions_any_ident(t, names))
+                || else_branch.as_deref().is_some_and(|e| expr_mentions_any_ident(e, names))
+        }
+        _ => false,
+    }
 }

@@ -18,6 +18,150 @@ use taut_syntax::*;
 
 const MAX_CALL_DEPTH: usize = 256;
 const MAX_LOOP_ITERS: usize = 100_000;
+const MAX_TOTAL_STEPS: usize = 1_000_000;
+
+fn checked_index(idx: i128, len: usize, what: &str) -> Result<usize, String> {
+    let u = usize::try_from(idx).map_err(|_| {
+        format!(
+            "{} index {} out of bounds (len={}) in ghost predicate",
+            what, idx, len
+        )
+    })?;
+    if u >= len {
+        return Err(format!(
+            "{} index {} out of bounds (len={}) in ghost predicate",
+            what, idx, len
+        ));
+    }
+    Ok(u)
+}
+
+fn ghost_val_eq(a: &GhostVal, b: &GhostVal) -> bool {
+    match (a, b) {
+        (GhostVal::Unit, GhostVal::Unit) => true,
+        (GhostVal::Bool(x), GhostVal::Bool(y)) => x == y,
+        (GhostVal::Int(x), GhostVal::Int(y)) => x == y,
+        (GhostVal::Float(x), GhostVal::Float(y)) => x == y,
+        (GhostVal::Text(x), GhostVal::Text(y)) => x == y,
+        (GhostVal::Bytes(x), GhostVal::Bytes(y)) => x == y,
+        (GhostVal::Tuple(xs), GhostVal::Tuple(ys)) | (GhostVal::List(xs), GhostVal::List(ys)) => {
+            xs.len() == ys.len() && xs.iter().zip(ys.iter()).all(|(x, y)| ghost_val_eq(x, y))
+        }
+        (GhostVal::Set(xs), GhostVal::Set(ys)) => xs == ys,
+        (GhostVal::Map(xs), GhostVal::Map(ys)) => {
+            xs.len() == ys.len()
+                && xs
+                    .iter()
+                    .all(|(k, v)| ys.get(k).is_some_and(|yv| ghost_val_eq(v, yv)))
+        }
+        (
+            GhostVal::Enum {
+                enum_name: ea,
+                variant: va,
+                fields: fa,
+            },
+            GhostVal::Enum {
+                enum_name: eb,
+                variant: vb,
+                fields: fb,
+            },
+        ) => {
+            (ea.is_empty() || eb.is_empty() || ea == eb)
+                && va == vb
+                && fa.len() == fb.len()
+                && fa.iter().zip(fb.iter()).all(|(x, y)| ghost_val_eq(x, y))
+        }
+        (
+            GhostVal::Record {
+                name: na,
+                fields: fa,
+            },
+            GhostVal::Record {
+                name: nb,
+                fields: fb,
+            },
+        ) => {
+            na == nb
+                && fa.len() == fb.len()
+                && fa
+                    .iter()
+                    .all(|(k, v)| fb.get(k).is_some_and(|yv| ghost_val_eq(v, yv)))
+        }
+        _ => false,
+    }
+}
+
+/// Lexically-scoped variable environment stack so mutations inside `if`/`match`/blocks
+/// propagate to enclosing bindings while inner shadowed `let`/`var` bindings stay local.
+#[derive(Debug, Clone)]
+struct EnvStack {
+    scopes: Vec<BTreeMap<String, GhostVal>>,
+}
+
+impl EnvStack {
+    fn new() -> Self {
+        Self {
+            scopes: vec![BTreeMap::new()],
+        }
+    }
+
+    fn push_scope(&mut self) {
+        self.scopes.push(BTreeMap::new());
+    }
+
+    fn pop_scope(&mut self) {
+        if self.scopes.len() > 1 {
+            self.scopes.pop();
+        }
+    }
+
+    fn define(&mut self, name: String, val: GhostVal) {
+        if let Some(top) = self.scopes.last_mut() {
+            top.insert(name, val);
+        }
+    }
+
+    fn get(&self, name: &str) -> Option<&GhostVal> {
+        for scope in self.scopes.iter().rev() {
+            if let Some(v) = scope.get(name) {
+                return Some(v);
+            }
+        }
+        None
+    }
+
+    fn contains_key(&self, name: &str) -> bool {
+        self.get(name).is_some()
+    }
+
+    fn get_mut(&mut self, name: &str) -> Option<&mut GhostVal> {
+        for scope in self.scopes.iter_mut().rev() {
+            if let Some(v) = scope.get_mut(name) {
+                return Some(v);
+            }
+        }
+        None
+    }
+
+    fn assign(&mut self, name: &str, val: GhostVal) -> bool {
+        for scope in self.scopes.iter_mut().rev() {
+            if let Some(slot) = scope.get_mut(name) {
+                *slot = val;
+                return true;
+            }
+        }
+        false
+    }
+}
+
+macro_rules! eval_val {
+    ($e:expr) => {
+        match $e? {
+            ControlFlow::Val(v) => v,
+            cf => return Ok(cf),
+        }
+    };
+}
 
 #[derive(Debug, Clone)]
 enum GhostVal {
@@ -169,7 +313,7 @@ impl Ord for GhostVal {
             (GhostVal::Unit, GhostVal::Unit) => Ordering::Equal,
             (GhostVal::Bool(a), GhostVal::Bool(b)) => a.cmp(b),
             (GhostVal::Int(a), GhostVal::Int(b)) => a.cmp(b),
-            (GhostVal::Float(a), GhostVal::Float(b)) => a.to_bits().cmp(&b.to_bits()),
+            (GhostVal::Float(a), GhostVal::Float(b)) => a.total_cmp(b),
             (GhostVal::Text(a), GhostVal::Text(b)) => a.cmp(b),
             (GhostVal::Bytes(a), GhostVal::Bytes(b)) => a.cmp(b),
             (GhostVal::Tuple(a), GhostVal::Tuple(b)) | (GhostVal::List(a), GhostVal::List(b)) => {
@@ -231,50 +375,35 @@ pub(super) struct GhostPredEnv {
     variant_lookup: BTreeMap<String, Vec<(String, usize)>>,
     /// `@distinct` type names (so `T.from(x)` / `T.new(x)` / `.raw()` are transparent)
     distinct_types: BTreeSet<String>,
-    /// Record fields whose type resolves to `UInt64` (so `MirValue::Int(i64)` converts via `u64`)
-    u64_record_fields: BTreeSet<(String, String)>,
+    /// Type aliases (both transparent and `@distinct`) for recursive unsigned-width resolution.
+    aliases: BTreeMap<String, (Vec<String>, TypeExpr)>,
+    /// Record declarations for recursive field-type lifting (`List[UInt64]`, nested records, etc.).
+    records: BTreeMap<String, RecordDecl>,
+    /// Enum declarations for recursive payload-type lifting (`Option[UInt64]`, user enums, etc.).
+    enums: BTreeMap<String, EnumDecl>,
     /// Top-level `const` declarations
     consts: BTreeMap<String, Expr>,
 }
 
 impl GhostPredEnv {
     pub(super) fn from_program(program: &Program) -> Self {
-        let mut aliases: BTreeMap<String, TypeExpr> = BTreeMap::new();
+        let mut aliases: BTreeMap<String, (Vec<String>, TypeExpr)> = BTreeMap::new();
         let mut distinct_types: BTreeSet<String> = BTreeSet::new();
         for item in &program.items {
             if let Item::TypeAlias(ta) = item {
-                if ta.type_params.is_empty() {
-                    aliases.insert(ta.name.clone(), ta.base.clone());
-                }
+                aliases.insert(ta.name.clone(), (ta.type_params.clone(), ta.base.clone()));
                 if ta.is_distinct || ta.attrs.iter().any(|a| a.name == "distinct") {
                     distinct_types.insert(ta.name.clone());
                 }
             }
         }
-        let is_u64_ty = |ty: &TypeExpr| -> bool {
-            let mut cur = ty;
-            for _ in 0..8 {
-                if let TypeExpr::Named { name, args, .. } = cur {
-                    if name == "UInt64" && args.is_empty() {
-                        return true;
-                    }
-                    if args.is_empty() {
-                        if let Some(next) = aliases.get(name) {
-                            cur = next;
-                            continue;
-                        }
-                    }
-                }
-                break;
-            }
-            false
-        };
 
         let mut fns = BTreeMap::new();
         let mut methods = BTreeMap::new();
         let mut enum_discriminants: BTreeMap<String, BTreeMap<String, i128>> = BTreeMap::new();
         let mut variant_lookup: BTreeMap<String, Vec<(String, usize)>> = BTreeMap::new();
-        let mut u64_record_fields = BTreeSet::new();
+        let mut records = BTreeMap::new();
+        let mut enums = BTreeMap::new();
         let mut consts = BTreeMap::new();
 
         for item in &program.items {
@@ -291,13 +420,10 @@ impl GhostPredEnv {
                     }
                 }
                 Item::Record(r) => {
-                    for f in &r.fields {
-                        if is_u64_ty(&f.ty) {
-                            u64_record_fields.insert((r.name.clone(), f.name.clone()));
-                        }
-                    }
+                    records.insert(r.name.clone(), r.clone());
                 }
                 Item::Enum(en) => {
+                    enums.insert(en.name.clone(), en.clone());
                     let mut disc_map = BTreeMap::new();
                     let mut next_disc: i128 = 0;
                     for v in &en.variants {
@@ -324,7 +450,9 @@ impl GhostPredEnv {
             enum_discriminants,
             variant_lookup,
             distinct_types,
-            u64_record_fields,
+            aliases,
+            records,
+            enums,
             consts,
         }
     }
@@ -419,21 +547,114 @@ impl GhostPredEnv {
         args: &[MirValue],
     ) -> Result<MirValue, String> {
         if self.is_ghost_fn(fn_name) {
-            let g_args: Vec<GhostVal> = args.iter().map(|v| self.from_mir_val(v, false)).collect();
-            let res = self.eval_fn_call(fn_name, &g_args, 0)?;
+            let param_tys: Vec<Option<TypeExpr>> = self
+                .fns
+                .get(fn_name)
+                .map(|f| f.params.iter().map(|p| Some(p.ty.clone())).collect())
+                .unwrap_or_default();
+            let empty_subst = BTreeMap::new();
+            let g_args: Vec<GhostVal> = args
+                .iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    let pty = param_tys.get(i).and_then(|o| o.as_ref());
+                    self.from_mir_val_typed(v, pty, &empty_subst)
+                })
+                .collect();
+            let mut steps = 0usize;
+            let res = self.eval_fn_call(fn_name, &g_args, 0, &mut steps)?;
             res.to_mir_value()
         } else {
             taut_mir::eval_mir_fn(mir, fn_name, args)
         }
     }
 
-    fn from_mir_val(&self, v: &MirValue, as_u64: bool) -> GhostVal {
+    fn subst_type_expr(&self, ty: &TypeExpr, subst: &BTreeMap<String, TypeExpr>) -> TypeExpr {
+        if subst.is_empty() {
+            return ty.clone();
+        }
+        match ty {
+            TypeExpr::Named {
+                name,
+                version,
+                args,
+                span,
+            } => {
+                if args.is_empty()
+                    && let Some(rep) = subst.get(name)
+                {
+                    return rep.clone();
+                }
+                TypeExpr::Named {
+                    name: name.clone(),
+                    version: version.clone(),
+                    args: args.iter().map(|a| self.subst_type_expr(a, subst)).collect(),
+                    span: *span,
+                }
+            }
+            TypeExpr::Tuple(elems, span) => TypeExpr::Tuple(
+                elems.iter().map(|e| self.subst_type_expr(e, subst)).collect(),
+                *span,
+            ),
+            TypeExpr::Array { elem, len, span } => TypeExpr::Array {
+                elem: Box::new(self.subst_type_expr(elem, subst)),
+                len: *len,
+                span: *span,
+            },
+            other => other.clone(),
+        }
+    }
+
+    fn resolve_type(&self, ty: &TypeExpr, subst: &BTreeMap<String, TypeExpr>) -> TypeExpr {
+        let mut cur = self.subst_type_expr(ty, subst);
+        for _ in 0..16 {
+            if let TypeExpr::Named { name, args, .. } = &cur
+                && let Some((tps, base)) = self.aliases.get(name)
+            {
+                if tps.len() == args.len() {
+                    let alias_subst: BTreeMap<String, TypeExpr> =
+                        tps.iter().cloned().zip(args.iter().cloned()).collect();
+                    cur = self.subst_type_expr(base, &alias_subst);
+                    continue;
+                }
+            }
+            break;
+        }
+        cur
+    }
+
+    fn unsigned_bits(&self, ty: &TypeExpr) -> Option<u32> {
+        if let TypeExpr::Named { name, args, .. } = ty
+            && args.is_empty()
+        {
+            return match name.as_str() {
+                "UInt64" | "USize" => Some(64),
+                "UInt32" => Some(32),
+                "UInt16" => Some(16),
+                "UInt8" | "Byte" => Some(8),
+                _ => None,
+            };
+        }
+        None
+    }
+
+    fn from_mir_val_typed(
+        &self,
+        v: &MirValue,
+        ty: Option<&TypeExpr>,
+        subst: &BTreeMap<String, TypeExpr>,
+    ) -> GhostVal {
+        let resolved = ty.map(|t| self.resolve_type(t, subst));
+        let empty = BTreeMap::new();
         match v {
             MirValue::Int(n) => {
-                if as_u64 {
-                    GhostVal::Int((*n as u64) as i128)
-                } else {
-                    GhostVal::Int(*n as i128)
+                let bits = resolved.as_ref().and_then(|t| self.unsigned_bits(t));
+                match bits {
+                    Some(64) => GhostVal::Int((*n as u64) as i128),
+                    Some(32) => GhostVal::Int((*n as u32) as i128),
+                    Some(16) => GhostVal::Int((*n as u16) as i128),
+                    Some(8) => GhostVal::Int((*n as u8) as i128),
+                    _ => GhostVal::Int(*n as i128),
                 }
             }
             MirValue::Bool(b) => GhostVal::Bool(*b),
@@ -451,16 +672,67 @@ impl GhostPredEnv {
                 GhostVal::Bytes(slice)
             }
             MirValue::Tuple(xs) => {
-                GhostVal::Tuple(xs.iter().map(|x| self.from_mir_val(x, false)).collect())
+                let elem_tys = match &resolved {
+                    Some(TypeExpr::Tuple(ts, _)) => Some(ts.as_slice()),
+                    _ => None,
+                };
+                GhostVal::Tuple(
+                    xs.iter()
+                        .enumerate()
+                        .map(|(i, x)| {
+                            let ety = elem_tys.and_then(|ts| ts.get(i));
+                            self.from_mir_val_typed(x, ety, &empty)
+                        })
+                        .collect(),
+                )
             }
             MirValue::List(xs) => {
-                GhostVal::List(xs.iter().map(|x| self.from_mir_val(x, false)).collect())
+                let elem_ty = match &resolved {
+                    Some(TypeExpr::Named { name, args, .. })
+                        if (name == "List" || name == "Slice" || name == "GhostSeq")
+                            && args.len() == 1 =>
+                    {
+                        Some(&args[0])
+                    }
+                    Some(TypeExpr::Array { elem, .. }) => Some(elem.as_ref()),
+                    _ => None,
+                };
+                GhostVal::List(
+                    xs.iter()
+                        .map(|x| self.from_mir_val_typed(x, elem_ty, &empty))
+                        .collect(),
+                )
             }
             MirValue::Record { name, fields } => {
+                let (rec_name, rec_args) = match &resolved {
+                    Some(TypeExpr::Named {
+                        name: tn, args, ..
+                    }) => (
+                        if self.records.contains_key(tn) {
+                            tn.as_str()
+                        } else {
+                            name.as_str()
+                        },
+                        args.as_slice(),
+                    ),
+                    _ => (name.as_str(), &[][..]),
+                };
+                let rec_decl = self.records.get(rec_name).or_else(|| self.records.get(name));
+                let rec_subst: BTreeMap<String, TypeExpr> = rec_decl
+                    .map(|r| {
+                        r.type_params
+                            .iter()
+                            .cloned()
+                            .zip(rec_args.iter().cloned())
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 let mut gfields = BTreeMap::new();
                 for (k, fv) in fields {
-                    let u64_f = self.u64_record_fields.contains(&(name.clone(), k.clone()));
-                    gfields.insert(k.clone(), self.from_mir_val(fv, u64_f));
+                    let fty = rec_decl
+                        .and_then(|r| r.fields.iter().find(|f| &f.name == k))
+                        .map(|f| &f.ty);
+                    gfields.insert(k.clone(), self.from_mir_val_typed(fv, fty, &rec_subst));
                 }
                 GhostVal::Record {
                     name: name.clone(),
@@ -471,19 +743,120 @@ impl GhostPredEnv {
                 enum_name,
                 variant,
                 fields,
-            } => GhostVal::Enum {
-                enum_name: enum_name.clone(),
-                variant: variant.clone(),
-                fields: fields.iter().map(|x| self.from_mir_val(x, false)).collect(),
-            },
-            MirValue::Map(m) => GhostVal::Map(
-                m.iter()
-                    .map(|(k, val)| (self.from_mir_val(k, false), self.from_mir_val(val, false)))
-                    .collect(),
-            ),
-            MirValue::Set(s) => {
-                GhostVal::Set(s.iter().map(|x| self.from_mir_val(x, false)).collect())
+            } => {
+                let (en_name, en_args) = match &resolved {
+                    Some(TypeExpr::Named {
+                        name: tn, args, ..
+                    }) => (tn.as_str(), args.as_slice()),
+                    _ => (enum_name.as_str(), &[][..]),
+                };
+                let lifted_fields: Vec<GhostVal> = if en_name == "Option" && variant == "Some" {
+                    fields
+                        .iter()
+                        .enumerate()
+                        .map(|(i, fv)| {
+                            let fty = if i == 0 { en_args.first() } else { None };
+                            self.from_mir_val_typed(fv, fty, &empty)
+                        })
+                        .collect()
+                } else if en_name == "Result" && (variant == "Ok" || variant == "Err") {
+                    let payload_ty = if variant == "Ok" {
+                        en_args.first()
+                    } else {
+                        en_args.get(1)
+                    };
+                    fields
+                        .iter()
+                        .enumerate()
+                        .map(|(i, fv)| {
+                            let fty = if i == 0 { payload_ty } else { None };
+                            self.from_mir_val_typed(fv, fty, &empty)
+                        })
+                        .collect()
+                } else {
+                    let edecl = self
+                        .enums
+                        .get(en_name)
+                        .or_else(|| self.enums.get(enum_name));
+                    let en_subst: BTreeMap<String, TypeExpr> = edecl
+                        .map(|ed| {
+                            ed.type_params
+                                .iter()
+                                .cloned()
+                                .zip(en_args.iter().cloned())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let vdecl = edecl.and_then(|ed| ed.variants.iter().find(|v| &v.name == variant));
+                    fields
+                        .iter()
+                        .enumerate()
+                        .map(|(i, fv)| {
+                            let fty = vdecl.and_then(|vd| vd.fields.get(i)).map(|f| &f.ty);
+                            self.from_mir_val_typed(fv, fty, &en_subst)
+                        })
+                        .collect()
+                };
+                GhostVal::Enum {
+                    enum_name: enum_name.clone(),
+                    variant: variant.clone(),
+                    fields: lifted_fields,
+                }
             }
+            MirValue::Map(m) => {
+                let (k_ty, v_ty) = match &resolved {
+                    Some(TypeExpr::Named { name, args, .. })
+                        if (name == "Map" || name == "GhostMap") && args.len() == 2 =>
+                    {
+                        (Some(&args[0]), Some(&args[1]))
+                    }
+                    _ => (None, None),
+                };
+                GhostVal::Map(
+                    m.iter()
+                        .map(|(k, val)| {
+                            (
+                                self.from_mir_val_typed(k, k_ty, &empty),
+                                self.from_mir_val_typed(val, v_ty, &empty),
+                            )
+                        })
+                        .collect(),
+                )
+            }
+            MirValue::Set(s) => {
+                let elem_ty = match &resolved {
+                    Some(TypeExpr::Named { name, args, .. })
+                        if (name == "Set" || name == "GhostSet") && args.len() == 1 =>
+                    {
+                        Some(&args[0])
+                    }
+                    _ => None,
+                };
+                GhostVal::Set(
+                    s.iter()
+                        .map(|x| self.from_mir_val_typed(x, elem_ty, &empty))
+                        .collect(),
+                )
+            }
+        }
+    }
+
+    fn bump_step(steps: &mut usize) -> Result<(), String> {
+        *steps = steps.saturating_add(1);
+        if *steps > MAX_TOTAL_STEPS {
+            return Err(format!(
+                "ghost predicate exceeded {} total evaluation steps",
+                MAX_TOTAL_STEPS
+            ));
+        }
+        Ok(())
+    }
+
+    fn eval_const(&self, expr: &Expr, depth: usize, steps: &mut usize) -> Result<GhostVal, String> {
+        let mut cenv = EnvStack::new();
+        match self.eval_expr(expr, &mut cenv, depth, steps)? {
+            ControlFlow::Val(v) => Ok(v),
+            _ => Err("unexpected control flow in const expression inside ghost predicate".into()),
         }
     }
 
@@ -492,7 +865,9 @@ impl GhostPredEnv {
         fn_name: &str,
         args: &[GhostVal],
         depth: usize,
+        steps: &mut usize,
     ) -> Result<GhostVal, String> {
+        Self::bump_step(steps)?;
         if depth >= MAX_CALL_DEPTH {
             return Err(format!(
                 "ghost predicate call depth exceeded {} while calling `{}`",
@@ -511,11 +886,11 @@ impl GhostPredEnv {
                 args.len()
             ));
         }
-        let mut env: BTreeMap<String, GhostVal> = BTreeMap::new();
+        let mut env = EnvStack::new();
         for (p, a) in f.params.iter().zip(args.iter()) {
-            env.insert(p.name.clone(), a.clone());
+            env.define(p.name.clone(), a.clone());
         }
-        match self.eval_block(&f.body, &mut env, depth + 1)? {
+        match self.eval_block(&f.body, &mut env, depth + 1, steps)? {
             ControlFlow::Val(v) | ControlFlow::Return(v) => Ok(v),
             ControlFlow::Break | ControlFlow::Continue => {
                 Err(format!("unexpected loop control flow escaping `{}`", fn_name))
@@ -526,11 +901,12 @@ impl GhostPredEnv {
     fn eval_block(
         &self,
         block: &Block,
-        env: &mut BTreeMap<String, GhostVal>,
+        env: &mut EnvStack,
         depth: usize,
+        steps: &mut usize,
     ) -> Result<ControlFlow, String> {
         for stmt in &block.stmts {
-            match self.eval_stmt(stmt, env, depth)? {
+            match self.eval_stmt(stmt, env, depth, steps)? {
                 ControlFlow::Val(_) => {}
                 cf @ (ControlFlow::Return(_) | ControlFlow::Break | ControlFlow::Continue) => {
                     return Ok(cf);
@@ -538,8 +914,7 @@ impl GhostPredEnv {
             }
         }
         if let Some(tail) = &block.tail {
-            let v = self.eval_expr(tail, env, depth)?;
-            Ok(ControlFlow::Val(v))
+            self.eval_expr(tail, env, depth, steps)
         } else {
             Ok(ControlFlow::Val(GhostVal::Unit))
         }
@@ -548,19 +923,20 @@ impl GhostPredEnv {
     fn eval_stmt(
         &self,
         stmt: &Stmt,
-        env: &mut BTreeMap<String, GhostVal>,
+        env: &mut EnvStack,
         depth: usize,
+        steps: &mut usize,
     ) -> Result<ControlFlow, String> {
         match stmt {
             Stmt::Let { name, value, .. } => {
-                let v = self.eval_expr(value, env, depth)?;
+                let v = eval_val!(self.eval_expr(value, env, depth, steps));
                 if name != "_" {
-                    env.insert(name.clone(), v);
+                    env.define(name.clone(), v);
                 }
                 Ok(ControlFlow::Val(GhostVal::Unit))
             }
             Stmt::LetTuple { names, value, .. } => {
-                let v = self.eval_expr(value, env, depth)?;
+                let v = eval_val!(self.eval_expr(value, env, depth, steps));
                 let GhostVal::Tuple(xs) = v else {
                     return Err("tuple destructuring on non-tuple in ghost predicate".into());
                 };
@@ -569,13 +945,13 @@ impl GhostPredEnv {
                 }
                 for (n, elem) in names.iter().zip(xs) {
                     if n != "_" {
-                        env.insert(n.clone(), elem);
+                        env.define(n.clone(), elem);
                     }
                 }
                 Ok(ControlFlow::Val(GhostVal::Unit))
             }
             Stmt::LetRecord { fields, value, .. } => {
-                let v = self.eval_expr(value, env, depth)?;
+                let v = eval_val!(self.eval_expr(value, env, depth, steps));
                 let GhostVal::Record {
                     fields: rfields, ..
                 } = v
@@ -587,7 +963,7 @@ impl GhostPredEnv {
                         format!("missing field `{}` in ghost record destructuring", fname)
                     })?;
                     if bname != "_" {
-                        env.insert(bname.clone(), fv);
+                        env.define(bname.clone(), fv);
                     }
                 }
                 Ok(ControlFlow::Val(GhostVal::Unit))
@@ -595,7 +971,7 @@ impl GhostPredEnv {
             Stmt::Assign {
                 target, op, value, ..
             } => {
-                let rhs = self.eval_expr(value, env, depth)?;
+                let rhs = eval_val!(self.eval_expr(value, env, depth, steps));
                 let apply_op = |cur: GhostVal, rhs: GhostVal| -> Result<GhostVal, String> {
                     match op {
                         AssignOp::Set => Ok(rhs),
@@ -620,7 +996,12 @@ impl GhostPredEnv {
                             })?;
                             apply_op(cur, rhs)?
                         };
-                        env.insert(name.clone(), new_val);
+                        if !env.assign(name, new_val) {
+                            return Err(format!(
+                                "unbound variable `{}` in ghost assignment",
+                                name
+                            ));
+                        }
                         Ok(ControlFlow::Val(GhostVal::Unit))
                     }
                     ExprKind::Field {
@@ -654,19 +1035,14 @@ impl GhostPredEnv {
                         target: obj,
                         index,
                     } => {
-                        let idx_v = self.eval_expr(index, env, depth)?;
+                        let idx_v = eval_val!(self.eval_expr(index, env, depth, steps));
                         if let ExprKind::Ident(root) = &obj.kind {
                             match env.get_mut(root) {
                                 Some(GhostVal::List(xs)) => {
                                     let i = idx_v.as_int()?;
-                                    if i < 0 || (i as usize) >= xs.len() {
-                                        return Err(format!(
-                                            "index {} out of bounds in ghost predicate",
-                                            i
-                                        ));
-                                    }
-                                    let cur = xs[i as usize].clone();
-                                    xs[i as usize] = apply_op(cur, rhs)?;
+                                    let u = checked_index(i, xs.len(), "list")?;
+                                    let cur = xs[u].clone();
+                                    xs[u] = apply_op(cur, rhs)?;
                                     return Ok(ControlFlow::Val(GhostVal::Unit));
                                 }
                                 Some(GhostVal::Map(m)) => {
@@ -692,31 +1068,32 @@ impl GhostPredEnv {
             }
             Stmt::Return { value, .. } => {
                 let v = match value {
-                    Some(e) => self.eval_expr(e, env, depth)?,
+                    Some(e) => eval_val!(self.eval_expr(e, env, depth, steps)),
                     None => GhostVal::Unit,
                 };
                 Ok(ControlFlow::Return(v))
             }
             Stmt::Break { .. } => Ok(ControlFlow::Break),
             Stmt::Continue { .. } => Ok(ControlFlow::Continue),
-            Stmt::Expr { expr: e, .. } => {
-                let v = self.eval_expr(e, env, depth)?;
-                Ok(ControlFlow::Val(v))
-            }
+            Stmt::Expr { expr: e, .. } => self.eval_expr(e, env, depth, steps),
             Stmt::While { cond, body, .. } => {
-                let mut steps = 0usize;
+                let mut loop_steps = 0usize;
                 loop {
-                    steps += 1;
-                    if steps > MAX_LOOP_ITERS {
+                    loop_steps += 1;
+                    Self::bump_step(steps)?;
+                    if loop_steps > MAX_LOOP_ITERS {
                         return Err(format!(
                             "ghost predicate `while` loop exceeded {} iterations",
                             MAX_LOOP_ITERS
                         ));
                     }
-                    if !self.eval_expr(cond, env, depth)?.as_bool()? {
+                    if !eval_val!(self.eval_expr(cond, env, depth, steps)).as_bool()? {
                         break;
                     }
-                    match self.eval_block(body, env, depth)? {
+                    env.push_scope();
+                    let body_cf = self.eval_block(body, env, depth, steps);
+                    env.pop_scope();
+                    match body_cf? {
                         ControlFlow::Val(_) | ControlFlow::Continue => {}
                         ControlFlow::Break => break,
                         ret @ ControlFlow::Return(_) => return Ok(ret),
@@ -732,8 +1109,8 @@ impl GhostPredEnv {
             } => {
                 let items: Vec<GhostVal> = match &iter.kind {
                     ExprKind::Range { start, end } => {
-                        let lo = self.eval_expr(start, env, depth)?.as_int()?;
-                        let hi = self.eval_expr(end, env, depth)?.as_int()?;
+                        let lo = eval_val!(self.eval_expr(start, env, depth, steps)).as_int()?;
+                        let hi = eval_val!(self.eval_expr(end, env, depth, steps)).as_int()?;
                         if hi > lo && (hi - lo) as u128 > MAX_LOOP_ITERS as u128 {
                             return Err(format!(
                                 "ghost predicate `for` range {}..{} exceeds {} iterations",
@@ -742,7 +1119,7 @@ impl GhostPredEnv {
                         }
                         (lo..hi).map(GhostVal::Int).collect()
                     }
-                    _ => match self.eval_expr(iter, env, depth)? {
+                    _ => match eval_val!(self.eval_expr(iter, env, depth, steps)) {
                         GhostVal::List(xs) => xs,
                         GhostVal::Set(s) => s.into_iter().collect(),
                         other => {
@@ -753,33 +1130,54 @@ impl GhostPredEnv {
                         }
                     },
                 };
+                if items.len() > MAX_LOOP_ITERS {
+                    return Err(format!(
+                        "ghost predicate `for` iterable of length {} exceeds {} iterations",
+                        items.len(),
+                        MAX_LOOP_ITERS
+                    ));
+                }
+                let mut loop_steps = 0usize;
                 for item in items {
+                    loop_steps += 1;
+                    Self::bump_step(steps)?;
+                    if loop_steps > MAX_LOOP_ITERS {
+                        return Err(format!(
+                            "ghost predicate `for` loop exceeded {} iterations",
+                            MAX_LOOP_ITERS
+                        ));
+                    }
+                    env.push_scope();
                     match binding {
                         ForBinding::Ident(var) => {
                             if var != "_" {
-                                env.insert(var.clone(), item);
+                                env.define(var.clone(), item);
                             }
                         }
                         ForBinding::Tuple(names) => {
                             let GhostVal::Tuple(xs) = item else {
+                                env.pop_scope();
                                 return Err(
                                     "tuple `for` binding on non-tuple element in ghost predicate"
                                         .into(),
                                 );
                             };
                             if xs.len() != names.len() {
+                                env.pop_scope();
                                 return Err(
                                     "tuple `for` binding arity mismatch in ghost predicate".into(),
                                 );
                             }
                             for (n, v) in names.iter().zip(xs) {
                                 if n != "_" {
-                                    env.insert(n.clone(), v);
+                                    env.define(n.clone(), v);
                                 }
                             }
                         }
                     }
-                    match self.eval_block(body, env, depth)? {
+                    let body_cf = self.eval_block(body, env, depth, steps);
+                    env.pop_scope();
+                    match body_cf? {
                         ControlFlow::Val(_) | ControlFlow::Continue => {}
                         ControlFlow::Break => break,
                         ret @ ControlFlow::Return(_) => return Ok(ret),
@@ -788,14 +1186,17 @@ impl GhostPredEnv {
                 Ok(ControlFlow::Val(GhostVal::Unit))
             }
             Stmt::Assert { cond, .. } => {
-                let ok = self.eval_expr(cond, env, depth)?.as_bool()?;
+                let ok = eval_val!(self.eval_expr(cond, env, depth, steps)).as_bool()?;
                 if !ok {
                     return Err("assert failed inside ghost predicate".into());
                 }
                 Ok(ControlFlow::Val(GhostVal::Unit))
             }
             Stmt::Ghost { body, .. } | Stmt::Phase { body, .. } => {
-                self.eval_block(body, env, depth)
+                env.push_scope();
+                let res = self.eval_block(body, env, depth, steps);
+                env.pop_scope();
+                res
             }
             Stmt::Defer { .. } => Ok(ControlFlow::Val(GhostVal::Unit)),
         }
@@ -804,47 +1205,51 @@ impl GhostPredEnv {
     fn eval_expr(
         &self,
         expr: &Expr,
-        env: &mut BTreeMap<String, GhostVal>,
+        env: &mut EnvStack,
         depth: usize,
-    ) -> Result<GhostVal, String> {
+        steps: &mut usize,
+    ) -> Result<ControlFlow, String> {
         match &expr.kind {
-            ExprKind::Int(n) => Ok(GhostVal::Int(*n as i128)),
-            ExprKind::Float(x) => Ok(GhostVal::Float(*x)),
-            ExprKind::Bool(b) => Ok(GhostVal::Bool(*b)),
-            ExprKind::Str(s) => Ok(GhostVal::Text(s.clone())),
-            ExprKind::ByteStr(b) | ExprKind::CStr(b) => Ok(GhostVal::Bytes(b.clone())),
+            ExprKind::Int(n) => Ok(ControlFlow::Val(GhostVal::Int(*n as i128))),
+            ExprKind::Float(x) => Ok(ControlFlow::Val(GhostVal::Float(*x))),
+            ExprKind::Bool(b) => Ok(ControlFlow::Val(GhostVal::Bool(*b))),
+            ExprKind::Str(s) => Ok(ControlFlow::Val(GhostVal::Text(s.clone()))),
+            ExprKind::ByteStr(b) | ExprKind::CStr(b) => {
+                Ok(ControlFlow::Val(GhostVal::Bytes(b.clone())))
+            }
             ExprKind::UnitValue { value, unit } => {
-                Ok(GhostVal::Int(unit_value_scaled(*value, unit) as i128))
+                Ok(ControlFlow::Val(GhostVal::Int(
+                    unit_value_scaled(*value, unit) as i128,
+                )))
             }
             ExprKind::Ident(name) => {
                 if let Some(v) = env.get(name) {
-                    return Ok(v.clone());
+                    return Ok(ControlFlow::Val(v.clone()));
                 }
                 if name == "None" {
-                    return Ok(GhostVal::Enum {
+                    return Ok(ControlFlow::Val(GhostVal::Enum {
                         enum_name: "Option".into(),
                         variant: "None".into(),
                         fields: Vec::new(),
-                    });
+                    }));
                 }
                 if let Some(cexpr) = self.consts.get(name) {
-                    let mut cenv = BTreeMap::new();
-                    return self.eval_expr(cexpr, &mut cenv, depth + 1);
+                    return Ok(ControlFlow::Val(self.eval_const(cexpr, depth + 1, steps)?));
                 }
                 if let Some(cands) = self.variant_lookup.get(name) {
                     if cands.len() == 1 && cands[0].1 == 0 {
-                        return Ok(GhostVal::Enum {
+                        return Ok(ControlFlow::Val(GhostVal::Enum {
                             enum_name: cands[0].0.clone(),
                             variant: name.clone(),
                             fields: Vec::new(),
-                        });
+                        }));
                     }
                 }
                 Err(format!("unbound identifier `{}` in ghost predicate", name))
             }
             ExprKind::Unary { op, expr: inner } => {
-                let v = self.eval_expr(inner, env, depth)?;
-                match op {
+                let v = eval_val!(self.eval_expr(inner, env, depth, steps));
+                let res = match op {
                     UnOp::Neg => match v {
                         GhostVal::Int(n) => n
                             .checked_neg()
@@ -855,80 +1260,91 @@ impl GhostPredEnv {
                     },
                     UnOp::Not => Ok(GhostVal::Bool(!v.as_bool()?)),
                     UnOp::BitNot => Ok(GhostVal::Int(!v.as_int()?)),
-                }
+                }?;
+                Ok(ControlFlow::Val(res))
             }
             ExprKind::Binary { op, left, right } => {
-                // Short-circuit logical ops
                 match op {
                     BinOp::And => {
-                        let l = self.eval_expr(left, env, depth)?.as_bool()?;
+                        let l = eval_val!(self.eval_expr(left, env, depth, steps)).as_bool()?;
                         if !l {
-                            return Ok(GhostVal::Bool(false));
+                            return Ok(ControlFlow::Val(GhostVal::Bool(false)));
                         }
-                        return Ok(GhostVal::Bool(self.eval_expr(right, env, depth)?.as_bool()?));
+                        let r = eval_val!(self.eval_expr(right, env, depth, steps)).as_bool()?;
+                        return Ok(ControlFlow::Val(GhostVal::Bool(r)));
                     }
                     BinOp::Or => {
-                        let l = self.eval_expr(left, env, depth)?.as_bool()?;
+                        let l = eval_val!(self.eval_expr(left, env, depth, steps)).as_bool()?;
                         if l {
-                            return Ok(GhostVal::Bool(true));
+                            return Ok(ControlFlow::Val(GhostVal::Bool(true)));
                         }
-                        return Ok(GhostVal::Bool(self.eval_expr(right, env, depth)?.as_bool()?));
+                        let r = eval_val!(self.eval_expr(right, env, depth, steps)).as_bool()?;
+                        return Ok(ControlFlow::Val(GhostVal::Bool(r)));
                     }
                     BinOp::Implies => {
-                        let l = self.eval_expr(left, env, depth)?.as_bool()?;
+                        let l = eval_val!(self.eval_expr(left, env, depth, steps)).as_bool()?;
                         if !l {
-                            return Ok(GhostVal::Bool(true));
+                            return Ok(ControlFlow::Val(GhostVal::Bool(true)));
                         }
-                        return Ok(GhostVal::Bool(self.eval_expr(right, env, depth)?.as_bool()?));
+                        let r = eval_val!(self.eval_expr(right, env, depth, steps)).as_bool()?;
+                        return Ok(ControlFlow::Val(GhostVal::Bool(r)));
                     }
                     _ => {}
                 }
-                let lv = self.eval_expr(left, env, depth)?;
-                let rv = self.eval_expr(right, env, depth)?;
-                self.eval_binop(*op, lv, rv)
+                let lv = eval_val!(self.eval_expr(left, env, depth, steps));
+                let rv = eval_val!(self.eval_expr(right, env, depth, steps));
+                Ok(ControlFlow::Val(self.eval_binop(*op, lv, rv)?))
             }
             ExprKind::Field { target, field } => {
-                // Check `Enum.Variant` unit constructor first
                 if let ExprKind::Ident(en_name) = &target.kind {
                     if let Some(dmap) = self.enum_discriminants.get(en_name) {
                         if dmap.contains_key(field) && !env.contains_key(en_name) {
-                            return Ok(GhostVal::Enum {
+                            return Ok(ControlFlow::Val(GhostVal::Enum {
                                 enum_name: en_name.clone(),
                                 variant: field.clone(),
                                 fields: Vec::new(),
-                            });
+                            }));
                         }
                     }
                 }
-                let tv = self.eval_expr(target, env, depth)?;
-                match tv {
-                    GhostVal::Record { fields, name } => fields.get(field).cloned().ok_or_else(|| {
-                        format!(
-                            "unknown field `{}` on record `{}` in ghost predicate",
-                            field, name
-                        )
-                    }),
+                let tv = eval_val!(self.eval_expr(target, env, depth, steps));
+                let res = match tv {
+                    GhostVal::Record { fields, name } => {
+                        fields.get(field).cloned().ok_or_else(|| {
+                            format!(
+                                "unknown field `{}` on record `{}` in ghost predicate",
+                                field, name
+                            )
+                        })?
+                    }
                     GhostVal::Tuple(xs) => {
                         let idx = field.parse::<usize>().map_err(|_| {
                             format!("invalid tuple field `{}` in ghost predicate", field)
                         })?;
                         xs.get(idx).cloned().ok_or_else(|| {
                             format!("tuple index {} out of bounds in ghost predicate", idx)
-                        })
+                        })?
                     }
-                    GhostVal::Bytes(b) if field == "len" => Ok(GhostVal::Int(b.len() as i128)),
-                    other => Err(format!(
-                        "cannot access field `{}` on `{:?}` in ghost predicate",
-                        field, other
-                    )),
-                }
+                    GhostVal::Bytes(b) if field == "len" => GhostVal::Int(b.len() as i128),
+                    other => {
+                        return Err(format!(
+                            "cannot access field `{}` on `{:?}` in ghost predicate",
+                            field, other
+                        ));
+                    }
+                };
+                Ok(ControlFlow::Val(res))
             }
             ExprKind::TupleIndex { target, index } => {
-                let tv = self.eval_expr(target, env, depth)?;
+                let tv = eval_val!(self.eval_expr(target, env, depth, steps));
                 match tv {
-                    GhostVal::Tuple(xs) => xs.get(*index).cloned().ok_or_else(|| {
-                        format!("tuple index {} out of bounds in ghost predicate", index)
-                    }),
+                    GhostVal::Tuple(xs) => xs
+                        .get(*index)
+                        .cloned()
+                        .map(ControlFlow::Val)
+                        .ok_or_else(|| {
+                            format!("tuple index {} out of bounds in ghost predicate", index)
+                        }),
                     other => Err(format!(
                         "tuple index .{} on non-tuple `{:?}` in ghost predicate",
                         index, other
@@ -936,64 +1352,59 @@ impl GhostPredEnv {
                 }
             }
             ExprKind::Index { target, index } => {
-                let tv = self.eval_expr(target, env, depth)?;
-                let iv = self.eval_expr(index, env, depth)?;
-                match tv {
+                let tv = eval_val!(self.eval_expr(target, env, depth, steps));
+                let iv = eval_val!(self.eval_expr(index, env, depth, steps));
+                let res = match tv {
                     GhostVal::List(xs) => {
                         let i = iv.as_int()?;
-                        if i < 0 || (i as usize) >= xs.len() {
-                            return Err(format!(
-                                "list index {} out of bounds (len={}) in ghost predicate",
-                                i,
-                                xs.len()
-                            ));
-                        }
-                        Ok(xs[i as usize].clone())
+                        let u = checked_index(i, xs.len(), "list")?;
+                        xs[u].clone()
                     }
                     GhostVal::Bytes(b) => {
                         let i = iv.as_int()?;
-                        if i < 0 || (i as usize) >= b.len() {
-                            return Err(format!("bytes index {} out of bounds in ghost predicate", i));
-                        }
-                        Ok(GhostVal::Int(b[i as usize] as i128))
+                        let u = checked_index(i, b.len(), "bytes")?;
+                        GhostVal::Int(b[u] as i128)
                     }
                     GhostVal::Map(m) => m
                         .get(&iv)
                         .cloned()
-                        .ok_or_else(|| format!("map key `{:?}` not found in ghost predicate", iv)),
-                    other => Err(format!(
-                        "cannot index `{:?}` in ghost predicate",
-                        other
-                    )),
-                }
+                        .ok_or_else(|| format!("map key `{:?}` not found in ghost predicate", iv))?,
+                    other => {
+                        return Err(format!(
+                            "cannot index `{:?}` in ghost predicate",
+                            other
+                        ));
+                    }
+                };
+                Ok(ControlFlow::Val(res))
             }
             ExprKind::Tuple(es) => {
                 let mut out = Vec::with_capacity(es.len());
                 for e in es {
-                    out.push(self.eval_expr(e, env, depth)?);
+                    out.push(eval_val!(self.eval_expr(e, env, depth, steps)));
                 }
-                Ok(GhostVal::Tuple(out))
+                Ok(ControlFlow::Val(GhostVal::Tuple(out)))
             }
             ExprKind::List(es) => {
                 let mut out = Vec::with_capacity(es.len());
                 for e in es {
-                    out.push(self.eval_expr(e, env, depth)?);
+                    out.push(eval_val!(self.eval_expr(e, env, depth, steps)));
                 }
-                Ok(GhostVal::List(out))
+                Ok(ControlFlow::Val(GhostVal::List(out)))
             }
             ExprKind::ArrayRepeat { value, len } => {
-                let v = self.eval_expr(value, env, depth)?;
-                Ok(GhostVal::List(vec![v; *len]))
+                let v = eval_val!(self.eval_expr(value, env, depth, steps));
+                Ok(ControlFlow::Val(GhostVal::List(vec![v; *len])))
             }
             ExprKind::RecordLit { name, fields, .. } => {
                 let mut map = BTreeMap::new();
                 for (k, e) in fields {
-                    map.insert(k.clone(), self.eval_expr(e, env, depth)?);
+                    map.insert(k.clone(), eval_val!(self.eval_expr(e, env, depth, steps)));
                 }
-                Ok(GhostVal::Record {
+                Ok(ControlFlow::Val(GhostVal::Record {
                     name: name.clone(),
                     fields: map,
-                })
+                }))
             }
             ExprKind::RecordUpdate {
                 name, base, fields, ..
@@ -1001,64 +1412,87 @@ impl GhostPredEnv {
                 let GhostVal::Record {
                     fields: mut map,
                     name: bname,
-                } = self.eval_expr(base, env, depth)?
+                } = eval_val!(self.eval_expr(base, env, depth, steps))
                 else {
                     return Err("record update base is not a record in ghost predicate".into());
                 };
                 for (k, e) in fields {
-                    map.insert(k.clone(), self.eval_expr(e, env, depth)?);
+                    map.insert(k.clone(), eval_val!(self.eval_expr(e, env, depth, steps)));
                 }
-                Ok(GhostVal::Record {
+                Ok(ControlFlow::Val(GhostVal::Record {
                     name: if name.is_empty() { bname } else { name.clone() },
                     fields: map,
-                })
+                }))
             }
             ExprKind::If {
                 cond,
                 then_block,
                 else_branch,
             } => {
-                if self.eval_expr(cond, env, depth)?.as_bool()? {
-                    let mut inner = env.clone();
-                    match self.eval_block(then_block, &mut inner, depth)? {
-                        ControlFlow::Val(v) => Ok(v),
-                        _ => Err("unsupported control flow in `if` expr inside ghost predicate".into()),
-                    }
+                if eval_val!(self.eval_expr(cond, env, depth, steps)).as_bool()? {
+                    env.push_scope();
+                    let res = self.eval_block(then_block, env, depth, steps);
+                    env.pop_scope();
+                    res
                 } else if let Some(eb) = else_branch {
-                    self.eval_expr(eb, env, depth)
+                    env.push_scope();
+                    let res = self.eval_expr(eb, env, depth, steps);
+                    env.pop_scope();
+                    res
                 } else {
-                    Ok(GhostVal::Unit)
+                    Ok(ControlFlow::Val(GhostVal::Unit))
                 }
             }
             ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
-                let mut inner = env.clone();
-                match self.eval_block(b, &mut inner, depth)? {
-                    ControlFlow::Val(v) | ControlFlow::Return(v) => Ok(v),
-                    _ => Err("unsupported loop control flow in block expr inside ghost predicate".into()),
-                }
+                env.push_scope();
+                let res = self.eval_block(b, env, depth, steps);
+                env.pop_scope();
+                res
             }
             ExprKind::Match { scrutinee, arms } => {
-                let sv = self.eval_expr(scrutinee, env, depth)?;
+                let sv = eval_val!(self.eval_expr(scrutinee, env, depth, steps));
                 for arm in arms {
                     for pat in &arm.patterns {
                         let mut bindings = BTreeMap::new();
-                        if self.match_pattern(pat, &sv, &mut bindings, depth)? {
-                            let mut arm_env = env.clone();
-                            arm_env.extend(bindings);
+                        if self.match_pattern(pat, &sv, &mut bindings, depth, steps)? {
+                            env.push_scope();
+                            for (k, v) in bindings {
+                                env.define(k, v);
+                            }
                             if let Some(g) = &arm.guard {
-                                if !self.eval_expr(g, &mut arm_env, depth)?.as_bool()? {
-                                    continue;
+                                match self.eval_expr(g, env, depth, steps) {
+                                    Ok(ControlFlow::Val(gv)) => match gv.as_bool() {
+                                        Ok(true) => {}
+                                        Ok(false) => {
+                                            env.pop_scope();
+                                            continue;
+                                        }
+                                        Err(e) => {
+                                            env.pop_scope();
+                                            return Err(e);
+                                        }
+                                    },
+                                    Ok(cf) => {
+                                        env.pop_scope();
+                                        return Ok(cf);
+                                    }
+                                    Err(e) => {
+                                        env.pop_scope();
+                                        return Err(e);
+                                    }
                                 }
                             }
-                            return self.eval_expr(&arm.body, &mut arm_env, depth);
+                            let res = self.eval_expr(&arm.body, env, depth, steps);
+                            env.pop_scope();
+                            return res;
                         }
                     }
                 }
                 Err("non-exhaustive match in ghost predicate".into())
             }
             ExprKind::Cast { expr: inner, ty } => {
-                let v = self.eval_expr(inner, env, depth)?;
-                match ty.display_name().as_str() {
+                let v = eval_val!(self.eval_expr(inner, env, depth, steps));
+                let res = match ty.display_name().as_str() {
                     "Int" | "Int64" | "Int32" | "Int16" | "Int8" | "UInt64" | "UInt32"
                     | "UInt16" | "UInt8" | "Byte" => match v {
                         GhostVal::Int(n) => Ok(GhostVal::Int(n)),
@@ -1077,7 +1511,8 @@ impl GhostPredEnv {
                         other => Err(format!("cannot cast `{:?}` to Bool in ghost predicate", other)),
                     },
                     _ => Ok(v),
-                }
+                }?;
+                Ok(ControlFlow::Val(res))
             }
             ExprKind::Quantifier {
                 is_forall,
@@ -1094,8 +1529,8 @@ impl GhostPredEnv {
                             .into(),
                     );
                 }
-                let lo_i = self.eval_expr(lo, env, depth)?.as_int()?;
-                let hi_i = self.eval_expr(hi, env, depth)?.as_int()?;
+                let lo_i = eval_val!(self.eval_expr(lo, env, depth, steps)).as_int()?;
+                let hi_i = eval_val!(self.eval_expr(hi, env, depth, steps)).as_int()?;
                 if hi_i > lo_i && (hi_i - lo_i) as u128 > MAX_LOOP_ITERS as u128 {
                     return Err(format!(
                         "quantifier range {}..{} exceeds {} iterations in ghost predicate",
@@ -1103,27 +1538,30 @@ impl GhostPredEnv {
                     ));
                 }
                 for i in lo_i..hi_i {
-                    let mut qenv = env.clone();
-                    qenv.insert(var.clone(), GhostVal::Int(i));
-                    let ok = self.eval_expr(body, &mut qenv, depth)?.as_bool()?;
+                    Self::bump_step(steps)?;
+                    env.push_scope();
+                    env.define(var.clone(), GhostVal::Int(i));
+                    let body_cf = self.eval_expr(body, env, depth, steps);
+                    env.pop_scope();
+                    let ok = eval_val!(body_cf).as_bool()?;
                     if *is_forall && !ok {
-                        return Ok(GhostVal::Bool(false));
+                        return Ok(ControlFlow::Val(GhostVal::Bool(false)));
                     }
                     if !*is_forall && ok {
-                        return Ok(GhostVal::Bool(true));
+                        return Ok(ControlFlow::Val(GhostVal::Bool(true)));
                     }
                 }
-                Ok(GhostVal::Bool(*is_forall))
+                Ok(ControlFlow::Val(GhostVal::Bool(*is_forall)))
             }
-            ExprKind::Call { callee, args } => self.eval_call(callee, args, env, depth),
-            ExprKind::GenericInst { expr: inner, .. } => self.eval_expr(inner, env, depth),
-            ExprKind::Try(inner) => match self.eval_expr(inner, env, depth)? {
+            ExprKind::Call { callee, args } => self.eval_call(callee, args, env, depth, steps),
+            ExprKind::GenericInst { expr: inner, .. } => self.eval_expr(inner, env, depth, steps),
+            ExprKind::Try(inner) => match eval_val!(self.eval_expr(inner, env, depth, steps)) {
                 GhostVal::Enum {
                     variant,
                     mut fields,
                     ..
                 } if (variant == "Some" || variant == "Ok") && fields.len() == 1 => {
-                    Ok(fields.remove(0))
+                    Ok(ControlFlow::Val(fields.remove(0)))
                 }
                 other => Err(format!(
                     "`?` encountered `{:?}` in ghost predicate",
@@ -1139,12 +1577,24 @@ impl GhostPredEnv {
 
     fn eval_binop(&self, op: BinOp, lv: GhostVal, rv: GhostVal) -> Result<GhostVal, String> {
         match op {
-            BinOp::Eq => Ok(GhostVal::Bool(lv == rv)),
-            BinOp::Ne => Ok(GhostVal::Bool(lv != rv)),
-            BinOp::Lt => Ok(GhostVal::Bool(lv < rv)),
-            BinOp::Le => Ok(GhostVal::Bool(lv <= rv)),
-            BinOp::Gt => Ok(GhostVal::Bool(lv > rv)),
-            BinOp::Ge => Ok(GhostVal::Bool(lv >= rv)),
+            BinOp::Eq => Ok(GhostVal::Bool(ghost_val_eq(&lv, &rv))),
+            BinOp::Ne => Ok(GhostVal::Bool(!ghost_val_eq(&lv, &rv))),
+            BinOp::Lt => match (&lv, &rv) {
+                (GhostVal::Float(a), GhostVal::Float(b)) => Ok(GhostVal::Bool(a < b)),
+                _ => Ok(GhostVal::Bool(lv < rv)),
+            },
+            BinOp::Le => match (&lv, &rv) {
+                (GhostVal::Float(a), GhostVal::Float(b)) => Ok(GhostVal::Bool(a <= b)),
+                _ => Ok(GhostVal::Bool(lv <= rv)),
+            },
+            BinOp::Gt => match (&lv, &rv) {
+                (GhostVal::Float(a), GhostVal::Float(b)) => Ok(GhostVal::Bool(a > b)),
+                _ => Ok(GhostVal::Bool(lv > rv)),
+            },
+            BinOp::Ge => match (&lv, &rv) {
+                (GhostVal::Float(a), GhostVal::Float(b)) => Ok(GhostVal::Bool(a >= b)),
+                _ => Ok(GhostVal::Bool(lv >= rv)),
+            },
             BinOp::Concat => match (lv, rv) {
                 (GhostVal::Text(mut a), GhostVal::Text(b)) => {
                     a.push_str(&b);
@@ -1207,11 +1657,20 @@ impl GhostPredEnv {
             BinOp::BitOr => Ok(GhostVal::Int(lv.as_int()? | rv.as_int()?)),
             BinOp::BitXor => Ok(GhostVal::Int(lv.as_int()? ^ rv.as_int()?)),
             BinOp::Shl => {
+                let lhs = lv.as_int()?;
                 let s = rv.as_int()?;
                 if !(0..128).contains(&s) {
                     return Err(format!("invalid shift count {} in ghost predicate", s));
                 }
-                Ok(GhostVal::Int(lv.as_int()? << (s as u32)))
+                let sh = s as u32;
+                let shifted = lhs.wrapping_shl(sh);
+                if (shifted >> sh) != lhs {
+                    return Err(format!(
+                        "i128 left-shift overflow ({} << {}) in ghost predicate",
+                        lhs, sh
+                    ));
+                }
+                Ok(GhostVal::Int(shifted))
             }
             BinOp::Shr => {
                 let s = rv.as_int()?;
@@ -1228,12 +1687,13 @@ impl GhostPredEnv {
         &self,
         callee: &Expr,
         args: &[CallArg],
-        env: &mut BTreeMap<String, GhostVal>,
+        env: &mut EnvStack,
         depth: usize,
-    ) -> Result<GhostVal, String> {
+        steps: &mut usize,
+    ) -> Result<ControlFlow, String> {
         let mut evaled: Vec<GhostVal> = Vec::with_capacity(args.len());
         for a in args {
-            evaled.push(self.eval_expr(&a.value, env, depth)?);
+            evaled.push(eval_val!(self.eval_expr(&a.value, env, depth, steps)));
         }
 
         // Unwrap GenericInst callee
@@ -1245,109 +1705,118 @@ impl GhostPredEnv {
         match &callee_inner.kind {
             ExprKind::Ident(name) => {
                 match name.as_str() {
-                    "len" if evaled.len() == 1 => return self.eval_len(&evaled[0]),
+                    "len" if evaled.len() == 1 => {
+                        return Ok(ControlFlow::Val(self.eval_len(&evaled[0])?));
+                    }
                     "abs" if evaled.len() == 1 => {
                         let n = evaled[0].as_int()?;
                         return n
                             .checked_abs()
-                            .map(GhostVal::Int)
+                            .map(|v| ControlFlow::Val(GhostVal::Int(v)))
                             .ok_or_else(|| "abs overflow in ghost predicate".into());
                     }
                     "min" if evaled.len() == 2 => {
-                        return Ok(if evaled[0] <= evaled[1] {
+                        let pick_first = match (&evaled[0], &evaled[1]) {
+                            (GhostVal::Float(a), GhostVal::Float(b)) => a <= b,
+                            _ => evaled[0] <= evaled[1],
+                        };
+                        return Ok(ControlFlow::Val(if pick_first {
                             evaled[0].clone()
                         } else {
                             evaled[1].clone()
-                        });
+                        }));
                     }
                     "max" if evaled.len() == 2 => {
-                        return Ok(if evaled[0] >= evaled[1] {
+                        let pick_first = match (&evaled[0], &evaled[1]) {
+                            (GhostVal::Float(a), GhostVal::Float(b)) => a >= b,
+                            _ => evaled[0] >= evaled[1],
+                        };
+                        return Ok(ControlFlow::Val(if pick_first {
                             evaled[0].clone()
                         } else {
                             evaled[1].clone()
-                        });
+                        }));
                     }
                     "Some" if evaled.len() == 1 => {
-                        return Ok(GhostVal::Enum {
+                        return Ok(ControlFlow::Val(GhostVal::Enum {
                             enum_name: "Option".into(),
                             variant: "Some".into(),
                             fields: evaled,
-                        });
+                        }));
                     }
                     "Ok" if evaled.len() == 1 => {
-                        return Ok(GhostVal::Enum {
+                        return Ok(ControlFlow::Val(GhostVal::Enum {
                             enum_name: "Result".into(),
                             variant: "Ok".into(),
                             fields: evaled,
-                        });
+                        }));
                     }
                     "Err" if evaled.len() == 1 => {
-                        return Ok(GhostVal::Enum {
+                        return Ok(ControlFlow::Val(GhostVal::Enum {
                             enum_name: "Result".into(),
                             variant: "Err".into(),
                             fields: evaled,
-                        });
+                        }));
                     }
                     _ => {}
                 }
                 if self.fns.contains_key(name) {
-                    return self.eval_fn_call(name, &evaled, depth + 1);
+                    return Ok(ControlFlow::Val(
+                        self.eval_fn_call(name, &evaled, depth + 1, steps)?,
+                    ));
                 }
                 if let Some(cands) = self.variant_lookup.get(name) {
                     if let Some((en_name, _)) = cands.iter().find(|(_, ar)| *ar == evaled.len()) {
-                        return Ok(GhostVal::Enum {
+                        return Ok(ControlFlow::Val(GhostVal::Enum {
                             enum_name: en_name.clone(),
                             variant: name.clone(),
                             fields: evaled,
-                        });
+                        }));
                     }
                 }
                 Err(format!("unknown callee `{}` in ghost predicate", name))
             }
             ExprKind::Field { target, field } => {
-                // Static calls: `Type.method(...)`, `Enum.Variant(...)`, `Distinct.from(x)`
                 if let ExprKind::Ident(type_or_var) = &target.kind {
                     if !env.contains_key(type_or_var) {
-                        // `@distinct` constructors `T.from(x)` / `T.new(x)`
                         if self.distinct_types.contains(type_or_var)
                             && (field == "from" || field == "new")
                             && evaled.len() == 1
                         {
-                            return Ok(evaled.remove(0));
+                            return Ok(ControlFlow::Val(evaled.remove(0)));
                         }
-                        // Enum variant constructor `Enum.Variant(...)`
                         if let Some(dmap) = self.enum_discriminants.get(type_or_var) {
                             if dmap.contains_key(field) {
-                                return Ok(GhostVal::Enum {
+                                return Ok(ControlFlow::Val(GhostVal::Enum {
                                     enum_name: type_or_var.clone(),
                                     variant: field.clone(),
                                     fields: evaled,
-                                });
+                                }));
                             }
                         }
-                        // Static impl method `Type.method(...)`
                         let qname = format!("{}.{}", type_or_var, field);
                         if self.fns.contains_key(&qname) {
-                            return self.eval_fn_call(&qname, &evaled, depth + 1);
+                            return Ok(ControlFlow::Val(
+                                self.eval_fn_call(&qname, &evaled, depth + 1, steps)?,
+                            ));
                         }
                         if (type_or_var == "Option" && field == "Some" && evaled.len() == 1)
                             || (type_or_var == "Result"
                                 && (field == "Ok" || field == "Err")
                                 && evaled.len() == 1)
                         {
-                            return Ok(GhostVal::Enum {
+                            return Ok(ControlFlow::Val(GhostVal::Enum {
                                 enum_name: type_or_var.clone(),
                                 variant: field.clone(),
                                 fields: evaled,
-                            });
+                            }));
                         }
                     }
                 }
 
-                // Instance method call: `recv.method(args...)`
-                let recv = self.eval_expr(target, env, depth)?;
+                let recv = eval_val!(self.eval_expr(target, env, depth, steps));
                 match field.as_str() {
-                    "raw" if evaled.is_empty() => return Ok(recv),
+                    "raw" if evaled.is_empty() => return Ok(ControlFlow::Val(recv)),
                     "tag" if evaled.is_empty() => {
                         if let GhostVal::Enum {
                             enum_name, variant, ..
@@ -1358,12 +1827,11 @@ impl GhostPredEnv {
                                 .get(enum_name)
                                 .and_then(|m| m.get(variant))
                             {
-                                return Ok(GhostVal::Int(*d));
+                                return Ok(ControlFlow::Val(GhostVal::Int(*d)));
                             }
-                            // Fallback search by variant name if `enum_name` was empty
                             for m in self.enum_discriminants.values() {
                                 if let Some(d) = m.get(variant) {
-                                    return Ok(GhostVal::Int(*d));
+                                    return Ok(ControlFlow::Val(GhostVal::Int(*d)));
                                 }
                             }
                         }
@@ -1372,27 +1840,41 @@ impl GhostPredEnv {
                             recv
                         ));
                     }
-                    "len" if evaled.is_empty() => return self.eval_len(&recv),
+                    "len" if evaled.is_empty() => {
+                        return Ok(ControlFlow::Val(self.eval_len(&recv)?));
+                    }
                     "is_empty" if evaled.is_empty() => {
                         let GhostVal::Int(n) = self.eval_len(&recv)? else {
                             unreachable!()
                         };
-                        return Ok(GhostVal::Bool(n == 0));
+                        return Ok(ControlFlow::Val(GhostVal::Bool(n == 0)));
                     }
                     "contains" if evaled.len() == 1 => match &recv {
-                        GhostVal::List(xs) => return Ok(GhostVal::Bool(xs.contains(&evaled[0]))),
-                        GhostVal::Set(s) => return Ok(GhostVal::Bool(s.contains(&evaled[0]))),
-                        GhostVal::Map(m) => return Ok(GhostVal::Bool(m.contains_key(&evaled[0]))),
+                        GhostVal::List(xs) => {
+                            return Ok(ControlFlow::Val(GhostVal::Bool(
+                                xs.iter().any(|x| ghost_val_eq(x, &evaled[0])),
+                            )));
+                        }
+                        GhostVal::Set(s) => {
+                            return Ok(ControlFlow::Val(GhostVal::Bool(s.contains(&evaled[0]))));
+                        }
+                        GhostVal::Map(m) => {
+                            return Ok(ControlFlow::Val(GhostVal::Bool(
+                                m.contains_key(&evaled[0]),
+                            )));
+                        }
                         _ => {}
                     },
                     "contains_key" if evaled.len() == 1 => {
                         if let GhostVal::Map(m) = &recv {
-                            return Ok(GhostVal::Bool(m.contains_key(&evaled[0])));
+                            return Ok(ControlFlow::Val(GhostVal::Bool(
+                                m.contains_key(&evaled[0]),
+                            )));
                         }
                     }
                     "get" if evaled.len() == 1 => match &recv {
                         GhostVal::Map(m) => {
-                            return Ok(match m.get(&evaled[0]) {
+                            return Ok(ControlFlow::Val(match m.get(&evaled[0]) {
                                 Some(v) => GhostVal::Enum {
                                     enum_name: "Option".into(),
                                     variant: "Some".into(),
@@ -1403,44 +1885,44 @@ impl GhostPredEnv {
                                     variant: "None".into(),
                                     fields: Vec::new(),
                                 },
-                            });
+                            }));
                         }
                         GhostVal::List(xs) => {
                             let i = evaled[0].as_int()?;
-                            return Ok(if i >= 0 && (i as usize) < xs.len() {
-                                GhostVal::Enum {
+                            let found = usize::try_from(i).ok().and_then(|u| xs.get(u)).cloned();
+                            return Ok(ControlFlow::Val(match found {
+                                Some(v) => GhostVal::Enum {
                                     enum_name: "Option".into(),
                                     variant: "Some".into(),
-                                    fields: vec![xs[i as usize].clone()],
-                                }
-                            } else {
-                                GhostVal::Enum {
+                                    fields: vec![v],
+                                },
+                                None => GhostVal::Enum {
                                     enum_name: "Option".into(),
                                     variant: "None".into(),
                                     fields: Vec::new(),
-                                }
-                            });
+                                },
+                            }));
                         }
                         _ => {}
                     },
                     "is_some" if evaled.is_empty() => {
                         if let GhostVal::Enum { variant, .. } = &recv {
-                            return Ok(GhostVal::Bool(variant == "Some"));
+                            return Ok(ControlFlow::Val(GhostVal::Bool(variant == "Some")));
                         }
                     }
                     "is_none" if evaled.is_empty() => {
                         if let GhostVal::Enum { variant, .. } = &recv {
-                            return Ok(GhostVal::Bool(variant == "None"));
+                            return Ok(ControlFlow::Val(GhostVal::Bool(variant == "None")));
                         }
                     }
                     "is_ok" if evaled.is_empty() => {
                         if let GhostVal::Enum { variant, .. } = &recv {
-                            return Ok(GhostVal::Bool(variant == "Ok"));
+                            return Ok(ControlFlow::Val(GhostVal::Bool(variant == "Ok")));
                         }
                     }
                     "is_err" if evaled.is_empty() => {
                         if let GhostVal::Enum { variant, .. } = &recv {
-                            return Ok(GhostVal::Bool(variant == "Err"));
+                            return Ok(ControlFlow::Val(GhostVal::Bool(variant == "Err")));
                         }
                     }
                     "unwrap" if evaled.is_empty() => {
@@ -1451,7 +1933,7 @@ impl GhostPredEnv {
                         } = recv
                         {
                             if (variant == "Some" || variant == "Ok") && fields.len() == 1 {
-                                return Ok(fields.remove(0));
+                                return Ok(ControlFlow::Val(fields.remove(0)));
                             }
                             return Err(format!("unwrap called on `{}` in ghost predicate", variant));
                         }
@@ -1459,7 +1941,6 @@ impl GhostPredEnv {
                     _ => {}
                 }
 
-                // Dispatch `impl Type` method (including `@distinct` methods by scanning `methods`)
                 let recv_ty = match &recv {
                     GhostVal::Record { name, .. } => Some(name.clone()),
                     GhostVal::Enum { enum_name, .. } if !enum_name.is_empty() => {
@@ -1472,10 +1953,11 @@ impl GhostPredEnv {
                         let mut full_args = Vec::with_capacity(evaled.len() + 1);
                         full_args.push(recv);
                         full_args.extend(evaled);
-                        return self.eval_fn_call(qname, &full_args, depth + 1);
+                        return Ok(ControlFlow::Val(
+                            self.eval_fn_call(qname, &full_args, depth + 1, steps)?,
+                        ));
                     }
                 }
-                // Unique method fallback (e.g., methods on `@distinct` scalar aliases)
                 let matching: Vec<&String> = self
                     .methods
                     .iter()
@@ -1492,7 +1974,12 @@ impl GhostPredEnv {
                     let mut full_args = Vec::with_capacity(evaled.len() + 1);
                     full_args.push(recv);
                     full_args.extend(evaled);
-                    return self.eval_fn_call(matching[0], &full_args, depth + 1);
+                    return Ok(ControlFlow::Val(self.eval_fn_call(
+                        matching[0],
+                        &full_args,
+                        depth + 1,
+                        steps,
+                    )?));
                 }
 
                 Err(format!(
@@ -1527,6 +2014,7 @@ impl GhostPredEnv {
         val: &GhostVal,
         bindings: &mut BTreeMap<String, GhostVal>,
         depth: usize,
+        steps: &mut usize,
     ) -> Result<bool, String> {
         match pat {
             Pattern::Wildcard(_) => Ok(true),
@@ -1538,9 +2026,8 @@ impl GhostPredEnv {
                     return Ok(matches!(val, GhostVal::Enum { variant, .. } if variant == "None"));
                 }
                 if let Some(cexpr) = self.consts.get(name) {
-                    let mut cenv = BTreeMap::new();
-                    let cv = self.eval_expr(cexpr, &mut cenv, depth + 1)?;
-                    return Ok(*val == cv);
+                    let cv = self.eval_const(cexpr, depth + 1, steps)?;
+                    return Ok(ghost_val_eq(val, &cv));
                 }
                 if self.variant_lookup.contains_key(name) {
                     if let GhostVal::Enum {
@@ -1589,7 +2076,7 @@ impl GhostPredEnv {
                         return Ok(false);
                     }
                     for (p, fv) in patterns.iter().zip(fields.iter()) {
-                        if !self.match_pattern(p, fv, bindings, depth)? {
+                        if !self.match_pattern(p, fv, bindings, depth, steps)? {
                             return Ok(false);
                         }
                     }
@@ -1605,7 +2092,7 @@ impl GhostPredEnv {
                     return Ok(false);
                 }
                 for (p, x) in pats.iter().zip(xs.iter()) {
-                    if !self.match_pattern(p, x, bindings, depth)? {
+                    if !self.match_pattern(p, x, bindings, depth, steps)? {
                         return Ok(false);
                     }
                 }
@@ -1622,7 +2109,7 @@ impl GhostPredEnv {
                     let Some(fv) = rfields.get(fname) else {
                         return Ok(false);
                     };
-                    if !self.match_pattern(fpat, fv, bindings, depth)? {
+                    if !self.match_pattern(fpat, fv, bindings, depth, steps)? {
                         return Ok(false);
                     }
                 }
@@ -1647,7 +2134,7 @@ impl GhostPredEnv {
                 }
             }
             Pattern::Bind { name, pat: inner, .. } => {
-                if self.match_pattern(inner, val, bindings, depth)? {
+                if self.match_pattern(inner, val, bindings, depth, steps)? {
                     if name != "_" {
                         bindings.insert(name.clone(), val.clone());
                     }
@@ -1660,5 +2147,37 @@ impl GhostPredEnv {
                 Err("unexpanded ConstRange pattern in ghost predicate".into())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn r2_f15_ghost_for_list_and_set_enforce_max_loop_iters() {
+        let src = r#"
+ghost pure fn sum_list(xs List[Int]) Bool {
+    var total = 0
+    for x in xs {
+        total += x
+    }
+    total >= 0
+}
+"#;
+        let prog = taut_syntax::parse(src).expect("parse");
+        let env = GhostPredEnv::from_program(&prog);
+        let empty_mir = taut_mir::MirProgram {
+            functions: Vec::new(),
+            rodata_arrays: BTreeMap::new(),
+            static_globals: BTreeMap::new(),
+        };
+        let huge_list = MirValue::List(vec![MirValue::Int(1); MAX_LOOP_ITERS + 1]);
+        let res = env.eval_pred(&empty_mir, "sum_list", &[huge_list]);
+        assert!(
+            res.is_err() && res.as_ref().unwrap_err().contains("exceeds"),
+            "Finding #15: `for` over list > MAX_LOOP_ITERS must fail closed, got {:?}",
+            res
+        );
     }
 }

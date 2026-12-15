@@ -1,7 +1,8 @@
 use super::common::{
-    disk_cache_enabled, emit_comptime_artifacts_to_dir, emit_sarif_report,
+    disk_cache_enabled, emit_comptime_artifacts_to_dir_checked, emit_sarif_report,
     format_rich_diagnostic, load_and_parse, modelcheck_program_cached,
 };
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -13,6 +14,14 @@ use taut_verify::{
 };
 
 pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
+    let mut seen_artifacts: BTreeMap<String, String> = BTreeMap::new();
+    cmd_check_with_artifact_tracker(args, &mut seen_artifacts)
+}
+
+fn cmd_check_with_artifact_tracker(
+    args: &[String],
+    seen_artifacts: &mut BTreeMap<String, String>,
+) -> ExitCode {
     let mut files: Vec<&str> = Vec::new();
     let mut emit_proofs: Option<PathBuf> = None;
     let mut emit_artifacts: Option<PathBuf> = None;
@@ -151,7 +160,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         for m in &members {
             let mut m_args = vec![m.to_string_lossy().to_string()];
             m_args.extend(forwarded.iter().cloned());
-            if cmd_check(&m_args) != ExitCode::SUCCESS {
+            if cmd_check_with_artifact_tracker(&m_args, seen_artifacts) != ExitCode::SUCCESS {
                 all_ok = false;
             }
         }
@@ -180,7 +189,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         for f in &files {
             let mut f_args = vec![(*f).to_string()];
             f_args.extend(flag_args.iter().cloned());
-            if cmd_check(&f_args) != ExitCode::SUCCESS {
+            if cmd_check_with_artifact_tracker(&f_args, seen_artifacts) != ExitCode::SUCCESS {
                 all_ok = false;
             }
         }
@@ -193,7 +202,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
                 for m in &members {
                     let mut m_args = vec![m.to_string_lossy().to_string()];
                     m_args.extend(args.iter().cloned());
-                    if cmd_check(&m_args) != ExitCode::SUCCESS {
+                    if cmd_check_with_artifact_tracker(&m_args, seen_artifacts) != ExitCode::SUCCESS {
                         all_ok = false;
                     }
                 }
@@ -201,7 +210,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
             }
             let mut cur_args = vec![".".to_string()];
             cur_args.extend(args.iter().cloned());
-            return cmd_check(&cur_args);
+            return cmd_check_with_artifact_tracker(&cur_args, seen_artifacts);
         }
         eprintln!("usage: taut check [file.taut|pkg_dir]... [--tests] [--workspace] [--json] [--print-dep-graph] [--profile-proofs] [--profile-compile] [--report-traps] [--verbose-std] [--no-meta-cache] [--format text|json|sarif] [--emit-proofs <dir>] [--emit-artifacts <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>] [--emit-meta <out.tautmeta>]");
         return ExitCode::from(2);
@@ -413,7 +422,12 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
     }
     if report.ok {
         if let Some(ref art_dir) = emit_artifacts {
-            match emit_comptime_artifacts_to_dir(&prog.comptime_artifacts, art_dir) {
+            match emit_comptime_artifacts_to_dir_checked(
+                &prog.comptime_artifacts,
+                art_dir,
+                file,
+                seen_artifacts,
+            ) {
                 Ok(n) => {
                     if !as_json && format != "json" && format != "sarif" {
                         println!(
@@ -974,6 +988,14 @@ pub(crate) fn cmd_modelcheck(args: &[String]) -> ExitCode {
     let mut targets: Vec<String> = Vec::new();
     let mut target_label = String::new();
     if workspace_mode {
+        if file_args.len() > 1 {
+            eprintln!(
+                "error: `taut modelcheck --workspace` accepts at most one workspace directory argument (got {}: {})",
+                file_args.len(),
+                file_args.join(", ")
+            );
+            return ExitCode::from(2);
+        }
         let start = Path::new(file_args.first().map(|s| s.as_str()).unwrap_or("."));
         let members = match taut_pkg::resolve_workspace_member_dirs(start) {
             Ok(ms) => ms,
