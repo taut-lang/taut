@@ -520,6 +520,9 @@ struct LinearFlow<'a> {
     /// targeting that loop so post-loop state models `while true { ...; break }` and
     /// `while flag { ...; break }` accurately.
     loop_breaks: Vec<Vec<(LinearStateMap, LinearStateMap)>>,
+    /// Active sibling linear temporaries evaluated earlier in an enclosing call, tuple, list,
+    /// record literal, or record update (dropped on early-return `?` propagation).
+    pending_temps: Vec<(String, Span)>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1236,7 +1239,7 @@ fn consume_linear_expr<'a>(
             false
         }
         ExprKind::Call { callee, args } => {
-            let mut pending_linear_temps: Vec<(String, Span)> = Vec::new();
+            let temp_base = active_defers.pending_temps.len();
             if let ExprKind::Field { target, .. } = &callee.kind {
                 let recv_borrows = (ctx.is_param_borrowing)(expr, 0, var_ty_names);
                 let live_before = live.clone();
@@ -1258,13 +1261,13 @@ fn consume_linear_expr<'a>(
                     live,
                     var_ty_names,
                     ctx,
-                    &mut pending_linear_temps,
+                    &mut active_defers.pending_temps,
                 );
                 for (i, a) in args.iter().enumerate() {
-                    if !pending_linear_temps.is_empty()
+                    if active_defers.pending_temps.len() > temp_base
                         && let Some(aw_sp) = expr_contains_await(&a.value)
                     {
-                        for (desc, _) in &pending_linear_temps {
+                        for (desc, _) in &active_defers.pending_temps[temp_base..] {
                             diags.push(Diagnostic {
                                 code: "E0862".into(),
                                 message: format!(
@@ -1299,7 +1302,7 @@ fn consume_linear_expr<'a>(
                         live,
                         var_ty_names,
                         ctx,
-                        &mut pending_linear_temps,
+                        &mut active_defers.pending_temps,
                     );
                 }
             } else {
@@ -1315,10 +1318,10 @@ fn consume_linear_expr<'a>(
                     diags,
                 );
                 for (i, a) in args.iter().enumerate() {
-                    if !pending_linear_temps.is_empty()
+                    if active_defers.pending_temps.len() > temp_base
                         && let Some(aw_sp) = expr_contains_await(&a.value)
                     {
-                        for (desc, _) in &pending_linear_temps {
+                        for (desc, _) in &active_defers.pending_temps[temp_base..] {
                             diags.push(Diagnostic {
                                 code: "E0862".into(),
                                 message: format!(
@@ -1353,19 +1356,20 @@ fn consume_linear_expr<'a>(
                         live,
                         var_ty_names,
                         ctx,
-                        &mut pending_linear_temps,
+                        &mut active_defers.pending_temps,
                     );
                 }
             }
+            active_defers.pending_temps.truncate(temp_base);
             false
         }
         ExprKind::RecordLit { fields, .. } => {
-            let mut pending_linear_temps: Vec<(String, Span)> = Vec::new();
+            let temp_base = active_defers.pending_temps.len();
             for (_, v) in fields {
-                if !pending_linear_temps.is_empty()
+                if active_defers.pending_temps.len() > temp_base
                     && let Some(aw_sp) = expr_contains_await(v)
                 {
-                    for (desc, _) in &pending_linear_temps {
+                    for (desc, _) in &active_defers.pending_temps[temp_base..] {
                         diags.push(Diagnostic {
                             code: "E0862".into(),
                             message: format!(
@@ -1399,18 +1403,19 @@ fn consume_linear_expr<'a>(
                     live,
                     var_ty_names,
                     ctx,
-                    &mut pending_linear_temps,
+                    &mut active_defers.pending_temps,
                 );
             }
+            active_defers.pending_temps.truncate(temp_base);
             false
         }
         ExprKind::List(es) | ExprKind::Tuple(es) => {
-            let mut pending_linear_temps: Vec<(String, Span)> = Vec::new();
+            let temp_base = active_defers.pending_temps.len();
             for e in es {
-                if !pending_linear_temps.is_empty()
+                if active_defers.pending_temps.len() > temp_base
                     && let Some(aw_sp) = expr_contains_await(e)
                 {
-                    for (desc, _) in &pending_linear_temps {
+                    for (desc, _) in &active_defers.pending_temps[temp_base..] {
                         diags.push(Diagnostic {
                             code: "E0862".into(),
                             message: format!(
@@ -1444,9 +1449,10 @@ fn consume_linear_expr<'a>(
                     live,
                     var_ty_names,
                     ctx,
-                    &mut pending_linear_temps,
+                    &mut active_defers.pending_temps,
                 );
             }
+            active_defers.pending_temps.truncate(temp_base);
             false
         }
         ExprKind::Match { scrutinee, arms } => {
@@ -1666,18 +1672,14 @@ fn consume_linear_expr<'a>(
                 let mut merged_live = BTreeMap::new();
                 if !ret_t {
                     merged_live.extend(live_t);
+                    for (k, v) in cons_t {
+                        consumed.entry(k).or_insert(v);
+                    }
                 }
                 if !ret_e {
                     merged_live.extend(live_e);
-                }
-                for (k, v) in cons_t {
-                    if !merged_live.contains_key(&k) {
-                        consumed.insert(k, v);
-                    }
-                }
-                for (k, v) in cons_e {
-                    if !merged_live.contains_key(&k) {
-                        consumed.insert(k, v);
+                    for (k, v) in cons_e {
+                        consumed.entry(k).or_insert(v);
                     }
                 }
                 *live = merged_live;
@@ -1815,6 +1817,18 @@ fn consume_linear_expr<'a>(
                     counterexample: BTreeMap::new(),
                 });
             }
+            for (desc, _) in &active_defers.pending_temps {
+                diags.push(Diagnostic {
+                    code: "E0821".into(),
+                    message: format!(
+                        "`?` early return in `{}` would drop unconsumed linear temporary `{}`",
+                        ctx.fn_name, desc
+                    ),
+                    span: expr.span,
+                    notes: vec!["evaluate `?` before constructing or passing `@linear` sibling arguments/fields".into()],
+                    counterexample: BTreeMap::new(),
+                });
+            }
             false
         }
         ExprKind::Await(e) => {
@@ -1892,7 +1906,7 @@ fn consume_linear_expr<'a>(
             false
         }
         ExprKind::RecordUpdate { base, fields, .. } => {
-            let mut pending_linear_temps: Vec<(String, Span)> = Vec::new();
+            let temp_base = active_defers.pending_temps.len();
             let base_ty = (ctx.infer_ty_name)(base, var_ty_names);
             let base_is_lin = base_ty
                 .as_deref()
@@ -1916,13 +1930,13 @@ fn consume_linear_expr<'a>(
                 live,
                 var_ty_names,
                 ctx,
-                &mut pending_linear_temps,
+                &mut active_defers.pending_temps,
             );
             for (_, v) in fields {
-                if !pending_linear_temps.is_empty()
+                if active_defers.pending_temps.len() > temp_base
                     && let Some(aw_sp) = expr_contains_await(v)
                 {
-                    for (desc, _) in &pending_linear_temps {
+                    for (desc, _) in &active_defers.pending_temps[temp_base..] {
                         diags.push(Diagnostic {
                             code: "E0862".into(),
                             message: format!(
@@ -1956,9 +1970,10 @@ fn consume_linear_expr<'a>(
                     live,
                     var_ty_names,
                     ctx,
-                    &mut pending_linear_temps,
+                    &mut active_defers.pending_temps,
                 );
             }
+            active_defers.pending_temps.truncate(temp_base);
             false
         }
         _ => false,

@@ -1456,4 +1456,98 @@ pub async fn bad_method_factory_await(fac Factory) Int {
         "R3-6: MIR cfg_audit must emit E0862 for MethodCall linear factory across await, got: {:?}",
         cfg_r3_6
     );
+
+    // R4-3: Even when `val_type_names` metadata is absent on receiver & dst, MethodCall
+    // linear factory fallback suffix lookup MUST still track the temp and emit E0862!
+    let mut mir_r4_3 = mir_r3_6.clone();
+    let mf_r4_3 = mir_r4_3
+        .functions
+        .iter_mut()
+        .find(|f| f.name == "bad_method_factory_await")
+        .expect("bad_method_factory_await");
+    mf_r4_3.val_type_names.clear();
+    mf_r4_3.local_type_names.clear();
+    let cfg_r4_3 = taut_mir::audit_program_cfg(&mir_r4_3, &spec_r3_6);
+    assert!(
+        cfg_r4_3
+            .iter()
+            .any(|d| d.code == "E0862" && d.fn_name == "bad_method_factory_await"),
+        "R4-3: MIR cfg_audit must still emit E0862 for MethodCall linear factory without val_type_names, got: {:?}",
+        cfg_r4_3
+    );
+
+    // R4-1: `if/else` consuming `tok` on only one branch + `break` + `tok.commit()` -> E0821!
+    let r4_1_bad = format!(
+        "{}\n{}",
+        lin_prelude,
+        r#"
+pub fn bad_if_else_partial_break_double_consume(tok Tx, flag Bool) Int {
+    while true {
+        if flag {
+            discard tok.commit()
+        } else {
+            let _x = 1
+        }
+        break
+    }
+    tok.commit()
+}
+"#
+    );
+    let rep_r4_1 = check_program(&parse_expanded(&r4_1_bad));
+    assert!(
+        !rep_r4_1.ok && rep_r4_1.diagnostics.iter().any(|d| d.code == "E0821"),
+        "R4-1: partial if/else consumption + break + consume MUST emit E0821, got: {:?}",
+        rep_r4_1.diagnostics
+    );
+
+    // R4-2: Pending linear temp dropped by `?` in `RecordUpdate` or sibling call arg -> E0821
+    // in BOTH AST `mir_linear` AND MIR `cfg_audit` (`live_temps` at Return)!
+    let r4_2_bad = format!(
+        "{}\n{}",
+        lin_prelude,
+        r#"
+pub fn fallible() Result[Int, Text] { Err("boom") }
+pub fn pair_consume(t Tx, extra Int) Int { t.commit() + extra }
+
+pub fn bad_rec_update_try(tok Tx) Result[Int, Text] {
+    let t2 = Tx { ..tok, id = fallible()? }
+    Ok(t2.commit())
+}
+
+pub fn bad_sibling_temp_try(fac Factory) Result[Int, Text] {
+    Ok(pair_consume(fac.make(), fallible()?))
+}
+"#
+    );
+    let prog_r4_2 = parse_expanded(&r4_2_bad);
+    let rep_r4_2 = check_program(&prog_r4_2);
+    assert!(
+        !rep_r4_2.ok
+            && rep_r4_2
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "E0821" && d.message.contains("bad_rec_update_try")),
+        "R4-2: RecordUpdate with `?` holding linear base MUST emit E0821, got: {:?}",
+        rep_r4_2.diagnostics
+    );
+    assert!(
+        !rep_r4_2.ok
+            && rep_r4_2
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "E0821" && d.message.contains("bad_sibling_temp_try")),
+        "R4-2: sibling linear temp with `?` MUST emit E0821, got: {:?}",
+        rep_r4_2.diagnostics
+    );
+    let spec_r4_2 = taut_mir::CfgAuditSpec::from_program(&prog_r4_2);
+    let mir_r4_2 = taut_mir::lower_program_to_mir_for_audit(&prog_r4_2);
+    let cfg_r4_2 = taut_mir::audit_program_cfg(&mir_r4_2, &spec_r4_2);
+    assert!(
+        cfg_r4_2
+            .iter()
+            .any(|d| d.code == "E0821" && d.fn_name == "bad_sibling_temp_try"),
+        "R4-2: MIR cfg_audit must catch leaked live_temps at Return on `?` err path, got: {:?}",
+        cfg_r4_2
+    );
 }

@@ -869,11 +869,18 @@ fn audit_linear_cfg(
                         .val_type_names
                         .get(dst)
                         .is_some_and(|t| spec.is_linear_type_str(t))
-                        || recv_ty.is_some_and(|rt| {
-                            spec.linear_ret_fns.contains(&format!("{}.{}", rt, method))
-                                || spec.linear_ret_fns.contains(&format!("{}__{}", rt, method))
-                                || spec.linear_ret_fns.contains(&format!("{}::{}", rt, method))
-                        });
+                        || match recv_ty {
+                            Some(rt) => {
+                                spec.linear_ret_fns.contains(&format!("{}.{}", rt, method))
+                                    || spec.linear_ret_fns.contains(&format!("{}__{}", rt, method))
+                                    || spec.linear_ret_fns.contains(&format!("{}::{}", rt, method))
+                            }
+                            None => spec.linear_ret_fns.iter().any(|k| {
+                                k.ends_with(&format!(".{}", method))
+                                    || k.ends_with(&format!("__{}", method))
+                                    || k.ends_with(&format!("::{}", method))
+                            }),
+                        };
                     if ret_is_lin {
                         val_linear_src.insert(*dst, None);
                         live_temps.insert(*dst, sp);
@@ -984,6 +991,28 @@ fn audit_linear_cfg(
                                     ],
                                 });
                             }
+                        }
+                    }
+                    for (tmp_val, &tsp) in &live_temps {
+                        let tname = mf
+                            .val_type_names
+                            .get(tmp_val)
+                            .cloned()
+                            .unwrap_or_else(|| format!("%v{}", tmp_val.0));
+                        let key = (format!("%v{}", tmp_val.0), term_sp.start, "return-temp-leak".into());
+                        if reported.insert(key) {
+                            diags.push(CfgAuditDiagnostic {
+                                fn_name: mf.name.clone(),
+                                code: "E0821".into(),
+                                message: format!(
+                                    "linear temporary `{}` dropped without being consumed before return from `{}`",
+                                    tname, mf.name
+                                ),
+                                span: if tsp.line > 0 { tsp } else { term_sp },
+                                notes: vec![
+                                    "MIR CFG linear audit: every linear temporary must be consumed on all exit paths".into(),
+                                ],
+                            });
                         }
                     }
                 }
