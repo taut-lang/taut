@@ -39,7 +39,7 @@ fn kova_loop_mutable_closure_cell_parity() {
 "#;
     fs::write(&src_path, src).expect("write loop_cell.taut");
 
-    // 1. Verify KIR emits `@kova_taut_alloc_words` (not mismatched `@taut_cell_new`)
+    // 1. Verify KIR emits Perceus RC-managed `@kova_taut_cell_alloc` (not mismatched `@taut_cell_new`)
     let kir_path = dir.join("loop_cell.kir");
     let dummy_obj = dir.join("loop_cell.o");
     let emit = Command::new(taut_bin())
@@ -68,8 +68,8 @@ fn kova_loop_mutable_closure_cell_parity() {
         kir
     );
     assert!(
-        kir.contains("@kova_taut_alloc_words"),
-        "Kova KIR must allocate cell via `@kova_taut_alloc_words`:\n{}",
+        kir.contains("@kova_taut_cell_alloc"),
+        "Kova KIR must allocate cell via `@kova_taut_cell_alloc`:\n{}",
         kir
     );
 
