@@ -2216,11 +2216,12 @@ pub fn bad_bare_ghost_seq() Unit {
         bare_ghost_seq.diagnostics
     );
 
-    // 17. Codex R27–R28: `Cast`/`TryCast`/`GenericInst` retaining generic `T` or `T.Output` in
-    //     predicate AND generic arg referencing `self` (`At[N = self]`) MUST fail closed!
+    // 17. Codex R27–R29: `Cast`/`TryCast`/`GenericInst` retaining generic `T` or `T.Output` in
+    //     predicate, forwarded `At[T.Output]`, AND generic arg referencing `self` MUST fail closed!
     for bad_src in [
         "pub type CastT[T] = Int where self == ((16777217 as T) as Int)\npub fn bad() Unit { assert { exists x CastT[Float32] { x == 16777217 } } }\n",
         "pub type CastProj[T] = Int where self == ((16777217 as T.Output) as Int)\npub fn bad() Unit { assert { exists x CastProj[Float32] { x == 16777217 } } }\n",
+        "pub type At[N] = Int where self == N\npub type Forward[T] = At[T.Output]\npub fn bad() Unit { assert { exists x Forward[Float32] { x == 1 } } }\n",
         "pub type At[N] = Int where self == N\npub fn bad() Unit { assert { forall self Int { exists x At[N = self] { x == 2 } } } }\n",
     ] {
         let rep = check_program(&parse(bad_src).expect("parse r27-28 case"));

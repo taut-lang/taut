@@ -38,6 +38,8 @@ fn type_arg_to_const_expr(arg: &TypeExpr) -> Option<Expr> {
 
 /// Instantiates const/value parameters & variadic dimension packs (`...Shape Int`) on a parameterized
 /// refinement `TypeAliasDecl` (e.g. `Matrix[4, 8, DType = Float16]`, `Tensor[1, 1, 2, 3, 4]`).
+/// Returns `None` if `ta` has no predicate OR if capture-avoiding alpha-renaming encounters an
+/// ambiguous colliding local binder in direct call/generic-instantiation callee position (fail-closed).
 pub fn instantiate_alias_predicate(ta: &TypeAliasDecl, args: &[TypeExpr]) -> Option<Expr> {
     let pred = ta.predicate.as_ref()?;
     if ta.type_params.is_empty() {
@@ -68,7 +70,7 @@ pub fn instantiate_alias_predicate(ta: &TypeAliasDecl, args: &[TypeExpr]) -> Opt
     if const_map.is_empty() {
         Some(out)
     } else {
-        Some(subst_const_idents_in_expr(&out, &const_map))
+        subst_const_idents_in_expr(&out, &const_map)
     }
 }
 
@@ -250,17 +252,17 @@ impl AlphaCtx {
 #[derive(Clone)]
 struct SubstState {
     map: BTreeMap<String, Expr>,
-    alpha_keys: BTreeSet<String>,
-    non_callable_alphas: BTreeSet<String>,
+    /// Active alpha-renamings of local binders (`old_name -> fresh_name`), used to:
+    /// 1. fail closed (`None`) if an alpha-renamed binder appears directly in `Call.callee` or
+    ///    `GenericInst.expr` position (avoiding untyped local-callable vs free-function guessing),
+    /// 2. keep dependent/generic `TypeExpr` occurrences (`At[k]`, `foo[k]`, etc.) in sync, and
+    /// 3. avoid rewriting global `Pattern::ConstRange` constants via local alpha-renamings.
+    alpha_renames: BTreeMap<String, String>,
 }
 
 impl SubstState {
     fn new(map: &BTreeMap<String, Expr>) -> Self {
-        Self {
-            map: map.clone(),
-            alpha_keys: BTreeSet::new(),
-            non_callable_alphas: BTreeSet::new(),
-        }
+        Self { map: map.clone(), alpha_renames: BTreeMap::new() }
     }
 
     fn rhs_free_idents(&self) -> BTreeSet<String> {
@@ -272,19 +274,12 @@ impl SubstState {
         out
     }
 
-    fn bind_one(
-        &mut self,
-        name: &str,
-        possibly_callable: bool,
-        span: Span,
-        ctx: &mut AlphaCtx,
-    ) -> String {
+    fn bind_one(&mut self, name: &str, span: Span, ctx: &mut AlphaCtx) -> String {
         if name == "_" {
             return "_".to_string();
         }
         self.map.remove(name);
-        self.alpha_keys.remove(name);
-        self.non_callable_alphas.remove(name);
+        self.alpha_renames.remove(name);
         let rhs_free = self.rhs_free_idents();
         if rhs_free.contains(name) {
             let fresh = ctx.fresh_alpha(name);
@@ -292,32 +287,23 @@ impl SubstState {
                 name.to_string(),
                 Expr { kind: ExprKind::Ident(fresh.clone()), span, id: Default::default() },
             );
-            self.alpha_keys.insert(name.to_string());
-            if !possibly_callable {
-                self.non_callable_alphas.insert(name.to_string());
-            }
+            self.alpha_renames.insert(name.to_string(), fresh.clone());
             fresh
         } else {
             name.to_string()
         }
     }
 
-    fn bind_positional(
-        &mut self,
-        binders: &[(String, bool)],
-        span: Span,
-        ctx: &mut AlphaCtx,
-    ) -> Vec<String> {
-        for (name, _) in binders {
+    fn bind_positional(&mut self, names: &[String], span: Span, ctx: &mut AlphaCtx) -> Vec<String> {
+        for name in names {
             if name != "_" {
                 self.map.remove(name.as_str());
-                self.alpha_keys.remove(name.as_str());
-                self.non_callable_alphas.remove(name.as_str());
+                self.alpha_renames.remove(name.as_str());
             }
         }
         let rhs_free = self.rhs_free_idents();
-        let mut out = Vec::with_capacity(binders.len());
-        for (name, possibly_callable) in binders {
+        let mut out = Vec::with_capacity(names.len());
+        for name in names {
             if name == "_" {
                 out.push("_".to_string());
             } else if rhs_free.contains(name.as_str()) {
@@ -326,12 +312,7 @@ impl SubstState {
                     name.clone(),
                     Expr { kind: ExprKind::Ident(fresh.clone()), span, id: Default::default() },
                 );
-                self.alpha_keys.insert(name.clone());
-                if !possibly_callable {
-                    self.non_callable_alphas.insert(name.clone());
-                } else {
-                    self.non_callable_alphas.remove(name.as_str());
-                }
+                self.alpha_renames.insert(name.clone(), fresh.clone());
                 out.push(fresh);
             } else {
                 out.push(name.clone());
@@ -342,20 +323,19 @@ impl SubstState {
 
     fn bind_dedup_map(
         &mut self,
-        binders: &[(String, bool)],
+        names: &[String],
         span: Span,
         ctx: &mut AlphaCtx,
     ) -> BTreeMap<String, String> {
-        for (name, _) in binders {
+        for name in names {
             if name != "_" {
                 self.map.remove(name.as_str());
-                self.alpha_keys.remove(name.as_str());
-                self.non_callable_alphas.remove(name.as_str());
+                self.alpha_renames.remove(name.as_str());
             }
         }
         let rhs_free = self.rhs_free_idents();
         let mut renames = BTreeMap::new();
-        for (name, possibly_callable) in binders {
+        for name in names {
             if name == "_" || renames.contains_key(name) {
                 continue;
             }
@@ -365,12 +345,7 @@ impl SubstState {
                     name.clone(),
                     Expr { kind: ExprKind::Ident(fresh.clone()), span, id: Default::default() },
                 );
-                self.alpha_keys.insert(name.clone());
-                if !possibly_callable {
-                    self.non_callable_alphas.insert(name.clone());
-                } else {
-                    self.non_callable_alphas.remove(name.as_str());
-                }
+                self.alpha_renames.insert(name.clone(), fresh.clone());
                 renames.insert(name.clone(), fresh);
             }
         }
@@ -378,67 +353,97 @@ impl SubstState {
     }
 }
 
-fn type_is_possibly_callable(ty: &TypeExpr) -> bool {
+fn rename_type_expr(
+    ty: &TypeExpr,
+    alpha_renames: &BTreeMap<String, String>,
+    in_generic_arg: bool,
+) -> TypeExpr {
+    if alpha_renames.is_empty() {
+        return ty.clone();
+    }
+    if let Some((key, val)) = ty.as_named_arg() {
+        return TypeExpr::named_arg(
+            key.to_string(),
+            rename_type_expr(val, alpha_renames, true),
+            ty.span(),
+        );
+    }
     match ty {
-        TypeExpr::Named { name, args, .. } if args.is_empty() => !matches!(
-            name.as_str(),
-            "Int"
-                | "Int8"
-                | "Int16"
-                | "Int32"
-                | "Int64"
-                | "UInt8"
-                | "UInt16"
-                | "UInt32"
-                | "UInt64"
-                | "USize"
-                | "ISize"
-                | "Bool"
-                | "Float"
-                | "Float16"
-                | "BFloat16"
-                | "Float32"
-                | "Float64"
-                | "Byte"
-                | "Char"
-                | "Text"
-                | "String"
-                | "Unit"
+        TypeExpr::Named { name, version, args, span } => {
+            if in_generic_arg
+                && args.is_empty()
+                && let Some(fresh) = alpha_renames.get(name)
+            {
+                return TypeExpr::Named {
+                    name: fresh.clone(),
+                    version: version.clone(),
+                    args: Vec::new(),
+                    span: *span,
+                };
+            }
+            TypeExpr::Named {
+                name: name.clone(),
+                version: version.clone(),
+                args: args.iter().map(|a| rename_type_expr(a, alpha_renames, true)).collect(),
+                span: *span,
+            }
+        }
+        TypeExpr::Dyn { interface, args, span } => TypeExpr::Dyn {
+            interface: interface.clone(),
+            args: args.iter().map(|a| rename_type_expr(a, alpha_renames, true)).collect(),
+            span: *span,
+        },
+        TypeExpr::Tuple(ts, span) => TypeExpr::Tuple(
+            ts.iter().map(|t| rename_type_expr(t, alpha_renames, false)).collect(),
+            *span,
         ),
-        TypeExpr::Array { .. } => false,
-        _ => true,
+        TypeExpr::Fn { params, ret, effects, span } => TypeExpr::Fn {
+            params: params.iter().map(|p| rename_type_expr(p, alpha_renames, false)).collect(),
+            ret: ret.as_ref().map(|r| Box::new(rename_type_expr(r, alpha_renames, false))),
+            effects: effects.clone(),
+            span: *span,
+        },
+        TypeExpr::Array { elem, len, span } => TypeExpr::Array {
+            elem: Box::new(rename_type_expr(elem, alpha_renames, false)),
+            len: *len,
+            span: *span,
+        },
     }
 }
 
-fn expr_is_possibly_callable(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::Int(_)
-        | ExprKind::Float(_)
-        | ExprKind::Bool(_)
-        | ExprKind::Str(_)
-        | ExprKind::CStr(_)
-        | ExprKind::ByteStr(_)
-        | ExprKind::UnitValue { .. }
-        | ExprKind::Binary { .. }
-        | ExprKind::Unary { .. }
-        | ExprKind::Range { .. }
-        | ExprKind::List(_)
-        | ExprKind::ArrayRepeat { .. }
-        | ExprKind::RecordLit { .. }
-        | ExprKind::RecordUpdate { .. }
-        | ExprKind::Quantifier { .. } => false,
-        ExprKind::Cast { ty, .. } | ExprKind::TryCast { ty, .. } => type_is_possibly_callable(ty),
-        _ => true,
+fn collect_all_idents_type_expr(ty: &TypeExpr, out: &mut BTreeSet<String>) {
+    if let Some((_, val)) = ty.as_named_arg() {
+        collect_all_idents_type_expr(val, out);
+        return;
     }
-}
-
-fn let_is_possibly_callable(ty: Option<&TypeExpr>, value: &Expr) -> bool {
-    if let Some(t) = ty
-        && !type_is_possibly_callable(t)
-    {
-        return false;
+    match ty {
+        TypeExpr::Named { name, args, .. } => {
+            out.insert(name.clone());
+            for a in args {
+                collect_all_idents_type_expr(a, out);
+            }
+        }
+        TypeExpr::Dyn { interface, args, .. } => {
+            out.insert(interface.clone());
+            for a in args {
+                collect_all_idents_type_expr(a, out);
+            }
+        }
+        TypeExpr::Tuple(ts, _) => {
+            for t in ts {
+                collect_all_idents_type_expr(t, out);
+            }
+        }
+        TypeExpr::Fn { params, ret, .. } => {
+            for p in params {
+                collect_all_idents_type_expr(p, out);
+            }
+            if let Some(r) = ret {
+                collect_all_idents_type_expr(r, out);
+            }
+        }
+        TypeExpr::Array { elem, .. } => collect_all_idents_type_expr(elem, out),
     }
-    expr_is_possibly_callable(value)
 }
 
 fn collect_all_idents_pattern(pat: &Pattern, out: &mut BTreeSet<String>) {
@@ -501,13 +506,19 @@ fn collect_all_idents_block(b: &Block, out: &mut BTreeSet<String>) {
 
 fn collect_all_idents_stmt(s: &Stmt, out: &mut BTreeSet<String>) {
     match s {
-        Stmt::Let { name, value, .. } => {
+        Stmt::Let { name, ty, value, .. } => {
             out.insert(name.clone());
+            if let Some(t) = ty {
+                collect_all_idents_type_expr(t, out);
+            }
             collect_all_idents_expr(value, out);
         }
-        Stmt::LetTuple { names, value, .. } => {
+        Stmt::LetTuple { names, ty, value, .. } => {
             for n in names {
                 out.insert(n.clone());
+            }
+            if let Some(t) = ty {
+                collect_all_idents_type_expr(t, out);
             }
             collect_all_idents_expr(value, out);
         }
@@ -584,14 +595,21 @@ fn collect_all_idents_expr(expr: &Expr, out: &mut BTreeSet<String>) {
             collect_all_idents_expr(right, out);
         }
         ExprKind::Unary { expr: e, .. }
-        | ExprKind::Cast { expr: e, .. }
-        | ExprKind::TryCast { expr: e, .. }
         | ExprKind::Old(e)
         | ExprKind::Try(e)
         | ExprKind::Await(e)
         | ExprKind::TupleIndex { target: e, .. }
-        | ExprKind::GenericInst { expr: e, .. }
         | ExprKind::ArrayRepeat { value: e, .. } => collect_all_idents_expr(e, out),
+        ExprKind::Cast { expr: e, ty } | ExprKind::TryCast { expr: e, ty } => {
+            collect_all_idents_expr(e, out);
+            collect_all_idents_type_expr(ty, out);
+        }
+        ExprKind::GenericInst { expr: e, type_args } => {
+            collect_all_idents_expr(e, out);
+            for ta in type_args {
+                collect_all_idents_type_expr(ta, out);
+            }
+        }
         ExprKind::Field { target, field } => {
             collect_all_idents_expr(target, out);
             out.insert(field.clone());
@@ -642,14 +660,23 @@ fn collect_all_idents_expr(expr: &Expr, out: &mut BTreeSet<String>) {
             collect_all_idents_expr(iter, out);
             collect_all_idents_block(body, out);
         }
-        ExprKind::Lambda { params, body, .. } => {
+        ExprKind::Lambda { params, ret_ty, body } => {
             for p in params {
                 out.insert(p.name.clone());
+                if let Some(t) = &p.ty {
+                    collect_all_idents_type_expr(t, out);
+                }
+            }
+            if let Some(rt) = ret_ty {
+                collect_all_idents_type_expr(rt, out);
             }
             collect_all_idents_expr(body, out);
         }
-        ExprKind::Quantifier { var, triggers, lo, hi, body, .. } => {
+        ExprKind::Quantifier { var, var_ty, triggers, lo, hi, body, .. } => {
             out.insert(var.clone());
+            if let Some(vt) = var_ty {
+                collect_all_idents_type_expr(vt, out);
+            }
             collect_all_idents_expr(lo, out);
             collect_all_idents_expr(hi, out);
             for t in triggers {
@@ -916,50 +943,28 @@ fn collect_free_idents_expr(expr: &Expr, bound: &BTreeSet<String>, out: &mut BTr
     }
 }
 
-fn collect_arm_binders(
-    pat: &Pattern,
-    scrutinee: Option<&Expr>,
-    out: &mut Vec<(String, bool)>,
-) {
-    let mut push_b = |name: &str, callable: bool| {
-        if name == "_" {
-            return;
-        }
-        if let Some(entry) = out.iter_mut().find(|(n, _)| n == name) {
-            entry.1 |= callable;
-        } else {
-            out.push((name.to_string(), callable));
+fn collect_arm_binder_names(pat: &Pattern, out: &mut Vec<String>) {
+    let mut push_b = |name: &str| {
+        if name != "_" && !out.iter().any(|n| n == name) {
+            out.push(name.to_string());
         }
     };
     match pat {
-        Pattern::Ident(v, _) => {
-            let callable = scrutinee.is_none_or(expr_is_possibly_callable);
-            push_b(v, callable);
-        }
-        Pattern::Variant { binding: Some(b), .. } => push_b(b, true),
-        Pattern::Tuple(patterns, _) => {
-            let elems = scrutinee.and_then(|s| match &s.kind {
-                ExprKind::Tuple(es) if es.len() == patterns.len() => Some(es.as_slice()),
-                _ => None,
-            });
-            for (idx, p) in patterns.iter().enumerate() {
-                collect_arm_binders(p, elems.and_then(|es| es.get(idx)), out);
-            }
-        }
-        Pattern::VariantMulti { patterns, .. } => {
+        Pattern::Ident(v, _) => push_b(v),
+        Pattern::Variant { binding: Some(b), .. } => push_b(b),
+        Pattern::Tuple(patterns, _) | Pattern::VariantMulti { patterns, .. } => {
             for p in patterns {
-                collect_arm_binders(p, None, out);
+                collect_arm_binder_names(p, out);
             }
         }
         Pattern::Record { fields, .. } => {
             for (_, p) in fields {
-                collect_arm_binders(p, None, out);
+                collect_arm_binder_names(p, out);
             }
         }
         Pattern::Bind { name, pat, .. } => {
-            let callable = scrutinee.is_none_or(expr_is_possibly_callable);
-            push_b(name, callable);
-            collect_arm_binders(pat, scrutinee, out);
+            push_b(name);
+            collect_arm_binder_names(pat, out);
         }
         _ => {}
     }
@@ -1012,7 +1017,7 @@ fn rewrite_pattern_with_renames_and_consts(
         Pattern::ConstRange { start_const, start_int, end_const, end_int, inclusive, span } => {
             let subst_bound = |c: &Option<String>, iv: Option<i64>| -> (Option<String>, Option<i64>) {
                 if let Some(name) = c
-                    && !outer.alpha_keys.contains(name)
+                    && !outer.alpha_renames.contains_key(name)
                     && let Some(rep) = outer.map.get(name)
                 {
                     match &rep.kind {
@@ -1050,195 +1055,236 @@ fn rewrite_pattern_with_renames_and_consts(
 /// Capture-avoiding substitution of const/value parameter identifiers in an expression.
 /// Alpha-renames any lexical binder (`let`, `let (a, b)`, `for`, `forall`/`exists`, `lambda`,
 /// `match` pattern binders, `comptime for`) whose name would otherwise capture a free identifier
-/// introduced by `map`.
-fn subst_const_idents_in_expr(expr: &Expr, map: &BTreeMap<String, Expr>) -> Expr {
+/// introduced by `map`, keeping dependent `TypeExpr` occurrences in sync and failing closed
+/// (`None`) if an alpha-renamed local binder appears directly in callee/generic-inst position.
+fn subst_const_idents_in_expr(expr: &Expr, map: &BTreeMap<String, Expr>) -> Option<Expr> {
     if map.is_empty() {
-        return expr.clone();
+        return Some(expr.clone());
     }
     let mut ctx = AlphaCtx::new(expr, map);
     let state = SubstState::new(map);
     subst_expr(expr, &state, &mut ctx)
 }
 
-fn subst_expr(expr: &Expr, state: &SubstState, ctx: &mut AlphaCtx) -> Expr {
+fn subst_expr(expr: &Expr, state: &SubstState, ctx: &mut AlphaCtx) -> Option<Expr> {
     if state.map.is_empty() {
-        return expr.clone();
+        return Some(expr.clone());
     }
     let kind = match &expr.kind {
         ExprKind::Ident(s) => {
             if let Some(rep) = state.map.get(s) {
-                return rep.clone();
+                return Some(rep.clone());
             }
             expr.kind.clone()
         }
         ExprKind::Binary { op, left, right } => ExprKind::Binary {
             op: *op,
-            left: Box::new(subst_expr(left, state, ctx)),
-            right: Box::new(subst_expr(right, state, ctx)),
+            left: Box::new(subst_expr(left, state, ctx)?),
+            right: Box::new(subst_expr(right, state, ctx)?),
         },
         ExprKind::Unary { op, expr: e } => ExprKind::Unary {
             op: *op,
-            expr: Box::new(subst_expr(e, state, ctx)),
+            expr: Box::new(subst_expr(e, state, ctx)?),
         },
         ExprKind::Call { callee, args } => {
-            let new_callee = match &callee.kind {
-                ExprKind::Ident(s) if state.non_callable_alphas.contains(s) => callee.as_ref().clone(),
-                _ => subst_expr(callee, state, ctx),
-            };
-            ExprKind::Call {
-                callee: Box::new(new_callee),
-                args: args
+            // Fail closed when an alpha-renamed local binder appears directly as a call target:
+            // without type resolution, we cannot soundly distinguish a local callable value from
+            // a same-named free function.
+            if matches!(&callee.kind, ExprKind::Ident(s) if state.alpha_renames.contains_key(s)) {
+                return None;
+            }
+            let new_callee = subst_expr(callee, state, ctx)?;
+            let mut new_args = Vec::with_capacity(args.len());
+            for a in args {
+                new_args.push(CallArg {
+                    name: a.name.clone(),
+                    value: subst_expr(&a.value, state, ctx)?,
+                });
+            }
+            ExprKind::Call { callee: Box::new(new_callee), args: new_args }
+        }
+        ExprKind::GenericInst { expr: e, type_args } => {
+            if matches!(&e.kind, ExprKind::Ident(s) if state.alpha_renames.contains_key(s)) {
+                return None;
+            }
+            ExprKind::GenericInst {
+                expr: Box::new(subst_expr(e, state, ctx)?),
+                type_args: type_args
                     .iter()
-                    .map(|a| CallArg {
-                        name: a.name.clone(),
-                        value: subst_expr(&a.value, state, ctx),
-                    })
+                    .map(|ta| rename_type_expr(ta, &state.alpha_renames, true))
                     .collect(),
             }
         }
-        ExprKind::GenericInst { expr: e, type_args } => {
-            let new_e = match &e.kind {
-                ExprKind::Ident(s) if state.alpha_keys.contains(s) => e.as_ref().clone(),
-                _ => subst_expr(e, state, ctx),
-            };
-            ExprKind::GenericInst { expr: Box::new(new_e), type_args: type_args.clone() }
-        }
         ExprKind::Field { target, field } => ExprKind::Field {
-            target: Box::new(subst_expr(target, state, ctx)),
+            target: Box::new(subst_expr(target, state, ctx)?),
             field: field.clone(),
         },
         ExprKind::Index { target, index } => ExprKind::Index {
-            target: Box::new(subst_expr(target, state, ctx)),
-            index: Box::new(subst_expr(index, state, ctx)),
+            target: Box::new(subst_expr(target, state, ctx)?),
+            index: Box::new(subst_expr(index, state, ctx)?),
         },
         ExprKind::Cast { expr: e, ty } => ExprKind::Cast {
-            expr: Box::new(subst_expr(e, state, ctx)),
-            ty: ty.clone(),
+            expr: Box::new(subst_expr(e, state, ctx)?),
+            ty: rename_type_expr(ty, &state.alpha_renames, false),
         },
         ExprKind::TryCast { expr: e, ty } => ExprKind::TryCast {
-            expr: Box::new(subst_expr(e, state, ctx)),
-            ty: ty.clone(),
+            expr: Box::new(subst_expr(e, state, ctx)?),
+            ty: rename_type_expr(ty, &state.alpha_renames, false),
         },
-        ExprKind::Old(e) => ExprKind::Old(Box::new(subst_expr(e, state, ctx))),
-        ExprKind::Try(e) => ExprKind::Try(Box::new(subst_expr(e, state, ctx))),
-        ExprKind::Await(e) => ExprKind::Await(Box::new(subst_expr(e, state, ctx))),
+        ExprKind::Old(e) => ExprKind::Old(Box::new(subst_expr(e, state, ctx)?)),
+        ExprKind::Try(e) => ExprKind::Try(Box::new(subst_expr(e, state, ctx)?)),
+        ExprKind::Await(e) => ExprKind::Await(Box::new(subst_expr(e, state, ctx)?)),
         ExprKind::TupleIndex { target, index } => ExprKind::TupleIndex {
-            target: Box::new(subst_expr(target, state, ctx)),
+            target: Box::new(subst_expr(target, state, ctx)?),
             index: *index,
         },
         ExprKind::Range { start, end } => ExprKind::Range {
-            start: Box::new(subst_expr(start, state, ctx)),
-            end: Box::new(subst_expr(end, state, ctx)),
+            start: Box::new(subst_expr(start, state, ctx)?),
+            end: Box::new(subst_expr(end, state, ctx)?),
         },
-        ExprKind::List(es) => ExprKind::List(es.iter().map(|e| subst_expr(e, state, ctx)).collect()),
+        ExprKind::List(es) => {
+            let mut out = Vec::with_capacity(es.len());
+            for e in es {
+                out.push(subst_expr(e, state, ctx)?);
+            }
+            ExprKind::List(out)
+        }
         ExprKind::Tuple(es) => {
-            ExprKind::Tuple(es.iter().map(|e| subst_expr(e, state, ctx)).collect())
+            let mut out = Vec::with_capacity(es.len());
+            for e in es {
+                out.push(subst_expr(e, state, ctx)?);
+            }
+            ExprKind::Tuple(out)
         }
         ExprKind::ArrayRepeat { value, len } => ExprKind::ArrayRepeat {
-            value: Box::new(subst_expr(value, state, ctx)),
+            value: Box::new(subst_expr(value, state, ctx)?),
             len: *len,
         },
-        ExprKind::RecordLit { name, version, fields } => ExprKind::RecordLit {
-            name: name.clone(),
-            version: version.clone(),
-            fields: fields.iter().map(|(k, v)| (k.clone(), subst_expr(v, state, ctx))).collect(),
-        },
-        ExprKind::RecordUpdate { name, version, base, fields } => ExprKind::RecordUpdate {
-            name: name.clone(),
-            version: version.clone(),
-            base: Box::new(subst_expr(base, state, ctx)),
-            fields: fields.iter().map(|(k, v)| (k.clone(), subst_expr(v, state, ctx))).collect(),
-        },
-        ExprKind::MacroCall { name, args } => ExprKind::MacroCall {
-            name: name.clone(),
-            args: args.iter().map(|a| subst_expr(a, state, ctx)).collect(),
-        },
+        ExprKind::RecordLit { name, version, fields } => {
+            let mut out = Vec::with_capacity(fields.len());
+            for (k, v) in fields {
+                out.push((k.clone(), subst_expr(v, state, ctx)?));
+            }
+            ExprKind::RecordLit { name: name.clone(), version: version.clone(), fields: out }
+        }
+        ExprKind::RecordUpdate { name, version, base, fields } => {
+            let new_base = Box::new(subst_expr(base, state, ctx)?);
+            let mut out = Vec::with_capacity(fields.len());
+            for (k, v) in fields {
+                out.push((k.clone(), subst_expr(v, state, ctx)?));
+            }
+            ExprKind::RecordUpdate {
+                name: name.clone(),
+                version: version.clone(),
+                base: new_base,
+                fields: out,
+            }
+        }
+        ExprKind::MacroCall { name, args } => {
+            let mut out = Vec::with_capacity(args.len());
+            for a in args {
+                out.push(subst_expr(a, state, ctx)?);
+            }
+            ExprKind::MacroCall { name: name.clone(), args: out }
+        }
         ExprKind::If { cond, then_block, else_branch } => ExprKind::If {
-            cond: Box::new(subst_expr(cond, state, ctx)),
-            then_block: subst_block(then_block, state, ctx),
-            else_branch: else_branch.as_ref().map(|eb| Box::new(subst_expr(eb, state, ctx))),
+            cond: Box::new(subst_expr(cond, state, ctx)?),
+            then_block: subst_block(then_block, state, ctx)?,
+            else_branch: match else_branch {
+                Some(eb) => Some(Box::new(subst_expr(eb, state, ctx)?)),
+                None => None,
+            },
         },
         ExprKind::ComptimeIf { cond, then_block, else_branch } => ExprKind::ComptimeIf {
-            cond: Box::new(subst_expr(cond, state, ctx)),
-            then_block: subst_block(then_block, state, ctx),
-            else_branch: else_branch.as_ref().map(|eb| Box::new(subst_expr(eb, state, ctx))),
+            cond: Box::new(subst_expr(cond, state, ctx)?),
+            then_block: subst_block(then_block, state, ctx)?,
+            else_branch: match else_branch {
+                Some(eb) => Some(Box::new(subst_expr(eb, state, ctx)?)),
+                None => None,
+            },
         },
-        ExprKind::Block(b) => ExprKind::Block(subst_block(b, state, ctx)),
-        ExprKind::Wrapping(b) => ExprKind::Wrapping(subst_block(b, state, ctx)),
-        ExprKind::Unsafe(b) => ExprKind::Unsafe(subst_block(b, state, ctx)),
-        ExprKind::Comptime(b) => ExprKind::Comptime(subst_block(b, state, ctx)),
+        ExprKind::Block(b) => ExprKind::Block(subst_block(b, state, ctx)?),
+        ExprKind::Wrapping(b) => ExprKind::Wrapping(subst_block(b, state, ctx)?),
+        ExprKind::Unsafe(b) => ExprKind::Unsafe(subst_block(b, state, ctx)?),
+        ExprKind::Comptime(b) => ExprKind::Comptime(subst_block(b, state, ctx)?),
         ExprKind::ComptimeFor { binding, iter, body } => {
-            let niter = subst_expr(iter, state, ctx);
+            let niter = subst_expr(iter, state, ctx)?;
             let mut cf_state = state.clone();
-            let new_binding = cf_state.bind_one(
-                binding,
-                !matches!(iter.kind, ExprKind::Range { .. }),
-                expr.span,
-                ctx,
-            );
+            let new_binding = cf_state.bind_one(binding, expr.span, ctx);
             ExprKind::ComptimeFor {
                 binding: new_binding,
                 iter: Box::new(niter),
-                body: subst_block(body, &cf_state, ctx),
+                body: subst_block(body, &cf_state, ctx)?,
             }
         }
         ExprKind::Lambda { params, ret_ty, body } => {
+            let raw_names: Vec<String> = params.iter().map(|p| p.name.clone()).collect();
             let mut l_state = state.clone();
-            let binder_specs: Vec<(String, bool)> = params
-                .iter()
-                .map(|p| (p.name.clone(), p.ty.as_ref().is_none_or(type_is_possibly_callable)))
-                .collect();
-            let new_names = l_state.bind_positional(&binder_specs, expr.span, ctx);
+            let new_names = l_state.bind_positional(&raw_names, expr.span, ctx);
             let new_params: Vec<LambdaParam> = params
                 .iter()
                 .zip(new_names)
-                .map(|(p, name)| LambdaParam { name, ty: p.ty.clone(), span: p.span })
+                .map(|(p, name)| LambdaParam {
+                    name,
+                    ty: p.ty.as_ref().map(|t| rename_type_expr(t, &state.alpha_renames, false)),
+                    span: p.span,
+                })
                 .collect();
             ExprKind::Lambda {
                 params: new_params,
-                ret_ty: ret_ty.clone(),
-                body: Box::new(subst_expr(body, &l_state, ctx)),
+                ret_ty: ret_ty
+                    .as_ref()
+                    .map(|t| rename_type_expr(t, &state.alpha_renames, false)),
+                body: Box::new(subst_expr(body, &l_state, ctx)?),
             }
         }
         ExprKind::Quantifier { is_forall, var, var_ty, triggers, lo, hi, body } => {
-            let nlo = subst_expr(lo, state, ctx);
-            let nhi = subst_expr(hi, state, ctx);
+            let nlo = subst_expr(lo, state, ctx)?;
+            let nhi = subst_expr(hi, state, ctx)?;
+            let new_var_ty = var_ty
+                .as_deref()
+                .map(|t| Box::new(rename_type_expr(t, &state.alpha_renames, false)));
             let mut q_state = state.clone();
-            let possibly_callable = var_ty.as_deref().is_some_and(type_is_possibly_callable);
-            let new_var = q_state.bind_one(var, possibly_callable, expr.span, ctx);
+            let new_var = q_state.bind_one(var, expr.span, ctx);
+            let mut new_triggers = Vec::with_capacity(triggers.len());
+            for t in triggers {
+                new_triggers.push(subst_expr(t, &q_state, ctx)?);
+            }
             ExprKind::Quantifier {
                 is_forall: *is_forall,
                 var: new_var,
-                var_ty: var_ty.clone(),
-                triggers: triggers.iter().map(|t| subst_expr(t, &q_state, ctx)).collect(),
+                var_ty: new_var_ty,
+                triggers: new_triggers,
                 lo: Box::new(nlo),
                 hi: Box::new(nhi),
-                body: Box::new(subst_expr(body, &q_state, ctx)),
+                body: Box::new(subst_expr(body, &q_state, ctx)?),
             }
         }
         ExprKind::Match { scrutinee, arms } => {
-            let nscrut = subst_expr(scrutinee, state, ctx);
-            let new_arms: Vec<MatchArm> = arms
-                .iter()
-                .map(|arm| {
-                    let mut binders = Vec::new();
-                    for p in &arm.patterns {
-                        collect_arm_binders(p, Some(&nscrut), &mut binders);
-                    }
-                    let mut arm_state = state.clone();
-                    let renames = arm_state.bind_dedup_map(&binders, arm.span, ctx);
-                    MatchArm {
-                        patterns: arm
-                            .patterns
-                            .iter()
-                            .map(|p| rewrite_pattern_with_renames_and_consts(p, &renames, state))
-                            .collect(),
-                        guard: arm.guard.as_ref().map(|g| subst_expr(g, &arm_state, ctx)),
-                        body: subst_expr(&arm.body, &arm_state, ctx),
-                        span: arm.span,
-                    }
-                })
-                .collect();
+            let nscrut = subst_expr(scrutinee, state, ctx)?;
+            let mut new_arms = Vec::with_capacity(arms.len());
+            for arm in arms {
+                let mut binders = Vec::new();
+                for p in &arm.patterns {
+                    collect_arm_binder_names(p, &mut binders);
+                }
+                let mut arm_state = state.clone();
+                let renames = arm_state.bind_dedup_map(&binders, arm.span, ctx);
+                let new_guard = match &arm.guard {
+                    Some(g) => Some(subst_expr(g, &arm_state, ctx)?),
+                    None => None,
+                };
+                new_arms.push(MatchArm {
+                    patterns: arm
+                        .patterns
+                        .iter()
+                        .map(|p| rewrite_pattern_with_renames_and_consts(p, &renames, state))
+                        .collect(),
+                    guard: new_guard,
+                    body: subst_expr(&arm.body, &arm_state, ctx)?,
+                    span: arm.span,
+                });
+            }
             ExprKind::Match { scrutinee: Box::new(nscrut), arms: new_arms }
         }
         ExprKind::Int(_)
@@ -1252,71 +1298,50 @@ fn subst_expr(expr: &Expr, state: &SubstState, ctx: &mut AlphaCtx) -> Expr {
         | ExprKind::QuoteItems(_)
         | ExprKind::QuoteMatchArms(_) => expr.kind.clone(),
     };
-    Expr { kind, span: expr.span, id: Default::default() }
+    Some(Expr { kind, span: expr.span, id: Default::default() })
 }
 
-fn subst_block(b: &Block, state: &SubstState, ctx: &mut AlphaCtx) -> Block {
+fn subst_block(b: &Block, state: &SubstState, ctx: &mut AlphaCtx) -> Option<Block> {
     let mut inner = state.clone();
     let mut stmts = Vec::with_capacity(b.stmts.len());
     for s in &b.stmts {
         let ns = match s {
             Stmt::Let { name, ty, value, is_mut, span } => {
-                let nv = subst_expr(value, &inner, ctx);
-                let callable = let_is_possibly_callable(ty.as_ref(), value);
-                let new_name = inner.bind_one(name, callable, *span, ctx);
-                Stmt::Let {
-                    name: new_name,
-                    ty: ty.clone(),
-                    value: nv,
-                    is_mut: *is_mut,
-                    span: *span,
-                }
+                let nty = ty
+                    .as_ref()
+                    .map(|t| rename_type_expr(t, &inner.alpha_renames, false));
+                let nv = subst_expr(value, &inner, ctx)?;
+                let new_name = inner.bind_one(name, *span, ctx);
+                Stmt::Let { name: new_name, ty: nty, value: nv, is_mut: *is_mut, span: *span }
             }
             Stmt::LetTuple { names, ty, value, is_mut, span } => {
-                let nv = subst_expr(value, &inner, ctx);
-                let elems = match &value.kind {
-                    ExprKind::Tuple(es) if es.len() == names.len() => Some(es.as_slice()),
-                    _ => None,
-                };
-                let ty_elems = match ty {
-                    Some(TypeExpr::Tuple(ts, _)) if ts.len() == names.len() => Some(ts.as_slice()),
-                    _ => None,
-                };
-                let binder_specs: Vec<(String, bool)> = names
-                    .iter()
-                    .enumerate()
-                    .map(|(i, n)| {
-                        let c = match (ty_elems.and_then(|ts| ts.get(i)), elems.and_then(|es| es.get(i))) {
-                            (Some(t), _) if !type_is_possibly_callable(t) => false,
-                            (_, Some(e)) => expr_is_possibly_callable(e),
-                            _ => true,
-                        };
-                        (n.clone(), c)
-                    })
-                    .collect();
-                let new_names = inner.bind_positional(&binder_specs, *span, ctx);
-                Stmt::LetTuple {
-                    names: new_names,
-                    ty: ty.clone(),
-                    value: nv,
-                    is_mut: *is_mut,
-                    span: *span,
-                }
+                let nty = ty
+                    .as_ref()
+                    .map(|t| rename_type_expr(t, &inner.alpha_renames, false));
+                let nv = subst_expr(value, &inner, ctx)?;
+                let new_names = inner.bind_positional(names, *span, ctx);
+                Stmt::LetTuple { names: new_names, ty: nty, value: nv, is_mut: *is_mut, span: *span }
             }
             Stmt::Assign { id, target, op, value, span } => Stmt::Assign {
                 id: *id,
-                target: subst_expr(target, &inner, ctx),
+                target: subst_expr(target, &inner, ctx)?,
                 op: *op,
-                value: subst_expr(value, &inner, ctx),
+                value: subst_expr(value, &inner, ctx)?,
                 span: *span,
             },
             Stmt::Return { value, span } => Stmt::Return {
-                value: value.as_ref().map(|e| subst_expr(e, &inner, ctx)),
+                value: match value {
+                    Some(e) => Some(subst_expr(e, &inner, ctx)?),
+                    None => None,
+                },
                 span: *span,
             },
             Stmt::Assert { cond, proof, span } => Stmt::Assert {
-                cond: subst_expr(cond, &inner, ctx),
-                proof: proof.as_ref().map(|p| subst_block(p, &inner, ctx)),
+                cond: subst_expr(cond, &inner, ctx)?,
+                proof: match proof {
+                    Some(p) => Some(subst_block(p, &inner, ctx)?),
+                    None => None,
+                },
                 span: *span,
             },
             Stmt::Phase { target, body, span } => {
@@ -1326,71 +1351,91 @@ fn subst_block(b: &Block, state: &SubstState, ctx: &mut AlphaCtx) -> Block {
                 };
                 Stmt::Phase {
                     target: new_target,
-                    body: subst_block(body, &inner, ctx),
+                    body: subst_block(body, &inner, ctx)?,
                     span: *span,
                 }
             }
-            Stmt::While { label, cond, invariants, decreases, body, span } => Stmt::While {
-                label: label.clone(),
-                cond: subst_expr(cond, &inner, ctx),
-                invariants: invariants.iter().map(|e| subst_expr(e, &inner, ctx)).collect(),
-                decreases: decreases.as_ref().map(|e| Box::new(subst_expr(e, &inner, ctx))),
-                body: subst_block(body, &inner, ctx),
-                span: *span,
-            },
+            Stmt::While { label, cond, invariants, decreases, body, span } => {
+                let ncond = subst_expr(cond, &inner, ctx)?;
+                let mut ninvs = Vec::with_capacity(invariants.len());
+                for inv in invariants {
+                    ninvs.push(subst_expr(inv, &inner, ctx)?);
+                }
+                let ndec = match decreases {
+                    Some(e) => Some(Box::new(subst_expr(e, &inner, ctx)?)),
+                    None => None,
+                };
+                Stmt::While {
+                    label: label.clone(),
+                    cond: ncond,
+                    invariants: ninvs,
+                    decreases: ndec,
+                    body: subst_block(body, &inner, ctx)?,
+                    span: *span,
+                }
+            }
             Stmt::For { label, binding, iter, step, invariants, decreases, body, span } => {
-                let niter = subst_expr(iter, &inner, ctx);
-                let nstep = step.as_ref().map(|e| Box::new(subst_expr(e, &inner, ctx)));
+                let niter = subst_expr(iter, &inner, ctx)?;
+                let nstep = match step {
+                    Some(e) => Some(Box::new(subst_expr(e, &inner, ctx)?)),
+                    None => None,
+                };
                 let mut f_inner = inner.clone();
-                let iter_callable = !matches!(iter.kind, ExprKind::Range { .. });
                 let new_binding = match binding {
-                    ForBinding::Ident(v) => {
-                        ForBinding::Ident(f_inner.bind_one(v, iter_callable, *span, ctx))
-                    }
+                    ForBinding::Ident(v) => ForBinding::Ident(f_inner.bind_one(v, *span, ctx)),
                     ForBinding::Tuple(vs) => {
-                        let specs: Vec<(String, bool)> =
-                            vs.iter().map(|v| (v.clone(), iter_callable)).collect();
-                        ForBinding::Tuple(f_inner.bind_positional(&specs, *span, ctx))
+                        ForBinding::Tuple(f_inner.bind_positional(vs, *span, ctx))
                     }
+                };
+                let mut ninvs = Vec::with_capacity(invariants.len());
+                for inv in invariants {
+                    ninvs.push(subst_expr(inv, &f_inner, ctx)?);
+                }
+                let ndec = match decreases {
+                    Some(e) => Some(Box::new(subst_expr(e, &f_inner, ctx)?)),
+                    None => None,
                 };
                 Stmt::For {
                     label: label.clone(),
                     binding: new_binding,
                     iter: niter,
                     step: nstep,
-                    invariants: invariants.iter().map(|e| subst_expr(e, &f_inner, ctx)).collect(),
-                    decreases: decreases.as_ref().map(|e| Box::new(subst_expr(e, &f_inner, ctx))),
-                    body: subst_block(body, &f_inner, ctx),
+                    invariants: ninvs,
+                    decreases: ndec,
+                    body: subst_block(body, &f_inner, ctx)?,
                     span: *span,
                 }
             }
             Stmt::Break { label, value, span } => Stmt::Break {
                 label: label.clone(),
-                value: value.as_ref().map(|e| Box::new(subst_expr(e, &inner, ctx))),
+                value: match value {
+                    Some(e) => Some(Box::new(subst_expr(e, &inner, ctx)?)),
+                    None => None,
+                },
                 span: *span,
             },
             Stmt::Continue { label, span } => {
                 Stmt::Continue { label: label.clone(), span: *span }
             }
             Stmt::Defer { body, span } => {
-                Stmt::Defer { body: subst_block(body, &inner, ctx), span: *span }
+                Stmt::Defer { body: subst_block(body, &inner, ctx)?, span: *span }
             }
             Stmt::Ghost { body, proof_steps, span } => Stmt::Ghost {
-                body: subst_block(body, &inner, ctx),
+                body: subst_block(body, &inner, ctx)?,
                 proof_steps: proof_steps.clone(),
                 span: *span,
             },
             Stmt::Expr { expr, is_discard, span } => Stmt::Expr {
-                expr: subst_expr(expr, &inner, ctx),
+                expr: subst_expr(expr, &inner, ctx)?,
                 is_discard: *is_discard,
                 span: *span,
             },
         };
         stmts.push(ns);
     }
-    Block {
-        stmts,
-        tail: b.tail.as_ref().map(|t| Box::new(subst_expr(t, &inner, ctx))),
-        span: b.span,
-    }
+    let tail = match &b.tail {
+        Some(t) => Some(Box::new(subst_expr(t, &inner, ctx)?)),
+        None => None,
+    };
+    Some(Block { stmts, tail, span: b.span })
 }

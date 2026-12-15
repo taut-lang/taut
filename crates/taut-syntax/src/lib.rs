@@ -1288,8 +1288,8 @@ pub type ShadowLet[N] = Int where self == (if true {
                 && matches!(&right.kind, ExprKind::Ident(r) if r == "k")
         ));
 
-        // 6. Lambda `|k| k(N)` with `N -> k` renames callable binder AND its call target!
-        let p6 = parse("pub type F[N] = Int where self == ((|k| k(N))(1))").unwrap();
+        // 6. Lambda `|k| k + N` with `N -> k` cleanly alpha-renames binder `k` without capture!
+        let p6 = parse("pub type F[N] = Int where self == ((|k| k + N)(1))").unwrap();
         let Item::TypeAlias(ta6) = &p6.items[0] else { panic!() };
         let inst6 = instantiate_alias_predicate(ta6, &[mk_arg("k", ta6.span)]).unwrap();
         let ExprKind::Binary { right, .. } = &inst6.kind else { panic!() };
@@ -1298,27 +1298,49 @@ pub type ShadowLet[N] = Int where self == (if true {
         assert_ne!(params[0].name, "k", "Lambda binder k must be alpha-renamed");
         assert!(matches!(
             &body.kind,
-            ExprKind::Call { callee, args }
-                if matches!(&callee.kind, ExprKind::Ident(c) if c == &params[0].name)
-                && matches!(&args[0].value.kind, ExprKind::Ident(a) if a == "k")
+            ExprKind::Binary { left, right, .. }
+                if matches!(&left.kind, ExprKind::Ident(l) if l == &params[0].name)
+                && matches!(&right.kind, ExprKind::Ident(r) if r == "k")
         ));
 
-        // 7. Non-callable local `let k = 2; k(N) + k` with `N -> k` renames value use `k`
-        //    while keeping free-function call `k(k)` targeting the free function `k`!
-        let p7 = parse("pub type G[N] = Int where self == { let k = 2; k(N) + k }").unwrap();
-        let Item::TypeAlias(ta7) = &p7.items[0] else { panic!() };
-        let inst7 = instantiate_alias_predicate(ta7, &[mk_arg("k", ta7.span)]).unwrap();
-        let ExprKind::Binary { right, .. } = &inst7.kind else { panic!() };
-        let ExprKind::Block(b7) = &right.kind else { panic!() };
-        let Stmt::Let { name: kf7, .. } = &b7.stmts[0] else { panic!() };
-        assert_ne!(kf7, "k");
+        // 7. Colliding local binder in direct callee position (`{ let g = 0; let k = g; k(N) + k }`
+        //    and `|k| k(N)` under `N -> k`) MUST fail closed (`None`) instead of guessing!
+        for bad_call_src in [
+            "pub type G[N] = Int where self == { let g = 0; let k = g; k(N) + k }",
+            "pub type H[N] = Int where self == ((|k| k(N))(1))",
+        ] {
+            let p = parse(bad_call_src).unwrap();
+            let Item::TypeAlias(ta) = &p.items[0] else { panic!() };
+            assert!(
+                instantiate_alias_predicate(ta, &[mk_arg("k", ta.span)]).is_none(),
+                "colliding callee binder must fail closed (None) for: {}",
+                bad_call_src
+            );
+        }
+
+        // 8. Alpha-renaming MUST also update dependent `TypeExpr` occurrences (`At[k]` -> `At[fresh]`)!
+        let p8 = parse("pub type Q[N] = Int where forall k Int { exists y At[k] { y == k && self == N } }").unwrap();
+        let Item::TypeAlias(ta8) = &p8.items[0] else { panic!() };
+        let inst8 = instantiate_alias_predicate(ta8, &[mk_arg("k", ta8.span)]).unwrap();
+        let ExprKind::Quantifier { var: k_fresh, body: q_body, .. } = &inst8.kind else { panic!() };
+        assert_ne!(k_fresh, "k", "outer quantifier binder k must be alpha-renamed");
+        let ExprKind::Quantifier { var_ty: Some(y_ty), body: inner_body, .. } = &q_body.kind else { panic!() };
+        assert!(
+            matches!(
+                y_ty.as_ref(),
+                TypeExpr::Named { name, args, .. }
+                    if name == "At"
+                    && matches!(args.as_slice(), [TypeExpr::Named { name: arg_n, args: a2, .. }] if a2.is_empty() && arg_n == k_fresh)
+            ),
+            "dependent `At[k]` MUST rename to `At[{}]`, got {:?}",
+            k_fresh,
+            y_ty
+        );
         assert!(matches!(
-            b7.tail.as_deref().map(|e| &e.kind),
-            Some(ExprKind::Binary { left, right, .. })
-                if matches!(&left.kind, ExprKind::Call { callee, args }
-                    if matches!(&callee.kind, ExprKind::Ident(c) if c == "k")
-                    && matches!(&args[0].value.kind, ExprKind::Ident(a) if a == "k"))
-                && matches!(&right.kind, ExprKind::Ident(r) if r == kf7)
+            &inner_body.kind,
+            ExprKind::Binary { left, right, .. }
+                if matches!(&left.kind, ExprKind::Binary { right: r1, .. } if matches!(&r1.kind, ExprKind::Ident(s) if s == k_fresh))
+                && matches!(&right.kind, ExprKind::Binary { right: r2, .. } if matches!(&r2.kind, ExprKind::Ident(s) if s == "k"))
         ));
     }
 }

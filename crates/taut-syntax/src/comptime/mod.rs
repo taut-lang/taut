@@ -935,8 +935,11 @@ impl ComptimeContext {
             return false;
         }
         // Target has no refinement predicate -> widening to base always holds!
-        let Some(d_pred) = d_alias.and_then(|a| crate::instantiate_alias_predicate(a, d_args)) else {
+        let Some(d_alias_decl) = d_alias.filter(|a| a.predicate.is_some()) else {
             return true;
+        };
+        let Some(d_pred) = crate::instantiate_alias_predicate(d_alias_decl, d_args) else {
+            return false;
         };
         let Some(s_pred) = s_alias.and_then(|a| crate::instantiate_alias_predicate(a, s_args)) else {
             return false;

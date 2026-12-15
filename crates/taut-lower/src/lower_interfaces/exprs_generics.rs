@@ -721,7 +721,9 @@ impl LowerCtx {
             match cur {
                 TypeExpr::Named { ref name, ref args, .. } => {
                     if let Some(ta) = self.type_aliases.get(name) {
-                        if let Some(p) = instantiate_alias_predicate(ta, args) {
+                        if ta.predicate.is_some() {
+                            let p = instantiate_alias_predicate(ta, args)
+                                .unwrap_or_else(|| Expr::new(ExprKind::Bool(false), ta.span));
                             preds.push(p);
                         }
                     }

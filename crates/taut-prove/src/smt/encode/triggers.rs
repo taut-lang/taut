@@ -1712,6 +1712,8 @@ mod tests {
             "type CastProj[T] = Int where self == ((16777217 as T.Output) as Int)\nfn g() Bool { exists x CastProj[Float32] { x == 16777217 } }",
             "type CastProj[T] = Int where self == ((16777217 as T.Output) as Int)\nfn g() Bool { exists x CastProj[T] { x == 16777217 } }",
             "type DynProj[T] = Int where self == ((1 as dyn T.Tr) as Int)\nfn g() Bool { exists x DynProj[Float32] { x == 1 } }",
+            "type At[N] = Int where self == N\ntype Forward[T] = At[T.Output]\nfn g() Bool { exists x Forward[Float32] { x == 1 } }",
+            "type At[N] = Int where self == N\ntype Forward[T] = At[T.Output]\nfn g() Bool { exists x Forward[T] { x == 1 } }",
             "fn g() Bool { exists s GhostSeq { true } }",
             "fn g() Bool { exists m GhostMap[Int] { true } }",
             "type Small = UInt8 where self <= 100\nfn g() Bool { exists x Option[Small] { true } }",

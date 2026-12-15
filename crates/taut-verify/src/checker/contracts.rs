@@ -928,7 +928,12 @@ impl CheckerCtx {
             let Some(alias) = self.defs.type_aliases.get(&name) else {
                 break;
             };
-            if let Some(p) = instantiate_alias_predicate(alias, &args) {
+            if alias.predicate.is_some() {
+                let p = instantiate_alias_predicate(alias, &args).unwrap_or_else(|| Expr {
+                    kind: ExprKind::Bool(false),
+                    span: alias.span,
+                    id: Default::default(),
+                });
                 let p_span = p.span;
                 combined = Some(match combined {
                     None => p,

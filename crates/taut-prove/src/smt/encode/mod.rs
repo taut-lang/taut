@@ -226,6 +226,9 @@ fn name_mentions_any(name: &str, names: &BTreeSet<&str>) -> bool {
 }
 
 fn type_expr_mentions_any(ty: &TypeExpr, names: &BTreeSet<&str>) -> bool {
+    if let Some((_, val)) = ty.as_named_arg() {
+        return type_expr_mentions_any(val, names);
+    }
     match ty {
         TypeExpr::Named { name, args, .. } => {
             name_mentions_any(name, names)
@@ -241,6 +244,53 @@ fn type_expr_mentions_any(ty: &TypeExpr, names: &BTreeSet<&str>) -> bool {
                 || ret.as_deref().is_some_and(|r| type_expr_mentions_any(r, names))
         }
         TypeExpr::Array { elem, .. } => type_expr_mentions_any(elem, names),
+    }
+}
+
+fn type_expr_has_dotted_mention(ty: &TypeExpr, names: &BTreeSet<&str>) -> bool {
+    if let Some((_, val)) = ty.as_named_arg() {
+        return type_expr_has_dotted_mention(val, names);
+    }
+    match ty {
+        TypeExpr::Named { name, args, .. } => {
+            ((name.contains('.') || name.contains(':')) && name_mentions_any(name, names))
+                || args.iter().any(|a| type_expr_has_dotted_mention(a, names))
+        }
+        TypeExpr::Dyn { interface, args, .. } => {
+            ((interface.contains('.') || interface.contains(':'))
+                && name_mentions_any(interface, names))
+                || args.iter().any(|a| type_expr_has_dotted_mention(a, names))
+        }
+        TypeExpr::Tuple(args, _) => args.iter().any(|a| type_expr_has_dotted_mention(a, names)),
+        TypeExpr::Fn { params, ret, .. } => {
+            params.iter().any(|p| type_expr_has_dotted_mention(p, names))
+                || ret
+                    .as_deref()
+                    .is_some_and(|r| type_expr_has_dotted_mention(r, names))
+        }
+        TypeExpr::Array { elem, .. } => type_expr_has_dotted_mention(elem, names),
+    }
+}
+
+fn type_expr_has_dotted_name(ty: &TypeExpr) -> bool {
+    if let Some((_, val)) = ty.as_named_arg() {
+        return type_expr_has_dotted_name(val);
+    }
+    match ty {
+        TypeExpr::Named { name, args, .. } => {
+            name.contains('.') || name.contains(':') || args.iter().any(type_expr_has_dotted_name)
+        }
+        TypeExpr::Dyn { interface, args, .. } => {
+            interface.contains('.')
+                || interface.contains(':')
+                || args.iter().any(type_expr_has_dotted_name)
+        }
+        TypeExpr::Tuple(args, _) => args.iter().any(type_expr_has_dotted_name),
+        TypeExpr::Fn { params, ret, .. } => {
+            params.iter().any(type_expr_has_dotted_name)
+                || ret.as_deref().is_some_and(type_expr_has_dotted_name)
+        }
+        TypeExpr::Array { elem, .. } => type_expr_has_dotted_name(elem),
     }
 }
 
@@ -425,6 +475,8 @@ pub(in crate::smt) fn unwrap_smt_type_aliases(
 ) -> Result<(TypeExpr, Vec<(String, Expr)>), String> {
     let mut cur = ty.clone();
     let mut predicates = Vec::new();
+    let mut accum_all_tps: BTreeSet<String> = BTreeSet::new();
+    let mut accum_replaced_tps: BTreeSet<String> = BTreeSet::new();
     for _ in 0..16 {
         if let TypeExpr::Named { name, args, .. } = &cur
             && let Some(alias) = type_aliases.get(name)
@@ -436,7 +488,9 @@ pub(in crate::smt) fn unwrap_smt_type_aliases(
                 ));
             }
             let tp_set: BTreeSet<&str> = alias.type_params.iter().map(String::as_str).collect();
-            let mut replaced_tps: BTreeSet<&str> = BTreeSet::new();
+            for tp in &alias.type_params {
+                accum_all_tps.insert(tp.clone());
+            }
             if !alias.type_params.is_empty() {
                 if alias.type_params.iter().any(|tp| tp == "self") {
                     return Err(format!(
@@ -512,7 +566,7 @@ pub(in crate::smt) fn unwrap_smt_type_aliases(
                         TypeExpr::Named { name: bn, args: ba, .. } if ba.is_empty() && bn == tp
                     );
                     if !is_identity {
-                        replaced_tps.insert(tp.as_str());
+                        accum_replaced_tps.insert(tp.clone());
                     }
                 }
                 if let Some(raw_pred) = &alias.predicate {
@@ -522,6 +576,12 @@ pub(in crate::smt) fn unwrap_smt_type_aliases(
                             return Err(format!(
                                 "generic argument referencing `self` in refined type alias `{}` unsupported in SMT",
                                 name
+                            ));
+                        }
+                        if type_expr_has_dotted_name(bound_ty) {
+                            return Err(format!(
+                                "dotted/projected generic argument `{:?}` in refined type alias `{}` unsupported in SMT",
+                                bound_ty, name
                             ));
                         }
                     }
@@ -550,6 +610,9 @@ pub(in crate::smt) fn unwrap_smt_type_aliases(
                     }
                 }
             }
+            let all_tps_refs: BTreeSet<&str> = accum_all_tps.iter().map(String::as_str).collect();
+            let replaced_tps_refs: BTreeSet<&str> =
+                accum_replaced_tps.iter().map(String::as_str).collect();
             if alias.predicate.is_some() {
                 let Some(pred) = taut_syntax::instantiate_alias_predicate(alias, args) else {
                     return Err(format!(
@@ -557,7 +620,7 @@ pub(in crate::smt) fn unwrap_smt_type_aliases(
                         name
                     ));
                 };
-                if !expr_has_no_residual_params(&pred, &replaced_tps, &tp_set) {
+                if !expr_has_no_residual_params(&pred, &replaced_tps_refs, &all_tps_refs) {
                     return Err(format!(
                         "unsubstituted generic parameter in refinement predicate on type alias `{}`",
                         name
@@ -565,7 +628,18 @@ pub(in crate::smt) fn unwrap_smt_type_aliases(
                 }
                 predicates.push((name.clone(), pred));
             }
-            cur = taut_syntax::instantiate_alias_base(alias, args);
+            let next_cur = taut_syntax::instantiate_alias_base(alias, args);
+            if (!replaced_tps_refs.is_empty()
+                && type_expr_mentions_any(&next_cur, &replaced_tps_refs))
+                || (!all_tps_refs.is_empty()
+                    && type_expr_has_dotted_mention(&next_cur, &all_tps_refs))
+            {
+                return Err(format!(
+                    "unsubstituted or projected generic parameter in base type of alias `{}` in SMT",
+                    name
+                ));
+            }
+            cur = next_cur;
             continue;
         }
         return Ok((cur, predicates));
