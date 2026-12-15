@@ -690,6 +690,116 @@ fn test_beta() {
             "expected div-by-zero inlay hint when residualTraps=true, got: {:?}",
             hints_enabled
         );
+        // Safe function `safe_get` (lines 0..=4) MUST have ZERO residual trap inlay hints!
+        assert!(
+            hints_enabled.iter().all(|h| {
+                let lbl = h["label"].as_str().unwrap_or("");
+                let ln = h["position"]["line"].as_u64().unwrap_or(999);
+                !(lbl.contains("⚠") && ln <= 4)
+            }),
+            "safe_get must receive ZERO residual trap inlay hints, got: {:?}",
+            hints_enabled
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn lsp_residual_trap_index_assign_hover_half_open_and_char_range() {
+        let tmp = std::env::temp_dir().join(format!("taut_lsp_traps_r2_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let tmp = std::fs::canonicalize(&tmp).unwrap();
+
+        let src_path = tmp.join("assign_traps.taut");
+        let src = concat!(
+            "fn write_risky(inout xs List[Int], i Int) {\n",
+            "    xs[i] = 1\n",
+            "}\n",
+            "\n",
+            "fn read_risky(xs List[Int], i Int) Int {\n",
+            "    let v = xs[i] + 1\n",
+            "    v\n",
+            "}\n",
+        );
+        std::fs::write(&src_path, src).unwrap();
+        let uri = crate::lsp::protocol::path_to_uri(&src_path);
+
+        let assign_line = src.lines().position(|l| l.contains("xs[i] = 1")).unwrap();
+        let assign_col = src.lines().nth(assign_line).unwrap().find("xs[i]").unwrap() + 2; // on `[`
+
+        let read_line = src.lines().position(|l| l.contains("let v = xs[i] + 1")).unwrap();
+        let read_xs_start = src.lines().nth(read_line).unwrap().find("xs[i]").unwrap();
+        let read_after_end_col = read_xs_start + "xs[i]".len(); // space immediately after `xs[i]` (half-open boundary!)
+
+        let mut input = Vec::new();
+        input.extend(frame(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })));
+        input.extend(frame(&json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} })));
+        input.extend(frame(&json!({
+            "jsonrpc": "2.0", "method": "workspace/didChangeConfiguration",
+            "params": { "settings": { "taut": { "inlayHints": { "residualTraps": true } } } }
+        })));
+        input.extend(frame(&json!({
+            "jsonrpc": "2.0", "method": "textDocument/didOpen",
+            "params": { "textDocument": { "uri": uri, "languageId": "taut", "version": 1, "text": src } }
+        })));
+        // 2. Hover on `xs[i] = 1` bracket -> must include BOTH indexed assignment AND residual bounds-check!
+        input.extend(frame(&json!({
+            "jsonrpc": "2.0", "id": 2, "method": "textDocument/hover",
+            "params": { "textDocument": { "uri": uri }, "position": { "line": assign_line, "character": assign_col } }
+        })));
+        // 3. Hover at exact `span_end` (space immediately after `xs[i]`) -> must NOT report `xs[i]` bounds-check!
+        input.extend(frame(&json!({
+            "jsonrpc": "2.0", "id": 3, "method": "textDocument/hover",
+            "params": { "textDocument": { "uri": uri }, "position": { "line": read_line, "character": read_after_end_col } }
+        })));
+        // 4. Character-bounded inlayHint range on `read_line` ending BEFORE `xs[i]` end -> must exclude `xs[i]` bounds-check!
+        input.extend(frame(&json!({
+            "jsonrpc": "2.0", "id": 4, "method": "textDocument/inlayHint",
+            "params": {
+                "textDocument": { "uri": uri },
+                "range": {
+                    "start": { "line": read_line, "character": 0 },
+                    "end": { "line": read_line, "character": read_xs_start }
+                }
+            }
+        })));
+        input.extend(frame(&json!({ "jsonrpc": "2.0", "id": 99, "method": "shutdown", "params": null })));
+        input.extend(frame(&json!({ "jsonrpc": "2.0", "method": "exit", "params": null })));
+
+        let mut output = Vec::new();
+        let mut srv = LspServer::new();
+        assert!(srv.run_loop(&mut input.as_slice(), &mut output));
+        let msgs = read_all_messages(&output);
+
+        let assign_hover = msgs.iter().find(|m| m.get("id") == Some(&json!(2))).unwrap()["result"].clone();
+        let assign_val = assign_hover["contents"]["value"].as_str().unwrap_or("");
+        assert!(
+            assign_val.contains("indexed assignment")
+                && assign_val.contains("Residual Runtime Trap")
+                && assign_val.contains("bounds-check"),
+            "Part 3 #6b: indexed assignment hover MUST append residual bounds-check details, got: {:?}",
+            assign_hover
+        );
+
+        let after_hover = msgs.iter().find(|m| m.get("id") == Some(&json!(3))).unwrap()["result"].clone();
+        let after_val = after_hover["contents"]["value"].as_str().unwrap_or("");
+        assert!(
+            !after_val.contains("bounds-check"),
+            "Part 3 #7: hover at exact half-open `span_end` immediately after `xs[i]` must NOT attach `xs[i]` bounds-check, got: {:?}",
+            after_hover
+        );
+
+        let narrow_hints = msgs.iter().find(|m| m.get("id") == Some(&json!(4))).unwrap()["result"]
+            .as_array()
+            .unwrap();
+        assert!(
+            narrow_hints
+                .iter()
+                .all(|h| !h["label"].as_str().unwrap_or("").contains("bounds-check")),
+            "Part 3 #7: character-bounded inlayHint range before `xs[i]` end must exclude bounds-check hint, got: {:?}",
+            narrow_hints
+        );
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

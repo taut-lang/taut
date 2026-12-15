@@ -154,14 +154,16 @@ fn expr_is_compound_with_bound(
     }
 }
 
-/// Scans `body` for calls `f(compound_arg)` or array accesses `arr[compound_idx]` that could
-/// form a self-recursive E-matching loop with `f(x)` / `arr[i]`.
+/// Scans `body` for calls `f(compound_arg)`, ghost lookups `m.get(compound_arg)` /
+/// `s.contains(compound_arg)` / `ms.count(compound_arg)`, or array accesses `arr[compound_idx]`
+/// that could form a self-recursive E-matching loop with `f(x)` / `m.get(x)` / `arr[i]`.
 fn collect_looping_heads(
     expr: &Expr,
     bound_set: &BTreeSet<String>,
     shadowed: &BTreeSet<String>,
     looping_fns: &mut BTreeSet<String>,
     looping_arrs: &mut BTreeSet<String>,
+    looping_ghosts: &mut BTreeSet<(String, String)>,
 ) {
     match &expr.kind {
         ExprKind::Call { callee, args } => {
@@ -170,26 +172,76 @@ fn collect_looping_heads(
                     .iter()
                     .any(|a| expr_is_compound_with_bound(&a.value, bound_set, shadowed))
                 {
-                    looping_fns.insert(fname.clone());
+                    looping_fns.insert(smt_ident(fname));
                 }
             }
-            collect_looping_heads(callee, bound_set, shadowed, looping_fns, looping_arrs);
+            if let ExprKind::Field { target, field } = &callee.kind
+                && matches!(field.as_str(), "get" | "contains" | "count")
+                && args.len() == 1
+                && expr_is_compound_with_bound(&args[0].value, bound_set, shadowed)
+                && let Some(raw_recv) = raw_smt_field_path(target)
+            {
+                looping_ghosts.insert((field.clone(), smt_ident(&raw_recv)));
+            }
+            collect_looping_heads(
+                callee,
+                bound_set,
+                shadowed,
+                looping_fns,
+                looping_arrs,
+                looping_ghosts,
+            );
             for a in args {
-                collect_looping_heads(&a.value, bound_set, shadowed, looping_fns, looping_arrs);
+                collect_looping_heads(
+                    &a.value,
+                    bound_set,
+                    shadowed,
+                    looping_fns,
+                    looping_arrs,
+                    looping_ghosts,
+                );
             }
         }
         ExprKind::Index { target, index } => {
             if expr_is_compound_with_bound(index, bound_set, shadowed) {
                 if let Some(raw) = raw_smt_field_path(target) {
-                    looping_arrs.insert(raw);
+                    looping_arrs.insert(smt_ident(&raw));
                 }
             }
-            collect_looping_heads(target, bound_set, shadowed, looping_fns, looping_arrs);
-            collect_looping_heads(index, bound_set, shadowed, looping_fns, looping_arrs);
+            collect_looping_heads(
+                target,
+                bound_set,
+                shadowed,
+                looping_fns,
+                looping_arrs,
+                looping_ghosts,
+            );
+            collect_looping_heads(
+                index,
+                bound_set,
+                shadowed,
+                looping_fns,
+                looping_arrs,
+                looping_ghosts,
+            );
         }
         ExprKind::Binary { left, right, .. } | ExprKind::Range { start: left, end: right } => {
-            collect_looping_heads(left, bound_set, shadowed, looping_fns, looping_arrs);
-            collect_looping_heads(right, bound_set, shadowed, looping_fns, looping_arrs);
+            collect_looping_heads(
+                left,
+                bound_set,
+                shadowed,
+                looping_fns,
+                looping_arrs,
+                looping_ghosts,
+            );
+            collect_looping_heads(
+                right,
+                bound_set,
+                shadowed,
+                looping_fns,
+                looping_arrs,
+                looping_ghosts,
+            );
         }
         ExprKind::Unary { expr: i, .. }
         | ExprKind::Cast { expr: i, .. }
@@ -197,26 +249,68 @@ fn collect_looping_heads(
         | ExprKind::Old(i)
         | ExprKind::Field { target: i, .. }
         | ExprKind::TupleIndex { target: i, .. } => {
-            collect_looping_heads(i, bound_set, shadowed, looping_fns, looping_arrs);
+            collect_looping_heads(
+                i,
+                bound_set,
+                shadowed,
+                looping_fns,
+                looping_arrs,
+                looping_ghosts,
+            );
         }
         ExprKind::If {
             cond,
             then_block,
             else_branch,
         } => {
-            collect_looping_heads(cond, bound_set, shadowed, looping_fns, looping_arrs);
-            collect_looping_heads_block(then_block, bound_set, shadowed, looping_fns, looping_arrs);
+            collect_looping_heads(
+                cond,
+                bound_set,
+                shadowed,
+                looping_fns,
+                looping_arrs,
+                looping_ghosts,
+            );
+            collect_looping_heads_block(
+                then_block,
+                bound_set,
+                shadowed,
+                looping_fns,
+                looping_arrs,
+                looping_ghosts,
+            );
             if let Some(eb) = else_branch {
-                collect_looping_heads(eb, bound_set, shadowed, looping_fns, looping_arrs);
+                collect_looping_heads(
+                    eb,
+                    bound_set,
+                    shadowed,
+                    looping_fns,
+                    looping_arrs,
+                    looping_ghosts,
+                );
             }
         }
         ExprKind::Block(b) | ExprKind::Wrapping(b) => {
-            collect_looping_heads_block(b, bound_set, shadowed, looping_fns, looping_arrs);
+            collect_looping_heads_block(
+                b,
+                bound_set,
+                shadowed,
+                looping_fns,
+                looping_arrs,
+                looping_ghosts,
+            );
         }
         ExprKind::Quantifier { var, body, .. } => {
             let mut sh = shadowed.clone();
             sh.insert(var.clone());
-            collect_looping_heads(body, bound_set, &sh, looping_fns, looping_arrs);
+            collect_looping_heads(
+                body,
+                bound_set,
+                &sh,
+                looping_fns,
+                looping_arrs,
+                looping_ghosts,
+            );
         }
         _ => {}
     }
@@ -228,22 +322,44 @@ fn collect_looping_heads_block(
     shadowed: &BTreeSet<String>,
     looping_fns: &mut BTreeSet<String>,
     looping_arrs: &mut BTreeSet<String>,
+    looping_ghosts: &mut BTreeSet<(String, String)>,
 ) {
     let mut sh = shadowed.clone();
     for s in &blk.stmts {
         match s {
             Stmt::Let { name, value, .. } => {
-                collect_looping_heads(value, bound_set, &sh, looping_fns, looping_arrs);
+                collect_looping_heads(
+                    value,
+                    bound_set,
+                    &sh,
+                    looping_fns,
+                    looping_arrs,
+                    looping_ghosts,
+                );
                 sh.insert(name.clone());
             }
             Stmt::Return { value: Some(e), .. } | Stmt::Expr { expr: e, .. } => {
-                collect_looping_heads(e, bound_set, &sh, looping_fns, looping_arrs);
+                collect_looping_heads(
+                    e,
+                    bound_set,
+                    &sh,
+                    looping_fns,
+                    looping_arrs,
+                    looping_ghosts,
+                );
             }
             _ => {}
         }
     }
     if let Some(t) = &blk.tail {
-        collect_looping_heads(t, bound_set, &sh, looping_fns, looping_arrs);
+        collect_looping_heads(
+            t,
+            bound_set,
+            &sh,
+            looping_fns,
+            looping_arrs,
+            looping_ghosts,
+        );
     }
 }
 
@@ -357,9 +473,9 @@ fn collect_auto_trigger_candidates(
     expr: &Expr,
     bound_set: &BTreeSet<String>,
     shadowed: &BTreeSet<String>,
-    is_unbounded: bool,
     looping_fns: &BTreeSet<String>,
     looping_arrs: &BTreeSet<String>,
+    looping_ghosts: &BTreeSet<(String, String)>,
     subst: &BTreeMap<String, String>,
     float_vars: &BTreeMap<String, SmtSort>,
     float_fns: &BTreeMap<String, SmtSort>,
@@ -370,8 +486,11 @@ fn collect_auto_trigger_candidates(
 ) {
     match &expr.kind {
         ExprKind::Index { target, index } => {
-            let arr_loops = is_unbounded
-                && raw_smt_field_path(target).is_some_and(|p| looping_arrs.contains(&p));
+            // Suppress matching-looping array accesses (`arr[i]` alongside `arr[i + 1]`) for
+            // BOTH bounded and unbounded quantifiers: a symbolic range guard does not stop Z3
+            // E-matching from generating fresh index terms recursively.
+            let arr_loops = raw_smt_field_path(target)
+                .is_some_and(|p| looping_arrs.contains(&smt_ident(&p)));
             if !arr_loops {
                 let mut covered = BTreeSet::new();
                 if collect_valid_pattern_arg_vars(target, bound_set, shadowed, &mut covered)
@@ -402,9 +521,9 @@ fn collect_auto_trigger_candidates(
                 index,
                 bound_set,
                 shadowed,
-                is_unbounded,
                 looping_fns,
                 looping_arrs,
+                looping_ghosts,
                 subst,
                 float_vars,
                 float_fns,
@@ -416,8 +535,12 @@ fn collect_auto_trigger_candidates(
         }
         ExprKind::Call { callee, args } => {
             // Priority 0: Ghost view lookups (`seq.get(i)`, `map.get(k)`, `set.contains(k)`, `ms.count(k)`)
+            // guarded against expanding matching loops (`m.get(i)` alongside `m.get(i + 1)`).
             if let ExprKind::Field { target, field } = &callee.kind {
-                if matches!(field.as_str(), "get" | "contains" | "count")
+                let ghost_loops = raw_smt_field_path(target)
+                    .is_some_and(|p| looping_ghosts.contains(&(field.clone(), smt_ident(&p))));
+                if !ghost_loops
+                    && matches!(field.as_str(), "get" | "contains" | "count")
                     && args.len() == 1
                     && infer_ghost_view_sort(target, subst, float_vars).is_some()
                 {
@@ -456,7 +579,7 @@ fn collect_auto_trigger_candidates(
             if let ExprKind::Ident(fname) = &callee.kind {
                 if is_triggerable_fn_name(fname)
                     && !args.is_empty()
-                    && !looping_fns.contains(fname)
+                    && !looping_fns.contains(&smt_ident(fname))
                 {
                     let mut covered = BTreeSet::new();
                     let all_args_valid = args.iter().all(|a| {
@@ -489,9 +612,9 @@ fn collect_auto_trigger_candidates(
                     &a.value,
                     bound_set,
                     shadowed,
-                    is_unbounded,
                     looping_fns,
                     looping_arrs,
+                    looping_ghosts,
                     subst,
                     float_vars,
                     float_fns,
@@ -507,9 +630,9 @@ fn collect_auto_trigger_candidates(
                 left,
                 bound_set,
                 shadowed,
-                is_unbounded,
                 looping_fns,
                 looping_arrs,
+                looping_ghosts,
                 subst,
                 float_vars,
                 float_fns,
@@ -522,9 +645,9 @@ fn collect_auto_trigger_candidates(
                 right,
                 bound_set,
                 shadowed,
-                is_unbounded,
                 looping_fns,
                 looping_arrs,
+                looping_ghosts,
                 subst,
                 float_vars,
                 float_fns,
@@ -544,9 +667,9 @@ fn collect_auto_trigger_candidates(
                 i,
                 bound_set,
                 shadowed,
-                is_unbounded,
                 looping_fns,
                 looping_arrs,
+                looping_ghosts,
                 subst,
                 float_vars,
                 float_fns,
@@ -565,9 +688,9 @@ fn collect_auto_trigger_candidates(
                 cond,
                 bound_set,
                 shadowed,
-                is_unbounded,
                 looping_fns,
                 looping_arrs,
+                looping_ghosts,
                 subst,
                 float_vars,
                 float_fns,
@@ -580,9 +703,9 @@ fn collect_auto_trigger_candidates(
                 then_block,
                 bound_set,
                 shadowed,
-                is_unbounded,
                 looping_fns,
                 looping_arrs,
+                looping_ghosts,
                 subst,
                 float_vars,
                 float_fns,
@@ -596,9 +719,9 @@ fn collect_auto_trigger_candidates(
                     eb,
                     bound_set,
                     shadowed,
-                    is_unbounded,
                     looping_fns,
                     looping_arrs,
+                    looping_ghosts,
                     subst,
                     float_vars,
                     float_fns,
@@ -614,9 +737,9 @@ fn collect_auto_trigger_candidates(
                 b,
                 bound_set,
                 shadowed,
-                is_unbounded,
                 looping_fns,
                 looping_arrs,
+                looping_ghosts,
                 subst,
                 float_vars,
                 float_fns,
@@ -633,9 +756,9 @@ fn collect_auto_trigger_candidates(
                 body,
                 bound_set,
                 &sh,
-                is_unbounded,
                 looping_fns,
                 looping_arrs,
+                looping_ghosts,
                 subst,
                 float_vars,
                 float_fns,
@@ -654,9 +777,9 @@ fn collect_auto_trigger_candidates_block(
     blk: &Block,
     bound_set: &BTreeSet<String>,
     shadowed: &BTreeSet<String>,
-    is_unbounded: bool,
     looping_fns: &BTreeSet<String>,
     looping_arrs: &BTreeSet<String>,
+    looping_ghosts: &BTreeSet<(String, String)>,
     subst: &BTreeMap<String, String>,
     float_vars: &BTreeMap<String, SmtSort>,
     float_fns: &BTreeMap<String, SmtSort>,
@@ -673,9 +796,9 @@ fn collect_auto_trigger_candidates_block(
                     value,
                     bound_set,
                     &sh,
-                    is_unbounded,
                     looping_fns,
                     looping_arrs,
+                    looping_ghosts,
                     subst,
                     float_vars,
                     float_fns,
@@ -691,9 +814,9 @@ fn collect_auto_trigger_candidates_block(
                     e,
                     bound_set,
                     &sh,
-                    is_unbounded,
                     looping_fns,
                     looping_arrs,
+                    looping_ghosts,
                     subst,
                     float_vars,
                     float_fns,
@@ -711,9 +834,9 @@ fn collect_auto_trigger_candidates_block(
             t,
             bound_set,
             &sh,
-            is_unbounded,
             looping_fns,
             looping_arrs,
+            looping_ghosts,
             subst,
             float_vars,
             float_fns,
@@ -905,13 +1028,16 @@ pub(super) fn encode_quantifier_with_auto_triggers(
 
     // Auto-Trigger Inference: coalesce consecutive same-polarity un-triggered quantifiers so
     // multi-variable patterns like `forall i in 0..n { forall j in i+1..n { xs[i] <= xs[j] } }`
-    // and `forall x Int { forall y Int { f(x, y) >= 0 } }` receive minimal complete `:pattern`s!
+    // and `forall x Int { forall y Int { f(x, y) >= 0 } }` receive minimal complete `:pattern`s,
+    // strictly preserving lexical scoping (never allowing an inner binder to capture any free
+    // variable in an outer range guard or substitution!).
     let mut inner_subst = subst.clone();
     let mut inner_sorts = float_vars.clone();
     let mut binder_decls: Vec<String> = Vec::new();
     let mut bound_raw_set: BTreeSet<String> = BTreeSet::new();
+    let mut bound_smt_set: BTreeSet<String> = BTreeSet::new();
     let mut guards: Vec<String> = Vec::new();
-    let mut any_unbounded = false;
+    let mut guard_smt_tokens: BTreeSet<String> = BTreeSet::new();
 
     let mut cur_var = var;
     let mut cur_var_ty = var_ty;
@@ -943,18 +1069,30 @@ pub(super) fn encode_quantifier_with_auto_triggers(
             )?;
             Some((lo_s, hi_s))
         } else {
-            any_unbounded = true;
             None
         };
 
         inner_subst.remove(cur_var);
         let raw_v_s = smt_ident(cur_var);
-        let v_s = if inner_subst
-            .values()
-            .any(|val| smt_text_mentions_ident(val, &raw_v_s))
+        let collides_with_guard = range_guard_s
+            .as_ref()
+            .is_some_and(|(lo_s, hi_s)| {
+                smt_text_mentions_ident(lo_s, &raw_v_s) || smt_text_mentions_ident(hi_s, &raw_v_s)
+            })
+            || guard_smt_tokens.contains(&raw_v_s)
+            || bound_smt_set.contains(&raw_v_s);
+        let v_s = if collides_with_guard
+            || inner_subst
+                .values()
+                .any(|val| smt_text_mentions_ident(val, &raw_v_s))
         {
-            let mut used = BTreeSet::new();
+            let mut used = guard_smt_tokens.clone();
+            used.extend(bound_smt_set.iter().cloned());
             collect_smt_idents_expr(cur_body, &mut used);
+            if let Some((lo_s, hi_s)) = &range_guard_s {
+                collect_smt_tokens(lo_s, &mut used);
+                collect_smt_tokens(hi_s, &mut used);
+            }
             for (k, val) in &inner_subst {
                 used.insert(k.clone());
                 collect_smt_tokens(val, &mut used);
@@ -979,8 +1117,11 @@ pub(super) fn encode_quantifier_with_auto_triggers(
         }
 
         bound_raw_set.insert(cur_var.to_string());
+        bound_smt_set.insert(v_s.clone());
         binder_decls.push(format!("({} {})", v_s, qsort.as_str()));
         if let Some((lo_s, hi_s)) = range_guard_s {
+            collect_smt_tokens(&lo_s, &mut guard_smt_tokens);
+            collect_smt_tokens(&hi_s, &mut guard_smt_tokens);
             guards.push(format!("(<= {} {})", lo_s, v_s));
             guards.push(format!("(< {} {})", v_s, hi_s));
         }
@@ -995,9 +1136,17 @@ pub(super) fn encode_quantifier_with_auto_triggers(
             body: next_body,
         } = &cur_body.kind
         {
+            let next_smt = smt_ident(next_var);
+            // Stop coalescing if `next_var` could capture a free variable in any accumulated
+            // outer range guard (e.g. `forall i in 0..n { forall n in 0..1 { ... } }`) or
+            // collides with an already-collected binder.
+            let would_capture_guard = guard_smt_tokens.contains(&next_smt)
+                || guard_smt_tokens.contains(next_var);
             if *next_fa == is_forall
                 && next_trigs.is_empty()
                 && !bound_raw_set.contains(next_var)
+                && !bound_smt_set.contains(&next_smt)
+                && !would_capture_guard
             {
                 cur_var = next_var.as_str();
                 cur_var_ty = next_ty.as_deref();
@@ -1030,6 +1179,7 @@ pub(super) fn encode_quantifier_with_auto_triggers(
 
     let mut looping_fns = BTreeSet::new();
     let mut looping_arrs = BTreeSet::new();
+    let mut looping_ghosts = BTreeSet::new();
     let empty_shadowed = BTreeSet::new();
     collect_looping_heads(
         cur_body,
@@ -1037,6 +1187,7 @@ pub(super) fn encode_quantifier_with_auto_triggers(
         &empty_shadowed,
         &mut looping_fns,
         &mut looping_arrs,
+        &mut looping_ghosts,
     );
 
     let mut candidates = Vec::new();
@@ -1044,9 +1195,9 @@ pub(super) fn encode_quantifier_with_auto_triggers(
         cur_body,
         &bound_raw_set,
         &empty_shadowed,
-        any_unbounded,
         &looping_fns,
         &looping_arrs,
+        &looping_ghosts,
         &inner_subst,
         &inner_sorts,
         float_fns,

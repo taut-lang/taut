@@ -64,6 +64,7 @@ struct AnalyzedDoc {
     full_program: Option<Program>,
     active_file_id: u32,
     report: Option<CheckReport>,
+    trap_report: Option<std::sync::Arc<taut_verify::ResidualTrapReport>>,
     verify_ms: u64,
     parse_error: Option<(usize, usize, String)>,
 }

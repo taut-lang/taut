@@ -32,15 +32,24 @@ impl LspServer {
         let Some(rep) = analyzed.report.as_ref() else {
             return json!([]);
         };
-        let (range_start_line, range_end_line) = params
+        let ((range_start_line, range_start_char), (range_end_line, range_end_char)) = params
             .get("range")
             .and_then(|r| {
-                let s = r.pointer("/start/line")?.as_u64()? as u32;
-                let e = r.pointer("/end/line")?.as_u64()? as u32;
-                Some((s, e))
+                let sl = r.pointer("/start/line")?.as_u64()? as u32;
+                let sc = r.pointer("/start/character")?.as_u64().unwrap_or(0) as u32;
+                let el = r.pointer("/end/line")?.as_u64()? as u32;
+                let ec = r
+                    .pointer("/end/character")?
+                    .as_u64()
+                    .unwrap_or(u32::MAX as u64) as u32;
+                Some(((sl, sc), (el, ec)))
             })
-            .unwrap_or((0, u32::MAX));
+            .unwrap_or(((0, 0), (u32::MAX, u32::MAX)));
         let in_range = |ln: u32| ln >= range_start_line && ln <= range_end_line;
+        let pos_in_range = |ln: u32, ch: u32| {
+            (ln, ch) >= (range_start_line, range_start_char)
+                && (ln, ch) <= (range_end_line, range_end_char)
+        };
 
         let mut hints: Vec<Value> = Vec::new();
         let lines: Vec<&str> = doc.text.lines().collect();
@@ -200,28 +209,29 @@ impl LspServer {
 
             // 3. Opt-in residual runtime-trap inlay hints (`taut.inlayHints.residualTraps = true`)
             if self.config.inlay_residual_traps {
-                let trap_rep = taut_verify::collect_residual_traps(full_prog, rep, false);
-                for tr in &trap_rep.residual_traps {
-                    if !span_in_active_file(tr.file_id) {
-                        continue;
+                if let Some(trap_rep) = analyzed.trap_report.as_deref() {
+                    for tr in &trap_rep.residual_traps {
+                        if !span_in_active_file(tr.file_id) {
+                            continue;
+                        }
+                        let (l, end_col) = offset_to_line_col(&doc.text, tr.span_end);
+                        if !pos_in_range(l, end_col) {
+                            continue;
+                        }
+                        hints.push(json!({
+                            "position": { "line": l, "character": end_col },
+                            "label": format!(" ⚠ {}", tr.kind.label()),
+                            "kind": 2,
+                            "paddingLeft": true,
+                            "tooltip": format!(
+                                "Residual runtime {} check on `{}` in `{}`: {}",
+                                tr.kind.label(),
+                                tr.op,
+                                tr.function,
+                                tr.reason
+                            )
+                        }));
                     }
-                    let (l, end_col) = offset_to_line_col(&doc.text, tr.span_end);
-                    if !in_range(l) {
-                        continue;
-                    }
-                    hints.push(json!({
-                        "position": { "line": l, "character": end_col },
-                        "label": format!(" ⚠ {}", tr.kind.label()),
-                        "kind": 2,
-                        "paddingLeft": true,
-                        "tooltip": format!(
-                            "Residual runtime {} check on `{}` in `{}`: {}",
-                            tr.kind.label(),
-                            tr.op,
-                            tr.function,
-                            tr.reason
-                        )
-                    }));
                 }
             }
         }

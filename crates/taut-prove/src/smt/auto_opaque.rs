@@ -260,6 +260,14 @@ fn expr_mentions_fn_or_old(e: &Expr, fname: &str) -> bool {
     }
 }
 
+fn fmt_smt_i128(v: i128) -> String {
+    if v < 0 {
+        format!("(- {})", v.unsigned_abs())
+    } else {
+        v.to_string()
+    }
+}
+
 impl SmtQuery {
     pub fn with_no_auto_opaque_fns(mut self, fns: BTreeSet<String>) -> Self {
         self.no_auto_opaque_fns = fns;
@@ -326,16 +334,18 @@ impl SmtQuery {
 
     /// Collects any contracted callees directly or transitively invoked inside the bodies of
     /// `unfolded` functions so Stage 2 remains strictly bounded to 1-level unfolding.
+    /// Does NOT skip callees that also happen to be in `unfolded` (when `f` calls `g` and both
+    /// appear in the query, `g` is flagged so Stage 2 unfolds only 1 level along `f -> g`).
     fn collect_level2_auto_opaque(&self, unfolded: &BTreeSet<String>) -> BTreeSet<String> {
         let mut out = BTreeSet::new();
-        let mut visited: BTreeSet<String> = unfolded.clone();
+        let mut visited: BTreeSet<String> = BTreeSet::new();
         let mut stack = Vec::new();
         for uname in unfolded {
             if let Some(f) = self.pure_fns.get(uname) {
                 let mut deps = Vec::new();
                 collect_calls_in_block(&f.body, &mut deps);
                 for d in deps {
-                    if self.pure_fns.contains_key(&d) && visited.insert(d.clone()) {
+                    if d != *uname && self.pure_fns.contains_key(&d) && visited.insert(d.clone()) {
                         stack.push(d);
                     }
                 }
@@ -365,12 +375,86 @@ impl SmtQuery {
         out
     }
 
+    /// Collects the complete parameter domain constraints for `p`:
+    /// - explicit parameter refinement predicate (`p.predicate`)
+    /// - ALL transitive type-alias refinement predicates along `p.ty`
+    /// - exact machine-integer range bounds `[min, max]` for every fixed-width integer scalar
+    ///   (including `Int`/`Int64`, `Int8..32`, `UInt8..64`, `Byte`, `CInt`, `CUInt`, etc.)
+    /// Returns `false` (fail-closed -> suppress entire axiom) if the parameter type contains an
+    /// alias cycle, generic alias instantiation, or non-scalar/record/enum type whose implicit
+    /// domain cannot be faithfully represented in SMT.
+    fn collect_param_domain_constraints(
+        &self,
+        p: &ParamDecl,
+        psym: &str,
+        sort: SmtSort,
+        param_refinements: &mut Vec<(String, Expr)>,
+        domain_terms: &mut Vec<String>,
+    ) -> bool {
+        if let Some(pred) = &p.predicate {
+            param_refinements.push((p.name.clone(), pred.clone()));
+        }
+        let mut cur = &p.ty;
+        let mut seen_aliases = BTreeSet::new();
+        loop {
+            match cur {
+                TypeExpr::Named { name, args, .. } => {
+                    if let Some(alias) = self.type_aliases.get(name) {
+                        if !seen_aliases.insert(name.clone()) {
+                            return false;
+                        }
+                        if !alias.type_params.is_empty() || !args.is_empty() {
+                            return false;
+                        }
+                        if let Some(pred) = &alias.predicate {
+                            param_refinements.push((p.name.clone(), pred.clone()));
+                        }
+                        cur = &alias.base;
+                        continue;
+                    }
+                    if !args.is_empty() {
+                        return sort.is_ghost_view();
+                    }
+                    if let Some(sk) = taut_syntax::ScalarKind::from_name(name) {
+                        if sk.is_int() {
+                            if sort != SmtSort::Int {
+                                return false;
+                            }
+                            let (Some(lo), Some(hi)) = (sk.min_i128(), sk.max_i128()) else {
+                                return false;
+                            };
+                            domain_terms.push(format!("(<= {} {})", fmt_smt_i128(lo), psym));
+                            domain_terms.push(format!("(<= {} {})", psym, fmt_smt_i128(hi)));
+                            return true;
+                        }
+                        if sk.is_float() {
+                            return sort.is_float_like();
+                        }
+                        return false;
+                    }
+                    if name == "Bool" {
+                        return sort == SmtSort::Bool;
+                    }
+                    if name == "Real" {
+                        return sort == SmtSort::Real;
+                    }
+                    // Fail closed on records, enums, raw pointers, or unknown nominal types whose
+                    // implicit invariants/domains are not captured by an unbounded SMT `Int`.
+                    return false;
+                }
+                _ => return false,
+            }
+        }
+    }
+
     /// Emits sound pattern-guarded contract summary axioms for an auto-opaque callee `f`:
-    /// `(assert (forall ((p0 S0) ...) (! (=> (and reqs...) ens[result -> (f p0 ...)]) :pattern ((f p0 ...)))))`.
+    /// `(assert (forall ((p0 S0) ...) (! (=> (and domain_guards... reqs...) ens[result -> (f p0 ...)]) :pattern ((f p0 ...)))))`.
     ///
-    /// Soundness: if ANY `requires` clause or parameter refinement fails to encode, returns empty
-    /// (never weakens the precondition of a universal axiom!). Also skips any `ensures` clause
-    /// containing `old(...)` or a self-call to `f` (zero E-matching loops).
+    /// Soundness: encodes the COMPLETE parameter domain (fixed-width machine integer ranges,
+    /// transitive alias predicates, and explicit parameter refinements) alongside all `requires`.
+    /// If ANY domain constraint or `requires` clause fails to encode, returns empty (never weakens
+    /// the precondition of a universal axiom!). Also skips any `ensures` clause containing `old(...)`
+    /// or a self-call to `f` (zero E-matching loops).
     pub(super) fn encode_auto_opaque_contract_axioms(
         &self,
         f: &FnDecl,
@@ -387,6 +471,7 @@ impl SmtQuery {
         let mut param_vars = BTreeMap::new();
         let mut param_bool_vars = BTreeSet::new();
         let mut param_refinements: Vec<(String, Expr)> = Vec::new();
+        let mut req_terms: Vec<String> = Vec::new();
 
         for p in &f.params {
             let Ok(sort) = type_to_smt_sort_enum_with_aliases(&p.ty, &self.type_aliases) else {
@@ -399,19 +484,17 @@ impl SmtQuery {
                 param_bool_vars.insert(p.name.clone());
             }
             let psym = smt_ident(&p.name);
+            if !self.collect_param_domain_constraints(
+                p,
+                &psym,
+                sort,
+                &mut param_refinements,
+                &mut req_terms,
+            ) {
+                return Vec::new();
+            }
             param_decls.push(format!("({} {})", psym, sort.as_str()));
             param_names.push(psym);
-
-            if let Some(pred) = &p.predicate {
-                param_refinements.push((p.name.clone(), pred.clone()));
-            }
-            if let TypeExpr::Named { name: tname, .. } = &p.ty {
-                if let Some(alias) = self.type_aliases.get(tname) {
-                    if let Some(pred) = &alias.predicate {
-                        param_refinements.push((p.name.clone(), pred.clone()));
-                    }
-                }
-            }
         }
 
         let Some(ret_ty) = f.ret_ty.as_ref() else {
@@ -444,7 +527,6 @@ impl SmtQuery {
         let mut scope_vars: BTreeSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
         scope_vars.insert("result".into());
 
-        let mut req_terms = Vec::new();
         let mut all_reqs_ok = true;
         with_active_adt_registry(&self.adt_registry, || {
             with_active_bool_vars(&param_bool_vars, || {
@@ -680,11 +762,22 @@ impl SmtQuery {
             return SmtOutcome::Proved;
         }
 
-        // Stage 2: Bounded 1-level unfolding for direct small/acyclic non-`@verify.opaque` callees.
+        // Stage 2: Strict bounded 1-level unfolding for direct small/acyclic non-`@verify.opaque` callees.
+        // If `f` and `g` are both in `direct_unfoldable` and `f` calls `g`, keep `g` in
+        // `remaining_opaque` so no path unfolds more than 1 level in Stage 2.
         if !direct_unfoldable.is_empty() {
             let level2_opaque = self.collect_level2_auto_opaque(&direct_unfoldable);
+            let strict_stage2_unfold: BTreeSet<String> = direct_unfoldable
+                .difference(&level2_opaque)
+                .cloned()
+                .collect();
+            let effective_unfold = if strict_stage2_unfold.is_empty() {
+                direct_unfoldable.clone()
+            } else {
+                strict_stage2_unfold
+            };
             let mut remaining_opaque: BTreeSet<String> = summary_opaque
-                .difference(&direct_unfoldable)
+                .difference(&effective_unfold)
                 .cloned()
                 .collect();
             remaining_opaque.extend(level2_opaque);
@@ -709,8 +802,8 @@ impl SmtQuery {
                 return s2;
             }
             // Non-speculative Counterexample under abstracted non-`@verify.opaque` callees:
-            // verify against the exact unabstracted query so a weak callee `ensures` never
-            // triggers a spurious false-positive rejection.
+            // replay against the exact unabstracted query (explicit `@verify.opaque` remains
+            // strictly opaque) so a weak callee `ensures` never causes a false-positive rejection.
             return self.solve_direct();
         }
 

@@ -771,20 +771,16 @@ impl CheckerCtx {
         if c.is_mutable_static() {
             self.check_mutable_static_decl(c);
         }
-        if matches!(&c.value.kind, ExprKind::Ident(s) if s == "__taut_unresolved_embed") {
-            let embed_span = c
-                .attrs
-                .iter()
-                .find(|a| a.name == "embed")
-                .map(|a| a.span)
-                .unwrap_or(c.span);
+        if let Some(embed_attr) = c.attrs.iter().find(|a| a.name == "embed")
+            && matches!(&c.value.kind, ExprKind::Ident(s) if s == "__taut_unresolved_embed")
+        {
             self.acc.diagnostics.push(Diagnostic {
                 code: "E0872".into(),
                 message: format!(
                     "`@embed` on const `{}` requires package-loader resolution from a file-backed `.taut` source",
                     c.name
                 ),
-                span: embed_span,
+                span: embed_attr.span,
                 notes: vec![
                     "load the program through `taut_pkg::load_program_with_imports` (or `taut check` / `taut run` / `taut build`) so sandboxed `@embed` assets are resolved".into(),
                 ],

@@ -275,17 +275,36 @@ impl LowerCtx {
                     }
                     // 2. Direct function call OR indirect closure variable call!
                     ExprKind::Ident(fname) => {
-                        if fname == "len"
-                            && args.len() == 1
-                            && let ExprKind::Ident(s) = &args[0].value.kind
-                            && !var_types.contains_key(s)
-                            && let Some(spec) = self.rodata_const_arrays.get(s)
-                        {
-                            return Expr {
-                                kind: ExprKind::Int(spec.len as i64),
-                                span: sp,
-                                id: expr_id,
-                            };
+                        if fname == "len" && args.len() == 1 {
+                            if let ExprKind::Ident(s) = &args[0].value.kind
+                                && !var_types.contains_key(s)
+                                && let Some(spec) = self.rodata_const_arrays.get(s)
+                            {
+                                return Expr {
+                                    kind: ExprKind::Int(spec.len as i64),
+                                    span: sp,
+                                    id: expr_id,
+                                };
+                            }
+                            let arg_ty = self.infer_expr_ty(&args[0].value, var_types);
+                            if let TypeExpr::Named { name, .. } = &arg_ty
+                                && (name == "Span"
+                                    || name == "MutSpan"
+                                    || name.starts_with("Span__")
+                                    || name.starts_with("MutSpan__"))
+                                && self.is_intrinsic_span_record(name.as_str())
+                            {
+                                let lowered_arg =
+                                    self.lower_expr(&args[0].value, var_types, ret_ty, None);
+                                return Expr {
+                                    kind: ExprKind::Field {
+                                        target: Box::new(lowered_arg),
+                                        field: "len".into(),
+                                    },
+                                    span: sp,
+                                    id: expr_id,
+                                };
+                            }
                         }
                         if fname == "c_fn_ptr" && args.len() == 1 {
                             if let ExprKind::Ident(target) = &args[0].value.kind {
@@ -898,42 +917,6 @@ impl LowerCtx {
                                 };
                             }
                             TypeExpr::Named { name, args: rargs, .. } => {
-                                if matches!(name.as_str(), "Span" | "MutSpan")
-                                    && args.is_empty()
-                                    && matches!(field.as_str(), "len" | "is_empty")
-                                {
-                                    let len_expr = if let ExprKind::RecordLit { fields, .. } = &lowered_target.kind
-                                        && let Some((_, lv)) = fields.iter().find(|(k, _)| k == "len")
-                                    {
-                                        lv.clone()
-                                    } else {
-                                        Expr {
-                                            kind: ExprKind::Field {
-                                                target: Box::new(lowered_target),
-                                                field: "len".into(),
-                                            },
-                                            span: sp,
-                                            id: expr_id,
-                                        }
-                                    };
-                                    return if field == "len" {
-                                        len_expr
-                                    } else {
-                                        Expr {
-                                            kind: ExprKind::Binary {
-                                                op: BinOp::Eq,
-                                                left: Box::new(len_expr),
-                                                right: Box::new(Expr {
-                                                    kind: ExprKind::Int(0),
-                                                    span: sp,
-                                                    id: Default::default(),
-                                                }),
-                                            },
-                                            span: sp,
-                                            id: expr_id,
-                                        }
-                                    };
-                                }
                                 if field == "raw" && args.is_empty() {
                                     if let Some(bl) = self.bitfields.get(name).cloned() {
                                         return Expr {
@@ -946,7 +929,7 @@ impl LowerCtx {
                                     }
                                 }
                                 let lookup_name = self.resolve_method_lookup_name(&recv_ty, name, field);
-                                if let Some(mname) = self.resolve_hir_method_target(
+                                let resolved_target = self.resolve_hir_method_target(
                                     expr_id,
                                     &lookup_name,
                                     field,
@@ -954,7 +937,75 @@ impl LowerCtx {
                                     &[],
                                     args,
                                     var_types,
-                                ) {
+                                );
+                                // Only fold `Span[T].len()` / `MutSpan[T].len()` / `.is_empty()` into
+                                // direct `len` field projection when no user-overridden custom body
+                                // exists (i.e. builtin prelude Span OR verified standard field-reading
+                                // body `self.len` / `self.len == 0`), preserving any side effects in
+                                // receiver initializers and assigning `NodeId::DUMMY` to synthesized
+                                // child expressions.
+                                if matches!(name.as_str(), "Span" | "MutSpan")
+                                    && args.is_empty()
+                                    && matches!(field.as_str(), "len" | "is_empty")
+                                    && self.is_intrinsic_span_len_method(resolved_target.as_deref(), field)
+                                {
+                                    let is_side_effect_free_lit = |e: &Expr| -> bool {
+                                        fn is_pure_atom(ex: &Expr, depth: usize) -> bool {
+                                            if depth > 6 {
+                                                return false;
+                                            }
+                                            match &ex.kind {
+                                                ExprKind::Int(_)
+                                                | ExprKind::Float(_)
+                                                | ExprKind::Bool(_)
+                                                | ExprKind::CStr(_)
+                                                | ExprKind::ByteStr(_)
+                                                | ExprKind::Ident(_) => true,
+                                                ExprKind::Cast { expr: inner, .. } => {
+                                                    is_pure_atom(inner, depth + 1)
+                                                }
+                                                _ => false,
+                                            }
+                                        }
+                                        is_pure_atom(e, 0)
+                                    };
+                                    let child_id = if field == "len" { expr_id } else { NodeId::DUMMY };
+                                    let len_expr = if let ExprKind::RecordLit { fields, .. } = &lowered_target.kind
+                                        && fields.iter().all(|(k, v)| k == "len" || is_side_effect_free_lit(v))
+                                        && let Some((_, lv)) = fields.iter().find(|(k, _)| k == "len")
+                                    {
+                                        let mut out = lv.clone();
+                                        out.id = child_id;
+                                        out
+                                    } else {
+                                        Expr {
+                                            kind: ExprKind::Field {
+                                                target: Box::new(lowered_target),
+                                                field: "len".into(),
+                                            },
+                                            span: sp,
+                                            id: child_id,
+                                        }
+                                    };
+                                    return if field == "len" {
+                                        len_expr
+                                    } else {
+                                        Expr {
+                                            kind: ExprKind::Binary {
+                                                op: BinOp::Eq,
+                                                left: Box::new(len_expr),
+                                                right: Box::new(Expr {
+                                                    kind: ExprKind::Int(0),
+                                                    span: sp,
+                                                    id: NodeId::DUMMY,
+                                                }),
+                                            },
+                                            span: sp,
+                                            id: expr_id,
+                                        }
+                                    };
+                                }
+                                if let Some(mname) = resolved_target {
                                     return self.lower_resolved_method_call(
                                         mname,
                                         rargs,
@@ -1279,5 +1330,60 @@ impl LowerCtx {
             });
         }
         None
+    }
+
+    /// Returns `true` iff `Span`/`MutSpan` `.len()` / `.is_empty()` has no custom behavior
+    /// beyond reading `self.len` (either builtin prelude without `impl`, or a pure single-expr
+    /// method body literally equal to `self.len` / `self.len == 0`).
+    fn is_intrinsic_span_len_method(&self, resolved_target: Option<&str>, field: &str) -> bool {
+        let Some(mname) = resolved_target else {
+            return true;
+        };
+        let Some(fdecl) = self
+            .fn_sigs
+            .get(mname)
+            .or_else(|| self.generic_templates.get(mname))
+        else {
+            return false;
+        };
+        if !fdecl.body.stmts.is_empty() || fdecl.params.len() != 1 {
+            return false;
+        }
+        let self_name = fdecl.params[0].name.as_str();
+        let is_self_len = |e: &Expr| -> bool {
+            matches!(
+                &e.kind,
+                ExprKind::Field { target, field: f }
+                    if f == "len" && matches!(&target.kind, ExprKind::Ident(s) if s == self_name)
+            )
+        };
+        let Some(tail) = fdecl.body.tail.as_deref() else {
+            return false;
+        };
+        match field {
+            "len" => is_self_len(tail),
+            "is_empty" => matches!(
+                &tail.kind,
+                ExprKind::Binary { op: BinOp::Eq, left, right }
+                    if (is_self_len(left) && matches!(right.kind, ExprKind::Int(0)))
+                        || (matches!(left.kind, ExprKind::Int(0)) && is_self_len(right))
+            ),
+            _ => false,
+        }
+    }
+
+    fn is_intrinsic_span_record(&self, name: &str) -> bool {
+        let base = name.split("__").next().unwrap_or(name);
+        if let Some(rd) = self
+            .records
+            .get(name)
+            .or_else(|| self.generic_records.get(base))
+        {
+            rd.fields.len() == 2
+                && rd.fields.iter().any(|f| f.name == "ptr")
+                && rd.fields.iter().any(|f| f.name == "len")
+        } else {
+            true
+        }
     }
 }

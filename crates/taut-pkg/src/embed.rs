@@ -14,8 +14,9 @@
 //!     so every incremental cache and `.tautmeta` invalidates fail-closed on any asset edit.
 
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use taut_syntax::*;
 
@@ -145,15 +146,123 @@ fn validate_embed_rel_path(raw: &str) -> Result<Vec<String>, String> {
     Ok(segments)
 }
 
+fn is_symlink_loop_io_err(e: &std::io::Error) -> bool {
+    // POSIX ELOOP: macOS/BSD = 62, Linux = 40; Windows ERROR_CANT_RESOLVE_FILENAME = 1921.
+    if matches!(e.raw_os_error(), Some(62 | 40 | 1921)) {
+        return true;
+    }
+    e.to_string()
+        .to_ascii_lowercase()
+        .contains("too many levels of symbolic links")
+}
+
+/// Shared TOCTOU-safe bounded file reader enforcing BOTH `MAX_EMBED_FILE_BYTES` and
+/// `MAX_EMBED_TOTAL_BYTES` against the actual bytes read (never trusting stale `stat` sizes).
+fn read_bounded_embed_file(
+    path: &Path,
+    raw_display: &str,
+    total_bytes: &mut u64,
+) -> Result<Vec<u8>, (&'static str, String)> {
+    let remaining = MAX_EMBED_TOTAL_BYTES.saturating_sub(*total_bytes);
+    let cap = MAX_EMBED_FILE_BYTES.min(remaining);
+    let file = fs::File::open(path).map_err(|e| {
+        (
+            "E0871",
+            format!("`@embed(\"{}\")` failed to open file: {}", raw_display, e),
+        )
+    })?;
+    let mut bytes = Vec::new();
+    file.take(cap.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| {
+            (
+                "E0871",
+                format!("`@embed(\"{}\")` failed to read file: {}", raw_display, e),
+            )
+        })?;
+    let actual_len = bytes.len() as u64;
+    if actual_len > MAX_EMBED_FILE_BYTES {
+        return Err((
+            "E0871",
+            format!(
+                "`@embed(\"{}\")` size (>= {} bytes) exceeds per-file cap of {} bytes",
+                raw_display, actual_len, MAX_EMBED_FILE_BYTES
+            ),
+        ));
+    }
+    let new_total = total_bytes.saturating_add(actual_len);
+    if new_total > MAX_EMBED_TOTAL_BYTES {
+        return Err((
+            "E0871",
+            format!(
+                "`@embed(\"{}\")` exceeds total embedded budget of {} bytes",
+                raw_display, MAX_EMBED_TOTAL_BYTES
+            ),
+        ));
+    }
+    *total_bytes = new_total;
+    Ok(bytes)
+}
+
 fn verify_within_sandbox(
     path: &Path,
     sandbox_root_canon: &Path,
     raw_display: &str,
 ) -> Result<(PathBuf, fs::Metadata), (&'static str, String)> {
-    // Check existence via symlink_metadata first so missing paths report E0871 distinctly.
-    if let Err(e) = fs::symlink_metadata(path) {
+    // Walk intermediate path components stepwise first so intermediate symlink escapes or
+    // symlink cycles (`ELOOP`) are always diagnosed as `E0870` security violations (not `E0871`).
+    if let Ok(rel) = path.strip_prefix(sandbox_root_canon) {
+        let mut cur = sandbox_root_canon.to_path_buf();
+        for comp in rel.components() {
+            cur.push(comp);
+            match fs::symlink_metadata(&cur) {
+                Ok(sm) => {
+                    if sm.file_type().is_symlink() {
+                        let resolved = fs::canonicalize(&cur).map_err(|e| {
+                            (
+                                "E0870",
+                                format!(
+                                    "`@embed` security violation: symlink `{}` in `{}` failed to resolve (cycle or dangling target): {}",
+                                    cur.display(),
+                                    raw_display,
+                                    e
+                                ),
+                            )
+                        })?;
+                        if !resolved.starts_with(sandbox_root_canon) {
+                            return Err((
+                                "E0870",
+                                format!(
+                                    "`@embed` security violation: symlink in `{}` escapes package sandbox `{}` -> `{}`",
+                                    raw_display,
+                                    sandbox_root_canon.display(),
+                                    resolved.display()
+                                ),
+                            ));
+                        }
+                    }
+                }
+                Err(e) if is_symlink_loop_io_err(&e) => {
+                    return Err((
+                        "E0870",
+                        format!(
+                            "`@embed` security violation: symlink cycle encountered while resolving `{}`: {}",
+                            raw_display, e
+                        ),
+                    ));
+                }
+                Err(e) => {
+                    return Err((
+                        "E0871",
+                        format!("`@embed` asset `{}` not found or unreadable: {}", raw_display, e),
+                    ));
+                }
+            }
+        }
+    } else if let Err(e) = fs::symlink_metadata(path) {
+        let code = if is_symlink_loop_io_err(&e) { "E0870" } else { "E0871" };
         return Err((
-            "E0871",
+            code,
             format!("`@embed` asset `{}` not found or unreadable: {}", raw_display, e),
         ));
     }
@@ -161,7 +270,7 @@ fn verify_within_sandbox(
         (
             "E0870",
             format!(
-                "`@embed` security violation: failed to canonicalize `{}` (broken or escaping symlink): {}",
+                "`@embed` security violation: failed to canonicalize `{}` (broken, cyclic, or escaping symlink): {}",
                 raw_display, e
             ),
         )
@@ -178,8 +287,9 @@ fn verify_within_sandbox(
         ));
     }
     let meta = fs::metadata(&canon).map_err(|e| {
+        let code = if is_symlink_loop_io_err(&e) { "E0870" } else { "E0871" };
         (
-            "E0871",
+            code,
             format!("`@embed` asset `{}` metadata unreadable: {}", raw_display, e),
         )
     })?;
@@ -263,44 +373,7 @@ fn walk_embed_dir_recursive(
                     ),
                 ));
             }
-            let flen = meta.len();
-            if flen > MAX_EMBED_FILE_BYTES {
-                return Err((
-                    "E0871",
-                    format!(
-                        "`@embed` file `{}` ({} bytes) exceeds per-file cap of {} bytes",
-                        rel_posix, flen, MAX_EMBED_FILE_BYTES
-                    ),
-                ));
-            }
-            let new_total = total_bytes.saturating_add(flen);
-            if new_total > MAX_EMBED_TOTAL_BYTES {
-                return Err((
-                    "E0871",
-                    format!(
-                        "`@embed` total embedded size ({} bytes) exceeds cap of {} bytes",
-                        new_total, MAX_EMBED_TOTAL_BYTES
-                    ),
-                ));
-            }
-            let bytes = fs::read(&child_canon).map_err(|e| {
-                (
-                    "E0871",
-                    format!("`@embed` failed to read `{}`: {}", rel_posix, e),
-                )
-            })?;
-            if bytes.len() as u64 > MAX_EMBED_FILE_BYTES {
-                return Err((
-                    "E0871",
-                    format!(
-                        "`@embed` file `{}` ({} bytes) exceeds per-file cap of {} bytes",
-                        rel_posix,
-                        bytes.len(),
-                        MAX_EMBED_FILE_BYTES
-                    ),
-                ));
-            }
-            *total_bytes = total_bytes.saturating_add(bytes.len() as u64);
+            let bytes = read_bounded_embed_file(&child_canon, &rel_posix, total_bytes)?;
             let sha = sha256_hex(&bytes);
             out.push((rel_posix, bytes, sha));
         } else {
@@ -322,23 +395,47 @@ fn attr_is_embed(a: &Attr) -> bool {
 
 fn check_non_const_embed_attrs(prog: &mut Program) {
     let mut bad_spans: Vec<(Span, &'static str)> = Vec::new();
-    for item in &prog.items {
-        let (attrs, kind_str) = match item {
-            Item::Fn(f) => (&f.attrs, "fn"),
-            Item::Record(r) => (&r.attrs, "record"),
-            Item::Enum(e) => (&e.attrs, "enum"),
-            Item::Interface(i) => (&i.attrs, "trait"),
-            Item::Impl(im) => (&im.attrs, "impl"),
-            Item::TypeAlias(t) => (&t.attrs, "type"),
-            Item::ExternFn(ef) => (&ef.attrs, "extern fn"),
-            Item::Bitfield(bf) => (&bf.attrs, "bitfield"),
-            Item::Union(u) => (&u.attrs, "union"),
-            _ => continue,
-        };
+    let mut scan_attrs = |attrs: &[Attr], kind_str: &'static str| {
         for a in attrs {
             if attr_is_embed(a) {
                 bad_spans.push((a.span, kind_str));
             }
+        }
+    };
+    for item in &prog.items {
+        match item {
+            Item::Fn(f) => scan_attrs(&f.attrs, "fn"),
+            Item::Record(r) => {
+                scan_attrs(&r.attrs, "record");
+                for fld in &r.fields {
+                    scan_attrs(&fld.attrs, "record field");
+                }
+            }
+            Item::Enum(e) => scan_attrs(&e.attrs, "enum"),
+            Item::Interface(i) => {
+                scan_attrs(&i.attrs, "trait");
+                for m in &i.methods {
+                    scan_attrs(&m.attrs, "trait method");
+                }
+            }
+            Item::Impl(im) => {
+                scan_attrs(&im.attrs, "impl");
+                for m in &im.methods {
+                    scan_attrs(&m.attrs, "impl method");
+                }
+            }
+            Item::TypeAlias(t) => scan_attrs(&t.attrs, "type"),
+            Item::ExternFn(ef) => scan_attrs(&ef.attrs, "extern fn"),
+            Item::Bitfield(bf) => scan_attrs(&bf.attrs, "bitfield"),
+            Item::Union(u) => {
+                scan_attrs(&u.attrs, "union");
+                for fld in &u.fields {
+                    scan_attrs(&fld.attrs, "union field");
+                }
+            }
+            Item::Macro(m) => scan_attrs(&m.attrs, "macro"),
+            Item::AttrDecl(ad) => scan_attrs(&ad.attrs, "attr"),
+            _ => {}
         }
     }
     for (sp, kind_str) in bad_spans {
@@ -352,6 +449,71 @@ fn check_non_const_embed_attrs(prog: &mut Program) {
             sp,
             vec!["declare `@embed(\"path.bin\") const DATA Span[UInt8]` or `@embed(\"dir/\") const ASSETS EmbedDir`".into()],
         );
+    }
+}
+
+/// Computes a deterministic, declaration-order-independent 62-bit positive `EmbedDir` handle ID
+/// from `(const_name, rel_posix, dir_sha)` so adding/reordering unrelated `@embed` directories
+/// in other packages never renumbers existing handles or invalidates cached proofs.
+fn stable_embed_dir_id(
+    const_name: &str,
+    rel_posix: &str,
+    dir_sha: &str,
+    used_ids: &BTreeSet<i64>,
+) -> i64 {
+    let mut salt: u64 = 0;
+    loop {
+        let mut h = Sha256::new();
+        h.update(b"taut_embed_dir_id_v1:");
+        h.update(const_name.as_bytes());
+        h.update(b"\0");
+        h.update(rel_posix.as_bytes());
+        h.update(b"\0");
+        h.update(dir_sha.as_bytes());
+        if salt > 0 {
+            h.update(b"\0");
+            h.update(salt.to_le_bytes());
+        }
+        let digest = h.finalize();
+        let raw = u64::from_le_bytes([
+            digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
+        ]);
+        // Mask to positive non-zero 62-bit i64 (avoid 0 and -1 sentinel).
+        let id = ((raw & 0x3FFF_FFFF_FFFF_FFFF) as i64).max(1);
+        if !used_ids.contains(&id) {
+            return id;
+        }
+        salt = salt.wrapping_add(1);
+    }
+}
+
+fn pick_hygienic_span_eq_name(prog: &Program) -> String {
+    let mut existing: BTreeSet<&str> = BTreeSet::new();
+    for item in &prog.items {
+        match item {
+            Item::Fn(f) => {
+                existing.insert(f.name.as_str());
+            }
+            Item::ExternFn(ef) => {
+                existing.insert(ef.name.as_str());
+            }
+            Item::Const(c) => {
+                existing.insert(c.name.as_str());
+            }
+            _ => {}
+        }
+    }
+    let base = "__taut_embed_span_eq_v1";
+    if !existing.contains(base) {
+        return base.to_string();
+    }
+    let mut n = 0usize;
+    loop {
+        let cand = format!("{}_{}", base, n);
+        if !existing.contains(cand.as_str()) {
+            return cand;
+        }
+        n += 1;
     }
 }
 
@@ -505,7 +667,7 @@ fn mk_self_len(sp: Span) -> Expr {
     }
 }
 
-fn synthesize_embed_dir_items(dirs: &[EmbeddedDirSpec]) -> Vec<Item> {
+fn synthesize_embed_dir_items(dirs: &[EmbeddedDirSpec], span_eq_name: &str) -> Vec<Item> {
     let sp = Span::default(); // file_id = 0 -> universally visible across all packages!
     let mut items = Vec::new();
 
@@ -518,30 +680,31 @@ fn synthesize_embed_dir_items(dirs: &[EmbeddedDirSpec]) -> Vec<Item> {
         items.extend(parsed.items);
     }
 
-    // 2. `@mem.no_heap @verify.checkfree pure fn __embed_span_eq(a Span[UInt8], b Span[UInt8]) Bool`
-    if let Ok(mut parsed) = parse_with_file_id(
+    // 2. Hygienic `@mem.no_heap @verify.checkfree pure fn <span_eq_name>(a Span[UInt8], b Span[UInt8]) Bool`
+    let helper_src = format!(
         r#"@inline
 @mem.no_heap
 @verify.checkfree
-pub pure fn __embed_span_eq(a Span[UInt8], b Span[UInt8]) Bool {
-    if a.len() != b.len() {
+pub pure fn {}(a Span[UInt8], b Span[UInt8]) Bool {{
+    if len(a) != len(b) {{
         return false
-    }
+    }}
     var i = 0
-    while i < a.len()
-        invariant 0 <= i && i <= a.len() && a.len() == b.len()
-        decreases a.len() - i
-    {
-        if a[i] != b[i] {
+    while i < len(a)
+        invariant 0 <= i && i <= len(a) && len(a) == len(b)
+        decreases len(a) - i
+    {{
+        if a[i] != b[i] {{
             return false
-        }
+        }}
         i = i + 1
-    }
+    }}
     true
-}
+}}
 "#,
-        0,
-    ) {
+        span_eq_name
+    );
+    if let Ok(mut parsed) = parse_with_file_id(&helper_src, 0) {
         for item in &mut parsed.items {
             if let Item::Fn(f) = item {
                 for attr in &mut f.attrs {
@@ -671,7 +834,7 @@ pub pure fn __embed_span_eq(a Span[UInt8], b Span[UInt8]) Bool {
         for (idx, ent) in d.entries.iter().enumerate() {
             let eq_call = Expr {
                 kind: ExprKind::Call {
-                    callee: Box::new(mk_ident("__embed_span_eq", sp)),
+                    callee: Box::new(mk_ident(span_eq_name, sp)),
                     args: vec![
                         CallArg {
                             name: None,
@@ -881,7 +1044,7 @@ pub pure fn __embed_span_eq(a Span[UInt8], b Span[UInt8]) Bool {
         for ent in &d.entries {
             let eq_call = Expr {
                 kind: ExprKind::Call {
-                    callee: Box::new(mk_ident("__embed_span_eq", sp)),
+                    callee: Box::new(mk_ident(span_eq_name, sp)),
                     args: vec![
                         CallArg {
                             name: None,
@@ -1100,6 +1263,8 @@ pub fn resolve_embedded_assets(prog: &mut Program) {
 
     let mut total_bytes: u64 = 0;
     let mut embed_dirs: Vec<EmbeddedDirSpec> = Vec::new();
+    let mut used_dir_ids: BTreeSet<i64> = BTreeSet::new();
+    let mut embedded_dir_consts: BTreeMap<String, (i64, i64)> = BTreeMap::new();
     let mut needs_embed_dir_type = false;
     let mut embedded_manifest: Vec<(u32, String, String)> = Vec::new();
     let mut diags: Vec<(&'static str, String, Span, Vec<String>)> = Vec::new();
@@ -1272,62 +1437,14 @@ pub fn resolve_embedded_assets(prog: &mut Program) {
                 set_fallback(c, wants_dir_ty);
                 continue;
             }
-            let flen = meta.len();
-            if flen > MAX_EMBED_FILE_BYTES {
-                diags.push((
-                    "E0871",
-                    format!(
-                        "`@embed(\"{}\")` size ({} bytes) exceeds per-file cap of {} bytes",
-                        raw_path, flen, MAX_EMBED_FILE_BYTES
-                    ),
-                    attr.span,
-                    Vec::new(),
-                ));
-                set_fallback(c, false);
-                continue;
-            }
-            if total_bytes.saturating_add(flen) > MAX_EMBED_TOTAL_BYTES {
-                diags.push((
-                    "E0871",
-                    format!(
-                        "`@embed(\"{}\")` exceeds total embedded budget of {} bytes",
-                        raw_path, MAX_EMBED_TOTAL_BYTES
-                    ),
-                    attr.span,
-                    Vec::new(),
-                ));
-                set_fallback(c, false);
-                continue;
-            }
-            let bytes = match fs::read(&target_canon) {
+            let bytes = match read_bounded_embed_file(&target_canon, &raw_path, &mut total_bytes) {
                 Ok(b) => b,
-                Err(e) => {
-                    diags.push((
-                        "E0871",
-                        format!("`@embed(\"{}\")` failed to read file: {}", raw_path, e),
-                        attr.span,
-                        Vec::new(),
-                    ));
+                Err((code, msg)) => {
+                    diags.push((code, msg, attr.span, Vec::new()));
                     set_fallback(c, false);
                     continue;
                 }
             };
-            if bytes.len() as u64 > MAX_EMBED_FILE_BYTES {
-                diags.push((
-                    "E0871",
-                    format!(
-                        "`@embed(\"{}\")` size ({} bytes) exceeds per-file cap of {} bytes",
-                        raw_path,
-                        bytes.len(),
-                        MAX_EMBED_FILE_BYTES
-                    ),
-                    attr.span,
-                    Vec::new(),
-                ));
-                set_fallback(c, false);
-                continue;
-            }
-            total_bytes = total_bytes.saturating_add(bytes.len() as u64);
             let sha = sha256_hex(&bytes);
             embedded_manifest.push((c.span.file_id, rel_posix, sha));
             c.value = mk_bytestr(bytes, c.value.span);
@@ -1384,9 +1501,12 @@ pub fn resolve_embedded_assets(prog: &mut Program) {
                 });
             }
             let dir_sha = format!("{:x}", dir_hasher.finalize());
+            let dir_id = stable_embed_dir_id(&c.name, &rel_posix, &dir_sha, &used_dir_ids);
+            used_dir_ids.insert(dir_id);
+            let count = entries.len() as i64;
             embedded_manifest.push((c.span.file_id, format!("{}/", rel_posix), dir_sha));
+            embedded_dir_consts.insert(c.name.clone(), (dir_id, count));
 
-            let dir_id = embed_dirs.len() as i64;
             embed_dirs.push(EmbeddedDirSpec {
                 id: dir_id,
                 entries,
@@ -1411,14 +1531,14 @@ pub fn resolve_embedded_assets(prog: &mut Program) {
     }
 
     if needs_embed_dir_type {
-        let already_defined = prog.items.iter().any(|it| {
-            matches!(
-                it,
-                Item::Record(r) if r.name == "EmbedDir"
-            ) || matches!(
-                it,
-                Item::TypeAlias(ta) if ta.name == "EmbedDir"
-            )
+        let already_defined = prog.items.iter().any(|it| match it {
+            Item::Record(r) => r.name == "EmbedDir",
+            Item::TypeAlias(ta) => ta.name == "EmbedDir",
+            Item::Enum(e) => e.name == "EmbedDir",
+            Item::Union(u) => u.name == "EmbedDir",
+            Item::Bitfield(b) => b.name == "EmbedDir",
+            Item::Interface(i) => i.name == "EmbedDir",
+            _ => false,
         });
         if already_defined {
             push_diag(
@@ -1428,8 +1548,11 @@ pub fn resolve_embedded_assets(prog: &mut Program) {
                 Span::default(),
                 Vec::new(),
             );
+            embedded_dir_consts.clear();
         } else {
-            let mut synth = synthesize_embed_dir_items(&embed_dirs);
+            embed_dirs.sort_by_key(|d| d.id);
+            let span_eq_name = pick_hygienic_span_eq_name(prog);
+            let mut synth = synthesize_embed_dir_items(&embed_dirs, &span_eq_name);
             synth.append(&mut prog.items);
             prog.items = synth;
         }
@@ -1438,4 +1561,5 @@ pub fn resolve_embedded_assets(prog: &mut Program) {
     embedded_manifest.sort();
     embedded_manifest.dedup();
     prog.embedded_assets = embedded_manifest;
+    prog.embedded_dir_consts = embedded_dir_consts;
 }

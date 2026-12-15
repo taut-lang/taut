@@ -1206,6 +1206,7 @@ pub fn load_package_with_overlays(
         target_cfg: taut_syntax::active_target_cfg(),
         target_filtered_files: loader.target_filtered_files,
         embedded_assets: Vec::new(),
+        embedded_dir_consts: BTreeMap::new(),
     };
     drop(loader.visited);
     drop(loader.loading);

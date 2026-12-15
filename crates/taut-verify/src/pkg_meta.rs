@@ -690,6 +690,15 @@ pub(crate) fn build_pkg_meta_for_scope(
             for (rel, sha) in &scope_embeds {
                 let _ = writeln!(dw, "embed:{}:{}", rel, sha);
             }
+            for item in &prog.items {
+                if let Item::Const(c) = item
+                    && (c.is_pub || c.is_pub_pkg)
+                    && is_in_scope_file(c.span.file_id)
+                    && let Some(&(did, cnt)) = prog.embedded_dir_consts.get(&c.name)
+                {
+                    let _ = writeln!(dw, "embed_dir:{}:{}:{}", c.name, did, cnt);
+                }
+            }
             dw.finish_hex()
         }
     };

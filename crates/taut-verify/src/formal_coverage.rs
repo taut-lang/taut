@@ -477,11 +477,20 @@ fn push_line_badge(map: &mut BTreeMap<usize, BTreeSet<String>>, line: usize, bad
 
 fn is_model_check_negative_control(attr: &Attr) -> bool {
     for a in &attr.args {
-        if let Some(k) = &a.key
-            && matches!(k.as_str(), "expect_fail" | "expect_violation" | "negative_control")
-            && matches!(a.value.kind, ExprKind::Bool(true))
-        {
-            return true;
+        if let Some(k) = &a.key {
+            match k.as_str() {
+                "expect_fail" | "negative_control" => {
+                    if matches!(a.value.kind, ExprKind::Bool(true)) {
+                        return true;
+                    }
+                }
+                "expect_violation" => match &a.value.kind {
+                    ExprKind::Bool(true) | ExprKind::Ident(_) => return true,
+                    ExprKind::Str(s) if !s.is_empty() => return true,
+                    _ => {}
+                },
+                _ => {}
+            }
         }
     }
     false

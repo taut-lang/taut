@@ -213,14 +213,17 @@ fn parse_leads_to_list(expr: &Expr) -> Result<Vec<(String, String)>, (Span, Stri
 pub(super) fn parse_model_check_attr(
     attr: &Attr,
     default_machine: Option<String>,
+    attached_record: Option<&str>,
     default_case: String,
     fn_ret_names: &BTreeMap<String, String>,
     fn_meta: &BTreeMap<String, (bool, usize, Span)>,
+    fn_first_param_ty: &BTreeMap<String, String>,
     fn_second_param_ty: &BTreeMap<String, String>,
     unit_enums: &BTreeMap<String, Vec<String>>,
     auto_events_out: &mut BTreeMap<String, (String, Vec<String>, Span)>,
 ) -> Result<ExecutableModelSpec, (Span, String)> {
     let mut machine = default_machine;
+    let mut explicit_machine_span: Option<Span> = None;
     let mut case_name = default_case;
     let mut init_fn: Option<String> = None;
     let mut events_fn: Option<String> = None;
@@ -249,6 +252,7 @@ pub(super) fn parse_model_check_attr(
                 machine = Some(attr_arg_name(&arg.value).ok_or_else(|| {
                     (arg.value.span, "`machine` must be a record/type name".into())
                 })?);
+                explicit_machine_span = Some(arg.value.span);
             }
             "name" | "case" => {
                 case_name = attr_arg_name(&arg.value).ok_or_else(|| {
@@ -369,56 +373,108 @@ pub(super) fn parse_model_check_attr(
                     .into(),
             )
         })?;
+    if let Some(rec_name) = attached_record
+        && machine_name != rec_name
+    {
+        return Err((
+            explicit_machine_span.unwrap_or(attr.span),
+            format!(
+                "`@verify.model_check` attached to `record {}` cannot override `machine` to `{}`",
+                rec_name, machine_name
+            ),
+        ));
+    }
     let resolved_step = step_fn.unwrap_or_else(|| format!("{}.step", machine_name));
     let init_name = if let Some(explicit) = init_fn {
         explicit
     } else {
         // Lightweight auto-discovery for `@verify.model_check` on `record` / `impl`:
-        // try `Type.init`, `Type.initial`, `Type.new`, or free `init()` returning `Type`.
-        let candidates = [
+        // require exact `() -> Machine` return signature on EVERY candidate and reject ambiguity.
+        let assoc_cands: Vec<String> = [
             format!("{}.init", machine_name),
             format!("{}.initial", machine_name),
             format!("{}.new", machine_name),
-            "init".to_string(),
-        ];
-        candidates
-            .into_iter()
-            .find(|c| {
-                fn_meta
-                    .get(c)
-                    .is_some_and(|&(is_pure, arity, _)| is_pure && arity == 0)
-                    && (c != "init"
-                        || fn_ret_names
-                            .get(c)
-                            .is_some_and(|rt| rt == &machine_name))
-            })
-            .ok_or_else(|| {
-                (
-                    attr.span,
-                    format!(
-                        "`@verify.model_check` on `{}` requires `init = <pure_fn>` or a 0-arg `pure fn init() {}` method",
-                        machine_name, machine_name
-                    ),
-                )
-            })?
+        ]
+        .into_iter()
+        .filter(|c| {
+            fn_meta
+                .get(c)
+                .is_some_and(|&(is_pure, arity, _)| is_pure && arity == 0)
+                && fn_ret_names.get(c).is_some_and(|rt| rt == &machine_name)
+        })
+        .collect();
+        if assoc_cands.len() > 1 {
+            return Err((
+                attr.span,
+                format!(
+                    "ambiguous `@verify.model_check` initializer on `{}`: multiple matching 0-arg methods {:?}; specify `init = ...` explicitly",
+                    machine_name, assoc_cands
+                ),
+            ));
+        }
+        if let Some(found) = assoc_cands.into_iter().next() {
+            found
+        } else if fn_meta
+            .get("init")
+            .is_some_and(|&(is_pure, arity, _)| is_pure && arity == 0)
+            && fn_ret_names
+                .get("init")
+                .is_some_and(|rt| rt == &machine_name)
+        {
+            "init".to_string()
+        } else {
+            return Err((
+                attr.span,
+                format!(
+                    "`@verify.model_check` on `{}` requires `init = <pure_fn>` or a 0-arg `pure fn init() {}` method",
+                    machine_name, machine_name
+                ),
+            ));
+        }
     };
     let events_name = if let Some(explicit) = events_fn {
         explicit
     } else {
-        // Lightweight auto-discovery: try `Type.events`, free `events`, OR auto-synthesize
-        // all variants when `step(self, ev EnumTy)` takes a unit `enum` event parameter!
+        // Lightweight auto-discovery: validate candidate return element type (`List[EventTy]`)
+        // and parameter type against `step(self, ev EventTy)` so unrelated free `events()`
+        // functions can never shadow or under-explore the machine's actual event domain.
+        let step_ev_ty = fn_second_param_ty.get(&resolved_step);
+        let expected_ret = step_ev_ty.map(|ev| format!("List[{}]", ev));
+        let events_sig_ok = |cand: &str| -> bool {
+            let Some(&(is_pure, arity, _)) = fn_meta.get(cand) else {
+                return false;
+            };
+            if !is_pure || (arity != 0 && arity != 1) {
+                return false;
+            }
+            if arity == 1
+                && !fn_first_param_ty
+                    .get(cand)
+                    .is_some_and(|pt| pt == &machine_name)
+            {
+                return false;
+            }
+            match (&expected_ret, fn_ret_names.get(cand)) {
+                (Some(exp), Some(actual)) => actual == exp,
+                (None, Some(actual)) => actual.starts_with("List["),
+                _ => false,
+            }
+        };
         let m_events = format!("{}.events", machine_name);
-        if fn_meta
-            .get(&m_events)
-            .is_some_and(|&(is_pure, arity, _)| is_pure && (arity == 0 || arity == 1))
-        {
+        if fn_meta.contains_key(&m_events) {
+            if !events_sig_ok(&m_events) {
+                return Err((
+                    attr.span,
+                    format!(
+                        "`{}` does not match required pure `List[Event]` signature for `{}`; fix its signature or pass `events = ...` explicitly",
+                        m_events, resolved_step
+                    ),
+                ));
+            }
             m_events
-        } else if fn_meta
-            .get("events")
-            .is_some_and(|&(is_pure, arity, _)| is_pure && (arity == 0 || arity == 1))
-        {
+        } else if events_sig_ok("events") {
             "events".to_string()
-        } else if let Some(ev_ty) = fn_second_param_ty.get(&resolved_step)
+        } else if let Some(ev_ty) = step_ev_ty
             && let Some(variants) = unit_enums.get(ev_ty)
             && !variants.is_empty()
         {
@@ -431,7 +487,7 @@ pub(super) fn parse_model_check_attr(
             return Err((
                 attr.span,
                 format!(
-                    "`@verify.model_check` on `{}` requires `events = <pure_fn>`, a `{}.events()` method, or a unit `enum` event parameter on `{}`",
+                    "`@verify.model_check` on `{}` requires `events = <pure_fn>`, a `{}.events()` returning `List[Event]`, or a unit `enum` event parameter on `{}`",
                     machine_name, machine_name, resolved_step
                 ),
             ));
@@ -639,13 +695,21 @@ fn synthesize_record_where_helpers(
 pub(super) fn check_executable_state_machines(program: &Program) -> Vec<ModelCheckCaseResult> {
     let mut fn_ret_names: BTreeMap<String, String> = BTreeMap::new();
     let mut fn_meta: BTreeMap<String, (bool, usize, Span)> = BTreeMap::new();
+    let mut fn_first_param_ty: BTreeMap<String, String> = BTreeMap::new();
     let mut fn_second_param_ty: BTreeMap<String, String> = BTreeMap::new();
     let mut known_enum_variants: BTreeSet<String> = BTreeSet::new();
     let mut unit_enums: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut record_where_counts: BTreeMap<String, usize> = BTreeMap::new();
     for item in &program.items {
         match item {
+            Item::Record(r) => {
+                record_where_counts.insert(r.name.clone(), r.where_clauses.len());
+            }
             Item::Fn(f) => {
                 fn_meta.insert(f.name.clone(), (f.is_pure, f.params.len(), f.span));
+                if let Some(p0) = f.params.first() {
+                    fn_first_param_ty.insert(f.name.clone(), p0.ty.display_name());
+                }
                 if let Some(p1) = f.params.get(1) {
                     fn_second_param_ty.insert(f.name.clone(), p1.ty.display_name());
                 }
@@ -658,6 +722,14 @@ pub(super) fn check_executable_state_machines(program: &Program) -> Vec<ModelChe
                 for m in &imp.methods {
                     let qname = format!("{}.{}", tname, m.name);
                     fn_meta.insert(qname.clone(), (m.is_pure, m.params.len(), m.span));
+                    if let Some(p0) = m.params.first() {
+                        let p0d = if p0.ty.display_name() == "Self" {
+                            tname.clone()
+                        } else {
+                            p0.ty.display_name()
+                        };
+                        fn_first_param_ty.insert(qname.clone(), p0d);
+                    }
                     if let Some(p1) = m.params.get(1) {
                         fn_second_param_ty.insert(qname.clone(), p1.ty.display_name());
                     }
@@ -708,9 +780,11 @@ pub(super) fn check_executable_state_machines(program: &Program) -> Vec<ModelChe
                         match parse_model_check_attr(
                             attr,
                             Some(tname.clone()),
+                            Some(tname.as_str()),
                             def_case.clone(),
                             &fn_ret_names,
                             &fn_meta,
+                            &fn_first_param_ty,
                             &fn_second_param_ty,
                             &unit_enums,
                             &mut auto_events,
@@ -735,9 +809,11 @@ pub(super) fn check_executable_state_machines(program: &Program) -> Vec<ModelChe
                         match parse_model_check_attr(
                             attr,
                             Some(tname.clone()),
+                            None,
                             def_case.clone(),
                             &fn_ret_names,
                             &fn_meta,
+                            &fn_first_param_ty,
                             &fn_second_param_ty,
                             &unit_enums,
                             &mut auto_events,
@@ -761,9 +837,11 @@ pub(super) fn check_executable_state_machines(program: &Program) -> Vec<ModelChe
                         match parse_model_check_attr(
                             attr,
                             None,
+                            None,
                             def_case.clone(),
                             &fn_ret_names,
                             &fn_meta,
+                            &fn_first_param_ty,
                             &fn_second_param_ty,
                             &unit_enums,
                             &mut auto_events,
@@ -821,6 +899,7 @@ pub(super) fn check_executable_state_machines(program: &Program) -> Vec<ModelChe
                         .get(&spec.machine_name)
                         .map(|v| v.as_slice())
                         .unwrap_or(&[]),
+                    record_where_counts.get(&spec.machine_name).copied().unwrap_or(0),
                 );
                 results[idx] = Some(res);
                 baseline_map.insert(spec.case_name.clone(), (spec, idx));
@@ -895,6 +974,7 @@ pub(super) fn check_executable_state_machines(program: &Program) -> Vec<ModelChe
                 .get(&spec.machine_name)
                 .map(|v| v.as_slice())
                 .unwrap_or(&[]),
+            record_where_counts.get(&spec.machine_name).copied().unwrap_or(0),
         );
         results[idx] = Some(res);
     }
@@ -1234,6 +1314,7 @@ fn explore_mir_state_machine(
     fn_meta: &BTreeMap<String, (bool, usize, Span)>,
     known_enum_variants: &BTreeSet<String>,
     record_where_fns: &[(String, String, Span)],
+    expected_where_count: usize,
 ) -> ModelCheckCaseResult {
     let expect_violation = spec.expect_violation.is_some();
     let is_paired_fault = paired_baseline.is_some() || spec.baseline.is_some();
@@ -1274,18 +1355,38 @@ fn explore_mir_state_machine(
 
     let mut state_invs: Vec<(String, String, Span)> = Vec::new();
     let mut action_invs: Vec<(String, String, Span)> = Vec::new();
+    if record_where_fns.len() != expected_where_count {
+        return mk_unknown(
+            0,
+            spec.span,
+            format!(
+                "record `{}` declares {} `where` invariant(s), but only {} executable helper(s) were synthesized; refusing incomplete model check",
+                spec.machine_name,
+                expected_where_count,
+                record_where_fns.len()
+            ),
+        );
+    }
     for (disp, helper, sp) in record_where_fns {
-        if let Some(mf) = mir.functions.iter().find(|f| f.name == *helper) {
-            if let Err(errs) = taut_mir::verify_mir_fn(mf) {
-                let joined = errs.into_iter().map(|e| e.message).collect::<Vec<_>>().join("; ");
-                return mk_unknown(
-                    0,
-                    *sp,
-                    format!("MIR IR verification failed for record where-clause `{}`: {}", disp, joined),
-                );
-            }
-            state_invs.push((disp.clone(), helper.clone(), *sp));
+        let Some(mf) = mir.functions.iter().find(|f| f.name == *helper) else {
+            return mk_unknown(
+                0,
+                *sp,
+                format!(
+                    "missing MIR function `{}` for record where-clause `{}`; refusing incomplete model check",
+                    helper, disp
+                ),
+            );
+        };
+        if let Err(errs) = taut_mir::verify_mir_fn(mf) {
+            let joined = errs.into_iter().map(|e| e.message).collect::<Vec<_>>().join("; ");
+            return mk_unknown(
+                0,
+                *sp,
+                format!("MIR IR verification failed for record where-clause `{}`: {}", disp, joined),
+            );
         }
+        state_invs.push((disp.clone(), helper.clone(), *sp));
     }
     for inv in &spec.invariants {
         match check_mir_fn_ready(mir, fn_meta, inv, &[1, 3], spec.span, "invariant") {

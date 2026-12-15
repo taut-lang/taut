@@ -924,6 +924,7 @@ impl CheckerCtx {
                 },
                 test_file_ids: Arc::new(program.test_file_ids.iter().copied().collect()),
                 file_visibility: Arc::new(program.file_visibility.clone()),
+                embedded_dir_consts: Arc::new(program.embedded_dir_consts.clone()),
             },
             smt: SmtConfigState {
                 smt_pure_fns: Arc::new(smt_pure_fns),

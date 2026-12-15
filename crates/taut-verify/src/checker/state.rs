@@ -57,6 +57,8 @@ pub(super) struct TypeDefsState {
     pub(super) lean_bridge_program: Option<Arc<Program>>,
     pub(super) test_file_ids: Arc<BTreeSet<u32>>,
     pub(super) file_visibility: Arc<Vec<FileVisibility>>,
+    /// Trusted resolver-produced `@embed` directory facts: `const_name -> (dir_id, count)`.
+    pub(super) embedded_dir_consts: Arc<BTreeMap<String, (i64, i64)>>,
 }
 
 impl TypeDefsState {
@@ -103,6 +105,7 @@ impl TypeDefsState {
             lean_bridge_program: self.lean_bridge_program.as_ref().map(Arc::clone),
             test_file_ids: Arc::clone(&self.test_file_ids),
             file_visibility: Arc::clone(&self.file_visibility),
+            embedded_dir_consts: Arc::clone(&self.embedded_dir_consts),
         }
     }
 

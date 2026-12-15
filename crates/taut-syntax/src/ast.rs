@@ -77,6 +77,10 @@ pub struct Program {
     /// sorted `(declaring_file_id, relative_posix_path, content_sha256_hex)`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub embedded_assets: Vec<(u32, String, String)>,
+    /// Trusted resolver-produced `@embed` directory handle facts:
+    /// `const_name -> (stable_dir_id, entry_count)` (populated exclusively by `taut_pkg::embed`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub embedded_dir_consts: BTreeMap<String, (i64, i64)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

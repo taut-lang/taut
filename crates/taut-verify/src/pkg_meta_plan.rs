@@ -525,6 +525,12 @@ fn compute_pkg_public_interface_digest(
             }
             Item::Const(c) if c.is_pub || c.is_pub_pkg => {
                 entries.push((format!("const:{}", c.name), format!("const:{:?}\n", c)));
+                if let Some(&(did, cnt)) = prog.embedded_dir_consts.get(&c.name) {
+                    entries.push((
+                        format!("const_embed_dir:{}", c.name),
+                        format!("embed_dir:{}:{}:{}\n", c.name, did, cnt),
+                    ));
+                }
                 collect_refs_type(&c.ty, &mut pub_roots);
                 collect_refs_expr(&c.value, &mut pub_roots);
             }
@@ -639,6 +645,37 @@ fn compute_pkg_public_interface_digest(
             for r in &te.refs {
                 if visited.insert(r.clone()) {
                     queue.push_back(r.clone());
+                }
+            }
+        }
+    }
+
+    // Include canonical package-owned `@embed(...)` asset digests and dir handle facts whenever
+    // this package exports a `pub`/`pub(pkg)` `@embed` constant OR a public pure function/contract
+    // transitively references a private `@embed` constant (add/delete/rename/edit invalidates!).
+    if !prog.embedded_assets.is_empty() || !prog.embedded_dir_consts.is_empty() {
+        let mut exposed_embed_fids: BTreeSet<u32> = BTreeSet::new();
+        for &item in pkg_items {
+            if let Item::Const(c) = item
+                && c.attrs.iter().any(|a| a.name == "embed")
+                && (c.is_pub || c.is_pub_pkg || visited.contains(&c.name))
+            {
+                exposed_embed_fids.insert(c.span.file_id);
+                if let Some(&(did, cnt)) = prog.embedded_dir_consts.get(&c.name) {
+                    entries.push((
+                        format!("exposed_embed_dir:{}", c.name),
+                        format!("embed_dir:{}:{}:{}\n", c.name, did, cnt),
+                    ));
+                }
+            }
+        }
+        if !exposed_embed_fids.is_empty() {
+            for (fid, rel, sha) in &prog.embedded_assets {
+                if exposed_embed_fids.contains(fid) {
+                    entries.push((
+                        format!("embed_asset:{}", rel),
+                        format!("embed:{}:{}\n", rel, sha),
+                    ));
                 }
             }
         }
@@ -804,6 +841,22 @@ fn compute_pkg_source_digest(
         pkg_embeds.dedup();
         for (fk, rel, sha) in pkg_embeds {
             let _ = writeln!(w, "embed:{}:{}:{}", fk, rel, sha);
+        }
+    }
+    if !prog.embedded_dir_consts.is_empty() {
+        let mut pkg_dirs: Vec<(&str, i64, i64)> = pkg_items
+            .iter()
+            .filter_map(|it| match it {
+                Item::Const(c) => prog
+                    .embedded_dir_consts
+                    .get(&c.name)
+                    .map(|&(did, cnt)| (c.name.as_str(), did, cnt)),
+                _ => None,
+            })
+            .collect();
+        pkg_dirs.sort();
+        for (cname, did, cnt) in pkg_dirs {
+            let _ = writeln!(w, "embed_dir:{}:{}:{}", cname, did, cnt);
         }
     }
     w.finish_hex()

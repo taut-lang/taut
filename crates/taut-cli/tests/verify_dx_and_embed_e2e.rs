@@ -632,3 +632,585 @@ pub fn verify_first_byte() Int
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+// =============================================================================
+// Codex R2 E2E Regressions (Part 2 R1-02..R1-06 + Part 3 #1 LLVM + #2 Span)
+// =============================================================================
+
+#[test]
+fn r2_embed_cross_package_tautmeta_invalidation_add_del_rename_edit() {
+    let dir = unique_tmp("r2_cross_pkg_tautmeta");
+    let cache_dir = dir.join("cache");
+    fs::create_dir_all(dir.join("assets_pkg/dir")).expect("mkdir assets_pkg/dir");
+    fs::create_dir_all(&cache_dir).expect("mkdir cache");
+
+    fs::write(
+        dir.join("taut.toml"),
+        "[package]\nname = \"consumer\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(dir.join("assets_pkg/dir/a.txt"), b"abc").unwrap();
+    fs::write(dir.join("assets_pkg/dir/b.txt"), b"xy").unwrap();
+    fs::write(dir.join("assets_pkg/priv.bin"), [42u8, 1, 2]).unwrap();
+
+    fs::write(
+        dir.join("assets_pkg/assets.taut"),
+        r#"
+@embed("dir/")
+pub const ASSETS EmbedDir
+
+@embed("priv.bin")
+const PRIV Span[UInt8]
+
+pub pure fn priv_head() Int
+    ensures result == 42
+{
+    PRIV[0] as Int
+}
+"#,
+    )
+    .unwrap();
+
+    let main_path = dir.join("main.taut");
+    fs::write(
+        &main_path,
+        r#"
+import assets_pkg
+
+pub fn check_assets() Int
+    ensures result == 44
+{
+    let n = assets_pkg.ASSETS.len()
+    assert n == 2 by {}
+    let h = assets_pkg.priv_head()
+    n + h
+}
+"#,
+    )
+    .unwrap();
+
+    let run_cached = || {
+        Command::new(taut_bin())
+            .current_dir(&dir)
+            .env_remove("TAUT_NO_CACHE")
+            .env_remove("TAUT_NO_DISK_CACHE")
+            .env("TAUT_CACHE_DIR", &cache_dir)
+            .args(["check", main_path.to_str().unwrap()])
+            .output()
+            .expect("cached taut check")
+    };
+
+    // 1. Cold check + warm check -> PASS (populates per-package `.tautmeta`!)
+    let o1 = run_cached();
+    assert!(
+        o1.status.success(),
+        "initial cross-package check must pass:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&o1.stdout),
+        String::from_utf8_lossy(&o1.stderr)
+    );
+    let o2 = run_cached();
+    assert!(o2.status.success(), "warm cross-package check must pass");
+
+    // 2. File ADDITION in `assets_pkg/dir/` without touching ANY `.taut` file -> MUST FAIL!
+    fs::write(dir.join("assets_pkg/dir/c.txt"), b"new").unwrap();
+    let o_add = run_cached();
+    assert!(
+        !o_add.status.success(),
+        "P0 Part 2 (R1-02): adding file to exported `@embed(\"dir/\")` MUST invalidate downstream `.tautmeta` and FAIL `ASSETS.len() == 2`!"
+    );
+
+    // 3. File DELETION back to 2 files -> PASS again!
+    fs::remove_file(dir.join("assets_pkg/dir/c.txt")).unwrap();
+    let o_del = run_cached();
+    assert!(
+        o_del.status.success(),
+        "deleting extra file back to 2 files must pass again:\nstderr={}",
+        String::from_utf8_lossy(&o_del.stderr)
+    );
+
+    // 4. File DELETION down to 1 file -> MUST FAIL!
+    fs::remove_file(dir.join("assets_pkg/dir/b.txt")).unwrap();
+    let o_del1 = run_cached();
+    assert!(
+        !o_del1.status.success(),
+        "P0 Part 2 (R1-02): deleting file from exported `@embed(\"dir/\")` MUST invalidate downstream `.tautmeta`!"
+    );
+    fs::write(dir.join("assets_pkg/dir/b.txt"), b"xy").unwrap();
+    assert!(run_cached().status.success(), "restored b.txt must pass");
+
+    // 5. File CONTENT REPLACEMENT on private `@embed("priv.bin")` read by `pub pure fn priv_head()` -> MUST FAIL!
+    fs::write(dir.join("assets_pkg/priv.bin"), [99u8, 1, 2]).unwrap();
+    let o_edit = run_cached();
+    assert!(
+        !o_edit.status.success(),
+        "P0 Part 2 (R1-02): editing private `@embed` read by exported pure fn MUST invalidate `.tautmeta`!"
+    );
+    fs::write(dir.join("assets_pkg/priv.bin"), [42u8, 1, 2]).unwrap();
+    assert!(run_cached().status.success(), "restored priv.bin must pass");
+
+    // 6. File RENAME inside `assets_pkg/dir/` (count stays 2, same byte contents, ONLY name changes!)
+    //    Capture exact initial `ASSETS.raw()` handle ID, assert it statically in `consumer`,
+    //    warm `.tautmeta`, then rename `a.txt` -> `z.txt` WITHOUT touching ANY `.taut` file -> MUST FAIL!
+    let probe_path = dir.join("probe_id.taut");
+    fs::write(
+        &probe_path,
+        "import assets_pkg\nfn main() Int { print(assets_pkg.ASSETS.raw()); 0 }\n",
+    )
+    .unwrap();
+    let probe_out = Command::new(taut_bin())
+        .current_dir(&dir)
+        .args(["run", probe_path.to_str().unwrap(), "--backend", "mir"])
+        .output()
+        .expect("probe initial ASSETS.raw()");
+    assert!(probe_out.status.success(), "probe_id failed: {}", String::from_utf8_lossy(&probe_out.stderr));
+    let initial_id = String::from_utf8_lossy(&probe_out.stdout)
+        .lines()
+        .find(|l| !l.is_empty() && l.chars().all(|c| c.is_ascii_digit()))
+        .expect("numeric initial ASSETS.raw()")
+        .to_string();
+    let _ = fs::remove_file(&probe_path);
+
+    fs::write(
+        &main_path,
+        format!(
+            r#"
+import assets_pkg
+
+pub fn check_renamed() Int
+    ensures result == 2
+{{
+    let n = assets_pkg.ASSETS.len()
+    assert n == 2 by {{}}
+    assert assets_pkg.ASSETS.raw() == {} by {{}}
+    n
+}}
+"#,
+            initial_id
+        ),
+    )
+    .unwrap();
+    let o_ren0 = run_cached();
+    assert!(
+        o_ren0.status.success(),
+        "named check before rename must pass:\nstderr={}",
+        String::from_utf8_lossy(&o_ren0.stderr)
+    );
+    let _ = run_cached(); // warm `.tautmeta`
+    fs::rename(
+        dir.join("assets_pkg/dir/a.txt"),
+        dir.join("assets_pkg/dir/z.txt"),
+    )
+    .unwrap();
+    let o_ren1 = run_cached();
+    assert!(
+        !o_ren1.status.success(),
+        "P0 Part 2 (R1-02): renaming `a.txt` -> `z.txt` inside exported `@embed(\"dir/\")` MUST invalidate downstream `.tautmeta`!"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn r2_embed_stable_dir_id_hygiene_placements_and_symlink_loop() {
+    let dir = unique_tmp("r2_embed_hygiene");
+    fs::create_dir_all(dir.join("assets")).unwrap();
+    fs::create_dir_all(dir.join("other")).unwrap();
+    fs::write(dir.join("assets/a.bin"), [1u8, 2, 3]).unwrap();
+    fs::write(dir.join("other/x.bin"), [9u8]).unwrap();
+    fs::write(dir.join("ok.bin"), [5u8]).unwrap();
+
+    // 1. P1 R1-03: Stable directory handle ID independent of earlier unrelated `@embed` declarations!
+    let p1 = dir.join("id_single.taut");
+    let p2 = dir.join("id_with_earlier.taut");
+    fs::write(
+        &p1,
+        "@embed(\"assets/\")\nconst ASSETS EmbedDir\nfn main() Int { print(ASSETS.raw()); 0 }\n",
+    )
+    .unwrap();
+    fs::write(
+        &p2,
+        "@embed(\"other/\")\nconst OTHER EmbedDir\n@embed(\"assets/\")\nconst ASSETS EmbedDir\nfn main() Int { print(ASSETS.raw()); 0 }\n",
+    )
+    .unwrap();
+    let extract_first_num = |raw: &str| -> String {
+        raw.lines()
+            .find(|l| !l.is_empty() && l.chars().all(|c| c.is_ascii_digit() || c == '-'))
+            .unwrap_or("")
+            .to_string()
+    };
+    let r1 = Command::new(taut_bin())
+        .args(["run", p1.to_str().unwrap(), "--backend", "mir"])
+        .output()
+        .expect("run id_single");
+    let r2 = Command::new(taut_bin())
+        .args(["run", p2.to_str().unwrap(), "--backend", "mir"])
+        .output()
+        .expect("run id_with_earlier");
+    assert!(r1.status.success() && r2.status.success());
+    let id1 = extract_first_num(&String::from_utf8_lossy(&r1.stdout));
+    let id2 = extract_first_num(&String::from_utf8_lossy(&r2.stdout));
+    assert!(
+        !id1.is_empty() && id1 == id2,
+        "P1 R1-03: `ASSETS.raw()` MUST be stable independent of earlier unrelated `@embed` declarations (got {} vs {})",
+        id1,
+        id2
+    );
+
+    let run_check = |file: &Path| -> (bool, String) {
+        let out = Command::new(taut_bin())
+            .args(["check", file.to_str().unwrap()])
+            .output()
+            .expect("taut check");
+        let msg = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        (out.status.success(), msg)
+    };
+
+    // 2. P1 R1-04: Non-const placements rejected with E0872 (including imports, comptime, fields, impl/trait methods, macros, attr decls)
+    let bad_placements: &[(&str, &str)] = &[
+        ("bad_import.taut", "@embed(\"ok.bin\")\nimport std.math\nfn main() Int { 0 }\n"),
+        ("bad_comptime.taut", "@embed(\"ok.bin\")\ncomptime { let x = 1; discard x }\nfn main() Int { 0 }\n"),
+        ("bad_field.taut", "record R {\n    @embed(\"ok.bin\")\n    x Int\n}\nfn main() Int { 0 }\n"),
+        ("bad_impl_m.taut", "record R { x Int }\nimpl R {\n    @embed(\"ok.bin\")\n    fn f(self) Int { self.x }\n}\nfn main() Int { 0 }\n"),
+        ("bad_trait_m.taut", "trait I {\n    @embed(\"ok.bin\")\n    fn f(self) Int\n}\nfn main() Int { 0 }\n"),
+        ("bad_attr.taut", "@embed(\"ok.bin\")\nattr my_attr()\nfn main() Int { 0 }\n"),
+    ];
+    for &(fname, src) in bad_placements {
+        let fp = dir.join(fname);
+        fs::write(&fp, src).unwrap();
+        let (ok, msg) = run_check(&fp);
+        assert!(
+            !ok && msg.contains("E0872"),
+            "P1 R1-04: `{}` MUST fail with E0872, got ok={} msg:\n{}",
+            fname,
+            ok,
+            msg
+        );
+    }
+
+    // 3. P1 R1-05: Hygienic generated symbols & complete EmbedDir namespace collision + sentinel check
+    let hyg = dir.join("hygienic_eq.taut");
+    fs::write(
+        &hyg,
+        r#"
+fn __taut_embed_span_eq_v1() Int { 42 }
+
+@embed("assets/")
+const ASSETS EmbedDir
+
+fn main() Int {
+    print(__taut_embed_span_eq_v1() + ASSETS.len())
+    0
+}
+"#,
+    )
+    .unwrap();
+    let hyg_run = Command::new(taut_bin())
+        .args(["run", hyg.to_str().unwrap(), "--backend", "mir"])
+        .output()
+        .expect("run hygienic_eq");
+    assert!(
+        hyg_run.status.success()
+            && extract_first_num(&String::from_utf8_lossy(&hyg_run.stdout)) == "43",
+        "P1 R1-05: user fn named `__taut_embed_span_eq_v1` must not collide with `@embed` helper:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&hyg_run.stdout),
+        String::from_utf8_lossy(&hyg_run.stderr)
+    );
+
+    let enum_col = dir.join("col_enum.taut");
+    fs::write(
+        &enum_col,
+        "enum EmbedDir { A }\n@embed(\"assets/\")\nconst D EmbedDir\nfn main() Int { 0 }\n",
+    )
+    .unwrap();
+    let (ok, msg) = run_check(&enum_col);
+    assert!(
+        !ok && msg.contains("E0872"),
+        "P1 R1-05: `enum EmbedDir` collision MUST emit E0872, got ok={} msg:\n{}",
+        ok,
+        msg
+    );
+
+    let iface_col = dir.join("col_iface.taut");
+    fs::write(
+        &iface_col,
+        "trait EmbedDir { fn f(self) Int }\n@embed(\"assets/\")\nconst D EmbedDir\nfn main() Int { 0 }\n",
+    )
+    .unwrap();
+    let (ok, msg) = run_check(&iface_col);
+    assert!(
+        !ok && msg.contains("E0872"),
+        "P1 R1-05: `interface EmbedDir` collision MUST emit E0872, got ok={} msg:\n{}",
+        ok,
+        msg
+    );
+
+    let plain_sentinel = dir.join("plain_sentinel.taut");
+    fs::write(
+        &plain_sentinel,
+        "const X Int = __taut_unresolved_embed\nfn main() Int { X }\n",
+    )
+    .unwrap();
+    let (ok, msg) = run_check(&plain_sentinel);
+    assert!(
+        !ok && !msg.contains("E0872"),
+        "P1 R1-05: ordinary const referring to `__taut_unresolved_embed` without `@embed` MUST NOT emit E0872, got:\n{}",
+        msg
+    );
+
+    // 4. P2 R1-06: Intermediate symlink cycle (`loop_a -> loop_b -> loop_a`) MUST emit E0870 (NOT E0871)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(dir.join("loop_b"), dir.join("loop_a")).expect("symlink loop_a");
+        symlink(dir.join("loop_a"), dir.join("loop_b")).expect("symlink loop_b");
+        let cyc = dir.join("bad_cycle.taut");
+        fs::write(
+            &cyc,
+            "@embed(\"loop_a/file.bin\")\nconst S Span[UInt8]\nfn main() Int { S.len }\n",
+        )
+        .unwrap();
+        let (ok, msg) = run_check(&cyc);
+        assert!(
+            !ok && msg.contains("E0870"),
+            "P2 R1-06: intermediate symlink cycle MUST fail with E0870 (sandbox violation), got ok={} msg:\n{}",
+            ok,
+            msg
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn r2_part3_llvm_escape_alias_chain_mixed_phi_and_span_side_effects() {
+    let dir = unique_tmp("r2_part3_llvm_span");
+    fs::write(dir.join("rom.bin"), [11u8, 22, 33]).unwrap();
+
+    // 1. Part 3 #1: 12-hop POD record alias chain written into `inout` slot inside an `sret`
+    //    function (> 8 iterations!), followed by stack-clobbering call + mixed heap/immortal phi!
+    let llvm_src = dir.join("escape_and_phi.taut");
+    fs::write(
+        &llvm_src,
+        r#"
+import std.mem.*
+
+@embed("rom.bin")
+const ROM Span[UInt8]
+
+record Pod4 {
+    a Int
+    b Int
+    c Int
+    d Int
+}
+
+fn clobber_stack(n Int) Int {
+    let x0 = n + 1
+    let x1 = x0 * 3
+    let x2 = x1 + 7
+    let x3 = x2 * 5
+    let x4 = x3 + 11
+    let x5 = x4 * 2
+    x5
+}
+
+fn twelve_hop_escape(inout out_slot Pod4, seed Int) Pod4 {
+    let a0 = Pod4 { a = seed, b = seed + 1, c = seed + 2, d = seed + 3 }
+    let a1 = a0
+    let a2 = a1
+    let a3 = a2
+    let a4 = a3
+    let a5 = a4
+    let a6 = a5
+    let a7 = a6
+    let a8 = a7
+    let a9 = a8
+    let a10 = a9
+    let a11 = a10
+    out_slot = a11
+    a0
+}
+
+fn mixed_phi_span(use_rom Bool, heap_buf Span[UInt8]) Int {
+    let chosen = if use_rom { ROM } else { heap_buf }
+    chosen.len() + (if chosen.len() > 0 { chosen[0] as Int } else { 0 })
+}
+
+fn main() Int {
+    var slot = Pod4 { a = 0, b = 0, c = 0, d = 0 }
+    let ret = twelve_hop_escape(slot, 100)
+    let clob = clobber_stack(999)
+    let m1 = mixed_phi_span(true, b"XY")
+    let m2 = mixed_phi_span(false, b"XY")
+    let sum = slot.a + slot.b + slot.c + slot.d + ret.a + ret.d + m1 + m2 + (clob - clob)
+    print(sum)
+    0
+}
+"#,
+    )
+    .unwrap();
+
+    // Expected: slot = (100+101+102+103)=406, ret.a+ret.d = 203, m1 = 3+11=14, m2 = 2+88=90 -> 713
+    for backend in ["mir", "jit", "aot"] {
+        let out = Command::new(taut_bin())
+            .args(["run", llvm_src.to_str().unwrap(), "--backend", backend])
+            .output()
+            .unwrap_or_else(|e| panic!("run escape_and_phi on {}: {}", backend, e));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "Part 3 #1 (`{}`) failed:\nstdout={}\nstderr={}",
+            backend,
+            stdout,
+            stderr
+        );
+        assert!(
+            stdout.lines().any(|l| l.trim() == "713"),
+            "Part 3 #1 (`{}`) expected 713, got:\n{}",
+            backend,
+            stdout
+        );
+    }
+
+    // 2. Part 3 #2: Side-effecting `Span { ptr = bump(), len = 3 }.len()` preserves side effects,
+    //    AND custom user-defined `Span` record with custom `fn len(self)` is NOT bypassed!
+    let span_src = dir.join("span_side_effects.taut");
+    fs::write(
+        &span_src,
+        r#"
+record Span {
+    ptr Int
+    len Int
+}
+
+impl Span {
+    pub fn len(self) Int {
+        self.len + 100
+    }
+
+    pub fn is_empty(self) Bool {
+        self.len == 999
+    }
+}
+
+fn bump(inout c Int) Int {
+    c = c + 1
+    c * 10
+}
+
+fn main() Int {
+    var c = 0
+    let s1 = Span { ptr = bump(c), len = 3 }.len()
+    let is_e1 = Span { ptr = bump(c), len = 0 }.is_empty()
+    let e1 = if is_e1 { 1 } else { 0 }
+    print(c)
+    print(s1)
+    print(e1)
+    0
+}
+"#,
+    )
+    .unwrap();
+
+    // Expected: c == 2 (both `bump` side effects executed!), s1 == 103 (custom len), e1 == 0 (custom is_empty)
+    for backend in ["mir", "jit", "aot"] {
+        let out = Command::new(taut_bin())
+            .args(["run", span_src.to_str().unwrap(), "--backend", backend])
+            .output()
+            .unwrap_or_else(|e| panic!("run span_side_effects on {}: {}", backend, e));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "Part 3 #2 (`{}`) failed:\nstdout={}\nstderr={}",
+            backend,
+            stdout,
+            stderr
+        );
+        let nums: Vec<&str> = stdout
+            .lines()
+            .filter(|l| !l.is_empty() && l.chars().all(|ch| ch.is_ascii_digit() || ch == '-'))
+            .collect();
+        assert_eq!(
+            nums,
+            vec!["2", "103", "0"],
+            "Part 3 #2 (`{}`): side effects and custom Span method must be preserved, got stdout:\n{}",
+            backend,
+            stdout
+        );
+    }
+
+    // 3. Part 3 #2b: Intrinsic-shaped `Span` (`fn len(self) { self.len }`, `fn is_empty(self) { self.len == 0 }`)
+    //    constructed via `RecordLit` with a side-effecting `ptr` expression!
+    //    Directly exercises `is_intrinsic_span_len_method == true` + `is_side_effect_free_lit` guard!
+    let intr_span_src = dir.join("intrinsic_span_side_effect.taut");
+    fs::write(
+        &intr_span_src,
+        r#"
+record Span {
+    ptr Int
+    len Int
+}
+
+impl Span {
+    pub pure fn len(self) Int {
+        self.len
+    }
+
+    pub pure fn is_empty(self) Bool {
+        self.len == 0
+    }
+}
+
+fn bump_ptr(inout c Int) Int {
+    c = c + 1
+    c * 4
+}
+
+fn main() Int {
+    var c = 0
+    let n = Span { ptr = bump_ptr(c), len = 5 }.len()
+    let is_e = Span { ptr = bump_ptr(c), len = 0 }.is_empty()
+    let e = if is_e { 1 } else { 0 }
+    print(c)
+    print(n)
+    print(e)
+    0
+}
+"#,
+    )
+    .unwrap();
+    for backend in ["mir", "jit", "aot"] {
+        let out = Command::new(taut_bin())
+            .args(["run", intr_span_src.to_str().unwrap(), "--backend", backend])
+            .output()
+            .unwrap_or_else(|e| panic!("run intrinsic_span_side_effect on {}: {}", backend, e));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "Part 3 #2b (`{}`) failed:\nstdout={}\nstderr={}",
+            backend,
+            stdout,
+            stderr
+        );
+        let nums: Vec<&str> = stdout
+            .lines()
+            .filter(|l| !l.is_empty() && l.chars().all(|ch| ch.is_ascii_digit() || ch == '-'))
+            .collect();
+        assert_eq!(
+            nums,
+            vec!["2", "5", "1"],
+            "Part 3 #2b (`{}`): intrinsic Span RecordLit `ptr` side effects MUST NOT be dropped, got stdout:\n{}",
+            backend,
+            stdout
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -68,6 +68,9 @@ pub(crate) fn compute_fn_env_index(
     for (fid, rel_path, sha) in &prog.embedded_assets {
         let _ = writeln!(w, "embed:{}:{}:{}", fid, rel_path, sha);
     }
+    for (cname, (dir_id, cnt)) in &prog.embedded_dir_consts {
+        let _ = writeln!(w, "embed_dir:{}:{}:{}", cname, dir_id, cnt);
+    }
 
     let fid_std_rel: Vec<Option<String>> = prog
         .source_files
@@ -189,6 +192,9 @@ pub(crate) fn compute_fn_env_index(
             format!("embed:{}:{}", fkey, rel_path),
             line,
         );
+    }
+    for (cname, (dir_id, cnt)) in &prog.embedded_dir_consts {
+        let _ = writeln!(user_global_w, "embed_dir:{}:{}:{}", cname, dir_id, cnt);
     }
     let fn_modifies = crate::checker::compute_program_fn_modifies(prog);
     let non_int_types = crate::pkg_digest::collect_non_int_type_names(prog);

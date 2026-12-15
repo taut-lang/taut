@@ -32,6 +32,7 @@ impl<'a> Parser<'a> {
             target_cfg: crate::active_target_cfg(),
             target_filtered_files: Default::default(),
             embedded_assets: Vec::new(),
+            embedded_dir_consts: BTreeMap::new(),
         })
     }
 
@@ -95,6 +96,12 @@ impl<'a> Parser<'a> {
             || (self.peek().kind == TokenKind::Pub
                 && self.peek_ahead_non_nl(1).kind == TokenKind::Import)
         {
+            if let Some(ea) = attrs.iter().find(|a| a.name == "embed") {
+                return Err(ParseError {
+                    message: "error[E0872]: `@embed` is only supported on immutable `const` declarations (not `import`)".into(),
+                    span: ea.span,
+                });
+            }
             let (is_pub, start) = if self.peek().kind == TokenKind::Pub {
                 let ps = self.bump().span;
                 self.skip_newlines();
@@ -220,6 +227,12 @@ impl<'a> Parser<'a> {
         if self.peek().kind == TokenKind::Comptime
             && self.peek_ahead_non_nl(1).kind == TokenKind::LBrace
         {
+            if let Some(ea) = attrs.iter().find(|a| a.name == "embed") {
+                return Err(ParseError {
+                    message: "error[E0872]: `@embed` is only supported on immutable `const` declarations (not `comptime` block)".into(),
+                    span: ea.span,
+                });
+            }
             self.bump();
             let blk = self.parse_block()?;
             return Ok(vec![Item::ComptimeBlock(blk)]);
@@ -230,6 +243,12 @@ impl<'a> Parser<'a> {
         if matches!(self.peek().kind, TokenKind::Ident(_))
             && self.peek_ahead_non_nl(1).kind == TokenKind::Bang
         {
+            if let Some(ea) = attrs.iter().find(|a| a.name == "embed") {
+                return Err(ParseError {
+                    message: "error[E0872]: `@embed` is only supported on immutable `const` declarations (not macro invocation)".into(),
+                    span: ea.span,
+                });
+            }
             let (mname, start) = self.expect_ident()?;
             self.expect(TokenKind::Bang)?;
             self.expect(TokenKind::LParen)?;

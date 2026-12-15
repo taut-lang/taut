@@ -8,7 +8,8 @@ use std::collections::BTreeMap;
 use taut_prove::smt::{SmtQuery, auto_summary_stats};
 use taut_syntax::parser::parse;
 use taut_verify::{
-    CheckConfig, TrapKind, check_program, check_program_with_config, collect_residual_traps,
+    CheckConfig, FormalCoverageOptions, TrapKind, build_formal_coverage_report, check_program,
+    check_program_with_config, collect_residual_traps,
 };
 
 fn parse_and_expand(src: &str) -> taut_syntax::Program {
@@ -32,10 +33,9 @@ pure fn complex_hash_step(x Int, k Int) Int
 }
 
 fn caller_uses_contract(a Int, b Int) Int
-    requires a >= 10 && b >= 1
+    requires a >= 10 && a <= 1000 && b >= 1 && b <= 1000
     ensures result >= a + b + 2
 {
-    assert complex_hash_step(a, b) + complex_hash_step(b, a) >= a + b + 2
     complex_hash_step(a, b) + complex_hash_step(b, a)
 }
 "#;
@@ -88,7 +88,7 @@ pure fn outer_weak(x Int) Int
 }
 
 fn goal_holder(x Int) Int
-    requires x >= 0
+    requires x >= 0 && x <= 1000
     ensures outer_weak(x) >= x + 11
 {
     0
@@ -150,10 +150,9 @@ pure fn outer_weak(x Int) Int
 }
 
 fn caller_needs_body(x Int) Int
-    requires x >= 0
+    requires x >= 0 && x <= 1000
     ensures result >= x + 11
 {
-    assert outer_weak(x) >= x + 11
     outer_weak(x)
 }
 "#;
@@ -563,4 +562,652 @@ impl DeepCounter {
         !rep_trunc.ok,
         "`@verify.model_check(max_depth = 1)` hitting depth cutoff MUST fail closed"
     );
+}
+
+// =============================================================================
+// Codex R2 Regression Suite — Permanent Fail-Closed Soundness & Correctness
+// =============================================================================
+
+#[test]
+fn r2_part1_p0_auto_opaque_guards_integer_and_refined_param_domains() {
+    // 1. Narrow unsigned parameter (`UInt8`): `ensures x >= 0 && result == 0` MUST NOT allow
+    //    Z3 to instantiate the summary axiom at `x = -1` and derive `false` -> `f_u8(1) == 2`!
+    let src_u8 = r#"
+pure fn f_u8(x UInt8) Int
+    ensures x >= 0 && result == 0
+{
+    0
+}
+
+fn bad_u8() Int
+    ensures result == 2
+{
+    f_u8(1 as UInt8)
+}
+"#;
+    let prog_u8 = parse_and_expand(src_u8);
+    let rep_u8 = check_program_with_config(
+        &prog_u8,
+        CheckConfig {
+            bypass_fn_cache: true,
+            ..CheckConfig::default()
+        },
+    );
+    assert!(
+        !rep_u8.ok,
+        "P0 soundness (R1-01): UInt8 contract summary MUST NOT become inconsistent on negative SMT Ints!"
+    );
+
+    // 1b. Direct SmtQuery check proving Stage-1 auto-opaque guards `UInt8` domain [0, 255]
+    //     so `f_u8(1) == 2` is REFUTED (not proved via inconsistent negative instantiation!).
+    let mut u8_pure = BTreeMap::new();
+    let mut u8_goal = None;
+    let probe_u8 = parse(
+        r#"
+pure fn f_u8(x UInt8) Int
+    ensures x >= 0 && result == 0
+{ 0 }
+fn g() Int
+    ensures f_u8(1) == 2
+{ 0 }
+"#,
+    )
+    .expect("parse direct u8 probe");
+    for item in &probe_u8.items {
+        if let taut_syntax::Item::Fn(fd) = item {
+            if fd.name == "f_u8" {
+                u8_pure.insert("f_u8".into(), fd.clone());
+            } else if fd.name == "g" {
+                u8_goal = fd.ensures.first().cloned();
+            }
+        }
+    }
+    let mut q_u8 = SmtQuery::new(u8_pure);
+    q_u8.set_goal_expr(&u8_goal.unwrap(), &BTreeMap::new()).unwrap();
+    assert_ne!(
+        q_u8.solve(),
+        taut_prove::smt::SmtOutcome::Proved,
+        "P0 R1-01 direct SmtQuery: `f_u8(1) == 2` MUST NOT be proved via unguarded Stage-1 axiom!"
+    );
+
+    // 2. Signed 64-bit `Int` parameter: `L0Fast` proves `x >= i64::MIN` from `Interval::FULL_I64`;
+    //    unguarded universal summary would instantiate at `x = i64::MIN - 1` and derive `false`!
+    let src_i64 = r#"
+pure fn f_i64(x Int) Int
+    ensures x >= -9223372036854775808 && result == 0
+{
+    0
+}
+
+fn bad_i64() Int
+    ensures result == 2
+{
+    f_i64(1)
+}
+"#;
+    let prog_i64 = parse_and_expand(src_i64);
+    let rep_i64 = check_program_with_config(
+        &prog_i64,
+        CheckConfig {
+            bypass_fn_cache: true,
+            ..CheckConfig::default()
+        },
+    );
+    assert!(
+        !rep_i64.ok,
+        "P0 soundness (R1-01): Int (i64) contract summary MUST guard [i64::MIN, i64::MAX]!"
+    );
+
+    // 3. Transitive refined type alias (`Tiny -> Small -> UInt8`):
+    //    callee guarantees `x >= 10 && x <= 100 && result == 0`; bogus claim MUST fail,
+    //    while valid caller `ensures result == 0` MUST pass!
+    let src_alias_bad = r#"
+type Small = UInt8 where self <= 100
+type Tiny = Small where self >= 10
+
+pure fn f_tiny(x Tiny) Int
+    ensures x >= 10 && x <= 100 && result == 0
+{
+    0
+}
+
+fn bad_tiny(v Tiny) Int
+    ensures result == 2
+{
+    f_tiny(v)
+}
+"#;
+    let prog_ab = parse_and_expand(src_alias_bad);
+    let rep_ab = check_program_with_config(
+        &prog_ab,
+        CheckConfig {
+            bypass_fn_cache: true,
+            ..CheckConfig::default()
+        },
+    );
+    assert!(
+        !rep_ab.ok,
+        "P0 soundness (R1-01): transitive refined type alias summary MUST NOT prove false claim!"
+    );
+
+    let src_alias_ok = r#"
+type Small = UInt8 where self <= 100
+type Tiny = Small where self >= 10
+
+pure fn f_tiny(x Tiny) Int
+    ensures x >= 10 && x <= 100 && result == 0
+{
+    0
+}
+
+fn ok_tiny(v Tiny) Int
+    ensures result == 0
+{
+    f_tiny(v)
+}
+"#;
+    let prog_ao = parse_and_expand(src_alias_ok);
+    let rep_ao = check_program_with_config(
+        &prog_ao,
+        CheckConfig {
+            bypass_fn_cache: true,
+            ..CheckConfig::default()
+        },
+    );
+    assert!(
+        rep_ao.ok,
+        "positive control with transitive refined alias must pass; diags: {:?}",
+        rep_ao.diagnostics
+    );
+}
+
+#[test]
+fn r2_part1_p0_nested_quantifier_capture_avoiding_and_loop_guards() {
+    // 1. P0 R1-02: inner binder `n` shadows outer free variable `n` appearing in outer range `0..n`.
+    //    Coalescing into `(forall ((i Int) (n Int)) (=> (and (<= 0 i) (< i n) (<= 0 n) (< n 1)) false))`
+    //    was vacuously true! Must fail closed (refuted)!
+    let src_capture = r#"
+fn bad_nested_capture(n Int) Int
+    requires n == 1
+    ensures forall i in 0..n { forall n in 0..1 { false } }
+{
+    0
+}
+"#;
+    let prog_cap = parse_and_expand(src_capture);
+    let rep_cap = check_program_with_config(
+        &prog_cap,
+        CheckConfig {
+            bypass_fn_cache: true,
+            ..CheckConfig::default()
+        },
+    );
+    assert!(
+        !rep_cap.ok,
+        "P0 soundness (R1-02): nested shadowed quantifier `forall i in 0..n {{ forall n in 0..1 {{ false }} }}` MUST FAIL!"
+    );
+
+    // 2. Positive control: non-capturing nested quantifier still verifies cleanly.
+    let src_ok = r#"
+fn ok_nested(n Int) Int
+    requires n >= 1
+    ensures forall i in 0..n { forall j in 0..2 { i >= 0 && j >= 0 } }
+{
+    0
+}
+"#;
+    let prog_ok = parse_and_expand(src_ok);
+    let rep_ok = check_program(&prog_ok);
+    assert!(
+        rep_ok.ok,
+        "valid nested quantifier must still verify; diags: {:?}",
+        rep_ok.diagnostics
+    );
+
+    // 3. P2 R1-06: bounded expanding array `xs[i] <= xs[i + 1]` and ghost-view loop
+    //    `m.get(i) > 0 => m.get(i + 1) > 0` MUST NOT emit auto `:pattern` matching loops!
+    let src_loop = parse(
+        r#"
+fn probe(xs List[Int], n Int) Int
+    requires forall i in 0..n { xs[i] <= xs[i + 1] }
+{ 0 }
+"#,
+    )
+    .expect("parse bounded array loop probe");
+    let req0 = match &src_loop.items[0] {
+        taut_syntax::Item::Fn(fd) => fd.requires[0].clone(),
+        _ => unreachable!(),
+    };
+    let mut q = SmtQuery::new(BTreeMap::new());
+    q.declare_int("n");
+    q.declare_int("__len__xs");
+    q.declare_int_array("__arr__xs");
+    let empty = BTreeMap::new();
+    q.set_goal_expr(&req0, &empty).expect("set bounded loop goal");
+    let smt = q.render_smtlib().expect("render smtlib");
+    let goal_pos = smt.rfind("(assert (not ").expect("goal assertion");
+    assert!(
+        !smt[goal_pos..].contains(":pattern"),
+        "bounded expanding array quantifier `xs[i] <= xs[i + 1]` must NOT emit `:pattern`:\n{}",
+        &smt[goal_pos..]
+    );
+
+    // Ghost-view expanding lookup (`m.get(i)` paired with `m.get(i + 1)`)
+    let src_ghost = parse(
+        r#"
+fn probe_ghost(m GhostMap[Int, Int]) Int
+    requires forall i Int { m.get(i) > 0 => m.get(i + 1) > 0 }
+{ 0 }
+"#,
+    )
+    .expect("parse ghost loop probe");
+    let req_g = match &src_ghost.items[0] {
+        taut_syntax::Item::Fn(fd) => fd.requires[0].clone(),
+        _ => unreachable!(),
+    };
+    let mut qg = SmtQuery::new(BTreeMap::new());
+    qg.declare_int_array("m");
+    qg.set_goal_expr(&req_g, &empty).expect("set ghost loop goal");
+    let smt_g = qg.render_smtlib().expect("render ghost smtlib");
+    let gpos = smt_g.rfind("(assert (not ").expect("ghost goal assertion");
+    assert!(
+        !smt_g[gpos..].contains(":pattern"),
+        "expanding ghost-map quantifier `m.get(i) > 0 => m.get(i + 1) > 0` must NOT emit `:pattern`:\n{}",
+        &smt_g[gpos..]
+    );
+}
+
+#[test]
+fn r2_part1_p1_model_check_record_init_events_override_and_coverage() {
+    // 1. P1 R1-03: unrelated free `events() List[Int]` MUST NOT shadow unit-enum synthesis on a
+    //    buggy `@verify.model_check record`!
+    let src_shadow = r#"
+import std.verify
+
+pure fn events() List[Int] {
+    []
+}
+
+enum Ev {
+    Boom
+}
+
+@verify.model_check
+record BuggyWithUnrelatedEvents {
+    x Int
+    where x >= 0 && x <= 3
+}
+
+impl BuggyWithUnrelatedEvents {
+    pub pure fn init() BuggyWithUnrelatedEvents {
+        BuggyWithUnrelatedEvents { x = 0 }
+    }
+
+    pub pure fn step(self, ev Ev) Result[BuggyWithUnrelatedEvents, Int] {
+        match ev {
+            Ev.Boom => if self.x < 3 { Ok(BuggyWithUnrelatedEvents { x = self.x + 1 }) } else { Ok(BuggyWithUnrelatedEvents { x = 3 }) },
+        }
+    }
+
+    pub pure fn invariant(self) Bool {
+        self.x <= 1
+    }
+}
+"#;
+    let prog_shadow = parse_and_expand(src_shadow);
+    let rep_shadow = check_program(&prog_shadow);
+    assert!(
+        !rep_shadow.ok,
+        "P1 R1-03: unrelated free `events() List[Int]` MUST NOT hide invariant violation!"
+    );
+
+    // 2. P1 R1-03: ambiguous multiple matching associated initializers (`init` + `new`) MUST fail closed!
+    let src_ambig = r#"
+import std.verify
+
+enum Ev2 {
+    Tick
+}
+
+@verify.model_check
+record AmbigInit {
+    x Int
+    where x >= 0 && x <= 1
+}
+
+impl AmbigInit {
+    pub pure fn init() AmbigInit {
+        AmbigInit { x = 0 }
+    }
+
+    pub pure fn new() AmbigInit {
+        AmbigInit { x = 1 }
+    }
+
+    pub pure fn step(self, ev Ev2) Result[AmbigInit, Int] {
+        match ev {
+            Ev2.Tick => Ok(self),
+        }
+    }
+}
+"#;
+    let prog_ambig = parse_and_expand(src_ambig);
+    let rep_ambig = check_program(&prog_ambig);
+    assert!(
+        !rep_ambig.ok,
+        "P1 R1-03: ambiguous `init()` + `new()` on `@verify.model_check record` MUST fail closed!"
+    );
+
+    // 3. P1 R1-04: `@verify.model_check(machine = Other)` on `record Foo` MUST fail closed!
+    let src_override = r#"
+import std.verify
+
+enum Ev3 {
+    Step
+}
+
+record Other {
+    y Int
+}
+
+impl Other {
+    pub pure fn init() Other { Other { y = 0 } }
+    pub pure fn step(self, ev Ev3) Result[Other, Int] { match ev { Ev3.Step => Ok(self) } }
+}
+
+@verify.model_check(machine = Other)
+record Foo {
+    x Int
+    where x >= 0
+}
+"#;
+    let prog_ov = parse_and_expand(src_override);
+    let rep_ov = check_program(&prog_ov);
+    assert!(
+        !rep_ov.ok,
+        "P1 R1-04: `@verify.model_check(machine = Other)` on `record Foo` MUST fail closed!"
+    );
+
+    // 4. P2 R1-07: `@verify.model_check(expect_violation = "inv")` on `record` classifies as
+    //    `model_check_negative_controls == 1` and `model_check_safety == 0`!
+    let src_neg = r#"
+import std.verify
+
+enum NegEv {
+    Go
+}
+
+@verify.model_check(expect_violation = "ExpectedFailMachine.invariant")
+record ExpectedFailMachine {
+    x Int
+    where x >= 0 && x <= 3
+}
+
+impl ExpectedFailMachine {
+    pub pure fn init() ExpectedFailMachine {
+        ExpectedFailMachine { x = 0 }
+    }
+
+    pub pure fn step(self, ev NegEv) Result[ExpectedFailMachine, Int] {
+        match ev {
+            NegEv.Go => if self.x < 3 { Ok(ExpectedFailMachine { x = self.x + 1 }) } else { Ok(ExpectedFailMachine { x = 3 }) },
+        }
+    }
+
+    pub pure fn invariant(self) Bool {
+        self.x <= 1
+    }
+}
+"#;
+    let prog_neg = parse_and_expand(src_neg);
+    let rep_neg = check_program(&prog_neg);
+    assert!(
+        rep_neg.ok,
+        "expected-violation negative control record must verify; diags: {:?}",
+        rep_neg.diagnostics
+    );
+    let cov = build_formal_coverage_report(
+        &prog_neg,
+        &rep_neg,
+        &FormalCoverageOptions {
+            target: "neg".into(),
+            include_std: false,
+            include_test_files: true,
+        },
+    );
+    assert_eq!(
+        cov.trust_boundary_summary.model_check_negative_controls, 1,
+        "P2 R1-07: string-valued `expect_violation` on record must count as negative control: {:?}",
+        cov.trust_boundary_summary
+    );
+    assert_eq!(
+        cov.trust_boundary_summary.model_check_safety, 0,
+        "P2 R1-07: negative control must NOT be counted as safety proof: {:?}",
+        cov.trust_boundary_summary
+    );
+}
+
+#[test]
+fn r2_part1_p2_auto_opaque_stage2_strict_one_level_unfolding() {
+    // Caller references BOTH `outer_f(x)` AND `inner_g(x)`, where `outer_f` calls `inner_g`.
+    // `outer_f` has weak contract `result >= 0`; `inner_g` has strong contract `result >= x + 5`.
+    // Stage 1 fails (`outer_f` weak); Stage 2 unfolds `outer_f` ONLY while keeping `inner_g` opaque!
+    let src = parse(
+        r#"
+pure fn inner_g(x Int) Int
+    requires x >= 0 && x <= 1000
+    ensures result >= x + 5
+{
+    let t = (x * 11 + 3) % 41
+    let a = if t < 0 { -t } else { t }
+    x + 5 + a
+}
+
+pure fn outer_f(x Int) Int
+    requires x >= 0 && x <= 1000
+    ensures result >= 0
+{
+    inner_g(x) + 1
+}
+
+fn holder(x Int) Int
+    requires x >= 0 && x <= 1000
+    ensures outer_f(x) + inner_g(x) >= x + x + 11
+{
+    0
+}
+"#,
+    )
+    .expect("parse stage2 overlap");
+    let mut pure_fns = BTreeMap::new();
+    let mut req0 = None;
+    let mut ens0 = None;
+    for item in &src.items {
+        if let taut_syntax::Item::Fn(fd) = item {
+            if fd.name == "inner_g" || fd.name == "outer_f" {
+                pure_fns.insert(fd.name.clone(), fd.clone());
+            } else if fd.name == "holder" {
+                req0 = fd.requires.first().cloned();
+                ens0 = fd.ensures.first().cloned();
+            }
+        }
+    }
+    let mut q = SmtQuery::new(pure_fns);
+    q.declare_int("x");
+    let empty = BTreeMap::new();
+    q.add_premise_expr(&req0.unwrap(), &empty).unwrap();
+    q.set_goal_expr(&ens0.unwrap(), &empty).unwrap();
+    let before = auto_summary_stats();
+    let out = q.solve();
+    let after = auto_summary_stats();
+    assert_eq!(out, taut_prove::smt::SmtOutcome::Proved);
+    assert!(
+        after.1 > before.1,
+        "P2 R1-05: overlapping `outer_f -> inner_g` must discharge in Stage 2 with `inner_g` kept opaque (before={:?}, after={:?})",
+        before,
+        after
+    );
+}
+
+#[test]
+fn r2_part2_p0_forged_embed_dir_cannot_impersonate_compiler_embed() {
+    // Exact Codex Part 2 R1-01 attack: user defines `@distinct type EmbedDir = Int` with a
+    // tautological implication `self.raw() == 0 => 7 == 7` on `len(self)`.
+    // Verifier MUST NOT seed `FAKE.len() == 7` from syntactic `EmbedDir.from(...)` scraping!
+    let src = r#"
+@distinct type EmbedDir = Int
+
+impl EmbedDir {
+    pub pure fn len(self) Int
+        ensures self.raw() == 0 => 7 == 7
+    {
+        0
+    }
+}
+
+const FAKE EmbedDir = EmbedDir.from(0)
+
+fn forged_claim() Int
+    ensures result == 7
+{
+    FAKE.len()
+}
+"#;
+    let prog = parse_and_expand(src);
+    let rep = check_program(&prog);
+    assert!(
+        !rep.ok,
+        "P0 Part 2 (R1-01): forged user `EmbedDir` with `self.raw() == 0 => 7 == 7` MUST NOT prove `FAKE.len() == 7`!"
+    );
+}
+
+#[test]
+fn r2_part3_trap_report_generics_types_record_update_and_index_mut() {
+    let src = r#"
+import std.ops
+
+record Pt {
+    x Float
+    y Float
+    count Int
+}
+
+record CustomBuf {
+    vals List[Int]
+}
+
+impl ops.Index for CustomBuf {
+    type Key = Int
+    type Output = Int
+    pure fn index(self, key Int) Int {
+        if key >= 0 && key < self.vals.len() { self.vals[key] } else { 0 }
+    }
+}
+
+impl ops.IndexMut for CustomBuf {
+    fn index_set(inout self, key Int, val Int) {
+        if key >= 0 && key < self.vals.len() {
+            self.vals[key] = val
+        }
+    }
+}
+
+fn narrow_generic[T](x T) UInt8 {
+    x as UInt8
+}
+
+fn call_generics(a UInt8, b Int) Int {
+    let u1 = narrow_generic[UInt8](a)
+    let u2 = narrow_generic[Int](b)
+    wrapping { (u1 as Int) + (u2 as Int) }
+}
+
+fn float_and_field_cast(p Pt) UInt8 {
+    let fsum = p.x + p.y
+    discard fsum
+    p.count as UInt8
+}
+
+fn update_with_trap(p Pt, xs List[Int], i Int) Pt {
+    Pt { ..p, count = xs[i] }
+}
+
+fn builtin_and_custom_assign(inout xs List[Int], inout buf CustomBuf, i Int) {
+    xs[i] = 1
+    buf[i] = 2
+}
+"#;
+    let prog = parse_and_expand(src);
+    let cfg = CheckConfig {
+        strict_overflow: true,
+        bypass_fn_cache: true,
+        ..CheckConfig::default()
+    };
+    let rep = check_program_with_config(&prog, cfg);
+    let trap_rep = collect_residual_traps(&prog, &rep, false);
+
+    // 1. Part 3 #3: generic proof isolation — `narrow_generic[Int]` MUST report residual NarrowingCast,
+    //    while `narrow_generic[UInt8]` MUST NOT bleed across instantiations!
+    assert!(
+        trap_rep.residual_traps.iter().any(|s| {
+            s.function.contains("narrow_generic")
+                && s.function.contains("Int")
+                && s.kind == TrapKind::NarrowingCast
+        }),
+        "Part 3 #3: expected residual NarrowingCast for `narrow_generic[Int]`, got: {:?}",
+        trap_rep.residual_traps
+    );
+    assert!(
+        !trap_rep.residual_traps.iter().any(|s| {
+            s.function.contains("narrow_generic")
+                && s.function.contains("UInt8")
+                && s.kind == TrapKind::NarrowingCast
+        }),
+        "Part 3 #3: `narrow_generic[UInt8]` should be eliminated (no residual NarrowingCast), got: {:?}",
+        trap_rep.residual_traps
+    );
+
+    // 2. Part 3 #4: Float fields `p.x + p.y` MUST NOT emit IntOverflow, while `p.count as UInt8`
+    //    MUST emit NarrowingCast!
+    assert!(
+        !trap_rep
+            .residual_traps
+            .iter()
+            .any(|s| s.function == "float_and_field_cast" && s.kind == TrapKind::IntOverflow),
+        "Part 3 #4: float addition `p.x + p.y` must NOT report IntOverflow: {:?}",
+        trap_rep.residual_traps
+    );
+    assert!(
+        trap_rep
+            .residual_traps
+            .iter()
+            .any(|s| s.function == "float_and_field_cast" && s.kind == TrapKind::NarrowingCast),
+        "Part 3 #4: `p.count as UInt8` MUST report residual NarrowingCast: {:?}",
+        trap_rep.residual_traps
+    );
+
+    // 3. Part 3 #5: `ExprKind::RecordUpdate` MUST visit replacement fields (`xs[i]`)!
+    assert!(
+        trap_rep
+            .residual_traps
+            .iter()
+            .any(|s| s.function == "update_with_trap" && s.kind == TrapKind::BoundsCheck),
+        "Part 3 #5: `RecordUpdate` must report nested `BoundsCheck` on `xs[i]`: {:?}",
+        trap_rep.residual_traps
+    );
+
+    // 4. Part 3 #6a: builtin `xs[i] = 1` reports BoundsCheck (`index[]=`), while custom `IndexMut`
+    //    `buf[i] = 2` does NOT emit a spurious builtin BoundsCheck!
+    let assign_bounds: Vec<_> = trap_rep
+        .residual_traps
+        .iter()
+        .filter(|s| s.function == "builtin_and_custom_assign" && s.kind == TrapKind::BoundsCheck)
+        .collect();
+    assert_eq!(
+        assign_bounds.len(),
+        1,
+        "Part 3 #6a: expected exactly 1 builtin `BoundsCheck` (`xs[i] = 1`) and 0 for custom `IndexMut` `buf[i] = 2`, got: {:?}",
+        assign_bounds
+    );
+    assert_eq!(assign_bounds[0].op, "index[]=");
 }
