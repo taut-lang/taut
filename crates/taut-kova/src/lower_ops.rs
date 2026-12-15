@@ -405,8 +405,10 @@ pub(crate) fn emit_scalar_or_mem_inst(
                         .or_else(|| ctx.f.val_types.get(dst).and_then(|t| t.int_spec()))
                         .or_else(|| ctx.f.val_int_widths.get(dst).copied());
                     let shift_bits = narrow.map(|(b, _)| b as i64).unwrap_or(64);
-                    let need_shift_check = ctx.opts.checked_overflow
-                        && !*proved_no_overflow
+                    // Shift-count bounds (`unsigned(k) >= operand_width`) trap unconditionally in
+                    // MIR regardless of `checked_overflow`, and may only be elided when proved safe
+                    // by the verifier (`proved_no_overflow` / `proved_no_overflow_vals`).
+                    let need_shift_check = !*proved_no_overflow
                         && !ctx.f.proved_no_overflow_vals.contains(dst);
                     if need_shift_check {
                         *ctx.ovf_ops += 1;
@@ -901,6 +903,86 @@ pub(crate) fn emit_saturating_int_op(
             format!("extern fn @{}(i64, i64) -> (i64) cc(c)", sym),
         );
         let _ = writeln!(body_out, "    {} = call.i64 @{}({}, {})", dreg, sym, lc, rc);
+    }
+    emitted_tys.insert(dst, KirScalar::I64);
+}
+
+/// Emit width-preserving integer bit-rotation (`.rotl` / `.rotr`) directly in KIR.
+/// Uses `intrin.{rotl,rotr}.i64` for 64-bit values and exact portable `trunc`/`zext`/`shl`/`lshr`
+/// rotation for narrow integers (`Int8`/`UInt8`/`Int16`/`UInt16`/`Int32`/`UInt32`), matching
+/// `taut-mir/src/eval_builtins.rs` bit-for-bit across all 8 integer widths and all 6 Kova targets.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_bitop_rot(
+    f: &MirFunction,
+    body_out: &mut String,
+    next_tmp: &mut dyn FnMut(&str) -> String,
+    used_bcast: &mut bool,
+    emitted_tys: &mut BTreeMap<MirVal, KirScalar>,
+    dst: MirVal,
+    is_left: bool,
+    receiver: MirVal,
+    count: MirVal,
+) {
+    let x = coerce_reg(
+        body_out,
+        next_tmp,
+        used_bcast,
+        reg_name(receiver),
+        emitted_tys.get(&receiver).copied().unwrap_or(KirScalar::I64),
+        KirScalar::I64,
+    );
+    let n = coerce_reg(
+        body_out,
+        next_tmp,
+        used_bcast,
+        reg_name(count),
+        emitted_tys.get(&count).copied().unwrap_or(KirScalar::I64),
+        KirScalar::I64,
+    );
+    let (bits, signed) = f
+        .val_types
+        .get(&dst)
+        .and_then(|t| t.int_spec())
+        .or_else(|| f.val_int_widths.get(&dst).copied())
+        .or_else(|| f.val_types.get(&receiver).and_then(|t| t.int_spec()))
+        .or_else(|| f.val_int_widths.get(&receiver).copied())
+        .unwrap_or((64, true));
+    let dreg = reg_name(dst);
+    if matches!(bits, 8 | 16 | 32) {
+        let w = bits as i64;
+        let mask = w - 1;
+        let tr0 = next_tmp("rottr0");
+        let xm = next_tmp("rotxm");
+        let cm = next_tmp("rotcm");
+        let cw = next_tmp("rotcw");
+        let k = next_tmp("rotk");
+        let sub = next_tmp("rotsub");
+        let inv = next_tmp("rotinv");
+        let p1 = next_tmp("rotp1");
+        let p2 = next_tmp("rotp2");
+        let raw = next_tmp("rotraw");
+        let tr1 = next_tmp("rottr1");
+        let ext = if signed { "sext" } else { "zext" };
+        let _ = writeln!(body_out, "    {} = trunc.i{} {}", tr0, bits, x);
+        let _ = writeln!(body_out, "    {} = zext.i64 {}", xm, tr0);
+        let _ = writeln!(body_out, "    {} = const.i64 {}", cm, mask);
+        let _ = writeln!(body_out, "    {} = const.i64 {}", cw, w);
+        let _ = writeln!(body_out, "    {} = and.i64 {}, {}", k, n, cm);
+        let _ = writeln!(body_out, "    {} = sub.i64 {}, {}", sub, cw, k);
+        let _ = writeln!(body_out, "    {} = and.i64 {}, {}", inv, sub, cm);
+        if is_left {
+            let _ = writeln!(body_out, "    {} = shl.i64 {}, {}", p1, xm, k);
+            let _ = writeln!(body_out, "    {} = lshr.i64 {}, {}", p2, xm, inv);
+        } else {
+            let _ = writeln!(body_out, "    {} = lshr.i64 {}, {}", p1, xm, k);
+            let _ = writeln!(body_out, "    {} = shl.i64 {}, {}", p2, xm, inv);
+        }
+        let _ = writeln!(body_out, "    {} = or.i64 {}, {}", raw, p1, p2);
+        let _ = writeln!(body_out, "    {} = trunc.i{} {}", tr1, bits, raw);
+        let _ = writeln!(body_out, "    {} = {}.i64 {}", dreg, ext, tr1);
+    } else {
+        let intr = if is_left { "rotl" } else { "rotr" };
+        let _ = writeln!(body_out, "    {} = intrin.{}.i64 {}, {}", dreg, intr, x, n);
     }
     emitted_tys.insert(dst, KirScalar::I64);
 }

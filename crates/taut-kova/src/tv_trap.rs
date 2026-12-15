@@ -525,6 +525,60 @@ pub(crate) fn mir_shift_trap(r: &BvExpr, width: Option<(u8, bool)>) -> BvExpr {
     BvExpr::Cmp("bvuge", Box::new(r.clone()), Box::new(BvExpr::Const(shift_bits))).simplify()
 }
 
+/// Exact `QF_BV` specification for width-preserving integer bit-rotation (`.rotl` / `.rotr`)
+/// matching `taut-mir/src/eval_builtins.rs` across `Int8..UInt64`.
+pub(crate) fn mir_rot_op(
+    is_left: bool,
+    x: &BvExpr,
+    n: &BvExpr,
+    width: Option<(u8, bool)>,
+) -> BvExpr {
+    let (bits, signed) = width.unwrap_or((64, true));
+    let w = if matches!(bits, 8 | 16 | 32) { bits as i64 } else { 64 };
+    let mask = w - 1;
+    let base = if matches!(bits, 8 | 16 | 32) {
+        BvExpr::CastInt {
+            expr: Box::new(x.clone()),
+            bits,
+            signed: false,
+        }
+        .simplify()
+    } else {
+        x.clone()
+    };
+    let k = BvExpr::Bin("bvand", Box::new(n.clone()), Box::new(BvExpr::Const(mask))).simplify();
+    let inv = BvExpr::Bin(
+        "bvand",
+        Box::new(BvExpr::Bin("bvsub", Box::new(BvExpr::Const(w)), Box::new(k.clone()))),
+        Box::new(BvExpr::Const(mask)),
+    )
+    .simplify();
+    let raw = if is_left {
+        BvExpr::Bin(
+            "bvor",
+            Box::new(BvExpr::Bin("bvshl", Box::new(base.clone()), Box::new(k))),
+            Box::new(BvExpr::Bin("bvlshr", Box::new(base), Box::new(inv))),
+        )
+    } else {
+        BvExpr::Bin(
+            "bvor",
+            Box::new(BvExpr::Bin("bvlshr", Box::new(base.clone()), Box::new(k))),
+            Box::new(BvExpr::Bin("bvshl", Box::new(base), Box::new(inv))),
+        )
+    }
+    .simplify();
+    if matches!(bits, 8 | 16 | 32) {
+        BvExpr::CastInt {
+            expr: Box::new(raw),
+            bits,
+            signed,
+        }
+        .simplify()
+    } else {
+        raw
+    }
+}
+
 /// Exact `QF_BV` specification for width- and signedness-preserving saturating integer arithmetic
 /// (`saturating_add` / `saturating_sub` / `saturating_mul`) across `Int8..UInt64`.
 pub(crate) fn mir_saturating_op(

@@ -712,6 +712,33 @@ pub(crate) fn validate_module_extern_call_sigs(kir_text: &str) -> Result<(), Str
     Ok(())
 }
 
+/// Recognizes a KIR basic-block header (`<ident>:` or `<ident>(<typed params>):`) without
+/// rejecting labels starting with instruction prefixes such as `bridge():` or `jmp_target:`.
+pub(crate) fn parse_kir_block_label(line: &str) -> Option<&str> {
+    let hdr = line.strip_suffix(':')?.trim();
+    if hdr.is_empty() || hdr.contains('=') {
+        return None;
+    }
+    let (lbl, rest) = match hdr.find('(') {
+        Some(idx) => (&hdr[..idx], Some(&hdr[idx..])),
+        None => (hdr, None),
+    };
+    if lbl.is_empty()
+        || !lbl
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+        || lbl.bytes().next().is_some_and(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    if let Some(params) = rest
+        && !params.ends_with(')')
+    {
+        return None;
+    }
+    Some(lbl)
+}
+
 /// Fail-closed check (`DEF-173`): rejects any KIR function whose entry path unconditionally calls
 /// itself (`call.* @self(...)` or `tailcall.* @self(...)`) before encountering any conditional
 /// branch (`br`, `br.cold`, `switch`), which guarantees infinite self-recursion / `b _self`!
@@ -745,14 +772,8 @@ pub(crate) fn validate_module_no_unconditional_self_call(kir_text: &str) -> Resu
             if bl.is_empty() || bl.starts_with(';') {
                 continue;
             }
-            if bl.ends_with(':')
-                && !bl.contains('=')
-                && !bl.starts_with("br")
-                && !bl.starts_with("jmp")
-                && !bl.starts_with("switch")
-            {
-                let hdr = bl.trim_end_matches(':').trim();
-                let lbl = hdr.split('(').next().unwrap_or(hdr).trim().to_string();
+            if let Some(lbl_str) = parse_kir_block_label(bl) {
+                let lbl = lbl_str.to_string();
                 if entry_lbl.is_none() {
                     entry_lbl = Some(lbl.clone());
                 }
@@ -1199,18 +1220,24 @@ entry(i64 %x, i64 %n):
             .expect_err("unconditional self-calling @taut_rotl64 MUST be rejected");
         assert!(err.contains("DEF-173") && err.contains("taut_rotl64"), "{err}");
 
-        // Direct unconditional self tailcall across a jmp bridge must also be rejected.
-        let bad_tail = "\
-fn @taut_rotr64(i64, i64) -> (i64) cc(c) {
-entry(i64 %x, i64 %n):
-    jmp go()
-go():
-    tailcall @taut_rotr64(%x, %n)
-}
-";
-        let err2 = validate_module_no_unconditional_self_call(bad_tail)
-            .expect_err("unconditional self-tailcall @taut_rotr64 MUST be rejected");
-        assert!(err2.contains("DEF-173") && err2.contains("taut_rotr64"), "{err2}");
+        // Direct unconditional self tailcall across a jmp bridge must also be rejected,
+        // including labels starting with `br` / `jmp` / `switch` (e.g., `bridge():`, `jmp_target:`).
+        for lbl in ["go", "bridge", "jmp_target", "switch_entry"] {
+            let bad_tail = format!(
+                "fn @taut_rotr64(i64, i64) -> (i64) cc(c) {{\n\
+                 entry(i64 %x, i64 %n):\n\
+                     jmp {lbl}()\n\
+                 {lbl}():\n\
+                     tailcall @taut_rotr64(%x, %n)\n\
+                 }}\n"
+            );
+            let err2 = validate_module_no_unconditional_self_call(&bad_tail)
+                .unwrap_err();
+            assert!(
+                err2.contains("DEF-173") && err2.contains("taut_rotr64"),
+                "unconditional self-tailcall through `{lbl}():` MUST be rejected, got: {err2}"
+            );
+        }
 
         // Legitimate recursive function with a base-case branch MUST pass.
         let ok_rec = "\

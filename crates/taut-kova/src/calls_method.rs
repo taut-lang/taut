@@ -758,31 +758,17 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                 args[0],
                             );
                         } else if matches!(method.as_str(), "rotl" | "rotr") && args.len() == 1 {
-                            let x = coerce_reg(
+                            super::lower_ops::emit_bitop_rot(
+                                f,
                                 body_out,
                                 &mut next_tmp,
                                 &mut used_bcast,
-                                rreg.clone(),
-                                emitted_tys.get(receiver).copied().unwrap_or(KirScalar::I64),
-                                KirScalar::I64,
+                                emitted_tys,
+                                *dst,
+                                method == "rotl",
+                                *receiver,
+                                args[0],
                             );
-                            let n = coerce_reg(
-                                body_out,
-                                &mut next_tmp,
-                                &mut used_bcast,
-                                reg_name(args[0]),
-                                emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::I64),
-                                KirScalar::I64,
-                            );
-                            let _ = writeln!(
-                                body_out,
-                                "    {} = intrin.{}.i64 {}, {}",
-                                reg_name(*dst),
-                                method,
-                                x,
-                                n
-                            );
-                            emitted_tys.insert(*dst, KirScalar::I64);
                         } else if matches!(method.as_str(), "clz" | "ctz" | "popcnt") && args.is_empty() {
                             let x = coerce_reg(
                                 body_out,
