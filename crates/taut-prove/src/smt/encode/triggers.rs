@@ -930,6 +930,45 @@ fn select_minimal_trigger_cover(
     Some(chosen)
 }
 
+fn smt_int_const_i128(v: i128) -> String {
+    if v < 0 {
+        format!("(- {})", v.unsigned_abs())
+    } else {
+        v.to_string()
+    }
+}
+
+/// Returns finite machine-integer `(min, max)` bounds for fixed-width quantifier binder types
+/// (`Int8`/`UInt8`/`Byte`/`Int16`/`UInt16`/`Int32`/`UInt32`/`Int64`/`ISize`/`UInt64`/`USize`),
+/// while preserving `Int` as unbounded mathematical integers (Z) per D-08.
+fn smt_typed_int_domain_bounds(
+    ty: &TypeExpr,
+    type_aliases: &BTreeMap<String, TypeAliasDecl>,
+) -> Option<(i128, i128)> {
+    let mut cur = ty;
+    for _ in 0..8 {
+        let TypeExpr::Named { name, args, .. } = cur else {
+            return None;
+        };
+        if args.is_empty() {
+            if name == "Int" {
+                return None;
+            }
+            if let Some(sk) = taut_syntax::ScalarKind::from_name(name)
+                && sk.is_int()
+            {
+                return Some((sk.min_i128()?, sk.max_i128()?));
+            }
+        }
+        if let Some(alias) = type_aliases.get(name) {
+            cur = &alias.base;
+            continue;
+        }
+        return None;
+    }
+    None
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn encode_quantifier_with_auto_triggers(
     is_forall: bool,
@@ -1073,6 +1112,16 @@ pub(super) fn encode_quantifier_with_auto_triggers(
                 format!("(=> (and (<= {} {}) (< {} {})) {})", lo_s, v_s, v_s, hi_s, body_s)
             } else {
                 format!("(and (<= {} {}) (< {} {}) {})", lo_s, v_s, v_s, hi_s, body_s)
+            }
+        } else if let Some(t) = var_ty
+            && let Some((d_lo, d_hi)) = smt_typed_int_domain_bounds(t, type_aliases)
+        {
+            let lo_c = smt_int_const_i128(d_lo);
+            let hi_c = smt_int_const_i128(d_hi);
+            if is_forall {
+                format!("(=> (and (<= {} {}) (<= {} {})) {})", lo_c, v_s, v_s, hi_c, body_s)
+            } else {
+                format!("(and (<= {} {}) (<= {} {}) {})", lo_c, v_s, v_s, hi_c, body_s)
             }
         } else {
             body_s
@@ -1263,6 +1312,11 @@ pub(super) fn encode_quantifier_with_auto_triggers(
             collect_smt_tokens(&hi_s, &mut guard_smt_tokens);
             guards.push(format!("(<= {} {})", lo_s, v_s));
             guards.push(format!("(< {} {})", v_s, hi_s));
+        } else if let Some(t) = cur_var_ty
+            && let Some((d_lo, d_hi)) = smt_typed_int_domain_bounds(t, type_aliases)
+        {
+            guards.push(format!("(<= {} {})", smt_int_const_i128(d_lo), v_s));
+            guards.push(format!("(<= {} {})", v_s, smt_int_const_i128(d_hi)));
         }
 
         if let ExprKind::Quantifier {

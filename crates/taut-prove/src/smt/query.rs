@@ -2069,7 +2069,27 @@ impl SmtQuery {
         {
             return bv_out;
         }
-        self.solve_rendered()
+        let out = self.solve_rendered();
+        // Sound Monotonicity fallback when a quantified goal (e.g. `!(exists x UInt8 { ... })`
+        // or `forall x UInt8 { ... }` using `int2bv`) hits `Unknown` due to unrelated quantified
+        // premises (such as `List[UInt8]` element-bounds `forall` axioms): dropping quantified
+        // premises is strictly sound (`Γ_qf ⊢ φ => Γ ⊢ φ`) and NEVER returns Counterexample!
+        if matches!(out, SmtOutcome::Unknown(_))
+            && goal_has_quant
+            && self
+                .premises
+                .iter()
+                .any(|p| p.contains("(forall ") || p.contains("(exists "))
+        {
+            let mut qf_q = self.clone();
+            qf_q.allow_concrete_probe = false;
+            qf_q.premises
+                .retain(|p| !p.contains("(forall ") && !p.contains("(exists "));
+            if qf_q.solve_rendered() == SmtOutcome::Proved {
+                return SmtOutcome::Proved;
+            }
+        }
+        out
     }
 
     pub(super) fn solve_rendered(&self) -> SmtOutcome {
@@ -2112,6 +2132,13 @@ impl SmtQuery {
             && script.contains("(* ")
             && (!self.speculative || self.goal.contains("(* "))
             && let Some(retry) = simplified_z3_check(&script)
+        {
+            outcome = run_z3(&retry, &self.vars);
+        }
+        if matches!(outcome, SmtOutcome::Unknown(_))
+            && script.contains("int2bv")
+            && (script.contains("(forall ") || script.contains("(exists "))
+            && let Some(retry) = snf_z3_check(&script)
         {
             outcome = run_z3(&retry, &self.vars);
         }

@@ -354,12 +354,14 @@ impl CheckerCtx {
                         args,
                         version,
                         span: tsp,
-                    }) if args.is_empty() && name == "Nat" => Some(Box::new(TypeExpr::Named {
-                        name: "Int".into(),
-                        args: vec![],
-                        version: version.clone(),
-                        span: *tsp,
-                    })),
+                    }) if args.is_empty() && matches!(name.as_str(), "Nat" | "UInt64") => {
+                        Some(Box::new(TypeExpr::Named {
+                            name: "Int".into(),
+                            args: vec![],
+                            version: version.clone(),
+                            span: *tsp,
+                        }))
+                    }
                     other => other.cloned().map(Box::new),
                 };
                 Expr {

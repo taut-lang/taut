@@ -1791,4 +1791,86 @@ pub fn bad_seq_shadow_elem() Bool
         "Sequential `let` shadowing `List[Int]` -> `List[UInt8]` MUST wipe stale I64 elem kind: {:?}",
         seq_shadow_elem.diagnostics
     );
+
+    // 6. Codex R23 P1: Typed fixed-width integer quantifiers (`UInt8`, `Int8`, etc.) MUST carry
+    //    their machine-integer domain bounds (`0 <= x <= 255`), so `exists x UInt8 { (x | bs[0]) < x }`
+    //    cannot pick out-of-domain witness `x = 256` and `!(exists x UInt8 { (x | bs[0]) < x })` proves!
+    let u8_exists_bad = check_program(
+        &parse(
+            r#"
+pub fn bad_u8_exists(bs List[UInt8]) Unit
+    requires len(bs) > 0
+{
+    assert { exists x UInt8 { (x | bs[0]) < x } }
+}
+"#,
+        )
+        .expect("parse u8_exists_bad"),
+    );
+    assert!(
+        !u8_exists_bad.ok,
+        "R23 P1: `exists x UInt8 {{ (x | bs[0]) < x }}` MUST fail closed (cannot witness x = 256): {:?}",
+        u8_exists_bad.diagnostics
+    );
+
+    let u8_not_exists_ok = check_program(
+        &parse(
+            r#"
+pub fn ok_u8_not_exists(bs List[UInt8]) Unit
+    requires len(bs) > 0
+{
+    assert { !(exists x UInt8 { (x | bs[0]) < x }) }
+}
+"#,
+        )
+        .expect("parse u8_not_exists_ok"),
+    );
+    assert!(
+        u8_not_exists_ok.ok,
+        "R23 P1: `!(exists x UInt8 {{ (x | bs[0]) < x }})` MUST verify cleanly with UInt8 domain bounds: {:?}",
+        u8_not_exists_ok.diagnostics
+    );
+
+    // Also test explicit-trigger path (`@verify.trigger(...)`) on typed `UInt8` quantifier:
+    let u8_trig_exists_bad = check_program(
+        &parse(
+            r#"
+import std.verify
+
+@verify.opaque
+pub pure fn id_u8(v UInt8) UInt8 { v }
+
+pub fn bad_u8_trig_exists() Unit {
+    assert { exists x UInt8 @verify.trigger(id_u8(x)) { x > 255 } }
+}
+"#,
+        )
+        .expect("parse u8_trig_exists_bad"),
+    );
+    assert!(
+        !u8_trig_exists_bad.ok,
+        "R23 P1: explicit-trigger `exists x UInt8 {{ x > 255 }}` MUST fail closed: {:?}",
+        u8_trig_exists_bad.diagnostics
+    );
+
+    let u8_trig_forall_ok = check_program(
+        &parse(
+            r#"
+import std.verify
+
+@verify.opaque
+pub pure fn id_u8(v UInt8) UInt8 { v }
+
+pub fn ok_u8_trig_forall() Unit {
+    assert { forall x UInt8 @verify.trigger(id_u8(x)) { 0 <= x && x <= 255 } }
+}
+"#,
+        )
+        .expect("parse u8_trig_forall_ok"),
+    );
+    assert!(
+        u8_trig_forall_ok.ok,
+        "R23 P1: explicit-trigger `forall x UInt8 {{ 0 <= x && x <= 255 }}` MUST verify cleanly: {:?}",
+        u8_trig_forall_ok.diagnostics
+    );
 }

@@ -88,6 +88,7 @@ pub struct ProofAuditReport {
 }
 
 pub(super) const Z3_SIMPLIFIED_CHECK: &str = "(check-sat-using (then simplify solve-eqs smt))";
+pub(super) const Z3_SNF_CHECK: &str = "(check-sat-using (then simplify nnf snf smt))";
 
 /// Effective Z3 `:smt.random_seed` (defaults to `42` for deterministic builds; overridable
 /// via `TAUT_SMT_SEED=<u64>` for Mariposa verification stability perturbation audits, `D-28`).
@@ -109,6 +110,13 @@ pub(crate) fn simplified_z3_check(script: &str) -> Option<String> {
         .trim_end()
         .strip_suffix("(check-sat)")
         .map(|prefix| format!("{prefix}{Z3_SIMPLIFIED_CHECK}\n"))
+}
+
+pub(crate) fn snf_z3_check(script: &str) -> Option<String> {
+    script
+        .trim_end()
+        .strip_suffix("(check-sat)")
+        .map(|prefix| format!("{prefix}{Z3_SNF_CHECK}\n"))
 }
 
 // Only remove standalone Z3 tuning commands with an unsigned integer value.
