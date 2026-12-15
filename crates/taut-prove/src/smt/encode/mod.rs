@@ -218,15 +218,24 @@ fn is_smt_int_base_name(name: &str) -> bool {
     )
 }
 
+fn name_mentions_any(name: &str, names: &BTreeSet<&str>) -> bool {
+    names.contains(name)
+        || name
+            .split(['.', ':'])
+            .any(|seg| !seg.is_empty() && names.contains(seg))
+}
+
 fn type_expr_mentions_any(ty: &TypeExpr, names: &BTreeSet<&str>) -> bool {
     match ty {
         TypeExpr::Named { name, args, .. } => {
-            names.contains(name.as_str())
+            name_mentions_any(name, names)
                 || args.iter().any(|a| type_expr_mentions_any(a, names))
         }
-        TypeExpr::Dyn { args, .. } | TypeExpr::Tuple(args, _) => {
-            args.iter().any(|a| type_expr_mentions_any(a, names))
+        TypeExpr::Dyn { interface, args, .. } => {
+            name_mentions_any(interface, names)
+                || args.iter().any(|a| type_expr_mentions_any(a, names))
         }
+        TypeExpr::Tuple(args, _) => args.iter().any(|a| type_expr_mentions_any(a, names)),
         TypeExpr::Fn { params, ret, .. } => {
             params.iter().any(|p| type_expr_mentions_any(p, names))
                 || ret.as_deref().is_some_and(|r| type_expr_mentions_any(r, names))
@@ -262,11 +271,22 @@ fn block_contains_inner_binder(blk: &Block) -> bool {
 
 fn expr_contains_inner_binder(expr: &Expr) -> bool {
     match &expr.kind {
-        ExprKind::Quantifier { .. } | ExprKind::Lambda { .. } | ExprKind::Match { .. } => true,
+        ExprKind::Quantifier { .. }
+        | ExprKind::Lambda { .. }
+        | ExprKind::Match { .. }
+        | ExprKind::ComptimeFor { .. }
+        | ExprKind::QuoteExpr(_)
+        | ExprKind::QuoteItems(_)
+        | ExprKind::QuoteMatchArms(_) => true,
         ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
             block_contains_inner_binder(b)
         }
         ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        }
+        | ExprKind::ComptimeIf {
             cond,
             then_block,
             else_branch,
@@ -288,7 +308,8 @@ fn expr_contains_inner_binder(expr: &Expr) -> bool {
         | ExprKind::Await(i)
         | ExprKind::Field { target: i, .. }
         | ExprKind::TupleIndex { target: i, .. }
-        | ExprKind::GenericInst { expr: i, .. } => expr_contains_inner_binder(i),
+        | ExprKind::GenericInst { expr: i, .. }
+        | ExprKind::ArrayRepeat { value: i, .. } => expr_contains_inner_binder(i),
         ExprKind::Index { target, index } => {
             expr_contains_inner_binder(target) || expr_contains_inner_binder(index)
         }
@@ -296,20 +317,30 @@ fn expr_contains_inner_binder(expr: &Expr) -> bool {
             expr_contains_inner_binder(callee)
                 || args.iter().any(|a| expr_contains_inner_binder(&a.value))
         }
-        ExprKind::List(es) | ExprKind::Tuple(es) => es.iter().any(expr_contains_inner_binder),
+        ExprKind::List(es) | ExprKind::Tuple(es) | ExprKind::MacroCall { args: es, .. } => {
+            es.iter().any(expr_contains_inner_binder)
+        }
         ExprKind::RecordLit { fields, .. } => {
             fields.iter().any(|(_, e)| expr_contains_inner_binder(e))
+        }
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            expr_contains_inner_binder(base)
+                || fields.iter().any(|(_, e)| expr_contains_inner_binder(e))
         }
         _ => false,
     }
 }
 
-fn expr_has_no_residual_params(expr: &Expr, replaced_tps: &BTreeSet<&str>) -> bool {
-    if replaced_tps.is_empty() {
+fn expr_has_no_residual_params(
+    expr: &Expr,
+    replaced_tps: &BTreeSet<&str>,
+    all_tps: &BTreeSet<&str>,
+) -> bool {
+    if replaced_tps.is_empty() && all_tps.is_empty() {
         return true;
     }
     match &expr.kind {
-        ExprKind::Ident(s) => !replaced_tps.contains(s.as_str()),
+        ExprKind::Ident(s) => !name_mentions_any(s, replaced_tps),
         ExprKind::Int(_)
         | ExprKind::Float(_)
         | ExprKind::Bool(_)
@@ -318,42 +349,45 @@ fn expr_has_no_residual_params(expr: &Expr, replaced_tps: &BTreeSet<&str>) -> bo
         | ExprKind::ByteStr(_)
         | ExprKind::UnitValue { .. } => true,
         ExprKind::Binary { left, right, .. } | ExprKind::Range { start: left, end: right } => {
-            expr_has_no_residual_params(left, replaced_tps)
-                && expr_has_no_residual_params(right, replaced_tps)
+            expr_has_no_residual_params(left, replaced_tps, all_tps)
+                && expr_has_no_residual_params(right, replaced_tps, all_tps)
         }
         ExprKind::Unary { expr: i, .. }
         | ExprKind::Old(i)
         | ExprKind::Try(i)
         | ExprKind::Await(i)
         | ExprKind::Field { target: i, .. }
-        | ExprKind::TupleIndex { target: i, .. } => expr_has_no_residual_params(i, replaced_tps),
+        | ExprKind::TupleIndex { target: i, .. } => {
+            expr_has_no_residual_params(i, replaced_tps, all_tps)
+        }
         ExprKind::Cast { expr: i, ty } | ExprKind::TryCast { expr: i, ty } => {
-            !type_expr_mentions_any(ty, replaced_tps) && expr_has_no_residual_params(i, replaced_tps)
+            !type_expr_mentions_any(ty, all_tps)
+                && expr_has_no_residual_params(i, replaced_tps, all_tps)
         }
         ExprKind::GenericInst { expr: i, type_args } => {
             type_args
                 .iter()
-                .all(|ta| !type_expr_mentions_any(ta, replaced_tps))
-                && expr_has_no_residual_params(i, replaced_tps)
+                .all(|ta| !type_expr_mentions_any(ta, all_tps))
+                && expr_has_no_residual_params(i, replaced_tps, all_tps)
         }
         ExprKind::Index { target, index } => {
-            expr_has_no_residual_params(target, replaced_tps)
-                && expr_has_no_residual_params(index, replaced_tps)
+            expr_has_no_residual_params(target, replaced_tps, all_tps)
+                && expr_has_no_residual_params(index, replaced_tps, all_tps)
         }
         ExprKind::Call { callee, args } => {
-            expr_has_no_residual_params(callee, replaced_tps)
+            expr_has_no_residual_params(callee, replaced_tps, all_tps)
                 && args
                     .iter()
-                    .all(|a| expr_has_no_residual_params(&a.value, replaced_tps))
+                    .all(|a| expr_has_no_residual_params(&a.value, replaced_tps, all_tps))
         }
         ExprKind::List(es) | ExprKind::Tuple(es) => es
             .iter()
-            .all(|e| expr_has_no_residual_params(e, replaced_tps)),
+            .all(|e| expr_has_no_residual_params(e, replaced_tps, all_tps)),
         ExprKind::RecordLit { name, fields, .. } => {
-            !replaced_tps.contains(name.as_str())
+            !name_mentions_any(name, all_tps)
                 && fields
                     .iter()
-                    .all(|(_, e)| expr_has_no_residual_params(e, replaced_tps))
+                    .all(|(_, e)| expr_has_no_residual_params(e, replaced_tps, all_tps))
         }
         ExprKind::If {
             cond,
@@ -361,20 +395,20 @@ fn expr_has_no_residual_params(expr: &Expr, replaced_tps: &BTreeSet<&str>) -> bo
             else_branch,
         } => {
             then_block.stmts.is_empty()
-                && expr_has_no_residual_params(cond, replaced_tps)
+                && expr_has_no_residual_params(cond, replaced_tps, all_tps)
                 && then_block
                     .tail
                     .as_deref()
-                    .is_none_or(|t| expr_has_no_residual_params(t, replaced_tps))
+                    .is_none_or(|t| expr_has_no_residual_params(t, replaced_tps, all_tps))
                 && else_branch
                     .as_deref()
-                    .is_none_or(|eb| expr_has_no_residual_params(eb, replaced_tps))
+                    .is_none_or(|eb| expr_has_no_residual_params(eb, replaced_tps, all_tps))
         }
         ExprKind::Block(b) | ExprKind::Wrapping(b) | ExprKind::Unsafe(b) => {
             b.stmts.is_empty()
                 && b.tail
                     .as_deref()
-                    .is_none_or(|t| expr_has_no_residual_params(t, replaced_tps))
+                    .is_none_or(|t| expr_has_no_residual_params(t, replaced_tps, all_tps))
         }
         // Fail closed on any unhandled / binder-bearing / statement-bearing expression shape!
         _ => false,
@@ -401,6 +435,7 @@ pub(in crate::smt) fn unwrap_smt_type_aliases(
                     name
                 ));
             }
+            let tp_set: BTreeSet<&str> = alias.type_params.iter().map(String::as_str).collect();
             let mut replaced_tps: BTreeSet<&str> = BTreeSet::new();
             if !alias.type_params.is_empty() {
                 if alias.type_params.iter().any(|tp| tp == "self") {
@@ -421,7 +456,6 @@ pub(in crate::smt) fn unwrap_smt_type_aliases(
                         name
                     ));
                 }
-                let tp_set: BTreeSet<&str> = alias.type_params.iter().map(String::as_str).collect();
                 let mut seen_named_args: BTreeSet<&str> = BTreeSet::new();
                 let mut positional_count = 0usize;
                 for arg in args {
@@ -523,7 +557,7 @@ pub(in crate::smt) fn unwrap_smt_type_aliases(
                         name
                     ));
                 };
-                if !expr_has_no_residual_params(&pred, &replaced_tps) {
+                if !expr_has_no_residual_params(&pred, &replaced_tps, &tp_set) {
                     return Err(format!(
                         "unsubstituted generic parameter in refinement predicate on type alias `{}`",
                         name
