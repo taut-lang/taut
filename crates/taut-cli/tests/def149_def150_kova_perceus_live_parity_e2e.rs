@@ -1544,6 +1544,44 @@ fn test_codex_r7_3_same_parent_live_cow_borrow_no_uaf_live_zero() {
     assert r7_same_parent_full_overwrite() == "tag_6:!|tag_99"
     assert r7_nested_parent_overwrite() == "tag_8:!|tag_88:!|tag_99"
 }
+
+// 43. Codex R8 #2 & #3: Nested `inout_field` method (`o.inner.replace_self`), nested free `inout`
+//     temp-slot call (`r6_replace(o.inner, ...)`), indexed parent replacement (`rows[0] = ...`),
+//     and mutating container method (`rows.clear()`) while COW field is borrowed live!
+fn r8_nested_inout_field_and_temp_slot() Text {
+    var o = R7Outer { inner = r6_make(11) }
+    let out1 = r6_join(o.inner.tag, {
+        o.inner.replace_self(r6_make(88))
+        "!"
+    })
+    let out2 = r6_join(o.inner.tag, {
+        r6_replace(o.inner, r6_make(77))
+        "!"
+    })
+    out1 ++ "|" ++ out2 ++ "|" ++ o.inner.tag
+}
+
+fn r8_indexed_parent_replacement(c Bool) Text {
+    var rows List[R6Rec] = [r6_make(12), r6_make(13)]
+    let out1 = r6_join(rows[0].tag, if c {
+        rows[0] = r6_make(99)
+        "!"
+    } else {
+        "?"
+    })
+    let out2 = r6_join(rows[0].tag, {
+        rows.clear()
+        "!"
+    })
+    out1 ++ "|" ++ out2 ++ "|" ++ rows.len().to_s()
+}
+
+@test
+fn test_codex_r8_nested_inout_field_and_indexed_parent_replace_live_zero() {
+    assert r8_nested_inout_field_and_temp_slot() == "tag_11:!|tag_88:!|tag_77"
+    assert r8_indexed_parent_replacement(true) == "tag_12:!|tag_99:!|0"
+    assert r8_indexed_parent_replacement(false) == "tag_12:?|tag_12:!|0"
+}
 "#;
     fs::write(&src_path, src).expect("write DEF-149 matrix source");
 
@@ -1574,8 +1612,8 @@ fn test_codex_r7_3_same_parent_live_cow_borrow_no_uaf_live_zero() {
             "DEF-149 Kova matrix ({opt}) expected `{opt_tag}` in stdout:\nstdout={stdout}\nstderr={stderr}"
         );
         assert!(
-            stdout.contains("test result: ok. 42 passed; 0 failed"),
-            "DEF-149 Kova matrix ({opt}) expected 42 passed:\nstdout={stdout}\nstderr={stderr}"
+            stdout.contains("test result: ok. 43 passed; 0 failed"),
+            "DEF-149 Kova matrix ({opt}) expected 43 passed:\nstdout={stdout}\nstderr={stderr}"
         );
         assert!(
             !stdout.contains("LEAK") && !stderr.contains("LEAK"),
@@ -1584,8 +1622,8 @@ fn test_codex_r7_3_same_parent_live_cow_borrow_no_uaf_live_zero() {
         // Every individual test line must report `live=0`
         let live0_count = stdout.matches("live=0").count();
         assert!(
-            live0_count >= 42,
-            "DEF-149 Kova matrix ({opt}) expected >=42 `live=0` lines, got {live0_count}:\nstdout={stdout}\nstderr={stderr}"
+            live0_count >= 43,
+            "DEF-149 Kova matrix ({opt}) expected >=43 `live=0` lines, got {live0_count}:\nstdout={stdout}\nstderr={stderr}"
         );
         // Verify `test_r5_managed_local_field_store_inplace_cow_and_swap_live_zero` performs
         // zero per-iteration CoW clones across 850 loop iterations (`allocs` must stay tiny!).

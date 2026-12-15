@@ -57,15 +57,13 @@ pub(crate) struct RecRcPlan {
     /// (`Return` borrowed sub-extract or multi-use `Return`/`Jump`/`Branch`), dropped AFTER edge/ret
     /// `rec_rc_inc` and BEFORE leaving the block.
     pub(crate) before_term_drops: BTreeMap<BlockId, Vec<MirVal>>,
-    /// `FieldStore` sites `(bb, ii)` whose `target` loads a record local (managed local, unmanaged
-    /// `inout` param, or `__mir_rmw_*` slot) and whose output is written straight back to that same
-    /// slot (consuming its existing `+1` in-place without a spurious `rec_rc_inc`, so unique
-    /// records mutate with zero allocation and shared ones clone + release their old `+1` via
-    /// `rec_rc_dec_shared`).
+    /// Straight-line in-place `FieldStore` sites `(bb, ii)` consuming a record local's `+1`.
     pub(crate) inplace_unmanaged_field_stores: BTreeSet<(BlockId, usize)>,
-    /// Corresponding `StoreLocal` sites `(bb, si)` completing an `inplace_unmanaged_field_stores`
-    /// chain (must NOT drop the old slot because `FieldStore` already consumed it).
+    /// Completing `StoreLocal` sites `(bb, si)` whose slot `+1` was consumed by Step 5b.
     pub(crate) inplace_unmanaged_store_locals: BTreeSet<(BlockId, usize)>,
+    /// `FieldStore` sites `(bb, ii)` whose inline COW old-field reclaim was suppressed
+    /// (MUST NOT consume `target` in-place even when `target` is in `owned_single_move_vals`).
+    pub(crate) suppressed_field_store_sites: BTreeSet<(BlockId, usize)>,
 }
 
 impl RecRcPlan {
@@ -791,20 +789,14 @@ pub(crate) fn compute_rec_rc_plan(
                     }
                 }
                 MirInst::FieldStore { dst, target, field, val } => {
-                    if !super::record_cow::field_store_cow_reclaim_suppressed(
-                        *dst,
-                        val_ty_names.get(target).map(String::as_str),
-                        field,
-                        *val,
-                        &load_local_origin,
-                        mvs_cow,
-                        val_tys,
-                        val_ty_names,
-                        field_store_reclaim_sites,
-                        layouts,
-                        flat_pod_enabled,
-                        meta,
-                    ) {
+                    let suppressed = super::record_cow::field_store_cow_reclaim_suppressed(
+                        *dst, val_ty_names.get(target).map(String::as_str), field, *val,
+                        &load_local_origin, mvs_cow, val_tys, val_ty_names,
+                        field_store_reclaim_sites, layouts, flat_pod_enabled, meta,
+                    );
+                    if suppressed {
+                        plan.suppressed_field_store_sites.insert((bb.id, ii));
+                    } else {
                         note_sink(*target, bb.id, Some(ii));
                     }
                     note_sink(*val, bb.id, Some(ii));

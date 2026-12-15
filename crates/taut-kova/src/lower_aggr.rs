@@ -589,30 +589,36 @@ pub(crate) fn emit_aggregate_inst(
                     KirScalar::Ptr,
                 );
                 let _orig_treg = treg.clone();
-                let is_unique_in_place = ctx.local_alloc_recs.contains(target)
-                    || ((!ctx.uses_taut_rt
-                        || ctx.rec_rc.is_owned_move(target)
-                        || ctx
-                            .rec_rc
-                            .inplace_unmanaged_field_stores
-                            .contains(&(ctx.bb.id, ctx.ii)))
-                        && ctx
-                            .val_local_origin
-                            .get(target)
-                            .is_some_and(|ln| ctx.unique_local_records.contains(ln)));
+                let is_suppressed_fs = ctx
+                    .rec_rc
+                    .suppressed_field_store_sites
+                    .contains(&(ctx.bb.id, ctx.ii));
+                let is_unique_in_place = !is_suppressed_fs
+                    && (ctx.local_alloc_recs.contains(target)
+                        || ((!ctx.uses_taut_rt
+                            || ctx.rec_rc.is_owned_move(target)
+                            || ctx
+                                .rec_rc
+                                .inplace_unmanaged_field_stores
+                                .contains(&(ctx.bb.id, ctx.ii)))
+                            && ctx
+                                .val_local_origin
+                                .get(target)
+                                .is_some_and(|ln| ctx.unique_local_records.contains(ln))));
                 let base_reg = if is_unique_in_place {
                     treg
                 } else {
                     if ctx.uses_taut_rt
-                        && !ctx.rec_rc.is_owned_move(target)
-                        && !ctx
-                            .rec_rc
-                            .inplace_unmanaged_field_stores
-                            .contains(&(ctx.bb.id, ctx.ii))
+                        && (is_suppressed_fs
+                            || (!ctx.rec_rc.is_owned_move(target)
+                                && !ctx
+                                    .rec_rc
+                                    .inplace_unmanaged_field_stores
+                                    .contains(&(ctx.bb.id, ctx.ii))))
                     {
-                        // Borrowed / still-live target: acquire `+1` so `ensure_unique_record`
-                        // clones instead of mutating caller's live copy in-place, then consumes
-                        // that `+1` via `rec_rc_dec_shared`.
+                        // Borrowed / still-live / suppressed-reclaim target: acquire `+1` so
+                        // `ensure_unique_record` clones instead of mutating live/unreclaimed
+                        // parent in-place, then consumes that `+1` via `rec_rc_dec_shared`.
                         emit_rec_rc_inc(
                             ctx.body_out,
                             ctx.extern_decls,

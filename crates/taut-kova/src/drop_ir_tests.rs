@@ -441,4 +441,136 @@ fn codex_r6_multi_field_store_chain_swap_and_suppressed_reclaim_guards() {
         plan_swap.inplace_unmanaged_field_stores.is_empty(),
         "overlapping Ptr FieldLoad live across 2-step FieldStore swap MUST disable Step 5b"
     );
+
+    // (D) Codex R8 #1: Multi-use intermediate `%3` with a later owning sink `Return(Some(%3))`
+    //     after suppressed 2nd FieldStore `%4` at inst 4 MUST record `(bb0, 4)` in
+    //     `suppressed_field_store_sites` so `lower_aggr` emits protective `rec_rc_inc` + clone!
+    let mut f_ret3 = f_chain.clone();
+    f_ret3.ret_ty = "Pair".to_string();
+    f_ret3.blocks[0].term = MirTerminator::Return(Some(MirVal(3)));
+    let plan_ret3 = compute_rec_rc_plan(
+        &f_ret3, &sigs, &val_tys, &val_ty_names, &local_ty_names, &perceus, &mvs_cow,
+        &freeable_enum, &empty_set, &reclaim_first_only, &empty_set, &empty_set, &empty_set,
+        &empty_set, &empty_inline, &empty_agg, &empty_set, &drop_graph, &layouts, &empty_strs,
+        &empty_strs, &flat_enums, None, true,
+    );
+    assert!(
+        plan_ret3.suppressed_field_store_sites.contains(&(BlockId(0), 4)),
+        "suppressed 2nd FieldStore at inst 4 MUST be recorded in suppressed_field_store_sites even when %3 has later Return sink: {:?}",
+        plan_ret3.suppressed_field_store_sites
+    );
+
+    // (E) Codex R8 #4: Raw pointer derived from COW `FieldLoad(r, buf)` stored into a local,
+    //     reloaded (`LoadLocal`), passed through `__mir_to_int` conversion `Call` + `BinOp("Add")`,
+    //     and used in `MemLoad` AFTER `StoreLocal(r, new_r)` MUST promote the COW `FieldLoad`!
+    let mut layouts_buf = LayoutTables::default();
+    layouts_buf.record_fields.insert(
+        "Holder".to_string(),
+        vec![("buf".to_string(), "Bytes".to_string())],
+    );
+    let f_raw = mk_fn(
+        "f_raw_reload_conv",
+        vec![
+            MirInst::LoadLocal {
+                dst: MirVal(20),
+                name: "r".to_string(),
+                ty: MirType::Any,
+                is_last_use_move: false,
+                node_id: taut_syntax::NodeId(0),
+            },
+            MirInst::FieldLoad {
+                dst: MirVal(21),
+                target: MirVal(20),
+                field: "buf".to_string(),
+                ty: MirType::Any,
+            },
+            MirInst::Call {
+                dst: MirVal(22),
+                callee: "bytes_ptr".to_string(),
+                args: vec![MirVal(21)],
+                ty: MirType::Any,
+            },
+            MirInst::StoreLocal {
+                name: "p_slot".to_string(),
+                val: MirVal(22),
+            },
+            MirInst::LoadLocal {
+                dst: MirVal(23),
+                name: "p_slot".to_string(),
+                ty: MirType::Any,
+                is_last_use_move: false,
+                node_id: taut_syntax::NodeId(0),
+            },
+            MirInst::Call {
+                dst: MirVal(24),
+                callee: "__mir_to_int".to_string(),
+                args: vec![MirVal(23)],
+                ty: MirType::Int,
+            },
+            MirInst::ConstInt {
+                dst: MirVal(25),
+                val: 1,
+            },
+            MirInst::BinOp {
+                dst: MirVal(26),
+                op: "Add".to_string(),
+                lhs: MirVal(24),
+                rhs: MirVal(25),
+                proved_no_overflow: true,
+                proved_nonzero_div: false,
+                ty: MirType::Int,
+            },
+            MirInst::AllocRecord {
+                dst: MirVal(27),
+                record: "Holder".to_string(),
+                fields: vec![],
+                stack_promoted: false,
+                reuse_from: None,
+            },
+            MirInst::StoreLocal {
+                name: "r".to_string(),
+                val: MirVal(27),
+            },
+            MirInst::MemLoad {
+                dst: MirVal(28),
+                ptr: MirVal(26),
+                width_bytes: 1,
+                signed: false,
+                volatile: false,
+                is_float: false,
+                is_bool: false,
+            },
+        ],
+    );
+    let mut raw_val_tys = BTreeMap::new();
+    raw_val_tys.insert(MirVal(20), KirScalar::Ptr);
+    raw_val_tys.insert(MirVal(21), KirScalar::Ptr);
+    raw_val_tys.insert(MirVal(22), KirScalar::Ptr);
+    raw_val_tys.insert(MirVal(23), KirScalar::Ptr);
+    raw_val_tys.insert(MirVal(24), KirScalar::I64);
+    raw_val_tys.insert(MirVal(25), KirScalar::I64);
+    raw_val_tys.insert(MirVal(26), KirScalar::I64);
+    raw_val_tys.insert(MirVal(27), KirScalar::Ptr);
+    raw_val_tys.insert(MirVal(28), KirScalar::I64);
+    let mut raw_val_ty_names = BTreeMap::new();
+    raw_val_ty_names.insert(MirVal(20), "Holder".to_string());
+    raw_val_ty_names.insert(MirVal(21), "Bytes".to_string());
+    raw_val_ty_names.insert(MirVal(27), "Holder".to_string());
+    let mut raw_local_ty_names = BTreeMap::new();
+    raw_local_ty_names.insert("r".to_string(), "Holder".to_string());
+    let mut raw_origin = BTreeMap::new();
+    raw_origin.insert(MirVal(20), "r".to_string());
+    let mut raw_mvs_cow = MvsCowInfo::default();
+    raw_mvs_cow.val_borrowed_extract.insert(MirVal(21));
+    crate::record_cow::promote_conflicting_cow_field_loads(
+        &f_raw, &layouts_buf, &sigs, &raw_val_tys, &raw_val_ty_names, &raw_local_ty_names,
+        &raw_origin, &empty_set, &empty_set, &empty_strs, &BTreeMap::new(), &mut raw_mvs_cow,
+        &empty_strs, None, true,
+    );
+    assert!(
+        raw_mvs_cow.promoted_cow_field_loads.contains(&MirVal(21))
+            && !raw_mvs_cow.val_borrowed_extract.contains(&MirVal(21)),
+        "raw-ptr derived from FieldLoad(r, buf) across StoreLocal->LoadLocal->__mir_to_int->Add MUST promote MirVal(21): {:?}",
+        raw_mvs_cow.promoted_cow_field_loads
+    );
 }

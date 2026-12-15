@@ -260,6 +260,14 @@ pub(crate) fn promote_conflicting_cow_field_loads(
     let mut non_ro_uses: BTreeSet<MirVal> = BTreeSet::new();
     let mut non_rc_store_used: BTreeSet<MirVal> = BTreeSet::new();
     let mut disqualified: BTreeSet<MirVal> = BTreeSet::new();
+    for (&leaf, ancs) in f
+        .inout_move_out_loads
+        .iter()
+        .chain(mvs_cow.kova_move_out_loads.iter())
+    {
+        disqualified.insert(leaf);
+        disqualified.extend(ancs.iter().copied());
+    }
     let mut stores_of_val: BTreeMap<MirVal, Vec<String>> = BTreeMap::new();
     let mut field_load_meta: BTreeMap<MirVal, (Option<String>, String, Option<String>)> =
         BTreeMap::new();
@@ -316,6 +324,9 @@ pub(crate) fn promote_conflicting_cow_field_loads(
                     non_ro_uses.insert(*val);
                     stores_of_val.entry(*val).or_default().push(name.clone());
                     if name.starts_with("__mir_rmw_")
+                        || name.starts_with("__mir_inout")
+                        || name.starts_with("__io_val_")
+                        || name.starts_with("__rmw_val_")
                         || escaping_locals.contains(name)
                         || inout_param_map.contains_key(name)
                         || first_bb_is_targeted
@@ -506,6 +517,7 @@ pub(crate) fn promote_conflicting_cow_field_loads(
         let mut val_origins: BTreeMap<MirVal, BTreeSet<MirVal>> = BTreeMap::new();
         let mut loc_origins: BTreeMap<String, BTreeSet<MirVal>> = BTreeMap::new();
         let mut raw_ptr_vals: BTreeSet<MirVal> = BTreeSet::new();
+        let mut raw_ptr_locals: BTreeSet<String> = BTreeSet::new();
         for &(v, root) in seeds {
             val_origins.entry(v).or_default().insert(root);
         }
@@ -541,10 +553,61 @@ pub(crate) fn promote_conflicting_cow_field_loads(
                         }
                         continue;
                     }
+                    match super::borrow_release::classify_borrow_inst(inst) {
+                        Some(super::borrow_release::BorrowInstKind::PtrProjection {
+                            dst,
+                            parent,
+                        }) => {
+                            if is_ptr_like(dst)
+                                && !f.inout_move_out_loads.contains_key(&dst)
+                                && !mvs_cow.kova_move_out_loads.contains_key(&dst)
+                                && let Some(roots) = val_origins.get(&parent).cloned()
+                                && merge_v(&mut val_origins, dst, &roots)
+                            {
+                                pchanged = true;
+                            }
+                            continue;
+                        }
+                        Some(super::borrow_release::BorrowInstKind::RawPtrDerive {
+                            dst,
+                            parent,
+                        }) => {
+                            if let Some(roots) = val_origins.get(&parent).cloned() {
+                                if merge_v(&mut val_origins, dst, &roots) {
+                                    pchanged = true;
+                                }
+                                if raw_ptr_vals.insert(dst) {
+                                    pchanged = true;
+                                }
+                            }
+                            continue;
+                        }
+                        Some(super::borrow_release::BorrowInstKind::PtrArithOrCast {
+                            dst,
+                            srcs,
+                            is_explicit_ptr_op,
+                        }) => {
+                            for s in srcs.into_iter().flatten() {
+                                if (raw_ptr_vals.contains(&s) || is_explicit_ptr_op)
+                                    && let Some(roots) = val_origins.get(&s).cloned()
+                                {
+                                    if merge_v(&mut val_origins, dst, &roots) {
+                                        pchanged = true;
+                                    }
+                                    if raw_ptr_vals.insert(dst) {
+                                        pchanged = true;
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                        None => {}
+                    }
                     match inst {
                         MirInst::StoreLocal { name, val } => {
+                            let is_raw = raw_ptr_vals.contains(val);
                             if let Some(roots) = val_origins.get(val).cloned()
-                                && (raw_ptr_vals.contains(val) || !is_rc_store_ok(name, *val))
+                                && (is_raw || !is_rc_store_ok(name, *val))
                             {
                                 let e = loc_origins.entry(name.clone()).or_default();
                                 let before = e.len();
@@ -553,6 +616,9 @@ pub(crate) fn promote_conflicting_cow_field_loads(
                                     pchanged = true;
                                 }
                             }
+                            if is_raw && raw_ptr_locals.insert(name.clone()) {
+                                pchanged = true;
+                            }
                         }
                         MirInst::LoadLocal { dst, name, .. } => {
                             if let Some(roots) = loc_origins.get(name).cloned()
@@ -560,35 +626,14 @@ pub(crate) fn promote_conflicting_cow_field_loads(
                             {
                                 pchanged = true;
                             }
-                        }
-                        MirInst::LoadIndex { dst, target, .. }
-                        | MirInst::FieldLoad { dst, target, .. }
-                        | MirInst::TupleLoad { dst, target, .. }
-                        | MirInst::EnumFieldLoad { dst, target, .. } => {
-                            if is_ptr_like(*dst)
-                                && let Some(roots) = val_origins.get(target).cloned()
-                                && merge_v(&mut val_origins, *dst, &roots)
-                            {
+                            if raw_ptr_locals.contains(name) && raw_ptr_vals.insert(*dst) {
                                 pchanged = true;
                             }
                         }
                         MirInst::Call {
                             dst, callee, args, ..
                         } => {
-                            if let Some(super::borrow_release::BorrowInstKind::RawPtrDerive {
-                                dst: rdst,
-                                parent,
-                            }) = super::borrow_release::classify_borrow_inst(inst)
-                            {
-                                if let Some(roots) = val_origins.get(&parent).cloned() {
-                                    if merge_v(&mut val_origins, rdst, &roots) {
-                                        pchanged = true;
-                                    }
-                                    if raw_ptr_vals.insert(rdst) {
-                                        pchanged = true;
-                                    }
-                                }
-                            } else if !sigs.contains_key(callee)
+                            if !sigs.contains_key(callee)
                                 && !is_readonly_builtin_name(callee)
                                 && is_ptr_like(*dst)
                             {
@@ -601,42 +646,7 @@ pub(crate) fn promote_conflicting_cow_field_loads(
                                 }
                             }
                         }
-                        _ => {
-                            match super::borrow_release::classify_borrow_inst(inst) {
-                                Some(super::borrow_release::BorrowInstKind::RawPtrDerive {
-                                    dst,
-                                    parent,
-                                }) => {
-                                    if let Some(roots) = val_origins.get(&parent).cloned() {
-                                        if merge_v(&mut val_origins, dst, &roots) {
-                                            pchanged = true;
-                                        }
-                                        if raw_ptr_vals.insert(dst) {
-                                            pchanged = true;
-                                        }
-                                    }
-                                }
-                                Some(super::borrow_release::BorrowInstKind::PtrArithOrCast {
-                                    dst,
-                                    srcs,
-                                    is_explicit_ptr_op,
-                                }) => {
-                                    for s in srcs.into_iter().flatten() {
-                                        if (raw_ptr_vals.contains(&s) || is_explicit_ptr_op)
-                                            && let Some(roots) = val_origins.get(&s).cloned()
-                                        {
-                                            if merge_v(&mut val_origins, dst, &roots) {
-                                                pchanged = true;
-                                            }
-                                            if raw_ptr_vals.insert(dst) {
-                                                pchanged = true;
-                                            }
-                                        }
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
+                        _ => {}
                     }
                 }
                 let mut prop_edge = |tgt: BlockId, args: &[MirVal]| {
@@ -860,7 +870,45 @@ pub(crate) fn promote_conflicting_cow_field_loads(
         }
     }
     if !parent_seeds.is_empty() {
+        // Map MIR nested `inout` temporary slots (`__mir_inout*`, `__mir_rmw_*`, `__io_val_*`)
+        // back to their root owning local (e.g. `o` for `o.inner`, `rows` for `rows[0]`) so
+        // mutations through nested `inout` calls are flagged at the call site itself.
+        let mut slot_root_owners: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for bb in &f.blocks {
+            if !reachable.contains(&bb.id) {
+                continue;
+            }
+            for inst in &bb.insts {
+                if let MirInst::StoreLocal { name, val } = inst
+                    && (name.starts_with("__mir_inout")
+                        || name.starts_with("__mir_rmw_")
+                        || name.starts_with("__io_val_"))
+                    && let Some(ow) = root_local_of.get(val)
+                {
+                    slot_root_owners
+                        .entry(name.clone())
+                        .or_default()
+                        .insert(ow.clone());
+                }
+            }
+        }
         let mut parent_hazards: BTreeMap<String, Vec<(usize, usize, bool)>> = BTreeMap::new();
+        let note_owner = |hazards: &mut BTreeMap<String, Vec<(usize, usize, bool)>>,
+                          sn: &str,
+                          bi: usize,
+                          ii: usize,
+                          inc_at: bool| {
+            if parent_seeds.contains_key(sn) {
+                hazards.entry(sn.to_string()).or_default().push((bi, ii, inc_at));
+            }
+            if let Some(ows) = slot_root_owners.get(sn) {
+                for ow in ows {
+                    if parent_seeds.contains_key(ow) {
+                        hazards.entry(ow.clone()).or_default().push((bi, ii, inc_at));
+                    }
+                }
+            }
+        };
         for (bi, bb) in f.blocks.iter().enumerate() {
             if !reachable.contains(&bb.id) {
                 continue;
@@ -873,10 +921,10 @@ pub(crate) fn promote_conflicting_cow_field_loads(
                                 != Some(name.as_str())
                                 || fs_overwrites_ptr_child.contains(val)) =>
                     {
-                        parent_hazards
-                            .entry(name.clone())
-                            .or_default()
-                            .push((bi, ii, false));
+                        note_owner(&mut parent_hazards, name, bi, ii, false);
+                    }
+                    MirInst::StoreIndex { target, .. } => {
+                        note_owner(&mut parent_hazards, target, bi, ii, false);
                     }
                     MirInst::FieldStore { target, val, .. }
                         if val_tys.get(val) == Some(&KirScalar::Ptr)
@@ -891,46 +939,115 @@ pub(crate) fn promote_conflicting_cow_field_loads(
                         if let Some(ln) = root_local_of
                             .get(target)
                             .or_else(|| fs_dst_to_local.get(target))
-                            && parent_seeds.contains_key(ln)
                         {
-                            parent_hazards
-                                .entry(ln.clone())
-                                .or_default()
-                                .push((bi, ii, false));
+                            note_owner(&mut parent_hazards, ln, bi, ii, false);
                         }
                     }
-                    MirInst::Call { dst, .. } => {
+                    MirInst::Call {
+                        dst, callee, args, ..
+                    } => {
+                        let csig = sigs.get(callee);
                         if let Some(ps) = f.call_inout_writebacks.get(dst) {
-                            for (_, sn) in ps {
-                                if parent_seeds.contains_key(sn) {
-                                    parent_hazards
-                                        .entry(sn.clone())
-                                        .or_default()
-                                        .push((bi, ii, true));
+                            for (ai, sn) in ps {
+                                note_owner(&mut parent_hazards, sn, bi, ii, true);
+                                if let Some(a) = args.get(*ai)
+                                    && let Some(ow) = root_local_of.get(a)
+                                {
+                                    note_owner(&mut parent_hazards, ow, bi, ii, true);
                                 }
                             }
+                        }
+                        if let Some(s) = csig {
+                            for &ai in &s.inout_indices {
+                                if let Some(a) = args.get(ai)
+                                    && let Some(ow) = root_local_of.get(a)
+                                {
+                                    note_owner(&mut parent_hazards, ow, bi, ii, true);
+                                }
+                            }
+                        }
+                        if matches!(
+                            callee.as_str(),
+                            "list_set"
+                                | "list_clear"
+                                | "list_pop"
+                                | "list_pop_shrink"
+                                | "list_remove"
+                                | "list_swap_remove"
+                                | "map_remove"
+                                | "map_clear"
+                                | "map_insert"
+                        ) && let Some(a0) = args.first()
+                            && let Some(ow) = root_local_of.get(a0)
+                        {
+                            note_owner(&mut parent_hazards, ow, bi, ii, true);
                         }
                     }
                     MirInst::MethodCall {
-                        dst, inout_slot, ..
+                        dst,
+                        receiver,
+                        method,
+                        args,
+                        inout_slot,
+                        inout_field,
+                        ..
                     } => {
-                        if let Some(sn) = inout_slot
-                            && parent_seeds.contains_key(sn)
-                        {
-                            parent_hazards
-                                .entry(sn.clone())
-                                .or_default()
-                                .push((bi, ii, true));
+                        if let Some(sn) = inout_slot {
+                            note_owner(&mut parent_hazards, sn, bi, ii, true);
+                        }
+                        if let Some((owner, _)) = inout_field {
+                            note_owner(&mut parent_hazards, owner, bi, ii, true);
                         }
                         if let Some(ps) = f.call_inout_writebacks.get(dst) {
-                            for (_, sn) in ps {
-                                if parent_seeds.contains_key(sn) {
-                                    parent_hazards
-                                        .entry(sn.clone())
-                                        .or_default()
-                                        .push((bi, ii, true));
+                            for (ai, sn) in ps {
+                                note_owner(&mut parent_hazards, sn, bi, ii, true);
+                                let arg_v = if *ai == 0 {
+                                    Some(*receiver)
+                                } else {
+                                    args.get(*ai - 1).copied()
+                                };
+                                if let Some(av) = arg_v
+                                    && let Some(ow) = root_local_of.get(&av)
+                                {
+                                    note_owner(&mut parent_hazards, ow, bi, ii, true);
                                 }
                             }
+                        }
+                        let msig = resolve_method_sig(
+                            sigs,
+                            val_ty_names.get(receiver).map(String::as_str),
+                            method,
+                        );
+                        if let Some(s) = msig {
+                            for &pidx in &s.inout_indices {
+                                let arg_v = if pidx == 0 {
+                                    Some(*receiver)
+                                } else {
+                                    args.get(pidx - 1).copied()
+                                };
+                                if let Some(av) = arg_v
+                                    && let Some(ow) = root_local_of.get(&av)
+                                {
+                                    note_owner(&mut parent_hazards, ow, bi, ii, true);
+                                }
+                            }
+                        }
+                        if matches!(
+                            method.as_str(),
+                            "set"
+                                | "clear"
+                                | "pop"
+                                | "remove"
+                                | "swap_remove"
+                                | "truncate"
+                                | "retain"
+                                | "resize"
+                                | "drain"
+                                | "delete"
+                                | "insert"
+                        ) && let Some(ow) = root_local_of.get(receiver)
+                        {
+                            note_owner(&mut parent_hazards, ow, bi, ii, true);
                         }
                     }
                     _ => {}
@@ -953,6 +1070,7 @@ pub(crate) fn promote_conflicting_cow_field_loads(
             || !is_rc_buf(ftn.as_deref())
             || disqualified.contains(&fl)
             || f.inout_move_out_loads.contains_key(&fl)
+            || mvs_cow.kova_move_out_loads.contains_key(&fl)
             || borrowed_flat_loads.contains(&fl)
             || val_live_local_copy.contains(&fl)
         {
