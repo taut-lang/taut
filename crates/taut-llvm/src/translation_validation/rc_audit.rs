@@ -1,7 +1,7 @@
 use super::llvm_eval::{
     canon_llvm_local_sym, find_llvm_at_outside_quotes, find_matching_paren, parse_all_llvm_fns,
-    scan_llvm_at_symbol, scan_llvm_token, split_llvm_assignment, split_top_level_commas,
-    strip_llvm_metadata,
+    scan_llvm_at_symbol, scan_llvm_quoted_end, scan_llvm_token, split_llvm_assignment,
+    split_top_level_commas, strip_llvm_metadata,
 };
 use super::*;
 
@@ -61,11 +61,68 @@ fn extract_rc_arg_from_line(line: &str, expected_sym: &str) -> Option<String> {
     }
 }
 
+/// Locates the `(` opening a call instruction's argument list AFTER any explicit function-pointer
+/// signature `(ty, ...)` and AFTER any quoted callee identifier (`@"consume(value)"` or `%"fp(1)"`).
+fn find_llvm_call_arg_list_open(after_call: &str) -> Option<usize> {
+    let bytes = after_call.as_bytes();
+    let n = bytes.len();
+    let mut i = 0usize;
+    let mut depth = 0usize;
+    while i < n {
+        if depth == 0 && bytes[i] == b'@' {
+            if let Some((end, _)) = scan_llvm_at_symbol(after_call, i) {
+                let mut next_idx = end;
+                while next_idx < n && bytes[next_idx].is_ascii_whitespace() {
+                    next_idx += 1;
+                }
+                if next_idx < n && bytes[next_idx] == b'(' {
+                    return Some(next_idx);
+                }
+                i = end;
+                continue;
+            }
+        } else if depth == 0 && bytes[i] == b'%' {
+            let end = if i + 1 < n && bytes[i + 1] == b'"' {
+                scan_llvm_quoted_end(bytes, i + 1)
+            } else {
+                let mut j = i + 1;
+                while j < n
+                    && (bytes[j].is_ascii_alphanumeric()
+                        || matches!(bytes[j], b'_' | b'.' | b'-' | b'$'))
+                {
+                    j += 1;
+                }
+                j
+            };
+            let mut next_idx = end;
+            while next_idx < n && bytes[next_idx].is_ascii_whitespace() {
+                next_idx += 1;
+            }
+            if next_idx < n && bytes[next_idx] == b'(' {
+                return Some(next_idx);
+            }
+            i = end.max(i + 1);
+            continue;
+        }
+        if bytes[i] == b'"' {
+            i = scan_llvm_quoted_end(bytes, i);
+            continue;
+        }
+        if bytes[i] == b'(' {
+            depth += 1;
+        } else if bytes[i] == b')' {
+            depth = depth.saturating_sub(1);
+        }
+        i += 1;
+    }
+    None
+}
+
 fn extract_call_arg_local_regs(rhs: &str) -> Vec<String> {
     let Some(after_call) = strip_llvm_call_prefix(rhs) else {
         return Vec::new();
     };
-    let Some(lp) = after_call.find('(') else {
+    let Some(lp) = find_llvm_call_arg_list_open(after_call) else {
         return Vec::new();
     };
     let Some(rp) = find_matching_paren(after_call, lp) else {
@@ -495,6 +552,30 @@ entry:
                     .any(|v| v.reason.contains("double Perceus release")),
             "R8 #10: quoted LHS `@__tn_rc_inc` spoof MUST NOT hide double release: {:?}",
             rep
+        );
+
+        // Codex R8 Part B1 #6: UAF call to a quoted callee containing `(` in its name
+        // (`@"consume(value)"(i64 %h)`) or explicit fn-type signature MUST be caught!
+        let uaf_quoted_callee_ir = r#"
+declare void @__tn_rc_dec(i64)
+declare void @"consume(value)"(i64)
+
+define internal i64 @taut_fn_uaf_quoted_callee(i64 %h) {
+entry:
+  call void @__tn_rc_dec(i64 %h)
+  call void (i64) @"consume(value)"(i64 %h)
+  ret i64 0
+}
+"#;
+        let rep_uaf = audit_llvm_ir_rc_balance(uaf_quoted_callee_ir);
+        assert!(
+            !rep_uaf.ok
+                && rep_uaf
+                    .violations
+                    .iter()
+                    .any(|v| v.reason.contains("use-after-release")),
+            "R9 #9: UAF on quoted callee `@\"consume(value)\"(i64 %h)` MUST be caught: {:?}",
+            rep_uaf
         );
     }
 }

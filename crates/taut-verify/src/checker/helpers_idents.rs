@@ -1173,34 +1173,12 @@ fn type_expr_is_definitely_non_callable(ty: &TypeExpr) -> bool {
     match ty {
         TypeExpr::Named { name, .. } => matches!(
             name.as_str(),
-            "Int"
-                | "Int8"
-                | "Int16"
-                | "Int32"
-                | "Int64"
-                | "UInt8"
-                | "UInt16"
-                | "UInt32"
-                | "UInt64"
-                | "Byte"
-                | "CInt"
-                | "CUInt"
-                | "Float"
-                | "Float16"
-                | "BFloat16"
-                | "Float32"
-                | "Float64"
-                | "Bool"
-                | "Char"
-                | "Text"
-                | "Unit"
-                | "List"
-                | "Option"
-                | "Result"
-                | "Map"
-                | "Set"
-                | "Bytes"
-                | "Range"
+            "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
+                | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "CSize"
+                | "Byte" | "CInt" | "CUInt"
+                | "Float" | "Float16" | "BFloat16" | "Float32" | "Float64"
+                | "Bool" | "Char" | "Text" | "Unit"
+                | "List" | "Option" | "Result" | "Map" | "Set" | "Bytes" | "Range"
         ),
         TypeExpr::Tuple(_, _) | TypeExpr::Array { .. } => true,
         _ => false,
@@ -1284,32 +1262,58 @@ fn bind_capture_avoiding_batch(
     out
 }
 
-fn collect_pattern_binders_ordered(pat: &Pattern, out: &mut Vec<String>) {
+fn collect_pattern_binders_with_callability(
+    pat: &Pattern,
+    scrutinee: Option<&Expr>,
+    names: &mut Vec<String>,
+    callables: &mut Vec<bool>,
+) {
+    let mut push_binder = |name: &str, callable: bool| {
+        if name == "_" {
+            return;
+        }
+        if let Some(pos) = names.iter().position(|n| n == name) {
+            callables[pos] |= callable;
+        } else {
+            names.push(name.to_string());
+            callables.push(callable);
+        }
+    };
     match pat {
         Pattern::Ident(v, _) => {
-            if v != "_" && !out.contains(v) {
-                out.push(v.clone());
-            }
+            let callable = scrutinee.is_none_or(|s| !expr_is_definitely_non_callable(s));
+            push_binder(v, callable);
         }
         Pattern::Variant { binding: Some(b), .. } => {
-            if b != "_" && !out.contains(b) {
-                out.push(b.clone());
+            push_binder(b, true);
+        }
+        Pattern::Tuple(patterns, _) => {
+            let elems = scrutinee.and_then(|s| match &s.kind {
+                ExprKind::Tuple(es) if es.len() == patterns.len() => Some(es.as_slice()),
+                _ => None,
+            });
+            for (idx, p) in patterns.iter().enumerate() {
+                collect_pattern_binders_with_callability(
+                    p,
+                    elems.and_then(|es| es.get(idx)),
+                    names,
+                    callables,
+                );
             }
         }
-        Pattern::VariantMulti { patterns, .. } | Pattern::Tuple(patterns, _) => {
+        Pattern::VariantMulti { patterns, .. } => {
             for p in patterns {
-                collect_pattern_binders_ordered(p, out);
+                collect_pattern_binders_with_callability(p, None, names, callables);
             }
         }
         Pattern::Bind { name, pat, .. } => {
-            if name != "_" && !out.contains(name) {
-                out.push(name.clone());
-            }
-            collect_pattern_binders_ordered(pat, out);
+            let callable = scrutinee.is_none_or(|s| !expr_is_definitely_non_callable(s));
+            push_binder(name, callable);
+            collect_pattern_binders_with_callability(pat, scrutinee, names, callables);
         }
         Pattern::Record { fields, .. } => {
             for (_, p) in fields {
-                collect_pattern_binders_ordered(p, out);
+                collect_pattern_binders_with_callability(p, None, names, callables);
             }
         }
         _ => {}
@@ -1796,14 +1800,19 @@ fn substitute_expr_idents_inner(
                     let mut arm_map = map.clone();
                     let mut arm_renames = binder_renames.clone();
                     let mut pat_binders = Vec::new();
+                    let mut pat_callable = Vec::new();
                     for p in &arm.patterns {
-                        collect_pattern_binders_ordered(p, &mut pat_binders);
+                        collect_pattern_binders_with_callability(
+                            p,
+                            Some(scrutinee.as_ref()),
+                            &mut pat_binders,
+                            &mut pat_callable,
+                        );
                     }
                     let mut extra: Vec<&Expr> = vec![&arm.body];
                     if let Some(g) = &arm.guard {
                         extra.push(g);
                     }
-                    let pat_callable = vec![!expr_is_definitely_non_callable(scrutinee); pat_binders.len()];
                     let new_binders = bind_capture_avoiding_batch(
                         &pat_binders,
                         &pat_callable,
@@ -2176,6 +2185,43 @@ mod subst_capture_tests {
             matches!(&gen_args[0].value.kind, ExprKind::Ident(a) if a == "n"),
             "R8 P0-2: generic call arg `x` MUST substitute to `n`, got: {:?}",
             gen_args[0].value.kind
+        );
+
+        // 8. Round-9 P0-3: Tuple-pattern callable binder `match (g, 0) { (n, _) => n(x) }` MUST
+        //    keep `n` callable (`__alpha_n_0(n)`), AND `let n = 0usize; n(x) + n` MUST keep free `n(n)`!
+        let p_tup = taut_syntax::parse(
+            "fn f(x Int, g fn(Int) Int) Int { match (g, 0) { (n, _) => n(x) } }",
+        )
+        .unwrap();
+        let Item::Fn(ftup) = &p_tup.items[0] else { unreachable!() };
+        let tup_blk = substitute_block_idents(&ftup.body, &map);
+        let ExprKind::Match { arms: tarms, .. } = &tup_blk.tail.as_deref().unwrap().kind else {
+            unreachable!()
+        };
+        let Pattern::Tuple(tpats, _) = &tarms[0].patterns[0] else { unreachable!() };
+        let Pattern::Ident(tup_n, _) = &tpats[0] else { unreachable!() };
+        assert!(
+            tup_n != "n" && tup_n.starts_with("__alpha_n_"),
+            "R9 P0-3: tuple pattern binder `n` MUST alpha-rename, got: {}",
+            tup_n
+        );
+        assert!(
+            matches!(&tarms[0].body.kind, ExprKind::Call { callee, args }
+                if matches!(&callee.kind, ExprKind::Ident(c) if c == tup_n)
+                && matches!(&args[0].value.kind, ExprKind::Ident(a) if a == "n")),
+            "R9 P0-3: callable tuple pattern binder `n(x)` MUST become `{}(n)`, got: {:?}",
+            tup_n,
+            tarms[0].body.kind
+        );
+        let p_usz = taut_syntax::parse("fn f(x Int) Int { let n = 0usize\n n(x) }").unwrap();
+        let Item::Fn(fusz) = &p_usz.items[0] else { unreachable!() };
+        let usz_blk = substitute_block_idents(&fusz.body, &map);
+        assert!(
+            matches!(&usz_blk.tail.as_deref().unwrap().kind, ExprKind::Call { callee, args }
+                if matches!(&callee.kind, ExprKind::Ident(c) if c == "n")
+                && matches!(&args[0].value.kind, ExprKind::Ident(a) if a == "n")),
+            "R9 P0-3: `let n = 0usize; n(x)` MUST preserve free callee `n(n)`, got: {:?}",
+            usz_blk.tail
         );
     }
 }

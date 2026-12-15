@@ -2,11 +2,11 @@ use super::llvm_eval::{
     LlvmMemState, TvLlvmFn, canon_llvm_local_sym, check_unnamed_addr_binop,
     check_unnamed_addr_cast, check_unnamed_addr_icmp, eval_llvm_agg_load, eval_llvm_agg_store,
     eval_llvm_block_with_assumes, eval_llvm_extractvalue, eval_llvm_gep, eval_llvm_insertvalue,
-    eval_llvm_ptrtoint, eval_llvm_select, extract_llvm_ptr_operand, is_llvm_overflow_trap_block,
-    is_llvm_preempt_poll_rhs, parse_llvm_bv64_bits, parse_llvm_direct_call, parse_llvm_operand,
-    record_llvm_cast_flag_definedness, record_llvm_div_rem_definedness,
-    record_llvm_icmp_samesign_definedness, scan_llvm_token, split_llvm_assignment,
-    split_top_level_commas, strip_llvm_metadata, try_eval_llvm_intrinsic,
+    eval_llvm_ptrtoint, eval_llvm_select, eval_llvm_slot_set_stmt, extract_llvm_ptr_operand,
+    is_llvm_overflow_trap_block, is_llvm_preempt_poll_rhs, parse_llvm_bv64_bits,
+    parse_llvm_direct_call, parse_llvm_operand, record_llvm_cast_flag_definedness,
+    record_llvm_div_rem_definedness, record_llvm_icmp_samesign_definedness, scan_llvm_token,
+    split_llvm_assignment, split_top_level_commas, strip_llvm_metadata, try_eval_llvm_intrinsic,
     try_eval_llvm_overflow_op_with_flag, try_match_canonical_preempt_poll,
 };
 use super::mir_eval::TvMirCtx;
@@ -223,51 +223,8 @@ fn eval_llvm_segment_block(
             || line.starts_with("call void @__tn_list_set_prim_nonnull(")
             || line.starts_with("call void @__tn_list_set_prim(")
         {
-            if let Some((_, cargs, arg_taints)) = parse_llvm_direct_call(line, &regs, &mut mem)? {
-                if cargs.len() == 3 {
-                    let val_tainted = arg_taints.get(2).copied().unwrap_or(false);
-                    if let BvExpr::Const(hid) = &cargs[0] {
-                        if let BvExpr::Const(sidx) = &cargs[1] {
-                            mem.enum_slots.insert((*hid, *sidx), cargs[2].clone());
-                            if val_tainted {
-                                mem.unnamed_addr_enum_slots.insert((*hid, *sidx));
-                            } else {
-                                mem.unnamed_addr_enum_slots.remove(&(*hid, *sidx));
-                            }
-                            if let Some((base, off)) = mem.ptr_handles.get(hid).cloned() {
-                                let sk = LlvmMemState::slot_key(&base, off + 5 + *sidx);
-                                mem.slots.insert(sk.clone(), cargs[2].clone());
-                                if val_tainted {
-                                    mem.unnamed_addr_slots.insert(sk);
-                                } else {
-                                    mem.unnamed_addr_slots.remove(&sk);
-                                }
-                            }
-                            continue;
-                        } else if let Some(&llen) = mem.list_lens.get(hid) {
-                            for idx_i in 0..llen {
-                                if let Some(old_v) = mem.enum_slots.get(&(*hid, idx_i)).cloned() {
-                                    let cond = BvExpr::Cmp(
-                                        "eq",
-                                        Box::new(cargs[1].clone()),
-                                        Box::new(BvExpr::Const(idx_i)),
-                                    );
-                                    let nv = BvExpr::Ite(
-                                        Box::new(cond),
-                                        Box::new(cargs[2].clone()),
-                                        Box::new(old_v),
-                                    )
-                                    .simplify();
-                                    mem.enum_slots.insert((*hid, idx_i), nv);
-                                    if val_tainted {
-                                        mem.unnamed_addr_enum_slots.insert((*hid, idx_i));
-                                    }
-                                }
-                            }
-                            continue;
-                        }
-                    }
-                }
+            if eval_llvm_slot_set_stmt(line, &regs, &mut mem)? {
+                continue;
             }
         }
         if line.starts_with("ret ") {
@@ -563,8 +520,7 @@ fn eval_llvm_segment_block(
                     if let (BvExpr::Const(tag), BvExpr::Const(nfields)) = (&cargs[0], &cargs[1]) {
                         let lu = (*nfields).max(0);
                         let cap = lu.max(1);
-                        let base = format!("@enum_{}", mem.next_ptr_id.unsigned_abs());
-                        let hid = mem.alloc_handle((base.clone(), 0));
+                        let (base, hid) = mem.alloc_synthetic_heap_base("enum");
                         mem.enum_tags.insert(hid, *tag);
                         mem.list_lens.insert(hid, lu);
                         mem.slots.insert(LlvmMemState::slot_key(&base, 0), BvExpr::Const(1));
@@ -584,8 +540,7 @@ fn eval_llvm_segment_block(
                     && cargs.len() == 1
                 {
                     if let BvExpr::Const(old_hid) = &cargs[0] {
-                        let base = format!("@cow_{}", mem.next_ptr_id.unsigned_abs());
-                        let new_hid = mem.alloc_handle((base.clone(), 0));
+                        let (base, new_hid) = mem.alloc_synthetic_heap_base("cow");
                         let tg_val = mem.enum_tags.get(old_hid).copied().unwrap_or(0);
                         let ll_val = mem.list_lens.get(old_hid).copied().unwrap_or(0);
                         let old_cap = mem
@@ -635,8 +590,7 @@ fn eval_llvm_segment_block(
                 if sym == "__tn_list_push" && cargs.len() == 2 {
                     if let BvExpr::Const(old_hid) = &cargs[0] {
                         if let Some(&ll) = mem.list_lens.get(old_hid) {
-                            let base = format!("@listpush_{}", mem.next_ptr_id.unsigned_abs());
-                            let new_hid = mem.alloc_handle((base.clone(), 0));
+                            let (base, new_hid) = mem.alloc_synthetic_heap_base("listpush");
                             if let Some(&tg) = mem.enum_tags.get(old_hid) {
                                 mem.enum_tags.insert(new_hid, tg);
                             }
@@ -737,8 +691,7 @@ fn eval_llvm_segment_block(
                     }
                 }
                 if sym == "__tn_record_new" {
-                    let base = format!("@heaprec_{}", mem.next_ptr_id.unsigned_abs());
-                    let hid = mem.alloc_handle((base.clone(), 0));
+                    let (base, hid) = mem.alloc_synthetic_heap_base("heaprec");
                     let cap = cargs
                         .first()
                         .and_then(|v| match v {
@@ -806,6 +759,8 @@ fn eval_llvm_segment_block(
                         cmem.wide65_regs.clear();
                         cmem.invalidated_scalar_bases.clear();
                         cmem.invalidated_agg_bases.clear();
+                        cmem.invalidated_enum_tags.clear();
+                        cmem.invalidated_list_lens.clear();
                         for ((p, av), &tainted) in callee_fn
                             .params
                             .iter()
@@ -1605,6 +1560,14 @@ pub(super) fn try_validate_unbounded_loop_cutpoint(
                     ));
                 }
             }
+            for (&hid, &ll) in &m.list_lens {
+                if sym_llvm_mem.list_lens.get(&hid).copied() != Some(ll) {
+                    return Err(format!(
+                        "{}LLVM cutpoint loop introduces/mutates heap list_lens for handle {}",
+                        TV_HARD_FAIL_PREFIX, hid
+                    ));
+                }
+            }
             for (&hid, &tg) in &sym_llvm_mem.enum_tags {
                 if m.enum_tags.get(&hid).copied() != Some(tg) {
                     return Err(format!(
@@ -1613,10 +1576,26 @@ pub(super) fn try_validate_unbounded_loop_cutpoint(
                     ));
                 }
             }
+            for (&hid, &tg) in &m.enum_tags {
+                if sym_llvm_mem.enum_tags.get(&hid).copied() != Some(tg) {
+                    return Err(format!(
+                        "{}LLVM cutpoint loop introduces/mutates heap enum_tags for handle {}",
+                        TV_HARD_FAIL_PREFIX, hid
+                    ));
+                }
+            }
             for (k, v) in &m.agg_slot_handles {
                 if sym_llvm_mem.agg_slot_handles.get(k) != Some(v) {
                     return Err(format!(
                         "{}LLVM cutpoint loop mutates aggregate stack slot `{}`",
+                        TV_HARD_FAIL_PREFIX, k
+                    ));
+                }
+            }
+            for (k, v) in &sym_llvm_mem.agg_slot_handles {
+                if m.agg_slot_handles.get(k) != Some(v) {
+                    return Err(format!(
+                        "{}LLVM cutpoint loop invalidates aggregate stack slot `{}`",
                         TV_HARD_FAIL_PREFIX, k
                     ));
                 }

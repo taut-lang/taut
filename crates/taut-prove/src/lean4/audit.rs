@@ -161,7 +161,8 @@ pub(super) fn strip_lean_comments_ex(src: &str, blank_strings: bool) -> String {
     let mut out = String::with_capacity(n);
     let mut i = 0usize;
     let mut block_depth = 0usize;
-    let mut in_string = false;
+    let mut in_string: Option<bool> = None; // Some(true) = interpolated string `s!"..."`
+    let mut interp_brace_stack: Vec<usize> = Vec::new();
     while i < n {
         if block_depth > 0 {
             if i + 1 < n && bytes[i] == b'/' && bytes[i + 1] == b'-' {
@@ -183,7 +184,7 @@ pub(super) fn strip_lean_comments_ex(src: &str, blank_strings: bool) -> String {
             }
             continue;
         }
-        if in_string {
+        if let Some(is_interp) = in_string {
             if bytes[i] == b'\\' && i + 1 < n {
                 let ch_len = src[i + 1..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
                 if blank_strings {
@@ -194,8 +195,18 @@ pub(super) fn strip_lean_comments_ex(src: &str, blank_strings: bool) -> String {
                 i += 1 + ch_len;
                 continue;
             }
+            if is_interp && bytes[i] == b'{' {
+                // Enter a Lean 4 interpolation expression `{ ... }` inside `s!"..."`/`m!"..."`:
+                // expressions inside `{ ... }` may contain raw strings (`r##"..."##`), nested
+                // strings, braces, or active tokens and MUST be scanned as live Lean code!
+                interp_brace_stack.push(0);
+                in_string = None;
+                out.push('{');
+                i += 1;
+                continue;
+            }
             if bytes[i] == b'"' {
-                in_string = false;
+                in_string = None;
                 out.push('"');
                 i += 1;
                 continue;
@@ -249,7 +260,8 @@ pub(super) fn strip_lean_comments_ex(src: &str, blank_strings: bool) -> String {
             }
             i = close_end;
         } else if bytes[i] == b'"' {
-            in_string = true;
+            let is_interp = i > 0 && bytes[i - 1] == b'!';
+            in_string = Some(is_interp);
             out.push('"');
             i += 1;
         } else if let Some(char_end) = scan_lean_char_literal(src, i) {
@@ -280,6 +292,19 @@ pub(super) fn strip_lean_comments_ex(src: &str, blank_strings: bool) -> String {
                 let ch_len = src[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
                 i += ch_len;
             }
+        } else if !interp_brace_stack.is_empty() && bytes[i] == b'{' {
+            *interp_brace_stack.last_mut().unwrap() += 1;
+            out.push('{');
+            i += 1;
+        } else if !interp_brace_stack.is_empty() && bytes[i] == b'}' {
+            if *interp_brace_stack.last().unwrap() == 0 {
+                interp_brace_stack.pop();
+                in_string = Some(true);
+            } else {
+                *interp_brace_stack.last_mut().unwrap() -= 1;
+            }
+            out.push('}');
+            i += 1;
         } else {
             let ch_len = src[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
             out.push_str(&src[i..i + ch_len]);
@@ -905,61 +930,10 @@ pub(super) fn verify_lean4_certificates_dir_inner(
                         manifest.spec_file, stdout, stderr
                     ));
                 } else if !expected_kernel_checks.is_empty() {
-                    // Validate `#print axioms` output for EVERY expected obligation theorem!
-                    // Note: Lean 4 pretty-prints long axiom lists across multiple lines
-                    // (`'<thm>' depends on axioms: [propext,\n Classical.choice,\n Quot.sound]`).
-                    const ALLOWED_AXIOMS: &[&str] =
-                        &["propext", "Classical.choice", "Quot.sound"];
-                    let mut clean_thms: BTreeSet<String> = BTreeSet::new();
-                    let mut normalized_lines: Vec<String> = Vec::new();
-                    for raw_line in stdout.lines() {
-                        let trimmed = raw_line.trim();
-                        if trimmed.starts_with('\'') || normalized_lines.is_empty() {
-                            normalized_lines.push(trimmed.to_string());
-                        } else if let Some(last) = normalized_lines.last_mut()
-                            && last.contains("depends on axioms: [")
-                            && !last.contains(']')
-                        {
-                            last.push(' ');
-                            last.push_str(trimmed);
-                        } else {
-                            normalized_lines.push(trimmed.to_string());
-                        }
-                    }
-                    // Normalize guillemets (`M.«where»` -> `M.where`) because Lean 4 strips
-                    // guillemets when pretty-printing qualified theorem names in `#print axioms`.
-                    let norm_lean_name = |s: &str| s.replace(['«', '»'], "");
-                    for trimmed in &normalized_lines {
-                        if let Some(rest) = trimmed.strip_prefix('\'')
-                            && let Some(end_q) = rest.find('\'')
-                        {
-                            let thm = &rest[..end_q];
-                            let tail = rest[end_q + 1..].trim();
-                            if tail == "does not depend on any axioms" {
-                                clean_thms.insert(norm_lean_name(thm));
-                            } else if let Some(ax_body) = tail
-                                .strip_prefix("depends on axioms: [")
-                                .and_then(|s| s.strip_suffix(']'))
-                            {
-                                let bad_axioms: Vec<&str> = ax_body
-                                    .split(',')
-                                    .map(|a| a.trim())
-                                    .filter(|a| !a.is_empty() && !ALLOWED_AXIOMS.contains(a))
-                                    .collect();
-                                if bad_axioms.is_empty() {
-                                    clean_thms.insert(norm_lean_name(thm));
-                                } else {
-                                    failed.push(format!(
-                                        "lean4 kernel axiom audit rejected `{}`: forbidden axiom(s) [{}]",
-                                        thm,
-                                        bad_axioms.join(", ")
-                                    ));
-                                }
-                            }
-                        }
-                    }
+                    let (clean_thms, parse_errs) = parse_lean4_print_axioms_stdout(&stdout);
+                    failed.extend(parse_errs);
                     for (obl_id, thm_ref, _) in &expected_kernel_checks {
-                        if !clean_thms.contains(&norm_lean_name(thm_ref)) {
+                        if !clean_thms.contains(&canonicalize_lean_axiom_thm_name(thm_ref)) {
                             failed.push(format!(
                                 "{}: lean4 kernel `#print axioms` did not certify `{}`",
                                 obl_id, thm_ref
@@ -995,4 +969,126 @@ pub(super) fn verify_lean4_certificates_dir_inner(
         failed: failed.clone(),
         ok: failed.is_empty(),
     })
+}
+
+/// Canonicalizes a Lean 4 qualified theorem name to match Lean 4's `Name.toString` printing in
+/// `#print axioms` WITHOUT collapsing distinct component boundaries:
+/// - Strips `«` / `»` ONLY on a single plain-identifier component (e.g. `M.«where»` -> `M.where`).
+/// - Preserves `«...»` intact on any component containing dots, brackets, whitespace, or quotes
+///   (so `M.«a.b»` != `M.a.b` and `M.«A].b»` != `M.«A]».b`!).
+pub(super) fn canonicalize_lean_axiom_thm_name(s: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    let mut in_g = false;
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < s.len() {
+        if s[i..].starts_with('«') {
+            in_g = true;
+            i += '«'.len_utf8();
+        } else if s[i..].starts_with('»') {
+            in_g = false;
+            i += '»'.len_utf8();
+        } else if !in_g && s.as_bytes()[i] == b'.' {
+            parts.push(&s[start..i]);
+            i += 1;
+            start = i;
+        } else {
+            i += s[i..].chars().next().map_or(1, char::len_utf8);
+        }
+    }
+    parts.push(&s[start..]);
+    let mut out = String::with_capacity(s.len());
+    for (idx, comp) in parts.into_iter().enumerate() {
+        if idx > 0 {
+            out.push('.');
+        }
+        if let Some(inner) = comp.strip_prefix('«').and_then(|r| r.strip_suffix('»'))
+            && !inner.is_empty()
+            && (inner.as_bytes()[0].is_ascii_alphabetic() || inner.as_bytes()[0] == b'_')
+            && inner
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'\'')
+        {
+            out.push_str(inner);
+        } else {
+            out.push_str(comp);
+        }
+    }
+    out
+}
+
+/// Strictly parses Lean 4 `#print axioms` stdout lines (handling multi-line wrapped axiom lists
+/// even when theorem names contain `]` or `'`, and failing closed on ANY malformed/unclosed axiom
+/// line or forbidden axiom dependency).
+pub(super) fn parse_lean4_print_axioms_stdout(stdout: &str) -> (BTreeSet<String>, Vec<String>) {
+    const ALLOWED_AXIOMS: &[&str] = &["propext", "Classical.choice", "Quot.sound"];
+    let mut clean_thms: BTreeSet<String> = BTreeSet::new();
+    let mut failed: Vec<String> = Vec::new();
+    let mut normalized_lines: Vec<String> = Vec::new();
+    for raw_line in stdout.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let prev_open_axioms = normalized_lines.last().is_some_and(|last| {
+            last.rfind("' depends on axioms: [")
+                .is_some_and(|pos| !last[pos..].contains(']'))
+        });
+        if prev_open_axioms {
+            let last = normalized_lines.last_mut().unwrap();
+            last.push(' ');
+            last.push_str(trimmed);
+        } else {
+            normalized_lines.push(trimmed.to_string());
+        }
+    }
+    for trimmed in &normalized_lines {
+        if let Some(thm) = trimmed
+            .strip_prefix('\'')
+            .and_then(|s| s.strip_suffix("' does not depend on any axioms"))
+        {
+            clean_thms.insert(canonicalize_lean_axiom_thm_name(thm));
+        } else if let Some(rest) = trimmed.strip_prefix('\'')
+            && let Some(split_pos) = rest.rfind("' depends on axioms: [")
+        {
+            let thm = &rest[..split_pos];
+            let after_bracket = &rest[split_pos + "' depends on axioms: [".len()..];
+            let Some(ax_body) = after_bracket.strip_suffix(']') else {
+                failed.push(format!(
+                    "lean4 kernel axiom audit saw unclosed/malformed axiom list: `{}`",
+                    trimmed
+                ));
+                continue;
+            };
+            if ax_body.contains('[') || ax_body.contains(']') {
+                failed.push(format!(
+                    "lean4 kernel axiom audit saw malformed bracketed axiom list: `{}`",
+                    trimmed
+                ));
+                continue;
+            }
+            let bad_axioms: Vec<&str> = ax_body
+                .split(',')
+                .map(|a| a.trim())
+                .filter(|a| !a.is_empty() && !ALLOWED_AXIOMS.contains(a))
+                .collect();
+            if bad_axioms.is_empty() {
+                clean_thms.insert(canonicalize_lean_axiom_thm_name(thm));
+            } else {
+                failed.push(format!(
+                    "lean4 kernel axiom audit rejected `{}`: forbidden axiom(s) [{}]",
+                    thm,
+                    bad_axioms.join(", ")
+                ));
+            }
+        } else if trimmed.contains("depends on axioms")
+            || trimmed.contains("does not depend on any axioms")
+        {
+            failed.push(format!(
+                "lean4 kernel axiom audit could not parse malformed axiom output: `{}`",
+                trimmed
+            ));
+        }
+    }
+    (clean_thms, failed)
 }

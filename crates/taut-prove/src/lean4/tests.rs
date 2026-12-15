@@ -1984,6 +1984,77 @@ end M
         "VF-15 R8 #5: legitimate `theorem «where» : True` MUST pass static + live Lean kernel audit: {:?}",
         rep_where
     );
+
+    // Case 6m (Round-9 Interpolated String Containing Raw String): Lean 4 `s!"{!r##"""##.isEmpty}"`
+    // followed by `@[«implemented_by» alt]` and `-- "` MUST NOT hide `@[«implemented_by» alt]`!
+    let interp_raw_spec = r###"namespace M
+def P : Prop := True
+def alt : Nat := 2
+def s := s!"{!r##"""##.isEmpty}"
+@[«implemented_by» alt]
+def orig : Nat := 1
+-- "
+theorem t : P := True.intro
+end M
+"###;
+    fs::write(tmp_hijack.join("Hijack.lean"), interp_raw_spec).unwrap();
+    let rep_iraw = super::audit::verify_lean4_certificates_dir_inner(
+        &tmp_hijack,
+        false,
+        std::ffi::OsStr::new("taut_nonexistent_lean_binary_for_static_test"),
+    )
+    .expect("audit on interpolated raw string returns report");
+    let iraw_errs = rep_iraw.failed.join("\n");
+    assert!(
+        !rep_iraw.ok
+            && iraw_errs.contains("forbidden incomplete/unsound Lean 4 token `implemented_by`"),
+        "VF-15 R9 #2: `s!\"{{!r##\"\"\"##.isEmpty}}\"` MUST NOT conceal `@[«implemented_by» alt]`: {:?}",
+        rep_iraw
+    );
+
+    // Case 6n (Round-9 `#print axioms` Component Identity & Wrapped `]`-in-Name Parsing):
+    // `M.«a.b»` MUST remain distinct from `M.a.b`, `M.«A].b»` MUST remain distinct from
+    // `M.«A]».b`, and a multi-line axiom list for `M.«A].b»` containing `sorryAx` MUST be
+    // assembled past the `]` in the theorem name and rejected fail-closed!
+    assert_eq!(
+        super::audit::canonicalize_lean_axiom_thm_name("M.«where»"),
+        "M.where"
+    );
+    assert_ne!(
+        super::audit::canonicalize_lean_axiom_thm_name("M.«a.b»"),
+        super::audit::canonicalize_lean_axiom_thm_name("M.a.b")
+    );
+    assert_ne!(
+        super::audit::canonicalize_lean_axiom_thm_name("M.«A].b»"),
+        super::audit::canonicalize_lean_axiom_thm_name("M.«A]».b")
+    );
+    let long_a = "a".repeat(78);
+    let wrapped_stdout = format!(
+        "'M.«{a}].b»' depends on axioms: [propext,\n sorryAx]\n'M.«{a}]».b' does not depend on any axioms\n",
+        a = long_a
+    );
+    let (clean_set, parse_errs) = super::audit::parse_lean4_print_axioms_stdout(&wrapped_stdout);
+    assert!(
+        parse_errs.iter().any(|e| e.contains("sorryAx")),
+        "VF-15 R9 #1: wrapped `]`-in-name axiom list with `sorryAx` MUST be assembled and rejected: {:?}",
+        parse_errs
+    );
+    assert!(
+        !clean_set.contains(&super::audit::canonicalize_lean_axiom_thm_name(&format!(
+            "M.«{}].b»",
+            long_a
+        ))),
+        "VF-15 R9 #1: dirty `M.«A].b»` MUST NOT alias clean `M.«A]».b`: {:?}",
+        clean_set
+    );
+    let (_, unclosed_errs) = super::audit::parse_lean4_print_axioms_stdout(
+        "'M.bad' depends on axioms: [propext\n",
+    );
+    assert!(
+        !unclosed_errs.is_empty(),
+        "VF-15 R9 #1: unclosed axiom list MUST fail closed"
+    );
+
     let _ = fs::remove_dir_all(&tmp_where);
     let _ = fs::remove_dir_all(&tmp_hijack);
 

@@ -1016,3 +1016,321 @@ entry:
         rep_13b
     );
 }
+
+#[test]
+fn tv_round9_blocks_all_ten_codex_part_b_items() {
+    use super::llvm_eval::canon_llvm_local_sym;
+
+    let zero_prog = taut_syntax::parse("pub fn ret_zero() Int { 0 }\n").unwrap();
+    let id_prog = taut_syntax::parse("pub fn id(x Int) Int { x }\n").unwrap();
+    let cond_one_prog = taut_syntax::parse("pub fn cond_one(c Int) Int { 1 }\n").unwrap();
+    let cond_seven_prog = taut_syntax::parse("pub fn cond_seven(c Int) Int { 7 }\n").unwrap();
+    let cond_two_prog = taut_syntax::parse("pub fn cond_two(c Int) Int { 2 }\n").unwrap();
+    let cond_zero_prog = taut_syntax::parse("pub fn cond_zero(c Int) Int { 0 }\n").unwrap();
+
+    // -------------------------------------------------------------------------
+    // #4: Lossless `canon_llvm_local_sym` MUST distinguish unnamed `%0` from named
+    //     `%"0"` AND preserve non-UTF-8 byte escapes `%"\FF"` != `%"\FE"`!
+    // -------------------------------------------------------------------------
+    assert_eq!(canon_llvm_local_sym("%slot"), "%slot");
+    assert_eq!(canon_llvm_local_sym("%\"slot\""), "%slot");
+    assert_eq!(canon_llvm_local_sym("%\"sl\\6Ft\""), "%slot");
+    assert_ne!(canon_llvm_local_sym("%0"), canon_llvm_local_sym("%\"0\""));
+    assert_eq!(canon_llvm_local_sym("%\"0\""), canon_llvm_local_sym("%\"\\30\""));
+    assert_ne!(
+        canon_llvm_local_sym("%\"\\FF\""),
+        canon_llvm_local_sym("%\"\\FE\"")
+    );
+    let num_vs_named_ir = r#"
+define i64 @taut_fn_id(i64 %0) {
+entry:
+  %"0" = add i64 0, 99
+  ret i64 %0
+}
+"#;
+    let rep_4 = validate_program_lowering_with_opts(&id_prog, num_vs_named_ir, true).unwrap();
+    assert!(
+        rep_4.ok && rep_4.proved == 1,
+        "R9 #4: named `%\"0\" = 99` MUST NOT overwrite unnamed parameter `%0`: {:?}",
+        rep_4
+    );
+
+    // -------------------------------------------------------------------------
+    // #5: Module global named `@enum_counter` MUST NOT be mistaken for freshly
+    //     allocated synthetic heap storage on a one-sided branch write!
+    // -------------------------------------------------------------------------
+    let enum_prefix_global_ir = r#"
+@enum_counter = internal global i64 0
+
+define internal i64 @taut_fn_helper_enum_prefix(i64 %c) {
+entry:
+  %nz = icmp ne i64 %c, 0
+  br i1 %nz, label %then, label %else
+then:
+  store i64 1, ptr @enum_counter, align 8
+  ret i64 0
+else:
+  ret i64 0
+}
+
+define i64 @taut_fn_cond_one(i64 %c) {
+entry:
+  %u = call i64 @taut_fn_helper_enum_prefix(i64 %c)
+  %v = load i64, ptr @enum_counter, align 8
+  ret i64 %v
+}
+"#;
+    let rep_5 =
+        validate_program_lowering_with_opts(&cond_one_prog, enum_prefix_global_ir, true).unwrap();
+    assert!(
+        !rep_5.ok && rep_5.failed == 1,
+        "R9 #5: one-sided write to module global `@enum_counter` MUST NOT survive branch merge: {:?}",
+        rep_5
+    );
+
+    // -------------------------------------------------------------------------
+    // #6: One-sided conditional `enum_slots` write to a non-synthetic mutable
+    //     global `@g_obj` MUST NOT survive branch merge and fool `__tn_slot_get`!
+    // -------------------------------------------------------------------------
+    let onesided_enum_slot_ir = r#"
+@g_obj = internal global [8 x i64] zeroinitializer
+
+define internal i64 @taut_fn_helper_g_obj(i64 %c) {
+entry:
+  %nz = icmp ne i64 %c, 0
+  br i1 %nz, label %then, label %else
+then:
+  %h = ptrtoint ptr @g_obj to i64
+  call void @__tn_slot_set_prim(i64 %h, i64 0, i64 7)
+  ret i64 %h
+else:
+  ret i64 0
+}
+
+define i64 @taut_fn_cond_seven(i64 %c) {
+entry:
+  %u = call i64 @taut_fn_helper_g_obj(i64 %c)
+  %h2 = ptrtoint ptr @g_obj to i64
+  %v = call i64 @__tn_slot_get(i64 %h2, i64 0)
+  ret i64 %v
+}
+"#;
+    let rep_6 =
+        validate_program_lowering_with_opts(&cond_seven_prog, onesided_enum_slot_ir, true).unwrap();
+    assert!(
+        !rep_6.ok && rep_6.failed == 1,
+        "R9 #6: one-sided `enum_slots` write to `@g_obj` MUST NOT prove equal to 7: {:?}",
+        rep_6
+    );
+
+    // -------------------------------------------------------------------------
+    // #7: Callee / conditional branch mutating header word 1 (`tag`) or word 2
+    //     (`len`) symbolically MUST propagate `enum_tags`/`list_lens` invalidation!
+    // -------------------------------------------------------------------------
+    let tag_inval_ir = r#"
+define internal i64 @taut_fn_clobber_tag(i64 %h, i64 %c) {
+entry:
+  %nz = icmp ne i64 %c, 0
+  br i1 %nz, label %then, label %else
+then:
+  %p = inttoptr i64 %h to ptr
+  %q = getelementptr i64, ptr %p, i64 1
+  store i64 %c, ptr %q, align 8
+  ret i64 0
+else:
+  ret i64 0
+}
+
+define i64 @taut_fn_cond_seven(i64 %c) {
+entry:
+  %h = call i64 @taut_rc_alloc(i64 7, i64 2)
+  %u = call i64 @taut_fn_clobber_tag(i64 %h, i64 %c)
+  %t = call i64 @__tn_rc_tag(i64 %h)
+  ret i64 %t
+}
+"#;
+    let rep_7a =
+        validate_program_lowering_with_opts(&cond_seven_prog, tag_inval_ir, true).unwrap();
+    assert!(
+        !rep_7a.ok && rep_7a.failed == 1,
+        "R9 #7a: conditional symbolic write to tag word 1 MUST invalidate stale `enum_tags` (7): {:?}",
+        rep_7a
+    );
+    let len_inval_ir = r#"
+define internal i64 @taut_fn_clobber_len(i64 %h, i64 %c) {
+entry:
+  %p = inttoptr i64 %h to ptr
+  %q = getelementptr i64, ptr %p, i64 2
+  store i64 %c, ptr %q, align 8
+  ret i64 0
+}
+
+define i64 @taut_fn_cond_two(i64 %c) {
+entry:
+  %h = call i64 @taut_rc_alloc(i64 7, i64 2)
+  %u = call i64 @taut_fn_clobber_len(i64 %h, i64 %c)
+  %l = call i64 @__tn_rc_len(i64 %h)
+  ret i64 %l
+}
+"#;
+    let rep_7b = validate_program_lowering_with_opts(&cond_two_prog, len_inval_ir, true).unwrap();
+    assert!(
+        !rep_7b.ok && rep_7b.failed == 1,
+        "R9 #7b: callee symbolic write to len word 2 MUST invalidate stale `list_lens` (2): {:?}",
+        rep_7b
+    );
+
+    // -------------------------------------------------------------------------
+    // #8: Overlapping aggregate store at offset 1 (`{ i64 }`) MUST invalidate prior
+    //     aggregate handle at offset 0 (`{ i64, i64 }`) on the same base!
+    // -------------------------------------------------------------------------
+    let overlap_agg_ir = r#"
+define i64 @taut_fn_ret_zero() {
+entry:
+  %slot = alloca [2 x i64], align 8
+  %a0 = insertvalue { i64, i64 } zeroinitializer, i64 0, 1
+  store { i64, i64 } %a0, ptr %slot, align 8
+  %p1 = getelementptr i64, ptr %slot, i64 1
+  %b0 = insertvalue { i64 } zeroinitializer, i64 99, 0
+  store { i64 } %b0, ptr %p1, align 8
+  %a1 = load { i64, i64 }, ptr %slot, align 8
+  %v = extractvalue { i64, i64 } %a1, 1
+  ret i64 %v
+}
+"#;
+    let rep_8 = validate_program_lowering_with_opts(&zero_prog, overlap_agg_ir, true).unwrap();
+    assert!(
+        !rep_8.ok && rep_8.failed == 1,
+        "R9 #8: overlapping aggregate store at offset 1 MUST invalidate offset-0 aggregate handle: {:?}",
+        rep_8
+    );
+
+    // -------------------------------------------------------------------------
+    // #10: `thread_local (localexec) unnamed_addr constant` (space before `(`!)
+    //      MUST still detect `unnamed_addr`!
+    // -------------------------------------------------------------------------
+    let tls_space_unnamed_ir = r#"
+@gu = private thread_local (localexec) unnamed_addr constant [16 x i64] zeroinitializer
+
+define i64 @taut_fn_ret_zero() {
+entry:
+  %a = ptrtoint ptr @gu to i64
+  %c = icmp slt i64 %a, 0
+  %r = select i1 %c, i64 0, i64 1
+  ret i64 %r
+}
+"#;
+    let rep_10 =
+        validate_program_lowering_with_opts(&zero_prog, tls_space_unnamed_ir, true).unwrap();
+    assert!(
+        !rep_10.ok
+            && rep_10.failed == 1
+            && matches!(
+                &rep_10.functions[0].status,
+                TvStatus::Mismatch { counterexample } if counterexample.contains("unnamed_addr")
+            ),
+        "R9 #10: `thread_local (localexec) unnamed_addr` with space MUST still be detected: {:?}",
+        rep_10
+    );
+
+    // -------------------------------------------------------------------------
+    // #11: Quoted SSA identifier `%"x[7, %entry]y"` inside a `phi` MUST NOT split
+    //      on internal `[7, %entry]` and yield constant `7`!
+    // -------------------------------------------------------------------------
+    let quoted_phi_ir = r#"
+define i64 @taut_fn_id(i64 %arg_0) {
+entry:
+  %"x[7, %entry]y" = add i64 %arg_0, 0
+  br label %done
+done:
+  %v = phi i64 [ %"x[7, %entry]y", %entry ]
+  ret i64 %v
+}
+"#;
+    let rep_11 = validate_program_lowering_with_opts(&id_prog, quoted_phi_ir, true).unwrap();
+    assert!(
+        rep_11.ok && rep_11.proved == 1,
+        "R9 #11: quote-aware `phi` MUST resolve `%\"x[7, %entry]y\"` to `%arg_0` (NOT 7): {:?}",
+        rep_11
+    );
+
+    // -------------------------------------------------------------------------
+    // #12: Symbolic-index `__tn_list_set_prim_unchecked` MUST update backing scalar
+    //      `slots` coherently so `load i64` through `inttoptr + gep 5` observes the
+    //      updated value (NOT stale `0`!)!
+    // -------------------------------------------------------------------------
+    let sym_slot_set_ir = r#"
+define i64 @taut_fn_cond_zero(i64 %c) {
+entry:
+  %h = call i64 @taut_rc_alloc(i64 0, i64 2)
+  call void @__tn_list_set_prim_unchecked(i64 %h, i64 %c, i64 99)
+  %p = inttoptr i64 %h to ptr
+  %q = getelementptr i64, ptr %p, i64 5
+  %v = load i64, ptr %q, align 8
+  ret i64 %v
+}
+"#;
+    let rep_12 =
+        validate_program_lowering_with_opts(&cond_zero_prog, sym_slot_set_ir, true).unwrap();
+    assert!(
+        !rep_12.ok && rep_12.failed == 1,
+        "R9 #12: symbolic-index `__tn_list_set_prim_unchecked` MUST update backing `slots` (not stale 0): {:?}",
+        rep_12
+    );
+
+    // -------------------------------------------------------------------------
+    // #13: Loop cutpoint MUST check `agg_slot_handles` in BOTH directions and fail
+    //      closed if the loop body invalidates a pre-loop aggregate slot!
+    // -------------------------------------------------------------------------
+    let loop_prog = taut_syntax::parse(
+        r#"
+pub fn loop_cnt(n Int) Int {
+    var i = 0
+    while i < n {
+        i = i + 1
+    }
+    i
+}
+"#,
+    )
+    .unwrap();
+    let loop_inval_agg_ir = r#"
+define i64 @taut_fn_loop_cnt(i64 %arg_0) {
+entry:
+  %v_n_0 = alloca i64
+  %v_i_1 = alloca i64
+  %agg_slot = alloca { i64, i1 }, align 8
+  store i64 %arg_0, ptr %v_n_0
+  store i64 0, ptr %v_i_1
+  %a0 = insertvalue { i64, i1 } zeroinitializer, i64 42, 0
+  store { i64, i1 } %a0, ptr %agg_slot, align 8
+  br label %hdr
+hdr:
+  %iv = load i64, ptr %v_i_1
+  %nv = load i64, ptr %v_n_0
+  %cmp = icmp slt i64 %iv, %nv
+  br i1 %cmp, label %body, label %exit
+body:
+  store i64 7, ptr %agg_slot, align 8
+  %iv_b = load i64, ptr %v_i_1
+  %inext = add i64 %iv_b, 1
+  store i64 %inext, ptr %v_i_1
+  br label %hdr
+exit:
+  %res = load i64, ptr %v_i_1
+  ret i64 %res
+}
+"#;
+    let rep_13 =
+        validate_program_lowering_with_opts(&loop_prog, loop_inval_agg_ir, true).unwrap();
+    assert!(
+        !rep_13.ok
+            && rep_13.failed == 1
+            && matches!(
+                &rep_13.functions[0].status,
+                TvStatus::Mismatch { counterexample } if counterexample.contains("invalidates aggregate stack slot")
+            ),
+        "R9 #13: loop body invalidating pre-loop aggregate slot MUST fail closed: {:?}",
+        rep_13
+    );
+}

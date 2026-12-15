@@ -1,5 +1,6 @@
 use super::mir_eval::{MAX_TV_BLOCK_VISITS, MAX_TV_CALL_DEPTH, MAX_TV_DEPTH, MAX_TV_SYM_BRANCHES};
 use super::*;
+pub(super) use super::llvm_agg::*;
 pub(super) use super::llvm_intrinsics::*;
 pub(super) use super::llvm_ir_parse::*;
 
@@ -556,49 +557,45 @@ fn eval_llvm_leading_phis(
             let mut found_val = None;
             let mut found_ptr: Option<(String, i64)> = None;
             let mut found_tainted = false;
-            for seg in rest.split('[') {
-                if let Some(inner) = seg.split(']').next() {
-                    if let Some((val_part, lbl_part)) = inner.split_once(',') {
-                        if lbl_part.trim().strip_prefix('%') == Some(pred) {
-                            let vt = val_part.trim();
-                            let vt_canon = canon_llvm_local_sym(vt);
-                            if is_ptr_phi {
-                                if vt == "poison" || vt == "undef" {
-                                    return Err(format!(
-                                        "{}reachable LLVM `phi ptr` incoming `{}` (fail closed)",
-                                        TV_HARD_FAIL_PREFIX, vt
-                                    ));
-                                }
-                                if let Some(loc) = entry_ptrs.get(&vt_canon) {
-                                    found_ptr = Some(loc.clone());
-                                } else if let Some(canon) = canon_llvm_global_sym(vt) {
-                                    found_ptr = Some((canon, 0));
-                                } else if vt == "null" {
-                                    found_ptr = Some(("null".to_string(), 0));
-                                }
-                            } else if is_agg_phi {
-                                if vt == "undef" || vt == "poison" {
-                                    found_val = Some(BvExpr::Const(mem.alloc_agg_id()));
-                                } else if vt == "zeroinitializer"
-                                    && let Some((fields, _)) = parse_llvm_struct_type(rest)
-                                {
-                                    let aid = mem.alloc_agg_id();
-                                    for fi in 0..(fields.len() as i64) {
-                                        mem.agg_fields.insert((aid, fi), BvExpr::Const(0));
-                                    }
-                                    found_val = Some(BvExpr::Const(aid));
-                                } else {
-                                    found_val = entry_aggs.get(&vt_canon).cloned();
-                                }
-                            } else {
-                                let pv = parse_llvm_operand(vt, &entry_regs)?;
-                                found_tainted = entry_unnamed.contains(&vt_canon)
-                                    || mem.expr_mentions_unnamed_addr(&pv);
-                                found_val = Some(pv);
-                            }
-                            break;
+            for (val_part, lbl_part) in parse_llvm_phi_incoming_pairs(rest) {
+                if canon_llvm_local_sym(lbl_part).strip_prefix('%') == Some(pred) {
+                    let vt = val_part.trim();
+                    let vt_canon = canon_llvm_local_sym(vt);
+                    if is_ptr_phi {
+                        if vt == "poison" || vt == "undef" {
+                            return Err(format!(
+                                "{}reachable LLVM `phi ptr` incoming `{}` (fail closed)",
+                                TV_HARD_FAIL_PREFIX, vt
+                            ));
                         }
+                        if let Some(loc) = entry_ptrs.get(&vt_canon) {
+                            found_ptr = Some(loc.clone());
+                        } else if let Some(canon) = canon_llvm_global_sym(vt) {
+                            found_ptr = Some((canon, 0));
+                        } else if vt == "null" {
+                            found_ptr = Some(("null".to_string(), 0));
+                        }
+                    } else if is_agg_phi {
+                        if vt == "undef" || vt == "poison" {
+                            found_val = Some(BvExpr::Const(mem.alloc_agg_id()));
+                        } else if vt == "zeroinitializer"
+                            && let Some((fields, _)) = parse_llvm_struct_type(rest)
+                        {
+                            let aid = mem.alloc_agg_id();
+                            for fi in 0..(fields.len() as i64) {
+                                mem.agg_fields.insert((aid, fi), BvExpr::Const(0));
+                            }
+                            found_val = Some(BvExpr::Const(aid));
+                        } else {
+                            found_val = entry_aggs.get(&vt_canon).cloned();
+                        }
+                    } else {
+                        let pv = parse_llvm_operand(vt, &entry_regs)?;
+                        found_tainted = entry_unnamed.contains(&vt_canon)
+                            || mem.expr_mentions_unnamed_addr(&pv);
+                        found_val = Some(pv);
                     }
+                    break;
                 }
             }
             if is_ptr_phi {
@@ -662,7 +659,7 @@ fn eval_llvm_store_stmt(
 }
 
 #[inline(never)]
-fn eval_llvm_slot_set_stmt(
+pub(super) fn eval_llvm_slot_set_stmt(
     line: &str,
     regs: &BTreeMap<String, BvExpr>,
     mem: &mut LlvmMemState,
@@ -672,25 +669,25 @@ fn eval_llvm_slot_set_stmt(
             let val_tainted = arg_taints.get(2).copied().unwrap_or(false);
             if let BvExpr::Const(hid) = &cargs[0] {
                 if let BvExpr::Const(sidx) = &cargs[1] {
-                    mem.enum_slots.insert((*hid, *sidx), cargs[2].clone());
-                    if val_tainted {
-                        mem.unnamed_addr_enum_slots.insert((*hid, *sidx));
-                    } else {
-                        mem.unnamed_addr_enum_slots.remove(&(*hid, *sidx));
-                    }
                     if let Some((base, off)) = mem.ptr_handles.get(hid).cloned() {
-                        let sk = LlvmMemState::slot_key(&base, off + 5 + *sidx);
-                        mem.slots.insert(sk.clone(), cargs[2].clone());
+                        mem.write_scalar_slot(&base, off + 5 + *sidx, cargs[2].clone(), val_tainted);
+                    } else {
+                        mem.enum_slots.insert((*hid, *sidx), cargs[2].clone());
                         if val_tainted {
-                            mem.unnamed_addr_slots.insert(sk);
+                            mem.unnamed_addr_enum_slots.insert((*hid, *sidx));
                         } else {
-                            mem.unnamed_addr_slots.remove(&sk);
+                            mem.unnamed_addr_enum_slots.remove(&(*hid, *sidx));
                         }
                     }
                     return Ok(true);
                 } else if let Some(&llen) = mem.list_lens.get(hid) {
+                    let backing = mem.ptr_handles.get(hid).cloned();
+                    if let Some((ref base, _)) = backing {
+                        mem.invalidate_agg_slots_for_base(base);
+                    }
                     for idx_i in 0..llen {
                         if let Some(old_v) = mem.enum_slots.get(&(*hid, idx_i)).cloned() {
+                            let old_tainted = mem.unnamed_addr_enum_slots.contains(&(*hid, idx_i));
                             let cond = BvExpr::Cmp(
                                 "eq",
                                 Box::new(cargs[1].clone()),
@@ -702,10 +699,19 @@ fn eval_llvm_slot_set_stmt(
                                 Box::new(old_v),
                             )
                             .simplify_shallow();
-                            mem.enum_slots.insert((*hid, idx_i), nv);
-                            if val_tainted {
-                                mem.unnamed_addr_enum_slots.insert((*hid, idx_i));
+                            let new_tainted = old_tainted || val_tainted;
+                            if let Some((ref base, off)) = backing {
+                                mem.write_scalar_slot(base, off + 5 + idx_i, nv, new_tainted);
+                            } else {
+                                mem.enum_slots.insert((*hid, idx_i), nv);
+                                if new_tainted {
+                                    mem.unnamed_addr_enum_slots.insert((*hid, idx_i));
+                                }
                             }
+                        } else if let Some((ref base, off)) = backing {
+                            let sk = LlvmMemState::slot_key(base, off + 5 + idx_i);
+                            mem.slots.remove(&sk);
+                            mem.unnamed_addr_slots.remove(&sk);
                         }
                     }
                     return Ok(true);
@@ -1293,8 +1299,7 @@ fn eval_llvm_assign_stmt(
                 // Matches `taut_perceus_core.c:916`: `lu = max(len, 0); cap = max(lu, 1)`.
                 let lu = (*nfields).max(0);
                 let cap = lu.max(1);
-                let base = format!("@enum_{}", mem.next_ptr_id.unsigned_abs());
-                let hid = mem.alloc_handle((base.clone(), 0));
+                let (base, hid) = mem.alloc_synthetic_heap_base("enum");
                 mem.enum_tags.insert(hid, *tag);
                 mem.list_lens.insert(hid, lu);
                 mem.slots.insert(LlvmMemState::slot_key(&base, 0), BvExpr::Const(1));
@@ -1314,8 +1319,7 @@ fn eval_llvm_assign_stmt(
             && cargs.len() == 1
         {
             if let BvExpr::Const(old_hid) = &cargs[0] {
-                let base = format!("@cow_{}", mem.next_ptr_id.unsigned_abs());
-                let new_hid = mem.alloc_handle((base.clone(), 0));
+                let (base, new_hid) = mem.alloc_synthetic_heap_base("cow");
                 let tg_val = mem.enum_tags.get(old_hid).copied().unwrap_or(0);
                 let ll_val = mem.list_lens.get(old_hid).copied().unwrap_or(0);
                 let old_cap = mem
@@ -1374,8 +1378,7 @@ fn eval_llvm_assign_stmt(
             {
                 let lu = (*n).max(0);
                 let cap = lu.max(1);
-                let base = format!("@listfill_{}", mem.next_ptr_id.unsigned_abs());
-                let hid = mem.alloc_handle((base.clone(), 0));
+                let (base, hid) = mem.alloc_synthetic_heap_base("listfill");
                 mem.list_lens.insert(hid, lu);
                 mem.slots.insert(LlvmMemState::slot_key(&base, 0), BvExpr::Const(1));
                 mem.slots.insert(LlvmMemState::slot_key(&base, 1), BvExpr::Const(taut_rt_src::abi::TAG_LIST));
@@ -1433,8 +1436,7 @@ fn eval_llvm_assign_stmt(
                         };
                         doubled.max(ll + 1).max(8)
                     };
-                    let base = format!("@listpush_{}", mem.next_ptr_id.unsigned_abs());
-                    let new_hid = mem.alloc_handle((base.clone(), 0));
+                    let (base, new_hid) = mem.alloc_synthetic_heap_base("listpush");
                     let tg_val = mem
                         .enum_tags
                         .get(old_hid)
@@ -1587,8 +1589,7 @@ fn eval_llvm_assign_stmt(
         if (sym == "taut_cstruct_alloc" && cargs.len() == 1)
             || (sym == "taut_cstruct_alloc_aligned" && cargs.len() == 2)
         {
-            let base = format!("@cstruct_{}", mem.next_ptr_id.unsigned_abs());
-            let hid = mem.alloc_handle((base, 0));
+            let (_base, hid) = mem.alloc_synthetic_heap_base("cstruct");
             if let BvExpr::Const(bytes) = &cargs[0] {
                 mem.list_lens.insert(hid, *bytes / 8);
             }
@@ -1608,8 +1609,7 @@ fn eval_llvm_assign_stmt(
             return Ok(());
         }
         if sym == "__tn_record_new" {
-            let base = format!("@heaprec_{}", mem.next_ptr_id.unsigned_abs());
-            let hid = mem.alloc_handle((base.clone(), 0));
+            let (base, hid) = mem.alloc_synthetic_heap_base("heaprec");
             let cap = cargs
                 .first()
                 .and_then(|v| match v {
@@ -1678,6 +1678,8 @@ fn eval_llvm_assign_stmt(
                     cmem.wide65_regs.clear();
                     cmem.invalidated_scalar_bases.clear();
                     cmem.invalidated_agg_bases.clear();
+                    cmem.invalidated_enum_tags.clear();
+                    cmem.invalidated_list_lens.clear();
                     for ((p, av), &tainted) in callee_fn
                         .params
                         .iter()
@@ -1744,48 +1746,44 @@ fn eval_llvm_assign_stmt(
         let mut found_val = None;
         let mut found_ptr: Option<(String, i64)> = None;
         let mut found_tainted = false;
-        for seg in rest.split('[') {
-            if let Some(inner) = seg.split(']').next() {
-                if let Some((val_part, lbl_part)) = inner.split_once(',') {
-                    if lbl_part.trim().strip_prefix('%') == Some(pred) {
-                        let vt = val_part.trim();
-                        let vt_canon = canon_llvm_local_sym(vt);
-                        if is_ptr_phi {
-                            if vt == "poison" || vt == "undef" {
-                                return Err(format!(
-                                    "{}reachable LLVM `phi ptr` incoming `{}` (fail closed)",
-                                    TV_HARD_FAIL_PREFIX, vt
-                                ));
-                            }
-                            if let Some(loc) = mem.ptr_map.get(&vt_canon) {
-                                found_ptr = Some(loc.clone());
-                            } else if let Some(canon) = canon_llvm_global_sym(vt) {
-                                found_ptr = Some((canon, 0));
-                            } else if vt == "null" {
-                                found_ptr = Some(("null".to_string(), 0));
-                            }
-                        } else if is_agg_phi {
-                            if vt == "undef" || vt == "poison" {
-                                found_val = Some(BvExpr::Const(mem.alloc_agg_id()));
-                            } else if vt == "zeroinitializer"
-                                && let Some((fields, _)) = parse_llvm_struct_type(rest)
-                            {
-                                let aid = mem.alloc_agg_id();
-                                for fi in 0..(fields.len() as i64) {
-                                    mem.agg_fields.insert((aid, fi), BvExpr::Const(0));
-                                }
-                                found_val = Some(BvExpr::Const(aid));
-                            } else {
-                                found_val = mem.agg_handles.get(&vt_canon).cloned();
-                            }
-                        } else {
-                            let v = parse_llvm_operand(vt, regs)?;
-                            found_tainted = mem.is_operand_unnamed_addr(vt, &v);
-                            found_val = Some(v);
-                        }
-                        break;
+        for (val_part, lbl_part) in parse_llvm_phi_incoming_pairs(rest) {
+            if canon_llvm_local_sym(lbl_part).strip_prefix('%') == Some(pred) {
+                let vt = val_part.trim();
+                let vt_canon = canon_llvm_local_sym(vt);
+                if is_ptr_phi {
+                    if vt == "poison" || vt == "undef" {
+                        return Err(format!(
+                            "{}reachable LLVM `phi ptr` incoming `{}` (fail closed)",
+                            TV_HARD_FAIL_PREFIX, vt
+                        ));
                     }
+                    if let Some(loc) = mem.ptr_map.get(&vt_canon) {
+                        found_ptr = Some(loc.clone());
+                    } else if let Some(canon) = canon_llvm_global_sym(vt) {
+                        found_ptr = Some((canon, 0));
+                    } else if vt == "null" {
+                        found_ptr = Some(("null".to_string(), 0));
+                    }
+                } else if is_agg_phi {
+                    if vt == "undef" || vt == "poison" {
+                        found_val = Some(BvExpr::Const(mem.alloc_agg_id()));
+                    } else if vt == "zeroinitializer"
+                        && let Some((fields, _)) = parse_llvm_struct_type(rest)
+                    {
+                        let aid = mem.alloc_agg_id();
+                        for fi in 0..(fields.len() as i64) {
+                            mem.agg_fields.insert((aid, fi), BvExpr::Const(0));
+                        }
+                        found_val = Some(BvExpr::Const(aid));
+                    } else {
+                        found_val = mem.agg_handles.get(&vt_canon).cloned();
+                    }
+                } else {
+                    let v = parse_llvm_operand(vt, regs)?;
+                    found_tainted = mem.is_operand_unnamed_addr(vt, &v);
+                    found_val = Some(v);
                 }
+                break;
             }
         }
         if is_ptr_phi {

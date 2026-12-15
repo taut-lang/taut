@@ -706,6 +706,7 @@ pub(super) fn bv_and_bool(a: BvExpr, b: BvExpr) -> BvExpr {
     }
 }
 
+mod llvm_agg;
 mod llvm_eval;
 mod llvm_intrinsics;
 mod llvm_ir_parse;
