@@ -98,10 +98,11 @@ fn is_lean_subscript_alnum(c: char) -> bool {
         || v == 0x2C7C
 }
 
-/// Matches Lean 4.36 identifier body characters (excluding `!` and `?`, handled separately so
-/// leading `!` remains the prefix Boolean NOT operator while trailing `!`/`?` continue idents).
+/// Matches Lean 4.36's exact `Lean.isIdRest` character set (excluding `!` and `?`, handled
+/// separately so leading `!` remains the prefix Boolean NOT operator while trailing `!`/`?`
+/// continue active identifiers). Uses ASCII alphanumeric matching Lean 4.36's `Char.isAlphanum`.
 fn is_lean_id_part(c: char) -> bool {
-    c.is_alphanumeric()
+    c.is_ascii_alphanumeric()
         || c == '_'
         || c == '\''
         || is_lean_letter_like(c)
@@ -119,7 +120,7 @@ fn scan_lean_raw_string_open(src: &str, start: usize) -> Option<(usize, usize)> 
     }
     if start > 0
         && let Some(prev_ch) = src[..start].chars().next_back()
-        && (is_lean_id_part(prev_ch) || matches!(prev_ch, '»' | '.'))
+        && (is_lean_id_part(prev_ch) || prev_ch == '.')
     {
         return None;
     }
@@ -184,28 +185,27 @@ fn blank_guillemet_interiors(s: &str) -> String {
     out
 }
 
-/// Strips Lean 4 line comments (`-- ...`) and arbitrarily nested block comments
-/// (`/- ... /- ... -/ ... -/`) while optionally blanking string, raw string (`r#*"..."#*`),
-/// and char literal interiors (`"..."`, `'c'`) so decoy literals (`def decoy := "theorem t : P"`,
-/// `'«'`, `r"\"`) can NEVER confuse static declaration discovery or syntax-command scanning.
+/// Pure context-free Lean 4 lexer pass: strips line comments (`-- ...`) and arbitrarily nested
+/// block comments (`/- ... /- ... -/ ... -/`) while optionally blanking plain string (`"..."`),
+/// raw string (`r#*"..."#*`), and char literal (`'c'`) interiors and preserving guillemet-escaped
+/// identifiers (`«...»`) verbatim.
+///
+/// Intentionally NEVER enters Lean string interpolation `{ ... }`: all `interpolatedStr` macros
+/// (`s!`, `f!`, `m!`, `v!`, `println!`, `dbg_trace`, `Macro.trace`, etc.) and `import Lean` are
+/// unconditionally disallowed in audited proof files by
+/// `contains_forbidden_lean_interpolator_or_meta_import`, making mixed shadowed/genuine
+/// interpolation polyglots structurally impossible!
 pub(super) fn strip_lean_comments_ex(src: &str, blank_strings: bool) -> String {
-    strip_lean_comments_ex_opts(src, blank_strings, true)
-}
-
-fn strip_lean_comments_ex_opts(src: &str, blank_strings: bool, parse_interp: bool) -> String {
     let bytes = src.as_bytes();
     let n = bytes.len();
     let mut out = String::with_capacity(n);
     let mut i = 0usize;
     let mut block_depth = 0usize;
-    let mut in_string: Option<bool> = None; // Some(true) = interpolated string `s!"..."`
-    let mut interp_brace_stack: Vec<usize> = Vec::new();
-    // Tracks the active identifier token (`cur_ident`) and whether the most recent significant
-    // token was one of Lean 4's built-in interpolated-string prefixes (`s!`, `m!`, `f!`).
-    // Preserved across whitespace and comments (`s! "..."`, `s! /- c -/ "..."`) while rejecting
-    // arbitrary bang-suffixed identifiers (`keep! "{"`, `a!s! "{"`, `s!! "{"`)!
-    let mut cur_ident = String::new();
-    let mut last_sig_is_interp_prefix = false;
+    let mut in_string = false;
+    // Tracks whether we are currently inside an identifier/dotted token so `scan_lean_raw_string_open`
+    // cannot misfire inside `℘r"..."`, `a!r"..."`, `M.r"..."`, or `«Foo».r"..."`, while still
+    // recognizing bare `r"..."`, `!r"..."`, and `«f»r"..."`.
+    let mut in_ident = false;
     while i < n {
         if block_depth > 0 {
             if i + 1 < n && bytes[i] == b'/' && bytes[i + 1] == b'-' {
@@ -227,7 +227,7 @@ fn strip_lean_comments_ex_opts(src: &str, blank_strings: bool, parse_interp: boo
             }
             continue;
         }
-        if let Some(is_interp) = in_string {
+        if in_string {
             if bytes[i] == b'\\' && i + 1 < n {
                 let ch_len = src[i + 1..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
                 if blank_strings {
@@ -238,22 +238,9 @@ fn strip_lean_comments_ex_opts(src: &str, blank_strings: bool, parse_interp: boo
                 i += 1 + ch_len;
                 continue;
             }
-            if is_interp && bytes[i] == b'{' {
-                // Enter a Lean 4 interpolation expression `{ ... }` inside `s!"..."`/`m!"..."`:
-                // expressions inside `{ ... }` may contain raw strings (`r##"..."##`), nested
-                // strings, braces, or active tokens and MUST be scanned as live Lean code!
-                interp_brace_stack.push(0);
-                in_string = None;
-                cur_ident.clear();
-                last_sig_is_interp_prefix = false;
-                out.push('{');
-                i += 1;
-                continue;
-            }
             if bytes[i] == b'"' {
-                in_string = None;
-                cur_ident.clear();
-                last_sig_is_interp_prefix = false;
+                in_string = false;
+                in_ident = false;
                 out.push('"');
                 i += 1;
                 continue;
@@ -271,7 +258,7 @@ fn strip_lean_comments_ex_opts(src: &str, blank_strings: bool, parse_interp: boo
             i += ch_len;
             continue;
         }
-        if cur_ident.is_empty()
+        if !in_ident
             && let Some((content_start, hashes)) = scan_lean_raw_string_open(src, i)
         {
             let start = i;
@@ -307,13 +294,11 @@ fn strip_lean_comments_ex_opts(src: &str, blank_strings: bool, parse_interp: boo
             } else {
                 out.push_str(&src[start..close_end]);
             }
-            cur_ident.clear();
-            last_sig_is_interp_prefix = false;
+            in_ident = false;
             i = close_end;
         } else if bytes[i] == b'"' {
-            in_string = Some(parse_interp && last_sig_is_interp_prefix);
-            cur_ident.clear();
-            last_sig_is_interp_prefix = false;
+            in_string = true;
+            in_ident = false;
             out.push('"');
             i += 1;
         } else if let Some(char_end) = scan_lean_char_literal(src, i) {
@@ -322,13 +307,11 @@ fn strip_lean_comments_ex_opts(src: &str, blank_strings: bool, parse_interp: boo
             } else {
                 out.push_str(&src[i..char_end]);
             }
-            cur_ident.clear();
-            last_sig_is_interp_prefix = false;
+            in_ident = false;
             i = char_end;
         } else if src[i..].starts_with('«') {
             // Preserve guillemet-escaped identifiers (`«x--y»`, `«x/-y»`) verbatim so `--` or `/-`
             // inside an escaped identifier NEVER starts a comment and discards the closing `»`!
-            // Keep a non-empty sentinel in `cur_ident` so `«Foo».s! "{"` never matches bare `"s!"`.
             let start = i;
             i += '«'.len_utf8();
             while i < n && !src[i..].starts_with('»') {
@@ -338,69 +321,168 @@ fn strip_lean_comments_ex_opts(src: &str, blank_strings: bool, parse_interp: boo
                 i += '»'.len_utf8();
             }
             out.push_str(&src[start..i]);
-            cur_ident.push('»');
-            last_sig_is_interp_prefix = false;
+            in_ident = false;
         } else if i + 1 < n && bytes[i] == b'/' && bytes[i + 1] == b'-' {
-            // Preserve `last_sig_is_interp_prefix` across block comments (`s! /- spacing -/ "..."`)
-            // while breaking any in-progress identifier (`s /- c -/ ! "..."` is not `s!`).
-            cur_ident.clear();
+            in_ident = false;
             block_depth = 1;
             out.push_str("  ");
             i += 2;
         } else if i + 1 < n && bytes[i] == b'-' && bytes[i + 1] == b'-' {
-            // Preserve `last_sig_is_interp_prefix` across line comments (`s! -- comment\n "..."`).
-            cur_ident.clear();
+            in_ident = false;
             while i < n && bytes[i] != b'\n' {
                 let ch_len = src[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
                 i += ch_len;
             }
-        } else if !interp_brace_stack.is_empty() && bytes[i] == b'{' {
-            *interp_brace_stack.last_mut().unwrap() += 1;
-            cur_ident.clear();
-            last_sig_is_interp_prefix = false;
-            out.push('{');
-            i += 1;
-        } else if !interp_brace_stack.is_empty() && bytes[i] == b'}' {
-            if *interp_brace_stack.last().unwrap() == 0 {
-                interp_brace_stack.pop();
-                in_string = Some(true);
-            } else {
-                *interp_brace_stack.last_mut().unwrap() -= 1;
-            }
-            cur_ident.clear();
-            last_sig_is_interp_prefix = false;
-            out.push('}');
-            i += 1;
         } else {
             let ch = src[i..].chars().next().unwrap_or('\0');
             let ch_len = ch.len_utf8();
             if is_lean_id_part(ch) || ch == '.' {
-                // Track full Lean 4.36 identifiers (including letterlike symbols such as `℘`
-                // U+2118 and dotted projections like `.s!` / `(x).s!` / `«Foo».s!`) so compound
-                // or dotted tokens can never masquerade as bare `s!` / `m!` / `f!`.
-                cur_ident.push(ch);
-                last_sig_is_interp_prefix = false;
+                in_ident = true;
             } else if matches!(ch, '!' | '?') {
-                if !cur_ident.is_empty() {
-                    // In Lean 4, `!` / `?` continue an active identifier (`keep!`, `℘s!`, `a!s!`,
-                    // `s!!`), whereas leading `!` (when `cur_ident` is empty, e.g. `!s!"..."`) is
-                    // the prefix Boolean NOT operator! Only exact `s!` / `m!` / `f!` qualify.
-                    cur_ident.push(ch);
-                    last_sig_is_interp_prefix = matches!(cur_ident.as_str(), "s!" | "m!" | "f!");
-                } else {
-                    last_sig_is_interp_prefix = false;
-                }
-            } else if ch.is_whitespace() {
-                cur_ident.clear();
+                // Leading `!` keeps `in_ident == false` (so `!r"..."` opens a raw string), while
+                // trailing `!`/`?` continue an active identifier (`a!r`).
             } else {
-                cur_ident.clear();
-                last_sig_is_interp_prefix = false;
+                in_ident = false;
             }
             out.push_str(&src[i..i + ch_len]);
             i += ch_len;
         }
     }
     out
+}
+
+/// Rejects ALL Lean 4 `interpolatedStr` macros (`s!`, `f!`, `m!`, `v!`, `println!`, `dbg_trace`,
+/// `Macro.trace`, `throwError*`, `throwNamedError*`, `logNamed*`, `report*Issue!`) and
+/// `import Lean` / `import Lean.*` commands in audited proof files. Combined with context-free
+/// plain-string lexing in `strip_lean_comments_ex`, this permanently prevents mixed shadowed +
+/// genuine interpolation polyglots and metaprogramming imports while allowing harmless user
+/// identifiers like `℘s!`, `foo.s!`, `«Foo».s!`, `a!s!`, or `keep!` with ordinary strings.
+fn contains_forbidden_lean_interpolator_or_meta_import(
+    stripped_no_strings: &str,
+) -> Option<&'static str> {
+    const FORBIDDEN_INTERP: &[&str] = &[
+        "s!",
+        "f!",
+        "m!",
+        "v!",
+        "println!",
+        "dbg_trace",
+        "Macro.trace",
+        "throwError",
+        "throwErrorAt",
+        "throwNamedError",
+        "throwNamedErrorAt",
+        "logNamedError",
+        "logNamedErrorAt",
+        "logNamedWarning",
+        "logNamedWarningAt",
+        "reportIssue!",
+        "reportDbgIssue!",
+        "reportEMatchIssue!",
+    ];
+    const IMPORT_MODIFIERS: &[&str] = &["public", "meta", "private", "protected"];
+
+    let bytes = stripped_no_strings.as_bytes();
+    let n = bytes.len();
+    let mut i = 0usize;
+    let mut at_cmd_pos = true;
+    let mut cur_ident = String::new();
+
+    let flush_ident = |ident: &mut String, at_cmd: &mut bool, rest: &str| -> Option<&'static str> {
+        if ident.is_empty() {
+            return None;
+        }
+        let tok = ident.as_str();
+        if let Some(&bad) = FORBIDDEN_INTERP.iter().find(|&&f| f == tok) {
+            return Some(bad);
+        }
+        if matches!(tok, "trace" | "trace_goal") && rest.starts_with('[') {
+            return Some(if tok == "trace" {
+                "trace["
+            } else {
+                "trace_goal["
+            });
+        }
+        if *at_cmd && tok == "import" {
+            // Parse `[all|public|meta]* <mod>` after `import` (including multiline `import\n Lean`),
+            // stripping guillemets (`import «Lean»`, `import «Lean».Meta`, `import all Lean`).
+            let mut rem = rest.trim_start();
+            loop {
+                let first_end = rem
+                    .find(|c: char| c.is_ascii_whitespace() || c == ';')
+                    .unwrap_or(rem.len());
+                let word = &rem[..first_end];
+                if matches!(word, "all" | "public" | "meta") {
+                    rem = rem[first_end..].trim_start();
+                    continue;
+                }
+                if !word.is_empty() {
+                    let root = word.split('.').next().unwrap_or(word);
+                    let unquoted = root.trim_matches(|c| c == '«' || c == '»');
+                    if unquoted == "Lean" {
+                        return Some("import Lean");
+                    }
+                }
+                break;
+            }
+            *at_cmd = false;
+        } else if *at_cmd && IMPORT_MODIFIERS.contains(&tok) {
+            // Modifiers like `public` / `meta` before `import` preserve command position.
+        } else {
+            *at_cmd = false;
+        }
+        ident.clear();
+        None
+    };
+
+    while i < n {
+        if let Some(char_end) = scan_lean_char_literal(stripped_no_strings, i) {
+            if let Some(bad) = flush_ident(&mut cur_ident, &mut at_cmd_pos, &stripped_no_strings[i..])
+            {
+                return Some(bad);
+            }
+            at_cmd_pos = false;
+            i = char_end;
+            continue;
+        }
+        if stripped_no_strings[i..].starts_with('«') {
+            if let Some(bad) = flush_ident(&mut cur_ident, &mut at_cmd_pos, &stripped_no_strings[i..])
+            {
+                return Some(bad);
+            }
+            i += '«'.len_utf8();
+            while i < n && !stripped_no_strings[i..].starts_with('»') {
+                i += stripped_no_strings[i..]
+                    .chars()
+                    .next()
+                    .map_or(1, char::len_utf8);
+            }
+            if i < n && stripped_no_strings[i..].starts_with('»') {
+                i += '»'.len_utf8();
+            }
+            at_cmd_pos = false;
+            continue;
+        }
+        let ch = stripped_no_strings[i..].chars().next().unwrap_or('\0');
+        let ch_len = ch.len_utf8();
+        if is_lean_id_part(ch) || ch == '.' {
+            cur_ident.push(ch);
+        } else if matches!(ch, '!' | '?') && !cur_ident.is_empty() {
+            cur_ident.push(ch);
+        } else {
+            if let Some(bad) = flush_ident(&mut cur_ident, &mut at_cmd_pos, &stripped_no_strings[i..])
+            {
+                return Some(bad);
+            }
+            if ch == '\n' || ch == ';' {
+                at_cmd_pos = true;
+            } else if !ch.is_ascii_whitespace() {
+                at_cmd_pos = false;
+            }
+        }
+        i += ch_len;
+    }
+    flush_ident(&mut cur_ident, &mut at_cmd_pos, "")
 }
 
 /// Rejects Lean 4 syntax/notation/macro/metaprogramming commands (including precedence-qualified
@@ -671,17 +753,9 @@ fn contains_unsound_lean_token_in_stripped(stripped: &str) -> Option<&'static st
 }
 
 pub(super) fn contains_unsound_lean_token(src: &str) -> Option<&'static str> {
-    // Dual-view fail-closed check: audit BOTH the interpolation-aware stripped view
-    // (`parse_interp = true`, catches `s! "{sorry}"` and raw-string interpolation tricks) AND
-    // the plain-string stripped view (`parse_interp = false`, catches shadowed/fake interpolators
-    // such as `def m! (x : String) := x; m! "{"` or exotic Unicode prefix identifiers), while
-    // keeping guillemet-escaped tokens (`«implemented_by»`) visible in both views.
-    let interp_view = strip_lean_comments_ex_opts(src, true, true);
-    if let Some(bad) = contains_unsound_lean_token_in_stripped(&interp_view) {
-        return Some(bad);
-    }
-    let plain_view = strip_lean_comments_ex_opts(src, true, false);
-    contains_unsound_lean_token_in_stripped(&plain_view)
+    let stripped = strip_lean_comments_ex(src, true);
+    contains_unsound_lean_token_in_stripped(&stripped)
+        .or_else(|| contains_forbidden_lean_interpolator_or_meta_import(&stripped))
 }
 
 /// Fail-closed auditor for exported Lean 4 proof directories (`taut verify-proofs <dir> --solver lean4`).
@@ -823,30 +897,30 @@ pub(super) fn verify_lean4_certificates_dir_inner(
     let spec_path = dir.join(&manifest.spec_file);
     let lean_src = fs::read_to_string(&spec_path)
         .map_err(|e| format!("failed to read `{}`: {}", spec_path.display(), e))?;
-    // Dual-view fail-closed audit: scan BOTH the interpolation-aware view (`parse_interp = true`)
-    // AND the plain-string view (`parse_interp = false`) so neither genuine interpolation bodies
-    // (`s! "{sorry}"`) nor fake/shadowed/Unicode prefix identifiers (`℘s! "{"`, `def m! ...; m! "{"`,
-    // `«Foo».s! "{"`) can desynchronize string boundaries and conceal forbidden tokens or commands.
-    let lean_interp_view = strip_lean_comments_ex_opts(&lean_src, true, true);
-    let lean_plain_view = strip_lean_comments_ex_opts(&lean_src, true, false);
-    if let Some(bad) = contains_unsound_lean_token_in_stripped(&lean_interp_view)
-        .or_else(|| contains_unsound_lean_token_in_stripped(&lean_plain_view))
-    {
+    let lean_no_comments_or_strings = strip_lean_comments_ex(&lean_src, true);
+    if let Some(bad) = contains_unsound_lean_token_in_stripped(&lean_no_comments_or_strings) {
         failed.push(format!(
             "{}: contains forbidden incomplete/unsound Lean 4 token `{}`",
             manifest.spec_file, bad
         ));
     }
-    if let Some(bad_cmd) = contains_forbidden_lean_syntax_command(&lean_interp_view)
-        .or_else(|| contains_forbidden_lean_syntax_command(&lean_plain_view))
+    if let Some(bad_interp) =
+        contains_forbidden_lean_interpolator_or_meta_import(&lean_no_comments_or_strings)
     {
+        failed.push(format!(
+            "{}: contains disallowed Lean 4 string-interpolation/meta construct `{}`",
+            manifest.spec_file, bad_interp
+        ));
+    }
+    if let Some(bad_cmd) = contains_forbidden_lean_syntax_command(&lean_no_comments_or_strings) {
         failed.push(format!(
             "{}: contains forbidden syntax/notation command `{}` that could hijack elaboration",
             manifest.spec_file, bad_cmd
         ));
     }
     let mut expected_kernel_checks: Vec<(String, String, String)> = Vec::new();
-    let has_module_ns = has_lean_module_namespace(&lean_interp_view, &manifest.module_name);
+    let has_module_ns =
+        has_lean_module_namespace(&lean_no_comments_or_strings, &manifest.module_name);
     for obl in &manifest.obligations {
         let expected_stmt_sha = sha256_hex(&obl.lean_statement);
         if expected_stmt_sha != obl.statement_sha256 {
@@ -856,9 +930,7 @@ pub(super) fn verify_lean4_certificates_dir_inner(
             ));
             continue;
         }
-        if !contains_lean_theorem_decl(&lean_interp_view, &obl.lean_statement)
-            || !contains_lean_theorem_decl(&lean_plain_view, &obl.lean_statement)
-        {
+        if !contains_lean_theorem_decl(&lean_no_comments_or_strings, &obl.lean_statement) {
             failed.push(format!(
                 "{}: theorem statement missing, commented out, inside a string literal, or modified in `{}`",
                 obl.obligation_id, manifest.spec_file
