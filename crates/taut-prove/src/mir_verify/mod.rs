@@ -424,6 +424,7 @@ pub(super) fn collect_direct_calls_in_block(blk: &Block, out: &mut BTreeSet<Stri
         match st {
             Stmt::Let { value, .. }
             | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. }
             | Stmt::Expr { expr: value, .. }
             | Stmt::Assert { cond: value, .. } => collect_direct_calls_in_expr(value, out),
             Stmt::Assign { target, value, .. } => {
@@ -947,6 +948,7 @@ pub(super) fn block_has_loop_spec(blk: &Block) -> bool {
             }
             Stmt::Let { value, .. }
             | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. }
             | Stmt::Expr { expr: value, .. }
             | Stmt::Assert { cond: value, .. } => expr_has_loop_spec(value),
             Stmt::Assign { target, value, .. } => {

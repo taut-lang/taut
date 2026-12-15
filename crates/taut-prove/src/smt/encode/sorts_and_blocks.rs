@@ -59,6 +59,15 @@ pub(in crate::smt) fn collect_smt_idents_stmts(stmts: &[Stmt], tail: Option<&Exp
                 }
                 collect_smt_idents_expr(value, out);
             }
+            Stmt::LetRecord { fields, value, .. } => {
+                for (_, b, _) in fields {
+                    if b != "_" {
+                        out.insert(b.clone());
+                        out.insert(smt_ident(b));
+                    }
+                }
+                collect_smt_idents_expr(value, out);
+            }
             Stmt::Assign { target, value, .. } => {
                 collect_smt_idents_expr(target, out);
                 collect_smt_idents_expr(value, out);
@@ -317,6 +326,60 @@ pub(in crate::smt) fn encode_stmts(
                 })
             })?;
             Ok(format!("(let (({} {})) {})", binder, v, body))
+        }
+        Stmt::LetRecord {
+            fields,
+            value,
+            span,
+            ..
+        } => {
+            // Desugar `let Rec { f1 = b1, ... } = val; rest` inline into sequential SMT `let` bindings.
+            let mut desugared: Vec<Stmt> = Vec::with_capacity(fields.len() + 1 + rest.len());
+            let mut used = BTreeSet::new();
+            collect_smt_idents_stmts(rest, tail, &mut used);
+            let tmp = fresh_smt_binder("__tn_rec", &used);
+            desugared.push(Stmt::Let {
+                name: tmp.clone(),
+                ty: None,
+                value: value.clone(),
+                is_mut: false,
+                span: *span,
+            });
+            for (fname, bname, fsp) in fields {
+                if bname == "_" {
+                    continue;
+                }
+                desugared.push(Stmt::Let {
+                    name: bname.clone(),
+                    ty: None,
+                    value: Expr {
+                        kind: ExprKind::Field {
+                            target: Box::new(Expr {
+                                kind: ExprKind::Ident(tmp.clone()),
+                                span: *fsp,
+                                id: Default::default(),
+                            }),
+                            field: fname.clone(),
+                        },
+                        span: *fsp,
+                        id: Default::default(),
+                    },
+                    is_mut: false,
+                    span: *fsp,
+                });
+            }
+            desugared.extend_from_slice(rest);
+            encode_stmts(
+                &desugared,
+                tail,
+                subst,
+                float_vars,
+                float_fns,
+                fn_param_sorts,
+                type_aliases,
+                default_fp,
+                mode,
+            )
         }
         Stmt::Return { value: Some(e), .. } => {
             if mode == BlockMode::ValueExpr {

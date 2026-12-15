@@ -278,7 +278,7 @@ impl L0Env {
                     return self.ctfe_expr(arg0, locals, local_kinds, budget - 1);
                 }
                 if let ExprKind::Field { target, field } = &callee.kind {
-                    if field == "raw" && args.is_empty() {
+                    if (field == "raw" || field == "tag") && args.is_empty() {
                         return self.ctfe_expr(target, locals, local_kinds, budget - 1);
                     }
                     if let Some((assoc_key, fdecl)) = self.resolve_assoc_pure_fn(target, field) {

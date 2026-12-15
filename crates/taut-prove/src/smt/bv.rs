@@ -904,6 +904,26 @@ impl<'a> BvEncoder<'a> {
                             return Ok((rs, rsort));
                         }
                     }
+                    if matches!(field.as_str(), "from" | "new") && args.len() == 1 {
+                        let distinct_name = match &target.kind {
+                            ExprKind::Ident(n) => Some(n.as_str()),
+                            ExprKind::GenericInst { expr: inner, .. } => match &inner.kind {
+                                ExprKind::Ident(n) => Some(n.as_str()),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        if let Some(dname) = distinct_name
+                            && let Some(ta) = self.q.type_aliases.get(dname)
+                            && ta.is_distinct
+                        {
+                            let target_sort = self.ty_to_bv_sort(&ta.base)?;
+                            let (rs, rsort) = self.encode_expr(&args[0].value, subst, locals)?;
+                            if rsort.is_bv() {
+                                return Ok((Self::normalize_bv_sort(rs, target_sort), target_sort));
+                            }
+                        }
+                    }
                     if matches!(
                         field.as_str(),
                         "wrapping_add" | "wrapping_sub" | "wrapping_mul"

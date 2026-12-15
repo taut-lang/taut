@@ -108,6 +108,7 @@ fn block_has_loop(blk: &Block) -> bool {
             Stmt::While { .. } | Stmt::For { .. } => return true,
             Stmt::Let { value, .. }
             | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. }
             | Stmt::Expr { expr: value, .. }
             | Stmt::Return { value: Some(value), .. } => {
                 if expr_has_loop(value) {
@@ -149,6 +150,7 @@ fn block_ast_nodes(blk: &Block, limit: usize) -> usize {
         match s {
             Stmt::Let { value, .. }
             | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. }
             | Stmt::Expr { expr: value, .. }
             | Stmt::Return { value: Some(value), .. } => {
                 n += expr_ast_nodes(value, limit.saturating_sub(n));
@@ -549,9 +551,24 @@ impl SmtQuery {
             }
         }
 
+        let mut param_adt_vars: BTreeMap<String, String> = BTreeMap::new();
+        for p in &f.params {
+            if let Some(ename) = self.adt_registry.adt_name_for_type(&p.ty, &self.type_aliases) {
+                param_adt_vars.insert(p.name.clone(), ename);
+            }
+        }
+        let mut ens_adt_vars = param_adt_vars.clone();
+        if let Some(rt) = f.ret_ty.as_ref()
+            && let Some(ename) = self.adt_registry.adt_name_for_type(rt, &self.type_aliases)
+        {
+            ens_adt_vars.insert("result".into(), ename.clone());
+            ens_adt_vars.insert(call_term.clone(), ename);
+        }
+
         let mut all_reqs_ok = true;
         with_active_adt_registry(&self.adt_registry, || {
-            with_active_bool_vars(&param_bool_vars, || {
+            with_active_adt_vars(&param_adt_vars, || {
+                with_active_bool_vars(&param_bool_vars, || {
                 with_active_int_var_kinds(&fn_int_kinds, || {
                     with_active_elem_int_kinds(&fn_elem_kinds, || {
                         for (pname, pred) in &param_refinements {
@@ -616,6 +633,7 @@ impl SmtQuery {
                     });
                 });
             });
+            });
         });
         if !all_reqs_ok {
             return Vec::new();
@@ -626,7 +644,8 @@ impl SmtQuery {
         let mut axioms = Vec::new();
 
         with_active_adt_registry(&self.adt_registry, || {
-            with_active_bool_vars(&param_bool_vars, || {
+            with_active_adt_vars(&ens_adt_vars, || {
+                with_active_bool_vars(&param_bool_vars, || {
                 with_active_int_var_kinds(&ens_int_kinds, || {
                     with_active_elem_int_kinds(&fn_elem_kinds, || {
                         for ens in &f.ensures {
@@ -671,6 +690,7 @@ impl SmtQuery {
                         }
                     });
                 });
+            });
             });
         });
         axioms

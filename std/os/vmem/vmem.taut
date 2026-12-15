@@ -544,7 +544,8 @@ pub pure fn align_up_page(size Int, pg Int) Int
 /// Writable (non-executable) code memory region.
 /// Linear typestate (`E0821`): MUST be either sealed via `seal_exec(self)` into `ExecCodeMem`
 /// or explicitly discarded via `release(self)` — leaking or double-freeing is rejected at compile time.
-@linear pub record WritableCodeMem {
+@linear
+pub record WritableCodeMem {
     base       Int
     byte_len   Int
     mapped_len Int
@@ -552,7 +553,8 @@ pub pure fn align_up_page(size Int, pg Int) Int
 
 /// Sealed executable (read+execute, non-writable) code memory region.
 /// Linear typestate (`E0821`): MUST be explicitly unmapped via `release(self)`.
-@linear pub record ExecCodeMem {
+@linear
+pub record ExecCodeMem {
     base       Int
     byte_len   Int
     mapped_len Int
@@ -711,7 +713,8 @@ impl ExecCodeMem {
 /// Page-aligned virtual address-space reservation initialized as `PROT_NONE` (guard pages).
 /// Supports incremental `commit(offset, len)` and fine-grained `protect(offset, len, prot)`.
 /// Linear typestate (`E0821`): MUST be released via `release(self)`.
-@linear pub record VirtualRegion {
+@linear
+pub record VirtualRegion {
     base       Int
     byte_len   Int
     mapped_len Int
@@ -806,7 +809,8 @@ impl VirtualRegion {
 /// Linear typestate (`E0821`): MUST be explicitly unmapped via `close(self)` — leaking or
 /// double-closing is rejected at compile time. Empty (`0`-byte) files map cleanly with
 /// `addr() == 0` and `len() == 0`.
-@linear pub record MappedFile {
+@linear
+pub record MappedFile {
     base     Int
     byte_len Int
 }

@@ -8,8 +8,8 @@
 //!   3. `taut_obl_<fn>_ensures_<eidx>`: Precondition ∧ `I ∧ ¬cond` → postcondition on tail return
 
 use super::{
-    Lean4ObligationEntry, RefinedAliasMap, expr_mentions_ident, render_lean_expr,
-    render_lean_expr_ctx, render_lean_type_erased, sanitize_lean_ident, sanitize_lean_ident_raw,
+    Lean4ObligationEntry, LeanRenderCtx, RefinedAliasMap, expr_mentions_ident,
+    render_lean_expr_with_ctx, render_lean_type_erased, sanitize_lean_ident, sanitize_lean_ident_raw,
     sha256_hex, subst_ident_in_expr,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,7 +42,7 @@ pub(super) fn try_emit_loop_invariant_theorems(
     fname: &str,
     all_binders: &[String],
     refined_aliases: &RefinedAliasMap,
-    overloaded_names: &BTreeSet<String>,
+    render_ctx: &LeanRenderCtx<'_>,
     lean: &mut String,
     obligations: &mut Vec<Lean4ObligationEntry>,
 ) -> bool {
@@ -168,7 +168,7 @@ pub(super) fn try_emit_loop_invariant_theorems(
                         } else {
                             format!("h_alias_{}_{}", pname_raw, aidx)
                         };
-                        base_hyps.push(format!("({} : {})", hname, render_lean_expr(&s2, true)));
+                        base_hyps.push(format!("({} : {})", hname, render_lean_expr_with_ctx(&s2, true, render_ctx)));
                     }
                 }
             } else if name == "List"
@@ -206,7 +206,7 @@ pub(super) fn try_emit_loop_invariant_theorems(
                         "({} : ∀ (k_idx : Int), (0 ≤ k_idx ∧ k_idx < (Int.ofNat ({}).length)) → {})",
                         hyp_name,
                         pname,
-                        render_lean_expr_ctx(&pred_on_idx, true, overloaded_names)
+                        render_lean_expr_with_ctx(&pred_on_idx, true, render_ctx)
                     ));
                     elem_refs.push(ElemRefinement {
                         param_name: p.name.clone(),
@@ -222,7 +222,7 @@ pub(super) fn try_emit_loop_invariant_theorems(
             base_hyps.push(format!(
                 "(h_ref_{} : {})",
                 pname_raw,
-                render_lean_expr(&s2, true)
+                render_lean_expr_with_ctx(&s2, true, render_ctx)
             ));
         }
     }
@@ -230,7 +230,7 @@ pub(super) fn try_emit_loop_invariant_theorems(
         base_hyps.push(format!(
             "(h_req_{} : {})",
             ridx,
-            render_lean_expr_ctx(req, true, overloaded_names)
+            render_lean_expr_with_ctx(req, true, render_ctx)
         ));
     }
 
@@ -276,7 +276,7 @@ pub(super) fn try_emit_loop_invariant_theorems(
         init_goals.push(mk_ge_zero(dec_init));
     }
     let init_goal_expr = conjoin_exprs(&init_goals);
-    let init_goal_str = render_lean_expr_ctx(&init_goal_expr, true, overloaded_names);
+    let init_goal_str = render_lean_expr_with_ctx(&init_goal_expr, true, render_ctx);
     let mut init_binders: Vec<String> = all_binders.to_vec();
     init_binders.extend(base_hyps.clone());
 
@@ -299,7 +299,7 @@ pub(super) fn try_emit_loop_invariant_theorems(
         &[],
         &[],
         &BTreeMap::new(),
-        overloaded_names,
+        render_ctx,
     );
     let init_sha = sha256_hex(&init_stmt);
     lean.push_str(&format!(
@@ -331,7 +331,7 @@ pub(super) fn try_emit_loop_invariant_theorems(
                 "(h_let_{} : {} = {})",
                 sname,
                 sname,
-                render_lean_expr_ctx(&rhs, false, overloaded_names)
+                render_lean_expr_with_ctx(&rhs, false, render_ctx)
             ));
             immut_env.insert(name.clone(), rhs);
         }
@@ -345,7 +345,7 @@ pub(super) fn try_emit_loop_invariant_theorems(
         state_binders.push(format!(
             "({} : {})",
             hname,
-            render_lean_expr_ctx(inv, true, overloaded_names)
+            render_lean_expr_with_ctx(inv, true, render_ctx)
         ));
         inv_hyps.push((hname, inv.clone()));
     }
@@ -356,7 +356,7 @@ pub(super) fn try_emit_loop_invariant_theorems(
     let mut pres_binders = state_binders.clone();
     pres_binders.push(format!(
         "(h_cond : {})",
-        render_lean_expr_ctx(cond, true, overloaded_names)
+        render_lean_expr_with_ctx(cond, true, render_ctx)
     ));
 
     let mut path_goal_strs: Vec<String> = Vec::new();
@@ -391,11 +391,11 @@ pub(super) fn try_emit_loop_invariant_theorems(
             }
         }
         let body_goal = conjoin_exprs(&pgoals);
-        let mut wrapped_goal = render_lean_expr_ctx(&body_goal, true, overloaded_names);
+        let mut wrapped_goal = render_lean_expr_with_ctx(&body_goal, true, render_ctx);
         for pc in path.conds.iter().rev() {
             wrapped_goal = format!(
                 "({} → {})",
-                render_lean_expr_ctx(pc, true, overloaded_names),
+                render_lean_expr_with_ctx(pc, true, render_ctx),
                 wrapped_goal
             );
         }
@@ -417,7 +417,7 @@ pub(super) fn try_emit_loop_invariant_theorems(
             &pc_names,
             &bilinear_prods,
             &path.env,
-            overloaded_names,
+            render_ctx,
             "  ",
         );
         proof_lines.push(inner);
@@ -465,7 +465,7 @@ pub(super) fn try_emit_loop_invariant_theorems(
         let mut exit_binders = state_binders;
         exit_binders.push(format!(
             "(h_exit : ¬ {})",
-            render_lean_expr_ctx(cond, true, overloaded_names)
+            render_lean_expr_with_ctx(cond, true, render_ctx)
         ));
         let mut exit_reads: Vec<(String, Expr)> = Vec::new();
         collect_array_reads(&ret_tail, &mut exit_reads);
@@ -476,10 +476,10 @@ pub(super) fn try_emit_loop_invariant_theorems(
             let ens_subst = simplify_tuple_projs(subst_env_in_expr(ens, &rm));
             let obl_id = format!("{}::ensures_{}", fn_key, eidx);
             let thm_name = format!("taut_obl_{}_ensures_{}", fn_raw, eidx);
-            let raw_goal = render_lean_expr_ctx(ens, true, overloaded_names);
+            let raw_goal = render_lean_expr_with_ctx(ens, true, render_ctx);
             let goal = format!(
                 "(let result := {}; {})",
-                render_lean_expr_ctx(&ret_tail, false, overloaded_names),
+                render_lean_expr_with_ctx(&ret_tail, false, render_ctx),
                 raw_goal
             );
             let stmt = format!(
@@ -498,7 +498,7 @@ pub(super) fn try_emit_loop_invariant_theorems(
                 &[],
                 &bilinear_prods,
                 &BTreeMap::new(),
-                overloaded_names,
+                render_ctx,
                 "  ",
             ));
             let stmt_sha = sha256_hex(&stmt);
@@ -533,7 +533,7 @@ fn build_vc_proof(
     pc_hyps: &[(String, Expr)],
     bilinear_prods: &[(String, String)],
     env: &BTreeMap<String, Expr>,
-    overloaded_names: &BTreeSet<String>,
+    render_ctx: &LeanRenderCtx<'_>,
 ) -> String {
     let body = build_vc_proof_body(
         goal,
@@ -544,7 +544,7 @@ fn build_vc_proof(
         pc_hyps,
         bilinear_prods,
         env,
-        overloaded_names,
+        render_ctx,
         "  ",
     );
     format!("by\n{}", body)
@@ -560,7 +560,7 @@ fn build_vc_proof_body(
     pc_hyps: &[(String, Expr)],
     bilinear_prods: &[(String, String)],
     env: &BTreeMap<String, Expr>,
-    overloaded_names: &BTreeSet<String>,
+    render_ctx: &LeanRenderCtx<'_>,
     indent: &str,
 ) -> String {
     let mut lines: Vec<String> = Vec::new();
@@ -579,7 +579,7 @@ fn build_vc_proof_body(
     let mut eb_idx = 0usize;
     for (arr, idx_expr) in reads {
         if let Some(er) = elem_refs.iter().find(|r| &r.param_name == arr) {
-            let idx_str = render_lean_expr_ctx(idx_expr, false, overloaded_names);
+            let idx_str = render_lean_expr_with_ctx(idx_expr, false, render_ctx);
             if seen_reads.insert((arr.clone(), idx_str.clone())) {
                 let _ = &er.pred_on_elem;
                 lines.push(format!(
@@ -596,8 +596,8 @@ fn build_vc_proof_body(
     collect_symbolic_mods(goal, &mut mods);
     let mut seen_mods: BTreeSet<(String, String)> = BTreeSet::new();
     for (midx, (l, r)) in mods.iter().enumerate() {
-        let ls = render_lean_expr_ctx(l, false, overloaded_names);
-        let rs = render_lean_expr_ctx(r, false, overloaded_names);
+        let ls = render_lean_expr_with_ctx(l, false, render_ctx);
+        let rs = render_lean_expr_with_ctx(r, false, render_ctx);
         if seen_mods.insert((ls.clone(), rs.clone())) {
             lines.push(format!(
                 "{}have h_mod_nn_{} : 0 ≤ ({} % {}) := Int.emod_nonneg ({}) (by omega)",
@@ -616,8 +616,8 @@ fn build_vc_proof_body(
         if let (Some(lhs_next), Some(rhs_next)) = (env.get(lhs_var), env.get(rhs_var)) {
             let lv = sanitize_lean_ident(lhs_var);
             let rv = sanitize_lean_ident(rhs_var);
-            let rns = render_lean_expr_ctx(rhs_next, false, overloaded_names);
-            let lns = render_lean_expr_ctx(lhs_next, false, overloaded_names);
+            let rns = render_lean_expr_with_ctx(rhs_next, false, render_ctx);
+            let lns = render_lean_expr_with_ctx(lhs_next, false, render_ctx);
             if rns != rv {
                 lines.push(format!(
                     "{}have h_bm_mono_{} : {} * {} ≤ {} * ({}) := Int.mul_le_mul_of_nonneg_left (by omega) (by omega)",
@@ -640,8 +640,8 @@ fn build_vc_proof_body(
         collect_all_muls(goal, &mut goal_muls);
         let mut eq_idx = 0usize;
         for (gl, gr) in &goal_muls {
-            let gls = render_lean_expr_ctx(gl, false, overloaded_names);
-            let grs = render_lean_expr_ctx(gr, false, overloaded_names);
+            let gls = render_lean_expr_with_ctx(gl, false, render_ctx);
+            let grs = render_lean_expr_with_ctx(gr, false, render_ctx);
             for (lv, rv) in bilinear_prods {
                 let lvs = sanitize_lean_ident(lv);
                 let rvs = sanitize_lean_ident(rv);
@@ -665,7 +665,7 @@ fn build_vc_proof_body(
     }
 
     // 4. Recursively decompose conjunctions & implications and close every leaf cleanly.
-    let close = emit_goal_tactic(goal, inv_hyps, pc_hyps, overloaded_names, indent, 0);
+    let close = emit_goal_tactic(goal, inv_hyps, pc_hyps, render_ctx, indent, 0);
     lines.push(close);
     lines.join("\n")
 }
@@ -674,7 +674,7 @@ fn emit_goal_tactic(
     goal: &Expr,
     inv_hyps: &[(String, Expr)],
     pc_hyps: &[(String, Expr)],
-    overloaded_names: &BTreeSet<String>,
+    render_ctx: &LeanRenderCtx<'_>,
     indent: &str,
     depth: usize,
 ) -> String {
@@ -689,8 +689,8 @@ fn emit_goal_tactic(
                 return format!("{}omega", indent);
             }
             let sub_indent = format!("{}  ", indent);
-            let l_tac = emit_goal_tactic(left, inv_hyps, pc_hyps, overloaded_names, &sub_indent, depth + 1);
-            let r_tac = emit_goal_tactic(right, inv_hyps, pc_hyps, overloaded_names, &sub_indent, depth + 1);
+            let l_tac = emit_goal_tactic(left, inv_hyps, pc_hyps, render_ctx, &sub_indent, depth + 1);
+            let r_tac = emit_goal_tactic(right, inv_hyps, pc_hyps, render_ctx, &sub_indent, depth + 1);
             format!(
                 "{}constructor\n{}·\n{}\n{}·\n{}",
                 indent, indent, l_tac, indent, r_tac
@@ -704,14 +704,14 @@ fn emit_goal_tactic(
             let hname = format!("h_imp_{}", depth);
             let mut next_pcs = pc_hyps.to_vec();
             next_pcs.push((hname.clone(), left.as_ref().clone()));
-            let inner = emit_goal_tactic(right, inv_hyps, &next_pcs, overloaded_names, indent, depth + 1);
+            let inner = emit_goal_tactic(right, inv_hyps, &next_pcs, render_ctx, indent, depth + 1);
             format!("{}intro {}\n{}", indent, hname, inner)
         }
         _ => {
-            let goal_s = render_lean_expr_ctx(goal, true, overloaded_names);
+            let goal_s = render_lean_expr_with_ctx(goal, true, render_ctx);
             // Direct match against a path condition or invariant hypothesis.
             for (hname, he) in pc_hyps.iter().chain(inv_hyps.iter()) {
-                if render_lean_expr_ctx(he, true, overloaded_names) == goal_s {
+                if render_lean_expr_with_ctx(he, true, render_ctx) == goal_s {
                     return format!("{}exact {}", indent, hname);
                 }
             }
@@ -727,8 +727,8 @@ fn emit_goal_tactic(
                         && let Some((arr_h, idx_h)) = first_index_in_expr(inv_rhs)
                         && arr_g == arr_h
                     {
-                        let ig = render_lean_expr_ctx(&idx_g, false, overloaded_names);
-                        let ih = render_lean_expr_ctx(&idx_h, false, overloaded_names);
+                        let ig = render_lean_expr_with_ctx(&idx_g, false, render_ctx);
+                        let ih = render_lean_expr_with_ctx(&idx_h, false, render_ctx);
                         if ig == ih {
                             return format!(
                                 "{}first | omega | exact {} (by omega)",

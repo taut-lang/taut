@@ -1241,7 +1241,10 @@ pub(super) fn expr_contains_return(expr: &Expr) -> bool {
 pub(super) fn block_contains_return(blk: &Block) -> bool {
     blk.stmts.iter().any(|s| match s {
         Stmt::Return { .. } => true,
-        Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } | Stmt::Assign { value, .. } => {
+        Stmt::Let { value, .. }
+        | Stmt::LetTuple { value, .. }
+        | Stmt::LetRecord { value, .. }
+        | Stmt::Assign { value, .. } => {
             expr_contains_return(value)
         }
         Stmt::Expr { expr, .. } => expr_contains_return(expr),
@@ -1278,7 +1281,9 @@ pub(super) fn find_mutably_captured_vars_in_block(blk: &Block) -> BTreeSet<Strin
 pub(super) fn collect_lambda_free_vars_block(blk: &Block, out: &mut BTreeSet<String>) {
     for s in &blk.stmts {
         match s {
-            Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
+            Stmt::Let { value, .. }
+            | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. } => {
                 collect_lambda_free_vars_expr(value, out);
             }
             Stmt::Assign { target, value, .. } => {
@@ -1391,6 +1396,14 @@ pub(super) fn collect_free_vars_block(blk: &Block, bound: &BTreeSet<String>, fre
                 for n in names {
                     if n != "_" {
                         local_bound.insert(n.clone());
+                    }
+                }
+            }
+            Stmt::LetRecord { fields, value, .. } => {
+                collect_free_vars_expr(value, &local_bound, free);
+                for (_, bname, _) in fields {
+                    if bname != "_" {
+                        local_bound.insert(bname.clone());
                     }
                 }
             }

@@ -197,6 +197,7 @@ fn stmt_span(stmt: &Stmt) -> Span {
     match stmt {
         Stmt::Let { span, .. }
         | Stmt::LetTuple { span, .. }
+        | Stmt::LetRecord { span, .. }
         | Stmt::Assign { span, .. }
         | Stmt::Return { span, .. }
         | Stmt::Assert { span, .. }
@@ -227,6 +228,7 @@ fn max_line_in_block(block: &Block) -> usize {
             Stmt::Expr { expr, .. }
             | Stmt::Let { value: expr, .. }
             | Stmt::LetTuple { value: expr, .. }
+            | Stmt::LetRecord { value: expr, .. }
             | Stmt::Assign { value: expr, .. }
             | Stmt::Assert { cond: expr, .. } => {
                 best = best.max(max_line_in_expr(expr));
@@ -423,7 +425,9 @@ impl CoverageInstrumenter {
                 let nid = match &stmt {
                     Stmt::Assign { id, .. } => *id,
                     Stmt::Expr { expr, .. } => expr.id,
-                    Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => value.id,
+                    Stmt::Let { value, .. }
+                    | Stmt::LetTuple { value, .. }
+                    | Stmt::LetRecord { value, .. } => value.id,
                     Stmt::Return { value: Some(v), .. } => v.id,
                     Stmt::Assert { cond, .. } => cond.id,
                     _ => NodeId::DUMMY,
@@ -433,7 +437,9 @@ impl CoverageInstrumenter {
             }
 
             match &mut stmt {
-                Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
+                Stmt::Let { value, .. }
+                | Stmt::LetTuple { value, .. }
+                | Stmt::LetRecord { value, .. } => {
                     self.instrument_expr(fn_name, value);
                 }
                 Stmt::Assign { value, .. } => {

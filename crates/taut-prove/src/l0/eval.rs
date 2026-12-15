@@ -255,7 +255,7 @@ impl L0Env {
                 }
             }
             ExprKind::Call { callee, args }
-                if matches!(&callee.kind, ExprKind::Field { field, .. } if field == "raw")
+                if matches!(&callee.kind, ExprKind::Field { field, .. } if field == "raw" || field == "tag")
                     && args.is_empty() =>
             {
                 if let ExprKind::Field { target, .. } = &callee.kind {

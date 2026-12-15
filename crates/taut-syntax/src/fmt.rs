@@ -160,6 +160,8 @@ fn is_decl_head(s: &str, has_extern: bool) -> bool {
         || s.starts_with("enum ")
         || s.starts_with("union ")
         || s.starts_with("trait ")
+        || s.starts_with("impl ")
+        || s.starts_with("impl[")
         || s.starts_with("type ")
         || s.starts_with("const ")
         || s.starts_with("var ")
@@ -168,6 +170,79 @@ fn is_decl_head(s: &str, has_extern: bool) -> bool {
         || s.starts_with("attr ")
         || s.starts_with("import ")
         || (has_extern && s.starts_with('{'))
+}
+
+fn is_hoistable_item_decl_head(s: &str) -> bool {
+    s.starts_with("fn ")
+        || s.starts_with("fn[")
+        || s.starts_with("record ")
+        || s.starts_with("enum ")
+        || s.starts_with("union ")
+        || s.starts_with("trait ")
+        || s.starts_with("impl ")
+        || s.starts_with("impl[")
+        || s.starts_with("type ")
+}
+
+/// Hoists leading inline `@attr` annotations onto their own lines above
+/// `record`, `enum`, `union`, `type`, `fn`, `trait`, and `impl` declarations
+/// (e.g. `@linear pub record Foo {` -> `@linear\npub record Foo {`).
+fn hoist_leading_item_attrs(trimmed: &str) -> Vec<String> {
+    let (code_part, comment_part) = split_line_comment(trimmed);
+    let code = code_part.trim();
+    if !code.starts_with('@') {
+        return vec![trimmed.to_string()];
+    }
+    let mut cur = code;
+    let mut attrs: Vec<&str> = Vec::new();
+    while let Some((attr_tok, rest)) = take_leading_inline_attr(cur) {
+        attrs.push(attr_tok);
+        cur = rest;
+    }
+    if attrs.is_empty() {
+        return vec![trimmed.to_string()];
+    }
+    let decl_start = cur;
+    let mut check = cur;
+    while let Some((word, rest)) = take_leading_word(check) {
+        match word {
+            "pub" | "pub(pkg)" | "ghost" | "proof" | "pure" | "async" | "comptime" | "unsafe" => {
+                check = rest;
+            }
+            "extern" => {
+                if let Some(after_q) = rest.strip_prefix('"') {
+                    if let Some(end_q) = after_q.find('"') {
+                        let after_abi = &rest[end_q + 2..];
+                        if after_abi.is_empty()
+                            || after_abi.starts_with(' ')
+                            || after_abi.starts_with('\t')
+                        {
+                            check = after_abi.trim_start();
+                            continue;
+                        }
+                    }
+                    break;
+                } else {
+                    check = rest;
+                }
+            }
+            _ => break,
+        }
+    }
+    if !is_hoistable_item_decl_head(check) {
+        return vec![trimmed.to_string()];
+    }
+    let mut out = Vec::with_capacity(attrs.len() + 1);
+    for attr in attrs {
+        out.push(normalize_header_line(attr));
+    }
+    let mut decl_line = decl_start.to_string();
+    if let Some(c) = comment_part {
+        decl_line.push(' ');
+        decl_line.push_str(c);
+    }
+    out.push(decl_line);
+    out
 }
 
 /// Enforces `D-67` canonical declaration modifier order on single-line declaration headers:
@@ -1309,21 +1384,23 @@ pub fn format_taut_source(src: &str) -> String {
                 &normalize_header_line(trimmed),
             ));
             let mut expanded = Vec::new();
-            for semi_line in maybe_expand_semicolon_block(&norm) {
-                let mut lc = 0usize;
-                for ch in semi_line.chars() {
-                    if matches!(ch, '}' | ')' | ']') {
-                        lc += 1;
-                    } else {
-                        break;
+            for hoisted_line in hoist_leading_item_attrs(&norm) {
+                for semi_line in maybe_expand_semicolon_block(&hoisted_line) {
+                    let mut lc = 0usize;
+                    for ch in semi_line.chars() {
+                        if matches!(ch, '}' | ')' | ']') {
+                            lc += 1;
+                        } else {
+                            break;
+                        }
                     }
-                }
-                let est_cols = indent.saturating_sub(lc) * 4;
-                for blk_line in maybe_expand_long_single_line_block(&semi_line, est_cols) {
-                    for bool_line in maybe_wrap_long_bool_chain(&blk_line, est_cols) {
-                        for arm_line in maybe_wrap_long_match_arm(&bool_line, est_cols) {
-                            for or_line in maybe_wrap_long_paren_bitor(&arm_line, est_cols) {
-                                expanded.extend(maybe_wrap_long_paren_list(&or_line, est_cols));
+                    let est_cols = indent.saturating_sub(lc) * 4;
+                    for blk_line in maybe_expand_long_single_line_block(&semi_line, est_cols) {
+                        for bool_line in maybe_wrap_long_bool_chain(&blk_line, est_cols) {
+                            for arm_line in maybe_wrap_long_match_arm(&bool_line, est_cols) {
+                                for or_line in maybe_wrap_long_paren_bitor(&arm_line, est_cols) {
+                                    expanded.extend(maybe_wrap_long_paren_list(&or_line, est_cols));
+                                }
                             }
                         }
                     }
@@ -1822,7 +1899,7 @@ pure pub(pkg) fn pkg_helper() Int {
         assert!(once.contains("pub proof pure fn law_proof(x Int) {\n"), "got:\n{}", once);
         assert!(once.contains("pub extern \"C\" fn c_puts(s CStr) Int\n"), "got:\n{}", once);
         assert!(once.contains("pub ghost record GhostTok {\n"), "got:\n{}", once);
-        assert!(once.contains("@linear pub record LinearTok {\n"), "got:\n{}", once);
+        assert!(once.contains("@linear\npub record LinearTok {\n"), "got:\n{}", once);
         assert!(once.contains("pub(pkg) pure fn pkg_helper() Int {\n"), "got:\n{}", once);
         assert!(once.contains("    let linear = 1\n    unsafe {\n"), "must not mangle local bindings/unsafe blocks:\n{}", once);
         crate::parse_with_file_id(&once, 0)
@@ -1862,5 +1939,69 @@ pub fn hand_call(vals List[Int], a Int, b Int, c Int) {
 "#;
         crate::parse_with_file_id(hand_leading_pipe, 0)
             .expect("leading `|` inside call parens must also parse cleanly");
+    }
+
+    #[test]
+    fn hoists_leading_item_attrs_onto_own_lines_idempotently() {
+        let src = r#"@linear pub record LinearTok {
+    id Int
+}
+
+@ffi.repr(UInt8) pub enum WireKind {
+    Ping,
+    Pong,
+}
+
+@distinct @derive(Eq, Hash) pub type TokenId = Int where self > 0
+
+@verify.gate pub pure fn check_tok(t TokenId) Bool {
+    t.raw() > 0
+}
+
+@custom trait GateSink {
+    @verify.requires_gate(check_tok) fn commit(self) Int
+}
+
+@custom impl GateSink for LinearTok {
+    @verify.requires_gate(check_tok) fn commit(self) Int {
+        self.id
+    }
+}
+
+@distinct @derive(Eq)
+pub type AlreadyHoisted = Int
+"#;
+        let once = format_taut_source(src);
+        let twice = format_taut_source(&once);
+        assert_eq!(once, twice, "attr hoisting must be strictly idempotent");
+        assert!(once.contains("@linear\npub record LinearTok {\n"), "got:\n{}", once);
+        assert!(once.contains("@ffi.repr(UInt8)\npub enum WireKind {\n"), "got:\n{}", once);
+        assert!(
+            once.contains("@distinct\n@derive(Eq, Hash)\npub type TokenId = Int where self > 0\n"),
+            "got:\n{}",
+            once
+        );
+        assert!(
+            once.contains("@verify.gate\npub pure fn check_tok(t TokenId) Bool {\n"),
+            "got:\n{}",
+            once
+        );
+        assert!(
+            once.contains("@custom\ntrait GateSink {\n    @verify.requires_gate(check_tok)\n    fn commit(self) Int\n}\n"),
+            "got:\n{}",
+            once
+        );
+        assert!(
+            once.contains("@custom\nimpl GateSink for LinearTok {\n    @verify.requires_gate(check_tok)\n    fn commit(self) Int {\n"),
+            "got:\n{}",
+            once
+        );
+        assert!(
+            once.contains("@distinct @derive(Eq)\npub type AlreadyHoisted = Int\n"),
+            "already-hoisted attr line must stay untouched:\n{}",
+            once
+        );
+        crate::parse_with_file_id(&once, 0)
+            .unwrap_or_else(|e| panic!("hoisted formatted output failed to parse: {}\n{}", e, once));
     }
 }

@@ -187,3 +187,322 @@ pub(crate) fn emit_sarif_report(file: &str, prog: &taut_syntax::Program, report:
     serde_json::to_string_pretty(&doc).unwrap_or_else(|_| "{}".into())
 }
 
+/// Validates a `comptime_emit_artifact(name, content)` relative artifact path fail-closed.
+/// Rejects empty paths, NUL/control characters, backslashes, Windows drive prefixes,
+/// absolute paths, `.` / `..` traversal components, empty segments, and trailing slashes.
+pub(crate) fn validate_comptime_artifact_rel_path(raw: &str) -> Result<Vec<String>, String> {
+    if raw.is_empty() || raw.trim().is_empty() {
+        return Err("`--emit-artifacts` security violation: artifact name cannot be empty".into());
+    }
+    if raw.contains('\0') || raw.contains('\r') || raw.contains('\n') {
+        return Err(format!(
+            "`--emit-artifacts` security violation: artifact name `{}` contains forbidden NUL or newline byte",
+            raw.escape_debug()
+        ));
+    }
+    if raw.contains('\\') {
+        return Err(format!(
+            "`--emit-artifacts` security violation: backslash in artifact name `{}` is forbidden (use `/` relative paths)",
+            raw
+        ));
+    }
+    let bytes = raw.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return Err(format!(
+            "`--emit-artifacts` security violation: drive-prefixed artifact name `{}` is forbidden",
+            raw
+        ));
+    }
+    if raw.starts_with('/') || Path::new(raw).is_absolute() {
+        return Err(format!(
+            "`--emit-artifacts` security violation: absolute artifact path `{}` is forbidden",
+            raw
+        ));
+    }
+    if raw.ends_with('/') {
+        return Err(format!(
+            "`--emit-artifacts` security violation: artifact path `{}` must name a file, not a directory",
+            raw
+        ));
+    }
+
+    let mut segments: Vec<String> = Vec::new();
+    for seg in raw.split('/') {
+        if seg.is_empty() {
+            return Err(format!(
+                "`--emit-artifacts` security violation: empty path segment in `{}` is forbidden",
+                raw
+            ));
+        }
+        if seg == "." || seg == ".." {
+            return Err(format!(
+                "`--emit-artifacts` security violation: path traversal segment `{}` in `{}` is forbidden",
+                seg, raw
+            ));
+        }
+        segments.push(seg.to_string());
+    }
+    if segments.is_empty() {
+        return Err("`--emit-artifacts` security violation: artifact path has no segments".into());
+    }
+    for comp in Path::new(raw).components() {
+        match comp {
+            std::path::Component::Normal(_) => {}
+            _ => {
+                return Err(format!(
+                    "`--emit-artifacts` security violation: non-normal path component in `{}` is forbidden",
+                    raw
+                ));
+            }
+        }
+    }
+    Ok(segments)
+}
+
+/// Writes `program.comptime_artifacts` safely into `out_dir` with strict path-traversal
+/// and symlink-escape hardening. All artifact keys and existing filesystem components
+/// are validated fail-closed BEFORE any directories or files are written.
+pub(crate) fn emit_comptime_artifacts_to_dir(
+    artifacts: &std::collections::BTreeMap<String, String>,
+    out_dir: &Path,
+) -> Result<usize, String> {
+    use std::collections::BTreeSet;
+    use std::path::PathBuf;
+
+    // 1. Validate every artifact key syntactically and detect file/dir collisions upfront.
+    let mut parsed: Vec<(String, Vec<String>, &str)> = Vec::with_capacity(artifacts.len());
+    let mut dir_prefixes: BTreeSet<Vec<String>> = BTreeSet::new();
+    let mut file_keys: BTreeSet<Vec<String>> = BTreeSet::new();
+    for (name, content) in artifacts {
+        let segs = validate_comptime_artifact_rel_path(name)?;
+        for depth in 1..segs.len() {
+            dir_prefixes.insert(segs[..depth].to_vec());
+        }
+        file_keys.insert(segs.clone());
+        parsed.push((name.clone(), segs, content.as_str()));
+    }
+    for fk in &file_keys {
+        if dir_prefixes.contains(fk) {
+            return Err(format!(
+                "`--emit-artifacts` conflict: `{}` is used as both a file and a parent directory",
+                fk.join("/")
+            ));
+        }
+    }
+
+    // 2. Ensure `out_dir` exists and canonicalize its root directory.
+    if let Ok(meta) = fs::symlink_metadata(out_dir) {
+        if !meta.is_dir() && !meta.file_type().is_symlink() {
+            return Err(format!(
+                "`--emit-artifacts` target `{}` exists and is not a directory",
+                out_dir.display()
+            ));
+        }
+    }
+    fs::create_dir_all(out_dir).map_err(|e| {
+        format!(
+            "failed to create `--emit-artifacts` directory `{}`: {}",
+            out_dir.display(),
+            e
+        )
+    })?;
+    let canon_root = fs::canonicalize(out_dir).map_err(|e| {
+        format!(
+            "failed to canonicalize `--emit-artifacts` directory `{}`: {}",
+            out_dir.display(),
+            e
+        )
+    })?;
+    if !canon_root.is_dir() {
+        return Err(format!(
+            "`--emit-artifacts` target `{}` is not a directory",
+            canon_root.display()
+        ));
+    }
+
+    // 3. Pre-flight symlink/type check across ALL existing components under `canon_root`
+    //    before mutating the filesystem.
+    for (raw_name, segs, _) in &parsed {
+        let mut cur = canon_root.clone();
+        for (idx, seg) in segs.iter().enumerate() {
+            cur.push(seg);
+            match fs::symlink_metadata(&cur) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() {
+                        return Err(format!(
+                            "`--emit-artifacts` security violation: refusing to traverse or overwrite symlink `{}` for artifact `{}`",
+                            cur.display(),
+                            raw_name
+                        ));
+                    }
+                    let is_last = idx + 1 == segs.len();
+                    if is_last && meta.is_dir() {
+                        return Err(format!(
+                            "`--emit-artifacts` error: target `{}` for artifact `{}` is an existing directory",
+                            cur.display(),
+                            raw_name
+                        ));
+                    }
+                    if !is_last && !meta.is_dir() {
+                        return Err(format!(
+                            "`--emit-artifacts` error: parent `{}` for artifact `{}` exists and is not a directory",
+                            cur.display(),
+                            raw_name
+                        ));
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                Err(e) => {
+                    return Err(format!(
+                        "`--emit-artifacts` error inspecting `{}`: {}",
+                        cur.display(),
+                        e
+                    ));
+                }
+            }
+        }
+    }
+
+    // 4. Create directories step-by-step and write each validated artifact strictly inside `canon_root`.
+    for (raw_name, segs, content) in &parsed {
+        let mut cur: PathBuf = canon_root.clone();
+        for seg in &segs[..segs.len() - 1] {
+            cur.push(seg);
+            match fs::symlink_metadata(&cur) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() || !meta.is_dir() {
+                        return Err(format!(
+                            "`--emit-artifacts` security violation: unsafe directory component `{}` for artifact `{}`",
+                            cur.display(),
+                            raw_name
+                        ));
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    fs::create_dir(&cur).map_err(|e| {
+                        format!(
+                            "failed to create artifact subdir `{}`: {}",
+                            cur.display(),
+                            e
+                        )
+                    })?;
+                }
+                Err(e) => {
+                    return Err(format!(
+                        "`--emit-artifacts` error checking subdir `{}`: {}",
+                        cur.display(),
+                        e
+                    ));
+                }
+            }
+        }
+        let canon_parent = fs::canonicalize(&cur).map_err(|e| {
+            format!(
+                "failed to canonicalize artifact parent `{}`: {}",
+                cur.display(),
+                e
+            )
+        })?;
+        if !canon_parent.starts_with(&canon_root) {
+            return Err(format!(
+                "`--emit-artifacts` security violation: artifact `{}` resolved outside `{}`",
+                raw_name,
+                canon_root.display()
+            ));
+        }
+        let target = canon_parent.join(segs.last().expect("non-empty segments"));
+        if let Ok(meta) = fs::symlink_metadata(&target) {
+            if meta.file_type().is_symlink() || meta.is_dir() {
+                return Err(format!(
+                    "`--emit-artifacts` security violation: refusing to write artifact `{}` to symlink or directory `{}`",
+                    raw_name,
+                    target.display()
+                ));
+            }
+        }
+        fs::write(&target, content).map_err(|e| {
+            format!(
+                "failed to write comptime artifact `{}` -> `{}`: {}",
+                raw_name,
+                target.display(),
+                e
+            )
+        })?;
+    }
+
+    Ok(parsed.len())
+}
+
+#[cfg(test)]
+mod artifact_emit_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn emit_comptime_artifacts_rejects_traversal_and_symlinks() {
+        let base = std::env::temp_dir().join(format!(
+            "taut_emit_art_sec_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let out_dir = base.join("out");
+        let outside_dir = base.join("outside");
+        fs::create_dir_all(&out_dir).unwrap();
+        fs::create_dir_all(&outside_dir).unwrap();
+
+        for bad in [
+            "",
+            "   ",
+            "../escape.txt",
+            "a/../../escape.txt",
+            "/etc/passwd",
+            "a\\b.txt",
+            "C:foo.txt",
+            "C:/foo.txt",
+            "foo\0bar.txt",
+            "dir/",
+            "a//b.txt",
+            "./a.txt",
+            "a/./b.txt",
+        ] {
+            let mut arts = BTreeMap::new();
+            arts.insert(bad.to_string(), "bad".to_string());
+            let res = emit_comptime_artifacts_to_dir(&arts, &out_dir);
+            assert!(res.is_err(), "must reject unsafe artifact path `{}`", bad.escape_debug());
+        }
+
+        // Symlink inside `out_dir` pointing to `outside_dir` must be rejected fail-closed!
+        #[cfg(unix)]
+        {
+            let link_dir = out_dir.join("escape_link");
+            std::os::unix::fs::symlink(&outside_dir, &link_dir).unwrap();
+            let mut arts = BTreeMap::new();
+            arts.insert("escape_link/pwn.txt".to_string(), "pwn".to_string());
+            let res = emit_comptime_artifacts_to_dir(&arts, &out_dir);
+            assert!(res.is_err(), "must reject symlink subdir escaping out_dir");
+            assert!(!outside_dir.join("pwn.txt").exists(), "must not write outside out_dir");
+
+            let link_file = out_dir.join("file_link.txt");
+            let outside_file = outside_dir.join("secret.txt");
+            fs::write(&outside_file, "original").unwrap();
+            std::os::unix::fs::symlink(&outside_file, &link_file).unwrap();
+            let mut arts2 = BTreeMap::new();
+            arts2.insert("file_link.txt".to_string(), "overwritten".to_string());
+            let res2 = emit_comptime_artifacts_to_dir(&arts2, &out_dir);
+            assert!(res2.is_err(), "must reject symlink file target");
+            assert_eq!(fs::read_to_string(&outside_file).unwrap(), "original");
+        }
+
+        // Valid relative & nested artifacts succeed cleanly!
+        let mut good = BTreeMap::new();
+        good.insert("manifest.json".to_string(), "{\"ok\":true}\n".to_string());
+        good.insert("nested/routes/api.json".to_string(), "[]\n".to_string());
+        let n = emit_comptime_artifacts_to_dir(&good, &out_dir).expect("valid artifacts must succeed");
+        assert_eq!(n, 2);
+        assert_eq!(fs::read_to_string(out_dir.join("manifest.json")).unwrap(), "{\"ok\":true}\n");
+        assert_eq!(fs::read_to_string(out_dir.join("nested/routes/api.json")).unwrap(), "[]\n");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+}
+

@@ -1155,26 +1155,41 @@ impl CheckerCtx {
                     // & `(op as Int)` discharge in 100% L0Fast (`KernelRule::BvBoundsUnsat`).
                     if let Some(ed) = self.defs.enums.get(name)
                         && !ed.variants.is_empty()
-                        && taut_syntax::layout::explicit_int_repr_attr(&ed.attrs).is_some()
+                        && let Some(repr_ty) = taut_syntax::layout::explicit_int_repr_attr(&ed.attrs)
                         && ed.variants.iter().all(|v| v.fields.is_empty())
                     {
-                        let mut next_d: i64 = 0;
-                        let mut must: u64 = u64::MAX;
-                        let mut poss: u64 = 0;
-                        let mut all_nonneg = true;
-                        for v in &ed.variants {
-                            let d = v.discriminant.unwrap_or(next_d);
-                            if d < 0 {
-                                all_nonneg = false;
-                                break;
-                            }
-                            let u = d as u64;
-                            must &= u;
-                            poss |= u;
-                            next_d = d.saturating_add(1);
+                        if let Some(sk) = self.scalar_kind_of_ty(&repr_ty).filter(|s| s.is_int()) {
+                            env.int_kinds.insert(var_name.to_string(), sk);
                         }
-                        if all_nonneg && poss <= i64::MAX as u64 {
-                            env.set_bit_mask(var_name.to_string(), must, poss);
+                        if let Ok(discs) = taut_syntax::layout::enum_variant_discriminants(ed)
+                            && !discs.is_empty()
+                        {
+                            let mut min_d = i64::MAX;
+                            let mut max_d = i64::MIN;
+                            let mut must: u64 = u64::MAX;
+                            let mut poss: u64 = 0;
+                            let mut all_nonneg = true;
+                            for (_, d) in discs {
+                                min_d = min_d.min(d);
+                                max_d = max_d.max(d);
+                                if d < 0 {
+                                    all_nonneg = false;
+                                } else {
+                                    let u = d as u64;
+                                    must &= u;
+                                    poss |= u;
+                                }
+                            }
+                            env.set_int(
+                                var_name.to_string(),
+                                AbsInt::from_interval(Interval {
+                                    min: min_d as i128,
+                                    max: max_d as i128,
+                                }),
+                            );
+                            if all_nonneg && poss <= i64::MAX as u64 {
+                                env.set_bit_mask(var_name.to_string(), must, poss);
+                            }
                         }
                     }
                 }

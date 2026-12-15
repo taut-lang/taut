@@ -1,8 +1,38 @@
 //! Linear-token consumption and Law-of-Exclusivity aliasing verification.
 
 use crate::checker::Diagnostic;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use taut_syntax::*;
+
+thread_local! {
+    static CURRENT_LINEAR_RECORDS: RefCell<Option<Arc<BTreeMap<String, RecordDecl>>>> =
+        const { RefCell::new(None) };
+}
+
+struct LinearRecordsGuard(Option<Arc<BTreeMap<String, RecordDecl>>>);
+
+impl Drop for LinearRecordsGuard {
+    fn drop(&mut self) {
+        CURRENT_LINEAR_RECORDS.with(|cell| {
+            *cell.borrow_mut() = self.0.take();
+        });
+    }
+}
+
+fn lookup_active_record(rec_name: &str) -> Option<RecordDecl> {
+    CURRENT_LINEAR_RECORDS.with(|cell| {
+        let borrow = cell.borrow();
+        let map = borrow.as_ref()?;
+        map.get(rec_name)
+            .or_else(|| {
+                let short = rec_name.rsplit('.').next().unwrap_or(rec_name);
+                map.get(short)
+            })
+            .cloned()
+    })
+}
 
 /// Extracts a structural memory access path (`r.a.b` -> `["r", "a", "b"]`, `xs[i]` -> `["xs", "*"]`)
 /// for Law-of-Exclusivity aliasing checks (`E0820`).
@@ -187,6 +217,7 @@ pub fn unwrap_try_linear_ty(tname: &str, linear_records: &BTreeSet<String>) -> O
 pub fn verify_linear_tokens(
     f: &FnDecl,
     linear_records: &BTreeSet<String>,
+    records: &Arc<BTreeMap<String, RecordDecl>>,
     linear_enum_payloads: &BTreeMap<(String, String), Vec<Option<String>>>,
     all_variants_linear_enums: &BTreeSet<String>,
     infer_ty_name: &dyn Fn(&Expr, &BTreeMap<String, String>) -> Option<String>,
@@ -195,6 +226,10 @@ pub fn verify_linear_tokens(
     if linear_records.is_empty() {
         return Vec::new();
     }
+    let _records_guard = CURRENT_LINEAR_RECORDS.with(|cell| {
+        let prev = cell.borrow_mut().replace(Arc::clone(records));
+        LinearRecordsGuard(prev)
+    });
     let mut diags = Vec::new();
     let mut live: BTreeMap<String, (String, Span)> = BTreeMap::new();
     let mut consumed: BTreeMap<String, (String, Span)> = BTreeMap::new();
@@ -484,6 +519,34 @@ fn bind_linear_pattern(
     }
 }
 
+fn subst_linear_type_expr(ty: &TypeExpr, subst: &BTreeMap<String, TypeExpr>) -> TypeExpr {
+    match ty {
+        TypeExpr::Named { name, args, version, span } => {
+            if args.is_empty()
+                && let Some(rep) = subst.get(name)
+            {
+                return rep.clone();
+            }
+            TypeExpr::Named {
+                name: name.clone(),
+                args: args.iter().map(|a| subst_linear_type_expr(a, subst)).collect(),
+                version: version.clone(),
+                span: *span,
+            }
+        }
+        TypeExpr::Tuple(elems, sp) => TypeExpr::Tuple(
+            elems.iter().map(|e| subst_linear_type_expr(e, subst)).collect(),
+            *sp,
+        ),
+        TypeExpr::Array { elem, len, span } => TypeExpr::Array {
+            elem: Box::new(subst_linear_type_expr(elem, subst)),
+            len: *len,
+            span: *span,
+        },
+        other => other.clone(),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn check_linear_block(
     blk: &Block,
@@ -588,6 +651,109 @@ fn check_linear_block(
                                         live.insert(nm.clone(), ((*slot_ty).to_string(), *span));
                                         consumed.remove(nm);
                                         block_locals.push(nm.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Stmt::LetRecord {
+                ty,
+                fields,
+                value,
+                span,
+                ..
+            } => {
+                // Consume the outer `@linear` container (and flag use-after-consume if already consumed).
+                consume_linear_expr(
+                    value,
+                    fn_name,
+                    linear_records,
+                    linear_enum_payloads,
+                    all_variants_linear_enums,
+                    infer_ty_name,
+                    is_param_borrowing,
+                    var_ty_names,
+                    live,
+                    consumed,
+                    true,
+                    diags,
+                );
+                let (rec_name_opt, rec_args): (Option<String>, Vec<TypeExpr>) = match ty {
+                    TypeExpr::Named { name, args, .. } => (Some(name.clone()), args.clone()),
+                    _ => (None, Vec::new()),
+                };
+                let rec_opt = rec_name_opt.as_deref().and_then(lookup_active_record);
+                if let Some(rec) = rec_opt {
+                    let mut tp_subst: BTreeMap<String, TypeExpr> = BTreeMap::new();
+                    for (tp, arg) in rec.type_params.iter().zip(rec_args.iter()) {
+                        tp_subst.insert(tp.clone(), arg.clone());
+                    }
+                    let mut bound_by_field: BTreeMap<&str, Vec<(&str, Span)>> = BTreeMap::new();
+                    for (fname, bname, fspan) in fields {
+                        bound_by_field
+                            .entry(fname.as_str())
+                            .or_default()
+                            .push((bname.as_str(), *fspan));
+                    }
+                    for fdecl in &rec.fields {
+                        let fty = if tp_subst.is_empty() {
+                            fdecl.ty.clone()
+                        } else {
+                            subst_linear_type_expr(&fdecl.ty, &tp_subst)
+                        };
+                        let lin_fty = type_expr_to_linear_name(&fty, linear_records)
+                            .filter(|s| is_linear_ty_name(s, linear_records));
+                        let Some(lin_ty) = lin_fty else {
+                            continue;
+                        };
+                        match bound_by_field.get(fdecl.name.as_str()) {
+                            None => {
+                                diags.push(Diagnostic {
+                                    code: "E0821".into(),
+                                    message: format!(
+                                        "destructuring linear record `{}` omits linear field `{}` of type `{}` in `{}`",
+                                        rec.name, fdecl.name, lin_ty, fn_name
+                                    ),
+                                    span: *span,
+                                    notes: vec![
+                                        "bind and explicitly consume every `@linear` field when destructuring a record".into(),
+                                    ],
+                                    counterexample: BTreeMap::new(),
+                                });
+                            }
+                            Some(entries) => {
+                                for (idx, (bname, fspan)) in entries.iter().enumerate() {
+                                    if *bname == "_" {
+                                        diags.push(Diagnostic {
+                                            code: "E0821".into(),
+                                            message: format!(
+                                                "cannot discard linear field `{}` of type `{}` with `_` when destructuring `{}` in `{}`",
+                                                fdecl.name, lin_ty, rec.name, fn_name
+                                            ),
+                                            span: *fspan,
+                                            notes: vec![
+                                                "bind and explicitly consume or return the linear field".into(),
+                                            ],
+                                            counterexample: BTreeMap::new(),
+                                        });
+                                    } else if idx > 0 {
+                                        diags.push(Diagnostic {
+                                            code: "E0821".into(),
+                                            message: format!(
+                                                "cannot bind linear field `{}` of `{}` more than once in `{}`",
+                                                fdecl.name, rec.name, fn_name
+                                            ),
+                                            span: *fspan,
+                                            notes: vec!["each linear field may be moved out at most once".into()],
+                                            counterexample: BTreeMap::new(),
+                                        });
+                                    } else {
+                                        var_ty_names.insert((*bname).to_string(), lin_ty.clone());
+                                        live.insert((*bname).to_string(), (lin_ty.clone(), *fspan));
+                                        consumed.remove(*bname);
+                                        block_locals.push((*bname).to_string());
                                     }
                                 }
                             }

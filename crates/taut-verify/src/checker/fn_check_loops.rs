@@ -770,6 +770,13 @@ impl CheckerCtx {
                         local_bindings.insert(n.clone());
                     }
                 }
+                Stmt::LetRecord { fields, .. } => {
+                    for (_, b, _) in fields {
+                        if b != "_" {
+                            local_bindings.insert(b.clone());
+                        }
+                    }
+                }
                 Stmt::Assign { target, value, span, .. } => {
                     if let Some(root) = expr_root_ident(target) {
                         if !local_bindings.contains(root) && is_store_view_expr(value, view_aliases) {

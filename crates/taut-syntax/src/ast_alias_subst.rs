@@ -589,6 +589,13 @@ fn collect_all_idents_stmt(s: &Stmt, out: &mut BTreeSet<String>) {
             }
             collect_all_idents_expr(value, out);
         }
+        Stmt::LetRecord { ty, fields, value, .. } => {
+            for (_, b, _) in fields {
+                out.insert(b.clone());
+            }
+            collect_all_idents_type_expr(ty, out);
+            collect_all_idents_expr(value, out);
+        }
         Stmt::Assign { target, value, .. } => {
             collect_all_idents_expr(target, out);
             collect_all_idents_expr(value, out);
@@ -818,6 +825,14 @@ fn collect_free_idents_block(b: &Block, bound: &BTreeSet<String>, out: &mut BTre
                 for n in names {
                     if n != "_" {
                         local.insert(n.clone());
+                    }
+                }
+            }
+            Stmt::LetRecord { fields, value, .. } => {
+                collect_free_idents_expr(value, &local, out);
+                for (_, b, _) in fields {
+                    if b != "_" {
+                        local.insert(b.clone());
                     }
                 }
             }
@@ -1400,6 +1415,25 @@ fn subst_block(b: &Block, state: &SubstState, ctx: &mut AlphaCtx) -> Option<Bloc
                 let nv = subst_expr(value, &inner, ctx)?;
                 let new_names = inner.bind_positional(names, *span, ctx);
                 Stmt::LetTuple { names: new_names, ty: nty, value: nv, is_mut: *is_mut, span: *span }
+            }
+            Stmt::LetRecord { ty, fields, has_rest, value, is_mut, span } => {
+                let nty = subst_type_expr_const(ty, &inner.map, &inner.type_map)?;
+                let nv = subst_expr(value, &inner, ctx)?;
+                let orig_binds: Vec<String> = fields.iter().map(|(_, b, _)| b.clone()).collect();
+                let new_binds = inner.bind_positional(&orig_binds, *span, ctx);
+                let new_fields = fields
+                    .iter()
+                    .zip(new_binds)
+                    .map(|((f, _, fsp), nb)| (f.clone(), nb, *fsp))
+                    .collect();
+                Stmt::LetRecord {
+                    ty: nty,
+                    fields: new_fields,
+                    has_rest: *has_rest,
+                    value: nv,
+                    is_mut: *is_mut,
+                    span: *span,
+                }
             }
             Stmt::Assign { id, target, op, value, span } => Stmt::Assign {
                 id: *id,

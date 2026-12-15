@@ -677,6 +677,14 @@ fn collect_stmt_local_tys(
             }
             collect_expr_local_tys(value, out, seen, ambiguous);
         }
+        Stmt::LetRecord { fields, value, .. } => {
+            for (_, bname, _) in fields {
+                if bname != "_" {
+                    note_local_binding_name(bname, None, out, seen, ambiguous);
+                }
+            }
+            collect_expr_local_tys(value, out, seen, ambiguous);
+        }
         Stmt::Assign { target, value, .. } => {
             collect_expr_local_tys(target, out, seen, ambiguous);
             collect_expr_local_tys(value, out, seen, ambiguous);
@@ -1134,7 +1142,7 @@ impl KovaAstPrep {
                     self.cur_var_tys.insert(name.clone(), tn);
                 }
             }
-            Stmt::LetTuple { value, .. } => self.rewrite_expr(value),
+            Stmt::LetTuple { value, .. } | Stmt::LetRecord { value, .. } => self.rewrite_expr(value),
             Stmt::Assign { target, value, .. } => {
                 self.rewrite_expr(target);
                 self.rewrite_expr(value);

@@ -459,7 +459,10 @@ impl LowerCtx {
                 fn block_has_early_exit(b: &Block) -> bool {
                     b.stmts.iter().any(|s| match s {
                         Stmt::Return { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => true,
-                        Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } | Stmt::Assign { value, .. } => has_early_exit(value),
+                        Stmt::Let { value, .. }
+                        | Stmt::LetTuple { value, .. }
+                        | Stmt::LetRecord { value, .. }
+                        | Stmt::Assign { value, .. } => has_early_exit(value),
                         Stmt::Expr { expr, .. } | Stmt::Assert { cond: expr, .. } => has_early_exit(expr),
                         Stmt::While { cond, body, .. } => has_early_exit(cond) || block_has_early_exit(body),
                         Stmt::For { iter, step, body, .. } => {

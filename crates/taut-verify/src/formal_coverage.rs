@@ -307,7 +307,9 @@ fn scan_block_ast(block: &Block, extern_names: &BTreeSet<String>, out: &mut FnAs
 
 fn scan_stmt_ast(stmt: &Stmt, extern_names: &BTreeSet<String>, out: &mut FnAstScan) {
     match stmt {
-        Stmt::Let { value, span, .. } | Stmt::LetTuple { value, span, .. } => {
+        Stmt::Let { value, span, .. }
+        | Stmt::LetTuple { value, span, .. }
+        | Stmt::LetRecord { value, span, .. } => {
             out.max_line = out.max_line.max(span.line);
             scan_expr_ast(value, extern_names, out);
         }

@@ -610,29 +610,6 @@ pub(super) fn render_lean_expr(expr: &Expr, prop_mode: bool) -> String {
     render_lean_expr_with_ctx(expr, prop_mode, &ctx)
 }
 
-pub(super) fn render_lean_expr_ctx(
-    expr: &Expr,
-    prop_mode: bool,
-    overloaded: &BTreeSet<String>,
-) -> String {
-    let empty = BTreeSet::new();
-    let empty_map = BTreeMap::new();
-    let empty_fields = BTreeMap::new();
-    let empty_enums = BTreeMap::new();
-    let ctx = LeanRenderCtx {
-        overloaded,
-        distinct_types: &empty,
-        layout: None,
-        local_types: &empty_map,
-        record_field_types: &empty_fields,
-        repr_tag_fns: &empty_map,
-        lifted_method_fns: &empty_fields,
-        enum_variant_sets: &empty_enums,
-        ret_enum_hint: None,
-    };
-    render_lean_expr_with_ctx(expr, prop_mode, &ctx)
-}
-
 pub(super) fn render_lean_expr_with_ctx(
     expr: &Expr,
     prop_mode: bool,
@@ -1260,6 +1237,15 @@ pub(super) fn render_lean_block_with_ctx(
                     render_lean_expr_with_ctx(value, false, ctx)
                 ));
             }
+            Stmt::LetRecord { fields, value, .. } => {
+                let tmp = format!("__rec_{}", let_parts.len());
+                let_parts.push(format!("let {} := {};", tmp, render_lean_expr_with_ctx(value, false, ctx)));
+                for (fname, bname, _) in fields {
+                    if bname != "_" {
+                        let_parts.push(format!("let {} := ({}.{});", sanitize_lean_ident(bname), tmp, sanitize_lean_ident(fname)));
+                    }
+                }
+            }
             Stmt::Expr { expr, .. } => {
                 if let Some((bname, lean_fn, off, val)) = parse_oop_bytes_write_stmt(expr) {
                     let b_san = sanitize_lean_ident(bname);
@@ -1364,6 +1350,7 @@ fn rewrite_wrapping_block_for_lean(blk: &Block) -> Block {
         match st {
             Stmt::Let { value, .. }
             | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. }
             | Stmt::Assign { value, .. }
             | Stmt::Expr { expr: value, .. } => {
                 *value = rewrite_wrapping_expr_for_lean(value);
@@ -1385,6 +1372,7 @@ fn is_simple_pure_body(blk: &Block) -> bool {
     for st in &blk.stmts {
         match st {
             Stmt::Let { is_mut: false, .. }
+            | Stmt::LetRecord { is_mut: false, .. }
             | Stmt::Return { .. }
             | Stmt::Ghost { .. }
             | Stmt::Assert { .. } => {}
@@ -1744,6 +1732,14 @@ fn collect_block_call_deps(
                 });
                 if let Some(t) = resolved {
                     cur_types.insert(name.clone(), t);
+                }
+            }
+            Stmt::LetRecord { fields, value, .. } => {
+                if !collect_expr_call_deps(value, &step_ctx, &cur_locals, deps) {
+                    return false;
+                }
+                for (_, bname, _) in fields {
+                    if bname != "_" { cur_locals.insert(bname.clone()); }
                 }
             }
             Stmt::Return { value: Some(v), .. } => {
@@ -2183,7 +2179,9 @@ pub(super) fn block_has_unsafe_or_raw_ptr(blk: &Block) -> bool {
         Stmt::Let { value, .. }
         | Stmt::Expr { expr: value, .. }
         | Stmt::Assign { value, .. } => expr_has_unsafe_or_raw_ptr(value),
-        Stmt::LetTuple { value, .. } => expr_has_unsafe_or_raw_ptr(value),
+        Stmt::LetTuple { value, .. } | Stmt::LetRecord { value, .. } => {
+            expr_has_unsafe_or_raw_ptr(value)
+        }
         Stmt::Return { value: Some(v), .. } => expr_has_unsafe_or_raw_ptr(v),
         Stmt::Assert { cond, .. } => expr_has_unsafe_or_raw_ptr(cond),
         Stmt::While { cond, body, .. } => {

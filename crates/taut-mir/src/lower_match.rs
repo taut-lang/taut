@@ -1,6 +1,86 @@
 use super::*;
 
 impl<'a> FnLowerer<'a> {
+    /// Lowers first-class `Stmt::LetRecord` (`let Rec { f1, f2 = alias, .. } = value`)
+    /// directly to a single evaluation of `value` tagged with `DesugarOrigin::LetRecord`,
+    /// followed by typed `MirInst::FieldLoad` + `MirInst::StoreLocal` for each non-`_` binding.
+    pub(crate) fn lower_let_record_stmt(
+        &mut self,
+        ty: &TypeExpr,
+        fields: &[(String, String, Span)],
+        value: &Expr,
+        span: Span,
+    ) -> bool {
+        let resolved_rec_ty = self.resolve_self_ty(ty);
+        let prev_exp = self.pending_expected_ast.take();
+        self.pending_expected_ast = Some(resolved_rec_ty.clone());
+        let res = self.lower_expr(value, None);
+        self.pending_expected_ast = prev_exp;
+        let Some(v) = res else {
+            return false;
+        };
+        let rec_name = resolve_record_name_ty(&resolved_rec_ty, self.aliases, self.known_records)
+            .or_else(|| self.val_records.get(&v).cloned())
+            .unwrap_or_else(|| match &resolved_rec_ty {
+                TypeExpr::Named { name, .. } => name.clone(),
+                _ => resolved_rec_ty.display_name(),
+            });
+        self.val_records.entry(v).or_insert_with(|| rec_name.clone());
+        self.val_ast_types
+            .entry(v)
+            .or_insert_with(|| resolved_rec_ty.clone());
+        self.val_origins.insert(v, DesugarOrigin::LetRecord);
+        let short_rec = rec_name.rsplit('.').next().unwrap_or(&rec_name);
+        for (fname, bname, fspan) in fields {
+            if bname == "_" {
+                continue;
+            }
+            let field_ast = self
+                .record_field_ast_types
+                .get(&(rec_name.clone(), fname.clone()))
+                .or_else(|| {
+                    self.record_field_ast_types
+                        .get(&(short_rec.to_string(), fname.clone()))
+                })
+                .cloned();
+            let field_mty = self
+                .record_field_types
+                .get(&(rec_name.clone(), fname.clone()))
+                .or_else(|| {
+                    self.record_field_types
+                        .get(&(short_rec.to_string(), fname.clone()))
+                })
+                .copied()
+                .or_else(|| field_ast.as_ref().map(|t| resolve_mir_type(t, self.aliases)))
+                .unwrap_or(MirType::Any);
+            let prev_span = self.cur_span;
+            self.cur_span = if fspan.line > 0 { *fspan } else { span };
+            let fval = self.fresh_val(field_mty);
+            self.val_lines.insert(fval, self.cur_span.line as u32);
+            self.emit(MirInst::FieldLoad {
+                dst: fval,
+                target: v,
+                field: fname.clone(),
+                ty: field_mty,
+            });
+            let slot = self.alloc_local_slot(bname, field_mty);
+            if let Some(at) = field_ast {
+                if let Some(rn) = resolve_record_name_ty(&at, self.aliases, self.known_records) {
+                    self.val_records.insert(fval, rn.clone());
+                    self.local_records.insert(slot.clone(), rn);
+                }
+                self.val_ast_types.insert(fval, at.clone());
+                self.local_ast_types.insert(slot.clone(), at);
+            }
+            self.emit(MirInst::StoreLocal {
+                name: slot,
+                val: fval,
+            });
+            self.cur_span = prev_span;
+        }
+        true
+    }
+
     pub(crate) fn lower_pattern_test_and_bind(&mut self, val: MirVal, pat: &Pattern, fail_bb: BlockId) {
         match pat {
             Pattern::Wildcard(_) | Pattern::ConstRange { .. } => {}
@@ -1414,6 +1494,12 @@ pub(crate) fn collect_bound_slots_in_block(
                 collect_bound_slots_in_expr(&scope, value, out);
                 for n in names {
                     scope.remove(n);
+                }
+            }
+            Stmt::LetRecord { fields, value, .. } => {
+                collect_bound_slots_in_expr(&scope, value, out);
+                for (_, bname, _) in fields {
+                    scope.remove(bname);
                 }
             }
             Stmt::Assign { target, value, .. } => {

@@ -59,6 +59,8 @@ pub struct CfgAuditSpec {
     pub borrow_fns: BTreeSet<String>,
     /// Functions/methods annotated `@mem.consume` (explicit linear consumers).
     pub consume_fns: BTreeSet<String>,
+    /// Per-record set of field names whose type transitively carries a linear resource.
+    pub record_linear_fields: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl CfgAuditSpec {
@@ -144,24 +146,54 @@ impl CfgAuditSpec {
                 _ => {}
             }
         }
-        // Transitive closure for enums carrying linear record payloads.
+        // Transitive closure for records and enums carrying linear record payloads.
         let mut changed = true;
         while changed {
             changed = false;
             for item in &program.items {
-                if let taut_syntax::Item::Enum(e) = item {
-                    if spec.linear_enums.contains(&e.name) {
-                        continue;
-                    }
-                    let has_lin = e.variants.iter().any(|v| {
-                        v.fields.iter().any(|f| {
+                match item {
+                    taut_syntax::Item::Record(r) => {
+                        if spec.linear_records.contains(&r.name) {
+                            continue;
+                        }
+                        let has_lin = r.fields.iter().any(|f| {
                             type_mentions_any(&f.ty, &spec.linear_records, &spec.linear_enums)
-                        })
-                    });
-                    if has_lin {
-                        spec.linear_enums.insert(e.name.clone());
-                        changed = true;
+                        });
+                        if has_lin {
+                            spec.linear_records.insert(r.name.clone());
+                            changed = true;
+                        }
                     }
+                    taut_syntax::Item::Enum(e) => {
+                        if spec.linear_enums.contains(&e.name) {
+                            continue;
+                        }
+                        let has_lin = e.variants.iter().any(|v| {
+                            v.fields.iter().any(|f| {
+                                type_mentions_any(&f.ty, &spec.linear_records, &spec.linear_enums)
+                            })
+                        });
+                        if has_lin {
+                            spec.linear_enums.insert(e.name.clone());
+                            changed = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for item in &program.items {
+            if let taut_syntax::Item::Record(r) = item {
+                let lin_fields: BTreeSet<String> = r
+                    .fields
+                    .iter()
+                    .filter(|f| type_mentions_any(&f.ty, &spec.linear_records, &spec.linear_enums))
+                    .map(|f| f.name.clone())
+                    .collect();
+                if !lin_fields.is_empty() {
+                    let short = r.name.rsplit('.').next().unwrap_or(&r.name).to_string();
+                    spec.record_linear_fields.insert(r.name.clone(), lin_fields.clone());
+                    spec.record_linear_fields.entry(short).or_insert(lin_fields);
                 }
             }
         }
@@ -234,7 +266,9 @@ fn collect_mutate_windows_block(blk: &taut_syntax::Block, out: &mut Vec<(String,
             | taut_syntax::Stmt::Phase { body, .. }
             | taut_syntax::Stmt::Ghost { body, .. } => collect_mutate_windows_block(body, out),
             taut_syntax::Stmt::Expr { expr, .. } => collect_mutate_windows_expr(expr, out),
-            taut_syntax::Stmt::Let { value, .. } | taut_syntax::Stmt::LetTuple { value, .. } => {
+            taut_syntax::Stmt::Let { value, .. }
+            | taut_syntax::Stmt::LetTuple { value, .. }
+            | taut_syntax::Stmt::LetRecord { value, .. } => {
                 collect_mutate_windows_expr(value, out)
             }
             taut_syntax::Stmt::Assign { target, value, .. } => {
@@ -485,6 +519,10 @@ fn audit_linear_cfg(
 
     // Track whether this function even touches any linear type at all (fast O(1) skip for non-linear fns).
     let touches_linear = !entry_state.is_empty()
+        || mf
+            .val_origins
+            .values()
+            .any(|o| *o == taut_syntax::DesugarOrigin::LetRecord)
         || mf.blocks.iter().any(|bb| {
             bb.insts.iter().any(|inst| match inst {
                 MirInst::AllocRecord { record, .. } => spec.linear_records.contains(record),
@@ -521,6 +559,19 @@ fn audit_linear_cfg(
             continue;
         };
         let bb = &mf.blocks[bi];
+        // Pre-index fields extracted from each `LetRecord`-destructuring SSA value in this block
+        // so we can verify whether ALL linear fields of an unpacked `@linear record` were moved out.
+        let mut destr_loaded_fields: BTreeMap<MirVal, BTreeSet<String>> = BTreeMap::new();
+        for inst in &bb.insts {
+            if let MirInst::FieldLoad { target, field, .. } = inst
+                && mf.val_origins.get(target) == Some(&taut_syntax::DesugarOrigin::LetRecord)
+            {
+                destr_loaded_fields
+                    .entry(*target)
+                    .or_default()
+                    .insert(field.clone());
+            }
+        }
         // Map SSA value -> originating linear slot (if loaded from a tracked linear local) or newly allocated linear resource.
         let mut val_linear_src: BTreeMap<MirVal, Option<String>> = BTreeMap::new();
 
@@ -582,6 +633,29 @@ fn audit_linear_cfg(
                             }
                         }
                         val_linear_src.insert(*dst, Some(name.clone()));
+                        // First-class `@linear record` destructuring (`Stmt::LetRecord`):
+                        // consume the outer linear container iff ALL of its `@linear` fields are moved out.
+                        if mf.val_origins.get(dst) == Some(&taut_syntax::DesugarOrigin::LetRecord) {
+                            let rec_base = mf
+                                .val_type_names
+                                .get(dst)
+                                .or_else(|| mf.local_type_names.get(name))
+                                .map(|s| s.split('[').next().unwrap_or(s).trim());
+                            let req_lin = rec_base.and_then(|rn| {
+                                let short = rn.rsplit('.').next().unwrap_or(rn);
+                                spec.record_linear_fields
+                                    .get(rn)
+                                    .or_else(|| spec.record_linear_fields.get(short))
+                            });
+                            let all_lin_extracted = req_lin.map_or(true, |req| {
+                                destr_loaded_fields
+                                    .get(dst)
+                                    .is_some_and(|loaded| req.is_subset(loaded))
+                            });
+                            if all_lin_extracted {
+                                slots.insert(name.clone(), LinearSlotState::Consumed);
+                            }
+                        }
                     }
                 }
                 MirInst::StoreLocal { name, val } => {
@@ -659,6 +733,32 @@ fn audit_linear_cfg(
                         }
                         if let Some(Some(src_slot)) = val_linear_src.get(av).cloned() {
                             slots.insert(src_slot, LinearSlotState::Consumed);
+                        }
+                    }
+                }
+                MirInst::FieldLoad {
+                    dst,
+                    target,
+                    field,
+                    ..
+                } => {
+                    if mf.val_origins.get(target) == Some(&taut_syntax::DesugarOrigin::LetRecord) {
+                        let rec_base = mf
+                            .val_type_names
+                            .get(target)
+                            .map(|s| s.split('[').next().unwrap_or(s).trim());
+                        let is_lin_field = rec_base.is_some_and(|record| {
+                            let short_rec = record.rsplit('.').next().unwrap_or(record);
+                            spec.record_linear_fields
+                                .get(record)
+                                .or_else(|| spec.record_linear_fields.get(short_rec))
+                                .is_some_and(|fs| fs.contains(field))
+                        }) || mf
+                            .val_type_names
+                            .get(dst)
+                            .is_some_and(|t| spec.is_linear_type_str(t));
+                        if is_lin_field {
+                            val_linear_src.insert(*dst, None);
                         }
                     }
                 }

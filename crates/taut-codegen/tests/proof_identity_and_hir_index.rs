@@ -61,7 +61,9 @@ fn collect_index_nodes_in_fn(prog: &Program, fn_name: &str) -> Vec<(NodeId, usiz
     fn visit_block(b: &taut_syntax::Block, out: &mut Vec<(NodeId, usize, u32)>) {
         for s in &b.stmts {
             match s {
-                Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => visit_expr(value, out),
+                Stmt::Let { value, .. }
+                | Stmt::LetTuple { value, .. }
+                | Stmt::LetRecord { value, .. } => visit_expr(value, out),
                 Stmt::Assign { target, value, .. } => {
                     visit_expr(target, out);
                     visit_expr(value, out);

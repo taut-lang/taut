@@ -1,0 +1,491 @@
+//! Gate 1 PR-B2 End-to-End CLI Tests:
+//! - Deliverable 1: Native `@linear record` destructuring (runtime execution + cross-pkg `E0235`)
+//! - Deliverable 3: `taut fmt` hoisting `@attr` onto its own line + idempotency
+//! - Deliverable 4: `taut check --emit-artifacts <dir>` and `taut build --emit-artifacts <dir>` + path traversal hardening
+//! - Deliverable 5: `taut modelcheck` multi-file args, `taut.toml` workspace auto-discovery, and 0-byte ghost erasure
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+fn taut_bin() -> &'static str {
+    env!("CARGO_BIN_EXE_taut")
+}
+
+fn unique_tmp(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "taut_gate1_pr_b2_{}_{}",
+        tag,
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create tmp dir");
+    dir
+}
+
+fn combined_out(o: &Output) -> String {
+    format!(
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
+}
+
+#[test]
+fn d1_linear_record_destructuring_runtime_and_cross_pkg_e0235() {
+    let tmp = unique_tmp("d1_linear_destr");
+    let pkg_a = tmp.join("secret_pkg");
+    let pkg_b = tmp.join("app_pkg");
+    fs::create_dir_all(&pkg_a).unwrap();
+    fs::create_dir_all(&pkg_b).unwrap();
+
+    fs::write(
+        pkg_a.join("taut.toml"),
+        "[package]\nname = \"secret_pkg\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        pkg_a.join("secret_pkg.taut"),
+        r#"
+@linear
+pub record SealedCap {
+    pub label Int
+    inner_secret Int
+}
+
+pub fn mint_cap(v Int) SealedCap {
+    SealedCap { label = v, inner_secret = v + 100 }
+}
+
+pub fn consume_cap(c SealedCap) Int {
+    let SealedCap { label, inner_secret } = c
+    label + inner_secret
+}
+"#,
+    )
+    .unwrap();
+
+    // Runtime execution inside defining package (via MIR, JIT, AOT)
+    let ok_main = tmp.join("ok_main.taut");
+    fs::write(
+        &ok_main,
+        r#"
+import std.verify
+
+@linear
+pub record Inner {
+    pub x Int
+}
+
+@linear
+pub record Outer {
+    pub a Inner
+    pub b Int
+}
+
+@verify.gate
+pub fn mint_outer() Outer {
+    Outer { a = Inner { x = 17 }, b = 25 }
+}
+
+pub fn finish(i Inner) Int {
+    let Inner { x } = i
+    x
+}
+
+pub fn main() Int {
+    let o = mint_outer()
+    let Outer { a, b } = o
+    finish(a) + b
+}
+"#,
+    )
+    .unwrap();
+
+    for backend in ["mir", "jit"] {
+        let out = Command::new(taut_bin())
+            .args(["run", "--backend", backend, ok_main.to_str().unwrap()])
+            .output()
+            .expect("run linear destructuring");
+        assert!(
+            out.status.success() && String::from_utf8_lossy(&out.stdout).contains("42"),
+            "linear destructuring on `--backend {}` must print 42:\n{}",
+            backend,
+            combined_out(&out)
+        );
+    }
+
+    // Cross-package destructuring of private field `inner_secret` MUST fail with E0235!
+    fs::write(
+        pkg_b.join("taut.toml"),
+        format!(
+            "[package]\nname = \"app_pkg\"\nversion = \"0.1.0\"\n\n[dependencies]\nsecret_pkg = {{ path = \"{}\" }}\n",
+            pkg_a.display()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        pkg_b.join("main.taut"),
+        r#"
+import secret_pkg.{SealedCap, mint_cap}
+
+pub fn main() Int {
+    let c = mint_cap(5)
+    let SealedCap { label, inner_secret } = c
+    label + inner_secret
+}
+"#,
+    )
+    .unwrap();
+    let bad = Command::new(taut_bin())
+        .args(["check", pkg_b.to_str().unwrap()])
+        .output()
+        .expect("check cross-pkg private destructuring");
+    let txt = combined_out(&bad);
+    assert!(
+        !bad.status.success() && txt.contains("E0235"),
+        "cross-package destructuring of package-private field must fail with E0235:\n{}",
+        txt
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn d3_taut_fmt_hoists_attrs_and_checks_idempotently() {
+    let tmp = unique_tmp("d3_fmt");
+    let f = tmp.join("inline_attrs.taut");
+    fs::write(
+        &f,
+        r#"import std.ffi
+import std.verify
+
+@linear pub record Tok {
+    pub id Int
+}
+
+@distinct @derive(Eq) pub type KeyId = Int where self >= 0
+
+@ffi.repr(UInt8) pub enum Code {
+    Ok = 0,
+    Err = 1,
+}
+
+@verify.gate pub fn mint_tok() Tok {
+    Tok { id = 1 }
+}
+
+pub fn main() Int {
+    let t = mint_tok()
+    let Tok { id } = t
+    id
+}
+"#,
+    )
+    .unwrap();
+
+    let fmt1 = Command::new(taut_bin())
+        .args(["fmt", f.to_str().unwrap()])
+        .output()
+        .expect("run taut fmt");
+    assert!(fmt1.status.success(), "taut fmt failed:\n{}", combined_out(&fmt1));
+    let formatted = fs::read_to_string(&f).unwrap();
+    assert!(formatted.contains("@linear\npub record Tok {"), "got:\n{}", formatted);
+    assert!(
+        formatted.contains("@distinct\n@derive(Eq)\npub type KeyId = Int where self >= 0"),
+        "got:\n{}",
+        formatted
+    );
+    assert!(formatted.contains("@ffi.repr(UInt8)\npub enum Code {"), "got:\n{}", formatted);
+
+    let fmt_chk = Command::new(taut_bin())
+        .args(["fmt", "--check", f.to_str().unwrap()])
+        .output()
+        .expect("run taut fmt --check");
+    assert!(fmt_chk.status.success(), "taut fmt --check failed:\n{}", combined_out(&fmt_chk));
+
+    let chk = Command::new(taut_bin())
+        .args(["check", f.to_str().unwrap()])
+        .output()
+        .expect("run taut check after fmt");
+    assert!(chk.status.success(), "taut check failed:\n{}", combined_out(&chk));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn d4_emit_artifacts_check_and_build_with_path_traversal_hardening() {
+    let tmp = unique_tmp("d4_artifacts");
+    let ok_src = tmp.join("gen_app.taut");
+    fs::write(
+        &ok_src,
+        r#"
+pub attr api(route Text)
+
+@api("/health")
+pub fn health(code Int where self >= 200) Bool {
+    code == 200
+}
+
+@comptime.check
+comptime fn emit_specs() {
+    let fns = fns_with_attr(attr_id(api))
+    let fi = fns[0]
+    let line = fi.name ++ ":" ++ fi.params[0].name ++ ":" ++ fi.params[0].ty ++ "->" ++ fi.return_type
+    comptime_emit_artifact("openapi/routes.txt", line)
+    comptime_emit_artifact("version.txt", "v1")
+}
+
+pub fn main() Int {
+    if health(200) { 0 } else { 1 }
+}
+"#,
+    )
+    .unwrap();
+
+    // 1. `taut check --emit-artifacts <dir>` (cold AND warm cache!)
+    let check_dir = tmp.join("check_arts");
+    let c1 = Command::new(taut_bin())
+        .args([
+            "check",
+            ok_src.to_str().unwrap(),
+            "--emit-artifacts",
+            check_dir.to_str().unwrap(),
+        ])
+        .output()
+        .expect("taut check --emit-artifacts");
+    assert!(c1.status.success(), "taut check --emit-artifacts failed:\n{}", combined_out(&c1));
+    assert_eq!(
+        fs::read_to_string(check_dir.join("openapi/routes.txt")).unwrap(),
+        "health:code:Int->Bool"
+    );
+    assert_eq!(fs::read_to_string(check_dir.join("version.txt")).unwrap(), "v1");
+
+    // 2. `taut build --emit-artifacts <dir>`
+    let build_dir = tmp.join("build_arts");
+    let out_bin = tmp.join("gen_app_bin");
+    let b1 = Command::new(taut_bin())
+        .args([
+            "build",
+            ok_src.to_str().unwrap(),
+            "-o",
+            out_bin.to_str().unwrap(),
+            "--emit-artifacts",
+            build_dir.to_str().unwrap(),
+        ])
+        .output()
+        .expect("taut build --emit-artifacts");
+    assert!(b1.status.success(), "taut build --emit-artifacts failed:\n{}", combined_out(&b1));
+    assert_eq!(
+        fs::read_to_string(build_dir.join("openapi/routes.txt")).unwrap(),
+        "health:code:Int->Bool"
+    );
+
+    // 3. Path traversal rejection (`../escape.txt`, `/abs/escape.txt`, `sub\escape.txt`)
+    let evil_src = tmp.join("evil_traversal.taut");
+    fs::write(
+        &evil_src,
+        r#"
+@comptime.check
+comptime fn emit_evil() {
+    comptime_emit_artifact("../escaped.txt", "pwned")
+}
+
+pub fn main() Int { 0 }
+"#,
+    )
+    .unwrap();
+    let jail = tmp.join("jail");
+    let c_evil = Command::new(taut_bin())
+        .args([
+            "check",
+            evil_src.to_str().unwrap(),
+            "--emit-artifacts",
+            jail.to_str().unwrap(),
+        ])
+        .output()
+        .expect("taut check evil traversal");
+    assert!(
+        !c_evil.status.success(),
+        "path traversal artifact MUST fail closed:\n{}",
+        combined_out(&c_evil)
+    );
+    assert!(
+        !tmp.join("escaped.txt").exists(),
+        "path traversal artifact MUST NOT create files outside target dir"
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn d5_modelcheck_multi_file_and_workspace_discovery_and_ghost_erasure() {
+    let tmp = unique_tmp("d5_mc_ws");
+    let pkg_a = tmp.join("pkg_a");
+    let pkg_b = tmp.join("pkg_b");
+    fs::create_dir_all(&pkg_a).unwrap();
+    fs::create_dir_all(&pkg_b).unwrap();
+
+    fs::write(
+        tmp.join("taut.toml"),
+        "[workspace]\nmembers = [\"pkg_a\", \"pkg_b\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        pkg_a.join("taut.toml"),
+        "[package]\nname = \"pkg_a\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        pkg_b.join("taut.toml"),
+        "[package]\nname = \"pkg_b\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+
+    let file_a = pkg_a.join("pkg_a.taut");
+    fs::write(
+        &file_a,
+        r#"
+import std.verify
+
+pub record CounterA {
+    pub v Int
+}
+
+pub enum EvA {
+    Inc,
+}
+
+pub pure fn init_a() CounterA {
+    CounterA { v = 0 }
+}
+
+pub pure fn evs_a() List[EvA] {
+    [EvA.Inc]
+}
+
+@verify.model_check(
+    name = "case_a",
+    init = init_a,
+    events = evs_a,
+    step = step_a,
+    invariants = [ghost_inv_a],
+    witnesses = [ghost_wit_a],
+    max_states = 8
+)
+pub pure fn step_a(s CounterA, e EvA) Result[CounterA, Text] {
+    match e {
+        EvA.Inc => if s.v < 3 { Ok(CounterA { v = s.v + 1 }) } else { Err("max") }
+    }
+}
+
+ghost pure fn ghost_inv_a(s CounterA) Bool {
+    s.v >= 0 && s.v <= 3
+}
+
+ghost pure fn ghost_wit_a(s CounterA) Bool {
+    s.v == 3
+}
+
+pub fn main() Int { 0 }
+"#,
+    )
+    .unwrap();
+
+    let file_b = pkg_b.join("pkg_b.taut");
+    fs::write(
+        &file_b,
+        r#"
+import std.verify
+
+pub record CounterB {
+    pub n Int
+}
+
+pub enum EvB {
+    Bump,
+}
+
+pub pure fn init_b() CounterB {
+    CounterB { n = 10 }
+}
+
+pub pure fn evs_b() List[EvB] {
+    [EvB.Bump]
+}
+
+@verify.model_check(
+    name = "case_b",
+    init = init_b,
+    events = evs_b,
+    step = step_b,
+    invariants = [ghost_inv_b],
+    max_states = 8
+)
+pub pure fn step_b(s CounterB, e EvB) Result[CounterB, Text] {
+    match e {
+        EvB.Bump => if s.n < 12 { Ok(CounterB { n = s.n + 1 }) } else { Err("done") }
+    }
+}
+
+ghost pure fn ghost_inv_b(s CounterB) Bool {
+    s.n >= 10 && s.n <= 12
+}
+"#,
+    )
+    .unwrap();
+
+    // 1. Multi-file explicit CLI args (`taut modelcheck a.taut b.taut --json`)
+    let multi = Command::new(taut_bin())
+        .args([
+            "modelcheck",
+            file_a.to_str().unwrap(),
+            file_b.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("run multi-file taut modelcheck");
+    assert!(multi.status.success(), "multi-file modelcheck failed:\n{}", combined_out(&multi));
+    let multi_json: serde_json::Value =
+        serde_json::from_slice(&multi.stdout).expect("valid aggregated JSON");
+    assert_eq!(multi_json["ok"], true);
+    let cases = multi_json["cases"].as_array().expect("cases array");
+    assert_eq!(cases.len(), 2, "expected 2 cases across 2 files: {}", multi_json);
+
+    // 2. Zero-arg workspace auto-discovery from `taut.toml` in CWD
+    let ws = Command::new(taut_bin())
+        .current_dir(&tmp)
+        .args(["modelcheck", "--json"])
+        .output()
+        .expect("run zero-arg workspace taut modelcheck");
+    assert!(ws.status.success(), "workspace auto-discovery modelcheck failed:\n{}", combined_out(&ws));
+    let ws_json: serde_json::Value =
+        serde_json::from_slice(&ws.stdout).expect("valid workspace JSON");
+    assert_eq!(ws_json["ok"], true);
+    assert_eq!(ws_json["cases"].as_array().unwrap().len(), 2);
+
+    // 3. Verify `ghost pure fn` invariants/witnesses are 0-byte erased in emitted LLVM IR
+    let ll_out = tmp.join("pkg_a.ll");
+    let bin_out = tmp.join("pkg_a_bin");
+    let b_ll = Command::new(taut_bin())
+        .args([
+            "build",
+            file_a.to_str().unwrap(),
+            "--backend",
+            "llvm",
+            "--emit-llvm",
+            ll_out.to_str().unwrap(),
+            "-o",
+            bin_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build pkg_a --emit-llvm");
+    assert!(b_ll.status.success(), "build pkg_a failed:\n{}", combined_out(&b_ll));
+    let ll_txt = fs::read_to_string(&ll_out).unwrap();
+    assert!(
+        !ll_txt.contains("ghost_inv_a") && !ll_txt.contains("ghost_wit_a"),
+        "ghost pure fn modelcheck predicates MUST be 0-byte / 0-symbol erased from LLVM IR"
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}

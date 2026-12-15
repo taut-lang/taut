@@ -111,7 +111,7 @@ impl<'a> Parser<'a> {
         self.leave_parse_depth();
         let right = right_res?;
         let span = left.span.merge(right.span);
-        let bind_name = format!("__coal_{}", span.start);
+        let bind_name = self.fresh_synth_ident("__coal");
         Ok(Expr {
             kind: ExprKind::Match {
                 scrutinee: Box::new(left),
@@ -898,7 +898,7 @@ impl<'a> Parser<'a> {
                     span,
                  id: Default::default() })
             } else {
-                let tmp = format!("__sl_t_{}", span.start);
+                let tmp = self.fresh_synth_ident("__sl_t");
                 let tmp_ident = Expr {
                     kind: ExprKind::Ident(tmp.clone()),
                     span,

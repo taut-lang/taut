@@ -1079,6 +1079,7 @@ impl CheckerCtx {
                     }
                     Stmt::Let { value, .. }
                     | Stmt::LetTuple { value, .. }
+                    | Stmt::LetRecord { value, .. }
                     | Stmt::Assign { value, .. }
                     | Stmt::Expr { expr: value, .. }
                     | Stmt::Assert { cond: value, .. } => {
@@ -1122,6 +1123,9 @@ impl CheckerCtx {
                 Stmt::Let { name, value, .. } => name == xs || expr_mutates_or_calls_list(value, xs),
                 Stmt::LetTuple { names, value, .. } => {
                     names.iter().any(|n| n == xs) || expr_mutates_or_calls_list(value, xs)
+                }
+                Stmt::LetRecord { fields, value, .. } => {
+                    fields.iter().any(|(_, b, _)| b == xs) || expr_mutates_or_calls_list(value, xs)
                 }
                 Stmt::Assign { target, value, .. } => {
                     matches!(&target.kind, ExprKind::Ident(v) if v == xs)

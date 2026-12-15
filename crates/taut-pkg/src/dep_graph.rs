@@ -652,6 +652,10 @@ fn collect_refs_block(blk: &Block, out: &mut BTreeSet<String>) {
                 }
                 collect_refs_expr(value, out);
             }
+            Stmt::LetRecord { ty, value, .. } => {
+                collect_refs_type(ty, out);
+                collect_refs_expr(value, out);
+            }
             Stmt::Assign { target, value, .. } => {
                 collect_refs_expr(target, out);
                 collect_refs_expr(value, out);

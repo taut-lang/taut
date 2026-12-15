@@ -390,6 +390,10 @@ fn collect_block_refs(blk: &Block, out: &mut BTreeSet<String>) {
                 collect_expr_refs(value, out);
             }
             Stmt::LetTuple { value, .. } => collect_expr_refs(value, out),
+            Stmt::LetRecord { ty, value, .. } => {
+                collect_type_refs(ty, out);
+                collect_expr_refs(value, out);
+            }
             Stmt::Assign { target, value, .. } => {
                 collect_expr_refs(target, out);
                 collect_expr_refs(value, out);
@@ -449,7 +453,9 @@ fn collect_block_refs(blk: &Block, out: &mut BTreeSet<String>) {
 fn block_has_unsafe(blk: &Block) -> bool {
     for stmt in &blk.stmts {
         let hit = match stmt {
-            Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => expr_has_unsafe(value),
+            Stmt::Let { value, .. }
+            | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. } => expr_has_unsafe(value),
             Stmt::Assign { target, value, .. } => expr_has_unsafe(target) || expr_has_unsafe(value),
             Stmt::Expr { expr, .. } => expr_has_unsafe(expr),
             Stmt::Return { value: Some(v), .. } => expr_has_unsafe(v),

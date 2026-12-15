@@ -229,6 +229,26 @@ impl CheckerCtx {
                         }
                     }
                 }
+                Stmt::LetRecord { fields, value, .. } => {
+                    if expr_always_diverges(value)
+                        || fields
+                            .iter()
+                            .any(|(_, b, _)| b != "_" && paths_overlap(b, target_path))
+                    {
+                        return None;
+                    }
+                    let mut vmuts = BTreeSet::new();
+                    self.collect_mutated_targets_in_expr(value, var_types, &mut vmuts);
+                    if vmuts.iter().any(|m| paths_overlap(m, target_path)) {
+                        return None;
+                    }
+                    written_so_far.extend(vmuts);
+                    for (_, b, _) in fields {
+                        if b != "_" {
+                            written_so_far.insert(b.clone());
+                        }
+                    }
+                }
                 Stmt::Assign {
                     target,
                     op,
@@ -652,6 +672,16 @@ impl CheckerCtx {
                         }
                     }
                 }
+                Stmt::LetRecord { fields, value, .. } => {
+                    self.collect_mutated_targets_in_expr_opt(value, local_vt.as_ref(), out);
+                    if let Some(vt) = local_vt.as_mut() {
+                        for (_, b, _) in fields {
+                            if b != "_" {
+                                vt.remove(b);
+                            }
+                        }
+                    }
+                }
                 Stmt::Assign { target, value, .. } => {
                     self.collect_mutated_targets_in_expr_opt(value, local_vt.as_ref(), out);
                     match &target.kind {
@@ -1052,6 +1082,12 @@ impl CheckerCtx {
                     self.collect_mutated_targets_in_expr(value, var_types, &mut prefix_mut);
                     for n in names {
                         shadowed.insert(n.clone());
+                    }
+                }
+                Stmt::LetRecord { fields, value, .. } => {
+                    self.collect_mutated_targets_in_expr(value, var_types, &mut prefix_mut);
+                    for (_, b, _) in fields {
+                        shadowed.insert(b.clone());
                     }
                 }
                 Stmt::Assign { target, value, .. } => {

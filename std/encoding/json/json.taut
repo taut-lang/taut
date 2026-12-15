@@ -333,6 +333,159 @@ impl ToJson for JsonValue {
     pub pure fn to_json(self) JsonValue { self }
 }
 
+impl FromJson for JsonValue {
+    pub pure fn from_json(v JsonValue) Result[JsonValue, JsonError] { Ok(v) }
+}
+
+impl JsonSchema for JsonValue {
+    pub pure fn json_schema() JsonValue { JsonValue.object() }
+}
+
+impl ToJson for Int {
+    pub pure fn to_json(self) JsonValue { JInt(self) }
+}
+
+impl FromJson for Int {
+    pub pure fn from_json(v JsonValue) Result[Int, JsonError] {
+        match v.as_int() {
+            Some(n) => Ok(n)
+            None => Err(JsonError { pos = types.clamp_non_neg(0), message = "expected integer" })
+        }
+    }
+}
+
+impl JsonSchema for Int {
+    pub pure fn json_schema() JsonValue {
+        JsonValue.object().set("type", JStr("integer"))
+    }
+}
+
+impl ToJson for Float {
+    pub pure fn to_json(self) JsonValue { JFloat(self) }
+}
+
+impl FromJson for Float {
+    pub pure fn from_json(v JsonValue) Result[Float, JsonError] {
+        match v.as_float() {
+            Some(x) => Ok(x)
+            None => Err(JsonError { pos = types.clamp_non_neg(0), message = "expected number" })
+        }
+    }
+}
+
+impl JsonSchema for Float {
+    pub pure fn json_schema() JsonValue {
+        JsonValue.object().set("type", JStr("number"))
+    }
+}
+
+impl ToJson for Bool {
+    pub pure fn to_json(self) JsonValue { JBool(self) }
+}
+
+impl FromJson for Bool {
+    pub pure fn from_json(v JsonValue) Result[Bool, JsonError] {
+        match v.as_bool() {
+            Some(b) => Ok(b)
+            None => Err(JsonError { pos = types.clamp_non_neg(0), message = "expected boolean" })
+        }
+    }
+}
+
+impl JsonSchema for Bool {
+    pub pure fn json_schema() JsonValue {
+        JsonValue.object().set("type", JStr("boolean"))
+    }
+}
+
+impl ToJson for Text {
+    pub pure fn to_json(self) JsonValue { JStr(self) }
+}
+
+impl FromJson for Text {
+    pub pure fn from_json(v JsonValue) Result[Text, JsonError] {
+        match v.as_str() {
+            Some(s) => Ok(s)
+            None => Err(JsonError { pos = types.clamp_non_neg(0), message = "expected string" })
+        }
+    }
+}
+
+impl JsonSchema for Text {
+    pub pure fn json_schema() JsonValue {
+        JsonValue.object().set("type", JStr("string"))
+    }
+}
+
+impl[T ToJson] ToJson for Option[T] {
+    pub pure fn to_json(self) JsonValue {
+        match self {
+            Some(v) => v.to_json()
+            None => JNull
+        }
+    }
+}
+
+impl[T FromJson] FromJson for Option[T] {
+    pub pure fn from_json(v JsonValue) Result[Option[T], JsonError] {
+        match v {
+            JNull => Ok(None)
+            _ => match T.from_json(v) {
+                Ok(x) => Ok(Some(x))
+                Err(e) => Err(e)
+            }
+        }
+    }
+}
+
+impl[T JsonSchema] JsonSchema for Option[T] {
+    pub pure fn json_schema() JsonValue {
+        let null_sch = JsonValue.object().set("type", JStr("null"))
+        let any_of = JsonValue.array().push(T.json_schema()).push(null_sch)
+        JsonValue.object().set("anyOf", any_of)
+    }
+}
+
+impl[T ToJson] ToJson for List[T] {
+    pub pure fn to_json(self) JsonValue {
+        var out = JsonValue.array()
+        var i = 0
+        let n = len(self)
+        while i < n {
+            out = out.push(self[i].to_json())
+            i += 1
+        }
+        out
+    }
+}
+
+impl[T FromJson] FromJson for List[T] {
+    pub pure fn from_json(v JsonValue) Result[List[T], JsonError] {
+        match v {
+            JArr(items) => {
+                var out List[T] = []
+                var i = 0
+                let n = len(items)
+                while i < n {
+                    match T.from_json(items[i]) {
+                        Ok(elem) => { out = push(out, elem) }
+                        Err(e) => { return Err(e) }
+                    }
+                    i += 1
+                }
+                Ok(out)
+            }
+            _ => Err(JsonError { pos = types.clamp_non_neg(0), message = "expected array" })
+        }
+    }
+}
+
+impl[T JsonSchema] JsonSchema for List[T] {
+    pub pure fn json_schema() JsonValue {
+        JsonValue.object().set("type", JStr("array")).set("items", T.json_schema())
+    }
+}
+
 impl ops.Display for JsonValue {
     pub pure fn display(self) Text { self.stringify() }
 }
@@ -1328,11 +1481,44 @@ comptime fn _json_validate_common_attrs(info TypeInfo) {
     if info.kind == "Record" && has_attr(info, "serde.tag") {
         compile_error("`@serde.tag` is only valid on enums, not record `" ++ info.name ++ "`")
     }
-    if len(info.type_params) > 0 {
+    if info.kind == "Enum" && len(info.type_params) > 0 {
         if has_attr(info, "serde.rename_all") || has_attr(info, "serde.untagged_str") || has_attr(info, "serde.tag") {
-            compile_error("`std.encoding.json` `@derive` does not support generic type `" ++ info.name ++ "` with `@serde.*` attributes")
+            compile_error("`std.encoding.json` `@derive` does not support generic enum `" ++ info.name ++ "` with `@serde.*` attributes")
         }
     }
+}
+
+comptime fn _json_impl_header(info TypeInfo, trait_name Text) Text {
+    if len(info.type_params) == 0 {
+        return f"impl {trait_name} for {info.name}"
+    }
+    let bh = buf_new()
+    let th = buf_new()
+    for i in 0..len(info.type_params) {
+        let tp = info.type_params[i]
+        if i > 0 {
+            discard buf_push_str(bh, ", ")
+            discard buf_push_str(th, ", ")
+        }
+        discard buf_push_str(bh, f"{tp} {trait_name}")
+        discard buf_push_str(th, tp)
+    }
+    let bounds = buf_finish(bh)
+    let targs = buf_finish(th)
+    f"impl[{bounds}] {trait_name} for {info.name}[{targs}]"
+}
+
+comptime fn _json_self_ty(info TypeInfo) Text {
+    if len(info.type_params) == 0 {
+        return info.name
+    }
+    let th = buf_new()
+    for i in 0..len(info.type_params) {
+        if i > 0 { discard buf_push_str(th, ", ") }
+        discard buf_push_str(th, info.type_params[i])
+    }
+    let args = buf_finish(th)
+    f"{info.name}[{args}]"
 }
 
 comptime fn _json_encode_expr(val_src Text, ty Text, depth Int) Text {
@@ -1446,7 +1632,7 @@ comptime fn _json_decode_expr(jval_src Text, ty Text, label Text, depth Int, che
         "    _ => { return " ++ _json_err_expr("expected array for `" ++ label ++ "`") ++ " }\n" ++
         "}"
     } else {
-        raw_expr = "match " ++ head ++ ".from_json(" ++ jval_src ++ ") { Ok(__sub_" ++ ds ++ ") => __sub_" ++ ds ++
+        raw_expr = "match " ++ base ++ ".from_json(" ++ jval_src ++ ") { Ok(__sub_" ++ ds ++ ") => __sub_" ++ ds ++
         " Err(__sub_e_" ++ ds ++ ") => { return Err(__sub_e_" ++ ds ++ ") } }"
     }
     if check_alias_ref && al.exists && len(al.refinement) > 0 {
@@ -1609,13 +1795,13 @@ comptime fn _json_schema_expr_ext(
     } else if head == "JsonValue" {
         body = "var " ++ v ++ " = JsonValue.object()\n"
     } else if _json_has_explicit_schema_impl(head) {
-        body = "var " ++ v ++ " = " ++ head ++ ".json_schema()\n"
+        body = "var " ++ v ++ " = " ++ base ++ ".json_schema()\n"
     } else if len(base_hint) > 0 && base_hint != ty {
         return _json_schema_expr_ext(base_hint, doc, field_pred, "", alias_ref_hint, depth)
     } else {
         let ti = type_info_of(head)
         if ti.kind == "Record" || ti.kind == "Enum" {
-            body = "var " ++ v ++ " = " ++ head ++ ".json_schema()\n"
+            body = "var " ++ v ++ " = " ++ base ++ ".json_schema()\n"
         } else if ti.kind == "Int" || ti.kind == "UInt" {
             return _json_schema_expr_ext("Int", doc, field_pred, "", alias_ref_hint, depth)
         } else if ti.kind == "Float" {
@@ -1631,7 +1817,7 @@ comptime fn _json_schema_expr_ext(
             }
             body = "var " ++ v ++ " = JsonValue.object()\n"
         } else {
-            body = "var " ++ v ++ " = " ++ head ++ ".json_schema()\n"
+            body = "var " ++ v ++ " = " ++ base ++ ".json_schema()\n"
         }
     }
     if len(doc) > 0 {
@@ -1647,14 +1833,12 @@ comptime fn _json_schema_expr(ty Text, doc Text, field_pred Text, depth Int) Tex
 @derive_impl(ToJson, Json)
 pub comptime fn derive_to_json_impl(info TypeInfo) Text {
     _json_validate_common_attrs(info)
-    if len(info.type_params) > 0 {
-        return ""
-    }
     if info.kind == "Record" {
+        let hdr = _json_impl_header(info, "ToJson")
         let rename_all = _json_get_rename_all(info)
         _json_validate_record_wire_names(info, rename_all)
         let h = buf_new()
-        discard buf_push_str(h, f"impl ToJson for {info.name} {{\n    pub pure fn to_json(self) JsonValue {{\n        var __obj = JsonValue.object()\n")
+        discard buf_push_str(h, f"{hdr} {{\n    pub pure fn to_json(self) JsonValue {{\n        var __obj = JsonValue.object()\n")
         for i in 0..len(info.fields) {
             let f = info.fields[i]
             if !has_attr(f, "serde.skip") {
@@ -1675,6 +1859,9 @@ pub comptime fn derive_to_json_impl(info TypeInfo) Text {
         return buf_finish(h)
     }
     if info.kind == "Enum" {
+        if len(info.type_params) > 0 {
+            return ""
+        }
         if len(info.variant_infos) == 0 {
             compile_error("cannot derive `ToJson` for empty enum `" ++ info.name ++ "` (must have at least one variant)")
             return ""
@@ -1732,15 +1919,14 @@ pub comptime fn derive_to_json_impl(info TypeInfo) Text {
 @derive_impl(FromJson)
 pub comptime fn derive_from_json_impl(info TypeInfo) Text {
     _json_validate_common_attrs(info)
-    if len(info.type_params) > 0 {
-        return ""
-    }
     if info.kind == "Record" {
+        let hdr = _json_impl_header(info, "FromJson")
+        let self_ty = _json_self_ty(info)
         let rename_all = _json_get_rename_all(info)
         _json_validate_record_wire_names(info, rename_all)
         let h = buf_new()
         let obj_err = _json_err_expr(f"expected JSON object for `{info.name}`")
-        discard buf_push_str(h, f"impl FromJson for {info.name} {{\n    pub pure fn from_json(v JsonValue) Result[{info.name}, JsonError] {{\n        match v {{\n            JObj(_) => {{}}\n            _ => {{ return {obj_err} }}\n        }}\n")
+        discard buf_push_str(h, f"{hdr} {{\n    pub pure fn from_json(v JsonValue) Result[{self_ty}, JsonError] {{\n        match v {{\n            JObj(_) => {{}}\n            _ => {{ return {obj_err} }}\n        }}\n")
         var froms List[Text] = []
         var tos List[Text] = []
         for k in 0..len(info.fields) {
@@ -1808,6 +1994,9 @@ pub comptime fn derive_from_json_impl(info TypeInfo) Text {
         return buf_finish(h)
     }
     if info.kind == "Enum" {
+        if len(info.type_params) > 0 {
+            return ""
+        }
         if len(info.variant_infos) == 0 {
             compile_error("cannot derive `FromJson` for empty enum `" ++ info.name ++ "` (must have at least one variant)")
             return ""
@@ -1895,14 +2084,12 @@ pub comptime fn derive_from_json_impl(info TypeInfo) Text {
 @derive_impl(JsonSchema)
 pub comptime fn derive_json_schema_impl(info TypeInfo) Text {
     _json_validate_common_attrs(info)
-    if len(info.type_params) > 0 {
-        return ""
-    }
     if info.kind == "Record" {
+        let hdr = _json_impl_header(info, "JsonSchema")
         let rename_all = _json_get_rename_all(info)
         _json_validate_record_wire_names(info, rename_all)
         let h = buf_new()
-        discard buf_push_str(h, f"impl JsonSchema for {info.name} {{\n    pub pure fn json_schema() JsonValue {{\n        var __props = JsonValue.object()\n        var __req = JsonValue.array()\n")
+        discard buf_push_str(h, f"{hdr} {{\n    pub pure fn json_schema() JsonValue {{\n        var __props = JsonValue.object()\n        var __req = JsonValue.array()\n")
         for i in 0..len(info.fields) {
             let f = info.fields[i]
             if !has_attr(f, "serde.skip") {
@@ -1932,6 +2119,9 @@ pub comptime fn derive_json_schema_impl(info TypeInfo) Text {
         return buf_finish(h)
     }
     if info.kind == "Enum" {
+        if len(info.type_params) > 0 {
+            return ""
+        }
         if len(info.variant_infos) == 0 {
             compile_error("cannot derive `JsonSchema` for empty enum `" ++ info.name ++ "` (must have at least one variant)")
             return ""

@@ -1403,6 +1403,7 @@ impl CheckerCtx {
                 let lin_diags = verify_linear_tokens(
                     f,
                     &self.defs.linear_records,
+                    &self.defs.records,
                     &self.defs.linear_enum_payloads,
                     &self.defs.all_variants_linear_enums,
                     &infer_linear_ty,

@@ -397,7 +397,9 @@ fn mark_escapes_block(
 ) {
     for s in &blk.stmts {
         match s {
-            Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
+            Stmt::Let { value, .. }
+            | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. } => {
                 mark_escapes_expr(value, false, cands, escaped);
                 // Rebinding `let alias = cand` aliases the handle -> conservatively escape `cand`
                 if let ExprKind::Ident(s) = &value.kind {
@@ -642,7 +644,9 @@ fn check_fip_block(
 ) {
     for s in &blk.stmts {
         match s {
-            Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
+            Stmt::Let { value, .. }
+            | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. } => {
                 check_fip_expr(value, fn_name, fip_fns, no_heap_fns, non_alloc_builtins, budget, used, diags);
             }
             Stmt::Assign { target, value, .. } => {
@@ -866,7 +870,9 @@ fn collect_stack_candidates(
 fn check_stack_uses_block(blk: &Block, candidates: &BTreeSet<String>, disqualified: &mut BTreeSet<String>) {
     for s in &blk.stmts {
         match s {
-            Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
+            Stmt::Let { value, .. }
+            | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. } => {
                 check_stack_uses_expr(value, candidates, disqualified, false);
             }
             Stmt::Assign { target, value, .. } => {
@@ -1025,7 +1031,9 @@ pub fn verify_arena_function(
 fn check_arena_escape_block(blk: &Block, fn_name: &str, diags: &mut Vec<Diagnostic>) {
     for s in &blk.stmts {
         match s {
-            Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
+            Stmt::Let { value, .. }
+            | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. } => {
                 check_arena_escape_expr(value, fn_name, diags);
             }
             Stmt::Assign { target, value, .. } => {
@@ -1139,7 +1147,9 @@ fn check_checkfree_block(
 ) {
     for s in &blk.stmts {
         match s {
-            Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
+            Stmt::Let { value, .. }
+            | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. } => {
                 check_checkfree_expr(value, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
             }
             Stmt::Assign { id, target, op, value, .. } => {

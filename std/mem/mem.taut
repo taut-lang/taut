@@ -197,7 +197,8 @@ pub record ArenaSlice {
 /// Linear typestate (`E0821`): MUST be freed via `release(self)`.
 /// Thread-local (`E0810`): cannot cross `thread.spawn` or `Channel[T]`.
 @thread_local
-@linear pub record ScratchArena {
+@linear
+pub record ScratchArena {
     buf  Int
     cap  Int
     used Int

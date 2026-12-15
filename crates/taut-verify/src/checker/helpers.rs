@@ -67,6 +67,20 @@ pub(super) fn rename_ident_in_block_checked(blk: &mut Block, old_name: &str, new
                     shadowed = true;
                 }
             }
+            Stmt::LetRecord { fields, value, .. } => {
+                if !shadowed && !rename_ident_in_expr_checked(value, old_name, new_name) {
+                    return false;
+                }
+                if fields.iter().any(|(_, b, _)| b == new_name) {
+                    return false;
+                }
+                if fields
+                    .iter()
+                    .any(|(_, b, _)| crate::l0::key_matches_var(old_name, b))
+                {
+                    shadowed = true;
+                }
+            }
             Stmt::Expr { expr: e, .. }
             | Stmt::Return { value: Some(e), .. }
             | Stmt::Assert { cond: e, .. } => {
@@ -355,7 +369,9 @@ pub(super) fn rename_ident_in_expr_checked(expr: &mut Expr, old_name: &str, new_
 pub(super) fn rewrite_old_to_prev_in_block(blk: &mut Block, old_map: &BTreeMap<String, String>) {
     for stmt in &mut blk.stmts {
         match stmt {
-            Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
+            Stmt::Let { value, .. }
+            | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. } => {
                 rewrite_old_to_prev_in_expr(value, old_map);
             }
             Stmt::Assign { target, value, .. } => {
@@ -453,7 +469,9 @@ pub(super) fn rewrite_old_to_prev_in_expr(expr: &mut Expr, old_map: &BTreeMap<St
 
 pub(super) fn block_contains_old(blk: &Block) -> bool {
     blk.stmts.iter().any(|s| match s {
-        Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => expr_contains_old(value),
+        Stmt::Let { value, .. }
+        | Stmt::LetTuple { value, .. }
+        | Stmt::LetRecord { value, .. } => expr_contains_old(value),
         Stmt::Assign { target, value, .. } => {
             expr_contains_old(target) || expr_contains_old(value)
         }

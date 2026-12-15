@@ -425,6 +425,7 @@ impl<'a> GhostAnalyzer<'a> {
                     }
                 }
                 Item::Record(r) => {
+                    self.collect_model_check_attr_refs(&r.attrs, &mut spec_roots);
                     for w in &r.where_clauses {
                         collect_called_fn_names_expr(w, &mut spec_roots);
                     }
@@ -555,7 +556,7 @@ impl<'a> GhostAnalyzer<'a> {
                         var_tys.insert(name.clone(), t);
                     }
                 }
-                Stmt::LetTuple { value, .. } => {
+                Stmt::LetTuple { value, .. } | Stmt::LetRecord { value, .. } => {
                     if self.expr_reads_ghost_or_calls_observer(value, var_tys) {
                         return true;
                     }
@@ -902,6 +903,46 @@ impl<'a> GhostAnalyzer<'a> {
                             tainted.insert(n.clone());
                         } else {
                             tainted.remove(n);
+                        }
+                    }
+                }
+                Stmt::LetRecord {
+                    ty,
+                    fields,
+                    value,
+                    span,
+                    ..
+                } => {
+                    let vinfo =
+                        self.check_expr(value, fn_name, var_tys, tainted, pc_ghost, in_ghost_sink, false);
+                    block_side_effect |= vinfo.side_effect;
+                    let rec_name = match self.resolve_alias(ty) {
+                        TypeExpr::Named { name, .. } => Some(name),
+                        _ => None,
+                    };
+                    for (fname, bname, _) in fields {
+                        if bname == "_" {
+                            continue;
+                        }
+                        let field_ghost = rec_name.as_deref().is_some_and(|rn| {
+                            self.ghost_fields
+                                .get(rn)
+                                .is_some_and(|fs| fs.contains(fname))
+                        });
+                        if pc_ghost || in_ghost_sink || vinfo.ghost || field_ghost {
+                            if vinfo.side_effect {
+                                self.emit_e0703(
+                                    *span,
+                                    format!(
+                                        "ghost-dependent binding `{}` in `{}` cannot perform runtime side effects",
+                                        bname, fn_name
+                                    ),
+                                    "ghost computations are erased at runtime and must be pure",
+                                );
+                            }
+                            tainted.insert(bname.clone());
+                        } else {
+                            tainted.remove(bname);
                         }
                     }
                 }
@@ -1951,7 +1992,9 @@ fn collect_spec_calls_in_expr(expr: &Expr, out: &mut BTreeSet<String>) {
 fn collect_called_fn_names_block(block: &Block, out: &mut BTreeSet<String>) {
     for stmt in &block.stmts {
         match stmt {
-            Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
+            Stmt::Let { value, .. }
+            | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. } => {
                 collect_called_fn_names_expr(value, out);
             }
             Stmt::Assign { target, value, .. } => {
