@@ -532,6 +532,352 @@ fn test_def149_channel_send_recv_result_list_rec_live_zero() {
     }
     ch.close()
 }
+
+// 16. Codex R1 #1 (P0): Enum payload UAF across `?` (both Bytes and HeapRecord across second `?`)
+fn r1_read_bytes(ok Bool) Result[Bytes, Text] {
+    if !ok {
+        return Err("read_fail_" ++ 1.to_s())
+    }
+    var b = Bytes.new(8)
+    b.push(41 as UInt8)
+    b.push(42 as UInt8)
+    b.push(43 as UInt8)
+    Ok(b)
+}
+
+fn r1_read_item(ok Bool) Result[Item, Text] {
+    if !ok {
+        return Err("item_fail_" ++ 2.to_s())
+    }
+    Ok(Item { name = "ok_item_" ++ 7.to_s(), val = 77 })
+}
+
+fn r1_other_fallible(ok Bool) Result[Int, Text] {
+    if !ok {
+        return Err("other_fail_" ++ 3.to_s())
+    }
+    Ok(100)
+}
+
+fn r1_try_pipeline(ok1 Bool, ok2 Bool) Result[Int, Text] {
+    let buf = r1_read_bytes(ok1)?
+    let it = r1_read_item(ok1)?
+    let extra = r1_other_fallible(ok2)?
+    // Heap allocation noise catches premature free of `buf` or `it`!
+    var noise List[Bytes] = []
+    var i = 0
+    while i < 32 {
+        var nb = Bytes.new(16)
+        nb.push(99 as UInt8)
+        nb.push(88 as UInt8)
+        noise.push(nb)
+        i += 1
+    }
+    assert(buf.len() == 3)
+    assert((buf.get(0) as Int) == 41 && (buf.get(2) as Int) == 43)
+    assert(it.name == "ok_item_7" && it.val == 77)
+    Ok((buf.get(1) as Int) + it.val + extra + noise.len())
+}
+
+@test
+fn test_codex_r1_1_enum_payload_across_try_no_uaf() {
+    match r1_try_pipeline(true, true) {
+        Ok(v) => { assert(v == 42 + 77 + 100 + 32) }
+        Err(_) => { assert(false) }
+    }
+    match r1_try_pipeline(true, false) {
+        Ok(_) => { assert(false) }
+        Err(msg) => { assert(msg == "other_fail_3") }
+    }
+    match r1_try_pipeline(false, true) {
+        Ok(_) => { assert(false) }
+        Err(msg) => { assert(msg == "read_fail_1") }
+    }
+}
+
+// 17. Codex R1 #2 (P0): Borrowed raw data pointers keep owning record/buffer alive
+record BufHolder {
+    buf Bytes
+    tag Text
+}
+
+fn r1_make_buf_holder(seed Int) BufHolder {
+    var b = Bytes.new(8)
+    b.push((seed + 1) as UInt8)
+    b.push((seed + 2) as UInt8)
+    b.push((seed + 3) as UInt8)
+    b.push((seed + 4) as UInt8)
+    BufHolder { buf = b, tag = "bh_" ++ seed.to_s() }
+}
+
+fn r1_read_ptr_after_noise(p Ptr[UInt8]) Int {
+    var noise List[Bytes] = []
+    var i = 0
+    while i < 32 {
+        var nb = Bytes.new(16)
+        nb.push(0xAA as UInt8)
+        nb.push(0xBB as UInt8)
+        noise.push(nb)
+        i += 1
+    }
+    let b0 = unsafe { p.read() as Int }
+    let b1 = unsafe { p.add(1).read() as Int }
+    b0 + b1 + noise.len() - noise.len()
+}
+
+fn r1_consume_bytes(b Bytes) Int {
+    var owned = b
+    owned.push(77 as UInt8)
+    owned.len()
+}
+
+fn r1_use_ptr_and_len(p Ptr[UInt8], n Int) Int {
+    let s = r1_read_ptr_after_noise(p)
+    s + n
+}
+
+fn r1_make_fresh_bytes(seed Int) Bytes {
+    var b = Bytes.new(8)
+    b.push((seed + 1) as UInt8)
+    b.push((seed + 2) as UInt8)
+    b.push((seed + 3) as UInt8)
+    b
+}
+
+@test
+fn test_codex_r1_2_borrowed_raw_ptr_parent_liveness() {
+    // 1. Direct temporary record -> field -> as_ptr()
+    let s1 = r1_read_ptr_after_noise(r1_make_buf_holder(40).buf.as_ptr())
+    assert(s1 == 41 + 42)
+    // 1b. Direct fresh Bytes temporary -> as_ptr() (COW parent kept alive through call!)
+    let s1b = r1_read_ptr_after_noise(r1_make_fresh_bytes(50).as_ptr())
+    assert(s1b == 51 + 52)
+    // 2. Pointer arithmetic (`wrapping_add` / integer cast) preserving parent provenance
+    let p_arith = unsafe { ((r1_make_buf_holder(10).buf.as_ptr() as Int) + 2) as Ptr[UInt8] }
+    let b2 = unsafe { p_arith.read() as Int }
+    assert(b2 == 13)
+    // 3. Evaluating `b.as_ptr()` before a later argument consumes `b`
+    var b = Bytes.new(4)
+    b.push(20 as UInt8)
+    b.push(30 as UInt8)
+    let s3 = r1_use_ptr_and_len(b.as_ptr(), r1_consume_bytes(b))
+    assert(s3 == 20 + 30 + 3)
+}
+
+// 18. Codex R1 #3 (P0): Boxed-record `list.clear()` 1-arg ABI & shared/unique element drop
+@test
+fn test_codex_r1_3_list_rec_clear_unique_and_shared() {
+    var xs List[Item] = []
+    var i = 0
+    while i < 6 {
+        xs.push(Item { name = "clr_" ++ i.to_s(), val = i })
+        i += 1
+    }
+    xs.clear()
+    assert(xs.len() == 0)
+    xs.push(Item { name = "after_clr_" ++ 1.to_s(), val = 11 })
+    xs.push(Item { name = "after_clr_" ++ 2.to_s(), val = 22 })
+    let snap = xs
+    xs.clear()
+    assert(xs.len() == 0)
+    assert(snap.len() == 2 && snap[0].name == "after_clr_1" && snap[1].val == 22)
+}
+
+// 19. Codex R1 #4 (P0): `List.filled(n, inner)` where `inner: List[Item]` (no double-free!)
+fn r1_make_items(seed Int) List[Item] {
+    var out List[Item] = []
+    out.push(Item { name = "fi_" ++ seed.to_s(), val = seed })
+    out.push(Item { name = "fj_" ++ (seed + 1).to_s(), val = seed + 1 })
+    out
+}
+
+@test
+fn test_codex_r1_4_list_filled_nested_list_rec() {
+    let inner = r1_make_items(10)
+    let nested_b = List.filled(3, inner)
+    assert(nested_b.len() == 3)
+    assert(nested_b[0][0].name == "fi_10" && nested_b[2][1].val == 11)
+    assert(inner.len() == 2 && inner[1].name == "fj_11")
+    let nested_f = List.filled(3, r1_make_items(20))
+    assert(nested_f.len() == 3 && nested_f[1][0].name == "fi_20")
+}
+
+// 20. Codex R1 #6 (P1): Failed `try_send` / closed `send` + undrained Channel[T] teardown
+record ChanHolder {
+    ch Channel[Item]
+}
+
+@test
+fn test_codex_r1_6_channel_send_fail_and_undrained_teardown() {
+    // A. Failed try_send on full bounded channels (Text, Item, List[Item])
+    let c_txt Channel[Text] = chan_bounded[Text](1)
+    assert(c_txt.try_send("kept_txt_" ++ 1.to_s()))
+    assert(!c_txt.try_send("dropped_txt_" ++ 2.to_s()))
+    let c_it Channel[Item] = chan_bounded[Item](1)
+    assert(c_it.try_send(Item { name = "kept_it_" ++ 1.to_s(), val = 1 }))
+    assert(!c_it.try_send(Item { name = "dropped_it_" ++ 2.to_s(), val = 2 }))
+    let c_list Channel[List[Item]] = chan_bounded[List[Item]](1)
+    assert(c_list.try_send(r1_make_items(30)))
+    assert(!c_list.try_send(r1_make_items(40)))
+    // B. Failed send on closed channel
+    c_it.close()
+    assert(!c_it.send(Item { name = "closed_it_" ++ 3.to_s(), val = 3 }))
+    // C. Undrained channel teardown (all 3 channels above STILL hold 1 unread heap item!)
+    //    Plus undrained Channel[Result[List[Item], Text]] & record-hosted Channel[Item]
+    let c_res Channel[Result[List[Item], Text]] = chan_bounded[Result[List[Item], Text]](2)
+    let ok_msg Result[List[Item], Text] = Ok(r1_make_items(50))
+    let err_msg Result[List[Item], Text] = Err("unread_err_" ++ 5.to_s())
+    assert(c_res.send(ok_msg))
+    assert(c_res.send(err_msg))
+    let ch_in_rec = chan_bounded[Item](2)
+    assert(ch_in_rec.send(Item { name = "rec_ch_" ++ 6.to_s(), val = 6 }))
+    let holder = ChanHolder { ch = ch_in_rec }
+    assert(holder.ch.try_send(Item { name = "rec_ch_" ++ 7.to_s(), val = 7 }))
+}
+
+// 21. Codex R1 #7 (P1): Fresh COW temporary surviving an if/else join and dying on `?`
+record JoinRec {
+    name Text
+    tag Int
+    n Int
+}
+
+fn r1_build_join_rec(cond Bool, ok Bool) Result[JoinRec, Text] {
+    let r = JoinRec {
+        name = "join_" ++ 99.to_s(),
+        tag = if cond { 10 } else { 20 },
+        n = r1_other_fallible(ok)?,
+    }
+    Ok(r)
+}
+
+@test
+fn test_codex_r1_7_fresh_cow_across_cf_join_and_try() {
+    match r1_build_join_rec(true, true) {
+        Ok(r) => { assert(r.name == "join_99" && r.tag == 10 && r.n == 100) }
+        Err(_) => { assert(false) }
+    }
+    match r1_build_join_rec(false, true) {
+        Ok(r) => { assert(r.name == "join_99" && r.tag == 20 && r.n == 100) }
+        Err(_) => { assert(false) }
+    }
+    match r1_build_join_rec(true, false) {
+        Ok(_) => { assert(false) }
+        Err(msg) => { assert(msg == "other_fail_3") }
+    }
+    match r1_build_join_rec(false, false) {
+        Ok(_) => { assert(false) }
+        Err(msg) => { assert(msg == "other_fail_3") }
+    }
+}
+
+// 22. Codex R1 #8 (P1): Pointer-valued indexing on fresh list temporary in a loop
+fn r1_make_text_list(seed Int) List[Text] {
+    var xs List[Text] = []
+    xs.push("row_" ++ seed.to_s())
+    xs.push("alt_" ++ seed.to_s())
+    xs
+}
+
+fn r1_pick_first_text(seed Int) Text {
+    r1_make_text_list(seed)[0]
+}
+
+@test
+fn test_codex_r1_8_fresh_list_index_ptr_loop() {
+    var total_len = 0
+    var i = 0
+    while i < 12 {
+        total_len += r1_make_text_list(i)[0].len()
+        let copied = r1_make_text_list(i)[1]
+        assert(copied == "alt_" ++ i.to_s())
+        let returned = r1_pick_first_text(i)
+        assert(returned == "row_" ++ i.to_s())
+        let it_name = r1_make_items(i)[0].name
+        assert(it_name == "fi_" ++ i.to_s())
+        i += 1
+    }
+    assert(total_len > 0)
+}
+
+// 23. Codex R1 #9 (P1): Aliased `List[Item]` locals (return alias & self-overwrite)
+fn r1_ret_aliased_list_rec() List[Item] {
+    let a = r1_make_items(60)
+    let b = a
+    b
+}
+
+@test
+fn test_codex_r1_9_aliased_list_rec_return_and_overwrite() {
+    let ret = r1_ret_aliased_list_rec()
+    assert(ret.len() == 2 && ret[0].name == "fi_60")
+    var a = r1_make_items(70)
+    let b = a
+    a = b
+    assert(a.len() == 2 && a[0].name == "fi_70")
+    assert(b.len() == 2 && b[1].val == 71)
+}
+
+// 24. Codex R1 #10 (P1): Discarded fresh `chan_bounded` and `Weak.new` opaque handles
+@test
+fn test_codex_r1_10_discarded_chan_bounded_and_weak_new() {
+    discard chan_bounded[Int](4)
+    let target = "weak_target_" ++ 8.to_s()
+    discard Weak.new(target)
+    discard Weak.new("ephemeral_" ++ 9.to_s())
+    assert(target == "weak_target_8")
+}
+
+// 25. Nested enum match (`Ok(InnerVal.Num(n))`) + `Result[(Text, Text), Text]` tuple payload drop
+enum InnerVal {
+    Empty
+    Num(Int)
+    Str(Text)
+}
+
+fn r1_make_nested_enum(kind Int) Result[InnerVal, Text] {
+    if kind == 0 {
+        Ok(InnerVal.Num(9223372036854775807))
+    } else if kind == 1 {
+        Ok(InnerVal.Str("nested_" ++ kind.to_s()))
+    } else {
+        Err("nested_err_" ++ kind.to_s())
+    }
+}
+
+fn r1_make_res_tuple(ok Bool) Result[(Text, Text), Text] {
+    if ok {
+        Ok(("tup_a_" ++ 1.to_s(), "tup_b_" ++ 2.to_s()))
+    } else {
+        Err("tup_err_" ++ 3.to_s())
+    }
+}
+
+@test
+fn test_codex_r1_nested_enum_and_result_tuple_live_zero() {
+    assert match r1_make_nested_enum(0) {
+        Ok(InnerVal.Num(n)) => n == 9223372036854775807
+        _ => false
+    }
+    assert match r1_make_nested_enum(1) {
+        Ok(InnerVal.Str(s)) => s == "nested_1"
+        _ => false
+    }
+    assert match r1_make_nested_enum(2) {
+        Err(e) => e == "nested_err_2"
+        _ => false
+    }
+    match r1_make_res_tuple(true) {
+        Ok((a, b)) => {
+            assert a == "tup_a_1" && b == "tup_b_2"
+        }
+        Err(_) => { assert false }
+    }
+    match r1_make_res_tuple(false) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e == "tup_err_3" }
+    }
+}
 "#;
     fs::write(&src_path, src).expect("write DEF-149 matrix source");
 
@@ -555,9 +901,15 @@ fn test_def149_channel_send_recv_result_list_rec_live_zero() {
             out.status.success(),
             "DEF-149 Kova matrix ({opt}) failed:\nstdout={stdout}\nstderr={stderr}"
         );
+        // Codex R1 #11: verify `TAUT_KOVA_OPT` actually selected the requested optimization level!
+        let opt_tag = format!("backend=kova, opt={opt}");
         assert!(
-            stdout.contains("test result: ok. 15 passed; 0 failed"),
-            "DEF-149 Kova matrix ({opt}) expected 15 passed:\nstdout={stdout}\nstderr={stderr}"
+            stdout.contains(&opt_tag),
+            "DEF-149 Kova matrix ({opt}) expected `{opt_tag}` in stdout:\nstdout={stdout}\nstderr={stderr}"
+        );
+        assert!(
+            stdout.contains("test result: ok. 25 passed; 0 failed"),
+            "DEF-149 Kova matrix ({opt}) expected 25 passed:\nstdout={stdout}\nstderr={stderr}"
         );
         assert!(
             !stdout.contains("LEAK") && !stderr.contains("LEAK"),
@@ -566,10 +918,38 @@ fn test_def149_channel_send_recv_result_list_rec_live_zero() {
         // Every individual test line must report `live=0`
         let live0_count = stdout.matches("live=0").count();
         assert!(
-            live0_count >= 15,
-            "DEF-149 Kova matrix ({opt}) expected >=15 `live=0` lines, got {live0_count}:\nstdout={stdout}\nstderr={stderr}"
+            live0_count >= 25,
+            "DEF-149 Kova matrix ({opt}) expected >=25 `live=0` lines, got {live0_count}:\nstdout={stdout}\nstderr={stderr}"
         );
     }
+
+    // Codex R1 #11b: verify `--opt O2` CLI flag and `TAUT_CHECK_LEAKS=0` / `--no-leak-check` work consistently.
+    let cli_opt = Command::new(taut_bin())
+        .current_dir(&root)
+        .env("TAUT_STD_DIR", &std_dir)
+        .env("TAUT_NO_CACHE", "1")
+        .env("TAUT_CHECK_LEAKS", "0")
+        .env("TAUT_KOVA_JOBS", "2")
+        .args([
+            "test",
+            "--backend",
+            "kova",
+            "--opt",
+            "O2",
+            "--filter",
+            "test_codex_r1_nested_enum_and_result_tuple_live_zero",
+            src_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run taut test --backend kova --opt O2");
+    let cli_opt_out = String::from_utf8_lossy(&cli_opt.stdout);
+    let cli_opt_err = String::from_utf8_lossy(&cli_opt.stderr);
+    assert!(
+        cli_opt.status.success()
+            && cli_opt_out.contains("backend=kova, opt=O2")
+            && cli_opt_out.contains("test result: ok. 1 passed; 0 failed"),
+        "CLI `--opt O2` / `TAUT_CHECK_LEAKS=0` check failed:\nstdout={cli_opt_out}\nstderr={cli_opt_err}"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -652,6 +1032,11 @@ enum MyOutcome {
     Err(Text)
 }
 
+enum GenericMaybe[T] {
+    None
+    Some(T)
+}
+
 fn measure_maybe(m MaybeText) Int {
     match m {
         MaybeText.Some(s) => s.len()
@@ -666,16 +1051,36 @@ fn score_outcome(o MyOutcome) Int {
     }
 }
 
+fn measure_generic_qualified(m GenericMaybe[Text]) Int {
+    match m {
+        GenericMaybe.Some(s) => s.len()
+        GenericMaybe.None => -1
+    }
+}
+
+fn measure_generic_unqualified(m GenericMaybe[Text]) Int {
+    match m {
+        Some(s) => s.len()
+        None => -2
+    }
+}
+
 @test
 fn test_def150_user_some_ok_err_variants() {
     let a = MaybeText.Some("hello_" ++ 42.to_s())
     let b = MaybeText.None
     let c = MyOutcome.Ok(21)
     let d = MyOutcome.Err("bad_" ++ 9.to_s())
+    let g1 GenericMaybe[Text] = GenericMaybe.Some("generic_" ++ 7.to_s())
+    let g2 GenericMaybe[Text] = GenericMaybe.None
     assert(measure_maybe(a) == 8)
     assert(measure_maybe(b) == -1)
     assert(score_outcome(c) == 42)
     assert(score_outcome(d) == -5)
+    assert(measure_generic_qualified(g1) == 9)
+    assert(measure_generic_qualified(g2) == -1)
+    assert(measure_generic_unqualified(g1) == 9)
+    assert(measure_generic_unqualified(g2) == -2)
 }
 "#;
     fs::write(&src_path, src).expect("write DEF-150 source");
@@ -732,8 +1137,10 @@ fn test_def150_user_some_ok_err_variants() {
                 .expect("run DEF-150 on Kova");
             let kova_out = String::from_utf8_lossy(&kova.stdout);
             let kova_err = String::from_utf8_lossy(&kova.stderr);
+            let opt_tag = format!("backend=kova, opt={opt}");
             assert!(
                 kova.status.success()
+                    && kova_out.contains(&opt_tag)
                     && kova_out.contains("test result: ok. 1 passed; 0 failed")
                     && kova_out.contains("live=0"),
                 "DEF-150 Kova ({opt}) failed:\nstdout={kova_out}\nstderr={kova_err}"

@@ -471,6 +471,16 @@ pub(crate) fn compute_rec_rc_plan(
     }
     let mut borrowed_parents: BTreeMap<MirVal, Vec<MirVal>> = BTreeMap::new();
     let mut raw_ptr_derived: BTreeSet<MirVal> = BTreeSet::new();
+    let mut raw_ptr_local_stores: BTreeMap<String, Vec<MirVal>> = BTreeMap::new();
+    let push_bp = |map: &mut BTreeMap<MirVal, Vec<MirVal>>, dst: MirVal, parent: MirVal| -> bool {
+        let e = map.entry(dst).or_default();
+        if !e.contains(&parent) {
+            e.push(parent);
+            true
+        } else {
+            false
+        }
+    };
     for bb in &f.blocks {
         for inst in &bb.insts {
             match inst {
@@ -478,19 +488,19 @@ pub(crate) fn compute_rec_rc_plan(
                     if !mvs_cow.kova_move_out_loads.contains_key(dst)
                         && val_tys.get(dst) == Some(&KirScalar::Ptr) =>
                 {
-                    borrowed_parents.entry(*dst).or_default().push(*target);
+                    push_bp(&mut borrowed_parents, *dst, *target);
                 }
                 MirInst::EnumFieldLoad { dst, target, .. }
                     if !mvs_cow.moving_enum_unwraps.contains(dst)
                         && val_tys.get(dst) == Some(&KirScalar::Ptr) =>
                 {
-                    borrowed_parents.entry(*dst).or_default().push(*target);
+                    push_bp(&mut borrowed_parents, *dst, *target);
                 }
                 MirInst::TupleLoad { dst, target, .. }
                     if !mvs_cow.moving_tuple_unwraps.contains(dst)
                         && val_tys.get(dst) == Some(&KirScalar::Ptr) =>
                 {
-                    borrowed_parents.entry(*dst).or_default().push(*target);
+                    push_bp(&mut borrowed_parents, *dst, *target);
                 }
                 MirInst::LoadIndex { dst, target, .. }
                     if !mvs_cow.kova_move_out_loads.contains_key(dst)
@@ -499,107 +509,136 @@ pub(crate) fn compute_rec_rc_plan(
                             .is_scalar_payload_list(val_ty_names.get(target).map(String::as_str))
                         && val_tys.get(dst) == Some(&KirScalar::Ptr) =>
                 {
-                    borrowed_parents.entry(*dst).or_default().push(*target);
+                    push_bp(&mut borrowed_parents, *dst, *target);
                 }
                 MirInst::LoadLocal { dst, name, .. } => {
                     if let Some(vs) = unmanaged_local_stores.get(name) {
-                        borrowed_parents.entry(*dst).or_default().extend(vs.iter().copied());
+                        for &sv in vs {
+                            push_bp(&mut borrowed_parents, *dst, sv);
+                        }
                     }
                 }
                 MirInst::AddrOfLocal { dst, name, .. } => {
                     if let Some(vs) = unmanaged_local_stores.get(name) {
-                        borrowed_parents.entry(*dst).or_default().extend(vs.iter().copied());
+                        for &sv in vs {
+                            push_bp(&mut borrowed_parents, *dst, sv);
+                        }
                         raw_ptr_derived.insert(*dst);
                     }
                 }
-                MirInst::Call {
-                    dst, callee, args, ..
-                } if matches!(
-                    callee.as_str(),
-                    "ptr_of"
-                        | "mut_ptr_of"
-                        | "raw_ptr_of"
-                        | "addr_of"
-                        | "ptr_add"
-                        | "ptr_offset"
-                        | "ptr_cast"
-                        | "as_ptr"
-                        | "as_mut_ptr"
-                        | "raw_addr"
-                        | "__raw_ptr_of"
-                        | "Ptr.of"
-                        | "MutPtr.of"
-                ) =>
-                {
-                    if !args.is_empty() {
-                        borrowed_parents.entry(*dst).or_default().push(args[0]);
-                        raw_ptr_derived.insert(*dst);
+                _ => {
+                    if let Some(super::borrow_release::BorrowInstKind::RawPtrDerive {
+                        dst,
+                        parent,
+                    }) = super::borrow_release::classify_borrow_inst(inst)
+                    {
+                        push_bp(&mut borrowed_parents, dst, parent);
+                        raw_ptr_derived.insert(dst);
                     }
                 }
-                MirInst::MethodCall {
-                    dst,
-                    receiver,
-                    method,
-                    ..
-                } if matches!(
-                    method.as_str(),
-                    "as_ptr"
-                        | "as_mut_ptr"
-                        | "ptr"
-                        | "mut_ptr"
-                        | "offset"
-                        | "add"
-                        | "sub"
-                        | "cast"
-                        | "raw_addr"
-                        | "addr"
-                ) =>
-                {
-                    borrowed_parents.entry(*dst).or_default().push(*receiver);
-                    raw_ptr_derived.insert(*dst);
-                }
-                MirInst::CastInt { dst, operand, .. } => {
-                    borrowed_parents.entry(*dst).or_default().push(*operand);
-                    if raw_ptr_derived.contains(operand) {
-                        raw_ptr_derived.insert(*dst);
-                    }
-                }
-                MirInst::BinOp {
-                    dst, op, lhs, rhs, ..
-                } if matches!(op.as_str(), "Add" | "Sub" | "BitAnd" | "BitOr") => {
-                    let e = borrowed_parents.entry(*dst).or_default();
-                    e.push(*lhs);
-                    e.push(*rhs);
-                    if raw_ptr_derived.contains(lhs) || raw_ptr_derived.contains(rhs) {
-                        raw_ptr_derived.insert(*dst);
-                    }
-                }
-                _ => {}
             }
         }
     }
-    // Fixed-point propagate `raw_ptr_derived` across blocks if definitions appeared out of order.
+    // Fixed-point propagate `raw_ptr_derived` and `borrowed_parents` across pointer arithmetic
+    // (`wrapping_add`/`__ptr_add`/`Add`/`Sub`), casts (`CastInt`), local aliases, and `BlockParam`s
+    // (preserving provenance even through `Int` address representations!).
     let mut rpd_changed = true;
     while rpd_changed {
         rpd_changed = false;
         for bb in &f.blocks {
             for inst in &bb.insts {
-                match inst {
-                    MirInst::CastInt { dst, operand, .. }
-                        if raw_ptr_derived.contains(operand) && raw_ptr_derived.insert(*dst) =>
-                    {
+                if let MirInst::StoreLocal { name, val } = inst
+                    && raw_ptr_derived.contains(val)
+                {
+                    let e = raw_ptr_local_stores.entry(name.clone()).or_default();
+                    if !e.contains(val) {
+                        e.push(*val);
                         rpd_changed = true;
                     }
-                    MirInst::BinOp {
-                        dst, op, lhs, rhs, ..
-                    } if matches!(op.as_str(), "Add" | "Sub" | "BitAnd" | "BitOr")
-                        && (raw_ptr_derived.contains(lhs) || raw_ptr_derived.contains(rhs))
-                        && raw_ptr_derived.insert(*dst) =>
-                    {
+                } else if let MirInst::LoadLocal { dst, name, .. } = inst
+                    && let Some(vs) = raw_ptr_local_stores.get(name).cloned()
+                {
+                    if raw_ptr_derived.insert(*dst) {
                         rpd_changed = true;
                     }
-                    _ => {}
+                    for sv in vs {
+                        if push_bp(&mut borrowed_parents, *dst, sv) {
+                            rpd_changed = true;
+                        }
+                    }
+                } else if let Some(super::borrow_release::BorrowInstKind::PtrArithOrCast {
+                    dst,
+                    srcs,
+                    is_explicit_ptr_op,
+                }) = super::borrow_release::classify_borrow_inst(inst)
+                {
+                    for src in srcs.into_iter().flatten() {
+                        let src_raw = raw_ptr_derived.contains(&src);
+                        let src_has_prov = src_raw
+                            || raw_owned.contains_key(&src)
+                            || borrowed_parents.contains_key(&src);
+                        let propagate = src_raw
+                            || (is_explicit_ptr_op && src_has_prov)
+                            || (val_tys.get(&dst) == Some(&KirScalar::Ptr) && src_has_prov);
+                        if propagate {
+                            if (src_raw || is_explicit_ptr_op) && raw_ptr_derived.insert(dst) {
+                                rpd_changed = true;
+                            }
+                            if push_bp(&mut borrowed_parents, dst, src) {
+                                rpd_changed = true;
+                            }
+                        }
+                    }
                 }
+            }
+            match &bb.term {
+                MirTerminator::Jump { target, args } => {
+                    if let Some(tbb) = blk_by_id.get(target) {
+                        for (a, bp) in args.iter().zip(tbb.params.iter()) {
+                            let is_raw = raw_ptr_derived.contains(a);
+                            if is_raw && raw_ptr_derived.insert(bp.val) {
+                                rpd_changed = true;
+                            }
+                            if (is_raw
+                                || (!plan.owned_block_params.contains(&bp.val)
+                                    && val_tys.get(&bp.val) == Some(&KirScalar::Ptr)
+                                    && (raw_owned.contains_key(a)
+                                        || borrowed_parents.contains_key(a))))
+                                && push_bp(&mut borrowed_parents, bp.val, *a)
+                            {
+                                rpd_changed = true;
+                            }
+                        }
+                    }
+                }
+                MirTerminator::Branch {
+                    then_bb,
+                    then_args,
+                    else_bb,
+                    else_args,
+                    ..
+                } => {
+                    for (tgt, a_list) in [(*then_bb, then_args), (*else_bb, else_args)] {
+                        if let Some(tbb) = blk_by_id.get(&tgt) {
+                            for (a, bp) in a_list.iter().zip(tbb.params.iter()) {
+                                let is_raw = raw_ptr_derived.contains(a);
+                                if is_raw && raw_ptr_derived.insert(bp.val) {
+                                    rpd_changed = true;
+                                }
+                                if (is_raw
+                                    || (!plan.owned_block_params.contains(&bp.val)
+                                        && val_tys.get(&bp.val) == Some(&KirScalar::Ptr)
+                                        && (raw_owned.contains_key(a)
+                                            || borrowed_parents.contains_key(a))))
+                                    && push_bp(&mut borrowed_parents, bp.val, *a)
+                                {
+                                    rpd_changed = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -1368,15 +1407,8 @@ pub(crate) fn emit_block_entry_drops(
         for (pv, dk) in dead_params {
             if let Some(ek) = dk.strip_prefix(LIST_DROP_KEY_PREFIX) {
                 needed_rec_drop_helpers.insert(dk.clone());
-                *used_bcast = true;
-                let z = next_tmp("bpz");
-                let np = next_tmp("bpnp");
                 let lhelper = RecordDropGraph::list_drop_helper_name(ek);
-                let _ = writeln!(
-                    body_out,
-                    "    {} = const.i64 0\n    store %bcast, {}, align 8\n    {} = load.ptr<as0> %bcast, align 8\n    call.void @{}({}, {})",
-                    z, z, np, lhelper, reg_name(*pv), np
-                );
+                let _ = writeln!(body_out, "    call.void @{}({})", lhelper, reg_name(*pv));
             }
         }
     }
@@ -1537,4 +1569,196 @@ pub(crate) fn emit_post_inst_fresh_cow_drops(
             );
         }
     }
+}
+
+/// Retain `val` once per slot (`n` times) before `kova_taut_list_filled_ptr(n, val)` when the
+/// outer list uses custom drop (`elem_is_rc = 0`): bumps `val[-8] += n` for Kova heap records/enums
+/// and calls `@kova_taut_rc_inc_n(val, n)` for custom-drop nested COW lists (`List[HeapRecord]`, etc.).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_list_filled_elem_retain(
+    body_out: &mut String,
+    next_tmp: &mut dyn FnMut(&str) -> String,
+    used_bcast: &mut bool,
+    split_counter: &mut usize,
+    extern_decls: &mut BTreeMap<String, String>,
+    emitted_tys: &BTreeMap<MirVal, KirScalar>,
+    layouts: &LayoutTables,
+    unboxed_scalar_records: &BTreeSet<String>,
+    flat_pod_enabled: &BTreeSet<String>,
+    meta: Option<&KovaProgramMeta>,
+    bid: BlockId,
+    n_val: MirVal,
+    elem_val: MirVal,
+    vtn: Option<&str>,
+) {
+    let nreg = coerce_reg(
+        body_out,
+        &mut |p| next_tmp(p),
+        used_bcast,
+        reg_name(n_val),
+        emitted_tys.get(&n_val).copied().unwrap_or(KirScalar::I64),
+        KirScalar::I64,
+    );
+    let vreg = reg_name(elem_val);
+    if is_rc_rec_or_enum_ty(vtn, layouts, unboxed_scalar_records, flat_pod_enabled, meta) {
+        let sid = *split_counter;
+        *split_counter += 1;
+        let nz_lbl = format!("lfill_nz_{}_{}", bid.0, sid);
+        let inc_lbl = format!("lfill_inc_{}_{}", bid.0, sid);
+        let dn_lbl = format!("lfill_dn_{}_{}", bid.0, sid);
+        let vi = coerce_reg(
+            body_out,
+            &mut |p| next_tmp(p),
+            used_bcast,
+            vreg.clone(),
+            KirScalar::Ptr,
+            KirScalar::I64,
+        );
+        let z0 = next_tmp("lfz");
+        let pos_n = next_tmp("lfpn");
+        let nn = next_tmp("lfnn");
+        let ok1 = next_tmp("lfok");
+        let _ = writeln!(body_out, "    {} = const.i64 0", z0);
+        let _ = writeln!(body_out, "    {} = icmp.sgt.i1 {}, {}", pos_n, nreg, z0);
+        let _ = writeln!(body_out, "    {} = icmp.ne.i1 {}, {}", nn, vi, z0);
+        let _ = writeln!(body_out, "    {} = and.i1 {}, {}", ok1, pos_n, nn);
+        let _ = writeln!(body_out, "    br {}, {}(), {}()", ok1, nz_lbl, dn_lbl);
+        let _ = writeln!(body_out, "{}():", nz_lbl);
+        let cm8 = next_tmp("lfcm8");
+        let hp = next_tmp("lfhp");
+        let h = next_tmp("lfh");
+        let hpos = next_tmp("lfhpos");
+        let _ = writeln!(body_out, "    {} = const.i64 -8", cm8);
+        let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", hp, vreg, cm8);
+        let _ = writeln!(body_out, "    {} = load.i64 {}, align 8", h, hp);
+        let _ = writeln!(body_out, "    {} = icmp.sgt.i1 {}, {}", hpos, h, z0);
+        let _ = writeln!(body_out, "    br {}, {}(), {}()", hpos, inc_lbl, dn_lbl);
+        let _ = writeln!(body_out, "{}():", inc_lbl);
+        let hn = next_tmp("lfhn");
+        let _ = writeln!(body_out, "    {} = add.i64 {}, {}", hn, h, nreg);
+        let _ = writeln!(body_out, "    store {}, {}, align 8", hp, hn);
+        let _ = writeln!(body_out, "    jmp {}()", dn_lbl);
+        let _ = writeln!(body_out, "{}():", dn_lbl);
+    } else if is_cow_rc_ty(vtn, flat_pod_enabled, meta) {
+        extern_decls.insert(
+            "kova_taut_rc_inc_n".to_string(),
+            "extern fn @kova_taut_rc_inc_n(ptr<as0>, i64) -> () cc(c)".to_string(),
+        );
+        let _ = writeln!(
+            body_out,
+            "    call.void @kova_taut_rc_inc_n({}, {})",
+            vreg, nreg
+        );
+    }
+}
+
+/// Conditional failure-path release for `chan_send`/`chan_try_send`: if enqueue returned `false`,
+/// release the un-transferred `+1` payload reference using its typed Perceus drop helper.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_chan_send_fail_release(
+    body_out: &mut String,
+    next_tmp: &mut dyn FnMut(&str) -> String,
+    used_bcast: &mut bool,
+    split_counter: &mut usize,
+    extern_decls: &mut BTreeMap<String, String>,
+    needed_rec_drop_helpers: &mut BTreeSet<String>,
+    record_drop_graph: &RecordDropGraph,
+    layouts: &LayoutTables,
+    unboxed_scalar_records: &BTreeSet<String>,
+    flat_pod_enabled: &BTreeSet<String>,
+    emitted_tys: &BTreeMap<MirVal, KirScalar>,
+    meta: Option<&KovaProgramMeta>,
+    bid: BlockId,
+    ok_reg: &str,
+    payload: MirVal,
+    payload_tn: Option<&str>,
+) {
+    let is_rec_enum = is_rc_rec_or_enum_ty(
+        payload_tn,
+        layouts,
+        unboxed_scalar_records,
+        flat_pod_enabled,
+        meta,
+    );
+    let is_cow = !is_rec_enum && is_cow_rc_ty(payload_tn, flat_pod_enabled, meta);
+    if !is_rec_enum && !is_cow {
+        return;
+    }
+    let sid = *split_counter;
+    *split_counter += 1;
+    let fail_lbl = format!("chsend_fail_{}_{}", bid.0, sid);
+    let ok_lbl = format!("chsend_ok_{}_{}", bid.0, sid);
+    let _ = writeln!(body_out, "    br {}, {}(), {}()", ok_reg, ok_lbl, fail_lbl);
+    let _ = writeln!(body_out, "{}():", fail_lbl);
+    if is_rec_enum {
+        let preg = coerce_reg(
+            body_out,
+            &mut |p| next_tmp(p),
+            used_bcast,
+            reg_name(payload),
+            emitted_tys.get(&payload).copied().unwrap_or(KirScalar::Ptr),
+            KirScalar::Ptr,
+        );
+        emit_drop_rec_or_enum_reg(
+            body_out,
+            needed_rec_drop_helpers,
+            record_drop_graph,
+            layouts,
+            unboxed_scalar_records,
+            &preg,
+            payload_tn,
+            false,
+        );
+    } else {
+        super::rc_cleanup::emit_drop_fresh_cow_val(
+            body_out,
+            next_tmp,
+            used_bcast,
+            extern_decls,
+            needed_rec_drop_helpers,
+            record_drop_graph,
+            flat_pod_enabled,
+            emitted_tys,
+            payload,
+            payload_tn,
+        );
+    }
+    let _ = writeln!(body_out, "    jmp {}()", ok_lbl);
+    let _ = writeln!(body_out, "{}():", ok_lbl);
+}
+
+/// Emit custom-drop `list_clear` for `List[BoxedRec/Enum/List[BoxedRec]]`: drops elements if
+/// uniquely owned (or decrements list RC if shared) via 1-arg `@__kova_drop_list_*`, then returns
+/// a fresh empty list handle.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_custom_list_clear(
+    body_out: &mut String,
+    next_tmp: &mut dyn FnMut(&str) -> String,
+    used_bcast: &mut bool,
+    extern_decls: &mut BTreeMap<String, String>,
+    needed_rec_drop_helpers: &mut BTreeSet<String>,
+    emitted_tys: &mut BTreeMap<MirVal, KirScalar>,
+    dst: MirVal,
+    arg0: MirVal,
+    elem_key: &str,
+) {
+    let p0 = coerce_reg(
+        body_out,
+        &mut |p| next_tmp(p),
+        used_bcast,
+        reg_name(arg0),
+        emitted_tys.get(&arg0).copied().unwrap_or(KirScalar::Ptr),
+        KirScalar::Ptr,
+    );
+    needed_rec_drop_helpers.insert(RecordDropGraph::list_drop_root_key(elem_key));
+    let lhelper = RecordDropGraph::list_drop_helper_name(elem_key);
+    let _ = writeln!(body_out, "    call.void @{}({})", lhelper, p0);
+    extern_decls.insert(
+        "kova_taut_list_new".to_string(),
+        "extern fn @kova_taut_list_new(i64) -> (ptr<as0>) cc(c)".to_string(),
+    );
+    let cap4 = next_tmp("clrcap");
+    let _ = writeln!(body_out, "    {} = const.i64 4", cap4);
+    let _ = writeln!(body_out, "    {} = call.ptr<as0> @kova_taut_list_new({})", reg_name(dst), cap4);
+    emitted_tys.insert(dst, KirScalar::Ptr);
 }

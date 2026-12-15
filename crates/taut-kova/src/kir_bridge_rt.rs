@@ -967,6 +967,34 @@ pub(crate) fn emit_one_rt_bridge_helper(
                  }\n",
             );
         }
+        "kova_taut_rc_inc_n" => {
+            decl(
+                extern_decls,
+                "taut_rc_inc",
+                "extern fn @taut_rc_inc(i64) -> (i64) cc(c)",
+            );
+            out.push_str(
+                "\nfn @kova_taut_rc_inc_n(ptr<as0>, i64) -> () cc(c) {\n\
+                 entry(ptr<as0> %p, i64 %n):\n\
+                     %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
+                     store %b, %p, align 8\n\
+                     %pi = load.i64 %b, align 8\n\
+                     %z = const.i64 0\n\
+                     %c1 = const.i64 1\n\
+                     %nn = icmp.ne.i1 %pi, %z\n\
+                     br %nn, loop(%z), done()\n\
+                 loop(i64 %i):\n\
+                     %lt = icmp.slt.i1 %i, %n\n\
+                     br %lt, body(), done()\n\
+                 body():\n\
+                     %_ = call.i64 @taut_rc_inc(%pi)\n\
+                     %ni = add.nsw.i64 %i, %c1\n\
+                     jmp loop(%ni)\n\
+                 done():\n\
+                     ret\n\
+                 }\n",
+            );
+        }
         "kova_taut_push_i64" => {
             decl(
                 extern_decls,

@@ -106,6 +106,8 @@ pub(crate) struct RecordDropDescriptor {
     pub(crate) cow_slots: Vec<usize>,
     /// Direct `List[ElemRec]` field `(slot_idx, elem_canonical_name)` dropped via `@__kova_drop_list_<ElemRec>`.
     pub(crate) list_rec_slots: Vec<(usize, String)>,
+    /// Direct `Channel[Elem]` field `(slot_idx, elem_key)` drained & dropped via `@__kova_drop_chan_<Elem>`.
+    pub(crate) chan_slots: Vec<(usize, String)>,
     /// Direct nested heap-record field `(slot_idx, child_descriptor_key)` dropped recursively.
     pub(crate) nested_rec_slots: Vec<(usize, String)>,
     /// Direct non-POD enum field `(slot_idx, enum_descriptor_key)` dropped via `@__kova_drop_enum_*`.
@@ -114,6 +116,8 @@ pub(crate) struct RecordDropDescriptor {
 
 pub(crate) const FLAT_SHELL_DROP_KEY: &str = "__kova_flat_shell";
 pub(crate) const LIST_DROP_KEY_PREFIX: &str = "__list__";
+pub(crate) const CHAN_DROP_KEY_PREFIX: &str = "__chan__";
+pub(crate) const COW_ELEM_DROP_KEY: &str = "__cow__";
 pub(crate) const POP_DROP_LIST_KEY_PREFIX: &str = "__pop_drop_list__";
 
 /// Program-wide transitive record & enum drop graph built once per module from `KovaProgramMeta`.
@@ -269,6 +273,7 @@ impl RecordDropGraph {
                     helper_name,
                     cow_slots: cows,
                     list_rec_slots: lrecs,
+                    chan_slots: Vec::new(),
                     nested_rec_slots: nested,
                     enum_slots: Vec::new(),
                 },
@@ -288,6 +293,7 @@ impl RecordDropGraph {
                 helper_name: "__kova_drop_flat_shell".to_string(),
                 cow_slots: Vec::new(),
                 list_rec_slots: Vec::new(),
+                chan_slots: Vec::new(),
                 nested_rec_slots: Vec::new(),
                 enum_slots: Vec::new(),
             },
@@ -303,12 +309,61 @@ impl RecordDropGraph {
         format!("{}{}", LIST_DROP_KEY_PREFIX, elem_key)
     }
 
+    pub(crate) fn chan_drop_helper_name(elem_key: &str) -> String {
+        format!("__kova_drop_chan_{}", sanitize_drop_ident(elem_key))
+    }
+
+    pub(crate) fn chan_drop_root_key(elem_key: &str) -> String {
+        format!("{}{}", CHAN_DROP_KEY_PREFIX, elem_key)
+    }
+
     pub(crate) fn pop_drop_list_helper_name(elem_key: &str) -> String {
         format!("__kova_drop_pop_list_{}", sanitize_drop_ident(elem_key))
     }
 
     pub(crate) fn pop_drop_list_root_key(elem_key: &str) -> String {
         format!("{}{}", POP_DROP_LIST_KEY_PREFIX, elem_key)
+    }
+
+    /// If `chan_tn` is `Channel[Elem]` where `Elem` is a managed/droppable type (COW, `List[...]`,
+    /// `Channel[...]`, heap record, tuple, or non-POD enum), returns `Some(elem_key)` whose
+    /// draining drop helper is `@__kova_drop_chan_<elem_key>`.
+    pub(crate) fn chan_elem_drop_key(
+        &self,
+        chan_tn: Option<&str>,
+        flat_pod_enabled: &BTreeSet<String>,
+    ) -> Option<String> {
+        let tn = chan_tn?.trim();
+        let elem = extract_generic_arg(tn, "Channel", 0)?;
+        let e = elem.trim();
+        let base = strip_type_generics(e);
+        let norm = normalize_drop_ty_name(e);
+        let norm_base = strip_type_generics(&norm);
+        if let Some(lek) = self.list_elem_rec_key(Some(e), flat_pod_enabled) {
+            Some(Self::list_drop_root_key(&lek))
+        } else if let Some(cek) = self.chan_elem_drop_key(Some(e), flat_pod_enabled) {
+            Some(Self::chan_drop_root_key(&cek))
+        } else if is_cow_rc_ty(Some(e), flat_pod_enabled, None) {
+            Some(COW_ELEM_DROP_KEY.to_string())
+        } else if self.descriptors.contains_key(e) || self.flat_shell_records.contains(e) {
+            Some(e.to_string())
+        } else if self.descriptors.contains_key(&base) || self.flat_shell_records.contains(&base) {
+            Some(base)
+        } else if self.descriptors.contains_key(&norm) || self.flat_shell_records.contains(&norm) {
+            Some(norm)
+        } else if self.descriptors.contains_key(&norm_base)
+            || self.flat_shell_records.contains(&norm_base)
+        {
+            Some(norm_base)
+        } else if let Some(tkey) = canonical_tuple_drop_key(e) {
+            if self.descriptors.contains_key(&tkey) {
+                Some(tkey)
+            } else {
+                Some(FLAT_SHELL_DROP_KEY.to_string())
+            }
+        } else {
+            self.enum_drop_key_for(Some(e))
+        }
     }
 
     /// If `list_tn` is `List[ElemRec]` where `ElemRec` is a boxed heap record (not flat-POD),
@@ -349,6 +404,8 @@ impl RecordDropGraph {
             }
         } else if let Some(inner_ek) = self.list_elem_rec_key(Some(e), flat_pod_enabled) {
             Some(Self::list_drop_root_key(&inner_ek))
+        } else if let Some(cek) = self.chan_elem_drop_key(Some(e), flat_pod_enabled) {
+            Some(Self::chan_drop_root_key(&cek))
         } else {
             self.enum_drop_key_for(Some(e))
         }
@@ -366,9 +423,13 @@ impl RecordDropGraph {
     }
 
     /// Returns `(helper_fn_name, closure_work_key)` for a `List[BoxedRec]`, `List[BoxedEnum]`,
-    /// or nested `List[List[BoxedRec/Enum]]` element key.
+    /// `Channel[Elem]`, or nested `List[List[BoxedRec/Enum]]` element key.
     pub(crate) fn elem_drop_helper_and_work_key(&self, elem_key: &str) -> Option<(String, String)> {
-        if let Some(inner_ek) = elem_key.strip_prefix(LIST_DROP_KEY_PREFIX) {
+        if elem_key == COW_ELEM_DROP_KEY {
+            Some(("kova_taut_rc_dec".to_string(), COW_ELEM_DROP_KEY.to_string()))
+        } else if let Some(inner_ck) = elem_key.strip_prefix(CHAN_DROP_KEY_PREFIX) {
+            Some((Self::chan_drop_helper_name(inner_ck), elem_key.to_string()))
+        } else if let Some(inner_ek) = elem_key.strip_prefix(LIST_DROP_KEY_PREFIX) {
             Some((Self::list_drop_helper_name(inner_ek), elem_key.to_string()))
         } else if let Some(edesc) = self.enum_descriptors.get(elem_key) {
             Some((edesc.helper_name.clone(), elem_key.to_string()))
@@ -441,22 +502,6 @@ impl RecordDropGraph {
         self.enum_descriptors.contains_key(&nkey).then_some(nkey)
     }
 
-    /// True iff every droppable payload arm of `tn` is COW / `List[Rec]` / heap record
-    /// (all of which emit `rc_inc` / `mark_record_shared` on escaping `EnumFieldLoad`, making
-    /// `param_is_shell_non_escaping_ro` 100% sound for the enum shell!).
-    pub(crate) fn enum_is_shell_ro_safe(&self, tn: Option<&str>) -> bool {
-        let Some(ekey) = self.enum_drop_key_for(tn) else {
-            return false;
-        };
-        let Some(desc) = self.enum_descriptors.get(&ekey) else {
-            return false;
-        };
-        desc.variant_arms.iter().all(|(_, ds)| {
-            ds.iter()
-                .all(|(_, k)| !matches!(k, super::rc_cleanup::EnumPayloadDropKind::Enum(_)))
-        })
-    }
-
     /// Emits pure-KIR definitions for all referenced `@__kova_drop_rec_<Rec>` helpers (closing
     /// transitively over nested child records) and registers only `@kova_taut_rc_dec` and
     /// `@kova_taut_free_words` in `extern_decls`.
@@ -471,11 +516,14 @@ impl RecordDropGraph {
         }
         let mut closed_recs: BTreeSet<String> = BTreeSet::new();
         let mut closed_lists: BTreeSet<String> = BTreeSet::new();
+        let mut closed_chans: BTreeSet<String> = BTreeSet::new();
         let mut closed_pop_lists: BTreeSet<String> = BTreeSet::new();
         let mut closed_enums: BTreeSet<String> = BTreeSet::new();
         let mut work: Vec<String> = needed_roots.iter().cloned().collect();
         while let Some(item) = work.pop() {
-            if item.starts_with(super::rc_cleanup::ENUM_DROP_KEY_PREFIX) {
+            if item == COW_ELEM_DROP_KEY {
+                continue;
+            } else if item.starts_with(super::rc_cleanup::ENUM_DROP_KEY_PREFIX) {
                 if closed_enums.insert(item.clone())
                     && let Some(edesc) = self.enum_descriptors.get(&item)
                 {
@@ -486,6 +534,11 @@ impl RecordDropGraph {
                                 super::rc_cleanup::EnumPayloadDropKind::ListRec(ek) => {
                                     if !closed_lists.contains(ek) {
                                         work.push(Self::list_drop_root_key(ek));
+                                    }
+                                }
+                                super::rc_cleanup::EnumPayloadDropKind::Chan(ck) => {
+                                    if !closed_chans.contains(ck) {
+                                        work.push(Self::chan_drop_root_key(ck));
                                     }
                                 }
                                 super::rc_cleanup::EnumPayloadDropKind::Rec(rk) => {
@@ -514,6 +567,12 @@ impl RecordDropGraph {
                 {
                     work.push(wk);
                 }
+            } else if let Some(elem_key) = item.strip_prefix(CHAN_DROP_KEY_PREFIX) {
+                if closed_chans.insert(elem_key.to_string())
+                    && let Some((_, wk)) = self.elem_drop_helper_and_work_key(elem_key)
+                {
+                    work.push(wk);
+                }
             } else if closed_recs.insert(item.clone()) {
                 if let Some(desc) = self.descriptors.get(&item) {
                     for (_, child) in &desc.nested_rec_slots {
@@ -526,6 +585,11 @@ impl RecordDropGraph {
                             work.push(Self::list_drop_root_key(elem_key));
                         }
                     }
+                    for (_, ck) in &desc.chan_slots {
+                        if !closed_chans.contains(ck) {
+                            work.push(Self::chan_drop_root_key(ck));
+                        }
+                    }
                     for (_, ekey) in &desc.enum_slots {
                         if !closed_enums.contains(ekey) {
                             work.push(ekey.clone());
@@ -534,7 +598,7 @@ impl RecordDropGraph {
                 }
             }
         }
-        let mut need_rc_dec = !closed_lists.is_empty();
+        let mut need_rc_dec = !closed_lists.is_empty() || !closed_chans.is_empty();
         let mut need_libc_free = false;
         for rn in &closed_recs {
             let Some(desc) = self.descriptors.get(rn) else {
@@ -580,15 +644,19 @@ impl RecordDropGraph {
                 let _ = writeln!(out, "    %cv{} = load.ptr<as0> %cp{}, align 8", idx, idx);
                 let _ = writeln!(out, "    call.void @kova_taut_rc_dec(%cv{})", idx);
             }
-            if !desc.list_rec_slots.is_empty() {
-                out.push_str("    store %b, %z, align 8\n    %lnp = load.ptr<as0> %b, align 8\n");
-            }
             for (idx, (slot, elem_key)) in desc.list_rec_slots.iter().enumerate() {
                 let lhelper = Self::list_drop_helper_name(elem_key);
                 let _ = writeln!(out, "    %lo{} = const.i64 {}", idx, slot * 8);
                 let _ = writeln!(out, "    %lp{} = ptr_add.ptr<as0> %p, %lo{}", idx, idx);
                 let _ = writeln!(out, "    %lv{} = load.ptr<as0> %lp{}, align 8", idx, idx);
-                let _ = writeln!(out, "    call.void @{}(%lv{}, %lnp)", lhelper, idx);
+                let _ = writeln!(out, "    call.void @{}(%lv{})", lhelper, idx);
+            }
+            for (idx, (slot, elem_key)) in desc.chan_slots.iter().enumerate() {
+                let chelper = Self::chan_drop_helper_name(elem_key);
+                let _ = writeln!(out, "    %cho{} = const.i64 {}", idx, slot * 8);
+                let _ = writeln!(out, "    %chp{} = ptr_add.ptr<as0> %p, %cho{}", idx, idx);
+                let _ = writeln!(out, "    %chv{} = load.ptr<as0> %chp{}, align 8", idx, idx);
+                let _ = writeln!(out, "    call.void @{}(%chv{})", chelper, idx);
             }
             for (idx, (slot, child_rn)) in desc.nested_rec_slots.iter().enumerate() {
                 if let Some(cdesc) = self.descriptors.get(child_rn) {
@@ -621,32 +689,17 @@ impl RecordDropGraph {
                 continue;
             };
             let lhelper = Self::list_drop_helper_name(elem_key);
-            let elem_is_list = elem_key.starts_with(LIST_DROP_KEY_PREFIX);
-            let elem_call = if elem_is_list {
-                format!(
-                    "    store %b, %z, align 8\n\
-                     \x20   %zn = load.ptr<as0> %b, align 8\n\
-                     \x20   call.void @{}(%ev, %zn)",
-                    ehelper
-                )
-            } else {
-                format!("    call.void @{}(%ev)", ehelper)
-            };
+            let elem_call = format!("    call.void @{}(%ev)", ehelper);
             let _ = writeln!(
                 out,
-                "\nfn @{}(ptr<as0>, ptr<as0>) -> () cc(c) {{\n\
-                 entry(ptr<as0> %p, ptr<as0> %keep):\n\
+                "\nfn @{}(ptr<as0>) -> () cc(c) {{\n\
+                 entry(ptr<as0> %p):\n\
                  \x20   %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
                  \x20   store %b, %p, align 8\n\
                  \x20   %pi = load.i64 %b, align 8\n\
                  \x20   %z = const.i64 0\n\
                  \x20   %isn = icmp.eq.i1 %pi, %z\n\
-                 \x20   br %isn, done(), chk_keep()\n\
-                 chk_keep():\n\
-                 \x20   store %b, %keep, align 8\n\
-                 \x20   %ki = load.i64 %b, align 8\n\
-                 \x20   %same = icmp.eq.i1 %pi, %ki\n\
-                 \x20   br %same, done(), chk_rc()\n\
+                 \x20   br %isn, done(), chk_rc()\n\
                  chk_rc():\n\
                  \x20   %rc = load.i64 %p, align 8\n\
                  \x20   %pos = icmp.sgt.i1 %rc, %z\n\
@@ -691,6 +744,39 @@ impl RecordDropGraph {
                 lhelper, elem_call
             );
         }
+        for elem_key in &closed_chans {
+            let Some((ehelper, _)) = self.elem_drop_helper_and_work_key(elem_key) else {
+                continue;
+            };
+            let chelper = Self::chan_drop_helper_name(elem_key);
+            let _ = writeln!(
+                out,
+                "\nfn @{}(ptr<as0>) -> () cc(c) {{\n\
+                 entry(ptr<as0> %p):\n\
+                 \x20   %last = call.i64 @kova_taut_rc_dec_unless_last(%p)\n\
+                 \x20   %z = const.i64 0\n\
+                 \x20   %go = icmp.ne.i1 %last, %z\n\
+                 \x20   br %go, drain_init(), done()\n\
+                 drain_init():\n\
+                 \x20   %slot = stack_slot.noescape.ptr<as0> 8, align 8\n\
+                 \x20   jmp drain_loop()\n\
+                 drain_loop():\n\
+                 \x20   %has = call.i64 @kova_taut_chan_drain_next(%p, %slot)\n\
+                 \x20   %ok = icmp.ne.i1 %has, %z\n\
+                 \x20   br %ok, drain_body(), do_dec()\n\
+                 drain_body():\n\
+                 \x20   %ev = load.ptr<as0> %slot, align 8\n\
+                 \x20   call.void @{}(%ev)\n\
+                 \x20   jmp drain_loop()\n\
+                 do_dec():\n\
+                 \x20   call.void @kova_taut_rc_dec(%p)\n\
+                 \x20   jmp done()\n\
+                 done():\n\
+                 \x20   ret\n\
+                 }}",
+                chelper, ehelper
+            );
+        }
         for elem_key in &closed_pop_lists {
             if let Some((ehelper, _)) = self.elem_drop_helper_and_work_key(elem_key) {
                 let phelper = Self::pop_drop_list_helper_name(elem_key);
@@ -699,7 +785,8 @@ impl RecordDropGraph {
                     extern_decls,
                     &phelper,
                     &ehelper,
-                    elem_key.starts_with(LIST_DROP_KEY_PREFIX),
+                    elem_key.starts_with(LIST_DROP_KEY_PREFIX)
+                        || elem_key.starts_with(CHAN_DROP_KEY_PREFIX),
                 );
             }
         }
@@ -714,6 +801,16 @@ impl RecordDropGraph {
                 }
                 super::rc_cleanup::emit_enum_drop_helper(edesc, self, &self.enum_descriptors, out);
             }
+        }
+        if !closed_chans.is_empty() {
+            extern_decls.insert(
+                "kova_taut_rc_dec_unless_last".to_string(),
+                "extern fn @kova_taut_rc_dec_unless_last(ptr<as0>) -> (i64) cc(c)".to_string(),
+            );
+            extern_decls.insert(
+                "kova_taut_chan_drain_next".to_string(),
+                "extern fn @kova_taut_chan_drain_next(ptr<as0>, ptr<as0>) -> (i64) cc(c)".to_string(),
+            );
         }
         if need_rc_dec {
             extern_decls.insert(
@@ -1589,27 +1686,19 @@ pub(crate) fn emit_drop_managed_slot(
     kind: &MirOwnKind,
     keep_reg: Option<&str>,
 ) {
+    let _ = (used_bcast, keep_reg);
     match kind {
         MirOwnKind::CowContainer => {
             let old_s = next_tmp("olds");
             let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", old_s, sreg);
             if let Some(elem_key) = record_drop_graph.list_elem_rec_key(slot_ty_name, flat_pod_enabled) {
                 needed_rec_drop_helpers.insert(RecordDropGraph::list_drop_root_key(&elem_key));
-                let kreg = if let Some(kr) = keep_reg {
-                    kr.to_string()
-                } else {
-                    *used_bcast = true;
-                    let z = next_tmp("znp");
-                    let np = next_tmp("np");
-                    let _ = writeln!(
-                        body_out,
-                        "    {} = const.i64 0\n    store %bcast, {}, align 8\n    {} = load.ptr<as0> %bcast, align 8",
-                        z, z, np
-                    );
-                    np
-                };
                 let lhelper = RecordDropGraph::list_drop_helper_name(&elem_key);
-                let _ = writeln!(body_out, "    call.void @{}({}, {})", lhelper, old_s, kreg);
+                let _ = writeln!(body_out, "    call.void @{}({})", lhelper, old_s);
+            } else if let Some(elem_key) = record_drop_graph.chan_elem_drop_key(slot_ty_name, flat_pod_enabled) {
+                needed_rec_drop_helpers.insert(RecordDropGraph::chan_drop_root_key(&elem_key));
+                let chelper = RecordDropGraph::chan_drop_helper_name(&elem_key);
+                let _ = writeln!(body_out, "    call.void @{}({})", chelper, old_s);
             } else {
                 extern_decls.insert(
                     "kova_taut_rc_dec".to_string(),

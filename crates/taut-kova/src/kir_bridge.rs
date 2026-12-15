@@ -170,6 +170,7 @@ pub(crate) const ALL_KIR_BRIDGE_HELPERS: &[&str] = &[
     "kova_taut_list_filled_i64",
     "kova_taut_list_filled_ptr",
     "kova_taut_list_filled_ptr_rc",
+    "kova_taut_rc_inc_n",
     "kova_taut_push_i64",
     "kova_taut_push_ptr",
     "kova_taut_push_f64",
@@ -1866,16 +1867,7 @@ pub(crate) fn emit_pop_drop_list_helper(
             "extern fn @kova_taut_rc_inc(ptr<as0>) -> () cc(c)",
         );
     }
-    let fast_drop_call = if elem_is_list {
-        format!(
-            "             store %b, %z, align 8\n\
-             %zn = load.ptr<as0> %b, align 8\n\
-             call.void @{}(%el, %zn)",
-            elem_drop_helper_name
-        )
-    } else {
-        format!("             call.void @{}(%el)", elem_drop_helper_name)
-    };
+    let fast_drop_call = format!("             call.void @{}(%el)", elem_drop_helper_name);
     let slow_inc_blocks = if elem_is_list {
         "         sp_chk():\n\
              call.void @kova_taut_rc_inc(%els)\n\

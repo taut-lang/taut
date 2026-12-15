@@ -214,19 +214,13 @@ pub(crate) fn emit_aggregate_inst(
                             let so = (ctx.next_tmp)("tlo");
                             let sp = (ctx.next_tmp)("tlp");
                             let sv = (ctx.next_tmp)("tlv");
-                            let z = (ctx.next_tmp)("tlz");
-                            let np = (ctx.next_tmp)("tlnp");
-                            *ctx.used_bcast = true;
                             ctx.needed_rec_drop_helpers
                                 .insert(RecordDropGraph::list_drop_root_key(ek));
                             let lh = RecordDropGraph::list_drop_helper_name(ek);
                             let _ = writeln!(ctx.body_out, "    {} = const.i64 {}", so, slot * 8);
                             let _ = writeln!(ctx.body_out, "    {} = ptr_add.ptr<as0> {}, {}", sp, treg, so);
                             let _ = writeln!(ctx.body_out, "    {} = load.ptr<as0> {}, align 8", sv, sp);
-                            let _ = writeln!(ctx.body_out, "    {} = const.i64 0", z);
-                            let _ = writeln!(ctx.body_out, "    store %bcast, {}, align 8", z);
-                            let _ = writeln!(ctx.body_out, "    {} = load.ptr<as0> %bcast, align 8", np);
-                            let _ = writeln!(ctx.body_out, "    call.void @{}({}, {})", lh, sv, np);
+                            let _ = writeln!(ctx.body_out, "    call.void @{}({})", lh, sv);
                         }
                         for (slot, rkey) in &tdesc.nested_rec_slots {
                             if moved_slots.contains(slot) {
@@ -702,6 +696,12 @@ pub(crate) fn emit_aggregate_inst(
                             ctx.record_drop_graph.list_elem_rec_key(field_tn, ctx.flat_pod_enabled)
                         {
                             Some(1usize) // List[Rec/Enum]
+                        } else if ctx
+                            .record_drop_graph
+                            .chan_elem_drop_key(field_tn, ctx.flat_pod_enabled)
+                            .is_some()
+                        {
+                            Some(3usize) // Channel[Managed]
                         } else {
                             Some(0usize) // CowContainer
                         }
@@ -749,14 +749,26 @@ pub(crate) fn emit_aggregate_inst(
                             {
                                 ctx.needed_rec_drop_helpers
                                     .insert(RecordDropGraph::list_drop_root_key(&ek));
-                                *ctx.used_bcast = true;
-                                let z = (ctx.next_tmp)("fsz");
-                                let np = (ctx.next_tmp)("fsnp");
                                 let lhelper = RecordDropGraph::list_drop_helper_name(&ek);
                                 let _ = writeln!(
                                     ctx.body_out,
-                                    "    {} = const.i64 0\n    store %bcast, {}, align 8\n    {} = load.ptr<as0> %bcast, align 8\n    call.void @{}({}, {})",
-                                    z, z, np, lhelper, oldf, np
+                                    "    call.void @{}({})",
+                                    lhelper, oldf
+                                );
+                            }
+                        }
+                        3 => {
+                            if let Some(ck) = ctx
+                                .record_drop_graph
+                                .chan_elem_drop_key(field_tn, ctx.flat_pod_enabled)
+                            {
+                                ctx.needed_rec_drop_helpers
+                                    .insert(RecordDropGraph::chan_drop_root_key(&ck));
+                                let chelper = RecordDropGraph::chan_drop_helper_name(&ck);
+                                let _ = writeln!(
+                                    ctx.body_out,
+                                    "    call.void @{}({})",
+                                    chelper, oldf
                                 );
                             }
                         }

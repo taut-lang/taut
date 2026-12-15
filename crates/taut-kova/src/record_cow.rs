@@ -1770,6 +1770,8 @@ pub(crate) fn compute_unused_owned_block_params(
             let tn = val_ty_names.get(&p.val).map(String::as_str);
             let drop_key = if let Some(ek) = record_drop_graph.list_elem_rec_key(tn, flat_pod_enabled) {
                 Some(super::drop_ir::RecordDropGraph::list_drop_root_key(&ek))
+            } else if let Some(ck) = record_drop_graph.chan_elem_drop_key(tn, flat_pod_enabled) {
+                Some(super::drop_ir::RecordDropGraph::chan_drop_root_key(&ck))
             } else if let Some(desc) = record_drop_graph.descriptor_for(tn) {
                 Some(desc.canonical_name.clone())
             } else if record_drop_graph.is_flat_shell_record(tn) {

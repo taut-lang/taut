@@ -370,10 +370,12 @@ pub fn emit_kir_from_mir(
             compute_dead_return_enum_allocs(f, dead_return_fns.contains(&f.name));
         let freeable_enum_plan = compute_freeable_enum_plan(
             f,
+            &val_tys,
             &val_ty_names,
             &dead_return_enum_allocs,
             &fresh_enum_return_fns,
             &flat_enums,
+            opts.meta.as_ref(),
             uses_taut_rt,
         );
         let (freeable_tuple_loads, moving_tuple_unwraps): (
@@ -658,11 +660,17 @@ pub fn emit_kir_from_mir(
                     || record_drop_graph
                         .list_elem_rec_key(local_ty_names.get(ln).map(String::as_str), &flat_pod_enabled)
                         .is_some()
+                    || record_drop_graph
+                        .chan_elem_drop_key(local_ty_names.get(ln).map(String::as_str), &flat_pod_enabled)
+                        .is_some()
             })
             || exit_free_lists.iter().any(|ln| {
                 record_drop_graph
                     .list_elem_rec_key(local_ty_names.get(ln).map(String::as_str), &flat_pod_enabled)
                     .is_some()
+                    || record_drop_graph
+                        .chan_elem_drop_key(local_ty_names.get(ln).map(String::as_str), &flat_pod_enabled)
+                        .is_some()
             });
         let mut no_ssa_locals = exit_free_lists.clone();
         no_ssa_locals.extend(managed_perceus_locals.iter().cloned());
@@ -1068,6 +1076,7 @@ pub fn emit_kir_from_mir(
             &freeable_enum_plan,
             &fresh_temp_lists,
             &stack_arr_init_set,
+            &escaping_locals,
             &record_drop_graph,
             &flat_pod_enabled,
             opts.meta.as_ref(),
@@ -1323,6 +1332,7 @@ pub fn emit_kir_from_mir(
                                     && !fresh_cow_temp_plan.after_inst.contains_key(&(bb.id, idx))
                                     && !fresh_cow_temp_plan.after_inst_enums.contains_key(&(bb.id, idx))
                                     && !fresh_cow_temp_plan.after_def_discard.contains_key(&(bb.id, idx))
+                                    && !fresh_cow_temp_plan.before_term_cow_drops.contains_key(&bb.id)
                                     && !rec_rc.blocks_tailcall_at(bb.id, idx)
                                     && !(callee == "__i__Int__Ord__cmp" && inline_int_ord_cmp)
                                     && sigs.get(callee).is_some_and(|csig| {
@@ -2043,6 +2053,28 @@ pub fn emit_kir_from_mir(
                 }
                 if emitted_tail {
                     break;
+                }
+                if !is_final_step && uses_taut_rt {
+                    if let Some(cdvs) = fresh_cow_temp_plan.before_term_cow_drops.get(&bb.id) {
+                        for &cv in cdvs {
+                            super::rc_cleanup::emit_drop_fresh_cow_val(
+                                &mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls,
+                                &mut needed_rec_drop_helpers, &record_drop_graph,
+                                &flat_pod_enabled, &emitted_tys, cv,
+                                val_ty_names.get(&cv).map(String::as_str),
+                            );
+                        }
+                    }
+                    if let Some(jdvs) = fresh_cow_temp_plan.jump_edge_cow_drops.get(&bb.id) {
+                        for &cv in jdvs {
+                            super::rc_cleanup::emit_drop_fresh_cow_val(
+                                &mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls,
+                                &mut needed_rec_drop_helpers, &record_drop_graph,
+                                &flat_pod_enabled, &emitted_tys, cv,
+                                val_ty_names.get(&cv).map(String::as_str),
+                            );
+                        }
+                    }
                 }
             }
 

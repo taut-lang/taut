@@ -106,6 +106,18 @@ fn run_via_mir(prog: &Program, report: &taut_verify::CheckReport) -> ExitCode {
     }
 }
 
+fn kova_opt_level_from_env(override_opt: Option<&str>, default: &str) -> String {
+    let raw = override_opt
+        .map(str::to_string)
+        .or_else(|| std::env::var("TAUT_KOVA_OPT").ok())
+        .unwrap_or_else(|| default.to_string());
+    let norm = raw.trim().trim_start_matches('-');
+    match norm {
+        "O0" | "O1" | "O2" | "O3" | "Oz" | "Os" => norm.to_string(),
+        _ => default.to_string(),
+    }
+}
+
 fn run_via_kova(
     prog: &Program,
     report: &taut_verify::CheckReport,
@@ -119,10 +131,11 @@ fn run_via_kova(
         .unwrap_or("taut_run");
     let checked_overflow = !unchecked_overflow
         && std::env::var("TAUT_UNCHECKED_OVERFLOW").as_deref() != Ok("1");
+    let opt_level = kova_opt_level_from_env(None, "O2");
     let cache_dir = taut_syntax::cache::build_cache_dir();
     let base_build_opts = taut_kova::KovaBuildOptions {
         module_name: stem.to_string(),
-        opt_level: "O2".to_string(),
+        opt_level,
         checked_overflow,
         output_kind: taut_kova::KovaOutputKind::Executable,
         print_return_value: true,
@@ -557,12 +570,14 @@ pub(crate) fn cmd_run(args: &[String]) -> ExitCode {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_tests_via_kova(
     pkg: &Path,
     prog: Program,
     report: taut_verify::CheckReport,
     selected: &[String],
     check_leaks: bool,
+    opt_override: Option<&str>,
     cov_out_file: Option<&Path>,
     total_passed: &mut usize,
     total_failed: &mut usize,
@@ -592,9 +607,10 @@ fn run_tests_via_kova(
     let checked_overflow = std::env::var("TAUT_UNCHECKED_OVERFLOW").as_deref() != Ok("1");
     let disk_cache_enabled = std::env::var("TAUT_NO_CACHE").as_deref() != Ok("1")
         && std::env::var("TAUT_NO_DISK_CACHE").as_deref() != Ok("1");
+    let kova_opt = kova_opt_level_from_env(opt_override, "O0");
     let opts = taut_kova::KovaBuildOptions {
         module_name: stem.to_string(),
-        opt_level: "O0".to_string(),
+        opt_level: kova_opt.clone(),
         checked_overflow,
         output_kind: taut_kova::KovaOutputKind::Executable,
         meta: Some(meta),
@@ -623,10 +639,11 @@ fn run_tests_via_kova(
         return;
     }
     println!(
-        "running {} test(s) in `{}` ({} proofs verified, backend=kova)",
+        "running {} test(s) in `{}` ({} proofs verified, backend=kova, opt={})",
         selected.len(),
         pkg.display(),
-        proofs_len
+        proofs_len,
+        kova_opt
     );
     let mut start_idx = 0usize;
     while start_idx < selected.len() {
@@ -955,6 +972,35 @@ pub(crate) fn execute_package_tests(
     total_passed: &mut usize,
     total_failed: &mut usize,
 ) -> Option<BTreeMap<i64, u64>> {
+    execute_package_tests_with_opt(
+        pkg,
+        prog,
+        report,
+        selected,
+        backend,
+        check_leaks,
+        checked_overflow,
+        collect_cov,
+        None,
+        total_passed,
+        total_failed,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_package_tests_with_opt(
+    pkg: &Path,
+    prog: Program,
+    report: &taut_verify::CheckReport,
+    selected: &[String],
+    backend: ExecBackend,
+    check_leaks: bool,
+    checked_overflow: bool,
+    collect_cov: bool,
+    opt_override: Option<&str>,
+    total_passed: &mut usize,
+    total_failed: &mut usize,
+) -> Option<BTreeMap<i64, u64>> {
     let run_aot_cov = |p: &Program, total_p: &mut usize, total_f: &mut usize| -> Option<BTreeMap<i64, u64>> {
         if collect_cov {
             let cov_p = alloc_cov_tmp_path();
@@ -972,12 +1018,12 @@ pub(crate) fn execute_package_tests(
         if collect_cov {
             let cov_p = alloc_cov_tmp_path();
             let _ = fs::remove_file(&cov_p);
-            run_tests_via_kova(pkg, p, report.clone(), selected, check_leaks, Some(&cov_p), total_p, total_f);
+            run_tests_via_kova(pkg, p, report.clone(), selected, check_leaks, opt_override, Some(&cov_p), total_p, total_f);
             let counts = super::coverage::report::parse_cov_counts_file(&cov_p);
             let _ = fs::remove_file(&cov_p);
             Some(counts)
         } else {
-            run_tests_via_kova(pkg, p, report.clone(), selected, check_leaks, None, total_p, total_f);
+            run_tests_via_kova(pkg, p, report.clone(), selected, check_leaks, opt_override, None, total_p, total_f);
             None
         }
     };
@@ -1117,7 +1163,8 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
     let mut exact = false;
     let mut recursive = false;
     let mut workspace_mode = false;
-    let mut check_leaks = true;
+    let mut check_leaks = std::env::var("TAUT_CHECK_LEAKS").as_deref() != Ok("0");
+    let mut opt_override: Option<String> = None;
     let mut backend = ExecBackend::Auto;
     let mut coverage_enabled = false;
     let mut coverage_format = "summary".to_string();
@@ -1177,6 +1224,19 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
             }
             "--no-leak-check" => {
                 check_leaks = false;
+                i += 1;
+            }
+            "--opt" => {
+                if i + 1 < args.len() {
+                    opt_override = Some(args[i + 1].clone());
+                    i += 2;
+                } else {
+                    eprintln!("error: `--opt` requires a level (`O0`, `O1`, `O2`, `O3`, or `Oz`)");
+                    return ExitCode::from(2);
+                }
+            }
+            s if s.starts_with("--opt=") => {
+                opt_override = Some(s["--opt=".len()..].to_string());
                 i += 1;
             }
             "--unchecked-overflow" => {
@@ -1344,7 +1404,7 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
         if coverage_enabled {
             let (inst_prog, site_map) =
                 taut_lower::coverage::instrument_program_for_coverage(&prog, &inst_opts);
-            let counts = execute_package_tests(
+            let counts = execute_package_tests_with_opt(
                 pkg,
                 inst_prog,
                 &report,
@@ -1353,13 +1413,14 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
                 check_leaks,
                 checked_overflow,
                 true,
+                opt_override.as_deref(),
                 &mut total_passed,
                 &mut total_failed,
             )
             .unwrap_or_default();
             cov_report.merge_package_counts(&site_map, &counts);
         } else {
-            let _ = execute_package_tests(
+            let _ = execute_package_tests_with_opt(
                 pkg,
                 prog,
                 &report,
@@ -1368,6 +1429,7 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
                 check_leaks,
                 checked_overflow,
                 false,
+                opt_override.as_deref(),
                 &mut total_passed,
                 &mut total_failed,
             );

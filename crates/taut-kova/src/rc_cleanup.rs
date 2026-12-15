@@ -25,12 +25,11 @@ use super::drop_ir::{
 };
 use super::prep::KovaProgramMeta;
 use super::reclaim::{
-    FreeableEnumPlan, block_always_traps, builtin_arg_is_non_escaping_ro,
-    compute_reachable_block_ids,
+    FreeableEnumPlan, block_always_traps, compute_reachable_block_ids,
 };
 use super::ssa_opt::{visit_inst_uses, visit_term_uses};
 use super::types::*;
-use super::validate::{MvsCowInfo, is_cow_rc_ty, is_non_escaping_readonly_sig};
+use super::validate::{MvsCowInfo, is_cow_rc_ty};
 
 pub(crate) const ENUM_DROP_KEY_PREFIX: &str = "__enum__";
 
@@ -60,6 +59,30 @@ fn list_needs_custom_elem_drop(
     if ebase == "List" || enorm_base == "List" {
         return list_needs_custom_elem_drop(e, flat_pod_enabled, layouts, unboxed_scalar_records);
     }
+    if ebase == "Channel" || enorm_base == "Channel" {
+        return extract_generic_arg(e, "Channel", 0).is_some_and(|ce| {
+            let cs = ce.trim();
+            !matches!(
+                strip_type_generics(cs).as_str(),
+                "Int"
+                    | "Int8"
+                    | "Int16"
+                    | "Int32"
+                    | "Int64"
+                    | "UInt8"
+                    | "UInt16"
+                    | "UInt32"
+                    | "UInt64"
+                    | "Bool"
+                    | "Float"
+                    | "Float32"
+                    | "Float64"
+                    | "Char"
+                    | "Unit"
+                    | "()"
+            )
+        });
+    }
     layouts.is_known_heap_record_or_enum(Some(e), unboxed_scalar_records)
         || layouts.is_known_heap_record_or_enum(Some(&enorm), unboxed_scalar_records)
         || e.starts_with("Tuple[")
@@ -68,8 +91,8 @@ fn list_needs_custom_elem_drop(
 
 /// True iff `list_tn` is `List[Elem]` where `Elem` is a pure `TautObj`-headered COW RC value
 /// (`Text`, `Bytes`, or `List[...]` not needing custom element drop) — EXCLUDING boxed heap
-/// records/enums/tuples and nested `List[List[BoxedRec/Enum]]` (which use `@__kova_drop_list_*`,
-/// so their outer list MUST keep `rc_mask == 0`).
+/// records/enums/tuples, `Channel[Managed]`, and nested `List[List[BoxedRec/Enum]]` (which use
+/// `@__kova_drop_list_*`, so their outer list MUST keep `rc_mask == 0`).
 pub(crate) fn list_elem_is_taut_obj_cow_rc(
     list_tn: Option<&str>,
     flat_pod_enabled: &BTreeSet<String>,
@@ -97,16 +120,31 @@ pub(crate) fn list_elem_is_taut_obj_cow_rc(
     {
         return true;
     }
-    if ebase == "List" || enorm_base == "List" {
-        return !list_needs_custom_elem_drop(e, flat_pod_enabled, layouts, unboxed_scalar_records);
+    if ebase == "List" || enorm_base == "List" || ebase == "Channel" || enorm_base == "Channel" {
+        return !list_needs_custom_elem_drop(tn, flat_pod_enabled, layouts, unboxed_scalar_records);
     }
     is_cow_rc_ty(Some(e), flat_pod_enabled, meta)
         && !layouts.is_known_heap_record_or_enum(Some(ebase.as_str()), unboxed_scalar_records)
 }
 
 /// Builtins guaranteed to allocate a fresh `rc == 1` (or immortal `rc < 0`) `TautObj` COW handle
-/// without ever returning an un-`rc_inc`'d borrowed argument.
+/// without ever returning an un-`rc_inc`'d borrowed argument. Derived directly from `CORE_SYSCALLS`
+/// (`taut_lower::common::lookup_core_syscall`) plus Kova-specific constructor aliases.
 pub(crate) fn is_fresh_cow_builtin(callee: &str) -> bool {
+    if let Some(spec) = taut_lower::common::lookup_core_syscall(callee) {
+        return spec.returns_rc
+            && !taut_lower::common::is_consuming_cow_builtin(callee)
+            && !matches!(
+                callee,
+                "rc_freeze_immortal"
+                    | "__cell_new"
+                    | "chan_recv"
+                    | "chan_try_recv"
+                    | "weak_upgrade"
+            )
+            && !callee.starts_with("simd_")
+            && !callee.starts_with("gpu_shared_");
+    }
     matches!(
         callee,
         "Bytes.new"
@@ -117,30 +155,19 @@ pub(crate) fn is_fresh_cow_builtin(callee: &str) -> bool {
             | "__m__Bytes__with_capacity"
             | "__m__Bytes__filled"
             | "__m__Bytes__zeroed"
-            | "bytes_new"
             | "bytes_new_cap"
             | "bytes_with_capacity"
-            | "bytes_filled"
             | "bytes_zeroed"
             | "bytes_from_text"
-            | "text_to_bytes"
-            | "bytes_to_text"
-            | "bytes_slice"
-            | "bytes_slice_to_text"
-            | "str_concat"
+            | "bytes_copy_slice"
+            | "bytes_to_hex"
+            | "bytes_clone"
             | "text_concat"
             | "__mir_str_concat"
-            | "int_to_text"
-            | "int_fmt_radix"
             | "Text.from_int"
             | "Text.from_float"
             | "Text.from_byte"
             | "Text.from_cstr"
-            | "float_to_text"
-            | "f32_to_text"
-            | "float_fmt_fixed"
-            | "byte_to_text"
-            | "str_slice"
             | "text_slice"
             | "str_replace_all"
             | "text_replace_all"
@@ -149,41 +176,17 @@ pub(crate) fn is_fresh_cow_builtin(callee: &str) -> bool {
             | "str_to_upper"
             | "text_from_cstr"
             | "text_from_bytes"
-            | "cstr_to_text"
-            | "bytes_copy_slice"
-            | "bytes_to_hex"
+            | "text_clone"
             | "__mir_slice"
             | "__mir_format_str"
-            | "buf_finish"
-            | "sys_read_line"
-            | "sys_env"
-            | "sys_cwd"
-            | "sys_read_file"
-            | "sys_exec"
-            | "sys_exec_args"
-            | "sys_exec_stderr"
-            | "sys_fs_read_bytes"
-            | "sys_fs_read_file_bytes"
-            | "sys_fs_read_fd"
-            | "sys_fs_readlinkat"
-            | "sys_random_bytes"
-            | "net_read"
-            | "net_read_text"
-            | "net_udp_recv_from"
-            | "net_udp_last_peer"
             | "List.filled"
             | "list_filled"
-            | "list_slice"
             | "list_clone"
-            | "bytes_clone"
-            | "text_clone"
-            | "mutex_new"
             | "taut_mutex_new"
-            | "chan_new"
-            | "chan_new_bounded"
             | "taut_chan_new"
-            | "atomic_new"
+            | "taut_chan_bounded"
             | "taut_atomic_new"
+            | "taut_weak_new"
     )
 }
 
@@ -667,6 +670,13 @@ pub(crate) struct FreshCowTempPlan {
     /// Borrowed `CowContainer` args passed on `Branch` (`then`, `else`) edges into mixed
     /// fresh+borrowed non-loop `BlockParam`s.
     pub(crate) branch_edge_cow_rc_inc: BTreeMap<BlockId, (Vec<MirVal>, Vec<MirVal>)>,
+    /// Fresh COW temps dropped right before block terminator (AFTER `Return`/`Jump`/`Branch`
+    /// borrowed-child `rc_inc`s!).
+    pub(crate) before_term_cow_drops: BTreeMap<BlockId, Vec<MirVal>>,
+    /// Edge-specific drops on `Jump` edges into multi-predecessor join blocks.
+    pub(crate) jump_edge_cow_drops: BTreeMap<BlockId, Vec<MirVal>>,
+    /// Edge-specific drops on `Branch` (`then`, `else`) edges into multi-predecessor join blocks.
+    pub(crate) branch_edge_cow_drops: BTreeMap<BlockId, (Vec<MirVal>, Vec<MirVal>)>,
 }
 
 #[derive(Debug, Default)]
@@ -940,6 +950,7 @@ pub(crate) fn compute_fresh_cow_temp_plan(
     freeable_enum_plan: &FreeableEnumPlan,
     fresh_temp_lists: &BTreeSet<MirVal>,
     stack_array_init_allocs: &BTreeSet<MirVal>,
+    escaping_locals: &BTreeSet<String>,
     record_drop_graph: &RecordDropGraph,
     flat_pod_enabled: &BTreeSet<String>,
     meta: Option<&KovaProgramMeta>,
@@ -953,9 +964,8 @@ pub(crate) fn compute_fresh_cow_temp_plan(
     plan.branch_edge_cow_rc_inc = pre_promoted.branch_edge_cow_rc_inc.clone();
 
     // Enum reclamation is handled uniformly by `RecRcPlan` + `FreeableEnumPlan`; keep
-    // `FreshCowTempPlan` strictly for `TautObj` COW temporaries (`Text`/`Bytes`/`List`).
+    // `FreshCowTempPlan` strictly for `TautObj` COW temporaries (`Text`/`Bytes`/`List`/`Channel`).
     let _ = (fresh_enum_return_fns, freeable_enum_plan, record_drop_graph);
-    let enum_def_site: BTreeMap<MirVal, BlockId> = BTreeMap::new();
     let mut total_uses: BTreeMap<MirVal, usize> = BTreeMap::new();
     for bb in &f.blocks {
         for inst in &bb.insts {
@@ -1185,352 +1195,20 @@ pub(crate) fn compute_fresh_cow_temp_plan(
         }
     }
 
-    if cow_def_site.is_empty() && enum_def_site.is_empty() {
-        return plan;
-    }
-
-    let mut bad: BTreeSet<MirVal> = BTreeSet::new();
-    let mut use_blocks: BTreeMap<MirVal, BTreeSet<BlockId>> = BTreeMap::new();
-    let mut all_use_blocks: BTreeMap<MirVal, BTreeSet<BlockId>> = BTreeMap::new();
-    let mut non_ro_use_blocks: BTreeMap<MirVal, BTreeSet<BlockId>> = BTreeMap::new();
-    let mut last_use_in_bb: BTreeMap<(MirVal, BlockId), usize> = BTreeMap::new();
-    let mut used_any: BTreeSet<MirVal> = BTreeSet::new();
-    let mut note_use = |v: MirVal, bid: BlockId, ii: usize, ro: bool| {
-        if !cow_def_site.contains_key(&v) && !enum_def_site.contains_key(&v) {
-            return;
-        }
-        used_any.insert(v);
-        all_use_blocks.entry(v).or_default().insert(bid);
-        if !ro {
-            bad.insert(v);
-            non_ro_use_blocks.entry(v).or_default().insert(bid);
-        } else {
-            use_blocks.entry(v).or_default().insert(bid);
-            last_use_in_bb.insert((v, bid), ii);
-        }
-    };
-
-    for bb in &f.blocks {
-        for (ii, inst) in bb.insts.iter().enumerate() {
-            match inst {
-                MirInst::BinOp { op, lhs, rhs, .. } => {
-                    let ro = matches!(
-                        op.as_str(),
-                        "Concat" | "Eq" | "Ne" | "Lt" | "Le" | "Gt" | "Ge"
-                    );
-                    note_use(*lhs, bb.id, ii, ro);
-                    note_use(*rhs, bb.id, ii, ro);
-                }
-                MirInst::LoadIndex {
-                    dst, target, index, ..
-                } => {
-                    // DEF-134: only scalar element loads are safe (loading a borrowed Ptr
-                    // child could outlive dropping `target`!).
-                    let scalar_elem = val_tys.get(dst).copied().unwrap_or(KirScalar::I64)
-                        != KirScalar::Ptr;
-                    note_use(*target, bb.id, ii, scalar_elem);
-                    note_use(*index, bb.id, ii, true);
-                }
-                MirInst::Call {
-                    dst, callee, args, ..
-                } => {
-                    let wb_idxs: BTreeSet<usize> = f
-                        .call_inout_writebacks
-                        .get(dst)
-                        .map(|ps| ps.iter().map(|(i, _)| *i).collect())
-                        .unwrap_or_default();
-                    let csig_opt = sigs.get(callee);
-                    for (ai, a) in args.iter().enumerate() {
-                        let shell_ro_enum = enum_def_site.contains_key(a)
-                            && record_drop_graph
-                                .enum_is_shell_ro_safe(val_ty_names.get(a).map(String::as_str))
-                            && csig_opt.is_some_and(|csig| {
-                                !csig.inout_indices.contains(&ai)
-                                    && csig.param_is_shell_non_escaping_ro(ai)
-                            });
-                        let ro = !wb_idxs.contains(&ai)
-                            && (builtin_arg_is_non_escaping_ro(callee, ai)
-                                || shell_ro_enum
-                                || csig_opt.is_some_and(|csig| {
-                                    !csig.inout_indices.contains(&ai)
-                                        && (csig.uses_borrowed_cow_params
-                                            || is_non_escaping_readonly_sig(csig)
-                                            || csig.param_is_non_escaping_ro(ai))
-                                }));
-                        note_use(*a, bb.id, ii, ro);
-                    }
-                }
-                MirInst::MethodCall {
-                    dst,
-                    receiver,
-                    method,
-                    args,
-                    inout_slot,
-                    inout_field,
-                    ..
-                } => {
-                    let wb_idxs: BTreeSet<usize> = f
-                        .call_inout_writebacks
-                        .get(dst)
-                        .map(|ps| ps.iter().map(|(i, _)| *i).collect())
-                        .unwrap_or_default();
-                    let msig = resolve_method_sig(
-                        sigs,
-                        val_ty_names.get(receiver).map(String::as_str),
-                        method,
-                    );
-                    let recv_shell_ro_enum = enum_def_site.contains_key(receiver)
-                        && record_drop_graph
-                            .enum_is_shell_ro_safe(val_ty_names.get(receiver).map(String::as_str))
-                        && msig.is_some_and(|s| {
-                            !s.inout_indices.contains(&0) && s.param_is_shell_non_escaping_ro(0)
-                        });
-                    let recv_ro = inout_slot.is_none()
-                        && inout_field.is_none()
-                        && !wb_idxs.contains(&0)
-                        && (is_readonly_method_name(method)
-                            || is_fresh_cow_method(method)
-                            || (msig.is_none()
-                                && super::reclaim::builtin_method_arg_is_non_escaping_ro(
-                                    method, 0,
-                                ))
-                            || recv_shell_ro_enum
-                            || msig.is_some_and(|s| {
-                                !s.inout_indices.contains(&0)
-                                    && (s.uses_borrowed_cow_params
-                                        || is_non_escaping_readonly_sig(s)
-                                        || s.param_is_non_escaping_ro(0))
-                            }));
-                    note_use(*receiver, bb.id, ii, recv_ro);
-                    for (ai, a) in args.iter().enumerate() {
-                        let arg_ro_builtin = msig.is_none()
-                            && super::reclaim::builtin_method_arg_is_non_escaping_ro(
-                                method,
-                                1 + ai,
-                            );
-                        let arg_shell_ro_enum = enum_def_site.contains_key(a)
-                            && record_drop_graph
-                                .enum_is_shell_ro_safe(val_ty_names.get(a).map(String::as_str))
-                            && msig.is_some_and(|s| {
-                                !s.inout_indices.contains(&(1 + ai))
-                                    && s.param_is_shell_non_escaping_ro(1 + ai)
-                            });
-                        let aro = !wb_idxs.contains(&(1 + ai))
-                            && (is_readonly_method_name(method)
-                                || arg_ro_builtin
-                                || arg_shell_ro_enum
-                                || msig.is_some_and(|s| {
-                                    !s.inout_indices.contains(&(1 + ai))
-                                        && (s.uses_borrowed_cow_params
-                                            || is_non_escaping_readonly_sig(s)
-                                            || s.param_is_non_escaping_ro(1 + ai))
-                                }));
-                        note_use(*a, bb.id, ii, aro);
-                    }
-                }
-                _ => {
-                    visit_inst_uses(inst, |v| note_use(v, bb.id, ii, false));
-                }
-            }
-        }
-        visit_term_uses(&bb.term, |v| note_use(v, bb.id, 0, false));
-    }
-
-    // 1. `0`-use discarded fresh COW values -> drop immediately after def (or block entry for BlockParam).
-    for (&v, &(dbid, dii_opt)) in &cow_def_site {
-        if !used_any.contains(&v) {
-            if let Some(dii) = dii_opt {
-                plan.after_def_discard.insert((dbid, dii), v);
-            } else {
-                let entry = plan.on_branch_entry.entry(dbid).or_default();
-                if !entry.contains(&v) {
-                    entry.push(v);
-                }
-            }
-        }
-    }
-
-    // 2. RO-only used fresh COW values & non-POD enums -> drop at last use + dead-branch entries.
-    let mut pred_count: BTreeMap<BlockId, usize> = BTreeMap::new();
-    let succs: BTreeMap<BlockId, Vec<BlockId>> = f
-        .blocks
-        .iter()
-        .map(|b| {
-            let ss = match &b.term {
-                MirTerminator::Jump { target, .. } => vec![*target],
-                MirTerminator::Branch {
-                    then_bb, else_bb, ..
-                } => vec![*then_bb, *else_bb],
-                _ => Vec::new(),
-            };
-            for &s in &ss {
-                *pred_count.entry(s).or_insert(0) += 1;
-            }
-            (b.id, ss)
-        })
-        .collect();
-
-    let is_live_from = |starts: &[BlockId], def_bb: BlockId, ubs: &BTreeSet<BlockId>| -> bool {
-        let mut visited: BTreeSet<BlockId> = BTreeSet::new();
-        let mut stack: Vec<BlockId> = starts.to_vec();
-        while let Some(cur) = stack.pop() {
-            if cur == def_bb || !visited.insert(cur) {
-                continue;
-            }
-            if ubs.contains(&cur) {
-                return true;
-            }
-            if let Some(ns) = succs.get(&cur) {
-                stack.extend(ns.iter().copied());
-            }
-        }
-        false
-    };
-
-    for bb in &f.blocks {
-        let mut dropped_in_bb: BTreeSet<MirVal> = BTreeSet::new();
-        for (&(v, ub), &last_ii) in &last_use_in_bb {
-            if ub != bb.id || bad.contains(&v) {
-                continue;
-            }
-            let (def_bb, is_enum) = if let Some(&(db, _)) = cow_def_site.get(&v) {
-                (db, false)
-            } else if let Some(&db) = enum_def_site.get(&v) {
-                (db, true)
-            } else {
-                continue;
-            };
-            let ss = succs.get(&bb.id).map(Vec::as_slice).unwrap_or(&[]);
-            if !is_live_from(ss, def_bb, &use_blocks[&v]) {
-                let target_map = if is_enum {
-                    &mut plan.after_inst_enums
-                } else {
-                    &mut plan.after_inst
-                };
-                let entry = target_map.entry((bb.id, last_ii)).or_default();
-                if !entry.contains(&v) {
-                    entry.push(v);
-                }
-                dropped_in_bb.insert(v);
-            }
-        }
-        if let MirTerminator::Branch {
-            then_bb, else_bb, ..
-        } = &bb.term
-            && then_bb != else_bb
-        {
-            for (&(v, ub), _) in &last_use_in_bb {
-                if ub != bb.id || bad.contains(&v) || dropped_in_bb.contains(&v) {
-                    continue;
-                }
-                let (def_bb, is_enum) = if let Some(&(db, _)) = cow_def_site.get(&v) {
-                    (db, false)
-                } else if let Some(&db) = enum_def_site.get(&v) {
-                    (db, true)
-                } else {
-                    continue;
-                };
-                let ubs = &use_blocks[&v];
-                let then_live = is_live_from(&[*then_bb], def_bb, ubs);
-                let else_live = is_live_from(&[*else_bb], def_bb, ubs);
-                let target_map = if is_enum {
-                    &mut plan.on_branch_entry_enums
-                } else {
-                    &mut plan.on_branch_entry
-                };
-                if then_live && !else_live && pred_count.get(else_bb) == Some(&1) {
-                    let entry = target_map.entry(*else_bb).or_default();
-                    if !entry.contains(&v) {
-                        entry.push(v);
-                    }
-                } else if else_live && !then_live && pred_count.get(then_bb) == Some(&1) {
-                    let entry = target_map.entry(*then_bb).or_default();
-                    if !entry.contains(&v) {
-                        entry.push(v);
-                    }
-                }
-            }
-        }
-    }
-
-    // 3. Owning-consumed fresh COW temps (`bad`) that die on an early-exit branch before
-    //    reaching their consumer (e.g. `Rec { name = "a" ++ "b", xs = [1, 2], n = may_fail()? }`):
-    //    walk single-pred unconsumed blocks from `def_bb` and drop on dead branch entries.
-    let bb_by_id: BTreeMap<BlockId, &taut_mir::BasicBlock> =
-        f.blocks.iter().map(|b| (b.id, b)).collect();
-    for (&v, &(def_bb, _)) in &cow_def_site {
-        if !bad.contains(&v) {
-            continue;
-        }
-        let Some(all_ubs) = all_use_blocks.get(&v) else {
-            continue;
-        };
-        let non_ro_ubs = non_ro_use_blocks.get(&v);
-        if non_ro_ubs.is_some_and(|s| s.contains(&def_bb)) {
-            continue;
-        }
-        let mut work = vec![def_bb];
-        let mut visited: BTreeSet<BlockId> = BTreeSet::new();
-        while let Some(cur) = work.pop() {
-            if !visited.insert(cur) {
-                continue;
-            }
-            if cur != def_bb {
-                if pred_count.get(&cur) != Some(&1)
-                    || non_ro_ubs.is_some_and(|s| s.contains(&cur))
-                {
-                    continue;
-                }
-            }
-            let Some(cur_blk) = bb_by_id.get(&cur) else {
-                continue;
-            };
-            match &cur_blk.term {
-                MirTerminator::Jump { target, .. } => {
-                    if *target != def_bb {
-                        work.push(*target);
-                    }
-                }
-                MirTerminator::Branch {
-                    then_bb, else_bb, ..
-                } if then_bb != else_bb => {
-                    let then_live = is_live_from(&[*then_bb], def_bb, all_ubs);
-                    let else_live = is_live_from(&[*else_bb], def_bb, all_ubs);
-                    if then_live && !else_live && pred_count.get(else_bb) == Some(&1) {
-                        let entry = plan.on_branch_entry.entry(*else_bb).or_default();
-                        if !entry.contains(&v) {
-                            entry.push(v);
-                        }
-                        if *then_bb != def_bb {
-                            work.push(*then_bb);
-                        }
-                    } else if else_live && !then_live && pred_count.get(then_bb) == Some(&1) {
-                        let entry = plan.on_branch_entry.entry(*then_bb).or_default();
-                        if !entry.contains(&v) {
-                            entry.push(v);
-                        }
-                        if *else_bb != def_bb {
-                            work.push(*else_bb);
-                        }
-                    } else if then_live && else_live {
-                        if *then_bb != def_bb {
-                            work.push(*then_bb);
-                        }
-                        if *else_bb != def_bb {
-                            work.push(*else_bb);
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
+    super::borrow_release::plan_fresh_cow_drops(
+        f,
+        sigs,
+        val_ty_names,
+        &cow_def_site,
+        escaping_locals,
+        &mut plan,
+    );
 
     plan
 }
 
 /// Emit a drop call for a fresh SSA COW value (`@__kova_drop_list_<Rec>` for `List[BoxedRec]`,
-/// otherwise `@kova_taut_rc_dec`).
+/// `@__kova_drop_chan_<Elem>` for `Channel[Managed]`, otherwise `@kova_taut_rc_dec`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_drop_fresh_cow_val(
     body_out: &mut String,
@@ -1554,15 +1232,12 @@ pub(crate) fn emit_drop_fresh_cow_val(
     );
     if let Some(ek) = record_drop_graph.list_elem_rec_key(val_tn, flat_pod_enabled) {
         needed_rec_drop_helpers.insert(RecordDropGraph::list_drop_root_key(&ek));
-        *used_bcast = true;
-        let z = next_tmp("fcz");
-        let np = next_tmp("fcnp");
         let lhelper = RecordDropGraph::list_drop_helper_name(&ek);
-        let _ = writeln!(
-            body_out,
-            "    {} = const.i64 0\n    store %bcast, {}, align 8\n    {} = load.ptr<as0> %bcast, align 8\n    call.void @{}({}, {})",
-            z, z, np, lhelper, preg, np
-        );
+        let _ = writeln!(body_out, "    call.void @{}({})", lhelper, preg);
+    } else if let Some(ck) = record_drop_graph.chan_elem_drop_key(val_tn, flat_pod_enabled) {
+        needed_rec_drop_helpers.insert(RecordDropGraph::chan_drop_root_key(&ck));
+        let chelper = RecordDropGraph::chan_drop_helper_name(&ck);
+        let _ = writeln!(body_out, "    call.void @{}({})", chelper, preg);
     } else {
         extern_decls.insert(
             "kova_taut_rc_dec".to_string(),
@@ -1577,6 +1252,7 @@ pub(crate) fn emit_drop_fresh_cow_val(
 pub(crate) enum EnumPayloadDropKind {
     Cow,
     ListRec(String),
+    Chan(String),
     Rec(String),
     Enum(String),
 }
@@ -1633,6 +1309,8 @@ pub(crate) fn populate_graph_enum_descriptors(
                 continue;
             }
             if let Some(elem) = extract_generic_arg(&cur, "List", 0) {
+                stack.push(elem.trim().to_string());
+            } else if let Some(elem) = extract_generic_arg(&cur, "Channel", 0) {
                 stack.push(elem.trim().to_string());
             } else if let Some(elems) = extract_tuple_elem_types(&cur) {
                 for et in elems {
@@ -1707,6 +1385,7 @@ pub(crate) fn populate_graph_enum_descriptors(
             }
             let mut eslots: Vec<(usize, String)> = Vec::new();
             let mut list_enum_slots: Vec<(usize, String)> = Vec::new();
+            let mut chan_slots: Vec<(usize, String)> = Vec::new();
             let mut tuple_slots: Vec<(usize, String)> = Vec::new();
             for (slot, (_, fty)) in fields.iter().enumerate() {
                 let ft = fty.trim();
@@ -1718,13 +1397,19 @@ pub(crate) fn populate_graph_enum_descriptors(
                     } else {
                         tuple_slots.push((slot, FLAT_SHELL_DROP_KEY.to_string()));
                     }
-                } else if is_cow_rc_ty(Some(ft), flat_pod_enabled, Some(m))
-                    && let Some(lkey) = graph.list_elem_rec_key(Some(ft), flat_pod_enabled)
-                {
-                    list_enum_slots.push((slot, lkey));
+                } else if is_cow_rc_ty(Some(ft), flat_pod_enabled, Some(m)) {
+                    if let Some(lkey) = graph.list_elem_rec_key(Some(ft), flat_pod_enabled) {
+                        list_enum_slots.push((slot, lkey));
+                    } else if let Some(ckey) = graph.chan_elem_drop_key(Some(ft), flat_pod_enabled) {
+                        chan_slots.push((slot, ckey));
+                    }
                 }
             }
-            if eslots.is_empty() && list_enum_slots.is_empty() && tuple_slots.is_empty() {
+            if eslots.is_empty()
+                && list_enum_slots.is_empty()
+                && chan_slots.is_empty()
+                && tuple_slots.is_empty()
+            {
                 continue;
             }
             if let Some(desc) = graph.descriptors.get_mut(rname) {
@@ -1733,6 +1418,12 @@ pub(crate) fn populate_graph_enum_descriptors(
                     desc.cow_slots.retain(|&s| s != slot);
                     if !desc.list_rec_slots.iter().any(|(s, _)| *s == slot) {
                         desc.list_rec_slots.push((slot, lkey));
+                    }
+                }
+                for (slot, ckey) in chan_slots {
+                    desc.cow_slots.retain(|&s| s != slot);
+                    if !desc.chan_slots.iter().any(|(s, _)| *s == slot) {
+                        desc.chan_slots.push((slot, ckey));
                     }
                 }
                 for (slot, tkey) in tuple_slots {
@@ -1750,6 +1441,7 @@ pub(crate) fn populate_graph_enum_descriptors(
                         helper_name,
                         cow_slots: Vec::new(),
                         list_rec_slots: list_enum_slots,
+                        chan_slots,
                         nested_rec_slots: tuple_slots,
                         enum_slots: eslots,
                     },
@@ -1789,6 +1481,7 @@ pub(crate) fn populate_graph_enum_descriptors(
                             helper_name,
                             cow_slots: Vec::new(),
                             list_rec_slots: Vec::new(),
+                            chan_slots: Vec::new(),
                             nested_rec_slots: nslots,
                             enum_slots: Vec::new(),
                         },
@@ -1880,6 +1573,7 @@ fn resolve_or_insert_tuple_drop_descriptor(
     }
     let mut cows = Vec::new();
     let mut list_recs = Vec::new();
+    let mut chans = Vec::new();
     let mut nested = Vec::new();
     let mut eslots = Vec::new();
     for (slot, ety) in elems.iter().enumerate() {
@@ -1887,6 +1581,20 @@ fn resolve_or_insert_tuple_drop_descriptor(
         if is_cow_rc_ty(Some(ets), flat_pod_enabled, meta) {
             if let Some(ek) = record_drop_graph.list_elem_rec_key(Some(ets), flat_pod_enabled) {
                 list_recs.push((slot, ek));
+            } else if let Some(ck) = record_drop_graph.chan_elem_drop_key(Some(ets), flat_pod_enabled) {
+                chans.push((slot, ck));
+            } else if let Some(ce) = extract_generic_arg(ets, "Channel", 0)
+                && let Some(ekey) = resolve_or_insert_enum_drop_descriptor(
+                    enum_descs,
+                    tuple_descs,
+                    ce.trim(),
+                    record_drop_graph,
+                    layouts,
+                    flat_pod_enabled,
+                    meta,
+                )
+            {
+                chans.push((slot, ekey));
             } else if let Some(le) = extract_generic_arg(ets, "List", 0)
                 && let Some(ekey) = resolve_or_insert_enum_drop_descriptor(
                     enum_descs,
@@ -1904,8 +1612,6 @@ fn resolve_or_insert_tuple_drop_descriptor(
             }
         } else if let Some(desc) = record_drop_graph.descriptor_for(Some(ets)) {
             nested.push((slot, desc.canonical_name.clone()));
-        } else if record_drop_graph.is_flat_shell_record(Some(ets)) {
-            nested.push((slot, FLAT_SHELL_DROP_KEY.to_string()));
         } else if let Some(tkey) = resolve_or_insert_tuple_drop_descriptor(
             enum_descs,
             tuple_descs,
@@ -1916,6 +1622,8 @@ fn resolve_or_insert_tuple_drop_descriptor(
             meta,
         ) {
             nested.push((slot, tkey));
+        } else if record_drop_graph.is_flat_shell_record(Some(ets)) {
+            nested.push((slot, FLAT_SHELL_DROP_KEY.to_string()));
         } else if let Some(ekey) = resolve_or_insert_enum_drop_descriptor(
             enum_descs,
             tuple_descs,
@@ -1928,7 +1636,7 @@ fn resolve_or_insert_tuple_drop_descriptor(
             eslots.push((slot, ekey));
         }
     }
-    if cows.is_empty() && list_recs.is_empty() && nested.is_empty() && eslots.is_empty() {
+    if cows.is_empty() && list_recs.is_empty() && chans.is_empty() && nested.is_empty() && eslots.is_empty() {
         return None;
     }
     let helper_name = format!("__kova_drop_tuple_{}", sanitize_ident(&canon_tup));
@@ -1939,6 +1647,7 @@ fn resolve_or_insert_tuple_drop_descriptor(
             helper_name,
             cow_slots: cows,
             list_rec_slots: list_recs,
+            chan_slots: chans,
             nested_rec_slots: nested,
             enum_slots: eslots,
         },
@@ -2034,6 +1743,20 @@ pub(crate) fn resolve_or_insert_enum_drop_descriptor(
             if is_cow_rc_ty(Some(fts), flat_pod_enabled, meta) {
                 if let Some(ek) = record_drop_graph.list_elem_rec_key(Some(fts), flat_pod_enabled) {
                     drops.push((fi, EnumPayloadDropKind::ListRec(ek)));
+                } else if let Some(ck) = record_drop_graph.chan_elem_drop_key(Some(fts), flat_pod_enabled) {
+                    drops.push((fi, EnumPayloadDropKind::Chan(ck)));
+                } else if let Some(ce) = extract_generic_arg(fts, "Channel", 0)
+                    && let Some(ekey) = resolve_or_insert_enum_drop_descriptor(
+                        enum_descs,
+                        tuple_descs,
+                        ce.trim(),
+                        record_drop_graph,
+                        layouts,
+                        flat_pod_enabled,
+                        meta,
+                    )
+                {
+                    drops.push((fi, EnumPayloadDropKind::Chan(ekey)));
                 } else if let Some(elem) = extract_generic_arg(fts, "List", 0)
                     && let Some(ekey) = resolve_or_insert_enum_drop_descriptor(
                         enum_descs,
@@ -2051,8 +1774,6 @@ pub(crate) fn resolve_or_insert_enum_drop_descriptor(
                 }
             } else if let Some(desc) = record_drop_graph.descriptor_for(Some(fts)) {
                 drops.push((fi, EnumPayloadDropKind::Rec(desc.canonical_name.clone())));
-            } else if record_drop_graph.is_flat_shell_record(Some(fts)) {
-                drops.push((fi, EnumPayloadDropKind::Rec(FLAT_SHELL_DROP_KEY.to_string())));
             } else if let Some(tkey) = resolve_or_insert_tuple_drop_descriptor(
                 enum_descs,
                 tuple_descs,
@@ -2063,6 +1784,8 @@ pub(crate) fn resolve_or_insert_enum_drop_descriptor(
                 meta,
             ) {
                 drops.push((fi, EnumPayloadDropKind::Rec(tkey)));
+            } else if record_drop_graph.is_flat_shell_record(Some(fts)) {
+                drops.push((fi, EnumPayloadDropKind::Rec(FLAT_SHELL_DROP_KEY.to_string())));
             } else if let Some(ekey) = resolve_or_insert_enum_drop_descriptor(
                 enum_descs,
                 tuple_descs,
@@ -2132,14 +1855,6 @@ pub(crate) fn emit_enum_drop_helper(
          \x20   %tag = load.i64 %p, align 8\n",
     );
 
-    let needs_null_keep = desc.variant_arms.iter().any(|(_, ds)| {
-        ds.iter()
-            .any(|(_, k)| matches!(k, EnumPayloadDropKind::ListRec(_)))
-    });
-    if needs_null_keep {
-        out.push_str("    store %b, %z, align 8\n    %lnp = load.ptr<as0> %b, align 8\n");
-    }
-
     for (ai, (vtag, drops)) in desc.variant_arms.iter().enumerate() {
         let hit_lbl = format!("arm_hit_{}", ai);
         let next_lbl = if ai + 1 == desc.variant_arms.len() {
@@ -2171,8 +1886,16 @@ pub(crate) fn emit_enum_drop_helper(
                     let lhelper = RecordDropGraph::list_drop_helper_name(ek);
                     let _ = writeln!(
                         out,
-                        "    call.void @{}(%ev_{}_{}, %lnp)",
+                        "    call.void @{}(%ev_{}_{})",
                         lhelper, ai, di
+                    );
+                }
+                EnumPayloadDropKind::Chan(ck) => {
+                    let chelper = RecordDropGraph::chan_drop_helper_name(ck);
+                    let _ = writeln!(
+                        out,
+                        "    call.void @{}(%ev_{}_{})",
+                        chelper, ai, di
                     );
                 }
                 EnumPayloadDropKind::Rec(rk) => {

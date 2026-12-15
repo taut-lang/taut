@@ -75,6 +75,15 @@ pub(crate) fn builtin_arg_is_non_escaping_ro(callee: &str, arg_idx: usize) -> bo
         | "list_clone"
         | "bytes_clone"
         | "text_clone"
+        | "bytes_ptr"
+        | "__kova_bytes_data_ptr"
+        | "kova_taut_bytes_data_ptr"
+        | "list_data_ptr"
+        | "__kova_list_data_ptr"
+        | "kova_taut_list_data_ptr"
+        | "text_cstr_ptr"
+        | "__kova_text_cstr_ptr"
+        | "kova_taut_text_cstr_ptr"
         | "text_as_cstr_ptr"
         | "cstr_to_text"
         | "print"
@@ -121,7 +130,14 @@ pub(crate) fn builtin_arg_is_non_escaping_ro(callee: &str, arg_idx: usize) -> bo
         | "chan_close"
         | "chan_is_closed"
         | "chan_len"
+        | "weak_new"
+        | "weak_upgrade"
+        | "weak_is_alive"
+        | "taut_weak_new"
+        | "taut_weak_upgrade"
+        | "taut_weak_is_alive"
         | "__mir_format_str" => arg_idx == 0,
+        "list_filled" | "List.filled" => arg_idx == 1,
         _ => false,
     }
 }
@@ -1413,12 +1429,15 @@ pub(crate) struct FreeableEnumPlan {
 
 /// Compute exact reclamation sites for non-escaping freshly heap-allocated enums across both
 /// payload-unwrapping (`EnumFieldLoad`) and tag-only (`EnumTagEq` / `Ok(())` / `None`) paths.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn compute_freeable_enum_plan(
     f: &MirFunction,
+    val_tys: &BTreeMap<MirVal, KirScalar>,
     val_ty_names: &BTreeMap<MirVal, String>,
     dead_return_enum_allocs: &BTreeSet<MirVal>,
     fresh_enum_return_fns: &BTreeSet<String>,
     flat_enums: &FlatEnumRegistry,
+    meta: Option<&KovaProgramMeta>,
     uses_taut_rt: bool,
 ) -> FreeableEnumPlan {
     let mut plan = FreeableEnumPlan::default();
@@ -1463,13 +1482,25 @@ pub(crate) fn compute_freeable_enum_plan(
     let mut bad: BTreeSet<MirVal> = BTreeSet::new();
     let mut use_blocks: BTreeMap<MirVal, BTreeSet<BlockId>> = BTreeMap::new();
     let mut last_use_in_bb: BTreeMap<(MirVal, BlockId), usize> = BTreeMap::new();
+    let mut val_use_counts: BTreeMap<MirVal, usize> = BTreeMap::new();
+    let mut target_enum_loads_in_bb: BTreeMap<(BlockId, MirVal), usize> = BTreeMap::new();
     for bb in &f.blocks {
         for (ii, inst) in bb.insts.iter().enumerate() {
+            visit_inst_uses(inst, |v| {
+                *val_use_counts.entry(v).or_insert(0) += 1;
+            });
             match inst {
-                MirInst::EnumTagEq { target, .. } | MirInst::EnumFieldLoad { target, .. } => {
+                MirInst::EnumTagEq { target, .. } => {
                     if def_bb_of.contains_key(target) {
                         use_blocks.entry(*target).or_default().insert(bb.id);
                         last_use_in_bb.insert((*target, bb.id), ii);
+                    }
+                }
+                MirInst::EnumFieldLoad { target, .. } => {
+                    if def_bb_of.contains_key(target) {
+                        use_blocks.entry(*target).or_default().insert(bb.id);
+                        last_use_in_bb.insert((*target, bb.id), ii);
+                        *target_enum_loads_in_bb.entry((bb.id, *target)).or_insert(0) += 1;
                     }
                 }
                 _ => {
@@ -1482,6 +1513,7 @@ pub(crate) fn compute_freeable_enum_plan(
             }
         }
         visit_term_uses(&bb.term, |v| {
+            *val_use_counts.entry(v).or_insert(0) += 1;
             if def_bb_of.contains_key(&v) {
                 bad.insert(v);
             }
@@ -1521,6 +1553,52 @@ pub(crate) fn compute_freeable_enum_plan(
         }
         false
     };
+
+    // Exclude any enum whose `EnumFieldLoad` extracts a borrowed (non-moving) `Ptr` payload
+    // (e.g. nested pattern `Ok(JInt(n))` or multi-use/multi-field unwrap): hand it to `RecRcPlan`,
+    // which tracks transitive `borrowed_parents` so the parent enum is never dropped while a
+    // borrowed child payload is still live!
+    let enum_has_at_most_one_field = |tn_opt: Option<&str>| -> bool {
+        let Some(tn) = tn_opt else {
+            return false;
+        };
+        let base = strip_type_generics(tn);
+        if matches!(base.as_str(), "Option" | "Result") {
+            return true;
+        }
+        let Some(m) = meta else {
+            return false;
+        };
+        let mut saw_any = false;
+        for ((ename, _), flds) in &m.enum_variant_fields {
+            if *ename == base || strip_type_generics(ename) == base {
+                saw_any = true;
+                if flds.len() > 1 {
+                    return false;
+                }
+            }
+        }
+        saw_any
+    };
+    for bb in &f.blocks {
+        let ss = succs.get(&bb.id).map(Vec::as_slice).unwrap_or(&[]);
+        for (ii, inst) in bb.insts.iter().enumerate() {
+            if let MirInst::EnumFieldLoad { dst, target, .. } = inst
+                && let Some(&def_bb) = def_bb_of.get(target)
+                && !bad.contains(target)
+                && val_tys.get(dst) == Some(&KirScalar::Ptr)
+            {
+                let is_moving_shell_free = last_use_in_bb.get(&(*target, bb.id)) == Some(&ii)
+                    && !is_live_from(ss, def_bb, &use_blocks[target])
+                    && val_use_counts.get(dst).copied().unwrap_or(0) <= 1
+                    && target_enum_loads_in_bb.get(&(bb.id, *target)).copied().unwrap_or(0) == 1
+                    && enum_has_at_most_one_field(val_ty_names.get(target).map(String::as_str));
+                if !is_moving_shell_free {
+                    bad.insert(*target);
+                }
+            }
+        }
+    }
 
     for bb in &f.blocks {
         let mut freed_in_bb: BTreeSet<MirVal> = BTreeSet::new();

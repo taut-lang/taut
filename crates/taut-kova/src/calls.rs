@@ -570,64 +570,22 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                                 opts.meta.as_ref(),
                                             );
                                         if uses_taut_rt && !use_rc_fill {
-                                            let vtn = val_ty_names.get(&args[1]).map(String::as_str);
-                                            if is_rc_rec_or_enum_ty(
-                                                vtn,
+                                            super::rec_rc::emit_list_filled_elem_retain(
+                                                &mut body_out,
+                                                &mut next_tmp,
+                                                &mut used_bcast,
+                                                &mut split_counter,
+                                                &mut extern_decls,
+                                                emitted_tys,
                                                 layouts,
                                                 unboxed_scalar_records,
                                                 flat_pod_enabled,
                                                 opts.meta.as_ref(),
-                                            ) {
-                                                // `List.filled(n, val)` duplicates `val` into `n` owned slots;
-                                                // bump `val[-8] += n` iff `n > 0 && val != NULL && val[-8] > 0`.
-                                                let sid = split_counter;
-                                                split_counter += 1;
-                                                let nz_lbl = format!("lfill_nz_{}_{}", bb.id.0, sid);
-                                                let inc_lbl = format!("lfill_inc_{}_{}", bb.id.0, sid);
-                                                let dn_lbl = format!("lfill_dn_{}_{}", bb.id.0, sid);
-                                                let nreg = coerce_reg(
-                                                    &mut body_out,
-                                                    &mut next_tmp,
-                                                    &mut used_bcast,
-                                                    reg_name(args[0]),
-                                                    emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::I64),
-                                                    KirScalar::I64,
-                                                );
-                                                let vreg = reg_name(args[1]);
-                                                let vi = coerce_reg(
-                                                    &mut body_out,
-                                                    &mut next_tmp,
-                                                    &mut used_bcast,
-                                                    vreg.clone(),
-                                                    KirScalar::Ptr,
-                                                    KirScalar::I64,
-                                                );
-                                                let z0 = next_tmp("lfz");
-                                                let pos_n = next_tmp("lfpn");
-                                                let nn = next_tmp("lfnn");
-                                                let ok1 = next_tmp("lfok");
-                                                let _ = writeln!(body_out, "    {} = const.i64 0", z0);
-                                                let _ = writeln!(body_out, "    {} = icmp.sgt.i1 {}, {}", pos_n, nreg, z0);
-                                                let _ = writeln!(body_out, "    {} = icmp.ne.i1 {}, {}", nn, vi, z0);
-                                                let _ = writeln!(body_out, "    {} = and.i1 {}, {}", ok1, pos_n, nn);
-                                                let _ = writeln!(body_out, "    br {}, {}(), {}()", ok1, nz_lbl, dn_lbl);
-                                                let _ = writeln!(body_out, "{}():", nz_lbl);
-                                                let cm8 = next_tmp("lfcm8");
-                                                let hp = next_tmp("lfhp");
-                                                let h = next_tmp("lfh");
-                                                let hpos = next_tmp("lfhpos");
-                                                let _ = writeln!(body_out, "    {} = const.i64 -8", cm8);
-                                                let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", hp, vreg, cm8);
-                                                let _ = writeln!(body_out, "    {} = load.i64 {}, align 8", h, hp);
-                                                let _ = writeln!(body_out, "    {} = icmp.sgt.i1 {}, {}", hpos, h, z0);
-                                                let _ = writeln!(body_out, "    br {}, {}(), {}()", hpos, inc_lbl, dn_lbl);
-                                                let _ = writeln!(body_out, "{}():", inc_lbl);
-                                                let hn = next_tmp("lfhn");
-                                                let _ = writeln!(body_out, "    {} = add.i64 {}, {}", hn, h, nreg);
-                                                let _ = writeln!(body_out, "    store {}, {}, align 8", hp, hn);
-                                                let _ = writeln!(body_out, "    jmp {}()", dn_lbl);
-                                                let _ = writeln!(body_out, "{}():", dn_lbl);
-                                            }
+                                                bb.id,
+                                                args[0],
+                                                args[1],
+                                                val_ty_names.get(&args[1]).map(String::as_str),
+                                            );
                                         }
                                         let fill_sym = if use_rc_fill {
                                             "kova_taut_list_filled_ptr_rc"
@@ -1777,6 +1735,20 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                     emit_cow_rc_inc(&mut body_out, &mut extern_decls, &reg_name(args[0]), a0tn, flat_pod_enabled, opts.meta.as_ref());
                                 }
                             }
+                            if uses_taut_rt
+                                && callee == "list_clear"
+                                && args.len() == 1
+                                && let Some(elem_key) = ctx.record_drop_graph.list_elem_rec_key(
+                                    val_ty_names.get(&args[0]).map(String::as_str),
+                                    flat_pod_enabled,
+                                )
+                            {
+                                super::rec_rc::emit_custom_list_clear(
+                                    &mut body_out, &mut next_tmp, &mut used_bcast,
+                                    &mut extern_decls, ctx.needed_rec_drop_helpers,
+                                    &mut emitted_tys, *dst, args[0], &elem_key,
+                                );
+                            } else {
                             if uses_taut_rt && callee == "list_extend" && !args.is_empty() {
                                 let a0tn = val_ty_names.get(&args[0]).map(String::as_str);
                                 emit_mark_list_records_shared_if_rc_shared(&mut body_out, &mut extern_decls, &reg_name(args[0]), a0tn, flat_pod_enabled, opts.meta.as_ref());
@@ -1847,6 +1819,21 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                     zero
                                 );
                                 emitted_tys.insert(*dst, KirScalar::I1);
+                                if uses_taut_rt
+                                    && matches!(callee.as_str(), "chan_send" | "chan_try_send" | "taut_chan_send" | "taut_chan_try_send")
+                                    && args.len() == 2
+                                    && emitted_tys.get(&args[1]).copied() == Some(KirScalar::Ptr)
+                                {
+                                    super::rec_rc::emit_chan_send_fail_release(
+                                        &mut body_out, &mut next_tmp, &mut used_bcast,
+                                        &mut split_counter, &mut extern_decls,
+                                        ctx.needed_rec_drop_helpers, ctx.record_drop_graph,
+                                        layouts, unboxed_scalar_records, flat_pod_enabled,
+                                        emitted_tys, opts.meta.as_ref(), bb.id,
+                                        &reg_name(*dst), args[1],
+                                        val_ty_names.get(&args[1]).map(String::as_str),
+                                    );
+                                }
                             } else if spec.returns_float {
                                 let raw_r = next_tmp("csf");
                                 let _ = writeln!(
@@ -1889,6 +1876,7 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                         opts.meta.as_ref(),
                                     );
                                 }
+                            }
                             }
                         } else if callee == "__kova_box_dyn" && args.len() == 3 {
                             if uses_taut_rt
