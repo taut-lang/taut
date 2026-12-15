@@ -679,18 +679,220 @@ impl CheckerCtx {
                                                     *span,
                                                 );
                                             }
-                                            if width_ok && fdecl.predicate.is_some() {
-                                                let synthetic_bf = BitfieldDecl {
+                                            if width_ok
+                                                && let Some(pred) = &fdecl.predicate
+                                            {
+                                                // Rewrite every sibling field of `rec` to a fresh hygienic
+                                                // symbol bound from `opath.<sibling>` (or widened to the
+                                                // sibling's declared scalar/bitfield range when unknown) so
+                                                // a field predicate like `where self <= limit` NEVER captures
+                                                // a caller-local variable `limit`!
+                                                let mut sib_env = env.clone();
+                                                let mut sib_smt_vars = smt_int_vars.clone();
+                                                let mut sib_smt_premises = smt_premises.clone();
+                                                let mut sib_subst: BTreeMap<String, Expr> = BTreeMap::new();
+                                                let mut sib_nc: BTreeSet<String> = BTreeSet::new();
+                                                let mut repl_nc = non_callable_idents_from_type_map(var_types);
+                                                let opath_opt = expr_simple_path(obj);
+                                                let mut added_bool_syms: Vec<String> = Vec::new();
+                                                let mut added_int_kind_syms: Vec<String> = Vec::new();
+                                                let mut added_float_sort_syms: Vec<String> = Vec::new();
+                                                for sf in &rec.fields {
+                                                    if sf.name == fdecl.name {
+                                                        continue;
+                                                    }
+                                                    let ssym = self.fresh_internal_name(&format!("__nf_{}", sf.name));
+                                                    sib_env.remove_var_and_fields(&ssym);
+                                                    sib_subst.insert(
+                                                        sf.name.clone(),
+                                                        Expr {
+                                                            kind: ExprKind::Ident(ssym.clone()),
+                                                            span: *span,
+                                                            id: Default::default(),
+                                                        },
+                                                    );
+                                                    let sf_ty = if let TypeExpr::Named { args: obj_args, .. } = &obj_ty
+                                                        && !rec.type_params.is_empty()
+                                                        && !obj_args.is_empty()
+                                                    {
+                                                        let mut fsubst = BTreeMap::new();
+                                                        for (tp, ta) in rec.type_params.iter().zip(obj_args.iter()) {
+                                                            fsubst.insert(tp.clone(), ta.clone());
+                                                        }
+                                                        subst_type_expr(&sf.ty, &fsubst)
+                                                    } else {
+                                                        sf.ty.clone()
+                                                    };
+                                                    if !matches!(self.resolve_base_type(&sf_ty), TypeExpr::Fn { .. }) {
+                                                        sib_nc.insert(sf.name.clone());
+                                                        repl_nc.insert(ssym.clone());
+                                                    }
+                                                    if self.is_bool_ty(&sf_ty) {
+                                                        self.fn_state.cur_bool_vars.insert(ssym.clone());
+                                                        added_bool_syms.push(ssym.clone());
+                                                        if let Some(opath) = &opath_opt {
+                                                            let skey = format!("{}.{}", opath, sf.name);
+                                                            if let Some(&b) = env.bools.get(&skey) {
+                                                                sib_env.bools.insert(ssym.clone(), b);
+                                                                sib_smt_premises.push((
+                                                                    Self::make_bind_eq(
+                                                                        ssym.clone(),
+                                                                        Expr {
+                                                                            kind: ExprKind::Bool(b),
+                                                                            span: *span,
+                                                                            id: Default::default(),
+                                                                        },
+                                                                        *span,
+                                                                    ),
+                                                                    BTreeMap::new(),
+                                                                ));
+                                                            } else if self.fn_state.cur_bool_vars.contains(&skey) {
+                                                                sib_smt_premises.push((
+                                                                    Self::make_bind_eq(
+                                                                        ssym.clone(),
+                                                                        Expr {
+                                                                            kind: ExprKind::Ident(skey),
+                                                                            span: *span,
+                                                                            id: Default::default(),
+                                                                        },
+                                                                        *span,
+                                                                    ),
+                                                                    BTreeMap::new(),
+                                                                ));
+                                                            }
+                                                        }
+                                                    } else if self.is_repr_int_ty(&sf_ty) {
+                                                        sib_smt_vars.insert(ssym.clone());
+                                                        let sf_sk = self
+                                                            .repr_scalar_kind_of_ty(&sf_ty)
+                                                            .filter(|k| k.is_int());
+                                                        if let Some(sk) = sf_sk {
+                                                            sib_env.int_kinds.insert(ssym.clone(), sk);
+                                                            self.fn_state.cur_int_var_kinds.insert(ssym.clone(), sk);
+                                                            added_int_kind_syms.push(ssym.clone());
+                                                        }
+                                                        let mut bound_from_path = false;
+                                                        if let Some(opath) = &opath_opt {
+                                                            let skey = format!("{}.{}", opath, sf.name);
+                                                            if env.ints.contains_key(&skey) {
+                                                                sib_env.set_int(ssym.clone(), env.get_int(&skey));
+                                                                bound_from_path = true;
+                                                            }
+                                                            if smt_int_vars.contains(&skey) {
+                                                                sib_smt_premises.push((
+                                                                    Self::make_bind_eq(
+                                                                        ssym.clone(),
+                                                                        Expr {
+                                                                            kind: ExprKind::Ident(skey),
+                                                                            span: *span,
+                                                                            id: Default::default(),
+                                                                        },
+                                                                        *span,
+                                                                    ),
+                                                                    BTreeMap::new(),
+                                                                ));
+                                                            }
+                                                        }
+                                                        if let Some(sbw) = sf.bit_width {
+                                                            let smax: i128 = if sbw >= 64 {
+                                                                u64::MAX as i128
+                                                            } else {
+                                                                ((1u64 << sbw) - 1) as i128
+                                                            };
+                                                            if !bound_from_path {
+                                                                sib_env.set_int(
+                                                                    ssym.clone(),
+                                                                    AbsInt::top().refine_interval(Interval { min: 0, max: smax }),
+                                                                );
+                                                            }
+                                                            sib_smt_premises.push((
+                                                                Expr {
+                                                                    kind: ExprKind::Binary {
+                                                                        op: BinOp::Ge,
+                                                                        left: Box::new(Expr {
+                                                                            kind: ExprKind::Ident(ssym.clone()),
+                                                                            span: *span,
+                                                                            id: Default::default(),
+                                                                        }),
+                                                                        right: Box::new(Expr {
+                                                                            kind: ExprKind::Int(0),
+                                                                            span: *span,
+                                                                            id: Default::default(),
+                                                                        }),
+                                                                    },
+                                                                    span: *span,
+                                                                    id: Default::default(),
+                                                                },
+                                                                BTreeMap::new(),
+                                                            ));
+                                                            if smax <= i64::MAX as i128 {
+                                                                sib_smt_premises.push((
+                                                                    Expr {
+                                                                        kind: ExprKind::Binary {
+                                                                            op: BinOp::Le,
+                                                                            left: Box::new(Expr {
+                                                                                kind: ExprKind::Ident(ssym.clone()),
+                                                                                span: *span,
+                                                                                id: Default::default(),
+                                                                            }),
+                                                                            right: Box::new(Expr {
+                                                                                kind: ExprKind::Int(smax as i64),
+                                                                                span: *span,
+                                                                                id: Default::default(),
+                                                                            }),
+                                                                        },
+                                                                        span: *span,
+                                                                        id: Default::default(),
+                                                                    },
+                                                                    BTreeMap::new(),
+                                                                ));
+                                                            }
+                                                        }
+                                                    } else if let Some(fsort) = self.float_sort_of_ty(&sf_ty) {
+                                                        self.fn_state.cur_float_sorts.insert(ssym.clone(), fsort);
+                                                        added_float_sort_syms.push(ssym.clone());
+                                                        if let Some(sk) = self.float_scalar_of_ty(&sf_ty) {
+                                                            sib_env.float_precisions.insert(ssym.clone(), sk);
+                                                        }
+                                                    }
+                                                }
+                                                let pred_self_norm = substitute_self_fields(pred);
+                                                let pred_sib_hygienic =
+                                                    substitute_expr_idents_with_non_callable_env(
+                                                        &pred_self_norm,
+                                                        &sib_subst,
+                                                        &sib_nc,
+                                                        &repl_nc,
+                                                    );
+                                                let bf_fields: Vec<BitfieldFieldDecl> = rec
+                                                    .fields
+                                                    .iter()
+                                                    .map(|sf| BitfieldFieldDecl {
+                                                        name: sf.name.clone(),
+                                                        ty: Some(if sf.name == fdecl.name {
+                                                            fty.clone()
+                                                        } else {
+                                                            sf.ty.clone()
+                                                        }),
+                                                        bits: sf.bit_width.unwrap_or(64),
+                                                        default: sf.default.clone(),
+                                                        predicate: if sf.name == fdecl.name {
+                                                            Some(pred_sib_hygienic.clone())
+                                                        } else {
+                                                            sf.predicate.clone()
+                                                        },
+                                                        span: sf.span,
+                                                    })
+                                                    .collect();
+                                                let target_idx = rec
+                                                    .fields
+                                                    .iter()
+                                                    .position(|sf| sf.name == fdecl.name)
+                                                    .unwrap_or(0);
+                                                let full_bf = BitfieldDecl {
                                                     name: rec.name.clone(),
                                                     backing_ty: fty.clone(),
-                                                    fields: vec![BitfieldFieldDecl {
-                                                        name: fdecl.name.clone(),
-                                                        ty: Some(fty.clone()),
-                                                        bits: fdecl.bit_width.unwrap_or(64),
-                                                        default: fdecl.default.clone(),
-                                                        predicate: fdecl.predicate.clone(),
-                                                        span: fdecl.span,
-                                                    }],
+                                                    fields: bf_fields,
                                                     is_pub: rec.is_pub,
                                                     is_pub_pkg: rec.is_pub_pkg,
                                                     attrs: vec![],
@@ -702,16 +904,25 @@ impl CheckerCtx {
                                                     self.eval_checked_expr_abs_int(&new_val_expr, env)
                                                 };
                                                 self.verify_bitfield_field_predicate(
-                                                    &synthetic_bf,
-                                                    &synthetic_bf.fields[0],
+                                                    &full_bf,
+                                                    &full_bf.fields[target_idx],
                                                     &new_val_expr,
                                                     babs,
-                                                    env,
-                                                    smt_int_vars,
-                                                    smt_premises,
+                                                    &sib_env,
+                                                    &sib_smt_vars,
+                                                    &sib_smt_premises,
                                                     var_types,
                                                     *span,
                                                 );
+                                                for bs in added_bool_syms {
+                                                    self.fn_state.cur_bool_vars.remove(&bs);
+                                                }
+                                                for ik in added_int_kind_syms {
+                                                    self.fn_state.cur_int_var_kinds.remove(&ik);
+                                                }
+                                                for fs in added_float_sort_syms {
+                                                    self.fn_state.cur_float_sorts.remove(&fs);
+                                                }
                                             }
                                         }
                                         if let Some(opath) = expr_simple_path(obj) {

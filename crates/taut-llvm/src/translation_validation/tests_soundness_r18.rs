@@ -1411,4 +1411,30 @@ exit:
         "R20 B2b #8: cutpoint loop symbolizing heap backing slot carrying `SymAddr` MUST fail closed: {:?}",
         rep_backing_taint
     );
+
+    // 9. R22 P1-2: `getelementptr inbounds`/`nuw`/`nusw` with negative offset (`i8 255 -> -1`)
+    //    preceding base allocation produces LLVM `poison` even if a subsequent GEP adds `+1` back!
+    for flag in ["inbounds", "nuw", "nusw"] {
+        let neg_inbounds_gep_ir = format!(
+            r#"
+define i64 @taut_fn_ret_42() {{
+entry:
+  %a = alloca i64, align 8
+  store i64 42, ptr %a, align 8
+  %p = getelementptr {flag} i64, ptr %a, i8 255
+  %q = getelementptr i64, ptr %p, i64 1
+  %v = load i64, ptr %q, align 8
+  ret i64 %v
+}}
+"#
+        );
+        let rep_neg_inb =
+            validate_program_lowering_with_opts(&ret42_prog, &neg_inbounds_gep_ir, true).unwrap();
+        assert!(
+            !rep_neg_inb.ok && rep_neg_inb.failed == 1,
+            "R21 P1-2: `getelementptr {} i64, ptr %a, i8 255` MUST fail closed on negative-offset poison: {:?}",
+            flag,
+            rep_neg_inb
+        );
+    }
 }

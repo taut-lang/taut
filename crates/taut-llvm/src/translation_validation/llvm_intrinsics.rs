@@ -786,18 +786,33 @@ pub(super) fn eval_llvm_gep(
         .strip_prefix("getelementptr")
         .ok_or_else(|| format!("not a gep: `{}`", rhs))?
         .trim();
+    let mut has_inbounds = false;
+    let mut has_nuw = false;
+    let mut has_nusw = false;
     loop {
-        let next = rest
+        if let Some(r) = rest
             .strip_prefix("inbounds")
-            .or_else(|| rest.strip_prefix("nusw"))
-            .or_else(|| rest.strip_prefix("nuw"))
-            .filter(|r| r.starts_with(char::is_whitespace));
-        if let Some(r) = next {
+            .filter(|r| r.starts_with(char::is_whitespace))
+        {
+            has_inbounds = true;
+            rest = r.trim_start();
+        } else if let Some(r) = rest
+            .strip_prefix("nusw")
+            .filter(|r| r.starts_with(char::is_whitespace))
+        {
+            has_nusw = true;
+            rest = r.trim_start();
+        } else if let Some(r) = rest
+            .strip_prefix("nuw")
+            .filter(|r| r.starts_with(char::is_whitespace))
+        {
+            has_nuw = true;
             rest = r.trim_start();
         } else {
             break;
         }
     }
+    let has_poison_flag = has_inbounds || has_nuw || has_nusw;
     let parts = split_top_level_commas(rest);
     if parts.len() < 3 {
         return Err(format!("malformed gep: `{}`", rhs));
@@ -847,10 +862,25 @@ pub(super) fn eval_llvm_gep(
                     32 => (k as i32) as i64,
                     _ => k,
                 };
+                if has_poison_flag && sext < 0 {
+                    return Err(format!(
+                        "{}negative index ({}) on `getelementptr inbounds/nuw/nusw` risks LLVM poison (fail closed)",
+                        TV_HARD_FAIL_PREFIX, sext
+                    ));
+                }
                 Ok(sext)
             }
             _ => Err(format!("non-constant gep index `{}`", part)),
         }
+    };
+    let check_gep_result = |final_off: i64| -> Result<(String, i64), String> {
+        if has_poison_flag && (base_off < 0 || final_off < 0) {
+            return Err(format!(
+                "{}negative pointer offset ({} -> {}) on `getelementptr inbounds/nuw/nusw` produces LLVM poison (fail closed)",
+                TV_HARD_FAIL_PREFIX, base_off, final_off
+            ));
+        }
+        Ok((base, final_off))
     };
     if parse_flat_stack_array_struct_ty(elem_ty).is_some()
         && (parts.len() == 4 || parts.len() == 5)
@@ -868,7 +898,7 @@ pub(super) fn eval_llvm_gep(
         let i2 = if parts.len() == 5 { idx_const(parts[4])? } else { 0 };
         let step1 = checked_word_off_add(base_off, field_word_base, "getelementptr")?;
         let final_off = checked_word_off_add(step1, i2, "getelementptr")?;
-        Ok((base, final_off))
+        check_gep_result(final_off)
     } else if parse_flat_i64_array_ty(elem_ty).is_some() && parts.len() == 4 {
         let i0 = idx_const(parts[2])?;
         let i1 = idx_const(parts[3])?;
@@ -876,18 +906,18 @@ pub(super) fn eval_llvm_gep(
             return Err(format!("non-zero outer array gep index {}", i0));
         }
         let final_off = checked_word_off_add(base_off, i1, "getelementptr")?;
-        Ok((base, final_off))
+        check_gep_result(final_off)
     } else if elem_ty == "i64" && parts.len() == 3 {
         let k = idx_const(parts[2])?;
         let final_off = checked_word_off_add(base_off, k, "getelementptr")?;
-        Ok((base, final_off))
+        check_gep_result(final_off)
     } else if elem_ty == "i8" && parts.len() == 3 {
         let bytes = idx_const(parts[2])?;
         if bytes == i64::MIN || bytes % 8 != 0 {
             return Err(format!("unaligned or overflowing i8 gep offset {}", bytes));
         }
         let final_off = checked_word_off_add(base_off, bytes / 8, "getelementptr")?;
-        Ok((base, final_off))
+        check_gep_result(final_off)
     } else if elem_ty.starts_with('[') && elem_ty.contains("x i64]") {
         Err(format!(
             "{}unsupported nested/multi-index array gep `{}` ({} parts) (fail closed)",

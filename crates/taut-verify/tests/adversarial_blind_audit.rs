@@ -1621,4 +1621,43 @@ pub fn nested_anc_stale(o0 Outer) UInt8
         "R20 Part A P1-2b: nested RecordDecl bitfield `o.pkt.ver = 2` MUST invalidate ancestor `valid(o)`: {:?}",
         rec_bf_nested_anc.diagnostics
     );
+
+    // 3. R22 P1-1: Nested RecordDecl bitfield sibling-field hygiene (`where self <= limit`):
+    //    `o.r.value = 10` with caller local `let limit = 15` and `o.r.limit == 3` MUST NOT
+    //    capture caller-local `limit = 15` (must fail closed with E0412/E0413)!
+    let rec_bf_sibling_capture = check_program(
+        &parse(
+            r#"
+import std.ffi
+
+@ffi.repr(C)
+pub record R {
+    limit UInt64 : 4,
+    value UInt64 : 4 where self <= limit,
+    tag   UInt16,
+}
+
+pub record Outer {
+    r R,
+}
+
+pub fn sibling_capture() UInt64 {
+    let limit UInt64 = 15
+    var o = Outer { r = R { limit = 3, value = 1, tag = 0 } }
+    o.r.value = 10
+    o.r.value + limit
+}
+"#,
+        )
+        .expect("parse rec_bf_sibling_capture"),
+    );
+    assert!(
+        !rec_bf_sibling_capture.ok
+            && rec_bf_sibling_capture
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "E0412" || d.code == "E0413"),
+        "R21 P1-1: nested RecordDecl `where self <= limit` MUST NOT capture caller local `limit = 15`: {:?}",
+        rec_bf_sibling_capture.diagnostics
+    );
 }
