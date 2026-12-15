@@ -385,7 +385,33 @@ pub(super) fn parse_model_check_attr(
         ));
     }
     let resolved_step = step_fn.unwrap_or_else(|| format!("{}.step", machine_name));
+    let init_sig_ok = |cand: &str| -> bool {
+        fn_meta
+            .get(cand)
+            .is_some_and(|&(is_pure, arity, _)| is_pure && arity == 0)
+            && fn_ret_names.get(cand).is_some_and(|rt| rt == &machine_name)
+    };
     let init_name = if let Some(explicit) = init_fn {
+        if fn_meta
+            .get(&explicit)
+            .is_some_and(|&(is_pure, arity, _)| is_pure && arity == 0)
+            && !fn_ret_names
+                .get(&explicit)
+                .is_some_and(|rt| rt == &machine_name)
+        {
+            return Err((
+                attr.span,
+                format!(
+                    "`@verify.model_check` initializer `{}` must return `{}` (got `{}`)",
+                    explicit,
+                    machine_name,
+                    fn_ret_names
+                        .get(&explicit)
+                        .map(|s| s.as_str())
+                        .unwrap_or("Unit")
+                ),
+            ));
+        }
         explicit
     } else {
         // Lightweight auto-discovery for `@verify.model_check` on `record` / `impl`:
@@ -396,12 +422,7 @@ pub(super) fn parse_model_check_attr(
             format!("{}.new", machine_name),
         ]
         .into_iter()
-        .filter(|c| {
-            fn_meta
-                .get(c)
-                .is_some_and(|&(is_pure, arity, _)| is_pure && arity == 0)
-                && fn_ret_names.get(c).is_some_and(|rt| rt == &machine_name)
-        })
+        .filter(|c| init_sig_ok(c))
         .collect();
         if assoc_cands.len() > 1 {
             return Err((
@@ -414,13 +435,7 @@ pub(super) fn parse_model_check_attr(
         }
         if let Some(found) = assoc_cands.into_iter().next() {
             found
-        } else if fn_meta
-            .get("init")
-            .is_some_and(|&(is_pure, arity, _)| is_pure && arity == 0)
-            && fn_ret_names
-                .get("init")
-                .is_some_and(|rt| rt == &machine_name)
-        {
+        } else if init_sig_ok("init") {
             "init".to_string()
         } else {
             return Err((
@@ -432,42 +447,58 @@ pub(super) fn parse_model_check_attr(
             ));
         }
     };
+    // Validate BOTH explicit and auto-discovered `events` providers against `step(self, ev EventTy)`
+    // so an unrelated `events` provider returning e.g. empty `List[Int]` can never under-explore.
+    let step_ev_ty = fn_second_param_ty.get(&resolved_step);
+    let expected_ev_ret = step_ev_ty.map(|ev| format!("List[{}]", ev));
+    let events_sig_ok = |cand: &str| -> bool {
+        let Some(&(is_pure, arity, _)) = fn_meta.get(cand) else {
+            return false;
+        };
+        if !is_pure || (arity != 0 && arity != 1) {
+            return false;
+        }
+        if arity == 1
+            && !fn_first_param_ty
+                .get(cand)
+                .is_some_and(|pt| pt == &machine_name)
+        {
+            return false;
+        }
+        match (&expected_ev_ret, fn_ret_names.get(cand)) {
+            (Some(exp), Some(actual)) => actual == exp,
+            (None, Some(actual)) => actual.starts_with("List["),
+            _ => false,
+        }
+    };
     let events_name = if let Some(explicit) = events_fn {
+        if fn_meta
+            .get(&explicit)
+            .is_some_and(|&(is_pure, arity, _)| is_pure && (arity == 0 || arity == 1))
+            && !events_sig_ok(&explicit)
+        {
+            return Err((
+                attr.span,
+                format!(
+                    "`@verify.model_check` events provider `{}` does not match required `{}` signature for `{}`",
+                    explicit,
+                    expected_ev_ret.as_deref().unwrap_or("List[Event]"),
+                    resolved_step
+                ),
+            ));
+        }
         explicit
     } else {
-        // Lightweight auto-discovery: validate candidate return element type (`List[EventTy]`)
-        // and parameter type against `step(self, ev EventTy)` so unrelated free `events()`
-        // functions can never shadow or under-explore the machine's actual event domain.
-        let step_ev_ty = fn_second_param_ty.get(&resolved_step);
-        let expected_ret = step_ev_ty.map(|ev| format!("List[{}]", ev));
-        let events_sig_ok = |cand: &str| -> bool {
-            let Some(&(is_pure, arity, _)) = fn_meta.get(cand) else {
-                return false;
-            };
-            if !is_pure || (arity != 0 && arity != 1) {
-                return false;
-            }
-            if arity == 1
-                && !fn_first_param_ty
-                    .get(cand)
-                    .is_some_and(|pt| pt == &machine_name)
-            {
-                return false;
-            }
-            match (&expected_ret, fn_ret_names.get(cand)) {
-                (Some(exp), Some(actual)) => actual == exp,
-                (None, Some(actual)) => actual.starts_with("List["),
-                _ => false,
-            }
-        };
         let m_events = format!("{}.events", machine_name);
         if fn_meta.contains_key(&m_events) {
             if !events_sig_ok(&m_events) {
                 return Err((
                     attr.span,
                     format!(
-                        "`{}` does not match required pure `List[Event]` signature for `{}`; fix its signature or pass `events = ...` explicitly",
-                        m_events, resolved_step
+                        "`{}` does not match required pure `{}` signature for `{}`; fix its signature or pass `events = ...` explicitly",
+                        m_events,
+                        expected_ev_ret.as_deref().unwrap_or("List[Event]"),
+                        resolved_step
                     ),
                 ));
             }
@@ -478,7 +509,24 @@ pub(super) fn parse_model_check_attr(
             && let Some(variants) = unit_enums.get(ev_ty)
             && !variants.is_empty()
         {
-            let synth_name = format!("__mc_auto_events_{}", machine_name);
+            // Key synthesized helper by `(machine_name, ev_ty)` so multiple model-check cases on
+            // the same record with different step/event types never collide.
+            let ev_slug: String = ev_ty
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+                .collect();
+            let synth_name = format!("__mc_auto_events_{}__{}", machine_name, ev_slug);
+            if let Some((prev_ev_ty, _, _)) = auto_events_out.get(&synth_name)
+                && prev_ev_ty != ev_ty
+            {
+                return Err((
+                    attr.span,
+                    format!(
+                        "conflicting synthesized `@verify.model_check` event helper `{}` for `{}` vs `{}`",
+                        synth_name, prev_ev_ty, ev_ty
+                    ),
+                ));
+            }
             auto_events_out
                 .entry(synth_name.clone())
                 .or_insert_with(|| (ev_ty.clone(), variants.clone(), attr.span));

@@ -300,7 +300,33 @@ fn collect_looping_heads(
                 looping_ghosts,
             );
         }
-        ExprKind::Quantifier { var, body, .. } => {
+        ExprKind::Quantifier {
+            var,
+            var_ty,
+            lo,
+            hi,
+            body,
+            ..
+        } => {
+            if var_ty.is_none() {
+                // Range bounds are evaluated in the outer lexical scope (before `var` is bound).
+                collect_looping_heads(
+                    lo,
+                    bound_set,
+                    shadowed,
+                    looping_fns,
+                    looping_arrs,
+                    looping_ghosts,
+                );
+                collect_looping_heads(
+                    hi,
+                    bound_set,
+                    shadowed,
+                    looping_fns,
+                    looping_arrs,
+                    looping_ghosts,
+                );
+            }
             let mut sh = shadowed.clone();
             sh.insert(var.clone());
             collect_looping_heads(
@@ -1038,6 +1064,7 @@ pub(super) fn encode_quantifier_with_auto_triggers(
     let mut bound_smt_set: BTreeSet<String> = BTreeSet::new();
     let mut guards: Vec<String> = Vec::new();
     let mut guard_smt_tokens: BTreeSet<String> = BTreeSet::new();
+    let mut coalesced_ranges: Vec<(&Expr, &Expr, BTreeSet<String>)> = Vec::new();
 
     let mut cur_var = var;
     let mut cur_var_ty = var_ty;
@@ -1049,6 +1076,7 @@ pub(super) fn encode_quantifier_with_auto_triggers(
         // Encode range bounds BEFORE removing `cur_var` from `inner_subst` (so `lo`/`hi` can
         // reference earlier coalesced binders like `j in i+1..n` without capturing `cur_var`).
         let range_guard_s = if cur_var_ty.is_none() {
+            coalesced_ranges.push((cur_lo, cur_hi, bound_raw_set.clone()));
             let lo_s = encode_expr_with_float_env_and_aliases(
                 cur_lo,
                 &inner_subst,
@@ -1181,6 +1209,28 @@ pub(super) fn encode_quantifier_with_auto_triggers(
     let mut looping_arrs = BTreeSet::new();
     let mut looping_ghosts = BTreeSet::new();
     let empty_shadowed = BTreeSet::new();
+    // Scan coalesced range bounds in their exact lexical bound scope so expanding accesses
+    // like `forall i in 0..n { forall j in 0..xs[i + 1] { xs[i] <= xs[j] } }` suppress triggers.
+    for (rlo, rhi, r_bound) in &coalesced_ranges {
+        if !r_bound.is_empty() {
+            collect_looping_heads(
+                rlo,
+                r_bound,
+                &empty_shadowed,
+                &mut looping_fns,
+                &mut looping_arrs,
+                &mut looping_ghosts,
+            );
+            collect_looping_heads(
+                rhi,
+                r_bound,
+                &empty_shadowed,
+                &mut looping_fns,
+                &mut looping_arrs,
+                &mut looping_ghosts,
+            );
+        }
+    }
     collect_looping_heads(
         cur_body,
         &bound_raw_set,

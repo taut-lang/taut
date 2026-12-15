@@ -57,8 +57,10 @@ pub(super) struct TypeDefsState {
     pub(super) lean_bridge_program: Option<Arc<Program>>,
     pub(super) test_file_ids: Arc<BTreeSet<u32>>,
     pub(super) file_visibility: Arc<Vec<FileVisibility>>,
-    /// Trusted resolver-produced `@embed` directory facts: `const_name -> (dir_id, count)`.
-    pub(super) embedded_dir_consts: Arc<BTreeMap<String, (i64, i64)>>,
+    /// Trusted resolver-produced `@embed` directory facts bound to exact declaration identity.
+    pub(super) embedded_dir_consts: Arc<BTreeMap<String, taut_syntax::EmbeddedDirConstMeta>>,
+    /// Constant names declared more than once in `program.items` (never eligible for trusted embed seeding).
+    pub(super) duplicate_const_names: Arc<BTreeSet<String>>,
 }
 
 impl TypeDefsState {
@@ -106,6 +108,7 @@ impl TypeDefsState {
             test_file_ids: Arc::clone(&self.test_file_ids),
             file_visibility: Arc::clone(&self.file_visibility),
             embedded_dir_consts: Arc::clone(&self.embedded_dir_consts),
+            duplicate_const_names: Arc::clone(&self.duplicate_const_names),
         }
     }
 

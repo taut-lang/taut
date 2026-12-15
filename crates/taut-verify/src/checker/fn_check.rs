@@ -212,7 +212,21 @@ impl CheckerCtx {
                 self.fn_state.cur_shadowed_consts.insert(cname);
                 continue;
             }
-            let trusted_embed_dir_fact = self.defs.embedded_dir_consts.get(&cname).copied();
+            let trusted_embed_dir_fact = if self.defs.duplicate_const_names.contains(&cname) {
+                None
+            } else {
+                self.defs.embedded_dir_consts.get(&cname).and_then(|meta| {
+                    if cdecl.attrs.iter().any(|a| a.name == "embed")
+                        && meta.file_id == cdecl.span.file_id
+                        && meta.span_start == cdecl.span.start
+                        && meta.span_end == cdecl.span.end
+                    {
+                        Some((meta.dir_id, meta.entry_count))
+                    } else {
+                        None
+                    }
+                })
+            };
             let eff_cname = if cname == "result" || cname.contains("__") {
                 self.fn_state.cur_shadowed_consts.insert(cname.clone());
                 let fresh = self.fresh_internal_name("__uc");
@@ -294,10 +308,34 @@ impl CheckerCtx {
                     &mut smt_premises,
                 );
             }
-            if matches!(&cdecl.value.kind, ExprKind::ByteStr(_)) {
+            let resolved_bytestr = {
+                let mut cur_val = &cdecl.value;
+                let mut seen_c: BTreeSet<&str> = BTreeSet::new();
+                for _ in 0..8 {
+                    if matches!(&cur_val.kind, ExprKind::ByteStr(_)) {
+                        break;
+                    }
+                    if let ExprKind::Ident(next_name) = &cur_val.kind
+                        && !self.defs.duplicate_const_names.contains(next_name)
+                        && seen_c.insert(next_name.as_str())
+                        && let Some((next_c, _, _)) = self.defs.consts.get(next_name)
+                        && !next_c.is_mutable_static()
+                    {
+                        cur_val = &next_c.value;
+                        continue;
+                    }
+                    break;
+                }
+                if matches!(&cur_val.kind, ExprKind::ByteStr(_)) {
+                    Some(cur_val)
+                } else {
+                    None
+                }
+            };
+            if let Some(bs_expr) = resolved_bytestr {
                 bind_bytestr_let_facts(
                     &eff_cname,
-                    &cdecl.value,
+                    bs_expr,
                     &mut env,
                     &mut smt_int_vars,
                     &mut smt_premises,

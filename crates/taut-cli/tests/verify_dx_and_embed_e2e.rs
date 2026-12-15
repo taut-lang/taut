@@ -869,7 +869,9 @@ fn r2_embed_stable_dir_id_hygiene_placements_and_symlink_loop() {
         (out.status.success(), msg)
     };
 
-    // 2. P1 R1-04: Non-const placements rejected with E0872 (including imports, comptime, fields, impl/trait methods, macros, attr decls)
+    // 2. P1 R1-04 & R2-03: Non-const placements rejected with E0872 (including imports, comptime,
+    //    fields, impl/trait methods, attr decls, empty extern block, packed bitfield field,
+    //    trait assoc type, and impl assoc type binding!)
     let bad_placements: &[(&str, &str)] = &[
         ("bad_import.taut", "@embed(\"ok.bin\")\nimport std.math\nfn main() Int { 0 }\n"),
         ("bad_comptime.taut", "@embed(\"ok.bin\")\ncomptime { let x = 1; discard x }\nfn main() Int { 0 }\n"),
@@ -877,6 +879,10 @@ fn r2_embed_stable_dir_id_hygiene_placements_and_symlink_loop() {
         ("bad_impl_m.taut", "record R { x Int }\nimpl R {\n    @embed(\"ok.bin\")\n    fn f(self) Int { self.x }\n}\nfn main() Int { 0 }\n"),
         ("bad_trait_m.taut", "trait I {\n    @embed(\"ok.bin\")\n    fn f(self) Int\n}\nfn main() Int { 0 }\n"),
         ("bad_attr.taut", "@embed(\"ok.bin\")\nattr my_attr()\nfn main() Int { 0 }\n"),
+        ("bad_extern_empty.taut", "@embed(\"ok.bin\")\nextern \"C\" {}\nfn main() Int { 0 }\n"),
+        ("bad_bitfield_f.taut", "@ffi.packed\nrecord Bf {\n    @embed(\"ok.bin\")\n    a UInt8 : 4\n    b UInt8 : 4\n}\nfn main() Int { 0 }\n"),
+        ("bad_trait_assoc.taut", "trait T {\n    @embed(\"ok.bin\")\n    type Item\n}\nfn main() Int { 0 }\n"),
+        ("bad_impl_assoc.taut", "trait T { type Item }\nrecord R { x Int }\nimpl T for R {\n    @embed(\"ok.bin\")\n    type Item = Int\n}\nfn main() Int { 0 }\n"),
     ];
     for &(fname, src) in bad_placements {
         let fp = dir.join(fname);
@@ -918,6 +924,41 @@ fn main() Int {
         "P1 R1-05: user fn named `__taut_embed_span_eq_v1` must not collide with `@embed` helper:\nstdout={}\nstderr={}",
         String::from_utf8_lossy(&hyg_run.stdout),
         String::from_utf8_lossy(&hyg_run.stderr)
+    );
+
+    // 3b. Part 2 R2-04: Enum variant constructor named `__taut_embed_span_eq_v1` must NOT collide!
+    let enum_var_hyg = dir.join("hygienic_enum_var.taut");
+    fs::write(
+        &enum_var_hyg,
+        r#"
+enum Tag {
+    __taut_embed_span_eq_v1
+}
+
+@embed("assets/")
+const ASSETS EmbedDir
+
+fn main() Int {
+    let t = Tag.__taut_embed_span_eq_v1
+    let v = match t {
+        Tag.__taut_embed_span_eq_v1 => 50,
+    }
+    print(v + ASSETS.len())
+    0
+}
+"#,
+    )
+    .unwrap();
+    let evh_run = Command::new(taut_bin())
+        .args(["run", enum_var_hyg.to_str().unwrap(), "--backend", "mir"])
+        .output()
+        .expect("run hygienic_enum_var");
+    assert!(
+        evh_run.status.success()
+            && extract_first_num(&String::from_utf8_lossy(&evh_run.stdout)) == "51",
+        "Part 2 R2-04: enum variant `__taut_embed_span_eq_v1` must not collide with `@embed` helper:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&evh_run.stdout),
+        String::from_utf8_lossy(&evh_run.stderr)
     );
 
     let enum_col = dir.join("col_enum.taut");
@@ -1209,6 +1250,256 @@ fn main() Int {
             "Part 3 #2b (`{}`): intrinsic Span RecordLit `ptr` side effects MUST NOT be dropped, got stdout:\n{}",
             backend,
             stdout
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn r3_part2_private_const_chain_tautmeta_and_part3_trapping_cast_len_shadow_immortal_phi() {
+    let dir = unique_tmp("r3_final_e2e");
+    let chain_dir = dir.join("p1_chain");
+    let cache_dir = dir.join("cache");
+    fs::create_dir_all(chain_dir.join("chain_pkg")).unwrap();
+    fs::create_dir_all(&cache_dir).unwrap();
+
+    // 1. Part 2 R2-02: Transitive private constant chain `RAW (@embed) -> ALIAS -> pub const DATA`
+    //    must invalidate downstream `.tautmeta` on asset-only edit!
+    fs::write(
+        chain_dir.join("taut.toml"),
+        "[package]\nname = \"chain_app\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let chain_bin = chain_dir.join("chain_pkg/data.bin");
+    fs::write(&chain_bin, [7u8, 8, 9]).unwrap();
+    fs::write(
+        chain_dir.join("chain_pkg/mod.taut"),
+        r#"
+@embed("data.bin")
+const RAW Span[UInt8]
+
+const ALIAS Span[UInt8] = RAW
+
+pub const DATA Span[UInt8] = ALIAS
+"#,
+    )
+    .unwrap();
+    let chain_main = chain_dir.join("main.taut");
+    fs::write(
+        &chain_main,
+        r#"
+import chain_pkg
+
+pub fn check_chain() Int
+    ensures result == 7
+{
+    chain_pkg.DATA[0] as Int
+}
+"#,
+    )
+    .unwrap();
+    let run_chain = || {
+        Command::new(taut_bin())
+            .current_dir(&chain_dir)
+            .env_remove("TAUT_NO_CACHE")
+            .env_remove("TAUT_NO_DISK_CACHE")
+            .env("TAUT_CACHE_DIR", &cache_dir)
+            .args(["check", chain_main.to_str().unwrap()])
+            .output()
+            .expect("cached chain check")
+    };
+    let c1 = run_chain();
+    assert!(
+        c1.status.success(),
+        "initial private-const chain check must pass:\nstderr={}",
+        String::from_utf8_lossy(&c1.stderr)
+    );
+    assert!(run_chain().status.success(), "warm chain check must pass");
+    fs::write(&chain_bin, [99u8, 8, 9]).unwrap();
+    let c_inv = run_chain();
+    assert!(
+        !c_inv.status.success(),
+        "Part 2 R2-02: editing `data.bin` behind `RAW -> ALIAS -> pub const DATA` MUST invalidate downstream `.tautmeta`!"
+    );
+
+    // 2. Part 3 P1: Span literal folding MUST NOT discard checked trapping cast `x as SmallByte`!
+    let trap_dir = dir.join("p2_trap");
+    fs::create_dir_all(&trap_dir).unwrap();
+    let trap_cast_src = trap_dir.join("span_trapping_cast.taut");
+    fs::write(
+        &trap_cast_src,
+        r#"
+type SmallByte = Int where self >= 0 && self <= 255
+
+record Span {
+    ptr SmallByte
+    len Int
+}
+
+impl Span {
+    pub pure fn len(self) Int {
+        self.len
+    }
+}
+
+fn check_oob_cast(x Int) Int {
+    Span { ptr = x as SmallByte, len = 3 }.len()
+}
+
+fn main() Int {
+    let n = check_oob_cast(300)
+    print(n)
+    0
+}
+"#,
+    )
+    .unwrap();
+    for backend in ["mir", "jit", "aot"] {
+        let out = Command::new(taut_bin())
+            .args(["run", trap_cast_src.to_str().unwrap(), "--backend", backend])
+            .output()
+            .expect("run span_trapping_cast");
+        assert!(
+            !out.status.success(),
+            "Part 3 P1 (`{}`): `Span {{ ptr = 300 as SmallByte, len = 3 }}.len()` MUST trap on checked refinement cast (not fold away to 3)!\nstdout={}\nstderr={}",
+            backend,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // 3. Part 3 P1: Shadowing `fn len(s Span)` (MIR/JIT/AOT) AND local closure `let len = |v Span| ...`
+    //    (JIT/AOT) MUST NOT be hijacked into `s.len`!
+    let shadow_dir = dir.join("p3_shadow");
+    fs::create_dir_all(&shadow_dir).unwrap();
+    let shadow_len_src = shadow_dir.join("shadow_len.taut");
+    fs::write(
+        &shadow_len_src,
+        r#"
+record Span {
+    ptr Int
+    len Int
+}
+
+fn len(s Span) Int {
+    s.len + 77
+}
+
+fn main() Int {
+    let s = Span { ptr = 0, len = 5 }
+    print(len(s))
+    0
+}
+"#,
+    )
+    .unwrap();
+    for backend in ["mir", "jit", "aot"] {
+        let out = Command::new(taut_bin())
+            .args(["run", shadow_len_src.to_str().unwrap(), "--backend", backend])
+            .output()
+            .expect("run shadow_len");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success() && stdout.lines().any(|l| l.trim() == "82"),
+            "Part 3 P1 (`{}`): shadowing `fn len(s Span)` MUST return 82 (not 5)!\nstdout={}\nstderr={}",
+            backend,
+            stdout,
+            stderr
+        );
+    }
+
+    let closure_dir = dir.join("p3_shadow_closure");
+    fs::create_dir_all(&closure_dir).unwrap();
+    let closure_len_src = closure_dir.join("shadow_closure_len.taut");
+    fs::write(
+        &closure_len_src,
+        r#"
+record Span {
+    ptr Int
+    len Int
+}
+
+fn main() Int {
+    let s = Span { ptr = 0, len = 5 }
+    let len = |v Span| v.len + 55
+    print(len(s))
+    0
+}
+"#,
+    )
+    .unwrap();
+    for backend in ["jit", "aot"] {
+        let out = Command::new(taut_bin())
+            .args(["run", closure_len_src.to_str().unwrap(), "--backend", backend])
+            .output()
+            .expect("run shadow_closure_len");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success() && stdout.lines().any(|l| l.trim() == "60"),
+            "Part 3 P1 (`{}`): local shadowing closure `let len = |v Span| v.len + 55` MUST return 60 (not 5)!\nstdout={}\nstderr={}",
+            backend,
+            stdout,
+            stderr
+        );
+    }
+
+    // 4. Part 3 LLVM strengthening: real heap-allocated Text joined with static immortal Text
+    //    + 10-stage (> 8-iteration) Immortal SSA phi chain across MIR/JIT/AOT!
+    let phi_dir = dir.join("p4_phi");
+    fs::create_dir_all(&phi_dir).unwrap();
+    let heap_phi_src = phi_dir.join("heap_mixed_and_deep_immortal_phi.taut");
+    fs::write(
+        &heap_phi_src,
+        r#"
+fn deep_immortal_phi(k Int) Text {
+    let s0 = if k == 0 { "aa" } else { "bb" }
+    let s1 = if k == 1 { "cc" } else { s0 }
+    let s2 = if k == 2 { "dd" } else { s1 }
+    let s3 = if k == 3 { "ee" } else { s2 }
+    let s4 = if k == 4 { "ff" } else { s3 }
+    let s5 = if k == 5 { "gg" } else { s4 }
+    let s6 = if k == 6 { "hh" } else { s5 }
+    let s7 = if k == 7 { "ii" } else { s6 }
+    let s8 = if k == 8 { "jj" } else { s7 }
+    let s9 = if k == 9 { "kk" } else { s8 }
+    let s10 = if k == 10 { "ll" } else { s9 }
+    s10
+}
+
+fn mixed_heap_immortal_phi(use_heap Bool, prefix Text) Text {
+    let heap_str = f"{prefix}_dynamic_heap_payload"
+    let chosen = if use_heap { heap_str } else { "static_immortal" }
+    chosen
+}
+
+fn main() Int {
+    let a = deep_immortal_phi(0)
+    let b = deep_immortal_phi(10)
+    let c = mixed_heap_immortal_phi(true, "hi")
+    let d = mixed_heap_immortal_phi(false, "hi")
+    print(len(a) + len(b) + len(c) + len(d))
+    0
+}
+"#,
+    )
+    .unwrap();
+    // Expected: 2 + 2 + 23 + 15 = 42
+    for backend in ["mir", "jit", "aot"] {
+        let out = Command::new(taut_bin())
+            .args(["run", heap_phi_src.to_str().unwrap(), "--backend", backend])
+            .output()
+            .expect("run heap_mixed_and_deep_immortal_phi");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success() && stdout.lines().any(|l| l.trim() == "42"),
+            "Part 3 LLVM (`{}`): mixed heap/immortal phi + 10-stage immortal phi expected 42!\nstdout={}\nstderr={}",
+            backend,
+            stdout,
+            stderr
         );
     }
 

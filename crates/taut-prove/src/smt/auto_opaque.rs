@@ -735,6 +735,40 @@ impl SmtQuery {
         }
     }
 
+    /// Computes the Stage-2 bounded 1-level unfolding plan `(unfolded_fns, remaining_opaque_fns)`.
+    /// Returns `None` when no Stage-2 unfolding is applicable.
+    pub fn stage2_auto_opaque_plan(&self) -> Option<(BTreeSet<String>, BTreeSet<String>)> {
+        let (summary_opaque, direct_unfoldable) = self.collect_auto_opaque_candidates();
+        if summary_opaque.is_empty() || direct_unfoldable.is_empty() {
+            return None;
+        }
+        let level2_opaque = self.collect_level2_auto_opaque(&direct_unfoldable);
+        let strict_stage2_unfold: BTreeSet<String> = direct_unfoldable
+            .difference(&level2_opaque)
+            .cloned()
+            .collect();
+        let effective_unfold = if strict_stage2_unfold.is_empty() {
+            direct_unfoldable
+        } else {
+            strict_stage2_unfold
+        };
+        let mut remaining_opaque: BTreeSet<String> = summary_opaque
+            .difference(&effective_unfold)
+            .cloned()
+            .collect();
+        remaining_opaque.extend(level2_opaque);
+        Some((effective_unfold, remaining_opaque))
+    }
+
+    /// Renders the exact SMT-LIB2 script that Stage 2 will dispatch to Z3 (with `remaining_opaque`
+    /// kept uninterpreted + contract-summarized and only `effective_unfold` defined).
+    pub fn render_stage2_smtlib(&self) -> Option<Result<String, String>> {
+        let (_, remaining_opaque) = self.stage2_auto_opaque_plan()?;
+        let mut q = self.clone();
+        q.auto_opaque_fns = remaining_opaque;
+        Some(q.render_smtlib())
+    }
+
     /// Two-stage Contract-Summary-First Verification (Auto-Opaque):
     /// 1. Try discharging with all non-revealed contracted callees abstracted to their
     ///    `requires`/`ensures` contract summaries (zero body unfolding!).
@@ -766,21 +800,9 @@ impl SmtQuery {
         // If `f` and `g` are both in `direct_unfoldable` and `f` calls `g`, keep `g` in
         // `remaining_opaque` so no path unfolds more than 1 level in Stage 2.
         if !direct_unfoldable.is_empty() {
-            let level2_opaque = self.collect_level2_auto_opaque(&direct_unfoldable);
-            let strict_stage2_unfold: BTreeSet<String> = direct_unfoldable
-                .difference(&level2_opaque)
-                .cloned()
-                .collect();
-            let effective_unfold = if strict_stage2_unfold.is_empty() {
-                direct_unfoldable.clone()
-            } else {
-                strict_stage2_unfold
-            };
-            let mut remaining_opaque: BTreeSet<String> = summary_opaque
-                .difference(&effective_unfold)
-                .cloned()
-                .collect();
-            remaining_opaque.extend(level2_opaque);
+            let (_, remaining_opaque) = self
+                .stage2_auto_opaque_plan()
+                .unwrap_or_else(|| (BTreeSet::new(), BTreeSet::new()));
 
             if remaining_opaque.is_empty() {
                 let s2 = self.solve_direct();

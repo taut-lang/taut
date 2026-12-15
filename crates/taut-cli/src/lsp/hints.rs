@@ -48,7 +48,7 @@ impl LspServer {
         let in_range = |ln: u32| ln >= range_start_line && ln <= range_end_line;
         let pos_in_range = |ln: u32, ch: u32| {
             (ln, ch) >= (range_start_line, range_start_char)
-                && (ln, ch) <= (range_end_line, range_end_char)
+                && (ln, ch) < (range_end_line, range_end_char)
         };
 
         let mut hints: Vec<Value> = Vec::new();

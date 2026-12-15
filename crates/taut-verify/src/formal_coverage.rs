@@ -475,6 +475,16 @@ fn push_line_badge(map: &mut BTreeMap<usize, BTreeSet<String>>, line: usize, bad
     }
 }
 
+fn expr_is_nonempty_dotted_ident(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Ident(s) => !s.is_empty(),
+        ExprKind::Field { target, field } => {
+            !field.is_empty() && expr_is_nonempty_dotted_ident(target)
+        }
+        _ => false,
+    }
+}
+
 fn is_model_check_negative_control(attr: &Attr) -> bool {
     for a in &attr.args {
         if let Some(k) = &a.key {
@@ -485,8 +495,9 @@ fn is_model_check_negative_control(attr: &Attr) -> bool {
                     }
                 }
                 "expect_violation" => match &a.value.kind {
-                    ExprKind::Bool(true) | ExprKind::Ident(_) => return true,
+                    ExprKind::Bool(true) => return true,
                     ExprKind::Str(s) if !s.is_empty() => return true,
+                    _ if expr_is_nonempty_dotted_ident(&a.value) => return true,
                     _ => {}
                 },
                 _ => {}

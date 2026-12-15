@@ -694,9 +694,9 @@ pub(crate) fn build_pkg_meta_for_scope(
                 if let Item::Const(c) = item
                     && (c.is_pub || c.is_pub_pkg)
                     && is_in_scope_file(c.span.file_id)
-                    && let Some(&(did, cnt)) = prog.embedded_dir_consts.get(&c.name)
+                    && let Some(meta) = prog.embedded_dir_consts.get(&c.name)
                 {
-                    let _ = writeln!(dw, "embed_dir:{}:{}:{}", c.name, did, cnt);
+                    let _ = writeln!(dw, "embed_dir:{}:{}:{}", c.name, meta.dir_id, meta.entry_count);
                 }
             }
             dw.finish_hex()

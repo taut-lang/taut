@@ -753,14 +753,37 @@ fn test_beta() {
             "jsonrpc": "2.0", "id": 3, "method": "textDocument/hover",
             "params": { "textDocument": { "uri": uri }, "position": { "line": read_line, "character": read_after_end_col } }
         })));
-        // 4. Character-bounded inlayHint range on `read_line` ending BEFORE `xs[i]` end -> must exclude `xs[i]` bounds-check!
+        // 4. Character-bounded inlayHint range ending at EXACT hint position (`read_after_end_col`)
+        //    must EXCLUDE the hint (half-open `[start, end)` exclusive endpoint!).
         input.extend(frame(&json!({
             "jsonrpc": "2.0", "id": 4, "method": "textDocument/inlayHint",
             "params": {
                 "textDocument": { "uri": uri },
                 "range": {
                     "start": { "line": read_line, "character": 0 },
-                    "end": { "line": read_line, "character": read_xs_start }
+                    "end": { "line": read_line, "character": read_after_end_col }
+                }
+            }
+        })));
+        // 5. Empty range `[pos, pos]` at exact hint position must also EXCLUDE the hint!
+        input.extend(frame(&json!({
+            "jsonrpc": "2.0", "id": 5, "method": "textDocument/inlayHint",
+            "params": {
+                "textDocument": { "uri": uri },
+                "range": {
+                    "start": { "line": read_line, "character": read_after_end_col },
+                    "end": { "line": read_line, "character": read_after_end_col }
+                }
+            }
+        })));
+        // 6. Range ending 1 character PAST hint position must INCLUDE the hint!
+        input.extend(frame(&json!({
+            "jsonrpc": "2.0", "id": 6, "method": "textDocument/inlayHint",
+            "params": {
+                "textDocument": { "uri": uri },
+                "range": {
+                    "start": { "line": read_line, "character": read_after_end_col },
+                    "end": { "line": read_line, "character": read_after_end_col + 1 }
                 }
             }
         })));
@@ -790,15 +813,37 @@ fn test_beta() {
             after_hover
         );
 
-        let narrow_hints = msgs.iter().find(|m| m.get("id") == Some(&json!(4))).unwrap()["result"]
+        let exact_end_hints = msgs.iter().find(|m| m.get("id") == Some(&json!(4))).unwrap()["result"]
             .as_array()
             .unwrap();
         assert!(
-            narrow_hints
+            exact_end_hints
                 .iter()
                 .all(|h| !h["label"].as_str().unwrap_or("").contains("bounds-check")),
-            "Part 3 #7: character-bounded inlayHint range before `xs[i]` end must exclude bounds-check hint, got: {:?}",
-            narrow_hints
+            "Part 3 P2: exclusive range ending at exact hint position must exclude bounds-check hint, got: {:?}",
+            exact_end_hints
+        );
+
+        let empty_range_hints = msgs.iter().find(|m| m.get("id") == Some(&json!(5))).unwrap()["result"]
+            .as_array()
+            .unwrap();
+        assert!(
+            empty_range_hints
+                .iter()
+                .all(|h| !h["label"].as_str().unwrap_or("").contains("bounds-check")),
+            "Part 3 P2: empty range `[pos, pos]` at exact hint position must exclude bounds-check hint, got: {:?}",
+            empty_range_hints
+        );
+
+        let incl_hints = msgs.iter().find(|m| m.get("id") == Some(&json!(6))).unwrap()["result"]
+            .as_array()
+            .unwrap();
+        assert!(
+            incl_hints
+                .iter()
+                .any(|h| h["label"].as_str().unwrap_or("").contains("bounds-check")),
+            "Part 3 P2: range `[pos, pos + 1)` must include bounds-check hint, got: {:?}",
+            incl_hints
         );
 
         let _ = std::fs::remove_dir_all(&tmp);

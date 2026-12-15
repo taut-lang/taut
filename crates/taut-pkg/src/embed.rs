@@ -296,6 +296,21 @@ fn verify_within_sandbox(
     Ok((canon, meta))
 }
 
+fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(bytes);
+    h.finalize().into()
+}
+
+fn hex_of_32(digest: &[u8; 32]) -> String {
+    let mut s = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(s, "{:02x}", b);
+    }
+    s
+}
+
 #[allow(clippy::too_many_arguments)]
 fn walk_embed_dir_recursive(
     dir_canon: &Path,
@@ -304,7 +319,7 @@ fn walk_embed_dir_recursive(
     raw_root_display: &str,
     visited_dirs: &mut BTreeSet<PathBuf>,
     total_bytes: &mut u64,
-    out: &mut Vec<(String, Vec<u8>, String)>,
+    out: &mut Vec<(String, Vec<u8>, [u8; 32])>,
 ) -> Result<(), (&'static str, String)> {
     let rd = fs::read_dir(dir_canon).map_err(|e| {
         (
@@ -374,7 +389,7 @@ fn walk_embed_dir_recursive(
                 ));
             }
             let bytes = read_bounded_embed_file(&child_canon, &rel_posix, total_bytes)?;
-            let sha = sha256_hex(&bytes);
+            let sha = sha256_bytes(&bytes);
             out.push((rel_posix, bytes, sha));
         } else {
             return Err((
@@ -453,27 +468,23 @@ fn check_non_const_embed_attrs(prog: &mut Program) {
 }
 
 /// Computes a deterministic, declaration-order-independent 62-bit positive `EmbedDir` handle ID
-/// from `(const_name, rel_posix, dir_sha)` so adding/reordering unrelated `@embed` directories
-/// in other packages never renumbers existing handles or invalidates cached proofs.
+/// using length-prefixed framing + fixed-width 32-byte SHA-256 manifest digest (zero delimiter ambiguity).
 fn stable_embed_dir_id(
     const_name: &str,
     rel_posix: &str,
-    dir_sha: &str,
+    dir_sha_bytes: &[u8; 32],
     used_ids: &BTreeSet<i64>,
 ) -> i64 {
     let mut salt: u64 = 0;
     loop {
         let mut h = Sha256::new();
-        h.update(b"taut_embed_dir_id_v1:");
+        h.update(b"taut_embed_dir_id_v2:");
+        h.update((const_name.len() as u64).to_le_bytes());
         h.update(const_name.as_bytes());
-        h.update(b"\0");
+        h.update((rel_posix.len() as u64).to_le_bytes());
         h.update(rel_posix.as_bytes());
-        h.update(b"\0");
-        h.update(dir_sha.as_bytes());
-        if salt > 0 {
-            h.update(b"\0");
-            h.update(salt.to_le_bytes());
-        }
+        h.update(dir_sha_bytes);
+        h.update(salt.to_le_bytes());
         let digest = h.finalize();
         let raw = u64::from_le_bytes([
             digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
@@ -487,22 +498,56 @@ fn stable_embed_dir_id(
     }
 }
 
-fn pick_hygienic_span_eq_name(prog: &Program) -> String {
-    let mut existing: BTreeSet<&str> = BTreeSet::new();
+fn collect_all_program_symbols(prog: &Program) -> BTreeSet<String> {
+    let mut existing: BTreeSet<String> = BTreeSet::new();
     for item in &prog.items {
         match item {
             Item::Fn(f) => {
-                existing.insert(f.name.as_str());
+                existing.insert(f.name.clone());
             }
             Item::ExternFn(ef) => {
-                existing.insert(ef.name.as_str());
+                existing.insert(ef.name.clone());
             }
             Item::Const(c) => {
-                existing.insert(c.name.as_str());
+                existing.insert(c.name.clone());
+            }
+            Item::Record(r) => {
+                existing.insert(r.name.clone());
+            }
+            Item::Enum(e) => {
+                existing.insert(e.name.clone());
+                for v in &e.variants {
+                    existing.insert(v.name.clone());
+                }
+            }
+            Item::Union(u) => {
+                existing.insert(u.name.clone());
+            }
+            Item::Bitfield(b) => {
+                existing.insert(b.name.clone());
+            }
+            Item::TypeAlias(ta) => {
+                existing.insert(ta.name.clone());
+            }
+            Item::Interface(i) => {
+                existing.insert(i.name.clone());
+            }
+            Item::Macro(m) => {
+                existing.insert(m.name.clone());
+            }
+            Item::Impl(imp) => {
+                for m in &imp.methods {
+                    existing.insert(m.name.clone());
+                }
             }
             _ => {}
         }
     }
+    existing
+}
+
+fn pick_hygienic_span_eq_name(prog: &Program) -> String {
+    let existing = collect_all_program_symbols(prog);
     let base = "__taut_embed_span_eq_v1";
     if !existing.contains(base) {
         return base.to_string();
@@ -680,12 +725,12 @@ fn synthesize_embed_dir_items(dirs: &[EmbeddedDirSpec], span_eq_name: &str) -> V
         items.extend(parsed.items);
     }
 
-    // 2. Hygienic `@mem.no_heap @verify.checkfree pure fn <span_eq_name>(a Span[UInt8], b Span[UInt8]) Bool`
+    // 2. Hygienic private `@mem.no_heap @verify.checkfree pure fn <span_eq_name>(a Span[UInt8], b Span[UInt8]) Bool`
     let helper_src = format!(
         r#"@inline
 @mem.no_heap
 @verify.checkfree
-pub pure fn {}(a Span[UInt8], b Span[UInt8]) Bool {{
+pure fn {}(a Span[UInt8], b Span[UInt8]) Bool {{
     if len(a) != len(b) {{
         return false
     }}
@@ -1264,10 +1309,19 @@ pub fn resolve_embedded_assets(prog: &mut Program) {
     let mut total_bytes: u64 = 0;
     let mut embed_dirs: Vec<EmbeddedDirSpec> = Vec::new();
     let mut used_dir_ids: BTreeSet<i64> = BTreeSet::new();
-    let mut embedded_dir_consts: BTreeMap<String, (i64, i64)> = BTreeMap::new();
+    let mut embedded_dir_consts: BTreeMap<String, EmbeddedDirConstMeta> = BTreeMap::new();
     let mut needs_embed_dir_type = false;
     let mut embedded_manifest: Vec<(u32, String, String)> = Vec::new();
     let mut diags: Vec<(&'static str, String, Span, Vec<String>)> = Vec::new();
+
+    // Count all top-level constant names upfront so duplicate/ambiguous `const` names can NEVER
+    // receive trusted `embedded_dir_consts` provenance.
+    let mut const_name_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for item in &prog.items {
+        if let Item::Const(c) = item {
+            *const_name_counts.entry(c.name.clone()).or_insert(0) += 1;
+        }
+    }
 
     let source_files = prog.source_files.clone();
 
@@ -1466,7 +1520,7 @@ pub fn resolve_embedded_assets(prog: &mut Program) {
             }
             let mut visited_dirs = BTreeSet::new();
             visited_dirs.insert(target_canon.clone());
-            let mut walked: Vec<(String, Vec<u8>, String)> = Vec::new();
+            let mut walked: Vec<(String, Vec<u8>, [u8; 32])> = Vec::new();
             if let Err((code, msg)) = walk_embed_dir_recursive(
                 &target_canon,
                 "",
@@ -1482,30 +1536,55 @@ pub fn resolve_embedded_assets(prog: &mut Program) {
             }
             walked.sort_by(|a, b| a.0.cmp(&b.0));
 
+            // Unambiguous length-prefixed path + fixed 32-byte raw SHA-256 digest framing (zero delimiter ambiguity).
             let mut dir_hasher = Sha256::new();
-            dir_hasher.update(b"taut_embed_dir_v1:");
+            dir_hasher.update(b"taut_embed_dir_v2:");
+            dir_hasher.update((walked.len() as u64).to_le_bytes());
             let mut entries = Vec::with_capacity(walked.len());
-            for (ent_rel, bytes, sha) in walked {
+            for (ent_rel, bytes, sha_raw) in walked {
+                dir_hasher.update((ent_rel.len() as u64).to_le_bytes());
                 dir_hasher.update(ent_rel.as_bytes());
-                dir_hasher.update(b"=");
-                dir_hasher.update(sha.as_bytes());
-                dir_hasher.update(b"\n");
+                dir_hasher.update(sha_raw);
+                let sha_hex = hex_of_32(&sha_raw);
                 embedded_manifest.push((
                     c.span.file_id,
                     format!("{}/{}", rel_posix, ent_rel),
-                    sha,
+                    sha_hex,
                 ));
                 entries.push(EmbeddedDirEntry {
                     rel_posix: ent_rel,
                     bytes,
                 });
             }
-            let dir_sha = format!("{:x}", dir_hasher.finalize());
-            let dir_id = stable_embed_dir_id(&c.name, &rel_posix, &dir_sha, &used_dir_ids);
+            let dir_sha_raw: [u8; 32] = dir_hasher.finalize().into();
+            let dir_sha_hex = hex_of_32(&dir_sha_raw);
+            let dir_id = stable_embed_dir_id(&c.name, &rel_posix, &dir_sha_raw, &used_dir_ids);
             used_dir_ids.insert(dir_id);
             let count = entries.len() as i64;
-            embedded_manifest.push((c.span.file_id, format!("{}/", rel_posix), dir_sha));
-            embedded_dir_consts.insert(c.name.clone(), (dir_id, count));
+            embedded_manifest.push((c.span.file_id, format!("{}/", rel_posix), dir_sha_hex));
+            if const_name_counts.get(&c.name).copied().unwrap_or(0) > 1 {
+                diags.push((
+                    "E0872",
+                    format!(
+                        "duplicate constant name `{}` cannot carry `@embed` directory metadata",
+                        c.name
+                    ),
+                    c.span,
+                    Vec::new(),
+                ));
+                set_fallback(c, true);
+                continue;
+            }
+            embedded_dir_consts.insert(
+                c.name.clone(),
+                EmbeddedDirConstMeta {
+                    file_id: c.span.file_id,
+                    span_start: c.span.start,
+                    span_end: c.span.end,
+                    dir_id,
+                    entry_count: count,
+                },
+            );
 
             embed_dirs.push(EmbeddedDirSpec {
                 id: dir_id,
@@ -1562,4 +1641,103 @@ pub fn resolve_embedded_assets(prog: &mut Program) {
     embedded_manifest.dedup();
     prog.embedded_assets = embedded_manifest;
     prog.embedded_dir_consts = embedded_dir_consts;
+}
+
+/// Post-macro-expansion hygiene gate for `@embed("dir/")` synthesized symbols (`R2-04`, `R2-01`).
+/// Verifies that no macro expansion introduced:
+/// 1. A duplicate `const` shadowing an `embedded_dir_consts` binding,
+/// 2. A duplicate `EmbedDir` type definition colliding with compiler-synthesized `EmbedDir`, or
+/// 3. A user/macro-generated function, const, or enum variant colliding with the generated
+///    `__taut_embed_span_eq_v1*` helper (fail-closed `E0872`).
+pub fn verify_post_expansion_embed_hygiene(prog: &mut Program) {
+    if prog.embedded_dir_consts.is_empty() {
+        return;
+    }
+    let mut const_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut embed_dir_type_count = 0usize;
+    let mut synth_helper_names: Vec<(String, Span)> = Vec::new();
+    let mut other_syms: BTreeMap<String, Vec<Span>> = BTreeMap::new();
+
+    for item in &prog.items {
+        match item {
+            Item::Const(c) => {
+                *const_counts.entry(c.name.clone()).or_insert(0) += 1;
+                other_syms.entry(c.name.clone()).or_default().push(c.span);
+            }
+            Item::Fn(f) => {
+                if f.span == Span::default()
+                    && f.name.starts_with("__taut_embed_span_eq_v1")
+                {
+                    synth_helper_names.push((f.name.clone(), f.span));
+                } else {
+                    other_syms.entry(f.name.clone()).or_default().push(f.span);
+                }
+            }
+            Item::ExternFn(ef) => {
+                other_syms.entry(ef.name.clone()).or_default().push(ef.span);
+            }
+            Item::Enum(e) => {
+                if e.name == "EmbedDir" {
+                    embed_dir_type_count += 1;
+                }
+                for v in &e.variants {
+                    other_syms.entry(v.name.clone()).or_default().push(v.span);
+                }
+            }
+            Item::Record(r) if r.name == "EmbedDir" => embed_dir_type_count += 1,
+            Item::TypeAlias(ta) if ta.name == "EmbedDir" => embed_dir_type_count += 1,
+            Item::Union(u) if u.name == "EmbedDir" => embed_dir_type_count += 1,
+            Item::Bitfield(b) if b.name == "EmbedDir" => embed_dir_type_count += 1,
+            Item::Interface(i) if i.name == "EmbedDir" => embed_dir_type_count += 1,
+            _ => {}
+        }
+    }
+
+    let mut dup_consts: Vec<String> = Vec::new();
+    for cname in prog.embedded_dir_consts.keys() {
+        if const_counts.get(cname).copied().unwrap_or(0) != 1 {
+            dup_consts.push(cname.clone());
+        }
+    }
+    for cname in dup_consts {
+        prog.embedded_dir_consts.remove(&cname);
+        push_diag(
+            prog,
+            "E0872",
+            format!(
+                "ambiguous post-expansion constant `{}` collides with `@embed` directory binding",
+                cname
+            ),
+            Span::default(),
+            Vec::new(),
+        );
+    }
+
+    if embed_dir_type_count > 1 {
+        prog.embedded_dir_consts.clear();
+        push_diag(
+            prog,
+            "E0872",
+            "post-expansion type definition `EmbedDir` collides with compiler-synthesized `EmbedDir`",
+            Span::default(),
+            Vec::new(),
+        );
+    }
+
+    for (hname, _) in synth_helper_names {
+        if let Some(spans) = other_syms.get(&hname) {
+            let sp = spans.first().copied().unwrap_or_default();
+            prog.embedded_dir_consts.clear();
+            push_diag(
+                prog,
+                "E0872",
+                format!(
+                    "macro-expanded symbol `{}` collides with internal `@embed` helper",
+                    hname
+                ),
+                sp,
+                Vec::new(),
+            );
+        }
+    }
 }

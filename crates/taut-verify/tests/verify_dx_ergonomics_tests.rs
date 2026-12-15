@@ -1037,6 +1037,37 @@ fn holder(x Int) Int
     let empty = BTreeMap::new();
     q.add_premise_expr(&req0.unwrap(), &empty).unwrap();
     q.set_goal_expr(&ens0.unwrap(), &empty).unwrap();
+
+    // Directly verify Stage-2 opacity plan and emitted SMT-LIB2 declarations:
+    // `outer_f` is unfolded (`define-fun outer_f`) while `inner_g` remains strictly opaque
+    // (`declare-fun inner_g` + contract summary axiom, ZERO `define-fun inner_g`)!
+    let (unfold_set, opaque_set) = q
+        .stage2_auto_opaque_plan()
+        .expect("expected active Stage-2 auto-opaque plan");
+    assert!(
+        unfold_set.contains("outer_f") && !unfold_set.contains("inner_g"),
+        "Stage-2 must unfold ONLY `outer_f`, got unfold={:?} opaque={:?}",
+        unfold_set,
+        opaque_set
+    );
+    assert!(
+        opaque_set.contains("inner_g") && !opaque_set.contains("outer_f"),
+        "Stage-2 must keep `inner_g` strictly opaque, got unfold={:?} opaque={:?}",
+        unfold_set,
+        opaque_set
+    );
+    let stage2_smt = q
+        .render_stage2_smtlib()
+        .expect("stage2 smtlib plan")
+        .expect("render stage2 smtlib");
+    assert!(
+        stage2_smt.contains("(declare-fun inner_g (Int) Int)")
+            && !stage2_smt.contains("(define-fun inner_g")
+            && stage2_smt.contains("(define-fun outer_f"),
+        "Stage-2 SMT-LIB2 must declare `inner_g` uninterpreted and define ONLY `outer_f`:\n{}",
+        stage2_smt
+    );
+
     let before = auto_summary_stats();
     let out = q.solve();
     let after = auto_summary_stats();
@@ -1210,4 +1241,293 @@ fn builtin_and_custom_assign(inout xs List[Int], inout buf CustomBuf, i Int) {
         assign_bounds
     );
     assert_eq!(assign_bounds[0].op, "index[]=");
+}
+
+// =============================================================================
+// Codex R3 Final Closure Regressions (Parts 1, 2, 3)
+// =============================================================================
+
+#[test]
+fn r3_part1_explicit_mc_validation_dual_events_nested_range_and_qualified_cov() {
+    // 1. Part 1 R2-01: explicit `events = wrong_events` (`List[Int]`) on machine consuming `Ev` MUST fail closed!
+    let src_bad_ev = r#"
+import std.verify
+
+enum Ev {
+    Boom
+}
+
+pure fn wrong_events() List[Int] {
+    []
+}
+
+@verify.model_check(events = wrong_events)
+record ExplicitWrongEvents {
+    x Int
+    where x >= 0 && x <= 3
+}
+
+impl ExplicitWrongEvents {
+    pub pure fn init() ExplicitWrongEvents { ExplicitWrongEvents { x = 0 } }
+    pub pure fn step(self, ev Ev) Result[ExplicitWrongEvents, Int] {
+        match ev { Ev.Boom => Ok(ExplicitWrongEvents { x = 3 }) }
+    }
+    pub pure fn invariant(self) Bool { self.x <= 1 }
+}
+"#;
+    let rep_bad_ev = check_program(&parse_and_expand(src_bad_ev));
+    assert!(
+        !rep_bad_ev.ok,
+        "Part 1 R2-01: explicit `events = wrong_events` returning `List[Int]` MUST fail closed!"
+    );
+
+    // 2. Part 1 R2-01: explicit `init = wrong_init` returning `Int` MUST fail closed!
+    let src_bad_init = r#"
+import std.verify
+
+enum EvI {
+    Tick
+}
+
+pure fn wrong_init() Int { 0 }
+
+@verify.model_check(init = wrong_init)
+record ExplicitWrongInit {
+    x Int
+}
+
+impl ExplicitWrongInit {
+    pub pure fn step(self, ev EvI) Result[ExplicitWrongInit, Int] {
+        match ev { EvI.Tick => Ok(self) }
+    }
+}
+"#;
+    let rep_bad_init = check_program(&parse_and_expand(src_bad_init));
+    assert!(
+        !rep_bad_init.ok,
+        "Part 1 R2-01: explicit `init = wrong_init` returning `Int` MUST fail closed!"
+    );
+
+    // 3. Part 1 R2-02: TWO `@verify.model_check` cases on the SAME record with DIFFERENT unit-enum
+    //    event types MUST get distinct synthesized helpers (case 2 must catch `BoomB` violation!).
+    let src_dual = r#"
+import std.verify
+
+enum EvA {
+    SafeA
+}
+
+enum EvB {
+    BoomB
+}
+
+@verify.model_check(name = "case_a", step = DualMachine.step_a)
+@verify.model_check(name = "case_b", step = DualMachine.step_b)
+record DualMachine {
+    x Int
+    where x >= 0 && x <= 3
+}
+
+impl DualMachine {
+    pub pure fn init() DualMachine { DualMachine { x = 0 } }
+    pub pure fn step_a(self, ev EvA) Result[DualMachine, Int] {
+        match ev { EvA.SafeA => Ok(self) }
+    }
+    pub pure fn step_b(self, ev EvB) Result[DualMachine, Int] {
+        match ev { EvB.BoomB => Ok(DualMachine { x = 3 }) }
+    }
+    pub pure fn invariant(self) Bool { self.x <= 1 }
+}
+"#;
+    let rep_dual = check_program(&parse_and_expand(src_dual));
+    assert!(
+        !rep_dual.ok,
+        "Part 1 R2-02: second case with `EvB` must NOT reuse `EvA` synthesized helper; must catch `BoomB`!"
+    );
+
+    // 4. Part 1 R2-03: Nested quantifier range expression `forall i in 0..n { forall j in 0..xs[i + 1] { xs[i] <= xs[j] } }`
+    //    MUST detect `xs[i + 1]` in the range guard and suppress `:pattern`!
+    let src_range_loop = parse(
+        r#"
+fn probe_range_loop(xs List[Int], n Int) Int
+    requires forall i in 0..n { forall j in 0..xs[i + 1] { xs[i] <= xs[j] } }
+{ 0 }
+"#,
+    )
+    .expect("parse nested range loop");
+    let req_rl = match &src_range_loop.items[0] {
+        taut_syntax::Item::Fn(fd) => fd.requires[0].clone(),
+        _ => unreachable!(),
+    };
+    let mut q_rl = SmtQuery::new(BTreeMap::new());
+    q_rl.declare_int("n");
+    q_rl.declare_int("__len__xs");
+    q_rl.declare_int_array("__arr__xs");
+    q_rl.set_goal_expr(&req_rl, &BTreeMap::new()).unwrap();
+    let smt_rl = q_rl.render_smtlib().expect("render smtlib");
+    let gpos_rl = smt_rl.rfind("(assert (not ").expect("goal assertion");
+    assert!(
+        !smt_rl[gpos_rl..].contains(":pattern"),
+        "Part 1 R2-03: nested range expression `0..xs[i + 1]` must suppress `:pattern` matching loop:\n{}",
+        &smt_rl[gpos_rl..]
+    );
+
+    // 5. Part 1 R2-04: Unquoted qualified `expect_violation = ExpectedFailMachine.invariant`
+    //    MUST classify as `model_check_negative_controls == 1` and `model_check_safety == 0`!
+    let src_qual_neg = r#"
+import std.verify
+
+enum QEv {
+    Go
+}
+
+@verify.model_check(expect_violation = QualNegMachine.invariant)
+record QualNegMachine {
+    x Int
+    where x >= 0 && x <= 3
+}
+
+impl QualNegMachine {
+    pub pure fn init() QualNegMachine { QualNegMachine { x = 0 } }
+    pub pure fn step(self, ev QEv) Result[QualNegMachine, Int] {
+        match ev {
+            QEv.Go => if self.x < 3 { Ok(QualNegMachine { x = self.x + 1 }) } else { Ok(QualNegMachine { x = 3 }) },
+        }
+    }
+    pub pure fn invariant(self) Bool { self.x <= 1 }
+}
+"#;
+    let prog_qneg = parse_and_expand(src_qual_neg);
+    let rep_qneg = check_program(&prog_qneg);
+    assert!(
+        rep_qneg.ok,
+        "qualified negative control must pass; diags: {:?}",
+        rep_qneg.diagnostics
+    );
+    let cov_q = build_formal_coverage_report(
+        &prog_qneg,
+        &rep_qneg,
+        &FormalCoverageOptions {
+            target: "qneg".into(),
+            include_std: false,
+            include_test_files: true,
+        },
+    );
+    assert_eq!(cov_q.trust_boundary_summary.model_check_negative_controls, 1);
+    assert_eq!(cov_q.trust_boundary_summary.model_check_safety, 0);
+}
+
+#[test]
+fn r3_part2_r2_01_mismatched_and_duplicate_embed_dir_meta_never_seeds_facts() {
+    // Even if `Program.embedded_dir_consts` contains metadata for `ASSETS`, a forged or
+    // mismatched-span declaration MUST NOT inherit trusted `entry_count == 7`!
+    let src = r#"
+@distinct type EmbedDir = Int
+
+impl EmbedDir {
+    pub pure fn len(self) Int { 0 }
+}
+
+const ASSETS EmbedDir = EmbedDir.from(42)
+
+fn claim_forged() Int
+    ensures result == 7
+{
+    ASSETS.len()
+}
+"#;
+    let mut prog = parse_and_expand(src);
+    prog.embedded_dir_consts.insert(
+        "ASSETS".into(),
+        taut_syntax::EmbeddedDirConstMeta {
+            file_id: 99,
+            span_start: 1,
+            span_end: 2,
+            dir_id: 42,
+            entry_count: 7,
+        },
+    );
+    let rep = check_program(&prog);
+    assert!(
+        !rep.ok,
+        "Part 2 R2-01: mismatched declaration span / missing `@embed` attr MUST NOT seed trusted `entry_count == 7`!"
+    );
+}
+
+#[test]
+fn r3_part3_trap_report_transitive_generics_concrete_t_and_match_bindings() {
+    let src = r#"
+record T {
+    v Int
+}
+
+fn inner_narrow[X](x X) UInt8 {
+    x as UInt8
+}
+
+fn outer_wrap[X](x X) UInt8 {
+    inner_narrow[X](x)
+}
+
+fn use_concrete_t[U](u U, xs List[Int], i Int) Int {
+    discard u
+    xs[i]
+}
+
+fn negate_opt(v Option[Int]) Int {
+    match v {
+        Some(x) => -x,
+        None => 0,
+    }
+}
+
+fn entry(a Int, xs List[Int], i Int) Int {
+    let u = outer_wrap[Int](a)
+    let r = use_concrete_t[T](T { v = 1 }, xs, i)
+    let n = negate_opt(Some(a))
+    wrapping { (u as Int) + r + n }
+}
+"#;
+    let prog = parse_and_expand(src);
+    let rep = check_program_with_config(
+        &prog,
+        CheckConfig {
+            strict_overflow: true,
+            bypass_fn_cache: true,
+            ..CheckConfig::default()
+        },
+    );
+    let trap_rep = collect_residual_traps(&prog, &rep, false);
+
+    // 1. Transitive generic specialization `outer_wrap[Int] -> inner_narrow[Int]` MUST be scanned!
+    assert!(
+        trap_rep.residual_traps.iter().any(|s| {
+            s.function.contains("inner_narrow")
+                && s.function.contains("Int")
+                && s.kind == TrapKind::NarrowingCast
+        }),
+        "Part 3 P2: transitive `outer_wrap[Int] -> inner_narrow[Int]` MUST report residual NarrowingCast, got: {:?}",
+        trap_rep.residual_traps
+    );
+
+    // 2. Concrete nominal type `record T` passed to `use_concrete_t[T]` MUST NOT be rejected as an unbound type param!
+    assert!(
+        trap_rep.residual_traps.iter().any(|s| {
+            s.function.contains("use_concrete_t")
+                && s.function.contains("T")
+                && s.kind == TrapKind::BoundsCheck
+        }),
+        "Part 3 P2: concrete `record T` instantiation `use_concrete_t[T]` MUST report residual BoundsCheck, got: {:?}",
+        trap_rep.residual_traps
+    );
+
+    // 3. Match-bound `Some(x) => -x` MUST resolve `x: Int` and report residual IntOverflow!
+    assert!(
+        trap_rep
+            .residual_traps
+            .iter()
+            .any(|s| s.function == "negate_opt" && s.kind == TrapKind::IntOverflow),
+        "Part 3 P2: match-bound integer negation `Some(x) => -x` MUST report residual IntOverflow, got: {:?}",
+        trap_rep.residual_traps
+    );
 }

@@ -505,7 +505,7 @@ impl<'a, 'b, 'e> MirJitEmitter<'a, 'b, 'e> {
                 let av = self.get_val(args[0])?;
                 return Ok((self.call_1(fid, av), false));
             }
-            "len" if args.len() == 1 => {
+            "len" if args.len() == 1 && !self.env.fn_metas.contains_key("len") => {
                 if let Some(MirValKind::FixedArray(meta)) = self.types.val_kinds.get(&args[0]) {
                     return Ok((self.builder.ins().iconst(types::I64, meta.len as i64), false));
                 }

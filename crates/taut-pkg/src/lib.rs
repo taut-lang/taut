@@ -1226,6 +1226,7 @@ pub fn load_package_with_overlays(
     pkg_rss_checkpoint("pkg:after_drop_loader");
     embed::resolve_embedded_assets(&mut prog);
     taut_syntax::expand_program(&mut prog)?;
+    embed::verify_post_expansion_embed_hygiene(&mut prog);
     // Enforce per-package `taut = "X.Y"` stdlib API version ceilings (`E0236`, `D-70`).
     enforce_std_api_ceilings(&mut prog, entry, manifest.as_ref())?;
     prog.items.shrink_to_fit();

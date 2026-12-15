@@ -275,36 +275,22 @@ impl LowerCtx {
                     }
                     // 2. Direct function call OR indirect closure variable call!
                     ExprKind::Ident(fname) => {
-                        if fname == "len" && args.len() == 1 {
-                            if let ExprKind::Ident(s) = &args[0].value.kind
-                                && !var_types.contains_key(s)
-                                && let Some(spec) = self.rodata_const_arrays.get(s)
-                            {
-                                return Expr {
-                                    kind: ExprKind::Int(spec.len as i64),
-                                    span: sp,
-                                    id: expr_id,
-                                };
-                            }
-                            let arg_ty = self.infer_expr_ty(&args[0].value, var_types);
-                            if let TypeExpr::Named { name, .. } = &arg_ty
-                                && (name == "Span"
-                                    || name == "MutSpan"
-                                    || name.starts_with("Span__")
-                                    || name.starts_with("MutSpan__"))
-                                && self.is_intrinsic_span_record(name.as_str())
-                            {
-                                let lowered_arg =
-                                    self.lower_expr(&args[0].value, var_types, ret_ty, None);
-                                return Expr {
-                                    kind: ExprKind::Field {
-                                        target: Box::new(lowered_arg),
-                                        field: "len".into(),
-                                    },
-                                    span: sp,
-                                    id: expr_id,
-                                };
-                            }
+                        if fname == "len"
+                            && args.len() == 1
+                            && !var_types.contains_key(fname)
+                            && !self.fn_sigs.contains_key(fname)
+                            && !self.generic_templates.contains_key(fname)
+                            && !self.extern_fns.contains_key(fname)
+                            && !self.enum_variants.contains_key(fname)
+                            && let ExprKind::Ident(s) = &args[0].value.kind
+                            && !var_types.contains_key(s)
+                            && let Some(spec) = self.rodata_const_arrays.get(s)
+                        {
+                            return Expr {
+                                kind: ExprKind::Int(spec.len as i64),
+                                span: sp,
+                                id: expr_id,
+                            };
                         }
                         if fname == "c_fn_ptr" && args.len() == 1 {
                             if let ExprKind::Ident(target) = &args[0].value.kind {
@@ -647,6 +633,37 @@ impl LowerCtx {
                                 ret_ty,
                             )
                         };
+                        // Only project builtin `len(span)` -> `span.len` AFTER local callable
+                        // dispatch, HIR function resolution, user fn/generic/extern/variant checks
+                        // have all confirmed `len` is the unshadowed builtin intrinsic!
+                        if fname == "len"
+                            && lowered_args.len() == 1
+                            && resolved_fn_name.is_none()
+                            && !var_types.contains_key("len")
+                            && !self.fn_sigs.contains_key("len")
+                            && !self.fn_overloads.contains_key("len")
+                            && !self.generic_templates.contains_key("len")
+                            && !self.extern_fns.contains_key("len")
+                            && !self.enum_variants.contains_key("len")
+                        {
+                            let arg_ty = self.infer_expr_ty(&lowered_args[0].value, var_types);
+                            if let TypeExpr::Named { name, .. } = &arg_ty
+                                && (name == "Span"
+                                    || name == "MutSpan"
+                                    || name.starts_with("Span__")
+                                    || name.starts_with("MutSpan__"))
+                                && self.is_intrinsic_span_record(name.as_str())
+                            {
+                                return Expr {
+                                    kind: ExprKind::Field {
+                                        target: Box::new(lowered_args[0].value.clone()),
+                                        field: "len".into(),
+                                    },
+                                    span: sp,
+                                    id: expr_id,
+                                };
+                            }
+                        }
                         if fname == "push" && lowered_args.len() == 2 {
                             let lt = self.resolve_alias(&self.infer_expr_ty(&lowered_args[0].value, var_types));
                             if let TypeExpr::Named { name: ln, args: la, .. } = lt {
@@ -949,29 +966,32 @@ impl LowerCtx {
                                     && matches!(field.as_str(), "len" | "is_empty")
                                     && self.is_intrinsic_span_len_method(resolved_target.as_deref(), field)
                                 {
-                                    let is_side_effect_free_lit = |e: &Expr| -> bool {
-                                        fn is_pure_atom(ex: &Expr, depth: usize) -> bool {
-                                            if depth > 6 {
-                                                return false;
+                                    // Discard non-`len` fields of a `Span { ... }` literal ONLY when
+                                    // proven both side-effect-free AND non-trapping (never discard
+                                    // checked numeric casts like `x as UInt8` which can trap!).
+                                    let is_pure_non_trapping = |e: &Expr| -> bool {
+                                        match &e.kind {
+                                            ExprKind::Int(_)
+                                            | ExprKind::Float(_)
+                                            | ExprKind::Bool(_)
+                                            | ExprKind::Str(_)
+                                            | ExprKind::CStr(_)
+                                            | ExprKind::ByteStr(_)
+                                            | ExprKind::Ident(_) => true,
+                                            ExprKind::Cast { expr: inner, ty } => {
+                                                matches!(inner.kind, ExprKind::Int(0))
+                                                    && matches!(
+                                                        ty,
+                                                        TypeExpr::Named { name, .. }
+                                                            if name == "Ptr" || name == "MutPtr"
+                                                    )
                                             }
-                                            match &ex.kind {
-                                                ExprKind::Int(_)
-                                                | ExprKind::Float(_)
-                                                | ExprKind::Bool(_)
-                                                | ExprKind::CStr(_)
-                                                | ExprKind::ByteStr(_)
-                                                | ExprKind::Ident(_) => true,
-                                                ExprKind::Cast { expr: inner, .. } => {
-                                                    is_pure_atom(inner, depth + 1)
-                                                }
-                                                _ => false,
-                                            }
+                                            _ => false,
                                         }
-                                        is_pure_atom(e, 0)
                                     };
                                     let child_id = if field == "len" { expr_id } else { NodeId::DUMMY };
                                     let len_expr = if let ExprKind::RecordLit { fields, .. } = &lowered_target.kind
-                                        && fields.iter().all(|(k, v)| k == "len" || is_side_effect_free_lit(v))
+                                        && fields.iter().all(|(k, v)| k == "len" || is_pure_non_trapping(v))
                                         && let Some((_, lv)) = fields.iter().find(|(k, _)| k == "len")
                                     {
                                         let mut out = lv.clone();

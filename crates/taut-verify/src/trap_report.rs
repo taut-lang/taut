@@ -9,11 +9,11 @@
 use crate::checker::CheckReport;
 use crate::db::canonical_std_rel_path;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use taut_syntax::{
-    AssignOp, BinOp, Block, Expr, ExprKind, FnDecl, ForBinding, IndexAssignKind, IndexTargetKind,
-    Item, NodeId, Program, ProofSet, RecordDecl, ScalarKind, Span, Stmt, TypeAliasDecl, TypeExpr,
-    UnOp, UnionDecl, mangle_mono_fn_name,
+    AssignOp, BinOp, Block, EnumDecl, Expr, ExprKind, FnDecl, ForBinding, IndexAssignKind,
+    IndexTargetKind, Item, NodeId, Pattern, Program, ProofSet, RecordDecl, ScalarKind, Span, Stmt,
+    TypeAliasDecl, TypeExpr, UnOp, UnionDecl, mangle_mono_fn_name,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -201,10 +201,13 @@ struct TrapScanCtx<'a> {
     report: &'a CheckReport,
     type_aliases: BTreeMap<String, &'a TypeAliasDecl>,
     records: BTreeMap<String, &'a RecordDecl>,
+    enums: BTreeMap<String, &'a EnumDecl>,
     unions: BTreeMap<String, &'a UnionDecl>,
     consts: BTreeMap<String, &'a TypeExpr>,
     fn_ret_tys: BTreeMap<String, &'a TypeExpr>,
     impl_method_ret_tys: BTreeMap<(String, String), &'a TypeExpr>,
+    discovered_generic_calls: VecDeque<(String, Vec<TypeExpr>)>,
+    discovered_method_calls: VecDeque<(TypeExpr, String, Vec<TypeExpr>)>,
     summary: TrapReportSummary,
     residual: Vec<ResidualTrapSite>,
 }
@@ -213,6 +216,7 @@ impl<'a> TrapScanCtx<'a> {
     fn new(program: &'a Program, report: &'a CheckReport) -> Self {
         let mut type_aliases = BTreeMap::new();
         let mut records = BTreeMap::new();
+        let mut enums = BTreeMap::new();
         let mut unions = BTreeMap::new();
         let mut consts = BTreeMap::new();
         let mut fn_ret_tys = BTreeMap::new();
@@ -224,6 +228,9 @@ impl<'a> TrapScanCtx<'a> {
                 }
                 Item::Record(r) => {
                     records.insert(r.name.clone(), r);
+                }
+                Item::Enum(e) => {
+                    enums.insert(e.name.clone(), e);
                 }
                 Item::Union(u) => {
                     unions.insert(u.name.clone(), u);
@@ -253,13 +260,100 @@ impl<'a> TrapScanCtx<'a> {
             report,
             type_aliases,
             records,
+            enums,
             unions,
             consts,
             fn_ret_tys,
             impl_method_ret_tys,
+            discovered_generic_calls: VecDeque::new(),
+            discovered_method_calls: VecDeque::new(),
             summary: TrapReportSummary::default(),
             residual: Vec::new(),
         }
+    }
+
+    fn bind_pattern_types(
+        &self,
+        pat: &Pattern,
+        scrut_ty: &TypeExpr,
+        locals: &mut BTreeMap<String, TypeExpr>,
+    ) {
+        let base = self.resolve_base_ty(scrut_ty);
+        match pat {
+            Pattern::Ident(name, _) => {
+                if name != "_" {
+                    locals.insert(name.clone(), scrut_ty.clone());
+                }
+            }
+            Pattern::Bind { name, pat: inner, .. } => {
+                if name != "_" {
+                    locals.insert(name.clone(), scrut_ty.clone());
+                }
+                self.bind_pattern_types(inner, scrut_ty, locals);
+            }
+            Pattern::Tuple(ps, _) => {
+                if let TypeExpr::Tuple(ts, _) = &base {
+                    for (p, t) in ps.iter().zip(ts.iter()) {
+                        self.bind_pattern_types(p, t, locals);
+                    }
+                }
+            }
+            Pattern::Record { fields, .. } => {
+                for (fname, fpat) in fields {
+                    if let Some(fty) = self.lookup_field_ty(&base, fname) {
+                        self.bind_pattern_types(fpat, &fty, locals);
+                    }
+                }
+            }
+            Pattern::Variant { name, binding, .. } => {
+                if let Some(bname) = binding
+                    && bname != "_"
+                {
+                    let payload_tys = self.resolve_variant_payload_tys(&base, name);
+                    if let Some(pt) = payload_tys.into_iter().next() {
+                        locals.insert(bname.clone(), pt);
+                    }
+                }
+            }
+            Pattern::VariantMulti { name, patterns, .. } => {
+                let payload_tys = self.resolve_variant_payload_tys(&base, name);
+                for (p, pt) in patterns.iter().zip(payload_tys.iter()) {
+                    self.bind_pattern_types(p, pt, locals);
+                }
+            }
+            Pattern::Wildcard(_)
+            | Pattern::Int(_, _)
+            | Pattern::Bool(_, _)
+            | Pattern::Str(_, _)
+            | Pattern::Range { .. }
+            | Pattern::ConstRange { .. } => {}
+        }
+    }
+
+    fn resolve_variant_payload_tys(&self, scrut_base: &TypeExpr, pat_name: &str) -> Vec<TypeExpr> {
+        let short_var = pat_name.rsplit('.').next().unwrap_or(pat_name);
+        if let TypeExpr::Named { name, args, .. } = scrut_base {
+            match (name.as_str(), short_var) {
+                ("Option", "Some") if args.len() == 1 => return vec![args[0].clone()],
+                ("Result", "Ok") if args.len() >= 1 => return vec![args[0].clone()],
+                ("Result", "Err") if args.len() >= 2 => return vec![args[1].clone()],
+                _ => {}
+            }
+            if let Some(ed) = self.enums.get(name) {
+                let mut subst = BTreeMap::new();
+                for (tp, ta) in ed.type_params.iter().zip(args.iter()) {
+                    subst.insert(tp.clone(), ta.clone());
+                }
+                if let Some(v) = ed.variants.iter().find(|v| v.name == short_var) {
+                    return v
+                        .fields
+                        .iter()
+                        .map(|f| subst_type_expr(&f.ty, &subst))
+                        .collect();
+                }
+            }
+        }
+        Vec::new()
     }
 
     fn resolve_base_ty(&self, ty: &TypeExpr) -> TypeExpr {
@@ -841,6 +935,25 @@ impl<'a> TrapScanCtx<'a> {
         subst: &BTreeMap<String, TypeExpr>,
         in_wrapping: bool,
     ) {
+        if let Some(gc) = self.report.semantic.hir.generic_calls.get(&expr.id) {
+            let sub_args: Vec<TypeExpr> = gc
+                .type_args
+                .iter()
+                .map(|ta| subst_type_expr(ta, subst))
+                .collect();
+            self.discovered_generic_calls
+                .push_back((gc.callee_name.clone(), sub_args));
+        }
+        if let Some(mc) = self.report.semantic.hir.method_calls.get(&expr.id) {
+            let sub_recv = subst_type_expr(&mc.receiver_ty, subst);
+            let sub_args: Vec<TypeExpr> = mc
+                .type_args
+                .iter()
+                .map(|ta| subst_type_expr(ta, subst))
+                .collect();
+            self.discovered_method_calls
+                .push_back((sub_recv, mc.method_name.clone(), sub_args));
+        }
         let eff_wrap =
             in_wrapping || self.report.semantic.hir.wrapping_arith_nodes.contains(&expr.id);
         match &expr.kind {
@@ -1032,11 +1145,18 @@ impl<'a> TrapScanCtx<'a> {
             }
             ExprKind::Match { scrutinee, arms } => {
                 self.scan_expr(scrutinee, inst, fn_disp, locals, subst, in_wrapping);
+                let scrut_ty = self.infer_expr_ty(scrutinee, locals, subst);
                 for a in arms {
-                    if let Some(g) = &a.guard {
-                        self.scan_expr(g, inst, fn_disp, locals, subst, in_wrapping);
+                    let mut arm_locals = locals.clone();
+                    if let Some(ref st) = scrut_ty {
+                        for pat in &a.patterns {
+                            self.bind_pattern_types(pat, st, &mut arm_locals);
+                        }
                     }
-                    self.scan_expr(&a.body, inst, fn_disp, locals, subst, in_wrapping);
+                    if let Some(g) = &a.guard {
+                        self.scan_expr(g, inst, fn_disp, &arm_locals, subst, in_wrapping);
+                    }
+                    self.scan_expr(&a.body, inst, fn_disp, &arm_locals, subst, in_wrapping);
                 }
             }
             ExprKind::Block(b) | ExprKind::Unsafe(b) => {
@@ -1093,12 +1213,12 @@ pub fn collect_residual_traps(
     };
     let empty_subst = BTreeMap::new();
 
-    // Index generic function & impl templates so we can scan every concrete instantiation with
-    // exact canonical mangled `ProofKey` isolation!
+    // Index generic function & impl templates so we can transitively specialize every concrete
+    // instantiation (`outer[Int] -> inner[T] -> inner[Int]`) with exact canonical `ProofKey`
+    // isolation and ZERO global type-parameter name collisions!
     let mut generic_fns: BTreeMap<String, &FnDecl> = BTreeMap::new();
     let mut generic_impls: BTreeMap<(String, String), (&taut_syntax::ImplDecl, &FnDecl)> =
         BTreeMap::new();
-    let mut all_type_param_names: BTreeSet<String> = BTreeSet::new();
 
     for item in &program.items {
         match item {
@@ -1109,9 +1229,6 @@ pub fn collect_residual_traps(
                 if f.type_params.is_empty() {
                     ctx.scan_fn_with_subst(f, None, &f.name, None, &empty_subst);
                 } else {
-                    for tp in &f.type_params {
-                        all_type_param_names.insert(tp.clone());
-                    }
                     generic_fns.insert(f.name.clone(), f);
                 }
             }
@@ -1121,13 +1238,7 @@ pub fn collect_residual_traps(
                 }
                 let tname = imp.target_ty.display_name();
                 let head = tname.split('[').next().unwrap_or(&tname).to_string();
-                for tp in &imp.type_params {
-                    all_type_param_names.insert(tp.clone());
-                }
                 for m in &imp.methods {
-                    for tp in &m.type_params {
-                        all_type_param_names.insert(tp.clone());
-                    }
                     if imp.type_params.is_empty() && m.type_params.is_empty() {
                         let disp = format!("{}.{}", head, m.name);
                         ctx.scan_fn_with_subst(m, None, &disp, Some(&imp.target_ty), &empty_subst);
@@ -1140,83 +1251,143 @@ pub fn collect_residual_traps(
         }
     }
 
-    // Scan concrete generic function instantiations recorded in `VerifiedHir.generic_calls`.
+    // Build a worklist closure over ALL concrete generic function & method instantiations
+    // discovered from concrete roots (including transitive calls inside generic bodies after
+    // substituting the enclosing template's type parameters!).
     let mut seen_mono_fns: BTreeSet<String> = BTreeSet::new();
+    let mut seen_mono_methods: BTreeSet<String> = BTreeSet::new();
+
+    // Track each generic item's OWN type parameters by exact span so concrete HIR calls
+    // originating outside scanned user items can seed the worklist without EVER rejecting a
+    // concrete nominal type that happens to share a name with an unrelated generic parameter.
+    let mut generic_item_scopes: Vec<(u32, usize, usize, BTreeSet<String>)> = Vec::new();
+    for item in &program.items {
+        match item {
+            Item::Fn(f) if !f.type_params.is_empty() => {
+                generic_item_scopes.push((
+                    f.span.file_id,
+                    f.span.start,
+                    f.body.span.end.max(f.span.end),
+                    f.type_params.iter().cloned().collect(),
+                ));
+            }
+            Item::Impl(imp) => {
+                for m in &imp.methods {
+                    if !imp.type_params.is_empty() || !m.type_params.is_empty() {
+                        let mut tps: BTreeSet<String> = imp.type_params.iter().cloned().collect();
+                        tps.extend(m.type_params.iter().cloned());
+                        generic_item_scopes.push((
+                            m.span.file_id,
+                            m.span.start,
+                            m.body.span.end.max(m.span.end),
+                            tps,
+                        ));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let scope_tps_for_span = |sp: Span| -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        for (fid, s, e, tps) in &generic_item_scopes {
+            if *fid == sp.file_id && sp.start >= *s && sp.start <= *e {
+                out.extend(tps.iter().cloned());
+            }
+        }
+        out
+    };
     for gc in report.semantic.hir.generic_calls.values() {
         if gc.type_args.is_empty() {
             continue;
         }
-        let Some(&f) = generic_fns.get(&gc.callee_name) else {
-            continue;
-        };
-        if f.type_params.len() != gc.type_args.len() {
+        let stps = scope_tps_for_span(gc.span);
+        if gc.type_args.iter().any(|ta| type_contains_param(ta, &stps)) {
             continue;
         }
-        if gc
-            .type_args
-            .iter()
-            .any(|ta| type_contains_param(ta, &all_type_param_names))
+        ctx.discovered_generic_calls
+            .push_back((gc.callee_name.clone(), gc.type_args.clone()));
+    }
+    for mc in report.semantic.hir.method_calls.values() {
+        let stps = scope_tps_for_span(mc.span);
+        if type_contains_param(&mc.receiver_ty, &stps)
+            || mc.type_args.iter().any(|ta| type_contains_param(ta, &stps))
         {
             continue;
         }
-        let mut subst = BTreeMap::new();
-        for (tp, ta) in f.type_params.iter().zip(gc.type_args.iter()) {
-            subst.insert(tp.clone(), ta.clone());
-        }
-        let mono_key = mangle_mono_fn_name(&f.name, &f.type_params, &subst);
-        if !seen_mono_fns.insert(mono_key.clone()) {
-            continue;
-        }
-        let ta_disp: Vec<String> = gc.type_args.iter().map(|t| t.display_name()).collect();
-        let disp = format!("{}[{}]", f.name, ta_disp.join(", "));
-        ctx.scan_fn_with_subst(f, Some(&mono_key), &disp, None, &subst);
+        ctx.discovered_method_calls.push_back((
+            mc.receiver_ty.clone(),
+            mc.method_name.clone(),
+            mc.type_args.clone(),
+        ));
     }
 
-    // Scan concrete generic impl method instantiations recorded in `VerifiedHir.method_calls`.
-    let mut seen_mono_methods: BTreeSet<String> = BTreeSet::new();
-    for mc in report.semantic.hir.method_calls.values() {
-        let TypeExpr::Named {
-            name: rname,
-            args: rargs,
-            ..
-        } = &mc.receiver_ty
-        else {
-            continue;
-        };
-        let Some(&(imp, m)) = generic_impls.get(&(rname.clone(), mc.method_name.clone())) else {
-            continue;
-        };
-        let mut combined_tps = Vec::new();
-        for tp in &imp.type_params {
-            if !combined_tps.contains(tp) {
-                combined_tps.push(tp.clone());
+    while !ctx.discovered_generic_calls.is_empty() || !ctx.discovered_method_calls.is_empty() {
+        while let Some((callee_name, type_args)) = ctx.discovered_generic_calls.pop_front() {
+            if type_args.is_empty() {
+                continue;
             }
-        }
-        for tp in &m.type_params {
-            if !combined_tps.contains(tp) {
-                combined_tps.push(tp.clone());
+            let Some(&f) = generic_fns.get(&callee_name) else {
+                continue;
+            };
+            if f.type_params.len() != type_args.len() {
+                continue;
             }
+            let mut subst = BTreeMap::new();
+            for (tp, ta) in f.type_params.iter().zip(type_args.iter()) {
+                subst.insert(tp.clone(), ta.clone());
+            }
+            let mono_key = mangle_mono_fn_name(&f.name, &f.type_params, &subst);
+            if !seen_mono_fns.insert(mono_key.clone()) {
+                continue;
+            }
+            let ta_disp: Vec<String> = type_args.iter().map(|t| t.display_name()).collect();
+            let disp = format!("{}[{}]", f.name, ta_disp.join(", "));
+            ctx.scan_fn_with_subst(f, Some(&mono_key), &disp, None, &subst);
         }
-        let mut combined_args = rargs.clone();
-        combined_args.extend(mc.type_args.iter().cloned());
-        if combined_tps.len() != combined_args.len()
-            || combined_args
-                .iter()
-                .any(|ta| type_contains_param(ta, &all_type_param_names))
+
+        while let Some((receiver_ty, method_name, type_args)) =
+            ctx.discovered_method_calls.pop_front()
         {
-            continue;
+            let TypeExpr::Named {
+                name: rname,
+                args: rargs,
+                ..
+            } = &receiver_ty
+            else {
+                continue;
+            };
+            let Some(&(imp, m)) = generic_impls.get(&(rname.clone(), method_name.clone())) else {
+                continue;
+            };
+            let mut combined_tps = Vec::new();
+            for tp in &imp.type_params {
+                if !combined_tps.contains(tp) {
+                    combined_tps.push(tp.clone());
+                }
+            }
+            for tp in &m.type_params {
+                if !combined_tps.contains(tp) {
+                    combined_tps.push(tp.clone());
+                }
+            }
+            let mut combined_args = rargs.clone();
+            combined_args.extend(type_args.iter().cloned());
+            if combined_tps.len() != combined_args.len() {
+                continue;
+            }
+            let mut subst = BTreeMap::new();
+            for (tp, ta) in combined_tps.iter().zip(combined_args.iter()) {
+                subst.insert(tp.clone(), ta.clone());
+            }
+            let base_sym = format!("__m__{}__{}", rname, m.name);
+            let mono_key = mangle_mono_fn_name(&base_sym, &combined_tps, &subst);
+            if !seen_mono_methods.insert(mono_key.clone()) {
+                continue;
+            }
+            let disp = format!("{}.{}", receiver_ty.display_name(), m.name);
+            ctx.scan_fn_with_subst(m, Some(&mono_key), &disp, Some(&receiver_ty), &subst);
         }
-        let mut subst = BTreeMap::new();
-        for (tp, ta) in combined_tps.iter().zip(combined_args.iter()) {
-            subst.insert(tp.clone(), ta.clone());
-        }
-        let base_sym = format!("__m__{}__{}", rname, m.name);
-        let mono_key = mangle_mono_fn_name(&base_sym, &combined_tps, &subst);
-        if !seen_mono_methods.insert(mono_key.clone()) {
-            continue;
-        }
-        let disp = format!("{}.{}", mc.receiver_ty.display_name(), m.name);
-        ctx.scan_fn_with_subst(m, Some(&mono_key), &disp, Some(&mc.receiver_ty), &subst);
     }
 
     ctx.residual.sort_by(|a, b| {
