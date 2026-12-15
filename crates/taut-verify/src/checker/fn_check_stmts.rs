@@ -330,27 +330,55 @@ impl CheckerCtx {
                     let value_mentions_name = val_refs.contains(name);
 
                     // Snapshot record-literal / record-update / copied-record field facts BEFORE clearing shadowed `name.*`.
-                    let pre_reclit_fields: Option<Vec<(String, TypeExpr, AbsInt, Option<(f64, f64)>, bool, Option<ScalarKind>, Option<(String, AbsInt, Vec<(String, String)>)>, Expr)>> =
+                    // Soundness guard (R3 #8): skip field equalities/snapshots when the field or any
+                    // sibling field may mutate a referenced mutable local (e.g. `Pair { a = x, b = bump(x) }`).
+                    let pre_reclit_fields: Option<Vec<(String, TypeExpr, AbsInt, Option<(f64, f64)>, bool, Option<ScalarKind>, Option<(String, AbsInt, Vec<(String, String)>)>, Expr, bool)>> =
                         if let Some((rname, fields)) = self.unwrap_record_lit_or_update(value, var_types) {
                             let rec_decl = self.defs.records.get(&rname).cloned();
                             let mut snap = Vec::with_capacity(fields.len());
-                            for (fname, fexpr) in &fields {
+                            for (fidx, (fname, fexpr)) in fields.iter().enumerate() {
                                 let fty = rec_decl
                                     .as_ref()
                                     .and_then(|r| r.fields.iter().find(|f| f.name == *fname))
                                     .map(|f| f.ty.clone())
                                     .unwrap_or_else(|| self.infer_expr_type(fexpr, var_types));
                                 let fsk = self.float_scalar_of_ty(&fty);
-                                let fabs = self.eval_checked_expr_abs_int(fexpr, env);
-                                let fiv = env.eval_abs_float_with_prec(fexpr, None, fsk);
-                                let ffin = env.eval_is_finite_with_prec(fexpr, None, fsk);
-                                let fp_info = expr_simple_path(fexpr).map(|fp| {
-                                    let src_lk = format!("__len__{}", fp.replace('.', "__"));
-                                    let labs = env.get_int(&src_lk);
-                                    let prods = env.product_lbs.get(&src_lk).cloned().unwrap_or_default();
-                                    (fp, labs, prods)
-                                });
-                                snap.push((fname.clone(), fty, fabs, fiv, ffin, fsk, fp_info, fexpr.clone()));
+                                let field_has_mut = expr_may_have_mutation(fexpr);
+                                let earlier_mutates = fields[..fidx]
+                                    .iter()
+                                    .any(|(_, e)| expr_may_have_mutation(e));
+                                let later_mutates = fields[fidx + 1..]
+                                    .iter()
+                                    .any(|(_, e)| expr_may_have_mutation(e));
+                                let mentions_mut = expr_mentions_any_ident(fexpr, mutable_vars);
+                                let stale_pre_snap = field_has_mut || (earlier_mutates && mentions_mut);
+                                let safe_for_eq = !field_has_mut && !((earlier_mutates || later_mutates) && mentions_mut);
+                                let fabs = if stale_pre_snap {
+                                    AbsInt::unbounded()
+                                } else {
+                                    self.eval_checked_expr_abs_int(fexpr, env)
+                                };
+                                let fiv = if stale_pre_snap {
+                                    None
+                                } else {
+                                    env.eval_abs_float_with_prec(fexpr, None, fsk)
+                                };
+                                let ffin = if stale_pre_snap {
+                                    false
+                                } else {
+                                    env.eval_is_finite_with_prec(fexpr, None, fsk)
+                                };
+                                let fp_info = if safe_for_eq {
+                                    expr_simple_path(fexpr).map(|fp| {
+                                        let src_lk = format!("__len__{}", fp.replace('.', "__"));
+                                        let labs = env.get_int(&src_lk);
+                                        let prods = env.product_lbs.get(&src_lk).cloned().unwrap_or_default();
+                                        (fp, labs, prods)
+                                    })
+                                } else {
+                                    None
+                                };
+                                snap.push((fname.clone(), fty, fabs, fiv, ffin, fsk, fp_info, fexpr.clone(), safe_for_eq));
                             }
                             Some(snap)
                         } else {
@@ -457,7 +485,7 @@ impl CheckerCtx {
                     bind_bytestr_let_facts(name, value, env, smt_int_vars, smt_premises);
                     self.bind_distinct_let_facts(name, value, &effective_ty, env, smt_int_vars, smt_premises);
                     if let Some(fields_snap) = pre_reclit_fields {
-                        for (fname, fty, fabs, fiv, ffin, fsk, fp_info, fexpr) in fields_snap {
+                        for (fname, fty, fabs, fiv, ffin, fsk, fp_info, fexpr, safe_for_eq) in fields_snap {
                             let fkey = format!("{}.{}", name, fname);
                             env.set_int(fkey.clone(), fabs);
                             if let Some(fsort) = self.float_sort_of_ty(&fty) {
@@ -585,6 +613,7 @@ impl CheckerCtx {
                                 }
                             }
                             if allow_smt_bind_eq
+                                && safe_for_eq
                                 && (self.is_int_ty(&fty)
                                     || self.is_float_ty(&fty)
                                     || self.is_bool_ty(&fty)

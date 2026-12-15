@@ -1200,3 +1200,241 @@ pub fn leak_via_destr(o OuterHolder) Int {
         rep16.diagnostics
     );
 }
+
+// =========================================================================
+// R3 Final Sign-Off Regression Tests (Items #1, #2, #4, #6, #7, #8)
+// =========================================================================
+
+#[test]
+fn r3_p0_and_p1_verifier_soundness_and_ergonomics() {
+    // R3 #1 [P0]: Recursive ADT match arm where payload binder shares scrutinee param name
+    // MUST NOT overwrite payload substitution with scrutinee constructor (contradiction axiom!).
+    let r3_1_bad = r#"
+import std.ffi
+
+@ffi.repr(UInt8)
+pub enum Flag {
+    A = 1,
+    B = 2,
+}
+
+pub enum Tree {
+    Leaf,
+    Step(Tree, Flag),
+}
+
+pub pure fn parity(t Tree) Bool {
+    match t {
+        Tree.Leaf => false
+        Tree.Step(t, e) => if e.tag() == 1 { !parity(t) } else { false }
+    }
+}
+
+pub pure fn bogus_contradiction(t Tree) Bool
+    ensures false
+{
+    parity(Tree.Step(t, Flag.A))
+}
+"#;
+    let rep1_bad = check_src(r3_1_bad);
+    assert!(
+        !rep1_bad.ok,
+        "R3 #1 [P0]: recursive match arm shadowing scrutinee param `t` MUST NOT produce contradiction axiom proving `ensures false`!"
+    );
+
+    let r3_1_ok = r#"
+import std.ffi
+
+@ffi.repr(UInt8)
+pub enum Flag {
+    A = 1,
+    B = 2,
+}
+
+pub enum Tree {
+    Leaf,
+    Step(Tree, Flag),
+}
+
+pub pure fn parity(t Tree) Bool {
+    match t {
+        Tree.Leaf => false
+        Tree.Step(t, e) => if e.tag() == 1 { !parity(t) } else { false }
+    }
+}
+
+pub pure fn check_parity() Bool
+    ensures result == true
+{
+    parity(Tree.Step(Tree.Leaf, Flag.A)) && !parity(Tree.Step(Tree.Step(Tree.Leaf, Flag.A), Flag.A))
+}
+"#;
+    let rep1_ok = check_src(r3_1_ok);
+    assert!(
+        rep1_ok.ok,
+        "R3 #1 positive: recursive ADT parity with shadowed binder `t` must verify cleanly:\n{:#?}",
+        rep1_ok.diagnostics
+    );
+
+    // R3 #2: Early-return loop Lean 4 unsignedness (`return xs[i]` with `xs: List[UInt64]`)
+    let r3_2_src = r#"
+pub pure fn first_nonzero_u64(xs List[UInt64]) UInt64
+    ensures (result >> 63) <= 1
+{
+    var i = 0
+    while i < len(xs)
+        invariant i >= 0 && i <= len(xs)
+        decreases len(xs) - i
+    {
+        if xs[i] > 0 {
+            return xs[i]
+        }
+        i = i + 1
+    }
+    0 as UInt64
+}
+"#;
+    let mut prog2 = parse(r3_2_src).expect("parse r3_2");
+    taut_syntax::expand_program(&mut prog2).expect("expand r3_2");
+    let lean2 = export_program_to_lean4(&prog2, "R3LoopEarlyRetUshr");
+    assert!(
+        lean2.lean_source.contains("tautUshr") && !lean2.lean_source.contains("tautAshr"),
+        "R3 #2: early-return loop postcondition `(result >> 63)` must emit `tautUshr`, never `tautAshr`:\n{}",
+        lean2.lean_source
+    );
+
+    // R3 #4: `ghost.rs` generic field substitution on `ExprKind::Field` (`boxed.value.flag`)
+    let r3_4_bad = r#"
+pub record Secret {
+    pub x Int
+    ghost flag Int
+}
+pub record Box[T] {
+    pub value T
+}
+pub record Holder {
+    pub boxed Box[Secret]
+}
+pub fn leak_generic_field(h Holder) Int {
+    let Holder { boxed } = h
+    boxed.value.flag
+}
+"#;
+    let rep4 = check_src(r3_4_bad);
+    assert!(
+        !rep4.ok && has_code(&rep4, "E0703"),
+        "R3 #4: generic field access `boxed.value.flag` through `Box[Secret]` must fail E0703, got:\n{:#?}",
+        rep4.diagnostics
+    );
+
+    // R3 #6: Intermediate binding bypass of projected/borrowed linear move MUST fail E0821
+    let r3_6_proj = r#"
+@linear
+pub record Tok {
+    pub id Int
+}
+@linear
+pub record Inner {
+    pub tok Tok
+}
+@linear
+pub record Outer {
+    pub inner Inner
+}
+pub fn consume_tok(t Tok) Int {
+    let Tok { id } = t
+    id
+}
+pub fn consume_outer(o Outer) Int {
+    let Outer { inner } = o
+    let Inner { tok } = inner
+    consume_tok(tok)
+}
+pub fn bypass_proj_via_tmp(o Outer) Int {
+    let tmp = o.inner
+    let Inner { tok } = tmp
+    consume_tok(tok) + consume_outer(o)
+}
+"#;
+    let rep6a = check_src(r3_6_proj);
+    assert!(
+        !rep6a.ok && has_code(&rep6a, "E0821"),
+        "R3 #6: `let tmp = o.inner` bypass must fail E0821, got:\n{:#?}",
+        rep6a.diagnostics
+    );
+
+    let r3_6_borrow = r#"
+@linear
+pub record Tok {
+    pub id Int
+}
+@linear
+pub record Holder {
+    pub tok Tok
+}
+pub fn bypass_inout_via_tmp(inout h Holder) Int {
+    let tmp = h
+    let Holder { tok } = tmp
+    let Tok { id } = tok
+    id
+}
+"#;
+    let rep6b = check_src(r3_6_borrow);
+    assert!(
+        !rep6b.ok && has_code(&rep6b, "E0821"),
+        "R3 #6: `let tmp = h` on inout linear param must fail E0821, got:\n{:#?}",
+        rep6b.diagnostics
+    );
+
+    // R3 #7: Returning branch MUST NOT falsely create `MaybeLive` on fallthrough path!
+    let r3_7_ok = r#"
+@linear
+pub record Tok {
+    pub id Int
+}
+pub fn consume_tok(t Tok) Int {
+    let Tok { id } = t
+    id
+}
+pub fn early_return_branch_ok(flag Bool, t Tok) Int {
+    if flag {
+        return consume_tok(t)
+    } else {
+        ()
+    }
+    let Tok { id } = t
+    id
+}
+"#;
+    let rep7 = check_src(r3_7_ok);
+    assert!(
+        rep7.ok,
+        "R3 #7: returning `if` branch must NOT falsely flag `t` as MaybeLive on fallthrough:\n{:#?}",
+        rep7.diagnostics
+    );
+
+    // R3 #8: Ordinary `Stmt::Let` with record literal whose later field mutates `x` MUST NOT prove `a == x`
+    let r3_8_bad = r#"
+pub record Pair {
+    pub a Int
+    pub b Int
+}
+pub fn bump(inout x Int) Int {
+    x = x + 10
+    1
+}
+pub fn bad_let_reclit_proof() Bool
+    ensures result == true
+{
+    var x = 1
+    let tmp = Pair { a = x, b = bump(x) }
+    let Pair { a, b } = tmp
+    a == x
+}
+"#;
+    let rep8 = check_src(r3_8_bad);
+    assert!(
+        !rep8.ok,
+        "R3 #8: ordinary `let tmp = Pair {{ a = x, b = bump(x) }}` MUST NOT falsely verify `a == x`!"
+    );
+}

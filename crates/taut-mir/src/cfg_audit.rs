@@ -621,6 +621,7 @@ fn audit_linear_cfg(
 
     // Track whether this function even touches any linear type at all (fast O(1) skip for non-linear fns).
     let touches_linear = !entry_state.is_empty()
+        || mf.params.iter().any(|(_, pty)| spec.is_linear_type_str(pty))
         || mf
             .val_origins
             .values()
@@ -676,6 +677,8 @@ fn audit_linear_cfg(
         }
         // Map SSA value -> originating linear slot (if loaded from a tracked linear local) or newly allocated linear resource.
         let mut val_linear_src: BTreeMap<MirVal, Option<String>> = BTreeMap::new();
+        let mut val_borrowed_linear: BTreeMap<MirVal, String> = BTreeMap::new();
+        let mut val_projected_linear: BTreeMap<MirVal, String> = BTreeMap::new();
 
         for (inst_idx, inst) in bb.insts.iter().enumerate() {
             let sp = mf
@@ -716,28 +719,29 @@ fn audit_linear_cfg(
                     }
                 }
                 MirInst::LoadLocal { dst, name, .. } => {
-                    if mf.val_origins.get(dst) == Some(&taut_syntax::DesugarOrigin::LetRecord)
-                        && borrowed_params.contains(name)
-                    {
+                    if borrowed_params.contains(name) {
                         let ty_str = mf
                             .val_type_names
                             .get(dst)
                             .or_else(|| mf.local_type_names.get(name));
                         if ty_str.is_some_and(|t| spec.is_linear_type_str(t)) {
-                            let key = (name.clone(), sp.start, "borrow-destructure".into());
-                            if reported.insert(key) {
-                                diags.push(CfgAuditDiagnostic {
-                                    fn_name: mf.name.clone(),
-                                    code: "E0821".into(),
-                                    message: format!(
-                                        "cannot destructure linear resource from borrowed/`inout` parameter `{}` in `{}`",
-                                        name, mf.name
-                                    ),
-                                    span: sp,
-                                    notes: vec![
-                                        "MIR CFG linear audit: cannot move owned linear fields out of a borrow".into(),
-                                    ],
-                                });
+                            val_borrowed_linear.insert(*dst, name.clone());
+                            if mf.val_origins.get(dst) == Some(&taut_syntax::DesugarOrigin::LetRecord) {
+                                let key = (name.clone(), sp.start, "borrow-destructure".into());
+                                if reported.insert(key) {
+                                    diags.push(CfgAuditDiagnostic {
+                                        fn_name: mf.name.clone(),
+                                        code: "E0821".into(),
+                                        message: format!(
+                                            "cannot destructure linear resource from borrowed/`inout` parameter `{}` in `{}`",
+                                            name, mf.name
+                                        ),
+                                        span: sp,
+                                        notes: vec![
+                                            "MIR CFG linear audit: cannot move owned linear fields out of a borrow".into(),
+                                        ],
+                                    });
+                                }
                             }
                         }
                     }
@@ -762,7 +766,7 @@ fn audit_linear_cfg(
                         val_linear_src.insert(*dst, Some(name.clone()));
                         // First-class `@linear record` destructuring (`Stmt::LetRecord`):
                         // consume the outer linear container iff it was unconditionally Live AND
-                        // ALL concrete instantiated `@linear` fields were moved out (fail-closed on unknown metadata!).
+                        // ALL concrete instantiated `@linear` fields were moved out (fail-closed!).
                         if mf.val_origins.get(dst) == Some(&taut_syntax::DesugarOrigin::LetRecord)
                             && matches!(st, LinearSlotState::Live(_))
                         {
@@ -780,11 +784,67 @@ fn audit_linear_cfg(
                                 });
                             if all_lin_extracted {
                                 slots.insert(name.clone(), LinearSlotState::Consumed);
+                            } else {
+                                // R3 #5: fail closed IMMEDIATELY when LetRecord extraction is
+                                // incomplete or metadata is unresolved so a later consuming call
+                                // on `name` cannot mask partial/double consumption!
+                                let key = (name.clone(), sp.start, "incomplete-destructure".into());
+                                if reported.insert(key) {
+                                    diags.push(CfgAuditDiagnostic {
+                                        fn_name: mf.name.clone(),
+                                        code: "E0821".into(),
+                                        message: format!(
+                                            "incomplete destructuring of linear resource `{}` in `{}` omits or discards a linear field",
+                                            name, mf.name
+                                        ),
+                                        span: sp,
+                                        notes: vec![
+                                            "MIR CFG linear audit: bind and consume every linear field when destructuring a linear container".into(),
+                                        ],
+                                    });
+                                }
                             }
                         }
                     }
                 }
                 MirInst::StoreLocal { name, val } => {
+                    // R3 #6: block intermediate-binding bypass (`let tmp = h; let R { tok } = tmp`
+                    // or `let tmp = o.inner; let Inner { tok } = tmp`).
+                    if let Some(borrow_root) = val_borrowed_linear.get(val).cloned() {
+                        borrowed_params.insert(name.clone());
+                        let key = (name.clone(), sp.start, "borrow-move".into());
+                        if reported.insert(key) {
+                            diags.push(CfgAuditDiagnostic {
+                                fn_name: mf.name.clone(),
+                                code: "E0821".into(),
+                                message: format!(
+                                    "cannot move linear resource from borrowed/`inout` binding `{}` into `{}` in `{}`",
+                                    borrow_root, name, mf.name
+                                ),
+                                span: sp,
+                                notes: vec![
+                                    "MIR CFG linear audit: cannot move an owned linear value out of a borrow".into(),
+                                ],
+                            });
+                        }
+                    }
+                    if let Some(proj_field) = val_projected_linear.get(val).cloned() {
+                        let key = (name.clone(), sp.start, "projected-move".into());
+                        if reported.insert(key) {
+                            diags.push(CfgAuditDiagnostic {
+                                fn_name: mf.name.clone(),
+                                code: "E0821".into(),
+                                message: format!(
+                                    "cannot move linear field `{}` out of projected container into `{}` in `{}`",
+                                    proj_field, name, mf.name
+                                ),
+                                span: sp,
+                                notes: vec![
+                                    "MIR CFG linear audit: destructure the enclosing record before binding nested linear fields".into(),
+                                ],
+                            });
+                        }
+                    }
                     if let Some(prev_st) = slots.get(name).copied() {
                         if let Some(prev_sp) = prev_st.live_span() {
                             // Overwriting an unconsumed linear slot leaks the previous resource unless moving itself.
@@ -905,6 +965,26 @@ fn audit_linear_cfg(
                                 .is_some_and(|t| spec.is_linear_type_str(t));
                         if is_lin_field {
                             val_linear_src.insert(*dst, None);
+                        }
+                    } else {
+                        // R3 #6: track linear field projections outside `Stmt::LetRecord` so
+                        // `let tmp = o.inner` cannot smuggle a linear subfield out of `o`.
+                        let target_ty = mf.val_type_names.get(target).or_else(|| {
+                            val_linear_src
+                                .get(target)
+                                .and_then(|o| o.as_deref())
+                                .or_else(|| val_borrowed_linear.get(target).map(String::as_str))
+                                .and_then(|loc| mf.local_type_names.get(loc))
+                        });
+                        let is_lin_field = mf
+                            .val_type_names
+                            .get(dst)
+                            .is_some_and(|t| spec.is_linear_type_str(t))
+                            || target_ty
+                                .and_then(|ts| spec.concrete_record_linear_fields(ts))
+                                .is_some_and(|fs| fs.contains(field));
+                        if is_lin_field {
+                            val_projected_linear.insert(*dst, field.clone());
                         }
                     }
                 }
@@ -1383,6 +1463,93 @@ pub fn maybe_live_destr(flag Bool, t Tok) Int {
             d4.iter().any(|d| d.code == "E0821" && d.fn_name == "maybe_live_destr"),
             "Finding #4: destructuring MaybeLive linear record must fail with E0821, got {:?}",
             d4
+        );
+
+        // R3 #5: Incomplete `LetRecord` destructuring followed by consuming `o` MUST fail immediately
+        let r3_5_bad = r#"
+@linear
+pub record Tok {
+    pub id Int
+}
+@linear
+pub record Outer {
+    pub tok Tok
+    pub count Int
+}
+pub fn consume_outer(o Outer) Int {
+    let Outer { tok, count } = o
+    let Tok { id } = tok
+    id + count
+}
+pub fn incomplete_then_consume(o Outer) Int {
+    let Outer { count, .. } = o
+    count + consume_outer(o)
+}
+"#;
+        let d5 = run_audit(r3_5_bad);
+        assert!(
+            d5.iter().any(|d| d.code == "E0821" && d.fn_name == "incomplete_then_consume"),
+            "R3 #5: incomplete LetRecord followed by consuming outer must fail immediately with E0821, got {:?}",
+            d5
+        );
+
+        // R3 #6: Intermediate `let tmp = o.inner` and `let tmp = h` MUST NOT bypass projected/borrow guards
+        let r3_6_proj = r#"
+@linear
+pub record Tok {
+    pub id Int
+}
+@linear
+pub record Inner {
+    pub tok Tok
+}
+@linear
+pub record Outer {
+    pub inner Inner
+}
+pub fn consume_tok(t Tok) Int {
+    let Tok { id } = t
+    id
+}
+pub fn consume_outer(o Outer) Int {
+    let Outer { inner } = o
+    let Inner { tok } = inner
+    consume_tok(tok)
+}
+pub fn bypass_proj_via_tmp(o Outer) Int {
+    let tmp = o.inner
+    let Inner { tok } = tmp
+    consume_tok(tok) + consume_outer(o)
+}
+"#;
+        let d6a = run_audit(r3_6_proj);
+        assert!(
+            d6a.iter().any(|d| d.code == "E0821" && d.fn_name == "bypass_proj_via_tmp"),
+            "R3 #6: intermediate `let tmp = o.inner` must fail with E0821 in MIR CFG audit, got {:?}",
+            d6a
+        );
+
+        let r3_6_borrow = r#"
+@linear
+pub record Tok {
+    pub id Int
+}
+@linear
+pub record Holder {
+    pub tok Tok
+}
+pub fn bypass_inout_via_tmp(inout h Holder) Int {
+    let tmp = h
+    let Holder { tok } = tmp
+    let Tok { id } = tok
+    id
+}
+"#;
+        let d6b = run_audit(r3_6_borrow);
+        assert!(
+            d6b.iter().any(|d| d.code == "E0821" && d.fn_name == "bypass_inout_via_tmp"),
+            "R3 #6: intermediate `let tmp = h` on inout linear param must fail with E0821 in MIR CFG audit, got {:?}",
+            d6b
         );
     }
 }

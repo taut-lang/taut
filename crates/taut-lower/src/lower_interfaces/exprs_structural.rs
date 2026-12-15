@@ -1389,6 +1389,12 @@ pub(super) fn collect_lambda_free_vars_expr(expr: &Expr, out: &mut BTreeSet<Stri
                 collect_lambda_free_vars_expr(v, out);
             }
         }
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            collect_lambda_free_vars_expr(base, out);
+            for (_, v) in fields {
+                collect_lambda_free_vars_expr(v, out);
+            }
+        }
         ExprKind::List(es) | ExprKind::Tuple(es) => {
             for e in es {
                 collect_lambda_free_vars_expr(e, out);
@@ -1507,6 +1513,12 @@ pub(super) fn collect_free_vars_expr(expr: &Expr, bound: &BTreeSet<String>, free
             }
         }
         ExprKind::RecordLit { fields, .. } => {
+            for (_, v) in fields {
+                collect_free_vars_expr(v, bound, free);
+            }
+        }
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            collect_free_vars_expr(base, bound, free);
             for (_, v) in fields {
                 collect_free_vars_expr(v, bound, free);
             }

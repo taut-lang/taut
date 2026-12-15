@@ -266,12 +266,18 @@ impl<'a> GhostAnalyzer<'a> {
             ExprKind::Ident(name) => var_tys.get(name).cloned(),
             ExprKind::RecordLit { name, .. } => Some(named_ty(name)),
             ExprKind::Field { target, field } => {
-                let tty = self.infer_ty(target, var_tys)?;
+                let tty = self.resolve_alias(&self.infer_ty(target, var_tys)?);
                 let rname = self.resolve_record_name(&tty)?;
-                self.record_field_tys
-                    .get(&rname)
-                    .and_then(|fs| fs.get(field))
-                    .cloned()
+                let raw_fty = self.record_field_tys.get(&rname).and_then(|fs| fs.get(field))?;
+                if let TypeExpr::Named { args, .. } = &tty
+                    && !args.is_empty()
+                    && let Some(tps) = self.record_type_params.get(&rname)
+                {
+                    let tp_map: BTreeMap<String, TypeExpr> =
+                        tps.iter().cloned().zip(args.iter().cloned()).collect();
+                    return Some(subst_type_params_in_ty(raw_fty, &tp_map));
+                }
+                Some(raw_fty.clone())
             }
             ExprKind::Call { callee, args } => match &callee.kind {
                 ExprKind::Ident(fname) => {

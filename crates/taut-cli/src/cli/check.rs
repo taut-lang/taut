@@ -942,6 +942,32 @@ pub(crate) fn cmd_modelcheck(args: &[String]) -> ExitCode {
         .windows(2)
         .find(|w| w[0] == "--replay")
         .map(|w| w[1].as_str());
+    let workspace_mode = args.iter().any(|a| a == "--workspace");
+    // Collect ALL `.taut` file / package directory arguments (skipping flag values) BEFORE `--replay`
+    // so invalid `--workspace` extra positional arguments are always rejected upfront.
+    let mut file_args: Vec<String> = Vec::new();
+    let mut skip_next = false;
+    for a in args {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if a == "--export-tla" || a == "--export-quint" || a == "--backend" || a == "--replay" {
+            skip_next = true;
+            continue;
+        }
+        if !a.starts_with('-') {
+            file_args.push(a.clone());
+        }
+    }
+    if workspace_mode && file_args.len() > 1 {
+        eprintln!(
+            "error: `taut modelcheck --workspace` accepts at most one workspace directory argument (got {}: {})",
+            file_args.len(),
+            file_args.join(", ")
+        );
+        return ExitCode::from(2);
+    }
     if let Some(tpath) = replay_trace {
         return match taut_verify::replay_trace_jsonl_file(Path::new(tpath)) {
             Ok(tr) => {
@@ -966,36 +992,11 @@ pub(crate) fn cmd_modelcheck(args: &[String]) -> ExitCode {
             }
         };
     }
-    let workspace_mode = args.iter().any(|a| a == "--workspace");
-    // Collect ALL `.taut` file / package directory arguments (skipping flag values).
-    let mut file_args: Vec<String> = Vec::new();
-    let mut skip_next = false;
-    for a in args {
-        if skip_next {
-            skip_next = false;
-            continue;
-        }
-        if a == "--export-tla" || a == "--export-quint" || a == "--backend" || a == "--replay" {
-            skip_next = true;
-            continue;
-        }
-        if !a.starts_with('-') {
-            file_args.push(a.clone());
-        }
-    }
 
     // Resolve multi-file & `taut.toml` workspace/package auto-discovery (matching `D-20` `taut check`).
     let mut targets: Vec<String> = Vec::new();
     let mut target_label = String::new();
     if workspace_mode {
-        if file_args.len() > 1 {
-            eprintln!(
-                "error: `taut modelcheck --workspace` accepts at most one workspace directory argument (got {}: {})",
-                file_args.len(),
-                file_args.join(", ")
-            );
-            return ExitCode::from(2);
-        }
         let start = Path::new(file_args.first().map(|s| s.as_str()).unwrap_or("."));
         let members = match taut_pkg::resolve_workspace_member_dirs(start) {
             Ok(ms) => ms,

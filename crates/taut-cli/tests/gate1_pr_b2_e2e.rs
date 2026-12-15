@@ -773,5 +773,79 @@ pub fn main() Int { 0 }
         mc_txt
     );
 
+    // R3 #11: `--workspace` excess positional args must be rejected BEFORE `--replay` early return!
+    let dummy_trace = tmp.join("trace.jsonl");
+    fs::write(&dummy_trace, "").unwrap();
+    let mc_replay_extra = Command::new(taut_bin())
+        .args([
+            "modelcheck",
+            "--replay",
+            dummy_trace.to_str().unwrap(),
+            "--workspace",
+            tmp.to_str().unwrap(),
+            pkg_b.to_str().unwrap(),
+        ])
+        .output()
+        .expect("modelcheck --replay --workspace extra args");
+    let mc_replay_txt = combined_out(&mc_replay_extra);
+    assert!(
+        !mc_replay_extra.status.success() && mc_replay_txt.contains("at most one workspace"),
+        "R3 #11: `--workspace` excess args must fail closed BEFORE `--replay`:\n{}",
+        mc_replay_txt
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn r3_9_record_update_closure_captures_mutable_let_record_cell() {
+    let tmp = unique_tmp("r3_9_rec_update_cell");
+    let src = tmp.join("rec_update_cell.taut");
+    fs::write(
+        &src,
+        r#"
+pub record Pair {
+    pub a Int
+    pub b Int
+}
+
+pub record Holder {
+    pub tag Int
+    pub cb fn(Int)
+}
+
+pub fn main() Int {
+    let r = Pair { a = 10, b = 20 }
+    var Pair { a, b } = r
+    let h1 = Holder { tag = 1, cb = |_ Int| {} }
+    let h2 = Holder {
+        ..h1,
+        cb = |d Int| {
+            a = a + d
+            b = b + 1
+        }
+    }
+    let f = h2.cb
+    f(5)
+    f(5)
+    a + b
+}
+"#,
+    )
+    .unwrap();
+
+    for backend in ["jit", "aot"] {
+        let out = Command::new(taut_bin())
+            .args(["run", "--backend", backend, src.to_str().unwrap()])
+            .output()
+            .expect("run RecordUpdate closure capturing mutable LetRecord");
+        assert!(
+            out.status.success() && String::from_utf8_lossy(&out.stdout).contains("42"),
+            "R3 #9: closure inside `RecordUpdate` capturing mutable `LetRecord` binding must share cell (expected 42 on `--backend {}`):\n{}",
+            backend,
+            combined_out(&out)
+        );
+    }
+
     let _ = fs::remove_dir_all(&tmp);
 }

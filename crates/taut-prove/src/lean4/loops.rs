@@ -359,10 +359,17 @@ pub(super) fn try_emit_loop_invariant_theorems(
         render_lean_expr_with_ctx(cond, true, render_ctx)
     ));
 
+    let pres_post_locals =
+        super::build_fn_post_local_types(f, render_ctx.record_field_types, render_ctx.repr_tag_fns);
+    let pres_post_ctx = LeanRenderCtx {
+        local_types: &pres_post_locals,
+        ..*render_ctx
+    };
     let mut path_goal_strs: Vec<String> = Vec::new();
     let mut path_proof_strs: Vec<String> = Vec::new();
     for (pidx, path) in paths.iter().enumerate() {
         let mut pgoals: Vec<Expr> = Vec::new();
+        let mut early_ret_rendered: Option<String> = None;
         if let Some(ret_e) = &path.early_ret {
             if f.ensures.is_empty() {
                 pgoals.push(Expr::new(ExprKind::Bool(true), Span::new(0, 0, 0, 0)));
@@ -372,6 +379,12 @@ pub(super) fn try_emit_loop_invariant_theorems(
                 for ens in &f.ensures {
                     pgoals.push(subst_env_in_expr(ens, &rm));
                 }
+                let raw_ens = conjoin_exprs(&f.ensures);
+                early_ret_rendered = Some(format!(
+                    "(let result := {}; {})",
+                    render_lean_expr_with_ctx(ret_e, false, render_ctx),
+                    render_lean_expr_with_ctx(&raw_ens, true, &pres_post_ctx)
+                ));
             }
         } else {
             for inv in invariants {
@@ -391,7 +404,9 @@ pub(super) fn try_emit_loop_invariant_theorems(
             }
         }
         let body_goal = conjoin_exprs(&pgoals);
-        let mut wrapped_goal = render_lean_expr_with_ctx(&body_goal, true, render_ctx);
+        let has_early_let = early_ret_rendered.is_some();
+        let mut wrapped_goal = early_ret_rendered
+            .unwrap_or_else(|| render_lean_expr_with_ctx(&body_goal, true, render_ctx));
         for pc in path.conds.iter().rev() {
             wrapped_goal = format!(
                 "({} → {})",
@@ -407,6 +422,9 @@ pub(super) fn try_emit_loop_invariant_theorems(
             let hpc = format!("h_pc_{}_{}", pidx, cidx);
             proof_lines.push(format!("  intro {}", hpc));
             pc_names.push((hpc, pc.clone()));
+        }
+        if has_early_let {
+            proof_lines.push("  dsimp only".to_string());
         }
         let inner = build_vc_proof_body(
             &body_goal,

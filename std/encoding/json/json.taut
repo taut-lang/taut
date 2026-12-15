@@ -429,10 +429,7 @@ impl[T ToJson] ToJson for Option[T] {
 impl[T FromJson] FromJson for Option[T] {
     pub pure fn from_json(v JsonValue) Result[Option[T], JsonError] {
         match v {
-            JNull => match T.from_json(JNull) {
-                Ok(x) => Ok(Some(x))
-                Err(_) => Ok(None)
-            }
+            JNull => Ok(None)
             _ => match T.from_json(v) {
                 Ok(x) => Ok(Some(x))
                 Err(e) => Err(e)
@@ -1615,18 +1612,8 @@ comptime fn _json_decode_expr(jval_src Text, ty Text, label Text, depth Int, che
         raw_expr = jval_src
     } else if head == "Option" && len(parts.args) == 1 {
         let ov = "__opt_j_" ++ ds
-        let inner_ty = parts.args[0]
-        let inner_base = _json_resolve_base(inner_ty)
-        let inner_head = type_generic_parts(inner_base).head
-        let inner_dec = _json_decode_expr(ov, inner_ty, label, depth + 1, true)
-        if inner_head == "JsonValue" {
-            raw_expr = "{\n    let " ++ ov ++ " = " ++ jval_src ++ "\n    Some(" ++ inner_dec ++ ")\n}"
-        } else if _json_is_int_ty(inner_head) || _json_is_float_ty(inner_head) || inner_head == "Bool"
-            || inner_head == "Text" || inner_head == "List" || inner_head == "Option" {
-            raw_expr = "{\n    let " ++ ov ++ " = " ++ jval_src ++ "\n    match " ++ ov ++ " {\n        JNull => None\n        _ => Some(" ++ inner_dec ++ ")\n    }\n}"
-        } else {
-            raw_expr = "{\n    let " ++ ov ++ " = " ++ jval_src ++ "\n    match " ++ ov ++ " {\n        JNull => match " ++ inner_base ++ ".from_json(JNull) { Ok(__nj_" ++ ds ++ ") => Some(__nj_" ++ ds ++ ") Err(_) => None }\n        _ => Some(" ++ inner_dec ++ ")\n    }\n}"
-        }
+        let inner_dec = _json_decode_expr(ov, parts.args[0], label, depth + 1, true)
+        raw_expr = "{\n    let " ++ ov ++ " = " ++ jval_src ++ "\n    match " ++ ov ++ " {\n        JNull => None\n        _ => Some(" ++ inner_dec ++ ")\n    }\n}"
     } else if head == "List" && len(parts.args) == 1 {
         let items_v = "__jitems_" ++ ds
         let out_v = "__lout_" ++ ds
@@ -1971,10 +1958,12 @@ pub comptime fn derive_from_json_impl(info TypeInfo) Text {
                 let inner_base = _json_resolve_base(inner_ty)
                 let inner_head = type_generic_parts(inner_base).head
                 let inner_dec = _json_decode_expr(jv_bind, inner_ty, label, i * 10 + 1, true)
-                if inner_head == "JsonValue" {
+                let skip_none = has_attr(f, "serde.skip_if_none")
+                if skip_none && inner_head == "JsonValue" {
                     discard buf_push_str(h, f"        let {local_name} = match {lookup} {{\n            None => None\n            Some({jv_bind}) => Some({inner_dec})\n        }}\n")
-                } else if _json_is_int_ty(inner_head) || _json_is_float_ty(inner_head) || inner_head == "Bool"
-                    || inner_head == "Text" || inner_head == "List" || inner_head == "Option" {
+                } else if !skip_none || _json_is_int_ty(inner_head) || _json_is_float_ty(inner_head)
+                    || inner_head == "Bool" || inner_head == "Text" || inner_head == "List"
+                    || inner_head == "Option" {
                     discard buf_push_str(h, f"        let {local_name} = match {lookup} {{\n            None => None\n            Some({jv_bind}) => match {jv_bind} {{\n                JNull => None\n                _ => Some({inner_dec})\n            }}\n        }}\n")
                 } else {
                     discard buf_push_str(h, f"        let {local_name} = match {lookup} {{\n            None => None\n            Some({jv_bind}) => match {jv_bind} {{\n                JNull => match {inner_base}.from_json(JNull) {{ Ok(__nj_{i}) => Some(__nj_{i}) Err(_) => None }}\n                _ => Some({inner_dec})\n            }}\n        }}\n")

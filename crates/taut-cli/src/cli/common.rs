@@ -279,50 +279,62 @@ pub(crate) fn emit_comptime_artifacts_to_dir_checked(
     source_label: &str,
     seen: &mut std::collections::BTreeMap<String, String>,
 ) -> Result<usize, String> {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::path::PathBuf;
 
-    // 1. Validate every artifact key syntactically and detect file/dir & cross-target collisions upfront.
+    // 1. Validate every artifact key syntactically and detect file/dir & cross-target collisions
+    //    upfront (case-insensitively on ASCII so macOS/Windows volumes never silently overwrite
+    //    `Report.json` with `report.json`!).
     let mut parsed: Vec<(String, Vec<String>, &str)> = Vec::with_capacity(artifacts.len());
-    let mut dir_prefixes: BTreeSet<Vec<String>> = BTreeSet::new();
-    let mut file_keys: BTreeSet<Vec<String>> = BTreeSet::new();
+    let mut dir_prefixes_ci: BTreeSet<String> = BTreeSet::new();
+    let mut file_keys_ci: BTreeMap<String, String> = BTreeMap::new();
     for (name, content) in artifacts {
         let segs = validate_comptime_artifact_rel_path(name)?;
         let canon_rel = segs.join("/");
-        if let Some(prev_target) = seen.get(&canon_rel) {
+        let canon_ci = canon_rel.to_ascii_lowercase();
+        if let Some(prev_name) = file_keys_ci.get(&canon_ci) {
+            return Err(format!(
+                "`--emit-artifacts` collision: artifact `{}` collides (case-insensitively) with `{}` in `{}`",
+                canon_rel, prev_name, source_label
+            ));
+        }
+        if let Some(prev_target) = seen.get(&canon_ci) {
             return Err(format!(
                 "`--emit-artifacts` collision: artifact `{}` emitted by both `{}` and `{}` (refusing to silently overwrite)",
                 canon_rel, prev_target, source_label
             ));
         }
         for depth in 1..segs.len() {
-            let prefix = segs[..depth].join("/");
-            if let Some(prev_target) = seen.get(&prefix) {
+            let prefix_ci = segs[..depth].join("/").to_ascii_lowercase();
+            if let Some(prev_target) = seen.get(&prefix_ci) {
                 return Err(format!(
                     "`--emit-artifacts` conflict: `{}` emitted as file by `{}` collides with parent directory of `{}` from `{}`",
-                    prefix, prev_target, canon_rel, source_label
+                    segs[..depth].join("/"),
+                    prev_target,
+                    canon_rel,
+                    source_label
                 ));
             }
-            dir_prefixes.insert(segs[..depth].to_vec());
+            dir_prefixes_ci.insert(prefix_ci);
         }
-        let child_prefix = format!("{}/", canon_rel);
+        let child_prefix_ci = format!("{}/", canon_ci);
         if let Some((existing_child, prev_target)) = seen
             .iter()
-            .find(|(k, _)| k.starts_with(&child_prefix))
+            .find(|(k, _)| k.starts_with(&child_prefix_ci))
         {
             return Err(format!(
                 "`--emit-artifacts` conflict: `{}` emitted as file by `{}` collides with existing child `{}` from `{}`",
                 canon_rel, source_label, existing_child, prev_target
             ));
         }
-        file_keys.insert(segs.clone());
+        file_keys_ci.insert(canon_ci, canon_rel);
         parsed.push((name.clone(), segs, content.as_str()));
     }
-    for fk in &file_keys {
-        if dir_prefixes.contains(fk) {
+    for (fk_ci, fk_orig) in &file_keys_ci {
+        if dir_prefixes_ci.contains(fk_ci) {
             return Err(format!(
                 "`--emit-artifacts` conflict: `{}` is used as both a file and a parent directory",
-                fk.join("/")
+                fk_orig
             ));
         }
     }
@@ -465,7 +477,7 @@ pub(crate) fn emit_comptime_artifacts_to_dir_checked(
                 e
             )
         })?;
-        seen.insert(segs.join("/"), source_label.to_string());
+        seen.insert(segs.join("/").to_ascii_lowercase(), source_label.to_string());
     }
 
     Ok(parsed.len())
@@ -536,6 +548,30 @@ mod artifact_emit_tests {
         good.insert("manifest.json".to_string(), "{\"ok\":true}\n".to_string());
         good.insert("nested/routes/api.json".to_string(), "[]\n".to_string());
         let n = emit_comptime_artifacts_to_dir(&good, &out_dir).expect("valid artifacts must succeed");
+
+        // R3 #10: Case-insensitive collisions (`Report.json` vs `report.json`) must fail closed
+        // both within one target AND across separate targets (macOS/Windows safety).
+        let mut ci_intra = BTreeMap::new();
+        ci_intra.insert("Report.json".to_string(), "1".to_string());
+        ci_intra.insert("report.json".to_string(), "2".to_string());
+        let ci_intra_res = emit_comptime_artifacts_to_dir(&ci_intra, &out_dir);
+        assert!(
+            ci_intra_res.is_err() && ci_intra_res.unwrap_err().contains("collision"),
+            "R3 #10: intra-target case-insensitive collision must fail closed"
+        );
+
+        let mut seen = BTreeMap::new();
+        let mut a1 = BTreeMap::new();
+        a1.insert("Docs/Schema.json".to_string(), "first".to_string());
+        emit_comptime_artifacts_to_dir_checked(&a1, &out_dir, "pkg_a", &mut seen)
+            .expect("first target succeeds");
+        let mut a2 = BTreeMap::new();
+        a2.insert("docs/schema.json".to_string(), "second".to_string());
+        let ci_cross_res = emit_comptime_artifacts_to_dir_checked(&a2, &out_dir, "pkg_b", &mut seen);
+        assert!(
+            ci_cross_res.is_err() && ci_cross_res.unwrap_err().contains("collision"),
+            "R3 #10: cross-target case-insensitive collision must fail closed"
+        );
         assert_eq!(n, 2);
         assert_eq!(fs::read_to_string(out_dir.join("manifest.json")).unwrap(), "{\"ok\":true}\n");
         assert_eq!(fs::read_to_string(out_dir.join("nested/routes/api.json")).unwrap(), "[]\n");

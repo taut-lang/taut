@@ -553,14 +553,11 @@ impl GhostPredEnv {
                 .map(|f| f.params.iter().map(|p| Some(p.ty.clone())).collect())
                 .unwrap_or_default();
             let empty_subst = BTreeMap::new();
-            let g_args: Vec<GhostVal> = args
-                .iter()
-                .enumerate()
-                .map(|(i, v)| {
-                    let pty = param_tys.get(i).and_then(|o| o.as_ref());
-                    self.from_mir_val_typed(v, pty, &empty_subst)
-                })
-                .collect();
+            let mut g_args = Vec::with_capacity(args.len());
+            for (i, v) in args.iter().enumerate() {
+                let pty = param_tys.get(i).and_then(|o| o.as_ref());
+                g_args.push(self.from_mir_val_typed(v, pty, &empty_subst)?);
+            }
             let mut steps = 0usize;
             let res = self.eval_fn_call(fn_name, &g_args, 0, &mut steps)?;
             res.to_mir_value()
@@ -605,7 +602,11 @@ impl GhostPredEnv {
         }
     }
 
-    fn resolve_type(&self, ty: &TypeExpr, subst: &BTreeMap<String, TypeExpr>) -> TypeExpr {
+    fn resolve_type(
+        &self,
+        ty: &TypeExpr,
+        subst: &BTreeMap<String, TypeExpr>,
+    ) -> Result<TypeExpr, String> {
         let mut cur = self.subst_type_expr(ty, subst);
         for _ in 0..16 {
             if let TypeExpr::Named { name, args, .. } = &cur
@@ -618,9 +619,17 @@ impl GhostPredEnv {
                     continue;
                 }
             }
-            break;
+            return Ok(cur);
         }
-        cur
+        if let TypeExpr::Named { name, .. } = &cur
+            && self.aliases.contains_key(name)
+        {
+            return Err(format!(
+                "type alias resolution depth exceeded 16 hops for `{}` in ghost predicate",
+                name
+            ));
+        }
+        Ok(cur)
     }
 
     fn unsigned_bits(&self, ty: &TypeExpr) -> Option<u32> {
@@ -643,10 +652,13 @@ impl GhostPredEnv {
         v: &MirValue,
         ty: Option<&TypeExpr>,
         subst: &BTreeMap<String, TypeExpr>,
-    ) -> GhostVal {
-        let resolved = ty.map(|t| self.resolve_type(t, subst));
+    ) -> Result<GhostVal, String> {
+        let resolved = match ty {
+            Some(t) => Some(self.resolve_type(t, subst)?),
+            None => None,
+        };
         let empty = BTreeMap::new();
-        match v {
+        Ok(match v {
             MirValue::Int(n) => {
                 let bits = resolved.as_ref().and_then(|t| self.unsigned_bits(t));
                 match bits {
@@ -676,15 +688,12 @@ impl GhostPredEnv {
                     Some(TypeExpr::Tuple(ts, _)) => Some(ts.as_slice()),
                     _ => None,
                 };
-                GhostVal::Tuple(
-                    xs.iter()
-                        .enumerate()
-                        .map(|(i, x)| {
-                            let ety = elem_tys.and_then(|ts| ts.get(i));
-                            self.from_mir_val_typed(x, ety, &empty)
-                        })
-                        .collect(),
-                )
+                let mut out = Vec::with_capacity(xs.len());
+                for (i, x) in xs.iter().enumerate() {
+                    let ety = elem_tys.and_then(|ts| ts.get(i));
+                    out.push(self.from_mir_val_typed(x, ety, &empty)?);
+                }
+                GhostVal::Tuple(out)
             }
             MirValue::List(xs) => {
                 let elem_ty = match &resolved {
@@ -697,11 +706,11 @@ impl GhostPredEnv {
                     Some(TypeExpr::Array { elem, .. }) => Some(elem.as_ref()),
                     _ => None,
                 };
-                GhostVal::List(
-                    xs.iter()
-                        .map(|x| self.from_mir_val_typed(x, elem_ty, &empty))
-                        .collect(),
-                )
+                let mut out = Vec::with_capacity(xs.len());
+                for x in xs {
+                    out.push(self.from_mir_val_typed(x, elem_ty, &empty)?);
+                }
+                GhostVal::List(out)
             }
             MirValue::Record { name, fields } => {
                 let (rec_name, rec_args) = match &resolved {
@@ -732,7 +741,7 @@ impl GhostPredEnv {
                     let fty = rec_decl
                         .and_then(|r| r.fields.iter().find(|f| &f.name == k))
                         .map(|f| &f.ty);
-                    gfields.insert(k.clone(), self.from_mir_val_typed(fv, fty, &rec_subst));
+                    gfields.insert(k.clone(), self.from_mir_val_typed(fv, fty, &rec_subst)?);
                 }
                 GhostVal::Record {
                     name: name.clone(),
@@ -750,29 +759,22 @@ impl GhostPredEnv {
                     }) => (tn.as_str(), args.as_slice()),
                     _ => (enum_name.as_str(), &[][..]),
                 };
-                let lifted_fields: Vec<GhostVal> = if en_name == "Option" && variant == "Some" {
-                    fields
-                        .iter()
-                        .enumerate()
-                        .map(|(i, fv)| {
-                            let fty = if i == 0 { en_args.first() } else { None };
-                            self.from_mir_val_typed(fv, fty, &empty)
-                        })
-                        .collect()
+                let mut lifted_fields = Vec::with_capacity(fields.len());
+                if en_name == "Option" && variant == "Some" {
+                    for (i, fv) in fields.iter().enumerate() {
+                        let fty = if i == 0 { en_args.first() } else { None };
+                        lifted_fields.push(self.from_mir_val_typed(fv, fty, &empty)?);
+                    }
                 } else if en_name == "Result" && (variant == "Ok" || variant == "Err") {
                     let payload_ty = if variant == "Ok" {
                         en_args.first()
                     } else {
                         en_args.get(1)
                     };
-                    fields
-                        .iter()
-                        .enumerate()
-                        .map(|(i, fv)| {
-                            let fty = if i == 0 { payload_ty } else { None };
-                            self.from_mir_val_typed(fv, fty, &empty)
-                        })
-                        .collect()
+                    for (i, fv) in fields.iter().enumerate() {
+                        let fty = if i == 0 { payload_ty } else { None };
+                        lifted_fields.push(self.from_mir_val_typed(fv, fty, &empty)?);
+                    }
                 } else {
                     let edecl = self
                         .enums
@@ -788,15 +790,11 @@ impl GhostPredEnv {
                         })
                         .unwrap_or_default();
                     let vdecl = edecl.and_then(|ed| ed.variants.iter().find(|v| &v.name == variant));
-                    fields
-                        .iter()
-                        .enumerate()
-                        .map(|(i, fv)| {
-                            let fty = vdecl.and_then(|vd| vd.fields.get(i)).map(|f| &f.ty);
-                            self.from_mir_val_typed(fv, fty, &en_subst)
-                        })
-                        .collect()
-                };
+                    for (i, fv) in fields.iter().enumerate() {
+                        let fty = vdecl.and_then(|vd| vd.fields.get(i)).map(|f| &f.ty);
+                        lifted_fields.push(self.from_mir_val_typed(fv, fty, &en_subst)?);
+                    }
+                }
                 GhostVal::Enum {
                     enum_name: enum_name.clone(),
                     variant: variant.clone(),
@@ -812,16 +810,14 @@ impl GhostPredEnv {
                     }
                     _ => (None, None),
                 };
-                GhostVal::Map(
-                    m.iter()
-                        .map(|(k, val)| {
-                            (
-                                self.from_mir_val_typed(k, k_ty, &empty),
-                                self.from_mir_val_typed(val, v_ty, &empty),
-                            )
-                        })
-                        .collect(),
-                )
+                let mut out = BTreeMap::new();
+                for (k, val) in m {
+                    out.insert(
+                        self.from_mir_val_typed(k, k_ty, &empty)?,
+                        self.from_mir_val_typed(val, v_ty, &empty)?,
+                    );
+                }
+                GhostVal::Map(out)
             }
             MirValue::Set(s) => {
                 let elem_ty = match &resolved {
@@ -832,13 +828,13 @@ impl GhostPredEnv {
                     }
                     _ => None,
                 };
-                GhostVal::Set(
-                    s.iter()
-                        .map(|x| self.from_mir_val_typed(x, elem_ty, &empty))
-                        .collect(),
-                )
+                let mut out = BTreeSet::new();
+                for x in s {
+                    out.insert(self.from_mir_val_typed(x, elem_ty, &empty)?);
+                }
+                GhostVal::Set(out)
             }
-        }
+        })
     }
 
     fn bump_step(steps: &mut usize) -> Result<(), String> {
@@ -2177,6 +2173,28 @@ ghost pure fn sum_list(xs List[Int]) Bool {
         assert!(
             res.is_err() && res.as_ref().unwrap_err().contains("exceeds"),
             "Finding #15: `for` over list > MAX_LOOP_ITERS must fail closed, got {:?}",
+            res
+        );
+    }
+
+    #[test]
+    fn r3_3_ghost_alias_depth_cap_fails_closed() {
+        let mut src = String::from("pub type A0 = UInt64\n");
+        for i in 1..=17 {
+            src.push_str(&format!("pub type A{} = A{}\n", i, i - 1));
+        }
+        src.push_str("ghost pure fn check_deep(x A17) Bool { x >= 0 }\n");
+        let prog = taut_syntax::parse(&src).expect("parse deep alias");
+        let env = GhostPredEnv::from_program(&prog);
+        let empty_mir = taut_mir::MirProgram {
+            functions: Vec::new(),
+            rodata_arrays: BTreeMap::new(),
+            static_globals: BTreeMap::new(),
+        };
+        let res = env.eval_pred(&empty_mir, "check_deep", &[MirValue::Int(-1)]);
+        assert!(
+            res.is_err() && res.as_ref().unwrap_err().contains("depth exceeded"),
+            "R3 #3: >16-hop alias chain must fail closed instead of silently falling back to signed i64, got {:?}",
             res
         );
     }

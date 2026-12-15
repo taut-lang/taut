@@ -661,6 +661,9 @@ impl SmtAdtRegistry {
             let mut qvars: Vec<String> = Vec::new();
             let mut ctor_arg_syms: Vec<String> = Vec::new();
             let mut arm_subst: BTreeMap<String, String> = BTreeMap::new();
+            let mut shadowed_params: BTreeSet<String> = BTreeSet::new();
+            let mut arm_adt_vars = param_adts.clone();
+            let mut arm_bound_vars = param_bound_vars.clone();
             for (idx, (fsort, bopt)) in vi
                 .field_sorts
                 .iter()
@@ -669,8 +672,23 @@ impl SmtAdtRegistry {
             {
                 let sym = match bopt {
                     Some(b) => {
-                        let s = smt_ident(b);
+                        shadowed_params.insert(b.clone());
+                        // If a pattern payload binder shares the name of ANY parameter of `f`
+                        // (including `sc_param_name`), allocate a fresh SMT symbol so `qvars`
+                        // never duplicates a binder and `arm_subst` keeps the payload shadowed
+                        // over the outer parameter.
+                        let s = if f.params.iter().any(|p| p.name == *b) {
+                            format!("__tn_adt_p_{}_{}", idx, sanitize_adt_sym(b))
+                        } else {
+                            smt_ident(b)
+                        };
                         arm_subst.insert(b.clone(), s.clone());
+                        arm_bound_vars.insert(b.clone());
+                        arm_adt_vars.remove(b);
+                        if let Some(Some(en)) = vi.field_enum_refs.get(idx) {
+                            arm_adt_vars.insert(b.clone(), en.clone());
+                            arm_adt_vars.insert(s.clone(), en.clone());
+                        }
                         s
                     }
                     None => format!("__tn_adt_w_{}", idx),
@@ -683,7 +701,11 @@ impl SmtAdtRegistry {
             } else {
                 format!("({} {})", vi.ctor_sym, ctor_arg_syms.join(" "))
             };
-            arm_subst.insert(sc_param_name.clone(), ctor_term.clone());
+            // Soundness guard (R3 #1): NEVER overwrite a pattern payload binding that shadowed
+            // `sc_param_name` (otherwise `Step(t, e) => !f(t)` would rewrite to `!f(Step(t, e))`!).
+            if !shadowed_params.contains(sc_param_name) {
+                arm_subst.insert(sc_param_name.clone(), ctor_term.clone());
+            }
 
             let mut call_args = Vec::with_capacity(f.params.len());
             for (pidx, p) in f.params.iter().enumerate() {
@@ -693,17 +715,6 @@ impl SmtAdtRegistry {
                     let psym = smt_ident(&p.name);
                     qvars.push(format!("({} {})", psym, param_sorts[pidx]));
                     call_args.push(psym);
-                }
-            }
-            let mut arm_adt_vars = param_adts.clone();
-            let mut arm_bound_vars = param_bound_vars.clone();
-            for (idx, bopt) in field_bind_names.iter().enumerate() {
-                if let Some(b) = bopt {
-                    arm_bound_vars.insert(b.clone());
-                    arm_adt_vars.remove(b);
-                    if let Some(Some(en)) = vi.field_enum_refs.get(idx) {
-                        arm_adt_vars.insert(b.clone(), en.clone());
-                    }
                 }
             }
             let lhs = format!("({} {})", fname_smt, call_args.join(" "));

@@ -1307,6 +1307,17 @@ pub(super) fn expr_is_unsigned_int(expr: &Expr, ctx: &super::LeanRenderCtx<'_>) 
                     .as_deref()
                     .is_some_and(|e| expr_is_unsigned_int(e, ctx))
         }
+        ExprKind::Index { target, .. } => {
+            if let ExprKind::Ident(v) = &target.kind {
+                if let Some(et) = ctx.local_types.get(&format!("__elem__{}", v)) {
+                    return is_unsigned_type_name(et, ctx.layout);
+                }
+                if ctx.local_types.get(v).is_some_and(|t| t == "Bytes") {
+                    return true;
+                }
+            }
+            false
+        }
         ExprKind::Match { arms, .. } => arms.iter().any(|a| expr_is_unsigned_int(&a.body, ctx)),
         _ => false,
     }
@@ -1469,6 +1480,22 @@ pub(super) fn build_fn_local_types(
     for p in &f.params {
         if let Some(t) = short_named_type(&p.ty) {
             locals.insert(p.name.clone(), t);
+        }
+        match &p.ty {
+            TypeExpr::Named { name, args, .. }
+                if (name == "List" || name == "Slice" || name == "GhostSeq")
+                    && args.len() == 1 =>
+            {
+                if let Some(et) = short_named_type(&args[0]) {
+                    locals.insert(format!("__elem__{}", p.name), et);
+                }
+            }
+            TypeExpr::Array { elem, .. } => {
+                if let Some(et) = short_named_type(elem) {
+                    locals.insert(format!("__elem__{}", p.name), et);
+                }
+            }
+            _ => {}
         }
     }
     collect_block_local_types(&f.body, &mut locals, record_field_types, repr_tag_fns);

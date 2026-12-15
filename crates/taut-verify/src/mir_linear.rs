@@ -693,10 +693,44 @@ fn check_linear_block(
                 let tn = ty
                     .as_ref()
                     .and_then(|t| type_expr_to_linear_name(t, linear_records))
-                    .or_else(|| infer_ty_name(value, var_ty_names));
+                    .or_else(|| infer_ty_name(value, var_ty_names))
+                    .or_else(|| {
+                        lookup_let_record_rhs_ty(value)
+                            .and_then(|t| type_expr_to_linear_name(&t, linear_records))
+                    });
                 if let Some(tname) = tn {
                     var_ty_names.insert(name.clone(), tname.clone());
                     if is_linear_ty_name(&tname, linear_records) {
+                        // R3 #6: forbid moving a linear value out of a field/index projection or
+                        // borrowed/`inout` binding via an intermediate `let tmp = ...`!
+                        if is_projected_expr(value) {
+                            diags.push(Diagnostic {
+                                code: "E0821".into(),
+                                message: format!(
+                                    "cannot move linear value of type `{}` out of a projected field or index into `{}` in `{}`",
+                                    tname, name, fn_name
+                                ),
+                                span: *span,
+                                notes: vec![
+                                    "destructure the enclosing record instead of moving a linear subfield via projection".into(),
+                                ],
+                                counterexample: BTreeMap::new(),
+                            });
+                        }
+                        if let Some(borrow_root) = is_borrowed_linear_source(value) {
+                            diags.push(Diagnostic {
+                                code: "E0821".into(),
+                                message: format!(
+                                    "cannot move linear value of type `{}` from borrowed/`inout` binding `{}` into `{}` in `{}`",
+                                    tname, borrow_root, name, fn_name
+                                ),
+                                span: *span,
+                                notes: vec![
+                                    "moving an owned linear value out of an `inout` or `@mem.borrow` parameter would duplicate ownership with the caller".into(),
+                                ],
+                                counterexample: BTreeMap::new(),
+                            });
+                        }
                         if name == "_" {
                             diags.push(Diagnostic {
                                 code: "E0821".into(),
@@ -1651,23 +1685,28 @@ fn consume_linear_expr(
                 if !ret_e {
                     merged_live.extend(live_e);
                 }
-                for (k, v) in cons_t {
-                    // Soundness guard #4: if `k` was live before `if/else` and consumed on one
-                    // branch while remaining live on the other (`MaybeLive`), retain `k` in BOTH
-                    // `live` and `consumed` so both drop-at-exit and reuse/destructure emit E0821!
-                    if !merged_live.contains_key(&k) || pre_live_keys.contains(&k) {
-                        consumed.insert(k, v);
+                // R3 #7: ONLY merge `consumed` from branches that actually fall through (never
+                // from unconditionally returning branches, so `if c { return consume(t) } else { () }`
+                // keeps `t` cleanly `Live` after the `if`!).
+                if !ret_t {
+                    for (k, v) in cons_t {
+                        if !merged_live.contains_key(&k) || pre_live_keys.contains(&k) {
+                            consumed.insert(k, v);
+                        }
                     }
                 }
-                for (k, v) in cons_e {
-                    if !merged_live.contains_key(&k) || pre_live_keys.contains(&k) {
-                        consumed.insert(k, v);
+                if !ret_e {
+                    for (k, v) in cons_e {
+                        if !merged_live.contains_key(&k) || pre_live_keys.contains(&k) {
+                            consumed.insert(k, v);
+                        }
                     }
                 }
                 *live = merged_live;
             } else if !ret_t {
                 for (k, (ty, sp)) in live.iter() {
                     if !live_t.contains_key(k) {
+                        consumed.insert(k.clone(), (ty.clone(), *sp));
                         diags.push(Diagnostic {
                             code: "E0821".into(),
                             message: format!(
