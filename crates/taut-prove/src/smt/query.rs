@@ -1,121 +1,6 @@
 use super::*;
 
 impl SmtQuery {
-    pub fn new(pure_fns: impl Into<Arc<BTreeMap<String, FnDecl>>>) -> Self {
-        Self {
-            pure_fns: pure_fns.into(),
-            pure_fn_overloads: Arc::new(BTreeMap::new()),
-            type_aliases: Arc::new(BTreeMap::new()),
-            precomputed_float_fns: None,
-            precomputed_fn_param_sorts: None,
-            revealed_fns: BTreeSet::new(),
-            uninterpreted_rec_fns: BTreeSet::new(),
-            adt_registry: Arc::new(SmtAdtRegistry::default()),
-            adt_vars: BTreeMap::new(),
-            vars: BTreeMap::new(),
-            uint64_vars: BTreeSet::new(),
-            int_var_kinds: BTreeMap::new(),
-            elem_int_kinds: BTreeMap::new(),
-            const_ints: Arc::new(BTreeMap::new()),
-            const_int_kinds: Arc::new(BTreeMap::new()),
-            bitfields: Arc::new(BTreeMap::new()),
-            premises: Vec::new(),
-            goal: "true".into(),
-            raw_premises: Vec::new(),
-            raw_bindings: Vec::new(),
-            raw_goal: None,
-            rlimit: 500_000,
-            speculative: false,
-            allow_concrete_probe: true,
-            dropped_premise: false,
-        }
-    }
-
-    /// Runs the 100%-sound, zero-Z3 concrete counterexample probe over pure Int/Bool queries.
-    /// Returns `None` whenever any premise was dropped or outside the pure Int/Bool fragment.
-    pub fn try_probe_counterexample(&self) -> Option<BTreeMap<String, String>> {
-        probe::try_probe_smt_counterexample(self)
-    }
-
-    pub fn with_type_aliases(
-        mut self,
-        type_aliases: impl Into<Arc<BTreeMap<String, TypeAliasDecl>>>,
-    ) -> Self {
-        self.type_aliases = type_aliases.into();
-        self
-    }
-
-    pub fn with_pure_fn_overloads(
-        mut self,
-        pure_fn_overloads: impl Into<Arc<BTreeMap<String, Vec<String>>>>,
-    ) -> Self {
-        self.pure_fn_overloads = pure_fn_overloads.into();
-        self
-    }
-
-    pub fn with_precomputed_sorts(
-        mut self,
-        float_fns: Arc<BTreeMap<String, SmtSort>>,
-        fn_param_sorts: Arc<BTreeMap<String, Vec<SmtSort>>>,
-    ) -> Self {
-        self.precomputed_float_fns = Some(float_fns);
-        self.precomputed_fn_param_sorts = Some(fn_param_sorts);
-        self
-    }
-
-    pub fn with_revealed_fns(mut self, revealed: BTreeSet<String>) -> Self {
-        self.revealed_fns = revealed;
-        self
-    }
-
-    pub fn with_uninterpreted_rec_fns(mut self, rec_fns: BTreeSet<String>) -> Self {
-        self.uninterpreted_rec_fns = rec_fns;
-        self
-    }
-
-    pub fn with_adt_registry(mut self, adt_registry: Arc<SmtAdtRegistry>) -> Self {
-        self.adt_registry = adt_registry;
-        self
-    }
-
-    pub fn with_const_ints(mut self, const_ints: impl Into<Arc<BTreeMap<String, i64>>>) -> Self {
-        self.const_ints = const_ints.into();
-        self
-    }
-
-    pub fn with_const_int_kinds(
-        mut self,
-        const_int_kinds: impl Into<Arc<BTreeMap<String, taut_syntax::ScalarKind>>>,
-    ) -> Self {
-        self.const_int_kinds = const_int_kinds.into();
-        self
-    }
-
-    pub fn with_bitfields(
-        mut self,
-        bitfields: impl Into<Arc<BTreeMap<String, taut_syntax::layout::BitfieldLayout>>>,
-    ) -> Self {
-        self.bitfields = bitfields.into();
-        self
-    }
-
-    pub fn mark_uint64_var(&mut self, name: impl Into<String>) {
-        let k = name.into();
-        self.int_var_kinds.insert(k.clone(), taut_syntax::ScalarKind::U64);
-        self.uint64_vars.insert(k);
-    }
-
-    pub fn set_int_var_kind(&mut self, name: impl Into<String>, kind: taut_syntax::ScalarKind) {
-        let k = name.into();
-        if kind == taut_syntax::ScalarKind::U64 {
-            self.uint64_vars.insert(k.clone());
-        }
-        self.int_var_kinds.insert(k, kind);
-    }
-
-    pub fn declare_adt(&mut self, name: impl Into<String>, enum_name: impl Into<String>) {
-        self.adt_vars.insert(name.into(), enum_name.into());
-    }
 
     /// Asserts the exact one-step defining unfolding equation for a well-founded recursive
     /// pure function `fn_name` at `arg_exprs`:
@@ -268,9 +153,7 @@ impl SmtQuery {
         }
         while let Some(cur) = stack.pop() {
             if let Some(f) = self.pure_fns.get(&cur) {
-                let is_opaque = (is_fn_opaque(f) && !self.revealed_fns.contains(&f.name))
-                    || self.uninterpreted_rec_fns.contains(&f.name);
-                if is_opaque {
+                if self.is_effectively_opaque(f) {
                     continue;
                 }
                 let mut deps = Vec::new();
@@ -1740,6 +1623,8 @@ impl SmtQuery {
             out.push_str(&dt_decl);
         }
 
+        let mut auto_opaque_emitted: Vec<FnDecl> = Vec::new();
+        let mut emitted_pure_fns: BTreeSet<String> = BTreeSet::new();
         if !ref_pure_fns.is_empty() {
             let subset: BTreeMap<String, FnDecl> = ref_pure_fns
                 .iter()
@@ -1751,9 +1636,10 @@ impl SmtQuery {
             let mut emitted = BTreeSet::new();
             with_active_adt_registry(&self.adt_registry, || {
                 for f in ordered {
-                    let is_opaque = (is_fn_opaque(&f) && !self.revealed_fns.contains(&f.name))
-                        || self.uninterpreted_rec_fns.contains(&f.name);
-                    if is_opaque {
+                    if self.is_effectively_opaque(&f) {
+                        let is_auto = self.auto_opaque_fns.contains(&f.name)
+                            && !is_fn_opaque(&f)
+                            && !self.revealed_fns.contains(&f.name);
                         if self.adt_registry.fn_uses_adt(&f, &self.type_aliases) {
                             if let (Ok(ps), Some(Ok(rs))) = (
                                 f.params
@@ -1776,6 +1662,9 @@ impl SmtQuery {
                             out.push_str(&decl);
                             out.push('\n');
                             emitted.insert(f.name.clone());
+                            if is_auto {
+                                auto_opaque_emitted.push(f.clone());
+                            }
                         }
                         continue;
                     }
@@ -1823,6 +1712,7 @@ impl SmtQuery {
                     }
                 }
             });
+            emitted_pure_fns = emitted;
         }
 
         // Auto-declare non-negative `__len__*`, `(Array Int Int)` `__arr__*`, `(Array Int Bool)` `__set__*`,
@@ -1890,6 +1780,11 @@ impl SmtQuery {
                 sym,
                 i64::MAX
             ));
+        }
+        for f in &auto_opaque_emitted {
+            for ax in self.encode_auto_opaque_contract_axioms(f, &emitted_pure_fns) {
+                out.push_str(&ax);
+            }
         }
         for p in &self.premises {
             out.push_str(&format!("(assert {})\n", p));
@@ -2083,9 +1978,13 @@ impl SmtQuery {
             .collect()
     }
 
-    /// Execute Z3 with Sound Monotonicity Cone-of-Influence fast path, Canonical SHA-256 VC
-    /// caching (memory + `.taut-cache/vc_cache_v1.json`), and strict Fail-Closed semantics.
+    /// Execute Z3 with Contract-Summary-First (Auto-Opaque), Sound Monotonicity Cone-of-Influence
+    /// fast path, Canonical SHA-256 VC caching, and strict Fail-Closed semantics.
     pub fn solve(&self) -> SmtOutcome {
+        self.solve_with_auto_opaque()
+    }
+
+    pub(super) fn solve_direct(&self) -> SmtOutcome {
         // Sound Monotonicity Quantifier-Free Fast Path:
         // If the goal is quantifier-free and some premises contain `forall`/`exists` (such as
         // refined `List[RefinedElem]` element axioms), try solving without quantified premises first.

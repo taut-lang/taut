@@ -993,7 +993,9 @@ pub fn encode_smt_tmod(l: &str, r: &str) -> String {
 mod bytes;
 mod exprs;
 mod sorts_and_blocks;
+mod triggers;
 
 pub(in crate::smt) use bytes::*;
 pub use exprs::*;
 pub use sorts_and_blocks::*;
+use triggers::encode_quantifier_with_auto_triggers;

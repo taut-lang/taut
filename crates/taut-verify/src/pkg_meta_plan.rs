@@ -306,6 +306,7 @@ fn compute_pkg_public_interface_digest(
 ) -> String {
     let mut pure_by_sym: BTreeMap<String, Vec<LocalPureEntry>> = BTreeMap::new();
     let mut priv_type_by_sym: BTreeMap<String, LocalTypeEntry> = BTreeMap::new();
+    let mut priv_const_by_sym: BTreeMap<String, Vec<LocalTypeEntry>> = BTreeMap::new();
 
     for &item in pkg_items {
         let fid = item_file_id(item);
@@ -457,6 +458,26 @@ fn compute_pkg_public_interface_digest(
                     },
                 );
             }
+            Item::Const(c) if !c.is_pub && !c.is_pub_pkg => {
+                let mut cw = Sha256FmtWriter::new();
+                write_span_and_file_id_agnostic_debug(&mut cw, &format!("priv_const:{:?}\n", c));
+                if let Some(meta) = prog.embedded_dir_consts.get(&c.name) {
+                    let _ = writeln!(cw, "embed_dir:{}:{}:{}", c.name, meta.dir_id, meta.entry_count);
+                }
+                let mut refs = BTreeSet::new();
+                collect_refs_type(&c.ty, &mut refs);
+                collect_refs_expr(&c.value, &mut refs);
+                let entry = LocalTypeEntry {
+                    canonical_id: format!("priv_const:{}", c.name),
+                    decl_hash: cw.finish_hex(),
+                    refs,
+                };
+                let mut keys = BTreeSet::new();
+                insert_sym_and_short(&c.name, &mut keys);
+                for k in keys {
+                    priv_const_by_sym.entry(k).or_default().push(entry.clone());
+                }
+            }
             _ => {}
         }
     }
@@ -525,6 +546,12 @@ fn compute_pkg_public_interface_digest(
             }
             Item::Const(c) if c.is_pub || c.is_pub_pkg => {
                 entries.push((format!("const:{}", c.name), format!("const:{:?}\n", c)));
+                if let Some(meta) = prog.embedded_dir_consts.get(&c.name) {
+                    entries.push((
+                        format!("const_embed_dir:{}", c.name),
+                        format!("embed_dir:{}:{}:{}\n", c.name, meta.dir_id, meta.entry_count),
+                    ));
+                }
                 collect_refs_type(&c.ty, &mut pub_roots);
                 collect_refs_expr(&c.value, &mut pub_roots);
             }
@@ -609,11 +636,13 @@ fn compute_pkg_public_interface_digest(
         }
     }
 
-    // Transitively close over private pure helpers AND private types referenced from public surface.
+    // Transitively close over private pure helpers, private types, AND private constants
+    // referenced from public surface (`RAW -> ALIAS -> pub const DATA`).
     let mut visited: BTreeSet<String> = BTreeSet::new();
     let mut queue: VecDeque<String> = VecDeque::new();
     let mut unfolded_pures: BTreeMap<String, String> = BTreeMap::new();
     let mut exposed_priv_types: BTreeMap<String, String> = BTreeMap::new();
+    let mut exposed_priv_consts: BTreeMap<String, String> = BTreeMap::new();
     for r in pub_roots {
         if visited.insert(r.clone()) {
             queue.push_back(r);
@@ -642,6 +671,55 @@ fn compute_pkg_public_interface_digest(
                 }
             }
         }
+        if let Some(clist) = priv_const_by_sym.get(&sym) {
+            for ce in clist {
+                exposed_priv_consts
+                    .entry(ce.canonical_id.clone())
+                    .or_insert_with(|| ce.decl_hash.clone());
+                for r in &ce.refs {
+                    if visited.insert(r.clone()) {
+                        queue.push_back(r.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    // Include canonical package-owned `@embed(...)` asset digests and dir handle facts whenever
+    // this package exports a `pub`/`pub(pkg)` `@embed` constant OR any public surface transitively
+    // references a private `@embed` constant (add/delete/rename/edit invalidates!).
+    if !prog.embedded_assets.is_empty() || !prog.embedded_dir_consts.is_empty() {
+        let mut exposed_embed_fids: BTreeSet<u32> = BTreeSet::new();
+        for &item in pkg_items {
+            if let Item::Const(c) = item
+                && c.attrs.iter().any(|a| a.name == "embed")
+                && (c.is_pub
+                    || c.is_pub_pkg
+                    || visited.contains(&c.name)
+                    || c.name
+                        .rsplit("__")
+                        .next()
+                        .is_some_and(|short| visited.contains(short)))
+            {
+                exposed_embed_fids.insert(c.span.file_id);
+                if let Some(meta) = prog.embedded_dir_consts.get(&c.name) {
+                    entries.push((
+                        format!("exposed_embed_dir:{}", c.name),
+                        format!("embed_dir:{}:{}:{}\n", c.name, meta.dir_id, meta.entry_count),
+                    ));
+                }
+            }
+        }
+        if !exposed_embed_fids.is_empty() {
+            for (fid, rel, sha) in &prog.embedded_assets {
+                if exposed_embed_fids.contains(fid) {
+                    entries.push((
+                        format!("embed_asset:{}", rel),
+                        format!("embed:{}:{}\n", rel, sha),
+                    ));
+                }
+            }
+        }
     }
 
     entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
@@ -660,6 +738,9 @@ fn compute_pkg_public_interface_digest(
     }
     for (cid, dh) in exposed_priv_types {
         let _ = writeln!(w, "exposed_priv_ty:{}:{}", cid, dh);
+    }
+    for (cid, dh) in exposed_priv_consts {
+        let _ = writeln!(w, "exposed_priv_const:{}:{}", cid, dh);
     }
     w.finish_hex()
 }
@@ -782,6 +863,44 @@ fn compute_pkg_source_digest(
                 }
             }
             _ => {}
+        }
+    }
+    // Always hash sandboxed `@embed` asset digests owned by this package so editing any embedded
+    // binary/asset invalidates `.tautmeta` even when `.taut` source files are untouched!
+    if !prog.embedded_assets.is_empty() {
+        let fid_set: BTreeSet<u32> = fids.iter().copied().collect();
+        let mut pkg_embeds: Vec<(&str, &str, &str)> = prog
+            .embedded_assets
+            .iter()
+            .filter(|(fid, _, _)| fid_set.contains(fid))
+            .map(|(fid, rel, sha)| {
+                let fk = fid_keys
+                    .get(*fid as usize)
+                    .map(|s| s.as_str())
+                    .unwrap_or("<inline>");
+                (fk, rel.as_str(), sha.as_str())
+            })
+            .collect();
+        pkg_embeds.sort();
+        pkg_embeds.dedup();
+        for (fk, rel, sha) in pkg_embeds {
+            let _ = writeln!(w, "embed:{}:{}:{}", fk, rel, sha);
+        }
+    }
+    if !prog.embedded_dir_consts.is_empty() {
+        let mut pkg_dirs: Vec<(&str, i64, i64)> = pkg_items
+            .iter()
+            .filter_map(|it| match it {
+                Item::Const(c) => prog
+                    .embedded_dir_consts
+                    .get(&c.name)
+                    .map(|m| (c.name.as_str(), m.dir_id, m.entry_count)),
+                _ => None,
+            })
+            .collect();
+        pkg_dirs.sort();
+        for (cname, did, cnt) in pkg_dirs {
+            let _ = writeln!(w, "embed_dir:{}:{}:{}", cname, did, cnt);
         }
     }
     w.finish_hex()

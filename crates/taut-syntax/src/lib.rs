@@ -134,6 +134,7 @@ pub fn is_builtin_attr_name(name: &str) -> bool {
             | "mem.packed"
             | "mem.thread_local"
             | "doc"
+            | "embed"
             | "builtin_attr"
             | "comptime.check"
     )

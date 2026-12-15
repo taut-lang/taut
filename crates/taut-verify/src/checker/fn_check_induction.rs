@@ -99,6 +99,17 @@ impl CheckerCtx {
     }
 
     pub(super) fn new_smt_query(&self) -> SmtQuery {
+        let mut no_auto = BTreeSet::new();
+        if let Some(cur) = &self.fn_state.cur_fn_name {
+            no_auto.insert(cur.clone());
+            if let Some(&scc_id) = self.defs.recursive_sccs.get(cur) {
+                for (fname, &sid) in self.defs.recursive_sccs.iter() {
+                    if sid == scc_id {
+                        no_auto.insert(fname.clone());
+                    }
+                }
+            }
+        }
         SmtQuery::new(Arc::clone(&self.smt.smt_pure_fns))
             .with_type_aliases(Arc::clone(&self.defs.type_aliases))
             .with_pure_fn_overloads(Arc::clone(&self.smt.smt_pure_overloads))
@@ -107,6 +118,7 @@ impl CheckerCtx {
                 Arc::clone(&self.smt.smt_fn_param_sorts),
             )
             .with_revealed_fns(self.fn_state.cur_revealed_fns.clone())
+            .with_no_auto_opaque_fns(no_auto)
             .with_adt_registry(Arc::clone(&self.smt.adt_registry))
             .with_const_ints(Arc::clone(&self.smt.smt_const_ints))
             .with_const_int_kinds(Arc::clone(&self.smt.smt_const_int_kinds))

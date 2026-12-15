@@ -982,6 +982,17 @@ pub(crate) fn try_eval_builtin_call(
                 MirValue::Text(t) => t.len() as i64,
                 MirValue::Bytes(bs) => bs.len() as i64,
                 MirValue::BytesSlice { len, .. } => *len as i64,
+                MirValue::Record { name, fields }
+                    if name == "Span"
+                        || name == "MutSpan"
+                        || name.starts_with("Span__")
+                        || name.starts_with("MutSpan__") =>
+                {
+                    match fields.get("len") {
+                        Some(MirValue::Int(n)) => *n,
+                        other => return Err(format!("`len` on `{}` expected Int len field, got {:?}", name, other)),
+                    }
+                }
                 other => return Err(format!("`len` unsupported on {:?}", other)),
             };
             Ok(Some(MirValue::Int(n)))

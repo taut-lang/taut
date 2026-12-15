@@ -78,7 +78,7 @@ comptime fn _verify_is_pos_int_text(s Text) Bool {
     !all_zero
 }
 
-comptime fn _verify_check_mc_attr(ae AttrInfo) {
+comptime fn _verify_check_mc_attr(ae AttrInfo, allow_defaults Bool) {
     if len(ae.positional_args) > 0 {
         compile_error_at(
             ae.span,
@@ -96,11 +96,14 @@ comptime fn _verify_check_mc_attr(ae AttrInfo) {
             )
         }
     }
-    if !_verify_has_key(ae.named_keys, "init") {
-        compile_error_at(ae.span, "E0951", "`@verify.model_check` requires `init = <pure_fn>`")
-    }
-    if !_verify_has_key(ae.named_keys, "events") {
-        compile_error_at(ae.span, "E0951", "`@verify.model_check` requires `events = <pure_fn>`")
+    let has_machine_ctx = allow_defaults || _verify_has_key(ae.named_keys, "machine")
+    if !has_machine_ctx {
+        if !_verify_has_key(ae.named_keys, "init") {
+            compile_error_at(ae.span, "E0951", "`@verify.model_check` requires `init = <pure_fn>`")
+        }
+        if !_verify_has_key(ae.named_keys, "events") {
+            compile_error_at(ae.span, "E0951", "`@verify.model_check` requires `events = <pure_fn>`")
+        }
     }
     let has_fault = _verify_has_key(ae.named_keys, "fault_action")
     let has_base = _verify_has_key(ae.named_keys, "baseline")
@@ -129,22 +132,39 @@ comptime fn _verify_check_mc_attr(ae AttrInfo) {
             )
         }
     }
+    if _verify_has_key(ae.named_keys, "max_depth") {
+        let md = _verify_named_val(ae.named_keys, ae.named_vals, "max_depth")
+        if !_verify_is_pos_int_text(md) {
+            compile_error_at(
+                ae.span,
+                "E0951",
+                "`max_depth` in `@verify.model_check` must be a positive integer literal (>= 1), got `" ++ md ++ "`"
+            )
+        }
+    }
 }
 
 @comptime.check
 pub comptime fn verify_model_check_metadata() {
     let a_mc = attr_id(model_check)
+    for rec in records_with_attr(a_mc) {
+        for ae in rec.attr_entries {
+            if ae.name == a_mc {
+                _verify_check_mc_attr(ae, true)
+            }
+        }
+    }
     for imp in impls_with_attr(a_mc) {
         for ae in imp.attr_entries {
             if ae.name == a_mc {
-                _verify_check_mc_attr(ae)
+                _verify_check_mc_attr(ae, true)
             }
         }
     }
     for fi in fns_with_attr(a_mc) {
         for ae in fi.attr_entries {
             if ae.name == a_mc {
-                _verify_check_mc_attr(ae)
+                _verify_check_mc_attr(ae, false)
             }
         }
     }

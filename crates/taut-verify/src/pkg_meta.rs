@@ -325,6 +325,9 @@ pub struct PackageMetaSummary {
     /// True if this package contains global protocol/lock/sync/gpu-graph/layer3 items.
     #[serde(default)]
     pub has_global_checks: bool,
+    /// Sandboxed `@embed` asset digests `(relative_posix_path, sha256_hex)` owned by this package.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub embedded_assets: Vec<(String, String)>,
     pub records: Vec<ExportedRecordMeta>,
     pub enums: Vec<ExportedEnumMeta>,
     pub types: Vec<ExportedTypeMeta>,
@@ -676,9 +679,38 @@ pub(crate) fn build_pkg_meta_for_scope(
             for (cn, cd) in const_val_digests {
                 let _ = writeln!(dw, "cv:{}:{}", cn, cd);
             }
+            let mut scope_embeds: Vec<(String, String)> = prog
+                .embedded_assets
+                .iter()
+                .filter(|(fid, _, _)| is_in_scope_file(*fid))
+                .map(|(_, rel, sha)| (rel.clone(), sha.clone()))
+                .collect();
+            scope_embeds.sort();
+            scope_embeds.dedup();
+            for (rel, sha) in &scope_embeds {
+                let _ = writeln!(dw, "embed:{}:{}", rel, sha);
+            }
+            for item in &prog.items {
+                if let Item::Const(c) = item
+                    && (c.is_pub || c.is_pub_pkg)
+                    && is_in_scope_file(c.span.file_id)
+                    && let Some(meta) = prog.embedded_dir_consts.get(&c.name)
+                {
+                    let _ = writeln!(dw, "embed_dir:{}:{}:{}", c.name, meta.dir_id, meta.entry_count);
+                }
+            }
             dw.finish_hex()
         }
     };
+
+    let mut embedded_assets: Vec<(String, String)> = prog
+        .embedded_assets
+        .iter()
+        .filter(|(fid, _, _)| is_in_scope_file(*fid))
+        .map(|(_, rel, sha)| (rel.clone(), sha.clone()))
+        .collect();
+    embedded_assets.sort();
+    embedded_assets.dedup();
 
     PackageMetaSummary {
         format_version: PKG_META_FORMAT_VERSION,
@@ -691,6 +723,7 @@ pub(crate) fn build_pkg_meta_for_scope(
         pub_inferred_ensures,
         pub_fn_summaries,
         has_global_checks,
+        embedded_assets,
         records,
         enums,
         types,

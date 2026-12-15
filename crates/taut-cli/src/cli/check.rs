@@ -29,6 +29,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
     let as_json = args.iter().any(|a| a == "--json");
     let profile_proofs = args.iter().any(|a| a == "--profile-proofs");
     let profile_compile = args.iter().any(|a| a == "--profile-compile");
+    let report_traps = args.iter().any(|a| a == "--report-traps");
     let verbose_std = args.iter().any(|a| a == "--verbose-std");
     let print_dep_graph = args.iter().any(|a| a == "--print-dep-graph");
     let workspace_mode = args.iter().any(|a| a == "--workspace");
@@ -112,7 +113,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
                 fail_on_unproved_unsafe = true;
                 i += 1;
             }
-            "--json" | "--profile-proofs" | "--profile-compile" | "--verbose-std" | "--print-dep-graph" | "--workspace" | "--tests" | "--mir-verify" | "--strict-overflow" | "--strict-wired" | "--no-meta-cache" => i += 1,
+            "--json" | "--profile-proofs" | "--profile-compile" | "--report-traps" | "--verbose-std" | "--print-dep-graph" | "--workspace" | "--tests" | "--mir-verify" | "--strict-overflow" | "--strict-wired" | "--no-meta-cache" => i += 1,
             s if !s.starts_with('-') => {
                 files.push(s);
                 i += 1;
@@ -193,7 +194,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
             cur_args.extend(args.iter().cloned());
             return cmd_check(&cur_args);
         }
-        eprintln!("usage: taut check [file.taut|pkg_dir]... [--tests] [--workspace] [--json] [--print-dep-graph] [--profile-proofs] [--profile-compile] [--verbose-std] [--no-meta-cache] [--format text|json|sarif] [--emit-proofs <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>] [--emit-meta <out.tautmeta>]");
+        eprintln!("usage: taut check [file.taut|pkg_dir]... [--tests] [--workspace] [--json] [--print-dep-graph] [--profile-proofs] [--profile-compile] [--report-traps] [--verbose-std] [--no-meta-cache] [--format text|json|sarif] [--emit-proofs <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>] [--emit-meta <out.tautmeta>]");
         return ExitCode::from(2);
     };
 
@@ -269,7 +270,8 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         && emit_proofs.is_none()
         && emit_repro_test.is_none()
         && disk_cache_enabled();
-    let summary_only = !profile_proofs && !as_json && format != "json" && !formal_coverage;
+    let summary_only =
+        !profile_proofs && !report_traps && !as_json && format != "json" && !formal_coverage;
     if emit_proofs.is_some() {
         taut_verify::begin_proof_recording();
     }
@@ -463,13 +465,29 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
             ExitCode::from(1)
         };
     }
+    let trap_report_opt = if report_traps {
+        Some(taut_verify::collect_residual_traps(
+            &prog,
+            &report,
+            show_std_proofs,
+        ))
+    } else {
+        None
+    };
     if as_json || format == "json" {
-        if let Some(ref dg) = dep_graph_opt {
-            let payload = serde_json::json!({
-                "dep_graph": dg.to_json_value(show_std_proofs),
-                "report": report,
-            });
-            println!("{}", serde_json::to_string_pretty(&payload).unwrap());
+        if dep_graph_opt.is_some() || trap_report_opt.is_some() {
+            let mut obj = serde_json::Map::new();
+            if let Some(ref dg) = dep_graph_opt {
+                obj.insert("dep_graph".into(), dg.to_json_value(show_std_proofs));
+            }
+            if let Some(ref tr) = trap_report_opt {
+                obj.insert("trap_report".into(), serde_json::to_value(tr).unwrap());
+            }
+            obj.insert("report".into(), serde_json::to_value(&report).unwrap());
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::Value::Object(obj)).unwrap()
+            );
         } else {
             println!("{}", serde_json::to_string_pretty(&report).unwrap());
         }
@@ -634,6 +652,10 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         for d in &report.diagnostics {
             eprint!("{}", format_rich_diagnostic(file, &prog, d));
         }
+    }
+
+    if let Some(ref tr) = trap_report_opt {
+        print!("{}", tr.render_text());
     }
 
     if let Some(m) = &report.manifest {

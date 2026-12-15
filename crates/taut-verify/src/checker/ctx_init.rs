@@ -707,6 +707,7 @@ impl CheckerCtx {
             None
         };
         let mut consts: BTreeMap<String, (ConstDecl, Option<i64>, Option<f64>)> = BTreeMap::new();
+        let mut duplicate_const_names: BTreeSet<String> = BTreeSet::new();
         for c in raw_consts {
             let iv = if c.is_mutable_static() {
                 None
@@ -718,7 +719,10 @@ impl CheckerCtx {
             } else {
                 eval_const_float(&c.value, &consts)
             };
-            consts.insert(c.name.clone(), (c, iv, fv));
+            let cname = c.name.clone();
+            if consts.insert(cname.clone(), (c, iv, fv)).is_some() {
+                duplicate_const_names.insert(cname);
+            }
         }
 
         // Flatten all pure function candidates by reference `(smt_key, orig_name, &FnDecl)`.
@@ -956,6 +960,8 @@ impl CheckerCtx {
                 },
                 test_file_ids: Arc::new(program.test_file_ids.iter().copied().collect()),
                 file_visibility: Arc::new(program.file_visibility.clone()),
+                embedded_dir_consts: Arc::new(program.embedded_dir_consts.clone()),
+                duplicate_const_names: Arc::new(duplicate_const_names),
             },
             smt: SmtConfigState {
                 smt_pure_fns: Arc::new(smt_pure_fns),

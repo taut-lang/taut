@@ -121,8 +121,8 @@ pub(crate) fn hash_fn_signature(f: &taut_syntax::FnDecl, out: &mut String) {
 pub fn program_signature_hash(prog: &Program) -> String {
     let mut sig_buf = String::new();
     sig_buf.push_str(&format!(
-        "prog_meta:{:?}:{:?}:{:?}:{:?}:{:?}\n",
-        prog.build_config, prog.file_packages, prog.file_pkg_roots, prog.test_file_ids, prog.file_visibility
+        "prog_meta:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}\n",
+        prog.build_config, prog.file_packages, prog.file_pkg_roots, prog.test_file_ids, prog.file_visibility, prog.embedded_assets, prog.embedded_dir_consts
     ));
     for item in &prog.items {
         match item {
@@ -567,13 +567,13 @@ impl IncrementalDb {
 /// Cache format/semantics version for `.taut-cache/verify_<ver>/<hash>.json`.
 /// Bump whenever verifier semantics or proof attribution change so previously cached PASS
 /// reports from older verifier versions are explicitly invalidated and never reused.
-pub const VERIFY_CACHE_VERSION: &str = "v60";
+pub const VERIFY_CACHE_VERSION: &str = "v63";
 /// Cache format/semantics version for compact CLI summary sidecar `.taut-cache/verify_cli_summary_<ver>/<hash>.json`.
 pub const CLI_SUMMARY_CACHE_VERSION: &str = "v1";
 /// Cache format/semantics version for `.taut-cache/mc_<ver>/<hash>.json`.
 pub const MODELCHECK_CACHE_VERSION: &str = "v1";
 /// Cache format/semantics version for `.taut-cache/fn_<ver>/<hash>.json` (per-function transitive dep-graph early-cutoff cache).
-pub const FN_VERIFY_CACHE_VERSION: &str = "v50";
+pub const FN_VERIFY_CACHE_VERSION: &str = "v53";
 pub(crate) const MAX_SHARDED_CACHE_ENTRIES: usize = 512;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const MAX_FN_SHARDED_CACHE_ENTRIES: usize = 8192;

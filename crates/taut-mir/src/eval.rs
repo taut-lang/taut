@@ -633,8 +633,13 @@ pub(crate) fn eval_mir_fn_bounded_inout(
             frame_cell_addrs.clear();
             frame_cells.clear();
         }
-        // Handle built-in & canonical stdlib static constructors before looking up MIR functions
-        if let Some(res) = try_eval_builtin_call(&cur_fn_name, &cur_args, output, bufs)? {
+        // Handle built-in & canonical stdlib static constructors before looking up MIR functions,
+        // without hijacking a user-defined shadowing `fn len(...)` present in `prog.functions`.
+        let shadowed_len_fn =
+            cur_fn_name == "len" && prog.functions.iter().any(|f| f.name == "len");
+        if !shadowed_len_fn
+            && let Some(res) = try_eval_builtin_call(&cur_fn_name, &cur_args, output, bufs)?
+        {
             let rv = if force_unit_return { MirValue::Unit } else { res };
             return Ok((rv, Vec::new()));
         }

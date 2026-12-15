@@ -648,6 +648,12 @@ pub struct SmtQuery {
     /// Function names explicitly revealed via `reveal(fn_name)` in the active proof scope,
     /// overriding `@verify.opaque` so Z3 sees their full `(define-fun ...)` definition.
     pub revealed_fns: BTreeSet<String>,
+    /// Contracted pure callees temporarily treated as uninterpreted `(declare-fun ...)` during
+    /// Contract-Summary-First (Auto-Opaque) verification (`A1`).
+    pub auto_opaque_fns: BTreeSet<String>,
+    /// Functions excluded from Auto-Opaque abstraction (the current function being verified
+    /// and any peers in its recursive SCC so self/mutual-recursion never assumes its own contract).
+    pub no_auto_opaque_fns: BTreeSet<String>,
     /// Recursive pure function names emitted as exact uninterpreted symbols `(declare-fun ...)`
     /// (instead of bounded fuel-suffixed unrollings) during well-founded `@verify.induct` proofs
     /// so the inductive hypothesis and one-step defining unfolding share the exact same symbol.
@@ -771,6 +777,124 @@ pub(super) fn collect_fn_param_int_kinds(
 }
 
 impl SmtQuery {
+    pub fn new(pure_fns: impl Into<Arc<BTreeMap<String, FnDecl>>>) -> Self {
+        Self {
+            pure_fns: pure_fns.into(),
+            pure_fn_overloads: Arc::new(BTreeMap::new()),
+            type_aliases: Arc::new(BTreeMap::new()),
+            precomputed_float_fns: None,
+            precomputed_fn_param_sorts: None,
+            revealed_fns: BTreeSet::new(),
+            auto_opaque_fns: BTreeSet::new(),
+            no_auto_opaque_fns: BTreeSet::new(),
+            uninterpreted_rec_fns: BTreeSet::new(),
+            adt_registry: Arc::new(SmtAdtRegistry::default()),
+            adt_vars: BTreeMap::new(),
+            vars: BTreeMap::new(),
+            uint64_vars: BTreeSet::new(),
+            int_var_kinds: BTreeMap::new(),
+            elem_int_kinds: BTreeMap::new(),
+            const_ints: Arc::new(BTreeMap::new()),
+            const_int_kinds: Arc::new(BTreeMap::new()),
+            bitfields: Arc::new(BTreeMap::new()),
+            premises: Vec::new(),
+            goal: "true".into(),
+            raw_premises: Vec::new(),
+            raw_bindings: Vec::new(),
+            raw_goal: None,
+            rlimit: 500_000,
+            speculative: false,
+            allow_concrete_probe: true,
+            dropped_premise: false,
+        }
+    }
+
+    /// Runs the 100%-sound, zero-Z3 concrete counterexample probe over pure Int/Bool queries.
+    /// Returns `None` whenever any premise was dropped or outside the pure Int/Bool fragment.
+    pub fn try_probe_counterexample(&self) -> Option<BTreeMap<String, String>> {
+        probe::try_probe_smt_counterexample(self)
+    }
+
+    pub fn with_type_aliases(
+        mut self,
+        type_aliases: impl Into<Arc<BTreeMap<String, TypeAliasDecl>>>,
+    ) -> Self {
+        self.type_aliases = type_aliases.into();
+        self
+    }
+
+    pub fn with_pure_fn_overloads(
+        mut self,
+        pure_fn_overloads: impl Into<Arc<BTreeMap<String, Vec<String>>>>,
+    ) -> Self {
+        self.pure_fn_overloads = pure_fn_overloads.into();
+        self
+    }
+
+    pub fn with_precomputed_sorts(
+        mut self,
+        float_fns: Arc<BTreeMap<String, SmtSort>>,
+        fn_param_sorts: Arc<BTreeMap<String, Vec<SmtSort>>>,
+    ) -> Self {
+        self.precomputed_float_fns = Some(float_fns);
+        self.precomputed_fn_param_sorts = Some(fn_param_sorts);
+        self
+    }
+
+    pub fn with_revealed_fns(mut self, revealed: BTreeSet<String>) -> Self {
+        self.revealed_fns = revealed;
+        self
+    }
+
+    pub fn with_uninterpreted_rec_fns(mut self, rec_fns: BTreeSet<String>) -> Self {
+        self.uninterpreted_rec_fns = rec_fns;
+        self
+    }
+
+    pub fn with_adt_registry(mut self, adt_registry: Arc<SmtAdtRegistry>) -> Self {
+        self.adt_registry = adt_registry;
+        self
+    }
+
+    pub fn with_const_ints(mut self, const_ints: impl Into<Arc<BTreeMap<String, i64>>>) -> Self {
+        self.const_ints = const_ints.into();
+        self
+    }
+
+    pub fn with_const_int_kinds(
+        mut self,
+        const_int_kinds: impl Into<Arc<BTreeMap<String, taut_syntax::ScalarKind>>>,
+    ) -> Self {
+        self.const_int_kinds = const_int_kinds.into();
+        self
+    }
+
+    pub fn with_bitfields(
+        mut self,
+        bitfields: impl Into<Arc<BTreeMap<String, taut_syntax::layout::BitfieldLayout>>>,
+    ) -> Self {
+        self.bitfields = bitfields.into();
+        self
+    }
+
+    pub fn mark_uint64_var(&mut self, name: impl Into<String>) {
+        let k = name.into();
+        self.int_var_kinds.insert(k.clone(), taut_syntax::ScalarKind::U64);
+        self.uint64_vars.insert(k);
+    }
+
+    pub fn set_int_var_kind(&mut self, name: impl Into<String>, kind: taut_syntax::ScalarKind) {
+        let k = name.into();
+        if kind == taut_syntax::ScalarKind::U64 {
+            self.uint64_vars.insert(k.clone());
+        }
+        self.int_var_kinds.insert(k, kind);
+    }
+
+    pub fn declare_adt(&mut self, name: impl Into<String>, enum_name: impl Into<String>) {
+        self.adt_vars.insert(name.into(), enum_name.into());
+    }
+
     pub fn set_elem_int_kind(&mut self, name: impl Into<String>, kind: taut_syntax::ScalarKind) {
         self.elem_int_kinds.insert(name.into(), kind);
     }
@@ -791,6 +915,7 @@ impl SmtQuery {
 }
 
 mod adt;
+mod auto_opaque;
 mod bv;
 mod encode;
 mod probe;
@@ -799,6 +924,7 @@ mod real_abs;
 mod z3_driver;
 
 pub use adt::*;
+pub use auto_opaque::auto_summary_stats;
 pub use encode::*;
 pub use real_abs::try_prove_bounded_ieee_real_abstraction;
 pub use z3_driver::{run_z3_oneshot, shutdown_z3_pool, solve_raw_smtlib, z3_pool_stats};
