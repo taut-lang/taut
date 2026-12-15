@@ -7,6 +7,9 @@ use taut_syntax::ast::*;
 use taut_syntax::parser::parse_with_file_id;
 use taut_syntax::{ParseError, Span};
 
+pub mod embed;
+pub use embed::resolve_embedded_assets;
+
 /// Load a `.taut` source file or package directory and recursively resolve all imports
 /// (`import pkg.subpkg [as alias]`, `import pkg.subpkg.*`,
 /// `import pkg.subpkg.{A, B as C}`), then run `taut_syntax::expand_program`.
@@ -1202,6 +1205,8 @@ pub fn load_package_with_overlays(
         node_provenance: Default::default(),
         target_cfg: taut_syntax::active_target_cfg(),
         target_filtered_files: loader.target_filtered_files,
+        embedded_assets: Vec::new(),
+        embedded_dir_consts: BTreeMap::new(),
     };
     drop(loader.visited);
     drop(loader.loading);
@@ -1219,7 +1224,9 @@ pub fn load_package_with_overlays(
     drop(loader.workspace_members_map);
     prog.items.shrink_to_fit();
     pkg_rss_checkpoint("pkg:after_drop_loader");
+    embed::resolve_embedded_assets(&mut prog);
     taut_syntax::expand_program(&mut prog)?;
+    embed::verify_post_expansion_embed_hygiene(&mut prog);
     // Enforce per-package `taut = "X.Y"` stdlib API version ceilings (`E0236`, `D-70`).
     enforce_std_api_ceilings(&mut prog, entry, manifest.as_ref())?;
     prog.items.shrink_to_fit();

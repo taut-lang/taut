@@ -30,6 +30,7 @@ impl LspServer {
             full_program: None,
             active_file_id: 0,
             report: None,
+            trap_report: None,
             verify_ms: 0,
             parse_error: None,
         };
@@ -123,6 +124,14 @@ impl LspServer {
                 analyzed.full_program = Some(recovered);
                 analyzed.report = Some(rep);
             }
+        }
+
+        // Cache residual runtime-trap report once per analysis pass so LSP inlay hints and
+        // hover requests never re-walk or re-sort the full program on every interaction.
+        if let (Some(fp), Some(rep)) = (analyzed.full_program.as_ref(), analyzed.report.as_ref()) {
+            analyzed.trap_report = Some(std::sync::Arc::new(
+                taut_verify::collect_residual_traps(fp, rep, false),
+            ));
         }
 
         // 3. Build LSP Diagnostic[] payload for this document
@@ -264,6 +273,9 @@ impl LspServer {
                 }
                 if analyzed.report.is_none() {
                     analyzed.report = prev.report.clone();
+                }
+                if analyzed.trap_report.is_none() {
+                    analyzed.trap_report = prev.trap_report.clone();
                 }
             }
         }

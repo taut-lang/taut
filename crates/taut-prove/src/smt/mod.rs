@@ -642,6 +642,12 @@ pub struct SmtQuery {
     /// Function names explicitly revealed via `reveal(fn_name)` in the active proof scope,
     /// overriding `@verify.opaque` so Z3 sees their full `(define-fun ...)` definition.
     pub revealed_fns: BTreeSet<String>,
+    /// Contracted pure callees temporarily treated as uninterpreted `(declare-fun ...)` during
+    /// Contract-Summary-First (Auto-Opaque) verification (`A1`).
+    pub auto_opaque_fns: BTreeSet<String>,
+    /// Functions excluded from Auto-Opaque abstraction (the current function being verified
+    /// and any peers in its recursive SCC so self/mutual-recursion never assumes its own contract).
+    pub no_auto_opaque_fns: BTreeSet<String>,
     /// Recursive pure function names emitted as exact uninterpreted symbols `(declare-fun ...)`
     /// (instead of bounded fuel-suffixed unrollings) during well-founded `@verify.induct` proofs
     /// so the inductive hypothesis and one-step defining unfolding share the exact same symbol.
@@ -728,6 +734,7 @@ impl SmtSort {
 
 
 mod adt;
+mod auto_opaque;
 mod bv;
 mod encode;
 mod probe;
@@ -736,6 +743,7 @@ mod real_abs;
 mod z3_driver;
 
 pub use adt::*;
+pub use auto_opaque::auto_summary_stats;
 pub use encode::*;
 pub use real_abs::try_prove_bounded_ieee_real_abstraction;
 pub use z3_driver::{run_z3_oneshot, shutdown_z3_pool, solve_raw_smtlib, z3_pool_stats};

@@ -357,6 +357,7 @@ pub(super) fn compute_stack_promoted_and_immortal_slots(
     slot_ownership: &mut BTreeMap<String, SlotOwnership>,
     val_ownership: &mut BTreeMap<MirVal, ValOwnership>,
     exit_drop_slots: &mut Vec<String>,
+    is_sret_fn: bool,
 ) -> BTreeSet<MirVal> {
         // 3b. Identify non-escaping scalar-only `AllocTuple`, `AllocEnum`, and POD `AllocRecord`
         //     values outside loops for stack-pinned `alloca [5 + N x i64]` (`rc = -2`, zero
@@ -483,41 +484,67 @@ pub(super) fn compute_stack_promoted_and_immortal_slots(
                     _ => {}
                 }
             }
-            if let MirTerminator::Return(Some(rv)) = &bb.term {
+            if !is_sret_fn
+                && let MirTerminator::Return(Some(rv)) = &bb.term
+            {
                 escaped_vals.insert(*rv);
             }
         }
-        for _ in 0..8 {
-            let mut ch = false;
-            for &bi in reachable {
-                let bb = &mfn.blocks[bi];
-                for inst in &bb.insts {
-                    match inst {
-                        MirInst::StoreLocal { name, val } => {
-                            if escaped_slots.contains(name) && escaped_vals.insert(*val) {
-                                ch = true;
-                            }
-                        }
-                        MirInst::LoadLocal { dst, name, .. } => {
-                            if escaped_vals.contains(dst) && escaped_slots.insert(name.clone()) {
-                                ch = true;
-                            }
-                        }
-                        _ => {}
+        // Propagate escape backward through arbitrary-length local alias chains and SSA block
+        // parameters to an exact fixed point using an O(V + E) worklist (no iteration cap!).
+        let mut slot_to_stored_vals: BTreeMap<String, Vec<MirVal>> = BTreeMap::new();
+        let mut val_to_loaded_slots: BTreeMap<MirVal, Vec<String>> = BTreeMap::new();
+        let mut phi_incoming: BTreeMap<MirVal, Vec<MirVal>> = BTreeMap::new();
+        for &bi in reachable {
+            let bb = &mfn.blocks[bi];
+            for inst in &bb.insts {
+                match inst {
+                    MirInst::StoreLocal { name, val } => {
+                        slot_to_stored_vals.entry(name.clone()).or_default().push(*val);
+                    }
+                    MirInst::LoadLocal { dst, name, .. } => {
+                        val_to_loaded_slots.entry(*dst).or_default().push(name.clone());
+                    }
+                    _ => {}
+                }
+            }
+            for (tgt, args) in taut_mir::verify::terminator_edges(&bb.term) {
+                if let Some(&tidx) = id_to_bb.get(&tgt.0) {
+                    for (bp, arg) in mfn.blocks[tidx].params.iter().zip(args.iter()) {
+                        phi_incoming.entry(bp.val).or_default().push(*arg);
                     }
                 }
-                for (tgt, args) in taut_mir::verify::terminator_edges(&bb.term) {
-                    if let Some(&tidx) = id_to_bb.get(&tgt.0) {
-                        for (bp, arg) in mfn.blocks[tidx].params.iter().zip(args.iter()) {
-                            if escaped_vals.contains(&bp.val) && escaped_vals.insert(*arg) {
-                                ch = true;
-                            }
+            }
+        }
+        let mut val_queue: std::collections::VecDeque<MirVal> =
+            escaped_vals.iter().copied().collect();
+        let mut slot_queue: std::collections::VecDeque<String> =
+            escaped_slots.iter().cloned().collect();
+        while !val_queue.is_empty() || !slot_queue.is_empty() {
+            while let Some(v) = val_queue.pop_front() {
+                if let Some(slots) = val_to_loaded_slots.get(&v) {
+                    for s in slots {
+                        if escaped_slots.insert(s.clone()) {
+                            slot_queue.push_back(s.clone());
+                        }
+                    }
+                }
+                if let Some(srcs) = phi_incoming.get(&v) {
+                    for &src in srcs {
+                        if escaped_vals.insert(src) {
+                            val_queue.push_back(src);
                         }
                     }
                 }
             }
-            if !ch {
-                break;
+            while let Some(s) = slot_queue.pop_front() {
+                if let Some(vals) = slot_to_stored_vals.get(&s) {
+                    for &v in vals {
+                        if escaped_vals.insert(v) {
+                            val_queue.push_back(v);
+                        }
+                    }
+                }
             }
         }
         let stack_promoted_vals: BTreeSet<MirVal> = stack_candidates
@@ -526,6 +553,26 @@ pub(super) fn compute_stack_promoted_and_immortal_slots(
             .collect();
         for &v in &stack_promoted_vals {
             val_ownership.insert(v, ValOwnership::Immortal);
+        }
+        // Propagate `ValOwnership::Immortal` to an exact fixed point across SSA block parameters
+        // (`phi`s) whose EVERY incoming edge argument is `ValOwnership::Immortal` (e.g. `match`/`if`
+        // returning stack-promoted POD `Span`s in an `sret` function — zero `taut_rc_alloc`/`free`!).
+        loop {
+            let mut ch = false;
+            for (phi_v, srcs) in &phi_incoming {
+                if val_ownership.get(phi_v) != Some(&ValOwnership::Immortal)
+                    && !srcs.is_empty()
+                    && srcs
+                        .iter()
+                        .all(|s| val_ownership.get(s) == Some(&ValOwnership::Immortal))
+                {
+                    val_ownership.insert(*phi_v, ValOwnership::Immortal);
+                    ch = true;
+                }
+            }
+            if !ch {
+                break;
+            }
         }
 
         // Downgrade any non-escaped local `OwnedRc` slot whose EVERY `StoreLocal` source is

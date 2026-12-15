@@ -843,9 +843,7 @@ impl<'a> BvEncoder<'a> {
                     .pure_fns
                     .get(fname)
                     .ok_or_else(|| format!("unknown callee `{}` in QF_BV", fname))?;
-                if (is_fn_opaque(f) && !self.q.revealed_fns.contains(fname))
-                    || self.q.uninterpreted_rec_fns.contains(fname)
-                {
+                if self.q.is_effectively_opaque(f) {
                     return Err(format!("opaque/recursive callee `{}` in QF_BV", fname));
                 }
                 let slots = resolve_call_args(&f.params, args, expr.span)
@@ -1246,9 +1244,7 @@ pub(super) fn try_solve_exact_qfbv(q: &SmtQuery) -> Option<SmtOutcome> {
     let ordered = order_pure_fns(&subset);
     let mut fn_defs = String::new();
     for f in ordered {
-        if (is_fn_opaque(&f) && !q.revealed_fns.contains(&f.name))
-            || q.uninterpreted_rec_fns.contains(&f.name)
-        {
+        if q.is_effectively_opaque(&f) {
             return None;
         }
         let ret_sort = f.ret_ty.as_ref().and_then(|rt| enc.ty_to_bv_sort(rt).ok())?;

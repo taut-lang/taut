@@ -212,6 +212,21 @@ impl CheckerCtx {
                 self.fn_state.cur_shadowed_consts.insert(cname);
                 continue;
             }
+            let trusted_embed_dir_fact = if self.defs.duplicate_const_names.contains(&cname) {
+                None
+            } else {
+                self.defs.embedded_dir_consts.get(&cname).and_then(|meta| {
+                    if cdecl.attrs.iter().any(|a| a.name == "embed")
+                        && meta.file_id == cdecl.span.file_id
+                        && meta.span_start == cdecl.span.start
+                        && meta.span_end == cdecl.span.end
+                    {
+                        Some((meta.dir_id, meta.entry_count))
+                    } else {
+                        None
+                    }
+                })
+            };
             let eff_cname = if cname == "result" || cname.contains("__") {
                 self.fn_state.cur_shadowed_consts.insert(cname.clone());
                 let fresh = self.fresh_internal_name("__uc");
@@ -292,6 +307,73 @@ impl CheckerCtx {
                     &mut smt_int_vars,
                     &mut smt_premises,
                 );
+            }
+            let resolved_bytestr = {
+                let mut cur_val = &cdecl.value;
+                let mut seen_c: BTreeSet<&str> = BTreeSet::new();
+                for _ in 0..8 {
+                    if matches!(&cur_val.kind, ExprKind::ByteStr(_)) {
+                        break;
+                    }
+                    if let ExprKind::Ident(next_name) = &cur_val.kind
+                        && !self.defs.duplicate_const_names.contains(next_name)
+                        && seen_c.insert(next_name.as_str())
+                        && let Some((next_c, _, _)) = self.defs.consts.get(next_name)
+                        && !next_c.is_mutable_static()
+                    {
+                        cur_val = &next_c.value;
+                        continue;
+                    }
+                    break;
+                }
+                if matches!(&cur_val.kind, ExprKind::ByteStr(_)) {
+                    Some(cur_val)
+                } else {
+                    None
+                }
+            };
+            if let Some(bs_expr) = resolved_bytestr {
+                bind_bytestr_let_facts(
+                    &eff_cname,
+                    bs_expr,
+                    &mut env,
+                    &mut smt_int_vars,
+                    &mut smt_premises,
+                );
+            }
+            // Seed trusted resolver-produced `@embed("dir/")` facts (`dir_id`, `entry_count`)
+            // exclusively from `Program.embedded_dir_consts` (never scraping user-authored contracts).
+            if let Some((dir_id, cnt)) = trusted_embed_dir_fact {
+                env.set_int(&eff_cname, AbsInt::exact(dir_id as i128));
+                smt_int_vars.insert(eff_cname.clone());
+                smt_premises.push((
+                    Self::make_bind_eq(
+                        eff_cname.clone(),
+                        Expr {
+                            kind: ExprKind::Int(dir_id),
+                            span: cdecl.span,
+                            id: Default::default(),
+                        },
+                        cdecl.span,
+                    ),
+                    BTreeMap::new(),
+                ));
+                for key in [format!("{}.len", eff_cname), format!("__len__{}", eff_cname)] {
+                    env.set_int(key.clone(), AbsInt::exact(cnt as i128));
+                    smt_int_vars.insert(key.clone());
+                    smt_premises.push((
+                        Self::make_bind_eq(
+                            key,
+                            Expr {
+                                kind: ExprKind::Int(cnt),
+                                span: cdecl.span,
+                                id: Default::default(),
+                            },
+                            cdecl.span,
+                        ),
+                        BTreeMap::new(),
+                    ));
+                }
             }
         }
 

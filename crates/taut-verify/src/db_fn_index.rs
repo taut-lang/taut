@@ -65,6 +65,12 @@ pub(crate) fn compute_fn_env_index(
     let _ = writeln!(w, "file_pkgs:{:?}", prog.file_packages);
     let _ = writeln!(w, "test_files:{:?}", prog.test_file_ids);
     write_span_agnostic_debug(&mut w, &format!("comptime_art:{:?}\n", prog.comptime_artifacts));
+    for (fid, rel_path, sha) in &prog.embedded_assets {
+        let _ = writeln!(w, "embed:{}:{}:{}", fid, rel_path, sha);
+    }
+    for (cname, meta) in &prog.embedded_dir_consts {
+        let _ = writeln!(w, "embed_dir:{}:{}:{}", cname, meta.dir_id, meta.entry_count);
+    }
 
     let fid_std_rel: Vec<Option<String>> = prog
         .source_files
@@ -167,6 +173,28 @@ pub(crate) fn compute_fn_env_index(
             write_span_and_file_id_agnostic_debug(&mut user_global_w, v);
             let _ = writeln!(user_global_w);
         }
+    }
+    for (fid, rel_path, sha) in &prog.embedded_assets {
+        let fkey = fid_canon
+            .get(*fid as usize)
+            .map(|s| s.as_str())
+            .unwrap_or("<inline>");
+        let epkg = prog.file_packages.get(*fid as usize).copied().unwrap_or(0);
+        let line = format!("embed:{}:{}:{}\n", fkey, rel_path, sha);
+        let _ = write!(user_global_w, "{}", line);
+        user_pkg_sig_acc.push_entry(
+            epkg,
+            format!("embed:{}:{}", fkey, rel_path),
+            line.clone(),
+        );
+        pub_iface_acc.push_entry(
+            epkg,
+            format!("embed:{}:{}", fkey, rel_path),
+            line,
+        );
+    }
+    for (cname, meta) in &prog.embedded_dir_consts {
+        let _ = writeln!(user_global_w, "embed_dir:{}:{}:{}", cname, meta.dir_id, meta.entry_count);
     }
     let fn_modifies = crate::checker::compute_program_fn_modifies(prog);
     let non_int_types = crate::pkg_digest::collect_non_int_type_names(prog);

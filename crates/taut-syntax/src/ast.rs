@@ -73,6 +73,26 @@ pub struct Program {
     /// File IDs whose source contained any `@cfg(...)` or `@target(...)` conditional attribute (`DEF-54`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub target_filtered_files: BTreeSet<u32>,
+    /// Deterministic manifest of sandboxed `@embed(...)` static `.rodata` assets:
+    /// sorted `(declaring_file_id, relative_posix_path, content_sha256_hex)`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub embedded_assets: Vec<(u32, String, String)>,
+    /// Trusted resolver-produced `@embed` directory handle facts bound to exact declaration
+    /// identity `(file_id, span_start, span_end)` (populated exclusively by `taut_pkg::embed`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub embedded_dir_consts: BTreeMap<String, EmbeddedDirConstMeta>,
+}
+
+/// Trusted compiler-resolved metadata for an `@embed("dir/")` `EmbedDir` constant.
+/// Bound to exact declaration identity `(file_id, span_start, span_end)` so a forged or
+/// duplicate same-named `const` declaration can never inherit trusted directory facts.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct EmbeddedDirConstMeta {
+    pub file_id: u32,
+    pub span_start: usize,
+    pub span_end: usize,
+    pub dir_id: i64,
+    pub entry_count: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -650,6 +670,16 @@ pub enum TypeExpr {
 }
 
 impl TypeExpr {
+    pub fn span(&self) -> Span {
+        match self {
+            TypeExpr::Named { span, .. }
+            | TypeExpr::Dyn { span, .. }
+            | TypeExpr::Tuple(_, span)
+            | TypeExpr::Fn { span, .. }
+            | TypeExpr::Array { span, .. } => *span,
+        }
+    }
+
     /// Constructs a keyword-named type argument (e.g. `DType = Float16` in `Matrix[4, 8, DType = Float16]`).
     pub fn named_arg(key: String, value: TypeExpr, span: Span) -> Self {
         TypeExpr::Named {

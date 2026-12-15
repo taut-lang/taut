@@ -137,6 +137,7 @@ pub(super) fn emit_fn_impl(
         env.pure_scalar_fns,
         env.extern_fns,
         env.stack_promotable_vars,
+        sret_lay.is_some(),
     );
 
     let is_naked = taut_syntax::has_codegen_naked_attr(&f.attrs);

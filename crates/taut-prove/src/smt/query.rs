@@ -9,6 +9,8 @@ impl SmtQuery {
             precomputed_float_fns: None,
             precomputed_fn_param_sorts: None,
             revealed_fns: BTreeSet::new(),
+            auto_opaque_fns: BTreeSet::new(),
+            no_auto_opaque_fns: BTreeSet::new(),
             uninterpreted_rec_fns: BTreeSet::new(),
             adt_registry: Arc::new(SmtAdtRegistry::default()),
             adt_vars: BTreeMap::new(),
@@ -242,9 +244,7 @@ impl SmtQuery {
         }
         while let Some(cur) = stack.pop() {
             if let Some(f) = self.pure_fns.get(&cur) {
-                let is_opaque = (is_fn_opaque(f) && !self.revealed_fns.contains(&f.name))
-                    || self.uninterpreted_rec_fns.contains(&f.name);
-                if is_opaque {
+                if self.is_effectively_opaque(f) {
                     continue;
                 }
                 let mut deps = Vec::new();
@@ -1716,6 +1716,8 @@ impl SmtQuery {
             out.push_str(&dt_decl);
         }
 
+        let mut auto_opaque_emitted: Vec<FnDecl> = Vec::new();
+        let mut emitted_pure_fns: BTreeSet<String> = BTreeSet::new();
         if !ref_pure_fns.is_empty() {
             let subset: BTreeMap<String, FnDecl> = ref_pure_fns
                 .iter()
@@ -1727,9 +1729,10 @@ impl SmtQuery {
             let mut emitted = BTreeSet::new();
             with_active_adt_registry(&self.adt_registry, || {
                 for f in ordered {
-                    let is_opaque = (is_fn_opaque(&f) && !self.revealed_fns.contains(&f.name))
-                        || self.uninterpreted_rec_fns.contains(&f.name);
-                    if is_opaque {
+                    if self.is_effectively_opaque(&f) {
+                        let is_auto = self.auto_opaque_fns.contains(&f.name)
+                            && !is_fn_opaque(&f)
+                            && !self.revealed_fns.contains(&f.name);
                         if self.adt_registry.fn_uses_adt(&f, &self.type_aliases) {
                             if let (Ok(ps), Some(Ok(rs))) = (
                                 f.params
@@ -1752,6 +1755,9 @@ impl SmtQuery {
                             out.push_str(&decl);
                             out.push('\n');
                             emitted.insert(f.name.clone());
+                            if is_auto {
+                                auto_opaque_emitted.push(f.clone());
+                            }
                         }
                         continue;
                     }
@@ -1804,6 +1810,7 @@ impl SmtQuery {
                     }
                 }
             });
+            emitted_pure_fns = emitted;
         }
 
         // Auto-declare non-negative `__len__*`, `(Array Int Int)` `__arr__*`, `(Array Int Bool)` `__set__*`,
@@ -1871,6 +1878,11 @@ impl SmtQuery {
                 sym,
                 i64::MAX
             ));
+        }
+        for f in &auto_opaque_emitted {
+            for ax in self.encode_auto_opaque_contract_axioms(f, &emitted_pure_fns) {
+                out.push_str(&ax);
+            }
         }
         for p in &self.premises {
             out.push_str(&format!("(assert {})\n", p));
@@ -2064,9 +2076,13 @@ impl SmtQuery {
             .collect()
     }
 
-    /// Execute Z3 with Sound Monotonicity Cone-of-Influence fast path, Canonical SHA-256 VC
-    /// caching (memory + `.taut-cache/vc_cache_v1.json`), and strict Fail-Closed semantics.
+    /// Execute Z3 with Contract-Summary-First (Auto-Opaque), Sound Monotonicity Cone-of-Influence
+    /// fast path, Canonical SHA-256 VC caching, and strict Fail-Closed semantics.
     pub fn solve(&self) -> SmtOutcome {
+        self.solve_with_auto_opaque()
+    }
+
+    pub(super) fn solve_direct(&self) -> SmtOutcome {
         // Sound Monotonicity Quantifier-Free Fast Path:
         // If the goal is quantifier-free and some premises contain `forall`/`exists` (such as
         // refined `List[RefinedElem]` element axioms), try solving without quantified premises first.

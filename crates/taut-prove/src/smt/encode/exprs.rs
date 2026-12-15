@@ -749,95 +749,21 @@ pub(in crate::smt) fn encode_expr_with_mode(
             lo,
             hi,
             body,
-        } => {
-            let mut inner_subst = subst.clone();
-            inner_subst.remove(var);
-            let raw_v_s = smt_ident(var);
-            let v_s = if inner_subst
-                .values()
-                .any(|val| smt_text_mentions_ident(val, &raw_v_s))
-            {
-                let mut used = BTreeSet::new();
-                collect_smt_idents_expr(body, &mut used);
-                for (k, val) in &inner_subst {
-                    used.insert(k.clone());
-                    collect_smt_tokens(val, &mut used);
-                }
-                let fresh = fresh_smt_binder("__tn_q", &used);
-                inner_subst.insert(var.clone(), fresh.clone());
-                fresh
-            } else {
-                raw_v_s
-            };
-            let qsort = var_ty
-                .as_deref()
-                .map(|t| type_to_smt_sort_enum_with_aliases(t, type_aliases))
-                .transpose()?
-                .unwrap_or(SmtSort::Int);
-            let mut inner_sorts = float_vars.clone();
-            if qsort.is_float_like() || qsort.is_ghost_view() {
-                inner_sorts.insert(var.clone(), qsort);
-                inner_sorts.insert(v_s.clone(), qsort);
-            } else {
-                inner_sorts.remove(var);
-                inner_sorts.remove(&v_s);
-            }
-            let body_s = encode_expr_with_float_env_and_aliases(
-                body,
-                &inner_subst,
-                &inner_sorts,
-                float_fns,
-                fn_param_sorts,
-                type_aliases,
-                default_fp,
-            )?;
-            let guarded_body = if var_ty.is_some() {
-                body_s
-            } else {
-                let lo_s = encode_expr_with_float_env_and_aliases(
-                    lo,
-                    subst,
-                    float_vars,
-                    float_fns,
-                    fn_param_sorts,
-                    type_aliases,
-                    default_fp,
-                )?;
-                let hi_s = encode_expr_with_float_env_and_aliases(
-                    hi,
-                    subst,
-                    float_vars,
-                    float_fns,
-                    fn_param_sorts,
-                    type_aliases,
-                    default_fp,
-                )?;
-                if *is_forall {
-                    format!("(=> (and (<= {} {}) (< {} {})) {})", lo_s, v_s, v_s, hi_s, body_s)
-                } else {
-                    format!("(and (<= {} {}) (< {} {}) {})", lo_s, v_s, v_s, hi_s, body_s)
-                }
-            };
-            let final_body = if triggers.is_empty() {
-                guarded_body
-            } else {
-                let mut enc_trigs = Vec::with_capacity(triggers.len());
-                for t in triggers {
-                    enc_trigs.push(encode_expr_with_float_env_and_aliases(
-                        t,
-                        &inner_subst,
-                        &inner_sorts,
-                        float_fns,
-                        fn_param_sorts,
-                        type_aliases,
-                        default_fp,
-                    )?);
-                }
-                format!("(! {} :pattern ({}))", guarded_body, enc_trigs.join(" "))
-            };
-            let qkw = if *is_forall { "forall" } else { "exists" };
-            Ok(format!("({} (({} {})) {})", qkw, v_s, qsort.as_str(), final_body))
-        }
+        } => encode_quantifier_with_auto_triggers(
+            *is_forall,
+            var,
+            var_ty.as_deref(),
+            triggers,
+            lo,
+            hi,
+            body,
+            subst,
+            float_vars,
+            float_fns,
+            fn_param_sorts,
+            type_aliases,
+            default_fp,
+        ),
         ExprKind::Call { callee, args } => {
             if let ExprKind::Field { target, field } = &callee.kind {
                 if field == "raw" && args.is_empty() {

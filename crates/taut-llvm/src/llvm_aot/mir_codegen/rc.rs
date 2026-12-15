@@ -303,6 +303,7 @@ impl MirRcPlan {
         pure_scalar_fns: &BTreeSet<String>,
         extern_fns: &BTreeMap<String, ExternFnDecl>,
         stack_promotable_vars: Option<&BTreeSet<String>>,
+        is_sret_fn: bool,
     ) -> Self {
         let fn_returns_rc = f
             .ret_ty
@@ -617,6 +618,7 @@ impl MirRcPlan {
             &mut slot_ownership,
             &mut val_ownership,
             &mut exit_drop_slots,
+            is_sret_fn,
         );
 
         // 4. Collect ALL uses & owning sink sites for every `MirVal`.

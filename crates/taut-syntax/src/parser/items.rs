@@ -31,6 +31,8 @@ impl<'a> Parser<'a> {
             node_provenance: BTreeMap::new(),
             target_cfg: crate::active_target_cfg(),
             target_filtered_files: Default::default(),
+            embedded_assets: Vec::new(),
+            embedded_dir_consts: BTreeMap::new(),
         })
     }
 
@@ -94,6 +96,12 @@ impl<'a> Parser<'a> {
             || (self.peek().kind == TokenKind::Pub
                 && self.peek_ahead_non_nl(1).kind == TokenKind::Import)
         {
+            if let Some(ea) = attrs.iter().find(|a| a.name == "embed") {
+                return Err(ParseError {
+                    message: "error[E0872]: `@embed` is only supported on immutable `const` declarations (not `import`)".into(),
+                    span: ea.span,
+                });
+            }
             let (is_pub, start) = if self.peek().kind == TokenKind::Pub {
                 let ps = self.bump().span;
                 self.skip_newlines();
@@ -219,6 +227,12 @@ impl<'a> Parser<'a> {
         if self.peek().kind == TokenKind::Comptime
             && self.peek_ahead_non_nl(1).kind == TokenKind::LBrace
         {
+            if let Some(ea) = attrs.iter().find(|a| a.name == "embed") {
+                return Err(ParseError {
+                    message: "error[E0872]: `@embed` is only supported on immutable `const` declarations (not `comptime` block)".into(),
+                    span: ea.span,
+                });
+            }
             self.bump();
             let blk = self.parse_block()?;
             return Ok(vec![Item::ComptimeBlock(blk)]);
@@ -229,6 +243,12 @@ impl<'a> Parser<'a> {
         if matches!(self.peek().kind, TokenKind::Ident(_))
             && self.peek_ahead_non_nl(1).kind == TokenKind::Bang
         {
+            if let Some(ea) = attrs.iter().find(|a| a.name == "embed") {
+                return Err(ParseError {
+                    message: "error[E0872]: `@embed` is only supported on immutable `const` declarations (not macro invocation)".into(),
+                    span: ea.span,
+                });
+            }
             let (mname, start) = self.expect_ident()?;
             self.expect(TokenKind::Bang)?;
             self.expect(TokenKind::LParen)?;
@@ -483,6 +503,12 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn parse_extern(&mut self, attrs: Vec<Attr>, is_pub: bool) -> Result<Vec<Item>, ParseError> {
+        if let Some(ea) = attrs.iter().find(|a| a.name == "embed") {
+            return Err(ParseError {
+                message: "error[E0872]: `@embed` is only supported on immutable `const` declarations (not `extern`)".into(),
+                span: ea.span,
+            });
+        }
         let start = self.expect(TokenKind::Extern)?.span;
         let abi = match self.peek().kind.clone() {
             TokenKind::Str(s) => {
@@ -665,6 +691,14 @@ impl<'a> Parser<'a> {
                     span: rec.span,
                 }
             });
+            for f in &rec.fields {
+                if let Some(ea) = f.attrs.iter().find(|a| a.name == "embed") {
+                    return Err(ParseError {
+                        message: "error[E0872]: `@embed` is only supported on immutable `const` declarations (not packed bitfield field)".into(),
+                        span: ea.span,
+                    });
+                }
+            }
             let fields = rec
                 .fields
                 .into_iter()
@@ -718,9 +752,29 @@ impl<'a> Parser<'a> {
         let start = self.expect(TokenKind::Const)?.span;
         let (name, _) = self.parse_decl_name(false)?;
         let ty = self.parse_type_expr()?;
-        self.expect(TokenKind::Eq)?;
-        let value = self.parse_expr()?;
-        let end = value.span;
+        let has_embed = attrs.iter().any(|a| a.name == "embed");
+        let (value, end) = if has_embed {
+            if self.peek().kind == TokenKind::Eq {
+                return Err(ParseError {
+                    message: "`@embed` const declarations cannot have an explicit `= ...` initializer; remove `= ...` so the embedded asset supplies the value".into(),
+                    span: self.peek().span,
+                });
+            }
+            let ty_sp = ty.span();
+            (
+                Expr {
+                    kind: ExprKind::Ident("__taut_unresolved_embed".into()),
+                    span: ty_sp,
+                    id: Default::default(),
+                },
+                ty_sp,
+            )
+        } else {
+            self.expect(TokenKind::Eq)?;
+            let value = self.parse_expr()?;
+            let end = value.span;
+            (value, end)
+        };
         Ok(ConstDecl {
             attrs,
             is_pub,
@@ -735,6 +789,12 @@ impl<'a> Parser<'a> {
 
     pub(super) fn parse_static_var(&mut self, attrs: Vec<Attr>, is_pub: bool) -> Result<ConstDecl, ParseError> {
         let start = self.expect(TokenKind::Var)?.span;
+        if attrs.iter().any(|a| a.name == "embed") {
+            return Err(ParseError {
+                message: "`@embed` is only supported on immutable `const` declarations (not mutable `var`)".into(),
+                span: start,
+            });
+        }
         let is_global = attrs.iter().any(|a| a.name == "static_global");
         let is_tls = attrs.iter().any(|a| a.name == "thread_local");
         if !is_global && !is_tls {
@@ -897,6 +957,12 @@ impl<'a> Parser<'a> {
             let mattrs = self.parse_attrs()?;
             self.skip_newlines();
             if self.peek().kind == TokenKind::Type {
+                if let Some(ea) = mattrs.iter().find(|a| a.name == "embed") {
+                    return Err(ParseError {
+                        message: "error[E0872]: `@embed` is only supported on immutable `const` declarations (not trait associated `type`)".into(),
+                        span: ea.span,
+                    });
+                }
                 self.bump();
                 let (aname, _) = self.expect_ident()?;
                 assoc_types.push(aname);
@@ -1018,6 +1084,12 @@ impl<'a> Parser<'a> {
             let mattrs = self.parse_attrs()?;
             self.skip_newlines();
             if self.peek().kind == TokenKind::Type {
+                if let Some(ea) = mattrs.iter().find(|a| a.name == "embed") {
+                    return Err(ParseError {
+                        message: "error[E0872]: `@embed` is only supported on immutable `const` declarations (not impl associated `type`)".into(),
+                        span: ea.span,
+                    });
+                }
                 self.bump();
                 let (aname, _) = self.expect_ident()?;
                 self.expect(TokenKind::Eq)?;

@@ -63,6 +63,8 @@ pub fn parse_with_recovery(src: &str, file_id: u32) -> (Program, Vec<ParseError>
                     node_provenance: Default::default(),
                     target_cfg: crate::active_target_cfg(),
                     target_filtered_files: Default::default(),
+                    embedded_assets: Vec::new(),
+                    embedded_dir_consts: Default::default(),
                 },
                 vec![e],
             );
@@ -101,6 +103,8 @@ pub fn parse_with_recovery(src: &str, file_id: u32) -> (Program, Vec<ParseError>
                     node_provenance: Default::default(),
                     target_cfg: crate::active_target_cfg(),
                     target_filtered_files: Default::default(),
+                    embedded_assets: Vec::new(),
+                    embedded_dir_consts: Default::default(),
                 },
                 parser.errors,
             )
