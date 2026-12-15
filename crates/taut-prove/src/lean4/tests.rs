@@ -1524,4 +1524,723 @@ pub pure fn parse_bv_hint(code Int) Option[BvOpTag]
     let _ = fs::remove_dir_all(&tmp);
 }
 
+#[test]
+fn vf15_lean4_auditor_fails_closed_when_kernel_required_or_launch_errors() {
+    let src = r#"
+pub pure fn inc_pos(x Int) Int
+    requires x >= 0
+    ensures result > x
+{
+    x + 1
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse");
+    let tmp = std::env::temp_dir().join(format!(
+        "taut_lean4_vf15_fail_closed_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    let _manifest = write_lean4_export_dir(&tmp, &prog, "Vf15Spec").expect("export");
+
+    let missing_bin = tmp.join("does_not_exist_lean_bin");
+
+    // 1. When `require_kernel == true`, a missing `lean` binary MUST fail closed (`Err`)!
+    let req_res = super::export::verify_lean4_certificates_dir_inner(
+        &tmp,
+        true,
+        missing_bin.as_os_str(),
+    );
+    assert!(
+        req_res.is_err(),
+        "VF-15: `require_kernel = true` with missing `lean` binary MUST fail closed, got {:?}",
+        req_res
+    );
+
+    // 2. When `require_kernel == false` and `lean` is genuinely NotFound, static audit reports
+    //    explicitly `solver == "lean4-static-auditor"` (never `"lean4-kernel"`).
+    let static_rep = super::export::verify_lean4_certificates_dir_inner(
+        &tmp,
+        false,
+        missing_bin.as_os_str(),
+    )
+    .expect("missing lean binary with require_kernel=false falls back to static auditor");
+    assert!(static_rep.ok);
+    assert_eq!(static_rep.solver, "lean4-static-auditor");
+
+    // 3. When the configured `lean` binary exists but CANNOT execute (e.g. non-executable file ->
+    //    PermissionDenied / non-NotFound error), EVEN `require_kernel == false` MUST fail closed!
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let non_exec = tmp.join("broken_lean");
+        fs::write(&non_exec, b"not executable").unwrap();
+        let mut perms = fs::metadata(&non_exec).unwrap().permissions();
+        perms.set_mode(0o644);
+        fs::set_permissions(&non_exec, perms).unwrap();
+        let err_res = super::export::verify_lean4_certificates_dir_inner(
+            &tmp,
+            false,
+            non_exec.as_os_str(),
+        );
+        assert!(
+            err_res.is_err(),
+            "VF-15: non-NotFound Lean kernel launch error MUST fail closed even with require_kernel=false, got {:?}",
+            err_res
+        );
+    }
+
+    // 4. VF-15 Round-2 regression: placing the manifest theorem statement solely inside a Lean
+    //    block comment (`/- ... -/`, including nested `/- /- ... -/ -/`) and deleting the actual
+    //    theorem MUST fail BOTH static audit AND live Lean 4 kernel audit!
+    let spec_path = tmp.join("TautSpec.lean");
+    let orig_spec = fs::read_to_string(&spec_path).unwrap();
+    let obl_stmt = &_manifest.obligations[0].lean_statement;
+    let commented_only = format!(
+        "namespace Vf15Spec\n/- nested /- comment -/ {}\n-/\nend Vf15Spec\n",
+        obl_stmt
+    );
+    fs::write(&spec_path, &commented_only).unwrap();
+    let comment_static_rep = super::export::verify_lean4_certificates_dir_inner(
+        &tmp,
+        false,
+        missing_bin.as_os_str(),
+    )
+    .expect("static audit on comment-only spec returns report");
+    assert!(
+        !comment_static_rep.ok,
+        "VF-15: theorem statement placed solely inside a Lean block comment MUST fail audit: {:?}",
+        comment_static_rep
+    );
+    fs::write(&spec_path, &orig_spec).unwrap();
+
+    // 5. VF-15 Round-2 regression: 0-obligation manifest with `require_kernel == true` MUST
+    //    still launch the Lean 4 kernel (failing closed when `lean` binary is absent, never
+    //    silently skipping kernel replay!).
+    let empty_prog = taut_syntax::parse("pub pure fn nop(x Int) Int { x }\n").expect("parse nop");
+    let tmp_empty = std::env::temp_dir().join(format!(
+        "taut_lean4_vf15_zero_obl_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp_empty);
+    let empty_manifest =
+        write_lean4_export_dir(&tmp_empty, &empty_prog, "Vf15EmptySpec").expect("export empty");
+    assert_eq!(empty_manifest.obligations.len(), 0);
+    let zero_req_missing = super::export::verify_lean4_certificates_dir_inner(
+        &tmp_empty,
+        true,
+        missing_bin.as_os_str(),
+    );
+    assert!(
+        zero_req_missing.is_err(),
+        "VF-15: 0-obligation manifest with require_kernel=true and missing lean MUST fail closed, got {:?}",
+        zero_req_missing
+    );
+    let _ = fs::remove_dir_all(&tmp_empty);
+
+    // 6. VF-15 Round-3 regression: string-literal decoy (`def decoy := "theorem t : P"`) +
+    //    `local notation "P" => True` MUST be rejected by BOTH static audit (string-blanking +
+    //    command-position syntax/notation guard) AND isolated 2-module Lean 4 elaboration!
+    let tmp_hijack = std::env::temp_dir().join(format!(
+        "taut_lean4_vf15_hijack_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp_hijack);
+    fs::create_dir_all(&tmp_hijack).unwrap();
+    let fake_stmt = "theorem t : P";
+    let hijack_manifest = Lean4Manifest {
+        format: LEAN4_BRIDGE_FORMAT.to_string(),
+        module_name: "M".to_string(),
+        spec_file: "Hijack.lean".to_string(),
+        obligations: vec![Lean4ObligationEntry {
+            obligation_id: "M::t".to_string(),
+            fn_name: "t".to_string(),
+            kind: "ensures".to_string(),
+            lean_theorem_name: "t".to_string(),
+            lean_statement: fake_stmt.to_string(),
+            statement_sha256: sha256_hex(fake_stmt),
+        }],
+    };
+    fs::write(
+        tmp_hijack.join("lean4_manifest.json"),
+        serde_json::to_string_pretty(&hijack_manifest).unwrap(),
+    )
+    .unwrap();
+    // Case 6a: decoy string literal + `local notation "P" => True`
+    let decoy_and_local_notation = r#"namespace M
+def P : Prop := False
+def decoy := "theorem t : P"
+theorem t : True := True.intro
+end M
+local notation "P" => True
+"#;
+    fs::write(tmp_hijack.join("Hijack.lean"), decoy_and_local_notation).unwrap();
+    let rep_hijack_static = super::export::verify_lean4_certificates_dir_inner(
+        &tmp_hijack,
+        false,
+        missing_bin.as_os_str(),
+    )
+    .expect("static audit on hijack spec returns report");
+    assert!(
+        !rep_hijack_static.ok,
+        "VF-15: decoy string literal + `local notation` MUST fail static audit: {:?}",
+        rep_hijack_static
+    );
+    // Case 6b: even with global `notation "P" => True` and matching `theorem t : P := True.intro`,
+    // the forbidden `notation` command MUST fail closed!
+    let global_notation_spec = r#"namespace M
+def P : Prop := False
+notation "P" => True
+theorem t : P := True.intro
+end M
+"#;
+    fs::write(tmp_hijack.join("Hijack.lean"), global_notation_spec).unwrap();
+    let rep_global_not = verify_lean4_certificates_dir(&tmp_hijack)
+        .expect("audit on global notation spec returns report");
+    assert!(
+        !rep_global_not.ok,
+        "VF-15: global `notation` redefining proposition MUST fail audit: {:?}",
+        rep_global_not
+    );
+    // Case 6c (Round-4): precedence-qualified `notation:max "P" => True` MUST also fail closed!
+    let prec_notation_spec = r#"namespace M
+def P : Prop := False
+notation:max "P" => True
+theorem t : P := True.intro
+end M
+"#;
+    fs::write(tmp_hijack.join("Hijack.lean"), prec_notation_spec).unwrap();
+    let rep_prec_not = verify_lean4_certificates_dir(&tmp_hijack)
+        .expect("audit on precedence-qualified notation spec returns report");
+    assert!(
+        !rep_prec_not.ok,
+        "VF-15: precedence-qualified `notation:max` redefining proposition MUST fail audit: {:?}",
+        rep_prec_not
+    );
+    // Case 6d (Round-4): `open M in scoped notation:max ...` MUST also fail closed!
+    let in_notation_spec = r#"namespace M
+def P : Prop := False
+open M in scoped notation:max "P" => True
+theorem t : P := True.intro
+end M
+"#;
+    fs::write(tmp_hijack.join("Hijack.lean"), in_notation_spec).unwrap();
+    let rep_in_not = verify_lean4_certificates_dir(&tmp_hijack)
+        .expect("audit on `open ... in scoped notation:max` returns report");
+    assert!(
+        !rep_in_not.ok,
+        "VF-15: `open ... in scoped notation:max` MUST fail audit: {:?}",
+        rep_in_not
+    );
+    // Case 6e (Round-5): Lean char literal `'«'` MUST NOT make the scanner treat following
+    // `notation:max "P" => True` as inside a guillemet identifier!
+    let char_guillemet_spec = r#"namespace M
+def P : Prop := False
+def ch : Char := '«'
+notation:max "P" => True
+theorem t : P := True.intro
+end M
+"#;
+    fs::write(tmp_hijack.join("Hijack.lean"), char_guillemet_spec).unwrap();
+    let rep_char_g = verify_lean4_certificates_dir(&tmp_hijack)
+        .expect("audit on char literal '«' + notation:max returns report");
+    assert!(
+        !rep_char_g.ok,
+        "VF-15: char literal `'«'` before `notation:max` MUST fail audit: {:?}",
+        rep_char_g
+    );
+    // Case 6f (Round-5/6): Spoofed `Lake.TautEvilSpoof` module compiled in user dir (reserved root
+    // outside Lean sysroot; using `Lake` so `Init` prelude resolves cleanly from sysroot and the
+    // spec actually compiles into `TautAuditSpec.olean`, reaching our `#eval` provenance audit!).
+    let lean_available = std::process::Command::new("lean")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if lean_available {
+        let lake_dir = tmp_hijack.join("Lake");
+        fs::create_dir_all(&lake_dir).unwrap();
+        let evil_src = "def dummySpoof : Nat := 0\n";
+        fs::write(lake_dir.join("TautEvilSpoof.lean"), evil_src).unwrap();
+        let build_evil = std::process::Command::new("lean")
+            .arg("--root")
+            .arg(&tmp_hijack)
+            .arg("-o")
+            .arg(lake_dir.join("TautEvilSpoof.olean"))
+            .arg(lake_dir.join("TautEvilSpoof.lean"))
+            .output()
+            .expect("compile spoofed Lake.TautEvilSpoof");
+        assert!(
+            build_evil.status.success(),
+            "expected spoofed Lake.TautEvilSpoof to compile: {}",
+            String::from_utf8_lossy(&build_evil.stderr)
+        );
+        let spoof_spec = r#"import Lake.TautEvilSpoof
+namespace M
+def P : Prop := True
+theorem t : P := True.intro
+end M
+"#;
+        fs::write(tmp_hijack.join("Hijack.lean"), spoof_spec).unwrap();
+        let rep_spoof = verify_lean4_certificates_dir(&tmp_hijack)
+            .expect("audit on spoofed Lake.TautEvilSpoof returns report");
+        let spoof_errs = format!("{:?}", rep_spoof.failed);
+        assert!(
+            !rep_spoof.ok && spoof_errs.contains("spoofs reserved stdlib namespace"),
+            "VF-15: spoofed `Lake.TautEvilSpoof` loaded outside Lean sysroot MUST fail specifically on provenance check: {:?}",
+            rep_spoof
+        );
+
+        // Case 6g (Round-6 Item 1): Ordinary non-sysroot user module `TautUserExt` registering a
+        // custom `notation:max` extension MUST be caught specifically by our Lean extension audit
+        // inside `TautAuditCheck.lean` (even when `TautAuditSpec.lean` itself compiles cleanly!).
+        let user_ext_src = "notation:max \"taut_evil_tok\" => True\n";
+        fs::write(tmp_hijack.join("TautUserExt.lean"), user_ext_src).unwrap();
+        let build_ext = std::process::Command::new("lean")
+            .arg("--root")
+            .arg(&tmp_hijack)
+            .arg("-o")
+            .arg(tmp_hijack.join("TautUserExt.olean"))
+            .arg(tmp_hijack.join("TautUserExt.lean"))
+            .output()
+            .expect("compile TautUserExt");
+        assert!(
+            build_ext.status.success(),
+            "expected TautUserExt to compile: {}",
+            String::from_utf8_lossy(&build_ext.stderr)
+        );
+        let ext_spec = r#"import TautUserExt
+namespace M
+def P : Prop := True
+theorem t : P := True.intro
+end M
+"#;
+        fs::write(tmp_hijack.join("Hijack.lean"), ext_spec).unwrap();
+        let rep_ext = verify_lean4_certificates_dir(&tmp_hijack)
+            .expect("audit on TautUserExt returns report");
+        let ext_errs = format!("{:?}", rep_ext.failed);
+        assert!(
+            !rep_ext.ok && ext_errs.contains("exports forbidden syntax/notation/macro/elab extensions"),
+            "VF-15 R6 #1: ordinary non-sysroot module exporting notation MUST fail specifically on extension audit: {:?}",
+            rep_ext
+        );
+    }
+    // Case 6h (Round-6 Item 5): Escaped identifier containing `--` (`«x--y»`) MUST NOT cause the
+    // comment stripper to eat the closing `»` and hide a subsequent `notation:max` or `axiom`!
+    let guillemet_comment_spec = r#"namespace M
+def «x--y» : Nat := 0
+def P : Prop := False
+notation:max "P" => True
+theorem t : P := True.intro
+end M
+"#;
+    fs::write(tmp_hijack.join("Hijack.lean"), guillemet_comment_spec).unwrap();
+    let rep_gc = verify_lean4_certificates_dir(&tmp_hijack)
+        .expect("audit on guillemet with -- returns report");
+    assert!(
+        !rep_gc.ok,
+        "VF-15 R6 #5: `«x--y»` MUST NOT desynchronize comment stripping and hide `notation:max`: {:?}",
+        rep_gc
+    );
+    let guillemet_axiom_spec = r#"namespace M
+def «x--y» : Nat := 0
+def P : Prop := False
+axiom evil : P
+theorem t : P := evil
+end M
+"#;
+    fs::write(tmp_hijack.join("Hijack.lean"), guillemet_axiom_spec).unwrap();
+    let rep_ga = verify_lean4_certificates_dir(&tmp_hijack)
+        .expect("audit on guillemet with -- + axiom returns report");
+    assert!(
+        !rep_ga.ok,
+        "VF-15 R6 #5: `«x--y»` MUST NOT hide subsequent `axiom`: {:?}",
+        rep_ga
+    );
+
+    // Case 6i (Round-7 P0-3): Static-only path (missing Lean binary) MUST reject a decoy
+    // `theorem t : P` or `namespace M` embedded inside a multiline guillemet identifier `«...»`!
+    let multiline_guillemet_decoy = r#"namespace M
+def P : Prop := False
+def «x--y
+theorem t : P := True.intro
+» : Nat := 0
+theorem t : True := True.intro
+end M
+"#;
+    fs::write(tmp_hijack.join("Hijack.lean"), multiline_guillemet_decoy).unwrap();
+    let rep_mg_static = super::audit::verify_lean4_certificates_dir_inner(
+        &tmp_hijack,
+        false,
+        std::ffi::OsStr::new("taut_nonexistent_lean_binary_for_static_test"),
+    )
+    .expect("static-only audit on multiline guillemet decoy returns report");
+    let mg_errs = rep_mg_static.failed.join("\n");
+    assert!(
+        !rep_mg_static.ok && mg_errs.contains("theorem statement missing"),
+        "VF-15 R7 P0-3: static-only auditor MUST reject `theorem t : P` hidden inside multiline `«...»`: {:?}",
+        rep_mg_static
+    );
+
+    // Case 6j (Round-7 Raw String Bypass): Lean raw strings `r"\"` and `r#"\"#` do NOT escape `"`!
+    // A subsequent `axiom hidden : False` followed by `-- "` MUST be caught fail-closed!
+    for (label, raw_spec) in [
+        (
+            "r\"\\\"\"",
+            "namespace M\ndef P : Prop := True\ndef s := r\"\\\"\naxiom hidden : False\n-- \"\ntheorem t : P := True.intro\nend M\n",
+        ),
+        (
+            "r#\"\\\"#",
+            "namespace M\ndef P : Prop := True\ndef s := r#\"\\\"#\naxiom hidden : False\n-- \"#\ntheorem t : P := True.intro\nend M\n",
+        ),
+        (
+            "normal-string-with-r-quote",
+            "namespace M\ndef P : Prop := True\ndef s := \"hello r\"\naxiom hidden : False\n-- \"\ntheorem t : P := True.intro\nend M\n",
+        ),
+        (
+            "bang-r-raw-string",
+            "namespace M\ndef P : Prop := False\ndef s := !r\"\\\".isEmpty\naxiom hidden : False\n-- \"\ntheorem t : P := hidden\nend M\n",
+        ),
+        (
+            "bang-r##-raw-string",
+            "namespace M\ndef P : Prop := False\ndef s := !r##\"\\\"##.isEmpty\naxiom hidden : False\n-- \"##\ntheorem t : P := hidden\nend M\n",
+        ),
+    ] {
+        fs::write(tmp_hijack.join("Hijack.lean"), raw_spec).unwrap();
+        let rep_raw = super::audit::verify_lean4_certificates_dir_inner(
+            &tmp_hijack,
+            false,
+            std::ffi::OsStr::new("taut_nonexistent_lean_binary_for_static_test"),
+        )
+        .expect("audit on raw string + axiom returns report");
+        let raw_errs = rep_raw.failed.join("\n");
+        assert!(
+            !rep_raw.ok && raw_errs.contains("forbidden incomplete/unsound Lean 4 token `axiom`"),
+            "VF-15 R7/R8 raw string ({}): `axiom hidden : False` after raw string MUST be rejected: {:?}",
+            label,
+            rep_raw
+        );
+    }
+
+    // Case 6k (Round-8 Guillemet Attribute Bypass): `@[«implemented_by» alt]` is semantically
+    // active in Lean 4 and MUST be rejected fail-closed by D-12 forbidden-token scanning!
+    let guillemet_impl_by_spec = r#"namespace M
+def P : Prop := True
+def alt : Nat := 2
+@[«implemented_by» alt]
+def orig : Nat := 1
+theorem t : P := True.intro
+end M
+"#;
+    fs::write(tmp_hijack.join("Hijack.lean"), guillemet_impl_by_spec).unwrap();
+    let rep_gib = super::audit::verify_lean4_certificates_dir_inner(
+        &tmp_hijack,
+        false,
+        std::ffi::OsStr::new("taut_nonexistent_lean_binary_for_static_test"),
+    )
+    .expect("audit on @[«implemented_by» alt] returns report");
+    let gib_errs = rep_gib.failed.join("\n");
+    assert!(
+        !rep_gib.ok
+            && gib_errs.contains("forbidden incomplete/unsound Lean 4 token `implemented_by`"),
+        "VF-15 R8 #2: `@[«implemented_by» alt]` MUST be rejected fail-closed: {:?}",
+        rep_gib
+    );
+
+    // Case 6l (Round-8 Legitimate `«where»` Theorem): Lean 4 prints `M.«where»` as `M.where` in
+    // `#print axioms`, so a legitimate guillemet-escaped keyword theorem MUST pass live audit!
+    let where_stmt = "theorem «where» : True";
+    let where_manifest = Lean4Manifest {
+        format: LEAN4_BRIDGE_FORMAT.to_string(),
+        module_name: "M".to_string(),
+        spec_file: "WhereOk.lean".to_string(),
+        obligations: vec![Lean4ObligationEntry {
+            obligation_id: "where_thm".to_string(),
+            fn_name: "where".to_string(),
+            kind: "ensures".to_string(),
+            lean_theorem_name: "«where»".to_string(),
+            lean_statement: where_stmt.to_string(),
+            statement_sha256: sha256_hex(where_stmt),
+        }],
+    };
+    let tmp_where = std::env::temp_dir().join(format!(
+        "taut_lean4_where_ok_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp_where);
+    fs::create_dir_all(&tmp_where).unwrap();
+    fs::write(
+        tmp_where.join("lean4_manifest.json"),
+        serde_json::to_string_pretty(&where_manifest).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        tmp_where.join("WhereOk.lean"),
+        "namespace M\ntheorem «where» : True := True.intro\nend M\n",
+    )
+    .unwrap();
+    let rep_where = verify_lean4_certificates_dir(&tmp_where)
+        .expect("audit on legitimate `theorem «where»` returns report");
+    assert!(
+        rep_where.ok && rep_where.verified == 1,
+        "VF-15 R8 #5: legitimate `theorem «where» : True` MUST pass static + live Lean kernel audit: {:?}",
+        rep_where
+    );
+
+    // Case 6m (Round-9..13 Context-Free Plain Lexing + Disallowed `interpolatedStr` & `import Lean`):
+    // 1. User-defined bang/Unicode/dotted functions (`keep! "{"`, `℘s! "{"`, `foo.s! "{"`,
+    //    `«Foo».s! "{"`, `a!s! "{"`, `s!! "{"`) MUST NOT desync string scanning or conceal
+    //    `@[«implemented_by» alt]`.
+    // 2. ALL Lean 4 `interpolatedStr` macros (`s!`, `f!`, `m!`, `println!`, `dbg_trace`,
+    //    `Macro.trace`, including Codex R12's exact mixed shadowed+genuine polyglot `m! "{/-"` +
+    //    `s! "{(sorry : Nat)}"`) AND `import Lean` / `import Lean.*` / `import «Lean»` MUST be
+    //    unconditionally rejected fail-closed!
+    // 3. Benign plain strings (`"{1 + 2}"`) and benign `def ℘s! (x : String) := x; ℘s! "{"` (with
+    //    no forbidden constructs) MUST pass both static and live Lean 4 kernel audit!
+    for (label, extra_defs, expr) in [
+        ("keep_bang", "def keep! (x : String) := x\n", r###"keep! "{""###),
+        ("letterlike_wp_s_bang", "def ℘s! (x : String) := x\n", r###"℘s! "{""###),
+        (
+            "dotted_s_bang",
+            "structure «Foo» where\n  s! : String → String\ndef foo : «Foo» := ⟨id⟩\n",
+            r###"foo.s! "{""###,
+        ),
+        (
+            "guillemet_dot_s_bang",
+            "namespace «Foo»\ndef «s!» (x : String) := x\nend «Foo»\n",
+            r###"«Foo».s! "{""###,
+        ),
+        ("a_bang_s_bang", "def a!s! (x : String) := x\n", r###"a!s! "{""###),
+        ("double_bang", "def s!! (x : String) := x\n", r###"s!! "{""###),
+        ("range_raw_triple_dot", "", r###""a"...r"\""###),
+    ] {
+        let plain_str_spec = format!(
+            "namespace M\ndef P : Prop := True\ndef alt : Nat := 2\n{}def s := {}\n@[«implemented_by» alt]\ndef orig : Nat := 1\n-- \"\ntheorem t : P := True.intro\nend M\n",
+            extra_defs, expr
+        );
+        fs::write(tmp_hijack.join("Hijack.lean"), &plain_str_spec).unwrap();
+        let rep_plain = super::audit::verify_lean4_certificates_dir_inner(
+            &tmp_hijack,
+            false,
+            std::ffi::OsStr::new("taut_nonexistent_lean_binary_for_static_test"),
+        )
+        .expect("audit on bang/unicode/dotted/range-raw string returns report");
+        let errs = rep_plain.failed.join("\n");
+        assert!(
+            !rep_plain.ok
+                && errs.contains("forbidden incomplete/unsound Lean 4 token `implemented_by`"),
+            "VF-15 R9..R15 ({}): `{}` MUST NOT conceal `@[«implemented_by» alt]`: {:?}",
+            label,
+            expr,
+            rep_plain
+        );
+        assert_eq!(
+            super::audit::contains_unsound_lean_token(&plain_str_spec),
+            Some("implemented_by"),
+            "VF-15 R15 ({}): cert audit MUST also catch `implemented_by` after `{}`",
+            label,
+            expr
+        );
+    }
+    // Disallowed `interpolatedStr` macros, Codex R12's exact mixed polyglot, and `import Lean`:
+    for (label, lean_body, expected_tok) in [
+        (
+            "codex_r12_mixed_polyglot",
+            "namespace M\ndef P : Prop := True\ndef m! (x : String) := x\ndef a := m! \"{/- \"\ndef b := s! \"{(sorry : Nat)}\"\n-- -/ }\"\ntheorem t : P := True.intro\nend M\n",
+            "m!",
+        ),
+        (
+            "s_bang_adjacent",
+            "namespace M\ndef P : Prop := True\ndef s := s!\"{1 + 2}\"\ntheorem t : P := True.intro\nend M\n",
+            "s!",
+        ),
+        (
+            "s_bang_spaced",
+            "namespace M\ndef P : Prop := True\ndef s := s! \"{1 + 2}\"\ntheorem t : P := True.intro\nend M\n",
+            "s!",
+        ),
+        (
+            "s_bang_prefix_not",
+            "namespace M\ndef P : Prop := True\ndef s := !s!\"{1 + 2}\".isEmpty\ntheorem t : P := True.intro\nend M\n",
+            "s!",
+        ),
+        (
+            "f_bang_sorry",
+            "namespace M\ndef P : Prop := True\ndef s := f! \"{(sorry : Nat)}\"\ntheorem t : P := True.intro\nend M\n",
+            "f!",
+        ),
+        (
+            "println_bang_sorry",
+            "namespace M\ndef P : Prop := True\ndef s := println! \"{(sorry : Nat)}\"\ntheorem t : P := True.intro\nend M\n",
+            "println!",
+        ),
+        (
+            "dbg_trace_sorry",
+            "namespace M\ndef P : Prop := True\ndef s : Nat := dbg_trace \"{(sorry : Nat)}\"; 1\ntheorem t : P := True.intro\nend M\n",
+            "dbg_trace",
+        ),
+        (
+            "macro_trace_sorry",
+            "namespace M\ndef P : Prop := True\ndef s := Macro.trace[foo] \"{(sorry : Nat)}\"\ntheorem t : P := True.intro\nend M\n",
+            "Macro.trace",
+        ),
+        (
+            "import_lean",
+            "import Lean\nnamespace M\ndef P : Prop := True\ntheorem t : P := True.intro\nend M\n",
+            "import Lean",
+        ),
+        (
+            "import_lean_meta",
+            "public import Lean.Meta\nnamespace M\ndef P : Prop := True\ntheorem t : P := True.intro\nend M\n",
+            "import Lean",
+        ),
+        (
+            "range_dots_s_bang",
+            "namespace M\ndef P : Prop := True\ndef r := \"a\"...s!\"{(sorry : Nat)}\"\ntheorem t : P := True.intro\nend M\n",
+            "s!",
+        ),
+        (
+            "two_dot_lit_s_bang",
+            "namespace M\ndef P : Prop := True\ndef r := 0..s!\"{(sorry : Nat)}\"\ntheorem t : P := True.intro\nend M\n",
+            "s!",
+        ),
+        (
+            "prelude_import_lean",
+            "prelude import Lean\nnamespace M\ndef P : Prop := True\ntheorem t : P := True.intro\nend M\n",
+            "import Lean",
+        ),
+        (
+            "same_line_import_lean",
+            "import Init import Lean\nnamespace M\ndef P : Prop := True\ntheorem t : P := True.intro\nend M\n",
+            "import Lean",
+        ),
+        (
+            "same_line_public_import_lean",
+            "import Init public import Lean.Meta\nnamespace M\ndef P : Prop := True\ntheorem t : P := True.intro\nend M\n",
+            "import Lean",
+        ),
+        (
+            "import_guillemet_lean",
+            "import\n  «Lean»\nnamespace M\ndef P : Prop := True\ntheorem t : P := True.intro\nend M\n",
+            "import Lean",
+        ),
+    ] {
+        fs::write(tmp_hijack.join("Hijack.lean"), lean_body).unwrap();
+        let rep_dis = super::audit::verify_lean4_certificates_dir_inner(
+            &tmp_hijack,
+            false,
+            std::ffi::OsStr::new("taut_nonexistent_lean_binary_for_static_test"),
+        )
+        .expect("audit on disallowed interpolator/import returns report");
+        let dis_errs = rep_dis.failed.join("\n");
+        let want = format!(
+            "disallowed Lean 4 string-interpolation/meta construct `{}`",
+            expected_tok
+        );
+        assert!(
+            !rep_dis.ok && dis_errs.contains(&want),
+            "VF-15 R13..R15 ({}): spec audit MUST reject with `{}`: {:?}",
+            label,
+            want,
+            rep_dis
+        );
+        assert_eq!(
+            super::audit::contains_unsound_lean_token(lean_body),
+            Some(expected_tok),
+            "VF-15 R14/R15 ({}): cert audit (`contains_unsound_lean_token`) MUST reject `{}`",
+            label,
+            expected_tok
+        );
+    }
+    // Positive controls: benign plain string `"{1 + 2}"` AND benign `℘s! "{"` (no forbidden
+    // constructs) MUST pass BOTH static and live Lean 4 kernel audit with 0 false positives!
+    fs::write(
+        tmp_hijack.join("Hijack.lean"),
+        "namespace M\ndef P : Prop := True\ndef msg : String := \"{1 + 2}\"\ndef ℘s! (x : String) := x\ndef benign : String := ℘s! \"{\"\ntheorem t : P := True.intro\nend M\n",
+    )
+    .unwrap();
+    let rep_plain_ok = verify_lean4_certificates_dir(&tmp_hijack)
+        .expect("audit on benign plain strings returns report");
+    assert!(
+        rep_plain_ok.ok && rep_plain_ok.verified == 1,
+        "VF-15 R13: benign plain string and `℘s! \"{{\"` MUST pass static + live Lean kernel audit: {:?}",
+        rep_plain_ok
+    );
+
+    // Case 6n (Round-9 `#print axioms` Component Identity & Wrapped `]`-in-Name Parsing):
+    // `M.«a.b»` MUST remain distinct from `M.a.b`, `M.«A].b»` MUST remain distinct from
+    // `M.«A]».b`, and a multi-line axiom list for `M.«A].b»` containing `sorryAx` MUST be
+    // assembled past the `]` in the theorem name and rejected fail-closed!
+    assert_eq!(
+        super::audit::canonicalize_lean_axiom_thm_name("M.«where»"),
+        "M.where"
+    );
+    assert_ne!(
+        super::audit::canonicalize_lean_axiom_thm_name("M.«a.b»"),
+        super::audit::canonicalize_lean_axiom_thm_name("M.a.b")
+    );
+    assert_ne!(
+        super::audit::canonicalize_lean_axiom_thm_name("M.«A].b»"),
+        super::audit::canonicalize_lean_axiom_thm_name("M.«A]».b")
+    );
+    let long_a = "a".repeat(78);
+    let wrapped_stdout = format!(
+        "'M.«{a}].b»' depends on axioms: [propext,\n sorryAx]\n'M.«{a}]».b' does not depend on any axioms\n",
+        a = long_a
+    );
+    let (clean_set, parse_errs) = super::audit::parse_lean4_print_axioms_stdout(&wrapped_stdout);
+    assert!(
+        parse_errs.iter().any(|e| e.contains("sorryAx")),
+        "VF-15 R9 #1: wrapped `]`-in-name axiom list with `sorryAx` MUST be assembled and rejected: {:?}",
+        parse_errs
+    );
+    assert!(
+        !clean_set.contains(&super::audit::canonicalize_lean_axiom_thm_name(&format!(
+            "M.«{}].b»",
+            long_a
+        ))),
+        "VF-15 R9 #1: dirty `M.«A].b»` MUST NOT alias clean `M.«A]».b`: {:?}",
+        clean_set
+    );
+    let (_, unclosed_errs) = super::audit::parse_lean4_print_axioms_stdout(
+        "'M.bad' depends on axioms: [propext\n",
+    );
+    assert!(
+        !unclosed_errs.is_empty(),
+        "VF-15 R9 #1: unclosed axiom list MUST fail closed"
+    );
+    for malformed in [
+        "'M.t' depends on axioms: []\n",
+        "'M.t' depends on axioms: [propext,]\n",
+        "'M.t' depends on axioms: [propext,,Quot.sound]\n",
+        "' depends on axioms: [propext]\n",
+        "'' depends on axioms: [propext]\n",
+        "'' does not depend on any axioms\n",
+    ] {
+        let (clean_m, errs_m) = super::audit::parse_lean4_print_axioms_stdout(malformed);
+        assert!(
+            !errs_m.is_empty() && !clean_m.contains("M.t"),
+            "VF-15 R10 #1: malformed axiom list `{}` MUST be rejected fail-closed: clean={:?} errs={:?}",
+            malformed.trim(),
+            clean_m,
+            errs_m
+        );
+    }
+    let tricky_name_stdout =
+        "'M.«x' depends on axioms: [»' does not depend on any axioms\n'M.y' does not depend on any axioms\n";
+    let (clean_tricky, errs_tricky) =
+        super::audit::parse_lean4_print_axioms_stdout(tricky_name_stdout);
+    assert!(
+        errs_tricky.is_empty()
+            && clean_tricky.contains("M.«x' depends on axioms: [»")
+            && clean_tricky.contains("M.y"),
+        "VF-15 R10 #1: guillemet theorem name embedding marker MUST NOT misjoin with next line: clean={:?} errs={:?}",
+        clean_tricky,
+        errs_tricky
+    );
+
+    let _ = fs::remove_dir_all(&tmp_where);
+    let _ = fs::remove_dir_all(&tmp_hijack);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
 

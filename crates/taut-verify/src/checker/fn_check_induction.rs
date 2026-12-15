@@ -121,6 +121,7 @@ impl CheckerCtx {
             .with_no_auto_opaque_fns(no_auto)
             .with_adt_registry(Arc::clone(&self.smt.adt_registry))
             .with_const_ints(Arc::clone(&self.smt.smt_const_ints))
+            .with_const_int_kinds(Arc::clone(&self.smt.smt_const_int_kinds))
             .with_bitfields(Arc::clone(&self.smt.smt_bitfields))
     }
 
@@ -267,11 +268,13 @@ impl CheckerCtx {
         );
         // Inline immutable block-local `let` aliases into `tail_p` so the exported conclusion
         // contains only outer-scope variables.
+        let mut vt_nc = non_callable_idents_from_type_map(&p_types);
         let mut local_subst: BTreeMap<String, Expr> = BTreeMap::new();
         let mut mutated_locals: BTreeSet<String> = BTreeSet::new();
         for s in &blk.stmts {
             if let Stmt::Let {
                 name,
+                ty,
                 value,
                 is_mut,
                 ..
@@ -280,12 +283,21 @@ impl CheckerCtx {
                 if *is_mut {
                     mutated_locals.insert(name.clone());
                 } else {
-                    let inlined_val = substitute_expr_idents(value, &local_subst);
+                    let inlined_val =
+                        substitute_expr_idents_with_non_callable(value, &local_subst, &vt_nc);
+                    if ty
+                        .as_ref()
+                        .is_some_and(type_expr_is_definitely_non_callable)
+                        || expr_is_definitely_non_callable_in_scope(value, &vt_nc)
+                        || expr_is_definitely_non_callable_in_scope(&inlined_val, &vt_nc)
+                    {
+                        vt_nc.insert(name.clone());
+                    }
                     local_subst.insert(name.clone(), inlined_val);
                 }
             }
         }
-        let exported = substitute_expr_idents(tail_p, &local_subst);
+        let exported = substitute_expr_idents_with_non_callable(tail_p, &local_subst, &vt_nc);
         let mut exp_refs = BTreeSet::new();
         collect_expr_var_refs(&exported, &BTreeMap::new(), &mut exp_refs);
         let safe_to_export = exp_refs
@@ -1034,7 +1046,8 @@ impl CheckerCtx {
                     },
                 );
             }
-            let ih_expr = substitute_expr_idents(ens, &ih_map);
+            let f_nc = non_callable_idents_from_fn_decl(f);
+            let ih_expr = substitute_expr_idents_with_non_callable(ens, &ih_map, &f_nc);
             let mut q_step = self.new_smt_query().with_uninterpreted_rec_fns(wf_rec_fns.clone());
             self.declare_query_vars(&mut q_step, smt_int_vars);
             if f.ret_ty.is_some() {
@@ -1098,6 +1111,11 @@ impl CheckerCtx {
         }
         if let TypeExpr::Array { elem, len, span } = ty {
             if var_name != "_" {
+                if let Some(esk) = self.repr_scalar_kind_of_ty(elem).filter(|sk| sk.is_int()) {
+                    self.fn_state
+                        .cur_elem_int_kinds
+                        .insert(var_name.to_string(), esk);
+                }
                 let lk = format!("__len__{}", var_name.replace('.', "__"));
                 let n = *len as i64;
                 env.set_int(lk.clone(), AbsInt::exact(n as i128));
@@ -1169,9 +1187,33 @@ impl CheckerCtx {
                 return;
             }
             if name == "List" && args.len() == 1 {
+                if var_name != "_"
+                    && let Some(esk) = self.repr_scalar_kind_of_ty(&args[0]).filter(|sk| sk.is_int())
+                {
+                    self.fn_state
+                        .cur_elem_int_kinds
+                        .insert(var_name.to_string(), esk);
+                }
                 if let Some(eabs) = self.compute_elem_abs_int(&args[0], env) {
                     env.elem_ints.insert(var_name.to_string(), eabs);
                     Self::push_elem_bounds_quantifier(var_name, eabs, *span, smt_premises);
+                }
+                return;
+            }
+            if matches!(name.as_str(), "Span" | "MutSpan") && args.len() == 1 {
+                if var_name != "_"
+                    && let Some(esk) = self.repr_scalar_kind_of_ty(&args[0]).filter(|sk| sk.is_int())
+                {
+                    self.fn_state
+                        .cur_elem_int_kinds
+                        .insert(var_name.to_string(), esk);
+                }
+            }
+            if matches!(name.as_str(), "Bytes" | "BytesSlice") && args.is_empty() {
+                if var_name != "_" {
+                    self.fn_state
+                        .cur_elem_int_kinds
+                        .insert(var_name.to_string(), ScalarKind::U8);
                 }
                 return;
             }
@@ -1179,6 +1221,12 @@ impl CheckerCtx {
                 if sk.is_int() {
                     if var_name != "_" {
                         smt_int_vars.insert(var_name.to_string());
+                    }
+                    if var_name != "_" {
+                        env.int_kinds.insert(var_name.to_string(), sk);
+                        self.fn_state
+                            .cur_int_var_kinds
+                            .insert(var_name.to_string(), sk);
                     }
                     if let (Some(lo), Some(hi)) = (sk.min_i128(), sk.max_i128()) {
                         if sk != ScalarKind::I64 {
@@ -1301,11 +1349,16 @@ impl CheckerCtx {
                 // Expose the packed bitfield value to L1 SMT (`QF_BV`) so `pte.raw()` and
                 // `let pte = Bitfield { ... }` pack cleanly via shift/mask/OR (`DEF-66`).
                 smt_int_vars.insert(var_name.to_string());
-                if matches!(
-                    self.resolve_base_type(&bf.backing_ty),
-                    TypeExpr::Named { ref name, .. } if matches!(name.as_str(), "UInt64" | "USize" | "U64")
-                ) {
-                    self.fn_state.cur_uint64_vars.insert(var_name.to_string());
+                if let Some(sk) = self.scalar_kind_of_ty(&bf.backing_ty).filter(|sk| sk.is_int()) {
+                    if var_name != "_" {
+                        env.int_kinds.insert(var_name.to_string(), sk);
+                        self.fn_state
+                            .cur_int_var_kinds
+                            .insert(var_name.to_string(), sk);
+                    }
+                    if sk == ScalarKind::U64 {
+                        self.fn_state.cur_uint64_vars.insert(var_name.to_string());
+                    }
                 }
                 for field in &bf.fields {
                     let fvar = format!("{}.{}", var_name, field.name);
@@ -1325,11 +1378,26 @@ impl CheckerCtx {
                         smt_int_vars.insert(fvar.clone());
                     }
                     if let Some(fpred) = &field.predicate {
-                        env.assume_expr(fpred, Some(&fvar));
-                        let mut s = BTreeMap::new();
-                        s.insert("self".into(), fvar.clone());
-                        s.insert(field.name.clone(), fvar.clone());
-                        smt_premises.push((fpred.clone(), s));
+                        let mut bf_sm = BTreeMap::new();
+                        let fv_expr = Expr {
+                            kind: ExprKind::Ident(fvar.clone()),
+                            span: fpred.span,
+                            id: Default::default(),
+                        };
+                        bf_sm.insert("self".into(), fv_expr.clone());
+                        bf_sm.insert(field.name.clone(), fv_expr);
+                        let mut bf_nc = BTreeSet::new();
+                        bf_nc.insert("self".into());
+                        bf_nc.insert(field.name.clone());
+                        bf_nc.insert(fvar.clone());
+                        let fpred_hygienic = substitute_expr_idents_with_non_callable_env(
+                            fpred,
+                            &bf_sm,
+                            &bf_nc,
+                            &bf_nc,
+                        );
+                        env.assume_expr(&fpred_hygienic, Some(&fvar));
+                        smt_premises.push((fpred_hygienic, BTreeMap::new()));
                     }
                 }
             }

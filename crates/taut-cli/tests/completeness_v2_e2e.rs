@@ -399,12 +399,19 @@ fn layer2_pairwise_single_batch_four_way_parity_zero_leak_and_post_o2_tv() {
         .expect("emit pre-O2 LLVM IR for batched pairwise module");
     let pre_tv = taut_llvm::translation_validation::validate_program_lowering(&prog, &pre_ir)
         .expect("Pre-O2 TV on batched pairwise module");
+    let pre_failed_details: Vec<String> = pre_tv
+        .functions
+        .iter()
+        .filter(|f| matches!(f.status, taut_llvm::translation_validation::TvStatus::Mismatch { .. }))
+        .map(|f| format!("{} ({}): {:?}", f.fn_name, f.llvm_symbol, f.status))
+        .collect();
     assert!(
         pre_tv.ok && pre_tv.failed == 0 && pre_tv.proved >= 15,
-        "Pre-O2 TV failed on batched pairwise module: proved={}, failed={}, rc={:?}",
+        "Pre-O2 TV failed on batched pairwise module: proved={}, failed={}, rc={:?}, details={:?}",
         pre_tv.proved,
         pre_tv.failed,
-        pre_tv.rc_audit
+        pre_tv.rc_audit,
+        pre_failed_details
     );
 
     if taut_llvm::llvm_aot::has_clang() {

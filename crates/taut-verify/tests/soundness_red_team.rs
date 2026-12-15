@@ -1534,6 +1534,709 @@ pub fn valid_containers(k Int where self > 0) Int {
     );
 }
 
+#[test]
+fn codex_soundness_p0_01_02_04_08_and_p1_02_regressions() {
+    // --- P0-01: Remainder congruence vs exact truncating `%` equality ---
+    assert_rejected(
+        "p0_01_rem_mod_1_eq_1",
+        r#"
+pub pure fn identity(x Int) Int
+    ensures x % 1 == 1
+{
+    x
+}
+"#,
+    );
+    assert_rejected(
+        "p0_01_neg_dividend_rem_positive_rhs",
+        r#"
+pub pure fn neg_rem_bad(x Int) Int
+    requires x == -1
+    ensures x % 2 == 1
+{
+    x
+}
+"#,
+    );
+    assert_rejected(
+        "p0_01_odd_any_sign_not_eq_1",
+        r#"
+pub pure fn odd_signed_bad(x Int) Int
+    requires x % 2 != 0
+    ensures x % 2 == 1
+{
+    x
+}
+"#,
+    );
+    let r_rem_ok = check_fresh(
+        r#"
+pub pure fn identity_zero(x Int) Int
+    ensures x % 1 == 0
+{
+    x
+}
+pub pure fn neg_rem_ok(x Int) Int
+    requires x == -1
+    ensures x % 2 == -1
+{
+    x
+}
+"#,
+    );
+    assert!(
+        r_rem_ok.ok,
+        "valid truncating remainder contracts must pass: {:?}",
+        r_rem_ok.diagnostics
+    );
 
+    // --- P0-02: No saturating i128 false exact equality ---
+    assert_rejected(
+        "p0_02_huge_product_saturation_equality",
+        r#"
+pub pure fn huge_cube_bad(n Int) Bool
+    requires n == 10000000000000
+    ensures result == true
+{
+    n * n * n == n * n * n * 2
+}
+"#,
+    );
 
+    // --- P0-04: Narrow unsigned bitwise complement (`~(0 as UInt8)` == 255, NOT -1) ---
+    assert_rejected(
+        "p0_04_u8_bitnot_const_negative",
+        r#"
+pub pure fn bad_bitnot_u8() Int
+    ensures result < 0
+{
+    (~(0 as UInt8)) as Int
+}
+"#,
+    );
+    assert_rejected(
+        "p0_04_u8_bitnot_param_negative",
+        r#"
+pub pure fn bad_bitnot_u8_param(x UInt8) Int
+    ensures result < 0
+{
+    (~x) as Int
+}
+"#,
+    );
+    let r_bitnot_ok = check_fresh(
+        r#"
+pub pure fn ok_bitnot_u8() Int
+    ensures result == 255
+{
+    (~(0 as UInt8)) as Int
+}
+pub pure fn ok_bitnot_u8_range(x UInt8) Int
+    ensures result >= 0 && result <= 255
+{
+    (~x) as Int
+}
+"#,
+    );
+    assert!(
+        r_bitnot_ok.ok,
+        "narrow unsigned bitwise complement positive controls must pass: {:?}",
+        r_bitnot_ok.diagnostics
+    );
 
+    // --- P0-08: Inline `proof { trivial }` in a normal runtime function MUST NOT erase it ---
+    let r_p08_ok = check_fresh(
+        r#"
+import std.proof
+
+pub proof fn pure_thm() {
+    proof { trivial }
+}
+
+pub fn emit() {
+    proof { trivial }
+    print("observable")
+}
+"#,
+    );
+    assert!(
+        r_p08_ok.ok,
+        "P0-08: runtime fn with inline `proof {{ trivial }}` must verify cleanly: {:?}",
+        r_p08_ok.diagnostics
+    );
+    let ghost_plan = r_p08_ok
+        .verified_hir()
+        .and_then(|h| h.ghost_plan.as_ref())
+        .expect("ghost_plan present");
+    assert!(
+        ghost_plan.erased_spec_fns.contains("pure_thm"),
+        "pure `proof fn` MUST remain in erased_spec_fns"
+    );
+    assert!(
+        !ghost_plan.erased_spec_fns.contains("emit"),
+        "P0-08: runtime function `emit` with inline `proof {{ trivial }}` MUST NOT be in erased_spec_fns!"
+    );
+
+    // P0-08 Negative 1: inline `proof { trivial }` without `import std.proof` MUST still fail E0750!
+    let r_p08_no_imp = check_fresh(
+        r#"
+pub fn emit_no_import() {
+    proof { trivial }
+    print("observable")
+}
+"#,
+    );
+    assert!(
+        !r_p08_no_imp.ok && r_p08_no_imp.diagnostics.iter().any(|d| d.code == "E0750"),
+        "P0-08: inline `proof {{ ... }}` without `import std.proof` MUST emit E0750: {:?}",
+        r_p08_no_imp.diagnostics
+    );
+
+    // P0-08 Negative 2: invalid tactic inside runtime fn MUST still fail E0751!
+    let r_p08_bad_tac = check_fresh(
+        r#"
+import std.proof
+pub fn emit_bad_tactic() {
+    proof { intro bogus }
+    print("observable")
+}
+"#,
+    );
+    assert!(
+        !r_p08_bad_tac.ok && r_p08_bad_tac.diagnostics.iter().any(|d| d.code == "E0751"),
+        "P0-08: invalid inline tactic MUST emit E0751: {:?}",
+        r_p08_bad_tac.diagnostics
+    );
+
+    // P0-08 Negative 3: runtime body bug after `proof { trivial }` MUST NOT be skipped!
+    assert_rejected(
+        "p0_08_runtime_body_still_verified",
+        r#"
+import std.proof
+pub fn bad_after_proof(x Int) Int
+    ensures result > 100
+{
+    proof { trivial }
+    x
+}
+"#,
+    );
+
+    // --- P1-02: `@verify.opaque` pure Bool helper MUST NOT be unfolded by L0 unless revealed ---
+    let r_opaque_unrevealed = check_fresh(
+        r#"
+import std.verify
+
+@verify.opaque
+pub pure fn is_nonneg(x Int) Bool {
+    x >= 0
+}
+
+pub pure fn bad_uses_opaque(x Int)
+    requires x >= 0
+    ensures is_nonneg(x)
+{
+}
+"#,
+    );
+    assert!(
+        !r_opaque_unrevealed.ok
+            && r_opaque_unrevealed.diagnostics.iter().all(|d| d.code != "E0216")
+            && r_opaque_unrevealed
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains("ensures")),
+        "P1-02: unrevealed `@verify.opaque` pure Bool helper MUST fail ensures verification (not be unfolded by L0): {:?}",
+        r_opaque_unrevealed.diagnostics
+    );
+    let r_opaque_revealed = check_fresh(
+        r#"
+import std.verify
+
+@verify.opaque
+pub pure fn is_nonneg(x Int) Bool {
+    x >= 0
+}
+
+pub pure fn ok_reveals_opaque(x Int)
+    requires x >= 0
+    ensures is_nonneg(x)
+{
+    assert is_nonneg(x) by {
+        reveal(is_nonneg)
+    }
+}
+"#,
+    );
+    assert!(
+        r_opaque_revealed.ok,
+        "P1-02: revealing `@verify.opaque` helper in scoped `assert ... by {{ reveal(...) }}` must succeed: {:?}",
+        r_opaque_revealed.diagnostics
+    );
+
+    // --- P1-02 Round-2: `ghost { reveal(is_nonneg) }` MUST NOT leak out of ghost block,
+    //     and calling `reveal(...)` outside ghost/proof blocks MUST fail E0703! ---
+    assert_rejected(
+        "p1_02_ghost_reveal_does_not_leak",
+        r#"
+import std.verify
+
+@verify.opaque
+pub pure fn is_nonneg(x Int) Bool {
+    x >= 0
+}
+
+pub fn bad_ghost_reveal_leak(x Int)
+    requires x >= 0
+    ensures is_nonneg(x)
+{
+    ghost {
+        reveal(is_nonneg)
+    }
+}
+"#,
+    );
+    let r_runtime_reveal = check_fresh(
+        r#"
+import std.verify
+
+@verify.opaque
+pub pure fn is_nonneg(x Int) Bool {
+    x >= 0
+}
+
+pub fn bad_runtime_reveal(x Int)
+    requires x >= 0
+    ensures is_nonneg(x)
+{
+    reveal(is_nonneg)
+}
+"#,
+    );
+    assert!(
+        !r_runtime_reveal.ok && r_runtime_reveal.diagnostics.iter().any(|d| d.code == "E0703"),
+        "P1-02: calling `reveal(...)` outside ghost/proof scope MUST fail with E0703: {:?}",
+        r_runtime_reveal.diagnostics
+    );
+
+    // --- P0-04 Round-2: Unknown-width UInt64, narrow shift wrap, and named UInt8 const folding ---
+    assert_rejected(
+        "p0_04_u64_if_bitnot_not_clamped_to_i64_max",
+        r#"
+pub pure fn bad_u64_if_not(b Bool, x UInt64) Bool
+    ensures result
+{
+    (~(if b { x } else { x })) <= (9223372036854775807 as UInt64)
+}
+"#,
+    );
+    assert_rejected(
+        "p0_04_int8_shl_bitnot_rejects_unwrapped_neg129",
+        r#"
+pub pure fn bad_i8_shl_not() Bool
+    ensures result
+{
+    ((~((64 as Int8) << 1)) as Int) == -129
+}
+"#,
+    );
+    let r_i8_shl_ok = check_fresh(
+        r#"
+pub pure fn ok_i8_shl_not() Bool
+    ensures result
+{
+    ((~((64 as Int8) << 1)) as Int) == 127
+}
+"#,
+    );
+    assert!(
+        r_i8_shl_ok.ok,
+        "P0-04: `((~((64 as Int8) << 1)) as Int) == 127` must verify cleanly: {:?}",
+        r_i8_shl_ok.diagnostics
+    );
+    assert_rejected(
+        "p0_04_named_uint8_const_bitnot_not_negative",
+        r#"
+const Z UInt8 = 0
+const INV_Z UInt8 = ~Z
+
+pub pure fn bad_const_not() Bool
+    ensures result
+{
+    ((~Z) as Int) < 0 || (INV_Z as Int) < 0
+}
+"#,
+    );
+    let r_const_u8_ok = check_fresh(
+        r#"
+const Z UInt8 = 0
+const INV_Z UInt8 = ~Z
+
+pub pure fn ok_const_not() Bool
+    ensures result
+{
+    ((~Z) as Int) == 255 && (INV_Z as Int) == 255
+}
+"#,
+    );
+    assert!(
+        r_const_u8_ok.ok,
+        "P0-04: named `const Z UInt8 = 0`, `~Z == 255` must verify cleanly: {:?}",
+        r_const_u8_ok.diagnostics
+    );
+
+    // --- P0-08 Round-2: Nested tactic inside call arg MUST NOT escape E0750 / E0751,
+    //     and tactic-only fn without `@proof.fn` MUST enforce Peano Nat `E0752` gate! ---
+    let r_nested_no_import = check_fresh(
+        r#"
+pub fn id(x Int) Int { x }
+pub fn sneaky() Int {
+    id({ proof { intro bogus }; 42 })
+}
+"#,
+    );
+    assert!(
+        !r_nested_no_import.ok
+            && r_nested_no_import.diagnostics.iter().any(|d| d.code == "E0750"),
+        "P0-08: nested `proof {{ ... }}` inside call argument without `import std.proof` MUST fail E0750: {:?}",
+        r_nested_no_import.diagnostics
+    );
+    let r_nested_bad_tactic = check_fresh(
+        r#"
+import std.proof
+pub fn id(x Int) Int { x }
+pub fn sneaky() Int {
+    id({ proof { intro bogus }; 42 })
+}
+"#,
+    );
+    assert!(
+        !r_nested_bad_tactic.ok
+            && r_nested_bad_tactic.diagnostics.iter().any(|d| d.code == "E0751"),
+        "P0-08: invalid nested `proof {{ intro bogus }}` inside call argument MUST fail E0751: {:?}",
+        r_nested_bad_tactic.diagnostics
+    );
+    let r_implicit_peano_neg = check_fresh(
+        r#"
+import std.proof
+
+pub fn implicit_nat_thm(n Int)
+    ensures n >= 0
+{
+    proof {
+        intro n
+        use n
+        refl
+    }
+}
+
+pub fn bad_caller(x Int) Int
+    ensures result >= 0
+{
+    ghost {
+        implicit_nat_thm(x)
+    }
+    x
+}
+"#,
+    );
+    assert!(
+        !r_implicit_peano_neg.ok
+            && r_implicit_peano_neg.diagnostics.iter().any(|d| d.code == "E0752"),
+        "P0-08: calling tactic-only Peano-Nat function without `@proof.fn` on unconstrained signed `Int` MUST enforce E0752: {:?}",
+        r_implicit_peano_neg.diagnostics
+    );
+    let r_implicit_peano_ok = check_fresh(
+        r#"
+import std.proof
+
+pub fn implicit_nat_thm(n Int)
+    ensures n >= 0
+{
+    proof {
+        intro n
+        use n
+        refl
+    }
+}
+
+pub fn good_caller(x Int) Int
+    requires x >= 0
+    ensures result >= 0
+{
+    ghost {
+        implicit_nat_thm(x)
+    }
+    x
+}
+"#,
+    );
+    assert!(
+        r_implicit_peano_ok.ok,
+        "P0-08: calling tactic-only Peano-Nat function with `requires x >= 0` inside `ghost` should succeed: {:?}",
+        r_implicit_peano_ok.diagnostics
+    );
+
+    // --- P1-01 Round-2: Float32 `%` rejected consistently upstream with E0205 ---
+    let r_f32_mod = check_fresh(
+        r#"
+pub pure fn bad_f32_mod(a Float32, b Float32) Float32 {
+    a % b
+}
+"#,
+    );
+    assert!(
+        !r_f32_mod.ok && r_f32_mod.diagnostics.iter().any(|d| d.code == "E0205"),
+        "P1-01: floating-point `%` MUST be rejected consistently upstream with E0205: {:?}",
+        r_f32_mod.diagnostics
+    );
+
+    // --- P0-04 Round-3: Narrow `Int8` shift roundtrip `((x << 1) >> 1) == x` MUST FAIL ---
+    // At `x = 64`, `(64 as Int8) << 1 == -128`, `>> 1 == -64 != 64`!
+    let r_i8_shift_id_bad = check_fresh(
+        r#"
+pub pure fn bad_i8_shift_id(x Int8) Bool
+    ensures result
+{
+    ((x << 1) >> 1) == x
+}
+"#,
+    );
+    assert!(
+        !r_i8_shift_id_bad.ok,
+        "P0-04: `((x << 1) >> 1) == x` for unconstrained `x: Int8` (x=64 -> -64) MUST FAIL: {:?}",
+        r_i8_shift_id_bad.diagnostics
+    );
+    let r_i8_shift_id_ok = check_fresh(
+        r#"
+pub pure fn good_i8_shift_id(x Int8) Bool
+    requires x >= -64 && x <= 63
+    ensures result
+{
+    ((x << 1) >> 1) == x
+}
+"#,
+    );
+    assert!(
+        r_i8_shift_id_ok.ok,
+        "P0-04: `((x << 1) >> 1) == x` for `x: Int8` in `[-64, 63]` should verify: {:?}",
+        r_i8_shift_id_ok.diagnostics
+    );
+
+    // --- P0-04 Round-3: Untracked index fallback `[x][0] <= i64::MAX` for `x: UInt64` MUST FAIL ---
+    let r_u64_idx_bad = check_fresh(
+        r#"
+pub pure fn bad_u64_index_top(x UInt64) Bool
+    ensures result
+{
+    [x][0] <= (9223372036854775807 as UInt64)
+}
+"#,
+    );
+    assert!(
+        !r_u64_idx_bad.ok,
+        "P0-04: `[x][0] <= i64::MAX` for `x: UInt64` MUST NOT fall back to FULL_I64 and prove true: {:?}",
+        r_u64_idx_bad.diagnostics
+    );
+
+    // --- P0-08 Round-3: Quantified Peano `Nat` domain MUST NOT escape call gate ---
+    let r_quant_peano_bad = check_fresh(
+        r#"
+import std.proof
+
+pub fn bogus()
+    ensures forall n Int { n >= 0 }
+{
+    proof {
+        intro n
+        use n
+        refl
+    }
+}
+
+pub fn exploit(x Int) Int
+    ensures result >= 0
+{
+    ghost {
+        bogus()
+    }
+    x
+}
+"#,
+    );
+    assert!(
+        !r_quant_peano_bad.ok
+            && r_quant_peano_bad.diagnostics.iter().any(|d| d.code == "E0751"),
+        "P0-08: `forall n Int {{ n >= 0 }}` in Peano Layer-3 proof MUST fail E0751 and never bridge: {:?}",
+        r_quant_peano_bad.diagnostics
+    );
+
+    // --- P0-08 Round-3: Empty overloaded `proof fn f() ensures false {}` MUST NOT alias `f(n Int)` ---
+    let r_overload_alias_bad = check_fresh(
+        r#"
+import std.proof
+
+pub fn f(n Int)
+    ensures n == n
+{
+    proof {
+        intro n
+        refl
+    }
+}
+
+pub proof fn f()
+    ensures false
+{}
+
+pub fn use_empty_overload() Int
+    ensures false
+{
+    ghost {
+        f()
+    }
+    0
+}
+"#,
+    );
+    assert!(
+        !r_overload_alias_bad.ok
+            && r_overload_alias_bad.diagnostics.iter().any(|d| d.code == "E0751"),
+        "P0-08: empty `proof fn f() ensures false {{}}` MUST fail E0751 and never alias valid `f(n Int)`: {:?}",
+        r_overload_alias_bad.diagnostics
+    );
+    assert!(
+        r_overload_alias_bad
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E0430" || d.code == "E0602" || d.message.contains("ensures")),
+        "P0-08: caller of unverified empty `proof fn f()` MUST NOT inherit `ensures false`: {:?}",
+        r_overload_alias_bad.diagnostics
+    );
+
+    // --- P0-04 Round-4: Quantifier binder MUST NOT inherit outer `UInt64` scalar kind ---
+    let r_quant_shadow_bad = check_fresh(
+        r#"
+pub fn bad_quant_shadow(x UInt64) Int
+    ensures forall x Int { (x | 0) >= 0 }
+{
+    0
+}
+"#,
+    );
+    assert!(
+        !r_quant_shadow_bad.ok,
+        "P0-04: `forall x Int {{ (x | 0) >= 0 }}` with outer `x UInt64` MUST be rejected (x = -1 refutes): {:?}",
+        r_quant_shadow_bad.diagnostics
+    );
+
+    // --- P0-08 Round-4: Peano `requires !(forall n UInt64 { n >= 0 })` MUST be guarded at call site ---
+    let r_peano_req_bad = check_fresh(
+        r#"
+import std.proof
+
+pub proof fn absurd_from_peano_req()
+    requires !(forall n UInt64 { n >= 0 })
+    ensures false
+{
+    proof {
+        intro h
+        apply h
+        intro n
+        use n
+        refl
+    }
+}
+
+pub fn exploit_peano_req() Int
+    ensures false
+{
+    ghost {
+        absurd_from_peano_req()
+    }
+    0
+}
+"#,
+    );
+    assert!(
+        !r_peano_req_bad.ok
+            && r_peano_req_bad.diagnostics.iter().any(|d| d.code == "E0440"),
+        "P0-08: calling Peano theorem with `requires !(forall n UInt64 {{ n >= 0 }})` MUST fail E0440 when normalized with `n >= 0`: {:?}",
+        r_peano_req_bad.diagnostics
+    );
+
+    // --- P0-08 Round-4: Capture-avoiding substitution MUST NOT capture caller arg `n` under `exists n` ---
+    let r_capture_bad = check_fresh(
+        r#"
+import std.proof
+
+pub proof fn has_succ(x UInt64)
+    ensures exists n UInt64 { n == succ(x) }
+{
+    proof {
+        intro x
+        use succ(x)
+        refl
+    }
+}
+
+pub fn exploit_capture(n UInt64) Int
+    ensures false
+{
+    ghost {
+        has_succ(n)
+    }
+    0
+}
+"#,
+    );
+    assert!(
+        !r_capture_bad.ok
+            && !r_capture_bad
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "E0751" || d.code == "E0752")
+            && r_capture_bad
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "E0430" || d.code == "E0602" || d.message.contains("ensures")),
+        "P0-08: instantiating `exists n UInt64 {{ n == succ(x) }}` with arg `n` MUST verify theorem, alpha-rename binder, and NEVER derive `false`: {:?}",
+        r_capture_bad.diagnostics
+    );
+
+    // --- P0-08 Round-5 (#3): Capture-avoiding substitution MUST recursively rename inside block `Stmt::Let` ---
+    let r_block_cap = check_fresh(
+        r#"
+pub fn has_other(x Int) Int
+    ensures exists n Int { let y = n; y != x }
+{
+    0
+}
+pub fn exploit_block_capture(n Int) Int
+    ensures false
+{
+    discard has_other(n)
+    0
+}
+"#,
+    );
+    assert!(
+        !r_block_cap.ok
+            && r_block_cap
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "E0430" || d.code == "E0602" || d.message.contains("ensures")),
+        "P0-08 R5 #3: substituting `x -> n` into `exists n Int {{ let y = n; y != x }}` MUST rename `let y = n` and NEVER derive `false`: {:?}",
+        r_block_cap.diagnostics
+    );
+
+    // --- P0-08 Round-6 (#4): Match pattern binders MUST alpha-rename under `x -> n` ---
+    let r_pat_cap = check_fresh(
+        "pub fn pat_id(x Int) Int ensures { let y = match 0 { n => x }\n y == x } { 0 }\npub fn exploit_pat(n Int) Int requires n == 1 ensures false { discard pat_id(n)\n 0 }\n",
+    );
+    assert!(
+        !r_pat_cap.ok && r_pat_cap.diagnostics.iter().any(|d| d.code == "E0430" || d.code == "E0602" || d.message.contains("ensures")),
+        "P0-08 R6 #4: substituting `x -> n` into `match 0 {{ n => x }}` MUST alpha-rename pattern binder `n`: {:?}",
+        r_pat_cap.diagnostics
+    );
+}

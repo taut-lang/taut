@@ -313,6 +313,7 @@ impl CheckerCtx {
                     env,
                     smt_int_vars,
                     smt_premises,
+                    var_types,
                     &format!("default argument `{}` of `{}`", p.name, label),
                     span,
                 );
@@ -412,6 +413,7 @@ impl CheckerCtx {
                             env,
                             smt_int_vars,
                             smt_premises,
+                            var_types,
                             &format!("variadic argument `{}` of `{}`", p.name, label),
                             elem.span,
                         );
@@ -476,6 +478,7 @@ impl CheckerCtx {
                     env,
                     smt_int_vars,
                     smt_premises,
+                    var_types,
                     &format!("argument `{}` of `{}`", p.name, label),
                     a.value.span,
                 );
@@ -488,6 +491,7 @@ impl CheckerCtx {
                     env,
                     smt_int_vars,
                     smt_premises,
+                    var_types,
                     label,
                     a.value.span,
                 );
@@ -542,8 +546,38 @@ impl CheckerCtx {
             .iter()
             .map(|(k, v)| (k.clone(), self.replace_call_ret_syms(v)))
             .collect();
+        let m_decl_key = (mdecl.span.file_id, mdecl.span.start, mdecl.span.end);
+        let is_layer3_method = super::purity_ghost::is_erased_layer3_proof_fn(mdecl)
+            || self.defs.erased_layer3_proof_spans.contains(&m_decl_key);
         for req in &mdecl.requires {
-            let instantiated = substitute_expr_idents(req, &req_arg_map);
+            if is_layer3_method && Self::has_unsafe_peano_quantifier(req) {
+                self.acc.diagnostics.push(Diagnostic {
+                    code: "E0752".into(),
+                    message: format!(
+                        "cannot bridge Layer-3 Peano theorem `{}` containing signed/bounded quantifier in `requires`",
+                        label
+                    ),
+                    span,
+                    notes: vec![
+                        "quantify over `Nat` or `UInt64` in Layer-3 `requires` so Peano and L1 domains match".into(),
+                    ],
+                    counterexample: BTreeMap::new(),
+                });
+                continue;
+            }
+            let norm_req = if is_layer3_method {
+                Self::normalize_peano_expr_for_l1(req)
+            } else {
+                req.clone()
+            };
+            let mdecl_nc = non_callable_idents_from_params(&mdecl.params);
+            let caller_nc = non_callable_idents_from_type_map(var_types);
+            let instantiated = substitute_expr_idents_with_non_callable_env(
+                &norm_req,
+                &req_arg_map,
+                &mdecl_nc,
+                &caller_nc,
+            );
             self.check_predicate_obligation(
                 &instantiated,
                 None,
@@ -579,6 +613,7 @@ impl CheckerCtx {
             env,
             smt_int_vars,
             smt_premises,
+            var_types,
             span,
         );
         for fexpr in &field_inout_exprs {
@@ -707,6 +742,7 @@ impl CheckerCtx {
                     env,
                     smt_int_vars,
                     smt_premises,
+                    var_types,
                     &format!("default argument `{}` of `{}`", p.name, fname),
                     span,
                 );
@@ -795,6 +831,7 @@ impl CheckerCtx {
                             env,
                             smt_int_vars,
                             smt_premises,
+                            var_types,
                             &format!("variadic argument `{}` of `{}`", p.name, fname),
                             elem.span,
                         );
@@ -869,6 +906,7 @@ impl CheckerCtx {
                     env,
                     smt_int_vars,
                     smt_premises,
+                    var_types,
                     &format!("argument `{}` of `{}`", p.name, fname),
                     a.value.span,
                 );
@@ -962,8 +1000,38 @@ impl CheckerCtx {
             .iter()
             .map(|(k, v)| (k.clone(), self.replace_call_ret_syms(v)))
             .collect();
+        let f_decl_key = (fdecl.span.file_id, fdecl.span.start, fdecl.span.end);
+        let is_layer3_fn = super::purity_ghost::is_erased_layer3_proof_fn(fdecl)
+            || self.defs.erased_layer3_proof_spans.contains(&f_decl_key);
         for req in &fdecl.requires {
-            let instantiated = substitute_expr_idents(req, &req_arg_map);
+            if is_layer3_fn && Self::has_unsafe_peano_quantifier(req) {
+                self.acc.diagnostics.push(Diagnostic {
+                    code: "E0752".into(),
+                    message: format!(
+                        "cannot bridge Layer-3 Peano theorem `{}` containing signed/bounded quantifier in `requires`",
+                        fname
+                    ),
+                    span,
+                    notes: vec![
+                        "quantify over `Nat` or `UInt64` in Layer-3 `requires` so Peano and L1 domains match".into(),
+                    ],
+                    counterexample: BTreeMap::new(),
+                });
+                continue;
+            }
+            let norm_req = if is_layer3_fn {
+                Self::normalize_peano_expr_for_l1(req)
+            } else {
+                req.clone()
+            };
+            let fdecl_nc = non_callable_idents_from_params(&fdecl.params);
+            let caller_nc = non_callable_idents_from_type_map(var_types);
+            let instantiated = substitute_expr_idents_with_non_callable_env(
+                &norm_req,
+                &req_arg_map,
+                &fdecl_nc,
+                &caller_nc,
+            );
             self.check_predicate_obligation(
                 &instantiated,
                 None,
@@ -1003,6 +1071,7 @@ impl CheckerCtx {
             env,
             smt_int_vars,
             smt_premises,
+            var_types,
             span,
         );
         for fexpr in &field_inout_exprs {
@@ -1079,6 +1148,7 @@ impl CheckerCtx {
                     env,
                     smt_int_vars,
                     smt_premises,
+                    var_types,
                     &format!("argument #{} of higher-order `{}`", idx + 1, label),
                     a.value.span,
                 );

@@ -621,13 +621,29 @@ fn expr_is_pure(
 
 /// Returns `true` when `body` consists solely of tactic proof blocks (`proof { ... }` / `by { ... }`)
 /// with zero runtime statements and no tail expression.
-pub(super) fn body_is_pure_tactic_proof(body: &Block) -> bool {
+pub(crate) fn body_is_pure_tactic_proof(body: &Block) -> bool {
     body.tail.is_none()
         && !body.stmts.is_empty()
         && body
             .stmts
             .iter()
             .all(|s| matches!(s, Stmt::Ghost { proof_steps: Some(_), .. }))
+}
+
+/// Returns `true` when `body` contains ANY Layer-3 tactic proof block (`proof { ... }` / `by { ... }`)
+/// anywhere inside its statements or nested expressions (delegating to the shared exhaustive
+/// `taut_prove::tactic::collect_tactic_blocks_in_block` visitor so discovery and verification
+/// never diverge).
+pub(crate) fn block_contains_tactic_proof(body: &Block) -> bool {
+    let mut blocks = Vec::new();
+    taut_prove::tactic::collect_tactic_blocks_in_block(body, &mut blocks);
+    !blocks.is_empty()
+}
+
+/// Returns `true` iff `f` is a Layer-3 proof function whose entire definition is erased to 0 bytes
+/// at runtime (`proof fn` attribute or a body composed strictly of tactic proof blocks).
+pub(crate) fn is_erased_layer3_proof_fn(f: &FnDecl) -> bool {
+    f.attrs.iter().any(|a| a.name == "proof.fn") || body_is_pure_tactic_proof(&f.body)
 }
 
 /// Automatically infers functions that are ghost-only (0-byte erased at runtime, `E0703` if called

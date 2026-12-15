@@ -41,7 +41,7 @@ impl CheckerCtx {
         var_types: &BTreeMap<String, TypeExpr>,
     ) {
         for mv in mutated {
-            env.remove_var_and_fields(mv);
+            env.widen_var_and_fields(mv);
             smt_premises.retain(|(p, s)| !premise_mentions_target(p, s, mv));
             self.assume_target_type_facts(mv, var_types, env, smt_int_vars, smt_premises);
         }
@@ -384,6 +384,7 @@ impl CheckerCtx {
                     self.fn_state.cur_bool_vars.insert(prev.clone());
                 } else {
                     smt_int_vars.insert(prev.clone());
+                    self.propagate_int_var_kind(&prev, mv, target_ty.as_ref());
                 }
                 rename_ident_in_premises(smt_premises, mv, &prev);
                 pre_ssa.insert(mv.clone(), prev);
@@ -403,6 +404,7 @@ impl CheckerCtx {
                 .chain(first.finite_floats.iter())
                 .chain(first.nonzero_floats.iter())
                 .chain(first.float_precisions.keys())
+                .chain(first.int_kinds.keys())
             {
                 if crate::l0::key_matches_var(k, mv) {
                     cand_keys.insert(k.clone());
@@ -414,6 +416,7 @@ impl CheckerCtx {
             let mut joined_finites: Vec<String> = Vec::new();
             let mut joined_nonzeros: Vec<String> = Vec::new();
             let mut joined_precs: Vec<(String, ScalarKind)> = Vec::new();
+            let mut joined_int_kinds: Vec<(String, ScalarKind)> = Vec::new();
             let mut joined_bit_masks: Vec<(String, (u64, u64))> = Vec::new();
             for k in &cand_keys {
                 if let Some(&iv0) = first.ints.get(k) {
@@ -459,6 +462,11 @@ impl CheckerCtx {
                         joined_precs.push((k.clone(), sk0));
                     }
                 }
+                if let Some(&ik0) = first.int_kinds.get(k) {
+                    if rest.iter().all(|b| b.int_kinds.get(k) == Some(&ik0)) {
+                        joined_int_kinds.push((k.clone(), ik0));
+                    }
+                }
                 let k_expr = Expr::new(ExprKind::Ident(k.clone()), Span::default());
                 if let Some((mut bm, mut bp)) = first.eval_bit_mask(&k_expr, None) {
                     let mut all_ok = true;
@@ -478,7 +486,7 @@ impl CheckerCtx {
             }
 
             // 2. Wipe pre-branch L0 facts for `mv` (and `mv.*`, `__len__*`, `__arr__*`).
-            env.remove_var_and_fields(mv);
+            env.widen_var_and_fields(mv);
 
             // 3. Emit sound SSA phi-node for scalar targets (including multi-var `if`/`else if`/nested `if`),
             //    or invalidate pre-branch SMT premises for non-scalar targets.
@@ -517,6 +525,9 @@ impl CheckerCtx {
             // 5. Merge sound branch-joined L0 facts back into `env` (and integer bounds into SMT).
             for (k, sk) in joined_precs {
                 env.float_precisions.insert(k, sk);
+            }
+            for (k, ik) in joined_int_kinds {
+                env.int_kinds.insert(k, ik);
             }
             for (k, (bm, bp)) in joined_bit_masks {
                 env.set_bit_mask(k, bm, bp);

@@ -669,7 +669,7 @@ fn compute_fast_whole_build_key_with_sanitize(
 mod c_abi;
 pub(crate) mod driver;
 mod ir_module;
-mod mir_codegen;
+pub(crate) mod mir_codegen;
 pub mod rt_compile;
 mod rt_parallel;
 

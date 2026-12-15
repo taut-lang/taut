@@ -707,185 +707,12 @@ pub(super) fn expr_mentions_call_ret_sym(expr: &Expr) -> bool {
     }
 }
 
-pub(super) fn substitute_expr_idents(expr: &Expr, map: &BTreeMap<String, Expr>) -> Expr {
-    let kind = match &expr.kind {
-        ExprKind::Ident(s) => {
-            if let Some(repl) = map.get(s) {
-                return repl.clone();
-            }
-            expr.kind.clone()
-        }
-        ExprKind::Field { target, field } => ExprKind::Field {
-            target: Box::new(substitute_expr_idents(target, map)),
-            field: field.clone(),
-        },
-        ExprKind::Binary { op, left, right } => ExprKind::Binary {
-            op: *op,
-            left: Box::new(substitute_expr_idents(left, map)),
-            right: Box::new(substitute_expr_idents(right, map)),
-        },
-        ExprKind::Unary { op, expr: inner } => ExprKind::Unary {
-            op: *op,
-            expr: Box::new(substitute_expr_idents(inner, map)),
-        },
-        ExprKind::Old(inner) => ExprKind::Old(Box::new(substitute_expr_idents(inner, map))),
-        ExprKind::Cast { expr: inner, ty } => ExprKind::Cast {
-            expr: Box::new(substitute_expr_idents(inner, map)),
-            ty: ty.clone(),
-        },
-        ExprKind::Index { target, index } => ExprKind::Index {
-            target: Box::new(substitute_expr_idents(target, map)),
-            index: Box::new(substitute_expr_idents(index, map)),
-        },
-        ExprKind::Quantifier {
-            is_forall,
-            var,
-            var_ty,
-            triggers,
-            lo,
-            hi,
-            body,
-        } => {
-            let mut inner_map = map.clone();
-            inner_map.remove(var);
-            ExprKind::Quantifier {
-                is_forall: *is_forall,
-                var: var.clone(),
-                var_ty: var_ty.clone(),
-                triggers: triggers
-                    .iter()
-                    .map(|t| substitute_expr_idents(t, &inner_map))
-                    .collect(),
-                lo: Box::new(substitute_expr_idents(lo, map)),
-                hi: Box::new(substitute_expr_idents(hi, map)),
-                body: Box::new(substitute_expr_idents(body, &inner_map)),
-            }
-        }
-        ExprKind::Call { callee, args } => {
-            // DEF-87: Substitute receivers inside method-call callees (e.g. `self.raw()`,
-            // `bb.raw()`, `xs.len()`), while keeping direct free-function `Ident` callees intact.
-            let new_callee = match &callee.kind {
-                ExprKind::Ident(_) => callee.clone(),
-                ExprKind::GenericInst { expr: inner, type_args } => match &inner.kind {
-                    ExprKind::Ident(_) => callee.clone(),
-                    _ => Box::new(Expr {
-                        kind: ExprKind::GenericInst {
-                            expr: Box::new(substitute_expr_idents(inner, map)),
-                            type_args: type_args.clone(),
-                        },
-                        span: callee.span,
-                        id: Default::default(),
-                    }),
-                },
-                _ => Box::new(substitute_expr_idents(callee, map)),
-            };
-            ExprKind::Call {
-                callee: new_callee,
-                args: args
-                    .iter()
-                    .map(|a| CallArg {
-                        name: a.name.clone(),
-                        value: substitute_expr_idents(&a.value, map),
-                    })
-                    .collect(),
-            }
-        }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => ExprKind::If {
-            cond: Box::new(substitute_expr_idents(cond, map)),
-            then_block: Block {
-                stmts: then_block.stmts.clone(),
-                tail: then_block
-                    .tail
-                    .as_ref()
-                    .map(|t| Box::new(substitute_expr_idents(t, map))),
-                span: then_block.span,
-            },
-            else_branch: else_branch
-                .as_ref()
-                .map(|eb| Box::new(substitute_expr_idents(eb, map))),
-        },
-        ExprKind::Match { scrutinee, arms } => {
-            fn remove_pat_shadowed(pat: &Pattern, m: &mut BTreeMap<String, Expr>) {
-                match pat {
-                    Pattern::Ident(v, _) => {
-                        m.remove(v);
-                    }
-                    Pattern::Variant { binding: Some(b), .. } => {
-                        m.remove(b);
-                    }
-                    Pattern::VariantMulti { patterns, .. } => {
-                        for p in patterns {
-                            remove_pat_shadowed(p, m);
-                        }
-                    }
-                    Pattern::Bind { name, pat, .. } => {
-                        m.remove(name);
-                        remove_pat_shadowed(pat, m);
-                    }
-                    Pattern::Tuple(ps, _) => {
-                        for p in ps {
-                            remove_pat_shadowed(p, m);
-                        }
-                    }
-                    Pattern::Record { fields, .. } => {
-                        for (_, p) in fields {
-                            remove_pat_shadowed(p, m);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            ExprKind::Match {
-                scrutinee: Box::new(substitute_expr_idents(scrutinee, map)),
-                arms: arms
-                    .iter()
-                    .map(|arm| {
-                        let mut arm_map = map.clone();
-                        for p in &arm.patterns {
-                            remove_pat_shadowed(p, &mut arm_map);
-                        }
-                        MatchArm {
-                            patterns: arm.patterns.clone(),
-                            guard: arm
-                                .guard
-                                .as_ref()
-                                .map(|g| substitute_expr_idents(g, &arm_map)),
-                            body: substitute_expr_idents(&arm.body, &arm_map),
-                            span: arm.span,
-                        }
-                    })
-                    .collect(),
-            }
-        }
-        ExprKind::Block(blk) => ExprKind::Block(Block {
-            stmts: blk.stmts.clone(),
-            tail: blk
-                .tail
-                .as_ref()
-                .map(|t| Box::new(substitute_expr_idents(t, map))),
-            span: blk.span,
-        }),
-        ExprKind::List(es) => ExprKind::List(
-            es.iter()
-                .map(|e| substitute_expr_idents(e, map))
-                .collect(),
-        ),
-        ExprKind::Tuple(es) => ExprKind::Tuple(
-            es.iter()
-                .map(|e| substitute_expr_idents(e, map))
-                .collect(),
-        ),
-        other => other.clone(),
-    };
-    Expr {
-        kind,
-        span: expr.span,
-     id: Default::default() }
-}
+pub(super) use super::helpers_idents::{
+    expr_is_definitely_non_callable_in_scope, non_callable_idents_from_fn_decl,
+    non_callable_idents_from_params, non_callable_idents_from_type_map,
+    substitute_expr_idents_with_non_callable, substitute_expr_idents_with_non_callable_env,
+    type_expr_is_definitely_non_callable,
+};
 
 pub(super) fn substitute_field_idents(expr: &Expr, fields: &[FieldDecl], prefix: &str) -> Expr {
     let field_set: BTreeSet<&str> = fields.iter().map(|f| f.name.as_str()).collect();
@@ -1275,6 +1102,82 @@ pub(super) fn apply_mutate_expr_symbolic(
     }
 }
 
+fn const_expr_scalar_kind(
+    expr: &Expr,
+    consts: &BTreeMap<String, (ConstDecl, Option<i64>, Option<f64>)>,
+    layout: &LayoutEngine,
+) -> Option<ScalarKind> {
+    match &expr.kind {
+        ExprKind::Int(_) => Some(ScalarKind::I64),
+        ExprKind::Ident(s) => {
+            let (cdecl, _, _) = consts.get(s)?;
+            if let TypeExpr::Named { name, .. } = layout.resolve_alias(&cdecl.ty) {
+                ScalarKind::from_name(&name).filter(|sk| sk.is_int())
+            } else {
+                None
+            }
+        }
+        ExprKind::Cast { ty, .. } => {
+            if let TypeExpr::Named { name, .. } = layout.resolve_alias(ty) {
+                ScalarKind::from_name(&name).filter(|sk| sk.is_int())
+            } else {
+                None
+            }
+        }
+        ExprKind::Unary {
+            op: UnOp::Neg | UnOp::BitNot,
+            expr: inner,
+        } => const_expr_scalar_kind(inner, consts, layout),
+        ExprKind::Binary { op, left, right } => match op {
+            BinOp::Shl | BinOp::Shr => const_expr_scalar_kind(left, consts, layout),
+            BinOp::Add
+            | BinOp::Sub
+            | BinOp::Mul
+            | BinOp::Div
+            | BinOp::Mod
+            | BinOp::BitAnd
+            | BinOp::BitOr
+            | BinOp::BitXor => {
+                let lk = const_expr_scalar_kind(left, consts, layout);
+                let rk = const_expr_scalar_kind(right, consts, layout);
+                match (lk, rk) {
+                    (Some(a), Some(b)) if a == b => Some(a),
+                    (Some(a), Some(ScalarKind::I64)) if matches!(right.kind, ExprKind::Int(_)) => {
+                        Some(a)
+                    }
+                    (Some(ScalarKind::I64), Some(b)) if matches!(left.kind, ExprKind::Int(_)) => {
+                        Some(b)
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn truncate_const_i64(v: i64, sk: ScalarKind) -> Option<i64> {
+    match sk {
+        ScalarKind::I8 => Some((v as i8) as i64),
+        ScalarKind::I16 => Some((v as i16) as i64),
+        ScalarKind::I32 => Some((v as i32) as i64),
+        ScalarKind::I64 => Some(v),
+        ScalarKind::U8 => Some((v as u8) as i64),
+        ScalarKind::U16 => Some((v as u16) as i64),
+        ScalarKind::U32 => Some((v as u32) as i64),
+        // `Option<i64>` cannot represent `UInt64` values `> i64::MAX` without sign corruption.
+        ScalarKind::U64 => {
+            if v >= 0 {
+                Some(v)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn eval_const_int(
     expr: &Expr,
     consts: &BTreeMap<String, (ConstDecl, Option<i64>, Option<f64>)>,
@@ -1286,16 +1189,10 @@ pub(super) fn eval_const_int(
         ExprKind::Cast { expr: inner, ty } => {
             let v = eval_const_int(inner, consts, layout)?;
             if let TypeExpr::Named { name, .. } = layout.resolve_alias(ty) {
-                if let Some(sk) = ScalarKind::from_name(&name) {
-                    return Some(match sk {
-                        ScalarKind::I8 => (v as i8) as i64,
-                        ScalarKind::I16 => (v as i16) as i64,
-                        ScalarKind::I32 => (v as i32) as i64,
-                        ScalarKind::U8 => (v as u8) as i64,
-                        ScalarKind::U16 => (v as u16) as i64,
-                        ScalarKind::U32 => (v as u32) as i64,
-                        _ => v,
-                    });
+                if let Some(sk) = ScalarKind::from_name(&name)
+                    && sk.is_int()
+                {
+                    return truncate_const_i64(v, sk);
                 }
             }
             Some(v)
@@ -1304,7 +1201,20 @@ pub(super) fn eval_const_int(
             let v = eval_const_int(inner, consts, layout)?;
             match op {
                 UnOp::Neg => Some(v.wrapping_neg()),
-                UnOp::BitNot => Some(!v),
+                UnOp::BitNot => {
+                    let sk = const_expr_scalar_kind(inner, consts, layout)?;
+                    match sk {
+                        ScalarKind::U8 => Some(((!v) as u8) as i64),
+                        ScalarKind::U16 => Some(((!v) as u16) as i64),
+                        ScalarKind::U32 => Some(((!v) as u32) as i64),
+                        ScalarKind::U64 => i64::try_from(!(v as u64)).ok(),
+                        ScalarKind::I8 => Some(((!v) as i8) as i64),
+                        ScalarKind::I16 => Some(((!v) as i16) as i64),
+                        ScalarKind::I32 => Some(((!v) as i32) as i64),
+                        ScalarKind::I64 => Some(!v),
+                        _ => None,
+                    }
+                }
                 UnOp::Not => None,
             }
         }
@@ -1320,8 +1230,32 @@ pub(super) fn eval_const_int(
                 BinOp::BitAnd => Some(l & r),
                 BinOp::BitOr => Some(l | r),
                 BinOp::BitXor => Some(l ^ r),
-                BinOp::Shl => Some(l.wrapping_shl(r as u32)),
-                BinOp::Shr => Some(l.wrapping_shr(r as u32)),
+                BinOp::Shl => {
+                    let sk = const_expr_scalar_kind(left, consts, layout)?;
+                    let bits = (sk.byte_size() * 8) as i64;
+                    if !(0..bits).contains(&r) {
+                        return None;
+                    }
+                    truncate_const_i64(l.wrapping_shl(r as u32), sk)
+                }
+                BinOp::Shr => {
+                    let sk = const_expr_scalar_kind(left, consts, layout)?;
+                    let bits = (sk.byte_size() * 8) as i64;
+                    if !(0..bits).contains(&r) {
+                        return None;
+                    }
+                    if sk.is_unsigned() {
+                        let mask = if bits == 64 {
+                            u64::MAX
+                        } else {
+                            (1u64 << (bits as u32)) - 1
+                        };
+                        let res = ((l as u64) & mask).wrapping_shr(r as u32);
+                        i64::try_from(res).ok()
+                    } else {
+                        truncate_const_i64(truncate_const_i64(l, sk)?.wrapping_shr(r as u32), sk)
+                    }
+                }
                 _ => None,
             }
         }

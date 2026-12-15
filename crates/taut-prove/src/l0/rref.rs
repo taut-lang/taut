@@ -227,13 +227,23 @@ impl L0Env {
     /// Projects out all variables matching `name` (or its fields) from `self.linear_eqs`
     /// via exact Gaussian elimination, preserving all implied relations among remaining variables.
     pub fn eliminate_linear_var_matching(&mut self, name: &str) {
+        self.eliminate_linear_vars_where(|k| key_matches_var(k, name));
+    }
+
+    /// Projects out ONLY the exact variable `name` (leaving dotted fields `name.*` intact)
+    /// from `self.linear_eqs` via exact Gaussian elimination.
+    pub fn eliminate_linear_exact_var(&mut self, name: &str) {
+        self.eliminate_linear_vars_where(|k| k == name);
+    }
+
+    fn eliminate_linear_vars_where<F: Fn(&str) -> bool>(&mut self, pred: F) {
         if self.linear_eqs.is_empty() {
             return;
         }
         let mut to_elim: Vec<String> = Vec::new();
         for (_, row) in &self.linear_eqs {
             for k in row.keys() {
-                if !k.is_empty() && key_matches_var(k, name) && !to_elim.contains(k) {
+                if !k.is_empty() && pred(k) && !to_elim.contains(k) {
                     to_elim.push(k.clone());
                 }
             }

@@ -1102,6 +1102,7 @@ pub(crate) fn cmd_verify_proofs(args: &[String]) -> ExitCode {
     let mut lean_files: Vec<PathBuf> = Vec::new();
     let mut update_pins = false;
     let mut strict_wired = false;
+    let mut require_lean_kernel = false;
     let mut report_json: Option<PathBuf> = None;
     let mut i = 0usize;
     while i < args.len() {
@@ -1134,6 +1135,10 @@ pub(crate) fn cmd_verify_proofs(args: &[String]) -> ExitCode {
                 strict_wired = true;
                 i += 1;
             }
+            "--require-lean-kernel" => {
+                require_lean_kernel = true;
+                i += 1;
+            }
             "--report-json" if i + 1 < args.len() => {
                 report_json = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
@@ -1150,7 +1155,7 @@ pub(crate) fn cmd_verify_proofs(args: &[String]) -> ExitCode {
     }
     if dir_arg.is_none() && pins_file.is_none() && lean_files.is_empty() {
         eprintln!(
-            "usage: taut verify-proofs [<proof_dir>] [--solver kernel|dep-kernel|lean4|z3|cvc5|all|auto] [--pins <verify/pins.txt>] [--root <dir>] [--scan <path>]... [--update-pins] [--strict-wired] [--lean <file.lean>]... [--report-json <out.json>]"
+            "usage: taut verify-proofs [<proof_dir>] [--solver kernel|dep-kernel|lean4|lean4-kernel|z3|cvc5|all|auto] [--require-lean-kernel] [--pins <verify/pins.txt>] [--root <dir>] [--scan <path>]... [--update-pins] [--strict-wired] [--lean <file.lean>]... [--report-json <out.json>]"
         );
         return ExitCode::from(2);
     }
@@ -1158,7 +1163,12 @@ pub(crate) fn cmd_verify_proofs(args: &[String]) -> ExitCode {
     let mut all_ok = true;
     let mut cert_report: Option<taut_verify::ProofAuditReport> = None;
     if let Some(dir) = dir_arg {
-        match taut_verify::verify_proof_certificates_dir(Path::new(dir), solver) {
+        let effective_solver = if require_lean_kernel && matches!(solver, "lean4" | "auto") {
+            "lean4-kernel"
+        } else {
+            solver
+        };
+        match taut_verify::verify_proof_certificates_dir(Path::new(dir), effective_solver) {
             Ok(rep) => {
                 println!(
                     "Taut Independent Proof Auditor (`{}` via `{}`): {} ({}/{} certificates proved unsat)",
@@ -1168,6 +1178,11 @@ pub(crate) fn cmd_verify_proofs(args: &[String]) -> ExitCode {
                     rep.verified,
                     rep.total
                 );
+                if rep.solver == "lean4-static-auditor" {
+                    eprintln!(
+                        "  WARNING: `lean` binary not found on PATH; only static SHA-256/token checks ran (pass `--require-lean-kernel` or `--solver lean4-kernel` to enforce Lean 4 kernel execution)"
+                    );
+                }
                 for f in &rep.failed {
                     eprintln!("  FAILED: {}", f);
                 }

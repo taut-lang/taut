@@ -65,9 +65,11 @@ impl BitPackSpec {
 /// directly auditable by `KernelRule::BvBoundsUnsat`.
 #[derive(Debug, Clone)]
 pub enum BitUnpackProof {
-    /// Signed immediate arithmetic sign-extension identity `(x << s) >> s == x`,
-    /// where `x` already fits in signed `width = 64 - s` bits.
+    /// Signed/unsigned shift-roundtrip identity `(x << s) >> s == x` at exact operand bit width `bits`,
+    /// where `x` fits in `width = bits - s` bits (signed `[-2^(width-1), 2^(width-1)-1]` or unsigned `[0, 2^width - 1]`).
     SignExtIdentity {
+        bits: u32,
+        signed: bool,
         width: u32,
         x_lo: i128,
         x_hi: i128,
@@ -140,9 +142,17 @@ impl L0Env {
         let mut sub = Box::new(self.clone());
         let mut local_lets: BTreeMap<String, Expr> = BTreeMap::new();
         for stmt in &blk.stmts {
-            let Stmt::Let { name, value, .. } = stmt else {
+            let Stmt::Let {
+                name, ty, value, ..
+            } = stmt
+            else {
                 return None;
             };
+            let int_sk = ty
+                .as_ref()
+                .and_then(|t| sub.resolve_base_scalar(t))
+                .filter(|s| s.is_int())
+                .or_else(|| sub.expr_int_scalar_kind(value, self_var));
             let abs = sub.eval_abs_int(value, self_var);
             let bm = sub.eval_bit_mask(value, self_var);
             let pack = sub
@@ -150,6 +160,9 @@ impl L0Env {
                 .filter(|p| !p.mentions_var(name));
             sub.remove_var_and_fields(name);
             sub.set_int(name.clone(), abs);
+            if let Some(sk) = int_sk {
+                sub.int_kinds.insert(name.clone(), sk);
+            }
             if let Some((m, p)) = bm {
                 sub.set_bit_mask(name.clone(), m, p);
             }
@@ -461,7 +474,7 @@ impl L0Env {
             });
         }
 
-        // 4. Shifted segment `val << k` (supports `k in 0..=62`).
+        // 4. Shifted segment `val << k` (supports `k in 0..bits`, `k <= 62`, without wrapping operand width).
         if let ExprKind::Binary {
             op: BinOp::Shl,
             left: val_expr,
@@ -471,10 +484,19 @@ impl L0Env {
             let Some(k_i) = self.eval_const_int(shift_expr, self_var) else {
                 return false;
             };
-            if !(0..=62).contains(&k_i) {
+            let Some(val_sk) = self.expr_int_scalar_kind(val_expr, self_var) else {
+                return false;
+            };
+            let bits = val_sk.bit_width();
+            if k_i < 0 || k_i >= i128::from(bits) || k_i > 62 {
                 return false;
             }
             let k = k_i as u32;
+            let max_nonneg: u64 = if val_sk.is_unsigned() {
+                val_sk.max_i128().unwrap_or(0).min(i64::MAX as i128) as u64
+            } else {
+                (1u64 << (bits - 1)) - 1
+            };
             let val_expr_unwrapped = Self::unwrap_transparent_block(val_expr);
             if let ExprKind::Int(c) = &val_expr_unwrapped.kind {
                 if *c < 0 {
@@ -484,7 +506,7 @@ impl L0Env {
                 if cu == 0 {
                     return true;
                 }
-                if cu > (i64::MAX as u64) >> k {
+                if cu > (max_nonneg >> k) {
                     return false;
                 }
                 let shifted = cu << k;
@@ -500,7 +522,7 @@ impl L0Env {
             else {
                 return false;
             };
-            if val_poss > (i64::MAX as u64) >> k {
+            if val_poss > (max_nonneg >> k) {
                 return false;
             }
             let val_iv = self.eval_abs_int(val_expr_unwrapped, self_var).interval;
@@ -748,26 +770,45 @@ impl L0Env {
                 }
                 let k = k_i as u32;
                 let left_unwrapped = Self::unwrap_transparent_block(left);
-                // Case 1: Sign-extension identity `(x << s) >> s == x` when `x` fits in signed `w = 64 - s` bits.
+                // Case 1: Sign/zero-extension identity `(x << s) >> s == x` at exact operand width `bits`:
+                // - signed `bits`: `x` must fit in signed `w = bits - s` bits (`[-2^(w-1), 2^(w-1)-1]`)
+                // - unsigned `bits`: `x` must fit in unsigned `w = bits - s` bits (`[0, 2^w - 1]`)
+                // Never assume 64-bit width when `x` is narrow (e.g. `Int8`: `64 << 1 == -128`, `>> 1 == -64 != 64`)
+                // or when `x`'s scalar width is unknown!
                 if let ExprKind::Binary {
                     op: BinOp::Shl,
                     left: inner_x,
                     right: shl_amt,
                 } = &left_unwrapped.kind
                     && self.eval_const_int(shl_amt, self_var) == Some(k_i)
+                    && let Some(sk) = self.expr_int_scalar_kind(inner_x, self_var)
                 {
-                    let w = 64u32 - k;
-                    let half = 1i128 << (w - 1);
-                    let x_iv = self.eval_abs_int(inner_x, self_var).interval;
-                    if x_iv.min >= -half && x_iv.max <= half - 1 {
-                        return Some(BitUnpackWitness {
-                            unpacked: inner_x.as_ref().clone(),
-                            proof: BitUnpackProof::SignExtIdentity {
-                                width: w,
-                                x_lo: x_iv.min,
-                                x_hi: x_iv.max,
-                            },
-                        });
+                    let bits = sk.bit_width();
+                    if k < bits {
+                        let w = bits - k;
+                        let signed = !sk.is_unsigned();
+                        let x_iv = self.eval_abs_int(inner_x, self_var).interval;
+                        let fits = if x_iv.is_unbounded_min() || x_iv.is_unbounded_max() {
+                            false
+                        } else if signed {
+                            let half = 1i128 << (w - 1);
+                            x_iv.min >= -half && x_iv.max <= half - 1
+                        } else {
+                            let umax = (1i128 << w) - 1;
+                            x_iv.min >= 0 && x_iv.max <= umax
+                        };
+                        if fits {
+                            return Some(BitUnpackWitness {
+                                unpacked: inner_x.as_ref().clone(),
+                                proof: BitUnpackProof::SignExtIdentity {
+                                    bits,
+                                    signed,
+                                    width: w,
+                                    x_lo: x_iv.min,
+                                    x_hi: x_iv.max,
+                                },
+                            });
+                        }
                     }
                 }
                 if k > 62 {

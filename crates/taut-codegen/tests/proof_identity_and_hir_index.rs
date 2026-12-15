@@ -1192,3 +1192,77 @@ pub fn run_hir_dispatch() Int {
         assert_eq!(taut_rt::perceus::snapshot_stats().live_objects, 0);
     }
 }
+
+#[test]
+fn p0_08_inline_proof_block_preserves_runtime_side_effects_while_erasing_pure_proof_fn() {
+    let src = r#"
+import std.proof
+
+pub proof fn pure_erased_thm() {
+    proof { trivial }
+}
+
+pub fn emit() Int {
+    proof { trivial }
+    print("observable")
+    42
+}
+
+pub fn main() Int {
+    emit()
+}
+"#;
+    let prog = parse(src).expect("parse P0-08 runtime+proof program");
+    let rep = check_program(&prog);
+    assert!(
+        rep.ok,
+        "P0-08 program must verify cleanly: {:?}",
+        rep.diagnostics
+    );
+    let hir = rep.verified_hir().expect("verified_hir");
+    let ghost_plan = hir.ghost_plan.as_ref().expect("ghost_plan");
+    assert!(
+        ghost_plan.erased_spec_fns.contains("pure_erased_thm"),
+        "pure `proof fn` must be erased to 0 bytes"
+    );
+    assert!(
+        !ghost_plan.erased_spec_fns.contains("emit"),
+        "runtime fn with inline `proof {{ trivial }}` MUST NOT be erased"
+    );
+
+    // Lower via Pass-5 ghost erasure -> pure_erased_thm is removed, `emit` and `println("observable")` survive!
+    let prepared = prepare_program_for_codegen_with_hir(
+        &prog,
+        Some(&rep.mir.infallible_casts),
+        Some(hir),
+        |_| Ok(()),
+    )
+    .expect("lower P0-08 program");
+    assert!(
+        !prepared
+            .program
+            .items
+            .iter()
+            .any(|it| matches!(it, taut_syntax::Item::Fn(f) if f.name == "pure_erased_thm")),
+        "pure_erased_thm MUST be completely erased from lowered AST"
+    );
+    assert!(
+        prepared
+            .program
+            .items
+            .iter()
+            .any(|it| matches!(it, taut_syntax::Item::Fn(f) if f.name == "emit")),
+        "emit MUST remain in lowered AST"
+    );
+
+    // Execute lowered MIR and assert `"observable"` is actually printed and `42` returned!
+    let mir_prog = lower_program_to_ssa_mir(&prepared.program, &rep.mir.to_mir_hints());
+    let (val, out) = taut_mir::eval_mir_fn_with_output(&mir_prog, "main", &[])
+        .expect("MIR exec main");
+    assert_eq!(format!("{:?}", val), "Int(42)");
+    assert!(
+        out.iter().any(|line| line.contains("observable")),
+        "P0-08: `println(\"observable\")` after `proof {{ trivial }}` MUST execute at runtime! Got output: {:?}",
+        out
+    );
+}

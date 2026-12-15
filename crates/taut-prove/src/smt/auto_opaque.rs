@@ -527,68 +527,94 @@ impl SmtQuery {
         let mut scope_vars: BTreeSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
         scope_vars.insert("result".into());
 
+        let mut fn_int_kinds = (*self.const_int_kinds).clone();
+        fn_int_kinds.extend(collect_fn_param_int_kinds(f, &self.type_aliases));
+        let mut fn_elem_kinds: BTreeMap<String, taut_syntax::ScalarKind> = f
+            .params
+            .iter()
+            .filter_map(|p| {
+                resolve_smt_elem_scalar_kind(&p.ty, &self.type_aliases)
+                    .map(|esk| (p.name.clone(), esk))
+            })
+            .collect();
+        let mut ens_int_kinds = fn_int_kinds.clone();
+        if let Some(rt) = f.ret_ty.as_ref() {
+            if let Some(sk) = resolve_smt_scalar_kind(rt, &self.type_aliases).filter(|s| s.is_int())
+            {
+                ens_int_kinds.insert("result".into(), sk);
+                ens_int_kinds.insert(call_term.clone(), sk);
+            } else if let Some(esk) = resolve_smt_elem_scalar_kind(rt, &self.type_aliases) {
+                fn_elem_kinds.insert("result".into(), esk);
+                fn_elem_kinds.insert(call_term.clone(), esk);
+            }
+        }
+
         let mut all_reqs_ok = true;
         with_active_adt_registry(&self.adt_registry, || {
             with_active_bool_vars(&param_bool_vars, || {
-                for (pname, pred) in &param_refinements {
-                    if expr_mentions_fn_or_old(pred, &f.name)
-                        || self.find_undefined_callee(pred).is_some()
-                    {
-                        all_reqs_ok = false;
-                        return;
-                    }
-                    let mut psub = BTreeMap::new();
-                    psub.insert("self".into(), pname.clone());
-                    let canon = self.canonicalize_expr_calls_with_subst(pred, &psub);
-                    if !self.expr_uses_only_scope_vars(&canon, &scope_vars, &psub, emitted_fns) {
-                        all_reqs_ok = false;
-                        return;
-                    }
-                    match encode_expr_with_float_env_and_aliases(
-                        &canon,
-                        &psub,
-                        &param_vars,
-                        &ffns,
-                        &fps,
-                        &self.type_aliases,
-                        default_fp,
-                    ) {
-                        Ok(s) => req_terms.push(coerce_smt_term_to_bool(&canon, s)),
-                        Err(_) => {
-                            all_reqs_ok = false;
-                            return;
+                with_active_int_var_kinds(&fn_int_kinds, || {
+                    with_active_elem_int_kinds(&fn_elem_kinds, || {
+                        for (pname, pred) in &param_refinements {
+                            if expr_mentions_fn_or_old(pred, &f.name)
+                                || self.find_undefined_callee(pred).is_some()
+                            {
+                                all_reqs_ok = false;
+                                return;
+                            }
+                            let mut psub = BTreeMap::new();
+                            psub.insert("self".into(), pname.clone());
+                            let canon = self.canonicalize_expr_calls_with_subst(pred, &psub);
+                            if !self.expr_uses_only_scope_vars(&canon, &scope_vars, &psub, emitted_fns) {
+                                all_reqs_ok = false;
+                                return;
+                            }
+                            match encode_expr_with_float_env_and_aliases(
+                                &canon,
+                                &psub,
+                                &param_vars,
+                                &ffns,
+                                &fps,
+                                &self.type_aliases,
+                                default_fp,
+                            ) {
+                                Ok(s) => req_terms.push(coerce_smt_term_to_bool(&canon, s)),
+                                Err(_) => {
+                                    all_reqs_ok = false;
+                                    return;
+                                }
+                            }
                         }
-                    }
-                }
-                let empty_subst = BTreeMap::new();
-                for req in &f.requires {
-                    if expr_mentions_fn_or_old(req, &f.name)
-                        || self.find_undefined_callee(req).is_some()
-                    {
-                        all_reqs_ok = false;
-                        return;
-                    }
-                    let canon = self.canonicalize_expr_calls_with_subst(req, &empty_subst);
-                    if !self.expr_uses_only_scope_vars(&canon, &scope_vars, &empty_subst, emitted_fns) {
-                        all_reqs_ok = false;
-                        return;
-                    }
-                    match encode_expr_with_float_env_and_aliases(
-                        &canon,
-                        &empty_subst,
-                        &param_vars,
-                        &ffns,
-                        &fps,
-                        &self.type_aliases,
-                        default_fp,
-                    ) {
-                        Ok(s) => req_terms.push(coerce_smt_term_to_bool(&canon, s)),
-                        Err(_) => {
-                            all_reqs_ok = false;
-                            return;
+                        let empty_subst = BTreeMap::new();
+                        for req in &f.requires {
+                            if expr_mentions_fn_or_old(req, &f.name)
+                                || self.find_undefined_callee(req).is_some()
+                            {
+                                all_reqs_ok = false;
+                                return;
+                            }
+                            let canon = self.canonicalize_expr_calls_with_subst(req, &empty_subst);
+                            if !self.expr_uses_only_scope_vars(&canon, &scope_vars, &empty_subst, emitted_fns) {
+                                all_reqs_ok = false;
+                                return;
+                            }
+                            match encode_expr_with_float_env_and_aliases(
+                                &canon,
+                                &empty_subst,
+                                &param_vars,
+                                &ffns,
+                                &fps,
+                                &self.type_aliases,
+                                default_fp,
+                            ) {
+                                Ok(s) => req_terms.push(coerce_smt_term_to_bool(&canon, s)),
+                                Err(_) => {
+                                    all_reqs_ok = false;
+                                    return;
+                                }
+                            }
                         }
-                    }
-                }
+                    });
+                });
             });
         });
         if !all_reqs_ok {
@@ -601,46 +627,50 @@ impl SmtQuery {
 
         with_active_adt_registry(&self.adt_registry, || {
             with_active_bool_vars(&param_bool_vars, || {
-                for ens in &f.ensures {
-                    if expr_mentions_fn_or_old(ens, &f.name)
-                        || self.find_undefined_callee(ens).is_some()
-                    {
-                        continue;
-                    }
-                    let canon = self.canonicalize_expr_calls_with_subst(ens, &ens_subst);
-                    if !self.expr_uses_only_scope_vars(&canon, &scope_vars, &ens_subst, emitted_fns) {
-                        continue;
-                    }
-                    let Ok(ens_s) = encode_expr_with_float_env_and_aliases(
-                        &canon,
-                        &ens_subst,
-                        &param_vars,
-                        &ffns,
-                        &fps,
-                        &self.type_aliases,
-                        default_fp,
-                    ) else {
-                        continue;
-                    };
-                    let ens_b = coerce_smt_term_to_bool(&canon, ens_s);
-                    let body = if req_terms.is_empty() {
-                        ens_b
-                    } else if req_terms.len() == 1 {
-                        format!("(=> {} {})", req_terms[0], ens_b)
-                    } else {
-                        format!("(=> (and {}) {})", req_terms.join(" "), ens_b)
-                    };
-                    if param_decls.is_empty() {
-                        axioms.push(format!("(assert {})\n", body));
-                    } else {
-                        axioms.push(format!(
-                            "(assert (forall ({}) (! {} :pattern ({}))))\n",
-                            param_decls.join(" "),
-                            body,
-                            call_term
-                        ));
-                    }
-                }
+                with_active_int_var_kinds(&ens_int_kinds, || {
+                    with_active_elem_int_kinds(&fn_elem_kinds, || {
+                        for ens in &f.ensures {
+                            if expr_mentions_fn_or_old(ens, &f.name)
+                                || self.find_undefined_callee(ens).is_some()
+                            {
+                                continue;
+                            }
+                            let canon = self.canonicalize_expr_calls_with_subst(ens, &ens_subst);
+                            if !self.expr_uses_only_scope_vars(&canon, &scope_vars, &ens_subst, emitted_fns) {
+                                continue;
+                            }
+                            let Ok(ens_s) = encode_expr_with_float_env_and_aliases(
+                                &canon,
+                                &ens_subst,
+                                &param_vars,
+                                &ffns,
+                                &fps,
+                                &self.type_aliases,
+                                default_fp,
+                            ) else {
+                                continue;
+                            };
+                            let ens_b = coerce_smt_term_to_bool(&canon, ens_s);
+                            let body = if req_terms.is_empty() {
+                                ens_b
+                            } else if req_terms.len() == 1 {
+                                format!("(=> {} {})", req_terms[0], ens_b)
+                            } else {
+                                format!("(=> (and {}) {})", req_terms.join(" "), ens_b)
+                            };
+                            if param_decls.is_empty() {
+                                axioms.push(format!("(assert {})\n", body));
+                            } else {
+                                axioms.push(format!(
+                                    "(assert (forall ({}) (! {} :pattern ({}))))\n",
+                                    param_decls.join(" "),
+                                    body,
+                                    call_term
+                                ));
+                            }
+                        }
+                    });
+                });
             });
         });
         axioms

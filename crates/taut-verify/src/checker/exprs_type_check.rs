@@ -1,6 +1,7 @@
 use super::*;
 
 impl CheckerCtx {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn check_expr_satisfies_type(
         &mut self,
         expr: &Expr,
@@ -8,6 +9,7 @@ impl CheckerCtx {
         env: &L0Env,
         smt_int_vars: &BTreeSet<String>,
         smt_premises: &[(Expr, BTreeMap<String, String>)],
+        var_types: &BTreeMap<String, TypeExpr>,
         context: &str,
         span: Span,
     ) {
@@ -26,6 +28,7 @@ impl CheckerCtx {
                             env,
                             smt_int_vars,
                             smt_premises,
+                            var_types,
                             &format!("tuple element #{} of {}", idx, context),
                             e.span,
                         );
@@ -43,6 +46,7 @@ impl CheckerCtx {
                                 env,
                                 smt_int_vars,
                                 smt_premises,
+                                var_types,
                                 &format!("array element #{} of {}", idx, context),
                                 e.span,
                             );
@@ -55,6 +59,7 @@ impl CheckerCtx {
                             env,
                             smt_int_vars,
                             smt_premises,
+                            var_types,
                             &format!("array repeat element of {}", context),
                             value.span,
                         );
@@ -85,6 +90,7 @@ impl CheckerCtx {
                                 env,
                                 smt_int_vars,
                                 smt_premises,
+                                var_types,
                                 context,
                                 tail.span,
                             );
@@ -96,6 +102,14 @@ impl CheckerCtx {
                     for arm in arms {
                         let mut arm_env = env.clone();
                         let mut arm_prems = smt_premises.to_vec();
+                        let mut arm_vt = var_types.clone();
+                        let mut arm_bound = BTreeSet::new();
+                        for pat in &arm.patterns {
+                            collect_pattern_bindings(pat, &mut arm_bound);
+                        }
+                        for b in &arm_bound {
+                            arm_vt.remove(b);
+                        }
                         if let Some(g) = &arm.guard {
                             let mut gmuts = BTreeSet::new();
                             self.collect_mutated_targets_in_expr_opt(g, None, &mut gmuts);
@@ -112,6 +126,7 @@ impl CheckerCtx {
                             &arm_env,
                             smt_int_vars,
                             &arm_prems,
+                            &arm_vt,
                             context,
                             arm.body.span,
                         );
@@ -154,6 +169,7 @@ impl CheckerCtx {
                                     &then_env,
                                     smt_int_vars,
                                     &then_prems,
+                                    var_types,
                                     context,
                                     tt.span,
                                 );
@@ -165,6 +181,7 @@ impl CheckerCtx {
                             &else_env,
                             smt_int_vars,
                             &else_prems,
+                            var_types,
                             context,
                             eb.span,
                         );
@@ -179,6 +196,7 @@ impl CheckerCtx {
                             env,
                             smt_int_vars,
                             smt_premises,
+                            var_types,
                             &format!("list element #{} of {}", idx, context),
                             e.span,
                         );
@@ -210,6 +228,7 @@ impl CheckerCtx {
                                     env,
                                     smt_int_vars,
                                     smt_premises,
+                                    var_types,
                                     &format!("element of {}", context),
                                     args[1].value.span,
                                 );
@@ -226,6 +245,7 @@ impl CheckerCtx {
                                     env,
                                     smt_int_vars,
                                     smt_premises,
+                                    var_types,
                                     &format!("`Some` payload of {}", context),
                                     args[0].value.span,
                                 );
@@ -242,6 +262,7 @@ impl CheckerCtx {
                                     env,
                                     smt_int_vars,
                                     smt_premises,
+                                    var_types,
                                     &format!("`Ok` payload of {}", context),
                                     args[0].value.span,
                                 );
@@ -257,6 +278,7 @@ impl CheckerCtx {
                                     env,
                                     smt_int_vars,
                                     smt_premises,
+                                    var_types,
                                     &format!("`Err` payload of {}", context),
                                     args[0].value.span,
                                 );
@@ -283,6 +305,7 @@ impl CheckerCtx {
                                             env,
                                             smt_int_vars,
                                             smt_premises,
+                                            var_types,
                                             &format!(
                                                 "`{}.{}` field #{} of {}",
                                                 name, cname, idx, context
@@ -411,6 +434,7 @@ impl CheckerCtx {
                         &then_env,
                         smt_int_vars,
                         &then_prems,
+                        var_types,
                         context,
                         span,
                     );
@@ -420,6 +444,7 @@ impl CheckerCtx {
                         &else_env,
                         smt_int_vars,
                         &else_prems,
+                        var_types,
                         context,
                         span,
                     );
@@ -462,6 +487,10 @@ impl CheckerCtx {
                                 .cloned()
                                 .collect()
                         };
+                        let mut inner_vt = var_types.clone();
+                        for s in &invalidated {
+                            inner_vt.remove(s);
+                        }
                         let diag_before = self.acc.diagnostics.len();
                         let proofs_before = self.acc.proofs.len();
                         self.check_expr_satisfies_type(
@@ -470,6 +499,7 @@ impl CheckerCtx {
                             &inner_env,
                             smt_int_vars,
                             &inner_prems,
+                            &inner_vt,
                             context,
                             span,
                         );
@@ -512,12 +542,17 @@ impl CheckerCtx {
                                     .cloned()
                                     .collect()
                             };
+                        let mut arm_vt = var_types.clone();
+                        for b in &bound {
+                            arm_vt.remove(b);
+                        }
                         self.check_expr_satisfies_type(
                             &arm.body,
                             ty,
                             &arm_env,
                             smt_int_vars,
                             &arm_prems,
+                            &arm_vt,
                             context,
                             span,
                         );
@@ -864,8 +899,15 @@ impl CheckerCtx {
                                 for (p, ra) in fdecl.params.iter().zip(resolved.iter()) {
                                     map.insert(p.name.clone(), ra.arg.value.clone());
                                 }
+                                let fdecl_nc = non_callable_idents_from_fn_decl(&fdecl);
+                                let caller_nc = non_callable_idents_from_type_map(var_types);
                                 for ens in &fdecl.ensures {
-                                    let inst = substitute_expr_idents(ens, &map);
+                                    let inst = substitute_expr_idents_with_non_callable_env(
+                                        ens,
+                                        &map,
+                                        &fdecl_nc,
+                                        &caller_nc,
+                                    );
                                     call_env.assume_expr(&inst, None);
                                     extra_smt_premises.push((inst, BTreeMap::new()));
                                 }
@@ -1146,6 +1188,7 @@ impl CheckerCtx {
             // Check unknown & missing required fields + field type compatibility!
             let provided_names: BTreeSet<&str> =
                 fields.iter().map(|(n, _)| n.as_str()).collect();
+            let mut bf_width_failed: BTreeSet<String> = BTreeSet::new();
             for (fname, fval) in fields {
                 if let Some(fdecl) = rec.fields.iter().find(|f| f.name == *fname) {
                     self.check_record_field_visible(&rec, fdecl, fval.span);
@@ -1170,25 +1213,26 @@ impl CheckerCtx {
                             notes: vec![],
                             counterexample: BTreeMap::new(),
                         });
+                        if fdecl.bit_width.is_some() {
+                            bf_width_failed.insert(fname.clone());
+                        }
                     } else if let Some(bw) = fdecl.bit_width {
                         if !self.is_bool_ty(&expected_fty) {
-                            let max_v = if bw >= 64 {
-                                u64::MAX as i128
-                            } else {
-                                ((1u64 << bw) - 1) as i128
-                            };
                             let abs = self.eval_checked_expr_abs_int(fval, env);
-                            if abs.interval.max < 0 || abs.interval.min > max_v {
-                                self.acc.diagnostics.push(Diagnostic {
-                                    code: "E0410".into(),
-                                    message: format!(
-                                        "bitfield `{}.{}` ({}-bit) value out of range 0..={}",
-                                        rec.name, fname, bw, max_v
-                                    ),
-                                    span: fval.span,
-                                    notes: vec![],
-                                    counterexample: BTreeMap::new(),
-                                });
+                            let wok = self.prove_bitfield_width_fit(
+                                &rec.name,
+                                fname,
+                                bw,
+                                &expected_fty,
+                                fval,
+                                abs,
+                                env,
+                                smt_int_vars,
+                                smt_premises,
+                                fval.span,
+                            );
+                            if !wok {
+                                bf_width_failed.insert(fname.clone());
                             }
                         }
                     }
@@ -1204,7 +1248,34 @@ impl CheckerCtx {
             }
             for fdecl in &rec.fields {
                 if !provided_names.contains(fdecl.name.as_str()) {
-                    if fdecl.default.is_none() {
+                    if let Some(def_expr) = &fdecl.default {
+                        self.check_record_field_visible(&rec, fdecl, span);
+                        if let Some(bw) = fdecl.bit_width
+                            && !self.is_bool_ty(&fdecl.ty)
+                        {
+                            let expected_fty = if rsubst.is_empty() {
+                                fdecl.ty.clone()
+                            } else {
+                                subst_type_expr(&fdecl.ty, &rsubst)
+                            };
+                            let abs = self.eval_checked_expr_abs_int(def_expr, env);
+                            let wok = self.prove_bitfield_width_fit(
+                                &rec.name,
+                                &fdecl.name,
+                                bw,
+                                &expected_fty,
+                                def_expr,
+                                abs,
+                                env,
+                                smt_int_vars,
+                                smt_premises,
+                                def_expr.span,
+                            );
+                            if !wok {
+                                bf_width_failed.insert(fdecl.name.clone());
+                            }
+                        }
+                    } else {
                         self.acc.diagnostics.push(Diagnostic {
                             code: "E0204".into(),
                             message: format!(
@@ -1215,17 +1286,17 @@ impl CheckerCtx {
                             notes: vec![],
                             counterexample: BTreeMap::new(),
                         });
-                    } else {
-                        self.check_record_field_visible(&rec, fdecl, span);
                     }
                 }
             }
             self.check_record_construction(
                 &rec,
                 fields,
+                &bf_width_failed,
                 env,
                 smt_int_vars,
                 smt_premises,
+                var_types,
                 span,
             );
         } else if let Some(bf) = self.defs.bitfields.get(name).cloned() {

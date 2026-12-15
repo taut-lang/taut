@@ -126,12 +126,22 @@ pub enum KernelRule {
         sum_lo: i64,
         sum_hi: i64,
     },
-    /// Proves modular congruence `(r1 + r2) mod modulus == r_out mod modulus` (e.g. Odd + Odd = Even).
+    /// Proves truncating modular remainder `(a + b) % modulus == r_out` from non-circular premises:
+    /// - Non-trivial additive decomposition (`r1 != 0 && r2 != 0`) with sign-compatible dividend
+    ///   bounds (`r_out > 0 => dividend_lo >= 0`, `r_out < 0 => dividend_hi <= 0`), OR
+    /// - Exact constant dividend (`dividend_lo == Some(v) && dividend_hi == Some(v)` with `v % modulus == r_out`), OR
+    /// - Universal mod-1 identity (`modulus == 1 && r_out == 0`).
+    /// Circular identity placeholders (`r1 == 0 || r2 == 0` without concrete constant dividend bounds)
+    /// are strictly rejected (D-11).
     CongruenceAdd {
         modulus: i64,
         r1: i64,
         r2: i64,
         r_out: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dividend_lo: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dividend_hi: Option<i64>,
     },
     /// Proves exact linear inequality `sum(coeffs[i] * lhs_vals[i]) <cmp> rhs_bound`.
     LinearCombination {
@@ -250,12 +260,17 @@ pub struct KernelProofBundle {
     /// Total `ProofTier::L0Fast` obligations observed during verification.
     #[serde(default)]
     pub total_l0_obligations: usize,
-    /// Concrete L0 certificates backed by an independently kernel-verified witness (Farkas/BV/EUF/RUP/algebraic).
+    /// Concrete L0 certificates backed by an independently kernel-verified witness (1-to-1 primary matched).
     #[serde(default)]
     pub certified_l0_obligations: usize,
     /// L0 obligations without an extracted concrete kernel witness (honestly reported, NEVER fabricated!).
     #[serde(default)]
     pub uncertified_l0_obligations: usize,
+    /// Auxiliary/extra kernel-verified L0 witnesses beyond 1-to-1 primary obligation matches
+    /// (e.g. secondary `nsw` overflow/sub-goal witnesses). Tracked separately so they NEVER inflate
+    /// `certified_l0_obligations`.
+    #[serde(default)]
+    pub auxiliary_l0_witnesses: usize,
     /// Exact 1-to-1 matched primary `ProofTier::L0Fast` obligations (<= `total_l0_obligations`, never inflated by auxiliary `nsw` witnesses).
     #[serde(default)]
     pub primary_l0_matched: usize,
@@ -283,6 +298,7 @@ impl KernelProofBundle {
             total_l0_obligations: certified_l0_obligations,
             certified_l0_obligations,
             uncertified_l0_obligations: 0,
+            auxiliary_l0_witnesses: 0,
             primary_l0_matched: certified_l0_obligations,
             primary_l0_unmatched: 0,
             smt_obligations,
@@ -369,18 +385,78 @@ pub fn verify_kernel_rule(rule: &KernelRule, cert_dir: Option<&Path>) -> Result<
             r1,
             r2,
             r_out,
+            dividend_lo,
+            dividend_hi,
         } => {
             if *modulus <= 0 {
                 return Err(format!("invalid non-positive modulus {}", modulus));
             }
             let m = i128::from(*modulus);
+            let ro = i128::from(*r_out);
+            if ro <= -m || ro >= m {
+                return Err(format!(
+                    "CongruenceAdd failed: remainder {} out of canonical truncating range (-{}, {})",
+                    r_out, modulus, modulus
+                ));
+            }
+            if let (Some(lo), Some(hi)) = (*dividend_lo, *dividend_hi)
+                && lo > hi
+            {
+                return Err(format!(
+                    "CongruenceAdd failed: inverted dividend bounds [{}, {}]",
+                    lo, hi
+                ));
+            }
+            // Truncating `%` sign soundness: non-zero remainders require explicit dividend sign bounds!
+            if ro > 0 && !dividend_lo.is_some_and(|lo| lo >= 0) {
+                return Err(format!(
+                    "CongruenceAdd failed: positive truncating remainder {} requires non-negative dividend_lo >= 0",
+                    r_out
+                ));
+            }
+            if ro < 0 && !dividend_hi.is_some_and(|hi| hi <= 0) {
+                return Err(format!(
+                    "CongruenceAdd failed: negative truncating remainder {} requires non-positive dividend_hi <= 0",
+                    r_out
+                ));
+            }
+            let exact_dividend = match (*dividend_lo, *dividend_hi) {
+                (Some(lo), Some(hi)) if lo == hi => Some(i128::from(lo)),
+                _ => None,
+            };
             let sum = i128::from(*r1)
                 .checked_add(i128::from(*r2))
                 .ok_or_else(|| "i128 overflow in CongruenceAdd".to_string())?;
-            if sum.rem_euclid(m) != i128::from(*r_out).rem_euclid(m) {
+            if let Some(v) = exact_dividend {
+                if v % m != ro {
+                    return Err(format!(
+                        "CongruenceAdd failed: exact dividend {} % {} = {} != {}",
+                        v, modulus, v % m, r_out
+                    ));
+                }
+                if sum.rem_euclid(m) != ro.rem_euclid(m) {
+                    return Err(format!(
+                        "CongruenceAdd failed: ({} + {}) != {} (mod {})",
+                        r1, r2, r_out, modulus
+                    ));
+                }
+                return Ok(());
+            }
+            if m == 1 && ro == 0 {
+                return Ok(());
+            }
+            // Reject circular placeholder certificates where either addend is congruent to `0 (mod m)`
+            // without exact constant dividend evidence (D-11)!
+            if i128::from(*r1).rem_euclid(m) == 0 || i128::from(*r2).rem_euclid(m) == 0 {
                 return Err(format!(
-                    "CongruenceAdd failed: ({} + {}) mod {} != {}",
-                    r1, r2, modulus, r_out
+                    "CongruenceAdd rejected: circular identity witness ({} + {} == {} mod {}) without exact dividend bounds (D-11)",
+                    r1, r2, r_out, modulus
+                ));
+            }
+            if sum.rem_euclid(m) != ro.rem_euclid(m) {
+                return Err(format!(
+                    "CongruenceAdd failed: ({} + {}) != {} (mod {})",
+                    r1, r2, r_out, modulus
                 ));
             }
             Ok(())
@@ -668,7 +744,7 @@ pub fn build_kernel_proof_bundle_with_witnesses(
             next_id += 1;
         }
     }
-    let certified_l0_obligations = certs.len();
+    let total_l0_witnesses = certs.len();
     let mut primary_l0_matched = 0usize;
     for p in proofs.iter().filter(|p| matches!(p.tier, ProofTier::L0Fast)) {
         if let Some(cnt) = witness_counts.get_mut(&p.obligation) {
@@ -679,6 +755,12 @@ pub fn build_kernel_proof_bundle_with_witnesses(
         }
     }
     let primary_l0_unmatched = total_l0_obligations.saturating_sub(primary_l0_matched);
+    // Derive primary certification strictly from 1-to-1 matched obligations; track any extra
+    // witnesses (duplicate or auxiliary sub-goal witnesses) separately so primary coverage is
+    // never overstated!
+    let certified_l0_obligations = primary_l0_matched;
+    let uncertified_l0_obligations = primary_l0_unmatched;
+    let auxiliary_l0_witnesses = total_l0_witnesses.saturating_sub(primary_l0_matched);
 
     for sc in smt_certs {
         let prefix = &sc.sha256[..12.min(sc.sha256.len())];
@@ -696,9 +778,6 @@ pub fn build_kernel_proof_bundle_with_witnesses(
         next_id += 1;
     }
     let smt_obligations = smt_certs.len();
-    // NEVER fabricate dummy placeholder witnesses for unbacked `ProofTier::L0Fast` records:
-    // any L0 obligation without a concrete extracted witness is transparently counted as uncertified.
-    let uncertified_l0_obligations = total_l0_obligations.saturating_sub(certified_l0_obligations);
 
     KernelProofBundle {
         format: KERNEL_PROOF_FORMAT.to_string(),
@@ -706,6 +785,7 @@ pub fn build_kernel_proof_bundle_with_witnesses(
         total_l0_obligations,
         certified_l0_obligations,
         uncertified_l0_obligations,
+        auxiliary_l0_witnesses,
         primary_l0_matched,
         primary_l0_unmatched,
         smt_obligations,

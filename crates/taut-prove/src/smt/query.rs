@@ -1,102 +1,6 @@
 use super::*;
 
 impl SmtQuery {
-    pub fn new(pure_fns: impl Into<Arc<BTreeMap<String, FnDecl>>>) -> Self {
-        Self {
-            pure_fns: pure_fns.into(),
-            pure_fn_overloads: Arc::new(BTreeMap::new()),
-            type_aliases: Arc::new(BTreeMap::new()),
-            precomputed_float_fns: None,
-            precomputed_fn_param_sorts: None,
-            revealed_fns: BTreeSet::new(),
-            auto_opaque_fns: BTreeSet::new(),
-            no_auto_opaque_fns: BTreeSet::new(),
-            uninterpreted_rec_fns: BTreeSet::new(),
-            adt_registry: Arc::new(SmtAdtRegistry::default()),
-            adt_vars: BTreeMap::new(),
-            vars: BTreeMap::new(),
-            uint64_vars: BTreeSet::new(),
-            const_ints: Arc::new(BTreeMap::new()),
-            bitfields: Arc::new(BTreeMap::new()),
-            premises: Vec::new(),
-            goal: "true".into(),
-            raw_premises: Vec::new(),
-            raw_bindings: Vec::new(),
-            raw_goal: None,
-            rlimit: 500_000,
-            speculative: false,
-            allow_concrete_probe: true,
-            dropped_premise: false,
-        }
-    }
-
-    /// Runs the 100%-sound, zero-Z3 concrete counterexample probe over pure Int/Bool queries.
-    /// Returns `None` whenever any premise was dropped or outside the pure Int/Bool fragment.
-    pub fn try_probe_counterexample(&self) -> Option<BTreeMap<String, String>> {
-        probe::try_probe_smt_counterexample(self)
-    }
-
-    pub fn with_type_aliases(
-        mut self,
-        type_aliases: impl Into<Arc<BTreeMap<String, TypeAliasDecl>>>,
-    ) -> Self {
-        self.type_aliases = type_aliases.into();
-        self
-    }
-
-    pub fn with_pure_fn_overloads(
-        mut self,
-        pure_fn_overloads: impl Into<Arc<BTreeMap<String, Vec<String>>>>,
-    ) -> Self {
-        self.pure_fn_overloads = pure_fn_overloads.into();
-        self
-    }
-
-    pub fn with_precomputed_sorts(
-        mut self,
-        float_fns: Arc<BTreeMap<String, SmtSort>>,
-        fn_param_sorts: Arc<BTreeMap<String, Vec<SmtSort>>>,
-    ) -> Self {
-        self.precomputed_float_fns = Some(float_fns);
-        self.precomputed_fn_param_sorts = Some(fn_param_sorts);
-        self
-    }
-
-    pub fn with_revealed_fns(mut self, revealed: BTreeSet<String>) -> Self {
-        self.revealed_fns = revealed;
-        self
-    }
-
-    pub fn with_uninterpreted_rec_fns(mut self, rec_fns: BTreeSet<String>) -> Self {
-        self.uninterpreted_rec_fns = rec_fns;
-        self
-    }
-
-    pub fn with_adt_registry(mut self, adt_registry: Arc<SmtAdtRegistry>) -> Self {
-        self.adt_registry = adt_registry;
-        self
-    }
-
-    pub fn with_const_ints(mut self, const_ints: impl Into<Arc<BTreeMap<String, i64>>>) -> Self {
-        self.const_ints = const_ints.into();
-        self
-    }
-
-    pub fn with_bitfields(
-        mut self,
-        bitfields: impl Into<Arc<BTreeMap<String, taut_syntax::layout::BitfieldLayout>>>,
-    ) -> Self {
-        self.bitfields = bitfields.into();
-        self
-    }
-
-    pub fn mark_uint64_var(&mut self, name: impl Into<String>) {
-        self.uint64_vars.insert(name.into());
-    }
-
-    pub fn declare_adt(&mut self, name: impl Into<String>, enum_name: impl Into<String>) {
-        self.adt_vars.insert(name.into(), enum_name.into());
-    }
 
     /// Asserts the exact one-step defining unfolding equation for a well-founded recursive
     /// pure function `fn_name` at `arg_exprs`:
@@ -119,20 +23,20 @@ impl SmtQuery {
         let fps = self.fn_param_sorts();
         let empty_subst = BTreeMap::new();
         let mut enc_args = Vec::with_capacity(arg_exprs.len());
+        let eff_int_kinds = self.effective_int_kinds();
         let eq_premise = with_active_adt_registry(&self.adt_registry, || -> Result<String, String> {
-            for a in arg_exprs {
-                let ca = self.canonicalize_expr_calls_with_subst(a, &empty_subst);
-                let s = encode_expr_with_float_env_and_aliases(
-                    &ca,
-                    &empty_subst,
-                    &fvars,
-                    &ffns,
-                    &fps,
-                    &self.type_aliases,
-                    None,
-                )?;
-                enc_args.push(s);
-            }
+            with_active_int_var_kinds(&eff_int_kinds, || {
+                with_active_elem_int_kinds(&self.elem_int_kinds, || -> Result<(), String> {
+                    for a in arg_exprs {
+                        let ca = self.canonicalize_expr_calls_with_subst(a, &empty_subst);
+                        let s = encode_expr_with_float_env_and_aliases(
+                            &ca, &empty_subst, &fvars, &ffns, &fps, &self.type_aliases, None,
+                        )?;
+                        enc_args.push(s);
+                    }
+                    Ok(())
+                })
+            })?;
             let mut param_vars = BTreeMap::new();
             for p in &f.params {
                 if let Ok(s_enum) = type_to_smt_sort_enum_with_aliases(&p.ty, &self.type_aliases) {
@@ -149,15 +53,20 @@ impl SmtQuery {
                 .filter(|s| s.is_fp())
                 .or_else(|| param_vars.values().copied().find(|s| s.is_fp()))
                 .or(Some(SmtSort::Float64));
-            let body_smt = encode_block_with_float_env_and_aliases(
-                &f.body,
-                &empty_subst,
-                &param_vars,
-                &ffns,
-                &fps,
-                &self.type_aliases,
-                default_fp,
-            )?;
+            let mut fn_int_kinds = (*self.const_int_kinds).clone();
+            fn_int_kinds.extend(collect_fn_param_int_kinds(&f, &self.type_aliases));
+            let fn_elem_kinds: BTreeMap<String, taut_syntax::ScalarKind> = f
+                .params
+                .iter()
+                .filter_map(|p| resolve_smt_elem_scalar_kind(&p.ty, &self.type_aliases).map(|k| (p.name.clone(), k)))
+                .collect();
+            let body_smt = with_active_int_var_kinds(&fn_int_kinds, || {
+                with_active_elem_int_kinds(&fn_elem_kinds, || {
+                    encode_block_with_float_env_and_aliases(
+                        &f.body, &empty_subst, &param_vars, &ffns, &fps, &self.type_aliases, default_fp,
+                    )
+                })
+            })?;
             let lhs = if enc_args.is_empty() {
                 smt_ident(&f.name)
             } else {
@@ -1010,17 +919,16 @@ impl SmtQuery {
             .iter()
             .filter_map(|(k, v)| (*v == SmtSort::Bool).then(|| k.clone()))
             .collect();
+        let eff_int_kinds = self.effective_int_kinds();
         with_active_adt_registry(&self.adt_registry, || {
             with_active_bool_vars(&bool_vars, || {
-                encode_expr_with_float_env_and_aliases(
-                    expr,
-                    eff_subst,
-                    &fvars,
-                    &ffns,
-                    &fparams,
-                    &self.type_aliases,
-                    eff_default,
-                )
+                with_active_int_var_kinds(&eff_int_kinds, || {
+                    with_active_elem_int_kinds(&self.elem_int_kinds, || {
+                        encode_expr_with_float_env_and_aliases(
+                            expr, eff_subst, &fvars, &ffns, &fparams, &self.type_aliases, eff_default,
+                        )
+                    })
+                })
             })
         })
     }
@@ -1075,17 +983,16 @@ impl SmtQuery {
             .iter()
             .filter_map(|(k, v)| (*v == SmtSort::Bool).then(|| k.clone()))
             .collect();
+        let eff_int_kinds = self.effective_int_kinds();
         with_active_adt_registry(&self.adt_registry, || {
             with_active_bool_vars(&bool_vars, || {
-                encode_block_with_float_env_and_aliases(
-                    blk,
-                    eff_subst,
-                    &fvars,
-                    &ffns,
-                    &fparams,
-                    &self.type_aliases,
-                    eff_default,
-                )
+                with_active_int_var_kinds(&eff_int_kinds, || {
+                    with_active_elem_int_kinds(&self.elem_int_kinds, || {
+                        encode_block_with_float_env_and_aliases(
+                            blk, eff_subst, &fvars, &ffns, &fparams, &self.type_aliases, eff_default,
+                        )
+                    })
+                })
             })
         })
     }
@@ -1786,24 +1693,19 @@ impl SmtQuery {
                         }
                         continue;
                     }
+                    let mut fn_int_kinds = (*self.const_int_kinds).clone();
+                    fn_int_kinds.extend(collect_fn_param_int_kinds(&f, &self.type_aliases));
                     if !is_rec {
-                        if let Ok(def) = encode_pure_fn_with_aliases(
-                            &f,
-                            &float_fns,
-                            &fn_param_sorts,
-                            &self.type_aliases,
-                        ) {
+                        if let Ok(def) = with_active_int_var_kinds(&fn_int_kinds, || {
+                            encode_pure_fn_with_aliases(&f, &float_fns, &fn_param_sorts, &self.type_aliases)
+                        }) {
                             out.push_str(&def);
                             out.push('\n');
                             emitted.insert(f.name.clone());
                         }
-                    } else if let Ok(defs) = encode_recursive_pure_fn_with_aliases(
-                        &f,
-                        4,
-                        &float_fns,
-                        &fn_param_sorts,
-                        &self.type_aliases,
-                    ) {
+                    } else if let Ok(defs) = with_active_int_var_kinds(&fn_int_kinds, || {
+                        encode_recursive_pure_fn_with_aliases(&f, 4, &float_fns, &fn_param_sorts, &self.type_aliases)
+                    }) {
                         out.push_str(&defs);
                         out.push('\n');
                         emitted.insert(f.name.clone());
@@ -2167,7 +2069,27 @@ impl SmtQuery {
         {
             return bv_out;
         }
-        self.solve_rendered()
+        let out = self.solve_rendered();
+        // Sound Monotonicity fallback when a quantified goal (e.g. `!(exists x UInt8 { ... })`
+        // or `forall x UInt8 { ... }` using `int2bv`) hits `Unknown` due to unrelated quantified
+        // premises (such as `List[UInt8]` element-bounds `forall` axioms): dropping quantified
+        // premises is strictly sound (`Γ_qf ⊢ φ => Γ ⊢ φ`) and NEVER returns Counterexample!
+        if matches!(out, SmtOutcome::Unknown(_))
+            && goal_has_quant
+            && self
+                .premises
+                .iter()
+                .any(|p| p.contains("(forall ") || p.contains("(exists "))
+        {
+            let mut qf_q = self.clone();
+            qf_q.allow_concrete_probe = false;
+            qf_q.premises
+                .retain(|p| !p.contains("(forall ") && !p.contains("(exists "));
+            if qf_q.solve_rendered() == SmtOutcome::Proved {
+                return SmtOutcome::Proved;
+            }
+        }
+        out
     }
 
     pub(super) fn solve_rendered(&self) -> SmtOutcome {
@@ -2210,6 +2132,13 @@ impl SmtQuery {
             && script.contains("(* ")
             && (!self.speculative || self.goal.contains("(* "))
             && let Some(retry) = simplified_z3_check(&script)
+        {
+            outcome = run_z3(&retry, &self.vars);
+        }
+        if matches!(outcome, SmtOutcome::Unknown(_))
+            && script.contains("int2bv")
+            && (script.contains("(forall ") || script.contains("(exists "))
+            && let Some(retry) = snf_z3_check(&script)
         {
             outcome = run_z3(&retry, &self.vars);
         }

@@ -280,6 +280,7 @@ impl CheckerCtx {
                                     env,
                                     smt_int_vars,
                                     smt_premises,
+                                    var_types,
                                     &format!("assignment to `{}`", vname),
                                     *span,
                                 );
@@ -290,7 +291,7 @@ impl CheckerCtx {
                                 .as_ref()
                                 .and_then(|t| self.float_scalar_of_ty(t));
                             let new_abs = if self.fn_state.in_wrapping {
-                                AbsInt::top()
+                                AbsInt::unbounded()
                             } else {
                                 self.eval_checked_expr_abs_int(&new_expr, env)
                             };
@@ -416,7 +417,7 @@ impl CheckerCtx {
                                 .filter(|pack| !pack.mentions_var(vname));
                             // Wipe stale L0 facts for `vname` (and `vname.*`) BEFORE writing post-assignment facts!
                             // Without this, `var x = 1.0; x = y` leaves `x` in `finite_floats` and `floats`!
-                            env.remove_var_and_fields(vname);
+                            env.widen_var_and_fields(vname);
                             env.linear_eqs = next_lin_env.linear_eqs;
                             if let Some(sk) = v_fsk {
                                 env.float_precisions.insert(vname.clone(), sk);
@@ -476,6 +477,7 @@ impl CheckerCtx {
                                 // so `xs = push(xs, v)` NEVER leaves a stale constant array at `xs[prev_l]`!
                                 let ak = format!("__arr__{}", vname);
                                 let prev_ak = self.fresh_internal_name(&format!("__arr__ssa_{}", vname));
+                                self.copy_elem_int_kind(&prev_ak, vname);
                                 rename_ident_in_premises(smt_premises, &ak, &prev_ak);
                                 let push_val_ty = self.infer_expr_type(&args[1].value, var_types);
                                 if self.is_int_ty(&push_val_ty) && self.expr_smt_encodable(&args[1].value) {
@@ -527,6 +529,8 @@ impl CheckerCtx {
                                 } else {
                                     smt_int_vars.insert(prev_name.clone());
                                     smt_int_vars.insert(vname.clone());
+                                    self.propagate_int_var_kind(&prev_name, vname, expected_ty_opt.as_ref());
+                                    self.propagate_int_var_kind(vname, vname, expected_ty_opt.as_ref());
                                 }
                                 let mut rhs_renamed = new_expr.clone();
                                 rename_ident_in_expr(&mut rhs_renamed, vname, &prev_name);
@@ -575,6 +579,8 @@ impl CheckerCtx {
                                     } else {
                                         smt_int_vars.insert(prev_name.clone());
                                         smt_int_vars.insert(vname.clone());
+                                        self.propagate_int_var_kind(&prev_name, vname, expected_ty_opt.as_ref());
+                                        self.propagate_int_var_kind(vname, vname, expected_ty_opt.as_ref());
                                     }
                                     rename_ident_in_premises(smt_premises, vname, &prev_name);
                                 } else {
@@ -746,6 +752,7 @@ impl CheckerCtx {
                                         env,
                                         smt_int_vars,
                                         smt_premises,
+                                        var_types,
                                         &format!("element write to `{}`", raw_list_ty.display_name()),
                                         value.span,
                                     );
@@ -757,6 +764,7 @@ impl CheckerCtx {
                                         env,
                                         smt_int_vars,
                                         smt_premises,
+                                        var_types,
                                         &format!("map key write to `{}`", raw_list_ty.display_name()),
                                         index.span,
                                     );
@@ -766,6 +774,7 @@ impl CheckerCtx {
                                         env,
                                         smt_int_vars,
                                         smt_premises,
+                                        var_types,
                                         &format!("map value write to `{}`", raw_list_ty.display_name()),
                                         value.span,
                                     );
@@ -777,6 +786,7 @@ impl CheckerCtx {
                                         env,
                                         smt_int_vars,
                                         smt_premises,
+                                        var_types,
                                         &format!("array element write to `{}`", raw_list_ty.display_name()),
                                         value.span,
                                     );
@@ -911,6 +921,7 @@ impl CheckerCtx {
                                     let ak = format!("__arr__{}", lpath_flat);
                                     let lk = format!("__len__{}", lpath_flat);
                                     let prev_ak = self.fresh_internal_name(&format!("__arr__ssa_{}", lpath_flat));
+                                    self.copy_elem_int_kind(&prev_ak, &lpath);
                                     rename_ident_in_premises(smt_premises, &ak, &prev_ak);
                                     let store_val_ty = self.infer_expr_type(value, var_types);
                                     if matches!(op, AssignOp::DivSet) && self.is_int_ty(&store_val_ty) {

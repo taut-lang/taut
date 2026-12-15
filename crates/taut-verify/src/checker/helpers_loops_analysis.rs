@@ -857,7 +857,7 @@ pub(super) fn eval_abs_int_branch_sensitive(env: &L0Env, expr: &Expr) -> AbsInt 
             if let Some(t) = &b.tail {
                 eval_abs_int_branch_sensitive(env, t)
             } else {
-                AbsInt::top()
+                AbsInt::unbounded()
             }
         }
         _ => env.eval_abs_int(expr, None),

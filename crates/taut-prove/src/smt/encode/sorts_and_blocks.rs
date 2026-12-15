@@ -201,7 +201,18 @@ pub(in crate::smt) fn encode_stmts(
         };
     };
     match first {
-        Stmt::Let { name, value, .. } => {
+        Stmt::Let {
+            name, ty, value, ..
+        } => {
+            let let_int_sk = ty
+                .as_ref()
+                .and_then(|t| resolve_smt_scalar_kind(t, type_aliases))
+                .filter(|sk| sk.is_int())
+                .or_else(|| infer_smt_int_scalar_kind(value, subst, type_aliases));
+            let let_elem_sk = ty
+                .as_ref()
+                .and_then(|t| resolve_smt_elem_scalar_kind(t, type_aliases))
+                .or_else(|| infer_smt_container_elem_kind(value, subst));
             let v = encode_expr_with_mode(
                 value,
                 subst,
@@ -227,18 +238,17 @@ pub(in crate::smt) fn encode_stmts(
             }
             let mut next_subst = subst.clone();
             next_subst.retain(|k, _| !smt_key_matches_var(k, name));
-            let mut next_floats = float_vars.clone();
-            next_floats.retain(|k, _| !smt_key_matches_var(k, name));
             let name_smt = smt_ident(name);
             let captures_subst = next_subst
                 .values()
-                .any(|val| smt_text_mentions_ident(val, &name_smt));
+                .any(|val| smt_text_mentions_ident(&subst_val_to_smt(val), &name_smt));
             let binder = if captures_subst {
                 let mut used = BTreeSet::new();
                 collect_smt_idents_stmts(rest, tail, &mut used);
                 for (k, val) in &next_subst {
                     used.insert(k.clone());
-                    collect_smt_tokens(val, &mut used);
+                    used.insert(smt_ident(k));
+                    collect_smt_tokens(&subst_val_to_smt(val), &mut used);
                 }
                 let fresh = fresh_smt_binder("__tn_let", &used);
                 next_subst.insert(name.clone(), fresh.clone());
@@ -246,6 +256,12 @@ pub(in crate::smt) fn encode_stmts(
             } else {
                 name_smt
             };
+            let mut next_floats = float_vars.clone();
+            if captures_subst {
+                next_floats.retain(|k, _| !smt_key_matches_var(k, &binder));
+            } else {
+                next_floats.retain(|k, _| !smt_key_matches_var_or_ident(k, name, &binder));
+            }
             if let Some(fs) = expr_float_sort_with_aliases(
                 value,
                 subst,
@@ -254,20 +270,52 @@ pub(in crate::smt) fn encode_stmts(
                 type_aliases,
                 default_fp,
             ) {
-                next_floats.insert(name.clone(), fs);
+                if !captures_subst {
+                    next_floats.insert(name.clone(), fs);
+                }
                 next_floats.insert(binder.clone(), fs);
             }
-            let body = encode_stmts(
-                rest,
-                tail,
-                &next_subst,
-                &next_floats,
-                float_fns,
-                fn_param_sorts,
-                type_aliases,
-                default_fp,
-                mode,
-            )?;
+            let mut next_int_kinds = clone_active_int_var_kinds();
+            if captures_subst {
+                next_int_kinds.retain(|k, _| !smt_key_matches_var(k, &binder));
+                if let Some(sk) = let_int_sk {
+                    next_int_kinds.insert(binder.clone(), sk);
+                }
+            } else {
+                next_int_kinds.retain(|k, _| !smt_key_matches_var_or_ident(k, name, &binder));
+                if let Some(sk) = let_int_sk {
+                    next_int_kinds.insert(name.clone(), sk);
+                    next_int_kinds.insert(binder.clone(), sk);
+                }
+            }
+            let mut next_elem_kinds = clone_active_elem_int_kinds();
+            if captures_subst {
+                next_elem_kinds.retain(|k, _| !smt_key_matches_var(k, &binder));
+                if let Some(esk) = let_elem_sk {
+                    next_elem_kinds.insert(binder.clone(), esk);
+                }
+            } else {
+                next_elem_kinds.retain(|k, _| !smt_key_matches_var_or_ident(k, name, &binder));
+                if let Some(esk) = let_elem_sk {
+                    next_elem_kinds.insert(name.clone(), esk);
+                    next_elem_kinds.insert(binder.clone(), esk);
+                }
+            }
+            let body = with_active_int_var_kinds(&next_int_kinds, || {
+                with_active_elem_int_kinds(&next_elem_kinds, || {
+                    encode_stmts(
+                        rest,
+                        tail,
+                        &next_subst,
+                        &next_floats,
+                        float_fns,
+                        fn_param_sorts,
+                        type_aliases,
+                        default_fp,
+                        mode,
+                    )
+                })
+            })?;
             Ok(format!("(let (({} {})) {})", binder, v, body))
         }
         Stmt::Return { value: Some(e), .. } => {
@@ -594,8 +642,9 @@ pub(in crate::smt) fn block_float_sort(
                     ieee_fp_mode,
                     literal_fp,
                 );
-                cur_subst.retain(|k, _| !smt_key_matches_var(k, name));
-                cur_floats.retain(|k, _| !smt_key_matches_var(k, name));
+                let binder = smt_ident(name);
+                cur_subst.retain(|k, _| !smt_key_matches_var_or_ident(k, name, &binder));
+                cur_floats.retain(|k, _| !smt_key_matches_var_or_ident(k, name, &binder));
                 if let Some(s) = fs {
                     cur_floats.insert(name.clone(), s);
                 }

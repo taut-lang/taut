@@ -26,7 +26,11 @@ impl CheckerCtx {
             return;
         }
         match val {
-            Some(abs) if abs != AbsInt::top() && !abs.interval.is_empty() => {
+            Some(abs)
+                if abs != AbsInt::top()
+                    && abs != AbsInt::unbounded()
+                    && !abs.interval.is_empty() =>
+            {
                 self.fn_state.expr_abs_ints.insert(id, abs);
             }
             _ => {
@@ -134,6 +138,7 @@ impl CheckerCtx {
                 let mut b_vars = var_types.clone();
                 let mut b_mut = mutable_vars.clone();
                 let mut m = active_mutate.clone();
+                let pre_blk_kinds = self.snapshot_lexical_kind_maps();
                 self.check_block(
                     blk,
                     cur_fn,
@@ -145,6 +150,7 @@ impl CheckerCtx {
                     &mut m,
                     saw_return,
                 );
+                self.restore_lexical_kind_maps(pre_blk_kinds, true);
                 let blk_abs = if block_always_diverges(blk) {
                     None
                 } else {
@@ -531,7 +537,21 @@ impl CheckerCtx {
                 } else {
                 match op {
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod => {
-                        if (l_float && r_int)
+                        if matches!(op, BinOp::Mod) && (l_float || r_float) {
+                            self.acc.diagnostics.push(Diagnostic {
+                                code: "E0205".into(),
+                                message: format!(
+                                    "modulo operator `%` is only supported on integer types, not `{}` and `{}`",
+                                    lt.display_name(),
+                                    rt.display_name()
+                                ),
+                                span: expr.span,
+                                notes: vec![
+                                    "floating-point `%` is not supported across backends; use integer `%` or compute `a - floor(a / b) * b`".into(),
+                                ],
+                                counterexample: BTreeMap::new(),
+                            });
+                        } else if (l_float && r_int)
                             || (l_int && r_float)
                             || matches!((l_sk, r_sk), (Some(a), Some(b)) if a != b)
                         {
@@ -813,8 +833,17 @@ impl CheckerCtx {
                 let mut q_vars = var_types.clone();
                 q_vars.insert(var.clone(), q_ty.clone());
                 let mut q_env = Box::new(env.clone());
+                q_env.remove_var_and_fields(var);
                 let mut q_smt_vars = smt_int_vars.clone();
                 let prev_gv = self.fn_state.cur_ghost_view_sorts.clone();
+                let pre_q_kinds = self.snapshot_lexical_kind_maps();
+                self.clear_var_and_field_kinds(var);
+                if let Some(sk) = self.repr_scalar_kind_of_ty(&q_ty).filter(|sk| sk.is_int()) {
+                    q_env.int_kinds.insert(var.clone(), sk);
+                    self.fn_state.cur_int_var_kinds.insert(var.clone(), sk);
+                } else if let Some(esk) = self.container_elem_scalar_kind(&q_ty) {
+                    self.fn_state.cur_elem_int_kinds.insert(var.clone(), esk);
+                }
                 if let Some(gvs) = self.ghost_view_sort_of_ty(&q_ty) {
                     self.fn_state.cur_ghost_view_sorts.insert(var.clone(), gvs);
                 } else {
@@ -826,6 +855,7 @@ impl CheckerCtx {
                 }
                 self.check_expr(body, cur_fn, &mut q_env, &mut q_smt_vars, &mut q_premises, &q_vars, mutable_vars, active_mutate, saw_return);
                 self.fn_state.cur_ghost_view_sorts = prev_gv;
+                self.restore_lexical_kind_maps(pre_q_kinds, false);
             }
             ExprKind::Try(inner) => {
                 self.check_expr(
@@ -1165,6 +1195,7 @@ impl CheckerCtx {
                                     env,
                                     smt_int_vars,
                                     smt_premises,
+                                    var_types,
                                     &format!("cast `as {}` (use `as? {}` or `refine_cast[{}](...)` for fallible Result)", dst_name, dst_name, dst_name),
                                     expr.span,
                                 );
@@ -1253,6 +1284,7 @@ impl CheckerCtx {
                 let mut u_vars = var_types.clone();
                 let mut u_mut = mutable_vars.clone();
                 let mut m = active_mutate.clone();
+                let pre_unsafe_kinds = self.snapshot_lexical_kind_maps();
                 let _ = self.check_block(
                     blk,
                     cur_fn,
@@ -1264,6 +1296,7 @@ impl CheckerCtx {
                     &mut m,
                     saw_return,
                 );
+                self.restore_lexical_kind_maps(pre_unsafe_kinds, true);
                 self.fn_state.in_unsafe = prev;
             }
             ExprKind::Wrapping(blk) => {

@@ -687,7 +687,14 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                 }
             }
             locals.clear();
-            for ((pname, _), aval) in f.params.iter().zip(cur_args.drain(..)) {
+            for (p_idx, ((pname, _), mut aval)) in
+                f.params.iter().zip(cur_args.drain(..)).enumerate()
+            {
+                if f.param_types.get(p_idx) == Some(&crate::MirType::Float32)
+                    && let MirValue::Float(x) = aval
+                {
+                    aval = MirValue::Float((x as f32) as f64);
+                }
                 if let Some(&(addr, _w, _s, is_f, _is_b)) = frame_cells.get(pname) {
                     let enc = encode_scalar_le(&aval, if is_f { _w } else { 8 }, is_f)?;
                     stack_mem.write_bytes(addr, 8, &enc)?;
@@ -716,7 +723,12 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                             vals.insert(*dst, MirValue::Int(*val));
                         }
                         MirInst::ConstFloat { dst, val } => {
-                            vals.insert(*dst, MirValue::Float(*val));
+                            let v = if f.val_types.get(dst) == Some(&crate::MirType::Float32) {
+                                (*val as f32) as f64
+                            } else {
+                                *val
+                            };
+                            vals.insert(*dst, MirValue::Float(v));
                         }
                         MirInst::ConstBool { dst, val } => {
                             vals.insert(*dst, MirValue::Bool(*val));
@@ -796,11 +808,14 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                     let enc = encode_scalar_le(v, *width_bytes, *is_float)?;
                     stack_mem.write_bytes(p, *width_bytes, &enc)?;
                 }
-                MirInst::UnaryOp { dst, op, operand, .. } => {
+                MirInst::UnaryOp { dst, op, operand, ty } => {
                     let ov = vals
                         .get(operand)
                         .cloned()
                         .ok_or_else(|| format!("undefined SSA value %{} in unary", operand.0))?;
+                    let is_f32 = *ty == crate::MirType::Float32
+                        || f.val_types.get(dst) == Some(&crate::MirType::Float32)
+                        || f.val_types.get(operand) == Some(&crate::MirType::Float32);
                     let res = match (op.as_str(), ov) {
                         ("Neg", MirValue::Int(n)) => {
                             if mir_checked_overflow() {
@@ -839,7 +854,13 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                                 MirValue::Int(n.wrapping_neg())
                             }
                         }
-                        ("Neg", MirValue::Float(x)) => MirValue::Float(-x),
+                        ("Neg", MirValue::Float(x)) => {
+                            if is_f32 {
+                                MirValue::Float((-(x as f32)) as f64)
+                            } else {
+                                MirValue::Float(-x)
+                            }
+                        }
                         ("Not", MirValue::Bool(b)) => MirValue::Bool(!b),
                         ("BitNot", MirValue::Int(n)) => {
                             let v = match f.val_int_widths.get(dst).copied() {
@@ -856,7 +877,7 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                     };
                     vals.insert(*dst, res);
                 }
-                MirInst::BinOp { dst, op, lhs, rhs, .. } => {
+                MirInst::BinOp { dst, op, lhs, rhs, ty, .. } => {
                     let lv = vals
                         .get(lhs)
                         .cloned()
@@ -866,6 +887,10 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                         .cloned()
                         .ok_or_else(|| format!("undefined SSA value %{} in binop rhs", rhs.0))?;
                     let width = f.val_int_widths.get(dst).copied();
+                    let is_f32 = *ty == crate::MirType::Float32
+                        || f.val_types.get(dst) == Some(&crate::MirType::Float32)
+                        || f.val_types.get(lhs) == Some(&crate::MirType::Float32)
+                        || f.val_types.get(rhs) == Some(&crate::MirType::Float32);
                     let res = if f.text_cmp_vals.contains(dst) {
                         match (&lv, &rv) {
                             (MirValue::Text(a), MirValue::Text(b)) => {
@@ -890,6 +915,10 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                                 ));
                             }
                         }
+                    } else if is_f32
+                        && matches!((&lv, &rv), (MirValue::Float(_), MirValue::Float(_)))
+                    {
+                        crate::eval_builtins::eval_f32_binop(op, lv, rv)?
                     } else {
                         eval_binop_with_width(op, lv, rv, width, mir_checked_overflow())?
                     };
@@ -1576,5 +1605,55 @@ pub fn spin_forever(n Int) Int {
             "unexpected error: {}",
             err
         );
+    }
+
+    #[test]
+    fn mir_eval_p1_01_float32_rounds_to_ieee754_binary32() {
+        let src = r#"
+pub pure fn f32_ulp_loss(a Float32, b Float32) Float32 {
+    (a + b) - a
+}
+
+pub pure fn f64_ulp_keep(a Float, b Float) Float {
+    (a + b) - a
+}
+"#;
+        let prog = taut_syntax::parse(src).expect("parse float32 program");
+        let mir = lower_program_to_mir(&prog);
+
+        // In IEEE-754 binary32, 2^24 = 16777216.0 has ULP = 2.0, so (16777216.0f32 + 1.0f32) rounds
+        // back to 16777216.0f32 and subtracting 16777216.0f32 MUST yield 0.0 (matching Cranelift/LLVM/Kova!).
+        let r32 = eval_mir_fn(
+            &mir,
+            "f32_ulp_loss",
+            &[MirValue::Float(16777216.0), MirValue::Float(1.0)],
+        )
+        .expect("eval f32_ulp_loss");
+        assert_eq!(
+            r32,
+            MirValue::Float(0.0),
+            "P1-01: Float32 arithmetic MUST round to binary32, got {:?}",
+            r32
+        );
+
+        // In IEEE-754 binary64, 16777216.0 + 1.0 is exact -> subtracting 16777216.0 yields 1.0.
+        let r64 = eval_mir_fn(
+            &mir,
+            "f64_ulp_keep",
+            &[MirValue::Float(16777216.0), MirValue::Float(1.0)],
+        )
+        .expect("eval f64_ulp_keep");
+        assert_eq!(r64, MirValue::Float(1.0));
+
+        // P1-01 Round-2: Float32 binary32 remainder (`5.5 % 2.0 == 1.5`) supported cleanly in MIR!
+        let rem_src = "pub pure fn f32_rem(a Float32, b Float32) Float32 { a % b }\n";
+        let rem_mir = lower_program_to_mir(&taut_syntax::parse(rem_src).expect("parse f32_rem"));
+        let r_rem = eval_mir_fn(
+            &rem_mir,
+            "f32_rem",
+            &[MirValue::Float(5.5), MirValue::Float(2.0)],
+        )
+        .expect("eval f32_rem");
+        assert_eq!(r_rem, MirValue::Float(1.5));
     }
 }

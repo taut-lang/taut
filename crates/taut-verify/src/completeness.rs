@@ -1570,7 +1570,7 @@ pub(crate) fn all_kernel_rule_samples() -> Vec<KernelRule> {
     vec![
         KernelRule::IntervalContains { lo: 0, hi: 1, req_lo: Some(0), req_hi: Some(1) },
         KernelRule::IntervalAdd { a_lo: 0, a_hi: 1, b_lo: 0, b_hi: 1, sum_lo: 0, sum_hi: 2 },
-        KernelRule::CongruenceAdd { modulus: 2, r1: 1, r2: 1, r_out: 0 },
+        KernelRule::CongruenceAdd { modulus: 2, r1: 1, r2: 1, r_out: 0, dividend_lo: None, dividend_hi: None },
         KernelRule::LinearCombination { coeffs: vec![1], lhs_vals: vec![1], rhs_bound: 1, cmp: KernelCmp::Eq },
         KernelRule::BoundsIndexSafe { idx_lo: 0, idx_hi: 0, len_lo: 1 },
         KernelRule::OctagonTriangle { xy_hi: 1, yz_hi: 1, xz_hi: 2 },

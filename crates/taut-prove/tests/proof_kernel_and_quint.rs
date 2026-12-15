@@ -19,6 +19,8 @@ fn minimal_proof_kernel_verifies_valid_rules_and_rejects_tampered_or_unsound_fai
                 r1: 1,
                 r2: 1,
                 r_out: 0,
+                dividend_lo: None,
+                dividend_hi: None,
             },
             KernelRule::IntervalContains {
                 lo: 1,
@@ -86,6 +88,8 @@ fn minimal_proof_kernel_verifies_valid_rules_and_rejects_tampered_or_unsound_fai
             r1: 1,
             r2: 0,
             r_out: 0,
+            dividend_lo: None,
+            dividend_hi: None,
         }],
     );
     assert!(
@@ -143,6 +147,8 @@ fn minimal_proof_kernel_verifies_valid_rules_and_rejects_tampered_or_unsound_fai
             r1: 1,
             r2: 1,
             r_out: 0,
+            dividend_lo: None,
+            dividend_hi: None,
         },
     )];
     let count = taut_prove::export_kernel_proof_bundle_with_witnesses(
@@ -742,4 +748,331 @@ pub fn check_anchor() {}
     assert!(!c_depth.passed, "depth-truncated run must fail closed");
     assert_eq!(c_depth.verdict, ModelCheckVerdict::Unknown);
     assert_eq!(c_depth.max_depth_reached, 1);
+}
+
+#[test]
+fn codex_soundness_p0_01_p0_02_p2_01_l0_and_proof_kernel_regressions() {
+    use taut_prove::l0::{AbsInt, Interval, L0Env, L0Result};
+    use taut_prove::proof_kernel::build_kernel_proof_bundle_with_witnesses;
+    use taut_prove::{ProofRecord, ProofTier};
+    use taut_syntax::Span;
+
+    // --- P0-01: Remainder congruence vs exact truncating `%` equality ---
+    assert_eq!(AbsInt::top().implies_trunc_rem_eq(1, 1), Some(false));
+    assert_eq!(AbsInt::top().implies_trunc_rem_eq(1, 0), Some(true));
+    assert_eq!(AbsInt::exact(-1).implies_trunc_rem_eq(2, 1), Some(false));
+    assert_eq!(AbsInt::exact(-1).implies_trunc_rem_eq(2, -1), Some(true));
+    // Non-constant odd integer without non-negativity bound MUST NOT prove `x % 2 == 1`.
+    let odd_any_sign = AbsInt::top().refine_cong(taut_prove::l0::Congruence::new(2, 1));
+    assert_eq!(odd_any_sign.implies_trunc_rem_eq(2, 1), None);
+    let odd_nonneg = odd_any_sign.refine_interval(Interval { min: 0, max: i64::MAX as i128 });
+    assert_eq!(odd_nonneg.implies_trunc_rem_eq(2, 1), Some(true));
+
+    // Proof kernel CongruenceAdd MUST reject out-of-range, wrong-sign, and circular placeholder witnesses (D-11)!
+    assert!(
+        verify_kernel_rule(
+            &KernelRule::CongruenceAdd {
+                modulus: 1,
+                r1: 0,
+                r2: 0,
+                r_out: 1,
+                dividend_lo: None,
+                dividend_hi: None,
+            },
+            None,
+        )
+        .is_err(),
+        "CongruenceAdd(mod 1, r_out = 1) must be rejected!"
+    );
+    assert!(
+        verify_kernel_rule(
+            &KernelRule::CongruenceAdd {
+                modulus: 2,
+                r1: -1,
+                r2: 0,
+                r_out: 1,
+                dividend_lo: Some(-1),
+                dividend_hi: Some(-1),
+            },
+            None,
+        )
+        .is_err(),
+        "CongruenceAdd(mod 2, -1 != 1 under truncating %) must be rejected!"
+    );
+    assert!(
+        verify_kernel_rule(
+            &KernelRule::CongruenceAdd {
+                modulus: 2,
+                r1: -1,
+                r2: 0,
+                r_out: -1,
+                dividend_lo: None,
+                dividend_hi: None,
+            },
+            None,
+        )
+        .is_err(),
+        "Circular CongruenceAdd(mod 2, -1 + 0 == -1) without concrete dividend bounds MUST be rejected (D-11)!"
+    );
+    assert!(
+        verify_kernel_rule(
+            &KernelRule::CongruenceAdd {
+                modulus: 3,
+                r1: -1,
+                r2: -1,
+                r_out: -2,
+                dividend_lo: None,
+                dividend_hi: None,
+            },
+            None,
+        )
+        .is_err(),
+        "Negative truncating remainder without non-positive dividend_hi <= 0 MUST be rejected!"
+    );
+    assert!(
+        verify_kernel_rule(
+            &KernelRule::CongruenceAdd {
+                modulus: 2,
+                r1: -1,
+                r2: 2,
+                r_out: -1,
+                dividend_lo: Some(-100),
+                dividend_hi: Some(-1),
+            },
+            None,
+        )
+        .is_err(),
+        "Disguised circular witness (r2 == 0 mod 2) without exact dividend MUST be rejected!"
+    );
+    assert!(
+        verify_kernel_rule(
+            &KernelRule::CongruenceAdd {
+                modulus: 2,
+                r1: -1,
+                r2: 0,
+                r_out: -1,
+                dividend_lo: Some(-1),
+                dividend_hi: Some(-1),
+            },
+            None,
+        )
+        .is_ok(),
+        "Exact dividend CongruenceAdd(mod 2, dividend=-1, r_out=-1) must succeed"
+    );
+    assert!(
+        verify_kernel_rule(
+            &KernelRule::CongruenceAdd {
+                modulus: 3,
+                r1: -1,
+                r2: -1,
+                r_out: -2,
+                dividend_lo: Some(-100),
+                dividend_hi: Some(-2),
+            },
+            None,
+        )
+        .is_ok(),
+        "Non-circular additive CongruenceAdd with non-positive dividend bounds must succeed"
+    );
+
+    // --- P0-02: No saturating i128 false exact equalities on huge products or `i128::MIN + 1` sub ---
+    // Exact Round-2 regression: `v = i128::MIN + 1` (`-i128::MAX`) MUST yield `v - v == [0, 0]`,
+    // NEVER `[i128::MAX - 1, +∞]` (which excluded 0 and proved `non_zero = true`)!
+    let v_min_p1 = Interval::exact(i128::MIN + 1);
+    let sub_self = v_min_p1.sub(v_min_p1);
+    assert_eq!(
+        sub_self,
+        Interval::exact(0),
+        "P0-02: Interval::exact(i128::MIN + 1).sub(self) MUST equal [0, 0], got {:?}",
+        sub_self
+    );
+    let sub_from_zero = Interval::exact(0).sub(v_min_p1);
+    assert!(
+        sub_from_zero.min <= i128::MAX - 1 && sub_from_zero.is_unbounded_max(),
+        "P0-02: 0 - (i128::MIN + 1) = i128::MAX MUST be contained in [i128::MAX - 1, +∞], got {:?}",
+        sub_from_zero
+    );
+
+    // P0-01 Python independent auditor regression: forged circular `congruence_add` MUST be rejected!
+    let py_dir = std::env::temp_dir().join(format!(
+        "taut_p0_01_py_circular_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&py_dir);
+    fs::create_dir_all(&py_dir).unwrap();
+    let forged_cert = KernelProofCert::new(
+        1,
+        "forged circular congruence".into(),
+        "L0-CongruenceKernel".into(),
+        vec![KernelRule::CongruenceAdd {
+            modulus: 2,
+            r1: -1,
+            r2: 0,
+            r_out: -1,
+            dividend_lo: None,
+            dividend_hi: None,
+        }],
+    );
+    let forged_bundle = KernelProofBundle {
+        format: KERNEL_PROOF_FORMAT.to_string(),
+        count: 1,
+        total_l0_obligations: 1,
+        certified_l0_obligations: 1,
+        auxiliary_l0_witnesses: 0,
+        uncertified_l0_obligations: 0,
+        smt_obligations: 0,
+        primary_l0_matched: 1,
+        primary_l0_unmatched: 0,
+        certificates: vec![forged_cert],
+    };
+    fs::write(
+        py_dir.join("kernel_proofs.json"),
+        serde_json::to_string_pretty(&forged_bundle).unwrap(),
+    )
+    .unwrap();
+    let py_script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/audit_proof_kernel_independent.py");
+    if py_script.is_file() {
+        let py_out = std::process::Command::new("python3")
+            .arg(&py_script)
+            .arg(&py_dir)
+            .output()
+            .expect("invoke independent Python kernel auditor");
+        assert!(
+            !py_out.status.success(),
+            "P0-01: independent Python kernel auditor MUST reject circular CongruenceAdd(-1, 0, -1, 2): stdout={} stderr={}",
+            String::from_utf8_lossy(&py_out.stdout),
+            String::from_utf8_lossy(&py_out.stderr)
+        );
+    }
+    let _ = fs::remove_dir_all(&py_dir);
+
+    let n_val: i128 = 10_000_000_000_000;
+    let n_iv = Interval::exact(n_val);
+    let n_cube = n_iv.mul(n_iv).mul(n_iv);
+    assert!(
+        n_cube.is_unbounded_max() && n_cube.is_exact().is_none(),
+        "10^39 > i128::MAX MUST widen to unbounded (+∞), never saturate to a finite exact endpoint: {:?}",
+        n_cube
+    );
+    let prog_cube = parse(
+        "pub pure fn check(n Int) Bool { n * n * n == n * n * n * 2 }\n",
+    )
+    .expect("parse cube");
+    let taut_syntax::Item::Fn(f_cube) = &prog_cube.items[0] else {
+        panic!("expected fn");
+    };
+    let eq_expr = f_cube.body.tail.as_ref().expect("tail expr");
+    let mut env = L0Env::default();
+    env.ints.insert("n".to_string(), AbsInt::exact(n_val));
+    assert_ne!(
+        env.check_predicate(eq_expr, None),
+        L0Result::Proved,
+        "P0-02: L0Env MUST NOT prove `n*n*n == n*n*n*2` via saturated i128::MAX!"
+    );
+
+    // --- P2-01: Primary 1:1 obligation accounting vs duplicate auxiliary witnesses ---
+    let proofs = vec![
+        ProofRecord {
+            obligation: "ob_A".into(),
+            tier: ProofTier::L0Fast,
+            span: Span::default(),
+        },
+        ProofRecord {
+            obligation: "ob_B".into(),
+            tier: ProofTier::L0Fast,
+            span: Span::default(),
+        },
+    ];
+    let witness_rule = KernelRule::EqualSubst {
+        lhs: "x".into(),
+        rhs: "x".into(),
+        template: "x".into(),
+        substituted: "x".into(),
+    };
+    let witnesses = vec![
+        ("ob_A".to_string(), witness_rule.clone()),
+        ("ob_A".to_string(), witness_rule),
+    ];
+    let bundle = build_kernel_proof_bundle_with_witnesses(&proofs, &[], &witnesses);
+    assert_eq!(bundle.total_l0_obligations, 2);
+    assert_eq!(bundle.primary_l0_matched, 1);
+    assert_eq!(bundle.primary_l0_unmatched, 1);
+    assert_eq!(bundle.certified_l0_obligations, 1);
+    assert_eq!(bundle.uncertified_l0_obligations, 1);
+    assert_eq!(bundle.auxiliary_l0_witnesses, 1);
+    assert_eq!(bundle.count, 2);
+}
+
+#[test]
+fn l0_widen_preserves_scalar_kind_and_bounded_range_shl_is_sound() {
+    use taut_prove::l0::{AbsInt, Interval, L0Env};
+    // 1. `widen_var_and_fields` preserves static `int_kinds` while clearing dynamic facts;
+    //    `remove_var_and_fields` clears `int_kinds` so unknown-width stays genuinely unbounded.
+    let mut env = L0Env::default();
+    env.int_kinds.insert("a".into(), taut_syntax::ScalarKind::I64);
+    env.set_int("a", AbsInt::exact(42));
+    env.int_kinds.insert("u".into(), taut_syntax::ScalarKind::U64);
+    env.set_int("u", AbsInt::exact(7));
+
+    env.widen_var_and_fields("a");
+    let a_widened = env.get_int("a").interval;
+    assert_eq!(a_widened.min, i64::MIN as i128);
+    assert_eq!(a_widened.max, i64::MAX as i128);
+
+    env.widen_var_and_fields("u");
+    let u_widened = env.get_int("u").interval;
+    assert_eq!(u_widened.min, 0);
+    assert_eq!(u_widened.max, u64::MAX as i128);
+
+    // Storing `AbsInt::unbounded()` into a known-kind var still respects its static type domain.
+    env.set_int("a", AbsInt::unbounded());
+    assert_eq!(env.get_int("a").interval.min, i64::MIN as i128);
+    assert_eq!(env.get_int("a").interval.max, i64::MAX as i128);
+
+    // `remove_var_and_fields` (shadowing) removes `int_kinds` so unknown-width stays unbounded.
+    env.remove_var_and_fields("u");
+    assert!(env.get_int("u").interval.is_unbounded_min());
+    assert!(env.get_int("u").interval.is_unbounded_max());
+
+    // 2. Bounded wrap-free range `BinOp::Shl`: `1 << count` for `count in [1, 24]` -> `[2, 16777216]`.
+    let parse_tail = |src: &str| {
+        let p = parse(src).expect("parse");
+        let taut_syntax::Item::Fn(f) = &p.items[0] else {
+            panic!("expected fn");
+        };
+        f.body.tail.clone().expect("tail")
+    };
+    let shl_expr = parse_tail("pub pure fn f(count Int) Int { 1 << count }\n");
+    let mut senv = L0Env::default();
+    senv.int_kinds.insert("count".into(), taut_syntax::ScalarKind::I64);
+    senv.set_int("count", AbsInt::from_interval(Interval { min: 1, max: 24 }));
+    let iv_ok = senv.eval_abs_int(&shl_expr, None).interval;
+    assert_eq!(iv_ok, Interval { min: 2, max: 16_777_216 });
+
+    // Negative controls: negative shift bound, signed bit-63 overflow, and narrow Int8 wrap MUST NOT
+    // produce a false wrap-free interval — they fall back to the full scalar type range!
+    senv.set_int("count", AbsInt::from_interval(Interval { min: -1, max: 24 }));
+    assert_eq!(
+        senv.eval_abs_int(&shl_expr, None).interval,
+        Interval { min: i64::MIN as i128, max: i64::MAX as i128 }
+    );
+
+    senv.set_int("count", AbsInt::from_interval(Interval { min: 1, max: 63 }));
+    assert_eq!(
+        senv.eval_abs_int(&shl_expr, None).interval,
+        Interval { min: i64::MIN as i128, max: i64::MAX as i128 }
+    );
+
+    let narrow_shl = parse_tail("pub pure fn g(x Int8, k Int) Int8 { x << k }\n");
+    let mut nenv = L0Env::default();
+    nenv.int_kinds.insert("x".into(), taut_syntax::ScalarKind::I8);
+    nenv.set_int("x", AbsInt::exact(64));
+    nenv.int_kinds.insert("k".into(), taut_syntax::ScalarKind::I64);
+    nenv.set_int("k", AbsInt::from_interval(Interval { min: 0, max: 1 }));
+    assert_eq!(
+        nenv.eval_abs_int(&narrow_shl, None).interval,
+        Interval { min: -128, max: 127 },
+        "narrow Int8 `(64 as Int8) << [0, 1]` wraps to -128 and MUST fall back to full Int8 [-128, 127]"
+    );
 }

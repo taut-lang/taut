@@ -153,10 +153,10 @@ pub fn prove_binop_no_overflow(
             min: 0,
             max: u64::MAX as i128,
         };
-        if li == taut_prove::l0::Interval::FULL_I64 {
+        if li == taut_prove::l0::Interval::FULL_I64 || li == taut_prove::l0::Interval::TOP {
             li = full_u64;
         }
-        if ri == taut_prove::l0::Interval::FULL_I64 {
+        if ri == taut_prove::l0::Interval::FULL_I64 || ri == taut_prove::l0::Interval::TOP {
             ri = full_u64;
         }
     }

@@ -1,4 +1,5 @@
 pub mod ast;
+mod ast_alias_subst;
 pub mod ast_helpers;
 pub mod builtins;
 pub mod cache;
@@ -1142,5 +1143,317 @@ pub type Port = Int where self >= 1 && self <= 65535
             )
         });
         assert!(has_try_from, "D-64a: expected auto-synthesized `Port::try_from` in expanded AST");
+    }
+
+    #[test]
+    fn instantiate_alias_predicate_respects_local_block_let_shadowing() {
+        let prog = parse(
+            r#"
+pub type ShadowLet[N] = Int where self == (if true {
+    let N = 2
+    N
+} else {
+    N
+})
+"#,
+        )
+        .expect("parse ShadowLet");
+        let Item::TypeAlias(ta) = &prog.items[0] else {
+            panic!("expected TypeAlias");
+        };
+        let arg_1 = TypeExpr::Named {
+            name: "1".into(),
+            version: None,
+            args: vec![],
+            span: ta.span,
+        };
+        let inst = instantiate_alias_predicate(ta, &[arg_1]).expect("instantiated predicate");
+        let ExprKind::Binary { right, .. } = &inst.kind else {
+            panic!("expected Binary eq, got {:?}", inst.kind);
+        };
+        let ExprKind::If {
+            then_block,
+            else_branch,
+            ..
+        } = &right.kind
+        else {
+            panic!("expected If, got {:?}", right.kind);
+        };
+        // Inside `then_block`, `let N = 2` shadows `N`, so tail MUST stay `Ident("N")` (NOT `Int(1)`)!
+        assert!(
+            matches!(
+                then_block.tail.as_deref().map(|e| &e.kind),
+                Some(ExprKind::Ident(s)) if s == "N"
+            ),
+            "shadowed `N` inside `then_block` MUST remain `Ident(N)`, got {:?}",
+            then_block.tail
+        );
+        // Inside `else_branch`, `N` is unshadowed and MUST be substituted to `Int(1)`!
+        let else_tail = match else_branch.as_deref().map(|e| &e.kind) {
+            Some(ExprKind::Block(b)) => b.tail.as_deref().map(|e| &e.kind),
+            other => other,
+        };
+        assert!(
+            matches!(else_tail, Some(ExprKind::Int(1))),
+            "unshadowed `N` in `else_branch` MUST substitute to `1`, got {:?}",
+            else_branch
+        );
+    }
+
+    #[test]
+    fn instantiate_alias_predicate_avoids_capture_in_let_tuple_for_quantifier_lambda_and_match() {
+        let mk_arg = |name: &str, span| TypeExpr::Named {
+            name: name.into(),
+            version: None,
+            args: vec![],
+            span,
+        };
+
+        // 1. `let K = 2; let y = N; y + K` with `N -> K` MUST alpha-rename `K` so `y = K` is uncaptured!
+        let p1 = parse("pub type A[N] = Int where self == { let K = 2; let y = N; y + K }").unwrap();
+        let Item::TypeAlias(ta1) = &p1.items[0] else { panic!() };
+        let inst1 = instantiate_alias_predicate(ta1, &[mk_arg("K", ta1.span)]).unwrap();
+        let ExprKind::Binary { right, .. } = &inst1.kind else { panic!() };
+        let ExprKind::Block(b1) = &right.kind else { panic!() };
+        let Stmt::Let { name: k_fresh, .. } = &b1.stmts[0] else { panic!() };
+        assert_ne!(k_fresh, "K", "let binder K must be alpha-renamed to avoid capturing N -> K");
+        assert!(matches!(&b1.stmts[1], Stmt::Let { name, value, .. } if name == "y" && matches!(&value.kind, ExprKind::Ident(s) if s == "K")));
+        assert!(matches!(
+            b1.tail.as_deref().map(|e| &e.kind),
+            Some(ExprKind::Binary { left, right, .. })
+                if matches!(&left.kind, ExprKind::Ident(l) if l == "y")
+                && matches!(&right.kind, ExprKind::Ident(r) if r == k_fresh)
+        ));
+
+        // 2. `let (K, z) = (N, 1); K + N + z` with `N -> K` MUST alpha-rename tuple binder `K`!
+        let p2 = parse("pub type B[N] = Int where self == { let (K, z) = (N, 1); K + N }").unwrap();
+        let Item::TypeAlias(ta2) = &p2.items[0] else { panic!() };
+        let inst2 = instantiate_alias_predicate(ta2, &[mk_arg("K", ta2.span)]).unwrap();
+        let ExprKind::Binary { right, .. } = &inst2.kind else { panic!() };
+        let ExprKind::Block(b2) = &right.kind else { panic!() };
+        let Stmt::LetTuple { names, value, .. } = &b2.stmts[0] else { panic!() };
+        assert_ne!(names[0], "K", "LetTuple binder K must be alpha-renamed");
+        assert_eq!(names[1], "z");
+        assert!(matches!(&value.kind, ExprKind::Tuple(es) if matches!(&es[0].kind, ExprKind::Ident(s) if s == "K")));
+        assert!(matches!(
+            b2.tail.as_deref().map(|e| &e.kind),
+            Some(ExprKind::Binary { left, right, .. })
+                if matches!(&left.kind, ExprKind::Ident(l) if l == &names[0])
+                && matches!(&right.kind, ExprKind::Ident(r) if r == "K")
+        ));
+
+        // 3. `for K in 0..N { K + N }` with `N -> K` MUST alpha-rename `for` binder `K`!
+        let p3 = parse("pub type C[N] = Int where self == { for K in 0..N { K + N }; 0 }").unwrap();
+        let Item::TypeAlias(ta3) = &p3.items[0] else { panic!() };
+        let inst3 = instantiate_alias_predicate(ta3, &[mk_arg("K", ta3.span)]).unwrap();
+        let ExprKind::Binary { right, .. } = &inst3.kind else { panic!() };
+        let ExprKind::Block(b3) = &right.kind else { panic!() };
+        let Stmt::For { binding: ForBinding::Ident(fk), iter, body, .. } = &b3.stmts[0] else { panic!() };
+        assert_ne!(fk, "K", "For binder K must be alpha-renamed");
+        assert!(matches!(&iter.kind, ExprKind::Range { end, .. } if matches!(&end.kind, ExprKind::Ident(s) if s == "K")));
+        assert!(matches!(
+            body.tail.as_deref().map(|e| &e.kind),
+            Some(ExprKind::Binary { left, right, .. })
+                if matches!(&left.kind, ExprKind::Ident(l) if l == fk)
+                && matches!(&right.kind, ExprKind::Ident(r) if r == "K")
+        ));
+
+        // 4. `forall K in 0..N: K < N` with `N -> K` MUST alpha-rename quantifier binder `K`!
+        let p4 = parse("pub type D[N] = Int where forall K in 0..N: K < N").unwrap();
+        let Item::TypeAlias(ta4) = &p4.items[0] else { panic!() };
+        let inst4 = instantiate_alias_predicate(ta4, &[mk_arg("K", ta4.span)]).unwrap();
+        let ExprKind::Quantifier { var, hi, body, .. } = &inst4.kind else { panic!() };
+        assert_ne!(var, "K", "Quantifier binder K must be alpha-renamed");
+        assert!(matches!(&hi.kind, ExprKind::Ident(s) if s == "K"));
+        assert!(matches!(
+            &body.kind,
+            ExprKind::Binary { left, right, .. }
+                if matches!(&left.kind, ExprKind::Ident(l) if l == var)
+                && matches!(&right.kind, ExprKind::Ident(r) if r == "K")
+        ));
+
+        // 5. `match N { k => k + N }` with `N -> k` MUST alpha-rename match binder `k`!
+        let p5 = parse("pub type E[N] = Int where self == (match N { k => k + N })").unwrap();
+        let Item::TypeAlias(ta5) = &p5.items[0] else { panic!() };
+        let inst5 = instantiate_alias_predicate(ta5, &[mk_arg("k", ta5.span)]).unwrap();
+        let ExprKind::Binary { right, .. } = &inst5.kind else { panic!() };
+        let ExprKind::Match { scrutinee, arms } = &right.kind else { panic!() };
+        assert!(matches!(&scrutinee.kind, ExprKind::Ident(s) if s == "k"));
+        let Pattern::Ident(mk, _) = &arms[0].patterns[0] else { panic!() };
+        assert_ne!(mk, "k", "Match pattern binder k must be alpha-renamed");
+        assert!(matches!(
+            &arms[0].body.kind,
+            ExprKind::Binary { left, right, .. }
+                if matches!(&left.kind, ExprKind::Ident(l) if l == mk)
+                && matches!(&right.kind, ExprKind::Ident(r) if r == "k")
+        ));
+
+        // 6. Lambda `|k| k + N` with `N -> k` cleanly alpha-renames binder `k` without capture!
+        let p6 = parse("pub type F[N] = Int where self == ((|k| k + N)(1))").unwrap();
+        let Item::TypeAlias(ta6) = &p6.items[0] else { panic!() };
+        let inst6 = instantiate_alias_predicate(ta6, &[mk_arg("k", ta6.span)]).unwrap();
+        let ExprKind::Binary { right, .. } = &inst6.kind else { panic!() };
+        let ExprKind::Call { callee, .. } = &right.kind else { panic!() };
+        let ExprKind::Lambda { params, body, .. } = &callee.kind else { panic!() };
+        assert_ne!(params[0].name, "k", "Lambda binder k must be alpha-renamed");
+        assert!(matches!(
+            &body.kind,
+            ExprKind::Binary { left, right, .. }
+                if matches!(&left.kind, ExprKind::Ident(l) if l == &params[0].name)
+                && matches!(&right.kind, ExprKind::Ident(r) if r == "k")
+        ));
+
+        // 7. Colliding local binder in direct callee position (`{ let g = 0; let k = g; k(N) + k }`
+        //    and `|k| k(N)` under `N -> k`) MUST fail closed (`None`) instead of guessing!
+        for bad_call_src in [
+            "pub type G[N] = Int where self == { let g = 0; let k = g; k(N) + k }",
+            "pub type H[N] = Int where self == ((|k| k(N))(1))",
+        ] {
+            let p = parse(bad_call_src).unwrap();
+            let Item::TypeAlias(ta) = &p.items[0] else { panic!() };
+            assert!(
+                instantiate_alias_predicate(ta, &[mk_arg("k", ta.span)]).is_none(),
+                "colliding callee binder must fail closed (None) for: {}",
+                bad_call_src
+            );
+        }
+
+        // 8. Alpha-renaming MUST also update dependent `TypeExpr` occurrences (`At[k]` -> `At[fresh]`)!
+        let p8 = parse("pub type Q[N] = Int where forall k Int { exists y At[k] { y == k && self == N } }").unwrap();
+        let Item::TypeAlias(ta8) = &p8.items[0] else { panic!() };
+        let inst8 = instantiate_alias_predicate(ta8, &[mk_arg("k", ta8.span)]).unwrap();
+        let ExprKind::Quantifier { var: k_fresh, body: q_body, .. } = &inst8.kind else { panic!() };
+        assert_ne!(k_fresh, "k", "outer quantifier binder k must be alpha-renamed");
+        let ExprKind::Quantifier { var_ty: Some(y_ty), body: inner_body, .. } = &q_body.kind else { panic!() };
+        assert!(
+            matches!(
+                y_ty.as_ref(),
+                TypeExpr::Named { name, args, .. }
+                    if name == "At"
+                    && matches!(args.as_slice(), [TypeExpr::Named { name: arg_n, args: a2, .. }] if a2.is_empty() && arg_n == k_fresh)
+            ),
+            "dependent `At[k]` MUST rename to `At[{}]`, got {:?}",
+            k_fresh,
+            y_ty
+        );
+        assert!(matches!(
+            &inner_body.kind,
+            ExprKind::Binary { left, right, .. }
+                if matches!(&left.kind, ExprKind::Binary { right: r1, .. } if matches!(&r1.kind, ExprKind::Ident(s) if s == k_fresh))
+                && matches!(&right.kind, ExprKind::Binary { right: r2, .. } if matches!(&r2.kind, ExprKind::Ident(s) if s == "k"))
+        ));
+
+        // 9. `forall k Int { exists y At[N] { y == self } }` under `N -> k` MUST rename `k` AND
+        //    substitute `At[N]` -> `At[k]` in `TypeExpr` positions!
+        let p9 = parse("pub type QN[N] = Int where forall k Int { exists y At[N] { y == self } }").unwrap();
+        let Item::TypeAlias(ta9) = &p9.items[0] else { panic!() };
+        let inst9 = instantiate_alias_predicate(ta9, &[mk_arg("k", ta9.span)]).unwrap();
+        let ExprKind::Quantifier { var: k9, body: b9, .. } = &inst9.kind else { panic!() };
+        assert_ne!(k9, "k", "outer binder k must be alpha-renamed");
+        let ExprKind::Quantifier { var_ty: Some(y_ty9), .. } = &b9.kind else { panic!() };
+        assert!(
+            matches!(
+                y_ty9.as_ref(),
+                TypeExpr::Named { name, args, .. }
+                    if name == "At"
+                    && matches!(args.as_slice(), [TypeExpr::Named { name: arg_n, args: a2, .. }] if a2.is_empty() && arg_n == "k")
+            ),
+            "dependent `At[N]` MUST substitute to `At[k]`, got {:?}",
+            y_ty9
+        );
+    }
+
+    #[test]
+    fn comptime_is_subtype_unwraps_generic_alias_chains_and_predicates() {
+        let mut prog = parse(
+            r#"
+pub type Id[T] = T
+pub type Positive = Int where self > 0
+pub type SmallPos = Int where self >= 1 && self <= 10
+
+pub fn check_sub() (Bool, Bool, Bool, Bool) {
+    let a = comptime { is_subtype[Id[Int], Id[Positive]]() }
+    let b = comptime { is_subtype[Id[Positive], Id[Int]]() }
+    let c = comptime { is_subtype[Id[SmallPos], Id[Positive]]() }
+    let d = comptime { is_subtype[Id[Positive], Id[SmallPos]]() }
+    (a, b, c, d)
+}
+"#,
+        )
+        .expect("parse is_subtype test");
+        expand_comptime_and_macros(&mut prog).expect("expand comptime");
+        let Item::Fn(f) = prog.items.iter().find(|it| matches!(it, Item::Fn(f) if f.name == "check_sub")).unwrap() else {
+            unreachable!();
+        };
+        let bools: Vec<bool> = f
+            .body
+            .stmts
+            .iter()
+            .map(|s| match s {
+                Stmt::Let { value: Expr { kind: ExprKind::Bool(b), .. }, .. } => *b,
+                other => panic!("expected folded Bool let, got {:?}", other),
+            })
+            .collect();
+        assert_eq!(bools, vec![false, true, true, false]);
+
+        // Distinct nominal types MUST NOT be unwrapped by `is_subtype`!
+        let mut prog_distinct = parse(
+            r#"
+pub type Id[T] = T
+@distinct pub type UserId = Int
+@distinct pub type OrderId = Int
+pub type PosUserId = UserId where self > 0
+
+pub fn check_distinct() (Bool, Bool, Bool, Bool, Bool) {
+    let a = comptime { is_subtype[UserId, Id[OrderId]]() }
+    let b = comptime { is_subtype[UserId, Id[UserId]]() }
+    let c = comptime { is_subtype[UserId, Int]() }
+    let d = comptime { is_subtype[PosUserId, UserId]() }
+    let e = comptime { is_subtype[UserId, PosUserId]() }
+    (a, b, c, d, e)
+}
+"#,
+        )
+        .expect("parse distinct is_subtype test");
+        expand_comptime_and_macros(&mut prog_distinct).expect("expand distinct comptime");
+        let Item::Fn(fd) = prog_distinct
+            .items
+            .iter()
+            .find(|it| matches!(it, Item::Fn(f) if f.name == "check_distinct"))
+            .unwrap()
+        else {
+            unreachable!();
+        };
+        let dbools: Vec<bool> = fd
+            .body
+            .stmts
+            .iter()
+            .map(|s| match s {
+                Stmt::Let { value: Expr { kind: ExprKind::Bool(b), .. }, .. } => *b,
+                other => panic!("expected folded Bool let, got {:?}", other),
+            })
+            .collect();
+        assert_eq!(dbools, vec![false, true, false, true, false]);
+    }
+
+    #[test]
+    fn instantiate_alias_predicate_preserves_versioned_type_args() {
+        let p = parse("pub type A[T] = T where valid[T](self)").expect("parse A[T]");
+        let Item::TypeAlias(ta) = &p.items[0] else { panic!() };
+        let order_v1 = TypeExpr::Named {
+            name: "Order".into(),
+            version: Some("v1".into()),
+            args: vec![],
+            span: ta.span,
+        };
+        let inst = instantiate_alias_predicate(ta, &[order_v1.clone()])
+            .expect("versioned TypeExpr arg must substitute cleanly into GenericInst.type_args");
+        let ExprKind::Call { callee, .. } = &inst.kind else {
+            panic!("expected Call, got {:?}", inst.kind);
+        };
+        let ExprKind::GenericInst { type_args, .. } = &callee.kind else {
+            panic!("expected GenericInst callee, got {:?}", callee.kind);
+        };
+        assert_eq!(type_args, &[order_v1]);
     }
 }

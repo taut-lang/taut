@@ -502,6 +502,7 @@ impl CheckerCtx {
                                     env,
                                     smt_int_vars,
                                     smt_premises,
+                                    var_types,
                                     &format!("element pushed to `{}`", lty.display_name()),
                                     args[1].value.span,
                                 );
@@ -518,6 +519,7 @@ impl CheckerCtx {
                                     env,
                                     smt_int_vars,
                                     smt_premises,
+                                    var_types,
                                     &format!("value sent on `{}`", cty.display_name()),
                                     args[1].value.span,
                                 );
@@ -538,6 +540,7 @@ impl CheckerCtx {
                                         env,
                                         smt_int_vars,
                                         smt_premises,
+                                        var_types,
                                         "mutex_set",
                                         args[1].value.span,
                                     );
@@ -553,6 +556,7 @@ impl CheckerCtx {
                             env,
                             smt_int_vars,
                             smt_premises,
+                            var_types,
                             "mutex_new",
                             args[0].value.span,
                         );
