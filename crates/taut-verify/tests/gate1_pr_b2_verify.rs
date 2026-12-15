@@ -1438,3 +1438,128 @@ pub fn bad_let_reclit_proof() Bool
         "R3 #8: ordinary `let tmp = Pair {{ a = x, b = bump(x) }}` MUST NOT falsely verify `a == x`!"
     );
 }
+
+#[test]
+fn r4_final_6_micro_polish_items() {
+    // R4 #1: `__elem__result` in Lean 4 postconditions so `result[0] >> 63` on `List[UInt64]` emits `tautUshr`
+    let r4_1_src = r#"
+pub pure fn single_u64(x UInt64) List[UInt64]
+    ensures len(result) == 1 && (result[0] >> 63) <= 1
+{
+    [x]
+}
+"#;
+    let mut prog1 = parse(r4_1_src).expect("parse r4_1");
+    taut_syntax::expand_program(&mut prog1).expect("expand r4_1");
+    let lean1 = export_program_to_lean4(&prog1, "R4ResultElemUshr");
+    assert!(
+        lean1.lean_source.contains("tautUshr") && !lean1.lean_source.contains("tautAshr"),
+        "R4 #1: postcondition `(result[0] >> 63)` on `List[UInt64]` must emit `tautUshr`, never `tautAshr`:\n{}",
+        lean1.lean_source
+    );
+
+    // R4 #2: `box.value.len()` on `Box[GhostSeq[Int]]` in production code MUST fail E0703
+    let r4_2_bad = r#"
+pub record Box[T] {
+    pub value T
+}
+pub fn leak_ghost_seq_len(b Box[GhostSeq[Int]]) Int {
+    b.value.len()
+}
+"#;
+    let rep2 = check_src(r4_2_bad);
+    assert!(
+        !rep2.ok && has_code(&rep2, "E0703"),
+        "R4 #2: `b.value.len()` on `Box[GhostSeq[Int]]` must fail with E0703, got:\n{:#?}",
+        rep2.diagnostics
+    );
+
+    // R4 #4: passing projected `o.inner` or borrowed `h` to a consuming call (`pass(...)`) MUST fail E0821
+    let r4_4_proj_call = r#"
+@linear
+pub record Tok {
+    pub id Int
+}
+@linear
+pub record Inner {
+    pub tok Tok
+}
+@linear
+pub record Outer {
+    pub inner Inner
+}
+pub fn pass_inner(i Inner) Inner {
+    i
+}
+pub fn consume_tok(t Tok) Int {
+    let Tok { id } = t
+    id
+}
+pub fn consume_outer(o Outer) Int {
+    let Outer { inner } = o
+    let Inner { tok } = inner
+    consume_tok(tok)
+}
+pub fn bypass_proj_call(o Outer) Int {
+    let tmp = pass_inner(o.inner)
+    let Inner { tok } = tmp
+    consume_tok(tok) + consume_outer(o)
+}
+"#;
+    let rep4a = check_src(r4_4_proj_call);
+    assert!(
+        !rep4a.ok && has_code(&rep4a, "E0821"),
+        "R4 #4: `pass_inner(o.inner)` partial move must fail E0821, got:\n{:#?}",
+        rep4a.diagnostics
+    );
+
+    let r4_4_borrow_call = r#"
+@linear
+pub record Tok {
+    pub id Int
+}
+@linear
+pub record Holder {
+    pub tok Tok
+}
+pub fn pass_holder(h Holder) Holder {
+    h
+}
+pub fn bypass_borrow_call(inout h Holder) Int {
+    let tmp = pass_holder(h)
+    let Holder { tok } = tmp
+    let Tok { id } = tok
+    id
+}
+"#;
+    let rep4b = check_src(r4_4_borrow_call);
+    assert!(
+        !rep4b.ok && has_code(&rep4b, "E0821"),
+        "R4 #4: `pass_holder(h)` consuming inout linear param must fail E0821, got:\n{:#?}",
+        rep4b.diagnostics
+    );
+
+    // R4 #5: `let p = Pair { xs = [x], b = bump(x) }; p.xs[0] == x` MUST NOT falsely verify!
+    let r4_5_bad = r#"
+pub record ListPair {
+    pub xs List[Int]
+    pub b Int
+}
+pub fn bump(inout x Int) Int {
+    x = x + 10
+    1
+}
+pub fn bad_list_elem_proof() Bool
+    ensures result == true
+{
+    var x = 1
+    let p = ListPair { xs = [x], b = bump(x) }
+    p.xs[0] == x
+}
+"#;
+    let rep5 = check_src(r4_5_bad);
+    assert!(
+        !rep5.ok,
+        "R4 #5: list-element equality `p.xs[0] == x` after later sibling `bump(x)` MUST NOT verify!"
+    );
+}

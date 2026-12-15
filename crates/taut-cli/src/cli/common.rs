@@ -291,7 +291,7 @@ pub(crate) fn emit_comptime_artifacts_to_dir_checked(
     for (name, content) in artifacts {
         let segs = validate_comptime_artifact_rel_path(name)?;
         let canon_rel = segs.join("/");
-        let canon_ci = canon_rel.to_ascii_lowercase();
+        let canon_ci = canon_rel.to_lowercase();
         if let Some(prev_name) = file_keys_ci.get(&canon_ci) {
             return Err(format!(
                 "`--emit-artifacts` collision: artifact `{}` collides (case-insensitively) with `{}` in `{}`",
@@ -305,7 +305,7 @@ pub(crate) fn emit_comptime_artifacts_to_dir_checked(
             ));
         }
         for depth in 1..segs.len() {
-            let prefix_ci = segs[..depth].join("/").to_ascii_lowercase();
+            let prefix_ci = segs[..depth].join("/").to_lowercase();
             if let Some(prev_target) = seen.get(&prefix_ci) {
                 return Err(format!(
                     "`--emit-artifacts` conflict: `{}` emitted as file by `{}` collides with parent directory of `{}` from `{}`",
@@ -477,7 +477,7 @@ pub(crate) fn emit_comptime_artifacts_to_dir_checked(
                 e
             )
         })?;
-        seen.insert(segs.join("/").to_ascii_lowercase(), source_label.to_string());
+        seen.insert(segs.join("/").to_lowercase(), source_label.to_string());
     }
 
     Ok(parsed.len())
@@ -571,6 +571,16 @@ mod artifact_emit_tests {
         assert!(
             ci_cross_res.is_err() && ci_cross_res.unwrap_err().contains("collision"),
             "R3 #10: cross-target case-insensitive collision must fail closed"
+        );
+
+        // R4 #6: Full Unicode case-folding collision (`État.json` vs `état.json` on APFS)
+        let mut uni_ci = BTreeMap::new();
+        uni_ci.insert("État.json".to_string(), "1".to_string());
+        uni_ci.insert("état.json".to_string(), "2".to_string());
+        let uni_res = emit_comptime_artifacts_to_dir(&uni_ci, &out_dir);
+        assert!(
+            uni_res.is_err() && uni_res.unwrap_err().contains("collision"),
+            "R4 #6: Unicode case-folding collision (`État.json` vs `état.json`) must fail closed"
         );
         assert_eq!(n, 2);
         assert_eq!(fs::read_to_string(out_dir.join("manifest.json")).unwrap(), "{\"ok\":true}\n");

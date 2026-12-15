@@ -191,13 +191,30 @@ impl<'a> GhostAnalyzer<'a> {
                 .all(|s| matches!(s, Stmt::Ghost { proof_steps: Some(_), .. }))
     }
 
+    fn ty_mentions_ghost(&self, ty: &TypeExpr) -> bool {
+        self.is_ghost_type(ty)
+            || match ty {
+                TypeExpr::Named { args, .. } | TypeExpr::Dyn { args, .. } => args.iter().any(|a| self.ty_mentions_ghost(a)),
+                TypeExpr::Tuple(es, _) => es.iter().any(|e| self.ty_mentions_ghost(e)),
+                TypeExpr::Array { elem, .. } => self.ty_mentions_ghost(elem),
+                TypeExpr::Fn { params, ret, .. } => params.iter().any(|p| self.ty_mentions_ghost(p)) || ret.as_ref().is_some_and(|r| self.ty_mentions_ghost(r)),
+            }
+    }
+
+    fn fn_has_ghost_sig(&self, f: &FnDecl) -> bool {
+        f.is_ghost
+            || Self::body_is_pure_tactic_proof(&f.body)
+            || f.params.iter().any(|p| self.ty_mentions_ghost(&p.ty))
+            || f.ret_ty.as_ref().is_some_and(|r| self.ty_mentions_ghost(r))
+    }
+
     fn has_any_ghost_fields(&self) -> bool {
         !self.ghost_fields.is_empty()
             || !self.ghost_records.is_empty()
-            || self
-                .fns
-                .values()
-                .any(|f| f.is_ghost || Self::body_is_pure_tactic_proof(&f.body))
+            || self.fns.values().any(|f| self.fn_has_ghost_sig(f))
+            || self.program.items.iter().any(|it| {
+                matches!(it, Item::Impl(imp) if self.ty_mentions_ghost(&imp.target_ty) || imp.methods.iter().any(|m| self.fn_has_ghost_sig(m)))
+            })
     }
 
     fn resolve_alias(&self, ty: &TypeExpr) -> TypeExpr {
@@ -1446,7 +1463,10 @@ impl<'a> GhostAnalyzer<'a> {
             ExprKind::Field { target, field } => {
                 let base_info =
                     self.check_expr(target, fn_name, var_tys, tainted, pc_ghost, in_ghost_sink, false);
-                let is_ghost_field = self.is_ghost_field_access(target, field, var_tys).is_some();
+                let is_ghost_field = self.is_ghost_field_access(target, field, var_tys).is_some()
+                    || self
+                        .infer_ty(expr, var_tys)
+                        .is_some_and(|fty| self.is_ghost_type(&fty));
                 ExprInfo {
                     ghost: base_info.ghost || is_ghost_field,
                     side_effect: base_info.side_effect,
@@ -2160,36 +2180,13 @@ fn collect_called_fn_names_expr(expr: &Expr, out: &mut BTreeSet<String>) {
 fn subst_type_params_in_ty(ty: &TypeExpr, subst: &BTreeMap<String, TypeExpr>) -> TypeExpr {
     match ty {
         TypeExpr::Named { name, version, args, span } => {
-            if args.is_empty() && let Some(rep) = subst.get(name) {
-                return rep.clone();
-            }
-            TypeExpr::Named {
-                name: name.clone(),
-                version: version.clone(),
-                args: args.iter().map(|a| subst_type_params_in_ty(a, subst)).collect(),
-                span: *span,
-            }
+            if args.is_empty() && let Some(rep) = subst.get(name) { return rep.clone(); }
+            TypeExpr::Named { name: name.clone(), version: version.clone(), args: args.iter().map(|a| subst_type_params_in_ty(a, subst)).collect(), span: *span }
         }
-        TypeExpr::Dyn { interface, args, span } => TypeExpr::Dyn {
-            interface: interface.clone(),
-            args: args.iter().map(|a| subst_type_params_in_ty(a, subst)).collect(),
-            span: *span,
-        },
-        TypeExpr::Tuple(elems, span) => TypeExpr::Tuple(
-            elems.iter().map(|e| subst_type_params_in_ty(e, subst)).collect(),
-            *span,
-        ),
-        TypeExpr::Fn { params, ret, effects, span } => TypeExpr::Fn {
-            params: params.iter().map(|p| subst_type_params_in_ty(p, subst)).collect(),
-            ret: ret.as_ref().map(|r| Box::new(subst_type_params_in_ty(r, subst))),
-            effects: effects.clone(),
-            span: *span,
-        },
-        TypeExpr::Array { elem, len, span } => TypeExpr::Array {
-            elem: Box::new(subst_type_params_in_ty(elem, subst)),
-            len: *len,
-            span: *span,
-        },
+        TypeExpr::Dyn { interface, args, span } => TypeExpr::Dyn { interface: interface.clone(), args: args.iter().map(|a| subst_type_params_in_ty(a, subst)).collect(), span: *span },
+        TypeExpr::Tuple(es, span) => TypeExpr::Tuple(es.iter().map(|e| subst_type_params_in_ty(e, subst)).collect(), *span),
+        TypeExpr::Fn { params, ret, effects, span } => TypeExpr::Fn { params: params.iter().map(|p| subst_type_params_in_ty(p, subst)).collect(), ret: ret.as_ref().map(|r| Box::new(subst_type_params_in_ty(r, subst))), effects: effects.clone(), span: *span },
+        TypeExpr::Array { elem, len, span } => TypeExpr::Array { elem: Box::new(subst_type_params_in_ty(elem, subst)), len: *len, span: *span },
     }
 }
 

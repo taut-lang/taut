@@ -701,36 +701,6 @@ fn check_linear_block(
                 if let Some(tname) = tn {
                     var_ty_names.insert(name.clone(), tname.clone());
                     if is_linear_ty_name(&tname, linear_records) {
-                        // R3 #6: forbid moving a linear value out of a field/index projection or
-                        // borrowed/`inout` binding via an intermediate `let tmp = ...`!
-                        if is_projected_expr(value) {
-                            diags.push(Diagnostic {
-                                code: "E0821".into(),
-                                message: format!(
-                                    "cannot move linear value of type `{}` out of a projected field or index into `{}` in `{}`",
-                                    tname, name, fn_name
-                                ),
-                                span: *span,
-                                notes: vec![
-                                    "destructure the enclosing record instead of moving a linear subfield via projection".into(),
-                                ],
-                                counterexample: BTreeMap::new(),
-                            });
-                        }
-                        if let Some(borrow_root) = is_borrowed_linear_source(value) {
-                            diags.push(Diagnostic {
-                                code: "E0821".into(),
-                                message: format!(
-                                    "cannot move linear value of type `{}` from borrowed/`inout` binding `{}` into `{}` in `{}`",
-                                    tname, borrow_root, name, fn_name
-                                ),
-                                span: *span,
-                                notes: vec![
-                                    "moving an owned linear value out of an `inout` or `@mem.borrow` parameter would duplicate ownership with the caller".into(),
-                                ],
-                                counterexample: BTreeMap::new(),
-                            });
-                        }
                         if name == "_" {
                             diags.push(Diagnostic {
                                 code: "E0821".into(),
@@ -1343,12 +1313,111 @@ fn consume_linear_expr(
             } else if in_move_pos {
                 if let Some((ty, sp)) = live.remove(s) {
                     consumed.insert(s.clone(), (ty, sp));
+                } else if let Some(borrow_root) = is_borrowed_linear_source(expr) {
+                    let lin_ty = var_ty_names
+                        .get(s)
+                        .cloned()
+                        .or_else(|| infer_ty_name(expr, var_ty_names))
+                        .or_else(|| {
+                            lookup_let_record_rhs_ty(expr)
+                                .and_then(|t| type_expr_to_linear_name(&t, linear_records))
+                        });
+                    if let Some(ty) = lin_ty
+                        && is_linear_ty_name(&ty, linear_records)
+                    {
+                        diags.push(Diagnostic {
+                            code: "E0821".into(),
+                            message: format!(
+                                "cannot move/consume linear resource `{}` of type `{}` from borrowed/`inout` binding in `{}`",
+                                borrow_root, ty, fn_name
+                            ),
+                            span: expr.span,
+                            notes: vec![
+                                "moving an owned linear value out of an `inout` or `@mem.borrow` parameter would duplicate ownership with the caller".into(),
+                            ],
+                            counterexample: BTreeMap::new(),
+                        });
+                    }
                 }
             }
         }
         ExprKind::Field { target, .. } | ExprKind::TupleIndex { target, .. } => {
+            if in_move_pos {
+                let lin_ty = infer_ty_name(expr, var_ty_names).or_else(|| {
+                    lookup_let_record_rhs_ty(expr)
+                        .and_then(|t| type_expr_to_linear_name(&t, linear_records))
+                });
+                if let Some(ty) = lin_ty
+                    && is_linear_ty_name(&ty, linear_records)
+                {
+                    diags.push(Diagnostic {
+                        code: "E0821".into(),
+                        message: format!(
+                            "cannot move/consume linear value of type `{}` out of a projected field in `{}`",
+                            ty, fn_name
+                        ),
+                        span: expr.span,
+                        notes: vec![
+                            "destructure the enclosing record instead of moving a linear subfield via projection".into(),
+                        ],
+                        counterexample: BTreeMap::new(),
+                    });
+                }
+            }
             consume_linear_expr(
                 target,
+                fn_name,
+                linear_records,
+                linear_enum_payloads,
+                all_variants_linear_enums,
+                infer_ty_name,
+                is_param_borrowing,
+                var_ty_names,
+                live,
+                consumed,
+                false,
+                diags,
+            );
+        }
+        ExprKind::Index { target, index } => {
+            if in_move_pos {
+                let lin_ty = infer_ty_name(expr, var_ty_names).or_else(|| {
+                    lookup_let_record_rhs_ty(expr)
+                        .and_then(|t| type_expr_to_linear_name(&t, linear_records))
+                });
+                if let Some(ty) = lin_ty
+                    && is_linear_ty_name(&ty, linear_records)
+                {
+                    diags.push(Diagnostic {
+                        code: "E0821".into(),
+                        message: format!(
+                            "cannot move/consume linear value of type `{}` out of an indexed container in `{}`",
+                            ty, fn_name
+                        ),
+                        span: expr.span,
+                        notes: vec![
+                            "cannot partially move a linear element out of an indexed container".into(),
+                        ],
+                        counterexample: BTreeMap::new(),
+                    });
+                }
+            }
+            consume_linear_expr(
+                target,
+                fn_name,
+                linear_records,
+                linear_enum_payloads,
+                all_variants_linear_enums,
+                infer_ty_name,
+                is_param_borrowing,
+                var_ty_names,
+                live,
+                consumed,
+                false,
+                diags,
+            );
+            consume_linear_expr(
+                index,
                 fn_name,
                 linear_records,
                 linear_enum_payloads,

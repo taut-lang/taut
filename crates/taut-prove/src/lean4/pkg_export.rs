@@ -1471,6 +1471,34 @@ pub(super) fn qualify_lean_enum_variant(
     None
 }
 
+fn insert_container_elem_type(
+    locals: &mut BTreeMap<String, String>,
+    key: &str,
+    ty: &TypeExpr,
+    overwrite: bool,
+) {
+    let elem_ty = match ty {
+        TypeExpr::Named { name, args, .. }
+            if (name == "List" || name == "Slice" || name == "GhostSeq") && args.len() == 1 =>
+        {
+            short_named_type(&args[0])
+        }
+        TypeExpr::Named { name, args, .. } if name == "Bytes" && args.is_empty() => {
+            Some("UInt8".to_string())
+        }
+        TypeExpr::Array { elem, .. } => short_named_type(elem),
+        _ => None,
+    };
+    if let Some(et) = elem_ty {
+        let ek = format!("__elem__{}", key);
+        if overwrite {
+            locals.insert(ek, et);
+        } else {
+            locals.entry(ek).or_insert(et);
+        }
+    }
+}
+
 pub(super) fn build_fn_local_types(
     f: &FnDecl,
     record_field_types: &BTreeMap<(String, String), String>,
@@ -1481,45 +1509,32 @@ pub(super) fn build_fn_local_types(
         if let Some(t) = short_named_type(&p.ty) {
             locals.insert(p.name.clone(), t);
         }
-        match &p.ty {
-            TypeExpr::Named { name, args, .. }
-                if (name == "List" || name == "Slice" || name == "GhostSeq")
-                    && args.len() == 1 =>
-            {
-                if let Some(et) = short_named_type(&args[0]) {
-                    locals.insert(format!("__elem__{}", p.name), et);
-                }
-            }
-            TypeExpr::Array { elem, .. } => {
-                if let Some(et) = short_named_type(elem) {
-                    locals.insert(format!("__elem__{}", p.name), et);
-                }
-            }
-            _ => {}
-        }
+        insert_container_elem_type(&mut locals, &p.name, &p.ty, true);
     }
     collect_block_local_types(&f.body, &mut locals, record_field_types, repr_tag_fns);
-    if let Some(rt) = &f.ret_ty
-        && let Some(t) = short_named_type(rt)
-    {
-        locals.entry("result".to_string()).or_insert(t);
+    if let Some(rt) = &f.ret_ty {
+        if let Some(t) = short_named_type(rt) {
+            locals.entry("result".to_string()).or_insert(t);
+        }
+        insert_container_elem_type(&mut locals, "result", rt, false);
     }
     locals
 }
 
 /// Builds the local-type map for rendering `ensures` postconditions, unconditionally
-/// binding `"result"` to the function's declared return type (even if the body had a
-/// local variable named `result` of another type).
+/// binding `"result"` (and `"__elem__result"` for container return types) to the function's
+/// declared return type.
 pub(super) fn build_fn_post_local_types(
     f: &FnDecl,
     record_field_types: &BTreeMap<(String, String), String>,
     repr_tag_fns: &BTreeMap<String, String>,
 ) -> BTreeMap<String, String> {
     let mut locals = build_fn_local_types(f, record_field_types, repr_tag_fns);
-    if let Some(rt) = &f.ret_ty
-        && let Some(t) = short_named_type(rt)
-    {
-        locals.insert("result".to_string(), t);
+    if let Some(rt) = &f.ret_ty {
+        if let Some(t) = short_named_type(rt) {
+            locals.insert("result".to_string(), t);
+        }
+        insert_container_elem_type(&mut locals, "result", rt, true);
     }
     locals
 }

@@ -1350,6 +1350,12 @@ impl CheckerCtx {
                                 _ => None,
                             }
                         }
+                        ExprKind::Field { .. }
+                        | ExprKind::TupleIndex { .. }
+                        | ExprKind::Index { .. } => {
+                            let ft = self.infer_expr_type(e, &var_types);
+                            type_expr_to_linear_name(&ft, &self.defs.linear_records)
+                        }
                         _ => None,
                     }
                 };

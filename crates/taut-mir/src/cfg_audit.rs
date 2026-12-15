@@ -63,6 +63,8 @@ pub struct CfgAuditSpec {
     pub record_linear_fields: BTreeMap<String, BTreeSet<String>>,
     /// Per-record `(type_params, [(field_name, field_type_display)])` for concrete generic instantiation lookup.
     pub record_fields: BTreeMap<String, (Vec<String>, Vec<(String, String)>)>,
+    /// Functions/methods whose return type is a linear record (or generic record carrying a linear field).
+    pub linear_ret_fns: BTreeSet<String>,
 }
 
 impl CfgAuditSpec {
@@ -207,6 +209,33 @@ impl CfgAuditSpec {
                 }
             }
         }
+        // R4 #3: collect functions/methods whose declared return type is a linear-bearing record
+        // so `let o = make_outer()` marks `o` Live in `audit_linear_cfg`.
+        for item in &program.items {
+            match item {
+                taut_syntax::Item::Fn(f) => {
+                    if let Some(rt) = &f.ret_ty
+                        && spec.is_linear_record_type_str(&rt.display_name())
+                    {
+                        spec.linear_ret_fns.insert(f.name.clone());
+                    }
+                }
+                taut_syntax::Item::Impl(imp) => {
+                    let tname = imp.target_ty.display_name();
+                    let base_tname = tname.split('[').next().unwrap_or(&tname).trim();
+                    for m in &imp.methods {
+                        if let Some(rt) = &m.ret_ty
+                            && spec.is_linear_record_type_str(&rt.display_name())
+                        {
+                            spec.linear_ret_fns.insert(format!("{}.{}", tname, m.name));
+                            spec.linear_ret_fns.insert(format!("{}__{}", base_tname, m.name));
+                            spec.linear_ret_fns.insert(format!("{}::{}", base_tname, m.name));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
         spec
     }
 
@@ -246,6 +275,20 @@ impl CfgAuditSpec {
             }
         }
         Some(out)
+    }
+
+    fn is_linear_record_type_str(&self, ty_str: &str) -> bool {
+        let base = ty_str.split('[').next().unwrap_or(ty_str).trim();
+        let short = base.rsplit('.').next().unwrap_or(base);
+        if self.linear_records.contains(base) || self.linear_records.contains(short) {
+            return true;
+        }
+        if self.record_fields.contains_key(base) || self.record_fields.contains_key(short) {
+            return self
+                .concrete_record_linear_fields(ty_str)
+                .is_some_and(|fs| !fs.is_empty());
+        }
+        false
     }
 
     fn is_linear_type_str(&self, ty_str: &str) -> bool {
@@ -630,6 +673,17 @@ fn audit_linear_cfg(
             bb.insts.iter().any(|inst| match inst {
                 MirInst::AllocRecord { record, .. } => spec.linear_records.contains(record),
                 MirInst::AllocEnum { enum_name, .. } => spec.linear_enums.contains(enum_name),
+                MirInst::Call { dst, callee, .. } => {
+                    spec.linear_ret_fns.contains(callee)
+                        || mf
+                            .val_type_names
+                            .get(dst)
+                            .is_some_and(|t| spec.is_linear_record_type_str(t))
+                }
+                MirInst::MethodCall { dst, .. } => mf
+                    .val_type_names
+                    .get(dst)
+                    .is_some_and(|t| spec.is_linear_record_type_str(t)),
                 _ => false,
             })
         });
@@ -686,9 +740,57 @@ fn audit_linear_cfg(
                 .get(&(bb.id, inst_idx))
                 .copied()
                 .unwrap_or_default();
+            let mut check_consume_val = |v: &MirVal, sp: Span| {
+                if let Some(borrow_root) = val_borrowed_linear.get(v).cloned() {
+                    let key = (borrow_root.clone(), sp.start, "borrow-consume".into());
+                    if reported.insert(key) {
+                        diags.push(CfgAuditDiagnostic {
+                            fn_name: mf.name.clone(),
+                            code: "E0821".into(),
+                            message: format!(
+                                "cannot consume linear resource from borrowed/`inout` binding `{}` in `{}`",
+                                borrow_root, mf.name
+                            ),
+                            span: sp,
+                            notes: vec![
+                                "MIR CFG linear audit: cannot move an owned linear value out of a borrow".into(),
+                            ],
+                        });
+                    }
+                }
+                if let Some(proj_field) = val_projected_linear.get(v).cloned() {
+                    let key = (proj_field.clone(), sp.start, "projected-consume".into());
+                    if reported.insert(key) {
+                        diags.push(CfgAuditDiagnostic {
+                            fn_name: mf.name.clone(),
+                            code: "E0821".into(),
+                            message: format!(
+                                "cannot move/consume linear field `{}` out of projected container in `{}`",
+                                proj_field, mf.name
+                            ),
+                            span: sp,
+                            notes: vec![
+                                "MIR CFG linear audit: destructure the enclosing record before moving nested linear fields".into(),
+                            ],
+                        });
+                    }
+                }
+            };
             match inst {
-                MirInst::AllocRecord { dst, record, .. } if spec.linear_records.contains(record) => {
-                    val_linear_src.insert(*dst, None);
+                MirInst::AllocRecord { dst, record, fields, .. } => {
+                    let mut carries_lin = spec.linear_records.contains(record);
+                    for (_, fv) in fields {
+                        check_consume_val(fv, sp);
+                        if let Some(src_opt) = val_linear_src.get(fv).cloned() {
+                            carries_lin = true;
+                            if let Some(src_slot) = src_opt {
+                                slots.insert(src_slot, LinearSlotState::Consumed);
+                            }
+                        }
+                    }
+                    if carries_lin {
+                        val_linear_src.insert(*dst, None);
+                    }
                 }
                 MirInst::AllocEnum {
                     dst,
@@ -699,6 +801,7 @@ fn audit_linear_cfg(
                     let carries_lin = spec.linear_enums.contains(enum_name)
                         || fields.iter().any(|fv| val_linear_src.contains_key(fv));
                     for fv in fields {
+                        check_consume_val(fv, sp);
                         if let Some(Some(src_slot)) = val_linear_src.get(fv).cloned() {
                             slots.insert(src_slot, LinearSlotState::Consumed);
                         }
@@ -710,6 +813,7 @@ fn audit_linear_cfg(
                 MirInst::AllocTuple { dst, elems } => {
                     let carries_lin = elems.iter().any(|ev| val_linear_src.contains_key(ev));
                     for ev in elems {
+                        check_consume_val(ev, sp);
                         if let Some(Some(src_slot)) = val_linear_src.get(ev).cloned() {
                             slots.insert(src_slot, LinearSlotState::Consumed);
                         }
@@ -878,19 +982,29 @@ fn audit_linear_cfg(
                         slots.insert(name.clone(), LinearSlotState::Live(sp));
                     }
                 }
-                MirInst::Call { callee, args, .. } => {
+                MirInst::Call { dst, callee, args, .. } => {
                     let is_borrow = spec.borrow_fns.contains(callee);
                     let io_params = spec.fn_inout_params.get(callee);
                     for (ai, av) in args.iter().enumerate() {
                         if is_borrow || io_params.is_some_and(|s| s.contains(&ai)) {
                             continue;
                         }
+                        check_consume_val(av, sp);
                         if let Some(Some(src_slot)) = val_linear_src.get(av).cloned() {
                             slots.insert(src_slot, LinearSlotState::Consumed);
                         }
                     }
+                    if spec.linear_ret_fns.contains(callee)
+                        || mf
+                            .val_type_names
+                            .get(dst)
+                            .is_some_and(|t| spec.is_linear_record_type_str(t))
+                    {
+                        val_linear_src.insert(*dst, None);
+                    }
                 }
                 MirInst::MethodCall {
+                    dst,
                     receiver,
                     method,
                     args,
@@ -902,6 +1016,7 @@ fn audit_linear_cfg(
                         && inout_field.is_none()
                         && !spec.non_consuming_methods.contains(method)
                     {
+                        check_consume_val(receiver, sp);
                         if let Some(Some(src_slot)) = val_linear_src.get(receiver).cloned() {
                             slots.insert(src_slot, LinearSlotState::Consumed);
                         }
@@ -917,9 +1032,22 @@ fn audit_linear_cfg(
                         if arg_is_inout {
                             continue;
                         }
+                        check_consume_val(av, sp);
                         if let Some(Some(src_slot)) = val_linear_src.get(av).cloned() {
                             slots.insert(src_slot, LinearSlotState::Consumed);
                         }
+                    }
+                    let recv_method_returns_lin = mf
+                        .val_type_names
+                        .get(dst)
+                        .is_some_and(|t| spec.is_linear_record_type_str(t))
+                        || mf.val_type_names.get(receiver).is_some_and(|rt| {
+                            let base = rt.split('[').next().unwrap_or(rt).trim();
+                            spec.linear_ret_fns.contains(&format!("{}.{}", rt, method))
+                                || spec.linear_ret_fns.contains(&format!("{}::{}", base, method))
+                        });
+                    if recv_method_returns_lin {
+                        val_linear_src.insert(*dst, None);
                     }
                 }
                 MirInst::FieldLoad {
@@ -1022,12 +1150,46 @@ fn audit_linear_cfg(
 
         match &bb.term {
             MirTerminator::Return(ret_opt) => {
+                let term_sp = mf.term_spans.get(&bb.id).copied().unwrap_or_default();
                 if let Some(rv) = ret_opt {
+                    if let Some(borrow_root) = val_borrowed_linear.get(rv).cloned() {
+                        let key = (borrow_root.clone(), term_sp.start, "borrow-return".into());
+                        if reported.insert(key) {
+                            diags.push(CfgAuditDiagnostic {
+                                fn_name: mf.name.clone(),
+                                code: "E0821".into(),
+                                message: format!(
+                                    "cannot return linear resource from borrowed/`inout` binding `{}` in `{}`",
+                                    borrow_root, mf.name
+                                ),
+                                span: term_sp,
+                                notes: vec![
+                                    "MIR CFG linear audit: cannot return an owned linear value from a borrow".into(),
+                                ],
+                            });
+                        }
+                    }
+                    if let Some(proj_field) = val_projected_linear.get(rv).cloned() {
+                        let key = (proj_field.clone(), term_sp.start, "projected-return".into());
+                        if reported.insert(key) {
+                            diags.push(CfgAuditDiagnostic {
+                                fn_name: mf.name.clone(),
+                                code: "E0821".into(),
+                                message: format!(
+                                    "cannot return linear field `{}` out of projected container in `{}`",
+                                    proj_field, mf.name
+                                ),
+                                span: term_sp,
+                                notes: vec![
+                                    "MIR CFG linear audit: destructure the enclosing record before returning nested linear fields".into(),
+                                ],
+                            });
+                        }
+                    }
                     if let Some(Some(src_slot)) = val_linear_src.get(rv).cloned() {
                         slots.insert(src_slot, LinearSlotState::Consumed);
                     }
                 }
-                let term_sp = mf.term_spans.get(&bb.id).copied().unwrap_or_default();
                 for (sname, st) in &slots {
                     if let Some(live_sp) = st.live_span() {
                         let key = (sname.clone(), term_sp.start, "return-leak".into());
@@ -1550,6 +1712,89 @@ pub fn bypass_inout_via_tmp(inout h Holder) Int {
             d6b.iter().any(|d| d.code == "E0821" && d.fn_name == "bypass_inout_via_tmp"),
             "R3 #6: intermediate `let tmp = h` on inout linear param must fail with E0821 in MIR CFG audit, got {:?}",
             d6b
+        );
+
+        // R4 #3: Linear-returning call `let o = make_outer()` tracked Live -> incomplete destructure fails E0821
+        let r4_3_bad = r#"
+@linear
+pub record Tok {
+    pub id Int
+}
+@linear
+pub record Outer {
+    pub tok Tok
+    pub count Int
+}
+pub fn make_outer() Outer {
+    Outer { tok = Tok { id = 1 }, count = 2 }
+}
+pub fn consume_outer(o Outer) Int {
+    let Outer { tok, count } = o
+    let Tok { id } = tok
+    id + count
+}
+pub fn call_return_incomplete_destr() Int {
+    let o = make_outer()
+    let Outer { count, .. } = o
+    count + consume_outer(o)
+}
+"#;
+        let d_r4_3 = run_audit(r4_3_bad);
+        assert!(
+            d_r4_3
+                .iter()
+                .any(|d| d.code == "E0821" && d.fn_name == "call_return_incomplete_destr"),
+            "R4 #3: linear-returning call stored in local must trigger E0821 on incomplete destructure, got {:?}",
+            d_r4_3
+        );
+
+        // R4 #4: Consuming call `pass(o.inner)` / `pass(h)` must fail E0821 in MIR CFG audit too
+        let r4_4_bad = r#"
+@linear
+pub record Tok {
+    pub id Int
+}
+@linear
+pub record Inner {
+    pub tok Tok
+}
+@linear
+pub record Outer {
+    pub inner Inner
+}
+pub fn pass_inner(i Inner) Inner {
+    i
+}
+pub fn consume_tok(t Tok) Int {
+    let Tok { id } = t
+    id
+}
+pub fn consume_outer(o Outer) Int {
+    let Outer { inner } = o
+    let Inner { tok } = inner
+    consume_tok(tok)
+}
+pub fn bypass_proj_call(o Outer) Int {
+    let tmp = pass_inner(o.inner)
+    let Inner { tok } = tmp
+    consume_tok(tok) + consume_outer(o)
+}
+pub fn bypass_inout_call(inout i Inner) Int {
+    let tmp = pass_inner(i)
+    let Inner { tok } = tmp
+    consume_tok(tok)
+}
+"#;
+        let d_r4_4 = run_audit(r4_4_bad);
+        assert!(
+            d_r4_4.iter().any(|d| d.code == "E0821" && d.fn_name == "bypass_proj_call"),
+            "R4 #4: `pass_inner(o.inner)` must fail E0821 in MIR CFG audit, got {:?}",
+            d_r4_4
+        );
+        assert!(
+            d_r4_4.iter().any(|d| d.code == "E0821" && d.fn_name == "bypass_inout_call"),
+            "R4 #4: `pass_inner(i)` on inout linear param must fail E0821 in MIR CFG audit, got {:?}",
+            d_r4_4
         );
     }
 }

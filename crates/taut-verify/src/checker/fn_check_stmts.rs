@@ -569,7 +569,7 @@ impl CheckerCtx {
                                      id: Default::default() },
                                     BTreeMap::new(),
                                 ));
-                                if elems.len() <= 16 {
+                                if safe_for_eq && elems.len() <= 16 {
                                     for (ei, ee) in elems.iter().enumerate() {
                                         let ety = self.infer_expr_type(ee, var_types);
                                         if self.is_int_ty(&ety) && self.expr_smt_encodable(ee) {
