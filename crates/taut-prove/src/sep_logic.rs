@@ -1039,8 +1039,26 @@ fn walk_sep_block(
                     return false;
                 }
             }
+            Stmt::Ghost {
+                proof_steps: Some(_),
+                ..
+            } => {}
             Stmt::Let { name, value, span, .. } => {
                 if let ExprKind::Call { callee, args } = &value.kind {
+                    if !matches!(
+                        &callee.kind,
+                        ExprKind::Ident(_) | ExprKind::Field { .. }
+                    ) && !walk_sep_expr(
+                        callee,
+                        callee.span,
+                        fn_name,
+                        state,
+                        alloc_gen,
+                        loop_exits.as_deref_mut(),
+                        diags,
+                    ) {
+                        return false;
+                    }
                     for a in args {
                         if !walk_sep_expr(&a.value, a.value.span, fn_name, state, alloc_gen, loop_exits.as_deref_mut(), diags) {
                             return false;
@@ -1053,8 +1071,31 @@ fn walk_sep_block(
                     return false;
                 }
             }
+            Stmt::LetTuple { value, span, .. } => {
+                if !walk_sep_expr(value, *span, fn_name, state, alloc_gen, loop_exits.as_deref_mut(), diags) {
+                    return false;
+                }
+            }
+            Stmt::Assign { target, value, .. } => {
+                if !walk_sep_expr(target, target.span, fn_name, state, alloc_gen, loop_exits.as_deref_mut(), diags) {
+                    return false;
+                }
+                if !walk_sep_expr(value, value.span, fn_name, state, alloc_gen, loop_exits.as_deref_mut(), diags) {
+                    return false;
+                }
+            }
             Stmt::Expr { expr, span, .. } => {
                 if !walk_sep_expr(expr, *span, fn_name, state, alloc_gen, loop_exits.as_deref_mut(), diags) {
+                    return false;
+                }
+            }
+            Stmt::Assert { cond, proof, .. } => {
+                if !walk_sep_expr(cond, cond.span, fn_name, state, alloc_gen, loop_exits.as_deref_mut(), diags) {
+                    return false;
+                }
+                if let Some(p) = proof
+                    && !walk_sep_block(p, fn_name, state, alloc_gen, loop_exits.as_deref_mut(), diags)
+                {
                     return false;
                 }
             }
@@ -1065,7 +1106,12 @@ fn walk_sep_block(
                 check_sep_fn_exit_obligations(fn_name, *span, state, diags);
                 return false;
             }
-            Stmt::Break { .. } => {
+            Stmt::Break { value, .. } => {
+                if let Some(v) = value
+                    && !walk_sep_expr(v, v.span, fn_name, state, alloc_gen, loop_exits.as_deref_mut(), diags)
+                {
+                    return false;
+                }
                 if let Some(exits) = loop_exits.as_deref_mut() {
                     exits.breaks.push(state.clone());
                 }
@@ -1077,7 +1123,10 @@ fn walk_sep_block(
                 }
                 return false;
             }
-            Stmt::While { body, span, .. } | Stmt::For { body, span, .. } => {
+            Stmt::While { cond, body, span, .. } => {
+                if !walk_sep_expr(cond, cond.span, fn_name, state, alloc_gen, loop_exits.as_deref_mut(), diags) {
+                    return false;
+                }
                 let base_steps = state.verified_steps;
                 let entry_st = state.clone();
                 let mut body_st = state.clone();
@@ -1090,7 +1139,6 @@ fn walk_sep_block(
                     Some(&mut inner_exits),
                     diags,
                 );
-                // 1. Verify loop-back invariance across fallthrough + all `continue` paths.
                 let mut back_edges = inner_exits.continues;
                 if body_reaches {
                     back_edges.push(body_st.clone());
@@ -1106,8 +1154,51 @@ fn walk_sep_block(
                     s.next_alloc_id = s.next_alloc_id.max(*alloc_gen);
                     s
                 };
-                // 2. Join post-loop exit states across normal exit + all `break` paths so
-                //    invariants opened or prophecies allocated before `break` are NEVER dropped!
+                if inner_exits.breaks.is_empty() {
+                    *state = loop_inv_state;
+                } else {
+                    let mut exit_states = Vec::with_capacity(1 + inner_exits.breaks.len());
+                    exit_states.push(loop_inv_state);
+                    exit_states.extend(inner_exits.breaks);
+                    *state = join_sep_branch_states(base_steps, &exit_states, *span, diags);
+                }
+            }
+            Stmt::For { iter, step, body, span, .. } => {
+                if !walk_sep_expr(iter, iter.span, fn_name, state, alloc_gen, loop_exits.as_deref_mut(), diags) {
+                    return false;
+                }
+                if let Some(s) = step
+                    && !walk_sep_expr(s, s.span, fn_name, state, alloc_gen, loop_exits.as_deref_mut(), diags)
+                {
+                    return false;
+                }
+                let base_steps = state.verified_steps;
+                let entry_st = state.clone();
+                let mut body_st = state.clone();
+                let mut inner_exits = LoopExitStates::default();
+                let body_reaches = walk_sep_block(
+                    body,
+                    fn_name,
+                    &mut body_st,
+                    alloc_gen,
+                    Some(&mut inner_exits),
+                    diags,
+                );
+                let mut back_edges = inner_exits.continues;
+                if body_reaches {
+                    back_edges.push(body_st.clone());
+                }
+                let loop_inv_state = if !back_edges.is_empty() {
+                    let mut to_join = Vec::with_capacity(1 + back_edges.len());
+                    to_join.push(entry_st.clone());
+                    to_join.extend(back_edges);
+                    join_sep_branch_states(base_steps, &to_join, *span, diags)
+                } else {
+                    let mut s = entry_st.clone();
+                    s.verified_steps = s.verified_steps.max(body_st.verified_steps);
+                    s.next_alloc_id = s.next_alloc_id.max(*alloc_gen);
+                    s
+                };
                 if inner_exits.breaks.is_empty() {
                     *state = loop_inv_state;
                 } else {
@@ -1122,7 +1213,6 @@ fn walk_sep_block(
                     return false;
                 }
             }
-            _ => {}
         }
     }
     if let Some(t) = &blk.tail {
@@ -1141,8 +1231,87 @@ fn walk_sep_expr(
     mut loop_exits: Option<&mut LoopExitStates>,
     diags: &mut Vec<Diagnostic>,
 ) -> bool {
+    // EXHAUSTIVE over every `ExprKind` variant (zero wildcards!) so nested separation-logic
+    // obligations (`open_inv`, `prophecy_new`, `ghost_cell_new`, `break`, `return`) inside
+    // compound expressions like `{ open_inv("k"); 0 } + 1` can NEVER be silently dropped!
     match &expr.kind {
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Str(_)
+        | ExprKind::CStr(_)
+        | ExprKind::ByteStr(_)
+        | ExprKind::Ident(_)
+        | ExprKind::UnitValue { .. }
+        | ExprKind::Lambda { .. }
+        | ExprKind::QuoteExpr(_)
+        | ExprKind::QuoteMatchArms(_)
+        | ExprKind::QuoteItems(_)
+        | ExprKind::Quantifier { .. } => true,
+        ExprKind::Binary { left, right, .. }
+        | ExprKind::Index { target: left, index: right }
+        | ExprKind::Range { start: left, end: right } => {
+            walk_sep_expr(left, left.span, fn_name, state, alloc_gen, loop_exits.as_deref_mut(), diags)
+                && walk_sep_expr(right, right.span, fn_name, state, alloc_gen, loop_exits, diags)
+        }
+        ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Field { target: inner, .. }
+        | ExprKind::TupleIndex { target: inner, .. }
+        | ExprKind::Cast { expr: inner, .. }
+        | ExprKind::TryCast { expr: inner, .. }
+        | ExprKind::ArrayRepeat { value: inner, .. }
+        | ExprKind::Try(inner)
+        | ExprKind::Await(inner)
+        | ExprKind::Old(inner)
+        | ExprKind::GenericInst { expr: inner, .. } => {
+            walk_sep_expr(inner, inner.span, fn_name, state, alloc_gen, loop_exits, diags)
+        }
+        ExprKind::Tuple(es) | ExprKind::List(es) | ExprKind::MacroCall { args: es, .. } => {
+            for e in es {
+                if !walk_sep_expr(e, e.span, fn_name, state, alloc_gen, loop_exits.as_deref_mut(), diags) {
+                    return false;
+                }
+            }
+            true
+        }
+        ExprKind::RecordLit { fields, .. } => {
+            for (_, e) in fields {
+                if !walk_sep_expr(e, e.span, fn_name, state, alloc_gen, loop_exits.as_deref_mut(), diags) {
+                    return false;
+                }
+            }
+            true
+        }
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            if !walk_sep_expr(base, base.span, fn_name, state, alloc_gen, loop_exits.as_deref_mut(), diags) {
+                return false;
+            }
+            for (_, e) in fields {
+                if !walk_sep_expr(e, e.span, fn_name, state, alloc_gen, loop_exits.as_deref_mut(), diags) {
+                    return false;
+                }
+            }
+            true
+        }
+        ExprKind::ComptimeFor { iter, body, .. } => {
+            walk_sep_expr(iter, iter.span, fn_name, state, alloc_gen, loop_exits.as_deref_mut(), diags)
+                && walk_sep_block(body, fn_name, state, alloc_gen, loop_exits, diags)
+        }
         ExprKind::Call { callee, args } => {
+            if !matches!(
+                &callee.kind,
+                ExprKind::Ident(_) | ExprKind::Field { .. }
+            ) && !walk_sep_expr(
+                callee,
+                callee.span,
+                fn_name,
+                state,
+                alloc_gen,
+                loop_exits.as_deref_mut(),
+                diags,
+            ) {
+                return false;
+            }
             for a in args {
                 if !walk_sep_expr(&a.value, a.value.span, fn_name, state, alloc_gen, loop_exits.as_deref_mut(), diags) {
                     return false;
@@ -1157,10 +1326,18 @@ fn walk_sep_expr(
             true
         }
         ExprKind::If {
+            cond,
             then_block,
             else_branch,
-            ..
+        }
+        | ExprKind::ComptimeIf {
+            cond,
+            then_block,
+            else_branch,
         } => {
+            if !walk_sep_expr(cond, cond.span, fn_name, state, alloc_gen, loop_exits.as_deref_mut(), diags) {
+                return false;
+            }
             let base_steps = state.verified_steps;
             let mut then_st = state.clone();
             let then_reaches = walk_sep_block(
@@ -1191,7 +1368,10 @@ fn walk_sep_expr(
                 true
             }
         }
-        ExprKind::Match { arms, .. } => {
+        ExprKind::Match { scrutinee, arms } => {
+            if !walk_sep_expr(scrutinee, scrutinee.span, fn_name, state, alloc_gen, loop_exits.as_deref_mut(), diags) {
+                return false;
+            }
             if arms.is_empty() {
                 return true;
             }
@@ -1199,6 +1379,11 @@ fn walk_sep_expr(
             let mut reachable = Vec::new();
             for arm in arms {
                 let mut arm_st = state.clone();
+                if let Some(g) = &arm.guard
+                    && !walk_sep_expr(g, g.span, fn_name, &mut arm_st, alloc_gen, loop_exits.as_deref_mut(), diags)
+                {
+                    continue;
+                }
                 if walk_sep_expr(
                     &arm.body,
                     arm.body.span,
@@ -1218,10 +1403,9 @@ fn walk_sep_expr(
                 true
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
             walk_sep_block(b, fn_name, state, alloc_gen, loop_exits, diags)
         }
-        _ => true,
     }
 }
 
@@ -1595,6 +1779,48 @@ pub fn bad_sibling_branch_allocs(flag Bool) Int {
             diags_sib.iter().any(|d| d.code == "E0754"),
             "P1-04: independent GhostCell allocations in sibling branches MUST have distinct alloc_ids and fail E0754 on join: {:?}",
             diags_sib
+        );
+
+        // P1-03 Round-3 Negative: nested obligation inside a compound binary expression before
+        // `break` (`let x = { open_inv("k"); 0 } + 1; break`) MUST NOT disappear!
+        let bad_nested_expr_break = r#"
+pub fn bad_nested_inv_break(cond Bool) Int {
+    ghost {
+        while cond {
+            let x = { open_inv("k"); 0 } + 1
+            break
+        }
+    }
+    0
+}
+"#;
+        let (diags_nested, _) =
+            check_program_sep_logic(&taut_syntax::parse(bad_nested_expr_break).unwrap());
+        assert!(
+            diags_nested.iter().any(|d| d.code == "E0756"),
+            "P1-03: open_inv nested inside compound binary expression before `break` MUST fail E0756: {:?}",
+            diags_nested
+        );
+
+        // P1-03 Round-3 Negative: nested linear prophecy allocation inside compound expression
+        // before `break` MUST fail E0758 (unresolved prophecy)!
+        let bad_nested_proph_break = r#"
+pub fn bad_nested_proph_break(cond Bool) Int {
+    ghost {
+        while cond {
+            let x = ({ let p = new_prophecy(); 1 } + 2)
+            break
+        }
+    }
+    0
+}
+"#;
+        let (diags_nested_p, _) =
+            check_program_sep_logic(&taut_syntax::parse(bad_nested_proph_break).unwrap());
+        assert!(
+            diags_nested_p.iter().any(|d| d.code == "E0758"),
+            "P1-03: new_prophecy nested inside compound binary expression before `break` MUST fail E0758: {:?}",
+            diags_nested_p
         );
     }
 }

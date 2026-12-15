@@ -386,7 +386,24 @@ impl BvExpr {
                 }
             }
             BvExpr::FpNeg(a) => BvExpr::FpNeg(Box::new(a.simplify())),
-            BvExpr::FpBin(op, a, b) => BvExpr::FpBin(op, Box::new(a.simplify()), Box::new(b.simplify())),
+            BvExpr::FpBin(op, a, b) => {
+                let sa = a.simplify();
+                let sb = b.simplify();
+                // Exact IEEE-754 binary64 RNE identity (mechanically proved unsat in QF_FPBV
+                // across all 2^64 bit patterns including ±0.0, subnormals, overflow, ±inf, NaN):
+                // `fp.mul RNE x 2.0 == fp.add RNE x x`. Canonicalizing avoids bit-blasting a
+                // 53x53 multiplier against LLVM `-O2` InstCombine's `fmul x, 2.0 -> fadd x, x`.
+                const F64_TWO_BITS: i64 = 0x4000_0000_0000_0000u64 as i64;
+                if op == "fp.mul" {
+                    if matches!(sb, BvExpr::Const(c) if c == F64_TWO_BITS) {
+                        return BvExpr::FpBin("fp.add", Box::new(sa.clone()), Box::new(sa));
+                    }
+                    if matches!(sa, BvExpr::Const(c) if c == F64_TWO_BITS) {
+                        return BvExpr::FpBin("fp.add", Box::new(sb.clone()), Box::new(sb));
+                    }
+                }
+                BvExpr::FpBin(op, Box::new(sa), Box::new(sb))
+            }
             BvExpr::FpCmp(pred, a, b) => BvExpr::FpCmp(pred, Box::new(a.simplify()), Box::new(b.simplify())),
             other => other,
         }
@@ -602,8 +619,9 @@ mod rc_audit;
 mod tests;
 
 pub use post_opt::{
-    PostOptTvReport, optimize_llvm_ir, validate_post_opt_ir, validate_post_opt_ir_with_opts,
-    validate_program_post_opt_lowering, validate_program_post_opt_lowering_with_opts,
+    PostOptTvReport, optimize_llvm_ir, validate_post_opt_ir, validate_post_opt_ir_with_hints,
+    validate_post_opt_ir_with_opts, validate_program_post_opt_lowering,
+    validate_program_post_opt_lowering_with_hints, validate_program_post_opt_lowering_with_opts,
 };
 pub use rc_audit::audit_llvm_ir_rc_balance;
 
@@ -1219,6 +1237,19 @@ pub(super) fn sanitize_llvm_fn_sym(name: &str) -> String {
 
 // =================================================================================================
 
+pub(super) const TV_HARD_FAIL_PREFIX: &str = "TV_HARD_FAIL: ";
+
+/// Returns `true` when a translation-validation evaluation error represents a hard soundness
+/// or malformed-IR failure (e.g. unresolved overflow flag extraction, malformed `@llvm.assume`,
+/// or unsupported call/inst inside an eligible function) that MUST fail closed as `Mismatch`
+/// rather than silently downgrading to `SkippedUnsupported`.
+pub(super) fn is_hard_tv_error(reason: &str) -> bool {
+    reason.starts_with(TV_HARD_FAIL_PREFIX)
+        || reason.contains("unresolved overflow")
+        || reason.contains("malformed @llvm.assume")
+        || reason.contains("unexpected @llvm.assume")
+}
+
 /// Validates MIR -> LLVM IR lowering equivalence for every scalar/control-flow function
 /// in `program` against the emitted `llvm_ir` module text using `BuildOptions::default().checked_overflow`.
 pub fn validate_program_lowering(
@@ -1239,7 +1270,23 @@ pub fn validate_program_lowering_with_opts(
     llvm_ir: &str,
     checked_overflow: bool,
 ) -> Result<TranslationValidationReport, String> {
-    let mir_prog: MirProgram = taut_mir::lower_program_to_mir(program);
+    validate_program_lowering_with_hints(
+        program,
+        llvm_ir,
+        checked_overflow,
+        &taut_mir::MirProofHints::default(),
+    )
+}
+
+/// Validates MIR -> LLVM IR lowering equivalence with explicit `checked_overflow` and the
+/// verified `MirProofHints` consumed by codegen (`opts.proved_no_overflow`, etc.).
+pub fn validate_program_lowering_with_hints(
+    program: &Program,
+    llvm_ir: &str,
+    checked_overflow: bool,
+    hints: &taut_mir::MirProofHints,
+) -> Result<TranslationValidationReport, String> {
+    let mir_prog: MirProgram = taut_mir::lower_program_to_mir_with_hints(program, hints);
     let mir_ctx = TvMirCtx {
         fns: mir_prog
             .functions
@@ -1260,6 +1307,17 @@ pub fn validate_program_lowering_with_opts(
             continue;
         }
         let llvm_sym = sanitize_llvm_fn_sym(&mfn.name);
+        if !llvm_fns.contains_key(&llvm_sym) {
+            skipped += 1;
+            results.push(TvFnResult {
+                fn_name: mfn.name.clone(),
+                llvm_symbol: llvm_sym,
+                status: TvStatus::SkippedUnsupported {
+                    reason: "function symbol pruned before IR emission".into(),
+                },
+            });
+            continue;
+        }
         // Require positively established local linkage (`internal` or `private` — NEVER `hidden`
         // or external!) before trusting caller-checked source `FnDecl.requires`.
         let fn_reqs: &[BvExpr] = if llvm_fns
@@ -1290,7 +1348,11 @@ pub fn validate_program_lowering_with_opts(
             }
             Ok((mir_bv, mir_trap)) => match encode_llvm_fn_full(&llvm_fns, &llvm_sym) {
                 Err(reason) => {
-                    if let Some(loop_status) = try_validate_unbounded_loop_cutpoint(
+                    if is_hard_tv_error(&reason) {
+                        TvStatus::Mismatch {
+                            counterexample: reason,
+                        }
+                    } else if let Some(loop_status) = try_validate_unbounded_loop_cutpoint(
                         mfn,
                         &mir_ctx,
                         &llvm_fns,
@@ -1299,7 +1361,15 @@ pub fn validate_program_lowering_with_opts(
                     )? {
                         loop_status
                     } else {
-                        TvStatus::SkippedUnsupported { reason }
+                        // MIR succeeded (proving this function is inside the pure supported TV
+                        // subset), so failing to validate its lowered pre-opt LLVM IR is a hard
+                        // lowering validation failure rather than a benign skip!
+                        TvStatus::Mismatch {
+                            counterexample: format!(
+                                "MIR-eligible function `{}` failed pre-opt LLVM IR TV: {}",
+                                mfn.name, reason
+                            ),
+                        }
                     }
                 }
                 Ok((llvm_bv, llvm_trap, emitted_assume_checks)) => {
@@ -1311,7 +1381,8 @@ pub fn validate_program_lowering_with_opts(
                         &llvm_trap,
                         fn_reqs,
                         &emitted_assume_checks,
-                    )?
+                    )
+                    .map_err(|e| format!("pre-opt TV `{}`: {}", mfn.name, e))?
                 }
             },
         };

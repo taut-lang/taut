@@ -442,52 +442,92 @@ fn compile_with_options_impl(
     if ir_units.len() == 1 {
         if opts.validate_lowering {
             let t_tv = std::time::Instant::now();
-            let tv = crate::translation_validation::validate_program_lowering_with_opts(
+            let tv_hints = taut_mir::MirProofHints {
+                proved_safe_indices: opts.proved_safe_indices.clone(),
+                proved_no_overflow: opts.proved_no_overflow.clone(),
+                proved_nonzero_divs: opts.proved_nonzero_divs.clone(),
+                stack_promotable_vars: opts.stack_promotable_vars.clone(),
+                arena_verified_fns: std::collections::BTreeSet::new(),
+                fip_verified_fns: std::collections::BTreeSet::new(),
+                text_cmp_nodes: opts
+                    .verified_mir
+                    .as_ref()
+                    .map(|m| m.hir.text_cmp_nodes.clone())
+                    .unwrap_or_default(),
+            };
+            let tv = crate::translation_validation::validate_program_lowering_with_hints(
                 program,
                 &ir,
                 opts.checked_overflow,
+                &tv_hints,
             )?;
-            if !tv.ok {
+            if !tv.ok || (tv.proved == 0 && tv.skipped > 0) {
                 let mut details = String::new();
                 for f in &tv.functions {
-                    if let crate::translation_validation::TvStatus::Mismatch { counterexample } =
-                        &f.status
-                    {
-                        details.push_str(&format!(
-                            "\n  function `{}` (`@{}`): {}",
-                            f.fn_name, f.llvm_symbol, counterexample
-                        ));
-                    }
-                }
-                return Err(format!(
-                    "MIR -> LLVM IR translation validation FAILED ({} mismatch(es)):{}",
-                    tv.failed, details
-                ));
-            }
-            if fast_opt_flag != "-O0" {
-                let post_tv =
-                    crate::translation_validation::validate_program_post_opt_lowering_with_opts(
-                        program,
-                        &ir,
-                        fast_opt_flag,
-                        opts.checked_overflow,
-                    )?;
-                if !post_tv.ok {
-                    let mut details = String::new();
-                    for f in &post_tv.functions {
-                        if let crate::translation_validation::TvStatus::Mismatch {
-                            counterexample,
-                        } = &f.status
-                        {
+                    match &f.status {
+                        crate::translation_validation::TvStatus::Mismatch { counterexample } => {
                             details.push_str(&format!(
                                 "\n  function `{}` (`@{}`): {}",
                                 f.fn_name, f.llvm_symbol, counterexample
                             ));
                         }
+                        crate::translation_validation::TvStatus::SkippedUnsupported { reason }
+                            if tv.proved == 0 =>
+                        {
+                            details.push_str(&format!(
+                                "\n  function `{}` (`@{}`) skipped: {}",
+                                f.fn_name, f.llvm_symbol, reason
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+                return Err(format!(
+                    "MIR -> LLVM IR translation validation FAILED ({} mismatch(es), {} proved, {} skipped):{}",
+                    tv.failed, tv.proved, tv.skipped, details
+                ));
+            }
+            if fast_opt_flag != "-O0" {
+                let post_tv =
+                    crate::translation_validation::validate_program_post_opt_lowering_with_hints(
+                        program,
+                        &ir,
+                        fast_opt_flag,
+                        opts.checked_overflow,
+                        &tv_hints,
+                    )?;
+                if !post_tv.ok
+                    || (post_tv.proved_mir_vs_post_opt == 0
+                        && post_tv.proved_pre_vs_post_opt == 0
+                        && post_tv.skipped > 0)
+                {
+                    let mut details = String::new();
+                    for f in &post_tv.functions {
+                        match &f.status {
+                            crate::translation_validation::TvStatus::Mismatch {
+                                counterexample,
+                            } => {
+                                details.push_str(&format!(
+                                    "\n  function `{}` (`@{}`): {}",
+                                    f.fn_name, f.llvm_symbol, counterexample
+                                ));
+                            }
+                            crate::translation_validation::TvStatus::SkippedUnsupported {
+                                reason,
+                            } if post_tv.proved_mir_vs_post_opt == 0
+                                && post_tv.proved_pre_vs_post_opt == 0 =>
+                            {
+                                details.push_str(&format!(
+                                    "\n  function `{}` (`@{}`) skipped: {}",
+                                    f.fn_name, f.llvm_symbol, reason
+                                ));
+                            }
+                            _ => {}
+                        }
                     }
                     return Err(format!(
-                        "Post-{} LLVM optimization translation validation FAILED ({} mismatch(es)):{}",
-                        post_tv.opt_level, post_tv.failed, details
+                        "Post-{} LLVM optimization translation validation FAILED ({} mismatch(es), {} skipped):{}",
+                        post_tv.opt_level, post_tv.failed, post_tv.skipped, details
                     ));
                 }
             }

@@ -7,8 +7,10 @@
 use super::*;
 
 /// Strips Lean 4 line comments (`-- ...`) and arbitrarily nested block comments
-/// (`/- ... /- ... -/ ... -/`) while preserving string literals (`"..."`) and newlines.
-pub(super) fn strip_lean_comments(src: &str) -> String {
+/// (`/- ... /- ... -/ ... -/`) while optionally blanking string literal interiors (`"..."`)
+/// so decoy string literals (`def decoy := "theorem t : P"`) can NEVER satisfy static
+/// declaration discovery or namespace checks.
+pub(super) fn strip_lean_comments_ex(src: &str, blank_strings: bool) -> String {
     let bytes = src.as_bytes();
     let n = bytes.len();
     let mut out = String::with_capacity(n);
@@ -39,7 +41,11 @@ pub(super) fn strip_lean_comments(src: &str) -> String {
         if in_string {
             if bytes[i] == b'\\' && i + 1 < n {
                 let ch_len = src[i + 1..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
-                out.push_str(&src[i..i + 1 + ch_len]);
+                if blank_strings {
+                    out.push_str("  ");
+                } else {
+                    out.push_str(&src[i..i + 1 + ch_len]);
+                }
                 i += 1 + ch_len;
                 continue;
             }
@@ -50,7 +56,15 @@ pub(super) fn strip_lean_comments(src: &str) -> String {
                 continue;
             }
             let ch_len = src[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
-            out.push_str(&src[i..i + ch_len]);
+            if blank_strings {
+                if bytes[i] == b'\n' {
+                    out.push('\n');
+                } else {
+                    out.push(' ');
+                }
+            } else {
+                out.push_str(&src[i..i + ch_len]);
+            }
             i += ch_len;
             continue;
         }
@@ -74,6 +88,91 @@ pub(super) fn strip_lean_comments(src: &str) -> String {
         }
     }
     out
+}
+
+pub(super) fn strip_lean_comments(src: &str) -> String {
+    strip_lean_comments_ex(src, false)
+}
+
+/// Rejects command-position Lean 4 syntax/notation/macro/metaprogramming commands that could
+/// redefine identifiers or hijack the elaborator inside an audited proof specification.
+fn contains_forbidden_lean_syntax_command(stripped_no_strings: &str) -> Option<&'static str> {
+    const CMD_PREFIXES: &[&str] = &["local", "scoped", "private", "protected", "noncomputable"];
+    const FORBIDDEN_CMDS: &[&str] = &[
+        "notation",
+        "macro",
+        "macro_rules",
+        "syntax",
+        "elab",
+        "elab_rules",
+        "infix",
+        "infixl",
+        "infixr",
+        "prefix",
+        "postfix",
+        "declare_syntax_cat",
+        "initialize",
+        "builtin_initialize",
+    ];
+    for raw_line in stripped_no_strings.lines() {
+        let mut toks = raw_line.split_whitespace();
+        let mut first = toks.next();
+        while let Some(t) = first
+            && CMD_PREFIXES.contains(&t)
+        {
+            first = toks.next();
+        }
+        if let Some(cmd) = first
+            && let Some(&bad) = FORBIDDEN_CMDS.iter().find(|&&f| f == cmd)
+        {
+            return Some(bad);
+        }
+    }
+    None
+}
+
+/// Returns `true` iff `stripped_no_strings` contains `expected_stmt` as an actual top-level /
+/// line-start Lean declaration (not inside a comment, string literal, or expression).
+fn contains_lean_theorem_decl(stripped_no_strings: &str, expected_stmt: &str) -> bool {
+    let target = expected_stmt.trim();
+    if target.is_empty() {
+        return false;
+    }
+    // Check both single-line declarations (`theorem foo ... : ... := ...`) and multi-line
+    // statements starting at a clean line boundary (optional visibility/doc modifiers stripped).
+    for (idx, _) in stripped_no_strings.match_indices(target) {
+        let before = &stripped_no_strings[..idx];
+        let line_prefix = before.rsplit('\n').next().unwrap_or(before).trim();
+        let valid_prefix = line_prefix.is_empty()
+            || line_prefix
+                .split_whitespace()
+                .all(|w| matches!(w, "private" | "protected" | "noncomputable"));
+        if !valid_prefix {
+            continue;
+        }
+        let after = &stripped_no_strings[idx + target.len()..];
+        let after_trim = after.trim_start();
+        if after_trim.is_empty()
+            || after_trim.starts_with(":=")
+            || after_trim.starts_with('|')
+            || after_trim.starts_with("where")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns `true` iff `stripped_no_strings` opens `namespace <module_name>` at a real
+/// declaration line boundary (never inside a comment or string literal).
+fn has_lean_module_namespace(stripped_no_strings: &str, module_name: &str) -> bool {
+    if module_name.is_empty() {
+        return false;
+    }
+    stripped_no_strings.lines().any(|line| {
+        let mut toks = line.split_whitespace();
+        toks.next() == Some("namespace") && toks.next() == Some(module_name)
+    })
 }
 
 /// Converts a manifest `obl.lean_statement` (`theorem <name> [binders...] : <prop>`) into its
@@ -304,16 +403,21 @@ pub(super) fn verify_lean4_certificates_dir_inner(
     let spec_path = dir.join(&manifest.spec_file);
     let lean_src = fs::read_to_string(&spec_path)
         .map_err(|e| format!("failed to read `{}`: {}", spec_path.display(), e))?;
-    let lean_no_comments = strip_lean_comments(&lean_src);
-    if let Some(bad) = contains_unsound_lean_token(&lean_no_comments) {
+    let lean_no_comments_or_strings = strip_lean_comments_ex(&lean_src, true);
+    if let Some(bad) = contains_unsound_lean_token(&lean_no_comments_or_strings) {
         failed.push(format!(
             "{}: contains forbidden incomplete/unsound Lean 4 token `{}`",
             manifest.spec_file, bad
         ));
     }
+    if let Some(bad_cmd) = contains_forbidden_lean_syntax_command(&lean_no_comments_or_strings) {
+        failed.push(format!(
+            "{}: contains forbidden syntax/notation command `{}` that could hijack elaboration",
+            manifest.spec_file, bad_cmd
+        ));
+    }
     let mut expected_kernel_checks: Vec<(String, String, String)> = Vec::new();
-    let has_module_ns = !manifest.module_name.is_empty()
-        && lean_no_comments.contains(&format!("namespace {}", manifest.module_name));
+    let has_module_ns = has_lean_module_namespace(&lean_no_comments_or_strings, &manifest.module_name);
     for obl in &manifest.obligations {
         let expected_stmt_sha = sha256_hex(&obl.lean_statement);
         if expected_stmt_sha != obl.statement_sha256 {
@@ -323,9 +427,9 @@ pub(super) fn verify_lean4_certificates_dir_inner(
             ));
             continue;
         }
-        if !lean_no_comments.contains(&obl.lean_statement) {
+        if !contains_lean_theorem_decl(&lean_no_comments_or_strings, &obl.lean_statement) {
             failed.push(format!(
-                "{}: theorem statement missing, commented out, or modified in `{}`",
+                "{}: theorem statement missing, commented out, inside a string literal, or modified in `{}`",
                 obl.obligation_id, manifest.spec_file
             ));
             continue;
@@ -366,53 +470,102 @@ pub(super) fn verify_lean4_certificates_dir_inner(
     if failed.is_empty() && (total > 0 || require_kernel) {
         static AUDIT_TMP_COUNTER: std::sync::atomic::AtomicU64 =
             std::sync::atomic::AtomicU64::new(0);
-        struct TempFileGuard(std::path::PathBuf);
-        impl Drop for TempFileGuard {
+        struct TempDirGuard(std::path::PathBuf);
+        impl Drop for TempDirGuard {
             fn drop(&mut self) {
-                let _ = fs::remove_file(&self.0);
+                let _ = fs::remove_dir_all(&self.0);
             }
         }
-        // Build a verification wrapper appending live elaborated type assertions + `#print axioms`
-        // for every manifest obligation so commented-out, weakened, or axiom-polluted theorems fail
-        // inside the Lean 4 kernel itself!
-        let mut audit_lean = String::with_capacity(lean_src.len() + 1024);
-        audit_lean.push_str(&lean_src);
-        if !audit_lean.ends_with('\n') {
-            audit_lean.push('\n');
-        }
+        let seq = AUDIT_TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "taut_lean4_audit_{}_{}",
+            std::process::id(),
+            seq
+        ));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).map_err(|e| {
+            format!(
+                "failed to create temporary Lean 4 audit dir `{}`: {}",
+                tmp_dir.display(),
+                e
+            )
+        })?;
+        let _guard = TempDirGuard(tmp_dir.clone());
+
+        // Isolated 2-module Lean 4 kernel audit:
+        // 1. Compile the audited spec into `TautAuditSpec.olean` so `local notation`, unclosed
+        //    `namespace`/`section`, `open`, `variable`, or `local instance` state in the proof
+        //    file CANNOT leak into the verification harness!
+        // 2. Elaborate every manifest proposition + `#print axioms` inside a separate clean
+        //    `TautAuditCheck.lean` importing `TautAuditSpec`.
+        let spec_tmp_path = tmp_dir.join("TautAuditSpec.lean");
+        let spec_olean_path = tmp_dir.join("TautAuditSpec.olean");
+        let check_tmp_path = tmp_dir.join("TautAuditCheck.lean");
+        fs::write(&spec_tmp_path, &lean_src).map_err(|e| {
+            format!(
+                "failed to write temporary Lean 4 spec `{}`: {}",
+                spec_tmp_path.display(),
+                e
+            )
+        })?;
+
+        let mut check_lean = String::with_capacity(512 + expected_kernel_checks.len() * 128);
+        check_lean.push_str("import TautAuditSpec\n");
         if !expected_kernel_checks.is_empty() {
-            audit_lean.push_str("\nnamespace __TautLean4KernelAudit\n");
-            audit_lean.push_str("set_option linter.unusedVariables false\n");
+            check_lean.push_str("namespace __TautLean4KernelAudit\n");
+            check_lean.push_str("set_option linter.unusedVariables false\n");
             if has_module_ns {
-                audit_lean.push_str(&format!("open {}\n", manifest.module_name));
+                check_lean.push_str(&format!("open {}\n", manifest.module_name));
             }
             for (i, (_obl_id, thm_ref, prop_ty)) in expected_kernel_checks.iter().enumerate() {
-                audit_lean.push_str(&format!(
+                check_lean.push_str(&format!(
                     "private theorem __audit_obl_{} : ({}) := @{}\n#print axioms {}\n",
                     i, prop_ty, thm_ref, thm_ref
                 ));
             }
-            audit_lean.push_str("end __TautLean4KernelAudit\n");
+            check_lean.push_str("end __TautLean4KernelAudit\n");
         }
-        let seq = AUDIT_TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let tmp_audit_path = std::env::temp_dir().join(format!(
-            "taut_lean4_audit_{}_{}.lean",
-            std::process::id(),
-            seq
-        ));
-        fs::write(&tmp_audit_path, &audit_lean).map_err(|e| {
+        fs::write(&check_tmp_path, &check_lean).map_err(|e| {
             format!(
-                "failed to write temporary Lean 4 kernel audit file `{}`: {}",
-                tmp_audit_path.display(),
+                "failed to write temporary Lean 4 audit harness `{}`: {}",
+                check_tmp_path.display(),
                 e
             )
         })?;
-        let _guard = TempFileGuard(tmp_audit_path.clone());
 
-        match std::process::Command::new(lean_bin)
-            .arg(&tmp_audit_path)
-            .output()
+        let sep = if cfg!(windows) { ";" } else { ":" };
+        let mut lean_path_entries: Vec<String> = vec![tmp_dir.display().to_string()];
+        if let Ok(canon_dir) = dir.canonicalize() {
+            lean_path_entries.push(canon_dir.display().to_string());
+        }
+        if let Ok(existing) = std::env::var("LEAN_PATH")
+            && !existing.is_empty()
         {
+            lean_path_entries.push(existing);
+        }
+        let combined_lean_path = lean_path_entries.join(sep);
+
+        let compile_spec_res = std::process::Command::new(lean_bin)
+            .arg("--root")
+            .arg(&tmp_dir)
+            .arg("-o")
+            .arg(&spec_olean_path)
+            .arg(&spec_tmp_path)
+            .env("LEAN_PATH", &combined_lean_path)
+            .output();
+
+        let run_res = match compile_spec_res {
+            Ok(out) if !out.status.success() => Ok(out),
+            Ok(_) => std::process::Command::new(lean_bin)
+                .arg("--root")
+                .arg(&tmp_dir)
+                .arg(&check_tmp_path)
+                .env("LEAN_PATH", &combined_lean_path)
+                .output(),
+            Err(e) => Err(e),
+        };
+
+        match run_res {
             Ok(out) => {
                 solver_name = "lean4-kernel".to_string();
                 let stdout = String::from_utf8_lossy(&out.stdout);

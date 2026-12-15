@@ -464,38 +464,54 @@ pub(in crate::smt) fn encode_expr_with_mode(
                 };
             }
             match op {
-                BinOp::BitAnd => {
-                    // Pure-LIA exact encoding for constant power-of-two masks `x & (2^k - 1)`:
-                    // For all signed/unsigned two's-complement integers `x` and `m = 2^k - 1`
-                    // (plain `k in 1..=63`, or unsigned-cast `UInt{8,16,32,64}` up to `k = 64`),
-                    // `x & m` is mathematically identical to Euclidean `(mod x 2^k)` in SMT-LIB LIA!
-                    if let Some(modulus) = extract_smt_pow2_bitand_modulus(right) {
-                        if modulus == 0 {
-                            return Ok("0".into());
+                BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
+                    let Some(sk) = infer_smt_int_scalar_kind(expr, subst, type_aliases) else {
+                        return Err(format!(
+                            "bitwise {:?} on unknown integer width unsupported in Int theory",
+                            op
+                        ));
+                    };
+                    let bits = sk.bit_width();
+                    let modulus: u128 = 1u128 << bits;
+                    let half: u128 = 1u128 << (bits - 1);
+                    if *op == BinOp::BitAnd {
+                        // Pure-LIA exact encoding for constant power-of-two masks `x & (2^k - 1)`:
+                        // Valid iff `2^k` clears the sign bit (signed: `2^k <= 2^(bits-1)`) or fits
+                        // within `2^bits` (unsigned: `2^k <= 2^bits`).
+                        let max_mod: u128 = if sk.is_unsigned() { modulus } else { half };
+                        if let Some(m) = extract_smt_pow2_bitand_modulus(right) {
+                            if m == 0 {
+                                return Ok("0".into());
+                            }
+                            if m <= max_mod {
+                                return Ok(format!("(mod {} {})", l, m));
+                            }
                         }
-                        return Ok(format!("(mod {} {})", l, modulus));
-                    }
-                    if let Some(modulus) = extract_smt_pow2_bitand_modulus(left) {
-                        if modulus == 0 {
-                            return Ok("0".into());
+                        if let Some(m) = extract_smt_pow2_bitand_modulus(left) {
+                            if m == 0 {
+                                return Ok("0".into());
+                            }
+                            if m <= max_mod {
+                                return Ok(format!("(mod {} {})", r, m));
+                            }
                         }
-                        return Ok(format!("(mod {} {})", r, modulus));
+                    }
+                    let bv_op = match op {
+                        BinOp::BitAnd => "bvand",
+                        BinOp::BitOr => "bvor",
+                        BinOp::BitXor => "bvxor",
+                        _ => unreachable!(),
+                    };
+                    let raw = format!(
+                        "(bv2nat ({} ((_ int2bv {}) {}) ((_ int2bv {}) {})))",
+                        bv_op, bits, l, bits, r
+                    );
+                    if sk.is_unsigned() {
+                        return Ok(raw);
                     }
                     return Ok(format!(
-                        "(bv2nat (bvand ((_ int2bv 64) {}) ((_ int2bv 64) {})))",
-                        l, r
-                    ));
-                }
-                BinOp::BitOr => {
-                    return Ok(format!(
-                        "(bv2nat (bvor ((_ int2bv 64) {}) ((_ int2bv 64) {})))",
-                        l, r
-                    ));
-                }
-                BinOp::BitXor => {
-                    return Ok(format!(
-                        "(bv2nat (bvxor ((_ int2bv 64) {}) ((_ int2bv 64) {})))",
-                        l, r
+                        "(let ((__bv {})) (ite (>= __bv {}) (- __bv {}) __bv))",
+                        raw, half, modulus
                     ));
                 }
                 BinOp::Shl => {
@@ -1894,6 +1910,17 @@ pub(in crate::smt) fn with_active_int_var_kinds<R>(
     })
 }
 
+pub(in crate::smt) fn clone_active_int_var_kinds() -> BTreeMap<String, taut_syntax::ScalarKind> {
+    ACTIVE_SMT_INT_KINDS.with(|cell| {
+        cell.borrow()
+            .map(|ptr| {
+                // SAFETY: `with_active_int_var_kinds` restores the previous pointer via RAII guard before returning.
+                unsafe { (&*ptr).clone() }
+            })
+            .unwrap_or_default()
+    })
+}
+
 fn active_int_var_kind(name: &str) -> Option<taut_syntax::ScalarKind> {
     ACTIVE_SMT_INT_KINDS.with(|cell| {
         cell.borrow().and_then(|ptr| {
@@ -1904,7 +1931,7 @@ fn active_int_var_kind(name: &str) -> Option<taut_syntax::ScalarKind> {
     })
 }
 
-fn resolve_smt_scalar_kind(
+pub(in crate::smt) fn resolve_smt_scalar_kind(
     ty: &TypeExpr,
     type_aliases: &BTreeMap<String, TypeAliasDecl>,
 ) -> Option<taut_syntax::ScalarKind> {
@@ -1926,7 +1953,7 @@ fn resolve_smt_scalar_kind(
     None
 }
 
-fn infer_smt_int_scalar_kind(
+pub(in crate::smt) fn infer_smt_int_scalar_kind(
     expr: &Expr,
     subst: &BTreeMap<String, String>,
     type_aliases: &BTreeMap<String, TypeAliasDecl>,

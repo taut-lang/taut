@@ -1742,5 +1742,30 @@ fn sv39_check(ppn UInt64, w Bool, x Bool) UInt64 {
             matches!(try_solve_exact_qfbv(&q_shl_bad), Some(SmtOutcome::Counterexample(_))),
             "P0-04: `((~((64 as Int8) << 1)) as Int) == -129` MUST be refuted in QF_BV!"
         );
+
+        // 4. P0-04 Round-3 regression: `(x | 0) >= 0` with unknown scalar width MUST fail closed
+        //    in Int-theory encoding (never encode unsigned `bv2nat` on unknown width!), AND with
+        //    signed `I64` MUST be refuted (`x = -1`) in BOTH Int-theory AND QF_BV!
+        let p_or = parse("fn o(x Int) Bool { (x | 0) >= 0 }").unwrap();
+        let Item::Fn(fo) = &p_or.items[0] else { unreachable!() };
+        let or_goal = fo.body.tail.as_deref().unwrap();
+        let mut q_or_unk = SmtQuery::new(BTreeMap::new());
+        q_or_unk.declare_int("x");
+        assert!(
+            q_or_unk.set_goal_expr(or_goal, &BTreeMap::new()).is_err(),
+            "P0-04: `(x | 0) >= 0` with unknown scalar width MUST fail closed in Int-theory encoder!"
+        );
+        let mut q_or_i64 = SmtQuery::new(BTreeMap::new());
+        q_or_i64.declare_int("x");
+        q_or_i64.set_int_var_kind("x", taut_syntax::ScalarKind::I64);
+        q_or_i64.set_goal_expr(or_goal, &BTreeMap::new()).unwrap();
+        assert!(
+            !matches!(q_or_i64.solve_rendered(), SmtOutcome::Proved),
+            "P0-04: `(x | 0) >= 0` for signed `Int` MUST NOT be proved in Int-theory!"
+        );
+        assert!(
+            matches!(try_solve_exact_qfbv(&q_or_i64), Some(SmtOutcome::Counterexample(_))),
+            "P0-04: `(x | 0) >= 0` for signed `Int` MUST be refuted in QF_BV!"
+        );
     }
 }

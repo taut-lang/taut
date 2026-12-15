@@ -251,7 +251,7 @@ impl L0Env {
                 if let Some(k) = expr_var_name(expr, self_var) {
                     self.get_int(&k)
                 } else {
-                    AbsInt::top()
+                    AbsInt::unbounded()
                 }
             }
             ExprKind::Call { callee, args }
@@ -261,7 +261,7 @@ impl L0Env {
                 if let ExprKind::Field { target, .. } = &callee.kind {
                     return self.eval_abs_int(target, self_var);
                 }
-                AbsInt::top()
+                AbsInt::unbounded()
             }
             ExprKind::Call { .. } if self.distinct_ctor_arg(expr).is_some() => {
                 let arg0 = self.distinct_ctor_arg(expr).unwrap();
@@ -334,7 +334,7 @@ impl L0Env {
                         return *elem_abs;
                     }
                 }
-                AbsInt::top()
+                AbsInt::unbounded()
             }
             ExprKind::Field { target, field } => {
                 if field == "len"
@@ -346,7 +346,7 @@ impl L0Env {
                     let key = format!("{}.{}", base, field);
                     self.get_int(&key)
                 } else {
-                    AbsInt::top()
+                    AbsInt::unbounded()
                 }
             }
             ExprKind::TupleIndex { target, index } => {
@@ -354,7 +354,7 @@ impl L0Env {
                     let key = format!("{}.{}", base, index);
                     self.get_int(&key)
                 } else {
-                    AbsInt::top()
+                    AbsInt::unbounded()
                 }
             }
             ExprKind::Unary {
@@ -927,7 +927,7 @@ impl L0Env {
                             arm_env.remove_var_and_fields(b);
                         }
                         if let (Some(sc_name), Some(piv)) = (sc_ident, pat_narrow) {
-                            let prev = arm_env.ints.get(sc_name).copied().unwrap_or_else(AbsInt::top);
+                            let prev = arm_env.get_int(sc_name);
                             let inter = prev.interval.intersect(piv);
                             if inter.min > inter.max {
                                 // Unreachable arm under current scrutinee bounds

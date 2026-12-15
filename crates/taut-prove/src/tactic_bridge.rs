@@ -559,10 +559,30 @@ fn taut_expr_to_kernel_term_typed(
             body,
             ..
         } => {
-            let vty = match var_ty.as_deref() {
-                Some(t) => taut_ty_to_kernel_term(t, bvars)?,
-                None => Term::c("Nat"),
+            // Bounded range quantifiers (`var_ty.is_none()`, `forall i in lo..hi`) carry explicit
+            // integer bounds `lo`/`hi` that cannot be silently dropped into unbounded Peano `Nat`.
+            let Some(ty_expr) = var_ty.as_deref() else {
+                return Err(format!(
+                    "bounded range quantifier `{}` (`lo..hi`) is unsupported in Layer-3 De Bruijn proofs (fail-closed)",
+                    var
+                ));
             };
+            // Signed integer binders (`Int`, `Int64`, ...) range over negative numbers in L0/L1,
+            // whereas the Layer-3 Peano kernel models arithmetic over `Nat` (`>= 0`). Reject signed
+            // quantified binders so a Peano proof can never claim `forall n Int { n >= 0 }`!
+            if let TypeExpr::Named { name, args, .. } = ty_expr
+                && args.is_empty()
+                && matches!(
+                    name.as_str(),
+                    "Int" | "Int64" | "Int32" | "Int16" | "Int8" | "ISize"
+                )
+            {
+                return Err(format!(
+                    "Layer-3 quantifier binder `{}` has signed integer type `{}`; use `Nat` or unsigned `UInt64` so Peano domain matches L1",
+                    var, name
+                ));
+            }
+            let vty = taut_ty_to_kernel_term(ty_expr, bvars)?;
             let mut nb = bvars.to_vec();
             nb.push(var.clone());
             let b = taut_expr_to_kernel_term_typed(body, &nb, var_eq_types)?;
@@ -945,8 +965,11 @@ fn collect_tactic_blocks_in_expr<'a>(
 
 /// Checks ALL `@proof.inductive` enums and `proof fn`s (plus inline `proof { ... }` blocks)
 /// in a `Program` (in declaration order so later inductives and theorems can cite earlier ones!),
-/// returning every item's `ProofScriptResult`.
-pub fn evaluate_program_proof_scripts(program: &Program) -> Vec<(String, Span, ProofScriptResult)> {
+/// returning `(item_name, decl_span, block_span, ProofScriptResult)` so overloaded declarations
+/// with the same name never alias verification status.
+pub fn evaluate_program_proof_scripts_with_decl_spans(
+    program: &Program,
+) -> Vec<(String, Span, Span, ProofScriptResult)> {
     let mut env = build_default_proof_kernel_env();
     let mut out = Vec::new();
     for item in &program.items {
@@ -954,7 +977,7 @@ pub fn evaluate_program_proof_scripts(program: &Program) -> Vec<(String, Span, P
             Item::Enum(ed) => {
                 if let Some(attr) = ed.attrs.iter().find(|a| a.name == "proof.inductive") {
                     let res = register_proof_inductive_enum(&mut env, ed, attr);
-                    out.push((ed.name.clone(), ed.span, res));
+                    out.push((ed.name.clone(), ed.span, ed.span, res));
                 }
             }
             Item::Fn(f) => {
@@ -962,7 +985,7 @@ pub fn evaluate_program_proof_scripts(program: &Program) -> Vec<(String, Span, P
                 collect_tactic_blocks_in_block(&f.body, &mut blocks);
                 for (span, steps) in blocks {
                     let res = check_proof_fn_tactic_block(&mut env, f, steps);
-                    out.push((f.name.clone(), span, res));
+                    out.push((f.name.clone(), f.span, span, res));
                 }
             }
             Item::Impl(imp) => {
@@ -971,7 +994,12 @@ pub fn evaluate_program_proof_scripts(program: &Program) -> Vec<(String, Span, P
                     collect_tactic_blocks_in_block(&m.body, &mut blocks);
                     for (span, steps) in blocks {
                         let res = check_proof_fn_tactic_block(&mut env, m, steps);
-                        out.push((format!("{}.{}", imp.target_ty.display_name(), m.name), span, res));
+                        out.push((
+                            format!("{}.{}", imp.target_ty.display_name(), m.name),
+                            m.span,
+                            span,
+                            res,
+                        ));
                     }
                 }
             }
@@ -979,6 +1007,14 @@ pub fn evaluate_program_proof_scripts(program: &Program) -> Vec<(String, Span, P
         }
     }
     out
+}
+
+/// Convenience wrapper returning `(item_name, block_span, ProofScriptResult)`.
+pub fn evaluate_program_proof_scripts(program: &Program) -> Vec<(String, Span, ProofScriptResult)> {
+    evaluate_program_proof_scripts_with_decl_spans(program)
+        .into_iter()
+        .map(|(name, _decl_sp, blk_sp, res)| (name, blk_sp, res))
+        .collect()
 }
 
 #[cfg(test)]

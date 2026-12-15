@@ -267,7 +267,29 @@ pub fn validate_post_opt_ir_with_opts(
     optimizer_tool: &str,
     checked_overflow: bool,
 ) -> Result<PostOptTvReport, String> {
-    let mir_prog: MirProgram = taut_mir::lower_program_to_mir(program);
+    validate_post_opt_ir_with_hints(
+        program,
+        pre_opt_ir,
+        post_opt_ir,
+        opt_level,
+        optimizer_tool,
+        checked_overflow,
+        &taut_mir::MirProofHints::default(),
+    )
+}
+
+/// Validates semantic `QF_BV` equivalence between `program` (`taut-mir`), `pre_opt_ir`,
+/// and `post_opt_ir` with explicit `checked_overflow` and verified `MirProofHints`.
+pub fn validate_post_opt_ir_with_hints(
+    program: &Program,
+    pre_opt_ir: &str,
+    post_opt_ir: &str,
+    opt_level: &str,
+    optimizer_tool: &str,
+    checked_overflow: bool,
+    hints: &taut_mir::MirProofHints,
+) -> Result<PostOptTvReport, String> {
+    let mir_prog: MirProgram = taut_mir::lower_program_to_mir_with_hints(program, hints);
     let mir_ctx = TvMirCtx {
         fns: mir_prog
             .functions
@@ -323,7 +345,11 @@ pub fn validate_post_opt_ir_with_opts(
         let post_res = encode_llvm_fn_full(&post_llvm_fns, &llvm_sym);
         let status = match post_res {
             Err(post_reason) => {
-                if let Some(loop_status) = try_validate_unbounded_loop_cutpoint(
+                if is_hard_tv_error(&post_reason) {
+                    TvStatus::Mismatch {
+                        counterexample: post_reason,
+                    }
+                } else if let Some(loop_status) = try_validate_unbounded_loop_cutpoint(
                     mfn,
                     &mir_ctx,
                     &post_llvm_fns,
@@ -356,7 +382,8 @@ pub fn validate_post_opt_ir_with_opts(
                             &post_trap,
                             fn_reqs,
                             &post_assume_checks,
-                        )? {
+                        )
+                        .map_err(|e| format!("post-opt MIR vs {} TV `{}`: {}", opt_level, mfn.name, e))? {
                             TvStatus::ProvedEquivalent => {
                                 proved_mir_vs_post_opt += 1;
                                 proved_any = true;
@@ -384,7 +411,8 @@ pub fn validate_post_opt_ir_with_opts(
                                 &post_trap,
                                 fn_reqs,
                                 &post_assume_checks,
-                            )? {
+                            )
+                            .map_err(|e| format!("post-opt Pre vs {} TV `{}`: {}", opt_level, mfn.name, e))? {
                                 TvStatus::ProvedEquivalent => {
                                     proved_pre_vs_post_opt += 1;
                                     proved_any = true;
@@ -468,13 +496,32 @@ pub fn validate_program_post_opt_lowering_with_opts(
     opt_level: &str,
     checked_overflow: bool,
 ) -> Result<PostOptTvReport, String> {
+    validate_program_post_opt_lowering_with_hints(
+        program,
+        pre_opt_ir,
+        opt_level,
+        checked_overflow,
+        &taut_mir::MirProofHints::default(),
+    )
+}
+
+/// Runs LLVM's middle-end optimizer and validates Post-Optimization IR equivalence with
+/// explicit `checked_overflow` and verified `MirProofHints` matching codegen.
+pub fn validate_program_post_opt_lowering_with_hints(
+    program: &Program,
+    pre_opt_ir: &str,
+    opt_level: &str,
+    checked_overflow: bool,
+    hints: &taut_mir::MirProofHints,
+) -> Result<PostOptTvReport, String> {
     let (post_opt_ir, tool) = optimize_llvm_ir(pre_opt_ir, opt_level)?;
-    validate_post_opt_ir_with_opts(
+    validate_post_opt_ir_with_hints(
         program,
         pre_opt_ir,
         &post_opt_ir,
         opt_level,
         &tool,
         checked_overflow,
+        hints,
     )
 }

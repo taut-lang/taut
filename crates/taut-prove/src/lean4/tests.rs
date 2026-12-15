@@ -1637,6 +1637,72 @@ pub pure fn inc_pos(x Int) Int
     );
     let _ = fs::remove_dir_all(&tmp_empty);
 
+    // 6. VF-15 Round-3 regression: string-literal decoy (`def decoy := "theorem t : P"`) +
+    //    `local notation "P" => True` MUST be rejected by BOTH static audit (string-blanking +
+    //    command-position syntax/notation guard) AND isolated 2-module Lean 4 elaboration!
+    let tmp_hijack = std::env::temp_dir().join(format!(
+        "taut_lean4_vf15_hijack_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp_hijack);
+    fs::create_dir_all(&tmp_hijack).unwrap();
+    let fake_stmt = "theorem t : P";
+    let hijack_manifest = Lean4Manifest {
+        format: LEAN4_BRIDGE_FORMAT.to_string(),
+        module_name: "M".to_string(),
+        spec_file: "Hijack.lean".to_string(),
+        obligations: vec![Lean4ObligationEntry {
+            obligation_id: "M::t".to_string(),
+            fn_name: "t".to_string(),
+            kind: "ensures".to_string(),
+            lean_theorem_name: "t".to_string(),
+            lean_statement: fake_stmt.to_string(),
+            statement_sha256: sha256_hex(fake_stmt),
+        }],
+    };
+    fs::write(
+        tmp_hijack.join("lean4_manifest.json"),
+        serde_json::to_string_pretty(&hijack_manifest).unwrap(),
+    )
+    .unwrap();
+    // Case 6a: decoy string literal + `local notation "P" => True`
+    let decoy_and_local_notation = r#"namespace M
+def P : Prop := False
+def decoy := "theorem t : P"
+theorem t : True := True.intro
+end M
+local notation "P" => True
+"#;
+    fs::write(tmp_hijack.join("Hijack.lean"), decoy_and_local_notation).unwrap();
+    let rep_hijack_static = super::export::verify_lean4_certificates_dir_inner(
+        &tmp_hijack,
+        false,
+        missing_bin.as_os_str(),
+    )
+    .expect("static audit on hijack spec returns report");
+    assert!(
+        !rep_hijack_static.ok,
+        "VF-15: decoy string literal + `local notation` MUST fail static audit: {:?}",
+        rep_hijack_static
+    );
+    // Case 6b: even with global `notation "P" => True` and matching `theorem t : P := True.intro`,
+    // the forbidden `notation` command MUST fail closed!
+    let global_notation_spec = r#"namespace M
+def P : Prop := False
+notation "P" => True
+theorem t : P := True.intro
+end M
+"#;
+    fs::write(tmp_hijack.join("Hijack.lean"), global_notation_spec).unwrap();
+    let rep_global_not = verify_lean4_certificates_dir(&tmp_hijack)
+        .expect("audit on global notation spec returns report");
+    assert!(
+        !rep_global_not.ok,
+        "VF-15: global `notation` redefining proposition MUST fail audit: {:?}",
+        rep_global_not
+    );
+    let _ = fs::remove_dir_all(&tmp_hijack);
+
     let _ = fs::remove_dir_all(&tmp);
 }
 

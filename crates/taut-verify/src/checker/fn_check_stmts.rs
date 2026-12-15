@@ -316,7 +316,7 @@ impl CheckerCtx {
                         } else {
                             None
                         };
-                    let pre_abs = if self.fn_state.in_wrapping { AbsInt::top() } else if let Some(ref fk) = let_else_rec_field_src { env.get_int(fk) } else { self.eval_checked_expr_abs_int(value, env) };
+                    let pre_abs = if self.fn_state.in_wrapping { AbsInt::unbounded() } else if let Some(ref fk) = let_else_rec_field_src { env.get_int(fk) } else { self.eval_checked_expr_abs_int(value, env) };
                     let pre_bit_mask = if let Some(ref fk) = let_else_rec_field_src {
                         env.bit_masks.get(fk).copied()
                     } else {

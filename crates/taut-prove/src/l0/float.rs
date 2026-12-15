@@ -297,12 +297,22 @@ impl L0Env {
                         Some(FloatPrec::SubF32) => Some(ScalarKind::F16),
                         None => None,
                     });
+                    let int_sk = ty
+                        .as_ref()
+                        .and_then(|t| benv.resolve_base_scalar(t))
+                        .filter(|sk| sk.is_int())
+                        .or_else(|| benv.expr_int_scalar_kind(value, self_var));
                     let i_abs = benv.eval_abs_int(value, self_var);
                     // Snapshot record-field facts if copying `let p = other` BEFORE clearing `p.*`.
                     let copied_fields = if let ExprKind::Ident(src) = &value.kind {
                         let pfx = format!("{}.", src);
                         let ints: Vec<(String, AbsInt)> = benv
                             .ints
+                            .iter()
+                            .filter_map(|(k, v)| k.strip_prefix(&pfx).map(|f| (f.to_string(), *v)))
+                            .collect();
+                        let int_kinds: Vec<(String, ScalarKind)> = benv
+                            .int_kinds
                             .iter()
                             .filter_map(|(k, v)| k.strip_prefix(&pfx).map(|f| (f.to_string(), *v)))
                             .collect();
@@ -331,7 +341,7 @@ impl L0Env {
                             .iter()
                             .filter_map(|(k, v)| k.strip_prefix(&pfx).map(|f| (f.to_string(), *v)))
                             .collect();
-                        Some((ints, bools, floats, finites, nonzeros, precs))
+                        Some((ints, int_kinds, bools, floats, finites, nonzeros, precs))
                     } else {
                         None
                     };
@@ -346,9 +356,17 @@ impl L0Env {
                         benv.floats.insert(name.clone(), (lo, hi));
                     }
                     benv.ints.insert(name.clone(), i_abs);
-                    if let Some((ints, bools, floats, finites, nonzeros, precs)) = copied_fields {
+                    if let Some(sk) = int_sk {
+                        benv.int_kinds.insert(name.clone(), sk);
+                    }
+                    if let Some((ints, int_kinds, bools, floats, finites, nonzeros, precs)) =
+                        copied_fields
+                    {
                         for (f, v) in ints {
                             benv.ints.insert(format!("{}.{}", name, f), v);
+                        }
+                        for (f, v) in int_kinds {
+                            benv.int_kinds.insert(format!("{}.{}", name, f), v);
                         }
                         for (f, v) in bools {
                             benv.bools.insert(format!("{}.{}", name, f), v);

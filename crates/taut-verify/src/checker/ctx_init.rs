@@ -942,7 +942,7 @@ impl CheckerCtx {
                 method_lowered_syms: Arc::new(method_lowered_syms),
                 inferred_pure_fns: Arc::new(inferred_pure_fns),
                 inferred_ghost_fns: Arc::new(inferred_ghost_fns),
-                verified_layer3_proof_fns: Arc::new(BTreeSet::new()),
+                verified_layer3_proof_spans: Arc::new(BTreeSet::new()),
                 erased_layer3_proof_spans: Arc::new(erased_layer3_proof_spans),
                 fn_modifies: Arc::new(compute_program_fn_modifies(program)),
                 async_fns: Arc::new(async_fns),

@@ -13,7 +13,9 @@ use taut_syntax::*;
 /// register guaranteed 0-byte runtime erasure in `VerifiedHir.ghost_plan`.
 #[derive(Debug, Default)]
 pub struct Layer3CheckOutput {
-    pub verified_proof_fns: BTreeSet<String>,
+    /// Unique `(file_id, start, end)` declaration spans of kernel-verified erased Layer-3
+    /// proof functions/methods (never keyed by raw name, preventing overload aliasing!).
+    pub verified_proof_fn_spans: BTreeSet<(u32, usize, usize)>,
     pub erased_spec_fns: BTreeSet<String>,
     pub kernel_witnesses: Vec<(String, taut_prove::proof_kernel::KernelRule)>,
 }
@@ -36,6 +38,7 @@ pub(super) fn run_layer3_verification(
     // code incurs zero complexity or syntax pollution.
     let mut layer3_proof_spans: Vec<(String, Span)> = Vec::new();
     let mut erased_layer3_fns: BTreeSet<String> = BTreeSet::new();
+    let mut erased_layer3_decls: BTreeMap<(u32, usize, usize), (String, Span)> = BTreeMap::new();
     let mut layer3_inductive_spans: Vec<(String, Span)> = Vec::new();
     for item in &program.items {
         match item {
@@ -47,6 +50,10 @@ pub(super) fn run_layer3_verification(
                 }
                 if is_erased_proof {
                     erased_layer3_fns.insert(f.name.clone());
+                    erased_layer3_decls.insert(
+                        (f.span.file_id, f.span.start, f.span.end),
+                        (f.name.clone(), f.span),
+                    );
                 }
             }
             Item::Impl(imp) => {
@@ -57,7 +64,11 @@ pub(super) fn run_layer3_verification(
                         let mkey = format!("{}.{}", imp.target_ty.display_name(), m.name);
                         layer3_proof_spans.push((mkey.clone(), m.span));
                         if is_erased_proof {
-                            erased_layer3_fns.insert(mkey);
+                            erased_layer3_fns.insert(mkey.clone());
+                            erased_layer3_decls.insert(
+                                (m.span.file_id, m.span.start, m.span.end),
+                                (mkey, m.span),
+                            );
                         }
                     }
                 }
@@ -129,10 +140,12 @@ pub(super) fn run_layer3_verification(
         out.erased_spec_fns.insert(fname.clone());
     }
 
-    let mut fn_block_status: BTreeMap<String, bool> = BTreeMap::new();
-    let results = crate::tactic::evaluate_program_proof_scripts(program);
-    for (fn_name, block_span, res) in results {
-        let entry = fn_block_status.entry(fn_name.clone()).or_insert(true);
+    let mut decl_block_status: BTreeMap<(u32, usize, usize), (usize, bool)> = BTreeMap::new();
+    let results = crate::tactic::evaluate_program_proof_scripts_with_decl_spans(program);
+    for (fn_name, decl_span, block_span, res) in results {
+        let dkey = (decl_span.file_id, decl_span.start, decl_span.end);
+        let entry = decl_block_status.entry(dkey).or_insert((0, true));
+        entry.0 += 1;
         if res.ok {
             let ob = format!(
                 "dep-kernel LCF proof `{}`: {}",
@@ -153,7 +166,7 @@ pub(super) fn run_layer3_verification(
                 span: block_span,
             });
         } else {
-            *entry = false;
+            entry.1 = false;
             let fail_span = res
                 .trace
                 .iter()
@@ -188,9 +201,29 @@ pub(super) fn run_layer3_verification(
             });
         }
     }
-    for (fn_name, all_ok) in fn_block_status {
-        if all_ok && erased_layer3_fns.contains(&fn_name) {
-            out.verified_proof_fns.insert(fn_name);
+    // Every erased Layer-3 proof declaration MUST have at least one verified `proof { ... }`
+    // block keyed by its own declaration span — empty `proof fn` bodies MUST fail `E0751`
+    // and can NEVER inherit verification status from a same-named overload!
+    for (dkey, (fname, dspan)) in erased_layer3_decls {
+        match decl_block_status.get(&dkey).copied() {
+            Some((count, true)) if count > 0 => {
+                out.verified_proof_fn_spans.insert(dkey);
+            }
+            Some(_) => {}
+            None => {
+                diagnostics.push(Diagnostic {
+                    code: "E0751".into(),
+                    message: format!(
+                        "Layer-3 proof function `{}` has no `proof {{ ... }}` tactic block",
+                        fname
+                    ),
+                    span: dspan,
+                    notes: vec![
+                        "add a `proof { ... }` tactic block discharging the theorem goal".into(),
+                    ],
+                    counterexample: BTreeMap::new(),
+                });
+            }
         }
     }
     out

@@ -885,6 +885,13 @@ pub fn lower_program_to_mir(program: &Program) -> MirProgram {
     lower_program_core(program, &MirProofHints::default(), false, false)
 }
 
+/// Lowers an AST `Program` into unoptimized base Typed SSA/CFG MIR carrying verified
+/// `MirProofHints` so MIR->LLVM translation validation uses the exact proof annotations
+/// supplied to codegen.
+pub fn lower_program_to_mir_with_hints(program: &Program, hints: &MirProofHints) -> MirProgram {
+    lower_program_core(program, hints, false, false)
+}
+
 /// Lowers `program` including `ghost` functions for CFG safety verification (`cfg_audit`).
 /// Never used for runtime codegen (runtime backends use `lower_program_to_mir` / `lower_program_to_ssa_mir`).
 pub fn lower_program_to_mir_for_audit(program: &Program) -> MirProgram {

@@ -607,4 +607,66 @@ fn dep_kernel_p0_03_rejects_prop_large_elim_with_non_injective_index_terms() {
         }
         other => panic!("expected PolyBox.rec, got {:?}", other),
     }
+
+    // 6. P0-03 Round-3 regression: Constructor return-head universe mismatch permits `False`!
+    //    `BadUniv.{u} : Sort (u+1)` with `mk.{u} : (A : Sort u) -> (x y : A) -> (P : A -> Prop) -> P x -> (P y -> False) -> BadUniv.{0}`
+    //    MUST be rejected because the return head instantiates `u` to `0` instead of `Level::Param("u")`!
+    let bad_univ_ctor = Term::pi(
+        "A",
+        Term::Sort(u.clone()),
+        Term::pi(
+            "x",
+            Term::bvar(0),
+            Term::pi(
+                "y",
+                Term::bvar(1),
+                Term::pi(
+                    "P",
+                    Term::arrow(Term::bvar(2), Term::prop()),
+                    Term::pi(
+                        "h",
+                        Term::app(Term::bvar(0), Term::bvar(2)),
+                        Term::arrow(
+                            Term::arrow(Term::app(Term::bvar(1), Term::bvar(2)), Term::c("False")),
+                            Term::c_levels("BadUniv", vec![Level::zero()]),
+                        ),
+                    ),
+                ),
+            ),
+        ),
+    );
+    assert!(
+        env.add_inductive(InductiveDecl {
+            name: "BadUniv".into(),
+            level_params: vec!["u".into()],
+            num_params: 0,
+            ty: Term::Sort(Level::succ(u.clone())),
+            ctors: vec![CtorDecl {
+                name: "BadUniv.mk".into(),
+                ty: bad_univ_ctor,
+            }],
+        })
+        .is_err(),
+        "P0-03: constructor returning `BadUniv.{{0}}` instead of `BadUniv.{{u}}` MUST be rejected!"
+    );
+
+    // 7. P0-03 Round-3 regression: Recursive field instantiating `BadRecUniv.{0}` inside `BadRecUniv.{u}`
+    //    MUST also be rejected!
+    assert!(
+        env.add_inductive(InductiveDecl {
+            name: "BadRecUniv".into(),
+            level_params: vec!["u".into()],
+            num_params: 0,
+            ty: Term::Sort(Level::succ(u.clone())),
+            ctors: vec![CtorDecl {
+                name: "BadRecUniv.mk".into(),
+                ty: Term::arrow(
+                    Term::c_levels("BadRecUniv", vec![Level::zero()]),
+                    Term::c_levels("BadRecUniv", vec![u.clone()]),
+                ),
+            }],
+        })
+        .is_err(),
+        "P0-03: recursive field referencing `BadRecUniv.{{0}}` instead of `BadRecUniv.{{u}}` MUST be rejected!"
+    );
 }

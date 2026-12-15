@@ -201,7 +201,14 @@ pub(in crate::smt) fn encode_stmts(
         };
     };
     match first {
-        Stmt::Let { name, value, .. } => {
+        Stmt::Let {
+            name, ty, value, ..
+        } => {
+            let let_int_sk = ty
+                .as_ref()
+                .and_then(|t| resolve_smt_scalar_kind(t, type_aliases))
+                .filter(|sk| sk.is_int())
+                .or_else(|| infer_smt_int_scalar_kind(value, subst, type_aliases));
             let v = encode_expr_with_mode(
                 value,
                 subst,
@@ -257,17 +264,25 @@ pub(in crate::smt) fn encode_stmts(
                 next_floats.insert(name.clone(), fs);
                 next_floats.insert(binder.clone(), fs);
             }
-            let body = encode_stmts(
-                rest,
-                tail,
-                &next_subst,
-                &next_floats,
-                float_fns,
-                fn_param_sorts,
-                type_aliases,
-                default_fp,
-                mode,
-            )?;
+            let mut next_int_kinds = clone_active_int_var_kinds();
+            next_int_kinds.retain(|k, _| !smt_key_matches_var(k, name));
+            if let Some(sk) = let_int_sk {
+                next_int_kinds.insert(name.clone(), sk);
+                next_int_kinds.insert(binder.clone(), sk);
+            }
+            let body = with_active_int_var_kinds(&next_int_kinds, || {
+                encode_stmts(
+                    rest,
+                    tail,
+                    &next_subst,
+                    &next_floats,
+                    float_fns,
+                    fn_param_sorts,
+                    type_aliases,
+                    default_fp,
+                    mode,
+                )
+            })?;
             Ok(format!("(let (({} {})) {})", binder, v, body))
         }
         Stmt::Return { value: Some(e), .. } => {

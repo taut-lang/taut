@@ -1,10 +1,11 @@
 use super::llvm_eval::{
     LlvmMemState, TvLlvmFn, eval_llvm_block_with_assumes, eval_llvm_gep,
     is_llvm_overflow_trap_block, parse_llvm_direct_call, parse_llvm_operand,
-    try_eval_llvm_overflow_op_with_flag,
+    record_llvm_div_rem_definedness, try_eval_llvm_overflow_op_with_flag,
 };
 use super::mir_eval::TvMirCtx;
 use super::*;
+use std::collections::BTreeSet;
 
 // 4B. Unbounded Loop Inductive Cutpoint Equivalence (`∀ args, state : BV64`)
 // =================================================================================================
@@ -115,11 +116,11 @@ fn eval_llvm_segment_block(
         if line_no_tail.starts_with("call void @llvm.assume(") {
             // NEVER ignore `@llvm.assume` in cutpoint segments! Record `(path_cond => cond != 0)`
             // as an explicit SMT proof obligation and fail closed if malformed.
-            let Some((_, cargs)) = parse_llvm_direct_call(line_no_tail, &regs)? else {
-                return Err(format!("malformed @llvm.assume in cutpoint: `{}`", line));
+            let Some((_, cargs)) = parse_llvm_direct_call(line_no_tail, &regs, &mut mem)? else {
+                return Err(format!("{}malformed @llvm.assume in cutpoint: `{}`", TV_HARD_FAIL_PREFIX, line));
             };
             if cargs.len() != 1 {
-                return Err(format!("unexpected @llvm.assume arity in cutpoint: `{}`", line));
+                return Err(format!("{}unexpected @llvm.assume arity in cutpoint: `{}`", TV_HARD_FAIL_PREFIX, line));
             }
             let obligation = BvExpr::Ite(
                 Box::new(path_cond.clone()),
@@ -141,6 +142,8 @@ fn eval_llvm_segment_block(
             || line.contains("@taut_preempt_flag")
             || line_no_tail.starts_with("call void @llvm.dbg.")
             || line_no_tail.starts_with("call void @llvm.lifetime.")
+            || line_no_tail.starts_with("call void @taut_trace_push(")
+            || line_no_tail.starts_with("call void @taut_trace_pop(")
             || line_no_tail.starts_with("call void @__tn_rc_inc(")
             || line_no_tail.starts_with("call void @__tn_rc_dec(")
             || line_no_tail.starts_with("call void @taut_rc_inc(")
@@ -193,7 +196,7 @@ fn eval_llvm_segment_block(
             || line.starts_with("call void @__tn_list_set_prim_nonnull(")
             || line.starts_with("call void @__tn_list_set_prim(")
         {
-            if let Some((_, cargs)) = parse_llvm_direct_call(line, &regs)? {
+            if let Some((_, cargs)) = parse_llvm_direct_call(line, &regs, &mut mem)? {
                 if cargs.len() == 3 {
                     if let BvExpr::Const(hid) = &cargs[0] {
                         if let BvExpr::Const(sidx) = &cargs[1] {
@@ -475,17 +478,25 @@ fn eval_llvm_segment_block(
         if let Some((lhs, rhs)) = line.split_once(" = ") {
             let dst = lhs.trim().to_string();
             let rhs = rhs.trim();
-            if let Some(ov_res) = try_eval_llvm_overflow_op_with_flag(rhs, &regs, &ov_flags) {
+            if let Some(ov_res) = try_eval_llvm_overflow_op_with_flag(
+                rhs,
+                &regs,
+                &ov_flags,
+                &mem.agg_handles,
+                &mem.agg_fields,
+            ) {
                 let (val, flag_opt) = ov_res?;
                 if let Some(fv) = flag_opt {
                     ov_flags.insert(dst.clone(), fv);
                 } else {
                     ov_flags.remove(&dst);
                 }
+                mem.agg_handles.remove(&dst);
                 regs.insert(dst, val);
                 continue;
             }
             ov_flags.remove(&dst);
+            mem.agg_handles.remove(&dst);
             if rhs.starts_with("alloca ") {
                 mem.ptr_map.insert(dst.clone(), (dst.clone(), 0));
                 mem.slots.entry(dst).or_insert(BvExpr::Const(0));
@@ -499,6 +510,10 @@ fn eval_llvm_segment_block(
             if let Some(rest) = rhs.strip_prefix("ptrtoint ") {
                 let toks: Vec<&str> = rest.split_whitespace().collect();
                 if toks.len() >= 4 {
+                    if let Some(hid) = mem.materialize_const_obj(toks[1]) {
+                        regs.insert(dst, BvExpr::Const(hid));
+                        continue;
+                    }
                     if let Some(tag_str) = toks[1].strip_prefix("@.unit_enum.") {
                         if let Ok(tag) = tag_str.parse::<i64>() {
                             let hid = mem.alloc_handle((toks[1].to_string(), 0));
@@ -525,7 +540,7 @@ fn eval_llvm_segment_block(
                     return Err(format!("unresolved inttoptr handle in cutpoint `{}`", line));
                 }
             }
-            if let Some((sym, cargs)) = parse_llvm_direct_call(rhs, &regs)? {
+            if let Some((sym, cargs)) = parse_llvm_direct_call(rhs, &regs, &mut mem)? {
                 if sym == "taut_rc_alloc" && cargs.len() >= 2 {
                     if let (BvExpr::Const(tag), BvExpr::Const(nfields)) = (&cargs[0], &cargs[1]) {
                         let base = format!("@enum_{}", mem.next_ptr_id.unsigned_abs());
@@ -680,7 +695,9 @@ fn eval_llvm_segment_block(
                             None,
                             cregs,
                             BTreeMap::new(),
-                            LlvmMemState::new(),
+                            LlvmMemState::new_with_const_objs(std::sync::Arc::clone(
+                                &callee_fn.const_objs,
+                            )),
                             &BTreeMap::new(),
                             0,
                             1,
@@ -708,21 +725,29 @@ fn eval_llvm_segment_block(
             }
             if let Some(rest) = rhs.strip_prefix("zext ").or_else(|| rhs.strip_prefix("sext ")).or_else(|| rhs.strip_prefix("trunc ")) {
                 let toks: Vec<&str> = rest.split_whitespace().collect();
-                if toks.len() >= 4 {
-                    let v = parse_llvm_operand(toks[1], &regs)?;
-                    let dst_ty = toks[3];
+                let mut ti = 0usize;
+                while ti < toks.len() && matches!(toks[ti], "nneg" | "nuw" | "nsw") {
+                    ti += 1;
+                }
+                if ti + 3 < toks.len() {
+                    let v = parse_llvm_operand(toks[ti + 1], &regs)?;
+                    let src_ty = toks[ti];
+                    let dst_ty = toks[ti + 3];
                     let res = if rhs.starts_with("trunc ") {
+                        // Exact low-bit extraction matching LLVM & `llvm_eval.rs`:
+                        // `trunc i64 2 to i1` MUST yield `2 & 1 == 0`, NOT `2 != 0`!
                         let bits = dst_ty.strip_prefix('i').and_then(|s| s.parse::<u8>().ok()).unwrap_or(64);
+                        BvExpr::CastInt { expr: Box::new(v), bits, signed: false }
+                    } else if rhs.starts_with("sext ") {
+                        let bits = src_ty.strip_prefix('i').and_then(|s| s.parse::<u8>().ok()).unwrap_or(64);
+                        BvExpr::CastInt { expr: Box::new(v), bits, signed: true }
+                    } else {
+                        let bits = src_ty.strip_prefix('i').and_then(|s| s.parse::<u8>().ok()).unwrap_or(64);
                         if bits == 1 {
                             BvExpr::Cmp("ne", Box::new(v), Box::new(BvExpr::Const(0)))
                         } else {
                             BvExpr::CastInt { expr: Box::new(v), bits, signed: false }
                         }
-                    } else if rhs.starts_with("sext ") {
-                        let bits = toks[0].strip_prefix('i').and_then(|s| s.parse::<u8>().ok()).unwrap_or(64);
-                        BvExpr::CastInt { expr: Box::new(v), bits, signed: true }
-                    } else {
-                        v
                     };
                     regs.insert(dst, res.simplify());
                     continue;
@@ -831,7 +856,9 @@ fn eval_llvm_segment_block(
                     "sub" => Some("bvsub"),
                     "mul" => Some("bvmul"),
                     "sdiv" => Some("bvsdiv"),
+                    "udiv" => Some("bvudiv"),
                     "srem" => Some("bvsrem"),
+                    "urem" => Some("bvurem"),
                     "and" => Some("bvand"),
                     "or" => Some("bvor"),
                     "xor" => Some("bvxor"),
@@ -846,9 +873,29 @@ fn eval_llvm_segment_block(
                         ti += 1;
                     }
                     if ti + 2 < toks.len() {
-                        let a = parse_llvm_operand(toks[ti + 1], &regs)?;
-                        let b = parse_llvm_operand(toks[ti + 2], &regs)?;
-                        regs.insert(dst, BvExpr::Bin(sop, Box::new(a), Box::new(b)).simplify());
+                        let bits = toks[ti]
+                            .strip_prefix('i')
+                            .and_then(|s| s.parse::<u8>().ok())
+                            .unwrap_or(64);
+                        let raw_a = parse_llvm_operand(toks[ti + 1], &regs)?;
+                        let raw_b = parse_llvm_operand(toks[ti + 2], &regs)?;
+                        let (a, b) = if bits < 64 {
+                            let signed_in = matches!(sop, "bvashr" | "bvsdiv" | "bvsrem");
+                            (
+                                BvExpr::CastInt { expr: Box::new(raw_a), bits, signed: signed_in }.simplify(),
+                                BvExpr::CastInt { expr: Box::new(raw_b), bits, signed: signed_in }.simplify(),
+                            )
+                        } else {
+                            (raw_a, raw_b)
+                        };
+                        record_llvm_div_rem_definedness(sop, bits, &a, &b, &path_cond, assume_checks);
+                        let out = BvExpr::Bin(sop, Box::new(a), Box::new(b));
+                        let normed = if bits < 64 {
+                            BvExpr::CastInt { expr: Box::new(out), bits, signed: false }.simplify()
+                        } else {
+                            out.simplify()
+                        };
+                        regs.insert(dst, normed);
                         continue;
                     }
                 }
@@ -1051,13 +1098,13 @@ pub(super) fn try_validate_unbounded_loop_cutpoint(
         init_llvm_regs.insert(p.clone(), BvExpr::Param(idx));
     }
     let mut llvm_pre_assumes = Vec::new();
-    let Ok(LlvmSegOut {
+    let LlvmSegOut {
         loop_mem: Some(llvm_pre_mem),
         ret: None,
         header_branch: None,
         trap: llvm_pre_trap,
         ..
-    }) = eval_llvm_segment_block(
+    } = (match eval_llvm_segment_block(
         llvm_fns,
         blocks,
         &entry_lbl,
@@ -1065,11 +1112,21 @@ pub(super) fn try_validate_unbounded_loop_cutpoint(
         None,
         init_llvm_regs.clone(),
         BTreeMap::new(),
-        LlvmMemState::new(),
+        LlvmMemState::new_with_const_objs(std::sync::Arc::clone(&lfn.const_objs)),
         BvExpr::Const(1),
         &mut llvm_pre_assumes,
         0,
-    ) else {
+    ) {
+        Ok(seg) => seg,
+        Err(reason) => {
+            if is_hard_tv_error(&reason) {
+                return Ok(Some(TvStatus::Mismatch {
+                    counterexample: format!("LLVM cutpoint pre-loop hard error: {}", reason),
+                }));
+            }
+            return Ok(None);
+        }
+    }) else {
         return Ok(None);
     };
 
@@ -1089,46 +1146,23 @@ pub(super) fn try_validate_unbounded_loop_cutpoint(
     // 4. Construct fresh symbolic loop-carried state variables `arg_{num_params + k}` for each variable.
     let num_params = mfn.params.len();
     let var_names: Vec<String> = var_to_alloca.keys().cloned().collect();
-    let total_syms = num_params + var_names.len();
+    let mut total_syms = num_params + var_names.len();
     let mut sym_mir_state: BTreeMap<String, BvExpr> = BTreeMap::new();
     // Preserve hoisted entry-block allocas (e.g. inner loop variables initialized inside the outer body).
     let mut sym_llvm_mem = llvm_pre_mem.clone();
+    let tracked_allocas: BTreeSet<String> = var_to_alloca.values().cloned().collect();
     for (k, vname) in var_names.iter().enumerate() {
         let sym = BvExpr::Param(num_params + k);
         sym_mir_state.insert(vname.clone(), sym.clone());
         sym_llvm_mem.slots.insert(var_to_alloca[vname].clone(), sym);
     }
 
-    // 5. Evaluate Header Guard from arbitrary symbolic state `s`.
+    // 5. Evaluate MIR Header Guard, 1-Step Body, and Exit from arbitrary symbolic state `s`.
     let Ok((mir_cond, mir_hdr_trap, mir_body_bb, mir_exit_bb)) =
         eval_mir_header_cond(mfn, mir_ctx, mir_hdr, &sym_mir_state)
     else {
         return Ok(None);
     };
-    let mut llvm_hdr_assumes = Vec::new();
-    let Ok(LlvmSegOut {
-        ret: None,
-        header_branch: Some((llvm_cond, llvm_body_lbl, llvm_exit_lbl)),
-        trap: llvm_hdr_trap,
-        ..
-    }) = eval_llvm_segment_block(
-        llvm_fns,
-        blocks,
-        llvm_hdr,
-        Some("__HEADER_COND__"),
-        None,
-        init_llvm_regs.clone(),
-        BTreeMap::new(),
-        sym_llvm_mem.clone(),
-        BvExpr::Const(1),
-        &mut llvm_hdr_assumes,
-        0,
-    ) else {
-        return Ok(None);
-    };
-
-    // 6. Evaluate 1-Step Loop Body Transition (`body -> header` via latch/continue, OR `body -> exit` via break)
-    // from symbolic state `s` (automatically unrolling bounded inner loops and inlining scalar helpers!).
     let mut step_recs = BTreeMap::new();
     let mut step_enums = BTreeMap::new();
     let mut step_rid = -0x7000_0000_0000_0001i64;
@@ -1150,27 +1184,6 @@ pub(super) fn try_validate_unbounded_loop_cutpoint(
     if mir_step.ret.is_some() {
         return Ok(None);
     }
-    let mut llvm_step_assumes = Vec::new();
-    let Ok(llvm_step) = eval_llvm_segment_block(
-        llvm_fns,
-        blocks,
-        &llvm_body_lbl,
-        Some(llvm_hdr.as_str()),
-        Some(llvm_exit_lbl.as_str()),
-        init_llvm_regs.clone(),
-        BTreeMap::new(),
-        sym_llvm_mem.clone(),
-        BvExpr::Const(1),
-        &mut llvm_step_assumes,
-        0,
-    ) else {
-        return Ok(None);
-    };
-    if llvm_step.ret.is_some() || llvm_step.header_branch.is_some() {
-        return Ok(None);
-    }
-
-    // 7. Evaluate Post-Loop Exit (`exit -> ret`) from symbolic state `s`.
     let mut exit_recs = BTreeMap::new();
     let mut exit_enums = BTreeMap::new();
     let mut exit_rid = -0x7000_0000_0000_0001i64;
@@ -1193,30 +1206,237 @@ pub(super) fn try_validate_unbounded_loop_cutpoint(
     ) else {
         return Ok(None);
     };
-    let mut llvm_exit_assumes = Vec::new();
-    let Ok(LlvmSegOut {
-        ret: Some(llvm_exit),
-        header_branch: None,
-        trap: llvm_exit_trap,
-        ..
-    }) = eval_llvm_segment_block(
-        llvm_fns,
-        blocks,
-        &llvm_exit_lbl,
-        None,
-        None,
-        init_llvm_regs,
-        BTreeMap::new(),
-        sym_llvm_mem,
-        BvExpr::Const(1),
-        &mut llvm_exit_assumes,
-        0,
-    ) else {
-        return Ok(None);
+
+    // 6. Evaluate LLVM Header, 1-Step Body, and Post-Loop Exit, propagating header memory effects
+    //    into BOTH `step` and `exit`, AND symbolizing any extra mutated LLVM loop-carried slots so
+    //    LLVM can never unsoundly assume an untracked slot remained constant across iterations!
+    let eval_llvm_cutpoint_segments = |base_mem: &LlvmMemState| -> Result<
+        (
+            BvExpr,
+            BvExpr,
+            LlvmMemState,
+            String,
+            Vec<BvExpr>,
+            LlvmSegOut,
+            Vec<BvExpr>,
+            BvExpr,
+            BvExpr,
+            Vec<BvExpr>,
+        ),
+        String,
+    > {
+        let mut hdr_assumes = Vec::new();
+        let hdr_out = eval_llvm_segment_block(
+            llvm_fns,
+            blocks,
+            llvm_hdr,
+            Some("__HEADER_COND__"),
+            None,
+            init_llvm_regs.clone(),
+            BTreeMap::new(),
+            base_mem.clone(),
+            BvExpr::Const(1),
+            &mut hdr_assumes,
+            0,
+        )?;
+        let (Some((cond, body_lbl, exit_lbl)), Some(hdr_mem), None) =
+            (hdr_out.header_branch, hdr_out.loop_mem, hdr_out.ret)
+        else {
+            return Err(format!(
+                "{}LLVM cutpoint header `{}` lacked conditional branch",
+                TV_HARD_FAIL_PREFIX, llvm_hdr
+            ));
+        };
+        let mut step_assumes = Vec::new();
+        let step_out = eval_llvm_segment_block(
+            llvm_fns,
+            blocks,
+            &body_lbl,
+            Some(llvm_hdr.as_str()),
+            Some(exit_lbl.as_str()),
+            init_llvm_regs.clone(),
+            BTreeMap::new(),
+            hdr_mem.clone(),
+            BvExpr::Const(1),
+            &mut step_assumes,
+            0,
+        )?;
+        if step_out.ret.is_some() || step_out.header_branch.is_some() {
+            return Err("LLVM cutpoint body had early return or unexpected header branch".into());
+        }
+        let mut exit_assumes = Vec::new();
+        let exit_out = eval_llvm_segment_block(
+            llvm_fns,
+            blocks,
+            &exit_lbl,
+            None,
+            None,
+            init_llvm_regs.clone(),
+            BTreeMap::new(),
+            hdr_mem.clone(),
+            BvExpr::Const(1),
+            &mut exit_assumes,
+            0,
+        )?;
+        let (Some(exit_ret), None) = (exit_out.ret, exit_out.header_branch) else {
+            return Err("LLVM cutpoint exit lacked return".into());
+        };
+        Ok((
+            cond,
+            hdr_out.trap,
+            hdr_mem,
+            exit_lbl,
+            hdr_assumes,
+            step_out,
+            step_assumes,
+            exit_ret,
+            exit_out.trap,
+            exit_assumes,
+        ))
     };
 
+    let (
+        mut llvm_cond,
+        mut llvm_hdr_trap,
+        mut llvm_hdr_mem,
+        mut llvm_exit_lbl,
+        mut llvm_hdr_assumes,
+        mut llvm_step,
+        mut llvm_step_assumes,
+        mut llvm_exit,
+        mut llvm_exit_trap,
+        mut llvm_exit_assumes,
+    ) = match eval_llvm_cutpoint_segments(&sym_llvm_mem) {
+        Ok(res) => res,
+        Err(reason) => {
+            // MIR succeeded for all 4 cutpoint segments, so an unsupported call / hard error
+            // inside the matched LLVM loop cutpoint MUST fail closed as `Mismatch`!
+            return Ok(Some(TvStatus::Mismatch {
+                counterexample: format!(
+                    "LLVM cutpoint segment failed on MIR-eligible loop: {}",
+                    reason
+                ),
+            }));
+        }
+    };
+
+    // Detect any extra LLVM slot outside `var_to_alloca` mutated by header or loop step;
+    // symbolize all such slots as unconstrained loop-carried `BvExpr::Param`s and re-evaluate!
+    let mut mutated_extra_slots: Vec<String> = Vec::new();
+    for k in llvm_pre_mem.slots.keys() {
+        if tracked_allocas.contains(k) {
+            continue;
+        }
+        let orig = sym_llvm_mem.slots.get(k);
+        let changed_hdr = llvm_hdr_mem.slots.get(k) != orig;
+        let changed_step = llvm_step
+            .loop_mem
+            .as_ref()
+            .is_some_and(|m| m.slots.get(k) != orig);
+        let changed_brk = llvm_step
+            .break_mem
+            .as_ref()
+            .is_some_and(|m| m.slots.get(k) != orig);
+        if changed_hdr || changed_step || changed_brk {
+            mutated_extra_slots.push(k.clone());
+        }
+    }
+    if !mutated_extra_slots.is_empty() {
+        for k in &mutated_extra_slots {
+            sym_llvm_mem.slots.insert(k.clone(), BvExpr::Param(total_syms));
+            total_syms += 1;
+        }
+        match eval_llvm_cutpoint_segments(&sym_llvm_mem) {
+            Ok((c, ht, hm, el, ha, st, sa, er, et, ea)) => {
+                llvm_cond = c;
+                llvm_hdr_trap = ht;
+                llvm_hdr_mem = hm;
+                llvm_exit_lbl = el;
+                llvm_hdr_assumes = ha;
+                llvm_step = st;
+                llvm_step_assumes = sa;
+                llvm_exit = er;
+                llvm_exit_trap = et;
+                llvm_exit_assumes = ea;
+            }
+            Err(reason) => {
+                return Ok(Some(TvStatus::Mismatch {
+                    counterexample: format!(
+                        "LLVM cutpoint re-eval with live extra slots failed: {}",
+                        reason
+                    ),
+                }));
+            }
+        }
+    }
+    let _ = &llvm_hdr_mem;
+
+    // 7. When the loop contains a `break`, evaluate the post-loop exit segment DIRECTLY from the
+    //    actual break-out state (`mir_brk_st` / `llvm_brk_mem`) so break exits NEVER falsely
+    //    assume the continuing-iteration loop invariant `inv_cur`!
+    let mut mir_brk_exit_opt: Option<(BvExpr, BvExpr)> = None;
+    let mut llvm_brk_exit_opt: Option<(BvExpr, BvExpr, Vec<BvExpr>)> = None;
+    if let (Some(mir_brk_st), Some(llvm_brk_mem)) = (&mir_step.break_locals, &llvm_step.break_mem) {
+        let mut bexit_recs = BTreeMap::new();
+        let mut bexit_enums = BTreeMap::new();
+        let mut bexit_rid = -0x7000_0000_0000_0001i64;
+        let Ok(MirSegOut {
+            ret: Some(m_be),
+            trap: m_bt,
+            ..
+        }) = eval_mir_until(
+            mfn,
+            mir_ctx,
+            mir_exit_bb,
+            None,
+            None,
+            mir_brk_st.clone(),
+            BTreeMap::new(),
+            &mut bexit_recs,
+            &mut bexit_enums,
+            &mut bexit_rid,
+            0,
+        ) else {
+            return Ok(None);
+        };
+        let mut brk_exit_assumes = Vec::new();
+        match eval_llvm_segment_block(
+            llvm_fns,
+            blocks,
+            &llvm_exit_lbl,
+            None,
+            None,
+            init_llvm_regs,
+            BTreeMap::new(),
+            llvm_brk_mem.clone(),
+            BvExpr::Const(1),
+            &mut brk_exit_assumes,
+            0,
+        ) {
+            Ok(LlvmSegOut {
+                ret: Some(l_be),
+                header_branch: None,
+                trap: l_bt,
+                ..
+            }) => {
+                mir_brk_exit_opt = Some((m_be, m_bt));
+                llvm_brk_exit_opt = Some((l_be, l_bt, brk_exit_assumes));
+            }
+            Ok(_) => {
+                return Ok(Some(TvStatus::Mismatch {
+                    counterexample: "LLVM cutpoint break-exit lacked return".into(),
+                }));
+            }
+            Err(reason) => {
+                return Ok(Some(TvStatus::Mismatch {
+                    counterexample: format!("LLVM cutpoint break-exit failed: {}", reason),
+                }));
+            }
+        }
+    }
+
     // 8. Discharge all inductive cutpoint obligations (base, guard, traps, assumes, break/continue
-    // parity, loop-back step, break-out state, post-loop exit) in a single `QF_BV`/`QF_FPBV` query!
+    // parity, loop-back step, break-out state, post-loop normal & break exits) in a single query!
     let mut uses_fp = mir_cond.uses_fp()
         || llvm_cond.uses_fp()
         || mir_step.did_break.uses_fp()
@@ -1234,7 +1454,13 @@ pub(super) fn try_validate_unbounded_loop_cutpoint(
         || llvm_pre_assumes.iter().any(BvExpr::uses_fp)
         || llvm_hdr_assumes.iter().any(BvExpr::uses_fp)
         || llvm_step_assumes.iter().any(BvExpr::uses_fp)
-        || llvm_exit_assumes.iter().any(BvExpr::uses_fp);
+        || llvm_exit_assumes.iter().any(BvExpr::uses_fp)
+        || mir_brk_exit_opt
+            .as_ref()
+            .is_some_and(|(r, t)| r.uses_fp() || t.uses_fp())
+        || llvm_brk_exit_opt
+            .as_ref()
+            .is_some_and(|(r, t, a)| r.uses_fp() || t.uses_fp() || a.iter().any(BvExpr::uses_fp));
     for vname in &var_names {
         if mir_pre[vname].uses_fp() || llvm_pre_mem.slots[&var_to_alloca[vname]].uses_fp() {
             uses_fp = true;
@@ -1488,33 +1714,67 @@ pub(super) fn try_validate_unbounded_loop_cutpoint(
         ));
     }
 
-    // (d) Post-loop exit trap, `@llvm.assume`/UB obligations, and return parity
+    // (d) Post-loop exit trap, `@llvm.assume`/UB obligations, and return parity:
+    //     1. Normal header exit (`!mir_hdr_trap && !mir_cond`): `inv_cur` holds inductively.
+    //     2. Break exit (`!mir_hdr_trap && mir_cond && !mir_step_trap && mir_brk`): evaluated
+    //        directly on the actual post-break state (`mir_brk_st` / `llvm_brk_mem`), NEVER
+    //        assuming `inv_cur` still holds after `break`!
     smt.push_str(&format!("(define-fun mir_ret () (_ BitVec 64) {})\n", mir_exit.to_smt()));
     smt.push_str(&format!("(define-fun llvm_ret () (_ BitVec 64) {})\n", llvm_exit.to_smt()));
-    if has_break {
-        disjuncts.push(guard_inv("(not (= mir_exit_trap llvm_exit_trap))".into()));
-        for c in &llvm_exit_assumes {
-            disjuncts.push(guard_inv(format!("(= {} #x0000000000000000)", c.to_smt())));
-        }
-        if mir_exit != llvm_exit {
-            disjuncts.push(guard_inv(
-                "(and (not mir_exit_trap) (not (= mir_ret llvm_ret)))".into(),
-            ));
-        }
-    } else {
+    disjuncts.push(guard_inv(
+        "(and (not mir_hdr_trap) (not mir_cond) (not (= mir_exit_trap llvm_exit_trap)))".into(),
+    ));
+    for c in &llvm_exit_assumes {
+        disjuncts.push(guard_inv(format!(
+            "(and (not mir_hdr_trap) (not mir_cond) (= {} #x0000000000000000))",
+            c.to_smt()
+        )));
+    }
+    if mir_exit != llvm_exit {
         disjuncts.push(guard_inv(
-            "(and (not mir_hdr_trap) (not mir_cond) (not (= mir_exit_trap llvm_exit_trap)))".into(),
+            "(and (not mir_hdr_trap) (not mir_cond) (not mir_exit_trap) (not (= mir_ret llvm_ret)))".into(),
         ));
-        for c in &llvm_exit_assumes {
+    }
+    if let (Some((mir_be, mir_bt)), Some((llvm_be, llvm_bt, llvm_be_assumes))) =
+        (&mir_brk_exit_opt, &llvm_brk_exit_opt)
+    {
+        smt.push_str(&format!(
+            "(define-fun mir_brk_exit_trap () Bool (not (= {} #x0000000000000000)))\n",
+            mir_bt.to_smt()
+        ));
+        smt.push_str(&format!(
+            "(define-fun llvm_brk_exit_trap () Bool (not (= {} #x0000000000000000)))\n",
+            llvm_bt.to_smt()
+        ));
+        smt.push_str(&format!(
+            "(define-fun mir_brk_ret () (_ BitVec 64) {})\n",
+            mir_be.to_smt()
+        ));
+        smt.push_str(&format!(
+            "(define-fun llvm_brk_ret () (_ BitVec 64) {})\n",
+            llvm_be.to_smt()
+        ));
+        disjuncts.push(guard_inv(
+            "(and (not mir_hdr_trap) mir_cond (not mir_step_trap) mir_brk (not (= mir_brk_exit_trap llvm_brk_exit_trap)))".into(),
+        ));
+        for c in llvm_be_assumes {
             disjuncts.push(guard_inv(format!(
-                "(and (not mir_hdr_trap) (not mir_cond) (= {} #x0000000000000000))",
+                "(and (not mir_hdr_trap) mir_cond (not mir_step_trap) mir_brk (= {} #x0000000000000000))",
                 c.to_smt()
             )));
         }
-        if mir_exit != llvm_exit {
+        if mir_be != llvm_be {
             disjuncts.push(guard_inv(
-                "(and (not mir_hdr_trap) (not mir_cond) (not mir_exit_trap) (not (= mir_ret llvm_ret)))".into(),
+                "(and (not mir_hdr_trap) mir_cond (not mir_step_trap) mir_brk (not mir_brk_exit_trap) (not (= mir_brk_ret llvm_brk_ret)))".into(),
             ));
+        }
+    } else if has_break {
+        disjuncts.push("(not (= mir_exit_trap llvm_exit_trap))".into());
+        for c in &llvm_exit_assumes {
+            disjuncts.push(format!("(= {} #x0000000000000000)", c.to_smt()));
+        }
+        if mir_exit != llvm_exit {
+            disjuncts.push("(and (not mir_exit_trap) (not (= mir_ret llvm_ret)))".into());
         }
     }
 

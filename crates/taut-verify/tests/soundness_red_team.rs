@@ -1990,6 +1990,129 @@ pub pure fn bad_f32_mod(a Float32, b Float32) Float32 {
         "P1-01: floating-point `%` MUST be rejected consistently upstream with E0205: {:?}",
         r_f32_mod.diagnostics
     );
+
+    // --- P0-04 Round-3: Narrow `Int8` shift roundtrip `((x << 1) >> 1) == x` MUST FAIL ---
+    // At `x = 64`, `(64 as Int8) << 1 == -128`, `>> 1 == -64 != 64`!
+    let r_i8_shift_id_bad = check_fresh(
+        r#"
+pub pure fn bad_i8_shift_id(x Int8) Bool
+    ensures result
+{
+    ((x << 1) >> 1) == x
+}
+"#,
+    );
+    assert!(
+        !r_i8_shift_id_bad.ok,
+        "P0-04: `((x << 1) >> 1) == x` for unconstrained `x: Int8` (x=64 -> -64) MUST FAIL: {:?}",
+        r_i8_shift_id_bad.diagnostics
+    );
+    let r_i8_shift_id_ok = check_fresh(
+        r#"
+pub pure fn good_i8_shift_id(x Int8) Bool
+    requires x >= -64 && x <= 63
+    ensures result
+{
+    ((x << 1) >> 1) == x
+}
+"#,
+    );
+    assert!(
+        r_i8_shift_id_ok.ok,
+        "P0-04: `((x << 1) >> 1) == x` for `x: Int8` in `[-64, 63]` should verify: {:?}",
+        r_i8_shift_id_ok.diagnostics
+    );
+
+    // --- P0-04 Round-3: Untracked index fallback `[x][0] <= i64::MAX` for `x: UInt64` MUST FAIL ---
+    let r_u64_idx_bad = check_fresh(
+        r#"
+pub pure fn bad_u64_index_top(x UInt64) Bool
+    ensures result
+{
+    [x][0] <= (9223372036854775807 as UInt64)
+}
+"#,
+    );
+    assert!(
+        !r_u64_idx_bad.ok,
+        "P0-04: `[x][0] <= i64::MAX` for `x: UInt64` MUST NOT fall back to FULL_I64 and prove true: {:?}",
+        r_u64_idx_bad.diagnostics
+    );
+
+    // --- P0-08 Round-3: Quantified Peano `Nat` domain MUST NOT escape call gate ---
+    let r_quant_peano_bad = check_fresh(
+        r#"
+import std.proof
+
+pub fn bogus()
+    ensures forall n Int { n >= 0 }
+{
+    proof {
+        intro n
+        use n
+        refl
+    }
+}
+
+pub fn exploit(x Int) Int
+    ensures result >= 0
+{
+    ghost {
+        bogus()
+    }
+    x
+}
+"#,
+    );
+    assert!(
+        !r_quant_peano_bad.ok
+            && r_quant_peano_bad.diagnostics.iter().any(|d| d.code == "E0751"),
+        "P0-08: `forall n Int {{ n >= 0 }}` in Peano Layer-3 proof MUST fail E0751 and never bridge: {:?}",
+        r_quant_peano_bad.diagnostics
+    );
+
+    // --- P0-08 Round-3: Empty overloaded `proof fn f() ensures false {}` MUST NOT alias `f(n Int)` ---
+    let r_overload_alias_bad = check_fresh(
+        r#"
+import std.proof
+
+pub fn f(n Int)
+    ensures n == n
+{
+    proof {
+        intro n
+        refl
+    }
+}
+
+pub proof fn f()
+    ensures false
+{}
+
+pub fn use_empty_overload() Int
+    ensures false
+{
+    ghost {
+        f()
+    }
+    0
+}
+"#,
+    );
+    assert!(
+        !r_overload_alias_bad.ok
+            && r_overload_alias_bad.diagnostics.iter().any(|d| d.code == "E0751"),
+        "P0-08: empty `proof fn f() ensures false {{}}` MUST fail E0751 and never alias valid `f(n Int)`: {:?}",
+        r_overload_alias_bad.diagnostics
+    );
+    assert!(
+        r_overload_alias_bad
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E0430" || d.code == "E0602" || d.message.contains("ensures")),
+        "P0-08: caller of unverified empty `proof fn f()` MUST NOT inherit `ensures false`: {:?}",
+        r_overload_alias_bad.diagnostics
+    );
 }
 
 

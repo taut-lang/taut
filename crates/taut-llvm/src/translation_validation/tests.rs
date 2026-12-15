@@ -1668,8 +1668,8 @@ ok:
     let rep_unres = validate_program_lowering_with_opts(&add_prog, unresolved_flag_ir, false)
         .expect("TV unresolved overflow flag extraction");
     assert!(
-        rep_unres.proved == 0 && rep_unres.skipped == 1,
-        "P0-07 (ov_flags): unresolved `extractvalue {{ i64, i1 }} ..., 1` MUST fail closed (SkippedUnsupported, never default to 0): {:?}",
+        !rep_unres.ok && rep_unres.proved == 0 && rep_unres.failed == 1,
+        "P0-07 (ov_flags): unresolved `extractvalue {{ i64, i1 }} ..., 1` MUST fail closed as Mismatch (never default to 0 or skip ok=true): {:?}",
         rep_unres
     );
 
@@ -1752,5 +1752,276 @@ entry:
         rep_post_int.ok && rep_post_int.proved_mir_vs_post_opt == 1,
         "P2-04: both pre-opt and post-opt `define internal` may soundly trust `FnDecl.requires`: {:?}",
         rep_post_int
+    );
+}
+
+#[test]
+fn tv_round3_blocks_all_seven_codex_part_b_soundness_bypasses() {
+    // 1. Header memory effects in `loop_cutpoint.rs`:
+    //    Storing `i64::MAX` into the accumulator slot immediately before the header conditional
+    //    branch MUST propagate into both `step` and `exit` and fail as `Mismatch`!
+    let loop_src = r#"
+pub pure fn unbounded_sum(n Int) Int {
+    var acc = 0
+    var i = 0
+    while i < n {
+        acc = acc + i
+        i = i + 1
+    }
+    acc
+}
+"#;
+    let loop_prog = taut_syntax::parse(loop_src).expect("parse unbounded_sum");
+    let loop_ir = crate::llvm_aot::emit_llvm_ir(&loop_prog).expect("emit unbounded_sum IR");
+    assert!(
+        validate_program_lowering_with_opts(&loop_prog, &loop_ir, true)
+            .expect("baseline unbounded_sum")
+            .ok
+    );
+    // Find the accumulator alloca name (`%v_acc_...`) and insert a store before the header `br i1`!
+    let acc_alloca = loop_ir
+        .lines()
+        .find_map(|l| {
+            let t = l.trim();
+            if t.starts_with("%v_acc") && t.contains(" = alloca ") {
+                t.split_whitespace().next().map(str::to_string)
+            } else {
+                None
+            }
+        })
+        .expect("find %v_acc alloca");
+    let mut hdr_mut_lines: Vec<String> = Vec::new();
+    let mut in_fn = false;
+    let mut injected_hdr_store = false;
+    for line in loop_ir.lines() {
+        let t = line.trim();
+        if t.starts_with("define ") && t.contains("@taut_fn_unbounded_sum(") {
+            in_fn = true;
+        } else if in_fn && t == "}" {
+            in_fn = false;
+        } else if in_fn && !injected_hdr_store && t.starts_with("br i1 ") {
+            // The first conditional branch in `unbounded_sum` is the loop header `i < n`.
+            hdr_mut_lines.push(format!(
+                "  store i64 9223372036854775807, ptr {}",
+                acc_alloca
+            ));
+            injected_hdr_store = true;
+        }
+        hdr_mut_lines.push(line.to_string());
+    }
+    assert!(injected_hdr_store, "expected loop header br i1");
+    let hdr_mut_ir = hdr_mut_lines.join("\n") + "\n";
+    let rep_hdr_mut = validate_program_lowering_with_opts(&loop_prog, &hdr_mut_ir, true)
+        .expect("TV header memory mutation");
+    assert!(
+        !rep_hdr_mut.ok && rep_hdr_mut.failed >= 1,
+        "Part B #1: header store of i64::MAX into acc MUST fail as Mismatch, got: {:?}",
+        rep_hdr_mut
+    );
+
+    // 2. Break exits must NOT assume continuing-iteration `guard_inv`:
+    //    Loop maintains `invariant i >= 0` on continuing iterations, sets `i = -1; break;`,
+    //    and LLVM injects `@llvm.assume(i >= 0)` at exit -> MUST FAIL as `Mismatch`!
+    let brk_src = r#"
+pub pure fn break_neg_exit(n Int) Int {
+    var i = 0
+    while i < n
+        invariant i >= 0
+    {
+        if i == 5 {
+            i = -1
+            break
+        }
+        i = i + 1
+    }
+    i
+}
+"#;
+    let brk_prog = taut_syntax::parse(brk_src).expect("parse break_neg_exit");
+    let brk_ir = crate::llvm_aot::emit_llvm_ir(&brk_prog).expect("emit break_neg_exit IR");
+    let rep_brk_ok = validate_program_lowering_with_opts(&brk_prog, &brk_ir, true)
+        .expect("baseline break_neg_exit");
+    assert!(
+        rep_brk_ok.ok && rep_brk_ok.proved == 1,
+        "Part B #2 baseline: valid break_neg_exit without bogus exit assume must prove equivalent: {:?}",
+        rep_brk_ok
+    );
+    // Inject `@llvm.assume(i >= 0)` right before `ret i64` in the exit block!
+    let mut brk_bad_lines: Vec<String> = Vec::new();
+    let mut injected_brk_assume = false;
+    for line in brk_ir.lines() {
+        let t = line.trim();
+        if !injected_brk_assume && t.starts_with("ret i64 ") {
+            let rv = t.strip_prefix("ret i64 ").unwrap().trim();
+            brk_bad_lines.push(format!("  %__brk_ge0 = icmp sge i64 {}, 0", rv));
+            brk_bad_lines.push("  call void @llvm.assume(i1 %__brk_ge0)".to_string());
+            injected_brk_assume = true;
+        }
+        brk_bad_lines.push(line.to_string());
+    }
+    assert!(injected_brk_assume);
+    let brk_bad_ir = brk_bad_lines.join("\n") + "\n";
+    let rep_brk_bad = validate_program_lowering_with_opts(&brk_prog, &brk_bad_ir, true)
+        .expect("TV break exit bogus assume");
+    assert!(
+        !rep_brk_bad.ok && rep_brk_bad.failed >= 1,
+        "Part B #2: `@llvm.assume(i >= 0)` at exit after `i = -1; break` MUST fail Mismatch (never shielded by guard_inv): {:?}",
+        rep_brk_bad
+    );
+
+    // 3. `i1` truncation in `loop_cutpoint.rs`:
+    //    `%p = trunc i64 2 to i1` yields `0` (bit 0), so `br i1 %p, label %good, label %bad`
+    //    MUST take `%bad` and detect `call void @llvm.assume(i1 false)`!
+    let mut trunc_lines: Vec<String> = Vec::new();
+    let mut injected_trunc = false;
+    for line in loop_ir.lines() {
+        let t = line.trim();
+        if !injected_trunc && t.starts_with("ret i64 ") {
+            trunc_lines.push("  %__p_trunc = trunc i64 2 to i1".to_string());
+            trunc_lines.push("  br i1 %__p_trunc, label %__tgood, label %__tbad".to_string());
+            trunc_lines.push("__tbad:".to_string());
+            trunc_lines.push("  call void @llvm.assume(i1 false)".to_string());
+            trunc_lines.push("  br label %__tgood".to_string());
+            trunc_lines.push("__tgood:".to_string());
+            injected_trunc = true;
+        }
+        trunc_lines.push(line.to_string());
+    }
+    assert!(injected_trunc);
+    let trunc_ir = trunc_lines.join("\n") + "\n";
+    let rep_trunc = validate_program_lowering_with_opts(&loop_prog, &trunc_ir, true)
+        .expect("TV trunc i64 2 to i1");
+    assert!(
+        !rep_trunc.ok && rep_trunc.failed >= 1,
+        "Part B #3: `trunc i64 2 to i1` MUST extract bit 0 (`0`), reaching `%__tbad` `assume(false)` and failing Mismatch: {:?}",
+        rep_trunc
+    );
+
+    // 4. UB preceding explicit trap in `llvm_eval.rs`:
+    //    `%bad = sdiv i64 1, 0` before `call void @taut_rt_overflow_trap` MUST fail as `Mismatch`!
+    let add_src = "pub pure fn add_checked(a Int, b Int) Int { a + b }\n";
+    let add_prog = taut_syntax::parse(add_src).expect("parse add_checked");
+    let add_ir = crate::llvm_aot::emit_llvm_ir(&add_prog).expect("emit add_checked IR");
+    let mut sdiv_ub_lines: Vec<String> = Vec::new();
+    let mut injected_sdiv = false;
+    for line in add_ir.lines() {
+        if !injected_sdiv && line.contains("call void @taut_rt_overflow_trap(") {
+            sdiv_ub_lines.push("  %__bad_ub = sdiv i64 1, 0".to_string());
+            injected_sdiv = true;
+        }
+        sdiv_ub_lines.push(line.to_string());
+    }
+    assert!(injected_sdiv);
+    let sdiv_ub_ir = sdiv_ub_lines.join("\n") + "\n";
+    let rep_sdiv_ub = validate_program_lowering_with_opts(&add_prog, &sdiv_ub_ir, true)
+        .expect("TV sdiv 1/0 before trap");
+    assert!(
+        !rep_sdiv_ub.ok && rep_sdiv_ub.failed >= 1,
+        "Part B #4: `sdiv i64 1, 0` (LLVM UB!) before `@taut_rt_overflow_trap` MUST fail Mismatch: {:?}",
+        rep_sdiv_ub
+    );
+
+    // 5. Aggregate-handle collision & compact `{i64,i1}` parsing:
+    //    Exact Codex attack (`5764607523034234880 + 5764607523034234880 == -0x6000_0000_0000_0000`
+    //    with compact `{i64,i1}` and `%seed = insertvalue {i64,i1} undef, i1 false, 1`) MUST
+    //    NEVER retrieve `%seed`'s `false` flag; against unchecked MIR it MUST detect the real trap!
+    let const_sum_src = "pub pure fn const_ov() Int { 5764607523034234880 + 5764607523034234880 }\n";
+    let const_sum_prog = taut_syntax::parse(const_sum_src).expect("parse const_ov");
+    let agg_collide_ir = r#"
+define i64 @taut_fn_const_ov() {
+entry:
+  %seed = insertvalue {i64,i1} undef, i1 false, 1
+  %t = call {i64,i1} @llvm.sadd.with.overflow.i64(i64 5764607523034234880, i64 5764607523034234880)
+  %ov = extractvalue {i64,i1} %t, 1
+  br i1 %ov, label %trap, label %ok
+trap:
+  call void @taut_rt_overflow_trap(i64 1)
+  unreachable
+ok:
+  %res = extractvalue {i64,i1} %t, 0
+  ret i64 %res
+}
+"#;
+    let rep_agg_collide = validate_program_lowering_with_opts(&const_sum_prog, agg_collide_ir, false)
+        .expect("TV aggregate-handle collision");
+    assert!(
+        !rep_agg_collide.ok && rep_agg_collide.failed == 1,
+        "Part B #5: compact `{{i64,i1}}` overflow extraction MUST NOT collide with `%seed` handle (must trap & mismatch unchecked MIR): {:?}",
+        rep_agg_collide
+    );
+    // And with checked MIR (`checked_overflow = true`), both trap -> ProvedEquivalent!
+    let rep_agg_checked = validate_program_lowering_with_opts(&const_sum_prog, agg_collide_ir, true)
+        .expect("TV compact {i64,i1} checked match");
+    assert!(
+        rep_agg_checked.ok && rep_agg_checked.proved == 1,
+        "Part B #5: compact `{{i64,i1}}` real overflow trap must match checked MIR: {:?}",
+        rep_agg_checked
+    );
+
+    // 6. External `alias` & address-taken escape from local-linkage trust:
+    let req_src = "pure fn need_pos(x Int) Int requires x > 0 { x }\n";
+    let req_prog = taut_syntax::parse(req_src).expect("parse need_pos");
+    let alias_escape_ir = r#"
+@public_entry = alias i64 (i64), ptr @taut_fn_need_pos
+
+define internal i64 @taut_fn_need_pos(i64 %arg_0) {
+entry:
+  %c = icmp sgt i64 %arg_0, 0
+  call void @llvm.assume(i1 %c)
+  ret i64 %arg_0
+}
+"#;
+    let rep_alias = validate_program_lowering_with_opts(&req_prog, alias_escape_ir, true)
+        .expect("TV alias escape");
+    assert!(
+        !rep_alias.ok && rep_alias.failed == 1,
+        "Part B #6: external `@public_entry = alias ..., ptr @taut_fn_need_pos` MUST revoke local-linkage trust and fail Mismatch: {:?}",
+        rep_alias
+    );
+    let addr_escape_ir = r#"
+define internal i64 @taut_fn_need_pos(i64 %arg_0) {
+entry:
+  %c = icmp sgt i64 %arg_0, 0
+  call void @llvm.assume(i1 %c)
+  ret i64 %arg_0
+}
+define ptr @leak_fn_ptr() {
+entry:
+  ret ptr @taut_fn_need_pos
+}
+"#;
+    let rep_addr_esc = validate_program_lowering_with_opts(&req_prog, addr_escape_ir, true)
+        .expect("TV addr-taken escape");
+    assert!(
+        !rep_addr_esc.ok && rep_addr_esc.failed == 1,
+        "Part B #6: address-taken `ret ptr @taut_fn_need_pos` MUST revoke local-linkage trust and fail Mismatch: {:?}",
+        rep_addr_esc
+    );
+
+    // 7. Fail-closed reporting: unsupported call injected into header of MIR-eligible loop
+    //    MUST fail closed (`!ok && failed >= 1`, NEVER `ok = true` with `SkippedUnsupported`)!
+    let mut bad_hdr_call_lines: Vec<String> = Vec::new();
+    let mut in_fn2 = false;
+    let mut injected_hdr_call = false;
+    for line in loop_ir.lines() {
+        let t = line.trim();
+        if t.starts_with("define ") && t.contains("@taut_fn_unbounded_sum(") {
+            in_fn2 = true;
+        } else if in_fn2 && t == "}" {
+            in_fn2 = false;
+        } else if in_fn2 && !injected_hdr_call && t.starts_with("br i1 ") {
+            bad_hdr_call_lines.push("  call void @mystery_unmodeled_call()".to_string());
+            injected_hdr_call = true;
+        }
+        bad_hdr_call_lines.push(line.to_string());
+    }
+    assert!(injected_hdr_call);
+    let bad_hdr_call_ir = bad_hdr_call_lines.join("\n") + "\n";
+    let rep_hdr_call = validate_program_lowering_with_opts(&loop_prog, &bad_hdr_call_ir, true)
+        .expect("TV unsupported header call");
+    assert!(
+        !rep_hdr_call.ok && rep_hdr_call.failed >= 1,
+        "Part B #7: unsupported call in header of MIR-eligible loop MUST fail closed (`ok=false, failed>=1`), got: {:?}",
+        rep_hdr_call
     );
 }

@@ -299,6 +299,72 @@ impl CheckerCtx {
                 span: sp,
                 id: expr.id,
             },
+            ExprKind::Quantifier {
+                is_forall,
+                var,
+                var_ty,
+                lo,
+                hi,
+                triggers,
+                body,
+            } => {
+                // Preserve Peano `Nat` (`>= 0`) domain when bridging a quantified Layer-3
+                // theorem into L1 SMT (whose `Int` sort includes negative numbers!):
+                // `forall v : Nat { P }` -> `forall v : Int { (v >= 0) => P }`
+                // `exists v : Nat { P }` -> `exists v : Int { (v >= 0) && P }`
+                let norm_body = Self::normalize_peano_expr_for_l1(body);
+                let is_peano_nat = matches!(
+                    var_ty.as_deref(),
+                    Some(TypeExpr::Named { name, args, .. })
+                        if args.is_empty() && matches!(name.as_str(), "Nat" | "UInt64")
+                );
+                let guarded_body = if is_peano_nat {
+                    let ge0 = Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::Ge,
+                            left: Box::new(Expr {
+                                kind: ExprKind::Ident(var.clone()),
+                                span: sp,
+                                id: Default::default(),
+                            }),
+                            right: Box::new(Expr {
+                                kind: ExprKind::Int(0),
+                                span: sp,
+                                id: Default::default(),
+                            }),
+                        },
+                        span: sp,
+                        id: Default::default(),
+                    };
+                    Expr {
+                        kind: ExprKind::Binary {
+                            op: if *is_forall { BinOp::Implies } else { BinOp::And },
+                            left: Box::new(ge0),
+                            right: Box::new(norm_body),
+                        },
+                        span: sp,
+                        id: Default::default(),
+                    }
+                } else {
+                    norm_body
+                };
+                Expr {
+                    kind: ExprKind::Quantifier {
+                        is_forall: *is_forall,
+                        var: var.clone(),
+                        var_ty: var_ty.clone(),
+                        lo: Box::new(Self::normalize_peano_expr_for_l1(lo)),
+                        hi: Box::new(Self::normalize_peano_expr_for_l1(hi)),
+                        triggers: triggers
+                            .iter()
+                            .map(Self::normalize_peano_expr_for_l1)
+                            .collect(),
+                        body: Box::new(guarded_body),
+                    },
+                    span: sp,
+                    id: expr.id,
+                }
+            }
             _ => expr.clone(),
         }
     }

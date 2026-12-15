@@ -1407,10 +1407,22 @@ impl KernelEnv {
                 ccur = ccod.instantiate(&Term::FVar(fv));
             }
 
+            let expected_ind_levels: Vec<Level> = decl
+                .level_params
+                .iter()
+                .map(|p| Level::Param(p.clone()))
+                .collect();
             let mut fields: Vec<(u64, String, Term, bool)> = Vec::new();
             while let Term::Pi(fnm, fdom, fcod) = self.whnf(&cctx, &ccur)? {
-                // 1. Strict Positivity Check on every field type!
-                if let Err(e) = self.check_strict_positivity(&cctx, &decl.name, &fdom) {
+                // 1. Strict Positivity + Universe-Param/Uniform-Param Check on every field type!
+                if let Err(e) = self.check_strict_positivity(
+                    &cctx,
+                    &decl.name,
+                    &expected_ind_levels,
+                    &cparam_fvs,
+                    num_indices,
+                    &fdom,
+                ) {
                     self.entries.remove(&decl.name);
                     return Err(e);
                 }
@@ -1429,15 +1441,25 @@ impl KernelEnv {
                 ccur = fcod.instantiate(&Term::FVar(fv));
             }
 
-            // Verify constructor return type is `I params... indices...`
+            // Verify constructor return type is `I.{u1,...} params... indices...`
+            // with exact formal universe parameters (preventing e.g. `mk.{u} : ... -> T.{0}`!).
             let ret_w = self.whnf(&cctx, &ccur)?;
             let (rhead, rargs) = ret_w.split_app();
-            let ok_head = matches!(rhead, Term::Const(rn, _) if rn == &decl.name);
+            let ok_head = matches!(
+                rhead,
+                Term::Const(rn, rlevels)
+                    if rn == &decl.name
+                        && rlevels.len() == expected_ind_levels.len()
+                        && rlevels
+                            .iter()
+                            .zip(expected_ind_levels.iter())
+                            .all(|(a, b)| a.normalize() == *b)
+            );
             if !ok_head || rargs.len() != decl.num_params + num_indices {
                 self.entries.remove(&decl.name);
                 return Err(KernelError(format!(
-                    "constructor `{}` does not return `{}` applied to {} params + {} indices",
-                    ctor.name, decl.name, decl.num_params, num_indices
+                    "constructor `{}` does not return `{}` with exact universe params {:?} applied to {} params + {} indices",
+                    ctor.name, decl.name, decl.level_params, decl.num_params, num_indices
                 )));
             }
             for (p_i, &cfv) in cparam_fvs.iter().enumerate() {
@@ -1598,10 +1620,15 @@ impl KernelEnv {
 
     /// Strict positivity check: `ind_name` MUST NOT occur in any negative (left of arrow) position
     /// or inside any argument to another constant/variable in a constructor field type.
+    /// Every positive recursive occurrence must also use the exact formal universe parameters and
+    /// uniform parameter arguments of the inductive declaration.
     fn check_strict_positivity(
         &self,
         ctx: &LocalCtx,
         ind_name: &str,
+        expected_ind_levels: &[Level],
+        cparam_fvs: &[u64],
+        num_indices: usize,
         field_ty: &Term,
     ) -> Result<(), KernelError> {
         let w = self.whnf(ctx, field_ty)?;
@@ -1617,11 +1644,47 @@ impl KernelEnv {
                 let mut ctx2 = ctx.clone();
                 let fv = ctx2.push(n.clone(), (**dom).clone(), None);
                 let cod_f = cod.instantiate(&Term::FVar(fv));
-                self.check_strict_positivity(&ctx2, ind_name, &cod_f)
+                self.check_strict_positivity(
+                    &ctx2,
+                    ind_name,
+                    expected_ind_levels,
+                    cparam_fvs,
+                    num_indices,
+                    &cod_f,
+                )
             }
             _ => {
                 let (head, args) = w.split_app();
-                if matches!(head, Term::Const(n, _) if n == ind_name) {
+                if let Term::Const(n, rlevels) = head
+                    && n == ind_name
+                {
+                    if rlevels.len() != expected_ind_levels.len()
+                        || !rlevels
+                            .iter()
+                            .zip(expected_ind_levels.iter())
+                            .all(|(a, b)| a.normalize() == *b)
+                    {
+                        return Err(KernelError(format!(
+                            "universe mismatch in recursive occurrence of `{}`: expected {:?}, got {:?}",
+                            ind_name, expected_ind_levels, rlevels
+                        )));
+                    }
+                    if args.len() != cparam_fvs.len() + num_indices {
+                        return Err(KernelError(format!(
+                            "recursive occurrence of `{}` has {} args, expected {}",
+                            ind_name,
+                            args.len(),
+                            cparam_fvs.len() + num_indices
+                        )));
+                    }
+                    for (p_i, &cfv) in cparam_fvs.iter().enumerate() {
+                        if !self.is_def_eq(ctx, args[p_i], &Term::FVar(cfv))? {
+                            return Err(KernelError(format!(
+                                "recursive occurrence of `{}` does not preserve uniform parameter {}",
+                                ind_name, p_i
+                            )));
+                        }
+                    }
                     // Self-occurrence in strictly positive head position: indices must not mention `ind_name`
                     for a in args {
                         if a.contains_const(ind_name) {

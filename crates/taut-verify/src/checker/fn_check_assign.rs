@@ -290,7 +290,7 @@ impl CheckerCtx {
                                 .as_ref()
                                 .and_then(|t| self.float_scalar_of_ty(t));
                             let new_abs = if self.fn_state.in_wrapping {
-                                AbsInt::top()
+                                AbsInt::unbounded()
                             } else {
                                 self.eval_checked_expr_abs_int(&new_expr, env)
                             };

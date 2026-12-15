@@ -654,20 +654,30 @@ impl L0Env {
             ExprKind::Binary { op, left, right } => match op {
                 BinOp::Shl => {
                     let k = self.eval_const_int(right, self_var)?;
-                    if !(0..=62).contains(&k) {
+                    let sk = self.expr_int_scalar_kind(left, self_var)?;
+                    let bits = sk.bit_width();
+                    if k < 0 || k >= i128::from(bits) || k > 62 {
                         return None;
                     }
                     let (lm, lp) = self.eval_bit_mask_inner(left, self_var, depth + 1)?;
                     let shift = k as u32;
-                    // Reject if any possible 1-bit could shift into sign bit 63 or beyond.
-                    if (lp >> (63 - shift)) != 0 {
+                    // Reject if any possible 1-bit could shift into the operand's sign bit
+                    // (for signed `bits`) or overflow bit `bits` / `i64::MAX` (for unsigned `bits`).
+                    let non_sign_bits = if sk.is_unsigned() {
+                        bits.min(63)
+                    } else {
+                        bits - 1
+                    };
+                    if shift >= non_sign_bits || (lp >> (non_sign_bits - shift)) != 0 {
                         return None;
                     }
                     Some((lm << shift, lp << shift))
                 }
                 BinOp::Shr => {
                     let k = self.eval_const_int(right, self_var)?;
-                    if !(0..=62).contains(&k) {
+                    let sk = self.expr_int_scalar_kind(left, self_var)?;
+                    let bits = sk.bit_width();
+                    if k < 0 || k >= i128::from(bits) || k > 62 {
                         return None;
                     }
                     let (lm, lp) = self.eval_bit_mask_inner(left, self_var, depth + 1)?;

@@ -46,8 +46,8 @@ pub(super) struct TypeDefsState {
     pub(super) inferred_pure_fns: Arc<BTreeSet<String>>,
     /// Functions automatically classified as ghost-only (0-byte erased at runtime).
     pub(super) inferred_ghost_fns: Arc<BTreeSet<String>>,
-    /// Layer-3 `proof fn` names whose De Bruijn LCF proof scripts succeeded (eligible for L3->L1 bridging).
-    pub(super) verified_layer3_proof_fns: Arc<BTreeSet<String>>,
+    /// Unique `(file_id, start, end)` spans of Layer-3 `proof fn`s whose De Bruijn LCF proof scripts succeeded.
+    pub(super) verified_layer3_proof_spans: Arc<BTreeSet<(u32, usize, usize)>>,
     /// Exact `(file_id, start, end)` spans of ALL erased Layer-3 proof functions/methods
     /// (both explicit `@proof.fn` and pure tactic-only bodies), captured BEFORE `strip_fn_body`
     /// so stripped call-site signatures (`fn_overloads` / `inherent_methods`) still enforce
@@ -99,7 +99,7 @@ impl TypeDefsState {
             method_lowered_syms: Arc::clone(&self.method_lowered_syms),
             inferred_pure_fns: Arc::clone(&self.inferred_pure_fns),
             inferred_ghost_fns: Arc::clone(&self.inferred_ghost_fns),
-            verified_layer3_proof_fns: Arc::clone(&self.verified_layer3_proof_fns),
+            verified_layer3_proof_spans: Arc::clone(&self.verified_layer3_proof_spans),
             erased_layer3_proof_spans: Arc::clone(&self.erased_layer3_proof_spans),
             fn_modifies: Arc::clone(&self.fn_modifies),
             async_fns: Arc::clone(&self.async_fns),
@@ -145,7 +145,7 @@ impl TypeDefsState {
         self.method_lowered_syms = Arc::new(BTreeMap::new());
         self.inferred_pure_fns = Arc::new(BTreeSet::new());
         self.inferred_ghost_fns = Arc::new(BTreeSet::new());
-        self.verified_layer3_proof_fns = Arc::new(BTreeSet::new());
+        self.verified_layer3_proof_spans = Arc::new(BTreeSet::new());
         self.erased_layer3_proof_spans = Arc::new(BTreeSet::new());
         self.fn_modifies = Arc::new(BTreeMap::new());
         self.async_fns = Arc::new(BTreeSet::new());

@@ -787,9 +787,21 @@ impl CheckerCtx {
                         continue;
                     }
                     let rule = match witness.proof {
-                        taut_prove::l0::BitUnpackProof::SignExtIdentity { width, x_lo, x_hi } => {
+                        taut_prove::l0::BitUnpackProof::SignExtIdentity {
+                            bits,
+                            signed,
+                            width,
+                            x_lo,
+                            x_hi,
+                        } => {
+                            if !signed {
+                                // `KernelBvOp::Sext` certifies signed sign-extension; decline
+                                // certification for unsigned shift roundtrips rather than
+                                // emitting a mis-signed witness.
+                                continue;
+                            }
                             KernelRule::BvBoundsUnsat {
-                                bits: 64,
+                                bits: bits as u8,
                                 signed: true,
                                 op: taut_prove::proof_kernel::KernelBvOp::Sext,
                                 a_lo: x_lo,
