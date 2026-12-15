@@ -1367,6 +1367,91 @@ fn test_r5_managed_local_field_store_inplace_cow_and_swap_live_zero() {
     m.x += 5
     assert m.x == 8 && m.tag == "hi_3_ok"
 }
+
+// 39. Codex R6 #1: Shared-record mutation after `inout` reassignment MUST NOT bypass dynamic
+//     `rc == 1` check (both free `inout` call and `inout self` method call, plus chained `inout`!).
+record R6Rec {
+    x Int
+    tag Text
+    spare Text
+}
+
+impl R6Rec {
+    fn replace_self(inout self, src R6Rec) {
+        self = src
+    }
+}
+
+fn r6_make(n Int) R6Rec {
+    R6Rec { x = n, tag = "tag_" ++ n.to_s(), spare = "spare_" ++ n.to_s() }
+}
+
+fn r6_replace(inout dst R6Rec, src R6Rec) {
+    dst = src
+}
+
+fn r6_bump_inout(inout dst R6Rec) {
+    dst.x += 1
+}
+
+@test
+fn test_codex_r6_1_inout_reassignment_preserves_mvs_isolation_live_zero() {
+    let snap = r6_make(7)
+    var r = R6Rec { x = 0, tag = "init_" ++ 0.to_s(), spare = "sp_" ++ 0.to_s() }
+    r6_replace(r, snap)
+    r.x += 1
+    assert r.x * 100 + snap.x == 807
+
+    var r2 = R6Rec { x = 0, tag = "init2_" ++ 0.to_s(), spare = "sp2_" ++ 0.to_s() }
+    r6_replace(r2, snap)
+    r6_bump_inout(r2)
+    assert r2.x * 100 + snap.x == 807
+
+    var r3 = R6Rec { x = 0, tag = "init3_" ++ 0.to_s(), spare = "sp3_" ++ 0.to_s() }
+    r3.replace_self(snap)
+    r3.x += 1
+    assert r3.x * 100 + snap.x == 807
+}
+
+// 40. Codex R6 #2: Managed COW field overwrite whose inline reclaim is suppressed by a live
+//     same-(Type, field) borrow (`other.tag`) MUST NOT leak old `r.tag` (neither via Step 5b
+//     nor via `dead_move_zero_sites` in loops!).
+fn r6_join(a Text, b Text) Text {
+    a ++ ":" ++ b
+}
+
+fn r6_suppressed_reclaim_branch(c Bool) Text {
+    let other = r6_make(1)
+    var r = r6_make(2)
+    let out = r6_join(other.tag, if c {
+        r.tag = r.spare
+        "!"
+    } else {
+        "?"
+    })
+    out ++ "|" ++ r.tag
+}
+
+fn r6_suppressed_reclaim_loop(iters Int) Text {
+    let other = r6_make(1)
+    var r = r6_make(2)
+    let out = r6_join(other.tag, {
+        var i = 0
+        while i < iters {
+            r.tag = "loop_" ++ i.to_s()
+            i += 1
+        }
+        "!"
+    })
+    out ++ "|" ++ r.tag
+}
+
+@test
+fn test_codex_r6_2_suppressed_cow_field_reclaim_branch_and_loop_live_zero() {
+    assert r6_suppressed_reclaim_branch(true) == "tag_1:!|spare_2"
+    assert r6_suppressed_reclaim_branch(false) == "tag_1:?|tag_2"
+    assert r6_suppressed_reclaim_loop(3) == "tag_1:!|loop_2"
+}
 "#;
     fs::write(&src_path, src).expect("write DEF-149 matrix source");
 
@@ -1397,8 +1482,8 @@ fn test_r5_managed_local_field_store_inplace_cow_and_swap_live_zero() {
             "DEF-149 Kova matrix ({opt}) expected `{opt_tag}` in stdout:\nstdout={stdout}\nstderr={stderr}"
         );
         assert!(
-            stdout.contains("test result: ok. 38 passed; 0 failed"),
-            "DEF-149 Kova matrix ({opt}) expected 38 passed:\nstdout={stdout}\nstderr={stderr}"
+            stdout.contains("test result: ok. 40 passed; 0 failed"),
+            "DEF-149 Kova matrix ({opt}) expected 40 passed:\nstdout={stdout}\nstderr={stderr}"
         );
         assert!(
             !stdout.contains("LEAK") && !stderr.contains("LEAK"),
@@ -1407,8 +1492,8 @@ fn test_r5_managed_local_field_store_inplace_cow_and_swap_live_zero() {
         // Every individual test line must report `live=0`
         let live0_count = stdout.matches("live=0").count();
         assert!(
-            live0_count >= 38,
-            "DEF-149 Kova matrix ({opt}) expected >=38 `live=0` lines, got {live0_count}:\nstdout={stdout}\nstderr={stderr}"
+            live0_count >= 40,
+            "DEF-149 Kova matrix ({opt}) expected >=40 `live=0` lines, got {live0_count}:\nstdout={stdout}\nstderr={stderr}"
         );
         // Verify `test_r5_managed_local_field_store_inplace_cow_and_swap_live_zero` performs
         // zero per-iteration CoW clones across 850 loop iterations (`allocs` must stay tiny!).

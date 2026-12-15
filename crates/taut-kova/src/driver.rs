@@ -797,7 +797,7 @@ pub fn compile_owned_mir_with_kova(
         } else {
         opts.build_cache_dir.as_ref().and_then(|cdir| {
             let mut h = Sha256::new();
-            h.update(b"kova-fastbin-v11-def149-perceus-live0-r7\0");
+            h.update(b"kova-fastbin-v11-def149-perceus-live0-r8\0");
             h.update(kova_fp.as_bytes());
             h.update(b"\0");
             h.update(sanitize_env.as_bytes());
@@ -956,7 +956,7 @@ pub fn compile_owned_mir_with_kova(
         } else {
             opts.build_cache_dir.as_ref().map(|cdir| {
                 let mut h = Sha256::new();
-                h.update(b"kova-obj-v6-def149-perceus-live0-r7\0");
+                h.update(b"kova-obj-v6-def149-perceus-live0-r8\0");
                 h.update(kova_fp.as_bytes());
                 h.update(b"\0");
                 h.update(sanitize_env.as_bytes());
@@ -1669,7 +1669,7 @@ pub(crate) fn compile_split_kir_units_to_objs(
             }
             let unit_cache_path = pkg_cache_dir.as_ref().map(|pcd| {
                 let mut h = Sha256::new();
-                h.update(b"kova-pkg-obj-v3-def149-perceus-live0-r7\0");
+                h.update(b"kova-pkg-obj-v3-def149-perceus-live0-r8\0");
                 h.update(kova_fp.as_bytes());
                 h.update(b"\0");
                 h.update(sanitize_env.as_bytes());

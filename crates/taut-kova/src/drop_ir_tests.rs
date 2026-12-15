@@ -158,3 +158,255 @@ pub fn main() Int {
         );
     }
 }
+
+#[test]
+fn codex_r6_multi_field_store_chain_swap_and_suppressed_reclaim_guards() {
+    use crate::drop_ir::RecordDropGraph;
+    use crate::flat_enum::FlatEnumRegistry;
+    use crate::rec_rc::compute_rec_rc_plan;
+    use crate::reclaim::FreeableEnumPlan;
+    use crate::record_cow::prune_unreclaimed_cow_field_store_moves;
+    use crate::types::{KirScalar, LayoutTables};
+    use crate::validate::MvsCowInfo;
+    use std::collections::{BTreeMap, BTreeSet};
+    use taut_mir::perceus::{MirOwnKind, MirPerceusPlan};
+    use taut_mir::{BasicBlock, BlockId, MirFunction, MirInst, MirTerminator, MirType, MirVal};
+
+    let mk_fn = |name: &str, insts: Vec<MirInst>| MirFunction {
+        name: name.to_string(),
+        params: vec![],
+        param_types: vec![],
+        inout_params: vec![],
+        call_inout_writebacks: BTreeMap::new(),
+        inout_move_out_loads: BTreeMap::new(),
+        ret_ty: "Unit".to_string(),
+        ret_mir_ty: MirType::Unit,
+        is_arena: false,
+        is_no_cow: false,
+        is_fip: false,
+        is_no_heap_alloc: false,
+        is_checkfree: false,
+        link_section: None,
+        is_naked: false,
+        is_used: false,
+        blocks: vec![BasicBlock {
+            id: BlockId(0),
+            label: "bb0".to_string(),
+            params: vec![],
+            insts,
+            term: MirTerminator::Return(None),
+        }],
+        loops: vec![],
+        val_types: BTreeMap::new(),
+        val_int_widths: BTreeMap::new(),
+        val_lines: BTreeMap::new(),
+        val_spans: BTreeMap::new(),
+        inst_spans: BTreeMap::new(),
+        term_spans: BTreeMap::new(),
+        val_origins: BTreeMap::new(),
+        proved_no_overflow_vals: BTreeSet::new(),
+        text_cmp_vals: BTreeSet::new(),
+        local_types: BTreeMap::new(),
+        local_type_names: BTreeMap::new(),
+        val_type_names: BTreeMap::new(),
+        local_stack_arrays: BTreeMap::new(),
+        val_stack_arrays: BTreeMap::new(),
+        last_use_move_nodes: BTreeSet::new(),
+        stack_promoted_locals: BTreeSet::new(),
+        fbip_reuse_pairs: BTreeMap::new(),
+        async_frame_vars: BTreeSet::new(),
+        folded_constants: 0,
+        dce_removed: 0,
+    };
+
+    let mut layouts = LayoutTables::default();
+    layouts.record_fields.insert(
+        "Pair".to_string(),
+        vec![
+            ("a".to_string(), "Text".to_string()),
+            ("b".to_string(), "Text".to_string()),
+        ],
+    );
+    let mut perceus = MirPerceusPlan::default();
+    perceus
+        .overwrite_drop_locals
+        .insert("r".to_string(), MirOwnKind::OwnedRecord("Pair".to_string()));
+    perceus
+        .exit_drop_locals
+        .insert("r".to_string(), MirOwnKind::OwnedRecord("Pair".to_string()));
+
+    let mut val_tys = BTreeMap::new();
+    let mut val_ty_names = BTreeMap::new();
+    let mut local_ty_names = BTreeMap::new();
+    local_ty_names.insert("r".to_string(), "Pair".to_string());
+    local_ty_names.insert("s1".to_string(), "Text".to_string());
+    local_ty_names.insert("s2".to_string(), "Text".to_string());
+    for (v, tn) in [
+        (0u32, "Pair"),
+        (1, "Text"),
+        (2, "Text"),
+        (3, "Pair"),
+        (4, "Pair"),
+        (10, "Pair"),
+        (11, "Text"),
+        (12, "Text"),
+        (13, "Pair"),
+        (14, "Pair"),
+    ] {
+        val_tys.insert(MirVal(v), KirScalar::Ptr);
+        val_ty_names.insert(MirVal(v), tn.to_string());
+    }
+    let sigs = BTreeMap::new();
+    let mvs_cow = MvsCowInfo::default();
+    let freeable_enum = FreeableEnumPlan::default();
+    let empty_set = BTreeSet::new();
+    let empty_strs = BTreeSet::new();
+    let empty_inline: BTreeMap<MirVal, Vec<MirVal>> = BTreeMap::new();
+    let empty_agg: BTreeMap<MirVal, String> = BTreeMap::new();
+    let drop_graph = RecordDropGraph::default();
+    let flat_enums = FlatEnumRegistry::default();
+
+    // Direct MIR 2-step `FieldStore` chain:
+    //   %0 = LoadLocal(r); %1 = LoadLocal(s1); %2 = LoadLocal(s2);
+    //   %3 = FieldStore(%0, a, %1); %4 = FieldStore(%3, b, %2); StoreLocal(r, %4)
+    let f_chain = mk_fn(
+        "f_chain",
+        vec![
+            MirInst::LoadLocal {
+                dst: MirVal(0),
+                name: "r".to_string(),
+                ty: MirType::Any,
+                is_last_use_move: false,
+                node_id: taut_syntax::NodeId(0),
+            },
+            MirInst::LoadLocal {
+                dst: MirVal(1),
+                name: "s1".to_string(),
+                ty: MirType::Any,
+                is_last_use_move: false,
+                node_id: taut_syntax::NodeId(0),
+            },
+            MirInst::LoadLocal {
+                dst: MirVal(2),
+                name: "s2".to_string(),
+                ty: MirType::Any,
+                is_last_use_move: false,
+                node_id: taut_syntax::NodeId(0),
+            },
+            MirInst::FieldStore {
+                dst: MirVal(3),
+                target: MirVal(0),
+                field: "a".to_string(),
+                val: MirVal(1),
+            },
+            MirInst::FieldStore {
+                dst: MirVal(4),
+                target: MirVal(3),
+                field: "b".to_string(),
+                val: MirVal(2),
+            },
+            MirInst::StoreLocal {
+                name: "r".to_string(),
+                val: MirVal(4),
+            },
+        ],
+    );
+    // (A) Both FieldStore sites reclaimable -> Step 5b authorizes in-place consumption!
+    let mut reclaim_both = BTreeSet::new();
+    reclaim_both.insert(MirVal(3));
+    reclaim_both.insert(MirVal(4));
+    let plan_ok = compute_rec_rc_plan(
+        &f_chain, &sigs, &val_tys, &val_ty_names, &local_ty_names, &perceus, &mvs_cow,
+        &freeable_enum, &empty_set, &reclaim_both, &empty_set, &empty_set, &empty_set,
+        &empty_set, &empty_inline, &empty_agg, &empty_set, &drop_graph, &layouts, &empty_strs,
+        &empty_strs, &flat_enums, None, true,
+    );
+    assert!(
+        plan_ok.inplace_unmanaged_field_stores.contains(&(BlockId(0), 3))
+            && plan_ok.inplace_unmanaged_store_locals.contains(&(BlockId(0), 5)),
+        "valid 2-step FieldStore chain MUST enter inplace_unmanaged_field_stores"
+    );
+
+    // (B) Second FieldStore (%4) suppressed from `field_store_reclaim_sites` -> rejected from
+    //     BOTH Step 5b AND `dead_move_zero_sites` pruning!
+    let mut reclaim_first_only = BTreeSet::new();
+    reclaim_first_only.insert(MirVal(3));
+    let plan_suppressed = compute_rec_rc_plan(
+        &f_chain, &sigs, &val_tys, &val_ty_names, &local_ty_names, &perceus, &mvs_cow,
+        &freeable_enum, &empty_set, &reclaim_first_only, &empty_set, &empty_set, &empty_set,
+        &empty_set, &empty_inline, &empty_agg, &empty_set, &drop_graph, &layouts, &empty_strs,
+        &empty_strs, &flat_enums, None, true,
+    );
+    assert!(
+        plan_suppressed.inplace_unmanaged_field_stores.is_empty(),
+        "suppressed COW reclaim on 2nd chained FieldStore MUST disable Step 5b"
+    );
+    let mut dmz = BTreeSet::new();
+    dmz.insert(MirVal(0));
+    let mut val_local_origin = BTreeMap::new();
+    val_local_origin.insert(MirVal(0), "r".to_string());
+    prune_unreclaimed_cow_field_store_moves(
+        &f_chain, &mut dmz, &val_local_origin, &mvs_cow, &local_ty_names, &val_tys, &val_ty_names,
+        &reclaim_first_only, &layouts, &empty_strs, None, true,
+    );
+    assert!(
+        !dmz.contains(&MirVal(0)),
+        "suppressed COW reclaim on 2nd chained FieldStore MUST prune dead_move_zero_sites"
+    );
+
+    // (C) Direct MIR 2-step FieldStore swap (`%11 = r.b; %12 = r.a; %13 = FieldStore(%10, a, %11);
+    //     %14 = FieldStore(%13, b, %12); StoreLocal(r, %14)`): `%12` stays live after inst 3 -> rejected!
+    let f_swap = mk_fn(
+        "f_swap",
+        vec![
+            MirInst::LoadLocal {
+                dst: MirVal(10),
+                name: "r".to_string(),
+                ty: MirType::Any,
+                is_last_use_move: false,
+                node_id: taut_syntax::NodeId(0),
+            },
+            MirInst::FieldLoad {
+                dst: MirVal(11),
+                target: MirVal(10),
+                field: "b".to_string(),
+                ty: MirType::Any,
+            },
+            MirInst::FieldLoad {
+                dst: MirVal(12),
+                target: MirVal(10),
+                field: "a".to_string(),
+                ty: MirType::Any,
+            },
+            MirInst::FieldStore {
+                dst: MirVal(13),
+                target: MirVal(10),
+                field: "a".to_string(),
+                val: MirVal(11),
+            },
+            MirInst::FieldStore {
+                dst: MirVal(14),
+                target: MirVal(13),
+                field: "b".to_string(),
+                val: MirVal(12),
+            },
+            MirInst::StoreLocal {
+                name: "r".to_string(),
+                val: MirVal(14),
+            },
+        ],
+    );
+    let mut reclaim_swap = BTreeSet::new();
+    reclaim_swap.insert(MirVal(13));
+    reclaim_swap.insert(MirVal(14));
+    let plan_swap = compute_rec_rc_plan(
+        &f_swap, &sigs, &val_tys, &val_ty_names, &local_ty_names, &perceus, &mvs_cow,
+        &freeable_enum, &empty_set, &reclaim_swap, &empty_set, &empty_set, &empty_set,
+        &empty_set, &empty_inline, &empty_agg, &empty_set, &drop_graph, &layouts, &empty_strs,
+        &empty_strs, &flat_enums, None, true,
+    );
+    assert!(
+        plan_swap.inplace_unmanaged_field_stores.is_empty(),
+        "overlapping Ptr FieldLoad live across 2-step FieldStore swap MUST disable Step 5b"
+    );
+}

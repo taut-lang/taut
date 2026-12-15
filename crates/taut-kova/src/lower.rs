@@ -609,7 +609,7 @@ pub fn emit_kir_from_mir(
             opts.meta.as_ref(),
             uses_taut_rt,
         );
-        let (perceus_plan, mutated_borrowed_rec_params) = build_kova_perceus_plan(
+        let (mut perceus_plan, mutated_borrowed_rec_params) = build_kova_perceus_plan(
             f,
             &sigs,
             &chain_plan,
@@ -704,6 +704,11 @@ pub fn emit_kir_from_mir(
             f, &layouts, &sigs, &val_tys, &val_ty_names, &local_ty_names, &val_local_origin,
             &mvs_cow.val_borrowed_extract, &mvs_cow.param_borrowed_ro_locals,
             &mvs_cow.field_rmw_call_dsts, &mvs_cow.field_rmw_guarded_parent,
+            &flat_pod_enabled, opts.meta.as_ref(), uses_taut_rt,
+        );
+        super::record_cow::prune_unreclaimed_cow_field_store_moves(
+            f, &mut perceus_plan.dead_move_zero_sites, &val_local_origin, &mvs_cow,
+            &local_ty_names, &val_tys, &val_ty_names, &field_store_reclaim_sites, &layouts,
             &flat_pod_enabled, opts.meta.as_ref(), uses_taut_rt,
         );
         let mut exit_drops: BTreeMap<String, taut_mir::perceus::MirOwnKind> = BTreeMap::new();
@@ -1097,6 +1102,7 @@ pub fn emit_kir_from_mir(
             &mvs_cow,
             &freeable_enum_plan,
             &fresh_cow_temp_plan.owned_block_params,
+            &field_store_reclaim_sites,
             &fresh_temp_recs,
             &fresh_temp_enums,
             &borrowed_flat_loads,

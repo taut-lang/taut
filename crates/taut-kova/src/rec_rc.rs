@@ -137,6 +137,7 @@ pub(crate) fn compute_rec_rc_plan(
     mvs_cow: &MvsCowInfo,
     freeable_enum_plan: &FreeableEnumPlan,
     owned_cow_block_params: &BTreeSet<MirVal>,
+    field_store_reclaim_sites: &BTreeSet<MirVal>,
     fresh_temp_recs: &BTreeSet<MirVal>,
     fresh_temp_enums: &BTreeSet<MirVal>,
     borrowed_flat_loads: &BTreeSet<MirVal>,
@@ -1204,7 +1205,13 @@ pub(crate) fn compute_rec_rc_plan(
             continue;
         }
         for (ii, inst) in bb.insts.iter().enumerate() {
-            let MirInst::FieldStore { dst, target, val, .. } = inst else {
+            let MirInst::FieldStore {
+                dst,
+                target,
+                field,
+                val,
+            } = inst
+            else {
                 continue;
             };
             if plan.owned_single_move_vals.contains(target)
@@ -1306,9 +1313,29 @@ pub(crate) fn compute_rec_rc_plan(
             {
                 continue;
             }
-            // Conservatively skip self-referential field stores (`r.next = r`).
+            // Conservatively skip self-referential field stores (`r.next = r`), and require
+            // affirmative old-field reclamation eligibility for managed COW field overwrites
+            // (so suppressed `field_store_reclaim_sites` never leaks an overwritten COW field).
             if val == target
                 || load_local_origin.get(val).map(String::as_str) == Some(lname.as_str())
+                || (is_managed_rec
+                    && super::record_cow::field_store_cow_reclaim_suppressed(
+                        *dst,
+                        local_ty_names
+                            .get(lname)
+                            .or_else(|| val_ty_names.get(target))
+                            .map(String::as_str),
+                        field,
+                        *val,
+                        &load_local_origin,
+                        mvs_cow,
+                        val_tys,
+                        val_ty_names,
+                        field_store_reclaim_sites,
+                        layouts,
+                        flat_pod_enabled,
+                        meta,
+                    ))
             {
                 continue;
             }
@@ -1337,8 +1364,8 @@ pub(crate) fn compute_rec_rc_plan(
                     MirInst::FieldStore {
                         dst: ndst,
                         target: ntarget,
+                        field: nfield,
                         val: nval,
-                        ..
                     } if *ntarget == cur => {
                         if nval == target
                             || load_local_origin.get(nval).map(String::as_str)
@@ -1347,7 +1374,24 @@ pub(crate) fn compute_rec_rc_plan(
                                 && (!plan.owned_single_move_vals.contains(&cur)
                                     || val_all_use_sites
                                         .get(&cur)
-                                        .is_none_or(|us| us.len() != 1)))
+                                        .is_none_or(|us| us.len() != 1)
+                                    || super::record_cow::field_store_cow_reclaim_suppressed(
+                                        *ndst,
+                                        local_ty_names
+                                            .get(lname)
+                                            .or_else(|| val_ty_names.get(ntarget))
+                                            .map(String::as_str),
+                                        nfield,
+                                        *nval,
+                                        &load_local_origin,
+                                        mvs_cow,
+                                        val_tys,
+                                        val_ty_names,
+                                        field_store_reclaim_sites,
+                                        layouts,
+                                        flat_pod_enabled,
+                                        meta,
+                                    )))
                         {
                             ok = false;
                             break;

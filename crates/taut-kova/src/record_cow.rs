@@ -540,21 +540,19 @@ pub(crate) fn compute_unique_local_records(
                     disq_val(operand, &mut disqualified);
                 }
                 MirInst::Call { dst, callee, args, .. } => {
-                    let wb_map: BTreeMap<usize, String> = f
-                        .call_inout_writebacks
-                        .get(dst)
-                        .map(|ps| ps.iter().cloned().collect())
-                        .unwrap_or_default();
+                    // Any `inout` writeback callee can reassign the slot to an aliased/shared
+                    // record (e.g. `fn replace(inout dst R, src R) { dst = src }`), so never
+                    // preserve static uniqueness across an `inout` call!
+                    if let Some(ps) = f.call_inout_writebacks.get(dst) {
+                        for (_, sn) in ps {
+                            disqualified.insert(sn.clone());
+                        }
+                    }
                     let is_ro_non_esc = sigs
                         .get(callee)
                         .is_some_and(is_non_escaping_readonly_sig);
-                    let inout_indices = sigs.get(callee).map(|s| &s.inout_indices);
-                    for (ai, a) in args.iter().enumerate() {
-                        let is_inout_slot = inout_indices.is_some_and(|s| s.contains(&ai))
-                            && wb_map.get(&ai).is_some_and(|sn| {
-                                val_local_origin.get(a).is_some_and(|ln| ln == sn)
-                            });
-                        if !is_inout_slot && !is_ro_non_esc {
+                    if !is_ro_non_esc {
+                        for a in args {
                             disq_val(a, &mut disqualified);
                         }
                     }
@@ -567,32 +565,21 @@ pub(crate) fn compute_unique_local_records(
                     inout_slot,
                     ..
                 } => {
-                    let wb_map: BTreeMap<usize, String> = f
-                        .call_inout_writebacks
-                        .get(dst)
-                        .map(|ps| ps.iter().cloned().collect())
-                        .unwrap_or_default();
+                    if let Some(sn) = inout_slot {
+                        disqualified.insert(sn.clone());
+                    }
+                    if let Some(ps) = f.call_inout_writebacks.get(dst) {
+                        for (_, sn) in ps {
+                            disqualified.insert(sn.clone());
+                        }
+                    }
                     let recv_tn = val_ty_names.get(receiver).map(String::as_str);
                     let msig = resolve_method_sig(sigs, recv_tn, method);
                     let is_ro_non_esc = msig.is_some_and(is_non_escaping_readonly_sig);
-                    let recv_is_inout_slot = msig.is_some_and(|s| s.inout_indices.contains(&0))
-                        && inout_slot.as_ref().is_some_and(|sn| {
-                            val_local_origin.get(receiver).is_some_and(|ln| ln == sn)
-                        });
-                    if !recv_is_inout_slot && !is_ro_non_esc {
-                        disq_val(receiver, &mut disqualified);
-                    }
                     if !is_ro_non_esc {
-                        for (ai, a) in args.iter().enumerate() {
-                            let pidx = 1 + ai;
-                            let arg_is_inout_slot = msig
-                                .is_some_and(|s| s.inout_indices.contains(&pidx))
-                                && wb_map.get(&pidx).is_some_and(|sn| {
-                                    val_local_origin.get(a).is_some_and(|ln| ln == sn)
-                                });
-                            if !arg_is_inout_slot {
-                                disq_val(a, &mut disqualified);
-                            }
+                        disq_val(receiver, &mut disqualified);
+                        for a in args {
+                            disq_val(a, &mut disqualified);
                         }
                     }
                 }
@@ -1785,5 +1772,126 @@ pub(crate) fn compute_unused_owned_block_params(
         }
     }
     res
+}
+
+/// Returns `true` when an in-place `FieldStore` overwrites a non-RMW managed COW/erased `Ptr`
+/// field whose inline old-field reclamation was suppressed (`!field_store_reclaim_sites.contains`).
+/// Consuming the parent slot in-place at such a site (either via Step 5b or `dead_move_zero_sites`)
+/// would skip both the inline old-field drop and the parent `StoreLocal` overwrite drop, leaking
+/// the overwritten COW field!
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn field_store_cow_reclaim_suppressed(
+    fs_dst: MirVal,
+    rec_tn: Option<&str>,
+    field: &str,
+    fs_val: MirVal,
+    val_local_origin: &BTreeMap<MirVal, String>,
+    mvs_cow: &super::validate::MvsCowInfo,
+    val_tys: &BTreeMap<MirVal, KirScalar>,
+    val_ty_names: &BTreeMap<MirVal, String>,
+    field_store_reclaim_sites: &BTreeSet<MirVal>,
+    layouts: &LayoutTables,
+    flat_pod_enabled: &BTreeSet<String>,
+    meta: Option<&KovaProgramMeta>,
+) -> bool {
+    if val_tys.get(&fs_val) != Some(&KirScalar::Ptr) {
+        return false;
+    }
+    // Match `reclaim.rs::compute_field_store_reclaim_sites`: RMW writebacks (`push`, `pop`,
+    // `StoreIndex`, `inout` field calls) already consumed/reused the old COW buffer in-place,
+    // so they intentionally omit inline `oldf` drop and MUST NOT be treated as suppressed!
+    if val_local_origin.get(&fs_val).is_some_and(|s| {
+        s.starts_with("__mir_rmw_")
+            || s.starts_with("__io_val_")
+            || s.starts_with("__rmw_val_")
+    }) || mvs_cow.field_rmw_call_dsts.contains(&fs_val)
+        || mvs_cow.field_rmw_guarded_parent.contains_key(&fs_val)
+    {
+        return false;
+    }
+    let field_tn_owned = layouts
+        .field_type_name(rec_tn, field)
+        .or_else(|| val_ty_names.get(&fs_val).cloned());
+    let field_tn = field_tn_owned.as_deref();
+    let needs_cow_reclaim = is_cow_rc_ty(field_tn, flat_pod_enabled, meta)
+        || field_tn.is_none()
+        || field_tn == Some("Any");
+    needs_cow_reclaim && !field_store_reclaim_sites.contains(&fs_dst)
+}
+
+/// Remove any `LoadLocal` from `dead_move_zero_sites` that feeds a `FieldStore` (directly or
+/// through a `FieldStore` chain) whose old managed COW field reclamation was suppressed by
+/// `field_store_reclaim_sites`, ensuring the parent record clones + drops its old shell instead
+/// of leaking the overwritten COW field.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prune_unreclaimed_cow_field_store_moves(
+    f: &MirFunction,
+    dead_move_zero_sites: &mut BTreeSet<MirVal>,
+    val_local_origin: &BTreeMap<MirVal, String>,
+    mvs_cow: &super::validate::MvsCowInfo,
+    local_ty_names: &BTreeMap<String, String>,
+    val_tys: &BTreeMap<MirVal, KirScalar>,
+    val_ty_names: &BTreeMap<MirVal, String>,
+    field_store_reclaim_sites: &BTreeSet<MirVal>,
+    layouts: &LayoutTables,
+    flat_pod_enabled: &BTreeSet<String>,
+    meta: Option<&KovaProgramMeta>,
+    uses_taut_rt: bool,
+) {
+    if !uses_taut_rt || dead_move_zero_sites.is_empty() {
+        return;
+    }
+    let mut fs_parent: BTreeMap<MirVal, MirVal> = BTreeMap::new();
+    for bb in &f.blocks {
+        for inst in &bb.insts {
+            if let MirInst::FieldStore { dst, target, .. } = inst {
+                fs_parent.insert(*dst, *target);
+            }
+        }
+    }
+    for bb in &f.blocks {
+        for inst in &bb.insts {
+            let MirInst::FieldStore {
+                dst,
+                target,
+                field,
+                val,
+            } = inst
+            else {
+                continue;
+            };
+            let mut root = *target;
+            while let Some(&p) = fs_parent.get(&root) {
+                if p == root {
+                    break;
+                }
+                root = p;
+            }
+            if !dead_move_zero_sites.contains(&root) {
+                continue;
+            }
+            let rec_tn = val_local_origin
+                .get(&root)
+                .and_then(|ln| local_ty_names.get(ln))
+                .or_else(|| val_ty_names.get(target))
+                .map(String::as_str);
+            if field_store_cow_reclaim_suppressed(
+                *dst,
+                rec_tn,
+                field,
+                *val,
+                val_local_origin,
+                mvs_cow,
+                val_tys,
+                val_ty_names,
+                field_store_reclaim_sites,
+                layouts,
+                flat_pod_enabled,
+                meta,
+            ) {
+                dead_move_zero_sites.remove(&root);
+            }
+        }
+    }
 }
 

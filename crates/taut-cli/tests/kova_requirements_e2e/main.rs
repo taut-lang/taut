@@ -1330,16 +1330,17 @@ pub fn main() Int {
         String::from_utf8_lossy(&emit.stderr)
     );
     let kir = fs::read_to_string(&kir_path).expect("read rec_mvs.kir");
-    if let Some(fn_start) = kir.find("fn @taut_fn_hot_unique_loop(") {
-        let rest = &kir[fn_start..];
-        let fn_end = rest.find("\n}\n").unwrap_or(rest.len());
-        let fn_body = &rest[..fn_end];
-        assert!(
-            !fn_body.contains("@kova_taut_alloc_words"),
-            "hot_unique_loop MUST mutate uniquely-owned record in-place with ZERO heap allocations:\n{}",
-            fn_body
-        );
-    }
+    let fn_start = kir
+        .find("fn @taut_fn_hot_unique_loop(")
+        .expect("hot_unique_loop MUST be present in rec_mvs KIR");
+    let rest = &kir[fn_start..];
+    let fn_end = rest.find("\n}\n").unwrap_or(rest.len());
+    let fn_body = &rest[..fn_end];
+    assert!(
+        !fn_body.contains("@kova_taut_alloc_words"),
+        "hot_unique_loop MUST mutate uniquely-owned record in-place with ZERO heap allocations:\n{}",
+        fn_body
+    );
 
     // 2. Run on LLVM AOT (expected 1 + 10 + 100 + 1000 + 50 + 10000 + 100000 = 111161, live_objects=0)
     let aot = Command::new(taut_bin())
