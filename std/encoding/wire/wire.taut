@@ -151,6 +151,7 @@ pub record WireDeserializer {
     rem_stack            List[Int]
     variant_resume       List[Int]
     variant_payload_end  List[Int]
+    variant_rem_depths   List[Int]
     variant_values_state List[Int]
 }
 
@@ -162,6 +163,7 @@ impl WireDeserializer {
             rem_stack = [],
             variant_resume = [],
             variant_payload_end = [],
+            variant_rem_depths = [],
             variant_values_state = [],
         }
     }
@@ -227,6 +229,14 @@ impl WireDeserializer {
         if d == 0 { return -1 }
         let top = self.variant_payload_end[d - 1]
         discard self.variant_payload_end.pop()
+        top
+    }
+
+    pure fn pop_rem_depth(inout self) Int {
+        let d = len(self.variant_rem_depths)
+        if d == 0 { return -1 }
+        let top = self.variant_rem_depths[d - 1]
+        discard self.variant_rem_depths.pop()
         top
     }
 
@@ -478,12 +488,14 @@ impl serde.Deserializer for WireDeserializer {
                 let pend = self.pos
                 self.variant_resume = push(self.variant_resume, pend)
                 self.variant_payload_end = push(self.variant_payload_end, pend)
+                self.variant_rem_depths = push(self.variant_rem_depths, len(self.rem_stack))
                 self.variant_values_state = push(self.variant_values_state, 0)
                 self.pos = pstart
                 return Ok((vname, true))
             }
             self.variant_resume = push(self.variant_resume, -1)
             self.variant_payload_end = push(self.variant_payload_end, -1)
+            self.variant_rem_depths = push(self.variant_rem_depths, len(self.rem_stack))
             self.variant_values_state = push(self.variant_values_state, 0)
             return Ok((vname, false))
         }
@@ -531,11 +543,13 @@ impl serde.Deserializer for WireDeserializer {
             if payload_start < 0 {
                 self.variant_resume = push(self.variant_resume, -1)
                 self.variant_payload_end = push(self.variant_payload_end, -1)
+                self.variant_rem_depths = push(self.variant_rem_depths, len(self.rem_stack))
                 self.variant_values_state = push(self.variant_values_state, 0)
                 return Ok((vname, false))
             }
             self.variant_resume = push(self.variant_resume, self.pos)
             self.variant_payload_end = push(self.variant_payload_end, payload_end)
+            self.variant_rem_depths = push(self.variant_rem_depths, len(self.rem_stack))
             self.variant_values_state = push(self.variant_values_state, if is_values { 1 } else { 0 })
             self.pos = payload_start
             return Ok((vname, true))
@@ -546,6 +560,7 @@ impl serde.Deserializer for WireDeserializer {
     pub pure fn end_variant(inout self, has_payload Bool) Result[Bool, serde.SerdeError] {
         let resume = self.pop_resume()
         let payload_end = self.pop_payload_end()
+        let expected_rem_depth = self.pop_rem_depth()
         let vst = self.pop_values_state()
         if !has_payload {
             if vst != 0 {
@@ -555,6 +570,9 @@ impl serde.Deserializer for WireDeserializer {
         }
         if vst != 0 && vst != 4 {
             return Err(serde.serde_err(self.pos, "unconsumed `values` payload in wire enum"))
+        }
+        if expected_rem_depth >= 0 && len(self.rem_stack) != expected_rem_depth {
+            return Err(serde.serde_err(self.pos, "unclosed container in wire enum payload"))
         }
         if payload_end >= 0 && self.pos != payload_end {
             return Err(serde.serde_err(self.pos, "trailing bytes in wire enum payload"))

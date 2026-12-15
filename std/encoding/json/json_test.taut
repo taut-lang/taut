@@ -1326,6 +1326,26 @@ fn test_json_streaming_payload_before_tag_and_container_refinements() {
         Err(_) => true
         Ok(_) => false
     }
+    // Wire binary spoofed `value: { "__taut_variant_values__": [500, "usd"] }` MUST be rejected (unclosed rem_stack frame!)
+    var ws_spoof = wire.WireSerializer.new()
+    ws_spoof.begin_record("DualMultiEvent", 2)
+    ws_spoof.record_field("kind")
+    ws_spoof.emit_text("transfer_pair")
+    ws_spoof.record_field("value")
+    ws_spoof.begin_record("Spoof", 1)
+    ws_spoof.record_field("__taut_variant_values__")
+    ws_spoof.begin_seq(2)
+    ws_spoof.seq_elem()
+    ws_spoof.emit_int(500)
+    ws_spoof.seq_elem()
+    ws_spoof.emit_text("usd")
+    ws_spoof.end_seq()
+    ws_spoof.end_record()
+    ws_spoof.end_record()
+    assert match wire.wire_decode[DualMultiEvent](ws_spoof.finish()) {
+        Err(_) => true
+        Ok(_) => false
+    }
     // Wire binary unit variant with unexpected payload MUST be rejected
     var ws_bad_u = wire.WireSerializer.new()
     ws_bad_u.begin_record("DualMultiEvent", 2)
