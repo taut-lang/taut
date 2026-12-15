@@ -212,8 +212,10 @@ impl<'a> GhostAnalyzer<'a> {
         !self.ghost_fields.is_empty()
             || !self.ghost_records.is_empty()
             || self.fns.values().any(|f| self.fn_has_ghost_sig(f))
-            || self.program.items.iter().any(|it| {
-                matches!(it, Item::Impl(imp) if self.ty_mentions_ghost(&imp.target_ty) || imp.methods.iter().any(|m| self.fn_has_ghost_sig(m)))
+            || self.program.items.iter().any(|it| match it {
+                Item::Impl(imp) => self.ty_mentions_ghost(&imp.target_ty) || imp.methods.iter().any(|m| self.fn_has_ghost_sig(m)),
+                Item::Record(r) => r.fields.iter().any(|f| self.ty_mentions_ghost(&f.ty)),
+                _ => false,
             })
     }
 

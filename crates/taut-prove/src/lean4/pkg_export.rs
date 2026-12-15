@@ -1075,6 +1075,10 @@ fn collect_block_local_types(
                 if let Some(t) = resolved {
                     locals.insert(name.clone(), t);
                 }
+                locals.remove(&format!("__elem__{}", name));
+                if let Some(t_expr) = ty.as_ref() {
+                    insert_container_elem_type(locals, name, t_expr, true);
+                }
                 collect_expr_local_types(value, locals, record_field_types, repr_tag_fns);
             }
             Stmt::LetRecord {
@@ -1512,9 +1516,11 @@ pub(super) fn build_fn_local_types(
         insert_container_elem_type(&mut locals, &p.name, &p.ty, true);
     }
     collect_block_local_types(&f.body, &mut locals, record_field_types, repr_tag_fns);
-    if let Some(rt) = &f.ret_ty {
+    if !locals.contains_key("result")
+        && let Some(rt) = &f.ret_ty
+    {
         if let Some(t) = short_named_type(rt) {
-            locals.entry("result".to_string()).or_insert(t);
+            locals.insert("result".to_string(), t);
         }
         insert_container_elem_type(&mut locals, "result", rt, false);
     }
@@ -1530,6 +1536,7 @@ pub(super) fn build_fn_post_local_types(
     repr_tag_fns: &BTreeMap<String, String>,
 ) -> BTreeMap<String, String> {
     let mut locals = build_fn_local_types(f, record_field_types, repr_tag_fns);
+    locals.remove("__elem__result");
     if let Some(rt) = &f.ret_ty {
         if let Some(t) = short_named_type(rt) {
             locals.insert("result".to_string(), t);

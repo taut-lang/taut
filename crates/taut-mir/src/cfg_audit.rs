@@ -680,10 +680,21 @@ fn audit_linear_cfg(
                             .get(dst)
                             .is_some_and(|t| spec.is_linear_record_type_str(t))
                 }
-                MirInst::MethodCall { dst, .. } => mf
-                    .val_type_names
-                    .get(dst)
-                    .is_some_and(|t| spec.is_linear_record_type_str(t)),
+                MirInst::MethodCall { dst, receiver, method, .. } => {
+                    mf.val_type_names
+                        .get(dst)
+                        .is_some_and(|t| spec.is_linear_record_type_str(t))
+                        || mf.val_type_names.get(receiver).is_some_and(|rt| {
+                            let base = rt.split('[').next().unwrap_or(rt).trim();
+                            spec.linear_ret_fns.contains(&format!("{}.{}", rt, method))
+                                || spec.linear_ret_fns.contains(&format!("{}::{}", base, method))
+                        })
+                        || spec.linear_ret_fns.iter().any(|k| {
+                            k.ends_with(&format!(".{}", method))
+                                || k.ends_with(&format!("::{}", method))
+                                || k.ends_with(&format!("__{}", method))
+                        })
+                }
                 _ => false,
             })
         });
@@ -1117,6 +1128,18 @@ fn audit_linear_cfg(
                     }
                 }
                 MirInst::EnumFieldLoad { dst, target, .. } | MirInst::TupleLoad { dst, target, .. } => {
+                    let dst_may_be_lin = mf
+                        .val_type_names
+                        .get(dst)
+                        .is_none_or(|t| spec.is_linear_type_str(t));
+                    if dst_may_be_lin {
+                        if let Some(borrow_root) = val_borrowed_linear.get(target).cloned() {
+                            val_borrowed_linear.insert(*dst, borrow_root);
+                        }
+                        if let Some(proj_field) = val_projected_linear.get(target).cloned() {
+                            val_projected_linear.insert(*dst, proj_field);
+                        }
+                    }
                     if mf.val_origins.get(dst) == Some(&taut_syntax::DesugarOrigin::LetRecord)
                         && (val_linear_src.contains_key(target)
                             || mf
