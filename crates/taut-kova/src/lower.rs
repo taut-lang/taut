@@ -116,6 +116,7 @@ pub fn emit_kir_from_mir(
                 uses_borrowed_cow_params: false,
                 raw_ptr_return_param_mask: 0,
                 pure_raw_ptr_return_mask: 0,
+                raw_ptr_escape_param_mask: 0,
             },
         );
     }
@@ -1151,6 +1152,10 @@ pub fn emit_kir_from_mir(
             }
         }
 
+        if uses_taut_rt {
+            super::rec_rc::emit_cow_carrier_slot_inits(&mut body_out, &mut next_tmp, &fresh_cow_temp_plan);
+        }
+
         let arena_mark_slot: Option<String> = if uses_taut_rt && f.is_arena {
             let ms = "%arena_mark_slot".to_string();
             let _ = writeln!(body_out, "    {} = stack_slot.noescape.ptr<as0> 8, align 8", ms);
@@ -1209,7 +1214,7 @@ pub fn emit_kir_from_mir(
                             &uraw,
                             local_ty_names.get(pname).map(String::as_str),
                             &flat_pod_enabled,
-                            opts.meta.as_ref(),
+                            &record_drop_graph,
                         );
                     }
                     let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({})", ucl, cold_eu, uraw);
@@ -1370,8 +1375,7 @@ pub fn emit_kir_from_mir(
                         &agg_slots,
                         &unused_owned_block_params,
                         freeable_enum_plan.on_branch_entry.get(&bb.id),
-                        fresh_cow_temp_plan.on_branch_entry.get(&bb.id),
-                        fresh_cow_temp_plan.on_branch_entry_enums.get(&bb.id),
+                        &fresh_cow_temp_plan,
                         rec_rc.on_branch_entry.get(&bb.id),
                         bb.id,
                         step_idx,
@@ -1395,9 +1399,10 @@ pub fn emit_kir_from_mir(
                                 want,
                             );
                             if uses_taut_rt
-                                && !csig.uses_borrowed_cow_params
+                                && !(csig.uses_borrowed_cow_params && !csig.param_unsafe_raw_ptr(ai))
                                 && !is_non_escaping_readonly_sig(csig)
                                 && !csig.param_is_non_escaping_ro(ai)
+                                && !csig.param_pure_returns_raw_ptr(ai)
                                 && want == KirScalar::Ptr
                                 && (val_live_local_copy.contains(a)
                                     || mvs_cow.val_borrowed_extract.contains(a))
@@ -2068,6 +2073,7 @@ pub fn emit_kir_from_mir(
                                 &mut needed_rec_drop_helpers, &record_drop_graph,
                                 &flat_pod_enabled, &emitted_tys, cv,
                                 val_ty_names.get(&cv).map(String::as_str),
+                                fresh_cow_temp_plan.carrier_slots.contains(&cv),
                             );
                         }
                     }
@@ -2078,6 +2084,7 @@ pub fn emit_kir_from_mir(
                                 &mut needed_rec_drop_helpers, &record_drop_graph,
                                 &flat_pod_enabled, &emitted_tys, cv,
                                 val_ty_names.get(&cv).map(String::as_str),
+                                fresh_cow_temp_plan.carrier_slots.contains(&cv),
                             );
                         }
                     }

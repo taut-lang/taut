@@ -529,14 +529,7 @@ pub(crate) fn compute_rec_rc_plan(
                     }
                 }
                 _ => {
-                    if let Some((dst, ps)) =
-                        super::borrow_release::raw_ptr_return_parents(inst, sigs, val_ty_names)
-                    {
-                        for p in ps {
-                            push_bp(&mut borrowed_parents, dst, p);
-                        }
-                        raw_ptr_derived.insert(dst);
-                    } else if let Some(super::borrow_release::BorrowInstKind::RawPtrDerive {
+                    if let Some(super::borrow_release::BorrowInstKind::RawPtrDerive {
                         dst,
                         parent,
                     }) = super::borrow_release::classify_borrow_inst(inst)
@@ -549,13 +542,30 @@ pub(crate) fn compute_rec_rc_plan(
         }
     }
     // Fixed-point propagate `raw_ptr_derived` and `borrowed_parents` across pointer arithmetic
-    // (`wrapping_add`/`__ptr_add`/`Add`/`Sub`), casts (`CastInt`), local aliases, and `BlockParam`s
-    // (preserving provenance even through `Int` address representations!).
+    // (`wrapping_add`/`__ptr_add`/`Add`/`Sub`), casts (`CastInt`), raw-pointer-returning wrappers,
+    // local aliases, and `BlockParam`s (preserving provenance even through `Int` address reps!).
     let mut rpd_changed = true;
     while rpd_changed {
         rpd_changed = false;
         for bb in &f.blocks {
             for inst in &bb.insts {
+                if let Some((dst, ps)) =
+                    super::borrow_release::raw_ptr_return_parents(inst, sigs, val_ty_names)
+                {
+                    for p in ps {
+                        if raw_ptr_derived.contains(&p)
+                            || raw_owned.contains_key(&p)
+                            || borrowed_parents.contains_key(&p)
+                        {
+                            if raw_ptr_derived.insert(dst) {
+                                rpd_changed = true;
+                            }
+                            if push_bp(&mut borrowed_parents, dst, p) {
+                                rpd_changed = true;
+                            }
+                        }
+                    }
+                }
                 if let MirInst::StoreLocal { name, val } = inst
                     && raw_ptr_derived.contains(val)
                 {
@@ -833,9 +843,17 @@ pub(crate) fn compute_rec_rc_plan(
                 _ => {}
             }
             // Fail closed if a raw pointer to/from an owned record escapes via `ptr_write`/`write`
-            // (in addition to `MirInst::MemStore` handled above).
+            // or a raw-pointer-escaping callee (in addition to `MirInst::MemStore` handled above).
             visit_inst_uses(inst, |u| {
-                if super::borrow_release::inst_stores_raw_ptr(inst, u) {
+                if super::borrow_release::inst_stores_raw_ptr(inst, u)
+                    || (raw_ptr_derived.contains(&u)
+                        && super::borrow_release::raw_ptr_escapes_in_call(
+                            inst,
+                            u,
+                            sigs,
+                            val_ty_names,
+                        ))
+                {
                     if raw_owned.contains_key(&u) {
                         already_handled.insert(u);
                     }
@@ -1402,8 +1420,27 @@ pub(crate) fn emit_drop_enum_reg(
     }
 }
 
+/// Allocate and zero-initialize entry carrier slots `%cow_own_<v>` for branch-local fresh COW
+/// temps whose derived raw pointers cross a non-dominating join.
+pub(crate) fn emit_cow_carrier_slot_inits(
+    body_out: &mut String,
+    next_tmp: &mut dyn FnMut(&str) -> String,
+    plan: &FreshCowTempPlan,
+) {
+    for &cv in &plan.carrier_slots {
+        let sp = format!("%cow_own_{}", cv.0);
+        let zr = next_tmp("csl0");
+        let _ = writeln!(
+            body_out,
+            "    {} = stack_slot.noescape.ptr<as0> 8, align 8\n    {} = const.i64 0\n    store {}, {}, align 8",
+            sp, zr, sp, zr
+        );
+    }
+}
+
 /// Consolidated block-entry drops (`unused_owned_block_params`, `freeable_enum_plan.on_branch_entry`,
-/// `fresh_cow_temp_plan.on_branch_entry*`, and `rec_rc.on_branch_entry`).
+/// `fresh_cow_temp_plan.on_branch_entry*`, and `rec_rc.on_branch_entry`), plus carrier-slot stores
+/// for `BlockParam`-defined carrier temps.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_block_entry_drops(
     body_out: &mut String,
@@ -1420,12 +1457,24 @@ pub(crate) fn emit_block_entry_drops(
     agg_slots: &BTreeMap<MirVal, String>,
     unused_owned_block_params: &BTreeMap<BlockId, Vec<(MirVal, String)>>,
     freeable_enum_on_entry: Option<&Vec<MirVal>>,
-    fresh_cow_on_entry: Option<&Vec<MirVal>>,
-    fresh_enum_on_entry: Option<&Vec<MirVal>>,
+    fresh_cow_temp_plan: &FreshCowTempPlan,
     rec_rc_on_entry: Option<&Vec<MirVal>>,
     bid: BlockId,
     step_idx: usize,
 ) {
+    if let Some(store_vals) = fresh_cow_temp_plan.carrier_store_on_entry.get(&bid) {
+        for &cv in store_vals {
+            let preg = coerce_reg(
+                body_out,
+                &mut |p| next_tmp(p),
+                used_bcast,
+                reg_name(cv),
+                emitted_tys.get(&cv).copied().unwrap_or(KirScalar::Ptr),
+                KirScalar::Ptr,
+            );
+            let _ = writeln!(body_out, "    store %cow_own_{}, {}, align 8", cv.0, preg);
+        }
+    }
     if step_idx == 0
         && let Some(dead_params) = unused_owned_block_params.get(&bid)
     {
@@ -1460,7 +1509,7 @@ pub(crate) fn emit_block_entry_drops(
             );
         }
     }
-    if let Some(cow_vals) = fresh_cow_on_entry {
+    if let Some(cow_vals) = fresh_cow_temp_plan.on_branch_entry.get(&bid) {
         for &cv in cow_vals {
             emit_drop_fresh_cow_val(
                 body_out,
@@ -1473,10 +1522,11 @@ pub(crate) fn emit_block_entry_drops(
                 emitted_tys,
                 cv,
                 val_ty_names.get(&cv).map(String::as_str),
+                fresh_cow_temp_plan.carrier_slots.contains(&cv),
             );
         }
     }
-    if let Some(enum_vals) = fresh_enum_on_entry {
+    if let Some(enum_vals) = fresh_cow_temp_plan.on_branch_entry_enums.get(&bid) {
         for &ev in enum_vals {
             let ereg = coerce_reg(
                 body_out,
@@ -1541,6 +1591,17 @@ pub(crate) fn emit_post_inst_fresh_cow_drops(
     bid: BlockId,
     ii: usize,
 ) {
+    if let Some(&sv) = plan.carrier_store_after_inst.get(&(bid, ii)) {
+        let preg = coerce_reg(
+            body_out,
+            &mut |p| next_tmp(p),
+            used_bcast,
+            reg_name(sv),
+            emitted_tys.get(&sv).copied().unwrap_or(KirScalar::Ptr),
+            KirScalar::Ptr,
+        );
+        let _ = writeln!(body_out, "    store %cow_own_{}, {}, align 8", sv.0, preg);
+    }
     if let Some(&dv) = plan.after_def_discard.get(&(bid, ii)) {
         emit_drop_fresh_cow_val(
             body_out,
@@ -1553,6 +1614,7 @@ pub(crate) fn emit_post_inst_fresh_cow_drops(
             emitted_tys,
             dv,
             val_ty_names.get(&dv).map(String::as_str),
+            false,
         );
     }
     if let Some(vals) = plan.after_inst.get(&(bid, ii)) {
@@ -1568,6 +1630,7 @@ pub(crate) fn emit_post_inst_fresh_cow_drops(
                 emitted_tys,
                 cv,
                 val_ty_names.get(&cv).map(String::as_str),
+                plan.carrier_slots.contains(&cv),
             );
         }
     }
@@ -1746,6 +1809,7 @@ pub(crate) fn emit_chan_send_fail_release(
             emitted_tys,
             payload,
             payload_tn,
+            false,
         );
     }
     let _ = writeln!(body_out, "    jmp {}()", ok_lbl);

@@ -112,6 +112,7 @@ pub(crate) fn compute_live_local_copies(
                 || is_non_escaping_readonly_sig(sig)
                 || sig.inout_indices.contains(pi)
                 || sig.param_is_non_escaping_ro(*pi)
+                || sig.param_pure_returns_raw_ptr(*pi)
         })
         .map(|(_, (nm, _))| nm.as_str())
         .collect();
@@ -271,9 +272,11 @@ pub(crate) fn compute_live_local_copies(
                 } else if let (Some(sigs_m), Some(vtn_m)) = (sigs, val_ty_names)
                     && let Some((dst, ps)) = super::borrow_release::raw_ptr_return_parents(inst, sigs_m, vtn_m)
                 {
-                    if raw_ptr_derived.insert(dst) { orig_changed = true; }
                     for p in ps {
-                        if merge_origins_raw(&mut origin_loads, p, dst) { orig_changed = true; }
+                        if raw_ptr_derived.contains(&p) || origin_loads.contains_key(&p) {
+                            if raw_ptr_derived.insert(dst) { orig_changed = true; }
+                            if merge_origins_raw(&mut origin_loads, p, dst) { orig_changed = true; }
+                        }
                     }
                 } else if let Some(bk) = super::borrow_release::classify_borrow_inst(inst) {
                     match bk {
@@ -533,10 +536,12 @@ pub(crate) fn compute_live_local_copies(
 #[inline]
 pub(crate) fn is_non_escaping_readonly_sig(csig: &FnSig) -> bool {
     (csig.inout_indices.is_empty()
+        && csig.raw_ptr_escape_param_mask == 0
         && csig.params.iter().enumerate().all(|(i, p)| *p != KirScalar::Ptr || csig.param_is_non_escaping_ro(i)))
         || (csig.is_pure_readonly
             && csig.ret != KirRet::Scalar(KirScalar::Ptr)
-            && csig.raw_ptr_return_param_mask == 0)
+            && csig.raw_ptr_return_param_mask == 0
+            && csig.raw_ptr_escape_param_mask == 0)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2069,10 +2074,12 @@ pub(crate) fn validate_fn_kir_soundness(
                     dst, callee, args, ..
                 } => {
                     if let Some(csig) = sigs.get(callee) {
-                        if !csig.uses_borrowed_cow_params && !is_non_escaping_readonly_sig(csig) {
+                        if !is_non_escaping_readonly_sig(csig) {
                             for (ai, a) in args.iter().enumerate() {
                                 if !csig.inout_indices.contains(&ai)
+                                    && !(csig.uses_borrowed_cow_params && !csig.param_unsafe_raw_ptr(ai))
                                     && !csig.param_is_non_escaping_ro(ai)
+                                    && !csig.param_pure_returns_raw_ptr(ai)
                                     && is_aliased(a)
                                     && is_cow_val(a, None)
                                 {

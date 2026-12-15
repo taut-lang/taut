@@ -33,48 +33,14 @@ use super::validate::{MvsCowInfo, is_cow_rc_ty};
 
 pub(crate) const ENUM_DROP_KEY_PREFIX: &str = "__enum__";
 
-/// True iff `list_tn` (`List[Elem]`) requires a custom `@__kova_drop_list_*` helper because its
-/// elements (or nested list elements) are boxed heap records, boxed enums, or boxed tuples
-/// (NOT flat-POD or pure `TautObj`/scalar trees handled directly by `kova_taut_rc_dec`).
-fn list_needs_custom_elem_drop(
-    list_tn: &str,
-    flat_pod_enabled: &BTreeSet<String>,
-    layouts: &LayoutTables,
-    unboxed_scalar_records: &BTreeSet<String>,
-) -> bool {
-    let Some(elem) = extract_generic_arg(list_tn.trim(), "List", 0) else {
-        return false;
-    };
-    let e = elem.trim();
-    let ebase = strip_type_generics(e);
-    let enorm = normalize_drop_ty_name(e);
-    let enorm_base = strip_type_generics(&enorm);
-    if flat_pod_enabled.contains(e)
-        || flat_pod_enabled.contains(&ebase)
-        || flat_pod_enabled.contains(&enorm)
-        || flat_pod_enabled.contains(&enorm_base)
-    {
-        return false;
-    }
-    if ebase == "List" || enorm_base == "List" {
-        return list_needs_custom_elem_drop(e, flat_pod_enabled, layouts, unboxed_scalar_records);
-    }
-    if ebase == "Channel" || enorm_base == "Channel" {
-        return super::stack_arrays::is_managed_channel_ty(e);
-    }
-    layouts.is_known_heap_record_or_enum(Some(e), unboxed_scalar_records)
-        || layouts.is_known_heap_record_or_enum(Some(&enorm), unboxed_scalar_records)
-        || e.starts_with("Tuple[")
-        || e.starts_with('(')
-}
-
 /// True iff `list_tn` is `List[Elem]` where `Elem` is a pure `TautObj`-headered COW RC value
-/// (`Text`, `Bytes`, or `List[...]` not needing custom element drop) — EXCLUDING boxed heap
-/// records/enums/tuples, `Channel[Managed]`, and nested `List[List[BoxedRec/Enum]]` (which use
-/// `@__kova_drop_list_*`, so their outer list MUST keep `rc_mask == 0`).
+/// (`Text`, `Bytes`, `Channel[Scalar]`, or `List[...]` NOT requiring custom `@__kova_drop_list_*`
+/// destruction) — strictly unified with `RecordDropGraph::list_elem_rec_key` so allocation
+/// (`rc_mask`), slice/extend retention, and destruction 100% agree for every element type.
 pub(crate) fn list_elem_is_taut_obj_cow_rc(
     list_tn: Option<&str>,
     flat_pod_enabled: &BTreeSet<String>,
+    record_drop_graph: &RecordDropGraph,
     layouts: &LayoutTables,
     unboxed_scalar_records: &BTreeSet<String>,
     meta: Option<&KovaProgramMeta>,
@@ -85,6 +51,12 @@ pub(crate) fn list_elem_is_taut_obj_cow_rc(
     let Some(elem) = extract_generic_arg(tn, "List", 0) else {
         return false;
     };
+    if record_drop_graph
+        .list_elem_rec_key(Some(tn), flat_pod_enabled)
+        .is_some()
+    {
+        return false;
+    }
     let e = elem.trim();
     let ebase = strip_type_generics(e);
     let enorm = normalize_drop_ty_name(e);
@@ -94,16 +66,9 @@ pub(crate) fn list_elem_is_taut_obj_cow_rc(
     {
         return false;
     }
-    if matches!(ebase.as_str(), "Text" | "String" | "Bytes")
+    matches!(ebase.as_str(), "Text" | "String" | "Bytes")
         || matches!(enorm_base.as_str(), "Text" | "String" | "Bytes")
-    {
-        return true;
-    }
-    if ebase == "List" || enorm_base == "List" || ebase == "Channel" || enorm_base == "Channel" {
-        return !list_needs_custom_elem_drop(tn, flat_pod_enabled, layouts, unboxed_scalar_records);
-    }
-    is_cow_rc_ty(Some(e), flat_pod_enabled, meta)
-        && !layouts.is_known_heap_record_or_enum(Some(ebase.as_str()), unboxed_scalar_records)
+        || is_cow_rc_ty(Some(e), flat_pod_enabled, meta)
 }
 
 /// Builtins guaranteed to allocate a fresh `rc == 1` (or immortal `rc < 0`) `TautObj` COW handle
@@ -660,6 +625,13 @@ pub(crate) struct FreshCowTempPlan {
     /// `compute_fresh_cow_temp_plan`); excluded from `rec_rc` borrow propagation so branch-local
     /// records supplying retained children to promoted COW joins do not leak.
     pub(crate) owned_block_params: BTreeSet<MirVal>,
+    /// Branch-local fresh COW temps whose derived raw pointers cross a non-dominating join;
+    /// backed by a zero-initialized entry slot `%cow_own_<val>` and dropped+zeroed post-join.
+    pub(crate) carrier_slots: BTreeSet<MirVal>,
+    /// Store freshly-defined carrier-backed COW value into `%cow_own_<val>` right after `(bb, ii)`.
+    pub(crate) carrier_store_after_inst: BTreeMap<(BlockId, usize), MirVal>,
+    /// Store carrier-backed `BlockParam` COW value into `%cow_own_<val>` at entry of `bb`.
+    pub(crate) carrier_store_on_entry: BTreeMap<BlockId, Vec<MirVal>>,
 }
 
 /// Build `(val_def_bb, proj_parent, local_store_bbs)` to detect borrowed projections (`LoadIndex`,
@@ -825,6 +797,7 @@ pub(crate) fn promote_mixed_cow_block_params(
             fsig.uses_borrowed_cow_params
                 || fsig.inout_indices.contains(pi)
                 || fsig.param_is_non_escaping_ro(*pi)
+                || fsig.param_pure_returns_raw_ptr(*pi)
         })
         .map(|(_, (nm, _))| nm.as_str())
         .collect();
@@ -1298,6 +1271,8 @@ pub(crate) fn compute_fresh_cow_temp_plan(
 
 /// Emit a drop call for a fresh SSA COW value (`@__kova_drop_list_<Rec>` for `List[BoxedRec]`,
 /// `@__kova_drop_chan_<Elem>` for `Channel[Managed]`, otherwise `@kova_taut_rc_dec`).
+/// When `is_carrier_slot` is true, loads & zeroes `%cow_own_<val>` instead of referencing `val`'s
+/// SSA register directly (allowing post-join reclamation across non-dominating CFG diamonds).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_drop_fresh_cow_val(
     body_out: &mut String,
@@ -1310,15 +1285,26 @@ pub(crate) fn emit_drop_fresh_cow_val(
     emitted_tys: &BTreeMap<MirVal, KirScalar>,
     val: MirVal,
     val_tn: Option<&str>,
+    is_carrier_slot: bool,
 ) {
-    let preg = coerce_reg(
-        body_out,
-        &mut |p| next_tmp(p),
-        used_bcast,
-        reg_name(val),
-        emitted_tys.get(&val).copied().unwrap_or(KirScalar::Ptr),
-        KirScalar::Ptr,
-    );
+    let preg = if is_carrier_slot {
+        let sp = format!("%cow_own_{}", val.0);
+        let lp = next_tmp("cslp");
+        let zr = next_tmp("cslz");
+        let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", lp, sp);
+        let _ = writeln!(body_out, "    {} = const.i64 0", zr);
+        let _ = writeln!(body_out, "    store {}, {}, align 8", sp, zr);
+        lp
+    } else {
+        coerce_reg(
+            body_out,
+            &mut |p| next_tmp(p),
+            used_bcast,
+            reg_name(val),
+            emitted_tys.get(&val).copied().unwrap_or(KirScalar::Ptr),
+            KirScalar::Ptr,
+        )
+    };
     if let Some(ek) = record_drop_graph.list_elem_rec_key(val_tn, flat_pod_enabled) {
         needed_rec_drop_helpers.insert(RecordDropGraph::list_drop_root_key(&ek));
         let lhelper = RecordDropGraph::list_drop_helper_name(&ek);

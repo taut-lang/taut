@@ -1214,6 +1214,8 @@ pub(crate) fn build_kova_perceus_plan(
                 if !fsig.inout_indices.contains(&pi)
                     && fsig.params.get(pi) == Some(&KirScalar::Ptr)
                     && !fsig.param_is_non_escaping_ro(pi)
+                    && !fsig.param_returns_raw_ptr(pi)
+                    && !fsig.param_escapes_raw_ptr(pi)
                     && is_rc_buf(local_ty_names.get(pname).map(String::as_str))
                 {
                     env.owned_value_params.insert(pname.clone());
@@ -1315,9 +1317,11 @@ pub(crate) fn build_kova_perceus_plan(
                             || rec_borrowed
                             || (!is_inout_a
                                 && sigs.get(callee).is_some_and(|csig| {
-                                    csig.uses_borrowed_cow_params
-                                        || super::validate::is_non_escaping_readonly_sig(csig)
-                                        || csig.param_is_non_escaping_ro(ai)
+                                    !csig.param_unsafe_raw_ptr(ai)
+                                        && (csig.uses_borrowed_cow_params
+                                            || super::validate::is_non_escaping_readonly_sig(csig)
+                                            || csig.param_is_non_escaping_ro(ai)
+                                            || csig.param_pure_returns_raw_ptr(ai))
                                 }));
                         if ro {
                             env.non_escaping_ro_call_args.insert((bb.id, ii, ai));
@@ -1361,9 +1365,11 @@ pub(crate) fn build_kova_perceus_plan(
                                 && super::reclaim::builtin_method_arg_is_non_escaping_ro(method, 0))
                             || is_rec_enum_arg(*receiver)
                             || msig.is_some_and(|s| {
-                                s.uses_borrowed_cow_params
-                                    || super::validate::is_non_escaping_readonly_sig(s)
-                                    || s.param_is_non_escaping_ro(0)
+                                !s.param_unsafe_raw_ptr(0)
+                                    && (s.uses_borrowed_cow_params
+                                        || super::validate::is_non_escaping_readonly_sig(s)
+                                        || s.param_is_non_escaping_ro(0)
+                                        || s.param_pure_returns_raw_ptr(0))
                             }));
                     if recv_ro {
                         env.non_escaping_ro_call_args.insert((bb.id, ii, 0));
@@ -1392,9 +1398,11 @@ pub(crate) fn build_kova_perceus_plan(
                             || rec_borrowed
                             || (!arg_is_inout
                                 && msig.is_some_and(|s| {
-                                    s.uses_borrowed_cow_params
-                                        || super::validate::is_non_escaping_readonly_sig(s)
-                                        || s.param_is_non_escaping_ro(1 + ai)
+                                    !s.param_unsafe_raw_ptr(1 + ai)
+                                        && (s.uses_borrowed_cow_params
+                                            || super::validate::is_non_escaping_readonly_sig(s)
+                                            || s.param_is_non_escaping_ro(1 + ai)
+                                            || s.param_pure_returns_raw_ptr(1 + ai))
                                 }));
                         if aro {
                             env.non_escaping_ro_call_args.insert((bb.id, ii, 1 + ai));
@@ -1866,7 +1874,8 @@ pub(crate) fn collect_safe_non_escaping_record_exit_drops(
                                 || super::reclaim::builtin_arg_is_non_escaping_ro(callee, ai)
                                 || sigs.get(callee).is_some_and(|csig| {
                                     (!csig.inout_indices.contains(&ai)
-                                        && csig.uses_borrowed_cow_params)
+                                        && csig.uses_borrowed_cow_params
+                                        && !csig.param_unsafe_raw_ptr(ai))
                                         || super::validate::is_non_escaping_readonly_sig(csig)
                                         || csig.param_is_non_escaping_ro(ai)
                                         || (is_cow_rec && csig.param_is_shell_non_escaping_ro(ai))
@@ -2117,7 +2126,8 @@ pub(crate) fn collect_safe_non_escaping_cow_local_exit_drops(
                                 || super::reclaim::builtin_arg_is_non_escaping_ro(callee, ai)
                                 || sigs.get(callee).is_some_and(|csig| {
                                     (!csig.inout_indices.contains(&ai)
-                                        && csig.uses_borrowed_cow_params)
+                                        && csig.uses_borrowed_cow_params
+                                        && !csig.param_unsafe_raw_ptr(ai))
                                         || super::validate::is_non_escaping_readonly_sig(csig)
                                         || csig.param_is_non_escaping_ro(ai)
                                 });

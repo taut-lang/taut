@@ -160,7 +160,17 @@ fn run_via_kova(
         .unwrap_or("taut_run");
     let checked_overflow = !unchecked_overflow
         && std::env::var("TAUT_UNCHECKED_OVERFLOW").as_deref() != Ok("1");
-    let opt_level = kova_opt_level_from_env(opt_override, "O2");
+    let opt_level = if let Some(raw) = opt_override {
+        match parse_cli_opt_level(raw, ExecBackend::Kova) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("error: {}", e);
+                return ExitCode::from(2);
+            }
+        }
+    } else {
+        kova_opt_level_from_env(None, "O2")
+    };
     let cache_dir = taut_syntax::cache::build_cache_dir();
     let base_build_opts = taut_kova::KovaBuildOptions {
         module_name: stem.to_string(),
@@ -663,7 +673,18 @@ fn run_tests_via_kova(
     let checked_overflow = std::env::var("TAUT_UNCHECKED_OVERFLOW").as_deref() != Ok("1");
     let disk_cache_enabled = std::env::var("TAUT_NO_CACHE").as_deref() != Ok("1")
         && std::env::var("TAUT_NO_DISK_CACHE").as_deref() != Ok("1");
-    let kova_opt = kova_opt_level_from_env(opt_override, "O0");
+    let kova_opt = if let Some(raw) = opt_override {
+        match parse_cli_opt_level(raw, ExecBackend::Kova) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("error: {}", e);
+                *total_failed += selected.len();
+                return;
+            }
+        }
+    } else {
+        kova_opt_level_from_env(None, "O0")
+    };
     let opts = taut_kova::KovaBuildOptions {
         module_name: stem.to_string(),
         opt_level: kova_opt.clone(),

@@ -413,6 +413,9 @@ pub(crate) struct FnSig {
     /// Subset of `raw_ptr_return_param_mask`: bit `i` is set iff the function returns a raw
     /// pointer derived from parameter `i` without otherwise mutating or escaping parameter `i`.
     pub(crate) pure_raw_ptr_return_mask: u64,
+    /// Per-parameter bitmask: bit `i` is set iff a raw pointer derived from parameter `i` (or
+    /// raw-pointer parameter `i` itself) may escape to raw memory / a non-RO callee / heap store.
+    pub(crate) raw_ptr_escape_param_mask: u64,
 }
 
 impl FnSig {
@@ -434,6 +437,19 @@ impl FnSig {
     #[inline]
     pub(crate) fn param_pure_returns_raw_ptr(&self, idx: usize) -> bool {
         idx < 64 && ((self.pure_raw_ptr_return_mask >> idx) & 1) != 0
+    }
+
+    #[inline]
+    pub(crate) fn param_escapes_raw_ptr(&self, idx: usize) -> bool {
+        idx < 64 && ((self.raw_ptr_escape_param_mask >> idx) & 1) != 0
+    }
+
+    /// True iff `idx` must NOT be treated as non-escaping RO because it escapes a raw pointer
+    /// or non-purely returns a raw pointer derived from `idx`.
+    #[inline]
+    pub(crate) fn param_unsafe_raw_ptr(&self, idx: usize) -> bool {
+        self.param_escapes_raw_ptr(idx)
+            || (self.param_returns_raw_ptr(idx) && !self.param_pure_returns_raw_ptr(idx))
     }
 }
 

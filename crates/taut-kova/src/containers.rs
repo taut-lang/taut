@@ -218,6 +218,7 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                     && super::rc_cleanup::list_elem_is_taut_obj_cow_rc(
                         dst_tn,
                         &flat_pod_enabled,
+                        ctx.record_drop_graph,
                         layouts,
                         ctx.unboxed_scalar_records,
                         opts.meta.as_ref(),
@@ -489,11 +490,12 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                     let elem_is_cow =
                         is_cow_rc_ty(elem_tn.as_deref(), flat_pod_enabled, opts.meta.as_ref());
                     let elem_is_rec = if elem_is_cow {
-                        list_elem_is_boxed_heap_record(
-                            elem_tn.as_deref(),
-                            flat_pod_enabled,
-                            opts.meta.as_ref(),
-                        )
+                        ctx.record_drop_graph
+                            .list_elem_rec_key(elem_tn.as_deref(), flat_pod_enabled)
+                            .is_some_and(|ek| {
+                                !ek.starts_with(super::drop_ir::LIST_DROP_KEY_PREFIX)
+                                    && !ek.starts_with(super::drop_ir::CHAN_DROP_KEY_PREFIX)
+                            })
                     } else {
                         layouts.is_known_heap_record_or_enum(elem_tn.as_deref(), ctx.unboxed_scalar_records)
                     };
@@ -971,6 +973,7 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                     && super::rc_cleanup::list_elem_is_taut_obj_cow_rc(
                         target_tn,
                         &flat_pod_enabled,
+                        ctx.record_drop_graph,
                         layouts,
                         ctx.unboxed_scalar_records,
                         opts.meta.as_ref(),
@@ -982,7 +985,7 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                         &cur_p,
                         target_tn,
                         &flat_pod_enabled,
-                        opts.meta.as_ref(),
+                        ctx.record_drop_graph,
                     );
                 }
                 emit_std_list_store_index(
@@ -1811,7 +1814,7 @@ pub(crate) fn emit_promoted_push_in_loop(
 
 pub(crate) use super::stack_arrays::{
     StackArrayPlan, compute_stack_arrays, emit_drop_exclusive_rec_cows,
-    emit_mark_list_records_shared_if_needed, emit_mark_list_records_shared_if_rc_shared,
-    emit_stack_array_copy, emit_stack_array_init_alloc, emit_stack_array_init_fill,
-    emit_stack_array_load, emit_stack_array_store, list_elem_is_boxed_heap_record,
+    emit_mark_list_extend_shared_if_needed, emit_mark_list_records_shared_if_needed,
+    emit_mark_list_records_shared_if_rc_shared, emit_stack_array_copy, emit_stack_array_init_alloc,
+    emit_stack_array_init_fill, emit_stack_array_load, emit_stack_array_store,
 };

@@ -1106,6 +1106,161 @@ fn test_codex_r2_9b_enum_containing_channel_tuple_undrained_live_zero() {
         None => { assert false }
     }
 }
+// 34. Codex R3 #1: Raw-pointer forwarding wrappers (`id_ptr`, chained, `add`, `Int` addr) stay `live=0` & UAF-free
+fn r4_id_ptr(p Ptr[UInt8]) Ptr[UInt8] {
+    p
+}
+
+fn r4_id_ptr_chain(p Ptr[UInt8]) Ptr[UInt8] {
+    r4_id_ptr(p)
+}
+
+fn r4_off_ptr(p Ptr[UInt8], n Int) Ptr[UInt8] {
+    unsafe { p.add(n) }
+}
+
+fn r4_id_addr(a Int) Int {
+    a
+}
+
+fn r4_read_ptr_ro(p Ptr[UInt8]) Int {
+    unsafe { p.read() as Int }
+}
+
+@test
+fn test_codex_r3_1_raw_ptr_forwarding_wrappers_live_zero() {
+    var i = 0
+    while i < 8 {
+        let p1 = r4_id_ptr_chain(r1_make_fresh_bytes(30 + i).as_ptr())
+        let noise1 = r1_make_fresh_bytes(99)
+        assert noise1.len() == 3
+        assert r4_read_ptr_ro(p1) == 31 + i
+
+        let p2 = r4_off_ptr(r4_id_ptr(r1_make_fresh_bytes(40 + i).as_ptr()), 2)
+        let noise2 = r1_make_fresh_bytes(88)
+        assert noise2.len() == 3
+        assert unsafe { p2.read() as Int } == 43 + i
+
+        let a3 = r4_id_addr(r1_make_fresh_bytes(50 + i).as_ptr() as Int)
+        let noise3 = r1_make_fresh_bytes(77)
+        assert noise3.len() == 3
+        assert unsafe { (a3 as Ptr[UInt8]).read() as Int } == 51 + i
+
+        let p4 = r4_id_ptr_chain(r1_make_buf_holder(60 + i).buf.as_ptr())
+        let noise4 = r1_make_buf_holder(66)
+        assert noise4.tag == "bh_66"
+        assert unsafe { p4.read() as Int } == 61 + i
+        i += 1
+    }
+}
+
+// 35. Codex R3 #3: Non-dominating raw-pointer join reclamation (acyclic, dead post-join arm, & loop -> `live=0`!)
+fn r4_non_dom_raw_ptr_join(take_fresh Bool, seed Int, fb Bytes) Int {
+    let p = if take_fresh {
+        r1_make_fresh_bytes(seed).as_ptr()
+    } else {
+        fb.as_ptr()
+    }
+    unsafe { p.read() as Int }
+}
+
+fn r4_non_dom_raw_ptr_join_skip(take_fresh Bool, use_p Bool, seed Int, fb Bytes) Int {
+    let p = if take_fresh {
+        r1_make_fresh_bytes(seed).as_ptr()
+    } else {
+        fb.as_ptr()
+    }
+    if use_p {
+        unsafe { p.read() as Int }
+    } else {
+        -1
+    }
+}
+
+@test
+fn test_codex_r3_3_non_dom_raw_ptr_join_reclamation_live_zero() {
+    let fb = r1_make_fresh_bytes(10)
+    assert r4_non_dom_raw_ptr_join(true, 70, fb) == 71
+    assert r4_non_dom_raw_ptr_join(false, 70, fb) == 11
+    assert r4_non_dom_raw_ptr_join_skip(true, true, 72, fb) == 73
+    assert r4_non_dom_raw_ptr_join_skip(true, false, 72, fb) == -1
+    assert r4_non_dom_raw_ptr_join_skip(false, true, 72, fb) == 11
+    assert r4_non_dom_raw_ptr_join_skip(false, false, 72, fb) == -1
+
+    var acc = 0
+    var i = 0
+    while i < 12 {
+        let p = if (i % 2) == 0 {
+            r1_make_fresh_bytes(20 + i).as_ptr()
+        } else {
+            fb.as_ptr()
+        }
+        acc += unsafe { p.read() as Int }
+        i += 1
+    }
+    // 6 even iterations: (21+23+25+27+29+31)=156; 6 odd iterations: 6*11=66 -> 222
+    assert acc == 222
+}
+
+// 36. Codex R3 #4: Shared `List[Channel[Text]]` & `List[Item]` extended with empty source -> `live=0`
+@test
+fn test_codex_r3_4_shared_list_extend_empty_src_live_zero() {
+    let c0 Channel[Text] = chan_bounded[Text](4)
+    let c1 Channel[Text] = chan_bounded[Text](4)
+    let c2 Channel[Text] = chan_bounded[Text](4)
+    assert c0.try_send("ext0_" ++ 1.to_s())
+    assert c1.try_send("ext1_" ++ 2.to_s())
+    assert c2.try_send("ext2_" ++ 3.to_s())
+    var xs List[Channel[Text]] = [c0, c1]
+    let shared_alias = xs
+    let empty List[Channel[Text]] = []
+    xs.extend(empty)
+    assert xs.len() == 2 && shared_alias.len() == 2
+    let extra List[Channel[Text]] = [c2]
+    xs.extend(extra)
+    assert xs.len() == 3 && shared_alias.len() == 2
+    assert match xs[2].try_recv() {
+        Some(s) => s == "ext2_3"
+        None => false
+    }
+
+    var items = r1_make_items(90)
+    let items_alias = items
+    let empty_items List[Item] = []
+    items.extend(empty_items)
+    assert items.len() == 2 && items_alias.len() == 2
+}
+
+// 37. Codex R3 #5: `List[Channel[UnitEnum]]` unified allocation/retain/drop agreement -> `live=0`
+enum R4TokKind {
+    Ident
+    Number
+    Plus
+}
+
+@test
+fn test_codex_r3_5_list_channel_unit_enum_live_zero() {
+    let c0 Channel[R4TokKind] = chan_bounded[R4TokKind](4)
+    let c1 Channel[R4TokKind] = chan_bounded[R4TokKind](4)
+    let c2 Channel[R4TokKind] = chan_bounded[R4TokKind](4)
+    assert c0.try_send(R4TokKind.Ident)
+    assert c1.try_send(R4TokKind.Number)
+    assert c2.try_send(R4TokKind.Plus)
+    var chans List[Channel[R4TokKind]] = [c0, c1]
+    let alias = chans
+    let empty List[Channel[R4TokKind]] = []
+    chans.extend(empty)
+    chans.extend([c2])
+    let sliced = chans[0..2]
+    assert alias.len() == 2 && chans.len() == 3 && sliced.len() == 2
+    assert match sliced[1].try_recv() {
+        Some(R4TokKind.Number) => true
+        _ => false
+    }
+    let nested List[List[Channel[R4TokKind]]] = [chans, sliced]
+    let ns = nested[0..1]
+    assert ns.len() == 1 && ns[0].len() == 3
+}
 "#;
     fs::write(&src_path, src).expect("write DEF-149 matrix source");
 
@@ -1136,8 +1291,8 @@ fn test_codex_r2_9b_enum_containing_channel_tuple_undrained_live_zero() {
             "DEF-149 Kova matrix ({opt}) expected `{opt_tag}` in stdout:\nstdout={stdout}\nstderr={stderr}"
         );
         assert!(
-            stdout.contains("test result: ok. 33 passed; 0 failed"),
-            "DEF-149 Kova matrix ({opt}) expected 33 passed:\nstdout={stdout}\nstderr={stderr}"
+            stdout.contains("test result: ok. 37 passed; 0 failed"),
+            "DEF-149 Kova matrix ({opt}) expected 37 passed:\nstdout={stdout}\nstderr={stderr}"
         );
         assert!(
             !stdout.contains("LEAK") && !stderr.contains("LEAK"),
@@ -1146,8 +1301,8 @@ fn test_codex_r2_9b_enum_containing_channel_tuple_undrained_live_zero() {
         // Every individual test line must report `live=0`
         let live0_count = stdout.matches("live=0").count();
         assert!(
-            live0_count >= 33,
-            "DEF-149 Kova matrix ({opt}) expected >=33 `live=0` lines, got {live0_count}:\nstdout={stdout}\nstderr={stderr}"
+            live0_count >= 37,
+            "DEF-149 Kova matrix ({opt}) expected >=37 `live=0` lines, got {live0_count}:\nstdout={stdout}\nstderr={stderr}"
         );
     }
 
@@ -1319,13 +1474,64 @@ fn memstore_raw_ptr_recover() Int {
     }
 }
 
+fn store_and_ret_bytes(b Bytes, slot MutPtr[Int]) Ptr[UInt8] {
+    let p = b.as_ptr()
+    unsafe { slot.write(p as Int) }
+    p
+}
+
+fn store_and_ret_ptr(p Ptr[UInt8], slot MutPtr[Int]) Ptr[UInt8] {
+    unsafe { slot.write(p as Int) }
+    p
+}
+
+fn escaping_raw_ptr_wrappers_no_uaf() Int {
+    var s1 = Bytes.filled(8, 0 as UInt8)
+    let mp1 = unsafe { (s1.as_ptr() as Int) as MutPtr[Int] }
+    let p1 = store_and_ret_bytes(make_bytes_val(47), mp1)
+    let v1a = unsafe { p1.read() as Int }
+    let n1 = make_bytes_val(1)
+    let n2 = make_bytes_val(2)
+    assert n1.len() == 4 && n2.len() == 4
+    let v1b = unsafe { (mp1.read() as Ptr[UInt8]).read() as Int }
+
+    var s2 = Bytes.filled(8, 0 as UInt8)
+    let mp2 = unsafe { (s2.as_ptr() as Int) as MutPtr[Int] }
+    let p2 = store_and_ret_ptr(make_bytes_val(83).as_ptr(), mp2)
+    let v2a = unsafe { p2.read() as Int }
+    let n3 = make_bytes_val(3)
+    assert n3.len() == 4
+    let v2b = unsafe { (mp2.read() as Ptr[UInt8]).read() as Int }
+    assert v1a == 47 && v1b == 47 && v2a == 83 && v2b == 83
+    v1b + v2b
+}
+
+fn loop_carried_raw_ptr_no_uaf() Int {
+    let fb = make_bytes_val(15)
+    var p = fb.as_ptr()
+    var acc = 0
+    var i = 0
+    while i < 4 {
+        if i == 0 {
+            p = make_bytes_val(61).as_ptr()
+        }
+        let noise = make_bytes_val(10 + i)
+        assert noise.len() == 4
+        acc += unsafe { p.read() as Int }
+        i += 1
+    }
+    acc
+}
+
 pub fn main() Int {
     let fb = make_bytes_val(15)
     let a = non_dom_raw_ptr_join(true, fb)
     let b = non_dom_raw_ptr_join(false, fb)
     let c = memstore_raw_ptr_recover()
-    assert a == 73 && b == 15 && c == 91
-    print(f"r2_raw_ok={a}|{b}|{c}")
+    let d = escaping_raw_ptr_wrappers_no_uaf()
+    let e = loop_carried_raw_ptr_no_uaf()
+    assert a == 73 && b == 15 && c == 91 && d == 130 && e == 244
+    print(f"r2_raw_ok={a}|{b}|{c}|{d}|{e}")
     0
 }
 "#;
@@ -1352,10 +1558,37 @@ pub fn main() Int {
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            out.status.success() && stdout.contains("r2_raw_ok=73|15|91"),
-            "Codex R2 raw-ptr join / MemStore / `taut run --opt {opt}` failed:\nstdout={stdout}\nstderr={stderr}"
+            out.status.success() && stdout.contains("r2_raw_ok=73|15|91|130|244"),
+            "Codex R2/R3 raw-ptr join / MemStore / escaping wrappers / loop-carried / `taut run --opt {opt}` failed:\nstdout={stdout}\nstderr={stderr}"
         );
     }
+
+    // Codex R3 #6: `Auto` backend resolving to Kova (no `clang` on PATH + `-- arg`) MUST reject `--opt O1`!
+    let empty_path = dir.join("empty_bin_dir");
+    fs::create_dir_all(&empty_path).expect("create empty_bin_dir");
+    let auto_o1 = Command::new(taut_bin())
+        .current_dir(&root)
+        .env("TAUT_STD_DIR", &std_dir)
+        .env("PATH", &empty_path)
+        .args([
+            "run",
+            "--backend",
+            "auto",
+            "--opt",
+            "O1",
+            src_path.to_str().unwrap(),
+            "--",
+            "probe_arg",
+        ])
+        .output()
+        .expect("run auto --opt O1 fallback to kova");
+    let auto_o1_err = String::from_utf8_lossy(&auto_o1.stderr);
+    assert!(
+        auto_o1.status.code() == Some(2)
+            && auto_o1_err.contains("unsupported `--opt` level `O1` for `--backend kova`"),
+        "Auto->Kova fallback MUST reject `--opt O1` with exit code 2:\nstatus={:?}\nstderr={auto_o1_err}",
+        auto_o1.status.code()
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

@@ -971,6 +971,7 @@ pub(crate) fn emit_chain_terminator(
                     emitted_tys,
                     cv,
                     val_ty_names.get(&cv).map(String::as_str),
+                    fresh_cow_temp_plan.carrier_slots.contains(&cv),
                 );
             }
         }
@@ -1171,6 +1172,7 @@ pub(crate) fn emit_chain_terminator(
                     emitted_tys,
                     dv,
                     val_ty_names.get(&dv).map(String::as_str),
+                    fresh_cow_temp_plan.carrier_slots.contains(&dv),
                 );
             }
             let _ = writeln!(body_out, "    jmp {}()", blk_label(tb));
@@ -1286,6 +1288,7 @@ pub(crate) fn emit_chain_terminator(
                             emitted_tys,
                             cv,
                             val_ty_names.get(&cv).map(String::as_str),
+                            fresh_cow_temp_plan.carrier_slots.contains(&cv),
                         );
                     }
                 }
@@ -1411,6 +1414,7 @@ pub(crate) fn emit_chain_terminator(
                                     needed_rec_drop_helpers, record_drop_graph,
                                     flat_pod_enabled, emitted_tys, cv,
                                     val_ty_names.get(&cv).map(String::as_str),
+                                    fresh_cow_temp_plan.carrier_slots.contains(&cv),
                                 );
                             }
                             let _ = writeln!(body_out, "    jmp {}()", ploop.exit_flush_lbl);
@@ -1442,6 +1446,7 @@ pub(crate) fn emit_chain_terminator(
                                     needed_rec_drop_helpers, record_drop_graph,
                                     flat_pod_enabled, emitted_tys, cv,
                                     val_ty_names.get(&cv).map(String::as_str),
+                                    fresh_cow_temp_plan.carrier_slots.contains(&cv),
                                 );
                             }
                             let _ = writeln!(body_out, "    jmp {}()", ploop.exit_flush_lbl);
@@ -1547,6 +1552,7 @@ pub(crate) fn emit_chain_terminator(
                                 emitted_tys,
                                 cv,
                                 val_ty_names.get(&cv).map(String::as_str),
+                                fresh_cow_temp_plan.carrier_slots.contains(&cv),
                             );
                         }
                         let _ = writeln!(
@@ -1616,6 +1622,7 @@ pub(crate) fn emit_chain_terminator(
                                 emitted_tys,
                                 cv,
                                 val_ty_names.get(&cv).map(String::as_str),
+                                fresh_cow_temp_plan.carrier_slots.contains(&cv),
                             );
                         }
                         let _ = writeln!(

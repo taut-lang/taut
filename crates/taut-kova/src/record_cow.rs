@@ -39,8 +39,8 @@ pub(crate) fn is_cow_rc_ty(
 }
 
 pub(crate) use super::containers::{
-    emit_drop_exclusive_rec_cows, emit_mark_list_records_shared_if_needed,
-    emit_mark_list_records_shared_if_rc_shared,
+    emit_drop_exclusive_rec_cows, emit_mark_list_extend_shared_if_needed,
+    emit_mark_list_records_shared_if_needed, emit_mark_list_records_shared_if_rc_shared,
 };
 
 /// Emit `call.void @kova_taut_rc_inc(vreg)` if `vreg` holds a COW container (`List`/`Bytes`/`Text`).

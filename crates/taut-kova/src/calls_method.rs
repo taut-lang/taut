@@ -394,7 +394,7 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                 match vty {
                                     KirScalar::Ptr => {
                                         if uses_taut_rt && !is_uniq_push {
-                                            emit_mark_list_records_shared_if_rc_shared(&mut body_out, &mut extern_decls, &rreg, recv_tn, flat_pod_enabled, opts.meta.as_ref());
+                                            emit_mark_list_records_shared_if_rc_shared(&mut body_out, &mut extern_decls, &rreg, recv_tn, flat_pod_enabled, ctx.record_drop_graph);
                                         }
                                         let mk = microkernels.require(if is_uniq_push { "__kova_mk_list_push_ptr_uniq" } else { "__kova_mk_list_push_ptr" });
                                         let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({}, {})", upd, mk, rreg, reg_name(args[0]));
@@ -625,7 +625,7 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                 } else {
                                     let mk = microkernels.require("__kova_mk_list_pop_shrink");
                                     if uses_taut_rt {
-                                    emit_mark_list_records_shared_if_rc_shared(&mut body_out, &mut extern_decls, &rreg, pop_recv_tn, flat_pod_enabled, opts.meta.as_ref());
+                                    emit_mark_list_records_shared_if_rc_shared(&mut body_out, &mut extern_decls, &rreg, pop_recv_tn, flat_pod_enabled, ctx.record_drop_graph);
                                 }
                                 let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({})", upd, mk, rreg);
                                 }
@@ -645,6 +645,7 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                     && super::rc_cleanup::list_elem_is_taut_obj_cow_rc(
                                         pop_recv_tn,
                                         flat_pod_enabled,
+                                        ctx.record_drop_graph,
                                         layouts,
                                         unboxed_scalar_records,
                                         opts.meta.as_ref(),
@@ -665,7 +666,7 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                     let _ = writeln!(body_out, "    call.void @kova_taut_rc_inc({})", ep);
                                 }
                                 if uses_taut_rt {
-                                    emit_mark_list_records_shared_if_rc_shared(&mut body_out, &mut extern_decls, &rreg, pop_recv_tn, flat_pod_enabled, opts.meta.as_ref());
+                                    emit_mark_list_records_shared_if_rc_shared(&mut body_out, &mut extern_decls, &rreg, pop_recv_tn, flat_pod_enabled, ctx.record_drop_graph);
                                 }
                                 let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({})", upd, mk, rreg);
                             }
@@ -822,7 +823,7 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                 } else {
                                     let mk = microkernels.require("__kova_mk_list_pop_shrink");
                                     if uses_taut_rt {
-                                    emit_mark_list_records_shared_if_rc_shared(&mut body_out, &mut extern_decls, &rreg, pop_recv_tn, flat_pod_enabled, opts.meta.as_ref());
+                                    emit_mark_list_records_shared_if_rc_shared(&mut body_out, &mut extern_decls, &rreg, pop_recv_tn, flat_pod_enabled, ctx.record_drop_graph);
                                 }
                                 let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({})", upd, mk, rreg);
                                 }
@@ -986,9 +987,10 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                             } else {
                                 let rco = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, rreg.clone(), emitted_tys.get(receiver).copied().unwrap_or(KirScalar::Ptr), msig.params.first().copied().unwrap_or(KirScalar::Ptr));
                                 if uses_taut_rt
-                                    && !msig.uses_borrowed_cow_params
+                                    && !(msig.uses_borrowed_cow_params && !msig.param_unsafe_raw_ptr(0))
                                     && !is_non_escaping_readonly_sig(msig)
                                     && !msig.param_is_non_escaping_ro(0)
+                                    && !msig.param_pure_returns_raw_ptr(0)
                                     && msig.params.first().copied() == Some(KirScalar::Ptr)
                                     && (val_live_local_copy.contains(receiver)
                                         || mvs_cow.val_borrowed_extract.contains(receiver))
@@ -1148,7 +1150,7 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                 let have = emitted_tys.get(a).copied().unwrap_or(KirScalar::I64);
                                 let want = msig.params.get(pidx).copied().unwrap_or(have);
                                 let aco = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(*a), have, want);
-                                let arg_non_esc_ro = msig.uses_borrowed_cow_params
+                                let arg_non_esc_ro = (msig.uses_borrowed_cow_params && !msig.param_unsafe_raw_ptr(pidx))
                                     || super::reclaim::method_arg_is_non_escaping_ro(
                                         msig, pidx, *a, *receiver, args, inout_slot.as_deref(), io_f, &wb_map, val_local_origin, val_field_origin,
                                     );
@@ -1205,7 +1207,7 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                     body_out, &mut next_tmp, &mut used_bcast, extern_decls,
                                     ctx.needed_rec_drop_helpers, ctx.record_drop_graph,
                                     flat_pod_enabled, emitted_tys, cv,
-                                    val_ty_names.get(&cv).map(String::as_str),
+                                    val_ty_names.get(&cv).map(String::as_str), false,
                                 );
                             }
                             if uses_taut_rt {
