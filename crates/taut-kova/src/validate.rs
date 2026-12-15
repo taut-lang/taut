@@ -89,6 +89,8 @@ pub(crate) fn compute_live_local_copies(
     escaping_locals: &BTreeSet<String>,
     fsig: Option<&FnSig>,
     val_tys: Option<&BTreeMap<MirVal, KirScalar>>,
+    sigs: Option<&BTreeMap<String, FnSig>>,
+    val_ty_names: Option<&BTreeMap<MirVal, String>>,
 ) -> BTreeSet<MirVal> {
     let n = f.blocks.len();
     let mut bb_idx_map: BTreeMap<BlockId, usize> = BTreeMap::new();
@@ -265,6 +267,13 @@ pub(crate) fn compute_live_local_copies(
                         if merge_origins_raw(&mut origin_loads, sv, *dst) {
                             orig_changed = true;
                         }
+                    }
+                } else if let (Some(sigs_m), Some(vtn_m)) = (sigs, val_ty_names)
+                    && let Some((dst, ps)) = super::borrow_release::raw_ptr_return_parents(inst, sigs_m, vtn_m)
+                {
+                    if raw_ptr_derived.insert(dst) { orig_changed = true; }
+                    for p in ps {
+                        if merge_origins_raw(&mut origin_loads, p, dst) { orig_changed = true; }
                     }
                 } else if let Some(bk) = super::borrow_release::classify_borrow_inst(inst) {
                     match bk {
@@ -525,7 +534,9 @@ pub(crate) fn compute_live_local_copies(
 pub(crate) fn is_non_escaping_readonly_sig(csig: &FnSig) -> bool {
     (csig.inout_indices.is_empty()
         && csig.params.iter().enumerate().all(|(i, p)| *p != KirScalar::Ptr || csig.param_is_non_escaping_ro(i)))
-        || (csig.is_pure_readonly && csig.ret != KirRet::Scalar(KirScalar::Ptr))
+        || (csig.is_pure_readonly
+            && csig.ret != KirRet::Scalar(KirScalar::Ptr)
+            && csig.raw_ptr_return_param_mask == 0)
 }
 
 #[allow(clippy::too_many_arguments)]

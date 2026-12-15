@@ -113,7 +113,7 @@ fn validator_rejects_missing_rc_inc_after_block_param_merge() {
     val_local_origin.insert(MirVal(0), "envs".to_string());
     let val_field_origin = BTreeMap::new();
     let escaping = BTreeSet::new();
-    let live_copies = compute_live_local_copies(&f, &escaping, None, None);
+    let live_copies = compute_live_local_copies(&f, &escaping, None, None, None, None);
     let empty_fe = crate::flat_enum::FlatEnumRegistry::default();
     let empty_fp = BTreeSet::new();
     let empty_layouts = LayoutTables::default();
@@ -1490,4 +1490,275 @@ pub fn main() Int {
             "DEF-143: `{fn_name}` passes a local stack_slot to an `inout` call/method and MUST NOT emit `tailcall`:\n{body}"
         );
     }
+}
+
+#[test]
+fn codex_r2_fresh_cow_plan_preserves_pre_trap_uses_and_memstore_and_non_dom_raw_ptr_joins() {
+    use crate::borrow_release::plan_fresh_cow_drops;
+    use crate::rc_cleanup::FreshCowTempPlan;
+
+    // 1. Item 3 (P1): Trapping block reads fresh COW temp BEFORE `Trap`; predecessor MUST NOT drop
+    //    it before branching, while the non-trapping dead sibling DOES get `on_branch_entry` drop.
+    let f_trap = test_mir_fn(
+        "trap_pre_use",
+        vec![("cond".to_string(), "Bool".to_string())],
+        vec![
+            BasicBlock {
+                id: BlockId(0),
+                label: "bb0".to_string(),
+                params: vec![],
+                insts: vec![
+                    MirInst::Call {
+                        dst: MirVal(1),
+                        callee: "Bytes.new".to_string(),
+                        args: vec![],
+                        ty: MirType::Any,
+                    },
+                    MirInst::LoadLocal {
+                        dst: MirVal(2),
+                        name: "cond".to_string(),
+                        ty: MirType::Bool,
+                        is_last_use_move: false,
+                        node_id: taut_syntax::NodeId(0),
+                    },
+                ],
+                term: MirTerminator::Branch {
+                    cond: MirVal(2),
+                    then_bb: BlockId(1),
+                    then_args: vec![],
+                    else_bb: BlockId(2),
+                    else_args: vec![],
+                },
+            },
+            BasicBlock {
+                id: BlockId(1),
+                label: "bb_trap".to_string(),
+                params: vec![],
+                insts: vec![
+                    MirInst::Call {
+                        dst: MirVal(3),
+                        callee: "bytes_len".to_string(),
+                        args: vec![MirVal(1)],
+                        ty: MirType::Int,
+                    },
+                    MirInst::Trap {
+                        reason: "boom".to_string(),
+                    },
+                ],
+                term: MirTerminator::Unreachable,
+            },
+            BasicBlock {
+                id: BlockId(2),
+                label: "bb_ok".to_string(),
+                params: vec![],
+                insts: vec![MirInst::ConstInt {
+                    dst: MirVal(4),
+                    val: 0,
+                }],
+                term: MirTerminator::Return(Some(MirVal(4))),
+            },
+        ],
+    );
+    let mut cow_defs = BTreeMap::new();
+    cow_defs.insert(MirVal(1), (BlockId(0), Some(0)));
+    let mut plan = FreshCowTempPlan::default();
+    plan_fresh_cow_drops(
+        &f_trap,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &cow_defs,
+        &BTreeSet::new(),
+        &mut plan,
+    );
+    assert!(
+        plan.after_inst.is_empty() && plan.before_term_cow_drops.is_empty(),
+        "bb0 MUST NOT drop MirVal(1) before bb_trap's pre-trap use: {:?}",
+        plan
+    );
+    assert!(
+        !plan.on_branch_entry.contains_key(&BlockId(1)),
+        "trapping block bb1 must not drop MirVal(1) on entry before reading it: {:?}",
+        plan
+    );
+    assert_eq!(
+        plan.on_branch_entry.get(&BlockId(2)),
+        Some(&vec![MirVal(1)]),
+        "non-trapping dead sibling bb2 MUST drop MirVal(1) on entry: {:?}",
+        plan
+    );
+
+    // 2. Item 4 (P1): `MemStore { ptr, val }` storing a `bytes_ptr(v)` raw pointer MUST treat
+    //    `v` as escaping (no premature drop right after `MemStore`).
+    let f_mem = test_mir_fn(
+        "memstore_raw_ptr",
+        vec![("slot".to_string(), "MutPtr[Int]".to_string())],
+        vec![BasicBlock {
+            id: BlockId(0),
+            label: "bb0".to_string(),
+            params: vec![],
+            insts: vec![
+                MirInst::Call {
+                    dst: MirVal(10),
+                    callee: "Bytes.new".to_string(),
+                    args: vec![],
+                    ty: MirType::Any,
+                },
+                MirInst::Call {
+                    dst: MirVal(11),
+                    callee: "bytes_ptr".to_string(),
+                    args: vec![MirVal(10)],
+                    ty: MirType::Any,
+                },
+                MirInst::LoadLocal {
+                    dst: MirVal(12),
+                    name: "slot".to_string(),
+                    ty: MirType::Any,
+                    is_last_use_move: false,
+                    node_id: taut_syntax::NodeId(0),
+                },
+                MirInst::MemStore {
+                    ptr: MirVal(12),
+                    val: MirVal(11),
+                    width_bytes: 8,
+                    volatile: false,
+                    is_float: false,
+                },
+                MirInst::ConstInt {
+                    dst: MirVal(13),
+                    val: 0,
+                },
+            ],
+            term: MirTerminator::Return(Some(MirVal(13))),
+        }],
+    );
+    let mut cow_defs_mem = BTreeMap::new();
+    cow_defs_mem.insert(MirVal(10), (BlockId(0), Some(0)));
+    let mut plan_mem = FreshCowTempPlan::default();
+    plan_fresh_cow_drops(
+        &f_mem,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &cow_defs_mem,
+        &BTreeSet::new(),
+        &mut plan_mem,
+    );
+    assert!(
+        plan_mem.after_inst.is_empty() && plan_mem.before_term_cow_drops.is_empty(),
+        "MemStore of derived raw ptr MUST suppress premature drop of owner MirVal(10): {:?}",
+        plan_mem
+    );
+
+    // 3. Item 2 (P1): Branch-local `Bytes.new()` -> `bytes_ptr` flowing into non-dominated join
+    //    `BlockParam` MUST NOT be dropped before the jump to the join!
+    let f_join = test_mir_fn(
+        "non_dom_raw_ptr_join",
+        vec![
+            ("cond".to_string(), "Bool".to_string()),
+            ("other".to_string(), "Bytes".to_string()),
+        ],
+        vec![
+            BasicBlock {
+                id: BlockId(0),
+                label: "bb0".to_string(),
+                params: vec![],
+                insts: vec![MirInst::LoadLocal {
+                    dst: MirVal(20),
+                    name: "cond".to_string(),
+                    ty: MirType::Bool,
+                    is_last_use_move: false,
+                    node_id: taut_syntax::NodeId(0),
+                }],
+                term: MirTerminator::Branch {
+                    cond: MirVal(20),
+                    then_bb: BlockId(1),
+                    then_args: vec![],
+                    else_bb: BlockId(2),
+                    else_args: vec![],
+                },
+            },
+            BasicBlock {
+                id: BlockId(1),
+                label: "bb_then".to_string(),
+                params: vec![],
+                insts: vec![
+                    MirInst::Call {
+                        dst: MirVal(21),
+                        callee: "Bytes.new".to_string(),
+                        args: vec![],
+                        ty: MirType::Any,
+                    },
+                    MirInst::Call {
+                        dst: MirVal(22),
+                        callee: "bytes_ptr".to_string(),
+                        args: vec![MirVal(21)],
+                        ty: MirType::Any,
+                    },
+                ],
+                term: MirTerminator::Jump {
+                    target: BlockId(3),
+                    args: vec![MirVal(22)],
+                },
+            },
+            BasicBlock {
+                id: BlockId(2),
+                label: "bb_else".to_string(),
+                params: vec![],
+                insts: vec![
+                    MirInst::LoadLocal {
+                        dst: MirVal(23),
+                        name: "other".to_string(),
+                        ty: MirType::Any,
+                        is_last_use_move: false,
+                        node_id: taut_syntax::NodeId(0),
+                    },
+                    MirInst::Call {
+                        dst: MirVal(24),
+                        callee: "bytes_ptr".to_string(),
+                        args: vec![MirVal(23)],
+                        ty: MirType::Any,
+                    },
+                ],
+                term: MirTerminator::Jump {
+                    target: BlockId(3),
+                    args: vec![MirVal(24)],
+                },
+            },
+            BasicBlock {
+                id: BlockId(3),
+                label: "bb_join".to_string(),
+                params: vec![BlockParam {
+                    val: MirVal(25),
+                    ty: MirType::Any,
+                }],
+                insts: vec![MirInst::MemLoad {
+                    dst: MirVal(26),
+                    ptr: MirVal(25),
+                    width_bytes: 1,
+                    signed: false,
+                    volatile: false,
+                    is_float: false,
+                    is_bool: false,
+                }],
+                term: MirTerminator::Return(Some(MirVal(26))),
+            },
+        ],
+    );
+    let mut cow_defs_j = BTreeMap::new();
+    cow_defs_j.insert(MirVal(21), (BlockId(1), Some(0)));
+    let mut plan_j = FreshCowTempPlan::default();
+    plan_fresh_cow_drops(
+        &f_join,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &cow_defs_j,
+        &BTreeSet::new(),
+        &mut plan_j,
+    );
+    assert!(
+        plan_j.after_inst.is_empty()
+            && plan_j.before_term_cow_drops.is_empty()
+            && plan_j.jump_edge_cow_drops.is_empty(),
+        "bb_then MUST NOT prematurely drop MirVal(21) before bb_join reads bp MirVal(25): {:?}",
+        plan_j
+    );
 }

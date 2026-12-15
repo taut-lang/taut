@@ -909,6 +909,7 @@ pub(crate) fn emit_chain_terminator(
     record_drop_graph: &super::drop_ir::RecordDropGraph,
     rec_rc: &super::rec_rc::RecRcPlan,
     fresh_cow_temp_plan: &super::rc_cleanup::FreshCowTempPlan,
+    freeable_enum_plan: &super::reclaim::FreeableEnumPlan,
     agg_slots: &BTreeMap<MirVal, String>,
     split_counter: &mut usize,
     needed_rec_drop_helpers: &mut BTreeSet<String>,
@@ -1012,31 +1013,63 @@ pub(crate) fn emit_chain_terminator(
             extern_decls,
             needed_rec_drop_helpers,
         );
-        let mut sw_arm_drops: BTreeMap<taut_mir::BlockId, Vec<MirVal>> = BTreeMap::new();
+        #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Default)]
+        struct SwDropBundle {
+            cows: Vec<MirVal>,
+            recs: Vec<MirVal>,
+            enums: Vec<MirVal>,
+        }
+        impl SwDropBundle {
+            fn is_empty(&self) -> bool {
+                self.cows.is_empty() && self.recs.is_empty() && self.enums.is_empty()
+            }
+            fn push_uniq(dst: &mut Vec<MirVal>, vals: &[MirVal]) {
+                for &v in vals {
+                    if !dst.contains(&v) {
+                        dst.push(v);
+                    }
+                }
+            }
+        }
+        // Walk the original comparison chain `[tail_block, ab_1, ..., ab_k]` so every absorbed
+        // block's sole-predecessor `on_branch_entry` drops AND `branch_edge_cow_drops` propagate
+        // accurately onto every subsequent case arm & `default_bb`!
+        let mut case_bundles: Vec<SwDropBundle> = vec![SwDropBundle::default(); sp.cases.len()];
+        let mut default_bundle = SwDropBundle::default();
         if uses_taut_rt {
-            for src_bb in std::iter::once(chain.tail_block)
-                .chain(sp.absorbed_blocks.iter().copied())
+            let mut acc = SwDropBundle::default();
+            let mut cur = chain.tail_block;
+            let mut idx = 0usize;
+            let mut visited: BTreeSet<taut_mir::BlockId> = BTreeSet::new();
+            while visited.insert(cur)
+                && let Some(sblk) = blk_by_id.get(&cur)
+                && let MirTerminator::Branch { else_bb, .. } = &sblk.term
             {
-                if let Some((td, ed)) = fresh_cow_temp_plan.branch_edge_cow_drops.get(&src_bb)
-                    && let Some(sblk) = blk_by_id.get(&src_bb)
-                    && let MirTerminator::Branch { then_bb, else_bb, .. } = &sblk.term
-                {
-                    if !td.is_empty() {
-                        let ent = sw_arm_drops.entry(*then_bb).or_default();
-                        for &v in td {
-                            if !ent.contains(&v) {
-                                ent.push(v);
-                            }
-                        }
+                let mut arm_b = acc.clone();
+                if let Some((td, _)) = fresh_cow_temp_plan.branch_edge_cow_drops.get(&cur) {
+                    SwDropBundle::push_uniq(&mut arm_b.cows, td);
+                }
+                if idx < case_bundles.len() {
+                    case_bundles[idx] = arm_b;
+                }
+                if let Some((_, ed)) = fresh_cow_temp_plan.branch_edge_cow_drops.get(&cur) {
+                    SwDropBundle::push_uniq(&mut acc.cows, ed);
+                }
+                if sp.absorbed_blocks.contains(else_bb) {
+                    if let Some(cs) = fresh_cow_temp_plan.on_branch_entry.get(else_bb) {
+                        SwDropBundle::push_uniq(&mut acc.cows, cs);
                     }
-                    if !ed.is_empty() {
-                        let ent = sw_arm_drops.entry(*else_bb).or_default();
-                        for &v in ed {
-                            if !ent.contains(&v) {
-                                ent.push(v);
-                            }
-                        }
+                    if let Some(rs) = rec_rc.on_branch_entry.get(else_bb) {
+                        SwDropBundle::push_uniq(&mut acc.recs, rs);
                     }
+                    if let Some(es) = freeable_enum_plan.on_branch_entry.get(else_bb) {
+                        SwDropBundle::push_uniq(&mut acc.enums, es);
+                    }
+                    cur = *else_bb;
+                    idx += 1;
+                } else {
+                    default_bundle = acc;
+                    break;
                 }
             }
         }
@@ -1048,28 +1081,33 @@ pub(crate) fn emit_chain_terminator(
             emitted_tys.get(&sp.scrut).copied().unwrap_or(KirScalar::I64),
             KirScalar::I64,
         );
-        let mut sw_tramps: Vec<(String, taut_mir::BlockId, Vec<MirVal>)> = Vec::new();
-        let mut tramp_for_target: BTreeMap<taut_mir::BlockId, String> = BTreeMap::new();
-        let mut resolve_sw_lbl = |tb: taut_mir::BlockId| -> String {
-            if let Some(dvs) = sw_arm_drops.get(&tb) {
-                if let Some(lbl) = tramp_for_target.get(&tb) {
+        let mut sw_tramps: Vec<(String, taut_mir::BlockId, SwDropBundle)> = Vec::new();
+        let mut tramp_for_key: BTreeMap<(taut_mir::BlockId, SwDropBundle), String> = BTreeMap::new();
+        let mut resolve_sw_lbl = |tb: taut_mir::BlockId, bundle: SwDropBundle| -> String {
+            if !bundle.is_empty() {
+                let key = (tb, bundle.clone());
+                if let Some(lbl) = tramp_for_key.get(&key) {
                     return lbl.clone();
                 }
                 let sid = *split_counter;
                 *split_counter += 1;
                 let lbl = format!("sw_cdrop_{}_{}", chain.tail_block.0, sid);
-                tramp_for_target.insert(tb, lbl.clone());
-                sw_tramps.push((lbl.clone(), tb, dvs.clone()));
+                tramp_for_key.insert(key, lbl.clone());
+                sw_tramps.push((lbl.clone(), tb, bundle));
                 lbl
             } else {
                 blk_label(tb)
             }
         };
-        let def_lbl = resolve_sw_lbl(sp.default_bb);
+        let def_lbl = resolve_sw_lbl(sp.default_bb, default_bundle);
         let case_parts: Vec<String> = sp
             .cases
             .iter()
-            .map(|(cv, tb)| format!("{} => {}()", cv, resolve_sw_lbl(*tb)))
+            .enumerate()
+            .map(|(ci, (cv, tb))| {
+                let bundle = case_bundles.get(ci).cloned().unwrap_or_default();
+                format!("{} => {}()", cv, resolve_sw_lbl(*tb, bundle))
+            })
             .collect();
         let _ = writeln!(
             body_out,
@@ -1078,9 +1116,50 @@ pub(crate) fn emit_chain_terminator(
             def_lbl,
             case_parts.join(", ")
         );
-        for (tlbl, tb, dvs) in sw_tramps {
+        for (tlbl, tb, bundle) in sw_tramps {
             let _ = writeln!(body_out, "{}():", tlbl);
-            for dv in dvs {
+            for dv in bundle.recs {
+                let dreg = coerce_reg(
+                    body_out,
+                    &mut |p| next_tmp(p),
+                    used_bcast,
+                    reg_name(dv),
+                    emitted_tys.get(&dv).copied().unwrap_or(KirScalar::Ptr),
+                    KirScalar::Ptr,
+                );
+                super::rec_rc::emit_drop_rec_or_enum_reg(
+                    body_out,
+                    needed_rec_drop_helpers,
+                    record_drop_graph,
+                    layouts,
+                    unboxed_scalar_records,
+                    &dreg,
+                    val_ty_names.get(&dv).map(String::as_str),
+                    agg_slots.contains_key(&dv),
+                );
+            }
+            for ev in bundle.enums {
+                let ereg = coerce_reg(
+                    body_out,
+                    &mut |p| next_tmp(p),
+                    used_bcast,
+                    reg_name(ev),
+                    emitted_tys.get(&ev).copied().unwrap_or(KirScalar::Ptr),
+                    KirScalar::Ptr,
+                );
+                super::rec_rc::emit_drop_enum_reg(
+                    body_out,
+                    next_tmp,
+                    used_bcast,
+                    extern_decls,
+                    needed_rec_drop_helpers,
+                    &record_drop_graph.enum_descriptors,
+                    &ereg,
+                    val_ty_names.get(&ev).map(String::as_str),
+                    agg_slots.contains_key(&ev),
+                );
+            }
+            for dv in bundle.cows {
                 super::rc_cleanup::emit_drop_fresh_cow_val(
                     body_out,
                     next_tmp,

@@ -128,12 +128,14 @@ pub(crate) fn emit_drop_rec_or_enum_reg(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn compute_rec_rc_plan(
     f: &MirFunction,
+    sigs: &BTreeMap<String, FnSig>,
     val_tys: &BTreeMap<MirVal, KirScalar>,
     val_ty_names: &BTreeMap<MirVal, String>,
     local_ty_names: &BTreeMap<String, String>,
     perceus_plan: &MirPerceusPlan,
     mvs_cow: &MvsCowInfo,
     freeable_enum_plan: &FreeableEnumPlan,
+    owned_cow_block_params: &BTreeSet<MirVal>,
     fresh_temp_recs: &BTreeSet<MirVal>,
     fresh_temp_enums: &BTreeSet<MirVal>,
     borrowed_flat_loads: &BTreeSet<MirVal>,
@@ -527,7 +529,14 @@ pub(crate) fn compute_rec_rc_plan(
                     }
                 }
                 _ => {
-                    if let Some(super::borrow_release::BorrowInstKind::RawPtrDerive {
+                    if let Some((dst, ps)) =
+                        super::borrow_release::raw_ptr_return_parents(inst, sigs, val_ty_names)
+                    {
+                        for p in ps {
+                            push_bp(&mut borrowed_parents, dst, p);
+                        }
+                        raw_ptr_derived.insert(dst);
+                    } else if let Some(super::borrow_release::BorrowInstKind::RawPtrDerive {
                         dst,
                         parent,
                     }) = super::borrow_release::classify_borrow_inst(inst)
@@ -601,6 +610,7 @@ pub(crate) fn compute_rec_rc_plan(
                             }
                             if (is_raw
                                 || (!plan.owned_block_params.contains(&bp.val)
+                                    && !owned_cow_block_params.contains(&bp.val)
                                     && val_tys.get(&bp.val) == Some(&KirScalar::Ptr)
                                     && (raw_owned.contains_key(a)
                                         || borrowed_parents.contains_key(a))))
@@ -627,6 +637,7 @@ pub(crate) fn compute_rec_rc_plan(
                                 }
                                 if (is_raw
                                     || (!plan.owned_block_params.contains(&bp.val)
+                                        && !owned_cow_block_params.contains(&bp.val)
                                         && val_tys.get(&bp.val) == Some(&KirScalar::Ptr)
                                         && (raw_owned.contains_key(a)
                                             || borrowed_parents.contains_key(a))))
@@ -821,6 +832,20 @@ pub(crate) fn compute_rec_rc_plan(
                 }
                 _ => {}
             }
+            // Fail closed if a raw pointer to/from an owned record escapes via `ptr_write`/`write`
+            // (in addition to `MirInst::MemStore` handled above).
+            visit_inst_uses(inst, |u| {
+                if super::borrow_release::inst_stores_raw_ptr(inst, u) {
+                    if raw_owned.contains_key(&u) {
+                        already_handled.insert(u);
+                    }
+                    if raw_ptr_derived.contains(&u) {
+                        for anc in collect_owned_ancestors(u) {
+                            already_handled.insert(anc);
+                        }
+                    }
+                }
+            });
         }
         let is_ret_t = matches!(bb.term, MirTerminator::Return(Some(_)));
         visit_term_uses(&bb.term, |v| note_any_use(v, bb.id, None, is_ret_t));

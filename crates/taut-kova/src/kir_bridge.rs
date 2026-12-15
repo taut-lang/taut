@@ -1993,7 +1993,9 @@ pub(crate) fn try_emit_list_pop_rec_fn(
     let Some(ek) = record_drop_graph.list_elem_rec_key(list_tn, flat_pod_enabled) else {
         return false;
     };
-    if ek.starts_with(super::drop_ir::LIST_DROP_KEY_PREFIX) {
+    if ek.starts_with(super::drop_ir::LIST_DROP_KEY_PREFIX)
+        || ek.starts_with(super::drop_ir::CHAN_DROP_KEY_PREFIX)
+    {
         return false;
     }
     let (Some(&none_tag), Some(&some_tag)) = (

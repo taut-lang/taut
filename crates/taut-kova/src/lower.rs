@@ -114,6 +114,8 @@ pub fn emit_kir_from_mir(
                 non_escaping_ro_param_mask: 0,
                 shell_non_escaping_ro_mask: 0,
                 uses_borrowed_cow_params: false,
+                raw_ptr_return_param_mask: 0,
+                pure_raw_ptr_return_mask: 0,
             },
         );
     }
@@ -335,6 +337,8 @@ pub fn emit_kir_from_mir(
             &escaping_locals,
             Some(&sig),
             Some(&val_tys),
+            Some(&sigs),
+            Some(&val_ty_names),
         );
         let (_mutated_locals, len_mutated_locals) =
             collect_mutated_locals(f, &sigs, &val_local_origin, &escaping_locals);
@@ -1084,12 +1088,14 @@ pub fn emit_kir_from_mir(
         );
         let rec_rc = super::rec_rc::compute_rec_rc_plan(
             f,
+            &sigs,
             &val_tys,
             &val_ty_names,
             &local_ty_names,
             &perceus_plan,
             &mvs_cow,
             &freeable_enum_plan,
+            &fresh_cow_temp_plan.owned_block_params,
             &fresh_temp_recs,
             &fresh_temp_enums,
             &borrowed_flat_loads,
@@ -2083,7 +2089,7 @@ pub fn emit_kir_from_mir(
                     &mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut switches,
                     chain, &switch_plans, &blk_by_id, &val_tys, &val_ty_names, &local_ty_names,
                     &emitted_tys, &slot_regs, &exit_drops, &exit_drop_liveness, &record_drop_graph,
-                    &rec_rc, &fresh_cow_temp_plan, &agg_slots, &mut split_counter,
+                    &rec_rc, &fresh_cow_temp_plan, &freeable_enum_plan, &agg_slots, &mut split_counter,
                     &mut needed_rec_drop_helpers, &val_live_local_copy, &mvs_cow, &layouts,
                     &unboxed_scalar_records, &borrowed_flat_loads, &flat_pod_enabled,
                     opts.meta.as_ref(), uses_taut_rt, sig.ret,

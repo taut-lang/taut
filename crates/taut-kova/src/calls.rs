@@ -1290,7 +1290,7 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                     } else {
                                         let pop_list_tn = val_ty_names.get(&args[0]).map(String::as_str).or_else(|| csig.param_ty_names.first().map(String::as_str));
                                         if let Some(ek) = record_drop_graph.list_elem_rec_key(pop_list_tn, flat_pod_enabled) {
-                                            if ek.starts_with(super::drop_ir::LIST_DROP_KEY_PREFIX) {
+                                            if ek.starts_with(super::drop_ir::LIST_DROP_KEY_PREFIX) || ek.starts_with(super::drop_ir::CHAN_DROP_KEY_PREFIX) {
                                                 needed_rec_drop_helpers.insert(
                                                     super::drop_ir::RecordDropGraph::pop_drop_list_root_key(&ek),
                                                 );

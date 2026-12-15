@@ -406,6 +406,13 @@ pub(crate) struct FnSig {
     /// callee emits internal `rc_inc` on escape/return and never drops params, while callers
     /// keep ownership (no caller `rc_inc`, no `dead_move_zero`, caller reclaims fresh temps).
     pub(crate) uses_borrowed_cow_params: bool,
+    /// Per-parameter bitmask: bit `i` is set iff this function may return a raw interior/data
+    /// pointer derived from parameter `i` (e.g. `Bytes.as_ptr`, `fn raw(b Bytes) Int { bytes_ptr(b) }`).
+    /// Callers propagate borrowed parent provenance from `args[i]` into the call result.
+    pub(crate) raw_ptr_return_param_mask: u64,
+    /// Subset of `raw_ptr_return_param_mask`: bit `i` is set iff the function returns a raw
+    /// pointer derived from parameter `i` without otherwise mutating or escaping parameter `i`.
+    pub(crate) pure_raw_ptr_return_mask: u64,
 }
 
 impl FnSig {
@@ -417,6 +424,16 @@ impl FnSig {
     #[inline]
     pub(crate) fn param_is_shell_non_escaping_ro(&self, idx: usize) -> bool {
         idx < 64 && ((self.shell_non_escaping_ro_mask >> idx) & 1) != 0
+    }
+
+    #[inline]
+    pub(crate) fn param_returns_raw_ptr(&self, idx: usize) -> bool {
+        idx < 64 && ((self.raw_ptr_return_param_mask >> idx) & 1) != 0
+    }
+
+    #[inline]
+    pub(crate) fn param_pure_returns_raw_ptr(&self, idx: usize) -> bool {
+        idx < 64 && ((self.pure_raw_ptr_return_mask >> idx) & 1) != 0
     }
 }
 

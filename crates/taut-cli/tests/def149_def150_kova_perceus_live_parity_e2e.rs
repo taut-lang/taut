@@ -878,6 +878,234 @@ fn test_codex_r1_nested_enum_and_result_tuple_live_zero() {
         Err(e) => { assert e == "tup_err_3" }
     }
 }
+
+// 26. Codex R2 #1 (P0): Slicing & popping `List[Channel[Text]]` and `List[List[Channel[Text]]]`
+@test
+fn test_codex_r2_1_slice_list_of_channels_live_zero() {
+    let c0 Channel[Text] = chan_bounded[Text](4)
+    let c1 Channel[Text] = chan_bounded[Text](4)
+    let c2 Channel[Text] = chan_bounded[Text](4)
+    assert c0.try_send("ch0_msg_" ++ 1.to_s())
+    assert c1.try_send("ch1_msg_" ++ 2.to_s())
+    assert c2.try_send("ch2_msg_" ++ 3.to_s())
+    let chans List[Channel[Text]] = [c0, c1, c2]
+    let sliced = chans[0..2]
+    assert sliced.len() == 2
+    assert match sliced[0].recv() {
+        Some(msg) => msg == "ch0_msg_1"
+        None => false
+    }
+    // Leave unread message in c1 & c2 across BOTH `chans` and `sliced` drops!
+    let nested List[List[Channel[Text]]] = [chans, sliced]
+    let nested_slice = nested[0..1]
+    assert nested_slice.len() == 1 && nested_slice[0].len() == 3
+    var popped = chans[0..3]
+    discard popped.pop()
+    assert popped.len() == 2
+}
+
+// 27. Codex R2 #2B (P1): Branch-local fresh `List[Text]` `LoadIndex` crossing all-borrowed join
+fn r2_branch_local_list_index_join(take_fresh Bool, seed Int, fallback Text) Text {
+    let picked = if take_fresh {
+        r1_make_text_list(seed)[0]
+    } else {
+        fallback
+    }
+    picked
+}
+
+@test
+fn test_codex_r2_2b_branch_local_load_index_all_borrowed_join() {
+    let fb = "fallback_" ++ 9.to_s()
+    var i = 0
+    while i < 8 {
+        let a = r2_branch_local_list_index_join(true, i, fb)
+        assert a == "row_" ++ i.to_s()
+        let b = r2_branch_local_list_index_join(false, i, fb)
+        assert b == "fallback_9"
+        i += 1
+    }
+}
+
+// 28. Codex R2 #5 (P1): Wrapper returning `List.filled(n, record)` must NOT stack-promote record!
+fn r2_wrap_list_filled_item(n Int, it Item) List[Item] {
+    List.filled(n, it)
+}
+
+fn r2_build_filled_items_via_wrapper(seed Int) List[Item] {
+    let local_item = Item { name = "wrapped_" ++ seed.to_s(), val = seed * 3 }
+    r2_wrap_list_filled_item(3, local_item)
+}
+
+fn r2_wrap_list_filled_text(n Int, s Text) List[Text] {
+    List.filled(n, s)
+}
+
+@test
+fn test_codex_r2_5_list_filled_wrapper_no_stack_escape() {
+    let xs = r2_build_filled_items_via_wrapper(14)
+    assert xs.len() == 3
+    assert xs[0].name == "wrapped_14" && xs[0].val == 42
+    assert xs[2].name == "wrapped_14" && xs[2].val == 42
+    let ts = r2_wrap_list_filled_text(3, "txt_" ++ 7.to_s())
+    assert ts.len() == 3 && ts[1] == "txt_7"
+    let empty_xs = r2_wrap_list_filled_item(0, Item { name = "zero_" ++ 1.to_s(), val = 0 })
+    assert empty_xs.len() == 0
+}
+
+// 29. Codex R2 #6 (P1): Raw-pointer wrapper functions must NOT be marked non-escaping RO!
+fn r2_wrap_bytes_ptr(b Bytes) Ptr[UInt8] {
+    b.as_ptr()
+}
+
+fn r2_wrap_bytes_ptr_nested(b Bytes) Ptr[UInt8] {
+    r2_wrap_bytes_ptr(b)
+}
+
+fn r2_wrap_bytes_addr_int(b Bytes) Int {
+    b.as_ptr() as Int
+}
+
+fn r2_wrap_holder_ptr(h BufHolder) Ptr[UInt8] {
+    h.buf.as_ptr()
+}
+
+fn r2_read_via_ptr_wrapper_fresh(seed Int) Int {
+    let p = r2_wrap_bytes_ptr_nested(r1_make_fresh_bytes(seed))
+    unsafe { p.read() as Int }
+}
+
+fn r2_read_via_addr_wrapper_fresh(seed Int) Int {
+    let a = r2_wrap_bytes_addr_int(r1_make_fresh_bytes(seed))
+    unsafe { (a as Ptr[UInt8]).read() as Int }
+}
+
+fn r2_read_via_holder_wrapper_fresh(seed Int) Int {
+    let p = r2_wrap_holder_ptr(r1_make_buf_holder(seed))
+    unsafe { p.read() as Int }
+}
+
+@test
+fn test_codex_r2_6_raw_pointer_wrapper_no_uaf_live_zero() {
+    var i = 0
+    while i < 8 {
+        assert r2_read_via_ptr_wrapper_fresh(40 + i) == 41 + i
+        assert r2_read_via_addr_wrapper_fresh(50 + i) == 51 + i
+        assert r2_read_via_holder_wrapper_fresh(60 + i) == 61 + i
+        let b = r1_make_fresh_bytes(80 + i)
+        let p = r2_wrap_bytes_ptr_nested(b)
+        let consumed = r1_consume_bytes(b)
+        let first = unsafe { p.read() as Int }
+        assert consumed == 4 && first == 81 + i
+        i += 1
+    }
+}
+
+// 30. Codex R2 #7 (P1): Boxed scalar-payload enums in `List.filled`, undrained `Channel`, & records
+record R2OptHolder {
+    opt Option[Int]
+    res Result[Int, Int]
+}
+
+@test
+fn test_codex_r2_7_boxed_scalar_payload_enums_live_zero() {
+    let opts List[Option[Int]] = List.filled(3, Some(42))
+    assert opts.len() == 3
+    let nones List[Option[Int]] = List.filled(2, None)
+    assert nones.len() == 2
+    let ress List[Result[Int, Int]] = List.filled(3, Ok(99))
+    assert ress.len() == 3
+    let ch_opt Channel[Option[Int]] = chan_bounded[Option[Int]](4)
+    assert ch_opt.try_send(Some(7))
+    assert ch_opt.try_send(None)
+    assert ch_opt.try_send(Some(8))
+    let ch_res Channel[Result[Int, Int]] = chan_bounded[Result[Int, Int]](4)
+    assert ch_res.try_send(Ok(11))
+    assert ch_res.try_send(Err(22))
+    let h = R2OptHolder { opt = Some(123), res = Err(456) }
+    assert match h.opt {
+        Some(v) => v == 123
+        None => false
+    }
+}
+
+// 31. Codex R2 #8 (P1): Switch fusion preserves sole-predecessor `on_branch_entry` drops on arms 1..N & default
+fn r2_switch_first_arm_only_temp(k Int) Int {
+    let cow_tmp = "sw_cow_" ++ k.to_s()
+    let rec_tmp = Item { name = "sw_rec_" ++ k.to_s(), val = k }
+    match k {
+        0 => cow_tmp.len() + rec_tmp.name.len()
+        1 => 11
+        2 => 22
+        3 => 33
+        4 => 44
+        _ => 99
+    }
+}
+
+@test
+fn test_codex_r2_8_switch_fusion_first_arm_only_drops_live_zero() {
+    assert r2_switch_first_arm_only_temp(0) == 16
+    assert r2_switch_first_arm_only_temp(1) == 11
+    assert r2_switch_first_arm_only_temp(2) == 22
+    assert r2_switch_first_arm_only_temp(3) == 33
+    assert r2_switch_first_arm_only_temp(4) == 44
+    assert r2_switch_first_arm_only_temp(9) == 99
+}
+
+// 32. Codex R2 #9a (P2): Branch-local record supplying retained child to promoted COW join (`live=0`)
+fn r2_branch_local_rec_promoted_cow_join(cond Bool, seed Int, fallback Text) Text {
+    let mixed = if cond {
+        Item { name = "br_rec_" ++ seed.to_s(), val = seed }.name
+    } else {
+        "fresh_alt_" ++ seed.to_s()
+    }
+    let all_borrowed = if cond {
+        Item { name = "br_bor_" ++ seed.to_s(), val = seed }.name
+    } else {
+        fallback
+    }
+    mixed ++ "|" ++ all_borrowed
+}
+
+@test
+fn test_codex_r2_9a_branch_local_rec_promoted_cow_join_live_zero() {
+    let fb = "fb_" ++ 5.to_s()
+    assert r2_branch_local_rec_promoted_cow_join(true, 1, fb) == "br_rec_1|br_bor_1"
+    assert r2_branch_local_rec_promoted_cow_join(false, 2, fb) == "fresh_alt_2|fb_5"
+}
+
+// 33. Codex R2 #9b (P2): Enum carrying undrained `Channel[(Text, Int)]` frees tuple `Text` children!
+enum R2ChanWrap {
+    Empty
+    HasChan(Channel[(Text, Int)])
+}
+
+fn r2_make_chan_tuple_enum(seed Int) R2ChanWrap {
+    let ch Channel[(Text, Int)] = chan_bounded[(Text, Int)](4)
+    assert ch.try_send(("ctup_a_" ++ seed.to_s(), seed))
+    assert ch.try_send(("ctup_b_" ++ (seed + 1).to_s(), seed + 1))
+    R2ChanWrap.HasChan(ch)
+}
+
+@test
+fn test_codex_r2_9b_enum_containing_channel_tuple_undrained_live_zero() {
+    let w = r2_make_chan_tuple_enum(10)
+    assert match w {
+        R2ChanWrap.HasChan(c) => match c.try_recv() {
+            Some((txt, n)) => txt == "ctup_a_10" && n == 10
+            None => false
+        }
+        R2ChanWrap.Empty => false
+    }
+    let opt Option[Channel[(Text, Int)]] = Some(chan_bounded[(Text, Int)](4))
+    match opt {
+        Some(c) => {
+            assert c.try_send(("opt_ctup_" ++ 3.to_s(), 3))
+        }
+        None => { assert false }
+    }
+}
 "#;
     fs::write(&src_path, src).expect("write DEF-149 matrix source");
 
@@ -908,8 +1136,8 @@ fn test_codex_r1_nested_enum_and_result_tuple_live_zero() {
             "DEF-149 Kova matrix ({opt}) expected `{opt_tag}` in stdout:\nstdout={stdout}\nstderr={stderr}"
         );
         assert!(
-            stdout.contains("test result: ok. 25 passed; 0 failed"),
-            "DEF-149 Kova matrix ({opt}) expected 25 passed:\nstdout={stdout}\nstderr={stderr}"
+            stdout.contains("test result: ok. 33 passed; 0 failed"),
+            "DEF-149 Kova matrix ({opt}) expected 33 passed:\nstdout={stdout}\nstderr={stderr}"
         );
         assert!(
             !stdout.contains("LEAK") && !stderr.contains("LEAK"),
@@ -918,17 +1146,17 @@ fn test_codex_r1_nested_enum_and_result_tuple_live_zero() {
         // Every individual test line must report `live=0`
         let live0_count = stdout.matches("live=0").count();
         assert!(
-            live0_count >= 25,
-            "DEF-149 Kova matrix ({opt}) expected >=25 `live=0` lines, got {live0_count}:\nstdout={stdout}\nstderr={stderr}"
+            live0_count >= 33,
+            "DEF-149 Kova matrix ({opt}) expected >=33 `live=0` lines, got {live0_count}:\nstdout={stdout}\nstderr={stderr}"
         );
     }
 
-    // Codex R1 #11b: verify `--opt O2` CLI flag and `TAUT_CHECK_LEAKS=0` / `--no-leak-check` work consistently.
+    // Codex R2 #9c: verify `--opt O2` succeeds, `--opt O1` is rejected cleanly on Kova,
+    // and `TAUT_CHECK_LEAKS=0` / `--no-leak-check` genuinely suppress failure on a real leak!
     let cli_opt = Command::new(taut_bin())
         .current_dir(&root)
         .env("TAUT_STD_DIR", &std_dir)
         .env("TAUT_NO_CACHE", "1")
-        .env("TAUT_CHECK_LEAKS", "0")
         .env("TAUT_KOVA_JOBS", "2")
         .args([
             "test",
@@ -948,8 +1176,186 @@ fn test_codex_r1_nested_enum_and_result_tuple_live_zero() {
         cli_opt.status.success()
             && cli_opt_out.contains("backend=kova, opt=O2")
             && cli_opt_out.contains("test result: ok. 1 passed; 0 failed"),
-        "CLI `--opt O2` / `TAUT_CHECK_LEAKS=0` check failed:\nstdout={cli_opt_out}\nstderr={cli_opt_err}"
+        "CLI `--opt O2` check failed:\nstdout={cli_opt_out}\nstderr={cli_opt_err}"
     );
+
+    let bad_opt = Command::new(taut_bin())
+        .current_dir(&root)
+        .env("TAUT_STD_DIR", &std_dir)
+        .args([
+            "test",
+            "--backend",
+            "kova",
+            "--opt",
+            "O1",
+            src_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run taut test --backend kova --opt O1");
+    let bad_opt_err = String::from_utf8_lossy(&bad_opt.stderr);
+    assert!(
+        !bad_opt.status.success() && bad_opt_err.contains("unsupported `--opt` level `O1`"),
+        "CLI `--opt O1` on Kova MUST be rejected:\nstderr={bad_opt_err}"
+    );
+
+    // Genuine leaking fixture proving default leak check fails while `TAUT_CHECK_LEAKS=0` and
+    // `--no-leak-check` genuinely disable the leak gate.
+    let leak_dir = dir.join("leak_toggle_pkg");
+    fs::create_dir_all(&leak_dir).expect("create leak_toggle_pkg");
+    let leak_src = leak_dir.join("leak_toggle_test.taut");
+    fs::write(
+        &leak_src,
+        r#"
+extern "C" fn taut_rc_alloc(tag Int, len Int) Int
+
+@test
+fn test_intentional_live_object() {
+    let h = unsafe { taut_rc_alloc(5, 8) }
+    assert h != 0
+}
+"#,
+    )
+    .expect("write leak_toggle_test.taut");
+
+    let leak_fail = Command::new(taut_bin())
+        .current_dir(&root)
+        .env("TAUT_STD_DIR", &std_dir)
+        .env("TAUT_NO_CACHE", "1")
+        .env("TAUT_CHECK_LEAKS", "1")
+        .env("TAUT_KOVA_JOBS", "2")
+        .args(["test", "--backend", "kova", leak_src.to_str().unwrap()])
+        .output()
+        .expect("run leak fixture with leak check enabled");
+    let lf_out = String::from_utf8_lossy(&leak_fail.stdout);
+    let lf_err = String::from_utf8_lossy(&leak_fail.stderr);
+    assert!(
+        !leak_fail.status.success()
+            && (lf_out.contains("live_objects=1")
+                || lf_err.contains("live_objects=1")
+                || lf_err.to_ascii_lowercase().contains("leak")),
+        "expected leak check failure on intentional leak:\nstdout={lf_out}\nstderr={lf_err}"
+    );
+
+    let leak_env_off = Command::new(taut_bin())
+        .current_dir(&root)
+        .env("TAUT_STD_DIR", &std_dir)
+        .env("TAUT_NO_CACHE", "1")
+        .env("TAUT_CHECK_LEAKS", "0")
+        .env("TAUT_KOVA_JOBS", "2")
+        .args(["test", "--backend", "kova", leak_src.to_str().unwrap()])
+        .output()
+        .expect("run leak fixture with TAUT_CHECK_LEAKS=0");
+    let leo_out = String::from_utf8_lossy(&leak_env_off.stdout);
+    let leo_err = String::from_utf8_lossy(&leak_env_off.stderr);
+    assert!(
+        leak_env_off.status.success() && leo_out.contains("test result: ok. 1 passed; 0 failed"),
+        "expected TAUT_CHECK_LEAKS=0 to pass intentional leak:\nstdout={leo_out}\nstderr={leo_err}"
+    );
+
+    let leak_flag_off = Command::new(taut_bin())
+        .current_dir(&root)
+        .env("TAUT_STD_DIR", &std_dir)
+        .env("TAUT_NO_CACHE", "1")
+        .env("TAUT_CHECK_LEAKS", "1")
+        .env("TAUT_KOVA_JOBS", "2")
+        .args([
+            "test",
+            "--backend",
+            "kova",
+            "--no-leak-check",
+            leak_src.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run leak fixture with --no-leak-check");
+    let lfo_out = String::from_utf8_lossy(&leak_flag_off.stdout);
+    let lfo_err = String::from_utf8_lossy(&leak_flag_off.stderr);
+    assert!(
+        leak_flag_off.status.success() && lfo_out.contains("test result: ok. 1 passed; 0 failed"),
+        "expected --no-leak-check to pass intentional leak:\nstdout={lfo_out}\nstderr={lfo_err}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn def149_codex_r2_raw_ptr_non_dom_join_memstore_and_run_opt_no_uaf() {
+    if !taut_kova::is_kova_available() {
+        eprintln!("skipping def149_codex_r2_raw_ptr_non_dom_join_memstore_and_run_opt_no_uaf: kova not available");
+        return;
+    }
+
+    let dir = temp_dir("def149_r2_raw_ptr");
+    let src_path = dir.join("r2_raw_ptr_main.taut");
+    let src = r#"
+fn make_bytes_val(v Int) Bytes {
+    var b = Bytes.new(8)
+    b.push(v as UInt8)
+    b.push((v + 1) as UInt8)
+    b.push((v + 2) as UInt8)
+    b.push((v + 3) as UInt8)
+    b
+}
+
+fn non_dom_raw_ptr_join(take_fresh Bool, fallback Bytes) Int {
+    let p = if take_fresh {
+        make_bytes_val(73).as_ptr()
+    } else {
+        fallback.as_ptr()
+    }
+    unsafe { p.read() as Int }
+}
+
+fn memstore_raw_ptr_recover() Int {
+    var slot = Bytes.filled(8, 0 as UInt8)
+    let slot_p = slot.as_ptr()
+    let raw_p = make_bytes_val(91).as_ptr()
+    let addr = raw_p as Int
+    // Store derived raw pointer into raw memory via `MutPtr.write` (`MemStore`) and read back!
+    let mp = unsafe { (slot_p as Int) as MutPtr[Int] }
+    unsafe {
+        mp.write(addr)
+        let recovered = mp.read() as Ptr[UInt8]
+        recovered.read() as Int
+    }
+}
+
+pub fn main() Int {
+    let fb = make_bytes_val(15)
+    let a = non_dom_raw_ptr_join(true, fb)
+    let b = non_dom_raw_ptr_join(false, fb)
+    let c = memstore_raw_ptr_recover()
+    assert a == 73 && b == 15 && c == 91
+    print(f"r2_raw_ok={a}|{b}|{c}")
+    0
+}
+"#;
+    fs::write(&src_path, src).expect("write r2_raw_ptr_main.taut");
+
+    let root = repo_root();
+    let std_dir = root.join("std");
+    for opt in ["O0", "O2"] {
+        let out = Command::new(taut_bin())
+            .current_dir(&root)
+            .env("TAUT_STD_DIR", &std_dir)
+            .env("TAUT_NO_CACHE", "1")
+            .env("TAUT_KOVA_JOBS", "2")
+            .args([
+                "run",
+                "--backend",
+                "kova",
+                "--opt",
+                opt,
+                src_path.to_str().unwrap(),
+            ])
+            .output()
+            .expect("run r2_raw_ptr_main.taut");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success() && stdout.contains("r2_raw_ok=73|15|91"),
+            "Codex R2 raw-ptr join / MemStore / `taut run --opt {opt}` failed:\nstdout={stdout}\nstderr={stderr}"
+        );
+    }
 
     let _ = fs::remove_dir_all(&dir);
 }

@@ -75,16 +75,6 @@ pub(crate) fn builtin_arg_is_non_escaping_ro(callee: &str, arg_idx: usize) -> bo
         | "list_clone"
         | "bytes_clone"
         | "text_clone"
-        | "bytes_ptr"
-        | "__kova_bytes_data_ptr"
-        | "kova_taut_bytes_data_ptr"
-        | "list_data_ptr"
-        | "__kova_list_data_ptr"
-        | "kova_taut_list_data_ptr"
-        | "text_cstr_ptr"
-        | "__kova_text_cstr_ptr"
-        | "kova_taut_text_cstr_ptr"
-        | "text_as_cstr_ptr"
         | "cstr_to_text"
         | "print"
         | "println"
@@ -137,7 +127,6 @@ pub(crate) fn builtin_arg_is_non_escaping_ro(callee: &str, arg_idx: usize) -> bo
         | "taut_weak_upgrade"
         | "taut_weak_is_alive"
         | "__mir_format_str" => arg_idx == 0,
-        "list_filled" | "List.filled" => arg_idx == 1,
         _ => false,
     }
 }
@@ -422,14 +411,28 @@ fn closure_capture_is_ro(
         return true;
     }
     let is_ptr_like = |v: MirVal| val_tys.get(&v).copied().unwrap_or(KirScalar::Ptr) == KirScalar::Ptr;
+    let mut tainted_raw_ptrs: BTreeSet<MirVal> = BTreeSet::new();
+    let mut tainted_raw_ptr_locals: BTreeSet<String> = BTreeSet::new();
     let mut tchanged = true;
     while tchanged {
         tchanged = false;
         for bb in &cf.blocks {
             for inst in &bb.insts {
+                if let Some(ok) = super::borrow_release::step_raw_ptr_taint_inst(
+                    cf, inst, sigs, val_ty_names, false, &tainted_locals,
+                    &mut tainted_vals, &mut tainted_raw_ptrs, &mut tchanged,
+                ) {
+                    if !ok {
+                        return false;
+                    }
+                    continue;
+                }
                 match inst {
                     MirInst::LoadLocal { dst, name, .. } => {
-                        if tainted_locals.contains(name) && tainted_vals.insert(*dst) {
+                        if tainted_raw_ptr_locals.contains(name) {
+                            if tainted_raw_ptrs.insert(*dst) { tchanged = true; }
+                            if tainted_vals.insert(*dst) { tchanged = true; }
+                        } else if tainted_locals.contains(name) && tainted_vals.insert(*dst) {
                             tchanged = true;
                         }
                     }
@@ -437,6 +440,11 @@ fn closure_capture_is_ro(
                         if tainted_vals.contains(val) {
                             if inout_names.contains(name.as_str()) {
                                 return false;
+                            }
+                            if tainted_raw_ptrs.contains(val)
+                                && tainted_raw_ptr_locals.insert(name.clone())
+                            {
+                                tchanged = true;
                             }
                             if tainted_locals.insert(name.clone()) {
                                 tchanged = true;
@@ -580,6 +588,9 @@ fn closure_capture_is_ro(
                 MirTerminator::Jump { target, args } => {
                     if let Some(tbb) = cf.blocks.iter().find(|b| b.id == *target) {
                         for (a, p) in args.iter().zip(tbb.params.iter()) {
+                            if tainted_raw_ptrs.contains(a) && tainted_raw_ptrs.insert(p.val) {
+                                tchanged = true;
+                            }
                             if tainted_vals.contains(a) && tainted_vals.insert(p.val) {
                                 tchanged = true;
                             }
@@ -590,6 +601,9 @@ fn closure_capture_is_ro(
                     for (tgt, a_list) in [(*then_bb, then_args), (*else_bb, else_args)] {
                         if let Some(tbb) = cf.blocks.iter().find(|b| b.id == tgt) {
                             for (a, p) in a_list.iter().zip(tbb.params.iter()) {
+                                if tainted_raw_ptrs.contains(a) && tainted_raw_ptrs.insert(p.val) {
+                                    tchanged = true;
+                                }
                                 if tainted_vals.contains(a) && tainted_vals.insert(p.val) {
                                     tchanged = true;
                                 }
@@ -669,8 +683,10 @@ pub(crate) fn compute_params_non_escaping_ro(
 
     for shell_only in [false, true] {
     let mut changed = true;
+    let mut raw_changed_prev = true;
     while changed {
         changed = false;
+        let mut raw_changed_this = false;
         for (fi, f) in funcs.iter().enumerate() {
             let Some(sig) = sigs.get(&f.name) else {
                 continue;
@@ -680,7 +696,8 @@ pub(crate) fn compute_params_non_escaping_ro(
             } else {
                 sig.non_escaping_ro_param_mask
             };
-            if cur_mask == 0 {
+            let cur_pure_raw = sig.pure_raw_ptr_return_mask;
+            if cur_mask == 0 && (shell_only || (!raw_changed_prev && cur_pure_raw == 0)) {
                 continue;
             }
             let (val_tys, _, val_ty_names, _) = &inferred_funcs[fi];
@@ -695,23 +712,49 @@ pub(crate) fn compute_params_non_escaping_ro(
                 |v: MirVal| val_tys.get(&v).copied().unwrap_or(KirScalar::Ptr) == KirScalar::Ptr;
 
             let mut clear_mask = 0u64;
+            let mut add_raw_mask = 0u64;
+            let mut set_pure_raw_mask = 0u64;
+            let mut clear_pure_raw_mask = 0u64;
             for pi in 0..f.params.len().min(64) {
-                if ((cur_mask >> pi) & 1) == 0 {
+                let bit_live = ((cur_mask >> pi) & 1) != 0;
+                let scan_raw = !shell_only
+                    && sig.params.get(pi) == Some(&KirScalar::Ptr)
+                    && !sig.inout_indices.contains(&pi)
+                    && (raw_changed_prev || ((cur_pure_raw >> pi) & 1) != 0);
+                if !bit_live && !scan_raw {
                     continue;
                 }
                 let mut tainted_locals: BTreeSet<String> = BTreeSet::new();
                 let mut tainted_vals: BTreeSet<MirVal> = BTreeSet::new();
+                let mut tainted_raw_ptrs: BTreeSet<MirVal> = BTreeSet::new();
+                let mut tainted_raw_ptr_locals: BTreeSet<String> = BTreeSet::new();
                 tainted_locals.insert(f.params[pi].0.clone());
 
-                let mut safe = true;
+                let mut mutated_or_escaped = false;
+                let mut returns_raw_ptr = false;
                 let mut tchanged = true;
-                while tchanged && safe {
+                while tchanged && !(mutated_or_escaped && (shell_only || returns_raw_ptr)) {
                     tchanged = false;
                     'scan: for bb in &f.blocks {
                         for inst in &bb.insts {
+                            if let Some(ok) = super::borrow_release::step_raw_ptr_taint_inst(
+                                f, inst, sigs, val_ty_names, shell_only, &tainted_locals,
+                                &mut tainted_vals, &mut tainted_raw_ptrs, &mut tchanged,
+                            ) {
+                                if !ok {
+                                    mutated_or_escaped = true;
+                                    if shell_only || returns_raw_ptr {
+                                        break 'scan;
+                                    }
+                                }
+                                continue;
+                            }
                             match inst {
                                 MirInst::LoadLocal { dst, name, .. } => {
-                                    if tainted_locals.contains(name)
+                                    if tainted_raw_ptr_locals.contains(name) {
+                                        if tainted_raw_ptrs.insert(*dst) { tchanged = true; }
+                                        if tainted_vals.insert(*dst) { tchanged = true; }
+                                    } else if tainted_locals.contains(name)
                                         && is_ptr_like(*dst)
                                         && tainted_vals.insert(*dst)
                                     {
@@ -721,8 +764,13 @@ pub(crate) fn compute_params_non_escaping_ro(
                                 MirInst::StoreLocal { name, val } => {
                                     if tainted_vals.contains(val) {
                                         if inout_names.contains(name.as_str()) {
-                                            safe = false;
-                                            break 'scan;
+                                            mutated_or_escaped = true;
+                                            if shell_only || returns_raw_ptr { break 'scan; }
+                                        }
+                                        if tainted_raw_ptrs.contains(val)
+                                            && tainted_raw_ptr_locals.insert(name.clone())
+                                        {
+                                            tchanged = true;
                                         }
                                         if tainted_locals.insert(name.clone()) {
                                             tchanged = true;
@@ -757,41 +805,41 @@ pub(crate) fn compute_params_non_escaping_ro(
                                 }
                                 MirInst::StoreIndex { target, val, .. } => {
                                     if tainted_locals.contains(target) || tainted_vals.contains(val) {
-                                        safe = false;
-                                        break 'scan;
+                                        mutated_or_escaped = true;
+                                        if shell_only || returns_raw_ptr { break 'scan; }
                                     }
                                 }
                                 MirInst::FieldStore { target, val, .. } => {
                                     if tainted_vals.contains(target) || tainted_vals.contains(val) {
-                                        safe = false;
-                                        break 'scan;
+                                        mutated_or_escaped = true;
+                                        if shell_only || returns_raw_ptr { break 'scan; }
                                     }
                                 }
                                 MirInst::MemStore { ptr, val, .. } => {
                                     if tainted_vals.contains(ptr) || tainted_vals.contains(val) {
-                                        safe = false;
-                                        break 'scan;
+                                        mutated_or_escaped = true;
+                                        if shell_only || returns_raw_ptr { break 'scan; }
                                     }
                                 }
                                 MirInst::AllocRecord { fields, .. } => {
                                     // Embedding a borrowed param into an owned heap aggregate lets
                                     // the aggregate's drop/CoW graph decrement the field -> not RO.
                                     if fields.iter().any(|(_, fv)| tainted_vals.contains(fv)) {
-                                        safe = false;
-                                        break 'scan;
+                                        mutated_or_escaped = true;
+                                        if shell_only || returns_raw_ptr { break 'scan; }
                                     }
                                 }
                                 MirInst::AllocEnum { fields, .. } => {
                                     if fields.iter().any(|fv| tainted_vals.contains(fv)) {
-                                        safe = false;
-                                        break 'scan;
+                                        mutated_or_escaped = true;
+                                        if shell_only || returns_raw_ptr { break 'scan; }
                                     }
                                 }
                                 MirInst::AllocList { elems, .. }
                                 | MirInst::AllocTuple { elems, .. } => {
                                     if elems.iter().any(|ev| tainted_vals.contains(ev)) {
-                                        safe = false;
-                                        break 'scan;
+                                        mutated_or_escaped = true;
+                                        if shell_only || returns_raw_ptr { break 'scan; }
                                     }
                                 }
                                 MirInst::Call { dst, callee, args, .. } => {
@@ -819,8 +867,8 @@ pub(crate) fn compute_params_non_escaping_ro(
                                                 tchanged = true;
                                             }
                                         } else {
-                                            safe = false;
-                                            break 'scan;
+                                            mutated_or_escaped = true;
+                                            if shell_only || returns_raw_ptr { break 'scan; }
                                         }
                                     } else if !shell_only
                                         && callee == "__make_closure"
@@ -854,8 +902,8 @@ pub(crate) fn compute_params_non_escaping_ro(
                                     {
                                         // Read-only non-escaping builtin arg position.
                                     } else {
-                                        safe = false;
-                                        break 'scan;
+                                        mutated_or_escaped = true;
+                                        if shell_only || returns_raw_ptr { break 'scan; }
                                     }
                                 }
                                 MirInst::MethodCall {
@@ -875,8 +923,8 @@ pub(crate) fn compute_params_non_escaping_ro(
                                             .get(dst)
                                             .is_some_and(|ps| ps.iter().any(|(_, s)| tainted_locals.contains(s)))
                                     {
-                                        safe = false;
-                                        break 'scan;
+                                        mutated_or_escaped = true;
+                                        if shell_only || returns_raw_ptr { break 'scan; }
                                     }
                                     let recv_t = tainted_vals.contains(receiver);
                                     let arg_ts: Vec<usize> = args
@@ -915,18 +963,18 @@ pub(crate) fn compute_params_non_escaping_ro(
                                                 tchanged = true;
                                             }
                                         } else {
-                                            safe = false;
-                                            break 'scan;
+                                            mutated_or_escaped = true;
+                                            if shell_only || returns_raw_ptr { break 'scan; }
                                         }
                                     } else {
-                                        safe = false;
-                                        break 'scan;
+                                        mutated_or_escaped = true;
+                                        if shell_only || returns_raw_ptr { break 'scan; }
                                     }
                                 }
                                 MirInst::AddrOfLocal { name, .. } => {
                                     if tainted_locals.contains(name) {
-                                        safe = false;
-                                        break 'scan;
+                                        mutated_or_escaped = true;
+                                        if shell_only || returns_raw_ptr { break 'scan; }
                                     }
                                 }
                                 _ => {}
@@ -934,15 +982,21 @@ pub(crate) fn compute_params_non_escaping_ro(
                         }
                         match &bb.term {
                             MirTerminator::Return(Some(rv)) => {
-                                if tainted_vals.contains(rv) {
-                                    safe = false;
-                                    break 'scan;
+                                if tainted_raw_ptrs.contains(rv) {
+                                    returns_raw_ptr = true;
+                                    if shell_only || mutated_or_escaped { break 'scan; }
+                                } else if tainted_vals.contains(rv) {
+                                    mutated_or_escaped = true;
+                                    if shell_only || returns_raw_ptr { break 'scan; }
                                 }
                             }
                             MirTerminator::Jump { target, args } => {
                                 if let Some(tbb) = f.blocks.iter().find(|b| b.id == *target) {
                                     for (a, p) in args.iter().zip(tbb.params.iter()) {
-                                        if tainted_vals.contains(a)
+                                        if tainted_raw_ptrs.contains(a) {
+                                            if tainted_raw_ptrs.insert(p.val) { tchanged = true; }
+                                            if tainted_vals.insert(p.val) { tchanged = true; }
+                                        } else if tainted_vals.contains(a)
                                             && is_ptr_like(p.val)
                                             && tainted_vals.insert(p.val)
                                         {
@@ -961,7 +1015,10 @@ pub(crate) fn compute_params_non_escaping_ro(
                                 for (tgt, a_list) in [(*then_bb, then_args), (*else_bb, else_args)] {
                                     if let Some(tbb) = f.blocks.iter().find(|b| b.id == tgt) {
                                         for (a, p) in a_list.iter().zip(tbb.params.iter()) {
-                                            if tainted_vals.contains(a)
+                                            if tainted_raw_ptrs.contains(a) {
+                                                if tainted_raw_ptrs.insert(p.val) { tchanged = true; }
+                                                if tainted_vals.insert(p.val) { tchanged = true; }
+                                            } else if tainted_vals.contains(a)
                                                 && is_ptr_like(p.val)
                                                 && tainted_vals.insert(p.val)
                                             {
@@ -975,12 +1032,20 @@ pub(crate) fn compute_params_non_escaping_ro(
                         }
                     }
                 }
-                if !safe {
+                if (mutated_or_escaped || returns_raw_ptr) && bit_live {
                     clear_mask |= 1u64 << pi;
                 }
+                if !shell_only && returns_raw_ptr {
+                    add_raw_mask |= 1u64 << pi;
+                    if !mutated_or_escaped {
+                        set_pure_raw_mask |= 1u64 << pi;
+                    } else {
+                        clear_pure_raw_mask |= 1u64 << pi;
+                    }
+                }
             }
-            if clear_mask != 0 {
-                if let Some(sig_mut) = sigs.get_mut(&f.name) {
+            if let Some(sig_mut) = sigs.get_mut(&f.name) {
+                if clear_mask != 0 {
                     if shell_only {
                         sig_mut.shell_non_escaping_ro_mask &= !clear_mask;
                     } else {
@@ -988,8 +1053,25 @@ pub(crate) fn compute_params_non_escaping_ro(
                     }
                     changed = true;
                 }
+                if !shell_only {
+                    let new_raw = sig_mut.raw_ptr_return_param_mask | add_raw_mask;
+                    let new_pure =
+                        (sig_mut.pure_raw_ptr_return_mask | set_pure_raw_mask) & !clear_pure_raw_mask;
+                    if new_raw != sig_mut.raw_ptr_return_param_mask
+                        || new_pure != sig_mut.pure_raw_ptr_return_mask
+                    {
+                        sig_mut.raw_ptr_return_param_mask = new_raw;
+                        sig_mut.pure_raw_ptr_return_mask = new_pure;
+                        if new_raw != 0 {
+                            sig_mut.uses_borrowed_cow_params = true;
+                        }
+                        changed = true;
+                        raw_changed_this = true;
+                    }
+                }
             }
         }
+        raw_changed_prev = raw_changed_this;
     }
     }
 }
@@ -1105,63 +1187,7 @@ pub(crate) fn call_arg_aliases_inout(
     false
 }
 
-/// CFG-reachable block IDs from `f.blocks[0]`, stopping before unreachable post-trap terminators.
-pub(crate) fn compute_reachable_block_ids(f: &MirFunction) -> BTreeSet<BlockId> {
-    let mut reach = BTreeSet::new();
-    let Some(entry) = f.blocks.first() else {
-        return reach;
-    };
-    let by_id: BTreeMap<BlockId, &taut_mir::BasicBlock> =
-        f.blocks.iter().map(|b| (b.id, b)).collect();
-    let mut stack = vec![entry.id];
-    while let Some(bid) = stack.pop() {
-        if !reach.insert(bid) {
-            continue;
-        }
-        let Some(bb) = by_id.get(&bid) else {
-            continue;
-        };
-        if block_always_traps(bb) {
-            continue;
-        }
-        match &bb.term {
-            MirTerminator::Jump { target, .. } => stack.push(*target),
-            MirTerminator::Branch { then_bb, else_bb, .. } => {
-                stack.push(*then_bb);
-                stack.push(*else_bb);
-            }
-            _ => {}
-        }
-    }
-    reach
-}
-
-/// True if `bb` unconditionally traps before reaching `bb.term`.
-pub(crate) fn block_always_traps(bb: &taut_mir::BasicBlock) -> bool {
-    let mut const_false: BTreeSet<MirVal> = BTreeSet::new();
-    for inst in &bb.insts {
-        match inst {
-            MirInst::ConstBool { dst, val: false } => {
-                const_false.insert(*dst);
-            }
-            MirInst::Trap { .. } => return true,
-            MirInst::Unsupported { reason, .. }
-                if reason == "non-exhaustive match fallthrough" =>
-            {
-                return true;
-            }
-            MirInst::Call { callee, args, .. }
-                if callee == "__mir_assert"
-                    && args.len() == 1
-                    && const_false.contains(&args[0]) =>
-            {
-                return true;
-            }
-            _ => {}
-        }
-    }
-    false
-}
+pub(crate) use super::borrow_release::{block_always_traps, compute_reachable_block_ids};
 
 /// Fail-closed fixpoint identifying Taut functions whose every reachable `Return(Some(rv))`
 /// returns a freshly heap-allocated enum (`MirInst::AllocEnum`, forwarding call to another

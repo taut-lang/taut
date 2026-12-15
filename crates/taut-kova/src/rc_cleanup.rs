@@ -60,28 +60,7 @@ fn list_needs_custom_elem_drop(
         return list_needs_custom_elem_drop(e, flat_pod_enabled, layouts, unboxed_scalar_records);
     }
     if ebase == "Channel" || enorm_base == "Channel" {
-        return extract_generic_arg(e, "Channel", 0).is_some_and(|ce| {
-            let cs = ce.trim();
-            !matches!(
-                strip_type_generics(cs).as_str(),
-                "Int"
-                    | "Int8"
-                    | "Int16"
-                    | "Int32"
-                    | "Int64"
-                    | "UInt8"
-                    | "UInt16"
-                    | "UInt32"
-                    | "UInt64"
-                    | "Bool"
-                    | "Float"
-                    | "Float32"
-                    | "Float64"
-                    | "Char"
-                    | "Unit"
-                    | "()"
-            )
-        });
+        return super::stack_arrays::is_managed_channel_ty(e);
     }
     layouts.is_known_heap_record_or_enum(Some(e), unboxed_scalar_records)
         || layouts.is_known_heap_record_or_enum(Some(&enorm), unboxed_scalar_records)
@@ -677,6 +656,84 @@ pub(crate) struct FreshCowTempPlan {
     pub(crate) jump_edge_cow_drops: BTreeMap<BlockId, Vec<MirVal>>,
     /// Edge-specific drops on `Branch` (`then`, `else`) edges into multi-predecessor join blocks.
     pub(crate) branch_edge_cow_drops: BTreeMap<BlockId, (Vec<MirVal>, Vec<MirVal>)>,
+    /// Non-loop COW `BlockParam`s promoted to `+1` owned (via `pre_promoted` or
+    /// `compute_fresh_cow_temp_plan`); excluded from `rec_rc` borrow propagation so branch-local
+    /// records supplying retained children to promoted COW joins do not leak.
+    pub(crate) owned_block_params: BTreeSet<MirVal>,
+}
+
+/// Build `(val_def_bb, proj_parent, local_store_bbs)` to detect borrowed projections (`LoadIndex`,
+/// `FieldLoad`, `TupleLoad`, `EnumFieldLoad`) whose owning parent is defined in a block that does
+/// NOT dominate a join block `join_bb` (e.g. `if c { make_list()[0] } else { fallback }`).
+#[allow(clippy::type_complexity)]
+fn build_branch_borrowed_info(
+    f: &MirFunction,
+) -> (
+    BTreeMap<MirVal, BlockId>,
+    BTreeMap<MirVal, MirVal>,
+    BTreeMap<String, Vec<BlockId>>,
+) {
+    let mut val_def_bb: BTreeMap<MirVal, BlockId> = BTreeMap::new();
+    let mut proj_parent: BTreeMap<MirVal, MirVal> = BTreeMap::new();
+    let mut local_store_bbs: BTreeMap<String, Vec<BlockId>> = BTreeMap::new();
+    for bb in &f.blocks {
+        for bp in &bb.params {
+            val_def_bb.insert(bp.val, bb.id);
+        }
+        for inst in &bb.insts {
+            if let Some(d) = super::ssa_promote::inst_dst(inst) {
+                val_def_bb.insert(d, bb.id);
+            }
+            match inst {
+                MirInst::FieldLoad { dst, target, .. }
+                | MirInst::TupleLoad { dst, target, .. }
+                | MirInst::EnumFieldLoad { dst, target, .. }
+                | MirInst::LoadIndex { dst, target, .. } => {
+                    proj_parent.insert(*dst, *target);
+                }
+                MirInst::StoreLocal { name, .. } => {
+                    local_store_bbs.entry(name.clone()).or_default().push(bb.id);
+                }
+                _ => {}
+            }
+        }
+    }
+    (val_def_bb, proj_parent, local_store_bbs)
+}
+
+fn borrowed_child_escapes_dom(
+    start: MirVal,
+    join_bb: BlockId,
+    doms: &BTreeMap<BlockId, BTreeSet<BlockId>>,
+    val_def_bb: &BTreeMap<MirVal, BlockId>,
+    proj_parent: &BTreeMap<MirVal, MirVal>,
+    load_local_of: &BTreeMap<MirVal, String>,
+    local_store_bbs: &BTreeMap<String, Vec<BlockId>>,
+) -> bool {
+    let join_dom = doms.get(&join_bb);
+    let mut cur = start;
+    let mut seen: BTreeSet<MirVal> = BTreeSet::new();
+    while let Some(&p) = proj_parent.get(&cur) {
+        if !seen.insert(p) {
+            break;
+        }
+        if let Some(ln) = load_local_of.get(&p) {
+            if let Some(sbbs) = local_store_bbs.get(ln)
+                && !sbbs.is_empty()
+                && sbbs
+                    .iter()
+                    .all(|sb| join_dom.is_none_or(|d| !d.contains(sb)))
+            {
+                return true;
+            }
+        } else if let Some(&pdb) = val_def_bb.get(&p)
+            && join_dom.is_none_or(|d| !d.contains(&pdb))
+        {
+            return true;
+        }
+        cur = p;
+    }
+    false
 }
 
 #[derive(Debug, Default)]
@@ -838,6 +895,8 @@ pub(crate) fn promote_mixed_cow_block_params(
         .iter()
         .flat_map(|b| b.params.iter().map(|p| p.val))
         .collect();
+    let doms = super::borrow_release::compute_exact_dominators(f, &reachable);
+    let (val_def_bb, proj_parent, local_store_bbs) = build_branch_borrowed_info(f);
     let mut changed = true;
     while changed {
         changed = false;
@@ -892,7 +951,18 @@ pub(crate) fn promote_mixed_cow_block_params(
                         break;
                     }
                 }
-                if all_ok && any_fresh {
+                let any_branch_borrowed = borrowed_edges.iter().any(|&(_, _, a)| {
+                    borrowed_child_escapes_dom(
+                        a,
+                        bb.id,
+                        &doms,
+                        &val_def_bb,
+                        &proj_parent,
+                        &load_local_of,
+                        &local_store_bbs,
+                    )
+                });
+                if all_ok && (any_fresh || any_branch_borrowed) {
                     for (pbb, ekind, a) in borrowed_edges {
                         match ekind {
                             0 => {
@@ -980,11 +1050,16 @@ pub(crate) fn compute_fresh_cow_temp_plan(
 
     let mut immortal_vals: BTreeSet<MirVal> = BTreeSet::new();
     let mut cow_def_site: BTreeMap<MirVal, (BlockId, Option<usize>)> = BTreeMap::new();
+    let mut load_local_of: BTreeMap<MirVal, String> = BTreeMap::new();
     for (&bp, &bid) in &pre_promoted.promoted_bparams {
         cow_def_site.insert(bp, (bid, None));
+        plan.owned_block_params.insert(bp);
     }
     for bb in &f.blocks {
         for (ii, inst) in bb.insts.iter().enumerate() {
+            if let MirInst::LoadLocal { dst, name, .. } = inst {
+                load_local_of.insert(*dst, name.clone());
+            }
             if let MirInst::ConstText { dst, .. } = inst {
                 immortal_vals.insert(*dst);
                 continue;
@@ -1099,6 +1174,8 @@ pub(crate) fn compute_fresh_cow_temp_plan(
         .iter()
         .flat_map(|b| b.params.iter().map(|p| p.val))
         .collect();
+    let doms = super::borrow_release::compute_exact_dominators(f, &reachable);
+    let (val_def_bb, proj_parent, local_store_bbs) = build_branch_borrowed_info(f);
     // 3-phase stratified fixpoint (independent of `f.blocks` order):
     // - phase 0: promote purely-owned/immortal joins (0 borrowed edges) first, so nested inner
     //   match/if joins (higher BlockId) promote BEFORE outer joins (lower BlockId) visit them.
@@ -1160,7 +1237,18 @@ pub(crate) fn compute_fresh_cow_temp_plan(
                             break;
                         }
                     }
-                    if all_ok && any_fresh {
+                    let any_branch_borrowed = borrowed_edges.iter().any(|&(_, _, a)| {
+                        borrowed_child_escapes_dom(
+                            a,
+                            bb.id,
+                            &doms,
+                            &val_def_bb,
+                            &proj_parent,
+                            &load_local_of,
+                            &local_store_bbs,
+                        )
+                    });
+                    if all_ok && (any_fresh || any_branch_borrowed) {
                         for (pbb, ekind, a) in borrowed_edges {
                             match ekind {
                                 0 => {
@@ -1185,6 +1273,7 @@ pub(crate) fn compute_fresh_cow_temp_plan(
                         }
                         mvs_cow.val_borrowed_extract.remove(&bp.val);
                         cow_def_site.insert(bp.val, (bb.id, None));
+                        plan.owned_block_params.insert(bp.val);
                         bp_changed = true;
                     } else if all_ok && !any_fresh && borrowed_edges.is_empty() {
                         immortal_vals.insert(bp.val);
@@ -1391,6 +1480,8 @@ pub(crate) fn populate_graph_enum_descriptors(
                 let ft = fty.trim();
                 if let Some(ekey) = graph.enum_drop_key_for(Some(ft)) {
                     eslots.push((slot, ekey));
+                } else if graph.is_flat_shell_boxed_enum(Some(ft)) {
+                    tuple_slots.push((slot, FLAT_SHELL_DROP_KEY.to_string()));
                 } else if let Some(tkey) = canonical_tuple_drop_key(ft) {
                     if graph.descriptors.contains_key(&tkey) {
                         tuple_slots.push((slot, tkey));
@@ -1553,6 +1644,162 @@ pub(crate) fn populate_graph_enum_descriptors(
     }
 }
 
+/// Recursively resolve a custom element drop key for `List[raw_elem]`, ensuring pending tuple
+/// and enum drop descriptors are resolved BEFORE falling back to `FLAT_SHELL_DROP_KEY`.
+#[allow(clippy::too_many_arguments)]
+fn resolve_list_elem_drop_key(
+    raw_elem: &str,
+    enum_descs: &mut BTreeMap<String, EnumDropDescriptor>,
+    tuple_descs: &mut BTreeMap<String, RecordDropDescriptor>,
+    record_drop_graph: &RecordDropGraph,
+    layouts: &LayoutTables,
+    flat_pod_enabled: &BTreeSet<String>,
+    meta: Option<&KovaProgramMeta>,
+) -> Option<String> {
+    let e = raw_elem.trim();
+    let base = strip_type_generics(e);
+    let norm = normalize_drop_ty_name(e);
+    let norm_base = strip_type_generics(&norm);
+    if flat_pod_enabled.contains(e)
+        || flat_pod_enabled.contains(&base)
+        || flat_pod_enabled.contains(&norm)
+        || flat_pod_enabled.contains(&norm_base)
+    {
+        return None;
+    }
+    if let Some(desc) = record_drop_graph.descriptor_for(Some(e)) {
+        return Some(desc.canonical_name.clone());
+    }
+    if record_drop_graph.is_flat_shell_record(Some(e)) {
+        for cand in [e, base.as_str(), norm.as_str(), norm_base.as_str()] {
+            if record_drop_graph.flat_shell_records.contains(cand) {
+                return Some(cand.to_string());
+            }
+        }
+    }
+    if let Some(tkey) = resolve_or_insert_tuple_drop_descriptor(
+        enum_descs, tuple_descs, e, record_drop_graph, layouts, flat_pod_enabled, meta,
+    ) {
+        return Some(tkey);
+    }
+    if canonical_tuple_drop_key(e).is_some() {
+        return Some(FLAT_SHELL_DROP_KEY.to_string());
+    }
+    if let Some(inner_le) = extract_generic_arg(e, "List", 0) {
+        return resolve_list_elem_drop_key(
+            &inner_le, enum_descs, tuple_descs, record_drop_graph, layouts, flat_pod_enabled, meta,
+        )
+        .map(|ik| RecordDropGraph::list_drop_root_key(&ik));
+    }
+    if let Some(inner_ce) = extract_generic_arg(e, "Channel", 0) {
+        return resolve_chan_elem_drop_key(
+            &inner_ce, enum_descs, tuple_descs, record_drop_graph, layouts, flat_pod_enabled, meta,
+        )
+        .map(|ck| RecordDropGraph::chan_drop_root_key(&ck));
+    }
+    if let Some(ekey) = resolve_or_insert_enum_drop_descriptor(
+        enum_descs, tuple_descs, e, record_drop_graph, layouts, flat_pod_enabled, meta,
+    ) {
+        return Some(ekey);
+    }
+    if record_drop_graph.is_flat_shell_boxed_enum(Some(e)) {
+        return Some(FLAT_SHELL_DROP_KEY.to_string());
+    }
+    None
+}
+
+/// Recursively resolve a custom element drop key for `Channel[raw_elem]`, ensuring pending tuple
+/// and enum drop descriptors are resolved BEFORE falling back to `FLAT_SHELL_DROP_KEY`.
+#[allow(clippy::too_many_arguments)]
+fn resolve_chan_elem_drop_key(
+    raw_elem: &str,
+    enum_descs: &mut BTreeMap<String, EnumDropDescriptor>,
+    tuple_descs: &mut BTreeMap<String, RecordDropDescriptor>,
+    record_drop_graph: &RecordDropGraph,
+    layouts: &LayoutTables,
+    flat_pod_enabled: &BTreeSet<String>,
+    meta: Option<&KovaProgramMeta>,
+) -> Option<String> {
+    let e = raw_elem.trim();
+    if let Some(inner_le) = extract_generic_arg(e, "List", 0) {
+        if let Some(lek) = resolve_list_elem_drop_key(
+            &inner_le, enum_descs, tuple_descs, record_drop_graph, layouts, flat_pod_enabled, meta,
+        ) {
+            return Some(RecordDropGraph::list_drop_root_key(&lek));
+        }
+        return Some(super::drop_ir::COW_ELEM_DROP_KEY.to_string());
+    }
+    if let Some(inner_ce) = extract_generic_arg(e, "Channel", 0) {
+        if let Some(cek) = resolve_chan_elem_drop_key(
+            &inner_ce, enum_descs, tuple_descs, record_drop_graph, layouts, flat_pod_enabled, meta,
+        ) {
+            return Some(RecordDropGraph::chan_drop_root_key(&cek));
+        }
+        return Some(super::drop_ir::COW_ELEM_DROP_KEY.to_string());
+    }
+    if is_cow_rc_ty(Some(e), flat_pod_enabled, meta) {
+        return Some(super::drop_ir::COW_ELEM_DROP_KEY.to_string());
+    }
+    if let Some(desc) = record_drop_graph.descriptor_for(Some(e)) {
+        return Some(desc.canonical_name.clone());
+    }
+    if record_drop_graph.is_flat_shell_record(Some(e)) {
+        let base = strip_type_generics(e);
+        let norm = normalize_drop_ty_name(e);
+        let norm_base = strip_type_generics(&norm);
+        for cand in [e, base.as_str(), norm.as_str(), norm_base.as_str()] {
+            if record_drop_graph.flat_shell_records.contains(cand) {
+                return Some(cand.to_string());
+            }
+        }
+    }
+    if let Some(tkey) = resolve_or_insert_tuple_drop_descriptor(
+        enum_descs, tuple_descs, e, record_drop_graph, layouts, flat_pod_enabled, meta,
+    ) {
+        return Some(tkey);
+    }
+    if canonical_tuple_drop_key(e).is_some() {
+        return Some(FLAT_SHELL_DROP_KEY.to_string());
+    }
+    if let Some(ekey) = resolve_or_insert_enum_drop_descriptor(
+        enum_descs, tuple_descs, e, record_drop_graph, layouts, flat_pod_enabled, meta,
+    ) {
+        return Some(ekey);
+    }
+    if record_drop_graph.is_flat_shell_boxed_enum(Some(e)) {
+        return Some(FLAT_SHELL_DROP_KEY.to_string());
+    }
+    None
+}
+
+/// Resolve the drop kind for a COW-typed (`Text`, `Bytes`, `List[...]`, `Channel[...]`) field
+/// inside a tuple or enum descriptor.
+#[allow(clippy::too_many_arguments)]
+fn resolve_cow_field_drop_kind(
+    fts: &str,
+    enum_descs: &mut BTreeMap<String, EnumDropDescriptor>,
+    tuple_descs: &mut BTreeMap<String, RecordDropDescriptor>,
+    record_drop_graph: &RecordDropGraph,
+    layouts: &LayoutTables,
+    flat_pod_enabled: &BTreeSet<String>,
+    meta: Option<&KovaProgramMeta>,
+) -> EnumPayloadDropKind {
+    if let Some(le) = extract_generic_arg(fts, "List", 0) {
+        if let Some(ek) = resolve_list_elem_drop_key(
+            &le, enum_descs, tuple_descs, record_drop_graph, layouts, flat_pod_enabled, meta,
+        ) {
+            return EnumPayloadDropKind::ListRec(ek);
+        }
+    } else if let Some(ce) = extract_generic_arg(fts, "Channel", 0)
+        && let Some(ck) = resolve_chan_elem_drop_key(
+            &ce, enum_descs, tuple_descs, record_drop_graph, layouts, flat_pod_enabled, meta,
+        )
+    {
+        return EnumPayloadDropKind::Chan(ck);
+    }
+    EnumPayloadDropKind::Cow
+}
+
 /// Synthesize a `RecordDropDescriptor` for a heap tuple carrying any droppable elements
 /// (same word-slot layout `[elem0, elem1, ...]` with `ptr[-8]` pre-header as heap records).
 fn resolve_or_insert_tuple_drop_descriptor(
@@ -1579,36 +1826,12 @@ fn resolve_or_insert_tuple_drop_descriptor(
     for (slot, ety) in elems.iter().enumerate() {
         let ets = ety.trim();
         if is_cow_rc_ty(Some(ets), flat_pod_enabled, meta) {
-            if let Some(ek) = record_drop_graph.list_elem_rec_key(Some(ets), flat_pod_enabled) {
-                list_recs.push((slot, ek));
-            } else if let Some(ck) = record_drop_graph.chan_elem_drop_key(Some(ets), flat_pod_enabled) {
-                chans.push((slot, ck));
-            } else if let Some(ce) = extract_generic_arg(ets, "Channel", 0)
-                && let Some(ekey) = resolve_or_insert_enum_drop_descriptor(
-                    enum_descs,
-                    tuple_descs,
-                    ce.trim(),
-                    record_drop_graph,
-                    layouts,
-                    flat_pod_enabled,
-                    meta,
-                )
-            {
-                chans.push((slot, ekey));
-            } else if let Some(le) = extract_generic_arg(ets, "List", 0)
-                && let Some(ekey) = resolve_or_insert_enum_drop_descriptor(
-                    enum_descs,
-                    tuple_descs,
-                    le.trim(),
-                    record_drop_graph,
-                    layouts,
-                    flat_pod_enabled,
-                    meta,
-                )
-            {
-                list_recs.push((slot, ekey));
-            } else {
-                cows.push(slot);
+            match resolve_cow_field_drop_kind(
+                ets, enum_descs, tuple_descs, record_drop_graph, layouts, flat_pod_enabled, meta,
+            ) {
+                EnumPayloadDropKind::ListRec(ek) => list_recs.push((slot, ek)),
+                EnumPayloadDropKind::Chan(ck) => chans.push((slot, ck)),
+                _ => cows.push(slot),
             }
         } else if let Some(desc) = record_drop_graph.descriptor_for(Some(ets)) {
             nested.push((slot, desc.canonical_name.clone()));
@@ -1634,6 +1857,8 @@ fn resolve_or_insert_tuple_drop_descriptor(
             meta,
         ) {
             eslots.push((slot, ekey));
+        } else if record_drop_graph.is_flat_shell_boxed_enum(Some(ets)) {
+            nested.push((slot, FLAT_SHELL_DROP_KEY.to_string()));
         }
     }
     if cows.is_empty() && list_recs.is_empty() && chans.is_empty() && nested.is_empty() && eslots.is_empty() {
@@ -1741,37 +1966,13 @@ pub(crate) fn resolve_or_insert_enum_drop_descriptor(
         for (fi, fty) in flds.iter().enumerate() {
             let fts = fty.trim();
             if is_cow_rc_ty(Some(fts), flat_pod_enabled, meta) {
-                if let Some(ek) = record_drop_graph.list_elem_rec_key(Some(fts), flat_pod_enabled) {
-                    drops.push((fi, EnumPayloadDropKind::ListRec(ek)));
-                } else if let Some(ck) = record_drop_graph.chan_elem_drop_key(Some(fts), flat_pod_enabled) {
-                    drops.push((fi, EnumPayloadDropKind::Chan(ck)));
-                } else if let Some(ce) = extract_generic_arg(fts, "Channel", 0)
-                    && let Some(ekey) = resolve_or_insert_enum_drop_descriptor(
-                        enum_descs,
-                        tuple_descs,
-                        ce.trim(),
-                        record_drop_graph,
-                        layouts,
-                        flat_pod_enabled,
+                drops.push((
+                    fi,
+                    resolve_cow_field_drop_kind(
+                        fts, enum_descs, tuple_descs, record_drop_graph, layouts, flat_pod_enabled,
                         meta,
-                    )
-                {
-                    drops.push((fi, EnumPayloadDropKind::Chan(ekey)));
-                } else if let Some(elem) = extract_generic_arg(fts, "List", 0)
-                    && let Some(ekey) = resolve_or_insert_enum_drop_descriptor(
-                        enum_descs,
-                        tuple_descs,
-                        elem.trim(),
-                        record_drop_graph,
-                        layouts,
-                        flat_pod_enabled,
-                        meta,
-                    )
-                {
-                    drops.push((fi, EnumPayloadDropKind::ListRec(ekey)));
-                } else {
-                    drops.push((fi, EnumPayloadDropKind::Cow));
-                }
+                    ),
+                ));
             } else if let Some(desc) = record_drop_graph.descriptor_for(Some(fts)) {
                 drops.push((fi, EnumPayloadDropKind::Rec(desc.canonical_name.clone())));
             } else if let Some(tkey) = resolve_or_insert_tuple_drop_descriptor(
@@ -1796,6 +1997,8 @@ pub(crate) fn resolve_or_insert_enum_drop_descriptor(
                 meta,
             ) {
                 drops.push((fi, EnumPayloadDropKind::Enum(ekey)));
+            } else if record_drop_graph.is_flat_shell_boxed_enum(Some(fts)) {
+                drops.push((fi, EnumPayloadDropKind::Rec(FLAT_SHELL_DROP_KEY.to_string())));
             }
         }
         if !drops.is_empty() {

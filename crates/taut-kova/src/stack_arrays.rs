@@ -722,10 +722,46 @@ pub(crate) fn list_elem_is_boxed_heap_record(
     false
 }
 
-/// True iff `list_tn` is a nested `List[List[...]]` whose innermost element is a boxed heap
-/// record/enum/tuple (so the outer list has `rc_mask == 0` and its direct elements are `TautObj`
-/// lists that must be `rc_inc`'d when the outer list CoW-clones).
-fn list_elem_is_custom_drop_nested_list(
+/// True iff `ty` is `Channel[Elem]` where `Elem` is a managed/non-scalar type requiring
+/// custom `@__kova_drop_chan_*` teardown (so `List[Channel[Elem]]` keeps `rc_mask == 0`).
+pub(crate) fn is_managed_channel_ty(ty: &str) -> bool {
+    let t = ty.trim();
+    let base = strip_type_generics(t);
+    let norm = super::drop_ir::normalize_drop_ty_name(t);
+    let norm_base = strip_type_generics(&norm);
+    if base != "Channel" && norm_base != "Channel" {
+        return false;
+    }
+    extract_generic_arg(t, "Channel", 0)
+        .or_else(|| extract_generic_arg(&norm, "Channel", 0))
+        .is_some_and(|ce| {
+            !matches!(
+                strip_type_generics(ce.trim()).as_str(),
+                "Int"
+                    | "Int8"
+                    | "Int16"
+                    | "Int32"
+                    | "Int64"
+                    | "UInt8"
+                    | "UInt16"
+                    | "UInt32"
+                    | "UInt64"
+                    | "Bool"
+                    | "Float"
+                    | "Float32"
+                    | "Float64"
+                    | "Char"
+                    | "Unit"
+                    | "()"
+            )
+        })
+}
+
+/// True iff `list_tn` is a `List[...]` with `rc_mask == 0` whose direct elements are `TautObj`
+/// handles that must be `rc_inc`'d when the outer list slices, clones, extends, or CoW-clones:
+/// - `List[Channel[Managed]]` (custom channel drain drop)
+/// - `List[List[...[BoxedRec / BoxedEnum / Tuple / Channel[Managed]]]]` (nested custom-drop list)
+fn list_elem_is_custom_drop_taut_obj(
     list_tn: Option<&str>,
     flat_pod_enabled: &BTreeSet<String>,
     meta: Option<&super::prep::KovaProgramMeta>,
@@ -737,6 +773,9 @@ fn list_elem_is_custom_drop_nested_list(
         return false;
     };
     let mut cur = elem.trim().to_string();
+    if is_managed_channel_ty(&cur) {
+        return true;
+    }
     if strip_type_generics(&cur) != "List" {
         return false;
     }
@@ -746,6 +785,9 @@ fn list_elem_is_custom_drop_nested_list(
         }
         if let Some(inner) = extract_generic_arg(&cur, "List", 0) {
             cur = inner.trim().to_string();
+            if is_managed_channel_ty(&cur) {
+                return true;
+            }
             if strip_type_generics(&cur) != "List" {
                 return false;
             }
@@ -756,7 +798,8 @@ fn list_elem_is_custom_drop_nested_list(
 }
 
 /// Emit `call.void @kova_taut_mark_list_records_shared(vreg)` when `tn_opt` is a `List[Rec]`
-/// whose element record is a boxed heap record, preventing stale `ptr[-8] == 3` markers.
+/// whose element record is a boxed heap record, or `@kova_taut_mark_list_cows_shared(vreg)`
+/// when elements are custom-drop `TautObj`s (`Channel[Managed]` or nested custom-drop `List`).
 pub(crate) fn emit_mark_list_records_shared_if_needed(
     body_out: &mut String,
     extern_decls: &mut BTreeMap<String, String>,
@@ -773,7 +816,7 @@ pub(crate) fn emit_mark_list_records_shared_if_needed(
             "extern fn @kova_taut_mark_list_records_shared(ptr<as0>) -> () cc(c)".to_string(),
         );
         let _ = writeln!(body_out, "    call.void @kova_taut_mark_list_records_shared({})", vreg);
-    } else if list_elem_is_custom_drop_nested_list(tn_opt, flat_pod_enabled, meta) {
+    } else if list_elem_is_custom_drop_taut_obj(tn_opt, flat_pod_enabled, meta) {
         extern_decls.insert(
             "kova_taut_mark_list_cows_shared".to_string(),
             "extern fn @kova_taut_mark_list_cows_shared(ptr<as0>) -> () cc(c)".to_string(),
@@ -783,8 +826,8 @@ pub(crate) fn emit_mark_list_records_shared_if_needed(
 }
 
 /// Emit `call.void @kova_taut_mark_list_records_shared_if_shared(vreg)` right before a CoW-cloning
-/// mutation on a `List[BoxedRec]` whose `rc` may exceed 1, keeping read-only shared `List[BoxedRec]`
-/// elements (`hdr == 3`) unpoisoned so the last owner reclaims them at `rc == 1`.
+/// mutation on a `List[BoxedRec]` whose `rc` may exceed 1, or `@kova_taut_mark_list_cows_shared_if_shared`
+/// for custom-drop `TautObj` element lists (`List[Channel[Managed]]`, nested custom-drop `List`).
 pub(crate) fn emit_mark_list_records_shared_if_rc_shared(
     body_out: &mut String,
     extern_decls: &mut BTreeMap<String, String>,
@@ -805,7 +848,7 @@ pub(crate) fn emit_mark_list_records_shared_if_rc_shared(
             "    call.void @kova_taut_mark_list_records_shared_if_shared({})",
             vreg
         );
-    } else if list_elem_is_custom_drop_nested_list(tn_opt, flat_pod_enabled, meta) {
+    } else if list_elem_is_custom_drop_taut_obj(tn_opt, flat_pod_enabled, meta) {
         extern_decls.insert(
             "kova_taut_mark_list_cows_shared_if_shared".to_string(),
             "extern fn @kova_taut_mark_list_cows_shared_if_shared(ptr<as0>) -> () cc(c)".to_string(),

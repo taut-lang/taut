@@ -744,6 +744,8 @@ pub(crate) fn infer_func_types(
                                 merge_ty_name(&mut val_ty_names, *dst, "Bytes");
                             } else if matches!(callee.as_str(), "bytes_to_text" | "Text.from_int" | "Text.from_float" | "Text.from_byte" | "Text.from_cstr" | "int_to_text" | "float_to_text" | "f32_to_text" | "float_fmt_fixed" | "byte_to_text" | "int_fmt_radix") {
                                 merge_ty_name(&mut val_ty_names, *dst, "Text");
+                            } else if matches!(callee.as_str(), "bytes_ptr" | "__kova_bytes_data_ptr" | "text_cstr_ptr" | "__kova_text_cstr_ptr") {
+                                merge_ty_name(&mut val_ty_names, *dst, "Ptr[UInt8]");
                             }
                         } else if matches!(
                             callee.as_str(),

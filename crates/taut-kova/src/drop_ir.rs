@@ -128,6 +128,12 @@ pub(crate) struct RecordDropGraph {
     pub(crate) flat_shell_records: BTreeSet<String>,
     /// Non-POD enum drop descriptors (`__enum__<CanonicalTy>` -> `@__kova_drop_enum_<Key>`).
     pub(crate) enum_descriptors: BTreeMap<String, super::rc_cleanup::EnumDropDescriptor>,
+    /// Known boxed ADT enum base/short names (from `LayoutTables::boxed_enum_names`) so boxed
+    /// scalar-payload enums (`Option[Int]`, `Result[Int, Int]`, etc.) fall back to
+    /// `FLAT_SHELL_DROP_KEY` in `List[E]` & `Channel[E]` instead of leaking heap shells.
+    pub(crate) boxed_enum_names: BTreeSet<String>,
+    /// Integer/unit-only scalar types (from `LayoutTables::int_scalar_types`) excluded from boxed enum fallback.
+    pub(crate) int_scalar_types: BTreeSet<String>,
 }
 
 fn sanitize_drop_ident(raw: &str) -> String {
@@ -144,6 +150,20 @@ impl RecordDropGraph {
         unboxed_scalar_records: &BTreeSet<String>,
     ) -> Self {
         let mut graph = Self::default();
+        graph.boxed_enum_names = layouts.boxed_enum_names.clone();
+        graph.int_scalar_types = layouts.int_scalar_types.clone();
+        graph.descriptors.insert(
+            FLAT_SHELL_DROP_KEY.to_string(),
+            RecordDropDescriptor {
+                canonical_name: FLAT_SHELL_DROP_KEY.to_string(),
+                helper_name: "__kova_drop_flat_shell".to_string(),
+                cow_slots: Vec::new(),
+                list_rec_slots: Vec::new(),
+                chan_slots: Vec::new(),
+                nested_rec_slots: Vec::new(),
+                enum_slots: Vec::new(),
+            },
+        );
         let Some(m) = meta else {
             return graph;
         };
@@ -286,18 +306,6 @@ impl RecordDropGraph {
                 graph.flat_shell_records.insert(rname.clone());
             }
         }
-        graph.descriptors.insert(
-            FLAT_SHELL_DROP_KEY.to_string(),
-            RecordDropDescriptor {
-                canonical_name: FLAT_SHELL_DROP_KEY.to_string(),
-                helper_name: "__kova_drop_flat_shell".to_string(),
-                cow_slots: Vec::new(),
-                list_rec_slots: Vec::new(),
-                chan_slots: Vec::new(),
-                nested_rec_slots: Vec::new(),
-                enum_slots: Vec::new(),
-            },
-        );
         graph
     }
 
@@ -361,8 +369,12 @@ impl RecordDropGraph {
             } else {
                 Some(FLAT_SHELL_DROP_KEY.to_string())
             }
+        } else if let Some(ek) = self.enum_drop_key_for(Some(e)) {
+            Some(ek)
+        } else if self.is_flat_shell_boxed_enum(Some(e)) {
+            Some(FLAT_SHELL_DROP_KEY.to_string())
         } else {
-            self.enum_drop_key_for(Some(e))
+            None
         }
     }
 
@@ -406,9 +418,30 @@ impl RecordDropGraph {
             Some(Self::list_drop_root_key(&inner_ek))
         } else if let Some(cek) = self.chan_elem_drop_key(Some(e), flat_pod_enabled) {
             Some(Self::chan_drop_root_key(&cek))
+        } else if let Some(ek) = self.enum_drop_key_for(Some(e)) {
+            Some(ek)
+        } else if self.is_flat_shell_boxed_enum(Some(e)) {
+            Some(FLAT_SHELL_DROP_KEY.to_string())
         } else {
-            self.enum_drop_key_for(Some(e))
+            None
         }
+    }
+
+    /// True iff `ty_name` is a boxed heap ADT enum whose variants carry only scalar/non-droppable
+    /// payloads (e.g. `Option[Int]`, `Result[Int, Int]`), so its heap shell drops via `@__kova_drop_flat_shell`.
+    pub(crate) fn is_flat_shell_boxed_enum(&self, ty_name: Option<&str>) -> bool {
+        let Some(tn) = ty_name.map(str::trim) else {
+            return false;
+        };
+        if tn.is_empty() || self.enum_drop_key_for(Some(tn)).is_some() {
+            return false;
+        }
+        let norm = normalize_drop_ty_name(tn);
+        let base = strip_type_generics(&norm);
+        let short = base.rsplit('.').next().unwrap_or(&base);
+        !self.int_scalar_types.contains(&base)
+            && !self.int_scalar_types.contains(short)
+            && (self.boxed_enum_names.contains(&base) || self.boxed_enum_names.contains(short))
     }
 
     /// Returns the descriptor key (`canonical_name` or `FLAT_SHELL_DROP_KEY`) for a boxed record key.
@@ -1266,8 +1299,18 @@ pub(crate) fn build_kova_perceus_plan(
                         let rec_borrowed = !is_inout_a
                             && is_rec_enum_arg(*a)
                             && (!is_consuming_builtin(callee) || is_flat_val_copy_push);
+                        let is_non_consuming_builtin_arg =
+                            (matches!(callee.as_str(), "list_filled" | "List.filled") && ai == 1)
+                                || matches!(
+                                    super::borrow_release::classify_borrow_inst(inst),
+                                    Some(super::borrow_release::BorrowInstKind::RawPtrDerive {
+                                        parent,
+                                        ..
+                                    }) if parent == *a
+                                );
                         let ro = is_readonly_builtin_name(callee)
                             || super::reclaim::builtin_arg_is_non_escaping_ro(callee, ai)
+                            || is_non_consuming_builtin_arg
                             || (is_flat_val_copy_push && ai == 1)
                             || rec_borrowed
                             || (!is_inout_a
