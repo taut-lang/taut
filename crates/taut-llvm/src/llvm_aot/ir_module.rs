@@ -63,6 +63,34 @@ pub fn emit_llvm_ir_units_with_build_options(
     Ok(units)
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_MIR_MUTATOR: std::cell::RefCell<Option<Box<dyn FnMut(&mut taut_mir::MirProgram)>>> =
+        std::cell::RefCell::new(None);
+}
+
+#[cfg(test)]
+pub(super) struct TestMirMutatorGuard;
+
+#[cfg(test)]
+impl Drop for TestMirMutatorGuard {
+    fn drop(&mut self) {
+        TEST_MIR_MUTATOR.with(|cell| {
+            *cell.borrow_mut() = None;
+        });
+    }
+}
+
+#[cfg(test)]
+pub(super) fn install_test_mir_mutator<F: FnMut(&mut taut_mir::MirProgram) + 'static>(
+    f: F,
+) -> TestMirMutatorGuard {
+    TEST_MIR_MUTATOR.with(|cell| {
+        *cell.borrow_mut() = Some(Box::new(f));
+    });
+    TestMirMutatorGuard
+}
+
 fn emit_llvm_ir_units_inner(
     program: &Program,
     opts: &BuildOptions,
@@ -127,7 +155,18 @@ fn emit_llvm_ir_units_inner(
             .map(|m| m.hir.text_cmp_nodes.clone())
             .unwrap_or_default(),
     };
+    #[cfg(not(test))]
     let prepared_ssa_mir = taut_mir::lower_program_to_ssa_mir(program, &hints);
+    #[cfg(test)]
+    let prepared_ssa_mir = {
+        let mut mir = taut_mir::lower_program_to_ssa_mir(program, &hints);
+        TEST_MIR_MUTATOR.with(|cell| {
+            if let Some(ref mut f) = *cell.borrow_mut() {
+                f(&mut mir);
+            }
+        });
+        mir
+    };
     let effective_last_use_move_nodes = if last_use_move_nodes.is_empty() {
         taut_mir::collect_last_use_move_nodes(&prepared_ssa_mir)
     } else {

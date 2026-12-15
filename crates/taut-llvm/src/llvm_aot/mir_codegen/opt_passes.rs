@@ -908,6 +908,97 @@ pub(super) fn single_trap_chain(
     None
 }
 
+/// Computes a sound flow-insensitive over-approximation `(alias_vals, alias_slots)` of every SSA
+/// value and local slot that may hold a handle, RC projection, container, or raw pointer derived
+/// from `root_local` across all reachable blocks (including pre-existing `LoadLocal(root_local)`
+/// borrows, `BlockParam` merges, `AddrOfLocal`, container wraps, and `StoreLocal` copies).
+fn compute_local_alias_vals(
+    mfn: &MirFunction,
+    reachable: &[usize],
+    id_to_bi: &BTreeMap<u32, usize>,
+    types: &MirFnTypeTable,
+    root_local: &str,
+) -> (BTreeSet<MirVal>, BTreeSet<String>) {
+    let mut alias_slots: BTreeSet<String> = BTreeSet::new();
+    alias_slots.insert(root_local.to_string());
+    let mut alias_vals: BTreeSet<MirVal> = BTreeSet::new();
+
+    loop {
+        let mut changed = false;
+        for &bi in reachable {
+            let bb = &mfn.blocks[bi];
+            for inst in &bb.insts {
+                match inst {
+                    MirInst::LoadLocal { dst, name, .. }
+                    | MirInst::AddrOfLocal { dst, name, .. } => {
+                        if alias_slots.contains(name) && alias_vals.insert(*dst) {
+                            changed = true;
+                        }
+                    }
+                    MirInst::StoreLocal { name, val } => {
+                        if alias_vals.contains(val) && alias_slots.insert(name.clone()) {
+                            changed = true;
+                        }
+                    }
+                    MirInst::FieldLoad { dst, target, .. }
+                    | MirInst::LoadIndex { dst, target, .. }
+                    | MirInst::TupleLoad { dst, target, .. }
+                    | MirInst::EnumFieldLoad { dst, target, .. } => {
+                        if alias_vals.contains(target)
+                            && types.is_val_rc(*dst)
+                            && alias_vals.insert(*dst)
+                        {
+                            changed = true;
+                        }
+                    }
+                    MirInst::FieldStore { dst, .. }
+                    | MirInst::AllocRecord { dst, .. }
+                    | MirInst::AllocEnum { dst, .. }
+                    | MirInst::AllocTuple { dst, .. }
+                    | MirInst::AllocList { dst, .. } => {
+                        if taut_mir::verify::inst_uses(inst)
+                            .iter()
+                            .any(|u| alias_vals.contains(u))
+                            && alias_vals.insert(*dst)
+                        {
+                            changed = true;
+                        }
+                    }
+                    MirInst::Call { dst, .. }
+                    | MirInst::MethodCall { dst, .. }
+                    | MirInst::UnaryOp { dst, .. }
+                    | MirInst::BinOp { dst, .. }
+                    | MirInst::CastInt { dst, .. }
+                    | MirInst::MemLoad { dst, .. } => {
+                        if types.is_val_rc(*dst)
+                            && taut_mir::verify::inst_uses(inst)
+                                .iter()
+                                .any(|u| alias_vals.contains(u))
+                            && alias_vals.insert(*dst)
+                        {
+                            changed = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for (tgt, edge_args) in taut_mir::verify::terminator_edges(&bb.term) {
+                if let Some(&tbi) = id_to_bi.get(&tgt.0) {
+                    for (param, arg) in mfn.blocks[tbi].params.iter().zip(edge_args) {
+                        if alias_vals.contains(&arg) && alias_vals.insert(param.val) {
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    (alias_vals, alias_slots)
+}
+
 /// Identifies RC `FieldLoad` / `LoadIndex` leaves eligible for zero-CoW `@taut_rc_take_slot`:
 /// merges explicit `mfn.inout_move_out_loads` with lowered `__io_val_*`/`__rmw_val_*` RMW
 /// temporaries while strictly enforcing the Zero-Hole-Observation Invariant.
@@ -1029,6 +1120,8 @@ fn find_rmw_move_out_loads(
         .map(|(i, b)| (b.id.0, i))
         .collect();
     let single_trap_pred = compute_single_trap_preds(mfn, reachable);
+    let mut root_alias_cache: BTreeMap<String, (BTreeSet<MirVal>, BTreeSet<String>)> =
+        BTreeMap::new();
 
     for &bi in reachable {
         let bb = &mfn.blocks[bi];
@@ -1477,7 +1570,7 @@ fn find_rmw_move_out_loads(
                     continue;
                 };
                 // Must be stored straight back to `root_local.field` in `bb` right after `i_call`.
-                let mut found_wb: Option<(usize, usize)> = None;
+                let mut found_wb: Option<(usize, usize, usize)> = None;
                 for (i_wb, winst) in bb.insts.iter().enumerate().skip(i_call + 1) {
                     if let MirInst::FieldStore {
                         dst: fs_dst,
@@ -1489,22 +1582,32 @@ fn find_rmw_move_out_loads(
                         && *wb_v == *call_dst
                         && let Some(&i_wb_root) = def_idx.get(wb_t)
                         && matches!(&bb.insts[i_wb_root], MirInst::LoadLocal { name: ln, .. } if ln == root_local)
-                        && bb.insts[i_wb + 1..].iter().take(2).any(|si| {
+                        && let Some(rel_store) = bb.insts[i_wb + 1..].iter().take(2).position(|si| {
                             matches!(si, MirInst::StoreLocal { name: sn, val: sv } if sn == root_local && *sv == *fs_dst)
                         })
                     {
-                        found_wb = Some((i_wb_root, i_wb));
+                        found_wb = Some((i_wb_root, i_wb, i_wb + 1 + rel_store));
                         break;
                     }
                 }
-                let Some((i_wb_root, i_wb)) = found_wb else {
+                let Some((i_wb_root, i_wb, i_wb_store)) = found_wb else {
                     continue;
                 };
                 // Zero-Hole-Observation safety: no instruction strictly between `(load_bi, i_load)`
-                // and `(bi, i_wb)` (except the writeback's own `LoadLocal(root_local)` at `i_wb_root`
-                // and `i_call` itself) may observe, alias, or mutate `root_local` (or reuse `target`)!
+                // and `(bi, i_wb_store)` (except `i_wb_root`, `i_call`, and `i_wb` itself) may
+                // observe, alias, or mutate `root_local` — including via ANY pre-existing borrowed
+                // SSA alias (`a = LoadLocal(root_local)` defined earlier, `BlockParam`, RC projection,
+                // container wrap, or `StoreLocal` copy)!
+                let (alias_vals, alias_slots) = root_alias_cache
+                    .entry(root_local.clone())
+                    .or_insert_with(|| {
+                        compute_local_alias_vals(mfn, reachable, &id_to_bi, types, root_local)
+                    });
                 let check_intervening = |cand_inst: &MirInst| -> bool {
-                    if taut_mir::verify::inst_uses(cand_inst).contains(target) {
+                    if taut_mir::verify::inst_uses(cand_inst)
+                        .iter()
+                        .any(|u| u == target || alias_vals.contains(u))
+                    {
                         return false;
                     }
                     match cand_inst {
@@ -1513,12 +1616,18 @@ fn find_rmw_move_out_loads(
                         | MirInst::AddrOfLocal { name, .. }
                         | MirInst::DropLocal { name }
                         | MirInst::StoreIndex { target: name, .. }
-                            if name == root_local =>
+                        | MirInst::RcMove { var: name, .. }
+                            if name == root_local || alias_slots.contains(name) =>
                         {
                             false
                         }
-                        MirInst::Call { .. } | MirInst::MethodCall { .. } => {
-                            // Reject any intervening call (e.g. `push(b.xs, replace_buf(b))`!).
+                        MirInst::Call { .. }
+                        | MirInst::MethodCall { .. }
+                        | MirInst::MemLoad { .. }
+                        | MirInst::MemStore { .. }
+                        | MirInst::Unsupported { .. } => {
+                            // Reject any intervening call, raw memory access, or unsupported op
+                            // (e.g. `push(b.xs, replace_buf(b))`!).
                             false
                         }
                         _ => true,
@@ -1554,16 +1663,38 @@ fn find_rmw_move_out_loads(
                             }
                         }
                         if ci_pos + 1 < chain.len()
-                            && matches!(&cbb.term, MirTerminator::Branch { cond, .. } if cond == target)
+                            && let MirTerminator::Branch {
+                                cond,
+                                then_args,
+                                else_args,
+                                ..
+                            } = &cbb.term
+                            && (cond == target
+                                || alias_vals.contains(cond)
+                                || then_args
+                                    .iter()
+                                    .chain(else_args.iter())
+                                    .any(|u| u == target || alias_vals.contains(u)))
                         {
                             safe = false;
                             break 'chain_check;
                         }
                     }
                 }
+                if safe {
+                    for k in (i_wb + 1)..i_wb_store {
+                        if !check_intervening(&bb.insts[k]) {
+                            safe = false;
+                            break;
+                        }
+                    }
+                }
                 if safe
                     && !args[1..].iter().any(|a| {
-                        val_local_origin.get(a).map(String::as_str) == Some(root_local.as_str())
+                        a == target
+                            || alias_vals.contains(a)
+                            || val_local_origin.get(a).map(String::as_str)
+                                == Some(root_local.as_str())
                     })
                 {
                     out.insert(leaf_val, Vec::new());
