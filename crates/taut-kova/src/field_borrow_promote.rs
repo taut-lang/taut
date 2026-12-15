@@ -882,7 +882,8 @@ pub(crate) fn promote_conflicting_cow_field_loads(
                 if let MirInst::StoreLocal { name, val } = inst
                     && (name.starts_with("__mir_inout")
                         || name.starts_with("__mir_rmw_")
-                        || name.starts_with("__io_val_"))
+                        || name.starts_with("__io_val_")
+                        || name.starts_with("__rmw_val_"))
                     && let Some(ow) = root_local_of.get(val)
                 {
                     slot_root_owners
@@ -898,13 +899,23 @@ pub(crate) fn promote_conflicting_cow_field_loads(
                           bi: usize,
                           ii: usize,
                           inc_at: bool| {
-            if parent_seeds.contains_key(sn) {
-                hazards.entry(sn.to_string()).or_default().push((bi, ii, inc_at));
-            }
-            if let Some(ows) = slot_root_owners.get(sn) {
-                for ow in ows {
-                    if parent_seeds.contains_key(ow) {
-                        hazards.entry(ow.clone()).or_default().push((bi, ii, inc_at));
+            let mut visited: BTreeSet<&str> = BTreeSet::new();
+            let mut stk: Vec<&str> = vec![sn];
+            while let Some(cur) = stk.pop() {
+                if !visited.insert(cur) {
+                    continue;
+                }
+                if parent_seeds.contains_key(cur) {
+                    hazards
+                        .entry(cur.to_string())
+                        .or_default()
+                        .push((bi, ii, inc_at));
+                }
+                if let Some(ows) = slot_root_owners.get(cur) {
+                    for ow in ows {
+                        if !visited.contains(ow.as_str()) {
+                            stk.push(ow.as_str());
+                        }
                     }
                 }
             }

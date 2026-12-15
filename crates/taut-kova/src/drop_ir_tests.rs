@@ -573,4 +573,130 @@ fn codex_r6_multi_field_store_chain_swap_and_suppressed_reclaim_guards() {
         "raw-ptr derived from FieldLoad(r, buf) across StoreLocal->LoadLocal->__mir_to_int->Add MUST promote MirVal(21): {:?}",
         raw_mvs_cow.promoted_cow_field_loads
     );
+
+    // (F) Codex R9 #1: 2-hop temporary-slot chain (`__io_val_2 -> __mir_inout_1 -> o`) mutating
+    //     a nested place while a COW `FieldLoad` rooted at `o` stays live MUST transitively
+    //     resolve to `o` and promote the `o`-rooted COW `FieldLoad`!
+    let mut layouts_nested = LayoutTables::default();
+    layouts_nested.record_fields.insert(
+        "Outer".to_string(),
+        vec![("mid".to_string(), "Mid".to_string())],
+    );
+    layouts_nested.record_fields.insert(
+        "Mid".to_string(),
+        vec![("leaf".to_string(), "Leaf".to_string())],
+    );
+    layouts_nested.record_fields.insert(
+        "Leaf".to_string(),
+        vec![("tag".to_string(), "Text".to_string())],
+    );
+    let mut f_2hop = mk_fn(
+        "f_2hop_inout_chain",
+        vec![
+            MirInst::LoadLocal {
+                dst: MirVal(30),
+                name: "o".to_string(),
+                ty: MirType::Any,
+                is_last_use_move: false,
+                node_id: taut_syntax::NodeId(0),
+            },
+            MirInst::FieldLoad {
+                dst: MirVal(31),
+                target: MirVal(30),
+                field: "mid".to_string(),
+                ty: MirType::Any,
+            },
+            MirInst::FieldLoad {
+                dst: MirVal(32),
+                target: MirVal(31),
+                field: "leaf".to_string(),
+                ty: MirType::Any,
+            },
+            MirInst::FieldLoad {
+                dst: MirVal(33),
+                target: MirVal(32),
+                field: "tag".to_string(),
+                ty: MirType::Any,
+            },
+            // Hop 1: `__mir_inout_1 <- o.mid`
+            MirInst::StoreLocal {
+                name: "__mir_inout_1".to_string(),
+                val: MirVal(31),
+            },
+            MirInst::LoadLocal {
+                dst: MirVal(34),
+                name: "__mir_inout_1".to_string(),
+                ty: MirType::Any,
+                is_last_use_move: false,
+                node_id: taut_syntax::NodeId(0),
+            },
+            MirInst::FieldLoad {
+                dst: MirVal(35),
+                target: MirVal(34),
+                field: "leaf".to_string(),
+                ty: MirType::Any,
+            },
+            // Hop 2: `__io_val_2 <- __mir_inout_1.leaf`
+            MirInst::StoreLocal {
+                name: "__io_val_2".to_string(),
+                val: MirVal(35),
+            },
+            MirInst::LoadLocal {
+                dst: MirVal(36),
+                name: "__io_val_2".to_string(),
+                ty: MirType::Any,
+                is_last_use_move: false,
+                node_id: taut_syntax::NodeId(0),
+            },
+            // Call mutates `__io_val_2` via `call_inout_writebacks` while `%33` (`o.mid.leaf.tag`) is live!
+            MirInst::Call {
+                dst: MirVal(37),
+                callee: "replace_leaf".to_string(),
+                args: vec![MirVal(36)],
+                ty: MirType::Unit,
+            },
+            MirInst::Call {
+                dst: MirVal(38),
+                callee: "use_tag".to_string(),
+                args: vec![MirVal(33)],
+                ty: MirType::Unit,
+            },
+        ],
+    );
+    f_2hop
+        .call_inout_writebacks
+        .insert(MirVal(37), vec![(0, "__io_val_2".to_string())]);
+    let mut hop_val_tys = BTreeMap::new();
+    let mut hop_val_ty_names = BTreeMap::new();
+    for (v, tn) in [
+        (30u32, "Outer"),
+        (31, "Mid"),
+        (32, "Leaf"),
+        (33, "Text"),
+        (34, "Mid"),
+        (35, "Leaf"),
+        (36, "Leaf"),
+    ] {
+        hop_val_tys.insert(MirVal(v), KirScalar::Ptr);
+        hop_val_ty_names.insert(MirVal(v), tn.to_string());
+    }
+    let mut hop_local_ty_names = BTreeMap::new();
+    hop_local_ty_names.insert("o".to_string(), "Outer".to_string());
+    let mut hop_origin = BTreeMap::new();
+    hop_origin.insert(MirVal(30), "o".to_string());
+    hop_origin.insert(MirVal(34), "__mir_inout_1".to_string());
+    hop_origin.insert(MirVal(36), "__io_val_2".to_string());
+    let mut hop_mvs_cow = MvsCowInfo::default();
+    hop_mvs_cow.val_borrowed_extract.insert(MirVal(33));
+    crate::record_cow::promote_conflicting_cow_field_loads(
+        &f_2hop, &layouts_nested, &sigs, &hop_val_tys, &hop_val_ty_names, &hop_local_ty_names,
+        &hop_origin, &empty_set, &empty_set, &empty_strs, &BTreeMap::new(), &mut hop_mvs_cow,
+        &empty_strs, None, true,
+    );
+    assert!(
+        hop_mvs_cow.promoted_cow_field_loads.contains(&MirVal(33))
+            && !hop_mvs_cow.val_borrowed_extract.contains(&MirVal(33)),
+        "2-hop temp-slot chain `__io_val_2 -> __mir_inout_1 -> o` MUST transitively promote o-rooted FieldLoad MirVal(33): {:?}",
+        hop_mvs_cow.promoted_cow_field_loads
+    );
 }
