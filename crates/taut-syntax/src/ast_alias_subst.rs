@@ -353,61 +353,94 @@ impl SubstState {
     }
 }
 
-fn rename_type_expr(
-    ty: &TypeExpr,
-    alpha_renames: &BTreeMap<String, String>,
-    in_generic_arg: bool,
-) -> TypeExpr {
-    if alpha_renames.is_empty() {
-        return ty.clone();
+fn subst_type_expr_const(ty: &TypeExpr, map: &BTreeMap<String, Expr>) -> Option<TypeExpr> {
+    if map.is_empty() {
+        return Some(ty.clone());
     }
     if let Some((key, val)) = ty.as_named_arg() {
-        return TypeExpr::named_arg(
+        return Some(TypeExpr::named_arg(
             key.to_string(),
-            rename_type_expr(val, alpha_renames, true),
+            subst_type_expr_const(val, map)?,
             ty.span(),
-        );
+        ));
     }
     match ty {
         TypeExpr::Named { name, version, args, span } => {
-            if in_generic_arg
-                && args.is_empty()
-                && let Some(fresh) = alpha_renames.get(name)
-            {
-                return TypeExpr::Named {
-                    name: fresh.clone(),
+            if let Some(rep) = map.get(name) {
+                if !args.is_empty() {
+                    return None;
+                }
+                let new_name = match &rep.kind {
+                    ExprKind::Ident(s) => s.clone(),
+                    ExprKind::Int(n) => n.to_string(),
+                    ExprKind::Unary { op: UnOp::Neg, expr: inner }
+                        if matches!(inner.kind, ExprKind::Int(_)) =>
+                    {
+                        let ExprKind::Int(n) = inner.kind else { unreachable!() };
+                        format!("-{}", n)
+                    }
+                    _ => return None,
+                };
+                return Some(TypeExpr::Named {
+                    name: new_name,
                     version: version.clone(),
                     args: Vec::new(),
                     span: *span,
-                };
+                });
             }
-            TypeExpr::Named {
+            let mut new_args = Vec::with_capacity(args.len());
+            for a in args {
+                new_args.push(subst_type_expr_const(a, map)?);
+            }
+            Some(TypeExpr::Named {
                 name: name.clone(),
                 version: version.clone(),
-                args: args.iter().map(|a| rename_type_expr(a, alpha_renames, true)).collect(),
+                args: new_args,
                 span: *span,
-            }
+            })
         }
-        TypeExpr::Dyn { interface, args, span } => TypeExpr::Dyn {
-            interface: interface.clone(),
-            args: args.iter().map(|a| rename_type_expr(a, alpha_renames, true)).collect(),
-            span: *span,
-        },
-        TypeExpr::Tuple(ts, span) => TypeExpr::Tuple(
-            ts.iter().map(|t| rename_type_expr(t, alpha_renames, false)).collect(),
-            *span,
-        ),
-        TypeExpr::Fn { params, ret, effects, span } => TypeExpr::Fn {
-            params: params.iter().map(|p| rename_type_expr(p, alpha_renames, false)).collect(),
-            ret: ret.as_ref().map(|r| Box::new(rename_type_expr(r, alpha_renames, false))),
-            effects: effects.clone(),
-            span: *span,
-        },
-        TypeExpr::Array { elem, len, span } => TypeExpr::Array {
-            elem: Box::new(rename_type_expr(elem, alpha_renames, false)),
+        TypeExpr::Dyn { interface, args, span } => {
+            if map.contains_key(interface) {
+                return None;
+            }
+            let mut new_args = Vec::with_capacity(args.len());
+            for a in args {
+                new_args.push(subst_type_expr_const(a, map)?);
+            }
+            Some(TypeExpr::Dyn {
+                interface: interface.clone(),
+                args: new_args,
+                span: *span,
+            })
+        }
+        TypeExpr::Tuple(ts, span) => {
+            let mut out = Vec::with_capacity(ts.len());
+            for t in ts {
+                out.push(subst_type_expr_const(t, map)?);
+            }
+            Some(TypeExpr::Tuple(out, *span))
+        }
+        TypeExpr::Fn { params, ret, effects, span } => {
+            let mut new_params = Vec::with_capacity(params.len());
+            for p in params {
+                new_params.push(subst_type_expr_const(p, map)?);
+            }
+            let new_ret = match ret {
+                Some(r) => Some(Box::new(subst_type_expr_const(r, map)?)),
+                None => None,
+            };
+            Some(TypeExpr::Fn {
+                params: new_params,
+                ret: new_ret,
+                effects: effects.clone(),
+                span: *span,
+            })
+        }
+        TypeExpr::Array { elem, len, span } => Some(TypeExpr::Array {
+            elem: Box::new(subst_type_expr_const(elem, map)?),
             len: *len,
             span: *span,
-        },
+        }),
     }
 }
 
@@ -1107,12 +1140,13 @@ fn subst_expr(expr: &Expr, state: &SubstState, ctx: &mut AlphaCtx) -> Option<Exp
             if matches!(&e.kind, ExprKind::Ident(s) if state.alpha_renames.contains_key(s)) {
                 return None;
             }
+            let mut new_type_args = Vec::with_capacity(type_args.len());
+            for ta in type_args {
+                new_type_args.push(subst_type_expr_const(ta, &state.map)?);
+            }
             ExprKind::GenericInst {
                 expr: Box::new(subst_expr(e, state, ctx)?),
-                type_args: type_args
-                    .iter()
-                    .map(|ta| rename_type_expr(ta, &state.alpha_renames, true))
-                    .collect(),
+                type_args: new_type_args,
             }
         }
         ExprKind::Field { target, field } => ExprKind::Field {
@@ -1125,11 +1159,11 @@ fn subst_expr(expr: &Expr, state: &SubstState, ctx: &mut AlphaCtx) -> Option<Exp
         },
         ExprKind::Cast { expr: e, ty } => ExprKind::Cast {
             expr: Box::new(subst_expr(e, state, ctx)?),
-            ty: rename_type_expr(ty, &state.alpha_renames, false),
+            ty: subst_type_expr_const(ty, &state.map)?,
         },
         ExprKind::TryCast { expr: e, ty } => ExprKind::TryCast {
             expr: Box::new(subst_expr(e, state, ctx)?),
-            ty: rename_type_expr(ty, &state.alpha_renames, false),
+            ty: subst_type_expr_const(ty, &state.map)?,
         },
         ExprKind::Old(e) => ExprKind::Old(Box::new(subst_expr(e, state, ctx)?)),
         ExprKind::Try(e) => ExprKind::Try(Box::new(subst_expr(e, state, ctx)?)),
@@ -1221,29 +1255,31 @@ fn subst_expr(expr: &Expr, state: &SubstState, ctx: &mut AlphaCtx) -> Option<Exp
             let raw_names: Vec<String> = params.iter().map(|p| p.name.clone()).collect();
             let mut l_state = state.clone();
             let new_names = l_state.bind_positional(&raw_names, expr.span, ctx);
-            let new_params: Vec<LambdaParam> = params
-                .iter()
-                .zip(new_names)
-                .map(|(p, name)| LambdaParam {
-                    name,
-                    ty: p.ty.as_ref().map(|t| rename_type_expr(t, &state.alpha_renames, false)),
-                    span: p.span,
-                })
-                .collect();
+            let mut new_params = Vec::with_capacity(params.len());
+            for (p, name) in params.iter().zip(new_names) {
+                let nty = match &p.ty {
+                    Some(t) => Some(subst_type_expr_const(t, &state.map)?),
+                    None => None,
+                };
+                new_params.push(LambdaParam { name, ty: nty, span: p.span });
+            }
+            let new_ret_ty = match ret_ty {
+                Some(t) => Some(subst_type_expr_const(t, &state.map)?),
+                None => None,
+            };
             ExprKind::Lambda {
                 params: new_params,
-                ret_ty: ret_ty
-                    .as_ref()
-                    .map(|t| rename_type_expr(t, &state.alpha_renames, false)),
+                ret_ty: new_ret_ty,
                 body: Box::new(subst_expr(body, &l_state, ctx)?),
             }
         }
         ExprKind::Quantifier { is_forall, var, var_ty, triggers, lo, hi, body } => {
             let nlo = subst_expr(lo, state, ctx)?;
             let nhi = subst_expr(hi, state, ctx)?;
-            let new_var_ty = var_ty
-                .as_deref()
-                .map(|t| Box::new(rename_type_expr(t, &state.alpha_renames, false)));
+            let new_var_ty = match var_ty.as_deref() {
+                Some(t) => Some(Box::new(subst_type_expr_const(t, &state.map)?)),
+                None => None,
+            };
             let mut q_state = state.clone();
             let new_var = q_state.bind_one(var, expr.span, ctx);
             let mut new_triggers = Vec::with_capacity(triggers.len());
@@ -1307,17 +1343,19 @@ fn subst_block(b: &Block, state: &SubstState, ctx: &mut AlphaCtx) -> Option<Bloc
     for s in &b.stmts {
         let ns = match s {
             Stmt::Let { name, ty, value, is_mut, span } => {
-                let nty = ty
-                    .as_ref()
-                    .map(|t| rename_type_expr(t, &inner.alpha_renames, false));
+                let nty = match ty {
+                    Some(t) => Some(subst_type_expr_const(t, &inner.map)?),
+                    None => None,
+                };
                 let nv = subst_expr(value, &inner, ctx)?;
                 let new_name = inner.bind_one(name, *span, ctx);
                 Stmt::Let { name: new_name, ty: nty, value: nv, is_mut: *is_mut, span: *span }
             }
             Stmt::LetTuple { names, ty, value, is_mut, span } => {
-                let nty = ty
-                    .as_ref()
-                    .map(|t| rename_type_expr(t, &inner.alpha_renames, false));
+                let nty = match ty {
+                    Some(t) => Some(subst_type_expr_const(t, &inner.map)?),
+                    None => None,
+                };
                 let nv = subst_expr(value, &inner, ctx)?;
                 let new_names = inner.bind_positional(names, *span, ctx);
                 Stmt::LetTuple { names: new_names, ty: nty, value: nv, is_mut: *is_mut, span: *span }

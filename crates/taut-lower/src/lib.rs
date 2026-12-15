@@ -165,4 +165,34 @@ pub fn run_def58() Int {
         // (-1) + (-2) + 9 + 5 + 3 + 7 + 11 + 13 + 17 + (-1) + 23 + (29 + 31) + 1 = 145
         assert_eq!(res, MirValue::Int(145));
     }
+
+    #[test]
+    fn r30_generic_alias_refinement_try_cast_collects_inner_predicates() {
+        let src = r#"
+pub type Id[T] = T
+pub type Positive = Int where self > 0
+
+pub fn check_cast(x Int) Int {
+    match x as? Id[Positive] {
+        Ok(v) => v,
+        Err(_) => -999,
+    }
+}
+
+pub fn run_test() Int {
+    let bad = check_cast(-1)
+    let ok = check_cast(7)
+    bad * 10 + ok
+}
+"#;
+        let prog = taut_syntax::parse(src).expect("parse r30 cast");
+        let lowered = lower_interfaces::prepare_program_for_codegen(&prog)
+            .expect("prepare_program_for_codegen")
+            .program;
+        let mir = lower_program_to_ssa_mir(&lowered, &MirProofHints::default());
+        verify_mir_program(&mir).expect("lowered r30 cast MIR must pass verifier");
+        let res = eval_mir_fn(&mir, "run_test", &[]).expect("eval r30 cast");
+        // (-1) as? Id[Positive] MUST fail at runtime (-999), while 7 MUST succeed (7)!
+        assert_eq!(res, MirValue::Int(-999 * 10 + 7));
+    }
 }

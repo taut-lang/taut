@@ -211,7 +211,7 @@ impl LowerCtx {
 
     pub(super) fn resolve_alias(&self, ty: &TypeExpr) -> TypeExpr {
         let mut cur = ty.clone();
-        for _ in 0..8 {
+        for _ in 0..16 {
             if let TypeExpr::Named { name, args, .. } = &cur {
                 if let Some(ta) = self.type_aliases.get(name) {
                     cur = instantiate_alias_base(ta, args);

@@ -893,6 +893,29 @@ impl ComptimeContext {
             .collect()
     }
 
+    fn unwrap_alias_chain_for_subtype(&self, ty: &TypeExpr) -> Option<(TypeExpr, Vec<Expr>)> {
+        let mut cur = ty.clone();
+        let mut preds = Vec::new();
+        for _ in 0..16 {
+            let TypeExpr::Named { name, args, .. } = &cur else {
+                return Some((cur, preds));
+            };
+            let Some(alias) = self.aliases.get(name) else {
+                return Some((cur, preds));
+            };
+            if alias.predicate.is_some() {
+                let p = crate::instantiate_alias_predicate(alias, args)?;
+                preds.push(p);
+            }
+            cur = crate::instantiate_alias_base(alias, args);
+        }
+        if matches!(&cur, TypeExpr::Named { name, .. } if self.aliases.contains_key(name)) {
+            None
+        } else {
+            Some((cur, preds))
+        }
+    }
+
     /// Compile-time refinement subtype check `is_subtype[S, T]()`:
     /// returns `true` when `S == T`, or `T` is the unconstrained base of `S`,
     /// or both `S` and `T` have statically bounded integer intervals with `[S.min, S.max] ⊆ [T.min, T.max]`.
@@ -902,55 +925,57 @@ impl ComptimeContext {
         if sn == dn {
             return true;
         }
-        let (s_head, s_args): (&str, &[TypeExpr]) = match src {
-            TypeExpr::Named { name, args, .. } => (name.as_str(), args.as_slice()),
-            _ => (sn.as_str(), &[]),
+        let Some((s_base_ty, s_preds)) = self.unwrap_alias_chain_for_subtype(src) else {
+            return false;
         };
-        let (d_head, d_args): (&str, &[TypeExpr]) = match dst {
-            TypeExpr::Named { name, args, .. } => (name.as_str(), args.as_slice()),
-            _ => (dn.as_str(), &[]),
+        let Some((d_base_ty, d_preds)) = self.unwrap_alias_chain_for_subtype(dst) else {
+            return false;
         };
-        let s_alias = self.aliases.get(s_head);
-        let d_alias = self.aliases.get(d_head);
-        let s_base = s_alias
-            .map(|a| a.base.display_name())
-            .unwrap_or_else(|| s_head.to_string());
-        let d_base = d_alias
-            .map(|a| a.base.display_name())
-            .unwrap_or_else(|| d_head.to_string());
+        let s_base = s_base_ty.display_name();
+        let d_base = d_base_ty.display_name();
         if s_base != d_base {
             // Check exact-width scalar widening (e.g. UInt8 <: UInt16 <: UInt32 <: UInt64)
-            if let (Some(sk), Some(dk)) = (
-                crate::layout::ScalarKind::from_name(&s_base),
-                crate::layout::ScalarKind::from_name(&d_base),
-            ) {
-                if let (Some(smin), Some(smax), Some(dmin), Some(dmax)) =
+            if d_preds.is_empty()
+                && let (Some(sk), Some(dk)) = (
+                    crate::layout::ScalarKind::from_name(&s_base),
+                    crate::layout::ScalarKind::from_name(&d_base),
+                )
+                && let (Some(smin), Some(smax), Some(dmin), Some(dmax)) =
                     (sk.min_i128(), sk.max_i128(), dk.min_i128(), dk.max_i128())
-                {
-                    if smin >= dmin && smax <= dmax && d_alias.and_then(|a| a.predicate.as_ref()).is_none() {
-                        return true;
-                    }
-                }
+                && smin >= dmin
+                && smax <= dmax
+            {
+                return true;
             }
             return false;
         }
         // Target has no refinement predicate -> widening to base always holds!
-        let Some(d_alias_decl) = d_alias.filter(|a| a.predicate.is_some()) else {
+        if d_preds.is_empty() {
             return true;
-        };
-        let Some(d_pred) = crate::instantiate_alias_predicate(d_alias_decl, d_args) else {
-            return false;
-        };
-        let Some(s_pred) = s_alias.and_then(|a| crate::instantiate_alias_predicate(a, s_args)) else {
-            return false;
-        };
-        if let (Some((smin, smax)), Some((dmin, dmax))) = (
-            extract_simple_int_bounds(&s_pred),
-            extract_simple_int_bounds(&d_pred),
-        ) {
-            return smin >= dmin && smax <= dmax;
         }
-        false
+        if s_preds.is_empty() {
+            return false;
+        }
+        let mut dmin = i128::MIN;
+        let mut dmax = i128::MAX;
+        for dp in &d_preds {
+            let Some((lo, hi)) = extract_simple_int_bounds(dp) else {
+                return false;
+            };
+            dmin = dmin.max(lo);
+            dmax = dmax.min(hi);
+        }
+        let mut smin = i128::MIN;
+        let mut smax = i128::MAX;
+        let mut has_s_bound = false;
+        for sp in &s_preds {
+            if let Some((lo, hi)) = extract_simple_int_bounds(sp) {
+                smin = smin.max(lo);
+                smax = smax.min(hi);
+                has_s_bound = true;
+            }
+        }
+        has_s_bound && smin >= dmin && smax <= dmax
     }
 
     pub(super) fn fns_with_attr_of_program(&self, target_attr: &str) -> Vec<CtVal> {

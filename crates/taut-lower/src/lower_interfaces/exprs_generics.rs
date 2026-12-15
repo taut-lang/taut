@@ -726,8 +726,8 @@ impl LowerCtx {
                                 .unwrap_or_else(|| Expr::new(ExprKind::Bool(false), ta.span));
                             preds.push(p);
                         }
-                    }
-                    if let Some(base) = self.alias_bases.get(name) {
+                        cur = instantiate_alias_base(ta, args);
+                    } else if let Some(base) = self.alias_bases.get(name) {
                         cur = base.clone();
                     } else {
                         break;
@@ -735,6 +735,11 @@ impl LowerCtx {
                 }
                 _ => break,
             }
+        }
+        if let TypeExpr::Named { ref name, .. } = cur
+            && (self.type_aliases.contains_key(name) || self.alias_bases.contains_key(name))
+        {
+            preds.push(Expr::new(ExprKind::Bool(false), cur.span()));
         }
         preds
     }

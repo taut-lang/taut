@@ -1342,5 +1342,58 @@ pub type ShadowLet[N] = Int where self == (if true {
                 if matches!(&left.kind, ExprKind::Binary { right: r1, .. } if matches!(&r1.kind, ExprKind::Ident(s) if s == k_fresh))
                 && matches!(&right.kind, ExprKind::Binary { right: r2, .. } if matches!(&r2.kind, ExprKind::Ident(s) if s == "k"))
         ));
+
+        // 9. `forall k Int { exists y At[N] { y == self } }` under `N -> k` MUST rename `k` AND
+        //    substitute `At[N]` -> `At[k]` in `TypeExpr` positions!
+        let p9 = parse("pub type QN[N] = Int where forall k Int { exists y At[N] { y == self } }").unwrap();
+        let Item::TypeAlias(ta9) = &p9.items[0] else { panic!() };
+        let inst9 = instantiate_alias_predicate(ta9, &[mk_arg("k", ta9.span)]).unwrap();
+        let ExprKind::Quantifier { var: k9, body: b9, .. } = &inst9.kind else { panic!() };
+        assert_ne!(k9, "k", "outer binder k must be alpha-renamed");
+        let ExprKind::Quantifier { var_ty: Some(y_ty9), .. } = &b9.kind else { panic!() };
+        assert!(
+            matches!(
+                y_ty9.as_ref(),
+                TypeExpr::Named { name, args, .. }
+                    if name == "At"
+                    && matches!(args.as_slice(), [TypeExpr::Named { name: arg_n, args: a2, .. }] if a2.is_empty() && arg_n == "k")
+            ),
+            "dependent `At[N]` MUST substitute to `At[k]`, got {:?}",
+            y_ty9
+        );
+    }
+
+    #[test]
+    fn comptime_is_subtype_unwraps_generic_alias_chains_and_predicates() {
+        let mut prog = parse(
+            r#"
+pub type Id[T] = T
+pub type Positive = Int where self > 0
+pub type SmallPos = Int where self >= 1 && self <= 10
+
+pub fn check_sub() (Bool, Bool, Bool, Bool) {
+    let a = comptime { is_subtype[Id[Int], Id[Positive]]() }
+    let b = comptime { is_subtype[Id[Positive], Id[Int]]() }
+    let c = comptime { is_subtype[Id[SmallPos], Id[Positive]]() }
+    let d = comptime { is_subtype[Id[Positive], Id[SmallPos]]() }
+    (a, b, c, d)
+}
+"#,
+        )
+        .expect("parse is_subtype test");
+        expand_comptime_and_macros(&mut prog).expect("expand comptime");
+        let Item::Fn(f) = prog.items.iter().find(|it| matches!(it, Item::Fn(f) if f.name == "check_sub")).unwrap() else {
+            unreachable!();
+        };
+        let bools: Vec<bool> = f
+            .body
+            .stmts
+            .iter()
+            .map(|s| match s {
+                Stmt::Let { value: Expr { kind: ExprKind::Bool(b), .. }, .. } => *b,
+                other => panic!("expected folded Bool let, got {:?}", other),
+            })
+            .collect();
+        assert_eq!(bools, vec![false, true, true, false]);
     }
 }

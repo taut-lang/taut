@@ -498,9 +498,9 @@ pub(in crate::smt) fn unwrap_smt_type_aliases(
                         name
                     ));
                 }
-                if alias.variadic_param.is_some() && alias.predicate.is_some() {
+                if alias.variadic_param.is_some() {
                     return Err(format!(
-                        "variadic refined type alias `{}` unsupported in SMT",
+                        "variadic type alias `{}` unsupported in SMT",
                         name
                     ));
                 }
@@ -613,7 +613,16 @@ pub(in crate::smt) fn unwrap_smt_type_aliases(
             let all_tps_refs: BTreeSet<&str> = accum_all_tps.iter().map(String::as_str).collect();
             let replaced_tps_refs: BTreeSet<&str> =
                 accum_replaced_tps.iter().map(String::as_str).collect();
-            if alias.predicate.is_some() {
+            if let Some(raw_pred) = &alias.predicate {
+                let empty_tps: BTreeSet<&str> = BTreeSet::new();
+                if !all_tps_refs.is_empty()
+                    && !expr_has_no_residual_params(raw_pred, &empty_tps, &all_tps_refs)
+                {
+                    return Err(format!(
+                        "type-parameterized cast/generic-inst/record or unsupported shape in refinement predicate on type alias `{}`",
+                        name
+                    ));
+                }
                 let Some(pred) = taut_syntax::instantiate_alias_predicate(alias, args) else {
                     return Err(format!(
                         "failed to instantiate refinement predicate on type alias `{}`",
