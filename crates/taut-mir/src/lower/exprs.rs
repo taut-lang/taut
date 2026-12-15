@@ -662,24 +662,17 @@ impl<'a> FnLowerer<'a> {
                     avs.push(self.lower_expr(e, None)?);
                 }
                 let d = self.fresh_val(MirType::Any);
-                let first_et = avs.first().and_then(|v| {
-                    self.val_ast_types.get(v).cloned().or_else(|| {
-                        let vt = self.val_ty(*v);
-                        (vt != MirType::Any).then(|| TypeExpr::Named {
-                            name: vt.display_str().into(),
-                            version: None,
-                            args: Vec::new(),
-                            span: expr.span,
-                        })
-                    })
-                });
-                if let Some(et) = first_et {
+                // Only record `List[T]` when the element carries an explicit AST type (e.g.
+                // `UInt64`, `Int32`, `Record`). Never fabricate `List[Int]` from untyped integer
+                // literals (`[10, 11]` or lowered `@ffi.repr(Int32)` enum discriminants), or
+                // `StoreLocal` back-propagation into `var ops List[Op]` (`Scalar4`) is blocked!
+                if let Some(first_et) = avs.first().and_then(|v| self.val_ast_types.get(v).cloned()) {
                     self.val_ast_types.insert(
                         d,
                         TypeExpr::Named {
                             name: "List".into(),
                             version: None,
-                            args: vec![et],
+                            args: vec![first_et],
                             span: expr.span,
                         },
                     );

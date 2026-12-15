@@ -36,6 +36,8 @@ fn run_taut(cwd: &Path, cache: &Path, args: &[&str]) -> Output {
     Command::new(taut_bin())
         .current_dir(cwd)
         .env("TAUT_CACHE_DIR", cache)
+        .env_remove("TAUT_NO_DISK_CACHE")
+        .env_remove("TAUT_NO_CACHE")
         .args(args)
         .output()
         .expect("run taut cli")

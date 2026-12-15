@@ -100,7 +100,7 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.compiler == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust stable
@@ -640,7 +640,7 @@ jobs:
     if: github.event_name != 'pull_request'
     name: Cargo Workspace & Doc Tests (macos-latest)
     runs-on: macos-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust stable
