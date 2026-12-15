@@ -1176,13 +1176,18 @@ fn bind_capture_avoiding_batch(
     rest_tail: Option<&Expr>,
     extra_exprs: &[&Expr],
     cur_map: &mut BTreeMap<String, Expr>,
+    binder_renames: &mut BTreeMap<String, String>,
 ) -> Vec<String> {
     for n in names {
         cur_map.remove(n);
+        binder_renames.remove(n);
     }
     let mut repl_idents = BTreeSet::new();
     for val in cur_map.values() {
         collect_idents_in_expr(val, &mut repl_idents);
+    }
+    for renamed in binder_renames.values() {
+        repl_idents.insert(renamed.clone());
     }
     let mut avoid = repl_idents.clone();
     for n in names {
@@ -1209,6 +1214,7 @@ fn bind_capture_avoiding_batch(
                     id: Default::default(),
                 },
             );
+            binder_renames.insert(n.clone(), fresh.clone());
             out.push(fresh);
         } else {
             out.push(n.clone());
@@ -1300,8 +1306,13 @@ fn rename_pattern_binders(pat: &Pattern, renames: &BTreeMap<String, String>) -> 
     }
 }
 
-fn substitute_block_idents(blk: &Block, map: &BTreeMap<String, Expr>) -> Block {
+fn substitute_block_idents_inner(
+    blk: &Block,
+    map: &BTreeMap<String, Expr>,
+    binder_renames: &BTreeMap<String, String>,
+) -> Block {
     let mut cur_map = map.clone();
+    let mut cur_renames = binder_renames.clone();
     let mut out_stmts = Vec::with_capacity(blk.stmts.len());
     for (idx, st) in blk.stmts.iter().enumerate() {
         let rest_stmts = &blk.stmts[idx + 1..];
@@ -1314,7 +1325,7 @@ fn substitute_block_idents(blk: &Block, map: &BTreeMap<String, Expr>) -> Block {
                 is_mut,
                 span,
             } => {
-                let new_val = substitute_expr_idents(value, &cur_map);
+                let new_val = substitute_expr_idents_inner(value, &cur_map, &cur_renames);
                 let new_name = bind_capture_avoiding_batch(
                     std::slice::from_ref(name),
                     *span,
@@ -1322,6 +1333,7 @@ fn substitute_block_idents(blk: &Block, map: &BTreeMap<String, Expr>) -> Block {
                     rest_tail,
                     &[],
                     &mut cur_map,
+                    &mut cur_renames,
                 )
                 .pop()
                 .unwrap();
@@ -1340,7 +1352,7 @@ fn substitute_block_idents(blk: &Block, map: &BTreeMap<String, Expr>) -> Block {
                 is_mut,
                 span,
             } => {
-                let new_val = substitute_expr_idents(value, &cur_map);
+                let new_val = substitute_expr_idents_inner(value, &cur_map, &cur_renames);
                 let new_names = bind_capture_avoiding_batch(
                     names,
                     *span,
@@ -1348,6 +1360,7 @@ fn substitute_block_idents(blk: &Block, map: &BTreeMap<String, Expr>) -> Block {
                     rest_tail,
                     &[],
                     &mut cur_map,
+                    &mut cur_renames,
                 );
                 Stmt::LetTuple {
                     names: new_names,
@@ -1365,18 +1378,22 @@ fn substitute_block_idents(blk: &Block, map: &BTreeMap<String, Expr>) -> Block {
                 span,
             } => Stmt::Assign {
                 id: *id,
-                target: substitute_expr_idents(target, &cur_map),
+                target: substitute_expr_idents_inner(target, &cur_map, &cur_renames),
                 op: *op,
-                value: substitute_expr_idents(value, &cur_map),
+                value: substitute_expr_idents_inner(value, &cur_map, &cur_renames),
                 span: *span,
             },
             Stmt::Return { value, span } => Stmt::Return {
-                value: value.as_ref().map(|e| substitute_expr_idents(e, &cur_map)),
+                value: value
+                    .as_ref()
+                    .map(|e| substitute_expr_idents_inner(e, &cur_map, &cur_renames)),
                 span: *span,
             },
             Stmt::Assert { cond, proof, span } => Stmt::Assert {
-                cond: substitute_expr_idents(cond, &cur_map),
-                proof: proof.as_ref().map(|p| substitute_block_idents(p, &cur_map)),
+                cond: substitute_expr_idents_inner(cond, &cur_map, &cur_renames),
+                proof: proof
+                    .as_ref()
+                    .map(|p| substitute_block_idents_inner(p, &cur_map, &cur_renames)),
                 span: *span,
             },
             Stmt::Phase { target, body, span } => {
@@ -1389,7 +1406,7 @@ fn substitute_block_idents(blk: &Block, map: &BTreeMap<String, Expr>) -> Block {
                 };
                 Stmt::Phase {
                     target: new_target,
-                    body: substitute_block_idents(body, &cur_map),
+                    body: substitute_block_idents_inner(body, &cur_map, &cur_renames),
                     span: *span,
                 }
             }
@@ -1402,15 +1419,15 @@ fn substitute_block_idents(blk: &Block, map: &BTreeMap<String, Expr>) -> Block {
                 span,
             } => Stmt::While {
                 label: label.clone(),
-                cond: substitute_expr_idents(cond, &cur_map),
+                cond: substitute_expr_idents_inner(cond, &cur_map, &cur_renames),
                 invariants: invariants
                     .iter()
-                    .map(|inv| substitute_expr_idents(inv, &cur_map))
+                    .map(|inv| substitute_expr_idents_inner(inv, &cur_map, &cur_renames))
                     .collect(),
                 decreases: decreases
                     .as_deref()
-                    .map(|d| Box::new(substitute_expr_idents(d, &cur_map))),
-                body: substitute_block_idents(body, &cur_map),
+                    .map(|d| Box::new(substitute_expr_idents_inner(d, &cur_map, &cur_renames))),
+                body: substitute_block_idents_inner(body, &cur_map, &cur_renames),
                 span: *span,
             },
             Stmt::For {
@@ -1423,11 +1440,12 @@ fn substitute_block_idents(blk: &Block, map: &BTreeMap<String, Expr>) -> Block {
                 body,
                 span,
             } => {
-                let new_iter = substitute_expr_idents(iter, &cur_map);
+                let new_iter = substitute_expr_idents_inner(iter, &cur_map, &cur_renames);
                 let new_step = step
                     .as_deref()
-                    .map(|s| Box::new(substitute_expr_idents(s, &cur_map)));
+                    .map(|s| Box::new(substitute_expr_idents_inner(s, &cur_map, &cur_renames)));
                 let mut loop_map = cur_map.clone();
+                let mut loop_renames = cur_renames.clone();
                 let mut extra_exprs: Vec<&Expr> = invariants.iter().collect();
                 if let Some(d) = decreases.as_deref() {
                     extra_exprs.push(d);
@@ -1441,6 +1459,7 @@ fn substitute_block_idents(blk: &Block, map: &BTreeMap<String, Expr>) -> Block {
                             body.tail.as_deref(),
                             &extra_exprs,
                             &mut loop_map,
+                            &mut loop_renames,
                         )
                         .pop()
                         .unwrap(),
@@ -1452,6 +1471,7 @@ fn substitute_block_idents(blk: &Block, map: &BTreeMap<String, Expr>) -> Block {
                         body.tail.as_deref(),
                         &extra_exprs,
                         &mut loop_map,
+                        &mut loop_renames,
                     )),
                 };
                 Stmt::For {
@@ -1461,12 +1481,12 @@ fn substitute_block_idents(blk: &Block, map: &BTreeMap<String, Expr>) -> Block {
                     step: new_step,
                     invariants: invariants
                         .iter()
-                        .map(|inv| substitute_expr_idents(inv, &loop_map))
+                        .map(|inv| substitute_expr_idents_inner(inv, &loop_map, &loop_renames))
                         .collect(),
-                    decreases: decreases
-                        .as_deref()
-                        .map(|d| Box::new(substitute_expr_idents(d, &loop_map))),
-                    body: substitute_block_idents(body, &loop_map),
+                    decreases: decreases.as_deref().map(|d| {
+                        Box::new(substitute_expr_idents_inner(d, &loop_map, &loop_renames))
+                    }),
+                    body: substitute_block_idents_inner(body, &loop_map, &loop_renames),
                     span: *span,
                 }
             }
@@ -1474,7 +1494,7 @@ fn substitute_block_idents(blk: &Block, map: &BTreeMap<String, Expr>) -> Block {
                 label: label.clone(),
                 value: value
                     .as_deref()
-                    .map(|e| Box::new(substitute_expr_idents(e, &cur_map))),
+                    .map(|e| Box::new(substitute_expr_idents_inner(e, &cur_map, &cur_renames))),
                 span: *span,
             },
             Stmt::Continue { label, span } => Stmt::Continue {
@@ -1482,7 +1502,7 @@ fn substitute_block_idents(blk: &Block, map: &BTreeMap<String, Expr>) -> Block {
                 span: *span,
             },
             Stmt::Defer { body, span } => Stmt::Defer {
-                body: substitute_block_idents(body, &cur_map),
+                body: substitute_block_idents_inner(body, &cur_map, &cur_renames),
                 span: *span,
             },
             Stmt::Ghost {
@@ -1490,7 +1510,7 @@ fn substitute_block_idents(blk: &Block, map: &BTreeMap<String, Expr>) -> Block {
                 proof_steps,
                 span,
             } => Stmt::Ghost {
-                body: substitute_block_idents(body, &cur_map),
+                body: substitute_block_idents_inner(body, &cur_map, &cur_renames),
                 proof_steps: proof_steps.clone(),
                 span: *span,
             },
@@ -1499,7 +1519,7 @@ fn substitute_block_idents(blk: &Block, map: &BTreeMap<String, Expr>) -> Block {
                 is_discard,
                 span,
             } => Stmt::Expr {
-                expr: substitute_expr_idents(expr, &cur_map),
+                expr: substitute_expr_idents_inner(expr, &cur_map, &cur_renames),
                 is_discard: *is_discard,
                 span: *span,
             },
@@ -1511,12 +1531,25 @@ fn substitute_block_idents(blk: &Block, map: &BTreeMap<String, Expr>) -> Block {
         tail: blk
             .tail
             .as_ref()
-            .map(|t| Box::new(substitute_expr_idents(t, &cur_map))),
+            .map(|t| Box::new(substitute_expr_idents_inner(t, &cur_map, &cur_renames))),
         span: blk.span,
     }
 }
 
+#[cfg(test)]
+fn substitute_block_idents(blk: &Block, map: &BTreeMap<String, Expr>) -> Block {
+    substitute_block_idents_inner(blk, map, &BTreeMap::new())
+}
+
 pub(super) fn substitute_expr_idents(expr: &Expr, map: &BTreeMap<String, Expr>) -> Expr {
+    substitute_expr_idents_inner(expr, map, &BTreeMap::new())
+}
+
+fn substitute_expr_idents_inner(
+    expr: &Expr,
+    map: &BTreeMap<String, Expr>,
+    binder_renames: &BTreeMap<String, String>,
+) -> Expr {
     let kind = match &expr.kind {
         ExprKind::Ident(s) => {
             if let Some(repl) = map.get(s) {
@@ -1525,26 +1558,28 @@ pub(super) fn substitute_expr_idents(expr: &Expr, map: &BTreeMap<String, Expr>) 
             expr.kind.clone()
         }
         ExprKind::Field { target, field } => ExprKind::Field {
-            target: Box::new(substitute_expr_idents(target, map)),
+            target: Box::new(substitute_expr_idents_inner(target, map, binder_renames)),
             field: field.clone(),
         },
         ExprKind::Binary { op, left, right } => ExprKind::Binary {
             op: *op,
-            left: Box::new(substitute_expr_idents(left, map)),
-            right: Box::new(substitute_expr_idents(right, map)),
+            left: Box::new(substitute_expr_idents_inner(left, map, binder_renames)),
+            right: Box::new(substitute_expr_idents_inner(right, map, binder_renames)),
         },
         ExprKind::Unary { op, expr: inner } => ExprKind::Unary {
             op: *op,
-            expr: Box::new(substitute_expr_idents(inner, map)),
+            expr: Box::new(substitute_expr_idents_inner(inner, map, binder_renames)),
         },
-        ExprKind::Old(inner) => ExprKind::Old(Box::new(substitute_expr_idents(inner, map))),
+        ExprKind::Old(inner) => {
+            ExprKind::Old(Box::new(substitute_expr_idents_inner(inner, map, binder_renames)))
+        }
         ExprKind::Cast { expr: inner, ty } => ExprKind::Cast {
-            expr: Box::new(substitute_expr_idents(inner, map)),
+            expr: Box::new(substitute_expr_idents_inner(inner, map, binder_renames)),
             ty: ty.clone(),
         },
         ExprKind::Index { target, index } => ExprKind::Index {
-            target: Box::new(substitute_expr_idents(target, map)),
-            index: Box::new(substitute_expr_idents(index, map)),
+            target: Box::new(substitute_expr_idents_inner(target, map, binder_renames)),
+            index: Box::new(substitute_expr_idents_inner(index, map, binder_renames)),
         },
         ExprKind::Quantifier {
             is_forall,
@@ -1556,6 +1591,7 @@ pub(super) fn substitute_expr_idents(expr: &Expr, map: &BTreeMap<String, Expr>) 
             body,
         } => {
             let mut inner_map = map.clone();
+            let mut inner_renames = binder_renames.clone();
             let mut extra: Vec<&Expr> = triggers.iter().collect();
             extra.push(body.as_ref());
             let new_var = bind_capture_avoiding_batch(
@@ -1565,6 +1601,7 @@ pub(super) fn substitute_expr_idents(expr: &Expr, map: &BTreeMap<String, Expr>) 
                 None,
                 &extra,
                 &mut inner_map,
+                &mut inner_renames,
             )
             .pop()
             .unwrap();
@@ -1574,11 +1611,11 @@ pub(super) fn substitute_expr_idents(expr: &Expr, map: &BTreeMap<String, Expr>) 
                 var_ty: var_ty.clone(),
                 triggers: triggers
                     .iter()
-                    .map(|t| substitute_expr_idents(t, &inner_map))
+                    .map(|t| substitute_expr_idents_inner(t, &inner_map, &inner_renames))
                     .collect(),
-                lo: Box::new(substitute_expr_idents(lo, map)),
-                hi: Box::new(substitute_expr_idents(hi, map)),
-                body: Box::new(substitute_expr_idents(body, &inner_map)),
+                lo: Box::new(substitute_expr_idents_inner(lo, map, binder_renames)),
+                hi: Box::new(substitute_expr_idents_inner(hi, map, binder_renames)),
+                body: Box::new(substitute_expr_idents_inner(body, &inner_map, &inner_renames)),
             }
         }
         ExprKind::Lambda {
@@ -1587,6 +1624,7 @@ pub(super) fn substitute_expr_idents(expr: &Expr, map: &BTreeMap<String, Expr>) 
             body,
         } => {
             let mut lam_map = map.clone();
+            let mut lam_renames = binder_renames.clone();
             let pnames: Vec<String> = params.iter().map(|p| p.name.clone()).collect();
             let new_names = bind_capture_avoiding_batch(
                 &pnames,
@@ -1595,6 +1633,7 @@ pub(super) fn substitute_expr_idents(expr: &Expr, map: &BTreeMap<String, Expr>) 
                 Some(body.as_ref()),
                 &[],
                 &mut lam_map,
+                &mut lam_renames,
             );
             let new_params = params
                 .iter()
@@ -1608,29 +1647,58 @@ pub(super) fn substitute_expr_idents(expr: &Expr, map: &BTreeMap<String, Expr>) 
             ExprKind::Lambda {
                 params: new_params,
                 ret_ty: ret_ty.clone(),
-                body: Box::new(substitute_expr_idents(body, &lam_map)),
+                body: Box::new(substitute_expr_idents_inner(body, &lam_map, &lam_renames)),
             }
         }
         ExprKind::Call { callee, args } => {
-            // DEF-87: Substitute receivers inside method-call callees (e.g. `self.raw()`,
-            // `bb.raw()`, `xs.len()`), while keeping direct free-function `Ident` callees intact.
+            // DEF-87 + R7 P0-2: Preserve direct free-function `Ident` callees against ordinary
+            // parameter substitutions, while ALWAYS applying lexical alpha-renames (`binder_renames`)
+            // so callable lambda/pattern/local binders (`|n fn(Int) Int| n(x)`) stay bound to their
+            // alpha-renamed parameter!
             let new_callee = match &callee.kind {
-                ExprKind::Ident(_) => callee.clone(),
+                ExprKind::Ident(cname) => {
+                    if let Some(renamed) = binder_renames.get(cname) {
+                        Box::new(Expr {
+                            kind: ExprKind::Ident(renamed.clone()),
+                            span: callee.span,
+                            id: Default::default(),
+                        })
+                    } else {
+                        callee.clone()
+                    }
+                }
                 ExprKind::GenericInst {
                     expr: inner,
                     type_args,
                 } => match &inner.kind {
-                    ExprKind::Ident(_) => callee.clone(),
+                    ExprKind::Ident(cname) => {
+                        if let Some(renamed) = binder_renames.get(cname) {
+                            Box::new(Expr {
+                                kind: ExprKind::GenericInst {
+                                    expr: Box::new(Expr {
+                                        kind: ExprKind::Ident(renamed.clone()),
+                                        span: inner.span,
+                                        id: Default::default(),
+                                    }),
+                                    type_args: type_args.clone(),
+                                },
+                                span: callee.span,
+                                id: Default::default(),
+                            })
+                        } else {
+                            callee.clone()
+                        }
+                    }
                     _ => Box::new(Expr {
                         kind: ExprKind::GenericInst {
-                            expr: Box::new(substitute_expr_idents(inner, map)),
+                            expr: Box::new(substitute_expr_idents_inner(inner, map, binder_renames)),
                             type_args: type_args.clone(),
                         },
                         span: callee.span,
                         id: Default::default(),
                     }),
                 },
-                _ => Box::new(substitute_expr_idents(callee, map)),
+                _ => Box::new(substitute_expr_idents_inner(callee, map, binder_renames)),
             };
             ExprKind::Call {
                 callee: new_callee,
@@ -1638,7 +1706,7 @@ pub(super) fn substitute_expr_idents(expr: &Expr, map: &BTreeMap<String, Expr>) 
                     .iter()
                     .map(|a| CallArg {
                         name: a.name.clone(),
-                        value: substitute_expr_idents(&a.value, map),
+                        value: substitute_expr_idents_inner(&a.value, map, binder_renames),
                     })
                     .collect(),
             }
@@ -1648,18 +1716,19 @@ pub(super) fn substitute_expr_idents(expr: &Expr, map: &BTreeMap<String, Expr>) 
             then_block,
             else_branch,
         } => ExprKind::If {
-            cond: Box::new(substitute_expr_idents(cond, map)),
-            then_block: substitute_block_idents(then_block, map),
+            cond: Box::new(substitute_expr_idents_inner(cond, map, binder_renames)),
+            then_block: substitute_block_idents_inner(then_block, map, binder_renames),
             else_branch: else_branch
                 .as_ref()
-                .map(|eb| Box::new(substitute_expr_idents(eb, map))),
+                .map(|eb| Box::new(substitute_expr_idents_inner(eb, map, binder_renames))),
         },
         ExprKind::Match { scrutinee, arms } => ExprKind::Match {
-            scrutinee: Box::new(substitute_expr_idents(scrutinee, map)),
+            scrutinee: Box::new(substitute_expr_idents_inner(scrutinee, map, binder_renames)),
             arms: arms
                 .iter()
                 .map(|arm| {
                     let mut arm_map = map.clone();
+                    let mut arm_renames = binder_renames.clone();
                     let mut pat_binders = Vec::new();
                     for p in &arm.patterns {
                         collect_pattern_binders_ordered(p, &mut pat_binders);
@@ -1675,6 +1744,7 @@ pub(super) fn substitute_expr_idents(expr: &Expr, map: &BTreeMap<String, Expr>) 
                         None,
                         &extra,
                         &mut arm_map,
+                        &mut arm_renames,
                     );
                     let mut renames = BTreeMap::new();
                     for (old_b, new_b) in pat_binders.into_iter().zip(new_binders) {
@@ -1695,35 +1765,44 @@ pub(super) fn substitute_expr_idents(expr: &Expr, map: &BTreeMap<String, Expr>) 
                         guard: arm
                             .guard
                             .as_ref()
-                            .map(|g| substitute_expr_idents(g, &arm_map)),
-                        body: substitute_expr_idents(&arm.body, &arm_map),
+                            .map(|g| substitute_expr_idents_inner(g, &arm_map, &arm_renames)),
+                        body: substitute_expr_idents_inner(&arm.body, &arm_map, &arm_renames),
                         span: arm.span,
                     }
                 })
                 .collect(),
         },
-        ExprKind::Block(blk) => ExprKind::Block(substitute_block_idents(blk, map)),
-        ExprKind::Wrapping(blk) => ExprKind::Wrapping(substitute_block_idents(blk, map)),
-        ExprKind::Unsafe(blk) => ExprKind::Unsafe(substitute_block_idents(blk, map)),
-        ExprKind::Comptime(blk) => ExprKind::Comptime(substitute_block_idents(blk, map)),
+        ExprKind::Block(blk) => {
+            ExprKind::Block(substitute_block_idents_inner(blk, map, binder_renames))
+        }
+        ExprKind::Wrapping(blk) => {
+            ExprKind::Wrapping(substitute_block_idents_inner(blk, map, binder_renames))
+        }
+        ExprKind::Unsafe(blk) => {
+            ExprKind::Unsafe(substitute_block_idents_inner(blk, map, binder_renames))
+        }
+        ExprKind::Comptime(blk) => {
+            ExprKind::Comptime(substitute_block_idents_inner(blk, map, binder_renames))
+        }
         ExprKind::ComptimeIf {
             cond,
             then_block,
             else_branch,
         } => ExprKind::ComptimeIf {
-            cond: Box::new(substitute_expr_idents(cond, map)),
-            then_block: substitute_block_idents(then_block, map),
+            cond: Box::new(substitute_expr_idents_inner(cond, map, binder_renames)),
+            then_block: substitute_block_idents_inner(then_block, map, binder_renames),
             else_branch: else_branch
                 .as_ref()
-                .map(|eb| Box::new(substitute_expr_idents(eb, map))),
+                .map(|eb| Box::new(substitute_expr_idents_inner(eb, map, binder_renames))),
         },
         ExprKind::ComptimeFor {
             binding,
             iter,
             body,
         } => {
-            let new_iter = substitute_expr_idents(iter, map);
+            let new_iter = substitute_expr_idents_inner(iter, map, binder_renames);
             let mut loop_map = map.clone();
+            let mut loop_renames = binder_renames.clone();
             let new_binding = bind_capture_avoiding_batch(
                 std::slice::from_ref(binding),
                 expr.span,
@@ -1731,44 +1810,52 @@ pub(super) fn substitute_expr_idents(expr: &Expr, map: &BTreeMap<String, Expr>) 
                 body.tail.as_deref(),
                 &[],
                 &mut loop_map,
+                &mut loop_renames,
             )
             .pop()
             .unwrap();
             ExprKind::ComptimeFor {
                 binding: new_binding,
                 iter: Box::new(new_iter),
-                body: substitute_block_idents(body, &loop_map),
+                body: substitute_block_idents_inner(body, &loop_map, &loop_renames),
             }
         }
         ExprKind::ArrayRepeat { value, len } => ExprKind::ArrayRepeat {
-            value: Box::new(substitute_expr_idents(value, map)),
+            value: Box::new(substitute_expr_idents_inner(value, map, binder_renames)),
             len: *len,
         },
         ExprKind::GenericInst {
             expr: inner,
             type_args,
         } => ExprKind::GenericInst {
-            expr: Box::new(substitute_expr_idents(inner, map)),
+            expr: Box::new(substitute_expr_idents_inner(inner, map, binder_renames)),
             type_args: type_args.clone(),
         },
         ExprKind::MacroCall { name, args } => ExprKind::MacroCall {
             name: name.clone(),
-            args: args.iter().map(|a| substitute_expr_idents(a, map)).collect(),
+            args: args
+                .iter()
+                .map(|a| substitute_expr_idents_inner(a, map, binder_renames))
+                .collect(),
         },
         ExprKind::TupleIndex { target, index } => ExprKind::TupleIndex {
-            target: Box::new(substitute_expr_idents(target, map)),
+            target: Box::new(substitute_expr_idents_inner(target, map, binder_renames)),
             index: *index,
         },
         ExprKind::Range { start, end } => ExprKind::Range {
-            start: Box::new(substitute_expr_idents(start, map)),
-            end: Box::new(substitute_expr_idents(end, map)),
+            start: Box::new(substitute_expr_idents_inner(start, map, binder_renames)),
+            end: Box::new(substitute_expr_idents_inner(end, map, binder_renames)),
         },
         ExprKind::TryCast { expr: inner, ty } => ExprKind::TryCast {
-            expr: Box::new(substitute_expr_idents(inner, map)),
+            expr: Box::new(substitute_expr_idents_inner(inner, map, binder_renames)),
             ty: ty.clone(),
         },
-        ExprKind::Try(inner) => ExprKind::Try(Box::new(substitute_expr_idents(inner, map))),
-        ExprKind::Await(inner) => ExprKind::Await(Box::new(substitute_expr_idents(inner, map))),
+        ExprKind::Try(inner) => {
+            ExprKind::Try(Box::new(substitute_expr_idents_inner(inner, map, binder_renames)))
+        }
+        ExprKind::Await(inner) => {
+            ExprKind::Await(Box::new(substitute_expr_idents_inner(inner, map, binder_renames)))
+        }
         ExprKind::RecordLit {
             name,
             fields,
@@ -1778,7 +1865,7 @@ pub(super) fn substitute_expr_idents(expr: &Expr, map: &BTreeMap<String, Expr>) 
             version: version.clone(),
             fields: fields
                 .iter()
-                .map(|(k, v)| (k.clone(), substitute_expr_idents(v, map)))
+                .map(|(k, v)| (k.clone(), substitute_expr_idents_inner(v, map, binder_renames)))
                 .collect(),
         },
         ExprKind::RecordUpdate {
@@ -1789,20 +1876,20 @@ pub(super) fn substitute_expr_idents(expr: &Expr, map: &BTreeMap<String, Expr>) 
         } => ExprKind::RecordUpdate {
             name: name.clone(),
             version: version.clone(),
-            base: Box::new(substitute_expr_idents(base, map)),
+            base: Box::new(substitute_expr_idents_inner(base, map, binder_renames)),
             fields: fields
                 .iter()
-                .map(|(k, v)| (k.clone(), substitute_expr_idents(v, map)))
+                .map(|(k, v)| (k.clone(), substitute_expr_idents_inner(v, map, binder_renames)))
                 .collect(),
         },
         ExprKind::List(es) => ExprKind::List(
             es.iter()
-                .map(|e| substitute_expr_idents(e, map))
+                .map(|e| substitute_expr_idents_inner(e, map, binder_renames))
                 .collect(),
         ),
         ExprKind::Tuple(es) => ExprKind::Tuple(
             es.iter()
-                .map(|e| substitute_expr_idents(e, map))
+                .map(|e| substitute_expr_idents_inner(e, map, binder_renames))
                 .collect(),
         ),
         other => other.clone(),
@@ -1887,6 +1974,87 @@ mod subst_capture_tests {
             matches!(decreases.as_deref().map(|e| &e.kind), Some(ExprKind::Ident(s)) if s == "n"),
             "R6 #4: `Stmt::For` decreases `x` MUST substitute to free `n`, got: {:?}",
             decreases
+        );
+
+        // 4. Round-7 P0-2: Alpha-renaming a callable lambda param / pattern / local binder MUST
+        //    also rename direct identifier callees (`|n fn(Int) Int| n(x)` with `x -> n` MUST
+        //    produce `|__alpha_n_0 fn(Int) Int| __alpha_n_0(n)`!), while leaving free functions
+        //    unchanged by ordinary parameter substitutions.
+        let p_lam = taut_syntax::parse(
+            "fn f(x Int) fn(fn(Int) Int) Int { |n fn(Int) Int| n(x) }",
+        )
+        .unwrap();
+        let Item::Fn(flam) = &p_lam.items[0] else { unreachable!() };
+        let lam_expr = flam.body.tail.as_deref().unwrap();
+        let sub_lam = substitute_expr_idents(lam_expr, &map);
+        let ExprKind::Lambda { params, body, .. } = &sub_lam.kind else { unreachable!() };
+        let renamed_param = &params[0].name;
+        assert!(
+            renamed_param != "n" && renamed_param.starts_with("__alpha_n_"),
+            "R7 P0-2: lambda param `n` MUST be alpha-renamed under `x -> n`, got: {:?}",
+            params
+        );
+        let ExprKind::Call { callee, args } = &body.kind else { unreachable!() };
+        assert!(
+            matches!(&callee.kind, ExprKind::Ident(c) if c == renamed_param),
+            "R7 P0-2: callable lambda binder callee `n(...)` MUST be renamed to `{}`, got: {:?}",
+            renamed_param,
+            callee.kind
+        );
+        assert!(
+            matches!(&args[0].value.kind, ExprKind::Ident(a) if a == "n"),
+            "R7 P0-2: call arg `x` MUST substitute to free `n`, got: {:?}",
+            args[0].value.kind
+        );
+
+        // 5. Round-7 P0-2: Callable local `let n = g; n(x)` with `x -> n` MUST rename `n(x)` to
+        //    `__alpha_n_0(n)` while leaving un-bound free function call `free_fn(x)` intact!
+        let p_loc = taut_syntax::parse(
+            "fn f(x Int, g fn(Int) Int) Int { let n = g\n n(x) + free_fn(x) }",
+        )
+        .unwrap();
+        let Item::Fn(floc) = &p_loc.items[0] else { unreachable!() };
+        let loc_blk = substitute_block_idents(&floc.body, &map);
+        let Stmt::Let { name: loc_n, .. } = &loc_blk.stmts[0] else { unreachable!() };
+        assert!(
+            loc_n != "n" && loc_n.starts_with("__alpha_n_"),
+            "R7 P0-2: local `let n` MUST be alpha-renamed under `x -> n`, got: {}",
+            loc_n
+        );
+        let ExprKind::Binary { left, right, .. } = &loc_blk.tail.as_deref().unwrap().kind else {
+            unreachable!()
+        };
+        assert!(
+            matches!(&left.kind, ExprKind::Call { callee, args } if matches!(&callee.kind, ExprKind::Ident(c) if c == loc_n) && matches!(&args[0].value.kind, ExprKind::Ident(a) if a == "n")),
+            "R7 P0-2: callable local `n(x)` MUST become `{}(n)`, got: {:?}",
+            loc_n,
+            left.kind
+        );
+        assert!(
+            matches!(&right.kind, ExprKind::Call { callee, args } if matches!(&callee.kind, ExprKind::Ident(c) if c == "free_fn") && matches!(&args[0].value.kind, ExprKind::Ident(a) if a == "n")),
+            "R7 P0-2: free function `free_fn(x)` MUST remain `free_fn(n)`, got: {:?}",
+            right.kind
+        );
+
+        // 6. Round-7 P0-2: Callable match pattern binder `match g { n => n(x) }` under `x -> n`!
+        let p_pat = taut_syntax::parse(
+            "fn f(x Int, g fn(Int) Int) Int { match g { n => n(x) } }",
+        )
+        .unwrap();
+        let Item::Fn(fpat) = &p_pat.items[0] else { unreachable!() };
+        let sub_pat = substitute_expr_idents(fpat.body.tail.as_deref().unwrap(), &map);
+        let ExprKind::Match { arms, .. } = &sub_pat.kind else { unreachable!() };
+        let Pattern::Ident(pat_n, _) = &arms[0].patterns[0] else { unreachable!() };
+        assert!(
+            pat_n != "n" && pat_n.starts_with("__alpha_n_"),
+            "R7 P0-2: callable pattern binder `n` MUST be alpha-renamed, got: {}",
+            pat_n
+        );
+        assert!(
+            matches!(&arms[0].body.kind, ExprKind::Call { callee, args } if matches!(&callee.kind, ExprKind::Ident(c) if c == pat_n) && matches!(&args[0].value.kind, ExprKind::Ident(a) if a == "n")),
+            "R7 P0-2: callable pattern `n(x)` MUST become `{}(n)`, got: {:?}",
+            pat_n,
+            arms[0].body.kind
         );
     }
 }

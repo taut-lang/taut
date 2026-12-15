@@ -62,6 +62,84 @@ pub struct TranslationValidationReport {
 // 1. Symbolic BitVec64 Expression AST (Shared by MIR and LLVM IR Evaluators)
 // =================================================================================================
 
+/// Exact 65-bit bitvector expression used exclusively for LLVM `-O2` SCEV closed-form loop
+/// collapse (`zext i64 -> i65; mul i65; lshr i65 1; trunc [nuw] i65 -> i64`). Emits exact
+/// SMT-LIB `(_ BitVec 65)` operations with zero truncation or clamping!
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) enum Bv65Expr {
+    Const(u128),
+    Zext64(Box<BvExpr>),
+    Sext64(Box<BvExpr>),
+    Bin(&'static str, Box<Bv65Expr>, Box<Bv65Expr>),
+}
+
+pub(super) const BV65_MASK: u128 = (1u128 << 65) - 1;
+
+impl Bv65Expr {
+    pub(super) fn uses_fp(&self) -> bool {
+        match self {
+            Bv65Expr::Const(_) => false,
+            Bv65Expr::Zext64(e) | Bv65Expr::Sext64(e) => e.uses_fp(),
+            Bv65Expr::Bin(_, a, b) => a.uses_fp() || b.uses_fp(),
+        }
+    }
+
+    pub(super) fn simplify(self) -> Self {
+        match self {
+            Bv65Expr::Const(v) => Bv65Expr::Const(v & BV65_MASK),
+            Bv65Expr::Zext64(e) => match e.simplify() {
+                BvExpr::Const(v) => Bv65Expr::Const(v as u64 as u128),
+                other => Bv65Expr::Zext64(Box::new(other)),
+            },
+            Bv65Expr::Sext64(e) => match e.simplify() {
+                BvExpr::Const(v) => Bv65Expr::Const((v as i128 as u128) & BV65_MASK),
+                other => Bv65Expr::Sext64(Box::new(other)),
+            },
+            Bv65Expr::Bin(op, a, b) => {
+                let la = a.simplify();
+                let rb = b.simplify();
+                if let (Bv65Expr::Const(x), Bv65Expr::Const(y)) = (&la, &rb) {
+                    let folded = match op {
+                        "bvadd" => Some(x.wrapping_add(*y) & BV65_MASK),
+                        "bvsub" => Some(x.wrapping_sub(*y) & BV65_MASK),
+                        "bvmul" => Some(x.wrapping_mul(*y) & BV65_MASK),
+                        "bvand" => Some((x & y) & BV65_MASK),
+                        "bvor" => Some((x | y) & BV65_MASK),
+                        "bvxor" => Some((x ^ y) & BV65_MASK),
+                        "bvshl" if *y < 65 => Some((x << (*y as u32)) & BV65_MASK),
+                        "bvlshr" if *y < 65 => Some((x & BV65_MASK) >> (*y as u32)),
+                        "bvashr" if *y < 65 => {
+                            let sx = if (x & (1u128 << 64)) != 0 {
+                                (x | !BV65_MASK) as i128
+                            } else {
+                                (x & BV65_MASK) as i128
+                            };
+                            Some((sx >> (*y as u32)) as u128 & BV65_MASK)
+                        }
+                        _ => None,
+                    };
+                    if let Some(res) = folded {
+                        return Bv65Expr::Const(res);
+                    }
+                }
+                Bv65Expr::Bin(op, Box::new(la), Box::new(rb))
+            }
+        }
+    }
+
+    pub(super) fn to_smt(&self) -> String {
+        match self {
+            Bv65Expr::Const(v) => {
+                let b64 = if (v & (1u128 << 64)) != 0 { 1 } else { 0 };
+                format!("(concat #b{} #x{:016x})", b64, *v as u64)
+            }
+            Bv65Expr::Zext64(e) => format!("((_ zero_extend 1) {})", e.to_smt()),
+            Bv65Expr::Sext64(e) => format!("((_ sign_extend 1) {})", e.to_smt()),
+            Bv65Expr::Bin(op, a, b) => format!("({} {} {})", op, a.to_smt(), b.to_smt()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) enum BvExpr {
     Param(usize),
@@ -90,6 +168,10 @@ pub(super) enum BvExpr {
     MulOverflow { lhs: Box<BvExpr>, rhs: Box<BvExpr>, signed: bool },
     /// Narrow signed range check: `expr < -(1<<(bits-1)) || expr > (1<<(bits-1))-1` lifted to `0`/`1`.
     SignedRangeOverflow { expr: Box<BvExpr>, bits: u8 },
+    /// Exact low 64 bits extracted from a 65-bit bitvector (`((_ extract 63 0) expr)`).
+    Trunc65To64(Box<Bv65Expr>),
+    /// Exact bit 64 extracted from a 65-bit bitvector lifted to `0`/`1` (for `trunc nuw`/`nsw`).
+    Bit64Of65(Box<Bv65Expr>),
 }
 
 impl BvExpr {
@@ -107,6 +189,7 @@ impl BvExpr {
             | BvExpr::SubOverflow { lhs: a, rhs: b, .. }
             | BvExpr::MulOverflow { lhs: a, rhs: b, .. } => a.uses_fp() || b.uses_fp(),
             BvExpr::Ite(c, t, e) => c.uses_fp() || t.uses_fp() || e.uses_fp(),
+            BvExpr::Trunc65To64(w) | BvExpr::Bit64Of65(w) => w.uses_fp(),
             BvExpr::Param(_) | BvExpr::Const(_) => false,
         }
     }
@@ -407,6 +490,14 @@ impl BvExpr {
                 BvExpr::FpBin(op, Box::new(sa), Box::new(sb))
             }
             BvExpr::FpCmp(pred, a, b) => BvExpr::FpCmp(pred, Box::new(a.simplify()), Box::new(b.simplify())),
+            BvExpr::Trunc65To64(w) => match w.simplify() {
+                Bv65Expr::Const(v) => BvExpr::Const(v as u64 as i64),
+                other => BvExpr::Trunc65To64(Box::new(other)),
+            },
+            BvExpr::Bit64Of65(w) => match w.simplify() {
+                Bv65Expr::Const(v) => BvExpr::Const(if (v & (1u128 << 64)) != 0 { 1 } else { 0 }),
+                other => BvExpr::Bit64Of65(Box::new(other)),
+            },
             other => other,
         }
     }
@@ -587,6 +678,11 @@ impl BvExpr {
                     "(let ((__ml {a}) (__mr {b})) (ite (not (= ((_ {ext} 64) (bvmul __ml __mr)) (bvmul ((_ {ext} 64) __ml) ((_ {ext} 64) __mr)))) #x0000000000000001 #x0000000000000000))"
                 )
             }
+            BvExpr::Trunc65To64(w) => format!("((_ extract 63 0) {})", w.to_smt()),
+            BvExpr::Bit64Of65(w) => format!(
+                "(ite (= ((_ extract 64 64) {}) #b1) #x0000000000000001 #x0000000000000000)",
+                w.to_smt()
+            ),
         }
     }
 }
@@ -622,6 +718,8 @@ mod rc_audit;
 mod tests;
 #[cfg(test)]
 mod tests_soundness;
+#[cfg(test)]
+mod tests_soundness_r7;
 
 pub use post_opt::{
     PostOptTvReport, optimize_llvm_ir, validate_post_opt_ir, validate_post_opt_ir_with_hints,
@@ -1061,6 +1159,11 @@ impl SmtDagEmitter {
                     )
                 }
             }
+            BvExpr::Trunc65To64(w) => format!("((_ extract 63 0) {})", self.emit65(w)),
+            BvExpr::Bit64Of65(w) => format!(
+                "(ite (= ((_ extract 64 64) {}) #b1) #x0000000000000001 #x0000000000000000)",
+                self.emit65(w)
+            ),
         };
         let id = self.next_id;
         self.next_id += 1;
@@ -1068,6 +1171,18 @@ impl SmtDagEmitter {
         self.defs.push_str(&format!("(define-fun {} () (_ BitVec 64) {})\n", name, body));
         self.memo.insert(e.clone(), name.clone());
         name
+    }
+
+    fn emit65(&mut self, w: &Bv65Expr) -> String {
+        match w {
+            Bv65Expr::Const(v) => {
+                let b64 = if (v & (1u128 << 64)) != 0 { 1 } else { 0 };
+                format!("(concat #b{} #x{:016x})", b64, *v as u64)
+            }
+            Bv65Expr::Zext64(e) => format!("((_ zero_extend 1) {})", self.emit(e)),
+            Bv65Expr::Sext64(e) => format!("((_ sign_extend 1) {})", self.emit(e)),
+            Bv65Expr::Bin(op, a, b) => format!("({} {} {})", op, self.emit65(a), self.emit65(b)),
+        }
     }
 }
 

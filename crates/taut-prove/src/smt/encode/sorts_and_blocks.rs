@@ -254,9 +254,9 @@ pub(in crate::smt) fn encode_stmts(
             };
             let mut next_floats = float_vars.clone();
             if captures_subst {
-                next_floats.remove(&binder);
+                next_floats.retain(|k, _| !smt_key_matches_var(k, &binder));
             } else {
-                next_floats.retain(|k, _| !smt_key_matches_var(k, name));
+                next_floats.retain(|k, _| !smt_key_matches_var_or_ident(k, name, &binder));
             }
             if let Some(fs) = expr_float_sort_with_aliases(
                 value,
@@ -273,12 +273,12 @@ pub(in crate::smt) fn encode_stmts(
             }
             let mut next_int_kinds = clone_active_int_var_kinds();
             if captures_subst {
-                next_int_kinds.remove(&binder);
+                next_int_kinds.retain(|k, _| !smt_key_matches_var(k, &binder));
                 if let Some(sk) = let_int_sk {
                     next_int_kinds.insert(binder.clone(), sk);
                 }
             } else {
-                next_int_kinds.retain(|k, _| !smt_key_matches_var(k, name));
+                next_int_kinds.retain(|k, _| !smt_key_matches_var_or_ident(k, name, &binder));
                 if let Some(sk) = let_int_sk {
                     next_int_kinds.insert(name.clone(), sk);
                     next_int_kinds.insert(binder.clone(), sk);

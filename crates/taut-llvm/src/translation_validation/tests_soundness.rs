@@ -1670,10 +1670,7 @@ merge:
     let mut la_regs = BTreeMap::new();
     la_regs.insert("%arg_0".to_string(), BvExpr::Param(0));
     la_regs.insert("%arg_1".to_string(), BvExpr::Param(1));
-    let mut la_mem = Box::new(super::llvm_eval::LlvmMemState::new_with_globals(
-        std::sync::Arc::clone(&la_fn.const_objs),
-        std::sync::Arc::clone(&la_fn.unnamed_addr_globals),
-    ));
+    let mut la_mem = Box::new(super::llvm_eval::LlvmMemState::new_for_fn(la_fn));
     la_mem.ptr_map.insert("%v_c_1".into(), ("%v_c_1".into(), 0));
     la_mem.slots.insert("%v_c_1".into(), BvExpr::Param(1));
     la_mem.ptr_map.insert("%agg_slot".into(), ("%agg_slot".into(), 0));
@@ -1764,7 +1761,7 @@ pub fn loop_p2i(n Int) Int {
 }
 "#;
     let loop_p2i_prog = taut_syntax::parse(loop_p2i_src).unwrap();
-    let loop_p2i_ir = r#"
+    let loop_p2i_clean_ir = r#"
 define i64 @taut_fn_loop_p2i(i64 %arg_0) {
 entry:
   %v_n_0 = alloca i64
@@ -1778,8 +1775,8 @@ hdr:
   %cmp = icmp slt i64 %iv, %nv
   br i1 %cmp, label %body, label %exit
 body:
-  %dead_p = ptrtoint ptr poison to i64
-  %inext = add i64 %iv, 1
+  %iv_b = load i64, ptr %v_i_1
+  %inext = add i64 %iv_b, 1
   store i64 %inext, ptr %v_i_1
   br label %hdr
 exit:
@@ -1787,11 +1784,27 @@ exit:
   ret i64 %res
 }
 "#;
-    let rep_loop_p2i =
-        validate_program_lowering_with_opts(&loop_p2i_prog, loop_p2i_ir, false).unwrap();
+    let rep_loop_clean =
+        validate_program_lowering_with_opts(&loop_p2i_prog, loop_p2i_clean_ir, false).unwrap();
     assert!(
-        !rep_loop_p2i.ok && rep_loop_p2i.failed == 1,
-        "R6 Part B #9b: `ptrtoint ptr poison` inside loop_cutpoint MUST fail closed: {:?}",
+        rep_loop_clean.ok && rep_loop_clean.proved == 1,
+        "R6 Part B #9b control: clean loop_p2i MUST prove equivalent: {:?}",
+        rep_loop_clean
+    );
+    let loop_p2i_ir = loop_p2i_clean_ir.replace(
+        "  %iv_b = load i64, ptr %v_i_1",
+        "  %dead_p = ptrtoint ptr poison to i64\n  %iv_b = load i64, ptr %v_i_1",
+    );
+    let rep_loop_p2i =
+        validate_program_lowering_with_opts(&loop_p2i_prog, &loop_p2i_ir, false).unwrap();
+    assert!(
+        !rep_loop_p2i.ok
+            && rep_loop_p2i.failed == 1
+            && matches!(
+                &rep_loop_p2i.functions[0].status,
+                TvStatus::Mismatch { counterexample } if counterexample.contains("ptrtoint ptr poison")
+            ),
+        "R6 Part B #9b: `ptrtoint ptr poison` inside loop_cutpoint MUST fail specifically on poison: {:?}",
         rep_loop_p2i
     );
 

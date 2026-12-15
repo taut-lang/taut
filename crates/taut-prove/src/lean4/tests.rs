@@ -1855,6 +1855,62 @@ end M
         "VF-15 R6 #5: `«x--y»` MUST NOT hide subsequent `axiom`: {:?}",
         rep_ga
     );
+
+    // Case 6i (Round-7 P0-3): Static-only path (missing Lean binary) MUST reject a decoy
+    // `theorem t : P` or `namespace M` embedded inside a multiline guillemet identifier `«...»`!
+    let multiline_guillemet_decoy = r#"namespace M
+def P : Prop := False
+def «x--y
+theorem t : P := True.intro
+» : Nat := 0
+theorem t : True := True.intro
+end M
+"#;
+    fs::write(tmp_hijack.join("Hijack.lean"), multiline_guillemet_decoy).unwrap();
+    let rep_mg_static = super::audit::verify_lean4_certificates_dir_inner(
+        &tmp_hijack,
+        false,
+        std::ffi::OsStr::new("taut_nonexistent_lean_binary_for_static_test"),
+    )
+    .expect("static-only audit on multiline guillemet decoy returns report");
+    let mg_errs = rep_mg_static.failed.join("\n");
+    assert!(
+        !rep_mg_static.ok && mg_errs.contains("theorem statement missing"),
+        "VF-15 R7 P0-3: static-only auditor MUST reject `theorem t : P` hidden inside multiline `«...»`: {:?}",
+        rep_mg_static
+    );
+
+    // Case 6j (Round-7 Raw String Bypass): Lean raw strings `r"\"` and `r#"\"#` do NOT escape `"`!
+    // A subsequent `axiom hidden : False` followed by `-- "` MUST be caught fail-closed!
+    for (label, raw_spec) in [
+        (
+            "r\"\\\"\"",
+            "namespace M\ndef P : Prop := True\ndef s := r\"\\\"\naxiom hidden : False\n-- \"\ntheorem t : P := True.intro\nend M\n",
+        ),
+        (
+            "r#\"\\\"#",
+            "namespace M\ndef P : Prop := True\ndef s := r#\"\\\"#\naxiom hidden : False\n-- \"#\ntheorem t : P := True.intro\nend M\n",
+        ),
+        (
+            "normal-string-with-r-quote",
+            "namespace M\ndef P : Prop := True\ndef s := \"hello r\"\naxiom hidden : False\n-- \"\ntheorem t : P := True.intro\nend M\n",
+        ),
+    ] {
+        fs::write(tmp_hijack.join("Hijack.lean"), raw_spec).unwrap();
+        let rep_raw = super::audit::verify_lean4_certificates_dir_inner(
+            &tmp_hijack,
+            false,
+            std::ffi::OsStr::new("taut_nonexistent_lean_binary_for_static_test"),
+        )
+        .expect("audit on raw string + axiom returns report");
+        let raw_errs = rep_raw.failed.join("\n");
+        assert!(
+            !rep_raw.ok && raw_errs.contains("forbidden incomplete/unsound Lean 4 token `axiom`"),
+            "VF-15 R7 raw string ({}): `axiom hidden : False` after raw string MUST be rejected: {:?}",
+            label,
+            rep_raw
+        );
+    }
     let _ = fs::remove_dir_all(&tmp_hijack);
 
     let _ = fs::remove_dir_all(&tmp);

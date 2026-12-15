@@ -551,10 +551,11 @@ pub(in crate::smt) fn encode_pure_fn_with_aliases(
         if s_enum.is_float_like() || s_enum.is_ghost_view() {
             float_vars.insert(p.name.clone(), s_enum);
         }
-        fn_int_kinds.retain(|k, _| !smt_key_matches_var(k, &p.name));
+        let p_smt = smt_ident(&p.name);
+        fn_int_kinds.retain(|k, _| !smt_key_matches_var_or_ident(k, &p.name, &p_smt));
         if let Some(sk) = resolve_smt_scalar_kind(&p.ty, type_aliases).filter(|sk| sk.is_int()) {
             fn_int_kinds.insert(p.name.clone(), sk);
-            fn_int_kinds.insert(smt_ident(&p.name), sk);
+            fn_int_kinds.insert(p_smt, sk);
         }
         params_str.push_str(&format!("({} {}) ", smt_ident(&p.name), s_enum.as_str()));
     }
@@ -613,10 +614,11 @@ pub(in crate::smt) fn encode_recursive_pure_fn_with_aliases(
         if s_enum.is_float_like() || s_enum.is_ghost_view() {
             float_vars.insert(p.name.clone(), s_enum);
         }
-        fn_int_kinds.retain(|k, _| !smt_key_matches_var(k, &p.name));
+        let p_smt = smt_ident(&p.name);
+        fn_int_kinds.retain(|k, _| !smt_key_matches_var_or_ident(k, &p.name, &p_smt));
         if let Some(sk) = resolve_smt_scalar_kind(&p.ty, type_aliases).filter(|sk| sk.is_int()) {
             fn_int_kinds.insert(p.name.clone(), sk);
-            fn_int_kinds.insert(smt_ident(&p.name), sk);
+            fn_int_kinds.insert(p_smt, sk);
         }
         param_sorts.push(s_enum.as_str().to_string());
         param_decls.push(format!("({} {})", smt_ident(&p.name), s_enum.as_str()));
@@ -790,6 +792,10 @@ pub(in crate::smt) fn smt_key_matches_var(key: &str, name: &str) -> bool {
         || key
             .strip_prefix(name)
             .is_some_and(|rest| rest.starts_with('.'))
+}
+
+pub(in crate::smt) fn smt_key_matches_var_or_ident(key: &str, raw: &str, smt: &str) -> bool {
+    smt_key_matches_var(key, raw) || (smt != raw && smt_key_matches_var(key, smt))
 }
 
 /// Runtime-exact bounds-guarded list read: returns `(select arr idx)` when `0 <= idx < len`, else `0`.

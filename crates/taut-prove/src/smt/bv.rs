@@ -1851,10 +1851,10 @@ fn sv39_check(ppn UInt64, w Bool, x Bool) UInt64 {
             "R6 #2b: `let select = 0; y == select` with `y -> select` MUST alpha-rename and NEVER become a tautology!"
         );
 
-        // 9. Round-6 Item 3: Branch-local shadowing inside `if` then-block MUST NOT inherit outer
-        //    signed `x: Int` kind for `~(if ... { let x = 0 as UInt8; x } else { 0 as UInt8 })`!
+        // 9. Round-6/7 Item 3: Branch-local shadowing in BOTH `if` branches MUST NOT inherit outer
+        //    signed `x: Int` kind for `~(if ... { let x = 0 as UInt8; x } else { let x = 0 as UInt8; x })`!
         let p_if_shad = parse(
-            "fn ish() Bool { forall x Int { (~(if x == 0 { let x = 0 as UInt8\n x } else { 0 as UInt8 })) < 0 } }",
+            "fn ish() Bool { forall x Int { (~(if x == 0 { let x = 0 as UInt8\n x } else { let x = 0 as UInt8\n x })) < 0 } }",
         )
         .unwrap();
         let Item::Fn(fish) = &p_if_shad.items[0] else { unreachable!() };
@@ -1862,7 +1862,23 @@ fn sv39_check(ppn UInt64, w Bool, x Bool) UInt64 {
         let set_res = q_if_shad.set_goal_expr(fish.body.tail.as_deref().unwrap(), &BTreeMap::new());
         assert!(
             set_res.is_err() || !matches!(q_if_shad.solve_rendered(), SmtOutcome::Proved),
-            "R6 #3: `if` branch shadowing `x: Int` with `let x = 0 as UInt8` MUST NOT prove `~(...) < 0`!"
+            "R7 Part A #1a: `if` branches shadowing `x: Int` with `let x = 0 as UInt8` MUST NOT prove `~(...) < 0`!"
+        );
+
+        // 10. Round-7 P0-1: Shadowing an SMT keyword quantifier binder (`select`) with a `let`
+        //     whose initializer scalar kind is unknown (`None`) MUST remove BOTH raw `select` AND
+        //     canonical `__tn_kw_select` from active int kinds (never recover stale signed `I64`)!
+        let p_kw_shad = parse(
+            "fn kwsh() Bool { forall select Int { let select = if true { let a = 0 as UInt8\n a } else { 0 as UInt8 }\n (~select) < 0 } }",
+        )
+        .unwrap();
+        let Item::Fn(fkwsh) = &p_kw_shad.items[0] else { unreachable!() };
+        let mut q_kw_shad = SmtQuery::new(BTreeMap::new());
+        let kw_res =
+            q_kw_shad.set_goal_expr(fkwsh.body.tail.as_deref().unwrap(), &BTreeMap::new());
+        assert!(
+            kw_res.is_err() || !matches!(q_kw_shad.solve_rendered(), SmtOutcome::Proved),
+            "R7 Part A P0-1: shadowing SMT keyword `select` with unknown-kind `let` MUST clear `__tn_kw_select` and NOT prove `(~select) < 0`!"
         );
     }
 }

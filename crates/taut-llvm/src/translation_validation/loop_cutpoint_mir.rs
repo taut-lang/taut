@@ -472,7 +472,24 @@ pub(super) fn eval_mir_until(
                         "wrapping_sub" => "bvsub",
                         _ => "bvmul",
                     };
-                    vals.insert(*dst, BvExpr::Bin(op, Box::new(a), Box::new(b)).simplify());
+                    let raw = BvExpr::Bin(op, Box::new(a), Box::new(b));
+                    let (bits, signed) = f
+                        .val_int_widths
+                        .get(dst)
+                        .or_else(|| f.val_int_widths.get(&args[0]))
+                        .copied()
+                        .unwrap_or((64, true));
+                    let res = if bits < 64 {
+                        BvExpr::CastInt {
+                            expr: Box::new(raw),
+                            bits,
+                            signed,
+                        }
+                        .simplify()
+                    } else {
+                        raw.simplify()
+                    };
+                    vals.insert(*dst, res);
                     continue;
                 }
                 if callee == "push" && args.len() == 2 {
@@ -816,6 +833,25 @@ fn subst_bv_param(expr: &BvExpr, target_idx: usize, rep: &BvExpr) -> BvExpr {
             expr: Box::new(subst_bv_param(expr, target_idx, rep)),
             bits: *bits,
         },
+        BvExpr::Trunc65To64(w) => {
+            BvExpr::Trunc65To64(Box::new(subst_bv65_param(w, target_idx, rep)))
+        }
+        BvExpr::Bit64Of65(w) => {
+            BvExpr::Bit64Of65(Box::new(subst_bv65_param(w, target_idx, rep)))
+        }
+    }
+}
+
+fn subst_bv65_param(w: &Bv65Expr, target_idx: usize, rep: &BvExpr) -> Bv65Expr {
+    match w {
+        Bv65Expr::Const(v) => Bv65Expr::Const(*v),
+        Bv65Expr::Zext64(e) => Bv65Expr::Zext64(Box::new(subst_bv_param(e, target_idx, rep))),
+        Bv65Expr::Sext64(e) => Bv65Expr::Sext64(Box::new(subst_bv_param(e, target_idx, rep))),
+        Bv65Expr::Bin(op, a, b) => Bv65Expr::Bin(
+            op,
+            Box::new(subst_bv65_param(a, target_idx, rep)),
+            Box::new(subst_bv65_param(b, target_idx, rep)),
+        ),
     }
 }
 
@@ -922,6 +958,7 @@ pub(super) fn try_validate_closed_form_loop_equivalence(
     let f_n = post_bv.clone().simplify();
     let n_sym = BvExpr::Param(0);
 
+    let mut last_failure: Option<TvStatus> = None;
     for (idx_var, acc_var) in [
         (&non_param_vars[0], &non_param_vars[1]),
         (&non_param_vars[1], &non_param_vars[0]),
@@ -1001,11 +1038,26 @@ pub(super) fn try_validate_closed_form_loop_equivalence(
         smt.push_str(if uses_fp { "(set-logic QF_FPBV)\n" } else { "(set-logic QF_BV)\n" });
         smt.push_str("(declare-const arg_0 (_ BitVec 64))\n");
         smt.push_str("(declare-const arg_1 (_ BitVec 64))\n");
+        match mfn.params[0].1.as_str() {
+            "Int8" => smt.push_str("(assert (= arg_0 ((_ sign_extend 56) ((_ extract 7 0) arg_0))))\n"),
+            "UInt8" | "Byte" => smt.push_str("(assert (= arg_0 ((_ zero_extend 56) ((_ extract 7 0) arg_0))))\n"),
+            "Int16" => smt.push_str("(assert (= arg_0 ((_ sign_extend 48) ((_ extract 15 0) arg_0))))\n"),
+            "UInt16" => smt.push_str("(assert (= arg_0 ((_ zero_extend 48) ((_ extract 15 0) arg_0))))\n"),
+            "Int32" | "CInt" => smt.push_str("(assert (= arg_0 ((_ sign_extend 32) ((_ extract 31 0) arg_0))))\n"),
+            "UInt32" | "CUInt" => smt.push_str("(assert (= arg_0 ((_ zero_extend 32) ((_ extract 31 0) arg_0))))\n"),
+            "Bool" => smt.push_str("(assert (or (= arg_0 #x0000000000000000) (= arg_0 #x0000000000000001)))\n"),
+            _ => {}
+        }
         for req in fn_requires {
             smt.push_str(&format!(
                 "(assert (not (= {} #x0000000000000000)))\n",
                 req.to_smt()
             ));
+        }
+        let check_non_vacuous = !fn_requires.is_empty();
+        if check_non_vacuous {
+            // Non-vacuity gate: contradictory preconditions MUST NEVER discharge induction vacuously!
+            smt.push_str("(push 1)\n(check-sat)\n(pop 1)\n");
         }
 
         let nz = |e: &BvExpr| format!("(not (= {} #x0000000000000000))", e.to_smt());
@@ -1110,17 +1162,28 @@ pub(super) fn try_validate_closed_form_loop_equivalence(
                 .map_err(|e| format!("failed to read z3 output: {}", e))?;
             let stdout = String::from_utf8_lossy(&out.stdout);
             let mut lines = stdout.lines();
+            if check_non_vacuous {
+                let pre_sat = lines.next().unwrap_or("").trim();
+                if pre_sat != "sat" {
+                    return Ok(Some(TvStatus::Mismatch {
+                        counterexample: format!(
+                            "{}closed-form loop induction preconditions unsatisfiable/inconclusive (`{}`)",
+                            TV_HARD_FAIL_PREFIX, pre_sat
+                        ),
+                    }));
+                }
+            }
             let verdict = lines.next().unwrap_or("").trim();
             if verdict == "unsat" {
                 return Ok(Some(TvStatus::ProvedEquivalent));
             }
             let model_out = lines.take(12).collect::<Vec<_>>().join(" ");
-            return Ok(Some(TvStatus::Mismatch {
+            last_failure = Some(TvStatus::Mismatch {
                 counterexample: format!(
                     "closed-form loop induction failed ({}): {}",
                     verdict, model_out
                 ),
-            }));
+            });
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -1129,6 +1192,6 @@ pub(super) fn try_validate_closed_form_loop_equivalence(
         }
     }
 
-    Ok(None)
+    Ok(last_failure)
 }
 

@@ -858,16 +858,16 @@ pub(in crate::smt) fn encode_expr_with_mode(
                 .unwrap_or(SmtSort::Int);
             let mut inner_sorts = float_vars.clone();
             if is_fresh_renamed {
-                inner_sorts.remove(&v_s);
+                inner_sorts.retain(|k, _| !smt_key_matches_var(k, &v_s));
                 if qsort.is_float_like() || qsort.is_ghost_view() {
                     inner_sorts.insert(v_s.clone(), qsort);
                 }
             } else if qsort.is_float_like() || qsort.is_ghost_view() {
+                inner_sorts.retain(|k, _| !smt_key_matches_var_or_ident(k, var, &v_s));
                 inner_sorts.insert(var.clone(), qsort);
                 inner_sorts.insert(v_s.clone(), qsort);
             } else {
-                inner_sorts.remove(var);
-                inner_sorts.remove(&v_s);
+                inner_sorts.retain(|k, _| !smt_key_matches_var_or_ident(k, var, &v_s));
             }
             // Scope integer scalar kinds strictly across the quantifier binder:
             // - Bounded quantifiers (`forall i in lo..hi`) ALWAYS have checker type `Int` (`I64`),
@@ -882,12 +882,12 @@ pub(in crate::smt) fn encode_expr_with_mode(
             };
             let mut inner_int_kinds = clone_active_int_var_kinds();
             if is_fresh_renamed {
-                inner_int_kinds.remove(&v_s);
+                inner_int_kinds.retain(|k, _| !smt_key_matches_var(k, &v_s));
                 if let Some(sk) = binder_int_sk {
                     inner_int_kinds.insert(v_s.clone(), sk);
                 }
             } else {
-                inner_int_kinds.retain(|k, _| !smt_key_matches_var(k, var) && k != &v_s);
+                inner_int_kinds.retain(|k, _| !smt_key_matches_var_or_ident(k, var, &v_s));
                 if let Some(sk) = binder_int_sk {
                     inner_int_kinds.insert(var.clone(), sk);
                     inner_int_kinds.insert(v_s.clone(), sk);

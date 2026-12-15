@@ -696,7 +696,24 @@ fn eval_mir_block_insts(
                         "wrapping_sub" => "bvsub",
                         _ => "bvmul",
                     };
-                    vals.insert(*dst, BvExpr::Bin(op, Box::new(a), Box::new(b)).simplify());
+                    let raw = BvExpr::Bin(op, Box::new(a), Box::new(b));
+                    let (bits, signed) = f
+                        .val_int_widths
+                        .get(dst)
+                        .or_else(|| f.val_int_widths.get(&args[0]))
+                        .copied()
+                        .unwrap_or((64, true));
+                    let res = if bits < 64 {
+                        BvExpr::CastInt {
+                            expr: Box::new(raw),
+                            bits,
+                            signed,
+                        }
+                        .simplify()
+                    } else {
+                        raw.simplify()
+                    };
+                    vals.insert(*dst, res);
                     continue;
                 }
                 if callee == "__mir_assert" {

@@ -75,10 +75,87 @@ fn scan_lean_char_literal(src: &str, start: usize) -> Option<usize> {
     }
 }
 
+/// Recognizes a Lean 4 raw string literal opener `r#*"` starting at `start`
+/// (`src.as_bytes()[start] == b'r'`), returning `(content_start, hash_count)`.
+/// Per Lean 4 syntax, raw strings disable backslash escaping completely and terminate ONLY
+/// at `"` followed by the exact same `hash_count` `#` characters.
+fn scan_lean_raw_string_open(src: &str, start: usize) -> Option<(usize, usize)> {
+    let bytes = src.as_bytes();
+    if start >= bytes.len() || bytes[start] != b'r' {
+        return None;
+    }
+    if start > 0
+        && let Some(prev_ch) = src[..start].chars().next_back()
+        && (prev_ch.is_alphanumeric()
+            || matches!(prev_ch, '_' | '\'' | '?' | '!' | '»'))
+    {
+        return None;
+    }
+    let mut k = 0usize;
+    while start + 1 + k < bytes.len() && bytes[start + 1 + k] == b'#' {
+        k += 1;
+    }
+    if start + 1 + k < bytes.len() && bytes[start + 1 + k] == b'"' {
+        Some((start + 1 + k + 1, k))
+    } else {
+        None
+    }
+}
+
+/// Computes `(start, end)` byte spans of all guillemet-escaped identifiers (`«...»`) in `s`,
+/// respecting char literals (`'«'`) so a char literal never opens an escaped identifier.
+fn compute_guillemet_spans(s: &str) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    let n = s.len();
+    let mut i = 0usize;
+    while i < n {
+        if let Some(char_end) = scan_lean_char_literal(s, i) {
+            i = char_end;
+            continue;
+        }
+        if s[i..].starts_with('«') {
+            let start = i;
+            i += '«'.len_utf8();
+            while i < n && !s[i..].starts_with('»') {
+                i += s[i..].chars().next().map_or(1, char::len_utf8);
+            }
+            if i < n && s[i..].starts_with('»') {
+                i += '»'.len_utf8();
+            }
+            spans.push((start, i));
+            continue;
+        }
+        i += s[i..].chars().next().map_or(1, char::len_utf8);
+    }
+    spans
+}
+
+fn blank_guillemet_interiors(s: &str) -> String {
+    let spans = compute_guillemet_spans(s);
+    if spans.is_empty() {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut prev = 0usize;
+    for (gs, ge) in spans {
+        out.push_str(&s[prev..gs]);
+        for ch in s[gs..ge].chars() {
+            if ch == '\n' {
+                out.push('\n');
+            } else {
+                out.push(' ');
+            }
+        }
+        prev = ge;
+    }
+    out.push_str(&s[prev..]);
+    out
+}
+
 /// Strips Lean 4 line comments (`-- ...`) and arbitrarily nested block comments
-/// (`/- ... /- ... -/ ... -/`) while optionally blanking string & char literal interiors
-/// (`"..."`, `'c'`) so decoy literals (`def decoy := "theorem t : P"`, `'«'`) can NEVER
-/// confuse static declaration discovery or syntax-command scanning.
+/// (`/- ... /- ... -/ ... -/`) while optionally blanking string, raw string (`r#*"..."#*`),
+/// and char literal interiors (`"..."`, `'c'`) so decoy literals (`def decoy := "theorem t : P"`,
+/// `'«'`, `r"\"`) can NEVER confuse static declaration discovery or syntax-command scanning.
 pub(super) fn strip_lean_comments_ex(src: &str, blank_strings: bool) -> String {
     let bytes = src.as_bytes();
     let n = bytes.len();
@@ -137,7 +214,42 @@ pub(super) fn strip_lean_comments_ex(src: &str, blank_strings: bool) -> String {
             i += ch_len;
             continue;
         }
-        if bytes[i] == b'"' {
+        if let Some((content_start, hashes)) = scan_lean_raw_string_open(src, i) {
+            let start = i;
+            let mut j = content_start;
+            let mut close_end = n;
+            while j < n {
+                if bytes[j] == b'"'
+                    && j + 1 + hashes <= n
+                    && bytes[j + 1..j + 1 + hashes].iter().all(|&b| b == b'#')
+                {
+                    close_end = j + 1 + hashes;
+                    break;
+                }
+                j += src[j..].chars().next().map_or(1, char::len_utf8);
+            }
+            if blank_strings {
+                out.push_str(&src[start..content_start]);
+                let body_end = if close_end < n || (j < n && bytes[j] == b'"') {
+                    j
+                } else {
+                    n
+                };
+                for ch in src[content_start..body_end].chars() {
+                    if ch == '\n' {
+                        out.push('\n');
+                    } else {
+                        out.push(' ');
+                    }
+                }
+                if body_end < close_end {
+                    out.push_str(&src[body_end..close_end]);
+                }
+            } else {
+                out.push_str(&src[start..close_end]);
+            }
+            i = close_end;
+        } else if bytes[i] == b'"' {
             in_string = true;
             out.push('"');
             i += 1;
@@ -176,10 +288,6 @@ pub(super) fn strip_lean_comments_ex(src: &str, blank_strings: bool) -> String {
         }
     }
     out
-}
-
-pub(super) fn strip_lean_comments(src: &str) -> String {
-    strip_lean_comments_ex(src, false)
 }
 
 /// Rejects Lean 4 syntax/notation/macro/metaprogramming commands (including precedence-qualified
@@ -307,15 +415,24 @@ fn contains_forbidden_lean_syntax_command(stripped_no_strings: &str) -> Option<&
 }
 
 /// Returns `true` iff `stripped_no_strings` contains `expected_stmt` as an actual top-level /
-/// line-start Lean declaration (not inside a comment, string literal, or expression).
+/// line-start Lean declaration (not inside a comment, string/raw-string literal, or
+/// guillemet-escaped identifier interior `«...»`).
 fn contains_lean_theorem_decl(stripped_no_strings: &str, expected_stmt: &str) -> bool {
     let target = expected_stmt.trim();
     if target.is_empty() {
         return false;
     }
+    let gspans = compute_guillemet_spans(stripped_no_strings);
     // Check both single-line declarations (`theorem foo ... : ... := ...`) and multi-line
-    // statements starting at a clean line boundary (optional visibility/doc modifiers stripped).
+    // statements starting at a clean line boundary outside any guillemet identifier.
     for (idx, _) in stripped_no_strings.match_indices(target) {
+        let end = idx + target.len();
+        if gspans
+            .iter()
+            .any(|&(gs, ge)| (gs <= idx && idx < ge) || (gs < end && end < ge))
+        {
+            continue;
+        }
         let before = &stripped_no_strings[..idx];
         let line_prefix = before.rsplit('\n').next().unwrap_or(before).trim();
         let valid_prefix = line_prefix.is_empty()
@@ -339,12 +456,13 @@ fn contains_lean_theorem_decl(stripped_no_strings: &str, expected_stmt: &str) ->
 }
 
 /// Returns `true` iff `stripped_no_strings` opens `namespace <module_name>` at a real
-/// declaration line boundary (never inside a comment or string literal).
+/// declaration line boundary (never inside a comment, string literal, or guillemet `«...»`).
 fn has_lean_module_namespace(stripped_no_strings: &str, module_name: &str) -> bool {
     if module_name.is_empty() {
         return false;
     }
-    stripped_no_strings.lines().any(|line| {
+    let no_guillemets = blank_guillemet_interiors(stripped_no_strings);
+    no_guillemets.lines().any(|line| {
         let mut toks = line.split_whitespace();
         toks.next() == Some("namespace") && toks.next() == Some(module_name)
     })
@@ -417,7 +535,7 @@ pub(super) fn contains_unsound_lean_token(src: &str) -> Option<&'static str> {
         "extern",
         "native_decide",
     ];
-    let stripped = strip_lean_comments(src);
+    let stripped = blank_guillemet_interiors(&strip_lean_comments_ex(src, true));
     for line in stripped.lines() {
         let mut word = String::new();
         for ch in line.chars() {
