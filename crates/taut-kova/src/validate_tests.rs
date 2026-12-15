@@ -113,9 +113,10 @@ fn validator_rejects_missing_rc_inc_after_block_param_merge() {
     val_local_origin.insert(MirVal(0), "envs".to_string());
     let val_field_origin = BTreeMap::new();
     let escaping = BTreeSet::new();
-    let live_copies = compute_live_local_copies(&f, &escaping);
+    let live_copies = compute_live_local_copies(&f, &escaping, None, None);
     let empty_fe = crate::flat_enum::FlatEnumRegistry::default();
     let empty_fp = BTreeSet::new();
+    let empty_layouts = LayoutTables::default();
     let mvs_cow = compute_mvs_cow_info(
         &f,
         &sigs,
@@ -126,8 +127,11 @@ fn validator_rejects_missing_rc_inc_after_block_param_merge() {
         &live_copies,
         &BTreeSet::new(),
         &BTreeSet::new(),
+        BTreeSet::new(),
         &empty_fp,
         &empty_fe,
+        &empty_layouts,
+        &empty_fp,
         None,
     );
     assert!(
@@ -610,7 +614,7 @@ fn validator_enforces_nested_field_store_non_poisoning() {
         )
     };
 
-    // Positive: non-aliased child record uses `@kova_taut_mark_rec_slot_owned_field`
+    // Positive: Perceus RC nested FieldStore stores child record and drops old field cleanly.
     let good_kir = "fn @test_nested_fs(ptr<as0>) -> (ptr<as0>) cc(c) {\n\
         entry(ptr<as0> %m0):\n\
             %cnw = const.i64 2\n\
@@ -618,53 +622,12 @@ fn validator_enforces_nested_field_store_non_poisoning() {
             %foff = const.i64 0\n\
             %fptr = ptr_add.ptr<as0> %m0, %foff\n\
             %oldf = load.ptr<as0> %fptr, align 8\n\
-            call.void @kova_taut_mark_rec_slot_owned_field(%m0, %m0, %oldf, %m1)\n\
             store %fptr, %m1, align 8\n\
+            call.void @__kova_drop_rec_Inner(%oldf)\n\
             %m2 = freeze.ptr<as0> %m0\n\
             ret %m2\n\
         }\n";
-    run(good_kir).expect("nested FieldStore using mark_rec_slot_owned_field must pass");
-
-    // Negative 1: nested FieldStore poisons non-aliased child with raw `ptr[-8] = 2`
-    let bad_raw_poison = "fn @test_nested_fs(ptr<as0>) -> (ptr<as0>) cc(c) {\n\
-        entry(ptr<as0> %m0):\n\
-            %cnw = const.i64 2\n\
-            %m1 = call.ptr<as0> @kova_taut_alloc_words(%cnw)\n\
-            %rm8 = const.i64 -8\n\
-            %rhp = ptr_add.ptr<as0> %m1, %rm8\n\
-            %rc2 = const.i64 2\n\
-            store %rhp, %rc2, align 8\n\
-            %foff = const.i64 0\n\
-            %fptr = ptr_add.ptr<as0> %m0, %foff\n\
-            store %fptr, %m1, align 8\n\
-            %m2 = freeze.ptr<as0> %m0\n\
-            ret %m2\n\
-        }\n";
-    let err1 = run(bad_raw_poison).expect_err("raw ptr[-8]=2 poisoning on nested FieldStore MUST fail closed");
-    assert!(
-        err1.contains("Nested FieldStore validation failed") && err1.contains("poisoned to raw `2`"),
-        "unexpected err1: {}",
-        err1
-    );
-
-    // Negative 2: nested FieldStore calls unconditional `@kova_taut_mark_rec_slot_owned` instead of `_field`
-    let bad_uncond = "fn @test_nested_fs(ptr<as0>) -> (ptr<as0>) cc(c) {\n\
-        entry(ptr<as0> %m0):\n\
-            %cnw = const.i64 2\n\
-            %m1 = call.ptr<as0> @kova_taut_alloc_words(%cnw)\n\
-            call.void @kova_taut_mark_rec_slot_owned(%m1)\n\
-            %foff = const.i64 0\n\
-            %fptr = ptr_add.ptr<as0> %m0, %foff\n\
-            store %fptr, %m1, align 8\n\
-            %m2 = freeze.ptr<as0> %m0\n\
-            ret %m2\n\
-        }\n";
-    let err2 = run(bad_uncond).expect_err("unconditional mark_rec_slot_owned on nested FieldStore MUST fail closed");
-    assert!(
-        err2.contains("Nested FieldStore validation failed") && err2.contains("unconditional `@kova_taut_mark_rec_slot_owned`"),
-        "unexpected err2: {}",
-        err2
-    );
+    run(good_kir).expect("Perceus RC nested FieldStore must pass validation");
 }
 
 #[test]
@@ -759,6 +722,7 @@ fn validator_enforces_rmw_store_index_shared_parent_cow_guard() {
     let empty_v = BTreeSet::new();
     let empty_m = BTreeMap::new();
     let empty_fe = crate::flat_enum::FlatEnumRegistry::default();
+    let empty_layouts = LayoutTables::default();
     let mvs_cow = compute_mvs_cow_info(
         &f,
         &sigs,
@@ -769,8 +733,11 @@ fn validator_enforces_rmw_store_index_shared_parent_cow_guard() {
         &empty_v,
         &empty_s,
         &BTreeSet::new(),
+        BTreeSet::new(),
         &empty_s,
         &empty_fe,
+        &empty_layouts,
+        &empty_s,
         None,
     );
     let run = |kir: &str| {

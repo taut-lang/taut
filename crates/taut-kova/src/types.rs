@@ -401,6 +401,11 @@ pub(crate) struct FnSig {
     /// handle never escapes or mutates, even if its loaded sub-fields escape (sub-fields are
     /// independently `rc_inc`'d / `mark_rec_shared`'d by `val_borrowed_extract` on escape).
     pub(crate) shell_non_escaping_ro_mask: u64,
+    /// True iff this function uses the borrowed calling convention for all non-`inout`
+    /// `CowContainer` parameters (external/indirect/trait/closure/FFI/loop-entry functions):
+    /// callee emits internal `rc_inc` on escape/return and never drops params, while callers
+    /// keep ownership (no caller `rc_inc`, no `dead_move_zero`, caller reclaims fresh temps).
+    pub(crate) uses_borrowed_cow_params: bool,
 }
 
 impl FnSig {
@@ -588,6 +593,8 @@ pub(crate) struct LayoutTables {
     pub(crate) variant_tag: BTreeMap<String, i64>,
     /// `@ffi.repr(<IntTy>)` unit enums and integer scalar `type` aliases (lowered as `i64`).
     pub(crate) int_scalar_types: BTreeSet<String>,
+    /// Boxed (non-`@ffi.repr` scalar) enum base names (`Option`, `Result`, user ADT enums).
+    pub(crate) boxed_enum_names: BTreeSet<String>,
 }
 
 impl LayoutTables {
@@ -608,12 +615,24 @@ impl LayoutTables {
         tables.variant_tag.insert("Option.None".to_string(), 0);
         tables.variant_tag.insert("Some".to_string(), 1);
         tables.variant_tag.insert("Option.Some".to_string(), 1);
+        tables.boxed_enum_names.insert("Option".to_string());
+        tables.boxed_enum_names.insert("Result".to_string());
         if let Some(m) = meta {
             for (rname, fields) in &m.record_fields {
                 tables.record_fields.insert(rname.clone(), fields.clone());
             }
             for tname in &m.int_scalar_types {
                 tables.int_scalar_types.insert(tname.clone());
+            }
+            for (ename, _) in m.enum_variant_fields.keys() {
+                if !tables.int_scalar_types.contains(ename) {
+                    tables.boxed_enum_names.insert(ename.clone());
+                    if let Some(short) = ename.rsplit('.').next() {
+                        if !tables.int_scalar_types.contains(short) {
+                            tables.boxed_enum_names.insert(short.to_string());
+                        }
+                    }
+                }
             }
         }
         for f in funcs {
@@ -831,6 +850,33 @@ impl LayoutTables {
             }
         }
         None
+    }
+
+    /// True iff `ty_name` is a known heap-allocated record OR boxed ADT enum (`ptr[-8]` pre-header).
+    pub(crate) fn is_known_heap_record_or_enum(
+        &self,
+        ty_name: Option<&str>,
+        unboxed_scalar_records: &BTreeSet<String>,
+    ) -> bool {
+        if self.is_known_heap_record(ty_name, unboxed_scalar_records) {
+            return true;
+        }
+        let Some(tn) = ty_name.map(str::trim) else {
+            return false;
+        };
+        if tn.is_empty() {
+            return false;
+        }
+        if tn.starts_with("Tuple[")
+            || (tn.starts_with('(') && tn.ends_with(')') && tn.contains(','))
+        {
+            return true;
+        }
+        let base = strip_type_generics(tn);
+        let short = base.rsplit('.').next().unwrap_or(&base);
+        !self.int_scalar_types.contains(&base)
+            && !self.int_scalar_types.contains(short)
+            && (self.boxed_enum_names.contains(&base) || self.boxed_enum_names.contains(short))
     }
 
     pub(crate) fn field_slot(&mut self, field: &str) -> usize {
@@ -1175,6 +1221,10 @@ pub(crate) fn is_readonly_rt_sym(sym: &str) -> bool {
             | "taut_text_hash"
             | "taut_text_parse_int"
             | "taut_text_parse_float"
+            | "taut_parse_float"
+            | "taut_parse_f32"
+            | "kova_taut_parse_float"
+            | "kova_taut_parse_f32"
             | "kova_taut_ptr_eq"
             | "kova_taut_text_cmp"
             | "kova_taut_ptr_cmp"
@@ -1249,6 +1299,9 @@ pub(crate) fn is_readonly_builtin_name(callee: &str) -> bool {
                 | "text_hash"
                 | "text_parse_int"
                 | "text_parse_float"
+                | "parse_int"
+                | "parse_float"
+                | "parse_f32"
                 | "simd_bytes_cmpeq_mask16"
                 | "simd_bytes_cmplt_mask16"
                 | "simd_bytes_cmpgt_mask16"

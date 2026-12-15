@@ -92,7 +92,7 @@ fn host_taut_target_str() -> &'static str {
 
 fn unit_obj_cache_digest(unit: KovaPureRtUnit, kova_target: &str, kova_fp: &str) -> String {
     let mut h = Sha256::new();
-    h.update(b"kova-pure-rt-v4-def139-no-stack-tailcall\0");
+    h.update(b"kova-pure-rt-v7-def149-perceus-live0\0");
     h.update(env!("CARGO_PKG_VERSION").as_bytes());
     h.update(b"\0");
     h.update(unit.tag().as_bytes());

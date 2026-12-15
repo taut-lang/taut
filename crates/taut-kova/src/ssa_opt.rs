@@ -865,7 +865,7 @@ fn is_pure_diamond_arm(
                 if uses_taut_rt && lty == KirScalar::Ptr {
                     let tn = local_ty_names.get(name).map(String::as_str);
                     if is_known_list_ty_name(tn)
-                        || tn.is_some_and(|t| strip_type_generics(t) == "Bytes")
+                        || tn.is_some_and(|t| matches!(strip_type_generics(t).as_str(), "Bytes" | "Text"))
                     {
                         return false;
                     }

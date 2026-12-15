@@ -111,6 +111,49 @@ pub(crate) fn compute_ssa_locals(
             }
         }
     }
+    // DEF-149 RC-safety: if a function mutates any container (`StoreIndex`, `list_pop_shrink`,
+    // `list_clear`, `FieldStore`, `pop`, `clear`), keep pointer locals initialized from
+    // `LoadIndex` / `FieldLoad` / `EnumFieldLoad` in their stack slot so `StoreLocal`'s
+    // `kova_taut_rc_inc` executes BEFORE the container mutation drops the overwritten/popped slot!
+    let mut has_container_mut = false;
+    let mut borrowed_extract_vals: BTreeSet<MirVal> = BTreeSet::new();
+    for bb in &f.blocks {
+        for inst in &bb.insts {
+            match inst {
+                MirInst::LoadIndex { dst, .. }
+                | MirInst::FieldLoad { dst, .. }
+                | MirInst::EnumFieldLoad { dst, .. } => {
+                    borrowed_extract_vals.insert(*dst);
+                }
+                MirInst::StoreIndex { .. } | MirInst::FieldStore { .. } => {
+                    has_container_mut = true;
+                }
+                MirInst::Call { callee, .. }
+                    if matches!(callee.as_str(), "list_pop_shrink" | "list_clear") =>
+                {
+                    has_container_mut = true;
+                }
+                MirInst::MethodCall { method, .. }
+                    if matches!(method.as_str(), "pop" | "clear") =>
+                {
+                    has_container_mut = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    if has_container_mut && !borrowed_extract_vals.is_empty() {
+        for bb in &f.blocks {
+            for inst in &bb.insts {
+                if let MirInst::StoreLocal { name, val } = inst
+                    && borrowed_extract_vals.contains(val)
+                    && local_tys.get(name) == Some(&KirScalar::Ptr)
+                {
+                    disqualified.insert(name.clone());
+                }
+            }
+        }
+    }
 
     // 2. Compute exact dominator sets on the fused chain CFG (`0..n_chains`).
     let mut chain_preds: Vec<Vec<usize>> = vec![Vec::new(); n_chains];

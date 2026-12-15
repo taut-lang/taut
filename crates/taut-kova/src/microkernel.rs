@@ -1180,7 +1180,13 @@ fn emit_bytes_clear(out: &mut String, name: &str, cold_sym: &str) {
              %rc = load.i64 %p, align 8\n\
              %c_uniq = const.i64 4294967297\n\
              %not_u = icmp.ne.i1 %rc, %c_uniq\n\
-             br.cold %not_u, slow(), fast()\n\
+             br.cold %not_u, slow(), chk_mask()\n\
+         chk_mask():\n\
+             %c32 = const.i64 32\n\
+             %mp = ptr_add.ptr<as0> %p, %c32\n\
+             %rm = load.i64 %mp, align 8\n\
+             %has_rc = icmp.ne.i1 %rm, %z\n\
+             br.cold %has_rc, slow(), fast()\n\
          fast():\n\
              %c16 = const.i64 16\n\
              %lp = ptr_add.ptr<as0> %p, %c16\n\

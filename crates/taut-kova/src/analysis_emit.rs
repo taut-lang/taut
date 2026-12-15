@@ -674,6 +674,7 @@ pub(crate) fn emit_std_list_store_index(
     body_out: &mut String,
     extern_decls: &mut BTreeMap<String, String>,
     next_tmp: &mut dyn FnMut(&str) -> String,
+    used_bcast: &mut bool,
     microkernels: &mut super::microkernel::MicrokernelSet,
     split_counter: &mut usize,
     bb_id: u32,
@@ -687,6 +688,8 @@ pub(crate) fn emit_std_list_store_index(
     is_unique_owned: bool,
     drop_rec_cow: Option<(Option<String>, u64)>,
     drop_rec_helper: Option<String>,
+    slow_cow_drop_rec_helper: Option<String>,
+    drop_old_cow: bool,
 ) {
     let (cold_name, val_coerced) = match vty {
         KirScalar::Ptr => ("__kova_cold_index_set_ptr", reg_name(val)),
@@ -728,26 +731,42 @@ pub(crate) fn emit_std_list_store_index(
         let _ = writeln!(body_out, "    {} = const.i64 3", c3);
         let _ = writeln!(body_out, "    {} = shl.i64 {}, {}", sh, ireg, c3);
         let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", ep, data, sh);
-        if let Some(ref helper) = drop_rec_helper {
+        let old_rec_u = if drop_rec_helper.is_some() {
             let oldr = next_tmp("oldr");
-            let dch = next_tmp("dch");
-            let _ = writeln!(
-                body_out,
-                "    {} = load.ptr<as0> {}, align 8\n    {} = const.i64 1\n    call.void @{}({}, {}, {})",
-                oldr, ep, dch, helper, oldr, val_coerced, dch
-            );
-        } else if let Some((ref parent_rec, mask)) = drop_rec_cow {
-            super::validate::emit_drop_exclusive_rec_cows(
-                body_out,
-                extern_decls,
-                next_tmp,
-                parent_rec.as_deref(),
-                &ep,
-                &val_coerced,
-                mask,
-            );
-        }
+            let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", oldr, ep);
+            Some(oldr)
+        } else {
+            if let Some((ref parent_rec, mask)) = drop_rec_cow {
+                super::validate::emit_drop_exclusive_rec_cows(
+                    body_out,
+                    extern_decls,
+                    next_tmp,
+                    parent_rec.as_deref(),
+                    &ep,
+                    &val_coerced,
+                    mask,
+                );
+            }
+            None
+        };
+        let old_cow_u = if drop_old_cow {
+            let oc = next_tmp("oldc");
+            let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", oc, ep);
+            Some(oc)
+        } else {
+            None
+        };
         let _ = writeln!(body_out, "    store {}, {}, align 8", ep, val_coerced);
+        if let (Some(helper), Some(oldr)) = (&drop_rec_helper, old_rec_u) {
+            emit_list_elem_drop_call(body_out, next_tmp, used_bcast, helper, &oldr);
+        }
+        if let Some(oc) = old_cow_u {
+            extern_decls.insert(
+                "kova_taut_rc_dec".to_string(),
+                "extern fn @kova_taut_rc_dec(ptr<as0>) -> () cc(c)".to_string(),
+            );
+            let _ = writeln!(body_out, "    call.void @kova_taut_rc_dec({})", oc);
+        }
     } else {
         let cold_sym = microkernels.require(cold_name);
         let sid = *split_counter;
@@ -788,26 +807,42 @@ pub(crate) fn emit_std_list_store_index(
         let _ = writeln!(body_out, "    {} = const.i64 3", c3);
         let _ = writeln!(body_out, "    {} = shl.i64 {}, {}", sh, ireg, c3);
         let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", ep, data, sh);
-        if let Some(ref helper) = drop_rec_helper {
+        let old_rec_f = if drop_rec_helper.is_some() {
             let oldr = next_tmp("oldr");
-            let dch = next_tmp("dch");
-            let _ = writeln!(
-                body_out,
-                "    {} = load.ptr<as0> {}, align 8\n    {} = const.i64 1\n    call.void @{}({}, {}, {})",
-                oldr, ep, dch, helper, oldr, val_coerced, dch
-            );
-        } else if let Some((ref parent_rec, mask)) = drop_rec_cow {
-            super::validate::emit_drop_exclusive_rec_cows(
-                body_out,
-                extern_decls,
-                next_tmp,
-                parent_rec.as_deref(),
-                &ep,
-                &val_coerced,
-                mask,
-            );
-        }
+            let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", oldr, ep);
+            Some(oldr)
+        } else {
+            if let Some((ref parent_rec, mask)) = drop_rec_cow {
+                super::validate::emit_drop_exclusive_rec_cows(
+                    body_out,
+                    extern_decls,
+                    next_tmp,
+                    parent_rec.as_deref(),
+                    &ep,
+                    &val_coerced,
+                    mask,
+                );
+            }
+            None
+        };
+        let old_cow_f = if drop_old_cow {
+            let oc = next_tmp("oldc");
+            let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", oc, ep);
+            Some(oc)
+        } else {
+            None
+        };
         let _ = writeln!(body_out, "    store {}, {}, align 8", ep, val_coerced);
+        if let (Some(helper), Some(oldr)) = (&drop_rec_helper, old_rec_f) {
+            emit_list_elem_drop_call(body_out, next_tmp, used_bcast, helper, &oldr);
+        }
+        if let Some(oc) = old_cow_f {
+            extern_decls.insert(
+                "kova_taut_rc_dec".to_string(),
+                "extern fn @kova_taut_rc_dec(ptr<as0>) -> () cc(c)".to_string(),
+            );
+            let _ = writeln!(body_out, "    call.void @kova_taut_rc_dec({})", oc);
+        }
         let _ = writeln!(body_out, "    jmp {}()", done_lbl);
         let _ = writeln!(body_out, "{}():", slow_lbl);
         let upd_p = next_tmp("updp");
@@ -817,8 +852,49 @@ pub(crate) fn emit_std_list_store_index(
             upd_p, cold_sym, cur_p, ireg, val_coerced
         );
         let _ = writeln!(body_out, "    store {}, {}, align 8", sreg, upd_p);
+        if let Some(ref helper) = slow_cow_drop_rec_helper {
+            let drop_s_lbl = format!("lset_sdrop_{}_{}", bb_id, sid);
+            let neq = next_tmp("lneq");
+            let _ = writeln!(body_out, "    {} = icmp.ne.i1 {}, {}", neq, upd_p, cur_p);
+            let _ = writeln!(body_out, "    br {}, {}(), {}()", neq, drop_s_lbl, done_lbl);
+            let _ = writeln!(body_out, "{}():", drop_s_lbl);
+            let sc40 = next_tmp("sc40");
+            let sdata = next_tmp("sdata");
+            let sc3 = next_tmp("sc3");
+            let ssh = next_tmp("ssh");
+            let sep = next_tmp("sep");
+            let olds = next_tmp("olds");
+            let _ = writeln!(body_out, "    {} = const.i64 40", sc40);
+            let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", sdata, cur_p, sc40);
+            let _ = writeln!(body_out, "    {} = const.i64 3", sc3);
+            let _ = writeln!(body_out, "    {} = shl.i64 {}, {}", ssh, ireg, sc3);
+            let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", sep, sdata, ssh);
+            let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", olds, sep);
+            emit_list_elem_drop_call(body_out, next_tmp, used_bcast, helper, &olds);
+        }
         let _ = writeln!(body_out, "    jmp {}()", done_lbl);
         let _ = writeln!(body_out, "{}():", done_lbl);
+    }
+}
+
+fn emit_list_elem_drop_call(
+    body_out: &mut String,
+    next_tmp: &mut dyn FnMut(&str) -> String,
+    used_bcast: &mut bool,
+    helper: &str,
+    reg: &str,
+) {
+    if helper.starts_with("__kova_drop_list_") {
+        *used_bcast = true;
+        let z = next_tmp("ldz");
+        let np = next_tmp("ldnp");
+        let _ = writeln!(
+            body_out,
+            "    {} = const.i64 0\n    store %bcast, {}, align 8\n    {} = load.ptr<as0> %bcast, align 8\n    call.void @{}({}, {})",
+            z, z, np, helper, reg, np
+        );
+    } else {
+        let _ = writeln!(body_out, "    call.void @{}({})", helper, reg);
     }
 }
 
@@ -842,6 +918,10 @@ pub(crate) fn emit_chain_terminator(
     exit_drops: &BTreeMap<String, taut_mir::perceus::MirOwnKind>,
     exit_drop_liveness: &super::drop_ir::ExitDropLiveness,
     record_drop_graph: &super::drop_ir::RecordDropGraph,
+    rec_rc: &super::rec_rc::RecRcPlan,
+    fresh_cow_temp_plan: &super::rc_cleanup::FreshCowTempPlan,
+    agg_slots: &BTreeMap<MirVal, String>,
+    split_counter: &mut usize,
     needed_rec_drop_helpers: &mut BTreeSet<String>,
     val_live_local_copy: &BTreeSet<MirVal>,
     mvs_cow: &MvsCowInfo,
@@ -852,12 +932,40 @@ pub(crate) fn emit_chain_terminator(
     meta: Option<&KovaProgramMeta>,
     uses_taut_rt: bool,
     sig_ret: KirRet,
+    sig_ret_ty_name: Option<&str>,
     push_loops: &super::containers::UniquePushLoopPlan,
     promoted_push_cur: &BTreeMap<(taut_mir::BlockId, usize), (String, String, String)>,
     is_no_cow: bool,
     arena_mark_slot: Option<&str>,
 ) {
     let tail_blk = blk_by_id[&chain.tail_block];
+    let emit_before_term_drops = |out: &mut String,
+                                  nt: &mut dyn FnMut(&str) -> String,
+                                  ub: &mut bool,
+                                  needed_drops: &mut BTreeSet<String>| {
+        if let Some(dvs) = rec_rc.before_term_drops.get(&tail_blk.id) {
+            for &dv in dvs {
+                let dreg = coerce_reg(
+                    out,
+                    &mut |p| nt(p),
+                    ub,
+                    reg_name(dv),
+                    emitted_tys.get(&dv).copied().unwrap_or(KirScalar::Ptr),
+                    KirScalar::Ptr,
+                );
+                super::rec_rc::emit_drop_rec_or_enum_reg(
+                    out,
+                    needed_drops,
+                    record_drop_graph,
+                    layouts,
+                    unboxed_scalar_records,
+                    &dreg,
+                    val_ty_names.get(&dv).map(String::as_str),
+                    agg_slots.contains_key(&dv),
+                );
+            }
+        }
+    };
     if let Some(ov_target) = chain.override_jump {
         let mut extra_args: Vec<String> = Vec::new();
         if let Some(ploop) = push_loops.by_hdr.get(&ov_target) {
@@ -944,6 +1052,54 @@ pub(crate) fn emit_chain_terminator(
                         a.extend(extra);
                     }
                 }
+                if uses_taut_rt
+                    && let Some(inc_vals) = rec_rc.jump_edge_rec_rc_inc.get(&tail_blk.id)
+                {
+                    for &sv in inc_vals {
+                        let have = emitted_tys.get(&sv).copied().unwrap_or(KirScalar::Ptr);
+                        let preg = coerce_reg(
+                            body_out,
+                            &mut |p| next_tmp(p),
+                            used_bcast,
+                            reg_name(sv),
+                            have,
+                            KirScalar::Ptr,
+                        );
+                        super::record_cow::emit_rec_rc_inc(
+                            body_out,
+                            extern_decls,
+                            &preg,
+                            val_ty_names.get(&sv).map(String::as_str),
+                            layouts,
+                            unboxed_scalar_records,
+                            uses_taut_rt,
+                        );
+                    }
+                }
+                if uses_taut_rt
+                    && let Some(cow_incs) = fresh_cow_temp_plan.jump_edge_cow_rc_inc.get(&tail_blk.id)
+                {
+                    for &cv in cow_incs {
+                        let have = emitted_tys.get(&cv).copied().unwrap_or(KirScalar::Ptr);
+                        let preg = coerce_reg(
+                            body_out,
+                            &mut |p| next_tmp(p),
+                            used_bcast,
+                            reg_name(cv),
+                            have,
+                            KirScalar::Ptr,
+                        );
+                        emit_cow_rc_inc(
+                            body_out,
+                            extern_decls,
+                            &preg,
+                            val_ty_names.get(&cv).map(String::as_str),
+                            flat_pod_enabled,
+                            meta,
+                        );
+                    }
+                }
+                emit_before_term_drops(body_out, next_tmp, used_bcast, needed_rec_drop_helpers);
                 let _ = writeln!(body_out, "    jmp {}({})", blk_label(*target), a.join(", "));
             }
             MirTerminator::Branch {
@@ -995,6 +1151,33 @@ pub(crate) fn emit_chain_terminator(
                         want,
                     ));
                 }
+                let branch_edge_incs = if uses_taut_rt {
+                    rec_rc.branch_edge_rec_rc_inc.get(&tail_blk.id)
+                } else {
+                    None
+                };
+                let branch_cow_incs = if uses_taut_rt {
+                    fresh_cow_temp_plan.branch_edge_cow_rc_inc.get(&tail_blk.id)
+                } else {
+                    None
+                };
+                let empty_slice: &[MirVal] = &[];
+                let t_rec_incs = branch_edge_incs.map(|(t, _)| t.as_slice()).unwrap_or(empty_slice);
+                let e_rec_incs = branch_edge_incs.map(|(_, e)| e.as_slice()).unwrap_or(empty_slice);
+                let t_cow_incs = branch_cow_incs.map(|(t, _)| t.as_slice()).unwrap_or(empty_slice);
+                let e_cow_incs = branch_cow_incs.map(|(_, e)| e.as_slice()).unwrap_or(empty_slice);
+                let has_branch_incs = !t_rec_incs.is_empty()
+                    || !e_rec_incs.is_empty()
+                    || !t_cow_incs.is_empty()
+                    || !e_cow_incs.is_empty();
+                if !has_branch_incs {
+                    emit_before_term_drops(
+                        body_out,
+                        next_tmp,
+                        used_bcast,
+                        needed_rec_drop_helpers,
+                    );
+                }
                 if let Some(ploop) = push_loops.by_hdr.get(&chain.head_bb) {
                     if *then_bb == ploop.exit_bb {
                         let _ = writeln!(
@@ -1027,6 +1210,133 @@ pub(crate) fn emit_chain_terminator(
                             creg,
                             blk_label(*then_bb),
                             ta.join(", "),
+                            blk_label(*else_bb),
+                            ea.join(", ")
+                        );
+                    }
+                } else if has_branch_incs {
+                    let has_term_drops = rec_rc.before_term_drops.contains_key(&tail_blk.id);
+                    let need_t_tramp = !t_rec_incs.is_empty() || !t_cow_incs.is_empty() || has_term_drops;
+                    let need_e_tramp = !e_rec_incs.is_empty() || !e_cow_incs.is_empty() || has_term_drops;
+                    let sid = *split_counter;
+                    *split_counter += 1;
+                    let t_tramp = format!("br_rct_{}_{}", tail_blk.id.0, sid);
+                    let e_tramp = format!("br_rce_{}_{}", tail_blk.id.0, sid);
+                    let t_dest = if need_t_tramp {
+                        format!("{}()", t_tramp)
+                    } else {
+                        format!("{}({})", blk_label(*then_bb), ta.join(", "))
+                    };
+                    let e_dest = if need_e_tramp {
+                        format!("{}()", e_tramp)
+                    } else {
+                        format!("{}({})", blk_label(*else_bb), ea.join(", "))
+                    };
+                    let _ = writeln!(body_out, "    br {}, {}, {}", creg, t_dest, e_dest);
+                    if need_t_tramp {
+                        let _ = writeln!(body_out, "{}():", t_tramp);
+                        for &sv in t_rec_incs {
+                            let have = emitted_tys.get(&sv).copied().unwrap_or(KirScalar::Ptr);
+                            let preg = coerce_reg(
+                                body_out,
+                                &mut |p| next_tmp(p),
+                                used_bcast,
+                                reg_name(sv),
+                                have,
+                                KirScalar::Ptr,
+                            );
+                            super::record_cow::emit_rec_rc_inc(
+                                body_out,
+                                extern_decls,
+                                &preg,
+                                val_ty_names.get(&sv).map(String::as_str),
+                                layouts,
+                                unboxed_scalar_records,
+                                uses_taut_rt,
+                            );
+                        }
+                        for &cv in t_cow_incs {
+                            let have = emitted_tys.get(&cv).copied().unwrap_or(KirScalar::Ptr);
+                            let preg = coerce_reg(
+                                body_out,
+                                &mut |p| next_tmp(p),
+                                used_bcast,
+                                reg_name(cv),
+                                have,
+                                KirScalar::Ptr,
+                            );
+                            emit_cow_rc_inc(
+                                body_out,
+                                extern_decls,
+                                &preg,
+                                val_ty_names.get(&cv).map(String::as_str),
+                                flat_pod_enabled,
+                                meta,
+                            );
+                        }
+                        emit_before_term_drops(
+                            body_out,
+                            next_tmp,
+                            used_bcast,
+                            needed_rec_drop_helpers,
+                        );
+                        let _ = writeln!(
+                            body_out,
+                            "    jmp {}({})",
+                            blk_label(*then_bb),
+                            ta.join(", ")
+                        );
+                    }
+                    if need_e_tramp {
+                        let _ = writeln!(body_out, "{}():", e_tramp);
+                        for &sv in e_rec_incs {
+                            let have = emitted_tys.get(&sv).copied().unwrap_or(KirScalar::Ptr);
+                            let preg = coerce_reg(
+                                body_out,
+                                &mut |p| next_tmp(p),
+                                used_bcast,
+                                reg_name(sv),
+                                have,
+                                KirScalar::Ptr,
+                            );
+                            super::record_cow::emit_rec_rc_inc(
+                                body_out,
+                                extern_decls,
+                                &preg,
+                                val_ty_names.get(&sv).map(String::as_str),
+                                layouts,
+                                unboxed_scalar_records,
+                                uses_taut_rt,
+                            );
+                        }
+                        for &cv in e_cow_incs {
+                            let have = emitted_tys.get(&cv).copied().unwrap_or(KirScalar::Ptr);
+                            let preg = coerce_reg(
+                                body_out,
+                                &mut |p| next_tmp(p),
+                                used_bcast,
+                                reg_name(cv),
+                                have,
+                                KirScalar::Ptr,
+                            );
+                            emit_cow_rc_inc(
+                                body_out,
+                                extern_decls,
+                                &preg,
+                                val_ty_names.get(&cv).map(String::as_str),
+                                flat_pod_enabled,
+                                meta,
+                            );
+                        }
+                        emit_before_term_drops(
+                            body_out,
+                            next_tmp,
+                            used_bcast,
+                            needed_rec_drop_helpers,
+                        );
+                        let _ = writeln!(
+                            body_out,
+                            "    jmp {}({})",
                             blk_label(*else_bb),
                             ea.join(", ")
                         );
@@ -1088,6 +1398,12 @@ pub(crate) fn emit_chain_terminator(
                 };
                 match sig_ret {
                     KirRet::Void => {
+                        emit_before_term_drops(
+                            body_out,
+                            next_tmp,
+                            used_bcast,
+                            needed_rec_drop_helpers,
+                        );
                         emit_exit_frees(
                             body_out,
                             next_tmp,
@@ -1109,25 +1425,29 @@ pub(crate) fn emit_chain_terminator(
                                 have,
                                 want_s,
                             );
-                            // MVS CoW soundness: returning a borrowed container extracted out of a
-                            // still-live record/list/tuple/enum (`return rec.items` / `return envs[0]`)
-                            // or live local must bump refcount so caller mutations never alias!
-                            if uses_taut_rt
-                                && want_s == KirScalar::Ptr
-                                && (mvs_cow.val_borrowed_extract.contains(rv)
-                                    || val_live_local_copy.contains(rv))
-                            {
-                                let rtn = val_ty_names.get(rv).map(String::as_str);
-                                emit_cow_rc_inc(
-                                    body_out,
-                                    extern_decls,
-                                    &rco,
-                                    rtn,
-                                    flat_pod_enabled,
-                                    meta,
-                                );
-                                if !borrowed_flat_loads.contains(rv) {
-                                    super::validate::emit_mark_record_shared(
+                            if uses_taut_rt && want_s == KirScalar::Ptr {
+                                let rtn = val_ty_names
+                                    .get(rv)
+                                    .map(String::as_str)
+                                    .or(sig_ret_ty_name);
+                                // MVS CoW soundness for COW `TautObj` containers (`List`/`Bytes`/`Text`).
+                                if mvs_cow.val_borrowed_extract.contains(rv)
+                                    || val_live_local_copy.contains(rv)
+                                {
+                                    emit_cow_rc_inc(
+                                        body_out,
+                                        extern_decls,
+                                        &rco,
+                                        rtn,
+                                        flat_pod_enabled,
+                                        meta,
+                                    );
+                                }
+                                // True Perceus RC for heap records & boxed enums: every returned
+                                // value carries `+1` ownership, so any non-moved/borrowed return
+                                // emits `rec_rc_inc` BEFORE `before_term_drops` & `emit_exit_frees`.
+                                if !rec_rc.is_owned_move(rv) && !borrowed_flat_loads.contains(rv) {
+                                    super::record_cow::emit_rec_rc_inc(
                                         body_out,
                                         extern_decls,
                                         &rco,
@@ -1138,6 +1458,12 @@ pub(crate) fn emit_chain_terminator(
                                     );
                                 }
                             }
+                            emit_before_term_drops(
+                                body_out,
+                                next_tmp,
+                                used_bcast,
+                                needed_rec_drop_helpers,
+                            );
                             let keep = (want_s == KirScalar::Ptr).then_some(rco.as_str());
                             emit_exit_frees(
                                 body_out,

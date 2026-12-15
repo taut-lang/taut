@@ -684,17 +684,74 @@ pub(crate) fn list_elem_is_boxed_heap_record(
     };
     let e = elem.trim();
     let base = strip_type_generics(e);
-    if flat_pod_enabled.contains(e) || flat_pod_enabled.contains(&base) {
+    let enorm = super::drop_ir::normalize_drop_ty_name(e);
+    let enorm_base = strip_type_generics(&enorm);
+    if flat_pod_enabled.contains(e)
+        || flat_pod_enabled.contains(&base)
+        || flat_pod_enabled.contains(&enorm)
+        || flat_pod_enabled.contains(&enorm_base)
+    {
         return false;
     }
-    if m.record_fields.contains_key(e) || m.record_fields.contains_key(&base) {
+    if m.record_fields.contains_key(e)
+        || m.record_fields.contains_key(&base)
+        || m.record_fields.contains_key(&enorm)
+        || m.record_fields.contains_key(&enorm_base)
+        || e.starts_with("Tuple[")
+        || e.starts_with('(')
+    {
         // `compute_unboxed_scalar_records` strictly excludes any record inside `List[R]`, and
         // `@kova_taut_mark_list_records_shared` also verifies `tag == 4` (`TAG_LIST_PTR`) before
-        // traversing elements; therefore EVERY non-flat-POD `List[Rec]` (including 1-field scalar
-        // boxed records like `record Box { v Int }`) MUST transition elements `3 -> 2` on aliasing!
-        true
-    } else {
-        false
+        // traversing elements; therefore EVERY non-flat-POD `List[Rec]` carries 1-word `ptr[-8]`
+        // Perceus RC headers.
+        return true;
+    }
+    // Boxed ADT enums (`Option`, `Result`, `JsonValue`, `Term`, etc.) stored in `TAG_LIST_PTR`
+    // lists also carry 1-word `ptr[-8]` Perceus RC headers (`0` for static `.rodata` unit enums,
+    // `>= 1` for heap payload enums; flat-enum lists have `tag != 4` and are skipped at runtime).
+    if !m.int_scalar_types.contains(&base)
+        && !m.int_scalar_types.contains(&enorm_base)
+        && (matches!(base.as_str(), "Option" | "Result")
+            || matches!(enorm_base.as_str(), "Option" | "Result")
+            || m.enum_variant_fields
+                .keys()
+                .any(|(en, _)| en == e || en == &base || en == &enorm || en == &enorm_base))
+    {
+        return true;
+    }
+    false
+}
+
+/// True iff `list_tn` is a nested `List[List[...]]` whose innermost element is a boxed heap
+/// record/enum/tuple (so the outer list has `rc_mask == 0` and its direct elements are `TautObj`
+/// lists that must be `rc_inc`'d when the outer list CoW-clones).
+fn list_elem_is_custom_drop_nested_list(
+    list_tn: Option<&str>,
+    flat_pod_enabled: &BTreeSet<String>,
+    meta: Option<&super::prep::KovaProgramMeta>,
+) -> bool {
+    let Some(tn) = list_tn else {
+        return false;
+    };
+    let Some(elem) = extract_generic_arg(tn.trim(), "List", 0) else {
+        return false;
+    };
+    let mut cur = elem.trim().to_string();
+    if strip_type_generics(&cur) != "List" {
+        return false;
+    }
+    loop {
+        if list_elem_is_boxed_heap_record(Some(&cur), flat_pod_enabled, meta) {
+            return true;
+        }
+        if let Some(inner) = extract_generic_arg(&cur, "List", 0) {
+            cur = inner.trim().to_string();
+            if strip_type_generics(&cur) != "List" {
+                return false;
+            }
+        } else {
+            return false;
+        }
     }
 }
 
@@ -716,91 +773,49 @@ pub(crate) fn emit_mark_list_records_shared_if_needed(
             "extern fn @kova_taut_mark_list_records_shared(ptr<as0>) -> () cc(c)".to_string(),
         );
         let _ = writeln!(body_out, "    call.void @kova_taut_mark_list_records_shared({})", vreg);
+    } else if list_elem_is_custom_drop_nested_list(tn_opt, flat_pod_enabled, meta) {
+        extern_decls.insert(
+            "kova_taut_mark_list_cows_shared".to_string(),
+            "extern fn @kova_taut_mark_list_cows_shared(ptr<as0>) -> () cc(c)".to_string(),
+        );
+        let _ = writeln!(body_out, "    call.void @kova_taut_mark_list_cows_shared({})", vreg);
     }
 }
 
-/// Mark a heap record pointer's 1-word pre-header (`ptr[-8]`) as exclusively owned by a single
-/// container/record/enum slot (`1 -> 3`, `{2, 3} -> 2` absorbing).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn emit_mark_record_slot_owned(
-    body_out: &mut String,
-    extern_decls: &mut BTreeMap<String, String>,
-    _next_tmp: &mut impl FnMut(&str) -> String,
-    vreg: &str,
-    tn_opt: Option<&str>,
-    layouts: &LayoutTables,
-    unboxed_scalar_records: &BTreeSet<String>,
-    _flat_pod_enabled: &BTreeSet<String>,
-    _meta: Option<&super::prep::KovaProgramMeta>,
-    uses_taut_rt: bool,
-) {
-    if !uses_taut_rt || !layouts.is_known_heap_record(tn_opt, unboxed_scalar_records) {
-        return;
-    }
-    extern_decls.insert(
-        "kova_taut_mark_rec_slot_owned".to_string(),
-        "extern fn @kova_taut_mark_rec_slot_owned(ptr<as0>) -> () cc(c)".to_string(),
-    );
-    let _ = writeln!(body_out, "    call.void @kova_taut_mark_rec_slot_owned({})", vreg);
-}
-
-/// Same as `emit_mark_record_slot_owned` for `FieldStore`, preserving `ptr[-8] == 3` (`SLOT_OWNED`)
-/// when an in-place nested mutation (`a.b.c = v`) writes the exact same child record pointer back
-/// into the exact same slot of an uncloned unique parent (`orig_parent == new_parent && prev == new_val`).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn emit_mark_record_slot_owned_field(
-    body_out: &mut String,
-    extern_decls: &mut BTreeMap<String, String>,
-    next_tmp: &mut impl FnMut(&str) -> String,
-    orig_parent: &str,
-    new_parent: &str,
-    field_ptr: &str,
-    vreg: &str,
-    tn_opt: Option<&str>,
-    layouts: &LayoutTables,
-    unboxed_scalar_records: &BTreeSet<String>,
-    _flat_pod_enabled: &BTreeSet<String>,
-    _meta: Option<&super::prep::KovaProgramMeta>,
-    uses_taut_rt: bool,
-) {
-    if !uses_taut_rt || !layouts.is_known_heap_record(tn_opt, unboxed_scalar_records) {
-        return;
-    }
-    extern_decls.insert(
-        "kova_taut_mark_rec_slot_owned_field".to_string(),
-        "extern fn @kova_taut_mark_rec_slot_owned_field(ptr<as0>, ptr<as0>, ptr<as0>, ptr<as0>) -> () cc(c)".to_string(),
-    );
-    let prev = next_tmp("prevf");
-    let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", prev, field_ptr);
-    let _ = writeln!(
-        body_out,
-        "    call.void @kova_taut_mark_rec_slot_owned_field({}, {}, {}, {})",
-        orig_parent, new_parent, prev, vreg
-    );
-}
-
-/// Promote an exclusive slot-owned heap record (`ptr[-8] == 3`) back to local-unique (`1`)
-/// when moving it out of a dying single-use enum (`Ok(v)` / `Some(v)`), leaving shared (`2`) unchanged.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn emit_promote_record_slot_to_local(
+/// Emit `call.void @kova_taut_mark_list_records_shared_if_shared(vreg)` right before a CoW-cloning
+/// mutation on a `List[BoxedRec]` whose `rc` may exceed 1, keeping read-only shared `List[BoxedRec]`
+/// elements (`hdr == 3`) unpoisoned so the last owner reclaims them at `rc == 1`.
+pub(crate) fn emit_mark_list_records_shared_if_rc_shared(
     body_out: &mut String,
     extern_decls: &mut BTreeMap<String, String>,
     vreg: &str,
     tn_opt: Option<&str>,
-    layouts: &LayoutTables,
-    unboxed_scalar_records: &BTreeSet<String>,
-    _flat_pod_enabled: &BTreeSet<String>,
-    _meta: Option<&super::prep::KovaProgramMeta>,
-    uses_taut_rt: bool,
+    flat_pod_enabled: &BTreeSet<String>,
+    meta: Option<&super::prep::KovaProgramMeta>,
 ) {
-    if !uses_taut_rt || !layouts.is_known_heap_record(tn_opt, unboxed_scalar_records) {
-        return;
+    if list_elem_cow_rec_mask_from_meta(tn_opt, flat_pod_enabled, meta).is_some()
+        || list_elem_is_boxed_heap_record(tn_opt, flat_pod_enabled, meta)
+    {
+        extern_decls.insert(
+            "kova_taut_mark_list_records_shared_if_shared".to_string(),
+            "extern fn @kova_taut_mark_list_records_shared_if_shared(ptr<as0>) -> () cc(c)".to_string(),
+        );
+        let _ = writeln!(
+            body_out,
+            "    call.void @kova_taut_mark_list_records_shared_if_shared({})",
+            vreg
+        );
+    } else if list_elem_is_custom_drop_nested_list(tn_opt, flat_pod_enabled, meta) {
+        extern_decls.insert(
+            "kova_taut_mark_list_cows_shared_if_shared".to_string(),
+            "extern fn @kova_taut_mark_list_cows_shared_if_shared(ptr<as0>) -> () cc(c)".to_string(),
+        );
+        let _ = writeln!(
+            body_out,
+            "    call.void @kova_taut_mark_list_cows_shared_if_shared({})",
+            vreg
+        );
     }
-    extern_decls.insert(
-        "kova_taut_promote_rec_to_local".to_string(),
-        "extern fn @kova_taut_promote_rec_to_local(ptr<as0>) -> () cc(c)".to_string(),
-    );
-    let _ = writeln!(body_out, "    call.void @kova_taut_promote_rec_to_local({})", vreg);
 }
 
 /// Before overwriting a slot holding a heap record with COW fields, release the overwritten

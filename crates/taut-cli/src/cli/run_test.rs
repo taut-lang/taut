@@ -562,6 +562,7 @@ fn run_tests_via_kova(
     prog: Program,
     report: taut_verify::CheckReport,
     selected: &[String],
+    check_leaks: bool,
     cov_out_file: Option<&Path>,
     total_passed: &mut usize,
     total_failed: &mut usize,
@@ -651,16 +652,30 @@ fn run_tests_via_kova(
             if let Some(rest) = line.strip_prefix("@@TAUT_TEST_OK ") {
                 let parts: Vec<&str> = rest.split_whitespace().collect();
                 if parts.len() == 4
-                    && let (Ok(idx), Ok(us)) =
-                        (parts[0].parse::<usize>(), parts[1].parse::<i64>())
+                    && let (Ok(idx), Ok(us), Ok(allocs), Ok(live)) = (
+                        parts[0].parse::<usize>(),
+                        parts[1].parse::<i64>(),
+                        parts[2].parse::<i64>(),
+                        parts[3].parse::<i64>(),
+                    )
                     && idx < selected.len()
                 {
-                    println!(
-                        "  test {} ... ok ({:.2}ms, kova)",
-                        selected[idx],
-                        (us as f64) / 1000.0
-                    );
-                    *total_passed += 1;
+                    if check_leaks && live != 0 {
+                        eprintln!(
+                            "  test {} ... FAILED (Perceus memory leak: live_objects={})",
+                            selected[idx], live
+                        );
+                        *total_failed += 1;
+                    } else {
+                        println!(
+                            "  test {} ... ok ({:.2}ms, allocs={}, live={}, kova)",
+                            selected[idx],
+                            (us as f64) / 1000.0,
+                            allocs,
+                            live
+                        );
+                        *total_passed += 1;
+                    }
                     completed_up_to = idx + 1;
                 }
             } else {
@@ -957,12 +972,12 @@ pub(crate) fn execute_package_tests(
         if collect_cov {
             let cov_p = alloc_cov_tmp_path();
             let _ = fs::remove_file(&cov_p);
-            run_tests_via_kova(pkg, p, report.clone(), selected, Some(&cov_p), total_p, total_f);
+            run_tests_via_kova(pkg, p, report.clone(), selected, check_leaks, Some(&cov_p), total_p, total_f);
             let counts = super::coverage::report::parse_cov_counts_file(&cov_p);
             let _ = fs::remove_file(&cov_p);
             Some(counts)
         } else {
-            run_tests_via_kova(pkg, p, report.clone(), selected, None, total_p, total_f);
+            run_tests_via_kova(pkg, p, report.clone(), selected, check_leaks, None, total_p, total_f);
             None
         }
     };
