@@ -938,35 +938,136 @@ fn smt_int_const_i128(v: i128) -> String {
     }
 }
 
-/// Returns finite machine-integer `(min, max)` bounds for fixed-width quantifier binder types
-/// (`Int8`/`UInt8`/`Byte`/`Int16`/`UInt16`/`Int32`/`UInt32`/`Int64`/`ISize`/`UInt64`/`USize`),
+struct ResolvedQuantifierDomain {
+    int_bounds: Option<(i128, i128)>,
+    int_sk: Option<taut_syntax::ScalarKind>,
+    elem_sk: Option<taut_syntax::ScalarKind>,
+    alias_predicates: Vec<Expr>,
+}
+
+/// Resolves a typed quantifier binder's domain through up to 16 generic or non-generic alias hops,
+/// collecting ALL encountered `where` refinement predicates and enforcing exact finite bounds for
+/// fixed-width integer types (`Int8`..`Int64`, `UInt8`..`UInt64`, `Byte`, `ISize`, `USize`, `Char`)
 /// while preserving `Int` as unbounded mathematical integers (Z) per D-08.
-fn smt_typed_int_domain_bounds(
+/// Fails closed (`Err`) on alias cycles, depth exhaustion (> 16 hops), or unresolved/non-concrete
+/// integer-sorted types (e.g. unresolved generic type parameters `T` or unknown aliases).
+fn resolve_quantifier_binder_domain(
     ty: &TypeExpr,
+    qsort: SmtSort,
     type_aliases: &BTreeMap<String, TypeAliasDecl>,
-) -> Option<(i128, i128)> {
-    let mut cur = ty;
-    for _ in 0..8 {
-        let TypeExpr::Named { name, args, .. } = cur else {
-            return None;
-        };
-        if args.is_empty() {
-            if name == "Int" {
-                return None;
-            }
-            if let Some(sk) = taut_syntax::ScalarKind::from_name(name)
-                && sk.is_int()
-            {
-                return Some((sk.min_i128()?, sk.max_i128()?));
-            }
-        }
-        if let Some(alias) = type_aliases.get(name) {
-            cur = &alias.base;
-            continue;
-        }
-        return None;
+) -> Result<ResolvedQuantifierDomain, String> {
+    let (base_ty, alias_predicates) = unwrap_smt_type_aliases(ty, type_aliases)?;
+    let elem_sk = resolve_smt_elem_scalar_kind(&base_ty, type_aliases);
+    if qsort != SmtSort::Int {
+        return Ok(ResolvedQuantifierDomain {
+            int_bounds: None,
+            int_sk: None,
+            elem_sk,
+            alias_predicates,
+        });
     }
-    None
+    if let TypeExpr::Named { name, args, .. } = &base_ty
+        && args.is_empty()
+    {
+        if name == "Int" {
+            return Ok(ResolvedQuantifierDomain {
+                int_bounds: None,
+                int_sk: Some(taut_syntax::ScalarKind::I64),
+                elem_sk,
+                alias_predicates,
+            });
+        }
+        if name == "Char" {
+            return Ok(ResolvedQuantifierDomain {
+                int_bounds: Some((0, 0x10FFFF)),
+                int_sk: None,
+                elem_sk,
+                alias_predicates,
+            });
+        }
+        if let Some(sk) = taut_syntax::ScalarKind::from_name(name)
+            && sk.is_int()
+        {
+            let (Some(lo), Some(hi)) = (sk.min_i128(), sk.max_i128()) else {
+                return Err(format!(
+                    "missing integer bounds for quantifier binder `{}`",
+                    name
+                ));
+            };
+            return Ok(ResolvedQuantifierDomain {
+                int_bounds: Some((lo, hi)),
+                int_sk: Some(sk),
+                elem_sk,
+                alias_predicates,
+            });
+        }
+    }
+    Err(format!(
+        "unresolved or unsupported integer-sorted quantifier binder type `{:?}` in SMT",
+        base_ty
+    ))
+}
+
+fn format_smt_conj(terms: &[String]) -> String {
+    if terms.len() == 1 {
+        terms[0].clone()
+    } else {
+        format!("(and {})", terms.join(" "))
+    }
+}
+
+fn pred_mentions_binder_ident(preds: &[Expr], raw_var: &str, raw_v_s: &str) -> bool {
+    if preds.is_empty() {
+        return false;
+    }
+    let mut idents = BTreeSet::new();
+    for p in preds {
+        collect_smt_idents_expr(p, &mut idents);
+    }
+    idents.remove("self");
+    idents.contains(raw_var) || idents.contains(raw_v_s)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn encode_alias_domain_guards(
+    domain: &ResolvedQuantifierDomain,
+    v_s: &str,
+    pre_binder_subst: &BTreeMap<String, String>,
+    inner_sorts: &BTreeMap<String, SmtSort>,
+    inner_int_kinds: &BTreeMap<String, taut_syntax::ScalarKind>,
+    inner_elem_kinds: &BTreeMap<String, taut_syntax::ScalarKind>,
+    float_fns: &BTreeMap<String, SmtSort>,
+    fn_param_sorts: &BTreeMap<String, Vec<SmtSort>>,
+    type_aliases: &BTreeMap<String, TypeAliasDecl>,
+    default_fp: Option<SmtSort>,
+) -> Result<Vec<String>, String> {
+    let mut guards = Vec::new();
+    if let Some((d_lo, d_hi)) = domain.int_bounds {
+        guards.push(format!("(<= {} {})", smt_int_const_i128(d_lo), v_s));
+        guards.push(format!("(<= {} {})", v_s, smt_int_const_i128(d_hi)));
+    }
+    if !domain.alias_predicates.is_empty() {
+        let mut pred_subst = pre_binder_subst.clone();
+        pred_subst.insert("self".to_string(), v_s.to_string());
+        with_active_int_var_kinds(inner_int_kinds, || {
+            with_active_elem_int_kinds(inner_elem_kinds, || -> Result<(), String> {
+                for pred in &domain.alias_predicates {
+                    let pred_s = encode_expr_with_float_env_and_aliases(
+                        pred,
+                        &pred_subst,
+                        inner_sorts,
+                        float_fns,
+                        fn_param_sorts,
+                        type_aliases,
+                        default_fp,
+                    )?;
+                    guards.push(coerce_smt_term_to_bool(pred, pred_s));
+                }
+                Ok(())
+            })
+        })?;
+    }
+    Ok(guards)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1014,6 +1115,14 @@ pub(super) fn encode_quantifier_with_auto_triggers(
         } else {
             None
         };
+        let qsort = var_ty
+            .map(|t| type_to_smt_sort_enum_with_aliases(t, type_aliases))
+            .transpose()?
+            .unwrap_or(SmtSort::Int);
+        let domain = var_ty
+            .map(|t| resolve_quantifier_binder_domain(t, qsort, type_aliases))
+            .transpose()?;
+        let pre_binder_subst = subst.clone();
         let mut inner_subst = subst.clone();
         inner_subst.retain(|k, _| !smt_key_matches_var(k, var));
         let raw_v_s = smt_ident(var);
@@ -1023,12 +1132,20 @@ pub(super) fn encode_quantifier_with_auto_triggers(
         let captures_bounds = range_bounds.as_ref().is_some_and(|(lo_s, hi_s)| {
             smt_text_mentions_ident(lo_s, &raw_v_s) || smt_text_mentions_ident(hi_s, &raw_v_s)
         });
-        let is_fresh_renamed = captures_subst || captures_bounds;
+        let captures_alias_preds = domain
+            .as_ref()
+            .is_some_and(|d| pred_mentions_binder_ident(&d.alias_predicates, var, &raw_v_s));
+        let is_fresh_renamed = captures_subst || captures_bounds || captures_alias_preds;
         let v_s = if is_fresh_renamed {
             let mut used = BTreeSet::new();
             collect_smt_idents_expr(body, &mut used);
             for t in triggers {
                 collect_smt_idents_expr(t, &mut used);
+            }
+            if let Some(d) = &domain {
+                for p in &d.alias_predicates {
+                    collect_smt_idents_expr(p, &mut used);
+                }
             }
             for (k, val) in &inner_subst {
                 used.insert(k.clone());
@@ -1045,10 +1162,6 @@ pub(super) fn encode_quantifier_with_auto_triggers(
         } else {
             raw_v_s
         };
-        let qsort = var_ty
-            .map(|t| type_to_smt_sort_enum_with_aliases(t, type_aliases))
-            .transpose()?
-            .unwrap_or(SmtSort::Int);
         let mut inner_sorts = float_vars.clone();
         if is_fresh_renamed {
             inner_sorts.retain(|k, _| !smt_key_matches_var(k, &v_s));
@@ -1062,10 +1175,9 @@ pub(super) fn encode_quantifier_with_auto_triggers(
         } else {
             inner_sorts.retain(|k, _| !smt_key_matches_var_or_ident(k, var, &v_s));
         }
-        let binder_int_sk = if let Some(t) = var_ty {
-            resolve_smt_scalar_kind(t, type_aliases).filter(|sk| sk.is_int())
-        } else {
-            Some(taut_syntax::ScalarKind::I64)
+        let binder_int_sk = match &domain {
+            Some(d) => d.int_sk,
+            None => Some(taut_syntax::ScalarKind::I64),
         };
         let mut inner_int_kinds = clone_active_int_var_kinds();
         if is_fresh_renamed {
@@ -1080,7 +1192,7 @@ pub(super) fn encode_quantifier_with_auto_triggers(
                 inner_int_kinds.insert(v_s.clone(), sk);
             }
         }
-        let binder_elem_sk = var_ty.and_then(|t| resolve_smt_elem_scalar_kind(t, type_aliases));
+        let binder_elem_sk = domain.as_ref().and_then(|d| d.elem_sk);
         let mut inner_elem_kinds = clone_active_elem_int_kinds();
         if is_fresh_renamed {
             inner_elem_kinds.retain(|k, _| !smt_key_matches_var(k, &v_s));
@@ -1107,24 +1219,30 @@ pub(super) fn encode_quantifier_with_auto_triggers(
                 )
             })
         })?;
-        let guarded_body = if let Some((lo_s, hi_s)) = range_bounds {
-            if is_forall {
-                format!("(=> (and (<= {} {}) (< {} {})) {})", lo_s, v_s, v_s, hi_s, body_s)
-            } else {
-                format!("(and (<= {} {}) (< {} {}) {})", lo_s, v_s, v_s, hi_s, body_s)
-            }
-        } else if let Some(t) = var_ty
-            && let Some((d_lo, d_hi)) = smt_typed_int_domain_bounds(t, type_aliases)
-        {
-            let lo_c = smt_int_const_i128(d_lo);
-            let hi_c = smt_int_const_i128(d_hi);
-            if is_forall {
-                format!("(=> (and (<= {} {}) (<= {} {})) {})", lo_c, v_s, v_s, hi_c, body_s)
-            } else {
-                format!("(and (<= {} {}) (<= {} {}) {})", lo_c, v_s, v_s, hi_c, body_s)
-            }
-        } else {
+        let mut binder_guards = Vec::new();
+        if let Some((lo_s, hi_s)) = range_bounds {
+            binder_guards.push(format!("(<= {} {})", lo_s, v_s));
+            binder_guards.push(format!("(< {} {})", v_s, hi_s));
+        } else if let Some(d) = &domain {
+            binder_guards.extend(encode_alias_domain_guards(
+                d,
+                &v_s,
+                &pre_binder_subst,
+                &inner_sorts,
+                &inner_int_kinds,
+                &inner_elem_kinds,
+                float_fns,
+                fn_param_sorts,
+                type_aliases,
+                default_fp,
+            )?);
+        }
+        let guarded_body = if binder_guards.is_empty() {
             body_s
+        } else if is_forall {
+            format!("(=> {} {})", format_smt_conj(&binder_guards), body_s)
+        } else {
+            format!("(and {} {})", binder_guards.join(" "), body_s)
         };
         let enc_trigs = with_active_int_var_kinds(&inner_int_kinds, || {
             with_active_elem_int_kinds(&inner_elem_kinds, || -> Result<Vec<String>, String> {
@@ -1221,6 +1339,15 @@ pub(super) fn encode_quantifier_with_auto_triggers(
             None
         };
 
+        let qsort = cur_var_ty
+            .map(|t| type_to_smt_sort_enum_with_aliases(t, type_aliases))
+            .transpose()?
+            .unwrap_or(SmtSort::Int);
+        let domain = cur_var_ty
+            .map(|t| resolve_quantifier_binder_domain(t, qsort, type_aliases))
+            .transpose()?;
+
+        let pre_binder_subst = inner_subst.clone();
         inner_subst.retain(|k, _| !smt_key_matches_var(k, cur_var));
         let raw_v_s = smt_ident(cur_var);
         let collides_with_guard = range_guard_s
@@ -1233,11 +1360,19 @@ pub(super) fn encode_quantifier_with_auto_triggers(
         let captures_subst = inner_subst
             .values()
             .any(|val| smt_text_mentions_ident(&subst_val_to_smt(val), &raw_v_s));
-        let is_fresh_renamed = collides_with_guard || captures_subst;
+        let captures_alias_preds = domain
+            .as_ref()
+            .is_some_and(|d| pred_mentions_binder_ident(&d.alias_predicates, cur_var, &raw_v_s));
+        let is_fresh_renamed = collides_with_guard || captures_subst || captures_alias_preds;
         let v_s = if is_fresh_renamed {
             let mut used = guard_smt_tokens.clone();
             used.extend(bound_smt_set.iter().cloned());
             collect_smt_idents_expr(cur_body, &mut used);
+            if let Some(d) = &domain {
+                for p in &d.alias_predicates {
+                    collect_smt_idents_expr(p, &mut used);
+                }
+            }
             if let Some((lo_s, hi_s)) = &range_guard_s {
                 collect_smt_tokens(lo_s, &mut used);
                 collect_smt_tokens(hi_s, &mut used);
@@ -1254,10 +1389,6 @@ pub(super) fn encode_quantifier_with_auto_triggers(
             raw_v_s
         };
 
-        let qsort = cur_var_ty
-            .map(|t| type_to_smt_sort_enum_with_aliases(t, type_aliases))
-            .transpose()?
-            .unwrap_or(SmtSort::Int);
         if is_fresh_renamed {
             inner_sorts.retain(|k, _| !smt_key_matches_var(k, &v_s));
             if qsort.is_float_like() || qsort.is_ghost_view() {
@@ -1271,10 +1402,9 @@ pub(super) fn encode_quantifier_with_auto_triggers(
             inner_sorts.retain(|k, _| !smt_key_matches_var_or_ident(k, cur_var, &v_s));
         }
 
-        let binder_int_sk = if let Some(t) = cur_var_ty {
-            resolve_smt_scalar_kind(t, type_aliases).filter(|sk| sk.is_int())
-        } else {
-            Some(taut_syntax::ScalarKind::I64)
+        let binder_int_sk = match &domain {
+            Some(d) => d.int_sk,
+            None => Some(taut_syntax::ScalarKind::I64),
         };
         if is_fresh_renamed {
             inner_int_kinds.retain(|k, _| !smt_key_matches_var(k, &v_s));
@@ -1289,8 +1419,7 @@ pub(super) fn encode_quantifier_with_auto_triggers(
             }
         }
 
-        let binder_elem_sk =
-            cur_var_ty.and_then(|t| resolve_smt_elem_scalar_kind(t, type_aliases));
+        let binder_elem_sk = domain.as_ref().and_then(|d| d.elem_sk);
         if is_fresh_renamed {
             inner_elem_kinds.retain(|k, _| !smt_key_matches_var(k, &v_s));
             if let Some(esk) = binder_elem_sk {
@@ -1312,11 +1441,23 @@ pub(super) fn encode_quantifier_with_auto_triggers(
             collect_smt_tokens(&hi_s, &mut guard_smt_tokens);
             guards.push(format!("(<= {} {})", lo_s, v_s));
             guards.push(format!("(< {} {})", v_s, hi_s));
-        } else if let Some(t) = cur_var_ty
-            && let Some((d_lo, d_hi)) = smt_typed_int_domain_bounds(t, type_aliases)
-        {
-            guards.push(format!("(<= {} {})", smt_int_const_i128(d_lo), v_s));
-            guards.push(format!("(<= {} {})", v_s, smt_int_const_i128(d_hi)));
+        } else if let Some(d) = &domain {
+            let d_guards = encode_alias_domain_guards(
+                d,
+                &v_s,
+                &pre_binder_subst,
+                &inner_sorts,
+                &inner_int_kinds,
+                &inner_elem_kinds,
+                float_fns,
+                fn_param_sorts,
+                type_aliases,
+                default_fp,
+            )?;
+            for g in d_guards {
+                collect_smt_tokens(&g, &mut guard_smt_tokens);
+                guards.push(g);
+            }
         }
 
         if let ExprKind::Quantifier {
@@ -1369,7 +1510,7 @@ pub(super) fn encode_quantifier_with_auto_triggers(
     let guarded_body = if guards.is_empty() {
         body_s
     } else if is_forall {
-        format!("(=> (and {}) {})", guards.join(" "), body_s)
+        format!("(=> {} {})", format_smt_conj(&guards), body_s)
     } else {
         format!("(and {} {})", guards.join(" "), body_s)
     };

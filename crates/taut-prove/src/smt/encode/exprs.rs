@@ -1869,20 +1869,11 @@ pub(in crate::smt) fn resolve_smt_scalar_kind(
     ty: &TypeExpr,
     type_aliases: &BTreeMap<String, TypeAliasDecl>,
 ) -> Option<taut_syntax::ScalarKind> {
-    let mut cur = ty;
-    for _ in 0..8 {
-        if let TypeExpr::Named { name, args, .. } = cur {
-            if args.is_empty() {
-                if let Some(sk) = taut_syntax::ScalarKind::from_name(name) {
-                    return Some(sk);
-                }
-            }
-            if let Some(alias) = type_aliases.get(name) {
-                cur = &alias.base;
-                continue;
-            }
-        }
-        break;
+    let (base_ty, _) = unwrap_smt_type_aliases(ty, type_aliases).ok()?;
+    if let TypeExpr::Named { name, args, .. } = &base_ty
+        && args.is_empty()
+    {
+        return taut_syntax::ScalarKind::from_name(name);
     }
     None
 }

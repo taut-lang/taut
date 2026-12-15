@@ -218,42 +218,81 @@ fn is_smt_int_base_name(name: &str) -> bool {
     )
 }
 
+/// Unwraps up to 16 generic or non-generic `type_aliases` hops, instantiating generic type
+/// arguments and collecting every encountered `where` refinement predicate along the chain.
+/// Fails closed (`Err`) on cycles or alias chains exceeding 16 hops so domain bounds and
+/// refinement predicates can NEVER be silently dropped.
+pub(in crate::smt) fn unwrap_smt_type_aliases(
+    ty: &TypeExpr,
+    type_aliases: &BTreeMap<String, TypeAliasDecl>,
+) -> Result<(TypeExpr, Vec<Expr>), String> {
+    let mut cur = ty.clone();
+    let mut predicates = Vec::new();
+    for _ in 0..16 {
+        if let TypeExpr::Named { name, args, .. } = &cur
+            && let Some(alias) = type_aliases.get(name)
+        {
+            if alias.predicate.is_some() {
+                let Some(pred) = taut_syntax::instantiate_alias_predicate(alias, args) else {
+                    return Err(format!(
+                        "failed to instantiate refinement predicate on type alias `{}`",
+                        name
+                    ));
+                };
+                predicates.push(pred);
+            }
+            cur = taut_syntax::instantiate_alias_base(alias, args);
+            continue;
+        }
+        return Ok((cur, predicates));
+    }
+    if let TypeExpr::Named { name, .. } = &cur
+        && type_aliases.contains_key(name)
+    {
+        return Err(format!(
+            "type alias chain starting at `{:?}` exceeds 16-hop SMT resolution limit",
+            ty
+        ));
+    }
+    Ok((cur, predicates))
+}
+
 pub fn type_to_smt_sort_enum_with_aliases(
     ty: &TypeExpr,
     type_aliases: &BTreeMap<String, TypeAliasDecl>,
 ) -> Result<SmtSort, String> {
-    let mut cur = ty;
-    for _ in 0..16 {
-        if let TypeExpr::Named { name, args, .. } = cur {
-            if let Some(alias) = type_aliases.get(name) {
-                cur = &alias.base;
-                continue;
-            }
-            if name == "Option" && args.len() == 1 {
-                if resolve_alias_base_name(&args[0], type_aliases)
-                    .is_some_and(is_smt_int_base_name)
-                {
-                    return Ok(SmtSort::OptionInt);
-                }
-                return Err(format!("unsupported SMT sort {:?}", ty));
-            }
-            if name == "Result" && args.len() == 2 {
-                if resolve_alias_base_name(&args[0], type_aliases)
-                    .is_some_and(is_smt_int_base_name)
-                    && resolve_alias_base_name(&args[1], type_aliases)
-                        .is_some_and(is_smt_int_base_name)
-                {
-                    return Ok(SmtSort::ResultInt);
-                }
-                return Err(format!("unsupported SMT sort {:?}", ty));
-            }
-        }
-        break;
-    }
-    let Some(base_name) = resolve_alias_base_name(ty, type_aliases) else {
+    let (base_ty, _) = unwrap_smt_type_aliases(ty, type_aliases)?;
+    let TypeExpr::Named { name, args, .. } = &base_ty else {
         return Err(format!("unsupported SMT sort {:?}", ty));
     };
-    match base_name {
+    if name == "Option" && args.len() == 1 {
+        let (inner, _) = unwrap_smt_type_aliases(&args[0], type_aliases)?;
+        if matches!(
+            &inner,
+            TypeExpr::Named { name, args, .. } if args.is_empty() && is_smt_int_base_name(name)
+        ) {
+            return Ok(SmtSort::OptionInt);
+        }
+        return Err(format!("unsupported SMT sort {:?}", ty));
+    }
+    if name == "Result" && args.len() == 2 {
+        let (ok_ty, _) = unwrap_smt_type_aliases(&args[0], type_aliases)?;
+        let (err_ty, _) = unwrap_smt_type_aliases(&args[1], type_aliases)?;
+        if matches!(
+            &ok_ty,
+            TypeExpr::Named { name, args, .. } if args.is_empty() && is_smt_int_base_name(name)
+        ) && matches!(
+            &err_ty,
+            TypeExpr::Named { name, args, .. } if args.is_empty() && is_smt_int_base_name(name)
+        ) {
+            return Ok(SmtSort::ResultInt);
+        }
+        return Err(format!("unsupported SMT sort {:?}", ty));
+    }
+    if !args.is_empty() {
+        return Err(format!("unsupported SMT sort {:?}", ty));
+    }
+    match name.as_str() {
         "Bool" => Ok(SmtSort::Bool),
         "Float" | "Float64" => Ok(SmtSort::Float64),
         "Float32" => Ok(SmtSort::Float32),
@@ -262,7 +301,7 @@ pub fn type_to_smt_sort_enum_with_aliases(
         "GhostSet" => Ok(SmtSort::IntSet),
         "GhostMultiset" => Ok(SmtSort::IntMultiset),
         "Float16" | "BFloat16" | "Text" | "String" | "Any" => {
-            Err(format!("unsupported SMT sort `{}`", base_name))
+            Err(format!("unsupported SMT sort `{}`", name))
         }
         _ => Ok(SmtSort::Int),
     }
@@ -864,30 +903,22 @@ pub(in crate::smt) fn resolve_smt_elem_scalar_kind(
     ty: &TypeExpr,
     type_aliases: &BTreeMap<String, TypeAliasDecl>,
 ) -> Option<taut_syntax::ScalarKind> {
-    let mut cur = ty;
-    for _ in 0..8 {
-        match cur {
-            TypeExpr::Array { elem, .. } => {
-                return resolve_smt_scalar_kind(elem, type_aliases).filter(|sk| sk.is_int());
-            }
-            TypeExpr::Named { name, args, .. } => {
-                if matches!(name.as_str(), "List" | "Span" | "MutSpan") && args.len() == 1 {
-                    return resolve_smt_scalar_kind(&args[0], type_aliases)
-                        .filter(|sk| sk.is_int());
-                }
-                if matches!(name.as_str(), "Bytes" | "BytesSlice") && args.is_empty() {
-                    return Some(taut_syntax::ScalarKind::U8);
-                }
-                if let Some(alias) = type_aliases.get(name) {
-                    cur = &alias.base;
-                    continue;
-                }
-                return None;
-            }
-            _ => return None,
+    let (base_ty, _) = unwrap_smt_type_aliases(ty, type_aliases).ok()?;
+    match &base_ty {
+        TypeExpr::Array { elem, .. } => {
+            resolve_smt_scalar_kind(elem, type_aliases).filter(|sk| sk.is_int())
         }
+        TypeExpr::Named { name, args, .. } => {
+            if matches!(name.as_str(), "List" | "Span" | "MutSpan") && args.len() == 1 {
+                return resolve_smt_scalar_kind(&args[0], type_aliases).filter(|sk| sk.is_int());
+            }
+            if matches!(name.as_str(), "Bytes" | "BytesSlice") && args.is_empty() {
+                return Some(taut_syntax::ScalarKind::U8);
+            }
+            None
+        }
+        _ => None,
     }
-    None
 }
 
 pub(in crate::smt) fn infer_smt_container_elem_kind(

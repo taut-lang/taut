@@ -1873,4 +1873,167 @@ pub fn ok_u8_trig_forall() Unit {
         "R23 P1: explicit-trigger `forall x UInt8 {{ 0 <= x && x <= 255 }}` MUST verify cleanly: {:?}",
         u8_trig_forall_ok.diagnostics
     );
+
+    // 7. Codex R24 P1-2: Generic alias `type Id[T] = T` -> `Id[UInt8]` MUST instantiate `UInt8` bounds!
+    let gen_alias_bad = check_program(
+        &parse(
+            r#"
+pub type Id[T] = T
+
+pub fn bad_gen_alias() Unit {
+    assert { exists x Id[UInt8] { x > 255 } }
+}
+"#,
+        )
+        .expect("parse gen_alias_bad"),
+    );
+    assert!(
+        !gen_alias_bad.ok,
+        "R24 P1-2: `exists x Id[UInt8] {{ x > 255 }}` MUST fail closed: {:?}",
+        gen_alias_bad.diagnostics
+    );
+
+    let gen_alias_ok = check_program(
+        &parse(
+            r#"
+pub type Id[T] = T
+
+pub fn ok_gen_alias() Unit {
+    assert { forall x Id[UInt8] { 0 <= x && x <= 255 } }
+}
+"#,
+        )
+        .expect("parse gen_alias_ok"),
+    );
+    assert!(
+        gen_alias_ok.ok,
+        "R24 P1-2: `forall x Id[UInt8] {{ 0 <= x && x <= 255 }}` MUST verify cleanly: {:?}",
+        gen_alias_ok.diagnostics
+    );
+
+    // 8. Codex R24 P1-3: Refined alias `type Small = UInt8 where self <= 100` MUST enforce
+    //    `alias.predicate` in both `exists` and `forall` quantifiers!
+    let refined_alias_bad = check_program(
+        &parse(
+            r#"
+pub type Small = UInt8 where self <= 100
+
+pub fn bad_refined_alias() Unit {
+    assert { exists x Small { x == 101 } }
+}
+"#,
+        )
+        .expect("parse refined_alias_bad"),
+    );
+    assert!(
+        !refined_alias_bad.ok,
+        "R24 P1-3: `exists x Small {{ x == 101 }}` MUST fail closed (where self <= 100): {:?}",
+        refined_alias_bad.diagnostics
+    );
+
+    let refined_alias_ok = check_program(
+        &parse(
+            r#"
+pub type Small = UInt8 where self <= 100
+
+pub fn ok_refined_alias() Unit {
+    assert { forall x Small { 0 <= x && x <= 100 } }
+}
+"#,
+        )
+        .expect("parse refined_alias_ok"),
+    );
+    assert!(
+        refined_alias_ok.ok,
+        "R24 P1-3: `forall x Small {{ 0 <= x && x <= 100 }}` MUST verify cleanly: {:?}",
+        refined_alias_ok.diagnostics
+    );
+
+    // 9. Codex R24 P1-1: 9-deep alias chain `A1..A9` ending in `UInt8` MUST NOT silently lose bounds,
+    //    and a 17-deep alias chain exceeding the 16-hop budget MUST fail closed!
+    let deep9_alias_bad = check_program(
+        &parse(
+            r#"
+pub type A1 = UInt8
+pub type A2 = A1
+pub type A3 = A2
+pub type A4 = A3
+pub type A5 = A4
+pub type A6 = A5
+pub type A7 = A6
+pub type A8 = A7
+pub type A9 = A8
+
+pub fn bad_deep9_alias() Unit {
+    assert { exists x A9 { x > 255 } }
+}
+"#,
+        )
+        .expect("parse deep9_alias_bad"),
+    );
+    assert!(
+        !deep9_alias_bad.ok,
+        "R24 P1-1: 9-deep alias chain `exists x A9 {{ x > 255 }}` MUST fail closed: {:?}",
+        deep9_alias_bad.diagnostics
+    );
+
+    let deep9_alias_ok = check_program(
+        &parse(
+            r#"
+pub type A1 = UInt8
+pub type A2 = A1
+pub type A3 = A2
+pub type A4 = A3
+pub type A5 = A4
+pub type A6 = A5
+pub type A7 = A6
+pub type A8 = A7
+pub type A9 = A8
+
+pub fn ok_deep9_alias() Unit {
+    assert { forall x A9 { 0 <= x && x <= 255 } }
+}
+"#,
+        )
+        .expect("parse deep9_alias_ok"),
+    );
+    assert!(
+        deep9_alias_ok.ok,
+        "R24 P1-1: 9-deep alias chain `forall x A9 {{ 0 <= x && x <= 255 }}` MUST verify cleanly: {:?}",
+        deep9_alias_ok.diagnostics
+    );
+
+    let deep17_alias_fail_closed = check_program(
+        &parse(
+            r#"
+pub type B1 = UInt8
+pub type B2 = B1
+pub type B3 = B2
+pub type B4 = B3
+pub type B5 = B4
+pub type B6 = B5
+pub type B7 = B6
+pub type B8 = B7
+pub type B9 = B8
+pub type B10 = B9
+pub type B11 = B10
+pub type B12 = B11
+pub type B13 = B12
+pub type B14 = B13
+pub type B15 = B14
+pub type B16 = B15
+pub type B17 = B16
+
+pub fn bad_deep17_alias() Unit {
+    assert { exists x B17 { x > 255 } }
+}
+"#,
+        )
+        .expect("parse deep17_alias_fail_closed"),
+    );
+    assert!(
+        !deep17_alias_fail_closed.ok,
+        "R24 P1-1: 17-deep alias chain exceeding 16-hop limit MUST fail closed: {:?}",
+        deep17_alias_fail_closed.diagnostics
+    );
 }
