@@ -918,6 +918,7 @@ pub(super) fn check_executable_state_machines(program: &Program) -> Vec<ModelChe
     let (synth_prog, record_where_fns) =
         synthesize_record_where_helpers(program, &target_records, &auto_events);
     let mir = taut_mir::lower_program_to_mir(&synth_prog);
+    let ghost_env = super::ghost_pred::GhostPredEnv::from_program(program);
 
     // Two-pass evaluation preserving original declaration order:
     //   Pass 1: evaluate all non-baseline cases (safety baselines & standalone expected-counterexample cases).
@@ -935,15 +936,8 @@ pub(super) fn check_executable_state_machines(program: &Program) -> Vec<ModelChe
             }
             Ok(spec) if spec.baseline.is_none() => {
                 let res = explore_mir_state_machine(
-                    &mir,
-                    spec,
-                    None,
-                    &fn_meta,
-                    &known_enum_variants,
-                    record_where_fns
-                        .get(&spec.machine_name)
-                        .map(|v| v.as_slice())
-                        .unwrap_or(&[]),
+                    &mir, &ghost_env, spec, None, &fn_meta, &known_enum_variants,
+                    record_where_fns.get(&spec.machine_name).map(|v| v.as_slice()).unwrap_or(&[]),
                     record_where_counts.get(&spec.machine_name).copied().unwrap_or(0),
                 );
                 results[idx] = Some(res);
@@ -1010,15 +1004,8 @@ pub(super) fn check_executable_state_machines(program: &Program) -> Vec<ModelChe
             continue;
         }
         let res = explore_mir_state_machine(
-            &mir,
-            spec,
-            Some(base_spec),
-            &fn_meta,
-            &known_enum_variants,
-            record_where_fns
-                .get(&spec.machine_name)
-                .map(|v| v.as_slice())
-                .unwrap_or(&[]),
+            &mir, &ghost_env, spec, Some(base_spec), &fn_meta, &known_enum_variants,
+            record_where_fns.get(&spec.machine_name).map(|v| v.as_slice()).unwrap_or(&[]),
             record_where_counts.get(&spec.machine_name).copied().unwrap_or(0),
         );
         results[idx] = Some(res);
@@ -1173,6 +1160,7 @@ fn resolve_event_matcher(
 /// violations or traces that would have violated the baseline identically!).
 fn confirm_paired_fault_traversal(
     mir: &taut_mir::MirProgram,
+    ghost_env: &super::ghost_pred::GhostPredEnv,
     spec: &ExecutableModelSpec,
     base_spec: &ExecutableModelSpec,
     fault_action: Option<&ResolvedFairnessMatcher>,
@@ -1261,7 +1249,7 @@ fn confirm_paired_fault_traversal(
     // property that the mutated machine violated on this exact event sequence!
     match violated_kind {
         ViolatedPropKind::StateInv(inv_fn) => {
-            match taut_mir::eval_mir_fn(mir, inv_fn, std::slice::from_ref(&b_cur))? {
+            match ghost_env.eval_pred(mir, inv_fn, std::slice::from_ref(&b_cur))? {
                 taut_mir::MirValue::Bool(true) => Ok((true, None)),
                 taut_mir::MirValue::Bool(false) => Ok((
                     false,
@@ -1279,7 +1267,7 @@ fn confirm_paired_fault_traversal(
         }
         ViolatedPropKind::ActionInv(ainv_fn) => {
             if let (Some(prev), Some(last_ev)) = (b_prev, stem_events.last()) {
-                match taut_mir::eval_mir_fn(mir, ainv_fn, &[prev, last_ev.clone(), b_cur])? {
+                match ghost_env.eval_pred(mir, ainv_fn, &[prev, last_ev.clone(), b_cur])? {
                     taut_mir::MirValue::Bool(true) => Ok((true, None)),
                     taut_mir::MirValue::Bool(false) => Ok((
                         false,
@@ -1354,6 +1342,7 @@ fn confirm_paired_fault_traversal(
 
 fn explore_mir_state_machine(
     mir: &taut_mir::MirProgram,
+    ghost_env: &super::ghost_pred::GhostPredEnv,
     spec: &ExecutableModelSpec,
     paired_baseline: Option<&ExecutableModelSpec>,
     fn_meta: &BTreeMap<String, (bool, usize, Span)>,
@@ -1434,7 +1423,7 @@ fn explore_mir_state_machine(
         state_invs.push((disp.clone(), helper.clone(), *sp));
     }
     for inv in &spec.invariants {
-        match check_mir_fn_ready(mir, fn_meta, inv, &[1, 3], spec.span, "invariant") {
+        match ghost_env.check_pred_ready(mir, fn_meta, inv, &[1, 3], spec.span, "invariant") {
             Ok((1, sp)) => state_invs.push((inv.clone(), inv.clone(), sp)),
             Ok((3, sp)) => action_invs.push((inv.clone(), inv.clone(), sp)),
             Ok(_) => unreachable!(),
@@ -1446,7 +1435,7 @@ fn explore_mir_state_machine(
 
     let mut witness_fns: Vec<(String, Span)> = Vec::new();
     for w in &spec.witnesses {
-        match check_mir_fn_ready(mir, fn_meta, w, &[1], spec.span, "witness") {
+        match ghost_env.check_pred_ready(mir, fn_meta, w, &[1], spec.span, "witness") {
             Ok((_, sp)) => witness_fns.push((w.clone(), sp)),
             Err((sp, msg)) => {
                 return mk_unknown(0, sp, msg);
@@ -1456,7 +1445,7 @@ fn explore_mir_state_machine(
 
     let mut eventually_fns: Vec<(String, Span)> = Vec::new();
     for g in &spec.eventually {
-        match check_mir_fn_ready(mir, fn_meta, g, &[1], spec.span, "eventually") {
+        match ghost_env.check_pred_ready(mir, fn_meta, g, &[1], spec.span, "eventually") {
             Ok((_, sp)) => eventually_fns.push((g.clone(), sp)),
             Err((sp, msg)) => {
                 return mk_unknown(0, sp, msg);
@@ -1466,10 +1455,10 @@ fn explore_mir_state_machine(
 
     let mut leads_to_fns: Vec<(String, String, Span)> = Vec::new();
     for (p, q) in &spec.leads_to {
-        if let Err((sp, msg)) = check_mir_fn_ready(mir, fn_meta, p, &[1], spec.span, "leads_to trigger") {
+        if let Err((sp, msg)) = ghost_env.check_pred_ready(mir, fn_meta, p, &[1], spec.span, "leads_to trigger") {
             return mk_unknown(0, sp, msg);
         }
-        let q_span = match check_mir_fn_ready(mir, fn_meta, q, &[1], spec.span, "leads_to goal") {
+        let q_span = match ghost_env.check_pred_ready(mir, fn_meta, q, &[1], spec.span, "leads_to goal") {
             Ok((_, sp)) => sp,
             Err((sp, msg)) => {
                 return mk_unknown(0, sp, msg);
@@ -1577,6 +1566,7 @@ fn explore_mir_state_machine(
             // mutation/fault was actually traversed (never on 0-step Init violations!).
             let (traversed, trav_reason) = match confirm_paired_fault_traversal(
                 mir,
+                ghost_env,
                 spec,
                 base_spec,
                 resolved_fault_action.as_ref(),
@@ -1689,7 +1679,7 @@ fn explore_mir_state_machine(
 
         // 1. Check all single-state invariants & record `where` clauses
         for (inv_disp, inv_fn, inv_span) in &state_invs {
-            match taut_mir::eval_mir_fn(mir, inv_fn, std::slice::from_ref(&state)) {
+            match ghost_env.eval_pred(mir, inv_fn, std::slice::from_ref(&state)) {
                 Ok(taut_mir::MirValue::Bool(true)) => {}
                 Ok(taut_mir::MirValue::Bool(false)) => {
                     let (trace, ev_exprs, ev_vals, snaps) = reconstruct_path(u, &parents, &states);
@@ -1731,7 +1721,7 @@ fn explore_mir_state_machine(
         // 2. Track witness reachability
         for (w_fn, w_span) in &witness_fns {
             if !witnesses_hit.contains(w_fn) {
-                match taut_mir::eval_mir_fn(mir, w_fn, std::slice::from_ref(&state)) {
+                match ghost_env.eval_pred(mir, w_fn, std::slice::from_ref(&state)) {
                     Ok(taut_mir::MirValue::Bool(true)) => {
                         witnesses_hit.insert(w_fn.clone());
                     }
@@ -1819,7 +1809,7 @@ fn explore_mir_state_machine(
 
                     // Check all two-state action invariants `(prev, ev, next) -> Bool`
                     for (ainv_disp, ainv_fn, ainv_span) in &action_invs {
-                        match taut_mir::eval_mir_fn(
+                        match ghost_env.eval_pred(
                             mir,
                             ainv_fn,
                             &[state.clone(), ev.clone(), next.clone()],
@@ -2023,7 +2013,7 @@ fn explore_mir_state_machine(
         let eval_state_mask = |fn_name: &str, fspan: Span| -> Result<Vec<bool>, ModelCheckCaseResult> {
             let mut mask = Vec::with_capacity(states.len());
             for st in &states {
-                match taut_mir::eval_mir_fn(mir, fn_name, std::slice::from_ref(st)) {
+                match ghost_env.eval_pred(mir, fn_name, std::slice::from_ref(st)) {
                     Ok(taut_mir::MirValue::Bool(b)) => mask.push(b),
                     Ok(other) => {
                         return Err(mk_unknown(

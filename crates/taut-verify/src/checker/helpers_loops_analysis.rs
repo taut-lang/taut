@@ -288,6 +288,16 @@ impl CheckerCtx {
                             is_self_push_rhs,
                         )
                 }
+                Stmt::LetRecord { fields, value, .. } => {
+                    fields.iter().any(|(_, b, _)| b == xs)
+                        || expr_can_shrink_list(
+                            this,
+                            value,
+                            xs,
+                            is_non_shrinking_method,
+                            is_self_push_rhs,
+                        )
+                }
                 Stmt::Assign {
                     target, op, value, ..
                 } => {
@@ -677,6 +687,7 @@ impl CheckerCtx {
                 }
                 Stmt::Let { value, .. }
                 | Stmt::LetTuple { value, .. }
+                | Stmt::LetRecord { value, .. }
                 | Stmt::Expr { expr: value, .. }
                 | Stmt::Assert { cond: value, .. }
                 | Stmt::Return { value: Some(value), .. } => {
@@ -1000,6 +1011,13 @@ pub(super) fn collect_masked_loop_var_updates(blk: &Block, var_name: &str, found
                     return;
                 }
             }
+            Stmt::LetRecord { fields, value, .. } => {
+                visit_expr(value, var_name, found);
+                if fields.iter().any(|(_, b, _)| b == var_name) {
+                    invalidate(found);
+                    return;
+                }
+            }
             Stmt::Assign {
                 target, op, value, ..
             } => {
@@ -1081,6 +1099,12 @@ pub(super) fn collect_assigned_idents_block(blk: &Block, local_bound: &BTreeSet<
                 collect_assigned_idents_expr(value, &bound, out);
                 for n in names {
                     bound.insert(n.clone());
+                }
+            }
+            Stmt::LetRecord { fields, value, .. } => {
+                collect_assigned_idents_expr(value, &bound, out);
+                for (_, b, _) in fields {
+                    bound.insert(b.clone());
                 }
             }
             Stmt::Assign { target, value, .. } => {
@@ -1194,7 +1218,9 @@ pub(super) fn collect_assigned_idents_expr(expr: &Expr, bound: &BTreeSet<String>
 pub(super) fn collect_lambda_mutated_vars_block(blk: &Block, out: &mut BTreeSet<String>) {
     for s in &blk.stmts {
         match s {
-            Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
+            Stmt::Let { value, .. }
+            | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. } => {
                 collect_lambda_mutated_vars_expr(value, out);
             }
             Stmt::Assign { target, value, .. } => {

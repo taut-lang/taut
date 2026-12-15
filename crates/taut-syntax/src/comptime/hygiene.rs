@@ -33,6 +33,9 @@ pub(super) fn block_mentions_type_params(blk: &Block, tps: &BTreeSet<String>) ->
             ty.as_ref().is_some_and(|t| type_mentions_type_params(t, tps))
                 || expr_mentions_type_params(value, tps)
         }
+        Stmt::LetRecord { ty, value, .. } => {
+            type_mentions_type_params(ty, tps) || expr_mentions_type_params(value, tps)
+        }
         Stmt::Assign { target, value, .. } => {
             expr_mentions_type_params(target, tps) || expr_mentions_type_params(value, tps)
         }
@@ -177,6 +180,16 @@ pub(super) fn hygienize_block(
             Stmt::LetTuple { names, value, .. } => {
                 hygienize_expr(value, param_set, renames, hyg_id);
                 for nm in names {
+                    if nm != "_" && !param_set.contains(nm) {
+                        let fresh = format!("__hyg_{}_{}", hyg_id, nm);
+                        renames.insert(nm.clone(), fresh.clone());
+                        *nm = fresh;
+                    }
+                }
+            }
+            Stmt::LetRecord { fields, value, .. } => {
+                hygienize_expr(value, param_set, renames, hyg_id);
+                for (_, nm, _) in fields {
                     if nm != "_" && !param_set.contains(nm) {
                         let fresh = format!("__hyg_{}_{}", hyg_id, nm);
                         renames.insert(nm.clone(), fresh.clone());
@@ -481,7 +494,9 @@ pub(super) fn subst_expr_params(expr: &mut Expr, subst: &BTreeMap<String, Expr>)
 pub(super) fn subst_block_params(blk: &mut Block, subst: &BTreeMap<String, Expr>) {
     for s in &mut blk.stmts {
         match s {
-            Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => subst_expr_params(value, subst),
+            Stmt::Let { value, .. }
+            | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. } => subst_expr_params(value, subst),
             Stmt::Assign { target, value, .. } => {
                 subst_expr_params(target, subst);
                 subst_expr_params(value, subst);
@@ -516,7 +531,9 @@ pub(super) fn subst_block_params(blk: &mut Block, subst: &BTreeMap<String, Expr>
 pub(super) fn subst_ctval_in_block(blk: &mut Block, binding: &str, val: &CtVal) {
     for s in &mut blk.stmts {
         match s {
-            Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
+            Stmt::Let { value, .. }
+            | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. } => {
                 subst_ctval_in_expr(value, binding, val)
             }
             Stmt::Assign { target, value, .. } => {
@@ -957,6 +974,7 @@ pub(super) fn collect_callees_block(blk: &Block, out: &mut Vec<String>, seen: &m
         match stmt {
             Stmt::Let { value, .. }
             | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. }
             | Stmt::Assert { cond: value, .. }
             | Stmt::Expr { expr: value, .. } => collect_callees_expr(value, out, seen),
             Stmt::Assign { target, value, .. } => {

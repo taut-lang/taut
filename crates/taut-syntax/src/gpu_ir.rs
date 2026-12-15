@@ -304,6 +304,16 @@ impl<'a> GpuDeviceInliner<'a> {
                     span: *span,
                 });
             }
+            Stmt::LetRecord { ty, fields, has_rest, value, is_mut, span } => {
+                out.push(Stmt::LetRecord {
+                    ty: ty.clone(),
+                    fields: fields.clone(),
+                    has_rest: *has_rest,
+                    value: self.inline_expr(value, depth),
+                    is_mut: *is_mut,
+                    span: *span,
+                });
+            }
             other => out.push(other.clone()),
         }
     }
@@ -417,6 +427,27 @@ impl<'a> GpuDeviceInliner<'a> {
                     stmts.push(Stmt::LetTuple {
                         names: new_names,
                         ty: ty.clone(),
+                        value: nv,
+                        is_mut: *is_mut,
+                        span: *span,
+                    });
+                }
+                Stmt::LetRecord { ty, fields, has_rest, value, is_mut, span } => {
+                    let nv = self.rename_expr(value, prefix, &cur_env);
+                    let mut new_fields = Vec::with_capacity(fields.len());
+                    for (fname, bname, fsp) in fields {
+                        if bname == "_" {
+                            new_fields.push((fname.clone(), "_".into(), *fsp));
+                        } else {
+                            let rn = format!("{}{}", prefix, bname);
+                            cur_env.insert(bname.clone(), rn.clone());
+                            new_fields.push((fname.clone(), rn, *fsp));
+                        }
+                    }
+                    stmts.push(Stmt::LetRecord {
+                        ty: ty.clone(),
+                        fields: new_fields,
+                        has_rest: *has_rest,
                         value: nv,
                         is_mut: *is_mut,
                         span: *span,

@@ -1359,3 +1359,158 @@ fn test_json_streaming_payload_before_tag_and_container_refinements() {
         Ok(_) => false
     }
 }
+
+@serde.rename_all("camelCase")
+@derive(ToJson, FromJson, JsonSchema)
+record GenericEnvelope[T] {
+    request_id Int
+    payload    T
+    extra_opt  Option[T]
+    item_list  List[T]
+}
+
+@derive(ToJson, FromJson, JsonSchema)
+record GenericOuterReply {
+    envelope GenericEnvelope[Int]
+}
+
+@test
+fn test_json_derive_generic_record_schema_and_roundtrip() {
+    let sch_int = GenericEnvelope[Int].json_schema()
+    let props_int = match sch_int.get("properties") {
+        Some(p) => p
+        None => JNull
+    }
+    assert match props_int.get("requestId") {
+        Some(f) => f.get_str("type").unwrap_or("") == "integer"
+        None => false
+    }
+    assert match props_int.get("payload") {
+        Some(f) => f.get_str("type").unwrap_or("") == "integer"
+        None => false
+    }
+    assert match props_int.get("itemList") {
+        Some(f) => f.get_str("type").unwrap_or("") == "array"
+        None => false
+    }
+
+    let sch_txt = GenericEnvelope[Text].json_schema()
+    let props_txt = match sch_txt.get("properties") {
+        Some(p) => p
+        None => JNull
+    }
+    assert match props_txt.get("payload") {
+        Some(f) => f.get_str("type").unwrap_or("") == "string"
+        None => false
+    }
+
+    let outer_sch = GenericOuterReply.json_schema().stringify()
+    assert outer_sch.contains("\"requestId\"")
+    assert outer_sch.contains("\"payload\":{\"type\":\"integer\"}")
+
+    let env = GenericEnvelope {
+        request_id = 7,
+        payload = 42,
+        extra_opt = Some(9),
+        item_list = [1, 2],
+    }
+    let wire_s = encode(env)
+    assert wire_s == "{\"requestId\":7,\"payload\":42,\"extraOpt\":9,\"itemList\":[1,2]}"
+    assert match decode[GenericEnvelope[Int]](wire_s) {
+        Ok(v) => v.request_id == 7 && v.payload == 42 && v.extra_opt == Some(9) && len(v.item_list) == 2
+        Err(_) => false
+    }
+
+    let outer = GenericOuterReply { envelope = env }
+    let outer_s = encode(outer)
+    assert match decode[GenericOuterReply](outer_s) {
+        Ok(v) => v.envelope.request_id == 7 && v.envelope.payload == 42
+        Err(_) => false
+    }
+}
+
+@derive(ToJson, FromJson)
+record GenericSkipOptBox[T] {
+    @serde.skip_if_none
+    payload Option[T] = None
+}
+
+@derive(ToJson, FromJson)
+record GenericNoSkipOptBox[T] {
+    payload Option[T] = None
+}
+
+@derive(ToJson, FromJson)
+record ConcreteNoSkipOptBox {
+    payload Option[JsonValue] = None
+}
+
+@test
+fn test_json_derive_generic_skip_if_none_option_json_value_preserves_some_jnull() {
+    // Missing key -> None
+    let box_none GenericSkipOptBox[JsonValue] = GenericSkipOptBox { payload = None }
+    let wire_none = encode(box_none)
+    assert wire_none == "{}"
+    assert match decode[GenericSkipOptBox[JsonValue]](wire_none) {
+        Ok(v) => match v.payload {
+            None => true
+            Some(_) => false
+        }
+        Err(_) => false
+    }
+
+    // Present key with explicit `null` under `@serde.skip_if_none` -> Some(JNull) preserved!
+    let box_jnull GenericSkipOptBox[JsonValue] = GenericSkipOptBox { payload = Some(JNull) }
+    let wire_jnull = encode(box_jnull)
+    assert wire_jnull == "{\"payload\":null}"
+    assert match decode[GenericSkipOptBox[JsonValue]](wire_jnull) {
+        Ok(v) => match v.payload {
+            Some(JNull) => true
+            _ => false
+        }
+        Err(_) => false
+    }
+
+    // Ordinary `Option[Int]` STILL decodes `"payload": null` -> `None`!
+    assert match decode[GenericSkipOptBox[Int]]("{\"payload\":null}") {
+        Ok(v) => match v.payload {
+            None => true
+            Some(_) => false
+        }
+        Err(_) => false
+    }
+
+    // R3 #12: WITHOUT `@serde.skip_if_none`, `None` serializes as `{"payload":null}` and MUST
+    // round-trip back to `None` (both generic `Option[T]` at `JsonValue` and concrete `Option[JsonValue]`)!
+    let noskip_gen GenericNoSkipOptBox[JsonValue] = GenericNoSkipOptBox { payload = None }
+    let wire_noskip_gen = encode(noskip_gen)
+    assert wire_noskip_gen == "{\"payload\":null}"
+    assert match decode[GenericNoSkipOptBox[JsonValue]](wire_noskip_gen) {
+        Ok(v) => match v.payload {
+            None => true
+            Some(_) => false
+        }
+        Err(_) => false
+    }
+
+    let noskip_conc = ConcreteNoSkipOptBox { payload = None }
+    let wire_noskip_conc = encode(noskip_conc)
+    assert wire_noskip_conc == "{\"payload\":null}"
+    assert match decode[ConcreteNoSkipOptBox](wire_noskip_conc) {
+        Ok(v) => match v.payload {
+            None => true
+            Some(_) => false
+        }
+        Err(_) => false
+    }
+
+    // Direct `Option[T].from_json(JNull)` preserves `None` round-trip
+    assert match Option[JsonValue].from_json(JNull) {
+        Ok(None) => true
+        _ => false
+    }
+    assert match Option[Int].from_json(JNull) {
+        Ok(None) => true
+        _ => false
+    }
+}

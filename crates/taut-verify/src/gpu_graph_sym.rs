@@ -355,6 +355,12 @@ pub(crate) fn collect_mutated_outer_var_ids_in_block(
                     env.remove(n);
                 }
             }
+            Stmt::LetRecord { fields, value, .. } => {
+                collect_mutated_outer_var_ids_in_expr(value, &env, out);
+                for (_, bname, _) in fields {
+                    env.remove(bname);
+                }
+            }
             Stmt::While { cond, body, .. } => {
                 collect_mutated_outer_var_ids_in_expr(cond, &env, out);
                 collect_mutated_outer_var_ids_in_block(body, &env, out);

@@ -24,7 +24,15 @@ impl SmtQuery {
         let empty_subst = BTreeMap::new();
         let mut enc_args = Vec::with_capacity(arg_exprs.len());
         let eff_int_kinds = self.effective_int_kinds();
+        let all_bound_vars: BTreeSet<String> = self
+            .vars
+            .keys()
+            .chain(self.adt_vars.keys())
+            .cloned()
+            .collect();
         let eq_premise = with_active_adt_registry(&self.adt_registry, || -> Result<String, String> {
+            with_active_adt_vars(&self.adt_vars, || {
+            with_active_bound_vars(&all_bound_vars, || {
             with_active_int_var_kinds(&eff_int_kinds, || {
                 with_active_elem_int_kinds(&self.elem_int_kinds, || -> Result<(), String> {
                     for a in arg_exprs {
@@ -36,7 +44,9 @@ impl SmtQuery {
                     }
                     Ok(())
                 })
-            })?;
+            })
+            })
+        })?;
             let mut param_vars = BTreeMap::new();
             for p in &f.params {
                 if let Ok(s_enum) = type_to_smt_sort_enum_with_aliases(&p.ty, &self.type_aliases) {
@@ -60,11 +70,25 @@ impl SmtQuery {
                 .iter()
                 .filter_map(|p| resolve_smt_elem_scalar_kind(&p.ty, &self.type_aliases).map(|k| (p.name.clone(), k)))
                 .collect();
-            let body_smt = with_active_int_var_kinds(&fn_int_kinds, || {
-                with_active_elem_int_kinds(&fn_elem_kinds, || {
-                    encode_block_with_float_env_and_aliases(
-                        &f.body, &empty_subst, &param_vars, &ffns, &fps, &self.type_aliases, default_fp,
-                    )
+            let fn_adt_vars: BTreeMap<String, String> = f
+                .params
+                .iter()
+                .filter_map(|p| {
+                    self.adt_registry
+                        .adt_name_for_type(&p.ty, &self.type_aliases)
+                        .map(|en| (p.name.clone(), en))
+                })
+                .collect();
+            let fn_bound_vars: BTreeSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
+            let body_smt = with_active_adt_vars(&fn_adt_vars, || {
+                with_active_bound_vars(&fn_bound_vars, || {
+                    with_active_int_var_kinds(&fn_int_kinds, || {
+                        with_active_elem_int_kinds(&fn_elem_kinds, || {
+                            encode_block_with_float_env_and_aliases(
+                                &f.body, &empty_subst, &param_vars, &ffns, &fps, &self.type_aliases, default_fp,
+                            )
+                        })
+                    })
                 })
             })?;
             let lhs = if enc_args.is_empty() {
@@ -316,7 +340,7 @@ impl SmtQuery {
         match &expr.kind {
             ExprKind::Call { callee, args } => {
                 if let ExprKind::Field { target, field } = &callee.kind {
-                    if field == "raw" && args.is_empty() {
+                    if (field == "raw" || field == "tag") && args.is_empty() {
                         return self.find_undefined_callee(target);
                     }
                     if (field == "from" || field == "new") && args.len() == 1 {
@@ -825,6 +849,17 @@ impl SmtQuery {
                         span: *span,
                     });
                 }
+                Stmt::LetRecord { ty, fields, has_rest, value, is_mut, span } => {
+                    let cval = self.canonicalize_expr_calls_inner(value, subst, &locals);
+                    stmts.push(Stmt::LetRecord {
+                        ty: ty.clone(),
+                        fields: fields.clone(),
+                        has_rest: *has_rest,
+                        value: cval,
+                        is_mut: *is_mut,
+                        span: *span,
+                    });
+                }
                 Stmt::Return { value, span } => stmts.push(Stmt::Return {
                     value: value
                         .as_ref()
@@ -920,13 +955,23 @@ impl SmtQuery {
             .filter_map(|(k, v)| (*v == SmtSort::Bool).then(|| k.clone()))
             .collect();
         let eff_int_kinds = self.effective_int_kinds();
+        let bound_vars: BTreeSet<String> = self
+            .vars
+            .keys()
+            .chain(self.adt_vars.keys())
+            .cloned()
+            .collect();
         with_active_adt_registry(&self.adt_registry, || {
-            with_active_bool_vars(&bool_vars, || {
-                with_active_int_var_kinds(&eff_int_kinds, || {
-                    with_active_elem_int_kinds(&self.elem_int_kinds, || {
-                        encode_expr_with_float_env_and_aliases(
-                            expr, eff_subst, &fvars, &ffns, &fparams, &self.type_aliases, eff_default,
-                        )
+            with_active_adt_vars(&self.adt_vars, || {
+                with_active_bound_vars(&bound_vars, || {
+                    with_active_bool_vars(&bool_vars, || {
+                        with_active_int_var_kinds(&eff_int_kinds, || {
+                            with_active_elem_int_kinds(&self.elem_int_kinds, || {
+                                encode_expr_with_float_env_and_aliases(
+                                    expr, eff_subst, &fvars, &ffns, &fparams, &self.type_aliases, eff_default,
+                                )
+                            })
+                        })
                     })
                 })
             })
@@ -984,13 +1029,23 @@ impl SmtQuery {
             .filter_map(|(k, v)| (*v == SmtSort::Bool).then(|| k.clone()))
             .collect();
         let eff_int_kinds = self.effective_int_kinds();
+        let bound_vars: BTreeSet<String> = self
+            .vars
+            .keys()
+            .chain(self.adt_vars.keys())
+            .cloned()
+            .collect();
         with_active_adt_registry(&self.adt_registry, || {
-            with_active_bool_vars(&bool_vars, || {
-                with_active_int_var_kinds(&eff_int_kinds, || {
-                    with_active_elem_int_kinds(&self.elem_int_kinds, || {
-                        encode_block_with_float_env_and_aliases(
-                            blk, eff_subst, &fvars, &ffns, &fparams, &self.type_aliases, eff_default,
-                        )
+            with_active_adt_vars(&self.adt_vars, || {
+                with_active_bound_vars(&bound_vars, || {
+                    with_active_bool_vars(&bool_vars, || {
+                        with_active_int_var_kinds(&eff_int_kinds, || {
+                            with_active_elem_int_kinds(&self.elem_int_kinds, || {
+                                encode_block_with_float_env_and_aliases(
+                                    blk, eff_subst, &fvars, &ffns, &fparams, &self.type_aliases, eff_default,
+                                )
+                            })
+                        })
                     })
                 })
             })
@@ -1328,7 +1383,7 @@ impl SmtQuery {
             }
             ExprKind::Call { callee, args } => {
                 if let ExprKind::Field { target, field } = &callee.kind {
-                    if field == "raw" && args.is_empty() {
+                    if (field == "raw" || field == "tag") && args.is_empty() {
                         return self.expr_vars_declared(target, subst, bound);
                     }
                     if field == "from_raw"
@@ -1695,16 +1750,22 @@ impl SmtQuery {
                     }
                     let mut fn_int_kinds = (*self.const_int_kinds).clone();
                     fn_int_kinds.extend(collect_fn_param_int_kinds(&f, &self.type_aliases));
+                    let fn_bound_vars: BTreeSet<String> =
+                        f.params.iter().map(|p| p.name.clone()).collect();
                     if !is_rec {
-                        if let Ok(def) = with_active_int_var_kinds(&fn_int_kinds, || {
-                            encode_pure_fn_with_aliases(&f, &float_fns, &fn_param_sorts, &self.type_aliases)
+                        if let Ok(def) = with_active_bound_vars(&fn_bound_vars, || {
+                            with_active_int_var_kinds(&fn_int_kinds, || {
+                                encode_pure_fn_with_aliases(&f, &float_fns, &fn_param_sorts, &self.type_aliases)
+                            })
                         }) {
                             out.push_str(&def);
                             out.push('\n');
                             emitted.insert(f.name.clone());
                         }
-                    } else if let Ok(defs) = with_active_int_var_kinds(&fn_int_kinds, || {
-                        encode_recursive_pure_fn_with_aliases(&f, 4, &float_fns, &fn_param_sorts, &self.type_aliases)
+                    } else if let Ok(defs) = with_active_bound_vars(&fn_bound_vars, || {
+                        with_active_int_var_kinds(&fn_int_kinds, || {
+                            encode_recursive_pure_fn_with_aliases(&f, 4, &float_fns, &fn_param_sorts, &self.type_aliases)
+                        })
                     }) {
                         out.push_str(&defs);
                         out.push('\n');

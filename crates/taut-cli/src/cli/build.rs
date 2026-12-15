@@ -1,4 +1,4 @@
-use super::common::{load_and_parse, verify_program_cached};
+use super::common::{emit_comptime_artifacts_to_dir, load_and_parse, verify_program_cached};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -614,6 +614,7 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
     let mut opts = taut_llvm::llvm_aot::BuildOptions::default();
     let mut emit_mir: Option<PathBuf> = None;
     let mut emit_kir: Option<PathBuf> = None;
+    let mut emit_artifacts: Option<PathBuf> = None;
     let mut backend_spec = env::var("TAUT_BACKEND")
         .unwrap_or_else(|_| "auto".to_string())
         .to_ascii_lowercase();
@@ -665,6 +666,14 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
             "--emit-kir" | "--dump-kir" if i + 1 < args.len() => {
                 emit_kir = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
+            }
+            "--emit-artifacts" if i + 1 < args.len() => {
+                emit_artifacts = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            s if s.starts_with("--emit-artifacts=") => {
+                emit_artifacts = Some(PathBuf::from(&s["--emit-artifacts=".len()..]));
+                i += 1;
             }
             "--no-cache" => {
                 no_cache_flag = true;
@@ -1024,6 +1033,19 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
             }
         }
         return ExitCode::from(1);
+    }
+    if let Some(ref art_dir) = emit_artifacts {
+        match emit_comptime_artifacts_to_dir(&prog.comptime_artifacts, art_dir) {
+            Ok(n) => println!(
+                "Emitted {} comptime artifact(s) -> `{}`",
+                n,
+                art_dir.display()
+            ),
+            Err(e) => {
+                eprintln!("error: {}", e);
+                return ExitCode::from(1);
+            }
+        }
     }
 
     let mod_stem = Path::new(&file)

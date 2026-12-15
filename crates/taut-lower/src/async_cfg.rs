@@ -56,6 +56,7 @@ pub fn stmt_contains_await(stmt: &Stmt) -> bool {
     match stmt {
         Stmt::Let { value, .. }
         | Stmt::LetTuple { value, .. }
+        | Stmt::LetRecord { value, .. }
         | Stmt::Expr { expr: value, .. }
         | Stmt::Assert { cond: value, .. } => expr_contains_await(value),
         Stmt::Assign { target, value, .. } => {
@@ -515,7 +516,7 @@ impl<'a> AsyncCfgBuilder<'a> {
                     });
                 }
             }
-            Stmt::Ghost { .. } | Stmt::LetTuple { .. } | Stmt::For { .. } => {}
+            Stmt::Ghost { .. } | Stmt::LetTuple { .. } | Stmt::LetRecord { .. } | Stmt::For { .. } => {}
         }
     }
 
@@ -1106,6 +1107,7 @@ fn stmt_contains_return(stmt: &Stmt) -> bool {
         Stmt::Return { .. } => true,
         Stmt::Let { value, .. }
         | Stmt::LetTuple { value, .. }
+        | Stmt::LetRecord { value, .. }
         | Stmt::Expr { expr: value, .. }
         | Stmt::Assert { cond: value, .. } => expr_contains_return(value),
         Stmt::Assign { target, value, .. } => {
@@ -1156,6 +1158,7 @@ fn stmt_contains_loop_exit(stmt: &Stmt) -> bool {
         Stmt::Break { .. } | Stmt::Continue { .. } => true,
         Stmt::Let { value, .. }
         | Stmt::LetTuple { value, .. }
+        | Stmt::LetRecord { value, .. }
         | Stmt::Expr { expr: value, .. }
         | Stmt::Assert { cond: value, .. } => expr_contains_loop_exit(value),
         Stmt::Assign { target, value, .. } => {
@@ -1240,6 +1243,27 @@ fn rename_stmt(stmt: &Stmt, rename: &mut BTreeMap<String, String>) -> Stmt {
             Stmt::LetTuple {
                 names: names.clone(),
                 ty: ty.clone(),
+                value: lv,
+                is_mut: *is_mut,
+                span: *span,
+            }
+        }
+        Stmt::LetRecord {
+            ty,
+            fields,
+            has_rest,
+            value,
+            is_mut,
+            span,
+        } => {
+            let lv = rename_expr(value, rename);
+            for (_, bname, _) in fields {
+                rename.remove(bname);
+            }
+            Stmt::LetRecord {
+                ty: ty.clone(),
+                fields: fields.clone(),
+                has_rest: *has_rest,
                 value: lv,
                 is_mut: *is_mut,
                 span: *span,

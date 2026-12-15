@@ -1,7 +1,8 @@
 use super::common::{
-    disk_cache_enabled, emit_sarif_report, format_rich_diagnostic, load_and_parse,
-    modelcheck_program_cached,
+    disk_cache_enabled, emit_comptime_artifacts_to_dir_checked, emit_sarif_report,
+    format_rich_diagnostic, load_and_parse, modelcheck_program_cached,
 };
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -13,8 +14,17 @@ use taut_verify::{
 };
 
 pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
+    let mut seen_artifacts: BTreeMap<String, String> = BTreeMap::new();
+    cmd_check_with_artifact_tracker(args, &mut seen_artifacts)
+}
+
+fn cmd_check_with_artifact_tracker(
+    args: &[String],
+    seen_artifacts: &mut BTreeMap<String, String>,
+) -> ExitCode {
     let mut files: Vec<&str> = Vec::new();
     let mut emit_proofs: Option<PathBuf> = None;
+    let mut emit_artifacts: Option<PathBuf> = None;
     let mut export_lean4: Option<PathBuf> = None;
     let mut emit_repro_test: Option<PathBuf> = None;
     let mut receipt_out: Option<PathBuf> = None;
@@ -50,6 +60,14 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
             "--emit-proofs" if i + 1 < args.len() => {
                 emit_proofs = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
+            }
+            "--emit-artifacts" if i + 1 < args.len() => {
+                emit_artifacts = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            s if s.starts_with("--emit-artifacts=") => {
+                emit_artifacts = Some(PathBuf::from(&s["--emit-artifacts=".len()..]));
+                i += 1;
             }
             "--export-lean4" if i + 1 < args.len() => {
                 export_lean4 = Some(PathBuf::from(&args[i + 1]));
@@ -142,7 +160,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         for m in &members {
             let mut m_args = vec![m.to_string_lossy().to_string()];
             m_args.extend(forwarded.iter().cloned());
-            if cmd_check(&m_args) != ExitCode::SUCCESS {
+            if cmd_check_with_artifact_tracker(&m_args, seen_artifacts) != ExitCode::SUCCESS {
                 all_ok = false;
             }
         }
@@ -153,7 +171,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         let mut j = 0usize;
         while j < args.len() {
             match args[j].as_str() {
-                "--emit-proofs" | "--export-lean4" | "--emit-repro-test" | "--receipt-out" | "--emit-meta" | "--format" | "--target" | "--formal-coverage-format" | "--formal-coverage-out" | "--max-unknown" if j + 1 < args.len() => {
+                "--emit-proofs" | "--emit-artifacts" | "--export-lean4" | "--emit-repro-test" | "--receipt-out" | "--emit-meta" | "--format" | "--target" | "--formal-coverage-format" | "--formal-coverage-out" | "--max-unknown" if j + 1 < args.len() => {
                     flag_args.push(args[j].clone());
                     flag_args.push(args[j + 1].clone());
                     j += 2;
@@ -171,7 +189,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         for f in &files {
             let mut f_args = vec![(*f).to_string()];
             f_args.extend(flag_args.iter().cloned());
-            if cmd_check(&f_args) != ExitCode::SUCCESS {
+            if cmd_check_with_artifact_tracker(&f_args, seen_artifacts) != ExitCode::SUCCESS {
                 all_ok = false;
             }
         }
@@ -184,7 +202,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
                 for m in &members {
                     let mut m_args = vec![m.to_string_lossy().to_string()];
                     m_args.extend(args.iter().cloned());
-                    if cmd_check(&m_args) != ExitCode::SUCCESS {
+                    if cmd_check_with_artifact_tracker(&m_args, seen_artifacts) != ExitCode::SUCCESS {
                         all_ok = false;
                     }
                 }
@@ -192,9 +210,9 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
             }
             let mut cur_args = vec![".".to_string()];
             cur_args.extend(args.iter().cloned());
-            return cmd_check(&cur_args);
+            return cmd_check_with_artifact_tracker(&cur_args, seen_artifacts);
         }
-        eprintln!("usage: taut check [file.taut|pkg_dir]... [--tests] [--workspace] [--json] [--print-dep-graph] [--profile-proofs] [--profile-compile] [--report-traps] [--verbose-std] [--no-meta-cache] [--format text|json|sarif] [--emit-proofs <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>] [--emit-meta <out.tautmeta>]");
+        eprintln!("usage: taut check [file.taut|pkg_dir]... [--tests] [--workspace] [--json] [--print-dep-graph] [--profile-proofs] [--profile-compile] [--report-traps] [--verbose-std] [--no-meta-cache] [--format text|json|sarif] [--emit-proofs <dir>] [--emit-artifacts <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>] [--emit-meta <out.tautmeta>]");
         return ExitCode::from(2);
     };
 
@@ -399,6 +417,30 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
             if let Err(e) = taut_verify::write_pkg_meta(mpath, &meta) {
                 eprintln!("error: {}", e);
                 return ExitCode::from(1);
+            }
+        }
+    }
+    if report.ok {
+        if let Some(ref art_dir) = emit_artifacts {
+            match emit_comptime_artifacts_to_dir_checked(
+                &prog.comptime_artifacts,
+                art_dir,
+                file,
+                seen_artifacts,
+            ) {
+                Ok(n) => {
+                    if !as_json && format != "json" && format != "sarif" {
+                        println!(
+                            "Emitted {} comptime artifact(s) -> `{}`",
+                            n,
+                            art_dir.display()
+                        );
+                    }
+                }
+                Err(e) => {
+                    eprintln!("error: {}", e);
+                    return ExitCode::from(1);
+                }
             }
         }
     }
@@ -880,6 +922,34 @@ pub(crate) fn cmd_evolve(args: &[String]) -> ExitCode {
     }
 }
 
+fn dir_has_model_check_attr(root: &Path) -> bool {
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            let name = entry.file_name();
+            let n = name.to_string_lossy();
+            if p.is_dir() {
+                if !matches!(n.as_ref(), ".git" | "target" | ".taut-cache" | "node_modules") {
+                    stack.push(p);
+                }
+            } else if n.ends_with(".taut") && !n.ends_with("_test.taut") {
+                if let Ok(src) = fs::read_to_string(&p)
+                    && (src.contains("@verify.model_check")
+                        || src.contains("model_check(")
+                        || src.contains("impl StateMachine"))
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 pub(crate) fn cmd_modelcheck(args: &[String]) -> ExitCode {
     let as_json = args.iter().any(|a| a == "--json");
     let no_cache = args.iter().any(|a| a == "--no-cache");
@@ -900,6 +970,32 @@ pub(crate) fn cmd_modelcheck(args: &[String]) -> ExitCode {
         .windows(2)
         .find(|w| w[0] == "--replay")
         .map(|w| w[1].as_str());
+    let workspace_mode = args.iter().any(|a| a == "--workspace");
+    // Collect ALL `.taut` file / package directory arguments (skipping flag values) BEFORE `--replay`
+    // so invalid `--workspace` extra positional arguments are always rejected upfront.
+    let mut file_args: Vec<String> = Vec::new();
+    let mut skip_next = false;
+    for a in args {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if a == "--export-tla" || a == "--export-quint" || a == "--backend" || a == "--replay" {
+            skip_next = true;
+            continue;
+        }
+        if !a.starts_with('-') {
+            file_args.push(a.clone());
+        }
+    }
+    if workspace_mode && file_args.len() > 1 {
+        eprintln!(
+            "error: `taut modelcheck --workspace` accepts at most one workspace directory argument (got {}: {})",
+            file_args.len(),
+            file_args.join(", ")
+        );
+        return ExitCode::from(2);
+    }
     if let Some(tpath) = replay_trace {
         return match taut_verify::replay_trace_jsonl_file(Path::new(tpath)) {
             Ok(tr) => {
@@ -924,60 +1020,183 @@ pub(crate) fn cmd_modelcheck(args: &[String]) -> ExitCode {
             }
         };
     }
-    // Optional `.taut` file argument (skipping flag values like `--export-tla <dir>`)
-    let mut file_arg: Option<&str> = None;
-    let mut skip_next = false;
-    for a in args {
-        if skip_next {
-            skip_next = false;
-            continue;
-        }
-        if a == "--export-tla" || a == "--export-quint" || a == "--backend" || a == "--replay" {
-            skip_next = true;
-            continue;
-        }
-        if !a.starts_with('-') {
-            file_arg = Some(a.as_str());
-            break;
-        }
-    }
 
-    let (report, exported, mc_cache_hit) = if let Some(path) = file_arg {
-        let prog = match load_and_parse(path) {
-            Ok(p) => p,
+    // Resolve multi-file & `taut.toml` workspace/package auto-discovery (matching `D-20` `taut check`).
+    let mut targets: Vec<String> = Vec::new();
+    let mut target_label = String::new();
+    let mut auto_discovered = false;
+    if workspace_mode {
+        let start = Path::new(file_args.first().map(|s| s.as_str()).unwrap_or("."));
+        let members = match taut_pkg::resolve_workspace_member_dirs(start) {
+            Ok(ms) => ms,
             Err(e) => {
                 eprintln!("error: {}", e);
                 return ExitCode::from(1);
             }
         };
-        let (rep, hit) = modelcheck_program_cached(&prog, no_cache);
-        let mut exp = if let Some(dir) = export_dir {
-            match export_program_tla_specs(&prog, Path::new(dir)) {
-                Ok(files) => files,
-                Err(e) => {
-                    eprintln!("failed to export TLA+ specs: {}", e);
-                    return ExitCode::from(1);
+        for m in members {
+            targets.push(m.to_string_lossy().to_string());
+        }
+        target_label = format!("workspace ({} package(s))", targets.len());
+    } else if !file_args.is_empty() {
+        for raw in &file_args {
+            let p = Path::new(raw);
+            if p.is_dir() && p.join("taut.toml").is_file() {
+                let is_ws_root = taut_pkg::find_enclosing_workspace(p)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|ws| {
+                        fs::canonicalize(&ws.root_dir).ok() == fs::canonicalize(p).ok()
+                    });
+                if is_ws_root {
+                    match taut_pkg::resolve_workspace_member_dirs(p) {
+                        Ok(ms) => {
+                            for m in ms {
+                                targets.push(m.to_string_lossy().to_string());
+                            }
+                            continue;
+                        }
+                        Err(e) => {
+                            eprintln!("error: {}", e);
+                            return ExitCode::from(1);
+                        }
+                    }
                 }
             }
+            targets.push(raw.clone());
+        }
+        target_label = if targets.len() == 1 {
+            targets[0].clone()
         } else {
-            Vec::new()
+            format!("{} target(s): {}", targets.len(), targets.join(", "))
         };
-        if let Some(qdir) = export_quint_dir {
-            match export_program_quint_specs(&prog, Path::new(qdir)) {
-                Ok(files) => exp.extend(files),
-                Err(e) => {
-                    eprintln!("failed to export Quint specs: {}", e);
-                    return ExitCode::from(1);
+    } else if Path::new("taut.toml").is_file() {
+        let is_ws_root = taut_pkg::find_enclosing_workspace(Path::new("."))
+            .ok()
+            .flatten()
+            .is_some_and(|ws| {
+                fs::canonicalize(&ws.root_dir).ok() == fs::canonicalize(Path::new(".")).ok()
+            });
+        let mut discovered: Vec<String> = Vec::new();
+        if is_ws_root {
+            if let Ok(members) = taut_pkg::resolve_workspace_member_dirs(Path::new(".")) {
+                for m in members {
+                    if dir_has_model_check_attr(&m) {
+                        discovered.push(m.to_string_lossy().to_string());
+                    }
                 }
             }
-        } else if backend == "quint" {
-            let tmp_q = std::env::temp_dir().join("taut_quint_specs");
-            if let Ok(files) = export_program_quint_specs(&prog, &tmp_q) {
-                exp.extend(files);
+        } else if dir_has_model_check_attr(Path::new(".")) {
+            discovered.push(".".to_string());
+        }
+        // Only switch from the built-in core protocol suite (`FencedExecution.qnt`, etc.) to
+        // auto-discovered workspace/package targets when at least one local `.taut` source
+        // declares `@verify.model_check(...)`.
+        if !discovered.is_empty() {
+            target_label = if is_ws_root {
+                format!("workspace ({} package(s))", discovered.len())
+            } else {
+                ".".to_string()
+            };
+            targets = discovered;
+            auto_discovered = true;
+        }
+    }
+
+    let (report, exported, mc_cache_hit) = if !targets.is_empty() {
+        let mut all_cases = Vec::new();
+        let mut all_ok = true;
+        let mut all_exported = Vec::new();
+        let mut tla_exported_count = 0usize;
+        let mut quint_exported_count = 0usize;
+        let mut all_cache_hit = true;
+        for path in &targets {
+            let prog = match load_and_parse(path) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("error (`{}`): {}", path, e);
+                    return ExitCode::from(1);
+                }
+            };
+            let (mut rep, hit) = modelcheck_program_cached(&prog, no_cache);
+            if !rep.ok {
+                all_ok = false;
+            }
+            if !hit {
+                all_cache_hit = false;
+            }
+            all_cases.append(&mut rep.cases);
+            if let Some(dir) = export_dir {
+                match export_program_tla_specs(&prog, Path::new(dir)) {
+                    Ok(files) => {
+                        tla_exported_count += files.len();
+                        all_exported.extend(files);
+                    }
+                    Err(e) => {
+                        eprintln!("failed to export TLA+ specs for `{}`: {}", path, e);
+                        return ExitCode::from(1);
+                    }
+                }
+            }
+            if let Some(qdir) = export_quint_dir {
+                match export_program_quint_specs(&prog, Path::new(qdir)) {
+                    Ok(files) => {
+                        quint_exported_count += files.len();
+                        all_exported.extend(files);
+                    }
+                    Err(e) => {
+                        eprintln!("failed to export Quint specs for `{}`: {}", path, e);
+                        return ExitCode::from(1);
+                    }
+                }
+            } else if backend == "quint" {
+                let tmp_q = std::env::temp_dir().join("taut_quint_specs");
+                if let Ok(files) = export_program_quint_specs(&prog, &tmp_q) {
+                    quint_exported_count += files.len();
+                    all_exported.extend(files);
+                }
             }
         }
-        (rep, exp, hit)
+        // When invoked with no explicit file args / `--workspace` inside a repo whose `taut.toml`
+        // auto-discovered `@verify.model_check` packages that don't declare `impl StateMachine`
+        // specs (e.g. running `taut modelcheck --export-quint <dir>` at the `taut` repo root),
+        // preserve the built-in core protocol export (`FencedExecution.qnt`, etc.).
+        if auto_discovered {
+            if let Some(dir) = export_dir
+                && tla_exported_count == 0
+            {
+                match export_tla_specs(Path::new(dir)) {
+                    Ok(files) => all_exported.extend(files),
+                    Err(e) => {
+                        eprintln!("failed to export built-in TLA+ specs: {}", e);
+                        return ExitCode::from(1);
+                    }
+                }
+            }
+            if let Some(qdir) = export_quint_dir
+                && quint_exported_count == 0
+            {
+                match export_quint_specs(Path::new(qdir)) {
+                    Ok(files) => all_exported.extend(files),
+                    Err(e) => {
+                        eprintln!("failed to export built-in Quint specs: {}", e);
+                        return ExitCode::from(1);
+                    }
+                }
+            } else if backend == "quint" && quint_exported_count == 0 {
+                let tmp_q = std::env::temp_dir().join("taut_quint_specs");
+                if let Ok(files) = export_quint_specs(&tmp_q) {
+                    all_exported.extend(files);
+                }
+            }
+        }
+        let combined = taut_verify::ModelCheckSuiteReport {
+            ok: all_ok && all_cases.iter().all(|c| c.passed),
+            cases: all_cases,
+        };
+        (combined, all_exported, all_cache_hit)
     } else {
+        target_label = "built-in core protocols".to_string();
         let rep = run_all_protocol_checks();
         let mut exp = if let Some(dir) = export_dir {
             match export_tla_specs(Path::new(dir)) {
@@ -1018,7 +1237,7 @@ pub(crate) fn cmd_modelcheck(args: &[String]) -> ExitCode {
 
     println!(
         "Taut L2-b Protocol Model Checker ({}{}):",
-        file_arg.unwrap_or("built-in core protocols"),
+        target_label,
         if mc_cache_hit { ", cache=HIT" } else { "" }
     );
     for c in &report.cases {

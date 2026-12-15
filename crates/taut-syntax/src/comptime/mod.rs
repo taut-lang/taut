@@ -675,10 +675,63 @@ impl ComptimeContext {
             .iter()
             .map(|p| CtVal::Text(p.ty.display_name()))
             .collect();
+        let param_infos: Vec<CtVal> = f
+            .params
+            .iter()
+            .enumerate()
+            .map(|(idx, p)| {
+                let mut pm = BTreeMap::new();
+                let ty_name = p.ty.display_name();
+                let base_ty = self.resolve_base_ty_name(&p.ty);
+                let alias_pred = self
+                    .aliases
+                    .get(&ty_name)
+                    .and_then(|a| a.predicate.as_ref());
+                let alias_ref_str = alias_pred.map(format_expr_src).unwrap_or_default();
+                let param_ref_str = p.predicate.as_ref().map(format_expr_src).unwrap_or_default();
+                let ref_str = match (&p.predicate, alias_pred) {
+                    (Some(pp), Some(ap)) => {
+                        format!("({}) && ({})", format_expr_src(ap), format_expr_src(pp))
+                    }
+                    (Some(pp), None) => format_expr_src(pp),
+                    (None, Some(ap)) => format_expr_src(ap),
+                    (None, None) => String::new(),
+                };
+                pm.insert("name".into(), CtVal::Text(p.name.clone()));
+                pm.insert("ty".into(), CtVal::Text(ty_name.clone()));
+                pm.insert("type_name".into(), CtVal::Text(ty_name));
+                pm.insert("base_ty".into(), CtVal::Text(base_ty));
+                pm.insert("index".into(), CtVal::Int(idx as i64));
+                pm.insert("is_inout".into(), CtVal::Bool(p.is_inout));
+                pm.insert("has_refinement".into(), CtVal::Bool(!ref_str.is_empty()));
+                pm.insert("refinement".into(), CtVal::Text(ref_str));
+                pm.insert("alias_refinement".into(), CtVal::Text(alias_ref_str));
+                pm.insert("param_refinement".into(), CtVal::Text(param_ref_str));
+                pm.insert("has_default".into(), CtVal::Bool(p.default.is_some()));
+                pm.insert(
+                    "default_src".into(),
+                    CtVal::Text(
+                        p.default
+                            .as_ref()
+                            .map(format_expr_src)
+                            .unwrap_or_default(),
+                    ),
+                );
+                CtVal::Record {
+                    name: "ParamInfo".into(),
+                    fields: pm,
+                }
+            })
+            .collect();
         let ret_ty = f
             .ret_ty
             .as_ref()
             .map(|t| t.display_name())
+            .unwrap_or_else(|| "Unit".into());
+        let ret_base_ty = f
+            .ret_ty
+            .as_ref()
+            .map(|t| self.resolve_base_ty_name(t))
             .unwrap_or_else(|| "Unit".into());
         let reqs: Vec<CtVal> = f
             .requires
@@ -717,11 +770,15 @@ impl ComptimeContext {
         m.insert("param_count".into(), CtVal::Int(f.params.len() as i64));
         m.insert("param_names".into(), CtVal::List(pnames));
         m.insert("param_types".into(), CtVal::List(ptypes));
-        m.insert("ret_ty".into(), CtVal::Text(ret_ty));
+        m.insert("params".into(), CtVal::List(param_infos));
+        m.insert("ret_ty".into(), CtVal::Text(ret_ty.clone()));
+        m.insert("return_type".into(), CtVal::Text(ret_ty));
+        m.insert("return_base_ty".into(), CtVal::Text(ret_base_ty));
         m.insert("is_pub".into(), CtVal::Bool(f.is_pub));
         m.insert("is_pure".into(), CtVal::Bool(f.is_pure));
         m.insert("is_async".into(), CtVal::Bool(f.is_async));
         m.insert("is_unsafe".into(), CtVal::Bool(f.is_unsafe));
+        m.insert("is_ghost".into(), CtVal::Bool(f.is_ghost));
         m.insert("requires".into(), CtVal::List(reqs));
         m.insert("ensures".into(), CtVal::List(enss));
         m.insert("callees".into(), CtVal::List(callees));

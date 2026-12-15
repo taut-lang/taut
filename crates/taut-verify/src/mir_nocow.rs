@@ -391,7 +391,7 @@ where
                             self.rc_vars.remove(name);
                         }
                     }
-                    Stmt::LetTuple { value, .. } => {
+                    Stmt::LetTuple { value, .. } | Stmt::LetRecord { value, .. } => {
                         self.check_expr_mutations(value, &live_after);
                     }
                     Stmt::Assign { target, value, span, .. } => {
@@ -498,6 +498,7 @@ fn collect_ident_reads_stmt(stmt: &Stmt, out: &mut BTreeSet<String>) {
     match stmt {
         Stmt::Let { value, .. }
         | Stmt::LetTuple { value, .. }
+        | Stmt::LetRecord { value, .. }
         | Stmt::Expr { expr: value, .. } => collect_ident_reads_expr(value, out),
         Stmt::Assign { target, value, .. } => {
             if !matches!(target.kind, ExprKind::Ident(_)) {

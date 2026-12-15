@@ -661,6 +661,14 @@ pub(crate) fn resolve_enum_count_in_program(program: &mut Program) {
                         sh.insert(n.clone());
                     }
                 }
+                Stmt::LetRecord { fields, value, .. } => {
+                    rw_expr(value, counts, &sh);
+                    for (_, bname, _) in fields {
+                        if bname != "_" {
+                            sh.insert(bname.clone());
+                        }
+                    }
+                }
                 Stmt::Assign { target, value, .. } => {
                     rw_expr(target, counts, &sh);
                     rw_expr(value, counts, &sh);

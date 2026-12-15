@@ -250,7 +250,9 @@ pub fn collect_call_sites_expr(expr: &Expr, out: &mut Vec<(String, Span)>) {
 pub fn collect_call_sites_block(blk: &Block, out: &mut Vec<(String, Span)>) {
     for s in &blk.stmts {
         match s {
-            Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
+            Stmt::Let { value, .. }
+            | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. } => {
                 collect_call_sites_expr(value, out);
             }
             Stmt::Assign { target, value, .. } => {
@@ -552,6 +554,7 @@ pub fn count_ident_occurrences_block(blk: &Block, name: &str) -> usize {
         n += match s {
             Stmt::Let { value, .. }
             | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. }
             | Stmt::Expr { expr: value, .. }
             | Stmt::Assert { cond: value, .. } => count_ident_occurrences_expr(value, name),
             Stmt::Assign { target, value, .. } => {
@@ -637,7 +640,9 @@ pub fn expr_mentions_ident(name: &str, expr: &Expr) -> bool {
 /// Returns true iff `blk` mentions identifier `name`.
 pub fn block_mentions_ident(name: &str, blk: &Block) -> bool {
     blk.stmts.iter().any(|s| match s {
-        Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => expr_mentions_ident(name, value),
+        Stmt::Let { value, .. }
+        | Stmt::LetTuple { value, .. }
+        | Stmt::LetRecord { value, .. } => expr_mentions_ident(name, value),
         Stmt::Assign { target, value, .. } => {
             expr_mentions_ident(name, target) || expr_mentions_ident(name, value)
         }
@@ -715,6 +720,7 @@ pub fn block_has_no_return_or_break(blk: &Block) -> bool {
         Stmt::Continue { .. } => true,
         Stmt::Let { value, .. }
         | Stmt::LetTuple { value, .. }
+        | Stmt::LetRecord { value, .. }
         | Stmt::Expr { expr: value, .. }
         | Stmt::Assert { cond: value, .. } => expr_has_no_return_or_break(value),
         Stmt::Assign { target, value, .. } => {
@@ -781,6 +787,7 @@ pub fn fn_is_small_non_recursive_leaf(f: &FnDecl) -> bool {
                 Stmt::While { .. } | Stmt::For { .. } | Stmt::Defer { .. } => return false,
                 Stmt::Let { value, .. }
                 | Stmt::LetTuple { value, .. }
+                | Stmt::LetRecord { value, .. }
                 | Stmt::Return { value: Some(value), .. }
                 | Stmt::Expr { expr: value, .. }
                 | Stmt::Assert { cond: value, .. } => {
@@ -1276,6 +1283,10 @@ pub fn rewrite_versioned_block(
                 }
                 rewrite_versioned_expr(value, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
             }
+            Stmt::LetRecord { ty, value, .. } => {
+                rewrite_versioned_ty(ty, entity_rec, from_ver, to_ver, v1_name, v2_name);
+                rewrite_versioned_expr(value, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
+            }
             Stmt::Assign { target, value, .. } => {
                 rewrite_versioned_expr(target, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
                 rewrite_versioned_expr(value, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
@@ -1562,6 +1573,24 @@ fn lens_eval_block(
                     if let LensSymVal::Tuple(es) = bs.pop().unwrap().1 {
                         for (nm, ev) in names.iter().zip(es.into_iter()) {
                             cur_env.insert(nm.clone(), ev);
+                        }
+                        continue;
+                    }
+                }
+                return;
+            }
+            Stmt::LetRecord { fields, value, .. } => {
+                let mut bs = Vec::new();
+                lens_eval_expr(value, &cur_env, conds, &mut bs);
+                if bs.len() == 1 {
+                    if let LensSymVal::Record(_, fmap) = bs.pop().unwrap().1 {
+                        for (fname, bname, _) in fields {
+                            if bname == "_" {
+                                continue;
+                            }
+                            if let Some(fv) = fmap.get(fname).cloned() {
+                                cur_env.insert(bname.clone(), fv);
+                            }
                         }
                         continue;
                     }
@@ -2048,6 +2077,13 @@ pub fn collect_block_symbol_refs(
             Stmt::Let { ty, value, .. } | Stmt::LetTuple { ty, value, .. } => {
                 if let Some(t) = ty {
                     collect_type_expr_names(t, ty_names);
+                }
+                collect_expr_symbol_refs(value, idents, fields, ty_names);
+            }
+            Stmt::LetRecord { ty, fields: rfields, value, .. } => {
+                collect_type_expr_names(ty, ty_names);
+                for (fname, _, _) in rfields {
+                    fields.insert(fname.clone());
                 }
                 collect_expr_symbol_refs(value, idents, fields, ty_names);
             }

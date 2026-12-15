@@ -465,6 +465,17 @@ impl Resolver {
                         }
                     }
                 }
+                Stmt::LetRecord {
+                    ty, fields, value, ..
+                } => {
+                    self.check_type_expr(ty, tp, fn_ctx);
+                    self.check_expr(value, locals, tp, file_id, fn_ctx);
+                    for (_, bname, _) in fields {
+                        if bname != "_" {
+                            locals.insert(bname.clone());
+                        }
+                    }
+                }
                 Stmt::Assign {
                     target,
                     value,

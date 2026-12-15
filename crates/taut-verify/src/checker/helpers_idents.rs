@@ -48,6 +48,12 @@ pub(super) fn collect_all_idents_block(blk: &Block, out: &mut BTreeSet<String>) 
                 }
                 collect_all_idents_expr(value, out);
             }
+            Stmt::LetRecord { fields, value, .. } => {
+                for (_, b, _) in fields {
+                    out.insert(b.clone());
+                }
+                collect_all_idents_expr(value, out);
+            }
             Stmt::Assign { target, value, .. } => {
                 collect_all_idents_expr(target, out);
                 collect_all_idents_expr(value, out);
@@ -219,7 +225,9 @@ pub(super) fn collect_expr_var_refs_block(
 ) {
     for s in &blk.stmts {
         match s {
-            Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
+            Stmt::Let { value, .. }
+            | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. } => {
                 collect_expr_var_refs(value, subst, out);
             }
             Stmt::Assign { target, value, .. } => {
@@ -555,6 +563,12 @@ pub(super) fn collect_mutated_captured_idents_block(
                     bound.insert(n.clone());
                 }
             }
+            Stmt::LetRecord { fields, value, .. } => {
+                collect_mutated_captured_idents_expr(value, bound, out);
+                for (_, b, _) in fields {
+                    bound.insert(b.clone());
+                }
+            }
             Stmt::Assign { target, value, .. } => {
                 if let Some(root) = root_assign_ident(target) {
                     if !bound.contains(&root) {
@@ -733,6 +747,14 @@ pub(super) fn inline_int_consts_in_block(
                 for n in names {
                     if n != "_" {
                         local_bound.insert(n.clone());
+                    }
+                }
+            }
+            Stmt::LetRecord { fields, value, .. } => {
+                inline_int_consts_in_expr(value, consts, &local_bound);
+                for (_, b, _) in fields {
+                    if b != "_" {
+                        local_bound.insert(b.clone());
                     }
                 }
             }
@@ -1079,6 +1101,12 @@ fn collect_idents_in_stmt(st: &Stmt, out: &mut BTreeSet<String>) {
         Stmt::LetTuple { names, value, .. } => {
             for n in names {
                 out.insert(n.clone());
+            }
+            collect_idents_in_expr(value, out);
+        }
+        Stmt::LetRecord { fields, value, .. } => {
+            for (_, b, _) in fields {
+                out.insert(b.clone());
             }
             collect_idents_in_expr(value, out);
         }
@@ -1558,6 +1586,43 @@ fn substitute_block_idents_inner(blk: &Block, env: &SubstEnv<'_>) -> Block {
                 Stmt::LetTuple {
                     names: new_names,
                     ty: ty.clone(),
+                    value: new_val,
+                    is_mut: *is_mut,
+                    span: *span,
+                }
+            }
+            Stmt::LetRecord {
+                ty,
+                fields,
+                has_rest,
+                value,
+                is_mut,
+                span,
+            } => {
+                let cur_env = SubstEnv::new(&cur_map, &cur_renames, &cur_nc, repl_nc);
+                let new_val = substitute_expr_idents_inner(value, &cur_env);
+                let orig_binds: Vec<String> = fields.iter().map(|(_, b, _)| b.clone()).collect();
+                let callable_flags = vec![true; orig_binds.len()];
+                let new_binds = bind_capture_avoiding_batch(
+                    &orig_binds,
+                    &callable_flags,
+                    *span,
+                    rest_stmts,
+                    rest_tail,
+                    &[],
+                    &mut cur_map,
+                    &mut cur_renames,
+                    &mut cur_nc,
+                );
+                let new_fields = fields
+                    .iter()
+                    .zip(new_binds)
+                    .map(|((f, _, fsp), nb)| (f.clone(), nb, *fsp))
+                    .collect();
+                Stmt::LetRecord {
+                    ty: ty.clone(),
+                    fields: new_fields,
+                    has_rest: *has_rest,
                     value: new_val,
                     is_mut: *is_mut,
                     span: *span,

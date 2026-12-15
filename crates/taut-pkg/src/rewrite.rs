@@ -468,6 +468,15 @@ pub(super) fn rewrite_block_bindings(
                     locals.insert(n.clone());
                 }
             }
+            Stmt::LetRecord { ty, fields, value, .. } => {
+                rewrite_type_bindings(ty, bindings, vis);
+                rewrite_expr_bindings(value, bindings, vis, &locals, attr_diags);
+                for (_, bname, _) in fields {
+                    if bname != "_" {
+                        locals.insert(bname.clone());
+                    }
+                }
+            }
             Stmt::Assign { target, value, .. } => {
                 rewrite_expr_bindings(target, bindings, vis, &locals, attr_diags);
                 rewrite_expr_bindings(value, bindings, vis, &locals, attr_diags);

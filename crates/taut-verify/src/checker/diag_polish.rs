@@ -257,6 +257,14 @@ fn collect_block_user_idents(b: &Block, out: &mut BTreeSet<String>) {
                 }
                 collect_expr_user_idents(value, out);
             }
+            Stmt::LetRecord { fields, value, .. } => {
+                for (_, b, _) in fields {
+                    if b != "_" {
+                        out.insert(b.clone());
+                    }
+                }
+                collect_expr_user_idents(value, out);
+            }
             Stmt::Assign { target, value, .. } => {
                 collect_expr_user_idents(target, out);
                 collect_expr_user_idents(value, out);

@@ -272,6 +272,7 @@ fn stmt_has_unsafe_or_control_exit(stmt: &Stmt) -> bool {
     match stmt {
         Stmt::Let { value, .. }
         | Stmt::LetTuple { value, .. }
+        | Stmt::LetRecord { value, .. }
         | Stmt::Expr { expr: value, .. }
         | Stmt::Assert { cond: value, .. } => expr_has_unsafe_or_control_exit(value),
         Stmt::Assign { target, value, .. } => {
@@ -397,6 +398,7 @@ fn stmt_mentions_ident(stmt: &Stmt, var: &str) -> bool {
     match stmt {
         Stmt::Let { value, .. }
         | Stmt::LetTuple { value, .. }
+        | Stmt::LetRecord { value, .. }
         | Stmt::Expr { expr: value, .. }
         | Stmt::Assert { cond: value, .. } => expr_mentions_ident(value, var),
         Stmt::Assign { target, value, .. } => {
@@ -517,6 +519,7 @@ fn stmt_is_pure_read_only(stmt: &Stmt) -> bool {
     match stmt {
         Stmt::Let { value, .. }
         | Stmt::LetTuple { value, .. }
+        | Stmt::LetRecord { value, .. }
         | Stmt::Expr { expr: value, .. }
         | Stmt::Assert { cond: value, .. } => expr_is_pure_read_only(value),
         Stmt::Ghost { .. } => true,

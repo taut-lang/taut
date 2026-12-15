@@ -125,6 +125,50 @@ impl CheckerCtx {
         self.defs.type_aliases.get(name).is_some_and(|ta| ta.is_distinct)
     }
 
+    /// Enforces `@verify.gate_only_raw` (`E0764`): calling `.raw()` on a `@distinct` type
+    /// annotated with `@verify.gate_only_raw` is forbidden outside `@verify.gate` functions
+    /// (exempting `@test`/`@bench` harnesses and 0-byte erased `ghost` specs).
+    pub(super) fn check_distinct_raw_gate_policy(
+        &mut self,
+        ta: &TypeAliasDecl,
+        recv_ty: &TypeExpr,
+        cur_fn: &FnDecl,
+        span: Span,
+    ) {
+        if !ta.attrs.iter().any(|a| a.name == "verify.gate_only_raw") {
+            return;
+        }
+        let allowed = cur_fn.attrs.iter().any(|a| a.name == "verify.gate")
+            || cur_fn.is_test
+            || cur_fn.attrs.iter().any(|a| a.name == "test" || a.name == "bench")
+            || cur_fn.is_ghost
+            || self.fn_state.in_ghost;
+        if allowed {
+            return;
+        }
+        let fn_name = self
+            .fn_state
+            .cur_fn_name
+            .as_deref()
+            .unwrap_or(&cur_fn.name);
+        let recv_disp = recv_ty.display_name();
+        let pretty_ty = crate::verify_gate::short_type_stem(&recv_disp);
+        self.acc.diagnostics.push(Diagnostic {
+            code: "E0764".into(),
+            message: format!(
+                "`.raw()` on `@verify.gate_only_raw` type `{}` is forbidden outside `@verify.gate` functions (called in `{}`)",
+                pretty_ty,
+                crate::verify_gate::pretty_fn_name(fn_name)
+            ),
+            span,
+            notes: vec![format!(
+                "unwrap `{}` via `.raw()` only inside a `@verify.gate` function that validates/sanitizes it before returning a checkable outcome",
+                pretty_ty
+            )],
+            counterexample: BTreeMap::new(),
+        });
+    }
+
     /// DEF-102 (`D-71`): Reject bare `@distinct` nominal types used directly as sequence indices
     /// on built-in `List[T]` / `[T; N]` / `Bytes` / `BytesSlice` / `Span` / `MutSpan` / `Text`
     /// (`E0205`), while allowing user `trait Index[K]` / `IndexMut[K]` impls (e.g. `TypedList[K, V]`).
@@ -844,6 +888,19 @@ impl CheckerCtx {
                         BTreeMap::new(),
                     ));
                 }
+            } else if field == "tag" && args.is_empty() && self.expr_smt_encodable(target) {
+                if let Some(src_path) = expr_simple_path(target) {
+                    let src_abs = env.get_int(&src_path);
+                    env.set_int(name.to_string(), src_abs);
+                    env.diffs.insert((name.to_string(), src_path.clone()), 0);
+                    env.diffs.insert((src_path.clone(), name.to_string()), 0);
+                    env.add_linear_var_eq(name, &src_path);
+                }
+                smt_int_vars.insert(name.to_string());
+                smt_premises.push((
+                    Self::make_bind_eq(name.to_string(), value.clone(), value.span),
+                    BTreeMap::new(),
+                ));
             } else if (field == "from" || field == "new") && args.len() == 1 {
                 let dname = match &target.kind {
                     ExprKind::Ident(n) => Some(n.as_str()),

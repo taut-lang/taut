@@ -132,6 +132,7 @@ fn rewrite_attr_ids_in_block(
         match stmt {
             Stmt::Let { value, .. }
             | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. }
             | Stmt::Assert { cond: value, .. } => {
                 rewrite_attr_ids_in_expr(value, ns_attrs, direct_attrs);
             }

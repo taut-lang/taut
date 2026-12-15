@@ -296,7 +296,11 @@ fn type_expr_has_dotted_name(ty: &TypeExpr) -> bool {
 
 fn stmt_contains_inner_binder(stmt: &Stmt) -> bool {
     match stmt {
-        Stmt::Let { .. } | Stmt::LetTuple { .. } | Stmt::For { .. } | Stmt::While { .. } => true,
+        Stmt::Let { .. }
+        | Stmt::LetTuple { .. }
+        | Stmt::LetRecord { .. }
+        | Stmt::For { .. }
+        | Stmt::While { .. } => true,
         Stmt::Assert { cond, proof, .. } => {
             expr_contains_inner_binder(cond)
                 || proof.as_ref().is_some_and(block_contains_inner_binder)

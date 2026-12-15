@@ -1070,7 +1070,7 @@ fn walk_sep_block(
                     return false;
                 }
             }
-            Stmt::LetTuple { value, span, .. } => {
+            Stmt::LetTuple { value, span, .. } | Stmt::LetRecord { value, span, .. } => {
                 if !walk_sep_expr(value, *span, fn_name, state, alloc_gen, loop_exits.as_deref_mut(), diags) {
                     return false;
                 }

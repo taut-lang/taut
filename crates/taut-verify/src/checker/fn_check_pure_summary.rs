@@ -164,7 +164,9 @@ fn collect_direct_callees_expr(expr: &Expr, out: &mut BTreeSet<String>) {
 fn collect_direct_callees_block(b: &Block, out: &mut BTreeSet<String>) {
     for s in &b.stmts {
         match s {
-            Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
+            Stmt::Let { value, .. }
+            | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. } => {
                 collect_direct_callees_expr(value, out)
             }
             Stmt::Assign { target, value, .. } => {

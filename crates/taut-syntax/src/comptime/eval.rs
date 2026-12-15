@@ -137,6 +137,20 @@ impl<'a> Evaluator<'a> {
                         }
                     }
                 }
+                Stmt::LetRecord { fields, value, .. } => {
+                    let v = self.eval_expr_env(value, env)?;
+                    let CtVal::Record { fields: fmap, .. } = v else {
+                        return Err(Flow::Err("expected record in comptime destructuring".into()));
+                    };
+                    for (fname, bname, _) in fields {
+                        if bname != "_" {
+                            let fv = fmap.get(fname).cloned().ok_or_else(|| {
+                                Flow::Err(format!("missing field `{}` in comptime record destructuring", fname))
+                            })?;
+                            env.insert(bname.clone(), fv);
+                        }
+                    }
+                }
                 Stmt::Assign { target, op, value, .. } => {
                     let rhs = self.eval_expr_env(value, env)?;
                     match &target.kind {
@@ -1094,6 +1108,10 @@ impl<'a> Evaluator<'a> {
                 self.splice_quoted_expr(value, env)
             }
             Stmt::LetTuple { value, .. } => self.splice_quoted_expr(value, env),
+            Stmt::LetRecord { ty, value, .. } => {
+                self.splice_quoted_type(ty, env)?;
+                self.splice_quoted_expr(value, env)
+            }
             Stmt::Assign { target, value, .. } => {
                 self.splice_quoted_expr(target, env)?;
                 self.splice_quoted_expr(value, env)

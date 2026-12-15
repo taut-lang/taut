@@ -292,12 +292,28 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
         };
         if let Some(pred) = &ta.predicate {
             let norm_pred = subst_ident_in_expr(pred, "self", "value");
+            let mut ta_locals = BTreeMap::new();
+            if let Some(bt) = short_named_type(&ta.base) {
+                ta_locals.insert("value".to_string(), bt.clone());
+                ta_locals.insert("self".to_string(), bt);
+            }
+            let ta_ctx = LeanRenderCtx {
+                overloaded: &overloaded_names,
+                distinct_types: &distinct_types,
+                layout: Some(&layout),
+                local_types: &ta_locals,
+                record_field_types: &record_field_types,
+                repr_tag_fns: &repr_tag_fns,
+                lifted_method_fns: &lifted_method_fns,
+                enum_variant_sets: &enum_variant_sets,
+                ret_enum_hint: None,
+            };
             lean.push_str(&format!(
                 "def {}{} := {{ value : {} // {} }}\n",
                 lname,
                 tps,
                 base,
-                render_lean_expr(&norm_pred, true)
+                render_lean_expr_with_ctx(&norm_pred, true, &ta_ctx)
             ));
         } else {
             lean.push_str(&format!("abbrev {}{} := {}\n", lname, tps, base));
@@ -475,12 +491,25 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
             lean.push_str("  deriving Inhabited\n");
         }
         if !rec.where_clauses.is_empty() {
+            let mut rec_locals = BTreeMap::new();
+            rec_locals.insert("self".to_string(), short.to_string());
+            let rec_ctx = LeanRenderCtx {
+                overloaded: &overloaded_names,
+                distinct_types: &distinct_types,
+                layout: Some(&layout),
+                local_types: &rec_locals,
+                record_field_types: &record_field_types,
+                repr_tag_fns: &repr_tag_fns,
+                lifted_method_fns: &lifted_method_fns,
+                enum_variant_sets: &enum_variant_sets,
+                ret_enum_hint: None,
+            };
             let inv_preds: Vec<String> = rec
                 .where_clauses
                 .iter()
                 .map(|inv| {
                     let prefixed = prefix_record_fields_in_expr(inv, &rec_field_names);
-                    render_lean_expr(&prefixed, true)
+                    render_lean_expr_with_ctx(&prefixed, true, &rec_ctx)
                 })
                 .collect();
             let ty_app = if rec.type_params.is_empty() {
@@ -706,7 +735,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                 &fname,
                 &all_binders,
                 &refined_aliases,
-                &overloaded_names,
+                &render_ctx,
                 &mut lean,
                 &mut obligations,
             )
@@ -714,6 +743,11 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
             continue;
         }
 
+        let fn_post_local_types = build_fn_post_local_types(f, &record_field_types, &repr_tag_fns);
+        let post_render_ctx = LeanRenderCtx {
+            local_types: &fn_post_local_types,
+            ..render_ctx
+        };
         let mut fn_verified_ensures: Vec<(String, &Expr)> = Vec::new();
         for (eidx, ens) in f.ensures.iter().enumerate() {
             if !emitted_def && expr_mentions_ident(ens, "result") && !is_lemma {
@@ -795,7 +829,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                     render_lean_expr_with_ctx(req, true, &render_ctx)
                 ));
             }
-            let raw_goal = render_lean_expr_with_ctx(ens, true, &render_ctx);
+            let raw_goal = render_lean_expr_with_ctx(ens, true, &post_render_ctx);
             let goal = if emitted_def {
                 format!("(let result := {}; {})", result_expr, raw_goal)
             } else {
@@ -819,7 +853,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                 &scalar_int_consts,
                 &repr_tag_fns,
                 &pure_callees,
-                &render_ctx,
+                &post_render_ctx,
             )
             .unwrap_or_else(|| "by\n  sorry".to_string());
             if !proof_body.contains("sorry") {
@@ -990,7 +1024,8 @@ fn collect_all_ident_refs_block(blk: &Block, out: &mut BTreeSet<String>) {
             Stmt::Let { value, .. }
             | Stmt::Expr { expr: value, .. }
             | Stmt::Assign { value, .. }
-            | Stmt::LetTuple { value, .. } => collect_all_ident_refs_expr(value, out),
+            | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. } => collect_all_ident_refs_expr(value, out),
             Stmt::Return { value: Some(v), .. } => collect_all_ident_refs_expr(v, out),
             Stmt::Assert { cond, .. } => collect_all_ident_refs_expr(cond, out),
             Stmt::While { cond, body, .. } => {
@@ -1341,7 +1376,22 @@ pub(super) fn export_verify_lean_bridge_spec(
         let base_ty = render_lean_type_erased(&ta.base, &refined_aliases);
         out.push_str(&format!("abbrev {}{} := {}\n", tname, tps, base_ty));
         if let Some(pred) = &ta.predicate {
-            let p_str = render_lean_expr(pred, true);
+            let mut ta_locals = BTreeMap::new();
+            if let Some(bt) = short_named_type(&ta.base) {
+                ta_locals.insert("self".to_string(), bt);
+            }
+            let ta_ctx = LeanRenderCtx {
+                overloaded: &overloaded_names,
+                distinct_types: &distinct_types,
+                layout: Some(&layout),
+                local_types: &ta_locals,
+                record_field_types: &record_field_types,
+                repr_tag_fns: &repr_tag_fns,
+                lifted_method_fns: &lifted_method_fns,
+                enum_variant_sets: &bridge_enum_variant_sets,
+                ret_enum_hint: None,
+            };
+            let p_str = render_lean_expr_with_ctx(pred, true, &ta_ctx);
             let pred_tps = if ta.type_params.is_empty() {
                 String::new()
             } else {
@@ -1639,6 +1689,8 @@ pub(super) fn export_verify_lean_bridge_spec(
 
         if emitted_def && !has_unsafe_or_extern_dep && !f.ensures.is_empty() {
             let fn_local_types = build_fn_local_types(f, &record_field_types, &repr_tag_fns);
+            let fn_post_local_types =
+                build_fn_post_local_types(f, &record_field_types, &repr_tag_fns);
             let ret_enum_hint =
                 extract_ret_enum_hint(f.ret_ty.as_ref(), &bridge_enum_variant_sets);
             let bridge_render_ctx = LeanRenderCtx {
@@ -1651,6 +1703,10 @@ pub(super) fn export_verify_lean_bridge_spec(
                 lifted_method_fns: &lifted_method_fns,
                 enum_variant_sets: &bridge_enum_variant_sets,
                 ret_enum_hint: ret_enum_hint.as_deref(),
+            };
+            let bridge_post_render_ctx = LeanRenderCtx {
+                local_types: &fn_post_local_types,
+                ..bridge_render_ctx
             };
             let mut forall_binders: Vec<String> = f
                 .type_params
@@ -1701,7 +1757,7 @@ pub(super) fn export_verify_lean_bridge_spec(
 
             for (eidx, ens) in f.ensures.iter().enumerate() {
                 let cname = format!("{}_ensures_{}", raw_stem, eidx);
-                let raw_goal = render_lean_expr_with_ctx(ens, true, &bridge_render_ctx);
+                let raw_goal = render_lean_expr_with_ctx(ens, true, &bridge_post_render_ctx);
                 let body_prop = format!("(let result := {}; {})", result_expr, raw_goal);
                 let mut full_prop = body_prop;
                 for pre in preconds.iter().rev() {

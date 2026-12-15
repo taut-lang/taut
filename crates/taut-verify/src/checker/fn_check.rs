@@ -1350,6 +1350,12 @@ impl CheckerCtx {
                                 _ => None,
                             }
                         }
+                        ExprKind::Field { .. }
+                        | ExprKind::TupleIndex { .. }
+                        | ExprKind::Index { .. } => {
+                            let ft = self.infer_expr_type(e, &var_types);
+                            type_expr_to_linear_name(&ft, &self.defs.linear_records)
+                        }
                         _ => None,
                     }
                 };
@@ -1403,6 +1409,9 @@ impl CheckerCtx {
                 let lin_diags = verify_linear_tokens(
                     f,
                     &self.defs.linear_records,
+                    &self.defs.records,
+                    &var_types,
+                    &self.fn_state.cur_let_record_rhs_tys,
                     &self.defs.linear_enum_payloads,
                     &self.defs.all_variants_linear_enums,
                     &infer_linear_ty,

@@ -183,6 +183,10 @@ fn subst_spec_in_stmt(
             subst_spec_in_expr(value, subst, csubst);
         }
         Stmt::LetTuple { value, .. } => subst_spec_in_expr(value, subst, csubst),
+        Stmt::LetRecord { ty, value, .. } => {
+            subst_type_in_type_expr(ty, subst);
+            subst_spec_in_expr(value, subst, csubst);
+        }
         Stmt::Assign { target, value, .. } => {
             subst_spec_in_expr(target, subst, csubst);
             subst_spec_in_expr(value, subst, csubst);
@@ -680,7 +684,9 @@ pub(super) fn expand_record_updates(
     ) {
         for stmt in &mut blk.stmts {
             match stmt {
-                Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
+                Stmt::Let { value, .. }
+                | Stmt::LetTuple { value, .. }
+                | Stmt::LetRecord { value, .. } => {
                     desugar_expr(value, rec_by_name, self_rec, counter, prov_out, next_prov_id);
                 }
                 Stmt::Assign { target, value, .. } => {

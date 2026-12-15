@@ -339,7 +339,9 @@ fn block_needs_houdini_synthesis(blk: &Block) -> bool {
     for s in &blk.stmts {
         match s {
             Stmt::Assert { .. } | Stmt::Ghost { .. } => return true,
-            Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
+            Stmt::Let { value, .. }
+            | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. } => {
                 if expr_check(value) {
                     return true;
                 }
