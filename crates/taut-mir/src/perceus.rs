@@ -178,30 +178,74 @@ fn visit_inst_uses_perceus(inst: &MirInst, mut f: impl FnMut(MirVal)) {
     }
 }
 
-fn visit_term_uses_perceus(term: &MirTerminator, mut f: impl FnMut(MirVal)) {
-    match term {
-        MirTerminator::Return(Some(v)) => f(*v),
-        MirTerminator::Jump { args, .. } => {
-            for a in args {
-                f(*a);
-            }
-        }
-        MirTerminator::Branch {
-            cond,
-            then_args,
-            else_args,
-            ..
-        } => {
-            f(*cond);
-            for a in then_args {
-                f(*a);
-            }
-            for a in else_args {
-                f(*a);
-            }
-        }
-        MirTerminator::Return(None) | MirTerminator::Unreachable => {}
+/// Computes the set of `MirBlockParam` SSA values in `f` that are transitively dead (never used
+/// by any instruction, `Return`, or `Branch` condition, and never flowing along `Jump`/`Branch`
+/// edges into a live block parameter).
+///
+/// Discarded statement-position `match`/`if` expressions with heterogeneous arm types (e.g.
+/// `Unit`, `Bool`, and `Result[List[Int], Text]?`) produce dead `Any`/`I64` merge block params;
+/// passing a managed local or fresh container into a dead block param does NOT transfer ownership.
+pub fn compute_dead_block_params(f: &MirFunction) -> BTreeSet<MirVal> {
+    let all_bparams: BTreeSet<MirVal> = f
+        .blocks
+        .iter()
+        .flat_map(|b| b.params.iter().map(|p| p.val))
+        .collect();
+    if all_bparams.is_empty() {
+        return BTreeSet::new();
     }
+    let blk_by_id: BTreeMap<BlockId, &crate::BasicBlock> =
+        f.blocks.iter().map(|b| (b.id, b)).collect();
+    let mut live: BTreeSet<MirVal> = BTreeSet::new();
+    for bb in &f.blocks {
+        for inst in &bb.insts {
+            visit_inst_uses_perceus(inst, |v| {
+                if all_bparams.contains(&v) {
+                    live.insert(v);
+                }
+            });
+        }
+        match &bb.term {
+            MirTerminator::Return(Some(v)) | MirTerminator::Branch { cond: v, .. } => {
+                if all_bparams.contains(v) {
+                    live.insert(*v);
+                }
+            }
+            MirTerminator::Jump { .. }
+            | MirTerminator::Return(None)
+            | MirTerminator::Unreachable => {}
+        }
+    }
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for bb in &f.blocks {
+            let mut prop = |target: BlockId, args: &[MirVal]| {
+                if let Some(tbb) = blk_by_id.get(&target) {
+                    for (a, bp) in args.iter().zip(tbb.params.iter()) {
+                        if live.contains(&bp.val) && all_bparams.contains(a) && live.insert(*a) {
+                            changed = true;
+                        }
+                    }
+                }
+            };
+            match &bb.term {
+                MirTerminator::Jump { target, args } => prop(*target, args),
+                MirTerminator::Branch {
+                    then_bb,
+                    then_args,
+                    else_bb,
+                    else_args,
+                    ..
+                } => {
+                    prop(*then_bb, then_args);
+                    prop(*else_bb, else_args);
+                }
+                MirTerminator::Return(_) | MirTerminator::Unreachable => {}
+            }
+        }
+    }
+    all_bparams.difference(&live).copied().collect()
 }
 
 /// Computes the set of SSA values that are unowned borrows directly from non-`inout` parameters or
@@ -731,6 +775,9 @@ pub fn compute_mir_perceus_plan(f: &MirFunction, env: &MirPerceusEnv) -> MirPerc
         }
     }
 
+    let dead_bparams = compute_dead_block_params(f);
+    let blk_by_id_dead: BTreeMap<BlockId, &crate::BasicBlock> =
+        f.blocks.iter().map(|b| (b.id, b)).collect();
     let mut non_ro: BTreeSet<MirVal> = BTreeSet::new();
     let mut note = |v: MirVal, ro: bool| {
         if cand_loads.contains(&v) && !ro {
@@ -785,7 +832,41 @@ pub fn compute_mir_perceus_plan(f: &MirFunction, env: &MirPerceusEnv) -> MirPerc
                 }
             }
         }
-        visit_term_uses_perceus(&bb.term, |v| note(v, false));
+        match &bb.term {
+            MirTerminator::Return(Some(v)) => note(*v, false),
+            MirTerminator::Jump { target, args } => {
+                let tparams = blk_by_id_dead
+                    .get(target)
+                    .map(|t| t.params.as_slice())
+                    .unwrap_or(&[]);
+                for (i, a) in args.iter().enumerate() {
+                    let is_dead = tparams.get(i).is_some_and(|bp| dead_bparams.contains(&bp.val));
+                    note(*a, is_dead);
+                }
+            }
+            MirTerminator::Branch {
+                cond,
+                then_bb,
+                then_args,
+                else_bb,
+                else_args,
+                ..
+            } => {
+                note(*cond, false);
+                for (tgt, a_list) in [(*then_bb, then_args), (*else_bb, else_args)] {
+                    let tparams = blk_by_id_dead
+                        .get(&tgt)
+                        .map(|t| t.params.as_slice())
+                        .unwrap_or(&[]);
+                    for (i, a) in a_list.iter().enumerate() {
+                        let is_dead =
+                            tparams.get(i).is_some_and(|bp| dead_bparams.contains(&bp.val));
+                        note(*a, is_dead);
+                    }
+                }
+            }
+            MirTerminator::Return(None) | MirTerminator::Unreachable => {}
+        }
     }
 
     for v in cand_loads {

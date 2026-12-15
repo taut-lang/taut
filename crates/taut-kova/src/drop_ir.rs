@@ -136,7 +136,7 @@ pub(crate) struct RecordDropGraph {
     pub(crate) int_scalar_types: BTreeSet<String>,
 }
 
-fn sanitize_drop_ident(raw: &str) -> String {
+pub(crate) fn sanitize_drop_ident(raw: &str) -> String {
     raw.chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
         .collect()
@@ -862,199 +862,29 @@ impl RecordDropGraph {
     pub(crate) fn freeze_helper_name_for_key(key: &str) -> String {
         if key == FLAT_SHELL_DROP_KEY {
             "__kova_freeze_flat_shell".to_string()
+        } else if key == COW_ELEM_DROP_KEY {
+            "__kova_freeze_cow_immortal".to_string()
+        } else if key.starts_with(CHAN_DROP_KEY_PREFIX) {
+            "__kova_freeze_chan_shared".to_string()
         } else if let Some(ek) = key.strip_prefix(LIST_DROP_KEY_PREFIX) {
             format!("__kova_freeze_list_{}", sanitize_drop_ident(ek))
+        } else if let Some(ek) = key.strip_prefix(super::rc_cleanup::ENUM_DROP_KEY_PREFIX) {
+            format!("__kova_freeze_enum_{}", sanitize_drop_ident(ek))
         } else {
             format!("__kova_freeze_rec_{}", sanitize_drop_ident(key))
         }
     }
 
-    /// Emits pure-KIR recursive immortal-freeze helpers (`@__kova_freeze_rec_<R>`,
-    /// `@__kova_freeze_list_<E>`, `@__kova_freeze_flat_shell`) marking Kova heap records with
-    /// `KOVA_REC_IMMORTAL = -4` and freezing all reachable Perceus `TautObj*` fields via
-    /// `@kova_taut_rc_freeze_immortal`.
+    /// Emits pure-KIR recursive immortal-freeze / thread-share helpers (`@__kova_freeze_rec_<R>`,
+    /// `@__kova_freeze_list_<E>`, `@__kova_freeze_enum_<E>`, `@__kova_freeze_chan_shared`,
+    /// `@__kova_freeze_cow_immortal`, `@__kova_freeze_flat_shell`) in one unified transitive pass.
     pub(crate) fn emit_needed_freeze_helpers(
         &self,
         roots: &BTreeSet<String>,
         extern_decls: &mut BTreeMap<String, String>,
         out: &mut String,
     ) {
-        if roots.is_empty() {
-            return;
-        }
-        let mut needed_rec: BTreeSet<String> = BTreeSet::new();
-        let mut needed_list: BTreeSet<String> = BTreeSet::new();
-        let mut need_flat_shell = false;
-        let mut work: Vec<String> = roots.iter().cloned().collect();
-        while let Some(k) = work.pop() {
-            if k == FLAT_SHELL_DROP_KEY {
-                need_flat_shell = true;
-                continue;
-            }
-            if let Some(ek) = k.strip_prefix(LIST_DROP_KEY_PREFIX) {
-                if needed_list.insert(ek.to_string()) {
-                    if let Some(dk) = self.elem_drop_descriptor_key(ek) {
-                        work.push(dk.to_string());
-                    } else {
-                        need_flat_shell = true;
-                    }
-                }
-                continue;
-            }
-            if !needed_rec.insert(k.clone()) {
-                continue;
-            }
-            if let Some(desc) = self.descriptors.get(&k) {
-                for (_, ek) in &desc.list_rec_slots {
-                    work.push(Self::list_drop_root_key(ek));
-                }
-                for (_, child) in &desc.nested_rec_slots {
-                    work.push(child.clone());
-                }
-            } else {
-                need_flat_shell = true;
-            }
-        }
-        let mut need_rc_freeze = false;
-        if need_flat_shell {
-            let _ = writeln!(
-                out,
-                "\nfn @__kova_freeze_flat_shell(ptr<as0>) -> () cc(c) {{\n\
-                 entry(ptr<as0> %p):\n\
-                 \x20   %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
-                 \x20   store %b, %p, align 8\n\
-                 \x20   %pi = load.i64 %b, align 8\n\
-                 \x20   %z = const.i64 0\n\
-                 \x20   %isn = icmp.eq.i1 %pi, %z\n\
-                 \x20   br %isn, done(), set_imm()\n\
-                 set_imm():\n\
-                 \x20   %m8 = const.i64 -8\n\
-                 \x20   %hp = ptr_add.ptr<as0> %p, %m8\n\
-                 \x20   %cm4 = const.i64 -4\n\
-                 \x20   store %hp, %cm4, align 8\n\
-                 \x20   jmp done()\n\
-                 done():\n\
-                 \x20   ret\n\
-                 }}"
-            );
-        }
-        for k in &needed_rec {
-            let Some(desc) = self.descriptors.get(k) else {
-                continue;
-            };
-            let fhelper = Self::freeze_helper_name_for_key(k);
-            let _ = writeln!(
-                out,
-                "\nfn @{}(ptr<as0>) -> () cc(c) {{\n\
-                 entry(ptr<as0> %p):\n\
-                 \x20   %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
-                 \x20   store %b, %p, align 8\n\
-                 \x20   %pi = load.i64 %b, align 8\n\
-                 \x20   %z = const.i64 0\n\
-                 \x20   %isn = icmp.eq.i1 %pi, %z\n\
-                 \x20   br %isn, done(), chk_hdr()\n\
-                 chk_hdr():\n\
-                 \x20   %m8 = const.i64 -8\n\
-                 \x20   %hp = ptr_add.ptr<as0> %p, %m8\n\
-                 \x20   %hdr = load.i64 %hp, align 8\n\
-                 \x20   %cm4 = const.i64 -4\n\
-                 \x20   %already = icmp.eq.i1 %hdr, %cm4\n\
-                 \x20   br %already, done(), do_freeze()\n\
-                 do_freeze():\n\
-                 \x20   store %hp, %cm4, align 8",
-                fhelper
-            );
-            for (ci, &slot) in desc.cow_slots.iter().enumerate() {
-                need_rc_freeze = true;
-                let _ = writeln!(
-                    out,
-                    "    %co{ci} = const.i64 {off}\n    %cp{ci} = ptr_add.ptr<as0> %p, %co{ci}\n    %cv{ci} = load.ptr<as0> %cp{ci}, align 8\n    %cf{ci} = call.ptr<as0> @kova_taut_rc_freeze_immortal(%cv{ci})",
-                    ci = ci,
-                    off = slot * 8
-                );
-            }
-            for (li, (slot, ek)) in desc.list_rec_slots.iter().enumerate() {
-                let lfh = Self::freeze_helper_name_for_key(&Self::list_drop_root_key(ek));
-                let _ = writeln!(
-                    out,
-                    "    %lo{li} = const.i64 {off}\n    %lp{li} = ptr_add.ptr<as0> %p, %lo{li}\n    %lv{li} = load.ptr<as0> %lp{li}, align 8\n    call.void @{lfh}(%lv{li})",
-                    li = li,
-                    off = slot * 8,
-                    lfh = lfh
-                );
-            }
-            for (ni, (slot, child_k)) in desc.nested_rec_slots.iter().enumerate() {
-                let cfh = if self.descriptors.contains_key(child_k) {
-                    Self::freeze_helper_name_for_key(child_k)
-                } else {
-                    "__kova_freeze_flat_shell".to_string()
-                };
-                let _ = writeln!(
-                    out,
-                    "    %no{ni} = const.i64 {off}\n    %np{ni} = ptr_add.ptr<as0> %p, %no{ni}\n    %nv{ni} = load.ptr<as0> %np{ni}, align 8\n    call.void @{cfh}(%nv{ni})",
-                    ni = ni,
-                    off = slot * 8,
-                    cfh = cfh
-                );
-            }
-            let _ = writeln!(out, "    jmp done()\ndone():\n    ret\n}}");
-        }
-        for ek in &needed_list {
-            need_rc_freeze = true;
-            let lfh = Self::freeze_helper_name_for_key(&Self::list_drop_root_key(ek));
-            let efh = self
-                .elem_drop_descriptor_key(ek)
-                .map(Self::freeze_helper_name_for_key)
-                .unwrap_or_else(|| "__kova_freeze_flat_shell".to_string());
-            let _ = writeln!(
-                out,
-                "\nfn @{}(ptr<as0>) -> () cc(c) {{\n\
-                 entry(ptr<as0> %p):\n\
-                 \x20   %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
-                 \x20   store %b, %p, align 8\n\
-                 \x20   %pi = load.i64 %b, align 8\n\
-                 \x20   %z = const.i64 0\n\
-                 \x20   %isn = icmp.eq.i1 %pi, %z\n\
-                 \x20   br %isn, done(), do_list()\n\
-                 do_list():\n\
-                 \x20   %fp = call.ptr<as0> @kova_taut_rc_freeze_immortal(%p)\n\
-                 \x20   %c8 = const.i64 8\n\
-                 \x20   %tp = ptr_add.ptr<as0> %p, %c8\n\
-                 \x20   %tag = load.i64 %tp, align 8\n\
-                 \x20   %c4 = const.i64 4\n\
-                 \x20   %is_l = icmp.eq.i1 %tag, %c4\n\
-                 \x20   br %is_l, loop_init(), done()\n\
-                 loop_init():\n\
-                 \x20   %c16 = const.i64 16\n\
-                 \x20   %lp = ptr_add.ptr<as0> %p, %c16\n\
-                 \x20   %ln = load.i64 %lp, align 8\n\
-                 \x20   %c40 = const.i64 40\n\
-                 \x20   %data = ptr_add.ptr<as0> %p, %c40\n\
-                 \x20   %c1 = const.i64 1\n\
-                 \x20   jmp loop_hdr(%z)\n\
-                 loop_hdr(i64 %i):\n\
-                 \x20   %lt = icmp.slt.i1 %i, %ln\n\
-                 \x20   br %lt, loop_body(), done()\n\
-                 loop_body():\n\
-                 \x20   %c3 = const.i64 3\n\
-                 \x20   %off = shl.i64 %i, %c3\n\
-                 \x20   %ep = ptr_add.ptr<as0> %data, %off\n\
-                 \x20   %ev = load.ptr<as0> %ep, align 8\n\
-                 \x20   call.void @{}(%ev)\n\
-                 \x20   %ni = add.nsw.i64 %i, %c1\n\
-                 \x20   jmp loop_hdr(%ni)\n\
-                 done():\n\
-                 \x20   ret\n\
-                 }}",
-                lfh, efh
-            );
-        }
-        if need_rc_freeze {
-            extern_decls.insert(
-                "kova_taut_rc_freeze_immortal".to_string(),
-                "extern fn @kova_taut_rc_freeze_immortal(ptr<as0>) -> (ptr<as0>) cc(c)".to_string(),
-            );
-        }
+        super::closure_rc::emit_needed_freeze_helpers(self, roots, extern_decls, out);
     }
 }
 
@@ -1097,20 +927,22 @@ pub(crate) fn build_kova_perceus_plan(
         is_known_list_ty_name(tn)
             || flat_pod_list_words_if_enabled(tn, flat_pod_enabled, meta).is_some()
             || tn.is_some_and(|t| {
-                matches!(
-                    strip_type_generics(t).as_str(),
-                    "Bytes"
-                        | "Text"
-                        | "Mutex"
-                        | "Channel"
-                        | "AtomicInt"
-                        | "Weak"
-                        | "RwLock"
-                        | "CondVar"
-                        | "Arena"
-                        | "BytesSlice"
-                        | "StringBuf"
-                )
+                is_closure_ty_name(t)
+                    || matches!(
+                        strip_type_generics(t).as_str(),
+                        "Bytes"
+                            | "Text"
+                            | "Mutex"
+                            | "Channel"
+                            | "AtomicInt"
+                            | "Weak"
+                            | "RwLock"
+                            | "CondVar"
+                            | "Arena"
+                            | "BytesSlice"
+                            | "StringBuf"
+                            | "Cell"
+                    )
             })
     };
     let is_rc_rec_or_enum = |tn: Option<&str>| -> bool {
@@ -1211,11 +1043,7 @@ pub(crate) fn build_kova_perceus_plan(
             && !super::validate::is_non_escaping_readonly_sig(fsig)
         {
             for (pi, (pname, _)) in f.params.iter().enumerate() {
-                if !fsig.inout_indices.contains(&pi)
-                    && fsig.params.get(pi) == Some(&KirScalar::Ptr)
-                    && !fsig.param_is_non_escaping_ro(pi)
-                    && !fsig.param_returns_raw_ptr(pi)
-                    && !fsig.param_escapes_raw_ptr(pi)
+                if fsig.callee_owns_cow_param(pi)
                     && is_rc_buf(local_ty_names.get(pname).map(String::as_str))
                 {
                     env.owned_value_params.insert(pname.clone());
@@ -1298,15 +1126,14 @@ pub(crate) fn build_kova_perceus_plan(
                             || load_local_of
                                 .get(a)
                                 .is_some_and(|ln| wb_locals.contains(ln.as_str()));
-                        let unsafe_raw = sigs
-                            .get(callee)
-                            .is_some_and(|csig| csig.param_unsafe_raw_ptr(ai));
                         let rec_borrowed = !is_inout_a
-                            && !unsafe_raw
                             && is_rec_enum_arg(*a)
                             && (!is_consuming_builtin(callee) || is_flat_val_copy_push);
                         let is_non_consuming_builtin_arg =
-                            (matches!(callee.as_str(), "list_filled" | "List.filled") && ai == 1)
+                            callee == "__call_closure"
+                                || (matches!(callee.as_str(), "__cell_set" | "cell_set") && ai == 0)
+                                || (matches!(callee.as_str(), "list_filled" | "List.filled")
+                                    && ai == 1)
                                 || (!sigs.contains_key(callee)
                                     && matches!(
                                         super::borrow_release::classify_borrow_inst(inst),
@@ -1315,19 +1142,18 @@ pub(crate) fn build_kova_perceus_plan(
                                             ..
                                         }) if parent == *a
                                     ));
-                        let ro = !unsafe_raw
-                            && (is_readonly_builtin_name(callee)
-                                || super::reclaim::builtin_arg_is_non_escaping_ro(callee, ai)
-                                || is_non_consuming_builtin_arg
-                                || (is_flat_val_copy_push && ai == 1)
-                                || rec_borrowed
-                                || (!is_inout_a
-                                    && sigs.get(callee).is_some_and(|csig| {
-                                        csig.uses_borrowed_cow_params
-                                            || super::validate::is_non_escaping_readonly_sig(csig)
-                                            || csig.param_is_non_escaping_ro(ai)
-                                            || csig.param_pure_returns_raw_ptr(ai)
-                                    })));
+                        // Caller MUST keep ownership (suppress `dead_move_zero_sites`) whenever
+                        // the callee does not take ownership (`!callee_owns_cow_param`, including
+                        // raw-ptr-returning/escaping wrappers, RO/borrowed callees, and closures).
+                        let ro = is_readonly_builtin_name(callee)
+                            || super::reclaim::builtin_arg_is_non_escaping_ro(callee, ai)
+                            || is_non_consuming_builtin_arg
+                            || (is_flat_val_copy_push && ai == 1)
+                            || rec_borrowed
+                            || (!is_inout_a
+                                && sigs.get(callee).is_some_and(|csig| {
+                                    !csig.callee_owns_cow_param(ai)
+                                }));
                         if ro {
                             env.non_escaping_ro_call_args.insert((bb.id, ii, ai));
                         }
@@ -1365,17 +1191,11 @@ pub(crate) fn build_kova_perceus_plan(
                             .get(receiver)
                             .is_some_and(|ln| wb_locals.contains(ln.as_str()));
                     let recv_ro = !recv_is_inout
-                        && !msig.is_some_and(|s| s.param_unsafe_raw_ptr(0))
                         && (is_readonly_method_name(method)
                             || (msig.is_none()
                                 && super::reclaim::builtin_method_arg_is_non_escaping_ro(method, 0))
                             || is_rec_enum_arg(*receiver)
-                            || msig.is_some_and(|s| {
-                                s.uses_borrowed_cow_params
-                                    || super::validate::is_non_escaping_readonly_sig(s)
-                                    || s.param_is_non_escaping_ro(0)
-                                    || s.param_pure_returns_raw_ptr(0)
-                            }));
+                            || msig.is_some_and(|s| !s.callee_owns_cow_param(0)));
                     if recv_ro {
                         env.non_escaping_ro_call_args.insert((bb.id, ii, 0));
                     }
@@ -1393,22 +1213,16 @@ pub(crate) fn build_kova_perceus_plan(
                         let rec_borrowed = !arg_is_inout
                             && is_rec_enum_arg(*a)
                             && (method != "push" || is_flat_val_copy_push);
-                        let aro = !msig.is_some_and(|s| s.param_unsafe_raw_ptr(1 + ai))
-                            && (is_readonly_method_name(method)
-                                || (msig.is_none()
-                                    && super::reclaim::builtin_method_arg_is_non_escaping_ro(
-                                        method,
-                                        1 + ai,
-                                    ))
-                                || (is_flat_val_copy_push && ai == 0)
-                                || rec_borrowed
-                                || (!arg_is_inout
-                                    && msig.is_some_and(|s| {
-                                        s.uses_borrowed_cow_params
-                                            || super::validate::is_non_escaping_readonly_sig(s)
-                                            || s.param_is_non_escaping_ro(1 + ai)
-                                            || s.param_pure_returns_raw_ptr(1 + ai)
-                                    })));
+                        let aro = is_readonly_method_name(method)
+                            || (msig.is_none()
+                                && super::reclaim::builtin_method_arg_is_non_escaping_ro(
+                                    method,
+                                    1 + ai,
+                                ))
+                            || (is_flat_val_copy_push && ai == 0)
+                            || rec_borrowed
+                            || (!arg_is_inout
+                                && msig.is_some_and(|s| !s.callee_owns_cow_param(1 + ai)));
                         if aro {
                             env.non_escaping_ro_call_args.insert((bb.id, ii, 1 + ai));
                         }
@@ -2025,6 +1839,8 @@ pub(crate) fn collect_safe_non_escaping_cow_local_exit_drops(
                 val_ty_names,
                 fresh_cow_return_fns,
                 &stack_arr_init_set,
+                flat_pod_enabled,
+                meta,
             ) {
                 fresh_cow_inits.insert(dv);
             }

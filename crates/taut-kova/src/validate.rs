@@ -116,7 +116,8 @@ pub(crate) fn compute_live_local_copies(
                 || is_non_escaping_readonly_sig(sig)
                 || sig.inout_indices.contains(pi)
                 || sig.param_is_non_escaping_ro(*pi)
-                || sig.param_pure_returns_raw_ptr(*pi)
+                || sig.param_returns_raw_ptr(*pi)
+                || sig.param_escapes_raw_ptr(*pi)
         })
         .map(|(_, (nm, _))| nm.as_str())
         .collect();
@@ -792,7 +793,7 @@ pub(crate) fn compute_mvs_cow_info(
             }
         }
 
-        for inst in &bb.insts {
+        for (ii, inst) in bb.insts.iter().enumerate() {
             match inst {
                 MirInst::StoreLocal { val, .. } => {
                     info.used_vals.insert(*val);
@@ -939,11 +940,26 @@ pub(crate) fn compute_mvs_cow_info(
                             let target_is_unique_rec = val_local_origin
                                 .get(ftarget)
                                 .is_some_and(|ln| unique_local_records.contains(ln));
-                            if field_stores_in_bb.iter().any(|(st, sf, sv)| {
-                                *sv == *dst
-                                    && *sf == ffield.as_str()
-                                    && same_origin(*st, *ftarget)
-                            }) {
+                            let no_intervening_mut = super::field_borrow_promote::root_local_origin(
+                                *ftarget,
+                                val_local_origin,
+                                val_field_origin,
+                            )
+                            .is_some_and(|ln| {
+                                fl_defs.get(&args[0]).is_some_and(|&(fl_bb, fl_ii)| {
+                                    !super::field_borrow_promote::local_mutated_between_cfg(
+                                        f, ln, fl_bb, fl_ii, bb.id, ii, val_local_origin,
+                                        val_field_origin,
+                                    )
+                                })
+                            });
+                            if no_intervening_mut
+                                && field_stores_in_bb.iter().any(|(st, sf, sv)| {
+                                    *sv == *dst
+                                        && *sf == ffield.as_str()
+                                        && same_origin(*st, *ftarget)
+                                })
+                            {
                                 if target_is_unique_rec {
                                     info.field_rmw_call_dsts.insert(*dst);
                                 } else if val_use_counts.get(&args[0]).copied().unwrap_or(0) == 1 {
@@ -962,10 +978,15 @@ pub(crate) fn compute_mvs_cow_info(
                         info.fn_has_mutation = true;
                     }
                     if !is_ro_non_esc {
+                        let wb_map: BTreeMap<usize, String> = f
+                            .call_inout_writebacks
+                            .get(dst)
+                            .map(|ps| ps.iter().cloned().collect())
+                            .unwrap_or_default();
                         for (ai, a) in args.iter().enumerate() {
                             let arg_ro = csig.is_some_and(|s| {
                                 super::reclaim::call_arg_is_non_escaping_ro(
-                                    s, ai, *a, args, val_local_origin, val_field_origin,
+                                    s, ai, *a, args, Some(&wb_map), val_local_origin, val_field_origin,
                                 )
                             }) || super::reclaim::builtin_arg_is_non_escaping_ro(callee, ai);
                             if !arg_ro {

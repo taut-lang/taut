@@ -81,7 +81,6 @@ pub(crate) fn is_fresh_cow_builtin(callee: &str) -> bool {
             && !matches!(
                 callee,
                 "rc_freeze_immortal"
-                    | "__cell_new"
                     | "chan_recv"
                     | "chan_try_recv"
                     | "weak_upgrade"
@@ -131,6 +130,8 @@ pub(crate) fn is_fresh_cow_builtin(callee: &str) -> bool {
             | "taut_chan_bounded"
             | "taut_atomic_new"
             | "taut_weak_new"
+            | "__make_closure"
+            | "__cell_new"
     )
 }
 
@@ -146,12 +147,21 @@ pub(crate) fn inst_produces_fresh_cow(
     val_ty_names: &BTreeMap<MirVal, String>,
     fresh_cow_return_fns: &BTreeSet<String>,
     stack_array_init_allocs: &BTreeSet<MirVal>,
+    flat_pod_enabled: &BTreeSet<String>,
+    meta: Option<&KovaProgramMeta>,
 ) -> Option<MirVal> {
     match inst {
         MirInst::AllocList { dst, .. } if !stack_array_init_allocs.contains(dst) => Some(*dst),
         MirInst::BinOp { dst, op, .. } if op == "Concat" => Some(*dst),
         MirInst::Call { dst, callee, .. }
-            if is_fresh_cow_builtin(callee) || fresh_cow_return_fns.contains(callee) =>
+            if is_fresh_cow_builtin(callee)
+                || fresh_cow_return_fns.contains(callee)
+                || (callee == "__call_closure"
+                    && is_cow_rc_ty(
+                        val_ty_names.get(dst).map(String::as_str),
+                        flat_pod_enabled,
+                        meta,
+                    )) =>
         {
             Some(*dst)
         }
@@ -292,7 +302,14 @@ pub(crate) fn compute_fresh_cow_return_fns(
                             local_fresh.insert(*dst);
                         }
                         MirInst::Call { dst, callee, .. }
-                            if is_fresh_cow_builtin(callee) || fresh_fns.contains(callee) =>
+                            if is_fresh_cow_builtin(callee)
+                                || fresh_fns.contains(callee)
+                                || (callee == "__call_closure"
+                                    && is_cow_rc_ty(
+                                        val_ty_names.get(dst).map(String::as_str),
+                                        flat_pod_enabled,
+                                        meta,
+                                    )) =>
                         {
                             local_fresh.insert(*dst);
                         }
@@ -769,6 +786,8 @@ pub(crate) fn promote_mixed_cow_block_params(
                 val_ty_names,
                 fresh_cow_return_fns,
                 stack_array_init_allocs,
+                flat_pod_enabled,
+                meta,
             ) {
                 owned_vals.insert(dst);
             } else if let MirInst::EnumFieldLoad { dst, .. } | MirInst::TupleLoad { dst, .. } =
@@ -797,12 +816,7 @@ pub(crate) fn promote_mixed_cow_block_params(
         .params
         .iter()
         .enumerate()
-        .filter(|(pi, _)| {
-            fsig.uses_borrowed_cow_params
-                || fsig.inout_indices.contains(pi)
-                || fsig.param_is_non_escaping_ro(*pi)
-                || fsig.param_pure_returns_raw_ptr(*pi)
-        })
+        .filter(|(pi, _)| !fsig.callee_owns_cow_param(*pi))
         .map(|(_, (nm, _))| nm.as_str())
         .collect();
     let mut succs_all: BTreeMap<BlockId, Vec<BlockId>> = BTreeMap::new();
@@ -872,6 +886,7 @@ pub(crate) fn promote_mixed_cow_block_params(
         .iter()
         .flat_map(|b| b.params.iter().map(|p| p.val))
         .collect();
+    let dead_bparams = taut_mir::perceus::compute_dead_block_params(f);
     let doms = super::borrow_release::compute_exact_dominators(f, &reachable);
     let (val_def_bb, proj_parent, local_store_bbs) = build_branch_borrowed_info(f);
     let mut changed = true;
@@ -882,7 +897,10 @@ pub(crate) fn promote_mixed_cow_block_params(
                 continue;
             }
             for (k, bp) in bb.params.iter().enumerate() {
-                if owned_vals.contains(&bp.val) || immortal_vals.contains(&bp.val) {
+                if dead_bparams.contains(&bp.val)
+                    || owned_vals.contains(&bp.val)
+                    || immortal_vals.contains(&bp.val)
+                {
                     continue;
                 }
                 if val_tys.get(&bp.val) != Some(&KirScalar::Ptr)
@@ -1046,6 +1064,8 @@ pub(crate) fn compute_fresh_cow_temp_plan(
                 val_ty_names,
                 fresh_cow_return_fns,
                 stack_array_init_allocs,
+                flat_pod_enabled,
+                meta,
             ) {
                 let _ = fresh_temp_lists;
                 cow_def_site.insert(dst, (bb.id, Some(ii)));
@@ -1157,6 +1177,7 @@ pub(crate) fn compute_fresh_cow_temp_plan(
         .iter()
         .flat_map(|b| b.params.iter().map(|p| p.val))
         .collect();
+    let dead_bparams = taut_mir::perceus::compute_dead_block_params(f);
     let doms = super::borrow_release::compute_exact_dominators(f, &reachable);
     let (val_def_bb, proj_parent, local_store_bbs) = build_branch_borrowed_info(f);
     // 3-phase stratified fixpoint (independent of `f.blocks` order):
@@ -1173,7 +1194,10 @@ pub(crate) fn compute_fresh_cow_temp_plan(
                     continue;
                 }
                 for (k, bp) in bb.params.iter().enumerate() {
-                    if cow_def_site.contains_key(&bp.val) || immortal_vals.contains(&bp.val) {
+                    if dead_bparams.contains(&bp.val)
+                        || cow_def_site.contains_key(&bp.val)
+                        || immortal_vals.contains(&bp.val)
+                    {
                         continue;
                     }
                     if val_tys.get(&bp.val) != Some(&KirScalar::Ptr)
@@ -1273,6 +1297,7 @@ pub(crate) fn compute_fresh_cow_temp_plan(
         val_ty_names,
         &cow_def_site,
         escaping_locals,
+        meta,
         &mut plan,
     );
 
@@ -1396,6 +1421,8 @@ pub(crate) fn populate_graph_enum_descriptors(
             if let Some(elem) = extract_generic_arg(&cur, "List", 0) {
                 stack.push(elem.trim().to_string());
             } else if let Some(elem) = extract_generic_arg(&cur, "Channel", 0) {
+                stack.push(elem.trim().to_string());
+            } else if let Some(elem) = extract_generic_arg(&cur, "Cell", 0) {
                 stack.push(elem.trim().to_string());
             } else if let Some(elems) = extract_tuple_elem_types(&cur) {
                 for et in elems {

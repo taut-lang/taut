@@ -1100,3 +1100,336 @@ pub(crate) fn promote_conflicting_cow_field_loads(
     }
 }
 
+/// Trace `v` through nested `val_field_origin` chains (up to 16 hops) to its root local name.
+pub(crate) fn root_local_origin<'a>(
+    v: MirVal,
+    val_local_origin: &'a BTreeMap<MirVal, String>,
+    val_field_origin: &BTreeMap<MirVal, (MirVal, String)>,
+) -> Option<&'a str> {
+    let mut cur = v;
+    for _ in 0..16 {
+        if let Some(ln) = val_local_origin.get(&cur) {
+            return Some(ln.as_str());
+        }
+        if let Some((parent, _)) = val_field_origin.get(&cur) {
+            cur = *parent;
+        } else {
+            break;
+        }
+    }
+    None
+}
+
+/// True iff argument `a` may alias an `inout` parameter of a direct `Call` (`DEF-175` P0-2).
+/// When `fail_closed_untraced` is true and the call has `inout` parameters, values whose root
+/// local cannot be traced (e.g. `LoadIndex` `xs[0]` passed alongside `inout xs`) conservatively
+/// return `true` so raw-ptr-returning calls never drop an aliased element prematurely.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn call_arg_aliases_call_inout(
+    csig: &super::types::FnSig,
+    a: MirVal,
+    args: &[MirVal],
+    wb_map: Option<&BTreeMap<usize, String>>,
+    val_local_origin: &BTreeMap<MirVal, String>,
+    val_field_origin: &BTreeMap<MirVal, (MirVal, String)>,
+    fail_closed_untraced: bool,
+) -> bool {
+    if csig.inout_indices.is_empty() {
+        return false;
+    }
+    let mut inout_locals: Vec<&str> = Vec::new();
+    for &ii_idx in &csig.inout_indices {
+        if let Some(sn) = wb_map.and_then(|m| m.get(&ii_idx)) {
+            inout_locals.push(sn.as_str());
+        } else if let Some(av) = args.get(ii_idx)
+            && let Some(ln) = root_local_origin(*av, val_local_origin, val_field_origin)
+        {
+            inout_locals.push(ln);
+        } else if fail_closed_untraced {
+            return true;
+        }
+    }
+    match root_local_origin(a, val_local_origin, val_field_origin) {
+        Some(ln) => inout_locals.contains(&ln),
+        None => fail_closed_untraced,
+    }
+}
+
+/// True iff argument `a` (receiver or explicit arg) may alias an `inout` parameter of a
+/// `MethodCall` (`DEF-175` P0-2 / R3 P0-3).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn method_arg_aliases_call_inout(
+    msig: &super::types::FnSig,
+    a: MirVal,
+    receiver: MirVal,
+    args: &[MirVal],
+    inout_slot: Option<&str>,
+    inout_field: Option<(&str, &str)>,
+    wb_map: &BTreeMap<usize, String>,
+    val_local_origin: &BTreeMap<MirVal, String>,
+    val_field_origin: &BTreeMap<MirVal, (MirVal, String)>,
+    fail_closed_untraced: bool,
+) -> bool {
+    if msig.inout_indices.is_empty() {
+        return false;
+    }
+    let mut inout_locals: Vec<&str> = Vec::new();
+    if msig.inout_indices.contains(&0) {
+        if let Some(sn) = inout_slot {
+            inout_locals.push(sn);
+        } else if let Some((sn, _)) = inout_field {
+            inout_locals.push(sn);
+        } else if let Some(ln) = root_local_origin(receiver, val_local_origin, val_field_origin) {
+            inout_locals.push(ln);
+        } else if fail_closed_untraced {
+            return true;
+        }
+    }
+    for &ii_idx in &msig.inout_indices {
+        if ii_idx == 0 {
+            continue;
+        }
+        if let Some(sn) = wb_map.get(&ii_idx) {
+            inout_locals.push(sn.as_str());
+        } else if let Some(av) = args.get(ii_idx - 1)
+            && let Some(ln) = root_local_origin(*av, val_local_origin, val_field_origin)
+        {
+            inout_locals.push(ln);
+        } else if fail_closed_untraced {
+            return true;
+        }
+    }
+    match root_local_origin(a, val_local_origin, val_field_origin) {
+        Some(ln) => inout_locals.contains(&ln),
+        None => fail_closed_untraced,
+    }
+}
+
+/// Returns `true` iff local `lname` may be mutated or address-taken on any CFG path strictly
+/// between `(start_bb, start_ii)` and `(end_bb, end_ii)` — OR if `lname` has its address taken
+/// anywhere in `f` (`AddrOfLocal`) and an intervening call or pointer write occurs (`DEF-176` P1-3).
+pub(crate) fn local_mutated_between_cfg(
+    f: &MirFunction,
+    lname: &str,
+    start_bb: BlockId,
+    start_ii: usize,
+    end_bb: BlockId,
+    end_ii: usize,
+    val_local_origin: &BTreeMap<MirVal, String>,
+    val_field_origin: &BTreeMap<MirVal, (MirVal, String)>,
+) -> bool {
+    let local_addr_taken = f.blocks.iter().any(|bb| {
+        bb.insts.iter().any(|i| match i {
+            MirInst::AddrOfLocal { name, .. } => name == lname,
+            MirInst::Call { callee, args, .. }
+                if matches!(callee.as_str(), "ptr_of" | "mut_ptr_of") =>
+            {
+                args.iter()
+                    .any(|a| root_local_origin(*a, val_local_origin, val_field_origin) == Some(lname))
+            }
+            _ => false,
+        })
+    });
+    let inst_mutates = |inst: &MirInst| -> bool {
+        match inst {
+            MirInst::StoreLocal { name, .. }
+            | MirInst::AddrOfLocal { name, .. }
+            | MirInst::StoreIndex { target: name, .. } => name == lname,
+            MirInst::MemStore { .. } => local_addr_taken,
+            MirInst::MethodCall {
+                dst,
+                inout_slot,
+                inout_field,
+                ..
+            } => {
+                local_addr_taken
+                    || inout_slot.as_deref() == Some(lname)
+                    || inout_field.as_ref().is_some_and(|(s, _)| s == lname)
+                    || f.call_inout_writebacks
+                        .get(dst)
+                        .is_some_and(|ps| ps.iter().any(|(_, s)| s == lname))
+            }
+            MirInst::Call { dst, .. } => {
+                local_addr_taken
+                    || f.call_inout_writebacks
+                        .get(dst)
+                        .is_some_and(|ps| ps.iter().any(|(_, s)| s == lname))
+            }
+            _ => false,
+        }
+    };
+    let bb_by_id: BTreeMap<BlockId, &taut_mir::BasicBlock> =
+        f.blocks.iter().map(|b| (b.id, b)).collect();
+    if start_bb == end_bb {
+        let Some(bb) = bb_by_id.get(&start_bb) else {
+            return true;
+        };
+        return start_ii >= end_ii
+            || bb.insts[(start_ii + 1)..end_ii].iter().any(inst_mutates);
+    }
+    let (Some(sbb), Some(ebb)) = (bb_by_id.get(&start_bb), bb_by_id.get(&end_bb)) else {
+        return true;
+    };
+    if sbb.insts[(start_ii + 1)..].iter().any(inst_mutates)
+        || ebb.insts[..end_ii].iter().any(inst_mutates)
+    {
+        return true;
+    }
+    // Collect CFG interval: blocks forward-reachable from `start_bb` (not traversing past `end_bb`)
+    // AND backward-reachable from `end_bb` (not traversing past `start_bb`).
+    let mut succs: BTreeMap<BlockId, Vec<BlockId>> = BTreeMap::new();
+    let mut preds: BTreeMap<BlockId, Vec<BlockId>> = BTreeMap::new();
+    for bb in &f.blocks {
+        let ss = match &bb.term {
+            MirTerminator::Jump { target, .. } => vec![*target],
+            MirTerminator::Branch {
+                then_bb, else_bb, ..
+            } => vec![*then_bb, *else_bb],
+            _ => Vec::new(),
+        };
+        for &s in &ss {
+            preds.entry(s).or_default().push(bb.id);
+        }
+        succs.insert(bb.id, ss);
+    }
+    let mut fwd: BTreeSet<BlockId> = BTreeSet::new();
+    let mut stk: Vec<BlockId> = succs.get(&start_bb).cloned().unwrap_or_default();
+    while let Some(b) = stk.pop() {
+        if b == end_bb || !fwd.insert(b) {
+            continue;
+        }
+        if let Some(ns) = succs.get(&b) {
+            stk.extend(ns.iter().copied());
+        }
+    }
+    let mut bwd: BTreeSet<BlockId> = BTreeSet::new();
+    let mut bstk: Vec<BlockId> = preds.get(&end_bb).cloned().unwrap_or_default();
+    while let Some(b) = bstk.pop() {
+        if b == start_bb || !bwd.insert(b) {
+            continue;
+        }
+        if let Some(ps) = preds.get(&b) {
+            bstk.extend(ps.iter().copied());
+        }
+    }
+    for b in fwd.intersection(&bwd) {
+        if bb_by_id
+            .get(b)
+            .is_some_and(|bb| bb.insts.iter().any(inst_mutates))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// DEF-176 soundness gate: field RMW optimizations (`field_rmw_call_dsts`,
+/// `field_rmw_guarded_parent`, `rmw_list_ancestors` / `rmw_list_parent_val`) skip or guard
+/// `rc_inc` on a loaded COW container field by assuming the matching writeback `FieldStore`
+/// mutates its parent record(s) in-place whenever `parent.rc == 1` (never cloning & dropping
+/// the old parent still pointing at the mutated/freed field!).
+///
+/// Whenever `RecRcPlan` refuses in-place mutation (`lower_aggr.rs` emits `emit_rec_rc_inc` +
+/// forced CoW clone + `StoreLocal` drops the old parent including its old field slot), prune
+/// the RMW guard so `calls.rs` / `emit_rmw_parent_cow_guard` emit an unconditional
+/// `emit_cow_rc_inc` — guaranteeing BOTH zero UAF/double-free AND `live=0` (because the
+/// dropped old parent releases the untouched pre-CoW field).
+pub(crate) fn prune_forced_clone_field_rmw_guards(
+    f: &MirFunction,
+    mvs_cow: &mut super::validate::MvsCowInfo,
+    rec_rc: &super::rec_rc::RecRcPlan,
+    local_alloc_recs: &BTreeSet<MirVal>,
+    uses_taut_rt: bool,
+) {
+    if !uses_taut_rt
+        || (mvs_cow.field_rmw_call_dsts.is_empty()
+            && mvs_cow.field_rmw_guarded_parent.is_empty()
+            && mvs_cow.rmw_list_ancestors.is_empty())
+    {
+        return;
+    }
+
+    let mut in_place_fs: BTreeSet<(BlockId, usize)> = BTreeSet::new();
+    let mut fs_by_val: BTreeMap<MirVal, Vec<(BlockId, usize, MirVal)>> = BTreeMap::new();
+    let mut slot_loads: BTreeMap<&str, Vec<MirVal>> = BTreeMap::new();
+    for bb in &f.blocks {
+        for (ii, inst) in bb.insts.iter().enumerate() {
+            match inst {
+                MirInst::FieldStore {
+                    dst, target, val, ..
+                } => {
+                    let in_place = !rec_rc.suppressed_field_store_sites.contains(&(bb.id, ii))
+                        && (local_alloc_recs.contains(target)
+                            || rec_rc.is_owned_move(target)
+                            || rec_rc.inplace_unmanaged_field_stores.contains(&(bb.id, ii)));
+                    if in_place {
+                        in_place_fs.insert((bb.id, ii));
+                    }
+                    fs_by_val.entry(*val).or_default().push((bb.id, ii, *dst));
+                }
+                MirInst::LoadLocal { dst, name, .. }
+                    if mvs_cow.rmw_list_ancestors.contains_key(name) =>
+                {
+                    slot_loads.entry(name.as_str()).or_default().push(*dst);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // 1. Prune `field_rmw_call_dsts` and `field_rmw_guarded_parent` whenever any matching
+    //    writeback `FieldStore` forces a record clone + old-parent drop.
+    let mut prune_calls: Vec<MirVal> = Vec::new();
+    for &dst in mvs_cow
+        .field_rmw_call_dsts
+        .iter()
+        .chain(mvs_cow.field_rmw_guarded_parent.keys())
+    {
+        let ok = fs_by_val.get(&dst).is_some_and(|sites| {
+            !sites.is_empty()
+                && sites
+                    .iter()
+                    .all(|&(fs_bb, fs_ii, _)| in_place_fs.contains(&(fs_bb, fs_ii)))
+        });
+        if !ok {
+            prune_calls.push(dst);
+        }
+    }
+    for dst in prune_calls {
+        mvs_cow.field_rmw_call_dsts.remove(&dst);
+        mvs_cow.field_rmw_guarded_parent.remove(&dst);
+    }
+
+    // 2. Prune `rmw_list_ancestors` / `rmw_list_parent_val` whenever any ancestor `FieldStore`
+    //    in the `__mir_rmw_*` writeback chain forces a record clone + old-parent drop.
+    let mut prune_slots: Vec<String> = Vec::new();
+    for (slot, ancs) in &mvs_cow.rmw_list_ancestors {
+        let mut slot_ok = false;
+        if let Some(lds) = slot_loads.get(slot.as_str())
+            && lds.len() == 1
+        {
+            let mut cur = lds[0];
+            let mut step_ok = true;
+            for _ in ancs {
+                let Some(sites) = fs_by_val.get(&cur) else {
+                    step_ok = false;
+                    break;
+                };
+                if sites.len() != 1 || !in_place_fs.contains(&(sites[0].0, sites[0].1)) {
+                    step_ok = false;
+                    break;
+                }
+                cur = sites[0].2;
+            }
+            slot_ok = step_ok;
+        }
+        if !slot_ok {
+            prune_slots.push(slot.clone());
+        }
+    }
+    for slot in prune_slots {
+        mvs_cow.rmw_list_ancestors.remove(&slot);
+        mvs_cow.rmw_list_parent_val.remove(&slot);
+    }
+}
+
