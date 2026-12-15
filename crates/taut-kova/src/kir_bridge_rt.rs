@@ -71,6 +71,67 @@ pub(crate) fn emit_one_rt_bridge_helper(
                  }\n",
             );
         }
+        "kova_taut_closure_alloc_tagged" => {
+            decl(
+                extern_decls,
+                "taut_rc_register_drop",
+                "extern fn @taut_rc_register_drop(i64, i64, i64) -> () cc(c)",
+            );
+            decl(
+                extern_decls,
+                "taut_rc_alloc",
+                "extern fn @taut_rc_alloc(i64, i64) -> (i64) cc(c)",
+            );
+            out.push_str(
+                "\nfn @kova_taut_closure_alloc_tagged(i64, i64, i64) -> (ptr<as0>) cc(c) {\n\
+                 entry(i64 %tag, i64 %nw, i64 %drop_fn):\n\
+                     %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
+                     %z = const.i64 0\n\
+                     call.void @taut_rc_register_drop(%tag, %drop_fn, %z)\n\
+                     %c1 = const.i64 1\n\
+                     %lt1 = icmp.slt.i1 %nw, %c1\n\
+                     %n = select.i64 %lt1, %c1, %nw\n\
+                     %h = call.i64 @taut_rc_alloc(%tag, %n)\n\
+                     store %b, %h, align 8\n\
+                     %p = load.ptr<as0> %b, align 8\n\
+                     %c32 = const.i64 32\n\
+                     %mp = ptr_add.ptr<as0> %p, %c32\n\
+                     store %mp, %z, align 8\n\
+                     ret %p\n\
+                 }\n",
+            );
+        }
+        "kova_taut_cell_alloc_tagged" => {
+            decl(
+                extern_decls,
+                "taut_rc_register_drop",
+                "extern fn @taut_rc_register_drop(i64, i64, i64) -> () cc(c)",
+            );
+            decl(
+                extern_decls,
+                "taut_rc_alloc",
+                "extern fn @taut_rc_alloc(i64, i64) -> (i64) cc(c)",
+            );
+            out.push_str(
+                "\nfn @kova_taut_cell_alloc_tagged(i64, i64, i64) -> (ptr<as0>) cc(c) {\n\
+                 entry(i64 %tag, i64 %drop_fn, i64 %init):\n\
+                     %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
+                     %z = const.i64 0\n\
+                     call.void @taut_rc_register_drop(%tag, %drop_fn, %z)\n\
+                     %c1 = const.i64 1\n\
+                     %h = call.i64 @taut_rc_alloc(%tag, %c1)\n\
+                     store %b, %h, align 8\n\
+                     %p = load.ptr<as0> %b, align 8\n\
+                     %c32 = const.i64 32\n\
+                     %mp = ptr_add.ptr<as0> %p, %c32\n\
+                     store %mp, %z, align 8\n\
+                     %c40 = const.i64 40\n\
+                     %fp = ptr_add.ptr<as0> %p, %c40\n\
+                     store %fp, %init, align 8\n\
+                     ret %p\n\
+                 }\n",
+            );
+        }
         "kova_taut_cell_alloc" => {
             decl(
                 extern_decls,

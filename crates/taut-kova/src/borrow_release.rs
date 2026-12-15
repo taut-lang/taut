@@ -991,6 +991,7 @@ pub(crate) fn plan_fresh_cow_drops(
     val_ty_names: &BTreeMap<MirVal, String>,
     cow_def_site: &BTreeMap<MirVal, (BlockId, Option<usize>)>,
     escaping_locals: &BTreeSet<String>,
+    meta: Option<&super::prep::KovaProgramMeta>,
     plan: &mut FreshCowTempPlan,
 ) {
     if cow_def_site.is_empty() {
@@ -1236,15 +1237,42 @@ pub(crate) fn plan_fresh_cow_drops(
                     };
                     let csig_opt = sigs.get(callee);
                     let list_filled_val = matches!(callee.as_str(), "list_filled" | "List.filled");
-                    let closure_call_non_raw = callee == "__call_closure"
-                        && !val_ty_names.get(dst).is_some_and(|t| {
-                            matches!(strip_type_generics(t).as_str(), "Ptr" | "MutPtr" | "CStr")
-                        });
+                    let known_closure_sig = if callee == "__call_closure" && !args.is_empty() {
+                        val_ty_names
+                            .get(&args[0])
+                            .and_then(|tn| super::types::extract_generic_arg(tn, "Closure", 0))
+                            .and_then(|csym| sigs.get(&csym))
+                    } else {
+                        None
+                    };
+                    let opaque_closure_args_non_raw = callee == "__call_closure"
+                        && known_closure_sig.is_none()
+                        && val_ty_names
+                            .get(dst)
+                            .is_some_and(|rt| !super::types::ty_may_contain_raw_ptr(rt, meta))
+                        && val_ty_names
+                            .get(&args[0])
+                            .and_then(|tn| super::types::extract_fn_sig_ty_names(tn))
+                            .is_some_and(|(ptys, ret_tn)| {
+                                !super::types::ty_may_contain_raw_ptr(&ret_tn, meta)
+                                    && ptys.len() == args.len().saturating_sub(1)
+                                    && ptys.iter().zip(args[1..].iter()).all(|(pt, av)| {
+                                        !super::types::ty_may_contain_raw_ptr(pt, meta)
+                                            && val_ty_names.get(av).is_none_or(|at| {
+                                                !super::types::ty_may_contain_raw_ptr(at, meta)
+                                            })
+                                    })
+                            });
                     for (ai, a) in args.iter().enumerate() {
+                        let closure_arg_ro = callee == "__call_closure"
+                            && (ai == 0
+                                || known_closure_sig
+                                    .is_some_and(|csig| !csig.param_unsafe_raw_ptr(ai))
+                                || opaque_closure_args_non_raw);
                         let ro = !wb_idxs.contains(&ai)
                             && !csig_opt.is_some_and(|csig| csig.param_unsafe_raw_ptr(ai))
                             && ((csig_opt.is_none() && raw_ptr_parent == Some(*a))
-                                || closure_call_non_raw
+                                || closure_arg_ro
                                 || (matches!(callee.as_str(), "__cell_set" | "cell_set") && ai == 0)
                                 || (list_filled_val && ai == 1)
                                 || (csig_opt.is_none() && builtin_arg_is_non_escaping_ro(callee, ai))

@@ -471,28 +471,178 @@ impl FnSig {
 /// True iff `tn` denotes a Perceus-refcounted Taut closure (`TautObj*` with `TAG_CLOSURE = 11`).
 #[inline]
 pub(crate) fn is_closure_ty_name(tn: &str) -> bool {
-    tn.starts_with("fn(") || tn.starts_with("Closure[")
+    tn == "Fn" || tn.starts_with("fn(") || tn.starts_with("Closure[")
 }
 
-/// True iff `name` is one of `std/ffi/ffi.taut`'s lexical-scoped zero-copy slice view helpers
-/// (`D-19` / `E0808`), where the verifier statically forbids escaping the raw slice pointer
-/// from the callback `f`.
-pub(crate) fn is_std_ffi_scoped_view_fn(name: &str) -> bool {
-    let base = name.split("__mono__").next().unwrap_or(name);
-    let base = base.rsplit("__").next().unwrap_or(base);
+/// Parse `(param_ty_names, ret_ty_name)` from a `fn(P0, P1, ...) Ret` nominal type (handling
+/// nested parentheses/brackets). Returns `ret_ty_name = "Unit"` for void `fn(...)`, or `None`
+/// if `tn` is not a well-formed `fn(...)` type.
+pub(crate) fn extract_fn_sig_ty_names(tn: &str) -> Option<(Vec<String>, String)> {
+    let t = tn.trim();
+    if !t.starts_with("fn(") {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut close_idx = None;
+    let mut params = Vec::new();
+    let mut pstart = 3usize;
+    for (i, ch) in t.char_indices().skip(2) {
+        match ch {
+            '(' | '[' => depth += 1,
+            ')' | ']' => {
+                depth = depth.saturating_sub(1);
+                if ch == ')' && depth == 0 {
+                    let tail = t[pstart..i].trim();
+                    if !tail.is_empty() {
+                        params.push(tail.to_string());
+                    }
+                    close_idx = Some(i);
+                    break;
+                }
+            }
+            ',' if depth == 1 => {
+                let p = t[pstart..i].trim();
+                if !p.is_empty() {
+                    params.push(p.to_string());
+                }
+                pstart = i + 1;
+            }
+            _ => {}
+        }
+    }
+    let ci = close_idx?;
+    let mut rest = t[ci + 1..].trim();
+    if let Some(after) = rest.strip_prefix("->") {
+        rest = after.trim();
+    }
+    let ret = if rest.is_empty() || rest == "()" {
+        "Unit".to_string()
+    } else {
+        rest.to_string()
+    };
+    Some((params, ret))
+}
+
+/// True iff `raw` is a plain non-pointer primitive scalar (or `@ffi.repr`/integer `type` alias).
+pub(crate) fn is_plain_primitive_scalar_ty(raw: &str, meta: Option<&KovaProgramMeta>) -> bool {
+    let t = raw.trim();
+    if t.is_empty() {
+        return false;
+    }
+    let short = strip_type_generics(t);
     matches!(
-        base,
-        "with_bytes_slice"
-            | "with_text_cstr"
-            | "with_list_i32_slice"
-            | "with_list_u32_slice"
-            | "with_list_f32_slice"
-            | "with_list_i64_slice"
-            | "with_list_u64_slice"
-            | "with_list_f64_slice"
-            | "with_list_int_slice"
-            | "with_list_raw_slice"
-    )
+        short.as_str(),
+        "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "UInt16" | "UInt32" | "UInt64"
+            | "ISize" | "USize" | "Byte" | "Bool" | "Float" | "Float32" | "Float64" | "Char"
+            | "Unit" | "()" | "CSize" | "CChar" | "CSChar" | "CUChar" | "CShort" | "CUShort"
+            | "CInt" | "CUInt" | "CLong" | "CULong" | "CLongLong" | "CULongLong" | "NonNegative"
+            | "NonZero" | "Positive"
+    ) || meta.is_some_and(|m| m.int_scalar_types.contains(t) || m.int_scalar_types.contains(&short))
+}
+
+/// Fail-closed check (`DEF-175` P0-1 / P0-3 / P1-1): returns `true` if values of type `raw`
+/// could carry a raw pointer (`Ptr`/`MutPtr`/`CStr`) or mutable/indirect handle (`Cell`/`Mutex`/
+/// `Channel`/`Fn`/`Closure`/unknown type) capable of returning or stashing a borrowed raw pointer.
+pub(crate) fn ty_may_contain_raw_ptr(raw: &str, meta: Option<&KovaProgramMeta>) -> bool {
+    fn rec(raw: &str, meta: Option<&KovaProgramMeta>, depth: usize) -> bool {
+        if depth > 6 {
+            return true;
+        }
+        let t = raw.trim();
+        if t.is_empty() || is_closure_ty_name(t) {
+            return true;
+        }
+        if is_plain_primitive_scalar_ty(t, meta) {
+            return false;
+        }
+        let short = strip_type_generics(t);
+        if matches!(short.as_str(), "Text" | "Bytes") {
+            return false;
+        }
+        if short == "List" {
+            return extract_generic_arg(t, "List", 0).is_none_or(|e| rec(&e, meta, depth + 1));
+        }
+        if short == "Option" {
+            return extract_generic_arg(t, "Option", 0).is_none_or(|e| rec(&e, meta, depth + 1));
+        }
+        if short == "Result" {
+            return extract_generic_arg(t, "Result", 0).is_none_or(|a| rec(&a, meta, depth + 1))
+                || extract_generic_arg(t, "Result", 1).is_none_or(|b| rec(&b, meta, depth + 1));
+        }
+        if let Some(elems) = super::drop_ir::extract_tuple_elem_types(t) {
+            return elems.is_empty() || elems.iter().any(|e| rec(e, meta, depth + 1));
+        }
+        if let Some(m) = meta {
+            if let Some(flds) = m.record_fields.get(t).or_else(|| m.record_fields.get(&short)) {
+                return flds.iter().any(|(_, ft)| rec(ft, meta, depth + 1));
+            }
+            let mut found_enum = false;
+            for ((ename, _), vflds) in &m.enum_variant_fields {
+                if ename == t || strip_type_generics(ename) == short {
+                    found_enum = true;
+                    if vflds.iter().any(|ft| rec(ft, meta, depth + 1)) {
+                        return true;
+                    }
+                }
+            }
+            if found_enum {
+                return false;
+            }
+        }
+        true
+    }
+    rec(raw, meta, 0)
+}
+
+/// True iff `name` is a verified `std/ffi/ffi.taut` lexical-scoped zero-copy slice view helper
+/// (`D-19` / `E0808`), where `taut-verify` statically forbids escaping the raw slice pointer
+/// from the callback AND the monomorphized return type cannot carry a raw pointer (`DEF-175` P0-3).
+pub(crate) fn is_std_ffi_scoped_view_fn(
+    name: &str,
+    sig: Option<&FnSig>,
+    meta: Option<&KovaProgramMeta>,
+) -> bool {
+    if !meta.is_some_and(|m| m.std_ffi_scoped_view_fns.contains(name)) {
+        return false;
+    }
+    match sig {
+        Some(s) if s.ret == KirRet::Void => true,
+        Some(s) if !s.ret_ty_name.is_empty() => !ty_may_contain_raw_ptr(&s.ret_ty_name, meta),
+        Some(s) if matches!(s.ret, KirRet::Scalar(KirScalar::I1 | KirScalar::F64)) => true,
+        _ => false,
+    }
+}
+
+/// Fail-closed check (`DEF-175` P1-1): returns `true` iff calling `extern "C"` function with
+/// `(eparams, eret)` could stash a tainted raw pointer into a `MutPtr`/struct out-parameter or
+/// return it inside a pointer-bearing aggregate (direct `Ptr`/`MutPtr`/`CStr` returns are tracked
+/// separately via `tainted_raw_ptrs`).
+pub(crate) fn extern_c_call_escapes_raw_ptr(
+    eparams: &[String],
+    eret: Option<&str>,
+    args: &[MirVal],
+    val_ty_names: &BTreeMap<MirVal, String>,
+    meta: Option<&KovaProgramMeta>,
+) -> bool {
+    let any_mut_out = eparams.iter().any(|pt| {
+        let s = strip_type_generics(pt);
+        s == "MutPtr" || (!matches!(s.as_str(), "Ptr" | "CStr") && ty_may_contain_raw_ptr(pt, meta))
+    }) || args.iter().any(|av| {
+        val_ty_names
+            .get(av)
+            .is_some_and(|t| strip_type_generics(t) == "MutPtr")
+    });
+    if any_mut_out {
+        return true;
+    }
+    match eret {
+        None => false,
+        Some(r) => {
+            let s = strip_type_generics(r);
+            let direct_raw = matches!(s.as_str(), "Ptr" | "MutPtr" | "CStr");
+            !direct_raw && !is_plain_primitive_scalar_ty(r, meta)
+        }
+    }
 }
 
 /// Returns `Some(word_count)` if `ty_name` is `List[PodRec]` where `PodRec` is an all-scalar

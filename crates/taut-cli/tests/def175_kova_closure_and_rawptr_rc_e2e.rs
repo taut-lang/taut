@@ -277,3 +277,333 @@ fn test_def175_extern_c_wrappers_and_raw_ptr_escape_live_zero() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn def175_r2_closure_custom_drops_66_caps_and_fn_ret_live_zero_e2e() {
+    if !taut_kova::is_kova_available() {
+        return;
+    }
+    let dir = temp_dir("r2_live0");
+    let src_path = dir.join("def175_r2_live0_test.taut");
+    let mut cap_decls = String::new();
+    let mut cap_sum = String::new();
+    for i in 0..66 {
+        cap_decls.push_str(&format!(
+            "    let t{i} = \"c{i}_\" ++ k.to_s()\n"
+        ));
+        if i > 0 {
+            cap_sum.push_str(" + ");
+        }
+        cap_sum.push_str(&format!("len(t{i})"));
+    }
+    let src = format!(
+        r#"record Item {{
+    name Text
+    val Int
+}}
+
+fn apply_len(f fn(Int) Text, x Int) Int {{
+    len(f(x))
+}}
+
+fn apply_bytes_len(f fn(Bytes, Int) Int, n Int) Int {{
+    f(Bytes.filled(8, 55u8), n)
+}}
+
+fn make_escaping_getter(seed Int) fn(Int) Int {{
+    let rec = Item {{ name = "esc_" ++ seed.to_s(), val = seed * 10 }}
+    let xs List[Item] = [
+        Item {{ name = "e0_" ++ seed.to_s(), val = 1 }},
+        Item {{ name = "e1_" ++ seed.to_s(), val = 2 }},
+    ]
+    |delta Int| {{ len(rec.name) + rec.val + len(xs) + len(xs[0].name) + delta }}
+}}
+
+@test
+fn test_def175_r2_fn_param_returns_text_and_bytes_live_zero() {{
+    var total = 0
+    var i = 0
+    while i < 8 {{
+        let f fn(Int) Text = |x Int| {{ "item_" ++ x.to_s() }}
+        total += apply_len(f, i)
+        let g fn(Bytes, Int) Int = |b Bytes, k Int| {{ b.len() + k }}
+        total += apply_bytes_len(g, i)
+        i += 1
+    }}
+    assert(total == 8 * 6 + 8 * 8 + 28)
+}}
+
+@test
+fn test_def175_r2_closure_and_cell_custom_drops_live_zero() {{
+    var acc = 0
+    var i = 0
+    while i < 4 {{
+        let xs List[Item] = [
+            Item {{ name = "l0_" ++ i.to_s(), val = i }},
+            Item {{ name = "l1_" ++ i.to_s(), val = i + 1 }},
+        ]
+        let shared_rec = Item {{ name = "sh_" ++ i.to_s(), val = 100 + i }}
+        let opt_s Option[Text] = Some("opt_" ++ i.to_s())
+        var mut_xs List[Item] = []
+        var mut_rec = Item {{ name = "m0_" ++ i.to_s(), val = 5 }}
+
+        let f = |k Int| {{
+            mut_xs = [
+                Item {{ name = "mx_" ++ k.to_s(), val = k }},
+                Item {{ name = "my_" ++ k.to_s(), val = k + 1 }},
+            ]
+            mut_rec = Item {{ name = "mr_" ++ k.to_s(), val = k * 2 }}
+            let os_len = match opt_s {{
+                Some(s) => len(s)
+                None => 0
+            }}
+            len(xs) + len(shared_rec.name) + os_len + len(mut_xs) + mut_rec.val
+        }}
+        acc += f(i + 1)
+        acc += f(i + 2)
+        // `shared_rec` MUST still be valid after closure drops!
+        acc += shared_rec.val + len(shared_rec.name)
+        acc += len(mut_xs) + mut_rec.val
+        // Escaping closure returned from factory (captures heap-promoted `Item` + `List[Item]`!)
+        let esc = make_escaping_getter(i + 1)
+        acc += esc(3)
+        i += 1
+    }}
+    assert(acc > 0)
+}}
+
+@test
+fn test_def175_r2_closure_66_heap_captures_overflow_mask_live_zero() {{
+    let k = 7
+{cap_decls}
+    let big = |bonus Int| {{
+        ({cap_sum}) + bonus
+    }}
+    let got = big(10)
+    assert(got > 200)
+}}
+"#
+    );
+    fs::write(&src_path, src).expect("write def175_r2_live0_test.taut");
+
+    let expected_test_cnt_all = "3 passed; 0 failed";
+    for (backend, opt) in [
+        ("kova", "O0"),
+        ("kova", "O2"),
+        ("jit", "O0"),
+        ("aot", "O0"),
+    ] {
+        let mut cmd = Command::new(taut_bin());
+        cmd.current_dir(repo_root())
+            .env("TAUT_KOVA_JOBS", "1")
+            .env("TAUT_CHECK_LEAKS", "1")
+            .arg("test")
+            .arg(&src_path)
+            .arg("--backend")
+            .arg(backend);
+        if backend != "jit" {
+            cmd.arg("--opt").arg(opt);
+        }
+        if backend != "kova" {
+            // JIT and LLVM AOT have a pre-existing 63-bit closure rc_mask ceiling;
+            // Kova (-O0 / -O2) passes all 3 tests (incl. 66 captures) with `live=0`,
+            // while JIT and AOT verify 3-way parity on the non-overflow tests.
+            cmd.arg("--filter").arg("custom_drops");
+        }
+        let out = cmd.output().expect("run taut test for DEF-175 R2 live=0");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "DEF-175 R2 live=0 failed on backend={backend} opt={opt}:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        let expected_pass = if backend == "kova" {
+            expected_test_cnt_all
+        } else {
+            "1 passed; 0 failed"
+        };
+        assert!(
+            stdout.contains(expected_pass),
+            "DEF-175 R2 live=0 expected `{expected_pass}` on backend={backend} opt={opt}:\n{stdout}"
+        );
+        for line in stdout.lines().filter(|l| l.contains("test test_def175_r2_")) {
+            assert!(
+                line.contains("live=0"),
+                "DEF-175 R2 leak detected on backend={backend} opt={opt}: {line}"
+            );
+        }
+    }
+    // Also verify `test_def175_r2_fn_param_returns_text_and_bytes_live_zero` on JIT & AOT.
+    for backend in ["jit", "aot"] {
+        let out = Command::new(taut_bin())
+            .current_dir(repo_root())
+            .env("TAUT_KOVA_JOBS", "1")
+            .env("TAUT_CHECK_LEAKS", "1")
+            .arg("test")
+            .arg(&src_path)
+            .arg("--backend")
+            .arg(backend)
+            .arg("--filter")
+            .arg("fn_param_returns_text")
+            .output()
+            .expect("run fn_param_returns_text parity");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains("live=0"),
+            "DEF-175 R2 fn_param_returns_text failed on {backend}:\n{stdout}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn def175_r2_raw_ptr_fn_params_inout_alias_and_user_ffi_zero_uaf_e2e() {
+    if !taut_kova::is_kova_available() {
+        return;
+    }
+    let dir = temp_dir("r2_uaf");
+    let src_path = dir.join("def175_r2_uaf_test.taut");
+    let src = r#"record PtrWrap {
+    p Ptr[UInt8]
+}
+
+fn churn_heap() Int {
+    var acc = 0
+    var i = 0
+    while i < 16 {
+        let junk = Bytes.filled(8, 0xAAu8)
+        acc += junk.len()
+        i += 1
+    }
+    acc
+}
+
+fn read_via_fn(f fn(Bytes) Ptr[UInt8]) Int {
+    let p = f(Bytes.filled(8, 77u8))
+    discard churn_heap()
+    unsafe { p.read() as Int }
+}
+
+fn read_via_fn_opt(f fn(Bytes) Option[Ptr[UInt8]]) Int {
+    let po = f(Bytes.filled(8, 88u8))
+    discard churn_heap()
+    match po {
+        Some(p) => unsafe { p.read() as Int }
+        None => -1
+    }
+}
+
+fn read_via_fn_wrap(f fn(Bytes) PtrWrap) Int {
+    let w = f(Bytes.filled(8, 99u8))
+    discard churn_heap()
+    unsafe { w.p.read() as Int }
+}
+
+fn stash_via_fn(f fn(MutPtr[Int], Bytes) Int, slot MutPtr[Int]) Int {
+    discard f(slot, Bytes.filled(8, 66u8))
+    discard churn_heap()
+    unsafe { (slot.read() as Ptr[UInt8]).read() as Int }
+}
+
+fn get_ptr_and_replace_bytes(b Bytes, inout owner Bytes) Ptr[UInt8] {
+    owner = Bytes.filled(8, 11u8)
+    b.as_ptr()
+}
+
+record BufListBox {
+    tag Int
+}
+
+impl BufListBox {
+    fn get_ptr_and_replace_m(self, b Bytes, inout owner Bytes) Ptr[UInt8] {
+        discard self.tag
+        owner = Bytes.filled(8, 12u8)
+        b.as_ptr()
+    }
+}
+
+fn pick_bytes(cond Bool, a Bytes, b Bytes) Bytes {
+    if cond { a } else { b }
+}
+
+fn with_bytes_slice(b Bytes, f fn(Ptr[UInt8], Int) Ptr[UInt8]) Ptr[UInt8] {
+    f(b.as_ptr(), b.len())
+}
+
+pub fn main() Int {
+    // P0-1: opaque `fn(...)` returning `Ptr`, `Option[Ptr]`, `PtrWrap`, or stashing into `MutPtr`
+    let f1 fn(Bytes) Ptr[UInt8] = |b Bytes| { b.as_ptr() }
+    assert(read_via_fn(f1) == 77)
+
+    let f2 fn(Bytes) Option[Ptr[UInt8]] = |b Bytes| { Some(b.as_ptr()) }
+    assert(read_via_fn_opt(f2) == 88)
+
+    let f3 fn(Bytes) PtrWrap = |b Bytes| { PtrWrap { p = b.as_ptr() } }
+    assert(read_via_fn_wrap(f3) == 99)
+
+    var slot_buf = Bytes.filled(8, 0u8)
+    let slot = unsafe { (slot_buf.as_ptr() as Int) as MutPtr[Int] }
+    let f4 fn(MutPtr[Int], Bytes) Int = |s MutPtr[Int], b Bytes| {
+        unsafe { s.write(b.as_ptr() as Int) }
+        1
+    }
+    assert(stash_via_fn(f4, slot) == 66)
+
+    // P0-2: `inout`-aliasing raw-ptr-returning call & method call
+    var owner = Bytes.filled(8, 77u8)
+    let fallback = Bytes.filled(8, 99u8)
+    let p = get_ptr_and_replace_bytes(pick_bytes(true, owner, fallback), owner)
+    discard churn_heap()
+    assert(unsafe { p.read() as Int } == 77)
+    assert(owner.get(0) == 11)
+
+    let bx = BufListBox { tag = 1 }
+    var owner2 = Bytes.filled(8, 55u8)
+    let pm = bx.get_ptr_and_replace_m(pick_bytes(true, owner2, fallback), owner2)
+    discard churn_heap()
+    assert(unsafe { pm.read() as Int } == 55)
+    assert(owner2.get(0) == 12)
+
+    // P0-3: user-defined `with_bytes_slice` outside `std/ffi/ffi.taut` returning `Ptr[UInt8]`
+    let p_u = with_bytes_slice(Bytes.filled(8, 42u8), |ptr, _n| { ptr })
+    discard churn_heap()
+    assert(unsafe { p_u.read() as Int } == 42)
+    let local_u = Bytes.filled(8, 43u8)
+    let p_ul = with_bytes_slice(local_u, |ptr, _n| { ptr })
+    discard churn_heap()
+    assert(unsafe { p_ul.read() as Int } == 43)
+
+    77 + 88 + 99 + 66 + 77 + 55 + 42 + 43
+}
+"#;
+    fs::write(&src_path, src).expect("write def175_r2_uaf_test.taut");
+
+    // Verify Kova `-O0` and `-O2` execute all P0-1/P0-2/P0-3 raw-pointer stress tests with
+    // zero Heap-UAF (returns exact `547` even under 16x freelist-poisoning allocation churn).
+    for (backend, opt) in [("kova", "O0"), ("kova", "O2")] {
+        let mut cmd = Command::new(taut_bin());
+        cmd.current_dir(repo_root())
+            .env("TAUT_KOVA_JOBS", "1")
+            .arg("run")
+            .arg(&src_path)
+            .arg("--backend")
+            .arg(backend);
+        if backend != "jit" {
+            cmd.arg("--opt").arg(opt);
+        }
+        let out = cmd.output().expect("run taut run for DEF-175 R2 UAF safety");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "DEF-175 R2 UAF test failed on backend={backend} opt={opt}:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        assert!(
+            stdout.contains("547"),
+            "DEF-175 R2 UAF test expected return `547` on backend={backend} opt={opt}:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

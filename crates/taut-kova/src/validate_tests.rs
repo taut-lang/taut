@@ -1568,6 +1568,7 @@ fn codex_r2_fresh_cow_plan_preserves_pre_trap_uses_and_memstore_and_non_dom_raw_
         &BTreeMap::new(),
         &cow_defs,
         &BTreeSet::new(),
+        None,
         &mut plan,
     );
     assert!(
@@ -1640,6 +1641,7 @@ fn codex_r2_fresh_cow_plan_preserves_pre_trap_uses_and_memstore_and_non_dom_raw_
         &BTreeMap::new(),
         &cow_defs_mem,
         &BTreeSet::new(),
+        None,
         &mut plan_mem,
     );
     assert!(
@@ -1752,6 +1754,7 @@ fn codex_r2_fresh_cow_plan_preserves_pre_trap_uses_and_memstore_and_non_dom_raw_
         &BTreeMap::new(),
         &cow_defs_j,
         &BTreeSet::new(),
+        None,
         &mut plan_j,
     );
     assert!(
@@ -1968,7 +1971,7 @@ fn codex_r2_fresh_cow_plan_preserves_pre_trap_uses_and_memstore_and_non_dom_raw_
     let mut cow_id = BTreeMap::new();
     cow_id.insert(MirVal(30), (BlockId(0), Some(0)));
     let mut plan_id = FreshCowTempPlan::default();
-    plan_fresh_cow_drops(&f_call_id, &sigs, &BTreeMap::new(), &cow_id, &BTreeSet::new(), &mut plan_id);
+    plan_fresh_cow_drops(&f_call_id, &sigs, &BTreeMap::new(), &cow_id, &BTreeSet::new(), None, &mut plan_id);
     assert_eq!(
         plan_id.after_inst.get(&(BlockId(0), 3)),
         Some(&vec![MirVal(30)]),
@@ -2023,7 +2026,7 @@ fn codex_r2_fresh_cow_plan_preserves_pre_trap_uses_and_memstore_and_non_dom_raw_
     let mut cow_esc = BTreeMap::new();
     cow_esc.insert(MirVal(40), (BlockId(0), Some(0)));
     let mut plan_esc = FreshCowTempPlan::default();
-    plan_fresh_cow_drops(&f_call_esc, &sigs_borrowed, &BTreeMap::new(), &cow_esc, &BTreeSet::new(), &mut plan_esc);
+    plan_fresh_cow_drops(&f_call_esc, &sigs_borrowed, &BTreeMap::new(), &cow_esc, &BTreeSet::new(), None, &mut plan_esc);
     assert!(
         plan_esc.after_inst.is_empty() && plan_esc.before_term_cow_drops.is_empty(),
         "escaping raw-ptr wrapper MUST suppress premature drop even with uses_borrowed_cow_params: {:?}",
@@ -2094,7 +2097,7 @@ fn codex_r2_fresh_cow_plan_preserves_pre_trap_uses_and_memstore_and_non_dom_raw_
     let mut cow_named = BTreeMap::new();
     cow_named.insert(MirVal(50), (BlockId(0), Some(0)));
     let mut plan_named = FreshCowTempPlan::default();
-    plan_fresh_cow_drops(&f_call_named, &sigs_named, &BTreeMap::new(), &cow_named, &BTreeSet::new(), &mut plan_named);
+    plan_fresh_cow_drops(&f_call_named, &sigs_named, &BTreeMap::new(), &cow_named, &BTreeSet::new(), None, &mut plan_named);
     assert!(
         plan_named.after_inst.is_empty() && plan_named.before_term_cow_drops.is_empty(),
         "escaping `leak__as_ptr` MUST suppress premature drop of MirVal(50): {:?}",

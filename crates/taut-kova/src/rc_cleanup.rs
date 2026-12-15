@@ -1289,6 +1289,7 @@ pub(crate) fn compute_fresh_cow_temp_plan(
         val_ty_names,
         &cow_def_site,
         escaping_locals,
+        meta,
         &mut plan,
     );
 
@@ -1412,6 +1413,8 @@ pub(crate) fn populate_graph_enum_descriptors(
             if let Some(elem) = extract_generic_arg(&cur, "List", 0) {
                 stack.push(elem.trim().to_string());
             } else if let Some(elem) = extract_generic_arg(&cur, "Channel", 0) {
+                stack.push(elem.trim().to_string());
+            } else if let Some(elem) = extract_generic_arg(&cur, "Cell", 0) {
                 stack.push(elem.trim().to_string());
             } else if let Some(elems) = extract_tuple_elem_types(&cur) {
                 for et in elems {

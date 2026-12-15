@@ -999,6 +999,12 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                     emit_cow_rc_inc(&mut body_out, &mut extern_decls, &rco, recv_tn, flat_pod_enabled, opts.meta.as_ref());
                                     if !msig.callee_owns_cow_param(0)
                                         && super::validate::is_cow_rc_ty(recv_tn, flat_pod_enabled, opts.meta.as_ref())
+                                        && (!(msig.param_returns_raw_ptr(0) || msig.param_escapes_raw_ptr(0))
+                                            || !super::field_borrow_promote::method_arg_aliases_call_inout(
+                                                msig, *receiver, *receiver, args, inout_slot.as_deref(),
+                                                inout_field.as_ref().map(|(s, f)| (s.as_str(), f.as_str())),
+                                                &wb_map, val_local_origin, val_field_origin, true,
+                                            ))
                                     {
                                         post_call_alias_cow_drops.push(*receiver);
                                     }
@@ -1176,6 +1182,11 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                     );
                                     if !msig.callee_owns_cow_param(pidx)
                                         && super::validate::is_cow_rc_ty(atn, flat_pod_enabled, opts.meta.as_ref())
+                                        && (!(msig.param_returns_raw_ptr(pidx) || msig.param_escapes_raw_ptr(pidx))
+                                            || !super::field_borrow_promote::method_arg_aliases_call_inout(
+                                                msig, *a, *receiver, args, inout_slot.as_deref(), io_f,
+                                                &wb_map, val_local_origin, val_field_origin, true,
+                                            ))
                                     {
                                         post_call_alias_cow_drops.push(*a);
                                     }

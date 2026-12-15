@@ -244,8 +244,9 @@ pub fn emit_kir_from_mir(
     let mut record_drop_graph = RecordDropGraph::build(opts.meta.as_ref(), &flat_pod_enabled, &layouts, &unboxed_scalar_records);
     super::rc_cleanup::populate_graph_enum_descriptors(&mut record_drop_graph, &inferred_funcs, &sigs, &layouts, &flat_pod_enabled, &unboxed_scalar_records, opts.meta.as_ref());
     let record_drop_graph = record_drop_graph;
-    let mut needed_rec_drop_helpers: BTreeSet<String> = BTreeSet::new();
-    let mut needed_rec_freeze_helpers: BTreeSet<String> = BTreeSet::new();
+    let (mut needed_rec_drop_helpers, mut needed_rec_freeze_helpers) =
+        (BTreeSet::<String>::new(), BTreeSet::<String>::new());
+    let mut custom_taut_drops = super::closure_rc::CustomTautObjDropRegistry::default();
     let mut extern_decls: BTreeMap<String, String> = BTreeMap::new();
     let mut microkernels = MicrokernelSet::default();
     let mut data_blobs: Vec<(String, Vec<u8>)> = Vec::new();
@@ -256,11 +257,8 @@ pub fn emit_kir_from_mir(
     let mut enum_tag_blob_cache: BTreeMap<i64, String> = BTreeMap::new();
     let mut body_out = String::with_capacity(mir.functions.len().saturating_mul(2048));
     let mut emitted_fns = Vec::new();
-    let mut nsw_ops = 0usize;
-    let mut ovf_ops = 0usize;
-    let mut tailcalls = 0usize;
-    let mut switches = 0usize;
-    let mut precond_assumes = 0usize;
+    let (mut nsw_ops, mut ovf_ops, mut tailcalls, mut switches, mut precond_assumes) =
+        (0usize, 0usize, 0usize, 0usize, 0usize);
 
     for (f_idx, f) in funcs.iter().enumerate() {
         let sig = sigs[&f.name].clone();
@@ -517,6 +515,7 @@ pub fn emit_kir_from_mir(
         if first_bb_is_targeted {
             exit_free_lists.clear();
         }
+        let closure_cell_caps = super::closure_rc::compute_closure_or_cell_captured_vals(f);
         let (escaped_vals, call_passed_vals) = if uses_taut_rt {
             compute_escaped_vals(
                 f, &sigs, &val_ty_names, &local_ty_names,
@@ -578,7 +577,8 @@ pub fn emit_kir_from_mir(
                         Some(*dst)
                     }
                     MirInst::AllocRecord { dst, record, stack_promoted, .. }
-                        if (!escaped_vals.contains(dst) || *stack_promoted)
+                        if (!escaped_vals.contains(dst)
+                            || (*stack_promoted && !closure_cell_caps.contains(dst)))
                             && record_drop_graph.is_flat_shell_record(Some(record.as_str())) =>
                     {
                         Some(*dst)
@@ -1013,7 +1013,8 @@ pub fn emit_kir_from_mir(
                     };
                     match inst {
                         MirInst::AllocRecord { dst, record, fields, stack_promoted, .. }
-                            if (!escaped_vals.contains(dst) || *stack_promoted)
+                            if (!escaped_vals.contains(dst)
+                                || (*stack_promoted && !closure_cell_caps.contains(dst)))
                                 && !is_unboxed_scalar_rec(record, &unboxed_scalar_records)
                                 && !inline_pod_plan.inline_alloc_fields.contains_key(dst) =>
                         {
@@ -2013,6 +2014,7 @@ pub fn emit_kir_from_mir(
                             rec_rc: &rec_rc,
                             needed_rec_drop_helpers: &mut needed_rec_drop_helpers,
                             needed_rec_freeze_helpers: &mut needed_rec_freeze_helpers,
+                            custom_taut_drops: &mut custom_taut_drops,
                             unboxed_scalar_records: &unboxed_scalar_records,
                             borrowed_flat_loads: &borrowed_flat_loads,
                             borrowed_flat_field_targets: &borrowed_flat_field_targets,
@@ -2174,6 +2176,7 @@ pub fn emit_kir_from_mir(
     // and flat `List[Enum]` data tables BEFORE assembling module header.
     flat_enums.emit_data_blobs(&mut data_blobs);
     record_drop_graph.emit_needed_helpers(&needed_rec_drop_helpers, &mut extern_decls, &mut body_out);
+    custom_taut_drops.emit_definitions(&mut extern_decls, &mut body_out);
     record_drop_graph.emit_needed_freeze_helpers(&needed_rec_freeze_helpers, &mut extern_decls, &mut body_out);
     microkernels.emit_definitions(&mut extern_decls, &mut body_out);
     super::kir_bridge::emit_needed_kir_bridge_helpers(&mut extern_decls, &mut body_out);

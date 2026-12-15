@@ -1100,10 +1100,108 @@ pub(crate) fn promote_conflicting_cow_field_loads(
     }
 }
 
+/// Trace `v` through nested `val_field_origin` chains (up to 16 hops) to its root local name.
+pub(crate) fn root_local_origin<'a>(
+    v: MirVal,
+    val_local_origin: &'a BTreeMap<MirVal, String>,
+    val_field_origin: &BTreeMap<MirVal, (MirVal, String)>,
+) -> Option<&'a str> {
+    let mut cur = v;
+    for _ in 0..16 {
+        if let Some(ln) = val_local_origin.get(&cur) {
+            return Some(ln.as_str());
+        }
+        if let Some((parent, _)) = val_field_origin.get(&cur) {
+            cur = *parent;
+        } else {
+            break;
+        }
+    }
+    None
+}
+
+/// True iff argument `a` may alias an `inout` parameter of a direct `Call` (`DEF-175` P0-2).
+/// When `fail_closed_untraced` is true and the call has `inout` parameters, values whose root
+/// local cannot be traced (e.g. `LoadIndex` `xs[0]` passed alongside `inout xs`) conservatively
+/// return `true` so raw-ptr-returning calls never drop an aliased element prematurely.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn call_arg_aliases_call_inout(
+    csig: &super::types::FnSig,
+    a: MirVal,
+    args: &[MirVal],
+    wb_map: Option<&BTreeMap<usize, String>>,
+    val_local_origin: &BTreeMap<MirVal, String>,
+    val_field_origin: &BTreeMap<MirVal, (MirVal, String)>,
+    fail_closed_untraced: bool,
+) -> bool {
+    if csig.inout_indices.is_empty() {
+        return false;
+    }
+    let mut inout_locals: Vec<&str> = Vec::new();
+    for &ii_idx in &csig.inout_indices {
+        if let Some(sn) = wb_map.and_then(|m| m.get(&ii_idx)) {
+            inout_locals.push(sn.as_str());
+        } else if let Some(av) = args.get(ii_idx)
+            && let Some(ln) = root_local_origin(*av, val_local_origin, val_field_origin)
+        {
+            inout_locals.push(ln);
+        }
+    }
+    match root_local_origin(a, val_local_origin, val_field_origin) {
+        Some(ln) => inout_locals.contains(&ln),
+        None => fail_closed_untraced,
+    }
+}
+
+/// True iff argument `a` (receiver or explicit arg) may alias an `inout` parameter of a
+/// `MethodCall` (`DEF-175` P0-2).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn method_arg_aliases_call_inout(
+    msig: &super::types::FnSig,
+    a: MirVal,
+    receiver: MirVal,
+    args: &[MirVal],
+    inout_slot: Option<&str>,
+    inout_field: Option<(&str, &str)>,
+    wb_map: &BTreeMap<usize, String>,
+    val_local_origin: &BTreeMap<MirVal, String>,
+    val_field_origin: &BTreeMap<MirVal, (MirVal, String)>,
+    fail_closed_untraced: bool,
+) -> bool {
+    if msig.inout_indices.is_empty() {
+        return false;
+    }
+    let mut inout_locals: Vec<&str> = Vec::new();
+    if msig.inout_indices.contains(&0) {
+        if let Some(sn) = inout_slot {
+            inout_locals.push(sn);
+        } else if let Some((sn, _)) = inout_field {
+            inout_locals.push(sn);
+        } else if let Some(ln) = root_local_origin(receiver, val_local_origin, val_field_origin) {
+            inout_locals.push(ln);
+        }
+    }
+    for &ii_idx in &msig.inout_indices {
+        if ii_idx == 0 {
+            continue;
+        }
+        if let Some(sn) = wb_map.get(&ii_idx) {
+            inout_locals.push(sn.as_str());
+        } else if let Some(av) = args.get(ii_idx - 1)
+            && let Some(ln) = root_local_origin(*av, val_local_origin, val_field_origin)
+        {
+            inout_locals.push(ln);
+        }
+    }
+    match root_local_origin(a, val_local_origin, val_field_origin) {
+        Some(ln) => inout_locals.contains(&ln),
+        None => fail_closed_untraced,
+    }
+}
+
 /// Returns `true` iff local `lname` may be mutated or address-taken on any CFG path strictly
-/// between `(start_bb, start_ii)` and `(end_bb, end_ii)`. Used by `validate.rs` so field-RMW
-/// `push`/`bytes_set` optimizations never treat a stale pre-mutation `FieldLoad` as the live
-/// field of `lname` (e.g. `s.items.push(mutate_s(s))`).
+/// between `(start_bb, start_ii)` and `(end_bb, end_ii)` — OR if `lname` has its address taken
+/// anywhere in `f` (`AddrOfLocal`) and an intervening call or pointer write occurs (`DEF-176` P1-3).
 pub(crate) fn local_mutated_between_cfg(
     f: &MirFunction,
     lname: &str,
@@ -1111,28 +1209,46 @@ pub(crate) fn local_mutated_between_cfg(
     start_ii: usize,
     end_bb: BlockId,
     end_ii: usize,
+    val_local_origin: &BTreeMap<MirVal, String>,
+    val_field_origin: &BTreeMap<MirVal, (MirVal, String)>,
 ) -> bool {
+    let local_addr_taken = f.blocks.iter().any(|bb| {
+        bb.insts.iter().any(|i| match i {
+            MirInst::AddrOfLocal { name, .. } => name == lname,
+            MirInst::Call { callee, args, .. }
+                if matches!(callee.as_str(), "ptr_of" | "mut_ptr_of") =>
+            {
+                args.iter()
+                    .any(|a| root_local_origin(*a, val_local_origin, val_field_origin) == Some(lname))
+            }
+            _ => false,
+        })
+    });
     let inst_mutates = |inst: &MirInst| -> bool {
         match inst {
             MirInst::StoreLocal { name, .. }
             | MirInst::AddrOfLocal { name, .. }
             | MirInst::StoreIndex { target: name, .. } => name == lname,
+            MirInst::MemStore { .. } => local_addr_taken,
             MirInst::MethodCall {
                 dst,
                 inout_slot,
                 inout_field,
                 ..
             } => {
-                inout_slot.as_deref() == Some(lname)
+                local_addr_taken
+                    || inout_slot.as_deref() == Some(lname)
                     || inout_field.as_ref().is_some_and(|(s, _)| s == lname)
                     || f.call_inout_writebacks
                         .get(dst)
                         .is_some_and(|ps| ps.iter().any(|(_, s)| s == lname))
             }
-            MirInst::Call { dst, .. } => f
-                .call_inout_writebacks
-                .get(dst)
-                .is_some_and(|ps| ps.iter().any(|(_, s)| s == lname)),
+            MirInst::Call { dst, .. } => {
+                local_addr_taken
+                    || f.call_inout_writebacks
+                        .get(dst)
+                        .is_some_and(|ps| ps.iter().any(|(_, s)| s == lname))
+            }
             _ => false,
         }
     };

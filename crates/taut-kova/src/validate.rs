@@ -940,10 +940,16 @@ pub(crate) fn compute_mvs_cow_info(
                             let target_is_unique_rec = val_local_origin
                                 .get(ftarget)
                                 .is_some_and(|ln| unique_local_records.contains(ln));
-                            let no_intervening_mut = val_local_origin.get(ftarget).is_none_or(|ln| {
+                            let no_intervening_mut = super::field_borrow_promote::root_local_origin(
+                                *ftarget,
+                                val_local_origin,
+                                val_field_origin,
+                            )
+                            .is_some_and(|ln| {
                                 fl_defs.get(&args[0]).is_some_and(|&(fl_bb, fl_ii)| {
                                     !super::field_borrow_promote::local_mutated_between_cfg(
-                                        f, ln, fl_bb, fl_ii, bb.id, ii,
+                                        f, ln, fl_bb, fl_ii, bb.id, ii, val_local_origin,
+                                        val_field_origin,
                                     )
                                 })
                             });

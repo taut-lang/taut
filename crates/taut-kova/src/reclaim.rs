@@ -921,19 +921,30 @@ pub(crate) fn compute_params_non_escaping_ro(
                                         .iter()
                                         .all(|&ai| builtin_arg_is_non_escaping_ro(callee, ai))
                                     {
-                                    } else if let Some((_, eret)) =
+                                    } else if let Some((eparams, eret)) =
                                         meta.and_then(|m| m.extern_fns.get(callee))
                                     {
                                         mutated_or_escaped = true;
-                                        if eret.as_deref().is_some_and(|r| {
-                                            matches!(strip_type_generics(r).as_str(), "Ptr" | "MutPtr" | "CStr")
-                                        }) && tainted_idxs.iter().any(|&ai| tainted_raw_ptrs.contains(&args[ai])) {
-                                            tchanged |= tainted_raw_ptrs.insert(*dst) | tainted_vals.insert(*dst);
+                                        if tainted_idxs.iter().any(|&ai| tainted_raw_ptrs.contains(&args[ai])) {
+                                            if eret.as_deref().is_some_and(|r| {
+                                                matches!(strip_type_generics(r).as_str(), "Ptr" | "MutPtr" | "CStr")
+                                            }) {
+                                                tchanged |= tainted_raw_ptrs.insert(*dst) | tainted_vals.insert(*dst);
+                                            }
+                                            if super::types::extern_c_call_escapes_raw_ptr(
+                                                eparams,
+                                                eret.as_deref(),
+                                                args,
+                                                val_ty_names,
+                                                meta,
+                                            ) {
+                                                raw_ptr_escaped_non_ret = true;
+                                            }
                                         }
-                                        if shell_only { break 'scan; }
+                                        if shell_only || (returns_raw_ptr && raw_ptr_escaped_non_ret) { break 'scan; }
                                     } else if !shell_only
                                         && callee == "__call_closure"
-                                        && is_std_ffi_scoped_view_fn(&f.name)
+                                        && is_std_ffi_scoped_view_fn(&f.name, sigs.get(&f.name), meta)
                                     {
                                         mutated_or_escaped = true;
                                     } else {
@@ -1117,19 +1128,15 @@ pub(crate) fn call_arg_is_non_escaping_ro(
     if !csig.param_is_non_escaping_ro(param_idx) && !csig.param_pure_returns_raw_ptr(param_idx) {
         return false;
     }
-    let mut inout_locals: Vec<&str> = Vec::new();
-    for &ii_idx in &csig.inout_indices {
-        if let Some(av) = args.get(ii_idx) {
-            if let Some(ln) = val_local_origin.get(av) {
-                inout_locals.push(ln.as_str());
-            } else if let Some((ft, _)) = val_field_origin.get(av)
-                && let Some(ln) = val_local_origin.get(ft)
-            {
-                inout_locals.push(ln.as_str());
-            }
-        }
-    }
-    !call_arg_aliases_inout(a, &inout_locals, val_local_origin, val_field_origin)
+    !super::field_borrow_promote::call_arg_aliases_call_inout(
+        csig,
+        a,
+        args,
+        None,
+        val_local_origin,
+        val_field_origin,
+        false,
+    )
 }
 
 /// True if argument `a` at parameter index `param_idx` of `msig` (`MethodCall`) can safely omit
@@ -1156,61 +1163,18 @@ pub(crate) fn method_arg_is_non_escaping_ro(
     if !msig.param_is_non_escaping_ro(param_idx) && !msig.param_pure_returns_raw_ptr(param_idx) {
         return false;
     }
-    let mut inout_locals: Vec<&str> = Vec::new();
-    if msig.inout_indices.contains(&0) {
-        if let Some(sn) = inout_slot {
-            inout_locals.push(sn);
-        } else if let Some((sn, _)) = inout_field {
-            inout_locals.push(sn);
-        } else if let Some(ln) = val_local_origin.get(&receiver) {
-            inout_locals.push(ln.as_str());
-        } else if let Some((ft, _)) = val_field_origin.get(&receiver)
-            && let Some(ln) = val_local_origin.get(ft)
-        {
-            inout_locals.push(ln.as_str());
-        }
-    }
-    for &ii_idx in &msig.inout_indices {
-        if ii_idx == 0 {
-            continue;
-        }
-        if let Some(sn) = wb_map.get(&ii_idx) {
-            inout_locals.push(sn.as_str());
-        } else if let Some(av) = args.get(ii_idx - 1) {
-            if let Some(ln) = val_local_origin.get(av) {
-                inout_locals.push(ln.as_str());
-            } else if let Some((ft, _)) = val_field_origin.get(av)
-                && let Some(ln) = val_local_origin.get(ft)
-            {
-                inout_locals.push(ln.as_str());
-            }
-        }
-    }
-    !call_arg_aliases_inout(a, &inout_locals, val_local_origin, val_field_origin)
-}
-
-/// True if argument `a` may alias an `inout` receiver/argument of the same call.
-pub(crate) fn call_arg_aliases_inout(
-    a: MirVal,
-    inout_locals: &[&str],
-    val_local_origin: &BTreeMap<MirVal, String>,
-    val_field_origin: &BTreeMap<MirVal, (MirVal, String)>,
-) -> bool {
-    if inout_locals.is_empty() {
-        return false;
-    }
-    if let Some(ln) = val_local_origin.get(&a)
-        && inout_locals.contains(&ln.as_str())
-    {
-        return true;
-    }
-    if let Some((parent, _)) = val_field_origin.get(&a)
-        && let Some(pln) = val_local_origin.get(parent)
-        && inout_locals.contains(&pln.as_str())
-    {
-        return true;
-    }
-    false
+    !super::field_borrow_promote::method_arg_aliases_call_inout(
+        msig,
+        a,
+        receiver,
+        args,
+        inout_slot,
+        inout_field,
+        wb_map,
+        val_local_origin,
+        val_field_origin,
+        false,
+    )
 }
 
 pub(crate) use super::borrow_release::{block_always_traps, compute_reachable_block_ids};

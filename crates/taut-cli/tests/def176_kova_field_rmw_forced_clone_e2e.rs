@@ -235,6 +235,31 @@ fn test_def176_intervening_inout_mutation_inside_push_arg() {
     assert st.items[2].val == 500 && st.items[3].val == 5
     assert len(st.flags) == 3
 }
+
+fn make_item_reading_ptr(sp MutPtr[State], k Int) Item {
+    discard sp
+    Item { name = "ptr_" ++ k.to_s(), flag = true, val = k * 11 }
+}
+
+fn push_after_mut_ptr_of(inout st State, k Int) Int {
+    let sp = unsafe { MutPtr.of(st) }
+    st.items.push(make_item_reading_ptr(sp, k))
+    len(st.items)
+}
+
+@test
+fn test_def176_p1_3_addr_of_escaping_local_push() {
+    var st = State {
+        items = [Item { name = "base", flag = false, val = 1 }],
+        by_name = collections.Map[Text, Int].new(),
+        tag = "esc",
+        flags = [true],
+    }
+    let snap = st
+    assert push_after_mut_ptr_of(st, 7) == 2
+    assert st.items[1].val == 77 && st.items[1].name == "ptr_7"
+    assert len(snap.items) == 1 && snap.items[0].val == 1
+}
 "#;
     fs::write(&src_path, src).expect("write def176_test.taut");
 
@@ -263,8 +288,8 @@ fn test_def176_intervening_inout_mutation_inside_push_arg() {
             "DEF-176 failed on backend={backend} opt={opt}:\nstdout:\n{stdout}\nstderr:\n{stderr}"
         );
         assert!(
-            stdout.contains("3 passed; 0 failed"),
-            "DEF-176 expected 3 passed on backend={backend} opt={opt}:\n{stdout}"
+            stdout.contains("4 passed; 0 failed"),
+            "DEF-176 expected 4 passed on backend={backend} opt={opt}:\n{stdout}"
         );
         for line in stdout.lines().filter(|l| l.contains("test test_def176_")) {
             assert!(

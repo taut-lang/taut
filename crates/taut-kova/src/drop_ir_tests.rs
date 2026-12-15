@@ -797,10 +797,21 @@ pub fn exercise_closure_and_extern(n Int) Int {
     let ex_end = ex_rest.find("\n}\n").unwrap_or(ex_rest.len());
     let ex_body = &ex_rest[..ex_end];
     assert!(
-        ex_body.contains("call.ptr<as0> @kova_taut_closure_alloc(")
+        ex_body.contains("call.ptr<as0> @kova_taut_closure_alloc_tagged(")
+            && ex_body.contains("@__kova_drop_clo_0")
             && ex_body.contains("const.i64 32")
             && ex_body.contains("call.void @kova_taut_rc_dec("),
-        "DEF-175: closure must write rc_mask (+32) and be dropped via @kova_taut_rc_dec:\n{ex_body}"
+        "DEF-175: closure capturing `Pair` + `Text` must allocate tagged closure with `@__kova_drop_clo_0`, write rc_mask (+32) for `Text`, and drop via @kova_taut_rc_dec:\n{ex_body}"
+    );
+    assert!(
+        !ex_body.contains("%aggraw_"),
+        "DEF-175: record `Pair` captured by closure MUST NOT be stack-promoted into `agg_slots`:\n{ex_body}"
+    );
+    assert!(
+        kir.kir_text.contains("fn @__kova_drop_clo_0(i64) -> (i64) cc(c)")
+            && kir.kir_text.contains("call.void @__kova_drop_flat_shell("),
+        "DEF-175: generated `@__kova_drop_clo_0` must drop captured `Pair` via `@__kova_drop_flat_shell`:\n{}",
+        kir.kir_text
     );
 
     let cl_start = kir
@@ -886,4 +897,211 @@ pub fn push_with_live_borrow(inout s State, idx Int, cond Bool) Int {
             "DEF-176: expected unconditional `@kova_taut_rc_inc` before list push:\n{body}"
         );
     }
+}
+
+#[test]
+fn def175_def176_r2_p0_p1_soundness_unit_gates() {
+    // Verifies:
+    // 1. P0-1: `fn(Int) Text` return type inferred & dropped in `apply_len`; `fn(Bytes) Ptr[UInt8]`
+    //    and `fn(MutPtr[Int], Bytes) Int` fail closed and do NOT prematurely drop `Bytes`.
+    // 2. P0-3: User-defined `fn with_bytes_slice` outside `std/ffi/ffi.taut` is NOT in
+    //    `meta.std_ffi_scoped_view_fns` and MUST NOT drop its `Bytes` arg inside `with_bytes_slice`.
+    // 3. P1-1: `extern "C"` with `MutPtr` out-param sets `raw_ptr_escaped_non_ret` (no premature drop).
+    // 4. P1-2: Closure & `Cell` capturing `List[Item]` emit `@kova_taut_{closure,cell}_alloc_tagged`
+    //    with `@__kova_drop_{clo,cell}_*` delegating to `@__kova_drop_list_Item`.
+    // 5. P1-3: `AddrOfLocal` before `FieldLoad` prevents field-RMW guard on intervening call.
+    let src = r#"
+record Item {
+    name Text
+    val Int
+}
+
+record Holder {
+    items List[Item]
+    tag Int
+}
+
+extern "C" fn c_stash_ptr(slot MutPtr[Int], p Ptr[UInt8]) Int
+
+pub fn apply_len(f fn(Int) Text, x Int) Int {
+    len(f(x))
+}
+
+pub fn read_via_fn(f fn(Bytes) Ptr[UInt8]) Int {
+    let p = f(bytes_filled(8, 77))
+    unsafe { ptr_read(p) as Int }
+}
+
+pub fn stash_via_fn(f fn(MutPtr[Int], Bytes) Int, slot MutPtr[Int]) Int {
+    discard f(slot, bytes_filled(8, 66))
+    unsafe { ptr_read(ptr_read(slot as Ptr[Int]) as Ptr[UInt8]) as Int }
+}
+
+pub fn with_bytes_slice(b Bytes, f fn(Ptr[UInt8], Int) Ptr[UInt8]) Ptr[UInt8] {
+    f(bytes_ptr(b), len(b))
+}
+
+pub fn c_stash_wrapper(slot MutPtr[Int], b Bytes) Int {
+    unsafe { c_stash_ptr(slot, bytes_ptr(b)) }
+}
+
+pub fn capture_list_and_cell(n Int) Int {
+    let xs List[Item] = [Item { name = "a_" ++ int_to_text(n), val = n }]
+    var mut_xs List[Item] = [Item { name = "b_" ++ int_to_text(n), val = n + 1 }]
+    let f = |k Int| {
+        mut_xs = [Item { name = "c_" ++ int_to_text(k), val = k }]
+        len(xs) + len(mut_xs)
+    }
+    f(n + 2)
+}
+
+fn touch_ptr(p MutPtr[Holder]) Item {
+    discard p
+    Item { name = "z", val = 1 }
+}
+
+pub fn push_after_addr_of(inout h Holder) Int {
+    let sp = unsafe { mut_ptr_of(h) }
+    h.items.push(touch_ptr(sp))
+    len(h.items)
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse R2 soundness unit test");
+    let rep = taut_verify::check_program(&prog);
+    assert!(rep.ok, "R2 soundness verify failed: {:?}", rep.diagnostics);
+    let (mir, meta) =
+        crate::prepare_ssa_mir_and_meta_for_kova(&prog, &rep, None).expect("prep R2 MIR");
+    assert!(
+        !meta.std_ffi_scoped_view_fns.contains("with_bytes_slice"),
+        "P0-3: user-defined `with_bytes_slice` MUST NOT be registered in std_ffi_scoped_view_fns"
+    );
+    let kir = crate::emit_kir_from_mir(
+        &mir,
+        &crate::KirEmitOptions {
+            module_name: "r2_soundness_gates".into(),
+            meta: Some(meta),
+            ..crate::KirEmitOptions::default()
+        },
+    )
+    .expect("R2 KIR emit");
+
+    let fn_body = |name: &str| -> &str {
+        let marker = format!("fn @taut_fn_{name}(");
+        let start = kir
+            .kir_text
+            .find(&marker)
+            .unwrap_or_else(|| panic!("missing `{marker}` in KIR"));
+        let rest = &kir.kir_text[start..];
+        let end = rest.find("\n}\n").unwrap_or(rest.len());
+        &rest[..end]
+    };
+
+    // P0-1: `apply_len` must drop the returned `Text` via `@kova_taut_rc_dec`.
+    let apply_body = fn_body("apply_len");
+    assert!(
+        apply_body.contains("call.void @kova_taut_rc_dec("),
+        "P0-1: apply_len(fn(Int) Text) must drop returned Text:\n{apply_body}"
+    );
+    // P0-1: `read_via_fn` and `stash_via_fn` MUST NOT drop `Bytes` right after `call_indirect` before reading!
+    for fname in ["read_via_fn", "stash_via_fn"] {
+        let b = fn_body(fname);
+        let ci = b.find("call_indirect.").expect("expected call_indirect");
+        let after_ci = &b[ci..];
+        assert!(
+            !after_ci.contains("call.void @kova_taut_rc_dec("),
+            "P0-1: `{fname}` MUST NOT prematurely drop Bytes argument:\n{b}"
+        );
+    }
+    // P0-3: user `with_bytes_slice` MUST NOT drop `b`!
+    let wbs_body = fn_body("with_bytes_slice");
+    assert!(
+        !wbs_body.contains("call.void @kova_taut_rc_dec("),
+        "P0-3: user-defined `with_bytes_slice` returning Ptr MUST NOT drop `b`:\n{wbs_body}"
+    );
+    // P1-1: `c_stash_wrapper` (extern "C" with MutPtr) MUST NOT drop `b`!
+    let csw_body = fn_body("c_stash_wrapper");
+    assert!(
+        !csw_body.contains("call.void @kova_taut_rc_dec("),
+        "P1-1: extern \"C\" wrapper with MutPtr out-param MUST NOT drop `b`:\n{csw_body}"
+    );
+    // P1-2: `capture_list_and_cell` emits tagged closure + tagged cell delegating to `@__kova_drop_list_Item`.
+    let clc_body = fn_body("capture_list_and_cell");
+    assert!(
+        clc_body.contains("@kova_taut_closure_alloc_tagged(")
+            && clc_body.contains("@kova_taut_cell_alloc_tagged("),
+        "P1-2: expected tagged closure & tagged cell allocation:\n{clc_body}"
+    );
+    assert!(
+        kir.kir_text.contains("@__kova_drop_list_Item("),
+        "P1-2: expected `@__kova_drop_list_Item` in generated closure/cell destructors"
+    );
+    // P1-3: `push_after_addr_of` MUST NOT use `@kova_taut_rc_inc_if_rec_shared` when `AddrOfLocal` escaped `h`!
+    let paa_body = fn_body("push_after_addr_of");
+    assert!(
+        !paa_body.contains("@kova_taut_rc_inc_if_rec_shared("),
+        "P1-3: `AddrOfLocal` on `h` MUST disable field-RMW guard across intervening call:\n{paa_body}"
+    );
+
+    // P0-2: Direct MIR test of `get_ptr_and_replace(owner, inout owner)` where arg 0 aliases
+    // the `inout` param AND callee returns a raw ptr derived from arg 0: MUST NOT emit
+    // `@kova_taut_rc_dec` immediately after `call.ptr<as0> @taut_fn_get_ptr_and_replace`!
+    let p02_src = r#"
+pub fn get_ptr_and_replace(b Bytes, inout owner Bytes) Ptr[UInt8] {
+    owner = bytes_filled(4, 0)
+    bytes_ptr(b)
+}
+pub fn caller_placeholder() Int {
+    var owner = bytes_filled(8, 77)
+    let alias = bytes_filled(8, 55)
+    let p = get_ptr_and_replace(alias, owner)
+    unsafe { ptr_read(p) as Int }
+}
+"#;
+    let p02_prog = taut_syntax::parse(p02_src).expect("parse P0-2 test");
+    let p02_rep = taut_verify::check_program(&p02_prog);
+    assert!(p02_rep.ok, "P0-2 verify failed: {:?}", p02_rep.diagnostics);
+    let (mut p02_mir, p02_meta) =
+        crate::prepare_ssa_mir_and_meta_for_kova(&p02_prog, &p02_rep, None).expect("prep P0-2 MIR");
+    // Rewrite `LoadLocal { name: "alias" }` -> `LoadLocal { name: "owner" }` in `caller_placeholder`
+    // so arg 0 directly aliases `inout` arg 1 (`owner`) at MIR level!
+    for f in &mut p02_mir.functions {
+        if f.name == "caller_placeholder" {
+            for bb in &mut f.blocks {
+                for inst in &mut bb.insts {
+                    if let taut_mir::MirInst::LoadLocal { name, .. } = inst
+                        && name == "alias"
+                    {
+                        *name = "owner".to_string();
+                    }
+                }
+            }
+        }
+    }
+    let p02_kir = crate::emit_kir_from_mir(
+        &p02_mir,
+        &crate::KirEmitOptions {
+            module_name: "p02_inout_alias_raw_ptr".into(),
+            meta: Some(p02_meta),
+            ..crate::KirEmitOptions::default()
+        },
+    )
+    .expect("P0-2 KIR emit");
+    let cp_start = p02_kir
+        .kir_text
+        .find("fn @taut_fn_caller_placeholder(")
+        .expect("missing caller_placeholder");
+    let cp_rest = &p02_kir.kir_text[cp_start..];
+    let cp_body = &cp_rest[..cp_rest.find("\n}\n").unwrap_or(cp_rest.len())];
+    let call_pos = cp_body
+        .find("@taut_fn_get_ptr_and_replace(")
+        .expect("missing call to get_ptr_and_replace");
+    let read_pos = cp_body
+        .find("load.i8")
+        .or_else(|| cp_body.find("@kova_taut_ptr_read_u8("))
+        .expect("missing pointer read after get_ptr_and_replace");
+    let between = &cp_body[call_pos..read_pos];
+    assert!(
+        !between.contains("call.void @kova_taut_rc_dec("),
+        "P0-2: MUST NOT emit post-call `@kova_taut_rc_dec` between `get_ptr_and_replace(owner, owner)` and pointer dereference:\n{cp_body}"
+    );
 }
