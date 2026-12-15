@@ -1298,31 +1298,36 @@ pub(crate) fn build_kova_perceus_plan(
                             || load_local_of
                                 .get(a)
                                 .is_some_and(|ln| wb_locals.contains(ln.as_str()));
+                        let unsafe_raw = sigs
+                            .get(callee)
+                            .is_some_and(|csig| csig.param_unsafe_raw_ptr(ai));
                         let rec_borrowed = !is_inout_a
+                            && !unsafe_raw
                             && is_rec_enum_arg(*a)
                             && (!is_consuming_builtin(callee) || is_flat_val_copy_push);
                         let is_non_consuming_builtin_arg =
                             (matches!(callee.as_str(), "list_filled" | "List.filled") && ai == 1)
-                                || matches!(
-                                    super::borrow_release::classify_borrow_inst(inst),
-                                    Some(super::borrow_release::BorrowInstKind::RawPtrDerive {
-                                        parent,
-                                        ..
-                                    }) if parent == *a
-                                );
-                        let ro = is_readonly_builtin_name(callee)
-                            || super::reclaim::builtin_arg_is_non_escaping_ro(callee, ai)
-                            || is_non_consuming_builtin_arg
-                            || (is_flat_val_copy_push && ai == 1)
-                            || rec_borrowed
-                            || (!is_inout_a
-                                && sigs.get(callee).is_some_and(|csig| {
-                                    !csig.param_unsafe_raw_ptr(ai)
-                                        && (csig.uses_borrowed_cow_params
+                                || (!sigs.contains_key(callee)
+                                    && matches!(
+                                        super::borrow_release::classify_borrow_inst(inst),
+                                        Some(super::borrow_release::BorrowInstKind::RawPtrDerive {
+                                            parent,
+                                            ..
+                                        }) if parent == *a
+                                    ));
+                        let ro = !unsafe_raw
+                            && (is_readonly_builtin_name(callee)
+                                || super::reclaim::builtin_arg_is_non_escaping_ro(callee, ai)
+                                || is_non_consuming_builtin_arg
+                                || (is_flat_val_copy_push && ai == 1)
+                                || rec_borrowed
+                                || (!is_inout_a
+                                    && sigs.get(callee).is_some_and(|csig| {
+                                        csig.uses_borrowed_cow_params
                                             || super::validate::is_non_escaping_readonly_sig(csig)
                                             || csig.param_is_non_escaping_ro(ai)
-                                            || csig.param_pure_returns_raw_ptr(ai))
-                                }));
+                                            || csig.param_pure_returns_raw_ptr(ai)
+                                    })));
                         if ro {
                             env.non_escaping_ro_call_args.insert((bb.id, ii, ai));
                         }
@@ -1360,16 +1365,16 @@ pub(crate) fn build_kova_perceus_plan(
                             .get(receiver)
                             .is_some_and(|ln| wb_locals.contains(ln.as_str()));
                     let recv_ro = !recv_is_inout
+                        && !msig.is_some_and(|s| s.param_unsafe_raw_ptr(0))
                         && (is_readonly_method_name(method)
                             || (msig.is_none()
                                 && super::reclaim::builtin_method_arg_is_non_escaping_ro(method, 0))
                             || is_rec_enum_arg(*receiver)
                             || msig.is_some_and(|s| {
-                                !s.param_unsafe_raw_ptr(0)
-                                    && (s.uses_borrowed_cow_params
-                                        || super::validate::is_non_escaping_readonly_sig(s)
-                                        || s.param_is_non_escaping_ro(0)
-                                        || s.param_pure_returns_raw_ptr(0))
+                                s.uses_borrowed_cow_params
+                                    || super::validate::is_non_escaping_readonly_sig(s)
+                                    || s.param_is_non_escaping_ro(0)
+                                    || s.param_pure_returns_raw_ptr(0)
                             }));
                     if recv_ro {
                         env.non_escaping_ro_call_args.insert((bb.id, ii, 0));
@@ -1388,22 +1393,22 @@ pub(crate) fn build_kova_perceus_plan(
                         let rec_borrowed = !arg_is_inout
                             && is_rec_enum_arg(*a)
                             && (method != "push" || is_flat_val_copy_push);
-                        let aro = is_readonly_method_name(method)
-                            || (msig.is_none()
-                                && super::reclaim::builtin_method_arg_is_non_escaping_ro(
-                                    method,
-                                    1 + ai,
-                                ))
-                            || (is_flat_val_copy_push && ai == 0)
-                            || rec_borrowed
-                            || (!arg_is_inout
-                                && msig.is_some_and(|s| {
-                                    !s.param_unsafe_raw_ptr(1 + ai)
-                                        && (s.uses_borrowed_cow_params
+                        let aro = !msig.is_some_and(|s| s.param_unsafe_raw_ptr(1 + ai))
+                            && (is_readonly_method_name(method)
+                                || (msig.is_none()
+                                    && super::reclaim::builtin_method_arg_is_non_escaping_ro(
+                                        method,
+                                        1 + ai,
+                                    ))
+                                || (is_flat_val_copy_push && ai == 0)
+                                || rec_borrowed
+                                || (!arg_is_inout
+                                    && msig.is_some_and(|s| {
+                                        s.uses_borrowed_cow_params
                                             || super::validate::is_non_escaping_readonly_sig(s)
                                             || s.param_is_non_escaping_ro(1 + ai)
-                                            || s.param_pure_returns_raw_ptr(1 + ai))
-                                }));
+                                            || s.param_pure_returns_raw_ptr(1 + ai)
+                                    })));
                         if aro {
                             env.non_escaping_ro_call_args.insert((bb.id, ii, 1 + ai));
                         }

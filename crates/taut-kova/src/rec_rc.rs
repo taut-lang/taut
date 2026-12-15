@@ -843,21 +843,32 @@ pub(crate) fn compute_rec_rc_plan(
                 _ => {}
             }
             // Fail closed if a raw pointer to/from an owned record escapes via `ptr_write`/`write`
-            // or a raw-pointer-escaping callee (in addition to `MirInst::MemStore` handled above).
+            // or a raw-pointer-escaping callee (including passing an owned record or borrowed
+            // sub-record directly to a callee that escapes a derived raw pointer!).
             visit_inst_uses(inst, |u| {
+                let direct_raw_esc = (raw_owned.contains_key(&u)
+                    || borrowed_parents.contains_key(&u))
+                    && super::borrow_release::call_arg_escapes_raw_ptr(
+                        inst,
+                        u,
+                        sigs,
+                        val_ty_names,
+                    );
+                let derived_raw_esc = raw_ptr_derived.contains(&u)
+                    && super::borrow_release::raw_ptr_escapes_in_call(
+                        inst,
+                        u,
+                        sigs,
+                        val_ty_names,
+                    );
                 if super::borrow_release::inst_stores_raw_ptr(inst, u)
-                    || (raw_ptr_derived.contains(&u)
-                        && super::borrow_release::raw_ptr_escapes_in_call(
-                            inst,
-                            u,
-                            sigs,
-                            val_ty_names,
-                        ))
+                    || direct_raw_esc
+                    || derived_raw_esc
                 {
                     if raw_owned.contains_key(&u) {
                         already_handled.insert(u);
                     }
-                    if raw_ptr_derived.contains(&u) {
+                    if raw_ptr_derived.contains(&u) || direct_raw_esc {
                         for anc in collect_owned_ancestors(u) {
                             already_handled.insert(anc);
                         }

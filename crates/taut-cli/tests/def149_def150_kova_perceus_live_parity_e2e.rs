@@ -1231,11 +1231,12 @@ fn test_codex_r3_4_shared_list_extend_empty_src_live_zero() {
     assert items.len() == 2 && items_alias.len() == 2
 }
 
-// 37. Codex R3 #5: `List[Channel[UnitEnum]]` unified allocation/retain/drop agreement -> `live=0`
+// 37. Codex R3 #5: `List[Channel[ScalarEnum]]` (`@ffi.repr(Int32)`) unified allocation/retain/drop -> `live=0`
+@ffi.repr(Int32)
 enum R4TokKind {
-    Ident
-    Number
-    Plus
+    Ident = 0
+    Number = 1
+    Plus = 2
 }
 
 @test
@@ -1474,6 +1475,15 @@ fn memstore_raw_ptr_recover() Int {
     }
 }
 
+record R4RecHolder {
+    buf Bytes
+    tag Text
+}
+
+fn make_rec_holder(v Int) R4RecHolder {
+    R4RecHolder { buf = make_bytes_val(v), tag = "rh_" ++ v.to_s() }
+}
+
 fn store_and_ret_bytes(b Bytes, slot MutPtr[Int]) Ptr[UInt8] {
     let p = b.as_ptr()
     unsafe { slot.write(p as Int) }
@@ -1481,6 +1491,19 @@ fn store_and_ret_bytes(b Bytes, slot MutPtr[Int]) Ptr[UInt8] {
 }
 
 fn store_and_ret_ptr(p Ptr[UInt8], slot MutPtr[Int]) Ptr[UInt8] {
+    unsafe { slot.write(p as Int) }
+    p
+}
+
+// Codex R4 #1: user-defined escaping wrapper ending with `_as_ptr` / `__as_ptr` MUST obey escape mask!
+fn leak__as_ptr(p Ptr[UInt8], slot MutPtr[Int]) Ptr[UInt8] {
+    unsafe { slot.write(p as Int) }
+    p
+}
+
+// Codex R4 #2: owned temporary record passed directly to a wrapper escaping `h.buf.as_ptr()`!
+fn store_rec_bytes_ptr(h R4RecHolder, slot MutPtr[Int]) Ptr[UInt8] {
+    let p = h.buf.as_ptr()
     unsafe { slot.write(p as Int) }
     p
 }
@@ -1502,8 +1525,26 @@ fn escaping_raw_ptr_wrappers_no_uaf() Int {
     let n3 = make_bytes_val(3)
     assert n3.len() == 4
     let v2b = unsafe { (mp2.read() as Ptr[UInt8]).read() as Int }
+
+    var s3 = Bytes.filled(8, 0 as UInt8)
+    let mp3 = unsafe { (s3.as_ptr() as Int) as MutPtr[Int] }
+    let p3 = leak__as_ptr(make_bytes_val(53).as_ptr(), mp3)
+    let v3a = unsafe { p3.read() as Int }
+    let n4 = make_bytes_val(4)
+    assert n4.len() == 4
+    let v3b = unsafe { (mp3.read() as Ptr[UInt8]).read() as Int }
+
+    var s4 = Bytes.filled(8, 0 as UInt8)
+    let mp4 = unsafe { (s4.as_ptr() as Int) as MutPtr[Int] }
+    let p4 = store_rec_bytes_ptr(make_rec_holder(67), mp4)
+    let v4a = unsafe { p4.read() as Int }
+    let n5 = make_rec_holder(5)
+    assert n5.tag == "rh_5"
+    let v4b = unsafe { (mp4.read() as Ptr[UInt8]).read() as Int }
+
     assert v1a == 47 && v1b == 47 && v2a == 83 && v2b == 83
-    v1b + v2b
+    assert v3a == 53 && v3b == 53 && v4a == 67 && v4b == 67
+    v1b + v2b + v3b + v4b
 }
 
 fn loop_carried_raw_ptr_no_uaf() Int {
@@ -1530,7 +1571,7 @@ pub fn main() Int {
     let c = memstore_raw_ptr_recover()
     let d = escaping_raw_ptr_wrappers_no_uaf()
     let e = loop_carried_raw_ptr_no_uaf()
-    assert a == 73 && b == 15 && c == 91 && d == 130 && e == 244
+    assert a == 73 && b == 15 && c == 91 && d == 250 && e == 244
     print(f"r2_raw_ok={a}|{b}|{c}|{d}|{e}")
     0
 }
@@ -1558,18 +1599,24 @@ pub fn main() Int {
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            out.status.success() && stdout.contains("r2_raw_ok=73|15|91|130|244"),
-            "Codex R2/R3 raw-ptr join / MemStore / escaping wrappers / loop-carried / `taut run --opt {opt}` failed:\nstdout={stdout}\nstderr={stderr}"
+            out.status.success() && stdout.contains("r2_raw_ok=73|15|91|250|244"),
+            "Codex R2/R3/R4 raw-ptr join / MemStore / escaping wrappers / loop-carried / `taut run --opt {opt}` failed:\nstdout={stdout}\nstderr={stderr}"
         );
     }
 
-    // Codex R3 #6: `Auto` backend resolving to Kova (no `clang` on PATH + `-- arg`) MUST reject `--opt O1`!
+    // Codex R3 #6 / R4 #4: `Auto` backend resolving to Kova (no `clang` on PATH + `-- arg`,
+    // preserving resolved `KOVA_BIN` for PATH-only installs) MUST reject `--opt O1` with exit code 2!
     let empty_path = dir.join("empty_bin_dir");
     fs::create_dir_all(&empty_path).expect("create empty_bin_dir");
-    let auto_o1 = Command::new(taut_bin())
+    let mut auto_cmd = Command::new(taut_bin());
+    auto_cmd
         .current_dir(&root)
         .env("TAUT_STD_DIR", &std_dir)
-        .env("PATH", &empty_path)
+        .env("PATH", &empty_path);
+    if let Ok(kova_bin) = taut_kova::find_kova_binary() {
+        auto_cmd.env("KOVA_BIN", kova_bin);
+    }
+    let auto_o1 = auto_cmd
         .args([
             "run",
             "--backend",

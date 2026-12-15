@@ -493,40 +493,75 @@ pub(crate) fn is_raw_ptr_param_ty(sig: &FnSig, pi: usize) -> bool {
             ))
 }
 
+/// True iff `inst` passes `u` to a resolved user function/method parameter whose `FnSig` marks
+/// that parameter as raw-pointer-escaping or impure raw-pointer-returning (`param_unsafe_raw_ptr`).
+pub(crate) fn call_arg_escapes_raw_ptr(
+    inst: &MirInst,
+    u: MirVal,
+    sigs: &BTreeMap<String, FnSig>,
+    val_ty_names: &BTreeMap<MirVal, String>,
+) -> bool {
+    match inst {
+        MirInst::Call { callee, args, .. } => sigs.get(callee).is_some_and(|csig| {
+            args.iter()
+                .enumerate()
+                .any(|(ai, &a)| a == u && csig.param_unsafe_raw_ptr(ai))
+        }),
+        MirInst::MethodCall {
+            receiver,
+            method,
+            args,
+            ..
+        } => resolve_method_sig(
+            sigs,
+            val_ty_names.get(receiver).map(String::as_str),
+            method,
+        )
+        .is_some_and(|msig| {
+            (*receiver == u && msig.param_unsafe_raw_ptr(0))
+                || args
+                    .iter()
+                    .enumerate()
+                    .any(|(ai, &a)| a == u && msig.param_unsafe_raw_ptr(1 + ai))
+        }),
+        _ => false,
+    }
+}
+
 /// True iff `inst` passes raw-pointer-derived value `u` to a call/method argument that may escape
-/// the raw pointer (anything other than an explicit pointer op, read-only deref, non-escaping RO
-/// arg, or pure raw-pointer-returning wrapper).
+/// the raw pointer. Resolved `FnSig` escape/RO masks ALWAYS take precedence over name-based
+/// heuristics (preventing user wrappers named `*_as_ptr`/`raw_addr`/`get` from bypassing escapes).
 pub(crate) fn raw_ptr_escapes_in_call(
     inst: &MirInst,
     u: MirVal,
     sigs: &BTreeMap<String, FnSig>,
     val_ty_names: &BTreeMap<MirVal, String>,
 ) -> bool {
-    if inst_is_readonly_raw_ptr_use(inst, u)
-        || matches!(
-            classify_borrow_inst(inst),
-            Some(BorrowInstKind::PtrArithOrCast { .. } | BorrowInstKind::RawPtrDerive { .. })
-        )
-    {
-        return false;
-    }
     match inst {
         MirInst::Call { callee, args, .. } => {
-            let csig_opt = sigs.get(callee);
-            args.iter().enumerate().any(|(ai, &a)| {
-                if a != u {
-                    return false;
-                }
-                let safe = if let Some(csig) = csig_opt {
-                    !csig.inout_indices.contains(&ai)
+            if let Some(csig) = sigs.get(callee) {
+                return args.iter().enumerate().any(|(ai, &a)| {
+                    if a != u {
+                        return false;
+                    }
+                    let safe = !csig.inout_indices.contains(&ai)
                         && !csig.param_unsafe_raw_ptr(ai)
                         && (csig.param_is_non_escaping_ro(ai)
-                            || csig.param_pure_returns_raw_ptr(ai))
-                } else {
-                    builtin_arg_is_non_escaping_ro(callee, ai)
-                };
-                !safe
-            })
+                            || csig.param_pure_returns_raw_ptr(ai));
+                    !safe
+                });
+            }
+            if inst_is_readonly_raw_ptr_use(inst, u)
+                || matches!(
+                    classify_borrow_inst(inst),
+                    Some(BorrowInstKind::PtrArithOrCast { .. } | BorrowInstKind::RawPtrDerive { .. })
+                )
+            {
+                return false;
+            }
+            args.iter()
+                .enumerate()
+                .any(|(ai, &a)| a == u && !builtin_arg_is_non_escaping_ro(callee, ai))
         }
         MirInst::MethodCall {
             receiver,
@@ -536,44 +571,53 @@ pub(crate) fn raw_ptr_escapes_in_call(
             inout_field,
             ..
         } => {
-            if is_readonly_method_name(method) {
-                return false;
-            }
-            let msig = resolve_method_sig(
+            if let Some(s) = resolve_method_sig(
                 sigs,
                 val_ty_names.get(receiver).map(String::as_str),
                 method,
-            );
-            if *receiver == u {
-                let recv_safe = inout_slot.is_none()
-                    && inout_field.is_none()
-                    && if let Some(s) = msig {
-                        !s.inout_indices.contains(&0)
-                            && !s.param_unsafe_raw_ptr(0)
-                            && (s.param_is_non_escaping_ro(0)
-                                || s.param_pure_returns_raw_ptr(0))
-                    } else {
-                        builtin_method_arg_is_non_escaping_ro(method, 0)
-                    };
-                if !recv_safe {
-                    return true;
+            ) {
+                if *receiver == u {
+                    let recv_safe = inout_slot.is_none()
+                        && inout_field.is_none()
+                        && !s.inout_indices.contains(&0)
+                        && !s.param_unsafe_raw_ptr(0)
+                        && (s.param_is_non_escaping_ro(0)
+                            || s.param_pure_returns_raw_ptr(0));
+                    if !recv_safe {
+                        return true;
+                    }
                 }
-            }
-            args.iter().enumerate().any(|(ai, &a)| {
-                if a != u {
-                    return false;
-                }
-                let pidx = 1 + ai;
-                let safe = if let Some(s) = msig {
-                    !s.inout_indices.contains(&pidx)
+                return args.iter().enumerate().any(|(ai, &a)| {
+                    if a != u {
+                        return false;
+                    }
+                    let pidx = 1 + ai;
+                    let safe = !s.inout_indices.contains(&pidx)
                         && !s.param_unsafe_raw_ptr(pidx)
                         && (s.param_is_non_escaping_ro(pidx)
-                            || s.param_pure_returns_raw_ptr(pidx))
-                } else {
-                    builtin_method_arg_is_non_escaping_ro(method, pidx)
-                };
-                !safe
-            })
+                            || s.param_pure_returns_raw_ptr(pidx));
+                    !safe
+                });
+            }
+            if inst_is_readonly_raw_ptr_use(inst, u)
+                || is_readonly_method_name(method)
+                || matches!(
+                    classify_borrow_inst(inst),
+                    Some(BorrowInstKind::PtrArithOrCast { .. } | BorrowInstKind::RawPtrDerive { .. })
+                )
+            {
+                return false;
+            }
+            if *receiver == u
+                && !(inout_slot.is_none()
+                    && inout_field.is_none()
+                    && builtin_method_arg_is_non_escaping_ro(method, 0))
+            {
+                return true;
+            }
+            args.iter()
+                .enumerate()
+                .any(|(ai, &a)| a == u && !builtin_method_arg_is_non_escaping_ro(method, 1 + ai))
         }
         _ => false,
     }
@@ -1194,12 +1238,12 @@ pub(crate) fn plan_fresh_cow_drops(
                     let list_filled_val = matches!(callee.as_str(), "list_filled" | "List.filled");
                     for (ai, a) in args.iter().enumerate() {
                         let ro = !wb_idxs.contains(&ai)
-                            && (raw_ptr_parent == Some(*a)
+                            && !csig_opt.is_some_and(|csig| csig.param_unsafe_raw_ptr(ai))
+                            && ((csig_opt.is_none() && raw_ptr_parent == Some(*a))
                                 || (list_filled_val && ai == 1)
-                                || builtin_arg_is_non_escaping_ro(callee, ai)
+                                || (csig_opt.is_none() && builtin_arg_is_non_escaping_ro(callee, ai))
                                 || csig_opt.is_some_and(|csig| {
                                     !csig.inout_indices.contains(&ai)
-                                        && !csig.param_unsafe_raw_ptr(ai)
                                         && (csig.uses_borrowed_cow_params
                                             || is_non_escaping_readonly_sig(csig)
                                             || csig.param_is_non_escaping_ro(ai)
@@ -1234,13 +1278,13 @@ pub(crate) fn plan_fresh_cow_drops(
                     let recv_ro = inout_slot.is_none()
                         && inout_field.is_none()
                         && !wb_idxs.contains(&0)
-                        && (raw_ptr_parent == Some(*receiver)
+                        && !msig.is_some_and(|s| s.param_unsafe_raw_ptr(0))
+                        && ((msig.is_none() && raw_ptr_parent == Some(*receiver))
                             || is_readonly_method_name(method)
                             || is_fresh_cow_method(method)
                             || (msig.is_none() && builtin_method_arg_is_non_escaping_ro(method, 0))
                             || msig.is_some_and(|s| {
                                 !s.inout_indices.contains(&0)
-                                    && !s.param_unsafe_raw_ptr(0)
                                     && (s.uses_borrowed_cow_params
                                         || is_non_escaping_readonly_sig(s)
                                         || s.param_is_non_escaping_ro(0)
@@ -1251,11 +1295,11 @@ pub(crate) fn plan_fresh_cow_drops(
                         let arg_ro_builtin =
                             msig.is_none() && builtin_method_arg_is_non_escaping_ro(method, 1 + ai);
                         let aro = !wb_idxs.contains(&(1 + ai))
+                            && !msig.is_some_and(|s| s.param_unsafe_raw_ptr(1 + ai))
                             && (is_readonly_method_name(method)
                                 || arg_ro_builtin
                                 || msig.is_some_and(|s| {
                                     !s.inout_indices.contains(&(1 + ai))
-                                        && !s.param_unsafe_raw_ptr(1 + ai)
                                         && (s.uses_borrowed_cow_params
                                             || is_non_escaping_readonly_sig(s)
                                             || s.param_is_non_escaping_ro(1 + ai)

@@ -2029,4 +2029,75 @@ fn codex_r2_fresh_cow_plan_preserves_pre_trap_uses_and_memstore_and_non_dom_raw_
         "escaping raw-ptr wrapper MUST suppress premature drop even with uses_borrowed_cow_params: {:?}",
         plan_esc
     );
+
+    // 5. Codex R4 #1: Resolved FnSig escape mask MUST take precedence over name-based `__as_ptr`
+    //    classification in both `raw_ptr_escapes_in_call` and `plan_fresh_cow_drops`!
+    let mut sigs_named = sigs.clone();
+    let mut leak_as_ptr_sig = sigs["store_and_ret"].clone();
+    leak_as_ptr_sig.kir_name = "leak__as_ptr".to_string();
+    sigs_named.insert("leak__as_ptr".to_string(), leak_as_ptr_sig);
+    let f_call_named = test_mir_fn(
+        "caller_named_as_ptr",
+        vec![("slot".to_string(), "MutPtr[Int]".to_string())],
+        vec![BasicBlock {
+            id: BlockId(0),
+            label: "bb0".to_string(),
+            params: vec![],
+            insts: vec![
+                MirInst::Call {
+                    dst: MirVal(50),
+                    callee: "Bytes.new".to_string(),
+                    args: vec![],
+                    ty: MirType::Any,
+                },
+                MirInst::Call {
+                    dst: MirVal(51),
+                    callee: "bytes_ptr".to_string(),
+                    args: vec![MirVal(50)],
+                    ty: MirType::Any,
+                },
+                MirInst::LoadLocal {
+                    dst: MirVal(52),
+                    name: "slot".to_string(),
+                    ty: MirType::Any,
+                    is_last_use_move: false,
+                    node_id: taut_syntax::NodeId(0),
+                },
+                MirInst::Call {
+                    dst: MirVal(53),
+                    callee: "leak__as_ptr".to_string(),
+                    args: vec![MirVal(51), MirVal(52)],
+                    ty: MirType::Any,
+                },
+                MirInst::MemLoad {
+                    dst: MirVal(54),
+                    ptr: MirVal(53),
+                    width_bytes: 1,
+                    signed: false,
+                    volatile: false,
+                    is_float: false,
+                    is_bool: false,
+                },
+            ],
+            term: MirTerminator::Return(Some(MirVal(54))),
+        }],
+    );
+    assert!(
+        crate::borrow_release::raw_ptr_escapes_in_call(
+            &f_call_named.blocks[0].insts[3],
+            MirVal(51),
+            &sigs_named,
+            &BTreeMap::new(),
+        ),
+        "resolved escape mask on `leak__as_ptr` MUST override name-based `__as_ptr` classification"
+    );
+    let mut cow_named = BTreeMap::new();
+    cow_named.insert(MirVal(50), (BlockId(0), Some(0)));
+    let mut plan_named = FreshCowTempPlan::default();
+    plan_fresh_cow_drops(&f_call_named, &sigs_named, &BTreeMap::new(), &cow_named, &BTreeSet::new(), &mut plan_named);
+    assert!(
+        plan_named.after_inst.is_empty() && plan_named.before_term_cow_drops.is_empty(),
+        "escaping `leak__as_ptr` MUST suppress premature drop of MirVal(50): {:?}",
+        plan_named
+    );
 }
