@@ -293,4 +293,147 @@ fn substitute_alpha_renames_match_pattern_phase_and_for_invariants() {
         "R10 P0-3: local scalar `let g = 0; match (g, 0)` MUST preserve free callee `n(n)`, got: {:?}",
         ls_arms[0].body.kind
     );
+
+    // 11. Round-11 P0-3: Following replacement identifiers MUST preserve replacement-scope
+    //     non-callability (`p -> g` with `g: Int` preserves free callee `n(n)`), while keeping
+    //     cross-scope isolation (callee `g: Int` MUST NOT make caller's callable `g` non-callable)!
+    let p_repl = taut_syntax::parse(
+        "fn f(x Int, p Int) Int { match (p, 0) { (n, _) => n(x) + n } }",
+    )
+    .unwrap();
+    let Item::Fn(frepl) = &p_repl.items[0] else { unreachable!() };
+    let mut repl_map = map.clone();
+    repl_map.insert(
+        "p".to_string(),
+        Expr {
+            kind: ExprKind::Ident("g".to_string()),
+            span: Span::default(),
+            id: Default::default(),
+        },
+    );
+    let expr_nc_no_p: BTreeSet<String> = ["x".to_string()].into_iter().collect();
+    let caller_nc_g: BTreeSet<String> = ["g".to_string(), "n".to_string()].into_iter().collect();
+    let sub_repl = substitute_expr_idents_with_non_callable_env(
+        frepl.body.tail.as_deref().unwrap(),
+        &repl_map,
+        &expr_nc_no_p,
+        &caller_nc_g,
+    );
+    let ExprKind::Match { arms: rarms, .. } = &sub_repl.kind else { unreachable!() };
+    let Pattern::Tuple(rtp, _) = &rarms[0].patterns[0] else { unreachable!() };
+    let Pattern::Ident(r_n, _) = &rtp[0] else { unreachable!() };
+    let ExprKind::Binary { left: r_call, right: r_val, .. } = &rarms[0].body.kind else {
+        unreachable!()
+    };
+    assert!(
+        matches!(&r_call.kind, ExprKind::Call { callee, args }
+            if matches!(&callee.kind, ExprKind::Ident(c) if c == "n")
+            && matches!(&args[0].value.kind, ExprKind::Ident(a) if a == "n")),
+        "R11 P0-3: replacement `p -> g` with caller `g: Int` MUST preserve free callee `n(n)`, got: {:?}",
+        r_call.kind
+    );
+    assert!(
+        matches!(&r_val.kind, ExprKind::Ident(v) if v == r_n),
+        "R11 P0-3: value ref `n` MUST rename to `{}`, got: {:?}",
+        r_n,
+        r_val.kind
+    );
+    // Cross-scope negative control: callee has scalar `g`, caller has callable `g` passed to generic `p`!
+    let callee_nc_g: BTreeSet<String> = ["x".to_string(), "g".to_string()].into_iter().collect();
+    let caller_nc_empty: BTreeSet<String> = BTreeSet::new();
+    let sub_cross = substitute_expr_idents_with_non_callable_env(
+        frepl.body.tail.as_deref().unwrap(),
+        &repl_map,
+        &callee_nc_g,
+        &caller_nc_empty,
+    );
+    let ExprKind::Match { arms: carms, .. } = &sub_cross.kind else { unreachable!() };
+    let Pattern::Tuple(ctp, _) = &carms[0].patterns[0] else { unreachable!() };
+    let Pattern::Ident(c_n, _) = &ctp[0] else { unreachable!() };
+    let ExprKind::Binary { left: c_call, .. } = &carms[0].body.kind else { unreachable!() };
+    assert!(
+        matches!(&c_call.kind, ExprKind::Call { callee, args }
+            if matches!(&callee.kind, ExprKind::Ident(c) if c == c_n)
+            && matches!(&args[0].value.kind, ExprKind::Ident(a) if a == "n")),
+        "R11 P0-3: cross-scope caller callable `g` MUST NOT inherit callee scalar `g`, got: {:?}",
+        c_call.kind
+    );
+
+    // 12. Round-11 P0-3: Record-update desugared block unwrapping MUST preserve non-callability
+    //     of outer scalar `g: Int` (never fall back to empty non-callable set)!
+    let p_rec = taut_syntax::parse(
+        "record Boxed { a Int, b Int }\nfn f(n Boxed, g Int) Boxed { let tmp = n\n Boxed { a = tmp.a, b = match (g, 0) { (n, _) => n(tmp.a) + n } } }",
+    )
+    .unwrap();
+    let ctx = CheckerCtx::new(&p_rec);
+    let Item::Fn(frec) = &p_rec.items[1] else { unreachable!() };
+    let mut vt_rec = BTreeMap::new();
+    for p in &frec.params {
+        vt_rec.insert(p.name.clone(), p.ty.clone());
+    }
+    let blk_expr_rec = Expr {
+        kind: ExprKind::Block(frec.body.clone()),
+        span: Span::default(),
+        id: Default::default(),
+    };
+    let (_, fields) = ctx
+        .unwrap_record_lit_or_update(&blk_expr_rec, &vt_rec)
+        .expect("record-update block unwraps cleanly");
+    let (_, b_expr) = fields.iter().find(|(k, _)| k == "b").unwrap();
+    let ExprKind::Match { arms: barms, .. } = &b_expr.kind else { unreachable!() };
+    let Pattern::Tuple(btp, _) = &barms[0].patterns[0] else { unreachable!() };
+    let Pattern::Ident(b_n, _) = &btp[0] else { unreachable!() };
+    let ExprKind::Binary { left: b_call, right: b_val, .. } = &barms[0].body.kind else {
+        unreachable!()
+    };
+    assert!(
+        matches!(&b_call.kind, ExprKind::Call { callee, args }
+            if matches!(&callee.kind, ExprKind::Ident(c) if c == "n")
+            && matches!(&args[0].value.kind, ExprKind::Field { target, field }
+                if matches!(&target.kind, ExprKind::Ident(t) if t == "n") && field == "a")),
+        "R11 P0-3: record-update unwrap MUST preserve free callee `n(n.a)` when `g: Int`, got: {:?}",
+        b_call.kind
+    );
+    assert!(
+        matches!(&b_val.kind, ExprKind::Ident(v) if v == b_n),
+        "R11 P0-3: value ref `n` in record-update field MUST rename to `{}`, got: {:?}",
+        b_n,
+        b_val.kind
+    );
+
+    // 13. Round-11 P0-3: `inline_simple_pure_tail` MUST record scalar local aliases (`let a: Int = ...; let b = a`)
+    //     into `param_nc` so `match (b, 0) { (n, _) => n(x) + n }` preserves free callee `n`!
+    let p_sum = taut_syntax::parse(
+        "fn f(n Int) Int { let a Int = helper(n)\n let b = a\n match (b, 0) { (n, _) => n(a) + n } }",
+    )
+    .unwrap();
+    let Item::Fn(fsum) = &p_sum.items[0] else { unreachable!() };
+    let inlined = super::super::fn_check_pure_summary::inline_simple_pure_tail(fsum)
+        .expect("simple pure tail inlines");
+    let ExprKind::Match { arms: sarms, .. } = &inlined.kind else { unreachable!() };
+    let Pattern::Tuple(stp2, _) = &sarms[0].patterns[0] else { unreachable!() };
+    let Pattern::Ident(s_n, _) = &stp2[0] else { unreachable!() };
+    let ExprKind::Binary { left: s_call, right: s_val, .. } = &sarms[0].body.kind else {
+        unreachable!()
+    };
+    assert!(
+        s_n != "n" && s_n.starts_with("__alpha_n_"),
+        "R11 P0-3: pattern binder `n` in `inline_simple_pure_tail` MUST alpha-rename, got: {}",
+        s_n
+    );
+    assert!(
+        matches!(&s_call.kind, ExprKind::Call { callee, args }
+            if matches!(&callee.kind, ExprKind::Ident(c) if c == "n")
+            && matches!(&args[0].value.kind, ExprKind::Call { callee: inner_c, args: inner_a }
+                if matches!(&inner_c.kind, ExprKind::Ident(ic) if ic == "helper")
+                && matches!(&inner_a[0].value.kind, ExprKind::Ident(ia) if ia == "n"))),
+        "R11 P0-3: scalar local alias chain in `inline_simple_pure_tail` MUST preserve free callee `n(helper(n))`, got: {:?}",
+        s_call.kind
+    );
+    assert!(
+        matches!(&s_val.kind, ExprKind::Ident(v) if v == s_n),
+        "R11 P0-3: value ref `n` in `inline_simple_pure_tail` MUST rename to `{}`, got: {:?}",
+        s_n,
+        s_val.kind
+    );
 }

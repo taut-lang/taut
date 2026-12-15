@@ -1985,17 +1985,22 @@ end M
         rep_where
     );
 
-    // Case 6m (Round-9 & Round-10 Interpolated Strings Containing Raw Strings): adjacent
-    // `s!"..."`, spaced `s! "..."`, AND comment-separated `s! /- spacing -/ "..."` MUST NOT hide
+    // Case 6m (Round-9, Round-10 & Round-11 Interpolated Strings & Bang-Suffixed Idents):
+    // Genuine Lean 4 interpolations (`s!"..."`, `s! "..."`, `s! /- spacing -/ "..."`, `!s!"..."`)
+    // AND bang-suffixed user functions (`keep! "{"`, `a!s! "{"`, `s!! "{"`) MUST NOT hide
     // `@[«implemented_by» alt]`!
-    for (label, interp_expr) in [
-        ("adjacent", r###"s!"{!r##"""##.isEmpty}""###),
-        ("spaced", r###"s! "{!r##"""##.isEmpty}""###),
-        ("commented", r###"s! /- spacing -/ "{!r##"""##.isEmpty}""###),
+    for (label, extra_defs, expr) in [
+        ("adjacent", "", r###"s!"{!r##"""##.isEmpty}""###),
+        ("spaced", "", r###"s! "{!r##"""##.isEmpty}""###),
+        ("commented", "", r###"s! /- spacing -/ "{!r##"""##.isEmpty}""###),
+        ("bang_prefix_s_bang", "", r###"!s!"{!r##"""##.isEmpty}".isEmpty"###),
+        ("keep_bang", "def keep! (x : String) := x\n", r###"keep! "{""###),
+        ("a_bang_s_bang", "def a!s! (x : String) := x\n", r###"a!s! "{""###),
+        ("double_bang", "def s!! (x : String) := x\n", r###"s!! "{""###),
     ] {
         let interp_raw_spec = format!(
-            "namespace M\ndef P : Prop := True\ndef alt : Nat := 2\ndef s := {}\n@[«implemented_by» alt]\ndef orig : Nat := 1\n-- \"\ntheorem t : P := True.intro\nend M\n",
-            interp_expr
+            "namespace M\ndef P : Prop := True\ndef alt : Nat := 2\n{}def s := {}\n@[«implemented_by» alt]\ndef orig : Nat := 1\n-- \"\ntheorem t : P := True.intro\nend M\n",
+            extra_defs, expr
         );
         fs::write(tmp_hijack.join("Hijack.lean"), &interp_raw_spec).unwrap();
         let rep_iraw = super::audit::verify_lean4_certificates_dir_inner(
@@ -2003,14 +2008,14 @@ end M
             false,
             std::ffi::OsStr::new("taut_nonexistent_lean_binary_for_static_test"),
         )
-        .expect("audit on interpolated raw string returns report");
+        .expect("audit on interpolated/bang string returns report");
         let iraw_errs = rep_iraw.failed.join("\n");
         assert!(
             !rep_iraw.ok
                 && iraw_errs.contains("forbidden incomplete/unsound Lean 4 token `implemented_by`"),
-            "VF-15 R9/R10 #2 ({}): `{}` MUST NOT conceal `@[«implemented_by» alt]`: {:?}",
+            "VF-15 R9/R10/R11 #2 ({}): `{}` MUST NOT conceal `@[«implemented_by» alt]`: {:?}",
             label,
-            interp_expr,
+            expr,
             rep_iraw
         );
     }
@@ -2061,6 +2066,9 @@ end M
         "'M.t' depends on axioms: []\n",
         "'M.t' depends on axioms: [propext,]\n",
         "'M.t' depends on axioms: [propext,,Quot.sound]\n",
+        "' depends on axioms: [propext]\n",
+        "'' depends on axioms: [propext]\n",
+        "'' does not depend on any axioms\n",
     ] {
         let (clean_m, errs_m) = super::audit::parse_lean4_print_axioms_stdout(malformed);
         assert!(

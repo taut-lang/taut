@@ -567,8 +567,13 @@ impl CheckerCtx {
                 req.clone()
             };
             let mdecl_nc = non_callable_idents_from_params(&mdecl.params);
-            let instantiated =
-                substitute_expr_idents_with_non_callable(&norm_req, &req_arg_map, &mdecl_nc);
+            let caller_nc = non_callable_idents_from_type_map(var_types);
+            let instantiated = substitute_expr_idents_with_non_callable_env(
+                &norm_req,
+                &req_arg_map,
+                &mdecl_nc,
+                &caller_nc,
+            );
             self.check_predicate_obligation(
                 &instantiated,
                 None,
@@ -604,6 +609,7 @@ impl CheckerCtx {
             env,
             smt_int_vars,
             smt_premises,
+            var_types,
             span,
         );
         for fexpr in &field_inout_exprs {
@@ -1012,8 +1018,13 @@ impl CheckerCtx {
                 req.clone()
             };
             let fdecl_nc = non_callable_idents_from_params(&fdecl.params);
-            let instantiated =
-                substitute_expr_idents_with_non_callable(&norm_req, &req_arg_map, &fdecl_nc);
+            let caller_nc = non_callable_idents_from_type_map(var_types);
+            let instantiated = substitute_expr_idents_with_non_callable_env(
+                &norm_req,
+                &req_arg_map,
+                &fdecl_nc,
+                &caller_nc,
+            );
             self.check_predicate_obligation(
                 &instantiated,
                 None,
@@ -1053,6 +1064,7 @@ impl CheckerCtx {
             env,
             smt_int_vars,
             smt_premises,
+            var_types,
             span,
         );
         for fexpr in &field_inout_exprs {

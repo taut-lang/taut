@@ -61,21 +61,28 @@ fn extract_rc_arg_from_line(line: &str, expected_sym: &str) -> Option<String> {
     }
 }
 
-/// Locates the `(` opening a call instruction's argument list AFTER any identified struct return
-/// type (`%R`), explicit function-pointer signature `(ty, ...)`, and quoted callee identifier
-/// (`@"consume(value)"` or `%"fp(1)"`). Returns the LAST depth-zero callee-attached `(` before
-/// trailing attributes (`#0`) or operand bundles (`[...]`).
+/// Locates the `(` opening a call instruction's argument list AFTER any composite/array/struct
+/// return type (`[2 x i64]`, `{ [2 x i64], i64 }`, `%R`), explicit function-pointer signature
+/// `(ty, ...)`, and quoted callee identifier (`@"consume(value)"` or `%"fp(1)"`). Returns the LAST
+/// depth-zero callee-attached `(` before trailing attributes (`#0`) or operand bundles (`[...]`).
 fn find_llvm_call_arg_list_open(after_call: &str) -> Option<usize> {
     let bytes = after_call.as_bytes();
     let n = bytes.len();
     let mut i = 0usize;
     let mut depth = 0usize;
+    let mut bracket_depth = 0usize;
+    let mut brace_depth = 0usize;
     let mut last_arg_open: Option<usize> = None;
     while i < n {
-        if depth == 0 && matches!(bytes[i], b'[' | b'#') {
+        if depth == 0
+            && bracket_depth == 0
+            && brace_depth == 0
+            && last_arg_open.is_some()
+            && matches!(bytes[i], b'[' | b'#')
+        {
             break;
         }
-        if depth == 0 && bytes[i] == b'@' {
+        if depth == 0 && bracket_depth == 0 && brace_depth == 0 && bytes[i] == b'@' {
             if let Some((end, _)) = scan_llvm_at_symbol(after_call, i) {
                 let mut next_idx = end;
                 while next_idx < n && bytes[next_idx].is_ascii_whitespace() {
@@ -92,7 +99,7 @@ fn find_llvm_call_arg_list_open(after_call: &str) -> Option<usize> {
                 i = end;
                 continue;
             }
-        } else if depth == 0 && bytes[i] == b'%' {
+        } else if depth == 0 && bracket_depth == 0 && brace_depth == 0 && bytes[i] == b'%' {
             let end = if i + 1 < n && bytes[i + 1] == b'"' {
                 scan_llvm_quoted_end(bytes, i + 1)
             } else {
@@ -127,10 +134,14 @@ fn find_llvm_call_arg_list_open(after_call: &str) -> Option<usize> {
             i = scan_llvm_quoted_end(bytes, i);
             continue;
         }
-        if bytes[i] == b'(' {
-            depth += 1;
-        } else if bytes[i] == b')' {
-            depth = depth.saturating_sub(1);
+        match bytes[i] {
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            b'[' => bracket_depth += 1,
+            b']' => bracket_depth = bracket_depth.saturating_sub(1),
+            b'{' => brace_depth += 1,
+            b'}' => brace_depth = brace_depth.saturating_sub(1),
+            _ => {}
         }
         i += 1;
     }
@@ -621,6 +632,36 @@ entry:
             "R10 #8: UAF with identified struct return type `%R (i64) @\"consume(value)\"(i64 %h)` MUST be caught: {:?}",
             rep_uaf_nr
         );
+
+        // Codex R10 Part B1 #1: array & struct-containing-array return types (`[2 x i64]`,
+        // `{ [2 x i64], i64 }`, `[2 x %R]`) MUST NOT stop scanning at `[` before the callee!
+        for (label, call_line) in [
+            ("array_ret", "%r = call [2 x i64] (i64) @consume(i64 %h)"),
+            (
+                "struct_array_ret",
+                "%r = call { [2 x i64], i64 } (i64) @consume(i64 %h)",
+            ),
+            (
+                "array_named_ret",
+                "%r = call [2 x %R] (i64) @consume(i64 %h)",
+            ),
+        ] {
+            let uaf_arr_ir = format!(
+                "%R = type {{ i64 }}\ndeclare void @__tn_rc_dec(i64)\ndeclare [2 x i64] @consume(i64)\n\ndefine internal i64 @taut_fn_uaf_{label}(i64 %h) {{\nentry:\n  call void @__tn_rc_dec(i64 %h)\n  {call_line}\n  ret i64 0\n}}\n"
+            );
+            let rep_arr = audit_llvm_ir_rc_balance(&uaf_arr_ir);
+            assert!(
+                !rep_arr.ok
+                    && rep_arr
+                        .violations
+                        .iter()
+                        .any(|v| v.reason.contains("use-after-release")),
+                "R11 #1 ({}): `{}` UAF MUST be caught: {:?}",
+                label,
+                call_line,
+                rep_arr
+            );
+        }
     }
 }
 

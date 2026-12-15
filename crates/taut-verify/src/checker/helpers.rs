@@ -708,9 +708,10 @@ pub(super) fn expr_mentions_call_ret_sym(expr: &Expr) -> bool {
 }
 
 pub(super) use super::helpers_idents::{
-    non_callable_idents_from_fn_decl, non_callable_idents_from_params,
-    non_callable_idents_from_type_map, substitute_expr_idents,
-    substitute_expr_idents_with_non_callable,
+    expr_is_definitely_non_callable_in_scope, non_callable_idents_from_fn_decl,
+    non_callable_idents_from_params, non_callable_idents_from_type_map,
+    substitute_expr_idents_with_non_callable, substitute_expr_idents_with_non_callable_env,
+    type_expr_is_definitely_non_callable,
 };
 
 pub(super) fn substitute_field_idents(expr: &Expr, fields: &[FieldDecl], prefix: &str) -> Expr {

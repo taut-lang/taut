@@ -163,10 +163,12 @@ pub(super) fn strip_lean_comments_ex(src: &str, blank_strings: bool) -> String {
     let mut block_depth = 0usize;
     let mut in_string: Option<bool> = None; // Some(true) = interpolated string `s!"..."`
     let mut interp_brace_stack: Vec<usize> = Vec::new();
-    // Tracks whether the most recent significant non-whitespace/non-comment character was `!`,
-    // so Lean 4 spaced/commented interpolated strings (`s! "..."`, `s! /- c -/ "..."`) are
-    // recognized identically to adjacent `s!"..."`!
-    let mut last_sig_was_bang = false;
+    // Tracks the active identifier token (`cur_ident`) and whether the most recent significant
+    // token was one of Lean 4's built-in interpolated-string prefixes (`s!`, `m!`, `f!`).
+    // Preserved across whitespace and comments (`s! "..."`, `s! /- c -/ "..."`) while rejecting
+    // arbitrary bang-suffixed identifiers (`keep! "{"`, `a!s! "{"`, `s!! "{"`)!
+    let mut cur_ident = String::new();
+    let mut last_sig_is_interp_prefix = false;
     while i < n {
         if block_depth > 0 {
             if i + 1 < n && bytes[i] == b'/' && bytes[i + 1] == b'-' {
@@ -205,14 +207,16 @@ pub(super) fn strip_lean_comments_ex(src: &str, blank_strings: bool) -> String {
                 // strings, braces, or active tokens and MUST be scanned as live Lean code!
                 interp_brace_stack.push(0);
                 in_string = None;
-                last_sig_was_bang = false;
+                cur_ident.clear();
+                last_sig_is_interp_prefix = false;
                 out.push('{');
                 i += 1;
                 continue;
             }
             if bytes[i] == b'"' {
                 in_string = None;
-                last_sig_was_bang = false;
+                cur_ident.clear();
+                last_sig_is_interp_prefix = false;
                 out.push('"');
                 i += 1;
                 continue;
@@ -264,11 +268,13 @@ pub(super) fn strip_lean_comments_ex(src: &str, blank_strings: bool) -> String {
             } else {
                 out.push_str(&src[start..close_end]);
             }
-            last_sig_was_bang = false;
+            cur_ident.clear();
+            last_sig_is_interp_prefix = false;
             i = close_end;
         } else if bytes[i] == b'"' {
-            in_string = Some(last_sig_was_bang);
-            last_sig_was_bang = false;
+            in_string = Some(last_sig_is_interp_prefix);
+            cur_ident.clear();
+            last_sig_is_interp_prefix = false;
             out.push('"');
             i += 1;
         } else if let Some(char_end) = scan_lean_char_literal(src, i) {
@@ -277,7 +283,8 @@ pub(super) fn strip_lean_comments_ex(src: &str, blank_strings: bool) -> String {
             } else {
                 out.push_str(&src[i..char_end]);
             }
-            last_sig_was_bang = false;
+            cur_ident.clear();
+            last_sig_is_interp_prefix = false;
             i = char_end;
         } else if src[i..].starts_with('«') {
             // Preserve guillemet-escaped identifiers (`«x--y»`, `«x/-y»`) verbatim so `--` or `/-`
@@ -291,21 +298,26 @@ pub(super) fn strip_lean_comments_ex(src: &str, blank_strings: bool) -> String {
                 i += '»'.len_utf8();
             }
             out.push_str(&src[start..i]);
-            last_sig_was_bang = false;
+            cur_ident.clear();
+            last_sig_is_interp_prefix = false;
         } else if i + 1 < n && bytes[i] == b'/' && bytes[i + 1] == b'-' {
-            // Preserve `last_sig_was_bang` across block comments (`s! /- spacing -/ "..."`).
+            // Preserve `last_sig_is_interp_prefix` across block comments (`s! /- spacing -/ "..."`)
+            // while breaking any in-progress identifier (`s /- c -/ ! "..."` is not `s!`).
+            cur_ident.clear();
             block_depth = 1;
             out.push_str("  ");
             i += 2;
         } else if i + 1 < n && bytes[i] == b'-' && bytes[i + 1] == b'-' {
-            // Preserve `last_sig_was_bang` across line comments (`s! -- comment\n "..."`).
+            // Preserve `last_sig_is_interp_prefix` across line comments (`s! -- comment\n "..."`).
+            cur_ident.clear();
             while i < n && bytes[i] != b'\n' {
                 let ch_len = src[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
                 i += ch_len;
             }
         } else if !interp_brace_stack.is_empty() && bytes[i] == b'{' {
             *interp_brace_stack.last_mut().unwrap() += 1;
-            last_sig_was_bang = false;
+            cur_ident.clear();
+            last_sig_is_interp_prefix = false;
             out.push('{');
             i += 1;
         } else if !interp_brace_stack.is_empty() && bytes[i] == b'}' {
@@ -315,16 +327,32 @@ pub(super) fn strip_lean_comments_ex(src: &str, blank_strings: bool) -> String {
             } else {
                 *interp_brace_stack.last_mut().unwrap() -= 1;
             }
-            last_sig_was_bang = false;
+            cur_ident.clear();
+            last_sig_is_interp_prefix = false;
             out.push('}');
             i += 1;
         } else {
             let ch = src[i..].chars().next().unwrap_or('\0');
             let ch_len = ch.len_utf8();
-            if ch == '!' {
-                last_sig_was_bang = true;
-            } else if !ch.is_whitespace() {
-                last_sig_was_bang = false;
+            if ch.is_alphanumeric()
+                || matches!(
+                    ch,
+                    '_' | '\'' | '₀'..='₉' | 'ₐ'..='ₜ' | 'ᵢ' | 'ᵣ' | 'ᵤ' | 'ᵥ'
+                )
+            {
+                cur_ident.push(ch);
+                last_sig_is_interp_prefix = false;
+            } else if matches!(ch, '!' | '?' | '.') && !cur_ident.is_empty() {
+                // In Lean 4, `!` / `?` continue an active identifier (`keep!`, `a!s!`, `s!!`)
+                // whereas leading `!` (when `cur_ident` is empty, e.g. `!s!"..."`) is the prefix
+                // Boolean NOT operator! Only exact `s!` / `m!` / `f!` introduce interpolations.
+                cur_ident.push(ch);
+                last_sig_is_interp_prefix = matches!(cur_ident.as_str(), "s!" | "m!" | "f!");
+            } else if ch.is_whitespace() {
+                cur_ident.clear();
+            } else {
+                cur_ident.clear();
+                last_sig_is_interp_prefix = false;
             }
             out.push_str(&src[i..i + ch_len]);
             i += ch_len;
@@ -1075,9 +1103,10 @@ pub(super) fn parse_lean4_print_axioms_stdout(stdout: &str) -> (BTreeSet<String>
             continue;
         }
         let prev_open_axioms = normalized_lines.last().is_some_and(|last| {
-            !last.ends_with("' does not depend on any axioms")
+            last.starts_with('\'')
+                && !last.ends_with("' does not depend on any axioms")
                 && find_axiom_list_marker_outside_guillemets(last)
-                    .is_some_and(|pos| !last[pos..].contains(']'))
+                    .is_some_and(|pos| pos > 1 && !last[pos..].contains(']'))
         });
         if prev_open_axioms {
             let last = normalized_lines.last_mut().unwrap();
@@ -1092,9 +1121,17 @@ pub(super) fn parse_lean4_print_axioms_stdout(stdout: &str) -> (BTreeSet<String>
             .strip_prefix('\'')
             .and_then(|s| s.strip_suffix("' does not depend on any axioms"))
         {
-            clean_thms.insert(canonicalize_lean_axiom_thm_name(thm));
+            if thm.is_empty() {
+                failed.push(format!(
+                    "lean4 kernel axiom audit saw empty theorem name in `{}`",
+                    trimmed
+                ));
+            } else {
+                clean_thms.insert(canonicalize_lean_axiom_thm_name(thm));
+            }
         } else if trimmed.starts_with('\'')
             && let Some(split_pos) = find_axiom_list_marker_outside_guillemets(trimmed)
+            && split_pos > 1
         {
             let thm = &trimmed[1..split_pos];
             let after_bracket = &trimmed[split_pos + "' depends on axioms: [".len()..];

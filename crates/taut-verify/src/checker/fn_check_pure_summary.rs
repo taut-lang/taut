@@ -286,15 +286,16 @@ pub(super) fn group_phase1_pure_fns_into_waves<'a>(
     (waves, cyclic_seq)
 }
 
-fn inline_simple_pure_tail(f: &FnDecl) -> Option<Expr> {
+pub(super) fn inline_simple_pure_tail(f: &FnDecl) -> Option<Expr> {
     let tail = f.body.tail.as_ref()?;
     let param_names: BTreeSet<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
-    let param_nc = non_callable_idents_from_fn_decl(f);
+    let mut param_nc = non_callable_idents_from_fn_decl(f);
     let mut env_map: BTreeMap<String, Expr> = BTreeMap::new();
     for stmt in &f.body.stmts {
         match stmt {
             Stmt::Let {
                 name,
+                ty,
                 is_mut: false,
                 value,
                 ..
@@ -307,6 +308,14 @@ fn inline_simple_pure_tail(f: &FnDecl) -> Option<Expr> {
                 } else {
                     substitute_expr_idents_with_non_callable(value, &env_map, &param_nc)
                 };
+                if ty
+                    .as_ref()
+                    .is_some_and(type_expr_is_definitely_non_callable)
+                    || expr_is_definitely_non_callable_in_scope(value, &param_nc)
+                    || expr_is_definitely_non_callable_in_scope(&inlined_val, &param_nc)
+                {
+                    param_nc.insert(name.clone());
+                }
                 env_map.insert(name.clone(), inlined_val);
             }
             _ => return None,

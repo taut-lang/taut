@@ -330,7 +330,7 @@ impl CheckerCtx {
 
                     // Snapshot record-literal / record-update / copied-record field facts BEFORE clearing shadowed `name.*`.
                     let pre_reclit_fields: Option<Vec<(String, TypeExpr, AbsInt, Option<(f64, f64)>, bool, Option<ScalarKind>, Option<(String, AbsInt, Vec<(String, String)>)>, Expr)>> =
-                        if let Some((rname, fields)) = self.unwrap_record_lit_or_update(value) {
+                        if let Some((rname, fields)) = self.unwrap_record_lit_or_update(value, var_types) {
                             let rec_decl = self.defs.records.get(&rname).cloned();
                             let mut snap = Vec::with_capacity(fields.len());
                             for (fname, fexpr) in &fields {

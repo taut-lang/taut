@@ -17,8 +17,11 @@ impl CheckerCtx {
         env: &mut L0Env,
         smt_int_vars: &mut BTreeSet<String>,
         smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
+        caller_var_types: &BTreeMap<String, TypeExpr>,
         span: Span,
     ) {
+        let caller_nc = non_callable_idents_from_type_map(caller_var_types);
+        let fdecl_param_nc = non_callable_idents_from_params(&fdecl.params);
         // Explicit recursive `decreases` verification BEFORE widening `inout` targets so
         // pre-call argument values remain intact in `env` / `smt_premises`.
         let is_rec_call = self.is_in_same_rec_cycle(fdecl);
@@ -38,7 +41,12 @@ impl CheckerCtx {
                 let diag_before = self.acc.diagnostics.len();
                 let mut call_measures = Vec::with_capacity(cmeasures.len());
                 for m in &cmeasures {
-                    let cm = substitute_expr_idents(m, param_arg_map);
+                    let cm = substitute_expr_idents_with_non_callable_env(
+                        m,
+                        param_arg_map,
+                        &fdecl_param_nc,
+                        &caller_nc,
+                    );
                     let ge0 = Expr {
                         kind: ExprKind::Binary {
                             op: BinOp::Ge,
@@ -530,7 +538,12 @@ impl CheckerCtx {
                 } else {
                     ens.clone()
                 };
-                let mut inst = substitute_expr_idents_with_non_callable(&norm_ens, &ens_map, &fdecl_nc);
+                let mut inst = substitute_expr_idents_with_non_callable_env(
+                    &norm_ens,
+                    &ens_map,
+                    &fdecl_nc,
+                    &caller_nc,
+                );
                 if !inout_prev_map.is_empty() {
                     rewrite_old_to_prev_in_expr(&mut inst, &inout_prev_map);
                 }

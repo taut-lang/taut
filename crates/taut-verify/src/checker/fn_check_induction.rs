@@ -256,12 +256,13 @@ impl CheckerCtx {
         );
         // Inline immutable block-local `let` aliases into `tail_p` so the exported conclusion
         // contains only outer-scope variables.
-        let vt_nc = non_callable_idents_from_type_map(&p_types);
+        let mut vt_nc = non_callable_idents_from_type_map(&p_types);
         let mut local_subst: BTreeMap<String, Expr> = BTreeMap::new();
         let mut mutated_locals: BTreeSet<String> = BTreeSet::new();
         for s in &blk.stmts {
             if let Stmt::Let {
                 name,
+                ty,
                 value,
                 is_mut,
                 ..
@@ -272,6 +273,14 @@ impl CheckerCtx {
                 } else {
                     let inlined_val =
                         substitute_expr_idents_with_non_callable(value, &local_subst, &vt_nc);
+                    if ty
+                        .as_ref()
+                        .is_some_and(type_expr_is_definitely_non_callable)
+                        || expr_is_definitely_non_callable_in_scope(value, &vt_nc)
+                        || expr_is_definitely_non_callable_in_scope(&inlined_val, &vt_nc)
+                    {
+                        vt_nc.insert(name.clone());
+                    }
                     local_subst.insert(name.clone(), inlined_val);
                 }
             }
