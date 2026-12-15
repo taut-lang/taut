@@ -1531,3 +1531,135 @@ fn entry(a Int, xs List[Int], i Int) Int {
         trap_rep.residual_traps
     );
 }
+
+#[test]
+fn r4_p1_mc_auto_events_collision_plain_aliases_and_tuple_match_traps() {
+    // 1. P1 #2: User fn named `__mc_auto_events_ColMachine__ColEv` MUST NOT collide with
+    //    synthesized auto-events helper (bumping suffix to `_1` still catches the violation!).
+    let src_col = r#"
+import std.verify
+
+enum ColEv {
+    Boom
+}
+
+pure fn __mc_auto_events_ColMachine__ColEv() List[Int] {
+    []
+}
+
+@verify.model_check
+record ColMachine {
+    x Int
+    where x >= 0 && x <= 3
+}
+
+impl ColMachine {
+    pub pure fn init() ColMachine { ColMachine { x = 0 } }
+    pub pure fn step(self, ev ColEv) Result[ColMachine, Int] {
+        match ev { ColEv.Boom => Ok(ColMachine { x = 3 }) }
+    }
+    pub pure fn invariant(self) Bool { self.x <= 1 }
+}
+"#;
+    let rep_col = check_program(&parse_and_expand(src_col));
+    assert!(
+        !rep_col.ok,
+        "R4 P1 #2: user fn `__mc_auto_events_ColMachine__ColEv` must NOT collide with synthesized helper; must catch violation!"
+    );
+
+    // 2. P1 #3: Non-`@distinct` aliases `type State = AliasMachine; type Events = List[AliasEv]`
+    //    MUST pass model-check signature validation, while `@distinct type DistinctState = AliasMachine`
+    //    MUST fail closed!
+    let src_alias_ok = r#"
+import std.verify
+
+enum AliasEv {
+    Stay
+}
+
+record AliasMachine {
+    x Int
+    where x >= 0 && x <= 1
+}
+
+type State = AliasMachine
+type Events = List[AliasEv]
+
+pure fn alias_init() State {
+    AliasMachine { x = 0 }
+}
+
+pure fn alias_events() Events {
+    [AliasEv.Stay]
+}
+
+@verify.model_check(init = alias_init, events = alias_events)
+impl AliasMachine {
+    pub pure fn step(self, ev AliasEv) Result[AliasMachine, Int] {
+        match ev { AliasEv.Stay => Ok(self) }
+    }
+}
+"#;
+    let rep_alias_ok = check_program(&parse_and_expand(src_alias_ok));
+    assert!(
+        rep_alias_ok.ok,
+        "R4 P1 #3: plain type aliases `State` and `Events` must verify cleanly; diags: {:?}",
+        rep_alias_ok.diagnostics
+    );
+
+    let src_distinct_bad = r#"
+import std.verify
+
+enum AliasEv2 {
+    Stay
+}
+
+record AliasMachine2 {
+    x Int
+}
+
+@distinct type DistinctState = AliasMachine2
+
+pure fn bad_distinct_init() DistinctState {
+    DistinctState.from(AliasMachine2 { x = 0 })
+}
+
+@verify.model_check(init = bad_distinct_init)
+record AliasMachine2Host {
+    x Int
+}
+"#;
+    let rep_distinct_bad = check_program(&parse_and_expand(src_distinct_bad));
+    assert!(
+        !rep_distinct_bad.ok,
+        "R4 P1 #3: `@distinct` alias MUST NOT satisfy non-distinct machine signature check!"
+    );
+
+    // 3. P1 #5: `ExprKind::Tuple` scrutinee `match (x, y) { (a, b) => a / b }` MUST infer tuple
+    //    element types and report residual `DivByZero`!
+    let src_tuple = r#"
+fn div_tuple(x Int, y Int) Int {
+    match (x, y) {
+        (a, b) => a / b,
+    }
+}
+"#;
+    let prog_t = parse_and_expand(src_tuple);
+    let rep_t = check_program_with_config(
+        &prog_t,
+        CheckConfig {
+            strict_overflow: true,
+            bypass_fn_cache: true,
+            ..CheckConfig::default()
+        },
+    );
+    let trap_t = collect_residual_traps(&prog_t, &rep_t, false);
+    assert!(
+        trap_t
+            .residual_traps
+            .iter()
+            .any(|s| s.function == "div_tuple" && s.kind == TrapKind::DivByZero),
+        "R4 P1 #5: `match (x, y) {{ (a, b) => a / b }}` MUST report residual DivByZero, got: {:?}",
+        trap_t.residual_traps
+    );
+}

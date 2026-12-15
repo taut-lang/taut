@@ -752,6 +752,7 @@ pure fn {}(a Span[UInt8], b Span[UInt8]) Bool {{
     if let Ok(mut parsed) = parse_with_file_id(&helper_src, 0) {
         for item in &mut parsed.items {
             if let Item::Fn(f) = item {
+                f.span = Span::default();
                 for attr in &mut f.attrs {
                     if attr.name.contains('.') && attr.source_name.is_none() {
                         attr.source_name = Some(attr.name.clone());
@@ -1655,7 +1656,7 @@ pub fn verify_post_expansion_embed_hygiene(prog: &mut Program) {
     }
     let mut const_counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut embed_dir_type_count = 0usize;
-    let mut synth_helper_names: Vec<(String, Span)> = Vec::new();
+    let mut synth_helper_counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut other_syms: BTreeMap<String, Vec<Span>> = BTreeMap::new();
 
     for item in &prog.items {
@@ -1668,7 +1669,7 @@ pub fn verify_post_expansion_embed_hygiene(prog: &mut Program) {
                 if f.span == Span::default()
                     && f.name.starts_with("__taut_embed_span_eq_v1")
                 {
-                    synth_helper_names.push((f.name.clone(), f.span));
+                    *synth_helper_counts.entry(f.name.clone()).or_insert(0) += 1;
                 } else {
                     other_syms.entry(f.name.clone()).or_default().push(f.span);
                 }
@@ -1724,9 +1725,12 @@ pub fn verify_post_expansion_embed_hygiene(prog: &mut Program) {
         );
     }
 
-    for (hname, _) in synth_helper_names {
-        if let Some(spans) = other_syms.get(&hname) {
-            let sp = spans.first().copied().unwrap_or_default();
+    for (hname, count) in synth_helper_counts {
+        if count > 1 || other_syms.contains_key(&hname) {
+            let sp = other_syms
+                .get(&hname)
+                .and_then(|v| v.first().copied())
+                .unwrap_or_default();
             prog.embedded_dir_consts.clear();
             push_diag(
                 prog,
@@ -1739,5 +1743,57 @@ pub fn verify_post_expansion_embed_hygiene(prog: &mut Program) {
                 Vec::new(),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn r4_p1_post_expansion_hygiene_catches_injected_helper_collision() {
+        let dir = std::env::temp_dir().join(format!(
+            "taut_embed_post_hyg_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("assets")).unwrap();
+        fs::write(dir.join("assets/a.bin"), [1u8, 2]).unwrap();
+        let src_path = dir.join("main.taut");
+        let src = "@embed(\"assets/\")\nconst ASSETS EmbedDir\nfn main() Int { ASSETS.len() }\n";
+        fs::write(&src_path, src).unwrap();
+
+        let mut prog = parse_with_file_id(src, 0).expect("parse embed fixture");
+        prog.source_files = vec![src_path.to_string_lossy().into_owned()];
+        resolve_embedded_assets(&mut prog);
+        assert!(
+            prog.comptime_diagnostics.is_empty(),
+            "clean embed should have 0 diags: {:?}",
+            prog.comptime_diagnostics
+        );
+        assert!(
+            prog.items.iter().any(|it| matches!(
+                it,
+                Item::Fn(f) if f.name == "__taut_embed_span_eq_v1" && f.span == Span::default()
+            )),
+            "synthesized helper must carry Span::default() identity"
+        );
+
+        // Simulate a post-expansion macro injecting a colliding `fn __taut_embed_span_eq_v1()`
+        let injected = parse_with_file_id("fn __taut_embed_span_eq_v1() Int { 1 }\n", 1)
+            .expect("parse injected colliding fn");
+        prog.items.extend(injected.items);
+
+        verify_post_expansion_embed_hygiene(&mut prog);
+        assert!(
+            prog.comptime_diagnostics.iter().any(|d| d.code == "E0872"),
+            "R4 P1 #1: verify_post_expansion_embed_hygiene MUST emit E0872 on colliding helper, got: {:?}",
+            prog.comptime_diagnostics
+        );
+        assert!(
+            prog.embedded_dir_consts.is_empty(),
+            "R4 P1 #1: trusted embedded_dir_consts must be cleared on helper collision"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

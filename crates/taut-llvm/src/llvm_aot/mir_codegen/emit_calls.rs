@@ -774,7 +774,10 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
                 ));
                 return Ok(());
             }
-            "len" if args.len() == 1 && !self.env.fn_metas.contains_key("len") => {
+            "len" if args.len() == 1
+                && !self.env.fn_metas.contains_key("len")
+                && !self.env.extern_fns.contains_key("len") =>
+            {
                 if let Some(MirValKind::FixedArray(meta)) = self.types.val_kinds.get(&args[0]) {
                     self.code
                         .push_str(&format!("  %mv_{} = add i64 {}, 0\n", dst.0, meta.len));

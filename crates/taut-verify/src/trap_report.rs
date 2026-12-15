@@ -547,6 +547,13 @@ impl<'a> TrapScanCtx<'a> {
             },
             ExprKind::RecordLit { name, .. } => Some(named_ty(name)),
             ExprKind::RecordUpdate { base, .. } => self.infer_expr_ty(base, locals, subst),
+            ExprKind::Tuple(elems) => {
+                let mut tys = Vec::with_capacity(elems.len());
+                for e in elems {
+                    tys.push(self.infer_expr_ty(e, locals, subst)?);
+                }
+                Some(TypeExpr::Tuple(tys, expr.span))
+            }
             ExprKind::Block(b) | ExprKind::Wrapping(b) | ExprKind::Unsafe(b) => {
                 b.tail.as_deref().and_then(|t| self.infer_expr_ty(t, locals, subst))
             }

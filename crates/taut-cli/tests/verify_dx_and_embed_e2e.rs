@@ -1503,5 +1503,150 @@ fn main() Int {
         );
     }
 
+    // 5. R4 P1 #1b: Macro-generated `fn __taut_embed_span_eq_v1` via dynamic `unquote_ident`
+    //    is cleanly avoided by hygienic helper allocation (`__taut_embed_span_eq_v1_0`) and runs!
+    let macro_dir = dir.join("p5_macro_hygiene");
+    fs::create_dir_all(macro_dir.join("assets")).unwrap();
+    fs::write(macro_dir.join("assets/a.bin"), [1u8, 2]).unwrap();
+    let macro_src = macro_dir.join("macro_collide.taut");
+    fs::write(
+        &macro_src,
+        r#"
+pub macro gen_collider(suffix) {
+    quote items {
+        fn unquote_ident("__taut_embed_" ++ suffix)() Int { 99 }
+    }
+}
+gen_collider!("span_eq_v1")
+
+@embed("assets/")
+const ASSETS EmbedDir
+
+fn main() Int {
+    print(__taut_embed_span_eq_v1() + ASSETS.len())
+    0
+}
+"#,
+    )
+    .unwrap();
+    let mc_out = Command::new(taut_bin())
+        .args(["run", macro_src.to_str().unwrap(), "--backend", "mir"])
+        .output()
+        .expect("run macro_collide");
+    let mc_stdout = String::from_utf8_lossy(&mc_out.stdout);
+    let mc_stderr = String::from_utf8_lossy(&mc_out.stderr);
+    assert!(
+        mc_out.status.success() && mc_stdout.lines().any(|l| l.trim() == "100"),
+        "R4 P1 #1b: macro-generated `__taut_embed_span_eq_v1` must coexist cleanly with `@embed` helper (99+1=100):\nstdout={}\nstderr={}",
+        mc_stdout,
+        mc_stderr
+    );
+
+    // 6. R4 P1 #4: 1-arg `extern "C" fn len(x Int) Int` MUST NOT be hijacked by builtin `len` in JIT or LLVM AOT!
+    let ext_dir = dir.join("p6_extern_len");
+    fs::create_dir_all(&ext_dir).unwrap();
+    let c_file = ext_dir.join("extlen.c");
+    fs::write(
+        &c_file,
+        "#include <stdint.h>\nint64_t len(int64_t x) { return x + 100; }\n",
+    )
+    .unwrap();
+    let dylib_ext = if cfg!(target_os = "macos") { "dylib" } else { "so" };
+    let dylib_path = ext_dir.join(format!("libextlen.{}", dylib_ext));
+    let cc = Command::new("clang")
+        .args([
+            "-shared",
+            "-fPIC",
+            "-O2",
+            c_file.to_str().unwrap(),
+            "-o",
+            dylib_path.to_str().unwrap(),
+        ])
+        .output();
+    if let Ok(cc_out) = cc
+        && cc_out.status.success()
+    {
+        fs::create_dir_all(ext_dir.join("ffi")).unwrap();
+        fs::write(ext_dir.join("ffi/mod.taut"), "pub attr link(lib Text)\n").unwrap();
+        let ext_src = ext_dir.join("extern_len.taut");
+        fs::write(
+            &ext_src,
+            format!(
+                r#"import ffi
+
+@ffi.link("{dylib}")
+extern "C" {{
+    fn len(x Int) Int
+}}
+
+fn main() Int {{
+    let v = unsafe {{ len(5) }}
+    print(v)
+    0
+}}
+"#,
+                dylib = dylib_path.to_str().unwrap()
+            ),
+        )
+        .unwrap();
+        // JIT directly loads `libextlen` via `@ffi.link` and executes `extern "C" fn len(5) == 105`!
+        let jit_out = Command::new(taut_bin())
+            .args(["run", ext_src.to_str().unwrap(), "--backend", "jit"])
+            .output()
+            .expect("run extern_len on jit");
+        let jit_stdout = String::from_utf8_lossy(&jit_out.stdout);
+        let jit_stderr = String::from_utf8_lossy(&jit_out.stderr);
+        assert!(
+            jit_out.status.success() && jit_stdout.lines().any(|l| l.trim() == "105"),
+            "R4 P1 #4 (jit): `extern \"C\" fn len(5)` MUST return 105 (never hijacked by builtin len)!\nstdout={}\nstderr={}",
+            jit_stdout,
+            jit_stderr
+        );
+
+        // LLVM AOT: compile a freestanding ELF64 object calling `extern "C" fn len(5)` and verify
+        // its symbol table references external `len` and NEVER `__tn_rc_len`!
+        let aot_obj_dir = ext_dir.join("aot_obj");
+        fs::create_dir_all(&aot_obj_dir).unwrap();
+        let aot_obj_src = aot_obj_dir.join("extern_len_aot.taut");
+        fs::write(
+            &aot_obj_src,
+            r#"extern "C" fn len(x Int) Int
+
+pub fn main() Int {
+    unsafe { len(5) }
+}
+"#,
+        )
+        .unwrap();
+        let aot_obj = ext_dir.join("extern_len_aot.o");
+        let b_out = Command::new(taut_bin())
+            .args([
+                "build",
+                aot_obj_src.to_str().unwrap(),
+                "--target",
+                "riscv64-freestanding",
+                "--lib",
+                "obj",
+                "--no-runtime",
+                "-o",
+                aot_obj.to_str().unwrap(),
+            ])
+            .output()
+            .expect("build extern_len_aot.o");
+        assert!(
+            b_out.status.success(),
+            "R4 P1 #4 (aot obj) build failed:\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&b_out.stdout),
+            String::from_utf8_lossy(&b_out.stderr)
+        );
+        let elf = parse_elf64_object(&fs::read(&aot_obj).expect("read extern_len_aot.o"));
+        assert!(
+            elf.undefined_syms.iter().any(|s| s == "len")
+                && !elf.undefined_syms.iter().any(|s| s.contains("rc_len")),
+            "R4 P1 #4 (aot): LLVM AOT MUST emit call to extern `len` (not `__tn_rc_len`), got undef={:?}",
+            elf.undefined_syms
+        );
+    }
+
     let _ = fs::remove_dir_all(&dir);
 }

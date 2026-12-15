@@ -509,23 +509,18 @@ pub(super) fn parse_model_check_attr(
             && let Some(variants) = unit_enums.get(ev_ty)
             && !variants.is_empty()
         {
-            // Key synthesized helper by `(machine_name, ev_ty)` so multiple model-check cases on
-            // the same record with different step/event types never collide.
             let ev_slug: String = ev_ty
                 .chars()
                 .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
                 .collect();
-            let synth_name = format!("__mc_auto_events_{}__{}", machine_name, ev_slug);
-            if let Some((prev_ev_ty, _, _)) = auto_events_out.get(&synth_name)
-                && prev_ev_ty != ev_ty
+            let base = format!("__mc_auto_events_{}__{}", machine_name, ev_slug);
+            let mut synth_name = base.clone();
+            let mut n = 1usize;
+            while fn_meta.contains_key(&synth_name)
+                || auto_events_out.get(&synth_name).is_some_and(|(p, _, _)| p != ev_ty)
             {
-                return Err((
-                    attr.span,
-                    format!(
-                        "conflicting synthesized `@verify.model_check` event helper `{}` for `{}` vs `{}`",
-                        synth_name, prev_ev_ty, ev_ty
-                    ),
-                ));
+                synth_name = format!("{}_{}", base, n);
+                n += 1;
             }
             auto_events_out
                 .entry(synth_name.clone())
@@ -740,7 +735,30 @@ fn synthesize_record_where_helpers(
     (cloned, where_fns)
 }
 
+fn resolve_mc_ty_display(ty: &TypeExpr, aliases: &BTreeMap<String, TypeExpr>, self_ty: Option<&str>, depth: u8) -> String {
+    if depth >= 8 { return ty.display_name(); }
+    if let TypeExpr::Named { name, args, .. } = ty {
+        if name == "Self" && args.is_empty() && let Some(st) = self_ty { return st.to_string(); }
+        if args.is_empty() && let Some(target) = aliases.get(name) {
+            return resolve_mc_ty_display(target, aliases, self_ty, depth + 1);
+        }
+        if !args.is_empty() {
+            let a: Vec<String> = args.iter().map(|x| resolve_mc_ty_display(x, aliases, self_ty, depth + 1)).collect();
+            return format!("{}[{}]", name, a.join(", "));
+        }
+    }
+    ty.display_name()
+}
+
 pub(super) fn check_executable_state_machines(program: &Program) -> Vec<ModelCheckCaseResult> {
+    let mut plain_aliases: BTreeMap<String, TypeExpr> = BTreeMap::new();
+    for item in &program.items {
+        if let Item::TypeAlias(ta) = item
+            && !ta.is_distinct && !ta.attrs.iter().any(|a| a.name == "distinct") && ta.type_params.is_empty()
+        {
+            plain_aliases.insert(ta.name.clone(), ta.base.clone());
+        }
+    }
     let mut fn_ret_names: BTreeMap<String, String> = BTreeMap::new();
     let mut fn_meta: BTreeMap<String, (bool, usize, Span)> = BTreeMap::new();
     let mut fn_first_param_ty: BTreeMap<String, String> = BTreeMap::new();
@@ -750,45 +768,21 @@ pub(super) fn check_executable_state_machines(program: &Program) -> Vec<ModelChe
     let mut record_where_counts: BTreeMap<String, usize> = BTreeMap::new();
     for item in &program.items {
         match item {
-            Item::Record(r) => {
-                record_where_counts.insert(r.name.clone(), r.where_clauses.len());
-            }
+            Item::Record(r) => { record_where_counts.insert(r.name.clone(), r.where_clauses.len()); }
             Item::Fn(f) => {
                 fn_meta.insert(f.name.clone(), (f.is_pure, f.params.len(), f.span));
-                if let Some(p0) = f.params.first() {
-                    fn_first_param_ty.insert(f.name.clone(), p0.ty.display_name());
-                }
-                if let Some(p1) = f.params.get(1) {
-                    fn_second_param_ty.insert(f.name.clone(), p1.ty.display_name());
-                }
-                if let Some(rt) = &f.ret_ty {
-                    fn_ret_names.insert(f.name.clone(), rt.display_name());
-                }
+                if let Some(p0) = f.params.first() { fn_first_param_ty.insert(f.name.clone(), resolve_mc_ty_display(&p0.ty, &plain_aliases, None, 0)); }
+                if let Some(p1) = f.params.get(1) { fn_second_param_ty.insert(f.name.clone(), resolve_mc_ty_display(&p1.ty, &plain_aliases, None, 0)); }
+                if let Some(rt) = &f.ret_ty { fn_ret_names.insert(f.name.clone(), resolve_mc_ty_display(rt, &plain_aliases, None, 0)); }
             }
             Item::Impl(imp) => {
-                let tname = imp.target_ty.display_name();
+                let tname = resolve_mc_ty_display(&imp.target_ty, &plain_aliases, None, 0);
                 for m in &imp.methods {
                     let qname = format!("{}.{}", tname, m.name);
                     fn_meta.insert(qname.clone(), (m.is_pure, m.params.len(), m.span));
-                    if let Some(p0) = m.params.first() {
-                        let p0d = if p0.ty.display_name() == "Self" {
-                            tname.clone()
-                        } else {
-                            p0.ty.display_name()
-                        };
-                        fn_first_param_ty.insert(qname.clone(), p0d);
-                    }
-                    if let Some(p1) = m.params.get(1) {
-                        fn_second_param_ty.insert(qname.clone(), p1.ty.display_name());
-                    }
-                    if let Some(rt) = &m.ret_ty {
-                        let rdisp = if rt.display_name() == "Self" {
-                            tname.clone()
-                        } else {
-                            rt.display_name()
-                        };
-                        fn_ret_names.insert(qname, rdisp);
-                    }
+                    if let Some(p0) = m.params.first() { fn_first_param_ty.insert(qname.clone(), resolve_mc_ty_display(&p0.ty, &plain_aliases, Some(&tname), 0)); }
+                    if let Some(p1) = m.params.get(1) { fn_second_param_ty.insert(qname.clone(), resolve_mc_ty_display(&p1.ty, &plain_aliases, Some(&tname), 0)); }
+                    if let Some(rt) = &m.ret_ty { fn_ret_names.insert(qname, resolve_mc_ty_display(rt, &plain_aliases, Some(&tname), 0)); }
                 }
             }
             Item::Enum(en) => {
@@ -844,7 +838,7 @@ pub(super) fn check_executable_state_machines(program: &Program) -> Vec<ModelChe
                 }
             }
             Item::Impl(imp) => {
-                let tname = imp.target_ty.display_name();
+                let tname = resolve_mc_ty_display(&imp.target_ty, &plain_aliases, None, 0);
                 let mut idx = 0usize;
                 for attr in &imp.attrs {
                     if attr.name == "verify.model_check" {
