@@ -1767,12 +1767,15 @@ pub fn emit_kir_from_mir(
                                 );
                             let is_self_assign =
                                 val_local_origin.get(val).map(String::as_str) == Some(name.as_str());
+                            let is_inplace_self_store =
+                                rec_rc.inplace_unmanaged_store_locals.contains(&(bb.id, ii));
                             let is_inout_rec_reassign = is_rec_enum_store
                                 && inout_param_map.contains_key(name)
-                                && !rec_rc.inplace_unmanaged_store_locals.contains(&(bb.id, ii))
+                                && !is_inplace_self_store
                                 && !is_self_assign;
                             if is_rec_enum_store
                                 && !is_self_assign
+                                && !is_inplace_self_store
                                 && !rec_rc.is_owned_move(val)
                                 && (perceus_plan.is_managed(name)
                                     || is_inout_rec_reassign
@@ -1798,6 +1801,7 @@ pub fn emit_kir_from_mir(
                             if let Some(drop_kind) = perceus_plan.overwrite_drop_locals.get(name)
                                 && *lty == KirScalar::Ptr
                                 && !is_self_assign
+                                && !is_inplace_self_store
                                 && exit_drop_liveness.overwrite_may_be_live(bb.id, ii)
                             {
                                 emit_drop_managed_slot(

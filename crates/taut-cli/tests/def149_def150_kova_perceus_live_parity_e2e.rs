@@ -1262,6 +1262,111 @@ fn test_codex_r3_5_list_channel_unit_enum_live_zero() {
     let ns = nested[0..1]
     assert ns.len() == 1 && ns[0].len() == 3
 }
+
+// 38. Managed-local self-update `FieldStore` chains & `SelectDiamond` Ptr-local RC:
+//     (a) `rc == 1` heap managed local mutates in-place (`r.x += 1` & `r.x = r.x + 1`, zero per-iter clone),
+//     (b) aliased `rc == 2` managed local (`if share { snap = r }`) clones once without mutating alias,
+//     (c) overlapping Ptr field-swap (`Pair { ..p, a = p.b, b = p.a }`), nested swap, and `p.a = p.a`,
+//     (d) mutated by-value record parameter clones once and keeps caller's copy intact (`live=0`)!
+record R5ManagedRec {
+    x Int
+    tag Text
+}
+
+record R5TextPair {
+    a Text
+    b Text
+}
+
+record R5OuterPair {
+    left R5ManagedRec
+    right R5ManagedRec
+}
+
+enum R5OptText {
+    None
+    Some(Text)
+}
+
+fn r5_select_diamond_enum(share Bool, seed Int) Text {
+    var e1 = R5OptText.Some("e_" ++ seed.to_s())
+    var e2 = R5OptText.Some("init_" ++ 0.to_s())
+    if share {
+        e2 = e1
+    }
+    e1 = R5OptText.None
+    match e2 {
+        R5OptText.Some(s) => s
+        R5OptText.None => "none"
+    }
+}
+
+fn r5_mutate_dynamic_rec(share Bool, iters Int) Int {
+    var r = R5ManagedRec { x = 1, tag = "dyn_" ++ iters.to_s() }
+    var snap = R5ManagedRec { x = 0, tag = "init_" ++ 0.to_s() }
+    if share {
+        snap = r
+    }
+    var i = 0
+    while i < iters {
+        r.x += 1
+        i += 1
+    }
+    r.x * 1000 + snap.x
+}
+
+fn r5_bump_byval_param(r_in R5ManagedRec, iters Int) Int {
+    var r = r_in
+    var i = 0
+    while i < iters {
+        r.x += 1
+        i += 1
+    }
+    r.x
+}
+
+fn r5_swap_managed_pair(seed Int) Text {
+    var p = R5TextPair { a = "left_" ++ seed.to_s(), b = "right_" ++ seed.to_s() }
+    p = R5TextPair { ..p, a = p.b, b = p.a }
+    p.a = p.a
+    p.a ++ "|" ++ p.b
+}
+
+fn r5_swap_nested_outer(seed Int) Text {
+    var o = R5OuterPair {
+        left = R5ManagedRec { x = seed, tag = "L" ++ seed.to_s() },
+        right = R5ManagedRec { x = seed + 1, tag = "R" ++ seed.to_s() },
+    }
+    o = R5OuterPair {
+        ..o,
+        left = R5ManagedRec { x = o.right.x, tag = o.right.tag },
+        right = R5ManagedRec { x = o.left.x, tag = o.left.tag },
+    }
+    o.left.tag ++ ":" ++ o.right.tag
+}
+
+@test
+fn test_r5_managed_local_field_store_inplace_cow_and_swap_live_zero() {
+    // (a) Dynamically unique `rc == 1` (`+=` single LoadLocal): zero per-iter CoW clones!
+    assert r5_mutate_dynamic_rec(false, 300) == 301000
+    // (b) Shared `rc == 2` (`if share { snap = r }` also guards SelectDiamond Ptr-local RC!):
+    //     iteration 0 clones once (`snap.x` stays `1`), remaining 299 mutate in-place!
+    assert r5_mutate_dynamic_rec(true, 300) == 301001
+    // (c) Mutated by-value record param clones once and preserves caller's copy!
+    let base = R5ManagedRec { x = 10, tag = "base_" ++ 10.to_s() }
+    assert r5_bump_byval_param(base, 250) == 260 && base.x == 10
+    // (d) Overlapping Ptr field-swap (`a = p.b, b = p.a`), self-assign `p.a = p.a`, and nested swap!
+    assert r5_swap_managed_pair(7) == "right_7|left_7"
+    assert r5_swap_nested_outer(9) == "R9:L9"
+    // (e) `SelectDiamond` Ptr-local guard on conditional boxed enum reassignment:
+    assert r5_select_diamond_enum(true, 42) == "e_42"
+    assert r5_select_diamond_enum(false, 42) == "init_0"
+    // (f) Direct in-place text + scalar field updates (`m.tag = m.tag ++ "_ok"`)
+    var m = R5ManagedRec { x = 3, tag = "hi_" ++ 3.to_s() }
+    m.tag = m.tag ++ "_ok"
+    m.x += 5
+    assert m.x == 8 && m.tag == "hi_3_ok"
+}
 "#;
     fs::write(&src_path, src).expect("write DEF-149 matrix source");
 
@@ -1292,8 +1397,8 @@ fn test_codex_r3_5_list_channel_unit_enum_live_zero() {
             "DEF-149 Kova matrix ({opt}) expected `{opt_tag}` in stdout:\nstdout={stdout}\nstderr={stderr}"
         );
         assert!(
-            stdout.contains("test result: ok. 37 passed; 0 failed"),
-            "DEF-149 Kova matrix ({opt}) expected 37 passed:\nstdout={stdout}\nstderr={stderr}"
+            stdout.contains("test result: ok. 38 passed; 0 failed"),
+            "DEF-149 Kova matrix ({opt}) expected 38 passed:\nstdout={stdout}\nstderr={stderr}"
         );
         assert!(
             !stdout.contains("LEAK") && !stderr.contains("LEAK"),
@@ -1302,8 +1407,24 @@ fn test_codex_r3_5_list_channel_unit_enum_live_zero() {
         // Every individual test line must report `live=0`
         let live0_count = stdout.matches("live=0").count();
         assert!(
-            live0_count >= 37,
-            "DEF-149 Kova matrix ({opt}) expected >=37 `live=0` lines, got {live0_count}:\nstdout={stdout}\nstderr={stderr}"
+            live0_count >= 38,
+            "DEF-149 Kova matrix ({opt}) expected >=38 `live=0` lines, got {live0_count}:\nstdout={stdout}\nstderr={stderr}"
+        );
+        // Verify `test_r5_managed_local_field_store_inplace_cow_and_swap_live_zero` performs
+        // zero per-iteration CoW clones across 850 loop iterations (`allocs` must stay tiny!).
+        let r5_line = stdout
+            .lines()
+            .find(|l| l.contains("test_r5_managed_local_field_store_inplace_cow_and_swap_live_zero"))
+            .unwrap_or_else(|| panic!("missing test_r5 line in {opt} output:\n{stdout}"));
+        let r5_allocs: usize = r5_line
+            .split("allocs=")
+            .nth(1)
+            .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
+            .and_then(|num| num.parse().ok())
+            .unwrap_or_else(|| panic!("failed to parse `allocs=` from `{r5_line}`"));
+        assert!(
+            r5_allocs <= 80,
+            "DEF-149 ({opt}) managed-local FieldStore regressed to per-iteration CoW cloning: allocs={r5_allocs} across 850 loop iters (line: {r5_line})"
         );
     }
 

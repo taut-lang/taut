@@ -57,10 +57,11 @@ pub(crate) struct RecRcPlan {
     /// (`Return` borrowed sub-extract or multi-use `Return`/`Jump`/`Branch`), dropped AFTER edge/ret
     /// `rec_rc_inc` and BEFORE leaving the block.
     pub(crate) before_term_drops: BTreeMap<BlockId, Vec<MirVal>>,
-    /// `FieldStore` sites `(bb, ii)` whose `target` loads an unmanaged `inout` param or `__mir_rmw_*`
-    /// slot and whose output is written straight back to that same slot (taking its `+1` in-place
-    /// without `rec_rc_inc`, so unique `inout` records mutate with zero allocation and shared ones
-    /// release their old `+1` via `rec_rc_dec_shared`).
+    /// `FieldStore` sites `(bb, ii)` whose `target` loads a record local (managed local, unmanaged
+    /// `inout` param, or `__mir_rmw_*` slot) and whose output is written straight back to that same
+    /// slot (consuming its existing `+1` in-place without a spurious `rec_rc_inc`, so unique
+    /// records mutate with zero allocation and shared ones clone + release their old `+1` via
+    /// `rec_rc_dec_shared`).
     pub(crate) inplace_unmanaged_field_stores: BTreeSet<(BlockId, usize)>,
     /// Corresponding `StoreLocal` sites `(bb, si)` completing an `inplace_unmanaged_field_stores`
     /// chain (must NOT drop the old slot because `FieldStore` already consumed it).
@@ -969,9 +970,12 @@ pub(crate) fn compute_rec_rc_plan(
     plan.owned_single_move_vals
         .extend(static_unit_enums.iter().copied());
 
-    // 5b. Identify in-place `FieldStore` chains updating unmanaged `inout` params or `__mir_rmw_*`
-    // record slots (`%0 = LoadLocal r; ...; %k = FieldStore(%0, ...); StoreLocal(r, %k)`).
+    // 5b. Identify straight-line in-place `FieldStore` self-update chains on managed record locals,
+    // unmanaged `inout` params, or `__mir_rmw_*` record slots
+    // (`%0 = LoadLocal r; ...; %k = FieldStore(%0, ...); StoreLocal(r, %k)`).
     let mut load_local_origin: BTreeMap<MirVal, String> = BTreeMap::new();
+    let mut load_local_pos: BTreeMap<MirVal, (BlockId, usize)> = BTreeMap::new();
+    let mut loads_by_local: BTreeMap<String, Vec<(MirVal, BlockId, usize)>> = BTreeMap::new();
     let mut val_all_use_sites: BTreeMap<MirVal, Vec<(BlockId, Option<usize>)>> = BTreeMap::new();
     for bb in &f.blocks {
         if !reachable.contains(&bb.id) {
@@ -980,6 +984,11 @@ pub(crate) fn compute_rec_rc_plan(
         for (ii, inst) in bb.insts.iter().enumerate() {
             if let MirInst::LoadLocal { dst, name, .. } = inst {
                 load_local_origin.insert(*dst, name.clone());
+                load_local_pos.insert(*dst, (bb.id, ii));
+                loads_by_local
+                    .entry(name.clone())
+                    .or_default()
+                    .push((*dst, bb.id, ii));
             }
             visit_inst_uses(inst, |v| {
                 val_all_use_sites.entry(v).or_default().push((bb.id, Some(ii)));
@@ -989,23 +998,284 @@ pub(crate) fn compute_rec_rc_plan(
             val_all_use_sites.entry(v).or_default().push((bb.id, None));
         });
     }
+    // Track borrowed pointer projections / raw-pointer extractions transitively derived from any
+    // `LoadLocal(ln)` (including non-promoted `BlockParam`s and raw-pointer local aliases) so
+    // in-place self-updates never drop an old field while a borrowed descendant stays live
+    // strictly after `FieldStore` (e.g. `r = Pair { ..r, a = r.b, b = r.a }`, nested
+    // `r = Outer { ..r, a = r.b.x, b = r.a.x }`, or cross-block `BlockParam` borrows).
+    let mut derived_from_local: BTreeMap<MirVal, (BTreeSet<String>, BlockId, Option<usize>)> =
+        BTreeMap::new();
+    let mut derived_is_raw_ptr: BTreeSet<MirVal> = BTreeSet::new();
+    let mut derived_raw_ptr_locals: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let insert_derived = |map: &mut BTreeMap<MirVal, (BTreeSet<String>, BlockId, Option<usize>)>,
+                          dst: MirVal,
+                          lns: &BTreeSet<String>,
+                          dbb: BlockId,
+                          dii: Option<usize>|
+     -> bool {
+        let entry = map
+            .entry(dst)
+            .or_insert_with(|| (BTreeSet::new(), dbb, dii));
+        let before = entry.0.len();
+        entry.0.extend(lns.iter().cloned());
+        entry.0.len() > before
+    };
+    for (&v, ln) in &load_local_origin {
+        if let Some(&(lbb, lii)) = load_local_pos.get(&v) {
+            let mut s = BTreeSet::new();
+            s.insert(ln.clone());
+            derived_from_local.insert(v, (s, lbb, Some(lii)));
+        }
+    }
+    loop {
+        let mut changed = false;
+        for bb in &f.blocks {
+            if !reachable.contains(&bb.id) {
+                continue;
+            }
+            for (ii, inst) in bb.insts.iter().enumerate() {
+                if let MirInst::StoreLocal { name, val } = inst
+                    && derived_is_raw_ptr.contains(val)
+                    && let Some((lns, _, _)) = derived_from_local.get(val).cloned()
+                {
+                    let e = derived_raw_ptr_locals.entry(name.clone()).or_default();
+                    let before = e.len();
+                    e.extend(lns);
+                    if e.len() > before {
+                        changed = true;
+                    }
+                    continue;
+                }
+                if let MirInst::LoadLocal { dst, name, .. } = inst
+                    && let Some(lns) = derived_raw_ptr_locals.get(name).cloned()
+                {
+                    if insert_derived(&mut derived_from_local, *dst, &lns, bb.id, Some(ii)) {
+                        changed = true;
+                    }
+                    if derived_is_raw_ptr.insert(*dst) {
+                        changed = true;
+                    }
+                    continue;
+                }
+                if let Some((dst, ps)) =
+                    super::borrow_release::raw_ptr_return_parents(inst, sigs, val_ty_names)
+                {
+                    for p in ps {
+                        if let Some((lns, _, _)) = derived_from_local.get(&p).cloned() {
+                            if insert_derived(&mut derived_from_local, dst, &lns, bb.id, Some(ii)) {
+                                changed = true;
+                            }
+                            if derived_is_raw_ptr.insert(dst) {
+                                changed = true;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                match super::borrow_release::classify_borrow_inst(inst) {
+                    Some(super::borrow_release::BorrowInstKind::PtrProjection { dst, parent })
+                        if val_tys.get(&dst) == Some(&KirScalar::Ptr) =>
+                    {
+                        if let Some((lns, _, _)) = derived_from_local.get(&parent).cloned()
+                            && insert_derived(&mut derived_from_local, dst, &lns, bb.id, Some(ii))
+                        {
+                            changed = true;
+                        }
+                    }
+                    Some(super::borrow_release::BorrowInstKind::RawPtrDerive { dst, parent }) => {
+                        if let Some((lns, _, _)) = derived_from_local.get(&parent).cloned() {
+                            if insert_derived(&mut derived_from_local, dst, &lns, bb.id, Some(ii)) {
+                                changed = true;
+                            }
+                            if derived_is_raw_ptr.insert(dst) {
+                                changed = true;
+                            }
+                        }
+                    }
+                    Some(super::borrow_release::BorrowInstKind::PtrArithOrCast {
+                        dst,
+                        srcs,
+                        is_explicit_ptr_op,
+                    }) => {
+                        for src in srcs.into_iter().flatten() {
+                            let Some((lns, _, _)) = derived_from_local.get(&src).cloned() else {
+                                continue;
+                            };
+                            let src_raw = derived_is_raw_ptr.contains(&src);
+                            if src_raw
+                                || is_explicit_ptr_op
+                                || val_tys.get(&dst) == Some(&KirScalar::Ptr)
+                            {
+                                if insert_derived(
+                                    &mut derived_from_local,
+                                    dst,
+                                    &lns,
+                                    bb.id,
+                                    Some(ii),
+                                ) {
+                                    changed = true;
+                                }
+                                if (src_raw || is_explicit_ptr_op) && derived_is_raw_ptr.insert(dst)
+                                {
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut prop_edge = |target: BlockId, args: &[MirVal]| {
+                if let Some(tbb) = blk_by_id.get(&target) {
+                    for (a, bp) in args.iter().zip(tbb.params.iter()) {
+                        if plan.owned_block_params.contains(&bp.val)
+                            || owned_cow_block_params.contains(&bp.val)
+                        {
+                            continue;
+                        }
+                        if let Some((lns, _, _)) = derived_from_local.get(a).cloned() {
+                            if insert_derived(
+                                &mut derived_from_local,
+                                bp.val,
+                                &lns,
+                                target,
+                                None,
+                            ) {
+                                changed = true;
+                            }
+                            if derived_is_raw_ptr.contains(a) && derived_is_raw_ptr.insert(bp.val) {
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            };
+            match &bb.term {
+                MirTerminator::Jump { target, args } => prop_edge(*target, args),
+                MirTerminator::Branch {
+                    then_bb,
+                    then_args,
+                    else_bb,
+                    else_args,
+                    ..
+                } => {
+                    prop_edge(*then_bb, then_args);
+                    prop_edge(*else_bb, else_args);
+                }
+                _ => {}
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let mut borrowed_descendants_by_local: BTreeMap<String, Vec<(MirVal, BlockId, Option<usize>)>> =
+        BTreeMap::new();
+    for (&v, (lns, dbb, dii)) in &derived_from_local {
+        for ln in lns {
+            if load_local_origin.get(&v).map(String::as_str) != Some(ln.as_str()) {
+                borrowed_descendants_by_local
+                    .entry(ln.clone())
+                    .or_default()
+                    .push((v, *dbb, *dii));
+            }
+        }
+    }
+    let val_may_be_live_after = |v: MirVal,
+                                 def_bb: BlockId,
+                                 def_ii: Option<usize>,
+                                 cur_bb: BlockId,
+                                 cur_ii: usize|
+     -> bool {
+        let Some(us) = val_all_use_sites.get(&v) else {
+            return false;
+        };
+        if def_bb == cur_bb {
+            def_ii.is_none_or(|d| d < cur_ii)
+                && us
+                    .iter()
+                    .any(|&(ub, uii)| ub != cur_bb || uii.is_none_or(|u| u > cur_ii))
+        } else {
+            us.iter().any(|&(ub, _)| ub != def_bb)
+        }
+    };
     for bb in &f.blocks {
         if !reachable.contains(&bb.id) {
             continue;
         }
         for (ii, inst) in bb.insts.iter().enumerate() {
-            let MirInst::FieldStore { dst, target, .. } = inst else {
+            let MirInst::FieldStore { dst, target, val, .. } = inst else {
                 continue;
             };
-            if plan.owned_single_move_vals.contains(target) {
+            if plan.owned_single_move_vals.contains(target)
+                || perceus_plan.dead_move_zero_sites.contains(target)
+            {
                 continue;
             }
             let Some(lname) = load_local_origin.get(target) else {
                 continue;
             };
-            if perceus_plan.is_managed(lname)
-                || (!inout_param_names.contains(lname.as_str()) && !lname.starts_with("__mir_rmw_"))
-            {
+            let is_managed_rec = perceus_plan.is_managed(lname)
+                && is_rc_rec_or_enum_ty(
+                    local_ty_names
+                        .get(lname)
+                        .or_else(|| val_ty_names.get(target))
+                        .map(String::as_str),
+                    layouts,
+                    unboxed_scalar_records,
+                    flat_pod_enabled,
+                    meta,
+                );
+            let is_unmanaged_slot = !perceus_plan.is_managed(lname)
+                && (inout_param_names.contains(lname.as_str()) || lname.starts_with("__mir_rmw_"));
+            if !is_managed_rec && !is_unmanaged_slot {
+                continue;
+            }
+            // For managed locals, require `target` to be loaded from `lname` in this same block
+            // strictly before `ii` with zero intervening mutation/address-take of `lname`.
+            let Some(&(lbb, load_idx)) = load_local_pos.get(target) else {
+                continue;
+            };
+            if is_managed_rec && (lbb != bb.id || load_idx >= ii) {
+                continue;
+            }
+            let mut pre_ok = true;
+            if lbb == bb.id && load_idx < ii {
+                for pinst in &bb.insts[(load_idx + 1)..ii] {
+                    match pinst {
+                        MirInst::StoreLocal { name, .. } | MirInst::AddrOfLocal { name, .. }
+                            if name == lname =>
+                        {
+                            pre_ok = false;
+                            break;
+                        }
+                        MirInst::MethodCall {
+                            dst: mdst,
+                            inout_slot,
+                            inout_field,
+                            ..
+                        } if inout_slot.as_deref() == Some(lname.as_str())
+                            || inout_field.as_ref().is_some_and(|(s, _)| s == lname)
+                            || f.call_inout_writebacks
+                                .get(mdst)
+                                .is_some_and(|ps| ps.iter().any(|(_, s)| s == lname)) =>
+                        {
+                            pre_ok = false;
+                            break;
+                        }
+                        MirInst::Call { dst: cdst, .. }
+                            if f.call_inout_writebacks
+                                .get(cdst)
+                                .is_some_and(|ps| ps.iter().any(|(_, s)| s == lname)) =>
+                        {
+                            pre_ok = false;
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if !pre_ok {
                 continue;
             }
             // `target` must have no uses strictly after `ii` (same-block earlier `FieldLoad`s are fine).
@@ -1015,6 +1285,31 @@ pub(crate) fn compute_rec_rc_plan(
                     us.iter().all(|&(ub, uii)| ub == bb.id && uii.is_some_and(|u| u <= ii))
                 });
             if !target_dead_after {
+                continue;
+            }
+            // No other `LoadLocal(lname)` or borrowed pointer/raw-pointer descendant of `lname`
+            // may stay live strictly after `ii` (protects both same-block field swaps
+            // `r = Pair { ..r, a = r.b, b = r.a }` and cross-block borrowed loads against UAF!).
+            let is_rmw_val = load_local_origin
+                .get(val)
+                .is_some_and(|s| s.starts_with("__mir_rmw_"));
+            if (is_managed_rec || !is_rmw_val)
+                && (loads_by_local.get(lname).is_some_and(|lds| {
+                    lds.iter().any(|&(old_ld, obb, oii)| {
+                        old_ld != *target
+                            && val_may_be_live_after(old_ld, obb, Some(oii), bb.id, ii)
+                    })
+                }) || borrowed_descendants_by_local.get(lname).is_some_and(|ds| {
+                    ds.iter()
+                        .any(|&(dv, dbb, dii)| val_may_be_live_after(dv, dbb, dii, bb.id, ii))
+                }))
+            {
+                continue;
+            }
+            // Conservatively skip self-referential field stores (`r.next = r`).
+            if val == target
+                || load_local_origin.get(val).map(String::as_str) == Some(lname.as_str())
+            {
                 continue;
             }
             // Trace straight-line `FieldStore` chain in `bb` to `StoreLocal { name: lname, val: cur }`.
@@ -1027,8 +1322,12 @@ pub(crate) fn compute_rec_rc_plan(
                         ok = false;
                         break;
                     }
-                    MirInst::StoreLocal { name, val } if name == lname => {
-                        if *val == cur {
+                    MirInst::StoreLocal { name, val: sval } if name == lname => {
+                        if *sval == cur
+                            && (!is_managed_rec
+                                || (plan.owned_single_move_vals.contains(&cur)
+                                    && val_all_use_sites.get(&cur).is_some_and(|us| us.len() == 1)))
+                        {
                             store_idx = Some(jj);
                         } else {
                             ok = false;
@@ -1038,14 +1337,38 @@ pub(crate) fn compute_rec_rc_plan(
                     MirInst::FieldStore {
                         dst: ndst,
                         target: ntarget,
+                        val: nval,
                         ..
                     } if *ntarget == cur => {
+                        if nval == target
+                            || load_local_origin.get(nval).map(String::as_str)
+                                == Some(lname.as_str())
+                            || (is_managed_rec
+                                && (!plan.owned_single_move_vals.contains(&cur)
+                                    || val_all_use_sites
+                                        .get(&cur)
+                                        .is_none_or(|us| us.len() != 1)))
+                        {
+                            ok = false;
+                            break;
+                        }
                         cur = *ndst;
+                    }
+                    MirInst::Call { .. }
+                    | MirInst::MethodCall { .. }
+                    | MirInst::Trap { .. }
+                    | MirInst::Unsupported { .. }
+                    | MirInst::AddrOfLocal { .. }
+                    | MirInst::MemStore { .. }
+                    | MirInst::StoreIndex { .. }
+                        if is_managed_rec =>
+                    {
+                        ok = false;
+                        break;
                     }
                     MirInst::Call { .. } | MirInst::MethodCall { .. }
                         if inout_param_names.contains(lname.as_str()) =>
                     {
-                        // Conservatively stop if a call could alias/observe `inout` slot before storeback.
                         ok = false;
                         break;
                     }
