@@ -1,6 +1,27 @@
 use super::*;
 
 impl CheckerCtx {
+    /// Propagates the resolved integer `ScalarKind` (and `UInt64` marker) from `src` or `ty_opt`
+    /// onto an SSA-renamed or snapshot variable `dst` so width-sensitive SMT ops (`<<`, `>>`, `~`)
+    /// retain exact scalar width across SSA renames, loops, and `old(...)` snapshots.
+    pub(super) fn propagate_int_var_kind(
+        &mut self,
+        dst: &str,
+        src: &str,
+        ty_opt: Option<&TypeExpr>,
+    ) {
+        if let Some(sk) = ty_opt
+            .and_then(|t| self.scalar_kind_of_ty(t))
+            .filter(|sk| sk.is_int())
+            .or_else(|| self.fn_state.cur_int_var_kinds.get(src).copied())
+        {
+            self.fn_state.cur_int_var_kinds.insert(dst.to_string(), sk);
+            if sk == ScalarKind::U64 {
+                self.fn_state.cur_uint64_vars.insert(dst.to_string());
+            }
+        }
+    }
+
     pub(super) fn resolve_base_type(&self, ty: &TypeExpr) -> TypeExpr {
         if let TypeExpr::Named { name, args, version, span } = ty {
             if args.is_empty() {
@@ -912,7 +933,7 @@ pub(super) fn compute_non_total_fns(
             continue;
         }
         let name = &f.name;
-        if f.attrs.iter().any(|a| a.name == "proof.fn") {
+        if super::purity_ghost::is_erased_layer3_proof_fn(f) {
             continue;
         }
         let mut callees = BTreeSet::new();

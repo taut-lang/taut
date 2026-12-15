@@ -445,10 +445,51 @@ impl L0Env {
                 }
                 None
             }
-            ExprKind::Block(b) | ExprKind::Wrapping(b) if b.stmts.is_empty() => b
-                .tail
-                .as_deref()
-                .and_then(|t| self.expr_int_scalar_kind(t, self_var)),
+            ExprKind::Block(b) | ExprKind::Wrapping(b) | ExprKind::Unsafe(b)
+                if !b.stmts.iter().any(|s| matches!(s, Stmt::Let { .. })) =>
+            {
+                b.tail
+                    .as_deref()
+                    .and_then(|t| self.expr_int_scalar_kind(t, self_var))
+            }
+            ExprKind::If {
+                then_block,
+                else_branch: Some(eb),
+                ..
+            } => {
+                if then_block
+                    .stmts
+                    .iter()
+                    .any(|s| matches!(s, Stmt::Let { .. }))
+                {
+                    return None;
+                }
+                let tk = then_block
+                    .tail
+                    .as_deref()
+                    .and_then(|t| self.expr_int_scalar_kind(t, self_var))?;
+                let ek = self.expr_int_scalar_kind(eb, self_var)?;
+                if tk == ek { Some(tk) } else { None }
+            }
+            ExprKind::Match { arms, .. } if !arms.is_empty() => {
+                let mut agreed: Option<ScalarKind> = None;
+                for arm in arms {
+                    let mut bound = BTreeSet::new();
+                    for pat in &arm.patterns {
+                        collect_pattern_bindings(pat, &mut bound);
+                    }
+                    if !bound.is_empty() {
+                        return None;
+                    }
+                    let ak = self.expr_int_scalar_kind(&arm.body, self_var)?;
+                    match agreed {
+                        None => agreed = Some(ak),
+                        Some(prev) if prev == ak => {}
+                        Some(_) => return None,
+                    }
+                }
+                agreed
+            }
             _ => None,
         }
     }
@@ -1154,7 +1195,12 @@ impl L0Env {
                 non_zero: false,
             };
         }
-        AbsInt::top()
+        if let Some(&sk) = self.int_kinds.get(name)
+            && let (Some(lo), Some(hi)) = (sk.min_i128(), sk.max_i128())
+        {
+            return AbsInt::from_interval(Interval { min: lo, max: hi });
+        }
+        AbsInt::unbounded()
     }
 
     pub fn set_float(&mut self, name: impl Into<String>, lo: f64, hi: f64) {

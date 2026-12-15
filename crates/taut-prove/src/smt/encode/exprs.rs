@@ -499,44 +499,68 @@ pub(in crate::smt) fn encode_expr_with_mode(
                     ));
                 }
                 BinOp::Shl => {
-                    // Exact pure-LIA two's-complement 64-bit signed left shift for constant `k in 0..=62`:
-                    // wraps modulo 2^64 and sign-interprets bit 63 (`>= 2^63 => - 2^64`), matching
-                    // MIR/JIT/LLVM `i64` semantics for both positive shifts and sign-extension `(x << s) >> s`!
+                    let Some(sk) = infer_smt_int_scalar_kind(left, subst, type_aliases) else {
+                        return Err("left shift `<<` on unknown integer width unsupported in Int theory".into());
+                    };
+                    let bits = sk.bit_width();
+                    let modulus: u128 = 1u128 << bits;
+                    let half: u128 = 1u128 << (bits - 1);
+                    let wrap_signed = |raw: String| -> String {
+                        if sk.is_unsigned() {
+                            raw
+                        } else {
+                            format!(
+                                "(let ((__sh {})) (ite (>= __sh {}) (- __sh {}) __sh))",
+                                raw, half, modulus
+                            )
+                        }
+                    };
+                    // Exact pure-LIA two's-complement `bits`-bit left shift for constant `k in 0..bits` (`k <= 62`):
                     if let ExprKind::Int(k) = right.kind {
-                        if (0..=62).contains(&k) {
-                            let mult = 1i128 << k;
+                        if k >= 0 && k < bits as i64 && k <= 62 {
                             let raw = if k == 0 {
-                                format!("(mod {} 18446744073709551616)", l)
+                                format!("(mod {} {})", l, modulus)
                             } else {
-                                format!("(mod (* {} {}) 18446744073709551616)", l, mult)
+                                let mult = 1u128 << (k as u32);
+                                format!("(mod (* {} {}) {})", l, mult, modulus)
                             };
-                            return Ok(format!(
-                                "(let ((__sh {})) (ite (>= __sh 9223372036854775808) (- __sh 18446744073709551616) __sh))",
-                                raw
-                            ));
+                            return Ok(wrap_signed(raw));
                         }
                     }
-                    return Ok(format!(
-                        "(let ((__sh (bv2nat (bvshl ((_ int2bv 64) {}) ((_ int2bv 64) {}))))) (ite (>= __sh 9223372036854775808) (- __sh 18446744073709551616) __sh))",
-                        l, r
-                    ));
+                    let raw = format!(
+                        "(bv2nat (bvshl ((_ int2bv {}) {}) ((_ int2bv {}) {})))",
+                        bits, l, bits, r
+                    );
+                    return Ok(wrap_signed(raw));
                 }
                 BinOp::Shr => {
-                    // Pure-LIA exact encoding for constant arithmetic right shift `x >> k` (0 <= k <= 62):
-                    // Two's-complement arithmetic shift right by `k` is exact floor division by `2^k`,
-                    // which equals SMT-LIB Euclidean `(div x 2^k)` for all signed `i64` (and unsigned >= 0)!
+                    let Some(sk) = infer_smt_int_scalar_kind(left, subst, type_aliases) else {
+                        return Err("right shift `>>` on unknown integer width unsupported in Int theory".into());
+                    };
+                    let bits = sk.bit_width();
+                    let modulus: u128 = 1u128 << bits;
+                    let half: u128 = 1u128 << (bits - 1);
+                    // Pure-LIA exact encoding for constant right shift `x >> k` (`0 <= k < bits`, `k <= 62`):
+                    // Arithmetic right shift for signed values and logical right shift for non-negative
+                    // unsigned values both equal SMT-LIB Euclidean `(div x 2^k)`!
                     if let ExprKind::Int(k) = right.kind {
                         if k == 0 {
                             return Ok(l);
                         }
-                        if (1..=62).contains(&k) {
-                            let d = 1i128 << k;
+                        if k >= 1 && k < bits as i64 && k <= 62 {
+                            let d = 1u128 << (k as u32);
                             return Ok(format!("(div {} {})", l, d));
                         }
                     }
+                    if sk.is_unsigned() {
+                        return Ok(format!(
+                            "(bv2nat (bvlshr ((_ int2bv {}) {}) ((_ int2bv {}) {})))",
+                            bits, l, bits, r
+                        ));
+                    }
                     return Ok(format!(
-                        "(let ((__sr (bv2nat (bvashr ((_ int2bv 64) {}) ((_ int2bv 64) {}))))) (ite (>= __sr 9223372036854775808) (- __sr 18446744073709551616) __sr))",
-                        l, r
+                        "(let ((__sr (bv2nat (bvashr ((_ int2bv {}) {}) ((_ int2bv {}) {}))))) (ite (>= __sr {}) (- __sr {}) __sr))",
+                        bits, l, bits, r, half, modulus
                     ));
                 }
                 _ => {}
@@ -1944,6 +1968,22 @@ fn infer_smt_int_scalar_kind(
             }
             _ => None,
         },
+        ExprKind::If {
+            then_block,
+            else_branch: Some(eb),
+            ..
+        } => {
+            let tk = then_block
+                .tail
+                .as_deref()
+                .and_then(|e| infer_smt_int_scalar_kind(e, subst, type_aliases))?;
+            let ek = infer_smt_int_scalar_kind(eb, subst, type_aliases)?;
+            (tk == ek).then_some(tk)
+        }
+        ExprKind::Block(b) | ExprKind::Wrapping(b) | ExprKind::Unsafe(b) => b
+            .tail
+            .as_deref()
+            .and_then(|e| infer_smt_int_scalar_kind(e, subst, type_aliases)),
         _ => None,
     }
 }

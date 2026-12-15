@@ -1589,6 +1589,54 @@ pub pure fn inc_pos(x Int) Int
         );
     }
 
+    // 4. VF-15 Round-2 regression: placing the manifest theorem statement solely inside a Lean
+    //    block comment (`/- ... -/`, including nested `/- /- ... -/ -/`) and deleting the actual
+    //    theorem MUST fail BOTH static audit AND live Lean 4 kernel audit!
+    let spec_path = tmp.join("TautSpec.lean");
+    let orig_spec = fs::read_to_string(&spec_path).unwrap();
+    let obl_stmt = &_manifest.obligations[0].lean_statement;
+    let commented_only = format!(
+        "namespace Vf15Spec\n/- nested /- comment -/ {}\n-/\nend Vf15Spec\n",
+        obl_stmt
+    );
+    fs::write(&spec_path, &commented_only).unwrap();
+    let comment_static_rep = super::export::verify_lean4_certificates_dir_inner(
+        &tmp,
+        false,
+        missing_bin.as_os_str(),
+    )
+    .expect("static audit on comment-only spec returns report");
+    assert!(
+        !comment_static_rep.ok,
+        "VF-15: theorem statement placed solely inside a Lean block comment MUST fail audit: {:?}",
+        comment_static_rep
+    );
+    fs::write(&spec_path, &orig_spec).unwrap();
+
+    // 5. VF-15 Round-2 regression: 0-obligation manifest with `require_kernel == true` MUST
+    //    still launch the Lean 4 kernel (failing closed when `lean` binary is absent, never
+    //    silently skipping kernel replay!).
+    let empty_prog = taut_syntax::parse("pub pure fn nop(x Int) Int { x }\n").expect("parse nop");
+    let tmp_empty = std::env::temp_dir().join(format!(
+        "taut_lean4_vf15_zero_obl_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp_empty);
+    let empty_manifest =
+        write_lean4_export_dir(&tmp_empty, &empty_prog, "Vf15EmptySpec").expect("export empty");
+    assert_eq!(empty_manifest.obligations.len(), 0);
+    let zero_req_missing = super::export::verify_lean4_certificates_dir_inner(
+        &tmp_empty,
+        true,
+        missing_bin.as_os_str(),
+    );
+    assert!(
+        zero_req_missing.is_err(),
+        "VF-15: 0-obligation manifest with require_kernel=true and missing lean MUST fail closed, got {:?}",
+        zero_req_missing
+    );
+    let _ = fs::remove_dir_all(&tmp_empty);
+
     let _ = fs::remove_dir_all(&tmp);
 }
 

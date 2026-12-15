@@ -1450,11 +1450,12 @@ impl KernelEnv {
                 }
             }
             let ret_indices: Vec<Term> = rargs[decl.num_params..].iter().map(|t| (*t).clone()).collect();
-            // Subsingleton elimination check for `Prop` (sound Lean/Coq criterion):
-            // Every non-Prop constructor field `fv` MUST be uniquely recoverable from a
-            // WHNF-normalized return index via direct variable equality or nested non-Prop
-            // inductive constructor applications (never buried under lambdas/defs/axioms/Prop terms).
-            if sort_level.is_zero() && decl.ctors.len() == 1 {
+            // Subsingleton elimination check for `Prop` (and any universe-polymorphic inductive
+            // whose sort could specialize to `Prop`, i.e. `!sort_level.is_definitely_nonzero()`):
+            // Every constructor field not provably in `Prop` MUST be uniquely recoverable from a
+            // WHNF-normalized return index via direct variable equality or nested constructor
+            // applications whose instantiated sort is definitely non-zero.
+            if !sort_level.is_definitely_nonzero() && decl.ctors.len() == 1 {
                 for (fv, _, fdom, _) in &fields {
                     let fsort = self.infer_sort(&cctx, fdom)?;
                     if !fsort.is_zero() {
@@ -1490,8 +1491,9 @@ impl KernelEnv {
             parsed_ctors.push((ctor.name.clone(), remapped_fields, remapped_indices));
         }
 
-        let is_subsingleton_prop = sort_level.is_zero() && all_ctor_args_subsingleton_ok;
-        let can_large_elim = !sort_level.is_zero() || is_subsingleton_prop;
+        let is_subsingleton_prop =
+            !sort_level.is_definitely_nonzero() && all_ctor_args_subsingleton_ok;
+        let can_large_elim = sort_level.is_definitely_nonzero() || is_subsingleton_prop;
 
         // Update inductive entry with final `is_subsingleton_prop` flag
         if let Some(EnvEntry::Inductive {
@@ -1551,7 +1553,7 @@ impl KernelEnv {
             Term::FVar(id) => Ok(*id == target_fv),
             Term::App(_, _) => {
                 let (head, args) = w.split_app();
-                let Term::Const(cname, _) = head else {
+                let Term::Const(cname, clevels) = head else {
                     return Ok(false);
                 };
                 let Some(EnvEntry::Ctor {
@@ -1562,12 +1564,18 @@ impl KernelEnv {
                 else {
                     return Ok(false);
                 };
-                let Some(EnvEntry::Inductive { sort_level, .. }) = self.entries.get(ind_name)
+                let Some(EnvEntry::Inductive {
+                    level_params,
+                    sort_level,
+                    ..
+                }) = self.entries.get(ind_name)
                 else {
                     return Ok(false);
                 };
-                // Constructors of `Prop` inductives are proof-irrelevant and NOT injective.
-                if sort_level.is_zero() {
+                // Instantiate constructor universe parameters before checking injectivity:
+                // constructors whose instantiated inductive could specialize to `Prop` are NOT injective.
+                let inst_sort = sort_level.subst_params(level_params, clevels);
+                if !inst_sort.is_definitely_nonzero() {
                     return Ok(false);
                 }
                 if args.len() <= *num_params {
@@ -1575,7 +1583,7 @@ impl KernelEnv {
                 }
                 for arg in &args[*num_params..] {
                     let arg_ty = self.infer_type(ctx, arg)?;
-                    if self.infer_sort(ctx, &arg_ty)?.is_zero() {
+                    if !self.infer_sort(ctx, &arg_ty)?.is_definitely_nonzero() {
                         continue;
                     }
                     if self.is_fvar_recoverable_from_index(ctx, arg, target_fv, depth + 1)? {

@@ -6,6 +6,7 @@ use super::*;
 
 pub(super) struct TvMirCtx<'a> {
     pub(super) fns: BTreeMap<String, &'a MirFunction>,
+    pub(super) checked_overflow: bool,
 }
 
 pub(super) const MAX_TV_CALL_DEPTH: usize = 6;
@@ -135,7 +136,7 @@ pub(super) fn encode_mir_fn(
 }
 
 #[inline(never)]
-fn compute_mir_unary_trap(
+pub(super) fn compute_mir_unary_trap(
     f: &MirFunction,
     dst: MirVal,
     op: &str,
@@ -158,7 +159,7 @@ fn compute_mir_unary_trap(
 }
 
 #[inline(never)]
-fn compute_mir_binop_trap(
+pub(super) fn compute_mir_binop_trap(
     f: &MirFunction,
     dst: MirVal,
     op: &str,
@@ -277,7 +278,7 @@ pub(super) fn eval_mir_block(
     call_depth: usize,
     sym_branches: &mut usize,
 ) -> Result<(BvExpr, BvExpr), String> {
-    let checked_overflow = std::env::var("TAUT_UNCHECKED_OVERFLOW").as_deref() != Ok("1");
+    let checked_overflow = mir_ctx.checked_overflow;
     let mut cur_trap = BvExpr::Const(0);
     let mut next_vis = visits.clone();
     loop {

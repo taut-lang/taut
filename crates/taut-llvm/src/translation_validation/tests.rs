@@ -1459,9 +1459,18 @@ entry:
         other => panic!("P0-07: expected Mismatch for dropped trap, got {:?}", other),
     }
 
-    // 3. P2-04: Verify `TvLlvmFn.is_external_linkage` is captured during initial single-pass parse!
+    // 3. P2-04: Verify `TvLlvmFn.is_local_linkage` positively requires `internal` or `private`
+    //    (NEVER treating `define hidden` external linkage as local!).
     let linkage_ir = r#"
 define internal i64 @taut_fn_priv_fn(i64 %arg_0) {
+entry:
+  ret i64 %arg_0
+}
+define private i64 @taut_fn_private_fn(i64 %arg_0) {
+entry:
+  ret i64 %arg_0
+}
+define hidden i64 @taut_fn_hidden_fn(i64 %arg_0) {
 entry:
   ret i64 %arg_0
 }
@@ -1471,6 +1480,277 @@ entry:
 }
 "#;
     let parsed = parse_all_llvm_fns(linkage_ir);
-    assert!(!parsed["taut_fn_priv_fn"].is_external_linkage);
-    assert!(parsed["taut_fn_pub_fn"].is_external_linkage);
+    assert!(parsed["taut_fn_priv_fn"].is_local_linkage);
+    assert!(parsed["taut_fn_private_fn"].is_local_linkage);
+    assert!(
+        !parsed["taut_fn_hidden_fn"].is_local_linkage,
+        "`define hidden` has external linkage with hidden DSO visibility, NOT local linkage!"
+    );
+    assert!(!parsed["taut_fn_pub_fn"].is_local_linkage);
+}
+
+#[test]
+fn tv_p0_07_and_p2_04_round2_blocks_all_five_soundness_bypasses() {
+    // 1. `loop_cutpoint.rs`: injecting `llvm.assume(false)` or forcing overflow branch to trap
+    //    in `unbounded_sum` MUST FAIL with `Mismatch` (never `ProvedEquivalent`!).
+    let loop_src = r#"
+pub pure fn unbounded_sum(n Int) Int {
+    var acc = 0
+    var i = 0
+    while i < n {
+        acc = acc + i
+        i = i + 1
+    }
+    acc
+}
+"#;
+    let loop_prog = taut_syntax::parse(loop_src).expect("parse unbounded_sum");
+    let loop_ir = crate::llvm_aot::emit_llvm_ir(&loop_prog).expect("emit unbounded_sum IR");
+    let baseline = validate_program_lowering_with_opts(&loop_prog, &loop_ir, true)
+        .expect("baseline unbounded_sum TV");
+    assert!(
+        baseline.ok && baseline.proved >= 1,
+        "baseline unbounded_sum should prove equivalent: {:?}",
+        baseline
+    );
+
+    // 1a. Inject `call void @llvm.assume(i1 false)` inside loop body (right before first `sadd.with.overflow`)
+    let assume_needle = "call { i64, i1 } @llvm.sadd.with.overflow.i64";
+    assert!(
+        loop_ir.contains(assume_needle),
+        "expected checked sadd overflow intrinsic in unbounded_sum IR"
+    );
+    let assume_bad_ir = loop_ir.replacen(
+        assume_needle,
+        "call void @llvm.assume(i1 false)\n  %__dummy_ov = call { i64, i1 } @llvm.sadd.with.overflow.i64",
+        1,
+    );
+    // Easier: insert on the line right before the first `sadd.with.overflow` assignment
+    let mut assume_lines: Vec<String> = Vec::new();
+    let mut injected_assume = false;
+    for line in loop_ir.lines() {
+        if !injected_assume && line.contains(assume_needle) {
+            assume_lines.push("  call void @llvm.assume(i1 false)".to_string());
+            injected_assume = true;
+        }
+        assume_lines.push(line.to_string());
+    }
+    let _ = assume_bad_ir;
+    let loop_assume_ir = assume_lines.join("\n") + "\n";
+    let rep_loop_assume = validate_program_lowering_with_opts(&loop_prog, &loop_assume_ir, true)
+        .expect("TV on unbounded_sum with assume(false)");
+    assert!(
+        !rep_loop_assume.ok && rep_loop_assume.failed >= 1,
+        "P0-07 (loop_cutpoint): `@llvm.assume(false)` inside loop body MUST fail as Mismatch, got: {:?}",
+        rep_loop_assume
+    );
+
+    // 1b. Force overflow branch in `unbounded_sum` to trap unconditionally (`br i1 1, label %ov_trap, ...`)
+    let mut forced_trap_lines: Vec<String> = Vec::new();
+    let mut forced = false;
+    for line in loop_ir.lines() {
+        if !forced && line.trim_start().starts_with("br i1 ") && line.contains("ov_trap") {
+            let idx_comma = line.find(',').expect("comma in br i1");
+            forced_trap_lines.push(format!("  br i1 1{}", &line[idx_comma..]));
+            forced = true;
+        } else {
+            forced_trap_lines.push(line.to_string());
+        }
+    }
+    assert!(forced, "expected ov_trap branch in unbounded_sum IR");
+    let loop_forced_trap_ir = forced_trap_lines.join("\n") + "\n";
+    let rep_forced = validate_program_lowering_with_opts(&loop_prog, &loop_forced_trap_ir, true)
+        .expect("TV on unbounded_sum with forced trap");
+    assert!(
+        !rep_forced.ok && rep_forced.failed >= 1,
+        "P0-07 (loop_cutpoint): forcing overflow branch to trap unconditionally MUST fail as Mismatch, got: {:?}",
+        rep_forced
+    );
+
+    // 2. `llvm_eval.rs`: distinguish LLVM UB (`unreachable`, `@llvm.assume(false)` before trap)
+    //    from explicit deterministic runtime traps (`@taut_rt_overflow_trap`).
+    let add_src = "pub pure fn add_checked(a Int, b Int) Int { a + b }\n";
+    let add_prog = taut_syntax::parse(add_src).expect("parse add_checked");
+    let add_ir = crate::llvm_aot::emit_llvm_ir(&add_prog).expect("emit add_checked IR");
+    assert!(
+        validate_program_lowering_with_opts(&add_prog, &add_ir, true)
+            .expect("baseline add_checked")
+            .ok
+    );
+
+    // 2a. Replace `@taut_rt_overflow_trap(...)` with bare `unreachable` (LLVM UB!) -> MUST Mismatch!
+    let mut bare_unreach_lines: Vec<String> = Vec::new();
+    let mut stripped_trap = false;
+    for line in add_ir.lines() {
+        if line.contains("@taut_rt_overflow_trap(") {
+            stripped_trap = true;
+            continue;
+        }
+        bare_unreach_lines.push(line.to_string());
+    }
+    assert!(stripped_trap);
+    let bare_unreach_ir = bare_unreach_lines.join("\n") + "\n";
+    let rep_ub = validate_program_lowering_with_opts(&add_prog, &bare_unreach_ir, true)
+        .expect("TV bare unreachable");
+    assert!(
+        !rep_ub.ok && rep_ub.failed >= 1,
+        "P0-07 (llvm_eval): replacing overflow trap with bare `unreachable` MUST fail as Mismatch, got: {:?}",
+        rep_ub
+    );
+
+    // 2b. Insert `call void @llvm.assume(i1 false)` BEFORE `call void @taut_rt_overflow_trap` -> MUST Mismatch!
+    let mut assume_before_trap_lines: Vec<String> = Vec::new();
+    let mut inserted_assume = false;
+    for line in add_ir.lines() {
+        if !inserted_assume && line.contains("call void @taut_rt_overflow_trap(") {
+            assume_before_trap_lines.push("  call void @llvm.assume(i1 false)".to_string());
+            inserted_assume = true;
+        }
+        assume_before_trap_lines.push(line.to_string());
+    }
+    assert!(inserted_assume);
+    let assume_before_trap_ir = assume_before_trap_lines.join("\n") + "\n";
+    let rep_abt = validate_program_lowering_with_opts(&add_prog, &assume_before_trap_ir, true)
+        .expect("TV assume before trap");
+    assert!(
+        !rep_abt.ok && rep_abt.failed >= 1,
+        "P0-07 (llvm_eval): `@llvm.assume(false)` before `@taut_rt_overflow_trap` MUST fail as Mismatch, got: {:?}",
+        rep_abt
+    );
+
+    // 3. `llvm_eval.rs`: separate `ov_flags` map prevents `%t__ov_flag` SSA collision,
+    //    and unresolved `extractvalue { i64, i1 } %unknown, 1` fails closed (never defaults to 0!).
+    let ssa_collide_ir = r#"
+define i64 @taut_fn_add_checked(i64 %arg_0, i64 %arg_1) {
+entry:
+  %t = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %arg_0, i64 %arg_1)
+  %t__ov_flag = add i64 0, 0
+  %ov = extractvalue { i64, i1 } %t, 1
+  br i1 %ov, label %trap, label %ok
+trap:
+  call void @taut_rt_overflow_trap(i64 1)
+  unreachable
+ok:
+  %res = extractvalue { i64, i1 } %t, 0
+  ret i64 %res
+}
+"#;
+    let rep_collide_ok = validate_program_lowering_with_opts(&add_prog, ssa_collide_ir, true)
+        .expect("TV with %t__ov_flag legal SSA name");
+    assert!(
+        rep_collide_ok.ok && rep_collide_ok.proved == 1,
+        "P0-07 (ov_flags): `%t__ov_flag` must NOT clobber real overflow flag of `%t`: {:?}",
+        rep_collide_ok
+    );
+    // And if MIR is unchecked (`checked_overflow = false`) while LLVM uses `%t`'s flag to trap,
+    // `%t__ov_flag = 0` MUST NOT suppress `%ov` into 0 -> MUST detect Mismatch!
+    let rep_collide_mismatch = validate_program_lowering_with_opts(&add_prog, ssa_collide_ir, false)
+        .expect("TV unchecked MIR vs trapping LLVM with %t__ov_flag");
+    assert!(
+        !rep_collide_mismatch.ok && rep_collide_mismatch.failed == 1,
+        "P0-07 (ov_flags): `%t__ov_flag = 0` MUST NOT mask real overflow trap -> Mismatch expected: {:?}",
+        rep_collide_mismatch
+    );
+
+    let unresolved_flag_ir = r#"
+define i64 @taut_fn_add_checked(i64 %arg_0, i64 %arg_1) {
+entry:
+  %ov = extractvalue { i64, i1 } %arg_0, 1
+  br i1 %ov, label %trap, label %ok
+trap:
+  call void @taut_rt_overflow_trap(i64 1)
+  unreachable
+ok:
+  %res = add i64 %arg_0, %arg_1
+  ret i64 %res
+}
+"#;
+    let rep_unres = validate_program_lowering_with_opts(&add_prog, unresolved_flag_ir, false)
+        .expect("TV unresolved overflow flag extraction");
+    assert!(
+        rep_unres.proved == 0 && rep_unres.skipped == 1,
+        "P0-07 (ov_flags): unresolved `extractvalue {{ i64, i1 }} ..., 1` MUST fail closed (SkippedUnsupported, never default to 0): {:?}",
+        rep_unres
+    );
+
+    // 4. `mir_eval.rs`: explicit `checked_overflow` option drives MIR trap semantics cleanly
+    //    without reading `TAUT_UNCHECKED_OVERFLOW` out-of-band.
+    let unchecked_ir = r#"
+define i64 @taut_fn_add_checked(i64 %arg_0, i64 %arg_1) {
+entry:
+  %res = add i64 %arg_0, %arg_1
+  ret i64 %res
+}
+"#;
+    let rep_unchk_ok = validate_program_lowering_with_opts(&add_prog, unchecked_ir, false)
+        .expect("TV unchecked mode");
+    assert!(
+        rep_unchk_ok.ok && rep_unchk_ok.proved == 1,
+        "P0-07 (checked_overflow=false): unchecked IR must match unchecked MIR: {:?}",
+        rep_unchk_ok
+    );
+    let rep_chk_fail = validate_program_lowering_with_opts(&add_prog, unchecked_ir, true)
+        .expect("TV checked mode vs unchecked IR");
+    assert!(
+        !rep_chk_fail.ok && rep_chk_fail.failed == 1,
+        "P0-07 (checked_overflow=true): unchecked IR MUST fail Mismatch against checked MIR: {:?}",
+        rep_chk_fail
+    );
+
+    // 5. `P2-04`: `define hidden` MUST NOT trust `FnDecl.requires`, AND `validate_post_opt_ir`
+    //    MUST require local linkage in BOTH pre-opt and post-opt modules!
+    let req_src = r#"
+pure fn need_pos(x Int) Int
+    requires x > 0
+{
+    x
+}
+"#;
+    let req_prog = taut_syntax::parse(req_src).expect("parse need_pos");
+    let hidden_ir = r#"
+define hidden i64 @taut_fn_need_pos(i64 %arg_0) {
+entry:
+  %c = icmp sgt i64 %arg_0, 0
+  call void @llvm.assume(i1 %c)
+  ret i64 %arg_0
+}
+"#;
+    let rep_hidden = validate_program_lowering_with_opts(&req_prog, hidden_ir, true)
+        .expect("TV define hidden");
+    assert!(
+        !rep_hidden.ok && rep_hidden.failed == 1,
+        "P2-04: `define hidden` has external linkage and MUST NOT trust `FnDecl.requires` for `@llvm.assume`: {:?}",
+        rep_hidden
+    );
+
+    let internal_ir = hidden_ir.replacen("define hidden ", "define internal ", 1);
+    let external_post_ir = hidden_ir.replacen("define hidden ", "define ", 1);
+    let rep_post_ext = validate_post_opt_ir_with_opts(
+        &req_prog,
+        &internal_ir,
+        &external_post_ir,
+        "O2",
+        "tampered-opt",
+        true,
+    )
+    .expect("TV post-opt external linkage tamper");
+    assert!(
+        !rep_post_ext.ok && rep_post_ext.failed == 1,
+        "P2-04: post-opt IR with external linkage MUST NOT trust `FnDecl.requires` even if pre-opt was `internal`: {:?}",
+        rep_post_ext
+    );
+    let rep_post_int = validate_post_opt_ir_with_opts(
+        &req_prog,
+        &internal_ir,
+        &internal_ir,
+        "O2",
+        "opt",
+        true,
+    )
+    .expect("TV post-opt both internal");
+    assert!(
+        rep_post_int.ok && rep_post_int.proved_mir_vs_post_opt == 1,
+        "P2-04: both pre-opt and post-opt `define internal` may soundly trust `FnDecl.requires`: {:?}",
+        rep_post_int
+    );
 }

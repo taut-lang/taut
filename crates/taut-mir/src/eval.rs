@@ -1639,5 +1639,16 @@ pub pure fn f64_ulp_keep(a Float, b Float) Float {
         )
         .expect("eval f64_ulp_keep");
         assert_eq!(r64, MirValue::Float(1.0));
+
+        // P1-01 Round-2: Float32 binary32 remainder (`5.5 % 2.0 == 1.5`) supported cleanly in MIR!
+        let rem_src = "pub pure fn f32_rem(a Float32, b Float32) Float32 { a % b }\n";
+        let rem_mir = lower_program_to_mir(&taut_syntax::parse(rem_src).expect("parse f32_rem"));
+        let r_rem = eval_mir_fn(
+            &rem_mir,
+            "f32_rem",
+            &[MirValue::Float(5.5), MirValue::Float(2.0)],
+        )
+        .expect("eval f32_rem");
+        assert_eq!(r_rem, MirValue::Float(1.5));
     }
 }

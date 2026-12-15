@@ -631,77 +631,13 @@ pub(crate) fn body_is_pure_tactic_proof(body: &Block) -> bool {
 }
 
 /// Returns `true` when `body` contains ANY Layer-3 tactic proof block (`proof { ... }` / `by { ... }`)
-/// anywhere inside its statements or nested sub-blocks (used to enforce `E0750` `import std.proof`
-/// gating without misclassifying an ordinary runtime function as an erased proof function).
+/// anywhere inside its statements or nested expressions (delegating to the shared exhaustive
+/// `taut_prove::tactic::collect_tactic_blocks_in_block` visitor so discovery and verification
+/// never diverge).
 pub(crate) fn block_contains_tactic_proof(body: &Block) -> bool {
-    fn expr_has_tactic_proof(expr: &Expr) -> bool {
-        match &expr.kind {
-            ExprKind::Block(b)
-            | ExprKind::Unsafe(b)
-            | ExprKind::Wrapping(b)
-            | ExprKind::Comptime(b) => block_contains_tactic_proof(b),
-            ExprKind::If {
-                cond,
-                then_block,
-                else_branch,
-            }
-            | ExprKind::ComptimeIf {
-                cond,
-                then_block,
-                else_branch,
-            } => {
-                expr_has_tactic_proof(cond)
-                    || block_contains_tactic_proof(then_block)
-                    || else_branch
-                        .as_deref()
-                        .is_some_and(expr_has_tactic_proof)
-            }
-            ExprKind::Match { scrutinee, arms } => {
-                expr_has_tactic_proof(scrutinee)
-                    || arms.iter().any(|a| expr_has_tactic_proof(&a.body))
-            }
-            ExprKind::Lambda { body, .. } => expr_has_tactic_proof(body),
-            _ => false,
-        }
-    }
-
-    for st in &body.stmts {
-        match st {
-            Stmt::Ghost {
-                proof_steps: Some(_),
-                ..
-            } => return true,
-            Stmt::Ghost { body: b, .. }
-            | Stmt::Phase { body: b, .. }
-            | Stmt::Defer { body: b, .. }
-            | Stmt::While { body: b, .. }
-            | Stmt::For { body: b, .. } => {
-                if block_contains_tactic_proof(b) {
-                    return true;
-                }
-            }
-            Stmt::Assert { proof: Some(p), .. } => {
-                if block_contains_tactic_proof(p) {
-                    return true;
-                }
-            }
-            Stmt::Let { value, .. }
-            | Stmt::LetTuple { value, .. }
-            | Stmt::Assign { value, .. }
-            | Stmt::Expr { expr: value, .. } => {
-                if expr_has_tactic_proof(value) {
-                    return true;
-                }
-            }
-            Stmt::Return { value: Some(v), .. } => {
-                if expr_has_tactic_proof(v) {
-                    return true;
-                }
-            }
-            _ => {}
-        }
-    }
-    body.tail.as_deref().is_some_and(expr_has_tactic_proof)
+    let mut blocks = Vec::new();
+    taut_prove::tactic::collect_tactic_blocks_in_block(body, &mut blocks);
+    !blocks.is_empty()
 }
 
 /// Returns `true` iff `f` is a Layer-3 proof function whose entire definition is erased to 0 bytes

@@ -395,10 +395,14 @@ impl CheckerCtx {
                     let mut allow_smt_bind_eq = true;
                     if was_shadowed {
                         env.remove_var_and_fields(name);
+                        let prev_int_kind = self.fn_state.cur_int_var_kinds.remove(name);
+                        self.fn_state.cur_uint64_vars.remove(name);
                         self.fn_state.cur_float_sorts.remove(name);
                         self.fn_state.cur_bool_vars.remove(name);
                         smt_int_vars.remove(name);
                         let dot_pfx = format!("{}.", name);
+                        self.fn_state.cur_int_var_kinds.retain(|k, _| !k.starts_with(&dot_pfx));
+                        self.fn_state.cur_uint64_vars.retain(|k| !k.starts_with(&dot_pfx));
                         self.fn_state.cur_float_sorts.retain(|k, _| !k.starts_with(&dot_pfx));
                         self.fn_state.cur_bool_vars.retain(|k| !k.starts_with(&dot_pfx));
                         smt_int_vars.retain(|k| !k.starts_with(&dot_pfx));
@@ -416,6 +420,14 @@ impl CheckerCtx {
                                     self.fn_state.cur_bool_vars.insert(prev_name.clone());
                                 } else {
                                     smt_int_vars.insert(prev_name.clone());
+                                    if let Some(sk) = prev_int_kind
+                                        .or_else(|| self.scalar_kind_of_ty(ot).filter(|s| s.is_int()))
+                                    {
+                                        self.fn_state.cur_int_var_kinds.insert(prev_name.clone(), sk);
+                                        if sk == ScalarKind::U64 {
+                                            self.fn_state.cur_uint64_vars.insert(prev_name.clone());
+                                        }
+                                    }
                                 }
                             }
                             rename_ident_in_expr(&mut rhs_for_smt, name, &prev_name);
@@ -1369,6 +1381,8 @@ impl CheckerCtx {
                         // facts back into the enclosing verification environment, zero runtime footprint!
                         let prev_ghost = self.fn_state.in_ghost;
                         let prev_ghost_locals = self.fn_state.cur_ghost_local_vars.clone();
+                        let prev_smt_revealed = self.fn_state.cur_revealed_fns.clone();
+                        let prev_l0_revealed = env.revealed_fns.clone();
                         self.fn_state.in_ghost = true;
                         let mut g_types = var_types.clone();
                         let mut g_mut = mutable_vars.clone();
@@ -1386,6 +1400,8 @@ impl CheckerCtx {
                         );
                         self.fn_state.in_ghost = prev_ghost;
                         self.fn_state.cur_ghost_local_vars = prev_ghost_locals;
+                        self.fn_state.cur_revealed_fns = prev_smt_revealed;
+                        env.revealed_fns = prev_l0_revealed;
                     }
                 }
                 Stmt::Break { label, value, span } => {

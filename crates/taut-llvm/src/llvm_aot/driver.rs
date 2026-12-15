@@ -442,7 +442,11 @@ fn compile_with_options_impl(
     if ir_units.len() == 1 {
         if opts.validate_lowering {
             let t_tv = std::time::Instant::now();
-            let tv = crate::translation_validation::validate_program_lowering(program, &ir)?;
+            let tv = crate::translation_validation::validate_program_lowering_with_opts(
+                program,
+                &ir,
+                opts.checked_overflow,
+            )?;
             if !tv.ok {
                 let mut details = String::new();
                 for f in &tv.functions {
@@ -461,11 +465,13 @@ fn compile_with_options_impl(
                 ));
             }
             if fast_opt_flag != "-O0" {
-                let post_tv = crate::translation_validation::validate_program_post_opt_lowering(
-                    program,
-                    &ir,
-                    fast_opt_flag,
-                )?;
+                let post_tv =
+                    crate::translation_validation::validate_program_post_opt_lowering_with_opts(
+                        program,
+                        &ir,
+                        fast_opt_flag,
+                        opts.checked_overflow,
+                    )?;
                 if !post_tv.ok {
                     let mut details = String::new();
                     for f in &post_tv.functions {

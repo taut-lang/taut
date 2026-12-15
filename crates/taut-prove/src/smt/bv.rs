@@ -142,16 +142,38 @@ impl<'a> BvEncoder<'a> {
         BvSort::from_scalar_kind(bfl.backing).unwrap_or(BvSort::I64)
     }
 
-    fn var_int_bv_sort(&self, name: &str) -> BvSort {
+    fn var_int_bv_sort(&self, name: &str) -> Result<BvSort, String> {
         if let Some(&sk) = self.q.int_var_kinds.get(name)
             && let Some(bs) = BvSort::from_scalar_kind(sk)
         {
-            return bs;
+            return Ok(bs);
         }
         if self.q.uint64_vars.contains(name) {
-            BvSort::U64
-        } else {
-            BvSort::I64
+            return Ok(BvSort::U64);
+        }
+        if name.starts_with("__len__") || name.starts_with("__tag__") {
+            return Ok(BvSort::I64);
+        }
+        Err(format!("unknown integer scalar width for `{}` in QF_BV", name))
+    }
+
+    /// Normalizes a 64-bit bitvector expression back into the exact width/signedness
+    /// representation of `sort` (masking narrow unsigned values, sign-extending narrow signed values).
+    fn normalize_bv_sort(expr_s: String, sort: BvSort) -> String {
+        match sort {
+            BvSort::BvInt { bits, signed: false } if bits < 64 => {
+                let mask = (1u64 << bits) - 1;
+                format!("(bvand {} {})", expr_s, Self::fmt_bv64_u64(mask))
+            }
+            BvSort::BvInt { bits, signed: true } if bits < 64 => {
+                format!(
+                    "((_ sign_extend {}) ((_ extract {} 0) {}))",
+                    64 - bits,
+                    bits - 1,
+                    expr_s
+                )
+            }
+            _ => expr_s,
         }
     }
 
@@ -460,7 +482,7 @@ impl<'a> BvEncoder<'a> {
                 }
                 if let Some(sort) = self.q.vars.get(mapped).copied() {
                     let bsort = match sort {
-                        SmtSort::Int => self.var_int_bv_sort(mapped),
+                        SmtSort::Int => self.var_int_bv_sort(mapped)?,
                         SmtSort::Bool => BvSort::Bool,
                         other => return Err(format!("non-BV sort {:?} for `{}`", other, mapped)),
                     };
@@ -468,7 +490,17 @@ impl<'a> BvEncoder<'a> {
                     return Ok((smt_ident(mapped), bsort));
                 }
                 if let Some(&cval) = self.q.const_ints.get(mapped) {
-                    return Ok((Self::fmt_bv64(cval), BvSort::I64));
+                    let bsort = self
+                        .q
+                        .int_var_kinds
+                        .get(mapped)
+                        .or_else(|| self.q.const_int_kinds.get(mapped))
+                        .copied()
+                        .and_then(BvSort::from_scalar_kind)
+                        .ok_or_else(|| {
+                            format!("unknown integer scalar width for const `{}` in QF_BV", mapped)
+                        })?;
+                    return Ok((Self::fmt_bv64(cval), bsort));
                 }
                 Err(format!("undeclared var `{}` in QF_BV", mapped))
             }
@@ -481,7 +513,7 @@ impl<'a> BvEncoder<'a> {
                     }
                     if let Some(sort) = self.q.vars.get(&flat_key).copied() {
                         let bsort = match sort {
-                            SmtSort::Int => self.var_int_bv_sort(&flat_key),
+                            SmtSort::Int => self.var_int_bv_sort(&flat_key)?,
                             SmtSort::Bool => BvSort::Bool,
                             other => {
                                 return Err(format!("non-BV sort {:?} for `{}`", other, flat_key));
@@ -706,30 +738,38 @@ impl<'a> BvEncoder<'a> {
                 match op {
                     BinOp::Shl => {
                         let (ls, l_sort) = self.encode_expr(left, subst, locals)?;
-                        if !l_sort.is_bv() {
+                        let BvSort::BvInt { bits, .. } = l_sort else {
                             return Err("shl on non-BV".into());
-                        }
+                        };
                         if let Some(k) = Self::encode_const_shift(right) {
+                            if k >= bits as u32 {
+                                return Err(format!("shift amount {} >= width {}", k, bits));
+                            }
                             if k == 0 {
                                 return Ok((ls, l_sort));
                             }
-                            return Ok((format!("(bvshl {} {})", ls, Self::fmt_bv64(k as i64)), l_sort));
+                            let shifted = format!("(bvshl {} {})", ls, Self::fmt_bv64(k as i64));
+                            return Ok((Self::normalize_bv_sort(shifted, l_sort), l_sort));
                         }
                         let (rs, r_sort) = self.encode_expr(right, subst, locals)?;
                         if !r_sort.is_bv() {
                             return Err("shl amount non-BV".into());
                         }
                         self.checked_no_ovf
-                            .push(format!("(bvult {} #x0000000000000040)", rs));
-                        return Ok((format!("(bvshl {} {})", ls, rs), l_sort));
+                            .push(format!("(bvult {} {})", rs, Self::fmt_bv64(bits as i64)));
+                        let shifted = format!("(bvshl {} {})", ls, rs);
+                        return Ok((Self::normalize_bv_sort(shifted, l_sort), l_sort));
                     }
                     BinOp::Shr => {
                         let (ls, l_sort) = self.encode_expr(left, subst, locals)?;
-                        if !l_sort.is_bv() {
+                        let BvSort::BvInt { bits, signed } = l_sort else {
                             return Err("shr on non-BV".into());
-                        }
-                        let shift_op = if l_sort.is_unsigned() { "bvlshr" } else { "bvashr" };
+                        };
+                        let shift_op = if !signed { "bvlshr" } else { "bvashr" };
                         if let Some(k) = Self::encode_const_shift(right) {
+                            if k >= bits as u32 {
+                                return Err(format!("shift amount {} >= width {}", k, bits));
+                            }
                             if k == 0 {
                                 return Ok((ls, l_sort));
                             }
@@ -743,7 +783,7 @@ impl<'a> BvEncoder<'a> {
                             return Err("shr amount non-BV".into());
                         }
                         self.checked_no_ovf
-                            .push(format!("(bvult {} #x0000000000000040)", rs));
+                            .push(format!("(bvult {} {})", rs, Self::fmt_bv64(bits as i64)));
                         return Ok((format!("({} {} {})", shift_op, ls, rs), l_sort));
                     }
                     _ => {}
@@ -783,7 +823,17 @@ impl<'a> BvEncoder<'a> {
                             BinOp::Mul => "bvmul",
                             _ => unreachable!(),
                         };
-                        Ok((format!("({} {} {})", sym, ls, rs), out_sort))
+                        let raw = format!("({} {} {})", sym, ls, rs);
+                        if let BvSort::BvInt { bits, .. } = out_sort
+                            && bits < 64
+                        {
+                            let norm = Self::normalize_bv_sort(raw.clone(), out_sort);
+                            if self.in_wrapping {
+                                return Ok((norm, out_sort));
+                            }
+                            self.checked_no_ovf.push(format!("(= {} {})", norm, raw));
+                        }
+                        Ok((raw, out_sort))
                     }
                     BinOp::And | BinOp::Or | BinOp::Implies => {
                         if l_sort != BvSort::Bool || r_sort != BvSort::Bool {
@@ -1259,7 +1309,13 @@ pub(super) fn try_solve_exact_qfbv(q: &SmtQuery) -> Option<SmtOutcome> {
     }
     for (lhs, rhs, s) in &q.raw_bindings {
         let lhs_sort = match q.vars.get(lhs).copied() {
-            Some(SmtSort::Int) => enc.var_int_bv_sort(lhs),
+            Some(SmtSort::Int) => match enc.var_int_bv_sort(lhs) {
+                Ok(bs) => bs,
+                Err(_) => {
+                    all_premises_encoded = false;
+                    continue;
+                }
+            },
             Some(SmtSort::Bool) => BvSort::Bool,
             _ => {
                 all_premises_encoded = false;
@@ -1437,6 +1493,7 @@ mod tests {
         let mut q_arm_ok = SmtQuery::new(BTreeMap::new());
         for v in ["opc", "rn", "rd", "insn"] {
             q_arm_ok.declare_int(v);
+            q_arm_ok.set_int_var_kind(v, taut_syntax::ScalarKind::I64);
         }
         let prog_ok = parse(
             "fn f(opc Int, rn Int, rd Int) Int {\n\
@@ -1470,6 +1527,7 @@ mod tests {
         let mut q_arm_mut = SmtQuery::new(BTreeMap::new());
         for v in ["opc", "rn", "rd", "insn"] {
             q_arm_mut.declare_int(v);
+            q_arm_mut.set_int_var_kind(v, taut_syntax::ScalarKind::I64);
         }
         q_arm_mut.add_premise_expr(fg.body.tail.as_deref().unwrap(), &BTreeMap::new()).unwrap();
         let prog_mut = parse(
@@ -1525,7 +1583,9 @@ mod tests {
         // 3. Bounded arithmetic + bitmask `(x + 7) & ~7` proves 8-byte alignment & `>= x` in QF_BV!
         let mut q_align = SmtQuery::new(BTreeMap::new());
         q_align.declare_int("x");
+        q_align.set_int_var_kind("x", taut_syntax::ScalarKind::I64);
         q_align.declare_int("aligned");
+        q_align.set_int_var_kind("aligned", taut_syntax::ScalarKind::I64);
         let p_al = parse("fn a(x Int) Bool { 0 <= x && x <= 1000000 }").unwrap();
         let b_al = parse("fn a(x Int) Int { (x + 7) & (~7) }").unwrap();
         let g_al = parse("fn a(x Int, aligned Int) Bool { (aligned & 7) == 0 && aligned >= x && aligned <= x + 7 }").unwrap();
@@ -1618,5 +1678,69 @@ fn sv39_check(ppn UInt64, w Bool, x Bool) UInt64 {
             }
             other => panic!("DEF-66: expected QF_BV counterexample (w=true, x=true), got {:?}", other),
         }
+    }
+
+    #[test]
+    fn qfbv_p0_04_fails_closed_on_unknown_width_and_tracks_const_kinds_and_narrow_shifts() {
+        // 1. Unknown integer variable width (declared via `declare_int` without `set_int_var_kind`)
+        //    MUST fail closed in BOTH Int-theory encoding (`set_goal_expr`) AND QF_BV (`try_solve_exact_qfbv`)
+        //    instead of silently assuming signed 64-bit!
+        let mut q_unk = SmtQuery::new(BTreeMap::new());
+        q_unk.declare_int("u");
+        let p_unk = parse("fn f(u UInt64) Bool { (~u) >= 0 }").unwrap();
+        let Item::Fn(fu) = &p_unk.items[0] else { unreachable!() };
+        let unk_goal = fu.body.tail.as_deref().unwrap().clone();
+        assert!(
+            q_unk.set_goal_expr(&unk_goal, &BTreeMap::new()).is_err(),
+            "P0-04: Int-theory SMT encoder must fail closed on `~u` when scalar width is unknown"
+        );
+        q_unk.raw_goal = Some((unk_goal, BTreeMap::new()));
+        assert_eq!(
+            try_solve_exact_qfbv(&q_unk),
+            None,
+            "P0-04: QF_BV must fail closed when variable scalar width is unknown"
+        );
+
+        // 2. Named `const Z UInt8 = 0` with `const_int_kinds["Z"] = U8` MUST prove `((~Z) as Int) == 255`
+        //    and refute `((~Z) as Int) < 0`!
+        let mut cints = BTreeMap::new();
+        cints.insert("Z".to_string(), 0i64);
+        let mut ckinds = BTreeMap::new();
+        ckinds.insert("Z".to_string(), taut_syntax::ScalarKind::U8);
+
+        let p_ok = parse("fn g() Bool { ((~Z) as Int) == 255 }").unwrap();
+        let Item::Fn(fg_ok) = &p_ok.items[0] else { unreachable!() };
+        let mut q_c_ok = SmtQuery::new(BTreeMap::new())
+            .with_const_ints(cints.clone())
+            .with_const_int_kinds(ckinds.clone());
+        q_c_ok.set_goal_expr(fg_ok.body.tail.as_deref().unwrap(), &BTreeMap::new()).unwrap();
+        assert_eq!(try_solve_exact_qfbv(&q_c_ok), Some(SmtOutcome::Proved));
+
+        let p_bad = parse("fn g() Bool { ((~Z) as Int) < 0 }").unwrap();
+        let Item::Fn(fg_bad) = &p_bad.items[0] else { unreachable!() };
+        let mut q_c_bad = SmtQuery::new(BTreeMap::new())
+            .with_const_ints(cints)
+            .with_const_int_kinds(ckinds);
+        q_c_bad.set_goal_expr(fg_bad.body.tail.as_deref().unwrap(), &BTreeMap::new()).unwrap();
+        assert!(
+            matches!(try_solve_exact_qfbv(&q_c_bad), Some(SmtOutcome::Counterexample(_))),
+            "P0-04: `((~Z) as Int) < 0` for `const Z UInt8 = 0` MUST be refuted in QF_BV!"
+        );
+
+        // 3. Narrow `Int8` shift wrap: `((~((64 as Int8) << 1)) as Int) == 127`, NOT `-129`!
+        let p_shl_ok = parse("fn h() Bool { ((~((64 as Int8) << 1)) as Int) == 127 }").unwrap();
+        let Item::Fn(fh_ok) = &p_shl_ok.items[0] else { unreachable!() };
+        let mut q_shl_ok = SmtQuery::new(BTreeMap::new());
+        q_shl_ok.set_goal_expr(fh_ok.body.tail.as_deref().unwrap(), &BTreeMap::new()).unwrap();
+        assert_eq!(try_solve_exact_qfbv(&q_shl_ok), Some(SmtOutcome::Proved));
+
+        let p_shl_bad = parse("fn h() Bool { ((~((64 as Int8) << 1)) as Int) == -129 }").unwrap();
+        let Item::Fn(fh_bad) = &p_shl_bad.items[0] else { unreachable!() };
+        let mut q_shl_bad = SmtQuery::new(BTreeMap::new());
+        q_shl_bad.set_goal_expr(fh_bad.body.tail.as_deref().unwrap(), &BTreeMap::new()).unwrap();
+        assert!(
+            matches!(try_solve_exact_qfbv(&q_shl_bad), Some(SmtOutcome::Counterexample(_))),
+            "P0-04: `((~((64 as Int8) << 1)) as Int) == -129` MUST be refuted in QF_BV!"
+        );
     }
 }

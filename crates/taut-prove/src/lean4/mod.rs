@@ -14,6 +14,7 @@
 //! - Zero external crate dependencies (100% `wasm32-unknown-unknown` compatible; invokes local
 //!   `lean` binary on native targets if installed and requested).
 
+mod audit;
 pub mod bridge;
 mod export;
 mod loops;

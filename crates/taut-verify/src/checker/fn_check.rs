@@ -225,6 +225,13 @@ impl CheckerCtx {
             if cdecl.is_mutable_static() {
                 if self.is_int_ty(&cdecl.ty) {
                     smt_int_vars.insert(eff_cname.clone());
+                    if let TypeExpr::Named { name: tname, .. } = self.resolve_repr_type(&cdecl.ty)
+                        && let Some(sk) = ScalarKind::from_name(&tname)
+                        && sk.is_int()
+                    {
+                        env.int_kinds.insert(eff_cname.clone(), sk);
+                        self.fn_state.cur_int_var_kinds.insert(eff_cname.clone(), sk);
+                    }
                 } else if self.is_float_ty(&cdecl.ty) {
                     let fsort = self
                         .float_sort_of_ty(&cdecl.ty)
@@ -480,13 +487,14 @@ impl CheckerCtx {
                         Expr {
                             kind: ExprKind::Binary {
                                 op: BinOp::Eq,
-                                left: Box::new(Expr { kind: ExprKind::Ident(old_k), span: p.span , id: Default::default() }),
+                                left: Box::new(Expr { kind: ExprKind::Ident(old_k.clone()), span: p.span , id: Default::default() }),
                                 right: Box::new(Expr { kind: ExprKind::Ident(p.name.clone()), span: p.span , id: Default::default() }),
                             },
                             span: p.span,
                          id: Default::default() },
                         BTreeMap::new(),
                     ));
+                    self.propagate_int_var_kind(&old_k, &p.name, Some(&p.ty));
                 } else if let Some(fsort) = self.float_sort_of_ty(&p.ty) {
                     if let Some((lo, hi)) = env.floats.get(&p.name).copied() {
                         env.set_float(old_k.clone(), lo, hi);

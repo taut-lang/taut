@@ -527,6 +527,8 @@ impl CheckerCtx {
                                 } else {
                                     smt_int_vars.insert(prev_name.clone());
                                     smt_int_vars.insert(vname.clone());
+                                    self.propagate_int_var_kind(&prev_name, vname, expected_ty_opt.as_ref());
+                                    self.propagate_int_var_kind(vname, vname, expected_ty_opt.as_ref());
                                 }
                                 let mut rhs_renamed = new_expr.clone();
                                 rename_ident_in_expr(&mut rhs_renamed, vname, &prev_name);
@@ -575,6 +577,8 @@ impl CheckerCtx {
                                     } else {
                                         smt_int_vars.insert(prev_name.clone());
                                         smt_int_vars.insert(vname.clone());
+                                        self.propagate_int_var_kind(&prev_name, vname, expected_ty_opt.as_ref());
+                                        self.propagate_int_var_kind(vname, vname, expected_ty_opt.as_ref());
                                     }
                                     rename_ident_in_premises(smt_premises, vname, &prev_name);
                                 } else {

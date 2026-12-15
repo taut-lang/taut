@@ -1773,6 +1773,223 @@ pub pure fn ok_reveals_opaque(x Int)
         "P1-02: revealing `@verify.opaque` helper in scoped `assert ... by {{ reveal(...) }}` must succeed: {:?}",
         r_opaque_revealed.diagnostics
     );
+
+    // --- P1-02 Round-2: `ghost { reveal(is_nonneg) }` MUST NOT leak out of ghost block,
+    //     and calling `reveal(...)` outside ghost/proof blocks MUST fail E0703! ---
+    assert_rejected(
+        "p1_02_ghost_reveal_does_not_leak",
+        r#"
+import std.verify
+
+@verify.opaque
+pub pure fn is_nonneg(x Int) Bool {
+    x >= 0
+}
+
+pub fn bad_ghost_reveal_leak(x Int)
+    requires x >= 0
+    ensures is_nonneg(x)
+{
+    ghost {
+        reveal(is_nonneg)
+    }
+}
+"#,
+    );
+    let r_runtime_reveal = check_fresh(
+        r#"
+import std.verify
+
+@verify.opaque
+pub pure fn is_nonneg(x Int) Bool {
+    x >= 0
+}
+
+pub fn bad_runtime_reveal(x Int)
+    requires x >= 0
+    ensures is_nonneg(x)
+{
+    reveal(is_nonneg)
+}
+"#,
+    );
+    assert!(
+        !r_runtime_reveal.ok && r_runtime_reveal.diagnostics.iter().any(|d| d.code == "E0703"),
+        "P1-02: calling `reveal(...)` outside ghost/proof scope MUST fail with E0703: {:?}",
+        r_runtime_reveal.diagnostics
+    );
+
+    // --- P0-04 Round-2: Unknown-width UInt64, narrow shift wrap, and named UInt8 const folding ---
+    assert_rejected(
+        "p0_04_u64_if_bitnot_not_clamped_to_i64_max",
+        r#"
+pub pure fn bad_u64_if_not(b Bool, x UInt64) Bool
+    ensures result
+{
+    (~(if b { x } else { x })) <= (9223372036854775807 as UInt64)
+}
+"#,
+    );
+    assert_rejected(
+        "p0_04_int8_shl_bitnot_rejects_unwrapped_neg129",
+        r#"
+pub pure fn bad_i8_shl_not() Bool
+    ensures result
+{
+    ((~((64 as Int8) << 1)) as Int) == -129
+}
+"#,
+    );
+    let r_i8_shl_ok = check_fresh(
+        r#"
+pub pure fn ok_i8_shl_not() Bool
+    ensures result
+{
+    ((~((64 as Int8) << 1)) as Int) == 127
+}
+"#,
+    );
+    assert!(
+        r_i8_shl_ok.ok,
+        "P0-04: `((~((64 as Int8) << 1)) as Int) == 127` must verify cleanly: {:?}",
+        r_i8_shl_ok.diagnostics
+    );
+    assert_rejected(
+        "p0_04_named_uint8_const_bitnot_not_negative",
+        r#"
+const Z UInt8 = 0
+const INV_Z UInt8 = ~Z
+
+pub pure fn bad_const_not() Bool
+    ensures result
+{
+    ((~Z) as Int) < 0 || (INV_Z as Int) < 0
+}
+"#,
+    );
+    let r_const_u8_ok = check_fresh(
+        r#"
+const Z UInt8 = 0
+const INV_Z UInt8 = ~Z
+
+pub pure fn ok_const_not() Bool
+    ensures result
+{
+    ((~Z) as Int) == 255 && (INV_Z as Int) == 255
+}
+"#,
+    );
+    assert!(
+        r_const_u8_ok.ok,
+        "P0-04: named `const Z UInt8 = 0`, `~Z == 255` must verify cleanly: {:?}",
+        r_const_u8_ok.diagnostics
+    );
+
+    // --- P0-08 Round-2: Nested tactic inside call arg MUST NOT escape E0750 / E0751,
+    //     and tactic-only fn without `@proof.fn` MUST enforce Peano Nat `E0752` gate! ---
+    let r_nested_no_import = check_fresh(
+        r#"
+pub fn id(x Int) Int { x }
+pub fn sneaky() Int {
+    id({ proof { intro bogus }; 42 })
+}
+"#,
+    );
+    assert!(
+        !r_nested_no_import.ok
+            && r_nested_no_import.diagnostics.iter().any(|d| d.code == "E0750"),
+        "P0-08: nested `proof {{ ... }}` inside call argument without `import std.proof` MUST fail E0750: {:?}",
+        r_nested_no_import.diagnostics
+    );
+    let r_nested_bad_tactic = check_fresh(
+        r#"
+import std.proof
+pub fn id(x Int) Int { x }
+pub fn sneaky() Int {
+    id({ proof { intro bogus }; 42 })
+}
+"#,
+    );
+    assert!(
+        !r_nested_bad_tactic.ok
+            && r_nested_bad_tactic.diagnostics.iter().any(|d| d.code == "E0751"),
+        "P0-08: invalid nested `proof {{ intro bogus }}` inside call argument MUST fail E0751: {:?}",
+        r_nested_bad_tactic.diagnostics
+    );
+    let r_implicit_peano_neg = check_fresh(
+        r#"
+import std.proof
+
+pub fn implicit_nat_thm(n Int)
+    ensures n >= 0
+{
+    proof {
+        intro n
+        use n
+        refl
+    }
+}
+
+pub fn bad_caller(x Int) Int
+    ensures result >= 0
+{
+    ghost {
+        implicit_nat_thm(x)
+    }
+    x
+}
+"#,
+    );
+    assert!(
+        !r_implicit_peano_neg.ok
+            && r_implicit_peano_neg.diagnostics.iter().any(|d| d.code == "E0752"),
+        "P0-08: calling tactic-only Peano-Nat function without `@proof.fn` on unconstrained signed `Int` MUST enforce E0752: {:?}",
+        r_implicit_peano_neg.diagnostics
+    );
+    let r_implicit_peano_ok = check_fresh(
+        r#"
+import std.proof
+
+pub fn implicit_nat_thm(n Int)
+    ensures n >= 0
+{
+    proof {
+        intro n
+        use n
+        refl
+    }
+}
+
+pub fn good_caller(x Int) Int
+    requires x >= 0
+    ensures result >= 0
+{
+    ghost {
+        implicit_nat_thm(x)
+    }
+    x
+}
+"#,
+    );
+    assert!(
+        r_implicit_peano_ok.ok,
+        "P0-08: calling tactic-only Peano-Nat function with `requires x >= 0` inside `ghost` should succeed: {:?}",
+        r_implicit_peano_ok.diagnostics
+    );
+
+    // --- P1-01 Round-2: Float32 `%` rejected consistently upstream with E0205 ---
+    let r_f32_mod = check_fresh(
+        r#"
+pub pure fn bad_f32_mod(a Float32, b Float32) Float32 {
+    a % b
+}
+"#,
+    );
+    assert!(
+        !r_f32_mod.ok && r_f32_mod.diagnostics.iter().any(|d| d.code == "E0205"),
+        "P1-01: floating-point `%` MUST be rejected consistently upstream with E0205: {:?}",
+        r_f32_mod.diagnostics
+    );
 }
 
 

@@ -19,6 +19,8 @@ fn minimal_proof_kernel_verifies_valid_rules_and_rejects_tampered_or_unsound_fai
                 r1: 1,
                 r2: 1,
                 r_out: 0,
+                dividend_lo: None,
+                dividend_hi: None,
             },
             KernelRule::IntervalContains {
                 lo: 1,
@@ -86,6 +88,8 @@ fn minimal_proof_kernel_verifies_valid_rules_and_rejects_tampered_or_unsound_fai
             r1: 1,
             r2: 0,
             r_out: 0,
+            dividend_lo: None,
+            dividend_hi: None,
         }],
     );
     assert!(
@@ -143,6 +147,8 @@ fn minimal_proof_kernel_verifies_valid_rules_and_rejects_tampered_or_unsound_fai
             r1: 1,
             r2: 1,
             r_out: 0,
+            dividend_lo: None,
+            dividend_hi: None,
         },
     )];
     let count = taut_prove::export_kernel_proof_bundle_with_witnesses(
@@ -762,7 +768,7 @@ fn codex_soundness_p0_01_p0_02_p2_01_l0_and_proof_kernel_regressions() {
     let odd_nonneg = odd_any_sign.refine_interval(Interval { min: 0, max: i64::MAX as i128 });
     assert_eq!(odd_nonneg.implies_trunc_rem_eq(2, 1), Some(true));
 
-    // Proof kernel CongruenceAdd MUST reject out-of-range and wrong-sign remainders!
+    // Proof kernel CongruenceAdd MUST reject out-of-range, wrong-sign, and circular placeholder witnesses (D-11)!
     assert!(
         verify_kernel_rule(
             &KernelRule::CongruenceAdd {
@@ -770,6 +776,8 @@ fn codex_soundness_p0_01_p0_02_p2_01_l0_and_proof_kernel_regressions() {
                 r1: 0,
                 r2: 0,
                 r_out: 1,
+                dividend_lo: None,
+                dividend_hi: None,
             },
             None,
         )
@@ -783,11 +791,13 @@ fn codex_soundness_p0_01_p0_02_p2_01_l0_and_proof_kernel_regressions() {
                 r1: -1,
                 r2: 0,
                 r_out: 1,
+                dividend_lo: Some(-1),
+                dividend_hi: Some(-1),
             },
             None,
         )
         .is_err(),
-        "CongruenceAdd(mod 2, -1 + 0 != 1 under truncating %) must be rejected!"
+        "CongruenceAdd(mod 2, -1 != 1 under truncating %) must be rejected!"
     );
     assert!(
         verify_kernel_rule(
@@ -796,14 +806,147 @@ fn codex_soundness_p0_01_p0_02_p2_01_l0_and_proof_kernel_regressions() {
                 r1: -1,
                 r2: 0,
                 r_out: -1,
+                dividend_lo: None,
+                dividend_hi: None,
+            },
+            None,
+        )
+        .is_err(),
+        "Circular CongruenceAdd(mod 2, -1 + 0 == -1) without concrete dividend bounds MUST be rejected (D-11)!"
+    );
+    assert!(
+        verify_kernel_rule(
+            &KernelRule::CongruenceAdd {
+                modulus: 3,
+                r1: -1,
+                r2: -1,
+                r_out: -2,
+                dividend_lo: None,
+                dividend_hi: None,
+            },
+            None,
+        )
+        .is_err(),
+        "Negative truncating remainder without non-positive dividend_hi <= 0 MUST be rejected!"
+    );
+    assert!(
+        verify_kernel_rule(
+            &KernelRule::CongruenceAdd {
+                modulus: 2,
+                r1: -1,
+                r2: 2,
+                r_out: -1,
+                dividend_lo: Some(-100),
+                dividend_hi: Some(-1),
+            },
+            None,
+        )
+        .is_err(),
+        "Disguised circular witness (r2 == 0 mod 2) without exact dividend MUST be rejected!"
+    );
+    assert!(
+        verify_kernel_rule(
+            &KernelRule::CongruenceAdd {
+                modulus: 2,
+                r1: -1,
+                r2: 0,
+                r_out: -1,
+                dividend_lo: Some(-1),
+                dividend_hi: Some(-1),
             },
             None,
         )
         .is_ok(),
-        "CongruenceAdd(mod 2, -1 + 0 == -1) must succeed"
+        "Exact dividend CongruenceAdd(mod 2, dividend=-1, r_out=-1) must succeed"
+    );
+    assert!(
+        verify_kernel_rule(
+            &KernelRule::CongruenceAdd {
+                modulus: 3,
+                r1: -1,
+                r2: -1,
+                r_out: -2,
+                dividend_lo: Some(-100),
+                dividend_hi: Some(-2),
+            },
+            None,
+        )
+        .is_ok(),
+        "Non-circular additive CongruenceAdd with non-positive dividend bounds must succeed"
     );
 
-    // --- P0-02: No saturating i128 false exact equalities on huge products ---
+    // --- P0-02: No saturating i128 false exact equalities on huge products or `i128::MIN + 1` sub ---
+    // Exact Round-2 regression: `v = i128::MIN + 1` (`-i128::MAX`) MUST yield `v - v == [0, 0]`,
+    // NEVER `[i128::MAX - 1, +∞]` (which excluded 0 and proved `non_zero = true`)!
+    let v_min_p1 = Interval::exact(i128::MIN + 1);
+    let sub_self = v_min_p1.sub(v_min_p1);
+    assert_eq!(
+        sub_self,
+        Interval::exact(0),
+        "P0-02: Interval::exact(i128::MIN + 1).sub(self) MUST equal [0, 0], got {:?}",
+        sub_self
+    );
+    let sub_from_zero = Interval::exact(0).sub(v_min_p1);
+    assert!(
+        sub_from_zero.min <= i128::MAX - 1 && sub_from_zero.is_unbounded_max(),
+        "P0-02: 0 - (i128::MIN + 1) = i128::MAX MUST be contained in [i128::MAX - 1, +∞], got {:?}",
+        sub_from_zero
+    );
+
+    // P0-01 Python independent auditor regression: forged circular `congruence_add` MUST be rejected!
+    let py_dir = std::env::temp_dir().join(format!(
+        "taut_p0_01_py_circular_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&py_dir);
+    fs::create_dir_all(&py_dir).unwrap();
+    let forged_cert = KernelProofCert::new(
+        1,
+        "forged circular congruence".into(),
+        "L0-CongruenceKernel".into(),
+        vec![KernelRule::CongruenceAdd {
+            modulus: 2,
+            r1: -1,
+            r2: 0,
+            r_out: -1,
+            dividend_lo: None,
+            dividend_hi: None,
+        }],
+    );
+    let forged_bundle = KernelProofBundle {
+        format: KERNEL_PROOF_FORMAT.to_string(),
+        count: 1,
+        total_l0_obligations: 1,
+        certified_l0_obligations: 1,
+        auxiliary_l0_witnesses: 0,
+        uncertified_l0_obligations: 0,
+        smt_obligations: 0,
+        primary_l0_matched: 1,
+        primary_l0_unmatched: 0,
+        certificates: vec![forged_cert],
+    };
+    fs::write(
+        py_dir.join("kernel_proofs.json"),
+        serde_json::to_string_pretty(&forged_bundle).unwrap(),
+    )
+    .unwrap();
+    let py_script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/audit_proof_kernel_independent.py");
+    if py_script.is_file() {
+        let py_out = std::process::Command::new("python3")
+            .arg(&py_script)
+            .arg(&py_dir)
+            .output()
+            .expect("invoke independent Python kernel auditor");
+        assert!(
+            !py_out.status.success(),
+            "P0-01: independent Python kernel auditor MUST reject circular CongruenceAdd(-1, 0, -1, 2): stdout={} stderr={}",
+            String::from_utf8_lossy(&py_out.stdout),
+            String::from_utf8_lossy(&py_out.stderr)
+        );
+    }
+    let _ = fs::remove_dir_all(&py_dir);
+
     let n_val: i128 = 10_000_000_000_000;
     let n_iv = Interval::exact(n_val);
     let n_cube = n_iv.mul(n_iv).mul(n_iv);

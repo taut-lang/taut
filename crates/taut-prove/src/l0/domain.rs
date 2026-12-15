@@ -117,6 +117,42 @@ impl ExtI128 {
     }
 
     #[inline]
+    fn sub_lo(self, other_hi: Self) -> Self {
+        match (self, other_hi) {
+            (ExtI128::NegInf, _) | (_, ExtI128::PosInf) => ExtI128::NegInf,
+            (ExtI128::PosInf, _) | (_, ExtI128::NegInf) => ExtI128::PosInf,
+            (ExtI128::Fin(a), ExtI128::Fin(b)) => match a.checked_sub(b) {
+                Some(v) => Self::from_finite_checked(v),
+                None => {
+                    if a >= 0 {
+                        ExtI128::PosInf
+                    } else {
+                        ExtI128::NegInf
+                    }
+                }
+            },
+        }
+    }
+
+    #[inline]
+    fn sub_hi(self, other_lo: Self) -> Self {
+        match (self, other_lo) {
+            (ExtI128::PosInf, _) | (_, ExtI128::NegInf) => ExtI128::PosInf,
+            (ExtI128::NegInf, _) | (_, ExtI128::PosInf) => ExtI128::NegInf,
+            (ExtI128::Fin(a), ExtI128::Fin(b)) => match a.checked_sub(b) {
+                Some(v) => Self::from_finite_checked(v),
+                None => {
+                    if a >= 0 {
+                        ExtI128::PosInf
+                    } else {
+                        ExtI128::NegInf
+                    }
+                }
+            },
+        }
+    }
+
+    #[inline]
     fn mul(self, other: Self) -> Self {
         match (self, other) {
             (ExtI128::Fin(0), _) | (_, ExtI128::Fin(0)) => ExtI128::Fin(0),
@@ -281,8 +317,8 @@ impl Interval {
         if self.is_empty() || other.is_empty() {
             return Interval::TOP;
         }
-        let lo = ExtI128::from_lo(self.min).add_lo(ExtI128::from_hi(other.max).neg());
-        let hi = ExtI128::from_hi(self.max).add_hi(ExtI128::from_lo(other.min).neg());
+        let lo = ExtI128::from_lo(self.min).sub_lo(ExtI128::from_hi(other.max));
+        let hi = ExtI128::from_hi(self.max).sub_hi(ExtI128::from_lo(other.min));
         Interval {
             min: lo.to_lo(),
             max: hi.to_hi(),
@@ -516,6 +552,17 @@ impl AbsInt {
     pub fn top() -> Self {
         Self {
             interval: Interval::FULL_I64,
+            cong: Congruence::TOP,
+            non_zero: false,
+        }
+    }
+
+    /// Genuinely unbounded abstract integer (`[-∞, +∞]` in $\mathbb{Z}$).
+    /// MUST be used whenever an expression's integer width/signedness is unknown so that
+    /// `UInt64` or arbitrary-width values are never unsoundly bounded by `Interval::FULL_I64`.
+    pub fn unbounded() -> Self {
+        Self {
+            interval: Interval::TOP,
             cong: Congruence::TOP,
             non_zero: false,
         }

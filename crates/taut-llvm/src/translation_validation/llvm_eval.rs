@@ -42,7 +42,9 @@ pub(super) struct TvLlvmFn {
     pub(super) entry_lbl: String,
     pub(super) blocks: BTreeMap<String, Vec<String>>,
     pub(super) block_order: BTreeMap<String, usize>,
-    pub(super) is_external_linkage: bool,
+    /// Positively `true` ONLY for `define internal ` or `define private ` linkage.
+    /// `define hidden ` has external linkage with hidden DSO visibility and is `false`!
+    pub(super) is_local_linkage: bool,
 }
 
 fn strip_llvm_comment(s: &str) -> &str {
@@ -82,7 +84,7 @@ pub(super) fn parse_all_llvm_fns(ir: &str) -> BTreeMap<String, TvLlvmFn> {
     let mut cur_blocks: Vec<LlvmBlock> = Vec::new();
     let mut cur_label = String::from("entry");
     let mut cur_lines: Vec<String> = Vec::new();
-    let mut cur_is_external = false;
+    let mut cur_is_local = false;
     let mut saw_any_label = false;
 
     for raw in ir.lines() {
@@ -100,9 +102,10 @@ pub(super) fn parse_all_llvm_fns(ir: &str) -> BTreeMap<String, TvLlvmFn> {
                         let lp = at_pos + 1 + lp_rel;
                         if let Some(rp) = find_matching_paren(t, lp) {
                             cur_sym = Some(sym);
-                            cur_is_external = !t.starts_with("define internal ")
-                                && !t.starts_with("define private ")
-                                && !t.starts_with("define hidden ");
+                            // Require positively established module-local linkage (`internal` or `private`).
+                            // `define hidden` is external linkage with hidden DSO visibility — never local!
+                            cur_is_local = t.starts_with("define internal ")
+                                || t.starts_with("define private ");
                             cur_params.clear();
                             cur_blocks.clear();
                             cur_lines.clear();
@@ -151,7 +154,7 @@ pub(super) fn parse_all_llvm_fns(ir: &str) -> BTreeMap<String, TvLlvmFn> {
                             entry_lbl,
                             blocks,
                             block_order,
-                            is_external_linkage: cur_is_external,
+                            is_local_linkage: cur_is_local,
                         },
                     );
                 }
@@ -440,17 +443,45 @@ pub(super) fn parse_llvm_direct_call(
     Ok(Some((sym, args)))
 }
 
+/// Returns `true` ONLY if `lbl` is a pure deterministic trap block containing a single
+/// explicit runtime trap call (`@taut_rt_overflow_trap`, `@taut_rt_assert_fail`, `@llvm.trap`)
+/// followed immediately by `unreachable`, with ZERO preceding side-effecting or UB instructions
+/// (such as `@llvm.assume`). Blocks with preceding instructions or bare `unreachable` MUST NOT
+/// be shortcutted and must be evaluated symbolically.
 pub(super) fn is_llvm_overflow_trap_block(blocks: &BTreeMap<String, Vec<String>>, lbl: &str) -> bool {
     let Some(lines) = blocks.get(lbl) else {
         return false;
     };
-    let has_trap = lines.iter().any(|l| {
-        l.contains("@taut_rt_overflow_trap(")
-            || l.contains("@taut_rt_assert_fail(")
-            || l.contains("@llvm.trap(")
-    });
-    let ends_unreach = lines.last().is_some_and(|l| l.trim() == "unreachable");
-    has_trap && ends_unreach
+    let mut saw_trap = false;
+    let mut saw_unreach = false;
+    for raw in lines {
+        let line = raw.split(", !").next().unwrap_or(raw).trim();
+        let line_no_tail = line
+            .strip_prefix("tail ")
+            .or_else(|| line.strip_prefix("musttail "))
+            .unwrap_or(line);
+        if line.is_empty()
+            || line.starts_with(';')
+            || line_no_tail.starts_with("call void @llvm.dbg.")
+            || line_no_tail.starts_with("call void @llvm.lifetime.")
+        {
+            continue;
+        }
+        if !saw_trap
+            && (line_no_tail.starts_with("call void @taut_rt_overflow_trap(")
+                || line_no_tail.starts_with("call void @taut_rt_assert_fail(")
+                || line_no_tail.starts_with("call void @llvm.trap("))
+        {
+            saw_trap = true;
+            continue;
+        }
+        if saw_trap && !saw_unreach && line == "unreachable" {
+            saw_unreach = true;
+            continue;
+        }
+        return false;
+    }
+    saw_trap && saw_unreach
 }
 
 fn parse_llvm_int_bits(ty_tok: &str) -> Option<u8> {
@@ -542,21 +573,14 @@ pub(super) fn try_eval_llvm_intrinsic(sym: &str, cargs: &[BvExpr]) -> Option<BvE
     None
 }
 
-pub(super) fn try_eval_llvm_overflow_op(
-    rhs: &str,
-    regs: &BTreeMap<String, BvExpr>,
-) -> Option<Result<BvExpr, String>> {
-    try_eval_llvm_overflow_op_with_flag(rhs, regs, false).map(|r| r.map(|(v, _)| v))
-}
-
 /// Evaluates `@llvm.{s,u}{add,sub,mul}.with.overflow.iN` and `extractvalue { iN, i1 } %t, {0,1}`.
-/// When `track_exact_flag` is true, returns `(result_expr, Some(overflow_flag_expr))` for the
-/// intrinsic call and looks up the exact overflow flag on `extractvalue ..., 1` so Alive2
-/// non-trapping path guards (`no_trap_assumes`) capture checked-overflow bounds precisely.
-fn try_eval_llvm_overflow_op_with_flag(
+/// Overflow flags are stored strictly in the dedicated `ov_flags` map (disjoint from ordinary
+/// SSA `regs` so a legal SSA name like `%t__ov_flag` can never collide with or suppress a real
+/// overflow predicate), and unresolved flag extraction fails closed (`Err`) instead of defaulting to `0`.
+pub(super) fn try_eval_llvm_overflow_op_with_flag(
     rhs: &str,
     regs: &BTreeMap<String, BvExpr>,
-    track_exact_flag: bool,
+    ov_flags: &BTreeMap<String, BvExpr>,
 ) -> Option<Result<(BvExpr, Option<BvExpr>), String>> {
     if let Some(rest) = rhs.strip_prefix("extractvalue ")
         && rest.contains(", i1 }")
@@ -570,13 +594,13 @@ fn try_eval_llvm_overflow_op_with_flag(
             return Some(parse_llvm_operand(tup_tok, regs).map(|v| (v, None)));
         }
         if idx_str == "1" {
-            if track_exact_flag {
-                let flag_key = format!("{}__ov_flag", tup_tok);
-                if let Some(fv) = regs.get(&flag_key) {
-                    return Some(Ok((fv.clone(), None)));
-                }
+            if let Some(fv) = ov_flags.get(tup_tok) {
+                return Some(Ok((fv.clone(), None)));
             }
-            return Some(Ok((BvExpr::Const(0), None)));
+            return Some(Err(format!(
+                "unresolved overflow flag extraction from `{}` (fail closed)",
+                tup_tok
+            )));
         }
     }
     let is_call = rhs.starts_with("call ")
@@ -620,38 +644,33 @@ fn try_eval_llvm_overflow_op_with_flag(
                 let b = norm_width(raw_b, bits, is_signed).simplify_shallow();
                 let raw_res = BvExpr::Bin(bv_op, Box::new(a.clone()), Box::new(b.clone())).simplify_shallow();
                 let res = norm_width(raw_res.clone(), bits, is_signed).simplify_shallow();
-                let ov_flag = if track_exact_flag {
-                    let flag = match (bv_op, is_signed) {
-                        ("bvadd", signed) => BvExpr::AddOverflow {
-                            lhs: Box::new(a),
-                            rhs: Box::new(b),
-                            bits,
-                            signed,
-                        },
-                        ("bvsub", signed) => BvExpr::SubOverflow {
-                            lhs: Box::new(a),
-                            rhs: Box::new(b),
-                            bits,
-                            signed,
-                        },
-                        ("bvmul", signed) => {
-                            if bits <= 32 {
-                                BvExpr::Cmp("ne", Box::new(raw_res), Box::new(res.clone()))
-                            } else {
-                                BvExpr::MulOverflow {
-                                    lhs: Box::new(a),
-                                    rhs: Box::new(b),
-                                    signed,
-                                }
+                let flag = match (bv_op, is_signed) {
+                    ("bvadd", signed) => BvExpr::AddOverflow {
+                        lhs: Box::new(a),
+                        rhs: Box::new(b),
+                        bits,
+                        signed,
+                    },
+                    ("bvsub", signed) => BvExpr::SubOverflow {
+                        lhs: Box::new(a),
+                        rhs: Box::new(b),
+                        bits,
+                        signed,
+                    },
+                    ("bvmul", signed) => {
+                        if bits <= 32 {
+                            BvExpr::Cmp("ne", Box::new(raw_res), Box::new(res.clone()))
+                        } else {
+                            BvExpr::MulOverflow {
+                                lhs: Box::new(a),
+                                rhs: Box::new(b),
+                                signed,
                             }
                         }
-                        _ => BvExpr::Const(0),
-                    };
-                    Some(flag.simplify_shallow())
-                } else {
-                    None
+                    }
+                    _ => return Err(format!("unsupported overflow intrinsic op `{}`", bv_op)),
                 };
-                Ok((res, ov_flag))
+                Ok((res, Some(flag.simplify_shallow())))
             })());
         }
     }
@@ -659,43 +678,13 @@ fn try_eval_llvm_overflow_op_with_flag(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn eval_llvm_block(
-    llvm_fns: &BTreeMap<String, TvLlvmFn>,
-    blocks: &BTreeMap<String, Vec<String>>,
-    label_init: &str,
-    prev_label_init: Option<&str>,
-    regs: BTreeMap<String, BvExpr>,
-    mem: LlvmMemState,
-    visits: &BTreeMap<String, usize>,
-    depth: usize,
-    call_depth: usize,
-    sym_branches: &mut usize,
-) -> Result<BvExpr, String> {
-    let mut ignored_checks = Vec::new();
-    eval_llvm_block_with_assumes(
-        llvm_fns,
-        blocks,
-        label_init,
-        prev_label_init,
-        regs,
-        mem,
-        visits,
-        depth,
-        call_depth,
-        sym_branches,
-        BvExpr::Const(1),
-        &mut ignored_checks,
-    )
-    .map(|(v, _, _)| v)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn eval_llvm_block_with_assumes(
+pub(super) fn eval_llvm_block_with_assumes(
     llvm_fns: &BTreeMap<String, TvLlvmFn>,
     blocks: &BTreeMap<String, Vec<String>>,
     label_init: &str,
     prev_label_init: Option<&str>,
     mut regs: BTreeMap<String, BvExpr>,
+    mut ov_flags: BTreeMap<String, BvExpr>,
     mut mem: LlvmMemState,
     visits: &BTreeMap<String, usize>,
     mut depth: usize,
@@ -770,23 +759,25 @@ fn eval_llvm_block_with_assumes(
         if line_no_tail.starts_with("call void @llvm.assume(") {
             // NEVER blindly assume LLVM IR `@llvm.assume(i1 %cond)` (which would allow vacuous
             // proofs on UB assumes!). Instead, record `(path_cond => cond != 0)` as a PROOF
-            // OBLIGATION verified against source `FnDecl.requires` + non-trapping path guards!
-            if let Some((_, cargs)) = parse_llvm_direct_call(line_no_tail, &regs)?
-                && cargs.len() == 1
-            {
-                let obligation = BvExpr::Ite(
-                    Box::new(path_cond.clone()),
-                    Box::new(BvExpr::Cmp(
-                        "ne",
-                        Box::new(cargs[0].clone()),
-                        Box::new(BvExpr::Const(0)),
-                    )),
-                    Box::new(BvExpr::Const(1)),
-                )
-                .simplify();
-                if obligation != BvExpr::Const(1) && !emitted_assume_checks.contains(&obligation) {
-                    emitted_assume_checks.push(obligation);
-                }
+            // OBLIGATION verified against source `FnDecl.requires`! Fail closed if malformed.
+            let Some((_, cargs)) = parse_llvm_direct_call(line_no_tail, &regs)? else {
+                return Err(format!("malformed @llvm.assume call: `{}`", line));
+            };
+            if cargs.len() != 1 {
+                return Err(format!("unexpected @llvm.assume arity {}: `{}`", cargs.len(), line));
+            }
+            let obligation = BvExpr::Ite(
+                Box::new(path_cond.clone()),
+                Box::new(BvExpr::Cmp(
+                    "ne",
+                    Box::new(cargs[0].clone()),
+                    Box::new(BvExpr::Const(0)),
+                )),
+                Box::new(BvExpr::Const(1)),
+            )
+            .simplify();
+            if obligation != BvExpr::Const(1) && !emitted_assume_checks.contains(&obligation) {
+                emitted_assume_checks.push(obligation);
             }
             continue;
         }
@@ -846,9 +837,18 @@ fn eval_llvm_block_with_assumes(
         if line_no_tail.starts_with("call void @taut_rt_overflow_trap(")
             || line_no_tail.starts_with("call void @taut_rt_assert_fail(")
             || line_no_tail.starts_with("call void @llvm.trap(")
-            || line == "unreachable"
         {
             return Ok((BvExpr::Const(0), BvExpr::Const(1), mem));
+        }
+        if line == "unreachable" {
+            // Bare LLVM `unreachable` (not preceded by a deterministic runtime trap) is LLVM
+            // Undefined Behavior, NEVER equivalent to a runtime trap! Prove it is unreachable
+            // under `fn_requires` (`path_cond == 0`) or fail with a counterexample.
+            let no_ub = BvExpr::BoolNot(Box::new(path_cond.clone())).simplify();
+            if no_ub != BvExpr::Const(1) && !emitted_assume_checks.contains(&no_ub) {
+                emitted_assume_checks.push(no_ub);
+            }
+            return Ok((BvExpr::Const(0), cur_trap, mem));
         }
         if let Some(rest) = line.strip_prefix("ret ") {
             let toks: Vec<&str> = rest.split_whitespace().collect();
@@ -923,9 +923,9 @@ fn eval_llvm_block_with_assumes(
             }
             let then_path = bv_and_bool(path_cond.clone(), c.clone());
             let else_path = bv_and_bool(path_cond, BvExpr::BoolNot(Box::new(c.clone())));
-            let (tv, tt, mem_t) = eval_llvm_block_with_assumes(llvm_fns, blocks, t_lbl, Some(label), regs.clone(), mem.clone(), &next_vis, depth + 1, call_depth, sym_branches, then_path, emitted_assume_checks)?;
+            let (tv, tt, mem_t) = eval_llvm_block_with_assumes(llvm_fns, blocks, t_lbl, Some(label), regs.clone(), ov_flags.clone(), mem.clone(), &next_vis, depth + 1, call_depth, sym_branches, then_path, emitted_assume_checks)?;
             mem.merge_heap_from(&mem_t);
-            let (ev, et, mem_e) = eval_llvm_block_with_assumes(llvm_fns, blocks, e_lbl, Some(label), regs, mem.clone(), &next_vis, depth + 1, call_depth, sym_branches, else_path, emitted_assume_checks)?;
+            let (ev, et, mem_e) = eval_llvm_block_with_assumes(llvm_fns, blocks, e_lbl, Some(label), regs, ov_flags, mem.clone(), &next_vis, depth + 1, call_depth, sym_branches, else_path, emitted_assume_checks)?;
             mem.merge_heap_from(&mem_e);
             let ret = BvExpr::Ite(Box::new(c.clone()), Box::new(tv), Box::new(ev));
             let branch_trap = BvExpr::Ite(Box::new(c), Box::new(tt), Box::new(et));
@@ -998,6 +998,7 @@ fn eval_llvm_block_with_assumes(
                 def_lbl,
                 Some(label),
                 regs.clone(),
+                ov_flags.clone(),
                 mem.clone(),
                 &next_vis,
                 depth + 1,
@@ -1016,6 +1017,7 @@ fn eval_llvm_block_with_assumes(
                     &clbl,
                     Some(label),
                     regs.clone(),
+                    ov_flags.clone(),
                     mem.clone(),
                     &next_vis,
                     depth + 1,
@@ -1056,6 +1058,7 @@ fn eval_llvm_block_with_assumes(
                 lhs_raw,
                 rhs_raw,
                 &mut regs,
+                &mut ov_flags,
                 &mut mem,
                 call_depth,
                 sym_branches,
@@ -1081,6 +1084,7 @@ fn eval_llvm_assign_stmt(
     lhs_raw: &str,
     rhs_raw: &str,
     regs: &mut BTreeMap<String, BvExpr>,
+    ov_flags: &mut BTreeMap<String, BvExpr>,
     mem: &mut LlvmMemState,
     call_depth: usize,
     sym_branches: &mut usize,
@@ -1090,14 +1094,17 @@ fn eval_llvm_assign_stmt(
 ) -> Result<(), String> {
     let dst = lhs_raw.trim().to_string();
     let rhs = rhs_raw.trim();
-    if let Some(ov_res) = try_eval_llvm_overflow_op_with_flag(rhs, regs, true) {
+    if let Some(ov_res) = try_eval_llvm_overflow_op_with_flag(rhs, regs, ov_flags) {
         let (val, ov_flag) = ov_res?;
         if let Some(fv) = ov_flag {
-            regs.insert(format!("{}__ov_flag", dst), fv);
+            ov_flags.insert(dst.clone(), fv);
+        } else {
+            ov_flags.remove(&dst);
         }
         regs.insert(dst, val);
         return Ok(());
     }
+    ov_flags.remove(&dst);
     if rhs.starts_with("alloca ") {
         mem.ptr_map.insert(dst.clone(), (dst.clone(), 0));
         mem.slots.entry(dst).or_insert(BvExpr::Const(0));
@@ -1384,6 +1391,7 @@ fn eval_llvm_assign_stmt(
                         &callee_fn.entry_lbl,
                         None,
                         cregs,
+                        BTreeMap::new(),
                         cmem,
                         &BTreeMap::new(),
                         0,
@@ -1733,6 +1741,7 @@ pub(super) fn encode_llvm_fn_full(
         &f.entry_lbl,
         None,
         regs,
+        BTreeMap::new(),
         LlvmMemState::new(),
         &BTreeMap::new(),
         0,

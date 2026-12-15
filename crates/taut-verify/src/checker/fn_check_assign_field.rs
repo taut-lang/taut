@@ -393,6 +393,9 @@ impl CheckerCtx {
                                             } else {
                                                 smt_int_vars.insert(prev_fkey.clone());
                                                 smt_int_vars.insert(fkey.clone());
+                                                let fty = field_decl.map(|f| &f.ty);
+                                                self.propagate_int_var_kind(&prev_fkey, &fkey, fty);
+                                                self.propagate_int_var_kind(&fkey, &fkey, fty);
                                             }
                                             let mut rhs_renamed = new_val_expr.clone();
                                             rename_ident_in_expr(&mut rhs_renamed, &fkey, &prev_fkey);

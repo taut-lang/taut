@@ -384,6 +384,7 @@ impl CheckerCtx {
                     self.fn_state.cur_bool_vars.insert(prev.clone());
                 } else {
                     smt_int_vars.insert(prev.clone());
+                    self.propagate_int_var_kind(&prev, mv, target_ty.as_ref());
                 }
                 rename_ident_in_premises(smt_premises, mv, &prev);
                 pre_ssa.insert(mv.clone(), prev);

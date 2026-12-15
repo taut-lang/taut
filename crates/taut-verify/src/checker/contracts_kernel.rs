@@ -633,7 +633,7 @@ impl CheckerCtx {
     ) -> Option<taut_prove::proof_kernel::KernelRule> {
         use taut_prove::proof_kernel::{FarkasLinearLe, KernelRule, verify_kernel_rule};
 
-        // 1. Modular congruence (`a % m == r`) — strictly sound truncating remainder semantics
+        // 1. Modular congruence (`a % m == r`) — strictly non-circular truncating remainder witness (D-11)
         if op == BinOp::Eq {
             if let ExprKind::Binary { op: BinOp::Mod, left: a, right: m_expr } = &left.kind {
                 if let (Some(m), Some(r)) = (env.eval_const_int(m_expr, self_var), env.eval_const_int(right, self_var)) {
@@ -642,13 +642,71 @@ impl CheckerCtx {
                         if a_abs.implies_trunc_rem_eq(m, r) == Some(true)
                             && let (Ok(m64), Ok(r64)) = (i64::try_from(m), i64::try_from(r))
                         {
-                            let rule = KernelRule::CongruenceAdd {
-                                modulus: m64,
-                                r1: r64,
-                                r2: 0,
-                                r_out: r64,
+                            let dividend_lo = if !a_abs.interval.is_unbounded_min() {
+                                i64::try_from(a_abs.interval.min).ok()
+                            } else {
+                                None
                             };
-                            if verify_kernel_rule(&rule, None).is_ok() {
+                            let dividend_hi = if !a_abs.interval.is_unbounded_max() {
+                                i64::try_from(a_abs.interval.max).ok()
+                            } else {
+                                None
+                            };
+                            let candidate = if m64 == 1 && r64 == 0 {
+                                Some(KernelRule::CongruenceAdd {
+                                    modulus: 1,
+                                    r1: 0,
+                                    r2: 0,
+                                    r_out: 0,
+                                    dividend_lo,
+                                    dividend_hi,
+                                })
+                            } else if let Some(exact_v) = a_abs.interval.is_exact()
+                                && let Ok(v64) = i64::try_from(exact_v)
+                                && exact_v % m == r
+                            {
+                                Some(KernelRule::CongruenceAdd {
+                                    modulus: m64,
+                                    r1: r64,
+                                    r2: 0,
+                                    r_out: r64,
+                                    dividend_lo: Some(v64),
+                                    dividend_hi: Some(v64),
+                                })
+                            } else if let ExprKind::Binary { op: BinOp::Add, left: a1, right: a2 } = &a.kind {
+                                let c1 = env.eval_abs_int(a1, self_var).cong;
+                                let c2 = env.eval_abs_int(a2, self_var).cong;
+                                let c1_ok = c1.modulus == 0 || (c1.modulus > 0 && c1.modulus % m == 0);
+                                let c2_ok = c2.modulus == 0 || (c2.modulus > 0 && c2.modulus % m == 0);
+                                if c1_ok && c2_ok {
+                                    let r1 = c1.rem.rem_euclid(m);
+                                    let r2 = c2.rem.rem_euclid(m);
+                                    if r1 != 0
+                                        && r2 != 0
+                                        && let (Ok(r1_64), Ok(r2_64)) = (i64::try_from(r1), i64::try_from(r2))
+                                    {
+                                        Some(KernelRule::CongruenceAdd {
+                                            modulus: m64,
+                                            r1: r1_64,
+                                            r2: r2_64,
+                                            r_out: r64,
+                                            dividend_lo,
+                                            dividend_hi,
+                                        })
+                                    } else {
+                                        None
+                                    }
+                                } else {
+                                    None
+                                }
+                            } else {
+                                // Never fabricate a circular `(r, 0, r)` placeholder witness (D-11);
+                                // leave uncertified unless concrete dividend/additive premises exist.
+                                None
+                            };
+                            if let Some(rule) = candidate
+                                && verify_kernel_rule(&rule, None).is_ok()
+                            {
                                 return Some(rule);
                             }
                         }

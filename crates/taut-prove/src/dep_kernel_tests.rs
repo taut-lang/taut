@@ -536,4 +536,75 @@ fn dep_kernel_p0_03_rejects_prop_large_elim_with_non_injective_index_terms() {
         }
         other => panic!("expected Eq.rec, got {:?}", other),
     }
+
+    // 4. P0-03 Round-2 regression: universe-polymorphic `Bit.{u} : Sort u` with 2 nullary
+    //    constructors can specialize `u = 0` (`Prop`), so it MUST NOT permit unrestricted
+    //    large elimination into `Type` / `Nat`!
+    let u = Level::param("u");
+    env.add_inductive(InductiveDecl {
+        name: "Bit".into(),
+        level_params: vec!["u".into()],
+        num_params: 0,
+        ty: Term::Sort(u.clone()),
+        ctors: vec![
+            CtorDecl {
+                name: "Bit.b0".into(),
+                ty: Term::c_levels("Bit", vec![u.clone()]),
+            },
+            CtorDecl {
+                name: "Bit.b1".into(),
+                ty: Term::c_levels("Bit", vec![u.clone()]),
+            },
+        ],
+    })
+    .expect("Bit.{u} : Sort u declaration itself is well-typed");
+    match env.entries.get("Bit.rec") {
+        Some(EnvEntry::Recursor(r)) => {
+            assert!(
+                r.elim_level_param.is_none(),
+                "P0-03: universe-polymorphic `Bit.{{u}} : Sort u` (2 ctors) MUST restrict elimination to Prop!"
+            );
+        }
+        other => panic!("expected Bit.rec, got {:?}", other),
+    }
+    // Attempting to instantiate `Bit.rec` with an extra universe argument for large elimination MUST fail!
+    let bad_bit_elim = Term::c_levels("Bit.rec", vec![Level::one(), Level::zero()]);
+    assert!(
+        env.infer_type(&LocalCtx::default(), &bad_bit_elim).is_err(),
+        "P0-03: Bit.rec MUST NOT accept a Type elimination universe!"
+    );
+
+    // 5. P0-03 Round-2 regression: universe-polymorphic constructor `PolyWrap.{u} : (A : Sort u) -> A -> Sort u`
+    //    instantiated at `u = 0` (`Prop`) is NOT injective — `BadPolyIdx` wrapping `n : Nat`
+    //    inside a universe-polymorphic index that could specialize to `Prop` MUST NOT large-elim!
+    env.add_inductive(InductiveDecl {
+        name: "PolyBox".into(),
+        level_params: vec!["u".into()],
+        num_params: 1,
+        ty: Term::pi("A", Term::Sort(u.clone()), Term::Sort(u.clone())),
+        ctors: vec![CtorDecl {
+            name: "PolyBox.mk".into(),
+            ty: Term::pi(
+                "A",
+                Term::Sort(u.clone()),
+                Term::pi(
+                    "x",
+                    Term::bvar(0),
+                    Term::app(Term::c_levels("PolyBox", vec![u.clone()]), Term::bvar(1)),
+                ),
+            ),
+        }],
+    })
+    .expect("PolyBox.{u} well-typed");
+    // Even with 1 ctor, `PolyBox.{u}` has non-Prop field `x : A` (not recoverable from index) and
+    // can specialize to `Prop` (`u = 0`), so `PolyBox.rec` MUST restrict elimination!
+    match env.entries.get("PolyBox.rec") {
+        Some(EnvEntry::Recursor(r)) => {
+            assert!(
+                r.elim_level_param.is_none(),
+                "P0-03: `PolyBox.{{u}} : (A : Sort u) -> Sort u` with unrecoverable field MUST restrict elimination!"
+            );
+        }
+        other => panic!("expected PolyBox.rec, got {:?}", other),
+    }
 }

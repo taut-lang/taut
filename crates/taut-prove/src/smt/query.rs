@@ -16,6 +16,7 @@ impl SmtQuery {
             uint64_vars: BTreeSet::new(),
             int_var_kinds: BTreeMap::new(),
             const_ints: Arc::new(BTreeMap::new()),
+            const_int_kinds: Arc::new(BTreeMap::new()),
             bitfields: Arc::new(BTreeMap::new()),
             premises: Vec::new(),
             goal: "true".into(),
@@ -78,6 +79,14 @@ impl SmtQuery {
 
     pub fn with_const_ints(mut self, const_ints: impl Into<Arc<BTreeMap<String, i64>>>) -> Self {
         self.const_ints = const_ints.into();
+        self
+    }
+
+    pub fn with_const_int_kinds(
+        mut self,
+        const_int_kinds: impl Into<Arc<BTreeMap<String, taut_syntax::ScalarKind>>>,
+    ) -> Self {
+        self.const_int_kinds = const_int_kinds.into();
         self
     }
 
@@ -1021,9 +1030,10 @@ impl SmtQuery {
             .iter()
             .filter_map(|(k, v)| (*v == SmtSort::Bool).then(|| k.clone()))
             .collect();
+        let eff_int_kinds = self.effective_int_kinds();
         with_active_adt_registry(&self.adt_registry, || {
             with_active_bool_vars(&bool_vars, || {
-                with_active_int_var_kinds(&self.int_var_kinds, || {
+                with_active_int_var_kinds(&eff_int_kinds, || {
                     encode_expr_with_float_env_and_aliases(
                         expr,
                         eff_subst,
@@ -1088,9 +1098,10 @@ impl SmtQuery {
             .iter()
             .filter_map(|(k, v)| (*v == SmtSort::Bool).then(|| k.clone()))
             .collect();
+        let eff_int_kinds = self.effective_int_kinds();
         with_active_adt_registry(&self.adt_registry, || {
             with_active_bool_vars(&bool_vars, || {
-                with_active_int_var_kinds(&self.int_var_kinds, || {
+                with_active_int_var_kinds(&eff_int_kinds, || {
                     encode_block_with_float_env_and_aliases(
                         blk,
                         eff_subst,
@@ -1795,7 +1806,8 @@ impl SmtQuery {
                         }
                         continue;
                     }
-                    let fn_int_kinds = collect_fn_param_int_kinds(&f, &self.type_aliases);
+                    let mut fn_int_kinds = (*self.const_int_kinds).clone();
+                    fn_int_kinds.extend(collect_fn_param_int_kinds(&f, &self.type_aliases));
                     if !is_rec {
                         if let Ok(def) = with_active_int_var_kinds(&fn_int_kinds, || {
                             encode_pure_fn_with_aliases(&f, &float_fns, &fn_param_sorts, &self.type_aliases)

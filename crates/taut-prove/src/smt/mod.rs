@@ -664,6 +664,8 @@ pub struct SmtQuery {
     pub int_var_kinds: BTreeMap<String, taut_syntax::ScalarKind>,
     /// Compile-time integer constants visible in pure expressions (`const NAME = ...`).
     pub const_ints: Arc<BTreeMap<String, i64>>,
+    /// Exact integer scalar width & signedness for compile-time integer constants.
+    pub const_int_kinds: Arc<BTreeMap<String, taut_syntax::ScalarKind>>,
     /// Register-packed C-style `: N` bitfield layouts visible in `QF_BV` bit-packing queries.
     pub bitfields: Arc<BTreeMap<String, taut_syntax::layout::BitfieldLayout>>,
     pub premises: Vec<String>,
@@ -761,6 +763,22 @@ pub(super) fn collect_fn_param_int_kinds(
         }
     }
     out
+}
+
+impl SmtQuery {
+    pub(super) fn effective_int_kinds(
+        &self,
+    ) -> std::borrow::Cow<'_, BTreeMap<String, taut_syntax::ScalarKind>> {
+        if self.const_int_kinds.is_empty() {
+            std::borrow::Cow::Borrowed(&self.int_var_kinds)
+        } else {
+            let mut merged = (*self.const_int_kinds).clone();
+            for (k, &v) in &self.int_var_kinds {
+                merged.insert(k.clone(), v);
+            }
+            std::borrow::Cow::Owned(merged)
+        }
+    }
 }
 
 mod adt;

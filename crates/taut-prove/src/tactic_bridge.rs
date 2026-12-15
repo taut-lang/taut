@@ -704,7 +704,11 @@ pub fn check_proof_fn_tactic_block(
     res
 }
 
-fn collect_tactic_blocks_in_block<'a>(
+/// Exhaustively collects EVERY Layer-3 tactic proof block (`proof { ... }` / `by { ... }`)
+/// reachable anywhere inside `block` (statements, call arguments, nested blocks, match arms &
+/// guards, lambdas, loop conditions/invariants/decreases, record literals/updates, tuples, etc.).
+/// Shared as the single source of truth between discovery (`E0750`) and tactic checking (`E0751`).
+pub fn collect_tactic_blocks_in_block<'a>(
     block: &'a Block,
     out: &mut Vec<(Span, &'a [ProofTacticStep])>,
 ) {
@@ -724,30 +728,82 @@ fn collect_tactic_blocks_in_stmt<'a>(
         Stmt::Ghost {
             proof_steps: Some(steps),
             span,
-            ..
+            body,
         } => {
             out.push((*span, steps.as_slice()));
-        }
-        Stmt::Ghost { body, .. }
-        | Stmt::Phase { body, .. }
-        | Stmt::Defer { body, .. }
-        | Stmt::While { body, .. }
-        | Stmt::For { body, .. } => {
             collect_tactic_blocks_in_block(body, out);
         }
-        Stmt::Assert { proof: Some(p), .. } => {
-            collect_tactic_blocks_in_block(p, out);
+        Stmt::Ghost {
+            proof_steps: None,
+            body,
+            ..
+        }
+        | Stmt::Phase { body, .. }
+        | Stmt::Defer { body, .. } => {
+            collect_tactic_blocks_in_block(body, out);
+        }
+        Stmt::While {
+            cond,
+            invariants,
+            decreases,
+            body,
+            ..
+        } => {
+            collect_tactic_blocks_in_expr(cond, out);
+            for inv in invariants {
+                collect_tactic_blocks_in_expr(inv, out);
+            }
+            if let Some(dec) = decreases {
+                collect_tactic_blocks_in_expr(dec, out);
+            }
+            collect_tactic_blocks_in_block(body, out);
+        }
+        Stmt::For {
+            iter,
+            step,
+            invariants,
+            decreases,
+            body,
+            ..
+        } => {
+            collect_tactic_blocks_in_expr(iter, out);
+            if let Some(s) = step {
+                collect_tactic_blocks_in_expr(s, out);
+            }
+            for inv in invariants {
+                collect_tactic_blocks_in_expr(inv, out);
+            }
+            if let Some(dec) = decreases {
+                collect_tactic_blocks_in_expr(dec, out);
+            }
+            collect_tactic_blocks_in_block(body, out);
+        }
+        Stmt::Assert { cond, proof, .. } => {
+            collect_tactic_blocks_in_expr(cond, out);
+            if let Some(p) = proof {
+                collect_tactic_blocks_in_block(p, out);
+            }
         }
         Stmt::Let { value, .. }
         | Stmt::LetTuple { value, .. }
-        | Stmt::Assign { value, .. }
         | Stmt::Expr { expr: value, .. } => {
             collect_tactic_blocks_in_expr(value, out);
         }
-        Stmt::Return { value: Some(v), .. } => {
-            collect_tactic_blocks_in_expr(v, out);
+        Stmt::Assign { target, value, .. } => {
+            collect_tactic_blocks_in_expr(target, out);
+            collect_tactic_blocks_in_expr(value, out);
         }
-        _ => {}
+        Stmt::Return { value, .. } => {
+            if let Some(v) = value {
+                collect_tactic_blocks_in_expr(v, out);
+            }
+        }
+        Stmt::Break { value, .. } => {
+            if let Some(v) = value {
+                collect_tactic_blocks_in_expr(v, out);
+            }
+        }
+        Stmt::Continue { .. } => {}
     }
 }
 
@@ -756,7 +812,65 @@ fn collect_tactic_blocks_in_expr<'a>(
     out: &mut Vec<(Span, &'a [ProofTacticStep])>,
 ) {
     match &expr.kind {
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Str(_)
+        | ExprKind::CStr(_)
+        | ExprKind::ByteStr(_)
+        | ExprKind::Ident(_)
+        | ExprKind::UnitValue { .. } => {}
+        ExprKind::Binary { left, right, .. } => {
+            collect_tactic_blocks_in_expr(left, out);
+            collect_tactic_blocks_in_expr(right, out);
+        }
+        ExprKind::Unary { expr: inner, .. }
+        | ExprKind::GenericInst { expr: inner, .. }
+        | ExprKind::Field { target: inner, .. }
+        | ExprKind::TupleIndex { target: inner, .. }
+        | ExprKind::Try(inner)
+        | ExprKind::ArrayRepeat { value: inner, .. }
+        | ExprKind::Cast { expr: inner, .. }
+        | ExprKind::TryCast { expr: inner, .. }
+        | ExprKind::Await(inner)
+        | ExprKind::Old(inner) => {
+            collect_tactic_blocks_in_expr(inner, out);
+        }
+        ExprKind::Index { target, index } => {
+            collect_tactic_blocks_in_expr(target, out);
+            collect_tactic_blocks_in_expr(index, out);
+        }
+        ExprKind::Range { start, end } => {
+            collect_tactic_blocks_in_expr(start, out);
+            collect_tactic_blocks_in_expr(end, out);
+        }
+        ExprKind::Call { callee, args } => {
+            collect_tactic_blocks_in_expr(callee, out);
+            for a in args {
+                collect_tactic_blocks_in_expr(&a.value, out);
+            }
+        }
+        ExprKind::MacroCall { args, .. } | ExprKind::Tuple(args) | ExprKind::List(args) => {
+            for a in args {
+                collect_tactic_blocks_in_expr(a, out);
+            }
+        }
+        ExprKind::RecordLit { fields, .. } => {
+            for (_, v) in fields {
+                collect_tactic_blocks_in_expr(v, out);
+            }
+        }
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            collect_tactic_blocks_in_expr(base, out);
+            for (_, v) in fields {
+                collect_tactic_blocks_in_expr(v, out);
+            }
+        }
+        ExprKind::Block(b)
+        | ExprKind::Unsafe(b)
+        | ExprKind::Wrapping(b)
+        | ExprKind::Comptime(b)
+        | ExprKind::QuoteExpr(b) => {
             collect_tactic_blocks_in_block(b, out);
         }
         ExprKind::If {
@@ -775,16 +889,57 @@ fn collect_tactic_blocks_in_expr<'a>(
                 collect_tactic_blocks_in_expr(eb, out);
             }
         }
+        ExprKind::ComptimeFor { iter, body, .. } => {
+            collect_tactic_blocks_in_expr(iter, out);
+            collect_tactic_blocks_in_block(body, out);
+        }
         ExprKind::Match { scrutinee, arms } => {
             collect_tactic_blocks_in_expr(scrutinee, out);
             for arm in arms {
+                if let Some(g) = &arm.guard {
+                    collect_tactic_blocks_in_expr(g, out);
+                }
                 collect_tactic_blocks_in_expr(&arm.body, out);
+            }
+        }
+        ExprKind::QuoteMatchArms(arms) => {
+            for arm in arms {
+                if let Some(g) = &arm.guard {
+                    collect_tactic_blocks_in_expr(g, out);
+                }
+                collect_tactic_blocks_in_expr(&arm.body, out);
+            }
+        }
+        ExprKind::QuoteItems(items) => {
+            for it in items {
+                match it {
+                    Item::Fn(f) => collect_tactic_blocks_in_block(&f.body, out),
+                    Item::Impl(imp) => {
+                        for m in &imp.methods {
+                            collect_tactic_blocks_in_block(&m.body, out);
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
         ExprKind::Lambda { body, .. } => {
             collect_tactic_blocks_in_expr(body, out);
         }
-        _ => {}
+        ExprKind::Quantifier {
+            triggers,
+            lo,
+            hi,
+            body,
+            ..
+        } => {
+            for tr in triggers {
+                collect_tactic_blocks_in_expr(tr, out);
+            }
+            collect_tactic_blocks_in_expr(lo, out);
+            collect_tactic_blocks_in_expr(hi, out);
+            collect_tactic_blocks_in_expr(body, out);
+        }
     }
 }
 
@@ -808,6 +963,16 @@ pub fn evaluate_program_proof_scripts(program: &Program) -> Vec<(String, Span, P
                 for (span, steps) in blocks {
                     let res = check_proof_fn_tactic_block(&mut env, f, steps);
                     out.push((f.name.clone(), span, res));
+                }
+            }
+            Item::Impl(imp) => {
+                for m in &imp.methods {
+                    let mut blocks = Vec::new();
+                    collect_tactic_blocks_in_block(&m.body, &mut blocks);
+                    for (span, steps) in blocks {
+                        let res = check_proof_fn_tactic_block(&mut env, m, steps);
+                        out.push((format!("{}.{}", imp.target_ty.display_name(), m.name), span, res));
+                    }
                 }
             }
             _ => {}

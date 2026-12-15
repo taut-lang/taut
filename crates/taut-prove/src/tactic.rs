@@ -1898,6 +1898,6 @@ pub fn run_proof_script(
 
 pub use crate::tactic_bridge::{
     build_default_proof_kernel_env, check_proof_fn_tactic_block,
-    evaluate_program_proof_scripts, register_proof_inductive_enum,
-    taut_expr_to_kernel_term,
+    collect_tactic_blocks_in_block, evaluate_program_proof_scripts,
+    register_proof_inductive_enum, taut_expr_to_kernel_term,
 };

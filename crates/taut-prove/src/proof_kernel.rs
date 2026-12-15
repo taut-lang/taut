@@ -126,12 +126,22 @@ pub enum KernelRule {
         sum_lo: i64,
         sum_hi: i64,
     },
-    /// Proves modular congruence `(r1 + r2) mod modulus == r_out mod modulus` (e.g. Odd + Odd = Even).
+    /// Proves truncating modular remainder `(a + b) % modulus == r_out` from non-circular premises:
+    /// - Non-trivial additive decomposition (`r1 != 0 && r2 != 0`) with sign-compatible dividend
+    ///   bounds (`r_out > 0 => dividend_lo >= 0`, `r_out < 0 => dividend_hi <= 0`), OR
+    /// - Exact constant dividend (`dividend_lo == Some(v) && dividend_hi == Some(v)` with `v % modulus == r_out`), OR
+    /// - Universal mod-1 identity (`modulus == 1 && r_out == 0`).
+    /// Circular identity placeholders (`r1 == 0 || r2 == 0` without concrete constant dividend bounds)
+    /// are strictly rejected (D-11).
     CongruenceAdd {
         modulus: i64,
         r1: i64,
         r2: i64,
         r_out: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dividend_lo: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dividend_hi: Option<i64>,
     },
     /// Proves exact linear inequality `sum(coeffs[i] * lhs_vals[i]) <cmp> rhs_bound`.
     LinearCombination {
@@ -375,6 +385,8 @@ pub fn verify_kernel_rule(rule: &KernelRule, cert_dir: Option<&Path>) -> Result<
             r1,
             r2,
             r_out,
+            dividend_lo,
+            dividend_hi,
         } => {
             if *modulus <= 0 {
                 return Err(format!("invalid non-positive modulus {}", modulus));
@@ -387,13 +399,64 @@ pub fn verify_kernel_rule(rule: &KernelRule, cert_dir: Option<&Path>) -> Result<
                     r_out, modulus, modulus
                 ));
             }
+            if let (Some(lo), Some(hi)) = (*dividend_lo, *dividend_hi)
+                && lo > hi
+            {
+                return Err(format!(
+                    "CongruenceAdd failed: inverted dividend bounds [{}, {}]",
+                    lo, hi
+                ));
+            }
+            // Truncating `%` sign soundness: non-zero remainders require explicit dividend sign bounds!
+            if ro > 0 && !dividend_lo.is_some_and(|lo| lo >= 0) {
+                return Err(format!(
+                    "CongruenceAdd failed: positive truncating remainder {} requires non-negative dividend_lo >= 0",
+                    r_out
+                ));
+            }
+            if ro < 0 && !dividend_hi.is_some_and(|hi| hi <= 0) {
+                return Err(format!(
+                    "CongruenceAdd failed: negative truncating remainder {} requires non-positive dividend_hi <= 0",
+                    r_out
+                ));
+            }
+            let exact_dividend = match (*dividend_lo, *dividend_hi) {
+                (Some(lo), Some(hi)) if lo == hi => Some(i128::from(lo)),
+                _ => None,
+            };
             let sum = i128::from(*r1)
                 .checked_add(i128::from(*r2))
                 .ok_or_else(|| "i128 overflow in CongruenceAdd".to_string())?;
-            if sum % m != ro {
+            if let Some(v) = exact_dividend {
+                if v % m != ro {
+                    return Err(format!(
+                        "CongruenceAdd failed: exact dividend {} % {} = {} != {}",
+                        v, modulus, v % m, r_out
+                    ));
+                }
+                if sum.rem_euclid(m) != ro.rem_euclid(m) {
+                    return Err(format!(
+                        "CongruenceAdd failed: ({} + {}) != {} (mod {})",
+                        r1, r2, r_out, modulus
+                    ));
+                }
+                return Ok(());
+            }
+            if m == 1 && ro == 0 {
+                return Ok(());
+            }
+            // Reject circular placeholder certificates where either addend is congruent to `0 (mod m)`
+            // without exact constant dividend evidence (D-11)!
+            if i128::from(*r1).rem_euclid(m) == 0 || i128::from(*r2).rem_euclid(m) == 0 {
                 return Err(format!(
-                    "CongruenceAdd failed: ({} + {}) % {} = {} != {}",
-                    r1, r2, modulus, sum % m, r_out
+                    "CongruenceAdd rejected: circular identity witness ({} + {} == {} mod {}) without exact dividend bounds (D-11)",
+                    r1, r2, r_out, modulus
+                ));
+            }
+            if sum.rem_euclid(m) != ro.rem_euclid(m) {
+                return Err(format!(
+                    "CongruenceAdd failed: ({} + {}) != {} (mod {})",
+                    r1, r2, r_out, modulus
                 ));
             }
             Ok(())

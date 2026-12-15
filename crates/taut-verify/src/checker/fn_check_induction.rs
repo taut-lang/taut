@@ -109,6 +109,7 @@ impl CheckerCtx {
             .with_revealed_fns(self.fn_state.cur_revealed_fns.clone())
             .with_adt_registry(Arc::clone(&self.smt.adt_registry))
             .with_const_ints(Arc::clone(&self.smt.smt_const_ints))
+            .with_const_int_kinds(Arc::clone(&self.smt.smt_const_int_kinds))
             .with_bitfields(Arc::clone(&self.smt.smt_bitfields))
     }
 
@@ -1295,11 +1296,16 @@ impl CheckerCtx {
                 // Expose the packed bitfield value to L1 SMT (`QF_BV`) so `pte.raw()` and
                 // `let pte = Bitfield { ... }` pack cleanly via shift/mask/OR (`DEF-66`).
                 smt_int_vars.insert(var_name.to_string());
-                if matches!(
-                    self.resolve_base_type(&bf.backing_ty),
-                    TypeExpr::Named { ref name, .. } if matches!(name.as_str(), "UInt64" | "USize" | "U64")
-                ) {
-                    self.fn_state.cur_uint64_vars.insert(var_name.to_string());
+                if let Some(sk) = self.scalar_kind_of_ty(&bf.backing_ty).filter(|sk| sk.is_int()) {
+                    if var_name != "_" {
+                        env.int_kinds.insert(var_name.to_string(), sk);
+                        self.fn_state
+                            .cur_int_var_kinds
+                            .insert(var_name.to_string(), sk);
+                    }
+                    if sk == ScalarKind::U64 {
+                        self.fn_state.cur_uint64_vars.insert(var_name.to_string());
+                    }
                 }
                 for field in &bf.fields {
                     let fvar = format!("{}.{}", var_name, field.name);

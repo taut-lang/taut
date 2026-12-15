@@ -78,35 +78,73 @@ fn find_executable_in_path(names: &[&str], extra_paths: &[&str]) -> Option<PathB
     None
 }
 
-/// Promotes `define internal ... @taut_fn_` / `define hidden ... @taut_fn_` to external
-/// linkage ONLY inside the scratch IR copy sent to LLVM's optimizer for validation so
-/// LLVM optimizes every function body instead of dead-stripping uncalled helpers.
-fn promote_taut_fns_for_opt_validation(llvm_ir: &str) -> String {
-    let mut out = String::with_capacity(llvm_ir.len());
+/// Keeps `define internal` / `define private` `@taut_fn_*` functions alive across LLVM's
+/// middle-end optimizer (`GlobalDCE`) using `@llvm.used` WITHOUT ever promoting their linkage
+/// to external — preserving exact local linkage in BOTH pre-opt and post-opt IR!
+fn preserve_internal_taut_fns_for_opt_validation(llvm_ir: &str) -> String {
+    let mut local_syms: Vec<String> = Vec::new();
+    for line in llvm_ir.lines() {
+        let t = line.trim_start();
+        if (t.starts_with("define internal ") || t.starts_with("define private "))
+            && let Some(at_pos) = t
+                .find("@taut_fn_")
+                .or_else(|| t.find("@taut_fn."))
+                .or_else(|| t.find("@\"taut_fn"))
+            && let Some(lp_rel) = t[at_pos..].find('(')
+        {
+            let sym_tok = t[at_pos..at_pos + lp_rel].trim().to_string();
+            if !sym_tok.is_empty() && !local_syms.contains(&sym_tok) {
+                local_syms.push(sym_tok);
+            }
+        }
+    }
+    if local_syms.is_empty() {
+        return llvm_ir.to_string();
+    }
+    // If `@llvm.used` already exists, merge `local_syms` into it; otherwise append a new `@llvm.used`.
+    let mut merged_existing = false;
+    let mut out = String::with_capacity(llvm_ir.len() + local_syms.len() * 32 + 96);
     for line in llvm_ir.lines() {
         let trimmed = line.trim_start();
-        if trimmed.starts_with("define ") && trimmed.contains("@taut_fn_") {
-            if let Some(rest) = trimmed.strip_prefix("define internal ") {
-                out.push_str("define ");
-                out.push_str(rest);
-                out.push('\n');
-                continue;
+        if !merged_existing
+            && trimmed.starts_with("@llvm.used = appending global [")
+            && let Some(lb) = trimmed.find("] [")
+            && let Some(rb) = trimmed[lb + 3..].find(']')
+        {
+            let existing_inner = trimmed[lb + 3..lb + 3 + rb].trim();
+            let mut entries: Vec<String> = if existing_inner.is_empty() {
+                Vec::new()
+            } else {
+                existing_inner
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            };
+            for sym in &local_syms {
+                let entry = format!("ptr {}", sym);
+                if !entries.contains(&entry) {
+                    entries.push(entry);
+                }
             }
-            if let Some(rest) = trimmed.strip_prefix("define hidden ") {
-                out.push_str("define ");
-                out.push_str(rest);
-                out.push('\n');
-                continue;
-            }
-            if let Some(rest) = trimmed.strip_prefix("define private ") {
-                out.push_str("define ");
-                out.push_str(rest);
-                out.push('\n');
-                continue;
-            }
+            out.push_str(&format!(
+                "@llvm.used = appending global [{} x ptr] [{}], section \"llvm.metadata\"\n",
+                entries.len(),
+                entries.join(", ")
+            ));
+            merged_existing = true;
+            continue;
         }
         out.push_str(line);
         out.push('\n');
+    }
+    if !merged_existing {
+        let entries: Vec<String> = local_syms.iter().map(|s| format!("ptr {}", s)).collect();
+        out.push_str(&format!(
+            "\n@llvm.used = appending global [{} x ptr] [{}], section \"llvm.metadata\"\n",
+            entries.len(),
+            entries.join(", ")
+        ));
     }
     out
 }
@@ -123,12 +161,12 @@ pub fn optimize_llvm_ir(llvm_ir: &str, opt_level: &str) -> Result<(String, Strin
     #[cfg(not(target_arch = "wasm32"))]
     {
         let lvl = normalize_opt_level(opt_level);
-        let promoted = promote_taut_fns_for_opt_validation(llvm_ir);
+        let kept_ir = preserve_internal_taut_fns_for_opt_validation(llvm_ir);
         let pid = std::process::id();
         let seq = TV_OPT_TMP_SEQ.fetch_add(1, Ordering::SeqCst);
         let tmp_in = std::env::temp_dir().join(format!("taut_tv_in_{}_{}.ll", pid, seq));
         let tmp_out = std::env::temp_dir().join(format!("taut_tv_out_{}_{}.ll", pid, seq));
-        fs::write(&tmp_in, &promoted).map_err(|e| format!("failed to write temp IR: {}", e))?;
+        fs::write(&tmp_in, &kept_ir).map_err(|e| format!("failed to write temp IR: {}", e))?;
 
         let opt_bin = find_executable_in_path(
             &["opt", "opt-22", "opt-21", "opt-20", "opt-19", "opt-18"],
@@ -201,14 +239,33 @@ pub fn optimize_llvm_ir(llvm_ir: &str, opt_level: &str) -> Result<(String, Strin
 }
 
 /// Validates semantic `QF_BV` equivalence between `program` (`taut-mir`), `pre_opt_ir`,
-/// and an already-optimized `post_opt_ir` string. Used both by `validate_program_post_opt_lowering`
-/// and by fault-injection tests that tamper with optimized LLVM IR.
+/// and an already-optimized `post_opt_ir` string using `BuildOptions::default().checked_overflow`.
 pub fn validate_post_opt_ir(
     program: &Program,
     pre_opt_ir: &str,
     post_opt_ir: &str,
     opt_level: &str,
     optimizer_tool: &str,
+) -> Result<PostOptTvReport, String> {
+    validate_post_opt_ir_with_opts(
+        program,
+        pre_opt_ir,
+        post_opt_ir,
+        opt_level,
+        optimizer_tool,
+        crate::llvm_aot::BuildOptions::default().checked_overflow,
+    )
+}
+
+/// Validates semantic `QF_BV` equivalence between `program` (`taut-mir`), `pre_opt_ir`,
+/// and `post_opt_ir` with explicit `checked_overflow` matching the compiler build options.
+pub fn validate_post_opt_ir_with_opts(
+    program: &Program,
+    pre_opt_ir: &str,
+    post_opt_ir: &str,
+    opt_level: &str,
+    optimizer_tool: &str,
+    checked_overflow: bool,
 ) -> Result<PostOptTvReport, String> {
     let mir_prog: MirProgram = taut_mir::lower_program_to_mir(program);
     let mir_ctx = TvMirCtx {
@@ -217,6 +274,7 @@ pub fn validate_post_opt_ir(
             .iter()
             .map(|f| (f.name.clone(), f))
             .collect(),
+        checked_overflow,
     };
     let pre_llvm_fns = parse_all_llvm_fns(pre_opt_ir);
     let post_llvm_fns = parse_all_llvm_fns(post_opt_ir);
@@ -245,15 +303,21 @@ pub fn validate_post_opt_ir(
             continue;
         }
 
-        // Only trust verified source `FnDecl.requires` if the function had internal/private/hidden
-        // linkage in `pre_opt_ir` (never for externally exported `--lib` or `@ffi.export` symbols!).
-        let fn_reqs: &[BvExpr] = if pre_llvm_fns.get(&llvm_sym).is_some_and(|f| f.is_external_linkage) {
-            &[]
-        } else {
+        // Require positively established local linkage (`internal` or `private` — NEVER `hidden`
+        // or external!) in BOTH pre-opt and post-opt modules before trusting caller `FnDecl.requires`.
+        let pre_local = pre_llvm_fns
+            .get(&llvm_sym)
+            .is_some_and(|f| f.is_local_linkage);
+        let post_local = post_llvm_fns
+            .get(&llvm_sym)
+            .is_some_and(|f| f.is_local_linkage);
+        let fn_reqs: &[BvExpr] = if pre_local && post_local {
             fn_requires_map
                 .get(&mfn.name)
                 .map(Vec::as_slice)
                 .unwrap_or(&[])
+        } else {
+            &[]
         };
 
         let post_res = encode_llvm_fn_full(&post_llvm_fns, &llvm_sym);
@@ -388,6 +452,29 @@ pub fn validate_program_post_opt_lowering(
     pre_opt_ir: &str,
     opt_level: &str,
 ) -> Result<PostOptTvReport, String> {
+    validate_program_post_opt_lowering_with_opts(
+        program,
+        pre_opt_ir,
+        opt_level,
+        crate::llvm_aot::BuildOptions::default().checked_overflow,
+    )
+}
+
+/// Runs LLVM's middle-end optimizer and validates Post-Optimization IR equivalence with
+/// explicit `checked_overflow` matching the compiler's `BuildOptions`.
+pub fn validate_program_post_opt_lowering_with_opts(
+    program: &Program,
+    pre_opt_ir: &str,
+    opt_level: &str,
+    checked_overflow: bool,
+) -> Result<PostOptTvReport, String> {
     let (post_opt_ir, tool) = optimize_llvm_ir(pre_opt_ir, opt_level)?;
-    validate_post_opt_ir(program, pre_opt_ir, &post_opt_ir, opt_level, &tool)
+    validate_post_opt_ir_with_opts(
+        program,
+        pre_opt_ir,
+        &post_opt_ir,
+        opt_level,
+        &tool,
+        checked_overflow,
+    )
 }

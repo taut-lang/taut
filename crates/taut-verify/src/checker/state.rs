@@ -48,6 +48,11 @@ pub(super) struct TypeDefsState {
     pub(super) inferred_ghost_fns: Arc<BTreeSet<String>>,
     /// Layer-3 `proof fn` names whose De Bruijn LCF proof scripts succeeded (eligible for L3->L1 bridging).
     pub(super) verified_layer3_proof_fns: Arc<BTreeSet<String>>,
+    /// Exact `(file_id, start, end)` spans of ALL erased Layer-3 proof functions/methods
+    /// (both explicit `@proof.fn` and pure tactic-only bodies), captured BEFORE `strip_fn_body`
+    /// so stripped call-site signatures (`fn_overloads` / `inherent_methods`) still enforce
+    /// the Layer-3 verification & Peano `Nat` (`E0752`) gates.
+    pub(super) erased_layer3_proof_spans: Arc<BTreeSet<(u32, usize, usize)>>,
     /// Inferred precise `modifies` frame summaries: `fn_key -> (param_name -> ParamModifies)`.
     pub(super) fn_modifies: Arc<BTreeMap<String, BTreeMap<String, ParamModifies>>>,
     pub(super) async_fns: Arc<BTreeSet<String>>,
@@ -95,6 +100,7 @@ impl TypeDefsState {
             inferred_pure_fns: Arc::clone(&self.inferred_pure_fns),
             inferred_ghost_fns: Arc::clone(&self.inferred_ghost_fns),
             verified_layer3_proof_fns: Arc::clone(&self.verified_layer3_proof_fns),
+            erased_layer3_proof_spans: Arc::clone(&self.erased_layer3_proof_spans),
             fn_modifies: Arc::clone(&self.fn_modifies),
             async_fns: Arc::clone(&self.async_fns),
             file_packages: Arc::clone(&self.file_packages),
@@ -140,6 +146,7 @@ impl TypeDefsState {
         self.inferred_pure_fns = Arc::new(BTreeSet::new());
         self.inferred_ghost_fns = Arc::new(BTreeSet::new());
         self.verified_layer3_proof_fns = Arc::new(BTreeSet::new());
+        self.erased_layer3_proof_spans = Arc::new(BTreeSet::new());
         self.fn_modifies = Arc::new(BTreeMap::new());
         self.async_fns = Arc::new(BTreeSet::new());
         self.lean_bridge_program = None;
@@ -153,6 +160,7 @@ pub(super) struct SmtConfigState {
     pub(super) smt_float_fns: Arc<BTreeMap<String, crate::smt::SmtSort>>,
     pub(super) smt_fn_param_sorts: Arc<BTreeMap<String, Vec<crate::smt::SmtSort>>>,
     pub(super) smt_const_ints: Arc<BTreeMap<String, i64>>,
+    pub(super) smt_const_int_kinds: Arc<BTreeMap<String, ScalarKind>>,
     pub(super) smt_bitfields: Arc<BTreeMap<String, taut_syntax::layout::BitfieldLayout>>,
     pub(super) adt_registry: Arc<crate::smt::SmtAdtRegistry>,
     pub(super) strict_overflow: bool,
@@ -171,6 +179,7 @@ impl SmtConfigState {
             smt_float_fns: Arc::clone(&self.smt_float_fns),
             smt_fn_param_sorts: Arc::clone(&self.smt_fn_param_sorts),
             smt_const_ints: Arc::clone(&self.smt_const_ints),
+            smt_const_int_kinds: Arc::clone(&self.smt_const_int_kinds),
             smt_bitfields: Arc::clone(&self.smt_bitfields),
             adt_registry: Arc::clone(&self.adt_registry),
             strict_overflow: self.strict_overflow,
@@ -188,6 +197,7 @@ impl SmtConfigState {
         self.smt_float_fns = Arc::new(BTreeMap::new());
         self.smt_fn_param_sorts = Arc::new(BTreeMap::new());
         self.smt_const_ints = Arc::new(BTreeMap::new());
+        self.smt_const_int_kinds = Arc::new(BTreeMap::new());
         self.smt_bitfields = Arc::new(BTreeMap::new());
         self.adt_registry = Arc::new(crate::smt::SmtAdtRegistry::default());
     }

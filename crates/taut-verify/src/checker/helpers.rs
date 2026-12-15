@@ -1275,6 +1275,82 @@ pub(super) fn apply_mutate_expr_symbolic(
     }
 }
 
+fn const_expr_scalar_kind(
+    expr: &Expr,
+    consts: &BTreeMap<String, (ConstDecl, Option<i64>, Option<f64>)>,
+    layout: &LayoutEngine,
+) -> Option<ScalarKind> {
+    match &expr.kind {
+        ExprKind::Int(_) => Some(ScalarKind::I64),
+        ExprKind::Ident(s) => {
+            let (cdecl, _, _) = consts.get(s)?;
+            if let TypeExpr::Named { name, .. } = layout.resolve_alias(&cdecl.ty) {
+                ScalarKind::from_name(&name).filter(|sk| sk.is_int())
+            } else {
+                None
+            }
+        }
+        ExprKind::Cast { ty, .. } => {
+            if let TypeExpr::Named { name, .. } = layout.resolve_alias(ty) {
+                ScalarKind::from_name(&name).filter(|sk| sk.is_int())
+            } else {
+                None
+            }
+        }
+        ExprKind::Unary {
+            op: UnOp::Neg | UnOp::BitNot,
+            expr: inner,
+        } => const_expr_scalar_kind(inner, consts, layout),
+        ExprKind::Binary { op, left, right } => match op {
+            BinOp::Shl | BinOp::Shr => const_expr_scalar_kind(left, consts, layout),
+            BinOp::Add
+            | BinOp::Sub
+            | BinOp::Mul
+            | BinOp::Div
+            | BinOp::Mod
+            | BinOp::BitAnd
+            | BinOp::BitOr
+            | BinOp::BitXor => {
+                let lk = const_expr_scalar_kind(left, consts, layout);
+                let rk = const_expr_scalar_kind(right, consts, layout);
+                match (lk, rk) {
+                    (Some(a), Some(b)) if a == b => Some(a),
+                    (Some(a), Some(ScalarKind::I64)) if matches!(right.kind, ExprKind::Int(_)) => {
+                        Some(a)
+                    }
+                    (Some(ScalarKind::I64), Some(b)) if matches!(left.kind, ExprKind::Int(_)) => {
+                        Some(b)
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn truncate_const_i64(v: i64, sk: ScalarKind) -> Option<i64> {
+    match sk {
+        ScalarKind::I8 => Some((v as i8) as i64),
+        ScalarKind::I16 => Some((v as i16) as i64),
+        ScalarKind::I32 => Some((v as i32) as i64),
+        ScalarKind::I64 => Some(v),
+        ScalarKind::U8 => Some((v as u8) as i64),
+        ScalarKind::U16 => Some((v as u16) as i64),
+        ScalarKind::U32 => Some((v as u32) as i64),
+        // `Option<i64>` cannot represent `UInt64` values `> i64::MAX` without sign corruption.
+        ScalarKind::U64 => {
+            if v >= 0 {
+                Some(v)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn eval_const_int(
     expr: &Expr,
     consts: &BTreeMap<String, (ConstDecl, Option<i64>, Option<f64>)>,
@@ -1286,16 +1362,10 @@ pub(super) fn eval_const_int(
         ExprKind::Cast { expr: inner, ty } => {
             let v = eval_const_int(inner, consts, layout)?;
             if let TypeExpr::Named { name, .. } = layout.resolve_alias(ty) {
-                if let Some(sk) = ScalarKind::from_name(&name) {
-                    return Some(match sk {
-                        ScalarKind::I8 => (v as i8) as i64,
-                        ScalarKind::I16 => (v as i16) as i64,
-                        ScalarKind::I32 => (v as i32) as i64,
-                        ScalarKind::U8 => (v as u8) as i64,
-                        ScalarKind::U16 => (v as u16) as i64,
-                        ScalarKind::U32 => (v as u32) as i64,
-                        _ => v,
-                    });
+                if let Some(sk) = ScalarKind::from_name(&name)
+                    && sk.is_int()
+                {
+                    return truncate_const_i64(v, sk);
                 }
             }
             Some(v)
@@ -1305,20 +1375,18 @@ pub(super) fn eval_const_int(
             match op {
                 UnOp::Neg => Some(v.wrapping_neg()),
                 UnOp::BitNot => {
-                    if let ExprKind::Cast { ty: TypeExpr::Named { name, .. }, .. } = &inner.kind
-                        && let Some(sk) = ScalarKind::from_name(name)
-                    {
-                        return Some(match sk {
-                            ScalarKind::U8 => ((!v) as u8) as i64,
-                            ScalarKind::U16 => ((!v) as u16) as i64,
-                            ScalarKind::U32 => ((!v) as u32) as i64,
-                            ScalarKind::I8 => ((!v) as i8) as i64,
-                            ScalarKind::I16 => ((!v) as i16) as i64,
-                            ScalarKind::I32 => ((!v) as i32) as i64,
-                            _ => !v,
-                        });
+                    let sk = const_expr_scalar_kind(inner, consts, layout)?;
+                    match sk {
+                        ScalarKind::U8 => Some(((!v) as u8) as i64),
+                        ScalarKind::U16 => Some(((!v) as u16) as i64),
+                        ScalarKind::U32 => Some(((!v) as u32) as i64),
+                        ScalarKind::U64 => i64::try_from(!(v as u64)).ok(),
+                        ScalarKind::I8 => Some(((!v) as i8) as i64),
+                        ScalarKind::I16 => Some(((!v) as i16) as i64),
+                        ScalarKind::I32 => Some(((!v) as i32) as i64),
+                        ScalarKind::I64 => Some(!v),
+                        _ => None,
                     }
-                    Some(!v)
                 }
                 UnOp::Not => None,
             }
@@ -1335,8 +1403,32 @@ pub(super) fn eval_const_int(
                 BinOp::BitAnd => Some(l & r),
                 BinOp::BitOr => Some(l | r),
                 BinOp::BitXor => Some(l ^ r),
-                BinOp::Shl => Some(l.wrapping_shl(r as u32)),
-                BinOp::Shr => Some(l.wrapping_shr(r as u32)),
+                BinOp::Shl => {
+                    let sk = const_expr_scalar_kind(left, consts, layout)?;
+                    let bits = (sk.byte_size() * 8) as i64;
+                    if !(0..bits).contains(&r) {
+                        return None;
+                    }
+                    truncate_const_i64(l.wrapping_shl(r as u32), sk)
+                }
+                BinOp::Shr => {
+                    let sk = const_expr_scalar_kind(left, consts, layout)?;
+                    let bits = (sk.byte_size() * 8) as i64;
+                    if !(0..bits).contains(&r) {
+                        return None;
+                    }
+                    if sk.is_unsigned() {
+                        let mask = if bits == 64 {
+                            u64::MAX
+                        } else {
+                            (1u64 << (bits as u32)) - 1
+                        };
+                        let res = ((l as u64) & mask).wrapping_shr(r as u32);
+                        i64::try_from(res).ok()
+                    } else {
+                        truncate_const_i64(truncate_const_i64(l, sk)?.wrapping_shr(r as u32), sk)
+                    }
+                }
                 _ => None,
             }
         }

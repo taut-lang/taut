@@ -1974,6 +1974,9 @@ pub(crate) fn eval_f32_binop(op: &str, lhs: MirValue, rhs: MirValue) -> Result<M
         ("Div", MirValue::Float(a), MirValue::Float(b)) => {
             Ok(MirValue::Float(((a as f32) / (b as f32)) as f64))
         }
+        ("Mod", MirValue::Float(a), MirValue::Float(b)) => {
+            Ok(MirValue::Float(((a as f32) % (b as f32)) as f64))
+        }
         ("Lt", MirValue::Float(a), MirValue::Float(b)) => Ok(MirValue::Bool((a as f32) < (b as f32))),
         ("Le", MirValue::Float(a), MirValue::Float(b)) => Ok(MirValue::Bool((a as f32) <= (b as f32))),
         ("Gt", MirValue::Float(a), MirValue::Float(b)) => Ok(MirValue::Bool((a as f32) > (b as f32))),
@@ -2068,6 +2071,7 @@ pub(crate) fn eval_binop(op: &str, lhs: MirValue, rhs: MirValue) -> Result<MirVa
         ("Sub", MirValue::Float(a), MirValue::Float(b)) => Ok(MirValue::Float(a - b)),
         ("Mul", MirValue::Float(a), MirValue::Float(b)) => Ok(MirValue::Float(a * b)),
         ("Div", MirValue::Float(a), MirValue::Float(b)) => Ok(MirValue::Float(a / b)),
+        ("Mod", MirValue::Float(a), MirValue::Float(b)) => Ok(MirValue::Float(a % b)),
         ("Lt", MirValue::Float(a), MirValue::Float(b)) => Ok(MirValue::Bool(a < b)),
         ("Le", MirValue::Float(a), MirValue::Float(b)) => Ok(MirValue::Bool(a <= b)),
         ("Gt", MirValue::Float(a), MirValue::Float(b)) => Ok(MirValue::Bool(a > b)),

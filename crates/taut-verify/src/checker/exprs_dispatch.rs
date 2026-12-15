@@ -3,6 +3,18 @@ use super::*;
 impl CheckerCtx {
     #[inline(never)]
     pub(super) fn check_reveal_call(&mut self, args: &[CallArg], env: &mut L0Env, span: Span) {
+        if !self.fn_state.in_ghost {
+            self.acc.diagnostics.push(Diagnostic {
+                code: "E0703".into(),
+                message: "`reveal(...)` is only allowed inside a scoped proof/ghost block (`assert ... by { ... }`, `assert { ... }`, or `ghost { ... }`)".into(),
+                span,
+                notes: vec![
+                    "wrap `reveal(...)` inside `assert P by { reveal(f) }` or `ghost { reveal(f); ... }` so opaque definitions cannot leak into enclosing scope".into(),
+                ],
+                counterexample: BTreeMap::new(),
+            });
+            return;
+        }
         if args.len() != 1 {
             self.acc.diagnostics.push(Diagnostic {
                 code: "E0202".into(),

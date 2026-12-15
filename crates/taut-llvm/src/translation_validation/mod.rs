@@ -593,6 +593,7 @@ pub(super) fn bv_and_bool(a: BvExpr, b: BvExpr) -> BvExpr {
 
 mod llvm_eval;
 mod loop_cutpoint;
+mod loop_cutpoint_mir;
 mod mir_eval;
 mod post_opt;
 mod rc_audit;
@@ -601,7 +602,8 @@ mod rc_audit;
 mod tests;
 
 pub use post_opt::{
-    PostOptTvReport, optimize_llvm_ir, validate_post_opt_ir, validate_program_post_opt_lowering,
+    PostOptTvReport, optimize_llvm_ir, validate_post_opt_ir, validate_post_opt_ir_with_opts,
+    validate_program_post_opt_lowering, validate_program_post_opt_lowering_with_opts,
 };
 pub use rc_audit::audit_llvm_ir_rc_balance;
 
@@ -1218,10 +1220,24 @@ pub(super) fn sanitize_llvm_fn_sym(name: &str) -> String {
 // =================================================================================================
 
 /// Validates MIR -> LLVM IR lowering equivalence for every scalar/control-flow function
-/// in `program` against the emitted `llvm_ir` module text!
+/// in `program` against the emitted `llvm_ir` module text using `BuildOptions::default().checked_overflow`.
 pub fn validate_program_lowering(
     program: &Program,
     llvm_ir: &str,
+) -> Result<TranslationValidationReport, String> {
+    validate_program_lowering_with_opts(
+        program,
+        llvm_ir,
+        crate::llvm_aot::BuildOptions::default().checked_overflow,
+    )
+}
+
+/// Validates MIR -> LLVM IR lowering equivalence with explicit `checked_overflow` matching
+/// the compiler build options used to emit `llvm_ir`.
+pub fn validate_program_lowering_with_opts(
+    program: &Program,
+    llvm_ir: &str,
+    checked_overflow: bool,
 ) -> Result<TranslationValidationReport, String> {
     let mir_prog: MirProgram = taut_mir::lower_program_to_mir(program);
     let mir_ctx = TvMirCtx {
@@ -1230,6 +1246,7 @@ pub fn validate_program_lowering(
             .iter()
             .map(|f| (f.name.clone(), f))
             .collect(),
+        checked_overflow,
     };
     let llvm_fns = parse_all_llvm_fns(llvm_ir);
     let fn_requires_map = extract_fn_requires_map(program);
@@ -1243,13 +1260,18 @@ pub fn validate_program_lowering(
             continue;
         }
         let llvm_sym = sanitize_llvm_fn_sym(&mfn.name);
-        let fn_reqs: &[BvExpr] = if llvm_fns.get(&llvm_sym).is_some_and(|f| f.is_external_linkage) {
-            &[]
-        } else {
+        // Require positively established local linkage (`internal` or `private` — NEVER `hidden`
+        // or external!) before trusting caller-checked source `FnDecl.requires`.
+        let fn_reqs: &[BvExpr] = if llvm_fns
+            .get(&llvm_sym)
+            .is_some_and(|f| f.is_local_linkage)
+        {
             fn_requires_map
                 .get(&mfn.name)
                 .map(Vec::as_slice)
                 .unwrap_or(&[])
+        } else {
+            &[]
         };
         let mir_res = encode_mir_fn(mfn, &mir_ctx);
         let status = match mir_res {

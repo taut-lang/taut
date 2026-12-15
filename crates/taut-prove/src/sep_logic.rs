@@ -372,11 +372,21 @@ pub struct SepLogicState {
 
 impl SepLogicState {
     pub fn alloc_cell(&mut self, name: String, init: Option<i64>) -> Result<(), String> {
+        self.next_alloc_id = self.next_alloc_id.saturating_add(1);
+        let alloc_id = self.next_alloc_id;
+        self.alloc_cell_with_id(name, init, alloc_id)
+    }
+
+    pub fn alloc_cell_with_id(
+        &mut self,
+        name: String,
+        init: Option<i64>,
+        alloc_id: u64,
+    ) -> Result<(), String> {
         if self.cells.contains_key(&name) {
             return Err(format!("ghost cell `{}` already owned in current linear frame", name));
         }
-        self.next_alloc_id = self.next_alloc_id.saturating_add(1);
-        let alloc_id = self.next_alloc_id;
+        self.next_alloc_id = self.next_alloc_id.max(alloc_id);
         self.cells.insert(
             name,
             GhostCellRes {
@@ -569,6 +579,7 @@ fn check_sep_call(
     let_binding: Option<&str>,
     span: Span,
     state: &mut SepLogicState,
+    alloc_gen: &mut u64,
     diags: &mut Vec<Diagnostic>,
 ) {
     let short = cname.rsplit('.').next().unwrap_or(cname);
@@ -592,7 +603,8 @@ fn check_sep_call(
                 .or_else(|| args.first().and_then(|a| expr_str_arg(&a.value)))
                 .unwrap_or_else(|| format!("_cell_{}", span.start));
             let init = args.last().and_then(|a| expr_int_arg(&a.value));
-            if let Err(e) = state.alloc_cell(name, init) {
+            *alloc_gen = alloc_gen.saturating_add(1);
+            if let Err(e) = state.alloc_cell_with_id(name, init, *alloc_gen) {
                 push_err("E0754", e);
             }
         }
@@ -955,44 +967,65 @@ fn join_sep_branch_states(
         );
     }
 
-    // 4. `AuthNat` & `Agree` PCM resources present across all branches.
+    // 4. `AuthNat` resources present across all branches.
     for (aname, a0) in &first.auth_res {
         if branches.iter().all(|b| b.auth_res.get(aname) == Some(a0)) {
             joined.auth_res.insert(aname.clone(), *a0);
         }
     }
-    for (gname, g0) in &first.agree_res {
-        if branches.iter().all(|b| b.agree_res.contains_key(gname)) {
-            let mut combined = g0.clone();
-            let mut conflict = false;
-            for b in &branches[1..] {
-                combined = combined.op(&b.agree_res[gname]);
-                if !combined.valid() {
+    // 4b. `Agree` PCM resources: retain conditional agreement constraints across the union
+    //     of all reachable branches so a later unconditional conflicting `pcm_agree_check`
+    //     cannot escape detection (`E0754`).
+    let mut all_agrees: BTreeSet<String> = BTreeSet::new();
+    for b in branches {
+        all_agrees.extend(b.agree_res.keys().cloned());
+    }
+    for gname in all_agrees {
+        let mut combined: Option<Agree<i64>> = None;
+        let mut conflict = false;
+        for b in branches {
+            if let Some(g) = b.agree_res.get(&gname) {
+                let next = match &combined {
+                    Some(prev) => prev.op(g),
+                    None => g.clone(),
+                };
+                if !next.valid() {
                     conflict = true;
+                    combined = Some(Agree::Invalid);
                     break;
                 }
+                combined = Some(next);
             }
-            if conflict {
-                diags.push(Diagnostic {
-                    code: "E0754".into(),
-                    message: format!("Agree PCM conflict on `{}` across branches", gname),
-                    span,
-                    notes: vec!["Agree resources must hold identical immutable values".into()],
-                    counterexample: BTreeMap::new(),
-                });
-            } else {
-                joined.agree_res.insert(gname.clone(), combined);
-            }
+        }
+        if conflict {
+            diags.push(Diagnostic {
+                code: "E0754".into(),
+                message: format!("Agree PCM conflict on `{}` across branches", gname),
+                span,
+                notes: vec!["Agree resources must hold identical immutable values".into()],
+                counterexample: BTreeMap::new(),
+            });
+            joined.agree_res.insert(gname, Agree::Invalid);
+        } else if let Some(val) = combined {
+            joined.agree_res.insert(gname, val);
         }
     }
 
     joined
 }
 
+#[derive(Default)]
+struct LoopExitStates {
+    breaks: Vec<SepLogicState>,
+    continues: Vec<SepLogicState>,
+}
+
 fn walk_sep_block(
     blk: &Block,
     fn_name: &str,
     state: &mut SepLogicState,
+    alloc_gen: &mut u64,
+    mut loop_exits: Option<&mut LoopExitStates>,
     diags: &mut Vec<Diagnostic>,
 ) -> bool {
     for st in &blk.stmts {
@@ -1002,47 +1035,90 @@ fn walk_sep_block(
                 proof_steps: None,
                 ..
             } => {
-                if !walk_sep_block(body, fn_name, state, diags) {
+                if !walk_sep_block(body, fn_name, state, alloc_gen, loop_exits.as_deref_mut(), diags) {
                     return false;
                 }
             }
             Stmt::Let { name, value, span, .. } => {
                 if let ExprKind::Call { callee, args } = &value.kind {
-                    if let Some(cn) = extract_callee_name(callee) {
-                        check_sep_call(&cn, args, Some(name), *span, state, diags);
+                    for a in args {
+                        if !walk_sep_expr(&a.value, a.value.span, fn_name, state, alloc_gen, loop_exits.as_deref_mut(), diags) {
+                            return false;
+                        }
                     }
-                } else if !walk_sep_expr(value, *span, fn_name, state, diags) {
+                    if let Some(cn) = extract_callee_name(callee) {
+                        check_sep_call(&cn, args, Some(name), *span, state, alloc_gen, diags);
+                    }
+                } else if !walk_sep_expr(value, *span, fn_name, state, alloc_gen, loop_exits.as_deref_mut(), diags) {
                     return false;
                 }
             }
             Stmt::Expr { expr, span, .. } => {
-                if !walk_sep_expr(expr, *span, fn_name, state, diags) {
+                if !walk_sep_expr(expr, *span, fn_name, state, alloc_gen, loop_exits.as_deref_mut(), diags) {
                     return false;
                 }
             }
             Stmt::Return { value, span } => {
                 if let Some(e) = value {
-                    let _ = walk_sep_expr(e, *span, fn_name, state, diags);
+                    let _ = walk_sep_expr(e, *span, fn_name, state, alloc_gen, loop_exits.as_deref_mut(), diags);
                 }
                 check_sep_fn_exit_obligations(fn_name, *span, state, diags);
                 return false;
             }
-            Stmt::Break { .. } | Stmt::Continue { .. } => {
+            Stmt::Break { .. } => {
+                if let Some(exits) = loop_exits.as_deref_mut() {
+                    exits.breaks.push(state.clone());
+                }
+                return false;
+            }
+            Stmt::Continue { .. } => {
+                if let Some(exits) = loop_exits.as_deref_mut() {
+                    exits.continues.push(state.clone());
+                }
                 return false;
             }
             Stmt::While { body, span, .. } | Stmt::For { body, span, .. } => {
                 let base_steps = state.verified_steps;
+                let entry_st = state.clone();
                 let mut body_st = state.clone();
-                let body_reaches = walk_sep_block(body, fn_name, &mut body_st, diags);
+                let mut inner_exits = LoopExitStates::default();
+                let body_reaches = walk_sep_block(
+                    body,
+                    fn_name,
+                    &mut body_st,
+                    alloc_gen,
+                    Some(&mut inner_exits),
+                    diags,
+                );
+                // 1. Verify loop-back invariance across fallthrough + all `continue` paths.
+                let mut back_edges = inner_exits.continues;
                 if body_reaches {
-                    *state = join_sep_branch_states(base_steps, &[state.clone(), body_st], *span, diags);
+                    back_edges.push(body_st.clone());
+                }
+                let loop_inv_state = if !back_edges.is_empty() {
+                    let mut to_join = Vec::with_capacity(1 + back_edges.len());
+                    to_join.push(entry_st.clone());
+                    to_join.extend(back_edges);
+                    join_sep_branch_states(base_steps, &to_join, *span, diags)
                 } else {
-                    state.verified_steps = state.verified_steps.max(body_st.verified_steps);
-                    state.next_alloc_id = state.next_alloc_id.max(body_st.next_alloc_id);
+                    let mut s = entry_st.clone();
+                    s.verified_steps = s.verified_steps.max(body_st.verified_steps);
+                    s.next_alloc_id = s.next_alloc_id.max(*alloc_gen);
+                    s
+                };
+                // 2. Join post-loop exit states across normal exit + all `break` paths so
+                //    invariants opened or prophecies allocated before `break` are NEVER dropped!
+                if inner_exits.breaks.is_empty() {
+                    *state = loop_inv_state;
+                } else {
+                    let mut exit_states = Vec::with_capacity(1 + inner_exits.breaks.len());
+                    exit_states.push(loop_inv_state);
+                    exit_states.extend(inner_exits.breaks);
+                    *state = join_sep_branch_states(base_steps, &exit_states, *span, diags);
                 }
             }
             Stmt::Defer { body, .. } | Stmt::Phase { body, .. } => {
-                if !walk_sep_block(body, fn_name, state, diags) {
+                if !walk_sep_block(body, fn_name, state, alloc_gen, loop_exits.as_deref_mut(), diags) {
                     return false;
                 }
             }
@@ -1050,7 +1126,7 @@ fn walk_sep_block(
         }
     }
     if let Some(t) = &blk.tail {
-        walk_sep_expr(t, t.span, fn_name, state, diags)
+        walk_sep_expr(t, t.span, fn_name, state, alloc_gen, loop_exits, diags)
     } else {
         true
     }
@@ -1061,15 +1137,22 @@ fn walk_sep_expr(
     span: Span,
     fn_name: &str,
     state: &mut SepLogicState,
+    alloc_gen: &mut u64,
+    mut loop_exits: Option<&mut LoopExitStates>,
     diags: &mut Vec<Diagnostic>,
 ) -> bool {
     match &expr.kind {
         ExprKind::Call { callee, args } => {
+            for a in args {
+                if !walk_sep_expr(&a.value, a.value.span, fn_name, state, alloc_gen, loop_exits.as_deref_mut(), diags) {
+                    return false;
+                }
+            }
             if let Some(cn) = extract_callee_name(callee) {
                 if cn == "panic" || cn == "unreachable" {
                     return false;
                 }
-                check_sep_call(&cn, args, None, span, state, diags);
+                check_sep_call(&cn, args, None, span, state, alloc_gen, diags);
             }
             true
         }
@@ -1080,10 +1163,17 @@ fn walk_sep_expr(
         } => {
             let base_steps = state.verified_steps;
             let mut then_st = state.clone();
-            let then_reaches = walk_sep_block(then_block, fn_name, &mut then_st, diags);
+            let then_reaches = walk_sep_block(
+                then_block,
+                fn_name,
+                &mut then_st,
+                alloc_gen,
+                loop_exits.as_deref_mut(),
+                diags,
+            );
             let mut else_st = state.clone();
             let else_reaches = if let Some(eb) = else_branch {
-                walk_sep_expr(eb, eb.span, fn_name, &mut else_st, diags)
+                walk_sep_expr(eb, eb.span, fn_name, &mut else_st, alloc_gen, loop_exits, diags)
             } else {
                 true
             };
@@ -1109,7 +1199,15 @@ fn walk_sep_expr(
             let mut reachable = Vec::new();
             for arm in arms {
                 let mut arm_st = state.clone();
-                if walk_sep_expr(&arm.body, arm.body.span, fn_name, &mut arm_st, diags) {
+                if walk_sep_expr(
+                    &arm.body,
+                    arm.body.span,
+                    fn_name,
+                    &mut arm_st,
+                    alloc_gen,
+                    loop_exits.as_deref_mut(),
+                    diags,
+                ) {
                     reachable.push(arm_st);
                 }
             }
@@ -1121,7 +1219,7 @@ fn walk_sep_expr(
             }
         }
         ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
-            walk_sep_block(b, fn_name, state, diags)
+            walk_sep_block(b, fn_name, state, alloc_gen, loop_exits, diags)
         }
         _ => true,
     }
@@ -1147,7 +1245,8 @@ pub fn check_program_sep_logic(program: &Program) -> (Vec<Diagnostic>, Vec<Proof
         let Item::Fn(f) = item else { continue };
         let diag_before = diags.len();
         let mut state = SepLogicState::default();
-        let reaches_end = walk_sep_block(&f.body, &f.name, &mut state, &mut diags);
+        let mut alloc_gen = 0u64;
+        let reaches_end = walk_sep_block(&f.body, &f.name, &mut state, &mut alloc_gen, None, &mut diags);
         if reaches_end {
             check_sep_fn_exit_obligations(&f.name, f.span, &state, &mut diags);
         }
@@ -1412,6 +1511,90 @@ pub fn bad_cross_cell_join() Int {
             diags_cell.iter().any(|d| d.code == "E0754"),
             "P1-04: joining halves from two independent GhostCells MUST fail E0754: {:?}",
             diags_cell
+        );
+
+        // P1-03 Round-2 Negative A: opening an atomic invariant before `break` MUST NOT lose
+        // the open invariant state (`E0756`)!
+        let bad_break_inv = r#"
+pub fn bad_loop_break_inv(cond Bool) Int {
+    ghost {
+        while cond {
+            open_inv("k")
+            break
+        }
+    }
+    0
+}
+"#;
+        let (diags_brk, _) =
+            check_program_sep_logic(&taut_syntax::parse(bad_break_inv).unwrap());
+        assert!(
+            diags_brk.iter().any(|d| d.code == "E0756"),
+            "P1-03: opening invariant before `break` MUST fail E0756: {:?}",
+            diags_brk
+        );
+
+        // P1-03 Round-2 Negative B: opening an atomic invariant before `continue` MUST fail E0756!
+        let bad_cont_inv = r#"
+pub fn bad_loop_continue_inv(cond Bool) Int {
+    ghost {
+        while cond {
+            open_inv("k")
+            continue
+        }
+    }
+    0
+}
+"#;
+        let (diags_cont, _) =
+            check_program_sep_logic(&taut_syntax::parse(bad_cont_inv).unwrap());
+        assert!(
+            diags_cont.iter().any(|d| d.code == "E0756"),
+            "P1-03: opening invariant before `continue` MUST fail E0756: {:?}",
+            diags_cont
+        );
+
+        // P1-03 Round-2 Negative C: conditional `pcm_agree_check("k", 1)` followed by an
+        // unconditional conflicting `pcm_agree_check("k", 2)` MUST fail E0754!
+        let bad_cond_agree = r#"
+pub fn bad_conditional_agree(flag Bool) Int {
+    ghost {
+        if flag {
+            pcm_agree_check("k", 1)
+        }
+        pcm_agree_check("k", 2)
+    }
+    0
+}
+"#;
+        let (diags_agree, _) =
+            check_program_sep_logic(&taut_syntax::parse(bad_cond_agree).unwrap());
+        assert!(
+            diags_agree.iter().any(|d| d.code == "E0754"),
+            "P1-03: conditional Agree check followed by conflicting unconditional check MUST fail E0754: {:?}",
+            diags_agree
+        );
+
+        // P1-04 Round-2 Negative: independent branch-local `ghost_cell_new(0)` allocations in
+        // sibling branches MUST receive globally distinct `alloc_id`s (never collide!) -> E0754!
+        let bad_branch_alloc_collide = r#"
+pub fn bad_sibling_branch_allocs(flag Bool) Int {
+    ghost {
+        if flag {
+            let c = ghost_cell_new(0)
+        } else {
+            let c = ghost_cell_new(0)
+        }
+    }
+    0
+}
+"#;
+        let (diags_sib, _) =
+            check_program_sep_logic(&taut_syntax::parse(bad_branch_alloc_collide).unwrap());
+        assert!(
+            diags_sib.iter().any(|d| d.code == "E0754"),
+            "P1-04: independent GhostCell allocations in sibling branches MUST have distinct alloc_ids and fail E0754 on join: {:?}",
+            diags_sib
         );
     }
 }

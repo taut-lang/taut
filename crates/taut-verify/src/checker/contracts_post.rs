@@ -182,6 +182,7 @@ impl CheckerCtx {
                     self.fn_state.cur_ghost_view_sorts.insert(v.clone(), gvs);
                 } else {
                     smt_int_vars.insert(prev.clone());
+                    self.propagate_int_var_kind(&prev, v, Some(pty));
                 }
                 rename_ident_in_premises(smt_premises, v, &prev);
                 inout_prev_map.insert(v.clone(), prev);
@@ -221,6 +222,7 @@ impl CheckerCtx {
                                     self.fn_state.cur_ghost_view_sorts.insert(fk.clone(), gvs);
                                 } else {
                                     smt_int_vars.insert(prev_fk.clone());
+                                    self.propagate_int_var_kind(&prev_fk, &fk, Some(&fld.ty));
                                 }
                                 rename_ident_in_premises(smt_premises, &fk, &prev_fk);
                                 let is_unmodified = precise_mod_fields
@@ -295,9 +297,16 @@ impl CheckerCtx {
         // 2. Peano Nat domain gate: Layer-3 `proof fn` encodes `Int`/`Int64` parameters as Peano
         //    `Nat` (`>= 0`), so every signed-integer argument at the call site MUST be proved `>= 0`
         //    (`E0752`) before the theorem's postcondition is instantiated!
-        let is_layer3_proof_fn = fdecl.attrs.iter().any(|a| a.name == "proof.fn");
+        let is_layer3_proof_fn = super::purity_ghost::is_erased_layer3_proof_fn(fdecl)
+            || self.defs.erased_layer3_proof_spans.contains(&(
+                fdecl.span.file_id,
+                fdecl.span.start,
+                fdecl.span.end,
+            ));
         let layer3_bridge_ok = if is_layer3_proof_fn {
-            if !self.defs.verified_layer3_proof_fns.contains(&fdecl.name) {
+            if !self.defs.verified_layer3_proof_fns.contains(&fdecl.name)
+                && !self.defs.verified_layer3_proof_fns.contains(label)
+            {
                 false
             } else {
                 let diag_before = self.acc.diagnostics.len();
@@ -353,7 +362,7 @@ impl CheckerCtx {
         // Prevents partial-correctness `while x >= 0 invariant x >= 0 { x = 0 }` from leaking
         // `ensures false` into an erased proof block and falsifying runtime `ensures`!
         let non_total_in_ghost = self.fn_state.in_ghost
-            && !fdecl.attrs.iter().any(|a| a.name == "proof.fn")
+            && !is_layer3_proof_fn
             && (self.defs.non_total_fns.contains(&fdecl.name)
                 || block_has_unguarded_loop(&fdecl.body));
         if non_total_in_ghost {

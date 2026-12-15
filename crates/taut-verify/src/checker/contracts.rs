@@ -390,7 +390,12 @@ impl CheckerCtx {
                 } else if self.is_bool_ty(&repr_fty) {
                     q.declare_bool(rf_smt);
                 } else if self.is_repr_int_ty(&fld.ty) {
-                    q.declare_int(rf_smt);
+                    q.declare_int(rf_smt.clone());
+                    if let TypeExpr::Named { name: tname, .. } = self.resolve_repr_type(&fld.ty)
+                        && let Some(sk) = ScalarKind::from_name(&tname).filter(|sk| sk.is_int())
+                    {
+                        q.set_int_var_kind(rf_smt, sk);
+                    }
                 }
             }
             for v in &ret_rec_smt_vars {
@@ -433,13 +438,18 @@ impl CheckerCtx {
             }
         } else {
             q.declare_int(ret_sym.clone());
-            if let Some(sk) = f
-                .ret_ty
-                .as_ref()
-                .and_then(|rt| self.scalar_kind_of_ty(rt))
-                .filter(|sk| sk.is_int())
-            {
-                q.set_int_var_kind(ret_sym.clone(), sk);
+            if let Some(rt) = f.ret_ty.as_ref() {
+                if let Some(sk) = self
+                    .scalar_kind_of_ty(rt)
+                    .or_else(|| match self.resolve_repr_type(rt) {
+                        TypeExpr::Named { ref name, .. } => ScalarKind::from_name(name)
+                            .or_else(|| self.smt.smt_bitfields.get(name).map(|bfl| bfl.backing)),
+                        _ => None,
+                    })
+                    .filter(|sk| sk.is_int())
+                {
+                    q.set_int_var_kind(ret_sym.clone(), sk);
+                }
             }
         }
         let mut dropped_call_contract_premise = false;
@@ -1659,7 +1669,13 @@ impl CheckerCtx {
             .collect();
         for (ok, nk) in int_moves {
             smt_int_vars.remove(&ok);
-            smt_int_vars.insert(nk);
+            smt_int_vars.insert(nk.clone());
+            if let Some(sk) = self.fn_state.cur_int_var_kinds.remove(&ok) {
+                self.fn_state.cur_int_var_kinds.entry(nk.clone()).or_insert(sk);
+            }
+            if self.fn_state.cur_uint64_vars.remove(&ok) {
+                self.fn_state.cur_uint64_vars.insert(nk);
+            }
         }
         let float_moves: Vec<(String, String, crate::smt::SmtSort)> = self
             .fn_state.cur_float_sorts

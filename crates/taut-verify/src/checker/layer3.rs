@@ -49,6 +49,19 @@ pub(super) fn run_layer3_verification(
                     erased_layer3_fns.insert(f.name.clone());
                 }
             }
+            Item::Impl(imp) => {
+                for m in &imp.methods {
+                    let is_erased_proof = super::purity_ghost::is_erased_layer3_proof_fn(m);
+                    let has_proof_block = super::purity_ghost::block_contains_tactic_proof(&m.body);
+                    if is_erased_proof || has_proof_block {
+                        let mkey = format!("{}.{}", imp.target_ty.display_name(), m.name);
+                        layer3_proof_spans.push((mkey.clone(), m.span));
+                        if is_erased_proof {
+                            erased_layer3_fns.insert(mkey);
+                        }
+                    }
+                }
+            }
             Item::Enum(ed) => {
                 if ed.attrs.iter().any(|a| a.name == "proof.inductive") {
                     layer3_inductive_spans.push((ed.name.clone(), ed.span));

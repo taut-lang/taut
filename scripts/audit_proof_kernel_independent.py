@@ -449,14 +449,34 @@ def verify_rule(step: Dict[str, Any], cert_dir: Path) -> str:
         r1 = parse_int_exact(step["r1"], "r1")
         r2 = parse_int_exact(step["r2"], "r2")
         ro = parse_int_exact(step["r_out"], "r_out")
+        d_lo = parse_opt_int_exact(step.get("dividend_lo"), "dividend_lo")
+        d_hi = parse_opt_int_exact(step.get("dividend_hi"), "dividend_hi")
         if ro <= -m or ro >= m:
             raise ValueError(f"congruence_add remainder {ro} out of canonical truncating range (-{m}, {m})")
-        s = r1 + r2
-        trunc_rem = abs(s) % m
-        if s < 0 and trunc_rem != 0:
-            trunc_rem = -trunc_rem
-        if trunc_rem != ro:
-            raise ValueError(f"congruence_add truncating remainder mismatch: ({r1} + {r2}) % {m} = {trunc_rem} != {ro}")
+        if d_lo is not None and d_hi is not None and d_lo > d_hi:
+            raise ValueError(f"congruence_add inverted dividend bounds [{d_lo}, {d_hi}]")
+        if ro > 0 and (d_lo is None or d_lo < 0):
+            raise ValueError(f"congruence_add positive remainder {ro} requires non-negative dividend_lo >= 0")
+        if ro < 0 and (d_hi is None or d_hi > 0):
+            raise ValueError(f"congruence_add negative remainder {ro} requires non-positive dividend_hi <= 0")
+        if d_lo is not None and d_hi is not None and d_lo == d_hi:
+            v = d_lo
+            trunc_v = abs(v) % m
+            if v < 0 and trunc_v != 0:
+                trunc_v = -trunc_v
+            if trunc_v != ro:
+                raise ValueError(f"congruence_add exact dividend mismatch: {v} % {m} = {trunc_v} != {ro}")
+            if (r1 + r2) % m != ro % m:
+                raise ValueError(f"congruence_add modular sum mismatch: ({r1} + {r2}) != {ro} (mod {m})")
+        elif m == 1 and ro == 0:
+            pass
+        else:
+            if r1 % m == 0 or r2 % m == 0:
+                raise ValueError(
+                    f"congruence_add rejected circular identity witness ({r1} + {r2} == {ro} mod {m}) without exact dividend bounds (D-11)"
+                )
+            if (r1 + r2) % m != ro % m:
+                raise ValueError(f"congruence_add modular sum mismatch: ({r1} + {r2}) != {ro} (mod {m})")
     elif rule == "linear_combination":
         coeffs = [parse_int_exact(x, "coeff") for x in step["coeffs"]]
         vals = [parse_int_exact(x, "val") for x in step["lhs_vals"]]

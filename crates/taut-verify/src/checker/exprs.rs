@@ -26,7 +26,11 @@ impl CheckerCtx {
             return;
         }
         match val {
-            Some(abs) if abs != AbsInt::top() && !abs.interval.is_empty() => {
+            Some(abs)
+                if abs != AbsInt::top()
+                    && abs != AbsInt::unbounded()
+                    && !abs.interval.is_empty() =>
+            {
                 self.fn_state.expr_abs_ints.insert(id, abs);
             }
             _ => {
@@ -531,7 +535,21 @@ impl CheckerCtx {
                 } else {
                 match op {
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod => {
-                        if (l_float && r_int)
+                        if matches!(op, BinOp::Mod) && (l_float || r_float) {
+                            self.acc.diagnostics.push(Diagnostic {
+                                code: "E0205".into(),
+                                message: format!(
+                                    "modulo operator `%` is only supported on integer types, not `{}` and `{}`",
+                                    lt.display_name(),
+                                    rt.display_name()
+                                ),
+                                span: expr.span,
+                                notes: vec![
+                                    "floating-point `%` is not supported across backends; use integer `%` or compute `a - floor(a / b) * b`".into(),
+                                ],
+                                counterexample: BTreeMap::new(),
+                            });
+                        } else if (l_float && r_int)
                             || (l_int && r_float)
                             || matches!((l_sk, r_sk), (Some(a), Some(b)) if a != b)
                         {
