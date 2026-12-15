@@ -436,4 +436,85 @@ fn substitute_alpha_renames_match_pattern_phase_and_for_invariants() {
         s_n,
         s_val.kind
     );
+
+    // 14. Round-12 P0-2: End-to-end `exprs_type_check.rs` record-refinement `ExprKind::Call`
+    //     postcondition path MUST pass caller `var_types` as `repl_non_callable`!
+    //     Calling `mk(n(0), g)` substitutes `x -> n(0)` (forcing alpha-rename of local binder
+    //     `n`) and `p -> g` (where `p: T` is generic, so `fdecl_nc` lacks `p`). When caller has
+    //     `g: Int`, `{ let n = p; n(x) }` MUST preserve free pure callee `n(n(0))`
+    //     (= `20 >= 10`) and prove `PosBox`; when `g: fn(Int) Int`, it MUST fail closed!
+    let p_e2e = taut_syntax::parse(
+        r#"
+record Boxed {
+    v Int,
+}
+type PosBox = Boxed where self.v >= 10
+
+pure fn n(z Int) Int { z + 10 }
+
+fn mk[T](x Int, p T) Boxed
+    ensures result.v == { let n = p
+        n(x) }
+{
+    Boxed { v = n(x) }
+}
+
+fn caller(g Int) PosBox {
+    mk(n(0), g)
+}
+
+fn caller_cb(g fn(Int) Int) PosBox {
+    mk(n(0), g)
+}
+"#,
+    )
+    .unwrap();
+    let Item::Fn(fcaller) = &p_e2e.items[4] else { unreachable!() };
+    let Item::Fn(fcaller_cb) = &p_e2e.items[5] else { unreachable!() };
+    let call_expr = fcaller.body.tail.as_deref().unwrap();
+    let ret_ty = fcaller.ret_ty.as_ref().unwrap();
+    let env_e2e = L0Env::default();
+    let smt_vars_e2e: BTreeSet<String> = ["g".to_string()].into_iter().collect();
+    let mut vt_scalar = BTreeMap::new();
+    for p in &fcaller.params {
+        vt_scalar.insert(p.name.clone(), p.ty.clone());
+    }
+    let mut ctx_ok = CheckerCtx::new(&p_e2e);
+    ctx_ok.check_expr_satisfies_type(
+        call_expr,
+        ret_ty,
+        &env_e2e,
+        &smt_vars_e2e,
+        &[],
+        &vt_scalar,
+        "return value of `caller`",
+        call_expr.span,
+    );
+    assert!(
+        ctx_ok.acc.diagnostics.is_empty()
+            && ctx_ok.acc.proofs.iter().any(|pr| pr.obligation.contains("PosBox")),
+        "R12 P0-2: record-refinement Call path with caller `g: Int` MUST preserve free `n(n(0))` and prove `PosBox`, got diagnostics={:?}, proofs={:?}",
+        ctx_ok.acc.diagnostics,
+        ctx_ok.acc.proofs
+    );
+    // Negative control: same call when caller's `g` is callable `fn(Int) Int` MUST fail closed!
+    let mut vt_callable = BTreeMap::new();
+    for p in &fcaller_cb.params {
+        vt_callable.insert(p.name.clone(), p.ty.clone());
+    }
+    let mut ctx_neg = CheckerCtx::new(&p_e2e);
+    ctx_neg.check_expr_satisfies_type(
+        call_expr,
+        ret_ty,
+        &env_e2e,
+        &smt_vars_e2e,
+        &[],
+        &vt_callable,
+        "return value of `caller`",
+        call_expr.span,
+    );
+    assert!(
+        !ctx_neg.acc.diagnostics.is_empty(),
+        "R12 P0-2: record-refinement Call path with callable `g: fn(Int) Int` MUST NOT conflate `g` with free `n` (must fail closed)"
+    );
 }

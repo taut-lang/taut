@@ -1206,6 +1206,7 @@ impl CheckerCtx {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn check_record_construction(
         &mut self,
         rec: &RecordDecl,
@@ -1213,6 +1214,7 @@ impl CheckerCtx {
         env: &L0Env,
         smt_int_vars: &BTreeSet<String>,
         smt_premises: &[(Expr, BTreeMap<String, String>)],
+        var_types: &BTreeMap<String, TypeExpr>,
         span: Span,
     ) {
         let mut local_env = env.clone();
@@ -1495,6 +1497,7 @@ impl CheckerCtx {
                 &local_env,
                 &local_vars,
                 &local_premises,
+                var_types,
                 &format!("field `{}` of `{}`", f.name, rec.name),
                 val_expr.span,
             );

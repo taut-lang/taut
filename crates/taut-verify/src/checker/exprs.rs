@@ -1183,6 +1183,7 @@ impl CheckerCtx {
                                     env,
                                     smt_int_vars,
                                     smt_premises,
+                                    var_types,
                                     &format!("cast `as {}` (use `as? {}` or `refine_cast[{}](...)` for fallible Result)", dst_name, dst_name, dst_name),
                                     expr.span,
                                 );

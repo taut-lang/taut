@@ -173,6 +173,7 @@ impl CheckerCtx {
                 &lam_env,
                 &lam_smt_vars,
                 &lam_premises,
+                &lam_vars,
                 "higher-order lambda return",
                 body.span,
             );
@@ -597,6 +598,7 @@ impl CheckerCtx {
         env: &L0Env,
         smt_int_vars: &BTreeSet<String>,
         smt_premises: &[(Expr, BTreeMap<String, String>)],
+        var_types: &BTreeMap<String, TypeExpr>,
         label: &str,
         span: Span,
     ) {
@@ -608,6 +610,7 @@ impl CheckerCtx {
                 env,
                 smt_int_vars,
                 smt_premises,
+                var_types,
                 &ctx_label,
                 span,
             );

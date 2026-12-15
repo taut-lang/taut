@@ -1,6 +1,7 @@
 use super::*;
 
 impl CheckerCtx {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn check_expr_satisfies_type(
         &mut self,
         expr: &Expr,
@@ -8,6 +9,7 @@ impl CheckerCtx {
         env: &L0Env,
         smt_int_vars: &BTreeSet<String>,
         smt_premises: &[(Expr, BTreeMap<String, String>)],
+        var_types: &BTreeMap<String, TypeExpr>,
         context: &str,
         span: Span,
     ) {
@@ -26,6 +28,7 @@ impl CheckerCtx {
                             env,
                             smt_int_vars,
                             smt_premises,
+                            var_types,
                             &format!("tuple element #{} of {}", idx, context),
                             e.span,
                         );
@@ -43,6 +46,7 @@ impl CheckerCtx {
                                 env,
                                 smt_int_vars,
                                 smt_premises,
+                                var_types,
                                 &format!("array element #{} of {}", idx, context),
                                 e.span,
                             );
@@ -55,6 +59,7 @@ impl CheckerCtx {
                             env,
                             smt_int_vars,
                             smt_premises,
+                            var_types,
                             &format!("array repeat element of {}", context),
                             value.span,
                         );
@@ -85,6 +90,7 @@ impl CheckerCtx {
                                 env,
                                 smt_int_vars,
                                 smt_premises,
+                                var_types,
                                 context,
                                 tail.span,
                             );
@@ -96,6 +102,14 @@ impl CheckerCtx {
                     for arm in arms {
                         let mut arm_env = env.clone();
                         let mut arm_prems = smt_premises.to_vec();
+                        let mut arm_vt = var_types.clone();
+                        let mut arm_bound = BTreeSet::new();
+                        for pat in &arm.patterns {
+                            collect_pattern_bindings(pat, &mut arm_bound);
+                        }
+                        for b in &arm_bound {
+                            arm_vt.remove(b);
+                        }
                         if let Some(g) = &arm.guard {
                             let mut gmuts = BTreeSet::new();
                             self.collect_mutated_targets_in_expr_opt(g, None, &mut gmuts);
@@ -112,6 +126,7 @@ impl CheckerCtx {
                             &arm_env,
                             smt_int_vars,
                             &arm_prems,
+                            &arm_vt,
                             context,
                             arm.body.span,
                         );
@@ -154,6 +169,7 @@ impl CheckerCtx {
                                     &then_env,
                                     smt_int_vars,
                                     &then_prems,
+                                    var_types,
                                     context,
                                     tt.span,
                                 );
@@ -165,6 +181,7 @@ impl CheckerCtx {
                             &else_env,
                             smt_int_vars,
                             &else_prems,
+                            var_types,
                             context,
                             eb.span,
                         );
@@ -179,6 +196,7 @@ impl CheckerCtx {
                             env,
                             smt_int_vars,
                             smt_premises,
+                            var_types,
                             &format!("list element #{} of {}", idx, context),
                             e.span,
                         );
@@ -210,6 +228,7 @@ impl CheckerCtx {
                                     env,
                                     smt_int_vars,
                                     smt_premises,
+                                    var_types,
                                     &format!("element of {}", context),
                                     args[1].value.span,
                                 );
@@ -226,6 +245,7 @@ impl CheckerCtx {
                                     env,
                                     smt_int_vars,
                                     smt_premises,
+                                    var_types,
                                     &format!("`Some` payload of {}", context),
                                     args[0].value.span,
                                 );
@@ -242,6 +262,7 @@ impl CheckerCtx {
                                     env,
                                     smt_int_vars,
                                     smt_premises,
+                                    var_types,
                                     &format!("`Ok` payload of {}", context),
                                     args[0].value.span,
                                 );
@@ -257,6 +278,7 @@ impl CheckerCtx {
                                     env,
                                     smt_int_vars,
                                     smt_premises,
+                                    var_types,
                                     &format!("`Err` payload of {}", context),
                                     args[0].value.span,
                                 );
@@ -283,6 +305,7 @@ impl CheckerCtx {
                                             env,
                                             smt_int_vars,
                                             smt_premises,
+                                            var_types,
                                             &format!(
                                                 "`{}.{}` field #{} of {}",
                                                 name, cname, idx, context
@@ -411,6 +434,7 @@ impl CheckerCtx {
                         &then_env,
                         smt_int_vars,
                         &then_prems,
+                        var_types,
                         context,
                         span,
                     );
@@ -420,6 +444,7 @@ impl CheckerCtx {
                         &else_env,
                         smt_int_vars,
                         &else_prems,
+                        var_types,
                         context,
                         span,
                     );
@@ -462,6 +487,10 @@ impl CheckerCtx {
                                 .cloned()
                                 .collect()
                         };
+                        let mut inner_vt = var_types.clone();
+                        for s in &invalidated {
+                            inner_vt.remove(s);
+                        }
                         let diag_before = self.acc.diagnostics.len();
                         let proofs_before = self.acc.proofs.len();
                         self.check_expr_satisfies_type(
@@ -470,6 +499,7 @@ impl CheckerCtx {
                             &inner_env,
                             smt_int_vars,
                             &inner_prems,
+                            &inner_vt,
                             context,
                             span,
                         );
@@ -512,12 +542,17 @@ impl CheckerCtx {
                                     .cloned()
                                     .collect()
                             };
+                        let mut arm_vt = var_types.clone();
+                        for b in &bound {
+                            arm_vt.remove(b);
+                        }
                         self.check_expr_satisfies_type(
                             &arm.body,
                             ty,
                             &arm_env,
                             smt_int_vars,
                             &arm_prems,
+                            &arm_vt,
                             context,
                             span,
                         );
@@ -865,13 +900,13 @@ impl CheckerCtx {
                                     map.insert(p.name.clone(), ra.arg.value.clone());
                                 }
                                 let fdecl_nc = non_callable_idents_from_fn_decl(&fdecl);
-                                let empty_nc = BTreeSet::new();
+                                let caller_nc = non_callable_idents_from_type_map(var_types);
                                 for ens in &fdecl.ensures {
                                     let inst = substitute_expr_idents_with_non_callable_env(
                                         ens,
                                         &map,
                                         &fdecl_nc,
-                                        &empty_nc,
+                                        &caller_nc,
                                     );
                                     call_env.assume_expr(&inst, None);
                                     extra_smt_premises.push((inst, BTreeMap::new()));
@@ -1233,6 +1268,7 @@ impl CheckerCtx {
                 env,
                 smt_int_vars,
                 smt_premises,
+                var_types,
                 span,
             );
         } else if let Some(bf) = self.defs.bitfields.get(name).cloned() {

@@ -422,6 +422,7 @@ impl CheckerCtx {
                         &def_env,
                         &def_smt_vars,
                         &def_smt_premises,
+                        &def_var_types,
                         &format!("default value for parameter `{}` of `{}`", p.name, f.name),
                         def.span,
                     );
@@ -954,6 +955,7 @@ impl CheckerCtx {
                     &env,
                     &smt_int_vars,
                     &smt_premises,
+                    &var_types,
                     &format!("return value of `{}`", f_canon.name),
                     ret_expr.span,
                 );

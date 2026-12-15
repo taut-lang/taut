@@ -1985,16 +1985,20 @@ end M
         rep_where
     );
 
-    // Case 6m (Round-9, Round-10 & Round-11 Interpolated Strings & Bang-Suffixed Idents):
-    // Genuine Lean 4 interpolations (`s!"..."`, `s! "..."`, `s! /- spacing -/ "..."`, `!s!"..."`)
-    // AND bang-suffixed user functions (`keep! "{"`, `a!s! "{"`, `s!! "{"`) MUST NOT hide
-    // `@[«implemented_by» alt]`!
+    // Case 6m (Round-9..12 Interpolated Strings, Unicode Letterlike Idents & Dual-View Audit):
+    // Genuine Lean 4 interpolations (`s!"..."`, `s! "..."`, `s! /- spacing -/ "..."`, `!s!"..."`),
+    // bang-suffixed/Unicode/dotted user functions (`keep! "{"`, `℘s! "{"`, `a!s! "{"`, `s!! "{"`,
+    // `«Foo».s! "{"`, shadowed `def m! (x : String) := x; m! "{"`), AND `s! "{sorry}"` MUST fail
+    // closed, while benign `s! "{1 + 2}"` passes both static and live Lean 4 kernel audit!
     for (label, extra_defs, expr) in [
         ("adjacent", "", r###"s!"{!r##"""##.isEmpty}""###),
         ("spaced", "", r###"s! "{!r##"""##.isEmpty}""###),
         ("commented", "", r###"s! /- spacing -/ "{!r##"""##.isEmpty}""###),
         ("bang_prefix_s_bang", "", r###"!s!"{!r##"""##.isEmpty}".isEmpty"###),
         ("keep_bang", "def keep! (x : String) := x\n", r###"keep! "{""###),
+        ("letterlike_wp_s_bang", "def ℘s! (x : String) := x\n", r###"℘s! "{""###),
+        ("guillemet_dot_s_bang", "structure «Foo» where\n  s! : String → String\ndef foo : «Foo» := ⟨id⟩\n", r###"foo.s! "{""###),
+        ("shadowed_m_bang", "def m! (x : String) := x\n", r###"m! "{""###),
         ("a_bang_s_bang", "def a!s! (x : String) := x\n", r###"a!s! "{""###),
         ("double_bang", "def s!! (x : String) := x\n", r###"s!! "{""###),
     ] {
@@ -2013,12 +2017,64 @@ end M
         assert!(
             !rep_iraw.ok
                 && iraw_errs.contains("forbidden incomplete/unsound Lean 4 token `implemented_by`"),
-            "VF-15 R9/R10/R11 #2 ({}): `{}` MUST NOT conceal `@[«implemented_by» alt]`: {:?}",
+            "VF-15 R9..R12 #2 ({}): `{}` MUST NOT conceal `@[«implemented_by» alt]`: {:?}",
             label,
             expr,
             rep_iraw
         );
     }
+    // Also verify `«Foo».s! "{"` directly (guillemet-escaped identifier before `.s!`):
+    let guil_dot_spec = "namespace M\ndef P : Prop := True\ndef alt : Nat := 2\nnamespace «Foo»\ndef «s!» (x : String) := x\nend «Foo»\ndef s := «Foo».s! \"{\"\n@[«implemented_by» alt]\ndef orig : Nat := 1\n-- \"\ntheorem t : P := True.intro\nend M\n";
+    fs::write(tmp_hijack.join("Hijack.lean"), guil_dot_spec).unwrap();
+    let rep_gdot = super::audit::verify_lean4_certificates_dir_inner(
+        &tmp_hijack,
+        false,
+        std::ffi::OsStr::new("taut_nonexistent_lean_binary_for_static_test"),
+    )
+    .expect("audit on guillemet-dot s! returns report");
+    assert!(
+        !rep_gdot.ok
+            && rep_gdot
+                .failed
+                .join("\n")
+                .contains("forbidden incomplete/unsound Lean 4 token `implemented_by`"),
+        "VF-15 R12 #1: `«Foo».s! \"{{\"` MUST NOT conceal `@[«implemented_by» alt]`: {:?}",
+        rep_gdot
+    );
+    // Forbidden `sorry` inside a live `s! "{sorry}"` interpolation MUST be caught fail-closed:
+    fs::write(
+        tmp_hijack.join("Hijack.lean"),
+        "namespace M\ndef P : Prop := True\ndef s : String := s! \"{sorry}\"\ntheorem t : P := True.intro\nend M\n",
+    )
+    .unwrap();
+    let rep_interp_sorry = super::audit::verify_lean4_certificates_dir_inner(
+        &tmp_hijack,
+        false,
+        std::ffi::OsStr::new("taut_nonexistent_lean_binary_for_static_test"),
+    )
+    .expect("audit on s! \"{sorry}\" returns report");
+    assert!(
+        !rep_interp_sorry.ok
+            && rep_interp_sorry
+                .failed
+                .join("\n")
+                .contains("forbidden incomplete/unsound Lean 4 token `sorry`"),
+        "VF-15 R12 #1: `s! \"{{sorry}}\"` MUST be rejected fail-closed: {:?}",
+        rep_interp_sorry
+    );
+    // Positive control: benign `s! "{1 + 2}"` MUST pass BOTH dual-view static & live Lean 4 kernel audit:
+    fs::write(
+        tmp_hijack.join("Hijack.lean"),
+        "namespace M\ndef P : Prop := True\ndef s : String := s! \"{1 + 2}\"\ntheorem t : P := True.intro\nend M\n",
+    )
+    .unwrap();
+    let rep_interp_ok = verify_lean4_certificates_dir(&tmp_hijack)
+        .expect("audit on benign s! \"{1 + 2}\" returns report");
+    assert!(
+        rep_interp_ok.ok && rep_interp_ok.verified == 1,
+        "VF-15 R12 #1: benign `s! \"{{1 + 2}}\"` MUST pass static + live Lean kernel audit: {:?}",
+        rep_interp_ok
+    );
 
     // Case 6n (Round-9 `#print axioms` Component Identity & Wrapped `]`-in-Name Parsing):
     // `M.«a.b»` MUST remain distinct from `M.a.b`, `M.«A].b»` MUST remain distinct from

@@ -313,6 +313,7 @@ impl CheckerCtx {
                     env,
                     smt_int_vars,
                     smt_premises,
+                    var_types,
                     &format!("default argument `{}` of `{}`", p.name, label),
                     span,
                 );
@@ -412,6 +413,7 @@ impl CheckerCtx {
                             env,
                             smt_int_vars,
                             smt_premises,
+                            var_types,
                             &format!("variadic argument `{}` of `{}`", p.name, label),
                             elem.span,
                         );
@@ -476,6 +478,7 @@ impl CheckerCtx {
                     env,
                     smt_int_vars,
                     smt_premises,
+                    var_types,
                     &format!("argument `{}` of `{}`", p.name, label),
                     a.value.span,
                 );
@@ -488,6 +491,7 @@ impl CheckerCtx {
                     env,
                     smt_int_vars,
                     smt_premises,
+                    var_types,
                     label,
                     a.value.span,
                 );
@@ -738,6 +742,7 @@ impl CheckerCtx {
                     env,
                     smt_int_vars,
                     smt_premises,
+                    var_types,
                     &format!("default argument `{}` of `{}`", p.name, fname),
                     span,
                 );
@@ -826,6 +831,7 @@ impl CheckerCtx {
                             env,
                             smt_int_vars,
                             smt_premises,
+                            var_types,
                             &format!("variadic argument `{}` of `{}`", p.name, fname),
                             elem.span,
                         );
@@ -900,6 +906,7 @@ impl CheckerCtx {
                     env,
                     smt_int_vars,
                     smt_premises,
+                    var_types,
                     &format!("argument `{}` of `{}`", p.name, fname),
                     a.value.span,
                 );
@@ -1141,6 +1148,7 @@ impl CheckerCtx {
                     env,
                     smt_int_vars,
                     smt_premises,
+                    var_types,
                     &format!("argument #{} of higher-order `{}`", idx + 1, label),
                     a.value.span,
                 );

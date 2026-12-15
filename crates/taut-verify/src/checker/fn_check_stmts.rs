@@ -235,6 +235,7 @@ impl CheckerCtx {
                             env,
                             smt_int_vars,
                             smt_premises,
+                            var_types,
                             &format!("binding `{}`", name),
                             *span,
                         );
@@ -1081,6 +1082,7 @@ impl CheckerCtx {
                                 env,
                                 smt_int_vars,
                                 smt_premises,
+                                var_types,
                                 &format!("return value of `{}`", cur_fn.name),
                                 e.span,
                             );

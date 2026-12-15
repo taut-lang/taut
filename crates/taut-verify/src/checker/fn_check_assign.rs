@@ -280,6 +280,7 @@ impl CheckerCtx {
                                     env,
                                     smt_int_vars,
                                     smt_premises,
+                                    var_types,
                                     &format!("assignment to `{}`", vname),
                                     *span,
                                 );
@@ -750,6 +751,7 @@ impl CheckerCtx {
                                         env,
                                         smt_int_vars,
                                         smt_premises,
+                                        var_types,
                                         &format!("element write to `{}`", raw_list_ty.display_name()),
                                         value.span,
                                     );
@@ -761,6 +763,7 @@ impl CheckerCtx {
                                         env,
                                         smt_int_vars,
                                         smt_premises,
+                                        var_types,
                                         &format!("map key write to `{}`", raw_list_ty.display_name()),
                                         index.span,
                                     );
@@ -770,6 +773,7 @@ impl CheckerCtx {
                                         env,
                                         smt_int_vars,
                                         smt_premises,
+                                        var_types,
                                         &format!("map value write to `{}`", raw_list_ty.display_name()),
                                         value.span,
                                     );
@@ -781,6 +785,7 @@ impl CheckerCtx {
                                         env,
                                         smt_int_vars,
                                         smt_premises,
+                                        var_types,
                                         &format!("array element write to `{}`", raw_list_ty.display_name()),
                                         value.span,
                                     );
