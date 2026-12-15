@@ -815,3 +815,75 @@ pub fn exercise_closure_and_extern(n Int) Int {
         "DEF-175: extern \"C\" wrapper `c_text_len` must own and drop its `Text` param after C call:\n{cl_body}"
     );
 }
+
+#[test]
+fn def176_forced_clone_field_store_prunes_field_rmw_guards_and_prevents_double_free() {
+    // Reproduces Carve `finalize_record_decl` (`DEF-176`): an `inout` record with a live
+    // borrowed sibling field (`tag`) across a `List[Item]` field push whose value expression
+    // contains a short-circuit `&&` (crossing basic blocks). Because `RecRcPlan` refuses
+    // `inplace_unmanaged_field_stores` (forcing `emit_rec_rc_inc` + clone + drop of old parent),
+    // `prune_forced_clone_field_rmw_guards` MUST prune `field_rmw_guarded_parent` so `push`
+    // emits an unconditional `@kova_taut_rc_inc` rather than `@kova_taut_rc_inc_if_rec_shared`.
+    let src = r#"
+record Item {
+    name Text
+    flag Bool
+    val Int
+}
+
+record State {
+    items List[Item]
+    tag Text
+    flags List[Bool]
+}
+
+fn has_flag(s State, idx Int) Bool {
+    if idx >= 0 && idx < len(s.flags) { s.flags[idx] } else { false }
+}
+
+pub fn push_with_live_borrow(inout s State, idx Int, cond Bool) Int {
+    let keep = s.tag
+    s.items.push(Item {
+        name = "g_" ++ int_to_text(idx),
+        flag = has_flag(s, idx) && cond,
+        val = idx + 10,
+    })
+    len(keep) + len(s.items)
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse DEF-176 test");
+    let rep = taut_verify::check_program(&prog);
+    assert!(rep.ok, "DEF-176 verify failed: {:?}", rep.diagnostics);
+    let (mir, meta) =
+        crate::prepare_ssa_mir_and_meta_for_kova(&prog, &rep, None).expect("prep DEF-176 MIR");
+    let kir = crate::emit_kir_from_mir(
+        &mir,
+        &crate::KirEmitOptions {
+            module_name: "def176_forced_clone_field_rmw".into(),
+            meta: Some(meta),
+            ..crate::KirEmitOptions::default()
+        },
+    )
+    .expect("DEF-176 KIR emit");
+
+    let start = kir
+        .kir_text
+        .find("fn @taut_fn_push_with_live_borrow(")
+        .expect("expected push_with_live_borrow in KIR");
+    let rest = &kir.kir_text[start..];
+    let end = rest.find("\n}\n").unwrap_or(rest.len());
+    let body = &rest[..end];
+    // Whenever `push_with_live_borrow` forces a record clone + drop of old parent (`__kova_drop_rec_State`),
+    // it MUST NOT guard the list push with `@kova_taut_rc_inc_if_rec_shared` (which leaves rc==1 and
+    // causes `@__kova_drop_rec_State` to free the live mutated list out from under the cloned parent!).
+    if body.contains("@__kova_drop_rec_State(") {
+        assert!(
+            !body.contains("@kova_taut_rc_inc_if_rec_shared("),
+            "DEF-176: forced-clone FieldStore MUST prune `field_rmw_guarded_parent` and emit unconditional `@kova_taut_rc_inc`:\n{body}"
+        );
+        assert!(
+            body.contains("call.void @kova_taut_rc_inc("),
+            "DEF-176: expected unconditional `@kova_taut_rc_inc` before list push:\n{body}"
+        );
+    }
+}

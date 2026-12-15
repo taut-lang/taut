@@ -793,7 +793,7 @@ pub(crate) fn compute_mvs_cow_info(
             }
         }
 
-        for inst in &bb.insts {
+        for (ii, inst) in bb.insts.iter().enumerate() {
             match inst {
                 MirInst::StoreLocal { val, .. } => {
                     info.used_vals.insert(*val);
@@ -940,11 +940,20 @@ pub(crate) fn compute_mvs_cow_info(
                             let target_is_unique_rec = val_local_origin
                                 .get(ftarget)
                                 .is_some_and(|ln| unique_local_records.contains(ln));
-                            if field_stores_in_bb.iter().any(|(st, sf, sv)| {
-                                *sv == *dst
-                                    && *sf == ffield.as_str()
-                                    && same_origin(*st, *ftarget)
-                            }) {
+                            let no_intervening_mut = val_local_origin.get(ftarget).is_none_or(|ln| {
+                                fl_defs.get(&args[0]).is_some_and(|&(fl_bb, fl_ii)| {
+                                    !super::field_borrow_promote::local_mutated_between_cfg(
+                                        f, ln, fl_bb, fl_ii, bb.id, ii,
+                                    )
+                                })
+                            });
+                            if no_intervening_mut
+                                && field_stores_in_bb.iter().any(|(st, sf, sv)| {
+                                    *sv == *dst
+                                        && *sf == ffield.as_str()
+                                        && same_origin(*st, *ftarget)
+                                })
+                            {
                                 if target_is_unique_rec {
                                     info.field_rmw_call_dsts.insert(*dst);
                                 } else if val_use_counts.get(&args[0]).copied().unwrap_or(0) == 1 {

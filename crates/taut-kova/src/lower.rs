@@ -1123,6 +1123,9 @@ pub fn emit_kir_from_mir(
             opts.meta.as_ref(),
             uses_taut_rt,
         );
+        super::field_borrow_promote::prune_forced_clone_field_rmw_guards(
+            f, &mut mvs_cow, &rec_rc, &local_alloc_recs, uses_taut_rt,
+        );
         let unused_owned_block_params = super::record_cow::compute_unused_owned_block_params(
             f,
             &val_tys,
